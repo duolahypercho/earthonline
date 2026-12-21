@@ -1997,15 +1997,40 @@ fn sp_pave_taps(uv: vec2<f32>, hx: SpHex, stochastic: bool, la: i32, ugx: vec2<f
     var r0 = vec4<f32>(0.0);
     var r1 = vec4<f32>(0.0);
     var r2 = vec4<f32>(0.0);
-    if (m.x > 0.0) {
-        r0 = cc0_sample_rhm(uv + hx.o0, la, gx_p, gy_p);
+// sf:VIRTUAL_TEXTURES&VT_PAVING_FEEDBACK+
+    // The three maps share a page table. Resolve the height candidates
+    // once, retaining both requested levels and the biased footprint.
+    // Keep these addresses local to this tap, never across a ray step.
+    let reuse = vt_layer(la);
+    var pairs: array<VtPair, 3>;
+    if (reuse) {
+        let footprint = vt_filter(gx_p, gy_p);
+        let offsets = array<vec2f, 3>(hx.o0, hx.o1, hx.o2);
+        var rhm: array<vec4f, 3>;
+        for (var i = 0; i < 3; i++) {
+            if (m[i] > 0.0) {
+                let pair = vt_pair(la, uv + offsets[i], footprint);
+                pairs[i] = pair;
+                rhm[i] = vt_map(cc0_rhm, pair);
+            }
+        }
+        r0 = rhm[0];
+        r1 = rhm[1];
+        r2 = rhm[2];
+    } else {
+// sf:end
+        if (m.x > 0.0) {
+            r0 = cc0_sample_rhm(uv + hx.o0, la, gx_p, gy_p);
+        }
+        if (m.y > 0.0) {
+            r1 = cc0_sample_rhm(uv + hx.o1, la, gx_p, gy_p);
+        }
+        if (m.z > 0.0) {
+            r2 = cc0_sample_rhm(uv + hx.o2, la, gx_p, gy_p);
+        }
+// sf:VIRTUAL_TEXTURES&VT_PAVING_FEEDBACK+
     }
-    if (m.y > 0.0) {
-        r1 = cc0_sample_rhm(uv + hx.o1, la, gx_p, gy_p);
-    }
-    if (m.z > 0.0) {
-        r2 = cc0_sample_rhm(uv + hx.o2, la, gx_p, gy_p);
-    }
+// sf:end
     var hs = vec3<f32>(r0.z, r1.z, r2.z);
     t.mask = m;
     if (stochastic) {
@@ -2034,9 +2059,21 @@ fn sp_pave_taps(uv: vec2<f32>, hx: SpHex, stochastic: bool, la: i32, ugx: vec2<f
         } else if (k == 2) {
             off = hx.o2;
         }
-        let q = uv + off;
-        t.alb = t.alb + wk * cc0_sample_albedo(q, la, gx_p, gy_p).rgb;
-        t.nrm = t.nrm + wk * (cc0_sample_normal(q, la, gx_p, gy_p).xy * 2.0 - 1.0);
+// sf:VIRTUAL_TEXTURES&VT_PAVING_FEEDBACK+
+        if (reuse) {
+            // Only winners need color and normal. Their RHM sample
+            // already requested these exact low and high pages.
+            let pair = pairs[k];
+            t.alb = t.alb + wk * vt_map(cc0_albedo, pair).rgb;
+            t.nrm = t.nrm + wk * (vt_map(cc0_normal, pair).xy * 2.0 - 1.0);
+        } else {
+// sf:end
+            let q = uv + off;
+            t.alb = t.alb + wk * cc0_sample_albedo(q, la, gx_p, gy_p).rgb;
+            t.nrm = t.nrm + wk * (cc0_sample_normal(q, la, gx_p, gy_p).xy * 2.0 - 1.0);
+// sf:VIRTUAL_TEXTURES&VT_PAVING_FEEDBACK+
+        }
+// sf:end
         // each tile its own small shift of tone (another quarry lot, another soiling); none on the scan's own tiling
         t.tone = t.tone + wk * select(0.0, st_hash(off * 97.0 + 1.7) - 0.5, any(off != vec2<f32>(0.0)));
     }

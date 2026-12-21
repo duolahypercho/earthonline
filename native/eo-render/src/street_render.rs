@@ -87,8 +87,11 @@ pub const SWITCHES: &[&str] = &[
 /// Independent of the default-on fixes above. Last explicit form wins.
 pub const ASPHALT_DETAIL_SWITCHES: &[&str] = &["--street-asphalt-detail", "--no-street-asphalt-detail"];
 
+pub const PAVING_FEEDBACK_SWITCHES: &[&str] = &["--vt-paving-feedback", "--no-vt-paving-feedback"];
+
 pub fn accepts(arg: &str) -> bool {
     SWITCHES.contains(&arg) || ASPHALT_DETAIL_SWITCHES.contains(&arg)
+        || PAVING_FEEDBACK_SWITCHES.contains(&arg)
 }
 
 fn asphalt_detail_requested<S: AsRef<str>>(args: impl Iterator<Item = S>) -> bool {
@@ -97,6 +100,40 @@ fn asphalt_detail_requested<S: AsRef<str>>(args: impl Iterator<Item = S>) -> boo
         "--no-street-asphalt-detail" => false,
         _ => on,
     })
+}
+
+fn paving_request<S: AsRef<str>>(args: impl Iterator<Item = S>) -> bool {
+    args.fold(false, |on, arg| match arg.as_ref() {
+        "--vt-paving-feedback" => true,
+        "--no-vt-paving-feedback" => false,
+        _ => on,
+    })
+}
+
+#[cfg(test)]
+thread_local! {
+    static PAVING_OVERRIDE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn with_paving_feedback<R>(enabled: bool, body: impl FnOnce() -> R) -> R {
+    struct Restore(Option<bool>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            PAVING_OVERRIDE.with(|state| state.set(self.0));
+        }
+    }
+    let _restore = Restore(PAVING_OVERRIDE.with(|state| state.replace(Some(enabled))));
+    body()
+}
+
+fn paving_feedback() -> bool {
+    #[cfg(test)]
+    if let Some(value) = PAVING_OVERRIDE.with(|v| v.get()) {
+        return value;
+    }
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| paving_request(std::env::args()))
 }
 
 thread_local! {
@@ -190,6 +227,7 @@ pub fn shader_feature(name: &str) -> Option<bool> {
     let on = match name {
         "STREET_ASPHALT_4K" => asphalt_4k(),
         "STREET_ASPHALT_DETAIL" => asphalt_detail(),
+        "VT_PAVING_FEEDBACK" => paving_feedback(),
         "STREET_SHARP" => sharp(),
         "STREET_BANK_PBR" => bank_pbr(),
         "STREET_SCAN_CRACKS" => scan_cracks(),
@@ -234,6 +272,16 @@ fn on_off(b: bool) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn paving_feedback_changes_only_on_explicit_request() {
+        let on = "--vt-paving-feedback";
+        let off = "--no-vt-paving-feedback";
+        assert!(super::accepts(on) && super::accepts(off));
+        assert!(!super::paving_request(["--play", "--virtual-texturing", "--street-pbr"].into_iter()));
+        assert!(!super::paving_request([on, "--vt-split-feedback", off].into_iter()));
+        assert!(super::paving_request([off, on, "--no-street-asphalt-detail"].into_iter()));
+    }
+
     #[test]
     fn asphalt_grain_requires_its_own_opt_in_and_restores_independently() {
         let on = "--street-asphalt-detail";

@@ -4164,7 +4164,7 @@ fn sf_select_full(
         "STUCCO_WEAR" => crate::cc0::set_a_uses() & crate::cc0::SET_A_STUCCO_WEAR != 0,
         "ASPHALT_CRACKS" => crate::cc0::set_a_uses() & crate::cc0::SET_A_ASPHALT_CRACKS != 0,
         // (street_render.rs) the street render fixes, each out of every pipeline with its `--no-` switch
-        "STREET_ASPHALT_4K" | "STREET_ASPHALT_DETAIL" | "STREET_SHARP" | "STREET_BANK_PBR" | "STREET_SCAN_CRACKS" => crate::street_render::shader_feature(name).unwrap_or(false),
+        "STREET_ASPHALT_4K" | "STREET_ASPHALT_DETAIL" | "VT_PAVING_FEEDBACK" | "STREET_SHARP" | "STREET_BANK_PBR" | "STREET_SCAN_CRACKS" => crate::street_render::shader_feature(name).unwrap_or(false),
         "LEAF_LITTER" => crate::cc0::set_a_uses() & crate::cc0::SET_A_LEAF_LITTER != 0,
         "TRAIL_GROUND" => crate::cc0::set_a_uses() & crate::cc0::SET_A_TRAIL_GROUND != 0,
         // (`--npc-hero`) the hero's claim on the crowd's cull and its portrait focus

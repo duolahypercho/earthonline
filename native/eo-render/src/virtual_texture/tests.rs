@@ -1,6 +1,7 @@
 mod active_split;
 mod fixture_draw;
 mod fixture_packs;
+mod paving;
 
 use super::*;
 use crate::{cc0, look, pbr_pipeline as p};

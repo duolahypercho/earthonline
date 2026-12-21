@@ -193,6 +193,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--virtual-texturing-city".into(), "--no-virtual-texturing-city".into()));
     registered.insert(("--vt-expanded-sources".into(), "--no-vt-expanded-sources".into()));
     registered.insert(("--vt-split-feedback".into(), "--no-vt-split-feedback".into()));
+    registered.insert(("--vt-paving-feedback".into(), "--no-vt-paving-feedback".into()));
     registered.insert(("--virtual-texturing-cache".into(), "--no-virtual-texturing-cache".into()));
     registered.extend(lumen::pairs().map(|[on, off]| (on.to_owned(), off.to_owned())));
     let mut options = serde_json::Map::new();
@@ -251,6 +252,11 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     let mut status = rendering_status(renderer);
     status["options"] = json!(options);
     status["launch_switches"] = json!(launch_switches);
+    status["launch_switches"]["vt-paving-feedback"]["requires"] =
+        json!(["--virtual-texturing", "a virtual paving scan", "street PBR paving taps"]);
+    status["launch_switches"]["vt-paving-feedback"]["configured_for_city_shader"] =
+        json!(eo_render::street_render::shader_feature("VT_PAVING_FEEDBACK") == Some(true)
+            && status["virtual_texturing"]["active"] == true && compiled.street_pbr);
     status["launch_switches"]["street-asphalt-detail"]["requires"] = json!([
         "near asphalt street", "4K street base", "--asphalt-cracks", "--detail-layer",
         "non-neutral worn_asphalt grain"
