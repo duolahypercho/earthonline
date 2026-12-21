@@ -12,7 +12,8 @@ const PITCH: u32 = 256;
 const BYTES: u64 = (SIDE * PITCH) as u64;
 // Raster + six G-buffer views + two reflection inputs + three GI
 // inputs + composite, scene, resolved and display. Cache-only omits GI.
-const MAX_LAYERS: usize = 16;
+// Optional wall probes also capture two sun inputs and the standalone DI input.
+const MAX_LAYERS: usize = 19;
 mod gi;
 pub(crate) mod ao;
 const STATE: u64 = 256;
@@ -33,11 +34,12 @@ struct Frame {
 }
 pub struct Samples {
     uv: Vec<[f32; 2]>,
+    wall_taps: bool,
     buffer: wgpu::Buffer,
     frame: Mutex<Frame>,
 }
 
-fn bytes_per_pixel(f: F) -> Option<usize> {
+pub(crate) fn bytes_per_pixel(f: F) -> Option<usize> {
     match f {
         F::Rgba32Float => Some(16),
         F::Rgba16Float | F::Rg32Float => Some(8),
@@ -51,7 +53,7 @@ fn bytes_per_pixel(f: F) -> Option<usize> {
     }
 }
 
-fn decode(f: F, p: &[u8]) -> [f32; 4] {
+pub(crate) fn decode(f: F, p: &[u8]) -> [f32; 4] {
     match f {
         F::Rgba16Float => [0, 2, 4, 6].map(|i| f16_value(u16::from_le_bytes([p[i], p[i + 1]]))),
         F::Rgba32Float | F::Rg32Float | F::R32Float => {
@@ -120,12 +122,60 @@ impl Layer {
         let origin = [0, 1].map(|i| center[i].saturating_sub(self.side / 2).min(self.size[i] - self.side));
         (origin, center)
     }
+
+    // Existing capture patches already cover every tap of the 2x2
+    // composite footprint. Keep their addressed texels rather than
+    // averaging a silhouette or silently rounding an odd full-rate pixel.
+    fn wall_grid(&self, uv: [f32; 2], full: [u32; 2], bytes: &[u8], start: usize) -> Result<Value> {
+        let full_pixel = pixel(uv, full);
+        let (origin, usual) = self.location(uv, full);
+        let half = full.map(|d| (d / 2).max(1));
+        let center = if self.size == full {
+            full_pixel
+        } else if self.size == half {
+            [0, 1].map(|i| (full_pixel[i] / 2).min(self.size[i] - 1))
+        } else {
+            usual
+        };
+        // A donor normal/finish at q*2 can be two full pixels away.
+        let radius = if self.size == full && matches!(self.name, "normal" | "environment") {
+            2
+        } else {
+            1
+        };
+        let bpp = bytes_per_pixel(self.format).unwrap();
+        let mut rows = Vec::new();
+        for y in center[1].saturating_sub(radius)..=center[1].saturating_add(radius).min(self.size[1]-1) {
+            for x in center[0].saturating_sub(radius)..=center[0].saturating_add(radius).min(self.size[0]-1) {
+                ensure!(x >= origin[0] && x < origin[0] + self.side
+                    && y >= origin[1] && y < origin[1] + self.side,
+                    "wall donor outside captured patch: {}", self.name);
+                let at = start + (y-origin[1]) as usize * PITCH as usize + (x-origin[0]) as usize * bpp;
+                let rgba = self.linear_sample(bytes.get(at..at+bpp).ok_or_else(|| anyhow::anyhow!("wall donor bounds"))?);
+                ensure!(rgba.iter().all(|x| x.is_finite()), "nonfinite wall donor: {}", self.name);
+                rows.push(json!({"pixel":[x,y],"rgba":rgba}));
+            }
+        }
+        Ok(json!({"full_pixel":full_pixel,"center":center,"rows":rows}))
+    }
 }
 
 impl Samples {
     /// Normalized UVs in the same order as the readback patches.
     pub fn sample_coordinates(&self) -> &[[f32; 2]] {
         &self.uv
+    }
+
+    pub(crate) fn wall_diagnostics(&self) -> bool {
+        self.wall_taps
+    }
+
+    pub(crate) fn wall_pixels(&self, size: [u32; 2]) -> Vec<[u32; 2]> {
+        if self.wall_taps {
+            self.uv.iter().map(|&uv| pixel(uv, size)).collect()
+        } else {
+            Vec::new()
+        }
     }
 
     pub fn new(d: &wgpu::Device, uv: Vec<[f32; 2]>) -> Result<Self> {
@@ -141,6 +191,7 @@ impl Samples {
         });
         Ok(Self {
             uv,
+            wall_taps: std::env::var("EO_WALL_LIGHT_TAPS").as_deref() == Ok("1"),
             buffer,
             frame: Mutex::new(Frame::default()),
         })
@@ -276,6 +327,13 @@ impl Samples {
                     patch["y"] = json!(y_sum / n);
                     patch["sigma"] = json!((y2 / n - (y_sum / n).powi(2)).max(0.).sqrt());
                 }
+                if self.wall_taps && matches!(l.name,
+                    "raster" | "normal" | "indirect" | "diffuse_factor" | "environment" | "specular_factor"
+                    | "direct" | "gi_irradiance" | "gi_depth" | "gi_moments" | "ray_radiance" | "ray_depth"
+                    | "sun_visibility" | "sun_depth" | "restir_diffuse" | "cache_irradiance" | "cache_depth"
+                    | "composite" | "scene" | "resolved") {
+                    patch["wall_grid"] = l.wall_grid(uv, f.layers[0].size, &bytes, start)?;
+                }
                 patches.push(patch);
             }
             result["layers"][l.name] = json!({"size":l.size,"side":l.side,"format":format!("{:?}",l.format),"patches":patches});
@@ -290,6 +348,28 @@ impl Samples {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn light_samples_wall_grid_uses_exact_odd_full_pixel_and_half_donors() {
+        let layer = Layer { name: "ray_radiance", format: F::Rgba32Float, size: [6,6], side: 6 };
+        let mut bytes = vec![0u8; BYTES as usize];
+        for y in 0..6u32 {
+            for x in 0..6u32 {
+                let at = (y * PITCH + x * 16) as usize;
+                let rgba = [(x + 10*y) as f32, 0., 0., 1.];
+                bytes[at..at+16].copy_from_slice(bytemuck::bytes_of(&rgba));
+            }
+        }
+        let grid = layer.wall_grid([5./12.,7./12.], [12,12], &bytes, 0).unwrap();
+        assert_eq!(grid["full_pixel"], json!([5,7]));
+        assert_eq!(grid["center"], json!([2,3]));
+        let rows=grid["rows"].as_array().unwrap();
+        assert_eq!(rows.len(),9);
+        assert_eq!(rows[0]["pixel"], json!([1,2]));
+        assert_eq!(rows[0]["rgba"], json!([21.,0.,0.,1.]));
+        assert_eq!(rows[4]["rgba"], json!([32.,0.,0.,1.]));
+        assert_eq!(rows[8]["rgba"], json!([43.,0.,0.,1.]));
+    }
 
     #[test]
     fn light_samples_display_preserves_linear_hdr_highlights_and_shadows() {

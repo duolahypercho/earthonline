@@ -729,11 +729,27 @@ struct Snapshot {
     // Depth first, then HDR and G-buffer in actual attachment order.
     surfaces: Vec<std::ops::Range<usize>>,
     formats: Vec<(&'static str, wgpu::TextureFormat)>,
+    sample_size: [u32; 2],
+    sample_pixels: Vec<[u32; 2]>,
     omitted_gbuffer_targets: usize,
     // Keep the post-Rest copy out of the ordered early attachment hashes.
     pending_depth: Option<wgpu::Texture>,
     post_rest: Option<std::ops::Range<usize>>,
     state: std::sync::Arc<std::sync::atomic::AtomicU8>,
+}
+
+fn attachment_texel<'a>(data: &'a [u8], range: &std::ops::Range<usize>, size: [u32; 2],
+                         pixel: [u32; 2], bpp: usize) -> Option<&'a [u8]> {
+    if bpp == 0 || pixel[0] >= size[0] || pixel[1] >= size[1] {
+        return None;
+    }
+    // The snapshot capture accepts only tightly packed, row-aligned
+    // attachments. Its stored ranges exactly describe their byte spans.
+    let i = (pixel[1] as usize).checked_mul(size[0] as usize)?.checked_add(pixel[0] as usize)?;
+    let at = range.start.checked_add(i.checked_mul(bpp)?)?;
+    let end = at.checked_add(bpp)?;
+    if end > range.end { return None; }
+    data.get(at..end)
 }
 
 impl Snapshot {
@@ -878,6 +894,8 @@ impl Snapshot {
             geometry_bytes: geometry as usize,
             surfaces,
             formats,
+            sample_size: [depth.width(), depth.height()],
+            sample_pixels: r.light_samples.get().map_or_else(Vec::new, |m| m.wall_pixels([depth.width(), depth.height()])),
             omitted_gbuffer_targets,
             pending_depth: reserve_depth.then(|| depth.clone()),
             post_rest: None,
@@ -927,6 +945,42 @@ impl Snapshot {
     }
 
     // The live timer already defers its own readback. Do not wait on a probe.
+    // These values are extracted from the already completed exact early
+    // attachment and post-Rest depth snapshot. No additional GPU copy.
+    fn lighting_taps(&self, data: &[u8], tagged: bool) -> serde_json::Value {
+        let rows: Vec<_> = self.sample_pixels.iter().map(|&pixel| {
+            let word = |range: &std::ops::Range<usize>| {
+                attachment_texel(data, range, self.sample_size, pixel, 4)
+                    .and_then(|b| b.try_into().ok()).map(u32::from_le_bytes)
+            };
+            let early = self.surfaces.first().and_then(word);
+            let late = self.post_rest.as_ref().and_then(word);
+            let depth = |bits: Option<u32>| bits.map(f32::from_bits).filter(|x| x.is_finite());
+            let key = if tagged { self.surfaces.last().and_then(word) } else { None };
+            let mut colors = serde_json::json!({});
+            for ((name, f), range) in self.formats.iter().zip(&self.surfaces).skip(1) {
+                if let Some(bpp) = crate::light_samples::bytes_per_pixel(*f) {
+                    if let Some(b) = attachment_texel(data, range, self.sample_size, pixel, bpp) {
+                        let rgba = crate::light_samples::decode(*f, b);
+                        if rgba.iter().all(|x| x.is_finite()) {
+                            colors[*name] = serde_json::json!(rgba);
+                        }
+                    }
+                }
+            }
+            serde_json::json!({
+                "pixel":pixel,"early_depth_bits":early,"early_depth":depth(early),
+                "post_rest_depth_bits":late,"post_rest_depth":depth(late),
+                "same_depth_bits":early.zip(late).map(|(a,b)| a==b),
+                "early_face_key":key,"early_colors":colors,
+            })
+        }).collect();
+        serde_json::json!({
+            "size":self.sample_size,"rows":rows,
+            "scope":"Early attachment texels and post-Rest depth from exact saved copies. Equal depth alone does not prove unchanged ownership. A zero face key identifies ordinary early geometry."
+        })
+    }
+
     fn describe(&self, lanes: &[Lane]) -> serde_json::Value {
         match self.state.load(std::sync::atomic::Ordering::Acquire) {
             0 => return json!({"state":"pending_at_poll"}),
@@ -956,6 +1010,9 @@ impl Snapshot {
                 .iter().map(|b| format!("{b:02x}")).collect::<String>();
             result["post_rest_depth_sha256"] = json!(digest);
         }
+        if !self.sample_pixels.is_empty() {
+            result["lighting_taps"] = self.lighting_taps(&view, tagged);
+        }
         if shaded::requested() {
             result["early_face_keys"] = json!({
                 "captured":tagged, "sha256":key_digest,
@@ -972,6 +1029,16 @@ impl Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copied_attachment_texel_uses_exact_row_and_bounds() {
+        let data: Vec<u8> = (0..40).collect();
+        let range=4..28;
+        assert_eq!(attachment_texel(&data,&range,[3,2],[2,1],4),Some(&data[24..28]));
+        assert!(attachment_texel(&data,&range,[3,2],[3,0],4).is_none());
+        assert!(attachment_texel(&data,&(4..27),[3,2],[2,1],4).is_none());
+        assert!(attachment_texel(&data,&range,[3,2],[0,2],4).is_none());
+    }
 
     #[test]
     fn shot_accepts_one_untimed_pass_and_preserves_its_ordinal() {

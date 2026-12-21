@@ -5749,6 +5749,10 @@ impl Renderer {
                     m.capture(enc, "ray_radiance", color);
                     m.capture(enc, "ray_depth", depth);
                 }
+                if m.wall_diagnostics() && let Some((color, depth)) = &shad {
+                    m.capture(enc, "sun_visibility", color);
+                    m.capture(enc, "sun_depth", depth);
+                }
             }
             let gi_in = self.rt_gi.as_ref().zip(gi.as_ref()).map(|(g, (r, z))| g.composite_input(r, z));
             let mut refl_in = self.rt_reflect.as_ref().zip(refl.as_ref()).map(|(p, (r, z))| p.composite_input(r, z));
@@ -5791,6 +5795,9 @@ impl Renderer {
                 st.prev_vp = cur_vp;
                 Some(st.pass.view().clone())
             });
+            if let (Some(m), Some(view)) = (samples, restir_view.as_ref()) && m.wall_diagnostics() {
+                m.capture(enc, "restir_diffuse", view);
+            }
             if restir_view.is_none() {
                 // No camera or an unavailable G-buffer bypasses encode.
                 self.invalidate_ordered_di();
