@@ -1672,7 +1672,7 @@ impl PropsRuntime {
                     // (`--no-one-cabinet`, `--no-cabinet-model`, `--no-pull-boxes` off) the corner hardware:
                     // the junction's one cabinet (the overhead's), drawn as the MSF60 along the kerb, and
                     // a pull box beside each signal pole (set before any junction is planned)
-                    eo_props::overhead::set_one_cabinet(p2.one_cabinet && p2.overhead);
+                    configure_parking_placement(p2);
                     let cabinet_model = p2.cabinet_model && p2.overhead && signal_poles.is_some();
                     eo_props::overhead::set_cabinet_model(signal_poles.as_ref().filter(|_| cabinet_model).map(|d| [d.cabinet_m[0], d.cabinet_m[1], d.cabinet_m[2], d.cabinet_pad_m[0], d.cabinet_pad_m[1]]));
                     eo_props::signals::set_pull_boxes(signal_poles.as_ref().filter(|_| p2.pull_boxes).map(|d| d.pull_box_m));
@@ -1698,24 +1698,6 @@ impl PropsRuntime {
                     // walk's mode (`--surveyed-furniture`), read when its furniture is installed.
                     eo_props::basins::set_tree_basins(p2.tree_basins);
                     let world = Arc::new(PropsWorld::new(street, js, std).with_structures(structures));
-                    eo_props::furniture::set_surveyed_first(p2.surveyed_furniture);
-                    eo_props::furniture::set_poster_hoardings(p2.poster_hoardings);
-                    eo_props::wall_meter::set_enabled(p2.wall_meter_model && p2.furniture);
-                    eo_props::overhead::set_lamp_standards(p2.shared_poles && p2.furniture && p2.overhead);
-                    eo_props::overhead::set_joint_dedupe(p2.joint_dedupe);
-                    eo_props::signs::set_merge_posts(p2.sign_post_merge);
-                    // the street trees' switches (`--tree-keep`, `--tree-sizes`, `--tree-species`), read
-                    // when the furniture is installed.
-                    eo_props::furniture::set_tree_keep(p2.tree_keep);
-                    eo_props::furniture::set_tree_sizes(p2.tree_sizes);
-                    eo_props::furniture::set_tree_species(p2.tree_species);
-                    // the species table and the size corrections (`--species-table`, `--allometry-fix`,
-                    // `--young-trees`), read with them.
-                    eo_props::furniture::set_species_table(p2.species_table);
-                    eo_props::furniture::set_allometry_fix(p2.allometry_fix);
-                    eo_props::furniture::set_young_trees(p2.young_trees);
-                    // (`--tree-walk-room`) a list tree's through route over the drawn footway behind the band.
-                    eo_props::furniture::set_tree_walk_room(p2.tree_walk_room);
                     // (`--arbor`) the hero species' trees tagged for their arbor models, only where the library drew them
                     let arbor_drawn = arbor.as_ref().filter(|_| lib.arbor.is_some());
                     eo_props::arbor::set_enabled(arbor_drawn.is_some());
@@ -2986,9 +2968,33 @@ impl Drop for PropsRuntime {
     }
 }
 
+pub(crate) fn configure_parking_placement(p2: Props2Args) {
+    // Cabinet ownership also controls the furniture mix at signals.
+    // The drawn hydrants from that same walk constrain legal parking.
+    eo_props::overhead::set_one_cabinet(p2.one_cabinet && p2.overhead);
+    eo_props::furniture::set_surveyed_first(p2.surveyed_furniture);
+    eo_props::furniture::set_poster_hoardings(p2.poster_hoardings);
+    eo_props::wall_meter::set_enabled(p2.wall_meter_model && p2.furniture);
+    eo_props::overhead::set_lamp_standards(p2.shared_poles && p2.furniture && p2.overhead);
+    eo_props::overhead::set_joint_dedupe(p2.joint_dedupe);
+    eo_props::signs::set_merge_posts(p2.sign_post_merge);
+    // the street trees' switches (`--tree-keep`, `--tree-sizes`, `--tree-species`), read
+    // when the furniture is installed.
+    eo_props::furniture::set_tree_keep(p2.tree_keep);
+    eo_props::furniture::set_tree_sizes(p2.tree_sizes);
+    eo_props::furniture::set_tree_species(p2.tree_species);
+    // the species table and the size corrections (`--species-table`, `--allometry-fix`,
+    // `--young-trees`), read with them.
+    eo_props::furniture::set_species_table(p2.species_table);
+    eo_props::furniture::set_allometry_fix(p2.allometry_fix);
+    eo_props::furniture::set_young_trees(p2.young_trees);
+    // (`--tree-walk-room`) a list tree's through route over the drawn footway behind the band.
+    eo_props::furniture::set_tree_walk_room(p2.tree_walk_room);
+}
+
 /// Front axle z (`> 0`), rear axle z (`< 0`), and half track width (`> 0`) in world
 /// metres for a parked vehicle's `VehicleSpec` (falling back to typical sedan spacing).
-fn parked_wheel_footprint(spec: Option<&eo_props::data::VehicleSpec>, scale: f64) -> (f64, f64, f64) {
+pub(crate) fn parked_wheel_footprint(spec: Option<&eo_props::data::VehicleSpec>, scale: f64) -> (f64, f64, f64) {
     let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
     if let Some(s) = spec {
         let half_base = if s.length.is_finite() && s.length > 1.0 { 0.30 * s.length } else { 1.4 };
@@ -3012,7 +3018,7 @@ fn parked_wheel_footprint(spec: Option<&eo_props::data::VehicleSpec>, scale: f64
 /// lot path says so.
 const LOT_RING_SHARE: usize = 4;
 
-fn parked_car_pose(
+pub(crate) fn parked_car_pose(
     x: f64,
     ref_y: f64,
     z: f64,

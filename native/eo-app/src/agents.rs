@@ -2803,19 +2803,21 @@ fn scale_report_from_library(lib: &Library, catalog: &AgentsJs) -> Result<eo_sim
 /// (`--npc-life`) What the render thread hands the simulation thread for the
 /// residents each frame: the rain (`f32` bits, 0..1) and the player's feet.
 struct LifeShared {
+    parked_start: Option<std::sync::Weak<eo_sim::stalls::ParkedStart>>,
     rain_bits: std::sync::atomic::AtomicU32,
     player_pos: std::sync::Mutex<Option<[f64; 3]>>,
 }
 
 impl Default for LifeShared {
     fn default() -> Self {
-        Self { rain_bits: std::sync::atomic::AtomicU32::new(0.0f32.to_bits()), player_pos: std::sync::Mutex::new(None) }
+        Self { parked_start: None, rain_bits: std::sync::atomic::AtomicU32::new(0.0f32.to_bits()), player_pos: std::sync::Mutex::new(None) }
     }
 }
 
 /// (`--npc-life`) What a simulation build needs for the residents.
 #[derive(Clone, Default)]
 struct LifeContext {
+    parked_start: Option<std::sync::Weak<eo_sim::stalls::ParkedStart>>,
     walk_map: Option<Arc<eo_sim::navigation::WalkMap>>,
     npc: crate::quality::NpcLifeOptions,
     places: Option<Arc<eo_data::places::PlaceIndex>>,
@@ -3681,16 +3683,23 @@ impl AgentRuntime {
 
     /// Start loading (library, simulation network) around `focus` = (x, z, yaw).
     pub fn start(world: &World, args: &Args, focus: [f64; 3]) -> Self {
-        Self::start_mode(world, args, focus, false, None)
+        Self::start_mode(world, args, focus, false, None, None)
     }
 
     pub fn start_play(world: &World, args: &Args, focus: [f64; 3], model: eo_player::vehicle::VehicleModel, coupe_textures: bool, coupe_optics: bool) -> Result<Self> {
+        Self::start_play_with_parking(world, args, focus, model, coupe_textures, coupe_optics, None)
+    }
+
+    pub(crate) fn start_play_with_parking(
+        world: &World, args: &Args, focus: [f64; 3], model: eo_player::vehicle::VehicleModel,
+        coupe_textures: bool, coupe_optics: bool, parked_start: Option<std::sync::Weak<eo_sim::stalls::ParkedStart>>,
+    ) -> Result<Self> {
         let coupe = (model == eo_player::vehicle::VehicleModel::LocalCoupe)
             .then(||eo_agents::library::local_coupe::LocalCoupe::for_play(args.game.vehicle_workshop)).transpose()?
             .map(|c| c.with_textures(coupe_textures && !(args.game.vehicle_workshop
                     && args.look.pbr.has(eo_render::brdf::PbrFeatures::SKIP_MAPS))).with_optics(coupe_optics)
                 .with_instruments(args.game.workshop_instruments));
-        Ok(Self::start_mode(world, args, focus, false, coupe))
+        Ok(Self::start_mode(world, args, focus, false, coupe, parked_start))
     }
 
     /// the library and the feed only; the frames come from the server (`remote`).
@@ -3701,10 +3710,10 @@ impl AgentRuntime {
     }
 
     pub fn start_remote(world: &World, args: &Args) -> Self {
-        Self::start_mode(world, args, [0.0; 3], true, None)
+        Self::start_mode(world, args, [0.0; 3], true, None, None)
     }
 
-    fn start_mode(world: &World, args: &Args, focus: [f64; 3], remote_mode: bool, coupe: Option<eo_agents::library::local_coupe::LocalCoupe>) -> Self {
+    fn start_mode(world: &World, args: &Args, focus: [f64; 3], remote_mode: bool, coupe: Option<eo_agents::library::local_coupe::LocalCoupe>, parked_start: Option<std::sync::Weak<eo_sim::stalls::ParkedStart>>) -> Self {
         let opts = AgentOpts { on: args.agents, occupants: args.vehicle_occupants, density: args.agent_density, car_detail: args.car_detail, crowd: crowd_on(), npc: args.npc, pigeons: args.pigeons, crows: args.crows, hero_hyper: args.quality == crate::quality::Quality::Hyper };
         let ground = match &world.street {
             Some(s) => Ground::Street(s.world.clone()),
@@ -3834,7 +3843,7 @@ impl AgentRuntime {
             paths: opts.npc.any_sim().then(|| world.paths.clone()),
             beaver_door,
             supermarket_floor,
-            life_shared: Arc::new(LifeShared::default()),
+            life_shared: Arc::new(LifeShared { parked_start, ..Default::default() }),
             occupied_stalls: std::collections::HashSet::new(),
             life_hour: args.time_of_day,
             dog_spots: opts.npc.dogs().then(|| Arc::new(dog_spots())),
@@ -3934,7 +3943,7 @@ impl AgentRuntime {
     }
 
     fn life_context(&self) -> LifeContext {
-        LifeContext { walk_map: self.walk_map.clone(), npc: self.opts.npc, places: self.places.clone(), paths: self.paths.clone(), beaver_door: self.beaver_door, supermarket_floor: self.supermarket_floor, hour: self.life_hour, dog_spots: self.dog_spots.clone(), dog_ground: self.dog_ground.clone() }
+        LifeContext { parked_start: self.life_shared.parked_start.clone(), walk_map: self.walk_map.clone(), npc: self.opts.npc, places: self.places.clone(), paths: self.paths.clone(), beaver_door: self.beaver_door, supermarket_floor: self.supermarket_floor, hour: self.life_hour, dog_spots: self.dog_spots.clone(), dog_ground: self.dog_ground.clone() }
     }
 
     /// (`--npc-life`) The drawn hour the next simulation build starts the residents' day at
@@ -6038,7 +6047,8 @@ fn build_sim_with(source: &eo_sim::native::NativeSource, focus: [f64; 3], densit
             .and_then(|p| eo_data::CaStandards::load(p).ok())
             .and_then(|ca| eo_sim::stalls::ParkingDims::from_ca_standards(&ca).ok())
             .unwrap_or_else(|| eo_sim::stalls::ParkingDims::bundled().expect("the bundled California standards table"));
-        let mut stalls = eo_sim::stalls::StallRegistry::new(dims);
+        let mut stalls = eo_sim::stalls::StallRegistry::new(dims)
+            .with_parked_start(life.parked_start.clone());
         if life.npc.vehicles {
             if let Some(pw) = crate::props::global_props_world() {
                 let inputs = props_stall_inputs(&pw, [focus[0], focus[1]], PROPS_STALL_RADIUS_M, dims.curb_width_m);
@@ -8349,7 +8359,7 @@ mod tests {
         let src = base_src.with_frontage(frontage_edges(&city)).with_paths(walks).with_sections(drawn_sections(&sw)).with_crossings(crossing_points(&paths)).with_zebras(drawn_zebras(&sw));
         let places = Arc::new(eo_data::places::PlaceIndex::load(&paths, &city).unwrap());
         let npc = crate::quality::NpcLifeOptions::life(true);
-        let life = LifeContext { walk_map: None, npc, places: Some(places), paths: Some(paths.clone()), beaver_door: None, supermarket_floor: None, hour: 12.0, dog_spots: None, dog_ground: None };
+        let life = LifeContext { parked_start: None, walk_map: None, npc, places: Some(places), paths: Some(paths.clone()), beaver_door: None, supermarket_floor: None, hour: 12.0, dog_spots: None, dog_ground: None };
         // the play look's crowd (`--crowd`: groups, window stops, staggered lines, the evening's
         // footfall) and traffic by street class, set here without the process-wide statics.
         let mut cfg = region_config(1, Some(12.0), Some(12.0), npc);

@@ -165,9 +165,35 @@ impl ParkingStall {
     }
 }
 
+/// A local player car already at this pose before residents are generated.
+/// The app retains the only durable owner. A weak reference also works for
+/// a simulation built asynchronously or rebuilt after regional travel.
+#[derive(Debug)]
+pub struct ParkedStart {
+    pub stall_id: Option<StallId>,
+    pub pos: P2,
+    pub heading: f64,
+    pub length: f64,
+    pub width: f64,
+}
+
+impl ParkedStart {
+    fn blocks(&self, stall: &ParkingStall) -> bool {
+        self.stall_id == Some(stall.id) || self.intersects(stall.pos, stall.heading, stall.length, stall.width)
+    }
+
+    pub fn intersects(&self, pos: P2, heading: f64, length: f64, width: f64) -> bool {
+        geom::obb_penetration(
+            (self.pos[0], self.pos[1], self.heading, self.length, self.width),
+            (pos[0], pos[1], heading, length, width),
+        ) > 0.
+    }
+}
+
 /// Dynamic registry of curb and off-street parking stalls.
 #[derive(Clone, Debug)]
 pub struct StallRegistry {
+    parked_start: Option<std::sync::Weak<ParkedStart>>,
     pub dims: ParkingDims,
     stalls: Vec<ParkingStall>,
     by_id: HashMap<StallId, usize>,
@@ -183,6 +209,7 @@ impl StallRegistry {
             stalls: Vec::new(),
             by_id: HashMap::new(),
             cells: HashMap::new(),
+            parked_start: None,
             claimed: HashSet::new(),
             ingested_external: false,
         }
@@ -211,6 +238,18 @@ impl StallRegistry {
     #[inline]
     pub fn get(&self, id: StallId) -> Option<&ParkingStall> {
         self.by_id.get(&id).map(|&idx| &self.stalls[idx])
+    }
+
+    /// Install before owner assignment. Do not remove, renumber or claim
+    /// any stall, including those ingested later with a different ID.
+    pub fn with_parked_start(mut self, start: Option<std::sync::Weak<ParkedStart>>) -> Self {
+        self.parked_start = start;
+        self
+    }
+
+    fn blocked_by_start(&self, stall: &ParkingStall) -> bool {
+        self.parked_start.as_ref().and_then(std::sync::Weak::upgrade)
+            .is_some_and(|p| p.blocks(stall))
     }
 
     /// All currently reserved or occupied stall IDs (passed to `eo-props` so static parked cars skip them).
@@ -421,6 +460,7 @@ impl StallRegistry {
         min_length: f64,
         pred: F,
     ) -> Option<StallId> {
+        let start = self.parked_start.as_ref().and_then(std::sync::Weak::upgrade);
         let r2 = if max_radius.is_finite() { max_radius * max_radius } else { f64::INFINITY };
         let (gx0, gz0) = stall_cell(pos[0] - max_radius, pos[1] - max_radius);
         let (gx1, gz1) = stall_cell(pos[0] + max_radius, pos[1] + max_radius);
@@ -432,7 +472,7 @@ impl StallRegistry {
                     let Some(list) = self.cells.get(&(gx, gz)) else { continue };
                     for &idx in list {
                         let st = &self.stalls[idx];
-                        if !st.is_free() || st.length + 0.25 < min_length || !pred(st) {
+                        if !st.is_free() || st.length + 0.25 < min_length || start.as_ref().is_some_and(|p| p.blocks(st)) || !pred(st) {
                             continue;
                         }
                         let d2 = (st.pos[0] - pos[0]).powi(2) + (st.pos[1] - pos[1]).powi(2);
@@ -444,7 +484,7 @@ impl StallRegistry {
             }
         } else {
             for st in &self.stalls {
-                if !st.is_free() || st.length + 0.25 < min_length || !pred(st) {
+                if !st.is_free() || st.length + 0.25 < min_length || start.as_ref().is_some_and(|p| p.blocks(st)) || !pred(st) {
                     continue;
                 }
                 let d2 = (st.pos[0] - pos[0]).powi(2) + (st.pos[1] - pos[1]).powi(2);
@@ -459,6 +499,7 @@ impl StallRegistry {
     /// Reserve a free stall for an approaching resident vehicle.
     pub fn reserve(&mut self, stall_id: StallId, citizen_id: u32, vehicle_id: u32) -> bool {
         let Some(&idx) = self.by_id.get(&stall_id) else { return false };
+        if self.stalls[idx].is_free() && self.blocked_by_start(&self.stalls[idx]) { return false; }
         let st = &mut self.stalls[idx];
         match st.status {
             StallStatus::Free => {
@@ -477,6 +518,7 @@ impl StallRegistry {
     /// Mark a free or citizen-reserved stall as physically occupied by the parked vehicle.
     pub fn occupy(&mut self, stall_id: StallId, citizen_id: u32, vehicle_id: u32) -> bool {
         let Some(&idx) = self.by_id.get(&stall_id) else { return false };
+        if self.stalls[idx].is_free() && self.blocked_by_start(&self.stalls[idx]) { return false; }
         let st = &mut self.stalls[idx];
         match st.status {
             StallStatus::Free => {
@@ -770,6 +812,63 @@ mod fillmore_geary_stall_tests {
         let (vx, vz) = (sx / span, sz / span);
         let (ux, uz) = (vz, -vx);
         groundscale::plan([ox + ux * lx + vx * lz, oz + uz * lx + vz * lz])
+    }
+
+    #[test]
+    fn starter_original_without_stall_id_blocks_later_occupant() {
+        let net = Network::new(SignalTiming::from_standards(
+            &Standards::load(&eo_data::DataPaths::discover().unwrap()).unwrap(),
+        ).unwrap());
+        let start = std::sync::Arc::new(ParkedStart {
+            stall_id: None, pos: [1413.76,-1018.60], heading: 0., length: 4.85, width: 1.84,
+        });
+        let mut reg = StallRegistry::new(ParkingDims::bundled().unwrap())
+            .with_parked_start(Some(std::sync::Arc::downgrade(&start)));
+        let stall = StallInput { stall_id: 42, pos: [1413.76,-1018.60], heading: 0.,
+            length: 6., width: 2.4, kind: StallKind::CurbParallel, street_key: "3rd".into() };
+        assert_eq!(reg.ingest_stalls(&net,&[stall]),1);
+        assert!(reg.find_nearest_free(start.pos,5.,4.).is_none());
+        assert!(!reg.reserve(42,1,2));
+        assert!(!reg.occupy(42,1,2));
+        let at = start.pos;
+        drop(start);
+        assert_eq!(reg.find_nearest_free(at,5.,4.),Some(42));
+        assert!(reg.occupy(42,1,2));
+    }
+
+    #[test]
+    fn starter_parking_excludes_later_overlapping_stall_until_owner_leaves() {
+        let net = Network::new(SignalTiming::from_standards(
+            &Standards::load(&eo_data::DataPaths::discover().unwrap()).unwrap(),
+        ).unwrap());
+        let start = std::sync::Arc::new(ParkedStart {
+            stall_id: Some(43), pos: [1413.76, -1018.60], heading: -2.8916321710600306, length: 4.85, width: 1.84,
+        });
+        let mut reg = StallRegistry::new(ParkingDims::bundled().unwrap())
+            .with_parked_start(Some(std::sync::Arc::downgrade(&start)));
+        let input = |id, x| StallInput { stall_id: id, pos: [x,-1018.6], heading: 0.,
+            length: 6., width: 2.4, kind: StallKind::CurbParallel, street_key: "3rd".into() };
+        assert_eq!(reg.ingest_stalls(&net, &[input(41, 1425.)]), 1);
+        assert_eq!(reg.ingest_stalls(&net, &[input(42, 1414.)]), 1);
+        // Also exclude a late duplicate ID projected at a different position.
+        assert_eq!(reg.ingest_stalls(&net, &[input(43, 1440.)]), 1);
+        assert_eq!(reg.len(), 3);
+        assert!(!reg.reserve(43, 1, 2));
+        for radius in [25., f64::INFINITY] {
+            assert_eq!(reg.find_nearest_free(start.pos, radius, 4.), Some(41));
+        }
+        assert!(!reg.reserve(42, 1, 2));
+        assert!(!reg.occupy(42, 1, 2));
+        assert!(reg.claimed_stall_ids().is_empty());
+        assert!(reg.occupy(41, 8, 9));
+        let origin = start.pos;
+        drop(start);
+        assert_eq!(reg.find_nearest_free(origin, 25., 4.), Some(42));
+        assert!(reg.reserve(42, 1, 2));
+        assert!(reg.occupy(42, 1, 2));
+        assert!(reg.claimed_stall_ids().contains(&41));
+        assert_eq!(reg.find_nearest_free([1440.,-1018.6], 2., 4.), Some(43));
+        assert_eq!(reg.claimed_stall_ids().len(), 2);
     }
 
     #[test]

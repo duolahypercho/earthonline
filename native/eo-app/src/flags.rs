@@ -177,6 +177,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     let compiled = renderer.look.compiled_features();
     let mut registered = crate::switch_census::play_switch_pairs();
     registered.insert(("--street-asphalt-detail".into(), "--no-street-asphalt-detail".into()));
+    registered.insert(("--clear-starter-parking".into(), "--no-clear-starter-parking".into()));
     registered.insert(("--grove-ovate".into(), "--no-grove-ovate".into()));
     registered.insert(("--grove-transmission".into(), "--no-grove-transmission".into()));
     registered.insert(("--nanite-city".into(), "--no-nanite-city".into()));
@@ -266,6 +267,9 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
             && eo_render::street_render::asphalt_4k()
             && eo_render::cc0::set_a_uses() & eo_render::cc0::SET_A_ASPHALT_CRACKS != 0
             && eo_render::pbr_pipeline::detail_layer()
+    );
+    status["launch_switches"]["clear-starter-parking"]["requires"] = json!(
+        "fresh on-foot city start, props, agents and full vehicle scale. See the spawn decision for the actual placement"
     );
     status["launch_switches"]["people-wardrobe"]["requires"] =
         json!("a generated walker accepted for a live pose in the current crowd upload");

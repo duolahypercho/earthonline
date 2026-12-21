@@ -268,6 +268,16 @@ pub fn kerb_mouths(w: &PropsWorld) -> &HashMap<(u32, i8), Vec<[f64; 2]>> {
 }
 
 
+/// Prepare the ordinary cache for optional callers that can decline
+/// placement if the parking source cannot be loaded.
+pub fn prepare_rules(w: &PropsWorld) -> anyhow::Result<()> {
+    if w.kerb_rules.get().is_none() {
+        let rules = KerbRules::build(w)?;
+        let _ = w.kerb_rules.set(rules);
+    }
+    Ok(())
+}
+
 /// The kerb rules of this world, built on first use.
 pub fn rules(w: &PropsWorld) -> &KerbRules {
     w.kerb_rules.get_or_init(|| KerbRules::build(w).expect("parking-js.json.gz"))

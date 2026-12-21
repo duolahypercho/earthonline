@@ -52,6 +52,7 @@ pub(crate) fn parse_game(raw: &[String]) -> Result<crate::game_lane::GameSwitche
     parse_full(raw).map(|(a, _, _)| a.game)
 }
 
+mod starter_parking;
 mod trace;
 pub(crate) mod resident;
 mod walk_lens;
@@ -90,6 +91,7 @@ struct PlayOpts {
     coupe_panels: bool,
     coupe_textures: bool,
     coupe_optics: bool,
+    clear_starter_parking: bool,
     contact_physics: bool,
     pedestrian_physics: bool,
     /// (`--dog-physics` / `--no-dog-physics`; on in `--play` with contact physics) realistic
@@ -847,7 +849,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
     // (so the walk/drive bench can time the frame the player sees).
     let look_defaults = (interactive_play && !raw.iter().any(|s| s == "--no-play-look"))
         || raw.iter().any(|s| s == "--play-look");
-    let mut o = PlayOpts { planet: Default::default(), walking_lens: walk_lens::WalkingLens::from_args(raw, look_defaults), coupe_panels: true, coupe_textures: true, coupe_optics: false, vehicle: VehicleConfig { model: VehicleModel::Sedan, ..Default::default() }, contact_physics: true, pedestrian_physics: false, dog_physics: true, npc_interact: false, car_theft: true, physics_location: None, gate_drive: false, boat_drive: false, bicycle_paint: eo_agents::hex_packed("#187d7b"), record_physics: false, replay_physics: None, dive: None, beaver_spawn: false, subway_spawn: false, ride_train: None, spawn: None, interior_eye: true, car_door_animation: false, bench: false, frames: None, segments: None, render: true, collision_threads: 2, swim: eo_player::swim::SwimOptions::local_play(), real_tide: true, capture_every: None, smooth_curb_step: false, camera_feel: Default::default(), real_time_clock: true, prefetch_materials: false };
+    let mut o = PlayOpts { planet: Default::default(), walking_lens: walk_lens::WalkingLens::from_args(raw, look_defaults), coupe_panels: true, coupe_textures: true, coupe_optics: false, vehicle: VehicleConfig { model: VehicleModel::Sedan, ..Default::default() }, clear_starter_parking: false, contact_physics: true, pedestrian_physics: false, dog_physics: true, npc_interact: false, car_theft: true, physics_location: None, gate_drive: false, boat_drive: false, bicycle_paint: eo_agents::hex_packed("#187d7b"), record_physics: false, replay_physics: None, dive: None, beaver_spawn: false, subway_spawn: false, ride_train: None, spawn: None, interior_eye: true, car_door_animation: false, bench: false, frames: None, segments: None, render: true, collision_threads: 2, swim: eo_player::swim::SwimOptions::local_play(), real_tide: true, capture_every: None, smooth_curb_step: false, camera_feel: Default::default(), real_time_clock: true, prefetch_materials: false };
     let mut tier = crate::quality::Switches::default(); // `--quality` and the lighting switches
     if look_defaults {
         play_tier(&mut tier)?;
@@ -926,6 +928,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             }
             "--no-npc-interact" => o.npc_interact = false,
             "--car-theft" | "--no-car-theft" => o.car_theft = s == "--car-theft",
+            "--clear-starter-parking" | "--no-clear-starter-parking" => o.clear_starter_parking = s == "--clear-starter-parking",
             "--contact-physics" => o.contact_physics = true,
             "--no-contact-physics" => o.contact_physics = false,
             "--record-physics" => o.record_physics = true,
@@ -4392,6 +4395,7 @@ mod window {
     struct App {
         #[cfg(unix)]
         live: Option<live::Session>,
+        starter_parking: Option<starter_parking::Reservation>,
         contact_physics: bool,
         pedestrian_physics: bool,
         dog_physics: bool,
@@ -4566,6 +4570,7 @@ mod window {
             yaw = start.1;
             eprintln!("Playable dive {name} at {feet:.2}, facing {yaw:.2} radians");
         }
+        let mut starter_parking = None;
         let mut player = if let Some(location) = &saved {
             location.restore(&mut cw)?
         } else {
@@ -4581,7 +4586,14 @@ mod window {
                 let car = player.spawn_vehicle_below(&mut cw, feet, yaw);
                 player.enter_vehicle(car);
             } else if opts.dive.is_none() && start_boat.is_none() && !opts.subway_spawn {
-                player.spawn_vehicle(&mut cw, feet.x - yaw.cos() * 4.0, feet.z + yaw.sin() * 4.0, yaw);
+                if opts.clear_starter_parking && args.props && args.agents
+                    && eo_data::groundscale::vehicles() == 1.0
+                    && !opts.record_physics && opts.replay_physics.is_none()
+                {
+                    starter_parking = starter_parking::spawn(&world, &mut player, &mut cw, feet, yaw, &args);
+                } else {
+                    player.spawn_vehicle(&mut cw, feet.x - yaw.cos() * 4.0, feet.z + yaw.sin() * 4.0, yaw);
+                }
             }
             player
         };
@@ -4628,6 +4640,7 @@ mod window {
         let mut app = App {
             #[cfg(unix)]
             live,
+            starter_parking,
             contact_physics: opts.contact_physics,
             pedestrian_physics: opts.pedestrian_physics,
             dog_physics: opts.dog_physics,
@@ -4773,7 +4786,7 @@ mod window {
             } else {
                 self.player.spawn_config.model
             };
-            let mut agents = crate::agents::AgentRuntime::start_play(&self.world, &self.args, [p.x, p.z, self.player.yaw], model, self.coupe_textures, self.coupe_optics)?;
+            let mut agents = crate::agents::AgentRuntime::start_play_with_parking(&self.world, &self.args, [p.x, p.z, self.player.yaw], model, self.coupe_textures, self.coupe_optics, self.starter_parking.as_ref().map(starter_parking::Reservation::weak))?;
             agents.npc_interact = self.npc_interact; // (`--npc-interact`)
             self.player.character.push_pedestrians = self.npc_interact;
             let props = crate::props::PropsRuntime::start(&self.world, &self.args);
@@ -5780,6 +5793,9 @@ mod window {
                     let p = self.player.position(&self.cw);
                     g.agents.drain_player_bumps(&mut self.cw, p); // (`--npc-interact`) the walkers bumped, to the residents
                 }
+            }
+            if self.starter_parking.as_ref().is_some_and(|owner| !owner.remains(&self.player, &self.cw)) {
+                self.starter_parking = None;
             }
             let pos = self.player.position(&self.cw);
             self.cw.pump(pos);
@@ -8917,6 +8933,15 @@ mod play_defaults_tests {
         assert!(parse_full(&raw(&["--play", "--no-dog-physics", "--dog-physics"])).unwrap().1.dog_physics);
         assert!(crate::parse_args_from(&raw(&["--no-dog-physics"])).is_ok());
         assert!(crate::net::parse_connect_for_test(&raw(&["--connect", "local", "--no-dog-physics"])).is_ok());
+    }
+
+    #[test]
+    fn starter_parking_is_explicit_and_last_switch_wins() {
+        let parses = |a: &[&str]| parse_full(&raw(a)).unwrap().1.clear_starter_parking;
+        assert!(!parses(&["--play"]));
+        assert!(parses(&["--play", "--clear-starter-parking"]));
+        assert!(!parses(&["--play", "--clear-starter-parking", "--no-clear-starter-parking"]));
+        assert!(parses(&["--play", "--no-clear-starter-parking", "--clear-starter-parking"]));
     }
 
     #[test]
