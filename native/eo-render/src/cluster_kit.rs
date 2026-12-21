@@ -396,9 +396,14 @@ impl Roster {
 
     fn view(&mut self, cam: &Camera) {
         self.eye = cam.eye;
-        self.planes = crate::camera::frustum_planes(
-            Camera { jitter: [0.; 2], ..*cam }.view_proj(),
-        );
+        // Renderer::update passes the source camera before adding TAA or
+        // MetalFX jitter. Keep its optical centre for camera-bank admission.
+        // The widened draw-count guard is not a visibility vote.
+        let mut lens = *cam;
+        if !self.catalog.enabled() {
+            lens.jitter = [0.; 2];
+        }
+        self.planes = crate::camera::frustum_planes(lens.view_proj());
     }
 
     fn offer(&mut self, id: u32, owner: u32, c: Candidate) {
@@ -1031,6 +1036,54 @@ fn camera_banks_retain_relative_offsets_and_never_admit_a_pinned_parent_twice() 
     object.index_count = 12;
     object.kind |= crate::scene::BLEND_BIT;
     assert!(exact(16, ObjectKind::Model, &object).is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn camera_kit_admission_follows_the_authored_lens_and_requires_a_vote() {
+    let mut plain = Camera::new(Vec3::ZERO, 0., 0., 16. / 9.);
+    plain.fov_y_deg = 90.;
+    let shifted = Camera { jitter: [0.12, -0.08], ..plain };
+    // At 80 m, each box is inside just one lens. Both fit the wider
+    // count guard. The cropped box is nearer and wins if admitted.
+    let centers = [
+        Vec3::new(-85. * plain.aspect, 83., -80.),
+        Vec3::new(77. * plain.aspect, -77., -80.),
+    ];
+    let mut roster = Roster::with_camera(&[], 1);
+    let mut legacy = Roster::new(&[]);
+    let wide = crate::camera::frustum_planes(crate::bounds::ViewKey::widened(&shifted).view_proj());
+    for (i, center) in centers.into_iter().enumerate() {
+        let id = i as u32;
+        let min = center - Vec3::ONE;
+        let max = center + Vec3::ONE;
+        assert!(crate::camera::aabb_visible(&wide, min, max));
+        let part = || Candidate {
+            object: id, kind: ObjectKind::Kit, materials: Vec::new(),
+            vertex_start: 0, vertex_count: 0, min, max, mesh: Arc::new(Cooked::default()),
+        };
+        roster.catalog.register(id, 7, 1, None);
+        roster.offer(id, 7, part());
+        legacy.offer(id, 7, part());
+    }
+    legacy.view(&shifted);
+    assert_eq!(legacy.next(), Some((0, 1)), "non-camera priority stays centred");
+    roster.view(&shifted);
+    roster.feedback(1, &[0b10]);
+    assert_eq!(roster.next(), None, "a vote from the old crop cannot fill the bank");
+    roster.feedback(2, &[0b11]);
+    for (cam, expected) in [(&plain, 1u32), (&shifted, 0), (&plain, 1)] {
+        for sign in [-1., 1.] {
+            let frame = crate::FrameCameras::new(cam, [sign / 1920., -sign / 1080.]);
+            for (i, center) in centers.iter().enumerate() {
+                let p = frame.sampled.view_proj().project_point3(*center);
+                let inside = p.x.abs() < 1. && p.y.abs() < 1. && (0.0..=1.0).contains(&p.z);
+                assert_eq!(inside, i as u32 == expected);
+            }
+            roster.view(frame.source);
+            assert_eq!(roster.next(), Some((0, expected)));
+        }
+    }
 }
 
 #[cfg(test)]
