@@ -150,11 +150,13 @@ impl Evidence {
         let vp = cam.view_proj_rel();
         // Displaced parked cars can retain poses without live bodies. Match
         // only chassis colliders that the contact system names for a selected ID.
-        let named_colliders: Vec<_> = cw.physics.colliders.iter().filter_map(|(handle, collider)| {
+        let named_colliders: Vec<_> = if self.rows.is_empty() {
+            Vec::new()
+        } else { cw.physics.colliders.iter().filter_map(|(handle, collider)| {
             if !collider.collision_groups().memberships.contains(layer::VEHICLE) { return None; }
             let (id, _, _) = cw.contact_traffic.driver_of(handle)?;
             self.rows.iter().any(|row| row.source.is_some_and(|s| s.id == id)).then_some((id, handle))
-        }).collect();
+        }).collect() };
         let contacts = |collider| {
             let mut all = 0;
             let mut vehicles = 0;
@@ -272,11 +274,14 @@ fn wheel_rows(agent: &GpuAgent, model: &GpuModel, vp: &glam::Mat4, eye: Vec3, si
         let axle = rotation * (steer * Vec3::X);
         let down = radial_down(axle)?;
         let rim = center + down * radius;
+        if !rim.is_finite() { return None; }
         let r = rim.as_dvec3();
         let ground_y = cw.surface_below(r.x, r.z, r.y + 0.30);
         let ground = glam::DVec3::new(r.x, ground_y, r.z).as_vec3();
+        if !ground.is_finite() { return None; }
+        let wheel = ["FL","FR","RL","RR"][i];
         rows.push(json!({
-            "wheel":["FL","FR","RL","RR"][i], "pivot_m":center.to_array(),"radius_m":radius,
+            "wheel":wheel, "pivot_m":center.to_array(),"radius_m":radius,
             "estimated_tread_bottom_m":rim.to_array(),"support_point_m":ground.to_array(),
             "signed_tread_support_gap_m":r.y - ground_y,
             "pivot_projection":project(vp, eye, size, center),
