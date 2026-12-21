@@ -542,6 +542,19 @@ mod tests {
         use crate::appearance::{building_appearance, pack_appearance, sill_rhythm};
         use crate::pcg::opening_trim::stamp;
         let (mut plan, frame, selected) = eight_storey_plan(10., vec![3.2; 8]);
+        // Supply the planner a blind return made of actual storey boxes.
+        // The generic default side also contains entries and can use one
+        // uninterrupted panel, neither of which is a registered band.
+        let edge = frame.edges.iter().find(|e| !selected.contains(&e.index)).unwrap();
+        let side = plan.edges.iter_mut().find(|e| e.index == edge.index).unwrap();
+        side.openings.clear();
+        plan.parts.retain(|p| p.edge != Some(edge.index));
+        for floor in plan.storeys.clone() {
+            let band = crate::elevation::PartArgs::new(
+                "wall", "wall", 0., edge.length, plan.base_y + floor.y0, plan.base_y + floor.y1, -0.2, 0.,
+            ).edge(edge.index).storey(floor.index as i64);
+            plan.add_box(&edge.basis, band).unwrap();
+        }
         let (first, pitch) = sill_rhythm(&plan);
         let appearance = building_appearance("sf-building-42", &Classified::default(), 1972.);
         let age = pack_appearance(&appearance, plan.base_y, [0., 0.], first, pitch);
