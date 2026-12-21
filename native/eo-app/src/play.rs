@@ -6537,6 +6537,7 @@ mod window {
                 self.counters.presented_frames, &cam, &g.config, &g.perf, &g.renderer,
                 self.planet.as_ref().zip(self.fly.as_ref()),
                 region_readback,
+                (&g.models, &g.props),
                 || {
                     let viewport = [g.config.width, g.config.height];
                     let mut ground = g.agents.vehicle_ground_evidence(

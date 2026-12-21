@@ -1,6 +1,7 @@
 //! One optional local editor in the play window. Only the render thread
 //! mutates the scene. Reply after present, never wait on a client.
 mod bridge;
+mod city_stream;
 mod control;
 mod editor;
 mod frame;
@@ -899,6 +900,7 @@ impl Session {
         renderer: &eo_render::Renderer,
         planet: Option<(&crate::planet::Flight, &crate::fly::FlyMode)>,
         region_readback: Option<Result<region_clusters::Readback>>,
+        city_sources: (&crate::models::ModelRuntime, &crate::props::PropsRuntime),
         vehicle_ground: impl FnOnce() -> Option<Value>,
     ) -> bool {
         self.frame = frame;
@@ -967,6 +969,7 @@ impl Session {
             readback.and_then(|r| r.finish(renderer, frame, &self.scene.revision(), cam, viewport, planet))
                 .unwrap_or_else(|error| region_clusters::Reports::unavailable(region_clusters::requests(),error))
         });
+        let mut city_sample = None;
         for mut p in self.pending.drain(..) {
             // The flight worker may have installed a new cut before begin(),
             // while the renderer still owned the previous cut. Sample after
@@ -1006,6 +1009,19 @@ impl Session {
             }
             p.data["presented_frame"] = json!(frame);
             p.data["presented_revision"] = json!(self.scene.revision());
+            city_stream::attach(
+                &mut city_sample, &p.request.command, &mut p.data,
+                offscreen && renderer.planet_scene().is_none(),
+                || {
+                    // Receipt time since the first presentation's READY marker.
+                    // This can be absent on that presentation and excludes boot.
+                    // It is not a GPU timestamp or the instant a worker finished.
+                    let elapsed = self.started.and_then(|t| u64::try_from(t.elapsed().as_micros()).ok());
+                    let mut sample = city_stream::snapshot(frame, city_sources, renderer);
+                    sample["sample_us_from_live_ready"] = json!(elapsed);
+                    sample
+                },
+            );
             #[cfg(eo_resident_host)]
             if matches!(p.request.command, Command::Status { .. }) {
                 p.data["resident"] = super::resident::status();
