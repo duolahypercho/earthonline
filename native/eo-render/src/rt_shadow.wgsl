@@ -91,10 +91,20 @@ fn rs_ray_rel(hp: vec2<i32>, vd: f32) -> vec3<f32> {
 }
 
 // ---------------------------------------------------------------------------
-// Stage 1: trace. Writes rs_out_a (vis, blocker_dist_m, 0, 0) and rs_out_b
+// Stage 1: trace. Writes rs_out_a (vis, blocker_dist_m, far vote or 0, foliage) and rs_out_b
 // (geometric normal, view depth; RS_NONE where skipped).
 // ---------------------------------------------------------------------------
 
+// sf:RT_MAP_HOLD+
+// Measure only committed opaque sun hits. Misses have distance reach,
+// and later stages assign a neighboring distance even to sunlit samples.
+fn rs_far_vote(vis: f32, blocker_m: f32) -> f32 {
+    if (!lk_regional_view() && vis == 0.0 && blocker_m < rs.fwd.w) {
+        return smoothstep(85.0, 130.0, blocker_m);
+    }
+    return 0.0;
+}
+// sf:end
 @compute @workgroup_size(8, 8)
 fn rs_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (gid.x >= rs.size.x || gid.y >= rs.size.y) {
@@ -155,7 +165,11 @@ fn rs_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     let vis = clamp(res.x, 0.0, 1.0);
     let blocker_d = clamp(res.y, 0.0, rs.fwd.w);
     let fol = clamp(res.z, 0.0, 1.0);
+// sf:RT_MAP_HOLD+
+    textureStore(rs_out_a, hp, vec4<f32>(vis, blocker_d, rs_far_vote(vis, blocker_d), fol));
+// sf:RT_MAP_HOLD-
     textureStore(rs_out_a, hp, vec4<f32>(vis, blocker_d, 0.0, fol));
+// sf:end
     textureStore(rs_out_b, hp, vec4<f32>(n, vd));
 }
 
@@ -168,7 +182,7 @@ fn rs_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
 // own position, normal and point on the solar disc) and the texel keeps their mean: the
 // shadow's edge as the full-resolution pixels see it (a thin pole's line is not missed, and
 // the composite's bilinear upsample reads a coverage, not a 2-pixel stair step).
-// Writes rs_out_a (vis, blocker_dist_m, 0, foliage) like the trace; the temporal stage reads it.
+// Writes the same channels as the trace for the temporal stage.
 // ---------------------------------------------------------------------------
 
 // The trace's sample at full-resolution pixel `px` on the texel's plane (`n0`, camera-relative
@@ -281,6 +295,9 @@ fn rs_refine(@builtin(global_invocation_id) gid: vec3<u32>) {
     var vis_lo = cur.x;
     var bd_min = select(rs.fwd.w, cur.y, cur.x < 0.99);
     var fol = cur.a;
+// sf:RT_CONTACT&RT_MAP_HOLD+
+    var far_vote = cur.b;
+// sf:RT_CONTACT+
     var cnt = 1.0;
     let offs = array<vec2<i32>, 3>(vec2<i32>(1, 0), vec2<i32>(0, 1), vec2<i32>(1, 1));
     for (var k = 0; k < 3; k++) {
@@ -295,6 +312,10 @@ fn rs_refine(@builtin(global_invocation_id) gid: vec3<u32>) {
             bd_min = min(bd_min, s.y);
         }
         fol = max(fol, s.z);
+// sf:RT_CONTACT&RT_MAP_HOLD+
+        // One vote per half texel even when several subrays hit.
+        far_vote = max(far_vote, rs_far_vote(s.x, s.y));
+// sf:RT_CONTACT+
         cnt = cnt + 1.0;
     }
     var vis = vis_sum / cnt;
@@ -317,7 +338,11 @@ fn rs_refine(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
     let out_bd = select(cur.y, bd_min, vis < 0.99);
+// sf:RT_CONTACT&RT_MAP_HOLD+
+    textureStore(rs_out_a, hp, vec4<f32>(vis, out_bd, far_vote, fol));
+// sf:RT_CONTACT&!RT_MAP_HOLD+
     textureStore(rs_out_a, hp, vec4<f32>(vis, out_bd, 0.0, fol));
+// sf:RT_CONTACT+
 }
 
 // 1 where the trace's sample at half-resolution texel `q` is sunlit (0.92 and over), else 0.
@@ -333,7 +358,8 @@ fn rs_refine_lit(q: vec2<i32>, dims: vec2<i32>) -> f32 {
 // Stage 2: temporal. Reprojects history with depth/normal rejection, clamps
 // tightly to this frame's 3x3 neighborhood (1.5 sigma intersected with [min, max])
 // and caps history on close blockers & camera velocity for zero ghost trails.
-// Channel .a carries dilated foliage-proxy crossing mask for lacy CSM leaf preservation.
+// Channel .a carries raster hold for lacy crown shadows and, optionally,
+// mixed near and distant occluders. Only positive sun lifts are affected.
 // ---------------------------------------------------------------------------
 
 @compute @workgroup_size(8, 8)
@@ -357,6 +383,10 @@ fn rs_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
     var vmax = 0.0;
     var min_bd = rs.fwd.w;
     var fol_max = cur.a;
+// sf:RT_MAP_HOLD+
+    var strongest_far = 0.0;
+    var second_far = 0.0;
+// sf:end
     var cnt = 0.0;
     for (var dy = -1; dy <= 1; dy++) {
         for (var dx = -1; dx <= 1; dx++) {
@@ -372,6 +402,14 @@ fn rs_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
                     min_bd = min(min_bd, s.y);
                 }
                 fol_max = max(fol_max, s.a);
+// sf:RT_MAP_HOLD+
+                // Require two distinct supported texels. Clamped border
+                // duplicates and the wider crown dilation below do not vote.
+                if (all(nq == hp + vec2<i32>(dx, dy))) {
+                    second_far = max(second_far, min(strongest_far, s.b));
+                    strongest_far = max(strongest_far, s.b);
+                }
+// sf:end
                 cnt = cnt + 1.0;
             }
         }
@@ -395,6 +433,12 @@ fn rs_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
     // Propagate nearby blocker distance to sunlit penumbra pixels so a-trous
     // filters both sides of a shadow edge with the true physical penumbra width.
     let eff_bd = select(min(cur.y, min_bd), cur.y, cur.x < 0.99);
+// sf:RT_MAP_HOLD+
+    // Cross-fade out before the ordinary long-blocker handoff starts.
+    // 0.35 is full positive-lift suppression in rc_upsample_shadow's consumer.
+    let near_support = select(0.0, 1.0 - smoothstep(0.0, 85.0, min_bd), min_bd > 0.0);
+    let map_hold = 0.35 * near_support * second_far;
+// sf:end
 
     var hist = vec4<f32>(0.0);
     var mom = vec4<f32>(0.0);
@@ -449,8 +493,13 @@ fn rs_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     if (!has_hist) {
+// sf:RT_MAP_HOLD+
+        textureStore(rs_out_a, hp, vec4<f32>(cur.x, eff_bd, n_var, max(fol_max, map_hold)));
+        textureStore(rs_out_m, hp, vec4<f32>(1.0, cur.x, cur.x * cur.x, fol_max));
+// sf:RT_MAP_HOLD-
         textureStore(rs_out_a, hp, vec4<f32>(cur.x, eff_bd, n_var, fol_max));
         textureStore(rs_out_m, hp, vec4<f32>(1.0, cur.x, cur.x * cur.x, eff_bd));
+// sf:end
         return;
     }
 
@@ -481,9 +530,17 @@ fn rs_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
     let m_vis2 = mix(mom.z, cur.x * cur.x, alpha);
     let temp_var = max(m_vis2 - m_vis * m_vis, 0.0);
     let out_var = select(max(temp_var, n_var * 0.35), max(temp_var, n_var), n_frames < 4.0);
+// sf:RT_MAP_HOLD+
+    // Keep only the crown in the fourth moment lane (previously a
+    // duplicate of hist.y). Never reproject last frame's mixed hold.
+    let out_fol = clamp(max(fol_max, mix(mom.w, fol_max, max(alpha, 0.45))), 0.0, 1.0);
+    textureStore(rs_out_a, hp, vec4<f32>(out_vis, out_bd, out_var, max(out_fol, map_hold)));
+    textureStore(rs_out_m, hp, vec4<f32>(n_frames, m_vis, m_vis2, out_fol));
+// sf:RT_MAP_HOLD-
     let out_fol = clamp(max(fol_max, mix(hist.a, fol_max, max(alpha, 0.45))), 0.0, 1.0);
     textureStore(rs_out_a, hp, vec4<f32>(out_vis, out_bd, out_var, out_fol));
     textureStore(rs_out_m, hp, vec4<f32>(n_frames, m_vis, m_vis2, out_bd));
+// sf:end
 }
 
 // ---------------------------------------------------------------------------

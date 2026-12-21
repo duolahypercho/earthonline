@@ -890,6 +890,9 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
             let vis_raw = clamp(s.v.r, 0.0, 1.0);
             let vis_rt_opaque = mix(1.0, vis_raw, clamp(look.key_dir.w, 0.0, 1.0));
             let vis_csm = clamp(gk.a, 0.0, 1.0);
+            // With --rt-map-hold this channel also prevents positive sun lifts from
+            // mixed distant and contact blockers on mapped city receivers. It does
+            // not weaken traced contact occlusion or hand regional light to city maps.
             // Where the primary shadow ray crossed a coarse tree-canopy proxy (`s.v.a > 0`: a
             // crown traced without its leaf cards, rt_leaf.rs; a carded crown's leaves are in
             // `vis_raw` itself), preserve CSM's crisp alpha-tested lacy leaf shadows while keeping

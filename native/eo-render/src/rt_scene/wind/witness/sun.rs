@@ -325,7 +325,7 @@ mod tests {
         for high in [false, true] {
             let f = crate::look::ShaderFeatures {
                 rt_shadows: true, rt_leaf_shadows: true, rt_wind_leaf_shadows: high,
-                rt_contact: high, source_lighting: high,
+                rt_contact: high, rt_map_hold: high, source_lighting: high,
                 ..crate::look::ShaderFeatures::NONE
             };
             crate::look::with_shader_features(f, || {

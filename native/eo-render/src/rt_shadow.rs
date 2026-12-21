@@ -857,37 +857,119 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
     }
 
     #[test]
+    fn shadow_map_hold_gpu_needs_distinct_far_and_near_support_without_retaining_stale_casters() {
+        // Exercise the selected temporal stage with deterministic ray and
+        // reprojection samples. Keep the temporal math and both outputs.
+        let features = crate::look::ShaderFeatures {
+            rt_shadows: true, rt_map_hold: true, rt_contact: true, ..crate::look::ShaderFeatures::NONE
+        };
+        let pass = crate::look::with_shader_features(features, shader_source);
+        let mut src = wgsl_functions(&[(&pass, "rs_far_vote"), (&pass, "rs_temporal")])
+            .replace("@builtin(global_invocation_id) ", "")
+            .replace("textureLoad(", "sample_input(")
+            .replace("textureStore(", "save_value(");
+        src.push_str(r#"
+struct Scene {
+    size: vec4u, fwd: vec4f, cam: vec4f, prev_cam: vec4f,
+    prev_fwd: vec4f, prev_vp: mat4x4f, params: vec4f,
+}
+var<private> rs: Scene;
+var<private> mode: u32;
+var<private> anchor: vec2i;
+var<private> value: vec4f;
+var<private> moments: vec4f;
+const rs_in_a = 0u;
+const rs_in_b = 1u;
+const rs_in_c = 2u;
+const rs_in_d = 3u;
+const rs_in_e = 4u;
+const rs_out_a = 5u;
+const rs_out_m = 6u;
+fn lk_regional_view() -> bool { return mode == 4u; }
+fn rs_pos(p: vec2i) -> vec4f { return vec4f(0., 0., 2., 1.); }
+fn save_value(i: u32, q: vec2i, z: vec4f) {
+    if (i == rs_out_a) { value = z; } else { moments = z; }
+}
+fn sample_input(i: u32, q: vec2i, mip: i32) -> vec4f {
+    let second = all(q == anchor + vec2i(0, 1));
+    if (i == rs_in_b || i == rs_in_c) {
+        return vec4f(0., 0., 1., select(2., 8., second && mode == 6u));
+    }
+    if (i == rs_in_d) { return vec4f(0., 2., 0., 0.35); }
+    if (i == rs_in_e) { return vec4f(3., 0., 0., select(0., 1., mode == 9u)); }
+    var distance = 2.;
+    if (mode == 2u || (mode < 7u && (all(q == anchor) || (second && mode != 1u && mode != 3u)))) {
+        distance = 160.;
+    }
+    let vis = select(0., 1., mode == 5u && second);
+    return vec4f(vis, distance, rs_far_vote(vis, distance), select(0.,1.,mode==8u));
+}
+@group(0) @binding(0) var<storage, read_write> results: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) gid: vec3u) {
+    mode = gid.x;
+    anchor = select(vec2i(2),vec2i(0),mode==3u);
+    rs.size = vec4u(5u, 5u, 10u, 10u);
+    rs.fwd.w = 380.;
+    rs.prev_cam.w = select(0.,1.,mode >= 7u);
+    rs.prev_vp[3].w = 1.;
+    rs.prev_fwd.z = 1.;
+    rs.params.w = 8.;
+    rs_temporal(vec3u(vec2u(anchor), 0u));
+    results[2u*mode] = value;
+    results[2u*mode+1u] = moments;
+}
+"#);
+        let Some(rows) = crate::metal_energy_tests::read_grid(src, 10, 1) else { return };
+        assert!((0.34..=0.35).contains(&rows[0][3]));
+        assert_eq!(rows[0][7], 0., "far evidence must not masquerade as crown history");
+        for i in 1..=7 {
+            // One far, all far, one repeated at border, regional, miss,
+            // discontinuity, and prior-frame far evidence with none now.
+            assert_eq!(rows[i][3], 0., "case {i}: {:?}", rows[i]);
+            assert_eq!(rows[i][7], 0.);
+        }
+        assert!(rows[7][4] > 1., "must have consumed history");
+        assert_eq!((rows[8][3], rows[8][7]), (1., 1.));
+        assert!((0.54..=0.56).contains(&rows[9][3]));
+        assert_eq!(rows[9][7], rows[9][3], "true crown history still decays");
+    }
+
+    #[test]
     fn shadow_shader_validates_across_feature_variants() {
-        for (rt_contact, rt_refine) in [(false, false), (false, true), (true, false), (true, true)] {
-            for interior_pbr in [false, true] {
-                for glass_rt in [false, true] {
-                    let f = crate::look::ShaderFeatures {
-                        rt_shadows: true,
-                        rt_contact,
-                        rt_reflect: glass_rt,
-                        glass_rt,
-                        rt_refine,
-                        supermarket: interior_pbr,
-                        interior_pbr,
-                        unified_reflect: glass_rt,
-                        ..crate::look::ShaderFeatures::NONE
-                    };
-                    let src = crate::look::with_shader_features(f, shader_source);
-                    assert!(src.contains("fn rs_trace(") && src.contains("fn rs_temporal(") && src.contains("fn rs_atrous("));
-                    assert!(src.contains("rt_sun_visibility_primary("));
-                    let m = wgpu::naga::front::wgsl::parse_str(&src)
-                        .unwrap_or_else(|e| panic!("rt_contact={rt_contact} rt_refine={rt_refine} interior_pbr={interior_pbr} glass_rt={glass_rt}: {}", e.emit_to_string(&src)));
-                    wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
-                        .validate(&m)
-                        .unwrap_or_else(|e| panic!("rt_contact={rt_contact} rt_refine={rt_refine} interior_pbr={interior_pbr} glass_rt={glass_rt}: {e:?}"));
-                    for ep in ["rs_trace", "rs_temporal", "rs_atrous"] {
-                        assert!(m.entry_points.iter().any(|e| e.name == ep), "missing entry point {ep}");
+        for rt_map_hold in [false, true] {
+            for (rt_contact, rt_refine) in [(false, false), (false, true), (true, false), (true, true)] {
+                for interior_pbr in [false, true] {
+                    for glass_rt in [false, true] {
+                        let f = crate::look::ShaderFeatures {
+                            rt_shadows: true,
+                            rt_map_hold,
+                            rt_contact,
+                            rt_reflect: glass_rt,
+                            glass_rt,
+                            rt_refine,
+                            supermarket: interior_pbr,
+                            interior_pbr,
+                            unified_reflect: glass_rt,
+                            ..crate::look::ShaderFeatures::NONE
+                        };
+                        let src = crate::look::with_shader_features(f, shader_source);
+                        assert!(src.contains("fn rs_trace(") && src.contains("fn rs_temporal(") && src.contains("fn rs_atrous("));
+                        assert!(src.contains("rt_sun_visibility_primary("));
+                        let m = wgpu::naga::front::wgsl::parse_str(&src)
+                            .unwrap_or_else(|e| panic!("rt_contact={rt_contact} rt_refine={rt_refine} interior_pbr={interior_pbr} glass_rt={glass_rt}: {}", e.emit_to_string(&src)));
+                        wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
+                            .validate(&m)
+                            .unwrap_or_else(|e| panic!("rt_contact={rt_contact} rt_refine={rt_refine} interior_pbr={interior_pbr} glass_rt={glass_rt}: {e:?}"));
+                        for ep in ["rs_trace", "rs_temporal", "rs_atrous"] {
+                            assert!(m.entry_points.iter().any(|e| e.name == ep), "missing entry point {ep}");
+                        }
+                        // (`--rt-contact`) the contact refinement only with its code compiled in
+                        assert_eq!(m.entry_points.iter().any(|e| e.name == "rs_refine"), rt_contact);
+                        assert_eq!(src.contains("// (`--rt-contact`)"), rt_contact);
                     }
-                    // (`--rt-contact`) the contact refinement only with its code compiled in
-                    assert_eq!(m.entry_points.iter().any(|e| e.name == "rs_refine"), rt_contact);
-                    assert_eq!(src.contains("// (`--rt-contact`)"), rt_contact);
                 }
-            }
+        }
         }
     }
 }

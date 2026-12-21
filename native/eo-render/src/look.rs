@@ -3026,6 +3026,8 @@ pub struct ShaderFeatures {
     /// Align previous-frame AO reprojection to its actual top-left receiver
     /// lattice (`--lf-phase-correct`, explicit and off by default).
     pub lf_phase_correct: bool,
+    /// Keep verified distant map occlusion across a traced contact shadow.
+    pub rt_map_hold: bool,
     /// Global material-class surface patina & stair wear (`--global-patina`; `SF_GLOBAL_PATINA`,
     /// `// sf:GLOBAL_PATINA+`, `// sf:GLOBAL_PATINA_ALL+`). Opt-in (`ALL` and `NONE` leave it false).
     pub global_patina: bool,
@@ -3198,6 +3200,7 @@ impl ShaderFeatures {
         dynamic_lighting: false,
         light_field: false,
         lf_phase_correct: false,
+        rt_map_hold: false,
         global_patina: false,
         ms_ggx: false,
         pbr: crate::brdf::PbrFeatures(0),
@@ -3350,6 +3353,7 @@ impl ShaderFeatures {
         dynamic_lighting: false,
         light_field: false,
         lf_phase_correct: false,
+        rt_map_hold: false,
         global_patina: false,
         ms_ggx: false,
         pbr: crate::brdf::PbrFeatures(0),
@@ -3567,6 +3571,7 @@ impl ShaderFeatures {
             dynamic_lighting: o.dynamic_lighting,
             light_field: false,
             lf_phase_correct: false,
+            rt_map_hold: false,
             global_patina: o.global_patina,
             ms_ggx: o.ms_ggx,
             pbr: o.pbr,
@@ -4285,6 +4290,7 @@ fn sf_select_full(
         "GLASS_REPROJECT" => f.glass_reproject,
         // (`--rt-contact`) the contact-true primary RT sun shadow's refinements (rt_shadow.wgsl)
         "RT_CONTACT" => f.rt_contact,
+        "RT_MAP_HOLD" => f.rt_shadows && f.rt_map_hold,
         // (`--interior-volumes`) multi-volume interior lighting: `INTERIOR_VOLUMES` in city near/blend/probe
         // and agent pipelines (excluded from props and far layer), `INTERIOR_VOLUMES_AGENTS` in `agents_draw.wgsl`
         // (matching `agents_city_source`, which clears `station`/`supermarket`/`interior_pbr`), and

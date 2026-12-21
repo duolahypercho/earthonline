@@ -273,6 +273,10 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
         json!("source lighting, registered store or service station, local lights, ray queries and a non-PT pipeline. Dedicated fallback needs --interior-pbr");
     status["launch_switches"]["rt-interior-emitters"]["specialized"] =
         json!(compiled.rt_interior_emitters_active());
+    status["launch_switches"]["rt-map-hold"]["requires"] =
+        json!(["--rt-shadows", "city sun shadow map", "ray queries"]);
+    status["launch_switches"]["rt-map-hold"]["specialized"] =
+        json!(compiled.rt_map_hold && compiled.rt_shadows && renderer.rt_shadow().is_some());
     status["launch_switches"]["rt-wardrobe"]["requires"] =
         json!("Original generated people and a ray tracing pass on a ray-query adapter");
     status["launch_switches"]["light-field-receivers"]["requires"] =
