@@ -483,7 +483,13 @@ fn traced_gi_shadows_the_lamp_not_the_receiver() {
 // conductor finish is synthetic, to put both materials at identical incidence.
 #[test]
 fn source_practical_gpu() {
-    use eo_render::shop_lights::GpuShopLight;
+    // Same equipment, registrations and expiry checks on each launch setting.
+    check_practicals(false);
+    check_practicals(true);
+}
+
+fn check_practicals(rt_interior_emitters: bool) {
+    use eo_render::shop_lights::{GpuShopLight, INTERIOR_SHADOW_FLAG, INTERIOR_TUBE_Y_KIND, INTERIOR_TUBE_Z_KIND};
     use rt_scene::{RtInteriorBox, RtInteriorLight};
     use std::f32::consts::PI;
 
@@ -498,6 +504,7 @@ fn source_practical_gpu() {
         supermarket: true,
         interior_pbr: true,
         surface_lighting: true,
+        rt_interior_emitters,
         source_lighting: true,
         ..ShaderFeatures::NONE
     };
@@ -509,7 +516,7 @@ fn source_practical_gpu() {
         let cam = Camera::new(Vec3::new(0.0, 2.5, 0.0), PI, 0.0, W as f32 / H as f32);
 
         const PROBE: &str = r#"
-@group(1) @binding(0) var<storage, read_write> result: array<vec4f, 8>;
+@group(1) @binding(0) var<storage, read_write> result: array<vec4f, 11>;
 @compute @workgroup_size(1)
 fn read_practical() {
     // The eye ray starts behind the shutter. Only the light ray can be blocked.
@@ -535,6 +542,32 @@ fn read_practical() {
     result[5] = direct;
     result[6] = vec4f(spec, rt_in_interior_lights(p));
     result[7] = vec4f(li.pos, select(0., 1., h.hit));
+    // Exercise the same helper compiled into the raster light loop.
+    result[8] = vec4f(lk_interior_diffuser_d2(0., 0.),
+        lk_interior_diffuser_d2(0.09, 1.2), lk_interior_diffuser_d2(1., 1.2),
+        lk_interior_diffuser_d2(16., 1.2));
+    result[9] = vec4f(li.dir, li.cos_outer);
+    result[10] = vec4f(li.cos_inner, li.size, 0., 0.);
+}
+
+@compute @workgroup_size(1)
+fn read_floor() {
+    // Real chamber floor at y=-3. Only the diffuse swatch is synthetic.
+    // A one-metre hit puts the refined shading point 8 mm above the plane.
+    for (var i = 0u; i < 2u; i++) {
+        let x = select(0., 5.492 * sqrt(1. / (0.45 * 0.45) - 1.), i == 1u);
+        let o = vec3f(x, -2., 4.90);
+        let d = vec3f(0., -1., 0.);
+        var h = rt_hit(o, d, 0.005, 60.);
+        h.albedo = vec3f(0.5);
+        let p = o + d * h.t + h.n * clamp(h.t * 0.008, 0.004, 0.03);
+        var spec = vec3f(0.);
+        result[i * 3u] = vec4f(h.n, select(0., h.t, h.hit));
+        result[i * 3u + 1u] = rt_eval_local_lights(p, h.n, h, -d, &spec);
+        let bounce = rt_hit_light_ex(h, o, d, 0., 60., 0., false);
+        result[i * 3u + 2u] = vec4f(bounce, rt_in_interior_lights(p));
+    }
+    result[6] = vec4f(f32(rt_local_count[0]), rt_int.light_scale.w, rt_interior_k(), rt_water.lights.x);
 }
 "#;
         let d = &ctx.device;
@@ -560,23 +593,27 @@ fn read_practical() {
             let src = with_shader_features(ShaderFeatures { source_lighting, ..features }, || {
                 rt_scene::module_source(PROBE)
             });
-            let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+            d.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("practical-hit"),
                 source: wgpu::ShaderSource::Wgsl(src.into()),
-            });
+            })
+        };
+        let pipeline = |module: &wgpu::ShaderModule, entry: &'static str| {
             d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("read-practical"),
+                label: Some(entry),
                 layout: Some(&layout),
-                module: &module,
-                entry_point: Some("read_practical"),
+                module,
+                entry_point: Some(entry),
                 compilation_options: Default::default(),
                 cache: None,
             })
         };
-        let current = compile(true);
-        let legacy = compile(false);
+        let shader = compile(true);
+        let current = pipeline(&shader, "read_practical");
+        let floor = pipeline(&shader, "read_floor");
+        let legacy = pipeline(&compile(false), "read_practical");
         let buffer = |usage| d.create_buffer(&wgpu::BufferDescriptor {
-            label: None, size: 8 * 16, usage, mapped_at_creation: false,
+            label: None, size: 11 * 16, usage, mapped_at_creation: false,
         });
         let result = buffer(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
         let staging = buffer(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ);
@@ -596,7 +633,7 @@ fn read_practical() {
             }
             enc.copy_buffer_to_buffer(&result, 0, &staging, 0, result.size());
             ctx.queue.submit([enc.finish()]);
-            bytemuck::pod_read_unaligned::<[[f32; 4]; 8]>(&read_mapped(&ctx, &staging).unwrap())
+            bytemuck::pod_read_unaligned::<[[f32; 4]; 11]>(&read_mapped(&ctx, &staging).unwrap())
         };
 
         let practical = |shadowed| interior_practical(
@@ -604,16 +641,15 @@ fn read_practical() {
         );
         let tube = practical(false);
         let hero = practical(true);
-        let dedicated = RtInteriorLight {
-            pos_range: [0.0, 2.5, 4.90, 8.0],
-            color_intensity: [1.0, 1.0, 1.0, 5000.0],
-        };
+        let dedicated = RtInteriorLight::from_shop_light(&tube).unwrap();
+        assert!(RtInteriorLight::from_shop_light(&GpuShopLight { dir: [0.0; 3], ..tube }).is_none());
+        assert!(RtInteriorLight::from_shop_light(&GpuShopLight { dir: [f32::NAN, 0.0, 1.0], ..tube }).is_none());
         let room = RtInteriorBox {
             origin_xz: [-12.0, -12.0], across_xz: [1.0, 0.0], back_xz: [0.0, 1.0],
             extent_xz: [24.0, 20.0], y_range: [1.0, 11.0],
         };
-        let check = |label: &str, lamps: &[GpuShopLight], inside: bool, extra: &[RtInteriorLight],
-                     enabled: bool, expected_cd: f32| {
+        let check_sources = |label: &str, lamps: &[GpuShopLight], inside: bool, extra: &[RtInteriorLight],
+                             enabled: bool, sources: &[(f32, f32)]| {
             scene.set_interior(inside.then_some(room), extra);
             r.look.sky.set_shop_lights(&ctx.queue, lamps);
             r.update(&ctx.queue, &cam);
@@ -626,6 +662,9 @@ fn read_practical() {
             eprintln!("{label}: list={:?} diffuse={:?} metal={:?} incident={:?}", a[2], a[3], a[4], a[5]);
             assert!(a.iter().flatten().all(|v| v.is_finite()), "{label} {a:?}");
             assert_eq!(a[7][3], 1.0, "{label} missed wall");
+            for (got, expected) in a[8].into_iter().zip([0.3725, 0.85, 1.76, 16.76]) {
+                assert!((got - expected).abs() < 1e-5, "{label} raster diffuser: {got} != {expected}");
+            }
             assert!((a[0][3] - 1.0).abs() < 1e-5 && a[0][0] > 0.5 && a[0][1] + a[0][2] < 1e-5);
             assert!(a[1][2] < -0.9999 && a[1][3] == u8::from(enabled) as f32);
             assert_eq!(a[4][3], extra.len() as f32, "{label} dedicated count");
@@ -646,6 +685,11 @@ fn read_practical() {
                     assert_eq!(a[2][2], if *l == tube { 4.0 } else { 11.0 }, "{label} tag");
                     assert_eq!(a[2][1], l.range);
                     assert_eq!(a[7][..3], l.pos);
+                    let expected = RtInteriorLight::from_shop_light(l).unwrap();
+                    assert_eq!(a[9][..3], expected.dir_pad[..3], "{label} direction");
+                    assert_eq!(a[9][3], expected.size_cone_kind[1], "{label} outer cosine");
+                    assert_eq!(a[10][0], expected.size_cone_kind[2], "{label} inner cosine");
+                    assert_eq!(a[10][1], expected.size_cone_kind[0], "{label} width");
                     assert!((a[2][0] / (k * l.candela) - 1.0).abs() < 1e-4, "{label} upload");
                 }
             } else {
@@ -654,7 +698,15 @@ fn read_practical() {
             // Analytic head-on response. The traced hit is 1 m away so the
             // refined shading point is offset 8 mm from the z=7 wall.
             let dist = 7.0_f32 - 0.008 - 4.90;
-            let irradiance = expected_cd * k * (1.0 - (dist / 8.0).powi(4)).powi(2) / dist.powi(2);
+            // Sum the expected physical sources independently of order and GPU ownership.
+            let irradiance: f32 = sources.iter().map(|&(cd, size)| {
+                let d2 = if rt_interior_emitters {
+                    dist.powi(2).max(0.04) + 0.45 * size.clamp(0.25, 1.2) + 0.22
+                } else {
+                    dist.powi(2)
+                };
+                cd * k * (1.0 - (dist / 8.0).powi(4)).powi(2) / d2
+            }).sum();
             for (c, f0) in [0.95, 0.64, 0.54].into_iter().enumerate() {
                 let diffuse = irradiance * a[0][c] / PI;
                 let metal = irradiance * f0 / (4.0 * PI * 0.5_f32.powi(4));
@@ -668,6 +720,12 @@ fn read_practical() {
             }
         };
 
+        let check = |label: &str, lamps: &[GpuShopLight], inside: bool, extra: &[RtInteriorLight],
+                     enabled: bool, expected_cd: f32| {
+            let size = lamps.first().map(|l| l.area)
+                .or_else(|| extra.first().map(|l| l.size_cone_kind[0])).unwrap_or(0.0);
+            check_sources(label, lamps, inside, extra, enabled, &[(expected_cd, size)]);
+        };
         check("empty", &[], false, &[], true, 0.0);
         check("tube", &[tube], false, &[], true, 5000.0);
         // Negative controls use the old specialization on identical GPU data.
@@ -678,8 +736,78 @@ fn read_practical() {
         check("zero range", &[GpuShopLight { range: 0.0, ..hero }], false, &[], true, 0.0);
         check("disabled", &[hero], true, &[dedicated], false, 0.0);
         check("dedicated only", &[], true, &[dedicated], true, 5000.0);
+        if rt_interior_emitters {
+            let invalid = RtInteriorLight { dir_pad: [0.0; 4], ..dedicated };
+            check("invalid dedicated direction", &[], true, &[invalid], true, 0.0);
+        }
         check("duplicate tube", &[tube], true, &[dedicated], true, 5000.0);
         check("duplicate hero", &[hero], true, &[dedicated], true, 5000.0);
+        if rt_interior_emitters {
+            let wide_hero = GpuShopLight { area: 1.2, ..hero };
+            let wide_dedicated = RtInteriorLight::from_shop_light(&wide_hero).unwrap();
+            check("wide frame", &[wide_hero], false, &[], true, 5000.0);
+            check("wide fallback", &[], true, &[wide_dedicated], true, 5000.0);
+            check("wide duplicate", &[wide_hero], true, &[wide_dedicated], true, 5000.0);
+            // Same centre, colour and range. Only the wide lamp made the frame list,
+            // at half power. The narrow lamp must survive as a dedicated fallback.
+            let dim_wide = GpuShopLight { candela: 2500.0, ..wide_hero };
+            let both = [(5000.0, 0.5), (2500.0, 1.2)];
+            check_sources("narrow first", &[dim_wide], true, &[dedicated, wide_dedicated], true, &both);
+            check_sources("wide first", &[dim_wide], true, &[wide_dedicated, dedicated], true, &both);
+            // At this head-height wall the downward fixtures have ca = 0.
+            // Validate the same authored cone on frame, dedicated-only and overlap.
+            let at_zero = |outer: f32, inner: f32| {
+                let v = (-outer / (inner - outer)).clamp(0.0, 1.0);
+                v * v * (3.0 - 2.0 * v)
+            };
+            for (kind, width, cone) in [
+                (INTERIOR_TUBE_Z_KIND, 1.2, [-0.30, 0.45]),
+                (INTERIOR_TUBE_Z_KIND, 0.16, [-0.30, 0.45]),
+                (INTERIOR_TUBE_X_KIND, 1.2, [-0.33, 0.45]),
+                (INTERIOR_TUBE_Y_KIND, 0.8, [-1.10, -0.40]),
+            ] {
+                let lamp = GpuShopLight { kind: kind | INTERIOR_SHADOW_FLAG,
+                    area: width, dir: [0.0, -1.0, 0.0], ..hero };
+                let fallback = RtInteriorLight::from_shop_light(&lamp).unwrap();
+                assert_eq!(fallback.size_cone_kind, [width, cone[0], cone[1], 11.0]);
+                let cd = lamp.candela * at_zero(cone[0], cone[1]);
+                check("authored cone frame", &[lamp], false, &[], true, cd);
+                check("authored cone fallback", &[], true, &[fallback], true, cd);
+                check("authored cone overlap", &[lamp], true, &[fallback], true, cd);
+            }
+            // A horizontal ray has cosine -0.8 for this tilted source.
+            // It sits in the cooler beam's ramp and outside the troffer.
+            for (kind, gain) in [
+                (INTERIOR_TUBE_Y_KIND, 135.0 / 343.0),
+                (INTERIOR_TUBE_Z_KIND, 0.0),
+            ] {
+                let angled = GpuShopLight {
+                    kind: kind | INTERIOR_SHADOW_FLAG,
+                    area: 0.8,
+                    dir: [0.6, 0.0, -0.8],
+                    ..hero
+                };
+                let fallback = RtInteriorLight::from_shop_light(&angled).unwrap();
+                let expected = gain * angled.candela;
+                check("oblique beam", &[angled], false, &[], true, expected);
+                check("oblique fallback", &[], true, &[fallback], true, expected);
+                check("oblique overlap", &[angled], true, &[fallback], true, expected);
+            }
+            let down = GpuShopLight { dir: [0.0, -1.0, 0.0], ..hero };
+            let down_fallback = RtInteriorLight::from_shop_light(&down).unwrap();
+            let distinct = [(hero.candela, hero.area), (down.candela * at_zero(-0.33, 0.45), down.area)];
+            // Same co-located width and colour, different physical direction.
+            // Match only the corresponding dedicated record irrespective of order.
+            check_sources("direction first", &[hero], true, &[dedicated, down_fallback], true, &distinct);
+            check_sources("direction last", &[hero], true, &[down_fallback, dedicated], true, &distinct);
+            let other = GpuShopLight { kind: INTERIOR_TUBE_Y_KIND | INTERIOR_SHADOW_FLAG, ..down };
+            let other_fallback = RtInteriorLight::from_shop_light(&other).unwrap();
+            let cones = [(down.candela * at_zero(-0.33, 0.45), down.area),
+                         (other.candela * at_zero(-1.10, -0.40), other.area)];
+            // Same direction/width/position, different emitted cone.
+            check_sources("cone first", &[down], true, &[down_fallback, other_fallback], true, &cones);
+            check_sources("cone last", &[down], true, &[other_fallback, down_fallback], true, &cones);
+        }
         check("outside room", &[hero], false, &[dedicated], true, 5000.0);
         r.rt_add(PANEL, vec![panel], PANEL_MIN, PANEL_MAX);
         check("blocked hero", &[hero], false, &[], true, 0.0);
@@ -693,6 +821,57 @@ fn read_practical() {
         r.rt_remove(PANEL);
         check("reopened", &[hero], true, &[dedicated], true, 5000.0);
         check("switched off", &[], true, &[], true, 0.0);
+
+        // At ca=1 and 0.45 the base cone is saturated. The independent
+        // reference includes a single receiver cosine, the range window,
+        // and (only for downward X/Z tubes) the retail floor lobe.
+        let floor_room = RtInteriorBox { y_range: [-3., 11.], ..room };
+        for (kind, width, retail) in [
+            (INTERIOR_TUBE_Z_KIND, 1.2, true),
+            (INTERIOR_TUBE_X_KIND | INTERIOR_SHADOW_FLAG, 1.2, true),
+            (INTERIOR_TUBE_Y_KIND, 0.8, false),
+        ] {
+            let lamp = GpuShopLight {
+                kind, dir: [0., -1., 0.], range: 15., area: width, ..tube
+            };
+            let traced = RtInteriorLight::from_shop_light(&lamp).unwrap();
+            for (frame, fallback) in [(true, false), (false, true), (true, true)] {
+                let lamps = if frame { std::slice::from_ref(&lamp) } else { &[] };
+                let extra = if fallback { std::slice::from_ref(&traced) } else { &[] };
+                scene.set_interior(Some(floor_room), extra);
+                r.look.sky.set_shop_lights(&ctx.queue, lamps);
+                r.update(&ctx.queue, &cam);
+                let mut enc = d.create_command_encoder(&Default::default());
+                r.encode(&mut enc, &out, None, &targets.depth, None);
+                ctx.queue.submit([enc.finish()]);
+                let a = read(&floor);
+                assert_eq!(a[6][0], lamps.len() as f32, "floor frame count");
+                assert_eq!(a[6][1], extra.len() as f32, "floor fallback count");
+                assert_eq!(a[6][3], 1., "RT local lights off");
+                let k = (r.look.sky.terms().unwrap().lamp_units_per_lux * 0.48) as f32;
+                assert!(k > 0. && (a[6][2] / k - 1.).abs() < 1e-5);
+                for (i, ca) in [1.0_f32, 0.45].into_iter().enumerate() {
+                    let [nx, ny, nz, depth] = a[i * 3];
+                    assert!(nx.abs() + nz.abs() < 1e-5 && ny > 0.99999 && (depth - 1.).abs() < 1e-5);
+                    let direct = a[i * 3 + 1];
+                    let bounce = a[i * 3 + 2];
+                    assert_eq!(direct[3], 1., "exactly one physical light");
+                    assert_eq!(bounce[3], 1., "outside dedicated box");
+                    let dist = (2.5 + 3. - 0.008) / ca;
+                    let mut denom = dist * dist;
+                    let mut gain = 1.;
+                    if rt_interior_emitters {
+                        denom += 0.45 * width + 0.22;
+                        if retail { gain = 0.18 + 0.82 * 1.38 * ca.powf(2.05); }
+                    }
+                    let incident = 5000. * k * gain * ca * (1. - (dist / 15.).powi(4)).powi(2) / denom;
+                    for (actual, expected) in [(direct, incident), (bounce, 0.5 * incident / PI)] {
+                        assert!(actual[..3].iter().all(|&x| (x - expected).abs() < 1e-6 + 0.001 * expected),
+                            "kind={kind} frame={frame} fallback={fallback} ca={ca} finite={rt_interior_emitters} got {actual:?}, expected {expected}");
+                    }
+                }
+            }
+        }
     });
 }
 
@@ -1211,4 +1390,165 @@ fn read_kit() {
         }
         assert!(paint[1] < 0.01, "wet intact paint must remain dielectric");
     });
+}
+
+
+// Run the real primary ReSTIR evaluator and its target PDF on the same
+// fixture coordinates. The standalone entry uses only synthetic positions,
+// no new light or visibility implementation.
+#[test]
+fn source_practical_restir_di_irradiance_and_pdf_gpu() {
+    let Some(ctx) = ray_context() else { return };
+    let features = ShaderFeatures {
+        restir_di: true, dynamic_lighting: true, radiance_cache: true,
+        supermarket: true, interior_pbr: true, source_lighting: true,
+        station_patina: true, ..ShaderFeatures::NONE
+    };
+    const PROBE: &str = r#"
+@group(0) @binding(31) var<storage, read_write> di_probe_out: array<vec4f, 28>;
+fn di_probe_case(i: u32, y: f32, ca: f32, distance: f32, radius: f32, width: f32,
+    cone: vec2f, normal: vec3f, kind: u32) {
+    let lamp = vec3f(distance * sqrt(max(1. - ca * ca, 0.)), y, 0.);
+    let world = vec3f(0., y - distance * ca, 0.);
+    let li = RtLocalLight(lamp, 910., vec3f(1.), radius,
+        vec3f(0.,-1.,0.), cone.x, cone.y, kind, width, 0.);
+    let irr = rdi_eval_irradiance(world, normal, li);
+    di_probe_out[i * 2u] = vec4f(irr, rdi_eval_p_hat(world, normal, 0.6, li));
+    di_probe_out[i * 2u + 1u] = vec4f(select(0., 1., rdi_light_eligible(li)), 0., 0., 0.);
+}
+// Two positive, co-located but differently shaped emitters. For the
+// stochastic cases the other 14 sampled candidates have zero target.
+fn di_probe_pair(i: u32, u: f32, inv_q: f32, draws: f32, overflow: bool) {
+    let lamp = vec3f(0., 4., 0.);
+    let down = vec3f(0., -1., 0.);
+    let a = RtLocalLight(lamp, 910., vec3f(1.), 9., down, -0.30, 0.45, 4u, 1.2, 0.);
+    let b = RtLocalLight(lamp, 2730., vec3f(1.), 9., down, -1.10, -0.40, 11u, 0.8, 0.);
+    let pa = rdi_eval_p_hat(vec3f(0.), -down, 0.6, a);
+    let pb = rdi_eval_p_hat(vec3f(0.), -down, 0.6, b);
+    var res = rdi_empty_reservoir();
+    rdi_initial_offer(&res, 3u, a.pos, pa, inv_q, 0.5);
+    for (var k = 2u; k < u32(draws); k++) {
+        rdi_initial_offer(&res, 8u, lamp, 0., inv_q, 0.);
+    }
+    rdi_initial_offer(&res, 9u, b.pos, pb, inv_q, u);
+    let w = rdi_initial_weight(res.weight_sum, res.p_hat, draws, overflow);
+    di_probe_out[16u + i] = vec4f(f32(res.light_idx), res.weight_sum, res.p_hat, w);
+}
+
+@compute @workgroup_size(1) fn check_di_emitters() {
+    let up = vec3f(0., 1., 0.);
+    di_probe_case(0u,4.,1.,0.3,9.,1.2,vec2f(-0.30,0.45),up,4u);
+    di_probe_case(1u,4.,0.45,4.,9.,1.2,vec2f(-0.33,0.45),up,11u);
+    di_probe_case(2u,4.,0.45,4.,7.,0.8,vec2f(-1.10,-0.40),up,4u);
+    di_probe_case(3u,0.9,1.,0.3,5.,0.16,vec2f(-0.30,0.45),up,4u);
+    di_probe_case(4u,4.,0.45,4.,9.,1.2,vec2f(-0.30,0.45),vec3f(1.,0.,0.),4u);
+    di_probe_case(5u,4.,1.,0.025,0.05,0.16,vec2f(-0.30,0.45),up,4u);
+    di_probe_case(6u,4.,-0.5,2.,9.,1.2,vec2f(-0.30,0.45),vec3f(0.,-1.,0.),4u);
+    di_probe_case(7u,4.,1.,10.,9.,1.2,vec2f(-0.30,0.45),up,4u);
+    for (var i = 0u; i < 4u; i++) {
+        let samples = array<f32, 4>(0.1, 0.5, 0.72, 0.9);
+        let u = samples[i];
+        di_probe_pair(i, u, 1., 1., false);
+        di_probe_pair(i + 4u, u, 32., 16., false);
+        di_probe_pair(i + 8u, u, 1024., 16., true);
+    }
+}
+"#;
+    let d = &ctx.device;
+    let result = d.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("DI emitter numerical result"), size: 28 * 16,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: false,
+    });
+    let staging = d.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("DI emitter numerical readback"), size: result.size(),
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    // (height, ca, distance, radius, width, outer, inner, n.y, nl)
+    let cases: [(f32,f32,f32,f32,f32,f32,f32,f32,f32); 8] = [
+        (4.,1.,0.3,9.,1.2,-0.30,0.45,1.,1.),
+        (4.,0.45,4.,9.,1.2,-0.33,0.45,1.,0.45),
+        (4.,0.45,4.,7.,0.8,-1.10,-0.40,1.,0.45),
+        (0.9,1.,0.3,5.,0.16,-0.30,0.45,1.,1.),
+        (4.,0.45,4.,9.,1.2,-0.30,0.45,0.,(1.0_f32-0.45*0.45).sqrt()),
+        (4.,1.,0.025,0.05,0.16,-0.30,0.45,1.,1.),
+        (4.,-0.5,2.,9.,1.2,-0.30,0.45,-1.,0.5),
+        (4.,1.,10.,9.,1.2,-0.30,0.45,1.,1.),
+    ];
+    let smooth = |a:f32,b:f32,x:f32| {
+        let t = ((x-a)/(b-a)).clamp(0.,1.);
+        t*t*(3.-2.*t)
+    };
+    for enabled in [false,true] {
+        let src = with_shader_features(ShaderFeatures {
+            rt_interior_emitters: enabled, ..features
+        }, eo_render::restir_di::shader_source) + PROBE;
+        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("DI real emitter evaluator"), source: wgpu::ShaderSource::Wgsl(src.into()),
+        });
+        let pipe = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("DI real emitter evaluator"), layout: None, module: &module,
+            entry_point: Some("check_di_emitters"), compilation_options: Default::default(), cache: None,
+        });
+        let bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None, layout: &pipe.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry { binding: 31, resource: result.as_entire_binding() }],
+        });
+        let mut enc=d.create_command_encoder(&Default::default());
+        {
+            let mut pass=enc.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipe);
+            pass.set_bind_group(0,&bg,&[]);
+            pass.dispatch_workgroups(1,1,1);
+        }
+        enc.copy_buffer_to_buffer(&result,0,&staging,0,result.size());
+        ctx.queue.submit([enc.finish()]);
+        let a: [[f32;4];28] = bytemuck::pod_read_unaligned(&read_mapped(&ctx,&staging).unwrap());
+        for (i,(height,ca,dist,range,width,outer,inner,ny,nl)) in cases.into_iter().enumerate() {
+            let eligible = range > if enabled { 0. } else { 0.1 };
+            let mut shape=smooth(outer,inner,ca);
+            let mut denom=(dist*dist).max(0.08);
+            if enabled {
+                denom=(dist*dist).max(0.04) + 0.45*width.clamp(0.25,1.2)+0.22;
+                if height>=1.5 && outer>=-0.7 {
+                    let floor=smooth(0.55,0.80,ny)*0.82;
+                    let ies=ca.clamp(0.,1.).powf(2.05)*1.38*smooth(0.02,0.32,ca);
+                    shape=shape*(1.-floor)+ies*floor;
+                }
+            }
+            let expected = if eligible && dist<range {
+                910.*shape*nl*(1.-(dist/range).powi(4)).powi(2)/denom
+            } else { 0. };
+            for got in a[i*2][..3].iter() {
+                assert!((*got-expected).abs() <= 1e-5 + expected*0.001,
+                    "DI case {i}, opt-in={enabled}: {got} != {expected}");
+            }
+            assert!((a[i*2][3]-0.6*expected).abs()<=1e-5+expected*0.001,
+                "target inconsistent with emitted irradiance, case {i}");
+            assert_eq!(a[i*2+1][0], if eligible {1.} else {0.}, "tile support differs, case {i}");
+        }
+        // For exact enumeration one of the two lights wins. For the two
+        // stochastic proposals account for uniform density and 16 draws.
+        // u = 0.72 lies between the point and finite replacement probabilities.
+        let common = 0.6_f32 * (1. - (4.0_f32 / 9.).powi(4)).powi(2);
+        let pa = common * 910. * if enabled { (0.18 + 0.82 * 1.38) / 16.76 } else { 1. / 16. };
+        let pb = common * 2730. / if enabled { 16.58 } else { 16. };
+        for (mode, (inv_q, draws, cap)) in [(1., 1., f32::INFINITY), (32., 16., f32::INFINITY), (1024., 16., 24.)].into_iter().enumerate() {
+            let mut winners = [false; 2];
+            for (case, u) in [0.1_f32, 0.5, 0.72, 0.9].into_iter().enumerate() {
+                let take_b = u * (pa + pb) < pb;
+                winners[take_b as usize] = true;
+                let target = if take_b { pb } else { pa };
+                let sum = inv_q * (pa + pb);
+                let expected = [if take_b { 9. } else { 3. }, sum, target, (sum / (draws * target)).min(cap)];
+                let got = a[16 + mode * 4 + case];
+                for (actual, expected) in got.into_iter().zip(expected) {
+                    assert!((actual - expected).abs() < 1e-5 + expected * 0.001,
+                        "pair mode={mode} case={case} finite={enabled}: {actual} vs {expected}");
+                }
+            }
+            assert_eq!(winners, [true, true]);
+        }
+    }
 }

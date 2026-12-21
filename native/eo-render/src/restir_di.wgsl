@@ -157,14 +157,22 @@ fn rdi_lamp_head(li: RtLocalLight) -> vec3<f32> {
     return select(li.pos, li.pos - vec3<f32>(0.0, li.size, 0.0), li.kind == 3u && li.size > 0.0);
 }
 
+// Both the tile proposal and target evaluator admit the same emitter support.
+fn rdi_light_eligible(li: RtLocalLight) -> bool {
+    if (li.kind == 5u || li.kind == 6u || li.kind == 10u) { return false; }
+// sf:RT_INTERIOR_EMITTERS+
+    if ((li.kind == 4u || li.kind == 11u) && li.cos_outer < 0.) {
+        return li.range > 0. && li.intensity > 0.;
+    }
+// sf:end
+    return !(li.range <= 0.1 || li.intensity <= 0.);
+}
+
 // Physical local-light diffuse irradiance (lux = cd / m^2) at `(world, n)` for `li`.
 // Skips synthetic bounce/signal-streak records and back-facing / out-of-range lights.
 fn rdi_eval_irradiance(world: vec3<f32>, n: vec3<f32>, li: RtLocalLight) -> vec3<f32> {
-    if (li.kind == 5u || li.kind == 6u || li.kind == 10u) {
-        return vec3<f32>(0.0);
-    }
     let rng = li.range;
-    if (rng <= 0.1 || li.intensity <= 0.0) {
+    if (!rdi_light_eligible(li)) {
         return vec3<f32>(0.0);
     }
     let dv = li.pos - world;
@@ -209,7 +217,22 @@ fn rdi_eval_irradiance(world: vec3<f32>, n: vec3<f32>, li: RtLocalLight) -> vec3
         let transom = 1.0 - 0.72 * smoothstep(0.14, 0.65, max(-l.y, 0.0));
         shape = smoothstep(-0.12, 0.72, ca) * transom * 0.62;
     }
-    if (shape <= 0.001) {
+// sf:RT_INTERIOR_EMITTERS+
+    let interior_diffuser = (li.kind == 4u || li.kind == 11u) && li.cos_outer < 0.;
+    if (interior_diffuser) {
+        d2_eff = lk_interior_diffuser_d2(d2, li.size);
+        // Match the raster and traced-hit retail lobe. Station baffles and
+        // vertical cooler tubes keep their existing separate distribution.
+        if ((SF_RADIANCE_CACHE || SF_HYBRID_REFLECT) && li.dir.y < -0.5
+            && li.cos_outer >= -0.7 && !(SF_STATION_PATINA && li.pos.y < 1.5)) {
+            shape = lk_interior_floor_shape(shape, ca, n.y);
+        }
+    }
+    let min_shape = select(0.001, 0., interior_diffuser);
+// sf:RT_INTERIOR_EMITTERS-
+    let min_shape = 0.001;
+// sf:end
+    if (shape <= min_shape) {
         return vec3<f32>(0.0);
     }
     let u = dist / rng;
@@ -223,6 +246,32 @@ fn rdi_eval_irradiance(world: vec3<f32>, n: vec3<f32>, li: RtLocalLight) -> vec3
 fn rdi_eval_p_hat(world: vec3<f32>, n: vec3<f32>, albedo_luma: f32, li: RtLocalLight) -> f32 {
     let irr = rdi_eval_irradiance(world, n, li);
     return lk_luma(irr) * albedo_luma;
+}
+
+// p_hat is the unnormalized target. The proposal is unit mass for
+// enumeration, or uniform over the tile (global list on overflow).
+fn rdi_initial_random(p_hat: f32, rng: ptr<function, u32>) -> f32 {
+    if (p_hat > 0.0) { return rdi_next_f32(rng); }
+    return 0.0;
+}
+
+fn rdi_initial_offer(res: ptr<function, DiReservoir>, idx: u32, pos: vec3f,
+                     p_hat: f32, inv_source_pdf: f32, u: f32) {
+    let w_i = p_hat * inv_source_pdf;
+    (*res).weight_sum += w_i;
+    if (w_i > 0.0 && u * (*res).weight_sum < w_i) {
+        (*res).light_idx = idx;
+        (*res).p_hat = p_hat;
+        (*res).light_pos_x = pos.x;
+        (*res).light_pos_y = pos.y;
+        (*res).light_pos_z = pos.z;
+    }
+}
+
+// Call only for a positive winning target and a nonempty draw.
+fn rdi_initial_weight(sum: f32, target_pdf: f32, draws: f32, clamp_w: bool) -> f32 {
+    let w = sum / (draws * target_pdf);
+    return select(w, min(w, RDI_OVERFLOW_W_CLAMP), clamp_w);
 }
 
 // Normal-offset + distance-adaptive slope bias to prevent light leaking through
@@ -317,7 +366,7 @@ fn restir_initial(
     if (tile_has_surf && n_lights > 0u) {
         for (var l_idx = tid; l_idx < n_lights; l_idx = l_idx + 64u) {
             let li = rt_local_lights[l_idx];
-            if (li.kind == 5u || li.kind == 6u || li.kind == 10u || li.range <= 0.1 || li.intensity <= 0.0) {
+            if (!rdi_light_eligible(li)) {
                 continue;
             }
             let closest = clamp(li.pos, tile_min, tile_max);
@@ -359,15 +408,7 @@ fn restir_initial(
             let cand_idx = rdi_tile_lights[k];
             let li = rt_local_lights[cand_idx];
             let p_hat = rdi_eval_p_hat(surf.world, surf.n, surf.albedo_luma, li);
-            let w_i = p_hat;
-            res.weight_sum = res.weight_sum + w_i;
-            if (w_i > 0.0 && rdi_next_f32(&rng) * res.weight_sum < w_i) {
-                res.light_idx = cand_idx;
-                res.p_hat = p_hat;
-                res.light_pos_x = li.pos.x;
-                res.light_pos_y = li.pos.y;
-                res.light_pos_z = li.pos.z;
-            }
+            rdi_initial_offer(&res, cand_idx, li.pos, p_hat, 1.0, rdi_initial_random(p_hat, &rng));
         }
         res.m = max(rdi.params.y, 1u);
         w_norm_denom = 1.0;
@@ -379,15 +420,7 @@ fn restir_initial(
             let cand_idx = rdi_tile_lights[rdi_next_u32(&rng) % tile_count];
             let li = rt_local_lights[cand_idx];
             let p_hat = rdi_eval_p_hat(surf.world, surf.n, surf.albedo_luma, li);
-            let w_i = p_hat * inv_source_pdf;
-            res.weight_sum = res.weight_sum + w_i;
-            if (w_i > 0.0 && rdi_next_f32(&rng) * res.weight_sum < w_i) {
-                res.light_idx = cand_idx;
-                res.p_hat = p_hat;
-                res.light_pos_x = li.pos.x;
-                res.light_pos_y = li.pos.y;
-                res.light_pos_z = li.pos.z;
-            }
+            rdi_initial_offer(&res, cand_idx, li.pos, p_hat, inv_source_pdf, rdi_initial_random(p_hat, &rng));
         }
         res.m = max(rdi.params.y, 1u);
         w_norm_denom = f32(m_draws);
@@ -399,15 +432,7 @@ fn restir_initial(
             let cand_idx = rdi_next_u32(&rng) % n_lights;
             let li = rt_local_lights[cand_idx];
             let p_hat = rdi_eval_p_hat(surf.world, surf.n, surf.albedo_luma, li);
-            let w_i = p_hat * inv_source_pdf;
-            res.weight_sum = res.weight_sum + w_i;
-            if (w_i > 0.0 && rdi_next_f32(&rng) * res.weight_sum < w_i) {
-                res.light_idx = cand_idx;
-                res.p_hat = p_hat;
-                res.light_pos_x = li.pos.x;
-                res.light_pos_y = li.pos.y;
-                res.light_pos_z = li.pos.z;
-            }
+            rdi_initial_offer(&res, cand_idx, li.pos, p_hat, inv_source_pdf, rdi_initial_random(p_hat, &rng));
         }
         res.m = max(rdi.params.y, 1u);
         w_norm_denom = f32(m_draws);
@@ -415,11 +440,7 @@ fn restir_initial(
     }
 
     if (res.light_idx != RDI_INVALID_LIGHT && res.p_hat > 1e-8 && res.m > 0u) {
-        var w_val = res.weight_sum / (w_norm_denom * res.p_hat);
-        if (clamp_w) {
-            w_val = min(w_val, RDI_OVERFLOW_W_CLAMP);
-        }
-        res.w = w_val;
+        res.w = rdi_initial_weight(res.weight_sum, res.p_hat, w_norm_denom, clamp_w);
         let winner = rt_local_lights[res.light_idx];
         let vis = rdi_visibility_ray(surf.world, surf.n, surf.view_dist, winner);
         if (vis < 0.5) {

@@ -1108,6 +1108,7 @@ impl Flags {
                 s if s == eo_landmarks::vegetation::DOLORES_PALM_RECORDS_SWITCH => {} // the Dolores palm rows as their records give them
                 "--lounge" | "--no-lounge" => args.lounge_motions = s == "--lounge",
                 "--no-chinatown" => {} // eo-kit and the props setup read this once at startup
+                "--rt-interior-emitters" | "--no-rt-interior-emitters" => {}
                 flag if crate::kit_look_switch(flag) => {} // `--stucco-variety`, `--wall-palette-v2`
                 flag if crate::street_geometry_switch(flag) => {} // `--no-road-seams`, `--no-street-ground`, `--one-ground`, ...
                 s if eo_render::street_render::SWITCHES.contains(&s) => {} // read by eo-render (street_render.rs)

@@ -253,6 +253,58 @@ pub struct RtInteriorLight {
     /// `rgb`: linear colour at unit luminance (`GpuShopLight::colour`), `w`: candela
     /// (`GpuShopLight::candela`; scaled by the shader's `rt_interior_k`).
     pub color_intensity: [f32; 4],
+    /// x: diffuser half-length (m), yz: outer/inner cone cosines, w: frame light kind.
+    pub size_cone_kind: [f32; 4],
+    /// xyz: exact shop-light emission direction, w: WGSL alignment padding.
+    pub dir_pad: [f32; 4],
+}
+
+impl RtInteriorLight {
+    /// Preserve the original point list, including its order, without
+    /// conditioning registration on fields the point shader never reads.
+    pub fn point(light: &crate::shop_lights::GpuShopLight) -> Self {
+        Self {
+            pos_range: [light.pos[0], light.pos[1], light.pos[2], light.range],
+            color_intensity: [light.colour[0], light.colour[1], light.colour[2], light.candela],
+            size_cone_kind: [0.0; 4],
+            dir_pad: [0.0; 4],
+        }
+    }
+
+    /// The dedicated fallback carries the same finite shape as the frame gather.
+    /// The cone table mirrors sky_lights.wgsl::lt_interior_shop and is checked
+    /// against real frame-light records in the GPU practical test.
+    pub fn from_shop_light(light: &crate::shop_lights::GpuShopLight) -> Option<Self> {
+        use crate::shop_lights::{
+            INTERIOR_SHADOW_FLAG, INTERIOR_SHADOW_LIGHT_KIND, INTERIOR_TUBE_X_KIND,
+            INTERIOR_TUBE_Y_KIND, INTERIOR_TUBE_Z_KIND,
+        };
+        let [outer, inner] = match light.kind & 65535 {
+            INTERIOR_TUBE_X_KIND => [-0.33, 0.45],
+            INTERIOR_TUBE_Y_KIND => [-1.10, -0.40],
+            INTERIOR_TUBE_Z_KIND => [-0.30, 0.45],
+            _ => return None,
+        };
+        let direction_length_squared: f32 = light.dir.iter().map(|v| v * v).sum();
+        if !(0.98..=1.02).contains(&direction_length_squared)
+            || !light.pos.iter().chain(&light.colour).all(|v| v.is_finite())
+            || !light.range.is_finite() || light.range <= 0.0
+            || !light.candela.is_finite() || light.candela < 0.0
+            || !light.area.is_finite() || light.area < 0.0
+        {
+            return None;
+        }
+        let frame_kind = if light.kind & INTERIOR_SHADOW_FLAG != 0 {
+            INTERIOR_SHADOW_LIGHT_KIND
+        } else {
+            4
+        };
+        Some(Self {
+            size_cone_kind: [light.area, outer, inner, frame_kind as f32],
+            dir_pad: [light.dir[0], light.dir[1], light.dir[2], 0.0],
+            ..Self::point(light)
+        })
+    }
 }
 
 /// (`--interior-pbr`) The market's oriented ground floor: `world.xz = origin_xz + across_xz * x
@@ -2014,7 +2066,7 @@ impl RtScene {
         let init_int = RtInteriorParams { light_scale: [0.0014, 0.0, 1.0, 0.0], ..Default::default() };
         let interior_bufs = (features.interior_pbr && features.supermarket).then(|| {
             let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("rt-interior-params"), contents: bytemuck::bytes_of(&init_int), usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST });
-            let zero = [RtInteriorLight { pos_range: [0.0; 4], color_intensity: [0.0; 4] }; MAX_INTERIOR_LIGHTS];
+            let zero = [RtInteriorLight { pos_range: [0.0; 4], color_intensity: [0.0; 4], size_cone_kind: [0.0; 4], dir_pad: [0.0; 4] }; MAX_INTERIOR_LIGHTS];
             let lights = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("rt-interior-lights"), contents: bytemuck::cast_slice(&zero), usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST });
             (params, lights)
         });

@@ -51,6 +51,10 @@ struct RtInteriorLight {
     pos_range: vec4<f32>,
     // rgb linear colour (unit-luminance), w candela (scaled by `rt_interior_k`)
     color_intensity: vec4<f32>,
+    // x half-length, yz outer/inner cone cosines, w frame light kind
+    size_cone_kind: vec4<f32>,
+    // xyz exact authored emission direction, w padding
+    dir_pad: vec4<f32>,
 };
 // sf:end
 
@@ -2120,7 +2124,16 @@ fn rt_mark_practical(li: RtLocalLight, count: u32, seen: ptr<function,vec2u>) {
         let word = j >> 5u;
         if (((*seen)[word] & bit) != 0u) { continue; }
         let a = rt_int_lights[j];
+// sf:SOURCE_LIGHTING&INTERIOR_PBR&RT_INTERIOR_EMITTERS+
+        // Match the physical shape and direction verbatim. The frame can change
+        // power or shadow ownership, without becoming another luminaire.
+        if (all(a.size_cone_kind.xyz == vec3f(li.size, li.cos_outer, li.cos_inner))
+            && all(a.dir_pad.xyz == li.dir)
+            && all(a.pos_range == vec4f(li.pos, li.range))
+            && all(a.color_intensity.rgb == li.color)) {
+// sf:SOURCE_LIGHTING&INTERIOR_PBR&!RT_INTERIOR_EMITTERS+
         if (all(a.pos_range == vec4f(li.pos, li.range)) && all(a.color_intensity.rgb == li.color)) {
+// sf:SOURCE_LIGHTING&INTERIOR_PBR+
             (*seen)[word] |= bit;
             return;
         }
@@ -2183,10 +2196,23 @@ fn rt_eval_local_lights(p: vec3f, n: vec3f, hit: RtHit, v: vec3f, spec: ptr<func
             let j = i - frame_count;
             if ((seen[j >> 5u] & (1u << (j & 31u))) != 0u) { continue; }
             let a = rt_int_lights[j];
+// sf:SOURCE_LIGHTING&INTERIOR_PBR&RT_INTERIOR_EMITTERS+
+            let direction = a.dir_pad.xyz;
+            let shape = a.size_cone_kind;
+            let direction_length_squared = dot(direction, direction);
+            if (!(direction_length_squared >= 0.98 && direction_length_squared <= 1.02
+                && shape.x >= 0. && shape.x <= 3.4028234e38
+                && shape.y >= -1.10 && shape.y < 0. && shape.z > shape.y && shape.z <= 1.
+                && (shape.w == 4. || shape.w == 11.))) { continue; }
+            let cd = a.color_intensity.w * rt_interior_k() * interior_weight;
+            li = RtLocalLight(a.pos_range.xyz, cd, a.color_intensity.rgb, a.pos_range.w,
+                direction, shape.y, shape.z, u32(shape.w), shape.x, 0.);
+// sf:SOURCE_LIGHTING&INTERIOR_PBR&!RT_INTERIOR_EMITTERS+
             let overhead = a.pos_range.y > rt_int.y_active.x + 2.45;
             let cd = a.color_intensity.w * rt_interior_k() * interior_weight;
             li = RtLocalLight(a.pos_range.xyz, cd, a.color_intensity.rgb, a.pos_range.w,
                 vec3f(0.,-1.,0.), select(-2., -0.30, overhead), select(-1., 0.45, overhead), 4u, 0., 0.);
+// sf:SOURCE_LIGHTING&INTERIOR_PBR+
         }
 // sf:!SOURCE_LIGHTING|!INTERIOR_PBR+
         let li = rt_fetch_local_light(i);
@@ -2243,6 +2269,11 @@ fn rt_eval_local_lights(p: vec3f, n: vec3f, hit: RtHit, v: vec3f, spec: ptr<func
             d2_eff = d2c + 2.40 * s_area + 4.80;
 // sf:end
         }
+// sf:RT_INTERIOR_EMITTERS+
+        if ((li.kind == 4u || li.kind == 11u) && li.cos_outer < 0.0) {
+            d2_eff = lk_interior_diffuser_d2(d2, li.size);
+        }
+// sf:end
         if (nl <= 0.0) {
             continue;
         }
@@ -2268,6 +2299,13 @@ fn rt_eval_local_lights(p: vec3f, n: vec3f, hit: RtHit, v: vec3f, spec: ptr<func
         } else if (li.kind == 5u) {
             // Pavement bounce: attenuated slightly so `mb` multi-bounce does not double-count it.
             shape = shape * 0.55;
+        }
+// sf:RT_INTERIOR_EMITTERS+
+        // Keep the station's separate baffle treatment out of the retail lobe.
+        if ((SF_RADIANCE_CACHE || SF_HYBRID_REFLECT) && (li.kind == 4u || li.kind == 11u)
+            && li.dir.y < -0.5 && li.cos_outer < 0. && li.cos_outer >= -0.7
+            && !(SF_STATION_PATINA && li.pos.y < 1.5)) {
+            shape = lk_interior_floor_shape(shape, ca, n.y);
         }
 // sf:SOURCE_LIGHTING+
         if (shape <= 0.) { continue; }

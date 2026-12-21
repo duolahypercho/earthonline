@@ -341,12 +341,19 @@ fn supermarket_rt_interior(sm: &crate::supermarket::Supermarket, lights: &[eo_re
         extent_xz: [24.0, 24.0],
         y_range: [l.floor_y as f32, l.ceiling_y as f32],
     };
-    let lights = lights
+    (enclosure, supermarket_rt_lights(lights))
+}
+
+fn supermarket_rt_lights(lights: &[eo_render::shop_lights::GpuShopLight]) -> Vec<eo_render::rt_scene::RtInteriorLight> {
+    use eo_render::rt_scene::RtInteriorLight;
+    let finite = eo_render::look::shader_features().rt_interior_emitters_active();
+    lights
         .iter()
+        .filter_map(|light| {
+            if finite { RtInteriorLight::from_shop_light(light) } else { Some(RtInteriorLight::point(light)) }
+        })
         .take(eo_render::rt_scene::MAX_INTERIOR_LIGHTS)
-        .map(|g| eo_render::rt_scene::RtInteriorLight { pos_range: [g.pos[0], g.pos[1], g.pos[2], g.range], color_intensity: [g.colour[0], g.colour[1], g.colour[2], g.candela] })
-        .collect();
-    (enclosure, lights)
+        .collect()
 }
 
 /// Convert a renderer-agnostic `eo_landmarks::lights::InteriorVolumeSpec` (Golden Gate Toll Plaza,
@@ -882,6 +889,8 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     features.far_city |= eo_render::facade::far_city_from_args(); // (`--far-city`: no runtime gate, so only with its switch)
     // (`--rt-gi`, `--rt-reflect`, `--path-trace`, `--realtime-pt`) only on a device with ray queries; otherwise off, the frame as before, and one line saying so.
     resolve_ray_features(args, &mut features, ctx.ray_query);
+    features.rt_interior_emitters = crate::last_switch("rt-interior-emitters").unwrap_or(false)
+        && ctx.ray_query && args.look.rt_local_lights;
     let profiled = set.materials.profiles_for_upload(
         materials, features, ctx.ray_query, args.msaa, debug_ids,
     );
@@ -3189,6 +3198,102 @@ mod supermarket_light_tests {
     /// unit luminance (the troffers neutral, the pendants warm, the coolers cool), every one a
     /// market practical to the gather.
     #[test]
+    fn bay_market_manifest_cones_transfer_all_37_practicals() {
+        // The checked-in source manifest contains no optical direction vector.
+        // Its kind is converted by the real shop-light loader below.
+        let manifest: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../public/assets/buildings/supermarket/bay-market.provenance.json"
+        )).unwrap();
+        let entries = manifest["practical_lights"].as_array().unwrap();
+        assert_eq!(entries.len(), 37);
+        let lights: Vec<PracticalLight> = entries.iter().map(|l| {
+            let triplet = |key: &str| std::array::from_fn(|i| l[key][i].as_f64().unwrap() as f32);
+            PracticalLight {
+                position: Vec3::from_array(triplet("pos")),
+                color: triplet("color"),
+                intensity: l["intensity"].as_f64().unwrap() as f32,
+                radius_m: l["radius_m"].as_f64().unwrap() as f32,
+                kind: l["kind"].as_str().unwrap().to_owned(),
+            }
+        }).collect();
+        use super::supermarket_rt_lights;
+        use eo_render::look::{ShaderFeatures, with_shader_features};
+        use eo_render::rt_scene::{MAX_INTERIOR_LIGHTS, RtInteriorLight};
+
+        let active = ShaderFeatures {
+            rt_interior_emitters: true, source_lighting: true, supermarket: true,
+            interior_pbr: true, dynamic_lighting: true, radiance_cache: true,
+            rt_reflect: true, hybrid_reflect: true, restir_di: true,
+            ..ShaderFeatures::NONE
+        };
+        let (gpu, uploaded) = with_shader_features(active, || {
+            let frame = supermarket_shop_lights_from(&lights);
+            let traced = supermarket_rt_lights(&frame);
+            (frame, traced)
+        });
+        assert_eq!(gpu.len(), entries.len());
+        assert_eq!(uploaded.len(), gpu.len());
+        let mut counts = [0, 0];
+        for ((l, frame), record) in lights.iter().zip(&gpu).zip(&uploaded) {
+            let (width, cone, family) = match l.kind.as_str() {
+                "cooler_cool" => (0.8, [-1.10, -0.40], 1),
+                "pendant_warm" => (0.16, [-0.30, 0.45], 0),
+                "troffer_z" | "gallery_warm" | "undershelf_led" => (1.2, [-0.30, 0.45], 0),
+                _ => panic!("unexpected fixture {}", l.kind),
+            };
+            let traced = eo_render::rt_scene::RtInteriorLight::from_shop_light(frame).unwrap();
+            assert_eq!(*record, traced);
+            assert_eq!(record.pos_range, [frame.pos[0], frame.pos[1], frame.pos[2], frame.range]);
+            assert_eq!(traced.dir_pad[..3], [0.0, -1.0, 0.0]);
+            assert_eq!(traced.size_cone_kind, [width, cone[0], cone[1], 4.0]);
+            assert_eq!(traced.color_intensity, [frame.colour[0], frame.colour[1], frame.colour[2], frame.candela]);
+            counts[family] += 1;
+        }
+        assert_eq!(counts, [33, 4]);
+        let alternate = eo_render::shop_lights::GpuShopLight { dir: [0.0; 3], ..gpu[0] };
+        let point = eo_render::rt_scene::RtInteriorLight::point(&alternate);
+        assert_eq!(point, eo_render::rt_scene::RtInteriorLight::point(&gpu[0]));
+        assert!(eo_render::rt_scene::RtInteriorLight::from_shop_light(&alternate).is_none());
+
+        // A malformed direction must not consume a finite slot. Legacy uploads
+        // ignore that field and retain the first physical records in order.
+        let mut crowded = vec![alternate];
+        crowded.extend(gpu.iter().copied().cycle().take(MAX_INTERIOR_LIGHTS + 1));
+        let finite: Vec<_> = uploaded.iter().copied().cycle().take(MAX_INTERIOR_LIGHTS).collect();
+        for features in [active, ShaderFeatures { restir_di: false, ..active }] {
+            with_shader_features(features, || assert_eq!(supermarket_rt_lights(&crowded), finite));
+        }
+        for features in [
+            ShaderFeatures { rt_interior_emitters: false, ..active },
+            ShaderFeatures { source_lighting: false, ..active },
+            ShaderFeatures { supermarket: false, ..active },
+            ShaderFeatures { pt_restir_di: true, restir_di: false, ..active },
+            ShaderFeatures { path_trace: true, restir_di: false, ..active },
+        ] {
+            with_shader_features(features, || {
+                let legacy = supermarket_rt_lights(&crowded);
+                assert_eq!(legacy.len(), MAX_INTERIOR_LIGHTS);
+                for (record, frame) in legacy.iter().zip(&crowded) {
+                    assert_eq!(*record, RtInteriorLight::point(frame));
+                    assert_eq!(record.size_cone_kind, [0.; 4]);
+                    assert_eq!(record.dir_pad, [0.; 4]);
+                }
+            });
+        }
+        // The low gallery light, cooler and shelf differ from the ceiling
+        // fixtures. Pin their measured inputs and independently scaled powers.
+        for (index, kind, cd) in [
+            (18, "gallery_warm", 975.0),
+            (19, "cooler_cool", 468.0),
+            (29, "undershelf_led", 338.0),
+        ] {
+            assert_eq!(lights[index].kind, kind);
+            let source = eo_render::rt_scene::RtInteriorLight::from_shop_light(&gpu[index]).unwrap();
+            assert!((source.color_intensity[3] - cd).abs() < 1e-3, "{kind} candela");
+        }
+    }
+
+    #[test]
     fn the_practicals_encode_their_tubes() {
         let light = |x: f32, color: [f32; 3], intensity: f32, radius_m: f32, kind: &str| PracticalLight { position: Vec3::new(x, 4.0, 2.0), color, intensity, radius_m, kind: kind.into() };
         let lights = [
@@ -3203,6 +3308,15 @@ mod supermarket_light_tests {
         let kinds: Vec<(u32, f32)> = gpu.iter().map(|l| (l.kind, l.area)).collect();
         assert_eq!(kinds, [(INTERIOR_TUBE_Z_KIND, 1.2), (INTERIOR_TUBE_Z_KIND, 1.2), (INTERIOR_TUBE_X_KIND, 1.2), (INTERIOR_TUBE_Y_KIND, 0.8), (INTERIOR_TUBE_Z_KIND, 0.16), (INTERIOR_TUBE_Z_KIND, 1.2)]);
         assert!(gpu.iter().all(is_interior));
+        let cones = [
+            [-0.30, 0.45], [-0.30, 0.45], [-0.33, 0.45],
+            [-1.10, -0.40], [-0.30, 0.45], [-0.30, 0.45],
+        ];
+        for (l, cone) in gpu.iter().zip(cones) {
+            let traced = eo_render::rt_scene::RtInteriorLight::from_shop_light(l).unwrap();
+            assert_eq!(traced.dir_pad[..3], l.dir);
+            assert_eq!(traced.size_cone_kind, [l.area, cone[0], cone[1], 4.0]);
+        }
         for l in &gpu {
             let lum = 0.2126 * l.colour[0] + 0.7152 * l.colour[1] + 0.0722 * l.colour[2];
             assert!((lum - 1.0).abs() < 1e-4, "{lum}");

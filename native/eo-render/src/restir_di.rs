@@ -732,6 +732,12 @@ mod tests {
             ("none", crate::look::ShaderFeatures::NONE),
             ("restir_only", crate::look::ShaderFeatures { restir_di: true, ..crate::look::ShaderFeatures::NONE }),
             ("all_plus_restir", crate::look::ShaderFeatures { restir_di: true, ..crate::look::ShaderFeatures::ALL }),
+            ("market_source_restir", crate::look::ShaderFeatures {
+                restir_di: true, rt_interior_emitters: true, source_lighting: true,
+                supermarket: true, interior_pbr: true, station_patina: true,
+                dynamic_lighting: true, radiance_cache: true,
+                ..crate::look::ShaderFeatures::NONE
+            }),
             (
                 "realtime_gi_plus_restir",
                 crate::look::ShaderFeatures {

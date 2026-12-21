@@ -1037,8 +1037,7 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
             // Finite luminaire diffuser size: softens extreme `1/d^2` grazing hotspots on adjacent
             // ceiling panels/soffits (e.g. car-wash tunnel ceiling & canopy fascia) while preserving
             // full illuminance at floor/pump distance (`d >= 2.5 m`).
-            let diff_r = clamp(li.size, 0.25, 1.2);
-            d2_eff = d2 + 0.45 * diff_r + 0.22;
+            d2_eff = lk_interior_diffuser_d2(d2_raw, li.size);
         }
 // sf:GARAGE_LIGHTS+
         if (gl_soffit_wash) {
@@ -1074,12 +1073,7 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
             }
             e = li.intensity * cone_dir * w2 / d2_eff * nl;
         } else if ((SF_RADIANCE_CACHE || SF_HYBRID_REFLECT) && interior_diffuser && li.dir.y < -0.5 && li.cos_outer >= -0.7) {
-            // IES parabolic downlight shaping for non-station interior diffusers (lobbies, arcades,
-            // retail bays) so horizontal floors receive rhythmic pools rather than a flat wash.
-            let ca_p = clamp(ca, 0.0, 1.0);
-            let ies_pool = pow(ca_p, 2.05) * 1.38 * smoothstep(0.02, 0.32, ca);
-            let floor_w = smoothstep(0.55, 0.80, n.y);
-            let shaped = mix(shape, ies_pool, floor_w * 0.82);
+            let shaped = lk_interior_floor_shape(shape, ca, n.y);
             e = li.intensity * shaped * w2 / d2_eff * nl;
         }
 // sf:end

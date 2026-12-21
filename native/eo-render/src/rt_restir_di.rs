@@ -580,6 +580,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pt_modes_preserve_practical_ownership_and_shader() {
+        use crate::look::{ShaderFeatures, with_shader_features};
+        let high = ShaderFeatures {
+            rt_interior_emitters: true, source_lighting: true, supermarket: true,
+            interior_pbr: true, station_patina: true, radiance_cache: true,
+            dynamic_lighting: true, restir_di: true,
+            ..ShaderFeatures::NONE
+        };
+        assert!(high.rt_interior_emitters_active());
+        assert!(!ShaderFeatures { supermarket: false, ..high }.rt_interior_emitters_active());
+        assert!(!ShaderFeatures { source_lighting: false, ..high }.rt_interior_emitters_active());
+        for mode in [
+            ShaderFeatures { pt_restir_di: true, restir_di: false, ..high },
+            ShaderFeatures { path_trace: true, ..high },
+            ShaderFeatures { pt_specular: true, ..high },
+            ShaderFeatures { pt_reference: true, ..high },
+            ShaderFeatures { restir_gi: true, ..high },
+            ShaderFeatures { sharc: true, ..high },
+            ShaderFeatures {
+                path_trace: true, pt_restir_di: true, restir_di: false,
+                pt_specular: true, sharc: true, restir_gi: true, ..high
+            },
+        ] {
+            assert!(!mode.rt_interior_emitters_active());
+            let legacy = ShaderFeatures { rt_interior_emitters: false, ..mode };
+            let src = with_shader_features(mode, shader_source);
+            assert!(src == with_shader_features(legacy, shader_source), "changed PT shader");
+            if mode.pt_restir_di {
+                let m = wgpu::naga::front::wgsl::parse_str(&src)
+                    .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+                wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
+                    .validate(&m).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+            }
+        }
+    }
+
+    #[test]
     fn restir_di_shader_validates_and_matches_uniform_size() {
         use crate::look::{ShaderFeatures, with_shader_features};
         for interior_pbr in [false, true] {

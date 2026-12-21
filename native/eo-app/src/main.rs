@@ -1755,6 +1755,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--capture-lock" | "--no-capture-lock" => {} // read by bench/shots.rs (a shot's packs from empty arenas, its people built step by step)
             "--enclosed-light" | "--no-enclosed-light" => {}
             "--source-lighting" | "--no-source-lighting" => {}
+            "--rt-interior-emitters" | "--no-rt-interior-emitters" => {}
             "--lamp-ownership" | "--no-lamp-ownership" | "--far-lamp-photometry" | "--no-far-lamp-photometry" => {}
             "--pool-return" | "--no-pool-return" | "--cluster-fit" | "--no-cluster-fit" | "--true-lamp-colour" | "--no-true-lamp-colour" => {}
             "--visible-bounce" | "--no-visible-bounce" => {}
@@ -2114,6 +2115,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --ground-transport  Combine measured bounce, sky transport and wall coverage (--no-ground-transport restores defaults)\n\
     --visible-bounce   Avoid adding street light twice in covered areas (--no-visible-bounce restores default)\n\
     --source-lighting   Use source-driven lighting and visible sky fill (--no-source-lighting restores default)\n\
+    --rt-interior-emitters  With --source-lighting outside PT modes, trace shared diffuser widths and cones (--no-rt-interior-emitters restores point falloff)\n\
     --lamp-ownership    With --source-lighting, show each street lamp's lens once, by the brighter of the near and far lamp draws (--no-lamp-ownership restores default)\n\
     --far-lamp-photometry   Parsed and reported; changes nothing (its first law was taken out)\n\
     --pool-return       With --source-lighting, light walls past the near lamps by the street's return of its lamp pools (--no-pool-return restores default)\n\
@@ -5733,7 +5735,11 @@ mod tests {
             normal.props2.leaf_pbr, normal.look.nature & eo_render::look::NATURE_LAWN_PATTERN != 0, normal.look.turf_sward, sky.rt_gi, sky.path_trace);
         assert!(sky.rt_gi && !sky.path_trace);
         assert!(!super::parse_args_from(&["--play-look".into(), "--no-realtime-gi".into()]).unwrap().look.lighting.rt_gi);
-        for form in ["--source-lighting", "--no-source-lighting", "--lamp-ownership", "--no-lamp-ownership", "--far-lamp-photometry", "--no-far-lamp-photometry", "--pool-return", "--no-pool-return", "--cluster-fit", "--no-cluster-fit", "--true-lamp-colour", "--no-true-lamp-colour","--visible-bounce", "--no-visible-bounce", "--sky-transport", "--no-sky-transport", "--shadow-grain", "--no-shadow-grain", "--gi-visibility", "--no-gi-visibility", "--contact-visibility", "--no-contact-visibility", "--night-sky", "--no-night-sky", "--cache-precision", "--no-cache-precision", "--cache-visibility", "--no-cache-visibility", "--stable-shadows", "--no-stable-shadows", "--daylight-highlights", "--no-daylight-highlights", "--shade-tone", "--no-shade-tone", "--continuous-surfaces", "--no-continuous-surfaces", "--coit-openings", "--no-coit-openings", "--civic-entrance", "--no-civic-entrance", "--dome-cladding", "--no-dome-cladding", "--tunnel-portal-exposure", "--no-tunnel-portal-exposure", "--physical-portal-sky", "--no-physical-portal-sky", "--no-tunnel-portal-sky", "--tunnel-portal-sky", "--tunnel-lamps", "--no-tunnel-lamps", "--light-samples", "--no-light-samples", "--enclosed-light", "--no-enclosed-light", "--physical-materials", "--no-physical-materials", "--surface-lighting", "--no-surface-lighting", "--water-reprojection", "--no-water-reprojection"] {
+        for form in ["--rt-interior-emitters", "--no-rt-interior-emitters"] {
+            crate::ui::census_parse(form).unwrap();
+            assert!(crate::play::parse_play_for_test(&["--play".into(), form.into()]).is_ok());
+        }
+        for form in ["--source-lighting", "--no-source-lighting", "--rt-interior-emitters", "--no-rt-interior-emitters", "--lamp-ownership", "--no-lamp-ownership", "--far-lamp-photometry", "--no-far-lamp-photometry", "--pool-return", "--no-pool-return", "--cluster-fit", "--no-cluster-fit", "--true-lamp-colour", "--no-true-lamp-colour","--visible-bounce", "--no-visible-bounce", "--sky-transport", "--no-sky-transport", "--shadow-grain", "--no-shadow-grain", "--gi-visibility", "--no-gi-visibility", "--contact-visibility", "--no-contact-visibility", "--night-sky", "--no-night-sky", "--cache-precision", "--no-cache-precision", "--cache-visibility", "--no-cache-visibility", "--stable-shadows", "--no-stable-shadows", "--daylight-highlights", "--no-daylight-highlights", "--shade-tone", "--no-shade-tone", "--continuous-surfaces", "--no-continuous-surfaces", "--coit-openings", "--no-coit-openings", "--civic-entrance", "--no-civic-entrance", "--dome-cladding", "--no-dome-cladding", "--tunnel-portal-exposure", "--no-tunnel-portal-exposure", "--physical-portal-sky", "--no-physical-portal-sky", "--no-tunnel-portal-sky", "--tunnel-portal-sky", "--tunnel-lamps", "--no-tunnel-lamps", "--light-samples", "--no-light-samples", "--enclosed-light", "--no-enclosed-light", "--physical-materials", "--no-physical-materials", "--surface-lighting", "--no-surface-lighting", "--water-reprojection", "--no-water-reprojection"] {
             assert!(super::parse_args_from(&[form.into()]).is_ok(), "{form}");
             assert!(super::parse_args_from(&[form.into(), "--play-look".into(), "--path-trace".into()]).is_ok(), "{form} with tracing");
             assert!(crate::net::parse_connect_for_test(&["--connect".into(), "local".into(), form.into()]).is_ok(), "{form} with --connect");

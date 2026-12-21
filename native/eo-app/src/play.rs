@@ -1709,6 +1709,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--light-samples" | "--no-light-samples" => {}
             "--enclosed-light" | "--no-enclosed-light" => {}
             "--source-lighting" | "--no-source-lighting" => {}
+            "--rt-interior-emitters" | "--no-rt-interior-emitters" => {}
             "--lamp-ownership" | "--no-lamp-ownership" | "--far-lamp-photometry" | "--no-far-lamp-photometry" => {}
             "--pool-return" | "--no-pool-return" | "--cluster-fit" | "--no-cluster-fit" | "--true-lamp-colour" | "--no-true-lamp-colour" => {}
             "--visible-bounce" | "--no-visible-bounce" => {}

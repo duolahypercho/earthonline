@@ -2893,6 +2893,8 @@ pub struct ShaderFeatures {
     pub enclosed_light: bool,
     /// Draw direct light from the solar or lunar key and active emitter records.
     pub source_lighting: bool,
+    /// Trace the finite emitters in a registered shop scene with source lighting.
+    pub rt_interior_emitters: bool,
     /// (`--lamp-ownership`) Each static lamp shows its lens once, by the draw
     /// that showed more of it: the near lens up close, the far sprite from
     /// where it is the brighter (hlod_lights.rs `far_draws_lens`). Works only
@@ -3141,6 +3143,7 @@ impl ShaderFeatures {
         anamorphic: false,
         enclosed_light: false,
         source_lighting: false,
+        rt_interior_emitters: false,
         lamp_ownership: false,
         far_lamp_photometry: false,
         pool_return: false,
@@ -3289,6 +3292,7 @@ impl ShaderFeatures {
         anamorphic: false,
         enclosed_light: false,
         source_lighting: false,
+        rt_interior_emitters: false,
         lamp_ownership: false,
         far_lamp_photometry: false,
         pool_return: false,
@@ -3501,6 +3505,7 @@ impl ShaderFeatures {
             anamorphic: o.anamorphic && o.look.is_cinematic() && o.sky.cine_camera,
             enclosed_light: false,
             source_lighting: false,
+            rt_interior_emitters: false,
             lamp_ownership: false,
             far_lamp_photometry: false,
             pool_return: false,
@@ -3577,6 +3582,15 @@ impl ShaderFeatures {
     /// both `interior_pbr` and `supermarket` are active.
     pub fn interior_volumes_active(&self) -> bool {
         self.interior_volumes || self.station || self.house_cycles_pbr || (self.interior_pbr && self.supermarket)
+    }
+
+    /// Share the frame-light diffuser model across primary ReSTIR DI, ray
+    /// hits and the dedicated shop upload. PT has its own light enumeration
+    /// and keeps its original profile until ownership is unified there.
+    pub fn rt_interior_emitters_active(&self) -> bool {
+        self.rt_interior_emitters && self.source_lighting && self.supermarket
+            && !(self.path_trace || self.pt_restir_di || self.pt_specular
+                || self.pt_reference || self.sharc || self.restir_gi)
     }
 
     /// Whether the per-lamp ownership bits are compiled in (`--lamp-ownership`):
@@ -4282,6 +4296,7 @@ fn sf_select_full(
         // `PHOTOREAL_CITY`: city near/blend/post/AO only, stripped from props/agents base/far hlod for Metal IR headroom)
         "ENCLOSED_LIGHT" => f.enclosed_light,
         "SOURCE_LIGHTING" => f.source_lighting,
+        "RT_INTERIOR_EMITTERS" => f.rt_interior_emitters_active() && weather_fx_floor,
         "LAMP_OWNERSHIP" => f.lamp_ownership_active(),
         "FAR_LAMP_PHOTOMETRY" => f.far_lamp_photometry_active(),
         "POOL_RETURN" => f.pool_return_active(),

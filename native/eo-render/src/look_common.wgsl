@@ -421,6 +421,25 @@ fn lk_smooth(e0: f32, e1: f32, x: f32) -> f32 {
     return t * t * (3.0 - 2.0 * t);
 }
 
+// sf:SUPERMARKET+
+// Shared finite-size diffuser attenuation for interior practical lights.
+// The near distance floor is for attenuation, not for the cone or range.
+fn lk_interior_diffuser_d2(distance_squared: f32, size: f32) -> f32 {
+    return max(distance_squared, 0.04) + 0.45 * clamp(size, 0.25, 1.2) + 0.22;
+}
+// sf:end
+
+// sf:SUPERMARKET|INTERIOR_VOLUMES+
+// Raster's existing retail lobe concentrates overhead spill on horizontal
+// receivers. Callers retain their own lamp visibility and cosine factors.
+fn lk_interior_floor_shape(shape: f32, ca: f32, normal_y: f32) -> f32 {
+    let ca_p = clamp(ca, 0.0, 1.0);
+    let ies_pool = pow(ca_p, 2.05) * 1.38 * smoothstep(0.02, 0.32, ca);
+    let floor_w = smoothstep(0.55, 0.80, normal_y);
+    return mix(shape, ies_pool, floor_w * 0.82);
+}
+// sf:end
+
 // Preetham extinction for a view elevation (`preethamRow`).
 fn lk_fex(dy: f32) -> vec3<f32> {
     let up = max(dy, 0.0);

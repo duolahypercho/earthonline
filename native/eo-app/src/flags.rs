@@ -151,6 +151,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--rt-wardrobe".into(), "--no-rt-wardrobe".into()));
     registered.insert(("--people-wardrobe".into(), "--no-people-wardrobe".into()));
     registered.insert(("--metahuman-trace-pose".into(), "--no-metahuman-trace-pose".into()));
+    registered.insert(("--rt-interior-emitters".into(), "--no-rt-interior-emitters".into()));
     registered.insert(("--kit-wall-datum".into(), "--no-kit-wall-datum".into()));
     registered.insert(("--virtual-texturing".into(), "--no-virtual-texturing".into()));
     registered.insert(("--virtual-texturing-city".into(), "--no-virtual-texturing-city".into()));
@@ -216,6 +217,10 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     status["launch_switches"] = json!(launch_switches);
     status["launch_switches"]["people-wardrobe"]["requires"] =
         json!("a generated walker accepted for a live pose in the current crowd upload");
+    status["launch_switches"]["rt-interior-emitters"]["requires"] =
+        json!("source lighting, registered store or service station, local lights, ray queries and a non-PT pipeline. Dedicated fallback needs --interior-pbr");
+    status["launch_switches"]["rt-interior-emitters"]["specialized"] =
+        json!(compiled.rt_interior_emitters_active());
     status["launch_switches"]["rt-wardrobe"]["requires"] =
         json!("Original generated people and a ray tracing pass on a ray-query adapter");
     status["launch_switches"]["light-field-receivers"]["requires"] =
