@@ -771,6 +771,12 @@ impl Session {
         }
     }
 
+    pub(super) fn vehicle_observation_requested(&self) -> bool {
+        self.offscreen && self.pending.iter().any(|p| {
+            matches!(p.request.command, Command::Status { .. } | Command::Frame { .. })
+        })
+    }
+
     pub(super) fn grass_observation_requested(&self) -> bool {
         self.offscreen && (self.city_return.parked || self.pending.iter().any(|p| {
             matches!(p.request.command, Command::Status { .. } | Command::Frame { .. })
@@ -857,6 +863,7 @@ impl Session {
         perf: &crate::perf_log::LivePerfTracker,
         renderer: &eo_render::Renderer,
         planet: Option<(&crate::planet::Flight, &crate::fly::FlyMode)>,
+        vehicle_ground: impl FnOnce() -> Option<Value>,
     ) -> bool {
         self.frame = frame;
         if !self.pending.is_empty() || self.drawer.page(&self.scene).is_some() {
@@ -914,6 +921,11 @@ impl Session {
             });
         }
         self.present_player_look(frame, cam, &renderer.look);
+        // Correlate with this completed city submission, once per request batch.
+        // Projection is a CPU estimate, not an object ID or a depth readback.
+        let ground = (self.vehicle_observation_requested() && renderer.planet_scene().is_none()
+            && renderer.agents.get().is_some_and(|g| g.enabled()))
+            .then(vehicle_ground).flatten();
         for mut p in self.pending.drain(..) {
             // The flight worker may have installed a new cut before begin(),
             // while the renderer still owned the previous cut. Sample after
@@ -921,6 +933,9 @@ impl Session {
             match &p.request.command {
                 Command::Status { .. } | Command::Frame { .. } => {
                     p.data["rendering"] = rendering(self.grove_frames.as_ref());
+                    if let Some(receipt) = &ground {
+                        p.data["rendering"]["vehicle_ground"] = receipt.clone();
+                    }
                     if matches!(p.request.command, Command::Status { .. })
                         // The RPC may time out. Retain one receipt until the next regional attachment.
                         && let Some(receipt) = self.city_return.receipt.clone()

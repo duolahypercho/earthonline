@@ -6029,6 +6029,9 @@ mod window {
                 g.agents.set_extra_people(extra);
             }
             detail!("agents_pump");
+            #[cfg(unix)]
+            g.agents.arm_vehicle_ground(|| !remote_visible &&
+                self.live.as_ref().is_some_and(|s| s.vehicle_observation_requested()));
             eo_render::hitch::timed(eo_render::hitch::Phase::Agents, || {
                 // The scene upload belongs to SF. On return from a regional cut
                 // the last submitted view is still in its own tangent frame.
@@ -6385,6 +6388,9 @@ mod window {
             if self.live.as_mut().is_some_and(|s| s.presented(
                 self.counters.presented_frames, &cam, &g.config, &g.perf, &g.renderer,
                 self.planet.as_ref().zip(self.fly.as_ref()),
+                || g.agents.vehicle_ground_evidence(
+                    &cam, [g.config.width, g.config.height], &self.cw, &self.player,
+                ),
             )) {
                 el.exit();
             }

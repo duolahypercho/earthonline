@@ -49,6 +49,7 @@ mod takeover;
 mod paint;
 mod garage;
 mod dents;
+mod vehicle_ground_evidence;
 pub(crate) mod headlamps;
 
 use crate::{Args, World};
@@ -2919,6 +2920,8 @@ pub struct AgentRuntime {
     physical_walkers: std::collections::HashMap<u64, eo_player::people_contact::WalkerPose>,
     physical_dogs: std::collections::HashMap<u64, eo_player::dog_contact::DogPose>,
     posed_agents: Vec<GpuAgent>,
+    vehicle_ground: Option<vehicle_ground_evidence::Evidence>,
+    vehicle_ground_armed: bool,
     reset_traffic: bool,
     reset_gpu_history: bool,
     reset_walkers: bool,
@@ -3762,6 +3765,8 @@ impl AgentRuntime {
             physical_walkers: Default::default(),
             physical_dogs: Default::default(),
             posed_agents: Vec::new(),
+            vehicle_ground: vehicle_ground_evidence::requested().then(Default::default),
+            vehicle_ground_armed: false,
             reset_traffic: false,
             reset_gpu_history: false,
             reset_walkers: false,
@@ -4702,6 +4707,13 @@ impl AgentRuntime {
     pub(crate) fn pump_for_scene(&mut self, ctx: &GpuContext, renderer: &Renderer, focus: [f64; 3], dt: f64, view: AgentView<'_>) -> AgentFrameStats {
         let t0 = Instant::now();
         let mut st = AgentFrameStats::default();
+        let evidence_camera = if let Some(evidence) = &mut self.vehicle_ground {
+            evidence.clear();
+            match (std::mem::take(&mut self.vehicle_ground_armed), view) {
+                (true, AgentView::City(Some(camera))) => Some(camera),
+                _ => None,
+            }
+        } else { None };
         if let Some(rx) = &self.lib_rx {
             match rx.try_recv() {
                 Ok(r) => {
@@ -5063,6 +5075,7 @@ impl AgentRuntime {
                     }
                     self.posed_agents.as_slice()
                 };
+                let vehicle_source_base = base;
                 // (`--car-damage`) the dented cars as posed, before the list's filters move them
                 self.dent_cars.find(base, &self.vehicle_slots, &self.extras, &self.dent_extras);
                 // Only stale feed frames can still contain the original traffic car.
@@ -5225,6 +5238,15 @@ impl AgentRuntime {
                         g.upload(&ctx.queue, list)
                     }
                 };
+                if let (Some(evidence), Some(camera), Some(lib)) =
+                    (&mut self.vehicle_ground, evidence_camera, self.lib.as_deref())
+                    && city && g.enabled()
+                {
+                    evidence.capture(&list[..st.uploaded], lib, camera, vehicle_ground_evidence::Sources {
+                        base: vehicle_source_base, moving: &self.vehicle_slots, parked: &self.parked,
+                        extras: &self.extras, owned: &self.dent_extras, physical: &self.physical_traffic,
+                    });
+                }
                 // A feed selection and an accepted upload are different events.
                 // The renderer reports encoded passes later, after submission.
                 if let Some((time, p)) = portrait_feed
@@ -5500,6 +5522,19 @@ impl AgentRuntime {
         let mut owners = self.walker_slots.iter().filter(|w| w.index == index);
         let id = owners.next()?.id;
         owners.next().is_none().then_some(id)
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn arm_vehicle_ground(&mut self, requested: impl FnOnce() -> bool) {
+        self.vehicle_ground_armed = self.vehicle_ground.is_some() && requested();
+    }
+
+    /// Optional evidence from the accepted CPU upload for the current city camera.
+    pub(crate) fn vehicle_ground_evidence(&self, cam: &eo_render::camera::Camera, viewport: [u32; 2],
+        cw: &eo_player::CollisionWorld, player: &eo_player::Player) -> Option<serde_json::Value>
+    {
+        self.vehicle_ground.as_ref().zip(self.lib.as_deref())
+            .map(|(evidence, lib)| evidence.report(lib, cam, viewport, cw, player))
     }
 
     /// The newest simulated instances (captures pick their subjects from them).
@@ -7665,6 +7700,8 @@ mod tests {
             physical_walkers: Default::default(),
             physical_dogs: Default::default(),
             posed_agents: Vec::new(),
+            vehicle_ground: None,
+            vehicle_ground_armed: false,
             reset_traffic: false,
             reset_gpu_history: false,
             reset_walkers: false,
