@@ -206,28 +206,49 @@ fn compare(
     assert_ne!(code & cc0::MEMBRANE_ROOF_BIT, 0);
     let write = |value: u32| ctx.queue.write_buffer(&mats, offset + 28, &(value as f32).to_le_bytes());
     let off = code & !cc0::MEMBRANE_ROOF_BIT;
-    let read = |r: &mut Renderer, label: &str, seed: u32, current: u32| {
-        // Give each arm its own regional history. The previous frame supplies AO
-        // and reflections, so an A/B/A sequence would also compare its neighbours.
+    // The bare renderer has a one-frame diffuse bounce, with no sky history
+    // or screen reflections. Keep that precondition explicit for attribution.
+    let sky = renderer.look.sky.options();
+    assert!(!sky.ssr && !sky.any_post());
+    let pair = |r: &mut Renderer, label: &str, seed: u32, current: u32, produce: bool|
+        -> Result<(FrameReadback, FrameReadback)> {
+        assert!(r.look.options.ao);
         r.invalidate_planet_history();
         r.look.sky.set_clock(20., 0.);
         r.look.align_frame_phase(eo_render::CAPTURE_PHASE_PERIOD);
         r.lab_restart_frames();
         write(seed);
-        let _ = capture(ctx, r, &face.scene, &camera, &format!("{label}-seed"))?;
+        // Only the extra controls omit the prior post-draw AO producer.
+        // Without it, request the same depth store explicitly for readback.
+        if !produce {
+            r.set_keep_depth(true);
+            r.look.options.ao = false;
+        }
+        let previous = capture(ctx, r, &face.scene, &camera, &format!("{label}-seed"));
+        if !produce {
+            r.look.options.ao = true;
+            r.set_keep_depth(false);
+        }
+        let previous = previous?;
+        assert_eq!(r.look.ao_target_views().is_some(), produce, "{label} seed AO");
         write(current);
-        capture(ctx, r, &face.scene, &camera, label)
+        let frame = capture(ctx, r, &face.scene, &camera, label)?;
+        assert!(r.look.ao_target_views().is_some(), "{label} current AO missing");
+        Ok((previous, frame))
+    };
+    let read = |r: &mut Renderer, label: &str, seed, current| {
+        pair(r, label, seed, current, true).map(|(_, frame)| frame)
     };
     // No VT pump or scene change across the comparison. The row-off arm
     // isolates the material branch. Separate tests cover shader specialization.
     // Cross the two previous-frame inputs with both present-frame inputs.
     // Only the current row may differ when testing direct material ownership.
     let _ = read(renderer, "membrane-warm", code, code)?;
-    let first = read(renderer, "membrane-on", code, code)?;
+    let (seed_on, first) = pair(renderer, "membrane-on", code, code, true)?;
     let baseline = read(renderer, "membrane-row-off", code, off)?;
     let repeat = read(renderer, "membrane-return", code, code)?;
     let fresh = read(renderer, "membrane-first-on", off, code)?;
-    let control = read(renderer, "membrane-both-off", off, off)?;
+    let (seed_off, control) = pair(renderer, "membrane-both-off", off, off, true)?;
     renderer.cc0.set_options(cc0::RUN_DEFAULT & !cc0::RUN_WALLS);
     assert!(!crate::flags::planet_roof_laps_active(renderer));
     let masked = read(renderer, "membrane-no-walls", code, code)?;
@@ -248,6 +269,9 @@ fn compare(
     let rgb = |i: usize, left: &FrameReadback, right: &FrameReadback| {
         (4*i..4*i + 3).map(|j| left.rgba[j].abs_diff(right.rgba[j])).max().unwrap()
     };
+    // FrameReadback packs the native bytes of Rgba16Float. Alpha carries
+    // material metadata and cannot establish a radiance change.
+    const RGB_BITS: u64 = u64::from_ne_bytes([255, 255, 255, 255, 255, 255, 0, 0]);
     let (mut interior, mut reached, mut noise, mut spill, mut masked_changes) = (0, 0, 0, 0, 0);
     let (mut prior_only, mut fresh_spill, mut fresh_reached) = (0, 0, 0);
     let (mut held, mut unexplained, mut hdr_spill, mut peak) = (0, 0, 0, 0);
@@ -265,7 +289,8 @@ fn compare(
                 held += 1;
                 peak = peak.max(rgb(i, &first, &control));
                 if rgb(i, &first, &fresh) > 2 && rgb(i, &baseline, &control) > 2
-                    && first.hdr[i] != fresh.hdr[i] && baseline.hdr[i] != control.hdr[i]
+                    && (first.hdr[i] ^ fresh.hdr[i]) & RGB_BITS != 0
+                    && (baseline.hdr[i] ^ control.hdr[i]) & RGB_BITS != 0
                 {
                     prior_only += 1;
                 } else {
@@ -299,5 +324,38 @@ fn compare(
     assert!(fresh_reached > 8 && fresh_reached > 5 * noise);
     assert!(interior > 100 && reached > 8 && reached > 5 * noise);
     assert_eq!((spill, masked_changes), (0, 0));
+    drop((baseline, repeat, fresh, control, masked, masked_off));
+
+    // Repeat both fixed-current history toggles without the AO producer.
+    // The seed itself must still be exactly the one from the ordinary pair.
+    // The current frame always runs with AO enabled and the same geometry.
+    let without_seed_ao = |r: &mut Renderer, label: &str, seed, current| -> Result<FrameReadback> {
+        let (previous, frame) = pair(r, label, seed, current, false)?;
+        let reference = if seed == code { &seed_on } else { &seed_off };
+        assert!(previous.ids == reference.ids && previous.depth == reference.depth
+            && previous.hdr == reference.hdr && previous.rgba == reference.rgba,
+            "{label} changed the seed draw");
+        assert!(frame.ids == first.ids && frame.depth == first.depth, "{label} changed geometry");
+        Ok(frame)
+    };
+    let mut fixed = |a: &str, b: &str, current| -> Result<FrameReadback> {
+        let on = without_seed_ao(renderer, a, code, current)?;
+        let off = without_seed_ao(renderer, b, off, current)?;
+        assert!(on.hdr == off.hdr && on.rgba == off.rgba, "{a} vs {b} retained seed contrast");
+        Ok(on)
+    };
+    let dry_off = fixed("membrane-no-seed-ao-AB", "membrane-no-seed-ao-BB", off)?;
+    let dry_on = fixed("membrane-no-seed-ao-AA", "membrane-no-seed-ao-BA", code)?;
+    let mut direct = 0;
+    for (i, &(id, mat)) in first.ids.iter().enumerate() {
+        if mat != face.material {
+            assert_eq!(dry_on.hdr[i], dry_off.hdr[i], "no-seed-AO HDR spill at {i}");
+            assert_eq!(rgb(i, &dry_on, &dry_off), 0, "no-seed-AO display spill at {i}");
+        } else if id == face.draw && (dry_on.hdr[i] ^ dry_off.hdr[i]) & RGB_BITS != 0 {
+            direct += 1;
+        }
+    }
+    assert!(direct > 0, "no-seed-AO control lost direct response on the selected draw");
+    eprintln!("AO producer controls matched both history pairs, direct={direct} held neighbours={held}");
     Ok(())
 }
