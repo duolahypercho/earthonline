@@ -1324,7 +1324,9 @@ impl Io<'_> {
     }
 
     /// Draw until the temporal resolve has converged under the static camera, then write the PNG.
-    fn converge_and_write(&self, cam: &Camera, png: &Path, capture_fig: bool) -> Result<(Value, Option<Value>)> {
+    fn converge_and_write(
+        &self, cam: &Camera, png: &Path, capture_fig: bool,
+    ) -> Result<(Value, Option<Value>, Option<Value>)> {
         // the frames start at one fixed frame phase (the TAA jitter, the frame-seeded
         // noise), as bench.rs's captures do: the settle before them draws as many
         // frames as loading took, and a phase carried from it made two builds' (or two
@@ -1570,8 +1572,16 @@ impl Io<'_> {
         if let Some(feed) = forward_feed {
             receipt["forward_feed_for_next_frame"] = feed;
         }
+        // Replan only the requested SF sources once, after the winning draw.
+        // Give that same mapping to the CPU decoder and the shot sidecar.
+        let sources = probe.then(|| {
+            crate::cluster_scene::coverage::city_building_probe(self.world, self.models)
+        }).flatten();
         if let Some(sample) = sample {
-            receipt["city_probe"] = sample.report();
+            receipt["city_probe"] = match sources.as_ref() {
+                Some(rows) => sample.report_for_kit(cam, frames as u64, rows),
+                None => sample.report(),
+            };
         }
         if pages || clusters.is_some() || grass {
             let bounds = city.zip(shot_city_counts(self.renderer))
@@ -1584,7 +1594,7 @@ impl Io<'_> {
                 "city_bound_sums": bounds,
             });
         }
-        Ok((receipt, fig))
+        Ok((receipt, fig, sources))
     }
 }
 
@@ -2381,7 +2391,7 @@ fn shoot_held(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path,
     let capture_fig = io.args.props2.fig_assembly && shot.info.contains_key("shots_file");
     let result = io.converge_and_write(&cam, &png, capture_fig);
     io.renderer.photo_mode.set(None);
-    let (mut taa, fig) = result?;
+    let (mut taa, fig, kit_sources) = result?;
     let winning_frame = taa["frames"].as_u64();
     if let Some(atlas) = taa.get_mut("local_shadow_atlas").filter(|v| v["status"] == "measured")
         && shot.agent_steps.is_some() && io.args.look.lighting.headlight_shadows > 0
@@ -2491,11 +2501,7 @@ fn shoot_held(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path,
     }
     m.insert("settle".into(), settle);
     m.insert("taa".into(), taa);
-    // Replan only the selected source IDs once per image. They join the
-    // measured early opaque owners by absolute LOD group in this world.
-    if Renderer::city_coverage_requested()
-        && let Some(rows) = crate::cluster_scene::coverage::city_building_probe(io.world, io.models)
-    {
+    if let Some(rows) = kit_sources {
         m.insert("kit_sources".into(), rows);
     }
     if let Some(mut status) = rendering {

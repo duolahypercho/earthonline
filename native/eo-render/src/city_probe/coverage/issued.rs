@@ -174,6 +174,157 @@ impl Counts {
     }
 }
 
+// A plan identifies a building, never a particular triangle or finish.
+// Keep stock near-kit controls eligible for paired shots at the same site.
+struct Target {
+    source: String,
+    group: u32,
+    tile: u32,
+}
+
+pub(super) struct Selected {
+    frame: u64,
+    view: Value,
+    targets: Vec<Target>,
+}
+
+impl Selected {
+    pub(super) fn new(sources: &Value, view: Value, frame: u64) -> Option<Self> {
+        let rows = sources["rows"].as_array()?;
+        if rows.len() > 16 || sources["status"] != "ready" || sources["namespace"] != "sf" {
+            return None;
+        }
+        let mut targets = Vec::<Target>::new();
+        for row in rows {
+            if row["status"] != "mapped" || row["claimed"] != false
+                || row["planner_excluded"] != false || row["plan"]["status"] != "planned"
+                || row["kit_group_kind"] != crate::kit::GROUP_KIND_KIT
+            {
+                continue;
+            }
+            let source = row["source_id"].as_str()?;
+            let group = u32::try_from(row["lod_group"].as_u64()?).ok()?;
+            let tile = u32::try_from(row["tile_index"].as_u64()?).ok()?;
+            if source.is_empty() || row["requested_id"].as_str()?.trim_start_matches("sf-building-") != source
+                || group == crate::scene::NO_GROUP
+                || targets.iter().any(|t| t.source == source || t.group == group)
+            {
+                return None;
+            }
+            targets.push(Target { source: source.into(), group, tile });
+        }
+        (!targets.is_empty()).then_some(Self { frame, view, targets })
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Hit {
+    distance2: i32,
+    xy: [u32; 2],
+    key: u32,
+    d32: f32,
+}
+
+// One byte per parent, at most 16 x 9 hits. No second frame walk.
+struct Picks<'a> {
+    selected: &'a Selected,
+    by_parent: Vec<u8>,
+    cells: Vec<[Option<Hit>; 9]>,
+}
+
+impl<'a> Picks<'a> {
+    fn new(selected: &'a Selected, parents: usize) -> Self {
+        Self {
+            selected,
+            by_parent: vec![u8::MAX; parents],
+            cells: vec![[None; 9]; selected.targets.len()],
+        }
+    }
+
+    fn bind(&mut self, parent: usize, o: &GpuObject) {
+        if o.kind == ObjectKind::Kit as u32 && o.lod_role == crate::scene::LOD_KIT_NEAR
+            && !crate::kit::is_glass_part(o)
+            && let Some(i) = self.selected.targets.iter().position(|t| t.group == o.lod_group)
+        {
+            self.by_parent[parent] = i as u8;
+        }
+    }
+
+    fn retain(&mut self, parent: usize, pixel: usize, key: u32, d32: f32) {
+        let Some(grid) = self.cells.get_mut(self.by_parent[parent] as usize) else { return };
+        let (x, y) = (pixel as u32 % EXTENT.0, pixel as u32 / EXTENT.0);
+        let (w, h) = (EXTENT.0 / 3, EXTENT.1 / 3);
+        let Some(cell) = grid.get_mut((x / w + 3 * (y / h)) as usize) else { return };
+        // Nearest pixel centre in each screen third. Row order breaks ties.
+        let dx = (2 * (x % w) + 1) as i32 - w as i32;
+        let dy = (2 * (y % h) + 1) as i32 - h as i32;
+        let distance2 = dx * dx + dy * dy;
+        if cell.is_none_or(|p| distance2 < p.distance2) {
+            *cell = Some(Hit { distance2, xy: [x, y], key, d32 });
+        }
+    }
+
+    fn publish(&self, result: &mut Value, slots: &[[u32; 4]]) {
+        let Some(rows) = result["by_object"].as_array() else { return };
+        let mut samples = Vec::new();
+        for (target, grid) in self.selected.targets.iter().zip(&self.cells) {
+            for (cell, hit) in grid.iter().enumerate() {
+                let Some(hit) = hit else { continue };
+                // Already checked against the issued command and material key.
+                let [id, material, cluster, _] = slots[((hit.key >> 8) - 1) as usize];
+                let Some(row) = rows.iter().find(|r| r["object_id"] == id) else { continue };
+                let source = &row["cluster_source"];
+                if row["lod_group"] != target.group || row["role"] != "kit_near"
+                    || source["path"] != "camera_bank" || source["roster_owner"] != target.tile
+                    || source["selection"]["serial"].as_u64().is_none()
+                    || source["selection"]["serial"] != source["capture_serial"]
+                {
+                    continue;
+                }
+                samples.push(json!({
+                    "source_id":target.source,"lod_group":target.group,"tile_index":target.tile,
+                    "object_id":id,"capture_serial":source["capture_serial"],
+                    "cell":cell,"xy":hit.xy,"material_key":hit.key,
+                    "slot_material_id":material,"cluster":cluster,
+                    "camera_d32":hit.d32,"camera_d32_bits":hit.d32.to_bits(),
+                }));
+            }
+        }
+        if !samples.is_empty() {
+            result["kit_winners"] = json!({
+                "state":"measured","scope":"near_kit_early_opaque_camera_d32_retained_after_rest",
+                "shot_frame":self.selected.frame,"camera":self.selected.view,
+                "grid":[3,3],"origin":"top_left","samples":samples,
+                "equal_depth_replacements_excluded":false,
+                "source_triangle_or_final_colour_proven":false,
+            });
+        }
+    }
+}
+
+#[test]
+fn kit_winner_grid_is_bounded_and_excludes_glass() {
+    let selected = Selected {
+        frame: 96, view: json!({}),
+        targets: vec![Target { source: "123".into(), group: 31, tile: 99 }],
+    };
+    let mut picks = Picks::new(&selected, 2);
+    let mut o = GpuObject::new(ObjectKind::Kit, [0.; 3], [1.; 3], 0, 3, 0);
+    o.lod_role = crate::scene::LOD_KIT_NEAR;
+    o.lod_group = 31;
+    picks.bind(0, &o);
+    o.far_index_count = crate::kit::GLASS_PART_MARK;
+    picks.bind(1, &o);
+    picks.retain(1, 0, 512, 0.5);
+    picks.retain(0, 1920 * 400 + 700, 256, 0.4);
+    picks.retain(0, 1920 * 540 + 960, 1024, 0.3);
+    picks.retain(0, 1920 * 1080 - 1, 1280, 0.2);
+    let cells = &picks.cells[0];
+    assert_eq!(cells.iter().flatten().count(), 2);
+    assert_eq!(cells[4].unwrap().key, 1024);
+    assert_eq!(cells[8].unwrap().xy, [1919, 1079]);
+}
+
 pub(super) struct Sample<'a> {
     pub(super) slots: &'a [[u32; 4]],
     pub(super) objects: u32,
@@ -201,12 +352,24 @@ impl Sample<'_> {
         self.measure_with_depth(keys, roster, banks, None)
     }
 
-    pub(super) fn measure_with_depth(
+    #[cfg(test)]
+    fn measure_with_depth(
         &self,
         keys: Option<&[u8]>,
         roster: Option<&Value>,
         banks: &[crate::cluster_draw::kit::CapturedBank],
         post_rest: Option<&[u8]>,
+    ) -> Check<Value> {
+        self.measure_selected(keys, roster, banks, post_rest, None)
+    }
+
+    pub(super) fn measure_selected(
+        &self,
+        keys: Option<&[u8]>,
+        roster: Option<&Value>,
+        banks: &[crate::cluster_draw::kit::CapturedBank],
+        post_rest: Option<&[u8]>,
+        selected: Option<&Selected>,
     ) -> Check<Value> {
         let scene = self.plan.scene;
         let data = self.owners;
@@ -246,6 +409,9 @@ impl Sample<'_> {
         let mut physical = 2 + prefix;
         let mut routed = 0;
         let mut groups = Vec::<(u32, u32, Counts)>::new();
+        let mut picks = selected
+            .filter(|_| keys.is_some() && post_rest.is_some())
+            .map(|s| Picks::new(s, parents.len()));
         for (ordinal, (&id, p)) in parents.iter_mut().enumerate() {
             p.ordinal = ordinal;
             let pointer = if let Some(ids) = &self.plan.sparse {
@@ -269,6 +435,9 @@ impl Sample<'_> {
                 objects.get(at..at + stride).ok_or("missing_object")?,
             )
             .map_err(|_| "invalid_object")?;
+            if let Some(picks) = &mut picks {
+                picks.bind(ordinal, &o);
+            }
             p.group = groups
                 .iter()
                 .position(|(kind, lod, _)| (*kind, *lod) == (o.object_kind(), o.lod_role))
@@ -438,6 +607,9 @@ impl Sample<'_> {
                         later = Err("invalid_or_receding_post_rest_depth");
                     } else if depth.to_bits() == camera.to_bits() {
                         c.retained += 1;
+                        if let Some(picks) = &mut picks {
+                            picks.retain(f.parent, pixel, shaded_key, camera);
+                        }
                     }
                 }
             }
@@ -534,6 +706,9 @@ impl Sample<'_> {
             };
             objects::export(&mut result, &parents, &counts, objects, lanes, roster, banks, later.is_ok())?;
             if let (Some(keys), Ok(_)) = (keys, later) {
+                if let Some(picks) = picks {
+                    picks.publish(&mut result, self.slots);
+                }
                 let extra = stable::describe(&result, keys, self.slots, banks);
                 result["replay_identity"] = json!(extra);
             }
@@ -1042,6 +1217,44 @@ mod tests {
         assert!(no_serial["by_object"][0]["cluster_source"]["selection"].is_null());
         assert_eq!(no_serial["object_export"]["unavailable_camera_selection_objects"], 2);
         roster["capture_serial"] = json!(10);
+        // Keep the first pixel, whose camera D32 differs from the raster,
+        // but occlude the other near pixel. Neither the equal-depth mid
+        // object nor the unshaded near pixel is an eligible substitute.
+        let selected = |tile: u32| Selected::new(&json!({
+            "status":"ready","namespace":"sf","rows":[{
+                "status":"mapped","requested_id":"sf-building-123","source_id":"123",
+                "claimed":false,"planner_excluded":false,"plan":{"status":"planned"},
+                "kit_group_kind":crate::kit::GROUP_KIND_KIT,"lod_group":31,"tile_index":tile,
+            }],
+        }), json!({}), 96).unwrap();
+        let probe = |roster: &Value, post: &[f32], tile: u32| {
+            sample.measure_selected(
+                Some(bytemuck::cast_slice(&keys)), Some(roster), std::slice::from_ref(&bank),
+                Some(bytemuck::cast_slice(post)), Some(&selected(tile)),
+            ).unwrap()
+        };
+        let mut post = depths;
+        post[4] = 1.;
+        let picked = probe(&roster, &post, 99);
+        let winners = &picked["kit_winners"]["samples"];
+        assert_eq!(winners.as_array().unwrap().len(), 1);
+        assert_eq!(winners[0]["source_id"], "123");
+        assert_eq!(winners[0]["object_id"], 2);
+        assert_eq!(winners[0]["xy"], json!([0, 0]));
+        assert_eq!(winners[0]["material_key"], 256);
+        assert_eq!(winners[0]["slot_material_id"], 91);
+        assert_eq!(winners[0]["camera_d32_bits"], depths[0].to_bits());
+        assert!(probe(&roster, &post, 87).get("kit_winners").is_none());
+        let mut stale = roster.clone();
+        stale["capture_serial"] = json!(11);
+        assert!(probe(&stale, &post, 99).get("kit_winners").is_none());
+        post[4] = f32::NAN;
+        assert!(probe(&roster, &post, 99).get("kit_winners").is_none());
+        post[4] = 1.;
+        post[0] = 1.;
+        assert!(probe(&roster, &post, 99).get("kit_winners").is_none());
+        assert!(no_serial.get("kit_winners").is_none());
+
         let replay = sample.measure_with_keys(
             Some(bytemuck::cast_slice(&keys)), Some(&roster), &[bank],
         ).unwrap();

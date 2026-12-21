@@ -44,6 +44,67 @@ pub(super) fn sample(frame: u64) -> bool {
     frame % 32 == 16
 }
 
+// Keep only the sampled camera for a requested still. The sky phase
+// may already have advanced when the mapped buffers become readable.
+struct ShotCamera {
+    view: (glam::Mat4, glam::Vec3, glam::Vec3, f32),
+    temporal: [f32; 2],
+    selected: Option<issued::Selected>,
+}
+
+impl ShotCamera {
+    fn match_view(&self, source: &crate::camera::Camera) -> Option<Value> {
+        let sampled = crate::FrameCameras::new(source, self.temporal).sampled;
+        let (vp, eye, forward, fov) = self.view;
+        let relative = sampled.view_proj_rel();
+        if !vp.is_finite() || !relative.is_finite() || !eye.is_finite()
+            || !forward.is_finite() || !fov.is_finite()
+            || self.view != (sampled.view_proj(), sampled.eye, sampled.forward(), sampled.fov_y_deg.to_radians())
+        {
+            return None;
+        }
+        Some(json!({
+            "eye_m":eye.to_array(), "jitter_ndc":sampled.jitter,
+            "view_proj_columns":vp.to_cols_array_2d(),
+            "view_proj_relative_columns":relative.to_cols_array_2d(),
+            "width":EXTENT.0,"height":EXTENT.1,
+        }))
+    }
+}
+
+impl super::ShotCoverage {
+    /// Bind the winning still's selected plans before decoding existing copies.
+    /// No spatial evidence is emitted for an unmatched camera or frame.
+    pub fn report_for_kit(
+        mut self, cam: &crate::camera::Camera, winning_frame: u64, sources: &Value,
+    ) -> Value {
+        if let Some(frame) = self.0.as_mut()
+            && frame.set.is_none() && frame.id == winning_frame && winning_frame != 0
+            && let Some(shot) = frame.coverage.as_mut().and_then(|c| c.shot.as_mut())
+            && let Some(view) = shot.match_view(cam)
+        {
+            shot.selected = issued::Selected::new(sources, view, winning_frame);
+        }
+        self.report()
+    }
+}
+
+#[test]
+fn kit_winner_camera_uses_the_sampled_lens() {
+    let mut cam = crate::camera::Camera::new(glam::Vec3::Y, 0.3, -0.2, 16. / 9.);
+    cam.jitter = [0.0002, 0.];
+    let temporal = [-0.0001, 0.0003];
+    let c = crate::FrameCameras::new(&cam, temporal).sampled;
+    let shot = ShotCamera {
+        view: (c.view_proj(), c.eye, c.forward(), c.fov_y_deg.to_radians()),
+        temporal, selected: None,
+    };
+    assert_eq!(shot.match_view(&cam).unwrap()["jitter_ndc"], json!(c.jitter));
+    assert!(shot.match_view(&c).is_none());
+    cam.eye.x = 1.;
+    assert!(shot.match_view(&cam).is_none());
+}
+
 pub(super) struct Capture {
     view: Option<VisibilityView>,
     route_banks: Option<Vec<ShadedBank>>,
@@ -55,6 +116,7 @@ pub(super) struct Capture {
     vt: Value,
     buffer: wgpu::Buffer,
     state: Arc<AtomicU8>,
+    shot: Option<Box<ShotCamera>>,
 }
 
 impl Capture {
@@ -74,7 +136,7 @@ impl Capture {
         self.view.is_some() && self.owner_plan.is_ok()
     }
 
-    pub(super) fn begin(r: &Renderer, enc: &mut wgpu::CommandEncoder) -> Option<Self> {
+    pub(super) fn begin(r: &Renderer, enc: &mut wgpu::CommandEncoder, still: bool) -> Option<Self> {
         if r.planet.is_some() {
             return None;
         }
@@ -136,6 +198,16 @@ impl Capture {
             enc.copy_buffer_to_buffer(src, 0, &buffer, size - 2 * vt::layout().bytes(), vt::layout().bytes());
         }
         Some(Self {
+            shot: if still && roster.is_some()
+                && std::env::var_os("EO_LAB_CITY_PROBE_BUILDINGS").is_some()
+                && r.look.render_size() == EXTENT
+            {
+                r.look.current_camera().map(|view| Box::new(ShotCamera {
+                    view, temporal: r.look.sky.jitter(), selected: None,
+                }))
+            } else {
+                None
+            },
             route_banks: view.as_ref().and_then(|_| draw?.shaded_banks()),
             view,
             roster,
@@ -195,9 +267,10 @@ impl Capture {
                 measured = issued::Sample {
                     slots: &v.slots, objects: s.objects, geometry,
                     commands: images.get(..s.geometry_bytes)?, plan, owners, pixels, depth,
-                }.measure_with_depth(
+                }.measure_selected(
                     face_keys, self.roster.as_ref(), &self.banks,
                     s.post_rest.clone().and_then(|range| images.get(range)),
+                    self.shot.as_ref().and_then(|shot| shot.selected.as_ref()),
                 );
             }
             let mut summary = decode(pixels, depth, s.objects, |hit| v.decode(hit))?;

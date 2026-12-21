@@ -308,7 +308,7 @@ impl Frame {
 
     pub(super) fn begin_coverage(&mut self, r: &Renderer, enc: &mut wgpu::CommandEncoder) {
         if self.mode == Mode::Coverage && self.wants_copy() {
-            self.coverage = coverage::Capture::begin(r, enc);
+            self.coverage = coverage::Capture::begin(r, enc, self.set.is_none());
         }
     }
 
