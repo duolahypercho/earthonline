@@ -1190,6 +1190,174 @@ mod tests {
     }
 
     #[test]
+    fn camera_replay_rotates_dense_feedback_to_sparse_near_challenger() {
+        let mut r = Roster::with_camera(&[], 260);
+        r.view(&Camera::new(Vec3::ZERO, 0., 0., 1.));
+
+        // 8,194 hits. The conservative full-word budget stops after
+        // 8,161 here, before a sparse high ID near the end of the bitmap.
+        let mut bits = vec![0u32; 260];
+        bits[..255].fill(u32::MAX);
+        bits[255] = 1 << 31;
+        bits[256] = u32::MAX;
+        bits[259] = 1 << 31;
+        let challenger = 259 * 32 + 31;
+        assert_eq!(bits.iter().map(|w| w.count_ones()).sum::<u32>(), 8194);
+        r.feedback(1, &bits);
+
+        // Fill every bank with actual admitted farther models before the
+        // challenger becomes discoverable. No thousands of candidate cooks.
+        let mut distant = vertices();
+        for v in &mut distant { v.pos[2] = -50.; }
+        let far = Source::read(ObjectKind::Model, 40, &distant, &[0, 1, 2].repeat(4)).unwrap();
+        for id in 0..BANKS as u32 {
+            r.catalog.register(id, 1, 1, Some(Source::read(ObjectKind::Model, 40, &distant, &[0, 1, 2].repeat(4)).unwrap()));
+            r.offer(id, 1, far.candidate(id));
+            let (bank, selected) = r.next().unwrap();
+            assert_eq!(selected, id);
+            r.activate(bank, selected, 1);
+        }
+        assert!(r.active.iter().all(Option::is_some));
+        let near = Source::read(ObjectKind::Model, 70, &vertices(), &[0, 1, 2].repeat(4)).unwrap();
+        r.catalog.register(challenger, 99, 1, Some(near));
+        assert!(r.catalog.visible(challenger));
+        assert!(r.catalog.recent.len() <= 8192);
+        assert!(!r.catalog.recent.contains(&challenger));
+        r.rediscover();
+        assert!(!r.candidates.contains_key(&challenger));
+        assert_eq!(r.next(), None);
+
+        // A reread of the consumed serial, or an old map callback after
+        // retirement, must neither admit the challenger nor consume a turn.
+        r.feedback(1, &bits);
+        r.rediscover();
+        assert_eq!(r.next(), None);
+        r.retire_camera();
+        r.feedback(1, &bits);
+        r.rediscover();
+        assert!(!r.catalog.visible(challenger));
+        assert_eq!(r.next(), None);
+
+        r.feedback(2, &bits);
+        assert!(r.catalog.recent.len() <= 8192);
+        assert!(r.catalog.recent.contains(&challenger));
+        r.rediscover();
+        let (bank, selected) = r.next().unwrap();
+        assert_eq!(selected, challenger);
+        assert!(r.active[bank].is_some_and(|id| id < BANKS as u32));
+        let (owner, candidate) = &r.candidates[&selected];
+        assert_eq!(*owner, 99);
+        assert_eq!(candidate.materials, [70]);
+        r.activate(bank, selected, 2);
+        assert!(r.current(bank, 2));
+        assert!(!r.current(bank, 1));
+    }
+
+    #[test]
+    fn camera_replay_return_cap_evicts_oldest_actually_admitted_kit() {
+        // Models fill the shortlist and its banks; each kit enters a bank,
+        // becomes absent, is replaced by a model, and finally leaves the
+        // shortlist through normal offer pressure.
+        let first_kit = (OFFERS + RETURN_ENTRIES + 1).next_multiple_of(32) as u32;
+        let words = (first_kit as usize + RETURN_ENTRIES + 1).div_ceil(32);
+        let mut r = Roster::with_camera(&[], words);
+        r.view(&Camera::new(Vec3::ZERO, 0., 0., 1.));
+        let mut model_bits = vec![0u32; words];
+        for id in 0..OFFERS + RETURN_ENTRIES + 1 {
+            model_bits[id / 32] |= 1 << (id % 32);
+        }
+        let mut serial = 1u64;
+        r.feedback(serial, &model_bits);
+        let mut distant = vertices();
+        for v in &mut distant { v.pos[2] = -30.; }
+        let model = Source::read(ObjectKind::Model, 7, &distant, &[0, 1, 2].repeat(4)).unwrap();
+        for id in 0..OFFERS as u32 {
+            r.offer(id, id, model.candidate(id));
+        }
+        for _ in 0..BANKS {
+            let (bank, id) = r.next().unwrap();
+            r.activate(bank, id, serial);
+        }
+        assert_eq!(r.next(), None);
+        assert_eq!(r.candidates.len(), OFFERS);
+
+        for offset in 0..=RETURN_ENTRIES as u32 {
+            let id = first_kit + offset;
+            let owner = 1000 + id;
+            serial += 1;
+            let mut bits = model_bits.clone();
+            bits[id as usize / 32] |= 1 << (id % 32);
+            r.feedback(serial, &bits);
+            let (source, cooked) = paged_kit();
+            r.catalog.register(id, owner, serial, Some(source));
+            r.offer(id, owner, cooked);
+            let (bank, selected) = r.next().unwrap();
+            assert_eq!(selected, id);
+            r.activate(bank, selected, serial);
+
+            serial += 1;
+            r.feedback(serial, &model_bits);
+            let (replacement_bank, replacement) = r.next().unwrap();
+            assert_eq!(replacement_bank, bank);
+            assert!(replacement < first_kit);
+            r.activate(replacement_bank, replacement, serial);
+            let fresh_model = OFFERS as u32 + offset;
+            r.offer(fresh_model, fresh_model, model.candidate(fresh_model));
+            assert_eq!(r.candidates.len(), OFFERS);
+            assert!(!r.candidates.contains_key(&id));
+            assert!(r.catalog.saved.iter().any(|entry| entry.id == id && entry.owner == owner));
+            assert!(r.catalog.saved.len() <= RETURN_ENTRIES && r.catalog.saved_bytes() <= RETURN_BYTES);
+        }
+        assert_eq!(r.catalog.saved.len(), RETURN_ENTRIES);
+        assert_eq!(r.catalog.dropped, 1);
+        assert!(!r.catalog.saved.iter().any(|entry| entry.id == first_kit));
+
+        // The oldest remains a valid resident source, but its return must
+        // now be exact cold replay. The next-oldest can restore the pages.
+        serial += 1;
+        let mut bits = vec![0u32; words];
+        bits[first_kit as usize / 32] |= 1 << (first_kit % 32);
+        r.feedback(serial, &bits);
+        r.rediscover();
+        let (bank, id) = r.next().unwrap();
+        assert_eq!(id, first_kit);
+        assert!(r.candidates[&id].1.mesh.pages.is_empty());
+        assert_eq!(r.catalog.restored, 0);
+        r.activate(bank, id, serial);
+
+        serial += 1;
+        let retained = first_kit + 1;
+        bits.fill(0);
+        bits[retained as usize / 32] |= 1 << (retained % 32);
+        r.feedback(serial, &bits);
+        r.rediscover();
+        let (bank, id) = r.next().unwrap();
+        assert_eq!(id, retained);
+        let (owner, candidate) = &r.candidates[&id];
+        assert_eq!(*owner, 1000 + retained);
+        assert_eq!(candidate.mesh.pages[0], [0, 3, 6, 9]);
+        assert_eq!(r.catalog.restored, 1);
+        r.activate(bank, id, serial);
+
+        // Dropping another cached owner's range removes its cook. Neither
+        // stale nor fresh feedback carrying its former address can restore it.
+        let retired = first_kit + RETURN_ENTRIES as u32;
+        r.catalog.remove_tile(1000 + retired);
+        assert!(!r.catalog.resident.contains_key(&retired));
+        assert!(!r.catalog.saved.iter().any(|entry| entry.id == retired));
+        r.retire_camera();
+        bits.fill(0);
+        bits[retired as usize / 32] |= 1 << (retired % 32);
+        r.feedback(serial, &bits);
+        r.rediscover();
+        assert!(!r.candidates.contains_key(&retired));
+        r.feedback(serial + 1, &bits);
+        r.rediscover();
+        assert!(!r.candidates.contains_key(&retired));
+        assert_eq!(r.catalog.restored, 1);
+    }
+
+    #[test]
     fn camera_replay_dense_class_cannot_starve_visible_sources_or_reserve_absent_ones() {
         let mut r = Roster::with_camera(&[], 3);
         r.planes = crate::camera::frustum_planes(Camera::new(Vec3::ZERO, 0., 0., 1.).view_proj());
