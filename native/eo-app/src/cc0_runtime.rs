@@ -281,6 +281,8 @@ pub struct Cc0Runtime {
     decals: Vec<rc::LayerInfo>,
     residency: Option<rc::StreamResidency>,
     material_uploads: MaterialUploads,
+    #[cfg(test)]
+    deferred_backing: Option<Vec<rc::LayerStatus>>,
     finished: bool,
     failed: bool,
     started: Instant,
@@ -684,6 +686,8 @@ impl Cc0Runtime {
             decals: vec![Default::default(); rc::decal_layers()],
             residency,
             material_uploads: MaterialUploads::new(rc::material_layers()),
+            #[cfg(test)]
+            deferred_backing: None,
             finished: false,
             failed: false,
             started,
@@ -821,8 +825,7 @@ impl Cc0Runtime {
                 }
                 renderer.cc0_finish(queue, &mats, &layers);
                 let published = self.material_uploads.take_published(self.residency.as_ref());
-                renderer.publish_trace_finish_means(&self.mats, &published);
-                renderer.cc0.publish_material_layer_status(published);
+                self.publish_backing(renderer, published);
                 self.stats.materials_mapped = mapped;
                 // (SU2 audit) which materials draw no scan, and why
                 let cov = rc::coverage(materials, &mats);
@@ -867,6 +870,32 @@ impl Cc0Runtime {
                 );
             }
         }
+    }
+
+    fn publish_backing(&mut self, renderer: &Renderer, published: Vec<rc::LayerStatus>) {
+        #[cfg(test)]
+        if let Some(delayed) = &mut self.deferred_backing {
+            assert!(delayed.is_empty());
+            *delayed = published;
+            return;
+        }
+        renderer.publish_trace_finish_means(&self.mats, &published);
+        renderer.cc0.publish_material_layer_status(published);
+    }
+
+    // Exercise an intervening draw with actual uploads but no published
+    // backing receipts. Keep the cache, regional cut and survey intact.
+    #[cfg(test)]
+    pub(crate) fn hold_backing(&mut self) {
+        assert!(self.deferred_backing.is_none() && !self.settled());
+        self.deferred_backing = Some(Vec::new());
+    }
+
+    #[cfg(test)]
+    pub(crate) fn release_backing(&mut self, renderer: &Renderer) {
+        let published = self.deferred_backing.take().unwrap();
+        assert!(self.finished && !published.is_empty());
+        self.publish_backing(renderer, published);
     }
 
     pub fn after_pump(&mut self, done: &[u64]) {

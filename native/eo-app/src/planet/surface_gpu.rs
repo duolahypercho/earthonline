@@ -228,6 +228,9 @@ fn compare_shared(
     let mut runtime = crate::cc0_runtime::Cc0Runtime::start(
         Some(cache.to_owned()), started, vec![], cut.scene.direct_ground_layers(),
     );
+    if parking.is_some() {
+        runtime.hold_backing();
+    }
     let mut uploads = UploadQueue::new(32 << 20);
     while !runtime.settled() {
         anyhow::ensure!(
@@ -249,6 +252,15 @@ fn compare_shared(
     eprintln!("expanded regional runtime: {report}");
     assert_eq!(report["all_sources_loaded"], true, "{report}");
     assert_eq!(report["material_res"], vt::SIDE as u64);
+    let pinned_soil = parking.as_ref().map(|bay| -> Result<_> {
+        let status = renderer.planet_surface_status().context("parking upload")?;
+        assert_eq!(status["last_bound_scans"], false, "upload reported as a draw");
+        let result = bay.pinned_ground(ctx, renderer)?;
+        runtime.release_backing(renderer);
+        let status = renderer.planet_surface_status().unwrap();
+        assert_eq!(status["surveyed_paths"]["scans"][0]["last_bound"], false);
+        Ok(result)
+    }).transpose()?;
     assert_shared_ground(renderer, true)?;
     let ready = renderer.cc0.virtual_report();
     let registration = &ready["registration"];
@@ -279,9 +291,8 @@ fn compare_shared(
     eprintln!("expanded regional negotiated cache: {ready}");
 
     if let Some(bay) = parking {
-        let status = renderer.planet_surface_status().context("parking upload")?;
-        assert_eq!(status["last_bound_scans"], false, "upload reported as a draw");
-        return bay.compare(ctx, renderer, &mut uploads, &unpublished);
+        let (pinned_off, reference) = pinned_soil.context("pinned ground reference")?;
+        return bay.compare(ctx, renderer, &mut uploads, &unpublished, pinned_off, reference);
     }
     if matches!(case, SharedCase::Asphalt) {
         renderer.set_planet(ctx, None, false);
@@ -1365,9 +1376,41 @@ impl BayParking {
         Ok(image)
     }
 
+    // Changing the cut retires its feedback generation. Instead, pause
+    // between enabling the uploaded arrays and publishing the path layers.
+    fn pinned_ground(&self, ctx: &GpuContext, renderer: &mut Renderer)
+        -> Result<(SurveyFrame, serde_json::Value)>
+    {
+        assert!(!renderer.set_planet(ctx, Some(&self.on.scene), false));
+        assert!(renderer.cc0.is_on());
+        assert_shared_ground(renderer, false)?;
+        let start = renderer.cc0.virtual_report();
+        let image = survey_readback(
+            ctx, renderer, &self.camera, 1920, 1080,
+            &format!("bay-parking-{}-pinned-off", self.lot), None, &[], 1,
+        )?;
+        let surface = renderer.planet_surface_status().unwrap();
+        assert_eq!(surface["last_bound_scans"], true, "{surface}");
+        assert_eq!(surface["paths_bound"], true);
+        let scan = &surface["surveyed_paths"]["scans"][0];
+        assert_eq!(scan["last_bound"], false);
+        assert_eq!(scan["backing"]["source"], "unavailable");
+        assert_eq!(renderer.cc0.pump_virtual(&ctx.queue, 0), (0, 0));
+        let reference = renderer.cc0.virtual_report();
+        assert_eq!(reference["cache"]["generation"], start["cache"]["generation"]);
+        assert_eq!(reference["cache"]["views_read"].as_u64().unwrap(),
+            start["cache"]["views_read"].as_u64().unwrap() + 1);
+        let samples = |v: &serde_json::Value, name: &str| {
+            feedback_scan(v, name).unwrap()["samples"].as_u64().unwrap()
+        };
+        assert!(samples(&reference, "park_dirt") > samples(&start, "park_dirt"));
+        assert_eq!(samples(&reference, "clean_asphalt"), samples(&start, "clean_asphalt"));
+        Ok((image, reference))
+    }
+
     fn compare(
         &self, ctx: &GpuContext, renderer: &mut Renderer, uploads: &mut UploadQueue,
-        unpublished: &SurveyFrame,
+        unpublished: &SurveyFrame, pinned_off: SurveyFrame, reference: serde_json::Value,
     ) -> Result<()> {
         const SCAN: &str = "clean_asphalt";
         let label = |arm: &str| format!("bay-parking-{}-{arm}", self.lot);
@@ -1379,7 +1422,7 @@ impl BayParking {
             ctx, renderer, &self.camera, 1920, 1080, &label("pinned"), None, &[], 1,
         )?;
         self.check_binding(renderer, true)?;
-        let _ = uploads.pump(renderer, &ctx.queue);
+        assert_eq!(renderer.cc0.pump_virtual(&ctx.queue, 0), (0, 0));
         let cold = renderer.cc0.virtual_report();
         assert_eq!(cold["cache"]["generation"], initial["cache"]["generation"]);
         assert_eq!(cold["cache"]["views_read"].as_u64().unwrap(),
@@ -1391,22 +1434,16 @@ impl BayParking {
         assert_eq!(demand["resident_fine"], 0, "{demand}");
         assert!(cold["cache"]["misses"].as_u64().unwrap() > initial["cache"]["misses"].as_u64().unwrap());
 
-        // The already-submitted asphalt view may start loading fine pages.
-        // Draw a ground-only reference before the next upload and verify
-        // that both frames sampled exactly the same pinned generation.
-        assert!(renderer.set_planet(ctx, Some(&self.off.scene), false));
-        let pinned_off = survey_readback(
-            ctx, renderer, &self.camera, 1920, 1080, &label("pinned-off"), None, &[], 1,
-        )?;
-        let reference = renderer.cc0.virtual_report();
+        // No fine upload or feedback retirement between these two draws.
         assert_eq!(reference["cache"]["generation"], initial["cache"]["generation"]);
         for name in [SCAN, "park_dirt", "gravel_floor_03"] {
             for state in [&initial, &cold, &reference] {
                 assert_eq!(feedback_scan(state, name)?["resident_fine"], 0, "{name}");
             }
         }
-        assert_eq!(renderer.planet_surface_status().unwrap()["paths_bound"], false);
         assert!(pinned.depth == pinned_off.depth);
+        assert!(renderer.set_planet(ctx, Some(&self.off.scene), false));
+        assert_eq!(renderer.planet_surface_status().unwrap()["paths_bound"], false);
         assert!(renderer.set_planet(ctx, Some(&self.on.scene), false));
 
         let mut draw = |cut: &Cut, enabled: bool, arm: &str| -> Result<SurveyFrame> {
