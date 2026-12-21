@@ -18,11 +18,12 @@ pub(super) struct Targets {
     pub view: wgpu::TextureView,
     active: [u32; 4],
     pitch: u32,
+    support_bytes: u64,
     staging: std::sync::OnceLock<wgpu::Buffer>,
 }
 
 impl Targets {
-    pub fn new(device: &wgpu::Device, (width, height): (u32, u32)) -> Self {
+    pub fn new(device: &wgpu::Device, (width, height): (u32, u32), support: bool) -> Self {
         let view = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("light-field-evidence"),
             size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
@@ -34,7 +35,7 @@ impl Targets {
             view_formats: &[],
         }).create_view(&Default::default());
         let pitch = (8 * width).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-        Self { view, pitch, active: [0; 4], staging: Default::default() }
+        Self { view, pitch, active: [0; 4], support_bytes: if support { super::support::BYTES } else { 0 }, staging: Default::default() }
     }
 
     fn plane(&self) -> u64 {
@@ -44,7 +45,7 @@ impl Targets {
     fn buffer(&self, device: &wgpu::Device) -> &wgpu::Buffer {
         self.staging.get_or_init(|| device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("light-field-evidence"),
-            size: 4 * self.plane(),
+            size: 4 * self.plane() + self.support_bytes,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         }))
@@ -79,6 +80,10 @@ impl Renderer {
         if let Some(field) = self.light_field.as_ref().filter(|f| f.record) {
             let mut state = field.state.lock().unwrap();
             state.candidate_contact = Some(self.rt_contact.is_some());
+            state.support_uv = field.support.as_ref().map(|_| {
+                self.light_samples.get().map_or_else(Vec::new, |s| s.sample_coordinates().to_vec())
+            });
+            state.support_winner = None;
             state.skipped = Some("awaiting_draw");
         }
     }
@@ -98,6 +103,9 @@ impl Renderer {
             "feed_dispatches":state.frames, "receiver_guard":field.receiver_guard,
             "lumen_cache":self.radiance_cache().is_some_and(|cache| cache.lumen_radiance_cache_active()),
         });
+        if let Some(reason) = field.support_unavailable {
+            report["support_unavailable"] = json!(reason);
+        }
         if state.skipped.is_none() {
             let targets = state.evidence.as_ref().expect("recorded light field");
             let texture = targets.view.texture();
@@ -110,16 +118,26 @@ impl Renderer {
                 targets.copy(&ctx.device, &mut enc, ao, 1);
             }
             targets.copy(&ctx.device, &mut enc, texture, 2);
+            if let Some(support) = &field.support {
+                ensure!(state.support_winner.is_some(), "missing LF support frame");
+                enc.copy_buffer_to_buffer(&support.output, 0, targets.buffer(&ctx.device), 4 * targets.plane(), super::support::BYTES);
+            }
             ctx.queue.submit([enc.finish()]);
             let buffer = targets.buffer(&ctx.device);
             let data = crate::read_mapped(ctx, buffer)?;
-            report["producer"] = summarize(&data, targets.pitch as usize, [width, height], frame, uv)?;
+            let (planes, support_data) = data.split_at((4 * targets.plane()) as usize);
+            report["producer"] = summarize(planes, targets.pitch as usize, [width, height], frame, uv)?;
+            if let Some(samples) = &state.support_winner {
+                let provenance = samples.report(support_data, frame, uv, &report["producer"])?;
+                report["producer"]["support"] = provenance;
+                report["support_winner_copy_bytes"] = json!(super::support::BYTES);
+            }
             report["producer"]["depth_size"] = json!([depth_width, depth_height]);
             report["producer"]["allocation"] = json!([texture.width(), texture.height()]);
             let pixels = u64::from(width) * u64::from(height);
             report["candidate_copy_bytes"] = json!(if self.rt_contact.is_some() { 8 * pixels } else { 0 });
             report["winner_copy_bytes"] = json!(if self.rt_contact.is_some() { 24 * pixels } else { 32 * pixels });
-            report["diagnostic_bytes"] = json!(buffer.size() + 16 * texture.width() as u64 * texture.height() as u64);
+            report["diagnostic_bytes"] = json!(buffer.size() + 16 * texture.width() as u64 * texture.height() as u64 + field.support.as_ref().map_or(0, |s| s.bytes()));
         }
         Ok(Some(report))
     }
