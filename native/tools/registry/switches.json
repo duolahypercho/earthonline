@@ -4816,6 +4816,7 @@
     "eo-app"
    ],
    "files": [
+    "native/eo-app/src/bench/lab.rs",
     "native/eo-app/src/bench/shots.rs",
     "native/eo-app/src/main.rs",
     "native/eo-app/src/play.rs"
@@ -42707,6 +42708,7 @@
     "eo-app"
    ],
    "files": [
+    "native/eo-app/src/bench/lab.rs",
     "native/eo-app/src/bench/shots.rs",
     "native/eo-app/src/main.rs",
     "native/eo-app/src/play.rs"
