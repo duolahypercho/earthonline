@@ -145,6 +145,10 @@ pub const FEAT_BUBBLES: u32 = 65536;
 pub const FEAT_WATER_GI: u32 = 1 << 17;
 mod foam_cells;
 mod irradiance;
+mod ppr_evidence;
+mod receiver_mask;
+pub use receiver_mask::WaterMask;
+pub use ppr_evidence::Candidate as WaterPprCandidate;
 pub const FEAT_ALL: u32 = FEAT_BRDF | FEAT_BODY | FEAT_FOAM | FEAT_INSTANCED | FEAT_GLINT | FEAT_TURBID | FEAT_SHORE | FEAT_FOAM_LIT | FEAT_PPR | FEAT_WIND | FEAT_GRAZE | FEAT_BASIN | FEAT_HULLS | FEAT_FOAM_LACE | FEAT_AERIAL_OCEAN;
 
 /// (dry hulls) The most floating hulls the sea knows each frame (the nearest the camera).
@@ -668,6 +672,7 @@ pub struct WaterGpu {
     /// (ppr) the projected reflection's target buffer (one u32 per pixel of the
     /// frame; 16 bytes while `FEAT_PPR` is off) and its pass.
     ppr: Mutex<Option<(u32, u32, wgpu::Buffer)>>,
+    ppr_evidence: ppr_evidence::Evidence,
     ppr_bgl: wgpu::BindGroupLayout,
     ppr_pipe: wgpu::ComputePipeline,
     /// the projection's bind group, made when the depth or the buffer is new.
@@ -1556,6 +1561,7 @@ impl WaterGpu {
             probe_sampler: sampler("water-probe", wgpu::AddressMode::ClampToEdge),
             scene: Mutex::new(None),
             ppr: Mutex::new(None),
+            ppr_evidence: ppr_evidence::Evidence::default(),
             ppr_bgl,
             ppr_pipe,
             ppr_bg: Mutex::new(None),
@@ -2303,10 +2309,12 @@ impl WaterGpu {
         then: impl FnOnce(&mut wgpu::RenderPass<'_>),
     ) {
         let ppr_tw = ts_ppr.map(|(q, b)| wgpu::ComputePassTimestampWrites { query_set: q, beginning_of_pass_write_index: Some(b), end_of_pass_write_index: Some(b + 1) });
-        let (copy, slot, fogged, spray, sea_copy, active_size) = {
+        let (copy, slot, fogged, spray, sea_copy, active_size, water_frame) = {
             let st = self.state.lock().unwrap();
-            (st.copy, st.slot, st.fogged, st.spray, st.fft, st.active_size)
+            (st.copy, st.slot, st.fogged, st.spray, st.fft, st.active_size, st.frame)
         };
+        let receiver_skipped = !fogged && crate::lab::toggle_u32("rest_meas", 0) & 128 != 0;
+        let mut receiver_encoded = false;
         let ht = hdr.texture();
         let (w, h) = (ht.width(), ht.height());
         let (aw, ah) = active_size.map_or((w, h), |(x, y)| (x.clamp(1, w.max(1)), y.clamp(1, h.max(1))));
@@ -2345,6 +2353,7 @@ impl WaterGpu {
             }
             pb.as_ref().unwrap().2.clone()
         };
+        let mut dispatched = false;
         if sea_copy && ppr_on && !fogged {
             let pbg = {
                 let mut cache = self.ppr_bg.lock().unwrap();
@@ -2369,6 +2378,7 @@ impl WaterGpu {
             pass.set_pipeline(&self.ppr_pipe);
             pass.set_bind_group(0, &pbg, &[]);
             pass.dispatch_workgroups(adw.div_ceil(8), adh.div_ceil(8), 1);
+            dispatched = true;
         } else if ppr_tw.is_some() {
             enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("water-ppr (none)"), timestamp_writes: ppr_tw });
         }
@@ -2440,12 +2450,13 @@ impl WaterGpu {
                 pass.set_viewport(0.0, 0.0, aw as f32, ah as f32, 0.0, 1.0);
                 pass.set_scissor_rect(0, 0, aw, ah);
             }
-            if !fogged && crate::lab::toggle_u32("rest_meas", 0) & 128 == 0 {
+            if !fogged && !receiver_skipped {
                 pass.set_pipeline(if sea_copy { &self.draw_copy } else { &self.draw_blend });
                 pass.set_bind_group(0, &bg, &[]);
                 look.bind_main(&mut pass);
                 pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed_indirect(&self.count_buf, DRAW_ARGS_OFFSET); // every patch the cull kept, one instance each
+                receiver_encoded = true;
                 if spray {
                     // the spray, same bind groups
                     pass.set_pipeline(&self.spray);
@@ -2454,6 +2465,21 @@ impl WaterGpu {
             }
             then(&mut pass);
         }
+        self.ppr_evidence.record(|| ppr_evidence::Draw {
+            water_frame,
+            shader_enabled: ppr_on,
+            sea_copy,
+            fogged,
+            receiver_skipped,
+            dispatched,
+            receiver_encoded,
+            active_size: [adw, adh],
+            buffer_bytes: ppr_buf.size(),
+            // The lazy closure only runs for a shot candidate. No extra work
+            // on gameplay, timed frames or frames outside the shot window.
+            replay: (receiver_encoded && sea_copy && receiver_mask::requested())
+                .then(|| self.replay_copy(enc, look, &bg, ht, depth, [aw, ah])),
+        });
         // The counters of this frame, for the gate (mapped next frame, read when ready).
         if let Some(i) = slot {
             let frame = self.state.lock().unwrap().frame;

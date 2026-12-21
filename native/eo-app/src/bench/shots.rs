@@ -1352,6 +1352,8 @@ impl Io<'_> {
             && self.renderer.groundcover.has_grass_feedback();
         let mut feedback = ShotFeedback::new(pages, clusters.is_some(), grass);
         let mut water_gi = None;
+        let mut water_ppr = None;
+        let mut water_mask = None;
         let mut forward_feed = None;
         let observe_lumen = eo_render::rt_scene::lumen_evidence::enabled();
         let mut lumen_receipt = None;
@@ -1391,6 +1393,11 @@ impl Io<'_> {
                         cluster.discover_city(&self.world.scene.objects, self.world.landmarks.as_deref(), &cam);
                     }
                     let candidate = shot_candidate(frames + 1, fixed);
+                    let ppr_candidate = if candidate {
+                        self.renderer.water.get().map(|w| w.begin_ppr_candidate(frames + 1))
+                    } else {
+                        None
+                    };
                     if candidate {
                         self.renderer.prepare_light_field_candidate();
                         if observe_atlas {
@@ -1422,6 +1429,22 @@ impl Io<'_> {
                         sample = Some(self.renderer.sample_shot_city((frames + 1) as u64, render));
                     } else {
                         render();
+                    }
+                    if candidate {
+                        let requested = self.renderer.look.options.water_features & eo_render::water::FEAT_PPR != 0;
+                        let (mut report, replay) = match (self.renderer.water.get(), ppr_candidate) {
+                            (Some(w), Some(token)) => w.finish_ppr_candidate(token)?,
+                            (None, None) => (json!({
+                                "attached": false, "active": false,
+                                "dispatch_encoded": false, "receiver_encoded": false,
+                                "shot_frame": frames + 1, "scene_frame": null,
+                                "reason": "no-water-resource",
+                            }), None),
+                            _ => bail!("PPR water resource changed during shot frame"),
+                        };
+                        report["requested"] = json!(requested);
+                        water_ppr = Some(report);
+                        water_mask = replay;
                     }
                     frames += 1;
                 }
@@ -1496,7 +1519,20 @@ impl Io<'_> {
             // The feed drawn here becomes available to the next frame.
             let uv = self.renderer.light_samples.get().map_or(&[][..], |s| s.sample_coordinates());
             forward_feed = self.renderer.light_field_evidence(self.ctx, uv)?;
-            let scene_light = super::write_scene_light(self.ctx, self.renderer, png)?;
+            let mut scene_light = super::write_scene_light(self.ctx, self.renderer, png)?;
+            let ppr = water_ppr.as_ref().ok_or_else(|| anyhow!("missing PPR shot candidate"))?;
+            if ppr["shot_frame"].as_u64() != Some(frames as u64) {
+                bail!("PPR candidate is not the saved shot");
+            }
+            if ppr["attached"] == json!(true) && !scene_light.is_null()
+                && ppr["scene_frame"] != scene_light["frames_noted"] {
+                bail!("PPR candidate is not the saved linear-light frame");
+            }
+            if let Some(mask) = water_mask.take() {
+                let rec = mask.write(self.ctx, png, ppr, &scene_light)?;
+                scene_light["water_mask"] = rec;
+                std::fs::write(png.with_extension("scene.json"), serde_json::to_string_pretty(&scene_light)?)?;
+            }
             Ok((img, frames, converged, last, trace, meter_gap, scene_light))
         })();
         // Keep the final counter and candidate copies on the same GPU turn as the shot.
@@ -1515,6 +1551,9 @@ impl Io<'_> {
         });
         if let Some(field) = water_gi {
             receipt["water_gi"] = field;
+        }
+        if let Some(ppr) = water_ppr {
+            receipt["water_ppr"] = ppr;
         }
         if let Some(car) = car_receipt {
             receipt["car_receiver"] = car;

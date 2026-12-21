@@ -53,6 +53,11 @@ static SUN_ALT: AtomicU32 = AtomicU32::new(0);
 /// Frames recorded (each a texture handle kept; a counter for the capture's record).
 static FRAMES: AtomicU64 = AtomicU64::new(0);
 
+/// Last recorded display-input frame, or None when scene-light capture is off.
+pub(crate) fn recorded_frame() -> Option<u64> {
+    enabled().then(|| FRAMES.load(Ordering::Relaxed))
+}
+
 /// (renderer) Note the texture the display pass reads this frame. Nothing when off.
 pub(crate) fn note_source(tex: &wgpu::Texture) {
     if !enabled() {
