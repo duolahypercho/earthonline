@@ -206,33 +206,35 @@ fn compare(
     assert_ne!(code & cc0::MEMBRANE_ROOF_BIT, 0);
     let write = |value: u32| ctx.queue.write_buffer(&mats, offset + 28, &(value as f32).to_le_bytes());
     let off = code & !cc0::MEMBRANE_ROOF_BIT;
-    let read = |r: &mut Renderer, label: &str| {
+    let read = |r: &mut Renderer, label: &str, seed: u32, current: u32| {
         // Give each arm its own regional history. The previous frame supplies AO
         // and reflections, so an A/B/A sequence would also compare its neighbours.
         r.invalidate_planet_history();
         r.look.sky.set_clock(20., 0.);
         r.look.align_frame_phase(eo_render::CAPTURE_PHASE_PERIOD);
         r.lab_restart_frames();
+        write(seed);
         let _ = capture(ctx, r, &face.scene, &camera, &format!("{label}-seed"))?;
+        write(current);
         capture(ctx, r, &face.scene, &camera, label)
     };
     // No VT pump or scene change across the comparison. The row-off arm
     // isolates the material branch. Separate tests cover shader specialization.
-    let _ = read(renderer, "membrane-warm")?;
-    let first = read(renderer, "membrane-on")?;
-    write(off);
-    let baseline = read(renderer, "membrane-row-off")?;
-    write(code);
-    let repeat = read(renderer, "membrane-return")?;
+    // Cross the two previous-frame inputs with both present-frame inputs.
+    // Only the current row may differ when testing direct material ownership.
+    let first = read(renderer, "membrane-on", code, code)?;
+    let baseline = read(renderer, "membrane-row-off", code, off)?;
+    let repeat = read(renderer, "membrane-return", code, code)?;
+    let fresh = read(renderer, "membrane-first-on", off, code)?;
+    let control = read(renderer, "membrane-both-off", off, off)?;
     renderer.cc0.set_options(cc0::RUN_DEFAULT & !cc0::RUN_WALLS);
     assert!(!crate::flags::planet_roof_laps_active(renderer));
-    let masked = read(renderer, "membrane-no-walls")?;
-    write(off);
-    let masked_off = read(renderer, "membrane-no-walls-row-off")?;
+    let masked = read(renderer, "membrane-no-walls", code, code)?;
+    let masked_off = read(renderer, "membrane-no-walls-row-off", off, off)?;
     write(code);
     renderer.cc0.set_options(cc0::RUN_DEFAULT);
     assert!(crate::flags::planet_roof_laps_active(renderer));
-    for other in [&baseline, &repeat, &masked, &masked_off] {
+    for other in [&baseline, &repeat, &fresh, &control, &masked, &masked_off] {
         assert!(first.ids == other.ids, "membrane material changed object or material ID");
         assert!(first.depth == other.depth, "membrane material changed depth");
     }
@@ -244,7 +246,13 @@ fn compare(
         (4*i..4*i + 3).map(|j| left.rgba[j].abs_diff(right.rgba[j])).max().unwrap()
     };
     let (mut interior, mut reached, mut noise, mut spill, mut masked_changes) = (0, 0, 0, 0, 0);
+    let (mut prior_only, mut fresh_spill, mut fresh_reached) = (0, 0, 0);
     for (i, &(id, mat)) in first.ids.iter().enumerate() {
+        let introduced = rgb(i, &fresh, &control) > 2;
+        if mat != face.material {
+            if introduced { fresh_spill += 1; }
+            if rgb(i, &first, &fresh) > 2 { prior_only += 1; }
+        }
         let changed = rgb(i, &first, &baseline) > 2 && rgb(i, &repeat, &baseline) > 2;
         if rgb(i, &masked, &masked_off) > 2 { masked_changes += 1; }
         if mat != face.material && changed { spill += 1; }
@@ -260,9 +268,13 @@ fn compare(
         }) { continue; }
         interior += 1;
         if changed { reached += 1; }
+        if introduced { fresh_reached += 1; }
         if rgb(i, &first, &repeat) > 2 { noise += 1; }
     }
     eprintln!("opaque raster draw {} inside={interior} changed={reached} repeat={noise} spill={spill} walls_off={masked_changes}", face.draw);
+    eprintln!("first-frame roof pixels={fresh_reached} spill={fresh_spill} previous-only neighbours={prior_only}");
+    assert_eq!(fresh_spill, 0);
+    assert!(fresh_reached > 8 && fresh_reached > 5 * noise);
     assert!(interior > 100 && reached > 8 && reached > 5 * noise);
     assert_eq!((spill, masked_changes), (0, 0));
     Ok(())
