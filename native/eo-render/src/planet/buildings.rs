@@ -192,3 +192,217 @@ impl Buildings {
             + std::mem::size_of_val(&self.appearances[..])
     }
 }
+
+
+#[cfg(test)]
+mod depth_projection_tests {
+    use super::*;
+    use crate::camera::Camera;
+    use crate::scene::BLEND_BIT;
+    use wgpu::util::DeviceExt;
+
+    // Isolate the actual shared vertex projection block, including its
+    // complete object hash/rank/slot selection. Other parts of draw.wgsl
+    // (textures and lighting) are not dependencies of the depth factor.
+    fn projection_shader(stabilized: bool) -> String {
+        const DRAW: &str = include_str!("../draw.wgsl");
+        const COMMON: &str = include_str!("../look_common.wgsl");
+        let object = DRAW.split_once("struct Object {").unwrap().1.split_once("};").unwrap().0;
+        let projection = DRAW.split_once("    if (SF_Z_STABILIZE) {").unwrap().1
+            .split_once("    out.world = pos;").unwrap().0;
+        let helper = COMMON.split_once("const ZSTAB_MAX_RANK:").unwrap().1
+            .split_once("// ---- Glass panes:").unwrap().0;
+        let street_classes = DRAW.lines().filter(|line| line.starts_with("const SC_"))
+            .collect::<Vec<_>>().join("\n");
+        format!(r#"
+const SF_Z_STABILIZE: bool = {stabilized};
+struct Object {{{object}}};
+{street_classes}
+const ZSTAB_MAX_RANK:{helper}
+struct Projection {{
+    view_proj: mat4x4<f32>,
+    view_proj_rel: mat4x4<f32>,
+    cam_pos: vec4<f32>,
+    copy_step: vec4<f32>,
+}};
+struct ClipOutput {{ clip: vec4<f32>, }};
+@group(0) @binding(0) var<storage, read> objects: array<Object>;
+@group(0) @binding(1) var<storage, read> points: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read> matrices: Projection;
+@group(0) @binding(3) var<storage, read_write> results: array<vec4<f32>>;
+
+@compute @workgroup_size(1)
+fn evaluate(@builtin(global_invocation_id) invocation: vec3<u32>) {{
+    let index = invocation.x;
+    let o = objects[index / 3u];
+    let pos = points[index].xyz;
+    let color = vec4f(0.);
+    let frame = matrices;
+    let look = matrices;
+    var out: ClipOutput;
+    if (SF_Z_STABILIZE) {{{projection}
+    results[index] = vec4f(out.clip.xyz / out.clip.w, out.clip.w);
+}}
+"#)
+    }
+
+    fn evaluate_projection(
+        ctx: &GpuContext, objects: &wgpu::Buffer, points: &wgpu::Buffer,
+        matrices: &wgpu::Buffer, count: u32, stabilized: bool,
+    ) -> Result<Vec<[f32; 4]>> {
+        let d = &ctx.device;
+        let label = Some("regional kit camera depth projection test");
+        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label,
+            source: wgpu::ShaderSource::Wgsl(projection_shader(stabilized).into()),
+        });
+        // Disabled specialization may remove the object lookup entirely.
+        // Both variants use the same explicit input/output binding contract.
+        let entries = std::array::from_fn::<_, 4, _>(|i| wgpu::BindGroupLayoutEntry {
+            binding: i as u32,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: i != 3 },
+                has_dynamic_offset: false, min_binding_size: None,
+            },
+            count: None,
+        });
+        let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label, entries: &entries,
+        });
+        let pipeline_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label, bind_group_layouts: &[Some(&layout)], immediate_size: 0,
+        });
+        let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label, layout: Some(&pipeline_layout), module: &shader, entry_point: Some("evaluate"),
+            compilation_options: Default::default(), cache: None,
+        });
+        let size = u64::from(count) * 16;
+        let result = d.create_buffer(&wgpu::BufferDescriptor {
+            label, size, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let read = d.create_buffer(&wgpu::BufferDescriptor {
+            label, size, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let buffers = [objects, points, matrices, &result];
+        let bindings = std::array::from_fn::<_, 4, _>(|i| wgpu::BindGroupEntry {
+            binding: i as u32, resource: buffers[i].as_entire_binding(),
+        });
+        let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label, layout: &layout, entries: &bindings,
+        });
+        let mut enc = d.create_command_encoder(&wgpu::CommandEncoderDescriptor { label });
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label, timestamp_writes: None,
+            });
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(count, 1, 1);
+        }
+        enc.copy_buffer_to_buffer(&result, 0, &read, 0, size);
+        ctx.queue.submit([enc.finish()]);
+        Ok(bytemuck::pod_collect_to_vec(&crate::read_mapped(ctx, &read)?))
+    }
+
+    #[test]
+    fn regional_kit_camera_depth_rejects_invalid_raw_samples_and_non_kit() {
+        let kit = GpuObject::new(ObjectKind::Kit, [-1.; 3], [1.; 3], 0, 3, 0);
+        for raw in [0., -0.1, f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1.01] {
+            assert_eq!(kit.kit_camera_depth(raw, true), None);
+            assert_eq!(kit.kit_camera_depth(raw, false), None);
+        }
+        assert_eq!(kit.kit_camera_depth(0.5, false), Some(0.5));
+        let terrain = GpuObject::new(ObjectKind::Terrain, [-1.; 3], [1.; 3], 0, 3, 0);
+        assert_eq!(terrain.kit_camera_depth(0.5, true), None);
+    }
+
+    #[test]
+    #[ignore = "optional native GPU check of the shared kit camera projection"]
+    fn regional_kit_camera_depth_undoes_gpu_z_stabilization() -> Result<()> {
+        let camera = Camera {
+            near: 0.125, far: 80_000_000.,
+            ..Camera::new(Vec3::new(-19.75, 2.25, 11.5), 0., 0., 16. / 9.)
+        };
+        // Several actual triangle bounds and palette bases, on both sides
+        // of the origin. Each opaque triangle has a blend-bit counterpart
+        // with the same vertices and hash; blend uses rank 5, slot zero.
+        let mut objects = Vec::new();
+        let mut points = Vec::new();
+        for (distance, x, material) in [
+            (3., -0.5, 2u32), (15., 2.5, 7), (50., -4.5, 53), (220., 24.5, 91),
+            (23., 2.25, 1_024), (79., -28.25, 511), (117., 32.5, 9_999),
+        ] {
+            let center = camera.eye + Vec3::new(x, 0., -distance);
+            let vertices = [
+                center + Vec3::new(-0.25, -0.125, 0.),
+                center + Vec3::new(0.5, -0.125, 0.),
+                center + Vec3::new(0.125, 0.375, 0.),
+            ];
+            let min = vertices.into_iter().reduce(Vec3::min).unwrap();
+            let max = vertices.into_iter().reduce(Vec3::max).unwrap();
+            let mut object = GpuObject::new(ObjectKind::Kit, min.to_array(), max.to_array(),
+                0, 3, 0);
+            object.material = material;
+            objects.push(object);
+            object.kind |= BLEND_BIT;
+            objects.push(object);
+            points.extend(vertices.map(|p| p.extend(1.).to_array()));
+            points.extend(vertices.map(|p| p.extend(1.).to_array()));
+        }
+        let opts = crate::GpuOptions::default();
+        let ctx = GpuContext::new(GpuContext::create_instance(&opts), None, opts)?;
+        let storage = |bytes: &[u8]| ctx.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("kit projection inputs"), contents: bytes, usage: wgpu::BufferUsages::STORAGE,
+        });
+        let object_buffer = storage(bytemuck::cast_slice(&objects));
+        let point_buffer = storage(bytemuck::cast_slice(&points));
+        let mut matrices = camera.view_proj().to_cols_array_2d().to_vec();
+        matrices.extend(camera.view_proj_rel().to_cols_array_2d());
+        matrices.push(camera.eye.extend(0.).to_array());
+        matrices.push([0.; 4]); // ordinary camera, not an environment probe
+        let matrix_buffer = storage(bytemuck::cast_slice(&matrices));
+        let count = points.len() as u32;
+        let off = evaluate_projection(&ctx, &object_buffer, &point_buffer, &matrix_buffer, count, false)?;
+        let on = evaluate_projection(&ctx, &object_buffer, &point_buffer, &matrix_buffer, count, true)?;
+        assert_eq!(off.len(), points.len());
+        assert_eq!(on.len(), points.len());
+
+        let close = |actual: f32, expected: f32, description: &str| {
+            // 3e-7 relative is well below one nonzero opaque slot step
+            // (1.2e-6), while allowing f32 projection/readback rounding.
+            assert!((actual - expected).abs() <= expected.abs() * 3e-7,
+                "{description}: {actual} != {expected}");
+        };
+        let mut opaque_slots = std::collections::HashSet::new();
+        for (i, point) in points.iter().enumerate() {
+            let pos = Vec3::new(point[0], point[1], point[2]);
+            let object = &objects[i / 3];
+            let central = camera.view_proj_rel().project_point3(pos - camera.eye);
+            let ordinary = camera.view_proj().project_point3(pos);
+            let raw = on[i][2];
+            assert!(raw.is_finite() && raw > 0. && raw < central.z);
+            assert!(off[i][3] > 0. && on[i][3] > 0.);
+            close(off[i][2], ordinary.z, "unbiased shader path");
+            let corrected = object.kit_camera_depth(raw, true).context("invalid stabilized depth")?;
+            close(corrected, central.z, "CPU correction of exact WGSL hash/rank/slot");
+            close(corrected, off[i][2], "CPU correction agrees with disabled shader path");
+            assert_eq!(object.kit_camera_depth(off[i][2], false), Some(off[i][2]));
+            // The z-stabilization block modifies z only.
+            close(on[i][0], central.x, "unchanged clip x");
+            close(on[i][1], central.y, "unchanged clip y");
+            if object.kind & BLEND_BIT != 0 {
+                close(raw, central.z * (1.0 - 3.0 * 4.5e-5), "blend slot zero");
+                assert!(raw > on[i - 3][2], "opaque counterpart must use a nonzero slot");
+            } else {
+                let slot = ((1.0 - raw / central.z - 3.0 * 4.5e-5) / 1.2e-6).round() as u32;
+                assert!((1..=31).contains(&slot), "bad opaque depth factor");
+                opaque_slots.insert(slot);
+            }
+        }
+        assert!(opaque_slots.len() > 1, "fixture must exercise distinct opaque hash slots");
+        Ok(())
+    }
+}
