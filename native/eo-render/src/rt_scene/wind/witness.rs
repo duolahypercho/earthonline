@@ -8,6 +8,8 @@ use serde_json::{Value, json};
 use std::sync::{Arc, OnceLock, atomic::{AtomicU8, Ordering}};
 use wgpu::util::DeviceExt;
 
+pub(crate) mod sun;
+
 const SAMPLES: u32 = 8;
 const WORDS_PER_SAMPLE: usize = 40;
 const PENDING_LIMIT: usize = 3;
@@ -309,6 +311,7 @@ fn decode(words: &[u32], target: &Target) -> Option<Value> {
 
 #[derive(Default)]
 pub(in crate::rt_scene) struct Witness {
+    pub(in crate::rt_scene) sun: Option<Box<sun::Tracker>>,
     probe: Option<Probe>,
     probe_error: Option<String>,
     pending: Vec<Pending>,
@@ -396,6 +399,23 @@ pub(in crate::rt_scene) fn report_witness(st: &mut SceneState) -> Option<Value> 
         "pending":witness.pending.len(), "skipped_readback_cap":witness.skipped,
         "scope":"Short hardware TLAS rays through sampled owner card triangles; alpha acceptance at the actual hit, not screen shadow visibility.",
     });
+    if let Some(tracker) = &mut witness.sun {
+        let owner = witness.submission.as_ref();
+        let valid = current && witness.completed.as_ref().is_some_and(|(_, r)| {
+            r["gpu"]["alpha_verified"] == true && owner.and_then(Value::as_object).is_some_and(|fields| {
+                fields.iter().all(|(key, value)| r.get(key) == Some(value))
+            })
+        });
+        let mut observed = tracker.report(st.frame_seq, st.last_tlas_frame, st.stats.tlas_builds, st.tlas_live, owner, valid);
+        let moved = observed["verified_current_owner_block"] == true && witness.completed.as_ref().is_some_and(|(_, r)| {
+            r["twin"]["posed"] == true && r["gpu"]["pose_source_verified"] == true
+                && r["gpu"]["pose_shader_clock"].is_number()
+                && r["twin"] == observed["submission"]["owner"]["twin"]
+                && r["source"] == observed["submission"]["owner"]["source"]
+        });
+        observed["verified_current_posed_block"] = json!(moved);
+        value["witness"]["primary_sun"] = observed;
+    }
     Some(value)
 }
 

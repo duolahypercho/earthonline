@@ -105,6 +105,16 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     json!({
         "lumen":lumen,
         "virtual_shadow_maps":renderer.virtual_shadow_stats(),
+        // Cumulative on this pipeline. A night frame can enter the pass
+        // without tracing. A delayed readback is not itself a skipped trace.
+        "rt_shadow_counters":renderer.rt_shadow().map(|shadow| {
+            let stats = shadow.stats();
+            json!({
+                "frames":stats.frames,
+                "traced_frames":stats.traced_frames,
+                "sun_active":renderer.look.sun_shadow_active()
+            })
+        }),
         "wind_leaf_shadows":renderer.view_rt_scene().filter(|_| view_trace).and_then(|s| s.wind_leaf_stats()),
         "virtual_texturing":renderer.cc0.virtual_report(),
         "vt_split_feedback":renderer.vt_split_status(),

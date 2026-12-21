@@ -1369,6 +1369,14 @@ frame and build, check the owner and compare multiple presentation
 poses against the rest control. Preparation builds can reuse a frame
 number. A verified card intersection checks the selected geometry and
 mask sample. Inspect the resulting sun shadow separately.
+
+With that selector, `EO_RT_WIND_SUN_WITNESS=1` also counts actual primary
+sun rays blocked by this tree. Check the frame, revision, camera and TLAS
+owner against the current presentation before reading `witness.primary_sun`.
+This measures blocking before filtering and contact refinement. It does
+not certify the final shadow on the ground. The counters add contention,
+so leave them off for timing.
+
 `EO_GROVE_FRAME_EVIDENCE=1` adds at most six submitted frames of grove,
 caster and mapped sun history to the offscreen report.
 

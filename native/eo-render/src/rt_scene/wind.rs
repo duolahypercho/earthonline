@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use wgpu::util::DeviceExt;
 
 mod witness;
+pub(crate) use witness::sun;
 pub(super) use witness::{Witness, publish_witness, report_witness, witness_requested};
 
 const SLOTS: usize = 8;

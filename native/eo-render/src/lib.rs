@@ -5703,6 +5703,7 @@ impl Renderer {
             let shad = match (&self.rt_shadow, gb(rt_composite::GSlot::N)) {
                 (Some(sh), Some(n)) => sh.encode(enc, scene, &self.look, active_depth, &n, lts),
                 _ => {
+                    if let Some(sh) = &self.rt_shadow { sh.retire_wind_observation(); }
                     lighting::empty_span(enc, lts, lighting::Q_RT_SHADOW, "rt-shadow (off)");
                     None
                 }
@@ -5796,6 +5797,8 @@ impl Renderer {
             if self.planet.is_some() && view_scene.is_some() {
                 if let Some(shadow) = &self.rt_shadow { shadow.invalidate_region(); }
                 if let Some(contact) = &self.rt_contact { contact.restart(); }
+            } else if let Some(shadow) = &self.rt_shadow {
+                shadow.retire_wind_observation();
             }
             lighting::empty_span(enc, lts, lighting::Q_RT_SHARC, "rt-sharc (off)");
             lighting::empty_span(enc, lts, lighting::Q_RT_PRE_VEL, "rt-pre-vel (off)");

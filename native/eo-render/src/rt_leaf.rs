@@ -455,7 +455,7 @@ mod tests {
             let vbuf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&verts), usage });
             let ibuf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&idx), usage });
             let mbuf = d.create_buffer(&wgpu::BufferDescriptor { label: None, size: 256, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false });
-            let lbuf = d.create_buffer(&wgpu::BufferDescriptor { label: None, size: crate::look::LOOK_UNIFORM_BYTES as u64, usage: wgpu::BufferUsages::UNIFORM, mapped_at_creation: false });
+            let lbuf = d.create_buffer(&wgpu::BufferDescriptor { label: None, size: crate::look::LOOK_UNIFORM_BYTES as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
             let scene = RtScene::new(d, &ctx.queue, RtSceneInit { vertex_buf: &vbuf, index_buf: &ibuf, material_buf: &mbuf, look_buf: &lbuf, kit_albedo_view: None, kit_normal_view: None, kit_orm_view: None, kit_layers: 1 });
             // the stand-in: a foliage quad at 5 m
             let foliage = u32::from_le_bytes([60, 90, 40, RT_DYN_VTAG_FOLIAGE]);
@@ -481,6 +481,7 @@ mod tests {
                 scene.update(&mut enc, eye);
                 ctx.queue.submit([enc.finish()]);
             }
+            let moving = matches!(&wind, Some(crate::rt_scene::wind::Probe::Moving));
             if let Some(probe) = wind {
                 crate::rt_scene::wind::pose_probe(&scene, quad(4., 1.), probe);
             }
@@ -532,6 +533,10 @@ mod tests {
             d.poll(wgpu::PollType::wait_indefinitely()).unwrap();
             rx.recv().unwrap().unwrap();
             let out: Vec<[f32; 4]> = bytemuck::cast_slice(&slice.get_mapped_range().unwrap()).to_vec();
+            // Preserve the original probe's input uniforms and result.
+            if moving {
+                crate::rt_shadow::sun_fixture::check(&scene, d, &ctx.queue, &lbuf);
+            }
             if let Some(e) = pollster::block_on(scope.pop()) {
                 panic!("wgpu validation error in the leaf card probe: {e}");
             }

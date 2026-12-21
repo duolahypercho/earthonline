@@ -3497,6 +3497,9 @@ impl RtScene {
         self.update_scene(&mut guard, enc, eye, self.config.build_triangles, false,
             props.and_then(crate::props::PropsGpu::traced_wind), groves);
         guard.grove_origin = stamp;
+        if let Some(tracker) = guard.wind_witness.sun.as_mut() {
+            tracker.origin = origin;
+        }
         let st = &mut *guard;
         if let Some(changes) = &mut st.static_changes
             && changes.publish(eye, &mut st.water_params)
@@ -3551,6 +3554,9 @@ impl RtScene {
         let cfg = self.config;
         // A preparation pass may rebuild the same camera without presenting it.
         st.grove_origin = None;
+        if let Some(tracker) = st.wind_witness.sun.as_mut() {
+            tracker.origin = None;
+        }
         let player_offer = st.player_offer.take().filter(|_| !force_dyn && !self.regional);
         st.player_record = None;
         // A published regional TLAS is complete and static. A camera move

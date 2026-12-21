@@ -13,7 +13,9 @@
 //! re-evaluating material albedos.
 
 use crate::lighting;
-use crate::rt_scene::RtScene;
+use crate::rt_scene::{RtScene, wind::sun};
+#[cfg(test)]
+pub(crate) mod sun_fixture;
 use glam::{Mat4, Vec3};
 use std::sync::Mutex;
 use wgpu::util::DeviceExt;
@@ -182,6 +184,7 @@ pub struct RtShadow {
     bgl_temporal: wgpu::BindGroupLayout,
     bgl_atrous: wgpu::BindGroupLayout,
     trace: wgpu::ComputePipeline,
+    sun: Option<sun::Recorder>,
     temporal: wgpu::ComputePipeline,
     atrous: wgpu::ComputePipeline,
     /// (`--rt-contact`, `ShaderFeatures::rt_contact`) the contact refinement (rt_shadow.wgsl `rs_refine`) and its layout.
@@ -209,8 +212,40 @@ fn target(device: &wgpu::Device, label: &str, size: (u32, u32), format: wgpu::Te
         .create_view(&Default::default())
 }
 
+// Match the checked GPU initialization in reload.rs. A recoverable
+// validation/backend/allocation failure is confined to the optional trace
+// candidate; the ordinary module and pipelines remain outside these scopes.
+fn checked_sun_init<T>(device: &wgpu::Device, make: impl FnOnce() -> Result<T, &'static str>) -> Result<T, String> {
+    let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let value = std::panic::catch_unwind(std::panic::AssertUnwindSafe(make));
+    let errors = [
+        pollster::block_on(validation.pop()),
+        pollster::block_on(internal.pop()),
+        pollster::block_on(oom.pop()),
+    ];
+    if let Some(error) = errors.into_iter().flatten().next() {
+        return Err(error.to_string().chars().take(1400).collect());
+    }
+    value.map_err(|_| "primary sun witness initialization panicked".to_owned())?
+        .map_err(str::to_owned)
+}
+
 impl RtShadow {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, scene: &RtScene) -> Self {
+        Self::new_inner(device, queue, scene, sun::requested())
+    }
+
+    fn new_inner(device: &wgpu::Device, queue: &wgpu::Queue, scene: &RtScene, observe: bool) -> Self {
+        Self::new_inner_with_observer_shader(device, queue, scene, observe, |source| source)
+    }
+
+    // The fixture can deliberately invalidate only the optional module.
+    fn new_inner_with_observer_shader(device: &wgpu::Device, queue: &wgpu::Queue, scene: &RtScene,
+        observe: bool, observer_shader: impl FnOnce(String) -> String,
+    ) -> Self {
+        let source = shader_source();
         let config = RtShadowConfig::from_env();
         let uni_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("rt-shadow"),
@@ -240,9 +275,16 @@ impl RtShadow {
             label: Some("rt-shadow-bgl-frame"),
             entries: &[e(0, ubuf), e(1, depth_tex), e(2, tex)],
         });
-        let bgl_trace = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let trace_slots = [
+            e(4, store(RESULT_FORMAT)), e(5, store(G_FORMAT)),
+            e(10, wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: false },
+                has_dynamic_offset: false, min_binding_size: wgpu::BufferSize::new(sun::BYTES),
+            }),
+        ];
+        let trace_layout = |observed: bool| device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("rt-shadow-bgl-trace"),
-            entries: &[e(4, store(RESULT_FORMAT)), e(5, store(G_FORMAT))],
+            entries: &trace_slots[..if observed { 3 } else { 2 }],
         });
         let bgl_temporal = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("rt-shadow-bgl-temporal"),
@@ -262,9 +304,9 @@ impl RtShadow {
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rt_shadow.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(shader_source().into()),
+            source: wgpu::ShaderSource::Wgsl(source.as_str().into()),
         });
-        let pipe = |label: &str, bgl: &wgpu::BindGroupLayout| {
+        let pipe = |module: &wgpu::ShaderModule, label: &str, bgl: &wgpu::BindGroupLayout| {
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(label),
                 bind_group_layouts: &[Some(scene.bind_group_layout()), Some(&bgl_frame), Some(bgl)],
@@ -273,22 +315,62 @@ impl RtShadow {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(label),
                 layout: Some(&layout),
-                module: &module,
+                module,
                 entry_point: Some(label),
                 compilation_options: Default::default(),
                 cache: None,
             })
         };
-        let trace = pipe("rs_trace", &bgl_trace);
-        let temporal = pipe("rs_temporal", &bgl_temporal);
-        let atrous = pipe("rs_atrous", &bgl_atrous);
+        let candidate = if observe && !scene.regional {
+            match checked_sun_init(device, || {
+                let (sensor, instrumented) = sun::Recorder::candidate(scene, &source)?;
+                let observed = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("rt_shadow_wind_witness.wgsl"),
+                    source: wgpu::ShaderSource::Wgsl(observer_shader(instrumented).into()),
+                });
+                let layout = trace_layout(true);
+                let trace = pipe(&observed, "rs_trace", &layout);
+                // Verify the exact binding shape and formats now. The trace
+                // pipeline and storage-size contract are independent of the
+                // target extent; real targets will still be created normally.
+                let a = target(device, "wind sun validation result", (1, 1), RESULT_FORMAT);
+                let b = target(device, "wind sun validation receiver", (1, 1), G_FORMAT);
+                let _bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("wind sun validation bindings"), layout: &layout, entries: &[
+                        wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&a) },
+                        wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&b) },
+                        wgpu::BindGroupEntry { binding: 10, resource: sensor.buffer.as_entire_binding() },
+                    ],
+                });
+                Ok((layout, trace, sensor))
+            }) {
+                Ok(candidate) => {
+                    candidate.2.installed(scene);
+                    Some(candidate)
+                }
+                Err(error) => {
+                    sun::Recorder::initialization_failed(scene, error);
+                    None
+                }
+            }
+        } else { None };
+        let (bgl_trace, trace, sun) = match candidate {
+            Some((layout, trace, sensor)) => (layout, trace, Some(sensor)),
+            None => {
+                let layout = trace_layout(false);
+                let trace = pipe(&module, "rs_trace", &layout);
+                (layout, trace, None)
+            }
+        };
+        let temporal = pipe(&module, "rs_temporal", &bgl_temporal);
+        let atrous = pipe(&module, "rs_atrous", &bgl_atrous);
         // (`--rt-contact`) only with its code compiled in: the pass as before without it.
         let refine = crate::look::shader_features().rt_contact.then(|| {
             let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("rt-shadow-bgl-refine"),
                 entries: &[e(0, tex), e(4, store(RESULT_FORMAT))],
             });
-            let p = pipe("rs_refine", &bgl);
+            let p = pipe(&module, "rs_refine", &bgl);
             (bgl, p)
         });
         Self {
@@ -302,6 +384,7 @@ impl RtShadow {
             bgl_temporal,
             bgl_atrous,
             trace,
+            sun,
             temporal,
             atrous,
             refine,
@@ -317,7 +400,14 @@ impl RtShadow {
 
     pub(crate) fn invalidate_region(&self) {
         // Distinct tangent frames may have the same local camera and hour.
-        self.state.lock().unwrap().made = None;
+        let mut state = self.state.lock().unwrap();
+        state.made = None;
+        self.retire_wind_observation();
+    }
+
+    /// A skipped trace has no current primary ray, even if its TLAS remains live.
+    pub(crate) fn retire_wind_observation(&self) {
+        if let Some(sun) = &self.sun { sun.invalidate(); }
     }
 
     pub fn stats(&self) -> RtShadowStats {
@@ -343,7 +433,10 @@ impl RtShadow {
             d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("rt-shadow-bg"), layout, entries })
         };
         let be = |binding: u32, resource| wgpu::BindGroupEntry { binding, resource };
-        let trace = [0, 1].map(|p| bg(&self.bgl_trace, &[be(4, T(&cur)), be(5, T(&g[p]))]));
+        let trace = [0, 1].map(|p| match &self.sun {
+            Some(sun) => bg(&self.bgl_trace, &[be(4, T(&cur)), be(5, T(&g[p])), be(10, sun.buffer.as_entire_binding())]),
+            None => bg(&self.bgl_trace, &[be(4, T(&cur)), be(5, T(&g[p]))]),
+        });
         // (`--rt-contact`) the refined sample, which the temporal stage reads in place of the trace's.
         let refined = self.refine.as_ref().map(|_| target(d, "rt-shadow-refined", size, RESULT_FORMAT));
         let refine = self.refine.as_ref().zip(refined.as_ref()).map(|((bgl, _), r)| bg(bgl, &[be(0, T(&cur)), be(4, T(r))]));
@@ -398,6 +491,8 @@ impl RtShadow {
         let mut guard = self.state.lock().unwrap();
         let st: &mut State = &mut guard;
         st.stats.frames += 1;
+        // Also invalidate the previous dispatch on night and idle returns.
+        self.retire_wind_observation();
         let dt = depth.texture();
         let alloc_full = (dt.width(), dt.height());
         let usable = dt.sample_count() == 1
@@ -460,6 +555,7 @@ impl RtShadow {
         self.queue.write_buffer(&self.uni_buf, 0, bytemuck::bytes_of(&u));
         let p = (st.frame % 2) as usize;
         let t = st.targets.as_ref().unwrap();
+        let ticket = self.sun.as_ref().and_then(|s| s.begin(scene, enc, u.size, u.cam, u.fwd, prev.is_some()));
         {
             let groups = (size.0.div_ceil(8), size.1.div_ceil(8));
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -484,6 +580,9 @@ impl RtShadow {
                 pass.set_bind_group(2, b, &[]);
                 pass.dispatch_workgroups(groups.0, groups.1, 1);
             }
+        }
+        if let (Some(sensor), Some(ticket)) = (&self.sun, ticket) {
+            sensor.finish(scene, enc, ticket);
         }
         let out = (t.out_view.clone(), t.z_view.clone());
         st.made = Some(Cam { vp, eye, fwd, hour, prev_half: st.active_size.map(|_| size) });
