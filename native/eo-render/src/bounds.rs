@@ -101,15 +101,35 @@ pub struct ViewKey {
     pub far: f32,
     /// how far past the far distance the ring guard reached (the eye may move this far).
     pub margin: f32,
+    /// The guard assumes a centred, unrolled source lens at both ends.
+    pub centered_unrolled: bool,
 }
 
 impl ViewKey {
+    /// Use the authored optical centre, before TAA or MetalFX jitter.
+    pub(crate) fn from_frame(cameras: &crate::FrameCameras<'_>, margin: f32) -> Self {
+        Self::of(cameras.source, margin)
+    }
+
+    /// The camera here is the source camera, without temporal jitter.
     pub fn of(cam: &crate::camera::Camera, margin: f32) -> Self {
-        Self { eye: cam.eye, fwd: cam.forward(), fov_y_deg: cam.fov_y_deg, aspect: cam.aspect, far: cam.far, margin }
+        Self {
+            eye: cam.eye, fwd: cam.forward(), fov_y_deg: cam.fov_y_deg, aspect: cam.aspect, far: cam.far, margin,
+            centered_unrolled: cam.jitter == [0.0; 2] && cam.roll == 0.0,
+        }
+    }
+
+    pub(crate) fn guards_supported(&self, now: &Self) -> bool {
+        self.centered_unrolled && now.centered_unrolled
     }
 
     /// Which of the guards counted for `self` holds for the view `now`.
     pub fn cover(&self, now: &ViewKey) -> Cover {
+        // The widened frustum recentres the image and the turn test
+        // cannot see roll. Neither guard proves coverage for those views.
+        if !self.guards_supported(now) {
+            return Cover::None;
+        }
         let moved = now.eye.distance(self.eye);
         if !moved.is_finite() || now.far > self.far + 0.5 {
             return Cover::None;
@@ -440,6 +460,64 @@ mod tests {
         let mut wide_far = key(0.0, Vec3::ZERO);
         wide_far.far += 10.0;
         assert_eq!(k.cover(&wide_far), Cover::None);
+    }
+
+    #[test]
+    fn bounded_lens_edges_outside_the_previous_guard_draw_at_capacity() {
+        let from = Camera::new(Vec3::ZERO, 0.0, 0.0, 16.0 / 9.0);
+        let wide = frustum_planes(ViewKey::widened(&from).view_proj());
+        let shifted = Camera { yaw: -9.9f32.to_radians(), jitter: [0.46, 0.10], ..from };
+        let rolled = Camera { pitch: 9.9f32.to_radians(), roll: std::f32::consts::FRAC_PI_2, ..from };
+        let previous = ViewKey::of(&from, RING_MOVE_M);
+        for (camera, offset) in [(shifted, 125.0), (rolled, 85.0)] {
+            let center = camera.forward() * 100.0 - camera.right() * offset;
+            let (min, max) = (center - Vec3::splat(0.05), center + Vec3::splat(0.05));
+            assert!(min.max(from.eye.min(max)).distance(from.eye) > NEAR_M);
+            assert!(!aabb_visible(&wide, min, max));
+            for sign in [-1.0, 1.0] {
+                let frame = crate::FrameCameras::new(&camera, [sign / 1920.0, -sign / 1080.0]);
+                let p = frame.sampled.view_proj().project_point3(center);
+                assert!(p.x.abs() < 1.0 && p.y.abs() < 1.0 && (0.0..=1.0).contains(&p.z));
+                let current = ViewKey::from_frame(&frame, RING_MOVE_M);
+                let mut list = ListBound::new(100_000);
+                list.sample(1, previous, Guard { count: 50, wide: 100, ring: 200 }, 100_000);
+                assert_eq!(list.bound(2, 8, |v| v.cover(&current)), 100_000);
+                list.sample(2, current, Guard { count: 50, wide: 100, ring: 200 }, 100_000);
+                assert_eq!(list.bound(3, 8, |v| v.cover(&current)), 100_000);
+                assert_eq!(list.bound(4, 8, |v| v.cover(&previous)), 100_000);
+            }
+        }
+    }
+
+    #[test]
+    fn bounded_lens_keys_separate_temporal_samples_from_authored_offsets() {
+        let level = Camera::new(Vec3::ZERO, 0.0, 0.0, 16.0 / 9.0);
+        let key_for = |cam: &Camera, dx: f32| {
+            ViewKey::from_frame(&crate::FrameCameras::new(cam, [dx, 0.0]), RING_MOVE_M)
+        };
+        let sun = |view: ViewKey| crate::ShadowKey {
+            eye: view.eye, to_sun: Vec3::Y, lens: [level.fov_y_deg, level.aspect, level.near, level.far],
+            view, margin: 16.0,
+        };
+        let dx = 1.0 / 1920.0;
+        let a = key_for(&level, dx);
+        let b = key_for(&level, -dx);
+        assert_eq!(a.cover(&b), Cover::Wide);
+        assert_eq!(sun(a).cover(&sun(b)), Cover::Wide);
+        let turned = key_for(&Camera { yaw: 1.0, ..level }, dx);
+        assert_eq!(a.cover(&turned), Cover::Ring);
+        assert_eq!(sun(a).cover(&sun(turned)), Cover::Ring);
+        for camera in [
+            Camera { jitter: [dx, 0.0], ..level }, // temporal offset cancels the authored shift
+            Camera { jitter: [0.0, 0.1], ..level },
+            Camera { roll: 0.2, ..level },
+        ] {
+            let other = key_for(&camera, -dx);
+            for (old, now) in [(a, other), (other, b), (other, other)] {
+                assert_eq!(old.cover(&now), Cover::None);
+                assert_eq!(sun(old).cover(&sun(now)), Cover::None);
+            }
+        }
     }
 
     /// Every box the camera turned within the wide allowance sees is inside

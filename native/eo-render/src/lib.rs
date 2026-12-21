@@ -724,7 +724,7 @@ impl ShadowKey {
     fn cover(&self, now: &ShadowKey) -> bounds::Cover {
         let same = self.lens == now.lens && self.to_sun.dot(now.to_sun) > 0.999_999;
         let near = self.eye.distance(now.eye) <= self.margin;
-        if !same || !near {
+        if !same || !near || !self.view.guards_supported(&now.view) {
             bounds::Cover::None
         } else if self.view.cover(&now.view) == bounds::Cover::Wide {
             bounds::Cover::Wide
@@ -4400,7 +4400,7 @@ impl Renderer {
             hp.defer_this_frame();
         }
         if city_view && self.bounded {
-            self.plan_bounds(queue, cam, occlusion, ring_margin);
+            self.plan_bounds(queue, &cameras, occlusion, ring_margin);
         }
         if !city_view && let Some(p) = self.props.get() { p.park_grove_trace(); }
         if city_view && let Some(a) = self.agents.get() {
@@ -4487,7 +4487,7 @@ impl Renderer {
 
     /// the bounded lists' read-back and this frame's bounds (once a frame, after
     /// the look, the probe and the shadows chose what the coming encode draws).
-    fn plan_bounds(&self, queue: &wgpu::Queue, cam: &Camera, occlusion: bool, ring_margin: f32) {
+    fn plan_bounds(&self, queue: &wgpu::Queue, cameras: &FrameCameras<'_>, occlusion: bool, ring_margin: f32) {
         use bounds::Guard;
         let mut guard = self.draw_bounds.lock().unwrap();
         let b = &mut *guard;
@@ -4527,7 +4527,8 @@ impl Renderer {
             },
         );
         // this frame's bounds: a guard the newest sample's view covers, else the capacity.
-        let view = bounds::ViewKey::of(cam, ring_margin);
+        let cam = cameras.source;
+        let view = bounds::ViewKey::from_frame(cameras, ring_margin);
         let o = b.opaque.bound(frame, 8, |k| k.cover(&view));
         let g = b.blend.bound(frame, 8, |k| k.cover(&view));
         let (mask, eye, to_sun) = self.look.shadow_refresh();
