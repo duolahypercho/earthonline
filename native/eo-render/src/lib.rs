@@ -5434,9 +5434,9 @@ impl Renderer {
                 // reader or replaces the original street-near pipeline.
                 let writer = if writer.is_some()
                     && let Some(batch) = self.vt_split.as_ref().and_then(|s| s.batch.as_ref())
-                    && let Some(index) = probe.as_deref_mut().and_then(|p| p.batch_index(control.is_some(), counter))
+                    && probe.as_deref_mut().is_some_and(|p| p.street_batch(control.is_some(), counter))
                 {
-                    Some(&batch[index])
+                    Some(batch)
                 } else { writer };
                 let (pipeline, writer) = if let Some(keys) = shaded {
                     (keys.for_draw(pipeline), writer.map(|p| keys.for_draw(p)))

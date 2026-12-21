@@ -295,14 +295,8 @@ impl CityRecipe {
         let pipes = self.vt_pipelines(d, materials, true, shaded)?;
         let mut split = crate::virtual_texture::split::Active::new(original, pipes)?;
         if crate::city_probe::batch_study() && self.volume_classes {
-            let build = |class, label| {
-                self.class(d, materials, class, label, label, true, Variant::BatchedFeedback, shaded)
-                    .1.expect("batched feedback needs traced classes")
-            };
-            split.batch = Some(Box::new([
-                build(look::CITY_GENERAL, "vt-batch-draw-opaque-rt-general-free"),
-                build(look::CITY_STREET, "vt-batch-draw-opaque-rt-street-free"),
-            ]));
+            let label = "vt-batch-draw-opaque-rt-street-free";
+            split.batch = self.class(d, materials, look::CITY_STREET, label, label, true, Variant::BatchedFeedback, shaded).1;
         }
         Some(split)
     }

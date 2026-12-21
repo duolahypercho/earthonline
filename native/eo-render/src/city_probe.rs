@@ -11,8 +11,8 @@
 //! private per-class redraws with the true global 119 draw still in place.
 //! Counter/table readbacks are required every pair. Attachment snapshots
 //! run only on flagged pairs. Exclude copies and their later poll frames.
-//! For this same mode, EO_LAB_VT_BATCH=compare keeps every writer and
-//! checks weighted feedback on each pair. EO_LAB_VT_BATCH=abba without
+//! For this same mode, EO_LAB_VT_BATCH=street-compare keeps every writer and
+//! checks weighted feedback on each pair. EO_LAB_VT_BATCH=street-abba without
 //! COPY uses 24-frame blocks of full draws with no private redraws.
 //! With coverage + COPY=1, snapshot static raster and VT ownership
 //! using the existing early draw. The submitted kit route audit also
@@ -288,17 +288,14 @@ impl Frame {
 
     /// Record the selected pipeline, separate from nonempty geometry and
     /// actual per-page demand. A zero bound still needs the same pipeline.
-    pub(super) fn batch_index(&mut self, private: bool, counter: u64) -> Option<usize> {
-        let study = batch::active()?;
+    pub(super) fn street_batch(&mut self, private: bool, counter: u64) -> bool {
+        let Some(study) = batch::active() else { return false };
         let arm = if private { usize::from(!self.isolated_original()) } else { 2 };
-        let (bit, index) = match split::lane(counter / 4) {
-            0 => (1, 0),
-            2 => (4, 1),
-            _ => return None,
-        };
-        if study.masks(self.id)[arm] & bit == 0 { return None; }
-        self.batch_masks[arm] |= bit;
-        Some(index)
+        if split::lane(counter / 4) != 2 || study.street_masks(self.id)[arm] != 4 {
+            return false;
+        }
+        self.batch_masks[arm] |= 4;
+        true
     }
 
     pub(super) fn record_production_writer(&mut self, counter: u64) {
