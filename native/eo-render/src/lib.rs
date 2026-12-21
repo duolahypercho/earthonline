@@ -4989,10 +4989,13 @@ impl Renderer {
             _ => None,
         };
         // (`--car-rt`) the traced scene's group for the cars' traced pipelines, when it was built for this view.
-        let car_rt_bg = rt.as_ref().filter(|_| self.planet.is_none()).map(|(s, _, _)| s.bind_group());
-        if let (Some(a), Some(bg)) = (self.agents.get(), car_rt_bg) {
-            a.encode_car_rt_maps(enc, bg); // (`--car-rt-maps`) the near cars' traced maps; nothing without it
-        }
+        let car_rt_bg = rt.as_ref().filter(|_| self.planet.is_none()).map(|(s, _, _)| {
+            if let Some(a) = self.agents.get() {
+                a.encode_car_rt_maps(enc, s.bind_group()); // probe compute reads the merged RT roster
+            }
+            // Only direct trace fragments bind group 3. Mapped draws only test scene availability.
+            s.car_fragment_bind_group()
+        });
         let active_blend = if use_blend_rt { self.blend_rt_pipeline.as_ref().unwrap() } else { &self.blend_pipeline };
         // the bridges' wire members over the resolved frame (single-sample depth only), not in the glass pass.
         let wire_overlay = city_view && !ug.no_sky_portal && !self.debug_ids && depth.texture().sample_count() == 1 && self.landmarks.get().is_some_and(|l| l.overlay());

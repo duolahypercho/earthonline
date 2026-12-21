@@ -1447,7 +1447,9 @@ pub struct RtScene {
     /// Read-only `SkyGpu::light_count_buffer()` (`array<u32>`, binding 17, compute + fragment;
     /// 32 B zeroed dummy buffer until `bind_local_lights` is called).
     local_count_buf: wgpu::Buffer,
-    /// Unmodified `SkyGpu::light_count_buffer()` for `city_blend_bg` (which reads Group 1's `sky_lights`).
+    /// The unmodified roster and count. Fragment traces fetch Group 1's `sky_lights`
+    /// and must never use another roster's count, order or spatial bins.
+    sky_lights_buf: wgpu::Buffer,
     sky_count_buf: wgpu::Buffer,
     /// (`--rt-dynamic-lights`) GPU merge pass and dynamic vehicle emitter buffers (None when off).
     dyn_lights_gpu: Option<crate::rt_dynamic_lights::RtDynamicLightsGpu>,
@@ -1463,6 +1465,8 @@ pub struct RtScene {
     tlas: Mutex<wgpu::Tlas>,
     bgl: wgpu::BindGroupLayout,
     bg: wgpu::BindGroup,
+    /// Direct car fragments need binding 5 visible, unlike city blend.
+    car_fragment_bg: Option<wgpu::BindGroup>,
     /// Group 2 layout/bind group for city `draw-blend-rt`: identical to `bgl`/`bg` except
     /// binding 5 (`rt_mats`) is `COMPUTE`-only because Group 0 binding 2 already binds `materials`,
     /// freeing 1 fragment buffer slot under Apple Metal's 29-buffer stage limit.
@@ -2253,7 +2257,9 @@ impl RtScene {
             water_field_view,
             water_samp,
             water_buf,
+            sky_lights_buf: local_lights_buf.clone(),
             sky_count_buf: local_count_buf.clone(),
+            car_fragment_bg: None,
             local_lights_buf,
             local_count_buf,
             dyn_lights_gpu: None,
@@ -2446,7 +2452,7 @@ impl RtScene {
 
     fn rebuild_bg(&mut self) {
         let tlas = self.tlas.get_mut().unwrap();
-        self.bg = Self::make_bg(
+        let scene_group = |lights: &wgpu::Buffer, count: &wgpu::Buffer| Self::make_bg(
             &self.device,
             &self.bgl,
             &self.look_buf,
@@ -2465,11 +2471,16 @@ impl RtScene {
             &self.water_field_view,
             &self.water_samp,
             &self.water_buf,
-            &self.local_lights_buf,
-            &self.local_count_buf,
+            lights,
+            count,
             self.interior_volumes_buf.as_ref(),
             self.surface_cache.as_ref(),
         );
+        self.bg = scene_group(&self.local_lights_buf, &self.local_count_buf);
+        // The merge prepends moving emitters and can remove or reorder sky lights.
+        // Even equal counts do not make its bin indices valid for the sky array.
+        self.car_fragment_bg = (!self.regional && self.dyn_lights_gpu.is_some())
+            .then(|| scene_group(&self.sky_lights_buf, &self.sky_count_buf));
         self.city_blend_bg = Self::make_bg(
             &self.device,
             &self.city_blend_bgl,
@@ -2534,6 +2545,7 @@ impl RtScene {
     /// emitter merging into an RT-owned `rt_local_lights` buffer (when `dynamic_enabled` is
     /// false, binds `SkyGpu`'s buffers directly with zero extra allocation or passes).
     pub fn bind_local_lights_with_dynamic(&mut self, lights: &wgpu::Buffer, count: &wgpu::Buffer, enabled: bool, dynamic_enabled: bool) {
+        self.sky_lights_buf = lights.clone();
         self.sky_count_buf = count.clone();
         if enabled && dynamic_enabled {
             let gpu = crate::rt_dynamic_lights::RtDynamicLightsGpu::new(&self.device, lights, count);
@@ -2608,6 +2620,11 @@ impl RtScene {
 
     pub fn bind_group(&self) -> &wgpu::BindGroup {
         &self.bg
+    }
+
+    /// Group 3 for `blend_trace_wgsl(3)`. Compute probes still use `bind_group`.
+    pub(crate) fn car_fragment_bind_group(&self) -> &wgpu::BindGroup {
+        self.car_fragment_bg.as_ref().unwrap_or(&self.bg)
     }
 
     /// Group 2 layout for city `draw-blend-rt` (binding 5 `rt_mats` marked `COMPUTE`-only;
@@ -4351,6 +4368,151 @@ pub(crate) fn test_context() -> Option<crate::GpuContext> {
 mod tests {
     use super::*;
     use crate::scene::ObjectKind;
+
+    /// Exercise both production light iterators and the actual dynamic merge. Compute harness
+    /// only: the inline fragment helper is remapped to group 0, retaining group 1 sky lights.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn car_fragment_lights_follow_sky_while_probes_follow_dynamic_bins() {
+        use crate::look::{ShaderFeatures, with_shader_features};
+        use crate::rt_dynamic_lights::RtDynamicLight;
+        use wgpu::BufferUsages as U;
+
+        let Some(ctx) = test_context() else { return };
+        with_shader_features(ShaderFeatures { car_rt: true, ..ShaderFeatures::NONE }, || {
+            let (d, q) = (&ctx.device, &ctx.queue);
+            let upload = |contents: &[u8], usage| d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: None, contents, usage,
+            });
+            let buf = |size, usage| d.create_buffer(&wgpu::BufferDescriptor {
+                label: None, size, usage, mapped_at_creation: false,
+            });
+            let vertices = [[-1., 0., -1.], [1., 0., -1.], [0., 0., 1.]]
+                .map(|pos| Vertex { pos, normal: 0x7f00, color: 0xffffff });
+            let vb = upload(bytemuck::cast_slice(&vertices), U::STORAGE | U::BLAS_INPUT);
+            let ib = upload(bytemuck::cast_slice(&[0u32, 1, 2]), U::STORAGE | U::BLAS_INPUT);
+            let mat = buf(256, U::STORAGE);
+            let look = buf(crate::look::LOOK_UNIFORM_BYTES as u64, U::UNIFORM);
+            let mut scene = RtScene::new(d, q, RtSceneInit {
+                vertex_buf: &vb, index_buf: &ib, material_buf: &mat, look_buf: &look,
+                kit_albedo_view: None, kit_orm_view: None, kit_normal_view: None, kit_layers: 1,
+            });
+            scene.add(RtKey::Cell(0, 0), vec![RtGeom {
+                base_vertex: 0, first_index: 0, vertex_count: 3, index_count: 3,
+                material: 0, kind: ObjectKind::Terrain as u32,
+            }], Vec3::splat(-1.), Vec3::ONE);
+            let mut enc = d.create_command_encoder(&Default::default());
+            scene.update(&mut enc, Vec3::Y);
+            q.submit([enc.finish()]);
+            assert!(scene.live());
+
+            let entry = |binding, read_only| wgpu::BindGroupLayoutEntry {
+                binding, visibility: wgpu::ShaderStages::COMPUTE, count: None,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only },
+                    has_dynamic_offset: false, min_binding_size: None,
+                },
+            };
+            let bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: None, entries: &[entry(0, false), entry(8, true)],
+            });
+            let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: None, bind_group_layouts: &[Some(scene.bind_group_layout()), Some(&bgl)], immediate_size: 0,
+            });
+            let probe = r#"
+@group(1) @binding(0) var<storage, read_write> answer: vec4u;
+@compute @workgroup_size(1)
+fn probe() {
+    let count = min(rt_local_count[0], 1024u);
+    var cursor = rt_candidates(vec3f(0.), count);
+    var nearby = 0u;
+    var energy = 0u;
+    for (var i = rt_next_light(&cursor, 0u); i < count; i = rt_next_light(&cursor, i + 1u)) {
+        let li = rt_fetch_local_light(i);
+        if (length(li.pos) < li.range) {
+            nearby += 1u;
+            energy += u32(li.intensity);
+        }
+    }
+    answer = vec4u(count, nearby, energy, arrayLength(&rt_local_count));
+}
+"#;
+            let pipeline = |src: String| {
+                let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: None, source: wgpu::ShaderSource::Wgsl(src.into()),
+                });
+                d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: None, layout: Some(&layout), module: &module, entry_point: Some("probe"),
+                    compilation_options: Default::default(), cache: None,
+                })
+            };
+            let direct = pipeline(format!(r#"enable wgpu_ray_query;
+{}
+{}
+const RT_PASS_GI: bool = false;
+@group(0) @binding(0) var<uniform> look: Look;
+@group(1) @binding(8) var<storage, read> sky_lights: array<RtLocalLight>;
+{}
+{probe}"#, crate::look::look_common_source(), crate::look::street_constants_wgsl(), blend_trace_wgsl(0)));
+            let mapped = pipeline(module_source(probe));
+            let output = buf(16, U::STORAGE | U::COPY_SRC);
+            let read = buf(16, U::COPY_DST | U::MAP_READ);
+            let moving = RtDynamicLight {
+                pos: [0., 2., 0.], range: 12., kind: 1, intensity: 911., ..Default::default()
+            };
+            // A near light is last in the sky array. Its moving replacement leads the merged
+            // list. Then keep both, and finally rebind a short list with merging disabled.
+            for (count, kind, energy, merge) in [(16u32, 1, 7u32, true), (17, 0, 13, true), (2, 1, 19, false)] {
+                let mut sky = [RtDynamicLight { pos: [512., 2., 512.], ..moving }; 18];
+                sky[count as usize - 1] = RtDynamicLight { intensity: energy as f32, kind, ..moving };
+                let lights = upload(bytemuck::cast_slice(&sky), U::STORAGE);
+                // Exercise both sky counter sizes (the longer one carries lamp ownership).
+                let words = (crate::sky::light_counter_bytes(count == 17) / 4) as u32;
+                let mut counters = vec![0u32; words as usize];
+                counters[0] = count;
+                let n = upload(bytemuck::cast_slice(&counters), U::STORAGE);
+                scene.bind_local_lights_with_dynamic(&lights, &n, true, merge);
+                if let Some(gpu) = &scene.dyn_lights_gpu {
+                    let mut enc = d.create_command_encoder(&Default::default());
+                    gpu.encode(q, &mut enc, &[moving], None);
+                    q.submit([enc.finish()]);
+                }
+                let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: None, layout: &bgl, entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: output.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 8, resource: lights.as_entire_binding() },
+                    ],
+                });
+                let sample = |pipe: &wgpu::ComputePipeline, bg: &wgpu::BindGroup| -> [u32; 4] {
+                    let mut enc = d.create_command_encoder(&Default::default());
+                    {
+                        let mut pass = enc.begin_compute_pass(&Default::default());
+                        pass.set_pipeline(pipe);
+                        pass.set_bind_group(0, bg, &[]);
+                        pass.set_bind_group(1, &group, &[]);
+                        pass.dispatch_workgroups(1, 1, 1);
+                    }
+                    enc.copy_buffer_to_buffer(&output, 0, &read, 0, 16);
+                    q.submit([enc.finish()]);
+                    bytemuck::pod_read_unaligned(&crate::read_mapped(&ctx, &read).unwrap())
+                };
+                let raw = [count, 1, energy, words];
+                assert_eq!(sample(&direct, scene.car_fragment_bind_group()), raw);
+                assert_eq!(sample(&mapped, scene.car_fragment_bind_group()), raw);
+                let expected = match (merge, kind) {
+                    (true, 1) => [count, 1, 911, 8452],
+                    (true, _) => [count + 1, 2, 911 + energy, 8452],
+                    _ => raw,
+                };
+                assert_eq!(sample(&mapped, scene.bind_group()), expected);
+                if merge && kind == 1 {
+                    // Replay the former mismatch. The only near bin refers to sky slot 0,
+                    // which is far, even though the two counts agree.
+                    assert_eq!(sample(&direct, scene.bind_group()), [count, 0, 0, 8452]);
+                }
+            }
+        });
+    }
 
     #[test]
     fn analytic_water_follows_live_tide_and_only_cuts_on_large_wet_steps() {
