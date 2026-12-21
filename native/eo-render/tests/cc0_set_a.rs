@@ -29,6 +29,10 @@ fn set_a_uses_load_only_their_sets_and_their_shaders_validate() {
     let base_sets = rc::all_sets().len();
     let base_text: Vec<String> = shaders().into_iter().map(|(_, s)| s).collect();
     let base_consts = rc::wgsl_constants(0.914);
+    eo_render::pbr_pipeline::with_mask(eo_render::pbr_pipeline::BIT_DETAIL_LAYER, || {
+        let city = eo_render::look::city_shader_source;
+        assert_eq!(city(), eo_render::street_render::with_asphalt_detail(true, city));
+    });
     // off: no set A layer, constant, class or shader line
     for (_, d) in rc::SET_A_SETS.iter() {
         assert!(rc::layer_of(d.id).is_none(), "{} loaded with every use off", d.id);
@@ -95,6 +99,28 @@ fn set_a_uses_load_only_their_sets_and_their_shaders_validate() {
         // (`--no-street-scan-cracks` off) the 2K scan's cracks over that base, with it
         assert_eq!(city.contains("st_scan_cracks(&f, p * k, gx * k, gy * k, in.world, mean, mean_rough, mean_ao);"), asphalt, "{name}: the scan's cracks");
         if asphalt {
+            // Validate the base and repair calls with the grain lookup compiled,
+            // both on a single chart and the near hex path. Detail is independent
+            // of the 4K material table and cannot move the scan to another slice.
+            if bits == rc::SET_A_ASPHALT_CRACKS {
+                use eo_render::pbr_pipeline as pbr;
+                let before = (rc::layer_of("asphalt_04"), rc::layer_of("worn_asphalt"), rc::material_layers());
+                assert!(before.0.is_some() && before.1.is_some() && before.0 != before.1);
+                for mask in [0, pbr::BIT_DETAIL_LAYER, pbr::BIT_DETAIL_LAYER | pbr::BIT_HEX_TILING] {
+                    pbr::with_mask(mask, || {
+                        let city = eo_render::look::city_shader_source;
+                        let old = city();
+                        let grain = eo_render::street_render::with_asphalt_detail(true, city);
+                        let original = eo_render::street_render::with_asphalt_detail(false, city);
+                        validate("4K street asphalt grain", &grain);
+                        validate("4K original grain", &original);
+                        assert_eq!(original, old);
+                        assert_eq!(city(), old);
+                        assert_eq!(grain != original, mask & pbr::BIT_DETAIL_LAYER != 0);
+                        assert_eq!(before, (rc::layer_of("asphalt_04"), rc::layer_of("worn_asphalt"), rc::material_layers()));
+                    });
+                }
+            }
             // and with TAAU compiled in (`--render-scale` < 1), where their reads take its bias
             let taau = eo_render::look::ShaderFeatures { taau: true, ..eo_render::look::shader_features() };
             let city_taau = eo_render::look::with_shader_features(taau, eo_render::look::city_shader_source);

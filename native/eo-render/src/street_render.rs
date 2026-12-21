@@ -62,9 +62,14 @@
 //!   `asphalt_04` loaded); off, the scan's alpha is opaque and the shader as
 //!   before.
 //!
+//! * `--street-asphalt-detail` (opt-in; `--no-street-asphalt-detail` restores
+//!   the default): use the existing asphalt grain for the primary road base and
+//!   its repairs. Needs the 4K base, `--asphalt-cracks` and `--detail-layer`.
+//!   Independent of `--periodic-road-detail`, which changes how the grain is cooked.
+//!
 //! Every switch is read from the process's arguments once (any mode: the
 //! shots, `--play`, `--ui`, `--connect`); eo-app's argument parsers accept
-//! `SWITCHES` and leave them to this module.
+//! `SWITCHES` and `ASPHALT_DETAIL_SWITCHES` and leave them to this module.
 
 use std::sync::OnceLock;
 
@@ -78,6 +83,46 @@ pub const SWITCHES: &[&str] = &[
     "--no-smooth-carriageway",
     "--no-street-scan-cracks",
 ];
+
+/// Independent of the default-on fixes above. Last explicit form wins.
+pub const ASPHALT_DETAIL_SWITCHES: &[&str] = &["--street-asphalt-detail", "--no-street-asphalt-detail"];
+
+pub fn accepts(arg: &str) -> bool {
+    SWITCHES.contains(&arg) || ASPHALT_DETAIL_SWITCHES.contains(&arg)
+}
+
+fn asphalt_detail_requested<S: AsRef<str>>(args: impl Iterator<Item = S>) -> bool {
+    args.fold(false, |on, arg| match arg.as_ref() {
+        "--street-asphalt-detail" => true,
+        "--no-street-asphalt-detail" => false,
+        _ => on,
+    })
+}
+
+thread_local! {
+    static GRAIN_OVERRIDE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Specialize city shader variants on this thread without changing the launch selection.
+#[doc(hidden)]
+pub fn with_asphalt_detail<R>(enabled: bool, body: impl FnOnce() -> R) -> R {
+    struct Restore(Option<bool>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            GRAIN_OVERRIDE.with(|state| state.set(self.0));
+        }
+    }
+    let _restore = Restore(GRAIN_OVERRIDE.with(|state| state.replace(Some(enabled))));
+    body()
+}
+
+fn asphalt_detail() -> bool {
+    if let Some(on) = GRAIN_OVERRIDE.with(|state| state.get()) {
+        return on;
+    }
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| asphalt_detail_requested(std::env::args()))
+}
 
 /// The radius (m, camera to a street tile's rectangle) inside which the near
 /// pack is requested whatever the view (`--no-street-near-zone`): half a
@@ -144,6 +189,7 @@ thread_local! {
 pub fn shader_feature(name: &str) -> Option<bool> {
     let on = match name {
         "STREET_ASPHALT_4K" => asphalt_4k(),
+        "STREET_ASPHALT_DETAIL" => asphalt_detail(),
         "STREET_SHARP" => sharp(),
         "STREET_BANK_PBR" => bank_pbr(),
         "STREET_SCAN_CRACKS" => scan_cracks(),
@@ -169,7 +215,7 @@ pub fn street_anisotropy() -> u16 {
 /// One line for the log: which fixes this run draws.
 pub fn describe() -> String {
     format!(
-        "street render: rt near streets {}, 4K asphalt base {}, sharp sampling {}, bank pbr {}, near zone {} ({} m), smooth carriageway {}, scan cracks {}",
+        "street render: rt near streets {}, 4K asphalt base {}, sharp sampling {}, bank pbr {}, near zone {} ({} m), smooth carriageway {}, scan cracks {}, asphalt grain requested {}",
         on_off(rt_near_streets()),
         on_off(asphalt_4k()),
         on_off(sharp()),
@@ -178,6 +224,7 @@ pub fn describe() -> String {
         NEAR_ZONE_M,
         on_off(smooth_carriageway()),
         on_off(scan_cracks()),
+        on_off(asphalt_detail()),
     )
 }
 
@@ -187,6 +234,19 @@ fn on_off(b: bool) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn asphalt_grain_requires_its_own_opt_in_and_restores_independently() {
+        let on = "--street-asphalt-detail";
+        let off = "--no-street-asphalt-detail";
+        let base = ["--play-look", "--asphalt-cracks", "--detail-layer", "--periodic-road-detail"];
+        let requested = |extra: &[&str]| super::asphalt_detail_requested(extra.iter().copied());
+        assert!(super::accepts(on) && super::accepts(off));
+        assert!(!requested(&base));
+        assert!(!requested(&[on, off]));
+        assert!(requested(&[off, on, "--no-periodic-road-detail"]));
+        assert!(requested(&[on]));
+    }
+
     #[test]
     fn every_switch_is_a_no_form() {
         for s in super::SWITCHES {

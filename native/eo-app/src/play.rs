@@ -1354,7 +1354,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if eo_player::solids::SWITCHES.contains(&s) => {} // read by eo-player (solids.rs): the drawn solids' collision
             "--no-street-near-ring" => {} // read by solids.rs `street_near_ring` (eo-render street.rs `set_collision_ring`)
             "--no-hillside-grounding" => {} // read by eo-street (grounding.rs)
-            s if eo_render::street_render::SWITCHES.contains(&s) => {} // read by eo-render (street_render.rs: the street render fixes)
+            s if eo_render::street_render::accepts(s) => {} // read by eo-render (street_render.rs: the street render fixes)
             "--no-city-planting" => {} // read by props/vegetation.rs
             "--no-ground-cover" => {} // read by eo-landmarks/src/vegetation.rs
             s if s == crate::props::vegetation::CITY_LITHOLOGY_SWITCH => {} // read by props/vegetation.rs (the city's bedrock map)

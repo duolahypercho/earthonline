@@ -1218,6 +1218,16 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx_raw: vec3<f32>, dpy_raw: vec3
             && in.aux.y < -0.011 && in.aux.y > -0.965 && cc0_on(CC0_RUN_STREET)) {
         return palace_walk_surface(in, n_geom, dpx_raw.xz, dpy_raw.xz);
     }
+// sf:STREET_ASPHALT_4K&ASPHALT_CRACKS+
+    var base_grain = CC0_L_ASPHALT_04;
+// sf:end
+// sf:STREET_ASPHALT_4K&ASPHALT_CRACKS&STREET_ASPHALT_DETAIL&DETAIL_LAYER+
+    // Before any fallback reclassifies a survey or bridge as asphalt. Kind 6
+    // is the street mesh. Leave the Palace walk above and the crack overlay alone.
+    if (cls == SC_ASPHALT && (objects[in.object].kind & 255u) == 6u) {
+        base_grain = CC0_L_WORN_ASPHALT;
+    }
+// sf:end
     if (SX_EAST_PAVING && cls == SC_EAST_SPAN_ROAD) {
         let p = vec3<f32>(in.world.xz, -1.);
         if (dot(SX_PAVING_JOINTS[0], p) >= 0. && dot(SX_PAVING_JOINTS[2], p) <= 0.) {
@@ -1322,7 +1332,7 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx_raw: vec3<f32>, dpy_raw: vec3
     } else if (!concrete && near_scan && cc0_on(CC0_RUN_STREET)) {
         // (`--no-street-asphalt-4k` off, the play look's set A loaded) the carriageway's base: the 4K
         // CC0 `asphalt_04` (cc0.wgsl)
-        cc0_street_asphalt_base(&f, p, gx, gy, in.world, dpx_raw, dpy_raw, mean, mean_rough, mean_ao);
+        cc0_street_asphalt_base(&f, base_grain, p, gx, gy, in.world, dpx_raw, dpy_raw, mean, mean_rough, mean_ao);
 // sf:end
 // sf:STREET_ASPHALT_4K&ASPHALT_CRACKS&STREET_SCAN_CRACKS+
         // (`--no-street-scan-cracks` off) and the 2K scan's cracks where they lay (its tile, the raw
@@ -1354,7 +1364,7 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx_raw: vec3<f32>, dpy_raw: vec3
             // 4K `asphalt_04`, the same turn, rescale and offset in metres (cc0.wgsl `cc0_asphalt_scan`)
             var q: StTap;
             if (cc0_on(CC0_RUN_STREET)) {
-                q = cc0_asphalt_scan(puv * tile, pgx * tile, pgy * tile, CC0_L_ASPHALT_04, mean, mean_rough, mean_ao);
+                q = cc0_asphalt_scan(puv * tile, pgx * tile, pgy * tile, base_grain, CC0_L_ASPHALT_04, mean, mean_rough, mean_ao);
             } else {
                 q = st_tap(puv, pgx, pgy, 0);
             }

@@ -479,6 +479,12 @@ fn cc0_tap(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, layer: i32) -> Cc0Tap {
 }
 
 fn cc0_view_tap(uv: vec2f, gx: vec2f, gy: vec2f, layer: i32, view: Cc0View) -> Cc0Tap {
+    return cc0_grain_tap(uv, gx, gy, layer, view, layer);
+}
+
+// Only the detail lookup can borrow another substrate. Keep the scan, view,
+// VT address and feedback on the original material for both chart paths.
+fn cc0_grain_tap(uv: vec2f, gx: vec2f, gy: vec2f, layer: i32, view: Cc0View, grain: i32) -> Cc0Tap {
 // sf:HEX_TILING+
     var t: Cc0Tap;
     if (max(length(gx), length(gy)) < 0.095) {
@@ -490,7 +496,7 @@ fn cc0_view_tap(uv: vec2f, gx: vec2f, gy: vec2f, layer: i32, view: Cc0View) -> C
     var t = cc0_chart(uv, gx, gy, layer, view);
 // sf:end
 // sf:DETAIL_LAYER+
-    cc0_apply_detail(&t, uv, gx, gy, layer);
+    cc0_apply_detail(&t, uv, gx, gy, grain);
 // sf:end
     return t;
 }
@@ -4400,9 +4406,9 @@ const CC0_ASPHALT_AGG_REPEATS: f32 = 2.5;
 // patches: the base's set turned and rescaled, as the 2K scan's were; the 4K `clean_asphalt`
 // was measured and rejected for them: 0.052 coefficient of variation at 1 cm, a fifth of the
 // 2K scan's, a featureless plane).
-fn cc0_asphalt_scan(q: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, layer: i32, mean: vec3<f32>, mean_rough: f32, mean_ao: f32) -> StTap {
+fn cc0_asphalt_scan(q: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, grain: i32, layer: i32, mean: vec3<f32>, mean_rough: f32, mean_ao: f32) -> StTap {
     let inv = cc0_linv(layer);
-    let t = cc0_tap(q * inv, gx * inv, gy * inv, layer);
+    let t = cc0_grain_tap(q * inv, gx * inv, gy * inv, layer, Cc0View(), grain);
     var o: StTap;
     let ratio = t.alb.rgb / max(cc0_lmean(layer).rgb, vec3<f32>(1e-3));
     o.albedo = max(vec3<f32>(1.0) + (ratio - vec3<f32>(1.0)) * CC0_ASPHALT_BASE_CONTRAST, vec3<f32>(0.0)) * mean;
@@ -4422,15 +4428,15 @@ fn cc0_unturn_tn(n: vec2<f32>) -> vec2<f32> {
 
 // sf:STREET_ASPHALT_4K&ASPHALT_CRACKS+
 // (`--no-street-asphalt-4k` off, `asphalt_04` loaded: the play look's set A) the carriageway's base scan
-fn cc0_street_asphalt_base(f: ptr<function, StTap>, p: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, world: vec3<f32>, px: vec3f, py: vec3f, mean: vec3<f32>, mean_rough: f32, mean_ao: f32) {
+fn cc0_street_asphalt_base(f: ptr<function, StTap>, grain: i32, p: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, world: vec3<f32>, px: vec3f, py: vec3f, mean: vec3<f32>, mean_rough: f32, mean_ao: f32) {
     let l = CC0_L_ASPHALT_04;
     let inv = cc0_linv(l);
     let view = cc0_scan_view(world, px, py, l);
     let vis_in = cc0_visibility();
-    let a = cc0_view_tap(p * inv, gx * inv, gy * inv, l, view);
+    let a = cc0_grain_tap(p * inv, gx * inv, gy * inv, l, view, grain);
     let vis_a = cc0_visibility();
     cc0_set_visibility(vis_in);
-    let b = cc0_view_tap(cc0_turn(p * inv) + 0.37, cc0_turn(gx * inv), cc0_turn(gy * inv), l, view);
+    let b = cc0_grain_tap(cc0_turn(p * inv) + 0.37, cc0_turn(gx * inv), cc0_turn(gy * inv), l, view, grain);
     let wm = st_noise(world.xz / CC0_ASPHALT_BASE_FIELD_M + 3.9);
     let w = clamp((wm - 0.5) * CC0_ASPHALT_BASE_FIELD_GAIN + (b.h - a.h) * CC0_ASPHALT_BASE_HEIGHT_GAIN + 0.5, 0.0, 1.0);
     let m = cc0_lmisc(l);

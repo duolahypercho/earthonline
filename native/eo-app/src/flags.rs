@@ -175,6 +175,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     look.sky = renderer.look.sky.options();
     let compiled = renderer.look.compiled_features();
     let mut registered = crate::switch_census::play_switch_pairs();
+    registered.insert(("--street-asphalt-detail".into(), "--no-street-asphalt-detail".into()));
     registered.insert(("--grove-ovate".into(), "--no-grove-ovate".into()));
     registered.insert(("--grove-transmission".into(), "--no-grove-transmission".into()));
     registered.insert(("--nanite-city".into(), "--no-nanite-city".into()));
@@ -249,6 +250,16 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     let mut status = rendering_status(renderer);
     status["options"] = json!(options);
     status["launch_switches"] = json!(launch_switches);
+    status["launch_switches"]["street-asphalt-detail"]["requires"] = json!([
+        "near asphalt street", "4K street base", "--asphalt-cracks", "--detail-layer",
+        "non-neutral worn_asphalt grain"
+    ]);
+    status["launch_switches"]["street-asphalt-detail"]["configured_for_city_shader"] = json!(
+        eo_render::street_render::shader_feature("STREET_ASPHALT_DETAIL") == Some(true)
+            && eo_render::street_render::asphalt_4k()
+            && eo_render::cc0::set_a_uses() & eo_render::cc0::SET_A_ASPHALT_CRACKS != 0
+            && eo_render::pbr_pipeline::detail_layer()
+    );
     status["launch_switches"]["people-wardrobe"]["requires"] =
         json!("a generated walker accepted for a live pose in the current crowd upload");
     status["launch_switches"]["rt-interior-emitters"]["requires"] =
