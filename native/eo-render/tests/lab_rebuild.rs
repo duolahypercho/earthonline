@@ -616,6 +616,50 @@ fn rebuilt_props_and_sun_casters_draw_the_same_frame() {
     eo_render::lab::keep_builders(false);
 }
 
+// The ordinary scenes have no glTF extension atlas. Build this one through
+// the material cook and upload so the lab retains a real mapped city layout.
+#[cfg(feature = "disk-shaders")]
+fn mapped_parallax_scene(ctx: &GpuContext) -> Renderer {
+    use eo_assets::glb::{AlphaMode, CookedMaterial, pack_normal};
+    use eo_assets::material_extensions::{ExtensionMap, MapKind};
+    use eo_render::authored::{GpuMaterial, MaterialTable, pack_uv0_f16};
+
+    let g = GpuMaterial { flags: 0, ..GpuMaterial::vertex_colour() };
+    let material = CookedMaterial {
+        name: "panel:height-2mm:wood".into(),
+        extensions: Default::default(),
+        extension_maps: vec![ExtensionMap {
+            kind: MapKind::MetallicRoughness, uv_set: 0, alpha_cutoff: -2.,
+            width: 2, height: 2, scale: [1.; 2], offset: [0.; 2], rotation: 0.,
+            wrap: [0; 2], normal_scale: 1.,
+            rgba: vec![255, 200, 0, 32, 255, 200, 0, 192, 255, 200, 0, 128, 255, 200, 0, 64].into(),
+        }],
+        base_color: g.base, roughness: g.params[0], metallic: g.params[1],
+        emissive: [0.; 3], emissive_strength: 1., double_sided: false,
+        alpha_mode: AlphaMode::Opaque, alpha_cutoff: 0.5,
+    };
+    let mut table = MaterialTable::new();
+    table.gltf_materials = true;
+    let id = table.gltf(&material.name, g, &material);
+    assert!(table.uses_gltf_uv0(id as usize));
+    let record = (-table.gpu[id as usize].emissive[3]) as usize;
+    assert_ne!(table.gpu[record].flags, 0, "missing ORM height descriptor");
+
+    let normal = pack_normal(Vec3::new(0., 1., 1.).normalize());
+    let vertices = [
+        ([-1., -1., -2.], [0., 0.]), ([1., -1., -2.], [1., 0.]), ([-1., 1., -4.], [0., 1.]),
+    ].map(|(pos, uv)| Vertex { pos, normal, color: pack_uv0_f16(uv) });
+    let mut panel = GpuObject::new(ObjectKind::Building, [-1., -1., -4.], [1., 1., -2.], 0, 3, 0);
+    panel.material = id;
+    let init = eo_render::RendererInit {
+        vertices: &vertices, indices: &[0, 1, 2], objects: &[panel], materials: &table.gpu,
+        extra_vertices: 0, extra_indices: 0, groups: &[], hlod_enter_m: 0., hlod_exit_m: 0.,
+        kit_layers: 0, kit_res: 1, color_format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        sample_count: 1, multiplier: 1, debug_ids: false, blend_first_object: 0,
+    };
+    Renderer::from_init_with_maps(ctx, &init, None, None, None, Some(&table.gltf_maps)).unwrap()
+}
+
 /// Every .wgsl file under src/ is read by a pipeline the lab builds again (lab_city_build,
 /// lab_rebuild_traced) in these scenes, or is listed: `lab::not_rebuilt` (parts that read it
 /// and are not built again), `lab::REBUILT_ELSEWHERE` (built again, but by parts these scenes
@@ -645,13 +689,25 @@ fn every_shader_file_is_rebuilt_or_listed() {
         std::fs::create_dir_all(to.parent().unwrap()).unwrap();
         std::fs::copy(f, &to).unwrap();
     }
+    // SERIAL owns the process-wide lab settings. Reset them even when an
+    // assertion about the rebuilt shaders fails.
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            let _ = eo_render::shader_src::set_overlay(None);
+            eo_render::lab::set_toggles(None);
+            eo_render::lab::keep_builders(false);
+            eo_render::rt_scene::set_wanted(self.0);
+        }
+    }
+    let reset = Reset(eo_render::rt_scene::wanted());
     eo_render::rt_scene::set_wanted(true);
     let opts = GpuOptions::default();
     let ctx = GpuContext::new(GpuContext::create_instance(&opts), None, opts).expect("a GPU adapter is required");
     let lib = prop_library();
     eo_render::lab::keep_builders(true);
     let f = ShaderFeatures { rt_gi: true, rt_reflect: true, radiance_cache: true, ..ShaderFeatures::ALL };
-    let read = eo_render::look::with_shader_features(f, || {
+    let mut read = eo_render::look::with_shader_features(f, || {
         let mut rich = props_scene(&ctx, &lib);
         let o = rich.look.options;
         rich.look.set_options(&ctx.device, LookOptions { ao: true, screen_gi: true, sky: eo_render::sky::SkyOptions { clouds: true, fog: true, bloom: true, ..o.sky }, ..o });
@@ -669,7 +725,32 @@ fn every_shader_file_is_rebuilt_or_listed() {
         eo_render::shader_src::set_overlay(None).unwrap();
         read
     });
-    eo_render::lab::keep_builders(false);
+    // Only count the opt-in rebuild. Creating a renderer also assembles
+    // shader sources and cannot by itself prove the lab can rebuild them.
+    use eo_render::brdf::PbrFeatures as Pbr;
+    let mapped = ShaderFeatures {
+        pbr: Pbr(Pbr::SPECULAR | Pbr::SKIP_COMPRESSION),
+        ..ShaderFeatures::NONE
+    };
+    eo_render::look::with_shader_features(mapped, || {
+        let parallax = |v: &str| {
+            eo_render::lab::set_toggles(Some([("material_parallax".to_owned(), v.to_owned())].into()));
+        };
+        parallax("0");
+        let scene = mapped_parallax_scene(&ctx);
+        parallax("1");
+        eo_render::shader_src::set_overlay(Some(dir.clone())).unwrap();
+        let scope = ctx.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let _pipes = scene.lab_city_build().expect("mapped city needs a retained lab builder");
+        let error = pollster::block_on(scope.pop());
+        assert!(error.is_none(), "mapped city failed to rebuild: {error:?}");
+        let files = eo_render::shader_src::overlay_read();
+        for name in ["parallax.wgsl", "gltf_parallax.wgsl"] {
+            assert!(files.contains(&dir.join(name)), "mapped rebuild missed {name}");
+        }
+        read.extend(files.iter().map(|p| rel(p, &dir)));
+    });
+    drop(reset);
     let _ = std::fs::remove_dir_all(&dir);
     let mut unlisted = vec![];
     for f in &files {
