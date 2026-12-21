@@ -98,6 +98,28 @@ fn people_receiver_generated_and_plain_permutations_validate() {
     }
 }
 
+#[test]
+fn people_receiver_sampled_materials_respect_light_sample_rollback() {
+    let on = "--light-samples";
+    let off = "--no-light-samples";
+    assert!(!super::samples_enabled(&[]));
+    assert!(super::samples_enabled(&[off.into(), on.into()]));
+    assert!(!super::samples_enabled(&[on.into(), off.into()]));
+}
+
+#[test]
+fn people_receiver_sampled_materials_validate_with_and_without_generated_wardrobe() {
+    for generated in [false, true] {
+        for restir_di in [false, true] {
+            let f = profile(true, restir_di);
+            let original = forward(f, generated, true);
+            let mut receiver = with_shader_features(f, || super::source(&original, generated)).unwrap();
+            super::material_samples(&mut receiver).unwrap();
+            crate::cache_visibility_test::validate(&receiver);
+        }
+    }
+}
+
 fn ownership_probe(f: ShaderFeatures) -> String {
     let original = forward(f, true, true);
     let source = with_shader_features(f, || super::source(&original, true)).unwrap();

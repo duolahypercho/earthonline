@@ -126,7 +126,56 @@ fn source(people: &str, generated: bool) -> anyhow::Result<String> {
     let station = "c = vec4<f32>(mix(c.rgb, diff_c + spec_c + g.m.emissive.rgb, sub_w), c.a);";
     inject(station, &format!("ag_receiver_keep(vec3f(1. - sub_w));\n                {station}"))?;
     src.push_str(MATERIAL_KEEP);
+    if f.rt_shadows && std::env::var("EO_PLAYER_MATERIAL_TAPS").as_deref() == Ok("1")
+        && samples_enabled(crate::rt_gi::process_args())
+        && std::env::var_os("EO_LIGHT_SAMPLES").is_some()
+    {
+        material_samples(&mut src)?;
+    }
     Ok(src)
+}
+
+fn samples_enabled(args: &[String]) -> bool {
+    args.iter().rev().find_map(|arg| match arg.as_str() {
+        "--light-samples" => Some(true),
+        "--no-light-samples" => Some(false),
+        _ => None,
+    }).unwrap_or(false)
+}
+
+// Only the early opaque person receiver owns this hook. Its direct sun
+// remains forward shaded. K is zero and the composite reads it with one
+// textureLoad, using max(rgb,0) and clamp(alpha,0,1). In an explicit
+// sample run, encode the winning player's material in four strictly
+// negative finite half values. Keep any real direct response untouched.
+fn material_samples(src: &mut String) -> anyhow::Result<()> {
+    let mut insert = |anchor: &str, extra: &str| -> anyhow::Result<()> {
+        anyhow::ensure!(src.matches(anchor).count() == 1, "ambiguous person material sample at {anchor}");
+        *src = src.replacen(anchor, &format!("{anchor}\n{extra}"), 1);
+        Ok(())
+    };
+    insert("var<private> lk_key_vis: f32;", "var<private> sample_key_evaluated: bool;")?;
+    insert("lk_key_vis = kv.x * kv.y * kv.z;", "        sample_key_evaluated = true;")?;
+    insert("@location(5) @interpolate(flat) agent: u32,",
+        "    @location(10) @interpolate(flat) sample_role: u32,")?;
+    insert("out.agent = pose.agent;", &format!("    out.sample_role = (tag >> {}u) & 15u;", eo_agents::VERTEX_ROLE_SHIFT))?;
+    insert("var c = look_light(g.s, g.m, g.v, in.world, sh_ng, 0u);", &format!(r#"
+    if (is_person && (ag_agents[in.agent].flags & AG_PLAYER) != 0u && rtg_n.a == 0.67
+        && all(rtg_k == vec4f(0.)) && all(g.s.albedo >= vec3f(0.)) && all(g.s.albedo <= vec3f(1.))
+        && g.s.ao >= 0. && g.s.ao <= 1. && lk_key_vis >= 0. && lk_key_vis <= 1.) {{
+        // Ten-bit square-root pigment, source vertex and atlas role nibbles,
+        // BRDF class, material AO and the actual key visibility (8 bits each).
+        let pigment = vec3u(round(1023. * sqrt(g.s.albedo)));
+        // Zero distinguishes an unevaluated key from a fully shadowed key.
+        let key_vis = select(0u, 1u + u32(round(254. * lk_key_vis)), sample_key_evaluated);
+        let atlas_role = (g.m.flags >> {}u) & 15u;
+        let bits = vec4u(0x8800u) + vec4u(pigment.r | (in.sample_role << 10u),
+            pigment.g | (atlas_role << 10u),
+            pigment.b | ((person_class & 3u) << 10u) | ((key_vis & 3u) << 12u),
+            (key_vis >> 2u) | (u32(round(255. * g.s.ao)) << 6u));
+        rtg_k = vec4f(unpack2x16float(bits.x | (bits.y << 16u)),
+                      unpack2x16float(bits.z | (bits.w << 16u)));
+    }}"#, eo_agents::M_PERSON_ROLE_SHIFT))
 }
 
 impl Receiver {
