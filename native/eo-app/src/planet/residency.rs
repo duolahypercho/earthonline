@@ -536,7 +536,37 @@ fn with_split_canberra(label: &str, check: impl FnOnce([PathBuf; 2]) -> Result<(
             let placements = manifest["placements"].as_array().unwrap();
             assert_eq!(placements.len(), 4);
             let paths = [dir.join("west.region"), dir.join("east.region")];
+            let meta = Package::open(&DataPaths::discover()?.repo_root, original)?
+                .osm.context("Canberra survey missing")?;
             for (path, rows) in paths.iter().zip(placements.chunks_exact(2)) {
+                if let Some(grades) = &meta.graded_roofs {
+                    // A graded survey pins one roof range per source building.
+                    // Split its actual extract and cook both subsets with the
+                    // original recipe. Truncating placements alone is invalid.
+                    let bytes = fs::read(original.with_extension("json"))?;
+                    assert_eq!(eo_assets::glb::sha256_hex(&bytes), meta.sha256);
+                    let mut subset: serde_json::Value = serde_json::from_slice(&bytes)?;
+                    subset["elements"].as_array_mut().context("OSM elements")?.retain(|e| {
+                        e["type"] != "way"
+                            || !placements.iter().any(|p| p["key"] == e["id"])
+                            || rows.iter().any(|p| p["key"] == e["id"])
+                    });
+                    let input = path.with_extension("json");
+                    fs::write(&input, serde_json::to_vec(&subset)?)?;
+                    let output = package::cook_recipe(
+                        &input, meta.lat, meta.lon, meta.profile, meta.neighborhood, true,
+                        meta.footways, meta.furniture_sha256.is_some(),
+                    )?;
+                    assert_eq!(&output, path);
+                    let part: serde_json::Value = serde_json::from_slice(&fs::read(path)?)?;
+                    assert_eq!(part["placements"].as_array().unwrap(), rows);
+                    for p in rows {
+                        let key = p["key"].as_u64().unwrap();
+                        assert_eq!(part["osm"]["graded_roofs"][key.to_string()],
+                            serde_json::json!(grades[&key]));
+                    }
+                    continue;
+                }
                 let mut part = manifest.clone();
                 part["placements"] = rows.to_vec().into();
                 fs::write(path, serde_json::to_vec(&part)?)?;
