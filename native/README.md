@@ -1346,6 +1346,23 @@ uses its rest shape. Check moving shadow edges at a fixed pose to verify
 motion. `--no-rt-wind-leaf-shadows` restores rest cards without changing
 the visible trees, secondary rays or mapped sun and lamp shadows.
 
+For a single tree, set `EO_WIND_TREE_LIST_ID` to the zero-based native tree
+list index. The `wind_inventory_high_street_selector` ignored test reports
+the survey ID, placed position and model after the High street cook. The
+same variable logs the selection when the game cooks the tile. These
+coordinates can differ from the survey point.
+
+Pass the resulting `x,z,tolerance_m,model,variant` selector in
+`EO_RT_WIND_WITNESS` on both sides of a comparison. The offscreen
+`rendering` report includes the prop wind clock and the last asynchronous
+card probe under `wind_leaf_shadows.witness`. Match the current TLAS
+frame and build, check the owner and compare multiple presentation
+poses against the rest control. Preparation builds can reuse a frame
+number. A verified card intersection checks the selected geometry and
+mask sample. Inspect the resulting sun shadow separately.
+`EO_GROVE_FRAME_EVIDENCE=1` adds at most six submitted frames of grove,
+caster and mapped sun history to the offscreen report.
+
 ### Rebuilding the surveyed tree forms
 
 The game ships compact growth data. Rebuilding it requires a sibling checkout

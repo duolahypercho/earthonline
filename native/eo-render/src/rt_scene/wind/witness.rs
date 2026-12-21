@@ -82,10 +82,11 @@ struct Target {
 fn target(
     scene: &RtScene, leaf: Option<&LeafState>, props: &[RtPropInstance], frame: u64, builds: u64,
     selector: Selector, twins: &[(u32, usize, Option<usize>)],
-    plan: &Plan, wind: Option<&Gpu>, leaf_base: usize, eye: Vec3,
+    plan: &Plan, wind: Option<&Gpu>, leaf_base: usize, eye: Vec3, force_dyn: bool,
 ) -> Result<Target, Value> {
     let mut record = json!({
         "tlas_frame":frame, "tlas_build":builds,
+        "tlas_source": if force_dyn { "prepare" } else { "presentation" },
         "selector":{"x":selector.x, "z":selector.z, "tolerance_m":selector.tolerance,
                     "expected_model_variant":selector.model_variant},
         "coordinate_space": if scene.regional { "regional" } else { "sf" },
@@ -349,10 +350,10 @@ impl Witness {
 pub(in crate::rt_scene) fn publish_witness(
     scene: &RtScene, witness: &mut Witness, leaf: Option<&LeafState>, props: &[RtPropInstance],
     frame: u64, builds: u64, enc: &mut wgpu::CommandEncoder, twins: &[(u32, usize, Option<usize>)],
-    plan: &Plan, wind: Option<&Gpu>, leaf_base: usize, eye: Vec3,
+    plan: &Plan, wind: Option<&Gpu>, leaf_base: usize, eye: Vec3, force_dyn: bool,
 ) {
     let Ok(Some(selector)) = request() else { return };
-    let target = target(scene, leaf, props, frame, builds, *selector, twins, plan, wind, leaf_base, eye);
+    let target = target(scene, leaf, props, frame, builds, *selector, twins, plan, wind, leaf_base, eye, force_dyn);
     witness.collect();
     let target = match target {
         Ok(t) => t,

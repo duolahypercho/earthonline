@@ -810,6 +810,10 @@ impl Session {
         let rendering = |grove: Option<&GroveFrames>| {
             let mut status = crate::flags::rendering_status(renderer);
             if offscreen && renderer.planet_scene().is_none() {
+                if status["wind_leaf_shadows"].get("witness").is_some() {
+                    status["prop_wind"] = renderer.props.get()
+                        .map_or(Value::Null, |p| p.wind_diagnostics());
+                }
                 if let Some(ring) = grove {
                     status["grove_history"] = json!(ring.history);
                     status["grove_observation"] = ring.history.back().cloned().unwrap_or(Value::Null);

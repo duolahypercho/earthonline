@@ -3793,14 +3793,19 @@ impl PropsGpu {
         self.grove.as_ref()?.take_worker()
     }
 
+    /// The last uploaded prop pose, independent of the RT leaf selection.
+    pub fn wind_diagnostics(&self) -> serde_json::Value {
+        let current = self.vel_state.lock().expect("prop velocity lock").last;
+        current.map_or(serde_json::Value::Null, |(eye, p)| serde_json::json!({
+            "eye": eye.to_array(), "clock_s": p.t, "active": p.wind_enabled,
+            "speed_norm": p.wind_speed_norm, "amplitude": p.wind_amp, "direction": p.wind_dir,
+        }))
+    }
+
     pub fn foliage_diagnostics(&self) -> Option<serde_json::Value> {
         self.foliage.as_ref().map(|f| {
             let mut report = f.diagnostics();
-            let current = self.vel_state.lock().expect("prop velocity lock").last;
-            report["wind"] = serde_json::json!(current.map(|(eye, p)| serde_json::json!({
-                "eye": eye.to_array(), "clock_s": p.t, "active": p.wind_enabled,
-                "speed_norm": p.wind_speed_norm, "amplitude": p.wind_amp, "direction": p.wind_dir,
-            })));
+            report["wind"] = self.wind_diagnostics();
             if let Some(grove) = &self.grove {
                 report["groves"] = grove.diagnostics();
                 report["groves"]["transmission_specialized"] = serde_json::json!(self.grove_transmission);

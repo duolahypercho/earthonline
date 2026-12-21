@@ -4166,7 +4166,7 @@ impl RtScene {
                 wind::publish_witness(
                     self, &mut st.wind_witness, st.leaf.as_ref(), &st.props,
                     st.frame_seq, st.stats.tlas_builds, enc, &twins, &wind_plan, wind,
-                    inst.len() + placed.len() + skin_n + fig.groups + grove_n, eye,
+                    inst.len() + placed.len() + skin_n + fig.groups + grove_n, eye, force_dyn,
                 );
             }
         } else if n_builds > 0 {
