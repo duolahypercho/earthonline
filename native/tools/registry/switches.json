@@ -4,11 +4,11 @@
  "rule": 2,
  "note": "Generated from committed code; no line numbers are stored. added = author date of the oldest non-test line naming the switch when the row was first written, kept after (git blame moves it later whenever a line is edited). stream_by name/crate is a keyword rule, not an owner's assignment. play_look_default comes from eo-app's play_look_defaults; tiers set fields, not names, and are not listed yet. documented: names a README gives that no code names.",
  "counts": {
-  "features": 1374,
-  "names": 2274,
+  "features": 1380,
+  "names": 2286,
   "kill_only": 321,
   "opt_in_only": 153,
-  "both_forms": 900,
+  "both_forms": 906,
   "play_look_on": 272,
   "refused": 37,
   "other_program": 20,
@@ -23,7 +23,7 @@
   "CH": 50,
   "DA": 2,
   "EN": 6,
-  "GA": 379,
+  "GA": 382,
   "LF": 19,
   "LI": 161,
   "ON": 8,
@@ -31,12 +31,12 @@
   "PH": 2,
   "PR": 5,
   "SK": 55,
-  "ST": 65,
+  "ST": 66,
   "SU": 24,
-  "TE": 50,
+  "TE": 51,
   "VG": 114,
   "VH": 62,
-  "WA": 76
+  "WA": 77
  },
  "census": {
   "refused": [
@@ -12103,6 +12103,7 @@
    "files": [
     "native/eo-app/src/props.rs",
     "native/eo-app/src/props/fig_views.rs",
+    "native/eo-app/src/props/inventory.rs",
     "native/eo-app/src/switches.rs",
     "native/eo-render/src/rt_match.rs"
    ],
@@ -28586,6 +28587,43 @@
    "status": []
   },
   {
+   "feature": "pcg-opening-trim",
+   "on": "--pcg-opening-trim",
+   "off": "--no-pcg-opening-trim",
+   "form": "both",
+   "stream": "GA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/flags.rs",
+    "native/eo-app/src/main.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-21",
+   "added_commit": "0f742b62",
+   "parser": {
+    "--pcg-opening-trim": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-pcg-opening-trim": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "ped-digits",
    "on": "--ped-digits",
    "off": "--no-ped-digits",
@@ -30225,6 +30263,7 @@
    "files": [
     "native/eo-app/src/play.rs",
     "native/eo-app/src/props.rs",
+    "native/eo-app/src/props/inventory.rs",
     "native/eo-app/src/switches.rs"
    ],
    "read": true,
@@ -30819,6 +30858,44 @@
    "status": []
   },
   {
+   "feature": "planet-ground-albedo",
+   "on": "--planet-ground-albedo",
+   "off": "--no-planet-ground-albedo",
+   "form": "both",
+   "stream": "TE",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/flags.rs",
+    "native/eo-app/src/models.rs",
+    "native/eo-app/src/play.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-21",
+   "added_commit": "ac369cc9",
+   "parser": {
+    "--planet-ground-albedo": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
+    },
+    "--no-planet-ground-albedo": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "planet-lumen",
    "on": "--planet-lumen",
    "off": "--no-planet-lumen",
@@ -30895,6 +30972,43 @@
    "status": []
   },
   {
+   "feature": "planet-parking",
+   "on": "--planet-parking",
+   "off": "--no-planet-parking",
+   "form": "both",
+   "stream": "ST",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/flags.rs",
+    "native/eo-app/src/play.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-21",
+   "added_commit": "2bf58924",
+   "parser": {
+    "--planet-parking": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
+    },
+    "--no-planet-parking": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "planet-surface-detail",
    "on": "--planet-surface-detail",
    "off": "--no-planet-surface-detail",
@@ -30922,6 +31036,44 @@
      "ui": "unknown"
     },
     "--no-planet-surface-detail": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "planet-trace-finishes",
+   "on": "--planet-trace-finishes",
+   "off": "--no-planet-trace-finishes",
+   "form": "both",
+   "stream": "GA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/flags.rs",
+    "native/eo-app/src/models.rs",
+    "native/eo-app/src/play.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-21",
+   "added_commit": "4214d600",
+   "parser": {
+    "--planet-trace-finishes": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
+    },
+    "--no-planet-trace-finishes": {
      "main": "unknown",
      "main_play_look": "unknown",
      "play": "accepted",
@@ -31051,6 +31203,7 @@
     "native/eo-app/src/flags.rs",
     "native/eo-app/src/play.rs",
     "native/eo-app/src/props/fig_views.rs",
+    "native/eo-app/src/props/inventory.rs",
     "native/eo-landmarks/src/palace.rs",
     "native/eo-render/src/cc0.rs",
     "native/eo-render/src/look.rs",
@@ -32342,6 +32495,7 @@
    ],
    "files": [
     "native/eo-app/src/play.rs",
+    "native/eo-app/src/props/inventory.rs",
     "native/eo-app/src/quality.rs",
     "native/eo-app/src/ui.rs",
     "native/eo-render/src/transport.rs"
@@ -34757,6 +34911,47 @@
      "ui": "accepted"
     },
     "--no-rt-gi": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "rt-interior-emitters",
+   "on": "--rt-interior-emitters",
+   "off": "--no-rt-interior-emitters",
+   "form": "both",
+   "stream": "LI",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/flags.rs",
+    "native/eo-app/src/main.rs",
+    "native/eo-app/src/models.rs",
+    "native/eo-app/src/net.rs",
+    "native/eo-app/src/play.rs",
+    "native/eo-app/src/ui.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-21",
+   "added_commit": "f0344ae2",
+   "parser": {
+    "--rt-interior-emitters": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-rt-interior-emitters": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
@@ -43789,16 +43984,18 @@
    "on": "--trim-sheets",
    "off": "--no-trim-sheets",
    "form": "both",
-   "stream": "LI",
+   "stream": "GA",
    "stream_by": "crate",
    "crates": [
+    "eo-app",
     "eo-render"
    ],
    "files": [
+    "native/eo-app/src/flags.rs",
     "native/eo-render/src/pbr_pipeline.rs"
    ],
    "read": true,
-   "read_by": "carrier",
+   "read_by": "direct",
    "play_look_default": "on",
    "added": "2026-12-14",
    "added_commit": "b9dd9633",
@@ -46845,6 +47042,46 @@
      "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "water-ppr",
+   "on": "--water-ppr",
+   "off": "--no-water-ppr",
+   "form": "both",
+   "stream": "WA",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/flags.rs",
+    "native/eo-app/src/main.rs",
+    "native/eo-app/src/net.rs",
+    "native/eo-app/src/play.rs",
+    "native/eo-app/src/ui.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-21",
+   "added_commit": "6f7e5da2",
+   "parser": {
+    "--water-ppr": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-water-ppr": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
