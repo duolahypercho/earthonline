@@ -207,8 +207,13 @@ fn compare(
     let write = |value: u32| ctx.queue.write_buffer(&mats, offset + 28, &(value as f32).to_le_bytes());
     let off = code & !cc0::MEMBRANE_ROOF_BIT;
     let read = |r: &mut Renderer, label: &str| {
-        // Keep the same grain and lighting phase across the material and rollback frames.
+        // Give each arm its own regional history. The previous frame supplies AO
+        // and reflections, so an A/B/A sequence would also compare its neighbours.
+        r.invalidate_planet_history();
+        r.look.sky.set_clock(20., 0.);
         r.look.align_frame_phase(eo_render::CAPTURE_PHASE_PERIOD);
+        r.lab_restart_frames();
+        let _ = capture(ctx, r, &face.scene, &camera, &format!("{label}-seed"))?;
         capture(ctx, r, &face.scene, &camera, label)
     };
     // No VT pump or scene change across the comparison. The row-off arm
