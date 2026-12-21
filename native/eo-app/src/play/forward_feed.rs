@@ -103,7 +103,7 @@ impl Window {
 
 // Both the AO producer and the submitted player camera must own the exact
 // sampled view. Compare the matrix including authored shift and temporal jitter.
-fn sampled_projection(
+pub(super) fn sampled_projection(
     cam: &Camera,
     temporal: [f32; 2],
     current: Option<(glam::Mat4, glam::Vec3, glam::Vec3, f32)>,

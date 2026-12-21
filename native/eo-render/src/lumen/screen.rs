@@ -461,6 +461,7 @@ impl Depths {
         active: (u32, u32),
         motion: Option<&TextureView>,
         ts: lighting::Ts<'_>,
+        samples: Option<&crate::light_samples::Samples>,
     ) -> Frame {
         let dt = source.texture();
         let size = (dt.width(), dt.height());
@@ -526,6 +527,12 @@ impl Depths {
                 false,
                 i as u32 + 1 == levels,
             );
+        }
+        // Copy the current full-rate opaque depth, before the forward pass.
+        // The closest pyramid is a half-resolution reduction and the screen
+        // history belongs to the previous camera.
+        if active == size && let Some(m) = samples.filter(|m| m.moving_gold_diagnostics()) {
+            m.capture(enc, "receiver_depth", &t.saved[p]);
         }
         let history = if t.ready {
             &t.saved[1 - p]

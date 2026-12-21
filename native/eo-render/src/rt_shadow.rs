@@ -150,6 +150,14 @@ struct Cam {
     prev_half: Option<(u32, u32)>,
 }
 
+struct MovingGoldViews {
+    raw: wgpu::TextureView,
+    refined: Option<wgpu::TextureView>,
+    history: [wgpu::TextureView; 2],
+    moments: [wgpu::TextureView; 2],
+    geometry: [wgpu::TextureView; 2],
+}
+
 struct Targets {
     size: (u32, u32),
     out_view: wgpu::TextureView,
@@ -159,6 +167,7 @@ struct Targets {
     refine: Option<wgpu::BindGroup>,
     temporal: [wgpu::BindGroup; 2],
     atrous: [Vec<wgpu::BindGroup>; 2],
+    moving_gold: Option<MovingGoldViews>,
     bytes: u64,
 }
 
@@ -472,7 +481,12 @@ impl RtShadow {
         let px = size.0 as u64 * size.1 as u64;
         // cur(8) + g[2](32) + hist[2](16) + mom[2](16) + ping[2](16) + out(8) + z(4) = 100 B/half-px
         let bytes = px * (8 + 2 * 16 + 2 * 8 + 2 * 8 + 2 * 8 + 8 + 4 + if refined.is_some() { 8 } else { 0 });
-        Targets { size, out_view: out, z_view: z, trace, refine, temporal, atrous, bytes }
+        // These are handles to existing pass targets, not replacement or
+        // additional texture allocations. Keep them only for the opt-in proof.
+        let moving_gold = crate::light_samples::moving_gold_requested().then(|| MovingGoldViews {
+            raw: cur, refined, history: hist, moments: mom, geometry: g,
+        });
+        Targets { size, out_view: out, z_view: z, trace, refine, temporal, atrous, moving_gold, bytes }
     }
 
     /// Encode trace, temporal accumulation, and 2x a-trous filtering at half
@@ -486,6 +500,19 @@ impl RtShadow {
         depth: &wgpu::TextureView,
         gb_n: &wgpu::TextureView,
         ts: lighting::Ts<'_>,
+    ) -> Option<(wgpu::TextureView, wgpu::TextureView)> {
+        self.encode_with_samples(enc, scene, look, depth, gb_n, ts, None)
+    }
+
+    pub(crate) fn encode_with_samples(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        scene: &RtScene,
+        look: &crate::look::LookGpu,
+        depth: &wgpu::TextureView,
+        gb_n: &wgpu::TextureView,
+        ts: lighting::Ts<'_>,
+        samples: Option<&crate::light_samples::Samples>,
     ) -> Option<(wgpu::TextureView, wgpu::TextureView)> {
         let t0 = std::time::Instant::now();
         let mut guard = self.state.lock().unwrap();
@@ -583,6 +610,23 @@ impl RtShadow {
         }
         if let (Some(sensor), Some(ticket)) = (&self.sun, ticket) {
             sensor.finish(scene, enc, ticket);
+        }
+        // Current raw trace, contact refinement and temporal bank, after
+        // successful dispatch. A-trous reads the bank but writes other
+        // textures, so these are the actual original inputs. Never report
+        // partially dispatched DRS allocations as full-rate camera evidence.
+        if size_full == alloc_full
+            && let Some(m) = samples.filter(|m| m.moving_gold_diagnostics())
+            && let Some(v) = &t.moving_gold
+        {
+            m.record_sun(st.frame, prev.is_some(), self.refine.is_some() && t.refine.is_some());
+            m.capture(enc, "sun_trace_raw", &v.raw);
+            if let Some(refined) = &v.refined {
+                m.capture(enc, "sun_contact", refined);
+            }
+            m.capture(enc, "sun_temporal", &v.history[p]);
+            m.capture(enc, "sun_moments", &v.moments[p]);
+            m.capture(enc, "sun_geometry", &v.geometry[p]);
         }
         let out = (t.out_view.clone(), t.z_view.clone());
         st.made = Some(Cam { vp, eye, fwd, hour, prev_half: st.active_size.map(|_| size) });

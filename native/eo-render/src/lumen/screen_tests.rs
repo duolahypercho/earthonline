@@ -204,6 +204,7 @@ impl<'a> Trial<'a> {
             active,
             moving.then_some(&self.normal),
             None,
+            None,
         );
         self.dispatch(enc, frame, &self.hdr)
     }
@@ -360,7 +361,7 @@ fn lumen_hzb_gpu_prior_opaque_validity() {
         if let Some(source) = capture {
             t.depths.capture_opaque(&mut enc, source);
         }
-        let frame = t.depths.encode(&mut enc, &t.plane, active, None, None);
+        let frame = t.depths.encode(&mut enc, &t.plane, active, None, None, None);
         let prior = frame.prior_opaque();
         assert_eq!(prior.is_some(), valid);
         let sample = t.dispatch(enc, frame, prior.as_ref().unwrap_or(&dummy));

@@ -64,6 +64,8 @@ mod bicycle_bench;
 mod handling_bench;
 mod vehicle_scenes;
 mod forward_feed;
+#[cfg(unix)]
+mod moving_gold;
 mod material_prefetch;
 mod counters; // the play window's game-lane counters (`play-counters.json`)
 mod tap_script; // (`--tap-script N`) scripted Jump taps through the play window's own key handler
@@ -4463,6 +4465,8 @@ mod window {
         play_hud: bool,
         /// The game lane's counters of this run (`play-counters.json`, play/counters.rs).
         forward_field: forward_feed::Window,
+        #[cfg(unix)]
+        moving_gold: moving_gold::Cadence,
         counters: counters::PlayCounters,
         /// (`--tap-script N`) the scripted taps fed through `key_input`, and their clock.
         tap_script: Option<tap_script::TapScript>,
@@ -4700,6 +4704,8 @@ mod window {
             vehicle_toggle_requested: false,
             play_hud: args.game.play_hud,
             forward_field: forward_feed::Window::from_env(),
+            #[cfg(unix)]
+            moving_gold: moving_gold::Cadence::from_env(),
             counters: counters::PlayCounters::default(),
             tap_script: (args.game.tap_script > 0).then(|| tap_script::TapScript::new(args.game.tap_script)),
             script_t0: None,
@@ -5488,6 +5494,13 @@ mod window {
             let aspect = self.gfx.as_ref().map(|g| g.config.width as f64 / g.config.height.max(1) as f64).unwrap_or(16.0 / 9.0);
             let tick_before = self.player.ticks;
             #[cfg(unix)]
+            let gold_before = (self.moving_gold.enabled() && self.gfx.as_ref()
+                .and_then(|g| g.renderer.light_samples.get())
+                .is_some_and(|s| s.moving_gold_configured()))
+                .then(|| self.player.position(&self.cw));
+            #[cfg(unix)]
+            let mut gold_forward = false;
+            #[cfg(unix)]
             let mut starter_solve = None;
             // Player: input, fixed steps, collision streaming, camera.
             detail!("player");
@@ -5519,7 +5532,14 @@ mod window {
                 let frame = if fly_on || self.clipper_kiosk_open { Default::default() } else { self.map.resolve(&mut self.raw, dt, false) };
                 #[cfg(unix)]
                 let frame = match &mut self.live {
-                    Some(live) => live.input(frame, dt, fly_on || self.clipper_kiosk_open),
+                    Some(live) => {
+                        // Only count movement injected by the live control
+                        // path, not a keyboard press or a planetary camera.
+                        let remote_only = gold_before.is_some() && moving_gold::idle_input(&frame);
+                        let frame = live.input(frame, dt, fly_on || self.clipper_kiosk_open);
+                        gold_forward = remote_only && moving_gold::forward_input(&frame);
+                        frame
+                    }
                     None => frame,
                 };
                 let mut interact = if self.clipper_kiosk_open {
@@ -6221,6 +6241,23 @@ mod window {
             #[cfg(unix)]
             let driver_atlas = driver_frame.map(|frame|
                 eo_render::light_shadow::LiveAtlasCandidate::begin(&g.renderer, frame));
+            #[cfg(unix)]
+            let gold_ticket = if self.moving_gold.requested() {
+                g.renderer.light_samples.get().filter(|s| s.moving_gold_configured()).and_then(|samples| {
+                    let eligible = g.offscreen.is_some() && surf.is_none() && !fly_on && !frozen
+                        && !self.clipper_kiosk_open && origin.revision.is_some()
+                        && remote_camera.is_none() && g.renderer.planet_scene().is_none()
+                        && g.renderer.trace_camera_supported()
+                        && self.player.mode == Mode::OnFoot && view.body_visible && !self.first_person
+                        && boarding.is_none() && transfer.is_none();
+                    let native = self.live.as_ref().is_some_and(|live| live.driver_frame_requested());
+                    let feet = self.player.position(&self.cw);
+                    let moved = gold_forward && gold_before.is_some_and(|p| moving_gold::advanced(p, feet));
+                    let ticket = self.moving_gold.take(origin.frame, eligible, moved, native);
+                    samples.set_moving_gold_capture(ticket.is_some());
+                    ticket.map(|t| self.moving_gold.pre_encode(t, origin, &g.renderer, samples.moving_gold_serial()))
+                })
+            } else { None };
             let field_sample = self.forward_field.arm(
                 &g.renderer, origin.frame, !fly_on && !photo_on && !self.paused,
                 self.player.mode == Mode::OnFoot && view.body_visible && !self.first_person
@@ -6487,6 +6524,15 @@ mod window {
                     [g.config.width, g.config.height]);
             }
             #[cfg(unix)]
+            if let Some(ticket) = gold_ticket {
+                moving_gold::record(ticket, &g.ctx, &g.renderer, origin, &cam,
+                    [g.config.width, g.config.height], gold_before, self.player.position(&self.cw),
+                    self.player.ticks, gold_forward);
+                if let Some(samples) = g.renderer.light_samples.get() {
+                    samples.set_moving_gold_capture(false);
+                }
+            }
+            #[cfg(unix)]
             if self.live.as_mut().is_some_and(|s| s.presented(
                 self.counters.presented_frames, &cam, &g.config, &g.perf, &g.renderer,
                 self.planet.as_ref().zip(self.fly.as_ref()),
@@ -6544,7 +6590,14 @@ mod window {
             self.fps_frames += 1;
             let el_s = self.fps_t.elapsed().as_secs_f64();
             if el_s >= 1.0 {
-                if let Some(samples) = g.renderer.light_samples.get() {
+                // A cadence proof uses only its exact submitted rows, never
+                // a periodic sample that may precede the requested image.
+                #[cfg(unix)]
+                let periodic_light_samples = !self.moving_gold.requested()
+                    || !g.renderer.light_samples.get().is_some_and(|s| s.moving_gold_configured());
+                #[cfg(not(unix))]
+                let periodic_light_samples = true;
+                if let Some(samples) = g.renderer.light_samples.get().filter(|_| periodic_light_samples) {
                     match samples.read(&g.ctx) {
                         Ok(mut v) => {
                             v["lighting_state"] = g.renderer.look.sky.lighting_state();

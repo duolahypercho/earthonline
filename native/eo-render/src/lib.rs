@@ -5704,7 +5704,7 @@ impl Renderer {
                     depths.invalidate();
                     return None;
                 }
-                Some(depths.encode(enc, active_depth, active_size, pre_vel.as_ref(), probe_ts))
+                Some(depths.encode(enc, active_depth, active_size, pre_vel.as_ref(), probe_ts, samples))
             });
             let gi = match (&self.rt_gi, gb(rt_composite::GSlot::N)) {
                 _ if pt.is_some() => None,
@@ -5732,7 +5732,7 @@ impl Renderer {
                 }
             };
             let shad = match (&self.rt_shadow, gb(rt_composite::GSlot::N)) {
-                (Some(sh), Some(n)) => sh.encode(enc, scene, &self.look, active_depth, &n, lts),
+                (Some(sh), Some(n)) => sh.encode_with_samples(enc, scene, &self.look, active_depth, &n, lts, samples),
                 _ => {
                     if let Some(sh) = &self.rt_shadow { sh.retire_wind_observation(); }
                     lighting::empty_span(enc, lts, lighting::Q_RT_SHADOW, "rt-shadow (off)");
@@ -6048,6 +6048,17 @@ impl Renderer {
         let frustum = *self.last_frustum.lock().unwrap();
         // Non-history native-res HDR view when `post_hdr` is active (`None` on `medium` default -> zero copies).
         let mut cur_hdr = parity.and_then(|_| self.look.sky.post_hdr_view());
+        let moving_gold = samples.filter(|m| m.moving_gold_diagnostics());
+        // Record actual contributions to the inspected HDR chain. An
+        // allocated effect may still decline a particular frame.
+        let mut wires_drawn = false;
+        let mut cmaa2_applied = false;
+        let mut dof_applied = false;
+        let mut blur_applied = false;
+        if let Some(m) = moving_gold {
+            let resolved = self.look.resolved_view();
+            m.capture(enc, "post_resolve", cur_hdr.as_ref().or(resolved.as_ref()).unwrap_or(&hdr));
+        }
         // Whenever `post_resolve_wires` (`--taa-polish`) OR `cur_hdr` (`t.post_hdr`, which carries
         // `RENDER_ATTACHMENT` and stays separate from `t.hist[parity]`) is active, draw the wire overlay
         // BEFORE DoF & Motion Blur so bridge cables never target non-renderable compute outputs and receive
@@ -6057,6 +6068,7 @@ impl Renderer {
             let bridge_l = self.landmarks.get().filter(|l| wire_overlay && l.any_overlay_visible(frustum.as_ref()));
             let street_p = self.props.get().filter(|p| post_resolve_wires && p.wires_overlay_ready() && p.wires_pending());
             if let (Some(target), true) = (cur_hdr.as_ref(), bridge_l.is_some() || street_p.is_some()) {
+                wires_drawn = true;
                 let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("post-resolve-wires-overlay"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -6108,28 +6120,41 @@ impl Renderer {
             let src = cur_hdr.as_ref().or(resolved_fallback.as_ref()).unwrap_or(&hdr);
             let pass = self.cmaa2.get_or_init(|| cmaa2::Cmaa2Pass::new(&self.look.device));
             if let Some(out) = pass.encode(enc, src, out_size, lts.map(|(q, b)| (q, b + lighting::Q_CMAA2))) {
+                cmaa2_applied = true;
                 cur_hdr = Some(out);
             }
         } else {
             lighting::empty_span(enc, lts, lighting::Q_CMAA2, "cmaa2 (off)");
         }
+        if let Some(m) = moving_gold {
+            m.capture(enc, "pre_dof", cur_hdr.as_ref().or(resolved_fallback.as_ref()).unwrap_or(&hdr));
+        }
         // Pillar 5 subtle gameplay DoF (after wire overlay & CMAA2, before Motion Blur & bloom).
         if let Some(dof) = &self.dof {
             let src = cur_hdr.as_ref().or(resolved_fallback.as_ref()).unwrap_or(&hdr);
             if let Some(out) = dof.encode(enc, src, depth, &self.look.sky.uniform, out_size, lts) {
+                dof_applied = true;
                 cur_hdr = Some(out);
             }
         } else {
             lighting::empty_span(enc, lts, lighting::Q_DOF, "dof (off)");
         }
+        if let Some(m) = moving_gold {
+            m.capture(enc, "pre_motion_blur", cur_hdr.as_ref().or(resolved_fallback.as_ref()).unwrap_or(&hdr));
+        }
         // Pillar 5 per-pixel camera + object Motion Blur (after DoF, before `cine_camera` & bloom).
         if let (Some(mb), Some(vel)) = (&self.motion_blur, self.look.sky.velocity_view()) {
             let src = cur_hdr.as_ref().or(resolved_fallback.as_ref()).unwrap_or(&hdr);
             if let Some(out) = mb.encode(enc, src, depth, &vel, self.look.look_buffer(), &self.look.sky.uniform, out_size, lts) {
+                blur_applied = true;
                 cur_hdr = Some(out);
             }
         } else {
             lighting::empty_span(enc, lts, lighting::Q_MOTION_BLUR, "motion-blur (off)");
+        }
+        if let Some(m) = moving_gold {
+            m.record_post(parity.is_some(), wires_drawn, cmaa2_applied, dof_applied, blur_applied);
+            m.capture(enc, "post_motion_blur", cur_hdr.as_ref().or(resolved_fallback.as_ref()).unwrap_or(&hdr));
         }
         // `--cine-camera` exposure adapt BEFORE `sky-bloom` so bloom binding 6 reads fresh `cam_state.gain`.
         self.look.encode_cine_camera(enc, cur_hdr.as_ref(), lts);

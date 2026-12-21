@@ -13,7 +13,25 @@ const BYTES: u64 = (SIDE * PITCH) as u64;
 // Raster + six G-buffer views + two reflection inputs + three GI
 // inputs + composite, scene, resolved and display. Cache-only omits GI.
 // Optional wall probes also capture two sun inputs and the standalone DI input.
+// Preserve the original layout, including both AO banks. The optional
+// tail follows AO and adds room for five sun, four lens and one depth view.
 const MAX_LAYERS: usize = 19;
+const GOLD_LAYERS: usize = 10;
+
+fn sample_bytes(points: usize, gold: bool) -> u64 {
+    let layers = MAX_LAYERS + if gold { GOLD_LAYERS } else { 0 };
+    STATE + (BYTES * layers as u64 + ao::EXTRA_PER_POINT) * points as u64
+}
+
+fn layer_offset(layer: usize, points: usize, point: usize) -> u64 {
+    let skip = if layer >= MAX_LAYERS { ao::EXTRA_PER_POINT * points as u64 } else { 0 };
+    STATE + skip + BYTES * (layer * points + point) as u64
+}
+
+pub(crate) fn moving_gold_requested() -> bool {
+    std::env::var("EO_WALL_LIGHT_TAPS").as_deref() == Ok("1")
+        && std::env::var("EO_MOVING_GOLD_TAPS").as_deref() == Ok("1")
+}
 mod gi;
 pub(crate) mod ao;
 const STATE: u64 = 256;
@@ -29,12 +47,30 @@ struct Frame {
     layers: Vec<Layer>,
     camera: bool,
     serial: u64,
+    gold: bool,
+    sun: Option<Value>,
+    post: Option<Value>,
     gi: Option<gi::Capture>,
     ao: Box<[Option<ao::Producer>; 2]>,
 }
+impl Frame {
+    fn start(&mut self, gold: bool) {
+        self.layers.clear();
+        self.gi = None;
+        self.camera = false;
+        self.serial += 1;
+        self.ao[(self.serial & 1) as usize] = None;
+        self.gold = gold;
+        self.sun = None;
+        self.post = None;
+    }
+}
+
 pub struct Samples {
     uv: Vec<[f32; 2]>,
     wall_taps: bool,
+    moving_gold_taps: bool,
+    moving_gold_capture: std::sync::atomic::AtomicBool,
     buffer: wgpu::Buffer,
     frame: Mutex<Frame>,
 }
@@ -111,9 +147,15 @@ fn pixel(uv: [f32; 2], size: [u32; 2]) -> [u32; 2] {
 
 impl Layer {
     fn location(&self, uv: [f32; 2], full: [u32; 2]) -> ([u32; 2], [u32; 2]) {
+        self.location_for(uv, full, true)
+    }
+
+    fn location_for(&self, uv: [f32; 2], full: [u32; 2], gold: bool) -> ([u32; 2], [u32; 2]) {
         // Match the composite's floor(p / 2) on an already addressed
         // raster pixel. Rounding the UV again moves odd pixels one texel.
-        let center = if gi::NAMES.contains(&self.name) {
+        let half = full.map(|d| (d / 2).max(1));
+        let half_sun = gold && self.name.starts_with("sun_") && self.size == half;
+        let center = if gi::NAMES.contains(&self.name) || half_sun {
             let p = pixel(uv, full);
             [0, 1].map(|i| (p[i] / 2).min(self.size[i] - 1))
         } else {
@@ -126,9 +168,9 @@ impl Layer {
     // Existing capture patches already cover every tap of the 2x2
     // composite footprint. Keep their addressed texels rather than
     // averaging a silhouette or silently rounding an odd full-rate pixel.
-    fn wall_grid(&self, uv: [f32; 2], full: [u32; 2], bytes: &[u8], start: usize) -> Result<Value> {
+    fn wall_grid(&self, uv: [f32; 2], full: [u32; 2], bytes: &[u8], start: usize, gold: bool) -> Result<Value> {
         let full_pixel = pixel(uv, full);
-        let (origin, usual) = self.location(uv, full);
+        let (origin, usual) = self.location_for(uv, full, gold);
         let half = full.map(|d| (d / 2).max(1));
         let center = if self.size == full {
             full_pixel
@@ -170,6 +212,20 @@ impl Samples {
         self.wall_taps
     }
 
+    pub(crate) fn moving_gold_diagnostics(&self) -> bool {
+        self.moving_gold_taps && self.moving_gold_capture.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn moving_gold_configured(&self) -> bool {
+        self.moving_gold_taps
+    }
+
+    // The play thread selects the submitted frame before encode. Other
+    // entry points retain the explicit, always-on stage diagnostic.
+    pub fn set_moving_gold_capture(&self, enabled: bool) {
+        self.moving_gold_capture.store(enabled, std::sync::atomic::Ordering::Relaxed);
+    }
+
     pub(crate) fn wall_pixels(&self, size: [u32; 2]) -> Vec<[u32; 2]> {
         if self.wall_taps {
             self.uv.iter().map(|&uv| pixel(uv, size)).collect()
@@ -183,27 +239,46 @@ impl Samples {
             (1..=32).contains(&uv.len()) && uv.iter().flatten().all(|x| (0.0..=1.).contains(x)),
             "light samples need 1..32 normalized UV pairs"
         );
+        let moving_gold_taps = moving_gold_requested();
         let buffer = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("linear lighting samples"),
-            size: STATE + (BYTES * MAX_LAYERS as u64 + ao::EXTRA_PER_POINT) * uv.len() as u64,
+            size: sample_bytes(uv.len(), moving_gold_taps),
             usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
         Ok(Self {
             uv,
             wall_taps: std::env::var("EO_WALL_LIGHT_TAPS").as_deref() == Ok("1"),
+            moving_gold_taps,
+            moving_gold_capture: std::sync::atomic::AtomicBool::new(true),
             buffer,
             frame: Mutex::new(Frame::default()),
         })
     }
     pub(crate) fn begin(&self) {
+        self.frame.lock().unwrap().start(self.moving_gold_diagnostics());
+    }
+
+    pub fn moving_gold_serial(&self) -> u64 {
+        self.frame.lock().unwrap().serial
+    }
+
+    pub(crate) fn record_sun(&self, dispatch: u32, history_eligible: bool, contact: bool) {
         let mut f = self.frame.lock().unwrap();
-        f.layers.clear();
-        f.gi = None;
-        f.camera = false;
-        f.serial += 1;
-        let slot = (f.serial & 1) as usize;
-        f.ao[slot] = None;
+        if f.gold {
+            let serial = f.serial;
+            f.sun = Some(json!({"frame":serial, "dispatch":dispatch, "bank":dispatch & 1,
+                "history_eligible":history_eligible, "contact":contact}));
+        }
+    }
+
+    pub(crate) fn record_post(&self, resolve: bool, wires: bool, cmaa2: bool, dof: bool, motion_blur: bool) {
+        let mut f = self.frame.lock().unwrap();
+        if f.gold {
+            let serial = f.serial;
+            f.post = Some(json!({"frame":serial, "resolve":resolve, "wires":wires,
+                "cmaa2":cmaa2, "dof":dof, "motion_blur":motion_blur}));
+        }
     }
     pub(crate) fn camera(&self, enc: &mut wgpu::CommandEncoder, state: &wgpu::Buffer) {
         enc.copy_buffer_to_buffer(state, 0, &self.buffer, 0, crate::cine_post::CAM_STATE_BYTES);
@@ -224,13 +299,15 @@ impl Samples {
         }
         let mut f = self.frame.lock().unwrap();
         let layer = f.layers.len();
-        assert!(layer < MAX_LAYERS);
+        assert!(layer < MAX_LAYERS || (f.gold && layer < MAX_LAYERS + GOLD_LAYERS));
+        // gi::Capture reads the original contiguous prefix directly.
+        assert!(layer < MAX_LAYERS || !gi::NAMES.contains(&name));
         let size = [tex.width(), tex.height()];
         let full = f.layers.first().map_or(size, |raster| raster.size);
         let side = patch_side(full, size).min(PITCH / bytes_per_pixel(tex.format()).unwrap() as u32);
         let info = Layer { name, format: tex.format(), size, side };
         for (i, &uv) in self.uv.iter().enumerate() {
-            let ([x, y], _) = info.location(uv, full);
+            let ([x, y], _) = info.location_for(uv, full, f.gold);
             enc.copy_texture_to_buffer(
                 wgpu::TexelCopyTextureInfo {
                     texture: tex,
@@ -241,7 +318,7 @@ impl Samples {
                 wgpu::TexelCopyBufferInfo {
                     buffer: &self.buffer,
                     layout: wgpu::TexelCopyBufferLayout {
-                        offset: STATE + BYTES * (layer * self.uv.len() + i) as u64,
+                        offset: layer_offset(layer, self.uv.len(), i),
                         bytes_per_row: Some(PITCH),
                         rows_per_image: None,
                     },
@@ -260,6 +337,10 @@ impl Samples {
         let f = self.frame.lock().unwrap();
         let bytes = crate::read_mapped(ctx, &self.buffer)?;
         let mut result = json!({"frame":f.serial,"uv":self.uv,"layers":{}});
+        if f.gold {
+            result["sun_dispatch"] = json!(f.sun);
+            result["post_stages"] = json!(f.post);
+        }
         if f.camera {
             let s: Vec<f32> =
                 bytemuck::pod_collect_to_vec(&bytes[..crate::cine_post::CAM_STATE_BYTES as usize]);
@@ -268,7 +349,7 @@ impl Samples {
         for (j, l) in f.layers.iter().enumerate() {
             let mut patches = vec![];
             for (i, &uv) in self.uv.iter().enumerate() {
-                let start = (STATE + BYTES * (j * self.uv.len() + i) as u64) as usize;
+                let start = (layer_offset(j, self.uv.len(), i)) as usize;
                 let mut sums = [0f64; 4];
                 let mut valid = 0;
                 let mut y_sum = 0.;
@@ -298,7 +379,7 @@ impl Samples {
                 let n = (l.side * l.side) as f64;
                 // Keep the addressed texel too. A 31-pixel mean can hide
                 // a 2-pixel silhouette or mix different compact HDR scales.
-                let (start_xy, center) = l.location(uv, f.layers[0].size);
+                let (start_xy, center) = l.location_for(uv, f.layers[0].size, f.gold);
                 let at = start + (center[1] - start_xy[1]) as usize * PITCH as usize
                     + (center[0] - start_xy[0]) as usize * bytes_per_pixel(l.format).unwrap();
                 let pixel = l.linear_sample(&bytes[at..]);
@@ -318,6 +399,10 @@ impl Samples {
                         | "composite"
                         | "scene"
                         | "resolved"
+                        | "post_resolve"
+                        | "pre_dof"
+                        | "pre_motion_blur"
+                        | "post_motion_blur"
                         | "display"
                         | "environment"
                         | "direct"
@@ -331,8 +416,10 @@ impl Samples {
                     "raster" | "normal" | "indirect" | "diffuse_factor" | "environment" | "specular_factor"
                     | "direct" | "gi_irradiance" | "gi_depth" | "gi_moments" | "ray_radiance" | "ray_depth"
                     | "sun_visibility" | "sun_depth" | "restir_diffuse" | "cache_irradiance" | "cache_depth"
-                    | "composite" | "scene" | "resolved") {
-                    patch["wall_grid"] = l.wall_grid(uv, f.layers[0].size, &bytes, start)?;
+                    | "composite" | "scene" | "resolved" | "post_resolve" | "pre_dof"
+                    | "pre_motion_blur" | "post_motion_blur" | "sun_trace_raw" | "sun_contact"
+                    | "sun_temporal" | "sun_moments" | "sun_geometry" | "receiver_depth") {
+                    patch["wall_grid"] = l.wall_grid(uv, f.layers[0].size, &bytes, start, f.gold)?;
                 }
                 patches.push(patch);
             }
@@ -360,7 +447,7 @@ mod tests {
                 bytes[at..at+16].copy_from_slice(bytemuck::bytes_of(&rgba));
             }
         }
-        let grid = layer.wall_grid([5./12.,7./12.], [12,12], &bytes, 0).unwrap();
+        let grid = layer.wall_grid([5./12.,7./12.], [12,12], &bytes, 0, false).unwrap();
         assert_eq!(grid["full_pixel"], json!([5,7]));
         assert_eq!(grid["center"], json!([2,3]));
         let rows=grid["rows"].as_array().unwrap();
@@ -369,6 +456,52 @@ mod tests {
         assert_eq!(rows[0]["rgba"], json!([21.,0.,0.,1.]));
         assert_eq!(rows[4]["rgba"], json!([32.,0.,0.,1.]));
         assert_eq!(rows[8]["rgba"], json!([43.,0.,0.,1.]));
+    }
+
+    #[test]
+    fn moving_gold_tail_preserves_legacy_ao_and_rejects_stale_stages() {
+        for n in [1, 32] {
+            let legacy = STATE + (19 * BYTES + ao::EXTRA_PER_POINT) * n as u64;
+            assert_eq!(sample_bytes(n, false), legacy);
+            assert_eq!(layer_offset(18, n, n-1) + BYTES, legacy - ao::EXTRA_PER_POINT * n as u64);
+            assert_eq!(layer_offset(19, n, 0), legacy);
+            assert_eq!(layer_offset(28, n, n-1) + BYTES, sample_bytes(n, true));
+        }
+        let sun = Layer { name:"sun_depth", format:F::R32Float, size:[960,540], side:16 };
+        let uv = [5./1920., 7./1080.];
+        assert_eq!(sun.location_for(uv, [1920,1080], false).1, pixel(uv, sun.size));
+        assert_eq!(sun.location_for(uv, [1920,1080], true).1, [2,3]);
+        let mut f = Frame::default();
+        f.start(true);
+        f.sun = Some(json!({"frame":1}));
+        f.post = Some(json!({"frame":1}));
+        f.start(true);
+        assert!(f.gold && f.sun.is_none() && f.post.is_none());
+        f.start(false);
+        assert!(!f.gold && f.serial == 3);
+    }
+
+    #[test]
+    fn moving_gold_sun_geometry_keeps_the_exact_half_rate_donor_quad() {
+        // Odd full-rate coordinates address the preceding half-rate ray.
+        let g = Layer { name: "sun_geometry", format: F::Rgba32Float, size: [6, 6], side: 6 };
+        let mut bytes = vec![0u8; BYTES as usize];
+        for y in 0..6u32 {
+            for x in 0..6u32 {
+                let at = (y * PITCH + x * 16) as usize;
+                let value = [0., 1., 0., (x + 10 * y) as f32];
+                bytes[at..at + 16].copy_from_slice(bytemuck::bytes_of(&value));
+            }
+        }
+        let uv = [5. / 12., 7. / 12.];
+        assert_eq!(g.location(uv, [12, 12]).1, [2, 3]);
+        let grid = g.wall_grid(uv, [12, 12], &bytes, 0, true).unwrap();
+        assert_eq!(grid["full_pixel"], json!([5, 7]));
+        let rows = grid["rows"].as_array().unwrap();
+        for (pixel, z) in [([2, 3], 32.), ([3, 3], 33.), ([2, 4], 42.), ([3, 4], 43.)] {
+            let row = rows.iter().find(|row| row["pixel"] == json!(pixel)).unwrap();
+            assert_eq!(row["rgba"], json!([0., 1., 0., z]));
+        }
     }
 
     #[test]
