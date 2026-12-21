@@ -562,7 +562,7 @@ mod tests {
         assert_ne!(tagged, age);
         plan.materials.insert("wall".into(), "painted-stucco".into());
         let painted = crate::pipeline::fenestrate_blind_walls(
-            &mut plan, &frame, &OcclusionIndex::build([]), 0, 25.6,
+            &mut plan, &frame, &OcclusionIndex::build([(0, frame.polygon.clone(), 25.6)]), 0, 25.6,
         );
         assert!(!painted.is_empty() && painted.iter().all(|e| !selected.contains(e)));
         plan.extra.insert("fenestratedEdges".into(), json!(painted));
