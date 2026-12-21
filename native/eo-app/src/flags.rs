@@ -243,6 +243,10 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
         json!(["--light-field", "--lumen-radiance-cache", "--radiance-cache", "--rt-gi", "ray queries"]);
     status["launch_switches"]["light-field-receivers"]["specialized"] =
         json!(renderer.light_field_receiver_guard());
+    status["launch_switches"]["lumen-isolated-gather"]["requires"] =
+        json!(["--lumen-screen-probes", "--lumen-probe-visibility", "--rt-gi", "ray queries"]);
+    status["launch_switches"]["lumen-isolated-gather"]["specialized"] =
+        json!(renderer.rt_gi().is_some_and(|gi| gi.lumen_isolated_gather_active()));
     status["launch_switches"]["lumen-motion-refresh"]["requires"] =
         json!(["--lumen-radiance-cache", "--radiance-cache", "--rt-gi", "ray queries", "motion revalidation", "1024-probe budget"]);
     status["launch_switches"]["lumen-motion-refresh"]["configured"] =

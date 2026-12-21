@@ -39,6 +39,7 @@ pub use lumen::scene::{
     LUMEN_SURFACE_CACHE_SWITCHES, lumen_surface_cache_enabled, set_lumen_surface_cache,
     with_lumen_surface_cache,
 };
+pub use lumen::isolated::ISOLATED_SWITCHES;
 pub use lumen::{
     LUMEN_PROBE_VISIBILITY_SWITCHES, LUMEN_SCREEN_PROBE_SWITCHES, LUMEN_SCREEN_TRACE_SWITCHES,
     lumen_probe_visibility_enabled, lumen_screen_probes_enabled, lumen_screen_trace_enabled,
@@ -388,6 +389,7 @@ pub struct RtGi {
     trace: wgpu::ComputePipeline,
     probes: Option<Box<lumen::Pass>>,
     probe_visibility: bool,
+    isolated_gather: bool,
     screen_fallback: Option<lumen::screen::Frame>,
     temporal: wgpu::ComputePipeline,
     history: Option<[wgpu::Buffer; 2]>,
@@ -605,6 +607,7 @@ impl RtGi {
             bgl_atrous,
             trace,
             probe_visibility: guard,
+            isolated_gather: guard && lumen::isolated::enabled(),
             screen_fallback,
             probes,
             temporal,
@@ -666,6 +669,10 @@ impl RtGi {
 
     pub(crate) fn uses_prior_opaque(&self) -> bool {
         self.probe_visibility && self.screen_fallback.is_some()
+    }
+
+    pub fn lumen_isolated_gather_active(&self) -> bool {
+        self.isolated_gather
     }
 
     pub fn lumen_probe_visibility_active(&self) -> bool {

@@ -2132,6 +2132,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --water-reprojection Match Bay reflection samples to the previous camera (--no-water-reprojection restores default)\n\
     --[no-]lumen           Toggle the listed Lumen components in argument order (launch only, off by default). Keeps the selected tier and RT passes. Active Lumen consumers inherit --trace-authored unless explicitly disabled.\n\
     --[no-]lumen-probe-visibility Guard probe interpolation when the Lumen gather is active\n\
+    --[no-]lumen-isolated-gather Average eight rays when guarded GI cannot use a screen probe\n\
     --[no-]lumen-screen-trace Use screen tracing for RT GI and Lumen reflections\n\
     --[no-]lumen-surface-cache Use the traced scene surface cache where supported\n\
     --[no-]lumen-radiosity Add card radiosity to an active Lumen surface cache\n\

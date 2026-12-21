@@ -26,6 +26,7 @@ pub(super) fn pairs() -> impl Iterator<Item = [&'static str; 2]> {
         CACHE,
         eo_render::light_field::RECEIVER_SWITCHES,
         eo_render::radiance_cache::MOTION_REFRESH_SWITCHES,
+        rt_gi::ISOLATED_SWITCHES,
     ].into_iter().chain(PAIRS)
 }
 
@@ -289,6 +290,7 @@ mod tests {
         for pair in [
             eo_render::light_field::RECEIVER_SWITCHES,
             eo_render::radiance_cache::MOTION_REFRESH_SWITCHES,
+            rt_gi::ISOLATED_SWITCHES,
         ] {
             for flag in pair {
                 assert!(recognizes(flag));

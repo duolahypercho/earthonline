@@ -1,5 +1,6 @@
 //! Earth launch controls and GPU resources for the Lumen final gather pilot.
 pub(crate) mod history;
+pub(crate) mod isolated;
 pub(crate) mod scene;
 pub(crate) mod screen;
 #[cfg(test)]
@@ -256,6 +257,9 @@ pub(super) fn shader(earth: &str, trace: bool, inspect: bool) -> String {
         }
         format!("{stage}\n{common}\n{integration}")
     };
+    if !trace && lumen_probe_visibility_enabled() && isolated::enabled() {
+        body = isolated::specialize(body, inspect);
+    }
     #[cfg(test)]
     if inspect {
         body = body
