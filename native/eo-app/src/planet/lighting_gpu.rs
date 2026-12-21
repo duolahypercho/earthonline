@@ -132,7 +132,7 @@ fn cluster_real_cuts(ctx: &GpuContext, campus: &Path, berlin: &Path) -> Result<(
             let live = renderer.planet_cluster_status().unwrap();
             assert_eq!(live["active"], true, "{label}: {live}");
             assert_eq!(live["submissions"], at + 2, "{label}: {live}");
-            let (mask, pixels) = verify_regional_commands(scene, &frame);
+            let (mask, pixels) = verify_regional_commands(&label, scene, &frame);
             if at == 0 {
                 assert!(pixels[0] > 100, "{label}: missing visible opaque fixture pixels");
             }
@@ -150,9 +150,13 @@ fn cluster_real_cuts(ctx: &GpuContext, campus: &Path, berlin: &Path) -> Result<(
         if let Some(seed) = &indirect_seed {
             reset_cluster_optics(&renderer);
             let repeated_seed = cluster_camera_frame(ctx, &mut renderer, &cam, width, height, None, true)?;
+            let (first_mask, _) = verify_regional_commands(&format!("{name}-indirect-seed"), scene, seed);
+            let (second_mask, _) = verify_regional_commands(&format!("{name}-indirect-repeat-seed"), scene, &repeated_seed);
+            assert_eq!(first_mask, second_mask);
+            assert_eq!(first_mask, masks[0]);
             optics_ok &= compare_cluster_optics(&format!("{name}-indirect-repeat-seed"), scene, seed, &repeated_seed);
             let repeated = cluster_camera_frame(ctx, &mut renderer, &cam, width, height, None, true)?;
-            let (mask, _) = verify_regional_commands(scene, &repeated);
+            let (mask, _) = verify_regional_commands(&format!("{name}-indirect-repeat-camera"), scene, &repeated);
             assert_eq!(mask, masks[0]);
             optics_ok &= compare_cluster_optics(&format!("{name}-indirect-repeat-camera"), scene, &accelerated[0], &repeated);
         }
@@ -428,10 +432,15 @@ fn cluster_camera_frame(
     })
 }
 
-fn verify_regional_commands(scene: &Scene, frame: &ClusterCameraFrame) -> (Vec<bool>, [usize; 2]) {
+fn verify_regional_commands(label: &str, scene: &Scene, frame: &ClusterCameraFrame) -> (Vec<bool>, [usize; 2]) {
     const HEADER: usize = 28;
     const CHUNK: u32 = 3 * eo_render::cluster_geometry::CLUSTER_TRIANGLES as u32;
     let (header, commands) = frame.evidence.split_at(HEADER);
+    let n: usize = scene.buildings.objects.iter().filter(|o| !is_glass_part(o))
+        .map(|o| o.index_count.div_ceil(CHUNK) as usize).sum();
+    assert!((1..=32_768).contains(&n));
+    assert_eq!(commands.len(), n * 10, "expected selected and submitted indirect slots");
+    let (commands, submitted) = commands.split_at(n * 5);
     let mut records = commands.chunks_exact(5);
     assert!(records.remainder().is_empty());
     let mut mask = Vec::new();
@@ -458,6 +467,21 @@ fn verify_regional_commands(scene: &Scene, frame: &ClusterCameraFrame) -> (Vec<b
     assert!(records.next().is_none(), "unowned command slot");
     assert_eq!(header[15] as usize, mask.iter().filter(|&&v| v).count());
     assert_eq!([header[18], header[27]], [triangles; 2]);
+    {
+        use crate::planet::cluster_submission::regional_run_expansion;
+        let (draws, faces) = regional_run_expansion(commands, submitted)
+            .expect("actual regional indirect commands failed expansion");
+        assert_eq!(faces, triangles, "submitted geometry differs from selected triangles");
+        if label.ends_with("-on-0") {
+            assert!(draws > 0 && draws < header[15] as usize, "fixture must join at least one visible draw");
+        }
+        // Both slices preserve the exact GPU bytes read from this frame.
+        let digest = |v: &[u32]| eo_data::tables::sha256_hex(bytemuck::cast_slice(v));
+        eprintln!("regional submission {}", serde_json::json!({
+            "view":label, "slots":mask.len(), "selected":header[15], "draws":draws, "triangles":faces,
+            "raw_sha256":digest(commands), "submitted_sha256":digest(submitted),
+        }));
+    }
     let mut pixels = [0; 2];
     for (i, &(id, material)) in frame.ids.iter().enumerate() {
         if id == u32::MAX {

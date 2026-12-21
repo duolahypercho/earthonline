@@ -4,6 +4,8 @@
 mod bench_tests;
 #[cfg(test)]
 mod foundation_tests;
+#[cfg(any(unix, test))]
+pub(crate) mod cluster_submission;
 mod kit;
 #[cfg(unix)]
 pub(crate) mod live;

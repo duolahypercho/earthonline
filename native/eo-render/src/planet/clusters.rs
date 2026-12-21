@@ -131,6 +131,8 @@ impl Renderer {
         }))
     }
 
+    /// With commands, the 28-word header is followed by two arrays of
+    /// N DrawIndexedIndirect records: selected leaves, then submitted runs.
     pub fn planet_cluster_evidence_bytes(&self, commands: bool) -> Option<u64> {
         Some(self.planet.as_ref()?.selection()?.gpu.evidence_bytes(commands))
     }

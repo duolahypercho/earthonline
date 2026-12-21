@@ -108,11 +108,55 @@ const DIRECT: u8 = 0;
 const READY: u8 = 1;
 const ENCODED: u8 = 2;
 
+// Each selected leaf is still addressable for culling and inspection.
+// Merge only adjacent visible triangles of one source draw. Splitting a
+// continuous span into many draws can change GPU interpolation at seams,
+// including half-float surface shading, even at identical depth and IDs.
+struct DrawRuns {
+    pipeline: wgpu::ComputePipeline,
+    group: wgpu::BindGroup,
+    draws: Buffer,
+}
+
+impl DrawRuns {
+    fn new(d: &wgpu::Device, commands: &Buffer, previous: Option<&Self>) -> Self {
+        let label = Some("regional cluster draw spans");
+        let pipeline = previous.map(|r| r.pipeline.clone()).unwrap_or_else(|| {
+            let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label, source: wgpu::ShaderSource::Wgsl(crate::wgsl!("regional_runs.wgsl").into()),
+            });
+            d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label, layout: None, module: &module, entry_point: Some("regional_runs"),
+                compilation_options: Default::default(), cache: None,
+            })
+        });
+        let draws = d.create_buffer(&wgpu::BufferDescriptor {
+            label, size: commands.size(), mapped_at_creation: false,
+            usage: Usage::STORAGE | Usage::INDIRECT | Usage::COPY_SRC,
+        });
+        let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label, layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: commands.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: draws.as_entire_binding() },
+            ],
+        });
+        Self { pipeline, group, draws }
+    }
+
+    fn encode(&self, pass: &mut wgpu::ComputePass<'_>, count: u32) {
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.group, &[]);
+        pass.dispatch_workgroups(count.div_ceil(64), 1, 1);
+    }
+}
+
 pub(crate) struct Gpu {
     pipeline: wgpu::ComputePipeline,
     group: wgpu::BindGroup,
     clip: Buffer,
     commands: Buffer,
+    runs: DrawRuns,
     feedback: Buffer,
     scratch: Buffer,
     count: u32,
@@ -139,6 +183,13 @@ impl Gpu {
                 wgpu::DownlevelFlags::COMPUTE_SHADERS | wgpu::DownlevelFlags::INDIRECT_EXECUTION,
             )
             || !supported(&d.limits(), leaves.len() as u32, objects.size())
+        {
+            return None;
+        }
+        // complete() bounded N. Each 20N buffer and both compute layouts
+        // already fit supported(). Also bound the combined command readback.
+        if HEADER_BYTES + 2 * leaves.len() as u64 * DRAW_ARGS_BYTES
+            > d.limits().max_buffer_size
         {
             return None;
         }
@@ -195,8 +246,8 @@ impl Gpu {
         let clusters = init(bytemuck::cast_slice(leaves), Usage::STORAGE);
         let routes = init(bytemuck::cast_slice(routes), Usage::STORAGE);
         let resident = init(bytemuck::bytes_of(&MISSING), Usage::STORAGE);
-        let commands = buffer(u64::from(count) * DRAW_ARGS_BYTES,
-            Usage::STORAGE | Usage::INDIRECT | Usage::COPY_SRC);
+        // Selection is never a draw source. Only the span buffer has INDIRECT usage.
+        let commands = buffer(u64::from(count) * DRAW_ARGS_BYTES, Usage::STORAGE | Usage::COPY_SRC);
         let feedback = buffer(HEADER_BYTES, Usage::STORAGE | Usage::COPY_SRC | Usage::COPY_DST);
         // select_one records kind-specific counts. Never alias the city's counters.
         let scratch = buffer(SCRATCH_BYTES, Usage::STORAGE | Usage::COPY_DST);
@@ -208,11 +259,13 @@ impl Gpu {
         let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label, layout: &pipeline.get_bind_group_layout(0), entries: &entries,
         });
-        let bytes = bindings.iter().map(|b| b.size()).sum::<u64>() - objects.size();
+        let runs = DrawRuns::new(d, &commands, previous.map(|g| &g.runs));
+        let bytes = bindings.iter().map(|b| b.size()).sum::<u64>() - objects.size()
+            + runs.draws.size();
         let extent = leaves.iter().flat_map(|c| c.min.into_iter().chain(c.max))
             .fold(1f32, |bound, value| bound.max(value.abs()));
         Self {
-            pipeline, group, clip, commands, feedback, scratch, count, bytes, extent,
+            pipeline, group, clip, commands, runs, feedback, scratch, count, bytes, extent,
             state: AtomicU8::new(DIRECT),
         }
     }
@@ -249,6 +302,9 @@ impl Gpu {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.group, &[]);
         pass.dispatch_workgroups(self.count.div_ceil(64), 1, 1);
+        // Dispatch boundary makes every selection slot visible, including
+        // rejected slots. Keep both dispatches in the same timed span.
+        self.runs.encode(&mut pass, self.count);
         drop(pass);
         self.state.store(ENCODED, Ordering::Release);
         true
@@ -259,17 +315,23 @@ impl Gpu {
         if self.state.load(Ordering::Acquire) != ENCODED {
             return false;
         }
-        pass.multi_draw_indexed_indirect(&self.commands, 0, self.count);
+        pass.multi_draw_indexed_indirect(&self.runs.draws, 0, self.count);
         true
     }
 
     pub(crate) fn evidence_bytes(&self, commands: bool) -> u64 {
-        HEADER_BYTES + if commands { self.commands.size() } else { 0 }
+        if commands {
+            HEADER_BYTES + self.commands.size() + self.runs.draws.size()
+        } else {
+            HEADER_BYTES
+        }
     }
 
     /// Same-encoder diagnostics only. Header words 15 and 18 count selected
     /// leaves and triangles before depth. Optional source-ordered Draw records
     /// include disabled slots. The caller owns all staging and mapping.
+    /// With commands=true the copy appends the actual submitted
+    /// N Draws after the N raw Draws. Hash each 20N-byte slice independently.
     pub(crate) fn copy_evidence(
         &self, enc: &mut wgpu::CommandEncoder, dst: &Buffer, offset: u64, commands: bool,
     ) -> bool {
@@ -282,6 +344,9 @@ impl Gpu {
         enc.copy_buffer_to_buffer(&self.feedback, 0, dst, offset, HEADER_BYTES);
         if commands {
             enc.copy_buffer_to_buffer(&self.commands, 0, dst, offset + HEADER_BYTES, self.commands.size());
+            enc.copy_buffer_to_buffer(
+                &self.runs.draws, 0, dst, offset + HEADER_BYTES + self.commands.size(), self.runs.draws.size(),
+            );
         }
         true
     }
@@ -391,6 +456,18 @@ mod tests {
     }
 
     #[test]
+    fn regional_draw_span_shader_validates() {
+        use wgpu::naga;
+        let src = crate::wgsl!("regional_runs.wgsl");
+        let m = naga::front::wgsl::parse_str(src)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(src)));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        ).validate(&m).unwrap_or_else(|e| panic!("{}", e.emit_to_string(src)));
+    }
+
+    #[test]
     fn regional_selector_gpu_replaces_every_command_across_camera_cuts() {
         let opts = crate::GpuOptions::default();
         let ctx = match GpuContext::new(GpuContext::create_instance(&opts), None, opts) {
@@ -439,8 +516,9 @@ mod tests {
             ctx.queue.submit([enc.finish()]);
             let words: Vec<u32> = bytemuck::pod_collect_to_vec(&crate::read_mapped(&ctx, &read).unwrap());
             assert_eq!((words[15], words[18], words[27]), (selected, triangles, triangles));
-            assert_eq!(words.len(), HEADER_WORDS + 5 * leaves.len());
-            for (slot, cmd) in words[HEADER_WORDS..].chunks_exact(5).enumerate() {
+            assert_eq!(words.len(), HEADER_WORDS + 10 * leaves.len());
+            let (selection, runs) = words[HEADER_WORDS..].split_at(5 * leaves.len());
+            for (slot, cmd) in selection.chunks_exact(5).enumerate() {
                 let expected = if (slot as f32) - 1.5 < x {
                     [0; 5]
                 } else if slot == 64 {
@@ -449,6 +527,15 @@ mod tests {
                     [3, 1, 3 + 3 * slot as u32, (-2i32) as u32, 1]
                 };
                 assert_eq!(cmd, &expected, "cut {x} slot {slot}");
+            }
+            for (slot, run) in runs.chunks_exact(5).enumerate() {
+                let expected = match slot {
+                    0 if x == -3. => [192, 1, 3, (-2i32) as u32, 1],
+                    63 if x == 61. => [3, 1, 192, (-2i32) as u32, 1],
+                    64 if x != 100. => [6, 1, 195, 7, 2],
+                    _ => [0; 5],
+                };
+                assert_eq!(run, &expected, "submitted cut {x} slot {slot}");
             }
             enc = d.create_command_encoder(&Default::default());
         }

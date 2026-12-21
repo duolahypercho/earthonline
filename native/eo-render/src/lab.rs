@@ -499,6 +499,7 @@ pub const NOT_REBUILT: &[(&str, &[&str])] = &[
     ("cluster_draw/brick/trace.wgsl", &["posed fig ray geometry and surface inputs"]),
     ("cluster_draw.wgsl", &["the city and regional cluster draws"]),
     ("cluster_draw/regional.wgsl", &["the regional cluster draw"]),
+    ("cluster_draw/regional_runs.wgsl", &["the regional indexed draw spans"]),
     ("dof.wgsl", &["depth of field"]),
     ("motion_blur.wgsl", &["motion blur"]),
     ("cmaa2.wgsl", &["CMAA2 anti-aliasing"]),

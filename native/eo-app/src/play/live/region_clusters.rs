@@ -20,6 +20,7 @@ pub(in crate::play) struct Readback {
     planet: Value,
     status: Option<Value>,
     copied: bool,
+    leaves: usize,
 }
 
 fn camera_json(cam: &Camera) -> Value {
@@ -50,6 +51,48 @@ fn cut(renderer: &Renderer, planet: (&Flight, &FlyMode), cam: &Camera) -> Result
 
 fn bytes_for(leaves: usize) -> Option<u64> {
     (leaves <= LEAF_CAP).then_some(HEADER_BYTES + (leaves.min(LEAF_CAP) * COMMAND_WORDS * 4) as u64)
+}
+
+fn submission_bytes(leaves: usize) -> Option<u64> {
+    bytes_for(leaves).map(|bytes| bytes + (bytes - HEADER_BYTES))
+}
+
+/// The first array preserves the selector's per-leaf evidence. The second
+/// array is copied from the only buffer with INDIRECT usage. Before
+/// attributing a submission, expand every run back onto the original slots.
+fn decode_submission(bytes: &[u8], copied: bool, leaves: usize) -> Result<Value> {
+    ensure!(submission_bytes(leaves) == Some(bytes.len() as u64), "regional submission size mismatch");
+    let end = bytes_for(leaves).context("regional submission leaf cap")? as usize;
+    let (selection, submitted) = bytes.split_at(end);
+    let mut report = decode(selection, copied, leaves)?;
+    let draws = if copied {
+        let words = |b: &[u8]| b.chunks_exact(4)
+            .map(|w| u32::from_le_bytes(w.try_into().unwrap())).collect::<Vec<_>>();
+        let selected = words(&selection[HEADER_BYTES as usize..]);
+        let (draws, faces) = crate::planet::cluster_submission::regional_run_expansion(
+            &selected, &words(submitted),
+        ).map_err(anyhow::Error::msg)?;
+        ensure!(report["selected_triangles"] == faces, "submitted regional triangle count changed");
+        report["submitted_words_le_hex"] = json!(command_hex(submitted));
+        draws
+    } else {
+        ensure!(submitted.iter().all(|&b| b == 0), "uncopied regional submission retained commands");
+        report["submitted_words_le_hex"] = json!("");
+        0
+    };
+    report["submitted_draws"] = json!(draws);
+    report["readback_sha256"] = json!(eo_data::tables::sha256_hex(bytes));
+    Ok(report)
+}
+
+fn command_hex(bytes: &[u8]) -> String {
+    let digits = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(char::from(digits[(b >> 4) as usize]));
+        out.push(char::from(digits[(b & 15) as usize]));
+    }
+    out
 }
 
 fn decode(bytes: &[u8], copied: bool, leaves: usize) -> Result<Value> {
@@ -83,12 +126,7 @@ fn decode(bytes: &[u8], copied: bool, leaves: usize) -> Result<Value> {
     ensure!(header == expected, "regional selection counters disagree with commands");
     // Compact exact representation; one hex byte pair per original mapped
     // command byte, preserving every disabled slot and signed base bits.
-    let digits = b"0123456789abcdef";
-    let mut commands_hex = String::with_capacity((bytes.len() - HEADER_BYTES as usize) * 2);
-    for &b in &bytes[HEADER_BYTES as usize..] {
-        commands_hex.push(char::from(digits[(b >> 4) as usize]));
-        commands_hex.push(char::from(digits[(b & 15) as usize]));
-    }
+    let commands_hex = command_hex(&bytes[HEADER_BYTES as usize..]);
     Ok(json!({"header":header,"command_words_le_hex":commands_hex,"readback_sha256":hash,
         "disabled_slots_zero":true,"selected_leaves":count,"selected_triangles":triangles}))
 }
@@ -113,7 +151,7 @@ impl Readback {
                 let n = s["leaves"].as_u64().context("missing regional leaf count")?;
                 usize::try_from(n).context("regional leaf count overflow")
             })?;
-        let size = bytes_for(leaves).context("regional readback leaf cap")?;
+        let size = submission_bytes(leaves).context("regional readback leaf cap")?;
         ensure!(renderer.planet_cluster_evidence_bytes(true) == (leaves > 0).then_some(size)
             && size <= device.limits().max_buffer_size, "regional evidence allocation mismatch");
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -131,7 +169,7 @@ impl Readback {
         });
         Ok(Self { buffer, ready, frame, revision, camera:camera_json(cam),
             sampled:json!({"jitter":sampled.jitter,"view_proj":sampled.view_proj().to_cols_array()}),
-            viewport, planet, status, copied })
+            viewport, planet, status, copied, leaves })
     }
 
     // Called only after the existing offscreen submission-specific GPU wait.
@@ -146,12 +184,12 @@ impl Readback {
             "regional readback belongs to a different presented frame");
         self.ready.try_recv().context("regional map callback not completed by submission wait")??;
         let mapped = self.buffer.slice(..).get_mapped_range()?;
-        let leaves = (mapped.len() - HEADER_BYTES as usize) / (COMMAND_WORDS * 4);
-        let decoded = decode(&mapped, self.copied, leaves);
+        let leaves = self.leaves;
+        let decoded = decode_submission(&mapped, self.copied, leaves);
         drop(mapped);
         self.buffer.unmap();
         let mut report = decoded?;
-        report["schema"] = json!("regional-selector-readback-v1");
+        report["schema"] = json!("regional-selector-readback-v2");
         report["status"] = json!("recorded");
         report["presented_frame"] = json!(frame);
         report["presented_revision"] = json!(revision);
@@ -206,6 +244,32 @@ mod tests {
     fn bytes(words: &[u32]) -> Vec<u8> {
         words.iter().flat_map(|w|w.to_le_bytes()).collect()
     }
+    #[test]
+    fn regional_live_readback_verifies_actual_runs_against_retained_leaves() {
+        assert_eq!(submission_bytes(LEAF_CAP), Some(1_310_832));
+        assert_eq!(submission_bytes(usize::MAX), None);
+        let mut words = vec![0u32; HEADER_WORDS];
+        words[15] = 2;
+        words[18] = 131;
+        words[27] = 131;
+        words.extend([384, 1, 36, u32::MAX, 7, 9, 1, 420, u32::MAX, 7]);
+        words.extend([393, 1, 36, u32::MAX, 7, 0, 0, 0, 0, 0]);
+        let b = bytes(&words);
+        let result = decode_submission(&b, true, 2).unwrap();
+        assert_eq!(result["submitted_draws"], 1);
+        assert_eq!(result["selected_leaves"], 2);
+        assert_eq!(result["submitted_words_le_hex"].as_str().unwrap().len(), 80);
+        assert_eq!(result["readback_sha256"], eo_data::tables::sha256_hex(&b));
+        assert!(decode_submission(&b, true, 1).is_err());
+        assert!(decode_submission(&b[..b.len()-40], true, 2).is_err());
+        words[HEADER_WORDS + 10 + 4] += 1;
+        assert!(decode_submission(&bytes(&words), true, 2).is_err());
+        let mut untouched = vec![0u8; b.len()];
+        assert_eq!(decode_submission(&untouched, false, 2).unwrap()["submitted_draws"], 0);
+        *untouched.last_mut().unwrap() = 1;
+        assert!(decode_submission(&untouched, false, 2).is_err());
+    }
+
     #[test]
     fn regional_live_readback_caps_and_checks_disabled_slots() {
         assert_eq!(bytes_for(0), Some(112));

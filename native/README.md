@@ -378,6 +378,14 @@ covers the Lumen history reset and supervised SF return checks.
 `--planet-clusters` lets the GPU select the visible opaque groups of resident
 regional kit buildings with the current camera. Each leaf keeps up to 128
 source triangles. The cut allows up to 32,768 groups and 32,768 leaves.
+The GPU joins adjacent selected index ranges of the same object and
+vertex base before drawing. A gap or rejected leaf ends the draw. Keeping
+continuous ranges together preserves the source draw's interpolation.
+The extra indirect buffer uses 20 bytes per leaf (640 KiB at capacity).
+With `EO_PLANET_CLUSTER_EVIDENCE=1`, the v2 offscreen receipt includes the
+selected records and the actual submitted spans after a 112-byte header.
+The reader expands the spans against the original leaves and checks both
+arrays, including unused slots. Readback is off in ordinary play.
 Glass keeps its own draw. Lighting and collision keep the full admitted
 geometry. An incompatible cut or device uses direct draws for the whole
 cut, as does `--no-planet-clusters` (the default). The

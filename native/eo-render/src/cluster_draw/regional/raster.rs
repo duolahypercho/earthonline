@@ -195,7 +195,8 @@ fn regional_selector_post_depth_matches_direct_on_gpu() {
         let n = (W * H) as usize;
         let evidence = &data[4 * n..];
         assert_eq!((evidence[15], evidence[18], evidence[27]), (selected, submitted, submitted));
-        let commands = &evidence[HEADER_WORDS..];
+        assert_eq!(evidence.len(), HEADER_WORDS + 10 * leaves.len());
+        let (commands, runs) = evidence[HEADER_WORDS..].split_at(5 * leaves.len());
         for (i, c) in leaves.iter().enumerate() {
             let omitted = shift < 0. || c.coarse_first == 21 || (shift == 0. && c.coarse_first == 9);
             let expected = if omitted {
@@ -205,6 +206,12 @@ fn regional_selector_post_depth_matches_direct_on_gpu() {
                 [c.coarse_count, 1, c.coarse_first, base as u32, c.object_id]
             };
             assert_eq!(&commands[5 * i..5 * i + 5], &expected, "shift {shift}, slot {i}");
+            let expected_draw = match i {
+                0 if shift >= 0. => [if shift == 0. { 6 } else { 9 }, 1, 3, (-3i32) as u32, 1],
+                1 | 2 => [0; 5],
+                _ => expected,
+            };
+            assert_eq!(&runs[5 * i..5 * i + 5], &expected_draw, "submitted shift {shift}, slot {i}");
         }
         let mut winners = std::collections::BTreeSet::new();
         for p in 0..n {
