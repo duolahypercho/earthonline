@@ -36,7 +36,7 @@ hound = "3.5.1" # audio: the offline mixes (--audio-render)
 png = "0.18.1"
 pollster = "1.0.1"
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+serde_json = { version = "1.0.154", features = ["raw_value"] }
 winit = "0.30.13"
 eo-hot = { path = "../eo-hot", optional = true } # the shared engine: changed Rust code without a restart
 

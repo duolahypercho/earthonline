@@ -108,7 +108,7 @@ fn prefetch_resume_holds_before_first_camera_and_unpauses_as_a_normal_edit() {
     let parked = player.state(&world).vehicles[0].translation;
     let mut eye = true;
     let mut scene = Scene::new("fresh".into());
-    let mut pending = Some(decode_resume_pose(&prefetch_snapshot()).unwrap());
+    let mut pending = Some(decode_resume_pose(prefetch_snapshot().to_string().as_bytes()).unwrap());
     control::prefetch_pose(&mut pending, &mut scene, true, &mut player, &mut world, &mut eye).unwrap();
     assert!(scene.paused() && scene.values.is_empty(), "frozen even without an editor request");
     assert!(pending.is_none() && !eye);
@@ -147,7 +147,7 @@ fn prefetch_resume_cannot_latch_a_read_only_host_or_replay_a_consumed_pose() {
         let mut snap = prefetch_snapshot();
         snap["values"]["paused"] = json!(held);
         snap["player"]["first_person"] = json!(true);
-        let mut pending = Some(decode_resume_pose(&snap).unwrap());
+        let mut pending = Some(decode_resume_pose(snap.to_string().as_bytes()).unwrap());
         let mut player = eo_player::Player::new(glam::DVec3::ZERO, -2.);
         let mut scene = Scene::new("fresh".into());
         let mut eye = false;
@@ -172,7 +172,7 @@ fn prefetch_resume_cannot_latch_a_read_only_host_or_replay_a_consumed_pose() {
 
 #[test]
 fn prefetch_resume_rejects_conflicting_starts_only_for_pending_opt_in() {
-    let snap = decode_resume_pose(&prefetch_snapshot()).unwrap();
+    let snap = decode_resume_pose(prefetch_snapshot().to_string().as_bytes()).unwrap();
     let flags = ["--play", "--play-prefetch-materials", "--spawn", "16.25,-4.5,0.75"].map(String::from);
     let (mut args, mut opts, _) = crate::play::parse_full(&flags).unwrap();
     validate_prefetch_start(&args, &opts, Some(&snap)).unwrap();
@@ -203,7 +203,7 @@ fn prefetch_resume_cannot_retain_an_old_tick_swim_or_lift() {
             1 => player.swim.phase = 0.25,
             _ => player.active_lift_shaft = Some(0),
         }
-        let mut pending = Some(decode_resume_pose(&prefetch_snapshot()).unwrap());
+        let mut pending = Some(decode_resume_pose(prefetch_snapshot().to_string().as_bytes()).unwrap());
         let mut eye = true;
         assert!(control::prefetch_pose(&mut pending, &mut scene, true, &mut player, &mut world, &mut eye).is_err());
         assert!(pending.is_some() && eye && !scene.paused());
@@ -229,11 +229,98 @@ fn prefetch_resume_rejects_unresumable_snapshots_before_mutation() {
     ] {
         let mut snap = prefetch_snapshot();
         *snap.pointer_mut(field).unwrap() = bad;
-        let mut pending = Some(decode_resume_pose(&snap).unwrap());
+        let mut pending = Some(decode_resume_pose(snap.to_string().as_bytes()).unwrap());
         assert!(control::prefetch_pose(&mut pending, &mut scene, true, &mut player, &mut world, &mut eye).is_err());
         assert!(pending.is_some() && !scene.paused() && !eye);
         assert_eq!(player.yaw, -2.);
     }
+}
+
+#[test]
+fn restart_snapshot_coordinates_preserve_exact_decimal_roundtrip() {
+    use std::io::Write;
+    let id = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+    let path = std::env::temp_dir().join(format!("eo-resume-decimal-{}-{id}.json", std::process::id()));
+    let mut file = std::fs::File::create_new(&path).unwrap();
+    file.write_all(br#"{"player":{"feet":[1409.9633429761382,12.342866347256543,-1017.5701929016288],"yaw":0.75,"pitch":0.37},"values":{}}"#).unwrap();
+    drop(file);
+    let read = resume_pose(&path);
+    std::fs::remove_file(path).unwrap();
+    let pose = read.unwrap();
+    let want = [0x4096_07da_7694_c561, 0x4028_af8c_2d88_bb4e, 0xc08f_cc8f_c14b_c742];
+    assert_eq!(pose.feet.to_array().map(f64::to_bits), want);
+    // The standing capsule path used by fly::teleport also preserves this pose.
+    let capsule = eo_player::character::Character::new(pose.feet);
+    assert_eq!(capsule.feet().to_array().map(f64::to_bits), want);
+    assert_eq!(pose.yaw.to_bits(), 0x3fe8_0000_0000_0000);
+    assert_eq!(pose.pitch.unwrap().to_bits(), 0x3fd7_ae14_7ae1_47ae);
+}
+
+#[test]
+fn restart_snapshot_decimal_reader_handles_extremes_and_rejects_wrong_types() {
+    let pose = decode_resume_pose(
+        br#"{"player":{"feet":[-0,5e-324,1.7976931348623157e308],"yaw":-0.0,"pitch":-0,"first_person":true}}"#,
+    ).unwrap();
+    assert_eq!(pose.feet.to_array().map(f64::to_bits), [0x8000_0000_0000_0000, 1, 0x7fef_ffff_ffff_ffff]);
+    assert_eq!(pose.yaw.to_bits(), (-0.0_f64).to_bits());
+    assert_eq!(pose.pitch.unwrap().to_bits(), (-0.0_f64).to_bits());
+    assert!(pose.first_person);
+    let pose = decode_resume_pose(br#"{"player":{"feet":[1e+3,-2E-2,3],"yaw":0,"pitch":999}}"#).unwrap();
+    assert_eq!(pose.feet, glam::DVec3::new(1000., -0.02, 3.));
+    assert_eq!(pose.pitch, Some(eo_player::camera::WALK_PITCH_MAX));
+    for bad in [
+        r#"{"player":{"feet":["1",2,3],"yaw":0}}"#,
+        r#"{"player":{"feet":[1,2,3,4],"yaw":0}}"#,
+        r#"{"player":{"feet":[1,2,1e309],"yaw":0}}"#,
+        r#"{"player":{"feet":[1,2,3],"yaw":true}}"#,
+        r#"{"player":{"feet":[1,2,3],"yaw":1e309}}"#,
+        r#"{"player":{"feet":[1,2,3],"yaw":0,"pitch":null}}"#,
+        r#"{"player":{"feet":[1,2,3],"yaw":0,"pitch":-1e309}}"#,
+        r#"{"player":{"feet":[01,2,3],"yaw":0}}"#,
+        r#"{"player":{"feet":[1,2,3],"yaw":NaN}}"#,
+        r#"{"player":{"feet":[1,2,3],"yaw":0}} garbage"#,
+        r#"{"player":{"feet":[1,2,3],"yaw":0},"ignored":1e309}"#,
+    ] {
+        assert!(decode_resume_pose(bad.as_bytes()).is_err(), "accepted {bad}");
+    }
+}
+
+#[test]
+fn restart_snapshot_survives_prefetch_state_and_camera_without_drift() {
+    let bytes = br#"{
+        "player":{"feet":[1409.9633429761382,12.342866347256543,-1017.5701929016288],
+          "yaw":-2.8916321710600306,"pitch":0.0,"first_person":false,
+          "mode":"OnFoot","activated":0,"temporary_view":false,"swimming":false,"in_lift":false},
+        "values":{"paused":true}
+    }"#;
+    let foot = glam::DVec3::new(1409.9633429761382, 12.342866347256543, -1017.5701929016288);
+    let yaw = -2.8916321710600306;
+    let mut reference = eo_player::Player::new(foot, yaw);
+    reference.pitch = 0.;
+    let mut world = prefetch_world();
+    let mut player = eo_player::Player::new(glam::DVec3::ZERO, 0.);
+    let mut scene = Scene::new("restarting".into());
+    let mut eye = true;
+    let mut pending = Some(decode_resume_pose(bytes).unwrap());
+    control::prefetch_pose(&mut pending, &mut scene, true, &mut player, &mut world, &mut eye).unwrap();
+    assert!(pending.is_none() && scene.paused() && !eye);
+    let loaded = player.state(&world);
+    assert_eq!(loaded.character.position, reference.state(&world).character.position);
+    assert_eq!((loaded.yaw, loaded.pitch), (yaw, 0.));
+    assert_eq!(player.position(&world).to_array().map(f64::to_bits), foot.to_array().map(f64::to_bits));
+    let camera = player.camera(&world, 0., 16. / 9.);
+    let direct = reference.camera(&world, 0., 16. / 9.);
+    assert_eq!((camera.eye, camera.forward), (direct.eye, direct.forward));
+}
+
+#[test]
+fn prefetch_resume_uses_exact_unclamped_pitch_for_startup_guard() {
+    let complete = |pitch: &str| format!(r#"{{"player":{{"feet":[1,2,3],"yaw":0,"pitch":{pitch},"first_person":false,"mode":"OnFoot","activated":0,"temporary_view":false,"in_lift":false,"swimming":false}},"values":{{"paused":true}}}}"#);
+    let pose = decode_resume_pose(complete("0.95").as_bytes()).unwrap();
+    assert!(pose.prefetch_pause().unwrap());
+    let pose = decode_resume_pose(complete("0.9500000000000001").as_bytes()).unwrap();
+    assert_eq!(pose.pitch, Some(eo_player::camera::WALK_PITCH_MAX));
+    assert!(pose.prefetch_pause().is_err());
 }
 
 #[test]

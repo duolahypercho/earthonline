@@ -17,7 +17,7 @@ use editor::{Patch, Scene};
 use eo_render::{camera::Camera, look::LookGpu, wgpu};
 use panel::PAGES;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Value, json, value::RawValue};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::mpsc;
 use std::time::{Instant, SystemTime};
@@ -188,54 +188,77 @@ struct ResumePose {
     startup_pause: Option<bool>,
 }
 
+// Keep pose number tokens until conversion. A default serde_json Value can
+// round a coordinate to an adjacent f64 on input.
+type SnapshotFields<'a> = BTreeMap<String, &'a RawValue>;
+
+fn snapshot_number(raw: &RawValue) -> Option<f64> {
+    let number = raw.get().parse::<f64>().ok()?;
+    number.is_finite().then_some(number)
+}
+
+fn snapshot_vec3(raw: &RawValue) -> Option<[f64; 3]> {
+    let [x, y, z]: [&RawValue; 3] = serde_json::from_str(raw.get()).ok()?;
+    Some([snapshot_number(x)?, snapshot_number(y)?, snapshot_number(z)?])
+}
+
+fn snapshot_field<T: serde::de::DeserializeOwned>(fields: &SnapshotFields<'_>, name: &str) -> Option<T> {
+    serde_json::from_str(fields.get(name)?.get()).ok()
+}
+
 /// Old snapshots only have the rendered view. An eye directly over the
 /// player uses pitch alone, including in places that force first person.
 /// A trailing camera adds a rest angle. New snapshots preserve input exactly.
-fn legacy_pitch(camera: &Value, feet: &[f64]) -> Option<f64> {
-    let [x, y, z]: [f64; 3] = serde_json::from_value(camera["forward"].clone()).ok()?;
+fn legacy_pitch(camera: &RawValue, feet: &[f64; 3]) -> Option<f64> {
+    let fields: SnapshotFields<'_> = serde_json::from_str(camera.get()).ok()?;
+    let [x, y, z] = snapshot_vec3(fields.get("forward")?)?;
     let horizontal = x.hypot(z);
-    let eye_view = serde_json::from_value::<[f64; 3]>(camera["eye_m"].clone())
-        .is_ok_and(|eye| (eye[0] - feet[0]).hypot(eye[2] - feet[2]) < 0.02);
+    let eye_view = fields.get("eye_m").and_then(|eye| snapshot_vec3(eye))
+        .is_some_and(|eye| (eye[0] - feet[0]).hypot(eye[2] - feet[2]) < 0.02);
     let rest = if eye_view { 0. } else { eo_player::camera::on_foot::rest_elevation() };
     (horizontal > 0. || y != 0.).then(|| (-y).atan2(horizontal) - rest)
 }
 
 fn resume_pose(path: &std::path::Path) -> Result<ResumePose> {
-    let snap: Value = serde_json::from_slice(&std::fs::read(path)?)?;
-    decode_resume_pose(&snap)
+    decode_resume_pose(&std::fs::read(path)?)
 }
 
-fn decode_resume_pose(snap: &Value) -> Result<ResumePose> {
-    let feet = snap["player"]["feet"]
-        .as_array()
-        .filter(|a| a.len() == 3)
-        .and_then(|a| a.iter().map(Value::as_f64).collect::<Option<Vec<_>>>())
-        .context("snapshot needs player.feet [x,y,z]")?;
-    let yaw = snap["player"]["yaw"].as_f64().context("snapshot needs player.yaw")?;
-    ensure!(
-        feet.iter().chain([&yaw]).all(|v| v.is_finite()),
-        "snapshot pose is not finite"
-    );
-    let pitch = match snap["player"].get("pitch") {
-        Some(v) => Some(v.as_f64().context("snapshot needs a numeric player.pitch")?),
-        None => legacy_pitch(&snap["camera"], &feet),
+fn decode_resume_pose(bytes: &[u8]) -> Result<ResumePose> {
+    // Retain the original validation of the entire snapshot, including
+    // unused fields. Raw values alone skip range and nesting checks.
+    serde_json::from_slice::<Value>(bytes)?;
+    let snap: SnapshotFields<'_> = serde_json::from_slice(bytes)?;
+    let raw_player = snap.get("player").context("snapshot needs player")?;
+    let player: SnapshotFields<'_> = serde_json::from_str(raw_player.get())?;
+    let feet = player.get("feet").and_then(|v| snapshot_vec3(v))
+        .context("snapshot needs finite player.feet [x,y,z]")?;
+    let yaw = player.get("yaw").and_then(|v| snapshot_number(v))
+        .context("snapshot needs finite player.yaw")?;
+    let explicit_pitch = match player.get("pitch") {
+        Some(v) => Some(snapshot_number(v).context("snapshot needs a finite numeric player.pitch")?),
+        None => None,
     };
-    let player = &snap["player"];
-    let on_foot = player["mode"] == "OnFoot"
-        && player["activated"].as_u64() == Some(0)
-        && player["temporary_view"] == false
-        && player["in_lift"] == false
-        && player["swimming"] == false
-        && player["first_person"].is_boolean()
-        && player["pitch"].as_f64().is_some_and(|p| {
+    let pitch = explicit_pitch.or_else(|| snap.get("camera").and_then(|camera| legacy_pitch(camera, &feet)));
+    let first_person = snapshot_field::<bool>(&player, "first_person");
+    let on_foot = snapshot_field::<String>(&player, "mode").as_deref() == Some("OnFoot")
+        && snapshot_field::<u64>(&player, "activated") == Some(0)
+        && snapshot_field::<bool>(&player, "temporary_view") == Some(false)
+        && snapshot_field::<bool>(&player, "in_lift") == Some(false)
+        && snapshot_field::<bool>(&player, "swimming") == Some(false)
+        && first_person.is_some()
+        && explicit_pitch.is_some_and(|p| {
             (eo_player::camera::WALK_PITCH_MIN..=eo_player::camera::WALK_PITCH_MAX).contains(&p)
         });
+    let startup_pause = snap.get("values")
+        .and_then(|v| serde_json::from_str::<SnapshotFields<'_>>(v.get()).ok())
+        .and_then(|values| snapshot_field::<bool>(&values, "paused"))
+        .filter(|_| on_foot);
     Ok(ResumePose {
-        startup_pause: snap["values"]["paused"].as_bool().filter(|_| on_foot),
-        feet: glam::DVec3::new(feet[0], feet[1], feet[2]),
+        startup_pause,
+        feet: glam::DVec3::from_array(feet),
         yaw,
         pitch: pitch.map(|p| p.clamp(eo_player::camera::WALK_PITCH_MIN, eo_player::camera::WALK_PITCH_MAX)),
-        first_person: snap["player"]["first_person"].as_bool().unwrap_or(false),
+        first_person: first_person.unwrap_or(false),
     })
 }
 
