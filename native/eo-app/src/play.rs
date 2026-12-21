@@ -6127,7 +6127,20 @@ mod window {
                 && self.live.as_ref().is_some_and(|s| s.regional_observation_requested());
             #[cfg(not(unix))]
             let region_requested = false;
-            let field_sample = self.forward_field.arm(&g.renderer, !fly_on && !photo_on && !self.paused);
+            // Same presentation and live revision for the draw and its optional LF record.
+            #[cfg(unix)]
+            let revision = self.live.as_ref().map(|live| live.camera_revision());
+            #[cfg(not(unix))]
+            let revision = None;
+            let origin = eo_render::cluster_draw::PresentedFrame {
+                frame: self.counters.presented_frames,
+                revision,
+            };
+            let field_sample = self.forward_field.arm(
+                &g.renderer, origin.frame, !fly_on && !photo_on && !self.paused,
+                self.player.mode == Mode::OnFoot && view.body_visible && !self.first_person
+                    && boarding.is_none() && transfer.is_none(),
+            );
             {
                 let ts = g.perf.gpu_ts_begin(&g.renderer, &fg);
                 if g.renderer.city_coverage_frame(fg.frame_id) {
@@ -6138,16 +6151,6 @@ mod window {
                     // An explicitly requested command witness needs the selector,
                     // draw and copy in the same encoder, even under --split-finish.
                     if !region_requested { g.renderer.arm_split_finish(); }
-                    // Same clock as live.presented(), after acquiring the surface and
-                    // applying this frame's edits. GPU timers have a separate clock.
-                    #[cfg(unix)]
-                    let revision = self.live.as_ref().map(|live| live.camera_revision());
-                    #[cfg(not(unix))]
-                    let revision = None;
-                    let origin = eo_render::cluster_draw::PresentedFrame {
-                        frame: self.counters.presented_frames,
-                        revision,
-                    };
                     #[cfg(unix)]
                     let sample_live_grass = self.live.as_ref().is_some_and(|live| live.grass_observation_requested());
                     #[cfg(not(unix))]
@@ -6395,7 +6398,8 @@ mod window {
             }
             g.perf.frame_end(&g.renderer, cam.eye, fg);
             if field_sample {
-                forward_feed::record(&g.ctx, &g.renderer, self.counters.presented_frames, cam.eye.to_array(), cam.forward().to_array(), cam.fov_y_deg);
+                forward_feed::record(&mut self.forward_field, &g.ctx, &g.renderer, origin, &cam,
+                    [g.config.width, g.config.height]);
             }
             #[cfg(unix)]
             if self.live.as_mut().is_some_and(|s| s.presented(
