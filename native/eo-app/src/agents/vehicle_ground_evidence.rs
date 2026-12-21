@@ -4,6 +4,7 @@ use eo_agents::feed::{TrafficPoses, VehicleSlot};
 use eo_agents::library::Library;
 use eo_player::{CollisionWorld, Player};
 use eo_player::world::layer;
+use eo_player::traffic::TrafficChassis;
 use eo_render::camera::Camera;
 use glam::{Quat, Vec3};
 use serde_json::{Value, json};
@@ -48,6 +49,11 @@ pub(super) struct Evidence {
     nearby_vehicle_count: usize,
     eye: Option<Vec3>,
     player_proof: Option<PlayerProof>,
+    pub(super) starter_owner: Option<(usize, (u32, u32))>,
+    starter: Option<Result<Box<StarterSample>, &'static str>>,
+    spawn_lease: Option<Weak<eo_sim::stalls::ParkedStart>>,
+    spawn_stall: Option<u64>,
+    starter_fit: Option<StarterFit>,
     material_cache: Option<MaterialCache>,
 }
 
@@ -178,6 +184,14 @@ fn controller_wheels(
     }).collect())
 }
 
+fn drawn_matches(player: &Player, cw: &CollisionWorld, index: usize, agent: &GpuAgent) -> bool {
+    let drawn = player.drawn_vehicle_datum(index, cw).as_vec3().to_array();
+    let (_, rot) = player.drawn_vehicle_pose(index, cw);
+    rot.is_finite() && drawn.into_iter().all(f32::is_finite)
+        && agent.pos.map(f32::to_bits) == drawn.map(f32::to_bits)
+        && agent.rot.map(f32::to_bits) == rot.to_array().map(|v| (v as f32).to_bits())
+}
+
 // Called only after an unambiguous source join. The player flag alone
 // includes unoccupied owned cars. Compare against the renderer-time pose,
 // while reporting the separate current, uninterpolated chassis below.
@@ -188,10 +202,7 @@ fn player_motion(
     let index = player_index(id)?;
     let car = player.vehicles.get(index)?;
     let driver = player.mode == eo_player::Mode::Driving(index);
-    let drawn = player.drawn_vehicle_datum(index, cw).as_vec3().to_array();
-    let (_, rot) = player.drawn_vehicle_pose(index, cw);
-    let drawn_match = agent.pos.map(f32::to_bits) == drawn.map(f32::to_bits)
-        && agent.rot.map(f32::to_bits) == rot.to_array().map(|v| (v as f32).to_bits());
+    let drawn_match = drawn_matches(player, cw, index, agent);
     // Keep the expanded readout bounded to the starter and current car.
     let wheels = if index == 0 || driver {
         controller_wheels(car, cw, vp, eye, size)
@@ -235,11 +246,13 @@ impl Evidence {
         self.nearby_vehicle_count = 0;
         self.eye = None;
         self.player_proof = None;
+        self.starter = None;
     }
 
     pub(super) fn capture(&mut self, list: &[GpuAgent], lib: &Library, cam: &Camera, source: Sources<'_>) {
         // Even an unarmed replacement upload invalidates the previous join.
         self.player_proof = None;
+        self.starter = None;
         let (mut rows, count) = nearest(list, cam, |model| {
             lib.models.get(model as usize).is_some_and(|m| m.class == CLASS_VEHICLE)
         });
@@ -324,16 +337,24 @@ impl Evidence {
         })
     }
 
+    #[cfg(test)]
     pub(super) fn report(&self, lib: &Library, cam: &Camera, viewport: [u32; 2], cw: &CollisionWorld, player: &Player) -> Value {
+        self.report_at(lib, cam, viewport, cw, player, StarterFrame::default())
+    }
+
+    pub(super) fn report_at(&self, lib: &Library, cam: &Camera, viewport: [u32; 2],
+        cw: &CollisionWorld, player: &Player, frame: StarterFrame) -> Value {
         let vp = cam.view_proj_rel();
         // Displaced parked cars can retain poses without live bodies. Match
         // only chassis colliders that the contact system names for a selected ID.
-        let named_colliders: Vec<_> = if self.rows.is_empty() {
+        let selected = self.starter.as_ref().and_then(|s| s.as_ref().ok());
+        let named_colliders: Vec<_> = if self.rows.is_empty() && selected.is_none() {
             Vec::new()
         } else { cw.physics.colliders.iter().filter_map(|(handle, collider)| {
             if !collider.collision_groups().memberships.contains(layer::VEHICLE) { return None; }
             let (id, _, _) = cw.contact_traffic.driver_of(handle)?;
-            self.rows.iter().any(|row| row.source.is_some_and(|s| s.id == id)).then_some((id, handle))
+            (self.rows.iter().any(|row| row.source.is_some_and(|s| s.id == id))
+                || selected.is_some_and(|s| s.near.iter().any(|n| n.id == id))).then_some((id, handle))
         }).collect() };
         let contacts = |collider| {
             let mut all = 0;
@@ -349,6 +370,69 @@ impl Evidence {
             }
             json!({"active_body_contacts":all,"active_vehicle_contacts":vehicles})
         };
+        // The last completed solve can predate a fit performed on this upload.
+        // Report the physics engine's pairs, never infer separation from a zero.
+        let partners = |collider| {
+            let mut pairs = Vec::with_capacity(PARTNERS);
+            let mut parked = [None; PARTNERS];
+            let mut total = 0usize;
+            let mut invalid = false;
+            for pair in cw.physics.narrow_phase.contact_pairs_with(collider) {
+                if !pair.has_any_active_contact() { continue; }
+                let other = if pair.collider1 == collider { pair.collider2 } else { pair.collider1 };
+                let Some(c) = cw.physics.colliders.get(other) else { invalid = true; continue };
+                if !c.collision_groups().memberships.contains(layer::VEHICLE) { continue; }
+                let solver = pair.solver_manifolds().iter().flat_map(|m| m.data.solver_contacts.iter());
+                let Some(solver_dist) = minimum_distance(solver.map(|p| p.dist)) else {
+                    invalid = true;
+                    continue;
+                };
+                let points = pair.manifolds().iter().flat_map(|m| m.points.iter());
+                let Some(dist) = minimum_distance(points.map(|p| p.dist)) else {
+                    invalid = true;
+                    continue;
+                };
+                total += 1;
+                if pairs.len() == PARTNERS { continue; }
+                let slot = player.vehicles.iter().position(|v| v.collider == other);
+                let (kind, id) = match (slot, cw.contact_traffic.driver_of(other)) {
+                    (Some(i), None) => ("owned", Some(eo_player::damage::PLAYER_KEY | i as u64)),
+                    (None, Some((key, parked, _))) => (if parked { "parked" } else { "traffic" }, Some(key)),
+                    _ => ("unresolved", None),
+                };
+                if kind == "parked" { parked[pairs.len()] = id; }
+                pairs.push(json!({
+                    "kind":kind, "id_hex":id.map(|k| format!("{k:016x}")),
+                    "collider":other.into_raw_parts(), "min_dist_m":dist,
+                    "manifold_penetrating":dist < 0., "solver_min_dist_m":solver_dist,
+                }));
+            }
+            PairSet { total, invalid, parked,
+                raw: json!({"vehicle_pairs":pairs, "total":total, "truncated":total > PARTNERS,
+                    "invalid":invalid}) }
+        };
+        let live_parked = |id: u64| {
+            let (_, handle) = named_colliders.iter().find(|(key, _)| *key == id)?;
+            if !cw.contact_traffic.driver_of(*handle)?.1 { return None; }
+            let c = cw.physics.colliders.get(*handle)?;
+            let half = match (c.shape().as_round_cuboid(), c.shape().as_cuboid()) {
+                (Some(r), _) => r.inner_shape.half_extents.to_array().map(|x| x + r.border_radius),
+                (_, Some(b)) => b.half_extents.to_array(),
+                _ => return None,
+            };
+            Some(json!({
+                "collider":(*handle).into_raw_parts(), "outer_half_m":half,
+                "world_center_m":c.position().translation.to_array(),
+                "rotation":c.position().rotation.to_array(), "last_solve":partners(*handle).raw,
+            }))
+        };
+        let starter = self.starter.as_ref().map(|sample| {
+            let report = sample.as_ref().map_err(|reason| *reason).and_then(|s| {
+                s.report(lib, cam, viewport, cw, player, self, &frame,
+                    |car| partners(car.collider), live_parked)
+            });
+            report.unwrap_or_else(|why| json!({"status":"unavailable", "reason":why}))
+        });
         let cars: Vec<_> = self.rows.iter().filter_map(|row| {
             let agent = &row.agent;
             let model = lib.models.get(agent.model as usize)?;
@@ -399,7 +483,7 @@ impl Evidence {
             "projected_eye_m":cam.eye.to_array(), "forward":cam.forward().to_array(), "viewport":viewport,
             "fov_y_deg":cam.fov_y_deg, "upload_count":self.upload_count,
             "nearby_vehicle_count":self.nearby_vehicle_count, "radius_m":RADIUS_M, "limit":LIMIT,
-            "cars":cars
+            "cars":cars, "starter":starter
         })
     }
 }
@@ -423,6 +507,263 @@ fn driver_upload_slot(
         return Err("duplicate_driver_upload");
     }
     Ok(index)
+}
+
+// A separate, request-only snapshot. The on-foot camera often looks away
+// from the starter and can fill the projected vehicle list with street props.
+const NEIGHBORS: usize = 4;
+const NEIGHBOR_M: f32 = 15.;
+const PARTNERS: usize = 6;
+type MeshBox = (Vec3, Vec3);
+type Handle = (u32, u32);
+
+#[derive(Default)]
+pub(super) struct StarterFrame {
+    pub(super) solve: Option<(u64, u64)>,
+    pub(super) upload_tick: u64,
+    pub(super) reservation: Option<(Weak<eo_sim::stalls::ParkedStart>, usize, Handle)>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct StarterFit {
+    slot: usize, body: Handle, collider: Handle, model: u32, tick: u64,
+}
+
+fn minimum_distance(distances: impl IntoIterator<Item = f32>) -> Option<f32> {
+    let mut closest = f32::INFINITY;
+    for distance in distances {
+        if !distance.is_finite() { return None; }
+        closest = closest.min(distance);
+    }
+    closest.is_finite().then_some(closest)
+}
+
+struct PairSet {
+    raw: Value,
+    total: usize,
+    invalid: bool,
+    parked: [Option<u64>; PARTNERS],
+}
+
+impl PairSet {
+    // This witness joins promoted parked contacts only. Other contacts remain
+    // in raw evidence, including kinematic or unidentifiable colliders.
+    fn verdict(&self, matched: impl Fn(u64) -> bool) -> &'static str {
+        if self.invalid { return "invalid_solve_pair"; }
+        if self.total > PARTNERS { return "truncated_pairs"; }
+        if self.total == 0 { return "no_vehicle_pairs_reported"; }
+        if self.parked[..self.total].iter().all(|id| id.is_some_and(&matched)) {
+            "matched_parked_contacts"
+        } else {
+            "unmatched_vehicle_pair"
+        }
+    }
+}
+
+struct ParkedSample {
+    index: usize,
+    id: u64,
+    distance2: f32,
+    original: GpuAgent,
+    posed: GpuAgent,
+    mesh: Option<MeshBox>,
+    unique: bool,
+    accepted: bool,
+    from_physics: bool,
+}
+
+struct StarterSample {
+    slot: usize,
+    camera: [u32; 19],
+    library: Weak<Library>,
+    row: Row,
+    mesh: Option<MeshBox>,
+    total: usize,
+    near: Vec<ParkedSample>,
+}
+
+fn mesh_box(bounds: Option<MeshBox>) -> Option<Value> {
+    bounds.map(|(lo, hi)| json!({"min_m":lo.to_array(), "max_m":hi.to_array()}))
+}
+
+impl Evidence {
+    pub(super) fn set_spawn_lease(&mut self, lease: Option<Weak<eo_sim::stalls::ParkedStart>>) {
+        self.spawn_stall = lease.as_ref().and_then(Weak::upgrade).and_then(|s| s.stall_id);
+        self.spawn_lease = lease;
+    }
+
+    pub(super) fn note_fit(&mut self, slot: usize, model: u32, car: &eo_player::vehicle::Vehicle, tick: u64) {
+        if slot == self.starter_owner.map_or(0, |o| o.0) {
+            self.starter_fit = Some(StarterFit {
+                slot, model, tick, body: car.body.into_raw_parts(), collider: car.collider.into_raw_parts(),
+            });
+        }
+    }
+
+    pub(super) fn capture_starter(
+        &mut self, list: &[GpuAgent], full_len: usize, lib: &Arc<Library>, cam: &Camera,
+        sources: Sources<'_>, extras_start: Option<usize>, chassis: &[Option<TrafficChassis>],
+    ) {
+        // No reservation on the old path. Slot zero is only a candidate
+        // and will require a sole owned vehicle at report time.
+        let slot = self.starter_owner.map_or(0, |(i, _)| i);
+        let mesh = |a: &GpuAgent| {
+            let Some(TrafficChassis::Mesh { min, max, .. }) = chassis.get(a.model as usize)? else {
+                return None;
+            };
+            (a.scale.to_bits() == (eo_data::groundscale::vehicles() as f32).to_bits()
+                && min.is_finite() && max.is_finite() && min.cmplt(*max).all()).then_some((*min, *max))
+        };
+        self.starter = Some((|| {
+            let row = player_candidate(list, lib, cam, sources, slot, extras_start)?;
+            let datum = Vec3::from(row.agent.pos);
+            // Parked rows are the last append before upload. Keep authored
+            // neighbors even when physics displaced them beyond the radius.
+            let prefix = full_len.checked_sub(sources.parked.len()).ok_or("invalid_parked_prefix")?;
+            let mut near: Vec<ParkedSample> = Vec::with_capacity(NEIGHBORS);
+            let mut total = 0;
+            for (i, original) in sources.parked.iter().enumerate() {
+                let id = super::parked_id(original);
+                let mut posed = *original;
+                if let Some(&(pos, rot, speed)) = sources.physical.get(&id) {
+                    posed.pos = pos;
+                    posed.rot = rot;
+                    posed.speed = speed;
+                }
+                let distance2 = datum.distance_squared(Vec3::from(original.pos))
+                    .min(datum.distance_squared(Vec3::from(posed.pos)));
+                if !distance2.is_finite() || distance2 > NEIGHBOR_M * NEIGHBOR_M { continue; }
+                total += 1;
+                let at = near.partition_point(|p| p.distance2 <= distance2);
+                if at == NEIGHBORS { continue; }
+                if near.len() == NEIGHBORS { near.pop(); }
+                near.insert(at, ParkedSample {
+                    index: prefix + i, id, distance2, original: *original, posed, mesh: mesh(original),
+                    unique: false, accepted: false, from_physics: sources.physical.contains_key(&id),
+                });
+            }
+            for p in &mut near {
+                p.unique = sources.parked.iter().filter(|a| super::parked_id(a) == p.id).take(2).count() == 1;
+                p.accepted = p.unique && driver_upload_slot(list, Some(p.index), 0, &p.posed).is_ok();
+            }
+            Ok(Box::new(StarterSample {
+                slot, camera: camera_stamp(cam), library: Arc::downgrade(lib),
+                mesh: mesh(&row.agent), row, total, near,
+            }))
+        })());
+    }
+}
+
+impl StarterSample {
+    fn report(
+        &self, lib: &Library, cam: &Camera, viewport: [u32; 2], cw: &CollisionWorld, player: &Player,
+        evidence: &Evidence, frame: &StarterFrame, partners: impl Fn(&eo_player::vehicle::Vehicle) -> PairSet,
+        live_parked: impl Fn(u64) -> Option<Value>,
+    ) -> Result<Value, &'static str> {
+        if self.camera != camera_stamp(cam) || !std::ptr::eq(self.library.as_ptr(), lib) {
+            return Err("starter_camera_or_library_changed");
+        }
+        let car = player.vehicles.get(self.slot).ok_or("starter_missing")?;
+        let owner = evidence.starter_owner;
+        let origin = match owner {
+            Some((slot, body)) if slot == self.slot && body == car.body.into_raw_parts() => {
+                if evidence.spawn_lease.is_some() { "reservation_at_start" } else { "original_starter_at_spawn" }
+            }
+            Some(_) => return Err("starter_replaced"),
+            None if player.vehicles.len() == 1 => "sole_owned_vehicle_unconfirmed_spawn",
+            None => return Err("no_unique_unleased_candidate"),
+        };
+        let row = &self.row;
+        let a = &row.agent;
+        let id = row.source.ok_or("starter_source_missing")?.id;
+        let live = eo_player::damage::CarRef::of(&cw.physics, id, car, None).ok_or("starter_chassis_missing")?;
+        let vp = cam.view_proj_rel();
+        let mut motion = player_motion(id, a, player, cw, &vp, cam.eye, viewport).ok_or("starter_motion_missing")?;
+        if motion["controller_wheels"].is_null() {
+            motion["controller_wheels"] = json!(controller_wheels(car, cw, &vp, cam.eye, viewport));
+        }
+        // fit_chassis_bounds lifts a nonpositive floor to the sill. Compare
+        // against the live collider, not the authored spawn envelope.
+        let error = self.mesh.map(|(min, max)| {
+            let mut lo = min.as_dvec3();
+            let hi = max.as_dvec3();
+            if lo.y <= 0. { lo.y = car.spec.sill_y.min(hi.y * 0.5); }
+            (live.min - lo).abs().max((live.max - hi).abs()).max_element()
+        });
+        // A loader may briefly hold a strong reference after departure. Only
+        // the owner in play, still passing Reservation::remains, can attest it.
+        let active = frame.reservation.as_ref().is_some_and(|(lease, slot, body)| {
+            owner == Some((*slot, *body)) && evidence.spawn_lease.as_ref().is_some_and(|s| s.ptr_eq(lease))
+                && lease.upgrade().is_some_and(|s| s.stall_id == evidence.spawn_stall)
+        });
+        let fit = evidence.starter_fit.filter(|f| f.slot == self.slot && f.model == a.model
+            && f.body == car.body.into_raw_parts() && f.collider == car.collider.into_raw_parts());
+        let elapsed = fit.and_then(|f| player.ticks.checked_sub(f.tick));
+        let solved = frame.solve.is_some_and(|(start, end)| start < end && end == frame.upload_tick
+            && end == player.ticks && fit.is_some_and(|f| f.tick <= start));
+        let pairs = partners(car);
+        let posed_match = |p: &ParkedSample| p.unique && p.accepted && p.from_physics &&
+            cw.contact_traffic.poses_at(cw, player.step_alpha()).any(|(id, pos, rot, speed)| {
+                id == p.id && pos.into_iter().chain(rot).chain([speed]).all(f32::is_finite)
+                    && pos.map(f32::to_bits) == p.posed.pos.map(f32::to_bits)
+                    && rot.map(f32::to_bits) == p.posed.rot.map(f32::to_bits)
+                    && speed.to_bits() == p.posed.speed.to_bits()
+            });
+        // Bound independent f32 rounding of the centre, half extents and
+        // border radius. It is not a permissible separation between cars.
+        let fit_matches = error.is_some_and(|x| x <= 8. * f64::from(f32::EPSILON)
+            * live.min.abs().max(live.max.abs()).max_element().max(car.spec.height).max(1.));
+        let verdict = if owner.is_none() {
+            "unconfirmed_starter"
+        } else if evidence.spawn_lease.is_some() && !active {
+            "inactive_reservation"
+        } else if !drawn_matches(player, cw, self.slot, a) {
+            "stale_starter_upload"
+        } else if fit.is_none() || !fit_matches {
+            "unconfirmed_fit"
+        } else if !solved {
+            "no_current_post_fit_solve"
+        } else {
+            pairs.verdict(|id| self.near.iter().any(|p| p.id == id && posed_match(p)))
+        };
+        let neighbors: Vec<_> = self.near.iter().map(|p| json!({
+            "physics_upload_match":posed_match(p),
+            "id_hex":format!("{:016x}", p.id), "unique_parked_id":p.unique,
+            "model":p.original.model, "scale":p.original.scale, "mesh_local":mesh_box(p.mesh),
+            "authored_datum_m":p.original.pos, "authored_rotation":p.original.rot,
+            "upload_index":p.accepted.then_some(p.index),
+            "uploaded_datum_m":p.accepted.then_some(p.posed.pos),
+            "uploaded_rotation":p.accepted.then_some(p.posed.rot),
+            "physical_current":if p.unique { live_parked(p.id) } else { None },
+        })).collect();
+        let chassis = json!({
+            "body":car.body.into_raw_parts(), "collider":car.collider.into_raw_parts(),
+            "datum_m":car.datum(cw).to_array(), "rotation":car.pose(cw).1.to_array(),
+            "local_min_m":live.min.to_array(), "local_max_m":live.max.to_array(),
+            "fit_max_error_m":error, "wheels_in_contact":car.wheels_in_contact(),
+            "player_motion":motion, "last_solve":pairs.raw,
+            "contact_verdict":verdict, "fit_tick":fit.map(|f| f.tick),
+            "fit_matches_mesh":fit_matches, "ticks_since_fit":elapsed,
+            "advance_ticks":frame.solve, "upload_tick":frame.upload_tick,
+            "solved_after_fit_this_frame":solved,
+        });
+        Ok(json!({
+            "status":"accepted_cpu_upload", "identity":origin, "vehicle_index":self.slot,
+            "reservation":{"active":active, "at_start":evidence.spawn_lease.is_some(),
+                "spawn_stall_id_hex":evidence.spawn_stall.map(|s| format!("{s:016x}")),
+                "active_stall_id_hex":evidence.spawn_stall.filter(|_| active).map(|s| format!("{s:016x}"))},
+            "id_hex":format!("{id:016x}"), "upload_index":row.index,
+            "model":a.model, "name":lib.meta.model_names.get(a.model as usize),
+            "scale":a.scale, "datum_in_view":row.datum_in_view,
+            "datum_m":a.pos, "rotation":a.rot, "mesh_local":mesh_box(self.mesh),
+            "physical_current":chassis, "post_upload_player_tick":player.ticks,
+            "mesh_source":"scaled_mirror_trimmed_library_chassis_or_null",
+            "neighbors_source":"resident_parked_min_authored_or_posed_distance",
+            "neighbor_radius_m":NEIGHBOR_M, "neighbors_total":self.total,
+            "neighbors_truncated":self.total > NEIGHBORS, "neighbors":neighbors,
+            "limits":"CPU poses only. Raw pairs may predate fitting. Matched solver pairs include predictive contacts. Signed distances refer to the contact update. They do not prove current mesh overlap or continuous clearance."
+        }))
+    }
 }
 
 fn player_candidate(
@@ -770,6 +1111,254 @@ fn wheel_rows(agent: &GpuAgent, model: &GpuModel, vp: &glam::Mat4, eye: Vec3, si
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn starter_witness_requires_finite_signed_manifold_distances() {
+        assert_eq!(minimum_distance([]), None);
+        assert_eq!(minimum_distance([0.02, 0.001]), Some(0.001));
+        assert_eq!(minimum_distance([0.01, -0.01]), Some(-0.01));
+        assert_eq!(minimum_distance([0.01, f32::NAN, -0.1]), None);
+        assert_eq!(minimum_distance([f32::INFINITY, 0.]), None);
+    }
+
+    #[test]
+    fn starter_witness_rejects_overflow_and_unmatched_partners() {
+        let mut pairs = PairSet { raw: Value::Null, total: PARTNERS,
+            invalid: false, parked: [Some(7); PARTNERS] };
+        assert_eq!(pairs.verdict(|_| false), "unmatched_vehicle_pair");
+        pairs.parked[0] = None;
+        assert_eq!(pairs.verdict(|_| true), "unmatched_vehicle_pair");
+        pairs.total += 1;
+        assert_eq!(pairs.verdict(|_| true), "truncated_pairs");
+        pairs.total = 0;
+        assert_eq!(pairs.verdict(|_| true), "no_vehicle_pairs_reported");
+        pairs.invalid = true;
+        assert_eq!(pairs.verdict(|_| true), "invalid_solve_pair");
+    }
+
+    #[test]
+    fn starter_witness_promoted_parked_hit_requires_live_lease_and_post_fit_solve() {
+        use eo_player::{traffic::{TrafficBodies, TrafficPose},
+            traffic_contact::{ContactTraffic, TrafficModel, TrafficTarget}};
+        struct Flat;
+        impl eo_player::GroundProvider for Flat {
+            fn ground_y(&self, _: f64, _: f64) -> f64 { 0. }
+        }
+        let mut cw = CollisionWorld::new(Arc::new(Flat), Arc::new(eo_player::BuildingSet::empty()), 1);
+        let origin = glam::DVec3::new(32., 0., 32.);
+        cw.load_blocking(origin, 40.);
+        let mut player = Player::new(origin - glam::DVec3::X * 5., 0.);
+        let slot = player.spawn_vehicle(&mut cw, 32., 32., 0.);
+        let body = player.vehicles[slot].body.into_raw_parts();
+        let min = Vec3::new(-0.95, 0.22, -1.95);
+        let max = Vec3::new(0.98, 1.47, 2.04);
+        let lease = Arc::new(eo_sim::stalls::ParkedStart {
+            stall_id: Some(0xabc), pos: [32., 32.], heading: 0., length: 4., width: 2.,
+        });
+        let mut e = Evidence::default();
+        e.starter_owner = Some((slot, body));
+        e.set_spawn_lease(Some(Arc::downgrade(&lease)));
+        assert!(player.vehicles[slot].fit_chassis_bounds(&mut cw, min, max));
+        let before = player.ticks;
+        e.note_fit(slot, 0, &player.vehicles[slot], before);
+        let authored = GpuAgent { model: 0, pos: [35., 0., 32.], rot: Quat::IDENTITY.to_array(),
+            scale: eo_data::groundscale::vehicles() as f32, ..Default::default() };
+        let id = super::super::parked_id(&authored);
+        let mut bodies = TrafficBodies::default();
+        ContactTraffic::sync(&mut cw, &mut bodies, origin, 0., Default::default(), [TrafficTarget {
+            model: TrafficModel::Road(eo_player::vehicle::VehicleModel::Sedan), speed: 0., parked: true,
+            pose: TrafficPose { id, datum: authored.pos, yaw: 0., pitch: 0.,
+                chassis: TrafficChassis::Class { length: 4.85, width: 1.84 } },
+        }]);
+        // Displace the promoted body into the fitted starter. Its printed identity
+        // must still be the authored datum key, never the reservation stall ID.
+        let handle = cw.physics.colliders.iter().find_map(|(h, c)| {
+            (cw.contact_traffic.driver_of(h)?.0 == id).then(|| c.parent()).flatten()
+        }).unwrap();
+        let at = cw.physics.bodies[handle].translation();
+        let shifted = [33.4, at.y, at.z];
+        cw.physics.bodies[handle].set_translation(shifted.into(), true);
+        player.fixed_step(&mut cw, &Default::default());
+        let mut lib = Library::default();
+        lib.models.push(GpuModel { class: CLASS_VEHICLE, ..Default::default() });
+        let lib = Arc::new(lib);
+        let cam = Camera::new(Vec3::new(32., 2., 42.), 0., -0.15, 16. / 9.);
+        let a = GpuAgent { flags: eo_agents::AGENT_PLAYER,
+            pos: player.drawn_vehicle_datum(slot, &cw).as_vec3().to_array(),
+            rot: player.drawn_vehicle_pose(slot, &cw).1.to_array().map(|x| x as f32), ..authored };
+        let poses: TrafficPoses = cw.contact_traffic.poses_at(&cw, player.step_alpha())
+            .map(|(id,p,r,s)| (id,(p,r,s))).collect();
+        let (pos, rot, speed) = poses[&id];
+        assert_ne!(pos, authored.pos);
+        let parked = GpuAgent { pos, rot, speed, ..authored };
+        let list = [a, parked];
+        let owned = [(eo_player::damage::PLAYER_KEY | slot as u64, 0, 0)];
+        let sources = Sources {
+            base: &[], moving: &[], parked: std::slice::from_ref(&authored),
+            extras: &list[..1], owned: &owned, physical: &poses,
+        };
+        let mesh = [Some(TrafficChassis::Mesh { min, max, wheels:[[0.; 2]; 4], wheel_radius:0.34 })];
+        e.capture(&list, &lib, &cam, sources);
+        e.capture_starter(&list, list.len(), &lib, &cam, sources, Some(0), &mesh);
+        let read = |e: &Evidence, start: u64, active: bool| {
+            e.report_at(&lib, &cam, [1920, 1080], &cw, &player, StarterFrame {
+                solve: Some((start, player.ticks)), upload_tick: player.ticks,
+                reservation: active.then(|| (Arc::downgrade(&lease), slot, body)),
+            })["starter"].clone()
+        };
+        let hit = read(&e, before, true);
+        assert_eq!(hit["reservation"]["active_stall_id_hex"], "0000000000000abc");
+        let live = &hit["physical_current"];
+        assert_eq!(live["ticks_since_fit"], 1);
+        assert_eq!(live["last_solve"]["vehicle_pairs"][0]["id_hex"], format!("{id:016x}"));
+        assert_eq!(live["contact_verdict"], "matched_parked_contacts", "{hit}");
+        assert_eq!(hit["neighbors"][0]["physics_upload_match"], true);
+        let pair = &live["last_solve"]["vehicle_pairs"][0];
+        assert_eq!(pair["manifold_penetrating"], true);
+        assert!(pair["solver_min_dist_m"].as_f64().unwrap() < 0.);
+        let other_lease = Arc::new(eo_sim::stalls::ParkedStart {
+            stall_id: Some(0xabc), pos: [32., 32.], heading: 0., length: 4., width: 2.,
+        });
+        e.set_spawn_lease(Some(Arc::downgrade(&other_lease)));
+        assert_eq!(read(&e, before, true)["physical_current"]["contact_verdict"], "inactive_reservation");
+        e.set_spawn_lease(None);
+        let original = read(&e, before, false);
+        assert_eq!(original["identity"], "original_starter_at_spawn");
+        assert_eq!(original["reservation"]["at_start"], false);
+        assert_eq!(original["physical_current"]["contact_verdict"], "matched_parked_contacts");
+        e.starter_owner = None;
+        assert_eq!(read(&e, before, false)["physical_current"]["contact_verdict"], "unconfirmed_starter");
+        e.starter_owner = Some((slot, body));
+        e.set_spawn_lease(Some(Arc::downgrade(&lease)));
+        let released = read(&e, before, false);
+        assert!(released["reservation"]["active_stall_id_hex"].is_null());
+        assert_eq!(released["physical_current"]["contact_verdict"], "inactive_reservation");
+        assert_eq!(read(&e, player.ticks, true)["physical_current"]["contact_verdict"],
+            "no_current_post_fit_solve");
+        e.capture_starter(&list[..1], list.len(), &lib, &cam, sources, Some(0), &mesh);
+        assert_eq!(read(&e, before, true)["physical_current"]["contact_verdict"], "unmatched_vehicle_pair");
+        let mut stale_poses = poses.clone();
+        let mut stale_car = parked;
+        stale_car.pos[0] += 0.5;
+        stale_poses.insert(id, (stale_car.pos, rot, speed));
+        e.capture_starter(&[a, stale_car], 2, &lib, &cam, Sources { physical: &stale_poses, ..sources },
+            Some(0), &mesh);
+        let wrong_parked = read(&e, before, true);
+        assert_eq!(wrong_parked["neighbors"][0]["upload_index"], 1);
+        assert_eq!(wrong_parked["neighbors"][0]["physics_upload_match"], false);
+        assert_eq!(wrong_parked["physical_current"]["contact_verdict"], "unmatched_vehicle_pair");
+        let other = GpuAgent { pos: [32.25, 0., 32.], ..a };
+        let changed = [other, parked];
+        e.capture_starter(&changed, changed.len(), &lib, &cam, Sources { extras: &changed[..1], ..sources },
+            Some(0), &mesh);
+        let stale = read(&e, before, true);
+        assert_eq!(stale["status"], "accepted_cpu_upload");
+        assert_eq!(stale["physical_current"]["contact_verdict"], "stale_starter_upload");
+        e.capture_starter(&list, list.len(), &lib, &cam, sources, Some(0), &mesh);
+        e.note_fit(slot, 0, &player.vehicles[slot], player.ticks);
+        assert_eq!(read(&e, before, true)["physical_current"]["contact_verdict"],
+            "no_current_post_fit_solve");
+
+        // Move the same promoted parked car away, solve again, and upload both
+        // bodies from this step. No solver pair is evidence for this step only.
+        let start = player.ticks;
+        cw.physics.bodies[handle].set_translation([38., shifted[1], shifted[2]].into(), true);
+        player.fixed_step(&mut cw, &Default::default());
+        let poses: TrafficPoses = cw.contact_traffic.poses_at(&cw, player.step_alpha())
+            .map(|(id,p,r,s)| (id,(p,r,s))).collect();
+        let (pos, rot, speed) = poses[&id];
+        let list = [GpuAgent {
+            pos: player.drawn_vehicle_datum(slot, &cw).as_vec3().to_array(),
+            rot: player.drawn_vehicle_pose(slot, &cw).1.to_array().map(|v| v as f32), ..a
+        }, GpuAgent { pos, rot, speed, ..authored }];
+        let moved = Sources { extras: &list[..1], physical: &poses, ..sources };
+        e.capture(&list, &lib, &cam, moved);
+        e.capture_starter(&list, list.len(), &lib, &cam, moved, Some(0), &mesh);
+        let after = &e.report_at(&lib, &cam, [1920, 1080], &cw, &player, StarterFrame {
+            solve: Some((start, player.ticks)), upload_tick: player.ticks,
+            reservation: Some((Arc::downgrade(&lease), slot, body)),
+        })["starter"];
+        assert_eq!(after["neighbors"][0]["physics_upload_match"], true);
+        assert_eq!(after["physical_current"]["solved_after_fit_this_frame"], true);
+        assert_eq!(after["physical_current"]["contact_verdict"], "no_vehicle_pairs_reported");
+    }
+
+    #[test]
+    fn starter_witness_follows_fitted_body_outside_cap_and_names_contact() {
+        struct Flat;
+        impl eo_player::GroundProvider for Flat {
+            fn ground_y(&self, _: f64, _: f64) -> f64 { 0. }
+        }
+        let mut cw = CollisionWorld::new(Arc::new(Flat), Arc::new(eo_player::BuildingSet::empty()), 1);
+        let origin = glam::DVec3::new(32., 0., 32.);
+        cw.load_blocking(origin, 40.);
+        let mut player = Player::new(origin - glam::DVec3::X * 5., 0.);
+        // Deliberate overlap exercises a real contact with a different owned body.
+        let other = player.spawn_vehicle(&mut cw, 33.4, 32., 0.);
+        let slot = player.spawn_vehicle(&mut cw, 32., 32., 0.);
+        let min = Vec3::new(-0.95, 0.22, -1.95);
+        let max = Vec3::new(0.98, 1.47, 2.04);
+        assert!(player.vehicles[slot].fit_chassis_bounds(&mut cw, min, max));
+        player.fixed_step(&mut cw, &Default::default());
+        let mut lib = Library::default();
+        lib.models.push(GpuModel { class: CLASS_VEHICLE, ..Default::default() });
+        let lib = Arc::new(lib);
+        let agent = GpuAgent {
+            model: 0, scale: eo_data::groundscale::vehicles() as f32, flags: eo_agents::AGENT_PLAYER,
+            pos: player.drawn_vehicle_datum(slot, &cw).as_vec3().to_array(),
+            rot: player.drawn_vehicle_pose(slot, &cw).1.to_array().map(|v| v as f32),
+            ..Default::default()
+        };
+        let camera = Camera::new(Vec3::new(32., 2., 25.), 0., -0.15, 16. / 9.);
+        let filler = GpuAgent { pos: [32., 0., 15.], flags: 0, ..agent };
+        let parked: Vec<_> = (0..NEIGHBORS + 1).map(|i| GpuAgent {
+            pos:[34. + i as f32, 0., 32.], flags: 0, ..agent
+        }).collect();
+        let mut upload = vec![filler; LIMIT];
+        upload.push(agent);
+        upload.extend_from_slice(&parked);
+        let owned = [(eo_player::damage::PLAYER_KEY | slot as u64, 0, 0)];
+        let physical = TrafficPoses::default();
+        let sources = Sources {
+            base:&upload[..LIMIT], moving:&[], parked:&parked, extras:std::slice::from_ref(&agent),
+            owned:&owned, physical:&physical,
+        };
+        let mesh = [Some(TrafficChassis::Mesh { min, max, wheels:[[0.; 2]; 4], wheel_radius:0.34 })];
+        let mut evidence = Evidence::default();
+        let body = player.vehicles[slot].body.into_raw_parts();
+        evidence.starter_owner = Some((slot, body));
+        evidence.capture(&upload, &lib, &camera, sources);
+        assert_eq!(evidence.rows.len(), LIMIT);
+        assert!(!evidence.rows.iter().any(|row| row.index == LIMIT));
+        evidence.capture_starter(&upload, upload.len(), &lib, &camera, sources, Some(LIMIT), &mesh);
+        let read = |e: &Evidence| e.report(&lib, &camera, [1920,1080], &cw, &player)["starter"].clone();
+        let sample = read(&evidence);
+        assert_eq!(sample["upload_index"], LIMIT);
+        assert_eq!(sample["vehicle_index"], slot);
+        assert_eq!(sample["datum_in_view"], false);
+        let live = &sample["physical_current"];
+        assert!(live["fit_max_error_m"].as_f64().unwrap() < 0.00001);
+        assert_eq!(live["player_motion"]["drawn_pose_match"], true);
+        assert_eq!(live["player_motion"]["controller_wheels"].as_array().unwrap().len(), 4);
+        let pair = &live["last_solve"]["vehicle_pairs"][0];
+        assert_eq!(pair["kind"], "owned");
+        assert_eq!(pair["id_hex"], format!("{:016x}", eo_player::damage::PLAYER_KEY | other as u64));
+        assert_eq!(sample["neighbors"].as_array().unwrap().len(), NEIGHBORS);
+        assert_eq!(sample["neighbors_truncated"], true);
+        assert_eq!(sample["neighbors"][0]["upload_index"], LIMIT + 1);
+        assert!(sample["neighbors"][0]["physical_current"].is_null());
+        evidence.starter_owner = Some((slot, player.vehicles[other].body.into_raw_parts()));
+        assert_eq!(read(&evidence)["reason"], "starter_replaced");
+        evidence.starter_owner = None;
+        assert_eq!(read(&evidence)["reason"], "no_unique_unleased_candidate");
+        evidence.starter_owner = Some((slot, body));
+        evidence.capture_starter(&upload[..LIMIT+1], upload.len(), &lib, &camera, sources, Some(LIMIT), &mesh);
+        assert!(read(&evidence)["neighbors"][0]["upload_index"].is_null());
+        evidence.capture_starter(&upload[..LIMIT], upload.len(), &lib, &camera, sources, Some(LIMIT), &mesh);
+        assert_eq!(read(&evidence)["reason"], "driver_upload_truncated");
+        evidence.clear();
+        assert!(read(&evidence).is_null());
+    }
 
     #[test]
     fn vehicle_receipt_is_bounded_and_does_not_guess_duplicate_ids() {

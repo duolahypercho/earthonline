@@ -805,10 +805,10 @@ impl Session {
     }
 
     // A blocking atlas probe belongs only to a single requested offscreen
-    // image. A batched or status-only request still gets the CPU ground data.
+    // native image. A batched or status-only request still gets the CPU ground data.
     pub(super) fn driver_frame_requested(&self) -> bool {
         self.offscreen && matches!(self.pending.as_slice(), [p]
-            if matches!(p.request.command, Command::Frame { .. })
+            if matches!(p.request.command, Command::Frame { native_frame: true, .. })
                 && p.data["revision"] == self.scene.revision())
     }
 

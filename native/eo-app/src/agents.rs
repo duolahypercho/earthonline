@@ -3687,19 +3687,27 @@ impl AgentRuntime {
     }
 
     pub fn start_play(world: &World, args: &Args, focus: [f64; 3], model: eo_player::vehicle::VehicleModel, coupe_textures: bool, coupe_optics: bool) -> Result<Self> {
-        Self::start_play_with_parking(world, args, focus, model, coupe_textures, coupe_optics, None)
+        Self::start_play_with_parking(world, args, focus, model, coupe_textures, coupe_optics, None, None)
     }
 
     pub(crate) fn start_play_with_parking(
         world: &World, args: &Args, focus: [f64; 3], model: eo_player::vehicle::VehicleModel,
-        coupe_textures: bool, coupe_optics: bool, parked_start: Option<std::sync::Weak<eo_sim::stalls::ParkedStart>>,
+        coupe_textures: bool, coupe_optics: bool,
+        parked_start: Option<(std::sync::Weak<eo_sim::stalls::ParkedStart>, usize, (u32, u32))>,
+        original_starter: Option<(usize, (u32, u32))>,
     ) -> Result<Self> {
         let coupe = (model == eo_player::vehicle::VehicleModel::LocalCoupe)
             .then(||eo_agents::library::local_coupe::LocalCoupe::for_play(args.game.vehicle_workshop)).transpose()?
             .map(|c| c.with_textures(coupe_textures && !(args.game.vehicle_workshop
                     && args.look.pbr.has(eo_render::brdf::PbrFeatures::SKIP_MAPS))).with_optics(coupe_optics)
                 .with_instruments(args.game.workshop_instruments));
-        Ok(Self::start_mode(world, args, focus, false, coupe, parked_start))
+        let (lease, owner) = parked_start.map(|(weak, slot, body)| (weak, (slot, body))).unzip();
+        let mut runtime = Self::start_mode(world, args, focus, false, coupe, lease.clone());
+        if let Some(evidence) = runtime.vehicle_ground.as_mut() {
+            evidence.starter_owner = owner.or(original_starter);
+            evidence.set_spawn_lease(lease);
+        }
+        Ok(runtime)
     }
 
     /// the library and the feed only; the frames come from the server (`remote`).
@@ -4559,13 +4567,17 @@ impl AgentRuntime {
     /// Fit any player vehicle collider whose rendered body has measured mirror-trimmed
     /// chassis bounds in `Library`. Idempotent once fitted per vehicle slot.
     pub fn fit_player_vehicles(
-        &self,
+        &mut self,
         visual: &mut PlayerVisual,
         player: &mut eo_player::Player,
         cw: &mut eo_player::CollisionWorld,
     ) {
         if let Some(lib) = self.lib.as_deref() {
-            fit_player_vehicles_with_lib(lib, visual, player, cw);
+            if let Some(evidence) = &mut self.vehicle_ground {
+                fit_player_vehicles_observed(lib, visual, player, cw, Some(evidence));
+            } else {
+                fit_player_vehicles_with_lib(lib, visual, player, cw);
+            }
         }
     }
 
@@ -5268,6 +5280,11 @@ impl AgentRuntime {
                         evidence.capture_player_proof(
                             uploaded, lib, camera, sources, frame, driver, driver_extras_start,
                         );
+                    } else {
+                        evidence.capture_starter(
+                            uploaded, list.len(), lib, camera, sources, driver_extras_start,
+                            self.traffic_models.as_ref().map_or(&[][..], |m| m.chassis.as_slice()),
+                        );
                     }
                 }
                 // A feed selection and an accepted upload are different events.
@@ -5579,10 +5596,13 @@ impl AgentRuntime {
 
     /// Optional evidence from the accepted CPU upload for the current city camera.
     pub(crate) fn vehicle_ground_evidence(&self, cam: &eo_render::camera::Camera, viewport: [u32; 2],
-        cw: &eo_player::CollisionWorld, player: &eo_player::Player) -> Option<serde_json::Value>
-    {
+        cw: &eo_player::CollisionWorld, player: &eo_player::Player,
+        solve: Option<(u64, u64)>, upload_tick: u64,
+        reservation: impl FnOnce() -> Option<(std::sync::Weak<eo_sim::stalls::ParkedStart>, usize, (u32, u32))>,
+    ) -> Option<serde_json::Value> {
         self.vehicle_ground.as_ref().zip(self.lib.as_deref())
-            .map(|(evidence, lib)| evidence.report(lib, cam, viewport, cw, player))
+            .map(|(evidence, lib)| evidence.report_at(lib, cam, viewport, cw, player,
+                vehicle_ground_evidence::StarterFrame { solve, upload_tick, reservation: reservation() }))
     }
 
     /// The newest simulated instances (captures pick their subjects from them).
@@ -6379,6 +6399,13 @@ pub fn fit_player_vehicles_with_lib(
     player: &mut eo_player::Player,
     cw: &mut eo_player::CollisionWorld,
 ) -> usize {
+    fit_player_vehicles_observed(lib, visual, player, cw, None)
+}
+
+fn fit_player_vehicles_observed(
+    lib: &Library, visual: &mut PlayerVisual, player: &mut eo_player::Player,
+    cw: &mut eo_player::CollisionWorld, mut evidence: Option<&mut vehicle_ground_evidence::Evidence>,
+) -> usize {
     let scale = eo_data::groundscale::vehicles() as f32;
     visual.fitted_chassis.resize(player.vehicles.len(), None);
     let mut fitted = 0;
@@ -6398,6 +6425,9 @@ pub fn fit_player_vehicles_with_lib(
                     car.fit_workshop_wheels(m.wheel, m.wheel_radius);
                 }
                 visual.fitted_chassis[k] = Some(body);
+                if let Some(observer) = evidence.as_deref_mut() {
+                    observer.note_fit(k, model, car, player.ticks);
+                }
                 fitted += 1;
             }
         }

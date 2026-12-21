@@ -15,8 +15,9 @@ pub(super) struct Reservation {
 }
 
 impl Reservation {
-    pub(super) fn weak(&self) -> Weak<ParkedStart> {
-        Arc::downgrade(&self.area)
+    // Preserve the identity of the spawn, without extending its lease.
+    pub(super) fn weak(&self) -> (Weak<ParkedStart>, usize, (u32, u32)) {
+        (Arc::downgrade(&self.area), self.slot, self.body)
     }
 
     pub(super) fn remains(&self, player: &Player, world: &CollisionWorld) -> bool {
@@ -612,6 +613,9 @@ mod tests {
         let origin = area(&player.spawn_config.spec(),4.,0.,0.);
         let lease = spawn_decision(&mut player,&mut cw,&origin,Decision::ClearOriginal).unwrap();
         let car = &player.vehicles[lease.slot];
+        let (weak, slot_index, body) = lease.weak();
+        assert!(Arc::ptr_eq(&weak.upgrade().unwrap(), &lease.area));
+        assert_eq!((slot_index, body), (lease.slot, car.body.into_raw_parts()));
         assert_eq!(lease.area.stall_id,None);
         assert!((car.datum(&cw).x-4.).abs() < 0.001);
         assert!(lease.remains(&player,&cw));

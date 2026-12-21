@@ -4396,6 +4396,7 @@ mod window {
         #[cfg(unix)]
         live: Option<live::Session>,
         starter_parking: Option<starter_parking::Reservation>,
+        original_starter: Option<(usize, (u32, u32))>,
         contact_physics: bool,
         pedestrian_physics: bool,
         dog_physics: bool,
@@ -4571,6 +4572,7 @@ mod window {
             eprintln!("Playable dive {name} at {feet:.2}, facing {yaw:.2} radians");
         }
         let mut starter_parking = None;
+        let mut original_starter = None;
         let mut player = if let Some(location) = &saved {
             location.restore(&mut cw)?
         } else {
@@ -4592,7 +4594,8 @@ mod window {
                 {
                     starter_parking = starter_parking::spawn(&world, &mut player, &mut cw, feet, yaw, &args);
                 } else {
-                    player.spawn_vehicle(&mut cw, feet.x - yaw.cos() * 4.0, feet.z + yaw.sin() * 4.0, yaw);
+                    let slot = player.spawn_vehicle(&mut cw, feet.x - yaw.cos() * 4.0, feet.z + yaw.sin() * 4.0, yaw);
+                    original_starter = Some((slot, player.vehicles[slot].body.into_raw_parts()));
                 }
             }
             player
@@ -4641,6 +4644,7 @@ mod window {
             #[cfg(unix)]
             live,
             starter_parking,
+            original_starter,
             contact_physics: opts.contact_physics,
             pedestrian_physics: opts.pedestrian_physics,
             dog_physics: opts.dog_physics,
@@ -4786,7 +4790,8 @@ mod window {
             } else {
                 self.player.spawn_config.model
             };
-            let mut agents = crate::agents::AgentRuntime::start_play_with_parking(&self.world, &self.args, [p.x, p.z, self.player.yaw], model, self.coupe_textures, self.coupe_optics, self.starter_parking.as_ref().map(starter_parking::Reservation::weak))?;
+            let mut agents = crate::agents::AgentRuntime::start_play_with_parking(&self.world, &self.args, [p.x, p.z, self.player.yaw], model, self.coupe_textures, self.coupe_optics,
+                self.starter_parking.as_ref().map(starter_parking::Reservation::weak), self.original_starter)?;
             agents.npc_interact = self.npc_interact; // (`--npc-interact`)
             self.player.character.push_pedestrians = self.npc_interact;
             let props = crate::props::PropsRuntime::start(&self.world, &self.args);
@@ -5479,6 +5484,8 @@ mod window {
             } else { dt };
             let aspect = self.gfx.as_ref().map(|g| g.config.width as f64 / g.config.height.max(1) as f64).unwrap_or(16.0 / 9.0);
             let tick_before = self.player.ticks;
+            #[cfg(unix)]
+            let mut starter_solve = None;
             // Player: input, fixed steps, collision streaming, camera.
             detail!("player");
             let t0 = Instant::now();
@@ -5774,6 +5781,8 @@ mod window {
                 }
                 self.player.step_blend = crate::agents::PLAYER_INTERP.load(std::sync::atomic::Ordering::Relaxed); // (`--no-player-interp`)
                 if self.start_boat.is_none() && !bench_step.controls_locked && !self.clipper_kiosk_open {
+                    #[cfg(unix)]
+                    let before_advance = self.player.ticks;
                     if self.args.vehicle_entry && let Some(g) = &self.gfx {
                         self.car_access.advance_all(&mut self.player, &mut self.cw, g.agents.lib.as_deref(), &g.visual, input, dt);
                     } else if self.car_door_animation {
@@ -5782,6 +5791,10 @@ mod window {
                     } else {
                         self.player.advance(&mut self.cw, &input, dt);
                     }
+                    // Each completed player fixed step calls world.step_physics before
+                    // incrementing ticks. Freeze only this frame's advance interval.
+                    #[cfg(unix)]
+                    { starter_solve = Some((before_advance, self.player.ticks)); }
                 }
             }
             if let Some(g) = &mut self.gfx {
@@ -6084,6 +6097,8 @@ mod window {
                 g.agents.set_extra_people(extra);
             }
             detail!("agents_pump");
+            #[cfg(unix)]
+            let starter_upload_tick = self.player.ticks;
             #[cfg(unix)]
             let driver_frame = {
                 let requested = g.agents.arm_vehicle_ground(|| !remote_visible &&
@@ -6476,7 +6491,10 @@ mod window {
                 || {
                     let viewport = [g.config.width, g.config.height];
                     let mut ground = g.agents.vehicle_ground_evidence(
-                        &cam, viewport, &self.cw, &self.player,
+                        &cam, viewport, &self.cw, &self.player, starter_solve, starter_upload_tick,
+                        || self.starter_parking.as_ref()
+                            .filter(|r| r.remains(&self.player, &self.cw))
+                            .map(starter_parking::Reservation::weak),
                     )?;
                     // The live offscreen submission (and its image copy) drained
                     // above. Inspect this atlas before any further scene work.
