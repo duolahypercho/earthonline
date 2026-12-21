@@ -127,6 +127,7 @@ needs-gpu  eo-render  lib  draw_ranges::tests::every_slot_the_gpu_cull_fills_is_
 needs-gpu  eo-render  lib  light_shadow::tests::source_lighting_cluster_pressure
 needs-gpu  eo-render  lib  light_shadow::tests::source_lighting_cluster_rear_reach
 needs-gpu  eo-render  lib  rt_head_tests::lifted_lamp_gpu_rejects_a_shutter_but_keeps_light_under_its_vault
+needs-gpu  eo-render  lib  restir_di::ordered::ordered_proposals_recover_same_initial_reservoir_across_atomic_permutations_gpu
 needs-gpu  eo-render  lib  restir_di::visibility::final_visibility_rechecks_same_light_after_blocker_enters_gpu
 needs-gpu  eo-render  lib  restir_di::visibility::final_visibility_rechecks_same_index_spatial_neighbor_gpu
 needs-gpu  eo-render  lib  sky::district_test::source_lighting_district_ownership_gpu
