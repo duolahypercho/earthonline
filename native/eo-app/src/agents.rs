@@ -2922,6 +2922,7 @@ pub struct AgentRuntime {
     posed_agents: Vec<GpuAgent>,
     vehicle_ground: Option<vehicle_ground_evidence::Evidence>,
     vehicle_ground_armed: bool,
+    player_car_proof: Option<(u64, usize)>,
     reset_traffic: bool,
     reset_gpu_history: bool,
     reset_walkers: bool,
@@ -3767,6 +3768,7 @@ impl AgentRuntime {
             posed_agents: Vec::new(),
             vehicle_ground: vehicle_ground_evidence::requested().then(Default::default),
             vehicle_ground_armed: false,
+            player_car_proof: None,
             reset_traffic: false,
             reset_gpu_history: false,
             reset_walkers: false,
@@ -4707,6 +4709,7 @@ impl AgentRuntime {
     pub(crate) fn pump_for_scene(&mut self, ctx: &GpuContext, renderer: &Renderer, focus: [f64; 3], dt: f64, view: AgentView<'_>) -> AgentFrameStats {
         let t0 = Instant::now();
         let mut st = AgentFrameStats::default();
+        let player_car_proof = self.player_car_proof.take();
         let evidence_camera = if let Some(evidence) = &mut self.vehicle_ground {
             evidence.clear();
             match (std::mem::take(&mut self.vehicle_ground_armed), view) {
@@ -5119,6 +5122,7 @@ impl AgentRuntime {
                 let tod_now = renderer.look.time_of_day();
                 let night_headlight_cull_on = eo_landmarks::features::corridor_plaza_arch()
                     && (tod_now < 6.5 || tod_now > 17.5);
+                let mut driver_extras_start = None;
                 let list: &[GpuAgent] = if self.extras.is_empty() && self.driver_pose.is_none() && self.parked.is_empty() && self.hide_near.is_empty() && !lens_clear_on && !night_headlight_cull_on && self.remap_people.is_empty() && !dolores_on && !corridor_on && !water_visitors && !subway_extra_on && !subway_capture_on && self.trains.is_none() { // + parked; + hide_near; + lens_clear; + night_headlight_cull; + remap_people; + dolores_visitors; + corridor_life; + water_life; + subway_life; + trains
                     base
                 } else {
@@ -5140,6 +5144,9 @@ impl AgentRuntime {
                             }
                         }
                     }
+                    // The base may have shrunk during carrier filtering. Keep
+                    // the actual prefix before appending owned vehicle rows.
+                    driver_extras_start = Some(self.scratch.len());
                     self.scratch.extend_from_slice(&self.extras);
                     if let Some((_, body, _)) = self.driver_pose {
                         self.scratch.push(body);
@@ -5239,13 +5246,20 @@ impl AgentRuntime {
                     }
                 };
                 if let (Some(evidence), Some(camera), Some(lib)) =
-                    (&mut self.vehicle_ground, evidence_camera, self.lib.as_deref())
+                    (&mut self.vehicle_ground, evidence_camera, self.lib.as_ref())
                     && city && g.enabled()
                 {
-                    evidence.capture(&list[..st.uploaded], lib, camera, vehicle_ground_evidence::Sources {
+                    let sources = vehicle_ground_evidence::Sources {
                         base: vehicle_source_base, moving: &self.vehicle_slots, parked: &self.parked,
                         extras: &self.extras, owned: &self.dent_extras, physical: &self.physical_traffic,
-                    });
+                    };
+                    let uploaded = &list[..st.uploaded];
+                    evidence.capture(uploaded, lib, camera, sources);
+                    if let Some((frame, driver)) = player_car_proof {
+                        evidence.capture_player_proof(
+                            uploaded, lib, camera, sources, frame, driver, driver_extras_start,
+                        );
+                    }
                 }
                 // A feed selection and an accepted upload are different events.
                 // The renderer reports encoded passes later, after submission.
@@ -5525,8 +5539,33 @@ impl AgentRuntime {
     }
 
     #[cfg(unix)]
-    pub(crate) fn arm_vehicle_ground(&mut self, requested: impl FnOnce() -> bool) {
+    pub(crate) fn arm_vehicle_ground(&mut self, requested: impl FnOnce() -> bool) -> bool {
         self.vehicle_ground_armed = self.vehicle_ground.is_some() && requested();
+        self.vehicle_ground_armed
+    }
+
+    /// Call before the actual agent pump, after arm_vehicle_ground.
+    /// The expected presentation and active driving index belong to this
+    /// request, never to the next unrelated upload.
+    pub(crate) fn arm_player_car_proof(&mut self, frame: u64, driver_index: usize, requested: bool) {
+        self.player_car_proof = (self.vehicle_ground.is_some() && requested && frame > 0)
+            .then_some((frame, driver_index));
+        self.vehicle_ground_armed |= self.player_car_proof.is_some();
+    }
+
+    /// Call after the winning submission has completed. The optional atlas
+    /// must be from this frame's existing AtlasCandidate. Its raw winning
+    /// agent words are discarded after the join, including on failure.
+    pub(crate) fn player_car_proof(
+        &self, frame: u64, cam: &eo_render::camera::Camera, viewport: [u32; 2],
+        cw: &eo_player::CollisionWorld, player: &eo_player::Player, mut atlas: Option<&mut serde_json::Value>,
+    ) -> Option<serde_json::Value> {
+        let result = self.vehicle_ground.as_ref().zip(self.lib.as_ref())
+            .map(|(evidence, lib)| evidence.player_proof(lib, frame, cam, viewport, cw, player, atlas.as_deref()));
+        if let Some(atlas) = atlas.as_deref_mut() {
+            headlamps::finish_report(atlas);
+        }
+        result
     }
 
     /// Optional evidence from the accepted CPU upload for the current city camera.
@@ -7702,6 +7741,7 @@ mod tests {
             posed_agents: Vec::new(),
             vehicle_ground: None,
             vehicle_ground_armed: false,
+            player_car_proof: None,
             reset_traffic: false,
             reset_gpu_history: false,
             reset_walkers: false,

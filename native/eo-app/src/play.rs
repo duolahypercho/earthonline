@@ -6069,8 +6069,17 @@ mod window {
             }
             detail!("agents_pump");
             #[cfg(unix)]
-            g.agents.arm_vehicle_ground(|| !remote_visible &&
-                self.live.as_ref().is_some_and(|s| s.vehicle_observation_requested()));
+            let driver_frame = {
+                let requested = g.agents.arm_vehicle_ground(|| !remote_visible &&
+                    self.live.as_ref().is_some_and(|s| s.vehicle_observation_requested()));
+                if requested && surf.is_none() && !fly_on && !photo_on
+                    && let Mode::Driving(index) = self.player.mode
+                    && self.live.as_ref().is_some_and(|s| s.driver_frame_requested())
+                {
+                    g.agents.arm_player_car_proof(self.counters.presented_frames, index, true);
+                    usize::try_from(self.counters.presented_frames).ok()
+                } else { None }
+            };
             eo_render::hitch::timed(eo_render::hitch::Phase::Agents, || {
                 // The scene upload belongs to SF. On return from a regional cut
                 // the last submitted view is still in its own tangent frame.
@@ -6175,6 +6184,9 @@ mod window {
                 frame: self.counters.presented_frames,
                 revision,
             };
+            #[cfg(unix)]
+            let driver_atlas = driver_frame.map(|frame|
+                eo_render::light_shadow::LiveAtlasCandidate::begin(&g.renderer, frame));
             let field_sample = self.forward_field.arm(
                 &g.renderer, origin.frame, !fly_on && !photo_on && !self.paused,
                 self.player.mode == Mode::OnFoot && view.body_visible && !self.first_person
@@ -6445,9 +6457,31 @@ mod window {
                 self.counters.presented_frames, &cam, &g.config, &g.perf, &g.renderer,
                 self.planet.as_ref().zip(self.fly.as_ref()),
                 region_readback,
-                || g.agents.vehicle_ground_evidence(
-                    &cam, [g.config.width, g.config.height], &self.cw, &self.player,
-                ),
+                || {
+                    let viewport = [g.config.width, g.config.height];
+                    let mut ground = g.agents.vehicle_ground_evidence(
+                        &cam, viewport, &self.cw, &self.player,
+                    )?;
+                    // The live offscreen submission (and its image copy) drained
+                    // above. Inspect this atlas before any further scene work.
+                    if driver_atlas.is_some() && ui_event == Some(eo_ui::Event::SettingsChanged) {
+                        ground["player_car"] = serde_json::json!({
+                            "status":"unavailable", "reason":"settings_changed_before_readback",
+                            "presented_frame":origin.frame,
+                        });
+                    } else if let Some(candidate) = driver_atlas {
+                        let mut atlas = candidate.read(&g.renderer, &g.ctx, origin.frame as usize)
+                            .unwrap_or_else(|e| serde_json::json!({
+                                "frame":origin.frame, "status":"read_failed", "reason":e.to_string(),
+                            }));
+                        if let Some(proof) = g.agents.player_car_proof(
+                            origin.frame, &cam, viewport, &self.cw, &self.player, Some(&mut atlas),
+                        ) {
+                            ground["player_car"] = proof;
+                        }
+                    }
+                    Some(ground)
+                },
             )) {
                 el.exit();
             }

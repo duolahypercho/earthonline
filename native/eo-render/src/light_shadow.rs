@@ -875,6 +875,31 @@ fn atlas_skip(before: LightShadowStats, after: LightShadowStats, regional: bool)
     }
 }
 
+/// A requested live frame can process a settings event between drawing and
+/// presentation. Hold the table identity without borrowing the whole renderer.
+/// A replaced atlas cannot stand in for the one bound to that draw.
+pub struct LiveAtlasCandidate {
+    index: usize,
+    before: LightShadowStats,
+    table: Option<wgpu::Buffer>,
+}
+
+impl LiveAtlasCandidate {
+    pub fn begin(renderer: &crate::Renderer, index: usize) -> Self {
+        let shadow = &renderer.light_shadow;
+        let guard = shadow.gpu.lock().unwrap();
+        Self { index, before: shadow.stats(), table: guard.as_ref().map(|gpu| gpu.table.clone()) }
+    }
+
+    /// Consume once, after the requested offscreen image drains the queue.
+    pub fn read(self, renderer: &crate::Renderer, ctx: &crate::GpuContext, saved: usize)
+        -> anyhow::Result<serde_json::Value>
+    {
+        AtlasCandidate { renderer, index: self.index, before: self.before }
+            .read_scoped(ctx, saved, Some(&self.table))
+    }
+}
+
 impl<'a> AtlasCandidate<'a> {
     pub fn begin(renderer: &'a crate::Renderer, index: usize) -> Self {
         Self { renderer, index, before: renderer.light_shadow.stats() }
@@ -882,6 +907,12 @@ impl<'a> AtlasCandidate<'a> {
 
     /// After the saved image drains the queue, still under its GPU lease.
     pub fn read(self, ctx: &crate::GpuContext, saved: usize) -> anyhow::Result<serde_json::Value> {
+        self.read_scoped(ctx, saved, None)
+    }
+
+    fn read_scoped(self, ctx: &crate::GpuContext, saved: usize, live: Option<&Option<wgpu::Buffer>>)
+        -> anyhow::Result<serde_json::Value>
+    {
         use anyhow::ensure;
         ensure!(self.index == saved, "local atlas candidate {} for saved frame {saved}", self.index);
         let shadow = &self.renderer.light_shadow;
@@ -892,6 +923,9 @@ impl<'a> AtlasCandidate<'a> {
         }
         let gpu = guard.as_ref().ok_or_else(|| anyhow::anyhow!("missing local atlas"))?;
         ensure!(Some(gpu.layout) == after.layout, "local atlas layout changed");
+        if let Some(table) = live {
+            ensure!(table.as_ref() == Some(&gpu.table), "local atlas replaced before readback");
+        }
         let agents = self.renderer.agents.get().map(|a| a.sky_buffers());
         // Without agents the shader selects zero vehicles. A read-only
         // placeholder keeps the probe layout valid for lamp-only scenes.

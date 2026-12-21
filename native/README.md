@@ -2058,6 +2058,13 @@ affect the numbers.
 
 ### Kill switches
 
+* `EO_VEHICLE_GROUND_EVIDENCE=1` reports accepted CPU upload rows and
+  wheel support estimates in offscreen vehicle observations. When driving,
+  a single live frame request also checks the driver's exact upload slot,
+  post-upload controller pose, cooked material ranges and selected headlamp
+  map. This reads the local atlas after submission and can stall the frame.
+  Keep it off for timings. Check the returned status and compare the actual
+  image before drawing conclusions about visible materials or lamp coverage.
 * `--play-prefetch-materials` is an optional loading mode for local
   `--play`. It defers player input and simulation while the shared upload
   queue fills kit maps, requested CC0 layers and any required pinned VT

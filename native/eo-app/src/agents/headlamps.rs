@@ -133,7 +133,7 @@ fn matches_body(car: Body, gpu: &GpuAgent) -> bool {
 
 // Independently check the two origins of ls_headlamps and the undipped
 // atlas axis. All three must belong to this same resolved draw record.
-fn matches_tile(agent: &GpuAgent, model: &GpuModel, heads: [[f32; 3]; 2], axis: [f32; 3]) -> bool {
+pub(super) fn matches_tile(agent: &GpuAgent, model: &GpuModel, heads: [[f32; 3]; 2], axis: [f32; 3]) -> bool {
     let rot = Quat::from_array(agent.rot);
     if model.class != eo_agents::CLASS_VEHICLE || !rot.is_normalized() || !agent.scale.is_finite() || agent.scale <= 0. {
         return false;
