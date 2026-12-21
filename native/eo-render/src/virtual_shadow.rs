@@ -799,12 +799,38 @@ mod tests {
         state.pending = Some(old);
         assert!(state.table_status(21, 8).is_none());
         state.pending = None;
-        state.confirmed[slot] = state.generation[slot];
+        assert_eq!(state.overflow_receipt(21).unwrap(), serde_json::json!({
+            "owner":21, "serial":a, "mask":1u32 << slot,
+        }));
+        // The full ring could not acknowledge b. The next redraw submits
+        // its generation, then an actual clean receipt confirms it.
+        let c = state.begin_frame(Some(next));
+        let receipt = state.hints().unwrap();
+        let redraw = state.cache.plan(next, 8, 512, receipt.ticket.origin, &receipt.votes);
+        assert_eq!(redraw.pages[0].slot, slot);
+        let mut sent = ticket(c, next);
+        sent.written[slot] = state.generation[slot];
+        let mut current = EncodedTable::new(c, 8, &redraw);
+        current.feedback_recorded = Some(true);
+        state.encoded = Some(current);
+        assert_eq!(state.table_status(21, 8).unwrap()["static_redraw_mask"], 1u32 << slot);
+        let d = state.begin_frame(Some(next));
+        let mut words = votes(0, 0);
+        words[35] = 10;
+        state.receive(sent, &words);
+        assert_eq!(state.confirmed[slot], b);
+        let receipt = state.hints().unwrap();
+        let warm = state.cache.plan(next, 8, 512, receipt.ticket.origin, &receipt.votes);
+        assert_eq!(warm.pages[0].slot, slot);
+        assert!(!warm.pages[0].redraw);
+        let mut encoded = EncodedTable::new(d, 8, &warm);
+        encoded.feedback_recorded = Some(true);
+        state.encoded = Some(encoded);
         let clean = state.table_status(21, 8).unwrap();
         assert_eq!(clean["static_redraw_mask"], 0);
         assert_eq!(clean["overflow_mask"], 0);
         assert_eq!(state.overflow_receipt(21).unwrap(), serde_json::json!({
-            "owner":21, "serial":a, "mask":1u32 << slot,
+            "owner":21, "serial":c, "mask":0,
         }));
         state.invalidate();
         state.receive(old, &votes(10, 1 << slot));
