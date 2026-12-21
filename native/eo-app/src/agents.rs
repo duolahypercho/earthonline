@@ -49,6 +49,7 @@ mod takeover;
 mod paint;
 mod garage;
 mod dents;
+pub(crate) mod headlamps;
 
 use crate::{Args, World};
 use anyhow::Result;

@@ -724,6 +724,11 @@ fn atlas_probe_source() -> String {
 struct ProbeLights { counts: vec4u, scale: vec4f }
 @group(0) @binding(5) var<uniform> gather: ProbeLights;
 @group(0) @binding(6) var<storage, read> light_count: array<u32>;
+// Only the winning-still probe sees these. Read the same frame descriptor
+// and the same 64-byte instances as ls_select, never a later CPU ordering.
+@group(0) @binding(7) var<storage, read> selections: array<vec4u>;
+@group(0) @binding(8) var<storage, read> instances: array<vec4u>;
+@group(0) @binding(9) var<storage, read_write> selected_agents: array<u32>;
 
 // 64 groups of 64 lanes per tile. Count every non-clear texel, record
 // extrema and a position-sensitive checksum for fixed-view repeat tests.
@@ -732,6 +737,16 @@ struct ProbeLights { counts: vec4u, scale: vec4f }
 @compute @workgroup_size(64)
 fn atlas_probe(@builtin(global_invocation_id) id: vec3u) {
     let tile = id.y;
+    if (tile == 0u && id.x < min(selections[0].y, LS_MAX_HEADS)) {
+        let draw = selections[2u + LS_LAMP_REDRAWS + id.x];
+        let first = 17u * id.x;
+        if (draw.y == 2u && draw.z < arrayLength(&instances) / 4u) {
+            selected_agents[first] = draw.z + 1u;
+            for (var j = 0u; j < 16u; j++) {
+                selected_agents[first + 1u + j] = instances[4u * draw.z + j / 4u][j % 4u];
+            }
+        }
+    }
     if (tile == 0u && id.x == 0u) {
         let tail = arrayLength(&result) - 2u;
         atomicStore(&result[tail], light_count[0]);
@@ -779,7 +794,12 @@ fn atlas_probe(@builtin(global_invocation_id) id: vec3u) {
 "#
 }
 
-fn atlas_probe(ctx: &crate::GpuContext, gpu: &Gpu, sky: &crate::sky::SkyGpu) -> anyhow::Result<Vec<u32>> {
+const HEAD_WORDS: usize = 1 + size_of::<eo_agents::GpuAgent>() / 4;
+const _: () = assert!(HEAD_WORDS == 17);
+
+fn atlas_probe(
+    ctx: &crate::GpuContext, gpu: &Gpu, sky: &crate::sky::SkyGpu, instances: &wgpu::Buffer,
+) -> anyhow::Result<(Vec<u32>, Vec<u32>)> {
     use wgpu::BufferUsages as U;
     let d = &ctx.device;
     let label = Some("saved local shadow tiles");
@@ -795,7 +815,8 @@ fn atlas_probe(ctx: &crate::GpuContext, gpu: &Gpu, sky: &crate::sky::SkyGpu) -> 
     });
     let bins = buf(gpu.layout.tiles() as u64 * 48 + 8, U::STORAGE | U::COPY_SRC);
     // Inspect the same winners as ls_select. Both tails may hold old data.
-    let inputs = [&gpu.frame, &gpu.lists, &gpu.table, &bins, &gpu.cand, &gpu.order];
+    let heads = buf((MAX_HEADLIGHTS as usize * HEAD_WORDS * 4) as u64, U::STORAGE | U::COPY_SRC);
+    let inputs = [&gpu.frame, &gpu.lists, &gpu.table, &bins, &gpu.cand, &gpu.order, &heads];
     let size = inputs.iter().map(|b| b.size()).sum::<u64>();
     let read = buf(size, U::COPY_DST | U::MAP_READ);
     let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -807,6 +828,9 @@ fn atlas_probe(ctx: &crate::GpuContext, gpu: &Gpu, sky: &crate::sky::SkyGpu) -> 
             wgpu::BindGroupEntry { binding: 4, resource: bins.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 5, resource: sky.lt_params.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 6, resource: sky.counter.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 7, resource: gpu.frame.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 8, resource: instances.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 9, resource: heads.as_entire_binding() },
         ],
     });
     let mut enc = d.create_command_encoder(&Default::default());
@@ -822,7 +846,9 @@ fn atlas_probe(ctx: &crate::GpuContext, gpu: &Gpu, sky: &crate::sky::SkyGpu) -> 
         pos += b.size();
     }
     ctx.queue.submit([enc.finish()]);
-    Ok(bytemuck::pod_collect_to_vec(&crate::read_mapped(ctx, &read)?))
+    let mut data: Vec<u32> = bytemuck::pod_collect_to_vec(&crate::read_mapped(ctx, &read)?);
+    let selected = data.split_off(data.len() - MAX_HEADLIGHTS as usize * HEAD_WORDS);
+    Ok((data, selected))
 }
 
 /// Counters bracket one still draw. A retained map from a previous night
@@ -866,15 +892,44 @@ impl<'a> AtlasCandidate<'a> {
         }
         let gpu = guard.as_ref().ok_or_else(|| anyhow::anyhow!("missing local atlas"))?;
         ensure!(Some(gpu.layout) == after.layout, "local atlas layout changed");
-        let data = atlas_probe(ctx, gpu, &self.renderer.look.sky)?;
+        let agents = self.renderer.agents.get().map(|a| a.sky_buffers());
+        // Without agents the shader selects zero vehicles. A read-only
+        // placeholder keeps the probe layout valid for lamp-only scenes.
+        let (instances, _, count) = agents.unwrap_or((&gpu.table, &gpu.table, 0));
+        let (data, selected) = atlas_probe(ctx, gpu, &self.renderer.look.sky, instances)?;
         let (lights, clusters) = self.renderer.look.sky.lights_readback(ctx)?;
         let maps_enabled = !shadow.maps_unread.load(std::sync::atomic::Ordering::Relaxed);
         let mut report = atlas_report(gpu.layout, after.frames as u32, &data, &lights, &clusters, maps_enabled)?;
+        attach_winning_agents(&mut report, &selected, count)?;
         report["frame"] = saved.into();
         report["city_geometry_bound"] = gpu.city_ok.into();
         report["grove_descriptors_live"] = gpu.grove_active.into();
         Ok(report)
     }
+}
+
+/// Join only the verified winners to the captured instance rows, in rank order.
+/// The probe output is fresh zero-initialised storage. A written tail signals
+/// a descriptor mismatch even if a shorter prefix happens to agree.
+fn attach_winning_agents(report: &mut serde_json::Value, selected: &[u32], count: u32) -> anyhow::Result<()> {
+    use anyhow::ensure;
+    let winners = report["selected_vehicles"].as_u64();
+    let pairs = report["headlamp_pairs"].as_array_mut()
+        .ok_or_else(|| anyhow::anyhow!("missing headlamp winners"))?;
+    ensure!(selected.len() == MAX_HEADLIGHTS as usize * HEAD_WORDS
+        && pairs.len() <= MAX_HEADLIGHTS as usize && winners == Some(pairs.len() as u64),
+        "inconsistent headlamp probe length");
+    let (used, tail) = selected.split_at(pairs.len() * HEAD_WORDS);
+    ensure!(tail.iter().all(|&word| word == 0), "unexpected headlamp descriptor");
+    for (i, (pair, words)) in pairs.iter().zip(used.chunks_exact(HEAD_WORDS)).enumerate() {
+        let slot = words[0].checked_sub(1).filter(|&s| s < count);
+        ensure!(slot.is_some() && pair["vehicle"].as_u64() == slot.map(u64::from),
+            "headlamp pair {i} has no matching live GPU instance");
+    }
+    for (pair, words) in pairs.iter_mut().zip(used.chunks_exact(HEAD_WORDS)) {
+        pair["agent_words"] = serde_json::json!(&words[1..]);
+    }
+    Ok(())
 }
 
 const PROBE_SOURCE_WORDS: usize = (2 + 2 * CAND_CAP + crate::sky::FRAME_LIGHT_CAP) as usize;
@@ -1891,6 +1946,21 @@ mod tests {
         assert_eq!(proof["vehicles_without_assigned_beams"], 1);
         assert_eq!(proof["vehicles_without_clustered_assignments"], 1);
         assert_eq!(proof["headlamp_pairs"][0]["vehicle"], 92);
+        // Exercise the same validated winner produced by atlas_report even
+        // when the gather is full and its two beams have no links.
+        let mut joined = proof.clone();
+        let mut selected = [0u32; MAX_HEADLIGHTS as usize * HEAD_WORDS];
+        let instance = [0x8000_0000u32; HEAD_WORDS - 1];
+        selected[0] = 93;
+        selected[1..HEAD_WORDS].copy_from_slice(&instance);
+        attach_winning_agents(&mut joined, &selected, 93).unwrap();
+        assert_eq!(joined["headlamp_pairs"][0]["agent_words"], serde_json::json!(instance));
+        assert!(attach_winning_agents(&mut joined, &selected, 92).is_err());
+        selected[HEAD_WORDS] = 1;
+        assert!(attach_winning_agents(&mut joined, &selected, 93).is_err());
+        selected[HEAD_WORDS] = 0;
+        selected[0] = 92;
+        assert!(attach_winning_agents(&mut joined, &selected, 93).is_err());
         assert_eq!(a["vehicles_without_clustered_assignments"], 0);
         sources[0].pad = 1.25; // the static backup instead of the moving map
         assert!(atlas_report(l, 31, &data, &sources, &[], true).is_err());

@@ -2312,9 +2312,18 @@ fn shoot_held(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path,
         io.agents.keep_focus(crate::agents::AgentRuntime::focus_of(cam.eye, cam.forward()), io.renderer.look.time_of_day());
     }
     let settle = io.settle(&cam, timeout_s)?;
+    let mut traffic = None;
     if shot.agent_steps.is_some() {
+        let record = io.args.look.lighting.headlight_shadows > 0
+            && (io.renderer.light_samples.get().is_some() || eo_render::scene_light::enabled());
+        let publication = record.then(|| io.agents.headlamp_publication()).flatten();
         let published = io.agents.sim.as_mut().map(|sim| {
             let frame = sim.latest();
+            if record {
+                traffic = publication.and_then(|(seq, feed)| {
+                    crate::agents::headlamps::Held::from_frame(frame, Some(seq)).map(|held| (held, feed))
+                });
+            }
             (frame.steps, frame.time)
         });
         check_still_step(steps, &agents, published, io.agents.sim_time, io.agents.feed_caught_up(), &settle)?;
@@ -2372,7 +2381,20 @@ fn shoot_held(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path,
     let capture_fig = io.args.props2.fig_assembly && shot.info.contains_key("shots_file");
     let result = io.converge_and_write(&cam, &png, capture_fig);
     io.renderer.photo_mode.set(None);
-    let (taa, fig) = result?;
+    let (mut taa, fig) = result?;
+    let winning_frame = taa["frames"].as_u64();
+    if let Some(atlas) = taa.get_mut("local_shadow_atlas").filter(|v| v["status"] == "measured")
+        && shot.agent_steps.is_some() && io.args.look.lighting.headlight_shadows > 0
+    {
+        if let Some((held, feed)) = traffic {
+            io.agents.link_headlamps(atlas, winning_frame, steps, &held, &feed);
+        } else {
+            atlas["traffic"] = json!({"current":false,"heads":[],"rejection":"unavailable_or_over_budget"});
+        }
+    }
+    if let Some(atlas) = taa.get_mut("local_shadow_atlas") {
+        crate::agents::headlamps::finish_report(atlas);
+    }
     // Read the same pass/actor counters as play before restoring the scene.
     // This records attachment and uploads, not pixel visibility or frame time.
     let rendering = (std::env::var_os("EO_METAL_FRAME_TIMES").as_deref() == Some(std::ffi::OsStr::new("1")))
