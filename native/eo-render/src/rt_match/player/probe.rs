@@ -1,7 +1,7 @@
 //! Optional frame-specific proof of the player mesh assignment. Read the
 //! actual camera scatter addressed by the opaque command. A newer camera,
 //! pose, agent upload, library or simulation can never reuse a result.
-use super::{SkinCand, SkinPick, Source};
+use super::{Pair, SkinCand, SkinLayout, SkinPick, Source, admission::{Offer, Published}};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex, atomic::{AtomicU8, AtomicU64, Ordering}};
 
@@ -9,6 +9,7 @@ const HEADER: u64 = 4 + 2 * crate::DRAW_ARGS_BYTES;
 const VISIBLE: u64 = crate::agents::AGENT_CAPACITY as u64 * 4;
 
 pub(crate) struct Probe {
+    meshes: Vec<Option<[u32; 2]>>,
     records: wgpu::Buffer,
     visible: wgpu::Buffer,
     staging: wgpu::Buffer,
@@ -17,7 +18,7 @@ pub(crate) struct Probe {
 }
 
 #[derive(Clone, Copy, Default, Eq, PartialEq, Debug)]
-struct Stamp {
+pub(super) struct Stamp {
     epoch: u64,
     frame: u64,
     upload: u64,
@@ -28,13 +29,15 @@ struct Stamp {
 struct Data {
     current: Stamp,
     body: Option<SkinCand>,
+    submitted: Option<Arc<Published>>,
+    origin: &'static str,
     pending: Option<Sample>,
     completed: Option<(Stamp, Value)>,
     rejected: Option<Stamp>,
 }
 
 impl Stamp {
-    fn json(self) -> Value {
+    pub(super) fn json(self) -> Value {
         json!({"epoch":self.epoch, "frame":self.frame, "upload":self.upload, "palette_upload":self.palette})
     }
 }
@@ -42,6 +45,7 @@ impl Stamp {
 struct Sample {
     stamp: Stamp,
     rt_frame: u64,
+    meshes: [u32; 2],
     source: Source,
     body: SkinCand,
     trace: Option<SkinPick>,
@@ -50,6 +54,7 @@ struct Sample {
 impl Data {
     fn accept(&self, s: &Sample) -> bool {
         self.current == s.stamp && self.body == Some(s.body)
+            && self.submitted.as_ref().is_none_or(|r| r.frame == s.rt_frame)
     }
 
     fn report(&self) -> Value {
@@ -57,6 +62,10 @@ impl Data {
             .map(|(_, value)| value.clone()).unwrap_or_else(|| json!({}));
         let source = self.completed.as_ref().map(|(s, _)| *s)
             .or_else(|| self.pending.as_ref().map(|p| p.stamp)).or(self.rejected);
+        out["subject_origin"] = json!(self.origin);
+        out["skin_admission"] = self.submitted.as_ref()
+            .filter(|p| p.offer.stamp == self.current && p.offer.subject == self.body)
+            .map_or(Value::Null, |p| p.json());
         out["current"] = self.current.json();
         out["current_player"] = json!(self.body.map(|b| json!({"agent_index":b.agent,"model":b.model,"position":b.pos})));
         out["source"] = json!(source.map(Stamp::json));
@@ -70,7 +79,7 @@ impl Data {
 }
 
 impl Probe {
-    pub(crate) fn new(d: &wgpu::Device, records: &wgpu::Buffer, visible: &wgpu::Buffer) -> Self {
+    pub(crate) fn new(d: &wgpu::Device, records: &wgpu::Buffer, visible: &wgpu::Buffer, lib: &eo_agents::library::Library) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let mut data = Data::default();
         data.current.epoch = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -80,7 +89,14 @@ impl Probe {
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        Self { records: records.clone(), visible: visible.clone(), staging, done: Arc::default(), data: Mutex::new(data) }
+        // Staged subjects can use an ordinary crowd mesh instead of the
+        // interactive rig. Only address real, in-bounds indirect commands.
+        let meshes = lib.models.iter().map(|m| {
+            let ids = [m.meshes[0], m.meshes[1]];
+            (m.class == eo_agents::CLASS_PERSON && ids.iter().all(|&id| (id as usize) < lib.meshes.len()))
+                .then_some(ids)
+        }).collect();
+        Self { meshes, records: records.clone(), visible: visible.clone(), staging, done: Arc::default(), data: Mutex::new(data) }
     }
 
     pub(crate) fn bytes(&self) -> u64 {
@@ -93,11 +109,36 @@ impl Probe {
         data.completed = None;
     }
 
-    pub(crate) fn upload(&self, body: Option<SkinCand>) {
+    pub(crate) fn upload(&self, agents: &[eo_agents::GpuAgent], picks: &[SkinCand]) {
+        let mut flagged = agents.iter().enumerate().filter(|(_, a)| a.flags & eo_agents::AGENT_PLAYER != 0);
+        let (body, origin) = match (flagged.next(), flagged.next()) {
+            (None, _) => (None, "no_flag"),
+            (_, Some(_)) => (None, "multiple_flags"),
+            (Some((_, a)), _) if a.clip == eo_agents::occupants::CABIN_CLIP => (None, "cabin"),
+            (Some((i, a)), _) => {
+                let body = picks.iter().find(|p| p.agent as usize == i && p.model == a.model && p.pos == a.pos).copied();
+                let origin = if body.is_none() { "no_skin_source" }
+                    else if a.flags & eo_agents::AGENT_HERO_CLAIMED != 0 { "hero_claimed" }
+                    else if body.is_some_and(|p| p.player_center.is_some()) { "live_palette" }
+                    else { "ordinary_agent_mesh" };
+                (body, origin)
+            }
+        };
         let mut data = self.data.lock().unwrap();
         data.current.upload += 1;
         data.body = body;
+        data.origin = origin;
         data.completed = None;
+    }
+
+    pub(crate) fn observe(&self, source: Source, before: &[SkinPick], layout: SkinLayout,
+        pair: Option<Pair>, offered: bool, eye: glam::Vec3, radius: f32) -> Box<Offer> {
+        let data = self.data.lock().unwrap();
+        Box::new(Offer {
+            stamp: data.current, subject: data.body, origin: data.origin, source, before: before.to_vec(),
+            layout, pair, offered, radius,
+            distance: data.body.and_then(|c| c.player_center).map(|p| glam::Vec3::from(p).distance(eye)),
+        })
     }
 
     pub(crate) fn pose_changed(&self) {
@@ -127,14 +168,25 @@ impl Probe {
         data.report()
     }
 
-    pub(crate) fn encode(&self, enc: &mut wgpu::CommandEncoder, cmds: &wgpu::Buffer, source: Source,
-        body: SkinCand, rt_frame: u64, trace: Option<SkinPick>) {
+    pub(crate) fn encode(&self, enc: &mut wgpu::CommandEncoder, cmds: &wgpu::Buffer,
+        submitted: Arc<Published>) {
         let mut data = self.data.lock().unwrap();
         self.harvest(&mut data);
-        if data.pending.is_some() || data.body != Some(body) { return; }
-        data.pending = Some(Sample { stamp: data.current, rt_frame, source, body, trace });
+        if submitted.offer.stamp != data.current || submitted.offer.subject != data.body { return; }
+        // Keep current CPU evidence available even while the camera
+        // staging buffer belongs to a previous, still pending sample.
+        if data.submitted.as_ref().is_some_and(|p| p.frame != submitted.frame) {
+            data.completed = None;
+        }
+        data.submitted = Some(submitted.clone());
+        let Some(body) = data.body else { return };
+        if data.pending.is_some() || data.origin == "hero_claimed" { return; }
+        let Some(&Some(meshes)) = self.meshes.get(body.model as usize) else { return };
+        let source = submitted.offer.source;
+        data.pending = Some(Sample { stamp: data.current, rt_frame: submitted.frame, meshes,
+            source, body, trace: submitted.subject_pick() });
         enc.copy_buffer_to_buffer(&self.records, u64::from(body.agent) * crate::agents::VIEWS * 4, &self.staging, 0, 4);
-        for (lod, mesh) in source.meshes.into_iter().enumerate() {
+        for (lod, mesh) in meshes.into_iter().enumerate() {
             let n = crate::DRAW_ARGS_BYTES;
             enc.copy_buffer_to_buffer(cmds, u64::from(mesh) * n, &self.staging, 4 + lod as u64 * n, n);
         }
@@ -152,7 +204,9 @@ impl Sample {
         let lod = (record >> 21) & 3;
         let mesh = record >> 23;
         let slot = record & 0x1f_ffff;
-        let draw = self.source.meshes.get(lod as usize).filter(|&&m| m == mesh)
+        let live = self.body.player_center.is_some() && self.body.model == self.source.model
+            && self.meshes == self.source.meshes;
+        let draw = self.meshes.get(lod as usize).filter(|&&m| m == mesh)
             .map(|_| &words[1 + lod as usize * 5..][..5])
             .filter(|cmd| cmd[0] != 0 && cmd[1] > slot)
             .and_then(|cmd| {
@@ -169,9 +223,10 @@ impl Sample {
                 && p.live.is_none()
         });
         json!({
-            "rt_scene_frame": self.rt_frame, "agent_index": self.body.agent, "model": self.source.model,
+            "rt_scene_frame": self.rt_frame, "agent_index": self.body.agent, "model": self.body.model,
             "position": self.body.pos, "requested": self.source.enabled,
-            "palette": self.source.palette, "joints": self.source.joints, "pose": "ag_pose_live_palette",
+            "palette": live.then_some(self.source.palette), "joints": live.then_some(self.source.joints),
+            "pose": if live { "ag_pose_live_palette" } else { "ordinary_agent_mesh" },
             "camera": draw.map(|(cmd, entry)| json!({"lod":lod, "mesh":mesh, "indices":cmd[0], "first_index":cmd[2],
                 "base_vertex":cmd[3] as i32, "instance":cmd[4] + slot, "scatter_entry":entry})),
             "trace":trace.map(|p| json!({"slot":p.slot, "lod":p.lod, "vertices":p.key.vcount,
@@ -186,7 +241,7 @@ fn rt_player_lod_witness_rejects_bad_scatter_and_late_completions() {
     let (src, layout, cands) = super::tests::fixture();
     let pick = super::tests::choose(&src, &layout, &cands)[1];
     let stamp = Stamp { epoch: 9, frame: 12, upload: 6, palette: 7 };
-    let sample = || Sample { stamp, rt_frame: 123, source: src.player.unwrap(), body: cands[1], trace: Some(pick) };
+    let sample = || Sample { stamp, rt_frame: 123, meshes: [0, 1], source: src.player.unwrap(), body: cands[1], trace: Some(pick) };
     let mut words = [0, 407106, 1, 0, 0, 1, 72102, 1, 0, 0, 1];
     let visible = bytemuck::cast_slice(&[0u32, 1u32]);
     let good = sample().decode(words, visible);
@@ -206,4 +261,67 @@ fn rt_player_lod_witness_rejects_bad_scatter_and_late_completions() {
     }
     d.body = None;
     assert_eq!(d.report()["state"], "absent");
+}
+
+#[test]
+fn rt_player_lod_admission_reports_actual_ownership_and_budget() {
+    let (src, layout, cands) = super::tests::fixture();
+    let eye = glam::Vec3::Y;
+    let before = crate::rt_match::select(eye, &cands, &src, &layout, [6., 34., 145., 240.], [0.; 4]);
+    let pair = Pair::plan(&src, &layout).unwrap();
+    let stamp = Stamp { epoch: 1, frame: 3, upload: 4, palette: 2 };
+    let fixture = |charged| {
+        let mut picks = before.clone();
+        let pending = pair.offer(&before, cands[1], eye, 6., None).unwrap();
+        let extra = pending.admit(&mut picks, 400_000, charged);
+        Published {
+            frame: 23, static_count: 99, placed_count: 42, picks,
+            limit: 400_000, built: charged + extra, extra,
+            offer: Box::new(Offer {
+                stamp, subject: Some(cands[1]), origin: "live_palette", source: src.player.unwrap(),
+                before: before.clone(), layout, pair: Some(pair), offered: true,
+                distance: Some(2.), radius: 6.,
+            }),
+        }
+    };
+    let accepted = fixture(288_332);
+    let r = accepted.json();
+    assert_eq!(r["decision"], "admitted");
+    assert_eq!(r["remaining_after"], 0);
+    assert_eq!(r["pair"]["near_before"]["agent_index"], 0);
+    assert_eq!(r["picks"][0]["slot"], 5);
+    assert_eq!(r["trace"]["slot"], 3);
+    assert_eq!(r["trace"]["instance_index"], 142);
+    assert_eq!(r["trace"]["instance_custom_data"], crate::rt_scene::encode_dyn_custom_data(43));
+    assert_eq!(r["trace"]["geo_base"], crate::rt_match::SKIN_GEO_FIRST + 3);
+    let mut denied = fixture(288_333);
+    let r = denied.json();
+    assert_eq!(r["decision"], "triangle_pressure");
+    assert_eq!(r["remaining_before"], 111_667);
+    assert_eq!(r["trace"]["slot"], 5);
+    assert_eq!(r["trace"]["triangles"], 24_034);
+    denied.offer.source.enabled = false;
+    denied.offer.offered = false;
+    denied.offer.pair = None;
+    assert_eq!(denied.json()["decision"], "rollback");
+    let mut data = Data { current: stamp, body: Some(cands[1]), submitted: Some(Arc::new(accepted)), ..Default::default() };
+    assert_eq!(data.report()["skin_admission"]["rt_scene_frame"], 23);
+    assert!(data.report()["same_indexed_mesh"].is_null());
+    data.current.upload += 1;
+    assert!(data.report()["skin_admission"].is_null());
+}
+
+#[test]
+fn rt_player_lod_ordinary_subject_never_claims_live_palette() {
+    let (src, layout, cands) = super::tests::fixture();
+    let p = super::tests::choose(&src, &layout, &cands)[2];
+    let sample = Sample { stamp: Stamp::default(), rt_frame: 12, meshes: [2, 3],
+        source: src.player.unwrap(), body: cands[2], trace: Some(p) };
+    let words = [(3 << 23) | (1 << 21), 0, 0, 0, 0, p.key.index_count, 1, 0, 0, 0];
+    let r = sample.decode(words, bytemuck::cast_slice(&[2u32 | (1 << 28)]));
+    assert_eq!(r["model"], 0);
+    assert_eq!(r["camera"]["mesh"], 3);
+    assert_eq!(r["pose"], "ordinary_agent_mesh");
+    assert!(r["palette"].is_null() && r["joints"].is_null());
+    assert_eq!(r["same_indexed_mesh"], true);
 }

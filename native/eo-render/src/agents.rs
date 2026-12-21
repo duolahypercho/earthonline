@@ -2668,7 +2668,7 @@ impl AgentsGpu {
         let probe = rt_skin_src.as_ref().is_some_and(|s| s.player.is_some()) && crate::rt_match::player::witness();
         let records = empty("agent-records", n * VIEWS * 4, if probe { U::STORAGE | U::COPY_SRC } else { U::STORAGE });
         let visible = empty("agent-visible", n * VIEWS * 4, if probe { U::STORAGE | U::COPY_SRC } else { U::STORAGE });
-        let player_probe = probe.then(|| crate::rt_match::player::Probe::new(d, &records, &visible));
+        let player_probe = probe.then(|| crate::rt_match::player::Probe::new(d, &records, &visible, lib));
         let counts = empty("agent-counts", m * VIEWS * 2 * 4, U::STORAGE | U::COPY_DST);
         let hist = empty("agent-hist", (3 * BINS + 12) * 4, U::STORAGE | U::COPY_DST);
         let cmds = empty("agent-draws", m * LISTS * DRAW_ARGS_BYTES, U::STORAGE | U::INDIRECT | U::COPY_SRC);
@@ -3779,14 +3779,16 @@ impl AgentsGpu {
         ((body.model + 1) << 16) | (body.agent << 1)
     }
 
+    pub(crate) fn player_observer(&self) -> Option<&crate::rt_match::player::Probe> {
+        self.player_probe.as_ref()
+    }
+
     pub(crate) fn sample_player_trace(&self, enc: &mut wgpu::CommandEncoder, scene: &crate::rt_scene::RtScene) {
         let Some(probe) = &self.player_probe else { return };
         if !self.active.load(Ordering::Relaxed) { return }
         let Some(inputs) = self.rt_skin_inputs() else { return };
-        let Some(source) = inputs.sources.player else { return };
-        let Some(body) = self.rt_player() else { return };
-        if let Some((frame, trace)) = scene.player_trace(&inputs, body.agent) {
-            probe.encode(enc, &self.cmds, source, body, frame, trace);
+        if let Some(record) = scene.player_trace(&inputs) {
+            probe.encode(enc, &self.cmds, record);
         }
     }
 
@@ -4097,7 +4099,7 @@ impl AgentsGpu {
                 }
             }
             if let Some(probe) = &self.player_probe {
-                probe.upload(cands.iter().find(|c| c.player_center.is_some()).copied());
+                probe.upload(&agents[..n], &cands);
             }
         }
         n

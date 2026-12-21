@@ -128,6 +128,7 @@ pub(super) fn blas_capacity(layout: &SkinLayout, pair: Option<Pair>, slot: usize
     }
 }
 
+pub(crate) mod admission;
 mod probe;
 pub(crate) use probe::Probe;
 

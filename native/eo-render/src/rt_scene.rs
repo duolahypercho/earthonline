@@ -1383,6 +1383,9 @@ struct SceneState {
     skin_active: Vec<crate::rt_match::SkinPick>,
     player_pending: Option<crate::rt_match::player::Pending>,
     player_extra: u64,
+    // One observation may be consumed by exactly one scene update.
+    player_offer: Option<Box<crate::rt_match::player::admission::Offer>>,
+    player_record: Option<std::sync::Arc<crate::rt_match::player::admission::Published>>,
     /// A change of ownership between skinned and quantized bodies must
     /// reach the TLAS before the next ray, even if the last slot emptied.
     skin_changed: bool,
@@ -2254,6 +2257,8 @@ impl RtScene {
                 skin_active: vec![],
                 player_pending: None,
                 player_extra: 0,
+                player_offer: None,
+                player_record: None,
                 skin_changed: false,
                 posed: None,
                 props: vec![],
@@ -3060,6 +3065,11 @@ impl RtScene {
         if pending.is_none() {
             skin.dispatch(&self.queue, enc, &picks, lts);
         }
+        let offer = agents.player_observer().and_then(|probe| {
+            let inputs = agents.rt_skin_inputs().filter(|i| agents.enabled() && skin.owns(i))?;
+            Some(probe.observe(inputs.sources.player?, &picks, skin.layout, skin.player_pair,
+                pending.is_some(), eye, agents.tiers().ped_radius[0]))
+        });
         let skip: Vec<u32> = picks.iter().map(|p| p.agent).collect();
         {
             let mut st = self.state.lock().unwrap();
@@ -3072,6 +3082,8 @@ impl RtScene {
                 st.people_synced_once = false;
                 st.people.clear();
             }
+            st.player_offer = offer;
+            st.player_record = None;
             st.player_pending = pending;
             st.player_extra = 0;
             st.skin_active = picks;
@@ -3395,14 +3407,24 @@ impl RtScene {
         self.update_with_props(enc, eye, None);
     }
 
-    pub(crate) fn player_trace(&self, inputs: &crate::rt_match::SkinInputs<'_>, agent: u32)
-        -> Option<(u64, Option<crate::rt_match::SkinPick>)> {
-        self.skin.get().filter(|s| s.owns(inputs))?;
+    fn published_player(&self) -> Option<std::sync::Arc<crate::rt_match::player::admission::Published>> {
         let st = self.state.lock().unwrap();
         if !st.tlas_live || st.frame_seq != st.last_tlas_frame || st.player_pending.is_some() {
             return None;
         }
-        Some((st.frame_seq, st.skin_active.iter().find(|p| p.agent == agent).copied()))
+        st.player_record.as_ref().filter(|p| p.frame == st.last_tlas_frame).cloned()
+    }
+
+    pub(crate) fn player_trace(&self, inputs: &crate::rt_match::SkinInputs<'_>)
+        -> Option<std::sync::Arc<crate::rt_match::player::admission::Published>> {
+        self.skin.get().filter(|s| s.owns(inputs))?;
+        self.published_player()
+    }
+
+    /// Copy at light-field encode time, before any subsequent scene update.
+    /// A match identifies a submitted instance, not a camera-visible pixel.
+    pub(crate) fn player_skin_witness(&self) -> Option<serde_json::Value> {
+        self.published_player().map(|record| record.json())
     }
 
     fn skin_selection(&self, agents: &crate::agents::AgentsGpu, eye: Vec3) -> Vec<crate::rt_match::SkinPick> {
@@ -3477,6 +3499,8 @@ impl RtScene {
     ) -> usize {
         const KIT_TILE_M: f32 = crate::kit::KIT_TILE_M as f32;
         let cfg = self.config;
+        let player_offer = st.player_offer.take().filter(|_| !force_dyn && !self.regional);
+        st.player_record = None;
         // A published regional TLAS is complete and static. A camera move
         // may reselect cards, and a history reset still needs a full sync.
         let cache_reentered = self.surface_cache.as_ref().is_some_and(|c| c.awaiting_sync());
@@ -4135,6 +4159,13 @@ impl RtScene {
             st.skin_changed = false;
             st.dyn_dirty = false;
             st.last_tlas_frame = st.frame_seq;
+            if let Some(offer) = player_offer {
+                st.player_record = Some(std::sync::Arc::new(crate::rt_match::player::admission::Published {
+                    frame: st.last_tlas_frame, offer, picks: st.skin_active[..skin_n].to_vec(),
+                    static_count: inst.len(), placed_count: placed.len(),
+                    limit: frame_limit, built: built_now, extra: st.player_extra,
+                }));
+            }
             let dyn_tris: u64 = placed.iter().map(|p| st.dyn_models[&p.model_key].triangles).sum();
             let leaf_tris: u64 = st.leaf.as_ref().map_or(0, |l| twins.iter().map(|t| l.models[&t.0].triangles).sum());
             if let Some(leaf) = st.leaf.as_mut() {

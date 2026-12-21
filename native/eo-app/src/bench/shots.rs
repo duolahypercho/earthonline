@@ -2615,6 +2615,15 @@ fn stage_subject(io: &mut Io, spec_name: &str, shot: &mut Shot) {
         }
         if i == 0 {
             shot.info.insert("subject_stance".into(), stance_json(Some(lib), &a));
+            if std::env::var("EO_RT_PLAYER_WITNESS").is_ok_and(|s| s == "1") {
+                // The pool index is optional. Record the actual body chosen
+                // by player_body after any override, before upload and culling.
+                shot.info.insert("subject_staged".into(), json!({
+                    "scope":"staged input only", "pool_index":s.model, "model":a.model,
+                    "position":a.pos, "scale":a.scale, "flags":a.flags, "clip":a.clip,
+                    "has_player_flag":a.flags & eo_agents::AGENT_PLAYER != 0,
+                }));
+            }
         }
         shot.extras.push(a);
     }
