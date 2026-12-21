@@ -1113,7 +1113,7 @@ pub(crate) fn compact_agent_source(generated: bool, cars_only: bool) -> String {
     use crate::look::{ShaderFeatures, ShadowLevels, with_shader_features};
     with_shader_features(ShaderFeatures::NONE, || {
         let mut src = [
-            crate::look::agent_shader_source(crate::ambient::ShaderLevels::Plane, ShadowLevels::Near),
+            crate::look::agent_shader_source(crate::ambient::ShaderLevels::Plane, ShadowLevels::Near, false),
             "const SF_PEOPLE_SHADING: bool = false;\nconst SF_PEOPLE_BOUNCE: bool = false;\nconst SF_PEOPLE_LAMPS: bool = false;".to_owned(),
             car_wgsl(),
             crate::wgsl!("agents_types.wgsl").to_string(),
@@ -1206,6 +1206,10 @@ fn agents_city_source_for(with_interior_volumes: bool, strip_car_features: bool)
     // Keep the base module free of city-only outputs. The vehicle receiver
     // specializes this same source after the city branches have been folded,
     // keeping the people, glass and fallback pipelines within Metal's IR limit.
+    // Resolve the previous-frame producer contract before removing the
+    // agent module's own ray declarations. The AO receiver still reads
+    // the combined view's light field and producer extent.
+    let forward_phase = f.lf_phase_correct_active();
     ag_f.rt_gi = false;
     ag_f.rt_reflect = false;
     ag_f.path_trace = false;
@@ -1256,7 +1260,7 @@ fn agents_city_source_for(with_interior_volumes: bool, strip_car_features: bool)
         crate::look::ShadowLevels::Full
     };
     let mut src = crate::look::with_shader_features(ag_f, || {
-        crate::look::agent_shader_source(ambient, shadows)
+        crate::look::agent_shader_source(ambient, shadows, forward_phase)
     });
     // (`--car-paint-master`, CM4) the paint's lobes in the cars' copy of the light alone
     if car_paint::cars_light(&f, strip_car_features) {
@@ -5406,6 +5410,36 @@ mod tests {
         let raw = car_glass_text(true);
         for (name, _, _) in glass.shader_constants() {
             assert!(raw.contains(&format!("\nconst {name}:")), "{name}: declared in the switch's block");
+        }
+    }
+
+    #[test]
+    fn agent_ao_matches_the_producer_phase_when_ray_code_is_reduced() {
+        use crate::look::{ShaderFeatures, with_shader_features};
+        // Compare the compiled functions with the producer view. Existing
+        // phase tests cover their numerical alignment at even/odd pixels.
+        fn fetch(source: &str) -> &str {
+            let start = source.find("fn ao_fetch(").unwrap();
+            &source[start..][..source[start..].find("\n}").unwrap()]
+        }
+        for drs in [false, true] {
+            for rt_gi in [false, true] {
+                for phase in [false, true] {
+                    let f = ShaderFeatures {
+                        drs, rt_gi, lf_phase_correct: phase, light_field: true,
+                        gi_visibility: true, radiance_cache: true,
+                        ..ShaderFeatures::NONE
+                    };
+                    with_shader_features(f, || {
+                        let view = crate::look::sf_select(crate::wgsl!("surfaces_ao_use.wgsl"));
+                        for person in [false, true] {
+                            let source = super::agents_city_source_for(false, person);
+                            assert_eq!(fetch(&source), fetch(&view),
+                                "person={person} phase={phase} rt_gi={rt_gi} drs={drs}");
+                        }
+                    });
+                }
+            }
         }
     }
 

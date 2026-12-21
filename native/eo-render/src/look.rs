@@ -4118,7 +4118,7 @@ fn sf_select_full(
     vsm_page_first: bool,
 ) -> String {
     sf_select_receiver(src, weather_fx_floor, aaa_buildings, park_aaa_mask, interior_volumes,
-        tag_iv_for_props, world_decals_mask, virtual_textures, vsm_page_first, false)
+        tag_iv_for_props, world_decals_mask, virtual_textures, vsm_page_first, false, false)
 }
 
 fn sf_select_receiver(
@@ -4132,6 +4132,7 @@ fn sf_select_receiver(
     virtual_textures: bool,
     vsm_page_first: bool,
     regional_lawn: bool,
+    forward_phase: bool,
 ) -> String {
     let f = shader_features();
     let on = |name: &str, iv_on: bool| match name {
@@ -4435,7 +4436,7 @@ fn sf_select_receiver(
         "DYNAMIC_LIGHTING" => f.dynamic_lighting && f.radiance_cache,
         "REFLECTION_BOUNCE" => crate::rt_scene::reflection_bounce(f),
         "LIGHT_FIELD" => f.light_field && f.rt_gi && f.radiance_cache,
-        "LF_PHASE_CORRECT" => f.lf_phase_correct_active(),
+        "LF_PHASE_CORRECT" => forward_phase || f.lf_phase_correct_active(),
         "GLOBAL_PATINA" => f.global_patina && weather_fx_floor,
         "GLOBAL_PATINA_ALL" => f.global_patina,
         // (`--ground-contact-blend`) the scanned rock's ground-contact band (ground_contact.rs)
@@ -6021,7 +6022,7 @@ pub fn city_shader_source_variant_probes(ambient: crate::ambient::ShaderLevels, 
 // Other analytic-sky users (lawns, rocks, preview models) have independent
 // layouts. Only the agent library shares the instance table with props.
 #[derive(Clone, Copy, PartialEq)]
-enum CityReceiver { City, Agents, Other, RegionalLawn }
+enum CityReceiver { City, Agents { forward_phase: bool }, Other, RegionalLawn }
 
 // This receiver has the blade layout, not the city's terrain, decals or
 // street features. Keep the primary sun export in its existing lighting hook.
@@ -6030,8 +6031,8 @@ pub(crate) fn regional_lawn_source() -> String {
         CityReceiver::RegionalLawn, false, false, false, false, 0, false, false)
 }
 
-pub(crate) fn agent_shader_source(ambient: crate::ambient::ShaderLevels, shadow: ShadowLevels) -> String {
-    city_shader_source_variant_ex(ambient, shadow, CityReceiver::Agents, false, false, false, false, 0, false, false)
+pub(crate) fn agent_shader_source(ambient: crate::ambient::ShaderLevels, shadow: ShadowLevels, forward_phase: bool) -> String {
+    city_shader_source_variant_ex(ambient, shadow, CityReceiver::Agents { forward_phase }, false, false, false, false, 0, false, false)
 }
 
 fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: ShadowLevels, receiver: CityReceiver, house_varyings: bool, streetscape_varyings: bool, park_aaa_mask: bool, park_pbr4k: bool, world_decals_mask: u32, terrain: bool, vsm_page_first: bool) -> String {
@@ -6051,7 +6052,7 @@ fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: 
     features.clump_sward &= terrain && features.nature & NATURE_TURF != 0;
     let virtual_textures = match receiver {
         CityReceiver::City => crate::virtual_texture::enabled(),
-        CityReceiver::Agents => crate::virtual_texture::shared_city(),
+        CityReceiver::Agents { .. } => crate::virtual_texture::shared_city(),
         CityReceiver::Other | CityReceiver::RegionalLawn => false,
     };
     features.vsm_compact_receivers &= !single_probe;
@@ -6068,6 +6069,7 @@ fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: 
             virtual_textures,
             vsm_page_first,
             receiver == CityReceiver::RegionalLawn,
+            matches!(receiver, CityReceiver::Agents { forward_phase: true }),
         )
     });
     if virtual_textures {
@@ -6075,7 +6077,7 @@ fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: 
         // Park and glTF relief paths use their ordinary channel numbers (0..3).
         s = s.replace("cc0_mats", "vt_materials.entries")
             .replace("// VT_HEIGHT_SAMPLE", "if (channel == 4u) { return cc0_sample_rhm(uv, layer, dx, dy).z; }");
-        if receiver == CityReceiver::Agents {
+        if matches!(receiver, CityReceiver::Agents { .. }) {
             s.push_str(&crate::city_probe::instance_votes::Receiver::Agents.shader());
         } else {
             s.push_str(&crate::virtual_texture::shader());
