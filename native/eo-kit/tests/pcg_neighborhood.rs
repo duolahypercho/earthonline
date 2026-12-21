@@ -298,6 +298,438 @@ fn pcg_city_infill_emits_existing_sf_kit_geometry() {
     assert!(tested > 50 && actual > 0 && opened >= actual && glass >= opened);
 }
 
+// Opt-in area survey, run from native/:
+// EO_PCG_CITY_CENSUS_BATCH=0 cargo test --release -p eo-kit --test integration \
+//     pcg_city_infill_area_census -- --ignored --nocapture
+// Repeat with each batch in the reported range. Four interleaved 1 km cells
+// per batch, at most 16 source records per cell, actual meshes only for
+// winners. The CPU elevation estimate excludes app frontage fitting. Check
+// runtime landmark claims, actual floor and visibility in the app separately.
+#[test]
+#[ignore = "bounded SF census; select EO_PCG_CITY_CENSUS_BATCH"]
+fn pcg_city_infill_area_census() {
+    use serde_json::json;
+    use std::collections::BTreeMap;
+
+    const CELL_M: f64 = 1000.;
+    const CELLS_PER_BATCH: usize = 4;
+    const LIMIT: usize = 16;
+    let batch: usize = std::env::var("EO_PCG_CITY_CENSUS_BATCH")
+        .expect("select a census batch (start with 0)")
+        .parse()
+        .expect("batch must be a nonnegative integer");
+    let _settings = crate::facade_settings();
+    let root = eo_kit::repo_root().unwrap();
+    let (source, city) = KitCity::load(&root).unwrap();
+    let elevation = eo_data::ElevationGrid::load(&eo_data::DataPaths { repo_root: root }).unwrap();
+
+    assert_eq!(source.buildings.len(), city.records.len());
+    let rules = pcg::with_city_infill(true, || {
+        assert!(pcg::city_infill_enabled());
+        eo_kit::rules_cache_tag()
+    });
+    let stock_rules = pcg::with_city_infill(false, eo_kit::rules_cache_tag);
+    assert_ne!(rules, stock_rules);
+
+    // Use bounding-box centres in the existing world-metre frame, including
+    // irregular footprints. The cell coordinates identify areas independently
+    // of their names, source ordering and archetype.
+    let mut cells = BTreeMap::<(i64, i64), Vec<usize>>::new();
+    let mut no_location = 0;
+    for (i, rec) in city.records.iter().enumerate() {
+        if rec.polygon.len() < 3 || rec.polygon.iter().any(|p| !p.x.is_finite() || !p.z.is_finite()) {
+            no_location += 1;
+            continue;
+        }
+        let mut lo = [f64::INFINITY; 2];
+        let mut hi = [f64::NEG_INFINITY; 2];
+        for p in &rec.polygon {
+            lo[0] = lo[0].min(p.x);
+            lo[1] = lo[1].min(p.z);
+            hi[0] = hi[0].max(p.x);
+            hi[1] = hi[1].max(p.z);
+        }
+        let key = (
+            ((lo[0] + hi[0]) * 0.5 / CELL_M).floor() as i64,
+            ((lo[1] + hi[1]) * 0.5 / CELL_M).floor() as i64,
+        );
+        cells.entry(key).or_default().push(i);
+    }
+    assert_eq!(cells.values().map(Vec::len).sum::<usize>() + no_location, city.records.len());
+    let batches = cells.len().div_ceil(CELLS_PER_BATCH);
+    assert!(batch < batches, "batch {batch} outside range 0..{batches}");
+    eprintln!("{}", json!({
+        "pcg_city_census": {
+            "cell_metres": CELL_M, "all_cells": cells.len(), "batch": batch,
+            "batch_count": batches, "records_without_location": no_location,
+            "loaded_height_story_estimate_bands": ["2", "3-5", "6-8", "other"],
+            "ranking": "first 16 by salted stable ID hash in each cell, no story quotas",
+            "scope": "CPU only, no app landmark claims, GPU residency, visibility or area-wide rate",
+            "limit": LIMIT, "rules": rules, "stock_rules": stock_rules,
+            "kit_source": eo_kit::KIT_SOURCE_HASH, "clutter": 0, "rungs": [0, 2],
+            "floor_source": "minimum_surface_elevation_of_source_ring",
+        }
+    }));
+
+    let mut batch_sampled = 0usize;
+    let mut batch_generated = 0usize;
+    let mut visited = 0;
+    for (cell, records) in cells.into_iter().skip(batch).step_by(batches) {
+        let mut population = BTreeMap::<&str, usize>::new();
+        visited += 1;
+        let mut ranked = Vec::new();
+        let mut candidates_by_band = [0usize; 4];
+        for &i in &records {
+            let rec = &city.records[i];
+            let bucket = if city.excluded.contains(&i) {
+                "kit_exclusion_registry"
+            } else if rec.presidio {
+                "presidio"
+            } else if !rec.name.is_empty() {
+                "named"
+            } else if !rec.amenity.is_empty() {
+                "amenity"
+            } else if eo_kit::fillmore_geary_buildings::is_corridor_building(&rec.id) {
+                "documented_corridor"
+            } else {
+                let band = if (2.0..3.0).contains(&rec.stories) {
+                    0
+                } else if (3.0..6.0).contains(&rec.stories) {
+                    1
+                } else if (6.0..=8.0).contains(&rec.stories) {
+                    2
+                } else {
+                    3
+                };
+                candidates_by_band[band] += 1;
+                // Independent of the unprefixed appearance seed and edge grammar seed.
+                let rank = eo_kit::rng::hash_seed(&format!("sf-area-survey-v1|{}", rec.id));
+                ranked.push((rank, rec.id.as_str(), i, band));
+                "remaining"
+            };
+            *population.entry(bucket).or_default() += 1;
+        }
+        assert_eq!(population.values().sum::<usize>(), records.len());
+        ranked.sort_unstable();
+        assert_eq!(ranked.len(), candidates_by_band.iter().sum::<usize>());
+        let mut generated_by_band = [0usize; 4];
+        let mut unplanned_by_band = [0usize; 4];
+        let mut sample = Vec::new();
+        let mut sampled_by_band = [0usize; 4];
+        let mut results = BTreeMap::<&str, BTreeMap<&str, usize>>::new();
+        let mut unplanned = 0usize;
+        let mut views = BTreeMap::new();
+        let mut substrates: [BTreeMap<String, usize>; 2] = std::array::from_fn(|_| BTreeMap::new());
+        for &(_, _, i, band) in ranked.iter().take(LIMIT) {
+            sampled_by_band[band] += 1;
+            let rec = &city.records[i];
+            assert_eq!(source.buildings[i].id, rec.key);
+            let ground = source.buildings[i].ring.iter()
+                .map(|p| {
+                    let y = elevation.ground(f64::from(p[0]), f64::from(p[1]));
+                    assert!(y.is_finite(), "bad elevation for {}", rec.id);
+                    y
+                })
+                .fold(f64::INFINITY, f64::min);
+            assert!(ground.is_finite(), "no terrain floor for {}", rec.id);
+            let mut receipt = json!({
+                "id": rec.key, "band": band, "estimated_storeys": rec.stories,
+                "height_guessed": rec.height_guessed, "recorded_storeys": rec.recorded_storeys,
+            });
+            let self_id = u32::try_from(i).unwrap();
+            let Some(new) = pcg::with_city_infill(true, || {
+                pipeline::plan_building(rec, &city.world, self_id, ground)
+            }) else {
+                unplanned += 1;
+                unplanned_by_band[band] += 1;
+                receipt["outcome"] = json!("unplanned");
+                sample.push(receipt);
+                continue;
+            };
+            receipt["archetype"] = json!(new.classified.archetype);
+            receipt["classified_storeys"] = json!(new.classified.storeys);
+            let stats = results.entry(new.classified.archetype).or_default();
+            let coverage = pcg::city_infill_coverage(&new.plan);
+            if coverage.openings == 0 {
+                assert!(new.plan.extra.get("pcgCityInfill").is_none(),
+                    "{} recorded infill but produced no openings", rec.id);
+                let reason = if new.frame.source_polygon.is_some() {
+                    "regularized_footprint"
+                } else if !(2.0..=8.0).contains(&new.classified.storeys) {
+                    "classified_outside_2_to_8_storeys"
+                } else if new.classified.civic.as_ref().is_some_and(|p| {
+                    p.accessory || p.secondary || p.district.as_deref() == Some("Chinatown")
+                }) {
+                    "protected_civic"
+                } else {
+                    // The planner exposes no specific reason for failed
+                    // rhythm, edge, clearance or grammar eligibility.
+                    "no_infill_selected"
+                };
+                *stats.entry(reason).or_default() += 1;
+                receipt["outcome"] = json!(reason);
+                sample.push(receipt);
+                continue;
+            }
+
+            let stock = pcg::with_city_infill(false, || {
+                pipeline::plan_building(rec, &city.world, self_id, ground)
+            }).unwrap();
+            assert_eq!(pcg::city_infill_coverage(&stock.plan), Default::default());
+            assert!(stock.plan.extra.get("pcgCityInfill").is_none());
+            assert_eq!(new.plan.id, rec.id);
+            assert!(new.frame.source_polygon.is_none());
+            assert!((2.0..=8.0).contains(&new.classified.storeys));
+            assert!(!new.classified.civic.as_ref().is_some_and(|p| {
+                p.accessory || p.secondary || p.district.as_deref() == Some("Chinatown")
+            }));
+            check_added_openings(&stock, &new);
+            assert!(coverage.glass_parts >= coverage.openings);
+            let selected = census_selected(&new);
+            assert_eq!(selected.len(), coverage.edges);
+            let mut areas = [0.; 2];
+            pcg::with_city_infill(true, || {
+                for (at, rung) in [0, 2].into_iter().enumerate() {
+                    let (materials, area) = census_infill_rung(&new, &selected, rung, coverage.openings);
+                    areas[at] = area;
+                    for (material, count) in materials {
+                        *substrates[at].entry(material).or_default() += count;
+                    }
+                }
+            });
+            assert!(areas[1] > areas[0] && areas[0] > 0.);
+            generated_by_band[band] += 1;
+            receipt["outcome"] = json!("generated");
+            receipt["verified_glazed_apertures_each_rung"] = json!(coverage.openings);
+            receipt["edges"] = json!(selected);
+            receipt["pane_front_area_m2_rung_0_2"] = json!(areas);
+            sample.push(receipt);
+            *stats.entry("generated").or_default() += 1;
+            *stats.entry("openings").or_default() += coverage.openings;
+            *stats.entry("glass_parts").or_default() += coverage.glass_parts;
+            views.entry(new.classified.archetype).or_insert_with(|| {
+                let i = selected[0];
+                let edge = new.frame.edges.iter().find(|e| e.index == i).unwrap();
+                let opening = new.plan.edges.iter().find(|e| e.index == i).unwrap().openings
+                    .iter().filter(|o| o.storey > 0 && o.type_ == "punched")
+                    .min_by_key(|o| (o.storey, o.bay)).unwrap();
+                let (s, y) = ((opening.s0 + opening.s1) * 0.5, (opening.y0 + opening.y1) * 0.5);
+                let (x, z) = edge.basis.at(s, 0.);
+                let (ex, ez) = edge.basis.at(s, 3.2);
+                let (ox, oz) = edge.basis.at((s + 1.8).min(edge.length), 3.2);
+                json!({
+                    "source_key": rec.key, "plan_id": rec.id, "edge": i,
+                    "openings": coverage.openings, "edge_role": edge.role,
+                    "center_xz_m": [new.frame.centroid.x, new.frame.centroid.z],
+                    "base_y_m": new.plan.base_y, "estimated_look_at": [x, y, z],
+                    "estimated_close_eye": [ex, y + 0.3, ez],
+                    "estimated_oblique_eye": [ox, y + 0.3, oz],
+                })
+            });
+        }
+        let generated = generated_by_band.iter().sum::<usize>();
+        assert_eq!(sample.len(), ranked.len().min(LIMIT));
+        assert_eq!(sampled_by_band.iter().sum::<usize>(), sample.len());
+        assert!(generated + unplanned <= sample.len());
+        batch_sampled += sample.len();
+        batch_generated += generated;
+        eprintln!("{}", json!({
+            "pcg_city_cell": [cell.0, cell.1], "population": population,
+            "candidates_by_band": candidates_by_band, "sampled_by_band": sampled_by_band,
+            "unplanned_by_band": unplanned_by_band, "generated_by_band": generated_by_band,
+            "unplanned": unplanned, "sample": sample, "unsampled": ranked.len() - sample.len(),
+            "result": if generated == 0 { "inconclusive_no_example" } else { "sampled_panes_only" },
+            "sample_results_by_archetype": results, "representative_views": views,
+            "near_selected_edge_material_triangles": substrates[0],
+            "mid_selected_edge_material_triangles": substrates[1],
+        }));
+    }
+    assert!((1..=CELLS_PER_BATCH).contains(&visited));
+    eprintln!("{}", json!({
+        "pcg_city_batch": batch, "visited_cells": visited,
+        "sampled": batch_sampled, "generated": batch_generated,
+        "result": if batch_generated == 0 { "inconclusive_no_example" } else { "sampled_panes_only" },
+    }));
+}
+
+fn census_selected(planned: &Planned) -> Vec<usize> {
+    let selected: Vec<_> = planned.plan.extra["pcgCityInfill"]["edges"]
+        .as_array().unwrap().iter().map(|e| usize::try_from(e.as_u64().unwrap()).unwrap()).collect();
+    assert!((1..=2).contains(&selected.len()));
+    assert_eq!(selected.iter().collect::<std::collections::BTreeSet<_>>().len(), selected.len());
+    selected
+}
+
+// Match the two triangles on the outward plane of this specific box in
+// the final indexed material group. End caps, backs, zero-area faces and
+// two copies of the same triangle cannot fill a missing half. Either
+// diagonal and any cyclic rotation of each face are equivalent.
+fn census_pane_area(p: &eo_kit::elevation::Part, sink: &eo_kit::mesh::Sink) -> Option<f64> {
+    if !(p.is_box() && p.s0 < p.s1 && p.y0 < p.y1 && p.w0 < p.w1) {
+        return None;
+    }
+    let corners = [(p.s0, p.y0), (p.s1, p.y0), (p.s1, p.y1), (p.s0, p.y1)].map(|(s, y)| {
+        let (x, z) = p.basis.at(s, p.w1);
+        [x, y, z]
+    });
+    let [nx, nz] = p.basis.n;
+    let mut masks = Vec::new();
+    let mut area = 0.;
+    for tri in sink.indices.chunks_exact(3) {
+        let [a, b, c] = [0, 1, 2].map(|i| sink.positions[tri[i] as usize]);
+        let mut mask = 0u8;
+        for q in [a, b, c] {
+            // Both positions are f64 world metres. Allow arithmetic roundoff,
+            // far below either the 12 mm pane thickness or a frame inset.
+            if let Some(k) = corners.iter().position(|corner| {
+                (0..3).all(|i| (q[i] - corner[i]).abs() <= 1e-7)
+            }) {
+                mask |= 1u8 << k;
+            }
+        }
+        if mask.count_ones() != 3 { continue; }
+        let along = |q: [f64; 3]| (q[0] - a[0]) * nz - (q[2] - a[2]) * nx;
+        let twice = along(b) * (c[1] - a[1]) - along(c) * (b[1] - a[1]);
+        if !(twice > 0. && tri.iter().all(|&i| {
+            let n = sink.normals[i as usize];
+            f64::from(n[0]) * nx + f64::from(n[2]) * nz > 0.99999
+        })) {
+            return None;
+        }
+        masks.push(mask);
+        area += 0.5 * twice;
+    }
+    masks.sort_unstable();
+    let expected = (p.s1 - p.s0) * (p.y1 - p.y0);
+    (matches!(masks.as_slice(), [7, 13] | [11, 14])
+        && (area - expected).abs() <= 1e-7 * expected).then_some(area)
+}
+
+// A registered substrate and a CPU mesh do not establish visibility or
+// texture residency. Inspect the final groups from one split per rung.
+fn census_infill_rung(
+    planned: &Planned,
+    selected: &[usize],
+    rung: u32,
+    opening_count: usize,
+) -> (std::collections::BTreeMap<String, usize>, f64) {
+    let parts = pipeline::rung_parts(planned, rung);
+    let drawn = pipeline::drawn_materials(planned, rung);
+    let (_, emitted) = pipeline::build_rung_split(planned, rung, 0, &|p| {
+        p.edge.is_some_and(|edge| selected.contains(&edge))
+    });
+    let registry = eo_kit::kit_material_kinds();
+    let mut materials = std::collections::BTreeMap::new();
+    let mut glass = 0;
+    let mut solid = 0;
+    for (name, _, sink) in &emitted.groups {
+        if sink.indices.is_empty() { continue; }
+        assert_eq!(sink.positions.len(), sink.normals.len());
+        assert_eq!(sink.indices.len() % 3, 0);
+        assert!(sink.indices.iter().all(|&i| (i as usize) < sink.positions.len()));
+        assert!(sink.positions.iter().flatten().all(|v| v.is_finite()));
+        assert!(sink.normals.iter().flatten().all(|v| v.is_finite()));
+        let base = pipeline::base_material_name(name);
+        let kind = registry.get(base).unwrap_or_else(|| {
+            panic!("{} rung {rung}: unregistered emitted material {name}", planned.plan.id)
+        });
+        assert!(!kind.is_empty(), "{} rung {rung}: material {name} has no substrate", planned.plan.id);
+        *materials.entry(format!("{kind}/{base}")).or_default() += sink.triangles();
+        if kind == "glass" {
+            glass += sink.indices.chunks_exact(3).filter(|tri| {
+                let [a, b, c] = [0, 1, 2].map(|k| sink.positions[tri[k] as usize]);
+                let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+                let ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+                let cross = [
+                    ab[1] * ac[2] - ab[2] * ac[1],
+                    ab[2] * ac[0] - ab[0] * ac[2],
+                    ab[0] * ac[1] - ab[1] * ac[0],
+                ];
+                cross.iter().any(|v| *v != 0.)
+            }).count();
+        } else {
+            solid += sink.triangles();
+        }
+    }
+    assert!((1..=44).contains(&opening_count) && glass >= opening_count * 2 && solid > 0,
+        "{} rung {rung}: {glass} glass triangles, {solid} solid, {opening_count} apertures",
+        planned.plan.id);
+    let mut ids = std::collections::BTreeSet::new();
+    let mut area = 0.;
+    for &index in selected {
+        let frame = planned.frame.edges.iter().find(|e| e.index == index).unwrap();
+        let edge = planned.plan.edges.iter().find(|e| e.index == index).unwrap();
+        assert_ne!(frame.index, planned.frame.front_edge_index);
+        assert!(!frame.party && frame.convex_start && frame.convex_end);
+        assert!((1..=22).contains(&edge.openings.len()));
+        for (at, o) in edge.openings.iter().enumerate() {
+            assert!(edge.openings[..at].iter().all(|q| {
+                q.s1 <= o.s0 || o.s1 <= q.s0 || q.y1 <= o.y0 || o.y1 <= q.y0
+            }), "overlapping apertures on {} edge {index}", planned.plan.id);
+            assert!(o.type_ == "punched" && o.storey > 0 && o.storey < planned.plan.storeys.len());
+            assert!(!o.id.is_empty() && ids.insert(o.id.as_str()));
+            let mut panes = parts.iter().filter(|p| p.kind == "glass"
+                && p.meta.get("opening").and_then(|v| v.as_str()) == Some(o.id.as_str()));
+            let p = panes.next().unwrap_or_else(|| panic!(
+                "{} rung {rung} lost aperture {}", planned.plan.id, o.id));
+            assert!(panes.next().is_none() && p.edge == Some(index) && p.basis == frame.basis
+                && p.storey == Some(o.storey as i64) && p.bay == Some(o.bay as i64));
+            if rung == 2 {
+                assert_eq!([p.s0, p.s1, p.y0, p.y1], [o.s0, o.s1, o.y0, o.y1]);
+            } else {
+                assert!(p.s0 > o.s0 && p.s1 < o.s1 && p.y0 > o.y0 && p.y1 < o.y1);
+            }
+            let name = drawn.materials.get(&p.slot).unwrap();
+            assert_eq!(pipeline::kit_spec_is_glass(pipeline::base_material_name(name)), Some(true));
+            let (_, _, sink) = emitted.groups.iter().find(|g| &g.0 == name).unwrap();
+            area += census_pane_area(p, sink).unwrap_or_else(|| panic!(
+                "{} rung {rung} edge {index} aperture {} missing outward {name} face",
+                planned.plan.id, o.id));
+        }
+    }
+    assert_eq!(ids.len(), opening_count);
+    (materials, area)
+}
+
+#[test]
+fn pcg_city_infill_census_distinguishes_missing_pane_from_extra_glass() {
+    use eo_kit::mesh::{Clamp, Sink, emit_part};
+    let _settings = crate::facade_settings();
+    let (rec, world) = city_fixture(false);
+    let plan = city_plan(&rec, &world, true);
+    let selected = census_selected(&plan);
+    let count = pcg::city_infill_coverage(&plan.plan).openings;
+    let mut areas = [0.; 2];
+    for (i, rung) in [0, 2].into_iter().enumerate() {
+        areas[i] = census_infill_rung(&plan, &selected, rung, count).1;
+        let parts = pipeline::rung_parts(&plan, rung);
+        let mut panes = parts.iter().filter(|p| p.kind == "glass"
+            && p.edge.is_some_and(|e| selected.contains(&e)));
+        let a = panes.next().unwrap();
+        let b = panes.next().unwrap();
+        let mut sink = Sink::default();
+        let mut clamp = Clamp::new(&plan.plan, &plan.frame);
+        emit_part(&mut sink, a, &mut clamp);
+        assert!(census_pane_area(a, &sink).is_some());
+        assert!(census_pane_area(b, &sink).is_none());
+        let first_len = sink.indices.len();
+        emit_part(&mut sink, b, &mut clamp);
+        assert!(census_pane_area(b, &sink).is_some());
+        // Replace one outward triangle of the first pane with the other
+        // while preserving the number of glass faces and all other panes.
+        let front: Vec<_> = sink.indices[..first_len].chunks_exact(3).enumerate().filter_map(|(k, tri)| {
+            let n = sink.normals[tri[0] as usize];
+            let [nx, nz] = a.basis.n;
+            (f64::from(n[0]) * nx + f64::from(n[2]) * nz > 0.99999).then_some(3 * k)
+        }).collect();
+        assert_eq!(front.len(), 2);
+        sink.indices.copy_within(front[0]..front[0] + 3, front[1]);
+        assert!(census_pane_area(a, &sink).is_none());
+        assert!(census_pane_area(b, &sink).is_some());
+    }
+    assert!(areas[1] > areas[0] && areas[0] > 0.);
+}
+
 fn region_feature(use_: &str) -> Footprint {
     Footprint {
         source: "osm/way".into(),
