@@ -89,7 +89,7 @@ fn ground_patch(p: vec2f, dx: vec2f, dy: vec2f, layer: i32, axis: u32) -> Ground
             weight *= smoothstep(radius, 2. * radius, min(edge.x, edge.y));
         }
         // Table rows stay logical. Only the two-layer startup view is rebased.
-        let physical_layer = select(layer, layer - GROUND_SOIL, cc0_run() == CC0_RUN_GROUND);
+        let physical_layer = select(layer, layer - GROUND_SOIL, (cc0_run() & ~GROUND_MEASURED) == CC0_RUN_GROUND);
         let tap = ground_tap(uv, gx, gy, physical_layer);
         let nz = sqrt(max(1. - dot(tap.n, tap.n), 0.04));
         // The +Y OpenGL map is already image-up. Undo the chart rotation
@@ -100,6 +100,17 @@ fn ground_patch(p: vec2f, dx: vec2f, dy: vec2f, layer: i32, axis: u32) -> Ground
         result.ao += mean.ao * w + (tap.ao - mean.ao) * weight;
     }
     return result;
+}
+
+// Preserve the existing filtered contrast bounds while restoring each layer's
+// own linear mean before mixing the two mineral finishes.
+fn ground_land_texture(rgb: vec3f, mean: vec3f, measured: bool) -> vec3f {
+    let rel = clamp(rgb / max(mean, vec3f(0.001)), vec3f(0.35), vec3f(2.2));
+    return select(rel, rel * mean, measured);
+}
+
+fn ground_land_albedo(base: vec3f, rgb: vec3f, weight: f32, measured: bool) -> vec3f {
+    return mix(base, min(select(base * rgb, rgb, measured), vec3f(0.85)), weight);
 }
 
 // Map in ECEF metres, independent of the current local east and north.
@@ -123,10 +134,10 @@ fn ground_scan(p: vec3f, dx: vec3f, dy: vec3f, n: vec3f, layer: i32) -> GroundSc
         result.rough += material.rough * w;
         result.ao += material.ao * w;
     }
-    // Use the measured mean to preserve the terrain tint shared by the
-    // coarse cut, the surface cards and ray hits. Mix relative reflectance
-    // only after each scan has been calibrated against its own mean.
-    result.rgb = clamp(result.rgb / max(cc0_lmean(layer).rgb, vec3f(0.001)), vec3f(0.35), vec3f(2.2));
+    // The original mode keeps the coarse terrain tint. Calibrate each
+    // source independently before blending the two slope ranges.
+    result.rgb = ground_land_texture(result.rgb, cc0_lmean(layer).rgb,
+        (cc0_run() & GROUND_MEASURED) != 0u);
     return result;
 }
 
@@ -233,7 +244,7 @@ fn ground_shade(v: GroundV) -> GroundLight {
     // side of the walking cutoff. Legacy exteriors carry a negative sentinel.
     let wet = 1. - smoothstep(0., GROUND_DRY_M, v.height_m);
     let coarse_env = look.ambient.w * look.env_class.w;
-    let early = textureNumLayers(cc0_albedo) == 2u && cc0_run() == CC0_RUN_GROUND;
+    let early = textureNumLayers(cc0_albedo) == 2u && (cc0_run() & ~GROUND_MEASURED) == CC0_RUN_GROUND;
     let ready = GROUND_SOIL >= 0 && (early || cc0_on(CC0_RUN_GROUND));
     let amount = 1. - smoothstep(512., 1536., distance_m);
     if (v.height_m < 0. || amount <= 0. || (!ready && wet <= 0.)) {
@@ -263,7 +274,7 @@ fn ground_shade(v: GroundV) -> GroundLight {
         let weight = amount * (1. - wet);
         let slope = transpose(basis) * scan.slope;
         n = normalize(n0 + (slope - n0 * dot(slope, n0)) * weight);
-        albedo = mix(albedo, min(albedo * scan.rgb, vec3f(0.85)), weight);
+        albedo = ground_land_albedo(albedo, scan.rgb, weight, (cc0_run() & GROUND_MEASURED) != 0u);
         rough = mix(rough, clamp(scan.rough, 0.65, 0.95), weight);
         ao = mix(ao, scan.ao, weight);
         // SURVEYED_PATH_FINISH

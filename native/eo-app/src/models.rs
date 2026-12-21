@@ -1075,6 +1075,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     }
     // (`--garage-lights`) the garages' luminaires' glow and light
     features.garage_lights = eo_kit::garages::lights();
+    features.planet_ground_albedo = crate::last_switch("planet-ground-albedo").unwrap_or(false);
     // (`--npc-hero`, `--player-dna`) the hero renderer's parts (its own pipelines, the hero probe) and
     // its blocks in the shared shaders (the crowd's cull, the portrait focus): all out without them.
     let hero = if args.agents { args.npc.hero_features() } else { eo_render::people_hero::HeroPeopleFeatures::NONE };

@@ -417,7 +417,7 @@ impl Renderer {
                 && self.rt_gi.as_ref().is_some_and(|g| g.lumen_screen_probes_active())
                 && self.rt_composite.is_some() && self.rt_path_trace.is_none()
                 && self.rt_restir_di.is_none() && self.rt_sharc.is_none())
-            .map(|(light, city)| Box::new(light.upload(self, ctx, city)));
+            .map(|(light, city)| Box::new(light.upload(self, ctx, city, surface.as_ref())));
         let trace_pipeline = trace.as_ref().map(|_| reusable
             .and_then(|p| p.trace_pipeline.clone()).unwrap_or_else(|| build_pipeline(true)));
         let buffer = |contents, usage| {

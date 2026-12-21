@@ -7,10 +7,31 @@ use super::Scene;
 use crate::{Renderer, cc0};
 use eo_data::planet::{DETAIL_LEVEL, INTERVALS, LocalFrame, Patch, Stream};
 use glam::DVec3;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use wgpu::util::DeviceExt;
 
 const SCANS: [&str; 2] = ["park_dirt", "gravel_floor_03"];
+// Regional-only copy_step.w bit, below f32's integer precision limit.
+// Never publish it to the city or to a missing/neutral scan pair.
+const MEASURED: u32 = 1 << 10;
+pub(super) type Means = [[f32; 3]; 2];
+
+fn real_means(pair: [u32; 2], mats: &[cc0::LayerInfo], receipts: &[cc0::LayerStatus]) -> Option<Means> {
+    let mut means = [[0.; 3]; 2];
+    for (mean, id) in means.iter_mut().zip(pair) {
+        let id = id as usize;
+        let rgb = mats.get(id)?.mean_rgb;
+        let receipt = receipts.get(id)?;
+        if !receipt.ready() || matches!(receipt.source, cc0::LayerSource::Neutral | cc0::LayerSource::Unavailable)
+            || !rgb.iter().all(|c| (0.001..=1.).contains(c))
+        {
+            return None;
+        }
+        *mean = rgb;
+    }
+    Some(means)
+}
 
 // A multiple of both measured repeats (3 m and 2.5 m). Reduce only the
 // origin in double precision. Local offsets remain continuous through
@@ -33,7 +54,7 @@ fn chart(frame: LocalFrame) -> Chart {
 // WalkIsland::dry rejects contact through the first centimetre above the
 // still sea. The active terrain uses zero geoid separation. Interpolating
 // height differs from the ellipsoid height of a chord by its small sag.
-const DRY_M: f32 = 0.01;
+pub(super) const DRY_M: f32 = 0.01;
 
 // Match Terrain::with_sea_surface before stitching. On a T-junction,
 // Patch::point replaces the fine sample with the coarse chord midpoint.
@@ -53,7 +74,7 @@ fn surface_height_m(patch: &Patch, x: usize, y: usize) -> f32 {
 pub(super) struct Surface {
     paths: Option<paths::Paths>,
     paths_requested: usize,
-    mask: Box<[f32]>,
+    pub(super) mask: Box<[f32]>,
     chart: Chart,
     terrain: usize,
     ocean: usize,
@@ -119,6 +140,11 @@ pub(super) struct Draw {
     mask: wgpu::Buffer,
     chart: wgpu::Buffer,
     submissions: AtomicU64,
+    // Bound to this draw, never to the shared worker Scene or a reusable pipeline.
+    pub(super) trace_ground: OnceLock<(wgpu::Queue, wgpu::Buffer)>,
+    measured: AtomicBool,
+    trace_repaints: AtomicU64,
+    repaint_blocked: AtomicBool,
 }
 
 impl Surface {
@@ -142,11 +168,52 @@ impl Surface {
             ),
             chart: buffer("regional ECEF chart", bytemuck::bytes_of(&self.chart)),
             submissions: AtomicU64::new(0),
+            trace_ground: OnceLock::new(),
+            measured: AtomicBool::new(false),
+            trace_repaints: AtomicU64::new(0),
+            repaint_blocked: AtomicBool::new(false),
         }
     }
 }
 
 impl Draw {
+    // Return the effective raster mode. A failed stage leaves the previous
+    // bytes installed. Suppress stale measured trace data on rollback and
+    // avoid retrying the same failed request each frame.
+    pub(super) fn sync_trace_paint(
+        &self, means: Option<Means>, has_trace: bool,
+        stage: impl FnOnce(Option<Means>) -> bool,
+        invalidate: impl FnOnce(),
+    ) -> bool {
+        let enabled = means.is_some();
+        let last = self.measured.load(Ordering::Relaxed);
+        let blocked = self.repaint_blocked.load(Ordering::Relaxed);
+        if enabled == last {
+            if blocked {
+                self.repaint_blocked.store(false, Ordering::Relaxed);
+                if last { invalidate(); }
+            }
+            return enabled;
+        }
+        if blocked { return false; }
+        if has_trace {
+            if !stage(means) {
+                self.repaint_blocked.store(true, Ordering::Relaxed);
+                if last { invalidate(); }
+                return false;
+            }
+            self.trace_repaints.fetch_add(1, Ordering::Relaxed);
+        }
+        self.measured.store(enabled, Ordering::Relaxed);
+        // A replacement cut already invalidated history on attachment.
+        if self.submissions.load(Ordering::Relaxed) != 0 { invalidate(); }
+        enabled
+    }
+
+    pub(super) fn stale_trace_paint(&self) -> bool {
+        self.repaint_blocked.load(Ordering::Relaxed) && self.measured.load(Ordering::Relaxed)
+    }
+
     pub(super) fn bind(&self, pass: &mut wgpu::RenderPass<'_>, renderer: &Renderer) {
         // Fetch the current binding after any CC0 upload or table refresh.
         // No parked-city objects, probes or shadow maps are read here.
@@ -176,7 +243,7 @@ fn direct_layers() -> Option<[u32; 2]> {
 
 impl Renderer {
     /// The city still sees RUN_ON clear until every material and pin is ready.
-    pub(crate) fn frame_cc0_bits(&self) -> u32 {
+    fn base_cc0_bits(&self) -> u32 {
         if self.planet.as_ref().is_some_and(|p| p.surface.is_some())
             && self.cc0.early_ground.load(Ordering::Relaxed) != 0
         {
@@ -186,6 +253,23 @@ impl Renderer {
         }
     }
 
+    // Called by the frame update before its uniforms are queued. A cut can
+    // arrive before the direct slices or the complete VT table. Switch primary
+    // receivers and the resident trace prefix together, including on rollback.
+    pub(crate) fn frame_cc0_bits(&self) -> u32 {
+        let bits = self.base_cc0_bits() & !MEASURED;
+        let Some(draw) = self.planet.as_ref() else { return bits };
+        let Some(surface) = &draw.surface else { return bits };
+        if !self.look.compiled_features().planet_ground_albedo { return bits; }
+        let means = self.cc0.ground_means.get().copied().filter(|_| bits & cc0::RUN_GROUND != 0);
+        let enabled = surface.sync_trace_paint(means, draw.trace.is_some(), |paint| {
+            let scene = &draw._scene;
+            surface.trace_ground.get().zip(scene.lighting.as_ref())
+                .is_some_and(|((q, buffer), input)| input.write_terrain(q, buffer, scene, paint))
+        }, || self.invalidate_lumen_region());
+        if enabled { bits | MEASURED } else { bits }
+    }
+
     pub fn cancel_early_ground(&self) {
         if self.cc0.early_ground.swap(0, Ordering::Relaxed) != 0 {
             self.rebuild_draw_bgs(&self.look.device);
@@ -193,6 +277,13 @@ impl Renderer {
     }
 
     pub fn publish_early_ground(&self, queue: &wgpu::Queue, mats: &[cc0::LayerInfo], receipts: &[cc0::LayerStatus]) {
+        // This upload callback also runs for VT and city-first startup,
+        // before early-ground selection or the final publication of RUN_ON.
+        if self.look.compiled_features().planet_ground_albedo && self.cc0.ground_means.get().is_none()
+            && let Some(means) = layers().and_then(|ids| real_means(ids, mats, receipts))
+        {
+            let _ = self.cc0.ground_means.set(means);
+        }
         if self.cc0.early_ground.load(Ordering::Relaxed) != 0 || self.cc0.is_on()
             || self.cc0.options() & cc0::RUN_GROUND == 0 { return; }
         let Some(draw) = self.planet.as_ref().filter(|d| d.surface.is_some()) else { return };
@@ -222,11 +313,20 @@ impl Renderer {
         // Array width includes the stream pool and tail atlas. A real
         // material can have only its tail, or no uploaded source at all.
         let res = backing.and_then(|[a, b]| Some(a.resolution?.min(b.resolution?)));
-        let ready = active && res.is_some() && self.frame_cc0_bits() & cc0::RUN_GROUND != 0;
+        let ready = active && res.is_some() && self.base_cc0_bits() & cc0::RUN_GROUND != 0;
         Some(serde_json::json!({
             "requested": surface.is_some(),
             "active": active,
             "ground_ready": ready,
+            "ground_albedo": {
+                "requested":self.look.compiled_features().planet_ground_albedo,
+                "scan_means_linear":self.cc0.ground_means.get(),
+                "last_update_measured":draw.surface.as_ref().is_some_and(|s| s.measured.load(Ordering::Relaxed)
+                    && !s.repaint_blocked.load(Ordering::Relaxed)),
+                "transfer_blocked":draw.surface.as_ref().is_some_and(|s| s.repaint_blocked.load(Ordering::Relaxed)),
+                "trace_repaints":draw.surface.as_ref().map_or(0, |s| s.trace_repaints.load(Ordering::Relaxed)),
+                "secondary":"Per-vertex mean in the cut frame. No secondary texture detail or surveyed decals."
+            },
             "early_ground": active && early,
             "scan_resolution": res,
             "scan_backing": backing.map(|pair| pair.map(cc0::LayerStatus::json)),
@@ -265,10 +365,11 @@ pub(super) fn shader_source(traced: bool, with_paths: bool) -> String {
     let [soil, gravel] = layers()
         .map(|pair| pair.map(|l| l as i32))
         .unwrap_or([-1; 2]);
+    let measured = if crate::look::shader_features().planet_ground_albedo { MEASURED } else { 0 };
     let f0 = eo_water::optics::fresnel_dielectric(1., eo_water::optics::IOR);
     shader.push_str(&format!(
         "\nconst GROUND_SOIL: i32 = {soil};\nconst GROUND_GRAVEL: i32 = {gravel};
-        const GROUND_DRY_M: f32 = {DRY_M};
+        const GROUND_DRY_M: f32 = {DRY_M};\nconst GROUND_MEASURED: u32 = {measured}u;
         const WO_F0: f32 = {f0};
         const CC0_RUN_ON: u32 = {}u;
         const CC0_RUN_GROUND: u32 = {}u;\n",
@@ -345,6 +446,57 @@ mod tests {
     use eo_data::planet::{CellId, Ecef, GeoPos, Relief, Terrain, TileStore};
     use glam::{Mat3, Vec3};
     use wgpu::naga;
+
+    #[test]
+    fn regional_albedo_requires_both_real_layers() {
+        let mut mats = [cc0::LayerInfo::default(); 3];
+        mats[1].mean_rgb = [0.2, 0.15, 0.12];
+        mats[2].mean_rgb = [0.4, 0.4, 0.4];
+        let mut ready = [cc0::LayerStatus::full(4096); 3];
+        let means = Some([mats[1].mean_rgb, mats[2].mean_rgb]);
+        assert_eq!(real_means([1, 2], &mats, &ready), means);
+        ready[1] = cc0::LayerStatus::stream_tail(4096);
+        ready[2] = cc0::LayerStatus { source: cc0::LayerSource::Virtual, resolution: Some(128) };
+        assert_eq!(real_means([1, 2], &mats, &ready), means);
+        assert!(real_means([1, 2], &mats[..2], &ready).is_none());
+        assert!(real_means([1, 2], &mats, &ready[..2]).is_none());
+        ready[2] = cc0::LayerStatus { source: cc0::LayerSource::Neutral, resolution: None };
+        assert!(real_means([1, 2], &mats, &ready).is_none());
+        ready[2] = ready[1];
+        mats[2].mean_rgb[0] = f32::NAN;
+        assert!(real_means([1, 2], &mats, &ready).is_none());
+    }
+
+    #[test]
+    fn regional_albedo_gpu_linear_response_and_rollback() {
+        let src = [
+            section(crate::wgsl!("ground.wgsl"), "fn ground_land_texture(", "fn ground_scan("),
+            r#"
+struct Sample { measured: vec4f, legacy: vec4f }
+@group(0) @binding(0) var<storage, read_write> samples: array<Sample>;
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {
+    let weight = f32(id.x) * 0.5;
+    let mean = vec3f(0.2, 0.12, 0.6);
+    let texel = mean * vec3f(1., 0.5, 1.8);
+    let coarse = vec3f(0.1, 0.2, 0.08);
+    let a = ground_land_texture(texel, mean, true);
+    let b = ground_land_texture(texel, mean, false);
+    samples[id.x] = Sample(vec4f(ground_land_albedo(coarse, a, weight, true), 0.),
+                           vec4f(ground_land_albedo(coarse, b, weight, false), 0.));
+}
+"#,
+        ].join("\n");
+        let Some(rows) = crate::metal_energy_tests::read_grid(src, 3, 1) else { return };
+        for (i, row) in rows.iter().enumerate() {
+            let base = Vec3::new(0.1, 0.2, 0.08);
+            let t = i as f32 * 0.5;
+            for (offset, expected) in [(0, Vec3::new(0.2, 0.06, 0.85)), (4, Vec3::new(0.1, 0.1, 0.144))] {
+                let actual = Vec3::from_slice(&row[offset..offset + 3]);
+                assert!(actual.abs_diff_eq(base.lerp(expected, t), 1e-5), "{i}: {row:?}");
+            }
+        }
+    }
 
     #[test]
     fn regional_scans_have_complete_maps_and_fit_the_chart_period() {
@@ -564,9 +716,9 @@ mod tests {
                     assert_eq!(vt::layout().sources[i], name);
                 }
                 for with_paths in [false, true] {
-                    for traced in [false, true] {
+                    for (traced, planet_ground_albedo) in [(false, false), (true, false), (false, true), (true, true)] {
                         let features = look::ShaderFeatures {
-                            rt_gi: traced, rt_reflect: traced, rt_shadows: traced,
+                            rt_gi: traced, rt_reflect: traced, rt_shadows: traced, planet_ground_albedo,
                             ..look::ShaderFeatures::NONE
                         };
                         let src = look::with_shader_features(features, || shader_source(traced, with_paths));

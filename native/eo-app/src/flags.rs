@@ -270,6 +270,13 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
         "requires":["--planet","surface-level cut","CC0 maps for detailed ground"],
         "active":renderer.planet_surface_status().is_some_and(|s|s["active"]==true && s["submissions"].as_u64().unwrap_or(0)>0)
     });
+    status["launch_switches"]["planet-ground-albedo"] = json!({
+        "control":"launch", "switches":["--planet-ground-albedo","--no-planet-ground-albedo"],
+        "requested":crate::last_switch_in(&args, "planet-ground-albedo").unwrap_or(false),
+        "requires":["--planet-surface-detail","CC0 ground","resident soil and gravel scans"],
+        "active":renderer.planet_surface_status().is_some_and(|s| s["ground_ready"]==true
+            && s["ground_albedo"]["last_update_measured"]==true && s["submissions"].as_u64().unwrap_or(0)>0)
+    });
     status["launch_switches"]["planet-footways"] = json!({
         "control":"launch", "switches":["--planet-footways","--no-planet-footways"],
         "requested":args.iter().rev().find(|a| matches!(a.as_str(), "--planet-footways"|"--no-planet-footways"))

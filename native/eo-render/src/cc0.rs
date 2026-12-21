@@ -1986,6 +1986,8 @@ pub struct Cc0Gpu {
     // A writable placeholder must not alias the read-only CC0 bindings.
     vt_dummy: Option<wgpu::Buffer>,
     res: OnceLock<Res>,
+    /// Derived only from the same verified soil and gravel records as the layer table.
+    pub(crate) ground_means: OnceLock<[[f32; 3]; 2]>,
     pub sampler: wgpu::Sampler,
     /// Requested switches (`RUN_*` without `RUN_ON`).
     options: AtomicU32,
@@ -2046,6 +2048,7 @@ impl Cc0Gpu {
             dummy: storage(d, "cc0-dummy", 16),
             vt_dummy: vt::enabled().then(|| storage(d, "cc0-vt-dummy", vt::layout().bytes() + 16)),
             res: OnceLock::new(),
+            ground_means: OnceLock::new(),
             sampler,
             options: AtomicU32::new(0),
             on: AtomicBool::new(false),

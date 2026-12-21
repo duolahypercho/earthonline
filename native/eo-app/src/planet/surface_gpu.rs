@@ -39,13 +39,22 @@ fn planet_regional_surface_uses_city_4k_and_traced_water() -> Result<()> {
 /// built. Use a distinct opt-in fixture and a single exact test process.
 #[test]
 fn planet_regional_surface_uses_expanded_shared_vt() -> Result<()> {
+    surveyed_ground_vt(false)
+}
+
+#[test]
+fn planet_regional_measured_ground_uses_expanded_shared_vt() -> Result<()> {
+    surveyed_ground_vt(true)
+}
+
+fn surveyed_ground_vt(measured: bool) -> Result<()> {
     let Some(cache) = std::env::var_os("EO_PLANET_TEST_SHARED_VT") else {
         eprintln!("SKIP optional expanded regional VT fixture absent");
         return Ok(());
     };
     let paths = std::env::var_os("EO_PLANET_PATHS")
         .context("EO_PLANET_PATHS must name the surveyed Canberra fixture")?;
-    expanded_shared_vt(Path::new(&cache), Path::new(&paths), SharedCase::Paths)
+    expanded_shared_vt(Path::new(&cache), Path::new(&paths), SharedCase::Paths, measured)
 }
 
 #[test]
@@ -57,7 +66,7 @@ fn planet_regional_surveyed_asphalt_uses_expanded_shared_vt() -> Result<()> {
         eprintln!("SKIP optional Berlin surveyed asphalt and expanded VT fixture absent");
         return Ok(());
     };
-    expanded_shared_vt(Path::new(&cache), Path::new(&berlin), SharedCase::Asphalt)
+    expanded_shared_vt(Path::new(&cache), Path::new(&berlin), SharedCase::Asphalt, false)
 }
 
 #[derive(Clone, Copy)]
@@ -66,7 +75,7 @@ enum SharedCase {
     Asphalt,
 }
 
-fn expanded_shared_vt(cache: &Path, package: &Path, case: SharedCase) -> Result<()> {
+fn expanded_shared_vt(cache: &Path, package: &Path, case: SharedCase, measured: bool) -> Result<()> {
     require_serial_gpu_case(true)?;
     anyhow::ensure!(cache.join("cc0").is_dir(), "expected a prepared CC0 cache");
     let _restore = Restore(pbr::snapshot(), eo_assets::cc0::rough_mips());
@@ -90,6 +99,7 @@ fn expanded_shared_vt(cache: &Path, package: &Path, case: SharedCase) -> Result<
     let (set, authored) = registry(&grid, &lib)?;
     eo_render::virtual_texture::freeze_city_sources_with_shared(authored.materials.gpu.len())?;
     let features = look::ShaderFeatures {
+        planet_ground_albedo: measured,
         rt_gi: true,
         rt_reflect: true,
         rt_shadows: true,
@@ -118,7 +128,7 @@ fn expanded_shared_vt(cache: &Path, package: &Path, case: SharedCase) -> Result<
         };
         compare_shared(
             &ctx, &mut renderer, (set, authored.clone()), &means,
-            cache, package, width, height, case,
+            cache, package, width, height, case, measured,
         )
     };
     let with_refl = || rt_reflect::with_lumen_reflections(true, run);
@@ -134,6 +144,10 @@ fn expanded_shared_vt(cache: &Path, package: &Path, case: SharedCase) -> Result<
 
 const REGIONAL_SCANS: [&str; 2] = ["park_dirt", "gravel_floor_03"];
 
+fn ground_arm(measured: bool) -> &'static str {
+    if measured { "ground-measured" } else { "ground-legacy" }
+}
+
 fn compare_shared(
     ctx: &GpuContext,
     renderer: &mut Renderer,
@@ -144,8 +158,11 @@ fn compare_shared(
     width: u32,
     height: u32,
     case: SharedCase,
+    measured: bool,
 ) -> Result<()> {
     use eo_assets::{cc0::Cc0Manifest, virtual_texture as vt};
+    assert_eq!(renderer.look.compiled_features().planet_ground_albedo, measured,
+        "expanded VT renderer dropped the independently requested ground mode");
     // The source metadata, the content-keyed pager, and the renderer's
     // resident source receipt describe different parts of the same contract.
     let finish = match case {
@@ -249,6 +266,20 @@ fn compare_shared(
     renderer.cc0.set_options(cc0::RUN_DEFAULT & !cc0::RUN_GROUND);
     assert_shared_ground(renderer, false)?;
     let masked = survey_frame(ctx, renderer, &camera, width, height, "shared-ground-masked", None)?;
+    let check_paint = |r: &Renderer, enabled: bool, changes: u64| {
+        let surface = r.planet_surface_status().unwrap();
+        let a = &surface["ground_albedo"];
+        assert_eq!(r.look.compiled_features().planet_ground_albedo, measured);
+        assert_eq!(a["requested"], measured);
+        assert_eq!(a["transfer_blocked"], false, "{a}");
+        assert_eq!(r.cc0.run_bits() & cc0::RUN_GROUND != 0, enabled);
+        assert_eq!(a["last_update_measured"], measured && enabled, "{a}");
+        assert_eq!(a["trace_repaints"], if measured { changes } else { 0 }, "{a}");
+        if measured {
+            assert_eq!(a["scan_means_linear"].as_array().unwrap().len(), 2);
+        }
+    };
+    check_paint(renderer, false, 0);
     let _ = uploads.pump(renderer, &ctx.queue);
     let withheld = renderer.cc0.virtual_report();
     for name in REGIONAL_SCANS {
@@ -258,6 +289,7 @@ fn compare_shared(
     }
     renderer.cc0.set_options(cc0::RUN_DEFAULT);
     let pinned = survey_frame(ctx, renderer, &camera, width, height, "shared-ground-pinned", None)?;
+    check_paint(renderer, true, 1);
     let _ = uploads.pump(renderer, &ctx.queue);
     let demand = renderer.cc0.virtual_report();
     for name in REGIONAL_SCANS {
@@ -277,6 +309,50 @@ fn compare_shared(
     assert_shared_ground(renderer, true)?;
     let surface = renderer.planet_surface_status().unwrap();
     assert!(surface["traced_submissions"].as_u64().unwrap() > 0);
+    check_paint(renderer, true, 1);
+    // The two exact test processes hold the full scan path on. Read the
+    // resolved attachment without another update, encode or VT pump.
+    if let Some(root) = std::env::var_os("EO_PLANET_TEST_FRAMES") {
+        assert_eq!((width, height), (1920, 1080));
+        assert_eq!(renderer.cc0.run_bits(), cc0::RUN_DEFAULT | cc0::RUN_ON);
+        let dir = Path::new(&root).join(ground_arm(measured));
+        let view = renderer.rt_composite()
+            .and_then(|rt| rt.view(eo_render::rt_composite::GSlot::B))
+            .context("resolved terrain diffuse response")?;
+        let tex = view.texture();
+        assert_eq!(tex.format(), wgpu::TextureFormat::Rgba16Float);
+        assert_eq!((tex.width(), tex.height()), (width, height));
+        let bytes = read_plane(ctx, &view, 8)?;
+        assert_eq!(bytes.len(), width as usize * height as usize * 8);
+        // ground_receiver writes albedo * (1 - Fresnel) * AO / pi.
+        // This is the linear diffuse response, not the post-exposure colour.
+        let mut sums = [0.0_f64; 3];
+        for pixel in bytes.chunks_exact(8) {
+            for (sum, c) in sums.iter_mut().zip(pixel.chunks_exact(2)) {
+                let v = eo_render::ambient_bake::f16_value(u16::from_le_bytes([c[0], c[1]]));
+                assert!(v.is_finite() && v >= 0., "invalid ground response");
+                *sum += f64::from(v);
+            }
+        }
+        let rgb = sums.map(|v| v / f64::from(width * height));
+        assert!(rgb.iter().all(|x| *x > 0.));
+        let raw = "shared-ground-resolved.rgba16f";
+        std::fs::write(dir.join(raw), &bytes)?;
+        let receipt = serde_json::json!({
+            "width":width, "height":height, "requested":measured,
+            "compiled":renderer.look.compiled_features().planet_ground_albedo,
+            "ground_albedo":surface["ground_albedo"], "run_bits":renderer.cc0.run_bits(),
+            "scans":surface["source"], "backing":surface["scan_backing"],
+            "eye":camera.eye.to_array(), "view_projection":camera.view_proj().to_cols_array(),
+            "normal_sha256":eo_assets::glb::sha256_hex(bytemuck::cast_slice(&detail.normal)),
+            "depth_sha256":eo_assets::glb::sha256_hex(bytemuck::cast_slice(&detail.depth)),
+            "rgba8_srgb_sha256":eo_assets::glb::sha256_hex(&detail.color),
+            "response_file":raw, "response_sha256":eo_assets::glb::sha256_hex(&bytes),
+            "response":"top-down little-endian RGBA16F, RGB = albedo * (1 - Fresnel) * AO / pi",
+            "mean_linear_response":rgb
+        });
+        std::fs::write(dir.join("shared-ground-resolved.json"), serde_json::to_vec_pretty(&receipt)?)?;
+    }
     assert_eq!(surface["surface_bytes"], surface["surface_gpu_bytes"]);
     assert_eq!(renderer.planet_lighting_status().unwrap()["live"], true);
     let resolved = renderer.cc0.virtual_report();
@@ -315,6 +391,7 @@ fn compare_shared(
 
     renderer.cc0.set_options(cc0::RUN_DEFAULT & !cc0::RUN_GROUND);
     let restored = survey_frame(ctx, renderer, &camera, width, height, "shared-ground-restored", None)?;
+    check_paint(renderer, false, 2);
     assert_shared_ground(renderer, false)?;
     let normals = |a: &SurveyFrame, b: &SurveyFrame| {
         a.normal.iter().zip(&b.normal).filter(|(x, y)| SeaPatch::different(**x, **y)).count()
@@ -1827,8 +1904,12 @@ fn survey_frame_for_scans(
         .collect();
     let rgba = read_plane(ctx, &color, 4)?;
     if let Some(dir) = std::env::var_os("EO_PLANET_TEST_FRAMES") {
+        let mut dir = std::path::PathBuf::from(dir);
+        if label.starts_with("shared-ground-") {
+            dir.push(ground_arm(renderer.look.compiled_features().planet_ground_albedo));
+        }
         std::fs::create_dir_all(&dir)?;
-        let file = std::fs::File::create(Path::new(&dir).join(format!("{label}.png")))?;
+        let file = std::fs::File::create(dir.join(format!("{label}.png")))?;
         let mut png = png::Encoder::new(file, width, height);
         png.set_color(png::ColorType::Rgba);
         png.write_header()?.write_image_data(&rgba)?;

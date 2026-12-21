@@ -2697,6 +2697,8 @@ pub struct ShaderFeatures {
     /// `// sf:GARAGE_LIGHTS`, garage_lights.rs): their lenses' glow and their light. Opt-in
     /// (`ALL`, `NONE` and `of` leave it false: new code, the shaders as before).
     pub garage_lights: bool,
+    /// Mix measured ground scans into the nearby regional land receiver.
+    pub planet_ground_albedo: bool,
     /// The ray-traced light's refinements (`--rt-refine` with `--rt-gi` or `--rt-reflect`;
     /// `// sf:RT_REFINE`, rt_*.wgsl). Opt-in (`ALL` and `NONE` leave it false).
     pub rt_refine: bool,
@@ -3071,6 +3073,7 @@ impl ShaderFeatures {
         interior_pbr: false,
         house_cycles_pbr: false,
         garage_lights: false,
+        planet_ground_albedo: false,
         rt_refine: false,
         unified_reflect: false,
         window_sunlight: false,
@@ -3217,6 +3220,7 @@ impl ShaderFeatures {
         interior_pbr: false,
         house_cycles_pbr: false,
         garage_lights: false,
+        planet_ground_albedo: false,
         rt_refine: false,
         unified_reflect: false,
         window_sunlight: false,
@@ -3423,6 +3427,7 @@ impl ShaderFeatures {
             interior_pbr: false,
             house_cycles_pbr: o.house_cycles_pbr,
             garage_lights: false,
+            planet_ground_albedo: false,
             rt_refine: o.rt_refine && (o.lighting.rt_gi || o.lighting.rt_reflect || o.lighting.path_trace || o.lighting.pt_restir_di || o.glass_rt || o.rt_shadows),
             unified_reflect: o.unified_reflect || o.glass_rt,
             window_sunlight: o.window_sunlight || o.glass_rt || o.hybrid_rooms,

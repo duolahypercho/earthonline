@@ -338,6 +338,13 @@ gravel from the shared 4K CC0 library and a sky reflection on the sea.
 The terrain keeps its coarse relief when scans are unavailable.
 Use `--no-planet-surface-detail` to restore the plain surface.
 
+With `--planet-ground-albedo`, nearby exposed soil and rock use the linear
+colour of the shared park dirt and gravel scans. The relief still controls
+slope, shoreline and the distant land colour. Secondary rays use the mean
+scan colours at terrain vertices near the cut origin. They omit fine texture
+and surveyed overlays. Missing scans or `--no-planet-ground-albedo` keep the
+previous land tint. This option requires `--planet-surface-detail` and CC0.
+
 On a ray-query device, use `--planet-lumen --lumen --rt-gi --rt-reflect`
 with `--lumen-radiance-cache --rt-shadows` for local GI, reflections and sun
 visibility. The renderer builds a bounded acceleration structure for
@@ -2353,6 +2360,7 @@ online, and crate-level kill switches.
 | Planetary flight (`--play --planet`) | `--no-planet`, `--no-planet-cache` |
 | Regional exteriors (`--play --planet --planet-package FILE`) | `--no-planet-package` |
 | Regional ground and sea (`--planet-surface-detail`) | `--no-planet-surface-detail` |
+| Regional soil and rock colour (`--planet-ground-albedo`) | `--no-planet-ground-albedo` |
 | Surveyed regional paths (`--planet-footways`) | `--no-planet-footways` |
 | Mapped regional road outlines (`--planet-cover`) | `--no-planet-cover` |
 | Surveyed regional benches (`--planet-furniture`) | `--no-planet-furniture` |

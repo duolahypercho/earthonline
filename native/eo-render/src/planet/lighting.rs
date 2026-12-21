@@ -38,6 +38,24 @@ fn intersects(lo: Vec3, hi: Vec3) -> bool {
     near.x * near.x + near.z * near.z <= REACH_M * REACH_M && hi.y > -1000.
 }
 
+// Trace material zero only has sRGB vertex paint. Approximate the normalized
+// scan at its linear mean. Fade around the cut's tangent origin so the proxy
+// is stable during camera movement. Raster uses exact per-fragment distance.
+fn terrain_paint(v: &Vertex, height: f32, [soil, gravel]: super::ground::Means) -> u32 {
+    fn smooth(x: f32) -> f32 {
+        let t = x.clamp(0., 1.);
+        t * t * (3. - 2. * t)
+    }
+    let [x, _, z] = v.pos;
+    let weight = smooth(height / super::ground::DRY_M)
+        * (1. - smooth(((x * x + z * z).sqrt() - 512.) / 1024.));
+    let mineral = 1. - smooth((v.normal[1] - 0.72) / (0.94 - 0.72));
+    let target = Vec3::from_array(soil).lerp(Vec3::from_array(gravel), mineral).min(Vec3::splat(0.85));
+    let rgb = Vec3::from_array(v.albedo).lerp(target, weight);
+    let [r, g, b] = rgb.to_array().map(|c| (c.clamp(0., 1.).powf(1. / 2.2) * 255.).round() as u8);
+    u32::from_le_bytes([r, g, b, 255])
+}
+
 impl Lighting {
     pub(super) fn bytes(&self) -> usize {
         std::mem::size_of_val(self.vertices.as_slice())
@@ -232,22 +250,64 @@ impl Lighting {
             + self.cards.bytes()
     }
 
-    pub(super) fn upload(&self, renderer: &Renderer, ctx: &GpuContext, city: &RtScene) -> RtScene {
+    // Terrain occupies the prefix before the first kit source. Pack into
+    // one queue-owned staging range. Positions and indices never change.
+    pub(super) fn write_terrain(
+        &self, queue: &wgpu::Queue, buffer: &wgpu::Buffer, scene: &Scene,
+        means: Option<super::ground::Means>,
+    ) -> bool {
+        let patches = self.sources.iter()
+            .take_while(|s| s.geometry.kind == ObjectKind::Terrain as u32);
+        let count = patches.clone().count() * PATCH_VERTICES;
+        let original = &self.vertices[..count];
+        let Some(surface) = scene.surface.as_ref() else { return false };
+        let size = size_of::<TraceVertex>();
+        let Some(bytes) = wgpu::BufferSize::new((count * size) as u64) else { return false };
+        if buffer.size() < bytes.get() { return false; }
+        let Some(mut staging) = queue.write_buffer_with(buffer, 0, bytes) else { return false };
+        let Some(means) = means else {
+            staging.slice(..).copy_from_slice(bytemuck::cast_slice(original));
+            return true;
+        };
+        let mask = &surface.mask;
+        for patch in patches {
+            let RtKey::Cell(id, 0) = patch.key else { unreachable!() };
+            let start = id as usize * PATCH_VERTICES;
+            for i in 0..PATCH_VERTICES {
+                let dst = patch.geometry.base_vertex as usize + i;
+                let mut vertex = original[dst];
+                vertex.color = terrain_paint(&scene.vertices[start + i], mask[start + i], means);
+                staging.slice(dst * size..(dst + 1) * size).copy_from_slice(bytemuck::bytes_of(&vertex));
+            }
+        }
+        true
+    }
+
+    pub(super) fn upload(
+        &self, renderer: &Renderer, ctx: &GpuContext, city: &RtScene,
+        surface: Option<&super::ground::Draw>,
+    ) -> RtScene {
         let d = &ctx.device;
-        let upload = |name, contents| {
+        let measured = surface.filter(|_| renderer.look.compiled_features().planet_ground_albedo);
+        let upload = |name, contents, extra| {
             d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some(name),
                 contents,
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::BLAS_INPUT,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::BLAS_INPUT | extra,
             })
         };
         let vertices = upload(
             "regional trace vertices",
             bytemuck::cast_slice(&self.vertices),
+            if measured.is_some() { wgpu::BufferUsages::COPY_DST } else { wgpu::BufferUsages::empty() },
         );
+        if let Some(surface) = measured {
+            assert!(surface.trace_ground.set((ctx.queue.clone(), vertices.clone())).is_ok());
+        }
         let indices = upload(
             "regional trace indices",
             bytemuck::cast_slice(&self.indices),
+            wgpu::BufferUsages::empty(),
         );
         let textures = renderer.kit_textures.each_ref().map(crate::array_view);
         let mut rt = city.new_static_region(
@@ -430,6 +490,7 @@ impl Renderer {
         };
         match &self.planet {
             None => eye.y <= crate::rt_scene::RT_OVERVIEW_SKIP_ALT_M,
+            Some(draw) if draw.surface.as_ref().is_some_and(|s| s.stale_trace_paint()) => false,
             Some(draw) => draw
                 ._scene
                 .lighting
@@ -466,6 +527,8 @@ impl Renderer {
             Some("requires ray queries, Lumen screen probes and an opaque composite")
         } else if self.look.current_camera().is_none() {
             Some("waiting for the regional camera")
+        } else if draw.surface.as_ref().is_some_and(|s| s.stale_trace_paint()) {
+            Some("terrain trace rollback could not be staged")
         } else if !in_range {
             Some("camera outside the supported regional surface range")
         } else if !live {
@@ -562,6 +625,214 @@ mod tests {
                 }
             });
         }
+    }
+
+    // Exercise CPU cut admission and the production queue rewrite against
+    // actual GPU storage. No RT pipeline or player launch is required here.
+    #[test]
+    fn regional_albedo_gpu_trace_prefix_transition_and_retirement() -> anyhow::Result<()> {
+        use crate::scene::GpuObject;
+        use bytemuck::Zeroable;
+        use eo_data::planet::{
+            Bounds, CellId, DETAIL_LEVEL, GeoPos, LocalFrame, ObjectId, Placement, Relief,
+            Resource, Stream, Terrain, TileStore,
+        };
+        use wgpu::BufferUsages as Usage;
+
+        let opts = crate::GpuOptions::default();
+        let ctx = match GpuContext::new(GpuContext::create_instance(&opts), None, opts) {
+            Ok(ctx) => ctx,
+            Err(e) if e.to_string().contains("no GPU adapter") => {
+                eprintln!("SKIP regional trace buffer readback: {e}");
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        };
+        // The relief fixture has confirmed dry ground here. Use real patch
+        // vertices, stitched masks and sparse patch IDs, including the
+        // world geometry omitted by regional trace admission.
+        let relief = Relief::load(&eo_data::DataPaths::discover()?)?;
+        let eye = GeoPos::new(30., 85., 0.).unwrap();
+        assert!(relief.height_msl(eye) > 3000.);
+        let terrain = Terrain::new(relief, 0.)?.with_sea_surface();
+        let mut stream = Stream::globe(TileStore::new(terrain, None))?;
+        let focus = CellId::at(eye, DETAIL_LEVEL).unwrap();
+        assert!(stream.pump(eye, focus, 1280)?.settled);
+        let frame = LocalFrame::at(eye);
+        let mut scene = Scene::new(&stream, frame, None, &[], None)?.with_surface_detail(&stream);
+
+        // A test-only kit triangle with a distinct packed material byte.
+        // Feed it through the same mixed-source admission as a regional cut.
+        let kit = &mut scene.buildings;
+        let positions = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]];
+        kit.vertices.extend(positions.map(|pos| TraceVertex {
+            pos, normal: eo_assets::glb::pack_normal(Vec3::Z),
+            color: u32::from_le_bytes([17, 101, 211, 7]),
+        }));
+        kit.indices.extend([0, 1, 2]);
+        kit.objects.push(GpuObject {
+            min: [0.; 3], max: [1., 1., 0.], index_count: 3,
+            kind: ObjectKind::Kit as u32, material: 17, ..GpuObject::zeroed()
+        });
+        kit.appearances.push([0.; 4]);
+        scene.objects.push((Placement {
+            object: ObjectId { source: "test/trace-suffix".into(), key: 1 },
+            resource: Resource { family: "test triangle".into(), revision: [1; 32] },
+            survey: None, anchor: eye,
+            basis: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            local_bounds: Bounds { min: [0.; 3], max: [1., 1., 0.] },
+        }, 0..3));
+        let scene = scene.with_regional_lighting();
+        let input = scene.lighting.as_ref().expect("mixed trace input");
+        let surface = scene.surface.as_ref().unwrap();
+        let kit_start = input.sources.last().unwrap().geometry.base_vertex as usize;
+        assert!(matches!(input.sources.last().unwrap().key, RtKey::StaticModel(0)));
+        assert!(kit_start > 0 && kit_start < scene.vertices.len());
+        assert_eq!(&input.vertices[kit_start..], scene.buildings.vertices.as_slice());
+
+        // Only this fixture needs COPY_SRC. The queue and vertex handles
+        // belong to the draw, even when a later draw reuses the CPU cut.
+        let upload = || {
+            let draw = surface.upload(&ctx.device);
+            let mut usage = Usage::STORAGE | Usage::COPY_DST | Usage::COPY_SRC;
+            if ctx.ray_query { usage |= Usage::BLAS_INPUT; }
+            let vertices = ctx.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("regional trace transition"), usage,
+                contents: bytemuck::cast_slice(&input.vertices),
+            });
+            assert!(draw.trace_ground.set((ctx.queue.clone(), vertices)).is_ok());
+            draw
+        };
+        let read = |buffer: &wgpu::Buffer| -> anyhow::Result<Vec<TraceVertex>> {
+            let dst = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("regional trace readback"), size: buffer.size(),
+                usage: Usage::COPY_DST | Usage::MAP_READ, mapped_at_creation: false,
+            });
+            let mut enc = ctx.device.create_command_encoder(&Default::default());
+            enc.copy_buffer_to_buffer(buffer, 0, &dst, 0, buffer.size());
+            ctx.queue.submit([enc.finish()]);
+            Ok(bytemuck::pod_collect_to_vec(&crate::read_mapped(&ctx, &dst)?))
+        };
+        let check = |got: &[TraceVertex], mean: [f32; 3]| {
+            assert_eq!(got.len(), input.vertices.len());
+            assert_eq!(&got[kit_start..], scene.buildings.vertices.as_slice());
+            let mut near = 0;
+            for src in &input.sources[..input.sources.len() - 1] {
+                let RtKey::Cell(id, 0) = src.key else { panic!("unexpected trace source") };
+                for i in 0..PATCH_VERTICES {
+                    let dst = src.geometry.base_vertex as usize + i;
+                    let idx = id as usize * PATCH_VERTICES + i;
+                    let old = input.vertices[dst];
+                    let now = got[dst];
+                    assert_eq!(now.pos, old.pos);
+                    assert_eq!(now.normal, old.normal);
+                    assert_eq!(now.pos, scene.vertices[idx].pos);
+                    let [x, _, z] = now.pos;
+                    if x.hypot(z) <= 512. && surface.mask[idx] >= 0.01 {
+                        let [r, g, b, a] = now.color.to_le_bytes();
+                        let actual = [r, g, b].map(|c| (c as f32 / 255.).powf(2.2));
+                        assert!(Vec3::from_array(actual).abs_diff_eq(Vec3::from_array(mean), 0.005));
+                        assert_eq!(a, 255);
+                        assert_ne!(now.color, old.color);
+                        near += 1;
+                    }
+                }
+            }
+            assert!(near > 0, "no dry vertices inside the full-weight radius");
+        };
+
+        let first = upload();
+        let (q, buffer) = first.trace_ground.get().unwrap();
+        // At least one submission before the late pair becomes available.
+        assert!(read(buffer)? == input.vertices, "unpublished cut differs from its CPU vertices");
+        let red = [0.59, 0.10, 0.08];
+        {
+            // A real, too-small destination fails before allocating staging.
+            // Retry with a valid target while the request is unchanged. The
+            // latch must avoid further queue work until that request clears.
+            let short = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("short regional trace prefix"),
+                size: 4, usage: Usage::COPY_DST, mapped_at_creation: false,
+            });
+            let attempts = std::cell::Cell::new(0);
+            let resets = std::cell::Cell::new(0);
+            let sync = |paint, dest: &wgpu::Buffer| {
+                first.sync_trace_paint(paint, true, |means| {
+                    attempts.set(attempts.get() + 1);
+                    input.write_terrain(q, dest, &scene, means)
+                }, || resets.set(resets.get() + 1))
+            };
+            let on = Some([red; 2]);
+            assert!(!sync(on, &short));
+            assert!(!first.stale_trace_paint(), "failed activation keeps the coarse trace");
+            for _ in 0..3 { assert!(!sync(on, buffer)); }
+            assert_eq!((attempts.get(), resets.get()), (1, 0));
+            assert_eq!(read(buffer)?, input.vertices);
+            assert!(!sync(None, buffer));
+            assert!(sync(on, buffer));
+            assert!(sync(on, buffer));
+            assert_eq!(attempts.get(), 2);
+            check(&read(buffer)?, red);
+
+            // No bound render pass in this test. Only entering and leaving
+            // stale trace suppression invalidate history on this cold draw.
+            assert!(!sync(None, &short));
+            assert!(first.stale_trace_paint(), "failed rollback must withhold the trace");
+            for _ in 0..3 { assert!(!sync(None, buffer)); }
+            assert!(first.stale_trace_paint());
+            assert_eq!((attempts.get(), resets.get()), (3, 1));
+            check(&read(buffer)?, red);
+            assert!(sync(on, buffer));
+            assert!(!first.stale_trace_paint());
+            assert_eq!((attempts.get(), resets.get()), (3, 2));
+            assert!(!sync(None, buffer));
+            assert!(!first.stale_trace_paint());
+            assert_eq!((attempts.get(), resets.get()), (4, 2));
+            assert_eq!(read(buffer)?, input.vertices);
+        }
+        assert!(input.write_terrain(q, buffer, &scene, Some([red; 2])));
+        check(&read(buffer)?, red);
+        assert!(input.write_terrain(q, buffer, &scene, None));
+        assert!(read(buffer)? == input.vertices, "rollback did not restore the original vertices");
+
+        // Retire the first draw before the next submit. Its last enqueued
+        // write must not alias the replacement's buffer or vice versa.
+        assert!(input.write_terrain(q, buffer, &scene, Some([red; 2])));
+        let retired = buffer.clone();
+        drop(first);
+        let next = upload();
+        let (q, current) = next.trace_ground.get().unwrap();
+        let blue = [0.07, 0.16, 0.57];
+        assert!(input.write_terrain(q, current, &scene, Some([blue; 2])));
+        check(&read(current)?, blue);
+        check(&read(&retired)?, red);
+        assert!(input.write_terrain(q, current, &scene, None));
+        assert!(read(current)? == input.vertices, "replacement did not roll back");
+        check(&read(&retired)?, red);
+        Ok(())
+    }
+
+    #[test]
+    fn regional_albedo_trace_respects_wet_mask_grade_and_cut_distance() {
+        let coarse = [0.115, 0.151, 0.081];
+        let means = [[0.20, 0.12, 0.08], [0.40, 0.38, 0.35]];
+        let sample = |x, up, height| {
+            let v = Vertex { pos: [x, 10., 0.], normal: [0., up, 0.], albedo: coarse };
+            let [r, g, b, a] = terrain_paint(&v, height, means).to_le_bytes();
+            assert_eq!(a, 255);
+            Vec3::from_array([r, g, b].map(|c| (c as f32 / 255.).powf(2.2)))
+        };
+        let [soil, gravel] = means.map(Vec3::from_array);
+        let old = Vec3::from_array(coarse);
+        let close = |observed: Vec3, expected| assert!(observed.abs_diff_eq(expected, 0.004));
+        close(sample(0., 1., 12.), soil);
+        close(sample(512., 0.7, 12.), gravel);
+        close(sample(0., 0.83, 12.), soil.lerp(gravel, 0.5));
+        close(sample(0., 1., 0.), old);
+        close(sample(0., 1., -1.), old);
+        close(sample(0., 1., 0.005), old.lerp(soil, 0.5));
+        close(sample(1024., 1., 12.), old.lerp(soil, 0.5));
+        close(sample(1536., 1., 12.), old);
     }
 
     #[test]
