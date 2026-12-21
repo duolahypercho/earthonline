@@ -11,6 +11,7 @@ const PFM_HEADER: &[u8] = b"PF\n1920 1080\n-1.0\n";
 /// Move the target out with its candidate. Unselected targets are dropped without readback.
 pub struct WaterMask {
     pub(super) target: wgpu::Texture,
+    pub(super) projection: Option<[String; 3]>,
     pub(super) generation: u64,
     pub(super) frame: usize,
     pub(super) scene_frame: u64,
@@ -34,7 +35,10 @@ impl WaterGpu {
         hdr: &wgpu::Texture,
         depth: &wgpu::TextureView,
         viewport: [u32; 2],
-    ) -> Result<wgpu::Texture> {
+    ) -> Result<(wgpu::Texture, Option<[String; 3]>)> {
+        let probe = self.projected.as_ref();
+        ensure!(super::projected::requested() == probe.is_some(),
+            "water projection witness missing, debug mode or incompatible shader variant");
         let z = depth.texture();
         ensure!(hdr.format() == wgpu::TextureFormat::Rgba16Float
             && hdr.sample_count() == 1 && z.sample_count() == 1
@@ -72,13 +76,13 @@ impl WaterGpu {
                 multiview_mask: None,
             });
             // Full attachment viewport and scissor, as in the original pass.
-            pass.set_pipeline(&self.draw_copy);
+            pass.set_pipeline(probe.map_or(&self.draw_copy, |p| &p.pipe));
             pass.set_bind_group(0, bg, &[]);
             look.bind_main(&mut pass);
             pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed_indirect(&self.count_buf, DRAW_ARGS_OFFSET);
         }
-        Ok(target)
+        Ok((target, probe.map(|p| p.hashes.clone())))
     }
 }
 
@@ -148,11 +152,23 @@ impl WaterMask {
             self.target.size(),
         );
         crate::pace::submit(&ctx.queue, [enc.finish()]);
-        let (bytes, count) = pgm(&crate::read_mapped(ctx, &buf)?, SIZE)?;
+        let replay = crate::read_mapped(ctx, &buf)?;
+        let (bytes, count) = pgm(&replay, SIZE)?;
+        let hits = if let Some([project, draw, probe]) = self.projection {
+            let active = ppr["active"].as_bool().ok_or_else(|| anyhow::anyhow!("missing projection decision"))?;
+            ensure!(ppr["dispatch_encoded"] == active && ppr["shader_enabled"] == active,
+                "inconsistent projection evidence");
+            let mut info = super::projected::describe(&replay, SIZE, count, active)?;
+            info["project_sha256"] = json!(project);
+            info["water_sha256"] = json!(draw);
+            info["variant_sha256"] = json!(probe);
+            Some(info)
+        } else { None };
+        drop(replay);
         let pfm_sha256 = pfm_hash(&png.with_extension("scene.pfm"))?;
         let path = png.with_extension("water.pgm");
         std::fs::write(&path, &bytes)?;
-        Ok(json!({
+        let mut receipt = json!({
             "kind": "water-copy-receiver",
             "scope": "Depth-tested sea copy before glass and spray. Projection hits and final visibility unmeasured.",
             "file": path.file_name().and_then(|s| s.to_str()),
@@ -161,7 +177,12 @@ impl WaterMask {
             "water_frame": self.water_frame, "scene_frame": self.scene_frame,
             "capture_id": format!("{}-{}-{}", std::process::id(), self.scene_frame, self.generation),
             "sha256": eo_data::tables::sha256_hex(&bytes), "pfm_sha256": pfm_sha256,
-        }))
+        });
+        if let Some(hits) = hits {
+            receipt["scope"] = json!("Depth-tested sea before glass and spray. See projected_hits for the diagnostic replay.");
+            receipt["projected_hits"] = hits;
+        }
+        Ok(receipt)
     }
 }
 

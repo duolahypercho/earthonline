@@ -20,7 +20,7 @@ pub(super) struct Draw {
     pub receiver_encoded: bool,
     pub active_size: [u32; 2],
     pub buffer_bytes: u64,
-    pub replay: Option<anyhow::Result<wgpu::Texture>>,
+    pub replay: Option<anyhow::Result<(wgpu::Texture, Option<[String; 3]>)>>,
 }
 
 struct Pending {
@@ -95,8 +95,10 @@ impl Evidence {
                 "PPR receiver decision disagrees with encoding");
             if let Some(target) = draw.replay {
                 anyhow::ensure!(draw.receiver_encoded && draw.sea_copy, "mask without a copy receiver");
+                let (target, projection) = target?;
                 mask = Some(WaterMask {
-                    target: target?,
+                    target,
+                    projection,
                     generation: candidate.generation,
                     frame: candidate.shot_frame,
                     water_frame: draw.water_frame,

@@ -145,6 +145,7 @@ pub const FEAT_BUBBLES: u32 = 65536;
 pub const FEAT_WATER_GI: u32 = 1 << 17;
 mod foam_cells;
 mod irradiance;
+mod projected;
 mod ppr_evidence;
 mod receiver_mask;
 pub use receiver_mask::WaterMask;
@@ -654,6 +655,7 @@ pub struct WaterGpu {
     cull_hzb: wgpu::ComputePipeline,
     cull_bg: wgpu::BindGroup,
     draw_copy: wgpu::RenderPipeline,
+    projected: Option<projected::Pipeline>,
     draw_blend: wgpu::RenderPipeline,
     submerged: Option<(wgpu::RenderPipeline, eo_water::field::ShoreField)>,
     inland_source: std::sync::OnceLock<InlandSource>,
@@ -763,6 +765,7 @@ pub(crate) struct LabWaterPipes {
     ppr: wgpu::ComputePipeline,
     submerged: wgpu::RenderPipeline,
     draw: [wgpu::RenderPipeline; 2],
+    projected: Option<projected::Pipeline>,
     spray: wgpu::RenderPipeline,
     vel: Option<wgpu::RenderPipeline>,
 }
@@ -801,6 +804,8 @@ fn water_pipes(d: &wgpu::Device, l: &WaterLayouts, s: &WaterShape) -> LabWaterPi
         };
         format!("{common}\n{body}")
     };
+    let projection_hash = (projected::requested() && s.bits.debug == 0.0)
+        .then(|| eo_data::tables::sha256_hex(ppr_src.as_bytes()));
     let ppr_module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("water_ppr.wgsl"),
         source: wgpu::ShaderSource::Wgsl(ppr_src.into()),
@@ -808,11 +813,11 @@ fn water_pipes(d: &wgpu::Device, l: &WaterLayouts, s: &WaterShape) -> LabWaterPi
     let ppr = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("ppr_project"), layout: Some(&l.ppr), module: &ppr_module, entry_point: Some("ppr_project"), compilation_options: Default::default(), cache: None });
     let draw_src = draw_source(&common, &s.look);
     let draw_module = crate::pipeline_threads::module(&d, Some("water.wgsl"), &draw_src);
-    let make = |entry: &str, blend: Option<wgpu::BlendState>| {
+    let make = |draw_module: &wgpu::ShaderModule, entry: &str, blend: Option<wgpu::BlendState>| {
         d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(entry),
             layout: Some(&l.draw),
-            vertex: wgpu::VertexState { module: &draw_module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+            vertex: wgpu::VertexState { module: draw_module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
             primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: crate::DEPTH_FORMAT,
@@ -823,7 +828,7 @@ fn water_pipes(d: &wgpu::Device, l: &WaterLayouts, s: &WaterShape) -> LabWaterPi
             }),
             multisample: wgpu::MultisampleState { count: 1, ..Default::default() },
             fragment: Some(wgpu::FragmentState {
-                module: &draw_module,
+                module: draw_module,
                 entry_point: Some(entry),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState { format: crate::look::HDR_FORMAT, blend, write_mask: wgpu::ColorWrites::ALL })],
@@ -850,12 +855,20 @@ fn water_pipes(d: &wgpu::Device, l: &WaterLayouts, s: &WaterShape) -> LabWaterPi
         multiview_mask: None,
         cache: None,
     });
-    let draw_copy = make("fs_copy", None);
+    let draw_copy = make(&draw_module, "fs_copy", None);
+    let projected = projection_hash.and_then(|projection| {
+        let src = projected::source(&draw_src)?;
+        let probe = crate::pipeline_threads::module(d, Some("water-ppr-hits"), &src);
+        Some(projected::Pipeline {
+            pipe: make(&probe, "fs_copy", None),
+            hashes: [projection, eo_data::tables::sha256_hex(draw_src.as_bytes()), eo_data::tables::sha256_hex(src.as_bytes())],
+        })
+    });
     let premul = wgpu::BlendState {
         color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add },
         alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
     };
-    let draw_blend = make("fs_blend", Some(premul));
+    let draw_blend = make(&draw_module, "fs_blend", Some(premul));
     // the spray off the breaking crests (water_spray.wgsl), after the sea in its pass.
     let spray = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("water-spray"),
@@ -908,7 +921,7 @@ fn water_pipes(d: &wgpu::Device, l: &WaterLayouts, s: &WaterShape) -> LabWaterPi
             cache: None,
         })
     });
-    LabWaterPipes { fft, spec, cull, ppr, submerged, draw: [draw_copy, draw_blend], spray, vel: vel_pipe }
+    LabWaterPipes { fft, spec, cull, ppr, submerged, projected, draw: [draw_copy, draw_blend], spray, vel: vel_pipe }
 }
 
 impl WaterGpu {
@@ -921,7 +934,7 @@ impl WaterGpu {
     /// (the resident lab) Draw with `p` from now on; returns the pipelines drawn with until now.
     pub(crate) fn lab_pipes_swap(&mut self, p: LabWaterPipes) -> LabWaterPipes {
         use std::mem::replace as r;
-        let LabWaterPipes { fft: [rows, cols], spec: [init, ease], cull: [plain, hzb], ppr, submerged, draw: [copy, blend], spray, vel } = p;
+        let LabWaterPipes { fft: [rows, cols], spec: [init, ease], cull: [plain, hzb], ppr, submerged, projected, draw: [copy, blend], spray, vel } = p;
         let submerged = match self.submerged.as_mut() {
             Some((pipe, _)) => r(pipe, submerged),
             None => submerged,
@@ -933,6 +946,7 @@ impl WaterGpu {
             ppr: r(&mut self.ppr_pipe, ppr),
             submerged,
             draw: [r(&mut self.draw_copy, copy), r(&mut self.draw_blend, blend)],
+            projected: r(&mut self.projected, projected),
             spray: r(&mut self.spray, spray),
             vel: r(&mut self.vel_pipe, vel),
         }
@@ -1494,7 +1508,7 @@ impl WaterGpu {
         let draw_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("water-draw"), bind_group_layouts: &[Some(&draw_bgl), Some(look.main_bind_group_layout())], immediate_size: 0 });
         let layouts = WaterLayouts { fft: fft_layout, spec: spec_layout, cull_plain: plain_layout, cull_hzb: hzb_layout, ppr: ppr_layout, draw: draw_layout };
         let shape = WaterShape { bits, look: look.options, output_format: look.output_format };
-        let LabWaterPipes { fft: [fft_rows, fft_cols], spec: [spec_init, spec_ease], cull: [cull_plain, cull_hzb], ppr: ppr_pipe, submerged, draw: [draw_copy, draw_blend], spray, vel: vel_pipe } = water_pipes(d, &layouts, &shape);
+        let LabWaterPipes { fft: [fft_rows, fft_cols], spec: [spec_init, spec_ease], cull: [cull_plain, cull_hzb], ppr: ppr_pipe, submerged, projected, draw: [draw_copy, draw_blend], spray, vel: vel_pipe } = water_pipes(d, &layouts, &shape);
         let submerged = Some((submerged, fld.clone()));
         // (the resident lab) what the pipelines are built again with.
         let lab = crate::lab::enabled().then(|| (layouts, shape, crate::look::shader_features()));
@@ -1548,6 +1562,7 @@ impl WaterGpu {
             cull_hzb,
             cull_bg,
             draw_copy,
+            projected,
             draw_blend,
             submerged,
             inland_source: std::sync::OnceLock::new(),
@@ -3128,6 +3143,11 @@ fn check_mirror() {
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
                 .validate(&module)
                 .unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(&src)));
+            let replay = super::projected::source(&src).expect("water PPR replay hooks");
+            let module = naga::front::wgsl::parse_str(&replay).unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(&replay)));
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(&replay)));
         }
     }
 
