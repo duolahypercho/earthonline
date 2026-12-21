@@ -861,6 +861,10 @@ impl ClusterDraw {
             return;
         }
         stream.parked = true;
+        Self::retire_camera_feedback(&mut stream);
+    }
+
+    fn retire_camera_feedback(stream: &mut Stream) {
         stream.stats.retire_feedback();
         stream.kit.retire_camera();
         stream.snapshot.clear();
@@ -1800,6 +1804,27 @@ mod tests {
             );
             assert!(commands.contains(&(6, (kit::BANKS * kit::WORDS) as u32)));
             assert!(kit.snapshot().iter().all(|s| s.object_id == 1));
+            if tile == 112 {
+                let cold = kit.cold_camera_banks(&ctx.queue);
+                assert_eq!(cold["detached_banks"], 1);
+                assert_eq!(cold["active_banks"], 0);
+                assert_eq!(cold["retired_through"], complete.submitted_serial);
+                assert_eq!(cold["resident_pages_after"], 0);
+                assert_eq!(cold["retained_cooked_offers"].as_array().unwrap().len(), 1);
+                assert!(kit.snapshot().is_empty());
+                // Both arena routes and feedback from the former bank are
+                // retired. The original cooked candidate reloads normally.
+                kit.take_feedback(&ctx.queue);
+                assert_eq!(kit.stats().kit_objects, 0);
+                let (fresh, _) = frame(&kit, 2, 100);
+                assert_eq!((fresh.kit_objects, fresh.fallback, fresh.missing_pages), (1, 2, 2));
+                let _ = frame(&kit, 2, 100);
+                let (rewarmed, commands2) = frame(&kit, 2, 100);
+                assert_eq!((rewarmed.kit_fine, rewarmed.fallback, rewarmed.kit_triangles),
+                           (complete.kit_fine, complete.fallback, complete.kit_triangles));
+                assert_eq!(commands2, commands);
+                assert!(rewarmed.submitted_serial > complete.submitted_serial);
+            }
             kit.remove_kit(&ctx.queue, tile);
             let (removed, _) = draw(&kit, 2, 100, 0);
             assert_eq!(

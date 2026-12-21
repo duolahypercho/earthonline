@@ -163,6 +163,10 @@ impl ClusterStats {
         true
     }
 
+    pub(super) fn accepted_camera_route(&self, serial: u64) -> Option<Source> {
+        self.feedback.sample.filter(|s| s.serial == serial).map(|s| s.origin)
+    }
+
     /// Counter storage is shared. Only expose a number for a mapped source
     /// whose producer ran. Dispatches describe the static forest.
     pub fn nanite_runtime(&self) -> Value {

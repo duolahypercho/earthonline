@@ -854,6 +854,10 @@ impl ClusterDraw {
         if let Some((bank, id)) = s.kit.next() {
             self.admit(queue, &mut s, bank, id);
         }
+        self.publish_kit_routes(queue, &mut s);
+    }
+
+    fn publish_kit_routes(&self, queue: &wgpu::Queue, s: &mut Stream) {
         if std::mem::take(&mut s.kit.dirty)
             && let (Some(raster), Some(shading)) = (&self.raster, &self.shading)
         {
@@ -869,6 +873,112 @@ impl ClusterDraw {
                 active,
             );
         }
+    }
+
+    /// Diagnostic opt-in for a matched fixed-camera lab capture only.
+    /// Caller must be between submitted frames, with its usual device turn.
+    /// This reallocates dynamic banks through their ordinary admission path;
+    /// it is deliberately not a zero-cost history reset.
+    pub fn lab_cold_camera_banks(&self, queue: &wgpu::Queue) -> Option<serde_json::Value> {
+        if !self.lab_cold_camera_enabled() {
+            return None;
+        }
+        {
+            let s = self.stream.lock().unwrap();
+            if s.parked || s.kit.camera_feedback_serial().is_none() {
+                return None;
+            }
+        }
+        Some(self.cold_camera_banks(queue))
+    }
+
+    /// End the diagnostic camera epoch before restoring the held scene. Keep
+    /// the working banks and cooked return cache, as the ordinary lab does;
+    /// the first live feedback belongs only to the restored camera.
+    pub fn lab_finish_cold_camera_banks(&self) -> bool {
+        if !self.lab_cold_camera_enabled() {
+            return false;
+        }
+        let mut s = self.stream.lock().unwrap();
+        Self::retire_camera_feedback(&mut s);
+        true
+    }
+
+    fn lab_cold_camera_enabled(&self) -> bool {
+        crate::lab::enabled()
+            && crate::lab::toggle_bool("shot_cold_camera_banks", false)
+            && self.diagnostics.load(std::sync::atomic::Ordering::Relaxed)
+            && self.kit_config.as_ref().is_some_and(|k| k.camera)
+            && self.shading.is_some()
+            && self.raster.as_ref().and_then(|r| r.dynamic()).is_some()
+    }
+
+    /// Consume the actual frame's camera feedback before advancing the next
+    /// capture frame. A failed join is an inconclusive trial. The existing
+    /// capture helper can wait or recover a staging copy; account for that in
+    /// the diagnostic's wall/GPU cost, not in ordinary gameplay benchmarks.
+    pub fn lab_cold_camera_feedback(&self, ctx: &crate::GpuContext, previous: u64) -> Option<serde_json::Value> {
+        if !self.lab_cold_camera_enabled() {
+            return None;
+        }
+        self.capture_feedback(ctx);
+        let s = self.stream.lock().unwrap();
+        let f = &s.stats;
+        let catalog_serial = s.kit.camera_feedback_serial();
+        let route = f.accepted_camera_route(f.submitted_serial);
+        Some(serde_json::json!({
+            "previous": previous, "submitted": f.submitted_serial, "consumed": f.consumed_serial,
+            "catalog_serial": catalog_serial,
+            "source_shading_active": route.map(|r| r.shading_active),
+            "source_traversal": route.map(|r| r.traversal),
+            "source_packed": route.map(|r| r.packed),
+            "retired_through": f.retired_through, "missed_copies_total": f.missed_copies,
+            "valid": !s.parked && previous.checked_add(1) == Some(f.submitted_serial)
+                && f.consumed_serial == f.submitted_serial
+                && catalog_serial == Some(f.submitted_serial)
+                && route.is_some_and(|r| r.shading_active)
+                && f.retired_through < f.submitted_serial,
+        }))
+    }
+
+    pub(super) fn cold_camera_banks(&self, queue: &wgpu::Queue) -> serde_json::Value {
+        let mut s = self.stream.lock().unwrap();
+        let static_resident = s.residency.slots()[..self.static_pages].iter()
+            .filter(|&&slot| slot != MISSING).count();
+        let resident_before = s.stats.resident_pages;
+        let detached = s.kit.active.iter().flatten().count();
+        Self::retire_camera_feedback(&mut s);
+        for bank in 0..BANKS {
+            self.detach(queue, &mut s, bank);
+        }
+        let retired = s.stats.retired_through;
+        let forgotten = s.kit.cold_capture_discovery(retired);
+        self.publish_kit_routes(queue, &mut s);
+        let static_after = s.residency.slots()[..self.static_pages].iter()
+            .filter(|&&slot| slot != MISSING).count();
+        // Retain the bounded worker-cooked shortlist and the kit-return cache:
+        // a synthesized source replay is not necessarily the same quality.
+        // Exact static camera offers can always be discovered again from the
+        // scene after a new visibility vote.
+        let retained: Vec<_> = s.kit.candidates.iter().map(|(&id, (owner, c))| {
+            serde_json::json!({
+                "id": id, "owner": owner, "kind": c.kind as u32,
+                "coarse_indices": c.mesh.coarse_indices.len(), "clusters": c.mesh.clusters.len(),
+                "pages": c.mesh.pages.len(),
+            })
+        }).collect();
+        serde_json::json!({
+            "schema": "nanite-camera-bank-cold-v1", "detached_banks": detached,
+            "active_banks": s.kit.active.iter().flatten().count(),
+            "forgotten_static_offers": forgotten, "retained_cooked_offers": retained,
+            "kit_returns": s.kit.catalog.return_stats(),
+            "pinned_sources": s.kit.pinned.len(), "static_objects": self.static_objects,
+            "static_pages": self.static_pages, "static_resident_before": static_resident,
+            "static_resident_after": static_after,
+            "resident_pages_before": resident_before, "resident_pages_after": s.stats.resident_pages,
+            "retired_through": retired, "consumed_serial": s.stats.consumed_serial,
+            "submitted_serial": s.stats.submitted_serial,
+        })
     }
 
     fn admit(&self, queue: &wgpu::Queue, s: &mut Stream, bank: usize, id: u32) {

@@ -818,6 +818,25 @@ impl Roster {
         self.catalog.recent.clear();
     }
 
+    pub(super) fn camera_feedback_serial(&self) -> Option<u64> {
+        self.catalog.enabled().then_some(self.catalog.serial)
+    }
+
+    pub(super) fn cold_capture_discovery(&mut self, retired: u64) -> usize {
+        debug_assert!(self.active.iter().all(Option::is_none));
+        self.retire_camera();
+        // The old feedback can no longer be accepted. Start the bounded
+        // feedback scan at one deterministic word rather than its old cursor.
+        self.catalog.serial = self.catalog.serial.max(retired);
+        self.catalog.cursor = 0;
+        self.born.fill(0);
+        let before = self.candidates.len();
+        self.candidates.retain(|_, (_, c)| {
+            !matches!(c.kind, ObjectKind::Building | ObjectKind::Landmark)
+        });
+        before - self.candidates.len()
+    }
+
     pub(in crate::cluster_draw) fn feedback(&mut self, serial: u64, bits: &[u32]) {
         let catalog = &mut self.catalog;
         if serial <= catalog.serial || !catalog.enabled() || bits.len() != catalog.bits.len() {
@@ -1997,4 +2016,30 @@ mod tests {
         assert_eq!((a.vbytes, a.ibytes), (v, i));
         assert_eq!(upload.sources[0].1.candidate(4).materials, [42]);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn lab_cold_discovery_retires_old_votes_but_keeps_cooked_and_pinned_sources() {
+    let mut r = Roster::new(&[1]);
+    r.catalog.bits = vec![0; 2];
+    let object = GpuObject::new(ObjectKind::Building, [0.;3], [1.;3], 701, 3 * 257, -48);
+    let model = GpuObject::new(ObjectKind::Model, [0.;3], [1.;3], 702, 3 * 257, -48);
+    r.offer(2, 2, exact(2, ObjectKind::Building, &object).unwrap());
+    r.offer(3, 7, exact(3, ObjectKind::Model, &model).unwrap());
+    r.catalog.register(3, 7, 1, None);
+    r.feedback(11, &[1 << 3, 0]);
+    assert!(r.catalog.visible(3));
+    assert!(r.next().is_some());
+    r.catalog.cursor = 1;
+    assert_eq!(r.cold_capture_discovery(12), 1);
+    assert_eq!(r.candidates.keys().copied().collect::<Vec<_>>(), [3]);
+    assert!(r.pinned.contains(&1) && r.catalog.resident.contains_key(&3));
+    assert_eq!(r.catalog.cursor, 0);
+    assert!(r.next().is_none());
+    r.feedback(12, &[1 << 3, 0]);
+    assert!(r.next().is_none());
+    r.feedback(13, &[1 << 3, 0]);
+    assert_eq!(r.camera_feedback_serial(), Some(13));
+    assert!(r.next().is_some());
 }

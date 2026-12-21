@@ -627,7 +627,10 @@ impl Host {
             let Some([Ok(new), Ok(base)]) = sides else { return Some(file) };
             // Answer unsafe loan requests through serve before preparing
             // any code, altered library or asset for these sides.
-            if let Some(j) = &job && !can_prepare_agents(j, &base, &new, offscreen_paused) {
+            if let Some(j) = &job
+                && (!can_prepare_agents(j, &base, &new, offscreen_paused)
+                    || !can_prepare_cold_banks(j, &base, &new, offscreen_paused))
+            {
                 return Some(file);
             }
             // (its assets cook on worker threads meanwhile)
@@ -973,6 +976,8 @@ fn serve(io: &mut Io, lab: &mut Lab, file: &Path, offscreen_paused: bool) -> Res
         let loan = job.isolated_agents(paused)?;
         anyhow::ensure!(can_prepare_agents(&v, &job.base, &job.new, paused),
             "shot_agents needs explicit timing=false and captures=[]");
+        anyhow::ensure!(can_prepare_cold_banks(&v, &job.base, &job.new, paused),
+            "shot_cold_camera_banks needs matched recut and isolated paused stills");
         Ok((job, loan))
     });
     let (name, exit_after, outcome) = match parsed {
@@ -989,8 +994,21 @@ fn serve(io: &mut Io, lab: &mut Lab, file: &Path, offscreen_paused: bool) -> Res
             let host_clock = io.props.clock();
             let gpu_clock = io.renderer.props.get().map(|p| p.phase());
             lab.shot_calendar = loan.then(eo_look::sun::calendar_clock);
-            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_job(io, lab, &job, &out, loan)))
+            let mut r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_job(io, lab, &job, &out, loan)))
                 .unwrap_or_else(|p| Err(anyhow!("panic: {}", p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default())));
+            // The side's toggles are still installed, including on errors and
+            // unwinds. Retire its camera ballot before the held view resumes.
+            if matches!(paired_shot_cold_banks(&job.base, &job.new), Ok(true))
+                && eo_render::lab::toggle("shot_cold_camera_banks").as_deref() == Some("1")
+            {
+                let retired = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    finish_cold_banks(io.renderer)
+                })).unwrap_or(false);
+                if !retired {
+                    let prior = r.as_ref().err().map(|e| format!("{e:#}"));
+                    r = Err(anyhow!("cold camera bank teardown failed; previous error: {prior:?}"));
+                }
+            }
             if loan {
                 io.props.reset_shot_parking(io.agents.occupied_stalls());
             }
@@ -1651,6 +1669,29 @@ fn can_prepare_agents(v: &Value, base: &Side, new: &Side, paused: bool) -> bool 
 // The first side follows the live look. The second follows the last
 // camera on the first side. Request the same ordinary history cut on
 // both boundaries without rewinding a frame counter or adding a draw.
+fn paired_shot_cold_banks(base: &Side, new: &Side) -> Result<bool> {
+    match (base.toggles.get("shot_cold_camera_banks").map(String::as_str),
+           new.toggles.get("shot_cold_camera_banks").map(String::as_str)) {
+        (None, None) | (Some("0"), Some("0")) => Ok(false),
+        (Some("1"), Some("1")) => Ok(true),
+        _ => bail!("shot_cold_camera_banks requires identical 0 or 1 values on both sides"),
+    }
+}
+
+fn can_prepare_cold_banks(v: &Value, base: &Side, new: &Side, paused: bool) -> bool {
+    match paired_shot_cold_banks(base, new) {
+        Ok(false) => true,
+        Err(_) => false,
+        Ok(true) => matches!(paired_shot_agents(base, new), Ok(true))
+            && matches!(paired_shot_recut(base, new), Ok(true))
+            && can_prepare_agents(v, base, new, paused),
+    }
+}
+
+fn finish_cold_banks(renderer: &Renderer) -> bool {
+    renderer.cluster_draw.as_ref().is_some_and(|c| c.lab_finish_cold_camera_banks())
+}
+
 fn paired_shot_recut(base: &Side, new: &Side) -> Result<bool> {
     match (base.toggles.get("shot_recut").map(String::as_str), new.toggles.get("shot_recut").map(String::as_str)) {
         (None, None) | (Some("0"), Some("0")) => Ok(false),
@@ -1670,6 +1711,13 @@ fn run_job(io: &mut Io, lab: &mut Lab, job: &Job, out: &Path, isolated: bool) ->
         )?)
     } else { None };
     let recut = paired_shot_recut(&job.base, &job.new)?;
+    let cold_banks = paired_shot_cold_banks(&job.base, &job.new)?;
+    if cold_banks {
+        anyhow::ensure!(isolated && recut && job.shots.is_some() && job.clip.is_none()
+            && crate::last_switch("capture-lock") == Some(true)
+            && crate::last_switch("sync-capture") == Some(true),
+            "shot_cold_camera_banks requires isolated fixed, locked, recut stills");
+    }
     if recut {
         anyhow::ensure!(job.shots.is_some(), "shot_recut requires a shots file");
         anyhow::ensure!(std::env::var("EO_SHOT_FRAMES").ok().and_then(|s| s.parse::<usize>().ok()).is_some_and(|n| n > 0),
@@ -1825,6 +1873,11 @@ fn run_job(io: &mut Io, lab: &mut Lab, job: &Job, out: &Path, isolated: bool) ->
                     anyhow::ensure!(!recut, "missing shot_recut on {tag}");
                 }
             }
+            if side.toggles.contains_key("shot_cold_camera_banks") {
+                let selected = eo_render::lab::toggle("shot_cold_camera_banks");
+                anyhow::ensure!(selected.as_deref() == Some(if cold_banks { "1" } else { "0" }),
+                    "shot_cold_camera_banks override missing or different on {tag}");
+            }
             if side.toggles.contains_key("shot_agents") {
                 let selected = eo_render::lab::toggle("shot_agents");
                 anyhow::ensure!(selected.as_deref() == Some(if isolated { "1" } else { "0" }),
@@ -1844,6 +1897,13 @@ fn run_job(io: &mut Io, lab: &mut Lab, job: &Job, out: &Path, isolated: bool) ->
                 lab.in_time()?;
             } else {
                 super::shots::run(&mut shots_io(io), mode, &dir)?;
+            }
+            // The shot sidecar and its device receipts have all been saved.
+            // Retire the base's camera feedback before selecting a new side;
+            // the final side and any errors are handled before host restore.
+            if cold_banks && tag == "base" {
+                anyhow::ensure!(finish_cold_banks(io.renderer),
+                    "cold camera bank teardown failed before switching sides");
             }
             evidence.push(json!({ "kind": kind, "side": tag, "dir": dir }));
         }
@@ -1939,6 +1999,27 @@ mod tests {
         j.captures.push(Cap { seg: 0, frame: 0, eye: None, target: None, fov: None,
             place_agents: true, aim_car: None, label: None });
         assert!(j.isolated_agents(true).is_err());
+    }
+
+    #[test]
+    fn shot_cold_camera_banks_requires_matching_isolated_paused_recuts() {
+        let side = |banks: &str, agents: &str, recut: &str| Side::parse(Some(&json!({
+            "toggles":{"shot_cold_camera_banks":banks,"shot_agents":agents,"shot_recut":recut}
+        }))).unwrap();
+        let off = side("0", "0", "0");
+        let on = side("1", "1", "1");
+        let no_isolate = side("1", "0", "1");
+        let no_recut = side("1", "1", "0");
+        let request = json!({"shots":"poses.json","timing":false,"captures":[]});
+        assert!(can_prepare_cold_banks(&request, &off, &off, false));
+        assert!(can_prepare_cold_banks(&request, &on, &on, true));
+        assert!(!can_prepare_cold_banks(&request, &on, &on, false));
+        assert!(!can_prepare_cold_banks(&request, &off, &on, true));
+        assert!(!can_prepare_cold_banks(&request, &no_isolate, &no_isolate, true));
+        assert!(!can_prepare_cold_banks(&request, &no_recut, &no_recut, true));
+        let mut clip = request.clone();
+        clip["clip"] = json!("clip.json");
+        assert!(!can_prepare_cold_banks(&clip, &on, &on, true));
     }
 
     #[test]

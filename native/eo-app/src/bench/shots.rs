@@ -279,6 +279,11 @@ const STALE_PUMPS_MAX: usize = 2000;
 /// shot before left resident: where the view wants more than the kit arena holds, the packs that
 /// fit are the ones that arrived first, and a street tile that arrives while another still owns
 /// its decal slot is drawn without its decals.
+fn cold_camera_banks_requested() -> bool {
+    eo_render::lab::enabled()
+        && eo_render::lab::toggle("shot_cold_camera_banks").as_deref() == Some("1")
+}
+
 fn capture_lock() -> bool {
     crate::last_switch("capture-lock").unwrap_or(false)
 }
@@ -1387,7 +1392,7 @@ impl Io<'_> {
 
     /// Draw until the temporal resolve has converged under the static camera, then write the PNG.
     fn converge_and_write(
-        &self, cam: &Camera, png: &Path, capture_fig: bool,
+        &self, cam: &Camera, png: &Path, capture_fig: bool, deadline: Option<Instant>,
     ) -> Result<(Value, Option<Value>, Option<Value>)> {
         // the frames start at one fixed frame phase (the TAA jitter, the frame-seeded
         // noise), as bench.rs's captures do: the settle before them draws as many
@@ -1404,6 +1409,17 @@ impl Io<'_> {
         // rule only reports whether the last comparison held.
         let fixed = std::env::var("EO_SHOT_FRAMES").ok().and_then(|v| v.parse::<usize>().ok())
             .map(|n| n.clamp(TAA_MIN_FRAMES + 3 * TAA_STEP, TAA_MAX_FRAMES) / TAA_STEP * TAA_STEP);
+        let cold_requested = cold_camera_banks_requested();
+        if cold_requested {
+            anyhow::ensure!(capture_lock() && fixed.is_some()
+                && eo_render::lab::toggle("shot_recut").as_deref() == Some("1")
+                && self.renderer.planet_scene().is_none(),
+                "shot_cold_camera_banks requires a fixed, locked, recut city still");
+        }
+        let mut cold_reset = None;
+        let mut cold_fences = Vec::new();
+        let mut cold_reset_ms = 0.;
+        let mut cold_fence_ms = 0.;
         // Shared GPU lease only around the shot's GPU render/convergence frames (zero lock
         // during CPU world load and streaming settle; multiple captures still run in parallel).
         eo_render::gpu_turn::take_shared()?;
@@ -1433,6 +1449,25 @@ impl Io<'_> {
         let mut skin_receipt = None;
         let mut sample = None;
         let res = (|| -> Result<(crate::display::Frame, usize, Option<&'static str>, (f64, f64), Vec<(usize, f64, f64)>, Option<f64>, Value)> {
+            let mut cold_previous = None;
+            if cold_requested {
+                anyhow::ensure!(deadline.is_none_or(|end| Instant::now() < end),
+                    "cold camera bank shot exceeded its deadline before reset");
+                let start = Instant::now();
+                // Settle has already finished. Do not admit camera banks
+                // during variable pack-loading or CPU settle iterations.
+                let reset = clusters.context("cold camera bank shot requires Nanite")?
+                    .lab_cold_camera_banks(&self.ctx.queue)
+                    .context("cold camera bank reset unavailable")?;
+                anyhow::ensure!(reset["active_banks"] == 0
+                    && reset["static_resident_before"] == reset["static_resident_after"]
+                    && reset["retired_through"] == reset["submitted_serial"],
+                    "camera bank reset incomplete: {reset}");
+                cold_previous = Some(reset["submitted_serial"].as_u64()
+                    .context("cold camera bank reset omitted the serial")?);
+                cold_reset = Some(reset);
+                cold_reset_ms = start.elapsed().as_secs_f64() * 1000.;
+            }
             let mut frames = 0;
             let mut prev: Option<Vec<u8>> = None;
             let mut last = (f64::NAN, f64::NAN);
@@ -1499,6 +1534,19 @@ impl Io<'_> {
                         sample = Some(self.renderer.sample_shot_city((frames + 1) as u64, render));
                     } else {
                         render();
+                    }
+                    if let Some(previous) = cold_previous {
+                        let start = Instant::now();
+                        let fence = clusters.expect("checked at cold reset")
+                            .lab_cold_camera_feedback(self.ctx, previous)
+                            .context("cold camera bank feedback unavailable")?;
+                        cold_fence_ms += start.elapsed().as_secs_f64() * 1000.;
+                        anyhow::ensure!(fence["valid"] == true, "invalid cold bank frame {}: {fence}", frames + 1);
+                        cold_previous = Some(fence["submitted"].as_u64()
+                            .context("cold camera bank feedback omitted the serial")?);
+                        cold_fences.push(fence);
+                        anyhow::ensure!(deadline.is_none_or(|end| Instant::now() < end),
+                            "cold camera bank shot exceeded its deadline after frame {}", frames + 1);
                     }
                     if candidate {
                         let requested = self.renderer.look.options.water_features & eo_render::water::FEAT_PPR != 0;
@@ -1614,6 +1662,10 @@ impl Io<'_> {
                 scene_light["water_mask"] = rec;
                 std::fs::write(png.with_extension("scene.json"), serde_json::to_string_pretty(&scene_light)?)?;
             }
+            if cold_requested {
+                anyhow::ensure!(fixed == Some(frames) && cold_fences.len() == frames,
+                    "cold camera bank frame count does not match the fixed shot");
+            }
             Ok((img, frames, converged, last, trace, meter_gap, scene_light))
         })();
         // Keep the final counter and candidate copies on the same GPU turn as the shot.
@@ -1644,6 +1696,16 @@ impl Io<'_> {
         }
         if let Some(skin) = skin_receipt {
             receipt["portrait_skin"] = skin;
+        }
+        if let Some(reset) = cold_reset {
+            receipt["camera_bank_cold_start"] = json!({
+                "schema": "shot-camera-bank-cold-v1",
+                "reset": reset,
+                "frames": frames,
+                "feedback": cold_fences,
+                "reset_ms": cold_reset_ms,
+                "feedback_wait_ms": cold_fence_ms,
+            });
         }
         if let Some(atlas) = atlas_receipt {
             receipt["local_shadow_atlas"] = atlas;
@@ -2419,6 +2481,11 @@ fn shoot_held(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path,
         io.agents.keep_focus(crate::agents::AgentRuntime::focus_of(cam.eye, cam.forward()), io.renderer.look.time_of_day());
     }
     let settle = io.settle_until(&cam, timeout_s, deadline)?;
+    if cold_camera_banks_requested() {
+        anyhow::ensure!(settle["settled"] == true && settle["stale_left"] == 0
+            && settle["lock"]["locked"] == true && settle["lock"]["flushed"] == true,
+            "cold camera bank capture requires a fully settled locked pack state: {settle}");
+    }
     let mut traffic = None;
     if shot.agent_steps.is_some() || deadline.is_some() {
         if let Some(end) = deadline {
@@ -2489,7 +2556,7 @@ fn shoot_held(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path,
     io.renderer.photo_mode.set(shot.photo); // photo mode's pipeline (None: as before)
     let rt_before = rt_frame_counts(io.renderer); // the traced passes' counters before the shot's own frames
     let capture_fig = io.args.props2.fig_assembly && shot.info.contains_key("shots_file");
-    let result = io.converge_and_write(&cam, &png, capture_fig);
+    let result = io.converge_and_write(&cam, &png, capture_fig, deadline);
     io.renderer.photo_mode.set(None);
     let (mut taa, fig, kit_sources) = result?;
     let winning_frame = taa["frames"].as_u64();
