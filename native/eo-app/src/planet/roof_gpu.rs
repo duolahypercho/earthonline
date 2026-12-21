@@ -206,7 +206,11 @@ fn compare(
     assert_ne!(code & cc0::MEMBRANE_ROOF_BIT, 0);
     let write = |value: u32| ctx.queue.write_buffer(&mats, offset + 28, &(value as f32).to_le_bytes());
     let off = code & !cc0::MEMBRANE_ROOF_BIT;
-    let read = |r: &mut Renderer, label: &str| capture(ctx, r, &face.scene, &camera, label);
+    let read = |r: &mut Renderer, label: &str| {
+        // Keep the same grain and lighting phase across the material and rollback frames.
+        r.look.align_frame_phase(eo_render::CAPTURE_PHASE_PERIOD);
+        capture(ctx, r, &face.scene, &camera, label)
+    };
     // No VT pump or scene change across the comparison. The row-off arm
     // isolates the material branch. Separate tests cover shader specialization.
     let _ = read(renderer, "membrane-warm")?;
