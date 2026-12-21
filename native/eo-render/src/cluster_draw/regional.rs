@@ -457,3 +457,4 @@ mod tests {
         assert!(!gpu.copy_evidence(&mut enc, &read, 0, true));
     }
 }
+#[cfg(test)] mod raster;
