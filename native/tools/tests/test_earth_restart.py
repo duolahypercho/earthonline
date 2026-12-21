@@ -83,14 +83,180 @@ class Restarts(unittest.TestCase):
         self.assertNotIn("EO_COMPACT_AGENT_PIPELINES", self.host.env)
         self.assertEqual(swap.call_args.args[1]["values"], {**snap["values"], "rail_lighting": True})
 
+    def test_render_restart_waits_for_pending_full_pipeline(self):
+        self.host.command = [str(self.program), "--play"]
+        self.host.env = {"EO_REQUIRE_FULL_AGENT_PIPELINES": "1"}
+        options = {"rail_lighting": {"control": "live", "configured": True}}
+        pending = {"rendering": {"options": options, "agents": None}}
+        ready = {"rendering": {"options": options, "agents": {"pipeline": "full"}}}
+        snap = game.save_scene(self.home, self.scene)
+        clock = [0.0]
+
+        def sleep(seconds):
+            self.assertTrue((self.home / "ab/hold").exists())
+            self.assertEqual(self.host.env["EO_REQUIRE_FULL_AGENT_PIPELINES"], "1")
+            clock[0] += seconds
+
+        with patch.object(self.host, "ask", side_effect=[ready, pending, pending, ready]) as ask, \
+             patch.object(self.host, "save", return_value=snap), patch.object(self.host, "swap") as swap, \
+             patch.object(game.time, "monotonic", side_effect=lambda: clock[0]), \
+             patch.object(game.time, "sleep", side_effect=sleep) as pause:
+            result = self.host.configure_rendering({"launch": "one", "render_flags": {"rail_lighting": True}, "require_full": True})
+        self.assertEqual(result["state"], "applied")
+        self.assertEqual(swap.call_count, 1)
+        self.assertEqual(swap.call_args.args[1]["values"], {**snap["values"], "rail_lighting": True})
+        self.assertEqual([c.args[2] for c in ask.call_args_list[1:]], [330.0, 329.0, 328.0])
+        self.assertEqual([c.args[0] for c in pause.call_args_list], [1.0, 1.0])
+        self.assertFalse((self.home / "ab/hold").exists())
+
+    def test_render_restart_rolls_back_attachment_timeout(self):
+        self.host.command = [str(self.program), "--play"]
+        self.host.env = {"EO_REQUIRE_FULL_AGENT_PIPELINES": "1"}
+        old = list(self.host.command)
+        old_env = dict(self.host.env)
+        pending = {"rendering": {"options": {}, "agents": None}}
+        snap = game.save_scene(self.home, self.scene)
+        clock = [0.0]
+
+        def sleep(seconds):
+            self.assertTrue((self.home / "ab/hold").exists())
+            clock[0] += seconds
+
+        with patch.object(self.host, "ask", return_value=pending) as ask, \
+             patch.object(self.host, "save", return_value=snap), patch.object(self.host, "swap"), \
+             patch.object(self.host, "stop") as stop, patch.object(self.host, "start") as start, \
+             patch.object(self.host, "restore") as restore, patch.object(game, "FULL_AGENT_ATTACH_WAIT_S", 2.0), \
+             patch.object(game.time, "monotonic", side_effect=lambda: clock[0]), \
+             patch.object(game.time, "sleep", side_effect=sleep) as pause:
+            result = self.host.configure_rendering({"launch": "one", "render_flags": {}, "require_full": True})
+        self.assertEqual(result["state"], "rejected")
+        self.assertIn("did not attach before the deadline", result["error"])
+        self.assertEqual([c.args[2] for c in ask.call_args_list[1:]], [2.0, 1.0])
+        self.assertEqual([c.args[0] for c in pause.call_args_list], [1.0, 1.0])
+        self.assertEqual(self.host.command, old)
+        self.assertEqual(self.host.env, old_env)
+        stop.assert_called_once_with()
+        start.assert_called_once_with(resume=True)
+        restore.assert_called_once_with(snap)
+        self.assertFalse((self.home / "ab/hold").exists())
+
+    def test_required_full_wait_rejects_late_reply(self):
+        clock = [0.0]
+        ready = {"rendering": {"options": {}, "agents": {"pipeline": "full"}}}
+
+        def ask(*_):
+            clock[0] = 2.0
+            return ready
+
+        with patch.object(self.host, "ask", side_effect=ask), \
+             patch.object(game, "FULL_AGENT_ATTACH_WAIT_S", 2.0), \
+             patch.object(game.time, "monotonic", side_effect=lambda: clock[0]), \
+             patch.object(game.time, "sleep") as pause:
+            with self.assertRaisesRegex(ValueError, "did not attach before the deadline"):
+                self.host.restarted_rendering(True)
+        pause.assert_not_called()
+
+    def test_required_full_wait_stops_on_restarted_game_exit(self):
+        pending = {"rendering": {"options": {}, "agents": None}}
+        self.host.proc.poll.side_effect = [None, None, 0]
+        with patch.object(self.host, "ask", return_value=pending) as ask, \
+             patch.object(game.time, "sleep") as pause:
+            with self.assertRaisesRegex(ValueError, "the restarted game exited"):
+                self.host.restarted_rendering(True)
+        ask.assert_called_once()
+        pause.assert_called_once_with(1.0)
+
+    def test_render_restart_does_not_wait_for_optional_agents(self):
+        self.host.command = [str(self.program), "--play"]
+        self.host.env = {"EO_REQUIRE_FULL_AGENT_PIPELINES": "1"}
+        pending = {"rendering": {"options": {}, "agents": None}}
+        snap = game.save_scene(self.home, self.scene)
+        with patch.object(self.host, "ask", return_value=pending) as ask, \
+             patch.object(self.host, "save", return_value=snap), patch.object(self.host, "swap") as swap, \
+             patch.object(game.time, "sleep") as pause:
+            result = self.host.configure_rendering({"launch": "one", "render_flags": {}, "require_full": False})
+        self.assertEqual(result["state"], "applied")
+        self.assertNotIn("EO_REQUIRE_FULL_AGENT_PIPELINES", self.host.env)
+        self.assertEqual([c.args[2] for c in ask.call_args_list], [330, 10])
+        swap.assert_called_once()
+        pause.assert_not_called()
+
+    def check_attachment_rollback(self, reply, *, exited=False):
+        pair = ("--rt-reflect", "--no-rt-reflect")
+        self.host.launch = "one"
+        self.host.command = [str(self.program), "--play", pair[1]]
+        self.host.render_overrides = {pair: pair[1]}
+        self.host.env = {"EO_COMPACT_AGENT_PIPELINES": "1"}
+        original = list(self.host.command), dict(self.host.env), dict(self.host.render_overrides)
+        snap = game.save_scene(self.home, self.scene)
+        before = {"rendering": {"options": {
+            "lighting.rt_reflect": {"control": "launch", "switches": list(pair)}
+        }}}
+
+        def swapped(*_):
+            self.host.launch = "candidate"
+            self.assertEqual(self.host.command[-1], pair[0])
+            self.assertEqual(self.host.env.get("EO_REQUIRE_FULL_AGENT_PIPELINES"), "1")
+
+        def recovered(*, resume):
+            self.assertTrue(resume)
+            self.assertEqual((self.host.command, self.host.env, self.host.render_overrides), original)
+            self.host.launch = "recovered"
+
+        if exited:
+            # Alive before ask, exited by the time the full reply arrives.
+            self.host.proc.poll.side_effect = [None, 0, 0]
+        with patch.object(self.host, "ask", side_effect=[before, reply]) as ask, \
+             patch.object(self.host, "save", return_value=snap), \
+             patch.object(self.host, "swap", side_effect=swapped) as swap, \
+             patch.object(self.host, "stop") as stop, \
+             patch.object(self.host, "start", side_effect=recovered) as start, \
+             patch.object(self.host, "restore") as restore, \
+             patch.object(game.time, "sleep", side_effect=AssertionError("only explicit null may wait")):
+            result = self.host.configure_rendering({"launch": "one", "require_full": True,
+                                                    "render_flags": {"lighting.rt_reflect": True}})
+        self.assertEqual(result["state"], "rejected")
+        self.assertIn("The full agent pipeline did not attach", result["error"])
+        self.assertEqual(result["launch"], "recovered")
+        self.assertEqual(ask.call_count, 2)
+        swap.assert_called_once()
+        if exited:
+            stop.assert_not_called()
+        else:
+            stop.assert_called_once_with()
+        start.assert_called_once_with(resume=True)
+        restore.assert_called_once_with(snap)
+        self.assertFalse((self.home / "ab/hold").exists())
+
+    def test_required_full_rolls_back_malformed_or_contradictory_reply(self):
+        full = {"pipeline": "full"}
+        options = {"lighting.rt_reflect": {"configured": True}}
+        for bad in (None, [], {}, TypeError("bad transport record"),
+                    {"rendering": None}, {"rendering": []}, {"rendering": {"options": options}},
+                    {"rendering": {"agents": full, "options": None}},
+                    {"rendering": {"agents": full, "options": {"lighting.rt_reflect": False}}},
+                    {"rendering": {"agents": full, "options": options, "launch_switches": []}},
+                    {"rendering": {"agents": [], "options": options}},
+                    {"rendering": {"agents": {}, "options": options}},
+                    {"rendering": {"agents": {**full, "fallback_reason": "reduced"}, "options": options}}):
+            with self.subTest(reply=bad):
+                self.check_attachment_rollback(bad)
+
+    def test_required_full_rolls_back_exit_during_ready_reply(self):
+        self.check_attachment_rollback({"rendering": {
+            "agents": {"pipeline": "full", "fallback_reason": None},
+            "options": {"lighting.rt_reflect": {"configured": True}},
+        }}, exited=True)
+
     def test_render_restart_rolls_back_reduced_pipeline(self):
         self.host.command = [str(self.program), "--play"]
         old = list(self.host.command)
         features = {"rendering": {"options": {}, "agents": {"pipeline": "compact"}}}
         snap = game.save_scene(self.home, self.scene)
-        with patch.object(self.host, "ask", return_value=features), patch.object(self.host, "save", return_value=snap), patch.object(self.host, "swap"), patch.object(self.host, "stop"), patch.object(self.host, "start") as start, patch.object(self.host, "restore") as restore:
+        with patch.object(self.host, "ask", return_value=features), patch.object(self.host, "save", return_value=snap), patch.object(self.host, "swap"), patch.object(self.host, "stop"), patch.object(self.host, "start") as start, patch.object(self.host, "restore") as restore, patch.object(game.time, "sleep") as pause:
             result = self.host.configure_rendering({"launch": "one", "render_flags": {}, "require_full": True})
         self.assertEqual(result["state"], "rejected")
+        pause.assert_not_called()
         self.assertEqual(self.host.command, old)
         start.assert_called_once_with(resume=True)
         restore.assert_called_once_with(snap)

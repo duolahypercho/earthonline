@@ -23,6 +23,10 @@ COMPACT = ["--no-tunnels", "--no-structures", "--no-car-rt", "--no-car-finish", 
            "--no-rt-reflect", "--no-realtime-gi", "--no-soft-shadows", "--no-interior-volumes",
            "--no-people-capsules", "--no-night-photometry", "--no-cinematic-shaders"]
 
+# Full actor pipelines attach asynchronously after the resumed world can
+# already answer features. Use the same readiness budget as a render restart.
+FULL_AGENT_ATTACH_WAIT_S = 330.0
+
 PREVIEWS = {"watch", "reload", "preview_status", "preview_frame", "show_preview", "hide_preview", "unwatch"}
 RECORD = {"record_start", "record_status", "record_stop", "record_cancel"}
 
@@ -409,6 +413,55 @@ class Supervisor:
         finally:
             hold.unlink(missing_ok=True)
 
+    def restarted_rendering(self, require_full):
+        def features(wait_s):
+            # Keep malformed transport and feature records on the existing
+            # ValueError rollback path, including during optional restarts.
+            try:
+                reply = self.ask("earth_features", {}, wait_s)
+            except (KeyError, TypeError, AttributeError) as error:
+                raise ValueError("Malformed rendering reply") from error
+            rendering = reply.get("rendering") if isinstance(reply, dict) else None
+            if not isinstance(rendering, dict):
+                raise ValueError("Malformed rendering reply")
+            for entries in (rendering.get("options"), rendering.get("launch_switches", {})):
+                if not isinstance(entries, dict) or not all(isinstance(v, dict) for v in entries.values()):
+                    raise ValueError("Malformed rendering controls")
+            return rendering
+
+        if not require_full:
+            return features(10)
+
+        deadline = time.monotonic() + FULL_AGENT_ATTACH_WAIT_S
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ValueError("The full agent pipeline did not attach before the deadline")
+            if self.proc is None or self.proc.poll() is not None:
+                raise ValueError("The full agent pipeline did not attach: the restarted game exited")
+
+            # Bound acceptance even if a transport attempt finishes late.
+            try:
+                rendering = features(remaining)
+            except (OSError, ValueError) as error:
+                raise ValueError(f"The full agent pipeline did not attach: {error}") from error
+            if self.proc is None or self.proc.poll() is not None:
+                raise ValueError("The full agent pipeline did not attach: the restarted game exited")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ValueError("The full agent pipeline did not attach before the deadline")
+            # An explicit null is the sole pending state. Older full-pipeline
+            # replies may omit fallback_reason, but cannot name a fallback.
+            if "agents" not in rendering:
+                raise ValueError("The full agent pipeline did not attach: missing agents field")
+            agents = rendering["agents"]
+            if agents is not None:
+                if (isinstance(agents, dict) and agents.get("pipeline") == "full"
+                        and agents.get("fallback_reason") is None):
+                    return rendering
+                raise ValueError("The full agent pipeline did not attach")
+            time.sleep(min(1.0, remaining))
+
     def configure_rendering(self, config):
         hold = self.home / "ab" / "hold"
         if hold.parent.is_dir():
@@ -446,9 +499,7 @@ class Supervisor:
             self.command, self.env, self.render_overrides = command, env, overrides
             changed = True
             self.swap("render configuration", desired)
-            rendering = self.ask("earth_features", {}, 10)["rendering"]
-            if config.get("require_full") and (rendering.get("agents") or {}).get("pipeline") != "full":
-                raise ValueError("The full agent pipeline did not attach")
+            rendering = self.restarted_rendering(config.get("require_full"))
             options = rendering["options"]
             launch_switches = rendering.get("launch_switches", {})
             launch_only = []
