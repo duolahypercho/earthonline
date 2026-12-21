@@ -94,6 +94,10 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
         "fallback_reason": agents.compact_pipeline_reason(),
         "rt_wardrobe_upload": agents.rt_wardrobe_upload(),
         "people_wardrobe_upload": agents.hero().and_then(|h| h.wardrobe_upload()),
+        "hero_light_field_receivers": agents.hero().map(|h| {
+            let [skin, eyes] = h.light_field_receivers_ready();
+            json!({ "skin_and_cloth": skin, "opaque_eyes": eyes })
+        }),
         "rail_reflection_shader": agents.rail_reflection_shader(),
         "car_receiver_ready": agents.car_receiver_ready(),
         "people_receiver_ready": agents.people_receiver_ready(),
@@ -311,6 +315,10 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
         json!("--light-field-posed-receivers, two connected probes and an aligned inward posed blocker");
     status["launch_switches"]["light-field-pose-coverage"]["specialized"] =
         json!(renderer.light_field_pose_coverage());
+    status["launch_switches"]["hero-light-field-receivers"]["requires"] =
+        json!(["--lf-phase-correct", "--gi-visibility", "dedicated hero pipeline", "ordinary non-PT view"]);
+    status["launch_switches"]["hero-light-field-receivers"]["specialized"] =
+        json!(renderer.agents.get().and_then(|a| a.hero()).is_some_and(|h| h.light_field_receivers_ready()[0]));
     status["launch_switches"]["lf-phase-correct"]["requires"] =
         json!(["--light-field", "--radiance-cache", "--rt-gi", "ray queries"]);
     status["launch_switches"]["lf-phase-correct"]["specialized"] =

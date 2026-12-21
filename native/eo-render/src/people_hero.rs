@@ -34,7 +34,9 @@ use wgpu::util::DeviceExt;
 mod inset;
 mod wardrobe;
 mod skin_sample;
+mod field_receivers;
 pub use skin_sample::PortraitSkinSample;
+pub use field_receivers::SWITCHES as HERO_LIGHT_FIELD_RECEIVER_SWITCHES;
 
 /// Maximum LOD0 hero characters processed per frame.
 pub const HERO_MAX_INSTANCES: usize = 64;
@@ -864,6 +866,7 @@ struct SsssTargets {
 /// The hero people's pipelines, made from their WGSL (`PeopleHeroGpu::new`, and again in the
 /// resident lab: `lab_pipes_build`).
 pub(crate) struct HeroPipes {
+    light_field_receivers: [bool; 2],
     morph_pipe: wgpu::ComputePipeline,
     gb_pipe: wgpu::ComputePipeline,
     shadow_pipe: wgpu::RenderPipeline,
@@ -1114,14 +1117,17 @@ pub fn hero_shader_sources(features: HeroPeopleFeatures, debug_ids: bool) -> Her
             "fn hero_inset_receiver(world: vec3<f32>, ng: vec3<f32>, slot: u32, globe: bool) -> f32 { return 1.0; }",
         ).to_string()
     };
+    let field_header = field_receivers::header(&header, debug_ids);
+    let receiver_header = field_header.as_deref().unwrap_or(&header);
     let cloth = wardrobe::source(features.people_wardrobe);
-    let skin_header = wardrobe::header(features.people_wardrobe, &header);
+    let skin_header = wardrobe::header(features.people_wardrobe, receiver_header);
     let ssss_raw = crate::wgsl!("people_hero_ssss.wgsl");
     HeroShaderSources {
+        light_field_receivers: field_header.is_some(),
         morph: crate::wgsl!("people_skin_morph.wgsl").to_string(),
         ground_bounce: format!("{}\n{}", crate::look::look_common_source(), crate::wgsl!("people_hero_ground_bounce.wgsl")),
         skin: format!("{skin_header}{inset}\n{cloth}\n{}\n{}", crate::wgsl!("people_hero_skin.wgsl"), ids_wrap(&[("hero_skin_fs", "hero_skin_eval")])),
-        eye: format!("{header}{inset}\nconst HEYE_SOURCE_CHART: bool = {};\n{}\n{}", features.eye_chart, crate::wgsl!("people_hero_eye.wgsl"), ids_wrap(&[("hero_eye_fs", "hero_eye_eval")])),
+        eye: format!("{receiver_header}{inset}\nconst HEYE_SOURCE_CHART: bool = {};\n{}\n{}", features.eye_chart, crate::wgsl!("people_hero_eye.wgsl"), ids_wrap(&[("hero_eye_fs", "hero_eye_eval")])),
         hair: format!(
             "{header}{}\n{}",
             crate::wgsl!("people_hero_hair.wgsl"),
@@ -1154,6 +1160,7 @@ pub(crate) fn hero_ambient_source() -> String {
 }
 
 pub struct HeroShaderSources {
+    pub light_field_receivers: bool,
     pub morph: String,
     pub ground_bounce: String,
     pub skin: String,
@@ -2979,6 +2986,10 @@ impl PeopleHeroGpu {
                 pipe
             });
             HeroPipes {
+                light_field_receivers: [
+                    sources.light_field_receivers,
+                    sources.light_field_receivers && eye_opaque_pipe.is_some(),
+                ],
                 morph_pipe,
                 gb_pipe,
                 shadow_pipe,
@@ -3078,6 +3089,13 @@ impl PeopleHeroGpu {
             claimed_agents: Mutex::new(Vec::new()),
             bytes: buf_bytes + tex_bytes + strand_bytes,
         })
+    }
+
+    /// Installed phase/depth-aware late receiver shader paths, in [skin, opaque eyes] order.
+    /// Lab pipeline swaps carry this metadata with the pipelines. Actual previous-surface
+    /// support is a per-fragment runtime decision.
+    pub fn light_field_receivers_ready(&self) -> [bool; 2] {
+        self.pipes.light_field_receivers
     }
 
     /// (the resident lab) The pipelines built again from the hero WGSL in force, over the
