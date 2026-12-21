@@ -72,6 +72,8 @@ fn cluster_real_cuts(ctx: &GpuContext, campus: &Path, berlin: &Path) -> Result<(
     assert!(renderer.planet_cluster_status().is_none());
     let save = std::env::var_os("EO_PLANET_TEST_FRAMES");
     let (width, height) = if save.is_some() { (1920, 1080) } else { (W, H) };
+    let matched_optics = std::env::var("EO_PLANET_CLUSTER_MATCHED_OPTICS").as_deref() == Ok("1");
+    let mut optics_ok = true;
     for (key, name, way) in [
         ("Digit6", "campus", 37526820),
         ("Digit7", "berlin", 1571120657),
@@ -114,13 +116,18 @@ fn cluster_real_cuts(ctx: &GpuContext, campus: &Path, berlin: &Path) -> Result<(
             ..cam
         };
         let poses = [cam, away, cam];
-        let _ = cluster_camera_frame(ctx, &mut renderer, &cam, width, height, None)?;
+        if matched_optics {
+            reset_cluster_optics(&renderer);
+        }
+        let seed = cluster_camera_frame(ctx, &mut renderer, &cam, width, height, None, matched_optics)?;
+        let indirect_seed = matched_optics.then_some(seed);
         let mut accelerated = Vec::new();
         let mut masks = Vec::new();
         for (at, camera) in poses.iter().enumerate() {
             let label = format!("{name}-regional-clusters-on-{at}");
             let frame = cluster_camera_frame(
                 ctx, &mut renderer, camera, width, height, save.as_ref().map(|_| label.as_str()),
+                matched_optics,
             )?;
             let live = renderer.planet_cluster_status().unwrap();
             assert_eq!(live["active"], true, "{label}: {live}");
@@ -137,6 +144,19 @@ fn cluster_real_cuts(ctx: &GpuContext, campus: &Path, berlin: &Path) -> Result<(
         assert_ne!(masks[0], masks[1], "{name}: camera movement left the exact command mask unchanged");
         assert_eq!(masks[0], masks[2], "{name}: camera return retained stale command slots");
 
+        // Independent control: replay the seed and the first view on the
+        // same indirect owner after resetting the optical inputs, before
+        // the original geometry-only rollback.
+        if let Some(seed) = &indirect_seed {
+            reset_cluster_optics(&renderer);
+            let repeated_seed = cluster_camera_frame(ctx, &mut renderer, &cam, width, height, None, true)?;
+            optics_ok &= compare_cluster_optics(&format!("{name}-indirect-repeat-seed"), scene, seed, &repeated_seed);
+            let repeated = cluster_camera_frame(ctx, &mut renderer, &cam, width, height, None, true)?;
+            let (mask, _) = verify_regional_commands(scene, &repeated);
+            assert_eq!(mask, masks[0]);
+            optics_ok &= compare_cluster_optics(&format!("{name}-indirect-repeat-camera"), scene, &accelerated[0], &repeated);
+        }
+
         // Retain the cut across a discontinuous jump. The old camera is no
         // longer a readback source, even before the next update or encode.
         {
@@ -149,7 +169,7 @@ fn cluster_real_cuts(ctx: &GpuContext, campus: &Path, berlin: &Path) -> Result<(
             let retired = renderer.planet_cluster_status().unwrap();
             assert_eq!(retired["attached"], true);
             assert_eq!(retired["active"], false);
-            assert_eq!(retired["submissions"], poses.len() + 1);
+            assert_eq!(retired["submissions"], poses.len() + 1 + if matched_optics { 2 } else { 0 });
             assert_eq!(renderer.planet_cluster_evidence_bytes(false), Some(size));
             assert!(!renderer.copy_planet_cluster_evidence(&mut enc, &dst, 0, false));
         }
@@ -170,11 +190,21 @@ fn cluster_real_cuts(ctx: &GpuContext, campus: &Path, berlin: &Path) -> Result<(
         assert_eq!(state["requested"], false, "{name}: {state}");
         assert_eq!(state["attached"], false, "{name}: {state}");
         assert_eq!(state["active"], false, "{name}: {state}");
-        let _ = cluster_camera_frame(ctx, &mut renderer, &cam, width, height, None)?;
+        if matched_optics {
+            reset_cluster_optics(&renderer);
+        }
+        let seed = cluster_camera_frame(ctx, &mut renderer, &cam, width, height, None, matched_optics)?;
+        let direct_seed = if let Some(indirect_seed) = &indirect_seed {
+            optics_ok &= compare_cluster_optics(&format!("{name}-matched-seed"), direct, indirect_seed, &seed);
+            Some(seed)
+        } else { None };
+        drop(indirect_seed);
+        let mut direct_first = None;
         for (at, (camera, on)) in poses.iter().zip(accelerated).enumerate() {
             let label = format!("{name}-regional-clusters-off-{at}");
             let off = cluster_camera_frame(
                 ctx, &mut renderer, camera, width, height, save.as_ref().map(|_| label.as_str()),
+                matched_optics,
             )?;
             assert!(off.evidence.is_empty());
             assert_eq!(renderer.planet_cluster_status().unwrap()["active"], false);
@@ -187,6 +217,23 @@ fn cluster_real_cuts(ctx: &GpuContext, campus: &Path, berlin: &Path) -> Result<(
             eprintln!("{label}: {changed_ids} object/material-ID, {changed_depth} registered-depth and {changed_rgb} RGB pixel differences");
             assert_eq!(changed_ids, 0, "{label}: changed camera winners");
             assert_eq!(changed_depth, 0, "{label}: changed registered depth");
+            if matched_optics {
+                optics_ok &= compare_cluster_optics(&label, direct, &on, &off);
+                if at == 0 {
+                    direct_first = Some(off);
+                }
+            }
+        }
+        // Direct-route repeat control has the same reset and exactly the
+        // same two input frames as the indirect-route repeat.
+        if let (Some(seed), Some(first)) = (direct_seed, direct_first) {
+            reset_cluster_optics(&renderer);
+            let repeated_seed = cluster_camera_frame(ctx, &mut renderer, &cam, width, height, None, true)?;
+            assert!(repeated_seed.evidence.is_empty());
+            optics_ok &= compare_cluster_optics(&format!("{name}-direct-repeat-seed"), direct, &seed, &repeated_seed);
+            let repeated = cluster_camera_frame(ctx, &mut renderer, &cam, width, height, None, true)?;
+            assert!(repeated.evidence.is_empty());
+            optics_ok &= compare_cluster_optics(&format!("{name}-direct-repeat-camera"), direct, &first, &repeated);
         }
     }
     let old_scene = Arc::downgrade(&flight.active().scene);
@@ -198,7 +245,20 @@ fn cluster_real_cuts(ctx: &GpuContext, campus: &Path, berlin: &Path) -> Result<(
     assert!(old_scene.upgrade().is_none() && old_ground.upgrade().is_none());
     assert!(renderer.planet_cluster_status().is_none());
     assert!(renderer.planet_cluster_evidence_bytes(true).is_none());
+    ensure!(optics_ok, "matched optical parity or repeat control differed; inspect per-arm HDR/RGB counts");
     Ok(())
+}
+
+// The same reset protocol as the registered regional roof/CC0 proof.
+// Do not disable AO, shadows, material paths or any chosen sky features.
+fn reset_cluster_optics(renderer: &Renderer) {
+    renderer.invalidate_planet_history();
+    renderer.look.sky.set_clock(20., 0.);
+    renderer.look.align_frame_phase(eo_render::CAPTURE_PHASE_PERIOD);
+    renderer.lab_restart_frames();
+    assert_eq!(renderer.look.sky.world_time(), 20.);
+    assert_eq!(renderer.look.sky.frame_dt(), 0.);
+    assert_eq!(renderer.look.sky.frame_index() % eo_render::CAPTURE_PHASE_PERIOD, 0);
 }
 
 struct ClusterCameraFrame {
@@ -206,6 +266,51 @@ struct ClusterCameraFrame {
     ids: Vec<(u32, u32)>,
     depth: Vec<u32>,
     evidence: Vec<u32>,
+    // Optional diagnostic only, separate from the command ownership gates.
+    hdr: Option<Vec<u64>>,
+    optics: Option<serde_json::Value>,
+}
+
+fn compare_cluster_optics(label: &str, scene: &Scene, a: &ClusterCameraFrame, b: &ClusterCameraFrame) -> bool {
+    let a_hdr = a.hdr.as_ref().expect("missing first HDR receipt");
+    let b_hdr = b.hdr.as_ref().expect("missing second HDR receipt");
+    assert_eq!(a.ids.len(), b.ids.len());
+    assert_eq!(a.ids.len(), a_hdr.len());
+    assert_eq!(a_hdr.len(), b_hdr.len());
+    assert_eq!(a.rgba.len(), b.rgba.len());
+    assert_eq!(a.rgba.len(), a.ids.len() * 4);
+    let same_state = a.optics.is_some() && a.optics == b.optics;
+    // Counts in opaque Kit, glass Kit, and unregistered terrain/sky pixels.
+    let mut hdr_changed = [0usize; 3];
+    let mut rgb_changed = [0usize; 3];
+    let mut max_rgb_delta = [0u8; 3];
+    let mut pixels = [0usize; 3];
+    let rgb_mask = 0x0000_ffff_ffff_ffffu64;
+    for (i, &(id, _)) in a.ids.iter().enumerate() {
+        let class = if id == u32::MAX { 2 } else {
+            usize::from(is_glass_part(&scene.buildings.objects[id as usize]))
+        };
+        pixels[class] += 1;
+        for word in [a_hdr[i], b_hdr[i]] {
+            assert!((0..3).all(|c| ((word >> (16 * c)) as u16 & 0x7c00) != 0x7c00),
+                "{label}: nonfinite HDR sample");
+        }
+        hdr_changed[class] += usize::from((a_hdr[i] & rgb_mask) != (b_hdr[i] & rgb_mask));
+        let delta = (0..3).map(|c| a.rgba[i*4+c].abs_diff(b.rgba[i*4+c])).max().unwrap();
+        rgb_changed[class] += usize::from(delta > 0);
+        max_rgb_delta[class] = max_rgb_delta[class].max(delta);
+    }
+    let same_ids = a.ids == b.ids;
+    let same_depth = a.depth == b.depth;
+    eprintln!("{label} optical parity {}",
+        serde_json::json!({
+            "pixel_classes":["opaque","glass","terrain_or_sky"],"pixels":pixels,
+            "hdr_rgb_bit_differences":hdr_changed,"rgb8_differences":rgb_changed,
+            "max_rgb8_channel_delta":max_rgb_delta,"same_ids":same_ids,
+            "same_full_depth":same_depth,"matched_optical_state":same_state,
+            "first":a.optics,"second":b.optics,
+        }));
+    same_state && same_ids && same_depth && hdr_changed == [0; 3] && rgb_changed == [0; 3]
 }
 
 fn cluster_camera_frame(
@@ -215,6 +320,7 @@ fn cluster_camera_frame(
     width: u32,
     height: u32,
     label: Option<&str>,
+    matched_optics: bool,
 ) -> Result<ClusterCameraFrame> {
     let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
     let texture = |format| ctx.device.create_texture(&wgpu::TextureDescriptor {
@@ -229,9 +335,11 @@ fn cluster_camera_frame(
     let depth = texture(eo_render::DEPTH_FORMAT);
     let plane = u64::from(width) * u64::from(height) * 4;
     let evidence_bytes = renderer.planet_cluster_evidence_bytes(true).unwrap_or(0);
+    let hdr_bytes = if matched_optics { 2 * plane } else { 0 };
+    let evidence_offset = 4 * plane + hdr_bytes;
     let buffer = ctx.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("regional camera and exact commands"),
-        size: 4 * plane + evidence_bytes,
+        size: evidence_offset + evidence_bytes,
         usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
@@ -244,7 +352,7 @@ fn cluster_camera_frame(
         &depth.create_view(&Default::default()), Some(&ids.create_view(&Default::default())), None,
     );
     assert_eq!(
-        renderer.copy_planet_cluster_evidence(&mut enc, &buffer, 4 * plane, true),
+        renderer.copy_planet_cluster_evidence(&mut enc, &buffer, evidence_offset, true),
         evidence_bytes != 0,
     );
     for (t, offset, bpp) in [
@@ -261,11 +369,37 @@ fn cluster_camera_frame(
             },
         }, size);
     }
+    if matched_optics {
+        let hdr = renderer.look.hdr_target(width, height);
+        assert_eq!(hdr.texture().format(), eo_render::look::HDR_FORMAT);
+        enc.copy_texture_to_buffer(hdr.texture().as_image_copy(), wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 4 * plane, bytes_per_row: Some(width * 8), rows_per_image: Some(height),
+            },
+        }, size);
+    }
     ctx.queue.submit([enc.finish()]);
     let bytes = eo_render::read_mapped(ctx, &buffer)?;
     let (rgba, data) = bytes.split_at(plane as usize);
     let (ids, data) = data.split_at(2 * plane as usize);
-    let (depth, evidence) = data.split_at(plane as usize);
+    let (depth, data) = data.split_at(plane as usize);
+    let (hdr, evidence) = data.split_at(hdr_bytes as usize);
+    let optics = matched_optics.then(|| {
+        let sky = &renderer.look.sky;
+        let status = sky.lighting_state();
+        let (vp, eye, forward, fov) = renderer.look.current_camera().expect("no submitted camera");
+        serde_json::json!({
+            "hour":renderer.look.time_of_day(),"world_s":sky.world_time(),"dt":sky.frame_dt(),
+            "phase":sky.frame_index() % eo_render::CAPTURE_PHASE_PERIOD,
+            "jitter":sky.jitter(),"drawn_exposure":sky.drawn_exposure(),
+            "history_valid":status["history_valid"],"history_frames":status["history_frames"],
+            "cpu_meter_read":status["cpu_meter_read"],"camera":status["camera"],
+            "ao_target":renderer.look.ao_target_views().is_some(),
+            "ssr":sky.options().ssr,"any_post":sky.options().any_post(),
+            "view_proj_cols":vp.to_cols_array_2d(),"eye":eye.to_array(),"forward":forward.to_array(),"fov_rad":fov,
+        })
+    });
     if let (Some(label), Some(dir)) = (label, std::env::var_os("EO_PLANET_TEST_FRAMES")) {
         std::fs::create_dir_all(&dir)?;
         let file = std::fs::File::create(Path::new(&dir).join(format!("{label}.png")))?;
@@ -281,6 +415,8 @@ fn cluster_camera_frame(
         )).collect(),
         depth: bytemuck::pod_collect_to_vec(depth),
         evidence: bytemuck::pod_collect_to_vec(evidence),
+        hdr: matched_optics.then(|| bytemuck::pod_collect_to_vec(hdr)),
+        optics,
     })
 }
 
