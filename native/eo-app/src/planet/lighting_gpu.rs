@@ -286,6 +286,7 @@ fn compare_cluster_optics(label: &str, scene: &Scene, a: &ClusterCameraFrame, b:
     let mut max_rgb_delta = [0u8; 3];
     let mut pixels = [0usize; 3];
     let rgb_mask = 0x0000_ffff_ffff_ffffu64;
+    let mut examples = Vec::new();
     for (i, &(id, _)) in a.ids.iter().enumerate() {
         let class = if id == u32::MAX { 2 } else {
             usize::from(is_glass_part(&scene.buildings.objects[id as usize]))
@@ -299,6 +300,13 @@ fn compare_cluster_optics(label: &str, scene: &Scene, a: &ClusterCameraFrame, b:
         let delta = (0..3).map(|c| a.rgba[i*4+c].abs_diff(b.rgba[i*4+c])).max().unwrap();
         rgb_changed[class] += usize::from(delta > 0);
         max_rgb_delta[class] = max_rgb_delta[class].max(delta);
+        if examples.len() < 24 && (delta > 0 || (a_hdr[i] ^ b_hdr[i]) & rgb_mask != 0) {
+            let halves = |v: u64| [v as u16, (v >> 16) as u16, (v >> 32) as u16];
+            examples.push(serde_json::json!({
+                "pixel":i, "id":a.ids[i], "depth":f32::from_bits(a.depth[i]),
+                "hdr":[halves(a_hdr[i]),halves(b_hdr[i])], "rgb8_delta":delta,
+            }));
+        }
     }
     let same_ids = a.ids == b.ids;
     let same_depth = a.depth == b.depth;
@@ -307,7 +315,7 @@ fn compare_cluster_optics(label: &str, scene: &Scene, a: &ClusterCameraFrame, b:
             "pixel_classes":["opaque","glass","terrain_or_sky"],"pixels":pixels,
             "hdr_rgb_bit_differences":hdr_changed,"rgb8_differences":rgb_changed,
             "max_rgb8_channel_delta":max_rgb_delta,"same_ids":same_ids,
-            "same_full_depth":same_depth,"matched_optical_state":same_state,
+            "same_full_depth":same_depth,"matched_optical_state":same_state,"examples":examples,
             "first":a.optics,"second":b.optics,
         }));
     same_state && same_ids && same_depth && hdr_changed == [0; 3] && rgb_changed == [0; 3]
