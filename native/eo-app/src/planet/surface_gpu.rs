@@ -283,6 +283,7 @@ fn compare_shared(
         runtime.release_backing(renderer);
         let status = renderer.planet_surface_status().unwrap();
         assert_eq!(status["surveyed_paths"]["scans"][0]["last_bound"], false);
+        assert_eq!(status["surveyed_paths"]["scans"][0]["backing"]["ready"], true);
         Ok(result)
     }).transpose()?;
     assert_shared_ground(renderer, true)?;
@@ -1281,7 +1282,7 @@ fn parking_probe(@builtin(global_invocation_id) id: vec3u) {
     let g = rt_geos[raw.instance_custom_data + raw.geometry_index];
     parking_hits[i] = vec4u(raw.instance_custom_data, raw.geometry_index, raw.primitive_index, g.kind & 255u);
     parking_hits[i + 1u] = vec4u(g.base_vertex, g.first_index, g.material, select(0u, 1u, lk_regional_view()));
-    let h = rt_hit_ex(o, d, 0.001, 6., false, 0.);
+    let h = rt_secondary_hit_ex(o, d, 0.001, 6., false, 0.);
     parking_hits[i + 2u] = bitcast<vec4u>(vec4f(h.albedo, h.rough));
     parking_hits[i + 3u] = bitcast<vec4u>(vec4f(h.n, h.t));
     parking_hits[i + 4u] = vec4u(bitcast<u32>(raw.t), h.flags, bitcast<u32>(h.metal), select(0u, 1u, h.hit));
@@ -1487,7 +1488,18 @@ fn compare_parking_trace(
     bay.check_binding(renderer, true)?;
     let scan = &status["published_scans"][0];
     assert_eq!(scan["name"], "clean_asphalt");
-    let expected: [f32; 4] = serde_json::from_value(scan["linear_rgb_and_roughness"].clone())?;
+    let emitted: [f32; 4] = serde_json::from_value(scan["linear_rgb_and_roughness"].clone())?;
+    // Read the pinned material independently of the renderer's publication
+    // path, so a misrouted scan cannot validate its own reported colour.
+    let def = eo_assets::cc0::MATERIAL_SETS.into_iter()
+        .find(|d| d.id == "clean_asphalt").context("registered asphalt source")?;
+    let cpu = eo_assets::virtual_texture::load_city_scan(
+        &eo_assets::cc0::root().unwrap_or_default(), &def, Some(cache), false,
+    )?;
+    assert!(cpu.cached && cpu.pageable() && !cpu.fallback);
+    let [r, g, b, rough, ..] = cpu.means;
+    let expected = [r, g, b, rough.clamp(0.65, 0.95)];
+    assert_eq!(emitted, expected, "secondary table differs from the verified asphalt pack");
     let mut changed = 0;
     let mut rough_changed = 0;
     for &i in &ground {
@@ -1734,6 +1746,10 @@ impl BayParking {
 
         // No fine upload or feedback retirement between these two draws.
         assert_eq!(reference["cache"]["generation"], initial["cache"]["generation"]);
+        assert!(reference["cache"]["uploaded_pages"].is_number());
+        assert_eq!(reference["cache"]["uploaded_pages"], cold["cache"]["uploaded_pages"]);
+        assert!(feedback_scan(&cold, "park_dirt")?["samples"].as_u64().unwrap()
+            > feedback_scan(&initial, "park_dirt")?["samples"].as_u64().unwrap());
         for name in [SCAN, "park_dirt", "gravel_floor_03"] {
             for state in [&initial, &cold, &reference] {
                 assert_eq!(feedback_scan(state, name)?["resident_fine"], 0, "{name}");
