@@ -234,6 +234,23 @@ fn planet_furniture_walk_defers_occupied_replacement_and_cancels_return() -> Res
         assert!(f.pending.is_none() && f.walker.is_none());
         assert!(Arc::ptr_eq(&current, &f.active().scene));
         check(f.active(), Some(2));
+        #[cfg(unix)]
+        {
+            let state = f.live_status(&fly);
+            assert_eq!(state["view"], "flight");
+            assert_eq!(state["collision"], false);
+            assert_eq!(state["collision_retained"], true);
+            assert!(state["contact"].is_null());
+        }
+        // Flying away from the cancelled swap retires the previous island,
+        // whether the new position reuses or replaces the bench set.
+        let before = fly.eye;
+        fly.eye.y += 1.;
+        f.advance(before, &mut fly, &grid)?;
+        tests::settle(&mut f, &mut fly, &grid);
+        assert!(f.active().island.is_none() && f.walker.is_none());
+        #[cfg(unix)]
+        assert_eq!(f.live_status(&fly)["collision_retained"], false);
         Ok(())
     })();
     fs::remove_dir_all(dir)?;

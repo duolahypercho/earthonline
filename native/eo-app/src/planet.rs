@@ -1031,6 +1031,12 @@ impl Flight {
         if same.is_some_and(|c| !self.grounded || c.island.is_some()) {
             let jump = self.jumping;
             self.commit(p, fly, grid)?;
+            // Until the first flight movement the player can cancel a
+            // transfer and re-land on the original collision surface. Once
+            // flying away, keep only the ground and draw for this cut.
+            if !jump && !self.grounded && let Some(cut) = &mut self.active {
+                cut.island = None;
+            }
             self.camera_cut |= jump;
             return Ok(());
         }

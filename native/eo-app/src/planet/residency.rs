@@ -560,6 +560,9 @@ fn with_split_canberra(label: &str, check: impl FnOnce([PathBuf; 2]) -> Result<(
                     assert_eq!(&output, path);
                     let part: serde_json::Value = serde_json::from_slice(&fs::read(path)?)?;
                     assert_eq!(part["placements"].as_array().unwrap(), rows);
+                    for field in ["profile", "neighborhood", "footways", "furniture_sha256"] {
+                        assert_eq!(part["osm"][field], manifest["osm"][field], "{field}");
+                    }
                     for p in rows {
                         let key = p["key"].as_u64().unwrap();
                         assert_eq!(part["osm"]["graded_roofs"][key.to_string()],
@@ -822,6 +825,15 @@ fn planet_residency_rechecks_cancelled_destination_after_same_cell_return() -> R
             flight.advance(fly.eye, &mut fly, &grid)?;
             assert!(flight.pending.is_none() && Arc::ptr_eq(&displayed, &flight.active().scene));
 
+            #[cfg(unix)]
+            {
+                let flight_status = flight.live_status(&fly);
+                assert_eq!(flight_status["view"], "flight");
+                assert_eq!(flight_status["collision"], false);
+                assert_eq!(flight_status["collision_retained"], true);
+                assert!(flight_status["contact"].is_null());
+            }
+
             // Walk on the retained island without another cook that could
             // accidentally mask the discarded survey remaining resident.
             assert!(flight.key("KeyT"));
@@ -841,6 +853,14 @@ fn planet_residency_rechecks_cancelled_destination_after_same_cell_return() -> R
             assert!(walker.position().ecef().distance(feet) > 0.1);
             assert!(walker.eye().distance(fly.eye) < 0.001);
 
+            #[cfg(unix)]
+            {
+                let landed = flight.live_status(&fly);
+                assert_eq!(landed["view"], "walking");
+                assert_eq!(landed["collision"], true);
+                assert_eq!(landed["collision_retained"], false);
+                assert_eq!(landed["contact"]["cell"], landed["cell"]);
+            }
             let changed = if ready { &sibling } else { &paths[1] };
             let original = fs::read(changed)?;
             let mut stale = original.clone();

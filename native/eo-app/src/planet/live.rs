@@ -154,7 +154,11 @@ impl Flight {
             result["cell"] = json!(format!("{:016x}", cut.focus.raw()));
             result["objects"] = json!(cut.scene.objects.len());
             result["kit_groups"] = json!(cut.scene.buildings.objects.len());
-            result["collision"] = json!(cut.island.is_some());
+            // A cancelled transfer can leave the committed surface resident
+            // for immediate re-entry. Only a walker uses it for collision.
+            let collision = self.walker.is_some() && cut.island.is_some();
+            result["collision"] = json!(collision);
+            result["collision_retained"] = json!(!collision && cut.island.is_some());
             if let Some(seats) = cut.seat_status(eye) {
                 result["surveyed_benches"] = seats;
             }
