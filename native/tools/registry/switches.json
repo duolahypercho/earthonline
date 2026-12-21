@@ -4,11 +4,11 @@
  "rule": 2,
  "note": "Generated from committed code; no line numbers are stored. added = author date of the oldest non-test line naming the switch when the row was first written, kept after (git blame moves it later whenever a line is edited). stream_by name/crate is a keyword rule, not an owner's assignment. play_look_default comes from eo-app's play_look_defaults; tiers set fields, not names, and are not listed yet. documented: names a README gives that no code names.",
  "counts": {
-  "features": 1399,
-  "names": 2324,
+  "features": 1400,
+  "names": 2326,
   "kill_only": 321,
   "opt_in_only": 153,
-  "both_forms": 925,
+  "both_forms": 926,
   "play_look_on": 272,
   "refused": 37,
   "other_program": 20,
@@ -23,7 +23,7 @@
   "CH": 50,
   "DA": 2,
   "EN": 6,
-  "GA": 388,
+  "GA": 389,
   "LF": 19,
   "LI": 169,
   "ON": 8,
@@ -46893,6 +46893,44 @@
      "ui": "accepted"
     },
     "--no-vt-split-feedback": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "vt-visible-feedback",
+   "on": "--vt-visible-feedback",
+   "off": "--no-vt-visible-feedback",
+   "form": "both",
+   "stream": "GA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-app",
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-app/src/flags.rs",
+    "native/eo-render/src/virtual_texture/visible.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-21",
+   "added_commit": "fbe27320",
+   "parser": {
+    "--vt-visible-feedback": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-vt-visible-feedback": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
