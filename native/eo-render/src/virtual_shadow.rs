@@ -795,6 +795,14 @@ mod tests {
         assert_eq!(now["cell_slots"], serde_json::json!([[35, slot]]));
         assert_eq!(now["feedback_recorded"], false);
         assert!(now["overflow_mask"].is_null());
+        assert!(state.table_status(21, 7).is_none());
+        state.pending = Some(old);
+        assert!(state.table_status(21, 8).is_none());
+        state.pending = None;
+        state.confirmed[slot] = state.generation[slot];
+        let clean = state.table_status(21, 8).unwrap();
+        assert_eq!(clean["static_redraw_mask"], 0);
+        assert_eq!(clean["overflow_mask"], 0);
         assert_eq!(state.overflow_receipt(21).unwrap(), serde_json::json!({
             "owner":21, "serial":a, "mask":1u32 << slot,
         }));
