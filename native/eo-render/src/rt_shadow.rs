@@ -922,6 +922,9 @@ var<private> mode: u32;
 var<private> anchor: vec2i;
 var<private> value: vec4f;
 var<private> moments: vec4f;
+var<private> previous: vec4f;
+var<private> previous_moments: vec4f;
+var<private> returned: bool;
 const rs_in_a = 0u;
 const rs_in_b = 1u;
 const rs_in_c = 2u;
@@ -929,7 +932,7 @@ const rs_in_d = 3u;
 const rs_in_e = 4u;
 const rs_out_a = 5u;
 const rs_out_m = 6u;
-fn lk_regional_view() -> bool { return mode == 4u; }
+fn lk_regional_view() -> bool { return mode == 4u || mode == 12u; }
 fn rs_pos(p: vec2i) -> vec4f { return vec4f(0., 0., 2., 1.); }
 fn save_value(i: u32, q: vec2i, z: vec4f) {
     if (i == rs_out_a) { value = z; } else { moments = z; }
@@ -939,8 +942,30 @@ fn sample_input(i: u32, q: vec2i, mip: i32) -> vec4f {
     if (i == rs_in_b || i == rs_in_c) {
         return vec4f(0., 0., 1., select(2., 8., second && mode == 6u));
     }
-    if (i == rs_in_d) { return vec4f(0., 2., 0., 0.35); }
+    if (returned) {
+        if (i == rs_in_d) { return previous; }
+        if (i == rs_in_e) { return previous_moments; }
+        if (mode == 15u) { return vec4f(0., 2., 0., 0.); }
+        if (mode == 16u) { return vec4f(1., 380., 0., 0.); }
+        return vec4f(0., 0., 0., 0.);
+    }
+    if (i == rs_in_d) {
+        // Same receiver, a different blocker. The last frame was under
+        // a moving contact or midway through its distance handoff.
+        if (mode >= 10u) {
+            return vec4f(.2, select(2., 92., mode == 11u), 0., 0.);
+        }
+        return vec4f(0., 2., 0., 0.35);
+    }
     if (i == rs_in_e) { return vec4f(3., 0., 0., select(0., 1., mode == 9u)); }
+    if (mode >= 10u) {
+        // Current solar-disc rays alternate between a far building and
+        // misses. In cases 13 and 14 there is one actual hit or none.
+        let hit = ((mode < 13u || mode >= 15u) && q.x != 1) || (mode == 13u && all(q == anchor));
+        let distance = select(rs.fwd.w, select(152., 300., mode >= 15u), hit);
+        let vis = select(1., 0., hit);
+        return vec4f(vis, distance, rs_far_vote(vis, distance), 0.);
+    }
     var distance = 2.;
     if (mode == 2u || (mode < 7u && (all(q == anchor) || (second && mode != 1u && mode != 3u)))) {
         distance = 160.;
@@ -960,11 +985,19 @@ fn furnace(@builtin(global_invocation_id) gid: vec3u) {
     rs.prev_fwd.z = 1.;
     rs.params.w = 8.;
     rs_temporal(vec3u(vec2u(anchor), 0u));
+    if (mode >= 15u) {
+        // Feed the first temporal output back unmodified. The contact
+        // returns over a 300 m high-rise in the very next presentation.
+        previous = value;
+        previous_moments = moments;
+        returned = true;
+        rs_temporal(vec3u(vec2u(anchor), 0u));
+    }
     results[2u*mode] = value;
     results[2u*mode+1u] = moments;
 }
 "#);
-        let Some(rows) = crate::metal_energy_tests::read_grid(src, 10, 1) else { return };
+        let Some(rows) = crate::metal_energy_tests::read_grid(src, 18, 1) else { return };
         assert!((0.34..=0.35).contains(&rows[0][3]));
         assert_eq!(rows[0][7], 0., "far evidence must not masquerade as crown history");
         for i in 1..=7 {
@@ -977,6 +1010,24 @@ fn furnace(@builtin(global_invocation_id) gid: vec3u) {
         assert_eq!((rows[8][3], rows[8][7]), (1., 1.));
         assert!((0.54..=0.56).contains(&rows[9][3]));
         assert_eq!(rows[9][7], rows[9][3], "true crown history still decays");
+        for i in 10..=11 {
+            let r = rows[i];
+            assert!(r[0] > 0. && r[0] < 1., "keep the traced penumbra: {r:?}");
+            assert!(r[1] >= 130., "a departed caster changed the handoff: {r:?}");
+            assert!((0.34..=0.35).contains(&r[3]), "lost far support through the filter: {r:?}");
+            assert_eq!(r[7], 0., "overlap became persistent canopy coverage");
+        }
+        for i in 12..=14 {
+            assert_eq!(rows[i][3], 0., "regional, one ray and misses cannot vote: {i}");
+        }
+        assert_eq!(rows[15][1], 2., "a new contact must own its physical penumbra");
+        assert!(rows[15][0] < 0.1, "a new opaque contact inherited sunlight");
+        assert!(rows[16][1] >= 130., "an open ray became a contact");
+        assert_ne!(rows[17][1], 0., "backfacing zero distance cannot assert contact");
+        for r in &rows[15..18] {
+            assert_eq!(r[3], 0., "stale far support leaked into the next frame");
+            assert_eq!(r[7], 0., "overlap leaked into crown history");
+        }
     }
 
     #[test]

@@ -525,7 +525,26 @@ fn rs_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
     let alpha = 1.0 / n_frames;
     let out_vis = clamp(mix(clamped_vis, cur.x, alpha), 0.0, 1.0);
     let prev_bd = select(hist.y, eff_bd, hist.y >= rs.fwd.w * 0.98 && eff_bd < rs.fwd.w * 0.98);
+// sf:RT_MAP_HOLD+
+    // The pavement can reproject perfectly after a walker has left its
+    // shadow. Blending the old shoe distance with a distant building
+    // then invents a street-scale blocker. Use this frame's distance
+    // when two current hits support the city handoff and none is near.
+    // Carry the handoff through spatial filtering without introducing
+    // a persistent canopy vote.
+    let blended_bd = mix(prev_bd, eff_bd, max(alpha, 0.35));
+    let departed = min_bd >= 130.0 && min_bd < rs.fwd.w * 0.95
+        && blended_bd < 130.0 && second_far > 0.0;
+    // On the reverse transition the recorded far distance must not
+    // displace an actual near hit. A propagated distance on a sunlit
+    // miss, or a zero on a back face, does not establish a contact.
+    let arrived = !lk_regional_view() && cur.x < 0.99 && cur.y > 0.0
+        && cur.y < 85.0 && hist.y >= 130.0 && blended_bd >= 85.0;
+    let out_bd = select(blended_bd, eff_bd, departed || arrived);
+    let filter_hold = select(map_hold, max(map_hold, 0.35 * second_far), departed);
+// sf:RT_MAP_HOLD-
     let out_bd = mix(prev_bd, eff_bd, max(alpha, 0.35));
+// sf:end
     let m_vis = mix(mom.y, cur.x, alpha);
     let m_vis2 = mix(mom.z, cur.x * cur.x, alpha);
     let temp_var = max(m_vis2 - m_vis * m_vis, 0.0);
@@ -534,7 +553,7 @@ fn rs_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
     // Keep only the crown in the fourth moment lane (previously a
     // duplicate of hist.y). Never reproject last frame's mixed hold.
     let out_fol = clamp(max(fol_max, mix(mom.w, fol_max, max(alpha, 0.45))), 0.0, 1.0);
-    textureStore(rs_out_a, hp, vec4<f32>(out_vis, out_bd, out_var, max(out_fol, map_hold)));
+    textureStore(rs_out_a, hp, vec4<f32>(out_vis, out_bd, out_var, max(out_fol, filter_hold)));
     textureStore(rs_out_m, hp, vec4<f32>(n_frames, m_vis, m_vis2, out_fol));
 // sf:RT_MAP_HOLD-
     let out_fol = clamp(max(fol_max, mix(hist.a, fol_max, max(alpha, 0.45))), 0.0, 1.0);
