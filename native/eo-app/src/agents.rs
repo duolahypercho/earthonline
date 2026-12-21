@@ -6688,7 +6688,11 @@ impl PlayerVisual {
                 );
                 eo_agents::cmu_retarget::core_pose_from_bip(&bip)
             });
-        let (pose, _diag) = self.hero_loco.step(
+        // A zero-time redraw still needs the current bind, gaze and ground.
+        // The solver floors dt and appends a trajectory sample, so publish
+        // its pose without committing a step to the paused controller.
+        let mut preview = (dt == 0.).then(|| self.hero_loco.clone());
+        let (pose, _diag) = preview.as_mut().unwrap_or(&mut self.hero_loco).step(
             &hl.db,
             target_bind,
             &eo_agents::hero_locomotion::HeroLocoInput {
@@ -6710,7 +6714,7 @@ impl PlayerVisual {
             },
             |wx, wz| cw.surface_beside(f, wx, wz),
         );
-        if eo_agents::motion::player_stance() {
+        if dt != 0. && eo_agents::motion::player_stance() {
             let walking = player.ground_speed > 0.45 && player.character.grounded;
             if walking && !self.loco.stance_walking {
                 eo_agents::motion::set_player_stance_n(eo_agents::motion::player_stance_n() + 1);
@@ -7050,6 +7054,84 @@ mod steer_follow_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paused_hero_republishes_current_gaze_without_advancing_locomotion() {
+        use eo_agents::cmu_retarget::{FEATURE_DIM, HERO_DB_VERSION, MotionDatabase, core_pose_from_bip};
+        use eo_agents::library::HeroLocomotionAssets;
+        use eo_agents::pose_pool::{BipPose, J_HEAD, LIVE_POSE_JOINTS};
+        use eo_player::{BuildingSet, CollisionWorld, GroundProvider, Player};
+        use glam::DVec3;
+
+        // A grounded idle drives the real gaze springs and IK without a motion pack.
+        // Exercise the local hero palette, separately from facial animation in LivePosePool.
+        let bind = eo_agents::npc_gait::canonical_adult_bind();
+        let db = MotionDatabase {
+            version: HERO_DB_VERSION, fps: 60., clips: vec![], poses: vec![], meta: vec![],
+            search_features: vec![], search_frames: vec![], regime_buckets: Default::default(),
+            feat_mean: [0.; FEATURE_DIM], feat_inv_std: [1.; FEATURE_DIM],
+            idle_pose: core_pose_from_bip(&BipPose::bind(&bind)), bind: bind.clone(),
+        };
+        let mut lib = Library::default();
+        lib.hero_locomotion = Some(HeroLocomotionAssets {
+            model: 59, palette: 0, joints: LIVE_POSE_JOINTS as u32, db, bind: bind.clone(),
+        });
+        struct Flat;
+        impl GroundProvider for Flat {
+            fn ground_y(&self, _: f64, _: f64) -> f64 { 0. }
+        }
+        let mut world = CollisionWorld::new(Arc::new(Flat), Arc::new(BuildingSet::empty()), 1);
+        world.load_blocking(DVec3::ZERO, 20.);
+        let draw = |v: &mut PlayerVisual, x: f64, look: f64, dt: f64| {
+            let mut player = Player::new(DVec3::new(x, 0., 0.), 0.);
+            player.character.grounded = true;
+            player.yaw = look;
+            v.time += dt;
+            let body = v.eval_hero_locomotion(&lib, &player, &world, dt).unwrap();
+            assert_eq!((body.model, body.flags), (59, eo_agents::AGENT_PLAYER));
+            assert_eq!(v.hero_rows.len(), LIVE_POSE_JOINTS * 3);
+            assert!(v.hero_rows.iter().flatten().all(|f| f.is_finite()));
+            let mut rows = Vec::new();
+            eo_agents::hero_locomotion::write_skin_rows_exact(
+                v.last_hero_pose.as_deref().unwrap(), &bind, LIVE_POSE_JOINTS, &mut rows,
+            );
+            assert_eq!(v.hero_rows, rows);
+            rows.into_iter().map(|r| r.map(f32::to_bits)).collect::<Vec<_>>()
+        };
+        let mut paused = PlayerVisual::default();
+        let mut control = PlayerVisual::default();
+        let tick = 1. / 60.;
+        // Prime the spring past the neck rotation deadband before changing gaze.
+        for _ in 0..4 {
+            assert_eq!(draw(&mut paused, 0., 0.65, tick), draw(&mut control, 0., 0.65, tick));
+        }
+        let a = draw(&mut paused, 0., 0.65, 0.);
+        for _ in 0..32 {
+            assert_eq!(draw(&mut paused, 0., 0.65, 0.), a);
+        }
+        let head = J_HEAD * 3..J_HEAD * 3 + 3;
+        let b = draw(&mut paused, 0., -0.65, 0.);
+        assert_ne!(a[head.clone()], b[head.clone()]);
+        assert_eq!(draw(&mut paused, 0., 0.65, 0.), a);
+        // Previewing a teleport resets only the temporary springs.
+        let jumped = draw(&mut paused, 6., 0.65, 0.);
+        assert_ne!(a[head.clone()], jumped[head]);
+        assert_eq!(draw(&mut paused, 0., 0.65, 0.), a);
+        let next = draw(&mut paused, 0., -0.65, tick);
+        assert_eq!(next, draw(&mut control, 0., -0.65, tick));
+        assert_ne!(next, a);
+
+        // Keep the feet on support well beyond the contact acquisition
+        // interval. Repainting the paused stance must not move either leg.
+        for _ in 0..30 {
+            assert_eq!(draw(&mut paused, 0., 0., tick), draw(&mut control, 0., 0., tick));
+        }
+        let settled = draw(&mut paused, 0., 0., 0.);
+        for _ in 0..32 {
+            assert_eq!(draw(&mut paused, 0., 0., 0.), settled);
+        }
+        assert_eq!(draw(&mut paused, 0., 0., tick), draw(&mut control, 0., 0., tick));
+    }
 
     #[test]
     fn metahuman_capture_uses_current_frustum_before_the_first_draw() {
