@@ -870,11 +870,17 @@ fn smaller(
         extra.is_empty() || extra.len() == src.vertices.len(),
         "mismatched groom attributes"
     );
-    // A measured density surface (0xfd) carries this cut at distance. Remove
-    // individual fibres before simplification only when that surface exists.
-    let has_density = extra
-        .iter()
-        .any(|v| v.attrs[0] == 0xfd && v.attrs[3] == crate::M_ROLE_HAIR as u8);
+    // Only the first reduction sees extras. Its triangles were validated
+    // by decode_mesh for finite positions and nonzero area. Require a whole
+    // indexed density face after the overlay split before dropping fibres.
+    let has_density = !extra.is_empty() && src.indices.chunks_exact(3).any(|tri| {
+        tri.iter().all(|&i| {
+            let attrs = extra[i as usize].attrs;
+            attrs[0] == 0xfd
+                && attrs[3] == crate::M_ROLE_HAIR as u8
+                && crate::vertex_role(src.vertices[i as usize].tag) == crate::M_ROLE_HAIR
+        })
+    });
     let mut indices = Vec::new();
     for tri in src.indices.chunks_exact(3) {
         let role = crate::vertex_role(src.vertices[tri[0] as usize].tag);
@@ -1665,10 +1671,47 @@ mod validation_tests {
         for v in &mut extra[..3] {
             v.attrs[0] = 0xfd;
         }
+        // Three tagged vertices outside the index buffer carry no hair.
+        let both = std::mem::replace(&mut src.indices, vec![3, 4, 5]);
+        let fibres = smaller(src, 20, 0.0, &extra, None, None).unwrap();
+        assert_eq!(fibres.indices.len(), 3);
+        assert!(fibres.vertices.iter().all(|v| v.pos[2] == 0.01));
+        src.indices = both;
+
+        let marked = extra[2].attrs;
+        for (marker, role) in [(150, crate::M_ROLE_HAIR), (0xfd, crate::M_ROLE_CLOTH)] {
+            extra[2].attrs[0] = marker;
+            extra[2].attrs[3] = role as u8;
+            src.vertices[2].tag = crate::tag_with_role(0, 0, role);
+            let mixed = smaller(src, 20, 0.0, &extra, None, None).unwrap();
+            assert_eq!(mixed.indices.len(), 6);
+            assert!(mixed.vertices.iter().any(|v| v.pos[2] == 0.01));
+        }
+        extra[2].attrs = marked;
+        src.vertices[2].tag = crate::tag_with_role(0, 0, crate::M_ROLE_HAIR);
+
         let reduced = smaller(src, 20, 0.0, &extra, None, None).unwrap();
         assert_eq!(reduced.indices.len(), 3);
         assert_eq!(reduced.vertices.len(), 3);
         assert!(reduced.vertices.iter().all(|v| v.pos[2] == 0.0));
+    }
+
+    #[test]
+    fn metahuman_groom_requires_valid_density_geometry_before_reduction() {
+        let mut data = triangle();
+        for i in 0..3 {
+            let attrs = 16 + 52 * i + 48;
+            data[attrs] = 0xfd;
+            data[attrs + 3] = crate::M_ROLE_HAIR as u8;
+        }
+        assert!(decode(&data).is_ok());
+        // The three vertices retain distinct UVs even when collinear.
+        let y = 16 + 2 * 52 + 4;
+        data[y - 4..y].copy_from_slice(&0.5f32.to_le_bytes());
+        for invalid in [0.0f32, f32::NAN, f32::INFINITY] {
+            data[y..y + 4].copy_from_slice(&invalid.to_le_bytes());
+            assert!(decode(&data).is_err());
+        }
     }
 
     #[test]
