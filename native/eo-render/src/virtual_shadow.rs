@@ -78,6 +78,56 @@ impl Receipt {
     }
 }
 
+// CPU-only copy of the table sent to Look. Decode only on a status
+// request. The GPU overwrites the overflow word later in the encoder.
+struct EncodedTable {
+    serial: u64,
+    source_epoch: u64,
+    table: residency::Table,
+    mapped: usize,
+    feedback_recorded: Option<bool>,
+}
+
+impl EncodedTable {
+    fn new(serial: u64, source_epoch: u64, plan: &residency::Plan) -> Self {
+        Self {
+            serial,
+            source_epoch,
+            table: plan.table,
+            mapped: plan.pages.len(),
+            feedback_recorded: None,
+        }
+    }
+
+    // Decode the exact nibble order of lk_virtual_page. Cells 0..63 are
+    // fine, 64..127 coarse. Both cell indices and slots start at zero.
+    fn pairs(&self) -> Option<Vec<[usize; 2]>> {
+        if !(1..=SLOTS).contains(&self.mapped) {
+            return None;
+        }
+        let mut pairs = Vec::with_capacity(self.mapped);
+        let mut used = 0u32;
+        for (word, &value) in self.table[4..].iter().flatten().enumerate() {
+            if f32::from(value as u16) != value {
+                return None;
+            }
+            for nibble in 0..4 {
+                let address = ((value as usize) >> (4 * nibble)) & 15;
+                if address == 0 {
+                    continue;
+                }
+                let slot = address - 1;
+                if slot >= SLOTS || used & (1 << slot) != 0 {
+                    return None;
+                }
+                used |= 1 << slot;
+                pairs.push([4 * word + nibble, slot]);
+            }
+        }
+        (pairs.len() == self.mapped).then_some(pairs)
+    }
+}
+
 #[derive(Default)]
 struct State {
     frame: u64,
@@ -90,6 +140,7 @@ struct State {
     confirmed: [u64; SLOTS],
     overflow: u32,
     pending: Option<Ticket>,
+    encoded: Option<EncodedTable>,
     stats: serde_json::Value,
 }
 
@@ -101,12 +152,14 @@ impl State {
         self.last = None;
         self.stats = serde_json::json!({"active":false});
         self.pending = None;
+        self.encoded = None;
         self.generation.fill(0);
         self.confirmed.fill(0);
         self.overflow = 0;
     }
 
     fn begin_frame(&mut self, current: Option<Frame>) -> u64 {
+        self.encoded = None;
         if let Some(frame) = current {
             if self.previous.is_some_and(|last| frame.cut(last)) {
                 self.invalidate();
@@ -139,6 +192,46 @@ impl State {
         });
     }
 
+    fn table_status(&self, owner: u64, epoch: u64) -> Option<serde_json::Value> {
+        let encoded = self.encoded.as_ref()?;
+        let recorded = encoded.feedback_recorded?;
+        let frame = self.current?;
+        if encoded.serial != self.frame || encoded.serial <= self.cutoff
+            || self.previous != Some(frame) || encoded.source_epoch != epoch
+            || self.pending.is_some()
+        {
+            return None;
+        }
+        let origin = frame.origin();
+        if origin.iter().flatten().enumerate().any(|(i, &v)| encoded.table[3][i] != v as f32) {
+            return None;
+        }
+        let pairs = encoded.pairs()?;
+        let mut redraw = 0u32;
+        for &[_, slot] in &pairs {
+            if self.generation[slot] != self.confirmed[slot] {
+                redraw |= 1 << slot;
+            }
+        }
+        // Only redrawn slots can overflow. A stamped PCF result proves
+        // that particular slot passed the same-submit GPU mask.
+        Some(serde_json::json!({
+            "owner":owner, "serial":encoded.serial, "source_epoch":epoch,
+            "eye":frame.eye, "forward":frame.forward, "view_proj_columns":frame.vp,
+            "axes":frame.axes, "origin":origin, "span_m":residency::SPANS,
+            "cell_slots":pairs, "static_redraw_mask":redraw,
+            "overflow_mask":(redraw == 0).then_some(0u32),
+            "feedback_recorded":recorded,
+        }))
+    }
+
+    fn overflow_receipt(&self, owner: u64) -> Option<serde_json::Value> {
+        let ticket = self.hints()?.ticket;
+        Some(serde_json::json!({
+            "owner":owner, "serial":ticket.frame, "mask":self.overflow,
+        }))
+    }
+
     fn hints(&self) -> Option<Receipt> {
         self.last
             .filter(|r| self.frame - r.ticket.frame <= bounds::FEEDBACK_SLOTS as u64)
@@ -151,6 +244,7 @@ struct MapsState {
 }
 
 pub(crate) struct Maps {
+    owner: u64,
     state: Mutex<MapsState>,
     epoch: AtomicU64,
     tile: u32,
@@ -239,7 +333,9 @@ impl Maps {
             pages: State::default(),
             feedback: bounds::Feedback::new(d, REQUEST_BYTES + BIN_BYTES),
         };
+        static NEXT_OWNER: AtomicU64 = AtomicU64::new(1);
         Self {
+            owner: NEXT_OWNER.fetch_add(1, Ordering::Relaxed),
             state: Mutex::new(state),
             epoch: AtomicU64::new(0),
             tile: side / 4,
@@ -283,7 +379,10 @@ impl Maps {
         sloped: bool,
     ) {
         let [x, y, _] = eo_look::shadow::light_basis(sun);
-        self.state.lock().unwrap().pages.current = Some(Frame {
+        let mut state = self.state.lock().unwrap();
+        // A Look upload clears LX_VSM even if the camera is unchanged.
+        state.pages.encoded = None;
+        state.pages.current = Some(Frame {
             vp,
             axes: [x, y].map(|a| a.map(|v| v as f32)),
             eye,
@@ -299,7 +398,14 @@ impl Renderer {
         let Some(maps) = &self.look.virtual_maps else {
             return serde_json::json!({"allocated":false,"active":false});
         };
-        let mut stats = maps.state.lock().unwrap().pages.stats.clone();
+        let state = maps.state.lock().unwrap();
+        let pages = &state.pages;
+        let mut stats = pages.stats.clone();
+        stats["c0_table"] = pages.table_status(maps.owner, maps.epoch.load(Ordering::Relaxed))
+            .unwrap_or(serde_json::Value::Null);
+        stats["overflow_receipt"] = pages.overflow_receipt(maps.owner)
+            .unwrap_or(serde_json::Value::Null);
+        drop(state);
         stats["allocated"] = true.into();
         stats["atlas_bytes"] = (2 * u64::from(self.look.options.shadow_map).pow(2)).into();
         stats["tile_px"] = maps.tile.into();
@@ -368,9 +474,10 @@ impl Renderer {
         let excluded = rect.map(|area| {
             frame.reserve_c0(self.look.options.shadow_map, area, origin, &mut counts)
         }).unwrap_or_default();
+        let source_epoch = maps.epoch.load(Ordering::Relaxed);
         let mut plan = st.cache.plan(
             frame,
-            maps.epoch.load(Ordering::Relaxed),
+            source_epoch,
             maps.tile,
             origin,
             &counts,
@@ -401,6 +508,7 @@ impl Renderer {
             TABLE_OFFSET,
             bytemuck::cast_slice(&plan.table),
         );
+        st.encoded = (!plan.pages.is_empty()).then(|| EncodedTable::new(serial, source_epoch, &plan));
         let redraws = plan.pages.iter().filter(|p| p.redraw).count();
         let reason = if excluded.invalid {
             Some("invalid_c0_projection")
@@ -594,7 +702,7 @@ impl Renderer {
             pass.dispatch_workgroups(size.0.div_ceil(64), size.1.div_ceil(64), 1);
         }
         feedback.stamp(&self.queue, t.frame);
-        feedback.record(
+        let recorded = feedback.record(
             enc,
             t.frame,
             &[
@@ -603,6 +711,9 @@ impl Renderer {
             ],
             t,
         );
+        if let Some(table) = st.encoded.as_mut().filter(|p| p.serial == t.frame) {
+            table.feedback_recorded = Some(recorded);
+        }
     }
 }
 
@@ -640,6 +751,75 @@ mod tests {
         words[36] = count;
         words[REQUEST_WORDS + SLOTS] = overflow;
         words
+    }
+
+    #[test]
+    fn vsm_table_joins_current_cells_without_reusing_a_previous_overflow() {
+        let mut state = State::default();
+        let first = view();
+        state.current = Some(first);
+        let a = state.begin_frame(Some(first));
+        let mut counts = [0; CELLS];
+        counts[36] = 10;
+        let plan = state.cache.plan(first, 7, 512, first.origin(), &counts);
+        let slot = plan.pages[0].slot;
+        state.generation[slot] = a;
+        state.encoded = Some(EncodedTable::new(a, 7, &plan));
+        assert!(state.table_status(21, 7).is_none(), "no receiver encode yet");
+        state.encoded.as_mut().unwrap().feedback_recorded = Some(true);
+        let status = state.table_status(21, 7).unwrap();
+        assert_eq!(status["cell_slots"], serde_json::json!([[36, slot]]));
+        assert_eq!(status["serial"], a);
+        assert_eq!(status["static_redraw_mask"], 1u32 << slot);
+        assert!(status["overflow_mask"].is_null());
+        assert!(state.table_status(21, 8).is_none(), "source changed");
+        let mut old = ticket(a, first);
+        old.written[slot] = a;
+
+        // Move one fine cell without a cut. The old vote is now at 35.
+        let next = Frame { eye: [residency::SPANS[0], 0., 0.], ..first };
+        state.current = Some(next);
+        let b = state.begin_frame(Some(next));
+        assert!(state.table_status(21, 7).is_none());
+        state.receive(old, &votes(10, 1 << slot));
+        let receipt = state.hints().unwrap();
+        let plan = state.cache.plan(next, 8, 512, receipt.ticket.origin, &receipt.votes);
+        assert_eq!(plan.pages[0].slot, slot);
+        state.generation[slot] = b;
+        let mut table = EncodedTable::new(b, 8, &plan);
+        table.feedback_recorded = Some(false); // full ring still issued the page
+        state.encoded = Some(table);
+        let now = state.table_status(21, 8).unwrap();
+        assert_eq!(now["serial"], b);
+        assert_eq!(now["origin"], serde_json::json!(next.origin()));
+        assert_eq!(now["cell_slots"], serde_json::json!([[35, slot]]));
+        assert_eq!(now["feedback_recorded"], false);
+        assert!(now["overflow_mask"].is_null());
+        assert_eq!(state.overflow_receipt(21).unwrap(), serde_json::json!({
+            "owner":21, "serial":a, "mask":1u32 << slot,
+        }));
+        state.invalidate();
+        state.receive(old, &votes(10, 1 << slot));
+        assert!(state.table_status(21, 8).is_none() && state.overflow_receipt(21).is_none());
+    }
+
+    #[test]
+    fn vsm_table_decodes_eight_slot_addresses_and_rejects_aliases() {
+        let frame = view();
+        let mut counts = [0; CELLS];
+        for cell in [0, 3, 4, 15, 16, 63, 64, 127] {
+            counts[cell] = 1;
+        }
+        let plan = Cache::default().plan(frame, 0, 512, frame.origin(), &counts);
+        let mut expected: Vec<_> = plan.pages.iter().map(|p| [p.cell, p.slot]).collect();
+        expected.sort_unstable();
+        assert_eq!(expected.len(), SLOTS);
+        let mut table = EncodedTable::new(2, 0, &plan);
+        assert_eq!(table.pairs().unwrap(), expected);
+        table.table[4][0] = 17.; // two addresses for slot zero
+        assert!(table.pairs().is_none());
+        table.table[4][0] = 9.;
+        assert!(table.pairs().is_none());
     }
 
     #[test]
