@@ -207,3 +207,183 @@ fn lumen_reflections_gpu_bounded_vndf_density_horizon_and_reconstruction() {
         }
     }
 }
+
+#[test]
+fn lumen_reflections_hemisphere_permutations() {
+    let [on, off] = HEMISPHERE_SWITCHES;
+    assert!(!hemisphere_requested(&[]));
+    assert!(hemisphere_requested(&[off.into(), on.into()]));
+    assert!(!hemisphere_requested(&[on.into(), off.into()]));
+    for base in [ShaderFeatures::NONE, ShaderFeatures::ALL] {
+        let f = ShaderFeatures { rt_reflect: true, path_trace: false, pt_specular: false, ..base };
+        look::with_shader_features(f, || {
+            with_lumen_reflections(true, || {
+                for screen in [false, true] {
+                    crate::rt_gi::with_lumen_screen_trace(screen, || {
+                        let fallback = crate::rt_reflect::source_with_hemisphere(false);
+                        let guarded = crate::rt_reflect::source_with_hemisphere(true);
+                        assert_ne!(guarded, fallback, "missing resolve discriminator");
+                        validate(fallback, Some((true, screen)));
+                        validate(guarded, Some((true, screen)));
+                    });
+                }
+            });
+        });
+    }
+    validate(hemisphere_grid(), None);
+}
+
+// Keep the production resolve body, five disk taps, contact, weight, colour
+// encoding and nearest-hit update. Substitute only its inputs and output.
+// Each lane evaluates both arms with exactly the same ray and depth records.
+fn hemisphere_grid() -> String {
+    let reflect = crate::wgsl!("../rt_reflect.wgsl");
+    let sea = &reflect[reflect.find("const RR_SEA_RADIUS").unwrap()..reflect.find("fn rr_hemi_oct(").unwrap()];
+    let resolve = |hemisphere| {
+        let raw = resolve_shader(hemisphere);
+        let start = raw.find("fn lr_resolve(").unwrap();
+        raw[start..].split_once('{').unwrap().1
+            .replace("textureLoad(", "fixture_load(")
+            .replace("textureStore(", "fixture_store(")
+    };
+    let inputs = r#"
+struct Frame { size: vec4u, cam: vec4f }
+struct Look { key: vec4f }
+struct Row { before: vec4f, after: vec4f }
+@group(0) @binding(0) var<storage,read_write> result: array<Row>;
+var<private> rr: Frame;
+var<private> look: Look;
+var<private> lane: u32;
+var<private> origin: vec3f;
+var<private> normal: vec3f;
+var<private> encoded_n: vec3f;
+var<private> probe_value: vec4f;
+const rr_in_a = 1u;
+const rr_in_b = 2u;
+const lr_rays = 3u;
+const rr_gb_c = 4u;
+const rr_gb_n = 5u;
+const rr_out_a = 6u;
+fn lk_regional_view() -> bool { return (lane >= 4u && lane <= 9u && lane != 7u) || lane >= 18u; }
+fn shoreline() -> bool { return lk_regional_view() && lane != 6u; }
+fn bank_normal() -> vec3f { return normalize(vec3f(-.04,1.,0.)); }
+fn rt_rand2(p: vec2u, f: u32, salt: u32) -> vec2f { return vec2f(.5); }
+fn rr_pos(px: vec2i) -> vec4f {
+    var delta = vec3f(0.);
+    if (any(px != vec2i(64))) {
+        if (lane == 1u) { delta.y = -.16; }
+        if (lane == 2u) { delta.y = .16; }
+        // A neighboring tilted dry bank stands 20 mm above the water.
+        if (shoreline()) { delta = vec3f(0.,.02,.025); }
+        if (lane == 14u) { delta.y = -2.; }
+        if (lane == 15u) { delta.y = -.4; }
+    }
+    return vec4f(origin + delta, 1.);
+}
+fn fixture_load(slot: u32, p: vec2i, level: i32) -> vec4f {
+    let center = all(p == vec2i(32));
+    if (slot == rr_in_a) {
+        return select(vec4f(0.,1.,0.,select(2.,12.,lane == 15u)), vec4f(1.,0.,0.,8.), center);
+    }
+    if (slot == rr_in_b) {
+        return vec4f(select(normal, bank_normal(), !center && shoreline()), select(10.,-1.,center && lane == 12u));
+    }
+    if (slot == rr_gb_c) {
+        let rough = select(select(.3,.05,lane == 10u), -.3, lane == 13u);
+        return vec4f(0.,0.,0.,rough);
+    }
+    if (slot == rr_gb_n) { return vec4f(encoded_n, .67); }
+    if (center) { return vec4f(reflect(normalize(origin), normal), select(1.,0.,lane == 11u)); }
+    if (lane == 3u) { return vec4f(0.,0.,1.,1.); }
+    // The fallback itself points up, but the contact coincides with the center.
+    if (lane == 14u) { return vec4f(0.,1.,0.,1.); }
+    var y = select(.04, -.04, lane == 2u || lane == 16u);
+    if (lane == 4u) { y = -.025; }
+    if (lane == 8u || lane == 9u || lane == 18u) { y = -.00998; }
+    if (lane == 19u) { y = -.01002; }
+    return vec4f(-sqrt(1.-y*y),y,0.,1.);
+}
+fn fixture_store(slot: u32, p: vec2i, c: vec4f) { probe_value = c; }
+fn unguarded(gid: vec3u) {
+"#;
+    let kernel = r#"
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {
+    lane = id.x;
+    origin = -10. * vec3f(sqrt(1.-.08*.08), .08, 0.);
+    normal = vec3f(0.,1.,0.);
+    // Keep the mirror above the sea in the producer. The bank contact in
+    // lane 4 lies above the tilted facet but below the geometry. Lane 5
+    // deliberately reverses those senses. Only the sea horizon applies.
+    if (lane == 4u) { normal = normalize(vec3f(-.025,1.,0.)); }
+    if (lane >= 5u && lane <= 7u) { normal = normalize(vec3f(.12,1.,0.)); }
+    if (lane == 14u) { origin.y = -1.; }
+    // Downward-facing solid. Negative world Y is incident in lane 16.
+    if (lane == 16u || lane == 17u) { origin.y = .8; normal.y = -1.; }
+    // Lane 7 is a non-regional control with deliberately compressed radius.
+    encoded_n = round(rr_ground_normal(normal, shoreline() || lane == 7u) * 1023.) / 1023.;
+    if (lk_regional_view() || lane == 7u) { normal = normalize(encoded_n * 2. - 1.); }
+    var x = 0.;
+    // A +40 um contact after 2 m crosses the local horizon at X about 127.42 m.
+    // Both eyes lie beyond it. Using only the eye or only the eye-relative
+    // origin instead of their sum must fail at least one of these two lanes.
+    if (lane == 8u || lane == 9u) { x = select(133.,123.,lane == 9u); }
+    if (lane == 18u || lane == 19u) { x = select(320.,-320.,lane == 19u); }
+    rr.size = vec4u(64,64,128,128);
+    rr.cam = vec4f(vec3f(x,-x*x/(2.*6371000.),0.) - origin, 0.);
+    if (shoreline()) {
+        let up = rr_sea_up((origin + rr.cam.xyz).xz);
+        let mirror = fixture_load(lr_rays, vec2i(32), 0).xyz;
+        let donor = fixture_load(lr_rays, vec2i(33), 0).xyz;
+        let bank_v = normalize(-rr_pos(vec2i(66)).xyz);
+        let contact = (rr_pos(vec2i(66)).xyz - origin) + 2. * donor;
+        let tilted = dot(normal, contact);
+        if ((lane == 4u && (tilted <= 0. || rr_above_sea(up, contact))) ||
+            (lane == 5u && (tilted >= 0. || !rr_above_sea(up, contact))) ||
+            !rr_is_sea(encoded_n * 2. - 1.) || !rr_above_sea(up, mirror) ||
+            dot(bank_normal(), bank_v) <= 0. || dot(bank_normal(), donor) <= 0.) {
+            result[lane] = Row(vec4f(-1.),vec4f(-1.));
+            return;
+        }
+    }
+    look.key.w = 1.;
+    unguarded(vec3u(32,32,0));
+    let baseline = probe_value;
+    probe_value = vec4f(-1.);
+    guarded(vec3u(32,32,0));
+    result[lane] = Row(baseline,probe_value);
+}
+"#;
+    [crate::wgsl!("reflection_math.wgsl"), sea, inputs, &resolve(false),
+        "fn guarded(gid: vec3u) {", &resolve(true), kernel].join("\n")
+}
+
+#[test]
+fn lumen_reflections_gpu_hemisphere_rejects_color_and_nearest_together() {
+    let Some(rows) = crate::metal_energy_tests::read_grid(hemisphere_grid(), 20, 1) else { return };
+    for (i, row) in rows.iter().enumerate() {
+        assert!(row.iter().all(|x| x.is_finite()), "{i}: {row:?}");
+        let (before, after) = row.split_at(4);
+        match i {
+            // No resolve on a mirror, missing ray, absent depth or signed lake.
+            10..=13 => {
+                assert_eq!(before, &[1.,0.,0.,8.]);
+                assert_eq!(after, before);
+            }
+            // Above oriented solid or true local water horizon, including
+            // the inverted solid, tilted wave and negative-X curvature.
+            0 | 2 | 5 | 9 | 16 | 19 => {
+                assert!(before[1] > 0. && before[3] == 2., "{i}: {row:?}");
+                assert_eq!(after, before, "{i}: valid neighbor changed");
+            }
+            // Below, tangent, submerged, land, non-regional packed
+            // normal, curvature, coincident contact and center-distance cap.
+            _ => {
+                assert!(before[1] > 0., "{i}: missing rejected contribution {row:?}");
+                assert_eq!(before[3], if i == 15 { 8. } else { 2. });
+                assert!((after[0] - 1.).abs() < 1e-5, "{i}: lost center {row:?}");
+                assert_eq!(&after[1..], &[0.,0.,8.], "{i}: radiance or distance leaked");
+            }
+        }
+    }
+}

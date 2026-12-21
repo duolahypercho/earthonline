@@ -30,7 +30,51 @@ pub(crate) fn opaque_enabled() -> bool {
     lumen_reflections_enabled() && f.rt_reflect && !f.pt_specular
 }
 
-pub(super) fn shader(mut body: String) -> String {
+const HORIZON_ON: &str = "--lumen-reflection-hemisphere";
+const HORIZON_OFF: &str = "--no-lumen-reflection-hemisphere";
+pub const HEMISPHERE_SWITCHES: [&str; 2] = [HORIZON_ON, HORIZON_OFF];
+
+fn hemisphere_requested(args: &[String]) -> bool {
+    args.iter().rev().find_map(|arg| match arg.as_str() {
+        HORIZON_ON => Some(true),
+        HORIZON_OFF => Some(false),
+        _ => None,
+    }).unwrap_or(false)
+}
+
+pub(super) fn hemisphere_active() -> bool {
+    opaque_enabled() && hemisphere_requested(crate::rt_gi::process_args())
+        && (!crate::lab::enabled() || crate::lab::toggle_bool("lr_hemisphere", true))
+}
+
+// Keep the licensed resolve unchanged on disk. Insert the Earth receiver
+// test after parallax correction and before either color or distance changes.
+fn resolve_shader(hemisphere: bool) -> String {
+    let mut body = String::new();
+    body.push_str(crate::wgsl!("reflection.wgsl"));
+    if !hemisphere { return body; }
+    let mut before = |anchor: &str, guard: &str| {
+        assert_eq!(body.matches(anchor).count(), 1, "missing or ambiguous resolve anchor {anchor}");
+        body.insert_str(body.find(anchor).unwrap(), guard);
+    };
+    before("    let seed = vec2u(", r#"    // The sea uses its geometric horizon independently of wave slope.
+    var horizon = g.xyz;
+    if (lk_regional_view()) {
+        let raw = textureLoad(rr_gb_n, px, 0).xyz * 2. - 1.;
+        if (rr_is_sea(raw)) {
+            horizon = rr_sea_up((origin + rr.cam.xyz).xz);
+        }
+    }
+"#);
+    before("        let dir = lr_to_neighbor(", r#"        if (any(neighbor != hp)) {
+            let contact = delta + r.xyz * min(s.a, center.a);
+            if (!(dot(horizon, contact) > 0.)) { continue; }
+        }
+"#);
+    body
+}
+
+pub(super) fn shader(mut body: String, hemisphere: bool) -> String {
     if !opaque_enabled() {
         return body.replace("/* lr:legacy */ ", "");
     }
@@ -39,7 +83,7 @@ pub(super) fn shader(mut body: String) -> String {
         .replace("/* lr:legacy */", "!lumen_opaque &&");
     body.push_str(crate::wgsl!("reflection_weight.wgsl"));
     body.push_str(crate::wgsl!("reflection_math.wgsl"));
-    body.push_str(crate::wgsl!("reflection.wgsl"));
+    body.push_str(&resolve_shader(hemisphere));
     if crate::rt_gi::lumen_screen_trace_enabled() {
         body = body.replace("// lr:screen ", "");
         body.push_str(&crate::rt_gi::lumen::screen::shader(true));

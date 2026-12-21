@@ -138,6 +138,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
             "lumen_radiosity":lumen["radiosity"]["active"],
             "lumen_radiance_cache":lumen["radiance_cache"]["active"],
             "lumen_reflections":lumen["reflections"]["active"],
+            "lumen_reflection_hemisphere":view_trace && renderer.rt_reflect().is_some_and(|r| r.lumen_hemisphere_active()),
             "rt_reflect":view_trace && renderer.rt_reflect().is_some(),
             "rt_shadow":view_trace && renderer.rt_shadow().is_some(),
             "rt_contact":view_trace && renderer.rt_contact().is_some(),
@@ -282,6 +283,10 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
         json!(["--restir-di", "ray queries", "eligible local lights"]);
     status["launch_switches"]["restir-final-visibility"]["specialized"] =
         json!(renderer.restir_final_visibility());
+    status["launch_switches"]["lumen-reflection-hemisphere"]["requires"] =
+        json!(["--lumen-reflections", "opaque RT reflection resolve"]);
+    status["launch_switches"]["lumen-reflection-hemisphere"]["specialized"] =
+        json!(renderer.rt_reflect().is_some_and(|r| r.lumen_hemisphere_active()));
     status["launch_switches"]["rt-map-hold"]["requires"] =
         json!(["--rt-shadows", "city sun shadow map", "ray queries"]);
     status["launch_switches"]["rt-map-hold"]["specialized"] =

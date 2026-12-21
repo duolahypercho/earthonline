@@ -19,7 +19,7 @@
 
 #[path = "lumen/reflection.rs"]
 mod reflection;
-pub use reflection::{lumen_reflections_enabled, set_lumen_reflections, with_lumen_reflections};
+pub use reflection::{HEMISPHERE_SWITCHES, lumen_reflections_enabled, set_lumen_reflections, with_lumen_reflections};
 pub const LUMEN_REFLECTION_SWITCH: &str = "--lumen-reflections";
 pub const NO_LUMEN_REFLECTION_SWITCH: &str = "--no-lumen-reflections";
 pub const LUMEN_REFLECTION_SWITCHES: [&str; 2] = [LUMEN_REFLECTION_SWITCH, NO_LUMEN_REFLECTION_SWITCH];
@@ -236,6 +236,7 @@ pub struct RtReflect {
     bgl_atrous: wgpu::BindGroupLayout,
     trace: wgpu::ComputePipeline,
     lumen: Option<(wgpu::BindGroupLayout, wgpu::ComputePipeline)>,
+    hemisphere: bool,
     screen_fallback: Option<screen::Frame>,
     trace_glass: wgpu::ComputePipeline,
     temporal: wgpu::ComputePipeline,
@@ -319,8 +320,12 @@ pub fn thin_sheet_unavailable(
 
 
 pub fn shader_source() -> String {
+    source_with_hemisphere(reflection::hemisphere_active())
+}
+
+fn source_with_hemisphere(hemisphere: bool) -> String {
     let features = crate::look::shader_features();
-    let mut body = reflection::shader(String::from(crate::wgsl!("rt_reflect.wgsl")));
+    let mut body = reflection::shader(String::from(crate::wgsl!("rt_reflect.wgsl")), hemisphere);
     if features.dynamic_lighting && features.radiance_cache {
         body = format!("{}\n{}", crate::radiance_cache::sample_wgsl_at(3), body);
     }
@@ -441,7 +446,11 @@ impl RtReflect {
             label: Some("rt-reflect-bgl-atrous"),
             entries: &[e(0, tex), e(1, tex), e(2, tex), e(4, store(RESULT_FORMAT)), e(6, store(Z_FORMAT)), e(7, ubuf)],
         });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("rt_reflect.wgsl"), source: wgpu::ShaderSource::Wgsl(shader_source().into()) });
+        let hemisphere = reflection::hemisphere_active();
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("rt_reflect.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(source_with_hemisphere(hemisphere).into()),
+        });
         let pipe = |label: &str, bgl: &wgpu::BindGroupLayout| {
             let mut groups = vec![Some(scene.bind_group_layout()), Some(&bgl_frame), Some(bgl)];
             if let Some(c) = cache.filter(|_| label == "rr_trace" || label == "rr_trace_glass") {
@@ -477,6 +486,7 @@ impl RtReflect {
             bgl_atrous,
             trace,
             lumen,
+            hemisphere,
             screen_fallback,
             trace_glass,
             temporal,
@@ -547,6 +557,7 @@ impl RtReflect {
     }
 
     pub fn lumen_reflections_active(&self) -> bool { self.lumen.is_some() }
+    pub fn lumen_hemisphere_active(&self) -> bool { self.hemisphere && self.lumen.is_some() }
     pub fn lumen_screen_trace_active(&self) -> bool { self.screen_fallback.is_some() }
 
     pub fn stats(&self) -> RtReflectStats {
