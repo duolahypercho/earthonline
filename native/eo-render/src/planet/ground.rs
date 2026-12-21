@@ -10,7 +10,7 @@ use crate::{Renderer, cc0};
 use eo_data::planet::{DETAIL_LEVEL, INTERVALS, LocalFrame, Patch, Stream};
 use glam::DVec3;
 use std::sync::{Mutex, OnceLock};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use wgpu::util::DeviceExt;
 
 const SCANS: [&str; 2] = ["park_dirt", "gravel_floor_03"];
@@ -23,6 +23,16 @@ const SWARD: [&str; 2] = ["clump-sward/lush", "clump-sward/worn"];
 fn sward_layers() -> Option<[u32; 2]> {
     let [a, b] = SWARD.map(cc0::uv4k_layer_of);
     Some([a?, b?])
+}
+
+// A full upload alone can represent flat normals, scalar ORM or an
+// upsampled plate. Match both ordered source attestations to this table.
+fn verified_sward(
+    ids: [u32; 2], surveyed: [Option<u32>; 2],
+    mats: &[cc0::LayerInfo], receipts: &[cc0::LayerStatus],
+) -> Option<[f32; 4]> {
+    if ids.map(Some) != surveyed { return None; }
+    sward_mean(ids, mats, receipts)
 }
 
 // The small ray tail has one mean per finish. Use equal area from the
@@ -176,8 +186,9 @@ pub(super) struct Draw {
     pub(super) sward_layers: Option<[u32; 2]>,
     blades: OnceLock<Option<Box<crate::lawn_blades::regional::Blades>>>,
     blade_pipes: Option<crate::lawn_blades::regional::Pipelines>,
-    pending_turf: AtomicBool,
-    bound_turf: AtomicBool,
+    // One snapshot of the same finish and octave bits sent to the ground shader.
+    pending_turf: AtomicU32,
+    bound_turf: AtomicU32,
     // Bound to this draw, never to the shared worker Scene or a reusable pipeline.
     pub(super) trace_ground: OnceLock<(wgpu::Queue, wgpu::Buffer)>,
     pub(super) trace_finishes: Mutex<Option<paths::TraceFinishUpload>>,
@@ -214,8 +225,8 @@ impl Surface {
             sward_layers,
             blades: OnceLock::new(),
             blade_pipes: None,
-            pending_turf: AtomicBool::new(false),
-            bound_turf: AtomicBool::new(false),
+            pending_turf: AtomicU32::new(0),
+            bound_turf: AtomicU32::new(0),
             mask: buffer(
                 "regional surface MSL heights",
                 bytemuck::cast_slice(&self.mask),
@@ -249,7 +260,8 @@ impl Draw {
         use crate::lawn_blades::regional::Blades;
         if let Some(b) = self.blades() { b.retire(); }
         let Some(ids) = self.sward_layers else { return };
-        if !traced || !self.pending_turf.load(Ordering::Relaxed)
+        let turf = self.pending_turf.load(Ordering::Relaxed);
+        if !traced || turf & TURF == 0
             || !Blades::available(r, ids) { return; }
         let Some(paths) = self.paths.as_ref() else { return };
         let Some((vp, eye, _, _)) = r.look.current_camera() else { return };
@@ -265,7 +277,7 @@ impl Draw {
             })
         });
         if let Some(b) = blades {
-            b.update(r, &r.queue, vp, eye, true);
+            b.update(r, &r.queue, vp, eye, true, turf & cc0::RUN_TILING != 0);
             b.encode(enc);
         }
     }
@@ -379,8 +391,8 @@ impl Renderer {
             }
         }
         let apply_turf = paired && turf.is_some();
-        surface.pending_turf.store(apply_turf, Ordering::Relaxed);
         if apply_turf { bits |= TURF; }
+        surface.pending_turf.store(if apply_turf { bits & (TURF | cc0::RUN_TILING) } else { 0 }, Ordering::Relaxed);
         if !self.look.compiled_features().planet_ground_albedo { return bits; }
         let means = self.cc0.ground_means.get().copied().filter(|_| bits & cc0::RUN_GROUND != 0);
         let enabled = surface.sync_trace_paint(means, draw.trace.is_some(), |paint| {
@@ -399,10 +411,12 @@ impl Renderer {
 
     /// The application calls this only with the final material table and
     /// exact published backing receipts. The same means follow later cuts.
-    pub fn publish_trace_finish_means(&self, mats: &[cc0::LayerInfo], receipts: &[cc0::LayerStatus]) {
+    pub fn publish_trace_finish_means(
+        &self, mats: &[cc0::LayerInfo], receipts: &[cc0::LayerStatus], surveyed: [Option<u32>; 2],
+    ) {
         if self.cc0.is_on() && self.look.compiled_features().clump_sward
             && let Some(ids) = sward_layers()
-            && let Some(mean) = sward_mean(ids, mats, receipts)
+            && let Some(mean) = verified_sward(ids, surveyed, mats, receipts)
         {
             let _ = self.cc0.turf_finish.set((ids, mean));
         }
@@ -477,12 +491,15 @@ impl Renderer {
                 + s.blades().map_or(0,|b| b.bytes)),
             "path_candidates": surface.map_or(0, |s| s.paths_requested),
             "turf": draw.surface.as_ref().and_then(|s| s.sward_layers.map(|ids| {
+                let bound = s.bound_turf.load(Ordering::Relaxed);
                 serde_json::json!({
                     "blades": s.blades().map(|b| b.status()),
                     "layers": ids, "source": SWARD,
                     "backing": ids.map(|id| self.cc0.material_layer_status(id).json()),
                     "clump_sward": self.look.compiled_features().clump_sward,
-                    "last_bound": s.bound_turf.load(Ordering::Relaxed),
+                    "last_bound": bound & TURF != 0,
+                    "last_tiling": bound & cc0::RUN_TILING != 0,
+                    "verified_sources": self.cc0.turf_finish.get().is_some_and(|(pair,_)| *pair == ids),
                     "mean": self.cc0.turf_finish.get().filter(|(pair,_)| *pair == ids).map(|(_,m)| m),
                     "scope": "Published plate pair on the last draw. Pixel and secondary-hit coverage require separate evidence."
                 })
@@ -645,6 +662,12 @@ mod tests {
         let mut ready = [cc0::LayerStatus::full(4096); 2];
         let ids = [0, 1];
         let row = sward_mean(ids, &mats, &ready).unwrap();
+        assert_eq!(verified_sward(ids, ids.map(Some), &mats, &ready), Some(row));
+        for unverified in [[None, None], [Some(0), None], [None, Some(1)],
+            [Some(1), Some(0)], [Some(0), Some(0)], [Some(0), Some(2)]] {
+            assert!(verified_sward(ids, unverified, &mats, &ready).is_none());
+        }
+        assert!(verified_sward(ids, ids.map(Some), &mats, &ready[..1]).is_none());
         assert!(Vec3::from_slice(&row[..3]).abs_diff_eq(Vec3::new(0.2, 0.25, 0.1), 1e-6));
         assert!((row[3] - 0.78).abs() < 1e-5);
         assert!(sward_mean([1, 1], &mats, &ready).is_none());

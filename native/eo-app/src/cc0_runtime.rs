@@ -198,6 +198,8 @@ pub struct Cc0Stats {
 
 enum Payload {
     Full(ac::CookedSet),
+    // Decoded from three verified 4096² maps, or a cache with exactly that contract.
+    SurveyedPlate(usize, ac::CookedSet),
     Virtual(&'static str, eo_assets::virtual_texture::Pack),
     NeutralDetail(&'static str, ac::CookedSet),
 }
@@ -214,7 +216,7 @@ impl Cc0Stats {
                 }
                 return self.loaded(pack.cached);
             }
-            Payload::Full(set) => return self.loaded(set.from_cache),
+            Payload::Full(set) | Payload::SurveyedPlate(_, set) => return self.loaded(set.from_cache),
         }
         "neutral"
     }
@@ -234,6 +236,7 @@ type Arrival = (ac::SetKind, u32, Result<Payload, String>);
 /// Material-layer receipts for the one CC0 startup publication. At most two
 /// full uploads can be outstanding alongside the immediate tail writes.
 struct MaterialUploads {
+    surveyed: [Option<u32>; 2],
     layers: Vec<rc::LayerStatus>,
     pending: Vec<(u32, u32)>, // logical layer, cooked resolution
 }
@@ -241,6 +244,7 @@ struct MaterialUploads {
 impl MaterialUploads {
     fn new(layers: usize) -> Self {
         Self {
+            surveyed: [None; 2],
             layers: vec![rc::LayerStatus::default(); layers],
             pending: Vec::with_capacity(2),
         }
@@ -356,17 +360,33 @@ pub struct GlbUv4kSpec {
     pub has_alpha: bool,
 }
 
+/// The private field ties a candidate to the clump-sward manifest loader.
+/// A general asset with the same material name cannot attest a grass plate.
+#[derive(Clone, Debug)]
+pub struct SurveyPlate(FileUv4kSpec);
+
+pub(crate) fn sward_inputs(root: &Path, surveyed: bool) -> impl Iterator<Item = Uv4kSpec> {
+    clump_sward_uv4k_specs(root).into_iter().map(move |spec| {
+        if surveyed && survey_plate(&spec.material_key).is_some() {
+            Uv4kSpec::Surveyed(SurveyPlate(spec))
+        } else {
+            Uv4kSpec::Asset(spec)
+        }
+    })
+}
+
 /// Source descriptor for an opt-in 4K BC7/BC5 UV0 layer uploaded into `cc0_albedo/normal/rhm`.
 #[derive(Clone, Debug)]
 pub enum Uv4kSpec {
     Asset(crate::gas_station::GasUv4kSpec),
+    Surveyed(SurveyPlate),
     Glb(GlbUv4kSpec),
 }
 
 impl Uv4kSpec {
     pub fn material_key(&self) -> &str {
         match self {
-            Self::Asset(s) => &s.material_key,
+            Self::Asset(s) | Self::Surveyed(SurveyPlate(s)) => &s.material_key,
             Self::Glb(s) => &s.material_key,
         }
     }
@@ -437,6 +457,30 @@ pub fn decode_glb_uv4k_rgba(spec: &GlbUv4kSpec) -> anyhow::Result<(usize, Vec<u8
     Ok((src_res as usize, alb, nrm, orm))
 }
 
+fn survey_plate(key: &str) -> Option<usize> {
+    ["clump-sward/lush", "clump-sward/worn"].iter().position(|&k| k == key)
+}
+
+fn surveyed_digest(spec: &crate::gas_station::GasUv4kSpec) -> Option<String> {
+    survey_plate(&spec.material_key)?;
+    if spec.has_alpha { return None; }
+    let maps = [&spec.albedo, spec.normal.as_ref()?, spec.orm.as_ref()?];
+    for (i, map) in maps.iter().enumerate() {
+        if map.bytes == 0 || map.sha256.len() != 64 || !map.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+            || maps[..i].iter().any(|m| m.sha256.eq_ignore_ascii_case(&map.sha256)) {
+            return None;
+        }
+    }
+    // Legacy UV4K caches also accept upsampled inputs and generated maps.
+    // Validate the source size, independently of a 2048 output rollback.
+    Some(format!("survey-4096x3-v1|{}|{}|{}|{}", maps[0].bytes, maps[1].bytes, maps[2].bytes, spec.digest_tag()))
+}
+
+fn check_survey_map_size(side: usize) -> Result<()> {
+    ensure!(side == 4096, "surveyed clump-sward needs 4096-square source maps, got {side}");
+    Ok(())
+}
+
 impl Cc0Runtime {
     pub fn start(
         cache: Option<std::path::PathBuf>,
@@ -447,7 +491,7 @@ impl Cc0Runtime {
         enum CookItem {
             Cc0(ac::SetKind, u32, ac::SetDef),
             Detail(u32, usize),
-            Uv4kAsset(u32, crate::gas_station::GasUv4kSpec),
+            Uv4kAsset(u32, crate::gas_station::GasUv4kSpec, bool),
             /// One or more `uv4k` layers sharing the exact same embedded GLB PBR atlas
             /// (`content_digest`), cooked once and uploaded to every bound layer without
             /// duplicate BC7/BC5 work or `.eocc` temp-file races.
@@ -486,9 +530,10 @@ impl Cc0Runtime {
                 unregistered_uv4k.push(spec.material_key().to_owned());
                 continue;
             };
+            let surveyed = matches!(&spec, Uv4kSpec::Surveyed(_));
             match spec {
-                Uv4kSpec::Asset(s) => {
-                    items.push(CookItem::Uv4kAsset(layer, s));
+                Uv4kSpec::Asset(s) | Uv4kSpec::Surveyed(SurveyPlate(s)) => {
+                    items.push(CookItem::Uv4kAsset(layer, s, surveyed));
                     total += 1;
                 }
                 Uv4kSpec::Glb(s) => {
@@ -526,7 +571,7 @@ impl Cc0Runtime {
                         for spec in fg_specs {
                             if let Some(layer) = rc::uv4k_layer_of(&spec.material_key) {
                                 if seen_keys.insert(spec.material_key.clone()) {
-                                    items.push(CookItem::Uv4kAsset(layer, spec));
+                                    items.push(CookItem::Uv4kAsset(layer, spec, false));
                                     total += 1;
                                 }
                             }
@@ -598,10 +643,10 @@ impl Cc0Runtime {
                                     .map_err(|e| format!("detail-{slot}: {e:#}"));
                                 if tx.send((ac::SetKind::Decal, *layer, r)).is_err() { break; }
                             }
-                            CookItem::Uv4kAsset(layer, spec) => {
-                                let res = ac::cook_uv4k_cached(
+                            CookItem::Uv4kAsset(layer, spec, surveyed) => {
+                                let cook = |digest: &str, strict: bool| ac::cook_uv4k_cached(
                                     &spec.material_key,
-                                    &spec.digest_tag(),
+                                    digest,
                                     spec.has_alpha,
                                     eo_assets::material_tags::height_depth_m(&spec.material_key) > 0.,
                                     cache.as_deref(),
@@ -623,11 +668,26 @@ impl Cc0Runtime {
                                             }
                                             None => crate::gas_station::scalar_orm_map_of(ar, spec.fallback_rough_u8, spec.fallback_metal_u8),
                                         };
+                                        // Equal-size checks above cover the normal and ORM.
+                                        if strict { check_survey_map_size(ar)?; }
                                         Ok((ar, alb, nrm, orm))
                                     },
-                                )
-                                .map_err(|e| format!("{}: {e:#}", spec.material_key));
-                                if tx.send((ac::SetKind::Material, *layer, res.map(Payload::Full))).is_err() {
+                                );
+                                let ordinary = || cook(&spec.digest_tag(), false).map(Payload::Full);
+                                let res = if let Some(slot) = survey_plate(&spec.material_key).filter(|_| *surveyed) {
+                                    match surveyed_digest(spec) {
+                                        Some(digest) => cook(&digest, true).map(|s| Payload::SurveyedPlate(slot, s)),
+                                        None => Err(anyhow::anyhow!("missing or aliased PBR source descriptors")),
+                                    }.or_else(|err| {
+                                        // Leave the ordinary city fallback intact, but it cannot
+                                        // attest this layer for regional raster, rays or blades.
+                                        eprintln!("{}: survey plate unavailable: {err:#}", spec.material_key);
+                                        ordinary()
+                                    })
+                                } else {
+                                    ordinary()
+                                }.map_err(|e| format!("{}: {e:#}", spec.material_key));
+                                if tx.send((ac::SetKind::Material, *layer, res)).is_err() {
                                     break;
                                 }
                             }
@@ -748,6 +808,9 @@ impl Cc0Runtime {
             if let Ok(Payload::NeutralDetail(id, _)) = &r {
                 renderer.cc0.note_virtual_detail_fallback(id);
             }
+            if let Ok(Payload::SurveyedPlate(slot, _)) = &r {
+                self.material_uploads.surveyed[*slot] = Some(layer);
+            }
             let origin = r.as_ref().map(|payload| self.stats.received(payload)).unwrap_or("error");
             match r {
                 Ok(Payload::Virtual(id, pack)) => {
@@ -762,7 +825,7 @@ impl Cc0Runtime {
                     renderer.cc0.install_virtual(eo_render::virtual_texture::index(layer).unwrap(), pack);
                     self.uploaded += 1;
                 }
-                Ok(Payload::Full(mut set) | Payload::NeutralDetail(_, mut set)) => {
+                Ok(Payload::Full(mut set) | Payload::SurveyedPlate(_, mut set) | Payload::NeutralDetail(_, mut set)) => {
                     self.stats.longest_set_ms = self.stats.longest_set_ms.max(set.ms);
                     self.stats.gpu_block_bytes += set.bytes();
                     let info = rc::LayerInfo::from_set(&set);
@@ -879,7 +942,7 @@ impl Cc0Runtime {
             *delayed = published;
             return;
         }
-        renderer.publish_trace_finish_means(&self.mats, &published);
+        renderer.publish_trace_finish_means(&self.mats, &published, self.material_uploads.surveyed);
         renderer.cc0.publish_material_layer_status(published);
     }
 
@@ -985,6 +1048,35 @@ mod tests {
     }
 
     #[test]
+    fn clump_sward_survey_rejects_partial_aliased_and_upsampled_sources() {
+        let asset = |n: u8| AssetRef {
+            url: format!("/assets/{n}"), bytes: 13,
+            sha256: format!("{n:02x}").repeat(32), storey: None,
+        };
+        let spec = crate::gas_station::GasUv4kSpec {
+            material_key: "clump-sward/lush".into(), root: Default::default(),
+            albedo: asset(1), normal: Some(asset(2)), orm: Some(asset(3)),
+            has_alpha: false, fallback_rough_u8: 218, fallback_metal_u8: 0,
+        };
+        assert_ne!(surveyed_digest(&spec).unwrap(), spec.digest_tag());
+        for bad in [
+            crate::gas_station::GasUv4kSpec { has_alpha: true, ..spec.clone() },
+            crate::gas_station::GasUv4kSpec { normal: None, ..spec.clone() },
+            crate::gas_station::GasUv4kSpec { orm: None, ..spec.clone() },
+            crate::gas_station::GasUv4kSpec { orm: Some(asset(1)), ..spec.clone() },
+            crate::gas_station::GasUv4kSpec { material_key: "clump-sward/mulch".into(), ..spec.clone() },
+            crate::gas_station::GasUv4kSpec { albedo: AssetRef { bytes: 0, ..asset(1) }, ..spec.clone() },
+            crate::gas_station::GasUv4kSpec { albedo: AssetRef { sha256: "g".repeat(64), ..asset(1) }, ..spec.clone() },
+        ] {
+            assert!(surveyed_digest(&bad).is_none());
+        }
+        assert_eq!(survey_plate("clump-sward/worn"), Some(1));
+        assert_eq!(survey_plate("station/paint"), None);
+        assert!(check_survey_map_size(4096).is_ok());
+        assert!(check_survey_map_size(2048).is_err());
+    }
+
+    #[test]
     fn clump_sward_uv4k_specs_loads_and_verifies_4k_provenance() {
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .parent()
@@ -992,10 +1084,18 @@ mod tests {
             .expect("repo root")
             .to_path_buf();
         let specs = clump_sward_uv4k_specs(&root);
+        let off = sward_inputs(&root, false).collect::<Vec<_>>();
+        assert_eq!(off.len(), 3);
+        assert!(off.iter().all(|s| matches!(s, Uv4kSpec::Asset(_))));
+        let admitted = sward_inputs(&root, true)
+            .filter(|s| matches!(s, Uv4kSpec::Surveyed(_)))
+            .map(|s| s.material_key().to_owned()).collect::<Vec<_>>();
+        assert_eq!(admitted, ["clump-sward/lush", "clump-sward/worn"]);
         let keys: Vec<&str> = specs.iter().map(|s| s.material_key.as_str()).collect();
         assert_eq!(keys, ["clump-sward/lush", "clump-sward/worn", "clump-sward/mulch"]);
         for spec in &specs {
             assert!(!spec.has_alpha, "{} must be opaque", spec.material_key);
+            assert_eq!(surveyed_digest(spec).is_some(), spec.material_key != "clump-sward/mulch");
             let normal = spec.normal.as_ref().expect("normal map");
             let orm = spec.orm.as_ref().expect("orm map");
             for asset in [&spec.albedo, normal, orm] {

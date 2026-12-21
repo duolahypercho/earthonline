@@ -18,11 +18,11 @@ fn ready(status: [LayerStatus; 2], ids: [u32; 2], bound: bool) -> bool {
 fn params(
     cam: &Camera, axes: [[f32; 4]; 2], bounds: [Vec2; 2], ids: [u32; 2],
 ) -> Option<LbParams> {
-    view_params(cam.view_proj(), cam.eye, axes, bounds, ids)
+    view_params(cam.view_proj(), cam.eye, axes, bounds, ids, true)
 }
 
 fn view_params(
-    vp: Mat4, eye: Vec3, axes: [[f32; 4]; 2], bounds: [Vec2; 2], ids: [u32; 2],
+    vp: Mat4, eye: Vec3, axes: [[f32; 4]; 2], bounds: [Vec2; 2], ids: [u32; 2], tiled: bool,
 ) -> Option<LbParams> {
     if !vp.is_finite() || !eye.is_finite() { return None; }
     let eye = eye.extend(1.);
@@ -38,6 +38,8 @@ fn view_params(
         cam: eye.to_array(), view_proj: vp.to_cols_array_2d(),
         grid_dims: [0,0,CANDIDATES,CANDIDATES],
         ring0: [origin.x,origin.y,RING0_PITCH_M,SIDE as f32],
+        // This specialization never dispatches a second candidate ring.
+        ring1: [if tiled { 1. } else { 0. }, 0., 0., 0.],
         radii: [RADIUS * 0.72,RADIUS,0.,0.],
         pbr_layers: [ids[0] as i32,ids[1] as i32,-1,1],
         ..LbParams::zeroed()
@@ -225,11 +227,11 @@ impl Blades {
         self.submitted.store(false,Ordering::Relaxed);
     }
 
-    pub(crate) fn update(&self, r: &Renderer, queue: &wgpu::Queue, vp: Mat4, eye: Vec3, bound: bool) {
+    pub(crate) fn update(&self, r: &Renderer, queue: &wgpu::Queue, vp: Mat4, eye: Vec3, bound: bool, tiled: bool) {
         if !bound || !r.cc0.is_on() || !crate::rigid_vegetation::foliage_enabled()
             || crate::lab::toggle_u32("rest_meas",0) & 4 != 0 { return; }
         if eye.y < self.height[0]-RADIUS || eye.y > self.height[1]+RADIUS { return; }
-        let Some(p) = view_params(vp,eye,self.axes,self.bounds,self.ids) else { return };
+        let Some(p) = view_params(vp,eye,self.axes,self.bounds,self.ids,tiled) else { return };
         if !ready(self.ids.map(|i| r.cc0.material_layer_status(i)),self.ids,bound) { return; }
         // Only full, direct, finalized UV4K layers can reach the culler.
         // The atlas owner is renderer-lifetime. Do not capture early views.
@@ -330,6 +332,10 @@ fn regional_blades_require_current_real_pair_and_chart_camera() {
     let axes = [[1.,0.,0.,24.],[0.,0.,1.,90.]];
     let bounds = [Vec2::new(20.,90.),Vec2::new(35.,110.)];
     let p = params(&camera,axes,bounds,ids).unwrap();
+    let single = view_params(camera.view_proj(),camera.eye,axes,bounds,ids,false).unwrap();
+    assert_eq!((single.ring1[0], p.ring1[0]), (0., 1.));
+    assert_eq!(single.ring0, p.ring0);
+    assert_eq!(single.pbr_layers, p.pbr_layers);
     let shifted = Camera { eye:camera.eye + glam::Vec3::X * 500., ..camera };
     assert!(params(&shifted,axes,bounds,ids).is_none());
     let moved = [[1.,0.,0.,-476.],axes[1]];

@@ -1869,6 +1869,7 @@ pub struct ModelRuntime {
     kit_means: Option<Vec<[f32; 3]>>,
     cc0_cache: Option<std::path::PathBuf>,
     pub(crate) ground_priority: Option<[u32; 2]>,
+    pub(crate) surveyed_turf: bool,
     /// Tiles covered by `StreetSet` (those tiles pack world decals inside `cc0_decals::place`);
     /// world-decal-only tiles (e.g. over-water bridge main spans) stream via `world_decal_slots`.
     street_tile_keys: std::collections::HashSet<(i32, i32)>,
@@ -2153,6 +2154,7 @@ impl ModelRuntime {
             kit_means: None,
             cc0_cache: cache_dir(args),
             ground_priority: None,
+            surveyed_turf: false,
             street_tile_keys,
             world_decal_slots: [None; eo_render::cc0::SLOTS as usize],
             stucco_house_light_base,
@@ -2543,11 +2545,9 @@ impl ModelRuntime {
                 })
                 .unwrap_or_default();
             if eo_render::look::shader_features().clump_sward {
-                uv4k.extend(
-                    crate::cc0_runtime::clump_sward_uv4k_specs(&world.paths.repo_root)
-                        .into_iter()
-                        .map(crate::cc0_runtime::Uv4kSpec::Asset),
-                );
+                uv4k.extend(crate::cc0_runtime::sward_inputs(
+                    &world.paths.repo_root, self.surveyed_turf,
+                ));
             }
             if eo_render::look::shader_features().house_cycles_pbr
                 && let Some(sh) = &world.stucco_house

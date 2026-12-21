@@ -188,9 +188,23 @@ pub(in crate::planet) fn blade_shader() -> Option<String> {
     // LbTuft ABI. Its SF chunk mask, palms and urban cull never dispatch.
     let (functions,_) = city.split_once("fn lb_unpack_snorm8(")?;
     let needle = "let p = pos_h.xz;";
-    if functions.matches(needle).count() != 1 { return None; }
+    let phase = "let w = cs_pbr_blend_w(xz, tile_m, off);";
+    if functions.matches(needle).count() != 1 || functions.matches(phase).count() != 1 { return None; }
+    // Match the near chart used by cc0_sward_chart_tap. The entire blade
+    // radius is within the first 16 m, before the far macro octave.
+    let octave = r#"var w = 0.0;
+    if (lb.ring1.x > 0.5) { w = cs_pbr_blend_w(xz, tile_m, off); }
+    if (w <= 0.001) {
+        return vec4f(textureSampleLevel(lb_pbr_albedo, lb_pbr_samp, uv1, layer, lod).rgb,
+                     textureSampleLevel(lb_pbr_rhm, lb_pbr_samp, uv1, layer, lod).x);
+    }
+    if (w >= 0.999) {
+        return vec4f(textureSampleLevel(lb_pbr_albedo, lb_pbr_samp, uv2, layer, lod).rgb,
+                     textureSampleLevel(lb_pbr_rhm, lb_pbr_samp, uv2, layer, lod).x);
+    }"#;
     let mut code = format!("const TURF_DRY_M: f32 = {};\nvar<private> turf_uv: vec2f;\n",super::DRY_M);
     code.push_str(&functions.replace(needle,"let p = turf_uv;")
+        .replace(phase, octave)
         .replace("const LB_CORRIDOR_GRASS: bool = true;", "const LB_CORRIDOR_GRASS: bool = false;")
         .replace("if (w_slope_g > 0.01 && !lb_is_median(p)) {", "if (false) {"));
     code.push_str(&query_shader());
@@ -220,6 +234,64 @@ fn regional_blades_bins_keep_real_stitched_faces_and_decline_overload() {
         assert_eq!(bytemuck::pod_read_unaligned::<[u32;2]>(&bins.bytes[i*8..i*8+8]),[row as u32,1]);
         let start = 8*SIDE*SIDE + row*size_of::<Face>();
         assert_eq!(bytemuck::pod_read_unaligned::<Face>(&bins.bytes[start..start+size_of::<Face>()]),face);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn regional_blades_octaves_match_near_raster_even_when_tiling_is_off() {
+    // Run both actual octave selectors. Distinct synthetic plates isolate
+    // the chart choice from filtering, BC precision, wear and colour grading.
+    let sf = crate::look::ShaderFeatures {
+        clump_sward: true, nature: crate::look::NATURE_TURF,
+        ..crate::look::ShaderFeatures::NONE
+    };
+    let roots = crate::look::with_shader_features(sf, || blade_shader().unwrap());
+    let mut src = String::from(r#"
+struct Params { ring1: vec4f }
+var<private> lb: Params;
+const lb_pbr_albedo = 0u;
+const lb_pbr_rhm = 1u;
+const lb_pbr_samp = 0u;
+const CC0_RUN_TILING = 64u;
+fn cc0_on(bit: u32) -> bool { return bit == CC0_RUN_TILING && lb.ring1.x > 0.5; }
+fn cs_pbr_blend_w(p: vec2f, tile: f32, off: f32) -> f32 { return p.x; }
+fn cs_pbr_oct_uv(p: vec2f, tile: f32, ang: f32, off: vec2f) -> vec2f {
+    return vec2f(select(0.6, 0.9, tile > 1.1));
+}
+fn sample_plate(tex: u32, smp: u32, uv: vec2f, l: i32, lod: f32) -> vec4f {
+    return vec4f(uv.x);
+}
+struct Cc0Tap { alb: vec4f, n: vec2f, rough: f32, ao: f32 }
+fn cc0_clump_sward_oct(p: vec2f, du: vec2f, dv: vec2f, l: i32, tile: f32, ang: f32, off: vec2f) -> Cc0Tap {
+    let v = cs_pbr_oct_uv(p, tile, ang, off).x;
+    return Cc0Tap(vec4f(v), vec2f(0.), v, 1.);
+}
+"#);
+    src.push_str(&super::section(&roots, "fn cs_pbr_tap_cull(", "fn cs_sample_pbr_at(")
+        .replace("textureSampleLevel(", "sample_plate("));
+    src.push_str(super::section(crate::wgsl!("../../cc0.wgsl"),
+        "fn cc0_sward_chart_tap(", "fn cc0_sward_material("));
+    src.push_str(r#"
+@group(0) @binding(0) var<storage, read_write> values: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {
+    var phases = array<f32,5>(0., 0.0005, 0.25, 0.9995, 1.);
+    let p = vec2f(phases[id.x], 0.);
+    for (var i = 0u; i < 2u; i++) {
+        lb.ring1 = vec4f(f32(i));
+        let ground = cc0_sward_chart_tap(p, vec2f(0.), vec2f(0.), 0, 1., 0., 8.);
+        let blade = cs_pbr_tap_cull(p, 0, 1., 0., 1.);
+        values[id.x * 2u + i] = vec4f(blade.x, blade.w, ground.alb.x, ground.rough);
+    }
+}
+"#);
+    let Some(rows) = crate::metal_energy_tests::read_grid(src, 5, 1) else { return };
+    assert_eq!(rows.len(), 5);
+    for (row, active) in rows.iter().zip([0.6, 0.6, 0.675, 0.9, 0.9]) {
+        for (&got, want) in row.iter().zip([0.6; 4].into_iter().chain([active; 4])) {
+            assert!((got - want).abs() < 1e-5, "octave mismatch {row:?}, tiled {active}");
+        }
     }
 }
 

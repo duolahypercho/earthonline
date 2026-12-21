@@ -4435,6 +4435,7 @@ mod window {
         /// fly mode (O), None with `--no-fly-mode`.
         fly: Option<crate::fly::FlyMode>,
         planet: Option<crate::planet::Flight>,
+        surveyed_turf: bool,
         ride: train_view::Ride,
         cw: CollisionWorld,
         traffic_bodies: eo_player::traffic::TrafficBodies,
@@ -4677,6 +4678,7 @@ mod window {
             gfx: None,
             photo: crate::photo::enabled().then(|| crate::photo::PhotoMode::new(false, args.time_of_day)),
             fly,
+            surveyed_turf: planet.is_some() && opts.planet.surveyed_turf(),
             planet,
             ride: train_view::Ride::new(opts.ride_train),
             cw,
@@ -4782,9 +4784,10 @@ mod window {
             let mut perf = crate::perf_log::LivePerfTracker::new(&ctx);
             perf.set_drs_active(renderer.look.drs_active());
             let targets = Targets::new(&ctx.device, config.width, config.height, format, self.args.msaa);
-            let models = ModelRuntime::start_with_prefetch(
+            let mut models = ModelRuntime::start_with_prefetch(
                 &mut self.world, &self.args, base, p.as_vec3(), self.process_start, self.prefetch_materials,
             );
+            models.surveyed_turf = self.surveyed_turf;
             let model = if self.player.vehicles.iter().any(|v| v.spec.config.model == VehicleModel::LocalCoupe) {
                 VehicleModel::LocalCoupe
             } else {
