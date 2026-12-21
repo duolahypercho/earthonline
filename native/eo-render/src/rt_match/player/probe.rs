@@ -8,8 +8,65 @@ use std::sync::{Arc, Mutex, atomic::{AtomicU8, AtomicU64, Ordering}};
 const HEADER: u64 = 4 + 2 * crate::DRAW_ARGS_BYTES;
 const VISIBLE: u64 = crate::agents::AGENT_CAPACITY as u64 * 4;
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Role {
+    Other,
+    Person(Option<[u32; 2]>),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Selection {
+    flagged: usize,
+    other_models: usize,
+    people: usize,
+    unknown_models: usize,
+    index: Option<usize>,
+}
+
+impl Selection {
+    fn from_upload(agents: &[eo_agents::GpuAgent], models: &[Role]) -> Self {
+        // AGENT_PLAYER also keeps a carried phone, a leash, or a vehicle from
+        // distance demotion. Resolve the subject on this upload's model table,
+        // before any skin budget or camera filtering can conceal duplicates.
+        let mut s = Self::default();
+        for (i, agent) in agents.iter().enumerate() {
+            if agent.flags & eo_agents::AGENT_PLAYER == 0 { continue }
+            s.flagged += 1;
+            match models.get(agent.model as usize) {
+                Some(Role::Person(_)) => {
+                    s.people += 1;
+                    s.index = Some(i);
+                }
+                Some(Role::Other) => s.other_models += 1,
+                None => s.unknown_models += 1,
+            }
+        }
+        if s.people != 1 || s.unknown_models != 0 { s.index = None; }
+        s
+    }
+
+    fn subject(self, agents: &[eo_agents::GpuAgent], picks: &[SkinCand]) -> (Option<SkinCand>, &'static str) {
+        if self.unknown_models != 0 { return (None, "unknown_model"); }
+        if self.people > 1 { return (None, "multiple_flags"); }
+        let Some(i) = self.index else {
+            return (None, if self.flagged == 0 { "no_flag" } else { "no_flagged_person" });
+        };
+        let a = &agents[i];
+        if a.clip == eo_agents::occupants::CABIN_CLIP { return (None, "cabin"); }
+        let mut candidates = picks.iter().filter(|p| p.agent as usize == i);
+        let Some(&p) = candidates.next() else { return (None, "no_skin_source"); };
+        if candidates.next().is_some() || p.model != a.model || p.pos != a.pos || p.scale != a.scale {
+            return (None, "inconsistent_skin_source");
+        }
+        let origin = if a.flags & eo_agents::AGENT_HERO_CLAIMED != 0 { "hero_claimed" }
+        else if p.player_center.is_some() { "live_palette" }
+        else { "ordinary_agent_mesh" };
+        (Some(p), origin)
+    }
+}
+
 pub(crate) struct Probe {
-    meshes: Vec<Option<[u32; 2]>>,
+    models: Vec<Role>,
     records: wgpu::Buffer,
     visible: wgpu::Buffer,
     staging: wgpu::Buffer,
@@ -31,6 +88,7 @@ struct Data {
     body: Option<SkinCand>,
     submitted: Option<Arc<Published>>,
     origin: &'static str,
+    selection: Selection,
     pending: Option<Sample>,
     completed: Option<(Stamp, Value)>,
     rejected: Option<Stamp>,
@@ -63,13 +121,19 @@ impl Data {
         let source = self.completed.as_ref().map(|(s, _)| *s)
             .or_else(|| self.pending.as_ref().map(|p| p.stamp)).or(self.rejected);
         out["subject_origin"] = json!(self.origin);
+        out["flagged_upload"] = json!({
+            "records":self.selection.flagged, "people":self.selection.people,
+            "nonperson":self.selection.other_models, "unknown":self.selection.unknown_models,
+            "person_index":self.selection.index,
+        });
         out["skin_admission"] = self.submitted.as_ref()
             .filter(|p| p.offer.stamp == self.current && p.offer.subject == self.body)
             .map_or(Value::Null, |p| p.json());
         out["current"] = self.current.json();
         out["current_player"] = json!(self.body.map(|b| json!({"agent_index":b.agent,"model":b.model,"position":b.pos})));
         out["source"] = json!(source.map(Stamp::json));
-        out["source_age_frames"] = json!(source.map(|s| self.current.frame.saturating_sub(s.frame)));
+        out["source_age_frames"] = json!(source.filter(|s| s.epoch == self.current.epoch)
+            .map(|s| self.current.frame.saturating_sub(s.frame)));
         out["state"] = json!(if self.body.is_none() { "absent" }
             else if source != Some(self.current) { "unavailable" }
             else if self.completed.is_some() { "current" }
@@ -78,11 +142,26 @@ impl Data {
     }
 }
 
+fn next_epoch() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 impl Probe {
+    /// A regional cut can return to the city without another frame. Retain
+    /// the upload but revoke any previous camera and skin admission. A pending
+    /// map still owns the staging buffer until harvest rejects its old stamp.
+    pub(crate) fn cut(&self) {
+        let mut data = self.data.lock().unwrap();
+        data.current.epoch = next_epoch();
+        data.completed = None;
+        data.submitted = None;
+        data.rejected = None;
+    }
+
     pub(crate) fn new(d: &wgpu::Device, records: &wgpu::Buffer, visible: &wgpu::Buffer, lib: &eo_agents::library::Library) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(1);
         let mut data = Data::default();
-        data.current.epoch = NEXT.fetch_add(1, Ordering::Relaxed);
+        data.current.epoch = next_epoch();
         let staging = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("player-camera-scatter"),
             size: HEADER + VISIBLE,
@@ -91,12 +170,12 @@ impl Probe {
         });
         // Staged subjects can use an ordinary crowd mesh instead of the
         // interactive rig. Only address real, in-bounds indirect commands.
-        let meshes = lib.models.iter().map(|m| {
+        let models = lib.models.iter().map(|m| {
+            if m.class != eo_agents::CLASS_PERSON { return Role::Other; }
             let ids = [m.meshes[0], m.meshes[1]];
-            (m.class == eo_agents::CLASS_PERSON && ids.iter().all(|&id| (id as usize) < lib.meshes.len()))
-                .then_some(ids)
+            Role::Person(ids.iter().all(|&id| (id as usize) < lib.meshes.len()).then_some(ids))
         }).collect();
-        Self { meshes, records: records.clone(), visible: visible.clone(), staging, done: Arc::default(), data: Mutex::new(data) }
+        Self { models, records: records.clone(), visible: visible.clone(), staging, done: Arc::default(), data: Mutex::new(data) }
     }
 
     pub(crate) fn bytes(&self) -> u64 {
@@ -110,22 +189,11 @@ impl Probe {
     }
 
     pub(crate) fn upload(&self, agents: &[eo_agents::GpuAgent], picks: &[SkinCand]) {
-        let mut flagged = agents.iter().enumerate().filter(|(_, a)| a.flags & eo_agents::AGENT_PLAYER != 0);
-        let (body, origin) = match (flagged.next(), flagged.next()) {
-            (None, _) => (None, "no_flag"),
-            (_, Some(_)) => (None, "multiple_flags"),
-            (Some((_, a)), _) if a.clip == eo_agents::occupants::CABIN_CLIP => (None, "cabin"),
-            (Some((i, a)), _) => {
-                let body = picks.iter().find(|p| p.agent as usize == i && p.model == a.model && p.pos == a.pos).copied();
-                let origin = if body.is_none() { "no_skin_source" }
-                    else if a.flags & eo_agents::AGENT_HERO_CLAIMED != 0 { "hero_claimed" }
-                    else if body.is_some_and(|p| p.player_center.is_some()) { "live_palette" }
-                    else { "ordinary_agent_mesh" };
-                (body, origin)
-            }
-        };
+        let selection = Selection::from_upload(agents, &self.models);
+        let (body, origin) = selection.subject(agents, picks);
         let mut data = self.data.lock().unwrap();
         data.current.upload += 1;
+        data.selection = selection;
         data.body = body;
         data.origin = origin;
         data.completed = None;
@@ -181,7 +249,7 @@ impl Probe {
         data.submitted = Some(submitted.clone());
         let Some(body) = data.body else { return };
         if data.pending.is_some() || data.origin == "hero_claimed" { return; }
-        let Some(&Some(meshes)) = self.meshes.get(body.model as usize) else { return };
+        let Some(&Role::Person(Some(meshes))) = self.models.get(body.model as usize) else { return };
         let source = submitted.offer.source;
         data.pending = Some(Sample { stamp: data.current, rt_frame: submitted.frame, meshes,
             source, body, trace: submitted.subject_pick() });
@@ -326,4 +394,29 @@ fn rt_player_lod_ordinary_subject_never_claims_live_palette() {
     assert_eq!(r["pose"], "ordinary_agent_mesh");
     assert!(r["palette"].is_null() && r["joints"].is_null());
     assert_eq!(r["same_indexed_mesh"], true);
+}
+
+#[test]
+fn rt_player_lod_witness_joins_only_the_unique_flagged_person_on_this_upload() {
+    use eo_agents::{GpuAgent, AGENT_PLAYER};
+    let hand_prop = GpuAgent { model: 0, flags: AGENT_PLAYER, scale: 1., ..Default::default() };
+    let player = GpuAgent { model: 1, pos: [0., 1., 2.], ..hand_prop };
+    let models = [Role::Other, Role::Person(Some([0, 1])), Role::Person(None)];
+    let picked = SkinCand { agent: 1, model: player.model, scale: player.scale, pos: player.pos,
+        player_center: Some(player.pos), color_flags: [1.; 4] };
+    let upload = [hand_prop, player, GpuAgent { flags: 0, ..player }, hand_prop];
+    let selection = Selection::from_upload(&upload, &models);
+    assert_eq!((selection.people, selection.flagged, selection.other_models), (1, 3, 2));
+    assert_eq!(selection.subject(&upload, &[picked]), (Some(picked), "live_palette"));
+    let subject = |rows: &[GpuAgent]| Selection::from_upload(rows, &models).subject(rows, &[picked]);
+    assert_eq!(subject(&[hand_prop]), (None, "no_flagged_person"));
+    assert_eq!(subject(&[hand_prop, player, player]), (None, "multiple_flags"));
+    assert_eq!(subject(&[hand_prop, player, GpuAgent { model: 2, ..player }]), (None, "multiple_flags"));
+    assert_eq!(subject(&[hand_prop, player, GpuAgent { model: u32::MAX, ..hand_prop }]), (None, "unknown_model"));
+    assert_eq!(subject(&[hand_prop, GpuAgent { clip: eo_agents::occupants::CABIN_CLIP, ..player }]), (None, "cabin"));
+    assert_eq!(subject(&[player, hand_prop]), (None, "no_skin_source"));
+    let old = SkinCand { scale: 0.5, ..picked };
+    for picks in [&[picked, picked][..], &[old]] {
+        assert_eq!(selection.subject(&upload, picks), (None, "inconsistent_skin_source"));
+    }
 }

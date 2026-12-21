@@ -3442,6 +3442,15 @@ impl RtScene {
         self.update_with_props(enc, eye, None, None);
     }
 
+    /// The renderer can leave and re-enter the city before a new TLAS
+    /// submission. Drop only the observation and its unpublished offer.
+    /// The pending skin work and its budget still belong to the scene.
+    pub(crate) fn retire_player_observation(&self) {
+        let mut st = self.state.lock().unwrap();
+        st.player_record = None;
+        st.player_offer = None;
+    }
+
     fn published_player(&self) -> Option<std::sync::Arc<crate::rt_match::player::admission::Published>> {
         let st = self.state.lock().unwrap();
         if !st.tlas_live || st.frame_seq != st.last_tlas_frame || st.player_pending.is_some() {

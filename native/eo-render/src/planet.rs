@@ -317,6 +317,12 @@ impl Renderer {
     /// A discontinuous camera move can keep the same resident buffers.
     /// Invalidate history on the first draw in the new view either way.
     pub fn invalidate_planet_history(&self) {
+        if let Some(probe) = self.agents.get().and_then(|agents| agents.player_observer()) {
+            probe.cut();
+            if let Some(scene) = self.rt_scene.as_ref() {
+                scene.retire_player_observation();
+            }
+        }
         if let Some(maps) = &self.look.virtual_maps { maps.cut(); }
         self.cc0.retire_virtual_interest();
         self.look.invalidate_region();

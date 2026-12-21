@@ -40,6 +40,15 @@ fn library() -> Library {
             skeleton: 1, joints: 2, class: CLASS_PERSON, ..Default::default()
         });
     }
+    // The shared high-priority flag also marks unskinned accessories.
+    let accessory = lib.meshes.len() as u32;
+    lib.meshes.push(GpuMesh {
+        first_index: 3, index_count: 3, base_vertex: 3, ..Default::default()
+    });
+    lib.models.push(GpuModel {
+        meshes: [accessory; 4], center: [0., 1., 0.], radius: 1.,
+        class: eo_agents::CLASS_VEHICLE, ..Default::default()
+    });
     lib.meta.people_models = vec![0];
     lib.meta.player_model = 0;
     lib.meta.model_names = vec!["body".into(), "live".into()];
@@ -94,7 +103,8 @@ fn draw_player(ctx: &GpuContext, opts: LookOptions, enabled: bool) {
     let player = GpuAgent { model: 1, flags: AGENT_PLAYER, scale: 1., rot: [0., 0., 0., 1.],
         color: u32::MAX, ..Default::default() };
     let hidden = GpuAgent { model: 0, flags: 0, pos: [500., 0., 0.], ..player };
-    gpu.upload(&ctx.queue, &[hidden, player]);
+    let accessory = GpuAgent { model: 2, flags: AGENT_PLAYER, ..hidden };
+    gpu.upload(&ctx.queue, &[hidden, player, accessory]);
     // Follow the C0 command's first_instance into the actual scatter buffer.
     // A mesh can serve multiple rows and tiers. Ignore atomic insertion order.
     let c0_entries = |cmd: [u32; 5]| {
@@ -163,6 +173,11 @@ fn draw_player(ctx: &GpuContext, opts: LookOptions, enabled: bool) {
         let report = gpu.player_trace_sample().unwrap();
         assert_eq!(report["state"], "current", "{report}");
         assert_eq!(report["source_age_frames"], 0);
+        assert_eq!(report["flagged_upload"]["records"], 2);
+        assert_eq!(report["flagged_upload"]["people"], 1);
+        assert_eq!(report["flagged_upload"]["nonperson"], 1);
+        assert_eq!(report["flagged_upload"]["person_index"], 1);
+        assert_eq!(report["subject_origin"], "live_palette");
         assert_eq!(report["camera"]["scatter_entry"], 1 | (lod << 28), "{report}");
         assert_eq!(report["same_indexed_mesh"], true, "{report}");
         // Read the actual indirect list shared by cascade zero and its virtual pages.
@@ -200,6 +215,42 @@ fn draw_player(ctx: &GpuContext, opts: LookOptions, enabled: bool) {
     let previous = gpu.player_trace_sample().unwrap();
     assert_eq!(gpu.upload_hero_player(&ctx.queue, &[]), 0);
     assert_eq!(gpu.player_trace_sample().unwrap(), previous);
+    // Leave the camera map in flight across a round trip with no
+    // intervening regional encode. Neither a late completion nor the old
+    // CPU admission may be published as the returning view.
+    let waiting_cam = Camera::new(Vec3::new(0., 1., far), 0., 0., 16. / 9.);
+    r.update(&ctx.queue, &waiting_cam);
+    let mut pending = ctx.device.create_command_encoder(&Default::default());
+    r.encode(&mut pending, &view, None, &targets.depth, None);
+    let submission = ctx.queue.submit([pending.finish()]);
+    assert!(scene.player_skin_witness().is_some());
+    r.invalidate_planet_history();
+    assert!(scene.player_skin_witness().is_none());
+    r.invalidate_planet_history();
+    ctx.device.poll(wgpu::PollType::Wait {
+        submission_index: Some(submission),
+        timeout: None,
+    }).unwrap();
+    let cut = gpu.player_trace_sample().unwrap();
+    assert_eq!(cut["source"]["epoch"], previous["current"]["epoch"], "{cut}");
+    assert_eq!(cut["source"]["frame"].as_u64().unwrap(),
+        previous["current"]["frame"].as_u64().unwrap() + 1);
+    assert_ne!(cut["current"]["epoch"], previous["current"]["epoch"]);
+    assert_eq!(cut["state"], "unavailable", "{cut}");
+    assert!(cut["source_age_frames"].is_null() && cut["camera"].is_null());
+    assert!(cut["skin_admission"].is_null());
+    draw(0.15, 2., 0);
+    let fresh = gpu.player_trace_sample().unwrap();
+    assert_eq!(fresh["current"]["epoch"], cut["current"]["epoch"]);
+    assert_eq!(fresh["current"]["upload"], previous["current"]["upload"]);
+    assert_eq!(fresh["state"], "current", "{fresh}");
+    assert!(scene.player_skin_witness().is_some());
+
+    gpu.upload(&ctx.queue, &[hidden, player, GpuAgent { model: 0, ..player }]);
+    let ambiguous = gpu.player_trace_sample().unwrap();
+    assert_eq!(ambiguous["subject_origin"], "multiple_flags");
+    assert_eq!(ambiguous["state"], "absent");
+    assert!(ambiguous["camera"].is_null());
     gpu.retire_simulation(&ctx.queue);
     let cam = Camera::new(Vec3::new(0., 1., 2.), 0., 0., 16. / 9.);
     r.update(&ctx.queue, &cam);
