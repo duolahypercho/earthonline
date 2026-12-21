@@ -426,6 +426,40 @@ pub const NOT_REBUILT: &[(&str, &[&str])] = &[
     ("lumen/closest.wgsl", &["the Lumen closest depth pyramid"]),
     ("rt_scene.wgsl", &[LUMEN_CARDS]),
     ("lumen/radiance_interpolation.wgsl", &["the light field"]),
+    ("light_field.wgsl", &["the light field"]),
+    ("light_field/support.wgsl", &["the compiled light field support recorder"]),
+    ("virtual_shadow.wgsl", &["the virtual shadow page cache"]),
+    ("virtual_shadow_cull.wgsl", &["virtual shadow caster culling"]),
+    ("rt_skin.wgsl", &["the scene's skinned acceleration structures"]),
+    ("rt_scene/grove.wgsl", &["the scene's grove acceleration structures"]),
+    ("rt_scene/wind.wgsl", &["wind deformation of traced leaves"]),
+    ("rt_scene/wind/witness.wgsl", &["the wind leaf card recorder"]),
+    ("rt_scene/wind/witness/sun.wgsl", &["the compiled primary sun recorder"]),
+    ("people_strands/order.wgsl", STRANDS),
+    ("lawn_blades_pages.wgsl", &["the paged lawn LOD selector"]),
+    ("lawn_blades_shared.wgsl", PAGED_LAWN),
+    ("lawn_blades_draw.wgsl", PAGED_LAWN),
+    ("lawn_blades_clump_draw.wgsl", PAGED_LAWN),
+    ("lawn_blades_sward_draw.wgsl", PAGED_LAWN),
+    ("clump_sward.wgsl", PAGED_LAWN),
+    ("grass_field.wgsl", PAGED_LAWN),
+    ("occlusion.wgsl", &["the paged lawn LOD selector"]),
+    ("look_shadow_draw.wgsl", &["virtual shadow caster culling"]),
+    ("agents_common.wgsl", &["the traced pose matcher"]),
+    ("agents_types.wgsl", &["the traced pose matcher"]),
+    ("props_types.wgsl", &["traced grove and wind geometry"]),
+    ("props_instance.wgsl", &["traced grove and wind geometry"]),
+    ("lawn_blades_passes.wgsl", &["the paged lawn shadow and velocity passes"]),
+    // The regional renderer outlives the city's lab pipeline swaps.
+    ("farshore.wgsl", REGION),
+    ("virtual_texture.wgsl", REGION),
+    ("planet/ground.wgsl", REGION),
+    ("planet/ground_receiver.wgsl", REGION),
+    ("planet/lighting.wgsl", REGION),
+    ("planet/ground/paths.wgsl", REGION),
+    ("planet/ground/paths_query.wgsl", REGION),
+    ("planet/ground/paths_table.wgsl", REGION),
+    ("planet/ground/paths/trace.wgsl", &["regional path trace inputs"]),
     // the city's material (look.rs `city_shader_source`)
     ("draw.wgsl", CITY),
     ("look_light.wgsl", CITY),
@@ -480,6 +514,8 @@ pub const NOT_REBUILT: &[(&str, &[&str])] = &[
     ("rt_contact.wgsl", &["the traced contact shadows"]),
 ];
 
+const PAGED_LAWN: &[&str] = &["the paged lawn shadow and velocity passes"];
+const REGION: &[&str] = &["the regional surface renderer"];
 const STRANDS: &[&str] = &["the hero people's strand hair (`--strand-hair`)"];
 const LUMEN_CARDS: &str = "the Lumen surface cache and radiosity";
 const COMMON: &[&str] = &["the hero people's strand hair", "motion blur", "the lit fog", "the MetalFX prep", "the model preview", LUMEN_CARDS];
@@ -490,8 +526,12 @@ const CITY: &[&str] = &["the model preview"];
 /// the test scenes (tests/lab_rebuild.rs) do not have: agents, far trees, rocks, lawns, the far
 /// layer, ocean life, far shore, decals, lamp shadows, the cinematic look, traced extras.
 pub const REBUILT_ELSEWHERE: &[&str] = &[
-    "agents_common.wgsl",
-    "agents_types.wgsl",
+    "agents_car_paint.wgsl",
+    "agents_dents.wgsl",
+    "agents_marks.wgsl",
+    "car_age.wgsl",
+    "car_decals.wgsl",
+    "car_wear.wgsl",
     "agents_draw.wgsl",
     "agents_cull.wgsl",
     "agents_shadow.wgsl",
@@ -517,17 +557,10 @@ pub const REBUILT_ELSEWHERE: &[&str] = &[
     "groundcover/rock_cull.wgsl",
     "groundcover/rock_draw.wgsl",
     "groundcover/rock_shadow.wgsl",
-    "lawn_blades_shared.wgsl",
     "lawn_blades_cull.wgsl",
-    "lawn_blades_draw.wgsl",
-    "lawn_blades_clump_draw.wgsl",
     "lawn_blades_sward_cull.wgsl",
-    "lawn_blades_sward_draw.wgsl",
     "turf_sward.wgsl",
-    "clump_sward.wgsl",
-    "grass_field.wgsl",
     "terrain_cover.wgsl",
-    "farshore.wgsl",
     "mesh_decals.wgsl",
     "ocean_life/habitat.wgsl",
     "ocean_life/kelp_blade.wgsl",
@@ -564,6 +597,8 @@ pub const REBUILT_ELSEWHERE: &[&str] = &[
     "water_velocity.wgsl",
     "lumen/probe_trace.wgsl", // optional screen probes require launch-time resources
     "lumen/integrate.wgsl",
+    "lumen/isolated.wgsl", // guarded receiver gathers
+    "virtual_texture/instance_feedback.wgsl", // prop and agent instance feedback
     "lumen/probe_visibility.wgsl",
     "lumen/support.wgsl",
     "lumen/radiance_update.wgsl",
@@ -585,7 +620,6 @@ pub const REBUILT_ELSEWHERE: &[&str] = &[
     // (`--probe-sky`); the velocity passes (made on the first moving frame)
     "people_hero_skin.wgsl",
     "people_hero_hair.wgsl",
-    "people_hero_collection.wgsl",
     "people_hero_inset.wgsl",
     "people_hero_eye.wgsl",
     "people_hero_fur.wgsl",
