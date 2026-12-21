@@ -2876,6 +2876,148 @@ mod pressure_tests {
     }
 
     #[test]
+    fn kit_demand_reports_pressure_without_reserving_or_waking_deferred_packs() {
+        let (mut rt, _) = fixture(&[-20., -60., -100., -150., -170.]);
+        let a = rt.alloc_ranges(false, [4; 3]).unwrap();
+        let b = rt.alloc_ranges(false, [4; 3]).unwrap();
+        rt.free(a);
+        for (tile, size) in [[6, 1, 1], [1, 9, 1], [1, 1, 13], [4; 3]].into_iter().enumerate() {
+            let key = (tile as u32, RUNG_MID);
+            if tile != 3 { assert!(rt.admit(RUNG_MID, size, None).is_none()); }
+            rt.wanted_scratch.insert(key);
+            rt.slots.insert(key, Slot::Deferred(size));
+        }
+        rt.wanted_scratch.insert((4, RUNG_MID));
+        rt.slots.insert((4, RUNG_MID), Slot::Rejected);
+        let old = rt.arena_use();
+        let snap = rt.demand_at(None, None, DEFAULT_KIT_RADII);
+        let mid = &snap["mid"];
+        assert_eq!(mid["pool"], "shared");
+        assert_eq!(mid["slots"]["rejected"], 1);
+        assert_eq!(mid["slots"]["deferred"], 4);
+        assert_eq!(mid["pressure"], serde_json::json!({
+            "oversized":1, "insufficient_free":1, "fragmentation_only":1, "fits_now":1
+        }));
+        assert_eq!(mid["blocked"], serde_json::json!([1,1,1]));
+        assert!(mid["deferred_in_widened_cone"].is_null());
+        assert_eq!(old, rt.arena_use());
+        assert_eq!(rt.deferred_count(), 4);
+        assert_eq!(rt.requested(), 0);
+        rt.free(b);
+        assert_eq!(rt.demand_at(None, None, DEFAULT_KIT_RADII)["mid"]["pressure"]["fits_now"], 3);
+    }
+
+    #[test]
+    fn kit_demand_distinguishes_partial_rung_and_clip_from_worker_cone() {
+        let (mut rt, cone) = fixture_with(&[-30.], |set| {
+            set.group_base = 10;
+            set.tiles[0].buildings = vec![3, 0, 2, 1];
+            set.building_group = vec![11, 13, 12, 10];
+            set.groups = [-30., -31., -68., 20.].map(|z| GpuLodGroup {
+                center: [0., 0., z], radius: 1., ready: 0, detailed: 2, kind: GROUP_KIND_KIT, level: 2,
+            }).to_vec();
+        });
+        rt.split_near(4, 4, 4);
+        let mid = rt.alloc_ranges(false, [3; 3]).unwrap();
+        rt.slots.insert((0, RUNG_MID), Slot::Resident(mid));
+        rt.omitted_pending.insert((0, RUNG_MID), vec![1]);
+        rt.set_ready(0, RUNG_MID, true);
+        rt.slots.insert((0, RUNG_NEAR), Slot::Deferred([5, 2, 1]));
+        rt.wanted_scratch.extend([(0, RUNG_NEAR), (0, RUNG_MID)]);
+        let camera = (glam::camera::rh::proj::directx::perspective(1., 1., 1000., 0.1), Vec3::ZERO);
+        let snap = rt.demand_at(Some(cone), Some(camera), DEFAULT_KIT_RADII);
+        let near = &snap["near"];
+        assert_eq!(near["pool"], "near");
+        assert_eq!(near["pressure"]["oversized"], 1);
+        assert_eq!(near["deferred_in_widened_cone"], 1);
+        assert_eq!(near["deferred_groups"], serde_json::json!({
+            "other_ready":1, "hlod_or_box":1, "hysteresis_band":1, "outside_clip_sphere":1
+        }));
+        assert_eq!(snap["samples"][1]["city_index"], 0);
+        assert_eq!(snap["samples"][1]["lod_group"], 11);
+        let absent = rt.demand_at(Some(cone), None, DEFAULT_KIT_RADII);
+        assert_eq!(absent["near"]["unmeasured_groups"], 4);
+        assert!(absent["near"]["deferred_with_clip_candidate"].is_null());
+    }
+
+    #[test]
+    fn kit_demand_distinguishes_missing_preferred_from_unneeded_alternate() {
+        let (mut rt, cone) = fixture_with(&[-20.], |set| {
+            set.tiles[0].buildings = vec![0, 1];
+            set.building_group = vec![0, 1];
+            set.groups = vec![GpuLodGroup {
+                center: [0., 0., -20.], radius: 1., ready: 0, detailed: 2, kind: GROUP_KIND_KIT, level: 2,
+            }; 2];
+        });
+        rt.split_near(4, 4, 4);
+        rt.slots.insert((0, RUNG_MID), Slot::Deferred([10, 2, 1]));
+        rt.wanted_scratch.insert((0, RUNG_MID));
+        let camera = (glam::camera::rh::proj::directx::perspective(1., 1., 1000., 0.1), Vec3::ZERO);
+        let missing = rt.demand_at(Some(cone), Some(camera), DEFAULT_KIT_RADII);
+        assert_eq!(missing["near"]["wanted"], 0);
+        assert_eq!(missing["mid"]["deferred_groups"]["alternate_gap"], 2);
+
+        // The tile now has its preferred rung but one building was omitted.
+        let near = rt.alloc_ranges(true, [3; 3]).unwrap();
+        rt.slots.insert((0, RUNG_NEAR), Slot::Resident(near));
+        rt.wanted_scratch.insert((0, RUNG_NEAR));
+        rt.omitted_pending.insert((0, RUNG_NEAR), vec![1]);
+        rt.set_ready(0, RUNG_NEAR, true);
+        let partial = rt.demand_at(Some(cone), Some(camera), DEFAULT_KIT_RADII);
+        assert_eq!(partial["mid"]["deferred_groups"]["preferred_ready"], 1);
+        assert_eq!(partial["mid"]["deferred_groups"]["alternate_gap"], 1);
+        assert_eq!(partial["samples"][0]["lod_group"], 1);
+        assert_eq!(partial["samples"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn kit_demand_keeps_landmark_pack_pressure_out_of_kit_fallbacks() {
+        // Landmark claims keep their cached kit groups and can even have
+        // ready bits, but LEVEL_NONE selects neither a rung nor the box.
+        let depths = [-20., -30., -40., -50.];
+        let (mut rt, cone) = fixture_with(&depths, |set| {
+            set.group_base = 10;
+            for (tile, z) in depths.into_iter().enumerate() {
+                let claimed = tile < 2;
+                set.tiles[tile].group_first = tile as u32;
+                set.tiles[tile].buildings = vec![tile as u32];
+                set.building_group.push(set.group_base + tile as u32);
+                set.groups.push(GpuLodGroup {
+                    center: [0., 0., z], radius: 1., ready: 0, detailed: 2,
+                    kind: if claimed { GROUP_KIND_CLAIMED } else { GROUP_KIND_KIT },
+                    level: if claimed { LEVEL_NONE } else { 2 },
+                });
+            }
+        });
+        rt.split_near(4, 4, 4);
+        for tile in 0..4 {
+            rt.wanted_scratch.extend([(tile, RUNG_NEAR), (tile, RUNG_MID)]);
+            rt.slots.insert((tile, RUNG_NEAR), Slot::Deferred([5, 2, 1]));
+            if tile % 2 == 1 {
+                let mid = rt.alloc_ranges(false, [3; 3]).unwrap();
+                rt.slots.insert((tile, RUNG_MID), Slot::Resident(mid));
+                rt.set_ready(tile, RUNG_MID, true);
+            } else {
+                rt.slots.insert((tile, RUNG_MID), Slot::Requested);
+            }
+        }
+        let camera = (glam::camera::rh::proj::directx::perspective(1., 1., 1000., 0.1), Vec3::ZERO);
+        let snap = rt.demand_at(Some(cone), Some(camera), DEFAULT_KIT_RADII);
+        let near = &snap["near"];
+        assert_eq!(near["slots"]["deferred"], 4);
+        assert_eq!(near["deferred_sum"], serde_json::json!([20, 8, 4]));
+        assert_eq!(near["deferred_in_widened_cone"], 4);
+        assert_eq!(near["deferred_with_clip_candidate"], 2);
+        assert_eq!(near["deferred_groups"]["hlod_or_box"], 1);
+        assert_eq!(near["deferred_groups"]["other_ready"], 1);
+        assert_eq!(near["unmeasured_groups"], 0);
+        let samples = snap["samples"].as_array().unwrap();
+        assert_eq!(samples.len(), 2);
+        assert!(samples.iter().any(|s| s["lod_group"] == 12 && s["coverage"] == "hlod_or_box"));
+        assert!(samples.iter().any(|s| s["lod_group"] == 13 && s["coverage"] == "other_ready"));
+    }
+
+    #[test]
     fn one_release_reserves_only_the_best_fitting_request() {
         let (mut rt, cone) = fixture(&[20., -300., -100., -50.]);
         for t in 0..3 {
@@ -3892,6 +4034,191 @@ impl KitRuntime {
     /// Packs that could not get arena space at capture time.
     pub fn deferred_count(&self) -> usize {
         self.slots.values().filter(|slot| matches!(slot, Slot::Deferred(_))).count()
+    }
+
+    /// Called only by the offscreen status/frame reader. Use the most recent
+    /// demand set, not the advisory worker camera (which can miss a try_lock).
+    pub fn demand_status(&self, renderer: &crate::Renderer) -> serde_json::Value {
+        let camera = renderer.look.current_camera().map(|(vp, eye, _, _)| (vp, eye));
+        self.demand_at(renderer.view_cone(), camera, renderer.kit_radii)
+    }
+
+    fn demand_at(
+        &self,
+        cone: Option<crate::view_detail::ViewCone>,
+        camera: Option<(glam::Mat4, Vec3)>,
+        radii: [f32; 4],
+    ) -> serde_json::Value {
+        use serde_json::json;
+        let view = camera.filter(|(vp, eye)| vp.is_finite() && eye.is_finite())
+            .map(|(vp, eye)| (crate::camera::frustum_planes(vp), eye));
+        let cone = cone.filter(|c| !c.blind);
+        let city = self.ctx_slot.try_lock().ok().and_then(|s| s.as_ref().map(|c| c.city.clone()));
+        let mut budget = 8192usize;
+        let mut packs: Vec<_> = self.wanted_scratch.iter().copied().collect();
+        packs.sort_unstable();
+        let mut samples = Vec::new();
+        let split = self.near_pool.is_some();
+        let mut rung_status = |rung: u8| {
+            let pool = Self::pool_of(split, rung);
+            let a = match (&self.near_pool, pool) {
+                (Some(p), 0) => [&p.vtx, &p.idx, &p.obj],
+                _ => [&self.vtx, &self.idx, &self.obj],
+            };
+            let capacity = a.map(|p| p.capacity);
+            let free = a.map(|p| p.capacity - p.used);
+            let largest = a.map(|p| p.free.values().copied().max().unwrap_or(0));
+            let mut states = BTreeMap::<&str, usize>::new();
+            let mut pressure = BTreeMap::<&str, usize>::new();
+            let mut cover = BTreeMap::<&str, usize>::new();
+            let mut gaps = 0usize;
+            let mut alternatives = 0usize;
+            let mut blocked = [0usize; 3];
+            let mut tiles_in_cone = 0;
+            let mut deferred_in_cone = 0;
+            let mut deferred_in_clip = 0usize;
+            let mut skipped = 0usize;
+            let mut waiters = Vec::new();
+            let mut demand = [0_u64; 3];
+            for &(tile, level) in &packs {
+                if level != rung { continue; }
+                let t = &self.set.tiles[tile as usize];
+                let sees = cone.map(|c| {
+                    let (lo, hi) = self.set.tile_box(tile as usize, &self.tile_y);
+                    c.sees_box(lo, hi)
+                });
+                tiles_in_cone += usize::from(sees == Some(true));
+                let slot = self.slots.get(&(tile, rung));
+                let state = match slot {
+                    None => "unqueued",
+                    Some(Slot::Requested) => "requested",
+                    Some(Slot::Reserved(_)) => "reserved",
+                    Some(Slot::Uploading(_)) => "uploading",
+                    Some(Slot::Resident(_)) => "resident",
+                    Some(Slot::Deferred(_)) => "deferred",
+                    Some(Slot::Rejected) => "rejected",
+                };
+                *states.entry(state).or_default() += 1;
+                let Some(Slot::Deferred(size)) = slot else { continue };
+                deferred_in_cone += usize::from(sees == Some(true));
+                for i in 0..3 {
+                    blocked[i] += usize::from(size[i] > largest[i]);
+                    demand[i] += u64::from(size[i]);
+                }
+                // Snapshot, independently per pack. Fitting now neither reserves
+                // a range nor implies all waiters can be admitted together.
+                let why = if (0..3).any(|i| size[i] > capacity[i]) {
+                    "oversized"
+                } else if (0..3).any(|i| size[i] > free[i]) {
+                    "insufficient_free"
+                } else if (0..3).any(|i| size[i] > largest[i]) {
+                    "fragmentation_only"
+                } else {
+                    "fits_now"
+                };
+                *pressure.entry(why).or_default() += 1;
+
+                if waiters.len() < 16 {
+                    waiters.push(json!({
+                        "tile_index":tile, "need":size, "fit":why, "widened":sees,
+                        "distance_m":view.map(|(_, eye)| self.set.tile_distance(tile as usize, eye)),
+                    }));
+                }
+                let Some((planes, eye)) = &view else {
+                    skipped += t.buildings.len();
+                    continue;
+                };
+                let count = budget.min(t.buildings.len());
+                budget -= count;
+                skipped += t.buildings.len() - count;
+                let mut in_clip = false;
+                for (off, &b) in t.buildings[..count].iter().enumerate() {
+                    let rel = t.group_first as usize + off;
+                    let g = &self.mirror[rel];
+                    // A landmark can retain its pack membership and ready
+                    // bits. Its permanently unselected group is not a kit
+                    // clip candidate, even when a kit rung could fit.
+                    if g.kind == GROUP_KIND_CLAIMED && g.level == LEVEL_NONE {
+                        *cover.entry("landmark_claimed").or_default() += 1;
+                        continue;
+                    }
+                    if g.kind != GROUP_KIND_KIT {
+                        skipped += 1;
+                        continue;
+                    }
+                    let center = Vec3::from(g.center);
+                    let d = (eye.distance(center) - g.radius).max(0.);
+                    // The mirror knows published bits (including omissions).
+                    // The previous GPU zone, HLOD flags and pixel wins are not
+                    // CPU facts. Keep both hysteresis intervals separate.
+                    let kind = if planes.iter().any(|p| p.truncate().dot(center) + p.w < -g.radius) {
+                        "outside_clip_sphere"
+                    } else {
+                        in_clip = true;
+                        let preferred = if d <= radii[0] { Some(RUNG_NEAR) }
+                            else if d > radii[1] && d <= radii[2] { Some(RUNG_MID) }
+                            else { None };
+                        if d > radii[3] {
+                            "far_zone"
+                        } else if preferred.is_none() {
+                            "hysteresis_band"
+                        } else {
+                            let (other, bit) = if rung == RUNG_NEAR { (RUNG_MID, 2) } else { (RUNG_NEAR, 1) };
+                            let alternate = preferred != Some(rung);
+                            if g.ready == 0 {
+                                // A deferred alternate still matters when the
+                                // preferred pack is absent or omitted this site.
+                                if alternate { "alternate_gap" } else { "hlod_or_box" }
+                            } else if g.ready == bit && matches!(self.slots.get(&(tile, other)), Some(Slot::Resident(_))) {
+                                if alternate { "preferred_ready" } else { "other_ready" }
+                            } else {
+                                "inconsistent_ready"
+                            }
+                        }
+                    };
+                    *cover.entry(kind).or_default() += 1;
+                    let n = match kind {
+                        "other_ready" => &mut alternatives,
+                        "hlod_or_box" | "alternate_gap" | "inconsistent_ready" => &mut gaps,
+                        _ => continue,
+                    };
+                    if *n < 2 {
+                        samples.push(json!({
+                            "tile_index":tile, "tile_key":t.key, "rung":rung, "need":size, "fit":why,
+                            "city_index":b, "lod_group":self.set.group_base + rel as u32,
+                            "source_id":city.as_ref().and_then(|c| c.records.get(b as usize))
+                                .map(|r| r.key.as_str()).filter(|s| s.len() <= 96),
+                            "distance_m":d, "ready":g.ready, "coverage":kind,
+                        }));
+                    }
+                    *n += 1;
+                }
+                deferred_in_clip += usize::from(in_clip);
+            }
+            json!({
+                "wanted":states.values().sum::<usize>(), "slots":states, "refill":self.refill[pool],
+                "pool":if !split { "shared" } else if pool == 0 { "near" } else { "mid" },
+                "capacity":capacity, "free":free, "largest":largest, "blocked":blocked, "pressure":pressure,
+                "deferred_sum":demand, "first_16_waiters":waiters,
+                "wanted_in_widened_cone":cone.map(|_| tiles_in_cone),
+                "deferred_in_widened_cone":cone.map(|_| deferred_in_cone),
+                "deferred_with_clip_candidate":view.map(|_| deferred_in_clip),
+                "deferred_groups":cover, "unmeasured_groups":skipped,
+            })
+        };
+        let near = rung_status(RUNG_NEAR);
+        let mid = rung_status(RUNG_MID);
+        json!({
+            "scope":"Wanted packs at last streaming update. Clip, widened cone and fit sampled after submit, possibly from a different camera. No GPU selection or pixel claim.",
+            "coverage_scope":"Per deferred rung, not unique buildings. alternate_gap means neither kit rung ready where the deferred rung was the alternate. Clip counts are lower bounds when unmeasured.",
+            "demand_update":self.updates,
+            "units":["vertices","indices","objects"], "near":near, "mid":mid, "samples":samples,
+            "eye_m":view.map(|(_, eye)| eye.to_array()), "cone_eye_m":cone.map(|c| c.eye.to_array()),
+            "radii_m":radii, "near_excluded":self.near_out_of_view,
+            "stale_resident_before_eviction":self.stale_resident,
+            "evicted_total":self.stats.packs_evicted, "deferred_total":self.stats.packs_deferred,
+            "discarded_total":self.stats.packs_dropped_unneeded,
+        })
     }
 
     /// Everything wanted around the camera is resident (nothing requested,

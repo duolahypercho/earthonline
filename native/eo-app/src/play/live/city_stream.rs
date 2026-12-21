@@ -41,6 +41,7 @@ pub(super) fn snapshot(
         "updates": k.updates, "requested": k.requested(), "deferred": k.deferred_count(),
         "near": k.stats.resident_near, "mid": k.stats.resident_mid,
         "triangles": k.stats.resident_triangles,
+        "demand": k.demand_status(renderer),
     }));
     let street = m.street.as_ref().map(|s| json!({
         "updates": s.updates, "deferred": s.deferred_count(), "resident": s.stats.resident,
