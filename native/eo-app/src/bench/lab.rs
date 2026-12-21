@@ -1580,7 +1580,24 @@ fn capture(io: &mut Io, lab: &mut Lab, job: &Job, ci: usize, c: &Cap, out: &Path
     }))
 }
 
+// The first side follows the live look. The second follows the last
+// camera on the first side. Request the same ordinary history cut on
+// both boundaries without rewinding a frame counter or adding a draw.
+fn paired_shot_recut(base: &Side, new: &Side) -> Result<bool> {
+    match (base.toggles.get("shot_recut").map(String::as_str), new.toggles.get("shot_recut").map(String::as_str)) {
+        (None, None) | (Some("0"), Some("0")) => Ok(false),
+        (Some("1"), Some("1")) => Ok(true),
+        _ => bail!("shot_recut requires identical 0 or 1 values on both sides"),
+    }
+}
+
 fn run_job(io: &mut Io, lab: &mut Lab, job: &Job, out: &Path) -> Result<Value> {
+    let recut = paired_shot_recut(&job.base, &job.new)?;
+    if recut {
+        anyhow::ensure!(job.shots.is_some(), "shot_recut requires a shots file");
+        anyhow::ensure!(std::env::var("EO_SHOT_FRAMES").ok().and_then(|s| s.parse::<usize>().ok()).is_some_and(|n| n > 0),
+            "shot_recut requires a fixed EO_SHOT_FRAMES");
+    }
     let t = Instant::now();
     let segs = io.segs;
     lab.loading.clear();
@@ -1722,6 +1739,12 @@ fn run_job(io: &mut Io, lab: &mut Lab, job: &Job, out: &Path) -> Result<Value> {
             // weather wind follows world_time_s only at the zero epoch.
             if kind == "shots" {
                 io.props.set_clock(0.0);
+                if eo_render::lab::toggle("shot_recut").as_deref() == Some("1") {
+                    anyhow::ensure!(recut, "unexpected shot_recut override");
+                    io.renderer.look.sky.lab_recut_shots();
+                } else {
+                    anyhow::ensure!(!recut, "missing shot_recut on {tag}");
+                }
             }
             super::shots::run(&mut shots_io(io), mode, &dir)?;
             evidence.push(json!({ "kind": kind, "side": tag, "dir": dir }));
@@ -1767,6 +1790,20 @@ fn run_job(io: &mut Io, lab: &mut Lab, job: &Job, out: &Path) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shot_recut_requires_matching_replay_requests() {
+        let absent = Side::default();
+        let toggle = |value: &str| Side::parse(Some(&json!({"toggles":{"shot_recut":value}}))).unwrap();
+        let on = toggle("1");
+        let off = toggle("0");
+        assert!(!paired_shot_recut(&absent, &absent).unwrap());
+        assert!(!paired_shot_recut(&off, &off).unwrap());
+        assert!(paired_shot_recut(&on, &on).unwrap());
+        assert!(paired_shot_recut(&absent, &on).is_err());
+        assert!(paired_shot_recut(&on, &off).is_err());
+        assert!(paired_shot_recut(&toggle("2"), &toggle("2")).is_err());
+    }
 
     #[test]
     fn cpu_code_switches_without_invalidating_the_pipeline_set() {

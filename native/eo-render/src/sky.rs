@@ -3023,6 +3023,14 @@ impl SkyGpu {
         s.prev_vp = None;
     }
 
+    /// Start a resident lab still sequence with the same cut as a change
+    /// of hour. Many updates may run while the first camera settles.
+    /// Only encoded frames consume the cut. Keep the real previous look,
+    /// camera and history availability for the ordinary cut checks.
+    pub fn lab_recut_shots(&self) {
+        self.state.lock().unwrap().recut = LOOK_RECUT_FRAMES;
+    }
+
     /// Whether the next temporal resolve / MetalFX frame must reset its history (frame 0 or cut).
     pub fn is_reset_frame(&self) -> bool {
         let s = self.state.lock().unwrap();
@@ -3644,7 +3652,7 @@ impl SkyGpu {
         // frame after a change may still carry the last look's terms).
         let look_now = (f.hour, weather_key(&terms.weather));
         if s.hist_look.is_some_and(|l| hour_gap(l.0, look_now.0) >= 0.25 || weather_moved(l.1, look_now.1)) {
-            s.recut = 2;
+            s.recut = LOOK_RECUT_FRAMES;
         }
         s.hist_look = Some(look_now);
         // the recut frames count down per encoded frame (in `encode`), not per update.
@@ -5648,6 +5656,7 @@ pub const CLOUD_MOON_HANDOVER_DEG: [f64; 2] = [-1.0, -4.0];
 /// or wetness moved this many `weather_key` steps (1/50 each, so 0.1) between two
 /// updates, or its kind changed: a preset switched, not a schedule drifting.
 pub const WEATHER_RECUT_STEPS: i64 = 5;
+const LOOK_RECUT_FRAMES: u32 = 2;
 
 /// (`--look cinematic`, stage L1) the lamp glare's parameters in the sky
 /// uniform's `bloom_w` (sky_fx.wgsl `fx_glare`): its energy share, its longest
