@@ -239,8 +239,8 @@
         "review_sha256": "8b55f5c66018c5bbb69024ac31167511e4891465e34ae79c67261bd158279e92"
       },
       "native/eo-render/src/kit.rs": {
-        "added_lines": 546,
-        "integrated_sha256": "f99cd404bd67afbb77241ff38b42cd7214812766c9acdd070ed29d7b6eb5e10c",
+        "added_lines": 873,
+        "integrated_sha256": "1f36cb482c9a6850f4dcaab55bdf70e1a406f1d93300e006c9798c6e8c5795ca",
         "removed_lines": 89,
         "review_sha256": "63fd7cdd3d36d71d68920b36f11fe2ab4b40f1ddee05aabe81321f9ebac4ff21"
       },
@@ -430,7 +430,7 @@
       "native/eo-app/src/ui.rs": "24bca621c20c99858d31bf1ed97872c9814096581058cabf7efd2c713b55fcf8",
       "native/eo-assets/src/kit.rs": "fd904f23db04128bb3ebd855fcc986597ca525adf6f8f2afc1b18314e06610b7",
       "native/eo-render/src/authored.rs": "3c9a5e80e7c6be01b228a6e7714090a177c8eb48adf30b8da91596459b13a0db",
-      "native/eo-render/src/kit.rs": "f99cd404bd67afbb77241ff38b42cd7214812766c9acdd070ed29d7b6eb5e10c",
+      "native/eo-render/src/kit.rs": "1f36cb482c9a6850f4dcaab55bdf70e1a406f1d93300e006c9798c6e8c5795ca",
       "native/eo-render/src/lab.rs": "e79f90159645958d3bece04eac797f6410e67ed6be0f3a634f2576dd0dca427d",
       "native/eo-render/src/lib.rs": "e175a61b9425b793dc47b28b28be7872a149a702cca689ebd983950c3d39841a",
       "native/eo-render/src/lighting.rs": "43dcb6244aa7396dd1404005778b4a28672a440cd37c0614082242bc69ceaa7f",
@@ -740,7 +740,7 @@
     },
     "review_base": "ecd872e1701f24e21d5ce2d2178ff7b7757e0538",
     "review_component_sha256": "3bcaf7d93d5e70ebdf590e043882efda094014b37627af7d035d30a75d96b405",
-    "revision": "b78843351c146b7a4e54854fbd22bfc1a0e91f49",
+    "revision": "136ee10b89331166bf227119daac7f03ad63929b",
     "scope": "The 48 Earth source, control and fixture files in the reviewed Lumen patch. Hashes cover complete files at the integration revision. Integrated file hashes do not reclassify upstream code, credit text or other workstreams. Shared package files are outside this list."
   },
   "inputs": {
