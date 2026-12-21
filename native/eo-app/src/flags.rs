@@ -134,6 +134,22 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     })
 }
 
+// These are draw bindings, not coverage or fine-page residency. Use the
+// same receipt as the planet section, including which finishes were linear.
+fn survey_active(surface: &Value, family: &str) -> bool {
+    let paths = &surface["surveyed_paths"];
+    surface["paths_bound"] == true && surface["survey_enabled"] == true
+        && surface["last_bound_scans"] == true
+        && paths[family].as_array().is_some_and(|ids| !ids.is_empty())
+        && paths["scans"].as_array().is_some_and(|rows| rows.iter().any(|row| {
+            row["last_bound"] == true && row["backing"]["ready"] == true && match family {
+                "ways" => row["linear"] == true,
+                "asphalt_areas" | "asphalt_parking" => row["name"] == "clean_asphalt",
+                _ => false,
+            }
+        }))
+}
+
 /// Configured options, selected shader specialization and asset coverage.
 pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTreeMap<String, u32>) -> Value {
     use serde_json::json;
@@ -298,31 +314,20 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
         "requested":args.iter().rev().find(|a| matches!(a.as_str(), "--planet-footways"|"--no-planet-footways"))
             .is_some_and(|a| a=="--planet-footways"),
         "requires":["--planet-surface-detail","resident regional buildings","measured paths","CC0"],
-        "active":renderer.planet_surface_status().is_some_and(|s|s["paths_bound"]==true && s["ground_ready"]==true
-            && s["early_ground"]==false && s["last_bound_scans"]==true
-            && s["surveyed_paths"]["ways"].as_array().is_some_and(|ways| !ways.is_empty())
-            && s["surveyed_paths"]["scans"].as_array().is_some_and(|rows| rows.iter().any(|r| r["backing"]["resolution"].is_number())))
+        "active":survey_active(&status["planet"]["surface"], "ways")
     });
     status["launch_switches"]["planet-cover"] = json!({
         "control":"launch", "switches":["--planet-cover","--no-planet-cover"],
         "requested":args.iter().rev().find(|a| matches!(a.as_str(), "--planet-cover"|"--no-planet-cover"))
             .is_some_and(|a| a=="--planet-cover"),
         "requires":["--planet-surface-detail","resident regional buildings","footway-enabled survey","mapped areas","CC0 asphalt"],
-        "active":renderer.planet_surface_status().is_some_and(|s|s["paths_bound"]==true && s["ground_ready"]==true
-            && s["early_ground"]==false && s["last_bound_scans"]==true
-            && s["surveyed_paths"]["asphalt_areas"].as_array().is_some_and(|areas| !areas.is_empty())
-            && s["surveyed_paths"]["scans"].as_array().is_some_and(|rows| rows.iter().any(|r|
-                r["name"]=="clean_asphalt" && r["backing"]["ready"]==true)))
+        "active":survey_active(&status["planet"]["surface"], "asphalt_areas")
     });
     status["launch_switches"]["planet-parking"] = json!({
         "control":"launch", "switches":["--planet-parking","--no-planet-parking"],
         "requested":crate::last_switch_in(&args, "planet-parking").unwrap_or(false),
         "requires":["--planet-surface-detail","resident regional buildings","verified parking survey","CC0 asphalt"],
-        "active":renderer.planet_surface_status().is_some_and(|s|s["paths_bound"]==true && s["ground_ready"]==true
-            && s["early_ground"]==false && s["last_bound_scans"]==true
-            && s["surveyed_paths"]["asphalt_parking"].as_array().is_some_and(|lots| !lots.is_empty())
-            && s["surveyed_paths"]["scans"].as_array().is_some_and(|rows| rows.iter().any(|r|
-                r["name"]=="clean_asphalt" && r["backing"]["ready"]==true)))
+        "active":survey_active(&status["planet"]["surface"], "asphalt_parking")
     });
     status["launch_switches"]["planet-furniture"] = json!({
         "control":"launch", "switches":["--planet-furniture","--no-planet-furniture"],
@@ -686,6 +691,34 @@ pub fn resolve_cli(raw: &[String], sky: &mut LookOptions) {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn surveyed_parking_requires_a_bound_scan_of_the_right_family() {
+        use serde_json::json;
+        let mut s = json!({
+            "paths_bound":true, "survey_enabled":true, "last_bound_scans":true,
+            "ground_ready":false,
+            "surveyed_paths":{"ways":[1], "asphalt_areas":[], "asphalt_parking":[7],
+                "scans":[
+                    {"name":"clean_asphalt", "linear":false, "last_bound":true, "backing":{"ready":true}},
+                    {"name":"concrete_floor_worn_001", "linear":true, "last_bound":false, "backing":{"ready":false}}
+                ]}
+        });
+        // Missing soil does not hide usable asphalt. The lot cannot stand in
+        // for the missing path, or count as a road surface without a road.
+        assert!(survey_active(&s, "asphalt_parking"));
+        assert!(!survey_active(&s, "asphalt_areas"));
+        assert!(!survey_active(&s, "ways"));
+        s["surveyed_paths"]["scans"][1]["backing"]["ready"] = json!(true);
+        assert!(!survey_active(&s, "ways"), "published after the last draw");
+        s["surveyed_paths"]["scans"][1]["last_bound"] = json!(true);
+        assert!(survey_active(&s, "ways"));
+        for field in ["last_bound_scans", "survey_enabled", "paths_bound"] {
+            s[field] = json!(false);
+            assert!(!survey_active(&s, "ways") && !survey_active(&s, "asphalt_parking"));
+            s[field] = json!(true);
+        }
+    }
 
     #[test]
     fn rendering_inventory_includes_live_rail_and_launch_indirect_lighting() {

@@ -379,7 +379,15 @@ impl Renderer {
             "surface_gpu_bytes": draw.surface.as_ref().map_or(0, |s| s.mask.size() + s.chart.size() + s.paths.as_ref().map_or(0, paths::Bindings::gpu_bytes)),
             "path_candidates": surface.map_or(0, |s| s.paths_requested),
             "paths_bound": draw.surface.as_ref().is_some_and(|s| s.paths.is_some()),
-            "surveyed_paths": surface.and_then(|s| s.paths.as_ref()).map(|grid| grid.status(self)),
+            // Like ground.wgsl, require both logical ground IDs and the full
+            // table. A missing soil texture doesn't disable a real path scan.
+            "survey_enabled": !early && scans.is_some()
+                && self.base_cc0_bits() & (cc0::RUN_ON | cc0::RUN_GROUND) == (cc0::RUN_ON | cc0::RUN_GROUND),
+            "surveyed_paths": surface.and_then(|s| s.paths.as_ref()).map(|grid| {
+                let bound = draw.surface.as_ref().and_then(|s| s.paths.as_ref())
+                    .map_or([-1; 4], paths::Bindings::last_bound_ids);
+                grid.status(self, bound)
+            }),
             "terrain_vertices": surface.map_or(0, |s| s.terrain),
             "ocean_vertices": surface.map_or(0, |s| s.ocean),
             "sea_mask": "Same sea-level approximation as navigation. Includes inland depressions.",

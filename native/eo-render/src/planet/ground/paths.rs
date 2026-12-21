@@ -67,6 +67,7 @@ pub(super) struct Paths {
     offsets: Vec<u32>,
     segments: usize,
     finishes: u32,
+    linear_finishes: u32,
 }
 
 fn projection(from: LocalFrame, survey: LocalFrame) -> [[f32; 4]; 2] {
@@ -291,6 +292,7 @@ impl Paths {
                 finishes |= 1 << path.finish as u32;
             }
         }
+        let linear_finishes = finishes;
         let segments = strokes.len();
         let mut asphalt = Vec::new();
         let mut inferred = Vec::new();
@@ -508,6 +510,7 @@ impl Paths {
             sources,
             offsets,
             finishes,
+            linear_finishes,
         })
     }
 
@@ -567,19 +570,23 @@ impl Paths {
             layout,
             buffer,
             fallback,
+            candidates: Default::default(),
             ready: Default::default(),
+            bound: Default::default(),
         })
     }
 
-    pub(super) fn status(&self, r: &crate::Renderer) -> serde_json::Value {
+    pub(super) fn status(&self, r: &crate::Renderer, bound: [i32; 4]) -> serde_json::Value {
         let sources = SCANS
             .iter()
             .enumerate()
             .filter(|(i, _)| self.finishes & (1 << i) != 0)
-            .map(|(_, name)| {
+            .map(|(i, name)| {
                 let layer = cc0::layer_of(name);
                 serde_json::json!({
                     "name": name, "layer": layer,
+                    "linear": self.linear_finishes & (1 << i) != 0,
+                    "last_bound": layer.is_some_and(|id| bound[i] >= 0 && bound[i] as u32 == id),
                     "backing": layer.map(|id| r.cc0.material_layer_status(id).json()),
                 })
             })
@@ -601,7 +608,28 @@ pub(in crate::planet) struct Bindings {
     pub(in crate::planet) layout: wgpu::BindGroupLayout,
     buffer: wgpu::Buffer,
     fallback: wgpu::BindGroup,
-    ready: std::sync::OnceLock<wgpu::BindGroup>,
+    candidates: std::sync::OnceLock<[Option<u32>; 4]>,
+    ready: std::sync::OnceLock<(wgpu::BindGroup, [i32; 4])>,
+    bound: std::sync::atomic::AtomicBool,
+}
+
+// finish() enables the table before publish_material_layer_status() installs
+// the immutable receipt vector. A single ready receipt witnesses publication.
+// Resolve *all* IDs after that witness, never cache a partially observed row.
+fn after_publication<T>(
+    candidates: &[Option<u32>; 4],
+    mut status: impl FnMut(u32) -> cc0::LayerStatus,
+    build: impl FnOnce() -> T,
+) -> Option<T> {
+    candidates.iter().flatten().any(|&id| usable(status(id))).then(build)
+}
+
+fn usable(row: cc0::LayerStatus) -> bool {
+    row.ready() && !matches!(row.source, cc0::LayerSource::Neutral | cc0::LayerSource::Unavailable)
+}
+
+fn resolve_ids(logical: [Option<u32>; 4], mut status: impl FnMut(u32) -> cc0::LayerStatus) -> [i32; 4] {
+    logical.map(|layer| layer.filter(|&id| usable(status(id))).map_or(-1, |id| id as i32))
 }
 
 impl Bindings {
@@ -641,29 +669,39 @@ impl Bindings {
         if !renderer.cc0.is_on() {
             return [-1; 4];
         }
-        SCANS.map(|name| {
-            cc0::layer_of(name)
-                .filter(|&id| renderer.cc0.material_layer_status(id).ready())
-                .map_or(-1, |id| id as i32)
-        })
+        resolve_ids(SCANS.map(cc0::layer_of), |id| renderer.cc0.material_layer_status(id))
     }
 
     pub(super) fn gpu_bytes(&self) -> u64 {
         self.query_buffer().size() + 16 + 16 * u64::from(self.ready.get().is_some())
     }
 
+    pub(super) fn last_bound_ids(&self) -> [i32; 4] {
+        if self.bound.load(std::sync::atomic::Ordering::Acquire) {
+            return self.ready.get().map_or([-1; 4], |(_, ids)| *ids);
+        }
+        [-1; 4]
+    }
+
     pub(super) fn bind(&self, pass: &mut wgpu::RenderPass<'_>, renderer: &crate::Renderer) {
-        // The early two-scan array cannot answer these logical layer IDs.
-        // After publication the renderer's material receipts are immutable.
-        let group = if renderer.cc0.is_on() {
-            self.ready.get_or_init(|| {
-                let ids = Self::layer_ids(renderer);
-                Self::group(&renderer.look.device, &self.layout, self.query_buffer(), ids)
-            })
+        let installed = if !renderer.cc0.is_on() {
+            None
         } else {
-            &self.fallback
+            self.ready.get().or_else(|| {
+                // If all sources stay missing, only recheck four receipts.
+                // Keep the existing fallback without any new GPU allocation.
+                after_publication(
+                    self.candidates.get_or_init(|| SCANS.map(cc0::layer_of)),
+                    |id| renderer.cc0.material_layer_status(id),
+                    || self.ready.get_or_init(|| {
+                        let ids = Self::layer_ids(renderer);
+                        (Self::group(&renderer.look.device, &self.layout, self.query_buffer(), ids), ids)
+                    }),
+                )
+            })
         };
-        pass.set_bind_group(2, group, &[]);
+        pass.set_bind_group(2, installed.map_or(&self.fallback, |(group, _)| group), &[]);
+        self.bound.store(installed.is_some(), std::sync::atomic::Ordering::Release);
     }
 }
 
@@ -957,6 +995,39 @@ mod tests {
         let full = Paths::with_areas(f, f, &busy, rings).unwrap();
         assert!(full.asphalt.is_empty());
         assert_eq!(full.ways.len(), MAX_PER_CELL);
+    }
+
+    #[test]
+    fn surveyed_parking_waits_for_receipts_and_preserves_missing_layers() {
+        let candidates = [Some(0), Some(3), None, Some(7)];
+        let missing = cc0::LayerStatus::default();
+        let neutral = cc0::LayerStatus { source: cc0::LayerSource::Neutral, resolution: None };
+        let ready = cc0::LayerStatus::stream_tail(4096);
+        let installed = std::sync::OnceLock::new();
+        for unavailable in [missing, neutral] {
+            assert!(after_publication(&candidates, |_| unavailable,
+                || installed.get_or_init(|| resolve_ids(candidates, |_| unavailable))).is_none());
+            assert!(installed.get().is_none());
+        }
+        let rows = |id| if id == 3 { ready } else { missing };
+        let ids = after_publication(&candidates, rows, || installed.get_or_init(|| resolve_ids(candidates, rows)));
+        assert_eq!(ids.copied(), Some([-1, 3, -1, -1]));
+        // A publish between the first two lookups must include the first
+        // layer, too. The witness pass cannot supply a partially cached row.
+        let ids = after_publication(&candidates, rows, || resolve_ids(candidates, |_| ready));
+        assert_eq!(ids, Some([0, 3, -1, 7]));
+    }
+
+    #[test]
+    fn surveyed_parking_distinguishes_linear_sources_from_area_finishes() {
+        let f = frame(149.1);
+        let lot = [[0., 0.], [0., 20.], [20., 20.], [20., 0.], [0., 0.]];
+        let pts = [[-3., 1.], [-3., 19.]];
+        let grid = Paths::with_parking(f, f, &[line(1, &pts)], &[], &[], &[(7, &lot)]).unwrap();
+        assert_eq!(grid.ways, [1]);
+        assert_eq!(grid.parking, [7]);
+        assert_eq!(grid.linear_finishes, 1 << PathFinish::Concrete as u32);
+        assert_eq!(grid.finishes, grid.linear_finishes | (1 << PathFinish::Asphalt as u32));
     }
 
     #[test]
