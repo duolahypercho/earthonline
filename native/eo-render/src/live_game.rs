@@ -33,7 +33,6 @@ pub fn enabled() -> bool {
 pub(crate) struct CityRecipe {
     pub layout: PipelineLayout,
     pub visibility_layout: Option<PipelineLayout>,
-    pub shaded: Option<crate::city_probe::shaded::Builder>,
     pub sample_count: u32,
     pub debug_ids: bool,
     pub rt_targets: Vec<wgpu::TextureFormat>,
@@ -182,7 +181,7 @@ impl CityRecipe {
     }
 
     /// One class and (with the traced passes) its G-buffer twin.
-    fn class(&self, d: &wgpu::Device, materials: &[crate::GpuMaterial], class: u32, label: &str, rt_label: &str, free: bool, variant: Variant) -> (RenderPipeline, Option<RenderPipeline>) {
+    fn class(&self, d: &wgpu::Device, materials: &[crate::GpuMaterial], class: u32, label: &str, rt_label: &str, free: bool, variant: Variant, shaded: Option<&crate::city_probe::shaded::Builder>) -> (RenderPipeline, Option<RenderPipeline>) {
         let probe = variant != Variant::Original;
         let feedback = variant == Variant::Feedback;
         let ct0 = std::time::Instant::now();
@@ -225,7 +224,7 @@ impl CityRecipe {
             let rt0 = std::time::Instant::now();
             let build = |module: &ShaderModule, src: &str| {
                 let p = self.pipeline_for(d, layout, module, rt_label, false, true, feedback, false);
-                if let Some(builder) = &self.shaded {
+                if let Some(builder) = shaded {
                     builder.register(&p, || {
                         // Keep the feedback-only shader's empty output and all
                         // its zero target masks. Only the reader stores keys.
@@ -276,20 +275,20 @@ impl CityRecipe {
 
     /// The city's class pipelines, ordered longest-compile-first
     /// (landmark -> special -> glass -> general -> street), and their traced twins.
-    pub fn classes(&self, d: &wgpu::Device, materials: &[crate::GpuMaterial]) -> (ClassPipelines, Option<ClassPipelines>) {
-        self.build_classes(d, materials, Variant::Original)
+    pub fn classes(&self, d: &wgpu::Device, materials: &[crate::GpuMaterial], shaded: Option<&crate::city_probe::shaded::Builder>) -> (ClassPipelines, Option<ClassPipelines>) {
+        self.build_classes(d, materials, Variant::Original, shaded)
     }
 
-    pub(crate) fn vt_pipelines(&self, d: &wgpu::Device, materials: &[crate::GpuMaterial], writer: bool) -> Option<crate::virtual_texture::split::Pipelines> {
+    pub(crate) fn vt_pipelines(&self, d: &wgpu::Device, materials: &[crate::GpuMaterial], writer: bool, shaded: Option<&crate::city_probe::shaded::Builder>) -> Option<crate::virtual_texture::split::Pipelines> {
         if !self.rt_live { return None; }
-        let read = self.build_classes(d, materials, Variant::NoWrite).1?;
+        let read = self.build_classes(d, materials, Variant::NoWrite, shaded).1?;
         let feedback = if writer {
-            Some(self.build_classes(d, materials, Variant::Feedback).1?)
+            Some(self.build_classes(d, materials, Variant::Feedback, shaded).1?)
         } else { None };
         Some(crate::virtual_texture::split::Pipelines { read, feedback })
     }
 
-    fn build_classes(&self, d: &wgpu::Device, materials: &[crate::GpuMaterial], variant: Variant) -> (ClassPipelines, Option<ClassPipelines>) {
+    fn build_classes(&self, d: &wgpu::Device, materials: &[crate::GpuMaterial], variant: Variant, shaded: Option<&crate::city_probe::shaded::Builder>) -> (ClassPipelines, Option<ClassPipelines>) {
         let build = |class, label, rt_label: &str, free| {
             let control_label;
             let rt_label = if variant != Variant::Original {
@@ -297,7 +296,7 @@ impl CityRecipe {
                 control_label = format!("vt-{purpose}-{rt_label}");
                 &control_label
             } else { rt_label };
-            self.class(d, materials, class, label, rt_label, free, variant)
+            self.class(d, materials, class, label, rt_label, free, variant, shaded)
         };
         let (landmark, rt_landmark) = build(look::CITY_LANDMARK, "draw-opaque-landmark", "draw-opaque-rt-landmark", false);
         let (special, rt_special) = if self.special_active {
@@ -380,7 +379,7 @@ pub struct GameCompiler {
 
 impl GameCompiler {
     pub(crate) fn city(&self, d: &wgpu::Device) -> Option<(ClassPipelines, Option<ClassPipelines>)> {
-        self.has_classes.then(|| self.recipe.classes(d, &self.materials))
+        self.has_classes.then(|| self.recipe.classes(d, &self.materials, None))
     }
 }
 

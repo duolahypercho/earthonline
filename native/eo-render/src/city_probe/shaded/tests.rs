@@ -166,7 +166,7 @@ fn fs_rtg(in: VOut) -> RtgOut {
         source: wgpu::ShaderSource::Wgsl(source(&src, 1, true).into()),
     });
     let color = TextureFormat::Rgba8Unorm;
-    let pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    let build = || d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: None,
         layout: None,
         vertex: wgpu::VertexState {
@@ -193,6 +193,7 @@ fn fs_rtg(in: VOut) -> RtgOut {
         multiview_mask: None,
         cache: None,
     });
+    let pipeline = build();
     let storage = |data: &[u32]| {
         d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: None,
@@ -293,4 +294,36 @@ fn fs_rtg(in: VOut) -> RtgOut {
     assert_eq!(red, [1, 2, 4, 0, 2, 0]);
     let actual: Vec<u32> = bytemuck::pod_collect_to_vec(&bytes[256..280]);
     assert_eq!(actual, [0, 256, 0, 0, 257, 0]);
+
+    // Both lab sides can reuse a face-key texture, never pipeline identity.
+    // Give every class of one pass the same tiny shader to isolate handles.
+    let classes = |p: &RenderPipeline| ClassPipelines {
+        general: p.clone(), street: p.clone(), landmark: p.clone(),
+        special: Some(p.clone()), glass: Some(p.clone()),
+        general_near: Some(p.clone()), street_near: Some(p.clone()),
+    };
+    let side = |view: TextureView| {
+        let (base, read, writer) = (build(), build(), build());
+        let builder = Builder::empty();
+        for p in [&base, &read, &writer] {
+            builder.register(p, &build);
+        }
+        let rt = classes(&base);
+        let vt = crate::virtual_texture::split::Pipelines {
+            read: classes(&read),
+            feedback: Some(classes(&writer)),
+        };
+        let split = crate::virtual_texture::split::Active::new(&rt, vt).unwrap();
+        let pairs = builder.finish(d, Some(view)).unwrap();
+        (rt, split, pairs)
+    };
+    let (rt, split, pairs) = side(keys.clone());
+    let (other_rt, other_split, other_pairs) = side(pairs.target());
+    assert!(other_pairs.owns(keys.texture()));
+    assert!(pairs.covers(&rt, Some(&split)));
+    assert!(!pairs.covers(&other_rt, Some(&split)));
+    assert!(!pairs.covers(&rt, Some(&other_split)));
+    assert!(other_pairs.covers(&other_rt, Some(&other_split)));
+    assert!(!other_pairs.covers(&rt, Some(&split)));
+    assert!(split.matches_classes(&rt) && !split.matches_classes(&other_rt));
 }

@@ -2119,6 +2119,12 @@ impl Renderer {
         // (`EO_LIVE_GAME=1`) the recipe is also how a watched source rebuilds the classes.
         let strip_frag_ssr_rt = rt_live && rt_refl_on && !crate::light_balance::enabled();
         let rt_targets = rt_composite::gbuffer_layout_full(rt_gi_or_rc || rt_features.path_trace || rt_features.pt_restir_di, rt_refl_flag, rt_shad_on, compact_ab, rt_features.pt_restir_di).into_iter().map(|(_, format)| format).collect::<Vec<_>>();
+        let shaded_builder = if classes && rt_live && init.sample_count == 1 && !init.debug_ids
+            && ctx.info.backend == wgpu::Backend::Metal
+            && cluster_draw.as_ref().and_then(|c| c.material_layout()).is_some()
+        {
+            city_probe::shaded::Builder::new(d, &rt_targets)
+        } else { None };
         let city_recipe = live_game::CityRecipe {
             layout: draw_layout.clone(),
             visibility_layout: cluster_draw.as_ref().and_then(|c| c.material_layout()).map(|ownership| {
@@ -2130,12 +2136,6 @@ impl Renderer {
             }),
             sample_count: init.sample_count,
             debug_ids: init.debug_ids,
-            shaded: if classes && rt_live && init.sample_count == 1 && !init.debug_ids
-                && ctx.info.backend == wgpu::Backend::Metal
-                && cluster_draw.as_ref().and_then(|c| c.material_layout()).is_some()
-            {
-                city_probe::shaded::Builder::new(d, &rt_targets)
-            } else { None },
             rt_targets,
             features: city_features,
             street_gltf: city_features.pbr.has(brdf::PbrFeatures::MAPS)
@@ -2278,21 +2278,11 @@ impl Renderer {
         // (and when `rt_live`, matching G-buffer `fs_rtg` pipelines from the same modules),
         // ordered longest-compile-first (landmark -> special -> glass -> general -> street).
         let (class_pipelines, class_rt_pipelines) = if classes {
-            let (std_cp, rt_cp) = city_recipe.classes(d, init.materials);
+            let (std_cp, rt_cp) = city_recipe.classes(d, init.materials, shaded_builder.as_ref());
             (Some(std_cp), rt_cp)
         } else {
             (None, None)
         };
-        // (the A/B lab, in a `--bench` or in the shared live game) the same recipe kept, to
-        // build the classes again from other shaders.
-        let lab_city: Option<lab::CityBuild> = (classes && lab::enabled()).then(|| {
-            let (recipe, d, materials, blend_rt) = (city_recipe.clone(), d.clone(), init.materials.to_vec(), blend_rt.clone());
-            Box::new(move || {
-                let (p, rt) = recipe.classes(&d, &materials);
-                (Some(p), rt, recipe.blend(&d, blend_features, blend_rt.as_ref().map(|(l, strip)| (l, *strip))))
-            }) as lab::CityBuild
-        });
-        // (`--rt-gi`, `--rt-reflect`, `--glass-rt`, `--rt-shadows`) monolithic G-buffer fallback when `CityClasses` is off.
         let opaque_rt_pipeline = (rt_live && !classes).then(|| {
             let (draw_src, _, draw_module) = uber_module.as_ref().expect("uber_module built when !classes");
             let rt0 = std::time::Instant::now();
@@ -2530,14 +2520,43 @@ impl Renderer {
             && city_recipe.volume_classes && city_recipe.special_active && city_recipe.glass_active
             && let Some(original) = class_rt_pipelines.as_ref()
         {
-            city_recipe.vt_pipelines(d, init.materials, true)
+            city_recipe.vt_pipelines(d, init.materials, true, shaded_builder.as_ref())
                 .and_then(|pipes| virtual_texture::split::Active::new(original, pipes))
         } else { None };
         let vt_control = if vt_class_path && city_probe::vt_control() {
-            city_recipe.vt_pipelines(d, init.materials, city_probe::vt_split())
+            city_recipe.vt_pipelines(d, init.materials, city_probe::vt_split(), shaded_builder.as_ref())
         } else { None };
-        let city_shaded = city_recipe.shaded.as_ref().and_then(|builder| builder.finish(d));
+        let city_shaded = shaded_builder.and_then(|builder| builder.finish(d, None));
         if city_shaded.is_some() { bytes.textures += city_probe::shaded::BYTES; }
+        // Lab rebuilds use the same capabilities as the launch set. The
+        // ordinary hot-edit path still has no claim on the launch handles.
+        let lab_city: Option<lab::CityBuild> = (classes && lab::enabled()).then(|| {
+            let (recipe, d, materials, blend_rt) =
+                (city_recipe.clone(), d.clone(), init.materials.to_vec(), blend_rt.clone());
+            let target = city_shaded.as_ref().map(|set| set.target());
+            let split_active = vt_split.is_some();
+            let control_writer = vt_control.as_ref().map(|c| c.feedback.is_some());
+            Box::new(move || {
+                let builder = target.as_ref().map(|_| city_probe::shaded::Builder::empty());
+                let (p, rt) = recipe.classes(&d, &materials, builder.as_ref());
+                let build_vt = |writer| recipe.vt_pipelines(&d, &materials, writer, builder.as_ref())
+                    .expect("lab side lost the launch VT class layout");
+                let split = split_active.then(|| {
+                    let rt = rt.as_ref().expect("lab side lost the traced city classes");
+                    virtual_texture::split::Active::new(rt, build_vt(true))
+                        .expect("lab VT classes do not cover this side's city")
+                });
+                let control = control_writer.map(build_vt);
+                let shaded = builder.map(|b| b.finish(&d, target.clone())
+                    .expect("lab side lost its face-key pipelines"));
+                if let Some(keys) = &shaded {
+                    let rt = rt.as_ref().expect("face keys require traced city classes");
+                    assert!(keys.covers(rt, split.as_ref()), "incomplete lab face-key pipeline set");
+                }
+                let glass = recipe.blend(&d, blend_features, blend_rt.as_ref().map(|(l, strip)| (l, *strip)));
+                (p, rt, glass, lab::CityVariants { split, control, shaded })
+            }) as lab::CityBuild
+        });
         let live_game = live_game::enabled().then(|| live_game::LiveGame::new(city_recipe, init.materials));
         let mut renderer = Self {
             object_count,

@@ -103,7 +103,16 @@ pub(crate) fn compute_again(d: &wgpu::Device, old: &wgpu::ComputePipeline, group
 }
 
 /// The city's class pipelines' builder (lib.rs `city_classes`): plain and G-buffer sets.
-pub(crate) type CityBuild = Box<dyn Fn() -> (Option<crate::ClassPipelines>, Option<crate::ClassPipelines>, Glass) + Send + Sync>;
+pub(crate) type CityBuild = Box<dyn Fn() -> (crate::ClassPipelines, Option<crate::ClassPipelines>, Glass, CityVariants) + Send + Sync>;
+
+/// These variants refer to exact city pipeline handles. A lab side must
+/// install and retire them with those handles, including on a rollback.
+#[derive(Default)]
+pub(crate) struct CityVariants {
+    pub split: Option<crate::virtual_texture::split::Active>,
+    pub control: Option<crate::virtual_texture::split::Pipelines>,
+    pub shaded: Option<crate::city_probe::shaded::Pipelines>,
+}
 
 /// The glass's pipelines: (`--glass-rt`) the traced one, the plain blend.
 type Glass = (Option<wgpu::RenderPipeline>, wgpu::RenderPipeline);
@@ -134,6 +143,7 @@ pub struct CitySet(
 /// (stage 2) The set's other parts: each None where the renderer has not got it.
 #[derive(Default)]
 pub(crate) struct More {
+    variants: CityVariants,
     far_trees: Option<crate::hlod_trees::LabFarTrees>,
     /// the city's cull: its levels, the cull, the late cull.
     city_cull: Option<[wgpu::ComputePipeline; 3]>,
@@ -164,9 +174,9 @@ impl crate::Renderer {
     /// pipelines in use as they are.
     pub fn lab_city_build(&self) -> Option<CitySet> {
         self.lab_city.as_ref().map(|b| {
-            let (p, rt, glass) = b();
+            let (p, rt, glass, variants) = b();
             CitySet(
-                p,
+                Some(p),
                 rt,
                 self.hlod.get().and_then(|h| h.lab_draw_build()),
                 self.groundcover.lab_draw_build(),
@@ -176,6 +186,7 @@ impl crate::Renderer {
                 glass,
                 self.water.get().and_then(|w| w.lab_pipes_build()),
                 More {
+                    variants,
                     far_trees: self.hlod_trees.get().and_then(|t| t.lab_pipes_build()),
                     lamp_shadow: self.light_shadow.lab_pipes_build(),
                     far_shore: self.farshore.get().and_then(|f| f.lab_pipe_build()),
@@ -295,6 +306,13 @@ impl crate::Renderer {
                 use std::mem::replace as r;
                 [r(&mut self.lod_pipeline, a), r(&mut self.cull_pipeline, b), r(&mut self.late_pipeline, c)]
             }),
+            // Exchange these last. No fallible builder or unrelated pass
+            // may run between this exchange and switching the city handles.
+            variants: CityVariants {
+                split: std::mem::replace(&mut self.vt_split, m.variants.split),
+                control: std::mem::replace(&mut self.vt_control, m.variants.control),
+                shaded: std::mem::replace(&mut self.city_shaded, m.variants.shaded),
+            },
         };
         CitySet(std::mem::replace(&mut self.class_pipelines, set.0), std::mem::replace(&mut self.class_rt_pipelines, set.1), hlod, lawn, props, agents, look, glass, water, more)
     }

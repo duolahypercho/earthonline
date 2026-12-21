@@ -37,9 +37,9 @@ fn fits(limits: &wgpu::Limits, gbuffer: &[TextureFormat]) -> bool {
         .is_some_and(|bytes| bytes <= limits.max_color_attachment_bytes_per_sample)
 }
 
-/// Retain only the initial handles. A subsequent live replacement is
-/// ineligible, even when it has the same labels or bind group layout.
-pub(crate) struct Builder(Mutex<Option<Vec<Pair>>>);
+/// One complete build owns its class handles. Independent hot edits never
+/// inherit another build's pairs, even with identical layouts and labels.
+pub(crate) struct Builder(Mutex<Vec<Pair>>);
 
 impl Builder {
     pub(crate) fn new(device: &Device, gbuffer: &[TextureFormat]) -> Option<Self> {
@@ -50,7 +50,11 @@ impl Builder {
             eprintln!("city coverage: no attachment space for early face keys");
             return None;
         }
-        Some(Self(Mutex::new(Some(Vec::new()))))
+        Some(Self::empty())
+    }
+
+    pub(crate) fn empty() -> Self {
+        Self(Mutex::new(Vec::new()))
     }
 
     pub(crate) fn register(
@@ -58,15 +62,18 @@ impl Builder {
         actual: &RenderPipeline,
         compile: impl FnOnce() -> RenderPipeline,
     ) {
-        if let Some(pairs) = self.0.lock().unwrap().as_mut() {
-            pairs.push((actual.clone(), compile()));
-        }
+        self.0.lock().unwrap().push((actual.clone(), compile()));
     }
 
-    pub(crate) fn finish(&self, device: &Device) -> Option<Pipelines> {
-        let pairs = self.0.lock().unwrap().take()?;
+    pub(crate) fn finish(self, device: &Device, target: Option<TextureView>) -> Option<Pipelines> {
+        let pairs = self.0.into_inner().unwrap();
         if pairs.is_empty() {
             return None;
+        }
+        // All serial lab sides can reuse the launch attachment. Only the
+        // pipeline handles belong to one side, and each pass clears the view.
+        if let Some(view) = target {
+            return Some(Pipelines { pairs, view });
         }
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("early opaque city face keys"),
@@ -95,6 +102,10 @@ pub(crate) struct Pipelines {
 }
 
 impl Pipelines {
+    pub(crate) fn target(&self) -> TextureView {
+        self.view.clone()
+    }
+
     pub(super) fn owns(&self, texture: &wgpu::Texture) -> bool {
         self.view.texture() == texture
     }
@@ -112,6 +123,17 @@ impl Pipelines {
         .into_iter()
         .flatten()
         .all(|p| self.pairs.iter().any(|(original, _)| original == p))
+    }
+
+    pub(crate) fn covers(
+        &self,
+        rt: &ClassPipelines,
+        split: Option<&crate::virtual_texture::split::Active>,
+    ) -> bool {
+        self.contains(rt) && split.is_none_or(|s| {
+            self.contains(&s.pipelines.read)
+                && s.pipelines.feedback.as_ref().is_some_and(|writer| self.contains(writer))
+        })
     }
 
     pub(crate) fn for_draw(&self, p: &RenderPipeline) -> &RenderPipeline {
@@ -159,15 +181,9 @@ impl super::Frame {
     pub(crate) fn shaded<'a>(&self, renderer: &'a Renderer) -> Option<&'a Pipelines> {
         let p = renderer.city_shaded.as_ref()?;
         if !self.coverage.as_ref()?.can_measure_faces()
-            || !p.contains(renderer.class_rt_pipelines.as_ref()?)
+            || !p.covers(renderer.class_rt_pipelines.as_ref()?, renderer.vt_split.as_ref())
         {
             return None;
-        }
-        if let Some(split) = &renderer.vt_split {
-            if !p.contains(&split.pipelines.read) || !p.contains(split.pipelines.feedback.as_ref()?)
-            {
-                return None;
-            }
         }
         Some(p)
     }
