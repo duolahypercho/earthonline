@@ -11,6 +11,8 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use eo_assets::glb::{pack_normal, unpack_normal};
 
+pub(super) mod spans;
+
 #[derive(Default)]
 pub struct Buildings {
     pub vertices: Vec<KitVertex>,

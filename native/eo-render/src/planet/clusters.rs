@@ -1,0 +1,147 @@
+//! Camera selection for a single resident regional cut. Every buffer and
+//! diagnostic belongs to this cut. The city page tables are never borrowed.
+use super::{Draw, Renderer, Scene, buildings::spans::Plan};
+use crate::{authored::MaterialTable, cluster_draw::regional::Gpu, cluster_geometry::submission};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+impl Scene {
+    /// Run on the streaming worker after optional lighting has admitted its
+    /// final prefix. A failed admission leaves the entire direct path intact.
+    pub fn with_regional_clusters(mut self, materials: Option<&MaterialTable>) -> Self {
+        self.cluster_request = Some(self.plan_clusters(materials));
+        self
+    }
+
+    fn plan_clusters(&self, materials: Option<&MaterialTable>) -> Result<Plan, &'static str> {
+        let b = &self.buildings;
+        if b.objects.is_empty() {
+            return Err("no resident kit objects");
+        }
+        if b.objects.len() > crate::cluster_draw::regional::NATIVE_CAP {
+            return Err("kit object cap exceeded");
+        }
+        let materials = materials.ok_or("no surface kit palette")?;
+        let batch = submission::validate(
+            &b.vertices, &b.indices, &b.objects, materials, &b.primitives,
+        )?;
+        let opaque = b.objects.iter().filter(|o| !crate::kit::is_glass_part(o)).count();
+        if opaque == 0 || opaque != batch.object_ids.len() {
+            return Err("incomplete opaque admission");
+        }
+        Plan::from_batch(b, &batch).ok_or("unsupported spans or leaf cap exceeded")
+    }
+
+    pub(super) fn cluster_plan(&self) -> Option<&Plan> {
+        self.cluster_request.as_ref()?.as_ref().ok()
+    }
+
+    /// Keep the identical admitted geometry, lighting and material bindings.
+    pub fn without_regional_clusters(mut self) -> Self {
+        self.cluster_request = None;
+        self
+    }
+
+    pub(super) fn cluster_bytes(&self) -> usize {
+        self.cluster_plan().map_or(0, |plan| {
+            plan.routes.capacity() * size_of::<u32>()
+                + plan.leaves.capacity() * size_of::<crate::cluster_geometry::Cluster>()
+        })
+    }
+}
+
+pub(super) struct Selection {
+    pub(super) gpu: Gpu,
+    active: AtomicBool,
+    submissions: AtomicU64,
+}
+
+impl Selection {
+    pub(super) fn new(gpu: Gpu) -> Self {
+        Self { gpu, active: AtomicBool::new(false), submissions: AtomicU64::new(0) }
+    }
+
+    pub(super) fn draw(&self, pass: &mut wgpu::RenderPass<'_>) -> bool {
+        if !self.gpu.draw(pass) {
+            return false;
+        }
+        self.submissions.fetch_add(1, Ordering::Relaxed);
+        self.active.store(true, Ordering::Release);
+        true
+    }
+}
+
+impl Draw {
+    pub(super) fn selection(&self) -> Option<&Selection> {
+        self.buildings.as_ref()?.selection.as_ref()
+    }
+
+    pub(super) fn invalidate_clusters(&self) {
+        if let Some(s) = self.selection() {
+            s.active.store(false, Ordering::Release);
+            s.gpu.invalidate_camera();
+        }
+    }
+
+    pub(crate) fn update_clusters(&self, queue: &wgpu::Queue, planes: [[f32; 4]; 6], eye: [f32; 3]) {
+        if let Some(s) = self.selection() {
+            s.active.store(false, Ordering::Release);
+            s.gpu.update(queue, planes, eye);
+        }
+    }
+
+    pub(crate) fn encode_clusters(&self, enc: &mut wgpu::CommandEncoder, ts: crate::lighting::Ts<'_>) -> bool {
+        self.selection().is_some_and(|s| {
+            s.active.store(false, Ordering::Release);
+            s.gpu.encode(enc, ts)
+        })
+    }
+}
+
+impl Renderer {
+    /// The active bit means this camera encoded the indirect draw. It says
+    /// nothing about visible pixels. Read the counters separately in proofs.
+    pub fn planet_cluster_status(&self) -> Option<serde_json::Value> {
+        let draw = self.planet.as_ref()?;
+        let scene = &draw._scene;
+        let plan = scene.cluster_plan();
+        let selected = draw.selection();
+        let active = selected.is_some_and(|s| s.active.load(Ordering::Acquire));
+        let reason = if scene.cluster_request.is_none() {
+            "not requested for this cut"
+        } else if draw.space {
+            "orbital view"
+        } else if let Some(Err(reason)) = &scene.cluster_request {
+            *reason
+        } else if selected.is_none() {
+            "device or allocation unavailable"
+        } else if !active {
+            "no current camera draw"
+        } else {
+            "indirect"
+        };
+        Some(serde_json::json!({
+            "requested":scene.cluster_request.is_some(), "attached":selected.is_some(),
+            "active":active, "route":reason,
+            "submissions":selected.map_or(0, |s| s.submissions.load(Ordering::Relaxed)),
+            "leaves":plan.map_or(0, |p| p.leaves.len()),
+            "routed_objects":plan.map_or(0, |p| p.routes.iter().filter(|&&r| r == 2).count()),
+            "glass_objects":scene.buildings.objects.iter().filter(|o| crate::kit::is_glass_part(o)).count(),
+            "cpu_bytes":scene.cluster_bytes(),
+            "gpu_bytes":selected.map_or(0, |s| s.gpu.bytes()),
+        }))
+    }
+
+    pub fn planet_cluster_evidence_bytes(&self, commands: bool) -> Option<u64> {
+        Some(self.planet.as_ref()?.selection()?.gpu.evidence_bytes(commands))
+    }
+
+    /// Copy in the same encoder after the camera draw. No per-frame staging
+    /// or readback is needed in play.
+    pub fn copy_planet_cluster_evidence(
+        &self, enc: &mut wgpu::CommandEncoder, dst: &wgpu::Buffer, offset: u64, commands: bool,
+    ) -> bool {
+        self.planet.as_ref().and_then(Draw::selection).is_some_and(|s| {
+            s.active.load(Ordering::Acquire) && s.gpu.copy_evidence(enc, dst, offset, commands)
+        })
+    }
+}

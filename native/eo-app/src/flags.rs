@@ -121,6 +121,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
         "planet": renderer.planet_scene().map(|scene| json!({
             "objects":scene.objects.len(), "triangles":scene.triangles(), "geometry_bytes":scene.bytes(),
             "lighting":renderer.planet_lighting_status(),
+            "clusters":renderer.planet_cluster_status(),
             "surface":renderer.planet_surface_status()
         })),
         "gpu_passes": {
@@ -317,6 +318,13 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
         "control":"launch", "switches":["--planet","--no-planet"],
         "requested":args.iter().any(|a| a=="--planet") && !args.iter().any(|a| a=="--no-planet"),
         "requires":["--play","fly-mode"], "active":renderer.planet_scene().is_some()
+    });
+    status["launch_switches"]["planet-clusters"] = json!({
+        "control":"launch", "switches":["--planet-clusters","--no-planet-clusters"],
+        "requested":args.iter().rev().find(|a| matches!(a.as_str(), "--planet-clusters"|"--no-planet-clusters"))
+            .is_some_and(|a| a=="--planet-clusters"),
+        "requires":["--planet","surface-level cut","resident indexed kit buildings","indirect first instance"],
+        "active":status["planet"]["clusters"]["active"]==true,
     });
     status["launch_switches"]["planet-lumen"] = json!({
         "control":"launch", "switches":["--planet-lumen","--no-planet-lumen"],

@@ -31,6 +31,309 @@ fn planet_lumen_one_flight_across_registered_packages() -> Result<()> {
     check_lighting(Check::Flight)
 }
 
+// One device and the normal regional flight worker. Debug IDs expose actual
+// depth-tested regional objects and materials. This test proves the exact
+// opaque camera replacement; the separate lighting tests exercise the MRTs.
+#[test]
+#[ignore = "requires Canberra and Berlin packages and a device; run the selected test alone"]
+fn planet_regional_clusters_real_cuts() -> Result<()> {
+    require_serial_gpu_case(true)?;
+    let campus = PathBuf::from(std::env::var_os("EO_PLANET_CANBERRA")
+        .context("set EO_PLANET_CANBERRA")?);
+    let berlin = PathBuf::from(std::env::var_os("EO_PLANET_BERLIN")
+        .context("set EO_PLANET_BERLIN")?);
+    let opts = GpuOptions::default();
+    let ctx = GpuContext::new(GpuContext::create_instance(&opts), None, opts)?;
+    let features = look::ShaderFeatures {
+        z_stabilize: true,
+        physical_materials: true,
+        ..look::ShaderFeatures::NONE
+    };
+    look::with_shader_features(features, || cluster_real_cuts(&ctx, &campus, &berlin))
+}
+
+fn cluster_real_cuts(ctx: &GpuContext, campus: &Path, berlin: &Path) -> Result<()> {
+    let grid = tests::grid();
+    let lib = KitLibrary::load()?;
+    let (set, authored) = registry(&grid, &lib)?;
+    let mut renderer = registered_renderer(ctx, &lib, &authored, true)?;
+    renderer.set_keep_depth(true);
+    let sf = Frame::sf();
+    let mut opt = tests::region_options(
+        campus, false, &format!("{},{},700", sf.center_lat, sf.center_lon),
+    )?;
+    opt.add_package(berlin.to_path_buf());
+    opt.clusters = true;
+    let mut cook = Cook::new(&opt, None)?;
+    cook.palette = Some((set, authored.clone()));
+    let mut fly = FlyMode::default();
+    let mut flight = Flight::start_cooked(cook, &opt, GeoFrame::new(sf, 1., 1.), &mut fly, &grid)?;
+    assert!(flight.active.is_none());
+    assert!(renderer.planet_cluster_status().is_none());
+    let save = std::env::var_os("EO_PLANET_TEST_FRAMES");
+    let (width, height) = if save.is_some() { (1920, 1080) } else { (W, H) };
+    for (key, name, way) in [
+        ("Digit6", "campus", 37526820),
+        ("Digit7", "berlin", 1571120657),
+    ] {
+        let retired = flight.active.as_ref()
+            .map(|cut| (Arc::downgrade(&cut.scene), Arc::downgrade(&cut.ground)));
+        assert!(flight.key(key));
+        tests::settle(&mut flight, &mut fly, &grid);
+        aim(&flight, &mut fly, way)?;
+        let (cam, scene, space) = flight.view(&fly, width as f32 / height as f32)
+            .context("missing regional cut")?;
+        assert!(!space && !scene.buildings.objects.is_empty());
+        renderer.set_planet(ctx, Some(scene), false);
+        if let Some((old_scene, old_ground)) = retired {
+            assert!(old_scene.upgrade().is_none() && old_ground.upgrade().is_none());
+        }
+        let planned = renderer.planet_cluster_status().context("missing cluster status")?;
+        assert_eq!(planned["requested"], true, "{name}: {planned}");
+        assert_eq!(planned["attached"], true, "{name}: {planned}");
+        assert_eq!(planned["active"], false, "{name}: {planned}");
+        assert_eq!(planned["submissions"], 0, "{name}: {planned}");
+        let objects = &scene.buildings.objects;
+        let opaque = objects.iter().filter(|o| !is_glass_part(o)).count();
+        let leaves: usize = objects.iter().filter(|o| !is_glass_part(o)).map(|o| {
+            (o.index_count as usize).div_ceil(3 * eo_render::cluster_geometry::CLUSTER_TRIANGLES)
+        }).sum();
+        assert_eq!(planned["leaves"], leaves);
+        assert_eq!(planned["routed_objects"], opaque);
+        assert_eq!(planned["glass_objects"], objects.len() - opaque);
+        assert!(planned["cpu_bytes"].as_u64().unwrap() > 0);
+        assert!(planned["gpu_bytes"].as_u64().unwrap() > 0);
+
+        // Change both position and heading, and use an explicit optical
+        // offset on the second view. Returning to the first must rebuild
+        // exactly its command mask, including slots disabled by either view.
+        let away = Camera {
+            eye: cam.eye + cam.right() * 3.,
+            yaw: cam.yaw + std::f32::consts::PI,
+            jitter: [1. / width as f32, -1. / height as f32],
+            ..cam
+        };
+        let poses = [cam, away, cam];
+        let _ = cluster_camera_frame(ctx, &mut renderer, &cam, width, height, None)?;
+        let mut accelerated = Vec::new();
+        let mut masks = Vec::new();
+        for (at, camera) in poses.iter().enumerate() {
+            let label = format!("{name}-regional-clusters-on-{at}");
+            let frame = cluster_camera_frame(
+                ctx, &mut renderer, camera, width, height, save.as_ref().map(|_| label.as_str()),
+            )?;
+            let live = renderer.planet_cluster_status().unwrap();
+            assert_eq!(live["active"], true, "{label}: {live}");
+            assert_eq!(live["submissions"], at + 2, "{label}: {live}");
+            let (mask, pixels) = verify_regional_commands(scene, &frame);
+            if at == 0 {
+                assert!(pixels[0] > 100, "{label}: missing visible opaque fixture pixels");
+            }
+            eprintln!("{label}: selected {} / {leaves} leaves, {} opaque and {} glass winner pixels, {live}",
+                mask.iter().filter(|&&on| on).count(), pixels[0], pixels[1]);
+            masks.push(mask);
+            accelerated.push(frame);
+        }
+        assert_ne!(masks[0], masks[1], "{name}: camera movement left the exact command mask unchanged");
+        assert_eq!(masks[0], masks[2], "{name}: camera return retained stale command slots");
+
+        // Retain the cut across a discontinuous jump. The old camera is no
+        // longer a readback source, even before the next update or encode.
+        {
+            let size = renderer.planet_cluster_evidence_bytes(false).unwrap();
+            let dst = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+                label: None, size, usage: wgpu::BufferUsages::COPY_DST, mapped_at_creation: false,
+            });
+            let mut enc = ctx.device.create_command_encoder(&Default::default());
+            renderer.invalidate_planet_history();
+            let retired = renderer.planet_cluster_status().unwrap();
+            assert_eq!(retired["attached"], true);
+            assert_eq!(retired["active"], false);
+            assert_eq!(retired["submissions"], poses.len() + 1);
+            assert_eq!(renderer.planet_cluster_evidence_bytes(false), Some(size));
+            assert!(!renderer.copy_planet_cluster_evidence(&mut enc, &dst, 0, false));
+        }
+
+        // Strip only the selection plan from the worker's same geometry,
+        // so direct rollback cannot be confounded by different cut cooking.
+        let old = Arc::downgrade(scene);
+        renderer.set_planet(ctx, None, false);
+        assert!(renderer.planet_cluster_status().is_none());
+        let mut cut = flight.active.take().context("missing current cut")?;
+        let original = Arc::try_unwrap(cut.scene).ok().context("regional camera retained the retired source cut")?;
+        assert!(old.upgrade().is_none());
+        cut.scene = Arc::new(original.without_regional_clusters());
+        flight.active = Some(cut);
+        let direct = &flight.active().scene;
+        renderer.set_planet(ctx, Some(direct), false);
+        let state = renderer.planet_cluster_status().context("missing direct-cut status")?;
+        assert_eq!(state["requested"], false, "{name}: {state}");
+        assert_eq!(state["attached"], false, "{name}: {state}");
+        assert_eq!(state["active"], false, "{name}: {state}");
+        let _ = cluster_camera_frame(ctx, &mut renderer, &cam, width, height, None)?;
+        for (at, (camera, on)) in poses.iter().zip(accelerated).enumerate() {
+            let label = format!("{name}-regional-clusters-off-{at}");
+            let off = cluster_camera_frame(
+                ctx, &mut renderer, camera, width, height, save.as_ref().map(|_| label.as_str()),
+            )?;
+            assert!(off.evidence.is_empty());
+            assert_eq!(renderer.planet_cluster_status().unwrap()["active"], false);
+            let changed_ids = on.ids.iter().zip(&off.ids).filter(|(a, b)| a != b).count();
+            let changed_depth = on.ids.iter().enumerate().filter(|&(i, id)| {
+                id.0 != u32::MAX && on.depth[i] != off.depth[i]
+            }).count();
+            let changed_rgb = on.rgba.chunks_exact(4).zip(off.rgba.chunks_exact(4))
+                .filter(|(a, b)| a[..3] != b[..3]).count();
+            eprintln!("{label}: {changed_ids} object/material-ID, {changed_depth} registered-depth and {changed_rgb} RGB pixel differences");
+            assert_eq!(changed_ids, 0, "{label}: changed camera winners");
+            assert_eq!(changed_depth, 0, "{label}: changed registered depth");
+        }
+    }
+    let old_scene = Arc::downgrade(&flight.active().scene);
+    let old_ground = Arc::downgrade(&flight.active().ground);
+    assert!(flight.key("Digit5"));
+    tests::settle(&mut flight, &mut fly, &grid);
+    renderer.set_planet(ctx, None, false);
+    assert!(flight.active.is_none() && flight.view(&fly, 1.).is_none());
+    assert!(old_scene.upgrade().is_none() && old_ground.upgrade().is_none());
+    assert!(renderer.planet_cluster_status().is_none());
+    assert!(renderer.planet_cluster_evidence_bytes(true).is_none());
+    Ok(())
+}
+
+struct ClusterCameraFrame {
+    rgba: Vec<u8>,
+    ids: Vec<(u32, u32)>,
+    depth: Vec<u32>,
+    evidence: Vec<u32>,
+}
+
+fn cluster_camera_frame(
+    ctx: &GpuContext,
+    renderer: &mut Renderer,
+    cam: &Camera,
+    width: u32,
+    height: u32,
+    label: Option<&str>,
+) -> Result<ClusterCameraFrame> {
+    let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
+    let texture = |format| ctx.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("regional cluster camera"),
+        size, format, dimension: wgpu::TextureDimension::D2,
+        mip_level_count: 1, sample_count: 1, view_formats: &[],
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::TEXTURE_BINDING,
+    });
+    let color = texture(FORMAT);
+    let ids = texture(eo_render::IDS_FORMAT);
+    let depth = texture(eo_render::DEPTH_FORMAT);
+    let plane = u64::from(width) * u64::from(height) * 4;
+    let evidence_bytes = renderer.planet_cluster_evidence_bytes(true).unwrap_or(0);
+    let buffer = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("regional camera and exact commands"),
+        size: 4 * plane + evidence_bytes,
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    renderer.look.sky.snap_adaptation();
+    renderer.update(&ctx.queue, cam);
+    assert_eq!(renderer.look.sky.jitter(), [0.; 2]);
+    let mut enc = ctx.device.create_command_encoder(&Default::default());
+    renderer.encode_with_ids(
+        &mut enc, &color.create_view(&Default::default()), None,
+        &depth.create_view(&Default::default()), Some(&ids.create_view(&Default::default())), None,
+    );
+    assert_eq!(
+        renderer.copy_planet_cluster_evidence(&mut enc, &buffer, 4 * plane, true),
+        evidence_bytes != 0,
+    );
+    for (t, offset, bpp) in [
+        (&color, 0, 4), (&ids, plane, 8), (&depth, 3 * plane, 4),
+    ] {
+        let mut src = t.as_image_copy();
+        if offset == 3 * plane {
+            src.aspect = wgpu::TextureAspect::DepthOnly;
+        }
+        enc.copy_texture_to_buffer(src, wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset, bytes_per_row: Some(width * bpp), rows_per_image: Some(height),
+            },
+        }, size);
+    }
+    ctx.queue.submit([enc.finish()]);
+    let bytes = eo_render::read_mapped(ctx, &buffer)?;
+    let (rgba, data) = bytes.split_at(plane as usize);
+    let (ids, data) = data.split_at(2 * plane as usize);
+    let (depth, evidence) = data.split_at(plane as usize);
+    if let (Some(label), Some(dir)) = (label, std::env::var_os("EO_PLANET_TEST_FRAMES")) {
+        std::fs::create_dir_all(&dir)?;
+        let file = std::fs::File::create(Path::new(&dir).join(format!("{label}.png")))?;
+        let mut png = png::Encoder::new(file, width, height);
+        png.set_color(png::ColorType::Rgba);
+        png.write_header()?.write_image_data(rgba)?;
+    }
+    Ok(ClusterCameraFrame {
+        rgba: rgba.to_vec(),
+        ids: ids.chunks_exact(8).map(|b| (
+            u32::from_le_bytes(b[..4].try_into().unwrap()),
+            u32::from_le_bytes(b[4..].try_into().unwrap()),
+        )).collect(),
+        depth: bytemuck::pod_collect_to_vec(depth),
+        evidence: bytemuck::pod_collect_to_vec(evidence),
+    })
+}
+
+fn verify_regional_commands(scene: &Scene, frame: &ClusterCameraFrame) -> (Vec<bool>, [usize; 2]) {
+    const HEADER: usize = 28;
+    const CHUNK: u32 = 3 * eo_render::cluster_geometry::CLUSTER_TRIANGLES as u32;
+    let (header, commands) = frame.evidence.split_at(HEADER);
+    let mut records = commands.chunks_exact(5);
+    assert!(records.remainder().is_empty());
+    let mut mask = Vec::new();
+    let mut selected = vec![false; scene.buildings.objects.len()];
+    let mut triangles = 0;
+    for (id, o) in scene.buildings.objects.iter().enumerate().filter(|(_, o)| !is_glass_part(o)) {
+        let mut first = o.first_index;
+        let end = first.checked_add(o.index_count).unwrap();
+        while first < end {
+            let count = (end - first).min(CHUNK);
+            let cmd = records.next().expect("missing original span");
+            let visible = cmd[0] != 0;
+            if visible {
+                assert_eq!(cmd, [count, 1, first, o.base_vertex as u32, id as u32]);
+                triangles += count / 3;
+                selected[id] = true;
+            } else {
+                assert_eq!(cmd, [0; 5]);
+            }
+            mask.push(visible);
+            first += count;
+        }
+    }
+    assert!(records.next().is_none(), "unowned command slot");
+    assert_eq!(header[15] as usize, mask.iter().filter(|&&v| v).count());
+    assert_eq!([header[18], header[27]], [triangles; 2]);
+    let mut pixels = [0; 2];
+    for (i, &(id, material)) in frame.ids.iter().enumerate() {
+        if id == u32::MAX {
+            assert_eq!(material, u32::MAX);
+            continue;
+        }
+        let object = &scene.buildings.objects[id as usize];
+        let primitive = &scene.buildings.primitives[id as usize];
+        assert_eq!((primitive.scene_id, primitive.resolved_material), (id, material));
+        let depth = f32::from_bits(frame.depth[i]);
+        assert!(depth.is_finite() && depth > 0.);
+        let glass = is_glass_part(object);
+        if !glass {
+            assert!(selected[id as usize], "opaque depth winner lacks a submitted source span");
+        }
+        pixels[usize::from(glass)] += 1;
+    }
+    (mask, pixels)
+}
+
 fn check_lighting(test: Check<'_>) -> Result<()> {
     let surface = matches!(test, Check::Surface(_));
     let campus = std::env::var_os("EO_PLANET_CANBERRA");

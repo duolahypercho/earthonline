@@ -7,6 +7,7 @@ pub(crate) mod brick;
 mod feedback;
 pub use feedback::PresentedFrame;
 pub(crate) mod raster;
+pub(crate) mod regional;
 pub use raster::VisibilityView;
 mod traversal;
 #[cfg(test)]

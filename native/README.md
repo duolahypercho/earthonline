@@ -375,6 +375,15 @@ planetary disk caching. The
 [combined integration checklist](../Docs/COMBINED-INTEGRATION-CHECKLIST.md)
 covers the Lumen history reset and supervised SF return checks.
 
+`--planet-clusters` lets the GPU select the visible opaque groups of resident
+regional kit buildings with the current camera. Each leaf keeps up to 128
+source triangles. The cut allows up to 32,768 groups and 32,768 leaves.
+Glass keeps its own draw. Lighting and collision keep the full admitted
+geometry. An incompatible cut or device uses direct draws for the whole
+cut, as does `--no-planet-clusters` (the default). The
+`planet.clusters` status reports the route, memory and encoded draws.
+An encoded draw alone does not establish pixel visibility.
+
 `--planet-package <file.json>` mounts a local region. For version 1 supply
 `source`, `attribution`, `license`, `version` and a `placements` array.
 Each record contains an unsigned numeric `key` unique within the source,
@@ -2456,6 +2465,7 @@ online, and crate-level kill switches.
 | Surveyed regional asphalt parking (`--planet-parking`) | `--no-planet-parking` |
 | Surveyed regional benches (`--planet-furniture`) | `--no-planet-furniture` |
 | Regional lighting (`--planet-lumen`) | `--no-planet-lumen` |
+| Regional kit clusters (`--planet-clusters`) | `--no-planet-clusters` |
 | Secondary kit walls (`--pcg-city-infill`) | `--no-pcg-city-infill` |
 | Floor trim on fitted kit walls (`--pcg-opening-trim`) | `--no-pcg-opening-trim` |
 | Compact sun receivers (`--vsm-compact-receivers`) | `--no-vsm-compact-receivers` |

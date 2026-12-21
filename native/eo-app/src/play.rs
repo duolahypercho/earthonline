@@ -1262,6 +1262,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-photo-mode" => {} // read by photo.rs (`--no-dof` is handled by quality::Switches + photo.rs)
             "--planet" => o.planet.on = true,
             "--planet-lumen" | "--no-planet-lumen" => o.planet.lumen = s == "--planet-lumen",
+            "--planet-clusters" | "--no-planet-clusters" => o.planet.clusters = s == "--planet-clusters",
             "--planet-surface-detail" | "--no-planet-surface-detail" => o.planet.surface_detail = s == "--planet-surface-detail",
             "--planet-ground-albedo" | "--no-planet-ground-albedo" => {}
             "--planet-trace-finishes" | "--no-planet-trace-finishes" => {}
@@ -8696,6 +8697,10 @@ mod play_defaults_tests {
         assert!(!read(&["--play"]).on);
         let live = read(&["--play","--planet","--planet-at","0,180,90","--no-planet-cache","--planet-package","local.json"]);
         assert!(live.on && live.no_cache && live.package.is_some() && !live.lumen);
+        assert!(!live.clusters);
+        assert!(read(&["--play", "--planet", "--no-planet-clusters", "--planet-clusters"]).clusters);
+        assert!(!read(&["--play", "--planet", "--planet-clusters", "--no-planet-clusters"]).clusters);
+        assert!(!read(&["--play", "--planet-clusters"]).on);
         assert!(read(&["--play","--planet","--no-planet-lumen","--planet-lumen"]).lumen);
         assert!(!read(&["--play","--planet","--planet-lumen","--no-planet-lumen"]).lumen);
         assert!(!live.surface_detail);

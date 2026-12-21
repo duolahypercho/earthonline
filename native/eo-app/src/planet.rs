@@ -56,6 +56,7 @@ pub struct Options {
     pub(crate) more_packages: Vec<PathBuf>,
     pub package_off: bool,
     pub lumen: bool,
+    pub clusters: bool,
     pub surface_detail: bool,
     pub footways: bool,
     pub cover: bool,
@@ -118,6 +119,7 @@ struct Cut {
 
 struct Cook {
     lumen: bool,
+    clusters: bool,
     surface_detail: bool,
     footways: bool,
     cover: bool,
@@ -182,6 +184,7 @@ impl Cook {
         }
         Ok(Self {
             lumen: options.lumen,
+            clusters: options.clusters,
             surface_detail: options.surface_detail,
             footways: options.footways,
             cover: options.cover,
@@ -360,7 +363,7 @@ impl Cook {
             scene
         };
         let required = self.models.len() - optional;
-        let scene = Arc::new(if self.lumen && focus.level() == DETAIL_LEVEL {
+        let scene = if self.lumen && focus.level() == DETAIL_LEVEL {
             if optional == 0 {
                 scene.with_regional_lighting()
             } else {
@@ -368,6 +371,14 @@ impl Cook {
                 self.models.truncate(scene.objects.len());
                 scene
             }
+        } else {
+            scene
+        };
+        // Cut ownership follows the final admitted geometry, not the larger
+        // set of candidate exteriors that may exceed the lighting budget.
+        let scene = Arc::new(if self.clusters {
+            let materials = palette.filter(|_| focus.level() == DETAIL_LEVEL).map(|(_, m)| m);
+            scene.with_regional_clusters(materials)
         } else {
             scene
         });

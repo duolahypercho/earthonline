@@ -1,6 +1,7 @@
 //! Alternative far-shore geometry for a non-city view. Same HDR target,
 //! jitter, look, reverse Z and resolve as the city, no second render pass.
 mod buildings;
+mod clusters;
 mod ground;
 pub(crate) use ground::trace_query_shader as trace_finish_query_shader;
 mod lighting;
@@ -33,6 +34,7 @@ pub struct Scene {
     pub buildings: Buildings,
     lighting: Option<lighting::Lighting>,
     lighting_requested: bool,
+    cluster_request: Option<Result<buildings::spans::Plan, &'static str>>,
     surface: Option<ground::Surface>,
     vertices: Vec<Vertex>,
     indices: Vec<u32>,
@@ -56,6 +58,7 @@ impl Scene {
             buildings: Buildings::default(),
             lighting: None,
             lighting_requested: false,
+            cluster_request: None,
             surface: None,
             vertices: Vec::with_capacity(count * SIDE * SIDE),
             indices: Vec::with_capacity(count * INTERVALS * INTERVALS * 6),
@@ -149,6 +152,7 @@ impl Scene {
         self.vertices.len() * std::mem::size_of::<Vertex>()
             + self.indices.len() * 4
             + self.buildings.bytes()
+            + self.cluster_bytes()
             + self.surface.as_ref().map_or(0, ground::Surface::bytes)
             + self.lighting.as_ref().map_or(0, lighting::Lighting::bytes)
     }
@@ -226,6 +230,7 @@ fn planet_glass_never_decodes_paint_as_room_dimensions() {
 }
 
 struct BuildingDraw {
+    selection: Option<clusters::Selection>,
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     objects: wgpu::Buffer,
@@ -264,6 +269,7 @@ impl Draw {
         opaque: &wgpu::RenderPipeline,
         ownership: Option<&wgpu::BindGroup>,
         traced: bool,
+        clusters_encoded: bool,
     ) {
         let pipeline = if traced {
             self.trace_frames.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -295,6 +301,9 @@ impl Draw {
             {
                 pass.set_bind_group(2, group, &[]);
             }
+            if !glazing && clusters_encoded && draw.selection.as_ref().is_some_and(|s| s.draw(pass)) {
+                continue;
+            }
             for (id, object) in self._scene.buildings.objects.iter().enumerate() {
                 if crate::kit::is_glass_part(object) == glazing {
                     let id = id as u32;
@@ -317,6 +326,9 @@ impl Renderer {
     /// A discontinuous camera move can keep the same resident buffers.
     /// Invalidate history on the first draw in the new view either way.
     pub fn invalidate_planet_history(&self) {
+        if let Some(draw) = &self.planet {
+            draw.invalidate_clusters();
+        }
         if let Some(probe) = self.agents.get().and_then(|agents| agents.player_observer()) {
             probe.cut();
             if let Some(scene) = self.rt_scene.as_ref() {
@@ -435,6 +447,7 @@ impl Renderer {
             })
         };
         let kit = &scene.buildings;
+        let previous = self.planet.as_ref().and_then(Draw::selection).map(|s| &s.gpu);
         let buildings = (!kit.objects.is_empty()).then(|| {
             let objects = buffer(
                 bytemuck::cast_slice(&kit.objects),
@@ -458,7 +471,13 @@ impl Renderer {
                 .write_buffer(&facade.age_buf, 0, bytemuck::cast_slice(&kit.appearances));
             *facade.detail.lock().unwrap() = self.facade.detail.lock().unwrap().clone();
             let bindings = std::sync::Mutex::new(self.city_draw_bindings(d, &objects, &facade));
+            let selection = scene.cluster_plan().filter(|_| !space).and_then(|plan| {
+                crate::cluster_draw::regional::Gpu::new(
+                    ctx, &objects, &kit.objects, &plan.leaves, &plan.routes, previous,
+                ).map(clusters::Selection::new)
+            });
             BuildingDraw {
+                selection,
                 vertices: buffer(
                     bytemuck::cast_slice(&kit.vertices),
                     wgpu::BufferUsages::VERTEX,

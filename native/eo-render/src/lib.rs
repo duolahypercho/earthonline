@@ -4155,6 +4155,9 @@ impl Renderer {
         let vp = cam.view_proj();
         let planes = frustum_planes(vp).map(|p| p.to_array());
         *self.last_frustum.lock().unwrap() = Some(planes);
+        if let Some(planet) = &self.planet {
+            planet.update_clusters(queue, planes, cam.eye.to_array());
+        }
         let params = CullParams {
             planes,
             cam: [cam.eye.x, cam.eye.y, cam.eye.z, TERRAIN_LOD_DISTANCE_M],
@@ -4622,14 +4625,18 @@ impl Renderer {
         }
     }
 
-    fn encode_cull(&self, enc: &mut wgpu::CommandEncoder, occlusion: bool, ts: Option<(&wgpu::QuerySet, u32)>) {
+    // True only when this camera just encoded the regional opaque selector.
+    fn encode_cull(&self, enc: &mut wgpu::CommandEncoder, occlusion: bool, ts: Option<(&wgpu::QuerySet, u32)>) -> bool {
         enc.clear_buffer(&self.counter_buf, 0, None);
-        if self.planet.is_some() {
+        if let Some(planet) = &self.planet {
             // The city cull itself writes the cluster routes and demand bitmap.
             // Keep both intact until the next city selection, including when
             // the last city's diagnostic copy could not get a staging slot.
-            lighting::empty_span(enc, ts, 0, "lod+cull (regional view)");
-            return;
+            let encoded = planet.encode_clusters(enc, ts);
+            if !encoded {
+                lighting::empty_span(enc, ts, 0, "lod+cull (regional view)");
+            }
+            return encoded;
         }
         if let Some(c) = &self.cluster_draw { c.clear(enc); }
         let ug = self.look.sky.underground_frame();
@@ -4669,6 +4676,7 @@ impl Renderer {
                 t.encode_cull(&mut pass, None); // stage 4, the tree blocks
             }
         }
+        false
     }
 
     /// Finish armed frames' parts on worker threads (split_finish.rs; once, the
@@ -4777,7 +4785,9 @@ impl Renderer {
         }
         self.encode_bounded_clears(enc); // (the bounded draws) the city's lists to their bounds
         let fb = self.frame_bounds();
-        self.encode_cull(enc, self.compact && self.occlusion_frame.load(std::sync::atomic::Ordering::Relaxed), ts);
+        let regional_clusters = self.encode_cull(
+            enc, self.compact && self.occlusion_frame.load(std::sync::atomic::Ordering::Relaxed), ts,
+        );
         // the lighting additions' own timestamps (their hooks write their slots
         // every frame while a set is given; without one, an idle hook records nothing).
         let lighting_ts = self.lighting_ts.frame();
@@ -5153,7 +5163,7 @@ impl Renderer {
             if let Some(planet) = &self.planet {
                 self.look.bind_main(&mut pass);
                 if part != CityPart::Rest {
-                    planet.encode(&mut pass, self, opaque_city, ownership.as_ref(), part == CityPart::Opaque);
+                    planet.encode(&mut pass, self, opaque_city, ownership.as_ref(), part == CityPart::Opaque, regional_clusters);
                 }
                 if !planet.space && part != CityPart::Opaque { self.look.draw_sky(&mut pass); }
                 return;

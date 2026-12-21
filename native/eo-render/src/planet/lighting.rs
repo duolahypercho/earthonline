@@ -481,6 +481,10 @@ impl Scene {
         if count == self.objects.len() {
             return;
         }
+        // A plan made before trimming cannot own the new cut.
+        if self.cluster_request.is_some() {
+            self.cluster_request = Some(Err("exterior prefix changed after selection"));
+        }
         let kit = &mut self.buildings;
         // Buildings::push emits one contiguous group per placement, with
         // all of its materials sharing the same signed vertex offset.
