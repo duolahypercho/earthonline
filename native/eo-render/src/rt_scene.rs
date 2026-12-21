@@ -1367,6 +1367,7 @@ struct SceneState {
     /// Number of dynamic instances placed in the last TLAS build (slots `instances.len()..`).
     dyn_count: usize,
     grove_owners: Vec<grove::Owner>,
+    grove_origin: Option<(crate::cluster_draw::PresentedFrame, u64, u64)>,
     grove_pairs: HashMap<RtKey, RtKey>,
     grove_pressure: grove::Pressure,
     /// Dynamic model pool (`(RT_DYN_KIND_*, model_id)` -> uploaded mesh + BLAS).
@@ -2277,6 +2278,7 @@ impl RtScene {
                 lumen_ownership: native_cache.then_some(0),
                 dyn_count: 0,
                 grove_owners: Vec::new(),
+                grove_origin: None,
                 grove_pairs: HashMap::new(),
                 grove_pressure: Default::default(),
                 dyn_models: HashMap::new(),
@@ -3435,7 +3437,7 @@ impl RtScene {
     /// The frame's scene round `eye` (once a frame, before the first pass that
     /// traces): BLAS builds within the budget, the TLAS when the set changed.
     pub fn update(&self, enc: &mut wgpu::CommandEncoder, eye: Vec3) {
-        self.update_with_props(enc, eye, None);
+        self.update_with_props(enc, eye, None, None);
     }
 
     fn published_player(&self) -> Option<std::sync::Arc<crate::rt_match::player::admission::Published>> {
@@ -3471,13 +3473,19 @@ impl RtScene {
         }
     }
 
-    pub(crate) fn update_with_props(&self, enc: &mut wgpu::CommandEncoder, eye: Vec3, props: Option<&crate::props::PropsGpu>) {
+    pub(crate) fn update_with_props(&self, enc: &mut wgpu::CommandEncoder, eye: Vec3,
+        props: Option<&crate::props::PropsGpu>, origin: Option<crate::cluster_draw::PresentedFrame>,
+    ) {
         let mut guard = self.state.lock().unwrap();
         Self::stage_pose(&mut guard, props);
         guard.stats.updates += 1;
         guard.frame_seq = guard.frame_seq.wrapping_add(1);
-        self.update_scene(&mut guard, enc, eye, self.config.build_triangles, false, props.and_then(crate::props::PropsGpu::traced_wind),
-            props.and_then(|p| p.grove_frame(&self.dyn_buf)).unwrap_or_default());
+        let groves = props.and_then(|p| p.grove_frame(&self.dyn_buf)).unwrap_or_default();
+        let stamp = origin.filter(|_| grove::observation::requested())
+            .and_then(|frame| groves.origin(frame));
+        self.update_scene(&mut guard, enc, eye, self.config.build_triangles, false,
+            props.and_then(crate::props::PropsGpu::traced_wind), groves);
+        guard.grove_origin = stamp;
         let st = &mut *guard;
         if let Some(changes) = &mut st.static_changes
             && changes.publish(eye, &mut st.water_params)
@@ -3530,6 +3538,8 @@ impl RtScene {
     ) -> usize {
         const KIT_TILE_M: f32 = crate::kit::KIT_TILE_M as f32;
         let cfg = self.config;
+        // A preparation pass may rebuild the same camera without presenting it.
+        st.grove_origin = None;
         let player_offer = st.player_offer.take().filter(|_| !force_dyn && !self.regional);
         st.player_record = None;
         // A published regional TLAS is complete and static. A camera move

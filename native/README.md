@@ -4187,6 +4187,20 @@ coverage. Late draws, glazing and final compositing are outside this pass.
 The diagnostic may omit trailing G-buffer copies to stay within 128 MiB.
 Exclude these captures and live samples from performance comparisons.
 
+On a lab shader change, the city draw pipelines, VT readers, feedback
+writers and coverage variants rebuild together. A live edit that replaces
+only a single pipeline cannot use another build's face keys.
+
+With `EO_GROVE_FRAME_EVIDENCE=1`, offscreen play retains up to six
+consecutive city presentations in `rendering.grove_history`. The entries
+join the camera, sun caster selection, slot generations and submitted
+TLAS descriptors. A gap, a new pool epoch or an unavailable observation
+retires the sequence. Check `missing_requested_rt` for demand without a
+traced representative. Check `ownership_consistent` for admission and
+descriptor mismatches. Page replay counts record submissions. Use shadow
+and camera captures to check actual visibility. Leave this diagnostic
+unset for timing runs.
+
 To locate a generated facade, add `EO_LAB_CITY_PROBE_BUILDINGS` with up
 to 16 comma-separated SF building IDs. The still records the source plan
 and proposed camera poses under `kit_sources`. Match the absolute LOD group

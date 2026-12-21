@@ -4934,7 +4934,7 @@ impl Renderer {
                         skin_timed = true;
                     }
                     scene.sync_dynamic_lights(enc, self.agents.get(), eye, &self.look);
-                    scene.update_with_props(enc, eye, self.props.get());
+                    scene.update_with_props(enc, eye, self.props.get(), origin);
                 }
             }
         }

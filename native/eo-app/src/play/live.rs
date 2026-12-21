@@ -120,9 +120,38 @@ impl CityReturn {
     }
 }
 
+/// An offscreen diagnostic can retain a short consecutive presentation
+/// sequence, including camera cuts, even if RPCs arrive less frequently.
+#[derive(Default)]
+struct GroveFrames {
+    history: VecDeque<Value>,
+}
+
+impl GroveFrames {
+    const CAP: usize = 6;
+
+    fn push(&mut self, frame: u64, sample: Option<Value>) {
+        let Some(sample) = sample.filter(|s| s["frame"].as_u64() == Some(frame)) else {
+            self.history.clear();
+            return;
+        };
+        if self.history.back().is_some_and(|s| {
+            s["frame"].as_u64().and_then(|n| n.checked_add(1)) != Some(frame)
+                || s["epoch"] != sample["epoch"]
+        }) {
+            self.history.clear();
+        }
+        if self.history.len() == Self::CAP {
+            self.history.pop_front();
+        }
+        self.history.push_back(sample);
+    }
+}
+
 pub(super) struct Session {
     pub(super) offscreen: bool,
     city_return: CityReturn,
+    grove_frames: Option<GroveFrames>,
     recording: record::Recorder,
     previews: Option<hot::Previews>,
     _server: bridge::Server,
@@ -225,6 +254,8 @@ impl Session {
         Ok(Some(Self {
             offscreen: std::env::var("EO_LIVE_OFFSCREEN").as_deref() == Ok("1"),
             city_return: CityReturn::default(),
+            grove_frames: (std::env::var("EO_GROVE_FRAME_EVIDENCE").as_deref() == Ok("1"))
+                .then(GroveFrames::default),
             recording: record::Recorder::new(
                 dir,
                 enabled && std::env::var("EO_LIVE_RECORD_STEP").as_deref() == Ok("1"),
@@ -765,13 +796,24 @@ impl Session {
         let viewport = [config.width, config.height];
         let revision = self.camera_revision();
         let offscreen = self.offscreen;
-        let rendering = || {
+        let presented = eo_render::cluster_draw::PresentedFrame {
+            frame,
+            revision: Some(revision),
+        };
+        if offscreen && let Some(frames) = self.grove_frames.as_mut() {
+            frames.push(frame, renderer.observe_grove(presented).map(|mut sample| {
+                sample["camera"] = camera();
+                sample["virtual_shadow_maps"] = renderer.virtual_shadow_stats();
+                sample
+            }));
+        }
+        let rendering = |grove: Option<&GroveFrames>| {
             let mut status = crate::flags::rendering_status(renderer);
             if offscreen && renderer.planet_scene().is_none() {
-                let presented = eo_render::cluster_draw::PresentedFrame {
-                    frame,
-                    revision: Some(revision),
-                };
+                if let Some(ring) = grove {
+                    status["grove_history"] = json!(ring.history);
+                    status["grove_observation"] = ring.history.back().cloned().unwrap_or(Value::Null);
+                }
                 status["nanite_observation"] = renderer.cluster_draw.as_ref()
                     .and_then(|draw| draw.observe_nanite(presented))
                     .unwrap_or(Value::Null);
@@ -791,7 +833,7 @@ impl Session {
                     "revision": self.scene.revision(), "viewport": viewport, "camera": camera(),
                     "planet": {"view": planet.map(|(p, fly)| p.live_view(fly))},
                 });
-                receipt["rendering"] = rendering();
+                receipt["rendering"] = rendering(self.grove_frames.as_ref());
                 receipt
             });
         }
@@ -802,7 +844,7 @@ impl Session {
             // encode so the camera, pass counters and readback agree.
             match &p.request.command {
                 Command::Status { .. } | Command::Frame { .. } => {
-                    p.data["rendering"] = rendering();
+                    p.data["rendering"] = rendering(self.grove_frames.as_ref());
                     if matches!(p.request.command, Command::Status { .. })
                         // The RPC may time out. Retain one receipt until the next regional attachment.
                         && let Some(receipt) = self.city_return.receipt.clone()

@@ -96,6 +96,9 @@ fn only_the_two_original_owners_change_and_rollback_restores_every_word() {
             changed
         );
         assert_eq!(writes, if changed { 2 } else { 0 });
+        for (i, &on) in active.iter().enumerate() {
+            assert_eq!(site.replaced(i), Some([on; 2]));
+        }
         for (i, o) in objects.iter().enumerate() {
             let mut expected = original[i];
             if active[i % 2] {

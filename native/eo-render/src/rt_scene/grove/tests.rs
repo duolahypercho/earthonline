@@ -509,6 +509,32 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
             assert_eq!(plan.builds(), expected_builds);
             let mut enc = d.create_command_encoder(&Default::default());
             scene.update_scene(&mut scene.state.lock().unwrap(), &mut enc, Vec3::ZERO, 400_000, false, None, plan);
+            // Inspect the final descriptor table before a later queued frame
+            // can overwrite it. The independent ray readback below checks its effect.
+            {
+                let st = scene.state.lock().unwrap();
+                let trace = gpu.state.lock().unwrap();
+                let tlas = scene.tlas.lock().unwrap();
+                assert_eq!(trace.encoded.unwrap().0, serial);
+                assert_eq!(trace.cache.len(), active.iter().filter(|&&a| a).count());
+                for (i, item) in trace.cache.iter().enumerate() {
+                    let src = item.job[0] as usize;
+                    assert!(active[src]);
+                    assert_eq!(item.pose[1], time.to_bits());
+                    assert_eq!(item.owner.pair.generation, if src == 0 { generation } else { 7 });
+                    let [at, custom, mask] = observation::placed(&st, &tlas, i, item).unwrap();
+                    assert_eq!(at, st.instances.len() + i);
+                    assert_eq!(mask, RT_MASK_SCENE as usize);
+                    assert_eq!(custom, RT_DYN_BIT as usize | (gpu.bank.layout.instance(1 + 2 * src) / DYN_INST_WORDS));
+                }
+                for (src, rows) in gpu.bank.rows.iter().enumerate() {
+                    for &row in rows {
+                        let (original, valid) = observation::original(&st, &tlas, row);
+                        assert!(valid);
+                        assert_eq!(original.is_some(), !active[src], "frame {serial}, row {row}");
+                    }
+                }
+            }
             {
                 let mut pass = enc.begin_compute_pass(&Default::default());
                 pass.set_pipeline(&pipeline);

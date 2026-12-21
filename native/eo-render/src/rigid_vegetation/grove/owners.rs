@@ -135,6 +135,17 @@ impl Site {
         changed
     }
 
+    pub(super) fn replaced(&self, index: usize) -> Option<[bool; 2]> {
+        let [a, b] = self.draws.each_ref().map(|part| {
+            match part.original.get(index)?.far_first_index {
+                ORIGINAL => Some(false),
+                REPLACED => Some(true),
+                _ => None,
+            }
+        });
+        Some([a?, b?])
+    }
+
     pub(super) fn owner_rows(&self, index: usize) -> [u32; 2] {
         self.draws.each_ref().map(|part| (part.start + index) as u32)
     }

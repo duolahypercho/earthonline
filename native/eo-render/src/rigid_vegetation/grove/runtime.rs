@@ -205,6 +205,8 @@ impl Arena {
                 vertices: self.vertices,
                 indices: self.indices,
                 serial: 0,
+                before: None,
+                offered: 0,
                 submit,
                 receive,
                 previous: vec![None; n],
@@ -262,6 +264,10 @@ struct State {
     vertices: usize,
     indices: usize,
     serial: u64,
+    // Only advance can recycle a slot. Its completion watermark may be lower
+    // than the one visible to an observer after the submission has retired.
+    before: Option<u64>,
+    offered: usize,
     submit: SyncSender<Job>,
     receive: Receiver<Completion>,
     previous: Vec<Option<Pair>>,
@@ -312,6 +318,11 @@ impl Runtime {
         let mut state = self.inner.lock().unwrap();
         state.parked = false;
         state.serial += 1;
+        let observe = traced::observation::requested();
+        if observe {
+            state.before = None;
+            state.offered = 0;
+        }
         state.issued.fill(0);
         state.traffic = Traffic::default();
         match state.receive.try_recv() {
@@ -370,6 +381,7 @@ impl Runtime {
         // have a separate fixed reservation so rollback can never stall.
         let serial = state.serial;
         let done = self.completed.load(Ordering::Acquire);
+        if observe { state.before = Some(done); }
         let vbase = state.vertices * 32;
         let ibase = state.indices * 4;
         let (available_bytes, available_writes) = (bytes, writes);
@@ -385,9 +397,11 @@ impl Runtime {
             queue.write_buffer(destination, start as u64, data);
             true
         });
+        let offered = observe.then(|| frame.pairs.iter().flatten().count());
         if let Some(trace) = &self.trace {
             trace.admit(snapshot, demand, &mut frame.pairs, serial);
         }
+        if let Some(n) = offered { state.offered = n; }
         let written = available_bytes - bytes;
         state.traffic.payload_bytes = written;
         state.traffic.payload_writes = available_writes - writes;
@@ -559,6 +573,67 @@ impl Runtime {
             pass.set_bind_group(2, ordinary, &[]);
         }
         state.issued[consumer as usize] += issued;
+    }
+
+    // Called only by the offscreen presentation observer, under the scene lock.
+    // Inspect the CPU mirror of the two descriptor words actually queued, not
+    // just the requested handoff. Keep cold demand and retiring residents too.
+    pub(crate) fn observe_owners(&self) -> Option<traced::observation::Raster> {
+        use traced::observation::{Plant, Raster};
+        let state = self.inner.lock().unwrap();
+        let stream = &state.stream;
+        // Fail closed on a future larger pack. No unbounded scene traversal,
+        // or truncation that could silently lose a requested fallback.
+        if state.parked || state.serial == 0 || stream.sources.len() > 512
+            || state.draws.len() > MAX_SLOTS || stream.slots.len() > MAX_SLOTS
+        {
+            return None;
+        }
+        let mut plants = Vec::new();
+        let mut draws = state.draws.iter().peekable();
+        let mut i = 0;
+        for site in &state.sources.sites {
+            for j in 0..site.plants.len() {
+                let source = stream.sources.get(i)?;
+                let slot = stream.table.slots()[i];
+                let d = state.demand[i];
+                let demand = [d.camera != 0, d.c0 != 0];
+                let replaced = site.replaced(j)?;
+                let draw = draws.next_if(|draw| draw.source as usize == i);
+                if draw.is_some() || demand != [false; 2] || replaced != [false; 2]
+                    || slot != super::MISSING || state.selected[i]
+                {
+                    if plants.len() >= MAX_SLOTS * 3 { return None; }
+                    let resident = (slot != super::MISSING).then_some(slot as usize);
+                    let pair = draw.map(|v| v.pair);
+                    let selected = pair.is_some();
+                    let matches = selected == state.selected[i] && replaced == [selected; 2]
+                        && draw.is_none_or(|v| {
+                            let p = v.pair;
+                            demand != [false; 2] && [v.camera, v.c0] == demand
+                                && resident == Some(p.slot) && stream.slots.get(p.slot)
+                                    .is_some_and(|s| s.ready == Some(p) && s.last == state.serial)
+                                && v.first as usize == state.indices + p.slot * INDICES
+                                && v.base as usize == state.vertices + p.slot * VERTICES
+                                && v.count == p.indices
+                        });
+                    plants.push(Plant {
+                        source: i, site: source.site, ordinal: source.ordinal, seed: source.tree.seed,
+                        rows: site.owner_rows(j), demand, replaced, resident, pair, matches,
+                        range: draw.map(|v| [v.base as u32, v.first]),
+                        history: draw.is_some_and(|v| v.history),
+                    });
+                }
+                i += 1;
+            }
+        }
+        if i != stream.sources.len() || draws.next().is_some() { return None; }
+        Some(Raster {
+            epoch: stream.epoch, serial: state.serial, issued: state.issued,
+            completed: self.completed.load(Ordering::Acquire),
+            before: state.before, offered: state.offered, plants,
+            slots: stream.slots.iter().map(|s| (s.ready.map(|p| p.generation), s.last)).collect(),
+        })
     }
 
     pub(crate) fn diagnostics(&self) -> serde_json::Value {

@@ -1,6 +1,7 @@
 //! Ray ownership for paired grove ranges. Real open blade triangles already
 //! have gaps. Keep them opaque in the BLAS and carry the exact blade
 //! vertex tag, leaving the lacy proxy path and shadow-only card twins alone.
+pub(crate) mod observation;
 #[cfg(test)]
 mod tests;
 
@@ -552,6 +553,13 @@ pub(crate) struct Plan<'a> {
 }
 
 impl Plan<'_> {
+    pub(super) fn origin(&self, frame: crate::cluster_draw::PresentedFrame)
+        -> Option<(crate::cluster_draw::PresentedFrame, u64, u64)>
+    {
+        frame.revision?;
+        Some((frame, self.gpu?.epoch, self.serial))
+    }
+
     pub(super) fn replaces(&self, key: RtKey) -> bool {
         matches!(key, RtKey::Grove(row) if self.owners.iter().any(|o| o.rows.contains(&row)))
     }

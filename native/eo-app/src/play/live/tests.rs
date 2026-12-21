@@ -1,6 +1,26 @@
 use super::*;
 
 #[test]
+fn grove_frames_reject_stale_presentations_and_retire_gaps_and_cut_epochs() {
+    let mut frames = GroveFrames::default();
+    let sample = |frame: u64, epoch: u64| Some(json!({"frame":frame,"epoch":epoch}));
+    for n in 1..=12 {
+        frames.push(n, sample(n, 1));
+    }
+    assert_eq!(frames.history.len(), GroveFrames::CAP);
+    assert_eq!(frames.history.front().unwrap()["frame"], 7);
+    frames.push(13, sample(12, 1));
+    assert!(frames.history.is_empty());
+    frames.push(14, sample(14, 1));
+    frames.push(16, sample(16, 1));
+    assert_eq!(frames.history.len(), 1);
+    frames.push(17, sample(17, 2));
+    assert_eq!(frames.history.len(), 1);
+    frames.push(18, None);
+    assert!(frames.history.is_empty());
+}
+
+#[test]
 fn city_return_keeps_the_first_local_receipt_until_another_park() {
     let mut state = CityReturn::default();
     let unexpected = || -> Value { panic!("unexpected rendering status request") };
