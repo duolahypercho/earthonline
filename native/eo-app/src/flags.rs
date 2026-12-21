@@ -232,6 +232,11 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
         json!(["--nanite-groves", "--foliage-light", "resident modeled blades"]);
     status["launch_switches"]["grove-transmission"]["specialized"] =
         json!(renderer.props.get().is_some_and(|p| p.grove_transmission_specialized()));
+    status["launch_switches"]["water-ppr"] = json!({
+        "control":"launch", "switches":["--water-ppr","--no-water-ppr"],
+        "requested":look.water_features & eo_render::water::FEAT_PPR != 0,
+        "requires":["Bay water","sea colour and depth copy","sea within fog range"]
+    });
     status["launch_switches"]["water-gi"] = json!({
         "control":"launch", "switches":["--water-gi","--no-water-gi"],
         "requested":look.water_features & eo_render::water::FEAT_WATER_GI != 0,

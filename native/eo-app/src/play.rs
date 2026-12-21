@@ -1125,6 +1125,8 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-water-gi" => a.look.water_features &= !eo_render::water::FEAT_WATER_GI,
             "--water-bubbles" => a.look.water_features |= eo_render::water::FEAT_BUBBLES,
             "--no-water-bubbles" => a.look.water_features &= !eo_render::water::FEAT_BUBBLES,
+            "--water-ppr" => a.look.water_features |= eo_render::water::FEAT_PPR,
+            "--no-water-ppr" => a.look.water_features &= !eo_render::water::FEAT_PPR,
             "--aerial-ocean" => a.look.water_features |= eo_render::water::FEAT_AERIAL_OCEAN,
             "--no-aerial-ocean" => a.look.water_features &= !eo_render::water::FEAT_AERIAL_OCEAN,
             "--dive-site" => o.dive = Some(val()?.to_string()),

@@ -903,6 +903,8 @@ impl Flags {
                 "--no-water-gi" => args.look.water_features &= !eo_render::water::FEAT_WATER_GI,
                 "--water-bubbles" => args.look.water_features |= eo_render::water::FEAT_BUBBLES,
                 "--no-water-bubbles" => args.look.water_features &= !eo_render::water::FEAT_BUBBLES,
+                "--water-ppr" => args.look.water_features |= eo_render::water::FEAT_PPR,
+                "--no-water-ppr" => args.look.water_features &= !eo_render::water::FEAT_PPR,
                 "--aerial-ocean" => args.look.water_features |= eo_render::water::FEAT_AERIAL_OCEAN,
                 "--no-aerial-ocean" => args.look.water_features &= !eo_render::water::FEAT_AERIAL_OCEAN,
                 "--no-settings-apply" => {} // read by `settings_apply`

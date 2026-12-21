@@ -535,6 +535,8 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--liquid-micro" | "--no-liquid-micro" => a.look.liquid_micro = s == "--liquid-micro",
             "--citywide-lakes" => a.citywide_lakes = true,
             "--no-citywide-lakes" => a.citywide_lakes = false,
+            "--water-ppr" => a.look.water_features |= eo_render::water::FEAT_PPR,
+            "--no-water-ppr" => a.look.water_features &= !eo_render::water::FEAT_PPR,
             "--aerial-ocean" => a.look.water_features |= eo_render::water::FEAT_AERIAL_OCEAN,
             "--no-aerial-ocean" => a.look.water_features &= !eo_render::water::FEAT_AERIAL_OCEAN,
             "--bridge-detail" | "--no-bridge-detail" => {} // read by `crate::bridge_detail`

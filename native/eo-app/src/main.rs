@@ -1405,6 +1405,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--no-water-gi" => a.look.water_features &= !eo_render::water::FEAT_WATER_GI,
             "--water-bubbles" => a.look.water_features |= eo_render::water::FEAT_BUBBLES,
             "--no-water-bubbles" => a.look.water_features &= !eo_render::water::FEAT_BUBBLES,
+            "--water-ppr" => a.look.water_features |= eo_render::water::FEAT_PPR,
+            "--no-water-ppr" => a.look.water_features &= !eo_render::water::FEAT_PPR,
             "--aerial-ocean" => a.look.water_features |= eo_render::water::FEAT_AERIAL_OCEAN,
             "--no-aerial-ocean" => a.look.water_features &= !eo_render::water::FEAT_AERIAL_OCEAN,
             // the physics' first-order height over a point (read by eo-water `sea::inverse`)
@@ -2021,6 +2023,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --no-water-profiles  Restore the original marine and lake optics (default)\n\
     --clear-water        Resolve calm lake reflections and remove camera grain across the frame\n\
     --no-clear-water     Restore the original reflection filtering and camera grain (default)\n\
+    --[no-]water-ppr     Project scene geometry into visible Bay water (on by default)\n\
     --water-gi           Receive cache irradiance on Bay water and foam (--no-water-gi by default)\n\
     --water-waves        Inland wind waves, reflected light and depth-dependent clarity\n\
     --no-water-waves     Restore the previous inland surface (default)\n\
@@ -6104,6 +6107,47 @@ mod tests {
             assert_eq!(on.look.water_features, base | bit);
             assert!(off.look.wave_optics && on.look.wave_optics);
         }
+    }
+
+    #[test]
+    fn water_ppr_toggles_only_projected_reflections_in_each_launcher() {
+        use eo_render::water::FEAT_PPR;
+        let modes: &[&[&str]] = &[
+            &[], &["--play-look"], &["--play"], &["--connect", "local"], &["--ui"],
+        ];
+        for &mode in modes {
+            for tier in ["low", "medium", "high", "hyper"] {
+                let parse = |options: &[&str]| {
+                    let raw: Vec<String> = mode.iter().copied()
+                        .chain(["--quality", tier])
+                        .chain(options.iter().copied())
+                        .map(str::to_owned)
+                        .collect();
+                    let args = match mode.first().copied() {
+                        Some("--connect") => crate::net::parse_args_for_test(&raw),
+                        Some("--play") => crate::play::parse_play_for_test(&raw),
+                        Some("--ui") => crate::ui::parse_args(&raw),
+                        _ => super::parse_args_from(&raw),
+                    }.unwrap_or_else(|e| panic!("{raw:?}: {e}"));
+                    args.look.water_features
+                };
+                let base = parse(&[]);
+                assert_ne!(base & FEAT_PPR, 0, "{mode:?} {tier}");
+                assert_eq!(parse(&["--water-ppr"]), base);
+                assert_eq!(parse(&["--no-water-ppr"]), base & !FEAT_PPR);
+                assert_eq!(parse(&["--water-ppr", "--no-water-ppr"]), base & !FEAT_PPR);
+                assert_eq!(parse(&["--no-water-ppr", "--water-ppr"]), base);
+                let other = parse(&["--no-aerial-ocean"]);
+                assert_eq!(parse(&["--no-water-ppr", "--no-aerial-ocean"]), other & !FEAT_PPR);
+            }
+        }
+        let capture = |flags: &[&str]| {
+            let raw = flags.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+            super::parse_args_from(&raw).unwrap().look.water_features
+        };
+        let full = capture(&["--water-gi"]);
+        assert_eq!(capture(&["--water-gi", "--no-water-ppr-blur"]), full);
+        assert_eq!(capture(&["--water-gi", "--no-water-ppr"]), full & !FEAT_PPR);
     }
 
     #[test]
