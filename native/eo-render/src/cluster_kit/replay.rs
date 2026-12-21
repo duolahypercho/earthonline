@@ -8,6 +8,87 @@ use crate::{
     scene::{LOD_ALWAYS, LOD_FAR, LOD_KIT_BOX, LOD_LANDMARK_NEAR, LOD_NEAR},
 };
 
+// Only the optional still probe calls this. Seal the cooked index streams while
+// the sampled owners are current. Retain digests and output bounds, never pages.
+impl ClusterDraw {
+    pub(crate) fn slot_proof_sources(
+        &self, banks: &[CapturedBank], slots: &[[u32; 4]],
+    ) -> Option<(usize, BTreeMap<u32, (u32, u32, [u8; 32])>)> {
+        use sha2::{Digest, Sha256};
+        let arena = self.arena.as_ref()?;
+        let stream = self.stream.lock().ok()?;
+        let r = &stream.kit;
+        if !arena.shared() || stream.parked || r.dirty || !r.catalog.enabled()
+            || banks.is_empty() || banks.len() > BANKS || banks.len() != r.active.iter().flatten().count()
+        {
+            return None;
+        }
+        let first = slots.iter().position(|s| s[2] as usize >= self.static_clusters)?;
+        if slots.len() - first > BANKS * CAMERA_SLOTS { return None; }
+        let mut next = first;
+        let mut sealed = BTreeMap::new();
+        for (bank, active) in r.active.iter().enumerate() {
+            let Some(id) = *active else { continue };
+            let source = &r.candidates.get(&id)?.1;
+            let mesh = &source.mesh;
+            let b = banks.iter().find(|b| b.object == id)?;
+            let page = self.static_pages + bank * self.bank_pages;
+            if !mesh.shared || mesh.clusters.is_empty() || mesh.clusters.len() != source.materials.len()
+                || mesh.pages.len() > self.bank_pages || mesh.coarse_indices.len() > WORDS
+                || b.first_serial == 0 || b.first_serial != r.born[bank] || !r.current(bank, b.serial)
+                || b.serial != stream.stats.submitted_serial.checked_add(1)?
+                || b.cluster_base as usize != self.static_clusters + bank * self.bank_clusters
+                || b.clusters.as_ref() != mesh.clusters.as_slice()
+                || b.slots.as_ref() != stream.residency.slots().get(page..page + mesh.pages.len())?
+            {
+                return None;
+            }
+            let mut hash = Sha256::new();
+            hash.update(b"camera-cooked-words-v3");
+            hash.update(id.to_le_bytes());
+            hash.update((mesh.pages.len() as u32).to_le_bytes());
+            hash.update((mesh.clusters.len() as u32).to_le_bytes());
+            for words in std::iter::once(&mesh.coarse_indices).chain(&mesh.pages) {
+                if words.len() > WORDS { return None; }
+                hash.update((words.len() as u32).to_le_bytes());
+                #[cfg(target_endian = "little")]
+                hash.update(bytemuck::cast_slice::<u32, u8>(words));
+                #[cfg(target_endian = "big")]
+                for word in words { hash.update(word.to_le_bytes()); }
+            }
+            for (i,c) in mesh.clusters.iter().enumerate() {
+                if c.coarse_count == 0 || c.coarse_count % 3 != 0 || c.fine_count % 3 != 0 {
+                    return None;
+                }
+                let coarse = if c.parent == 0 { &mesh.coarse_indices } else {
+                    let parent = mesh.clusters.get(c.parent as usize - 1)?;
+                    mesh.pages.get(parent.page as usize)?
+                };
+                let exact = c.page == MISSING;
+                let n = if exact { c.coarse_count / 3 } else { c.coarse_count };
+                coarse.get(c.coarse_first as usize..)?.get(..n as usize)?;
+                let fine = if c.children == 0 { c.fine_count } else { 0 };
+                if exact && fine != 0 { return None; }
+                if fine > 0 {
+                    mesh.pages.get(c.page as usize)?.get(c.fine_first as usize..)?.get(..(fine / 3) as usize)?;
+                }
+                for block in 0..c.coarse_count.max(fine).div_ceil(384) {
+                    let slot = [id, source.materials[i], b.cluster_base.checked_add(i as u32)?, block * 128];
+                    if *slots.get(next)? != slot { return None; }
+                    next += 1;
+                }
+                hash.update(source.materials[i].to_le_bytes());
+            }
+            let first_index = arena.kit_output(bank);
+            let limit = first_index.checked_add(arena.kit_stride())?;
+            if sealed.insert(id, (first_index, limit, hash.finalize().into())).is_some() {
+                return None;
+            }
+        }
+        (next == slots.len()).then_some((first, sealed))
+    }
+}
+
 /// One exact source run with one owner, palette and bounds. The upload
 /// itself retains all vertex, face, UV, normal and shadow data.
 struct Block {

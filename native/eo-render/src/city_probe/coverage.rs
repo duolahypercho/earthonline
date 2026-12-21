@@ -4,6 +4,7 @@
 //! can be nearer, exact depth ties can occur, and the late pass is separate.
 //! Optional early face keys resolve actual material ownership at this stage.
 mod issued;
+mod slot_proof;
 use super::shaded;
 use crate::cluster_draw::kit::ShadedBank;
 use crate::{Renderer, cluster_draw::VisibilityView, virtual_texture as vt};
@@ -108,6 +109,7 @@ fn kit_winner_camera_uses_the_sampled_lens() {
 pub(super) struct Capture {
     view: Option<VisibilityView>,
     route_banks: Option<Vec<ShadedBank>>,
+    slot_proof: Option<Box<slot_proof::Plan>>,
     roster: Option<Value>,
     banks: Vec<crate::cluster_draw::kit::CapturedBank>,
     material_bound: Option<bool>,
@@ -182,6 +184,14 @@ impl Capture {
         if size == 0 || size > r.look.device.limits().max_buffer_size {
             return None;
         }
+        // No extra submission, map or wait. Reserve only unused diagnostic space.
+        let slot_proof = (still && owner_plan.is_ok()
+            && std::env::var("EO_LAB_CITY_SLOT_PROOF").as_deref() == Ok("1"))
+            .then(|| slot_proof::Plan::new(draw?, &banks, view.as_ref()?, owner_bytes))
+            .flatten()
+            .filter(|p| size.checked_add(p.bytes).is_some_and(|n| n <= r.look.device.limits().max_buffer_size))
+            .map(Box::new);
+        let size = size + slot_proof.as_ref().map_or(0, |p| p.bytes);
         let buffer = r.look.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("early city coverage"),
             size,
@@ -190,6 +200,7 @@ impl Capture {
         });
         if let Some(v) = &view {
             enc.copy_buffer_to_buffer(&v.pixels, 0, &buffer, 0, PIXEL_BYTES);
+            if let Some(p) = &slot_proof { p.copy(enc, v, &buffer); }
         }
         if let (Some((b, _)), Ok(plan)) = (ownership, &owner_plan) {
             plan.copy(enc, b, &buffer, PIXEL_BYTES);
@@ -208,6 +219,7 @@ impl Capture {
             } else {
                 None
             },
+            slot_proof,
             route_banks: view.as_ref().and_then(|_| draw?.shaded_banks()),
             view,
             roster,
@@ -272,6 +284,10 @@ impl Capture {
                     s.post_rest.clone().and_then(|range| images.get(range)),
                     self.shot.as_ref().and_then(|shot| shot.selected.as_ref()),
                 );
+                if let (Some(p), Some(keys), Ok(report)) = (&self.slot_proof, face_keys, &mut measured) {
+                    let identity = p.describe(report, keys, &v.slots, &self.banks, &raw);
+                    report["replay_identity_v3"] = identity.unwrap_or(Value::Null);
+                }
             }
             let mut summary = decode(pixels, depth, s.objects, |hit| v.decode(hit))?;
             if summary["state"] == "winner_limit_exceeded" {
