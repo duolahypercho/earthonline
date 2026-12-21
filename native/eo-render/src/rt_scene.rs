@@ -1501,6 +1501,37 @@ pub(crate) fn selected_scene() -> String {
     let eb = rt_emissive_bounce();
     source.push_str(&format!("\nconst RT_EMISSIVE_BOUNCE: bool = {eb};\n"));
     let features = crate::look::shader_features();
+    const REGION_FINISH_HOOK: &str = "    // REGION_TRACE_FINISH\n";
+    if features.planet_trace_finishes {
+        // A regional cut reuses the city's compiled tracing pipelines. The
+        // per-view marker skips the added material query for every SF hit.
+        let mut code = String::from(r#"
+    if (kind == 1u && g.material == 0u && lk_regional_view()) {
+        let ids = vec3u(i0, g.base_vertex + rt_idx[at + 1u], g.base_vertex + rt_idx[at + 2u]);
+        let mapped = rt_terrain_finish(ids, p0, p1, p2, h.barycentrics, look.cam_pos.xyz);
+        if (mapped.cover > 0.) {
+            r.albedo = mix(r.albedo, mapped.mean.rgb, mapped.cover);
+"#);
+        if features.surface_lighting {
+            // Regional terrain material zero is a dielectric (rough .9,
+            // metal 0). Keep low tiers' RtHit ABI independent of this branch.
+            code.push_str(r#"
+            r.rough = mix(r.rough, mapped.mean.w, mapped.cover);
+            r.conductor_f0 = r.albedo;
+"#);
+        }
+        code.push_str("        }\n    }\n");
+        // Shader source drift must surface as a build error, not silently
+        // claim the optional material route is active.
+        if source.matches(REGION_FINISH_HOOK).count() != 1 {
+            source.push_str("\nINVALID_REGIONAL_TRACE_FINISH_HOOK\n");
+        } else {
+            source = source.replace(REGION_FINISH_HOOK, &code);
+        }
+        source.push_str(&crate::planet::trace_finish_query_shader());
+    } else {
+        source = source.replace(REGION_FINISH_HOOK, "");
+    }
     if features.trace_authored && features.park_aaa {
         source.push_str(&format!("const RT_UV0_CUTOUT: u32 = {UV0_CUTOUT}u;\n"));
     }
@@ -4545,6 +4576,38 @@ mod tests {
         assert_eq!(admitted(false, true), [2, 3]);
         assert_eq!(admitted(true, true), [0, 1, 3]);
         assert_eq!(admitted(true, false), [1, 3]);
+    }
+
+    #[test]
+    fn regional_trace_finish_shader_variants() {
+        use crate::look::{ShaderFeatures, with_shader_features};
+        let probe = r#"
+@group(1) @binding(0) var<storage, read_write> result: vec4f;
+@compute @workgroup_size(1) fn probe() {
+    let h = rt_hit_ex(vec3f(0., 2., 0.), vec3f(0., -1., 0.), 0.001, 20., false, 0.);
+    result = vec4f(h.albedo, h.t);
+}
+"#;
+        for surface_lighting in [false, true] {
+            let features = ShaderFeatures {
+                rt_reflect: true, surface_lighting, planet_trace_finishes: true,
+                ..ShaderFeatures::NONE
+            };
+            with_shader_features(features, || {
+                let src = module_source(probe);
+                let module = wgpu::naga::front::wgsl::parse_str(&src)
+                    .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+                wgpu::naga::valid::Validator::new(
+                    wgpu::naga::valid::ValidationFlags::all(),
+                    wgpu::naga::valid::Capabilities::all(),
+                ).validate(&module).unwrap();
+            });
+        }
+        with_shader_features(ShaderFeatures::NONE, || {
+            let off = module_source(probe);
+            assert!(!off.contains("fn rt_terrain_finish("));
+            assert!(!off.contains("REGION_TRACE_FINISH"));
+        });
     }
 
     #[test]

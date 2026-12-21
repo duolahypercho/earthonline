@@ -4,12 +4,11 @@ struct GroundStroke {
     ends: vec4f,
     data: vec4f,
 }
-struct GroundPaths {
-    east: vec4f,
-    south: vec4f,
-    grid: vec4f,
-    cells: array<vec2u, PATH_CELLS>,
-    strokes: array<GroundStroke>,
+// The raster and ray tracer supply different storage accessors for the
+// same immutable table. The latter carries its word offset and row count.
+struct PathTable {
+    word: u32,
+    refs: u32,
 }
 // Bare mask query, no CC0/VT taps. Supply the same logical layer IDs
 // as raster, -1 for unavailable scans. Linear paths have first priority.
@@ -23,9 +22,9 @@ struct PathMask {
 // For secondary hits use the terrain primitive's barycentric cut-local
 // position and interpolated MSL mask in metres, never the hit's local Y.
 // Call only on dry terrain, subject to the same distance and height fade.
-fn path_uv_m(point: vec3f, height: f32) -> vec2f {
-    let east = ground_paths.east;
-    let south = ground_paths.south;
+fn path_uv_m(table: PathTable, point: vec3f, height: f32) -> vec2f {
+    let east = path_east(table);
+    let south = path_south(table);
     let plane = mat2x3f(east.xyz, south.xyz);
     let to_sea = 1. / (1. + height / 6371000.);
     return (transpose(plane) * point + vec2f(east.w, south.w)) * to_sea;
@@ -34,11 +33,12 @@ fn path_uv_m(point: vec3f, height: f32) -> vec2f {
 // aa is the half footprint in survey metres. With an asphalt line or
 // no line, asphalt gets max(line, asphalt). Otherwise the line gets line,
 // the asphalt gets (1 - line) * asphalt and the rest stays terrain.
-fn path_mask(uv_m: vec2f, aa: f32, layers: vec4i) -> PathMask {
+fn path_mask(table: PathTable, uv_m: vec2f, aa: f32, layers: vec4i) -> PathMask {
     var out = PathMask(-1, 0., 0., false);
-    let cell = floor((uv_m - ground_paths.grid.xy) * ground_paths.grid.z);
+    let grid = path_grid(table);
+    let cell = floor((uv_m - grid.xy) * grid.z);
     if (any(cell < vec2f(0.)) || any(cell >= vec2f(f32(PATH_SIDE)))) { return out; }
-    let span = ground_paths.cells[u32(cell.y) * PATH_SIDE + u32(cell.x)];
+    let span = path_cell(table, u32(cell.y) * PATH_SIDE + u32(cell.x));
     if (span.y == 0u) { return out; }
     var best = -aa;
     var layer = -1;
@@ -47,7 +47,7 @@ fn path_mask(uv_m: vec2f, aa: f32, layers: vec4i) -> PathMask {
     var exclusion = 0.;
     var mask_d2 = aa * aa;
     for (var j = 0u; j < span.y; j++) {
-        let s = ground_paths.strokes[span.x + j];
+        let s = path_stroke(table, span.x + j);
         let a = uv_m - s.ends.xy;
         if (s.data.w != 0.) {
             // Area records carry absolute endpoints. The half-open crossing

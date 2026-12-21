@@ -13,11 +13,12 @@ fn path_sample(point: vec3f, dx: vec3f, dy: vec3f, height: f32) -> PathSample {
     var out: PathSample;
     let plane = mat2x3f(ground_paths.east.xyz, ground_paths.south.xyz);
     let to_sea = 1. / (1. + height / 6371000.);
-    let uv_m = path_uv_m(point, height);
+    let table = PathTable(0u, 0u);
+    let uv_m = path_uv_m(table, point, height);
     let du = (transpose(plane) * dx) * to_sea;
     let dv = (transpose(plane) * dy) * to_sea;
     let aa = clamp(0.5 * max(length(du), length(dv)), 0.01, 1.);
-    let weights = path_mask(uv_m, aa, path_layers);
+    let weights = path_mask(table, uv_m, aa, path_layers);
     let layer = weights.layer;
     // Keep the linear finish above the pavement. Only the subpixel fringe
     // needs both taps. Missing scan IDs leave the original terrain intact.

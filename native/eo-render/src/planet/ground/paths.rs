@@ -7,6 +7,10 @@ use eo_data::planet::LocalFrame;
 use glam::Vec2;
 use wgpu::util::DeviceExt;
 
+mod trace;
+pub(in crate::planet) use trace::{TraceFinishTail, TraceFinishUpload, published_means};
+pub(crate) use trace::trace_query_shader;
+
 const SIDE: usize = 64;
 const MAX_PER_CELL: usize = 64;
 const MAX_REFS: usize = 65536;
@@ -742,13 +746,14 @@ impl Scene {
 /// binding declarations and the active IDs. No textures or feedback here.
 pub(super) fn query_shader() -> String {
     let cells = SIDE * SIDE;
-    let mut src = format!("\nconst PATH_SIDE = {SIDE}u;\nconst PATH_CELLS = {cells}u;\n");
+    let mut src = format!("\nconst PATH_SIDE = {SIDE}u;\nconst PATH_CELLS = {cells}u;\nconst PATH_MAX_PER_CELL = {MAX_PER_CELL}u;\nconst PATH_MAX_REFS = {MAX_REFS}u;\n");
     src.push_str(crate::wgsl!("paths_query.wgsl"));
     src
 }
 
 pub(super) fn shader() -> String {
     let mut src = query_shader();
+    src.push_str(crate::wgsl!("paths_table.wgsl"));
     src.push_str(crate::wgsl!("paths.wgsl"));
     src
 }
@@ -1068,12 +1073,13 @@ mod tests {
     #[test]
     fn surveyed_parking_query_is_read_only_without_material_bindings() {
         use wgpu::naga;
-        let shader = query_shader() + r#"
+        let shader = query_shader() + crate::wgsl!("paths_table.wgsl") + r#"
 @group(0) @binding(0) var<storage, read> ground_paths: GroundPaths;
 @group(0) @binding(1) var<storage, read_write> result: array<vec4f>;
 @compute @workgroup_size(1) fn probe(@builtin(global_invocation_id) i: vec3u) {
-    let p = path_uv_m(vec3f(i), 17.);
-    let hit = path_mask(p, 0.01, vec4i(3, 4, 5, -1));
+    let table = PathTable(0u, 0u);
+    let p = path_uv_m(table, vec3f(i), 17.);
+    let hit = path_mask(table, p, 0.01, vec4i(3, 4, 5, -1));
     result[i.x] = vec4f(f32(hit.layer), hit.line, hit.asphalt, select(0., 1., hit.use_asphalt));
 }
 "#;

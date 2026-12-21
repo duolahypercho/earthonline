@@ -1256,6 +1256,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--planet-lumen" | "--no-planet-lumen" => o.planet.lumen = s == "--planet-lumen",
             "--planet-surface-detail" | "--no-planet-surface-detail" => o.planet.surface_detail = s == "--planet-surface-detail",
             "--planet-ground-albedo" | "--no-planet-ground-albedo" => {}
+            "--planet-trace-finishes" | "--no-planet-trace-finishes" => {}
             "--planet-cover" | "--no-planet-cover" => o.planet.cover = s == "--planet-cover",
             "--planet-parking" | "--no-planet-parking" => o.planet.parking = s == "--planet-parking",
             "--planet-footways" | "--no-planet-footways" => o.planet.footways = s == "--planet-footways",
@@ -8566,6 +8567,9 @@ mod play_defaults_tests {
         assert!(!read(&["--play","--planet","--planet-lumen","--no-planet-lumen"]).lumen);
         assert!(!live.surface_detail);
         assert!(!read(&["--play", "--planet", "--planet-ground-albedo"]).surface_detail);
+        let trace = read(&["--play", "--planet", "--planet-trace-finishes"]);
+        assert!(!trace.surface_detail && !trace.parking && !trace.footways && !trace.cover);
+        assert!(read(&["--play", "--planet", "--planet-cover", "--no-planet-trace-finishes"]).cover);
         assert!(read(&["--play", "--planet", "--planet-surface-detail", "--no-planet-ground-albedo"]).surface_detail);
         assert!(read(&["--play","--planet","--no-planet-surface-detail","--planet-surface-detail"]).surface_detail);
         assert!(!read(&["--play","--planet","--planet-surface-detail","--no-planet-surface-detail"]).surface_detail);

@@ -280,6 +280,12 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
         "requires":["--planet","surface-level cut","CC0 maps for detailed ground"],
         "active":renderer.planet_surface_status().is_some_and(|s|s["active"]==true && s["submissions"].as_u64().unwrap_or(0)>0)
     });
+    status["launch_switches"]["planet-trace-finishes"] = json!({
+        "control":"launch", "switches":["--planet-trace-finishes","--no-planet-trace-finishes"],
+        "requested":crate::last_switch_in(&args, "planet-trace-finishes").unwrap_or(false),
+        "requires":["--planet-lumen","--planet-surface-detail","surveyed finishes","CC0 scans","ray queries"],
+        "active":renderer.planet_lighting_status().is_some_and(|s| s["trace_finishes"]["active"]==true)
+    });
     status["launch_switches"]["planet-ground-albedo"] = json!({
         "control":"launch", "switches":["--planet-ground-albedo","--no-planet-ground-albedo"],
         "requested":crate::last_switch_in(&args, "planet-ground-albedo").unwrap_or(false),

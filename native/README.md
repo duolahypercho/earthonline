@@ -342,8 +342,18 @@ With `--planet-ground-albedo`, nearby exposed soil and rock use the linear
 colour of the shared park dirt and gravel scans. The relief still controls
 slope, shoreline and the distant land colour. Secondary rays use the mean
 scan colours at terrain vertices near the cut origin. They omit fine texture
-and surveyed overlays. Missing scans or `--no-planet-ground-albedo` keep the
-previous land tint. This option requires `--planet-surface-detail` and CC0.
+and, by default, surveyed overlays. Missing scans or `--no-planet-ground-albedo`
+keep the previous land tint. This option requires `--planet-surface-detail` and CC0.
+
+With `--planet-trace-finishes`, rays hitting terrain in the active cut
+also test the survey boundaries used by the ground pass. Enable
+`--planet-lumen`, `--planet-surface-detail` and at least one of
+`--planet-footways`, `--planet-cover` and `--planet-parking`.
+The secondary hit uses the available scan's mean linear colour. Fine
+texture detail stays in the primary draw. Unavailable surveys or scans
+and `--no-planet-trace-finishes` keep the underlying terrain response.
+The lighting report records a bound survey and traced frames after
+publication. It cannot establish that a ray struck any particular lot.
 
 On a ray-query device, use `--planet-lumen --lumen --rt-gi --rt-reflect`
 with `--lumen-radiance-cache --rt-shadows` for local GI, reflections and sun
@@ -2381,6 +2391,7 @@ online, and crate-level kill switches.
 | Regional exteriors (`--play --planet --planet-package FILE`) | `--no-planet-package` |
 | Regional ground and sea (`--planet-surface-detail`) | `--no-planet-surface-detail` |
 | Regional soil and rock colour (`--planet-ground-albedo`) | `--no-planet-ground-albedo` |
+| Regional survey colours on secondary hits (`--planet-trace-finishes`) | `--no-planet-trace-finishes` |
 | Surveyed regional paths (`--planet-footways`) | `--no-planet-footways` |
 | Mapped regional road outlines (`--planet-cover`) | `--no-planet-cover` |
 | Surveyed regional asphalt parking (`--planet-parking`) | `--no-planet-parking` |

@@ -2,12 +2,14 @@
 //! Only the surface heights and the chart follow the cut.
 mod paths;
 pub use paths::{PathFinish, SurveyedPath};
+pub(crate) use paths::trace_query_shader;
+pub(super) use paths::TraceFinishTail;
 
 use super::Scene;
 use crate::{Renderer, cc0};
 use eo_data::planet::{DETAIL_LEVEL, INTERVALS, LocalFrame, Patch, Stream};
 use glam::DVec3;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use wgpu::util::DeviceExt;
 
@@ -146,12 +148,19 @@ pub(super) struct Draw {
     bound_scans: AtomicBool,
     // Bound to this draw, never to the shared worker Scene or a reusable pipeline.
     pub(super) trace_ground: OnceLock<(wgpu::Queue, wgpu::Buffer)>,
+    pub(super) trace_finishes: Mutex<Option<paths::TraceFinishUpload>>,
     measured: AtomicBool,
     trace_repaints: AtomicU64,
     repaint_blocked: AtomicBool,
 }
 
 impl Surface {
+    pub(super) fn trace_finish_tail(
+        &self, indices: usize, heights: &[&[f32]], max_extra: usize, max_binding: u64,
+    ) -> Option<TraceFinishTail> {
+        TraceFinishTail::new(self.paths.as_ref()?, indices, heights, max_extra, max_binding)
+    }
+
     pub(super) fn bytes(&self) -> usize {
         size_of_val(&*self.mask) + size_of::<Chart>() + self.paths.as_ref().map_or(0, paths::Paths::bytes)
     }
@@ -175,6 +184,7 @@ impl Surface {
             pending_scans: AtomicBool::new(false),
             bound_scans: AtomicBool::new(false),
             trace_ground: OnceLock::new(),
+            trace_finishes: Default::default(),
             measured: AtomicBool::new(false),
             trace_repaints: AtomicU64::new(0),
             repaint_blocked: AtomicBool::new(false),
@@ -269,6 +279,18 @@ impl Renderer {
         let Some(surface) = &draw.surface else { return bits };
         let full = cc0::RUN_ON | cc0::RUN_GROUND;
         surface.pending_scans.store(bits & full == full, Ordering::Relaxed);
+        if self.look.compiled_features().planet_trace_finishes {
+            let published = self.cc0.trace_finish_means.get().filter(|_| {
+                bits & full == full && layers().is_some()
+            });
+            let frames = draw.trace_frames.load(Ordering::Relaxed);
+            let secondary = || super::lighting::Submissions::snapshot(self).material_frames();
+            let changed = surface.trace_finishes.lock().unwrap().as_mut()
+                .is_some_and(|upload| upload.stage(published, frames, secondary));
+            if changed && surface.submissions.load(Ordering::Relaxed) != 0 {
+                self.invalidate_lumen_region();
+            }
+        }
         if !self.look.compiled_features().planet_ground_albedo { return bits; }
         let means = self.cc0.ground_means.get().copied().filter(|_| bits & cc0::RUN_GROUND != 0);
         let enabled = surface.sync_trace_paint(means, draw.trace.is_some(), |paint| {
@@ -282,6 +304,14 @@ impl Renderer {
     pub fn cancel_early_ground(&self) {
         if self.cc0.early_ground.swap(0, Ordering::Relaxed) != 0 {
             self.rebuild_draw_bgs(&self.look.device);
+        }
+    }
+
+    /// The application calls this only with the final material table and
+    /// exact published backing receipts. The same means follow later cuts.
+    pub fn publish_trace_finish_means(&self, mats: &[cc0::LayerInfo], receipts: &[cc0::LayerStatus]) {
+        if self.look.compiled_features().planet_trace_finishes && self.cc0.is_on() {
+            let _ = self.cc0.trace_finish_means.set(paths::published_means(mats, receipts));
         }
     }
 
@@ -335,7 +365,7 @@ impl Renderer {
                     && !s.repaint_blocked.load(Ordering::Relaxed)),
                 "transfer_blocked":draw.surface.as_ref().is_some_and(|s| s.repaint_blocked.load(Ordering::Relaxed)),
                 "trace_repaints":draw.surface.as_ref().map_or(0, |s| s.trace_repaints.load(Ordering::Relaxed)),
-                "secondary":"Per-vertex mean in the cut frame. No secondary texture detail or surveyed decals."
+                "secondary":"Per-vertex base mean in the cut frame; surveyed hit finishes have a separate lighting receipt."
             },
             "early_ground": active && early,
             "scan_resolution": res,

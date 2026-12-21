@@ -283,9 +283,31 @@ impl Lighting {
         true
     }
 
+    // Follow the admitted terrain prefix's sparse cut patch IDs, rather
+    // than assuming a compact vertex index also addresses the raster mask.
+    fn trace_finish_tail(&self, scene: &Scene, limits: &wgpu::Limits) -> Option<super::ground::TraceFinishTail> {
+        let surface = scene.surface.as_ref()?;
+        let mut heights = Vec::new();
+        let mut vertex_at = 0usize;
+        for src in self.sources.iter().take_while(|s| s.geometry.kind == ObjectKind::Terrain as u32) {
+            let RtKey::Cell(id, 0) = src.key else { return None };
+            if src.geometry.base_vertex as usize != vertex_at || src.geometry.vertex_count as usize != PATCH_VERTICES {
+                return None;
+            }
+            let start = usize::try_from(id).ok()?.checked_mul(PATCH_VERTICES)?;
+            let end = start.checked_add(PATCH_VERTICES)?;
+            heights.push(surface.mask.get(start..end)?);
+            vertex_at = vertex_at.checked_add(PATCH_VERTICES)?;
+        }
+        if vertex_at == 0 || vertex_at > self.vertices.len() { return None; }
+        let remaining = MAX_INPUT_BYTES.checked_sub(self.reserved_bytes())?;
+        let max_binding = limits.max_buffer_size.min(u64::from(limits.max_storage_buffer_binding_size));
+        surface.trace_finish_tail(self.indices.len(), &heights, remaining, max_binding)
+    }
+
     pub(super) fn upload(
         &self, renderer: &Renderer, ctx: &GpuContext, city: &RtScene,
-        surface: Option<&super::ground::Draw>,
+        surface: Option<&super::ground::Draw>, scene: &Scene,
     ) -> RtScene {
         let d = &ctx.device;
         let measured = surface.filter(|_| renderer.look.compiled_features().planet_ground_albedo);
@@ -304,11 +326,22 @@ impl Lighting {
         if let Some(surface) = measured {
             assert!(surface.trace_ground.set((ctx.queue.clone(), vertices.clone())).is_ok());
         }
-        let indices = upload(
+        let packed = surface.filter(|surface| {
+            renderer.look.compiled_features().planet_trace_finishes && surface.paths.is_some()
+        }).and_then(|surface| {
+            let mut receipt = surface.trace_finishes.lock().unwrap();
+            *receipt = None;
+            let tail = self.trace_finish_tail(scene, &d.limits())?;
+            let (indices, binding) = tail.upload(ctx, &self.indices)?;
+            let extra = binding.bytes();
+            *receipt = Some(binding);
+            Some((indices, extra))
+        });
+        let (indices, finish_bytes) = packed.unwrap_or_else(|| (upload(
             "regional trace indices",
             bytemuck::cast_slice(&self.indices),
             wgpu::BufferUsages::empty(),
-        );
+        ), 0));
         let textures = renderer.kit_textures.each_ref().map(crate::array_view);
         let mut rt = city.new_static_region(
             d,
@@ -327,6 +360,7 @@ impl Lighting {
             &self.cards,
         );
         rt.lumen_attached = true;
+        rt.bytes += finish_bytes;
         for src in &self.sources {
             rt.add_region_source(src.key, src.geometry, src.min, src.max, &self.cards);
         }
@@ -370,6 +404,12 @@ impl Submissions {
                 .map_or(0, |c| c.lumen_radiance_cache_frames()),
             shadow: renderer.rt_shadow().map_or(0, |s| s.stats().traced_frames),
         }
+    }
+
+    // Only passes capable of evaluating incident material lighting, never
+    // count a visibility-only or opaque G-buffer submission as secondary.
+    pub(super) fn material_frames(self) -> u64 {
+        self.probes.saturating_add(self.reflect).saturating_add(self.cache)
     }
 
     fn since(self, start: Self) -> Self {
@@ -536,7 +576,17 @@ impl Renderer {
         } else {
             None
         };
-        let submitted = Submissions::snapshot(self).since(draw.trace_start);
+        let totals = Submissions::snapshot(self);
+        let submitted = totals.since(draw.trace_start);
+        let requested = self.look.compiled_features().planet_trace_finishes;
+        let traced = draw.trace_frames.load(std::sync::atomic::Ordering::Relaxed);
+        let mut finishes = draw.surface.as_ref().and_then(|surface| {
+            surface.trace_finishes.lock().unwrap().as_ref().map(|upload| upload.status(live, traced, totals.material_frames()))
+        }).unwrap_or_else(|| serde_json::json!({
+            "attached":false, "active":false, "bytes":0,
+            "fallback_reason": if requested { Some("no bounded surveyed trace tail on this draw") } else { None },
+        }));
+        finishes["requested"] = serde_json::json!(requested);
         let primary = self
             .rt_shadow()
             .filter(|_| live && self.look.sun_shadow_active());
@@ -554,6 +604,7 @@ impl Renderer {
             "input_reserved_bytes": input.map(Lighting::reserved_bytes),
             "input_limit_bytes": MAX_INPUT_BYTES,
             "worker_cards": input.map(|l| l.cards.describe()),
+            "trace_finishes": finishes,
             "memory_scope": "Trace input and owned scene buffers. Excludes acceleration structures, parked city, raster targets and retiring cuts.",
             "scene_bytes": draw.trace.as_ref().map(|s| s.bytes),
             "ground_triangles": input.map(|l| l.terrain_triangles),

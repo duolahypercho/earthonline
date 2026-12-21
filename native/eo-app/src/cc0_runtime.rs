@@ -820,9 +820,9 @@ impl Cc0Runtime {
                     );
                 }
                 renderer.cc0_finish(queue, &mats, &layers);
-                renderer.cc0.publish_material_layer_status(
-                    self.material_uploads.take_published(self.residency.as_ref()),
-                );
+                let published = self.material_uploads.take_published(self.residency.as_ref());
+                renderer.publish_trace_finish_means(&self.mats, &published);
+                renderer.cc0.publish_material_layer_status(published);
                 self.stats.materials_mapped = mapped;
                 // (SU2 audit) which materials draw no scan, and why
                 let cov = rc::coverage(materials, &mats);

@@ -1947,6 +1947,7 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool,
         r = rt_finish(r, finish.x, finish.y);
     }
 // sf:end
+    // REGION_TRACE_FINISH
     if (kind == 6u || kind == 7u || kind == 1u) {
         r.flags = r.flags | RT_HF_STREET;
     } else if ((kind == 0u || kind == 4u || kind == 5u || is_tower_lm) && abs(n.y) < 0.45) {
