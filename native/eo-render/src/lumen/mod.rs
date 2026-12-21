@@ -257,6 +257,13 @@ pub(super) fn shader(earth: &str, trace: bool, inspect: bool) -> String {
         }
         format!("{stage}\n{common}\n{integration}")
     };
+    // Earth packs a live person into the first nonzero RGB10A2 alpha
+    // code. Both probe stages must admit that receiver just like rt_gi.
+    // Adapt the native binding here, preserving the original port sources.
+    let tag = ".a >= .5 && c.w > 0.";
+    let at = body.find(tag).expect("probe receiver validity test");
+    assert_eq!(body.rfind(tag), Some(at), "ambiguous probe validity test");
+    body.replace_range(at..at + tag.len(), ".a >= .25 && c.w > 0.");
     if !trace && lumen_probe_visibility_enabled() && isolated::enabled() {
         body = isolated::specialize(body, inspect);
     }
