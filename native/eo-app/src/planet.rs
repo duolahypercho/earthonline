@@ -1,6 +1,8 @@
 //! Opt-in geographic flight in the play loop. The SF body never becomes
 //! a local render coordinate. One worker owns disk, cooking and residency.
 #[cfg(test)]
+mod bay_anchor_tests;
+#[cfg(test)]
 mod bench_tests;
 #[cfg(test)]
 mod foundation_tests;
