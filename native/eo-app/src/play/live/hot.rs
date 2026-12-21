@@ -459,6 +459,11 @@ pub(super) struct Previews {
 }
 
 impl Previews {
+    pub(super) fn walk_idle(&self) -> bool {
+        self.slots.is_empty() && self.visible.is_none() && self.requested.is_none()
+            && self.in_game.is_none() && !self.trials.pending()
+    }
+
     pub(super) fn pin(
         &self,
         actor: &str,

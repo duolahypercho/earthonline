@@ -6206,6 +6206,23 @@ pub struct PlayerVisual {
     test: crate::test_characters::Playback,
 }
 
+/// A local-only, one-use avatar animation checkpoint. The caller retains it
+/// alongside the on-foot controller checkpoint, never across a game restart.
+#[must_use]
+pub(crate) struct OnFootAnimationAnchor {
+    identity: Option<eo_agents::human_dna::CitizenDna>,
+    phase: f64,
+    time: f64,
+    loco: eo_agents::locomotion::LocomotionState,
+    hero_loco: eo_agents::hero_locomotion::HeroLocomotionController,
+    hero_loco_active: bool,
+    rig_state: eo_agents::player_rig::PlayerRigState,
+    test: crate::test_characters::Playback,
+    emote_started: f64,
+    hero_rows: Vec<[f32; 4]>,
+    last_hero_pose: Option<Arc<eo_agents::pose_pool::BipPose>>,
+}
+
 #[derive(Default)]
 struct CoupePanels {
     target: [bool; 3],
@@ -6441,6 +6458,62 @@ impl PlayerVisual {
     pub fn is_holding_pose(&self) -> bool {
         self.emote != eo_net::presence::Emote::None
             || self.bench_pose != crate::subway_life::PlayerBenchPose::None
+    }
+
+    fn can_anchor_on_foot_animation(&self) -> bool {
+        !self.is_holding_pose()
+            && self.lounge_blend == 0.0
+            && self.bench_camera_drop_m == 0.0
+            && self.house_action == eo_agents::player_rig::PlayerActionPose::None
+            && self.stair_treads.is_none()
+    }
+
+    /// The paused local controller has already been armed by the caller.
+    /// Establish the same avatar-relative animation origin on each arm;
+    /// subsequent ordinary instances() calls consume the accepted step dt.
+    /// Vehicle visuals and the installed phenotype remain live and untouched.
+    pub(crate) fn arm_on_foot_animation_trial(&mut self) -> Option<OnFootAnimationAnchor> {
+        if !self.can_anchor_on_foot_animation() || !self.time.is_finite() || !self.phase.is_finite() {
+            return None;
+        }
+        let anchor = OnFootAnimationAnchor {
+            identity: self.dna,
+            phase: std::mem::take(&mut self.phase),
+            time: std::mem::take(&mut self.time),
+            loco: std::mem::take(&mut self.loco),
+            hero_loco: std::mem::take(&mut self.hero_loco),
+            hero_loco_active: std::mem::take(&mut self.hero_loco_active),
+            rig_state: std::mem::take(&mut self.rig_state),
+            test: std::mem::take(&mut self.test),
+            emote_started: std::mem::take(&mut self.emote_started),
+            hero_rows: std::mem::take(&mut self.hero_rows),
+            last_hero_pose: self.last_hero_pose.take(),
+        };
+        Some(anchor)
+    }
+
+    pub(crate) fn can_restore_on_foot_animation_trial(&self, anchor: &OnFootAnimationAnchor) -> bool {
+        self.dna == anchor.identity && self.can_anchor_on_foot_animation()
+    }
+
+    /// Called only after the same local player's anchor was restored. A new
+    /// ordinary feed/upload must precede the next receipt or presentation.
+    /// A changed outfit, skin, model, groom or active pose excludes resume.
+    pub(crate) fn restore_on_foot_animation_trial(&mut self, anchor: OnFootAnimationAnchor) -> bool {
+        if !self.can_restore_on_foot_animation_trial(&anchor) {
+            return false;
+        }
+        self.phase = anchor.phase;
+        self.time = anchor.time;
+        self.loco = anchor.loco;
+        self.hero_loco = anchor.hero_loco;
+        self.hero_loco_active = anchor.hero_loco_active;
+        self.rig_state = anchor.rig_state;
+        self.test = anchor.test;
+        self.emote_started = anchor.emote_started;
+        self.hero_rows = anchor.hero_rows;
+        self.last_hero_pose = anchor.last_hero_pose;
+        true
     }
 
     /// Drive both the local palette and the unified people feed from the fixed
@@ -8546,6 +8619,86 @@ mod tests {
             (900, 0x607656628eea44cf, 0x0ff6c5c7cd44cf19),
         ];
         assert_eq!(got, want, "with the switches off the play look's population runs and draws as on main");
+    }
+
+    #[test]
+    fn onfoot_animation_trial_normalizes_gait_and_restores_local_pose_without_identity_or_car_changes() {
+        let identity = eo_agents::human_dna::CitizenDna {
+            seed: 42, identity_idx: 1, archetype_idx: 2, model: 3, skin_idx: 4,
+            hd_head_layer: 5, outfit_idx: 6, cloth_kind: 7, grooms: [8, 9, 10, 11],
+            hair_color_grad: [0.2, 0.1, 0.05, 0.4],
+            garment_dye_rgb: [0.33, 0.2, 0.1], skin_melanin: 120, age_wrinkle: 12,
+            is_male: true, has_freckles: false, iris_color_idx: 2, height_scale: 1.0,
+            asymmetry: [0.0; 4],
+        };
+        let mut a = PlayerVisual::default();
+        let mut b = PlayerVisual::default();
+        a.dna = Some(identity);
+        b.dna = Some(identity);
+        a.time = 120.125;
+        b.time = 10.75;
+        a.phase = 0.61;
+        b.phase = 0.27;
+        a.loco.shown_speed = 0.33;
+        a.loco.phase = 0.9;
+        b.loco.shown_speed = 0.12;
+        b.loco.phase = 0.6;
+        a.hero_loco_active = true;
+        a.hero_rows = vec![[1., 2., 3., 4.]];
+        a.spins = vec![0.2, 0.5];
+        a.steers = vec![Some(0.17)];
+        let anchor_a = a.arm_on_foot_animation_trial().unwrap();
+        let anchor_b = b.arm_on_foot_animation_trial().unwrap();
+        assert_eq!(a.time, b.time);
+        assert_eq!(a.phase, b.phase);
+        assert_eq!(a.loco.shown_speed, 0.0);
+        assert_eq!(b.loco.phase, 0.0);
+        assert!(!a.hero_loco_active && a.hero_rows.is_empty());
+        assert_eq!(a.dna, Some(identity));
+        // Exercise the actual shared gait function at the agreed controller
+        // speeds; neither prior pose's phase may leak into the walk trial.
+        for speed in [0.0, 0.35, 0.75, 1.3, 1.2, 0.9, 0.0] {
+            let dt = eo_player::tuning::FIXED_STEP_S;
+            a.phase = eo_agents::gait::advance_phase(a.phase, speed, dt, 1.75);
+            b.phase = eo_agents::gait::advance_phase(b.phase, speed, dt, 1.75);
+            assert_eq!(a.phase, b.phase);
+        }
+        assert!(a.phase > 0.0);
+        // Changes to unrelated live vehicle visuals during the trial stay.
+        a.spins[0] = 0.8;
+        assert!(a.restore_on_foot_animation_trial(anchor_a));
+        assert_eq!(a.time, 120.125);
+        assert_eq!(a.phase, 0.61);
+        assert_eq!(a.loco.shown_speed, 0.33);
+        assert_eq!(a.loco.phase, 0.9);
+        assert!(a.hero_loco_active);
+        assert_eq!(a.hero_rows, [[1., 2., 3., 4.]]);
+        assert_eq!(a.dna, Some(identity));
+        assert_eq!(a.spins, [0.8, 0.5]);
+        assert_eq!(a.steers, [Some(0.17)]);
+        let mut changed = identity;
+        changed.grooms[0] = 33;
+        b.dna = Some(changed);
+        assert!(!b.can_restore_on_foot_animation_trial(&anchor_b));
+        assert!(!b.restore_on_foot_animation_trial(anchor_b));
+        assert_eq!(b.dna, Some(changed));
+        assert_ne!(b.phase, 0.27);
+    }
+
+    #[test]
+    fn onfoot_animation_trial_rejects_held_avatar_pose() {
+        let mut visual = PlayerVisual::default();
+        visual.phase = 0.8;
+        visual.set_emote(eo_net::presence::Emote::LieBack);
+        assert!(visual.arm_on_foot_animation_trial().is_none());
+        assert_eq!(visual.phase, 0.8);
+        assert_eq!(visual.emote, eo_net::presence::Emote::LieBack);
+        visual.clear_emote();
+        visual.lounge_blend = 0.1;
+        assert!(visual.arm_on_foot_animation_trial().is_none());
+        visual.lounge_blend = 0.0;
+        visual.bench_pose = crate::subway_life::PlayerBenchPose::Seated;
+        assert!(visual.arm_on_foot_animation_trial().is_none());
     }
 
     #[test]

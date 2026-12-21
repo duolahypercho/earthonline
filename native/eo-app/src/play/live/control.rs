@@ -574,6 +574,9 @@ impl Session {
         dt: f64,
         blocked: bool,
     ) -> InputFrame {
+        if self.walk_busy() {
+            return self.walk_input(frame, blocked);
+        }
         if self.control.is_none() && self.look_frame.is_none() {
             return frame;
         }

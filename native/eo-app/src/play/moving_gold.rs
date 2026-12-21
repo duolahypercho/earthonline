@@ -36,6 +36,10 @@ impl Cadence {
             baseline_left: length != 0, native_left: if length != 0 { NATIVE_REQUESTS_AFTER_START } else { 0 } }
     }
 
+    pub(super) fn walk_available(&self) -> bool {
+        self.first.is_none() && self.length == 16
+    }
+
     pub(super) fn requested(&self) -> bool { self.requested }
     pub(super) fn enabled(&self) -> bool { self.length != 0 }
 
@@ -175,7 +179,7 @@ pub(super) fn record(
     capture: Capture, ctx: &GpuContext, renderer: &Renderer, origin: PresentedFrame,
     cam: &Camera, viewport: [u32; 2], before: Option<DVec3>, after: DVec3,
     tick: u64, forward_input: bool,
-) {
+) -> Option<u8> {
     // The caller already retired this exact offscreen submission; sample
     // the current camera and player before Session::presented publishes it.
     let projection = super::forward_feed::sampled_projection(
@@ -218,6 +222,7 @@ pub(super) fn record(
         "drawn_exposure":renderer.look.sky.drawn_exposure(),"light_samples":samples,
     });
     eprintln!("moving gold {row}");
+    ticket.index.filter(|_| complete && traced && forward_input && before.is_some_and(|p| advanced(p, after)))
 }
 
 #[cfg(test)]

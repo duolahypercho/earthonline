@@ -9,6 +9,8 @@ mod hot;
 mod panel;
 mod record;
 mod region_clusters;
+mod walk;
+pub(super) use walk::WALK_DT;
 #[cfg(test)]
 mod tests;
 
@@ -155,6 +157,7 @@ pub(super) struct Session {
     city_return: CityReturn,
     grove_frames: Option<GroveFrames>,
     recording: record::Recorder,
+    walk: Option<Box<walk::Trial>>,
     previews: Option<hot::Previews>,
     _server: bridge::Server,
     inbox: mpsc::Receiver<Request>,
@@ -330,6 +333,7 @@ impl Session {
             city_return: CityReturn::default(),
             grove_frames: (std::env::var("EO_GROVE_FRAME_EVIDENCE").as_deref() == Ok("1"))
                 .then(GroveFrames::default),
+            walk: None,
             recording: record::Recorder::new(
                 dir,
                 enabled && std::env::var("EO_LIVE_RECORD_STEP").as_deref() == Ok("1"),
@@ -386,7 +390,7 @@ impl Session {
 
     /// A session records the game now: an A/B job would cut the film, so it waits.
     pub(super) fn recording_now(&self) -> bool {
-        self.recording.busy()
+        self.recording.busy() || self.walk_busy()
     }
 
     pub(super) fn recording_interrupted(&mut self) {
@@ -402,6 +406,9 @@ impl Session {
         camera: &Camera,
         planet_view: Option<(crate::planet::live::View, usize)>,
     ) -> Result<Value> {
+        if !matches!(cmd, Command::Edit { .. }) {
+            self.walk_guard(cmd)?;
+        }
         Ok(match cmd {
             Command::Benchmark {
                 actor,
@@ -437,7 +444,9 @@ impl Session {
             Command::Status { actor } => {
                 self.touch(actor)?;
                 let recording = self.recording.has_pending();
-                let restart_blocked = if self.resume.is_some() {
+                let restart_blocked = if self.walk_busy() {
+                    Some("offscreen walk in progress")
+                } else if self.resume.is_some() {
                     Some("restoring player")
                 } else if recording {
                     Some("recording")
@@ -564,7 +573,9 @@ impl Session {
                 changes,
                 id,
             } => {
-                self.touch(actor)?;
+                if !self.walk_busy() {
+                    self.touch(actor)?;
+                }
                 ensure!(
                     !request.is_empty() && request.len() <= 64,
                     "invalid request id"
@@ -583,11 +594,19 @@ impl Session {
                     reply["replayed"] = json!(true);
                     return Ok(reply);
                 }
+                self.walk_guard(cmd)?;
                 ensure!(
                     *action == Action::Preview || (self.enabled && !frozen),
                     "edits require live edit mode, exit pause or photo mode"
                 );
                 let patch = match action {
+                    Action::Play if changes.as_ref().is_some_and(|p| p.contains_key("walk_trial")) => {
+                        let input = changes.as_ref().context("missing trial request")?;
+                        ensure!(id.is_none() && renderer.planet_scene().is_none() && !renderer.live_game_active()
+                            && renderer.trace_camera_supported(), "requires active city gameplay");
+                        self.queue_walk(actor, revision, request, input)?;
+                        input.clone()
+                    }
                     Action::Play => {
                         ensure!(
                             self.scene.values["paused"] == false,
@@ -860,6 +879,7 @@ impl Session {
         surface: &wgpu::Texture,
     ) {
         self.recording.copy(device, enc, surface);
+        self.copy_walk(device, enc, surface);
         if let Some(previews) = &self.previews {
             previews.resolve(enc);
         }
@@ -1039,10 +1059,19 @@ impl Session {
                 p.data["camera"] = camera();
                 p.data["performance"] = self.stats.clone();
             }
-            let _ = p.request.reply.send(p.image.transpose().map(|image| Reply {
+            if let Command::Status { actor } = &p.request.command
+                && let Some(w) = self.walk.as_ref()
+                && w.belongs_to(actor)
+            {
+                p.data["walk_trial"] = w.status(self.launch_ns);
+            }
+            let delivered = p.request.reply.send(p.image.transpose().map(|image| Reply {
                 data: p.data,
                 image,
-            }));
+            })).is_ok();
+            if let Some(w) = self.walk.as_mut() {
+                w.handoff(&p.request.command, frame, delivered && Instant::now() < p.request.deadline);
+            }
         }
         let t = self.started.get_or_insert_with(|| {
             eprintln!("Earth live READY");

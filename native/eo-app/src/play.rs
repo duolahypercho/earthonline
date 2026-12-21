@@ -5492,6 +5492,31 @@ mod window {
                 step
             } else { dt };
             let aspect = self.gfx.as_ref().map(|g| g.config.width as f64 / g.config.height.max(1) as f64).unwrap_or(16.0 / 9.0);
+            #[cfg(unix)]
+            let walk_step = if let (Some(s), Some(g)) = (&mut self.live, &mut self.gfx)
+                && s.walk_busy()
+            {
+                let idle = self.lift_floor_requested == 0
+                    && self.args.quality == crate::quality::Quality::High
+                    && (g.config.width, g.config.height) == (1920, 1080)
+                    && (!s.walk_queued() || self.moving_gold.walk_available())
+                    && !fly_on && !photo_on && !self.paused && !self.first_person
+                    && !self.clipper_kiosk_open && !self.car_access.is_active()
+                    && !self.interact_requested && !self.click_requested && !self.vehicle_toggle_requested
+                    && city_controls_idle(&self.raw) && !g.visual.paint.active()
+                    && g.offscreen.is_some() && g.renderer.planet_scene().is_none()
+                    && g.renderer.trace_camera_supported() && !g.renderer.live_game_active()
+                    && !eo_agents::motion::player_stance()
+                    && !self.args.look.lighting.smooth_time
+                    && g.agents.lib.as_ref().is_some_and(|lib| lib.test_player.is_none()
+                        && (!g.agents.opts.npc.human_dna || lib.human_dna.is_none()))
+                    && g.renderer.agents.get().is_some_and(|a| a.enabled())
+                    && self.moving_gold.enabled()
+                    && g.renderer.light_samples.get().is_some_and(|s| s.moving_gold_configured());
+                s.walk_step(&mut self.player, &self.cw, &mut g.visual, idle)
+            } else { false };
+            #[cfg(unix)]
+            let dt = if walk_step { live::WALK_DT } else { dt };
             let tick_before = self.player.ticks;
             #[cfg(unix)]
             let gold_before = (self.moving_gold.enabled() && self.gfx.as_ref()
@@ -5508,7 +5533,7 @@ mod window {
             // photo mode and Pause menu freeze the player's input and the local world.
             let frozen = photo_on || self.paused;
             #[cfg(unix)]
-            let frozen = frozen || self.live.as_ref().is_some_and(live::Session::paused);
+            let frozen = frozen || (!walk_step && self.live.as_ref().is_some_and(live::Session::paused));
             // fly mode: the world runs on, the player gets no input (the keys and mouse fly the camera).
             let wdt = if frozen { 0.0 } else { dt };
             self.counters.frame(dt, !frozen && !fly_on); // (play/counters.rs)
@@ -6250,7 +6275,7 @@ mod window {
                         && g.renderer.trace_camera_supported()
                         && self.player.mode == Mode::OnFoot && view.body_visible && !self.first_person
                         && boarding.is_none() && transfer.is_none();
-                    let native = self.live.as_ref().is_some_and(|live| live.driver_frame_requested());
+                    let native = self.live.as_ref().is_some_and(|live| live.driver_frame_requested() || live.walk_native_frame());
                     let feet = self.player.position(&self.cw);
                     let moved = gold_forward && gold_before.is_some_and(|p| moving_gold::advanced(p, feet));
                     let ticket = self.moving_gold.take(origin.frame, eligible, moved, native);
@@ -6524,13 +6549,22 @@ mod window {
                     [g.config.width, g.config.height]);
             }
             #[cfg(unix)]
-            if let Some(ticket) = gold_ticket {
-                moving_gold::record(ticket, &g.ctx, &g.renderer, origin, &cam,
+            let walk_sample = gold_ticket.and_then(|ticket| {
+                let receipt = moving_gold::record(ticket, &g.ctx, &g.renderer, origin, &cam,
                     [g.config.width, g.config.height], gold_before, self.player.position(&self.cw),
                     self.player.ticks, gold_forward);
                 if let Some(samples) = g.renderer.light_samples.get() {
                     samples.set_moving_gold_capture(false);
                 }
+                receipt
+            });
+            #[cfg(unix)]
+            if let Some(s) = self.live.as_mut() && s.walk_busy() {
+                let visible = !fly_on && !photo_on && !self.first_person && !self.paused
+                    && g.offscreen.is_some() && remote_camera.is_none() && g.renderer.planet_scene().is_none()
+                    && self.player.mode == Mode::OnFoot && view.body_visible
+                    && boarding.is_none() && transfer.is_none() && origin.revision.is_some();
+                s.walk_presented(origin.frame, &self.player, &cam, &g.renderer, &g.agents.hero_rows, visible, walk_sample);
             }
             #[cfg(unix)]
             if self.live.as_mut().is_some_and(|s| s.presented(
