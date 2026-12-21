@@ -1237,7 +1237,10 @@ impl PeopleStrandsGpu {
 
     /// Draw only measured edges here. The atmosphere has already been
     /// composited against any uncovered sky behind the translucent fibres.
-    pub(super) fn draw_resolved(&self, pass: &mut wgpu::RenderPass<'_>, hero_bg: &wgpu::BindGroup, look: &LookGpu) {
+    pub(super) fn draw_resolved(
+        &self, pass: &mut wgpu::RenderPass<'_>, hero_bg: &wgpu::BindGroup, look: &LookGpu,
+        mut receipt: Option<&mut crate::city_probe::scalp::Record>,
+    ) {
         let Some(resolved) = self.resolved_pipe.as_ref() else { return };
         let draws = self.state.lock().unwrap().active_draws.clone();
         let cat = self.catalog.lock().unwrap();
@@ -1249,10 +1252,17 @@ impl PeopleStrandsGpu {
             if d.ordered && let Some((order, pipe)) = &self.ordered {
                 pass.set_pipeline(pipe);
                 pass.set_vertex_buffer(0, order.stream.slice(..));
-                pass.draw(0..24, 0..d.active_strands * order::SECTIONS);
+                let instances = d.active_strands * order::SECTIONS;
+                pass.draw(0..24, 0..instances);
+                if let Some(r) = receipt.as_deref_mut() {
+                    r.issued(d.hero_slot, d.job_idx, d.active_strands, true, 24, instances);
+                }
                 continue;
             }
             pass.draw(0..d.vert_count, d.job_idx..d.job_idx + 1);
+            if let Some(r) = receipt.as_deref_mut() {
+                r.issued(d.hero_slot, d.job_idx, d.active_strands, false, d.vert_count, 1);
+            }
         }
     }
 

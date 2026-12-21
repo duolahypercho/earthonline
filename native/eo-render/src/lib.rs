@@ -6129,9 +6129,11 @@ impl Renderer {
         }
         // Depth-zero sky has already acquired its atmospheric radiance.
         // Preserve it behind subpixel fibres, before camera and lens effects.
-        if let Some(hero) = resolved_scalp {
-            hero.draw_resolved_scalp(enc, &self.look, cur_hdr.as_ref().unwrap_or(&hdr), depth);
-        }
+        city_probe::scalp::observe(self, ts, resolved_scalp.is_some(), |stamps, receipt| {
+            if let Some(hero) = resolved_scalp {
+                hero.draw_resolved_scalp(enc, &self.look, cur_hdr.as_ref().unwrap_or(&hdr), depth, stamps, receipt);
+            }
+        });
         let resolved_fallback = self.look.resolved_view();
         // Pure-WGSL compute CMAA2 spatial anti-aliasing (after post-resolve wires, before DoF, Motion Blur & bloom).
         if self.look.cmaa2_active() {

@@ -14,6 +14,8 @@
 //! For this same mode, EO_LAB_VT_BATCH=street-compare keeps every writer and
 //! checks weighted feedback on each pair. EO_LAB_VT_BATCH=street-abba without
 //! COPY uses 24-frame blocks of full draws with no private redraws.
+//! EO_LAB_SCALP_TIMES=1 with unsplit or vt-writer-cost timestamps
+//! the existing post-resolve measured scalp pass and reports actual draws.
 //! With coverage + COPY=1, snapshot static raster and VT ownership
 //! using the existing early draw. The submitted kit route audit also
 //! copies the bounded late opaque commands. Regional frames remain absent.
@@ -39,6 +41,7 @@ mod demand;
 mod geometry;
 #[path = "city_probe/coverage/routes.rs"]
 mod routes;
+pub(crate) mod scalp;
 pub(crate) mod instance_votes;
 pub(crate) mod shaded;
 pub(crate) mod split;
@@ -171,6 +174,7 @@ pub(super) struct Frame {
     abba: Option<u8>,
     actual_writers: Vec<usize>,
     batch_masks: [u8; 3],
+    scalp: Option<scalp::Record>,
     coverage: Option<coverage::Capture>,
     instance_votes: Option<instance_votes::Readback>,
     late_routes: Option<Result<routes::Late, &'static str>>,
@@ -227,6 +231,7 @@ impl Frame {
             abba: None,
             actual_writers: vec![],
             batch_masks: [0; 3],
+            scalp: None,
             coverage: None,
             instance_votes: None,
             late_routes: None,
@@ -243,6 +248,7 @@ impl Frame {
 
     pub(super) fn count(&self) -> u32 {
         QUERIES_PER_FRAME
+            + self.scalp.as_ref().map_or(0, scalp::Record::count)
             + if self.trial().is_some() {
                 4
             } else if self.vt.is_some() {
@@ -607,6 +613,7 @@ impl Frame {
                 "timing_complete":complete, "queries":self.count(), "vt_control":paired,
                 "abba_mask":self.abba,"actual_writer_words":self.actual_writers,"lists":spans, "copy_requested":wanted, "copy":copy,
                 "batch_pipeline_masks":batch::active().map(|_| self.batch_masks),
+                "resolved_scalp":self.scalp.as_ref().map(|s| s.report(ts,period_ns)),
             })
         );
     }

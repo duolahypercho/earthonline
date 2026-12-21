@@ -4152,10 +4152,13 @@ impl PeopleHeroGpu {
     pub(crate) fn draw_resolved_scalp(
         &self, enc: &mut wgpu::CommandEncoder, look: &LookGpu,
         color: &wgpu::TextureView, depth: &wgpu::TextureView,
+        timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
+        receipt: Option<&mut crate::city_probe::scalp::Record>,
     ) {
         let Some(strands) = &self.strands else { return };
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("measured scalp coverage"),
+            timestamp_writes,
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: color,
                 depth_slice: None,
@@ -4167,7 +4170,7 @@ impl PeopleHeroGpu {
             }),
             ..Default::default()
         });
-        strands.draw_resolved(&mut pass, &self.draw_bg.lock().unwrap(), look);
+        strands.draw_resolved(&mut pass, &self.draw_bg.lock().unwrap(), look, receipt);
         self.portrait_passes.fetch_or(Self::SCALP, Ordering::Relaxed);
     }
 
