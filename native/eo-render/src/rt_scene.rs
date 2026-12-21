@@ -1377,6 +1377,7 @@ struct SceneState {
     dyn_idx_next: u32,
     /// (`--rt-shadows`) the leaf card twins (rt_leaf.rs); None without the region.
     leaf: Option<LeafState>,
+    wind_witness: wind::Witness,
     posed: Option<posed::State>,
     /// The geometry table entries the libraries may take (`DYN_GEO_CAP`; less the skin slots' with `--rt-scene-match`).
     dyn_geo_cap: usize,
@@ -2286,6 +2287,7 @@ impl RtScene {
                 dyn_vert_next: 0,
                 dyn_idx_next: 0,
                 leaf: leaf_on.then(|| LeafState { mask_next: LEAF_MASK_HEADER_W as u32, ..Default::default() }),
+                wind_witness: Default::default(),
                 dyn_geo_cap: if skin_on { crate::rt_match::SKIN_GEO_FIRST } else { DYN_GEO_CAP },
                 skin_active: vec![],
                 player_pending: None,
@@ -2908,7 +2910,7 @@ impl RtScene {
     }
 
     pub fn wind_leaf_stats(&self) -> Option<serde_json::Value> {
-        self.state.lock().unwrap().stats.wind.json()
+        wind::report_witness(&mut self.state.lock().unwrap())
     }
 
     /// Update the nearest nearby street trees & major street props for the traced scene.
@@ -4160,6 +4162,13 @@ impl RtScene {
                 enc.build_acceleration_structures(entries.iter(), std::iter::empty());
             }
             drop(tlas);
+            if wind::witness_requested() {
+                wind::publish_witness(
+                    self, &mut st.wind_witness, st.leaf.as_ref(), &st.props,
+                    st.frame_seq, st.stats.tlas_builds, enc, &twins, &wind_plan, wind,
+                    inst.len() + placed.len() + skin_n + fig.groups + grove_n, eye,
+                );
+            }
         } else if n_builds > 0 {
             enc.build_acceleration_structures(entries.iter(), std::iter::empty());
         }

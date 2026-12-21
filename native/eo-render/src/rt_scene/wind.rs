@@ -6,6 +6,9 @@ use glam::Vec3;
 use std::collections::HashMap;
 use wgpu::util::DeviceExt;
 
+mod witness;
+pub(super) use witness::{Witness, publish_witness, report_witness, witness_requested};
+
 const SLOTS: usize = 8;
 const VERTICES: u32 = 8192;
 const TRIANGLES: u32 = 4096;
@@ -95,7 +98,11 @@ fn size(vertex_count: u32, index_count: u32) -> wgpu::BlasTriangleGeometrySizeDe
 }
 
 fn source(types: &str) -> String {
-    format!("{types}\nconst WIND_SLOT_VERTICES: u32 = {VERTICES}u;\n{}", crate::wgsl!("wind.wgsl"))
+    let code = format!("{types}\nconst WIND_SLOT_VERTICES: u32 = {VERTICES}u;\n{}", crate::wgsl!("wind.wgsl"));
+    // The fourth component is padding for the only production consumer:
+    // Float32x3 BLAS vertices at stride 16. With the explicit witness only,
+    // use it to carry the actual accepted owner's shader clock bits.
+    if witness::enabled() { witness::pose_source(code) } else { code }
 }
 
 // A preference only. A rest sphere may cross the frustum itself or throw a
