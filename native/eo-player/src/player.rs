@@ -217,6 +217,25 @@ impl CameraProbe for LiftDoorwayProbe<'_> {
     }
 }
 
+/// One-use local checkpoint for an explicitly guarded, stationary on-foot
+/// motion trial. This is not a portable or externally constructible state.
+#[must_use]
+pub struct OnFootAnchor {
+    scope: std::sync::Arc<()>,
+    character: crate::character::CharacterState,
+    feet: DVec3,
+    momentum: Momentum,
+    yaw: f64,
+    pitch: f64,
+    facing_yaw: f64,
+    sprint_held_s: f64,
+    sprint: f64,
+    ground_speed: f64,
+    camera: OnFootCamera,
+    camera_distance: f64,
+    shake: camera::feel::Shake,
+}
+
 pub struct Player {
     pub character: Character,
     pub momentum: Momentum,
@@ -281,6 +300,7 @@ pub struct Player {
     /// `drawn_vehicle_pose`; the cameras read them). Physics is unchanged. Off by default.
     pub step_blend: bool,
     blend: StepPoses,
+    on_foot_trial: Option<std::sync::Arc<()>>,
     /// (eo-app `--camera-feel`, `--no-camera-shake`; off: the cameras as before, bit for bit)
     /// The drive camera's heading lag, lens spring and look-ahead (`DriveCamera::pose_feel`),
     /// and trauma shake on every camera, fed by the steps' hard landings and vehicle impacts.
@@ -362,6 +382,7 @@ impl Player {
             last_camera_distance: camera::on_foot::walk_distance(), // walk_distance()
             step_blend: false,
             blend: StepPoses::default(),
+            on_foot_trial: None,
             camera_feel: Default::default(),
             drive_feel: Default::default(),
             drive_feel_body: None,
@@ -468,6 +489,11 @@ impl Player {
     /// The feet drawn at the frame's time (`step_blend`; off: the feet).
     pub fn drawn_feet(&self) -> DVec3 {
         let now = self.character.feet();
+        // The trial presents one exact fixed-step pose per accepted frame.
+        // Keep the ordinary shared interpolation clock for the vehicles.
+        if self.on_foot_trial.is_some() {
+            return now;
+        }
         match (self.blend_alpha(), self.blend.feet) {
             (Some(a), Some(before)) if before.distance(now) < BLEND_JUMP_M => before.lerp(now, a),
             _ => now,
@@ -642,6 +668,146 @@ impl Player {
         self.pending_lift_floor = 0;
         // (`Character::jump_assist`) a Jump held for a landing is a kept tap too
         self.character.clear_jump_buffer();
+    }
+
+    /// Whether an owner has armed a local on-foot motion trial. During the
+    /// trial the actor's drawable feet come from the newest fixed step.
+    pub fn on_foot_trial_active(&self) -> bool {
+        self.on_foot_trial.is_some()
+    }
+
+    /// The caller must hold the offscreen, paused, exclusively controlled city
+    /// view. Independently require a clear standing capsule on fixed support.
+    fn trial_footing(world: &CollisionWorld, feet: DVec3, center: DVec3) -> bool {
+        let reach = tuning::capsule::CONTROLLER_OFFSET_M + tuning::kerb::GROUND_CONTACT_TOLERANCE_M;
+        if !feet.is_finite() || !center.is_finite()
+            || world.ground.water_column(feet.x, feet.z).is_some_and(|(_, surface)| surface >= feet.y)
+        {
+            return false;
+        }
+        let Some(hit) = world.raycast(
+            feet + DVec3::Y * reach, DVec3::NEG_Y, 2.0 * reach, Character::filter(), None,
+        ) else { return false };
+        let Some(floor) = world.physics.colliders.get(hit.collider) else { return false };
+        if !hit.distance.is_finite() || hit.distance < 0.0 || hit.distance > 2.0 * reach
+            || !hit.normal.is_finite() || !hit.point.is_finite()
+            || hit.normal.y < tuning::capsule::MAX_SLOPE_DEGREES.to_radians().cos()
+            || !floor.collision_groups().memberships.intersects(layer::WORLD | layer::STREET)
+            || floor.parent().is_some_and(|parent|
+                !world.physics.bodies.get(parent).is_some_and(|body| body.is_fixed()))
+        {
+            return false;
+        }
+        let shape = Capsule::new_y(tuning::capsule::HALF_HEIGHT_M as f32, tuning::capsule::RADIUS_M as f32);
+        let pose = Pose::from_translation(Vector::new(center.x as f32, center.y as f32, center.z as f32));
+        let filter = QueryFilter::default().groups(InteractionGroups::new(
+            Group::ALL, Character::filter(), InteractionTestMode::And,
+        ));
+        world.physics.intersect_shape(pose, &shape, filter).next().is_none()
+    }
+
+    fn trial_on_foot(&self) -> bool {
+        let support = self.character.support_velocity;
+        self.mode == Mode::OnFoot && self.lift.is_none()
+            && support.is_finite() && support.length() <= 1e-6
+            && self.active_lift_shaft.is_none()
+            && self.swim == crate::swim::SwimState::default()
+            && self.character.grounded && !self.character.crouched
+    }
+
+    /// Save the owner's local actor and establish a deterministic idle pose
+    /// without resetting the world's ticks, accumulator, contacts or vehicles.
+    /// Use the returned anchor once to finish the trial.
+    pub fn arm_on_foot_trial(&mut self, world: &CollisionWorld) -> Option<OnFootAnchor> {
+        let state = self.character.state();
+        let feet = self.character.feet();
+        if self.on_foot_trial.is_some() || !self.trial_on_foot()
+            || self.has_pending_local_taps() || self.is_swimming(world)
+            || state.half_height != tuning::capsule::HALF_HEIGHT_M
+            || ![self.yaw, self.pitch, self.facing_yaw, self.last_camera_distance]
+                .into_iter().all(f64::is_finite)
+            || self.last_camera_distance <= 0.0
+            || ![self.momentum.vx, self.momentum.vz, state.vertical_velocity,
+                self.ground_speed, self.sprint, self.sprint_held_s]
+                .into_iter().all(|v| v.is_finite() && v.abs() <= 1e-3)
+            || ![self.momentum.ax, self.momentum.az].into_iter()
+                .all(|v| v.is_finite() && v.abs() <= 1e-2)
+            || !Self::trial_footing(world, feet, self.character.position)
+        {
+            return None;
+        }
+        let scope = std::sync::Arc::new(());
+        let anchor = OnFootAnchor {
+            scope: scope.clone(),
+            character: state, feet, momentum: self.momentum.clone(),
+            yaw: self.yaw, pitch: self.pitch, facing_yaw: self.facing_yaw,
+            sprint_held_s: self.sprint_held_s, sprint: self.sprint,
+            ground_speed: self.ground_speed,
+            camera: self.on_foot_cam.clone(), camera_distance: self.last_camera_distance,
+            shake: self.shake,
+        };
+        self.character.stand_at(feet);
+        let mut normalized = self.character.state();
+        // Preserve exact stored coordinates instead of doing a feet/center
+        // floating-point round trip. Only the local transient state resets.
+        normalized.position = state.position;
+        normalized.grounded = true;
+        normalized.coyote_steps = 0;
+        normalized.jump_buffer_steps = 0;
+        self.character.set_state(&normalized);
+        self.momentum.reset();
+        self.facing_yaw = self.yaw;
+        self.sprint_held_s = 0.0;
+        self.sprint = 0.0;
+        self.ground_speed = 0.0;
+        let close_follow = self.on_foot_cam.close_follow;
+        self.on_foot_cam = OnFootCamera::default();
+        self.on_foot_cam.close_follow = close_follow;
+        self.last_camera_distance = camera::on_foot::walk_distance();
+        self.shake = Default::default();
+        self.on_foot_trial = Some(scope);
+        Some(anchor)
+    }
+
+    /// Consume the checkpoint, after pausing the trial. If the anchor is now
+    /// occupied, unsupported, or outside the requested short-walk radius,
+    /// return to the ordinary controller at its current position.
+    pub fn restore_on_foot_trial(&mut self, world: &CollisionWorld, anchor: OnFootAnchor) -> bool {
+        if !self.on_foot_trial.as_ref().is_some_and(|scope| std::sync::Arc::ptr_eq(scope, &anchor.scope)) {
+            return false;
+        }
+        self.on_foot_trial = None;
+        let distance = self.character.feet().distance(anchor.feet);
+        if !self.trial_on_foot() || self.has_pending_local_taps() || self.is_swimming(world)
+            || !distance.is_finite() || distance > 3.0
+            || !Self::trial_footing(world, anchor.feet, DVec3::from_array(anchor.character.position))
+        {
+            return false;
+        }
+        self.character.stand_at(anchor.feet);
+        self.character.set_state(&anchor.character);
+        self.momentum = anchor.momentum;
+        self.yaw = anchor.yaw;
+        self.pitch = anchor.pitch;
+        self.facing_yaw = anchor.facing_yaw;
+        self.sprint_held_s = anchor.sprint_held_s;
+        self.sprint = anchor.sprint;
+        self.ground_speed = anchor.ground_speed;
+        self.on_foot_cam = anchor.camera;
+        self.last_camera_distance = anchor.camera_distance;
+        self.shake = anchor.shake;
+        // Do not interpolate the restored body from its later position.
+        // Retain the shared step stamp and vehicle interpolation poses.
+        if let Some(feet) = &mut self.blend.feet {
+            *feet = anchor.feet;
+        }
+        true
+    }
+
+    /// End a trial without moving the player (for a rejected checkpoint or
+    /// lost owner). Ordinary interpolation resumes immediately.
+    pub fn cancel_on_foot_trial(&mut self) {
+        self.on_foot_trial = None;
     }
 
     /// Time drawn but not yet stepped, seconds (less than one fixed step between frames).
@@ -1795,6 +1961,10 @@ impl Player {
         CameraView { eye: lens.position, forward: pose.look_dir, fov_deg: pose.fov_deg, body_visible: true, roll: 0.0 }
     }
 }
+
+#[cfg(test)]
+#[path = "player/onfoot_trial_tests.rs"]
+mod onfoot_trial_tests;
 
 #[cfg(test)]
 mod tests {
