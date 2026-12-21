@@ -366,6 +366,9 @@ mod lighting_gpu;
 #[path = "roof_gpu.rs"]
 mod roof_gpu;
 
+#[path = "neighborhood_gpu.rs"]
+mod neighborhood_gpu;
+
 #[test]
 fn planet_registered_regions_gpu() -> Result<()> {
     let (Some(campus), Some(berlin)) = (
