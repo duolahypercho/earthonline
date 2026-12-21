@@ -69,10 +69,25 @@ fn planet_regional_surveyed_asphalt_uses_expanded_shared_vt() -> Result<()> {
     expanded_shared_vt(Path::new(&cache), Path::new(&berlin), SharedCase::Asphalt, false)
 }
 
+/// Each invocation isolates one original survey edge, including the ground
+/// on its far side. A second test in this process would reuse the VT registry.
+#[test]
+fn planet_regional_bay_parking_uses_expanded_shared_vt() -> Result<()> {
+    let (Some(cache), Some(package)) = (
+        std::env::var_os("EO_PLANET_TEST_SHARED_VT"),
+        std::env::var_os("EO_PLANET_BAY_PARKING"),
+    ) else {
+        eprintln!("SKIP optional Bay Area parking package and shared VT cache absent");
+        return Ok(());
+    };
+    expanded_shared_vt(Path::new(&cache), Path::new(&package), SharedCase::Parking, false)
+}
+
 #[derive(Clone, Copy)]
 enum SharedCase {
     Paths,
     Asphalt,
+    Parking,
 }
 
 fn expanded_shared_vt(cache: &Path, package: &Path, case: SharedCase, measured: bool) -> Result<()> {
@@ -119,7 +134,7 @@ fn expanded_shared_vt(cache: &Path, package: &Path, case: SharedCase, measured: 
         options.radiance_cache = true;
         options.physical_materials = true;
         renderer.look.set_options(&ctx.device, options);
-        let (width, height) = if matches!(case, SharedCase::Asphalt)
+        let (width, height) = if matches!(case, SharedCase::Asphalt | SharedCase::Parking)
             || std::env::var_os("EO_PLANET_TEST_FRAMES").is_some()
         {
             (1920, 1080)
@@ -167,7 +182,7 @@ fn compare_shared(
     // resident source receipt describe different parts of the same contract.
     let finish = match case {
         SharedCase::Paths => "concrete_floor_worn_001",
-        SharedCase::Asphalt => "clean_asphalt",
+        SharedCase::Asphalt | SharedCase::Parking => "clean_asphalt",
     };
     for name in REGIONAL_SCANS.into_iter().chain([finish]) {
         let asset = Cc0Manifest::get().asset(name).context("missing scan provenance")?;
@@ -201,9 +216,14 @@ fn compare_shared(
     assert!(renderer.attach_cc0(ctx) > 0);
     renderer.cc0.set_options(cc0::RUN_DEFAULT);
     assert_shared_ground(renderer, false)?;
-    let unpublished = survey_frame(
-        ctx, renderer, &camera, width, height, "shared-ground-unpublished", None,
-    )?;
+    let parking = matches!(case, SharedCase::Parking)
+        .then(|| BayParking::prepare(package, palette.clone())).transpose()?;
+    let unpublished = if let Some(bay) = &parking {
+        assert_eq!((width, height), (1920, 1080));
+        bay.unpublished(ctx, renderer)?
+    } else {
+        survey_frame(ctx, renderer, &camera, width, height, "shared-ground-unpublished", None)?
+    };
     let started = Instant::now();
     let mut runtime = crate::cc0_runtime::Cc0Runtime::start(
         Some(cache.to_owned()), started, vec![], cut.scene.direct_ground_layers(),
@@ -258,6 +278,11 @@ fn compare_shared(
     }
     eprintln!("expanded regional negotiated cache: {ready}");
 
+    if let Some(bay) = parking {
+        let status = renderer.planet_surface_status().context("parking upload")?;
+        assert_eq!(status["last_bound_scans"], false, "upload reported as a draw");
+        return bay.compare(ctx, renderer, &mut uploads, &unpublished);
+    }
     if matches!(case, SharedCase::Asphalt) {
         renderer.set_planet(ctx, None, false);
         return compare_surveyed_asphalt(ctx, renderer, palette, package, width, height, &mut uploads);
@@ -1199,6 +1224,268 @@ fn compare_surveyed_path(
 }
 
 
+struct BayParking {
+    off: Cut,
+    on: Cut,
+    survey: LocalFrame,
+    lot: u64,
+    ring: Vec<eo_kit::frame::P2>,
+    camera: Camera,
+}
+
+impl BayParking {
+    fn prepare(package: &Path, palette: (Arc<KitSet>, Arc<AuthoredSet>)) -> Result<Self> {
+        use eo_kit::frame::P2;
+        use std::io::Read;
+        let pkg = Package::open(&DataPaths::discover()?.repo_root, package)?;
+        let meta = pkg.osm.as_ref().context("Bay Area OSM source")?;
+        let (default_lot, expected): (u64, &[u64]) = match meta.sha256.as_str() {
+            "111fff17db9f0dc9335d039b5349509005732ee116f896493d5f072baabad237" =>
+                (1257062590, &[43676145, 1257062590, 1330449916]),
+            "aac9e6cc8d7282aaddfe420458defa3b4245c1967f18083228994fcd9df509cd" =>
+                (366411792, &[366411792]),
+            _ => anyhow::bail!("unrecognized Bay Area survey"),
+        };
+        let lot = std::env::var_os("EO_PLANET_TEST_LOT")
+            .map(|v| v.to_string_lossy().parse::<u64>()).transpose()?.unwrap_or(default_lot);
+        anyhow::ensure!(expected.contains(&lot), "parking way {lot} outside the selected package");
+        // Reconstruct the oracle directly from the verified source, without
+        // using the cooked polygon, raster grid, winding or admission bounds.
+        let survey = meta.frame()?;
+        let mut bytes = Vec::new();
+        osm::source_file(package)?.take(16 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
+        assert!(bytes.len() <= 16 * 1024 * 1024);
+        assert_eq!(eo_assets::glb::sha256_hex(&bytes), meta.sha256, "parking oracle source");
+        let source: serde_json::Value = serde_json::from_slice(&bytes)?;
+        let elements = source["elements"].as_array().context("Bay Area source elements")?;
+        let way = elements.iter().find(|w| w["type"] == "way" && w["id"] == lot)
+            .context("missing original parking way")?;
+        assert_eq!(way["tags"]["amenity"], "parking");
+        assert_eq!(way["tags"]["parking"], "surface");
+        assert_eq!(way["tags"]["surface"], "asphalt");
+        let ids = way["nodes"].as_array().context("parking ring")?;
+        assert!(ids.len() >= 4 && ids.first() == ids.last());
+        let ring = ids[..ids.len() - 1].iter().map(|id| -> Result<P2> {
+            let node = elements.iter().find(|n| n["type"] == "node" && &n["id"] == id)
+                .context("unresolved parking node")?;
+            let geo = GeoPos::new(node["lat"].as_f64().unwrap(), node["lon"].as_f64().unwrap(), 0.)
+                .context("invalid parking node")?;
+            let [x, _, z] = survey.local(geo.ecef());
+            Ok(P2::new(x, z))
+        }).collect::<Result<Vec<_>>>()?;
+        let edge = match lot {
+            1257062590 => [11686757038u64, 11686757034],
+            43676145 => [552586621, 552586628],
+            1330449916 => [12309987792, 12309987787],
+            366411792 => [3703970417, 3703970408],
+            _ => unreachable!(),
+        };
+        let i = ids.windows(2).position(|p| p[0] == edge[0] && p[1] == edge[1])
+            .context("surveyed camera edge")?;
+        let a = &ring[i];
+        let b = &ring[(i + 1) % ring.len()];
+        // Center the actual package draw and its lighting cut on this edge.
+        // Ring coordinates above always stay in the original survey frame.
+        let middle = survey.world([(a.x + b.x) / 2., 0., (a.z + b.z) / 2.]);
+        let focus = middle.geodetic().context("parking edge focus")?;
+        let start = format!("{},{},100", focus.lat(), focus.lon());
+        let mut opts = tests::region_options(package, false, &start)?;
+        opts.surface_detail = true;
+        opts.lumen = true;
+        opts.footways = true;
+        opts.cover = true;
+        opts.parking = true;
+        let pos = opts.start.context("Bay Area edge focus")?;
+        let mut cook = Cook::new(&opts, None)?;
+        let active = cook.package.as_ref().and_then(|p| p.osm.as_ref()).context("active Bay Area source")?;
+        assert_eq!(active.sha256, meta.sha256);
+        assert_eq!([active.lat, active.lon], [meta.lat, meta.lon]);
+        cook.palette = Some(palette);
+        cook.parking = false;
+        let off = cook.build(pos, None)?;
+        cook.parking = true;
+        let on = cook.build(pos, None)?;
+        assert!(off.scene.surveyed_asphalt_parking().is_empty());
+        assert_eq!(on.scene.surveyed_asphalt_parking(), expected);
+        for cut in [&off, &on] {
+            assert!(cut.scene.surveyed_paths().is_empty());
+            assert!(cut.scene.surveyed_asphalt_areas().is_empty());
+            assert!(cut.scene.direct_ground_layers().is_none());
+        }
+        assert_eq!(off.scene.triangles(), on.scene.triangles());
+        assert_eq!(off.scene.buildings.objects.len(), on.scene.buildings.objects.len());
+
+        let frame = off.scene.frame;
+        let [x, _, z] = frame.local(middle);
+        assert!(x.hypot(z) < 0.01, "lighting cut must follow the selected parking edge");
+        let [dx, _, dz] = survey.rotate_into(frame, [b.x - a.x, 0., b.z - a.z]);
+        let floor = off.ground.support(x, z).context("parking edge ground")?;
+        let mut camera = Camera::new(
+            glam::vec3(x as f32, floor as f32 + 4., z as f32),
+            dx.atan2(-dz) as f32, -1.52, 1920. / 1080.,
+        );
+        camera.fov_y_deg = 54.;
+        Ok(Self { off, on, survey, lot, ring, camera })
+    }
+
+    fn check_binding(&self, renderer: &Renderer, ready: bool) -> Result<()> {
+        assert_shared_ground(renderer, ready)?;
+        let surface = renderer.planet_surface_status().context("parking draw")?;
+        assert_eq!(surface["last_bound_scans"], ready, "{surface}");
+        assert_eq!(surface["paths_bound"], true, "{surface}");
+        assert!(surface["traced_submissions"].as_u64().unwrap() > 0);
+        let paths = &surface["surveyed_paths"];
+        assert_eq!(paths["asphalt_parking"], serde_json::json!(self.on.scene.surveyed_asphalt_parking()));
+        for field in ["ways", "asphalt_areas", "asphalt_centreline_ids", "asphalt_exclusion_rings"] {
+            assert_eq!(paths[field], serde_json::json!([]), "{paths}");
+        }
+        let scans = paths["scans"].as_array().context("parking scans")?;
+        assert_eq!(scans.len(), 1);
+        assert_eq!(scans[0]["name"], "clean_asphalt");
+        let backing = &scans[0]["backing"];
+        assert_eq!(backing["ready"], ready, "{backing}");
+        assert_eq!(backing["source"], if ready { "virtual" } else { "unavailable" });
+        Ok(())
+    }
+
+    fn unpublished(&self, ctx: &GpuContext, renderer: &mut Renderer) -> Result<SurveyFrame> {
+        assert!(!renderer.cc0.is_on());
+        let mut capture = |cut: &Cut, arm: &str| -> Result<SurveyFrame> {
+            assert!(renderer.set_planet(ctx, Some(&cut.scene), false));
+            survey_frame(ctx, renderer, &self.camera, 1920, 1080,
+                &format!("bay-parking-{}-missing-{arm}", self.lot), None)
+        };
+        let prior = capture(&self.off, "off")?;
+        let image = capture(&self.on, "on")?;
+        self.check_binding(renderer, false)?;
+        assert!(prior.depth == image.depth, "unpublished survey changed terrain depth");
+        assert!(prior.normal == image.normal, "unpublished survey changed ground normals");
+        Ok(image)
+    }
+
+    fn compare(
+        &self, ctx: &GpuContext, renderer: &mut Renderer, uploads: &mut UploadQueue,
+        unpublished: &SurveyFrame,
+    ) -> Result<()> {
+        const SCAN: &str = "clean_asphalt";
+        let label = |arm: &str| format!("bay-parking-{}-{arm}", self.lot);
+        // Keep the same installed grid across publication. The first draw
+        // must stop using its fallback group without detaching the cut.
+        assert!(!renderer.set_planet(ctx, Some(&self.on.scene), false));
+        let initial = renderer.cc0.virtual_report();
+        let pinned = survey_readback(
+            ctx, renderer, &self.camera, 1920, 1080, &label("pinned"), None, &[], 1,
+        )?;
+        self.check_binding(renderer, true)?;
+        let _ = uploads.pump(renderer, &ctx.queue);
+        let cold = renderer.cc0.virtual_report();
+        assert_eq!(cold["cache"]["generation"], initial["cache"]["generation"]);
+        assert_eq!(cold["cache"]["views_read"].as_u64().unwrap(),
+            initial["cache"]["views_read"].as_u64().unwrap() + 1, "expected one first-frame view");
+        let demand = feedback_scan(&cold, SCAN)?;
+        let idle = feedback_scan(&initial, SCAN)?;
+        assert!(demand["samples"].as_u64().unwrap() > idle["samples"].as_u64().unwrap());
+        assert!(demand["estimated_misses"].as_u64().unwrap() > idle["estimated_misses"].as_u64().unwrap());
+        assert_eq!(demand["resident_fine"], 0, "{demand}");
+        assert!(cold["cache"]["misses"].as_u64().unwrap() > initial["cache"]["misses"].as_u64().unwrap());
+
+        let mut draw = |cut: &Cut, enabled: bool, arm: &str| -> Result<SurveyFrame> {
+            assert!(renderer.set_planet(ctx, Some(&cut.scene), false));
+            let _ = uploads.pump(renderer, &ctx.queue);
+            let start = renderer.cc0.virtual_report();
+            let sources: &[&str] = if enabled { &[SCAN, "park_dirt"] } else { &["park_dirt"] };
+            let image = survey_frame_for_scans(
+                ctx, renderer, &self.camera, 1920, 1080, &label(arm), Some(&mut *uploads), sources,
+            )?;
+            let vt = renderer.cc0.virtual_report();
+            let scan = feedback_scan(&vt, SCAN)?;
+            let prior = feedback_scan(&start, SCAN)?;
+            if enabled {
+                self.check_binding(renderer, true)?;
+                assert_eq!(scan["fallback"], false);
+                assert_eq!(scan["pageable"], true);
+                assert_eq!(scan["pinned"], eo_assets::virtual_texture::PINNED as u64);
+                assert!(scan["samples"].as_u64().unwrap() > prior["samples"].as_u64().unwrap());
+                assert!(scan["resident_fine"].as_u64().unwrap() > 0);
+            } else {
+                assert_eq!(renderer.planet_surface_status().unwrap()["paths_bound"], false);
+                assert_eq!(scan["samples"], prior["samples"], "disabled parking voted for asphalt");
+            }
+            assert!(image.depth == unpublished.depth, "parking changed depth at {arm}");
+            Ok(image)
+        };
+        let before = draw(&self.off, false, "before")?;
+        let detail = draw(&self.on, true, "on")?;
+        let restored = draw(&self.off, false, "restored")?;
+        assert!(pinned.depth == detail.depth, "fine pages changed depth");
+
+        let inv = self.camera.view_proj_rel().inverse();
+        let (mut inside, mut changed, mut colored, mut refined) = (0, 0, 0, 0);
+        let (mut outside, mut leaked, mut rollback, mut contact) = (0, 0, 0, 0);
+        let (mut near, mut near_effect) = (0, 0);
+        let (mut color_rollback, mut color_leak) = (0, 0);
+        for y in (0..1080).step_by(4) {
+            for x in (0..1920).step_by(4) {
+                let i = y * 1920 + x;
+                let depth = before.depth[i];
+                assert!(depth.is_finite() && depth > 0.);
+                let p = self.camera.eye + inv.project_point3(glam::vec3(
+                    2. * (x as f32 + 0.5) / 1920. - 1.,
+                    1. - 2. * (y as f32 + 0.5) / 1080., depth,
+                ));
+                let support = |cut: &Cut| cut.ground.support(p.x as f64, p.z as f64)
+                    .context("parking ground support");
+                let floor = support(&self.off)?;
+                assert!((floor - support(&self.on)?).abs() < 0.001);
+                // An actual building or prop in front cannot count as a
+                // measured ground receiver. Demand ground on both sides.
+                if (p.y as f64 - floor).abs() >= 0.02 { continue; }
+                for shot in [&before, &detail, &restored, &pinned] {
+                    assert_eq!(shot.normal[i] >> 30, 2, "expected opaque ground");
+                }
+                contact += 1;
+                let geo = self.off.scene.frame.world(p.as_dvec3().to_array()).geodetic()
+                    .context("parking receiver position")?;
+                let [east, _, south] = self.survey.local(GeoPos::new(geo.lat(), geo.lon(), 0.).unwrap().ecef());
+                let d = eo_kit::frame::signed_distance_to_footprint(east, south, &self.ring);
+                let noise = SeaPatch::different(before.normal[i], restored.normal[i]);
+                let effect = SeaPatch::different(before.normal[i], detail.normal[i]) && !noise;
+                rollback += usize::from(noise);
+                let delta = |shot: &SurveyFrame| (4 * i..4 * i + 3)
+                    .map(|j| before.color[j].abs_diff(shot.color[j])).max().unwrap();
+                let noise_rgb = delta(&restored);
+                color_rollback += usize::from(noise_rgb > 8);
+                if d < -0.25 {
+                    inside += 1;
+                    changed += usize::from(effect);
+                    if d > -0.75 {
+                        near += 1;
+                        near_effect += usize::from(effect);
+                    }
+                    refined += usize::from(SeaPatch::different(pinned.normal[i], detail.normal[i]));
+                    colored += usize::from(delta(&detail) > noise_rgb.saturating_add(3));
+                } else if d > 0.25 {
+                    outside += 1;
+                    leaked += usize::from(effect);
+                    // Bounce can affect exterior RGB without changing its finish.
+                    color_leak += usize::from(delta(&detail) > noise_rgb.saturating_add(8));
+                }
+            }
+        }
+        eprintln!("Bay Area way {}: normals {changed}/{inside}, color {colored}, fine {refined}, near {near_effect}/{near}, outside {leaked}/{outside} RGB {color_leak}, rollback {rollback}/{contact} RGB {color_rollback}", self.lot);
+        assert!(contact > 100_000 && inside > 10_000 && outside > 10_000, "missing edge receivers");
+        assert!(changed > inside / 5 && colored > inside / 10, "parking material missing");
+        assert!(near > 1000 && near_effect > near / 5, "parking edge missing its inner finish");
+        assert!(color_leak <= outside / 100, "parking RGB spilled outside its ring");
+        assert!(refined > inside / 20, "pinned and resolved asphalt indistinguishable");
+        assert!(leaked <= outside / 1000, "parking spilled outside surveyed ring");
+        assert!(rollback <= contact / 1000, "ground normals did not roll back");
+        assert!(color_rollback <= contact / 100, "ground color did not roll back");
+        renderer.set_planet(ctx, None, false);
+        Ok(())
+    }
+}
+
 // Berlin's two adjoining road outlines are mapped, but only the junction
 // has sufficiently corroborated asphalt centrelines. Derive an independent
 // footprint oracle directly from the pinned OSM source nodes.
@@ -1763,9 +2050,26 @@ fn survey_frame_for_scans(
     width: u32,
     height: u32,
     label: &str,
-    mut warm: Option<&mut UploadQueue>,
+    warm: Option<&mut UploadQueue>,
     sources: &[&str],
 ) -> Result<SurveyFrame> {
+    survey_readback(ctx, renderer, camera, width, height, label, warm, sources, 3)
+}
+
+// All settled probes keep their three-frame minimum. A cold single draw
+// captures the exact view before the upload pump can act on its feedback.
+fn survey_readback(
+    ctx: &GpuContext,
+    renderer: &mut Renderer,
+    camera: &Camera,
+    width: u32,
+    height: u32,
+    label: &str,
+    mut warm: Option<&mut UploadQueue>,
+    sources: &[&str],
+    unwarmed_draws: u32,
+) -> Result<SurveyFrame> {
+    assert!(unwarmed_draws == 3 || (unwarmed_draws == 1 && warm.is_none()));
     let size = wgpu::Extent3d {
         width,
         height,
@@ -1856,7 +2160,7 @@ fn survey_frame_for_scans(
                 "regional VT did not resolve after {frames} frames, {feedback:?}, {} total misses, {}",
                 current["cache"]["misses"], after["transfers"]
             );
-        } else if frames == 3 {
+        } else if frames == unwarmed_draws {
             break;
         }
     }
