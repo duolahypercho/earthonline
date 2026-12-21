@@ -459,8 +459,11 @@ survey switches off, the grid is unbound.
 Canberra and Berlin footway surveys. Enable `--planet-surface-detail`,
 `--planet-footways`, `--planet-cover` and `--clump-sward`. Paths and
 paving take precedence. Missing survey coverage or unavailable sward
-layers leave the existing ground in place. Where regional finish tracing
-is active, a ray uses the same mask with a linear mean of the two plates.
+layers leave the existing ground in place. With `--play-prefetch-materials`,
+startup requires a verified lush and worn pair when both surveyed turf and
+clump sward are requested. Prefetch reports a missing pair as an error.
+Where regional finish tracing is active, a ray uses the same mask with
+a linear mean of the two plates.
 If that mask does not fit, the ground keeps its prior finish too.
 `--no-planet-turf` restores the earlier ground and ray behavior.
 

@@ -169,6 +169,12 @@ impl State {
                     &runtime.report(), renderer.cc0.is_on(), self.vt_requested,
                     renderer.cc0.virtual_ready(), vt["active"] == true,
                 )?;
+                if models.surveyed_turf && eo_render::look::shader_features().clump_sward {
+                    anyhow::ensure!(
+                        runtime.surveyed_sward_sources_verified() && renderer.surveyed_sward_published(),
+                        "material prefetch: surveyed turf did not publish the verified lush and worn 4K sources"
+                    );
+                }
                 for layer in 0..eo_render::cc0::material_layers() {
                     let status = renderer.cc0.material_layer_status(layer as u32);
                     anyhow::ensure!(

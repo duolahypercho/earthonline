@@ -409,6 +409,13 @@ impl Renderer {
         }
     }
 
+    /// Prefetch needs both verified means under the current material IDs,
+    /// even if the first view is in the city and no survey cut is attached.
+    pub fn surveyed_sward_published(&self) -> bool {
+        self.cc0.is_on() && self.cc0.turf_finish.get()
+            .is_some_and(|(ids, _)| Some(*ids) == sward_layers())
+    }
+
     /// The application calls this only with the final material table and
     /// exact published backing receipts. The same means follow later cuts.
     pub fn publish_trace_finish_means(

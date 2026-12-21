@@ -365,8 +365,38 @@ pub struct GlbUv4kSpec {
 #[derive(Clone, Debug)]
 pub struct SurveyPlate(FileUv4kSpec);
 
+// Treat the two plates as a pair. A valid length/hash within a single
+// plate does not exclude a role swap or reuse of the other plate's maps.
+fn survey_sources(specs: &[FileUv4kSpec]) -> bool {
+    let mut found = [false; 2];
+    let mut digests = HashSet::new();
+    for spec in specs {
+        let Some(slot) = survey_plate(&spec.material_key) else { continue };
+        if found[slot] || surveyed_digest(spec).is_none() {
+            return false;
+        }
+        let tag = ["lush", "worn"][slot];
+        for (role, asset) in [
+            ("albedo", Some(&spec.albedo)),
+            ("normal", spec.normal.as_ref()),
+            ("orm", spec.orm.as_ref()),
+        ] {
+            let Some(asset) = asset else { return false };
+            if asset.url != format!("/assets/ground/clump-sward/clump-sward-{tag}_{role}.jpg")
+                || !digests.insert(asset.sha256.to_ascii_lowercase())
+            {
+                return false;
+            }
+        }
+        found[slot] = true;
+    }
+    found == [true; 2]
+}
+
 pub(crate) fn sward_inputs(root: &Path, surveyed: bool) -> impl Iterator<Item = Uv4kSpec> {
-    clump_sward_uv4k_specs(root).into_iter().map(move |spec| {
+    let specs = clump_sward_uv4k_specs(root);
+    let surveyed = surveyed && survey_sources(&specs);
+    specs.into_iter().map(move |spec| {
         if surveyed && survey_plate(&spec.material_key).is_some() {
             Uv4kSpec::Surveyed(SurveyPlate(spec))
         } else {
@@ -976,6 +1006,12 @@ impl Cc0Runtime {
         self.finished || self.failed
     }
 
+    /// Source provenance of the cooked pair. Publication and current backing
+    /// are separate renderer checks, including on a warm disk-cache hit.
+    pub(crate) fn surveyed_sward_sources_verified(&self) -> bool {
+        self.finished && matches!(self.material_uploads.surveyed, [Some(a), Some(b)] if a != b)
+    }
+
     pub fn report(&self) -> serde_json::Value {
         let s = &self.stats;
         serde_json::json!({
@@ -986,6 +1022,8 @@ impl Cc0Runtime {
             "neutral_scans":s.neutral_scans, "neutral_detail":s.neutral_detail,
             "pinned_only_scans": s.pinned_only_scans, "unregistered_uv4k": s.unregistered_uv4k,
             "unqueued_uv4k_layers": s.unqueued_uv4k_layers,
+            "surveyed_sward_layers": self.material_uploads.surveyed,
+            "surveyed_sward_sources_verified": self.surveyed_sward_sources_verified(),
             "all_sources_loaded": self.finished && s.neutral_scans.is_empty() && s.neutral_detail.is_empty()
                 && s.pinned_only_scans.is_empty() && s.unregistered_uv4k.is_empty()
                 && s.unqueued_uv4k_layers == 0 && s.failed.is_empty(),
@@ -1074,6 +1112,26 @@ mod tests {
         assert_eq!(survey_plate("station/paint"), None);
         assert!(check_survey_map_size(4096).is_ok());
         assert!(check_survey_map_size(2048).is_err());
+    }
+
+    #[test]
+    fn clump_sward_requires_distinct_complete_roles_across_both_plates() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap();
+        let pair = clump_sward_uv4k_specs(root);
+        assert!(survey_sources(&pair));
+        assert!(!survey_sources(&pair[..1]));
+        let mut duplicate = pair.clone();
+        duplicate.push(pair[0].clone());
+        assert!(!survey_sources(&duplicate));
+        let mut alias = pair.clone();
+        alias[1].normal.as_mut().unwrap().sha256 = pair[0].albedo.sha256.to_ascii_uppercase();
+        assert!(surveyed_digest(&alias[1]).is_some());
+        assert!(!survey_sources(&alias));
+        let mut swapped = pair.clone();
+        let worn = &mut swapped[1];
+        std::mem::swap(&mut worn.normal, &mut worn.orm);
+        assert!(surveyed_digest(worn).is_some());
+        assert!(!survey_sources(&swapped));
     }
 
     #[test]
