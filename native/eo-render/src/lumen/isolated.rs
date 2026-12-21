@@ -100,6 +100,10 @@ pub(super) fn specialize(mut result: String, inspect: bool) -> String {
 }
 
 #[cfg(test)]
+#[path = "gnprobe.rs"]
+mod gnprobe;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     const HELPERS: &str = include_str!("isolated.wgsl");
