@@ -164,11 +164,15 @@ fn ordered_proposals() -> bool {
         && (!crate::lab::enabled() || crate::lab::toggle_bool("di_ordered_proposals", true))
 }
 
-pub const SPLIT_DIRECT_SWITCHES: [&str; 2] = ["--restir-split-direct", "--no-restir-split-direct"];
+const SPLIT_ON: &str = "--restir-split-direct";
+const SPLIT_OFF: &str = "--no-restir-split-direct";
+pub const SPLIT_DIRECT_SWITCHES: [&str; 2] = [SPLIT_ON, SPLIT_OFF];
 
 fn split_requested(args: &[String]) -> bool {
-    args.iter().rev().find_map(|arg| {
-        SPLIT_DIRECT_SWITCHES.contains(&arg.as_str()).then_some(arg == SPLIT_DIRECT_SWITCHES[0])
+    args.iter().rev().find_map(|arg| match arg.as_str() {
+        SPLIT_ON => Some(true),
+        SPLIT_OFF => Some(false),
+        _ => None,
     }).unwrap_or(false)
 }
 
