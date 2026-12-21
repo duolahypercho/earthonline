@@ -350,24 +350,35 @@ fn visible_contact(f: &Fixture, frame: &FrameReadback, bare: &FrameReadback,
     let inv = camera.view_proj_rel().inverse();
     let stride = eligible.len().div_ceil(128);
     let mut contact = None;
+    let mut visited = [0usize; 4];
     for &i in eligible.iter().step_by(stride) {
+        visited[0] += 1;
         let x = (i as u32 % W) as f32 + 0.5;
         let y = (i as u32 / W) as f32 + 0.5;
-        let local = inv.project_point3(glam::vec3(2.*x/W as f32-1., 1.-2.*y/H as f32, frame.depth[i]));
+        let (id, material) = frame.ids[i];
+        // Compare raw depths for ownership above. For a contact in metres
+        // remove the same clip bias that sorted this exact Kit draw.
+        let raw = frame.depth[i];
+        let depth = b.objects[id as usize].kit_camera_depth(raw, frame.z_stabilize)
+            .context("no physical camera depth for registered Kit winner")?;
+        let unproject = |z| inv.project_point3(glam::vec3(2.*x/W as f32-1., 1.-2.*y/H as f32, z));
+        let local = unproject(depth);
         let origin = camera.eye.as_dvec3();
         let point = origin + local.as_dvec3();
         let dir = local.as_dvec3().normalize();
         if !point.is_finite() || !dir.is_finite() { continue; }
         if !island.world.is_resident(point.x, point.z) { continue; }
-        let (id, material) = frame.ids[i];
+        visited[1] += 1;
         let Some(w) = indexed_witness(cut, cook, id, material, origin, dir, local.as_dvec3().length())
             else { continue; };
+        visited[2] += 1;
         if let Some(hit) = island.world.raycast(point - dir*0.1, dir, 0.2, layer::WORLD, None)
             && island.world.collider_kind(hit.collider) == "drawn_solid_mesh"
             && hit.point.distance(point) < CONTACT_M
             && hit.point.distance(w.point) < CONTACT_M
             && hit.normal.dot(w.normal).abs() > 0.999
         {
+            visited[3] += 1;
             // The terrain-only arm comes from the identical geographic
             // start and a separate committed cut. Convert the witness to its
             // local frame independently before checking its physical world.
@@ -392,10 +403,14 @@ fn visible_contact(f: &Fixture, frame: &FrameReadback, bare: &FrameReadback,
             assert!((1..=before.tiles_inserted).contains(&removed));
             assert!(negative.world.raycast(point - dir*0.1, dir, 0.1 + 2.*CONTACT_M, layer::WORLD, None).is_none(),
                 "another collider can explain the optical contact for {} draw {id}", f.target);
+            let biased_error = hit.point.distance(origin + unproject(raw).as_dvec3());
+            eprintln!("stabilized={} D32={raw:e} physical={depth:e} uncorrected error={biased_error:.6}m",
+                frame.z_stabilize);
             contact = Some((i, hit.point.distance(point), w));
             break;
         }
     }
+    eprintln!("{} opaque eligible {} sampled/resident/indexed/contact {visited:?}", f.profile, eligible.len());
     let (i, error, w) = contact.context("no unique changed opaque target triangle with physical contact")?;
     let (id, material) = frame.ids[i];
     eprintln!("{} way {} pixel {},{} draw {id} part {} material {material} draw triangle {} collision triangle {} changed RGB/HDR samples={both_changed} contact error={error:.6}m removed triangle missed",

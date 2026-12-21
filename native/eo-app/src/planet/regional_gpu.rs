@@ -28,6 +28,7 @@ const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
 // Both debug IDs are cleared to u32::MAX over terrain and sky.
 struct FrameReadback {
+    z_stabilize: bool,
     rgba: Vec<u8>,
     hdr: Vec<u64>,
     ids: Vec<(u32, u32)>,
@@ -119,6 +120,7 @@ fn capture(
         png.write_header()?.write_image_data(rgba)?;
     }
     Ok(FrameReadback {
+        z_stabilize: renderer.look.compiled_features().z_stabilize,
         rgba: rgba.to_vec(),
         hdr: bytemuck::pod_collect_to_vec(hdr),
         ids: ids
