@@ -3721,11 +3721,16 @@ impl AgentRuntime {
         Self::start_mode(world, args, [0.0; 3], true, None, None)
     }
 
-    fn start_mode(world: &World, args: &Args, focus: [f64; 3], remote_mode: bool, coupe: Option<eo_agents::library::local_coupe::LocalCoupe>, parked_start: Option<std::sync::Weak<eo_sim::stalls::ParkedStart>>) -> Self {
-        let opts = AgentOpts { on: args.agents, occupants: args.vehicle_occupants, density: args.agent_density, car_detail: args.car_detail, crowd: crowd_on(), npc: args.npc, pigeons: args.pigeons, crows: args.crows, hero_hyper: args.quality == crate::quality::Quality::Hyper };
-        let ground = match &world.street {
-            Some(s) => Ground::Street(s.world.clone()),
-            None => Ground::Elevation(Arc::new(world.elevation.clone())),
+    // Set up CPU state only. No model loader, simulation or GPU allocation here.
+    fn unloaded(
+        world: &World, args: &Args, opts: AgentOpts, remote_mode: bool,
+        parked_start: Option<std::sync::Weak<eo_sim::stalls::ParkedStart>>,
+        template: Option<&Self>,
+    ) -> Self {
+        let ground = match (template, &world.street) {
+            (Some(live), _) => live.ground.clone(),
+            (None, Some(s)) => Ground::Street(s.world.clone()),
+            (None, None) => Ground::Elevation(Arc::new(world.elevation.clone())),
         };
         // (`--npc-life`) 21 Beaver Street's front door, a venue residents may enter, when the house is loaded.
         let supermarket_floor = world.supermarket.as_ref().filter(|_| opts.npc.any_sim()).map(|sm| sm.floor_y());
@@ -3735,7 +3740,9 @@ impl AgentRuntime {
             ([p.x, p.z], [-yaw.sin(), -yaw.cos()], p.y)
         });
         // (`--subway`) initialize capture-mode Embarcadero commuter layout on the exact elevation grid.
-        crate::subway_life::init_capture_layout(&world.elevation);
+        if template.is_none() {
+            crate::subway_life::init_capture_layout(&world.elevation);
+        }
         let mut rt = AgentRuntime {
             remote_visits: None,
             walk_map: (opts.on && opts.npc.daily && opts.npc.any_sim()).then(|| {
@@ -3766,7 +3773,7 @@ impl AgentRuntime {
             sim: None,
             feed: None,
             feed_failed: false,
-            footing: if opts.on && !remote_mode { crate::corridor_life::FootingPrefetch::start(&ground) } else { None },
+            footing: if template.is_none() && opts.on && !remote_mode { crate::corridor_life::FootingPrefetch::start(&ground) } else { None },
             ground,
             structures: world.structures.clone(),
             physical_traffic: Default::default(),
@@ -3831,12 +3838,12 @@ impl AgentRuntime {
             feed_taken: 0,
             cuts: 0,
             plazas: Default::default(),
-            open_arcades: {
+            open_arcades: if let Some(live) = template { live.open_arcades.clone() } else {
                 let rings = if opts.crowd { ferry_open_arcade_rings() } else { Vec::new() };
                 (!rings.is_empty()).then(|| Arc::new(eo_agents::feed::Plazas::new(rings)))
             },
-            decks: if opts.on { walker_decks(world, opts.crowd) } else { None },
-            crowd_walls: if opts.on && opts.crowd && args.crowd_walls {
+            decks: if let Some(live) = template { live.decks.clone() } else if opts.on { walker_decks(world, opts.crowd) } else { None },
+            crowd_walls: if let Some(live) = template { live.crowd_walls.clone() } else if opts.on && opts.crowd && args.crowd_walls {
                 let walls: Vec<_> = world.authored.closed_pavilions.iter()
                     .filter_map(|ring| eo_assets::placement::pavilion_wall(ring))
                     .filter_map(|wall| eo_agents::feed::PavilionWall::new(&wall))
@@ -3854,11 +3861,13 @@ impl AgentRuntime {
             life_shared: Arc::new(LifeShared { parked_start, ..Default::default() }),
             occupied_stalls: std::collections::HashSet::new(),
             life_hour: args.time_of_day,
-            dog_spots: opts.npc.dogs().then(|| Arc::new(dog_spots())),
-            dog_ground: opts.npc.dogs().then(|| dog_ground(&world.paths, ground_for_dogs(world))),
-            habitat_src: (opts.pigeons || opts.crows).then(|| Arc::new(crate::fauna::HabitatSources::from_world(world))),
-            habitat: None,
-            crow_habitat: None,
+            dog_spots: if let Some(live) = template { live.dog_spots.clone() } else { opts.npc.dogs().then(|| Arc::new(dog_spots())) },
+            dog_ground: if let Some(live) = template { live.dog_ground.clone() } else { opts.npc.dogs().then(|| dog_ground(&world.paths, ground_for_dogs(world))) },
+            habitat_src: if let Some(live) = template { live.habitat_src.clone() } else {
+                (opts.pigeons || opts.crows).then(|| Arc::new(crate::fauna::HabitatSources::from_world(world)))
+            },
+            habitat: template.and_then(|live| live.habitat.clone()),
+            crow_habitat: template.and_then(|live| live.crow_habitat.clone()),
             fauna: None,
             npc_interact: false,
             stolen_sim_vehicles: std::collections::HashSet::new(),
@@ -3874,6 +3883,12 @@ impl AgentRuntime {
             }
         }
         rt.player_dna = args.player_dna.clone(); // (`--player-dna`)
+        rt
+    }
+
+    fn start_mode(world: &World, args: &Args, focus: [f64; 3], remote_mode: bool, coupe: Option<eo_agents::library::local_coupe::LocalCoupe>, parked_start: Option<std::sync::Weak<eo_sim::stalls::ParkedStart>>) -> Self {
+        let opts = AgentOpts { on: args.agents, occupants: args.vehicle_occupants, density: args.agent_density, car_detail: args.car_detail, crowd: crowd_on(), npc: args.npc, pigeons: args.pigeons, crows: args.crows, hero_hyper: args.quality == crate::quality::Quality::Hyper };
+        let mut rt = Self::unloaded(world, args, opts, remote_mode, parked_start, None);
         if !opts.on {
             rt.model_footprints.set(None);
             return rt;
@@ -3948,6 +3963,65 @@ impl AgentRuntime {
             rt.restart_sim(world, focus, opts.density);
         }
         rt
+    }
+
+    /// Lend the installed model set to a single seeded shots side. Its
+    /// first place_agents_after starts the usual simulation, exactly once.
+    /// The live simulation waits for posted dt, and gets no post here.
+    pub(crate) fn with_shot_agents(
+        &mut self, world: &World, args: &Args, run: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<()> {
+        self.check_shot_publication()?;
+        // In particular the activity catalog takes rail and shore attachments
+        // at each focus. Do not let the shot write the live walk map or life inputs.
+        let mut job = Box::new(Self::unloaded(
+            world, args, self.opts, false, self.life_shared.parked_start.clone(), Some(self),
+        ));
+        job.lib = self.lib.clone();
+        // Share the bounded worker only. Each side predicts from its own focus.
+        job.footing = self.footing.as_ref().map(|p| p.for_shot());
+        job.lib_ready_ms = self.lib_ready_ms;
+        job.model_footprints = self.model_footprints.clone();
+        job.gg_ground = self.gg_ground.clone();
+        self.lend_shot_state(job, run)
+    }
+
+    pub(crate) fn check_shot_admission(&self) -> Result<()> {
+        anyhow::ensure!(self.opts.on && !self.remote_mode && self.ready() && !self.startup_failed()
+            && self.feed.is_some() && self.sim_rx.is_none() && self.lib_rx.is_none()
+            && self.traffic_models.is_some() && !self.reset_gpu_history,
+            "shot_agents requires attached local agents after a live pump");
+        self.check_shot_publication()
+    }
+
+    fn check_shot_publication(&self) -> Result<()> {
+        // A train network owns mutable rider places and reservations. It
+        // cannot be shared with a camera seek or omitted from the shot.
+        anyhow::ensure!(self.trains.is_none(), "shot_agents cannot borrow a live rail network");
+        anyhow::ensure!(!self.cut_pending() && self.last.is_some() && self.feed_posted != 0
+            && self.feed_posted == self.feed_taken && !self.reset_traffic,
+            "shot_agents requires published local traffic without a pending cut or feed");
+        Ok(())
+    }
+
+    fn lend_shot_state(&mut self, mut job: Box<Self>, run: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
+        // Lend the model catalog to one side at a time, including during unwinding.
+        struct Loan<'a> {
+            live: &'a mut AgentRuntime,
+            job: Box<AgentRuntime>,
+        }
+        impl Drop for Loan<'_> {
+            fn drop(&mut self) {
+                self.live.traffic_models = self.job.traffic_models.take();
+                // One GPU was reused. The paused game's next pump must
+                // rewrite lists, poses and damage, without replacing physics.
+                self.live.hero_on_gpu = false;
+                self.live.reset_gpu_history = true;
+            }
+        }
+        job.traffic_models = self.traffic_models.take();
+        let mut loan = Loan { live: self, job };
+        run(&mut loan.job)
     }
 
     fn life_context(&self) -> LifeContext {
@@ -7950,6 +8024,105 @@ mod tests {
         rt.walker_slots.pop();
         rt.retire_publication();
         assert_eq!(rt.published_walker_id(58, 1, placement, current), None);
+    }
+
+    #[test]
+    fn shot_agents_rejects_pending_and_unpublished_traffic() {
+        let mut live = make_rt(true, false);
+        assert!(live.check_shot_publication().is_err());
+        live.feed_posted = 5;
+        live.feed_taken = 5;
+        assert!(live.check_shot_publication().is_err()); // no taken list
+        live.last = Some(Arc::new(Vec::new()));
+        live.feed_taken = 4;
+        assert!(live.check_shot_publication().is_err());
+        live.feed_taken = 5;
+        assert!(live.check_shot_publication().is_ok());
+        let (_tx, rx) = std::sync::mpsc::channel();
+        live.cut_rx = Some((rx, [0.; 3], 12.));
+        assert!(live.check_shot_publication().is_err());
+        live.cut_rx = None;
+        live.cut_post = Some(0);
+        assert!(live.check_shot_publication().is_err());
+        live.cut_post = None;
+        live.reset_traffic = true;
+        assert!(live.check_shot_publication().is_err());
+    }
+
+    #[test]
+    fn shot_agents_preserve_paused_contact_publication_on_return_error_and_unwind() {
+        use eo_player::{BuildingSet, CollisionWorld, GroundProvider, WeatherPhysics};
+        use eo_player::traffic_contact::{ContactTraffic, TrafficModel, TrafficTarget};
+        use glam::DVec3;
+        struct Flat;
+        impl GroundProvider for Flat {
+            fn ground_y(&self, _: f64, _: f64) -> f64 { 0. }
+        }
+        let mut cw = CollisionWorld::new(Arc::new(Flat), Arc::new(BuildingSet::empty()), 1);
+        cw.load_blocking(DVec3::ZERO, eo_player::world::STEP_RADIUS_M);
+        let car = GpuAgent { model: 14, pos: [0., 0., 2.], ..Default::default() };
+        let id = parked_id(&car);
+        let target = TrafficTarget {
+            model: TrafficModel::Coupe, speed: 0., parked: true,
+            pose: TrafficPose { id, datum: car.pos, yaw: 0., pitch: 0.,
+                chassis: TrafficChassis::Class { length: 4.5, width: 2. } },
+        };
+        ContactTraffic::sync(&mut cw, &mut TrafficBodies::default(), DVec3::ZERO, 0., WeatherPhysics::default(), [target]);
+        let mut live = make_rt(true, false);
+        live.parked.push(car);
+        live.last = Some(Arc::new(vec![car]));
+        let feed = live.last.clone().unwrap();
+        live.feed_posted = 42;
+        live.feed_taken = 42;
+        live.sim_time = 12.5;
+        live.last_steps = 42;
+        live.occupied_stalls.insert(81);
+        live.stolen_sim_vehicles.insert(7);
+        live.vehicle_slots.push(eo_agents::feed::VehicleSlot { id: 8, index: 0 });
+        live.publish_physical_poses(&cw, None);
+        let pose = live.physical_traffic[&id];
+        live.traffic_models = Some(TrafficModels { catalog: AgentsJs::load().unwrap(),
+            chassis: vec![Some(TrafficChassis::Class { length: 4.5, width: 2. })] });
+        let chassis = live.traffic_models.as_ref().unwrap().chassis.as_ptr();
+
+        for exit in 0..3 {
+            live.hero_on_gpu = true;
+            live.reset_gpu_history = false;
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                live.lend_shot_state(Box::new(make_rt(true, false)), |job| {
+                    assert_eq!(job.traffic_models.as_ref().unwrap().chassis.as_ptr(), chassis);
+                    job.sim_time = 99.;
+                    job.physical_traffic.insert(id, ([3.; 3], car.rot, 7.));
+                    job.retire_publication(); // actual restart boundary
+                    job.occupied_stalls.insert(82);
+                    match exit {
+                        0 => Ok(()),
+                        1 => anyhow::bail!("shot failed"),
+                        _ => panic!("shot unwound"),
+                    }
+                })
+            }));
+            match exit {
+                0 => assert!(matches!(result, Ok(Ok(())))),
+                1 => assert!(matches!(result, Ok(Err(_)))),
+                _ => assert!(result.is_err()),
+            }
+            assert_eq!(live.traffic_models.as_ref().unwrap().chassis.as_ptr(), chassis);
+            assert!(Arc::ptr_eq(&feed, live.last.as_ref().unwrap()));
+            assert_eq!((live.sim_time, live.last_steps), (12.5, 42));
+            assert_eq!((live.feed_posted, live.feed_taken), (42, 42));
+            live.check_shot_publication().unwrap();
+            assert!(live.reset_gpu_history && !live.hero_on_gpu);
+            assert!(!live.reset_traffic && !live.reset_walkers && !live.reset_dogs);
+            assert_eq!(live.physical_traffic[&parked_id(&live.parked[0])], pose);
+            assert_eq!(live.vehicle_slots[0].id, 8);
+            assert!(live.stolen_sim_vehicles.contains(&7));
+            assert!(live.occupied_stalls.contains(&81) && !live.occupied_stalls.contains(&82));
+            // No fixed step between the job and the next paused publication.
+            live.physical_traffic.clear();
+            live.publish_physical_poses(&cw, None);
+            assert_eq!(live.physical_traffic[&id], pose);
+        }
     }
 
     #[test]

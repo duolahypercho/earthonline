@@ -842,6 +842,15 @@ impl Session {
         (self.launch_ns, self.scene.version)
     }
 
+    /// The agent loan is safe only between uncontested offscreen
+    /// city presentations with a single paused editor.
+    pub(super) fn isolated_shots_idle(&self) -> bool {
+        self.enabled && self.offscreen && self.paused() && self.walk_idle()
+            && !self.walk_busy() && self.look_frame.is_none()
+            && self.actors.len() == 1 && self.actors.values().all(|t| t.elapsed().as_secs() < 120)
+            && self.pending.is_empty() && self.scene.objects.is_empty() && self.scene.lights.is_empty()
+    }
+
     pub(super) fn paused(&self) -> bool {
         self.scene.paused()
     }

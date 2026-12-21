@@ -1153,10 +1153,10 @@ impl Io<'_> {
     /// seeded warm-up (nothing posted while it loads), stepped `AGENT_STEPS`
     /// frames, then held until the instance list stops changing.
     pub fn place_agents(&mut self, focus: [f64; 3], cam: &Camera) -> Value {
-        self.place_agents_after(focus, cam, AGENT_STEPS)
+        self.place_agents_after(focus, cam, AGENT_STEPS, None)
     }
 
-    fn place_agents_after(&mut self, focus: [f64; 3], cam: &Camera, steps: usize) -> Value {
+    fn place_agents_after(&mut self, focus: [f64; 3], cam: &Camera, steps: usize, deadline: Option<Instant>) -> Value {
         if !self.agents.opts.on {
             return json!({ "on": false });
         }
@@ -1167,6 +1167,9 @@ impl Io<'_> {
         self.agents.set_start_hour(self.renderer.look.time_of_day());
         self.agents.restart_sim(self.world, focus, self.agents.opts.density);
         while !self.agents.ready() && t.elapsed().as_secs_f64() < 300.0 {
+            if deadline.is_some_and(|d| self.agents.startup_failed() || Instant::now() >= d) {
+                break;
+            }
             self.agents.pump_for_view(self.ctx, self.renderer, focus, 0.0, Some(cam));
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -1184,6 +1187,9 @@ impl Io<'_> {
         let lock = capture_lock();
         let mut feed_late = 0;
         for _ in 0..steps {
+            if deadline.is_some_and(|d| Instant::now() >= d || feed_late != 0) {
+                return json!({"ready":false,"feed_late_steps":feed_late,"error":"isolated shots feed timeout"});
+            }
             self.agents.pump_for_view(self.ctx, self.renderer, focus, FRAME_S, Some(cam));
             if lock && !self.feed_step(focus, cam) {
                 feed_late += 1;
@@ -1296,6 +1302,18 @@ impl Io<'_> {
     /// Stream until the view is resident (the upload queue empty, every
     /// tile the view wants in), the parked cars in, and again.
     pub fn settle(&mut self, cam: &Camera, timeout_s: f64) -> Result<Value> {
+        self.settle_until(cam, timeout_s, None)
+    }
+
+    fn settle_until(&mut self, cam: &Camera, timeout_s: f64, deadline: Option<Instant>) -> Result<Value> {
+        // Each pass gets at most the remaining job budget. Keep the
+        // requested timeout in the receipt, as for ordinary held shots.
+        let budget = || -> Result<f64> {
+            let Some(end) = deadline else { return Ok(timeout_s) };
+            let left = end.saturating_duration_since(Instant::now());
+            anyhow::ensure!(!left.is_zero(), "shot_agents: live settle deadline");
+            Ok(timeout_s.min(left.as_secs_f64()))
+        };
         // (`--capture-lock`) Only the fixed pose after a successful flush gets
         // ordered admission. Moving clips and live play keep normal streaming.
         let decal_busy = self.models.street.as_ref().map(|s| s.stats.decal_slot_busy);
@@ -1308,18 +1326,18 @@ impl Io<'_> {
         let _kit_admission = self.models.kit.as_mut()
             .filter(|_| matches!(flush, Some((_, true))))
             .map(|kit| kit.lock_capture_admission());
-        let mut a = settle_p(self.ctx, self.renderer, self.world, self.models, Some(&mut *self.props), cam, timeout_s)?;
+        let mut a = settle_p(self.ctx, self.renderer, self.world, self.models, Some(&mut *self.props), cam, budget()?)?;
         // what an earlier shot's camera left resident (kit packs and models
         // no longer wanted here, evicted a few a pump) goes before the frame
         // converges, so a shot draws what this camera alone streams in, not
         // what the shot before it happened to leave (the convergence draws do not pump).
         let mut pumps = 0;
         while self.models.stale() > 0 && pumps < STALE_PUMPS_MAX {
-            a += settle_p(self.ctx, self.renderer, self.world, self.models, Some(&mut *self.props), cam, timeout_s)?;
+            a += settle_p(self.ctx, self.renderer, self.world, self.models, Some(&mut *self.props), cam, budget()?)?;
             pumps += 1;
         }
         crate::props::sync_parked(self.ctx, self.renderer, self.props, self.agents, cam);
-        let (b, mut ready) = super::settle_p_mode(self.ctx, self.renderer, self.world, self.models, Some(&mut *self.props), cam, timeout_s, true)?;
+        let (b, mut ready) = super::settle_p_mode(self.ctx, self.renderer, self.world, self.models, Some(&mut *self.props), cam, budget()?, true)?;
         // (`--capture-lock`) "settled" counts a pack deferred for space as done, and an eviction
         // can free room that a deferred pack is then asked into: the list must have stopped moving.
         let mut held = None;
@@ -1327,7 +1345,7 @@ impl Io<'_> {
             let mut state = self.pack_state();
             let (mut same, mut rounds, mut changes) = (0, 0, 0);
             while ready && same < LOCK_STABLE_ROUNDS && rounds < LOCK_ROUNDS_MAX {
-                let (ms, complete) = super::settle_p_mode(self.ctx, self.renderer, self.world, self.models, Some(&mut *self.props), cam, timeout_s, true)?;
+                let (ms, complete) = super::settle_p_mode(self.ctx, self.renderer, self.world, self.models, Some(&mut *self.props), cam, budget()?, true)?;
                 a += ms;
                 ready = complete;
                 let now = self.pack_state();
@@ -2294,8 +2312,12 @@ fn replace_rail(io: &mut Io, time: Option<f64>) -> Option<f64> {
 
 /// Take one still: look, traffic, settle, converge, PNG and manifest.
 pub fn shoot(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path, timeout_s: f64) -> Result<Value> {
+    shoot_until(io, common, shot, dir, timeout_s, None)
+}
+
+fn shoot_until(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path, timeout_s: f64, deadline: Option<Instant>) -> Result<Value> {
     let steps = still_steps(shot.agent_steps, crate::last_switch("sync-capture") == Some(true), capture_lock())?;
-    let result = with_still_rail(io, replace_rail, |io| shoot_held(io, common, shot, dir, timeout_s, steps));
+    let result = with_still_rail(io, replace_rail, |io| shoot_held(io, common, shot, dir, timeout_s, steps, deadline));
     if shot.info.get("input").and_then(|i| i.get("lift_pose")).is_some() {
         if let Some(Ok(mut cars)) = io.world.lift_cars.as_ref().map(|c| c.lock()) {
             for (at, v) in cars.update(None, 10.0) {
@@ -2307,7 +2329,7 @@ pub fn shoot(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path, 
     result
 }
 
-fn shoot_held(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path, timeout_s: f64, steps: usize) -> Result<Value> {
+fn shoot_held(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path, timeout_s: f64, steps: usize, deadline: Option<Instant>) -> Result<Value> {
     let t0 = Instant::now();
     let mut cam = shot.cam;
     eprintln!("shots: {}: eye ({:.1}, {:.1}, {:.1}), heading {:.1}, pitch {:.1}, {} h, {}", shot.name, cam.eye.x, cam.eye.y, cam.eye.z, compass(cam.yaw as f64), (cam.pitch as f64).to_degrees(), shot.hour, weather_name(shot.weather));
@@ -2344,7 +2366,15 @@ fn shoot_held(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path,
     }
     // each shot meters afresh (its clock is stopped: an exposure carried from the last shot never adapts).
     io.renderer.look.sky.snap_adaptation();
-    let agents = io.place_agents_after(shot.focus, &cam, steps);
+    if deadline.is_some() {
+        // The live player's eye can be kilometres away from this still.
+        io.agents.driver_eye = Some(cam.eye);
+    }
+    let agents = io.place_agents_after(shot.focus, &cam, steps, deadline);
+    if let Some(end) = deadline {
+        anyhow::ensure!(agents["ready"] == true && Instant::now() < end,
+            "shot_agents: failed to place agents in time: {agents}");
+    }
     let custom_sim_time = shot.info.get("input").and_then(|i| i.get("agent_sim_time_s")).and_then(Value::as_f64);
     io.agents.rail_view_time = custom_sim_time;
     if let Some(t_s) = custom_sim_time {
@@ -2388,10 +2418,13 @@ fn shoot_held(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path,
         // another population, and the animal framed would not be in it.
         io.agents.keep_focus(crate::agents::AgentRuntime::focus_of(cam.eye, cam.forward()), io.renderer.look.time_of_day());
     }
-    let settle = io.settle(&cam, timeout_s)?;
+    let settle = io.settle_until(&cam, timeout_s, deadline)?;
     let mut traffic = None;
-    if shot.agent_steps.is_some() {
-        let record = io.args.look.lighting.headlight_shadows > 0
+    if shot.agent_steps.is_some() || deadline.is_some() {
+        if let Some(end) = deadline {
+            anyhow::ensure!(!io.agents.cut_pending() && Instant::now() < end, "shot_agents: unsettled crowd or deadline");
+        }
+        let record = shot.agent_steps.is_some() && io.args.look.lighting.headlight_shadows > 0
             && (io.renderer.light_samples.get().is_some() || eo_render::scene_light::enabled());
         let publication = record.then(|| io.agents.headlamp_publication()).flatten();
         let published = io.agents.sim.as_mut().map(|sim| {
@@ -2731,6 +2764,52 @@ fn stage_subject(io: &mut Io, spec_name: &str, shot: &mut Shot) {
 }
 
 pub fn run(io: &mut Io, mode: Mode, dir: &Path) -> Result<()> {
+    run_inner(io, mode, dir, None)
+}
+
+pub(super) struct AgentShots {
+    specs: Vec<Spec>,
+    deadline: Instant,
+}
+
+impl AgentShots {
+    pub(super) fn load(path: &Path, deadline: Instant) -> Result<Self> {
+        let mut specs = load_specs(path)?;
+        specs.retain(|s| wanted(&s.name));
+        Self::checked(specs, deadline, crate::last_switch("sync-capture") == Some(true), capture_lock())
+    }
+
+    fn checked(specs: Vec<Spec>, deadline: Instant, sync: bool, lock: bool) -> Result<Self> {
+        anyhow::ensure!(sync && lock && !specs.is_empty(), "shot_agents needs selected stills with --sync-capture --capture-lock");
+        for s in &specs {
+            anyhow::ensure!(s.photo.is_none(), "shot_agents: {} has unsupported photo mode", s.name);
+            // Shared lift, faregate, fixed sea and transport overrides
+            // have no live snapshot here. A reframed camera would select
+            // vehicle occupants from the wrong eye at placement.
+            for field in ["lift_pose", "agent_sim_time_s", "bay_wind_mps", "transport_only", "frame"] {
+                anyhow::ensure!(s.input.get(field).is_none(), "shot_agents: {} has unsupported {field}", s.name);
+            }
+        }
+        Ok(Self { specs, deadline })
+    }
+}
+
+pub(super) fn run_agent_shots(io: &mut Io, mode: Mode, dir: &Path, cards: &AgentShots) -> Result<()> {
+    anyhow::ensure!(matches!(&mode, Mode::File(_)), "shot_agents requires a stills file");
+    struct Restore(u64);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            eo_agents::motion::set_player_stance_n(self.0);
+            // Play republishes the live deck body before the next draw.
+            eo_render::deck_rooms::set_player(None);
+        }
+    }
+    let _restore = Restore(eo_agents::motion::player_stance_n());
+    eo_render::deck_rooms::set_player(None);
+    run_inner(io, mode, dir, Some(cards))
+}
+
+fn run_inner(io: &mut Io, mode: Mode, dir: &Path, cards: Option<&AgentShots>) -> Result<()> {
     std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
     let timeout = arg_f64("--settle-timeout")?.unwrap_or(600.0);
     // A still must not depend on how long anything ran: the water's clock is fixed, its FFT runs every frame.
@@ -2743,7 +2822,7 @@ pub fn run(io: &mut Io, mode: Mode, dir: &Path) -> Result<()> {
     let _kit_order = io.models.kit.as_ref()
         .filter(|_| crate::last_switch("sync-capture").unwrap_or(false))
         .map(|kit| kit.sort_capture_keys());
-    let result = run_mode(io, mode, dir, timeout);
+    let result = run_mode(io, mode, dir, timeout, cards);
     let base = io.args.look.sky;
     // back to the live calendar (the game's date at the start, `--no-live-calendar` always)
     eo_look::sun::release_day();
@@ -2756,15 +2835,25 @@ pub fn run(io: &mut Io, mode: Mode, dir: &Path) -> Result<()> {
     result
 }
 
-fn run_mode(io: &mut Io, mode: Mode, dir: &Path, timeout: f64) -> Result<()> {
+fn run_mode(io: &mut Io, mode: Mode, dir: &Path, timeout: f64, cards: Option<&AgentShots>) -> Result<()> {
     match mode {
         Mode::File(path) => {
-            let specs = load_specs(&path)?;
+            let loaded;
+            let specs = match cards {
+                Some(c) => &c.specs,
+                None => {
+                    loaded = load_specs(&path)?;
+                    &loaded
+                }
+            };
             let gf = GeoFrame::of_city(&io.world.city.meta);
             let common = common_json(io, "shots");
             let (aspect, far) = (io.aspect(), file_far(io.args));
             let mut n = 0;
-            for spec in specs.iter().filter(|s| wanted(&s.name)) {
+            for spec in specs.iter().filter(|s| cards.is_some() || wanted(&s.name)) {
+                if let Some(c) = cards {
+                    anyhow::ensure!(Instant::now() < c.deadline, "shot_agents: job deadline exceeded");
+                }
                 let mut shot = resolve(spec, io.world, &gf, io.args, aspect, far);
                 shot.info.insert("shots_file".into(), json!(path.display().to_string()));
                 stage_subject(io, &spec.name, &mut shot);
@@ -2786,7 +2875,7 @@ fn run_mode(io: &mut Io, mode: Mode, dir: &Path, timeout: f64) -> Result<()> {
                 io.renderer.look.set_transport_selection(spec.transport);
                 shot.info.insert("light_transport".into(), json!(spec.transport.names().collect::<Vec<_>>()));
                 shot.info.insert("transport_fast".into(), json!(eo_render::transport::fast()));
-                let result = shoot(io, &common, &shot, dir, timeout);
+                let result = shoot_until(io, &common, &shot, dir, timeout, cards.map(|c| c.deadline));
                 io.renderer.look.set_transport_selection(Default::default());
                 eo_render::deck_rooms::set_player(None);
                 io.agents.hide_near.clear();
@@ -3137,6 +3226,24 @@ mod tests {
         assert!(yaw.abs() < 1e-12);
         for bad in [r#"[{"name": "x", "eye": [1, 2, 3]}]"#, r#"[{"name": "x", "geo": {"lat": 1, "lon": 2}}]"#, r#"[{"name": "x/y", "eye": [1, 2, 3], "yaw": 0, "pitch": 0}]"#, r#"[{"name": "x", "eye": [1, 2, 3], "yaw": 0, "pitch": 0, "tlit": 3}]"#, r#"[{"name": "x", "eye": [0, 0, 0], "yaw": 0, "pitch": 0}, {"name": "x", "eye": [0, 0, 0], "yaw": 0, "pitch": 0}]"#] {
             assert!(parse_specs(&serde_json::from_str(bad).unwrap()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn shot_agents_requires_selected_locked_stills_without_shared_world_overrides() {
+        let end = Instant::now() + std::time::Duration::from_secs(1);
+        let shot = || parse_specs(&json!([{"name":"near","eye":[0,3,0],"yaw":0,"pitch":0}])).unwrap();
+        assert!(AgentShots::checked(shot(), end, true, true).is_ok());
+        let portrait = parse_specs(&json!([{"name":"photo","eye":[0,3,0],"yaw":0,"pitch":0,
+            "photo":{"focal_mm":50}}])).unwrap();
+        assert!(AgentShots::checked(portrait, end, true, true).is_err());
+        assert!(AgentShots::checked(vec![], end, true, true).is_err());
+        assert!(AgentShots::checked(shot(), end, false, true).is_err());
+        assert!(AgentShots::checked(shot(), end, true, false).is_err());
+        for key in ["lift_pose", "agent_sim_time_s", "bay_wind_mps", "frame", "transport_only"] {
+            let mut input = shot();
+            input[0].input[key] = json!(1);
+            assert!(AgentShots::checked(input, end, true, true).is_err(), "{key}");
         }
     }
 

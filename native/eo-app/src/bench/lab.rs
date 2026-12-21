@@ -313,6 +313,19 @@ impl Job {
         })
     }
 
+    fn isolated_agents(&self, offscreen_paused: bool) -> Result<bool> {
+        if !paired_shot_agents(&self.base, &self.new)? {
+            return Ok(false);
+        }
+        // A live job may have an implicit 'here' segment even when it
+        // never evaluates a segment. Only whole-file stills are isolated.
+        anyhow::ensure!(offscreen_paused && self.shots.is_some() && !self.timing && self.captures.is_empty()
+            && self.clip.is_none() && !self.keep_new && !self.exit_after
+            && [&self.base, &self.new].iter().all(|s| s.code.is_none() && s.cars.is_empty() && s.assets.is_empty()),
+            "shot_agents requires paused offscreen live shots only, without timing, pictures, code or asset swaps");
+        Ok(true)
+    }
+
     /// Segment `i`: the launch's paths, then this job's held cameras.
     fn seg<'a>(&'a self, segs: &'a [Segment], i: usize) -> &'a Segment {
         segs.get(i).unwrap_or_else(|| &self.held[i - segs.len()])
@@ -353,6 +366,8 @@ struct Lab {
     deadline: Option<Instant>,
     /// (this job) the traffic was rebuilt from its seed: the live game gets its own back after.
     placed: bool,
+    // An isolated shot can move the shared sun clock independently of the renderer.
+    shot_calendar: Option<f64>,
     /// loads changed Rust code between two frames (eo-hot)
     #[cfg(feature = "engine")]
     swaps: Option<eo_hot::runtime::Loader>,
@@ -467,6 +482,7 @@ impl Lab {
             dropped: Default::default(),
             deadline: None,
             placed: false,
+            shot_calendar: None,
             #[cfg(feature = "engine")]
             swaps: None,
             assets: assets::Assets::new(),
@@ -508,6 +524,7 @@ impl Lab {
 /// runs; then the look, the clocks, the player's camera and the pipelines are what they were.
 pub struct Host {
     lab: Lab,
+    offscreen_paused: bool,
     color: wgpu::Texture,
     targets: Targets,
     segs: Option<Vec<Segment>>,
@@ -585,7 +602,7 @@ fn settled(renderer: &Renderer, agents: &AgentRuntime) -> bool {
 impl Host {
     /// The next job that can run without waiting for Metal's compiler. A job whose shaders it has not
     /// seen compiles them first, next to the game and the other jobs.
-    fn ready(&mut self, ctx: &GpuContext, renderer: &mut Renderer, agents: &AgentRuntime) -> Option<PathBuf> {
+    fn ready(&mut self, ctx: &GpuContext, renderer: &mut Renderer, agents: &AgentRuntime, offscreen_paused: bool) -> Option<PathBuf> {
         let note = self.lab.dir.join("compiling.json");
         if let Some(w) = &self.warming {
             // (a pipeline whose input is unchanged is a kept one, `pipeline_threads::set_reuse`:
@@ -608,6 +625,11 @@ impl Host {
             let sides = job.as_ref().map(|j| [j.get("new"), j.get("base")].map(Side::parse));
             // (what cannot be read is answered by the job's own run)
             let Some([Ok(new), Ok(base)]) = sides else { return Some(file) };
+            // Answer unsafe loan requests through serve before preparing
+            // any code, altered library or asset for these sides.
+            if let Some(j) = &job && !can_prepare_agents(j, &base, &new, offscreen_paused) {
+                return Some(file);
+            }
             // (its assets cook on worker threads meanwhile)
             if !self.lab.assets.prepare(&[&new.assets, &base.assets]) | !self.lab.libraries.prepare(agents.recipe.as_ref(), &[&new.cars, &base.cars]) {
                 continue;
@@ -690,7 +712,7 @@ impl Host {
         lab.status("idle", None);
         eprintln!("live A/B: ready, jobs from {}", lab.dir.join("queue").display());
         let _ = std::fs::remove_file(lab.dir.join("compiling.json"));
-        Ok(Self { lab, color, targets, segs: None, looked: Instant::now(), warm: Default::default(), warming: None })
+        Ok(Self { lab, offscreen_paused: false, color, targets, segs: None, looked: Instant::now(), warm: Default::default(), warming: None })
     }
 
     /// CPU-only swaps finish within poll. Rebuild for renderer dependencies and shader edits.
@@ -717,9 +739,15 @@ impl Host {
         true
     }
 
+    /// Applies to the next poll only, even if it is throttled or still preparing shaders.
+    pub(crate) fn set_offscreen_paused(&mut self, active: bool) {
+        self.offscreen_paused = active;
+    }
+
     /// Between two frames: run the next job, if there is one. True when one ran.
     #[allow(clippy::too_many_arguments)]
     pub fn poll(&mut self, ctx: &GpuContext, renderer: &mut Renderer, world: &World, models: &mut ModelRuntime, props: &mut PropsRuntime, agents: &mut AgentRuntime, args: &Args, here: &Camera, #[cfg(eo_resident_host)] cw: &eo_player::world::CollisionWorld) -> bool {
+        let offscreen_paused = std::mem::take(&mut self.offscreen_paused);
         if self.looked.elapsed().as_millis() < 100 {
             return false;
         }
@@ -754,7 +782,7 @@ impl Host {
         if !settled(renderer, agents) {
             return false;
         }
-        let Some(file) = self.ready(ctx, renderer, agents) else { return false };
+        let Some(file) = self.ready(ctx, renderer, agents, offscreen_paused) else { return false };
         let (w, h) = LIVE_SIZE;
         let segs = self.segs.get_or_insert_with(|| super::segments(world, args, w as f32 / h as f32, args.far));
         let view = self.color.create_view(&Default::default());
@@ -774,7 +802,7 @@ impl Host {
         let mut io = Io { ctx, renderer, world, models, props, agents, args, color: &self.color, attach, resolve, targets: &self.targets, segs, here: Some(*here), world_s: was.2 };
         self.lab.deadline = Some(Instant::now() + std::time::Duration::from_secs_f64(LIVE_JOB_S));
         self.lab.placed = false;
-        if let Err(e) = serve(&mut io, &mut self.lab, &file) {
+        if let Err(e) = serve(&mut io, &mut self.lab, &file, offscreen_paused) {
             eprintln!("live A/B: {e:#}");
             self.lab.fail_unanswered(&file, &e);
             let _ = std::fs::remove_file(&file); // (an unreadable queue entry must not be tried every frame)
@@ -805,6 +833,11 @@ impl Host {
         r.look.set_time_of_day(was.0);
         r.look.set_sky_options(was.1);
         r.look.sky.set_clock(was.2, was.3);
+        // Sky::set_clock only writes the renderer. Restore the calendar
+        // after shader teardown, including a caught shot panic or error.
+        if let Some(clock) = self.lab.shot_calendar.take() {
+            eo_look::sun::set_calendar_clock(clock);
+        }
         r.look.sky.snap_adaptation();
         if std::mem::take(&mut self.lab.placed) {
             // the game's traffic round the player, from its seed (the job's stood round the job's views).
@@ -915,7 +948,7 @@ pub fn run(io: &mut Io, dir: &Path) -> Result<()> {
             }
             lab.libraries.build(io.ctx, io.renderer, io.agents, &[&new.cars, &base.cars]);
         }
-        let exit_after = serve(io, &mut lab, &file)?;
+        let exit_after = serve(io, &mut lab, &file, false)?;
         last_job = Instant::now();
         if exit_after {
             lab.status("stopped", None);
@@ -925,7 +958,7 @@ pub fn run(io: &mut Io, dir: &Path) -> Result<()> {
 }
 
 /// Run the job in `file` and write its result; whether the job asked the process to end after it.
-fn serve(io: &mut Io, lab: &mut Lab, file: &Path) -> Result<bool> {
+fn serve(io: &mut Io, lab: &mut Lab, file: &Path, offscreen_paused: bool) -> Result<bool> {
     let dir = lab.dir.clone();
     let running = dir.join("running").join(file.file_name().unwrap());
     std::fs::rename(&file, &running)?;
@@ -934,10 +967,17 @@ fn serve(io: &mut Io, lab: &mut Lab, file: &Path) -> Result<bool> {
     // a job that cannot be read is answered under the name its client waits for (a file name's `<time>-<name>` without one).
     let stem = file.file_stem().unwrap().to_string_lossy().to_string();
     let stem = raw.as_ref().ok().and_then(|v| v.get("name")).and_then(Value::as_str).filter(|n| plain_name(n)).map(str::to_string).unwrap_or(stem);
-    let parsed = raw.and_then(|v| Job::parse(&v, io));
+    let parsed = raw.and_then(|v| -> Result<_> {
+        let job = Job::parse(&v, io)?;
+        let paused = io.here.is_some() && offscreen_paused;
+        let loan = job.isolated_agents(paused)?;
+        anyhow::ensure!(can_prepare_agents(&v, &job.base, &job.new, paused),
+            "shot_agents needs explicit timing=false and captures=[]");
+        Ok((job, loan))
+    });
     let (name, exit_after, outcome) = match parsed {
         Err(e) => (stem, false, Err(e)),
-        Ok(job) => {
+        Ok((job, loan)) => {
             lab.status("running", Some(&job.name));
             eprintln!("lab: job {} ({}) started", job.name, job.track);
             let out = dir.join("out").join(&job.name);
@@ -948,8 +988,12 @@ fn serve(io: &mut Io, lab: &mut Lab, file: &Path) -> Result<bool> {
             // elapsed prop clock. Keep both across clips, shots and errors.
             let host_clock = io.props.clock();
             let gpu_clock = io.renderer.props.get().map(|p| p.phase());
-            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_job(io, lab, &job, &out)))
+            lab.shot_calendar = loan.then(eo_look::sun::calendar_clock);
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_job(io, lab, &job, &out, loan)))
                 .unwrap_or_else(|p| Err(anyhow!("panic: {}", p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default())));
+            if loan {
+                io.props.reset_shot_parking(io.agents.occupied_stalls());
+            }
             io.props.set_clock(host_clock);
             if let Some(p) = io.renderer.props.get() {
                 match gpu_clock {
@@ -972,6 +1016,9 @@ fn serve(io: &mut Io, lab: &mut Lab, file: &Path) -> Result<bool> {
             let asked = eo_render::lab::take_asked();
             let unread: std::collections::BTreeSet<&String> = job.base.toggles.keys().chain(job.new.toggles.keys()).filter(|k| !asked.contains(*k) && !lab.build_reads.as_ref().is_some_and(|b| b.contains(*k))).collect();
             let r = r.map(|mut v| {
+                if loan {
+                    v["agent_state"] = json!("seeded-local-loan");
+                }
                 v["toggles_nothing_reads"] = json!(unread);
                 v
             });
@@ -1580,6 +1627,27 @@ fn capture(io: &mut Io, lab: &mut Lab, job: &Job, ci: usize, c: &Cap, out: &Path
     }))
 }
 
+fn paired_shot_agents(base: &Side, new: &Side) -> Result<bool> {
+    match (base.toggles.get("shot_agents").map(String::as_str), new.toggles.get("shot_agents").map(String::as_str)) {
+        (None, None) | (Some("0"), Some("0")) => Ok(false),
+        (Some("1"), Some("1")) => Ok(true),
+        _ => bail!("shot_agents requires identical 0 or 1 values on both sides"),
+    }
+}
+
+// Host::ready runs before Io exists. Validate the exact envelope again
+// when the queued file is claimed, and use only that parsed request.
+fn can_prepare_agents(v: &Value, base: &Side, new: &Side, paused: bool) -> bool {
+    match paired_shot_agents(base, new) {
+        Ok(false) => true,
+        Err(_) => false,
+        Ok(true) => paused && v["shots"].is_string() && v["timing"] == false
+            && v["captures"].as_array().is_some_and(Vec::is_empty) && v["clip"].is_null()
+            && v["keep_new"] != true && v["exit_after"] != true
+            && [base, new].iter().all(|s| s.code.is_none() && s.cars.is_empty() && s.assets.is_empty()),
+    }
+}
+
 // The first side follows the live look. The second follows the last
 // camera on the first side. Request the same ordinary history cut on
 // both boundaries without rewinding a frame counter or adding a draw.
@@ -1591,7 +1659,16 @@ fn paired_shot_recut(base: &Side, new: &Side) -> Result<bool> {
     }
 }
 
-fn run_job(io: &mut Io, lab: &mut Lab, job: &Job, out: &Path) -> Result<Value> {
+fn run_job(io: &mut Io, lab: &mut Lab, job: &Job, out: &Path, isolated: bool) -> Result<Value> {
+    // Resolve the file once. Neither side can change the approved poses.
+    let fixed = if isolated {
+        anyhow::ensure!(!io.renderer.photo_mode.active(), "shot_agents requires live photo mode off");
+        io.agents.check_shot_admission()?;
+        Some(super::shots::AgentShots::load(
+            job.shots.as_deref().context("shot_agents file missing")?,
+            lab.deadline.context("shot_agents needs a bounded live job")?,
+        )?)
+    } else { None };
     let recut = paired_shot_recut(&job.base, &job.new)?;
     if recut {
         anyhow::ensure!(job.shots.is_some(), "shot_recut requires a shots file");
@@ -1729,8 +1806,10 @@ fn run_job(io: &mut Io, lab: &mut Lab, job: &Job, out: &Path) -> Result<Value> {
     for (kind, file) in [("clip", clip), ("shots", job.shots.clone())] {
         let Some(file) = file else { continue };
         lab.in_time()?;
-        lab.placed = true;
+        // Only the legacy route replaces the live simulation.
+        lab.placed |= !isolated;
         for (tag, side) in [("base", &job.base), ("new", &job.new)] {
+            if isolated { lab.in_time()?; }
             lab.status("running", Some(&format!("{} {kind} {tag}", job.name)));
             apply_side(io, lab, side, true)?;
             let dir = out.join(format!("{kind}-{tag}"));
@@ -1746,7 +1825,26 @@ fn run_job(io: &mut Io, lab: &mut Lab, job: &Job, out: &Path) -> Result<Value> {
                     anyhow::ensure!(!recut, "missing shot_recut on {tag}");
                 }
             }
-            super::shots::run(&mut shots_io(io), mode, &dir)?;
+            if side.toggles.contains_key("shot_agents") {
+                let selected = eo_render::lab::toggle("shot_agents");
+                anyhow::ensure!(selected.as_deref() == Some(if isolated { "1" } else { "0" }),
+                    "shot_agents override missing or different on {tag}");
+            }
+            if let Some(cards) = &fixed {
+                lab.in_time()?;
+                let super::shots::Io {
+                    ctx, renderer, world, models, props, agents, args, color, attach, resolve, targets,
+                } = shots_io(io);
+                agents.with_shot_agents(world, args, |agents| {
+                    props.reset_shot_parking(agents.occupied_stalls());
+                    super::shots::run_agent_shots(&mut super::shots::Io {
+                        ctx, renderer, world, models, props, agents, args, color, attach, resolve, targets,
+                    }, mode, &dir, cards)
+                })?;
+                lab.in_time()?;
+            } else {
+                super::shots::run(&mut shots_io(io), mode, &dir)?;
+            }
             evidence.push(json!({ "kind": kind, "side": tag, "dir": dir }));
         }
     }
@@ -1790,6 +1888,58 @@ fn run_job(io: &mut Io, lab: &mut Lab, job: &Job, out: &Path) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shot_agents_admits_matched_live_stills_only() {
+        fn job() -> Job {
+            Job {
+                name: "agent-test".into(), track: String::new(),
+                base: Side::default(), new: Side::default(), segments: vec![0],
+                frames: 32, warmup: 10, rounds: 4, captures: vec![], capture_frames: 48,
+                exit_after: false, allow_ignored: false, in_flight: 2, held: vec![],
+                timing: false, clip: None, shots: Some("city.shots.json".into()), keep_new: false,
+            }
+        }
+        let mut j = job();
+        let t = |v: &str| Side::parse(Some(&json!({"toggles":{"shot_agents":v}}))).unwrap();
+        assert!(!j.isolated_agents(true).unwrap());
+        j.base = t("1");
+        assert!(j.isolated_agents(true).is_err());
+        j.new = t("0");
+        assert!(j.isolated_agents(true).is_err());
+        j.base = t("0");
+        assert!(!j.isolated_agents(true).unwrap());
+        j.base = t("2");
+        j.new = t("2");
+        assert!(j.isolated_agents(true).is_err());
+        j.base = t("1");
+        j.new = t("1");
+        j.new.dir = Some("wgsl-preview".into());
+        assert!(j.isolated_agents(true).unwrap());
+        assert!(j.isolated_agents(false).is_err());
+        let mut request = json!({"shots":"city.shots.json","timing":false,"captures":[]});
+        assert!(can_prepare_agents(&request, &j.base, &j.new, true));
+        assert!(!can_prepare_agents(&request, &j.base, &j.new, false));
+        request["captures"] = Value::Null;
+        assert!(!can_prepare_agents(&request, &j.base, &j.new, true));
+        request["captures"] = json!([]);
+        j.timing = true;
+        assert!(j.isolated_agents(true).is_err());
+        j.timing = false;
+        j.clip = Some(json!({}));
+        assert!(j.isolated_agents(true).is_err());
+        j.clip = None;
+        j.new.cars.insert("car".into(), "car.glb".into());
+        assert!(j.isolated_agents(true).is_err());
+        assert!(!can_prepare_agents(&request, &j.base, &j.new, true));
+        j.new.cars.clear();
+        j.base.code = Some("code".into());
+        assert!(j.isolated_agents(true).is_err());
+        j.base.code = None;
+        j.captures.push(Cap { seg: 0, frame: 0, eye: None, target: None, fov: None,
+            place_agents: true, aim_car: None, label: None });
+        assert!(j.isolated_agents(true).is_err());
+    }
 
     #[test]
     fn shot_recut_requires_matching_replay_requests() {

@@ -198,7 +198,7 @@ impl Session {
         })
     }
 
-    fn walk_idle(&self) -> bool {
+    pub(super) fn walk_idle(&self) -> bool {
         self.resume.is_none()
             && self.control.is_none()
             && !self.recording.has_pending()

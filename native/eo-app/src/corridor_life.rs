@@ -335,6 +335,10 @@ pub struct FootingPrefetch {
 }
 
 impl FootingPrefetch {
+    pub(crate) fn for_shot(&self) -> Self {
+        Self { tx: self.tx.clone(), prediction: WorldSnapshot::default(), requested: [None; CORRIDORS.len()] }
+    }
+
     #[cfg(eo_resident_host)]
     pub(crate) fn exchange_prediction(&mut self, state: WorldSnapshot) -> WorldSnapshot {
         std::mem::replace(&mut self.prediction, state)
@@ -2643,6 +2647,21 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn shot_agents_footing_retains_live_prediction_and_request_throttle() {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let live = FootingPrefetch {
+            tx, prediction: WorldSnapshot { last: [1., 2.], has_last: true, ..Default::default() },
+            requested: [Some(std::time::Instant::now()); CORRIDORS.len()],
+        };
+        let job = live.for_shot();
+        assert_eq!(job.prediction, WorldSnapshot::default());
+        assert!(job.requested.iter().all(Option::is_none));
+        job.tx.try_send(0).unwrap();
+        assert_eq!(rx.try_recv().unwrap(), 0);
+        assert!(live.prediction.has_last && live.requested.iter().all(Option::is_some));
     }
 
     #[test]

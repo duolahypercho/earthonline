@@ -2825,6 +2825,16 @@ impl PropsRuntime {
         }
     }
 
+    /// Force fresh ring picks at a live/shot handoff even when the eyes
+    /// differ by less than four metres and the tenant set did not change.
+    /// Taken stalls still belong to the player across this boundary.
+    pub(crate) fn reset_shot_parking(&mut self, stalls: &HashSet<u64>) {
+        self.set_occupied_stalls(stalls);
+        self.parked_cam = None;
+        self.parked_dirty = true;
+        self.parked.clear();
+    }
+
     pub(crate) fn take_parked(&mut self, id: u64) {
         self.taken_parked.insert(id);
         self.parked.retain(|car| crate::agents::parked_id(car) != id);

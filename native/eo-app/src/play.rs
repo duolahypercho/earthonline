@@ -6607,6 +6607,20 @@ mod window {
             let recording = self.live.as_ref().is_some_and(|s| s.recording_now());
             #[cfg(not(unix))]
             let recording = false;
+            #[cfg(unix)]
+            if !photo_on && !recording && let Some(host) = &mut g.ab {
+                let idle = self.live.as_ref().is_some_and(live::Session::isolated_shots_idle)
+                    && frozen && !self.paused && !self.first_person && !fly_on
+                    && g.offscreen.is_some() && remote_camera.is_none() && g.renderer.planet_scene().is_none()
+                    && !g.renderer.live_game_active() && !g.visual.paint.active()
+                    && self.player.mode == Mode::OnFoot && self.player.lift.is_none()
+                    && !self.player.in_lift_cab(&self.cw) && !self.player.is_swimming(&self.cw)
+                    && !self.interact_requested && !self.click_requested && !self.vehicle_toggle_requested
+                    && self.lift_floor_requested == 0 && !self.clipper_kiosk_open
+                    && !self.car_access.is_active() && boarding.is_none() && transfer.is_none()
+                    && !self.player.has_pending_local_taps() && city_controls_idle(&self.raw);
+                host.set_offscreen_paused(idle);
+            }
             if !photo_on && g.run_ab(&self.world, &self.args, &cam, recording, &self.cw) {
                 // the job's wall time is not the game's: no jump, no hitch logged as play's.
                 self.last = Instant::now();
