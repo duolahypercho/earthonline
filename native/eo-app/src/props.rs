@@ -21,6 +21,7 @@ pub(crate) mod lidar_trees; // (`--no-lidar-trees`) the hill parks' trees from t
 pub(crate) mod grove_trees; // (`--grove-trees`) the Mount Sutro and Pioneer Park groves as the coastal tree models
 mod surveyed;
 mod fig;
+mod inventory;
 pub(crate) mod canopy_feed; // (`--canopy-light`) the trees' crowns for the occlusion pass's map (eo-render canopy.rs)
 
 use eo_props::{Live, Model, ParkedCar, PropsWorld, TilePlacement};
@@ -4050,6 +4051,7 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
         .collect();
     // (`--leaf-fall`) the trees its leaves fall from
     let fall = if eo_render::props::leaf_fall() { props.iter().filter(|p| p.model == Model::Tree).filter_map(|p| fall_tree(world, facts, p)).collect() } else { vec![] };
+    inventory::observe(world, key, &props, &settled, &instances, &far, p2.eztree && facts.ti.is_some());
     TilePack { key, ring: 0, instances, lives, parked, counts, ms: t0.elapsed().as_secs_f64() * 1e3, wires, lights, overhead_ms, extra_counts, far, fall }
 }
 
