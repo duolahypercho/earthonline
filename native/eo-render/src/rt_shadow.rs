@@ -908,7 +908,12 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
             rt_shadows: true, rt_map_hold: true, rt_contact: true, ..crate::look::ShaderFeatures::NONE
         };
         let pass = crate::look::with_shader_features(features, shader_source);
-        let mut src = wgsl_functions(&[(&pass, "rs_far_vote"), (&pass, "rs_temporal")])
+        // Compile the unmodified rollback recurrence beside the opt-in one.
+        let off = crate::look::with_shader_features(
+            crate::look::ShaderFeatures { rt_map_hold: false, ..features }, shader_source,
+        );
+        let rollback = wgsl_functions(&[(&off, "rs_temporal")]).replace("fn rs_temporal(", "fn rs_rollback(");
+        let mut src = (wgsl_functions(&[(&pass, "rs_far_vote"), (&pass, "rs_temporal")]) + &rollback)
             .replace("@builtin(global_invocation_id) ", "")
             .replace("textureLoad(", "sample_input(")
             .replace("textureStore(", "save_value(");
@@ -932,7 +937,8 @@ const rs_in_d = 3u;
 const rs_in_e = 4u;
 const rs_out_a = 5u;
 const rs_out_m = 6u;
-fn lk_regional_view() -> bool { return mode == 4u || mode == 12u; }
+var<private> rollback: bool;
+fn lk_regional_view() -> bool { return mode == 4u || mode == 12u || mode == 28u; }
 fn rs_pos(p: vec2i) -> vec4f { return vec4f(0., 0., 2., 1.); }
 fn save_value(i: u32, q: vec2i, z: vec4f) {
     if (i == rs_out_a) { value = z; } else { moments = z; }
@@ -940,7 +946,41 @@ fn save_value(i: u32, q: vec2i, z: vec4f) {
 fn sample_input(i: u32, q: vec2i, mip: i32) -> vec4f {
     let second = all(q == anchor + vec2i(0, 1));
     if (i == rs_in_b || i == rs_in_c) {
-        return vec4f(0., 0., 1., select(2., 8., second && mode == 6u));
+        return vec4f(0., 0., 1., select(2., 8., second && (mode == 6u || mode == 29u)));
+    }
+    if (mode >= 18u) {
+        // Fractional reprojection in 20 mixes a far hit and an old local
+        // contact. 21 uses the measured 3x3 distances at SoMa (509,897)
+        // and a synthetic compatible history, not a recovered previous ray.
+        let prior_crown = select(0., 1., mode == 25u);
+        if (i == rs_in_d || i == rs_in_e) {
+            var old = select(152., 92., mode == 19u);
+            var v = 0.0438232421875;
+            if (mode == 20u) {
+                old = select(152., 2., q.x > anchor.x);
+                v = select(2.*v, 0., q.x > anchor.x);
+            }
+            if (mode == 32u) { old = 8.; }
+            if (mode == 33u) { old = 361.; }
+            if (mode == 34u) { old = 380.; v = 1.; }
+            if (i == rs_in_d) { return vec4f(v, old, v*(1.-v), prior_crown); }
+            return vec4f(3., v, v, select(prior_crown, old, rollback));
+        }
+        var d = select(2., 3., mode == 22u);
+        let offset = q - anchor;
+        if (mode == 21u && all(abs(offset) <= vec2i(1))) {
+            let metres = array<f32, 9>(2.166015625, 2.158203125, 2.173828125,
+                2.15625, 2.15234375, 2.154296875, 2.138671875, 2.1484375, 2.140625);
+            d = metres[4 + offset.x + 3 * offset.y];
+        }
+        if (second && mode == 26u) { d = 3.125; }
+        if (second && mode == 31u) { d = 0.; }
+        if (mode == 35u) { d = 152.; }
+        let v = select(0., .25, second && mode == 23u);
+        // A mixed refined quad can carry a distant vote even though its
+        // nearest blocker is close and all its subrays were occluded.
+        let vote = rs_far_vote(v, select(d, 152., second && mode == 27u));
+        return vec4f(v, d, select(vote, 0., rollback), select(0., 1., second && mode == 24u));
     }
     if (returned) {
         if (i == rs_in_d) { return previous; }
@@ -977,15 +1017,18 @@ fn sample_input(i: u32, q: vec2i, mip: i32) -> vec4f {
 @compute @workgroup_size(1)
 fn furnace(@builtin(global_invocation_id) gid: vec3u) {
     mode = gid.x;
-    anchor = select(vec2i(2),vec2i(0),mode==3u);
+    rollback = gid.y != 0u;
+    anchor = select(vec2i(2),vec2i(0),mode==3u || mode==30u);
     rs.size = vec4u(5u, 5u, 10u, 10u);
     rs.fwd.w = 380.;
     rs.prev_cam.w = select(0.,1.,mode >= 7u);
     rs.prev_vp[3].w = 1.;
+    if (mode == 20u) { rs.prev_vp[3].x = 0.2; }
     rs.prev_fwd.z = 1.;
     rs.params.w = 8.;
-    rs_temporal(vec3u(vec2u(anchor), 0u));
-    if (mode >= 15u) {
+    let invocation = vec3u(vec2u(anchor), 0u);
+    if (rollback) { rs_rollback(invocation); } else { rs_temporal(invocation); }
+    if (!rollback && mode >= 15u && mode <= 17u) {
         // Feed the first temporal output back unmodified. The contact
         // returns over a 300 m high-rise in the very next presentation.
         previous = value;
@@ -993,11 +1036,13 @@ fn furnace(@builtin(global_invocation_id) gid: vec3u) {
         returned = true;
         rs_temporal(vec3u(vec2u(anchor), 0u));
     }
-    results[2u*mode] = value;
-    results[2u*mode+1u] = moments;
+    let slot = 2u * mode + gid.y * (arrayLength(&results) / 2u);
+    results[slot] = value;
+    results[slot+1u] = moments;
 }
 "#);
-        let Some(rows) = crate::metal_energy_tests::read_grid(src, 18, 1) else { return };
+        let Some(samples) = crate::metal_energy_tests::read_grid(src, 36, 2) else { return };
+        let (rows, off) = samples.split_at(36);
         assert!((0.34..=0.35).contains(&rows[0][3]));
         assert_eq!(rows[0][7], 0., "far evidence must not masquerade as crown history");
         for i in 1..=7 {
@@ -1028,6 +1073,39 @@ fn furnace(@builtin(global_invocation_id) gid: vec3u) {
             assert_eq!(r[3], 0., "stale far support leaked into the next frame");
             assert_eq!(r[7], 0., "overlap leaked into crown history");
         }
+
+        // All nine current texels are blocked and close. The rollback
+        // uses two-frame history: half the prior visibility, half each
+        // distance. Check that this really is the old failure first.
+        for (i, old, near) in [
+            (18, 152., 2.), (19, 92., 2.), (20, 77., 2.),
+            (21, 152., 2.15234375), (22, 152., 3.),
+        ] {
+            let r = off[i];
+            assert!((r[0] - 0.02191162109375).abs() < 1e-6, "rollback {i}: {r:?}");
+            assert!((r[1] - (old + near) * 0.5).abs() < 1e-5, "rollback {i}: {r:?}");
+            assert_eq!((r[4], r[7]), (2., r[1]));
+            assert_eq!(rows[i], [0., near, 0., 0., 1., 0., 0., 0.], "new contact {i}");
+        }
+        // One partial neighbor, current/prior crown, longer blocker,
+        // far subray, regional, missing depth support, clamped duplicate,
+        // back face, short history, reach limit, miss and all-far control.
+        for i in 23..36 {
+            let (r, b) = (rows[i], off[i]);
+            assert!(r[4] > 1., "unexpected reset {i}: {r:?}");
+            for j in 0..7 {
+                if i == 33 && j == 1 {
+                    // Existing far-to-near distance handoff still applies.
+                    assert_eq!(r[1], 2.);
+                } else {
+                    assert!((r[j] - b[j]).abs() < 1e-5, "control {i}: {r:?} vs {b:?}");
+                }
+            }
+            assert_eq!(r[7], r[3], "unexpected crown evidence in control {i}");
+        }
+        assert_eq!(rows[24][3], 1.);
+        assert!(rows[25][3] > 0.);
+        assert!(rows[35][0] > 0. && rows[35][1] >= 130.);
     }
 
     #[test]

@@ -386,6 +386,7 @@ fn rs_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
 // sf:RT_MAP_HOLD+
     var strongest_far = 0.0;
     var second_far = 0.0;
+    var largest_bd = 0.0;
 // sf:end
     var cnt = 0.0;
     for (var dy = -1; dy <= 1; dy++) {
@@ -403,6 +404,7 @@ fn rs_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
                 }
                 fol_max = max(fol_max, s.a);
 // sf:RT_MAP_HOLD+
+                largest_bd = max(largest_bd, s.y);
                 // Require two distinct supported texels. Clamped border
                 // duplicates and the wider crown dilation below do not vote.
                 if (all(nq == hp + vec2<i32>(dx, dy))) {
@@ -492,6 +494,20 @@ fn rs_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
 
+// sf:RT_MAP_HOLD+
+    // A close caster can replace a distant wall over the same pavement.
+    // The old range grants a visibility pad above 8 m and also widens the
+    // spatial filter. Discard both only for nine fully blocked texels
+    // within the short history cap. Keep partial coverage, proxy crowns
+    // and regional lighting on the existing path.
+    if (has_hist && hist.y > 8.0 && hist.y < rs.fwd.w * 0.95
+        && all(hp > vec2i(0)) && all(hp + vec2i(1) < dims)
+        && cnt == 9.0 && vmax == 0.0 && min_bd > 0.0 && largest_bd <= 3.0
+        && strongest_far == 0.0 && fol_max == 0.0 && mom.w == 0.0
+        && !lk_regional_view()) {
+        has_hist = false;
+    }
+// sf:end
     if (!has_hist) {
 // sf:RT_MAP_HOLD+
         textureStore(rs_out_a, hp, vec4<f32>(cur.x, eff_bd, n_var, max(fol_max, map_hold)));
