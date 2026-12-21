@@ -56,6 +56,26 @@ type Parking<'a> = (u64, &'a [[f64; 2]]);
 // Multipolygon relation, member way, inner role and closed metric outline.
 type Exclusion<'a> = (u64, u64, bool, &'a [[f64; 2]]);
 
+/// Explicit grass ways and conservative exclusions within one hash-pinned
+/// survey. All coordinates are source-frame east/south metres. An uncertain
+/// path radius masks turf only; it supplies no pavement or collision.
+pub struct SurveyedTurf<'a> {
+    pub source_sha256: &'a str,
+    pub bounds: &'a [[f64; 2]],
+    pub areas: Vec<(u64, &'a [[f64; 2]])>,
+    pub exclusions: Vec<(u64, &'a [[f64; 2]])>,
+    pub uncertain_paths: Vec<(u64, &'a [[f64; 2]], f64)>,
+}
+
+struct TurfAdmission {
+    source_sha256: [u8; 64],
+    bounds: [[f64; 2]; 5],
+    areas: Vec<u64>,
+    exclusions: Vec<u64>,
+    uncertain_paths: Vec<u64>,
+    ordinary_grid: Option<Vec<u8>>,
+}
+
 pub(super) struct Paths {
     bytes: Vec<u8>,
     ways: Vec<u64>,
@@ -68,6 +88,7 @@ pub(super) struct Paths {
     segments: usize,
     finishes: u32,
     linear_finishes: u32,
+    turf: Option<TurfAdmission>,
 }
 
 fn projection(from: LocalFrame, survey: LocalFrame) -> [[f32; 4]; 2] {
@@ -195,12 +216,12 @@ impl Paths {
         exclusions: &[Exclusion<'_>],
     ) -> Option<Self> {
         if !areas.is_empty()
-            && let Some(grid) = Self::pack(frame, survey, paths, areas, exclusions, &[])
+            && let Some(grid) = Self::pack(frame, survey, paths, areas, exclusions, &[], None)
         {
             return Some(grid);
         }
         // An invalid or over-budget outline cannot evict measured paths.
-        Self::pack(frame, survey, paths, &[], &[], &[])
+        Self::pack(frame, survey, paths, &[], &[], &[], None)
     }
 
     fn with_parking(
@@ -223,7 +244,45 @@ impl Paths {
         {
             return base;
         }
-        Self::pack(frame, survey, paths, areas, exclusions, parking).or(base)
+        Self::pack(frame, survey, paths, areas, exclusions, parking, None).or(base)
+    }
+
+    fn with_turf(
+        frame: LocalFrame,
+        survey: LocalFrame,
+        paths: &[SurveyedPath<'_>],
+        areas: &[Asphalt<'_>],
+        exclusions: &[Exclusion<'_>],
+        parking: &[Parking<'_>],
+        turf: &SurveyedTurf<'_>,
+    ) -> Option<Self> {
+        let base = Self::with_parking(frame, survey, paths, areas, exclusions, parking);
+        if turf.areas.is_empty()
+            || (!paths.is_empty() && base.is_none())
+            || base.as_ref().map_or(0, |p| p.asphalt.len()) != areas.len()
+            || base.as_ref().map_or(0, |p| p.masks.len()) != exclusions.len()
+            || base.as_ref().map_or(0, |p| p.parking.len()) != parking.len()
+        {
+            return base;
+        }
+        // Optional turf can consume spare grid capacity but never displace
+        // an already admitted line, road, parking or asphalt-exclusion row.
+        let Some(mut extended) = Self::pack(frame, survey, paths, areas, exclusions, parking, Some(turf)) else {
+            return base;
+        };
+        // An optional extended RT tail can exceed the device binding or
+        // cut budget. Retain the original bounded grid, with its exact
+        // ordinary spans, for a V1 trace fallback.
+        extended.turf.as_mut()?.ordinary_grid = base.map(|grid| grid.bytes);
+        Some(extended)
+    }
+
+    pub(in crate::planet) fn has_turf(&self) -> bool {
+        self.turf.is_some()
+    }
+
+    fn ordinary_trace_grid(&self) -> Option<&[u8]> {
+        self.turf.as_ref()?.ordinary_grid.as_deref()
     }
 
     fn pack(
@@ -233,8 +292,9 @@ impl Paths {
         areas: &[Asphalt<'_>],
         exclusions: &[Exclusion<'_>],
         parking: &[Parking<'_>],
+        turf: Option<&SurveyedTurf<'_>>,
     ) -> Option<Self> {
-        if (paths.is_empty() && areas.is_empty() && parking.is_empty())
+        if (paths.is_empty() && areas.is_empty() && parking.is_empty() && turf.is_none())
             || paths.len() + areas.len() + exclusions.len() + parking.len() > MAX_SEGMENTS
         {
             return None;
@@ -436,6 +496,76 @@ impl Paths {
             lots.push(key);
             finishes |= 1 << PathFinish::Asphalt as u32;
         }
+        let turf = if let Some(turf) = turf {
+            let hash: [u8; 64] = turf.source_sha256.as_bytes().try_into().ok()?;
+            let bounds: [[f64; 2]; 5] = turf.bounds.try_into().ok()?;
+            if !hash.iter().all(|b| b.is_ascii_hexdigit())
+                || turf.areas.is_empty()
+                || turf.areas.len() + turf.exclusions.len() + turf.uncertain_paths.len() > 32
+                || !simple_lot(turf.bounds)
+            {
+                return None;
+            }
+            // Area classes 0/1 are the existing asphalt and its masks.
+            // Separate 2/3/4 are positive turf, veto rings and survey clip.
+            let mut ring = |outline: &[[f64; 2]], class: f32| {
+                if !simple_lot(outline) { return None; }
+                remaining = remaining.checked_sub(outline.len() - 1)?;
+                let winding = outline.windows(2)
+                    .map(|p| p[0][0] * p[1][1] - p[1][0] * p[0][1]).sum::<f64>();
+                if !winding.is_finite() || winding.abs() < 1e-6 { return None; }
+                for edge in outline.windows(2) {
+                    boundaries.push((Vec2::from_array(edge[0].map(|x| x as f32)),
+                                     Vec2::from_array(edge[1].map(|x| x as f32)),
+                                     winding.signum() as f32, class));
+                }
+                Some(())
+            };
+            ring(turf.bounds, 4.)?;
+            let mut ids = Vec::new();
+            let mut vetoes = Vec::new();
+            for (outlines, class, keys) in [(&turf.areas, 2., &mut ids), (&turf.exclusions, 3., &mut vetoes)] {
+                for &(key, outline) in outlines {
+                    if key == 0 || keys.last().is_some_and(|&previous| previous >= key) { return None; }
+                    ring(outline, class)?;
+                    keys.push(key);
+                }
+            }
+            if ids.iter().any(|k| vetoes.binary_search(k).is_ok()) { return None; }
+            let mut unknown = Vec::new();
+            for &(key, points, radius) in &turf.uncertain_paths {
+                if key == 0 || unknown.last().is_some_and(|&previous| previous >= key)
+                    || points.len() < 2 || !(0.05..=16.).contains(&radius)
+                    || ids.binary_search(&key).is_ok() || vetoes.binary_search(&key).is_ok()
+                {
+                    return None;
+                }
+                remaining = remaining.checked_sub(points.len() - 1)?;
+                for pair in points.windows(2) {
+                    let a = Vec2::from_array(pair[0].map(|x| x as f32));
+                    let b = Vec2::from_array(pair[1].map(|x| x as f32));
+                    let d = b - a;
+                    let l2 = d.length_squared();
+                    if !a.is_finite() || !b.is_finite() || a.abs().max(b.abs()).max_element() > 4096.
+                        || l2 < 1e-6
+                    {
+                        return None;
+                    }
+                    let pad = Vec2::splat(radius as f32 + 1.);
+                    let min = a.min(b) - pad;
+                    let max = a.max(b) + pad;
+                    lo = lo.min(min);
+                    hi = hi.max(max);
+                    strokes.push((min, max, Stroke {
+                        ends: [a.x, a.y, d.x, d.y],
+                        data: [radius as f32, l2.recip(), -1., 0.],
+                    }));
+                }
+                unknown.push(key);
+            }
+            Some(TurfAdmission { source_sha256: hash, bounds, areas: ids,
+                                 exclusions: vetoes, uncertain_paths: unknown, ordinary_grid: None })
+        } else { None };
         for (a, b, winding, mask) in boundaries {
             let l2 = (b - a).length_squared();
             if !a.is_finite()
@@ -489,7 +619,7 @@ impl Paths {
         }
         let mut bytes = Vec::with_capacity(48 + 8 * lists.len() + size_of::<Stroke>() * total);
         bytes.extend_from_slice(bytemuck::bytes_of(&projection(frame, survey)));
-        bytes.extend_from_slice(bytemuck::bytes_of(&[lo.x, lo.y, step.recip(), 0.]));
+        bytes.extend_from_slice(bytemuck::bytes_of(&[lo.x, lo.y, step.recip(), if turf.is_some() { 1. } else { 0. }]));
         let mut start = 0u32;
         for list in &lists {
             let count = list.len() as u32;
@@ -511,6 +641,7 @@ impl Paths {
             offsets,
             finishes,
             linear_finishes,
+            turf,
         })
     }
 
@@ -523,6 +654,10 @@ impl Paths {
             + size_of_val(&self.masks[..])
             + size_of_val(&self.sources[..])
             + size_of_val(&self.offsets[..])
+            + self.turf.as_ref().map_or(0, |t| size_of::<TurfAdmission>()
+                + size_of_val(&t.areas[..]) + size_of_val(&t.exclusions[..])
+                + size_of_val(&t.uncertain_paths[..])
+                + t.ordinary_grid.as_ref().map_or(0, Vec::len))
     }
 
     pub(super) fn upload(&self, d: &wgpu::Device) -> Option<Bindings> {
@@ -599,6 +734,14 @@ impl Paths {
             "asphalt_inferred_from_centrelines": self.inferred,
             "asphalt_centreline_ids": self.sources,
             "asphalt_centreline_ends": self.offsets,
+            "turf_grid": self.turf.as_ref().map(|t| serde_json::json!({
+                "source_sha256": std::str::from_utf8(&t.source_sha256).ok(),
+                "survey_bounds_xz_m": t.bounds,
+                "areas": t.areas, "exclusions": t.exclusions,
+                "uncertain_paths": t.uncertain_paths,
+                "ordinary_fallback_grid_bytes": t.ordinary_grid.as_ref().map_or(0, Vec::len),
+                "scope": "Positive grass way mask within the map bounds. Grid admission alone is not texture readiness or visible turf."
+            })),
             "grid_bytes": self.bytes.len(), "scans": sources,
         })
     }
@@ -757,6 +900,33 @@ impl Scene {
         self
     }
 
+    /// Optional positive turf on the same terrain and survey chart; no
+    /// extra geometry. The caller supplies an authenticated source and a
+    /// conservative extent. Existing surveyed material priorities prevail.
+    pub fn with_surveyed_turf(
+        mut self,
+        survey: LocalFrame,
+        mut paths: Vec<SurveyedPath<'_>>,
+        areas: Vec<Asphalt<'_>>,
+        masks: Vec<Exclusion<'_>>,
+        parking: Vec<Parking<'_>>,
+        turf: SurveyedTurf<'_>,
+    ) -> Self {
+        if let Some(surface) = &mut self.surface {
+            paths.sort_unstable_by_key(|p| p.key);
+            surface.paths_requested = paths.len();
+            surface.paths = Paths::with_turf(
+                self.frame, survey, &paths, &areas, &masks, &parking, &turf,
+            );
+        }
+        self
+    }
+
+    pub fn surveyed_turf_ways(&self) -> &[u64] {
+        self.surface.as_ref().and_then(|s| s.paths.as_ref())
+            .and_then(|p| p.turf.as_ref()).map_or(&[], |t| t.areas.as_slice())
+    }
+
     /// Accepted parking ways, independent of backing readiness and visibility.
     pub fn surveyed_asphalt_parking(&self) -> &[u64] {
         self.surface
@@ -789,16 +959,21 @@ pub(super) fn query_shader() -> String {
     src
 }
 
-pub(super) fn shader() -> String {
+pub(super) fn shader(turf: bool) -> String {
     let mut src = query_shader();
     src.push_str(crate::wgsl!("paths_table.wgsl"));
-    src.push_str(crate::wgsl!("paths.wgsl"));
+    let (prefix, rest) = crate::wgsl!("paths.wgsl")
+        .split_once("// SURVEYED_TURF_BEGIN").expect("path material hook");
+    let (grass, suffix) = rest.split_once("// SURVEYED_TURF_END").expect("turf boundary");
+    src.push_str(prefix);
+    if turf { src.push_str(grass); }
+    src.push_str(suffix);
     src
 }
 
 pub(super) const FINISH: &str = r#"
         if (!early) {
-            let path = path_sample(v.eye_ray + look.cam_pos.xyz, transpose(basis) * dx, transpose(basis) * dy, v.height_m);
+            let path = path_sample(v.eye_ray + look.cam_pos.xyz, transpose(basis) * dx, transpose(basis) * dy, v.height_m, distance_m);
             if (path.cover > 0.) {
                 let w = weight * path.cover;
                 let top = normalize(n0 + (path.slope - n0 * dot(n0, path.slope)));
@@ -1208,5 +1383,397 @@ mod tests {
         let coincident = |n| (0..n).map(|i| line(i as u64 + 1, &p)).collect();
         assert!(Paths::new(f, f, coincident(MAX_PER_CELL)).is_some());
         assert!(Paths::new(f, f, coincident(MAX_PER_CELL + 1)).is_none());
+    }
+}
+
+
+#[cfg(test)]
+#[test]
+fn surveyed_turf_keeps_existing_masks_and_uses_only_positive_survey_coverage() {
+    let f = LocalFrame::at(eo_data::planet::GeoPos::new(-35.278, 149.1, 0.).unwrap());
+    let bounds = [[-4.,-4.],[4.,-4.],[4.,4.],[-4.,4.],[-4.,-4.]];
+    let grass = [[-8., -8.],[8.,-8.],[8.,8.],[-8.,8.],[-8.,-8.]];
+    let veto = [[-2.,-2.],[-1.,-2.],[-1.,-1.],[-2.,-1.],[-2.,-2.]];
+    let line = [[-4.,0.],[4.,0.]];
+    let uncertain = [[2.,-4.],[2.,4.]];
+    let paths = [SurveyedPath { key: 3, points: &line, width_m: 1., finish: PathFinish::Concrete }];
+    let turf = SurveyedTurf { source_sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        bounds: &bounds, areas: vec![(5,&grass)], exclusions: vec![(6,&veto)],
+        uncertain_paths: vec![(7,&uncertain,0.5)] };
+    let grid = Paths::with_turf(f, f, &paths, &[], &[], &[], &turf).unwrap();
+    assert!(grid.has_turf());
+    assert_eq!(grid.ways, [3]);
+    assert_eq!(grid.ordinary_trace_grid().unwrap(), Paths::with_parking(f, f, &paths, &[], &[], &[]).unwrap().bytes.as_slice());
+    let admitted = grid.turf.as_ref().unwrap();
+    assert_eq!(admitted.bounds, bounds);
+    assert_eq!(admitted.areas, [5]);
+    assert_eq!(admitted.exclusions, [6]);
+    assert_eq!(admitted.uncertain_paths, [7]);
+
+    // A malformed optional source leaves the exact ordinary table.
+    let bad = SurveyedTurf { source_sha256: "bad", ..turf };
+    let fallback = Paths::with_turf(f, f, &paths, &[], &[], &[], &bad).unwrap();
+    let base = Paths::with_parking(f, f, &paths, &[], &[], &[]).unwrap();
+    assert!(!fallback.has_turf());
+    assert_eq!(fallback.bytes, base.bytes);
+}
+
+
+#[cfg(test)]
+#[test]
+fn surveyed_turf_gpu_reads_packed_coverage_and_paving_precedence() {
+    let f = LocalFrame::at(eo_data::planet::GeoPos::new(-35.278, 149.1, 0.).unwrap());
+    let bounds = [[-4.,-4.],[4.,-4.],[4.,4.],[-4.,4.],[-4.,-4.]];
+    let grass = [[-8., -8.],[8.,-8.],[8.,8.],[-8.,8.],[-8.,-8.]];
+    let veto = [[-2.,-2.],[-1.,-2.],[-1.,-1.],[-2.,-1.],[-2.,-2.]];
+    let line = [[-4.,0.],[4.,0.]];
+    let uncertain = [[2.,-4.],[2.,4.]];
+    let lot = [[0.,-3.],[1.,-3.],[1.,-2.],[0.,-2.],[0.,-3.]];
+    let paths = [SurveyedPath { key: 3, points: &line, width_m: 1., finish: PathFinish::Concrete }];
+    let turf = SurveyedTurf { source_sha256: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        bounds: &bounds, areas: vec![(5,&grass)], exclusions: vec![(6,&veto)],
+        uncertain_paths: vec![(7,&uncertain,0.5)] };
+    let grid = Paths::with_turf(f, f, &paths, &[], &[], &[(8,&lot)], &turf).unwrap();
+    assert!(grid.has_turf());
+    assert_eq!(grid.parking, [8]);
+    let cases = [[-3.,2.],[0.,0.],[-1.5,-1.5],[2.,3.],[5.,3.],[-4.,2.],
+                 [-3.995,2.],[-3.,-3.],[1.42,3.],[1.5,3.],[0.5,-2.5]];
+    let mut src = query_shader();
+    // The test passes the actual packed rows of each selected cell to the
+    // same shader accessors. This tests the CPU/GPU class encoding too.
+    let packed: [f32; 4] = bytemuck::pod_read_unaligned(&grid.bytes[32..48]);
+    let fmt4 = |v: [f32; 4]| format!("vec4f({:.9e},{:.9e},{:.9e},{:.9e})", v[0],v[1],v[2],v[3]);
+    let origin = Vec2::new(packed[0],packed[1]);
+    let ranges_start = 48 + SIDE*SIDE*8;
+    let mut ranges = Vec::new();
+    let mut cell_ids = Vec::new();
+    let mut rows = Vec::new();
+    for point in cases {
+        let q = ((Vec2::from_array(point) - origin) * packed[2]).floor().as_uvec2();
+        assert!(q.x < SIDE as u32 && q.y < SIDE as u32);
+        let cell = q.y as usize * SIDE + q.x as usize;
+        cell_ids.push(format!("{cell}u"));
+        let at = 48 + cell*8;
+        let [start, count]: [u32; 2] = bytemuck::pod_read_unaligned(&grid.bytes[at..at+8]);
+        ranges.push(format!("vec2u({}u,{count}u)", rows.len()));
+        for i in start..start+count {
+            let at = ranges_start + i as usize * size_of::<Stroke>();
+            let row: Stroke = bytemuck::pod_read_unaligned(&grid.bytes[at..at+size_of::<Stroke>()]);
+            rows.push(format!("GroundStroke({},{})", fmt4(row.ends),fmt4(row.data)));
+        }
+    }
+    assert!(!rows.is_empty());
+    src.push_str(&format!("\nconst CASES = array<vec2f, {}>({});\nconst RANGES = array<vec2u, {}>({});\nconst ROWS = array<GroundStroke, {}>({});\nfn path_grid(table: PathTable) -> vec4f {{ return {}; }}\n",
+        cases.len(), cases.iter().map(|p|format!("vec2f({:.9e},{:.9e})",p[0],p[1])).collect::<Vec<_>>().join(","),
+        ranges.len(), ranges.join(","), rows.len(), rows.join(","), fmt4(packed)));
+    src.push_str(&format!("\nconst CELL_IDS = array<u32, {}>({});\n", cell_ids.len(), cell_ids.join(",")));
+    src.push_str(r#"
+var<private> test_case: u32;
+var<private> cell_matches: bool;
+fn path_east(table: PathTable) -> vec4f { return vec4f(1.,0.,0.,0.); }
+fn path_south(table: PathTable) -> vec4f { return vec4f(0.,0.,1.,0.); }
+fn path_cell(table: PathTable, cell: u32) -> vec2u {
+    cell_matches = cell == CELL_IDS[test_case];
+    return select(vec2u(0u), RANGES[test_case], cell_matches);
+}
+fn path_stroke(table: PathTable, row: u32) -> GroundStroke { return ROWS[row]; }
+@group(0) @binding(0) var<storage, read_write> results: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {
+    test_case = id.x;
+    let p = CASES[id.x];
+    let table = PathTable(0u,0u);
+    let path = path_mask(table,p,0.01,vec4i(3,4,5,6));
+    let turf = path_turf_cover(table,p,0.01);
+    results[id.x * 2u] = vec4f(turf,path.line,path.asphalt,f32(path.layer));
+    let wide = path_turf_cover(table,p,1.);
+    results[id.x * 2u + 1u] = vec4f(wide,select(0.,1.,cell_matches),0.,0.);
+}
+"#);
+    let Some(samples) = crate::metal_energy_tests::read_grid(src, cases.len() as u32, 1) else { return };
+    for i in [0,7,8] { assert!(samples[i][0] > 0.999, "grass {i}: {:?}", samples[i]); }
+    for i in [1,2,3,4,5,9,10] { assert!(samples[i][0] < 1e-4, "veto {i}: {:?}", samples[i]); }
+    assert!((0.45..0.55).contains(&samples[6][0]), "inward scope fade: {:?}",samples[6]);
+    assert!(samples.iter().all(|sample| sample[5] == 1.), "shader cell must address the CPU-packed range");
+    assert!((0.01..0.03).contains(&samples[8][4]), "wide uncertainty fade: {:?}",samples[8]);
+    assert!(samples[1][1] > 0.999, "existing linear finish: {:?}",samples[1]);
+    assert!(samples[10][2] > 0.999, "existing parking finish: {:?}",samples[10]);
+}
+
+
+#[cfg(test)]
+mod turf_v16_cpu {
+    use super::*;
+    use eo_data::planet::GeoPos;
+    use serde_json::Value;
+    use std::collections::BTreeMap;
+
+    type Ring = (u64, Vec<[f64; 2]>);
+    type Line = (u64, Vec<[f64; 2]>, f64, u32);
+    type Road = (u64, Vec<[f64; 2]>, Vec<u64>, bool);
+    type Mask = (u64, u64, bool, Vec<[f64; 2]>);
+    type Unknown = (u64, Vec<[f64; 2]>, f64);
+
+    #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+    struct Coverage {
+        grass: bool,
+        scope: bool,
+        veto: bool,
+        uncertain: bool,
+        line: bool,
+        asphalt: bool,
+    }
+
+    impl Coverage {
+        fn turf(self) -> bool {
+            self.grass && self.scope && !self.veto && !self.uncertain && !self.line && !self.asphalt
+        }
+    }
+
+    // Independent source metric oracle. The renderer's packed rows are
+    // f32; source outlines and query projection remain f64 here.
+    fn segment_distance(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+        let p = glam::DVec2::from_array(p);
+        let a = glam::DVec2::from_array(a);
+        let d = glam::DVec2::from_array(b) - a;
+        let t = ((p - a).dot(d) / d.length_squared().max(1e-16)).clamp(0., 1.);
+        p.distance(a + d * t)
+    }
+
+    fn crossing(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> i32 {
+        if (a[1] > p[1]) == (b[1] > p[1]) { return 0; }
+        let x = a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
+        if x <= p[0] { 0 } else if b[1] > a[1] { 1 } else { -1 }
+    }
+
+    fn ring(p: [f64; 2], pts: &[[f64; 2]], margin: &mut f64) -> bool {
+        let mut crossings = 0;
+        for edge in pts.windows(2) {
+            *margin = (*margin).min(segment_distance(p, edge[0], edge[1]));
+            crossings += crossing(p, edge[0], edge[1]);
+        }
+        crossings != 0
+    }
+
+    fn line(p: [f64; 2], pts: &[[f64; 2]], radius: f64, min_segment_sq: f64, margin: &mut f64) -> bool {
+        let mut covered = false;
+        for e in pts.windows(2) {
+            if glam::DVec2::from_array(e[0]).distance_squared(glam::DVec2::from_array(e[1])) < min_segment_sq {
+                continue;
+            }
+            let d = segment_distance(p, e[0], e[1]) - radius;
+            *margin = (*margin).min(d.abs());
+            covered |= d < 0.;
+        }
+        covered
+    }
+
+    // Private CPU interpretation of the actual packed cell rows, separate
+    // from the source oracle above and the existing GPU query test.
+    struct Cells {
+        grid: [f32; 4],
+        spans: Vec<[u32; 2]>,
+        rows: Vec<Stroke>,
+        max_span: usize,
+    }
+
+    impl Cells {
+        fn read(bytes: &[u8], turf: bool) -> Self {
+            let header_bytes = 48 + 8*SIDE*SIDE;
+            assert!(bytes.len() >= header_bytes);
+            assert_eq!((bytes.len()-header_bytes)%size_of::<Stroke>(),0);
+            let grid: [f32; 4] = bytemuck::pod_read_unaligned(&bytes[32..48]);
+            assert_eq!(grid[3], if turf { 1. } else { 0. });
+            assert!(grid.iter().all(|x| x.is_finite()) && grid[2]>0.);
+            let spans = bytes[48..header_bytes].chunks_exact(8)
+                .map(bytemuck::pod_read_unaligned::<[u32;2]>).collect::<Vec<_>>();
+            let rows = bytes[header_bytes..].chunks_exact(size_of::<Stroke>())
+                .map(bytemuck::pod_read_unaligned::<Stroke>).collect::<Vec<_>>();
+            let mut end = 0usize;
+            let mut max_span = 0;
+            for [start,count] in &spans {
+                assert_eq!(*start as usize,end);
+                assert!(*count as usize<=MAX_PER_CELL);
+                max_span = max_span.max(*count as usize);
+                end += *count as usize;
+                assert!(end<=rows.len());
+            }
+            assert_eq!(end,rows.len());
+            assert!(end<=MAX_REFS);
+            for s in &rows {
+                assert!(s.ends.iter().chain(&s.data).all(|x|x.is_finite()));
+                assert!(s.data[1]>0. && s.data[2].fract()==0.);
+                if s.data[3]==0. {
+                    assert!((0. ..=3.).contains(&s.data[2]) || (turf && s.data[2]==-1.));
+                } else {
+                    let max_class = if turf {4.} else {1.};
+                    assert!((0. ..=max_class).contains(&s.data[2]));
+                }
+            }
+            Self { grid,spans,rows,max_span }
+        }
+
+        fn query(&self,p:[f64;2])->Coverage {
+            let q = ((Vec2::new(p[0] as f32,p[1] as f32)-Vec2::new(self.grid[0],self.grid[1]))*self.grid[2]).floor();
+            if q.min_element()<0. || q.max_element()>=SIDE as f32 { return Default::default(); }
+            let q=q.as_uvec2();
+            let [start,count]=self.spans[q.y as usize*SIDE+q.x as usize];
+            let mut winding=[0.;5];
+            let mut flags=Coverage::default();
+            for s in &self.rows[start as usize..(start+count) as usize] {
+                let a=[s.ends[0] as f64,s.ends[1] as f64];
+                let mut b=[s.ends[2] as f64,s.ends[3] as f64];
+                if s.data[3]==0. {
+                    b[0]+=a[0];b[1]+=a[1];
+                    let hit=segment_distance(p,a,b)<s.data[0] as f64;
+                    if s.data[2]==-1. { flags.uncertain|=hit; } else { flags.line|=hit; }
+                } else {
+                    winding[s.data[2] as usize]+=crossing(p,a,b) as f32*s.data[3];
+                }
+            }
+            flags.asphalt=winding[0]!=0. && winding[1]==0.;
+            flags.grass=winding[2]!=0.; flags.veto=winding[3]!=0.; flags.scope=winding[4]!=0.;
+            flags
+        }
+    }
+
+    #[test]
+    fn regional_turf_v16_combined_grid_retains_all_surveyed_finishes() {
+        let Some(packet)=std::env::var_os("EO_PLANET_TURF_CPU_PACKET") else {
+            eprintln!("SKIP optional combined regional grass CPU packet (run pinned_regional_grass_source_ids_bounds_and_uncertainty first)");
+            return;
+        };
+        let path=std::path::PathBuf::from(packet);
+        assert!(std::fs::metadata(&path).unwrap().len()<=1<<20);
+        let packet:Value=serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(packet["schema"],1);
+        let fixtures=packet["fixtures"].as_array().unwrap();
+        assert_eq!(fixtures.len(),2);
+        let expected=[
+            ("EO_PLANET_CANBERRA","2ee9e536937aa65b2747466864701f06652ce3da8f5f93f5a126fd882bbb5a81",
+             "cc3b056e9246c6b49c3b877e234ae4e309d8b9b96f321b40d2f87d18f796c57f",&[673882179u64][..],&[763515221u64][..],&[545136852u64,701074061][..]),
+            ("EO_PLANET_BERLIN","5d42c9c27fe59b2f3d7ac6b798ea1ec3627396b9ed59740d7d947739c69cdb2a",
+             "b3269376308f8469e8f85a8aa146696d5abc80a400fd669ed8ee944d6b631eea",&[171829341u64,1051153674,1051153675,1091249698][..],&[][..],&[27530600u64,27530706,1051153677,1080016705,1080016706][..]),
+        ];
+        for (packet,(var,revision,source,grass_keys,unknown_keys,rejected_keys)) in fixtures.iter().zip(expected) {
+            assert_eq!(packet["env"],var);
+            assert_eq!(packet["package_sha256"],revision);
+            assert_eq!(packet["source_sha256"],source);
+            let fixture=std::path::PathBuf::from(std::env::var_os(var).expect(var));
+            let manifest_bytes=std::fs::read(&fixture).unwrap();
+            assert_eq!(eo_assets::glb::sha256_hex(&manifest_bytes),revision);
+            let manifest:Value=serde_json::from_slice(&manifest_bytes).unwrap();
+            assert_eq!(manifest["osm"]["sha256"],source);
+            assert_eq!(packet["origin_ll"],serde_json::json!([manifest["osm"]["lat"],manifest["osm"]["lon"]]));
+            assert_eq!(packet["profile"],manifest["osm"]["profile"]);
+            assert_eq!(eo_assets::glb::sha256_hex(&std::fs::read(fixture.with_extension("json")).unwrap()),source);
+            let origin:[f64;2]=serde_json::from_value(packet["origin_ll"].clone()).unwrap();
+            let bounds:Vec<[f64;2]>=serde_json::from_value(packet["bounds"].clone()).unwrap();
+            let paths:Vec<Line>=serde_json::from_value(packet["paths"].clone()).unwrap();
+            let roads:Vec<Road>=serde_json::from_value(packet["roads"].clone()).unwrap();
+            let masks:Vec<Mask>=serde_json::from_value(packet["masks"].clone()).unwrap();
+            let parking:Vec<Ring>=serde_json::from_value(packet["parking"].clone()).unwrap();
+            let grasses:Vec<Ring>=serde_json::from_value(packet["turf"].clone()).unwrap();
+            let vetoes:Vec<Ring>=serde_json::from_value(packet["exclusions"].clone()).unwrap();
+            let unknowns:Vec<Unknown>=serde_json::from_value(packet["unknown"].clone()).unwrap();
+            let rejected:Vec<(u64,String)>=serde_json::from_value(packet["rejected"].clone()).unwrap();
+            assert_eq!(rejected.iter().map(|(id,_)|*id).collect::<Vec<_>>(),rejected_keys);
+            assert!(rejected.iter().all(|(_,reason)|!reason.is_empty()));
+            let frame=LocalFrame::at(GeoPos::new(origin[0],origin[1],0.).unwrap());
+            let lines=paths.iter().map(|(key,pts,width,finish)| SurveyedPath {
+                key:*key,points:pts,width_m:*width,finish:match *finish {
+                    0=>PathFinish::Asphalt,1=>PathFinish::Concrete,2=>PathFinish::Pavers,3=>PathFinish::Gravel,
+                    _=>panic!("unexpected finish {finish}") },
+            }).collect::<Vec<_>>();
+            let areas=roads.iter().map(|(k,r,s,i)|(*k,r.as_slice(),s.as_slice(),*i)).collect::<Vec<_>>();
+            let road_masks=masks.iter().map(|(r,k,i,p)|(*r,*k,*i,p.as_slice())).collect::<Vec<_>>();
+            let lots=parking.iter().map(|(k,r)|(*k,r.as_slice())).collect::<Vec<_>>();
+            let turf=SurveyedTurf {
+                source_sha256:source,bounds:&bounds,
+                areas:grasses.iter().map(|(k,p)|(*k,p.as_slice())).collect(),
+                exclusions:vetoes.iter().map(|(k,p)|(*k,p.as_slice())).collect(),
+                uncertain_paths:unknowns.iter().map(|(k,p,r)|(*k,p.as_slice(),*r)).collect(),
+            };
+            let base=Paths::with_parking(frame,frame,&lines,&areas,&road_masks,&lots).unwrap();
+            let combined=Paths::with_turf(frame,frame,&lines,&areas,&road_masks,&lots,&turf).unwrap();
+            let accepted=combined.turf.as_ref().expect("actual grass and ordinary grid must fit together");
+            assert_eq!(accepted.source_sha256.as_slice(),source.as_bytes());
+            assert_eq!(accepted.bounds.as_slice(),bounds.as_slice());
+            assert_eq!(accepted.areas.as_slice(),grass_keys);
+            assert_eq!(accepted.uncertain_paths.as_slice(),unknown_keys);
+            assert_eq!(combined.ordinary_trace_grid().unwrap(),base.bytes.as_slice());
+            assert_eq!(combined.ways,base.ways);
+            assert_eq!(combined.asphalt,base.asphalt);
+            assert_eq!(combined.masks,base.masks);
+            assert_eq!(combined.parking,base.parking);
+            assert_eq!(combined.sources,base.sources);
+            assert_eq!(combined.finishes,base.finishes);
+            assert_eq!(base.ways,lines.iter().map(|p|p.key).collect::<Vec<_>>());
+            assert_eq!(base.asphalt,areas.iter().map(|a|a.0).collect::<Vec<_>>());
+            assert_eq!(base.masks,road_masks.iter().map(|a|(a.0,a.1,a.2)).collect::<Vec<_>>());
+            assert!(base.parking.is_empty() && lots.is_empty());
+            if var=="EO_PLANET_BERLIN" { assert_eq!(base.asphalt,[375901772]); }
+            let old=Cells::read(&base.bytes,false);
+            let grid=Cells::read(&combined.bytes,true);
+
+            // Grid rows are in survey metres, invariant under a local
+            // frame rebase. Only the two projection vectors may change.
+            let rebase=LocalFrame::at(frame.world([30.,0.,-20.]).geodetic().unwrap());
+            let moved=Paths::with_turf(rebase,frame,&lines,&areas,&road_masks,&lots,&turf).unwrap();
+            assert_eq!(&moved.bytes[32..],&combined.bytes[32..]);
+            let lo= bounds.iter().fold([f64::INFINITY;2],|a,p| [a[0].min(p[0]),a[1].min(p[1])]);
+            let hi= bounds.iter().fold([f64::NEG_INFINITY;2],|a,p| [a[0].max(p[0]),a[1].max(p[1])]);
+            let first=lo.map(|x|((x-1.)*2.).floor() as i32);
+            let end=hi.map(|x|((x+1.)*2.).ceil() as i32);
+            assert!(i64::from(end[0]-first[0])*i64::from(end[1]-first[1])<=200_000);
+            let mut counts=[0usize;8]; // safe, boundary, turf, outside, uncertain, veto, paved line, asphalt
+            let mut witnesses=BTreeMap::<u64,(usize,[f64;2])>::new();
+            for x in first[0]..end[0] {
+                for z in first[1]..end[1] {
+                    let p=[(f64::from(x)+0.5)*0.5,(f64::from(z)+0.5)*0.5];
+                    let mut margin=f64::INFINITY;
+                    let mut source_flags=Coverage::default();
+                    let mut source_ways=Vec::new();
+                    for (key,r) in &grasses {
+                        if ring(p,r,&mut margin) { source_flags.grass=true;source_ways.push(*key); }
+                    }
+                    source_flags.scope=ring(p,&bounds,&mut margin);
+                    for (_,r) in &vetoes { source_flags.veto|=ring(p,r,&mut margin); }
+                    for (_,r,radius) in &unknowns { source_flags.uncertain|=line(p,r,*radius,0.000001,&mut margin); }
+                    for (_,r,w,_) in &paths { source_flags.line|=line(p,r,*w*0.5,0.0001,&mut margin); }
+                    for (_,r,_,_) in &roads { source_flags.asphalt|=ring(p,r,&mut margin); }
+                    for (_,r) in &parking { source_flags.asphalt|=ring(p,r,&mut margin); }
+                    let mut exclusion=0;
+                    for (_,_,inner,r) in &masks {
+                        if ring(p,r,&mut margin) { exclusion+=if *inner {-1} else {1}; }
+                    }
+                    source_flags.asphalt &= exclusion==0;
+
+                    // One-centimetre shared query AA plus a conservative
+                    // centimetre for CPU/f32 endpoint and tie handling.
+                    if margin<=0.02 { counts[1]+=1;continue; }
+                    counts[0]+=1;
+                    let actual=grid.query(p);
+                    let before=old.query(p);
+                    assert_eq!(actual,source_flags,"{var} source/packed cell at {p:?}");
+                    assert_eq!((actual.line,actual.asphalt),(before.line,before.asphalt),"{var} ordinary mask at {p:?}");
+                    if !actual.grass || !actual.scope { counts[3]+=1; }
+                    if actual.uncertain { counts[4]+=1; }
+                    if actual.veto { counts[5]+=1; }
+                    if actual.line { counts[6]+=1; }
+                    if actual.asphalt { counts[7]+=1; }
+                    if actual.turf() {
+                        counts[2]+=1;
+                        assert!(source_flags.turf());
+                        for key in source_ways {
+                            witnesses.entry(key).and_modify(|v|v.0+=1).or_insert((1,p));
+                        }
+                    }
+                }
+            }
+            assert!(counts[0]>0 && counts[3]>0 && counts[2]>0);
+            assert_eq!(witnesses.keys().copied().collect::<Vec<_>>(),grass_keys);
+            eprintln!("{var}: ordinary {} refs/max {}, combined {} refs/max {}, headroom refs {} rows {}, ordinary bytes {}, combined bytes {}, safe {} boundary {} turf {} outside {} uncertainty {} veto {} line {} asphalt {}, positive per way and witness {:?}",old.rows.len(),old.max_span,grid.rows.len(),grid.max_span,MAX_REFS-grid.rows.len(),MAX_PER_CELL-grid.max_span,base.bytes.len(),combined.bytes.len(),counts[0],counts[1],counts[2],counts[3],counts[4],counts[5],counts[6],counts[7],witnesses);
+        }
     }
 }

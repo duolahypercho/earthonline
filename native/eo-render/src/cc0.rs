@@ -2004,6 +2004,7 @@ pub struct Cc0Gpu {
     /// Derived only from the same verified soil and gravel records as the layer table.
     pub(crate) ground_means: OnceLock<[[f32; 3]; 2]>,
     pub(crate) trace_finish_means: OnceLock<[Option<[f32; 4]>; 4]>,
+    pub(crate) turf_finish: OnceLock<([u32; 2], [f32; 4])>,
     pub sampler: wgpu::Sampler,
     /// Requested switches (`RUN_*` without `RUN_ON`).
     options: AtomicU32,
@@ -2084,6 +2085,7 @@ impl Cc0Gpu {
             res: OnceLock::new(),
             ground_means: OnceLock::new(),
             trace_finish_means: OnceLock::new(),
+            turf_finish: OnceLock::new(),
             sampler,
             options: AtomicU32::new(0),
             on: AtomicBool::new(false),

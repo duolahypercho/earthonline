@@ -18,6 +18,19 @@ struct Extract {
     elements: Vec<Element>,
 }
 
+#[derive(Deserialize)]
+struct TurfBoundsExtract {
+    bounds: SurveyBounds,
+}
+
+#[derive(Deserialize)]
+struct SurveyBounds {
+    minlat: f64,
+    maxlat: f64,
+    minlon: f64,
+    maxlon: f64,
+}
+
 #[derive(Clone, Copy, Deserialize)]
 struct Point {
     lat: f64,
@@ -352,6 +365,152 @@ fn read_outline(
 // Surface parking is a direct survey. In particular it supplies neither a
 // centreline nor a road width. Other parking forms and ambiguous grades need
 // different geometry. Accept only the small set of understood qualifiers.
+#[derive(Default)]
+pub(in crate::planet) struct TurfSurvey {
+    pub bounds: [[f64; 2]; 5],
+    pub areas: Vec<(u64, Vec<[f64; 2]>)>,
+    pub exclusions: Vec<(u64, Vec<[f64; 2]>)>,
+    pub uncertain_paths: Vec<(u64, Vec<[f64; 2]>, f64)>,
+    pub rejected: Vec<(u64, &'static str)>,
+}
+
+// Exact complete grass ways in the two bounded OSM API extracts.
+// Decline ambiguous multipolygon members and the Canberra grass way
+// crossed by an unresolved motor road. The selective Bay Area extracts
+// cannot establish grass. Unmeasured footpaths keep an exclusion-only
+// corridor using the existing 32m supported path width envelope.
+type TurfPilot = (&'static [(u64, usize)], &'static [u64], &'static [(u64, &'static str)]);
+
+fn turf_pilot(meta: &eo_assets::region::OsmSource) -> Option<TurfPilot> {
+    use eo_assets::region::OsmProfile;
+    match (meta.sha256.as_str(), meta.profile, [meta.lat, meta.lon]) {
+        ("cc3b056e9246c6b49c3b877e234ae4e309d8b9b96f321b40d2f87d18f796c57f",
+            OsmProfile::Canberra, origin) if origin == [-35.278, 149.1186] =>
+            Some((&[(673882179, 9)], &[763515221], &[
+                (545136852, "unresolved_service_road_and_building_overlap"),
+                (701074061, "narrow_map_clip_and_unmeasured_footpath"),
+            ])),
+        ("b3269376308f8469e8f85a8aa146696d5abc80a400fd669ed8ee944d6b631eea",
+            OsmProfile::Berlin, origin) if origin == [52.52, 13.4055] =>
+            Some((&[(171829341, 10), (1051153674, 28), (1051153675, 35), (1091249698, 28)], &[], &[
+                (27530600, "ambiguous_relation_inner"),
+                (27530706, "ambiguous_relation_inner"),
+                (1051153677, "negligible_map_clip"),
+                (1080016705, "scrub_and_unresolved_footpath"),
+                (1080016706, "scrub_overlap"),
+            ])),
+        _ => None,
+    }
+}
+
+fn positive_turf(tags: &Tags) -> bool {
+    (tag(tags, "landuse") == Some("grass") || tag(tags, "landcover") == Some("grass"))
+        && tag(tags, "area") != Some("no")
+        && tag(tags, "landuse").is_none_or(|v| v == "grass")
+        && tag(tags, "landcover").is_none_or(|v| v == "grass")
+        && tag(tags, "area:highway").is_none_or(|v| v == "traffic_island")
+        && !["building", "building:part", "highway", "waterway", "natural", "amenity", "leisure"]
+            .iter().any(|name| active(tags, name))
+        && tag(tags, "surface").is_none_or(|v| v == "grass")
+        && on_grade(tags)
+}
+
+fn turf_exclusion(tags: &Tags) -> bool {
+    !positive_turf(tags) && (["building", "building:part", "area:highway", "water", "waterway"]
+        .iter().any(|name| active(tags, name))
+        || matches!(tag(tags, "natural"), Some("water" | "wetland" | "scrub" | "wood" | "bare_rock" | "sand"))
+        || matches!(tag(tags, "leisure"), Some("garden" | "pitch" | "playground"))
+        || tag(tags, "amenity") == Some("parking")
+        || matches!(tag(tags, "surface"), Some("asphalt" | "concrete" | "paving_stones" | "sett" | "gravel" | "compacted")))
+}
+
+pub(super) fn turf_survey(
+    bytes: &[u8], meta: &eo_assets::region::OsmSource, frame: LocalFrame,
+) -> Result<TurfSurvey> {
+    let Some((expected, uncertain, rejected)) = turf_pilot(meta) else { return Ok(Default::default()) };
+    ensure!(eo_assets::glb::sha256_hex(bytes) == meta.sha256, "grass source digest");
+    let extract: Extract = serde_json::from_slice(bytes)?;
+    let TurfBoundsExtract { bounds: b } = serde_json::from_slice(bytes)?;
+    ensure!(b.minlat < b.maxlat && b.minlon < b.maxlon, "invalid grass survey bounds");
+    let bounds = [
+        (b.minlat, b.minlon), (b.minlat, b.maxlon), (b.maxlat, b.maxlon),
+        (b.maxlat, b.minlon), (b.minlat, b.minlon),
+    ].map(|(lat, lon)| project(frame, Point { lat, lon }));
+    let bounds: [[f64; 2]; 5] = bounds.into_iter().collect::<Result<Vec<_>>>()?
+        .try_into().map_err(|_| anyhow::anyhow!("grass source bounds"))?;
+    ensure!(simple(&bounds), "invalid grass survey rectangle");
+    let mut nodes = BTreeMap::new();
+    let mut ways = BTreeMap::new();
+    for element in &extract.elements {
+        if element.kind == "node" {
+            let point = Point { lat: element.lat.context("grass latitude")?,
+                                lon: element.lon.context("grass longitude")? };
+            ensure!(nodes.insert(element.id, point).is_none(), "duplicate grass source node");
+        } else if element.kind == "way" {
+            ensure!(ways.insert(element.id, element).is_none(), "duplicate grass source way");
+        }
+    }
+    let membership: Memberships = serde_json::from_slice(bytes)?;
+    let mut member_budget = 65536usize;
+    for relation in &membership.elements {
+        member_budget = member_budget.checked_sub(relation.members.len()).context("grass relation member budget")?;
+        ensure!(!relation.members.iter().any(|m| matches!(m.kind, MemberKind::Way)
+            && expected.iter().any(|(key, _)| *key == m.id)), "ambiguous grass relation membership");
+    }
+    let mut remaining = MAX_ROAD_POINTS;
+    let mut survey = TurfSurvey { bounds, rejected: rejected.to_vec(), ..Default::default() };
+    let mut outlines = Vec::new();
+    for &(key, count) in expected {
+        let w = ways.get(&key).context("missing pinned grass way")?;
+        ensure!(w.nodes.len() == count && positive_turf(&w.tags), "pinned grass way tags/count");
+        let outline = read_outline(w, &nodes, frame, &mut remaining)?;
+        survey.areas.push((key, outline.ring.clone()));
+        outlines.push(outline);
+    }
+    // Only complete conflicting areas need mask rows. Malformed required
+    // outlines decline the optional survey, not the existing ground.
+    for (&key, w) in &ways {
+        if !turf_exclusion(&w.tags) || w.nodes.len() < 4 || w.nodes.first() != w.nodes.last() {
+            continue;
+        }
+        // Avoid imposing polygon simplicity on unrelated areas beyond a
+        // candidate. A potentially intersecting outline still fails closed.
+        let ring = w.nodes.iter().map(|id| {
+            project(frame, *nodes.get(id).context("missing exclusion vertex")?)
+        }).collect::<Result<Vec<_>>>()?;
+        let bounds = |r: &[[f64; 2]]| {
+            r.iter().fold(([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]), |(lo, hi), p|
+                ([lo[0].min(p[0]), lo[1].min(p[1])], [hi[0].max(p[0]), hi[1].max(p[1])]))
+        };
+        let (lo, hi) = bounds(&ring);
+        if !outlines.iter().any(|g| {
+            let (a, b) = bounds(&g.ring);
+            (0..2).all(|i| a[i] <= hi[i] && lo[i] <= b[i])
+        }) {
+            continue;
+        }
+        let outline = read_outline(w, &nodes, frame, &mut remaining)?;
+        if outlines.iter().any(|g| lot_conflict(g, &outline)) {
+            survey.exclusions.push((key, outline.ring));
+        }
+    }
+    for &key in uncertain {
+        let w = ways.get(&key).context("missing pinned unmeasured path")?;
+        ensure!(matches!(tag(&w.tags, "highway"), Some("path" | "footway" | "cycleway"))
+            && on_grade(&w.tags) && width(&w.tags).is_none() && w.geometry.is_none()
+            && (2..=MAX_WAY_POINTS.min(remaining)).contains(&w.nodes.len()),
+            "pinned unresolved path");
+        remaining -= w.nodes.len();
+        let points = w.nodes.iter().map(|id| {
+            project(frame, *nodes.get(id).context("missing unresolved path node")?)
+        }).collect::<Result<Vec<_>>>()?;
+        // Keep the previous substrate in the uncertainty envelope. No road
+        // width, drivable geometry or surface material is created.
+        survey.uncertain_paths.push((key, points, 16.));
+    }
+    Ok(survey)
+}
+
 fn explicit_lot(t: &Tags) -> bool {
     tag(t, "amenity") == Some("parking")
         && tag(t, "parking") == Some("surface")
@@ -1451,4 +1610,101 @@ mod tests {
         assert!(parse(&total).is_err());
         Ok(())
     }
+}
+
+
+#[cfg(test)]
+#[test]
+fn derived_canberra_footprints_do_not_claim_grass_source() {
+    use eo_assets::region::{OsmProfile, OsmSource};
+    let bytes = include_bytes!("../../tests/osm-derived/v1/canberra.json");
+    let mut meta = OsmSource {
+        lat: -35.278, lon: 149.1186, sha256: eo_assets::glb::sha256_hex(bytes),
+        profile: OsmProfile::Canberra, neighborhood: false, graded_roofs: None,
+        footways: true, furniture_sha256: None,
+    };
+    assert!(turf_survey(bytes, &meta, meta.frame().unwrap()).unwrap().areas.is_empty());
+    meta.sha256 = "cc3b056e9246c6b49c3b877e234ae4e309d8b9b96f321b40d2f87d18f796c57f".into();
+    assert!(turf_survey(bytes, &meta, meta.frame().unwrap()).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn pinned_regional_grass_source_ids_bounds_and_uncertainty() -> Result<()> {
+    use eo_assets::region::Package;
+    let fixtures: [(&str, &str, &[u64], &[u64], &[u64]); 2] = [
+        ("EO_PLANET_CANBERRA",
+         "2ee9e536937aa65b2747466864701f06652ce3da8f5f93f5a126fd882bbb5a81",
+         &[673882179], &[763515221], &[545136852, 701074061]),
+        ("EO_PLANET_BERLIN",
+         "5d42c9c27fe59b2f3d7ac6b798ea1ec3627396b9ed59740d7d947739c69cdb2a",
+         &[171829341, 1051153674, 1051153675, 1091249698], &[],
+         &[27530600, 27530706, 1051153677, 1080016705, 1080016706]),
+    ];
+    let packet_path = std::env::var_os("EO_PLANET_TURF_CPU_PACKET").map(std::path::PathBuf::from);
+    let mut packets = Vec::new();
+    for (var, revision, areas, uncertain, rejected) in fixtures {
+        let Some(path) = std::env::var_os(var).map(std::path::PathBuf::from) else {
+            eprintln!("SKIP optional pinned grass source {var}");
+            continue;
+        };
+        let root = eo_data::DataPaths::discover()?.repo_root;
+        let package = Package::open(&root, &path)?;
+        let digest: String = package.revision.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(digest, revision, "{var} must reference the v16 package");
+        let source = package.osm.as_ref().context("missing pinned grass source")?;
+        let bytes = std::fs::read(path.with_extension("json"))?;
+        let survey = turf_survey(&bytes, source, source.frame()?)?;
+        assert_eq!(survey.areas.iter().map(|(key, _)| *key).collect::<Vec<_>>(), areas);
+        assert_eq!(survey.uncertain_paths.iter().map(|(key, _, _)| *key).collect::<Vec<_>>(), uncertain);
+        assert_eq!(survey.rejected.iter().map(|(key, _)| *key).collect::<Vec<_>>(), rejected);
+        assert!(survey.uncertain_paths.iter().all(|(_, points, limit)| points.len() >= 2 && *limit == 16.));
+        assert_eq!(survey.bounds.first(), survey.bounds.last());
+        assert!(simple(&survey.bounds));
+        assert!(turf_survey(b"{}", source, source.frame()?).is_err());
+        eprintln!("{var}: source {}, bounds {:?}, areas {:?}, rejected {:?}, uncertainty {:?}",
+            source.sha256, survey.bounds, areas, survey.rejected, uncertain);
+        if packet_path.is_some() {
+            // The same authenticated package, native Catalog and physical
+            // finish selection that feed Cook::cook_for. The neutral
+            // packet contains only the already decoded survey records.
+            let catalog = super::Catalog::open_for_surveys_with_turf(
+                &path, source, true, true, true, true,
+            )?;
+            let native_turf = catalog.turf();
+            assert_eq!(native_turf.bounds, survey.bounds);
+            assert_eq!(native_turf.areas, survey.areas);
+            assert_eq!(native_turf.exclusions, survey.exclusions);
+            assert_eq!(native_turf.uncertain_paths, survey.uncertain_paths);
+            assert_eq!(native_turf.rejected, survey.rejected);
+            let paths = catalog.footways().iter().filter_map(super::super::regional_path)
+                .map(|p| (p.key, p.points, p.width_m, p.finish as u32)).collect::<Vec<_>>();
+            let roads = catalog.asphalt_areas().iter()
+                .map(|a| (a.key, a.ring.as_slice(), a.sources.as_slice(), a.inferred))
+                .collect::<Vec<_>>();
+            let masks = catalog.road_masks().iter()
+                .map(|m| (m.relation, m.way, m.inner, m.ring.as_slice())).collect::<Vec<_>>();
+            let parking = catalog.parking_areas().iter()
+                .map(|a| (a.key, a.ring.as_slice())).collect::<Vec<_>>();
+            packets.push(serde_json::json!({
+                "env": var, "package_sha256": revision, "source_sha256": source.sha256,
+                "origin_ll": [source.lat, source.lon], "profile":source.profile,
+                "paths":paths, "roads":roads,"masks":masks,"parking":parking,
+                "bounds":native_turf.bounds,"turf":native_turf.areas,
+                "exclusions":native_turf.exclusions,"unknown":native_turf.uncertain_paths,
+                "rejected":native_turf.rejected
+            }));
+        }
+    }
+    if let Some(path) = packet_path {
+        ensure!(packets.len() == fixtures.len(), "combined grass CPU packet requires both v16 fixtures");
+        ensure!(path.is_absolute(), "combined grass CPU packet needs an absolute scratch path");
+        let root = eo_data::DataPaths::discover()?.repo_root.canonicalize()?;
+        let parent = path.parent().context("combined grass CPU packet parent")?.canonicalize()?;
+        ensure!(!parent.starts_with(&root), "combined grass CPU packet belongs outside the repository");
+        let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
+        serde_json::to_writer(file, &serde_json::json!({"schema":1,"fixtures":packets}))?;
+        eprintln!("Combined regional grass CPU packet written to {}", path.display());
+    }
+    Ok(())
 }

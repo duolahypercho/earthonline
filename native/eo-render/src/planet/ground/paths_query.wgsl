@@ -48,6 +48,9 @@ fn path_mask(table: PathTable, uv_m: vec2f, aa: f32, layers: vec4i) -> PathMask 
     var mask_d2 = aa * aa;
     for (var j = 0u; j < span.y; j++) {
         let s = path_stroke(table, span.x + j);
+        if (grid.w != 0. && (s.data.z < 0. || (s.data.w != 0. && s.data.z >= 2.))) {
+            continue;
+        }
         let a = uv_m - s.ends.xy;
         if (s.data.w != 0.) {
             // Area records carry absolute endpoints. The half-open crossing
@@ -83,4 +86,53 @@ fn path_mask(table: PathTable, uv_m: vec2f, aa: f32, layers: vec4i) -> PathMask 
             * smoothstep(0., aa, sqrt(mask_d2));
     }
     return out;
+}
+
+
+// Positive grass on the read-only material grid. Scope and positive rings
+// feather inward only. Any overlap with an explicit ground finish or an
+// exclusion stays with the existing ground, even when that scan is missing.
+fn path_turf_cover(table: PathTable, uv_m: vec2f, requested_aa: f32) -> f32 {
+    let grid = path_grid(table);
+    if (grid.w != 1.) { return 0.; }
+    let cell = floor((uv_m - grid.xy) * grid.z);
+    if (any(cell < vec2f(0.)) || any(cell >= vec2f(f32(PATH_SIDE)))) { return 0.; }
+    let span = path_cell(table, u32(cell.y) * PATH_SIDE + u32(cell.x));
+    let aa = clamp(requested_aa, 0.01, 1.);
+    // asphalt, asphalt veto, grass, grass veto, source survey clip
+    var winding: array<f32, 5>;
+    var edge: array<f32, 5>;
+    for (var i = 0u; i < 5u; i++) { edge[i] = aa * aa; }
+    var blocked = 0.;
+    for (var j = 0u; j < span.y; j++) {
+        let s = path_stroke(table, span.x + j);
+        let p = uv_m - s.ends.xy;
+        if (s.data.w == 0.) {
+            // Existing measured lines and exclusion-only uncertain lines.
+            let t = clamp(dot(p, s.ends.zw) * s.data.y, 0., 1.);
+            let distance = length(p - s.ends.zw * t);
+            blocked = max(blocked, 1. - smoothstep(s.data.x, s.data.x + aa, distance));
+            continue;
+        }
+        let kind = u32(s.data.z);
+        if (kind >= 5u) { return 0.; }
+        let d = s.ends.zw - s.ends.xy;
+        let delta = p - d * clamp(dot(p, d) * s.data.y, 0., 1.);
+        edge[kind] = min(edge[kind], dot(delta, delta));
+        if ((s.ends.y > uv_m.y) != (s.ends.w > uv_m.y)) {
+            let cross_z = d.x * p.y - d.y * p.x;
+            if ((cross_z > 0.) == (d.y > 0.)) {
+                winding[kind] += s.data.w * sign(d.y);
+            }
+        }
+    }
+    if (winding[2] == 0. || winding[3] != 0. || winding[4] == 0.) { return 0.; }
+    // Existing asphalt eligibility and its anti-aliased boundary take
+    // precedence independent of the layer IDs currently available.
+    if (winding[1] == 0.) {
+        blocked = max(blocked, smoothstep(-aa, aa, select(-1., 1., winding[0] != 0.) * sqrt(edge[0]))
+            * smoothstep(0., aa, sqrt(edge[1])));
+    }
+    let inner = min(sqrt(edge[2]), min(sqrt(edge[3]), sqrt(edge[4])));
+    return smoothstep(0., aa, inner) * (1. - blocked);
 }

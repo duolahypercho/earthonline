@@ -63,6 +63,7 @@ pub struct Options {
     pub footways: bool,
     pub cover: bool,
     pub parking: bool,
+    pub turf: bool,
     pub furniture: bool,
 }
 
@@ -73,6 +74,11 @@ impl Options {
         } else {
             self.more_packages.push(file);
         }
+    }
+
+    // Without the surveyed paving, an unbound path could read as lawn.
+    pub(crate) fn surveyed_turf(&self) -> bool {
+        self.turf && self.surface_detail && self.footways && self.cover
     }
 
     pub fn enabled(&self, fly: bool) -> bool {
@@ -126,6 +132,7 @@ struct Cook {
     footways: bool,
     cover: bool,
     parking: bool,
+    turf: bool,
     furniture: bool,
     stream: Stream,
     package: Option<Package>,
@@ -178,7 +185,10 @@ impl Cook {
             .map(|p| Package::open(&paths.repo_root, p))
             .transpose()?;
         let osm = match (path, package.as_ref().and_then(|p| p.osm.as_ref())) {
-            (Some(file), Some(source)) => Some(osm::Catalog::open_for_surveys(file, source, options.furniture, options.cover, options.parking)?),
+            (Some(file), Some(source)) => Some(osm::Catalog::open_for_surveys_with_turf(
+                file, source, options.furniture, options.cover, options.parking,
+                options.surveyed_turf() && source.footways,
+            )?),
             _ => None,
         };
         if let Some(p) = &package {
@@ -191,6 +201,7 @@ impl Cook {
             footways: options.footways,
             cover: options.cover,
             parking: options.parking,
+            turf: options.surveyed_turf(),
             furniture: options.furniture,
             stream,
             package,
@@ -337,17 +348,36 @@ impl Cook {
                 let expected = paths.len();
                 let masks = if self.cover { catalog.road_masks() } else { &[] };
                 let lots = if self.parking { catalog.parking_areas() } else { &[] };
-                let detailed = detailed.with_surveyed_finishes_masks_and_parking(
-                    source.frame()?,
-                    paths,
-                    areas.iter().map(|a| {
-                        (a.key, a.ring.as_slice(), a.sources.as_slice(), a.inferred)
-                    }).collect(),
-                    masks.iter().map(|m| {
-                        (m.relation, m.way, m.inner, m.ring.as_slice())
-                    }).collect(),
-                    lots.iter().map(|a| (a.key, a.ring.as_slice())).collect(),
-                );
+                let survey = source.frame()?;
+                let roads = areas.iter().map(|a| {
+                    (a.key, a.ring.as_slice(), a.sources.as_slice(), a.inferred)
+                }).collect();
+                let exclusions = masks.iter().map(|m| {
+                    (m.relation, m.way, m.inner, m.ring.as_slice())
+                }).collect();
+                let parking = lots.iter().map(|a| (a.key, a.ring.as_slice())).collect();
+                let grass = catalog.turf();
+                let detailed = if self.turf && !grass.areas.is_empty() {
+                    let ground = eo_render::planet::SurveyedTurf {
+                        source_sha256: &source.sha256,
+                        bounds: &grass.bounds,
+                        areas: grass.areas.iter().map(|(k, p)| (*k, p.as_slice())).collect(),
+                        exclusions: grass.exclusions.iter().map(|(k, p)| (*k, p.as_slice())).collect(),
+                        uncertain_paths: grass.uncertain_paths.iter()
+                            .map(|(k, p, r)| (*k, p.as_slice(), *r)).collect(),
+                    };
+                    let cut = detailed.with_surveyed_turf(
+                        survey, paths, roads, exclusions, parking, ground,
+                    );
+                    if cut.surveyed_turf_ways().len() != grass.areas.len() {
+                        eprintln!("planet: declined grass survey, preserving existing ground finishes");
+                    }
+                    cut
+                } else {
+                    detailed.with_surveyed_finishes_masks_and_parking(
+                        survey, paths, roads, exclusions, parking,
+                    )
+                };
                 if detailed.surveyed_asphalt_parking().len() != lots.len() {
                     eprintln!("planet: {} surveyed parking areas failed geometry or grid admission", lots.len());
                 }

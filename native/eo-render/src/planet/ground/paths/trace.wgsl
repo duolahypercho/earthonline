@@ -32,16 +32,22 @@ fn rt_terrain_finish(ids: vec3u, p0: vec3f, p1: vec3f, p2: vec3f, bary: vec2f, e
     let end = arrayLength(&rt_idx);
     if (end < RT_PATH_TRAILER + RT_PATH_MEANS) { return out; }
     let footer = end - RT_PATH_TRAILER;
-    if (rt_idx[footer] != RT_PATH_MAGIC || rt_idx[footer + 1u] != RT_PATH_VERSION) { return out; }
+    if (rt_idx[footer] != RT_PATH_MAGIC) { return out; }
+    let version = rt_idx[footer + 1u];
+    let turf_version = version == RT_PATH_TURF_VERSION;
+    if (version != RT_PATH_VERSION && !turf_version) { return out; }
+    let mean_words = select(RT_PATH_MEANS, RT_PATH_TURF_MEANS, turf_version);
+    if (footer < mean_words) { return out; }
     let heights = rt_idx[footer + 2u];
     let vertex_count = rt_idx[footer + 3u];
     let grid_words = rt_idx[footer + 4u];
-    let means_at = footer - RT_PATH_MEANS;
+    let means_at = footer - mean_words;
     if (heights > means_at || vertex_count > means_at - heights || any(ids >= vec3u(vertex_count))) { return out; }
     let grid_at = heights + vertex_count;
     if (grid_words != means_at - grid_at || grid_words < RT_PATH_GRID_FIXED) { return out; }
     let row_words = grid_words - RT_PATH_GRID_FIXED;
     if (row_words % 8u != 0u || row_words / 8u > PATH_MAX_REFS) { return out; }
+    if (bitcast<f32>(rt_idx[grid_at + 11u]) != select(0., 1., turf_version)) { return out; }
 
     let layers = vec4i(
         select(-1, 0, bitcast<f32>(rt_idx[means_at + 3u]) > 0.),
@@ -49,7 +55,13 @@ fn rt_terrain_finish(ids: vec3u, p0: vec3f, p1: vec3f, p2: vec3f, bary: vec2f, e
         select(-1, 2, bitcast<f32>(rt_idx[means_at + 11u]) > 0.),
         select(-1, 3, bitcast<f32>(rt_idx[means_at + 15u]) > 0.)
     );
-    if (all(layers < vec4i(0))) { return out; }
+    var turf_mean = vec4f(0.);
+    if (turf_version) {
+        turf_mean = rt_path_vec4(means_at + RT_PATH_MEANS);
+    }
+    let has_turf = turf_version && all(turf_mean.xyz >= vec3f(0.001))
+        && all(turf_mean.xyz <= vec3f(1.)) && turf_mean.w >= 0.001 && turf_mean.w <= 1.;
+    if (all(layers < vec4i(0)) && !has_turf) { return out; }
 
     // Interpolate the resident terrain chord and its stitched MSL mask.
     // Neither the ray's start nor the tangent-frame Y is a survey height.
@@ -79,6 +91,17 @@ fn rt_terrain_finish(ids: vec3u, p0: vec3f, p1: vec3f, p2: vec3f, bary: vec2f, e
     } else if (mask.layer >= 0) {
         out.mean = rt_path_vec4(means_at + 4u * u32(mask.layer));
         out.cover = fade * mask.line;
+    }
+    if (has_turf) {
+        let turf_cover = path_turf_cover(table, uv_m, 0.01);
+        if (turf_cover > 0.) {
+            // Apply the same order as the primary finish: existing pavement
+            // lies above turf; a single geometric fade applies to both.
+            let ordinary = clamp(out.cover / fade, 0., 1.);
+            let combined = ordinary + (1. - ordinary) * turf_cover;
+            out.mean = mix(turf_mean, out.mean, ordinary / max(1e-6, combined));
+            out.cover = fade * combined;
+        }
     }
     return out;
 }

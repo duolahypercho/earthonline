@@ -73,6 +73,7 @@ pub(super) struct Catalog {
     asphalt: RoadCover,
     parking: Vec<ParkingArea>,
     benches: Vec<bench::Bench>,
+    turf: footways::TurfSurvey,
 }
 
 const LIMIT: u64 = 16 * 1024 * 1024;
@@ -154,6 +155,12 @@ impl Catalog {
     pub(super) fn open_for_surveys(
         path: &Path, meta: &OsmSource, furniture: bool, cover: bool, parking: bool,
     ) -> Result<Self> {
+        Self::open_for_surveys_with_turf(path, meta, furniture, cover, parking, false)
+    }
+
+    pub(super) fn open_for_surveys_with_turf(
+        path: &Path, meta: &OsmSource, furniture: bool, cover: bool, parking: bool, turf: bool,
+    ) -> Result<Self> {
         let mut bytes = Vec::new();
         source_file(path)?.take(LIMIT + 1).read_to_end(&mut bytes)?;
         ensure!(
@@ -176,6 +183,14 @@ impl Catalog {
             let (paths, seats, roads) =
                 footways::survey_with_cover(&bytes, frame, meta.footways, furniture, cover)?;
             (paths, seats, roads, Vec::new())
+        } else {
+            Default::default()
+        };
+        let turf = if turf {
+            footways::turf_survey(&bytes, meta, frame).unwrap_or_else(|err| {
+                eprintln!("planet: skipping optional grass survey: {err}");
+                Default::default()
+            })
         } else {
             Default::default()
         };
@@ -266,6 +281,7 @@ impl Catalog {
             asphalt,
             parking,
             benches,
+            turf,
         })
     }
 
@@ -306,6 +322,10 @@ impl Catalog {
 
     pub(super) fn road_masks(&self) -> &[RoadMask] {
         &self.asphalt.masks
+    }
+
+    pub(super) fn turf(&self) -> &footways::TurfSurvey {
+        &self.turf
     }
 
     pub(super) fn footways(&self) -> &[Footway] {

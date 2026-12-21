@@ -111,6 +111,8 @@ fn verify_high_route(graded: bool) -> Result<()> {
     ensure!(!route.more_packages.is_empty());
     ensure!(route.cover == crate::last_switch_in(&raw, "planet-cover").unwrap_or(false));
     ensure!(route.parking == crate::last_switch_in(&raw, "planet-parking").unwrap_or(false));
+    ensure!(route.turf == crate::last_switch_in(&raw, "planet-turf").unwrap_or(false));
+    ensure!(!route.turf || route.surveyed_turf(), "turf requires detail, footways and road coverage");
     if let Some(on) = crate::last_switch_in(&raw, "planet-footways") {
         ensure!(route.footways == on);
     }

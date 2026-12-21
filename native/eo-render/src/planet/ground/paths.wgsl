@@ -9,8 +9,7 @@ struct PathSample {
     cover: f32,
 }
 
-fn path_sample(point: vec3f, dx: vec3f, dy: vec3f, height: f32) -> PathSample {
-    var out: PathSample;
+fn path_sample(point: vec3f, dx: vec3f, dy: vec3f, height: f32, distance_m: f32) -> PathSample {
     let plane = mat2x3f(ground_paths.east.xyz, ground_paths.south.xyz);
     let to_sea = 1. / (1. + height / 6371000.);
     let table = PathTable(0u, 0u);
@@ -19,6 +18,29 @@ fn path_sample(point: vec3f, dx: vec3f, dy: vec3f, height: f32) -> PathSample {
     let dv = (transpose(plane) * dy) * to_sea;
     let aa = clamp(0.5 * max(length(du), length(dv)), 0.01, 1.);
     let weights = path_mask(table, uv_m, aa, path_layers);
+    let paved = path_paving(uv_m, du, dv, plane, weights);
+    // SURVEYED_TURF_BEGIN
+    if (paved.cover < 1. && cc0_on(GROUND_TURF)) {
+        let grass = path_turf_cover(table, uv_m, aa);
+        if (grass > 0.) {
+            let t = cc0_sward_material(uv_m, du, dv, max(length(dx), length(dy)),
+                distance_m, GROUND_LUSH, GROUND_WORN, 1., 0.);
+            let nz = sqrt(max(1. - dot(t.n, t.n), 0.04));
+            let slope = plane * (t.n * vec2f(1., -1.)) / nz;
+            // One geometric fade for both layers. Keep the measured path
+            // above the grass, including at a partially covered edge.
+            let cover = paved.cover + (1. - paved.cover) * grass;
+            let w = paved.cover / max(1e-6, cover);
+            return PathSample(mix(t.alb.rgb, paved.albedo, w), mix(slope, paved.slope, w),
+                mix(t.rough, paved.rough, w), mix(t.ao, paved.ao, w), cover);
+        }
+    }
+    // SURVEYED_TURF_END
+    return paved;
+}
+
+fn path_paving(uv_m: vec2f, du: vec2f, dv: vec2f, plane: mat2x3f, weights: PathMask) -> PathSample {
+    var out: PathSample;
     let layer = weights.layer;
     // Keep the linear finish above the pavement. Only the subpixel fringe
     // needs both taps. Missing scan IDs leave the original terrain intact.

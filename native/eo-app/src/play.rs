@@ -1268,6 +1268,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--planet-trace-finishes" | "--no-planet-trace-finishes" => {}
             "--planet-cover" | "--no-planet-cover" => o.planet.cover = s == "--planet-cover",
             "--planet-parking" | "--no-planet-parking" => o.planet.parking = s == "--planet-parking",
+            "--planet-turf" | "--no-planet-turf" => o.planet.turf = s == "--planet-turf",
             "--planet-footways" | "--no-planet-footways" => o.planet.footways = s == "--planet-footways",
             "--planet-furniture" | "--no-planet-furniture" => o.planet.furniture = s == "--planet-furniture",
             "--no-planet" => o.planet.off = true,
@@ -8785,6 +8786,15 @@ mod play_defaults_tests {
         let lots = read(&["--play","--planet","--no-planet-parking","--planet-parking"]);
         assert!(lots.parking && !lots.cover && !lots.footways && !lots.surface_detail);
         assert!(!read(&["--play","--planet","--planet-parking","--no-planet-parking"]).parking);
+        assert!(!live.turf);
+        let mut args = vec!["--play", "--planet", "--planet-surface-detail", "--planet-footways",
+            "--planet-cover", "--no-planet-turf", "--planet-turf"];
+        assert!(read(&args).surveyed_turf());
+        for off in ["--no-planet-turf", "--no-planet-footways", "--no-planet-cover", "--no-planet-surface-detail"] {
+            args.push(off);
+            assert!(!read(&args).surveyed_turf(), "{off}");
+            args.pop();
+        }
         assert!(!live.footways);
         assert!(read(&["--play","--planet","--no-planet-footways","--planet-footways"]).footways);
         assert!(!read(&["--play","--planet","--planet-footways","--no-planet-footways"]).footways);

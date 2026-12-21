@@ -455,6 +455,15 @@ collision mesh. Existing roads and paths have priority on overflow.
 `--no-planet-parking` restores the previous finish. With all three
 survey switches off, the grid is unbound.
 
+`--planet-turf` uses the shared clump sward for verified grass in the
+Canberra and Berlin footway surveys. Enable `--planet-surface-detail`,
+`--planet-footways`, `--planet-cover` and `--clump-sward`. Paths and
+paving take precedence. Missing survey coverage or unavailable sward
+layers leave the existing ground in place. Where regional finish tracing
+is active, a ray uses the same mask with a linear mean of the two plates.
+If that mask does not fit, the ground keeps its prior finish too.
+`--no-planet-turf` restores the earlier ground and ray behavior.
+
 Append `furniture` to pin the four-seat bench model in the same v2 cook.
 Use `--planet-furniture` to load up to 32 public benches beside resident
 buildings, within the existing regional mesh and trace limits. The
@@ -2473,6 +2482,7 @@ online, and crate-level kill switches.
 | Surveyed regional paths (`--planet-footways`) | `--no-planet-footways` |
 | Mapped regional road outlines (`--planet-cover`) | `--no-planet-cover` |
 | Surveyed regional asphalt parking (`--planet-parking`) | `--no-planet-parking` |
+| Surveyed regional grass (`--planet-turf`) | `--no-planet-turf` |
 | Surveyed regional benches (`--planet-furniture`) | `--no-planet-furniture` |
 | Regional lighting (`--planet-lumen`) | `--no-planet-lumen` |
 | Regional kit clusters (`--planet-clusters`) | `--no-planet-clusters` |

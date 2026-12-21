@@ -3364,25 +3364,6 @@ fn cc0_grass_cascade(world: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>, l: i32, o
 }
 
 // sf:CLUMP_SWARD+
-// Direct raw 4K PBR sampler for the patchy-sward UV4K layers (`clump-sward/{lush,worn,mulch}`):
-// preserves per-pixel patchy albedo (live green tufts vs dry straw vs bare sandy-loam soil vs
-// shredded wood-chip bark mulch), OpenGL +Y tangent normals, root/chip AO, and true per-substrate
-// roughness (0.56-0.70 satin tufts vs 0.92-0.97 matte soil/mulch) across 0..350 m without tiling.
-fn cc0_clump_sward_oct(world: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>, l: i32, tile_m: f32, ang: f32, off: vec2<f32>) -> Cc0Tap {
-    let inv = 1.0 / tile_m;
-    let c = cos(ang);
-    let sn = sin(ang);
-    let uv = cs_pbr_oct_uv(world.xz, tile_m, ang, off);
-    let gx0 = dpx.xz * inv;
-    let gy0 = dpy.xz * inv;
-    let gx = vec2<f32>(gx0.x * c - gx0.y * sn, gx0.x * sn + gx0.y * c);
-    let gy = vec2<f32>(gy0.x * c - gy0.y * sn, gy0.x * sn + gy0.y * c);
-    var t = cc0_tap(uv, gx, gy, l);
-    // Rotate OpenGL tangent normal back into world-aligned (+X, +Z) tangent frame.
-    t.n = vec2<f32>(t.n.x * c + t.n.y * sn, -t.n.x * sn + t.n.y * c);
-    return t;
-}
-
 // Lightweight isotropic 4K cover-only lookup (albedo + RHM.x at lod 1.0, skipping normal &
 // anisotropic fetches) for fast sun-aligned clump cast shadows on exposed bare-dirt pockets.
 fn cc0_clump_sward_cover(world: vec3<f32>, l: i32, tile_m: f32, ang: f32, off: vec2<f32>) -> f32 {
@@ -3392,20 +3373,52 @@ fn cc0_clump_sward_cover(world: vec3<f32>, l: i32, tile_m: f32, ang: f32, off: v
     return cs_classify_pbr(alb, rough).grass_cover;
 }
 
-fn cc0_clump_sward_tap(world: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>, l: i32, tile_m: f32, off: f32) -> Cc0Tap {
-    let dist = distance(frame.cam_pos.xyz, world);
+// City keeps the full chart and grain policy. Surveyed ground supplies its
+// own cc0_sward_scan adapter for direct, pooled and virtual ground taps.
+fn cc0_sward_scan(uv: vec2f, gx: vec2f, gy: vec2f, layer: i32) -> Cc0Tap {
+    return cc0_tap(uv, gx, gy, layer);
+}
+
+// SHARED_SWARD_PBR_BEGIN
+// Both charts supply metres in the east/south plane and unscaled pixel
+// gradients. cc0_sward_scan applies the mip bias once. The returned tangent
+// normal retains OpenGL +Y. The caller maps that axis onto north.
+// Direct raw 4K PBR sampler for the patchy-sward UV4K layers (`clump-sward/{lush,worn,mulch}`):
+// preserves per-pixel patchy albedo (live green tufts vs dry straw vs bare sandy-loam soil vs
+// shredded wood-chip bark mulch), OpenGL +Y tangent normals, root/chip AO, and true per-substrate
+// roughness (0.56-0.70 satin tufts vs 0.92-0.97 matte soil/mulch) across 0..350 m without tiling.
+fn cc0_clump_sward_oct(
+    p: vec2f, du: vec2f, dv: vec2f, l: i32, tile_m: f32, ang: f32, off: vec2f,
+) -> Cc0Tap {
+    let inv = 1.0 / tile_m;
+    let c = cos(ang);
+    let sn = sin(ang);
+    let uv = cs_pbr_oct_uv(p, tile_m, ang, off);
+    let gx0 = du * inv;
+    let gy0 = dv * inv;
+    let gx = vec2<f32>(gx0.x * c - gx0.y * sn, gx0.x * sn + gx0.y * c);
+    let gy = vec2<f32>(gy0.x * c - gy0.y * sn, gy0.x * sn + gy0.y * c);
+    var t = cc0_sward_scan(uv, gx, gy, l);
+    // Undo the octave rotation in the original tangent frame.
+    t.n = vec2<f32>(t.n.x * c + t.n.y * sn, -t.n.x * sn + t.n.y * c);
+    return t;
+}
+
+fn cc0_sward_chart_tap(
+    p: vec2f, du: vec2f, dv: vec2f, l: i32, tile_m: f32, off: f32, dist: f32,
+) -> Cc0Tap {
     var t: Cc0Tap;
     if (cc0_on(CC0_RUN_TILING)) {
         // Shared bit-for-bit dual-phase patch weight (`smoothstep(0.41, 0.59, n)`): skip the
         // zero-weight octave on ~84% of pixels for ~2x lower 4K texture bandwidth with identical output.
-        let w = cs_pbr_blend_w(world.xz, tile_m, off);
+        let w = cs_pbr_blend_w(p, tile_m, off);
         if (w <= 0.001) {
-            t = cc0_clump_sward_oct(world, dpx, dpy, l, tile_m, off * 1.31, vec2<f32>(off * 0.37, off * 0.71));
+            t = cc0_clump_sward_oct(p, du, dv, l, tile_m, off * 1.31, vec2<f32>(off * 0.37, off * 0.71));
         } else if (w >= 0.999) {
-            t = cc0_clump_sward_oct(world, dpx, dpy, l, tile_m * 1.23, off * 1.31 + 0.68, vec2<f32>(off * 0.37 + 0.43, off * 0.71 + 0.29));
+            t = cc0_clump_sward_oct(p, du, dv, l, tile_m * 1.23, off * 1.31 + 0.68, vec2<f32>(off * 0.37 + 0.43, off * 0.71 + 0.29));
         } else {
-            t = cc0_clump_sward_oct(world, dpx, dpy, l, tile_m, off * 1.31, vec2<f32>(off * 0.37, off * 0.71));
-            let t2 = cc0_clump_sward_oct(world, dpx, dpy, l, tile_m * 1.23, off * 1.31 + 0.68, vec2<f32>(off * 0.37 + 0.43, off * 0.71 + 0.29));
+            t = cc0_clump_sward_oct(p, du, dv, l, tile_m, off * 1.31, vec2<f32>(off * 0.37, off * 0.71));
+            let t2 = cc0_clump_sward_oct(p, du, dv, l, tile_m * 1.23, off * 1.31 + 0.68, vec2<f32>(off * 0.37 + 0.43, off * 0.71 + 0.29));
             let an = inverseSqrt(max((1.0 - w) * (1.0 - w) + w * w, 0.5));
             t.alb = vec4<f32>(mix(t.alb.rgb, t2.alb.rgb, w), 1.0);
             t.n = clamp(mix(t.n, t2.n, w) * an, vec2<f32>(-0.88), vec2<f32>(0.88));
@@ -3413,18 +3426,68 @@ fn cc0_clump_sward_tap(world: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>, l: i32,
             t.ao = clamp(mix(t.ao, t2.ao, w), 0.28, 1.0);
         }
     } else {
-        t = cc0_clump_sward_oct(world, dpx, dpy, l, tile_m, off * 1.31, vec2<f32>(off * 0.37, off * 0.71));
+        t = cc0_clump_sward_oct(p, du, dv, l, tile_m, off * 1.31, vec2<f32>(off * 0.37, off * 0.71));
     }
     // Progressive far macro octave (2.85x tile) past 16 m breaks up large open hillsides.
     let far_w = smoothstep(16.0, 78.0, dist) * 0.48;
     if (far_w > 0.005) {
-        let tf = cc0_clump_sward_oct(world, dpx, dpy, l, tile_m * 2.85, off * 1.31 + 1.41, vec2<f32>(0.61 + off, 0.19));
+        let tf = cc0_clump_sward_oct(p, du, dv, l, tile_m * 2.85, off * 1.31 + 1.41, vec2<f32>(0.61 + off, 0.19));
         t.alb = vec4<f32>(mix(t.alb.rgb, tf.alb.rgb, far_w), 1.0);
         t.n = clamp(mix(t.n, tf.n, far_w * 0.82), vec2<f32>(-0.88), vec2<f32>(0.88));
         t.rough = clamp(mix(t.rough, tf.rough, far_w), 0.50, 0.98);
         t.ao = clamp(mix(t.ao, tf.ao, far_w), 0.32, 1.0);
     }
     return t;
+}
+
+// The caller requires a ready lush layer. A negative worn ID leaves the
+// lush sample in charge. Return calibrated dielectric colour, normal,
+// roughness and AO. This finish does not use parallax or metalness.
+fn cc0_sward_material(
+    p: vec2f, du: vec2f, dv: vec2f, fw: f32, dist: f32,
+    lush: i32, worn: i32, tone_luma: f32, wear_bias: f32,
+) -> Cc0Tap {
+    let f = cs_field(p);
+    let worn_w = clamp(cs_worn_weight(f) + wear_bias, 0.0, 1.0);
+    let far_mip = smoothstep(0.012, 0.075, fw);
+    let vig_tint = mix(vec3<f32>(1.03, 0.99, 0.95), vec3<f32>(0.92, 1.04, 0.96), f.moisture);
+    let mow_k = 0.97 + 0.06 * f.mow;
+    let t_lush = cc0_sward_chart_tap(p, du, dv, lush, CS_PBR_TILE_M, 0.0, dist);
+    let lush_cls = cs_classify_pbr(t_lush.alb.rgb, t_lush.rough);
+    var p_alb = cs_calibrate_pbr(t_lush.alb.rgb, lush_cls, false, far_mip, vig_tint, worn_w) * mow_k;
+    var p_n = t_lush.n;
+    var p_rough = t_lush.rough;
+    var p_ao = t_lush.ao;
+    if (worn_w > 0.02 && worn >= 0) {
+        let t_worn = cc0_sward_chart_tap(p, du, dv, worn, CS_PBR_TILE_M, 1.7, dist);
+        let worn_cls = cs_classify_pbr(t_worn.alb.rgb, t_worn.rough);
+        let w_alb = cs_calibrate_pbr(t_worn.alb.rgb, worn_cls, true, far_mip, vig_tint, worn_w);
+        p_alb = mix(p_alb, w_alb, worn_w);
+        p_n = mix(p_n, t_worn.n, worn_w);
+        p_rough = mix(p_rough, t_worn.rough, worn_w);
+        p_ao = mix(p_ao, t_worn.ao, worn_w);
+    }
+    let far_d_w = smoothstep(10.0, 28.0, dist);
+    let fw_horiz = min(length(du), length(dv));
+    let far_det = cs_far_turf_detail(p, fw_horiz, f);
+    let far_hue_tint = mix(vec3<f32>(0.85, 1.06, 0.92), vec3<f32>(1.14, 1.02, 0.85), far_det.y * 0.5 + 0.5);
+    let far_mac = mix(0.93, 1.07, f.moisture)
+        * mix(1.0, far_det.x, far_d_w)
+        * mix(1.0, 0.84, smoothstep(14.0, 30.0, dist) * (1.0 - f.bare * 0.72));
+    let luma_mod = clamp(tone_luma, 0.74, 1.24);
+    let col = p_alb * far_mac * mix(vec3<f32>(1.0), far_hue_tint, far_d_w * 0.65) * luma_mod;
+    let scan_ao = clamp(p_ao, 0.28, 1.02);
+    let scan_rough = clamp(0.78 + (p_rough - 0.78) * 1.45, 0.44, 0.97);
+    let n_boost = mix(1.38, 1.0, smoothstep(4.0, 22.0, dist));
+    let far_nt = far_det.zw * (0.85 * far_d_w * (1.0 - smoothstep(180.0, 340.0, dist)));
+    let tn = clamp(p_n * n_boost * (1.0 - smoothstep(180.0, 340.0, dist)) + far_nt, vec2<f32>(-0.92), vec2<f32>(0.92));
+    return Cc0Tap(vec4f(col, 1.), tn, scan_rough, scan_ao, 0., 0.);
+}
+// SHARED_SWARD_PBR_END
+
+fn cc0_clump_sward_tap(world: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>, l: i32, tile_m: f32, off: f32) -> Cc0Tap {
+    let dist = distance(frame.cam_pos.xyz, world);
+    return cc0_sward_chart_tap(world.xz, dpx.xz, dpy.xz, l, tile_m, off, dist);
 }
 
 // Global calibrated 4K clumped-turf application shared by residential front yards
@@ -3446,46 +3509,15 @@ fn cc0_clump_sward_apply(
     let p = world.xz;
     let dist = distance(frame.cam_pos.xyz, world);
     let fw = max(length(dpx), length(dpy));
-    let f = cs_field(p);
-    let worn_w = clamp(cs_worn_weight(f) + wear_bias, 0.0, 1.0);
-    let far_mip = smoothstep(0.012, 0.075, fw);
-    let vig_tint = mix(vec3<f32>(1.03, 0.99, 0.95), vec3<f32>(0.92, 1.04, 0.96), f.moisture);
-    let mow_k = 0.97 + 0.06 * f.mow;
-    let t_lush = cc0_clump_sward_tap(world, dpx, dpy, CC0_L_CLUMP_SWARD_LUSH, CS_PBR_TILE_M, 0.0);
-    let lush_cls = cs_classify_pbr(t_lush.alb.rgb, t_lush.rough);
-    var p_alb = cs_calibrate_pbr(t_lush.alb.rgb, lush_cls, false, far_mip, vig_tint, worn_w) * mow_k;
-    var p_n = t_lush.n;
-    var p_rough = t_lush.rough;
-    var p_ao = t_lush.ao;
-    if (worn_w > 0.02 && CC0_L_CLUMP_SWARD_WORN >= 0) {
-        let t_worn = cc0_clump_sward_tap(world, dpx, dpy, CC0_L_CLUMP_SWARD_WORN, CS_PBR_TILE_M, 1.7);
-        let worn_cls = cs_classify_pbr(t_worn.alb.rgb, t_worn.rough);
-        let w_alb = cs_calibrate_pbr(t_worn.alb.rgb, worn_cls, true, far_mip, vig_tint, worn_w);
-        p_alb = mix(p_alb, w_alb, worn_w);
-        p_n = mix(p_n, t_worn.n, worn_w);
-        p_rough = mix(p_rough, t_worn.rough, worn_w);
-        p_ao = mix(p_ao, t_worn.ao, worn_w);
-    }
-    let far_d_w = smoothstep(10.0, 28.0, dist);
-    let fw_horiz = min(length(dpx.xz), length(dpy.xz));
-    let far_det = cs_far_turf_detail(p, fw_horiz, f);
-    let far_hue_tint = mix(vec3<f32>(0.85, 1.06, 0.92), vec3<f32>(1.14, 1.02, 0.85), far_det.y * 0.5 + 0.5);
-    let far_mac = mix(0.93, 1.07, f.moisture)
-        * mix(1.0, far_det.x, far_d_w)
-        * mix(1.0, 0.84, smoothstep(14.0, 30.0, dist) * (1.0 - f.bare * 0.72));
-    let luma_mod = clamp(tone_luma, 0.74, 1.24);
-    let col = p_alb * far_mac * mix(vec3<f32>(1.0), far_hue_tint, far_d_w * 0.65) * luma_mod;
-    let scan_ao = clamp(p_ao, 0.28, 1.02);
-    let scan_rough = clamp(0.78 + (p_rough - 0.78) * 1.45, 0.44, 0.97);
+    let turf = cc0_sward_material(p, dpx.xz, dpy.xz, fw, dist,
+        CC0_L_CLUMP_SWARD_LUSH, CC0_L_CLUMP_SWARD_WORN, tone_luma, wear_bias);
     let fr = fa_frame(n);
-    let n_boost = mix(1.38, 1.0, smoothstep(4.0, 22.0, dist));
-    let far_nt = far_det.zw * (0.85 * far_d_w * (1.0 - smoothstep(180.0, 340.0, dist)));
-    let tn = clamp(p_n * n_boost * (1.0 - smoothstep(180.0, 340.0, dist)) + far_nt, vec2<f32>(-0.92), vec2<f32>(0.92));
+    let tn = turf.n;
     let z = sqrt(max(0.0, 1.0 - dot(tn, tn)));
     let n_scan = normalize(fr.t * tn.x + fr.b * tn.y + n * z);
-    (*s).albedo = mix((*s).albedo, col, blend);
-    (*s).rough = mix((*s).rough, scan_rough, blend);
-    (*s).ao = mix((*s).ao, min((*s).ao, scan_ao), blend * 0.85);
+    (*s).albedo = mix((*s).albedo, turf.alb.rgb, blend);
+    (*s).rough = mix((*s).rough, turf.rough, blend);
+    (*s).ao = mix((*s).ao, min((*s).ao, turf.ao), blend * 0.85);
     (*s).n = normalize(mix((*s).n, n_scan, blend * 0.92));
 }
 

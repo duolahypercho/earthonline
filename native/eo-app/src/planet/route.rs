@@ -141,8 +141,10 @@ impl Cook {
             );
             let survey = pkg.osm.as_ref().context("missing OSM source")?;
             self.osm = Some(
-                osm::Catalog::open_for_surveys(&stop.file, survey, self.furniture, self.cover, self.parking)
-                    .with_context(|| format!("loading region {}", stop.file.display()))?,
+                osm::Catalog::open_for_surveys_with_turf(
+                    &stop.file, survey, self.furniture, self.cover, self.parking,
+                    self.turf && survey.footways,
+                ).with_context(|| format!("loading region {}", stop.file.display()))?,
             );
             self.package = Some(pkg);
         }

@@ -1,7 +1,7 @@
 //! A detail cut borrows the same CC0 arrays and look as the city draw.
 //! Only the surface heights and the chart follow the cut.
 mod paths;
-pub use paths::{PathFinish, SurveyedPath};
+pub use paths::{PathFinish, SurveyedPath, SurveyedTurf};
 pub(crate) use paths::trace_query_shader;
 pub(super) use paths::TraceFinishTail;
 
@@ -17,6 +17,33 @@ const SCANS: [&str; 2] = ["park_dirt", "gravel_floor_03"];
 // Regional-only copy_step.w bit, below f32's integer precision limit.
 // Never publish it to the city or to a missing/neutral scan pair.
 const MEASURED: u32 = 1 << 10;
+const TURF: u32 = 1 << 11;
+const SWARD: [&str; 2] = ["clump-sward/lush", "clump-sward/worn"];
+
+fn sward_layers() -> Option<[u32; 2]> {
+    let [a, b] = SWARD.map(cc0::uv4k_layer_of);
+    Some([a?, b?])
+}
+
+// The small ray tail has one mean per finish. Use equal area from the
+// two real 4K plates. Raster resolves wear, tint and normals per fragment.
+fn sward_mean(
+    ids: [u32; 2], mats: &[cc0::LayerInfo], receipts: &[cc0::LayerStatus],
+) -> Option<[f32; 4]> {
+    if ids[0] == ids[1] { return None; }
+    let colors = real_means(ids, mats, receipts)?;
+    let mut mean = [0.; 4];
+    for (i, rgb) in ids.into_iter().zip(colors) {
+        let i = i as usize;
+        let row = receipts.get(i)?;
+        if matches!(row.source, cc0::LayerSource::VirtualPinnedOnly) { return None; }
+        let rough = mats.get(i)?.mean_rough;
+        if !(0. ..=1.).contains(&rough) { return None; }
+        for k in 0..3 { mean[k] += rgb[k] * 0.5; }
+        mean[3] += (0.78 + (rough - 0.78) * 1.45).clamp(0.44, 0.97) * 0.5;
+    }
+    Some(mean)
+}
 pub(super) type Means = [[f32; 3]; 2];
 
 fn real_means(pair: [u32; 2], mats: &[cc0::LayerInfo], receipts: &[cc0::LayerStatus]) -> Option<Means> {
@@ -146,6 +173,9 @@ pub(super) struct Draw {
     // written for this cut separately from the state its last draw bound.
     pending_scans: AtomicBool,
     bound_scans: AtomicBool,
+    pub(super) sward_layers: Option<[u32; 2]>,
+    pending_turf: AtomicBool,
+    bound_turf: AtomicBool,
     // Bound to this draw, never to the shared worker Scene or a reusable pipeline.
     pub(super) trace_ground: OnceLock<(wgpu::Queue, wgpu::Buffer)>,
     pub(super) trace_finishes: Mutex<Option<paths::TraceFinishUpload>>,
@@ -173,8 +203,15 @@ impl Surface {
                 usage: wgpu::BufferUsages::VERTEX,
             })
         };
+        let paths = self.paths.as_ref().and_then(|grid| grid.upload(device));
+        let sward_layers = self.paths.as_ref()
+            .filter(|grid| paths.is_some() && grid.has_turf())
+            .and_then(|_| sward_layers());
         Draw {
-            paths: self.paths.as_ref().and_then(|grid| grid.upload(device)),
+            paths,
+            sward_layers,
+            pending_turf: AtomicBool::new(false),
+            bound_turf: AtomicBool::new(false),
             mask: buffer(
                 "regional surface MSL heights",
                 bytemuck::cast_slice(&self.mask),
@@ -241,6 +278,7 @@ impl Draw {
         pass.set_vertex_buffer(1, self.mask.slice(..));
         pass.set_vertex_buffer(2, self.chart.slice(..));
         self.bound_scans.store(self.pending_scans.load(Ordering::Relaxed), Ordering::Relaxed);
+        self.bound_turf.store(self.pending_turf.load(Ordering::Relaxed), Ordering::Relaxed);
         self.submissions.fetch_add(1, Ordering::Relaxed);
     }
 }
@@ -274,23 +312,35 @@ impl Renderer {
     // arrive before the direct slices or the complete VT table. Switch primary
     // receivers and the resident trace prefix together, including on rollback.
     pub(crate) fn frame_cc0_bits(&self) -> u32 {
-        let bits = self.base_cc0_bits() & !MEASURED;
+        let mut bits = self.base_cc0_bits() & !(MEASURED | TURF);
         let Some(draw) = self.planet.as_ref() else { return bits };
         let Some(surface) = &draw.surface else { return bits };
         let full = cc0::RUN_ON | cc0::RUN_GROUND;
         surface.pending_scans.store(bits & full == full, Ordering::Relaxed);
-        if self.look.compiled_features().planet_trace_finishes {
+        let flags = self.look.compiled_features();
+        let turf = surface.sward_layers
+            .filter(|_| flags.clump_sward && bits & full == full && layers().is_some())
+            .and_then(|pair| self.cc0.turf_finish.get().filter(|(ids, _)| *ids == pair))
+            .map(|(_, mean)| *mean);
+        let mut paired = draw.trace.is_none();
+        if flags.planet_trace_finishes {
             let published = self.cc0.trace_finish_means.get().filter(|_| {
                 bits & full == full && layers().is_some()
             });
             let frames = draw.trace_frames.load(Ordering::Relaxed);
             let secondary = || super::lighting::Submissions::snapshot(self).material_frames();
-            let changed = surface.trace_finishes.lock().unwrap().as_mut()
-                .is_some_and(|upload| upload.stage(published, frames, secondary));
+            let changed = surface.trace_finishes.lock().unwrap().as_mut().is_some_and(|upload| {
+                // When tracing, V1 fallback must remove grass from both paths.
+                paired |= upload.has_turf();
+                upload.stage_with_turf(published, turf, frames, secondary)
+            });
             if changed && surface.submissions.load(Ordering::Relaxed) != 0 {
                 self.invalidate_lumen_region();
             }
         }
+        let apply_turf = paired && turf.is_some();
+        surface.pending_turf.store(apply_turf, Ordering::Relaxed);
+        if apply_turf { bits |= TURF; }
         if !self.look.compiled_features().planet_ground_albedo { return bits; }
         let means = self.cc0.ground_means.get().copied().filter(|_| bits & cc0::RUN_GROUND != 0);
         let enabled = surface.sync_trace_paint(means, draw.trace.is_some(), |paint| {
@@ -310,6 +360,12 @@ impl Renderer {
     /// The application calls this only with the final material table and
     /// exact published backing receipts. The same means follow later cuts.
     pub fn publish_trace_finish_means(&self, mats: &[cc0::LayerInfo], receipts: &[cc0::LayerStatus]) {
+        if self.cc0.is_on() && self.look.compiled_features().clump_sward
+            && let Some(ids) = sward_layers()
+            && let Some(mean) = sward_mean(ids, mats, receipts)
+        {
+            let _ = self.cc0.turf_finish.set((ids, mean));
+        }
         if self.look.compiled_features().planet_trace_finishes && self.cc0.is_on() {
             let _ = self.cc0.trace_finish_means.set(paths::published_means(mats, receipts));
         }
@@ -378,6 +434,16 @@ impl Renderer {
             "surface_bytes": surface.map_or(0, Surface::bytes),
             "surface_gpu_bytes": draw.surface.as_ref().map_or(0, |s| s.mask.size() + s.chart.size() + s.paths.as_ref().map_or(0, paths::Bindings::gpu_bytes)),
             "path_candidates": surface.map_or(0, |s| s.paths_requested),
+            "turf": draw.surface.as_ref().and_then(|s| s.sward_layers.map(|ids| {
+                serde_json::json!({
+                    "layers": ids, "source": SWARD,
+                    "backing": ids.map(|id| self.cc0.material_layer_status(id).json()),
+                    "clump_sward": self.look.compiled_features().clump_sward,
+                    "last_bound": s.bound_turf.load(Ordering::Relaxed),
+                    "mean": self.cc0.turf_finish.get().filter(|(pair,_)| *pair == ids).map(|(_,m)| m),
+                    "scope": "Published plate pair on the last draw. Pixel and secondary-hit coverage require separate evidence."
+                })
+            })),
             "paths_bound": draw.surface.as_ref().is_some_and(|s| s.paths.is_some()),
             // Like ground.wgsl, require both logical ground IDs and the full
             // table. A missing soil texture doesn't disable a real path scan.
@@ -407,7 +473,7 @@ fn section<'a>(src: &'a str, first: &str, next: &str) -> &'a str {
         .0
 }
 
-pub(super) fn shader_source(traced: bool, with_paths: bool) -> String {
+pub(super) fn shader_source(traced: bool, with_paths: bool, sward: Option<[u32; 2]>) -> String {
     let mut shader = crate::farshore::shader_source();
     let cc = crate::wgsl!("../cc0.wgsl");
     let [soil, gravel] = layers()
@@ -468,7 +534,18 @@ pub(super) fn shader_source(traced: bool, with_paths: bool) -> String {
     if with_paths {
         let (before, after) = surface.split_once("// SURVEYED_PATH_FINISH")
             .expect("ground shader lost path material hook");
-        shader.push_str(&paths::shader());
+        let sward = sward.filter(|_| crate::look::shader_features().clump_sward);
+        if let Some([lush, worn]) = sward {
+            shader.push_str(&format!(
+                "\nconst CC0_RUN_TILING: u32 = {}u;\nconst GROUND_TURF: u32 = {TURF}u;\n\
+                 const GROUND_LUSH: i32 = {lush};\nconst GROUND_WORN: i32 = {worn};\n",
+                cc0::RUN_TILING,
+            ));
+            shader.push_str(crate::wgsl!("../clump_sward.wgsl"));
+            shader.push_str("\nfn cc0_sward_scan(uv: vec2f, gx: vec2f, gy: vec2f, layer: i32) -> Cc0Tap {\n    return ground_tap(uv, gx, gy, layer);\n}\n");
+            shader.push_str(section(cc, "// SHARED_SWARD_PBR_BEGIN", "// SHARED_SWARD_PBR_END"));
+        }
+        shader.push_str(&paths::shader(sward.is_some()));
         shader.push_str(before);
         shader.push_str(paths::FINISH);
         shader.push_str(after);
@@ -513,6 +590,32 @@ mod tests {
         ready[2] = ready[1];
         mats[2].mean_rgb[0] = f32::NAN;
         assert!(real_means([1, 2], &mats, &ready).is_none());
+    }
+
+    #[test]
+    fn surveyed_turf_needs_distinct_published_non_neutral_scans() {
+        let mut mats = [cc0::LayerInfo::default(); 2];
+        mats[0].mean_rgb = [0.15, 0.3, 0.1];
+        mats[1].mean_rgb = [0.25, 0.2, 0.1];
+        mats[0].mean_rough = 0.8;
+        mats[1].mean_rough = 0.76;
+        let mut ready = [cc0::LayerStatus::full(4096); 2];
+        let ids = [0, 1];
+        let row = sward_mean(ids, &mats, &ready).unwrap();
+        assert!(Vec3::from_slice(&row[..3]).abs_diff_eq(Vec3::new(0.2, 0.25, 0.1), 1e-6));
+        assert!((row[3] - 0.78).abs() < 1e-5);
+        assert!(sward_mean([1, 1], &mats, &ready).is_none());
+        assert!(sward_mean(ids, &mats, &ready[..1]).is_none());
+        assert!(sward_mean(ids, &mats[..1], &ready).is_none());
+        for source in [cc0::LayerSource::Unavailable, cc0::LayerSource::Neutral,
+            cc0::LayerSource::VirtualPinnedOnly] {
+            ready[0] = cc0::LayerStatus { source, resolution: Some(128) };
+            assert!(sward_mean(ids, &mats, &ready).is_none());
+        }
+        ready[0] = cc0::LayerStatus::stream_tail(4096);
+        assert!(sward_mean(ids, &mats, &ready).is_some());
+        mats[1].mean_rough = f32::NAN;
+        assert!(sward_mean(ids, &mats, &ready).is_none());
     }
 
     #[test]
@@ -721,7 +824,7 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
                         ..look::ShaderFeatures::NONE
                     };
                     look::with_shader_features(features, || {
-                        let src = shader_source(traced, true);
+                        let src = shader_source(traced, true, None);
                         let m = naga::front::wgsl::parse_str(&src)
                             .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
                         let info = naga::valid::Validator::new(
@@ -753,6 +856,50 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
     }
 
     #[test]
+    fn surveyed_turf_shader_uses_the_shared_ground_bindings() {
+        for mask in [0, pbr::BIT_TEXTURE_STREAM, pbr::BIT_VIRTUAL_TEXTURES | pbr::BIT_VT_CITY] {
+            pbr::with_mask(mask, || {
+                for traced in [false, true] {
+                    let features = look::ShaderFeatures {
+                        clump_sward: true, planet_ground_albedo: true, planet_trace_finishes: true,
+                        rt_gi: traced, rt_reflect: traced, rt_shadows: traced,
+                        ..look::ShaderFeatures::NONE
+                    };
+                    look::with_shader_features(features, || {
+                        let bindings = |ids| {
+                            let src = shader_source(traced, true, ids);
+                            let m = naga::front::wgsl::parse_str(&src)
+                                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+                            let info = naga::valid::Validator::new(
+                                naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all(),
+                            ).validate(&m).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+                            let entry = if traced { "fs_rtg" } else { "ground_fs" };
+                            let index = m.entry_points.iter().position(|e| e.name == entry).unwrap();
+                            let used = info.get_entry_point(index);
+                            #[cfg(target_os = "macos")]
+                            {
+                                let options = naga::back::msl::Options {
+                                    lang_version: (2, 4), ..Default::default()
+                                };
+                                naga::back::msl::write_string(&m, &info, &options, &Default::default()).unwrap();
+                            }
+                            let mut result: Vec<_> = m.global_variables.iter().filter_map(|(key, var)| {
+                                let b = var.binding.as_ref()?;
+                                (!used[key].is_empty()).then_some((b.group, b.binding, used[key].bits()))
+                            }).collect();
+                            result.sort_unstable();
+                            result
+                        };
+                        let prior = bindings(None);
+                        assert!(prior.iter().any(|&(g, b, _)| g == 2 && b == 0));
+                        assert_eq!(bindings(Some([31, 32])), prior);
+                    });
+                }
+            });
+        }
+    }
+
+    #[test]
     fn shared_city_vt_ground_and_paths_use_the_same_table() {
         use crate::virtual_texture as vt;
         pbr::with_mask(pbr::BIT_VIRTUAL_TEXTURES | pbr::BIT_VT_CITY, || {
@@ -769,7 +916,7 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
                             rt_gi: traced, rt_reflect: traced, rt_shadows: traced, planet_ground_albedo,
                             ..look::ShaderFeatures::NONE
                         };
-                        let src = look::with_shader_features(features, || shader_source(traced, with_paths));
+                        let src = look::with_shader_features(features, || shader_source(traced, with_paths, None));
                         crate::cache_visibility_test::validate(&src);
                         let m = naga::front::wgsl::parse_str(&src).unwrap();
                         let info = naga::valid::Validator::new(
@@ -813,7 +960,7 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
                 look::with_shader_features(features, || {
                     let [soil, gravel] = layers().expect("two ordinary material layers");
                     assert_ne!(soil, gravel);
-                    let src = shader_source(traced, false);
+                    let src = shader_source(traced, false, None);
                     let m = naga::front::wgsl::parse_str(&src)
                         .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
                     let info = naga::valid::Validator::new(

@@ -5,10 +5,12 @@ use crate::GpuContext;
 
 const MAGIC: u32 = 0x454f_5046;
 const VERSION: u32 = 1;
+const TURF_VERSION: u32 = 2;
 const GRID_FIXED: usize = 48 + SIDE * SIDE * 8;
 const MEANS_WORDS: usize = 16;
+const TURF_MEANS_WORDS: usize = 20;
 const TRAILER_WORDS: usize = 5;
-type Rows = [[f32; 4]; 4];
+type Rows = [[f32; 4]; 5];
 
 pub(in crate::planet) fn published_means(
     mats: &[cc0::LayerInfo], receipts: &[cc0::LayerStatus],
@@ -31,14 +33,14 @@ pub(in crate::planet) fn published_means(
 
 // The raster cooker writes consecutive bounded cell spans. Check the exact
 // byte contract before exposing the copy via a raw u32 storage binding.
-fn valid_grid(bytes: &[u8]) -> bool {
+fn valid_grid(bytes: &[u8], turf: bool) -> bool {
     let Some(rows) = bytes.len().checked_sub(GRID_FIXED) else { return false };
     if rows % size_of::<Stroke>() != 0 || rows / size_of::<Stroke>() > MAX_REFS {
         return false;
     }
     let count = rows / size_of::<Stroke>();
     let axes: [f32; 12] = bytemuck::pod_read_unaligned(&bytes[..48]);
-    if !axes.iter().all(|v| v.is_finite()) || axes[10] <= 0. {
+    if !axes.iter().all(|v| v.is_finite()) || axes[10] <= 0. || axes[11] != if turf { 1. } else { 0. } {
         return false;
     }
     let mut end = 0usize;
@@ -50,17 +52,36 @@ fn valid_grid(bytes: &[u8]) -> bool {
         end += len as usize;
         if end > count { return false; }
     }
-    end == count && bytes[GRID_FIXED..].chunks_exact(size_of::<Stroke>()).all(|raw| {
+    let mut positive_turf = false;
+    let mut turf_clip = false;
+    let valid_rows = end == count && bytes[GRID_FIXED..].chunks_exact(size_of::<Stroke>()).all(|raw| {
         let s: Stroke = bytemuck::pod_read_unaligned(raw);
-        s.ends.iter().chain(&s.data).all(|v| v.is_finite())
-            && (s.data[3] != 0. || ((0.0..=3.0).contains(&s.data[2]) && s.data[2].fract() == 0.))
-    })
+        if !s.ends.iter().chain(&s.data).all(|v| v.is_finite())
+            || s.data[1] <= 0. || s.data[2].fract() != 0.
+        {
+            return false;
+        }
+        let class = s.data[2];
+        if s.data[3] == 0. {
+            let ordinary = (0. ..=3.).contains(&class);
+            let uncertainty = turf && class == -1.;
+            return (ordinary || uncertainty) && (0. ..=16.).contains(&s.data[0]) && s.data[0] > 0.;
+        }
+        if s.data[0] != 0. || s.data[3].fract() != 0. { return false; }
+        if class == 0. || class == 1. { return true; }
+        if !turf || s.data[3].abs() != 1. || !(2. ..=4.).contains(&class) { return false; }
+        positive_turf |= class == 2.;
+        turf_clip |= class == 4.;
+        true
+    });
+    valid_rows && (!turf || (positive_turf && turf_clip))
 }
 
 pub(in crate::planet) struct TraceFinishTail {
     bytes: Vec<u8>,
     mean_offset: u64,
     classes: u32,
+    turf_source: Option<[u8; 64]>,
 }
 
 impl TraceFinishTail {
@@ -68,36 +89,57 @@ impl TraceFinishTail {
         paths: &Paths, index_words: usize, heights: &[&[f32]], max_extra: usize,
         max_binding: u64,
     ) -> Option<Self> {
+        if paths.has_turf() {
+            let source = paths.turf.as_ref()?.source_sha256;
+            if let Some(extended) = Self::pack(&paths.bytes, paths.finishes, Some(source),
+                                             index_words, heights, max_extra, max_binding) {
+                return Some(extended);
+            }
+            // The original pre-turf grid is preserved by the optional
+            // primary admission. A failed extended tail may not remove it.
+            return Self::pack(paths.ordinary_trace_grid()?, paths.finishes, None,
+                              index_words, heights, max_extra, max_binding);
+        }
+        Self::pack(&paths.bytes, paths.finishes, None, index_words, heights, max_extra, max_binding)
+    }
+
+    fn pack(
+        grid: &[u8], classes: u32, turf_source: Option<[u8; 64]>, index_words: usize,
+        heights: &[&[f32]], max_extra: usize, max_binding: u64,
+    ) -> Option<Self> {
         let vertices = heights.iter().try_fold(0usize, |n, h| n.checked_add(h.len()))?;
-        if vertices == 0 || index_words == 0 || paths.finishes == 0 {
+        if vertices == 0 || index_words == 0 || (classes == 0 && turf_source.is_none()) {
             return None;
         }
+        let turf = turf_source.is_some();
+        let mean_words = if turf { TURF_MEANS_WORDS } else { MEANS_WORDS };
         let vertex_bytes = vertices.checked_mul(size_of::<f32>())?;
-        let mean_at = vertex_bytes.checked_add(paths.bytes.len())?;
-        let extra = mean_at.checked_add((MEANS_WORDS + TRAILER_WORDS) * 4)?;
+        let mean_at = vertex_bytes.checked_add(grid.len())?;
+        let extra = mean_at.checked_add((mean_words + TRAILER_WORDS) * 4)?;
         let index_bytes = index_words.checked_mul(size_of::<u32>())?;
         let size = index_bytes.checked_add(extra)?;
-        if extra > max_extra || size as u64 > max_binding || !valid_grid(&paths.bytes) {
+        if extra > max_extra || size as u64 > max_binding || !valid_grid(grid, turf) {
             return None;
         }
         let trailer = [
-            MAGIC, VERSION, u32::try_from(index_words).ok()?,
-            u32::try_from(vertices).ok()?, u32::try_from(paths.bytes.len() / 4).ok()?,
+            MAGIC, if turf { TURF_VERSION } else { VERSION }, u32::try_from(index_words).ok()?,
+            u32::try_from(vertices).ok()?, u32::try_from(grid.len() / 4).ok()?,
         ];
         let mut bytes = Vec::with_capacity(extra);
         for slice in heights {
             if !slice.iter().all(|h| h.is_finite() && *h >= 0.) { return None; }
             bytes.extend_from_slice(bytemuck::cast_slice(slice));
         }
-        bytes.extend_from_slice(&paths.bytes);
+        bytes.extend_from_slice(grid);
         // Zero roughness denotes an unavailable layer. No query becomes live
         // until a completed, verified CC0 publication has populated a row.
-        bytes.resize(mean_at + MEANS_WORDS * 4, 0);
+        bytes.resize(mean_at + mean_words * 4, 0);
         bytes.extend_from_slice(bytemuck::bytes_of(&trailer));
         Some(Self {
             bytes,
             mean_offset: (index_bytes + mean_at) as u64,
-            classes: paths.finishes,
+            classes,
+            turf_source,
         })
     }
 
@@ -123,7 +165,8 @@ impl TraceFinishTail {
             mean_offset: self.mean_offset,
             bytes: extra as u64,
             classes: self.classes,
-            rows: [[0.; 4]; 4],
+            turf_source: self.turf_source,
+            rows: [[0.; 4]; 5],
             traces_at_update: 0,
             secondary_at_update: 0,
             updates: 0,
@@ -138,6 +181,7 @@ pub(in crate::planet) struct TraceFinishUpload {
     mean_offset: u64,
     bytes: u64,
     classes: u32,
+    turf_source: Option<[u8; 64]>,
     rows: Rows,
     traces_at_update: u64,
     secondary_at_update: u64,
@@ -147,15 +191,32 @@ pub(in crate::planet) struct TraceFinishUpload {
 impl TraceFinishUpload {
     pub(in crate::planet) fn bytes(&self) -> u64 { self.bytes }
 
+    pub(in crate::planet) fn has_turf(&self) -> bool { self.turf_source.is_some() }
+
+    #[cfg(test)]
     pub(in crate::planet) fn stage(
         &mut self, published: Option<&[Option<[f32; 4]>; 4]>, trace_frames: u64, secondary_frames: impl FnOnce() -> u64,
     ) -> bool {
-        let rows = std::array::from_fn(|i| {
-            if self.classes & (1 << i) == 0 { return [0.; 4]; }
-            published.and_then(|means| means[i]).unwrap_or([0.; 4])
-        });
+        self.stage_with_turf(published, None, trace_frames, secondary_frames)
+    }
+
+    pub(in crate::planet) fn stage_with_turf(
+        &mut self, published: Option<&[Option<[f32; 4]>; 4]>, turf: Option<[f32; 4]>,
+        trace_frames: u64, secondary_frames: impl FnOnce() -> u64,
+    ) -> bool {
+        let mut rows: Rows = [[0.; 4]; 5];
+        for (i, row) in rows[..4].iter_mut().enumerate() {
+            if self.classes & (1 << i) != 0 {
+                *row = published.and_then(|means| means[i]).unwrap_or([0.; 4]);
+            }
+        }
+        if self.turf_source.is_some() {
+            rows[4] = turf.filter(|r| r[..3].iter().all(|c| (0.001..=1.).contains(c))
+                && (0.001..=1.).contains(&r[3])).unwrap_or([0.; 4]);
+        }
         if rows == self.rows { return false; }
-        self.queue.write_buffer(&self.buffer, self.mean_offset, bytemuck::bytes_of(&rows));
+        let count = if self.turf_source.is_some() { 5 } else { 4 };
+        self.queue.write_buffer(&self.buffer, self.mean_offset, bytemuck::cast_slice(&rows[..count]));
         self.rows = rows;
         self.traces_at_update = trace_frames;
         self.secondary_at_update = secondary_frames();
@@ -169,9 +230,15 @@ impl TraceFinishUpload {
         }).collect::<Vec<_>>();
         let traces = frames.saturating_sub(self.traces_at_update);
         let secondary = secondary_frames.saturating_sub(self.secondary_at_update);
+        let turf_mean = self.turf_source.is_some() && self.rows[4][3] > 0.;
+        let submitted = live && traces != 0 && secondary != 0;
         serde_json::json!({
             "attached": true,
-            "active": live && !scans.is_empty() && traces != 0 && secondary != 0,
+            "active": submitted && (!scans.is_empty() || turf_mean),
+            "turf_attached": self.turf_source.is_some(),
+            "turf_active": submitted && turf_mean,
+            "turf_source_sha256": self.turf_source.as_ref().and_then(|h| std::str::from_utf8(h).ok()),
+            "turf_mean_linear_rgb_and_roughness": turf_mean.then_some(self.rows[4]),
             "published_scans": scans,
             "bytes": self.bytes,
             "updates": self.updates,
@@ -185,7 +252,7 @@ impl TraceFinishUpload {
 pub(crate) fn trace_query_shader() -> String {
     let mut shader = super::query_shader();
     shader.push_str(&format!(
-        "\nconst RT_PATH_MAGIC: u32 = {MAGIC}u;\nconst RT_PATH_VERSION: u32 = {VERSION}u;\nconst RT_PATH_MEANS: u32 = {MEANS_WORDS}u;\nconst RT_PATH_TRAILER: u32 = {TRAILER_WORDS}u;\nconst RT_PATH_GRID_FIXED: u32 = {}u;\n",
+        "\nconst RT_PATH_MAGIC: u32 = {MAGIC}u;\nconst RT_PATH_VERSION: u32 = {VERSION}u;\nconst RT_PATH_TURF_VERSION: u32 = {TURF_VERSION}u;\nconst RT_PATH_MEANS: u32 = {MEANS_WORDS}u;\nconst RT_PATH_TURF_MEANS: u32 = {TURF_MEANS_WORDS}u;\nconst RT_PATH_TRAILER: u32 = {TRAILER_WORDS}u;\nconst RT_PATH_GRID_FIXED: u32 = {}u;\n",
         GRID_FIXED / 4
     ));
     shader.push_str(&format!("\nconst RT_PATH_DRY_M: f32 = {};\n", super::super::DRY_M));
@@ -245,6 +312,108 @@ mod tests {
         assert_eq!(published_means(&mats, &receipts), [Some([0.1, 0.11, 0.12, 0.8]), None, None, None]);
         receipts[asphalt] = cc0::LayerStatus { source: cc0::LayerSource::Neutral, resolution: None };
         assert_eq!(published_means(&mats, &receipts), [None; 4]);
+    }
+
+    fn turf_grid(with_line: bool) -> Paths {
+        use super::super::SurveyedTurf;
+        let frame = LocalFrame::at(GeoPos::new(-35.278, 149.1, 0.).unwrap());
+        let bounds = [[-4.,-4.],[4.,-4.],[4.,4.],[-4.,4.],[-4.,-4.]];
+        let grass = [[-8.,-8.],[8.,-8.],[8.,8.],[-8.,8.],[-8.,-8.]];
+        let uncertain = [[2.,-4.],[2.,4.]];
+        let line = [[-4.,0.],[4.,0.]];
+        let paths = [SurveyedPath { key: 3, points: &line, width_m: 1., finish: PathFinish::Concrete }];
+        let turf = SurveyedTurf { source_sha256: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            bounds: &bounds, areas: vec![(5,&grass)], exclusions: vec![],
+            uncertain_paths: vec![(7,&uncertain,0.5)] };
+        let p = if with_line { &paths[..] } else { &[] };
+        let grid = Paths::with_turf(frame, frame, p, &[], &[], &[], &turf).unwrap();
+        assert!(grid.has_turf());
+        grid
+    }
+
+    #[test]
+    fn regional_trace_turf_tail_preserves_v1_and_v2_budget() {
+        let grid = turf_grid(true);
+        assert!(valid_grid(&grid.bytes, true));
+        assert!(!valid_grid(&grid.bytes, false));
+        let ordinary = grid.ordinary_trace_grid().unwrap();
+        assert!(valid_grid(ordinary, false));
+        let heights: &[&[f32]] = &[&[1.,1.,1.]];
+        let base = TraceFinishTail::pack(ordinary, grid.finishes, None, 3, heights, 1<<20, 1<<20).unwrap();
+        let extended = TraceFinishTail::new(&grid, 3, heights, 1<<20, 1<<20).unwrap();
+        assert!(extended.turf_source.is_some());
+        let footer = &extended.bytes[extended.bytes.len() - TRAILER_WORDS*4..];
+        let version: u32 = bytemuck::pod_read_unaligned(&footer[4..8]);
+        assert_eq!(version, TURF_VERSION);
+        assert_eq!(extended.bytes.len(), 12 + grid.bytes.len() + (TURF_MEANS_WORDS + TRAILER_WORDS)*4);
+        assert_eq!(&extended.bytes[12..12 + grid.bytes.len()], &grid.bytes);
+        assert!(extended.bytes[12 + grid.bytes.len()..extended.bytes.len() - TRAILER_WORDS*4].iter().all(|&v| v == 0));
+        let fallback = TraceFinishTail::new(&grid, 3, heights, base.bytes.len(), 1<<20).unwrap();
+        assert!(fallback.turf_source.is_none());
+        assert_eq!(fallback.bytes, base.bytes);
+        assert_eq!(fallback.mean_offset, base.mean_offset);
+        let mut corrupted = grid.bytes.clone();
+        let row = corrupted[GRID_FIXED..].chunks_exact(size_of::<Stroke>()).position(|raw| {
+            let s: Stroke = bytemuck::pod_read_unaligned(raw);
+            s.data[2] == -1. && s.data[3] == 0.
+        }).expect("uncertainty row");
+        let at = GRID_FIXED + row*size_of::<Stroke>() + 24;
+        corrupted[at..at+4].copy_from_slice(&(-2f32).to_ne_bytes());
+        assert!(!valid_grid(&corrupted, true));
+        corrupted[at..at+4].copy_from_slice(&(-1f32).to_ne_bytes());
+        corrupted[44..48].copy_from_slice(&0f32.to_ne_bytes());
+        assert!(!valid_grid(&corrupted, false));
+        assert!(!valid_grid(&corrupted, true));
+        let only = turf_grid(false);
+        assert_eq!(only.finishes, 0);
+        let packed = TraceFinishTail::new(&only, 3, heights, 1<<20, 1<<20).unwrap();
+        assert!(packed.turf_source.is_some());
+        assert!(TraceFinishTail::new(&only, 3, heights, packed.bytes.len()-1, 1<<20).is_none());
+    }
+
+    #[test]
+    fn regional_trace_turf_gpu_uses_v2_mask_and_clears_its_mean() {
+        let opts = crate::GpuOptions::default();
+        let ctx = match GpuContext::new(GpuContext::create_instance(&opts), None, opts) {
+            Ok(ctx) => ctx,
+            Err(e) if e.to_string().contains("no GPU adapter") => {
+                eprintln!("SKIP regional grass GPU readback: {e}");
+                return;
+            }
+            Err(e) => panic!("{e}"),
+        };
+        let grid = turf_grid(true);
+        let packed = TraceFinishTail::new(&grid, 3, &[&[1.,1.,1.]], 1<<20, 1<<20).unwrap();
+        let (buffer, mut upload) = packed.upload(&ctx, &[0,1,2]).unwrap();
+        let mut shader = String::from("@group(0) @binding(0) var<storage,read> rt_idx: array<u32>;\n");
+        shader.push_str(&trace_query_shader());
+        shader.push_str(r#"
+@group(0) @binding(1) var<storage,read_write> result: array<vec4f>;
+@compute @workgroup_size(1)
+fn probe(@builtin(global_invocation_id) id: vec3u) {
+    let positions = array<vec3f,4>(vec3f(-3.,0.,2.),vec3f(2.,0.,3.),vec3f(5.,0.,3.),vec3f(0.2,0.,0.));
+    let p = positions[id.x];
+    let q = rt_terrain_finish(vec3u(0,1,2),p,p+vec3f(0.1,0.,0.),p+vec3f(0.,0.,0.1),vec2f(0.),p);
+    result[id.x*2u] = q.mean;
+    result[id.x*2u+1u] = vec4f(q.cover,0.,0.,0.);
+}
+"#);
+        let baseline = read_probes(&ctx, shader.clone(), &buffer, 4, 2);
+        assert!(baseline.iter().all(|r| *r == [0.;4]));
+        let turf = [0.12,0.22,0.10,0.8];
+        let concrete = [0.3,0.31,0.32,0.7];
+        assert!(upload.stage_with_turf(Some(&[None,Some(concrete),None,None]), Some(turf), 1, || 1));
+        let result = read_probes(&ctx, shader.clone(), &buffer, 4, 2);
+        assert_eq!(result[0], turf);
+        assert_eq!(result[1][0], 1.);
+        assert_eq!(&result[2..6], &[[0.;4];4]);
+        assert_eq!(result[6], concrete);
+        assert_eq!(result[7][0], 1.);
+        let status = upload.status(true, 2, 2);
+        assert_eq!(status["turf_active"], true);
+        assert_eq!(status["turf_source_sha256"], "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc");
+        assert!(upload.stage_with_turf(None, None, 2, || 2));
+        assert_eq!(read_probes(&ctx, shader, &buffer, 4, 2), baseline);
     }
 
     const POINTS: &str = r#"

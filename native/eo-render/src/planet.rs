@@ -9,7 +9,7 @@ mod lighting;
 pub(crate) const LIGHTING_REACH_M: f32 = 768.;
 use crate::{GpuContext, Renderer};
 pub use buildings::Buildings;
-pub use ground::{PathFinish, SurveyedPath};
+pub use ground::{PathFinish, SurveyedPath, SurveyedTurf};
 use eo_assets::region::Exterior;
 use eo_data::planet::*;
 use glam::{DMat3, DVec3, Vec3};
@@ -372,8 +372,10 @@ impl Renderer {
         let surface = scene.surface.as_ref().filter(|_| !space).map(|s| s.upload(d));
         let detail = surface.is_some();
         let paths = surface.as_ref().and_then(|s| s.paths.as_ref());
+        let sward = surface.as_ref().and_then(|s| s.sward_layers);
         let reusable = self.planet.as_ref().filter(|draw| {
             draw.surface.is_some() == detail
+                && draw.surface.as_ref().and_then(|s| s.sward_layers) == sward
                 && draw.surface.as_ref().is_some_and(|s| s.paths.is_some()) == paths.is_some()
         });
         let build_pipeline = |traced: bool| crate::look::with_shader_features(self.look.compiled_features(), || {
@@ -382,7 +384,7 @@ impl Renderer {
                 label: Some("farshore globe"), bind_group_layouts: &groups[..2 + usize::from(paths.is_some())], immediate_size: 0
             });
             let source = if detail {
-                ground::shader_source(traced, paths.is_some())
+                ground::shader_source(traced, paths.is_some(), sward)
             } else if traced {
                 lighting::shader_source()
             } else {

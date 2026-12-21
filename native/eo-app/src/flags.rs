@@ -396,6 +396,14 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
         "requires":["--planet-surface-detail","resident regional buildings","verified parking survey","CC0 asphalt"],
         "active":survey_active(&status["planet"]["surface"], "asphalt_parking")
     });
+    status["launch_switches"]["planet-turf"] = json!({
+        "control":"launch", "switches":["--planet-turf","--no-planet-turf"],
+        "requested":crate::last_switch_in(&args, "planet-turf").unwrap_or(false),
+        "requires":["--planet-surface-detail","--planet-footways","--planet-cover","--clump-sward",
+            "verified grass survey","shared CC0 scans","--planet-trace-finishes when tracing"],
+        "last_bound":status["planet"]["surface"]["turf"]["last_bound"] == true,
+        "scope":"Bound receiver, independent of current grass pixel coverage."
+    });
     status["launch_switches"]["planet-furniture"] = json!({
         "control":"launch", "switches":["--planet-furniture","--no-planet-furniture"],
         "requested":args.iter().rev().find(|a| matches!(a.as_str(), "--planet-furniture"|"--no-planet-furniture"))
