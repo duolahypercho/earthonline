@@ -366,9 +366,13 @@ impl Samples {
                     });
                     if retraced {
                         let skins = crate::rt_match::SKIN_GEO_FIRST..crate::rt_scene::DYN_GEO_CAP;
-                        ensure!(hit == 1 && tr[13] == 0 && tr[16] == crate::rt_scene::RT_DYN_KIND_PERSON
+                        let dynamic = crate::rt_scene::decode_dyn_custom_data(tr[12]).is_some_and(|slot| {
+                            (slot as usize) < crate::rt_scene::DYN_INST_CAP
+                                && crate::rt_scene::encode_dyn_custom_data(slot) == tr[12]
+                        });
+                        ensure!(hit == 1 && dynamic && tr[13] == 0 && tr[16] == crate::rt_scene::RT_DYN_KIND_PERSON
                             && skins.contains(&(tr[15] as usize)) && t > 0. && t <= 0.012
-                            && f32::from_bits(t.to_bits() + 1) < span && tr[18] == 1 && number(tr[17])? > 0.,
+                            && f32::from_bits(t.to_bits() + 1) < span && tr[18] == 1 && exit_cosine(tr[17])? > 0.,
                             "invalid LF posed receiver retry");
                         let first_hit = tap_report["blocker"].take();
                         tap_report["pose_retry"] = json!({
@@ -628,6 +632,8 @@ mod tests {
         retry[14] = 1 << 1;
         retry[blocked] = 5;
         retry[blocked+8] = 0.001f32.to_bits();
+        let dyn_id = crate::rt_scene::encode_dyn_custom_data(0);
+        retry[blocked+12] = dyn_id;
         retry[blocked+15] = crate::rt_match::SKIN_GEO_FIRST as u32;
         retry[blocked+16] = crate::rt_scene::RT_DYN_KIND_PERSON;
         retry[blocked+17] = 0.8f32.to_bits();
@@ -637,6 +643,15 @@ mod tests {
         assert_eq!(tap["pose_retry"]["first_hit"]["instance_index"], 123);
         assert!(tap["blocker"].is_null());
         assert_eq!(clear["samples"][0]["connected"], 2);
+        for (offset, bad) in [
+            (12, 0), (12, dyn_id | crate::rt_scene::RT_LEAF_BIT),
+            (12, dyn_id | crate::rt_scene::DYN_INST_CAP as u32),
+            (12, dyn_id | 0x1000000), (17, 1.25f32.to_bits()), (17, (-0.2f32).to_bits()),
+        ] {
+            let mut broken = retry.clone();
+            broken[blocked + offset] = bad;
+            assert!(samples.report(&bytes(&broken), 7, &[[0.5,0.5]], &producer).is_err());
+        }
         retry[15] = retry[14];
         assert!(samples.report(&bytes(&retry), 7, &[[0.5,0.5]], &producer).is_err());
         retry[blocked] = 2;

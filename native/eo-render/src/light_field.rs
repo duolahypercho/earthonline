@@ -45,7 +45,9 @@ fn feed_share() -> f32 {
 const RECEIVERS_ON: &str = "--light-field-receivers";
 const RECEIVERS_OFF: &str = "--no-light-field-receivers";
 pub const RECEIVER_SWITCHES: [&str; 2] = [RECEIVERS_ON, RECEIVERS_OFF];
-pub const POSED_SWITCHES: [&str; 2] = ["--light-field-posed-receivers", "--no-light-field-posed-receivers"];
+const POSED_ON: &str = "--light-field-posed-receivers";
+const POSED_OFF: &str = "--no-light-field-posed-receivers";
+pub const POSED_SWITCHES: [&str; 2] = [POSED_ON, POSED_OFF];
 pub const PHASE_SWITCHES: [&str; 2] = ["--lf-phase-correct", "--no-lf-phase-correct"];
 
 fn receiver_requested(raw: &[String]) -> bool {

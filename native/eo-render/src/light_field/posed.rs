@@ -3,9 +3,11 @@
 use super::support::one;
 
 pub(super) fn active(guard: bool, args: &[String]) -> bool {
-    let [on, off] = super::POSED_SWITCHES;
-    guard && args.iter().rev().find(|arg| arg.as_str() == on || arg.as_str() == off)
-        .is_some_and(|arg| arg.as_str() == on)
+    guard && args.iter().rev().find_map(|arg| match arg.as_str() {
+        super::POSED_ON => Some(true),
+        super::POSED_OFF => Some(false),
+        _ => None,
+    }).unwrap_or(false)
 }
 
 const GEOMETRY: &str = include_str!("posed.wgsl");
