@@ -426,6 +426,232 @@ fn check_live_fitted_contact(root: PathBuf, dir: PathBuf) {
         shoes.len(), peak * 1000., groom.strands.len(), lib.morph_deltas.len());
 }
 
+// CPU evidence for the fitted actor only. Compare the indexed support and
+// hand/garment surfaces using the palettes on both sides of hero admission.
+// Geometry crossings are diagnostics. A hidden closure can also intersect.
+#[test]
+#[ignore = "requires EO_METAHUMAN_ACTOR and EO_METAHUMAN_FIT"]
+fn metahuman_fit_baked_handoff_required() {
+    use crate::pose_pool::{J_L_HAND, J_R_HAND, LiveHeroRequest, LivePosePool};
+    use crate::{AgentVertex, CLIP_IDLE, CLIP_TALK, CLIP_WALK, GpuAgent};
+    use glam::{DVec3, Quat, Vec4};
+
+    type Face = [usize; 3];
+    type Tri = [DVec3; 3];
+    type Rows = [[Vec4; 3]; 55];
+
+    // Strict interior crossings only. Omit coplanar contact and edge ties.
+    fn pierces(p: DVec3, q: DVec3, [a, b, c]: Tri) -> bool {
+        let n = (b - a).cross(c - a);
+        if n.dot(p - a) * n.dot(q - a) >= 0. {
+            return false;
+        }
+        let edge = |u: DVec3, v: DVec3| (q - p).dot((u - p).cross(v - p));
+        let side = [edge(a, b), edge(b, c), edge(c, a)];
+        side.iter().all(|&x| x > 0.) || side.iter().all(|&x| x < 0.)
+    }
+    fn crosses(a: Tri, b: Tri) -> bool {
+        (0..3).any(|i| {
+            let j = (i + 1) % 3;
+            pierces(a[i], a[j], b) || pierces(b[i], b[j], a)
+        })
+    }
+    let flat = [DVec3::ZERO, DVec3::X, DVec3::Y];
+    let p = DVec3::new(0.25, 0.25, 0.);
+    let blade = [p + DVec3::Z, p - DVec3::Z, p + DVec3::X];
+    assert!(crosses(flat, blade) && crosses(blade, flat));
+    assert!(!crosses(flat, flat) && !crosses(flat, blade.map(|v| v + DVec3::X)));
+
+    // Reject whole separated surfaces before testing individual triangle
+    // pairs. Count a garment face once per hand even at a fingertip seam.
+    fn crossings(hand: &[Face], lower: &[Face], points: &[Vec3]) -> usize {
+        let triangle = |face: &Face| face.map(|i| points[i].as_dvec3());
+        let bounds = |[a, b, c]: Tri| (a.min(b).min(c), a.max(b).max(c));
+        let overlaps = |(lo, hi): (DVec3, DVec3), (a, b): (DVec3, DVec3)| {
+            lo.cmple(b).all() && a.cmple(hi).all()
+        };
+        let hands: Vec<_> = hand.iter().map(triangle).map(|t| (bounds(t), t)).collect();
+        let all = hands.iter().fold(hands[0].0, |(lo, hi), &((a, b), _)| (lo.min(a), hi.max(b)));
+        lower.iter().map(triangle).filter(|&cloth| {
+            let b = bounds(cloth);
+            overlaps(b, all) && hands.iter().any(|&(a, skin)| overlaps(a, b) && crosses(skin, cloth))
+        }).count()
+    }
+
+    #[derive(Default)]
+    struct Tier {
+        vertices: Vec<AgentVertex>,
+        support: [Vec<usize>; 2],
+        hands: [Vec<Face>; 2],
+        lower: Vec<Face>,
+    }
+    impl Tier {
+        fn measure(&self, rows: &Rows) -> ([f32; 2], [usize; 2]) {
+            let points: Vec<_> = self.vertices.iter().map(|v| {
+                let p = Vec3::from(v.pos).extend(1.);
+                let mut q = Vec3::ZERO;
+                for (joint, w) in v.joints.into_iter().zip(v.weights) {
+                    if w != 0 {
+                        let r = rows[usize::from(joint)];
+                        q += Vec3::from_array(r.map(|row| row.dot(p))) * (f32::from(w) / 255.);
+                    }
+                }
+                assert!(q.is_finite());
+                q
+            }).collect();
+            let low = self.support.each_ref().map(|ids| {
+                ids.iter().map(|&i| points[i].y).reduce(f32::min).unwrap()
+            });
+            (low, self.hands.each_ref().map(|hand| crossings(hand, &self.lower, &points)))
+        }
+    }
+
+    let (root, dir) = optional().expect("supply the actor pack and fit");
+    let lib = base(false).with_metahuman_fit(&root, &dir).unwrap();
+    let cast = lib.meta.metahuman_actor.as_ref().unwrap();
+    assert!(cast.fit_sha256.is_some());
+    let id = cast.models[0];
+    let bind = cast.actor_bind(id).unwrap();
+    let model = lib.models[id as usize];
+    let hero = lib.meta.hero_models.iter().find(|h| h.model == id).unwrap();
+    assert_eq!(model.meshes[0], hero.lod0_mesh);
+    assert_eq!(model.meshes.len(), 4);
+    let tiers = model.meshes.map(|mesh| {
+        let m = lib.meshes[mesh as usize];
+        // rig::joint_rows uses the first mesh. Check the actual distant
+        // palette offsets, joint count and absence of a live row override.
+        assert_eq!(m.pad, [model.skeleton, 55, 0]);
+        let start = usize::try_from(m.base_vertex).unwrap();
+        let indices = &lib.indices[m.first_index as usize..][..m.index_count as usize];
+        assert!(!indices.is_empty() && indices.len() % 3 == 0);
+        let mut tier = Tier::default();
+        let mut remap = vec![usize::MAX; *indices.iter().max().unwrap() as usize + 1];
+        for tri in indices.chunks_exact(3) {
+            let ix = [0, 1, 2].map(|k| tri[k] as usize);
+            let vs = ix.map(|i| &lib.vertices[start + i]);
+            // Mirror the fitted contact population, retaining the first
+            // triangle ring at the wrist and waist. No inferred cap mask.
+            let lower = vs.iter().all(|v| crate::vertex_role(v.tag) == crate::M_ROLE_CLOTH
+                && v.uv[0] >= 32768 && v.uv[1] < 16384)
+                && vs.iter().any(|v| v.pos[1] < bind[0][1] + 0.025);
+            let hands = [J_L_HAND, J_R_HAND].map(|wrist| {
+                vs.iter().all(|v| crate::vertex_role(v.tag) == crate::M_ROLE_BODY_SKIN)
+                    && vs.iter().any(|v| v.joints.into_iter().zip(v.weights)
+                        .filter(|(j, _)| (wrist..wrist + 16).contains(&usize::from(*j)))
+                        .map(|(_, w)| u16::from(w)).sum::<u16>() > 127)
+            });
+            let soles = vs.map(support_key);
+            if !lower && !hands.contains(&true) && soles.iter().all(Option::is_none) {
+                continue;
+            }
+            let face = [0, 1, 2].map(|k| {
+                let index = &mut remap[ix[k]];
+                if *index == usize::MAX {
+                    *index = tier.vertices.len();
+                    tier.vertices.push(*vs[k]);
+                    if let Some((side, _, _)) = soles[k] {
+                        tier.support[side].push(*index);
+                    }
+                }
+                *index
+            });
+            if lower {
+                tier.lower.push(face);
+            }
+            for (side, keep) in hands.into_iter().enumerate() {
+                if keep {
+                    tier.hands[side].push(face);
+                }
+            }
+        }
+        assert!(!tier.lower.is_empty() && tier.support.iter().all(|s| !s.is_empty()));
+        assert!(tier.hands.iter().all(|s| !s.is_empty()));
+        eprintln!("mesh {mesh}: soles {:?}, hand faces {:?}, garment faces {}",
+            tier.support.each_ref().map(Vec::len), tier.hands.each_ref().map(Vec::len), tier.lower.len());
+        tier
+    });
+
+    // Half-frame samples include the last-to-first interval. Start a fresh
+    // actor per case to keep an unrelated clip transition out of the rows.
+    let walk = lib.meta.clip_frames[CLIP_WALK as usize];
+    for (clip, weight) in [(CLIP_IDLE, 0.0f32), (CLIP_TALK, 0.), (CLIP_IDLE, 0.5), (CLIP_IDLE, 1.)] {
+        let count = if weight > 0. { walk } else { lib.meta.clip_frames[clip as usize] };
+        assert!(count > 1, "missing clip {clip}, walk weight {weight}");
+        let mut pool = LivePosePool::new(1);
+        let mut previous: Option<Rows> = None;
+        let mut animated = false;
+        let mut peak_live = 0.0f32;
+        let mut min_gap = [f32::INFINITY; 4];
+        let mut max_gap = [f32::NEG_INFINITY; 4];
+        let mut jump = [[0.0f32; 2]; 4];
+        let mut worst_step = [[0u32; 2]; 4];
+        let mut history = Vec::new();
+        for step in 0..2 * count {
+            let phase = (step as f32 * 0.5) / count as f32;
+            let agent = GpuAgent {
+                model: id, pos: [0.; 3], rot: Quat::IDENTITY.to_array(), scale: 1.,
+                clip, clip_phase: phase,
+                anim: if weight == 0.5 { ((step + 1) as f32 * 0.5) / count as f32 } else { phase },
+                speed: 1.25 * weight, steer: 1. + weight, ..Default::default()
+            };
+            let baked: Rows = std::array::from_fn(|j| crate::rig::joint_rows(&lib, &agent, j).unwrap());
+            assert!(baked.iter().flatten().all(|r| r.is_finite()));
+            animated |= previous.replace(baked).is_some_and(|old| old != baked);
+            let request = LiveHeroRequest {
+                citizen_key: 44, agent_index: 3, agent: &agent, rich: None, region_origin: [0.; 2],
+                dist_to_cam: 2., seated_wheel_local: None, seated_steer_rad: 0.,
+                ev100: 10., cold_fog: 0., rain_wetness: 0., wind_world: Vec3::ZERO, dna: None,
+                emit_strands: true, pose_override: None,
+            };
+            let (frame, _) = pool.evaluate(&lib, &[request], f64::from(step) / 60., |_, _| 0.);
+            assert_eq!(frame.instances.len(), 1);
+            let actor = frame.instances[0];
+            assert_eq!(&actor.rig_info[..2], &[0, 55]);
+            assert_eq!(actor.mesh_slice[0], hero.base_vertex);
+            assert_eq!(actor.mesh_slice[3], 3);
+            assert_eq!(actor.pos_scale, [0., 0., 0., 1.]);
+            assert_eq!(actor.rot, agent.rot);
+            let live: Rows = std::array::from_fn(|j| {
+                std::array::from_fn(|k| Vec4::from(frame.live_bones[3 * j + k]))
+            });
+            let (feet, hits) = tiers[0].measure(&live);
+            let gap = feet[0].min(feet[1]).abs();
+            assert!(gap < 0.001, "live clip {clip} weight {weight} step {step} gaps {feet:?}");
+            peak_live = peak_live.max(gap);
+
+            // Isolate LOD changes from live post-blend contact. Baked rows
+            // have no grounding solve. Report that difference independently.
+            let measured = tiers.each_ref().map(|tier| tier.measure(&baked));
+            for (level, (low, _)) in measured.iter().enumerate() {
+                let gap = low[0].min(low[1]);
+                min_gap[level] = min_gap[level].min(gap);
+                max_gap[level] = max_gap[level].max(gap);
+                for side in 0..2 {
+                    let diff = (low[side] - feet[side]).abs();
+                    if diff > jump[level][side] {
+                        jump[level][side] = diff;
+                        worst_step[level][side] = step;
+                    }
+                }
+                assert_eq!(*low, measured[0].0,
+                    "indexed support changed at LOD {level} clip {clip} weight {weight} step {step}");
+                if level > 1 {
+                    assert_eq!(measured[level].1, measured[1].1,
+                        "crossings changed at LOD {level} clip {clip} weight {weight} step {step}");
+                }
+            }
+            let by_tier = measured.map(|(_, h)| h);
+            if hits != [0; 2] || by_tier.iter().any(|h| *h != [0; 2]) {
+                history.push((step, hits, by_tier));
+            }
+        }
+        assert!(animated, "frozen clip {clip} weight {weight}");
+        eprintln!("clip {clip} weight {weight} steps {} live peak {peak_live} m, baked LOD0..3 lowest sole min {min_gap:?} max {max_gap:?} m, peak absolute change from live per foot {jump:?} m at half-steps {worst_step:?}",
+            2 * count);
+        eprintln!("crossed garment faces [left,right] at half-steps (step, live, baked LOD0..3) {history:?}");
+    }
+}
+
 #[test]
 fn metahuman_fit_daily_gaze_preserves_target_height_on_hills() {
     use crate::feed::{Feeder, Ground};
