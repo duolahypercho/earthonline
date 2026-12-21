@@ -2146,7 +2146,7 @@ impl RtScene {
         let water_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("rt-water-params"),
             contents: bytemuck::bytes_of(&init_water),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST | crate::restir_di::evidence::copy_src(),
         });
         let local_lights_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("rt-local-lights-dummy"),
@@ -2515,6 +2515,12 @@ impl RtScene {
     pub fn bind_cloud_refl(&mut self, view: &wgpu::TextureView) {
         self.cloud_refl_view = view.clone();
         self.rebuild_bg();
+    }
+
+    /// Actual group-zero buffers used by DI, including the optional dynamic merge.
+    pub(crate) fn di_inputs(&self) -> (&wgpu::Buffer, &wgpu::Buffer, &wgpu::Buffer, bool) {
+        const _: () = assert!(std::mem::offset_of!(RtWaterParams, lights) == 32);
+        (&self.water_buf, &self.local_lights_buf, &self.local_count_buf, self.dyn_lights_gpu.is_some())
     }
 
     /// Bind `SkyGpu`'s read-only frame light list (`lights_buffer`) and active count

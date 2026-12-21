@@ -23,6 +23,8 @@
 //! Reuses `RtScene`'s `@group(0)` (`look`, `rt_acc`, `rt_local_lights`, `rt_local_count`)
 //! with zero extra light-buffer VRAM duplication.
 
+pub mod evidence;
+
 use crate::rt_scene::RtScene;
 use glam::Vec3;
 
@@ -150,6 +152,13 @@ pub(super) fn order_launch_requested() -> bool {
     *REQUESTED.get_or_init(|| order_requested(crate::rt_gi::process_args()))
 }
 
+// The optional witness also observes the sky signal on the raw arm,
+// which never consumes that signal. Keep the same single cached gate.
+pub(super) fn observe_sky_cuts() -> bool {
+    static OBSERVE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OBSERVE.get_or_init(|| order_launch_requested() || evidence::enabled())
+}
+
 fn ordered_proposals() -> bool {
     order_launch_requested()
         && (!crate::lab::enabled() || crate::lab::toggle_bool("di_ordered_proposals", true))
@@ -198,6 +207,10 @@ impl RestirDi {
     // The existing uniform gates both the rank records and reprojection.
     // Do not rewind the seed, ping-pong parity or camera chain on a cut.
     pub(super) fn observe_ordered_view(&mut self, active: Option<(u32, u32)>, sky_cut: bool) {
+        if let Some(r) = &mut self.recorder {
+            r.observe_view(active, sky_cut, self.has_history, self.targets.full_size,
+                self.proposal_order.as_ref().and_then(|o| o.view.active), self.parity);
+        }
         self.has_history = ordered_history(
             self.has_history,
             self.proposal_order.as_mut().map(|order| &mut order.view),
@@ -303,7 +316,7 @@ fn make_res_buf(device: &wgpu::Device, label: &str, count: u64) -> wgpu::Buffer 
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(label),
         size: count.max(1) * std::mem::size_of::<DiReservoir>() as u64,
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | evidence::copy_src(),
         mapped_at_creation: false,
     })
 }
@@ -311,6 +324,7 @@ fn make_res_buf(device: &wgpu::Device, label: &str, count: u64) -> wgpu::Buffer 
 /// Half-resolution ReSTIR DI / MegaLights stochastic many-light shadowing pass.
 pub struct RestirDi {
     final_visibility: bool,
+    recorder: Option<Box<evidence::Recorder>>,
     uniform_buf: wgpu::Buffer,
     bgl_frame: wgpu::BindGroupLayout,
     bgl_initial: wgpu::BindGroupLayout,
@@ -346,7 +360,7 @@ impl RestirDi {
         let uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("restir-di-uniform"),
             size: std::mem::size_of::<RestirUniform>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST | evidence::copy_src(),
             mapped_at_creation: false,
         });
 
@@ -467,6 +481,7 @@ impl RestirDi {
 
         Self {
             final_visibility,
+            recorder: None,
             uniform_buf,
             bgl_frame,
             bgl_initial,
@@ -717,6 +732,10 @@ impl RestirDi {
             pass.dispatch_workgroups(groups.0, groups.1, 1);
         }
 
+        if let Some(r) = &mut self.recorder {
+            r.record(encoder, rt, &self.uniform_buf, &self.targets, p, uni,
+                     self.proposal_order.as_ref().map(|order| &order.indices));
+        }
         self.parity = 1 - self.parity;
         self.has_history = true;
     }

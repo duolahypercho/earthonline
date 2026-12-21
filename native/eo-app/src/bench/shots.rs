@@ -1403,6 +1403,7 @@ impl Io<'_> {
         let mut forward_feed = None;
         let observe_lumen = eo_render::rt_scene::lumen_evidence::enabled();
         let mut lumen_receipt = None;
+        let mut di_receipt = None;
         let observe_atlas = self.renderer.light_samples.get().is_some() || eo_render::scene_light::enabled();
         let mut atlas_receipt = None;
         let probe = Renderer::city_coverage_requested();
@@ -1426,6 +1427,7 @@ impl Io<'_> {
             let mut people_paths = [0; 2];
             let mut skin_sample = None;
             let mut lumen_sample = None;
+            let di = eo_render::restir_di::evidence::Shot::begin(self.renderer, fixed)?;
             let mut atlas_sample = None;
             let img = loop {
                 for _ in 0..TAA_STEP {
@@ -1573,6 +1575,14 @@ impl Io<'_> {
             let uv = self.renderer.light_samples.get().map_or(&[][..], |s| s.sample_coordinates());
             forward_feed = self.renderer.light_field_evidence(self.ctx, uv)?;
             let mut scene_light = super::write_scene_light(self.ctx, self.renderer, png)?;
+            if let Some(di) = di {
+                let (mut meta, bytes) = di.read(self.ctx, frames, scene_light["frames_noted"].as_u64())?;
+                let path = png.with_extension("restir.bin");
+                meta["file"] = json!(path.file_name().and_then(|f| f.to_str()).ok_or_else(|| anyhow!("invalid DI filename"))?);
+                meta["sha256"] = json!(eo_assets::glb::sha256_hex(&bytes));
+                std::fs::write(path, bytes)?;
+                di_receipt = Some(meta);
+            }
             let ppr = water_ppr.as_ref().ok_or_else(|| anyhow!("missing PPR shot candidate"))?;
             if ppr["shot_frame"].as_u64() != Some(frames as u64) {
                 bail!("PPR candidate is not the saved shot");
@@ -1619,6 +1629,9 @@ impl Io<'_> {
         }
         if let Some(atlas) = atlas_receipt {
             receipt["local_shadow_atlas"] = atlas;
+        }
+        if let Some(di) = di_receipt {
+            receipt["restir_inputs"] = di;
         }
         if let Some(lumen) = lumen_receipt {
             receipt["lumen_evidence"] = lumen;
