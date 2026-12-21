@@ -498,6 +498,10 @@ impl StripView<'_> {
 }
 
 #[cfg(test)]
+#[path = "surf/receiver_tests.rs"]
+mod receiver_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -519,7 +523,12 @@ mod tests {
         // Use the normal composed surf module, with both values of its
         // launch-time history specialization and both feature projections.
         let current = format!("const W_REPROJECT: bool = {};", crate::water::water_reprojection_from_args());
-        for features in [ShaderFeatures::NONE, ShaderFeatures::ALL] {
+        for features in [
+            ShaderFeatures { drs: false, ..ShaderFeatures::NONE },
+            ShaderFeatures { drs: true, ..ShaderFeatures::NONE },
+            ShaderFeatures { drs: false, ..ShaderFeatures::ALL },
+            ShaderFeatures { drs: true, ..ShaderFeatures::ALL },
+        ] {
             let src = with_shader_features(features, shader_source);
             assert_eq!(src.matches(&current).count(), 1);
             for enabled in [false, true] {

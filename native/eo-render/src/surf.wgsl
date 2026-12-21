@@ -818,6 +818,24 @@ fn sp_glaze(world: vec3<f32>, wet: f32) -> vec4<f32> {
     return vec4<f32>(col * (1.0 - fog), a);
 }
 
+// The current opaque colour occupies only the active DRS rectangle. Refraction
+// and every mirror tap use viewport UVs; resolved history uses full-image UVs.
+// Preserve the legacy current-colour lookup on water reprojection rollback.
+fn sp_scene_colour(uv: vec2f) -> vec3f {
+    if (W_REPROJECT) {
+        return textureSampleLevel(w_scene, w_clamp, w_scene_uv(uv), 0.0).rgb;
+    }
+    return textureSampleLevel(w_scene, w_clamp, uv, 0.0).rgb;
+}
+
+fn sp_scene_mirror(uv: vec2f, smear: f32) -> vec3f {
+    return sp_scene_colour(uv) * 0.4
+        + sp_scene_colour(uv - vec2f(0.0, smear * 0.5)) * 0.25
+        + sp_scene_colour(uv - vec2f(0.0, smear)) * 0.2
+        + sp_scene_colour(uv - vec2f(0.0, smear * 1.5)) * 0.1
+        + sp_scene_colour(uv - vec2f(0.0, smear * 2.0)) * 0.05;
+}
+
 @fragment
 fn fs_surf(i: SurfOut) -> @location(0) vec4<f32> {
     w_atmo_g = i.atmo_g;
@@ -945,16 +963,12 @@ fn fs_surf(i: SurfOut) -> @location(0) vec4<f32> {
         return vec4<f32>(mix(wc, foam_col, fa) * cov, mix(a, 1.0, fa) * cov);
     }
     // as water.wgsl `fs_copy` combines its terms
-    let bottom = textureSampleLevel(w_scene, w_clamp, s.uv, 0.0).rgb;
+    let bottom = sp_scene_colour(s.uv);
     var refl = s.sky;
     if (s.mirror_w > 0.0) {
         let u = s.mirror_uv;
         let sm = s.smear;
-        var tap = textureSampleLevel(w_scene, w_clamp, u, 0.0).rgb * 0.4
-            + textureSampleLevel(w_scene, w_clamp, u - vec2<f32>(0.0, sm * 0.5), 0.0).rgb * 0.25
-            + textureSampleLevel(w_scene, w_clamp, u - vec2<f32>(0.0, sm), 0.0).rgb * 0.2
-            + textureSampleLevel(w_scene, w_clamp, u - vec2<f32>(0.0, sm * 1.5), 0.0).rgb * 0.1
-            + textureSampleLevel(w_scene, w_clamp, u - vec2<f32>(0.0, sm * 2.0), 0.0).rgb * 0.05;
+        var tap = sp_scene_mirror(u, sm);
         if (skyu.flags.x != 0u && skyu.taa.y > 0.5) {
             let pu = w_prev_uv(u);
             if (all(pu > vec2<f32>(0.0)) && all(pu < vec2<f32>(1.0))) {
