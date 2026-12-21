@@ -319,6 +319,11 @@ impl Samples {
                     4 => "insufficient-weight", 5 => "accepted",
                     _ => anyhow::bail!("invalid LF support cascade stage"),
                 };
+                let inward = number(ch[7])?;
+                ensure!(ch[6] < 256 && (0.0..=1.00001).contains(&inward)
+                    && (ch[6] == 0) == (inward == 0.) && (ch[6] == 0 || ch[0] == 5),
+                    "invalid posed coverage");
+                let mut inward_bound = 0.;
                 let mut taps = Vec::new();
                 let mut counts = [0u32; 5];
                 for tap in 0..8 {
@@ -346,6 +351,17 @@ impl Samples {
                     let span = number(tr[7])?;
                     let t = number(tr[8])?;
                     ensure!(span >= 0. && t >= 0. && (hit == 0 || t <= span), "invalid LF support segment distance");
+                    if ch[6] & (1u32 << tap) != 0 {
+                        let skins = crate::rt_match::SKIN_GEO_FIRST..crate::rt_scene::DYN_GEO_CAP;
+                        let dynamic = crate::rt_scene::decode_dyn_custom_data(tr[12]).is_some_and(|slot|
+                            (slot as usize) < crate::rt_scene::DYN_INST_CAP
+                                && crate::rt_scene::encode_dyn_custom_data(slot) == tr[12]);
+                        ensure!(!retraced && blocked && hit == 1 && dynamic && tr[13] == 0
+                            && tr[16] == crate::rt_scene::RT_DYN_KIND_PERSON && skins.contains(&(tr[15] as usize))
+                            && tr[18] == 1 && exit_cosine(tr[17])? < 0. && t > 0. && t < 0.048,
+                            "posed coverage requires a blocked inward first hit");
+                        inward_bound += number(tr[5])?;
+                    }
                     let blocker = match hit {
                         0 => Value::Null,
                         1 => json!({
@@ -402,10 +418,12 @@ impl Samples {
                 published += cp;
                 connected += cc;
                 admitted += counts[4];
+                ensure!(inward <= inward_bound + 1e-5, "posed coverage exceeds blocked weight");
                 cascades.push(json!({
                     "cascade":c,"stage":label,"coverage_edge":number(ch[1])?,
                     "total_weight":number(ch[2])?,"valid_trilinear_weight":number(ch[3])?,
                     "confidence":number(ch[4])?,"spacing_m":number(ch[5])?,
+                    "posed_inward_mask":ch[6],"posed_inward_weight":inward,
                     "published":cp,"connected":cc,"admitted":counts[4],
                     "outcomes":counts,"taps":taps,
                 }));
@@ -527,11 +545,22 @@ pub(super) fn compose_support(mut s: String, guard: bool, exit: bool) -> String 
         "lf_support_cascade(c,5u,coverage,total,valid,clamp(coverage*valid,0.,1.),os.w); return vec4f(normalized*normalized,clamp(coverage*valid,0.,1.));");
     one(&mut s, "let c = lf_pos(px);", "let c = lf_pos(px); lf_support_begin(hp,c.w);");
     one(&mut s, "let n = lf_normal(px, c.xyz);", "let n = lf_normal(px, c.xyz); lf_support_surface(c.xyz + lf.cam.xyz,n);");
-    one(&mut s, "let w = clamp(e.a, 0.0, 1.0) * lf.params.x;",
-        "let w = clamp(e.a, 0.0, 1.0) * lf.params.x; lf_support_finish(e.a,w);");
+    let coverage = s.contains(super::POSED_BLEND);
+    let blend = if coverage { super::POSED_BLEND } else { super::RAW_BLEND };
+    one(&mut s, blend, &format!("{blend} lf_support_finish(e.a,w);"));
     s.push('\n');
     let (support, side) = DIAG_WGSL.split_once("// lf-exit: opt-in sidecar").unwrap();
     s.push_str(support);
+    if coverage {
+        // The last two words of each 8-word row are reserved. Never
+        // attribute an earlier cascade's private state to an empty one.
+        let spacing = "lf_support_output[b + 5u] = bitcast<u32>(spacing);";
+        one(&mut s, spacing, &format!(r#"{spacing}
+    if (stage == 5u) {{
+        lf_support_output[b + 6u] = lf_pose_mask;
+        lf_support_output[b + 7u] = bitcast<u32>(lf_pose_mass);
+    }}"#));
+    }
     if exit {
         one(&mut s, "lf_support_facing_valid: bool,",
             "lf_support_facing_valid: bool, lf_exit_align: vec4f, lf_exit_smooth: bool,");
@@ -638,6 +667,28 @@ mod tests {
         retry[blocked+16] = crate::rt_scene::RT_DYN_KIND_PERSON;
         retry[blocked+17] = 0.8f32.to_bits();
         retry[blocked+18] = 1;
+        let mut inward = words.clone();
+        inward[HEAD + 6] = 1 << 1;
+        inward[HEAD + 7] = 0.25f32.to_bits();
+        inward[blocked + 5] = 0.25f32.to_bits();
+        inward[blocked + 8] = 0.004f32.to_bits();
+        inward[blocked + 12] = dyn_id;
+        inward[blocked + 15] = crate::rt_match::SKIN_GEO_FIRST as u32;
+        inward[blocked + 16] = crate::rt_scene::RT_DYN_KIND_PERSON;
+        inward[blocked + 17] = (-0.25f32).to_bits();
+        inward[blocked + 18] = 1;
+        let read = |w: &[u32]| samples.report(&bytes(w), 7, &[[0.5,0.5]], &producer);
+        let blocked_report = read(&inward).unwrap();
+        assert_eq!(blocked_report["samples"][0]["cascades"][0]["posed_inward_weight"], 0.25);
+        assert_eq!(blocked_report["samples"][0]["connected"], 1);
+        for (index, bad) in [
+            (HEAD + 6, 1 << 2), (HEAD + 7, 0.5f32.to_bits()), (blocked + 12, 0),
+            (blocked + 17, 0.1f32.to_bits()), (blocked + 16, 0), (blocked + 8, 0.1f32.to_bits()),
+        ] {
+            let mut corrupt = inward.clone();
+            corrupt[index] = bad;
+            assert!(read(&corrupt).is_err(), "bad posed coverage word {index}");
+        }
         let clear = samples.report(&bytes(&retry), 7, &[[0.5,0.5]], &producer).unwrap();
         let tap = &clear["samples"][0]["cascades"][0]["taps"][1];
         assert_eq!(tap["pose_retry"]["first_hit"]["instance_index"], 123);

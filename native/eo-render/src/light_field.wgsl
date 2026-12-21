@@ -19,7 +19,7 @@
 struct LfFeed {
     // xyz the eye, w spare
     cam: vec4<f32>,
-    // x the share of the cache's answer (0: the target untouched), y selects evidence, zw spare
+    // x the share of the cache's answer (0: the target untouched), y selects evidence, z local coverage and w posed visibility
     params: vec4<f32>,
     // xy half-resolution size (the occlusion target's), zw the depth's
     size: vec4<u32>,

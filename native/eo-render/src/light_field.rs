@@ -48,6 +48,10 @@ pub const RECEIVER_SWITCHES: [&str; 2] = [RECEIVERS_ON, RECEIVERS_OFF];
 const POSED_ON: &str = "--light-field-posed-receivers";
 const POSED_OFF: &str = "--no-light-field-posed-receivers";
 pub const POSED_SWITCHES: [&str; 2] = [POSED_ON, POSED_OFF];
+pub const COVERAGE_SWITCHES: [&str; 2] = ["--light-field-pose-coverage", "--no-light-field-pose-coverage"];
+const RAW_BLEND: &str = "let w = clamp(e.a, 0.0, 1.0) * lf.params.x;";
+const POSED_BLEND: &str =
+    "let w = clamp(select(e.a, max(e.a, lf_pose_confidence), lf.params.z > 0.5 && lf_pose_used && e.a > 0.), 0., 1.) * lf.params.x;";
 pub const PHASE_SWITCHES: [&str; 2] = ["--lf-phase-correct", "--no-lf-phase-correct"];
 
 fn receiver_requested(raw: &[String]) -> bool {
@@ -75,7 +79,10 @@ fn feed_extent(alloc: (u32, u32), active: Option<(u32, u32)>) -> [u32; 4] {
 pub fn shader_source() -> String {
     let guard = receiver_active();
     let base = compose(guard);
-    if posed::active(guard, crate::rt_gi::process_args()) { posed::specialize(base) } else { base }
+    let args = crate::rt_gi::process_args();
+    if !posed::active(guard, args) { return base; }
+    let src = posed::specialize(base);
+    if posed::coverage_active(true, args) { posed::with_coverage(src) } else { src }
 }
 
 fn compose(guard: bool) -> String {
@@ -102,6 +109,8 @@ struct State {
     candidate_contact: Option<bool>,
     support_uv: Option<Vec<[f32; 2]>>,
     support_winner: Option<support::Samples>,
+    posed_visibility_used: bool,
+    pose_coverage_used: bool,
     skipped: Option<&'static str>,
 }
 
@@ -115,6 +124,7 @@ pub struct LightField {
     share: f32,
     receiver_guard: bool,
     posed_receivers: bool,
+    pose_coverage: bool,
     record: bool,
     support: Option<support::Buffers>,
     support_unavailable: Option<&'static str>,
@@ -129,6 +139,10 @@ impl crate::Renderer {
 
     pub fn light_field_posed_receivers(&self) -> bool {
         self.light_field.as_ref().is_some_and(|field| field.posed_receivers)
+    }
+
+    pub fn light_field_pose_coverage(&self) -> bool {
+        self.light_field.as_ref().is_some_and(|field| field.pose_coverage)
     }
 }
 
@@ -192,9 +206,12 @@ impl LightField {
             share: feed_share(),
             receiver_guard: receiver_active(),
             posed_receivers: posed::active(receiver_active(), crate::rt_gi::process_args()),
+            pose_coverage: posed::coverage_active(
+                posed::active(receiver_active(), crate::rt_gi::process_args()), crate::rt_gi::process_args(),
+            ),
             record,
             support, support_unavailable,
-            state: Mutex::new(State { src: None, frame_bg: None, frames: 0, evidence: None, candidate_contact: None, support_uv: None, support_winner: None, skipped: Some("no_frame") }),
+            state: Mutex::new(State { src: None, frame_bg: None, frames: 0, evidence: None, candidate_contact: None, support_uv: None, support_winner: None, posed_visibility_used: false, pose_coverage_used: false, skipped: Some("no_frame") }),
         }
     }
 
@@ -295,7 +312,17 @@ impl LightField {
             });
             st.frame_bg = Some((key, bg));
         }
-        let u = LfFeed { cam: [eye.x, eye.y, eye.z, 0.0], params: [self.share, if candidate.is_some() { 1.0 } else { 0.0 }, 0.0, 0.0], size: feed_extent((dt.width(), dt.height()), active) };
+        // A lab pair can roll back either contribution in the same process.
+        // A toggle can never enable a path absent from the launch.
+        let posed = self.posed_receivers && (!self.record || crate::lab::toggle_bool("lf_pose_receivers", true));
+        let coverage = posed && self.pose_coverage && (!self.record || crate::lab::toggle_bool("lf_pose_coverage", true));
+        st.posed_visibility_used = posed;
+        st.pose_coverage_used = coverage;
+        let u = LfFeed {
+            cam: [eye.x, eye.y, eye.z, 0.0],
+            params: [self.share, candidate.is_some() as u8 as f32, coverage as u8 as f32, posed as u8 as f32],
+            size: feed_extent((dt.width(), dt.height()), active),
+        };
         if let (Some(support), Some(uv)) = (&self.support, support_uv) {
             assert!(candidate.is_some(), "LF support without candidate frame");
             st.support_winner = Some(support.prepare(&self.queue, enc, uv, u.size, scene));
@@ -426,23 +453,25 @@ mod tests {
             }] {
                 with_shader_features(f, || {
                     let base = posed::specialize(compose(true));
-                    let timed = base.replace("// lf-proof: ", "");
-                    for source in [base, support::compose_support(timed.clone(), true, false),
-                        support::compose_support(timed, true, true)] {
-                        let m = validate(&source, "posed light field");
-                        #[cfg(target_os = "macos")]
-                        {
-                            use wgpu::naga;
-                            let info = naga::valid::Validator::new(
-                                naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()
-                            ).validate(&m).unwrap();
-                            let opts = naga::back::msl::Options { lang_version: (2, 4), ..Default::default() };
-                            let (_, translation) = naga::back::msl::write_string(&m, &info, &opts, &Default::default()).unwrap();
-                            let entry = m.entry_points.iter().position(|e| e.name == "lf_feed").unwrap();
-                            assert!(translation.entry_point_names[entry].is_ok());
+                    for base in [base.clone(), posed::with_coverage(base)] {
+                        let timed = base.replace("// lf-proof: ", "");
+                        for source in [base, support::compose_support(timed.clone(), true, false),
+                            support::compose_support(timed, true, true)] {
+                            let m = validate(&source, "posed light field");
+                            #[cfg(target_os = "macos")]
+                            {
+                                use wgpu::naga;
+                                let info = naga::valid::Validator::new(
+                                    naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()
+                                ).validate(&m).unwrap();
+                                let opts = naga::back::msl::Options { lang_version: (2, 4), ..Default::default() };
+                                let (_, translation) = naga::back::msl::write_string(&m, &info, &opts, &Default::default()).unwrap();
+                                let entry = m.entry_points.iter().position(|e| e.name == "lf_feed").unwrap();
+                                assert!(translation.entry_point_names[entry].is_ok());
+                            }
+                            #[cfg(not(target_os = "macos"))]
+                            let _ = m;
                         }
-                        #[cfg(not(target_os = "macos"))]
-                        let _ = m;
                     }
                 });
             }

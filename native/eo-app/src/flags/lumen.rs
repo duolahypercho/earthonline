@@ -26,6 +26,7 @@ pub(super) fn pairs() -> impl Iterator<Item = [&'static str; 2]> {
         CACHE,
         eo_render::light_field::RECEIVER_SWITCHES,
         eo_render::light_field::POSED_SWITCHES,
+        eo_render::light_field::COVERAGE_SWITCHES,
         eo_render::light_field::PHASE_SWITCHES,
         eo_render::radiance_cache::MOTION_REFRESH_SWITCHES,
         rt_gi::ISOLATED_SWITCHES,
@@ -293,6 +294,7 @@ mod tests {
         for pair in [
             eo_render::light_field::RECEIVER_SWITCHES,
             eo_render::light_field::POSED_SWITCHES,
+            eo_render::light_field::COVERAGE_SWITCHES,
             eo_render::light_field::PHASE_SWITCHES,
             eo_render::radiance_cache::MOTION_REFRESH_SWITCHES,
             rt_gi::ISOLATED_SWITCHES,

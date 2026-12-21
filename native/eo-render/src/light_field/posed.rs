@@ -19,7 +19,7 @@ pub(super) fn specialize(mut src: String) -> String {
 
     // These insertion points remain available to the optional support recorder.
     one(&mut src, "// lc:member", "pose: LfPoseExit,\n    // lc:member");
-    one(&mut src, "// lc:owner", r#"if (h.t <= LF_POSE_LIMIT) {
+    one(&mut src, "// lc:owner", r#"if (h.t <= LF_POSE_RANGE) {
         r.pose = lf_pose_exit(h.instance_index, h.instance_custom_data, h.geometry_index,
             h.primitive_index, h.barycentrics, h.t, d, h.object_to_world, h.world_to_object);
     }
@@ -37,6 +37,32 @@ pub(super) fn specialize(mut src: String) -> String {
     src
 }
 
+pub(super) fn coverage_active(posed: bool, args: &[String]) -> bool {
+    let [on, off] = super::COVERAGE_SWITCHES;
+    posed && args.iter().rev().find(|s| *s == on || *s == off).is_some_and(|s| s == on)
+}
+
+// Keep the common cache, cascade blend and query termination unchanged.
+// Only the forward receiver uses the parallel confidence after the gather.
+pub(super) fn with_coverage(mut src: String) -> String {
+    one(&mut src, "const LF_POSE_COVERAGE: bool = false;", "const LF_POSE_COVERAGE: bool = true;");
+    one(&mut src, "var valid=0.;", r#"var valid=0.;
+    lf_pose_mask = 0u;
+    lf_pose_mass = 0.;
+    lf_pose_peak = 0.;"#);
+    let link = "if(!lrc_connected(world+normal*lf_receiver_start(),pos)){continue;}";
+    one(&mut src, link, &format!("lf_pose_corner = i; lf_pose_tri = lrc_weight(f,q); {link}"));
+    one(&mut src, "valid+=tri;", "valid+=tri; lf_pose_peak = max(lf_pose_peak, weight);");
+    let end = "return vec4f(normalized*normalized,clamp(coverage*valid,0.,1.));";
+    one(&mut src, end, &format!(
+        "let local = lf_pose_coverage(coverage, valid, lf_pose_mass, total, lf_pose_peak);\n    \
+        lf_pose_used = lf_pose_used || (lf_pose_mass > 0. && total > lf_pose_peak);\n    \
+        lf_pose_confidence += (1. - lf_pose_confidence) * local;\n    {end}"
+    ));
+    one(&mut src, super::RAW_BLEND, super::POSED_BLEND);
+    src
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -48,6 +74,65 @@ mod tests {
         assert!(!active(true, &[]));
         assert!(!active(true, &[on.into(), off.into()]));
         assert!(active(true, &[off.into(), on.into()]));
+        let [on, off] = crate::light_field::COVERAGE_SWITCHES;
+        assert!(!coverage_active(false, &[on.into()]));
+        assert!(!coverage_active(true, &[]));
+        assert!(!coverage_active(true, &[on.into(), off.into()]));
+        assert!(coverage_active(true, &[off.into(), on.into()]));
+    }
+
+    #[test]
+    fn light_field_pose_coverage_gpu_separates_inward_support_from_visibility() {
+        let mut src = String::from("const LF_POSE_RANGE: f32 = 0.048;\n");
+        for name in ["lf_pose_inward", "lf_pose_coverage"] {
+            let start = GEOMETRY.find(&format!("fn {name}(")).unwrap();
+            let body = &GEOMETRY[start..];
+            src.push_str(&body[..body.find("\n}").unwrap() + 2]);
+            src.push('\n');
+        }
+        src.push_str(r#"
+@group(0) @binding(0) var<storage, read_write> out_values: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {
+    let n = vec3f(0.,0.,1.);
+    let d = normalize(vec3f(1.,0.,-.15));
+    let q = lf_pose_inward(n,d,n,n,0.014);
+    let base = id.x * 2u;
+    if (id.x == 0u) {
+        out_values[base] = vec4f(q, lf_pose_inward(n,n,n,n,.002),
+            lf_pose_inward(n,d,-n,n,.014), lf_pose_inward(n,d,n,-n,.014));
+        out_values[base+1u] = vec4f(lf_pose_inward(n,-n,n,n,.0061),
+            lf_pose_inward(vec3f(0.),d,n,n,.007), lf_pose_inward(n,d,n,n,.049),
+            lf_pose_inward(n,d,n,n,.036));
+    } else if (id.x == 1u) {
+        out_values[base] = vec4f(lf_pose_coverage(1.,.75,.25*q,1.,.5),
+            lf_pose_coverage(1.,.5,.25*q,1.,.5), lf_pose_coverage(.5,.75,.25*q,1.,.5),
+            lf_pose_coverage(1.,.25,.75*q,1.,1.));
+        out_values[base+1u] = vec4f(lf_pose_coverage(1.,0.,q,0.,0.),
+            lf_pose_coverage(1.,.0625,.9375*q,1.,.5), lf_pose_coverage(1.,.75,0.,1.,.5),
+            lf_pose_coverage(0.,.75,.25*q,1.,.5));
+    } else {
+        let w = normalize(vec3f(.2,0.,1.));
+        let v = normalize(vec3f(-1.,0.,.1));
+        out_values[base] = vec4f(lf_pose_inward(n,v,w,n,.014),
+            lf_pose_coverage(1.,.5,.5,1.,.9999999),
+            lf_pose_coverage(1.,.5,.5,1.,.9375),
+            lf_pose_coverage(1.,.5,.5,1.,.875));
+        out_values[base+1u] = vec4f(0.);
+    }
+}
+"#);
+        let Some(rows) = crate::metal_energy_tests::read_grid(src, 3, 1) else { return };
+        let expected = [
+            [1., 0., 0., 0., 0., 0., 0., 0.5],
+            [1., 2./3., 0.5, 0.25, 0., 0.125, 0.75, 0.],
+            [0., 0.5, 2./3., 1., 0., 0., 0., 0.],
+        ];
+        for (row, want) in rows.iter().zip(expected) {
+            for (&actual, value) in row.iter().zip(want) {
+                assert!((actual - value).abs() < 0.00001, "{actual} vs {value}");
+            }
+        }
     }
 
     #[test]
@@ -67,7 +152,7 @@ const RT_DYN_GEO_WORDS = 4u;
 const RT_DYN_IDX_BASE_W = 56u;
 const RT_DYN_VERT_BASE_W = 64u;
 var<private> rt_dyn: array<u32, 80>;
-struct Lf { cam: vec4f }
+struct Lf { cam: vec4f, params: vec4f }
 struct Hit { hit: bool, t: f32, pose: LfPoseExit }
 var<private> lf: Lf;
 var<private> scenario: u32;
@@ -121,6 +206,7 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
     let n = vec3f(0.,0.,1.);
     let origin = vec3f(0.);
     lf.cam = vec4f(.25,0.,2.,1.);
+    lf.params = vec4f(1.);
     if (lf_pose_patch(lf.cam.xyz,vec3f(select(.002,.05,scenario==13u),0.,0.),vec3f(0.,.002,0.),.001)) {
         lf_pose_n = n;
     }

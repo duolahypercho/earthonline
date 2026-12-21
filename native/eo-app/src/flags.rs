@@ -291,6 +291,10 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
         json!(["--light-field-receivers", "--light-field", "--lumen-radiance-cache", "posed RT skin geometry"]);
     status["launch_switches"]["light-field-posed-receivers"]["specialized"] =
         json!(renderer.light_field_posed_receivers());
+    status["launch_switches"]["light-field-pose-coverage"]["requires"] =
+        json!("--light-field-posed-receivers, two connected probes and an aligned inward posed blocker");
+    status["launch_switches"]["light-field-pose-coverage"]["specialized"] =
+        json!(renderer.light_field_pose_coverage());
     status["launch_switches"]["lf-phase-correct"]["requires"] =
         json!(["--light-field", "--radiance-cache", "--rt-gi", "ray queries"]);
     status["launch_switches"]["lf-phase-correct"]["specialized"] =
