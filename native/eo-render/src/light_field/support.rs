@@ -547,7 +547,7 @@ mod tests {
         assert!(unsupported(false, &l).is_some());
         assert!(unsupported(true, &l).is_none());
         let original = l.max_storage_buffer_binding_size;
-        l.max_storage_buffer_binding_size = BYTES as u32 - 1;
+        l.max_storage_buffer_binding_size = BYTES - 1;
         assert!(unsupported(true, &l).is_some());
         l.max_storage_buffer_binding_size = original;
         l.max_storage_buffers_per_shader_stage = 12;
