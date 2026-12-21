@@ -426,6 +426,155 @@ fn check_live_fitted_contact(root: PathBuf, dir: PathBuf) {
         shoes.len(), peak * 1000., groom.strands.len(), lib.morph_deltas.len());
 }
 
+
+// The distant fitted cuts retain the body and garment surfaces that survived
+// the first reduction, including the first triangle ring beyond the neck.
+// Match actual indexed, oriented triangles by their packed skinning data.
+// Vertex numbering and cyclic triangle starts are irrelevant; a reversed
+// triangle or a changed multiplicity is not. A UV repair may duplicate a
+// corner and toggle exactly the low bit of either packed UV component.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct ProtectedCorner {
+    position: [u32; 3],
+    normal: [i8; 4],
+    chart: [u16; 2],
+    joints: [u8; 4],
+    weights: [u8; 4],
+    tag: u32,
+}
+
+type ProtectedFace = [ProtectedCorner; 3];
+
+fn protected_face_key(face: [crate::AgentVertex; 3]) -> ProtectedFace {
+    let k = face.map(|v| ProtectedCorner {
+        position: v.pos.map(f32::to_bits),
+        normal: v.normal,
+        chart: v.uv.map(|x| x & !1),
+        joints: v.joints,
+        weights: v.weights,
+        tag: v.tag,
+    });
+    [k, [k[1], k[2], k[0]], [k[2], k[0], k[1]]].into_iter().min().unwrap()
+}
+
+#[test]
+fn metahuman_fit_distant_surface_key_preserves_pose_and_winding() {
+    let vertex = |pos, uv| crate::AgentVertex {
+        pos, uv, normal: [0, 0, 127, 0], joints: [0, 1, 0, 0],
+        weights: [255, 0, 0, 0],
+        tag: crate::tag_with_role(0, 0, crate::M_ROLE_CLOTH),
+    };
+    let a = vertex([0., 0., 0.], [100, 100]);
+    let b = vertex([1., 0., 0.], [100, 108]);
+    let c = vertex([0., 1., 0.], [108, 100]);
+    let key = protected_face_key([a, b, c]);
+    assert_eq!(key, protected_face_key([c, a, b]));
+    assert_ne!(key, protected_face_key([a, c, b]));
+    let mut repair = b;
+    repair.uv[0] ^= 1;
+    assert_eq!(key, protected_face_key([a, repair, c]));
+    repair.uv[0] ^= 2;
+    assert_ne!(key, protected_face_key([a, repair, c]));
+    let mut posed = b;
+    posed.weights = [254, 1, 0, 0];
+    assert_ne!(key, protected_face_key([a, posed, c]));
+    let mut altered = c;
+    altered.normal = [0, 1, 127, 0];
+    assert_ne!(key, protected_face_key([a, b, altered]));
+}
+
+fn assert_fitted_distant_surfaces(lib: &Library, meshes: [u32; 4], bind: &[[f32; 3]]) {
+    use crate::{M_ROLE_BODY_SKIN, M_ROLE_CLOTH, M_ROLE_FACE_SKIN, vertex_role};
+    use crate::pose_pool::{J_HEAD, J_NECK};
+    use glam::DVec3;
+
+    assert_eq!(bind.len(), 55);
+    let top = (bind[J_NECK][1] + bind[J_HEAD][1]) * 0.5;
+    assert!(top.is_finite());
+    let names = ["body skin", "garment and shoes", "neckline and first triangle ring"];
+    let collect = |mesh_id: u32, level: usize| {
+        let m = lib.meshes[mesh_id as usize];
+        assert_eq!(m.pad[1], 55);
+        assert_eq!(m.glass_count, 0, "fitted cut moved indexed geometry to glass");
+        let base = usize::try_from(m.base_vertex).unwrap();
+        let ix = &lib.indices[m.first_index as usize..][..m.index_count as usize];
+        assert!(!ix.is_empty() && ix.len() % 3 == 0);
+        let mut protected: [Vec<ProtectedFace>; 3] = std::array::from_fn(|_| Vec::new());
+        for (face_index, t) in ix.chunks_exact(3).enumerate() {
+            let face = [t[0], t[1], t[2]].map(|i| lib.vertices[base + i as usize]);
+            // Include every face touching either protected role. A mixed
+            // face cannot silently disappear from the comparison. For the
+            // collar, include complete triangles touching measured face skin
+            // below the neck/head midpoint, even corners above that plane.
+            let roles = face.map(|v| vertex_role(v.tag));
+            let keep = [
+                roles.contains(&M_ROLE_BODY_SKIN),
+                roles.contains(&M_ROLE_CLOTH),
+                face.iter().any(|v| vertex_role(v.tag) == M_ROLE_FACE_SKIN && v.pos[1] <= top),
+            ];
+            if !keep.contains(&true) {
+                continue;
+            }
+            for v in &face {
+                assert!(v.pos.iter().all(|p| p.is_finite()),
+                    "nonfinite position at LOD {level}, face {face_index}");
+                // The importer normalizes, then rounds to signed 127 steps.
+                // sqrt(3) / (2*127) bounds the vector error from quantizing.
+                let n = Vec3::new(
+                    f32::from(v.normal[0]), f32::from(v.normal[1]), f32::from(v.normal[2])
+                ) / 127.;
+                assert!((n.length() - 1.).abs() <= 0.007,
+                    "bad packed unit normal at LOD {level}, face {face_index}");
+                assert!(v.joints.iter().all(|&j| j < 55));
+                assert_eq!(v.weights.iter().map(|&w| u16::from(w)).sum::<u16>(), 255);
+            }
+            let [a, b, c] = face.map(|v| DVec3::from(v.pos.map(f64::from)));
+            assert!((b - a).cross(c - a).length_squared() > 0.,
+                "collapsed fitted surface at LOD {level}, face {face_index}");
+            assert!(super::super::valid_chart(face.map(|v| v.uv)),
+                "collapsed actual crowd UV at LOD {level}, face {face_index}");
+            let face_key = protected_face_key(face);
+            for (set, keep) in protected.iter_mut().zip(keep) {
+                if keep {
+                    set.push(face_key);
+                }
+            }
+        }
+        for (name, set) in names.iter().zip(&mut protected) {
+            assert!(!set.is_empty(), "empty {name} at LOD {level}");
+            set.sort_unstable();
+        }
+        eprintln!("fitted LOD {level}: measured neckline y={top} m, body/garment/collar indexed faces {:?}",
+            protected.each_ref().map(Vec::len));
+        protected
+    };
+
+    let expected = collect(meshes[1], 1);
+    for (level, mesh) in meshes.into_iter().enumerate().skip(2) {
+        let actual = collect(mesh, level);
+        for ((name, a), b) in names.iter().zip(&expected).zip(&actual) {
+            assert_eq!(a.len(), b.len(),
+                "changed fitted {name} triangle multiplicity from LOD1 to LOD{level}");
+            if let Some(i) = (0..a.len()).find(|&i| a[i] != b[i]) {
+                panic!("changed fitted {name} triangle from LOD1 to LOD{level}: {:?} versus {:?}",
+                    a[i], b[i]);
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires EO_METAHUMAN_ACTOR and EO_METAHUMAN_FIT"]
+fn metahuman_fit_distant_full_surfaces_required() {
+    let (root, dir) = optional().expect("supply the actor pack and fit");
+    let lib = base(false).with_metahuman_fit(&root, &dir).unwrap();
+    let cast = lib.meta.metahuman_actor.as_ref().unwrap();
+    assert!(cast.fit_sha256.is_some());
+    let id = cast.models[0];
+    let bind = cast.actor_bind(id).unwrap();
+    assert_fitted_distant_surfaces(&lib, lib.models[id as usize].meshes, bind);
+}
+
 // CPU evidence for the fitted actor only. Compare the indexed support and
 // hand/garment surfaces using the palettes on both sides of hero admission.
 // Geometry crossings are diagnostics. A hidden closure can also intersect.
@@ -516,6 +665,7 @@ fn metahuman_fit_baked_handoff_required() {
     let hero = lib.meta.hero_models.iter().find(|h| h.model == id).unwrap();
     assert_eq!(model.meshes[0], hero.lod0_mesh);
     assert_eq!(model.meshes.len(), 4);
+    assert_fitted_distant_surfaces(&lib, model.meshes, bind);
     let tiers = model.meshes.map(|mesh| {
         let m = lib.meshes[mesh as usize];
         // rig::joint_rows uses the first mesh. Check the actual distant
