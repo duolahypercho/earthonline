@@ -270,6 +270,103 @@ mod tests {
     use super::*;
 
     #[test]
+    fn play_material_prefetch_pinned_content_cannot_substitute_for_pageable_backing() {
+        use eo_assets::{cc0, virtual_texture as vt};
+        use eo_render::cc0::{LayerSource, LayerStatus};
+
+        let def = cc0::MATERIAL_SETS.iter().find(|s| s.id == "WoodSiding009").unwrap();
+        let mut pack = vt::unavailable_scan(def);
+        assert!(pack.fallback && !pack.pageable());
+        assert_eq!(pack.tail.len(), vt::PINNED);
+        assert!(pack.tail.iter().all(|page| page.len() == vt::PAGE_BYTES));
+        let neutral = LayerStatus::virtual_pack(&pack);
+        assert_eq!(neutral.source, LayerSource::Neutral);
+        assert!(!layer_ready(neutral, vt::SIDE as u32, true));
+
+        // Isolate the classification of a non-fallback tail without a pager.
+        // The bytes here remain synthetic. No such pack is ever installed.
+        pack.fallback = false;
+        assert!(pack.read(0).is_err());
+        let tail = LayerStatus::virtual_pack(&pack);
+        assert_eq!(tail.source, LayerSource::VirtualPinnedOnly);
+        assert_eq!(tail.resolution, Some(vt::TILE as u32));
+        assert!(!layer_ready(tail, vt::SIDE as u32, true));
+        assert!(!layer_ready(tail, vt::SIDE as u32, false));
+
+        // A completed 2048 rollback satisfies its own request only. A missing
+        // atlas is reported ready by virtual_ready(), but is not active.
+        let small = LayerStatus::full(cc0::MATERIAL_RES_2K);
+        assert!(layer_ready(small, cc0::MATERIAL_RES_2K, false));
+        assert!(!layer_ready(small, cc0::MATERIAL_RES_4K, false));
+        assert!(!layer_ready(small, cc0::MATERIAL_RES_4K, true));
+        let report = serde_json::json!({
+            "on": true, "all_sources_loaded": true, "material_res": cc0::MATERIAL_RES_2K,
+        });
+        assert!(verify_cc0(&report, true, false, true, false).is_ok());
+        assert!(verify_cc0(&report, true, true, true, false).is_err());
+    }
+
+    #[test]
+    #[ignore = "isolated process, prepared shared VT cache with rough mips"]
+    fn play_material_prefetch_cache_only_real_scan() -> Result<()> {
+        use eo_assets::{cc0, virtual_texture as vt};
+        use eo_render::cc0::{LayerSource, LayerStatus};
+        use std::path::PathBuf;
+
+        let cache = PathBuf::from(std::env::var_os("EO_PLANET_TEST_SHARED_VT")
+            .ok_or_else(|| anyhow!("missing prepared shared VT cache"))?);
+        // Point the ordinary CC0 lookup at the pack-only directory. A failed
+        // open cannot silently use an .eocc or cook from external originals.
+        let dir = cache.join("cc0/vt").canonicalize()?;
+        let ordinary = cc0::cache_root(Some(&cache)).unwrap();
+        anyhow::ensure!(ordinary.canonicalize()? == dir, "set EO_CC0_CACHE to the prepared cc0/vt directory");
+        for entry in std::fs::read_dir(&dir)? {
+            let name = entry?.file_name();
+            anyhow::ensure!(!name.to_string_lossy().to_ascii_lowercase().ends_with(".eocc"),
+                "ordinary CC0 cache mixed into VT fixture");
+        }
+        let no_sources = std::env::current_exe()?;
+        assert!(no_sources.is_file());
+        let def = cc0::MATERIAL_SETS.iter().find(|s| s.id == "WoodSiding009").unwrap();
+        struct Restore(bool);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                cc0::set_rough_mips(self.0);
+            }
+        }
+        let _restore = Restore(cc0::rough_mips());
+        cc0::set_rough_mips(true);
+        assert_eq!(cc0::material_res(), vt::SIDE as u32);
+        assert!(vt::load_scan(&no_sources, def, Some(&cache), false).is_err());
+        let pack = vt::load_city_scan(&no_sources, def, Some(&cache), false)?;
+        assert!(pack.cached && pack.pageable() && !pack.fallback);
+        let source = LayerStatus::virtual_pack(&pack);
+        assert_eq!(source.source, LayerSource::Virtual);
+        assert_eq!(source.resolution, Some(vt::TILE as u32));
+        assert!(layer_ready(source, cc0::material_res(), true));
+        assert!(!layer_ready(source, cc0::material_res(), false));
+
+        assert_eq!(pack.tail.len(), vt::PINNED);
+        for (i, page) in pack.tail.iter().enumerate() {
+            assert_eq!(page.len(), vt::PAGE_BYTES);
+            anyhow::ensure!(pack.read(vt::FINE + i)?.as_slice() == page.as_slice(),
+                "pinned page {i} differs from the opened pack");
+        }
+        // Exercise digest-checked fine reads at both corners of each finer
+        // level. Startup alone certifies neither those reads nor GPU demand.
+        for mip in 0..vt::TAIL {
+            let last = (vt::SIDE >> mip) / vt::TILE - 1;
+            for xy in [0, last] {
+                let id = vt::page_id(mip, xy, xy).unwrap();
+                assert!(id < vt::FINE);
+                assert_eq!(pack.read(id)?.len(), vt::PAGE_BYTES);
+            }
+        }
+        assert!(pack.read(vt::PAGES).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn play_material_prefetch_accepts_only_real_ready_sources() {
         use eo_render::cc0::{LayerSource, LayerStatus};
         let complete = serde_json::json!({"on": true, "all_sources_loaded": true});
