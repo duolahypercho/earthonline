@@ -36,6 +36,24 @@ mod gi;
 pub(crate) mod ao;
 const STATE: u64 = 256;
 
+// Reuse the padding after the metering state for the actual uniforms
+// consumed by the shadow composite. No extra allocation or submission.
+const SUN: u64 = 96;
+const _: () = assert!(crate::cine_post::CAM_STATE_BYTES <= SUN && SUN + 160 <= STATE);
+
+pub(crate) fn sample_usage(usage: BufferUsages) -> BufferUsages {
+    if moving_gold_requested() { usage | BufferUsages::COPY_SRC } else { usage }
+}
+
+fn sun_values(bytes: &[u8], serial: u64, shade_fix: bool, regional: bool) -> Result<Value> {
+    let a: Vec<[f32; 4]> = bytemuck::pod_collect_to_vec(&bytes[SUN as usize..(SUN + 160) as usize]);
+    ensure!(a.iter().flatten().all(|x| x.is_finite()), "invalid sun uniform");
+    let debug = a[7][2] > 0. || a[7][3] > 0. || a[9][0] > 0. || a[9][3] > 0.;
+    Ok(json!({"frame":serial, "key_dir":a[0], "key_strength":a[0][3], "cam_fwd":a[1],
+        "inv_view_proj_cols":&a[2..6], "size":a[6], "shadow":a[8], "reach_m":a[9][1],
+        "debug":debug, "shade_fix":shade_fix, "regional":regional}))
+}
+
 struct Layer {
     name: &'static str,
     format: F,
@@ -50,6 +68,7 @@ struct Frame {
     gold: bool,
     sun: Option<Value>,
     post: Option<Value>,
+    composite: Option<(bool, bool)>,
     gi: Option<gi::Capture>,
     ao: Box<[Option<ao::Producer>; 2]>,
 }
@@ -63,6 +82,7 @@ impl Frame {
         self.gold = gold;
         self.sun = None;
         self.post = None;
+        self.composite = None;
     }
 }
 
@@ -263,6 +283,23 @@ impl Samples {
         self.frame.lock().unwrap().serial
     }
 
+    pub(crate) fn composite(&self, enc: &mut wgpu::CommandEncoder, look: &wgpu::Buffer,
+        view: &wgpu::Buffer, shade_fix: bool, regional: bool) {
+        use crate::rt_composite::RtCompositeView as View;
+        let mut f = self.frame.lock().unwrap();
+        if !f.gold || ![look,view].iter().all(|b| b.usage().contains(BufferUsages::COPY_SRC)) {
+            return;
+        }
+        enc.copy_buffer_to_buffer(look, crate::look::SAMPLE_KEY, &self.buffer, SUN, 16);
+        enc.copy_buffer_to_buffer(look, crate::look::SAMPLE_FORWARD, &self.buffer, SUN + 16, 16);
+        enc.copy_buffer_to_buffer(look, crate::look::SAMPLE_INV_VP, &self.buffer, SUN + 32, 64);
+        for (i, src) in [std::mem::offset_of!(View, size), std::mem::offset_of!(View, misc),
+            std::mem::offset_of!(View, shadow), std::mem::offset_of!(View, shadow_dbg)].into_iter().enumerate() {
+            enc.copy_buffer_to_buffer(view, src as u64, &self.buffer, SUN + 96 + i as u64 * 16, 16);
+        }
+        f.composite = Some((shade_fix, regional));
+    }
+
     pub(crate) fn record_sun(&self, dispatch: u32, history_eligible: bool, contact: bool) {
         let mut f = self.frame.lock().unwrap();
         if f.gold {
@@ -340,6 +377,9 @@ impl Samples {
         if f.gold {
             result["sun_dispatch"] = json!(f.sun);
             result["post_stages"] = json!(f.post);
+            if let Some((shade_fix, regional)) = f.composite {
+                result["sun_composite"] = sun_values(&bytes, f.serial, shade_fix, regional)?;
+            }
         }
         if f.camera {
             let s: Vec<f32> =
@@ -435,6 +475,29 @@ impl Samples {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moving_gold_recovers_bound_sun_and_never_treats_cache_sampling_as_debug() {
+        let mut bytes = [0u8; STATE as usize];
+        let mut rows = [[0f32; 4]; 10];
+        rows[0] = [0., 1., 0., 0.75];
+        rows[4] = [3., 4., 5., 6.];
+        rows[8] = [1., 0.5, 82., 127.];
+        rows[9] = [0., 380., 1., -1.];
+        bytes[SUN as usize..].copy_from_slice(bytemuck::cast_slice(&rows));
+        let v = sun_values(&bytes, 29, true, false).unwrap();
+        assert_eq!(v["frame"], 29);
+        assert_eq!(v["shadow"], json!(rows[8]));
+        assert_eq!(v["inv_view_proj_cols"][2], json!(rows[4]));
+        assert_eq!(v["key_strength"], 0.75);
+        assert_eq!(v["debug"], false);
+        rows[9][3] = 1.;
+        bytes[SUN as usize..].copy_from_slice(bytemuck::cast_slice(&rows));
+        assert_eq!(sun_values(&bytes, 30, false, false).unwrap()["debug"], true);
+        rows[8][1] = f32::NAN;
+        bytes[SUN as usize..].copy_from_slice(bytemuck::cast_slice(&rows));
+        assert!(sun_values(&bytes, 31, false, false).is_err());
+    }
 
     #[test]
     fn light_samples_wall_grid_uses_exact_odd_full_pixel_and_half_donors() {

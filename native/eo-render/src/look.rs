@@ -171,6 +171,9 @@ struct LookUniform {
 /// Bytes of the look uniform (the WGSL `Look` struct), and where its `lx` rows start.
 pub const LOOK_UNIFORM_BYTES: usize = std::mem::size_of::<LookUniform>();
 pub const LOOK_LX_OFFSET: usize = std::mem::offset_of!(LookUniform, lx);
+pub(crate) const SAMPLE_KEY: u64 = std::mem::offset_of!(LookUniform, key_dir) as u64;
+pub(crate) const SAMPLE_FORWARD: u64 = std::mem::offset_of!(LookUniform, cam_fwd) as u64;
+pub(crate) const SAMPLE_INV_VP: u64 = std::mem::offset_of!(LookUniform, inv_view_proj) as u64;
 
 // The daylight model already integrates the Lambertian lower hemisphere.
 // Keep the total and the part driven by direct sun separate, in the same
@@ -6895,7 +6898,7 @@ impl LookGpu {
             device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: size.max(16).next_multiple_of(16), usage, mapped_at_creation: false })
         };
         let uni = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST;
-        let look_buf = buffer("look", std::mem::size_of::<LookUniform>() as u64, uni);
+        let look_buf = buffer("look", std::mem::size_of::<LookUniform>() as u64, crate::light_samples::sample_usage(uni));
         let cull_buf = buffer("shadow-cull", std::mem::size_of::<ShadowCullParams>() as u64, uni);
         let view_buf = buffer("shadow-views", VIEW_STRIDE * (CASCADES as u64 + if shader_features().virtual_shadow_maps { crate::virtual_shadow::VIEW_COUNT } else { 0 }), uni);
         let n = init.object_count.max(1) as u64;

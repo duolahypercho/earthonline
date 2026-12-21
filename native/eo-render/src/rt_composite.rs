@@ -478,6 +478,7 @@ pub struct RtComposite {
     pub rc_compact: bool,
     /// True when `GSlot::A` (`Rgb10a2Unorm`) + `GSlot::B` (`Rgba8Unorm`) use compact 4 B/px encoding.
     pub compact_ab: bool,
+    shade_fix: bool,
     layout: Vec<(GSlot, wgpu::TextureFormat)>,
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -536,6 +537,12 @@ pub fn shader_source() -> String {
 }
 
 impl RtComposite {
+    pub(crate) fn sample_sun(&self, enc: &mut wgpu::CommandEncoder, samples: &crate::light_samples::Samples, regional: bool) {
+        if self.shadows && samples.moving_gold_diagnostics() {
+            samples.composite(enc, &self.look_buf, &self.view_buf, self.shade_fix, regional);
+        }
+    }
+
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, look_buf: &wgpu::Buffer, gi: bool, refl: bool, shadows: bool) -> Self {
         Self::new_with_interiors_and_rc(device, queue, look_buf, None, None, gi, refl, shadows)
     }
@@ -573,7 +580,7 @@ impl RtComposite {
         let compact_ab = compact_diffuse_gbuf(gi, refl || pt_restir_di, sf);
         let base_len = std::mem::offset_of!(RtCompositeView, int_origin_extent);
         let view_len = base_len + if interior_pbr_rows { 48 } else { 0 } + if pt_restir_di { 16 } else { 0 };
-        let view_buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some("rt-composite-view"), size: view_len as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let view_buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some("rt-composite-view"), size: view_len as u64, usage: crate::light_samples::sample_usage(wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST), mapped_at_creation: false });
         let f = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::FRAGMENT, ty, count: None };
         let ubuf = wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None };
         let sbuf = wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None };
@@ -626,7 +633,9 @@ impl RtComposite {
         } else {
             (None, None)
         };
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("rt_composite.wgsl"), source: wgpu::ShaderSource::Wgsl(shader_source().into()) });
+        let shade_fix = crate::shade_fix::enabled();
+        let source = crate::shade_fix::with_enabled(shade_fix, shader_source);
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("rt_composite.wgsl"), source: wgpu::ShaderSource::Wgsl(source.into()) });
         let layouts: Vec<Option<&wgpu::BindGroupLayout>> = if radiance_cache {
             vec![Some(&bgl), empty_bgl.as_ref(), empty_bgl.as_ref(), rc_bgl]
         } else {
@@ -711,6 +720,7 @@ impl RtComposite {
             restir_di,
             rc_compact,
             compact_ab,
+            shade_fix,
             layout: gbuffer_layout_full(gi || radiance_cache || restir_di, refl, shadows, compact_ab, pt_restir_di),
             device: device.clone(),
             queue: queue.clone(),

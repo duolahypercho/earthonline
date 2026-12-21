@@ -5824,6 +5824,9 @@ impl Renderer {
             }
             if let Some(m) = samples {
                 m.capture(enc, "composite", &hdr);
+                if shad.is_some() && self.rt_path_trace.is_none() {
+                    comp.sample_sun(enc, m, self.planet.is_some());
+                }
                 if comp.rc_compact && rc_bg.is_some() && rc_debug == 0 {
                     comp.capture_cache_half(enc, m);
                 }
