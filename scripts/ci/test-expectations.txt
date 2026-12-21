@@ -127,6 +127,8 @@ needs-gpu  eo-render  lib  draw_ranges::tests::every_slot_the_gpu_cull_fills_is_
 needs-gpu  eo-render  lib  light_shadow::tests::source_lighting_cluster_pressure
 needs-gpu  eo-render  lib  light_shadow::tests::source_lighting_cluster_rear_reach
 needs-gpu  eo-render  lib  rt_head_tests::lifted_lamp_gpu_rejects_a_shutter_but_keeps_light_under_its_vault
+needs-gpu  eo-render  lib  restir_di::visibility::final_visibility_rechecks_same_light_after_blocker_enters_gpu
+needs-gpu  eo-render  lib  restir_di::visibility::final_visibility_rechecks_same_index_spatial_neighbor_gpu
 needs-gpu  eo-render  lib  sky::district_test::source_lighting_district_ownership_gpu
 needs-gpu  eo-render  test:integration  aaa_wave3_combo::all_wave3_switches_compile_and_draw_on_metal_gpu_without_ir_abort
 needs-gpu  eo-render  test:integration  aaa_wave3_combo::play_embarcadero_no_tunnels_compiles_agents_on_metal_gpu
