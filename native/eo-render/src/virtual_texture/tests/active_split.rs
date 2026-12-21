@@ -4,6 +4,9 @@ use super::{fixture_draw::draw, fixture_packs};
 use crate::{pbr_pipeline as p, virtual_texture as runtime};
 use eo_assets::{cc0 as ac, virtual_texture as asset};
 
+#[path = "batch.rs"]
+mod batch;
+
 #[path = "instance_draw.rs"]
 mod instance_draw;
 

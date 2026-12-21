@@ -3,6 +3,8 @@
 //! the two feedback increments. Validate generated stages before use.
 use wgpu::naga;
 
+pub(crate) mod batch;
+
 const WRITES: &str = "        if (mip == level) {
             atomicAdd(&vt_materials.counts[id], 1u);
             if (entry == 0u) { atomicAdd(&vt_materials.counts[VT_COUNT], 1u); }
@@ -84,8 +86,24 @@ fn validated(source: &str) -> (naga::Module, naga::valid::ModuleInfo) {
 fn verify_feedback(source: &str) {
     // Also validate a copy with both counter increments removed, to reject
     // any other storage effects without modifying the submitted writer.
-    verify_original(source);
+    let batched = source.contains("fn vt_submit_run(");
+    if batched {
+        verify(&batch::without_writes(source));
+    } else {
+        verify_original(source);
+    }
     let (module, info) = validated(source);
+    if batched {
+        batch::verify_exits(&module, "fs_rtg");
+        let vertex = module.entry_points.iter().position(|e| e.name == "vs").expect("city vertex");
+        for (h, var) in module.global_variables.iter() {
+            if var.binding.is_some() {
+                assert!(!info.get_entry_point(vertex)[h]
+                    .intersects(naga::valid::GlobalUse::WRITE | naga::valid::GlobalUse::ATOMIC),
+                    "unexpected storage effects in batched vertex shader");
+            }
+        }
+    }
     let (i, entry) = module
         .entry_points
         .iter()

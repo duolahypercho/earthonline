@@ -78,6 +78,8 @@ fn matches_lists<T: PartialEq>(original: &[T; 7], lists: &[(&T, u64, u64)]) -> b
 pub(crate) struct Active {
     original: [RenderPipeline; 7],
     pub(crate) pipelines: Pipelines,
+    /// Only allocated for paired and no-copy VT writer experiments.
+    pub(crate) batch: Option<Box<[RenderPipeline; 2]>>,
     submitted: [AtomicU64; 7],
     last: AtomicU8,
 }
@@ -93,6 +95,7 @@ impl Active {
         Some(Self {
             original: EARLY.map(|word| select(original, lane(word)).clone()),
             pipelines,
+            batch: None,
             submitted: std::array::from_fn(|_| AtomicU64::new(0)),
             last: AtomicU8::new(0),
         })

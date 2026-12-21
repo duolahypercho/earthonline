@@ -11,6 +11,9 @@
 //! private per-class redraws with the true global 119 draw still in place.
 //! Counter/table readbacks are required every pair. Attachment snapshots
 //! run only on flagged pairs. Exclude copies and their later poll frames.
+//! For this same mode, EO_LAB_VT_BATCH=compare keeps every writer and
+//! checks weighted feedback on each pair. EO_LAB_VT_BATCH=abba without
+//! COPY uses 24-frame blocks of full draws with no private redraws.
 //! With coverage + COPY=1, snapshot static raster and VT ownership
 //! using the existing early draw. The submitted kit route audit also
 //! copies the bounded late opaque commands. Regional frames remain absent.
@@ -30,6 +33,7 @@ use sha2::{Digest, Sha256};
 use std::sync::{Mutex, OnceLock};
 
 mod attribution;
+mod batch;
 mod coverage;
 mod demand;
 mod geometry;
@@ -116,6 +120,14 @@ pub(super) fn writer_cost() -> bool {
     setting() == Some(Mode::VtWriterCost)
 }
 
+pub(super) fn validate_batch() -> anyhow::Result<()> {
+    batch::configured().map(|_| ()).map_err(anyhow::Error::msg)
+}
+
+pub(super) fn batch_study() -> bool {
+    batch::active().is_some()
+}
+
 pub(super) fn vt_partial() -> bool {
     setting() == Some(Mode::VtPartial)
 }
@@ -158,6 +170,7 @@ pub(super) struct Frame {
     vt: Option<Comparison>,
     abba: Option<u8>,
     actual_writers: Vec<usize>,
+    batch_masks: [u8; 3],
     coverage: Option<coverage::Capture>,
     instance_votes: Option<instance_votes::Readback>,
     late_routes: Option<Result<routes::Late, &'static str>>,
@@ -213,6 +226,7 @@ impl Frame {
             vt: None,
             abba: None,
             actual_writers: vec![],
+            batch_masks: [0; 3],
             coverage: None,
             instance_votes: None,
             late_routes: None,
@@ -261,7 +275,7 @@ impl Frame {
     fn trial(&self) -> Option<writer_cost::Trial> {
         self.vt.as_ref()?;
         (self.mode == Mode::VtWriterCost)
-            .then(|| writer_cost::Trial::at(self.id))
+            .then(|| batch::trial(self.id))
             .flatten()
     }
 
@@ -270,6 +284,21 @@ impl Frame {
         let t = self.trial().expect("writer contrast was not armed");
         let arm = usize::from(!self.isolated_original());
         t.retained(arm, split::lane(counter / 4) as usize)
+    }
+
+    /// Record the selected pipeline, separate from nonempty geometry and
+    /// actual per-page demand. A zero bound still needs the same pipeline.
+    pub(super) fn batch_index(&mut self, private: bool, counter: u64) -> Option<usize> {
+        let study = batch::active()?;
+        let arm = if private { usize::from(!self.isolated_original()) } else { 2 };
+        let (bit, index) = match split::lane(counter / 4) {
+            0 => (1, 0),
+            2 => (4, 1),
+            _ => return None,
+        };
+        if study.masks(self.id)[arm] & bit == 0 { return None; }
+        self.batch_masks[arm] |= bit;
+        Some(index)
     }
 
     pub(super) fn record_production_writer(&mut self, counter: u64) {
@@ -580,6 +609,7 @@ impl Frame {
                 "early_ms":valid.then(|| (end-start) as f64 * period_ns / 1e6),
                 "timing_complete":complete, "queries":self.count(), "vt_control":paired,
                 "abba_mask":self.abba,"actual_writer_words":self.actual_writers,"lists":spans, "copy_requested":wanted, "copy":copy,
+                "batch_pipeline_masks":batch::active().map(|_| self.batch_masks),
             })
         );
     }

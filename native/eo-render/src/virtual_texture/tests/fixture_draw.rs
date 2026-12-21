@@ -13,6 +13,21 @@ pub(super) fn draw(
     width: u32,
     height: u32,
 ) -> (Vec<u8>, Vec<u8>) {
+    draw_writer(device, queue, views, sampler, contents, source, split.then_some(source), width, height)
+}
+
+pub(super) fn draw_writer(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    views: &[wgpu::TextureView; 3],
+    sampler: &wgpu::Sampler,
+    contents: &[u8],
+    source: &str,
+    writer_source: Option<&str>,
+    width: u32,
+    height: u32,
+) -> (Vec<u8>, Vec<u8>) {
+    let split = writer_source.is_some();
     assert!(width != 0 && width % 32 == 0 && height != 0);
     assert!(!contents.is_empty() && contents.len() % wgpu::COPY_BUFFER_ALIGNMENT as usize == 0);
 
@@ -91,6 +106,12 @@ pub(super) fn draw(
         source: wgpu::ShaderSource::Wgsl(source.into()),
     });
 
+    let alternate = writer_source.filter(|s| *s != source).map(|s| {
+        device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("VT fixture alternate writer"),
+            source: wgpu::ShaderSource::Wgsl(s.into()),
+        })
+    });
     let read_module = split.then(|| {
         device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("VT fixture read-only material"),
@@ -138,7 +159,7 @@ pub(super) fn draw(
             },
             fragment: Some(wgpu::FragmentState {
                 module: if writer {
-                    &module
+                    alternate.as_ref().unwrap_or(&module)
                 } else {
                     read_module.as_ref().unwrap_or(&module)
                 },

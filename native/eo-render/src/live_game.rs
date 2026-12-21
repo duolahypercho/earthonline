@@ -85,7 +85,7 @@ fn mapped_model_street_routing_preserves_extension_records() {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Variant { Original, NoWrite, Feedback }
+enum Variant { Original, NoWrite, Feedback, BatchedFeedback }
 
 impl CityRecipe {
     /// The glass's pipelines, (`--glass-rt`) the traced one first over `rt` (its layout, and
@@ -183,7 +183,7 @@ impl CityRecipe {
     /// One class and (with the traced passes) its G-buffer twin.
     fn class(&self, d: &wgpu::Device, materials: &[crate::GpuMaterial], class: u32, label: &str, rt_label: &str, free: bool, variant: Variant, shaded: Option<&crate::city_probe::shaded::Builder>) -> (RenderPipeline, Option<RenderPipeline>) {
         let probe = variant != Variant::Original;
-        let feedback = variant == Variant::Feedback;
+        let feedback = matches!(variant, Variant::Feedback | Variant::BatchedFeedback);
         let ct0 = std::time::Instant::now();
         let mut class_features = self.features;
         // Do not inline a whole unrelated map and extension evaluator
@@ -215,6 +215,7 @@ impl CityRecipe {
             Variant::Original => csrc,
             Variant::NoWrite => crate::virtual_texture::specialization::no_feedback(csrc),
             Variant::Feedback => crate::virtual_texture::specialization::feedback_only(csrc),
+            Variant::BatchedFeedback => crate::virtual_texture::specialization::batch::writer(csrc),
         };
         // The two VT specializations only apply to the G-buffer path.
         let module = (!probe).then(|| crate::pipeline_threads::module(d, Some(label), &csrc));
@@ -286,6 +287,24 @@ impl CityRecipe {
             Some(self.build_classes(d, materials, Variant::Feedback, shaded).1?)
         } else { None };
         Some(crate::virtual_texture::split::Pipelines { read, feedback })
+    }
+
+    pub(crate) fn active_vt(&self, d: &wgpu::Device, materials: &[crate::GpuMaterial],
+        original: &ClassPipelines, shaded: Option<&crate::city_probe::shaded::Builder>,
+    ) -> Option<crate::virtual_texture::split::Active> {
+        let pipes = self.vt_pipelines(d, materials, true, shaded)?;
+        let mut split = crate::virtual_texture::split::Active::new(original, pipes)?;
+        if crate::city_probe::batch_study() && self.volume_classes {
+            let build = |class, label| {
+                self.class(d, materials, class, label, label, true, Variant::BatchedFeedback, shaded)
+                    .1.expect("batched feedback needs traced classes")
+            };
+            split.batch = Some(Box::new([
+                build(look::CITY_GENERAL, "vt-batch-draw-opaque-rt-general-free"),
+                build(look::CITY_STREET, "vt-batch-draw-opaque-rt-street-free"),
+            ]));
+        }
+        Some(split)
     }
 
     fn build_classes(&self, d: &wgpu::Device, materials: &[crate::GpuMaterial], variant: Variant, shaded: Option<&crate::city_probe::shaded::Builder>) -> (ClassPipelines, Option<ClassPipelines>) {

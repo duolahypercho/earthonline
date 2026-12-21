@@ -2515,14 +2515,21 @@ impl Renderer {
         }
         let vt_class_path = classes && init.sample_count == 1 && !init.debug_ids
             && ctx.info.backend == wgpu::Backend::Metal;
+        city_probe::validate_batch()?;
         let vt_split = if vt_class_path && pbr_pipeline::vt_split_feedback()
             && (!city_probe::enabled() || city_probe::writer_cost() || city_probe::coverage_enabled()) && virtual_texture::enabled()
             && city_recipe.volume_classes && city_recipe.special_active && city_recipe.glass_active
             && let Some(original) = class_rt_pipelines.as_ref()
         {
-            city_recipe.vt_pipelines(d, init.materials, true, shaded_builder.as_ref())
-                .and_then(|pipes| virtual_texture::split::Active::new(original, pipes))
+            city_recipe.active_vt(d, init.materials, original, shaded_builder.as_ref())
         } else { None };
+        if city_probe::batch_study() {
+            anyhow::ensure!(
+                vt_split.as_ref().is_some_and(|s| s.batch.is_some())
+                    && ctx.adapter.get_downlevel_capabilities().flags.contains(wgpu::DownlevelFlags::DEPTH_TEXTURE_AND_BUFFER_COPIES),
+                "EO_LAB_VT_BATCH requires the full Metal split feedback and depth-copy path"
+            );
+        }
         let vt_control = if vt_class_path && city_probe::vt_control() {
             city_recipe.vt_pipelines(d, init.materials, city_probe::vt_split(), shaded_builder.as_ref())
         } else { None };
@@ -2543,7 +2550,7 @@ impl Renderer {
                     .expect("lab side lost the launch VT class layout");
                 let split = split_active.then(|| {
                     let rt = rt.as_ref().expect("lab side lost the traced city classes");
-                    virtual_texture::split::Active::new(rt, build_vt(true))
+                    recipe.active_vt(&d, &materials, rt, builder.as_ref())
                         .expect("lab VT classes do not cover this side's city")
                 });
                 let control = control_writer.map(build_vt);
@@ -5423,6 +5430,14 @@ impl Renderer {
                 } else if let Some(mask) = probe.as_ref().and_then(|p| p.draw_mask(control.is_some())) {
                     self.vt_control.as_ref().unwrap().pair(self.class_rt_pipelines.as_ref().unwrap(), mask, counter)
                 } else { (pipeline, None) };
+                // This laboratory choice never removes a writer, changes a
+                // reader or replaces the original street-near pipeline.
+                let writer = if writer.is_some()
+                    && let Some(batch) = self.vt_split.as_ref().and_then(|s| s.batch.as_ref())
+                    && let Some(index) = probe.as_deref_mut().and_then(|p| p.batch_index(control.is_some(), counter))
+                {
+                    Some(&batch[index])
+                } else { writer };
                 let (pipeline, writer) = if let Some(keys) = shaded {
                     (keys.for_draw(pipeline), writer.map(|p| keys.for_draw(p)))
                 } else { (pipeline, writer) };
