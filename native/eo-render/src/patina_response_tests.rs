@@ -79,6 +79,40 @@ fn check_patina(@builtin(local_invocation_index) i: u32) {
 }
 
 #[test]
+fn kit_wall_datum_upper_runoff_tapers_without_folding_the_scan_gpu() {
+    let cc0 = crate::wgsl!("cc0.wgsl");
+    let src = wgsl_fn(cc0, "wall_drip_band")
+        + &wgsl_fn(cc0, "wall_drip_opacity")
+        + r#"
+@group(0) @binding(0) var<storage, read_write> samples: array<vec4f, 32>;
+@compute @workgroup_size(32)
+fn check_patina(@builtin(local_invocation_index) i: u32) {
+    // The 262740297 rear wall, plus skirt and non-kit controls. Cross each
+    // seam with the same scanned alpha. The chart must keep its direction.
+    let floor_y = 87.822746;
+    let level = array<f32, 4>(0., 1., 2., 3.)[i / 8u];
+    let delta = array<f32, 8>(-.001, .001, .0875, .175, .2625, .35, .70, 2.)[i % 8u];
+    let h = (floor_y + (level * 3.65 - .35) + delta) - floor_y;
+    let b = wall_drip_band(h);
+    samples[i] = vec4f(b, wall_drip_opacity(h, b, true), wall_drip_opacity(h, b, false),
+                       clamp(1. - b, .02, .98));
+}
+"#;
+    let Some(samples) = probe(src, 32) else { return };
+    for (level, s) in samples.chunks_exact(8).enumerate() {
+        assert!(s.iter().all(|v| v[2] == v[0] && v[1] >= 0. && v[1] <= v[0]));
+        assert!(s[0][1] == 0. && s[1][1] < 0.0001, "abrupt onset at {level}: {s:?}");
+        assert!(s[1..=5].windows(2).all(|w| w[0][1] < w[1][1]));
+        assert!(s[5][1] > 0.88 && s[6][1] == s[6][0] && s[7][1] == 0.);
+        if level == 0 {
+            assert!(s.iter().all(|v| v[0] == v[1]), "foundation fade changed");
+        } else {
+            assert!(s[1][0] > 0.99 && s[1..].windows(2).all(|w| w[0][3] <= w[1][3]));
+        }
+    }
+}
+
+#[test]
 fn kit_wall_datum_ground_contact_and_storey_height_gpu() {
     let age = crate::wgsl!("age_model.wgsl");
     let src = wgsl_fn(crate::wgsl!("cc0.wgsl"), "kit_wall_levels")

@@ -915,6 +915,14 @@ fn wall_drip_band(h: f32) -> f32 {
     let phase = fract((h + 0.35) / 3.65) * 3.65;
     return smoothstep(-0.35, 0., h) * (1.0 - smoothstep(0.0, 1.85, phase));
 }
+
+// At each upper wrap the scanned streak jumped from absent to full alpha.
+// Taper only opacity over the same 35 cm as the skirt. Reusing that taper
+// for the scan coordinate would read the texture backwards near the tip.
+fn wall_drip_opacity(h: f32, band: f32, kit_wall: bool) -> f32 {
+    let phase = fract((h + 0.35) / 3.65) * 3.65;
+    return select(band, band * smoothstep(0., 0.35, phase), kit_wall && h >= 0.);
+}
 // sf:end
 
 // sf:PLANET_ROOF_LAPS+
@@ -1408,7 +1416,9 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
 // sf:DECALS_BY_CAUSE&KIT_WALL_DATUM+
         let dc_levels = wall_levels(select(ob.min.y, kit_base_y, kit_wall), kit_wall, world.xz + n.xz * 0.45);
         let dc_ly = max(world.y - dc_levels.y, 0.0);
-        let drip_band = wall_drip_band(select(dc_ly, world.y - dc_levels.x, kit_wall));
+        let drip_h = select(dc_ly, world.y - dc_levels.x, kit_wall);
+        let drip_band = wall_drip_band(drip_h);
+        let drip_opacity = wall_drip_opacity(drip_h, drip_band, kit_wall);
 // sf:DECALS_BY_CAUSE&!KIT_WALL_DATUM+
         var dc_base_y = ob.min.y;
         if (amb_on()) {
@@ -1421,11 +1431,12 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
         let drip_r = fract(sin(drip_cell * 78.233 + seed * 19.1) * 43758.5453);
 // sf:DECALS_BY_CAUSE&!KIT_WALL_DATUM+
         let drip_band = 1.0 - smoothstep(0.0, 1.85, fract((dc_ly + 0.35) / 3.65) * 3.65);
+        let drip_opacity = drip_band;
 // sf:DECALS_BY_CAUSE+
         if (drip_r > 0.18 && drip_band > 0.02) {
             let duv = vec2<f32>(fract(dc_u / 1.35 + drip_r), clamp(1.0 - drip_band, 0.02, 0.98));
             let dl = cc0_dtap(duv, vec2<f32>(0.002, 0.0), vec2<f32>(0.0, 0.002), CC0_D_LEAKING001);
-            let st_w = dl.alb.a * drip_band * smoothstep(0.18, 0.65, drip_r) * 0.85 * dc_fade;
+            let st_w = dl.alb.a * drip_opacity * smoothstep(0.18, 0.65, drip_r) * 0.85 * dc_fade;
             alb = alb * mix(vec3<f32>(1.0), vec3<f32>(0.34, 0.31, 0.28), st_w);
         }
         if (dc_ly < 1.65) {
