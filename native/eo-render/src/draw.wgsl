@@ -5061,7 +5061,13 @@ fn shade(in: VOut) -> vec4<f32> {
         let pbr_h = st_noise(vec2<f32>(dot(in.world, pbr_fr.t) * 6.5, in.world.y * 6.5));
         age_apply(&s, in.world, n, dpx, dpy, pbr_h, 0.5, levels, pbr_seed, true);
 // sf:end
-// sf:TRIM_SHEETS+
+// sf:PCG_OPENING_TRIM+
+        if (s.metal < 0.35) {
+            let trim_age = trim_kit_age(pbr_kind, pbr_ob.lod_role, pbr_ob.lod_group, m.flags, pbr_dist);
+            trim_sheet_apply_wall(&s, in.world, n, pbr_fr, dpx, dpy, levels.x, pbr_ob.max.y, pbr_dist, trim_age, levels.y);
+        }
+// sf:end
+// sf:TRIM_SHEETS&!PCG_OPENING_TRIM+
         if (s.metal < 0.35) {
             trim_sheet_apply_wall(&s, in.world, n, pbr_fr, dpx, dpy, levels.x, pbr_ob.max.y, pbr_dist);
         }

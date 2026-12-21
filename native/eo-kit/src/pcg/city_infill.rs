@@ -47,7 +47,13 @@ pub fn with_city_infill<T>(on: bool, run: impl FnOnce() -> T) -> T {
 }
 
 pub(crate) fn cache_tag() -> &'static str {
-    if city_infill_enabled() {
+    cache_tag_for(city_infill_enabled(), super::opening_trim::pcg_opening_trim_enabled())
+}
+
+fn cache_tag_for(city: bool, trim: bool) -> &'static str {
+    if city && trim {
+        "pcg-city-infill-v2|pcg-opening-trim-v3"
+    } else if city {
         "pcg-city-infill-v2"
     } else {
         ""
@@ -364,8 +370,7 @@ mod tests {
         street::{OcclusionIndex, StreetIndex},
     };
 
-    #[test]
-    fn pcg_city_infill_bounds_two_long_eight_storey_elevations() {
+    fn eight_storey_plan(base_y: f64, heights: Vec<f64>) -> (Plan, Frame, Vec<usize>) {
         let points = [0., 0., 32., 0., 32., 32., 0., 32.];
         let rec = loaded_record(
             &SourceRecord {
@@ -407,13 +412,19 @@ mod tests {
             height: 25.6,
             ..Default::default()
         };
-        let mut spec = json!({"id":rec.id,"height":25.6,"storeys":vec![3.2;8],"parapet":false,"coping":false,"elevations":{"default":"blind","byEdge":{}}});
+        let mut spec = json!({"id":rec.id,"height":25.6,"storeys":heights,"parapet":false,"coping":false,"elevations":{"default":"blind","byEdge":{}}});
         let infill =
             with_city_infill(true, || prepare(&mut spec, &rec, &c, &frame, &world, 0)).unwrap();
         assert_eq!(infill.edges.len(), 2);
         let selected = infill.edges.clone();
-        let mut plan = plan_elevation(&spec, &frame, 0.);
+        let mut plan = plan_elevation(&spec, &frame, base_y);
         infill.record(&mut plan);
+        (plan, frame, selected)
+    }
+
+    #[test]
+    fn pcg_city_infill_bounds_two_long_eight_storey_elevations() {
+        let (plan, frame, selected) = eight_storey_plan(0., vec![3.2; 8]);
         let coverage = city_infill_coverage(&plan);
         assert_eq!(coverage.edges, 2);
         assert!(coverage.openings <= MAX_EDGES * MAX_OPENINGS_PER_EDGE && coverage.openings >= 14);
@@ -438,5 +449,224 @@ mod tests {
             coverage.openings,
             sink.triangles()
         );
+    }
+
+    #[test]
+    fn pcg_opening_trim_respects_lift_openings_and_fitted_glazing() {
+        use crate::appearance::{building_appearance, pack_appearance, sill_rhythm};
+        use crate::pcg::opening_trim::stamp;
+
+        // Synthetic eight-storey fixture. Reproduce the local fourth upper
+        // aperture interval [13.875, 15.6333] from the Market pilot without
+        // making the fixture depend on external survey records.
+        let mut heights = vec![3.178333333333333; 8];
+        heights[0] = 3.4;
+        heights[7] = 3.13;
+        let (mut plan, frame, _) = eight_storey_plan(87.8227459847507, heights);
+        let (sill, pitch) = sill_rhythm(&plan);
+        let a = building_appearance("sf-building-42", &Classified::default(), 1972.);
+        let age = pack_appearance(&a, plan.base_y, [16352., 16352.], sill, pitch);
+        let check = |p: &Plan| {
+            let packed = stamp(p, age);
+            assert_eq!(&packed[..3], &age[..3]);
+            assert!(packed[3] < 0. && packed[3].is_normal());
+            assert_eq!(packed[3].to_bits() & 0xfffff, age[3] as u32);
+            let code = (packed[3].to_bits() - 0xa000_0000) >> 20;
+            let first = 2.75 + 0.25 * (code >> 7) as f32;
+            let pitch = 2.5 + 0.125 * ((packed[1] as u32 >> 4) & 15) as f32;
+            let mut courses = Vec::new();
+            for i in 0..7 {
+                if code & (1 << i) != 0 {
+                    let y = f64::from(packed[2] + first + i as f32 * pitch);
+                    assert!((y - p.base_y - p.storeys[i + 1].y0).abs() < 0.151);
+                    for o in p.edges.iter().flat_map(|e| &e.openings) {
+                        assert!(o.y1 < y - 0.12 || o.y0 > y + 0.07);
+                    }
+                    courses.push(y);
+                }
+            }
+            courses
+        };
+        let old = plan.base_y + 3.15 + 3. * 3.65;
+        assert!(plan.edges.iter().flat_map(|e| &e.openings).any(|o| {
+            o.storey == 4 && (o.y0 - plan.base_y - 13.875).abs() < 0.001
+                && o.y0 < old && o.y1 > old + 0.54
+        }));
+        let courses = check(&plan);
+        assert!(courses.len() >= 3);
+        assert!(courses.iter().any(|y| (*y - plan.base_y - 12.935).abs() < 0.151));
+
+        // Both physical rungs must retain unobstructed glass. The coarse
+        // panes expand to the authoritative opening, including its borders.
+        for rung in [0, 2] {
+            let parts = crate::lod::reduce_plan_to_lod(&plan, &frame, rung);
+            let panes: Vec<_> = parts.iter().filter(|p| p.kind == "glass").collect();
+            assert_eq!(panes.len(), city_infill_coverage(&plan).openings);
+            for pane in panes {
+                for &y in &courses {
+                    assert!(pane.y1 < y - 0.12 || pane.y0 > y + 0.07);
+                }
+                if rung == 2 {
+                    let id = pane.meta["opening"].as_str().unwrap();
+                    let o = plan.edges.iter().flat_map(|e| &e.openings).find(|o| o.id == id).unwrap();
+                    assert_eq!([pane.y0, pane.y1], [o.y0, o.y1]);
+                }
+            }
+        }
+
+        // A reveal on just one elevation and an independent transom
+        // outside its parent opening each veto only their own course.
+        let edge = plan.edges.iter_mut().find(|e| !e.openings.is_empty()).unwrap();
+        let mut reveal = edge.openings[0].clone();
+        reveal.id.push_str("-reveal");
+        reveal.type_ = "reveal".into();
+        reveal.y0 = courses[0] - 0.11;
+        reveal.y1 = courses[0] - 0.10;
+        edge.openings.push(reveal);
+        assert_eq!(check(&plan).as_slice(), &courses[1..]);
+        let mut transom = plan.parts.iter().find(|p| p.kind == "glass").unwrap().clone();
+        transom.kind = "transom-glass".into();
+        transom.y0 = courses[1] + 0.05;
+        transom.y1 = courses[1] + 0.20;
+        plan.parts.push(transom);
+        assert_eq!(check(&plan).as_slice(), &courses[2..]);
+        plan.parts.last_mut().unwrap().y0 = f64::NAN;
+        assert_eq!(stamp(&plan, age), age);
+        plan.parts.pop();
+        plan.extra.remove("pcgCityInfill");
+        assert_eq!(stamp(&plan, age), age);
+    }
+
+    #[test]
+    fn pcg_opening_trim_rejects_used_paint_and_unmatched_records() {
+        use crate::appearance::{building_appearance, pack_appearance, sill_rhythm};
+        use crate::pcg::opening_trim::stamp;
+        let (mut plan, _, _) = eight_storey_plan(10., vec![3.2; 8]);
+        let (first, pitch) = sill_rhythm(&plan);
+        let a = building_appearance("sf-building-42", &Classified::default(), 1972.);
+        let age = pack_appearance(&a, 10., [0., 0.], first, pitch);
+        let tagged = stamp(&plan, age);
+        assert!(tagged[3] < 0.);
+        assert_eq!(stamp(&plan, tagged), tagged);
+        for origin in [0., 1., 1024., 1025.5, 1_048_576.] {
+            let mut invalid = age;
+            invalid[3] = origin;
+            assert_eq!(stamp(&plan, invalid), invalid);
+        }
+        for cell in [1025u32, 524800, 1048575] {
+            let mut valid = age;
+            valid[3] = cell as f32;
+            let saved = stamp(&plan, valid);
+            let restored = f32::from_le_bytes(saved[3].to_le_bytes());
+            assert!(restored < 0. && restored.is_normal());
+            assert_eq!(restored.to_bits() & 0xfffff, cell);
+            assert_eq!(restored.to_bits() >> 20, tagged[3].to_bits() >> 20);
+        }
+
+        let slot = crate::lod::FENESTRATED_WALL_SLOT;
+        plan.materials.insert(slot.into(), "painted-stucco+fenestrated".into());
+        assert_eq!(stamp(&plan, age), tagged, "reserved far slot alone is harmless");
+        let wall = plan.parts.iter().position(|p| p.kind == "wall").unwrap();
+        let plain = plan.parts[wall].clone();
+        plan.parts[wall].slot = slot.into();
+        assert_eq!(stamp(&plan, age), age);
+        plan.parts[wall].slot = "other".into();
+        plan.materials.insert("other".into(), "brick-common-bond+fenestrated@123456".into());
+        assert_eq!(stamp(&plan, age), age);
+        plan.parts[wall] = plain.clone();
+        plan.parts[wall].fenestration = Some(crate::elevation::Fenestration {
+            u: [0., 1.], v: [1., 2.], storeys: None,
+        });
+        assert_eq!(stamp(&plan, age), age);
+        plan.parts[wall] = plain;
+        let duplicate = plan.parts.iter().find(|p| p.kind == "glass").unwrap().clone();
+        plan.parts.push(duplicate);
+        assert_eq!(stamp(&plan, age), age, "a second pane claimed the same cut");
+        plan.parts.pop();
+        let glass = plan.parts.iter_mut().find(|p| p.kind == "glass").unwrap();
+        glass.meta["opening"] = json!("not-a-planned-cut");
+        assert_eq!(stamp(&plan, age), age, "unrelated glass is insufficient");
+    }
+
+    #[test]
+    fn pcg_opening_trim_guards_physical_rungs_and_retail_without_rephasing() {
+        use crate::appearance::{building_appearance, pack_appearance};
+        use crate::elevation::PartArgs;
+        use crate::pcg::opening_trim::{opening_trim_levels, stamp, stamped_trim_levels};
+
+        let mut heights = vec![3.25; 8];
+        heights[7] = 2.85;
+        let (mut plan, frame, _) = eight_storey_plan(34., heights);
+        let a = building_appearance("sf-building-42", &Classified::default(), 1972.);
+        let age = pack_appearance(&a, plan.base_y, [-950., -1710.], 0.9, 3.25);
+        let levels = opening_trim_levels(&plan, age);
+        assert!(levels.len() >= 3);
+        assert_eq!(levels[0], 37.25);
+        assert_eq!(stamped_trim_levels(age), None, "eligibility is not a stamp");
+        assert_eq!(stamped_trim_levels(stamp(&plan, age)).unwrap(), levels);
+
+        // The midcentury front omits its retail fascia course. Its other
+        // projecting slab ledges survive both physical rungs.
+        plan.extra.insert("archetype".into(), json!({"retail": true}));
+        let front = frame.edge_for_role("front").unwrap();
+        let mut protected = Vec::new();
+        for &level in &levels[1..] {
+            let y = f64::from(level);
+            let at = plan.add_box(
+                &front.basis,
+                PartArgs::new("string-course", "trim", 0., front.length, y - 0.08, y + 0.07, -0.01, 0.14)
+                    .edge(front.index)
+                    .meta(json!({"part":"slab-ledge"})),
+            ).unwrap();
+            protected.push(at);
+        }
+        for rung in [0, 2] {
+            let parts = crate::lod::reduce_plan_to_lod(&plan, &frame, rung);
+            assert_eq!(parts.iter().filter(|p| p.kind == "string-course").count(), protected.len());
+        }
+        let issued = |p: &Plan| stamped_trim_levels(stamp(p, age)).unwrap();
+        assert_eq!(issued(&plan).as_slice(), &levels[1..]);
+        let sign = f64::from(levels[1]);
+        plan.add_box(
+            &front.basis,
+            PartArgs::new("signband", "trim", 0., front.length, sign - 0.45, sign, -0.01, 0.10)
+                .edge(front.index),
+        ).unwrap();
+        assert_eq!(issued(&plan).as_slice(), &levels[2..]);
+        plan.parts.pop();
+        plan.parts[protected[0]].y0 += 0.03;
+        assert_eq!(issued(&plan).as_slice(), &levels[2..]);
+        for &at in &protected[1..] {
+            plan.parts[at].y0 += 0.15;
+            plan.parts[at].y1 += 0.15;
+        }
+        let guarded = stamp(&plan, age);
+        assert_eq!(stamped_trim_levels(guarded), Some(Vec::new()));
+        assert_eq!(guarded[3].to_bits() & 0xfffff, age[3] as u32);
+        assert_eq!(&guarded[..3], &age[..3]);
+        assert_eq!(stamp(&plan, guarded), guarded);
+        let mut corrupt = guarded;
+        corrupt[3] = f32::from_bits(guarded[3].to_bits() | (1 << 27));
+        assert_eq!(stamped_trim_levels(corrupt), None, "nonzero phase cannot have an empty mask");
+        plan.parts[protected[0]].y0 = f64::NAN;
+        assert_eq!(stamp(&plan, age), age, "corrupt geometry keeps the original appearance");
+        for kind in ["signband", "blade-sign", "canopy", "awning", "fascia"] {
+            let part = &mut plan.parts[protected[0]];
+            part.kind = kind.into();
+            part.y0 = f64::NAN;
+            assert_eq!(stamp(&plan, age), age, "invalid {kind} cannot suppress courses");
+            let part = &mut plan.parts[protected[0]];
+            part.y0 = part.y1 + 0.25;
+            assert_eq!(stamp(&plan, age), age, "reversed {kind} cannot suppress courses");
+        }
+    }
+
+    #[test]
+    fn pcg_opening_trim_cook_cache_is_separate_only_for_infill() {
+        assert_eq!(cache_tag_for(false, true), "");
+        assert_eq!(cache_tag_for(false, false), "");
+        assert_eq!(cache_tag_for(true, false), "pcg-city-infill-v2");
+        assert_ne!(cache_tag_for(true, true), cache_tag_for(true, false));
+        assert!(!cache_tag_for(true, true).is_empty());
     }
 }

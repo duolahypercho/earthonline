@@ -445,6 +445,19 @@ mod tests {
                 assert!(with_mask(mask | bit, kit_wall_datum));
                 validate("kit-wall-datum", &city(mask | bit));
             }
+            let opening = ShaderFeatures { pcg_opening_trim: true, ..features };
+            for mask in [0, bit, (base | bit) & !BIT_TRIM_SHEETS] {
+                let off = city(mask);
+                let requested = look::with_shader_features(opening, || city(mask));
+                assert_eq!(off, requested, "trim cannot run without trim sheets");
+                validate("pcg-opening-trim-no-sheets", &requested);
+            }
+            for mask in [BIT_TRIM_SHEETS, BIT_TRIM_SHEETS | bit, base | bit | BIT_TRIM_SHEETS] {
+                let rest = city(mask);
+                let actual = look::with_shader_features(opening, || city(mask));
+                assert_ne!(actual, rest);
+                validate("pcg-opening-trim", &actual);
+            }
         });
     }
 

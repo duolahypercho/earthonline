@@ -52,6 +52,41 @@ fn trim_bevel_eval(v_raw: f32, bv: f32, drip: bool, u_m: f32, joint_span_m: f32,
     return vec4<f32>(sy * aa, sx * aa, mix(0.5, curv, aa), mix(1.0, occ, aa));
 }
 
+// sf:end
+// sf:PCG_OPENING_TRIM+
+// See eo-kit::pcg::opening_trim. A positive origin denotes an ordinary
+// appearance. For tagged plans the low 20 bits still hold the origin.
+// Only the building's own stored floor and certified courses may drive
+// the middle profile. The terrain height still controls the plinth.
+fn trim_kit_age(kind: u32, role: u32, group_index: u32, flags: u32, dist: f32) -> vec4<f32> {
+    // Only the physical near and mid kit rungs. The facade-test envelope
+    // can borrow the near role and paint a different grid later in draw.
+    if (dist <= 180.0 && kind == 5u && (role == 4u || role == 5u)
+        && (flags & (F_GLASS | F_BLEND | F_STREET | F_VERTEX_COLOUR)) == 0u
+        && (fa_run() & 256u) == 0u && group_index < arrayLength(&fa_ages)) {
+        let packed = fa_ages[group_index];
+        if (fa_trim_tagged(packed.w) && packed.y >= 0.0 && packed.y < 512.0) {
+            return packed;
+        }
+    }
+    return vec4<f32>(0.0);
+}
+
+fn trim_ledge_offset(age: vec4<f32>, y: f32) -> f32 {
+    let code = (bitcast<u32>(age.w) - 0xa0000000u) >> 20u;
+    let first = 2.75 + 0.25 * f32(code >> 7u);
+    let pitch = 2.5 + 0.125 * f32((u32(age.y) >> 4u) & 15u);
+    let height = y - age.z - first;
+    let i = round(height / pitch);
+    if (i < 0.0 || i > 6.0) { return 1.0; }
+    if ((code & (1u << u32(i))) == 0u) {
+        return 1.0;
+    }
+    return height - i * pitch;
+}
+
+// sf:end
+// sf:TRIM_SHEETS+
 fn trim_sheet_apply_wall(
     s: ptr<function, Surface>,
     world: vec3<f32>,
@@ -62,6 +97,12 @@ fn trim_sheet_apply_wall(
     bldg_base_y: f32,
     bldg_top_y: f32,
     dist: f32,
+// sf:end
+// sf:PCG_OPENING_TRIM+
+    age: vec4<f32>,
+    ground_y: f32,
+// sf:end
+// sf:TRIM_SHEETS+
 ) {
     if (abs(n.y) > 0.55 || dist > 180.0) {
         return;
@@ -100,6 +141,39 @@ fn trim_sheet_apply_wall(
         return;
     }
 
+// sf:end
+// sf:PCG_OPENING_TRIM+
+    // Planned infill uses the authored slab-ledge section. Reuse the
+    // shared bevel and block joints on the scanned finish. Retain the
+    // physical pigment, roughness, existing AO and all aperture geometry.
+    if (age.w < 0.0) {
+        // Skip the old 3.65 m pattern even on a protected wall. A
+        // zero-payload stamp issues no replacement courses anywhere.
+        if ((bitcast<u32>(age.w) & 0x07f00000u) == 0u || (*s).rough <= 0.35) { return; }
+        let dy = trim_ledge_offset(age, world.y);
+        if (dy >= -0.12 && dy <= 0.07) {
+            // Keep the entire relief above the existing 2.4 m clearance
+            // on rising ground. The course itself remains level.
+            let clearance = world.y - dy - max(age.z, max(bldg_base_y, ground_y));
+            let relief = fade * smoothstep(2.52, 2.71, clearance);
+            if (dy < -0.08) {
+                // A 40 mm shadow strip vanishes by a one-pixel footprint.
+                let fy = max(abs(dpx.y), abs(dpy.y));
+                let contact = smoothstep(-0.12, -0.095, dy) * (1.0 - smoothstep(-0.095, -0.08, dy))
+                    * (1.0 - smoothstep(0.015, 0.04, fy)) * relief;
+                (*s).ao = (*s).ao * (1.0 - 0.46 * contact);
+            } else {
+                let tv = trim_bevel_eval((0.07 - dy) / 0.15, 0.20, true, u_m, 1.10, fw);
+                let mask = smoothstep(-0.08, -0.065, dy) * (1.0 - smoothstep(0.055, 0.07, dy)) * relief;
+                (*s).ao = (*s).ao * mix(1.0, tv.w, mask);
+                (*s).n = normalize((*s).n + (fr.t * tv.y + fr.b * tv.x) * (0.98 * mask));
+            }
+        }
+        return;
+    }
+
+// sf:end
+// sf:TRIM_SHEETS+
     // 3. Floor-to-floor sculpted beveled limestone cornice / stringcourse belt every 3.65 m
     // with bright top bevel, ashlar block joints, and deep recessed cast-shadow drip reveal below.
     // Guard `(*s).rough > 0.35` keeps cornices strictly on masonry spandrels (never across procedural glass).

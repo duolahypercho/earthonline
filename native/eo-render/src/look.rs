@@ -2659,6 +2659,8 @@ pub struct ShaderFeatures {
     /// `// sf:NPC_HERO` blocks in agents_cull.wgsl). Its own shaders (people_hero.rs) are
     /// made only with it. The app's: `of` leaves it off; `ALL` and `NONE` too.
     pub npc_hero: bool,
+    /// Limit physical infill trim to clear courses in the cooked plan.
+    pub pcg_opening_trim: bool,
     /// The hero's portrait focus in the camera model's depth of field (`--npc-hero` under
     /// `--cine-camera`; `// sf:PORTRAIT_DOF` blocks in look_cine_camera.wgsl). The app's:
     /// `of` leaves it off; `ALL` and `NONE` too.
@@ -3064,6 +3066,7 @@ impl ShaderFeatures {
         structure_weather: false,
         car_signals: false,
         npc_hero: false,
+        pcg_opening_trim: false,
         portrait_dof: false,
         shop_patrons: false,
         grade_retune: false,
@@ -3211,6 +3214,7 @@ impl ShaderFeatures {
         structure_weather: false,
         car_signals: false,
         npc_hero: false,
+        pcg_opening_trim: false,
         portrait_dof: false,
         shop_patrons: false,
         grade_retune: false,
@@ -3418,6 +3422,7 @@ impl ShaderFeatures {
             structure_weather: structures && o.structure_weather,
             car_signals: o.car_signals,
             npc_hero: false,
+            pcg_opening_trim: false,
             portrait_dof: false,
             shop_patrons: o.sky.shop_light > 0 && o.shop_patrons,
             grade_retune: o.look.is_cinematic() && o.grade_retune,
@@ -4343,6 +4348,7 @@ fn sf_select_full(
         "SURFACE_RELIEF" => crate::pbr_pipeline::surface_relief() && weather_fx_floor,
         "DECALS_BY_CAUSE" => crate::pbr_pipeline::decals_by_cause() && weather_fx_floor,
         "TRIM_SHEETS" => crate::pbr_pipeline::trim_sheets() && weather_fx_floor,
+        "PCG_OPENING_TRIM" => f.pcg_opening_trim && crate::pbr_pipeline::trim_sheets() && weather_fx_floor,
         "EDGE_ROUND" => crate::pbr_pipeline::edge_round() && weather_fx_floor,
         "EDGE_ROUND_ALL" => crate::pbr_pipeline::edge_round(),
         "ORGANIC_WARP" => crate::pbr_pipeline::organic_warp() && weather_fx_floor,

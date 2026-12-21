@@ -190,5 +190,10 @@ pub fn polygon_centroid(points: &[crate::frame::P2]) -> [f64; 2] {
 pub fn planned_appearance(rec: &crate::pipeline::LoadedRecord, planned: &crate::pipeline::Planned, base_y: f64) -> [f32; 4] {
     let a = building_appearance(&rec.id, &planned.classified, rec.year_built);
     let (first, pitch) = sill_rhythm(&planned.plan);
-    pack_appearance(&a, base_y, polygon_centroid(&rec.polygon), first, pitch)
+    let age = pack_appearance(&a, base_y, polygon_centroid(&rec.polygon), first, pitch);
+    if crate::pcg::pcg_opening_trim_enabled() {
+        crate::pcg::opening_trim::stamp(&planned.plan, age)
+    } else {
+        age
+    }
 }

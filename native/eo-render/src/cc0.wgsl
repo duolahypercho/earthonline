@@ -2765,7 +2765,13 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
         age_apply(s, world, n, dpx, dpy, t.h, lx.z, levels, seed, mode == CC0_MODE_PAINTED);
     }
 // sf:end
-// sf:TRIM_SHEETS+
+// sf:PCG_OPENING_TRIM+
+    if (is_urban_bldg && (*s).metal < 0.35 && abs(n.y) < 0.55) {
+        let trim_age = trim_kit_age(kind, ob.lod_role, ob.lod_group, m.flags, dist);
+        trim_sheet_apply_wall(s, world, n, fr, dpx, dpy, levels.x, ob.max.y, dist, trim_age, levels.y);
+    }
+// sf:end
+// sf:TRIM_SHEETS&!PCG_OPENING_TRIM+
     if (is_urban_bldg && (*s).metal < 0.35 && abs(n.y) < 0.55) {
         trim_sheet_apply_wall(s, world, n, fr, dpx, dpy, levels.x, ob.max.y, dist);
     }

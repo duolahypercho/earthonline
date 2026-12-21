@@ -4,10 +4,12 @@
 
 mod geometry;
 pub(crate) mod city_infill;
+pub(crate) mod opening_trim;
 pub(crate) mod package;
 mod region_detail;
 mod roof;
 pub use city_infill::{CityInfillCoverage, city_infill_coverage, city_infill_enabled, set_city_infill, with_city_infill};
+pub use opening_trim::{opening_trim_levels, pcg_opening_trim_enabled, set_pcg_opening_trim, stamped_trim_levels};
 pub use geometry::{Geometry, PartRange, cook};
 pub use package::cook_package;
 

@@ -316,6 +316,24 @@ struct FaD {
     origin: vec2<f32>,
 };
 
+// The optional kit trim schedule shares the origin word. Decode in every
+// permutation, even a pass without trim (rooms, glass, probes, weather).
+// Positive origins retain the original weathering phase. A tagged word
+// preserves both cells. Only payload zero may suppress all middle belts.
+fn fa_trim_tagged(word: f32) -> bool {
+    if (word >= 0.0) { return false; }
+    let bits = bitcast<u32>(word);
+    return bits >= 0xa0000000u && bits < 0xe0000000u
+        && ((bits & 0x07f00000u) != 0u || (bits >> 20u) == 0xa00u)
+        && (bits & 0xffc00u) != 0u && (bits & 0x3ffu) != 0u;
+}
+
+fn fa_origin_cell(word: f32) -> f32 {
+    if (word >= 0.0) { return word; }
+    // Do not feed a corrupt negative tag into world-space weathering.
+    return select(524800.0, f32(bitcast<u32>(word) & 0xfffffu), fa_trim_tagged(word));
+}
+
 fn fa_drivers(packed: vec4<f32>) -> FaD {
     var d: FaD;
     d.seed = floor(packed.x);
@@ -326,11 +344,12 @@ fn fa_drivers(packed: vec4<f32>) -> FaD {
     let codes = coded - d.coastal * 256.0;
     let pitch_code = floor(codes / 16.0);
     let first_code = codes - pitch_code * 16.0;
-    let cell_row = floor(packed.w / 1024.0);
+    let origin_cell = fa_origin_cell(packed.w);
+    let cell_row = floor(origin_cell / 1024.0);
     d.base_y = packed.z;
     d.pitch = pitch_code * 0.125 + 2.5;
     d.first_sill = first_code * 0.25 + 0.6;
-    d.origin = vec2<f32>((cell_row - 512.0) * 32.0, (packed.w - cell_row * 1024.0 - 512.0) * 32.0);
+    d.origin = vec2<f32>((cell_row - 512.0) * 32.0, (origin_cell - cell_row * 1024.0 - 512.0) * 32.0);
     return d;
 }
 

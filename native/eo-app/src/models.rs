@@ -840,6 +840,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     features.facade_patina |= eo_render::facade::patina_from_args(); // (`--facade-patina`: no runtime gate, so only with its switch)
     features.window_depth |= eo_render::facade::window_depth_from_args(); // (`--window-depth`: no runtime gate, so only with its switch)
     features.enclosed_light = crate::last_switch("enclosed-light").unwrap_or(false);
+    features.pcg_opening_trim = eo_kit::pcg::pcg_opening_trim_enabled();
     // (eo-ui light_switches) the critic-gated lighting switches as chosen: the table's for the tier,
     // the play look or the Settings preset (all off today), the line's `--X` / `--no-X` over them.
     use eo_ui::light_switches as light_sw;

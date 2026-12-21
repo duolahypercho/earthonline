@@ -239,6 +239,7 @@ pub(crate) fn city_building_probe(world: &World, models: &crate::models::ModelRu
         "status": "ready",
         "namespace": "sf",
         "pcg_city_infill_enabled": eo_kit::pcg::city_infill_enabled(),
+        "pcg_opening_trim_enabled": eo_kit::pcg::pcg_opening_trim_enabled(),
         "rows": rows,
     }))
 }
@@ -256,6 +257,21 @@ fn city_probe_plan(
     };
     let plan = &planned.plan;
     let coverage = eo_kit::pcg::city_infill_coverage(plan);
+    // Use the cook's final floor. This is a fresh plan, not proof that
+    // this group was resident, selected or shaded in the captured frame.
+    let floor_y = if plan.base_y.is_nan() { base_y } else { plan.base_y };
+    let age = eo_kit::appearance::planned_appearance(&city.records[i], &planned, floor_y);
+    let stamped = eo_kit::pcg::stamped_trim_levels(age);
+    let eligible = match &stamped {
+        Some(levels) => levels.clone(),
+        None if eo_kit::pcg::pcg_opening_trim_enabled() => Vec::new(),
+        None => eo_kit::pcg::opening_trim_levels(plan, age),
+    };
+    let mode = match &stamped {
+        Some(levels) if levels.is_empty() => "suppress-only",
+        Some(_) => "courses",
+        None => "untagged",
+    };
     let pcg = plan.extra.get("pcgCityInfill");
     let selected: Vec<_> = pcg
         .and_then(|v| v["edges"].as_array())
@@ -323,6 +339,10 @@ fn city_probe_plan(
         "base_y_m": plan.base_y,
         "roof_y_m": plan.base_y + plan.envelope.roof_top,
         "pcg_city_infill": pcg,
+        "eligible_trim_y_m": eligible,
+        "trim_stamp": mode,
+        "stamped_trim_y_m": stamped,
+        "trim_age_w_bits": age[3].to_bits(),
         "city_infill_coverage": {
             "edges": coverage.edges,
             "openings": coverage.openings,
@@ -467,6 +487,17 @@ mod tests {
             assert_eq!(detailed["status"], "planned");
             assert_eq!(detailed["plan_id"], stock["plan_id"]);
             assert_eq!(detailed["base_y_m"], stock["base_y_m"]);
+            assert!(stock["eligible_trim_y_m"].as_array().unwrap().is_empty());
+            assert_eq!(stock["trim_stamp"], "untagged");
+            assert!(stock["stamped_trim_y_m"].is_null());
+            if key == "262740297" {
+                let courses = detailed["eligible_trim_y_m"].as_array().unwrap();
+                assert!(!courses.is_empty(), "selected block lost all fitted trim: {detailed}");
+                for y in courses {
+                    let y = y.as_f64().unwrap();
+                    assert!(y > ground_y && y < detailed["roof_y_m"].as_f64().unwrap());
+                }
+            }
             assert_eq!(stock["city_infill_coverage"]["openings"], 0);
             assert!(detailed["city_infill_coverage"]["openings"].as_u64().unwrap() > 0, "{key}");
             let edges = detailed["edges"].as_array().unwrap();

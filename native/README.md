@@ -2029,6 +2029,14 @@ affect the numbers.
   switch selects a separate cook cache. `--no-pcg-city-infill` restores
   the standard kit. The regional cooker uses its own `neighborhood`
   argument.
+* `--pcg-opening-trim` uses the building's floor heights and fitted
+  windows to place narrow relief bands on nearby infill walls. It requires
+  `--pcg-city-infill` and `--trim-sheets`. Painted windows, mismatched
+  openings and distant envelopes retain the original wall treatment.
+  If existing ledges or shop signs rule out all otherwise clear courses,
+  only the generic middle bands are suppressed. The building probe reports
+  eligible heights and the newly planned stamp separately from visibility.
+  `--no-pcg-opening-trim` restores the previous courses and cook key.
 * The offscreen `pcg_buildings` example can compare the regional PCG
   planner with the original SF planner. See its [example-specific
   command line](eo-render/examples/pcg_buildings.rs) and
@@ -2366,6 +2374,7 @@ online, and crate-level kill switches.
 | Surveyed regional benches (`--planet-furniture`) | `--no-planet-furniture` |
 | Regional lighting (`--planet-lumen`) | `--no-planet-lumen` |
 | Secondary kit walls (`--pcg-city-infill`) | `--no-pcg-city-infill` |
+| Floor trim on fitted kit walls (`--pcg-opening-trim`) | `--no-pcg-opening-trim` |
 | Compact sun receivers (`--vsm-compact-receivers`) | `--no-vsm-compact-receivers` |
 | Map teleport (`--play`) | `--no-map-teleport` |
 | The map's places (the pause map's pins of the landmarks and a fuel station, `--play`, `--ui`, `--capture-ui`) | `--no-map-places` (the map's other marks as they are; `--no-map-pois` leaves out every mark) |

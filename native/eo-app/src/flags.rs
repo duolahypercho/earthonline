@@ -245,6 +245,11 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     });
     // Flight allocates a worker, collision provider and a far-shore pipeline.
     // Expose it even before the next coordinated switch census.
+    status["launch_switches"]["pcg-opening-trim"] = json!({
+        "control":"launch", "switches":["--pcg-opening-trim","--no-pcg-opening-trim"],
+        "requested":crate::last_switch_in(&args, "pcg-opening-trim").unwrap_or(false),
+        "requires":["--pcg-city-infill","--trim-sheets","near or mid kit walls","clear bands between fitted openings"]
+    });
     status["launch_switches"]["pcg-city-infill"] = json!({
         "control":"launch", "switches":["--pcg-city-infill","--no-pcg-city-infill"],
         "requested":eo_kit::pcg::city_infill_enabled(),

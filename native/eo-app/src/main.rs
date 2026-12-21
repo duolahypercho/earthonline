@@ -2425,6 +2425,7 @@ pub(crate) fn kit_look_switch(flag: &str) -> bool {
         "--low-frontage-floor" | "--no-low-frontage-floor" => eo_render::low_frontage::set(flag == "--low-frontage-floor"),
         "--kit-relief" | "--no-kit-relief" => eo_kit::relief::set_enabled(flag == "--kit-relief"),
         "--pcg-city-infill" | "--no-pcg-city-infill" => eo_kit::pcg::set_city_infill(flag == "--pcg-city-infill"),
+        "--pcg-opening-trim" | "--no-pcg-opening-trim" => eo_kit::pcg::set_pcg_opening_trim(flag == "--pcg-opening-trim"),
         "--street-dress" | "--no-street-dress" => eo_street::street_dress::set_street_dress(flag == "--street-dress"),
         "--enterable-houses" | "--no-enterable-houses" => eo_render::kit::set_enterable_houses(flag == "--enterable-houses"),
         "--house-plans" | "--no-house-plans" => eo_render::enterable::set_house_plans(flag == "--house-plans"),
