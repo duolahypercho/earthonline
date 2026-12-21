@@ -2628,3 +2628,494 @@ fn verify_difference(
     );
     assert!(changed > width * height / 20 && changed > noise);
 }
+
+// Full shared-city registration is process-global. Run this filter by itself
+// with the warm CC0 cache and the pinned Canberra package, including its OSM
+// sidecar. Isolate the surveyed plates from optional moving blade geometry.
+#[test]
+#[ignore = "requires BC, ray queries, prepared shared 4K content and Canberra v16"]
+fn planet_regional_sward_publishes_verified_plates() -> Result<()> {
+    use crate::cc0_runtime::{Cc0Runtime, Uv4kSpec, sward_inputs};
+    use eo_kit::frame::P2;
+    use serde_json::json;
+    use std::path::PathBuf;
+
+    const WAY: u64 = 673882179;
+    const SOURCE: &str = "cc3b056e9246c6b49c3b877e234ae4e309d8b9b96f321b40d2f87d18f796c57f";
+    const PLATES: [&str; 3] = ["clump-sward/lush", "clump-sward/worn", "clump-sward/mulch"];
+    require_serial_gpu_case(true)?;
+    let started = Instant::now();
+    let limit = || -> Result<()> {
+        anyhow::ensure!(started.elapsed() < Duration::from_secs(55), "sward proof exceeded device slot");
+        Ok(())
+    };
+    let cache = PathBuf::from(std::env::var_os("EO_PLANET_TEST_SHARED_VT").context("prepared CC0 cache")?);
+    let package = PathBuf::from(std::env::var_os("EO_PLANET_CANBERRA").context("Canberra v16")?);
+    anyhow::ensure!(cache.join("cc0").is_dir(), "expected a prepared CC0 cache");
+    let root = DataPaths::discover()?.repo_root;
+    let mut opts = tests::region_options(&package, false, "-35.27843,149.11899,806")?;
+    opts.lumen = true;
+    opts.surface_detail = true;
+    opts.cover = true;
+    opts.footways = true;
+    opts.turf = true;
+    assert!(opts.surveyed_turf());
+    let position = opts.start.context("Canberra ground focus")?;
+    let mut cook = Cook::new(&opts, None)?;
+    let pkg = cook.package.as_ref().context("active regional package")?;
+    let revision: String = pkg.revision.iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(revision, "2ee9e536937aa65b2747466864701f06652ce3da8f5f93f5a126fd882bbb5a81");
+    let meta = pkg.osm.as_ref().context("Canberra OSM source")?;
+    assert_eq!(meta.sha256, SOURCE);
+    let survey = meta.frame()?;
+    // Classify the probe locations against the authenticated original nodes,
+    // independently of the cut's packed footprint and raster coverage table.
+    let bytes = std::fs::read(package.with_extension("json"))?;
+    assert_eq!(eo_assets::glb::sha256_hex(&bytes), SOURCE);
+    let source: serde_json::Value = serde_json::from_slice(&bytes)?;
+    let elements = source["elements"].as_array().context("OSM elements")?;
+    let way = elements.iter().find(|e| e["type"] == "way" && e["id"] == WAY).context("grass way")?;
+    assert_eq!(way["tags"]["landuse"], "grass");
+    let nodes = way["nodes"].as_array().context("closed grass ring")?;
+    assert!(nodes.len() >= 4 && nodes.first() == nodes.last());
+    let ring = nodes[..nodes.len() - 1].iter().map(|id| -> Result<P2> {
+        let n = elements.iter().find(|e| e["type"] == "node" && &e["id"] == id).context("grass node")?;
+        let geo = GeoPos::new(n["lat"].as_f64().unwrap(), n["lon"].as_f64().unwrap(), 0.)
+            .context("finite grass node")?;
+        let [e, _, s] = survey.local(geo.ecef());
+        Ok(P2::new(e, s))
+    }).collect::<Result<Vec<_>>>()?;
+
+    let _restore = Restore(pbr::snapshot(), eo_assets::cc0::rough_mips());
+    eo_assets::cc0::set_rough_mips(true);
+    assert_eq!(eo_assets::cc0::material_res(), 4096);
+    pbr::set_from_args(&[
+        "--vt-expanded-sources", "--virtual-texturing-city", "--virtual-texturing",
+        "--no-texture-stream",
+    ]);
+    assert!(pbr::vt_expanded_sources() && !pbr::texture_stream());
+    eo_render::virtual_texture::set_upload_budget(4 << 20);
+    let _ray_request = RayRequest(rt_scene::wanted());
+    rt_scene::set_wanted(true);
+    let gpu = GpuOptions::default();
+    let ctx = GpuContext::new(GpuContext::create_instance(&gpu), None, gpu)?;
+    anyhow::ensure!(ctx.bc && ctx.ray_query, "sward proof requires BC and native ray queries");
+    let specs: Vec<_> = sward_inputs(&root, true).collect();
+    assert!(matches!(specs.as_slice(), [
+        Uv4kSpec::Surveyed(_), Uv4kSpec::Surveyed(_), Uv4kSpec::Asset(_)
+    ]));
+    let keys: Vec<_> = specs.iter().map(|s| s.material_key().to_owned()).collect();
+    assert_eq!(keys, PLATES);
+    cc0::set_uv4k_materials(keys);
+    let lib = KitLibrary::load()?;
+    let (set, authored) = registry(&tests::grid(), &lib)?;
+    eo_render::virtual_texture::freeze_city_sources_with_shared(authored.materials.gpu.len())?;
+    let ids = PLATES.map(|name| cc0::uv4k_layer_of(name).expect("registered grass plate"));
+    for (i, id) in ids.into_iter().enumerate() {
+        assert!(!ids[..i].contains(&id));
+        assert!(eo_render::virtual_texture::index(id).is_none(), "direct plate paged as VT");
+    }
+
+    cook.palette = Some((set, authored.clone()));
+    let cut = cook.build(position, None)?;
+    assert_eq!(cut.scene.surveyed_turf_ways(), &[WAY]);
+    assert!(cut.scene.direct_ground_layers().is_none());
+    let frame = cut.scene.frame;
+    let [x, _, z] = frame.local(GeoPos::new(position.lat(), position.lon(), 0.).unwrap().ecef());
+    let floor = cut.ground.support(x, z).context("surveyed ground")?;
+    let mut camera = Camera::new(
+        glam::vec3(x as f32, floor as f32 + 4., z as f32), 0., -1.52, W as f32 / H as f32,
+    );
+    camera.fov_y_deg = 54.;
+    let mut rays = Vec::new();
+    for j in -2..=2 {
+        for i in -2..=2 {
+            let (px, pz) = (x + 0.51 * f64::from(i), z + 0.43 * f64::from(j));
+            let py = cut.ground.support(px, pz).context("grass ray ground")?;
+            let geo = frame.world([px, py, pz]).geodetic().context("grass ray origin")?;
+            let [e, _, s] = survey.local(GeoPos::new(geo.lat(), geo.lon(), 0.).unwrap().ecef());
+            assert!(geo.height() > 0.05 && eo_kit::frame::signed_distance_to_footprint(e, s, &ring) < -3.);
+            rays.push([px as f32, (py + 3.) as f32, pz as f32, 0.]);
+        }
+    }
+    // Probe dry terrain beyond every side of the grass way, still inside
+    // the authenticated map. Offsets in the current cut are metres east/south.
+    // Check the original polygon and the surveyed paving independently of
+    // shader mask generation. No selected probe may sit on a measured path.
+    let inside = rays.len();
+    assert_eq!(inside, 25);
+    let catalog = cook.osm.as_ref().context("Canberra survey catalog")?;
+    let paving: Vec<Vec<_>> = catalog.asphalt_areas().iter().map(|a| &a.ring)
+        .chain(catalog.parking_areas().iter().map(|a| &a.ring))
+        .map(|outline| outline.iter().map(|&[x, z]| P2::new(x, z)).collect()).collect();
+    let groups = [("west", -27., 0.), ("east", 23., 0.), ("north", -8., -55.), ("south", 13., 14.)];
+    for (label, dx, dz) in groups {
+        for j in -1..=1 {
+            for i in -1..=1 {
+                let px = x + dx + 0.61 * f64::from(i);
+                let pz = z + dz + 0.73 * f64::from(j);
+                let py = cut.ground.support(px, pz).context("exterior terrain support")?;
+                let geo = frame.world([px, py, pz]).geodetic().context("exterior terrain")?;
+                let [e, _, s] = survey.local(GeoPos::new(geo.lat(), geo.lon(), 0.).unwrap().ecef());
+                let bounds = &source["bounds"];
+                assert!(geo.height() > 0.05
+                    && geo.lat() > bounds["minlat"].as_f64().unwrap()
+                    && geo.lat() < bounds["maxlat"].as_f64().unwrap()
+                    && geo.lon() > bounds["minlon"].as_f64().unwrap()
+                    && geo.lon() < bounds["maxlon"].as_f64().unwrap(), "{label}: outside survey");
+                assert!(eo_kit::frame::signed_distance_to_footprint(e, s, &ring) > 3.,
+                    "{label}: too close to grass ring");
+                assert!(paving.iter().all(|p| eo_kit::frame::signed_distance_to_footprint(e, s, p) > 1.),
+                    "{label}: pavement overlap");
+                let clear = |points: &[[f64; 2]], radius: f64| {
+                    points.windows(2).all(|w| {
+                        let [a, b] = w[0];
+                        let (u, v) = (w[1][0] - a, w[1][1] - b);
+                        let t = (((e - a) * u + (s - b) * v) / (u * u + v * v).max(1e-12)).clamp(0., 1.);
+                        (e - a - t * u).hypot(s - b - t * v) > radius + 1.
+                    })
+                };
+                assert!(catalog.footways().iter().filter_map(regional_path)
+                    .all(|p| clear(p.points, 0.5 * p.width_m)), "{label}: measured path");
+                assert!(catalog.turf().uncertain_paths.iter().all(|(_, p, r)| clear(p, *r)),
+                    "{label}: path uncertainty");
+                rays.push([px as f32, (py + 3.) as f32, pz as f32, 0.]);
+            }
+        }
+    }
+    let features = look::ShaderFeatures {
+        clump_sward: true,
+        nature: 0,
+        planet_trace_finishes: true,
+        rt_gi: true,
+        rt_reflect: true,
+        rt_shadows: true,
+        physical_materials: true,
+        radiance_cache: true,
+        surface_lighting: true,
+        ..look::ShaderFeatures::NONE
+    };
+    let run = || -> Result<()> {
+        limit()?;
+        let (mut renderer, means) = renderer_and_means(&ctx, &lib, &authored, false)?;
+        renderer.set_keep_depth(true);
+        let mut options = renderer.look.options;
+        options.clump_sward = true;
+        options.lighting.rt_gi = true;
+        options.lighting.rt_reflect = true;
+        options.shadows = true;
+        options.rt_shadows = true;
+        options.radiance_cache = true;
+        options.physical_materials = true;
+        renderer.look.set_options(&ctx.device, options);
+        let compiled = renderer.look.compiled_features();
+        assert!(compiled.clump_sward && compiled.planet_trace_finishes);
+        assert!(renderer.set_planet(&ctx, Some(&cut.scene), false));
+        assert!(renderer.attach_cc0(&ctx) > 0);
+        renderer.cc0.set_options(cc0::RUN_DEFAULT);
+        let probe = ParkingRayProbe::new(&ctx, &renderer, &rays)?;
+        let mut runtime = Cc0Runtime::start(
+            Some(cache), started, specs, cut.scene.direct_ground_layers(),
+        );
+        runtime.hold_backing();
+        let mut uploads = UploadQueue::new(32 << 20);
+        while !runtime.settled() {
+            limit()?;
+            runtime.pump(&renderer, &ctx.queue, &mut uploads, &authored.materials, Some(&means));
+            let (stats, done) = uploads.pump(&renderer, &ctx.queue);
+            runtime.after_pump(&done);
+            if stats.bytes != 0 {
+                ctx.queue.submit([]);
+                ctx.device.poll(wgpu::PollType::wait_indefinitely())?;
+            } else {
+                std::thread::yield_now();
+            }
+        }
+        let report = runtime.report();
+        assert_eq!(report["all_sources_loaded"], true, "{report}");
+        assert_eq!(report["material_res"], 4096);
+        assert_eq!(report["texture_stream"], false);
+        assert!(renderer.cc0.is_on());
+        let vt = renderer.cc0.virtual_report();
+        assert_eq!(vt["active"], true);
+        let registration = &vt["registration"];
+        assert_eq!(registration["shared_active"], true, "{registration}");
+        assert_eq!(registration["requested_sources"], registration["admitted_sources"]);
+        assert!(registration["admitted_sources"].as_array().unwrap().len() > 27);
+        assert_eq!(vt["cache"]["all_scans_pageable"], true);
+        assert!(vt["cache"]["fallback_sources"].as_array().unwrap().is_empty());
+        assert!(runtime.surveyed_sward_sources_verified(), "{report}");
+        assert_eq!(report["surveyed_sward_layers"], json!([ids[0], ids[1]]));
+        let witness = |r: &Renderer, published: bool, active: bool, updates: u64| -> Result<()> {
+            assert_eq!(r.surveyed_sward_published(), published);
+            let backing = if published { cc0::LayerStatus::full(4096) } else { Default::default() };
+            for id in ids {
+                assert_eq!(r.cc0.material_layer_status(id), backing, "plate {id}");
+            }
+            let surface = r.planet_surface_status().context("active grass cut")?;
+            let grid = &surface["surveyed_paths"]["turf_grid"];
+            assert_eq!(grid["areas"], json!([WAY]));
+            assert_eq!(grid["source_sha256"], SOURCE);
+            let turf = &surface["turf"];
+            assert_eq!(turf["source"], json!([PLATES[0], PLATES[1]]));
+            assert_eq!(turf["layers"], json!([ids[0], ids[1]]));
+            assert_eq!(turf["backing"], json!([backing.json(), backing.json()]));
+            assert_eq!(turf["clump_sward"], true);
+            assert_eq!(turf["verified_sources"], published, "{turf}");
+            assert_eq!(turf["mean"].is_array(), published);
+            assert_eq!(turf["last_bound"], active, "{turf}");
+            assert_eq!(turf["last_tiling"], active, "{turf}");
+            assert!(turf["blades"].is_null(), "ground-only probe contaminated by blades");
+            let lighting = r.planet_lighting_status().context("region lighting")?;
+            let trace = &lighting["trace_finishes"];
+            assert_eq!(lighting["live"], true);
+            assert_eq!(trace["requested"], true);
+            assert_eq!(trace["attached"], true);
+            assert_eq!(trace["turf_attached"], true);
+            assert_eq!(trace["turf_source_sha256"], SOURCE);
+            assert_eq!(trace["updates"], updates, "{trace}");
+            assert_eq!(trace["turf_active"], active, "{trace}");
+            if active {
+                assert_eq!(trace["turf_mean_linear_rgb_and_roughness"], turf["mean"]);
+                for key in ["traced_submissions_since_refresh", "secondary_pass_submissions_since_refresh"] {
+                    assert!(trace[key].as_u64().unwrap() > 0, "{trace}");
+                }
+            } else {
+                assert_eq!(trace["turf_mean_linear_rgb_and_roughness"], serde_json::Value::Null);
+            }
+            Ok(())
+        };
+        let draw = |r: &mut Renderer, label: &str, published, active, updates| -> Result<_> {
+            limit()?;
+            assert!(!r.set_planet(&ctx, Some(&cut.scene), false), "cut replaced during publication");
+            let before = r.planet_surface_status().unwrap()["submissions"].as_u64().unwrap();
+            let image = survey_readback(&ctx, r, &camera, W, H, label, None, &[], 1)?;
+            assert_eq!(r.planet_surface_status().unwrap()["submissions"], before + 1);
+            witness(r, published, active, updates)?;
+            assert_shared_ground(r, active)?;
+            Ok((image, probe.read(&ctx, r)?))
+        };
+        // No more texture pumping, cut swaps or camera changes. The first
+        // draw has actual uploaded arrays but no published backing receipts.
+        let (held, cold) = draw(&mut renderer, "sward-held", false, false, 0)?;
+        runtime.release_backing(&renderer);
+        witness(&renderer, true, false, 0)?;
+        let mean: [f32; 4] = serde_json::from_value(
+            renderer.planet_surface_status().unwrap()["turf"]["mean"].clone(),
+        )?;
+        assert!(mean.iter().all(|v| v.is_finite() && *v > 0. && *v <= 1.));
+        let (on, mapped) = draw(&mut renderer, "sward-mapped", true, true, 1)?;
+        limit()?;
+        let measured = surveyed_plate_slots(&ctx, &renderer, [ids[0], ids[1]])?;
+        assert_eq!(mean, measured, "published turf differs from GPU plate table");
+        renderer.cc0.set_options(cc0::RUN_DEFAULT & !cc0::RUN_GROUND);
+        let (masked, disabled) = draw(&mut renderer, "sward-masked", true, false, 2)?;
+        renderer.cc0.set_options(cc0::RUN_DEFAULT);
+        let (restored, again) = draw(&mut renderer, "sward-restored", true, true, 3)?;
+        let mut receivers = 0;
+        for (i, h) in cold[..inside].iter().enumerate().filter(|(_, h)| parking_ground_hit(h)) {
+            for next in [&mapped[i], &disabled[i], &again[i]] {
+                same_parking_hit(h, next);
+            }
+            assert_eq!(parking_finish(h), parking_finish(&disabled[i]), "masked turf at ray {i}");
+            let finish = parking_finish(&mapped[i]);
+            assert_eq!(finish, parking_finish(&again[i]));
+            for (actual, expected) in finish.into_iter().zip(mean) {
+                assert!((actual - expected).abs() < 1e-5, "ray {i}: {finish:?} vs {mean:?}");
+            }
+            assert!((0..3).any(|k| (finish[k] - parking_finish(h)[k]).abs() > 1e-4));
+            receivers += 1;
+        }
+        assert!(receivers >= 16, "insufficient dry terrain rays: {receivers}/{inside}");
+        for frame in [&held, &masked, &restored] {
+            assert!(frame.depth == on.depth, "sward changed the visible geometry");
+        }
+        assert!(restored.normal == on.normal, "sward normal restoration failed");
+        let changed = |baseline: &SurveyFrame| {
+            on.normal.iter().zip(&baseline.normal)
+                .filter(|(a, b)| SeaPatch::different(**a, **b)).count()
+        };
+        let visible = changed(&held);
+        assert!(visible > on.normal.len() / 10 && changed(&masked) > on.normal.len() / 10,
+            "missing visible surveyed normal detail: {visible}/{}", on.normal.len());
+        // Hold the full backing and surveyed paving enabled. Remove only
+        // turf in the cook to exclude other newly published ground finishes.
+        limit()?;
+        cook.turf = false;
+        let ordinary = cook.build(position, None)?;
+        assert!(ordinary.scene.surveyed_turf_ways().is_empty());
+        assert_eq!(ordinary.scene.triangles(), cut.scene.triangles());
+        assert!(renderer.set_planet(&ctx, Some(&ordinary.scene), false));
+        let off = survey_readback(&ctx, &mut renderer, &camera, W, H, "sward-no-survey", None, &[], 1)?;
+        assert_shared_ground(&renderer, true)?;
+        assert!(renderer.surveyed_sward_published());
+        assert!(off.depth == on.depth, "survey-only rollback changed terrain geometry");
+        assert!(changed(&off) > on.normal.len() / 10, "other finishes explain the normal change");
+        let ordinary_hits = probe.read(&ctx, &renderer)?;
+        for (i, h) in cold[..inside].iter().enumerate().filter(|(_, h)| parking_ground_hit(h)) {
+            same_parking_hit(h, &ordinary_hits[i]);
+            assert_eq!(parking_finish(h), parking_finish(&ordinary_hits[i]), "other finish at ray {i}");
+        }
+        // Keep the paving, direct plates and ordinary ground on in the
+        // independent no-survey cut. Held/masked hits must also agree, so
+        // neither a published path nor an accidentally flat fallback counts.
+        let mut outside = [0usize; 4];
+        for (side, (label, _, _)) in groups.into_iter().enumerate() {
+            let start = inside + 9 * side;
+            for i in start..start + 9 {
+                let h = &ordinary_hits[i];
+                if !parking_ground_hit(h) { continue; }
+                for next in [&cold[i], &mapped[i], &disabled[i], &again[i]] {
+                    same_parking_hit(h, next);
+                    assert_eq!(parking_finish(next), parking_finish(h), "{label}: changed exterior ray {i}");
+                }
+                assert!((0..3).any(|k| (mean[k] - parking_finish(h)[k]).abs() > 1e-4),
+                    "{label}: indistinguishable terrain at ray {i}");
+                outside[side] += 1;
+            }
+            assert!(outside[side] >= 6, "{label}: insufficient exterior terrain rays {outside:?}");
+        }
+        eprintln!("dry unchanged exterior rays (west, east, north, south) {outside:?} of 9 each");
+        eprintln!(
+            "Canberra grass {WAY}, direct 4K {ids:?}, {W}x{H}, changed normals {visible}/{}, \
+             dry terrain rays {receivers}/{}, verified mean {mean:?}, elapsed {:?}",
+            on.normal.len(), inside, started.elapsed(),
+        );
+        renderer.set_planet(&ctx, None, false);
+        limit()
+    };
+    let with_refl = || rt_reflect::with_lumen_reflections(true, run);
+    let with_cache = || radiance_cache::with_lumen_radiance_cache(true, with_refl);
+    let with_bounce = || rt_gi::with_lumen_radiosity(true, with_cache);
+    let with_cards = || rt_gi::with_lumen_surface_cache(true, with_bounce);
+    let with_screen = || rt_gi::with_lumen_screen_trace(true, with_cards);
+    let with_visibility = || rt_gi::with_lumen_probe_visibility(true, with_screen);
+    look::with_shader_features(features, || {
+        rt_gi::with_lumen_screen_probes(true, with_visibility)
+    })
+}
+
+// A separate, test-only textureLoad probe. Read actual decoded mip-zero
+// channels from each direct slot and the corresponding GPU material rows.
+// No second decode of a 4K JPEG, cache parser or production shader variant.
+fn surveyed_plate_slots(ctx: &GpuContext, r: &Renderer, ids: [u32; 2]) -> Result<[f32; 4]> {
+    const PROBE: &str = r#"
+@group(0) @binding(0) var albedo: texture_2d_array<f32>;
+@group(0) @binding(1) var normals: texture_2d_array<f32>;
+@group(0) @binding(2) var rhm: texture_2d_array<f32>;
+@group(0) @binding(3) var<storage, read> roles: array<u32, 2>;
+@group(0) @binding(4) var<storage, read_write> pixels: array<vec4f>;
+fn occ(p: vec2i, layer: i32) -> f32 { return textureLoad(rhm, p, layer, 0).g; }
+@compute @workgroup_size(8, 8)
+fn read_slots(@builtin(global_invocation_id) i: vec3u) {
+    // One asymmetric interior point per 32x32 cell. Keep the four
+    // neighbours in-bounds including the first and last cell.
+    let phase = vec2u(17u*i.y + 13u*i.x, 11u*i.y + 23u*i.x) % vec2u(30u);
+    let p = vec2i(i.xy * 32u + vec2u(1u) + phase);
+    let slot = i32(roles[i.z]);
+    let dx = vec2i(1,0);
+    let dy = vec2i(0,1);
+    let grad = vec2f(occ(p-dx,slot) - occ(p+dx,slot), occ(p+dy,slot) - occ(p-dy,slot));
+    let j = 3u * ((i.z * 128u + i.y) * 128u + i.x);
+    pixels[j] = textureLoad(albedo, p, slot, 0);
+    pixels[j+1u] = textureLoad(rhm, p, slot, 0);
+    pixels[j+2u] = vec4f(textureLoad(normals, p, slot, 0).xy * 2. - vec2f(1.), grad);
+}
+"#;
+    let d = &ctx.device;
+    let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("direct surveyed plate channels"),
+        source: wgpu::ShaderSource::Wgsl(PROBE.into()),
+    });
+    let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: None, layout: None, module: &module, entry_point: Some("read_slots"),
+        compilation_options: Default::default(), cache: None,
+    });
+    let views = [0u8, 1, 2].map(|k| {
+        let tex = r.cc0.array(k).expect("material array");
+        assert_eq!(tex.format(), cc0::FORMATS[k as usize]);
+        assert_eq!((tex.size().width, tex.size().height), (4096, 4096));
+        assert!(ids.iter().all(|&id| id < tex.size().depth_or_array_layers));
+        tex.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default()
+        })
+    });
+    let roles = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: None, contents: bytemuck::cast_slice(&ids), usage: wgpu::BufferUsages::STORAGE,
+    });
+    const N: usize = 128 * 128;
+    const BYTES: u64 = (2 * N * 3 * 16) as u64;
+    let buffer = |size, usage| d.create_buffer(&wgpu::BufferDescriptor {
+        label: None, size, usage, mapped_at_creation: false,
+    });
+    let out = buffer(BYTES, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
+    let read = buffer(BYTES + 64, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
+    let bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None, layout: &pipeline.get_bind_group_layout(0),
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&views[0]) },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&views[1]) },
+            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&views[2]) },
+            wgpu::BindGroupEntry { binding: 3, resource: roles.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 4, resource: out.as_entire_binding() },
+        ],
+    });
+    let (_, layers) = r.cc0.table_buffers().context("GPU layer means")?;
+    let mut enc = d.create_command_encoder(&Default::default());
+    {
+        let mut pass = enc.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &bg, &[]);
+        pass.dispatch_workgroups(16, 16, 2);
+    }
+    enc.copy_buffer_to_buffer(&out, 0, &read, 0, BYTES);
+    for (role, id) in ids.into_iter().enumerate() {
+        let source = u64::from(id) * (cc0::LAYER_VEC4 * 16) as u64;
+        enc.copy_buffer_to_buffer(layers, source, &read, BYTES + 32 * role as u64, 32);
+    }
+    ctx.queue.submit([enc.finish()]);
+    let floats: Vec<f32> = bytemuck::pod_collect_to_vec(&eo_render::read_mapped(ctx, &read)?);
+    assert!(floats.iter().all(|v| v.is_finite()));
+    let (samples, table) = floats.split_at(BYTES as usize / 4);
+    let rows = [0usize, 8].map(|k| [table[k], table[k+1], table[k+2], table[k+4], table[k+5]]);
+    let mut mean = [0.; 4];
+    for (slot, row) in rows.iter().enumerate() {
+        let mut sum = [0f64; 12];
+        let mut cross = [0f64; 3];
+        let mut sq = [0f64; 6];
+        for p in samples[slot*N*12..(slot+1)*N*12].chunks_exact(12) {
+            let v: [f64; 12] = std::array::from_fn(|i| f64::from(p[i]));
+            for i in 0..12 { sum[i] += v[i]; }
+            // The source generator derives OpenGL +Y normals and AO from
+            // the same local relief. Check both signs and spatial alignment.
+            let luma = v[0]*0.2126 + v[1]*0.7152 + v[2]*0.0722;
+            for (j, (a, b)) in [(v[8], v[10]), (v[9], v[11]), (luma, v[5])].into_iter().enumerate() {
+                cross[j] += a*b;
+                sq[2*j] += a*a;
+                sq[2*j+1] += b*b;
+            }
+        }
+        let avg = sum.map(|v| v / N as f64);
+        let luma = avg[0]*0.2126 + avg[1]*0.7152 + avg[2]*0.0722;
+        let pairs = [(avg[8], avg[10]), (avg[9], avg[11]), (luma, avg[5])];
+        let correlation: [f64; 3] = std::array::from_fn(|k| {
+            let (a, b) = pairs[k];
+            let scale = ((sq[2*k] / N as f64 - a*a) * (sq[2*k+1] / N as f64 - b*b)).sqrt();
+            (cross[k] / N as f64 - a*b) / scale
+        });
+        let measured = [avg[0], avg[1], avg[2], avg[4], avg[5]];
+        eprintln!("plate {}: layer {row:?}, sampled {measured:?}, x/y relief and luma-AO correlation {correlation:?}", ids[slot]);
+        assert!(avg[3] > 0.99 && (avg[6]-0.5).abs() < 0.02 && avg[7] < 0.03);
+        // 16,384 stratified mip-zero samples. Distinguish a coherent
+        // signal from unrelated maps and reject constant or mirrored normals.
+        assert!(correlation.iter().all(|v| v.is_finite() && *v > 0.08));
+        let error = |target: &[f32; 5]| (0..5).map(|k| (measured[k] - f64::from(target[k])).powi(2)).sum::<f64>();
+        assert!(error(row) < error(&rows[1 - slot]), "swapped or repeated direct plate");
+        // BC endpoint quantization and the sparse grid preclude exact
+        // per-channel equality. Require the exact table-derived ray mean.
+        assert!((0..5).all(|k| (measured[k] - f64::from(row[k])).abs() < 0.02));
+        for k in 0..3 { mean[k] += 0.5 * row[k]; }
+        mean[3] += 0.5 * (0.78 + (row[3] - 0.78) * 1.45).clamp(0.44, 0.97);
+    }
+    Ok(mean)
+}
