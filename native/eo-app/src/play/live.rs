@@ -490,7 +490,7 @@ impl Session {
                 "object.<id>":{"asset":"exact earth_assets key","position":"[x,y,z] metres, see placement_m","yaw":"optional degrees +/-360","scale":"optional 0.1 .. 10","color":"optional RRGGBB"},
                 "delete":"set object.<id> to null","instances":"visual, session only, up to 512","change_limit":128,
                 "activation":"earth_activate transfers one stock-size sedan, sedanLuxe, deliveryVan or compactHatch to gameplay for the rest of this run. Walk up and press F to drive.",
-                "play":"earth_play accepts forward and right inputs (-1..1), turn (degrees/s, positive left), duration_ms up to 1000. Local input takes priority. With --planet and the fly camera active, input.planet accepts land/fly/sf/player or a mounted region1 through region4 with duration_ms 0, walk for 1-1000 ms while walking, or look for 1-1000 ms while flying or walking with turn (left positive) and/or pitch (up positive), each +/-180 degrees/s.",
+                "play":"earth_play accepts forward and right inputs (-1..1), turn (degrees/s, positive left), duration_ms up to 1000. Local input takes priority. With --planet, a grounded on-foot player can send input.planet city with duration_ms 0 to open the SF fly camera. Wait for planet.view city before choosing a region. With the fly camera active, input.planet accepts land/fly/sf/player or a mounted region1 through region4 with duration_ms 0, walk for 1-1000 ms while walking, or look for 1-1000 ms while flying or walking with turn (left positive) and/or pitch (up positive), each +/-180 degrees/s.",
                 "player_look":"Offscreen hosts only. For a stationary on-foot turn, send only look_frame from your latest status, turn (nonzero, +/-180 degrees/s), and duration_ms (1-1000). Scheduling permits one automatic hour update. Daylight continues during the pulse. Wait for a fresh look_frame before the next pulse.",
                 "recording":{"enabled":self.enabled,"step_enabled":self.recording.allow_step,
                 "sources":if self.previews.is_some(){vec!["preview","window"]}else{vec!["window"]},
@@ -651,6 +651,7 @@ impl Session {
         frozen: bool,
         first_person: bool,
         temporary_view: bool,
+        city_idle: bool,
         planet: Option<(&crate::planet::Flight, &crate::fly::FlyMode)>,
     ) {
         if let Some(hot) = &mut self.previews {
@@ -713,7 +714,15 @@ impl Session {
                 if Instant::now() >= request.deadline {
                     continue;
                 }
-                let view = planet.map(|(p, fly)| (p.live_view(fly), p.live_stops()));
+                let view = planet.and_then(|(p, fly)| {
+                    control::control_view(
+                        p.live_view(fly),
+                        player,
+                        cw,
+                        city_idle && !temporary_view && self.drawer.page(&self.scene).is_none(),
+                    )
+                    .map(|v| (v, p.live_stops()))
+                });
                 match self.execute(&request.command, renderer, frozen, position, cam, view) {
                     Err(e) => {
                         let _ = request.reply.send(Err(e));

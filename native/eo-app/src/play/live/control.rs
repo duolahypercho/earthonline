@@ -18,6 +18,7 @@ enum PlanetAction {
     Fly,
     Sf,
     Player,
+    City,
     Region1,
     Region2,
     Region3,
@@ -46,7 +47,7 @@ impl PlanetAction {
             (Land, View::Flight) | (Fly, View::Walking | View::Ground) => Some(KeyCode::KeyT),
             (Walk, View::Walking) => Some(KeyCode::KeyW),
             (Sf, View::Flight | View::Walking | View::Ground) => Some(KeyCode::Digit5),
-            (Player, View::City) => Some(crate::fly::TOGGLE),
+            (Player, View::City) | (City, View::Player) => Some(crate::fly::TOGGLE),
             (action, View::Flight | View::Walking | View::Ground | View::City) => {
                 [KeyCode::Digit6, KeyCode::Digit7, KeyCode::Digit8, KeyCode::Digit9]
                     .get(action.stop()?)
@@ -55,6 +56,28 @@ impl PlanetAction {
             _ => None,
         }
     }
+}
+
+// Player view alone does not mean on foot. Recheck the authoritative
+// player when the tap is consumed, including a jump after admission.
+pub(super) fn control_view(
+    view: View,
+    player: &Player,
+    cw: &CollisionWorld,
+    city_idle: bool,
+) -> Option<View> {
+    (view != View::Player
+        || (city_idle
+            && player.mode == eo_player::Mode::OnFoot
+            && player.character.grounded
+            && !player.has_pending_local_taps()
+            && player.character.feet().is_finite()
+            && player.yaw.is_finite()
+            && player.pitch.is_finite()
+            && player.lift.is_none()
+            && !player.in_lift_cab(cw)
+            && !player.is_swimming(cw)))
+        .then_some(view)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -195,6 +218,12 @@ impl Control {
         );
         let mut lifetime_ms = motion.duration_ms;
         if let Some(action) = motion.planet {
+            if action == PlanetAction::City {
+                ensure!(
+                    slot.as_ref().is_none_or(|c| c.until <= now),
+                    "finish the active input before entering city flight"
+                );
+            }
             if action == PlanetAction::Look {
                 ensure!(
                     !args.contains_key("forward")
@@ -519,7 +548,13 @@ impl Session {
         }
     }
 
-    pub(in crate::play) fn planet_input(&mut self, view: Option<View>) -> Option<PlanetInput> {
+    pub(in crate::play) fn planet_input(
+        &mut self,
+        view: Option<View>,
+        player: &Player,
+        cw: &CollisionWorld,
+        city_idle: bool,
+    ) -> Option<PlanetInput> {
         if !self.planet_input_active() {
             return None;
         }
@@ -529,6 +564,7 @@ impl Session {
                 && self.resume.is_none()
                 && self.drawer.page(&self.scene).is_none()
         });
+        let view = view.and_then(|v| control_view(v, player, cw, self.enabled && city_idle));
         Control::planet_input(&mut self.control, view, Instant::now())
     }
 
@@ -951,6 +987,155 @@ mod tests {
             Control::schedule(&mut slot, "pilot", &tap, Some(View::City), 4, now)?;
             assert!(planet_key(&mut slot, Some(View::Player), now).is_none());
             assert!(slot.is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn planet_live_city_reenters_from_ground_and_returns_on_the_native_toggle() -> Result<()> {
+        use glam::{DVec3, Vec3};
+        use std::sync::Arc;
+        struct Flat;
+        impl eo_player::GroundProvider for Flat {
+            fn ground_y(&self, _: f64, _: f64) -> f64 {
+                0.
+            }
+        }
+        let mut cw = CollisionWorld::new(Arc::new(Flat), Arc::new(eo_player::BuildingSet::empty()), 1);
+        cw.load_blocking(DVec3::ZERO, 40.);
+        let mut player = Player::new(DVec3::ZERO, 0.);
+        player.fixed_step(&mut cw, &eo_player::StepInput::default());
+        let feet = player.position(&cw);
+        assert!(player.character.grounded);
+
+        // As on supervised restore, a valid remote cut exists before parking.
+        let grid = grid();
+        let mut fly = FlyMode::default();
+        let mut p = Flight::start(
+            &Options {
+                on: true,
+                no_cache: true,
+                start: GeoPos::new(52.51994, 13.405, 100.),
+                ..Default::default()
+            },
+            None,
+            GeoFrame::new(Frame::sf(), 1., 1.),
+            &mut fly,
+            &grid,
+        )?;
+        assert_eq!(p.live_view(&fly), View::Flight);
+        assert!(p.view(&fly, 1.).is_some());
+        crate::play::park_flight(&mut fly, Some(&mut p));
+        assert!(p.take_camera_cut());
+        assert_eq!(p.live_view(&fly), View::Player);
+        let now = Instant::now();
+        let mut slot = None;
+        let camera = Camera::new(Vec3::new(0., 80., 0.), 0.4, -0.12, 1.);
+        for _ in 0..2 {
+            let view = control_view(p.live_view(&fly), &player, &cw, true);
+            assert_eq!(view, Some(View::Player));
+            // A known mounted index still cannot bypass player mode.
+            assert!(Control::schedule(&mut slot, "pilot", &input("region1", 0), view, 1, now).is_err());
+            Control::schedule(&mut slot, "pilot", &input("city", 0), view, 0, now)?;
+            assert_eq!(planet_key(&mut slot, view, now), Some(crate::fly::TOGGLE));
+            assert!(slot.is_none());
+            fly.enter(&camera);
+            assert_eq!(p.live_view(&fly), View::City);
+            assert!(p.view(&fly, 1.).is_none());
+            p.advance(fly.eye, &mut fly, &grid)?;
+            assert_eq!(fly.eye, camera.eye.as_dvec3());
+            assert_eq!(p.live_view(&fly), View::City);
+            let city = control_view(p.live_view(&fly), &player, &cw, false);
+            Control::schedule(&mut slot, "pilot", &input("player", 0), city, 0, now)?;
+            assert_eq!(planet_key(&mut slot, city, now), Some(crate::fly::TOGGLE));
+            crate::play::park_flight(&mut fly, Some(&mut p));
+            assert!(!fly.on);
+            assert_eq!(p.live_view(&fly), View::Player);
+            assert_eq!(player.position(&cw), feet);
+        }
+
+        let mut driver = Player::new(DVec3::ZERO, 0.);
+        let car = driver.spawn_vehicle(&mut cw, -6., 0., 0.);
+        driver.enter_vehicle(car);
+        assert_eq!(control_view(View::Player, &driver, &cw, true), None);
+
+        let tap = input("city", 0);
+        let view = control_view(View::Player, &player, &cw, true);
+        Control::schedule(&mut slot, "pilot", &tap, view, 0, now)?;
+        assert!(Control::schedule(&mut slot, "other", &tap, view, 0, now).is_err());
+        assert!(Control::schedule(&mut slot, "pilot", &tap, view, 0, now).is_err());
+        assert_eq!(control_view(View::Player, &player, &cw, false), None);
+        // Press/release F has left the raw input yet physics still owns it.
+        let enter = eo_player::StepInput { vehicle_toggle: true, ..Default::default() };
+        assert_eq!(player.advance(&mut cw, &enter, 0.), 0);
+        assert!(player.character.grounded && player.has_pending_local_taps());
+        let blocked = control_view(View::Player, &player, &cw, true);
+        assert_eq!(blocked, None);
+        assert!(planet_key(&mut slot, blocked, now).is_none());
+        assert!(slot.is_none() && player.has_pending_local_taps());
+        player.clear_pending_taps();
+        player.character.jump_assist = true;
+        assert!(player.character.jump_step(true, 0.).is_none());
+        assert!(!player.jump_latched() && player.character.grounded);
+        assert_eq!(control_view(View::Player, &player, &cw, true), None);
+        player.clear_pending_taps();
+        let again = control_view(View::Player, &player, &cw, true);
+        assert_eq!(again, Some(View::Player));
+        Control::schedule(&mut slot, "pilot", &tap, again, 0, now)?;
+        player.fixed_step(&mut cw, &eo_player::StepInput {
+            jump: true,
+            ..Default::default()
+        });
+        assert!(!player.character.grounded);
+        let airborne = control_view(View::Player, &player, &cw, true);
+        assert!(airborne.is_none());
+        assert!(planet_key(&mut slot, airborne, now).is_none());
+        assert!(slot.is_none());
+        assert!(Control::schedule(&mut slot, "pilot", &tap, airborne, 0, now).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn planet_live_city_rejects_wrong_view_competing_motion_and_local_input() -> Result<()> {
+        let mut slot = None;
+        let now = Instant::now();
+        let tap = input("city", 0);
+        for v in [View::City, View::Flight, View::Ground, View::Walking, View::Streaming] {
+            assert!(Control::schedule(&mut slot, "pilot", &tap, Some(v), 4, now).is_err());
+        }
+        let view = Some(View::Player);
+        assert!(Control::schedule(&mut slot, "pilot", &tap, None, 4, now).is_err());
+        assert!(Control::schedule(&mut slot, "pilot", &input("city", 1), view, 4, now).is_err());
+        let mut mixed = tap.clone();
+        mixed.insert("forward".into(), json!(0.));
+        assert!(Control::schedule(&mut slot, "pilot", &mixed, view, 4, now).is_err());
+        Control::schedule(&mut slot, "pilot", &tap, view, 4, now)?;
+        assert!(planet_key(&mut slot, Some(View::City), now).is_none());
+        assert!(slot.is_none());
+        Control::schedule(&mut slot, "pilot", &tap, view, 4, now)?;
+        assert!(planet_key(&mut slot, view, now + Duration::from_secs(1)).is_none());
+        let mut raw = eo_player::input::RawInput::default();
+        assert!(crate::play::city_controls_idle(&raw));
+        raw.down_since.insert("KeyW".into());
+        assert!(!crate::play::city_controls_idle(&raw));
+        raw.down_since.clear();
+        raw.mouse_dx = 0.01;
+        assert!(!crate::play::city_controls_idle(&raw));
+        raw.mouse_dx = 0.;
+        let mut pad = eo_player::input::GamepadState {
+            axes: [0.1, 0.1, -0.12, 0.], buttons: vec![0.; 8],
+        };
+        let rt = eo_player::input::gamepad::RT as usize;
+        pad.buttons[rt] = eo_player::input::TRIGGER_THRESHOLD;
+        raw.gamepad = Some(pad.clone());
+        assert!(crate::play::city_controls_idle(&raw));
+        for (axis, trigger, button) in [(0.15, 0., 0.), (0., 0.13, 0.), (0., 0., 1.)] {
+            pad.axes[0] = axis;
+            pad.axes[1] = axis;
+            pad.buttons[rt] = trigger;
+            pad.buttons[0] = button;
+            raw.gamepad = Some(pad.clone());
+            assert!(!crate::play::city_controls_idle(&raw));
         }
         Ok(())
     }

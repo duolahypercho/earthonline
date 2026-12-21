@@ -654,6 +654,17 @@ impl Player {
         self.pending_jump
     }
 
+    /// Any local tap the next fixed step can still consume, including a
+    /// jump the character buffered before landing. This does not drain input.
+    pub fn has_pending_local_taps(&self) -> bool {
+        self.pending_vehicle_toggle
+            || self.pending_direction_shift
+            || self.pending_jump
+            || self.pending_interact
+            || self.pending_lift_floor != 0
+            || self.character.state().jump_buffer_steps > 0
+    }
+
     /// One 1/60 s step of the player and the physics world.
     pub fn fixed_step(&mut self, world: &mut CollisionWorld, input: &StepInput) {
         if self.step_blend {
@@ -1799,6 +1810,42 @@ mod tests {
         fn surface_tile(&self, _key: TileKey) -> Option<SurfaceMesh> {
             None
         }
+    }
+
+    #[test]
+    fn pending_local_taps_cover_the_gap_before_a_step_and_the_jump_buffer() {
+        let mut world = CollisionWorld::new(Arc::new(FlatGround), Arc::new(BuildingSet::empty()), 1);
+        world.load_blocking(DVec3::ZERO, 40.);
+        let mut p = Player::new(DVec3::ZERO, 0.);
+        p.fixed_step(&mut world, &StepInput::default());
+        assert!(!p.has_pending_local_taps());
+        p.latch_taps = true;
+        for input in [
+            StepInput { vehicle_toggle: true, ..Default::default() },
+            StepInput { interact: true, ..Default::default() },
+            StepInput { lift_floor: 2, ..Default::default() },
+            StepInput { jump: true, ..Default::default() },
+        ] {
+            assert_eq!(p.advance(&mut world, &input, 0.), 0);
+            assert!(p.has_pending_local_taps());
+            assert!(p.has_pending_local_taps(), "observation consumed a tap");
+            p.clear_pending_taps();
+            assert!(!p.has_pending_local_taps());
+        }
+
+        p.character.jump_assist = true;
+        assert!(p.character.jump_step(true, 0.).is_none());
+        assert!(!p.jump_latched() && p.has_pending_local_taps());
+        assert!(p.character.jump_step(false, 4.).is_some());
+        assert!(!p.has_pending_local_taps());
+
+        let car = p.spawn_vehicle(&mut world, -6., 0., 0.);
+        p.enter_vehicle(car);
+        let reverse = StepInput { shift_direction: true, ..Default::default() };
+        assert_eq!(p.advance(&mut world, &reverse, 0.), 0);
+        assert!(p.has_pending_local_taps());
+        p.clear_pending_taps();
+        assert!(!p.has_pending_local_taps());
     }
 
     #[test]

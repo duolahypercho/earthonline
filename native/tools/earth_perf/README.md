@@ -335,16 +335,19 @@ Check player yaw and the presented camera to verify actual movement.
 
 #### Planetary flight check
 
-On a supervised **edit** host already in [planetary flight](../../README.md#controls)
-use `earth_status` to check the current revision, camera and `planet.view`. The
-following inputs work only with `--planet` and the fly camera active. They cannot
-start a game, enter flight from the parked player or send arbitrary keystrokes.
+On a supervised **edit** host with [planetary flight](../../README.md#controls)
+enabled, use `earth_status` to check the current revision, camera and `planet.view`.
+After an on-foot restore use `city` once from the grounded SF player. This follows
+the O key and leaves the player in place. It requires an unpaused player outside
+a lift or water, with no competing input. Wait for the `city` view before choosing
+a region. All other planet inputs require an active fly camera.
 With the Berlin fixture, check for three objects and the expected coordinates
 before landing. Keep the same session. Send one `earth_play` per row with a fresh
 request ID, the latest revision and just the indicated `input`.
 
 | Input | Window control | Observe in a subsequent `earth_frame` or `earth_status` |
 | --- | --- | --- |
+| `{"planet":"city","duration_ms":0}` | O | From `player` only, `city` at the SF player's camera |
 | `{"planet":"region1","duration_ms":0}` through `region4` | 6–9 | A mounted survey in launch order, up to `planet.regional_stops` when present. Check the new package revision before landing. |
 | `{"planet":"land","duration_ms":0}` | T | `walking` and `feet_llh` once the collision surface arrives |
 | `{"planet":"walk","duration_ms":1000}` | W | Changed feet and camera, then `input_active: false` |

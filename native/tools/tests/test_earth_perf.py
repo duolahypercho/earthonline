@@ -241,6 +241,8 @@ class Performance(unittest.TestCase):
                     return command
             with ThreadPoolExecutor(max_workers=1) as pool:
                 for index, motion in enumerate([
+                    {"planet": "city", "duration_ms": 0},
+                    {"planet": "player", "duration_ms": 0},
                     {"planet": "walk", "duration_ms": 800},
                     {"planet": "look", "turn": -60, "pitch": 30, "duration_ms": 800},
                     {"look_frame": 42, "turn": 60, "duration_ms": 500},

@@ -4304,6 +4304,36 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
     Ok(())
 }
 
+// The O key starts from the player's SF camera. A supervised restore must
+// retire the same remote cut as leaving flight with O, including its walker.
+fn park_flight(fly: &mut crate::fly::FlyMode, planet: Option<&mut crate::planet::Flight>) {
+    if let Some(p) = planet {
+        p.city_view();
+    }
+    fly.leave();
+}
+
+#[cfg(unix)]
+fn city_controls_idle(raw: &eo_player::input::RawInput) -> bool {
+    raw.held.is_empty()
+        && raw.down_since.is_empty()
+        && !raw.direction_pressed
+        && raw.mouse_dx == 0.
+        && raw.mouse_dy == 0.
+        && raw.gamepad.as_ref().is_none_or(|pad| {
+            use eo_player::input::{apply_stick_curve, apply_trigger, gamepad};
+            // Use gameplay's own radial deadzones and trigger thresholds.
+            pad.axes.chunks_exact(2).all(|xy| apply_stick_curve(xy[0], xy[1]).2 == 0.)
+                && pad.buttons.iter().enumerate().all(|(i, &v)| {
+                    v.is_finite() && if i == gamepad::LT as usize || i == gamepad::RT as usize {
+                        apply_trigger(v) == 0.
+                    } else {
+                        v <= 0.5
+                    }
+                })
+        })
+}
+
 mod window {
     use super::*;
     use super::resident::world_abi as water;
@@ -4587,10 +4617,12 @@ mod window {
         // A supervised on-foot restart must restore the player camera.
         // The planetary controller remains available through the flight key.
         #[cfg(unix)]
+        let mut planet = planet;
+        #[cfg(unix)]
         if live.as_ref().is_some_and(live::Session::has_resume_pose)
             && let Some(fly) = &mut fly
         {
-            fly.on = false;
+            park_flight(fly, planet.as_mut());
         }
         let mut app = App {
             #[cfg(unix)]
@@ -5394,7 +5426,11 @@ mod window {
                     .filter(|_| !self.paused && !photo_on && !self.ride.active && !self.clipper_kiosk_open
                         && self.raw.held.is_empty() && self.raw.mouse_dx == 0. && self.raw.mouse_dy == 0.)
                     .map(|(p, fly)| p.live_view(fly));
-                match self.live.as_mut().and_then(|live| live.planet_input(view)) {
+                match self.live.as_mut().and_then(|live| live.planet_input(
+                    view, &self.player, &self.cw,
+                    city_controls_idle(&self.raw) && !self.car_access.is_active()
+                        && self.gfx.as_ref().is_some_and(|g| !g.visual.paint.active()),
+                )) {
                     Some(live::PlanetInput::Key(KeyCode::KeyW)) => (true, None),
                     Some(live::PlanetInput::Key(key)) => {
                         self.key_input(key, ElementState::Pressed, false);
@@ -5926,6 +5962,8 @@ mod window {
                 let temporary_view = fly_on || self.ride.active || self.car_access.boarding.is_some();
                 live.begin(&mut g.renderer, &mut cam, &self.cw, &self.player, &mut g.audio, available,
                     photo_on || self.paused, self.first_person, temporary_view,
+                    city_controls_idle(&self.raw) && !self.car_access.is_active()
+                        && !self.clipper_kiosk_open && !g.visual.paint.active(),
                     self.planet.as_ref().zip(self.fly.as_ref()));
                 live.transfer(&mut self.player, &mut self.cw, &mut g.visual, &mut self.first_person);
                 live.upload(&g.renderer.look, &g.ctx.queue);
@@ -6640,12 +6678,10 @@ mod window {
         fn toggle_fly(&mut self) {
             let (Some(fl), Some(g)) = (self.fly.as_mut(), self.gfx.as_ref()) else { return };
             if fl.on {
-                if let Some(p) = &mut self.planet {
-                    p.city_view();
-                } else {
+                if self.planet.is_none() {
                     g.renderer.cc0.retire_virtual_interest();
                 }
-                fl.leave();
+                park_flight(fl, self.planet.as_mut());
             } else {
                 let aspect = g.config.width as f64 / g.config.height.max(1) as f64;
                 let pos = self.player.position(&self.cw);
