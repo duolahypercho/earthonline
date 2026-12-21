@@ -71,7 +71,7 @@ fn lp_select(pixel: vec2u, position: vec3f, normal: vec3f, depth: f32) -> LpSten
         let p = lp_pixel(stencil.tile[i], rt.size.zw, u32(rt.cam.w));
         let c = rt_pos(p);
         let vd = dot(c.xyz, rt.fwd.xyz);
-        if (textureLoad(rt_gb_n, p, 0).a >= .5 && c.w > 0. && vd > 0. && vd < rt.fade.y) {
+        if (textureLoad(rt_gb_n, p, 0).a >= .25 && c.w > 0. && vd > 0. && vd < rt.fade.y) {
             distances[i] = abs(dot(c.xyz - position, normal));
             valid[i] = 1.;
         }

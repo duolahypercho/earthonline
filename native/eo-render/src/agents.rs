@@ -63,6 +63,9 @@ pub const DRAW_MODULE_LABEL: &str = "agents_draw.wgsl [relaxed-math]";
 pub const DRAW_MODULE_LABEL_FAST_MATH: &str = "agents_draw.wgsl";
 mod caliper;
 mod rotor;
+mod people_ranges;
+pub(crate) mod people_receiver;
+pub use people_receiver::SWITCHES as PEOPLE_RECEIVER_SWITCHES;
 
 static RELAXED_MATH: AtomicBool = AtomicBool::new(true);
 
@@ -422,7 +425,7 @@ fn car_lamps_first(src: &str, garage: bool) -> Option<String> {
 /// The forward shader is shared with glass and untraced frames. Only
 /// specialize the opaque receiver. A blocked lamp returns zero DI, so
 /// ownership depends on coverage, never on the irradiance sample.
-fn car_receiver_source(cars: &str, input: &str, shade: &str) -> String {
+fn opaque_receiver_source(cars: &str, input: &str, shade: &str) -> String {
     let mut src = crate::rt_composite::receiver_source(cars, input, shade);
     let f = crate::look::shader_features();
     if f.restir_di && !f.pt_restir_di {
@@ -1639,6 +1642,7 @@ pub(crate) struct LabAgentDraws {
     opaque: wgpu::RenderPipeline,
     glass: wgpu::RenderPipeline,
     receiver: Option<wgpu::RenderPipeline>,
+    people_receiver: Option<people_receiver::Receiver>,
     people_pipes: Option<(u32, wgpu::RenderPipeline, wgpu::RenderPipeline)>,
     split_alt: Option<SplitAlt>,
     solid_depth: Option<wgpu::RenderPipeline>,
@@ -1687,6 +1691,7 @@ pub struct AgentsGpu {
     enabled: AtomicBool,
     active: AtomicBool,
     sampled_car_slots: std::sync::OnceLock<AtomicU32>,
+    sampled_people_slots: std::sync::OnceLock<[AtomicU32; 2]>,
     count: AtomicU32,
     pub mesh_count: u32,
     glass_end: u32,
@@ -1734,8 +1739,9 @@ pub struct AgentsGpu {
     data_bg: wgpu::BindGroup,
     view_bg: wgpu::BindGroup,
     opaque: wgpu::RenderPipeline,
-    /// Only the vehicle range of the opaque command list contributes to the G-buffer.
+    /// Vehicle prefix, followed optionally by proven opaque person ranges.
     receiver: Option<wgpu::RenderPipeline>,
+    people_receiver: Option<people_receiver::Receiver>,
     glass: wgpu::RenderPipeline,
     /// (`--car-finish`) the people's own opaque and glass pipelines and the
     /// first of their meshes (`person_mesh_split`): the cars' (`opaque`,
@@ -3008,6 +3014,13 @@ impl AgentsGpu {
         // are all in the vehicle range), the cars' rail
         let people_features = |k: u32| (k, agent_material_features(lib, k..mesh_count, sf).0);
         let people_split = split.map(people_features);
+        // An eligible library is immutable over a shader rebuild. Check its
+        // mesh and material ownership here, outside the per-frame draw.
+        let opaque_people = split.filter(|_| receive && split_mode != 1 && !workshop
+            && people_receiver::supports(&sf)
+            && people_receiver::enabled())
+            .and_then(|k| people_ranges::plan(lib, k, mesh_count))
+            .map(std::sync::Arc::new);
         // (perf lab, `EO_LAB_DIR`) the split the dog's ground marks took away (`split_alt`).
         let alt_split = (crate::lab::enabled() && split_mode == 0 && split.is_none() && split_pipes).then(|| person_mesh_split_with(lib, true)).flatten().map(people_features);
         let (_, car_rail) = agent_material_features(lib, 0..split.unwrap_or(mesh_count), draw_features);
@@ -3135,7 +3148,7 @@ impl AgentsGpu {
                     // People (`AG_PIPE = 2u`) never draw vehicle paint/signals/lamps/panels; strip dead car
                     // code and ground-contact entry points from `agent-opaque-people` while keeping 100%
                     // `InteriorVolume` + `people_shading` + `people_bounce` + `people_lamps` active.
-                    let make_people_module = |people_features: crate::look::ShaderFeatures| -> wgpu::ShaderModule {
+                    let make_people_module = |people_features: crate::look::ShaderFeatures| {
                         let mut ppl_sf = people_features;
                         ppl_sf.car_materials = false;
                         ppl_sf.car_reflections = false;
@@ -3157,7 +3170,7 @@ impl AgentsGpu {
                             src = src.replacen("const SF_NPC_FADE: bool = false;", "const SF_NPC_FADE: bool = true;", 1);
                         }
                         let src = crate::car_wear::module(src.replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 2u;", 1)); // (`--car-wear`) its `enable`
-                        crate::pipeline_threads::module(&d, Some(draw_module_label()), &src)
+                        (crate::pipeline_threads::module(&d, Some(draw_module_label()), &src), src)
                     };
                     // An interrupted Metal compiler can return a pipeline handle that
                     // invalidates every later submit. Detect it before publishing the
@@ -3202,15 +3215,19 @@ impl AgentsGpu {
                         // Keep station shading out of this pipeline if every train is
                         // drawn in the separate range after the first person mesh.
                         let (input, shade) = crate::car_wear::receiver_entry(); // (`--car-wear`) the masks in `fs_rtg` too
-                        let src = rail_variant(car_receiver_source(cars, input, shade), car_rail);
+                        let src = rail_variant(opaque_receiver_source(cars, input, shade), car_rail);
                         let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
                             label: Some(draw_module_label()),
                             source: wgpu::ShaderSource::Wgsl(src.into()),
                         });
                         pipes.make_for_targets(&draw_layout, &module, "agent-car-receiver", "fs_rtg", false, &crate::rt_composite::receiver_targets())
                     });
+                    let mut people_receiver = None;
                     let people_pipes = people_split.map(|(k, f)| {
-                        let m = make_people_module(f);
+                        let (m, src) = make_people_module(f);
+                        if let Some(plan) = opaque_people.as_ref().filter(|_| !compact && receiver.is_some()) {
+                            people_receiver = people_receiver::Receiver::build(&pipes, &src, generated, plan);
+                        }
                         (k, pipes.make_with_module(&m, "agent-opaque-people", fs, false), pipes.make_with_module(&m, "agent-glass-people", fs, true))
                     });
                     // (perf lab, `EO_LAB_DIR`) the split the dog's ground marks took away, as a second set of
@@ -3221,7 +3238,7 @@ impl AgentsGpu {
                             let validation = d.push_error_scope(wgpu::ErrorFilter::Validation);
                             let internal = d.push_error_scope(wgpu::ErrorFilter::Internal);
                             let cars_mod = crate::pipeline_threads::module(&d, Some(draw_module_label()), &make_cars_src());
-                            let people_mod = make_people_module(f);
+                            let (people_mod, _) = make_people_module(f);
                             let set = SplitAlt {
                                 opaque: pipes.make_with_module(&cars_mod, "agent-opaque-alt", fs, false),
                                 glass: pipes.make_with_module(&cars_mod, "agent-glass-alt", fs, true),
@@ -3395,6 +3412,7 @@ impl AgentsGpu {
                         opaque,
                         glass,
                         receiver,
+                        people_receiver,
                         people_pipes,
                         split_alt,
                         solid_depth,
@@ -3431,7 +3449,7 @@ impl AgentsGpu {
         })?;
         eprintln!("agents: car receiver ready={}, eligible={receive}, restir_di={}, compact={compact}", draws.receiver.is_some(), sf.restir_di);
         let lab_build: Option<LabAgentBuild> = crate::lab::enabled().then(|| (compact, sf, Box::new(build_draws) as _));
-        let LabAgentDraws { module: draw_module, cars_src: cars_draw_src, cars_glass_src, opaque, glass, receiver, people_pipes, split_alt, solid_depth, contact, velocity, velocity_glass, people_contact: people_contact_pipe, shadow, shadow_sloped, cull, cull_c, .. } = draws;
+        let LabAgentDraws { module: draw_module, cars_src: cars_draw_src, cars_glass_src, opaque, glass, receiver, people_receiver, people_pipes, split_alt, solid_depth, contact, velocity, velocity_glass, people_contact: people_contact_pipe, shadow, shadow_sloped, cull, cull_c, .. } = draws;
         let pipes = AgentPipes { device: d.clone(), module: draw_module, layout: draw_layout, sample_count, debug_ids };
         // (`--car-rt`) the cars' own module (`AG_PIPE` 1) kept for their traced pipelines (`enable_car_rt`).
         // With `--car-rt-maps`, the cars' maps (agents_car_rt.rs) and the cars' group 2 with them (bindings 6-8).
@@ -3558,6 +3576,7 @@ impl AgentsGpu {
             #[cfg(test)]
             test_visible: visible,
             sampled_car_slots: std::sync::OnceLock::new(),
+            sampled_people_slots: std::sync::OnceLock::new(),
             count: AtomicU32::new(0),
             mesh_count,
             glass_end: glass_draw_end(&lib.meshes),
@@ -3615,6 +3634,7 @@ impl AgentsGpu {
             preview_variant: (lib.generator.is_some(), !has_atlas_side(lib)),
             opaque,
             receiver,
+            people_receiver,
             glass,
             people_pipes,
             split_alt,
@@ -4364,6 +4384,7 @@ impl AgentsGpu {
             opaque: r(&mut self.opaque, p.opaque),
             glass: r(&mut self.glass, p.glass),
             receiver: r(&mut self.receiver, p.receiver),
+            people_receiver: r(&mut self.people_receiver, p.people_receiver),
             people_pipes: r(&mut self.people_pipes, p.people_pipes),
             split_alt: r(&mut self.split_alt, p.split_alt),
             solid_depth: r(&mut self.solid_depth, p.solid_depth),
@@ -4655,12 +4676,37 @@ impl AgentsGpu {
     /// `draw_opaque`, and (`--car-rt`) with the traced scene's group `rt_bg` (rt_scene.rs
     /// `bind_group`; None when it was not built for this view) the cars in their traced pipeline.
     pub fn draw_opaque_rt(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu, rt_bg: Option<&wgpu::BindGroup>) {
-        self.draw_color(pass, look, rt_bg, true);
+        self.draw_color(pass, look, rt_bg, true, false);
     }
 
-    pub(crate) fn draw_receivers(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu) {
-        let Some(pipe) = &self.receiver else { return };
-        if !self.active.load(Ordering::Relaxed) { return; }
+    pub fn people_receiver_ready(&self) -> bool {
+        self.people_receiver.is_some()
+    }
+
+    /// Actual indirect slots in the last main view, including zero-instance commands.
+    pub fn people_receiver_slots(&self) -> u32 {
+        self.people_receiver.as_ref().map_or(0, |r| r.submitted.load(Ordering::Relaxed))
+    }
+
+    pub(crate) fn begin_people_view(&self) {
+        if let Some(r) = &self.people_receiver { r.submitted.store(0, Ordering::Relaxed); }
+    }
+
+    /// The frame's encoded opaque command ranges. A zero count is not a visibility test.
+    pub fn sampled_people_paths(&self, draw: impl FnOnce()) -> [u32; 2] {
+        let taps = self.sampled_people_slots.get_or_init(Default::default);
+        for tap in taps { tap.store(0, Ordering::Relaxed); }
+        draw();
+        taps.each_ref().map(|t| t.load(Ordering::Relaxed))
+    }
+
+    pub fn people_receiver_ranges(&self) -> &[std::ops::Range<u32>] {
+        self.people_receiver.as_ref().map_or(&[], |r| r.ranges.early.as_slice())
+    }
+
+    pub(crate) fn draw_receivers(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu, people: bool) -> bool {
+        let Some(pipe) = &self.receiver else { return false };
+        if !self.active.load(Ordering::Relaxed) { return false; }
         pass.set_pipeline(pipe);
         pass.set_bind_group(0, self.draw_bg_cc0.get().unwrap_or(&self.draw_bg), &[]);
         look.bind_main(pass);
@@ -4673,6 +4719,17 @@ impl AgentsGpu {
         if let Some(slots) = self.sampled_car_slots.get() {
             slots.store(vehicles, Ordering::Relaxed);
         }
+        let Some(r) = self.people_receiver.as_ref().filter(|_| people
+            && (!crate::lab::enabled() || crate::lab::toggle_bool("people_receivers", true))) else {
+            return false;
+        };
+        pass.set_pipeline(&r.pipe);
+        let n = people_receiver::draw(pass, &self.cmds, &r.ranges.early);
+        r.submitted.store(n, Ordering::Relaxed);
+        if let Some(taps) = self.sampled_people_slots.get() {
+            taps[0].fetch_add(n, Ordering::Relaxed);
+        }
+        true
     }
 
     /// The camera's opaque command prefix actually encoded by this draw.
@@ -4686,8 +4743,8 @@ impl AgentsGpu {
 
     /// A library with interleaved people and vehicles keeps the ordinary draw.
     /// Bores, contact patches and heroes always draw after the composite.
-    pub(crate) fn draw_rest(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu, rt_bg: Option<&wgpu::BindGroup>) {
-        self.draw_color(pass, look, rt_bg, self.receiver.is_none());
+    pub(crate) fn draw_rest(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu, rt_bg: Option<&wgpu::BindGroup>, people_drawn: bool) {
+        self.draw_color(pass, look, rt_bg, self.receiver.is_none(), people_drawn);
     }
 
     /// The opaque, glass and people pipelines this frame draws with: the lab's split set
@@ -4699,7 +4756,7 @@ impl AgentsGpu {
         }
     }
 
-    fn draw_color(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu, rt_bg: Option<&wgpu::BindGroup>, vehicles: bool) {
+    fn draw_color(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu, rt_bg: Option<&wgpu::BindGroup>, vehicles: bool, people_drawn: bool) {
         if self.active.load(Ordering::Relaxed) {
             let (set_opaque, _, set_people) = self.draw_set();
             let rt = if vehicles { self.car_rt_pipes(rt_bg) } else { None };
@@ -4728,7 +4785,17 @@ impl AgentsGpu {
                 if rebind {
                     pass.set_bind_group(2, &self.data_bg, &[]);
                 }
-                pass.multi_draw_indexed_indirect(&self.cmds, *k as u64 * DRAW_ARGS_BYTES, self.mesh_count - k);
+                // A forward-only view, a failed specialization and a lab rollback
+                // all draw the original suffix, including empty mesh slots.
+                let n = if let Some(r) = self.people_receiver.as_ref().filter(|_| people_drawn) {
+                    people_receiver::draw(pass, &self.cmds, &r.ranges.late)
+                } else {
+                    pass.multi_draw_indexed_indirect(&self.cmds, *k as u64 * DRAW_ARGS_BYTES, self.mesh_count - k);
+                    self.mesh_count - k
+                };
+                if let Some(taps) = self.sampled_people_slots.get() {
+                    taps[1].fetch_add(n, Ordering::Relaxed);
+                }
             } else if vehicles {
                 if let Some(depth) = self.solid_depth.as_ref().filter(|_| rt.is_none() && agent_solid()) {
                     pass.set_pipeline(depth);
@@ -5366,7 +5433,7 @@ mod tests {
             });
             with_shader_features(f, || {
                 let (opaque, _) = super::car_split::specialise(&cars, super::car_split::Kinds::ALL).unwrap();
-                let receiver = super::car_receiver_source(&opaque, "AgOut", "ag_shade(in)");
+                let receiver = super::opaque_receiver_source(&opaque, "AgOut", "ag_shade(in)");
                 crate::cache_visibility_test::validate(&receiver);
                 if !restir_di {
                     assert!(receiver == crate::rt_composite::receiver_source(&opaque, "AgOut", "ag_shade(in)"));
@@ -5395,7 +5462,7 @@ mod tests {
                         .replacen("// CAR_DI_COVERAGE", crate::look::sf_select(super::CAR_DI_COVERAGE).trim_end(), 1)
                         .replacen("// CAR_DI_LAMP", super::CAR_DI_LAMP, 1)
                         + "\nvar<private> ag_trace_diffuse: bool;\n";
-                    let receiver = super::car_receiver_source(module, "AgOut", "ag_shade(in)");
+                    let receiver = super::opaque_receiver_source(module, "AgOut", "ag_shade(in)");
                     crate::cache_visibility_test::validate(&receiver);
                     assert!(receiver != original, "expected early lamps, garage={garage_lights}");
                     for guard in ["SF_GLASS_RT", "SF_INTERIOR_VOLUMES", "SF_RESTIR_DI"] {
@@ -5418,7 +5485,7 @@ mod tests {
         };
         let receiver = with_shader_features(f, || {
             let cars = super::physical_materials_test_source().replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 1u;", 1);
-            super::car_receiver_source(&cars, "AgOut", "ag_shade(in)")
+            super::opaque_receiver_source(&cars, "AgOut", "ag_shade(in)")
         });
         let (_, light) = receiver.split_once("\nfn look_light(").unwrap();
         let setup = &light[light.find("    var rough_loc = rough;").unwrap()..light.find("    let kind = objects[object].kind").unwrap()];

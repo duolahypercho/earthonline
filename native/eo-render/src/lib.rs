@@ -5055,6 +5055,10 @@ impl Renderer {
             Rest,
         }
         // (`tsw`: the timestamp set and the slot of the pass's begin; its end is the next.)
+        // Only the main camera may hand an encoded receiver range to Rest.
+        // Keep the decision local to this frame, even with a lab replay.
+        let people_drawn = std::cell::Cell::new(false);
+        if let Some(a) = self.agents.get() { a.begin_people_view(); }
         let city_pass = |enc: &mut wgpu::CommandEncoder, late: bool, last: bool, part: CityPart, tsw: Option<(&wgpu::QuerySet, u32)>, replay: Option<(&reload::Targets, &reload::Version)>, control: Option<&ClassPipelines>| {
             // Reuse the real early/late lists and camera for private raster previews.
             // No second cull, simulation tick, temporal write or shared target.
@@ -5329,7 +5333,7 @@ impl Renderer {
                         if let Some(pipes) = preview.and_then(reload::Version::agents) {
                             a.draw_preview(&mut pass, &self.look, &pipes[0], false);
                         } else if part == CityPart::Rest && self.rt_receivers {
-                            a.draw_rest(&mut pass, &self.look, car_rt_bg);
+                            a.draw_rest(&mut pass, &self.look, car_rt_bg, people_drawn.get());
                         } else {
                             a.draw_opaque_rt(&mut pass, &self.look, car_rt_bg);
                         }
@@ -5468,7 +5472,9 @@ impl Renderer {
                     p.draw_receivers(&mut pass, &self.look);
                 }
                 if let Some(a) = self.agents.get() {
-                    a.draw_receivers(&mut pass, &self.look);
+                    let main = replay.is_none() && control.is_none();
+                    let submitted = a.draw_receivers(&mut pass, &self.look, main && rest_skip & (1 << 5) == 0);
+                    if main { people_drawn.set(submitted); }
                 }
             }
             if last && !water_on {

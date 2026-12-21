@@ -555,7 +555,7 @@ fn di_initial(@builtin(global_invocation_id) gid: vec3<u32>) {
     let c = di_pos(px);
     let vd = dot(c.xyz, di.fwd.xyz);
 
-    if (gn.a < 0.5 || c.w <= 0.0 || vd >= di.limits.y) {
+    if (gn.a < 0.25 || c.w <= 0.0 || vd >= di.limits.y) {
         di_res_out[lin] = di_empty_reservoir();
         textureStore(di_g_out, hp, vec4<f32>(0.0, 1.0, 0.0, DI_NONE));
         return;

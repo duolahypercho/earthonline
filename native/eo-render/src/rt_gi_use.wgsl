@@ -17,7 +17,7 @@
 //      visibility used;
 //   n: rgb the shading/bowed normal x 0.5 + 0.5 (per-pane bowed normal on
 //      architectural glass, vertex normal on opaque non-glass), a the class
-//      (0 unshaded/sky, 0.67 opaque non-glass, 1.0 architectural glass);
+//      (0 unshaded/sky, 1/3 opaque person, 2/3 other opaque, 1 architectural glass);
 //   c: rgb the environment reflection added (the sky or probe along the
 //      reflection, or the screen-space reflection, as it reached the colour),
 //      a the surface's roughness;

@@ -52,7 +52,7 @@ fn rt_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     let c = rt_pos(px);
     let vd = dot(c.xyz, rt.fwd.xyz);
     let hp = vec2i(gid.xy);
-    if (!(gn.a >= .5 && c.w > 0. && vd > 0. && vd < rt.fade.y)) {
+    if (!(gn.a >= .25 && c.w > 0. && vd > 0. && vd < rt.fade.y)) {
         textureStore(rt_out_a, hp, vec4f(0.));
         return;
     }

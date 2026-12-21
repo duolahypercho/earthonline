@@ -1,0 +1,239 @@
+//! Compile the actual split people's forward and receiver source.
+//! The GPU test exercises the two real per-emitter ownership predicates.
+use crate::agents;
+use crate::look::{ShaderFeatures, with_shader_features};
+
+fn profile(full: bool, restir_di: bool) -> ShaderFeatures {
+    ShaderFeatures {
+        rt_gi: true,
+        rt_reflect: true,
+        physical_materials: true,
+        restir_di,
+        // The full profile covers the relevant High play combinations with
+        // generated skin, layered light, mapped sun/local lights and interiors.
+        rt_shadows: full,
+        surface_lighting: full,
+        radiance_cache: full,
+        light_field: full,
+        source_lighting: full,
+        rt_interior_emitters: full,
+        supermarket: full,
+        interior_volumes: full,
+        interior_pbr: full,
+        landmark_access: full,
+        garage_lights: full,
+        structures: full,
+        tunnels: full,
+        car_finish: full,
+        car_materials: full,
+        car_reflections: full,
+        car_signals: full,
+        npc_hero: full,
+        phys_sky: full,
+        screen_gi: full,
+        screen_reflect: full,
+        stable_reflections: full,
+        virtual_shadow_maps: full,
+        vsm_compact_receivers: full,
+        soft_shadows: full,
+        occluder_light: full,
+        gi_visibility: full,
+        weather_fx: full,
+        continuous_surfaces: full,
+        night_photometry: full,
+        lamp_units: full,
+        lamp_bounce: full,
+        lamp_streaks: full,
+        ..ShaderFeatures::NONE
+    }
+}
+
+// The same sources and specializations as AgentsGpu::new's make_people_module.
+// Pin the person's three optional shading constants in this local source
+// instead of changing process-wide switches during parallel tests.
+fn forward(f: ShaderFeatures, generated: bool, full: bool) -> String {
+    with_shader_features(f, || {
+        let mut person = f;
+        person.car_materials = false;
+        person.car_reflections = false;
+        person.car_lamps = false;
+        person.car_wet = false;
+        person.car_finish = false;
+        person.car_signals = false;
+        let drl = crate::car_records::drl_cd_m2() / eo_sky::photometry::lux_per_unit();
+        let source = format!(
+            "{}\nconst SF_PEOPLE_SHADING: bool = {full};\nconst SF_PEOPLE_BOUNCE: bool = {full};\nconst SF_PEOPLE_LAMPS: bool = {full};\nconst SF_CAR_PANELS: bool = false;\nconst AG_CAR_DRL_DAY: f32 = {drl:.6};\n{}\n{}\n{}\n{}",
+            agents::agents_city_source_for(f.interior_volumes, true),
+            crate::wgsl!("../../agents_types.wgsl"),
+            crate::wgsl!("../../agents_common.wgsl"),
+            with_shader_features(person, || agents::rail_variant(agents::draw_source(generated), full)),
+            crate::look::sf_select(crate::wgsl!("../../sky_velocity.wgsl")),
+        );
+        crate::car_wear::module(
+            source.replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 2u;", 1),
+        )
+    })
+}
+
+#[test]
+fn people_receiver_generated_and_plain_permutations_validate() {
+    for full in [false, true] {
+        for restir_di in [false, true] {
+            let f = profile(full, restir_di);
+            for generated in [false, true] {
+                let original = forward(f, generated, full);
+                assert!(original.contains("const AG_PIPE: u32 = 2u;"));
+                assert_eq!(original.contains("fn skin_diffusion("), generated);
+                assert!(!original.contains("fn fs_rtg("));
+                assert!(!original.contains("var<private> ag_trace_diffuse: bool"));
+                crate::cache_visibility_test::validate(&original);
+                let receiver = with_shader_features(f, || super::source(&original, generated))
+                    .unwrap_or_else(|e| panic!("people receiver full={full}, DI={restir_di}, generated={generated}: {e:#}"));
+                assert_eq!(receiver.contains("fn skin_diffusion("), generated);
+                assert!(receiver.contains("fn fs_rtg(") && receiver.contains("fn ag_receiver_keep("));
+                assert_eq!(receiver.contains("var<private> ag_trace_diffuse: bool"), restir_di);
+                crate::cache_visibility_test::validate(&receiver);
+            }
+        }
+    }
+}
+
+fn ownership_probe(f: ShaderFeatures) -> String {
+    let original = forward(f, true, true);
+    let source = with_shader_features(f, || super::source(&original, true)).unwrap();
+    let (_, after_diffuse) = source.split_once("var diffuse = pigment;").unwrap();
+    let (suppress, _) = after_diffuse.split_once("if (transport_enabled(1u))").unwrap();
+    let trace = with_shader_features(f, || crate::look::sf_select(crate::wgsl!("../../restir_di.wgsl")));
+    let (_, eligibility) = trace.split_once("fn rdi_light_eligible(").unwrap();
+    let (eligibility, _) = eligibility.split_once("// Physical local-light diffuse irradiance").unwrap();
+    format!(r#"
+struct RtLocalLight {{ kind: u32, range: f32, cos_outer: f32, intensity: f32 }}
+@group(0) @binding(0) var<storage, read_write> results: array<vec4f>;
+fn rdi_light_eligible({eligibility}
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {{
+    let i = id.x;
+    // Only nonzero-intensity emitters reach the original forward lamp loop.
+    let lamps = array(
+        RtLocalLight(0u, 4., 0., 1.), // street
+        RtLocalLight(1u, 4., 0., 1.), // headlamp
+        RtLocalLight(3u, 4., 0., 1.), // lifted spot
+        RtLocalLight(5u, 4., 0., 1.), // synthetic
+        RtLocalLight(6u, 4., 0., 1.),
+        RtLocalLight(10u, 4., 0., 1.),
+        RtLocalLight(0u, 0.1, 0., 1.), // minimum-range boundary
+        RtLocalLight(4u, 0.05, 0.2, 1.), // short non-tube
+        RtLocalLight(4u, 0.05, -0.2, 1.), // short diffuser
+        RtLocalLight(11u, 0.1, -0.2, 1.), // exact threshold diffuser
+        RtLocalLight(4u, 4., -0.2, 1.),
+        RtLocalLight(11u, 0., -0.2, 1.),
+        RtLocalLight(2u, 0.11, 0., 1.),
+    );
+    let li = lamps[i];
+    let ag_trace_diffuse = true;
+    let pigment = vec3f(1.);
+    var diffuse = pigment;
+    {suppress}
+    let traced = rdi_light_eligible(li);
+    let raster = diffuse.r > 0.;
+    results[2u*i] = vec4f(select(0., 1., raster), select(0., 1., traced), 0., 1.);
+    results[2u*i+1u] = vec4f(0.);
+}}
+"#)
+}
+
+#[test]
+fn people_receiver_probe_variants_validate() {
+    for tube in [false, true] {
+        let f = ShaderFeatures { rt_interior_emitters: tube, ..profile(true, true) };
+        crate::cache_visibility_test::validate(&ownership_probe(f));
+    }
+    crate::cache_visibility_test::validate(&interior_probe());
+}
+
+#[test]
+#[ignore = "native GPU readback of clustered and traced light ownership"]
+fn people_receiver_direct_emitter_ownership_matches_trace() {
+    for tube in [false, true] {
+        let f = ShaderFeatures { rt_interior_emitters: tube, ..profile(true, true) };
+        let rows = crate::metal_energy_tests::read_grid(ownership_probe(f), 13, 1)
+            .expect("native GPU adapter is required for the emitter ownership readback");
+        assert_eq!(rows.len(), 13);
+        let expected_trace = [true, true, true, false, false, false, false, false,
+            tube, tube, true, false, true];
+        for (i, row) in rows.iter().enumerate() {
+            let expected = if expected_trace[i] { [0., 1.] } else { [1., 0.] };
+            assert_eq!(row[..2], expected, "tube={tube}, emitter {i}: raster, trace");
+        }
+    }
+}
+
+// Sample the actual composite's classification, zero-response and material
+// logic under a normal-incidence white emitter. This avoids asking an image
+// comparison to distinguish a film coating from architectural floor polish.
+fn interior_probe() -> String {
+    let f = ShaderFeatures {
+        house_cycles_pbr: true, station_patina: true, ..profile(true, true)
+    };
+    let shader = with_shader_features(f, || {
+        crate::look::sf_select(crate::wgsl!("../../rt_composite.wgsl"))
+    });
+    let body = shader.split_once("fn rc_fs(").unwrap().1;
+    let part = |start: &str, end: &str| {
+        let i = body.find(start).unwrap();
+        let j = i + body[i..].find(end).unwrap();
+        body[i..j].to_owned()
+    };
+    let class = part("if (gn.a <", "let dims =")
+        .replace("discard;", "return vec4f(0.);");
+    let skip = part("var rc_skip_refl", "var s = rc_value")
+        .replace("textureLoad(rc_gb_c, p, 0)", "gc")
+        .replace("textureLoad(rc_gb_d, p, 0)", "gd")
+        .replace("look.cam_pos.y", "0.");
+    let fresnel = part("let n_c = normalize(gn.", "let traced = gd_eff");
+    format!(r#"
+@group(0) @binding(0) var<storage, read_write> results: array<vec4f>;
+const SF_HYBRID_REFLECT = false;
+const SF_STATION_PATINA = true;
+fn sample_response(i: u32) -> vec4f {{
+    let code = array(0.,1.,1.,1.,1.,2.,2.,2.,3.)[i];
+    let up = i == 1u || i == 5u;
+    let n_up = select(vec3f(0., 0., 1.), vec3f(0., 1., 0.), up);
+    let gn = vec4f(n_up * 0.5 + 0.5, code / 3.);
+    {class}
+    let in_box = 1.;
+    let in_iv = 1.;
+    let is_glass = gn.a >= 0.85;
+    let rel = -n_up;
+    let gc = vec4f(0., 0., 0., select(0.07, 0.29, i == 4u || i == 7u));
+    let gd = vec4f(vec3f(select(0.01, 0., i == 3u)), 1.);
+    {skip}
+    {fresnel}
+    return vec4f(gd_eff.r, select(0., 1., rc_skip_refl), floor_coat, 1.);
+}}
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {{
+    results[2u*id.x] = sample_response(id.x);
+    results[2u*id.x+1u] = vec4f(0.);
+}}
+"#)
+}
+
+#[test]
+#[ignore = "native GPU readback of indoor material responses"]
+fn people_receiver_indoor_response_stays_with_material() {
+    let rows = crate::metal_energy_tests::read_grid(interior_probe(), 9, 1)
+        .expect("an adapter is required for the indoor receiver readback");
+    assert_eq!(rows.len(), 9);
+    assert_eq!(rows[0][..4], [0.; 4]); // no normal
+    for i in [1, 2, 4] {
+        let r = rows[i];
+        assert!((r[0] - 0.01).abs() < 1e-5, "person {i} changed response {r:?}");
+        assert_eq!(r[1..4], [0., 0., 1.]);
+    }
+    assert_eq!(rows[3][..4], [0., 1., 0., 1.]); // zero response stays suppressed
+    assert!((rows[5][0] - 0.09).abs() < 1e-5 && rows[5][2] == 1.); // floor
+    assert!(rows[6][0] > 0.02 && rows[6][2] == 0.); // glazed wall
+    assert_eq!(rows[7][1], 1.); // rough vertical wall keeps its probe
+    assert_eq!(rows[8][1..4], [0., 0., 1.]); // glass
+}

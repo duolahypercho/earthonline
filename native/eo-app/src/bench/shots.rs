@@ -160,6 +160,50 @@ fn car_receiver_receipt(slots: u32, commands: &[[u32; 5]]) -> Result<Value> {
     }))
 }
 
+// Command proof only. Empty and culled slots do not establish a visible person.
+// Preserve the source mesh IDs and full indirect words for pose/slot joins.
+fn people_receiver_receipt(
+    car_slots: u32, mesh_count: u32, paths: [u32; 2],
+    ranges: &[std::ops::Range<u32>], commands: &[[u32; 5]],
+) -> Result<Value> {
+    let [early, late] = paths;
+    let mut submitted = Vec::new();
+    let mut last = car_slots;
+    let mut slots = 0;
+    // The readback also contains glass and shadow lists. Only the
+    // first mesh_count entries identify the camera's opaque objects.
+    anyhow::ensure!(car_slots <= mesh_count, "car prefix exceeds the opaque list");
+    if early == 0 && car_slots > 0 && late > 0 {
+        anyhow::ensure!(late == mesh_count - car_slots,
+            "forward people draw does not cover the original suffix exactly once");
+    }
+    if early > 0 {
+        anyhow::ensure!(car_slots > 0 && mesh_count as usize <= commands.len(),
+            "people receiver lacks its opaque command prefix");
+        anyhow::ensure!(early.checked_add(late) == Some(mesh_count - car_slots),
+            "people command partition does not cover the opaque suffix exactly once");
+        for r in ranges {
+            anyhow::ensure!(r.start < r.end && r.start >= last && r.end <= mesh_count,
+                "invalid or missing people command interval");
+            for mesh in r.clone() {
+                let cmd = commands[mesh as usize];
+                if cmd[0] != 0 && cmd[1] != 0 {
+                    submitted.push(json!({"mesh":mesh,"command":cmd}));
+                }
+            }
+            slots += r.end - r.start;
+            last = r.end;
+        }
+        anyhow::ensure!(slots == early,
+            "people command counts disagree");
+    }
+    Ok(json!({
+        "car_prefix_slots":car_slots, "opaque_slots":mesh_count,
+        "receiver_slots":early, "forward_suffix_slots":late,
+        "nonempty_draws":submitted.len(), "submitted":submitted
+    }))
+}
+
 // A still can first converge at its second read. Fixed captures can
 // only end on the requested step. Never draw an extra frame for a probe.
 fn shot_candidate(frame: usize, fixed: Option<usize>) -> bool {
@@ -1366,6 +1410,7 @@ impl Io<'_> {
             std::env::var_os("EO_METAL_FRAME_TIMES").as_deref() == Some(std::ffi::OsStr::new("1"))
         });
         let mut car_receipt = None;
+        let mut people_receipt = None;
         let mut skin_receipt = None;
         let mut sample = None;
         let res = (|| -> Result<(crate::display::Frame, usize, Option<&'static str>, (f64, f64), Vec<(usize, f64, f64)>, Option<f64>, Value)> {
@@ -1378,6 +1423,7 @@ impl Io<'_> {
             let smoke = (self.args.shader_lab && self.args.lab_smoke).then(||
                 eo_render::lab_smoke::Smoke::new(&self.ctx.device, self.color.format(), &self.targets.depth, self.args.msaa));
             let mut car_slots = 0;
+            let mut people_paths = [0; 2];
             let mut skin_sample = None;
             let mut lumen_sample = None;
             let mut atlas_sample = None;
@@ -1418,11 +1464,13 @@ impl Io<'_> {
                             }
                         };
                         if let Some(a) = car_probe.filter(|_| candidate) {
-                            let cars = || a.sample_car_receiver(scene);
-                        (car_slots, skin_sample) = match a.hero().zip(a.portrait()) {
-                            Some((hero, p)) => hero.sample_portrait_skin(p.model, p.base_vertex, cars),
-                            None => (cars(), None),
-                        };
+                            people_paths = a.sampled_people_paths(|| {
+                                let mut cars = || a.sample_car_receiver(scene);
+                                (car_slots, skin_sample) = match a.hero().zip(a.portrait()) {
+                                    Some((hero, p)) => hero.sample_portrait_skin(p.model, p.base_vertex, cars),
+                                    None => (cars(), None),
+                                };
+                            });
                         } else {
                             scene();
                         }
@@ -1508,6 +1556,9 @@ impl Io<'_> {
             if let Some(a) = car_probe {
                 let commands = if car_slots == 0 { Vec::new() } else { a.commands_readback(self.ctx)? };
                 car_receipt = Some(car_receiver_receipt(car_slots, &commands)?);
+                people_receipt = Some(people_receiver_receipt(
+                    car_slots, a.mesh_count, people_paths, a.people_receiver_ranges(), &commands,
+                )?);
                 skin_receipt = skin_sample.map(|sample| sample.read(self.ctx)).transpose()?;
             }
             // (`--scene-light-capture`, CA0; nothing when off) the frame's scene light beside it.
@@ -1559,6 +1610,9 @@ impl Io<'_> {
         }
         if let Some(car) = car_receipt {
             receipt["car_receiver"] = car;
+        }
+        if let Some(people) = people_receipt {
+            receipt["people_receiver"] = people;
         }
         if let Some(skin) = skin_receipt {
             receipt["portrait_skin"] = skin;
@@ -2741,6 +2795,34 @@ mod tests {
     use eo_data::groundscale;
     use eo_data::roof_colours::PlanFrame;
     use eo_landmarks::data::LandmarksJs;
+
+    #[test]
+    fn people_receiver_receipt_tracks_original_commands_and_rejects_bad_partitions() {
+        let commands = [
+            [6, 9, 0, 1, 0], [3, 0, 1, 0, 1], [3, 2, 0, 1, 2], [6, 1, 3, 3, 4],
+            [9, 1, 0, 0, 5], [9, 1, 0, 0, 6], // other command lists
+        ];
+        let sample = people_receiver_receipt(1, 4, [2, 1], &[1..2, 3..4], &commands).unwrap();
+        assert_eq!(sample["submitted"], json!([{"mesh":3, "command":[6,1,3,3,4]}]));
+        assert_eq!(people_receiver_receipt(1, 4, [0, 3], &[1..2, 3..4], &commands).unwrap()["nonempty_draws"], 0);
+        assert!(people_receiver_receipt(1, 4, [2, 1], &[1..2, 1..2], &commands).is_err());
+        assert!(people_receiver_receipt(1, 4, [2, 1], &[1..2, 3..5], &commands).is_err());
+        assert!(people_receiver_receipt(1, 4, [2, 1], &[1..2], &commands).is_err());
+        for (prefix, counts, run) in [
+            (1, [2, 1], 4..6), // glass or shadow
+            (1, [2, 1], 0..2), // overlaps a vehicle
+            (1, [0, 4], 1..3), // forward-only replay duplicates slots
+            (1, [0, 2], 1..3), // forward-only replay omits slots
+            (1, [2, 2], 1..3), // suffix duplicated
+            (1, [2, 0], 1..3), // suffix missing
+            (0, [2, 2], 1..3), // missing prefix
+            (1, [u32::MAX, 4], 1..3),
+        ] {
+            assert!(people_receiver_receipt(prefix, 4, counts, &[run], &commands).is_err());
+        }
+        assert!(people_receiver_receipt(1, 4, [2, 1], &[1..3], &commands[..3]).is_err());
+        assert_eq!(people_receiver_receipt(0, 4, [0, 0], &[], &[]).unwrap()["nonempty_draws"], 0);
+    }
 
     #[test]
     fn car_receiver_receipt_counts_only_submitted_opaque_draws() {

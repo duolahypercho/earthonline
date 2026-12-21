@@ -96,6 +96,8 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
         "people_wardrobe_upload": agents.hero().and_then(|h| h.wardrobe_upload()),
         "rail_reflection_shader": agents.rail_reflection_shader(),
         "car_receiver_ready": agents.car_receiver_ready(),
+        "people_receiver_ready": agents.people_receiver_ready(),
+        "people_receiver_slots": agents.people_receiver_slots(),
         "player_trace_sample": (renderer.planet_scene().is_none() && agents.enabled() && renderer.trace_camera_supported())
             .then(|| agents.player_trace_sample()).flatten(),
         "metahuman_actor": portrait_status(renderer, agents)
@@ -279,6 +281,10 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
         json!("source lighting, registered store or service station, local lights, ray queries and a non-PT pipeline. Dedicated fallback needs --interior-pbr");
     status["launch_switches"]["rt-interior-emitters"]["specialized"] =
         json!(compiled.rt_interior_emitters_active());
+    status["launch_switches"]["rt-people-receivers"]["requires"] =
+        json!("full split agent library with eligible person meshes, physical materials, opaque ray GI and reflections, single sample, no debug IDs or path tracing");
+    status["launch_switches"]["rt-people-receivers"]["specialized"] =
+        json!(renderer.agents.get().is_some_and(|a| a.people_receiver_ready()));
     status["launch_switches"]["restir-final-visibility"]["requires"] =
         json!(["--restir-di", "ray queries", "eligible local lights"]);
     status["launch_switches"]["restir-final-visibility"]["specialized"] =

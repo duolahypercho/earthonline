@@ -203,7 +203,7 @@ fn sharc_update(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     let gn = textureLoad(sharc_gb_n, px, 0);
     let c = sharc_pos(px, vec2<i32>(full_dims));
-    if (gn.a < 0.5 || c.w <= 0.0) {
+    if (gn.a < 0.25 || c.w <= 0.0) {
         return;
     }
 

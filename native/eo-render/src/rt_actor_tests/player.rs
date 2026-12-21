@@ -69,6 +69,456 @@ fn player_caster_rollback_keeps_the_lower_shadow_tier() {
     run_player("--no-rt-player-lod", false);
 }
 
+#[test]
+fn rt_skin_pose_publication_is_current_without_other_dirty_geometry() {
+    let Some(ctx) = crate::rt_scene::test_context() else { return };
+    let opts = LookOptions { rt_shadows: true, ao: false, ..Default::default() };
+    with_shader_features(ShaderFeatures::of(&opts, false, false, false), || {
+        with_hero_features(HeroPeopleFeatures::NONE, || {
+            rt_match::with_enabled(true, || crate::rt_scene::with_test_ray_queries(|| {
+                // The ordinary single-slot path must publish even when no
+                // optional player upgrade or other scene rebuild is pending.
+                rt_match::player::with_player("--no-rt-player-lod", || {
+                    skin_pose_publication(&ctx, opts);
+                })
+            }))
+        })
+    });
+}
+
+fn skin_pose_publication(ctx: &GpuContext, opts: LookOptions) {
+    let lib = library();
+    let verts = [[-12., 0., -12.], [-12., 0., 12.], [12., 0., 12.], [12., 0., -12.]]
+        .map(|pos| Vertex { pos, normal: 0x00007f00, color: 0xff808080 });
+    let ground = GpuObject::new(ObjectKind::Terrain, [-12., -0.01, -12.], [12., 0., 12.], 0, 6, 0);
+    let d = &ctx.device;
+    let q = &ctx.queue;
+    let mut r = Renderer::from_parts(ctx, &verts, &[0, 1, 2, 2, 3, 0], &[ground],
+        wgpu::TextureFormat::Rgba8UnormSrgb, 1).unwrap();
+    r.attach_agents(ctx, &lib).unwrap();
+    r.look.set_options(d, LookOptions { sky: r.look.options.sky, ..opts });
+    r.look.set_time_of_day(10.);
+    let scene = r.rt_scene().unwrap();
+    let gpu = r.agents.get().unwrap();
+    let cam = Camera::new(Vec3::new(0., 1., 2.), 0., 0., 16. / 9.);
+    gpu.update(q, &cam, &r.look, 0.);
+
+    // The actual production scene update, isolated from other frame work
+    // that can accidentally dirty static, vehicle or vegetation geometry.
+    let step = || {
+        let mut enc = d.create_command_encoder(&Default::default());
+        scene.skin_people(&mut enc, gpu, cam.eye, None);
+        scene.update(&mut enc, cam.eye);
+        q.submit([enc.finish()]);
+    };
+    let mut quiet = false;
+    for _ in 0..16 {
+        let before = scene.stats();
+        step();
+        let after = scene.stats();
+        if scene.live() && before.blas_builds == after.blas_builds
+            && before.tlas_builds == after.tlas_builds
+        {
+            quiet = true;
+            break;
+        }
+    }
+    assert!(quiet, "static scene and library did not settle");
+    assert_eq!(scene.stats().skin_people, 0);
+
+    // The fixture's model 1 LOD1 is exactly one triangle controlled by
+    // joint 1. Under the rollback switch it fits the ordinary near slot.
+    let mesh = lib.meshes[lib.models[1].meshes[1] as usize];
+    assert_eq!(mesh.index_count, 3);
+    let mut center = Vec3::ZERO;
+    for i in &lib.indices[mesh.first_index as usize..mesh.first_index as usize + 3] {
+        let v = &lib.vertices[(mesh.base_vertex as u32 + *i) as usize];
+        assert_eq!(v.joints[0], 1);
+        center += Vec3::from(v.pos) / 3.;
+    }
+    let source = format!(r#"
+@group(1) @binding(0) var<storage, read_write> out: vec4f;
+fn visibility(x: f32, y: f32) -> f32 {{
+    return rt_sun_visibility_primary(vec3f(x, y, 1.), vec3f(0., 0., -1.), 0.001, 2.).x;
+}}
+@compute @workgroup_size(1)
+fn probe() {{
+    out = vec4f(visibility({x:.9}, {y:.9}), visibility({moved:.9}, {y:.9}),
+                visibility({posed:.9}, {y:.9}), 1.);
+}}
+"#, x = center.x, y = center.y, moved = center.x + 0.75, posed = center.x + 1.);
+    let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("same-membership skin probe"),
+        source: wgpu::ShaderSource::Wgsl(crate::rt_scene::module_source(&source).into()),
+    });
+    let bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: None,
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            count: None,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: false },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+        }],
+    });
+    let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: None,
+        bind_group_layouts: &[Some(scene.bind_group_layout()), Some(&bgl)],
+        immediate_size: 0,
+    });
+    let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: None,
+        layout: Some(&layout),
+        module: &module,
+        entry_point: Some("probe"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let buffer = |usage| d.create_buffer(&wgpu::BufferDescriptor {
+        label: None, size: 16, usage, mapped_at_creation: false,
+    });
+    let result = buffer(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
+    let staging = buffer(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ);
+    let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None, layout: &bgl,
+        entries: &[wgpu::BindGroupEntry { binding: 0, resource: result.as_entire_binding() }],
+    });
+    let visibility = || -> [f32; 4] {
+        let mut enc = d.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, scene.bind_group(), &[]);
+            pass.set_bind_group(1, &group, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        enc.copy_buffer_to_buffer(&result, 0, &staging, 0, 16);
+        q.submit([enc.finish()]);
+        bytemuck::pod_read_unaligned(&read_mapped(ctx, &staging).unwrap())
+    };
+    assert_eq!(visibility(), [1., 1., 1., 1.]);
+    let actor = GpuAgent { model: 1, flags: AGENT_PLAYER, scale: 1., rot: [0., 0., 0., 1.],
+        color: u32::MAX, ..Default::default() };
+    let mut rows = lib.bones[3..].to_vec();
+    let mut slot = None;
+    for (i, expected) in [[0., 1., 1., 1.], [1., 0., 1., 1.], [1., 1., 0., 1.]]
+        .into_iter().enumerate()
+    {
+        // First change both the frame upload and live joint; then change
+        // only the palette with exactly the same actor index/model/position.
+        if i < 2 {
+            gpu.upload(q, &[GpuAgent { pos: [if i == 0 { 0. } else { 0.5 }, 0., 0.], ..actor }]);
+        }
+        rows[3][3] = i as f32 * 0.25;
+        assert_eq!(gpu.upload_hero_player(q, &rows), 96);
+        gpu.update(q, &cam, &r.look, 0.);
+        let before = scene.stats();
+        step();
+        let after = scene.stats();
+        assert_eq!((after.skin_people, after.skin_triangles), (1, 1));
+        assert_eq!(after.blas_builds, before.blas_builds + 1, "skin frame {i}");
+        assert_eq!(after.built_triangles, before.built_triangles + 1, "skin frame {i}");
+        assert_eq!(after.tlas_builds, before.tlas_builds + 1, "skin frame {i}");
+        let pick = scene.selected_skin(1).unwrap();
+        assert_eq!((pick.agent, pick.model, pick.lod), (0, 1, 1));
+        assert_eq!(*slot.get_or_insert(pick.slot), pick.slot);
+        assert_eq!(visibility(), expected, "skin frame {i}");
+    }
+
+    // Retirement still publishes once to remove the old caster, while
+    // an already empty selection introduces no extra BLAS/TLAS work.
+    let before = scene.stats();
+    gpu.retire_simulation(q);
+    gpu.update(q, &cam, &r.look, 0.);
+    step();
+    let retired = scene.stats();
+    assert_eq!(retired.skin_people, 0);
+    assert_eq!(retired.skin_triangles, 0);
+    assert!(scene.selected_skin(1).is_none());
+    assert_eq!(retired.blas_builds, before.blas_builds);
+    assert_eq!(retired.tlas_builds, before.tlas_builds + 1);
+    assert_eq!(visibility(), [1., 1., 1., 1.]);
+    step();
+    let idle = scene.stats();
+    assert_eq!((idle.blas_builds, idle.tlas_builds), (retired.blas_builds, retired.tlas_builds));
+    assert_eq!(visibility(), [1., 1., 1., 1.]);
+}
+
+// A one-person library with an unambiguous vehicle-prefix/person-suffix
+// split. All LODs use the same four authored vertices. There are no other
+// opaque dynamic objects at the test pixel and no generated hero overlay.
+fn people_receiver_library() -> Library {
+    let mut lib = Library::default();
+    lib.generator = Some(eo_agents::wardrobe::Generator::new(42));
+    lib.meta.clip_frames = [1; 4];
+    lib.meta.atlas_res = 4;
+    lib.atlases.push(eo_agents::people::Atlas {
+        res: 4,
+        maps: [
+            [190, 125, 80, 255].repeat(16),
+            [128, 128, 255, 255].repeat(16),
+            [255, 215, 0, 255].repeat(16),
+        ],
+        ..Default::default()
+    });
+    lib.materials.push(AgentMaterial {
+        base: [1.; 4], layer: -1, params: [0.7, 0.0, 0.0, 0.0],
+        ..Default::default()
+    });
+    lib.materials.push(AgentMaterial {
+        base: [1.; 4], layer: 0,
+        flags: M_ATLAS | (eo_agents::M_ROLE_CLOTH << eo_agents::M_PERSON_ROLE_SHIFT),
+        params: [1.0, 0.0, 0.0, 0.0], ..Default::default()
+    });
+    // This car mesh provides a real prefix but its model is never uploaded.
+    for pos in [[-0.5, 0., 0.], [0.5, 0., 0.], [0., 1., 0.]] {
+        lib.vertices.push(AgentVertex { pos, normal: [0, 0, 127, 0], ..Default::default() });
+    }
+    lib.indices.extend([0, 1, 2]);
+    lib.meshes.push(GpuMesh { first_index: 0, index_count: 3, base_vertex: 0, ..Default::default() });
+    // Explicit source UVs, authored cloth role, fully weighted live body joint.
+    for (pos, uv) in [
+        ([-0.5, 0.4, 0.], [0, 0]),
+        ([0.5, 0.4, 0.], [65535, 0]),
+        ([0.5, 1.6, 0.], [65535, 65535]),
+        ([-0.5, 1.6, 0.], [0, 65535]),
+    ] {
+        lib.vertices.push(AgentVertex {
+            pos, normal: [0, 0, 127, 0], uv, joints: [0, 0, 0, 0],
+            weights: [255, 0, 0, 0],
+            tag: eo_agents::tag_with_role(1, 0, eo_agents::M_ROLE_CLOTH),
+        });
+    }
+    lib.indices.extend([0, 1, 2, 0, 2, 3]);
+    lib.meshes.push(GpuMesh {
+        first_index: 3, index_count: 6, base_vertex: 3,
+        pad: [1, 2, 1], ..Default::default()
+    });
+    lib.models.push(GpuModel {
+        meshes: [0; 4], center: [0., 0.5, 0.], radius: 1.,
+        class: eo_agents::CLASS_VEHICLE, ..Default::default()
+    });
+    lib.models.push(GpuModel {
+        meshes: [1; 4], center: [0., 1., 0.], radius: 1.,
+        skeleton: 1, joints: 2, class: CLASS_PERSON, ..Default::default()
+    });
+    lib.meta.people_models = vec![1];
+    lib.meta.model_names = vec!["fixture-car".into(), "fixture-live-person".into()];
+    lib.meta.player_model = 1;
+    lib.player_live_rig = Some(eo_agents::player_rig::PlayerLiveRig {
+        model: 1, palette: 1, joints: 2, bind: vec![[0.; 3]; 2],
+    });
+    lib.bones = [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.]].repeat(3);
+    lib
+}
+
+#[test]
+fn rt_people_receiver_wins_native_materials_and_draws_one_opaque_path() {
+    let Some(ctx) = crate::rt_scene::test_context() else { return };
+    // The native receiver targets and direct-illumination dispatch must
+    // agree on the layout even when this fixture has no artificial lamps.
+    let opts = LookOptions {
+        physical_materials: true,
+        lighting: crate::look::LightingOptions {
+            rt_gi: true, rt_reflect: true, ..crate::look::LightingOptions::OFF
+        },
+        rt_shadows: true, restir_di: true, ao: false, ..Default::default()
+    };
+    let run = |enabled| {
+        with_shader_features(ShaderFeatures::of(&opts, false, false, false), || {
+            with_hero_features(HeroPeopleFeatures::NONE, || {
+                rt_match::with_enabled(true, || crate::rt_scene::with_test_ray_queries(|| {
+                    rt_match::player::with_player("--no-rt-player-lod", || {
+                        crate::agents::people_receiver::with_setting(enabled, || {
+                            people_receiver_frame(&ctx, opts, enabled)
+                        })
+                    })
+                }))
+            })
+        })
+    };
+    let off = run(false);
+    let on = run(true);
+    assert_eq!(off.paths, [0, 1], "rollback must draw the ordinary person after the composite");
+    assert_eq!(on.paths, [1, 0], "admitted receiver must draw the exact opaque range once");
+    assert_eq!(off.depth, on.depth, "receiver routing changed final native depth");
+    assert_eq!(off.command, on.command, "the same native camera indirect command must draw");
+    assert_eq!(off.normal, 0, "late-only person must leave the early sky G-buffer empty");
+    assert_eq!(off.diffuse, [0.; 4]);
+    // RGB10A2 alpha is 1 for a person winner. RGB encodes the material
+    // normal and the half-float B target contains its Lambertian response.
+    assert_eq!(on.normal >> 30, 1);
+    let nx = on.normal & 1023;
+    let ny = (on.normal >> 10) & 1023;
+    let nz = (on.normal >> 20) & 1023;
+    assert!((400..=624).contains(&nx) && (400..=624).contains(&ny) && nz > 900,
+        "wrong native person normal: {nx} {ny} {nz}");
+    assert!(on.diffuse.iter().all(|v| v.is_finite())
+        && on.diffuse[..3].iter().all(|v| *v > 0.),
+        "missing actual person diffuse factor: {:?}", on.diffuse);
+    assert!(on.diffuse[0] > on.diffuse[1] && on.diffuse[1] > on.diffuse[2],
+        "lost the uploaded atlas channel ordering: {:?}", on.diffuse);
+}
+
+struct ReceiverFixture {
+    paths: [u32; 2],
+    depth: Vec<u8>,
+    command: [u32; 5],
+    normal: u32,
+    diffuse: [f32; 4],
+}
+
+fn people_receiver_frame(ctx: &GpuContext, opts: LookOptions, enabled: bool) -> ReceiverFixture {
+    use crate::rt_composite::GSlot;
+    let lib = people_receiver_library();
+    assert_eq!(crate::agents::person_mesh_split_with(&lib, true), Some(1));
+    let d = &ctx.device;
+    let q = &ctx.queue;
+    let verts = [[-12., 0., -12.], [-12., 0., 12.], [12., 0., 12.], [12., 0., -12.]]
+        .map(|pos| Vertex { pos, normal: 0x00007f00, color: 0xff808080 });
+    let ground = GpuObject::new(ObjectKind::Terrain, [-12., -0.01, -12.], [12., 0., 12.], 0, 6, 0);
+    let color_format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let mut r = Renderer::from_parts(ctx, &verts, &[0, 1, 2, 2, 3, 0], &[ground], color_format, 1).unwrap();
+    r.attach_agents(ctx, &lib).unwrap();
+    r.look.set_options(d, LookOptions { sky: r.look.options.sky, ..opts });
+    r.look.set_time_of_day(10.);
+    let gpu = r.agents.get().unwrap();
+    assert!(gpu.enabled());
+    assert_eq!(gpu.compact_pipeline_reason(), None, "ordinary full agent path unavailable");
+    assert_eq!(gpu.people_receiver_ranges().len(), usize::from(enabled));
+    if enabled {
+        assert_eq!(gpu.people_receiver_ranges()[0], 1..2);
+    }
+    r.set_keep_depth(true);
+    assert_eq!(gpu.people_receiver_ready(), enabled, "opaque people receiver failed its requested gate");
+    let comp = r.rt_composite.as_ref().expect("actual RT composite");
+    assert!(r.rt_receivers && r.rt_scene().is_some(), "native RT scene and receiver targets required");
+
+    const W: u32 = 64;
+    const H: u32 = 64;
+    let extent = wgpu::Extent3d { width: W, height: H, depth_or_array_layers: 1 };
+    let texture = |label, format, usage| d.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label), size: extent, mip_level_count: 1, sample_count: 1,
+        dimension: wgpu::TextureDimension::D2, format, usage, view_formats: &[],
+    });
+    let color = texture("people-receiver-output", color_format, wgpu::TextureUsages::RENDER_ATTACHMENT);
+    let depth = texture("people-receiver-final-depth", crate::DEPTH_FORMAT,
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC);
+    let color_view = color.create_view(&Default::default());
+    let depth_view = depth.create_view(&Default::default());
+    let cam = Camera::new(Vec3::new(0., 1., 2.), 0., 0., 1.);
+    let person = GpuAgent {
+        model: 1, flags: AGENT_PLAYER, scale: 1., rot: [0., 0., 0., 1.],
+        color: u32::MAX, ..Default::default()
+    };
+    let di_frame = || r.restir_di.as_ref().expect("receiver DI pass").lock().unwrap().frame_idx;
+    let encode = || {
+        let mut enc = d.create_command_encoder(&Default::default());
+        let paths = gpu.sampled_people_paths(|| r.encode(&mut enc, &color_view, None, &depth_view, None));
+        q.submit([enc.finish()]);
+        paths
+    };
+    // Warm without a body. A stale command or previous camera readback
+    // cannot have the expected player footprint or scatter entry.
+    assert_eq!(gpu.upload(q, &[]), 0);
+    r.update(q, &cam);
+    encode();
+    assert_eq!(gpu.upload(q, &[person]), 1);
+    assert_eq!(gpu.upload_hero_player(q, &lib.bones[3..]), 96);
+    r.update(q, &cam);
+    let before = di_frame();
+    let paths = encode();
+    assert_eq!(di_frame(), before + 1, "receiver frame must encode DI");
+    assert_eq!(gpu.people_receiver_slots(), u32::from(enabled));
+    let scene = r.rt_scene().unwrap();
+    assert!(scene.live(), "no live acceleration structure in receiver frame");
+    let normal = comp.view(GSlot::N).expect("normal target");
+    let diffuse = comp.view(GSlot::B).expect("diffuse target");
+    assert_eq!(normal.texture().format(), wgpu::TextureFormat::Rgb10a2Unorm);
+    assert_eq!(diffuse.texture().format(), wgpu::TextureFormat::Rgba16Float);
+    let copy = |texture: &wgpu::Texture, aspect, bpp: u32| {
+        let row = W * bpp;
+        assert_eq!(row % wgpu::COPY_BYTES_PER_ROW_ALIGNMENT, 0);
+        let dst = d.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size: u64::from(row * H),
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false,
+        });
+        let mut enc = d.create_command_encoder(&Default::default());
+        enc.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &dst, layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0, bytes_per_row: Some(row), rows_per_image: Some(H),
+                },
+            },
+            extent,
+        );
+        q.submit([enc.finish()]);
+        read_mapped(ctx, &dst).unwrap()
+    };
+    let scene_depth = r.scene_depth(&depth_view);
+    for tex in [scene_depth.texture(), normal.texture(), diffuse.texture()] {
+        assert_eq!((tex.width(), tex.height(), tex.sample_count()), (W, H, 1));
+        assert!(tex.usage().contains(wgpu::TextureUsages::COPY_SRC));
+    }
+    let depth = copy(scene_depth.texture(), wgpu::TextureAspect::DepthOnly, 4);
+    let normals = copy(normal.texture(), wgpu::TextureAspect::All, 4);
+    let diffuse = copy(diffuse.texture(), wgpu::TextureAspect::All, 8);
+    let center = (H as usize / 2) * W as usize + W as usize / 2;
+    let z = f32::from_le_bytes(depth[center * 4..center * 4 + 4].try_into().unwrap());
+    let projected = cam.view_proj() * Vec3::new(0., 1., 0.).extend(1.);
+    assert!(z.is_finite() && (z - projected.z / projected.w).abs() < 1e-4,
+        "the sole player at z=0 must actually win final depth: {z}");
+    // The upper half sees sky behind the quad. Every player pixel
+    // there must carry an opaque normal only on the receiver arm.
+    // Ground can legitimately write behind the lower half on rollback.
+    let mut hit = 0;
+    for i in 0..(W * H / 2) as usize {
+        let z = f32::from_le_bytes(depth[i * 4..i * 4 + 4].try_into().unwrap());
+        let n = u32::from_le_bytes(normals[i * 4..i * 4 + 4].try_into().unwrap());
+        let body = (z - projected.z / projected.w).abs() < 1e-4;
+        if body {
+            hit += 1;
+        } else {
+            assert_eq!(z, 0., "unexpected upper background at {i}");
+        }
+        if enabled && body {
+            assert_eq!(n >> 30, 1, "missing opaque normal at {i}");
+        } else {
+            assert_eq!(n, 0, "spurious early normal at {i}");
+            assert_eq!(&diffuse[i * 8..i * 8 + 8], &[0u8; 8], "spurious early diffuse at {i}");
+        }
+    }
+    let corner = cam.view_proj() * Vec3::new(0.5, 1.6, 0.).extend(1.);
+    let width = corner.x / corner.w * W as f32;
+    let height = corner.y / corner.w * H as f32 * 0.5;
+    assert!(width > 4. && height > 4.);
+    assert!(((width.floor() * height.floor())..=(width.ceil() * height.ceil())).contains(&(hit as f32)),
+        "unexpected upper footprint: {hit} for {width} x {height}");
+    let normal = u32::from_le_bytes(normals[center * 4..center * 4 + 4].try_into().unwrap());
+    let diffuse = [0, 1, 2, 3].map(|c| {
+        let at = center * 8 + c * 2;
+        crate::scene_light::f16_to_f32(u16::from_le_bytes(diffuse[at..at + 2].try_into().unwrap()))
+    });
+    // Actual current camera command, not a registration count. Model 1
+    // occupies the sole suffix mesh and no prefix vehicle was uploaded.
+    let commands = gpu.commands_readback(ctx).unwrap();
+    assert_eq!(commands[0][1], 0);
+    assert_eq!(commands[1], [6, 1, 3, 3, 0]);
+    let witness = gpu.player_trace_sample().expect("native camera witness");
+    assert_eq!(witness["state"], "current", "{witness}");
+    assert_eq!(witness["subject_origin"], "live_palette");
+    assert_eq!(witness["source"], witness["current"]);
+    assert_eq!(witness["model"], 1);
+    assert_eq!(witness["camera"]["mesh"], 1);
+    assert_eq!(witness["camera"]["scatter_entry"], 0);
+    assert_eq!(witness["camera"]["indices"], 6);
+    ReceiverFixture { paths, depth, command: commands[1], normal, diffuse }
+}
+
 fn run_player(switch: &str, enabled: bool) {
     let Some(ctx) = crate::rt_scene::test_context() else { return };
     let opts = LookOptions { rt_shadows: true, ao: false, ..Default::default() };

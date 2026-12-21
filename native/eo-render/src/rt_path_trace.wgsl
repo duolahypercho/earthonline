@@ -202,7 +202,7 @@ fn pt_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
 // sf:RESTIR_GI+
     let lin = gid.y * pt.prev_size.z + gid.x;
 // sf:end
-    if (gn.a < 0.5 || c.w <= 0.0 || vd >= pt.limits.y) {
+    if (gn.a < 0.25 || c.w <= 0.0 || vd >= pt.limits.y) {
         textureStore(pt_out_a, hp, vec4<f32>(0.0));
         textureStore(pt_out_b, hp, vec4<f32>(0.0, 1.0, 0.0, PT_NONE));
 // sf:RESTIR_GI+
@@ -940,7 +940,7 @@ fn pt_spec_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     let gn = textureLoad(pt_gb_n, px, 0);
     let c = pt_pos(px);
     let vd = dot(c.xyz, pt.fwd.xyz);
-    if (gn.a < 0.5 || c.w <= 0.0 || vd >= pt.limits.y) {
+    if (gn.a < 0.25 || c.w <= 0.0 || vd >= pt.limits.y) {
         textureStore(pt_out_a, hp, vec4<f32>(0.0));
         textureStore(pt_out_b, hp, vec4<f32>(0.0, 1.0, 0.0, PT_NONE));
         return;

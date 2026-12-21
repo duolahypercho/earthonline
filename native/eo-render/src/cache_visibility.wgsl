@@ -37,7 +37,7 @@ fn rc_reconstruct_cache(p: vec2i, rel: vec3f, n: vec3f, vd: f32) -> RcSample {
         let z = textureLoad(rc_gi_z, q, 0).r;
         if (z <= 0.) { continue; }
         let gnq = textureLoad(rc_gb_n, q * 2, 0);
-        if (gnq.a < 0.5) { continue; }
+        if (gnq.a < 0.25) { continue; }
         let nq = normalize(gnq.xyz * 2. - 1.);
         let point = rc_ray_rel(q, z);
         let footprint = point * (vd / z) - rel;

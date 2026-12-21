@@ -1,0 +1,198 @@
+//! Opaque person commands can use the same current-frame depth, normal,
+//! diffuse and reflection targets as the city. The hero, transparencies,
+//! bores and contact passes keep their dedicated paths.
+use super::{AgentPipes, people_ranges::Ranges};
+use std::{ops::Range, sync::Arc};
+
+pub const SWITCHES: [&str; 2] = ["--rt-people-receivers", "--no-rt-people-receivers"];
+
+fn requested(args: &[String]) -> bool {
+    args.iter().rev().find_map(|s| match s.as_str() {
+        "--rt-people-receivers" => Some(true),
+        "--no-rt-people-receivers" => Some(false),
+        _ => None,
+    }).unwrap_or(false)
+}
+
+#[cfg(test)]
+thread_local! {
+    static SETTING: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn with_setting<T>(on: bool, f: impl FnOnce() -> T) -> T {
+    struct Reset(Option<bool>);
+    impl Drop for Reset {
+        fn drop(&mut self) { SETTING.set(self.0); }
+    }
+    let _reset = Reset(SETTING.replace(Some(on)));
+    f()
+}
+
+pub(super) fn enabled() -> bool {
+    #[cfg(test)]
+    if let Some(on) = SETTING.get() { return on; }
+    requested(crate::rt_gi::process_args())
+}
+
+// A specular path tracer also removes C and D from an otherwise
+// ordinary GI view. Keep the forward shader if either lobe is absent.
+pub(super) fn supports(f: &crate::look::ShaderFeatures) -> bool {
+    f.physical_materials && f.rt_gi && f.rt_reflect && !f.pt_specular
+        && !f.path_trace && !f.pt_restir_di
+}
+
+pub(super) struct Receiver {
+    pub(super) pipe: wgpu::RenderPipeline,
+    pub(super) ranges: Arc<Ranges>,
+    pub(super) submitted: std::sync::atomic::AtomicU32,
+}
+
+// The generated skin terminator adds a signed correction to the key,
+// bounded by the light actually present. A saturated channel scales the
+// existing light. The tear film and the station override mix in a second
+// source. Scale the subtracted terms and their replacements together.
+const MATERIAL_KEEP: &str = r#"
+fn ag_receiver_keep(k: vec3f) {
+    rtg_a = vec4f(rtg_a.rgb * k, rtg_a.a);
+    rtg_b = vec4f(rtg_b.rgb * k, rtg_b.a);
+    rtg_c = vec4f(rtg_c.rgb * k, rtg_c.a);
+    rtg_d = vec4f(rtg_d.rgb * k, rtg_d.a);
+}
+"#;
+
+fn source(people: &str, generated: bool) -> anyhow::Result<String> {
+    // Reuse the opaque-agent hook so the generic lamp diffuse belongs to
+    // precisely one path. The key, thin lobes and mapped local supplements
+    // stay in ag_shade. Rail riders return before look_light, leaving the
+    // shared receiver outputs at the zero values from rtg_init.
+    let (input, shade) = crate::car_wear::receiver_entry();
+    for marker in [crate::rt_composite::HOOK_MARKER, "// CAR_DI_COVERAGE", "// CAR_DI_LAMP"] {
+        anyhow::ensure!(people.matches(marker).count() == 1, "missing or ambiguous lighting hook {marker}");
+    }
+    let mut src = super::opaque_receiver_source(people, input, shade);
+    let mut inject = |needle: &str, replacement: &str| -> anyhow::Result<()> {
+        anyhow::ensure!(src.matches(needle).count() == 1, "missing or ambiguous people hook {needle}");
+        src = src.replacen(needle, replacement, 1);
+        Ok(())
+    };
+    let f = crate::look::shader_features();
+    // In RGB10A2, class 1 identifies a moving person, 2 generic opaque,
+    // 3 glass and 0 no primary response. Mark only opaque winners. An
+    // interior wrist, eye or accessory is never a polished floor tile.
+    inject("out.n = rtg_n;",
+        "out.n = vec4f(rtg_n.xyz, select(rtg_n.a, 1. / 3., rtg_n.a == 0.67));")?;
+    if f.restir_di && !f.pt_restir_di && f.rt_interior_emitters_active() {
+        // Use the full view's two-sided diffuser criterion even when the
+        // split forward module omits interior emitter features.
+        let lamp = super::CAR_DI_LAMP.replacen("li.range > 0.1",
+            "(li.range > 0.1 || ((li.kind == 4u || li.kind == 11u) && li.cos_outer < 0. && li.range > 0.))", 1);
+        inject(super::CAR_DI_LAMP, &lamp)?;
+    }
+    if f.garage_lights {
+        // Mirror look_light's enclosure test, including the lighter
+        // eye-based variant used in large Metal person pipelines.
+        let covered = "(GL_ENCLOSURE || (SF_REF_LOOKDEV && GL_ENCLOSURE_EYE)) && gl_e < 0.99";
+        inject("rg_gl_skip = GL_ENCLOSURE && gl_e < 0.99;",
+            &format!("rg_gl_skip = {covered};"))?;
+        if f.restir_di && !f.pt_restir_di {
+            inject("ag_trace_diffuse = ag_trace_diffuse && !(GL_ENCLOSURE && gl_e < 0.99);",
+                &format!("ag_trace_diffuse = ag_trace_diffuse && !({covered});"))?;
+        }
+    }
+    if people.contains("IV_DEPTH_HAZE") && people.contains("let iv_dist = length(world - look.cam_pos.xyz);") {
+        // The fog value already published for person-specific terms
+        // remains intact. Only scale the hook's raster and trace shares.
+        let haze = "lit = mix(lit, iv_haze_of(iv, world.y).rgb, clamp(iv_h, 0.0, 0.72));";
+        inject(haze, &format!("{haze}\n        fog = mix(fog, 1.0, clamp(iv_h, 0.0, 0.72));"))?;
+    }
+    if generated {
+        inject("return lit + max(-0.24*lit, 0.83*redistributed);", r#"let change = 0.83 * redistributed;
+    ag_receiver_keep(select(vec3f(1.), vec3f(0.76), change < -0.24 * lit));
+    return lit + max(-0.24 * lit, change);"#)?;
+        inject("c = vec4(mix(c.rgb, film, 0.30 * exposed * fresnel), c.a);",
+            r#"ag_receiver_keep(vec3f(1. - 0.30 * exposed * fresnel));
+        c = vec4(mix(c.rgb, film, 0.30 * exposed * fresnel), c.a);"#)?;
+    }
+    // The measured foot patch replaced the original ground lobe. Count
+    // the signed change after clamping as part of the indirect light the
+    // composite removes. A and B are both float16 on this path.
+    let bounce = "c = vec4<f32>(max(c.rgb + pb_person(g, in.world, ag_agents[in.agent].pos) * (1.0 - lk_fog_out), vec3<f32>(0.0)), c.a);";
+    inject(bounce, &format!(r#"let before_ground = c.rgb;
+        {bounce}
+        if (any(rtg_b.rgb > vec3f(0.))) {{
+            rtg_a = vec4f(rtg_a.rgb + (c.rgb - before_ground) * lk_portal_weight, rtg_a.a);
+        }}"#))?;
+    let station = "c = vec4<f32>(mix(c.rgb, diff_c + spec_c + g.m.emissive.rgb, sub_w), c.a);";
+    inject(station, &format!("ag_receiver_keep(vec3f(1. - sub_w));\n                {station}"))?;
+    src.push_str(MATERIAL_KEEP);
+    Ok(src)
+}
+
+impl Receiver {
+    pub(super) fn build(pipes: &AgentPipes, people: &str, generated: bool, ranges: &Arc<Ranges>) -> Option<Self> {
+        let d = &pipes.device;
+        let build = crate::pipeline_threads::checked(d, || {
+            let shader = source(people, generated)?;
+            let module = crate::pipeline_threads::module(d, Some(super::draw_module_label()), &shader);
+            let pipe = pipes.make_for_targets(&pipes.layout, &module, "agent-people-receiver",
+                "fs_rtg", false, &crate::rt_composite::receiver_targets());
+            Ok(Self { pipe, ranges: Arc::clone(ranges), submitted: 0.into() })
+        });
+        match build {
+            Ok(ready) => Some(ready),
+            Err(e) => {
+                eprintln!("people receivers unavailable, keeping the full forward draw: {e:#}");
+                None
+            }
+        }
+    }
+}
+
+pub(super) fn draw(pass: &mut wgpu::RenderPass<'_>, cmds: &wgpu::Buffer, runs: &[Range<u32>]) -> u32 {
+    let mut n = 0;
+    for r in runs {
+        let count = r.end - r.start;
+        pass.multi_draw_indexed_indirect(cmds, u64::from(r.start) * super::DRAW_ARGS_BYTES, count);
+        n += count;
+    }
+    n
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keep_forward_shading_without_both_opaque_trace_lobes() {
+        use crate::look::ShaderFeatures;
+        let both = ShaderFeatures {
+            physical_materials: true, rt_gi: true, rt_reflect: true, ..ShaderFeatures::NONE
+        };
+        assert!(supports(&both));
+        for unsupported in [
+            ShaderFeatures { rt_gi: false, ..both },
+            ShaderFeatures { rt_reflect: false, glass_rt: true, ..both },
+            ShaderFeatures { physical_materials: false, ..both },
+            ShaderFeatures { path_trace: true, ..both },
+            ShaderFeatures { pt_specular: true, ..both },
+            ShaderFeatures { pt_restir_di: true, ..both },
+        ] { assert!(!supports(&unsupported)); }
+    }
+
+    #[test]
+    fn explicit_request_respects_rollback() {
+        let [on, off] = SWITCHES;
+        assert!(!requested(&[]));
+        assert!(!requested(&["--lumen".into(), "--rt-gi".into()]));
+        assert!(requested(&[off.into(), on.into()]));
+        assert!(!requested(&[on.into(), off.into()]));
+        assert!(with_setting(true, || {
+            assert!(!with_setting(false, enabled));
+            enabled()
+        }));
+    }
+}
+
+#[cfg(test)]
+mod permutations;

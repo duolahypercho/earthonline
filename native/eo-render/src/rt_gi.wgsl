@@ -311,7 +311,7 @@ fn rt_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     let gn = textureLoad(rt_gb_n, px, 0);
     let c = rt_pos(px);
     let vd = dot(c.xyz, rt.fwd.xyz);
-    if (gn.a < 0.5 || c.w <= 0.0 || vd >= rt.fade.y) {
+    if (gn.a < 0.25 || c.w <= 0.0 || vd >= rt.fade.y) {
         // sky, a surface the city did not shade (props, agents: drawn after), or past the fade.
         textureStore(rt_out_a, hp, vec4<f32>(0.0));
         textureStore(rt_out_b, hp, vec4<f32>(0.0, 1.0, 0.0, RT_NONE));

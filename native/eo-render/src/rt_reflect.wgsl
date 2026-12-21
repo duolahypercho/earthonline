@@ -82,7 +82,9 @@ struct RtRefl {
 const RR_NONE: f32 = -1.0;
 // below this roughness a surface is a mirror: no history, no filter.
 const RR_MIRROR: f32 = 0.06;
-// architectural glass alpha threshold in `rr_gb_n.a` (Rgb10a2Unorm: 0 sky, 0.67 non-glass, 1.0 glass).
+// rr_gb_n.a is an RGB10A2 class loaded without filtering. Zero marks
+// sky/unshaded, 1/3 an opaque person, 2/3 other opaque, 1 glass.
+// Both opaque classes take the normal reflection path.
 const RR_GLASS_ALPHA: f32 = 0.85;
 // the filter's luminance stop: standard deviations of the history.
 const RR_LUMA_SIGMA: f32 = 3.0;
@@ -1017,7 +1019,7 @@ fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     let gn = textureLoad(rr_gb_n, px, 0);
     // (`--glass-rt`) Architectural glass (`gn.a >= RR_GLASS_ALPHA`) is traced at native full
     // resolution in `rr_trace_glass`; skip it here so glass never bleeds into rough mullions.
-    if (gn.a < 0.5 || (rr.sky_flags.w > 0.5 && gn.a >= RR_GLASS_ALPHA)) {
+    if (gn.a < 0.25 || (rr.sky_flags.w > 0.5 && gn.a >= RR_GLASS_ALPHA)) {
         textureStore(rr_out_a, hp, vec4<f32>(0.0));
         textureStore(rr_out_b, hp, vec4<f32>(0.0, 1.0, 0.0, RR_NONE));
         return;
@@ -1103,7 +1105,7 @@ fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 // sf:INTERIOR_VOLUMES_ALL&HOUSE_CYCLES_PBR_ALL+
     let hc_r_lim = select(0.10, 0.18, (c.y + rr.cam.y) >= 0.0);
-    if (/* lr:legacy */ iv_tr.seal_sky > 0.5 && n.y < 0.70 && rough >= hc_r_lim) {
+    if (/* lr:legacy */ gn.a >= 0.5 && iv_tr.seal_sky > 0.5 && n.y < 0.70 && rough >= hc_r_lim) {
         textureStore(rr_out_a, hp, vec4<f32>(0.0));
         textureStore(rr_out_b, hp, vec4<f32>(0.0, 1.0, 0.0, RR_NONE));
         return;
@@ -1122,6 +1124,10 @@ fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     in_int_floor = in_int_floor || (iv_tr.seal_sky > 0.5 && n.y > 0.85);
 // sf:end
 // sf:INTERIOR_PBR|INTERIOR_VOLUMES_ALL+
+    // Keep the eye or clothing lobe even on upward-facing surfaces.
+    // Only the floor interpretation changes, never the enclosure itself.
+    let is_person = gn.a < 0.5;
+    in_int_floor = in_int_floor && !is_person;
     let trace_rough = mix(rough, rough * 0.45, select(0.0, 1.0 - smoothstep(0.10, 0.22, rough), in_int_floor));
 // sf:end
 // sf:HYBRID_REFLECT+
@@ -1585,7 +1591,9 @@ fn rr_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
     // Only a floor with a nonzero polish weight needs the interior search.
     let polish = 1.0 - smoothstep(0.10, 0.22, rough);
     var in_int_floor = false;
-    if (g.y > 0.85 && polish > 0.0) {
+    // Match the current full-resolution trace pixel. The half-resolution
+    // history stores normal and depth, without the primary material class.
+    if (g.y > 0.85 && polish > 0.0 && textureLoad(rr_gb_n, px, 0).a >= 0.5) {
         let floor_world = rr_pos(px).xyz + rr.cam.xyz;
 // sf:INTERIOR_PBR+
         in_int_floor = rt_in_interior_enclosure(floor_world) > 0.5;

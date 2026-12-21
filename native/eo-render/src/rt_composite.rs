@@ -431,7 +431,7 @@ fn rc_eval_half(@builtin(global_invocation_id) gid: vec3<u32>) {
     let hp = vec2<i32>(gid.xy);
     let px = min(hp * 2, vec2<i32>(rc_half_sz.zw) - 1);
     let gn = textureLoad(rc_gb_n, px, 0);
-    if (gn.a < 0.5) {
+    if (gn.a < 0.25) {
         textureStore(rc_half_irr, hp, vec4<f32>(0.0));
         textureStore(rc_half_z, hp, vec4<f32>(-1.0, 0.0, 0.0, 0.0));
         return;

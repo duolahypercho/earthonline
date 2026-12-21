@@ -51,7 +51,7 @@ fn lp_owners(hp: vec2i, pixel: vec2i, c: vec3f, n: vec3f, depth: f32) -> u32 {
             let gn = textureLoad(rt_gb_n, p, 0);
             let q = rt_pos(p);
             let vd = dot(q.xyz, rt.fwd.xyz);
-            if (!(gn.a >= .5 && q.w > 0. && vd > 0. && vd < rt.fade.y)) { continue; }
+            if (!(gn.a >= .25 && q.w > 0. && vd > 0. && vd < rt.fade.y)) { continue; }
             let normal = normalize(gn.xyz * 2. - 1.);
             let segment = lp_origin(q.xyz, normal, vd) - start;
             let span = length(segment);
