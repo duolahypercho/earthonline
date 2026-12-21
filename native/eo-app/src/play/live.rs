@@ -183,6 +183,9 @@ struct ResumePose {
     yaw: f64,
     pitch: Option<f64>,
     first_person: bool,
+    // Only complete on-foot receipts can bootstrap the editor before the first tick.
+    // Legacy snapshots still work through the ordinary post-view transfer.
+    startup_pause: Option<bool>,
 }
 
 /// Old snapshots only have the rendered view. An eye directly over the
@@ -199,6 +202,10 @@ fn legacy_pitch(camera: &Value, feet: &[f64]) -> Option<f64> {
 
 fn resume_pose(path: &std::path::Path) -> Result<ResumePose> {
     let snap: Value = serde_json::from_slice(&std::fs::read(path)?)?;
+    decode_resume_pose(&snap)
+}
+
+fn decode_resume_pose(snap: &Value) -> Result<ResumePose> {
     let feet = snap["player"]["feet"]
         .as_array()
         .filter(|a| a.len() == 3)
@@ -213,7 +220,18 @@ fn resume_pose(path: &std::path::Path) -> Result<ResumePose> {
         Some(v) => Some(v.as_f64().context("snapshot needs a numeric player.pitch")?),
         None => legacy_pitch(&snap["camera"], &feet),
     };
+    let player = &snap["player"];
+    let on_foot = player["mode"] == "OnFoot"
+        && player["activated"].as_u64() == Some(0)
+        && player["temporary_view"] == false
+        && player["in_lift"] == false
+        && player["swimming"] == false
+        && player["first_person"].is_boolean()
+        && player["pitch"].as_f64().is_some_and(|p| {
+            (eo_player::camera::WALK_PITCH_MIN..=eo_player::camera::WALK_PITCH_MAX).contains(&p)
+        });
     Ok(ResumePose {
+        startup_pause: snap["values"]["paused"].as_bool().filter(|_| on_foot),
         feet: glam::DVec3::new(feet[0], feet[1], feet[2]),
         yaw,
         pitch: pitch.map(|p| p.clamp(eo_player::camera::WALK_PITCH_MIN, eo_player::camera::WALK_PITCH_MAX)),
@@ -221,7 +239,38 @@ fn resume_pose(path: &std::path::Path) -> Result<ResumePose> {
     })
 }
 
+fn validate_prefetch_start(
+    args: &crate::Args,
+    opts: &super::PlayOpts,
+    pending: Option<&ResumePose>,
+) -> Result<()> {
+    let Some(pose) = pending.filter(|_| opts.prefetch_materials) else {
+        return Ok(());
+    };
+    pose.prefetch_pause()?;
+    ensure!(opts.physics_location.is_none(), "prefetched on-foot resume conflicts with a physics location");
+    ensure!(!opts.gate_drive && !opts.boat_drive && opts.ride_train.is_none() && opts.dive.is_none(),
+        "prefetched on-foot resume conflicts with a driving, boat, train or dive start");
+    // A bicycle start promises a bike by the spawn. Teleporting only the
+    // player would strand it there. A tap script drives the first redraw.
+    ensure!(!args.bicycle && args.game.tap_script == 0,
+        "prefetched on-foot resume conflicts with a bicycle start or scripted taps");
+    Ok(())
+}
+
+impl ResumePose {
+    fn prefetch_pause(&self) -> Result<bool> {
+        self.startup_pause.context(
+            "prefetched resume requires an on-foot supervisor snapshot with a valid pause state",
+        )
+    }
+}
+
 impl Session {
+    pub(super) fn validate_prefetch_start(&self, args: &crate::Args, opts: &super::PlayOpts) -> Result<()> {
+        validate_prefetch_start(args, opts, self.resume.as_ref())
+    }
+
     pub(super) fn has_resume_pose(&self) -> bool {
         self.resume.is_some()
     }
@@ -710,7 +759,7 @@ impl Session {
     }
 
     pub(super) fn paused(&self) -> bool {
-        self.scene.values.get("paused").and_then(Value::as_bool) == Some(true)
+        self.scene.paused()
     }
 
     pub(super) fn append(&self, out: &mut Vec<eo_agents::GpuAgent>, time: f64) {

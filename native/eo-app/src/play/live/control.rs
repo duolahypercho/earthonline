@@ -328,7 +328,57 @@ fn game_hour(scene: &Scene) -> bool {
     })
 }
 
+impl ResumePose {
+    fn place(self, player: &mut Player, cw: &mut CollisionWorld, first_person: &mut bool) {
+        let Self { feet, yaw, pitch, first_person: eye, .. } = self;
+        *first_person = eye;
+        crate::fly::teleport(player, cw, feet, yaw);
+        if let Some(pitch) = pitch {
+            player.pitch = pitch;
+        }
+        eprintln!("Earth live RESUMED feet {feet:.2} yaw {yaw:.3} pitch {:.3}", player.pitch);
+    }
+}
+
+// Only consume the saved pose. Queued vehicle activations still belong to
+// transfer() after the editor transaction.
+pub(super) fn prefetch_pose(
+    pending: &mut Option<ResumePose>,
+    scene: &mut Scene,
+    editable: bool,
+    player: &mut Player,
+    cw: &mut CollisionWorld,
+    first_person: &mut bool,
+) -> Result<()> {
+    let Some(pose) = pending.as_ref() else {
+        return Ok(());
+    };
+    let paused = pose.prefetch_pause()?;
+    // fly::teleport intentionally keeps ticks, swim and shaft state. Only
+    // a fresh player can use this path, even if a new start is added later.
+    ensure!(
+        player.mode == eo_player::Mode::OnFoot && player.ticks == 0
+            && player.lift.is_none() && player.active_lift_shaft.is_none()
+            && player.lift_shafts.is_empty() && player.swim == eo_player::swim::SwimState::default(),
+        "prefetched resume needs a fresh on-foot player",
+    );
+    if let Some(pose) = pending.take() {
+        pose.place(player, cw, first_person);
+        scene.startup_pause = editable && paused;
+    }
+    Ok(())
+}
+
 impl Session {
+    pub(in crate::play) fn resume_for_prefetch(
+        &mut self,
+        player: &mut Player,
+        cw: &mut CollisionWorld,
+        first_person: &mut bool,
+    ) -> Result<()> {
+        prefetch_pose(&mut self.resume, &mut self.scene, self.enabled, player, cw, first_person)
+    }
+
     pub(super) fn player_looking(&self) -> bool {
         self.control.as_ref().is_some_and(|c| c.look_version.is_some())
     }
@@ -535,13 +585,7 @@ impl Session {
     ) {
         // EO_LIVE_RESUME: put the player back where the previous process left it.
         if let Some(pose) = self.resume.take() {
-            let ResumePose { feet, yaw, pitch, .. } = pose;
-            *first_person = pose.first_person;
-            crate::fly::teleport(player, cw, feet, yaw);
-            if let Some(pitch) = pitch {
-                player.pitch = pitch;
-            }
-            eprintln!("Earth live RESUMED feet {feet:.2} yaw {yaw:.3} pitch {:.3}", player.pitch);
+            pose.place(player, cw, first_person);
         }
         for (model, obj) in self.vehicles.drain(..) {
             let pos = glam::Vec3::from(obj.position).as_dvec3();

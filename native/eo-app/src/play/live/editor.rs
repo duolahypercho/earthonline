@@ -229,6 +229,8 @@ struct Change {
 #[derive(Default)]
 pub(super) struct Scene {
     pub values: Patch,
+    // The game can tick before the first editor request initializes values.
+    pub(super) startup_pause: bool,
     pub objects: BTreeMap<String, Object>,
     pub lights: BTreeMap<String, Light>,
     pub light_limit: usize,
@@ -253,14 +255,23 @@ impl Scene {
         format!("{}-{}", self.launch, self.version)
     }
 
+    pub(super) fn paused(&self) -> bool {
+        self.values.get("paused").and_then(Value::as_bool).unwrap_or(self.startup_pause)
+    }
+
     pub fn sync(&mut self, look: &LookGpu, mix: [f32; 2]) {
         let mut current = sky_fields(look);
         current.insert("master".into(), json!(mix[0]));
         current.insert("music".into(), json!(mix[1]));
+        self.sync_fields(current);
+    }
+
+    pub(super) fn sync_fields(&mut self, current: Patch) {
         if self.values.is_empty() {
             self.values = current;
             self.values.insert("fov".into(), Value::Null);
-            self.values.insert("paused".into(), json!(false));
+            let paused = std::mem::take(&mut self.startup_pause);
+            self.values.insert("paused".into(), json!(paused));
             self.values.insert("panel".into(), Value::Null);
             return;
         }

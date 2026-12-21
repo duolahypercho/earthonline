@@ -2032,6 +2032,28 @@ affect the numbers.
 
 ### Kill switches
 
+* `--play-prefetch-materials` is an optional loading mode for local
+  `--play`. It defers player input and simulation while the shared upload
+  queue fills kit maps, requested CC0 layers and any required pinned VT
+  pages. During this wait each pump uses the configured upload budget up
+  to 4 MiB. With `--no-view-detail`, the authored building workers start
+  when play can consume their results. The window processes events
+  between batches. Close it or press Escape to cancel. The normal
+  `--no-play-prefetch-materials` path streams during play.
+  Fine pages still need camera feedback. Inspect the VT registration and
+  deferred sources for the actual catalog. A completed kit upload can
+  include procedural cells if an authored façade atlas was unavailable.
+  A missing requested CC0 layer, an incomplete turf set or an upload
+  failure stops this opt-in launch. The material wait also fails after
+  180 seconds without progress, 420 seconds in this phase or 540 seconds
+  since native startup, whichever comes first. The startup log reports
+  the elapsed material time.
+  This mode excludes `--play --bench` and `--texture-stream`. On a
+  supervised restart it places the saved on-foot player before the first
+  camera update and honors a saved editor pause on editable hosts. A
+  conflicting vehicle start or incomplete resume snapshot fails explicitly.
+  The supervisor restores the other live settings after the game responds.
+
 * `--virtual-texturing` opts into feedback-driven 4K CC0 pages for
   `WoodSiding009`, `WoodSiding011`, `brick_wall_006` and `yellow_bricks`.
   `--no-virtual-texturing` restores full layers (default). Requires the CC0

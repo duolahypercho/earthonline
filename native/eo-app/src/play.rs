@@ -20,6 +20,9 @@
 //! standard player body comes from the pedestrian pool. Use
 //! `--test-character ID` to select one of the demo avatars.
 //!
+//! Play flag: --play-prefetch-materials warms kit/CC0 uploads before input; --no-play-prefetch-materials rolls back.
+//! Incompatible with --texture-stream and --bench.
+//!
 //! Bench flags: `--frames N` (3600 per path), `--segments walk_player,drive_player`,
 //! `--no-render` (player only, no GPU), `--collision-threads N` (2), and the
 //! ordinary `--width/--height/--msaa/--cache/--no-cache/--no-kit/--no-models/--out`.
@@ -60,6 +63,7 @@ mod bicycle_bench;
 mod handling_bench;
 mod vehicle_scenes;
 mod forward_feed;
+mod material_prefetch;
 mod counters; // the play window's game-lane counters (`play-counters.json`)
 mod tap_script; // (`--tap-script N`) scripted Jump taps through the play window's own key handler
 mod tap_bench; // the scripted Jump taps at 144 and 240 fps (`--segments jump_taps`, `--latch-taps`)
@@ -110,6 +114,7 @@ struct PlayOpts {
     walking_lens: walk_lens::WalkingLens,
     car_door_animation: bool,
     bench: bool,
+    prefetch_materials: bool,
     /// Frames per path (default: walk 7200, drive 3600).
     frames: Option<usize>,
     segments: Option<Vec<String>>,
@@ -842,7 +847,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
     // (so the walk/drive bench can time the frame the player sees).
     let look_defaults = (interactive_play && !raw.iter().any(|s| s == "--no-play-look"))
         || raw.iter().any(|s| s == "--play-look");
-    let mut o = PlayOpts { planet: Default::default(), walking_lens: walk_lens::WalkingLens::from_args(raw, look_defaults), coupe_panels: true, coupe_textures: true, coupe_optics: false, vehicle: VehicleConfig { model: VehicleModel::Sedan, ..Default::default() }, contact_physics: true, pedestrian_physics: false, dog_physics: true, npc_interact: false, car_theft: true, physics_location: None, gate_drive: false, boat_drive: false, bicycle_paint: eo_agents::hex_packed("#187d7b"), record_physics: false, replay_physics: None, dive: None, beaver_spawn: false, subway_spawn: false, ride_train: None, spawn: None, interior_eye: true, car_door_animation: false, bench: false, frames: None, segments: None, render: true, collision_threads: 2, swim: eo_player::swim::SwimOptions::local_play(), real_tide: true, capture_every: None, smooth_curb_step: false, camera_feel: Default::default(), real_time_clock: true };
+    let mut o = PlayOpts { planet: Default::default(), walking_lens: walk_lens::WalkingLens::from_args(raw, look_defaults), coupe_panels: true, coupe_textures: true, coupe_optics: false, vehicle: VehicleConfig { model: VehicleModel::Sedan, ..Default::default() }, contact_physics: true, pedestrian_physics: false, dog_physics: true, npc_interact: false, car_theft: true, physics_location: None, gate_drive: false, boat_drive: false, bicycle_paint: eo_agents::hex_packed("#187d7b"), record_physics: false, replay_physics: None, dive: None, beaver_spawn: false, subway_spawn: false, ride_train: None, spawn: None, interior_eye: true, car_door_animation: false, bench: false, frames: None, segments: None, render: true, collision_threads: 2, swim: eo_player::swim::SwimOptions::local_play(), real_tide: true, capture_every: None, smooth_curb_step: false, camera_feel: Default::default(), real_time_clock: true, prefetch_materials: false };
     let mut tier = crate::quality::Switches::default(); // `--quality` and the lighting switches
     if look_defaults {
         play_tier(&mut tier)?;
@@ -872,6 +877,9 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             // Hosted stills use the same pack and feed controls as --shots.
             // Neither switch changes the live simulation or the play clock.
             "--sync-capture" | "--no-sync-capture" | "--capture-lock" | "--no-capture-lock" => {}
+            "--play-prefetch-materials" | "--no-play-prefetch-materials" => {
+                o.prefetch_materials = s == "--play-prefetch-materials";
+            }
             "--switch-report" => {} // main.rs prints the `switch report:` line (switch_census.rs)
             "--vehicle" => o.vehicle.model = match val()?.as_str() {
                 "local-coupe" => VehicleModel::LocalCoupe,
@@ -1765,6 +1773,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
         }
     }
     tier.apply(&mut a);
+    anyhow::ensure!(!o.bench || !o.prefetch_materials, "--play-prefetch-materials requires interactive play");
     a.bench = o.bench;
     if eo_render::facade::far_city_from_args() {
         a.far = eo_render::camera::FAR_CITY_FAR_M; // (`--far-city`) the play camera reaches across the Bay
@@ -2718,7 +2727,11 @@ fn player_view_ext(
     if swimming && (forced_eye || first_person) {
         return eo_player::swim::view(player);
     }
-    if player.mode == Mode::OnFoot && (forced_eye || first_person) {
+    on_foot_eye_view(player, forced_eye || first_person, view)
+}
+
+fn on_foot_eye_view(player: &Player, eye: bool, view: CameraView) -> CameraView {
+    if player.mode == Mode::OnFoot && eye {
         let crouch_drop = 2. * (eo_player::tuning::capsule::CENTER_FROM_FEET_M - player.character.half_extent_y());
         CameraView {
             // (`--no-player-interp`: the feet at the newest step) the eye over the body as drawn
@@ -4368,6 +4381,9 @@ mod window {
         args: Args,
         cli_raw: Vec<String>,
         settings_apply: bool,
+        prefetch_materials: bool,
+        material_prefetch: Option<material_prefetch::State>,
+        prefetch_startup_error: Option<anyhow::Error>,
         paused: bool,
         /// (`--subway`) Interactive BART / Clipper Ticket Kiosk mini-game overlay open.
         clipper_kiosk_open: bool,
@@ -4440,6 +4456,12 @@ mod window {
         } else {
             live::Session::from_env(!cli_raw.iter().any(|arg| arg == "--no-hot-reload"))?
         };
+        // A fresh on-foot resume must never inherit a saved physics timeline.
+        // Check resolved starts (including presets) before opening a location or loading the world.
+        #[cfg(unix)]
+        if let Some(session) = &live {
+            session.validate_prefetch_start(args, opts)?;
+        }
         let saved = opts.physics_location.as_deref().map(trace::Location::load).transpose()?;
         let mut resolved = args.clone();
         if let Some(loc) = &saved { loc.apply_world(&mut resolved)?; }
@@ -4591,6 +4613,9 @@ mod window {
             args: args.clone(),
             cli_raw: cli_raw.to_vec(),
             settings_apply,
+            prefetch_materials: opts.prefetch_materials,
+            material_prefetch: None,
+            prefetch_startup_error: None,
             paused: false,
             clipper_kiosk_open: false,
             ui_input: eo_ui::Input::default(),
@@ -4641,11 +4666,27 @@ mod window {
             real_time_clock: opts.real_time_clock,
         };
         event_loop.run_app(&mut app)?;
+        if let Some(error) = app.prefetch_startup_error.take() {
+            return Err(error);
+        }
+        if app.material_prefetch.is_some() {
+            // The user closed the window before the first play frame.
+            return Ok(());
+        }
         app.write_counters()
     }
 
     impl App {
         fn init(&mut self, el: &ActiveEventLoop) -> Result<()> {
+            // Restore before choosing the renderer, model and simulation origins.
+            // No load redraw advances the camera or the player.
+            #[cfg(unix)]
+            if self.prefetch_materials
+                && let Some(live) = &mut self.live
+                && live.has_resume_pose()
+            {
+                live.resume_for_prefetch(&mut self.player, &mut self.cw, &mut self.first_person)?;
+            }
             #[cfg(unix)]
             let hidden = self.live.as_ref().is_some_and(|s| s.offscreen);
             #[cfg(not(unix))]
@@ -4690,7 +4731,9 @@ mod window {
             let mut perf = crate::perf_log::LivePerfTracker::new(&ctx);
             perf.set_drs_active(renderer.look.drs_active());
             let targets = Targets::new(&ctx.device, config.width, config.height, format, self.args.msaa);
-            let models = ModelRuntime::start(&mut self.world, &self.args, base, Vec3::new(p.x as f32, p.y as f32, p.z as f32), self.process_start);
+            let models = ModelRuntime::start_with_prefetch(
+                &mut self.world, &self.args, base, p.as_vec3(), self.process_start, self.prefetch_materials,
+            );
             let model = if self.player.vehicles.iter().any(|v| v.spec.config.model == VehicleModel::LocalCoupe) {
                 VehicleModel::LocalCoupe
             } else {
@@ -4725,7 +4768,18 @@ mod window {
                     "local coupe failed to load: {:?}", agents.errors);
             }
             let fade = crate::fade::Fade::new(&ctx.device, format);
+            if self.prefetch_materials {
+                self.material_prefetch = Some(material_prefetch::State::new(&renderer, &self.world, title, self.process_start)?);
+                window.set_title("Earth Online - loading materials");
+            }
             self.gfx = Some(Gfx { window, surface, offscreen, covered: None, config, display, ctx, renderer, targets, models, agents, visual: crate::agents::PlayerVisual::interactive_paint(&self.args.game), audio, props, pacer, ui: None, fade, perf, devlogs_seq: 0, ab });
+            if !self.prefetch_materials {
+                self.note_play_ready(p);
+            }
+            Ok(())
+        }
+
+        fn note_play_ready(&self, p: DVec3) {
             eo_render::devlog_msg!(
                 eo_render::devlog::Channel::Sim,
                 eo_render::devlog::Level::Info,
@@ -4736,7 +4790,6 @@ mod window {
                 self.args.quality.name(),
                 self.player.vehicles.len(),
             );
-            Ok(())
         }
 
         fn ensure_ui(&mut self) {
@@ -5287,6 +5340,41 @@ mod window {
         }
 
         fn redraw(&mut self, el: &ActiveEventLoop) {
+            if self.prefetch_startup_error.is_some() {
+                return;
+            }
+            if let Some(prefetch) = &mut self.material_prefetch {
+                let Some(g) = &mut self.gfx else {
+                    self.prefetch_startup_error = Some(anyhow!("material prefetch: renderer unavailable"));
+                    el.exit();
+                    return;
+                };
+                match prefetch.step(&g.ctx, &g.renderer, &mut g.models, &self.world) {
+                    Ok(false) => {}
+                    Ok(true) => {
+                        g.models.resume_authored(&self.world, &self.args, self.player.position(&self.cw).as_vec3());
+                        g.window.set_title(prefetch.title());
+                        self.material_prefetch = None;
+                        // The final GPU callback retired. The loading time
+                        // never enters gameplay, the world clock or the FPS.
+                        self.last = Instant::now();
+                        self.fps_t = self.last;
+                        el.set_control_flow(if g.offscreen.is_some() {
+                            winit::event_loop::ControlFlow::Poll
+                        } else {
+                            g.window.request_redraw();
+                            winit::event_loop::ControlFlow::Wait
+                        });
+                        self.note_play_ready(self.player.position(&self.cw));
+                    }
+                    Err(error) => {
+                        eprintln!("init failed: {error:#}");
+                        self.prefetch_startup_error = Some(error);
+                        el.exit();
+                    }
+                }
+                return;
+            }
             #[cfg(target_os = "macos")]
             let profile = crate::bench::submissions::play::Redraw::begin();
             macro_rules! detail {
@@ -6646,12 +6734,30 @@ mod window {
             if self.gfx.is_none() {
                 if let Err(e) = self.init(el) {
                     eprintln!("init failed: {e:#}");
+                    if self.prefetch_materials {
+                        self.prefetch_startup_error = Some(e);
+                    }
                     el.exit();
                 }
             }
         }
 
         fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+            if self.material_prefetch.is_some() {
+                match &event {
+                    WindowEvent::KeyboardInput { event, .. }
+                        if event.physical_key == PhysicalKey::Code(KeyCode::Escape)
+                            && event.state == ElementState::Pressed =>
+                    {
+                        el.exit();
+                        return;
+                    }
+                    WindowEvent::CloseRequested | WindowEvent::Resized(_) | WindowEvent::Focused(false)
+                        | WindowEvent::RedrawRequested => {}
+                    // Do not accumulate input or activate gameplay/UI during loading.
+                    _ => return,
+                }
+            }
             // Buttons and wheel may be consumed before the action map sees them.
             #[cfg(unix)]
             if matches!(&event, WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. }
@@ -6767,6 +6873,9 @@ mod window {
         }
 
         fn device_event(&mut self, _el: &ActiveEventLoop, _id: DeviceId, event: DeviceEvent) {
+            if self.material_prefetch.is_some() {
+                return;
+            }
             if let DeviceEvent::MouseMotion { delta } = event {
                 if self.looking {
                     #[cfg(unix)]
@@ -6783,6 +6892,18 @@ mod window {
             #[cfg(unix)]
             if self.live.as_ref().is_some_and(live::Session::test_finished) {
                 _el.exit();
+                return;
+            }
+            if let Some(prefetch) = &self.material_prefetch {
+                // The same incremental gate works for visible, minimized and
+                // hidden windows, without waiting for compositor redraws.
+                if Instant::now() >= prefetch.next_pump() {
+                    self.redraw(_el);
+                }
+                if self.prefetch_startup_error.is_none()
+                    && let Some(prefetch) = &self.material_prefetch {
+                    _el.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(prefetch.next_pump()));
+                }
                 return;
             }
             if let Some(g) = &self.gfx {
@@ -8187,6 +8308,17 @@ mod play_defaults_tests {
 
     fn raw(flags: &[&str]) -> Vec<String> {
         flags.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn play_material_prefetch_is_opt_in_and_reversible() {
+        let enabled = |v: &[&str]| parse_full(&raw(v)).unwrap().1.prefetch_materials;
+        assert!(!enabled(&["--play"]));
+        assert!(!enabled(&["--play", "--quality", "high"]));
+        assert!(enabled(&["--play", "--play-prefetch-materials"]));
+        assert!(!enabled(&["--play", "--play-prefetch-materials", "--no-play-prefetch-materials"]));
+        assert!(enabled(&["--play", "--no-play-prefetch-materials", "--play-prefetch-materials"]));
+        assert!(parse_full(&raw(&["--play", "--bench", "--play-prefetch-materials"])).is_err());
     }
 
     /// `--camera-feel` (off unless given) and `--no-camera-shake` reach the player's options, the

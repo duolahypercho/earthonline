@@ -1978,8 +1978,11 @@ impl ModelRuntime {
     }
 
     pub fn start(world: &mut World, args: &Args, bases: Bases, camera: Vec3, process_start: Instant) -> Self {
-        let gated = args.perf.view_detail.enabled;
-        let streamer = (!world.authored.buildings.is_empty()).then(|| {
+        Self::start_with_prefetch(world, args, bases, camera, process_start, false)
+    }
+
+    fn authored_streamer(world: &World, args: &Args, bases: &Bases, camera: Vec3) -> Option<Streamer> {
+        (!world.authored.buildings.is_empty()).then(|| {
             Streamer::start_with(
                 world.authored.clone(),
                 world.paths.repo_root.clone(),
@@ -1988,9 +1991,28 @@ impl ModelRuntime {
                 camera,
                 args.stream_radius,
                 args.stream_threads,
-                gated,
+                args.perf.view_detail.enabled,
             )
-        });
+        })
+    }
+
+    /// The ungated streamer immediately cooks the entire authored set.
+    /// Start it only once ordinary pumps can consume those results.
+    pub(crate) fn resume_authored(&mut self, world: &World, args: &Args, camera: Vec3) {
+        if self.streamer.is_none() {
+            self.streamer = Self::authored_streamer(world, args, &self.bases, camera);
+        }
+    }
+
+    pub(crate) fn start_with_prefetch(
+        world: &mut World, args: &Args, bases: Bases, camera: Vec3, process_start: Instant, prefetch: bool,
+    ) -> Self {
+        let gated = args.perf.view_detail.enabled;
+        let streamer = if prefetch && !gated {
+            None
+        } else {
+            Self::authored_streamer(world, args, &bases, camera)
+        };
         // the planner's city goes to the kit's streamer and the far layer's
         // (only when the renderer attached the far layer's GPU side).
         // (and, `--shop-light`, to the shop windows' lights' placement)
@@ -2233,38 +2255,7 @@ impl ModelRuntime {
         if let Some(s) = &mut self.structures {
             s.begin_frame();
         }
-        if !self.kit_queued {
-            match &self.kit_rx {
-                None => {
-                    self.kit_queued = true;
-                    self.kit_ready = true;
-                }
-                Some(rx) => {
-                    if let Ok(r) = rx.try_recv() {
-                        let (maps, ms) = r.map_err(|e| anyhow::anyhow!("kit bake: {e}"))?;
-                        self.stats.kit_bake_ms = Some(ms);
-                        self.kit_means = Some(crate::cc0_runtime::kit_means(&maps)); // cc0
-                        if let Some(h) = &mut self.hlod {
-                            h.set_layer_means(eo_render::hlod_bake::layer_means(&maps)); // the far layer's material colours
-                        }
-                        if let Some(r) = renderer.rt_scene() {
-                            // (`--rt-gi`) the traced hits' kit albedo: each layer's mean.
-                            r.set_layer_means(0, &eo_render::hlod_bake::layer_means(&maps).iter().map(|m| [m[0], m[1], m[2], 1.0]).collect::<Vec<_>>());
-                        }
-                        let mut bulk = vec![];
-                        for (layer, chain) in maps.layers.into_iter().enumerate() {
-                            for (map, mips) in chain.into_iter().enumerate() {
-                                for (mip, data) in mips.into_iter().enumerate() {
-                                    bulk.push(Write { target: Target::Texture { map: map as u8, layer: layer as u32, mip: mip as u32 }, offset: 0, data: Data::Bytes(data) });
-                                }
-                            }
-                        }
-                        self.uploads.push(Job::new(TAG_TEXTURES, bulk, vec![]));
-                        self.kit_queued = true;
-                    }
-                }
-            }
-        }
+        self.poll_kit_maps(renderer, false)?;
         let mut gate_bytes = 0;
         if self.kit_ready {
             let model_span = hitch::span(hitch::Phase::ModelPoll); // hitch
@@ -2419,57 +2410,14 @@ impl ModelRuntime {
                 _ => self.hlod_trees = 0,
             }
         }
-        // cooked sets into the queue (two at a time), the tables once every layer is on the GPU.
-        if self.cc0.is_none() && renderer.cc0.attached() {
-            let mut uv4k: Vec<crate::cc0_runtime::Uv4kSpec> = world
-                .gas_station
-                .as_ref()
-                .map(|g| {
-                    g.uv4k_specs()
-                        .iter()
-                        .cloned()
-                        .map(crate::cc0_runtime::Uv4kSpec::Asset)
-                        .collect()
-                })
-                .unwrap_or_default();
-            if eo_render::look::shader_features().clump_sward {
-                uv4k.extend(
-                    crate::cc0_runtime::clump_sward_uv4k_specs(&world.paths.repo_root)
-                        .into_iter()
-                        .map(crate::cc0_runtime::Uv4kSpec::Asset),
-                );
-            }
-            if eo_render::look::shader_features().house_cycles_pbr
-                && let Some(sh) = &world.stucco_house
-            {
-                uv4k.extend(
-                    sh.uv4k_specs()
-                        .iter()
-                        .cloned()
-                        .map(crate::cc0_runtime::Uv4kSpec::Glb),
-                );
-            }
-            self.cc0 = Some(crate::cc0_runtime::Cc0Runtime::start(self.cc0_cache.clone(), self.started, uv4k,
-                self.ground_priority.filter(|_| renderer.cc0.options() & eo_render::cc0::RUN_GROUND != 0),
-            ));
-        }
-        if let Some(c) = &mut self.cc0 {
-            // Without a kit bake there is no kit layer to match (an empty list).
-            let km: Option<&[[f32; 3]]> = if self.kit_rx.is_none() { Some(&[]) } else { self.kit_means.as_deref() };
-            c.pump(renderer, &ctx.queue, &mut self.uploads, &world.authored.materials, km);
-        }
+        self.poll_cc0(ctx, renderer, world);
         let up_span = hitch::span(hitch::Phase::Uploads); // hitch
         let (st, done): (PumpStats, Vec<u64>) = self.uploads.pump(renderer, &ctx.queue);
         drop(up_span); // hitch
         let _after_span = hitch::span(hitch::Phase::AfterPump); // hitch
-        if let Some(c) = &mut self.cc0 {
-            c.after_pump(&done); // cc0
-        }
+        self.after_material_uploads(&done);
         for &tag in &done {
-            if tag == TAG_TEXTURES {
-                self.kit_ready = true;
-                self.stats.kit_ready_at_ms = Some(self.started.elapsed().as_secs_f64() * 1e3);
-            } else if tag & TAG_MODEL != 0 && tag & eo_render::kit::TAG_KIT == 0 && tag & eo_render::street::TAG_STREET == 0 {
+            if tag & TAG_MODEL != 0 && tag & eo_render::kit::TAG_KIT == 0 && tag & eo_render::street::TAG_STREET == 0 {
                 self.models_in_queue -= 1;
                 self.stats.resident += 1;
                 // resident (the job wrote its objects and the ready word).
@@ -2534,6 +2482,128 @@ impl ModelRuntime {
         self.stats.max_pump_ms = self.stats.max_pump_ms.max(ms);
         self.stats.max_pump_bytes = self.stats.max_pump_bytes.max(bytes);
         Ok(PumpFrame { bytes })
+    }
+
+    fn poll_kit_maps(&mut self, renderer: &Renderer, strict: bool) -> Result<()> {
+        if !self.kit_queued {
+            match &self.kit_rx {
+                None => {
+                    self.kit_queued = true;
+                    self.kit_ready = true;
+                }
+                Some(rx) => {
+                    let received = match rx.try_recv() {
+                        Ok(result) => Some(result),
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) if strict => {
+                            anyhow::bail!("material prefetch: kit bake worker disconnected");
+                        }
+                        Err(_) => None,
+                    };
+                    if let Some(r) = received {
+                        let (maps, ms) = r.map_err(|e| anyhow::anyhow!("kit bake: {e}"))?;
+                        self.stats.kit_bake_ms = Some(ms);
+                        self.kit_means = Some(crate::cc0_runtime::kit_means(&maps)); // cc0
+                        if let Some(h) = &mut self.hlod {
+                            h.set_layer_means(eo_render::hlod_bake::layer_means(&maps)); // the far layer's material colours
+                        }
+                        if let Some(r) = renderer.rt_scene() {
+                            // (`--rt-gi`) the traced hits' kit albedo: each layer's mean.
+                            r.set_layer_means(0, &eo_render::hlod_bake::layer_means(&maps).iter().map(|m| [m[0], m[1], m[2], 1.0]).collect::<Vec<_>>());
+                        }
+                        let mut bulk = vec![];
+                        for (layer, chain) in maps.layers.into_iter().enumerate() {
+                            for (map, mips) in chain.into_iter().enumerate() {
+                                for (mip, data) in mips.into_iter().enumerate() {
+                                    bulk.push(Write { target: Target::Texture { map: map as u8, layer: layer as u32, mip: mip as u32 }, offset: 0, data: Data::Bytes(data) });
+                                }
+                            }
+                        }
+                        self.uploads.push(Job::new(TAG_TEXTURES, bulk, vec![]));
+                        self.kit_queued = true;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn poll_cc0(&mut self, ctx: &GpuContext, renderer: &Renderer, world: &World) {
+        // cooked sets into the queue (two at a time), the tables once every layer is on the GPU.
+        if self.cc0.is_none() && renderer.cc0.attached() {
+            let mut uv4k: Vec<crate::cc0_runtime::Uv4kSpec> = world
+                .gas_station
+                .as_ref()
+                .map(|g| {
+                    g.uv4k_specs()
+                        .iter()
+                        .cloned()
+                        .map(crate::cc0_runtime::Uv4kSpec::Asset)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if eo_render::look::shader_features().clump_sward {
+                uv4k.extend(
+                    crate::cc0_runtime::clump_sward_uv4k_specs(&world.paths.repo_root)
+                        .into_iter()
+                        .map(crate::cc0_runtime::Uv4kSpec::Asset),
+                );
+            }
+            if eo_render::look::shader_features().house_cycles_pbr
+                && let Some(sh) = &world.stucco_house
+            {
+                uv4k.extend(
+                    sh.uv4k_specs()
+                        .iter()
+                        .cloned()
+                        .map(crate::cc0_runtime::Uv4kSpec::Glb),
+                );
+            }
+            self.cc0 = Some(crate::cc0_runtime::Cc0Runtime::start(self.cc0_cache.clone(), self.started, uv4k,
+                self.ground_priority.filter(|_| renderer.cc0.options() & eo_render::cc0::RUN_GROUND != 0),
+            ));
+        }
+        if let Some(c) = &mut self.cc0 {
+            // Without a kit bake there is no kit layer to match (an empty list).
+            let km: Option<&[[f32; 3]]> = if self.kit_rx.is_none() { Some(&[]) } else { self.kit_means.as_deref() };
+            c.pump(renderer, &ctx.queue, &mut self.uploads, &world.authored.materials, km);
+        }
+    }
+
+    fn after_material_uploads(&mut self, done: &[u64]) {
+        if let Some(c) = &mut self.cc0 {
+            c.after_pump(done);
+        }
+        if done.contains(&TAG_TEXTURES) {
+            self.kit_ready = true;
+            self.stats.kit_ready_at_ms = Some(self.started.elapsed().as_secs_f64() * 1e3);
+        }
+    }
+
+    /// Before the initial play pose is installed, fill only the shared
+    /// material sources. Use the same queue, upload budget, completion tags
+    /// and kit/CC0 workers as the normal play pump.
+    pub(crate) fn prefetch_materials_pump(
+        &mut self, ctx: &GpuContext, renderer: &Renderer, world: &World,
+    ) -> Result<PumpStats> {
+        let material_tag = |tag| tag == TAG_TEXTURES
+            || (tag & crate::cc0_runtime::TAG_CC0 != 0 && tag >> 58 == 0);
+        anyhow::ensure!(self.uploads.pending_tags().all(material_tag), "material prefetch found a non-material upload");
+        self.poll_kit_maps(renderer, true)?;
+        self.poll_cc0(ctx, renderer, world);
+        // Prevent a large play budget from accumulating across a whole
+        // startup fence interval. Keep the shared queue's VT arbitration.
+        let play_budget = self.uploads.budget;
+        self.uploads.budget = play_budget.min(4 << 20);
+        let (stats, done) = self.uploads.pump(renderer, &ctx.queue);
+        self.uploads.budget = play_budget;
+        anyhow::ensure!(done.iter().copied().all(material_tag), "material prefetch received a non-material completion");
+        self.after_material_uploads(&done);
+        self.stats.bytes_uploaded += stats.bytes;
+        Ok(stats)
+    }
+
+    pub(crate) fn kit_maps_ready(&self) -> bool {
+        self.kit_ready
     }
 
     /// Stream world-decal-only tiles (e.g. Golden Gate Bridge & Bay Bridge main spans over water,

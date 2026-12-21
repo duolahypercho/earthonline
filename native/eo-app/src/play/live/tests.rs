@@ -76,6 +76,166 @@ fn a_restart_snapshot_gives_back_feet_and_yaw_and_rejects_bad_poses() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+fn prefetch_snapshot() -> Value {
+    json!({
+        "player": {
+            "feet": [16.25, 0.0, -4.5], "yaw": 0.75, "pitch": -0.1875,
+            "first_person": false, "mode": "OnFoot", "activated": 0,
+            "temporary_view": false, "swimming": false, "in_lift": false
+        },
+        "values": {"paused": true, "hour": 15.0}
+    })
+}
+
+fn prefetch_world() -> eo_player::CollisionWorld {
+    use std::sync::Arc;
+    struct Flat;
+    impl eo_player::GroundProvider for Flat {
+        fn ground_y(&self, _x: f64, _z: f64) -> f64 {
+            0.0
+        }
+    }
+    eo_player::CollisionWorld::new(Arc::new(Flat), Arc::new(eo_player::BuildingSet::empty()), 1)
+}
+
+#[test]
+fn prefetch_resume_holds_before_first_camera_and_unpauses_as_a_normal_edit() {
+    use eo_player::Player;
+    use glam::DVec3;
+    let mut world = prefetch_world();
+    let mut player = Player::new(DVec3::ZERO, -2.);
+    player.spawn_vehicle(&mut world, -6., 0., 0.);
+    let parked = player.state(&world).vehicles[0].translation;
+    let mut eye = true;
+    let mut scene = Scene::new("fresh".into());
+    let mut pending = Some(decode_resume_pose(&prefetch_snapshot()).unwrap());
+    control::prefetch_pose(&mut pending, &mut scene, true, &mut player, &mut world, &mut eye).unwrap();
+    assert!(scene.paused() && scene.values.is_empty(), "frozen even without an editor request");
+    assert!(pending.is_none() && !eye);
+    assert_eq!(player.ticks, 0);
+    assert_eq!(player.mode, eo_player::Mode::OnFoot);
+    assert_eq!(player.state(&world).vehicles[0].translation, parked);
+    let mut expected = Player::new(DVec3::new(16.25, 0., -4.5), 0.75);
+    expected.pitch = -0.1875;
+    assert_eq!(player.position(&world), expected.position(&world));
+    let view = player.camera(&world, 0., 16. / 9.);
+    let direct = expected.camera(&world, 0., 16. / 9.);
+    assert_eq!((view.eye, view.forward), (direct.eye, direct.forward));
+
+    // Initial sync must still populate the real renderer/audio fields. The
+    // supervisor restores other settings through its normal revision checks.
+    let fields = Patch::from([("hour".into(), json!(9.)), ("music".into(), json!(0.25))]);
+    scene.sync_fields(fields.clone());
+    assert_eq!(scene.values["hour"], json!(9.));
+    assert_eq!(scene.values["paused"], true);
+    assert_eq!(scene.revision(), "fresh-0");
+    assert!(scene.events.is_empty());
+    let unpause = Patch::from([("paused".into(), json!(false))]);
+    assert!(scene.apply("owner", "prior-0", &unpause).is_err());
+    scene.apply("owner", "fresh-0", &unpause).unwrap();
+    scene.sync_fields(fields);
+    assert!(!scene.paused());
+    assert_eq!(scene.revision(), "fresh-1");
+    scene.revert("owner", "fresh-1", false, None).unwrap();
+    assert!(scene.paused());
+}
+
+#[test]
+fn prefetch_resume_cannot_latch_a_read_only_host_or_replay_a_consumed_pose() {
+    let mut world = prefetch_world();
+    for (editable, held) in [(false, true), (true, false)] {
+        let mut snap = prefetch_snapshot();
+        snap["values"]["paused"] = json!(held);
+        snap["player"]["first_person"] = json!(true);
+        let mut pending = Some(decode_resume_pose(&snap).unwrap());
+        let mut player = eo_player::Player::new(glam::DVec3::ZERO, -2.);
+        let mut scene = Scene::new("fresh".into());
+        let mut eye = false;
+        control::prefetch_pose(&mut pending, &mut scene, editable, &mut player, &mut world, &mut eye).unwrap();
+        assert!(eye && !scene.paused());
+        assert_eq!((player.yaw, player.pitch), (0.75, -0.1875));
+        let chase = player.camera(&world, 0., 16. / 9.);
+        let view = crate::play::on_foot_eye_view(&player, eye, chase);
+        let height = f64::from(crate::bench::EYE_HEIGHT_M);
+        assert!(!view.body_visible);
+        assert!((view.eye - (player.position(&world) + glam::DVec3::Y * height)).length() < 1e-10);
+        let (sy, cy) = 0.75_f64.sin_cos();
+        let (sp, cp) = (-0.1875_f64).sin_cos();
+        assert!((view.forward - glam::DVec3::new(sy * cp, -sp, cy * cp)).length() < 1e-12);
+        player.yaw = -1.;
+        control::prefetch_pose(&mut pending, &mut scene, editable, &mut player, &mut world, &mut eye).unwrap();
+        scene.sync_fields(Patch::new());
+        assert_eq!(player.yaw, -1.);
+        assert_eq!(scene.values["paused"], false);
+    }
+}
+
+#[test]
+fn prefetch_resume_rejects_conflicting_starts_only_for_pending_opt_in() {
+    let snap = decode_resume_pose(&prefetch_snapshot()).unwrap();
+    let flags = ["--play", "--play-prefetch-materials", "--spawn", "16.25,-4.5,0.75"].map(String::from);
+    let (mut args, mut opts, _) = crate::play::parse_full(&flags).unwrap();
+    validate_prefetch_start(&args, &opts, Some(&snap)).unwrap();
+    for case in 0..7 {
+        opts.physics_location = (case == 0).then(|| "unused-location".into());
+        opts.gate_drive = case == 1;
+        opts.boat_drive = case == 2;
+        opts.ride_train = (case == 3).then_some(0);
+        opts.dive = (case == 4).then(|| "kelp".into());
+        args.bicycle = case == 5;
+        args.game.tap_script = u32::from(case == 6);
+        opts.prefetch_materials = true;
+        validate_prefetch_start(&args, &opts, None).unwrap();
+        assert!(validate_prefetch_start(&args, &opts, Some(&snap)).is_err(), "case {case}");
+        opts.prefetch_materials = false;
+        validate_prefetch_start(&args, &opts, Some(&snap)).unwrap();
+    }
+}
+
+#[test]
+fn prefetch_resume_cannot_retain_an_old_tick_swim_or_lift() {
+    let mut world = prefetch_world();
+    for case in 0..3 {
+        let mut scene = Scene::new("fresh".into());
+        let mut player = eo_player::Player::new(glam::DVec3::ZERO, -2.);
+        match case {
+            0 => player.ticks = 1,
+            1 => player.swim.phase = 0.25,
+            _ => player.active_lift_shaft = Some(0),
+        }
+        let mut pending = Some(decode_resume_pose(&prefetch_snapshot()).unwrap());
+        let mut eye = true;
+        assert!(control::prefetch_pose(&mut pending, &mut scene, true, &mut player, &mut world, &mut eye).is_err());
+        assert!(pending.is_some() && eye && !scene.paused());
+        assert_eq!(player.yaw, -2.);
+    }
+}
+
+#[test]
+fn prefetch_resume_rejects_unresumable_snapshots_before_mutation() {
+    let mut world = prefetch_world();
+    let mut player = eo_player::Player::new(glam::DVec3::ZERO, -2.);
+    let mut scene = Scene::new("fresh".into());
+    let mut eye = false;
+    for (field, bad) in [
+        ("/player/mode", json!("Driving(0)")),
+        ("/player/activated", json!(1)),
+        ("/player/swimming", json!(true)),
+        ("/player/in_lift", json!(true)),
+        ("/player/temporary_view", json!(true)),
+        ("/player/first_person", Value::Null),
+        ("/player/pitch", json!(9.)),
+        ("/values/paused", json!("true")),
+    ] {
+        let mut snap = prefetch_snapshot();
+        *snap.pointer_mut(field).unwrap() = bad;
+        let mut pending = Some(decode_resume_pose(&snap).unwrap());
+        assert!(control::prefetch_pose(&mut pending, &mut scene, true, &mut player, &mut world, &mut eye).is_err());
+        assert!(pending.is_some() && !scene.paused() && !eye);
+        assert_eq!(player.yaw, -2.);
+    }
+}
+
 #[test]
 fn thirty_connections_share_one_socket_and_receive_their_own_reply() {
     use std::io::{BufRead, BufReader, Write};
