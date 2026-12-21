@@ -50,6 +50,10 @@ pub const RUN_DEFAULT: u32 = RUN_WALLS | RUN_STREET | RUN_GROUND | RUN_DECALS | 
 
 /// vec4s per material / per layer in the tables.
 pub const MAT_VEC4: usize = 4;
+/// Opt-in regional membrane finish. The material code's mode/drive
+/// (bits 0..7) and shared substrate/wear tags (bits 8..13) remain distinct.
+pub const MEMBRANE_ROOF_BIT: u32 = 1 << 14;
+pub const PLANET_ROOF_LAP_SWITCHES: &[&str] = &["--planet-roof-laps", "--no-planet-roof-laps"];
 pub const LAYER_VEC4: usize = 3;
 /// Toroidal street-tile slots of the decal grid (8 x 8 tiles of 128 m: wider
 /// than the 310 m near-pack drop radius on either side).
@@ -1389,6 +1393,7 @@ pub fn material_table(mt: &MaterialTable, kit_means: &[[f32; 3]], layers: &[Laye
     let mut v = vec![[-1.0f32, -1.0, 0.0, 0.0]; mt.gpu.len() * MAT_VEC4];
     let mut mapped = 0;
     let encode_tags = crate::pbr_pipeline::tag_materials() || crate::pbr_pipeline::smooth_uv();
+    let mark_membrane_roofs = crate::look::shader_features().planet_roof_laps;
     for (i, g) in mt.gpu.iter().enumerate() {
         let name = mt.names.get(i).map(|s| s.as_str()).unwrap_or("");
         let tag_bits = if encode_tags {
@@ -1468,7 +1473,14 @@ pub fn material_table(mt: &MaterialTable, kit_means: &[[f32; 3]], layers: &[Laye
         let ma = mul(la);
         let mb = lb.map(mul).unwrap_or(ma);
         v[i * MAT_VEC4] = [la as f32, lb.map(|l| l as f32).unwrap_or(optic_tag), 1.0 / (la_info.size_m[0] * rep), 1.0 / (la_info.size_m[1] * rep)];
-        v[i * MAT_VEC4 + 1] = [ma[0], ma[1], ma[2], ((c.mode | c.drive << 4) | tag_bits) as f32];
+        // Use the kit finish. A deck authored as membrane receives laps.
+        // A deck-concrete finish can share this scan and retains its treatment.
+        let roof_bit = if mark_membrane_roofs && textured_kit && base == "membrane-roof" {
+            MEMBRANE_ROOF_BIT
+        } else {
+            0
+        };
+        v[i * MAT_VEC4 + 1] = [ma[0], ma[1], ma[2], ((c.mode | c.drive << 4) | tag_bits | roof_bit) as f32];
         // (A scaled finish is dressed stone at a larger course, not a larger rough
         // block: its relief keeps the scan's height, so its slopes ease by the scale.)
         // Under `--ferry-architecture`, the Ferry Building's scaled Colusa sandstone
@@ -1642,6 +1654,9 @@ pub fn wgsl_constants(scoring_m: f32) -> String {
         ("WALK_SCORING", RUN_WALK_SCORING),
     ] {
         s.push_str(&format!("const CC0_RUN_{k}: u32 = {v}u;\n"));
+    }
+    if crate::look::shader_features().planet_roof_laps {
+        s.push_str(&format!("const CC0_MEMBRANE_ROOF_BIT: u32 = {MEMBRANE_ROOF_BIT}u;\n"));
     }
     let count = material_layers();
     for (i, d) in ac::MATERIAL_SETS.iter().enumerate() {
@@ -2401,6 +2416,134 @@ pub fn set_writes(kind: ac::SetKind, layer: u32, set: &mut ac::CookedSet) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn regional_roof_laps_mark_only_the_membrane_kit_finish() {
+        use crate::look::{ShaderFeatures, with_shader_features};
+        let lib = eo_assets::kit::KitLibrary::load().expect("kit specs");
+        let mut mt = MaterialTable::new();
+        mt.register_kit_palette(&lib);
+        let km = vec![[0.5; 3]; mt.layers.len()];
+        let infos = vec![LayerInfo { mean_rgb: [0.5; 3], mean_rough: 0.8, mean_ao: 0.9,
+            mean_height: 0.5, size_m: [2.; 2] }; material_layers()];
+        let (off, n_off) = with_shader_features(ShaderFeatures::NONE,
+            || material_table(&mt, &km, &infos));
+        let (on, n_on) = with_shader_features(ShaderFeatures {
+            planet_roof_laps: true, ..ShaderFeatures::NONE
+        }, || material_table(&mt, &km, &infos));
+        assert_eq!(n_off, n_on);
+        let id = mt.by_name("membrane-roof").expect("membrane") as usize;
+        let deck = mt.by_name("deck-concrete").expect("concrete deck") as usize;
+        assert!(off[id * MAT_VEC4][0] >= 0.);
+        assert_eq!(off[id * MAT_VEC4 + 1][3] as u32 & MEMBRANE_ROOF_BIT, 0);
+        assert_eq!(on[deck * MAT_VEC4 + 1][3] as u32 & MEMBRANE_ROOF_BIT, 0);
+        assert_eq!(on[id * MAT_VEC4 + 1][3] as u32 & MEMBRANE_ROOF_BIT, MEMBRANE_ROOF_BIT);
+        for (i, (old, new)) in off.iter().zip(&on).enumerate() {
+            let mut expected = *old;
+            if i == id * MAT_VEC4 + 1 {
+                expected[3] = ((old[3] as u32) | MEMBRANE_ROOF_BIT) as f32;
+            }
+            assert_eq!(*new, expected, "material table row {i}");
+        }
+    }
+
+    #[test]
+    fn regional_roof_laps_shader_specialization_and_metric_gpu() {
+        use crate::look::{self, ShaderFeatures, with_shader_features};
+        let features = ShaderFeatures { planet_roof_laps: true, ..ShaderFeatures::NONE };
+        for f in [ShaderFeatures::NONE, features] {
+            with_shader_features(f, || {
+                let source = look::city_shader_source();
+                assert_eq!(source.contains("fn cc0_planet_roof_lap("), f.planet_roof_laps);
+                wgpu::naga::front::wgsl::parse_str(&source)
+                    .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+            });
+        }
+        let source = with_shader_features(features, || look::sf_select(crate::wgsl!("cc0.wgsl")));
+        let helper = source.split_once("fn cc0_planet_roof_allowed(").unwrap().1;
+        let helper = helper.split_once("// A material with a scan").unwrap().0;
+        let source = format!("const CC0_MEMBRANE_ROOF_BIT: u32 = {MEMBRANE_ROOF_BIT}u;\nfn cc0_planet_roof_allowed({helper}") + r#"
+@group(0) @binding(0) var<storage, read_write> out: array<vec4f>;
+@compute @workgroup_size(1)
+fn check() {
+    let bits = CC0_MEMBRANE_ROOF_BIT;
+    out[0] = vec4f(
+        select(0., 1., cc0_planet_roof_allowed(5u, 0u, 0xffffffffu, bits, true, 1.)),
+        select(0., 1., cc0_planet_roof_allowed(5u, 0u, 0u, bits, true, 1.)),
+        select(0., 1., cc0_planet_roof_allowed(5u, 0u, 0xffffffffu, 0u, true, 1.)),
+        select(0., 1., cc0_planet_roof_allowed(5u, 0u, 0xffffffffu, bits, false, 1.)));
+    let wx = vec3f(0.02, 0., 0.);
+    let wy = vec3f(0., 0., 0.02);
+    let dx = vec2f(0.02, 0.);
+    let dy = vec2f(0., 0.02);
+    out[1] = vec4f(
+        select(0., 1., cc0_planet_roof_metric(vec2f(12.), dx, dy, wx, wy)),
+        select(0., 1., cc0_planet_roof_metric(vec2f(12.), dx * 2., dy, wx, wy)),
+        select(0., 1., cc0_planet_roof_metric(vec2f(12.), vec2f(0.), dy, wx, wy)),
+        select(0., 1., cc0_planet_roof_metric(vec2f(12.), vec2f(0., 0.02), vec2f(-0.02, 0.), wx, wy)));
+    out[2] = cc0_planet_roof_lap(vec2f(0.01, 3.), dx, dy, 0.);
+    out[3] = cc0_planet_roof_lap(vec2f(-0.01, 3.), dx, dy, 0.);
+    out[4] = cc0_planet_roof_lap(vec2f(0.01, 3.), dx * 50., dy * 50., 0.);
+    out[5] = cc0_planet_roof_lap(vec2f(0.525, 0.01), dx, dy, 0.);
+    out[6] = cc0_planet_roof_lap(vec2f(1.575, 0.01), dx, dy, 0.);
+    out[7] = cc0_planet_roof_lap(vec2f(3.4, 5.6), dx, dy, 0.);
+    out[8] = vec4f(
+        select(0., 1., cc0_planet_roof_allowed(5u, 0u, 0xffffffffu, bits, true, 0.8)),
+        select(0., 1., cc0_planet_roof_allowed(4u, 0u, 0xffffffffu, bits, true, 1.)),
+        select(0., 1., cc0_planet_roof_metric(vec2f(12.), dx, dx, wx, wy)),
+        select(0., 1., cc0_planet_roof_metric(vec2f(1e7), dx, dy, wx, wy)));
+}
+"#;
+        let opts = crate::GpuOptions::default();
+        let ctx = match crate::GpuContext::new(crate::GpuContext::create_instance(&opts), None, opts) {
+            Ok(ctx) => ctx,
+            Err(e) if e.to_string().contains("no GPU adapter") => {
+                eprintln!("SKIP regional roof lap GPU: {e}");
+                return;
+            }
+            Err(e) => panic!("{e}"),
+        };
+        let d = &ctx.device;
+        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("regional-roof-laps"), source: wgpu::ShaderSource::Wgsl(source.into())
+        });
+        let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: None, layout: None, module: &module, entry_point: Some("check"),
+            compilation_options: Default::default(), cache: None,
+        });
+        let size = 9 * 16;
+        let output = d.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false
+        });
+        let read = d.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false
+        });
+        let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None, layout: &pipeline.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: output.as_entire_binding() }]
+        });
+        let mut enc = d.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        enc.copy_buffer_to_buffer(&output, 0, &read, 0, size);
+        ctx.queue.submit([enc.finish()]);
+        let got: Vec<[f32; 4]> = bytemuck::pod_collect_to_vec(&crate::read_mapped(&ctx, &read).unwrap());
+        assert_eq!(got[0], [1., 0., 0., 0.]);
+        assert_eq!(got[1], [1., 0., 0., 1.]);
+        assert!(got[2][0] > 0.99 && got[2][2] > 0.99);
+        assert!(got[3][0] > 0.99 && got[3][2] < -0.99);
+        assert_eq!(got[4], [0.; 4]);
+        assert!(got[5][1] > 0.99 && got[5][3] > 0.99);
+        assert_eq!(got[6], [0.; 4]);
+        assert_eq!(got[7], [0.; 4]);
+        assert_eq!(got[8], [0.; 4]);
+    }
 
     #[test]
     fn material_layer_status_reports_guaranteed_source_resolution() {

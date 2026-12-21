@@ -911,6 +911,55 @@ fn wall_drip_band(h: f32) -> f32 {
 }
 // sf:end
 
+// sf:PLANET_ROOF_LAPS+
+// The region's opaque kit groups explicitly publish building-local metre UV0
+// (draw.wgsl regional_kit_uv; the only producer is planet/buildings.rs).
+// Distinguish the architectural membrane finish from other users of its scan.
+fn cc0_planet_roof_allowed(kind: u32, lod_role: u32, far_first: u32,
+                         code: u32, supplied: bool, normal_y: f32) -> bool {
+    return kind == 5u && lod_role == 0u && far_first == 0xffffffffu
+        && (code & CC0_MEMBRANE_ROOF_BIT) != 0u && supplied && normal_y > 0.98;
+}
+
+// Compare the two metric tensors in the current projected pixel footprint.
+// This rejects NaN/Inf, collapsed and ill-conditioned charts, and stretched
+// UVs on an oblique projection. A flat roof has one continuous metre chart.
+fn cc0_planet_roof_metric(uv: vec2f, dx: vec2f, dy: vec2f,
+                        px: vec3f, py: vec3f) -> bool {
+    let world_metric = vec3f(dot(px, px), dot(py, py), dot(px, py));
+    let chart_metric = vec3f(dot(dx, dx), dot(dy, dy), dot(dx, dy));
+    if (!(all(abs(uv) < vec2f(1e6)) && all(abs(chart_metric) < vec3f(1e6))
+            && all(abs(world_metric) < vec3f(1e6))
+            && min(world_metric.x, world_metric.y) > 1e-12)) {
+        return false;
+    }
+    let scale = vec3f(world_metric.xy, sqrt(world_metric.x * world_metric.y));
+    let det = abs(dx.x * dy.y - dx.y * dy.x);
+    return all(abs(chart_metric - world_metric) <= 0.04 * scale)
+        && det > 0.02 * scale.z;
+}
+
+// Same 1.05 m cap-sheet width and 6.2 m end laps as the existing
+// architectural roof model. The building-local chart survives origin
+// changes; stagger the ends of adjoining rolls, without a second coarse
+// orthogonal panel grid. Filter across each seam's own screen footprint.
+// XY are seam coverage, ZW are signed chart-frame slope contributions.
+fn cc0_planet_roof_lap(uv: vec2f, dx: vec2f, dy: vec2f, seed: f32) -> vec4f {
+    let footprint = abs(dx) + abs(dy);
+    let keep = vec2f(1.0) - smoothstep(vec2f(0.04), vec2f(0.28), footprint);
+    let strip = uv.x / 1.05 + fract(seed * 0.27);
+    let phase_u = fract(strip);
+    let phase_v = fract(uv.y / 6.2 + floor(strip) * 0.37 + fract(seed * 0.61));
+    let du = min(phase_u, 1.0 - phase_u) * 1.05;
+    let dv = min(phase_v, 1.0 - phase_v) * 6.2;
+    let lap = (1.0 - smoothstep(0.014, 0.048, du)) * keep.x;
+    let end_lap = (1.0 - smoothstep(0.014, 0.042, dv)) * min(keep.x, keep.y);
+    return vec4f(lap, end_lap,
+        select(-1.0, 1.0, phase_u < 0.5) * lap,
+        select(-1.0, 1.0, phase_v < 0.5) * end_lap);
+}
+// sf:end
+
 // A material with a scan (`cc0_mats[mi]`): albedo, roughness, occlusion,
 // normal from the scan on the directional face frame. Returns false when the
 // material has none (it then draws as before). `vertex_colour`: the material's
@@ -1869,6 +1918,18 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
             r_kind > 0.82,
         );
         alb = alb * r_tint * (0.90 + 0.20 * fract(seed * 0.893));
+// sf:PLANET_ROOF_LAPS+
+        if (cc0_planet_roof_allowed(kind, ob.lod_role, ob.far_first_index, code, chart.supplied, n.y)
+            && cc0_planet_roof_metric(chart.uv, chart.dx, chart.dy, dpx, dpy)) {
+            let laps = cc0_planet_roof_lap(chart.uv, chart.dx, chart.dy, seed);
+            let seam = max(laps.x, laps.y);
+            let mastic = smoothstep(0.68, 0.86, st_noise(r_uv / 4.2 + seed * 6.7)) * keep_mid;
+            alb = alb * (1.0 - 0.16 * seam - 0.24 * mastic);
+            micro_ao = micro_ao * (1.0 - 0.12 * seam);
+            micro_rough = mix(micro_rough, 0.84, max(seam, mastic) * 0.45);
+            micro_tn = micro_tn + laps.zw * 0.14;
+        } else {
+// sf:end
         // Near rolled bitumen / cap-sheet lap seams (1.05 m strip pitch + 6.2 m cross end-laps)
         let strip_p = fract(r_uv.x / 1.05 + fract(seed * 0.27));
         let seam_d = min(strip_p, 1.0 - strip_p) * 1.05;
@@ -1890,6 +1951,9 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
         micro_rough = mix(micro_rough, 0.84, max(seam, mastic) * 0.45);
         let seam_s = select(-1.0, 1.0, strip_p < 0.5) * lap_seam + select(-1.0, 1.0, mid_u < 0.5) * (1.0 - smoothstep(0.03, 0.14, mid_du)) * keep_mid * 0.5;
         micro_tn.x = micro_tn.x + seam_s * 0.36;
+// sf:PLANET_ROOF_LAPS+
+        }
+// sf:end
         // Multi-scale aggregate gravel drift & weathered drainage/ponding soot bowls (reads from 40-380 m!)
         let macro_p = st_noise(world.xz / 4.8 + seed * 3.7);
         let drain_p = st_noise(world.xz / 10.5 + seed * 1.3);

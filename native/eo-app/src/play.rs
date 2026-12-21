@@ -1726,6 +1726,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--continuous-surfaces" | "--no-continuous-surfaces" => {}
             "--cladding-finish" | "--no-cladding-finish" | "--cladding-flood" | "--no-cladding-flood" => {}
             s if eo_render::water::WATER_REPROJECTION_SWITCHES.contains(&s) => {}
+            s if eo_render::cc0::PLANET_ROOF_LAP_SWITCHES.contains(&s) => {}
             s if eo_render::water::UNDERWATER_FX_SWITCHES.contains(&s) || eo_render::water::UNDERWATER_FX_OPT_IN.contains(&s) => {}
             // a switch the play look reads with no arm above (`--reef-canopy-light` was refused):
             // play_look_defaults reads it from `raw`.
@@ -8567,6 +8568,8 @@ mod play_defaults_tests {
         assert!(!read(&["--play","--planet","--planet-lumen","--no-planet-lumen"]).lumen);
         assert!(!live.surface_detail);
         assert!(!read(&["--play", "--planet", "--planet-ground-albedo"]).surface_detail);
+        assert!(!read(&["--play", "--planet", "--planet-roof-laps"]).surface_detail);
+        assert!(!read(&["--play", "--planet", "--no-planet-roof-laps"]).surface_detail);
         let trace = read(&["--play", "--planet", "--planet-trace-finishes"]);
         assert!(!trace.surface_detail && !trace.parking && !trace.footways && !trace.cover);
         assert!(read(&["--play", "--planet", "--planet-cover", "--no-planet-trace-finishes"]).cover);

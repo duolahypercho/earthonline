@@ -1770,6 +1770,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--continuous-surfaces" | "--no-continuous-surfaces" => {}
             "--cladding-finish" | "--no-cladding-finish" | "--cladding-flood" | "--no-cladding-flood" => {}
             s if eo_render::water::WATER_REPROJECTION_SWITCHES.contains(&s) => {}
+            s if eo_render::cc0::PLANET_ROOF_LAP_SWITCHES.contains(&s) => {}
             s if eo_render::water::UNDERWATER_FX_SWITCHES.contains(&s) || eo_render::water::UNDERWATER_FX_OPT_IN.contains(&s) => {} // read by its crate (the underwater light and effects)
             s if eo_landmarks::suspension::GG3_SWITCHES.contains(&s) => {} // read by its crate (the bridge finish)
             s if eo_render::shade_fix::SWITCHES.contains(&s) => {} // read by its crate (`--shade-fix`: the traced sun shadow only darkens)

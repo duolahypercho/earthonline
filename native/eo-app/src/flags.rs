@@ -27,6 +27,14 @@ include!(concat!(env!("OUT_DIR"), "/sky_flags_generated.rs"));
 
 pub(crate) mod lumen;
 
+/// Launch prerequisites only. A cut can have buildings without a single
+/// visible upward face using this finish.
+pub(crate) fn planet_roof_laps_active(renderer: &eo_render::Renderer) -> bool {
+    renderer.look.compiled_features().planet_roof_laps
+        && renderer.cc0.run_bits() & eo_render::cc0::RUN_WALLS != 0
+        && renderer.planet_scene().is_some_and(|s| !s.buildings.objects.is_empty())
+}
+
 /// The traced scene may register an idle proxy, a skin source, or neither.
 /// A registration or upload alone is not evidence of a hit or a visible pixel.
 fn portrait_status(renderer: &eo_render::Renderer, agents: &eo_render::agents::AgentsGpu) -> Option<Value> {
@@ -305,6 +313,14 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
         "requested":crate::last_switch_in(&args, "planet-trace-finishes").unwrap_or(false),
         "requires":["--planet-lumen","--planet-surface-detail","surveyed finishes","CC0 scans","ray queries"],
         "active":renderer.planet_lighting_status().is_some_and(|s| s["trace_finishes"]["active"]==true)
+    });
+    status["launch_switches"]["planet-roof-laps"] = json!({
+        "control":"launch", "switches":eo_render::cc0::PLANET_ROOF_LAP_SWITCHES,
+        "requested":crate::last_switch_in(&args, "planet-roof-laps").unwrap_or(false),
+        "compiled":renderer.look.compiled_features().planet_roof_laps,
+        "requires":["resident regional kit","CC0 walls","upward membrane-roof finish","valid metre UV0 chart"],
+        "active":planet_roof_laps_active(renderer),
+        "scope":"Raster prerequisites only. Membrane decks qualify. Material and pixel coverage are unmeasured."
     });
     status["launch_switches"]["planet-ground-albedo"] = json!({
         "control":"launch", "switches":["--planet-ground-albedo","--no-planet-ground-albedo"],

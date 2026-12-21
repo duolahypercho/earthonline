@@ -345,6 +345,15 @@ scan colours at terrain vertices near the cut origin. They omit fine texture
 and, by default, surveyed overlays. Missing scans or `--no-planet-ground-albedo`
 keep the previous land tint. This option requires `--planet-surface-detail` and CC0.
 
+With CC0 walls enabled, `--planet-roof-laps` changes the regional kit's
+opaque raster treatment on near-horizontal upward faces with the
+`membrane-roof` finish and a valid building-local metre UV0 chart.
+Decks authored with that finish qualify too. The shared scan remains.
+Filtered 1.05 m roll seams and staggered 6.2 m end laps replace the
+coarse panel grid. Other finishes, including `deck-concrete`, and the SF
+city retain their usual treatment. `--no-planet-roof-laps` restores the
+previous shader. The launch status reports prerequisites only.
+
 With `--planet-trace-finishes`, rays hitting terrain in the active cut
 also test the survey boundaries used by the ground pass. Enable
 `--planet-lumen`, `--planet-surface-detail` and at least one of
@@ -2409,6 +2418,7 @@ online, and crate-level kill switches.
 | Regional exteriors (`--play --planet --planet-package FILE`) | `--no-planet-package` |
 | Regional ground and sea (`--planet-surface-detail`) | `--no-planet-surface-detail` |
 | Regional soil and rock colour (`--planet-ground-albedo`) | `--no-planet-ground-albedo` |
+| Regional kit membrane laps (`--planet-roof-laps`) | `--no-planet-roof-laps` |
 | Regional survey colours on secondary hits (`--planet-trace-finishes`) | `--no-planet-trace-finishes` |
 | Surveyed regional paths (`--planet-footways`) | `--no-planet-footways` |
 | Mapped regional road outlines (`--planet-cover`) | `--no-planet-cover` |

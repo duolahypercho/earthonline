@@ -728,6 +728,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--continuous-surfaces" | "--no-continuous-surfaces" => {}
             "--cladding-finish" | "--no-cladding-finish" | "--cladding-flood" | "--no-cladding-flood" => {}
             s if eo_render::water::WATER_REPROJECTION_SWITCHES.contains(&s) => {}
+            s if eo_render::cc0::PLANET_ROOF_LAP_SWITCHES.contains(&s) => {}
             s if eo_render::water::UNDERWATER_FX_SWITCHES.contains(&s) || eo_render::water::UNDERWATER_FX_OPT_IN.contains(&s) => {}
             "--no-real-stature" => {} // read by eo-data (stature.rs): drawn people only
             s if s == eo_data::tables::NO_LIVE_DATA_SWITCH => {} // read by eo-data (tables.rs): every data table from the binary's built-in copy

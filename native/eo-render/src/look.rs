@@ -2703,6 +2703,8 @@ pub struct ShaderFeatures {
     pub planet_ground_albedo: bool,
     /// Use the surveyed regional surface finishes for secondary ray hits.
     pub planet_trace_finishes: bool,
+    /// Filtered building-local laps on upward regional kit membrane surfaces.
+    pub planet_roof_laps: bool,
     /// The ray-traced light's refinements (`--rt-refine` with `--rt-gi` or `--rt-reflect`;
     /// `// sf:RT_REFINE`, rt_*.wgsl). Opt-in (`ALL` and `NONE` leave it false).
     pub rt_refine: bool,
@@ -3082,6 +3084,7 @@ impl ShaderFeatures {
         garage_lights: false,
         planet_ground_albedo: false,
         planet_trace_finishes: false,
+        planet_roof_laps: false,
         rt_refine: false,
         unified_reflect: false,
         window_sunlight: false,
@@ -3232,6 +3235,7 @@ impl ShaderFeatures {
         garage_lights: false,
         planet_ground_albedo: false,
         planet_trace_finishes: false,
+        planet_roof_laps: false,
         rt_refine: false,
         unified_reflect: false,
         window_sunlight: false,
@@ -3442,6 +3446,7 @@ impl ShaderFeatures {
             garage_lights: false,
             planet_ground_albedo: false,
             planet_trace_finishes: false,
+            planet_roof_laps: false,
             rt_refine: o.rt_refine && (o.lighting.rt_gi || o.lighting.rt_reflect || o.lighting.path_trace || o.lighting.pt_restir_di || o.glass_rt || o.rt_shadows),
             unified_reflect: o.unified_reflect || o.glass_rt,
             window_sunlight: o.window_sunlight || o.glass_rt || o.hybrid_rooms,
@@ -4340,6 +4345,7 @@ fn sf_select_full(
         "ANISOTROPIC_LIGHT" => f.brushed_metal_active() || f.pbr.materials(),
         "STABLE_REFLECTIONS" => f.physical_materials && f.stable_reflections,
         "CONTINUOUS_SURFACES" => f.continuous_surfaces,
+        "PLANET_ROOF_LAPS" => f.planet_roof_laps,
         "CLADDING_FINISH" => f.cladding_finish,
         "SKIP_CLADDING_FLOOD" => f.skip_cladding_flood,
         "PHOTOREAL" => f.photoreal,
