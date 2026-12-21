@@ -2871,6 +2871,9 @@ impl Renderer {
     }
 
     fn invalidate_lumen_on_cut(&self, rt_eligible: bool) {
+        // Includes explicit region loss and eligible scenes that went
+        // empty during update. Standalone DI is independent of Lumen.
+        if !rt_eligible { self.invalidate_ordered_di(); }
         if !self.lumen_history_active() { return; }
         let lamps_changed = rt_eligible && self.lumen_lamps.changed(self.look.sky.options().lights);
         if rt_eligible && !lamps_changed && !self.look.sky.is_reset_frame() { return; }
@@ -5755,7 +5758,12 @@ impl Renderer {
             let restir_view = self.restir_di.as_ref().and_then(|rdi_m| {
                 let (vp, eye, _, _) = self.look.current_camera()?;
                 let (gb_a, gb_b, gb_n) = (gb(rt_composite::GSlot::A)?, gb(rt_composite::GSlot::B)?, gb(rt_composite::GSlot::N)?);
+                // Read the sky producer before locking DI. Without post,
+                // the sky history flag is permanently unavailable.
+                let sky_cut = restir_di::order_launch_requested()
+                    && self.look.sky.is_reset_frame() && self.look.sky.options().any_post();
                 let mut st = rdi_m.lock().unwrap();
+                st.pass.observe_ordered_view(Some(active_size), sky_cut);
                 let cur_vp = vp.to_cols_array_2d();
                 let prev_vp = st.prev_vp;
                 let frame_idx = st.frame_idx;
@@ -5781,6 +5789,8 @@ impl Renderer {
                 Some(st.pass.view().clone())
             });
             if restir_view.is_none() {
+                // No camera or an unavailable G-buffer bypasses encode.
+                self.invalidate_ordered_di();
                 lighting::empty_span(enc, lts, lighting::Q_RESTIR_DI, "restir-di (off)");
             }
             match (&self.rt_path_trace, &pt) {

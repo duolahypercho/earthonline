@@ -58,7 +58,7 @@ const SURF_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct DiReservoir {
-    /// Selected index into `rt_local_lights` (`u32::MAX` when empty).
+    /// Current local light rank (raw slot unless ordered, `u32::MAX` when empty).
     pub light_idx: u32,
     /// Running sum of RIS weights (`w_sum`).
     pub weight_sum: f32,
@@ -126,7 +126,99 @@ fn final_visibility() -> bool {
         && (!crate::lab::enabled() || crate::lab::toggle_bool("di_final_visibility", true))
 }
 
+const ORDER_ON: &str = "--restir-ordered-proposals";
+const ORDER_OFF: &str = "--no-restir-ordered-proposals";
+pub const ORDERED_PROPOSAL_SWITCHES: [&str; 2] = [ORDER_ON, ORDER_OFF];
+// The first 4 KiB remain the exact rank-to-slot witness.
+const ORDER_BYTES: u64 = 1024 * 4;
+// Fifteen payload words and two u32 validity lanes per canonical rank.
+const ORDER_RANK_RECORD_BYTES: u64 = 17 * 4;
+const ORDER_BUFFER_BYTES: u64 = ORDER_BYTES + 1024 * ORDER_RANK_RECORD_BYTES;
+
+fn order_requested(args: &[String]) -> bool {
+    args.iter().rev().find_map(|arg| match arg.as_str() {
+        ORDER_ON => Some(true),
+        ORDER_OFF => Some(false),
+        _ => None,
+    }).unwrap_or(false)
+}
+
+// Cache only the immutable launch request. Each lab arm still selects
+// its own specialization when constructing the pass.
+pub(super) fn order_launch_requested() -> bool {
+    static REQUESTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *REQUESTED.get_or_init(|| order_requested(crate::rt_gi::process_args()))
+}
+
+fn ordered_proposals() -> bool {
+    order_launch_requested()
+        && (!crate::lab::enabled() || crate::lab::toggle_bool("di_ordered_proposals", true))
+}
+
+fn order_supported(limits: &wgpu::Limits) -> bool {
+    // Worst case: 11 scene storage buffers (including both interiors
+    // and the surface cache), one permutation and three temporal buffers.
+    limits.max_storage_buffers_per_shader_stage >= 15
+        && limits.max_bindings_per_bind_group >= 6
+        && limits.max_buffer_size >= ORDER_BUFFER_BYTES
+        && limits.max_storage_buffer_binding_size >= ORDER_BUFFER_BYTES
+        && limits.max_compute_invocations_per_workgroup >= 64
+        && limits.max_compute_workgroup_size_x >= 64
+        && limits.max_compute_workgroups_per_dimension >= 16
+        && limits.max_compute_workgroup_storage_size >= 3 * 1024
+}
+
+// The allocation can outlive the traced view, and a DRS subrect can
+// change without a resize. Only an uninterrupted pair may reuse history.
+#[derive(Default)]
+struct OrderedView {
+    active: Option<(u32, u32)>,
+}
+
+fn ordered_history(
+    valid: bool,
+    ordered: Option<&mut OrderedView>,
+    active: Option<(u32, u32)>,
+    sky_cut: bool,
+) -> bool {
+    let Some(view) = ordered else { return valid };
+    let active = active.filter(|&(w, h)| w != 0 && h != 0);
+    let continued = active.is_some() && view.active == active;
+    view.active = active;
+    valid && continued && !sky_cut
+}
+
+struct ProposalOrder {
+    view: OrderedView,
+    indices: wgpu::Buffer,
+    pipe: wgpu::ComputePipeline,
+}
+
+impl RestirDi {
+    // The existing uniform gates both the rank records and reprojection.
+    // Do not rewind the seed, ping-pong parity or camera chain on a cut.
+    pub(super) fn observe_ordered_view(&mut self, active: Option<(u32, u32)>, sky_cut: bool) {
+        self.has_history = ordered_history(
+            self.has_history,
+            self.proposal_order.as_mut().map(|order| &mut order.view),
+            active,
+            sky_cut,
+        );
+    }
+}
+
 impl crate::Renderer {
+    pub(super) fn invalidate_ordered_di(&self) {
+        if let Some(state) = &self.restir_di && order_launch_requested() {
+            state.lock().unwrap().pass.observe_ordered_view(None, false);
+        }
+    }
+
+    /// The attached standalone pass actually compiled the rank pipeline.
+    pub fn restir_ordered_proposals(&self) -> bool {
+        self.restir_di.as_ref().is_some_and(|s| s.lock().unwrap().pass.proposal_order.is_some())
+    }
+
     /// Active specialization of the attached direct illumination pass.
     pub fn restir_final_visibility(&self) -> bool {
         self.restir_di.as_ref().is_some_and(|s| s.lock().unwrap().pass.final_visibility)
@@ -135,14 +227,33 @@ impl crate::Renderer {
 
 /// Composed WGSL compute shader source (prepended with `rt_scene.wgsl` via `rt_scene::module_source`).
 pub fn shader_source() -> String {
-    visibility_source(final_visibility())
+    specialized_source(final_visibility(), ordered_proposals())
 }
 
+#[cfg(test)]
 fn visibility_source(check: bool) -> String {
-    crate::rt_scene::module_source(&format!(
-        "const RDI_FINAL_VISIBILITY: bool = {check};\n{}",
-        crate::wgsl!("restir_di.wgsl"),
-    ))
+    specialized_source(check, false)
+}
+
+fn specialized_source(check: bool, ordered: bool) -> String {
+    // Exclude the optional binding and workgroup memory from the legacy
+    // module entirely. The active pipeline requires the order entry point.
+    let src: &str = &crate::wgsl!("restir_di.wgsl");
+    let raw;
+    let body = if !ordered && let Some((before, tail)) = src.split_once("// rdi:ordered-begin")
+        && let Some((_, after)) = tail.split_once("// rdi:ordered-end")
+    {
+        raw = format!("{before}
+fn rdi_light_at(i: u32) -> RtLocalLight {{ return rt_local_lights[i]; }}
+fn rdi_order_tile(tid: u32) {{}}
+fn rdi_tile_at(k: u32) -> u32 {{ return rdi_tile_lights[k]; }}
+fn rdi_rank_history_matches(i: u32) -> bool {{ return true; }}
+{after}");
+        raw.as_str()
+    } else {
+        src
+    };
+    crate::rt_scene::module_source(&format!("const RDI_FINAL_VISIBILITY: bool = {check};\n{body}"))
 }
 
 type FrameBgKey = (wgpu::Texture, wgpu::Texture, wgpu::Texture, wgpu::Texture);
@@ -206,6 +317,7 @@ pub struct RestirDi {
     bgl_temporal: wgpu::BindGroupLayout,
     bgl_spatial: wgpu::BindGroupLayout,
     bgl_bilateral: wgpu::BindGroupLayout,
+    proposal_order: Option<ProposalOrder>,
     pipe_initial: wgpu::ComputePipeline,
     pipe_temporal: wgpu::ComputePipeline,
     pipe_spatial: wgpu::ComputePipeline,
@@ -281,10 +393,13 @@ impl RestirDi {
             })
         };
 
-        let bgl_frame = bgl(
-            "restir-di-bgl-frame",
-            &[e(0, ubuf), e(1, depth_tex), e(2, tex), e(3, tex), e(4, tex)],
-        );
+        let requested = ordered_proposals();
+        let ordered = requested && order_supported(&device.limits());
+        if requested && !ordered {
+            eprintln!("--restir-ordered-proposals unavailable at these device limits, retaining the raw light list");
+        }
+        let frame_entries = [e(0, ubuf), e(1, depth_tex), e(2, tex), e(3, tex), e(4, tex), e(5, sbuf_rw)];
+        let bgl_frame = bgl("restir-di-bgl-frame", &frame_entries[..5 + usize::from(ordered)]);
         let bgl_initial = bgl(
             "restir-di-bgl-initial",
             &[e(2, sbuf_rw), e(5, store(SURF_FORMAT))],
@@ -303,7 +418,7 @@ impl RestirDi {
         );
 
         let final_visibility = final_visibility();
-        let src = visibility_source(final_visibility);
+        let src = specialized_source(final_visibility, ordered);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("restir_di.wgsl"),
             source: wgpu::ShaderSource::Wgsl(src.into()),
@@ -325,6 +440,16 @@ impl RestirDi {
             })
         };
 
+        let proposal_order = ordered.then(|| ProposalOrder {
+            view: OrderedView::default(),
+            indices: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("restir-di-proposal-order"),
+                size: ORDER_BUFFER_BYTES,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            }),
+            pipe: make_pipe("restir_order", &bgl_initial),
+        });
         let pipe_initial = make_pipe("restir_initial", &bgl_initial);
         let pipe_temporal = make_pipe("restir_temporal", &bgl_temporal);
         let pipe_spatial = make_pipe("restir_spatial", &bgl_spatial);
@@ -348,6 +473,7 @@ impl RestirDi {
             bgl_temporal,
             bgl_spatial,
             bgl_bilateral,
+            proposal_order,
             pipe_initial,
             pipe_temporal,
             pipe_spatial,
@@ -480,7 +606,7 @@ impl RestirDi {
 
     /// Total GPU bytes allocated for half-resolution reservoirs and intermediate/output textures.
     pub fn target_bytes(&self) -> u64 {
-        self.targets.bytes
+        self.targets.bytes + self.proposal_order.as_ref().map_or(0, |_| ORDER_BUFFER_BYTES)
     }
 
     /// Encode the 4-stage ReSTIR DI compute pipeline (`restir_initial`, `restir_temporal`,
@@ -522,31 +648,25 @@ impl RestirDi {
             gb_n.texture().clone(),
         );
         if self.frame_bg.as_ref().is_none_or(|(k, _)| *k != key) {
+            let frame = [
+                wgpu::BindGroupEntry { binding: 0, resource: self.uniform_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(depth) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(gb_a) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(gb_b) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(gb_n) },
+            ];
+            let with_order;
+            let entries = if let Some(order) = &self.proposal_order {
+                let extra = wgpu::BindGroupEntry { binding: 5, resource: order.indices.as_entire_binding() };
+                with_order = [frame.as_slice(), std::slice::from_ref(&extra)].concat();
+                with_order.as_slice()
+            } else {
+                frame.as_slice()
+            };
             let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("restir-di-bg-frame"),
                 layout: &self.bgl_frame,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: self.uniform_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(depth),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(gb_a),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::TextureView(gb_b),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: wgpu::BindingResource::TextureView(gb_n),
-                    },
-                ],
+                entries,
             });
             self.frame_bg = Some((key, bg));
         }
@@ -573,6 +693,13 @@ impl RestirDi {
             pass.set_bind_group(0, rt.bind_group(), &[]);
             pass.set_bind_group(1, frame_bg, &[]);
 
+            // Same timestamp scope and live RT bindings. Dispatch boundaries
+            // order the rank writes before every consumer, including overflow.
+            if let Some(order) = &self.proposal_order {
+                pass.set_pipeline(&order.pipe);
+                pass.set_bind_group(2, &self.targets.bg_initial[p], &[]);
+                pass.dispatch_workgroups(16, 1, 1);
+            }
             pass.set_pipeline(&self.pipe_initial);
             pass.set_bind_group(2, &self.targets.bg_initial[p], &[]);
             pass.dispatch_workgroups(groups.0, groups.1, 1);
@@ -758,6 +885,8 @@ pub fn cpu_temporal_merge(
     out
 }
 
+#[cfg(test)]
+mod ordered;
 #[cfg(test)]
 mod visibility;
 

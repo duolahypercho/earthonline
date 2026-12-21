@@ -105,6 +105,122 @@ fn rdi_light_count() -> u32 {
     return min(rt_local_count[0], max_l);
 }
 
+// rdi:ordered-begin
+// Slots in both compact gathers are assigned by atomic append. Every DI
+// reservoir therefore uses a canonical rank in this variant, never a raw slot.
+// Other lighting passes still see the original frame list.
+// Keep the rank witness prefix byte-compatible with the original allocation.
+struct RdiRankRecord {
+    payload: array<u32, 15>,
+    valid: u32,
+    matches_previous: u32,
+}
+struct RdiOrderData {
+    permutation: array<u32, 1024>,
+    history: array<RdiRankRecord, 1024>,
+}
+@group(1) @binding(5) var<storage, read_write> rdi_indices: RdiOrderData;
+var<workgroup> rdi_ordered_tile: array<u32, 64>;
+
+// Lexicographic u32 order of the first 15 ABI words. Padding is not an
+// emitter property. Only identical payloads need the source index tie.
+fn rdi_after_x_less(i: u32, j: u32) -> bool {
+    let a = rt_local_lights[i];
+    let b = rt_local_lights[j];
+    let a0 = bitcast<vec3<u32>>(vec3<f32>(a.pos.yz, a.intensity));
+    let b0 = bitcast<vec3<u32>>(vec3<f32>(b.pos.yz, b.intensity));
+    for (var k = 0u; k < 3u; k++) {
+        if (a0[k] != b0[k]) { return a0[k] < b0[k]; }
+    }
+    let a1 = bitcast<vec4<u32>>(vec4<f32>(a.color, a.range));
+    let b1 = bitcast<vec4<u32>>(vec4<f32>(b.color, b.range));
+    for (var k = 0u; k < 4u; k++) {
+        if (a1[k] != b1[k]) { return a1[k] < b1[k]; }
+    }
+    let a2 = bitcast<vec4<u32>>(vec4<f32>(a.dir, a.cos_outer));
+    let b2 = bitcast<vec4<u32>>(vec4<f32>(b.dir, b.cos_outer));
+    for (var k = 0u; k < 4u; k++) {
+        if (a2[k] != b2[k]) { return a2[k] < b2[k]; }
+    }
+    let a3 = vec3<u32>(bitcast<u32>(a.cos_inner), a.kind, bitcast<u32>(a.size));
+    let b3 = vec3<u32>(bitcast<u32>(b.cos_inner), b.kind, bitcast<u32>(b.size));
+    for (var k = 0u; k < 3u; k++) {
+        if (a3[k] != b3[k]) { return a3[k] < b3[k]; }
+    }
+    return i < j;
+}
+
+// One writer per rank. No cross-workgroup dependency. The count used by
+// every consumer below is identical, so a shorter next frame has no tail.
+@compute @workgroup_size(64)
+fn restir_order(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let n = rdi_light_count();
+    let i = gid.x;
+    if (i >= 1024u) { return; }
+    if (i >= n) {
+        // Every unused canonical rank is retired before the next temporal
+        // consumer. No active invocation can own a rank >= n.
+        rdi_indices.history[i].valid = 0u;
+        rdi_indices.history[i].matches_previous = 0u;
+        return;
+    }
+    let li = rt_local_lights[i];
+    let x = bitcast<u32>(li.pos.x);
+    var rank = 0u;
+    for (var j = 0u; j < n; j++) {
+        let y = bitcast<u32>(rt_local_lights[j].pos.x);
+        if (y < x || (y == x && rdi_after_x_less(j, i))) { rank += 1u; }
+    }
+    let p0 = bitcast<vec4u>(vec4f(li.pos, li.intensity));
+    let p1 = bitcast<vec4u>(vec4f(li.color, li.range));
+    let p2 = bitcast<vec4u>(vec4f(li.dir, li.cos_outer));
+    let payload = array(
+        p0.x, p0.y, p0.z, p0.w, p1.x, p1.y, p1.z, p1.w,
+        p2.x, p2.y, p2.z, p2.w, bitcast<u32>(li.cos_inner),
+        li.kind, bitcast<u32>(li.size));
+    // Only the invocation owning this canonical rank reads and replaces
+    // its previous payload. The frame history flag is reset with the
+    // temporal reservoirs on first frame, resize, or missing RT scene.
+    var same = false;
+    if (rdi.cam_pos_valid.w >= 0.5 && rdi_indices.history[rank].valid != 0u) {
+        same = true;
+        for (var k = 0u; k < 15u; k++) {
+            same = same && payload[k] == rdi_indices.history[rank].payload[k];
+        }
+    }
+    rdi_indices.history[rank].payload = payload;
+    rdi_indices.history[rank].valid = 1u;
+    rdi_indices.history[rank].matches_previous = select(0u, 1u, same);
+    rdi_indices.permutation[rank] = i;
+}
+
+fn rdi_light_at(rank: u32) -> RtLocalLight {
+    return rt_local_lights[rdi_indices.permutation[rank]];
+}
+
+fn rdi_rank_history_matches(rank: u32) -> bool {
+    return rdi_indices.history[rank].matches_previous != 0u;
+}
+
+// The initial cull still appends in GPU execution order. Rank just the
+// admitted canonical integers. Inactive edge lanes also reach the barrier.
+// Overflow uses the entire canonical list as before, never the partial tile.
+fn rdi_order_tile(tid: u32) {
+    let n = atomicLoad(&rdi_tile_count);
+    if (tid < n && n <= RDI_TILE_MAX_LIGHTS) {
+        let mine = rdi_tile_lights[tid];
+        var rank = 0u;
+        for (var j = 0u; j < n; j++) {
+            rank += select(0u, 1u, rdi_tile_lights[j] < mine);
+        }
+        rdi_ordered_tile[rank] = mine;
+    }
+    workgroupBarrier();
+}
+
+fn rdi_tile_at(k: u32) -> u32 { return rdi_ordered_tile[k]; }
+// rdi:ordered-end
+
 // Reconstruct camera-relative world position from full-res pixel and reverse-Z depth.
 fn rdi_pos_from_depth(full_px: vec2<i32>, d: f32) -> vec3<f32> {
     let dims = vec2<f32>(rdi.size.zw);
@@ -365,7 +481,7 @@ fn restir_initial(
     let n_lights = rdi_light_count();
     if (tile_has_surf && n_lights > 0u) {
         for (var l_idx = tid; l_idx < n_lights; l_idx = l_idx + 64u) {
-            let li = rt_local_lights[l_idx];
+            let li = rdi_light_at(l_idx);
             if (!rdi_light_eligible(li)) {
                 continue;
             }
@@ -380,6 +496,7 @@ fn restir_initial(
         }
     }
     workgroupBarrier();
+    rdi_order_tile(tid);
 
     if (!in_bounds) {
         return;
@@ -405,8 +522,8 @@ fn restir_initial(
         // Exact RIS over every light overlapping the tile (`inv_source_pdf = 1.0`):
         // zero missed lights, zero variance in `W`, zero firefly spikes.
         for (var k = 0u; k < tile_count; k = k + 1u) {
-            let cand_idx = rdi_tile_lights[k];
-            let li = rt_local_lights[cand_idx];
+            let cand_idx = rdi_tile_at(k);
+            let li = rdi_light_at(cand_idx);
             let p_hat = rdi_eval_p_hat(surf.world, surf.n, surf.albedo_luma, li);
             rdi_initial_offer(&res, cand_idx, li.pos, p_hat, 1.0, rdi_initial_random(p_hat, &rng));
         }
@@ -417,8 +534,8 @@ fn restir_initial(
         let m_draws = RDI_TILE_STOCHASTIC_M;
         let inv_source_pdf = f32(tile_count);
         for (var k = 0u; k < m_draws; k = k + 1u) {
-            let cand_idx = rdi_tile_lights[rdi_next_u32(&rng) % tile_count];
-            let li = rt_local_lights[cand_idx];
+            let cand_idx = rdi_tile_at(rdi_next_u32(&rng) % tile_count);
+            let li = rdi_light_at(cand_idx);
             let p_hat = rdi_eval_p_hat(surf.world, surf.n, surf.albedo_luma, li);
             rdi_initial_offer(&res, cand_idx, li.pos, p_hat, inv_source_pdf, rdi_initial_random(p_hat, &rng));
         }
@@ -430,7 +547,7 @@ fn restir_initial(
         let inv_source_pdf = f32(n_lights);
         for (var k = 0u; k < m_draws; k = k + 1u) {
             let cand_idx = rdi_next_u32(&rng) % n_lights;
-            let li = rt_local_lights[cand_idx];
+            let li = rdi_light_at(cand_idx);
             let p_hat = rdi_eval_p_hat(surf.world, surf.n, surf.albedo_luma, li);
             rdi_initial_offer(&res, cand_idx, li.pos, p_hat, inv_source_pdf, rdi_initial_random(p_hat, &rng));
         }
@@ -441,7 +558,7 @@ fn restir_initial(
 
     if (res.light_idx != RDI_INVALID_LIGHT && res.p_hat > 1e-8 && res.m > 0u) {
         res.w = rdi_initial_weight(res.weight_sum, res.p_hat, w_norm_denom, clamp_w);
-        let winner = rt_local_lights[res.light_idx];
+        let winner = rdi_light_at(res.light_idx);
         let vis = rdi_visibility_ray(surf.world, surf.n, surf.view_dist, winner);
         if (vis < 0.5) {
             // Occluded: zero unbiased weight W so shadowed candidates never leak.
@@ -520,10 +637,15 @@ fn restir_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     // Validate previous light index against current frame's light list (guards against light-list shifts).
     var prev_valid = prev_res.light_idx < n_lights && prev_res.m > 0u && prev_res.w > 0.0;
+    if (prev_valid && !rdi_rank_history_matches(prev_res.light_idx)) {
+        // The same integer rank may now refer to a different emitter,
+        // including a co-located one that passes the old position guard.
+        prev_valid = false;
+    }
     var p_prev_at_cur = 0.0;
     var prev_li_pos = vec3<f32>(0.0);
     if (prev_valid) {
-        let li_prev = rt_local_lights[prev_res.light_idx];
+        let li_prev = rdi_light_at(prev_res.light_idx);
         let old_pos = vec3<f32>(prev_res.light_pos_x, prev_res.light_pos_y, prev_res.light_pos_z);
         if (length(li_prev.pos - old_pos) > 1.5) {
             prev_valid = false;
@@ -659,7 +781,7 @@ fn restir_spatial(@builtin(global_invocation_id) gid: vec3<u32>) {
         nb_ok[k] = true;
         m_total = m_total + f32(rq.m);
         if (rq.light_idx < n_lights && rq.w > 0.0) {
-            nb_p_at_0[k] = rdi_eval_p_hat(surf.world, surf.n, surf.albedo_luma, rt_local_lights[rq.light_idx]);
+            nb_p_at_0[k] = rdi_eval_p_hat(surf.world, surf.n, surf.albedo_luma, rdi_light_at(rq.light_idx));
         }
     }
 
@@ -699,7 +821,7 @@ fn restir_spatial(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     var irr = vec3<f32>(0.0);
     if (out_idx < n_lights && out_p_hat > 1e-8 && w_sum > 0.0) {
-        let li = rt_local_lights[out_idx];
+        let li = rdi_light_at(out_idx);
         var vis = 1.0;
         if (RDI_FINAL_VISIBILITY || from_neighbor) {
             // A temporal winner or same-index neighbor may survive even when
