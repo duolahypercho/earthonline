@@ -914,10 +914,24 @@ fn smaller(
     // cloth at LOD1, then retain its first triangle ring and both fitted
     // surfaces for the more aggressive distant reductions.
     let locked = if let Some((fit, level)) = fitted {
-        use crate::pose_pool::{J_HEAD, J_NECK, J_SPINE2};
+        use crate::pose_pool::{J_HEAD, J_L_FOOT, J_NECK, J_R_FOOT, J_SPINE2};
         let top = (fit.rest.bind[J_NECK][1] + fit.rest.bind[J_HEAD][1]) * 0.5;
         if level == 1 {
-            lock_collar(src, fit.rest.bind[J_SPINE2][1], top, tolerance)
+            let mut fixed = lock_collar(src, fit.rest.bind[J_SPINE2][1], top, tolerance);
+            // Ground contact is solved from the original ankle/toe-weighted
+            // shoe surface. Keep its indexed geometry through every LOD;
+            // removing a tread can make the planted shoe float on cutover.
+            for (lock, v) in fixed.iter_mut().zip(&src.vertices) {
+                if crate::vertex_role(v.tag) != crate::M_ROLE_CLOTH {
+                    continue;
+                }
+                *lock |= [J_L_FOOT, J_R_FOOT].into_iter().any(|ankle| {
+                    v.joints.into_iter().zip(v.weights).all(|(joint, weight)| {
+                        weight == 0 || (ankle..=ankle + 1).contains(&usize::from(joint))
+                    })
+                });
+            }
+            fixed
         } else {
             let neckline = |v: &AgentVertex| {
                 crate::vertex_role(v.tag) == crate::M_ROLE_FACE_SKIN && v.pos[1] <= top

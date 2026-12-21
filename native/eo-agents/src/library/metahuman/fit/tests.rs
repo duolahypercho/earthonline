@@ -69,6 +69,54 @@ fn metahuman_fit_preserves_generator_and_routes_all_tiers() {
         for mesh in model.meshes {
             assert_eq!(lib.meshes[mesh as usize].pad[..2],[model.skeleton,55]);
         }
+        // Find each shoe independently of the simplifier. The live contact solver
+        // measures cloth carrying the full packed weight of one foot and toe pair.
+        use crate::pose_pool::{J_L_FOOT, J_L_TOE, J_R_FOOT, J_R_TOE};
+        let support = |v: &crate::AgentVertex| {
+            if crate::vertex_role(v.tag) != crate::M_ROLE_CLOTH {
+                return None;
+            }
+            [[J_L_FOOT, J_L_TOE], [J_R_FOOT, J_R_TOE]].iter().position(|pair| {
+                let mut weight = 0u16;
+                for (joint, w) in v.joints.into_iter().zip(v.weights) {
+                    if pair.contains(&usize::from(joint)) {
+                        weight += u16::from(w);
+                    }
+                }
+                weight == 255
+            })
+        };
+        let shoes = model.meshes.map(|mesh| {
+            let m = lib.meshes[mesh as usize];
+            let indices = &lib.indices[m.first_index as usize..][..m.index_count as usize];
+            let mut sides = [Vec::new(), Vec::new()];
+            for tri in indices.chunks_exact(3) {
+                let vertices = [0, 1, 2].map(|i| lib.vertices[m.base_vertex as usize + tri[i] as usize]);
+                let Some(side) = support(&vertices[0]) else { continue };
+                if vertices[1..].iter().any(|v| support(v) != Some(side)) {
+                    continue;
+                }
+                // Ignore vertex numbers and cyclic rotation, retain winding and multiplicity.
+                let [a, b, c] = vertices.map(|v| (v.pos.map(f32::to_bits), v.joints, v.weights));
+                sides[side].push([a, b, c].min([b, c, a]).min([c, a, b]));
+            }
+            for side in &mut sides {
+                side.sort_unstable();
+            }
+            sides
+        });
+        eprintln!("fit vehicles={vehicles}, LOD0..3 triangles {:?}, shoes [left, right] {:?}",
+            model.meshes.map(|i| lib.meshes[i as usize].index_count / 3),
+            shoes.each_ref().map(|pair| [pair[0].len(), pair[1].len()]));
+        for (side, name) in ["left", "right"].into_iter().enumerate() {
+            let source = &shoes[0][side];
+            assert!(!source.is_empty(), "missing indexed {name} shoe at LOD0");
+            for (level, pair) in shoes.iter().enumerate().skip(1) {
+                assert!(&pair[side] == source,
+                    "LOD {level} changed {name} shoe triangles or skin weights ({} vs {})",
+                    pair[side].len(), source.len());
+            }
+        }
         // Compare the actual indexed skin and garment including joint weights.
         use crate::pose_pool::{J_HEAD, J_NECK};
         let neck_top = (bind[J_NECK][1] + bind[J_HEAD][1]) * 0.5;
@@ -127,13 +175,66 @@ fn metahuman_fit_preserves_generator_and_routes_all_tiers() {
     }
 }
 
+// Same support as the contact solver, classified independently from the
+// packed joint lanes. Ignore zero influences and merge repeated toe lanes.
+fn support_key(v: &crate::AgentVertex) -> Option<(usize, [u32; 3], u8)> {
+    use crate::pose_pool::{J_L_FOOT, J_L_TOE, J_R_FOOT, J_R_TOE};
+    if crate::vertex_role(v.tag) != crate::M_ROLE_CLOTH {
+        return None;
+    }
+    let sum = |joint: usize| v.joints.into_iter().zip(v.weights)
+        .filter(|&(j, _)| usize::from(j) == joint)
+        .map(|(_, w)| u16::from(w)).sum::<u16>();
+    for (side, (ankle, toe)) in [(J_L_FOOT, J_L_TOE), (J_R_FOOT, J_R_TOE)].into_iter().enumerate() {
+        let t = sum(toe);
+        if sum(ankle) + t == 255 {
+            return Some((side, v.pos.map(f32::to_bits), t as u8));
+        }
+    }
+    None
+}
+
+#[test]
+fn metahuman_fit_support_classifies_mixed_lanes_without_counting_cuffs() {
+    use crate::pose_pool::{J_L_FOOT, J_L_TOE, J_R_FOOT, J_R_TOE};
+    let mut v = crate::AgentVertex {
+        joints: [J_L_TOE as u8, J_L_FOOT as u8, J_L_TOE as u8, J_R_TOE as u8],
+        weights: [15, 195, 45, 0],
+        tag: crate::tag_with_role(1, 0, crate::M_ROLE_CLOTH),
+        ..Default::default()
+    };
+    assert_eq!(support_key(&v), Some((0, [0; 3], 60)));
+    v.weights = [15, 194, 45, 1];
+    assert!(support_key(&v).is_none());
+    v.joints[3] = (J_L_FOOT - 1) as u8;
+    assert!(support_key(&v).is_none());
+    v.joints[1] = J_R_FOOT as u8;
+    v.weights = [0, 255, 0, 0];
+    assert_eq!(support_key(&v), Some((1, [0; 3], 0)));
+    v.tag = crate::tag_with_role(1, 0, crate::M_ROLE_BODY_SKIN);
+    assert!(support_key(&v).is_none());
+}
+
+// CI can still run the existing optional check. Explicit proof runs must
+// fail on missing inputs rather than count a skipped optional fixture.
+#[test]
+#[ignore = "requires EO_METAHUMAN_ACTOR and EO_METAHUMAN_FIT"]
+fn metahuman_fit_indexed_contact_all_tiers_required() {
+    let (root, dir) = optional().expect("supply EO_METAHUMAN_FIT with its EO_METAHUMAN_ACTOR");
+    check_live_fitted_contact(root, dir);
+}
+
 #[test]
 fn metahuman_fit_live_rows_plant_the_drawn_shoes_and_retain_the_source_rig() {
+    let Some((root, dir)) = optional() else { return };
+    check_live_fitted_contact(root, dir);
+}
+
+fn check_live_fitted_contact(root: PathBuf, dir: PathBuf) {
     use crate::pose_pool::{LiveHeroRequest, LivePosePool};
     use crate::{CLIP_IDLE, CLIP_PHONE, CLIP_TALK, GpuAgent};
     use glam::{Quat, Vec4};
 
-    let Some((root, dir)) = optional() else { return };
     let lib = base(false).with_metahuman_fit(&root, &dir).unwrap();
     let cast = lib.meta.metahuman_actor.as_ref().unwrap();
     let id = cast.models[0];
@@ -167,6 +268,58 @@ fn metahuman_fit_live_rows_plant_the_drawn_shoes_and_retain_the_source_rig() {
         .filter(|v| crate::vertex_role(v.tag) == crate::M_ROLE_CLOTH && v.pos[1] < bind[48][1])
         .collect();
     assert!(!shoes.is_empty());
+    // Shoe::measured sees all source points. Test its lower envelope,
+    // without requiring unused source vertices to have drawn counterparts.
+    let measured: Vec<_> = vertices.iter()
+        .filter_map(|v| support_key(v).map(|k| (k.0, *v))).collect();
+    let mut tiers = Vec::new();
+    let mut tier_peaks = [0.0f32; 4];
+    let mut stance = [[0usize; 2]; 4];
+    let mut swing = [[0usize; 2]; 4];
+    let model = lib.models[id as usize];
+    assert_eq!(model.meshes[0], hero.lod0_mesh);
+    assert_eq!(model.meshes.len(), 4);
+    for (level, mesh_id) in model.meshes.into_iter().enumerate() {
+        let m = lib.meshes[mesh_id as usize];
+        let start = usize::try_from(m.base_vertex).unwrap();
+        let raw = &lib.indices[m.first_index as usize..][..m.index_count as usize];
+        assert!(!raw.is_empty() && raw.len() % 3 == 0);
+        let mut local = raw.to_vec();
+        local.sort_unstable();
+        local.dedup();
+        let lo = local[0] as usize;
+        let hi = *local.last().unwrap() as usize;
+        let span = hi - lo + 1;
+        if level == 1 {
+            // Mirror the two CPU limits at the eo-render boundary:
+            // agents.rs builds the inclusive range before rt_match.rs
+            // checks SKIN_MAX_VERTS. This does not prove slot selection.
+            const RT_LANE_VERTICES: usize = 65_536;
+            let map = cast.actor_lod1_sources(id).expect("LOD1 source indices");
+            eprintln!("fitted RT LOD1: span {span}, unique {}, cap {RT_LANE_VERTICES}, indices {}, packed words {}",
+                local.len(), raw.len(), 5 * span + raw.len());
+            assert!(span <= RT_LANE_VERTICES && span <= 2 * local.len() + 64);
+            assert!(map[lo..=hi].iter().all(|&s| (s as usize) < vertices.len()));
+        }
+        // Include support vertices on mixed triangles. The rest of a
+        // trouser cuff is free to simplify. UV splits are immaterial.
+        let mut points = std::collections::BTreeMap::new();
+        for &i in &local {
+            let v = lib.vertices[start + i as usize];
+            if let Some(k) = support_key(&v) {
+                if level == 1 {
+                    let original = cast.actor_lod1_sources(id).unwrap()[i as usize];
+                    assert_eq!(support_key(&vertices[original as usize]), Some(k));
+                }
+                points.insert(k, v);
+            }
+        }
+        let counts = [0, 1].map(|side| points.keys().filter(|k| k.0 == side).count());
+        let blended = points.keys().filter(|k| k.2 > 0 && k.2 < 255).count();
+        eprintln!("fitted LOD {level} indexed support {counts:?}, blended {blended}");
+        assert!(counts.iter().all(|&n| n > 0));
+        tiers.push(points.into_iter().map(|(k, v)| (k.0, v)).collect::<Vec<_>>());
+    }
     let mut peak = 0.0f32;
     let mut steps = 0;
     for (dx, dz, bank) in [(0., 0., 0.), (0.13, -0.04, 0.03), (-0.09, 0.22, -0.04)] {
@@ -202,8 +355,11 @@ fn metahuman_fit_live_rows_plant_the_drawn_shoes_and_retain_the_source_rig() {
                 assert_eq!(frame.strand_instances[0].groom_id, hero.default_grooms[0]);
                 assert!(frame.live_bones.iter().flatten().all(|x| x.is_finite()));
                 assert!(frame.morph_weights.iter().all(|x| x.is_finite()));
-                let mut low = [f32::INFINITY; 2];
-                for v in &shoes {
+                assert_eq!(frame.instances.len(), 1);
+                assert_eq!(instance.rig_info[0], 0);
+                assert_eq!(instance.mesh_slice[3], 3);
+                assert_eq!(instance.pos_scale, [origin.x, origin.y, origin.z, agent.scale]);
+                let gap_at = |v: &crate::AgentVertex| {
                     let point = Vec3::from(v.pos).extend(1.);
                     let mut skin = Vec3::ZERO;
                     for (joint, w) in v.joints.into_iter().zip(v.weights) {
@@ -213,9 +369,43 @@ fn metahuman_fit_live_rows_plant_the_drawn_shoes_and_retain_the_source_rig() {
                         skin += q * (f32::from(w) / 255.);
                     }
                     let delta = Quat::from_array(instance.rot) * (skin * instance.pos_scale[3]);
-                    let gap = delta.y - dx as f32 * delta.x - dz as f32 * delta.z;
+                    delta.y - dx as f32 * delta.x - dz as f32 * delta.z
+                };
+                let mut low = [f32::INFINITY; 2];
+                for v in &shoes {
+                    let gap = gap_at(v);
                     let side = usize::from(v.pos[0] < 0.);
                     low[side] = low[side].min(gap);
+                }
+                // Compare the projected sole, not the ankle or the rest bounds.
+                let envelope = |points: &[(usize, crate::AgentVertex)]| {
+                    let mut gaps = [f32::INFINITY; 2];
+                    for (side, v) in points {
+                        let d = gap_at(v);
+                        assert!(d.is_finite());
+                        gaps[*side] = gaps[*side].min(d);
+                    }
+                    assert!(gaps.iter().all(|d| d.is_finite()));
+                    gaps
+                };
+                let all = envelope(&measured);
+                for (level, points) in tiers.iter().enumerate() {
+                    let g = envelope(points);
+                    let support_error = g[0].min(g[1]).abs();
+                    assert!(support_error < 0.001,
+                        "LOD {level} clip {clip} weight {weight} frame {i} grade [{dx},{dz}] gaps {g:?}");
+                    tier_peaks[level] = tier_peaks[level].max(support_error);
+                    for side in 0..2 {
+                        assert!((g[side] - all[side]).abs() < 0.001,
+                            "LOD {level} side {side} clip {clip} frame {i} indexed {g:?}, solver {all:?}");
+                        if weight == 1. {
+                            stance[level][side] += usize::from(g[side].abs() < 0.001);
+                            swing[level][side] += usize::from(g[side] > 0.035);
+                        }
+                    }
+                    if weight == 1. && dx == 0. && i == count / 3 {
+                        assert!(g[0].max(g[1]) > 0.035, "LOD {level} lost swing clearance: {g:?}");
+                    }
                 }
                 let error = low[0].min(low[1]).abs();
                 assert!(error < 0.001, "clip {clip}, frame {i}, grade [{dx},{dz}]: {low:?}");
@@ -225,6 +415,12 @@ fn metahuman_fit_live_rows_plant_the_drawn_shoes_and_retain_the_source_rig() {
                 }
             }
         }
+    }
+    assert!(steps > 0);
+    eprintln!("LOD0..3 worst indexed gaps (m) {tier_peaks:?}, stance {stance:?}, swing {swing:?}");
+    for level in 0..4 {
+        assert!(stance[level].iter().all(|&n| n > 0) && swing[level].iter().all(|&n| n > 0),
+            "LOD {level} must exercise both feet through stance and swing");
     }
     eprintln!("{steps} fitted live poses, {} shoe vertices, worst support {} mm, {} roots, {} morph deltas",
         shoes.len(), peak * 1000., groom.strands.len(), lib.morph_deltas.len());
