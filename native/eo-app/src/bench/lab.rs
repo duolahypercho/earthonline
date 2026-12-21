@@ -832,15 +832,19 @@ fn build_again(ctx: &GpuContext, renderer: &mut Renderer) -> Result<()> {
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         eo_render::pipeline_threads::defer(|| {
             renderer.lab_rebuild_traced()?;
-            if let Some(set) = renderer.lab_city_build() {
-                drop(renderer.lab_city_swap(set));
-            }
-            anyhow::Ok(())
+            anyhow::Ok(renderer.lab_city_build())
         })
     }));
     let errors = [pollster::block_on(validation.pop()), pollster::block_on(internal.pop())];
-    r.map_err(|_| anyhow!("a pass's builder panicked (see the log)"))??;
-    errors.into_iter().flatten().next().map_or(Ok(()), |e| Err(anyhow!("{e}")))
+    let city = r.map_err(|_| anyhow!("a pass's builder panicked (see the log)"))??;
+    if let Some(e) = errors.into_iter().flatten().next() {
+        return Err(anyhow!("{e}"));
+    }
+    // A rejected hot rebuild must leave the previous city family installed.
+    if let Some(set) = city {
+        drop(renderer.lab_city_swap(set));
+    }
+    Ok(())
 }
 
 /// Start the compiles of every pipeline `side` changes, on worker threads, and put the game's own
