@@ -140,6 +140,10 @@ pub(super) struct Draw {
     mask: wgpu::Buffer,
     chart: wgpu::Buffer,
     submissions: AtomicU64,
+    // The scan table can be published between draws. Track the uniform
+    // written for this cut separately from the state its last draw bound.
+    pending_scans: AtomicBool,
+    bound_scans: AtomicBool,
     // Bound to this draw, never to the shared worker Scene or a reusable pipeline.
     pub(super) trace_ground: OnceLock<(wgpu::Queue, wgpu::Buffer)>,
     measured: AtomicBool,
@@ -168,6 +172,8 @@ impl Surface {
             ),
             chart: buffer("regional ECEF chart", bytemuck::bytes_of(&self.chart)),
             submissions: AtomicU64::new(0),
+            pending_scans: AtomicBool::new(false),
+            bound_scans: AtomicBool::new(false),
             trace_ground: OnceLock::new(),
             measured: AtomicBool::new(false),
             trace_repaints: AtomicU64::new(0),
@@ -224,6 +230,7 @@ impl Draw {
         }
         pass.set_vertex_buffer(1, self.mask.slice(..));
         pass.set_vertex_buffer(2, self.chart.slice(..));
+        self.bound_scans.store(self.pending_scans.load(Ordering::Relaxed), Ordering::Relaxed);
         self.submissions.fetch_add(1, Ordering::Relaxed);
     }
 }
@@ -260,6 +267,8 @@ impl Renderer {
         let bits = self.base_cc0_bits() & !MEASURED;
         let Some(draw) = self.planet.as_ref() else { return bits };
         let Some(surface) = &draw.surface else { return bits };
+        let full = cc0::RUN_ON | cc0::RUN_GROUND;
+        surface.pending_scans.store(bits & full == full, Ordering::Relaxed);
         if !self.look.compiled_features().planet_ground_albedo { return bits; }
         let means = self.cc0.ground_means.get().copied().filter(|_| bits & cc0::RUN_GROUND != 0);
         let enabled = surface.sync_trace_paint(means, draw.trace.is_some(), |paint| {
@@ -318,6 +327,7 @@ impl Renderer {
             "requested": surface.is_some(),
             "active": active,
             "ground_ready": ready,
+            "last_bound_scans": draw.surface.as_ref().is_some_and(|s| s.bound_scans.load(Ordering::Relaxed)),
             "ground_albedo": {
                 "requested":self.look.compiled_features().planet_ground_albedo,
                 "scan_means_linear":self.cc0.ground_means.get(),
