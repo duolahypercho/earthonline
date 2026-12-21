@@ -79,7 +79,33 @@ impl Layout {
     pub const fn feedback(self) -> u64 { self.table() + 8 }
     pub const fn bytes(self) -> u64 { prefix_bytes(self.sets()) }
     pub const fn overhead(self) -> u64 {
-        self.bytes() + (self.feedback() + 16) * crate::bounds::FEEDBACK_SLOTS as u64 + 16
+        self.bytes() + self.readback_bytes() + 16
+    }
+
+    const fn readback_bytes(self) -> u64 {
+        (self.feedback() + 16).next_multiple_of(wgpu::MAP_ALIGNMENT)
+            * crate::bounds::FEEDBACK_SLOTS as u64
+    }
+
+    pub(crate) fn atlas_bytes(self) -> u64 {
+        3 * crate::cc0::array_bytes(vt::SIDE as u32, self.slices)
+    }
+
+    fn memory_ledger(self) -> serde_json::Value {
+        let page_bytes = 3 * crate::cc0::bc_level_bytes(vt::PITCH as u32, vt::PITCH as u32);
+        let slot_bytes = self.slots() as u64 * page_bytes;
+        let atlas_bytes = self.atlas_bytes();
+        serde_json::json!({
+            "atlas_bytes":atlas_bytes, "page_payload_bytes":page_bytes,
+            "slot_payload_capacity_bytes":slot_bytes,
+            "atlas_bytes_outside_slot_payloads":atlas_bytes - slot_bytes,
+            "pinned_payload_capacity_bytes":self.locked() as u64 * page_bytes,
+            "fine_payload_capacity_bytes":(self.slots() - self.locked()) as u64 * page_bytes,
+            "mapping_table_bytes":self.table(), "feedback_words_bytes":self.feedback(),
+            "prefix_alignment_padding_bytes":self.bytes() - self.table() - self.feedback(),
+            "prefix_bytes":self.bytes(), "readback_ring_bytes":self.readback_bytes(),
+            "readback_stamp_bytes":16, "prefix_and_readback_bytes":self.overhead()
+        })
     }
 }
 const PILOT_LAYOUT: Layout = Layout { sources: &PILOT, slices: 1, extra_level: false };
@@ -113,6 +139,32 @@ impl DeviceLimits {
         array_layers: u32::MAX, texture_side: u32::MAX,
         storage_bytes: u64::MAX, buffer_bytes: u64::MAX,
     };
+
+    fn allocation_headroom(
+        self, layout: Layout, physical_layers: usize, binding_bytes: u64, upload_budget: u64,
+    ) -> serde_json::Value {
+        let storage_limit = self.storage_bytes.min(self.buffer_bytes);
+        let upload_limit = upload_budget.min(MAX_UPLOAD);
+        let one_page = layout.table() + vt::PAGE_BYTES as u64;
+        let base_fine = (layout.slices * SLOTS).saturating_sub(layout.locked());
+        let city_floor = CITY_LAYOUT.slots() - CITY_LAYOUT.locked();
+        serde_json::json!({
+            "texture_side_limit":self.texture_side, "atlas_side":vt::SIDE,
+            "texture_side_headroom":self.texture_side.saturating_sub(vt::SIDE as u32),
+            "array_layer_limit":self.array_layers, "array_layers_used":physical_layers,
+            "array_layers_headroom":(self.array_layers as usize).saturating_sub(physical_layers),
+            "storage_binding_limit_bytes":storage_limit, "storage_binding_used_bytes":binding_bytes,
+            "storage_binding_headroom_bytes":storage_limit.saturating_sub(binding_bytes),
+            "ordinary_upload_limit_bytes":upload_limit, "page_and_table_upload_bytes":one_page,
+            "ordinary_upload_headroom_bytes":upload_limit.saturating_sub(one_page),
+            "base_fine_slots":base_fine, "city_fine_floor":city_floor,
+            "base_fine_headroom_slots":base_fine.saturating_sub(city_floor),
+            "fits_device_and_upload_limits":self.texture_side >= vt::SIDE as u32
+                && physical_layers <= self.array_layers as usize
+                && binding_bytes <= storage_limit && one_page <= upload_limit,
+            "meets_city_fine_floor":base_fine >= city_floor
+        })
+    }
 
     fn check(
         self, sources: usize, slices: usize, logical_layers: usize,
@@ -785,6 +837,38 @@ impl Residency {
         self.wanted = selected;
     }
 
+    fn demand_ledger(&self) -> serde_json::Value {
+        let mut pinned = 0;
+        for scan in self.table.chunks_exact(vt::PAGES) {
+            pinned += scan[vt::FINE..].iter().filter(|&&slot| slot != 0).count();
+        }
+        let fine = self.owners.iter().flatten().count();
+        let hot = self.owners.iter().flatten().filter(|&&id| self.hot(id)).count();
+        let mut demanded = 0;
+        let mut missing = 0;
+        let mut direct_votes = 0_u64;
+        let mut inherited_votes = 0_u64;
+        for (id, (&direct, &weight)) in self.direct.iter().zip(&self.weights).enumerate() {
+            if direct != 0 {
+                demanded += 1;
+                missing += usize::from(self.table[id] == 0);
+                direct_votes += direct;
+            }
+            inherited_votes += weight.saturating_sub(direct);
+        }
+        serde_json::json!({
+            "interest_generation":self.generation, "feedback_epoch":self.epoch,
+            "pinned_reserved":self.layout.locked(), "pinned_mapped":pinned,
+            "fine_capacity":self.owners.len(), "fine_mapped":fine,
+            "fine_free":self.owners.len() - fine, "fine_hot":hot,
+            "fine_mapped_not_hot":fine - hot,
+            "fine_direct_demand_pages":demanded, "fine_demand_pages_still_missing":missing,
+            "latest_fine_direct_votes":direct_votes, "latest_inherited_votes":inherited_votes,
+            "selected_wanted_pages":self.wanted.len(),
+            "pending_pages":self.pending.iter().filter(|&&v| v).count()
+        })
+    }
+
     fn hot(&self, id: usize) -> bool {
         self.last[id] > 0 && self.last[id] + 2 >= self.epoch
     }
@@ -1028,7 +1112,12 @@ impl Gpu {
         }).collect()
     }
 
+    pub(crate) fn layout_info(&self) -> Layout {
+        self.stream.lock().unwrap().cache.layout
+    }
+
     pub fn report(&self) -> serde_json::Value {
+        let limits = *DEVICE_LIMITS.lock().unwrap();
         let s = self.stream.lock().unwrap();
         let m = &s.cache.metrics;
         let slots = s.cache.owners.iter().flatten().count();
@@ -1049,7 +1138,19 @@ impl Gpu {
                 && !s.fallback.iter().any(|&v| v) && m.coarse as usize == layout.locked(),
             "fallback_sources":layout.sources.iter().enumerate().filter_map(|(i, name)| s.fallback[i].then_some(*name)).collect::<Vec<_>>(), "atlas_slices":layout.slices, "generation":s.cache.generation, "frames":m.frames, "views_read":s.cache.epoch,
             "samples":m.samples, "hits":m.hits, "misses":m.misses,"pressure":m.pressure,
-            "physical_bytes":3*crate::cc0::array_bytes(vt::SIDE as u32,layout.slices),"table_and_feedback_bytes":layout.overhead(),
+            "physical_bytes":layout.atlas_bytes(),"table_and_feedback_bytes":layout.overhead(),
+            "memory_ledger":layout.memory_ledger(),
+            "demand_ledger":s.cache.demand_ledger(),
+            "allocation_headroom":limits.allocation_headroom(
+                layout, s.slice as usize + layout.slices, self.buffer.size(),
+                UPLOAD_BUDGET.load(Ordering::Relaxed)),
+            "backing":{
+                "pageable_scans":s.pageable.iter().filter(|&&v| v).count(),
+                "fallback_scans":s.fallback.iter().filter(|&&v| v).count(),
+                "pending_tail_payload_bytes":s.tail.iter().map(|(_, bytes)| bytes.len()).sum::<usize>(),
+                "outstanding_reads":s.outstanding,
+                "retiring_reads":s.reader.as_ref().map_or(0, |worker| worker.retiring)
+            },
             "pinned_pages":m.coarse,"resident_fine":slots,"fine_capacity":layout.slots()-layout.locked(),
             "atlas_mip1_slots":layout.slots() - layout.slices * SLOTS,
             "atlas_mip1_resident":s.cache.owners.iter().skip(MIP_START - layout.locked()).flatten().count(),
@@ -1275,6 +1376,75 @@ impl Stream {
         m.texture_writes += u64::from(writes);
         if batch_fill { m.fill_total_us += us; }
         (bytes, writes + u32::from(count > 0))
+    }
+}
+
+#[cfg(test)]
+mod ledger_tests {
+    use super::*;
+
+    #[test]
+    fn fifty_class_memory_ledger_counts_reserved_bytes_once() {
+        static SOURCES: [&str; 50] = ["fixture"; 50];
+        let layout = Layout { sources: &SOURCES, slices: 4, extra_level: true };
+        let ledger = layout.memory_ledger();
+        assert_eq!(layout.slots(), 3_076);
+        assert_eq!(layout.locked(), 300);
+        assert_eq!(ledger["page_payload_bytes"], vt::PAGE_BYTES as u64);
+        assert_eq!(ledger["atlas_bytes"], 268_435_392_u64);
+        assert_eq!(ledger["slot_payload_capacity_bytes"], 236_236_800_u64);
+        assert_eq!(ledger["atlas_bytes_outside_slot_payloads"], 32_198_592_u64);
+        let n = |key: &str| ledger[key].as_u64().unwrap();
+        assert_eq!(n("slot_payload_capacity_bytes"),
+            n("fine_payload_capacity_bytes") + n("pinned_payload_capacity_bytes"));
+        assert_eq!(n("prefix_and_readback_bytes"),
+            n("mapping_table_bytes") + n("feedback_words_bytes")
+            + n("prefix_alignment_padding_bytes") + n("readback_ring_bytes") + n("readback_stamp_bytes"));
+        let cap = DeviceLimits {
+            array_layers: 12, texture_side: 4096, storage_bytes: 2 << 20, buffer_bytes: 4 << 20,
+        };
+        let bind = layout.bytes() + 32_000;
+        let headroom = cap.allocation_headroom(layout, 9, bind, 4 << 20);
+        assert_eq!(headroom["array_layers_headroom"], 3);
+        assert_eq!(headroom["storage_binding_headroom_bytes"], (2 << 20) - bind);
+        assert_eq!(headroom["ordinary_upload_headroom_bytes"],
+            MAX_UPLOAD - layout.table() - vt::PAGE_BYTES as u64);
+        assert_eq!(headroom["fits_device_and_upload_limits"], true);
+        let overflow = cap.allocation_headroom(layout, 13, bind, 4 << 20);
+        assert_eq!(overflow["array_layers_headroom"], 0);
+        assert_eq!(overflow["fits_device_and_upload_limits"], false);
+    }
+
+    #[test]
+    fn demand_ledger_distinguishes_old_residency_from_current_interest() {
+        let mut cache = Residency::for_layout(PILOT_LAYOUT, 3);
+        cache.table[vt::FINE] = 1;
+        cache.table[0] = (PILOT_LAYOUT.locked() + 1) as u32;
+        cache.table[1] = (PILOT_LAYOUT.locked() + 2) as u32;
+        cache.owners[0] = Some(0);
+        cache.owners[1] = Some(1);
+        cache.epoch = 5;
+        cache.last[0] = 4;
+        cache.last[1] = 1;
+        cache.direct[2] = 12;
+        cache.weights[2] = 12;
+        cache.weights[0] = 6;
+        cache.wanted.push(2);
+        cache.pending[2] = true;
+        let report = cache.demand_ledger();
+        assert_eq!(report["pinned_mapped"], 1);
+        assert_eq!(report["fine_mapped"], 2);
+        assert_eq!(report["fine_hot"], 1);
+        assert_eq!(report["fine_free"], 1);
+        assert_eq!(report["fine_demand_pages_still_missing"], 1);
+        assert_eq!(report["latest_fine_direct_votes"], 12);
+        assert_eq!(report["latest_inherited_votes"], 6);
+        cache.retire();
+        let after = cache.demand_ledger();
+        assert_eq!(after["fine_mapped"], 2);
+        assert_eq!(after["fine_hot"], 0);
+        assert_eq!(after["fine_direct_demand_pages"], 0);
+        assert_eq!(after["pending_pages"], 0);
     }
 }
 

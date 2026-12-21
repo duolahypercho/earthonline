@@ -2041,9 +2041,27 @@ fn storage(d: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer {
 
 pub const FORMATS: [wgpu::TextureFormat; 3] = [wgpu::TextureFormat::Bc7RgbaUnormSrgb, wgpu::TextureFormat::Bc5RgUnorm, wgpu::TextureFormat::Bc7RgbaUnorm];
 
-/// Bytes of a square BC array (BC7 and BC5: one byte a texel), mips to one block.
+/// BC7 and BC5 both store 16 bytes per 4-by-4 block, including partial blocks.
+pub(crate) fn bc_level_bytes(width: u32, height: u32) -> u64 {
+    u64::from(width.div_ceil(4)) * u64::from(height.div_ceil(4)) * 16
+}
+
+pub(crate) fn bc_array_mip_bytes(width: u32, height: u32, mips: u32, layers: usize) -> u64 {
+    (0..mips)
+        .map(|m| bc_level_bytes((width >> m).max(1), (height >> m).max(1)))
+        .sum::<u64>() * layers as u64
+}
+
+/// Bytes of a square BC array with the engine's mip chain down to one block.
 pub fn array_bytes(res: u32, layers: usize) -> u64 {
-    (0..ac::mip_count(res)).map(|m| ((res >> m) as u64).pow(2)).sum::<u64>() * layers as u64
+    bc_array_mip_bytes(res, res, ac::mip_count(res), layers)
+}
+
+fn texture_bc_bytes(texture: &wgpu::Texture) -> u64 {
+    bc_array_mip_bytes(
+        texture.width(), texture.height(), texture.mip_level_count(),
+        texture.depth_or_array_layers() as usize,
+    )
 }
 
 impl Cc0Gpu {
@@ -2135,8 +2153,68 @@ impl Cc0Gpu {
             "requested":crate::pbr_pipeline::virtual_texturing(), "compiled":vt::enabled(),
             "active":self.active_vt().is_some(),
             "registration":vt::registration_report(),
-            "cache":self.res.get().and_then(|r| r.vt.as_ref()).map(vt::Gpu::report)
+            "cache":self.res.get().and_then(|r| r.vt.as_ref()).map(vt::Gpu::report),
+            "allocation_ledger":self.virtual_allocation_ledger()
         })
+    }
+
+    fn virtual_allocation_ledger(&self) -> serde_json::Value {
+        let logical = material_layers();
+        let mut backing = [0_usize; 6];
+        let mut full_4k = 0;
+        for layer in 0..logical {
+            let status = self.material_layer_status(layer as u32);
+            let kind = match status.source {
+                LayerSource::Unavailable => 0,
+                LayerSource::Full => 1,
+                LayerSource::StreamTail => 2,
+                LayerSource::Virtual => 3,
+                LayerSource::VirtualPinnedOnly => 4,
+                LayerSource::Neutral => 5,
+            };
+            backing[kind] += 1;
+            if status.source == LayerSource::Full && status.resolution == Some(4096) {
+                full_4k += 1;
+            }
+        }
+        let dummy_bytes = self.vt_dummy.as_ref().map_or(0, |buffer| buffer.size());
+        let mut report = serde_json::json!({
+            "logical_material_layers":logical, "attached":self.attached(),
+            "backing":{
+                "unavailable":backing[0], "full":backing[1], "full_4k":full_4k,
+                "stream_tail":backing[2], "virtual_pageable":backing[3],
+                "virtual_pinned_only":backing[4], "neutral":backing[5]
+            },
+            "vt_dummy_buffer_bytes":dummy_bytes,
+            "payload_estimate_excludes_driver_overhead_and_shared_placeholders":true
+        });
+        if let Some(r) = self.res.get() {
+            let texture = &r.mat[0];
+            let physical = texture.depth_or_array_layers() as usize;
+            let layout = r.vt.as_ref().map(vt::Gpu::layout_info);
+            let atlas_slices = layout.map_or(0, |layout| layout.slices);
+            let material_bytes: u64 = r.mat.iter().map(texture_bc_bytes).sum();
+            let atlas_bytes = layout.map_or(0, |layout| layout.atlas_bytes());
+            let decal_bytes: u64 = r.decal.iter().map(texture_bc_bytes).sum();
+            let tables = r.mats.size() + r.layers.size() + r.grid.size() + r.decals.size();
+            let vt_prefix = layout.map_or(0, |layout| layout.bytes());
+            let ring_and_stamp = layout.map_or(0, |layout| layout.overhead() - layout.bytes());
+            report["attached_estimate"] = serde_json::json!({
+                "material_map_side":texture.width(), "material_mips":texture.mip_level_count(),
+                "ordinary_slices":physical - atlas_slices, "atlas_slices":atlas_slices,
+                "ordinary_material_bytes":material_bytes - atlas_bytes,
+                "atlas_bytes":atlas_bytes, "material_array_bytes":material_bytes,
+                "full_logical_material_array_bytes":3 * bc_array_mip_bytes(
+                    texture.width(), texture.height(), texture.mip_level_count(), logical),
+                "decal_array_bytes":decal_bytes,
+                "ordinary_table_buffer_bytes":tables - vt_prefix, "vt_prefix_bytes":vt_prefix,
+                "table_buffer_bytes_including_vt_prefix":tables,
+                "vt_feedback_readback_and_stamp_bytes":ring_and_stamp,
+                "estimated_total_bytes":material_bytes + decal_bytes + tables + ring_and_stamp + dummy_bytes,
+                "existing_tracked_bytes":self.bytes.load(Ordering::Relaxed)
+            });
+        }
+        report
     }
 
     pub fn retire_virtual_interest(&self) {
@@ -2416,6 +2494,14 @@ pub fn set_writes(kind: ac::SetKind, layer: u32, set: &mut ac::CookedSet) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bc_estimate_rounds_partial_blocks_and_layers() {
+        assert_eq!(bc_level_bytes(1, 1), 16);
+        assert_eq!(bc_level_bytes(5, 7), 64);
+        assert_eq!(bc_array_mip_bytes(5, 7, 3, 2), 192);
+        assert_eq!(array_bytes(4096, 1), 22_369_616);
+    }
 
     #[test]
     fn regional_roof_laps_mark_only_the_membrane_kit_finish() {
