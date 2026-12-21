@@ -75,6 +75,7 @@ fn lf_normal(px: vec2<i32>, p: vec3<f32>) -> vec3<f32> {
     if (dot(n, -p) < 0.0) {
         n = -n;
     }
+    // lf:valid-normal
     return n;
 }
 

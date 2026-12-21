@@ -19,6 +19,7 @@ mod evidence;
 #[cfg(test)]
 mod sampling;
 mod support;
+mod posed;
 
 use crate::rt_scene::RtScene;
 use std::sync::Mutex;
@@ -44,6 +45,7 @@ fn feed_share() -> f32 {
 const RECEIVERS_ON: &str = "--light-field-receivers";
 const RECEIVERS_OFF: &str = "--no-light-field-receivers";
 pub const RECEIVER_SWITCHES: [&str; 2] = [RECEIVERS_ON, RECEIVERS_OFF];
+pub const POSED_SWITCHES: [&str; 2] = ["--light-field-posed-receivers", "--no-light-field-posed-receivers"];
 pub const PHASE_SWITCHES: [&str; 2] = ["--lf-phase-correct", "--no-lf-phase-correct"];
 
 fn receiver_requested(raw: &[String]) -> bool {
@@ -69,7 +71,9 @@ fn feed_extent(alloc: (u32, u32), active: Option<(u32, u32)>) -> [u32; 4] {
 /// Full shader source (ray-query extension + look common + rt_scene + the cache's sampler at
 /// group 2 + light_field).
 pub fn shader_source() -> String {
-    compose(receiver_active())
+    let guard = receiver_active();
+    let base = compose(guard);
+    if posed::active(guard, crate::rt_gi::process_args()) { posed::specialize(base) } else { base }
 }
 
 fn compose(guard: bool) -> String {
@@ -108,6 +112,7 @@ pub struct LightField {
     feed: wgpu::ComputePipeline,
     share: f32,
     receiver_guard: bool,
+    posed_receivers: bool,
     record: bool,
     support: Option<support::Buffers>,
     support_unavailable: Option<&'static str>,
@@ -118,6 +123,10 @@ impl crate::Renderer {
     /// True when the forward field pipeline was built with receiver bias.
     pub fn light_field_receiver_guard(&self) -> bool {
         self.light_field.as_ref().is_some_and(|field| field.receiver_guard)
+    }
+
+    pub fn light_field_posed_receivers(&self) -> bool {
+        self.light_field.as_ref().is_some_and(|field| field.posed_receivers)
     }
 }
 
@@ -180,6 +189,7 @@ impl LightField {
             feed,
             share: feed_share(),
             receiver_guard: receiver_active(),
+            posed_receivers: posed::active(receiver_active(), crate::rt_gi::process_args()),
             record,
             support, support_unavailable,
             state: Mutex::new(State { src: None, frame_bg: None, frames: 0, evidence: None, candidate_contact: None, support_uv: None, support_winner: None, skipped: Some("no_frame") }),
@@ -401,6 +411,38 @@ mod tests {
                         }
                     });
                 }
+            }
+        });
+    }
+
+    #[test]
+    fn light_field_pose_validates_with_probes_and_without_recorders() {
+        crate::radiance_cache::with_lumen_radiance_cache(true, || {
+            for f in [on(false, false), ShaderFeatures {
+                source_lighting: true, interior_pbr: true, physical_materials: true,
+                rt_reflect: true, rt_interior_emitters: true, ..on(true, true)
+            }] {
+                with_shader_features(f, || {
+                    let base = posed::specialize(compose(true));
+                    let timed = base.replace("// lf-proof: ", "");
+                    for source in [base, support::compose_support(timed.clone(), true, false),
+                        support::compose_support(timed, true, true)] {
+                        let m = validate(&source, "posed light field");
+                        #[cfg(target_os = "macos")]
+                        {
+                            use wgpu::naga;
+                            let info = naga::valid::Validator::new(
+                                naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()
+                            ).validate(&m).unwrap();
+                            let opts = naga::back::msl::Options { lang_version: (2, 4), ..Default::default() };
+                            let (_, translation) = naga::back::msl::write_string(&m, &info, &opts, &Default::default()).unwrap();
+                            let entry = m.entry_points.iter().position(|e| e.name == "lf_feed").unwrap();
+                            assert!(translation.entry_point_names[entry].is_ok());
+                        }
+                        #[cfg(not(target_os = "macos"))]
+                        let _ = m;
+                    }
+                });
             }
         });
     }

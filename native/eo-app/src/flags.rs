@@ -279,6 +279,10 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
         json!(["--light-field", "--lumen-radiance-cache", "--radiance-cache", "--rt-gi", "ray queries"]);
     status["launch_switches"]["light-field-receivers"]["specialized"] =
         json!(renderer.light_field_receiver_guard());
+    status["launch_switches"]["light-field-posed-receivers"]["requires"] =
+        json!(["--light-field-receivers", "--light-field", "--lumen-radiance-cache", "posed RT skin geometry"]);
+    status["launch_switches"]["light-field-posed-receivers"]["specialized"] =
+        json!(renderer.light_field_posed_receivers());
     status["launch_switches"]["lf-phase-correct"]["requires"] =
         json!(["--light-field", "--radiance-cache", "--rt-gi", "ray queries"]);
     status["launch_switches"]["lf-phase-correct"]["specialized"] =

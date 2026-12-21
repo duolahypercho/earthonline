@@ -305,6 +305,9 @@ impl Samples {
             let weight = number(row[12])?;
             ensure!(depth >= 0. && confidence >= 0. && weight >= 0. && (status == 1) == (depth == 0.),
                     "invalid LF support receiver");
+            // Per-corner masks in the two spare words preserve the original
+            // intersected triangle even when the remainder is unoccluded.
+            ensure!(row[14] >> 24 == 0 && row[15] & !row[14] == 0, "invalid LF retry masks");
             let mut cascades = Vec::new();
             let mut published = 0;
             let mut connected = 0;
@@ -321,8 +324,11 @@ impl Samples {
                 for tap in 0..8 {
                     let b = TAP_BASE + (c * 8 + tap) * TAP_WORDS;
                     let tr = &row[b..b + TAP_WORDS];
+                    let bit = 1u32 << (8 * c + tap);
+                    let retraced = row[14] & bit != 0;
+                    let stopped = row[15] & bit != 0;
                     if matches!(ch[0], 0 | 1 | 2) {
-                        ensure!(tr[0] == 0, "unexpected LF support corner");
+                        ensure!(tr[0] == 0 && !retraced, "unexpected LF support corner");
                         continue;
                     }
                     let stage = match tr[0] {
@@ -333,8 +339,9 @@ impl Samples {
                     counts[(tr[0] - 1) as usize] += 1;
                     let query = tr[9];
                     let hit = tr[10];
+                    let blocked = if retraced { stopped } else { hit != 0 };
                     ensure!(query <= 2 && hit <= 2 && (tr[0] == 1) == (query == 0)
-                            && (tr[0] == 2) == (hit != 0) && (hit == 0 || query == 1),
+                            && (tr[0] == 2) == blocked && (hit == 0 || query == 1),
                             "inconsistent LF support ray");
                     let span = number(tr[7])?;
                     let t = number(tr[8])?;
@@ -357,10 +364,29 @@ impl Samples {
                         "admitted_weight": number(tr[6])?, "query": query,
                         "span_m": span, "blocker": blocker,
                     });
+                    if retraced {
+                        let skins = crate::rt_match::SKIN_GEO_FIRST..crate::rt_scene::DYN_GEO_CAP;
+                        ensure!(hit == 1 && tr[13] == 0 && tr[16] == crate::rt_scene::RT_DYN_KIND_PERSON
+                            && skins.contains(&(tr[15] as usize)) && t > 0. && t <= 0.012
+                            && f32::from_bits(t.to_bits() + 1) < span && tr[18] == 1 && number(tr[17])? > 0.,
+                            "invalid LF posed receiver retry");
+                        let first_hit = tap_report["blocker"].take();
+                        tap_report["pose_retry"] = json!({
+                            "first_hit": first_hit, "remaining_blocked": stopped,
+                            "start_m": f32::from_bits(t.to_bits() + 1)
+                        });
+                    }
                     if let Some((key, side)) = exit {
                         let b = EXIT_HEAD + (c * 8 + tap) * EXIT_TAP;
                         if query == 1 {
-                            tap_report["exit_probe"] = exit_ray(key, tr, &side[b..b + EXIT_TAP])?;
+                            let recorded = exit_ray(key, tr, &side[b..b + EXIT_TAP])?;
+                            if retraced && recorded["player_hit"] == true {
+                                let second = recorded["continuation"].get("hit")
+                                    .ok_or_else(|| anyhow::anyhow!("missing LF exit continuation"))?;
+                                ensure!(stopped == !second.is_null(), "LF receiver and exit continuation disagree");
+                                tap_report["blocker"] = second.clone();
+                            }
+                            tap_report["exit_probe"] = recorded;
                         } else {
                             ensure!(side[b] == 0, "unexpected LF exit query");
                         }
@@ -425,7 +451,7 @@ impl Samples {
 
 const DIAG_WGSL: &str = include_str!("support.wgsl");
 
-fn one(s: &mut String, old: &str, new: &str) {
+pub(super) fn one(s: &mut String, old: &str, new: &str) {
     assert_eq!(s.matches(old).count(), 1, "LF support shader source drift: {old}");
     *s = s.replacen(old, new, 1);
 }
@@ -436,7 +462,7 @@ pub(super) fn shader_source(s: String, guard: bool) -> String {
     compose_support(s, guard, exit_enabled())
 }
 
-fn compose_support(mut s: String, guard: bool, exit: bool) -> String {
+pub(super) fn compose_support(mut s: String, guard: bool, exit: bool) -> String {
     one(&mut s, "// lc:member", "lf_support_owner: vec4u, lf_support_extra: vec4u, lf_support_facing_valid: bool,");
     one(&mut s, "// lc:owner", r#"
     if (lf_support_row != LF_SUPPORT_NO) {
@@ -469,8 +495,17 @@ fn compose_support(mut s: String, guard: bool, exit: bool) -> String {
     one(&mut s, "r.t = t_w;\n                if (t_w < distance_only_before)",
         "r.t = t_w;\n                if (lf_support_row != LF_SUPPORT_NO) { r.lf_support_extra.x = 2u; }\n                if (t_w < distance_only_before)");
     one(&mut s, "if(span<=1e-5){return true;}", "if(span<=1e-5){lf_support_empty_ray(span);return true;}");
-    one(&mut s, "return !rt_hit_ex(origin,delta/span,1e-5,span,false,span+1.).hit;",
-        "let blocker = rt_hit_ex(origin,delta/span,1e-5,span,false,span+1.); lf_support_ray(span, blocker); return !blocker.hit;");
+    if s.contains(super::posed::PRIMARY) {
+        one(&mut s, super::posed::PRIMARY, "lf_support_ray(span, blocker);");
+        one(&mut s, super::posed::RETRY, r#"if (lf_support_tap != LF_SUPPORT_NO) {
+            let i = (lf_support_tap - lf_support_row - LF_SUPPORT_TAP_BASE) / LF_SUPPORT_TAP_WORDS;
+            lf_support_output[lf_support_row + 14u] |= 1u << i;
+            if (beyond.hit) { lf_support_output[lf_support_row + 15u] |= 1u << i; }
+        }"#);
+    } else {
+        one(&mut s, "return !rt_hit_ex(origin,delta/span,1e-5,span,false,span+1.).hit;",
+            "let blocker = rt_hit_ex(origin,delta/span,1e-5,span,false,span+1.); lf_support_ray(span, blocker); return !blocker.hit;");
+    }
     one(&mut s, "if (!(os.w>0.)) {return vec4f(0.);}",
         "if (!(os.w>0.)) {lf_support_cascade(c,1u,0.,0.,0.,0.,0.);return vec4f(0.);}");
     one(&mut s, "if (coverage<=0.) {return vec4f(0.);}",
@@ -589,6 +624,27 @@ mod tests {
         assert_eq!(r["samples"][0]["cascades"][0]["taps"][1]["blocker"]["instance_index"], 123);
         assert!(samples.report(&bytes(&words), 8, &[[0.5,0.5]], &producer).is_err());
         assert!(r.get("exit_probe").is_none());
+        let mut retry = words.clone();
+        retry[14] = 1 << 1;
+        retry[blocked] = 5;
+        retry[blocked+8] = 0.001f32.to_bits();
+        retry[blocked+15] = crate::rt_match::SKIN_GEO_FIRST as u32;
+        retry[blocked+16] = crate::rt_scene::RT_DYN_KIND_PERSON;
+        retry[blocked+17] = 0.8f32.to_bits();
+        retry[blocked+18] = 1;
+        let clear = samples.report(&bytes(&retry), 7, &[[0.5,0.5]], &producer).unwrap();
+        let tap = &clear["samples"][0]["cascades"][0]["taps"][1];
+        assert_eq!(tap["pose_retry"]["first_hit"]["instance_index"], 123);
+        assert!(tap["blocker"].is_null());
+        assert_eq!(clear["samples"][0]["connected"], 2);
+        retry[15] = retry[14];
+        assert!(samples.report(&bytes(&retry), 7, &[[0.5,0.5]], &producer).is_err());
+        retry[blocked] = 2;
+        let stopped = samples.report(&bytes(&retry), 7, &[[0.5,0.5]], &producer).unwrap();
+        assert_eq!(stopped["samples"][0]["connected"], 1);
+        assert_eq!(stopped["samples"][0]["cascades"][0]["taps"][1]["pose_retry"]["remaining_blocked"], true);
+        retry[14] = 0;
+        assert!(samples.report(&bytes(&retry), 7, &[[0.5,0.5]], &producer).is_err());
         words[blocked + 10] = 0;
         assert!(samples.report(&bytes(&words), 7, &[[0.5,0.5]], &producer).is_err());
     }

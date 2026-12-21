@@ -428,6 +428,7 @@ pub const NOT_REBUILT: &[(&str, &[&str])] = &[
     ("lumen/radiance_interpolation.wgsl", &["the light field"]),
     ("light_field.wgsl", &["the light field"]),
     ("light_field/support.wgsl", &["the compiled light field support recorder"]),
+    ("light_field/posed.wgsl", &["the compiled light field receiver test"]),
     ("virtual_shadow.wgsl", &["the virtual shadow page cache"]),
     ("virtual_shadow_cull.wgsl", &["virtual shadow caster culling"]),
     ("rt_skin.wgsl", &["the scene's skinned acceleration structures"]),
