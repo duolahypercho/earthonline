@@ -317,7 +317,9 @@ fn rt_player_lod_ordinary_subject_never_claims_live_palette() {
     let p = super::tests::choose(&src, &layout, &cands)[2];
     let sample = Sample { stamp: Stamp::default(), rt_frame: 12, meshes: [2, 3],
         source: src.player.unwrap(), body: cands[2], trace: Some(p) };
-    let words = [(3 << 23) | (1 << 21), 0, 0, 0, 0, p.key.index_count, 1, 0, 0, 0];
+    let mut words = [0u32; 11];
+    words[0] = (3 << 23) | (1 << 21);
+    words[6..].copy_from_slice(&[p.key.index_count, 1, p.key.first_index, 0, 0]);
     let r = sample.decode(words, bytemuck::cast_slice(&[2u32 | (1 << 28)]));
     assert_eq!(r["model"], 0);
     assert_eq!(r["camera"]["mesh"], 3);
