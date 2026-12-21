@@ -45,6 +45,10 @@ struct Stroke {
 // Way ID, closed metric outline, supporting OSM centreline IDs, inferred finish.
 type Asphalt<'a> = (u64, &'a [[f64; 2]], &'a [u64], bool);
 
+// A closed outline explicitly tagged as asphalt surface parking by the
+// package loader. The way itself is the source. It has no road evidence.
+type Parking<'a> = (u64, &'a [[f64; 2]]);
+
 // Multipolygon relation, member way, inner role and closed metric outline.
 type Exclusion<'a> = (u64, u64, bool, &'a [[f64; 2]]);
 
@@ -52,6 +56,7 @@ pub(super) struct Paths {
     bytes: Vec<u8>,
     ways: Vec<u64>,
     asphalt: Vec<u64>,
+    parking: Vec<u64>,
     inferred: Vec<u64>,
     masks: Vec<(u64, u64, bool)>,
     sources: Vec<u64>,
@@ -114,6 +119,53 @@ fn outside(a: &[[f64; 2]], b: &[[f64; 2]]) -> bool {
     true
 }
 
+// The parking survey admits simple, isolated ways only. Unlike adjoining
+// road outlines they cannot own a common endpoint, edge or interior.
+fn isolated(a: &[[f64; 2]], b: &[[f64; 2]]) -> bool {
+    !a.iter().any(|p| b.contains(p)) && outside(a, b) && outside(b, a)
+}
+
+fn simple_lot(ring: &[[f64; 2]]) -> bool {
+    use glam::DVec2;
+    if !(4..=256).contains(&ring.len())
+        || ring.first() != ring.last()
+        || ring.iter().flatten().any(|v| !v.is_finite() || v.abs() > 4096.)
+    {
+        return false;
+    }
+    let count = ring.len() - 1;
+    for (i, edge) in ring.windows(2).enumerate() {
+        let p = DVec2::from_array(edge[0]);
+        let q = DVec2::from_array(edge[1]);
+        let pq = q - p;
+        if pq.length_squared() < 1e-6 {
+            return false;
+        }
+        for (j, other) in ring.windows(2).enumerate() {
+            if i == j || i == (j + 1) % count {
+                continue;
+            }
+            // Every vertex must clear every nonincident edge, including
+            // a reversal along a neighbouring segment. One millimetre is
+            // larger than the f32 endpoint uncertainty over this chart.
+            let c = DVec2::from_array(other[0]);
+            let d = DVec2::from_array(other[1]);
+            let cd = d - c;
+            if cd.length_squared() < 1e-6 {
+                return false;
+            }
+            let t = ((p - c).dot(cd) / cd.length_squared()).clamp(0., 1.);
+            if p.distance_squared(c + cd * t) < 1e-6
+                || (pq.perp_dot(c - p) * pq.perp_dot(d - p) < 0.
+                    && cd.perp_dot(p - c) * cd.perp_dot(q - c) < 0.)
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 impl Paths {
     #[cfg(test)]
     fn new(frame: LocalFrame, survey: LocalFrame, paths: Vec<SurveyedPath<'_>>) -> Option<Self> {
@@ -138,12 +190,35 @@ impl Paths {
         exclusions: &[Exclusion<'_>],
     ) -> Option<Self> {
         if !areas.is_empty()
-            && let Some(grid) = Self::pack(frame, survey, paths, areas, exclusions)
+            && let Some(grid) = Self::pack(frame, survey, paths, areas, exclusions, &[])
         {
             return Some(grid);
         }
         // An invalid or over-budget outline cannot evict measured paths.
-        Self::pack(frame, survey, paths, &[], &[])
+        Self::pack(frame, survey, paths, &[], &[], &[])
+    }
+
+    fn with_parking(
+        frame: LocalFrame,
+        survey: LocalFrame,
+        paths: &[SurveyedPath<'_>],
+        areas: &[Asphalt<'_>],
+        exclusions: &[Exclusion<'_>],
+        parking: &[Parking<'_>],
+    ) -> Option<Self> {
+        // Adding a distant outline can change cell size and occupancy.
+        // Establish baseline admission independently. Neither a failed
+        // road survey nor a rejected lot may displace an existing finish.
+        let base = Self::with_masks(frame, survey, paths, areas, exclusions);
+        if parking.is_empty()
+            || areas.len() + parking.len() > 32
+            || (!paths.is_empty() && base.is_none())
+            || base.as_ref().map_or(0, |p| p.asphalt.len()) != areas.len()
+            || base.as_ref().map_or(0, |p| p.masks.len()) != exclusions.len()
+        {
+            return base;
+        }
+        Self::pack(frame, survey, paths, areas, exclusions, parking).or(base)
     }
 
     fn pack(
@@ -152,9 +227,10 @@ impl Paths {
         paths: &[SurveyedPath<'_>],
         areas: &[Asphalt<'_>],
         exclusions: &[Exclusion<'_>],
+        parking: &[Parking<'_>],
     ) -> Option<Self> {
-        if (paths.is_empty() && areas.is_empty())
-            || paths.len() + areas.len() + exclusions.len() > MAX_SEGMENTS
+        if (paths.is_empty() && areas.is_empty() && parking.is_empty())
+            || paths.len() + areas.len() + exclusions.len() + parking.len() > MAX_SEGMENTS
         {
             return None;
         }
@@ -313,6 +389,47 @@ impl Paths {
                 ));
             }
         }
+        // Base rings have already been bounded. Append only disjoint
+        // pavement. The shader can now use the identical winding, linear
+        // path priority, physical atlas and exclusion test for both uses.
+        let mut lots = Vec::with_capacity(parking.len());
+        for (i, &(key, ring)) in parking.iter().enumerate() {
+            if key == 0
+                || lots.last().is_some_and(|&prev| prev >= key)
+                || paths.iter().any(|p| p.key == key)
+                || asphalt.binary_search(&key).is_ok()
+                || sources.contains(&key)
+                || masks.iter().any(|&(_, way, _)| way == key)
+                || !simple_lot(ring)
+            {
+                return None;
+            }
+            remaining = remaining.checked_sub(ring.len() - 1)?;
+            if areas.iter().any(|&(_, other, _, _)| !isolated(ring, other))
+                || exclusions.iter().any(|&(_, _, _, other)| !isolated(ring, other))
+                || parking[..i].iter().any(|&(_, other)| !isolated(ring, other))
+            {
+                return None;
+            }
+            let twice_area = ring
+                .windows(2)
+                .map(|p| p[0][0] * p[1][1] - p[1][0] * p[0][1])
+                .sum::<f64>();
+            if twice_area.abs() < 1e-6 {
+                return None;
+            }
+            let winding = twice_area.signum() as f32;
+            for edge in ring.windows(2) {
+                boundaries.push((
+                    Vec2::from_array(edge[0].map(|v| v as f32)),
+                    Vec2::from_array(edge[1].map(|v| v as f32)),
+                    winding,
+                    0.,
+                ));
+            }
+            lots.push(key);
+            finishes |= 1 << PathFinish::Asphalt as u32;
+        }
         for (a, b, winding, mask) in boundaries {
             let l2 = (b - a).length_squared();
             if !a.is_finite()
@@ -381,6 +498,7 @@ impl Paths {
             ways,
             segments,
             asphalt,
+            parking: lots,
             inferred,
             masks,
             sources,
@@ -393,6 +511,7 @@ impl Paths {
         self.bytes.len()
             + size_of_val(&self.ways[..])
             + size_of_val(&self.asphalt[..])
+            + size_of_val(&self.parking[..])
             + size_of_val(&self.inferred[..])
             + size_of_val(&self.masks[..])
             + size_of_val(&self.sources[..])
@@ -464,6 +583,7 @@ impl Paths {
         serde_json::json!({
             "ways": self.ways, "segments": self.segments,
             "asphalt_areas": self.asphalt,
+            "asphalt_parking": self.parking,
             "asphalt_exclusion_rings": self.masks,
             "asphalt_inferred_from_centrelines": self.inferred,
             "asphalt_centreline_ids": self.sources,
@@ -509,8 +629,23 @@ impl Bindings {
         })
     }
 
+    pub(in crate::planet) fn query_buffer(&self) -> &wgpu::Buffer {
+        &self.buffer
+    }
+
+    pub(in crate::planet) fn layer_ids(renderer: &crate::Renderer) -> [i32; 4] {
+        if !renderer.cc0.is_on() {
+            return [-1; 4];
+        }
+        SCANS.map(|name| {
+            cc0::layer_of(name)
+                .filter(|&id| renderer.cc0.material_layer_status(id).ready())
+                .map_or(-1, |id| id as i32)
+        })
+    }
+
     pub(super) fn gpu_bytes(&self) -> u64 {
-        self.buffer.size() + 16 + 16 * u64::from(self.ready.get().is_some())
+        self.query_buffer().size() + 16 + 16 * u64::from(self.ready.get().is_some())
     }
 
     pub(super) fn bind(&self, pass: &mut wgpu::RenderPass<'_>, renderer: &crate::Renderer) {
@@ -518,12 +653,8 @@ impl Bindings {
         // After publication the renderer's material receipts are immutable.
         let group = if renderer.cc0.is_on() {
             self.ready.get_or_init(|| {
-                let ids = SCANS.map(|name| {
-                    cc0::layer_of(name)
-                        .filter(|&id| renderer.cc0.material_layer_status(id).ready())
-                        .map_or(-1, |id| id as i32)
-                });
-                Self::group(&renderer.look.device, &self.layout, &self.buffer, ids)
+                let ids = Self::layer_ids(renderer);
+                Self::group(&renderer.look.device, &self.layout, self.query_buffer(), ids)
             })
         } else {
             &self.fallback
@@ -554,18 +685,42 @@ impl Scene {
     /// Masks are validated by the regional loader. Each relation starts
     /// with an outer member followed by its disjoint inner rings.
     pub fn with_surveyed_finishes_and_masks(
+        self,
+        survey: LocalFrame,
+        paths: Vec<SurveyedPath<'_>>,
+        areas: Vec<(u64, &[[f64; 2]], &[u64], bool)>,
+        masks: Vec<(u64, u64, bool, &[[f64; 2]])>,
+    ) -> Self {
+        self.with_surveyed_finishes_masks_and_parking(survey, paths, areas, masks, Vec::new())
+    }
+
+    /// Parking comes last in the grid budget. The caller certifies explicit
+    /// on-grade asphalt parking ways in strictly increasing ID order, with
+    /// closed east/south rings in the same metre survey as the road outlines.
+    pub fn with_surveyed_finishes_masks_and_parking(
         mut self,
         survey: LocalFrame,
         mut paths: Vec<SurveyedPath<'_>>,
         areas: Vec<(u64, &[[f64; 2]], &[u64], bool)>,
         masks: Vec<(u64, u64, bool, &[[f64; 2]])>,
+        parking: Vec<(u64, &[[f64; 2]])>,
     ) -> Self {
         if let Some(surface) = &mut self.surface {
             paths.sort_unstable_by_key(|p| p.key);
             surface.paths_requested = paths.len();
-            surface.paths = Paths::with_masks(self.frame, survey, &paths, &areas, &masks);
+            surface.paths = Paths::with_parking(
+                self.frame, survey, &paths, &areas, &masks, &parking,
+            );
         }
         self
+    }
+
+    /// Accepted parking ways, independent of backing readiness and visibility.
+    pub fn surveyed_asphalt_parking(&self) -> &[u64] {
+        self.surface
+            .as_ref()
+            .and_then(|s| s.paths.as_ref())
+            .map_or(&[], |p| p.parking.as_slice())
     }
 
     pub fn surveyed_asphalt_areas(&self) -> &[u64] {
@@ -583,9 +738,17 @@ impl Scene {
     }
 }
 
-pub(super) fn shader() -> String {
+/// Bind the same read-only grid as ground_paths. Callers supply their own
+/// binding declarations and the active IDs. No textures or feedback here.
+pub(super) fn query_shader() -> String {
     let cells = SIDE * SIDE;
     let mut src = format!("\nconst PATH_SIDE = {SIDE}u;\nconst PATH_CELLS = {cells}u;\n");
+    src.push_str(crate::wgsl!("paths_query.wgsl"));
+    src
+}
+
+pub(super) fn shader() -> String {
+    let mut src = query_shader();
     src.push_str(crate::wgsl!("paths.wgsl"));
     src
 }
@@ -789,6 +952,143 @@ mod tests {
         let full = Paths::with_areas(f, f, &busy, rings).unwrap();
         assert!(full.asphalt.is_empty());
         assert_eq!(full.ways.len(), MAX_PER_CELL);
+    }
+
+    #[test]
+    fn surveyed_parking_keeps_explicit_identity_across_cells_without_road_evidence() {
+        let f = frame(149.1);
+        let next = frame(149.102);
+        let lot = [
+            [0., 0.], [0., 40.], [20., 40.], [20., 20.],
+            [40., 20.], [40., 0.], [0., 0.],
+        ];
+        let parking: &[Parking<'_>] = &[(7, &lot)];
+        let grid = Paths::with_parking(next, f, &[], &[], &[], parking).unwrap();
+        assert_eq!(grid.parking, [7]);
+        assert!(grid.asphalt.is_empty() && grid.inferred.is_empty());
+        assert!(grid.sources.is_empty() && grid.offsets.is_empty());
+        assert_eq!(grid.finishes, 1 << PathFinish::Asphalt as u32);
+        assert!(grid.bytes.len() <= 48 + 8 * SIDE * SIDE + size_of::<Stroke>() * MAX_REFS);
+
+        // Exercise the packed cell spans and the same half-open ray test as
+        // the shader. A vertex tie at y=20 must not fill the concavity.
+        let covered = |x: f32, y: f32| {
+            let bytes = &grid.bytes;
+            let [ox, oy, inv, _]: [f32; 4] = bytemuck::pod_read_unaligned(&bytes[32..48]);
+            let cell = ((Vec2::new(x, y) - Vec2::new(ox, oy)) * inv).floor().as_uvec2();
+            let addr = 48 + 8 * (cell.y as usize * SIDE + cell.x as usize);
+            let [start, count]: [u32; 2] = bytemuck::pod_read_unaligned(&bytes[addr..addr + 8]);
+            let mut winding = 0.;
+            for i in start..start + count {
+                let at = 48 + 8 * SIDE * SIDE + i as usize * 32;
+                let s: Stroke = bytemuck::pod_read_unaligned(&bytes[at..at + 32]);
+                let [a, b, c, d] = s.ends;
+                assert_eq!(s.data[2], 0.);
+                if (b > y) != (d > y) && a + (c - a) * (y - b) / (d - b) > x {
+                    winding += s.data[3] * (d - b).signum();
+                }
+            }
+            winding != 0.
+        };
+        for x in 1..48 {
+            assert_eq!(covered(x as f32, 8.), x < 40);
+            assert_eq!(covered(x as f32, 20.), x < 20);
+            assert_eq!(covered(x as f32, 31.), x < 20);
+        }
+    }
+
+    #[test]
+    fn surveyed_parking_declines_ambiguous_rings_without_evicting_base() {
+        let f = frame(149.1);
+        let road = [[0., 0.], [10., 0.], [10., 10.], [0., 10.], [0., 0.]];
+        let mask = [[3., 4.], [14., 4.], [14., 6.], [3., 6.], [3., 4.]];
+        let lot = [[20., 0.], [30., 0.], [30., 10.], [20., 10.], [20., 0.]];
+        let pts = [[0., 1.], [40., 1.]];
+        let paths = [line(1, &pts)];
+        let roads: &[Asphalt<'_>] = &[(2, &road, &[3], true)];
+        let masks: &[Exclusion<'_>] = &[(50, 4, false, &mask)];
+        let base = Paths::with_masks(f, f, &paths, roads, masks).unwrap();
+        let combine = |lots: &[Parking<'_>]| {
+            Paths::with_parking(f, f, &paths, roads, masks, lots).unwrap()
+        };
+        let both = combine(&[(5, &lot)]);
+        assert_eq!(both.parking, [5]);
+        assert_eq!(both.asphalt, [2]);
+        assert_eq!(both.sources, [3]);
+        assert_eq!(both.offsets, [1]);
+        assert_eq!(both.masks, base.masks);
+        assert!(sample(&both, Vec2::new(25., 1.)) > 0.99);
+        let decline = |lots: &[Parking<'_>]| {
+            let grid = combine(lots);
+            assert_eq!(grid.bytes, base.bytes);
+            assert_eq!(grid.ways, base.ways);
+            assert_eq!(grid.sources, base.sources);
+            assert_eq!(grid.masks, base.masks);
+            assert!(grid.parking.is_empty());
+        };
+        for key in 0..=4 {
+            decline(&[(key, &lot)]);
+        }
+        let separated = [[50., 1.], [55., 1.], [50., 5.], [50., 1.]];
+        decline(&[(5, &lot), (5, &separated)]);
+        decline(&[(6, &lot), (5, &separated)]);
+        decline(&[(5, &lot), (6, &lot)]);
+        decline(&[(5, &lot), (6, &[[21., 1.], [24., 1.], [21., 4.], [21., 1.]])]);
+        decline(&[(5, &road)]);
+        decline(&[(5, &[[10., 0.], [17., 0.], [10., 10.], [10., 0.]])]);
+        decline(&[(5, &[[11., 5.], [12., 5.], [12., 9.], [11., 5.]])]);
+        decline(&[(5, &lot[..4])]);
+        // Nonzero signed area with a true crossing, reversal and a sub-mm edge.
+        decline(&[(5, &[[20., 0.], [31., 10.], [20., 10.], [29., 0.], [20., 0.]])]);
+        decline(&[(5, &[[20., 0.], [30., 0.], [24., 0.], [24., 5.], [20., 0.]])]);
+        for bad in [20.0001, f64::NAN, f64::INFINITY, 4097.] {
+            decline(&[(5, &[[20., 0.], [bad, 0.], [20., 7.], [20., 0.]])]);
+        }
+    }
+
+    #[test]
+    fn surveyed_parking_declines_overflow_without_repacking_roads() {
+        let f = frame(149.1);
+        let pts = [[0., 2.], [40., 2.]];
+        let paths = (0..MAX_PER_CELL - 4)
+            .map(|i| line(i as u64 + 100, &pts))
+            .collect::<Vec<_>>();
+        let road = [[0., 0.], [6., 0.], [6., 4.], [0., 4.], [0., 0.]];
+        let lot = [[12., 0.], [18., 0.], [18., 4.], [12., 4.], [12., 0.]];
+        let roads: &[Asphalt<'_>] = &[(1, &road, &[2], true)];
+        let base = Paths::with_masks(f, f, &paths, roads, &[]).unwrap();
+        assert_eq!(base.asphalt, [1]);
+        let lots: &[Parking<'_>] = &[(3, &lot)];
+        let grid = Paths::with_parking(f, f, &paths, roads, &[], lots).unwrap();
+        assert_eq!(grid.bytes, base.bytes);
+        assert_eq!(grid.asphalt, [1]);
+        assert!(grid.parking.is_empty());
+    }
+
+    #[test]
+    fn surveyed_parking_query_is_read_only_without_material_bindings() {
+        use wgpu::naga;
+        let shader = query_shader() + r#"
+@group(0) @binding(0) var<storage, read> ground_paths: GroundPaths;
+@group(0) @binding(1) var<storage, read_write> result: array<vec4f>;
+@compute @workgroup_size(1) fn probe(@builtin(global_invocation_id) i: vec3u) {
+    let p = path_uv_m(vec3f(i), 17.);
+    let hit = path_mask(p, 0.01, vec4i(3, 4, 5, -1));
+    result[i.x] = vec4f(f32(hit.layer), hit.line, hit.asphalt, select(0., 1., hit.use_asphalt));
+}
+"#;
+        let module = naga::front::wgsl::parse_str(&shader).unwrap();
+        let info = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        ).validate(&module).unwrap();
+        let (grid, _) = module.global_variables.iter().find(|(_, var)| {
+            var.binding.is_some_and(|b| b.binding == 0)
+        }).unwrap();
+        use naga::valid::GlobalUse;
+        let access = info.get_entry_point(0)[grid];
+        assert!(access.contains(GlobalUse::READ));
+        assert!(!access.contains(GlobalUse::WRITE));
     }
 
     #[test]
