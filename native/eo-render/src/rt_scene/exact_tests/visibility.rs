@@ -1,7 +1,7 @@
 //! Yes-or-no visibility and shared card lighting against the former queries,
 //! over one scene with every kind of candidate the traversal can meet.
 
-use super::{Mesh, Rand, former, tlas, wall};
+use super::{Mesh, Rand, former, tlas_at, wall};
 use crate::look::{ShaderFeatures, with_shader_features};
 use crate::rt_scene::{
     RT_DYN_BIT, RtScene, RtSceneInit, RtWaterParams, module_source, share_card_lighting, test_context,
@@ -26,6 +26,11 @@ pub(super) struct Scene {
 /// a non-opaque wall that takes the foliage lace, a foliage proxy with a wall
 /// behind it, a grove figure, and a wall that only the leaf-card mask sees.
 pub(super) fn scene(ctx: GpuContext, lights: &[[f32; 16]], look_word: f32) -> Scene {
+    scene_at(ctx, lights, look_word, false)
+}
+
+/// `scene`, with the two moving bodies turned, scaled unevenly and shifted.
+pub(super) fn scene_at(ctx: GpuContext, lights: &[[f32; 16]], look_word: f32, moved: bool) -> Scene {
     let (d, q) = (&ctx.device, &ctx.queue);
     let init = |contents: &[u8], usage| d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents, usage });
     let storage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
@@ -86,7 +91,12 @@ pub(super) fn scene(ctx: GpuContext, lights: &[[f32; 16]], look_word: f32) -> Sc
     let dyn_buf = init(bytemuck::cast_slice(&dynamic), storage);
 
     let mesh = |verts: &[[f32; 3]], opaque, custom, mask| Mesh { verts: verts.to_vec(), opaque, custom, mask };
-    let acc = tlas(&ctx, &[
+    let turned = |a: f32, sx: f32, sy: f32, t: [f32; 3]| {
+        let (s, c) = a.sin_cos();
+        [c * sx, 0., s, t[0], 0., sy, 0., t[1], -s * sx, 0., c, t[2]]
+    };
+    let moves = [(4usize, turned(0.21, 1.3, 0.8, [-1.1, 0.4, 0.3])), (5, turned(-0.37, 0.7, 1.4, [2.6, -0.3, -0.2]))];
+    let acc = tlas_at(&ctx, &[
         mesh(&statics[0], true, 0, 0x7f),
         mesh(&statics[1], false, 1, 0x7f),
         mesh(&statics[2], false, 2, 0x7f),
@@ -94,7 +104,7 @@ pub(super) fn scene(ctx: GpuContext, lights: &[[f32; 16]], look_word: f32) -> Sc
         mesh(&foliage, false, RT_DYN_BIT, 0x7f),
         mesh(&figure, false, RT_DYN_BIT | 1, 0x7f),
         mesh(&wall(-12., 12., 0., 4., 3.), true, 0, 0x80),
-    ]);
+    ], if moved { &moves } else { &[] });
 
     // A 4x4 checker alpha on a repeating sampler.
     let texels: Vec<u8> = (0..16).flat_map(|i| [200, 180, 160, if (i + i / 4) % 2 == 0 { 255 } else { 0 }]).collect();
@@ -188,6 +198,59 @@ pub(super) const IO: &str = r#"
 @group(1) @binding(0) var<storage, read> probe_in: array<vec4f>;
 @group(1) @binding(1) var<storage, read_write> probe_out: array<vec4u>;
 "#;
+
+impl Scene {
+    /// Runs `entries` in turn over the rays, each a dispatch of its own, with the
+    /// hit records and matrices of the first at bindings 2 and 3, and returns the
+    /// output.
+    pub(super) fn run_two(&self, source: String, entries: [&str; 2]) -> Vec<[u32; 4]> {
+        let d = &self.ctx.device;
+        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(source.into()) });
+        let buffer = |binding, read_only| wgpu::BindGroupLayoutEntry {
+            binding, visibility: wgpu::ShaderStages::COMPUTE, count: None,
+            ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only }, has_dynamic_offset: false, min_binding_size: None },
+        };
+        let io = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None, entries: &[buffer(0, true), buffer(1, false), buffer(2, false), buffer(3, false)],
+        });
+        let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None, bind_group_layouts: &[Some(self.scene.bind_group_layout()), Some(&io)], immediate_size: 0,
+        });
+        let pipes = entries.map(|entry| d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some(entry), layout: Some(&layout), module: &module, entry_point: Some(entry),
+            compilation_options: Default::default(), cache: None,
+        }));
+        let input = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None, contents: bytemuck::cast_slice(&rays()), usage: wgpu::BufferUsages::STORAGE,
+        });
+        let make = |size, usage| d.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage, mapped_at_creation: false });
+        let output = make(16 * RAYS as u64, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
+        let held = make(crate::rt_waves::RECORD_BYTES * RAYS as u64, wgpu::BufferUsages::STORAGE);
+        let turned = make(crate::rt_waves::MATRIX_BYTES * RAYS as u64, wgpu::BufferUsages::STORAGE);
+        let staging = make(16 * RAYS as u64, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
+        let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None, layout: &io, entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: input.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: output.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: held.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: turned.as_entire_binding() },
+            ],
+        });
+        let mut enc = d.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_bind_group(0, &self.bg, &[]);
+            pass.set_bind_group(1, &group, &[]);
+            for pipe in &pipes {
+                pass.set_pipeline(pipe);
+                pass.dispatch_workgroups(RAYS as u32 / 64, 1, 1);
+            }
+        }
+        enc.copy_buffer_to_buffer(&output, 0, &staging, 0, output.size());
+        self.ctx.queue.submit([enc.finish()]);
+        bytemuck::cast_slice(&read_mapped(&self.ctx, &staging).unwrap()).to_vec()
+    }
+}
 
 /// Runs `entry` over the rays and returns one `uvec4` per ray.
 pub(super) fn run(s: &Scene, source: String, entry: &str) -> Vec<[u32; 4]> {

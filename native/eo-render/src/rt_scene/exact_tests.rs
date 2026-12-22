@@ -9,6 +9,7 @@ use wgpu::util::DeviceExt;
 
 mod near;
 mod visibility;
+mod waves;
 
 pub(crate) fn context() -> Option<GpuContext> {
     static INIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -45,7 +46,14 @@ pub(crate) fn wall(x0: f32, x1: f32, y0: f32, y1: f32, z: f32) -> Vec<[f32; 3]> 
     vec![[x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y0, z], [x1, y1, z], [x0, y1, z]]
 }
 
+pub(crate) const UNMOVED: [f32; 12] = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.];
+
 pub(crate) fn tlas(ctx: &GpuContext, meshes: &[Mesh]) -> wgpu::Tlas {
+    tlas_at(ctx, meshes, &[])
+}
+
+/// `tlas` with an instance transform for each mesh `moved` names.
+pub(crate) fn tlas_at(ctx: &GpuContext, meshes: &[Mesh], moved: &[(usize, [f32; 12])]) -> wgpu::Tlas {
     let d = &ctx.device;
     let flags = wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE;
     let update_mode = wgpu::AccelerationStructureUpdateMode::Build;
@@ -73,7 +81,8 @@ pub(crate) fn tlas(ctx: &GpuContext, meshes: &[Mesh]) -> wgpu::Tlas {
         .collect();
     let mut tlas = d.create_tlas(&wgpu::CreateTlasDescriptor { label: None, max_instances: meshes.len() as u32, flags, update_mode });
     for (i, (m, (_, _, blas))) in meshes.iter().zip(&built).enumerate() {
-        tlas[i] = Some(wgpu::TlasInstance::new(blas, [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.], m.custom, m.mask));
+        let at = moved.iter().find(|(j, _)| *j == i).map_or(UNMOVED, |(_, t)| *t);
+        tlas[i] = Some(wgpu::TlasInstance::new(blas, at, m.custom, m.mask));
     }
     let entries: Vec<_> = built
         .iter()
