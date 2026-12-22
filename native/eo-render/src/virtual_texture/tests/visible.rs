@@ -52,6 +52,19 @@ fn visible_requests_replace_every_buffer_write_of_the_city() {
                 let src = source(src);
                 assert!(!src.contains("atomicAdd(&vt_materials"), "class {class}");
                 check(&src, &["fs_rtg"], true);
+                // (`--city-depth-first`) The depth draw may only cover what the colour draw
+                // keeps: these are all the ways the city's shaders drop a fragment.
+                let drops: std::collections::BTreeSet<_> = src.lines().map(str::trim).filter(|l| l.contains("discard;")).collect();
+                let known = [
+                    "discard;", // `park_aaa_discard`, F_ALPHA_MASK only
+                    "if (pbr_record != 0u && !pbr_core(pbr_record, &s, &m)) { discard; }",
+                    "if (!nanite_owns_fragment(in.object, triangle, in.clip.xy)) { discard; }",
+                ];
+                assert!(drops.iter().all(|l| known.contains(l)), "class {class}: {drops:?}");
+                assert_eq!(src.matches("                discard;").count(), src.matches("if (park_aaa_discard) {").count(), "class {class}");
+                assert_eq!(src.lines().filter(|l| l.trim() == "discard;").count(), src.matches("if (park_aaa_discard) {").count(), "class {class}");
+                let both = crate::city_solid::source(src, routed);
+                check(&both, &["fs_rtg"], true);
             }
         }));
     });

@@ -1113,6 +1113,7 @@ impl Flags {
                 flag if crate::street_geometry_switch(flag) => {} // `--no-road-seams`, `--no-street-ground`, `--one-ground`, ...
                 s if eo_render::street_render::accepts(s) => {} // read by eo-render (street_render.rs)
                 s if eo_render::virtual_texture::visible::accepts(s) => {} // read by eo-render (virtual_texture/visible.rs)
+                s if eo_render::city_solid::accepts(s) => {} // read by eo-render (city_solid.rs)
                 s if eo_render::rt_scene::local::accepts(s) => {} // read by eo-render (rt_scene/local.rs)
                 s if eo_render::early_tests::accepts(s) => {} // read by eo-render (early_tests.rs)
                 s if eo_render::people_strands::accepts(s) => {} // read by eo-render (people_strands.rs)

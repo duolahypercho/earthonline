@@ -208,6 +208,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--vt-split-feedback".into(), "--no-vt-split-feedback".into()));
     registered.insert(("--vt-paving-feedback".into(), "--no-vt-paving-feedback".into()));
     registered.insert(("--vt-visible-feedback".into(), "--no-vt-visible-feedback".into()));
+    registered.insert(("--city-depth-first".into(), "--no-city-depth-first".into()));
     registered.insert(("--local-ray-structures".into(), "--no-local-ray-structures".into()));
     registered.insert(("--glass-early-tests".into(), "--no-glass-early-tests".into()));
     registered.insert(("--cutout-early-tests".into(), "--no-cutout-early-tests".into()));

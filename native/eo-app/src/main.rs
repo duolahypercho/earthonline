@@ -1359,6 +1359,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--no-hillside-grounding" => {} // eo-street grounding.rs reads it (A/B diagnostic switch)
             s if eo_render::street_render::accepts(s) => {} // read by eo-render street_render.rs (the street render fixes)
             s if eo_render::virtual_texture::visible::accepts(s) => {} // read by eo-render (virtual_texture/visible.rs)
+            s if eo_render::city_solid::accepts(s) => {} // read by eo-render (city_solid.rs)
             s if eo_render::rt_scene::local::accepts(s) => {} // read by eo-render (rt_scene/local.rs)
             s if eo_render::early_tests::accepts(s) => {} // read by eo-render (early_tests.rs)
             s if eo_render::people_strands::accepts(s) => {} // read by eo-render (people_strands.rs)
@@ -5539,8 +5540,7 @@ mod tests {
         // (eo-render `street_render::SWITCHES`, read by that crate) the shots, `--play` and `--connect`
         for form in eo_render::street_render::SWITCHES.iter().chain(eo_render::street_render::ASPHALT_DETAIL_SWITCHES)
             .chain(eo_render::street_render::PAVING_FEEDBACK_SWITCHES)
-            .chain(&eo_render::virtual_texture::visible::SWITCHES)
-            .chain(&eo_render::rt_scene::local::SWITCHES).chain(&eo_render::early_tests::SWITCHES).chain(&eo_render::people_strands::CORE_SKIP_SWITCHES) {
+            .chain(&eo_render::virtual_texture::visible::SWITCHES).chain(&eo_render::rt_scene::local::SWITCHES).chain(&eo_render::early_tests::SWITCHES).chain(&eo_render::people_strands::CORE_SKIP_SWITCHES).chain(&eo_render::city_solid::SWITCHES) {
             assert!(super::parse_args_from(&[form.to_string()]).is_ok(), "{form}");
             assert!(super::parse_args_from(&[form.to_string(), "--play-look".into()]).is_ok(), "{form} with --play-look");
             assert!(crate::play::parse_full_for_test(&["--play".into(), form.to_string()]).is_ok(), "{form} with --play");

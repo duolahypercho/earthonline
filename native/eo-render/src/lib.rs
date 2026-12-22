@@ -49,6 +49,7 @@ pub mod micro_shadow; // (`--micro-shadow`) the material occlusion's shadow over
 pub mod surface_ranges; // (SU1) the surface validator: drawn pavement albedos against measured classes
 pub mod cc0; // the CC0 scanned sets
 pub mod virtual_texture;
+pub mod city_solid; // (`--city-depth-first`)
 pub mod cc0_decals; // street wear decals
 pub mod devlog; // unified runtime DevLogs mode (`--devlogs` / `EO_DEVLOGS` / F9 / UI toggle)
 pub mod drs; // (`--dynamic-res`) zero-allocation closed-loop dynamic resolution controller
@@ -821,6 +822,11 @@ const FB_TREES: u64 = 256;
 const FB_HLOD: u64 = 288;
 const FB_BYTES: u64 = 320;
 
+/// The bounded draws' list for a count word at byte `counter`.
+fn city_list(counter: u64) -> usize {
+    match counter / 4 { 0 => 0, 1 => 1, 10 => 2, w => 3 + (w - CLASS_WORD as u64) as usize }
+}
+
 /// One compacted list in a render pass, by `GpuContext::draw_lists`: with the
 /// bounded draws' `bound` (bounds.rs) when the list has one, else
 /// `counted::draw_indexed` (list `list` of the count emulation's `lists` to its
@@ -1087,6 +1093,8 @@ pub struct Renderer {
     /// (`--vt-visible-feedback`) the page requests of the G-buffer pass
     vt_visible: Option<virtual_texture::visible::Requests>,
     vt_counting: Option<ClassPipelines>,
+    /// (`--city-depth-first`) the class pipelines' depth twins; the lab's builds share it
+    city_solid: Option<city_solid::Pairs>,
     /// (`EO_LIVE_GAME=1`) the class recipe and the installed real-frame reload, if any.
     live_game: Option<live_game::LiveGame>,
     /// (the resident lab, `EO_LAB_DIR`) the city's class pipelines' builder, kept (lab.rs).
@@ -2136,6 +2144,7 @@ impl Renderer {
         {
             city_probe::shaded::Builder::new(d, &rt_targets)
         } else { None };
+        let city_solid = (city_solid::on() && vt_visible && classes && init.sample_count == 1 && !init.debug_ids).then(city_solid::Pairs::default);
         let city_recipe = live_game::CityRecipe {
             layout: draw_layout.clone(),
             visibility_layout: cluster_draw.as_ref().and_then(|c| c.material_layout()).map(|ownership| {
@@ -2150,6 +2159,7 @@ impl Renderer {
             rt_targets,
             // The one shader of a city without classes keeps its counters.
             requests: vt_visible.then_some(classes),
+            solid: city_solid.clone(),
             features: city_features,
             street_gltf: city_features.pbr.has(brdf::PbrFeatures::MAPS)
                 && live_game::street_uses_gltf(init.objects, init.materials),
@@ -2638,6 +2648,7 @@ impl Renderer {
             vt_split,
             vt_visible,
             vt_counting,
+            city_solid,
             live_game,
             lab_city,
             lab_traced: None,
@@ -5302,6 +5313,23 @@ impl Renderer {
             // 5 agents, 6 hybrid rooms, 7 far shore, 8 mesh decals, 9 sky. 0 (default): all drawn.
             let skip = if part == CityPart::Rest { rest_skip } else { 0 };
             let on = |bit: u32| skip & (1 << bit) == 0;
+            // (`--city-depth-first`) the lists' depth, so the draws below shade only what is seen.
+            if part == CityPart::Opaque && self.compact && let Some(pairs) = &self.city_solid
+                && lab::toggle_u32("city_solid", 1) != 0
+                && preview.is_none() && control.is_none() && probe.is_none() && shaded.is_none()
+                && let Some(depth) = pairs.of(lists.iter().map(|l| l.0))
+            {
+                if let Some(visibility) = &ownership {
+                    pass.set_bind_group(2, visibility, &[]);
+                }
+                for (depth, &(_, offset, counter)) in depth.iter().zip(&lists) {
+                    pass.set_pipeline(depth);
+                    let list = city_list(counter);
+                    let bound = fb.map(|m| m.city[[0, 2, 1][list.min(2)]]).or_else(|| city_bounds.as_ref().map(|b| b[list]));
+                    draw_compacted(&mut pass, bound, self.main_lists.as_ref(), list, &self.draw_buf, offset, &self.counter_buf, counter, self.object_count);
+                    if let Some(c) = &self.cluster_draw { c.draw(&mut pass, offset, &self.index_buf); }
+                }
+            }
             for (i, &(pipeline, offset, counter)) in lists.iter().enumerate() {
                 if i > 0 && let Some(p) = probe.as_ref().filter(|p| p.split()) {
                     drop(pass);
@@ -5476,7 +5504,7 @@ impl Renderer {
                     // the emulation's list for the count word: opaque 0, transparent 1, late opaque 10,
                     // the classes' from CLASS_WORD (the bounded draws, which keep the classes together:
                     // early / only opaque, glass, late opaque).
-                    let list = match counter / 4 { 0 => 0, 1 => 1, 10 => 2, w => 3 + (w - CLASS_WORD as u64) as usize };
+                    let list = city_list(counter);
                     let bound = fb.map(|m| m.city[[0, 2, 1][list.min(2)]]).or_else(|| city_bounds.as_ref().map(|b| b[list]));
                     if let Some(p) = probe.as_deref_mut() {
                         p.record(counter, offset, bound.expect("probe requires bounded draws").min(self.object_count));

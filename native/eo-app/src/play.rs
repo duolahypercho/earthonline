@@ -1371,6 +1371,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-hillside-grounding" => {} // read by eo-street (grounding.rs)
             s if eo_render::street_render::accepts(s) => {} // read by eo-render (street_render.rs: the street render fixes)
             s if eo_render::virtual_texture::visible::accepts(s) => {} // read by eo-render (virtual_texture/visible.rs)
+            s if eo_render::city_solid::accepts(s) => {} // read by eo-render (city_solid.rs)
             s if eo_render::rt_scene::local::accepts(s) => {} // read by eo-render (rt_scene/local.rs)
             s if eo_render::early_tests::accepts(s) => {} // read by eo-render (early_tests.rs)
             s if eo_render::people_strands::accepts(s) => {} // read by eo-render (people_strands.rs)

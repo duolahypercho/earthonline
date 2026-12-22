@@ -40,6 +40,8 @@ pub(crate) struct CityRecipe {
     /// (`--vt-visible-feedback`) The last of `rt_targets` takes page requests. `Some(false)`:
     /// the pass has that target, and these shaders count pages as before and leave it alone.
     pub requests: Option<bool>,
+    /// (`--city-depth-first`) where the G-buffer pipelines' depth twins go
+    pub solid: Option<crate::city_solid::Pairs>,
     pub features: look::ShaderFeatures,
     pub street_gltf: bool,
     pub glass_active: bool,
@@ -96,7 +98,7 @@ enum Variant { Original, NoWrite, Feedback, BatchedFeedback }
 impl CityRecipe {
     /// The same city with its page counts made in the shaders (`requests`).
     pub(crate) fn counting(&self) -> Self {
-        Self { requests: self.requests.map(|_| false), ..self.clone() }
+        Self { requests: self.requests.map(|_| false), solid: None, ..self.clone() }
     }
 
     /// The glass's pipelines, (`--glass-rt`) the traced one first over `rt` (its layout, and
@@ -199,6 +201,44 @@ impl CityRecipe {
         })
     }
 
+    /// (`--city-depth-first`) The depth twin of a class's G-buffer pipeline, from the same module.
+    fn solid_pipeline(&self, d: &wgpu::Device, layout: &PipelineLayout, module: &ShaderModule, label: &str) -> RenderPipeline {
+        let targets: Vec<_> = std::iter::once(look::HDR_FORMAT).chain(self.rt_targets.iter().copied())
+            .map(|format| Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::empty() }))
+            .collect();
+        d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module,
+                entry_point: Some(crate::city_solid::VERTEX),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<crate::Vertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &ATTRS,
+                })],
+            },
+            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: crate::DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Greater),
+                stencil: Default::default(),
+                bias: crate::city_solid::BIAS,
+            }),
+            multisample: wgpu::MultisampleState { count: self.sample_count, ..Default::default() },
+            fragment: Some(wgpu::FragmentState {
+                module,
+                entry_point: Some(crate::city_solid::FRAGMENT),
+                compilation_options: Default::default(),
+                targets: &targets,
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+
     /// One class and (with the traced passes) its G-buffer twin.
     fn class(&self, d: &wgpu::Device, materials: &[crate::GpuMaterial], class: u32, label: &str, rt_label: &str, free: bool, variant: Variant, shaded: Option<&crate::city_probe::shaded::Builder>) -> (RenderPipeline, Option<RenderPipeline>) {
         let probe = variant != Variant::Original;
@@ -246,6 +286,9 @@ impl CityRecipe {
             let rt0 = std::time::Instant::now();
             let build = |module: &ShaderModule, src: &str| {
                 let p = self.pipeline_for(d, layout, module, rt_label, false, true, feedback, false);
+                if let Some(pairs) = self.solid.as_ref().filter(|_| visible) {
+                    pairs.register(&p, self.solid_pipeline(d, layout, module, &format!("solid-{rt_label}")));
+                }
                 if let Some(builder) = shaded {
                     builder.register(&p, || {
                         // Keep the feedback-only shader's empty output and all
@@ -275,6 +318,7 @@ impl CityRecipe {
                     rt_csrc = rt_csrc.replacen("const LK_FRAG_SSR_ANY: bool = true;", "const LK_FRAG_SSR_ANY: bool = false;", 1);
                 }
                 if visible { rt_csrc = crate::virtual_texture::visible::source(rt_csrc); }
+                if visible && self.solid.is_some() { rt_csrc = crate::city_solid::source(rt_csrc, visibility.is_some()); }
                 if probe || crate::city_probe::vt_null() || crate::city_probe::vt_split() {
                     crate::virtual_texture::specialization::check_control(&rt_csrc, probe, feedback);
                 }
@@ -288,6 +332,7 @@ impl CityRecipe {
                 }
                 // The forward pipeline keeps the shader counters, so the two no longer share a module.
                 let csrc = if visible { crate::virtual_texture::visible::source(csrc) } else { csrc };
+                let csrc = if visible && self.solid.is_some() { crate::city_solid::source(csrc, visibility.is_some()) } else { csrc };
                 let module = module.filter(|_| !visible).unwrap_or_else(|| crate::pipeline_threads::module(d, Some(rt_label), &csrc));
                 let p = build(&module, &csrc);
                 perf_log::log_shader(rt_label, &csrc, rt0.elapsed().as_secs_f64() * 1e3);
