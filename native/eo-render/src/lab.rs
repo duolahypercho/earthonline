@@ -607,6 +607,7 @@ pub const REBUILT_ELSEWHERE: &[&str] = &[
     "water_velocity.wgsl",
     "lumen/probe_trace.wgsl", // optional screen probes require launch-time resources
     "lumen/probe_cull.wgsl",
+    "rt_scene/waves.wgsl",
     "lumen/fallback_list.wgsl",
     "lumen/integrate.wgsl",
     "lumen/isolated.wgsl", // guarded receiver gathers
