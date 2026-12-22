@@ -7,7 +7,7 @@
 //! threads from the same shader, with the values that have held still written in, and takes it
 //! for a draw only while the bound buffers hold exactly those values. A setting that changes
 //! goes through the pipeline as it was made from the next frame on. Whole numbers go in after
-//! a second and a half, other values once they never changed for 20 seconds. See
+//! a second and a half, other values after 20 seconds if they seldom change. See
 //! `vendor/wgpu-hal/src/metal/settled.rs`.
 
 /// The pair eo-app accepts. The last one given wins.

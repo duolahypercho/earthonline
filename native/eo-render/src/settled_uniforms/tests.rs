@@ -266,16 +266,23 @@ fn a_changed_value_takes_effect_in_the_next_run() {
     drop(on);
 }
 
-/// Fractions that never changed go in later, on top of a pipeline without them, and when one
-/// changes that first pipeline takes over again.
+/// Fractions that seldom change go in later, on top of a pipeline without them, and when one
+/// changes that first pipeline takes over again. One that changed often, as a camera does,
+/// stays out however long it holds.
 #[test]
-fn values_that_never_changed_are_built_in_later() {
+fn values_that_seldom_change_are_built_in_later() {
     let Some(ctx) = context() else { return };
     let on = On::new();
     hal::settle_uniforms_after(40, 1000, 2);
     let job = Compute::new(&ctx, READS, &[]);
     let (mut words, uniform) = (contents(), job.uniform(&contents()));
     let bind = job.bind(&uniform);
+    let camera = ONE + 5;
+    for i in 0..12 {
+        words[camera] = (0.3 + i as f32 * 0.37).to_bits();
+        words[FLAGS + 3] = if i < 6 { 0.4f32 } else { 0.25 }.to_bits();
+        ctx.queue.write_buffer(&uniform, 0, bytemuck::cast_slice(&words));
+    }
     let general = job.run(&bind);
     let start = hal::settled_uniforms();
     assert_eq!(bits(&job.settle(&bind)), bits(&general));
@@ -299,6 +306,13 @@ fn values_that_never_changed_are_built_in_later() {
     assert_eq!(bits(&got[8..]), bits(&general[8..]));
     let after = hal::settled_uniforms();
     assert_eq!((after.changes, after.uses_settled), (before.changes + 1, before.uses_settled + 1));
+    words[camera] = 9.5f32.to_bits();
+    ctx.queue.write_buffer(&uniform, 0, bytemuck::cast_slice(&words));
+    let moved = job.run(&bind);
+    let last = hal::settled_uniforms();
+    assert_eq!((last.changes, last.uses_settled), (after.changes, after.uses_settled + 1), "it was built in");
+    hal::use_settled_uniforms(false);
+    assert_eq!(bits(&job.run(&bind)), bits(&moved));
     drop(on);
 }
 

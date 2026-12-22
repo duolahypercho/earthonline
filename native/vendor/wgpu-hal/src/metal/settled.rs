@@ -21,8 +21,9 @@
 //!   the same submission; [`SettledUniforms::late`] counts where that could differ);
 //! - variants are built on threads of their own once a pipeline is in use. Nothing waits.
 //!   The first has the whole numbers that have held for a moment (switches, counts, modes).
-//!   A second one, some time later, also has every other value that never changed since the
-//!   start. If one of those does change, the first still fits.
+//!   A second one, some time later, also has every other value that has held for longer and
+//!   changed a few times at most since the start (a scene change, not a camera or a clock).
+//!   If one of those does change, the first still fits.
 //!
 //! Vertex stages keep their uniforms: positions stay the same bits in every pass.
 
@@ -51,7 +52,7 @@ static THREADS: AtomicU32 = AtomicU32::new(0);
 static IN_USE: AtomicBool = AtomicBool::new(true);
 /// Milliseconds a whole number must have kept its value before it is built in.
 static HOLD_MS: AtomicU32 = AtomicU32::new(1500);
-/// The same for a word that never changed at all, whatever its value (0: whole numbers only).
+/// The same for any other value, if it changed no more than [`FEW`] times (0: never built in).
 static STILL_MS: AtomicU32 = AtomicU32::new(0);
 /// Uses of a pipeline without a fitting variant before one is asked for.
 static MISSES: AtomicU32 = AtomicU32::new(24);
@@ -59,6 +60,13 @@ static MISSES: AtomicU32 = AtomicU32::new(24);
 /// Milliseconds a word must have kept its value if it ever held something other than a whole
 /// number (a camera or a fade at rest is no switch).
 const MIXED_MS: u32 = 20_000;
+/// How often a word may have changed since the start and be built in with a value that is not a
+/// whole number. What follows the camera, the clock or the exposure is soon past it, so a view
+/// at rest gets no pipeline that a view in motion would not have.
+const FEW: u8 = 8;
+/// A variant built while some words have not held long enough is followed by one with them, if
+/// they need no longer than this (milliseconds).
+const SOON_MS: u32 = 30_000;
 /// Milliseconds between two variants of one pipeline.
 const NEXT_MS: u32 = 4_000;
 /// The longest wait after a try with nothing to build in: the first is as long as a whole number
@@ -83,8 +91,8 @@ pub fn use_settled_uniforms(on: bool) {
     IN_USE.store(on, Ordering::Relaxed);
 }
 
-/// How long a whole number must have held (milliseconds), how long any other value that never
-/// changed (0: never built in), and after how many uses a pipeline gets a variant.
+/// How long a whole number must have held (milliseconds), how long any other value that seldom
+/// changes (0: never built in), and after how many uses a pipeline gets a variant.
 pub fn settle_uniforms_after(hold_ms: u32, still_ms: u32, uses: u32) {
     HOLD_MS.store(hold_ms, Ordering::Relaxed);
     STILL_MS.store(still_ms, Ordering::Relaxed);
@@ -174,8 +182,8 @@ struct Word {
     /// How often it left a value that a variant relied on.
     broken: u8,
     known: bool,
-    /// It changed after its first value.
-    changed: bool,
+    /// How often it changed after its first value.
+    changes: u8,
     /// It held something other than a whole number.
     mixed: bool,
     /// It is in [`Held::wanted`].
@@ -191,22 +199,22 @@ fn whole(bits: u32) -> bool {
 }
 
 impl Word {
-    /// Whether to build this word in at `now`.
-    fn settled(&self, now: u32) -> bool {
+    /// How long it has to hold its present value to be built in. None: as it is, never.
+    fn needs(&self) -> Option<u32> {
         if !self.known {
-            return false;
+            return None;
         }
-        let held = now.wrapping_sub(self.since);
-        let mut hold = HOLD_MS.load(Ordering::Relaxed);
-        if self.mixed {
-            hold = hold.max(MIXED_MS);
-        }
-        if self.broken > 0 {
-            // 24 s, 96 s, ...: each time it cost a variant it has to hold for longer
-            hold = hold.max(6_000u32.saturating_mul(4u32.saturating_pow(self.broken.min(8).into())));
+        // 24 s, 96 s, ...: each time it cost a variant it has to hold for longer
+        let again = match self.broken {
+            0 => 0,
+            n => 6_000u32.saturating_mul(4u32.saturating_pow(n.min(8).into())),
+        };
+        if whole(self.bits) {
+            let mixed = if self.mixed { MIXED_MS } else { 0 };
+            return Some(HOLD_MS.load(Ordering::Relaxed).max(mixed).max(again));
         }
         let still = STILL_MS.load(Ordering::Relaxed);
-        (whole(self.bits) && held >= hold) || (still > 0 && !self.changed && held >= still)
+        (still > 0 && self.changes <= FEW).then_some(still.max(again))
     }
 }
 
@@ -258,7 +266,7 @@ impl Block {
                 }
                 moved |= is(bits);
             }
-            word.changed |= word.known;
+            word.changes = word.changes.saturating_add(word.known.into());
             word.mixed |= !whole(bits);
             word.bits = bits;
             word.since = now;
@@ -290,7 +298,7 @@ impl Block {
     /// is not known until the CPU writes them again.
     pub(super) fn cleared(&self, offset: u64, size: u64) {
         self.forget(offset, size, |word| {
-            word.changed |= word.known;
+            word.changes = word.changes.saturating_add(word.known.into());
             word.known = false;
         });
     }
@@ -300,7 +308,7 @@ impl Block {
     pub(super) fn lost(&self, offset: u64, size: u64) {
         self.forget(offset, size, |word| {
             let wanted = word.wanted;
-            *word = Word { broken: u8::MAX, changed: true, mixed: true, wanted, ..Word::default() };
+            *word = Word { broken: u8::MAX, changes: u8::MAX, mixed: true, wanted, ..Word::default() };
         });
     }
 
@@ -320,15 +328,15 @@ impl Block {
 
     /// The values that are settled at `now`, and when more will be if nothing changes.
     fn settled(&self, now: u32) -> (Vec<Option<u32>>, Option<u32>) {
-        let still = STILL_MS.load(Ordering::Relaxed);
         let mut more = None;
         let held = self.held.lock();
         let value = |w: &Word| {
-            if w.settled(now) {
+            let needs = w.needs()?;
+            if now.wrapping_sub(w.since) >= needs {
                 return Some(w.bits);
             }
-            if still > 0 && w.known && !w.changed {
-                more = more.max(Some(w.since.saturating_add(still)));
+            if needs <= SOON_MS {
+                more = more.max(Some(w.since.saturating_add(needs)));
             }
             None
         };

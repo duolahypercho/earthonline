@@ -270,7 +270,8 @@ lets the backend follow what the CPU writes to each uniform buffer (it reads
 wgpu-core's staging copies) and build further pipelines on `threads` threads: the
 same module with every read of a word that has kept its value replaced by that
 value in naga's IR. `settle_uniforms_after` says for how long whole numbers and
-other values have to hold. A draw or dispatch takes such a pipeline only while the
+other values have to hold; of the others only words that changed at most 8 times
+since the start go in, so nothing that follows the camera does. A draw or dispatch takes such a pipeline only while the
 bound buffers hold exactly the words it was built for (of several, the one with the
 most built in). `EO_SETTLED_LOG=1` prints a line for each one built and for each
 value that changes under one. A buffer that shaders can write, one bound with a
