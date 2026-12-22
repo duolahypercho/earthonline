@@ -1,0 +1,1183 @@
+//! Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): pipelines with the settled
+//! values of their uniform buffers built in.
+//!
+//! The large shaders read hundreds of switches, limits and strengths from uniform buffers.
+//! The CPU writes the same values every frame, but Apple's compiler has to keep the code, and
+//! above all the registers, for any value. What does not fit in the registers goes to memory
+//! at every pixel. With the values known, the same shader does less and spills less.
+//!
+//! Off unless [`set_settled_uniforms`] turns it on before the buffers and pipelines are made.
+//! Then:
+//!
+//! - every uniform buffer that only the CPU writes has a [`Block`]: its present contents, read
+//!   from wgpu-core's staging copies, and when each word last changed;
+//! - every pipeline that reads a uniform buffer in its fragment or compute stage has
+//!   [`Twins`]: what it was made from, which block each binding holds, and its [`Variant`]s.
+//!   A variant is the same pipeline from the same module, with each read of a settled word
+//!   replaced by its value in naga's IR, and the list of the words it relies on;
+//! - a draw or dispatch takes a variant only if the blocks bound now hold exactly the values
+//!   it relies on. Otherwise it takes the pipeline as it was made. A changed word takes effect
+//!   in the pass that is encoded next (without this module: also in passes encoded earlier for
+//!   the same submission; [`SettledUniforms::late`] counts where that could differ);
+//! - variants are built on threads of their own once a pipeline is in use. Nothing waits.
+//!   The first has the whole numbers that have held for a moment (switches, counts, modes).
+//!   A second one, some time later, also has every other value that never changed since the
+//!   start. If one of those does change, the first still fits.
+//!
+//! Vertex stages keep their uniforms: positions stay the same bits in every pass.
+
+use super::pipeline_threads::{OwnedComputePipelineDescriptor, OwnedRenderPipelineDescriptor};
+use alloc::{
+    borrow::Cow,
+    string::String,
+    sync::{Arc, Weak},
+    vec::Vec,
+};
+use core::{cell::Cell, fmt, num::NonZeroU64, ptr::NonNull};
+use naga::{Expression, Handle, Literal, Scalar, ScalarKind, Statement, TypeInner, VectorSize};
+use parking_lot::Mutex;
+use std::{
+    collections::HashMap,
+    sync::{
+        atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering},
+        Condvar, Mutex as StdMutex, OnceLock,
+    },
+    time::Instant,
+};
+
+/// Builder threads (0: off, nothing is tracked and no pipeline keeps its descriptor).
+static THREADS: AtomicU32 = AtomicU32::new(0);
+/// Whether draws take the variants (they are built either way).
+static IN_USE: AtomicBool = AtomicBool::new(true);
+/// Milliseconds a whole number must have kept its value before it is built in.
+static HOLD_MS: AtomicU32 = AtomicU32::new(1500);
+/// The same for a word that never changed at all, whatever its value (0: whole numbers only).
+static STILL_MS: AtomicU32 = AtomicU32::new(0);
+/// Uses of a pipeline without a fitting variant before one is asked for.
+static MISSES: AtomicU32 = AtomicU32::new(24);
+
+/// Milliseconds a word must have kept its value if it ever held something other than a whole
+/// number (a camera or a fade at rest is no switch).
+const MIXED_MS: u32 = 20_000;
+/// Milliseconds between two variants of one pipeline, and after a try with nothing to build in.
+const NEXT_MS: u32 = 4_000;
+const BARE_MS: u32 = 10_000;
+/// Milliseconds a variant that left is kept: command buffers do not retain it, and one may wait
+/// for a long time behind a GPU that is stuck.
+const LEFT_MS: u32 = 600_000;
+/// Variants kept a pipeline (the one used longest ago leaves first), and the most ever built.
+const KEEP: usize = 6;
+const MOST: u32 = 16;
+
+/// Build the settled values of uniform buffers into the pipelines, on `threads` threads (0: off).
+/// Only buffers and pipelines made after this call take part.
+pub fn set_settled_uniforms(threads: u32) {
+    THREADS.store(threads, Ordering::Relaxed);
+}
+
+/// Take the variants built so far (true, the start value) or the pipelines as they were made.
+/// Can change between any two passes.
+pub fn use_settled_uniforms(on: bool) {
+    IN_USE.store(on, Ordering::Relaxed);
+}
+
+/// How long a whole number must have held (milliseconds), how long any other value that never
+/// changed (0: never built in), and after how many uses a pipeline gets a variant.
+pub fn settle_uniforms_after(hold_ms: u32, still_ms: u32, uses: u32) {
+    HOLD_MS.store(hold_ms, Ordering::Relaxed);
+    STILL_MS.store(still_ms, Ordering::Relaxed);
+    MISSES.store(uses, Ordering::Relaxed);
+}
+
+fn on() -> bool {
+    THREADS.load(Ordering::Relaxed) > 0
+}
+
+macro_rules! counters {
+    ($($(#[$doc:meta])* $name:ident),* $(,)?) => {
+        /// Counts since the process started.
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        pub struct SettledUniforms { $($(#[$doc])* pub $name: u64,)* }
+        #[allow(non_upper_case_globals)]
+        mod count { use super::AtomicU64; $(pub static $name: AtomicU64 = AtomicU64::new(0);)* }
+        /// What [`set_settled_uniforms`] did so far.
+        pub fn settled_uniforms() -> SettledUniforms {
+            SettledUniforms { $($name: count::$name.load(Ordering::Relaxed),)* }
+        }
+    };
+}
+counters!(
+    /// Uniform buffers whose contents are followed.
+    buffers,
+    /// Pipelines that can have variants.
+    pipelines,
+    /// Variants built.
+    variants,
+    /// Tries that found nothing settled to build in.
+    bare,
+    /// Variants that failed to build (the pipeline keeps its uniforms).
+    failed,
+    /// Pipelines waiting for a builder, or in one.
+    waiting,
+    /// Uniform reads replaced by values, over all variants.
+    reads,
+    /// Pipeline uses with a variant, and without one that fits.
+    uses_settled,
+    uses_general,
+    /// Changes of a word to or from a value that a variant relies on.
+    changes,
+    /// Command buffers submitted after such a change that took a variant before it.
+    late,
+    /// Milliseconds of building, over all threads.
+    build_ms,
+);
+
+/// `EO_SETTLED_LOG=1` (diagnostic): a line for each variant, and for each value that one loses.
+fn log() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("EO_SETTLED_LOG").is_some())
+}
+
+fn add(c: &AtomicU64, n: u64) {
+    c.fetch_add(n, Ordering::Relaxed);
+}
+
+fn now_ms() -> u32 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u32
+}
+
+/// What a uniform buffer holds.
+#[derive(Debug)]
+pub(super) struct Block {
+    held: Mutex<Held>,
+    /// Moves when a word enters or leaves a value that a variant relies on.
+    version: AtomicU32,
+    /// The buffer's name, for [`log`].
+    name: String,
+}
+
+#[derive(Debug)]
+struct Held {
+    words: Vec<Word>,
+    /// The values that variants rely on, by word.
+    wanted: HashMap<u32, Vec<u32>>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Word {
+    bits: u32,
+    /// When it last changed.
+    since: u32,
+    /// How often it left a value that a variant relied on.
+    broken: u8,
+    known: bool,
+    /// It changed after its first value.
+    changed: bool,
+    /// It held something other than a whole number.
+    mixed: bool,
+    /// It is in [`Held::wanted`].
+    wanted: bool,
+}
+
+/// Whether the bits are a whole number of modest size, as a float or as an integer: switches,
+/// counts and modes are.
+fn whole(bits: u32) -> bool {
+    const LARGE: u32 = 1 << 20;
+    let f = f32::from_bits(bits);
+    (f.abs() <= LARGE as f32 && f == f.trunc()) || (bits as i32).unsigned_abs() < LARGE
+}
+
+impl Word {
+    /// Whether to build this word in at `now`.
+    fn settled(&self, now: u32) -> bool {
+        if !self.known {
+            return false;
+        }
+        let held = now.wrapping_sub(self.since);
+        let mut hold = HOLD_MS.load(Ordering::Relaxed);
+        if self.mixed {
+            hold = hold.max(MIXED_MS);
+        }
+        if self.broken > 0 {
+            // 24 s, 96 s, ...: each time it cost a variant it has to hold for longer
+            hold = hold.max(6_000u32.saturating_mul(4u32.saturating_pow(self.broken.min(8).into())));
+        }
+        let still = STILL_MS.load(Ordering::Relaxed);
+        (whole(self.bits) && held >= hold) || (still > 0 && !self.changed && held >= still)
+    }
+}
+
+impl Block {
+    /// The block of a new buffer, if the CPU alone writes it and shaders read it as a uniform.
+    pub(super) fn new(desc: &crate::BufferDescriptor<'_>) -> Option<Arc<Self>> {
+        use wgt::BufferUses as U;
+        let plain = U::UNIFORM | U::COPY_DST | U::COPY_SRC;
+        if !on() || !desc.usage.contains(U::UNIFORM | U::COPY_DST) || !plain.contains(desc.usage) {
+            return None;
+        }
+        if desc.size == 0 || desc.size > 64 << 10 {
+            return None;
+        }
+        add(&count::buffers, 1);
+        let words = alloc::vec![Word::default(); desc.size.div_ceil(4) as usize];
+        Some(Arc::new(Self {
+            held: Mutex::new(Held { words, wanted: HashMap::new() }),
+            version: AtomicU32::new(0),
+            name: desc.label.filter(|_| log()).unwrap_or_default().into(),
+        }))
+    }
+
+    /// The words from byte `offset` on are now `new`.
+    fn write(&self, offset: u64, new: impl Iterator<Item = u32>) {
+        let now = now_ms();
+        let first = offset as usize / 4;
+        let mut moved = false;
+        let mut held = self.held.lock();
+        let Held { words, wanted } = &mut *held;
+        let Some(words) = words.get_mut(first..) else { return };
+        for (i, (word, bits)) in words.iter_mut().zip(new).enumerate() {
+            if word.known && word.bits == bits {
+                continue;
+            }
+            if word.wanted {
+                let values = wanted.get(&((first + i) as u32));
+                let is = |b: u32| values.is_some_and(|v| v.contains(&b));
+                if word.known && is(word.bits) {
+                    word.broken = word.broken.saturating_add(1);
+                    moved = true;
+                    if log() {
+                        let (old, f) = (word.bits, f32::from_bits);
+                        std::eprintln!(
+                            "settled: {} word {} goes from {:?} ({old}) to {:?} ({bits}) after {} ms, time {}",
+                            self.name, first + i, f(old), f(bits), now.wrapping_sub(word.since), word.broken
+                        );
+                    }
+                }
+                moved |= is(bits);
+            }
+            word.changed |= word.known;
+            word.mixed |= !whole(bits);
+            word.bits = bits;
+            word.since = now;
+            word.known = true;
+        }
+        if moved {
+            self.moved();
+        }
+    }
+
+    /// (with `held` locked)
+    fn moved(&self) {
+        self.version.fetch_add(1, Ordering::Release);
+        add(&count::changes, 1);
+    }
+
+    /// `size` bytes were copied from `src`, which wgpu-core filled for this copy.
+    ///
+    /// # Safety
+    /// `src` points to `size` readable bytes that no one writes meanwhile.
+    pub(super) unsafe fn copied(&self, src: NonNull<u8>, offset: u64, size: u64) {
+        let mut bytes = alloc::vec![0u8; size as usize];
+        // (one read of it all: the memory is write-combined)
+        unsafe { core::ptr::copy_nonoverlapping(src.as_ptr(), bytes.as_mut_ptr(), bytes.len()) };
+        self.write(offset, bytes.chunks_exact(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])));
+    }
+
+    /// A command buffer sets the bytes to zero, but it may never be submitted: what they hold is
+    /// not known until the CPU writes them again.
+    pub(super) fn cleared(&self, offset: u64, size: u64) {
+        let mut held = self.held.lock();
+        let (first, end) = (offset as usize / 4, offset.saturating_add(size).div_ceil(4) as usize);
+        let end = end.min(held.words.len());
+        for word in held.words.get_mut(first..end).into_iter().flatten() {
+            word.changed |= word.known;
+            word.known = false;
+        }
+        self.moved();
+    }
+
+    /// The GPU wrote to it, or it was copied from a buffer that may still change: never again
+    /// is a word of it built in.
+    pub(super) fn lost(&self) {
+        let mut held = self.held.lock();
+        for word in &mut held.words {
+            let wanted = word.wanted;
+            *word = Word { broken: u8::MAX, changed: true, mixed: true, wanted, ..Word::default() };
+        }
+        self.moved();
+    }
+
+    /// The values that are settled at `now`, and when more will be if nothing changes.
+    fn settled(&self, now: u32) -> (Vec<Option<u32>>, Option<u32>) {
+        let still = STILL_MS.load(Ordering::Relaxed);
+        let mut more = None;
+        let held = self.held.lock();
+        let value = |w: &Word| {
+            if w.settled(now) {
+                return Some(w.bits);
+            }
+            if still > 0 && w.known && !w.changed {
+                more = more.max(Some(w.since.saturating_add(still)));
+            }
+            None
+        };
+        let values = held.words.iter().map(value).collect();
+        (values, more)
+    }
+
+    /// From now on `version` moves when one of these words enters or leaves its value.
+    fn want(&self, values: &[(u32, u32)]) {
+        let mut held = self.held.lock();
+        let Held { words, wanted } = &mut *held;
+        for &(at, bits) in values {
+            words[at as usize].wanted = true;
+            let list = wanted.entry(at).or_default();
+            if !list.contains(&bits) {
+                list.push(bits);
+            }
+        }
+    }
+}
+
+/// A uniform buffer bound by a bind group: its binding and block.
+pub(super) type Uniform = (u32, Arc<Block>);
+
+/// The uniform buffers of a bind group whose contents are followed.
+pub(super) fn uniforms(
+    desc: &crate::BindGroupDescriptor<
+        super::BindGroupLayout,
+        super::Buffer,
+        super::Sampler,
+        super::TextureView,
+        super::AccelerationStructure,
+    >,
+) -> Option<Arc<[Uniform]>> {
+    if !on() {
+        return None;
+    }
+    let mut out = Vec::new();
+    for entry in desc.entries {
+        let uniform = desc.layout.entries.iter().any(|l| {
+            l.binding == entry.binding
+                && l.count.is_none()
+                && matches!(
+                    l.ty,
+                    wgt::BindingType::Buffer {
+                        ty: wgt::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        ..
+                    }
+                )
+        });
+        if !uniform {
+            continue;
+        }
+        let source = &desc.buffers[entry.resource_index as usize];
+        if let (0, Some(block)) = (source.offset, &source.buffer.settled) {
+            out.push((entry.binding, block.clone()));
+        }
+    }
+    (!out.is_empty()).then(|| out.into())
+}
+
+/// A bind group's index and the binding in it.
+type Slot = (u32, u32);
+
+/// The words a variant relies on, of one binding.
+#[derive(Debug)]
+struct Reliance {
+    slot: Slot,
+    block: Arc<Block>,
+    /// Word and value; [`Block::want`] has them all.
+    words: Vec<(u32, u32)>,
+    /// The block's version when the words were last compared, times two, plus one if they held.
+    seen: AtomicU64,
+}
+
+impl Reliance {
+    fn holds(&self) -> bool {
+        let version = u64::from(self.block.version.load(Ordering::Acquire));
+        let seen = self.seen.load(Ordering::Relaxed);
+        if seen >> 1 == version {
+            return seen & 1 == 1;
+        }
+        let held = self.block.held.lock();
+        // (the version cannot move while the lock is held)
+        let version = u64::from(self.block.version.load(Ordering::Acquire));
+        let same = self.words.iter().all(|&(at, bits)| {
+            held.words.get(at as usize).is_some_and(|w| w.known && w.bits == bits)
+        });
+        self.seen.store(version << 1 | u64::from(same), Ordering::Relaxed);
+        same
+    }
+}
+
+/// A pipeline with some uniform words built in.
+#[derive(Debug)]
+pub(super) struct Variant<P> {
+    relies: Vec<Reliance>,
+    pub(super) pipeline: P,
+}
+
+impl<P> Variant<P> {
+    fn words(&self) -> usize {
+        self.relies.iter().map(|r| r.words.len()).sum()
+    }
+}
+
+type Stage<'a> = (naga::ShaderStage, crate::ProgrammableStage<'a, super::ShaderModule>);
+
+/// What render and compute pipelines do differently.
+pub(super) trait Kind: Send + Sync + Sized + 'static {
+    type Built: Send + Sync + fmt::Debug;
+    fn stage(&self) -> Option<Stage<'_>>;
+    fn label(&self) -> &str;
+    /// The pipeline with the stage's code from `module`, whose constants are worked in.
+    fn build(
+        &self,
+        device: &super::Device,
+        module: &super::ShaderModule,
+    ) -> Result<Self::Built, crate::PipelineError>;
+    fn job(twins: Weak<Twins<Self>>) -> Job;
+}
+
+impl Kind for OwnedRenderPipelineDescriptor {
+    type Built = super::BuiltRenderPipeline;
+    fn stage(&self) -> Option<Stage<'_>> {
+        self.fragment().map(|s| (naga::ShaderStage::Fragment, s))
+    }
+    fn label(&self) -> &str {
+        self.name()
+    }
+    fn build(
+        &self,
+        device: &super::Device,
+        module: &super::ShaderModule,
+    ) -> Result<Self::Built, crate::PipelineError> {
+        self.with_fragment_from(Some(module), |desc| unsafe {
+            crate::Device::create_render_pipeline(device, desc)
+        })
+        .map(super::RenderPipeline::into_built)
+    }
+    fn job(twins: Weak<Twins<Self>>) -> Job {
+        Job::Render(twins)
+    }
+}
+
+impl Kind for OwnedComputePipelineDescriptor {
+    type Built = super::BuiltComputePipeline;
+    fn stage(&self) -> Option<Stage<'_>> {
+        Some((naga::ShaderStage::Compute, self.compute()))
+    }
+    fn label(&self) -> &str {
+        self.name()
+    }
+    fn build(
+        &self,
+        device: &super::Device,
+        module: &super::ShaderModule,
+    ) -> Result<Self::Built, crate::PipelineError> {
+        self.with_code_from(Some(module), |desc| unsafe {
+            crate::Device::create_compute_pipeline(device, desc)
+        })
+        .map(super::ComputePipeline::into_built)
+    }
+    fn job(twins: Weak<Twins<Self>>) -> Job {
+        Job::Compute(twins)
+    }
+}
+
+/// It can ask for a variant.
+const FRESH: u8 = 0;
+/// A builder has it, or will.
+const ASKED: u8 = 1;
+/// It asks for no more variants; those it has stay in use.
+const DONE: u8 = 2;
+
+/// What a pipeline's variants are made from, and those built.
+pub(super) struct Twins<K: Kind> {
+    from: K,
+    device: super::Device,
+    state: AtomicU8,
+    misses: AtomicU32,
+    /// Not before this time is another variant asked for.
+    not_before: AtomicU32,
+    inner: Mutex<Inner<K::Built>>,
+}
+
+struct Inner<P> {
+    /// The block each uniform binding holds; none for one that did not always hold the same.
+    bound: Vec<(Slot, Option<Arc<Block>>)>,
+    /// The one used last comes first.
+    variants: Vec<Arc<Variant<P>>>,
+    /// Those that left, and when.
+    left: Vec<(u32, Arc<Variant<P>>)>,
+    built: u32,
+    /// When a variant with more values can be built, though one fits.
+    again: Option<u32>,
+}
+
+impl<K: Kind> fmt::Debug for Twins<K> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Twins({:?})", self.from.label())
+    }
+}
+
+std::thread_local! {
+    /// The pipeline made on this thread gets no variants: it is one, or its handle has them.
+    static WITHOUT: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Run `make`; the pipelines it creates get no variants.
+pub(super) fn without<R>(make: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            WITHOUT.set(self.0);
+        }
+    }
+    let _restore = Restore(WITHOUT.replace(true));
+    make()
+}
+
+impl<K: Kind> Twins<K> {
+    /// For a new pipeline whose fragment or compute stage is `stage`, if that reads a uniform.
+    pub(super) fn new(
+        device: &super::Device,
+        stage: Option<Stage<'_>>,
+        from: impl FnOnce() -> K,
+    ) -> Option<Arc<Self>> {
+        if !on() || WITHOUT.get() {
+            return None;
+        }
+        let (stage, s) = stage?;
+        let super::ShaderModuleSource::Naga(shader) = &*s.module.source else { return None };
+        let entries = &shader.module.entry_points;
+        let at = entries.iter().position(|e| e.stage == stage && e.name == s.entry_point)?;
+        let used = shader.info.get_entry_point(at);
+        let reads = shader.module.global_variables.iter().any(|(h, g)| {
+            g.space == naga::AddressSpace::Uniform && g.binding.is_some() && !used[h].is_empty()
+        });
+        if !reads {
+            return None;
+        }
+        add(&count::pipelines, 1);
+        Some(Arc::new(Self {
+            from: from(),
+            device: device.for_worker(),
+            state: AtomicU8::new(FRESH),
+            misses: AtomicU32::new(0),
+            not_before: AtomicU32::new(0),
+            inner: Mutex::new(Inner {
+                bound: Vec::new(),
+                variants: Vec::new(),
+                left: Vec::new(),
+                built: 0,
+                again: None,
+            }),
+        }))
+    }
+
+    /// The variant that relies on just what the bound blocks hold, if there is one.
+    fn pick(self: &Arc<Self>, groups: &Groups) -> Option<Arc<Variant<K::Built>>> {
+        if !IN_USE.load(Ordering::Relaxed) {
+            return None;
+        }
+        let mut inner = self.inner.lock();
+        // Of those that fit, the one with the most built in.
+        let best = inner
+            .variants
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| v.relies.iter().all(|r| groups.holds(r.slot, &r.block) && r.holds()))
+            .max_by_key(|(_, v)| v.words())
+            .map(|(i, _)| i);
+        if let Some(i) = best {
+            let variant = inner.variants[i].clone();
+            if i > 0 {
+                inner.variants[..=i].rotate_right(1);
+            }
+            add(&count::uses_settled, 1);
+            if inner.again.is_some_and(|at| now_ms() >= at) {
+                inner.again = None;
+                drop(inner);
+                self.ask();
+            }
+            return Some(variant);
+        }
+        add(&count::uses_general, 1);
+        if self.state.load(Ordering::Relaxed) != FRESH {
+            return None;
+        }
+        groups.note(&mut inner.bound);
+        drop(inner);
+        if self.misses.fetch_add(1, Ordering::Relaxed) + 1 >= MISSES.load(Ordering::Relaxed)
+            && now_ms() >= self.not_before.load(Ordering::Relaxed)
+        {
+            self.ask();
+        }
+        None
+    }
+
+    /// Have a variant built, unless one is under way or enough were.
+    fn ask(self: &Arc<Self>) {
+        let order = Ordering::Relaxed;
+        if self.state.compare_exchange(FRESH, ASKED, order, order).is_ok() {
+            ask(self.weight(), K::job(Arc::downgrade(self)));
+        }
+    }
+
+    /// Build a variant for the blocks bound so far, if there is something settled to build in.
+    fn build(&self) {
+        let start = Instant::now();
+        let next = match self.make() {
+            Ok(Some((variant, more))) => {
+                let mut inner = self.inner.lock();
+                inner.again = more;
+                if log() {
+                    let words: Vec<String> = variant
+                        .relies
+                        .iter()
+                        .map(|r| alloc::format!("{} {}", r.words.len(), r.block.name))
+                        .collect();
+                    let turns = inner.bound.iter().filter(|(_, b)| b.is_none()).count();
+                    std::eprintln!(
+                        "settled: {:?} number {}: words {}; {turns} bindings in turns; {} ms",
+                        self.from.label(), inner.built + 1, words.join(", "), start.elapsed().as_millis()
+                    );
+                }
+                inner.variants.insert(0, Arc::new(variant));
+                inner.built += 1;
+                let now = now_ms();
+                inner.left.retain(|(when, _)| now.wrapping_sub(*when) < LEFT_MS);
+                while inner.variants.len() > KEEP {
+                    if let Some(old) = inner.variants.pop() {
+                        inner.left.push((now, old));
+                    }
+                }
+                add(&count::variants, 1);
+                (inner.built < MOST).then_some(NEXT_MS)
+            }
+            // Nothing it reads is settled now: look again later.
+            Ok(None) => {
+                add(&count::bare, 1);
+                Some(BARE_MS)
+            }
+            Err(e) => {
+                add(&count::failed, 1);
+                log::warn!("settled uniforms: {:?} keeps its uniforms: {e}", self.from.label());
+                None
+            }
+        };
+        add(&count::build_ms, start.elapsed().as_millis() as u64);
+        self.misses.store(0, Ordering::Relaxed);
+        if let Some(ms) = next {
+            self.not_before.store(now_ms().saturating_add(ms), Ordering::Relaxed);
+        }
+        self.state.store(if next.is_some() { FRESH } else { DONE }, Ordering::Relaxed);
+    }
+
+    /// A variant of what is settled now, and when one with more values can be built.
+    fn make(&self) -> Result<Option<(Variant<K::Built>, Option<u32>)>, String> {
+        let Some((stage, s)) = self.from.stage() else { return Ok(None) };
+        let super::ShaderModuleSource::Naga(shader) = &*s.module.source else { return Ok(None) };
+        let bound: HashMap<Slot, Arc<Block>> = {
+            let inner = self.inner.lock();
+            inner.bound.iter().filter_map(|(slot, block)| Some((*slot, block.clone()?))).collect()
+        };
+        let now = now_ms();
+        let mut more = None;
+        let values = bound
+            .iter()
+            .map(|(slot, block)| {
+                let (values, later) = block.settled(now);
+                more = more.max(later);
+                (*slot, values)
+            })
+            .collect();
+        let Some(baked) = bake(shader, stage, s.entry_point, s.constants, &values)? else {
+            return Ok(None);
+        };
+        // (what else is settled now, this stage may not read)
+        let there = self.inner.lock().variants.iter().any(|v| {
+            v.relies.len() == baked.words.len()
+                && v.relies.iter().zip(&baked.words).all(|(r, (slot, words))| {
+                    r.slot == *slot && r.words == *words && Arc::ptr_eq(&r.block, &bound[slot])
+                })
+        });
+        if there {
+            return Ok(None);
+        }
+        let module = s.module.with_code(crate::NagaShader {
+            module: Cow::Owned(baked.module),
+            info: baked.info,
+            debug_source: None,
+        });
+        let pipeline = without(|| self.from.build(&self.device, &module)).map_err(|e| alloc::format!("{e}"))?;
+        add(&count::reads, baked.reads);
+        let mut relies = Vec::new();
+        for (slot, words) in baked.words {
+            let block = bound[&slot].clone();
+            block.want(&words);
+            // (never compared yet)
+            relies.push(Reliance { slot, block, words, seen: AtomicU64::new(u64::MAX) });
+        }
+        Ok(Some((Variant { relies, pipeline }, more)))
+    }
+
+    /// Size of the module it is made from: the larger, the sooner it is built.
+    fn weight(&self) -> usize {
+        let Some((_, s)) = self.from.stage() else { return 0 };
+        let super::ShaderModuleSource::Naga(shader) = &*s.module.source else { return 0 };
+        shader.module.functions.iter().map(|(_, f)| f.expressions.len()).sum::<usize>()
+            + shader.module.entry_points.iter().map(|e| e.function.expressions.len()).sum::<usize>()
+    }
+}
+
+impl super::ShaderModule {
+    /// The module, compiled the same way, with other code.
+    fn with_code(&self, shader: crate::NagaShader) -> Self {
+        Self {
+            source: Arc::new(super::ShaderModuleSource::Naga(shader)),
+            vertex_library: Default::default(),
+            ..self.clone()
+        }
+    }
+}
+
+/// A pipeline to build a variant of, if it still exists by then.
+pub(super) enum Job {
+    Render(Weak<Twins<OwnedRenderPipelineDescriptor>>),
+    Compute(Weak<Twins<OwnedComputePipelineDescriptor>>),
+}
+
+impl Job {
+    fn run(&self) {
+        match self {
+            Self::Render(t) => t.upgrade().map(|t| t.build()),
+            Self::Compute(t) => t.upgrade().map(|t| t.build()),
+        };
+    }
+}
+
+/// Jobs by weight, and the signal that one came.
+static JOBS: (StdMutex<Vec<(usize, Job)>>, Condvar) = (StdMutex::new(Vec::new()), Condvar::new());
+
+fn ask(weight: usize, job: Job) {
+    static STARTED: OnceLock<()> = OnceLock::new();
+    STARTED.get_or_init(|| {
+        for i in 0..THREADS.load(Ordering::Relaxed).max(1) {
+            let _ = std::thread::Builder::new()
+                .name(alloc::format!("mtl-settled-{i}"))
+                .stack_size(16 << 20)
+                .spawn(builder);
+        }
+    });
+    add(&count::waiting, 1);
+    JOBS.0.lock().unwrap_or_else(|e| e.into_inner()).push((weight, job));
+    JOBS.1.notify_one();
+}
+
+fn builder() {
+    loop {
+        let job = {
+            let mut jobs = JOBS.0.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                if let Some(i) = (0..jobs.len()).max_by_key(|&i| jobs[i].0) {
+                    break jobs.swap_remove(i).1;
+                }
+                jobs = JOBS.1.wait(jobs).unwrap_or_else(|e| e.into_inner());
+            }
+        };
+        let run = core::panic::AssertUnwindSafe(|| objc2::rc::autoreleasepool(|_| job.run()));
+        if std::panic::catch_unwind(run).is_err() {
+            // (its state stays "asked": it is not tried again)
+            add(&count::failed, 1);
+        }
+        count::waiting.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// The uniform buffers bound now, by group.
+#[derive(Default)]
+pub(super) struct Groups([Option<Arc<[Uniform]>>; 8]);
+
+impl Groups {
+    fn holds(&self, (group, binding): Slot, block: &Arc<Block>) -> bool {
+        self.0
+            .get(group as usize)
+            .and_then(|g| g.as_ref())
+            .is_some_and(|g| g.iter().any(|(b, held)| *b == binding && Arc::ptr_eq(held, block)))
+    }
+
+    /// Bring what a pipeline's bindings held so far up to date.
+    fn note(&self, bound: &mut Vec<(Slot, Option<Arc<Block>>)>) {
+        for (slot, held) in bound.iter_mut() {
+            if held.as_ref().is_some_and(|block| !self.holds(*slot, block)) {
+                *held = None;
+            }
+        }
+        for (group, uniforms) in self.0.iter().enumerate() {
+            for (binding, block) in uniforms.iter().flat_map(|u| u.iter()) {
+                let slot = (group as u32, *binding);
+                if !bound.iter().any(|(s, _)| *s == slot) {
+                    bound.push((slot, Some(block.clone())));
+                }
+            }
+        }
+    }
+}
+
+/// The part of an encoder's state that picks variants.
+#[derive(Default)]
+pub(super) struct Picker {
+    groups: Groups,
+    /// The pipeline set last, if it can have variants, and as it was made. (wgpu-core keeps the
+    /// pipelines of a pass alive until the pass is encoded.)
+    render: Option<(Arc<Twins<OwnedRenderPipelineDescriptor>>, NonNull<super::BuiltRenderPipeline>)>,
+    compute: Option<(Arc<Twins<OwnedComputePipelineDescriptor>>, NonNull<super::BuiltComputePipeline>)>,
+    /// The pipeline or a uniform buffer changed since the last pick.
+    dirty: bool,
+    /// The encoder holds a variant.
+    varied: bool,
+    /// [`SettledUniforms::changes`] at this command buffer's first variant.
+    first: Option<u64>,
+}
+
+/// What the encoder has to set before the next draw or dispatch.
+pub(super) enum Pick<P> {
+    Same,
+    Variant(Arc<Variant<P>>),
+    /// The pipeline as it was made, again.
+    General(NonNull<P>),
+}
+
+impl Picker {
+    /// A pass begins.
+    pub(super) fn reset(&mut self) {
+        let first = self.first;
+        *self = Self { first, ..Self::default() };
+    }
+
+    pub(super) fn group(&mut self, index: u32, group: &super::BindGroup) {
+        let Some(held) = self.groups.0.get_mut(index as usize) else { return };
+        if held.is_some() || group.uniforms.is_some() {
+            held.clone_from(&group.uniforms);
+            self.dirty = true;
+        }
+    }
+
+    pub(super) fn render(&mut self, pipeline: &super::RenderPipeline) {
+        self.render = pipeline.1.clone().map(|t| (t, NonNull::from(&**pipeline)));
+        self.dirty = true;
+        self.varied = false;
+    }
+
+    pub(super) fn compute(&mut self, pipeline: &super::ComputePipeline) {
+        self.compute = pipeline.1.clone().map(|t| (t, NonNull::from(&**pipeline)));
+        self.dirty = true;
+        self.varied = false;
+    }
+
+    pub(super) fn pick_render(&mut self) -> Pick<super::BuiltRenderPipeline> {
+        match &self.render {
+            Some((twins, general)) if self.dirty => {
+                let (picked, general) = (twins.pick(&self.groups), *general);
+                self.answer(picked, general)
+            }
+            _ => Pick::Same,
+        }
+    }
+
+    pub(super) fn pick_compute(&mut self) -> Pick<super::BuiltComputePipeline> {
+        match &self.compute {
+            Some((twins, general)) if self.dirty => {
+                let (picked, general) = (twins.pick(&self.groups), *general);
+                self.answer(picked, general)
+            }
+            _ => Pick::Same,
+        }
+    }
+
+    fn answer<P>(&mut self, picked: Option<Arc<Variant<P>>>, general: NonNull<P>) -> Pick<P> {
+        self.dirty = false;
+        let varied = core::mem::replace(&mut self.varied, picked.is_some());
+        match picked {
+            Some(variant) => {
+                self.first.get_or_insert_with(|| count::changes.load(Ordering::Relaxed));
+                Pick::Variant(variant)
+            }
+            None if varied => Pick::General(general),
+            None => Pick::Same,
+        }
+    }
+
+    /// The command buffer ends or is discarded: what [`submitted`] asks for.
+    pub(super) fn finish(&mut self) -> Option<NonZeroU64> {
+        self.reset();
+        self.first.take().and_then(|n| NonZeroU64::new(n + 1))
+    }
+}
+
+/// A command buffer whose [`Picker::finish`] was `first` is submitted.
+pub(super) fn submitted(first: Option<NonZeroU64>) {
+    if first.is_some_and(|n| n.get() - 1 != count::changes.load(Ordering::Relaxed)) {
+        add(&count::late, 1);
+    }
+}
+
+/// A module with values built in.
+struct Baked {
+    module: naga::Module,
+    info: naga::valid::ModuleInfo,
+    /// The words of each binding whose values are in it.
+    words: Vec<(Slot, Vec<(u32, u32)>)>,
+    reads: u64,
+}
+
+/// What an expression stands for: a part of a uniform buffer, as a pointer or its loaded value.
+#[derive(Clone, Copy)]
+struct Place {
+    slot: Slot,
+    /// Bytes from the buffer's start.
+    at: u32,
+    ty: Shape,
+    loaded: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Shape {
+    Type(Handle<naga::Type>),
+    Scalar(Scalar),
+    Vector(VectorSize, Scalar),
+}
+
+impl Shape {
+    /// As a scalar or a vector.
+    fn small(self, module: &naga::Module) -> Option<(Option<VectorSize>, Scalar)> {
+        match self {
+            Self::Scalar(s) => Some((None, s)),
+            Self::Vector(n, s) => Some((Some(n), s)),
+            Self::Type(t) => match module.types[t].inner {
+                TypeInner::Scalar(s) => Some((None, s)),
+                TypeInner::Vector { size, scalar } => Some((Some(size), scalar)),
+                _ => None,
+            },
+        }
+    }
+
+    /// The part `index` of it, with its byte offset.
+    fn part(self, module: &naga::Module, index: u32) -> Option<(u32, Self)> {
+        if let Some((size, scalar)) = self.small(module) {
+            return size.map(|_| (index * u32::from(scalar.width), Self::Scalar(scalar)));
+        }
+        let Self::Type(t) = self else { return None };
+        match module.types[t].inner {
+            TypeInner::Struct { ref members, .. } => {
+                members.get(index as usize).map(|m| (m.offset, Self::Type(m.ty)))
+            }
+            TypeInner::Array { base, stride, .. } => Some((index * stride, Self::Type(base))),
+            TypeInner::Matrix { rows, scalar, .. } => {
+                let row = if rows == VectorSize::Bi { 2 } else { 4 };
+                Some((index * row * u32::from(scalar.width), Self::Vector(rows, scalar)))
+            }
+            _ => None,
+        }
+    }
+}
+
+fn literal(bits: u32, scalar: Scalar) -> Option<Literal> {
+    match (scalar.kind, scalar.width) {
+        // (a subnormal, an infinity or a NaN may not come through the compiler as it is)
+        (ScalarKind::Float, 4) => {
+            let f = f32::from_bits(bits);
+            (f == 0.0 || f.is_normal()).then_some(Literal::F32(f))
+        }
+        (ScalarKind::Uint, 4) => Some(Literal::U32(bits)),
+        (ScalarKind::Sint, 4) => Some(Literal::I32(bits as i32)),
+        _ => None,
+    }
+}
+
+/// The words of `values` that expressions stand for, and what they were asked for.
+struct Reader<'a> {
+    values: &'a HashMap<Slot, Vec<Option<u32>>>,
+    used: HashMap<(Slot, u32), u32>,
+    reads: u64,
+}
+
+impl Reader<'_> {
+    /// The components `picks` of the scalar or vector at `place`, if all are known.
+    fn read(&mut self, place: &Place, picks: &[u32], scalar: Scalar) -> Option<Vec<Literal>> {
+        let known = self.values.get(&place.slot)?;
+        let mut words = Vec::with_capacity(picks.len());
+        let mut out = Vec::with_capacity(picks.len());
+        for pick in picks {
+            let at = place.at / 4 + pick;
+            let bits = (*known.get(at as usize)?)?;
+            out.push(literal(bits, scalar)?);
+            words.push(((place.slot, at), bits));
+        }
+        self.used.extend(words);
+        self.reads += 1;
+        Some(out)
+    }
+}
+
+/// An expression to replace, with its value; `true` for a vector.
+type Swap = (Handle<Expression>, Vec<Literal>, bool);
+
+fn swaps(module: &naga::Module, function: &naga::Function, reader: &mut Reader<'_>) -> Vec<Swap> {
+    let mut out = Vec::new();
+    let mut places: Vec<Option<Place>> = alloc::vec![None; function.expressions.len()];
+    for (h, expression) in function.expressions.iter() {
+        let place = match *expression {
+            Expression::GlobalVariable(g) => {
+                let g = &module.global_variables[g];
+                g.binding
+                    .filter(|_| g.space == naga::AddressSpace::Uniform)
+                    .map(|b| (b.group, b.binding))
+                    .filter(|slot| reader.values.contains_key(slot))
+                    .map(|slot| Place { slot, at: 0, ty: Shape::Type(g.ty), loaded: false })
+            }
+            Expression::AccessIndex { base, index } => places[base.index()].and_then(|p| {
+                let (by, ty) = p.ty.part(module, index)?;
+                Some(Place { at: p.at + by, ty, ..p })
+            }),
+            Expression::Load { pointer } => {
+                places[pointer.index()].map(|p| Place { loaded: true, ..p })
+            }
+            Expression::Swizzle { size, vector, ref pattern } => {
+                let from = places[vector.index()].filter(|p| p.loaded);
+                if let Some((p, (Some(_), scalar))) = from.and_then(|p| Some((p, p.ty.small(module)?))) {
+                    let picks: Vec<u32> = pattern[..size as usize].iter().map(|&c| c as u32).collect();
+                    out.extend(reader.read(&p, &picks, scalar).map(|v| (h, v, true)));
+                }
+                None
+            }
+            _ => None,
+        };
+        places[h.index()] = place;
+        let Some(p) = place.filter(|p| p.loaded) else { continue };
+        let Some((size, scalar)) = p.ty.small(module) else { continue };
+        let picks: Vec<u32> = (0..size.map_or(1, |s| s as u32)).collect();
+        out.extend(reader.read(&p, &picks, scalar).map(|v| (h, v, size.is_some())));
+    }
+    out
+}
+
+/// `shader` for one entry point, with every read of a word that `values` knows replaced by its
+/// value. `None` when it reads no such word.
+fn bake(
+    shader: &crate::NagaShader,
+    stage: naga::ShaderStage,
+    entry: &str,
+    constants: &naga::back::PipelineConstants,
+    values: &HashMap<Slot, Vec<Option<u32>>>,
+) -> Result<Option<Baked>, String> {
+    let (module, _) = naga::back::pipeline_constants::process_overrides(
+        &shader.module,
+        &shader.info,
+        Some((stage, entry)),
+        constants,
+    )
+    .map_err(|e| alloc::format!("{e:?}"))?;
+    let mut reader = Reader { values, used: HashMap::new(), reads: 0 };
+    let of_functions: Vec<Vec<Swap>> =
+        module.functions.iter().map(|(_, f)| swaps(&module, f, &mut reader)).collect();
+    let of_entries: Vec<Vec<Swap>> =
+        module.entry_points.iter().map(|e| swaps(&module, &e.function, &mut reader)).collect();
+    if reader.reads == 0 {
+        return Ok(None);
+    }
+    let mut module = module.into_owned();
+    let mut functions = core::mem::take(&mut module.functions);
+    let mut entries = core::mem::take(&mut module.entry_points);
+    let functions_and_entries =
+        functions.iter_mut().map(|(_, f)| f).chain(entries.iter_mut().map(|e| &mut e.function));
+    for (function, swaps) in functions_and_entries.zip(of_functions.into_iter().chain(of_entries)) {
+        if swaps.is_empty() {
+            continue;
+        }
+        for (h, value, vector) in swaps {
+            let new = if vector { vector_of(&mut module, &value) } else { Expression::Literal(value[0]) };
+            *function.expressions.get_mut(h) = new;
+        }
+        let body = core::mem::take(&mut function.body);
+        function.body = emit_the_rest(body, &function.expressions);
+    }
+    module.functions = functions;
+    module.entry_points = entries;
+    let info = naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    )
+    .validate_resolved_overrides(&module)
+    .map_err(|e| alloc::format!("{e:?}"))?;
+    let mut used: Vec<_> = reader.used.into_iter().collect();
+    used.sort_unstable();
+    let mut words: Vec<(Slot, Vec<(u32, u32)>)> = Vec::new();
+    for ((slot, at), bits) in used {
+        match words.last_mut().filter(|(s, _)| *s == slot) {
+            Some((_, list)) => list.push((at, bits)),
+            None => words.push((slot, alloc::vec![(at, bits)])),
+        }
+    }
+    Ok(Some(Baked { module, info, words, reads: reader.reads }))
+}
+
+/// A constant vector.
+fn vector_of(module: &mut naga::Module, value: &[Literal]) -> Expression {
+    let span = naga::Span::UNDEFINED;
+    let size = match value.len() {
+        2 => VectorSize::Bi,
+        3 => VectorSize::Tri,
+        _ => VectorSize::Quad,
+    };
+    let inner = TypeInner::Vector { size, scalar: value[0].scalar() };
+    let ty = module.types.insert(naga::Type { name: None, inner }, span);
+    let components =
+        value.iter().map(|&l| module.global_expressions.append(Expression::Literal(l), span)).collect();
+    let init = module.global_expressions.append(Expression::Compose { ty, components }, span);
+    Expression::Constant(module.constants.append(naga::Constant { name: None, ty, init }, span))
+}
+
+/// `block` with the expressions that are constants now taken out of its `Emit` ranges, where
+/// naga does not allow them.
+fn emit_the_rest(block: naga::Block, expressions: &naga::Arena<Expression>) -> naga::Block {
+    let rest = |b: naga::Block| emit_the_rest(b, expressions);
+    let mut out = naga::Block::with_capacity(block.len());
+    for (statement, span) in block.span_into_iter() {
+        let statement = match statement {
+            Statement::Emit(range) => {
+                let mut run: Option<(Handle<Expression>, Handle<Expression>)> = None;
+                for h in range {
+                    if !expressions[h].needs_pre_emit() {
+                        run = Some((run.map_or(h, |r| r.0), h));
+                    } else if let Some((first, last)) = run.take() {
+                        out.push(Statement::Emit(naga::Range::new_from_bounds(first, last)), span);
+                    }
+                }
+                let Some((first, last)) = run else { continue };
+                Statement::Emit(naga::Range::new_from_bounds(first, last))
+            }
+            Statement::Block(b) => Statement::Block(rest(b)),
+            Statement::If { condition, accept, reject } => {
+                Statement::If { condition, accept: rest(accept), reject: rest(reject) }
+            }
+            Statement::Switch { selector, mut cases } => {
+                for case in &mut cases {
+                    case.body = rest(core::mem::take(&mut case.body));
+                }
+                Statement::Switch { selector, cases }
+            }
+            Statement::Loop { body, continuing, break_if } => {
+                Statement::Loop { body: rest(body), continuing: rest(continuing), break_if }
+            }
+            other => other,
+        };
+        out.push(statement, span);
+    }
+    out
+}

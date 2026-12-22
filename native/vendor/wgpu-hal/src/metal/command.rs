@@ -15,7 +15,9 @@ use objc2_metal::{
 
 use super::{
     adapter::{self, MAX_BUFFERS},
-    conv, TimestampQuerySupport,
+    conv,
+    settled::Pick,
+    TimestampQuerySupport,
 };
 use crate::CommandEncoder as _;
 use alloc::{
@@ -44,6 +46,7 @@ impl Default for super::CommandState {
             vertex_buffer_size_map: Default::default(),
             immediates: Vec::new(),
             pending_timer_queries: Vec::new(),
+            settled: Default::default(),
         }
     }
 }
@@ -497,6 +500,12 @@ impl super::CommandEncoder {
     // visible to the GPU. Never carry pending writes across a pipeline
     // change, which can change both the slot and the layout of the table.
     fn flush_render_sizes(&mut self) {
+        // Earth Online change: the pipeline for what the uniform buffers hold now.
+        match self.state.settled.pick_render() {
+            Pick::Same => {}
+            Pick::Variant(variant) => self.change_fragment(&variant.pipeline),
+            Pick::General(pipeline) => self.change_fragment(unsafe { pipeline.as_ref() }),
+        }
         let dirty = core::mem::take(&mut self.state.sizes_dirty);
         if !(dirty.vs || dirty.fs || dirty.ts || dirty.ms) {
             return;
@@ -518,12 +527,58 @@ impl super::CommandEncoder {
     }
 
     fn flush_compute_sizes(&mut self) {
+        // Earth Online change: as in `flush_render_sizes`.
+        match self.state.settled.pick_compute() {
+            Pick::Same => {}
+            Pick::Variant(variant) => self.take_compute_pipeline(&variant.pipeline),
+            Pick::General(pipeline) => self.take_compute_pipeline(unsafe { pipeline.as_ref() }),
+        }
         if core::mem::take(&mut self.state.sizes_dirty.cs) {
             let compute = self.state.compute.as_ref().unwrap();
             self.state.write_sizes(Encoder::Compute(compute), &mut self.temp.binding_sizes);
         }
     }
 
+    /// Earth Online change: a pipeline that differs from the one set in its fragment code alone.
+    fn change_fragment(&mut self, pipeline: &super::BuiltRenderPipeline) {
+        if let Some(info) = &pipeline.fs_info {
+            self.state.stage_infos.fs.assign_from(info);
+            self.state.sizes_dirty.fs = info.sizes_slot.is_some();
+        }
+        self.state.render.as_ref().unwrap().setRenderPipelineState(&pipeline.raw);
+    }
+
+    fn take_compute_pipeline(&mut self, pipeline: &super::BuiltComputePipeline) {
+        let previous_sizes =
+            core::mem::take(&mut self.state.stage_infos.cs.work_group_memory_sizes);
+        self.state.stage_infos.cs.assign_from(&pipeline.cs_info);
+
+        let encoder = self.state.compute.as_ref().unwrap();
+        encoder.setComputePipelineState(&pipeline.raw);
+
+        self.state.sizes_dirty.cs = self.state.stage_infos.cs.sizes_slot.is_some();
+
+        // update the threadgroup memory sizes
+        for (i, current_size) in self
+            .state
+            .stage_infos
+            .cs
+            .work_group_memory_sizes
+            .iter_mut()
+            .enumerate()
+        {
+            let prev_size = if i < previous_sizes.len() {
+                previous_sizes[i]
+            } else {
+                u32::MAX
+            };
+            let size: u32 = current_size.next_multiple_of(16);
+            *current_size = size;
+            if size != prev_size {
+                unsafe { encoder.setThreadgroupMemoryLength_atIndex(size as _, i) };
+            }
+        }
+    }
 }
 
 impl super::CommandState {
@@ -537,6 +592,7 @@ impl super::CommandState {
         self.stage_infos.ts.clear();
         self.stage_infos.ms.clear();
         self.immediates.clear();
+        self.settled.reset();
     }
 
     fn write_sizes(&self, encoder: Encoder<'_>, result_sizes: &mut Vec<u32>) {
@@ -636,6 +692,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
             encoder.endEncoding();
         }
         self.state.pending_timer_queries.clear();
+        let _ = self.state.settled.finish();
         let had_command_buffer = self.raw_cmd_buf.is_some();
         // Clear the Option first so the underlying `metal::CommandBuffer` is
         // dropped before we update the counter.
@@ -663,6 +720,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         Ok(super::CommandBuffer {
             raw: self.raw_cmd_buf.take().unwrap(),
             queue_shared: Arc::clone(&self.queue_shared),
+            settled: self.state.settled.finish(),
         })
     }
 
@@ -688,6 +746,9 @@ impl crate::CommandEncoder for super::CommandEncoder {
     unsafe fn clear_buffer(&mut self, buffer: &super::Buffer, range: crate::MemoryRange) {
         let encoder = self.enter_blit();
         encoder.fillBuffer_range_value(&buffer.raw, conv::map_range(&range), 0);
+        if let Some(block) = &buffer.settled {
+            block.cleared(range.start, range.end - range.start); // Earth Online change.
+        }
     }
 
     unsafe fn copy_buffer_to_buffer<T>(
@@ -709,6 +770,16 @@ impl crate::CommandEncoder for super::CommandEncoder {
                     copy.size.get() as usize,
                 )
             };
+            // Earth Online change: what a uniform buffer holds from here on.
+            if let Some(block) = &dst.settled {
+                if src.staging {
+                    let from = src.raw.contents().cast::<u8>();
+                    // SAFETY: inside `src`, which wgpu-core has filled and writes no more.
+                    unsafe { block.copied(from.add(copy.src_offset as usize), copy.dst_offset, copy.size.get()) };
+                } else {
+                    block.lost();
+                }
+            }
         }
     }
 
@@ -807,6 +878,9 @@ impl crate::CommandEncoder for super::CommandEncoder {
     ) where
         T: Iterator<Item = crate::BufferTextureCopy>,
     {
+        if let Some(block) = &dst.settled {
+            block.lost(); // Earth Online change.
+        }
         let encoder = self.enter_blit();
         for copy in regions {
             let src_origin = conv::map_origin(&copy.texture_base.origin);
@@ -954,6 +1028,9 @@ impl crate::CommandEncoder for super::CommandEncoder {
         offset: wgt::BufferAddress,
         _: wgt::BufferSize, // Metal doesn't support queries that are bigger than a single element are not supported
     ) {
+        if let Some(block) = &buffer.settled {
+            block.lost(); // Earth Online change.
+        }
         let encoder = self.enter_blit();
         match set.ty {
             wgt::QueryType::Occlusion => {
@@ -1186,6 +1263,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         group: &super::BindGroup,
         dynamic_offsets: &[wgt::DynamicOffset],
     ) {
+        self.state.settled.group(group_index, group); // Earth Online change.
         let bg_info = layout.bind_group_infos[group_index as usize]
             .as_ref()
             .unwrap();
@@ -1367,6 +1445,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
     }
 
     unsafe fn set_render_pipeline(&mut self, pipeline: &super::RenderPipeline) {
+        self.state.settled.render(pipeline); // Earth Online change.
         self.state.raw_primitive_type = pipeline.raw_primitive_type;
         match pipeline.vs_info {
             Some(ref info) => self.state.stage_infos.vs.assign_from(info),
@@ -1791,35 +1870,8 @@ impl crate::CommandEncoder for super::CommandEncoder {
     }
 
     unsafe fn set_compute_pipeline(&mut self, pipeline: &super::ComputePipeline) {
-        let previous_sizes =
-            core::mem::take(&mut self.state.stage_infos.cs.work_group_memory_sizes);
-        self.state.stage_infos.cs.assign_from(&pipeline.cs_info);
-
-        let encoder = self.state.compute.as_ref().unwrap();
-        encoder.setComputePipelineState(&pipeline.raw);
-
-        self.state.sizes_dirty.cs = self.state.stage_infos.cs.sizes_slot.is_some();
-
-        // update the threadgroup memory sizes
-        for (i, current_size) in self
-            .state
-            .stage_infos
-            .cs
-            .work_group_memory_sizes
-            .iter_mut()
-            .enumerate()
-        {
-            let prev_size = if i < previous_sizes.len() {
-                previous_sizes[i]
-            } else {
-                u32::MAX
-            };
-            let size: u32 = current_size.next_multiple_of(16);
-            *current_size = size;
-            if size != prev_size {
-                unsafe { encoder.setThreadgroupMemoryLength_atIndex(size as _, i) };
-            }
-        }
+        self.state.settled.compute(pipeline); // Earth Online change.
+        self.take_compute_pipeline(pipeline);
     }
 
     unsafe fn dispatch_workgroups(&mut self, count: [u32; 3]) {

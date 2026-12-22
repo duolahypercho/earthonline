@@ -263,6 +263,37 @@ read. Ray passes can still overlap each other. It is on by default;
 - `src/metal/structure_order.rs`; one call each in `enter_acceleration_structure_builder`
   and `update_bind_group_state` (`command.rs`), one field of `AdapterShared`.
 
+## Pipelines with their settled uniform values built in
+
+`set_settled_uniforms(threads)`, called before buffers and pipelines are made,
+lets the backend follow what the CPU writes to each uniform buffer (it reads
+wgpu-core's staging copies) and build further pipelines on `threads` threads: the
+same module with every read of a word that has kept its value replaced by that
+value in naga's IR. `settle_uniforms_after` says for how long whole numbers and
+other values have to hold. A draw or dispatch takes such a pipeline only while the
+bound buffers hold exactly the words it was built for (of several, the one with the
+most built in). `EO_SETTLED_LOG=1` prints a line for each one built and for each
+value that changes under one. A buffer that the GPU writes,
+one bound with a dynamic offset and one that takes turns with others at a binding
+are never built in. Vertex stages are left alone. Without the call nothing is
+followed and no descriptor is kept. The one difference to a pipeline as it was
+made: a write between the end of an encoder and its submission reaches the next
+encoder, not that one (`SettledUniforms::late` counts them).
+
+eo-render's `settled_uniforms.rs` (`--settled-uniforms`, off by default) is the
+only user. Test: `cargo test --release -p eo-render --lib settled_uniforms`.
+
+- `src/metal/settled.rs`: all of it.
+- `src/metal/mod.rs`: `Buffer::settled` and `staging`, `BindGroup::uniforms`, the
+  second field of `RenderPipeline` and `ComputePipeline`, `CommandState::settled`,
+  `CommandBuffer::settled`, one call in `Queue::submit`.
+- `src/metal/device.rs`: buffers get a block, bind groups a list, pipelines their
+  twins; deferred builds run inside `settled::without`.
+- `src/metal/command.rs`: copies and clears are reported; `flush_render_sizes` and
+  `flush_compute_sizes` set the picked pipeline.
+- `src/metal/pipeline_threads.rs`: an owned descriptor can be built with another
+  module for one stage.
+
 ## The work a wait is stuck on (diagnostic)
 
 With `EO_STUCK_GPU_SECONDS=<n>`, `src/metal/stuck.rs` keeps the committed command

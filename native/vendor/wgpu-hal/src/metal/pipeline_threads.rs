@@ -470,6 +470,17 @@ impl OwnedStage {
             zero_initialize_workgroup_memory: self.zero_initialize_workgroup_memory,
         }
     }
+
+    /// The stage with its code from `module`, whose constants are worked in (`settled.rs`).
+    fn code_from<'a>(&'a self, module: Option<&'a super::ShaderModule>) -> crate::ProgrammableStage<'a, super::ShaderModule> {
+        static NONE: OnceLock<naga::back::PipelineConstants> = OnceLock::new();
+        let mut stage = self.stage();
+        if let Some(module) = module {
+            stage.module = module;
+            stage.constants = NONE.get_or_init(Default::default);
+        }
+        stage
+    }
 }
 
 struct OwnedVertexBuffer {
@@ -548,8 +559,26 @@ impl OwnedRenderPipelineDescriptor {
         }
     }
 
+    pub(super) fn name(&self) -> &str {
+        self.label.as_deref().unwrap_or_default()
+    }
+
+    pub(super) fn fragment(&self) -> Option<crate::ProgrammableStage<'_, super::ShaderModule>> {
+        self.fragment_stage.as_ref().map(OwnedStage::stage)
+    }
+
     /// Call `f` with the descriptor this copy was made from.
     pub(super) fn with<R>(&self, f: impl FnOnce(&RenderDesc<'_>) -> R) -> R {
+        self.with_fragment_from(None, f)
+    }
+
+    /// The same with the fragment stage's code from `module` ([`OwnedStage::code_from`]).
+    pub(super) fn with_fragment_from<R>(
+        &self,
+        module: Option<&super::ShaderModule>,
+        f: impl FnOnce(&RenderDesc<'_>) -> R,
+    ) -> R {
+        let label = module.map(|_| alloc::format!("{} settled", self.name()));
         let vertex_buffers: Vec<Option<crate::VertexBufferLayout<'_>>>;
         let vertex_processor = match self.vertex_processor {
             OwnedVertexProcessor::Standard {
@@ -580,13 +609,13 @@ impl OwnedRenderPipelineDescriptor {
             },
         };
         f(&crate::RenderPipelineDescriptor {
-            label: self.label.as_deref(),
+            label: label.as_deref().or(self.label.as_deref()),
             layout: &self.layout,
             vertex_processor,
             primitive: self.primitive,
             depth_stencil: self.depth_stencil.clone(),
             multisample: self.multisample,
-            fragment_stage: self.fragment_stage.as_ref().map(OwnedStage::stage),
+            fragment_stage: self.fragment_stage.as_ref().map(|s| s.code_from(module)),
             color_targets: &self.color_targets,
             multiview_mask: self.multiview_mask,
             cache: self.cache.then_some(&super::PipelineCache),
@@ -612,12 +641,30 @@ impl OwnedComputePipelineDescriptor {
         }
     }
 
+    pub(super) fn name(&self) -> &str {
+        self.label.as_deref().unwrap_or_default()
+    }
+
+    pub(super) fn compute(&self) -> crate::ProgrammableStage<'_, super::ShaderModule> {
+        self.stage.stage()
+    }
+
     /// Call `f` with the descriptor this copy was made from.
     pub(super) fn with<R>(&self, f: impl FnOnce(&ComputeDesc<'_>) -> R) -> R {
+        self.with_code_from(None, f)
+    }
+
+    /// The same with the code from `module` ([`OwnedStage::code_from`]).
+    pub(super) fn with_code_from<R>(
+        &self,
+        module: Option<&super::ShaderModule>,
+        f: impl FnOnce(&ComputeDesc<'_>) -> R,
+    ) -> R {
+        let label = module.map(|_| alloc::format!("{} settled", self.name()));
         f(&crate::ComputePipelineDescriptor {
-            label: self.label.as_deref(),
+            label: label.as_deref().or(self.label.as_deref()),
             layout: &self.layout,
-            stage: self.stage.stage(),
+            stage: self.stage.code_from(module),
             cache: self.cache.then_some(&super::PipelineCache),
         })
     }

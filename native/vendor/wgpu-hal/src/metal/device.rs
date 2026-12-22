@@ -566,7 +566,7 @@ impl super::Device {
         raw: Retained<ProtocolObject<dyn MTLBuffer>>,
         size: wgt::BufferAddress,
     ) -> super::Buffer {
-        super::Buffer { raw, size }
+        super::Buffer { raw, size, settled: None, staging: false }
     }
 
     pub fn raw_device(&self) -> &Retained<ProtocolObject<dyn MTLDevice>> {
@@ -605,6 +605,9 @@ impl crate::Device for super::Device {
             Ok(super::Buffer {
                 raw,
                 size: desc.size,
+                // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md).
+                settled: super::settled::Block::new(desc),
+                staging: desc.memory_flags.contains(crate::MemoryFlags::TRANSIENT),
             })
         })
     }
@@ -1373,6 +1376,7 @@ impl crate::Device for super::Device {
             if bg.counters.iter().any(|stage| stage.buffers > 1) {
                 bg.buffer_batch = super::BufferBatch::new(&bg.buffers);
             }
+            bg.uniforms = super::settled::uniforms(desc); // Earth Online change.
             self.counters.bind_groups.add(1);
 
             Ok(bg)
@@ -1467,17 +1471,21 @@ impl crate::Device for super::Device {
         // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): inside
         // `defer_pipelines`, a worker thread calls this on a copy of `desc`;
         // the build below is upstream's, timed for the pipeline observer.
+        let fragment = desc.fragment_stage.clone().map(|s| (naga::ShaderStage::Fragment, s));
+        let twins = super::settled::Twins::new(self, fragment, || {
+            super::pipeline_threads::OwnedRenderPipelineDescriptor::new(desc)
+        });
         if super::pipeline_threads::deferring() {
             let owned = super::pipeline_threads::OwnedRenderPipelineDescriptor::new(desc);
             let device = self.for_worker();
-            return Ok(super::RenderPipeline(super::pipeline_threads::spawn(
-                desc.label,
-                move || {
+            let make = move || {
+                super::settled::without(|| {
                     owned
                         .with(|desc| unsafe { crate::Device::create_render_pipeline(&device, desc) })
                         .map(super::RenderPipeline::into_built)
-                },
-            )));
+                })
+            };
+            return Ok(super::RenderPipeline(super::pipeline_threads::spawn(desc.label, make), twins));
         }
         super::pipeline_threads::timed(desc.label, "render", || autoreleasepool(|_| {
             enum MetalGenericRenderPipelineDescriptor {
@@ -2020,7 +2028,7 @@ impl crate::Device for super::Device {
                 depth_stencil,
             })
         }))
-        .map(super::RenderPipeline::built)
+        .map(|built| super::RenderPipeline(super::pipeline_threads::Handle::Built(built), twins))
     }
 
     unsafe fn destroy_render_pipeline(&self, _pipeline: super::RenderPipeline) {
@@ -2038,17 +2046,21 @@ impl crate::Device for super::Device {
         // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): inside
         // `defer_pipelines`, a worker thread calls this on a copy of `desc`;
         // the build below is upstream's, timed for the pipeline observer.
+        let compute = Some((naga::ShaderStage::Compute, desc.stage.clone()));
+        let twins = super::settled::Twins::new(self, compute, || {
+            super::pipeline_threads::OwnedComputePipelineDescriptor::new(desc)
+        });
         if super::pipeline_threads::deferring() {
             let owned = super::pipeline_threads::OwnedComputePipelineDescriptor::new(desc);
             let device = self.for_worker();
-            return Ok(super::ComputePipeline(super::pipeline_threads::spawn(
-                desc.label,
-                move || {
+            let make = move || {
+                super::settled::without(|| {
                     owned
                         .with(|desc| unsafe { crate::Device::create_compute_pipeline(&device, desc) })
                         .map(super::ComputePipeline::into_built)
-                },
-            )));
+                })
+            };
+            return Ok(super::ComputePipeline(super::pipeline_threads::spawn(desc.label, make), twins));
         }
         super::pipeline_threads::timed(desc.label, "compute", || autoreleasepool(|_| {
             let descriptor = MTLComputePipelineDescriptor::new();
@@ -2133,7 +2145,7 @@ impl crate::Device for super::Device {
 
             Ok(super::BuiltComputePipeline { raw, cs_info })
         }))
-        .map(super::ComputePipeline::built)
+        .map(|built| super::ComputePipeline(super::pipeline_threads::Handle::Built(built), twins))
     }
 
     unsafe fn destroy_compute_pipeline(&self, _pipeline: super::ComputePipeline) {

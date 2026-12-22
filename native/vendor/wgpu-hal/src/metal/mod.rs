@@ -34,6 +34,8 @@ mod early_tests;
 mod pipeline_dump;
 mod pipeline_reuse;
 mod pipeline_threads;
+// Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): settled uniform values built into pipelines.
+mod settled;
 mod structure_order;
 mod stuck;
 mod surface;
@@ -806,6 +808,7 @@ impl crate::Queue for Queue {
                 #[cfg(target_os = "macos")]
                 frame_timing::observe(&cmd_buffer.raw, true);
                 stuck::watch(&cmd_buffer.raw);
+                settled::submitted(cmd_buffer.settled);
                 cmd_buffer.raw.commit();
                 // One command buffer per `end_encoding` call moves from the
                 // "created but not yet submitted" bucket into the submitted
@@ -873,6 +876,10 @@ impl crate::Queue for Queue {
 pub struct Buffer {
     raw: Retained<ProtocolObject<dyn MTLBuffer>>,
     size: wgt::BufferAddress,
+    /// Earth Online change: what a uniform buffer holds (`settled.rs`).
+    settled: Option<Arc<settled::Block>>,
+    /// Earth Online change: wgpu-core filled it for one copy.
+    staging: bool,
 }
 
 unsafe impl Send for Buffer {}
@@ -1149,6 +1156,8 @@ pub struct BindGroup {
     counters: MultiStageResourceCounters,
     buffers: Vec<BufferLikeResource>,
     buffer_batch: Option<BufferBatch>,
+    /// Earth Online change: its uniform buffers whose contents are followed (`settled.rs`).
+    uniforms: Option<Arc<[settled::Uniform]>>,
     samplers: Vec<NonNull<ProtocolObject<dyn MTLSamplerState>>>,
     textures: Vec<NonNull<ProtocolObject<dyn MTLTexture>>>,
 
@@ -1238,6 +1247,10 @@ fn loop_guards_kept(mut checks: wgt::ShaderRuntimeChecks) -> wgt::ShaderRuntimeC
     checks
 }
 pub use pipeline_reuse::{pipeline_reuse, pipeline_reuse_kept, set_pipeline_reuse};
+pub use settled::{
+    set_settled_uniforms, settle_uniforms_after, settled_uniforms, use_settled_uniforms,
+    SettledUniforms,
+};
 pub use structure_order::order_acceleration_structures;
 pub use pipeline_threads::{
     defer_pipelines, defer_pipelines_detached, pipeline_threads, set_pipeline_observer,
@@ -1327,7 +1340,10 @@ impl PipelineStageInfo {
 /// pipeline built where it was created or on a worker thread
 /// ([`defer_pipelines`]); it derefs to the built pipeline, waiting for it.
 #[derive(Debug)]
-pub struct RenderPipeline(pipeline_threads::Handle<BuiltRenderPipeline>);
+pub struct RenderPipeline(
+    pipeline_threads::Handle<BuiltRenderPipeline>,
+    Option<Arc<settled::Twins<pipeline_threads::OwnedRenderPipelineDescriptor>>>,
+);
 
 impl ops::Deref for RenderPipeline {
     type Target = BuiltRenderPipeline;
@@ -1337,10 +1353,6 @@ impl ops::Deref for RenderPipeline {
 }
 
 impl RenderPipeline {
-    fn built(built: BuiltRenderPipeline) -> Self {
-        Self(pipeline_threads::Handle::Built(built))
-    }
-
     /// The pipeline built where it was created.
     fn into_built(self) -> BuiltRenderPipeline {
         match self.0 {
@@ -1377,7 +1389,10 @@ impl crate::DynRenderPipeline for RenderPipeline {}
 /// pipeline built where it was created or on a worker thread
 /// ([`defer_pipelines`]); it derefs to the built pipeline, waiting for it.
 #[derive(Debug)]
-pub struct ComputePipeline(pipeline_threads::Handle<BuiltComputePipeline>);
+pub struct ComputePipeline(
+    pipeline_threads::Handle<BuiltComputePipeline>,
+    Option<Arc<settled::Twins<pipeline_threads::OwnedComputePipelineDescriptor>>>,
+);
 
 impl ops::Deref for ComputePipeline {
     type Target = BuiltComputePipeline;
@@ -1387,10 +1402,6 @@ impl ops::Deref for ComputePipeline {
 }
 
 impl ComputePipeline {
-    fn built(built: BuiltComputePipeline) -> Self {
-        Self(pipeline_threads::Handle::Built(built))
-    }
-
     /// The pipeline built where it was created.
     fn into_built(self) -> BuiltComputePipeline {
         match self.0 {
@@ -1526,6 +1537,9 @@ struct CommandState {
 
     /// Timer query that should be executed when the next pass starts.
     pending_timer_queries: Vec<(QuerySet, u32)>,
+
+    /// Earth Online change: picks the pipelines with settled values (`settled.rs`).
+    settled: settled::Picker,
 }
 
 // Any state in this struct that may be dirty after an abandoned encoding must
@@ -1554,6 +1568,8 @@ unsafe impl Sync for CommandEncoder {}
 pub struct CommandBuffer {
     raw: Retained<ProtocolObject<dyn MTLCommandBuffer>>,
     queue_shared: Arc<QueueShared>,
+    /// Earth Online change: for `settled::submitted`.
+    settled: Option<core::num::NonZeroU64>,
 }
 
 impl crate::DynCommandBuffer for CommandBuffer {}
