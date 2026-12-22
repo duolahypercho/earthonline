@@ -3,6 +3,7 @@ pub(crate) mod history;
 pub(crate) mod isolated;
 pub(crate) mod scene;
 pub(crate) mod screen;
+pub(crate) mod speed;
 #[cfg(test)]
 mod tests;
 use std::cell::Cell;
@@ -287,6 +288,9 @@ use crate::rt_scene::RtScene;
 
 pub(super) struct Pass {
     pub trace: wgpu::ComputePipeline,
+    /// (`--lumen-probe-cull`) the same trace without the unread directions.
+    pub culled: Option<wgpu::ComputePipeline>,
+    pub cull: speed::Experiment,
     layout: wgpu::BindGroupLayout,
 }
 
@@ -313,20 +317,27 @@ impl Pass {
             bind_group_layouts: &groups,
             immediate_size: 0,
         });
-        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label,
-            source: wgpu::ShaderSource::Wgsl(super::lumen_source(true, false).into()),
-        });
-        let trace = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label,
-            layout: Some(&pipeline_layout),
-            module: &module,
-            entry_point: Some("rt_trace"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
+        let pipeline = |source: String| {
+            let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label,
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            });
+            d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label,
+                layout: Some(&pipeline_layout),
+                module: &module,
+                entry_point: Some("rt_trace"),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        let cull = speed::Experiment::probe_cull();
+        let trace = pipeline(super::lumen_source(true, false));
+        let culled = cull.build().then(|| pipeline(speed::culled_trace(super::lumen_source(true, false))));
         Self {
             trace,
+            culled,
+            cull,
             layout,
         }
     }

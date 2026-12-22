@@ -606,6 +606,7 @@ pub const REBUILT_ELSEWHERE: &[&str] = &[
     "surf.wgsl",
     "water_velocity.wgsl",
     "lumen/probe_trace.wgsl", // optional screen probes require launch-time resources
+    "lumen/probe_cull.wgsl",
     "lumen/integrate.wgsl",
     "lumen/isolated.wgsl", // guarded receiver gathers
     "virtual_texture/instance_feedback.wgsl", // prop and agent instance feedback

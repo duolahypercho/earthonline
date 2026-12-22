@@ -40,6 +40,7 @@ pub use lumen::scene::{
     with_lumen_surface_cache,
 };
 pub use lumen::isolated::ISOLATED_SWITCHES;
+pub use lumen::speed::PROBE_CULL_SWITCHES;
 pub use lumen::{
     LUMEN_PROBE_VISIBILITY_SWITCHES, LUMEN_SCREEN_PROBE_SWITCHES, LUMEN_SCREEN_TRACE_SWITCHES,
     lumen_probe_visibility_enabled, lumen_screen_probes_enabled, lumen_screen_trace_enabled,
@@ -1007,7 +1008,8 @@ impl RtGi {
                 });
                 pass.set_bind_group(0, scene.bind_group(), &[]);
                 pass.set_bind_group(1, frame, &[]);
-                pass.set_pipeline(&pipeline.trace);
+                let culled = pipeline.culled.as_ref().filter(|_| pipeline.cull.active());
+                pass.set_pipeline(culled.unwrap_or(&pipeline.trace));
                 pass.set_bind_group(2, &lp.trace, &[]);
                 if let Some(bg) = cache {
                     pass.set_bind_group(3, bg, &[]);
