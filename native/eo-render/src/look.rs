@@ -1503,16 +1503,28 @@ struct AoTarget {
     gi: Option<AoGiTarget>,
 }
 
-/// (`--screen-gi`) the gather writes `tmp` (raw + history blend) and the
-/// view depth (`z_view`); the filter reads them into `ao_view`; then `tmp`
-/// and `z_view` are copied into the history the next gather reads.
+/// (`--screen-gi`) the gather writes `scratch[cur]` (raw + history blend) and
+/// the view depth (`z_view`); the filter reads them into `ao_view`; then
+/// `scratch[cur]` and `z_view` are copied into the history the next gather
+/// reads, `scratch[1 - cur]` and `hist_z`. (`--ao-chain`) no copies: `cur`
+/// turns over instead, and the filter writes `hist_z` itself.
 struct AoGiTarget {
-    tmp: wgpu::TextureView,
-    hist: wgpu::TextureView,
+    scratch: [wgpu::TextureView; 2],
     hist_z: wgpu::TextureView,
-    filter_bind: wgpu::BindGroup,
-    /// The gather's group for one (depth texture, HDR texture) pair.
-    bind: Option<(wgpu::Texture, wgpu::Texture, wgpu::BindGroup)>,
+    cur: usize,
+    /// The filter's group for each `cur`.
+    filter_bind: [wgpu::BindGroup; 2],
+    /// The gather's group for each `cur`, over one (depth texture, HDR texture) pair.
+    bind: [Option<(wgpu::Texture, wgpu::Texture, wgpu::BindGroup)>; 2],
+    /// (`--ao-chain`) made on the first frame that uses it.
+    chain: Option<AoChainTarget>,
+}
+
+/// (`--ao-chain`) the filter's output for the feed or the contact pass, and the
+/// filter's groups that also write `hist_z`: per `cur`, to `ao_view` then `staging`.
+struct AoChainTarget {
+    staging: wgpu::TextureView,
+    binds: [[wgpu::BindGroup; 2]; 2],
 }
 
 /// (`--screen-gi`) the gather and filter pipelines (only when compiled in).
@@ -1521,6 +1533,8 @@ struct AoGiPipelines {
     gather_bgl: wgpu::BindGroupLayout,
     filter: wgpu::ComputePipeline,
     filter_bgl: wgpu::BindGroupLayout,
+    /// (`--ao-chain`) the filter that also writes the history's depth, built on first use.
+    filter_chain: std::sync::OnceLock<(wgpu::ComputePipeline, wgpu::BindGroupLayout)>,
 }
 
 /// What a frame's physical daylight was made for: the hour, the haze density and the weight (f64
@@ -2067,6 +2081,8 @@ pub struct LookGpu {
     ao_sampler: wgpu::Sampler,
     ao_dummy: (wgpu::TextureView, wgpu::TextureView),
     ao: Mutex<Option<AoTarget>>,
+    /// (`--ao-chain`) this frame's occlusion between its passes.
+    ao_chain: Mutex<crate::ao_chain::Chain>,
     cull_pipeline: wgpu::ComputePipeline,
     cull_bg: wgpu::BindGroup,
     depth_pipeline: wgpu::RenderPipeline,
@@ -7100,7 +7116,7 @@ impl LookGpu {
                 compilation_options: Default::default(),
                 cache: None,
             });
-            AoGiPipelines { gather, gather_bgl, filter, filter_bgl }
+            AoGiPipelines { gather, gather_bgl, filter, filter_bgl, filter_chain: Default::default() }
         });
 
         // Shadow cull.
@@ -7259,6 +7275,7 @@ impl LookGpu {
             ao_sampler,
             ao_dummy,
             ao: Mutex::new(None),
+            ao_chain: Default::default(),
             cull_pipeline,
             cull_bg,
             depth_pipeline,
@@ -7510,7 +7527,7 @@ impl LookGpu {
             if let Some(t) = self.ao.lock().unwrap().as_mut() {
                 t.bind = None; // (`--sun-bounce`) the occlusion pass's group binds the map
                 if let Some(g) = t.gi.as_mut() {
-                    g.bind = None; // (`--screen-gi`) and so does the gather's
+                    g.bind = [None, None]; // (`--screen-gi`) and so does the gather's
                 }
             }
         }
@@ -7526,7 +7543,7 @@ impl LookGpu {
         if let Some(t) = self.ao.lock().unwrap().as_mut() {
             t.bind = None;
             if let Some(g) = t.gi.as_mut() {
-                g.bind = None;
+                g.bind = [None, None];
             }
         }
     }
@@ -7669,32 +7686,28 @@ impl LookGpu {
             let z_extra = if sampled || self.ao_gi.is_some() { wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::empty() };
             // (`--rt-contact`, `--contact-visibility`) rt_contact.rs copies the occlusion before it folds the traced term in.
             // (`--light-field`) light_field.rs copies it before it writes the cache's light in.
-            let ao_extra = if sampled || self.options.rt_contact || self.compiled.contact_visibility || self.compiled.light_field { wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::empty() };
-            let ao_view = ao_texture_with(&self.device, AO_FORMAT, alloc_size, ao_extra);
+            let ao_extra = if sampled || cfg!(test) || self.options.rt_contact || self.compiled.contact_visibility || self.compiled.light_field { wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::empty() };
+            // (`--ao-chain`) `finish_ao_chain` can copy into it
+            let ao_view = ao_texture_with(&self.device, AO_FORMAT, alloc_size, ao_extra | wgpu::TextureUsages::COPY_DST);
             let z_view = ao_texture_with(&self.device, AO_Z_FORMAT, alloc_size, z_extra);
             let gi = self.ao_gi.as_ref().map(|p| {
-                let tmp = ao_texture_with(&self.device, AO_FORMAT, alloc_size, wgpu::TextureUsages::COPY_SRC);
-                let hist = ao_texture_with(&self.device, AO_FORMAT, alloc_size, wgpu::TextureUsages::COPY_DST);
-                let hist_z = ao_texture_with(&self.device, AO_Z_FORMAT, alloc_size, wgpu::TextureUsages::COPY_DST);
-                let mut fentries = vec![
-                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&tmp) },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&z_view) },
-                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&ao_view) },
-                ];
-                if self.compiled.drs {
-                    fentries.push(wgpu::BindGroupEntry { binding: 3, resource: self.look_buf.as_entire_binding() });
-                }
-                let filter_bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("ao-gi-filter-bg"),
-                    layout: &p.filter_bgl,
-                    entries: &fentries,
-                });
-                AoGiTarget { tmp, hist, hist_z, filter_bind, bind: None }
+                let usage = wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST;
+                let scratch = [(); 2].map(|()| ao_texture_with(&self.device, AO_FORMAT, alloc_size, usage));
+                let z_usage = if cfg!(test) { usage } else { wgpu::TextureUsages::COPY_DST };
+                let hist_z = ao_texture_with(&self.device, AO_Z_FORMAT, alloc_size, z_usage);
+                let filter_bind = [0, 1].map(|c| self.ao_filter_bind(&p.filter_bgl, &scratch[c], &z_view, &ao_view, None));
+                AoGiTarget { scratch, hist_z, cur: 0, filter_bind, bind: [None, None], chain: None }
             });
             *ao = Some(AoTarget { size: alloc_size, ao_view, z_view, bind: None, gi });
             created = true;
         }
         let t = ao.as_mut().unwrap();
+        // (`--ao-chain`) this frame's request, and nothing left of an earlier frame's
+        let consumed = {
+            let mut c = self.ao_chain.lock().unwrap();
+            c.at = None;
+            std::mem::take(&mut c.requested)
+        };
         // (`--screen-gi` / `--station-gi` / `--global-gi`) the gather, its filter and the history's copies, in place of the 4 m search.
         // Underground inside a station volume with `--station-patina` (and without `--global-gi`), honor
         // `--station-gi` / `--no-station-gi` directly even when `--play-look` enables outdoor `--screen-gi`,
@@ -7707,14 +7720,17 @@ impl LookGpu {
         };
         if let (Some(p), Some(g), true) = (self.ao_gi.as_ref(), t.gi.as_mut(), run_gi) {
             let ht = hdr.texture();
-            if g.bind.as_ref().is_none_or(|(d, h, _)| d != dt || h != ht) {
+            // (`--ao-chain`) only over the whole target: a copy takes the frame's own extent
+            let chained = !sampled && !self.compiled.drs && dispatch_size == alloc_size && crate::ao_chain::wanted();
+            let cur = g.cur;
+            if g.bind[cur].as_ref().is_none_or(|(d, h, _)| d != dt || h != ht) {
                 crate::hitch::mark(crate::hitch::Mark::BindGroupCreated, 1);
                 let far = self.ao_sun.then(|| self.lighting_bound.lock().unwrap().far_shadow_map.clone());
                 let mut entries = vec![
                     wgpu::BindGroupEntry { binding: 0, resource: self.look_buf.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(depth) },
                     wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(hdr) },
-                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&g.tmp) },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&g.scratch[cur]) },
                     wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&t.z_view) },
                 ];
                 if let Some(f) = far.as_ref() {
@@ -7727,32 +7743,55 @@ impl LookGpu {
                 if let Some(c) = self.canopy.as_ref() {
                     c.bind_entries(&mut entries); // (`--canopy-light`) the crowns' map
                 }
-                entries.push(wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&g.hist) });
+                entries.push(wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&g.scratch[1 - cur]) });
                 entries.push(wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&g.hist_z) });
                 entries.push(wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::Sampler(&self.ao_sampler) });
                 if self.ao_iv {
                     entries.push(wgpu::BindGroupEntry { binding: 9, resource: self.interior_volumes_buf.as_entire_binding() });
                 }
                 let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("ao-gi-bg"), layout: &p.gather_bgl, entries: &entries });
-                g.bind = Some((dt.clone(), ht.clone(), bg));
+                g.bind[cur] = Some((dt.clone(), ht.clone(), bg));
             }
             let tw0 = ts.map(|(q, b)| wgpu::ComputePassTimestampWrites { query_set: q, beginning_of_pass_write_index: Some(b + Q_AO), end_of_pass_write_index: None });
             let tw1 = ts.map(|(q, b)| wgpu::ComputePassTimestampWrites { query_set: q, beginning_of_pass_write_index: None, end_of_pass_write_index: Some(b + Q_AO + 1) });
+            let filter_chain = chained.then(|| p.filter_chain.get_or_init(|| self.ao_filter_chain()));
+            if let Some((_, bgl)) = filter_chain
+                && g.chain.is_none()
+            {
+                let staging = ao_texture_with(&self.device, AO_FORMAT, alloc_size, wgpu::TextureUsages::COPY_SRC);
+                let binds = [0, 1].map(|c| [&t.ao_view, &staging].map(|out| self.ao_filter_bind(bgl, &g.scratch[c], &t.z_view, out, Some(&g.hist_z))));
+                g.chain = Some(AoChainTarget { staging, binds });
+            }
             {
                 let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("ao gi"), timestamp_writes: tw0 });
                 pass.set_pipeline(&p.gather);
-                pass.set_bind_group(0, &g.bind.as_ref().unwrap().2, &[]);
+                pass.set_bind_group(0, &g.bind[cur].as_ref().unwrap().2, &[]);
                 pass.dispatch_workgroups(dispatch_size.0.div_ceil(8), dispatch_size.1.div_ceil(8), 1);
             }
             {
                 let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("ao gi filter"), timestamp_writes: tw1 });
-                pass.set_pipeline(&p.filter);
-                pass.set_bind_group(0, &g.filter_bind, &[]);
+                match (filter_chain, g.chain.as_ref()) {
+                    (Some((pipeline, _)), Some(c)) => {
+                        pass.set_pipeline(pipeline);
+                        pass.set_bind_group(0, &c.binds[cur][usize::from(consumed)], &[]);
+                    }
+                    _ => {
+                        pass.set_pipeline(&p.filter);
+                        pass.set_bind_group(0, &g.filter_bind[cur], &[]);
+                    }
+                }
                 pass.dispatch_workgroups(dispatch_size.0.div_ceil(8), dispatch_size.1.div_ceil(8), 1);
             }
-            let extent = wgpu::Extent3d { width: dispatch_size.0, height: dispatch_size.1, depth_or_array_layers: 1 };
-            enc.copy_texture_to_texture(g.tmp.texture().as_image_copy(), g.hist.texture().as_image_copy(), extent);
-            enc.copy_texture_to_texture(t.z_view.texture().as_image_copy(), g.hist_z.texture().as_image_copy(), extent);
+            if chained {
+                g.cur = 1 - cur;
+                if consumed && let Some(c) = &g.chain {
+                    self.put_ao_chain(c.staging.clone());
+                }
+            } else {
+                let extent = wgpu::Extent3d { width: dispatch_size.0, height: dispatch_size.1, depth_or_array_layers: 1 };
+                enc.copy_texture_to_texture(g.scratch[cur].texture().as_image_copy(), g.scratch[1 - cur].texture().as_image_copy(), extent);
+                enc.copy_texture_to_texture(t.z_view.texture().as_image_copy(), g.hist_z.texture().as_image_copy(), extent);
+            }
             drop(ao);
             if created {
                 self.rebuild_main_bg();
@@ -7808,6 +7847,85 @@ impl LookGpu {
         let mut st = self.state.lock().unwrap();
         st.ao_made = st.cur_cam.map(|(vp, eye, fwd, _)| (vp, eye, fwd, producer_full));
         Some((false, producer_full))
+    }
+
+    /// (`--ao-chain`, tests) the target, the view depth, the history and its depth,
+    /// and whether the chain's own target exists.
+    #[cfg(test)]
+    pub(crate) fn ao_chain_textures(&self) -> Option<([wgpu::Texture; 4], bool)> {
+        let ao = self.ao.lock().unwrap();
+        let t = ao.as_ref()?;
+        let g = t.gi.as_ref()?;
+        let views = [&t.ao_view, &t.z_view, &g.scratch[1 - g.cur], &g.hist_z];
+        Some((views.map(|v| v.texture().clone()), g.chain.is_some()))
+    }
+
+    /// (`--screen-gi`) the filter's group: the gather's blend and its depth into
+    /// `out`, and (`--ao-chain`) the depth into the history `hist_z`.
+    fn ao_filter_bind(&self, bgl: &wgpu::BindGroupLayout, blend: &wgpu::TextureView, z: &wgpu::TextureView, out: &wgpu::TextureView, hist_z: Option<&wgpu::TextureView>) -> wgpu::BindGroup {
+        let mut entries = vec![
+            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(blend) },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(z) },
+            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(out) },
+        ];
+        if self.compiled.drs {
+            entries.push(wgpu::BindGroupEntry { binding: 3, resource: self.look_buf.as_entire_binding() });
+        }
+        if let Some(h) = hist_z {
+            entries.push(wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(h) });
+        }
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("ao-gi-filter-bg"), layout: bgl, entries: &entries })
+    }
+
+    /// (`--ao-chain`) the filter with the history's depth as a second output
+    /// (never with `--dynamic-res`, which keeps the copies).
+    fn ao_filter_chain(&self) -> (wgpu::ComputePipeline, wgpu::BindGroupLayout) {
+        let source = with_shader_features(self.compiled, ao_gi_filter_source).replace("// ac: ", "");
+        let module = crate::pipeline_threads::module(&self.device, Some("surfaces_ao_gi_filter.wgsl"), &source);
+        let texture = wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false };
+        let storage = |format| wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format, view_dimension: wgpu::TextureViewDimension::D2 };
+        let entries = [(0, texture), (1, texture), (2, storage(AO_FORMAT)), (4, storage(AO_Z_FORMAT))]
+            .map(|(binding, ty)| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::COMPUTE, ty, count: None });
+        let bgl = self.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("ao-gi-filter-chain-bgl"), entries: &entries });
+        let layout = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("ao-gi-filter-chain-layout"), bind_group_layouts: &[Some(&bgl)], immediate_size: 0 });
+        let pipeline = self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("ao_gi_filter_chain"),
+            layout: Some(&layout),
+            module: &module,
+            entry_point: Some("ao_gi_filter"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        (pipeline, bgl)
+    }
+
+    /// (`--ao-chain`) The next `encode_ao` may leave its result where the light
+    /// field feed or (`contact_follows`) the contact pass reads it. The caller
+    /// ends the frame's chain with `finish_ao_chain`.
+    pub(crate) fn request_ao_chain(&self, contact_follows: bool) {
+        let mut c = self.ao_chain.lock().unwrap();
+        c.requested = true;
+        c.contact_follows = contact_follows;
+    }
+
+    /// (`--ao-chain`) Where this frame's occlusion is while not in the target,
+    /// taken by the pass that reads it; with whether the contact pass follows.
+    pub(crate) fn take_ao_chain(&self) -> (Option<wgpu::TextureView>, bool) {
+        let mut c = self.ao_chain.lock().unwrap();
+        (c.at.take(), c.contact_follows)
+    }
+
+    /// (`--ao-chain`) A pass left its result in `at`, not in the target.
+    pub(crate) fn put_ao_chain(&self, at: wgpu::TextureView) {
+        self.ao_chain.lock().unwrap().at = Some(at);
+    }
+
+    /// (`--ao-chain`) Copy the occlusion into its target if a pass of the chain did not run.
+    pub(crate) fn finish_ao_chain(&self, enc: &mut wgpu::CommandEncoder) {
+        let Some(at) = self.ao_chain.lock().unwrap().at.take() else { return };
+        if let Some(t) = self.ao.lock().unwrap().as_ref() {
+            enc.copy_texture_to_texture(at.texture().as_image_copy(), t.ao_view.texture().as_image_copy(), at.texture().size());
+        }
     }
 
     /// (`--screen-reflect`, the reflect track) the occlusion pass's half-resolution

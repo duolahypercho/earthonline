@@ -160,7 +160,7 @@ struct State {
     made: Option<Cam>,
     targets: Option<Targets>,
     /// The frame group and what it was made over (depth, occlusion target).
-    frame_bg: Option<((wgpu::Texture, wgpu::Texture), wgpu::BindGroup)>,
+    frame_bg: Option<((wgpu::Texture, wgpu::Texture, wgpu::Texture), wgpu::BindGroup)>,
     stats: RtContactStats,
 }
 
@@ -349,7 +349,10 @@ impl RtContact {
             st.frame_bg = None;
         }
         let t = st.targets.as_ref().unwrap();
-        let key = (dt.clone(), at.clone());
+        // (`--ao-chain`) the occlusion where the pass before left it; else a copy of the target
+        let chained = look.take_ao_chain().0;
+        let input = chained.as_ref().unwrap_or(&t.gtao);
+        let key = (dt.clone(), at.clone(), input.texture().clone());
         if st.frame_bg.as_ref().is_none_or(|(k, _)| *k != key) {
             crate::hitch::mark(crate::hitch::Mark::BindGroupCreated, 1);
             let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -358,7 +361,7 @@ impl RtContact {
                 entries: &[
                     wgpu::BindGroupEntry { binding: 0, resource: self.uni_buf.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(depth) },
-                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&t.gtao) },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(input) },
                     wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&ao_view) },
                 ],
             });
@@ -379,7 +382,9 @@ impl RtContact {
         };
         self.queue.write_buffer(&self.uni_buf, 0, bytemuck::bytes_of(&u));
         // the occlusion as `encode_ao` left it, read by the fold while it writes the target
-        enc.copy_texture_to_texture(at.as_image_copy(), t.gtao.texture().as_image_copy(), wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 });
+        if chained.is_none() {
+            enc.copy_texture_to_texture(at.as_image_copy(), t.gtao.texture().as_image_copy(), wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 });
+        }
         let p = (st.frame % 2) as usize;
         {
             let groups = (size.0.div_ceil(8), size.1.div_ceil(8));

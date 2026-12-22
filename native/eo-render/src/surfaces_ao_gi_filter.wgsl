@@ -10,6 +10,8 @@
 @group(0) @binding(0) var gf_in: texture_2d<f32>;
 @group(0) @binding(1) var gf_z: texture_2d<f32>;
 @group(0) @binding(2) var gf_out: texture_storage_2d<rgba16float, write>;
+// (`--ao-chain`, look.rs `ao_filter_chain`) the history's view depth, written here and not copied
+// ac: @group(0) @binding(4) var gf_hist_z: texture_storage_2d<r32float, write>;
 // sf:DRS+
 @group(0) @binding(3) var<uniform> look: Look;
 // sf:end
@@ -64,6 +66,7 @@ fn ao_gi_filter(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (hp.x >= dims.x || hp.y >= dims.y) {
         return;
     }
+    // ac: textureStore(gf_hist_z, hp, textureLoad(gf_z, hp, 0));
     let c = textureLoad(gf_in, hp, 0);
     let zc = textureLoad(gf_z, clamp(hp, vec2<i32>(0), dims - 1), 0).r;
     if (zc <= 0.0) {

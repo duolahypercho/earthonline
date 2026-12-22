@@ -227,6 +227,11 @@ impl LightField {
         }
     }
 
+    /// The feed keeps evidence of the target before and after it (no `--ao-chain` then).
+    pub(crate) fn records(&self) -> bool {
+        self.record
+    }
+
     /// Frames the feed ran.
     pub fn frames(&self) -> u64 {
         self.state.lock().unwrap().frames
@@ -271,7 +276,10 @@ impl LightField {
             crate::lighting::empty_span(enc, lts, crate::lighting::Q_LIGHT_FIELD, "light-field-feed (no target)");
             return;
         }
-        if st.src.as_ref().map(|(s, _)| *s) != Some(size) {
+        // (`--ao-chain`) `src` can also be written, to hand the contact pass the feed's result
+        let writable = crate::ao_chain::wanted();
+        let stale = |(s, v): &((u32, u32), wgpu::TextureView)| *s != size || (writable && !v.texture().usage().contains(wgpu::TextureUsages::STORAGE_BINDING));
+        if st.src.as_ref().is_none_or(stale) {
             st.evidence = self.record.then(|| evidence::Targets::new(&self.device, size, self.support.is_some()));
             let src = self
                 .device
@@ -283,7 +291,8 @@ impl LightField {
                     dimension: wgpu::TextureDimension::D2,
                     format: AO_FORMAT,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST
-                        | if self.record { wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::empty() },
+                        | if self.record { wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::empty() }
+                        | if writable { wgpu::TextureUsages::STORAGE_BINDING } else { wgpu::TextureUsages::empty() },
                     view_formats: &[],
                 })
                 .create_view(&Default::default());
@@ -291,14 +300,20 @@ impl LightField {
             st.frame_bg = None;
         }
         let src = &st.src.as_ref().unwrap().1;
-        let key = (dt.clone(), at.clone(), src.texture().clone());
+        // (`--ao-chain`) read the filter's result where it is, and write the target, or
+        // `src` for the contact pass. Else read a copy of the target while writing it.
+        let (chained, contact_follows) = look.take_ao_chain();
+        let to_src = chained.is_some() && contact_follows && src.texture().usage().contains(wgpu::TextureUsages::STORAGE_BINDING);
+        let input = chained.as_ref().unwrap_or(src);
+        let output = if to_src { src } else { &ao_view };
+        let key = (dt.clone(), output.texture().clone(), input.texture().clone());
         if st.frame_bg.as_ref().is_none_or(|(k, _)| *k != key) {
             crate::hitch::mark(crate::hitch::Mark::BindGroupCreated, 1);
             let entries = [
                 wgpu::BindGroupEntry { binding: 0, resource: self.uni_buf.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(depth) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(src) },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&ao_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(input) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(output) },
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(st.evidence.as_ref().map_or(src, |t| &t.view)) },
             ];
             let support_entries = self.support.as_ref().map(|support| {
@@ -330,7 +345,9 @@ impl LightField {
             st.support_winner = Some(support.prepare(&self.queue, enc, uv, u.size, scene));
         }
         self.queue.write_buffer(&self.uni_buf, 0, bytemuck::bytes_of(&u));
-        enc.copy_texture_to_texture(at.as_image_copy(), src.texture().as_image_copy(), wgpu::Extent3d { width: u.size[0], height: u.size[1], depth_or_array_layers: 1 });
+        if chained.is_none() {
+            enc.copy_texture_to_texture(at.as_image_copy(), src.texture().as_image_copy(), wgpu::Extent3d { width: u.size[0], height: u.size[1], depth_or_array_layers: 1 });
+        }
         {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("light-field-feed"), timestamp_writes: crate::lighting::compute_writes(lts, crate::lighting::Q_LIGHT_FIELD) });
             pass.set_pipeline(&self.feed);
@@ -338,6 +355,9 @@ impl LightField {
             pass.set_bind_group(1, &st.frame_bg.as_ref().unwrap().1, &[]);
             pass.set_bind_group(2, rc_bg, &[]);
             pass.dispatch_workgroups(u.size[0].div_ceil(8), u.size[1].div_ceil(8), 1);
+        }
+        if to_src {
+            look.put_ao_chain(src.clone());
         }
         if let Some(t) = &mut st.evidence {
             if let Some(contact) = candidate {

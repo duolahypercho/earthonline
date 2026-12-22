@@ -48,6 +48,7 @@ pub mod geom_polish; // (`--edge-round`, `--organic-warp`) global rounded-edge b
 mod virtual_shadow;
 pub mod shadow_merge; // (`--merge-caster-passes`) one pass per sun cascade
 pub mod settled_uniforms; // (`--settled-uniforms`) the shaders with the settings of the moment built in
+pub mod ao_chain; // (`--ao-chain`) the occlusion target's passes without their copies
 pub mod micro_shadow; // (`--micro-shadow`) the material occlusion's shadow over the key light
 pub mod surface_ranges; // (SU1) the surface validator: drawn pavement albedos against measured classes
 pub mod cc0; // the CC0 scanned sets
@@ -6053,6 +6054,13 @@ impl Renderer {
         }
         self.cut_frame(enc); // (split finish) the water and the wires finish on a worker
         if let Some(m) = samples { m.capture(enc, "scene", &hdr); }
+        // (`--ao-chain`) the passes after the filter are known: they take its result where it is
+        if ao_chain::wanted() && samples.is_none() && rt.is_some() {
+            let feed = self.light_field.as_ref().filter(|_| self.radiance_cache.is_some());
+            if !feed.is_some_and(|f| f.records()) && (feed.is_some() || self.rt_contact.is_some()) {
+                self.look.request_ao_chain(self.rt_contact.is_some());
+            }
+        }
         let ao_source = self.look.encode_ao_observed(enc, active_depth, &hdr, ts, samples.is_some());
         let ao_layers = samples.and_then(|m| m.begin_ao(enc, self, ao_source?));
         if let (Some(f), Some(rc), Some((scene, _, _))) = (&self.light_field, &self.radiance_cache, &rt) {
@@ -6067,6 +6075,7 @@ impl Renderer {
         if let (Some(c), Some((scene, _, _))) = (&self.rt_contact, &rt) {
             c.encode(enc, scene, &self.look, active_depth); // (`--rt-contact`) the traced near field into the occlusion target
         }
+        self.look.finish_ao_chain(enc); // (`--ao-chain`) a pass that did not run after all
         if let Some(a) = ao_layers { a.finish(enc, self); }
         // Staged HDR chain:
         //   sky_resolve -> [taau depth upsample] -> [post-resolve non-history wire overlay]
