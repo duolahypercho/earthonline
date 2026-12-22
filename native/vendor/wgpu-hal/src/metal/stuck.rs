@@ -2,7 +2,9 @@
 //!
 //! With `EO_STUCK_GPU_SECONDS=<n>`, a wait that lasts longer than `n` seconds prints the
 //! command buffers that have not finished, in commit order, and goes on waiting. wgpu gives
-//! each pass its own command buffer and label. Without the variable nothing is kept.
+//! each pass its own command buffer and label. It also names each buffer that failed: the
+//! system ends work that blocks the screen for too long, and wgpu does not notice. Without
+//! the variable nothing is kept.
 use super::{MTLCommandBuffer, MTLCommandBufferStatus, ProtocolObject, Retained};
 use alloc::{
     collections::VecDeque,
@@ -39,8 +41,14 @@ pub(super) fn watch(buffer: &Retained<ProtocolObject<dyn MTLCommandBuffer>>) {
         return;
     }
     let mut sent = SENT.lock();
-    while sent.front().is_some_and(|b| done(&b.0)) {
-        sent.pop_front();
+    while let Some(b) = sent.pop_front_if(|b| done(&b.0)) {
+        if let Some(error) = b.0.error() {
+            std::eprintln!(
+                "metal: command buffer {:?} failed: {}",
+                b.0.label().map(|l| l.to_string()).unwrap_or_default(),
+                error.localizedDescription()
+            );
+        }
     }
     sent.push_back(Sent(buffer.clone()));
 }
