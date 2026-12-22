@@ -426,15 +426,17 @@ pub(crate) fn prop_receiver_source(opaque: &str) -> String {
         "PrOut, @builtin(front_facing) front: bool",
         "pr_shade(in, front, false)",
     );
-    src.push_str(r#"
+    // (`--vt-visible-feedback`) this entry is added after the receiver is finished.
+    let begin = if src.contains("fn vt_begin(") { crate::virtual_texture::visible::BEGIN } else { "" };
+    src.push_str(&format!(r#"
 @fragment
-fn prop_fade_rtg(in: PrOut, @builtin(front_facing) front: bool) -> RtgOut {
+fn prop_fade_rtg(in: PrOut, @builtin(front_facing) front: bool) -> RtgOut {{
     pr_fade_test(in);
-    rtg_init();
+    rtg_init();{begin}
     let shaded = pr_shade(in, front, false);
     return rtg_pack(shaded);
-}
-"#);
+}}
+"#));
     src
 }
 

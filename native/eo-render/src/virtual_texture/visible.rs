@@ -5,11 +5,14 @@
 //! the whole material of every surface behind the front one. Here the opaque
 //! G-buffer pass writes no buffer. Each pixel keeps one of its lookups in an
 //! extra attachment, each equally likely, with the number it made. A compute
-//! pass adds those to the counters the streaming already reads.
+//! pass adds those to the counters the streaming already reads. The pick is a
+//! new random one for every pixel and frame: the frame's number is in the VT
+//! buffer, in the word after the missing-page count.
 //!
-//! Over a page's pixels that sum equals the lookups its visible surface made.
-//! A page a few pixels wide can still miss a frame, so the streaming looks at
-//! several frames together (`Window`).
+//! Over a page's pixels and frames that sum equals the lookups its visible
+//! surface made. A page a few pixels wide misses frames, so the streaming
+//! ranks pages over several frames (`Window`) and keeps a resident page for a
+//! time that grows with the gaps between its requests (`Memory`).
 //!
 //! Draws outside that pass keep the counters: glass, cut-out leaves, hero
 //! people and any view without the G-buffer.
@@ -91,30 +94,41 @@ pub(super) fn fits(limits: &wgpu::Limits, gbuffer: &[wgpu::TextureFormat]) -> bo
         && bytes.is_some_and(|n| n <= limits.max_color_attachment_bytes_per_sample)
 }
 
-const ASK: &str = "        if (mip == level) { vt_ask(id, uv, entry == 0u); }";
+const ASK: &str = "        if (mip == level) { vt_ask(id, entry == 0u); }";
 
 fn request() -> String {
     format!(
         r#"
 // (`--vt-visible-feedback`; virtual_texture/visible.rs) One of this pixel's page
-// lookups, each equally likely, and how many it made. The bits of the UV seed
-// the pick: they differ between pixels and move with the camera's jitter.
+// lookups, each equally likely, and how many it made. The pick of the nth
+// lookup comes from a number made of the pixel, the frame and n.
 var<private> vt_kept: u32;
-var<private> vt_lookups: u32;
-var<private> vt_seed: u32;
-fn vt_ask(id: u32, uv: vec2f, missing: bool) {{
-    vt_lookups++;
-    vt_seed = (vt_seed ^ bitcast<u32>(uv.x)) * 0x9E3779B1u;
-    vt_seed = (vt_seed ^ (vt_seed >> 15u) ^ bitcast<u32>(uv.y)) * 0x85EBCA77u;
-    vt_seed ^= vt_seed >> 13u;
+// Lookups so far in the low half, the pixel's and frame's seed in the high half.
+var<private> vt_state: u32;
+fn vt_begin(at: vec2f) {{
+    let pixel = vec2u(at);
+    var h = (pixel.x * 0x8DA6B343u) ^ (pixel.y * 0xD8163841u)
+        ^ (atomicLoad(&vt_materials.counts[VT_COUNT + 1u]) * 0xCB1AB31Fu);
+    h = (h ^ (h >> 15u)) * 0x2C1B3C6Du;
+    h = (h ^ (h >> 12u)) * 0x297A2D39u;
+    vt_state |= h & 0xffff0000u;
+}}
+fn vt_ask(id: u32, missing: bool) {{
+    vt_state++;
+    var r = vt_state * 0x9E3779B1u;
+    r = (r ^ (r >> 15u)) * 0x85EBCA77u;
+    r = (r ^ (r >> 13u)) * 0xC2B2AE3Du;
     // The nth lookup replaces the kept one with a chance of 1 in n.
-    if ((vt_seed >> 16u) * vt_lookups < 65536u) {{
+    if ((r >> 16u) * (vt_state & 0xffffu) < 65536u) {{
         vt_kept = (id + 1u) | select(0u, {MISSING}u, missing);
     }}
 }}
 "#
     )
 }
+
+/// Starts a G-buffer entry's pick: after each `rtg_init();`.
+pub(crate) const BEGIN: &str = "\n    vt_begin(in.clip.xy);";
 
 /// The G-buffer shader `src` with its page counts moved to an attachment after
 /// the ones it has. A shader with no page lookups writes "no request", which
@@ -141,7 +155,9 @@ pub(crate) fn source(mut src: String) -> String {
     if lookups == 1 {
         let pack = src.find("fn rtg_pack(").expect("G-buffer export");
         let at = pack + src[pack..].find("    return out;").expect("G-buffer return");
-        src.insert_str(at, &format!("    out.vt_request = vt_kept | (min(vt_lookups, {MOST}u) << {SHIFT}u);\n"));
+        src.insert_str(at, &format!("    out.vt_request = vt_kept | (min(vt_state & 0xffffu, {MOST}u) << {SHIFT}u);\n"));
+        assert!(src.contains("rtg_init();"), "a G-buffer entry that asks for pages starts with rtg_init");
+        src = src.replace("rtg_init();", &format!("rtg_init();{BEGIN}"));
         src.push_str(&request());
     }
     src
@@ -176,6 +192,11 @@ pub(crate) fn check(source: &str, entries: &[&str], samples: bool) {
             reads |= var.name.as_deref() == Some("vt_materials") && uses[h].contains(GlobalUse::READ);
         }
         assert_eq!(reads, samples, "{name}: page table");
+        if samples {
+            let body = &source[source.find(&format!("fn {name}(")).unwrap()..];
+            let body = &body[..body.find("\n}").unwrap()];
+            assert!(body.contains("vt_begin(in.clip.xy);"), "{name}: no pixel and frame in its pick");
+        }
     }
 }
 
@@ -332,5 +353,94 @@ impl Window {
         }
         self.frames.push_back(frame);
         &self.demand
+    }
+}
+
+/// A page is kept until it has been silent for `PATIENCE` of its own mean gaps
+/// between requests. A visible page whose chance of a request in a frame is p
+/// is silent that long with a chance of about e^-PATIENCE (1 in 9 million).
+const PATIENCE: u64 = 16;
+/// Feedback frames a page is kept at least and at most. The most is enough for
+/// a page one pixel wide behind 64 lookups ((63/64)^1536 = 3e-11).
+pub(super) const HOLD_MIN: u64 = 16;
+pub(super) const HOLD_MAX: u64 = 1536;
+/// Frames without a request assumed of a page before its first one, so that a
+/// page seen once is taken for a rare one until it shows otherwise.
+const PRIOR: u64 = 8;
+/// History older than this counts half.
+const SPAN: u64 = 2048;
+
+#[derive(Clone, Copy, Default)]
+struct Page {
+    first: u64,
+    last: u64,
+    /// The last frame a pixel asked for this page itself, not for a finer one.
+    direct: u64,
+    /// Frames with a request, and the lookups they brought.
+    hits: u64,
+    lookups: u64,
+}
+
+/// Each page's request history, in feedback frames (from 1).
+pub(super) struct Memory {
+    pages: Vec<Page>,
+}
+
+impl Memory {
+    pub(super) fn new(pages: usize) -> Self {
+        Self { pages: vec![Page::default(); pages] }
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.pages.fill(Page::default());
+    }
+
+    pub(super) fn ask(&mut self, id: usize, frame: u64, lookups: u32, direct: bool) {
+        let page = &mut self.pages[id];
+        if page.last == 0 {
+            page.first = frame;
+        }
+        if page.last != frame {
+            page.hits += 1;
+            page.last = frame;
+        }
+        page.lookups += u64::from(lookups);
+        if direct {
+            page.direct = frame;
+        }
+        if frame - page.first > SPAN {
+            page.first += (frame - page.first) / 2;
+            page.hits = page.hits.div_ceil(2);
+            page.lookups = page.lookups.div_ceil(2);
+        }
+    }
+
+    /// Frames of silence after which the page counts as gone.
+    pub(super) fn hold(&self, id: usize) -> u64 {
+        let page = &self.pages[id];
+        let span = page.last - page.first + 1 + PRIOR;
+        (PATIENCE * span / (page.hits + 1)).clamp(HOLD_MIN, HOLD_MAX)
+    }
+
+    pub(super) fn holds(&self, id: usize, frame: u64) -> bool {
+        let last = self.pages[id].last;
+        last > 0 && frame - last < self.hold(id)
+    }
+
+    pub(super) fn holds_direct(&self, id: usize, frame: u64) -> bool {
+        let direct = self.pages[id].direct;
+        direct > 0 && frame - direct < self.hold(id)
+    }
+
+    /// Lookups a frame, in 1024ths.
+    pub(super) fn rate(&self, id: usize) -> u64 {
+        let page = &self.pages[id];
+        page.lookups * 1024 / (page.last - page.first + 1 + PRIOR)
+    }
+
+    /// Watched long enough for its rate to be compared.
+    pub(super) fn known(&self, id: usize) -> bool {
+        let page = &self.pages[id];
+        page.last - page.first >= 32
     }
 }

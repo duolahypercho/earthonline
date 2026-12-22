@@ -303,6 +303,7 @@ struct Cc0Tap {{ alb: vec4f, n: vec2f, rough: f32, ao: f32, h: f32, metal: f32 }
 struct RtgOut {{
     @location(0) color: vec4<f32>,
 }};
+fn rtg_init() {{}}
 fn rtg_pack(color: vec4f) -> RtgOut {{
     var out: RtgOut;
     out.color = color;
@@ -317,6 +318,7 @@ struct Raster {{
     return Raster(vec4f(xy[v], select(.75, .25, surface == 1u), 1.), surface);
 }}
 @fragment fn fs_rtg(in: Raster) -> RtgOut {{
+    rtg_init();
     let pixel = vec2u(in.clip.xy);
     var sum = 0.;
     for (var i = 0u; i <= pixel.x % {most}u; i++) {{
@@ -365,4 +367,192 @@ fn gpu_requests_of_the_front_surface_match_its_shader_counts() {
             }
         }
     });
+}
+
+/// Every pixel makes `lookups` lookups, each of its own page. `flat_uv`: all
+/// pixels sample one UV (a face with no UV gradient).
+fn probe_shader(flat_uv: bool, lookups: usize) -> String {
+    let uv = if flat_uv { "vec2f(0.375, 0.625)" } else { "vec2f(0.25 + in.clip.x / 4096., 0.5 + in.clip.y / 4096.)" };
+    let body = format!(
+        "var sum = 0.; for (var i = 0u; i < min({lookups}u, VT_SET_COUNT); i++) {{ sum += vt_lookup(VT_BASE + i32(i), {uv}, 3u).scale; }}"
+    );
+    let base = surfaces(1);
+    let start = base.find("    let pixel = vec2u").unwrap();
+    let end = base.find("    return rtg_pack(vec4f(sum));").unwrap();
+    format!("{}    {body}\n{}", &base[..start], &base[end..])
+}
+
+/// Flat UVs and UVs equal over small pixel groups: every page is asked for
+/// within a bounded number of still frames, and over the frames each lookup is
+/// picked about equally often.
+#[test]
+fn every_page_behind_a_still_view_is_asked_for() {
+    let Some(ctx) = context() else { return };
+    p::with_mask(CITY, || {
+        let layout = runtime::layout();
+        let pages = layout.count();
+        let requests = Requests::new(&ctx.device);
+        let mut storage = vec![0u32; (layout.bytes() / 4) as usize + 4];
+        // (name, flat UV, pixels, lookups, frames run, frames allowed)
+        for (name, flat, size, lookups, frames, within) in [
+            ("flat uv, 256x256", true, (256, 256), 12, 32, 1),
+            ("1x1 pixel", false, (1, 1), 12, 1024, 256),
+            ("2x2 pixels", false, (2, 2), 12, 512, 64),
+            ("4x4 pixels", false, (4, 4), 12, 256, 32),
+            ("8x8 pixels", false, (8, 8), 12, 128, 8),
+            ("flat uv, 27 lookups", true, (64, 64), 27, 64, 1),
+        ] {
+            let lookups = lookups.min(layout.sets());
+            let shader = source(probe_shader(flat, lookups));
+            let mut picks = vec![0u64; pages];
+            let mut all = None;
+            for frame in 1..=frames {
+                storage[pages + 1] = frame;
+                let words = count(&ctx, &shader, Some(&requests), &storage, &[0], size);
+                for (sum, &n) in picks.iter_mut().zip(&words[..pages]) {
+                    assert_eq!(n as usize % lookups, 0, "{name}: a pick counts all the pixel's lookups");
+                    *sum += u64::from(n) / lookups as u64;
+                }
+                if all.is_none() && picks.iter().filter(|&&n| n != 0).count() == lookups {
+                    all = Some(frame);
+                }
+            }
+            let asked: Vec<u64> = picks.iter().copied().filter(|&n| n != 0).collect();
+            let total = u64::from(size.0 * size.1 * frames);
+            assert_eq!(asked.iter().sum::<u64>(), total, "{name}");
+            assert_eq!(asked.len(), lookups, "{name}");
+            let expect = total as f64 / lookups as f64;
+            let chi2: f64 = asked.iter().map(|&n| (n as f64 - expect).powi(2) / expect).sum();
+            let (low, high) = (asked.iter().min().unwrap(), asked.iter().max().unwrap());
+            eprintln!(
+                "VT picks {name}: all {lookups} pages by frame {all:?}; {total} picks over {frames} frames, share {:.2}..{:.2} % (uniform {:.2} %), chi2 {chi2:.1} on {} degrees",
+                100. * *low as f64 / total as f64, 100. * *high as f64 / total as f64, 100. / lookups as f64, lookups - 1
+            );
+            assert!(all.is_some_and(|f| f <= within), "{name}: {all:?} frames");
+            // Beyond the 1-in-10,000 point of chi2 for 11 and 26 degrees.
+            assert!(chi2 < if lookups == 12 { 40. } else { 65. }, "{name}: chi2 {chi2}");
+        }
+    });
+}
+
+/// One page of a still view: `pixels` pixels show it and each makes `lookups`
+/// lookups, one of them of this page, so a frame counts `lookups` for every
+/// pixel that picked it.
+#[derive(Clone, Copy)]
+struct Seen {
+    id: usize,
+    pixels: u32,
+    lookups: u32,
+}
+
+fn uniform(state: &mut u64) -> f64 {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    (*state >> 11) as f64 / (1u64 << 53) as f64
+}
+
+fn frame_words(view: &[Seen], words: &mut [u32], state: &mut u64) {
+    words.fill(0);
+    for seen in view {
+        let p = 1. / f64::from(seen.lookups);
+        let picks = if seen.pixels <= 64 {
+            (0..seen.pixels).filter(|_| uniform(state) < p).count() as u32
+        } else {
+            let mean = f64::from(seen.pixels) * p;
+            let normal = (-2. * uniform(state).max(1e-12).ln()).sqrt() * (std::f64::consts::TAU * uniform(state)).cos();
+            (mean + normal * (mean * (1. - p)).sqrt()).round().max(0.) as u32
+        };
+        words[seen.id] = picks * seen.lookups;
+    }
+}
+
+/// `n` mip-0 pages from `from` on, spread over the city's scans: 30 % large on
+/// screen, 40 % of 4 to 64 pixels, 30 % of 1 to 3 pixels.
+fn still_view(from: usize, n: usize, state: &mut u64) -> Vec<Seen> {
+    let sets = runtime::CITY_LAYOUT.sets();
+    (from..from + n)
+        .map(|i| {
+            let id = (i % sets) * eo_assets::virtual_texture::PAGES + (i / sets * 7) % 1024;
+            let mut pick = |low: u32, high: u32| low + (uniform(state) * f64::from(high - low + 1)) as u32;
+            let (pixels, lookups) = match i % 10 {
+                0..3 => (pick(200, 2000), pick(12, 48)),
+                3..7 => (pick(4, 64), pick(8, 48)),
+                _ => (pick(1, 3), pick(12, 64)),
+            };
+            Seen { id, pixels, lookups }
+        })
+        .collect()
+}
+
+#[derive(Debug)]
+struct Run {
+    /// Evictions and pages still wanted over the last frames.
+    late_evictions: u64,
+    late_visible_evictions: u64,
+    resident: usize,
+    /// Frames from the view change to 95 % of its large pages resident.
+    large_in: Option<usize>,
+}
+
+/// An old view fills the pool, then a still view of `visible` pages follows.
+/// Eight pages a frame are loaded, as the pump's most.
+fn stream(visible_rule: bool, slots: usize, visible: usize) -> Run {
+    let layout = runtime::CITY_LAYOUT;
+    let count = layout.count();
+    let mut state = 0x9E37_79B9_7F4A_7C15u64;
+    let old = still_view(20_000, slots, &mut state);
+    let new = still_view(0, visible, &mut state);
+    let large: Vec<usize> = new.iter().filter(|s| s.pixels >= 200).map(|s| s.id).collect();
+    let mut cache = runtime::Residency::for_layout(layout, slots);
+    cache.memory = visible_rule.then(|| visible::Memory::new(count));
+    let mut window = Window::new(count + 2);
+    let mut words = vec![0u32; count + 2];
+    const CHANGE: usize = 600;
+    const FRAMES: usize = 6600;
+    const LATE: usize = 2600;
+    let mut run = Run { late_evictions: 0, late_visible_evictions: 0, resident: 0, large_in: None };
+    for frame in 0..FRAMES {
+        frame_words(if frame < CHANGE { &old } else { &new }, &mut words, &mut state);
+        cache.observe_demand(&words, window.push(&words));
+        let held: Vec<bool> = if frame >= LATE { new.iter().map(|s| cache.table[s.id] != 0).collect() } else { vec![] };
+        let evictions = cache.metrics.evictions;
+        let mut loads = 0;
+        for id in cache.wanted.clone().into_iter().rev() {
+            if loads == 8 {
+                break;
+            }
+            loads += usize::from(cache.admit(id).is_some());
+        }
+        if frame >= LATE {
+            run.late_evictions += cache.metrics.evictions - evictions;
+            run.late_visible_evictions +=
+                new.iter().zip(held).filter(|&(s, was)| was && cache.table[s.id] == 0).count() as u64;
+        }
+        if frame >= CHANGE && run.large_in.is_none()
+            && large.iter().filter(|&&id| cache.table[id] != 0).count() * 100 >= large.len() * 95
+        {
+            run.large_in = Some(frame - CHANGE);
+        }
+    }
+    run.resident = new.iter().filter(|s| cache.table[s.id] != 0).count();
+    run
+}
+
+#[test]
+fn a_still_view_stops_evicting_with_visible_requests() {
+    // Room: the pool holds the view and its parents. No room: half of it.
+    for (name, slots, visible) in [("room", 1600, 1000), ("no room", 500, 1000), ("city pool, no room", 2776, 4000)] {
+        let old = stream(false, slots, visible);
+        let new = stream(true, slots, visible);
+        eprintln!("VT still view, {name} ({slots} slots, {visible} pages): old rule {old:?}");
+        eprintln!("VT still view, {name} ({slots} slots, {visible} pages): new rule {new:?}");
+        if name == "room" {
+            assert_eq!(new.resident, visible, "{name}");
+            assert_eq!(new.late_evictions, 0, "{name}");
+        } else {
+            // 4,000 late frames: nothing like a steady churn.
+            assert!(new.late_visible_evictions <= slots as u64 / 100, "{name}: {new:?}");
+        }
+    }
 }

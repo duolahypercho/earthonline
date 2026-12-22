@@ -700,6 +700,8 @@ struct Residency {
     blocked_until: Vec<u64>,
     wanted: Vec<usize>,
     metrics: Metrics,
+    /// (`--vt-visible-feedback`) each page's own request history.
+    memory: Option<visible::Memory>,
 }
 
 impl Residency {
@@ -725,6 +727,7 @@ impl Residency {
             blocked_until: vec![0; count],
             wanted: vec![],
             metrics: Metrics::default(),
+            memory: None,
         }
     }
 
@@ -735,6 +738,9 @@ impl Residency {
         self.weights.fill(0);
         self.direct.fill(0);
         self.wanted.clear();
+        if let Some(memory) = &mut self.memory {
+            memory.clear();
+        }
     }
 
     fn fill_budget(&self, bytes: u64, idle_us: u128, can_fill: bool, reads: usize) -> (u64, u128) {
@@ -774,6 +780,9 @@ impl Residency {
         self.direct.fill(0);
         for (id, (&weight, &new)) in words[..count].iter().zip(&seen[..count]).enumerate() {
             if weight == 0 { continue; }
+            if let Some(memory) = &mut self.memory && new > 0 {
+                memory.ask(id, self.epoch, new, true);
+            }
             let scan = id / vt::PAGES;
             self.scan_samples[scan] += u64::from(new);
             if self.table[id] == 0 { self.scan_misses[scan] += u64::from(new); }
@@ -789,9 +798,14 @@ impl Residency {
                 if weight == 0 || self.table[id] != 0 { continue; }
                 let mut page = id;
                 let mut inherited = u64::from(weight);
+                let mut asked = seen[id];
                 while let Some(parent) = parent_page(page) {
                     self.last[parent] = self.epoch;
                     self.weights[parent] += inherited;
+                    if let Some(memory) = &mut self.memory && asked > 0 {
+                        memory.ask(parent, self.epoch, asked, false);
+                        asked = asked.div_ceil(2);
+                    }
                     if self.table[parent] != 0 { break; }
                     inherited = inherited.div_ceil(2);
                     page = parent;
@@ -818,8 +832,8 @@ impl Residency {
         }
 
         let weakest = self.owners.iter().flatten()
-            .filter(|&&old| self.last[old] == self.epoch)
-            .map(|&old| self.weights[old]).min();
+            .filter(|&&old| self.contested(old))
+            .map(|&old| self.strength(old)).min();
         let mut free = available;
         let mut replacements = self.owners.len().saturating_sub(available).min(IN_FLIGHT);
         let mut selected = Vec::with_capacity(self.wanted.len().min(free + replacements));
@@ -830,7 +844,7 @@ impl Residency {
             if free > 0 {
                 free -= 1;
             } else if replacements > 0
-                && (weakest.is_some_and(|weight| self.dominates(id, weight))
+                && (weakest.is_some_and(|strength| self.dominates(id, strength))
                     || self.own_fallback(id).is_some())
             {
                 replacements -= 1;
@@ -876,13 +890,38 @@ impl Residency {
         })
     }
 
+    /// Too recently asked for to give its slot to any page.
     fn hot(&self, id: usize) -> bool {
-        self.last[id] > 0 && self.last[id] + 2 >= self.epoch
+        match &self.memory {
+            Some(memory) => memory.holds(id, self.epoch),
+            None => self.last[id] > 0 && self.last[id] + 2 >= self.epoch,
+        }
     }
 
-    fn dominates(&self, id: usize, old_weight: u64) -> bool {
-        self.layout.sets() != SETS && self.last[id] == self.epoch
-            && self.weights[id] > old_weight.saturating_mul(2).max(1)
+    /// A hot page a much stronger one may still replace.
+    fn contested(&self, old: usize) -> bool {
+        match &self.memory {
+            Some(_) => self.hot(old),
+            None => self.last[old] == self.epoch,
+        }
+    }
+
+    /// What two pages are compared by. With visible requests one frame's counts
+    /// are a sample, so it is the page's mean rate over its whole history.
+    fn strength(&self, id: usize) -> u64 {
+        self.memory.as_ref().map_or(self.weights[id], |memory| memory.rate(id))
+    }
+
+    fn dominates(&self, id: usize, old_strength: u64) -> bool {
+        if self.layout.sets() == SETS || self.last[id] != self.epoch {
+            return false;
+        }
+        match &self.memory {
+            // Four times the other's mean rate, so that two pages cannot
+            // trade a slot back and forth on the noise of their samples.
+            Some(memory) => memory.known(id) && memory.rate(id) > old_strength.saturating_mul(4).max(1),
+            None => self.weights[id] > old_strength.saturating_mul(2).max(1),
+        }
     }
 
     // Reclaim only the first resident ancestor actually serving this
@@ -898,7 +937,8 @@ impl Residency {
             if entry != 0 {
                 let slot = entry.checked_sub(self.layout.locked() + 1)?;
                 return (self.owners.get(slot) == Some(&Some(parent))
-                    && self.direct[parent] == 0 && self.weights[parent] <= own)
+                    && self.direct[parent] == 0 && self.weights[parent] <= own
+                    && !self.memory.as_ref().is_some_and(|m| m.holds_direct(parent, self.epoch)))
                     .then_some(slot);
             }
             own = own.div_ceil(2);
@@ -908,7 +948,7 @@ impl Residency {
     }
 
     fn expired(&self, id: usize) -> bool {
-        self.last[id] == 0 || self.last[id] + 4 < self.epoch
+        self.last[id] == 0 || (self.last[id] + 4 < self.epoch && !self.hot(id))
     }
 
     fn admit(&mut self, id: usize) -> Option<usize> {
@@ -933,9 +973,9 @@ impl Residency {
             .or_else(|| {
                 self.owners.iter().enumerate()
                     .filter_map(|(slot, &old)| old.map(|id| (slot, id)))
-                    .filter(|&(_, old)| self.last[old] == self.epoch
-                        && self.dominates(id, self.weights[old]))
-                    .min_by_key(|&(_, old)| self.weights[old])
+                    .filter(|&(_, old)| self.contested(old)
+                        && self.dominates(id, self.strength(old)))
+                    .min_by_key(|&(_, old)| self.strength(old))
                     .map(|(slot, _)| slot)
             });
         let Some(slot) = slot else {
@@ -998,6 +1038,8 @@ struct Stream {
 impl Gpu {
     pub fn new(device: &wgpu::Device, slice: u32, buffer: wgpu::Buffer) -> Self {
         let layout = layout();
+        let mut cache = Residency::for_layout(layout, layout.slots() - layout.locked());
+        cache.memory = visible::on().then(|| visible::Memory::new(layout.count()));
         Self {
             buffer,
             stream: Mutex::new(Stream {
@@ -1005,7 +1047,7 @@ impl Gpu {
                 last_feedback: 0,
                 feedback: Feedback::new(device, layout.feedback()),
                 window: visible::on().then(|| visible::Window::new(layout.feedback() as usize / 4)),
-                cache: Residency::for_layout(layout, layout.slots() - layout.locked()),
+                cache,
                 keys: vec![[0; 32]; layout.sets()],
                 pageable: vec![false; layout.sets()],
                 fallback: vec![false; layout.sets()],
@@ -1097,6 +1139,12 @@ impl Gpu {
         let mut s = self.stream.lock().unwrap();
         s.frame += 1;
         s.feedback.stamp(queue, s.frame);
+        // (`--vt-visible-feedback`) the frame's number for each pixel's pick,
+        // in the counters' last word. `record` clears it with them.
+        if s.window.is_some() {
+            let at = (s.cache.layout.count() as u64 + 1) * 4;
+            queue.write_buffer(&self.buffer, at, bytemuck::bytes_of(&(s.frame as u32)));
+        }
     }
 
     pub fn record(&self, enc: &mut wgpu::CommandEncoder) {
