@@ -1,0 +1,295 @@
+//! `--lumen-hit-cache` against the waves it is cut from: the same picture when
+//! every hit is lit in full, the same light on average from the cells, and a
+//! table that gives a key one place and forgets what is no longer hit.
+use super::*;
+use eo_water::field::half_to_f32;
+use crate::rt_scene::exact_tests::visibility::scene_by_sea;
+use lumen::hit_cache::{Cells, TestMode, with_test_mode};
+
+const SIZE: (u32, u32) = (64, 48);
+
+/// A gather's buffers for both of its sets of rays, over one view's textures.
+struct Sets<'a> {
+    gi: &'a RtGi,
+    probes: lumen::waves::ProbeTargets,
+    listed: lumen::fallback_list::Targets,
+}
+
+/// What a frame left: the probes' atlas, the receivers, and the hits and misses
+/// lit in full, of the probes' rays and of the listed receivers'.
+struct Frame {
+    atlas: Vec<u8>,
+    out: Outputs,
+    lit: [Option<[u32; 2]>; 2],
+}
+
+impl<'a> Sets<'a> {
+    fn new(view: &View<'_>, gi: &'a RtGi) -> Self {
+        let d = &view.ctx.device;
+        let probes = Self::waves(gi).targets(d, &view.probes.atlas, Self::grid(view)).unwrap();
+        let entries = view.views();
+        let bound = std::array::from_fn(|p| entries[p].iter().map(|(binding, v)| wgpu::BindGroupEntry {
+            binding: *binding, resource: T(v),
+        }).collect::<Vec<_>>());
+        let listed = gi.fallback_list.as_ref().expect("fallback list")
+            .targets(d, view.half, &bound, view.views()).unwrap();
+        Self { gi, probes, listed }
+    }
+
+    fn waves(gi: &RtGi) -> &lumen::waves::ProbeWaves {
+        gi.probes.as_ref().unwrap().waves.as_ref().expect("probe waves")
+    }
+
+    fn grid(view: &View<'_>) -> (u32, u32) { (view.size.0.div_ceil(16), view.size.1.div_ceil(16)) }
+
+    /// Both passes of one frame, as `RtGi` encodes them.
+    fn run(&self, view: &View<'_>, cache: &wgpu::BindGroup, frame: u32) -> Frame {
+        fn begin<'e>(enc: &'e mut wgpu::CommandEncoder, groups: [&wgpu::BindGroup; 3]) -> wgpu::ComputePass<'e> {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            for (i, group) in [0, 1, 3].into_iter().zip(groups) { pass.set_bind_group(i, group, &[]); }
+            pass
+        }
+        let (waves, list) = (Self::waves(self.gi), self.gi.fallback_list.as_ref().unwrap());
+        let tex = view.probes.atlas.texture();
+        write_texture(&view.ctx.queue, &view.probes.atlas, &vec![0x3cu8; (tex.width() * tex.height() * 8) as usize]);
+        let observe = |enc: &mut wgpu::CommandEncoder| {
+            [waves.observe(enc, &self.probes), list.observe_hits(enc, &self.listed)]
+        };
+        let out = view.integrate(|enc| {
+            let groups = [view.bg, &view.frame, cache];
+            if let Some(cells) = &self.gi.hit_cells { cells.begin(enc, frame); }
+            waves.reset(enc, &self.probes);
+            waves.dispatch(&mut begin(enc, groups), &self.probes, true, Self::grid(view));
+            list.reset(enc, &self.listed);
+            list.dispatch(&mut begin(enc, groups), &self.listed, 0, (view.half.0.div_ceil(8), view.half.1.div_ceil(8)));
+            observe(enc);
+        });
+        // Reading the outputs waited for that frame, so its counts are here.
+        let mut enc = view.ctx.device.create_command_encoder(&Default::default());
+        let lit = observe(&mut enc);
+        view.ctx.queue.submit([enc.finish()]);
+        Frame { atlas: read_texture(view.ctx, &view.probes.atlas), out, lit }
+    }
+}
+
+/// The table's tags, and each cell's light and state.
+fn table(ctx: &crate::GpuContext, cells: &Cells) -> (Vec<u32>, Vec<([f32; 3], u32)>) {
+    let [tags, cells] = cells.table().map(|b| read_buffer(ctx, b));
+    let word = |b: &[u8]| u32::from_le_bytes(b.try_into().unwrap());
+    let cells = cells.chunks(16)
+        .map(|c| (std::array::from_fn(|i| f32::from_bits(word(&c[4 * i..4 * i + 4]))), word(&c[12..])))
+        .collect();
+    (tags.chunks(4).map(word).collect(), cells)
+}
+
+/// What every case shares: play's launch over the traced scene, with a radiance
+/// cache at group 3.
+struct Play {
+    ctx: crate::GpuContext,
+    scene: RtScene,
+    bg: wgpu::BindGroup,
+    cache: crate::radiance_cache::RadianceCache,
+    vp: Mat4,
+}
+
+fn play(sea: bool, body: impl FnOnce(&Play)) {
+    let vp = crate::camera::Camera::new(EYE, 0., 0., 1.6).view_proj_rel();
+    let Some(ctx) = crate::rt_scene::test_context() else {
+        eprintln!("SKIP: no ray-query adapter");
+        return;
+    };
+    look::with_shader_features(play_features(), || launch(|| {
+        rt_gi::with_lumen_surface_cache(false, || rt_gi::with_lumen_radiosity(false, || {
+            crate::radiance_cache::with_lumen_radiance_cache(true, || {
+                let Scene { ctx, scene, bg } = scene_by_sea(ctx, &[[0.; 16]], &look_uniform(vp), true, sea);
+                let cache = crate::radiance_cache::RadianceCache::new(&ctx.device, &scene);
+                body(&Play { ctx, scene, bg, cache, vp });
+            })
+        }))
+    }));
+}
+
+impl Play {
+    fn gather(&self, mode: Option<TestMode>) -> RtGi {
+        let make = || RtGi::new_with_radiance_cache(&self.ctx.device, &self.ctx.queue, &self.scene,
+            Some(self.cache.sample_bind_group_layout()));
+        let gi = match mode {
+            Some(mode) => with_test_mode(mode, make),
+            None => make(),
+        };
+        assert_eq!(gi.hit_cells.is_some(), mode.is_some(), "the cells exist only where they are asked for");
+        gi
+    }
+
+    fn view<'a>(&'a self, gi: &'a RtGi, inputs: &Inputs, frame: u32) -> View<'a> {
+        let mut view = View::bound(&self.ctx, &self.scene, &self.bg, gi, SIZE, inputs);
+        view.eye = EYE;
+        view.set_frame(self.vp, frame);
+        view
+    }
+
+    /// One frame of `gi` over a surface.
+    fn frame(&self, gi: &RtGi, surface: Surface, frame: u32) -> Frame {
+        let view = self.view(gi, &inputs(surface, SIZE, frame, self.vp), frame);
+        Sets::new(&view, gi).run(&view, self.cache.sample_bind_group(), frame)
+    }
+}
+
+fn halves(bytes: &[u8]) -> impl Iterator<Item = u16> + '_ { bytes.chunks(2).map(|b| u16::from_le_bytes([b[0], b[1]])) }
+
+/// How many halves differ, and the most steps between two of them.
+fn half_steps(a: &[u8], b: &[u8]) -> (usize, u32) {
+    let step = |h: u16| if h & 0x8000 != 0 { 0x8000 - i32::from(h) } else { i32::from(h) };
+    assert_eq!(a.len(), b.len());
+    halves(a).zip(halves(b)).fold((0, 0), |(n, most), (a, b)| {
+        let steps = step(a).abs_diff(step(b));
+        (n + usize::from(steps > 0), most.max(steps))
+    })
+}
+
+/// How many floats differ, and the largest difference over its texel's size.
+fn float_steps(a: &[u8], b: &[u8], width: usize) -> (usize, f32) {
+    assert_eq!(a.len(), b.len());
+    let floats = |bytes: &[u8]| bytes.chunks(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect::<Vec<_>>();
+    floats(a).chunks(width).zip(floats(b).chunks(width)).fold((0, 0.), |(n, most), (a, b)| {
+        let size = a.iter().chain(b).fold(1e-6f32, |m, v| m.max(v.abs()));
+        a.iter().zip(b).filter(|(a, b)| a.to_bits() != b.to_bits())
+            .fold((n, most), |(n, most), (a, b)| (n + 1, most.max((a - b).abs() / size)))
+    })
+}
+
+/// With every hit lit in full, the five kernels are the waves' one shade
+/// kernel. The light crosses a buffer between two of them, so the compiler may
+/// round it once more: at most a step of the stored value, and seldom.
+#[test]
+#[ignore = "requires a hardware ray-query adapter"]
+fn lumen_hit_cache_in_full_matches_the_waves_gpu() {
+    play(true, |p| {
+        let (was, new) = (p.gather(None), p.gather(Some(TestMode::AllInFull)));
+        let (mut rays, mut lit, mut words, mut differ) = ([0; 4], [[0u32; 2]; 2], 0, [0; 5]);
+        for surface in SURFACES {
+            for frame in [1, 4, 7] {
+                let case = format!("{surface:?} frame {frame}");
+                let view = p.view(&was, &inputs(surface, SIZE, frame, p.vp), frame);
+                let old_sets = Sets::new(&view, &was);
+                let group = p.cache.sample_bind_group();
+                let old = old_sets.run(&view, group, frame);
+                for (sum, n) in rays.iter_mut().zip(kinds(&read_buffer(&p.ctx, old_sets.probes.rays_buffer()))) { *sum += n; }
+                let new = Sets::new(&view, &new).run(&view, group, frame);
+                for (sum, seen) in lit.iter_mut().zip(new.lit) {
+                    let seen = seen.expect("counts read back");
+                    for i in 0..2 { sum[i] += seen[i]; }
+                }
+                words += new.atlas.len() / 2;
+                let halves = [half_steps(&old.atlas, &new.atlas), half_steps(&old.out.gather, &new.out.gather)];
+                let floats = [
+                    float_steps(&old.out.geometry, &new.out.geometry, 4),
+                    float_steps(&old.out.angular, &new.out.angular, 4),
+                    float_steps(&old.out.support, &new.out.support, 2),
+                ];
+                for (i, n) in halves.map(|h| h.0).into_iter().chain(floats.map(|f| f.0)).enumerate() { differ[i] += n; }
+                assert!(halves[0].1 <= 1, "{case}: atlas {:?}", halves[0]);
+                assert!(halves[1].1 <= 2, "{case}: gather {:?}", halves[1]);
+                assert!(floats.iter().all(|f| f.1 < 1e-4), "{case}: geometry, angular, support {floats:?}");
+            }
+        }
+        eprintln!("hit cache in full: probe rays screen {} miss {} static {} moving {}; lit {lit:?} (hits, misses; probes, receivers); \
+            words that differ: atlas {} of {words}, gather {}, geometry {}, angular {}, support {}",
+            rays[0], rays[1], rays[2], rays[3], differ[0], differ[1], differ[2], differ[3], differ[4]);
+        assert!(rays.iter().all(|&n| n > 0), "every kind of stored ray");
+        assert!(lit.iter().flatten().all(|&n| n > 0), "hits and misses in both sets");
+        assert!(differ[0] * 100 < words, "rounding should be seldom");
+    });
+}
+
+/// The cells' light is the waves' on average, from few full evaluations, and
+/// the same frames give the same bits.
+#[test]
+#[ignore = "requires a hardware ray-query adapter"]
+fn lumen_hit_cache_cells_hold_the_mean_gpu() {
+    const FRAMES: u32 = 96;
+    const FROM: u32 = 33;
+    /// Each colour word's sum over the frames from FROM, of the atlas and of the receivers.
+    struct Run { sums: [Vec<f64>; 2], lit: Vec<[[u32; 2]; 2]>, last: Frame }
+    // Without the sea, which has no cells and would take most of these rays.
+    play(false, |p| {
+        let (was, new) = (p.gather(None), p.gather(Some(TestMode::Cells)));
+        let full = p.gather(Some(TestMode::AllInFull));
+        for surface in [Surface::Axes, Surface::Noise, Surface::Refused] {
+            let run = |gi: &RtGi| {
+                let (mut sums, mut lit, mut last) = ([vec![], vec![]], vec![], None);
+                for frame in 1..=FRAMES {
+                    let now = p.frame(gi, surface, frame);
+                    lit.push(now.lit.map(Option::unwrap_or_default));
+                    if frame >= FROM {
+                        for (sum, bytes) in sums.iter_mut().zip([&now.atlas, &now.out.gather]) {
+                            sum.resize(bytes.len() / 2, 0f64);
+                            for (i, (s, h)) in sum.iter_mut().zip(halves(bytes)).enumerate() {
+                                if i % 4 < 3 { *s += f64::from(half_to_f32(h)); }
+                            }
+                        }
+                    }
+                    last = Some(now);
+                }
+                Run { sums, lit, last: last.unwrap() }
+            };
+            let (old, new_run, again) = (run(&was), run(&new), run(&new));
+            assert!(new_run.last.atlas == again.last.atlas, "{surface:?}: the same frames twice, atlas");
+            new_run.last.out.assert_same(&again.last.out, (SIZE.0 / 2, SIZE.1 / 2), "the same frames twice");
+            for (name, a, b) in [("atlas", &old.sums[0], &new_run.sums[0]), ("gather", &old.sums[1], &new_run.sums[1])] {
+                let (total_a, total_b) = (a.iter().sum::<f64>(), b.iter().sum::<f64>());
+                if total_a == 0. {
+                    assert_eq!(total_b, 0.);
+                    continue;
+                }
+                let off = a.iter().zip(b).map(|(a, b)| (a - b).abs()).sum::<f64>() / total_a;
+                eprintln!("hit cache {surface:?} {name}: {:.4} of the waves' light, texels off by {off:.4} of it on average", total_b / total_a);
+                assert!((total_b / total_a - 1.).abs() < 0.02, "{surface:?} {name}: {total_a} {total_b}");
+            }
+            eprintln!("hit cache {surface:?}: hits and misses lit in full, probes then receivers: frame 1 {:?}, 2 {:?}, 9 {:?}, {FRAMES} {:?}",
+                new_run.lit[0], new_run.lit[1], new_run.lit[8], new_run.lit.last().unwrap());
+            let hits = |lit: &[[u32; 2]; 2]| lit[0][0] + lit[1][0];
+            let (all, lit) = (hits(&p.frame(&full, surface, FRAMES).lit.map(Option::unwrap_or_default)), hits(new_run.lit.last().unwrap()));
+            eprintln!("hit cache {surface:?}: {} of {all} hits took a cell's light", all - lit);
+            assert!((all - lit) * 2 > all, "the cells should answer most");
+            let (tags, cells) = table(&p.ctx, new.hit_cells.as_ref().unwrap());
+            for (bucket, tags) in tags.chunks(8).enumerate() {
+                for i in 0..8 {
+                    assert!(tags[i] == 0 || !tags[..i].contains(&tags[i]), "bucket {bucket}: a key in two places");
+                }
+            }
+            let used = tags.iter().filter(|&&t| t != 0).count();
+            let lit = tags.iter().zip(&cells).filter(|(t, c)| **t != 0 && c.1 & 255 != 0).count();
+            eprintln!("hit cache {surface:?}: {used} cells, {lit} with light");
+            assert!(lit > 0);
+            assert!(cells.iter().all(|c| c.0.iter().all(|v| v.is_finite() && *v >= 0.)));
+        }
+    });
+}
+
+/// A cell that no ray ends in is given up.
+#[test]
+#[ignore = "requires a hardware ray-query adapter"]
+fn lumen_hit_cache_gives_up_idle_cells_gpu() {
+    play(true, |p| {
+        let gi = p.gather(Some(TestMode::Cells));
+        let used = || table(&p.ctx, gi.hit_cells.as_ref().unwrap()).0.iter().filter(|&&t| t != 0).count();
+        for frame in 1..=4 { p.frame(&gi, Surface::Noise, frame); }
+        let full = used();
+        // Then only sky: no probe is listed and no receiver is shaded.
+        let pixels = (SIZE.0 * SIZE.1) as usize;
+        let sky = Inputs { normals: vec![encode_normal(Vec3::Z, 0); pixels], depth: vec![0.; pixels] };
+        let view = p.view(&gi, &sky, 5);
+        let sets = Sets::new(&view, &gi);
+        let mut left = vec![];
+        for frame in 5..=100 {
+            view.set_frame(p.vp, frame);
+            sets.run(&view, p.cache.sample_bind_group(), frame);
+            if frame % 16 == 4 { left.push(used()); }
+        }
+        eprintln!("hit cache: {full} cells after 4 frames, then unused, at frames 20, 36, ...: {left:?}");
+        assert!(full > 0);
+        assert_eq!(left[2], full, "cells stay while they are fresh");
+        assert_eq!(left.last(), Some(&0), "and go after 64 idle frames and one sweep");
+    });
+}

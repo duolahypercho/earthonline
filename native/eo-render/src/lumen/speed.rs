@@ -6,6 +6,8 @@ pub const PROBE_CULL_SWITCHES: [&str; 2] = ["--lumen-probe-cull", "--no-lumen-pr
 const PROBE_CULL_TOGGLE: &str = "lumen_probe_cull";
 pub const FALLBACK_LIST_SWITCHES: [&str; 2] = ["--lumen-fallback-list", "--no-lumen-fallback-list"];
 const FALLBACK_LIST_TOGGLE: &str = "lumen_fallback_list";
+pub const HIT_CACHE_SWITCHES: [&str; 2] = ["--lumen-hit-cache", "--no-lumen-hit-cache"];
+const HIT_CACHE_TOGGLE: &str = "lumen_hit_cache";
 
 fn selected(pair: [&str; 2], args: &[String]) -> bool {
     args.iter().rev().find_map(|a| pair.contains(&a.as_str()).then(|| a == pair[0])).unwrap_or(false)
@@ -49,6 +51,15 @@ impl Experiment {
 
     pub(crate) fn fallback_list() -> Self {
         Self::new(FALLBACK_LIST_SWITCHES, FALLBACK_LIST_TOGGLE)
+    }
+
+    /// This one changes the picture a little. Tests name it on its own.
+    pub(crate) fn hit_cache() -> Self {
+        #[allow(unused_mut)]
+        let mut it = Self::new(HIT_CACHE_SWITCHES, HIT_CACHE_TOGGLE);
+        #[cfg(test)]
+        { it.launched = super::hit_cache::test_mode().is_some(); }
+        it
     }
 
     pub(crate) fn build(self) -> bool {
@@ -173,5 +184,9 @@ mod tests {
         assert!(!selected(PROBE_CULL_SWITCHES, &[on, off]));
         assert!(!selected(FALLBACK_LIST_SWITCHES, &["--lumen-isolated-gather".into()]));
         assert!(selected(FALLBACK_LIST_SWITCHES, &[FALLBACK_LIST_SWITCHES[0].into()]));
+        let [on, off] = HIT_CACHE_SWITCHES.map(str::to_owned);
+        assert!(!selected(HIT_CACHE_SWITCHES, &["--ray-waves".into()]));
+        assert!(selected(HIT_CACHE_SWITCHES, &[off.clone(), on.clone()]));
+        assert!(!selected(HIT_CACHE_SWITCHES, &[on, off]));
     }
 }

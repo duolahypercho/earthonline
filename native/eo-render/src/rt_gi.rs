@@ -41,7 +41,7 @@ pub use lumen::scene::{
     with_lumen_surface_cache,
 };
 pub use lumen::isolated::ISOLATED_SWITCHES;
-pub use lumen::speed::{FALLBACK_LIST_SWITCHES, PROBE_CULL_SWITCHES};
+pub use lumen::speed::{FALLBACK_LIST_SWITCHES, HIT_CACHE_SWITCHES, PROBE_CULL_SWITCHES};
 pub use lumen::{
     LUMEN_PROBE_VISIBILITY_SWITCHES, LUMEN_SCREEN_PROBE_SWITCHES, LUMEN_SCREEN_TRACE_SWITCHES,
     lumen_probe_visibility_enabled, lumen_screen_probes_enabled, lumen_screen_trace_enabled,
@@ -242,6 +242,9 @@ pub struct RtGiStats {
     pub screen_trace_frames: u64,
     /// (`--lumen-fallback-list`) the refused receivers of a recent frame.
     pub fallback_receivers: Option<u32>,
+    /// (`--lumen-hit-cache`) hits and misses lit in full in a recent frame, of
+    /// the probes' rays and of the listed receivers'.
+    pub lit_rays: [Option<[u32; 2]>; 2],
     pub encode_ms_sum: f64,
     pub encode_ms_max: f64,
 }
@@ -258,6 +261,11 @@ impl RtGiStats {
         });
         if let Some(count) = self.fallback_receivers {
             report["lumen_fallback_receivers"] = count.into();
+        }
+        for (name, lit) in ["lumen_probe_rays_lit", "lumen_receiver_rays_lit"].into_iter().zip(self.lit_rays) {
+            if let Some([hits, misses]) = lit {
+                report[name] = serde_json::json!({ "hits": hits, "misses": misses });
+            }
         }
         report
     }
@@ -400,6 +408,8 @@ pub struct RtGi {
     probe_visibility: bool,
     isolated_gather: bool,
     fallback_list: Option<lumen::fallback_list::FallbackList>,
+    /// (`--lumen-hit-cache`) the light both sets of rays share.
+    hit_cells: Option<std::sync::Arc<lumen::hit_cache::Cells>>,
     screen_fallback: Option<lumen::screen::Frame>,
     temporal: wgpu::ComputePipeline,
     /// (`--traced-near-hits`) the same pass with its history proof on the near query.
@@ -560,7 +570,9 @@ impl RtGi {
         }
         let layout = |label, entries: &[_]| device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(label), entries });
         let rc_layout = rc_bgl.filter(|_| has_radiance_cache);
-        let probes = (features.rt_gi && !features.path_trace && lumen_screen_probes_enabled())
+        let screen_probes = features.rt_gi && !features.path_trace && lumen_screen_probes_enabled();
+        let hit_cells = (screen_probes && has_radiance_cache).then(|| lumen::hit_cache::Cells::new(device)).flatten();
+        let probes = screen_probes
             .then(|| {
                 Box::new(lumen::Pass::new(
                     device,
@@ -568,6 +580,7 @@ impl RtGi {
                     &bgl_frame,
                     e(4, store(GI_FORMAT)),
                     rc_layout,
+                    hit_cells.as_ref(),
                 ))
             });
         if probes.is_some() {
@@ -609,7 +622,7 @@ impl RtGi {
             .then(|| {
                 lumen::fallback_list::FallbackList::new(
                     device, experiment, scene, &bgl_frame, &trace_entries,
-                    rc_bgl.filter(|_| has_radiance_cache), &lumen_source(false, false),
+                    rc_bgl.filter(|_| has_radiance_cache), hit_cells.as_ref(), &lumen_source(false, false),
                 )
             });
         let temporal = pipe("rt_temporal", &bgl_temporal, false);
@@ -647,6 +660,7 @@ impl RtGi {
             probe_visibility: guard,
             isolated_gather: guard && lumen::isolated::enabled(),
             fallback_list,
+            hit_cells,
             screen_fallback,
             probes,
             temporal,
@@ -1059,6 +1073,9 @@ impl RtGi {
         let cache = rc_bg.filter(|_| self.has_radiance_cache);
         // The native cache already read the freshly captured cards earlier in this encoder.
         if !self.native_cache || cache.is_none() { scene.refresh_lumen_surface_cache(enc, probe_ts); }
+        if let Some(cells) = self.hit_cells.as_ref().filter(|c| c.active()) {
+            cells.begin(enc, st.frame);
+        }
         if let (Some(pipeline), Some(lp)) = (&self.probes, &mut t.probes) {
             let waves = pipeline.waves.as_ref().filter(|_| crate::rt_waves::active()).and_then(|w| {
                 let grid = (lp.full.0.div_ceil(16), lp.full.1.div_ceil(16));
@@ -1089,6 +1106,7 @@ impl RtGi {
                     pass.dispatch_workgroups(grid.0, grid.1, 1);
                 }
             }
+            st.stats.lit_rays[0] = waves.and_then(|(w, targets)| w.observe(enc, targets));
             let split = self.fallback_list.as_ref().zip(t.fallback_list.as_ref())
                 .filter(|(f, _)| f.experiment.active());
             if let Some((f, targets)) = split {
@@ -1117,6 +1135,7 @@ impl RtGi {
                 }
             }
             st.stats.fallback_receivers = split.and_then(|(f, targets)| f.observe(enc, targets, size));
+            st.stats.lit_rays[1] = split.and_then(|(f, targets)| f.observe_hits(enc, targets));
             st.stats.screen_probe_frames += 1;
             st.stats.probe_visibility_frames += u64::from(self.probe_visibility);
         }

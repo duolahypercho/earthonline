@@ -44,6 +44,7 @@ impl FallbackList {
         frame: &wgpu::BindGroupLayout,
         outputs: &[wgpu::BindGroupLayoutEntry],
         cache: Option<&wgpu::BindGroupLayout>,
+        cells: Option<&Arc<super::hit_cache::Cells>>,
         source: &str,
     ) -> Self {
         let storage = |binding| wgpu::BindGroupLayoutEntry {
@@ -69,7 +70,7 @@ impl FallbackList {
             ("rt_trace", speed::deferring_integrate(source.to_owned())),
             ("rt_fallback", speed::fallback_integrate(source.to_owned())),
         ];
-        let shared = Shared { scene, frame, cache };
+        let shared = Shared { scene, frame, cache, cells };
         let pipelines = std::array::from_fn(|i| {
             let (entry, source) = &sources[i];
             shared.pipeline(d, &layouts[i], ["lumen-list-split", "lumen-list-one-kernel"][i], entry, source)
@@ -154,6 +155,12 @@ impl FallbackList {
         pass.set_pipeline(&self.pipelines[1]);
         pass.set_bind_group(2, &t.bind[parity][1], &[]);
         pass.dispatch_workgroups_indirect(&t.groups, 0);
+    }
+
+    /// (`--lumen-hit-cache`) the listed receivers' rays that were lit in full
+    /// in a recent frame: hits and misses. Encode after the pass of `dispatch`.
+    pub fn observe_hits(&self, enc: &mut wgpu::CommandEncoder, t: &Targets) -> Option<[u32; 2]> {
+        self.waves(t).and_then(|(waves, targets)| waves.observe(enc, targets))
     }
 
     /// Read the list's length back without waiting, and log it now and then.

@@ -1,6 +1,7 @@
 //! Earth launch controls and GPU resources for the Lumen final gather pilot.
 pub(crate) mod fallback_list;
 pub(crate) mod history;
+pub(crate) mod hit_cache;
 pub(crate) mod isolated;
 pub(crate) mod scene;
 pub(crate) mod screen;
@@ -307,6 +308,7 @@ impl Pass {
         frame: &wgpu::BindGroupLayout,
         output: wgpu::BindGroupLayoutEntry,
         cache: Option<&wgpu::BindGroupLayout>,
+        cells: Option<&std::sync::Arc<hit_cache::Cells>>,
     ) -> Self {
         let label = Some("Lumen uniform probe traces");
         let outputs = [output];
@@ -341,7 +343,7 @@ impl Pass {
         let trace = pipeline(super::lumen_source(true, false));
         let culled = cull.build().then(|| pipeline(speed::culled_trace(super::lumen_source(true, false))));
         let waves = crate::rt_waves::build().then(|| {
-            let shared = waves::Shared { scene, frame, cache };
+            let shared = waves::Shared { scene, frame, cache, cells };
             waves::ProbeWaves::new(d, &shared, outputs[0], &super::lumen_source(true, false), cull.build())
         });
         Self {

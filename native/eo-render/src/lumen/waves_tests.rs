@@ -42,6 +42,14 @@ fn features() -> ShaderFeatures {
     }
 }
 
+fn play_features() -> ShaderFeatures {
+    ShaderFeatures {
+        radiance_cache: true, light_field: true, dynamic_lighting: true, interior_pbr: true,
+        interior_volumes: true, supermarket: true, rt_interior_emitters: true, underwater_gi_atten: true,
+        hybrid_reflect: true, ..features()
+    }
+}
+
 fn launch<R>(body: impl FnOnce() -> R) -> R {
     rt_gi::with_lumen_screen_probes(true, || rt_gi::with_lumen_probe_visibility(true, || {
         rt_gi::with_rt_screen_trace(true, || rt_gi::with_lumen_screen_trace(true, || {
@@ -188,11 +196,7 @@ fn lumen_ray_waves_play_pipelines_build_gpu() {
         eprintln!("SKIP: no ray-query adapter");
         return;
     };
-    let features = ShaderFeatures {
-        radiance_cache: true, light_field: true, dynamic_lighting: true, interior_pbr: true,
-        interior_volumes: true, supermarket: true, rt_interior_emitters: true, underwater_gi_atten: true,
-        hybrid_reflect: true, ..features()
-    };
+    let features = play_features();
     let vp = crate::camera::Camera::new(EYE, 0., 0., 1.6).view_proj_rel();
     look::with_shader_features(features, || launch(|| {
         rt_gi::with_lumen_surface_cache(true, || rt_gi::with_lumen_radiosity(true, || {
@@ -219,11 +223,7 @@ fn lumen_ray_wave_sources_validate() {
             .validate(&module).unwrap_or_else(|e| panic!("{entry}: {e:?}"));
         assert!(module.entry_points.iter().any(|e| e.name == entry), "{entry}");
     };
-    let play = ShaderFeatures {
-        radiance_cache: true, light_field: true, dynamic_lighting: true, interior_pbr: true,
-        interior_volumes: true, supermarket: true, rt_interior_emitters: true, underwater_gi_atten: true,
-        hybrid_reflect: true, ..features()
-    };
+    let play = play_features();
     let plain = ShaderFeatures { rt_gi: true, surface_lighting: true, ..ShaderFeatures::NONE };
     for f in [plain, features(), play] {
         for on in [false, true] {
@@ -241,6 +241,15 @@ fn lumen_ray_wave_sources_validate() {
                                 validate(&w::fallback_defer(&integrate), "rt_trace");
                                 validate(&w::fallback_rays(&integrate), "rt_wave_rays");
                                 validate(&w::fallback_shade(&integrate), "rt_wave_shade_rays");
+                                if !(f.light_field && f.enclosed_light) { return; }
+                                use lumen::hit_cache as h;
+                                for mode in [h::TestMode::Cells, h::TestMode::AllInFull] {
+                                    h::with_test_mode(mode, || {
+                                        for (rays, source) in [(&h::PROBES, &trace), (&h::RECEIVERS, &integrate)] {
+                                            for (_, _, entry, text) in rays.kernels(source) { validate(&text, entry); }
+                                        }
+                                    });
+                                }
                             })
                         }))
                     }))
@@ -249,3 +258,6 @@ fn lumen_ray_wave_sources_validate() {
         }
     }
 }
+
+#[path = "hit_cache_tests.rs"]
+mod hits;

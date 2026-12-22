@@ -3,10 +3,12 @@
 //! kernel lights the stored hits. Both are the text of the one kernel, cut at
 //! its `rt_hit` call, so the rays, the hits, the arithmetic and the order of
 //! every sum are its own.
+use super::hit_cache::{self, Cells};
 use super::speed;
 use crate::lab::{leaves_out, part};
 use crate::rt_scene::RtScene;
 use crate::rt_waves::{MATRIX_BYTES, RECORD_BYTES, split_query, swap};
+use std::sync::Arc;
 use wgpu::util::DeviceExt;
 
 /// A stored ray (`LpRay`): the hit record and the direction.
@@ -23,13 +25,13 @@ const QUERY: &str = "let h = rt_hit(o, d, 0.0, rt.fwd.w);";
 /// The first line of the screen's candidate, where the launch has one.
 const SCREEN: &str = "    if (need_hw) {\n        let candidate = lumen_trace_screen(";
 
-fn once(source: &str, old: &str) -> usize {
+pub(super) fn once(source: &str, old: &str) -> usize {
     assert_eq!(source.matches(old).count(), 1, "ray wave boundary: {old}");
     source.find(old).expect("counted")
 }
 
 /// The end of the function that begins at `header`.
-fn function_end(source: &str, header: &str) -> usize {
+pub(super) fn function_end(source: &str, header: &str) -> usize {
     let at = once(source, header);
     at + source[at..].find("\n}\n").expect("function end") + 3
 }
@@ -54,8 +56,13 @@ fn parts(text: &'static str, at: &str) -> (&'static str, &'static str) {
     text.split_once(at).expect("wave parts")
 }
 
-fn ray_declarations() -> &'static str {
+pub(super) fn ray_declarations() -> &'static str {
     crate::wgsl!("wave_rays.wgsl")
+}
+
+/// The list of traced probes and a ray's place in it.
+pub(super) fn probe_declarations() -> &'static str {
+    parts(crate::wgsl!("probe_waves.wgsl"), "// wave:list\n").0
 }
 
 // ---- the probe trace ----
@@ -92,17 +99,20 @@ pub(crate) fn probe_rays(source: &str, cull: bool) -> String {
     split_query(s)
 }
 
-/// The probe shade kernel (entry `rt_wave_shade`): one group a listed probe,
-/// the stored hit in place of the screen and the query.
-pub(crate) fn probe_shade(source: &str) -> String {
-    let mut s = source.to_owned();
-    let answer = screen_answer(&s);
-    swap(&mut s, &format!("@compute @workgroup_size(8, 8)\n{PROBE_ENTRY}"),
-        "@compute @workgroup_size(8, 8)\nfn rt_wave_shade(@builtin(workgroup_id) lp_group: vec3<u32>, @builtin(local_invocation_id) lp_local_id: vec3<u32>) {
+/// The header of a kernel over every ray of the listed probes.
+pub(super) const PROBE_SHADE: &str = "@compute @workgroup_size(8, 8)
+fn rt_wave_shade(@builtin(workgroup_id) lp_group: vec3<u32>, @builtin(local_invocation_id) lp_local_id: vec3<u32>) {
     let listed = lp_probes.items[lp_group.x];
     let tile = vec2u(listed & 0xffffu, listed >> 16u);
     let gid = vec3u(tile * 8u + lp_local_id.xy, 0u);
-");
+";
+
+/// The probe trace under `header`, which names `gid` and `tile`, with the
+/// stored hit in place of the screen and the query, and the module after it.
+pub(super) fn stored_probe(source: &str, header: &str) -> (String, String) {
+    let mut s = source.to_owned();
+    let answer = screen_answer(&s);
+    swap(&mut s, &format!("@compute @workgroup_size(8, 8)\n{PROBE_ENTRY}"), header);
     swap(&mut s, PROBE_DIRECTION, "    let lp_r = lp_rays[lp_ray_index(gid.xy)];
     if (lp_r.rec.hit.x == RT_REC_NONE) { return; }
     let d = lp_r.dir.xyz;
@@ -111,8 +121,17 @@ pub(crate) fn probe_shade(source: &str) -> String {
     let from = if s.contains(SCREEN) { once(&s, SCREEN) } else { to };
     s.replace_range(from..to, &answer);
     swap(&mut s, QUERY, "let h = rt_hit_shade(lp_kept(lp_ray_index(gid.xy)), o, d, 0.0, rt.fwd.w, false, 0.0);");
+    let end = function_end(&s, header);
+    let tail = s.split_off(end);
+    (s, tail)
+}
+
+/// The probe shade kernel (entry `rt_wave_shade`): one group a listed probe.
+pub(crate) fn probe_shade(source: &str) -> String {
+    let (mut s, tail) = stored_probe(source, PROBE_SHADE);
+    s.push_str(&tail);
     s.push_str(ray_declarations());
-    s.push_str(parts(crate::wgsl!("probe_waves.wgsl"), "// wave:list\n").0);
+    s.push_str(probe_declarations());
     split_query(s)
 }
 
@@ -167,10 +186,10 @@ pub(crate) fn fallback_rays(source: &str) -> String {
     split_query(s)
 }
 
-/// The shade kernel (entry `rt_wave_shade_rays`): the stored hit in place of the
-/// sample, the screen and the query, then the rest of the proposal as it was.
-pub(crate) fn fallback_shade(source: &str) -> String {
-    let (mut s, tail) = one_proposal(source, "fn lp_wave_one(lp_item: u32) -> LpWave {\n    var lp_factors = vec2f(0.);\n    let listed = lp_list.items[lp_item / 8u];\n    let lp_k = lp_item % 8u;\n");
+/// One proposal under `header`, which names the ray `lp_item`, with the stored
+/// hit in place of the sample, the screen and the query, and the module after it.
+pub(super) fn stored_proposal(source: &str, header: &str) -> (String, String) {
+    let (mut s, tail) = one_proposal(source, header);
     // The sample is the first text after the proposal's resets that declares
     // the direction: guided with a screen trace, a cosine sample without.
     let guided = "    let u_main = multi_u.xy;\n";
@@ -190,6 +209,13 @@ pub(crate) fn fallback_shade(source: &str) -> String {
         ),
     );
     swap(&mut s, QUERY, "let h = rt_hit_shade(lp_kept(lp_item), o, d, 0.0, rt.fwd.w, false, 0.0);");
+    (s, tail)
+}
+
+/// The shade kernel (entry `rt_wave_shade_rays`): the stored hit, then the rest
+/// of the proposal as it was.
+pub(crate) fn fallback_shade(source: &str) -> String {
+    let (mut s, tail) = stored_proposal(source, "fn lp_wave_one(lp_item: u32) -> LpWave {\n    var lp_factors = vec2f(0.);\n    let listed = lp_list.items[lp_item / 8u];\n    let lp_k = lp_item % 8u;\n");
     once(&s, SUM);
     swap(&mut s, ANGULAR, "lp_factors = vec2f(y, weight);");
     let from = once(&s, STORES);
@@ -208,7 +234,7 @@ pub(crate) fn fallback_shade(source: &str) -> String {
 
 // ---- pipelines and buffers ----
 
-fn storage(binding: u32) -> wgpu::BindGroupLayoutEntry {
+pub(super) fn storage(binding: u32) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::COMPUTE,
@@ -221,7 +247,7 @@ fn storage(binding: u32) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-fn layout(d: &wgpu::Device, outputs: &[wgpu::BindGroupLayoutEntry], buffers: &[u32]) -> wgpu::BindGroupLayout {
+pub(super) fn layout(d: &wgpu::Device, outputs: &[wgpu::BindGroupLayoutEntry], buffers: &[u32]) -> wgpu::BindGroupLayout {
     let mut entries = outputs.to_vec();
     entries.extend(buffers.iter().copied().map(storage));
     d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("Lumen ray waves"), entries: &entries })
@@ -232,6 +258,8 @@ pub(crate) struct Shared<'a> {
     pub scene: &'a RtScene,
     pub frame: &'a wgpu::BindGroupLayout,
     pub cache: Option<&'a wgpu::BindGroupLayout>,
+    /// (`--lumen-hit-cache`) the light of the hits, held in the world.
+    pub cells: Option<&'a Arc<Cells>>,
 }
 
 impl Shared<'_> {
@@ -263,7 +291,7 @@ impl Shared<'_> {
     }
 }
 
-fn buffer(d: &wgpu::Device, label: &str, size: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
+pub(super) fn buffer(d: &wgpu::Device, label: &str, size: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
     d.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false })
 }
 
@@ -300,6 +328,8 @@ pub(crate) struct ProbeWaves {
     rays: wgpu::ComputePipeline,
     culled: Option<wgpu::ComputePipeline>,
     shade: wgpu::ComputePipeline,
+    /// (`--lumen-hit-cache`) in place of `shade`.
+    hits: Option<hit_cache::Kernels>,
 }
 
 pub(crate) struct ProbeTargets {
@@ -307,6 +337,7 @@ pub(crate) struct ProbeTargets {
     groups: wgpu::Buffer,
     reset: wgpu::Buffer,
     bind: [wgpu::BindGroup; 2],
+    hits: Option<hit_cache::Targets>,
     #[cfg(test)]
     rays: wgpu::Buffer,
 }
@@ -319,7 +350,10 @@ impl ProbeWaves {
         let rays = shared.pipeline(d, &layouts[0], "lumen-probe-rays", "rt_trace", &probe_rays(source, false));
         let culled = cull.then(|| shared.pipeline(d, &layouts[0], "lumen-probe-rays-culled", "rt_trace", &probe_rays(source, true)));
         let shade = shared.pipeline(d, &layouts[1], "lumen-probe-shade", "rt_wave_shade", &probe_shade(source));
-        Self { layouts, rays, culled, shade }
+        let hits = shared.cells.map(|cells| {
+            hit_cache::Kernels::new(d, shared, cells, &hit_cache::PROBES, &[atlas], &[RAYS, MATRICES, PROBES], source)
+        });
+        Self { layouts, rays, culled, shade, hits }
     }
 
     /// Room for all 64 directions of every probe of `grid`. None where the
@@ -347,13 +381,32 @@ impl ProbeWaves {
                 entries: &entries,
             })
         });
-        Some(ProbeTargets { list, groups, reset, bind, #[cfg(test)] rays })
+        let own = [vec![
+            wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(atlas) },
+            wgpu::BindGroupEntry { binding: RAYS, resource: rays.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: MATRICES, resource: matrices.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: PROBES, resource: list.as_entire_binding() },
+        ]];
+        let hits = self.hits.as_ref().map(|k| k.targets(d, 64 * probes, &own));
+        Some(ProbeTargets { list, groups, reset, bind, hits, #[cfg(test)] rays })
+    }
+
+    /// The hit cache's kernels and buffers when this frame runs them.
+    fn hits<'a>(&'a self, t: &'a ProbeTargets) -> Option<(&'a hit_cache::Kernels, &'a hit_cache::Targets)> {
+        self.hits.as_ref().zip(t.hits.as_ref()).filter(|(k, _)| k.active())
     }
 
     /// Encode before the pass of `dispatch`.
     pub(crate) fn reset(&self, enc: &mut wgpu::CommandEncoder, t: &ProbeTargets) {
         enc.copy_buffer_to_buffer(&t.reset, 0, &t.groups, 0, 12);
         enc.clear_buffer(&t.list, 0, Some(4));
+        if let Some((_, hits)) = self.hits(t) { hits.reset(enc); }
+    }
+
+    /// (`--lumen-hit-cache`) the rays of a recent frame that were lit in full:
+    /// hits and misses. Encode after the pass of `dispatch`.
+    pub(crate) fn observe(&self, enc: &mut wgpu::CommandEncoder, t: &ProbeTargets) -> Option<[u32; 2]> {
+        self.hits(t).and_then(|(k, hits)| k.observe(enc, hits))
     }
 
     /// Both dispatches, with the shared groups 0, 1 and 3 already set.
@@ -362,6 +415,10 @@ impl ProbeWaves {
         pass.set_bind_group(2, &t.bind[0], &[]);
         pass.dispatch_workgroups(grid.0, grid.1, 1);
         if leaves_out(part::PROBE_LIGHT) { return; }
+        if let Some((k, hits)) = self.hits(t) {
+            k.dispatch(pass, hits, 0, &t.groups);
+            return;
+        }
         pass.set_pipeline(&self.shade);
         pass.set_bind_group(2, &t.bind[1], &[]);
         pass.dispatch_workgroups_indirect(&t.groups, 0);
@@ -373,12 +430,15 @@ pub(crate) struct FallbackWaves {
     layouts: [wgpu::BindGroupLayout; 2],
     /// Listing, rays, shading.
     pipelines: [wgpu::ComputePipeline; 3],
+    /// (`--lumen-hit-cache`) in place of the shading.
+    hits: Option<hit_cache::Kernels>,
 }
 
 pub(crate) struct FallbackTargets {
     groups: wgpu::Buffer,
     reset: wgpu::Buffer,
     bind: [[wgpu::BindGroup; 2]; 2],
+    hits: Option<hit_cache::Targets>,
 }
 
 impl FallbackWaves {
@@ -389,7 +449,10 @@ impl FallbackWaves {
             shared.pipeline(d, &layouts[1], "lumen-list-rays", "rt_wave_rays", &fallback_rays(source)),
             shared.pipeline(d, &layouts[1], "lumen-list-shade", "rt_wave_shade_rays", &fallback_shade(source)),
         ];
-        Self { layouts, pipelines }
+        let hits = shared.cells.map(|cells| {
+            hit_cache::Kernels::new(d, shared, cells, &hit_cache::RECEIVERS, outputs, &[LIST, RAYS, MATRICES], source)
+        });
+        Self { layouts, pipelines, hits }
     }
 
     /// Room for eight rays of every one of `receivers`. None where the device
@@ -421,11 +484,36 @@ impl FallbackWaves {
                 })
             })
         });
-        Some(FallbackTargets { groups, reset, bind })
+        let hits = self.hits.as_ref().map(|k| {
+            let own = [0, 1].map(|parity: usize| {
+                let mut entries: Vec<wgpu::BindGroupEntry<'_>> = outputs[parity].iter()
+                    .map(|(binding, view)| wgpu::BindGroupEntry {
+                        binding: *binding, resource: wgpu::BindingResource::TextureView(view),
+                    })
+                    .collect();
+                entries.extend([(LIST, list), (RAYS, &rays), (MATRICES, &matrices)].map(|(binding, buffer)| {
+                    wgpu::BindGroupEntry { binding, resource: buffer.as_entire_binding() }
+                }));
+                entries
+            });
+            k.targets(d, 8 * count, &own)
+        });
+        Some(FallbackTargets { groups, reset, bind, hits })
+    }
+
+    /// The hit cache's kernels and buffers when this frame runs them.
+    fn hits<'a>(&'a self, t: &'a FallbackTargets) -> Option<(&'a hit_cache::Kernels, &'a hit_cache::Targets)> {
+        self.hits.as_ref().zip(t.hits.as_ref()).filter(|(k, _)| k.active())
     }
 
     pub(crate) fn reset(&self, enc: &mut wgpu::CommandEncoder, t: &FallbackTargets) {
         enc.copy_buffer_to_buffer(&t.reset, 0, &t.groups, 0, 12);
+        if let Some((_, hits)) = self.hits(t) { hits.reset(enc); }
+    }
+
+    /// As `ProbeWaves::observe`.
+    pub(crate) fn observe(&self, enc: &mut wgpu::CommandEncoder, t: &FallbackTargets) -> Option<[u32; 2]> {
+        self.hits(t).and_then(|(k, hits)| k.observe(enc, hits))
     }
 
     /// The listing pass and both waves, with groups 0, 1 and 3 already set.
@@ -436,10 +524,13 @@ impl FallbackWaves {
         pass.set_bind_group(2, &t.bind[parity][1], &[]);
         // (measuring) neither wave, or the rays alone
         let last = if leaves_out(part::LIST) { 1 } else if leaves_out(part::LIST_LIGHT) { 2 } else { 3 };
+        let hits = self.hits(t).filter(|_| last == 3);
+        let last = if hits.is_some() { 2 } else { last };
         for pipeline in &self.pipelines[1..last] {
             pass.set_pipeline(pipeline);
             pass.dispatch_workgroups_indirect(&t.groups, 0);
         }
+        if let Some((k, hits)) = hits { k.dispatch(pass, hits, parity, &t.groups); }
     }
 }
 

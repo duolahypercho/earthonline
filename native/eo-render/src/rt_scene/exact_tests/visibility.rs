@@ -37,6 +37,11 @@ pub(super) fn scene_at(ctx: GpuContext, lights: &[[f32; 16]], look_word: f32, mo
 
 /// `scene_at` under a whole look uniform.
 pub(crate) fn scene_lit(ctx: GpuContext, lights: &[[f32; 16]], look_uniform: &[f32], moved: bool) -> Scene {
+    scene_by_sea(ctx, lights, look_uniform, moved, true)
+}
+
+/// `scene_lit`, with or without the sea.
+pub(crate) fn scene_by_sea(ctx: GpuContext, lights: &[[f32; 16]], look_uniform: &[f32], moved: bool, sea: bool) -> Scene {
     let (d, q) = (&ctx.device, &ctx.queue);
     let init = |contents: &[u8], usage| d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents, usage });
     let storage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
@@ -148,7 +153,7 @@ pub(crate) fn scene_lit(ctx: GpuContext, lights: &[[f32; 16]], look_uniform: &[f
         bytemuck::cast_slice(&shore),
     );
     let shore = shore.create_view(&Default::default());
-    let water = RtWaterParams { field: [-20., -20., 40., 40.], sea: [0.5, 1., 0., 0.1], lights: [1., 1., 1024., 0.], changes: Default::default() };
+    let water = RtWaterParams { field: [-20., -20., 40., 40.], sea: [0.5, f32::from(u8::from(sea)), 0., 0.1], lights: [1., 1., 1024., 0.], changes: Default::default() };
     let water = init(bytemuck::bytes_of(&water), wgpu::BufferUsages::UNIFORM);
     let lamp_buf = init(bytemuck::cast_slice(lights), storage);
     let count_buf = init(bytemuck::bytes_of(&(lights.len() as u32)), storage);
