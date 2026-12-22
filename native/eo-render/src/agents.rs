@@ -1846,6 +1846,8 @@ pub(crate) struct AgentPipes {
     layout: wgpu::PipelineLayout,
     sample_count: u32,
     debug_ids: bool,
+    /// (`--glass-early-tests`, in the lab) both forms of the glass pipelines.
+    glass_pairs: crate::early_tests::GlassPairs,
 }
 
 impl AgentPipes {
@@ -1861,6 +1863,20 @@ impl AgentPipes {
     /// A camera pipeline over the agent vertices with fragment entry `fs` (`blend`: the glass list's).
     fn make(&self, label: &str, fs: &str, blend: bool) -> wgpu::RenderPipeline {
         self.make_with_module(&self.module, label, fs, blend)
+    }
+
+    /// A blended glass pipeline of `module`, whose WGSL is `wgsl`
+    /// (`--glass-early-tests`: a module of its own with the mark, so a hidden
+    /// pane does not run).
+    fn make_glass(&self, layout: &wgpu::PipelineLayout, module: &wgpu::ShaderModule, wgsl: &str, label: &str, fs: &str) -> wgpu::RenderPipeline {
+        self.glass_pairs.build(|marked| {
+            if !marked {
+                return self.make_with_layout(layout, module, label, fs, true);
+            }
+            let name = crate::early_tests::label(draw_module_label(), true);
+            let module = crate::pipeline_threads::module(&self.device, Some(&name), wgsl);
+            self.make_with_layout(layout, &module, label, fs, true)
+        })
     }
 
     /// `make` using a specialized WGSL `ShaderModule` (e.g. compile-time `const AG_PIPE`/`AG_PASS`).
@@ -3056,7 +3072,9 @@ impl AgentsGpu {
         // resident lab keeps it: `lab_draws_build`). `compact`: the reduced lighting; `scoped`:
         // the opaque pair's errors caught here (start-up's Metal fallback), else left to the caller.
         let dents_on = dents.is_some(); // (`--car-damage`) every agent vertex stage follows the dents
+        let glass_pairs = crate::early_tests::GlassPairs::default(); // (`--glass-early-tests`)
         let build_draws = {
+            let glass_pairs = glass_pairs.clone();
             let (d, draw_bgl, main_bgl, data_bgl, draw_layout, prev_bgl, view_bgl, cull_layout, hzb_layout) =
                 (d.clone(), draw_bgl.clone(), look.main_bind_group_layout().clone(), data_bgl.clone(), draw_layout.clone(), prev_bgl.clone(), view_bgl.clone(), cull_layout.clone(), hzb_layout.clone());
             move |compact: bool, scoped: bool| -> Result<LabAgentDraws> {
@@ -3081,7 +3099,7 @@ impl AgentsGpu {
                     }
                     let draw_src = crate::car_wear::module(crate::agents_dents::splice_if(draw_src, dents_on)); // (`--car-damage`) the dents, then (`--car-wear`) its `enable` first
                     let draw_module = crate::pipeline_threads::module(&d, Some(draw_module_label()), &draw_src);
-                    let pipes = AgentPipes { device: d.clone(), module: draw_module.clone(), layout: draw_layout.clone(), sample_count, debug_ids };
+                    let pipes = AgentPipes { device: d.clone(), module: draw_module.clone(), layout: draw_layout.clone(), sample_count, debug_ids, glass_pairs: glass_pairs.clone() };
                     // Cars (`AG_PIPE = 1u`) never enter subway stations or interior-volume buildings (garages
                     // use `GL_ENCLOSURE_EYE` and tunnels use the separate `bore` pipelines) and never draw
                     // people. Build the car-only module without `InteriorVolume`, people shading/bounce/lamps,
@@ -3191,7 +3209,10 @@ impl AgentsGpu {
                         (make(o), make(g))
                     });
                     let (opaque_module, glass_module) = lists.as_ref().map_or((module, module), |(o, g)| (o, g));
-                    let (opaque, glass) = (pipes.make_with_module(opaque_module, "agent-opaque", fs, false), pipes.make_with_module(glass_module, "agent-glass", fs, true));
+                    // the glass module's text (`make_glass`)
+                    let glass_wgsl = lists.is_some().then(|| car_split_src.as_ref().or(mixed_split_src.as_ref()).map(|(_, g)| g)).flatten()
+                        .or(reduced.as_ref()).or(cars_draw_src.as_ref()).unwrap_or(&draw_src);
+                    let (opaque, glass) = (pipes.make_with_module(opaque_module, "agent-opaque", fs, false), pipes.make_glass(&pipes.layout, glass_module, glass_wgsl, "agent-glass", fs));
                     if let Some((validation, internal)) = scopes {
                         let errors = [pollster::block_on(internal.pop()), pollster::block_on(validation.pop())];
                         if let Some(err) = errors.into_iter().flatten().next() {
@@ -3232,7 +3253,7 @@ impl AgentsGpu {
                         if let Some(plan) = opaque_people.as_ref().filter(|_| !compact && receiver.is_some()) {
                             people_receiver = people_receiver::Receiver::build(&pipes, &src, generated, plan);
                         }
-                        (k, pipes.make_with_module(&m, "agent-opaque-people", fs, false), pipes.make_with_module(&m, "agent-glass-people", fs, true))
+                        (k, pipes.make_with_module(&m, "agent-opaque-people", fs, false), pipes.make_glass(&pipes.layout, &m, &src, "agent-glass-people", fs))
                     });
                     // (perf lab, `EO_LAB_DIR`) the split the dog's ground marks took away, as a second set of
                     // pipelines the lab picks per frame (`agent_split` 1): the cars' and the people's own
@@ -3454,7 +3475,7 @@ impl AgentsGpu {
         eprintln!("agents: car receiver ready={}, eligible={receive}, restir_di={}, compact={compact}", draws.receiver.is_some(), sf.restir_di);
         let lab_build: Option<LabAgentBuild> = crate::lab::enabled().then(|| (compact, sf, Box::new(build_draws) as _));
         let LabAgentDraws { module: draw_module, cars_src: cars_draw_src, cars_glass_src, opaque, glass, receiver, people_receiver, people_pipes, split_alt, solid_depth, contact, velocity, velocity_glass, people_contact: people_contact_pipe, shadow, shadow_sloped, cull, cull_c, .. } = draws;
-        let pipes = AgentPipes { device: d.clone(), module: draw_module, layout: draw_layout, sample_count, debug_ids };
+        let pipes = AgentPipes { device: d.clone(), module: draw_module, layout: draw_layout, sample_count, debug_ids, glass_pairs };
         // (`--car-rt`) the cars' own module (`AG_PIPE` 1) kept for their traced pipelines (`enable_car_rt`).
         // With `--car-rt-maps`, the cars' maps (agents_car_rt.rs) and the cars' group 2 with them (bindings 6-8).
         if lib.meta.workshop_id.is_some() {
@@ -4305,7 +4326,8 @@ impl AgentsGpu {
             immediate_size: 0,
         });
         let fs = if self.pipes.debug_ids { "agent_fs_ids" } else { "agent_fs" };
-        let draw = [self.pipes.make_with_layout(&layout, &module, "agent-opaque-car-rt", fs, false), self.pipes.make_with_layout(&layout, glass_module.as_ref().unwrap_or(&module), "agent-glass-car-rt", fs, true)];
+        let glass_wgsl = glass_src.as_deref().unwrap_or(&src);
+        let draw = [self.pipes.make_with_layout(&layout, &module, "agent-opaque-car-rt", fs, false), self.pipes.make_glass(&layout, glass_module.as_ref().unwrap_or(&module), glass_wgsl, "agent-glass-car-rt", fs)];
         // (`--car-rt-maps`) the maps' compute pipeline: the traced scene at group 0, the maps at 1.
         let maps = init.maps.as_ref().map(|m| {
             let maps_src = car_rt_maps::probe_module_source();
@@ -4921,7 +4943,8 @@ impl AgentsGpu {
         }
         let (_, set_glass, set_people) = self.draw_set();
         let rt = self.car_rt_pipes(rt_bg);
-        pass.set_pipeline(rt.map_or(set_glass, |(p, _, _)| &p[1]));
+        // (`--glass-early-tests`; the lab toggle picks the other form)
+        pass.set_pipeline(&self.pipes.glass_pairs.pick(rt.map_or(set_glass, |(p, _, _)| &p[1])));
         pass.set_bind_group(0, self.draw_bg_cc0.get().unwrap_or(&self.draw_bg), &[]);
         look.bind_main(pass);
         pass.set_bind_group(2, rt.map_or(&self.data_bg, |(_, data, _)| data), &[]);
@@ -4935,7 +4958,7 @@ impl AgentsGpu {
         if let Some((k, _, people)) = set_people.filter(|(k, ..)| *k < self.glass_end) {
             // (`--car-finish`) the cars' glass and lenses, then the people's in their own pipeline
             pass.multi_draw_indexed_indirect(&self.cmds, self.mesh_count as u64 * DRAW_ARGS_BYTES, *k);
-            pass.set_pipeline(people);
+            pass.set_pipeline(&self.pipes.glass_pairs.pick(people));
             if rebind {
                 pass.set_bind_group(2, &self.data_bg, &[]);
             }

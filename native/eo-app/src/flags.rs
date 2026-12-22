@@ -209,6 +209,8 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--vt-paving-feedback".into(), "--no-vt-paving-feedback".into()));
     registered.insert(("--vt-visible-feedback".into(), "--no-vt-visible-feedback".into()));
     registered.insert(("--local-ray-structures".into(), "--no-local-ray-structures".into()));
+    registered.insert(("--glass-early-tests".into(), "--no-glass-early-tests".into()));
+    registered.insert(("--cutout-early-tests".into(), "--no-cutout-early-tests".into()));
     registered.insert(("--virtual-texturing-cache".into(), "--no-virtual-texturing-cache".into()));
     registered.extend(lumen::pairs().map(|[on, off]| (on.to_owned(), off.to_owned())));
     let mut options = serde_json::Map::new();

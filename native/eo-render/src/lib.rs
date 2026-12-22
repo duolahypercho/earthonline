@@ -1072,6 +1072,8 @@ pub struct Renderer {
     /// used ONLY when `rt_scene.live()` AND TLAS was updated for the current view (`eye.y <= 420 m`);
     /// falls back to `blend_pipeline` otherwise to avoid tracing a stale or unbuilt TLAS.
     blend_rt_pipeline: Option<wgpu::RenderPipeline>,
+    /// (`--glass-early-tests`, in the lab) both forms of the two glass pipelines.
+    glass_pairs: early_tests::GlassPairs,
     /// (`CityClasses`) the opaque pipelines of the general, street, landmark, and optional special
     /// classes, with the classes split (their lists after the late opaque one).
     /// (`VolumeClasses`) the general and street objects a volume can reach in lists of their own.
@@ -2159,7 +2161,9 @@ impl Renderer {
             rt_refl_on,
             rt_shad_on,
             strip_frag_ssr_rt,
+            glass_pairs: Default::default(),
         };
+        let glass_pairs = city_recipe.glass_pairs.clone();
         let city_recipe = std::sync::Arc::new(city_recipe);
         let make_with_layout = |layout: &wgpu::PipelineLayout, module: &wgpu::ShaderModule, label: &str, blend: bool, rt: bool| city_recipe.pipeline(d, layout, module, label, blend, rt);
         let make_with = |module: &wgpu::ShaderModule, label: &str, blend: bool, rt: bool| {
@@ -2626,6 +2630,7 @@ impl Renderer {
             opaque_rt_pipeline,
             blend_pipeline,
             blend_rt_pipeline,
+            glass_pairs,
             class_pipelines,
             volume_classes,
             class_rt_pipelines,
@@ -5026,7 +5031,8 @@ impl Renderer {
             // Only direct trace fragments bind group 3. Mapped draws only test scene availability.
             s.car_fragment_bind_group()
         });
-        let active_blend = if use_blend_rt { self.blend_rt_pipeline.as_ref().unwrap() } else { &self.blend_pipeline };
+        // (`--glass-early-tests`; the lab toggle picks the other form)
+        let active_blend = &self.glass_pairs.pick(if use_blend_rt { self.blend_rt_pipeline.as_ref().unwrap() } else { &self.blend_pipeline });
         // the bridges' wire members over the resolved frame (single-sample depth only), not in the glass pass.
         let wire_overlay = city_view && !ug.no_sky_portal && !self.debug_ids && depth.texture().sample_count() == 1 && self.landmarks.get().is_some_and(|l| l.overlay());
         // (`--taa-polish`) draw unjittered tent-CDF street + bridge wires onto non-history `post_hdr`

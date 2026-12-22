@@ -1114,6 +1114,7 @@ impl Flags {
                 s if eo_render::street_render::accepts(s) => {} // read by eo-render (street_render.rs)
                 s if eo_render::virtual_texture::visible::accepts(s) => {} // read by eo-render (virtual_texture/visible.rs)
                 s if eo_render::rt_scene::local::accepts(s) => {} // read by eo-render (rt_scene/local.rs)
+                s if eo_render::early_tests::accepts(s) => {} // read by eo-render (early_tests.rs)
                 "--cc0-4k" | "--no-cc0-4k" | "--rough-mips" | "--no-rough-mips" => {} // main's `cc0_res_flags`
                 s if eo_render::pbr_pipeline::SWITCHES.contains(&s) => {} // read by its crate (Priorities 2-8)
                 s if s == eo_render::pbr_pipeline::TEXTURE_POOL_MB_SWITCH => { val()?; }

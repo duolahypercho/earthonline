@@ -284,3 +284,37 @@ fn a_tie_in_depth_goes_to_the_last_card() {
     let over_wall_today = draw(&ctx, &quads, &[(FRONT, 0..1), (LEAF, 1..2)]);
     assert!(red(&over_wall_today) && !red(&over_wall));
 }
+
+/// What the city's glass shaders write besides colour: the page requests and
+/// (`--glass-reproject`) the reflection's distance, which the entry's own depth
+/// test already keeps a hidden pane from writing.
+#[test]
+fn the_glass_shaders_write_only_page_requests_and_the_hit_distance() {
+    use crate::{look, pbr_pipeline as p};
+    use wgpu::naga::{self, valid::GlobalUse};
+    let mask = p::PLAY_DEFAULT_MASK | p::BIT_VIRTUAL_TEXTURES | p::BIT_MATERIAL_PARALLAX;
+    p::with_mask(mask, || {
+        for reproject in [false, true] {
+            let features = look::ShaderFeatures { glass_rt: true, glass_reproject: reproject, rt_reflect: true, rt_gi: true, ..look::ShaderFeatures::ALL };
+            look::with_shader_features(features, || {
+                let rt = look::city_shader_source_blend_rt(&crate::rt_scene::city_blend_trace_wgsl(2));
+                assert_eq!(rt.contains("if (in.clip.z < textureLoad(lk_glass_depth, g_px, 0))"), reproject);
+                for (what, source) in [("blend", look::city_shader_source_blend()), ("blend rt", rt)] {
+                    let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+                    let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                        .validate(&module)
+                        .unwrap();
+                    let entry = module.entry_points.iter().position(|e| e.name == "fs").expect("glass entry");
+                    let written: Vec<&str> = module
+                        .global_variables
+                        .iter()
+                        .filter(|(h, v)| v.binding.is_some() && info.get_entry_point(entry)[*h].intersects(GlobalUse::WRITE | GlobalUse::ATOMIC))
+                        .filter_map(|(_, v)| v.name.as_deref())
+                        .collect();
+                    eprintln!("{what}, reproject {reproject}: writes {written:?}");
+                    assert!(written.iter().all(|&n| n == "vt_materials" || n == "lk_glass_hit"), "{written:?}");
+                }
+            });
+        }
+    });
+}

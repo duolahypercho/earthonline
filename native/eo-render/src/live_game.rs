@@ -50,6 +50,8 @@ pub(crate) struct CityRecipe {
     pub rt_refl_on: bool,
     pub rt_shad_on: bool,
     pub strip_frag_ssr_rt: bool,
+    /// (`--glass-early-tests`) The glass pipelines built both ways, for the lab's toggle.
+    pub glass_pairs: crate::early_tests::GlassPairs,
 }
 
 const ATTRS: [wgpu::VertexAttribute; 3] = [
@@ -104,15 +106,20 @@ impl CityRecipe {
             let t0 = std::time::Instant::now();
             let raw = look::with_shader_features(features, || look::city_shader_source_blend_rt(&crate::rt_scene::city_blend_trace_wgsl(2)));
             let src = if strip { crate::strip_park_bindings_for_blend_rt(raw) } else { raw };
-            let module = crate::pipeline_threads::module(&d, Some("draw-blend-rt"), &src);
-            let pipe = self.pipeline(d, layout, &module, "draw-blend-rt", true, false);
+            // (`--glass-early-tests`) the marked module: a hidden pane does not run
+            let pipe = self.glass_pairs.build(|marked| {
+                let module = crate::pipeline_threads::module(&d, Some(&crate::early_tests::label("draw-blend-rt", marked)), &src);
+                self.pipeline(d, layout, &module, "draw-blend-rt", true, false)
+            });
             perf_log::log_shader("draw-blend-rt", &src, t0.elapsed().as_secs_f64() * 1e3);
             pipe
         });
         let t0 = std::time::Instant::now();
         let src = look::with_shader_features(features, look::city_shader_source_blend);
-        let module = crate::pipeline_threads::module(&d, Some("draw-blend"), &src);
-        let pipe = self.pipeline(d, &self.layout, &module, "draw-blend", true, false);
+        let pipe = self.glass_pairs.build(|marked| {
+            let module = crate::pipeline_threads::module(&d, Some(&crate::early_tests::label("draw-blend", marked)), &src);
+            self.pipeline(d, &self.layout, &module, "draw-blend", true, false)
+        });
         perf_log::log_shader("draw-blend", &src, t0.elapsed().as_secs_f64() * 1e3);
         (rt, pipe)
     }
