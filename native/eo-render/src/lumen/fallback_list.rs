@@ -72,7 +72,7 @@ impl FallbackList {
         let shared = Shared { scene, frame, cache };
         let pipelines = std::array::from_fn(|i| {
             let (entry, source) = &sources[i];
-            shared.pipeline(d, &layouts[i], entry, source)
+            shared.pipeline(d, &layouts[i], ["lumen-list-split", "lumen-list-one-kernel"][i], entry, source)
         });
         let waves = crate::rt_waves::build().then(|| (FallbackWaves::new(d, &shared, outputs, source), d.clone()));
         Self { experiment, layouts, pipelines, waves, seen: Default::default(), reads: Default::default() }

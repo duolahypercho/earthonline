@@ -229,9 +229,10 @@ pub(crate) struct Shared<'a> {
 }
 
 impl Shared<'_> {
-    pub(crate) fn pipeline(&self, d: &wgpu::Device, outputs: &wgpu::BindGroupLayout, entry: &str, source: &str)
-        -> wgpu::ComputePipeline {
-        let label = Some(entry);
+    /// `name` is the pipeline's label, which tells the kernels apart in a capture.
+    pub(crate) fn pipeline(&self, d: &wgpu::Device, outputs: &wgpu::BindGroupLayout, name: &str, entry: &str,
+        source: &str) -> wgpu::ComputePipeline {
+        let label = Some(name);
         let mut groups = vec![Some(self.scene.bind_group_layout()), Some(self.frame), Some(outputs)];
         if self.cache.is_some() {
             groups.push(self.cache);
@@ -309,9 +310,9 @@ impl ProbeWaves {
         source: &str, cull: bool) -> Self {
         let layouts = [&[RAYS, MATRICES, PROBES, PROBE_GROUPS][..], &[RAYS, MATRICES, PROBES]]
             .map(|buffers| layout(d, &[atlas], buffers));
-        let rays = shared.pipeline(d, &layouts[0], "rt_trace", &probe_rays(source, false));
-        let culled = cull.then(|| shared.pipeline(d, &layouts[0], "rt_trace", &probe_rays(source, true)));
-        let shade = shared.pipeline(d, &layouts[1], "rt_wave_shade", &probe_shade(source));
+        let rays = shared.pipeline(d, &layouts[0], "lumen-probe-rays", "rt_trace", &probe_rays(source, false));
+        let culled = cull.then(|| shared.pipeline(d, &layouts[0], "lumen-probe-rays-culled", "rt_trace", &probe_rays(source, true)));
+        let shade = shared.pipeline(d, &layouts[1], "lumen-probe-shade", "rt_wave_shade", &probe_shade(source));
         Self { layouts, rays, culled, shade }
     }
 
@@ -377,9 +378,9 @@ impl FallbackWaves {
     pub(crate) fn new(d: &wgpu::Device, shared: &Shared<'_>, outputs: &[wgpu::BindGroupLayoutEntry], source: &str) -> Self {
         let layouts = [&[LIST, GROUPS][..], &[LIST, RAYS, MATRICES]].map(|buffers| layout(d, outputs, buffers));
         let pipelines = [
-            shared.pipeline(d, &layouts[0], "rt_trace", &fallback_defer(source)),
-            shared.pipeline(d, &layouts[1], "rt_wave_rays", &fallback_rays(source)),
-            shared.pipeline(d, &layouts[1], "rt_wave_shade_rays", &fallback_shade(source)),
+            shared.pipeline(d, &layouts[0], "lumen-list-defer", "rt_trace", &fallback_defer(source)),
+            shared.pipeline(d, &layouts[1], "lumen-list-rays", "rt_wave_rays", &fallback_rays(source)),
+            shared.pipeline(d, &layouts[1], "lumen-list-shade", "rt_wave_shade_rays", &fallback_shade(source)),
         ];
         Self { layouts, pipelines }
     }

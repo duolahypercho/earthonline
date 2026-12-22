@@ -355,7 +355,9 @@ impl Pass {
 
     pub fn targets(&self, d: &wgpu::Device, size: (u32, u32)) -> Targets {
         let label = Some("Lumen uniform probe atlas");
-        let store = wgpu::TextureUsages::STORAGE_BINDING;
+        let mut store = wgpu::TextureUsages::STORAGE_BINDING;
+        // (tests) filled with another value before a pass that must write it all
+        if cfg!(test) { store |= wgpu::TextureUsages::COPY_DST; }
         // A half-resolution size may correspond to an odd full-resolution
         // size. Include that last column and row only when actually needed.
         let atlas_size = (size.0.div_ceil(16) * 8, size.1.div_ceil(16) * 8);

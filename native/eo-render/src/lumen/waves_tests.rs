@@ -67,6 +67,8 @@ impl View<'_> {
     fn probe_waves(&self, waves: &lumen::waves::ProbeWaves, targets: &lumen::waves::ProbeTargets, cull: bool) -> Vec<u8> {
         let tex = self.probes.atlas.texture();
         let grid = (self.size.0.div_ceil(16), self.size.1.div_ceil(16));
+        let filled = vec![0x3cu8; (tex.width() * tex.height() * 8) as usize];
+        write_texture(&self.ctx.queue, &self.probes.atlas, &filled);
         let mut enc = self.ctx.device.create_command_encoder(&Default::default());
         waves.reset(&mut enc, targets);
         {
