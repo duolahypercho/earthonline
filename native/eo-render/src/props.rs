@@ -354,20 +354,24 @@ fn prop_cutout_source_with(prop_types: &str) -> String {
     })
 }
 
-/// (lab toggle `prop_cut_prepass`) The cutout lists' depth prepass (`depth`, `depth_fade`: `pr_cut` alone,
-/// depth written) and their shading at equal depth (`shade`, `shade_fade`: `prop_fs_cut`, no
-/// depth write), all from `cut_prepass_source`.
+/// (lab toggle `prop_cut_prepass`, `--cutout-early-tests`) The cutout lists' depth prepass
+/// (`depth`, `depth_fade`: the coverage alone, depth written) and their shading at equal depth
+/// (`prop_fs_cut`, `prop_fs_cut_fade`, no depth write), all from `cut_prepass_source`.
 struct CutPrepass {
     depth: wgpu::RenderPipeline,
     depth_fade: wgpu::RenderPipeline,
-    shade: wgpu::RenderPipeline,
-    shade_fade: wgpu::RenderPipeline,
+    /// The shading and its fade pair (`prop_cut_prepass`).
+    shade: Option<[wgpu::RenderPipeline; 2]>,
+    /// (`--cutout-early-tests`) The pair of a module marked for early tests: the depth test
+    /// comes first although the shader writes its page requests, so a pixel shades one leaf.
+    early: Option<[wgpu::RenderPipeline; 2]>,
 }
 
-/// Whether the props build the cutout prepass pipelines: in the lab (`EO_LAB_DIR`), or with the
-/// toggle on at start (`EO_LAB_PROP_CUT_PREPASS`). Otherwise nothing is built: main's frame.
+/// Whether the props build the cutout prepass pipelines: in the lab (`EO_LAB_DIR`), with the
+/// toggle on at start (`EO_LAB_PROP_CUT_PREPASS`) or with `--cutout-early-tests`. Otherwise
+/// nothing is built: main's frame.
 pub fn cut_prepass_wanted() -> bool {
-    crate::lab::enabled() || cut_prepass()
+    crate::lab::enabled() || cut_prepass() || crate::early_tests::cutout_switch()
 }
 
 /// Whether the cutout lists draw with the depth prepass (when its pipelines were built): the
@@ -387,6 +391,7 @@ fn cut_prepass_source(cutout: &str) -> String {
 @fragment
 fn prop_fs_cut_depth(in: PrOut) -> @location(0) vec4<f32> {
     pr_cut(in);
+    pr_cut_rim(in);
     return vec4<f32>(0.0);
 }
 
@@ -394,7 +399,21 @@ fn prop_fs_cut_depth(in: PrOut) -> @location(0) vec4<f32> {
 fn prop_fs_cut_fade_depth(in: PrOut) -> @location(0) vec4<f32> {
     pr_fade_test(in);
     pr_cut(in);
+    pr_cut_rim(in);
     return vec4<f32>(0.0);
+}
+
+// The one coverage test `pr_shade` makes itself (a meadow mat's lobed rim): without it the
+// prepass would write depth where the shading then discards, and leave a hole.
+fn pr_cut_rim(in: PrOut) {
+    let m = materials[in.material];
+    if ((m.flags & PR_MEADOW) != 0u && PR_HAS_MEADOW_MATS && (m.flags & PR_MEADOW_MAT) != 0u && PR_MEADOW_BREAKUP) {
+        let rl = length(in.local.xz) / 0.95;
+        let lobe = pr_noise3(vec3<f32>(in.world.xz * 1.6, 2.0)) * 0.65 + pr_noise3(vec3<f32>(in.world.xz * 5.0, 4.0)) * 0.35;
+        if (rl > 0.4 + 0.8 * lobe) {
+            discard;
+        }
+    }
 }
 "#,
     );
@@ -686,6 +705,41 @@ fn cut_prepass_source_validates() {
             }
             #[cfg(not(target_os = "macos"))]
             let _ = info;
+        });
+    }
+}
+
+/// (`--cutout-early-tests`) The prepass writes the depth of exactly what the shading keeps: the
+/// cutout module discards only in the coverage functions the depth entries call, and once in
+/// `pr_shade` (the meadow mat's rim, which `pr_cut_rim` repeats word for word).
+#[test]
+fn cut_prepass_knows_every_discard_of_the_cutout_module() {
+    use crate::look::{ShaderFeatures, with_shader_features};
+    let body = |src: &str, head: &str| {
+        let from = src.find(head).unwrap_or_else(|| panic!("no {head}"));
+        src[from..from + src[from..].find("\n}").expect("function end")].to_string()
+    };
+    for features in [ShaderFeatures::NONE, ShaderFeatures::ALL] {
+        with_shader_features(features, || {
+            let cut = prop_cutout_source_with(&pr_types_src());
+            let functions = cut.split("\nfn ").skip(1);
+            let discarding: std::collections::BTreeMap<&str, usize> = functions
+                .filter_map(|f| {
+                    let f = &f[..f.find("\n}").unwrap_or(f.len())];
+                    let n = f.lines().filter(|l| l.split("//").next().unwrap().contains("discard;")).count();
+                    (n > 0).then(|| (&f[..f.find('(').unwrap()], n))
+                })
+                .collect();
+            for name in discarding.keys() {
+                assert!(["pr_fade_test", "pr_cut", "pr_lsh_cut", "pr_shade"].contains(name), "the prepass does not know {name}'s discard");
+            }
+            assert_eq!(discarding.get("pr_shade"), Some(&1), "{discarding:?}");
+            let squeeze = |s: &str| s.split_whitespace().collect::<String>();
+            let rim = "let rl = length(in.local.xz) / 0.95; let lobe = pr_noise3(vec3<f32>(in.world.xz * 1.6, 2.0)) * 0.65 + pr_noise3(vec3<f32>(in.world.xz * 5.0, 4.0)) * 0.35; if (rl > 0.4 + 0.8 * lobe) { discard;";
+            let shade = squeeze(&body(&cut, "fn pr_shade(").lines().map(|l| l.split("//").next().unwrap()).collect::<String>());
+            let prepass = cut_prepass_source(&cut);
+            assert!(shade.contains(&squeeze(rim)), "pr_shade's rim changed: pr_cut_rim must follow");
+            assert!(squeeze(&body(&prepass, "fn pr_cut_rim(")).contains(&squeeze(rim)));
         });
     }
 }
@@ -3302,7 +3356,7 @@ impl PropsGpu {
         let cut_prepass = (cut_prepass_wanted() && !debug_ids).then(|| {
             let src = cut_prepass_source(&cutout_src);
             let module = crate::pipeline_threads::module(&d, Some("props_draw_cutout_prepass.wgsl"), &src);
-            let build = |label: &str, fs: &str, depth: bool| {
+            let build_in = |module: &wgpu::ShaderModule, label: &str, fs: &str, depth: bool| {
                 let color = wgpu::ColorTargetState {
                     format: crate::look::HDR_FORMAT,
                     blend: None,
@@ -3312,7 +3366,7 @@ impl PropsGpu {
                     label: Some(label),
                     layout: Some(&draw_layout),
                     vertex: wgpu::VertexState {
-                        module: &module,
+                        module,
                         entry_point: Some("prop_vs"),
                         compilation_options: Default::default(),
                         buffers: &[Some(wgpu::VertexBufferLayout { array_stride: stride, step_mode: wgpu::VertexStepMode::Vertex, attributes: &attrs })],
@@ -3326,16 +3380,22 @@ impl PropsGpu {
                         bias: Default::default(),
                     }),
                     multisample: wgpu::MultisampleState { count: sample_count, ..Default::default() },
-                    fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some(fs), compilation_options: Default::default(), targets: &[Some(color)] }),
+                    fragment: Some(wgpu::FragmentState { module, entry_point: Some(fs), compilation_options: Default::default(), targets: &[Some(color)] }),
                     multiview_mask: None,
                     cache: None,
                 })
             };
+            let shading = |module: &wgpu::ShaderModule| {
+                [build_in(module, "prop-cutout-eq", "prop_fs_cut", false), build_in(module, "prop-cutout-fade-eq", "prop_fs_cut_fade", false)]
+            };
             CutPrepass {
-                depth: build("prop-cutout-depth", "prop_fs_cut_depth", true),
-                depth_fade: build("prop-cutout-fade-depth", "prop_fs_cut_fade_depth", true),
-                shade: build("prop-cutout-eq", "prop_fs_cut", false),
-                shade_fade: build("prop-cutout-fade-eq", "prop_fs_cut_fade", false),
+                depth: build_in(&module, "prop-cutout-depth", "prop_fs_cut_depth", true),
+                depth_fade: build_in(&module, "prop-cutout-fade-depth", "prop_fs_cut_fade_depth", true),
+                shade: (crate::lab::enabled() || cut_prepass()).then(|| shading(&module)),
+                early: (crate::lab::enabled() || crate::early_tests::cutout_switch()).then(|| {
+                    let name = crate::early_tests::label("props_draw_cutout_prepass.wgsl", true);
+                    shading(&crate::pipeline_threads::module(&d, Some(&name), &src))
+                }),
             }
         });
         // (`--leaf-pbr`) the leaf pipeline and its fade pair, in a module of their own
@@ -4456,33 +4516,40 @@ impl PropsGpu {
     }
 
     fn draw_color(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu, opaque: bool) {
-        match self.cut_prepass.as_ref().filter(|_| cut_prepass()) {
-            Some(cp) => self.draw_color_prepass(pass, look, opaque, cp),
+        // (`--cutout-early-tests` over lab toggle `prop_cut_prepass`, each where it was built)
+        let cp = self.cut_prepass.as_ref();
+        let early = cp.filter(|_| crate::early_tests::cutout()).and_then(|cp| Some((cp, cp.early.as_ref()?)));
+        let late = cp.filter(|_| cut_prepass()).and_then(|cp| Some((cp, cp.shade.as_ref()?)));
+        match early.or(late) {
+            Some((cp, shade)) => self.draw_color_prepass(pass, look, opaque, cp, shade),
             None => self.draw_color_with(pass, look, opaque, [&self.opaque, &self.cutout, &self.opaque_fade, &self.cutout_fade]),
         }
     }
 
-    /// (lab toggle `prop_cut_prepass`) As `draw_color_with`, the cutout lists' depth laid first: the
-    /// opaque lists as before, then every cutout list's alpha-tested depth, then their shading at
-    /// equal depth (its own test kept, so a pixel's survivor is the same fragment).
-    fn draw_color_prepass(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu, opaque: bool, cp: &CutPrepass) {
+    /// (`prop_cut_prepass`, `--cutout-early-tests`) As `draw_color_with`, the cutout lists'
+    /// depth laid first, then their `shade` at equal depth (its own tests kept, so a pixel's
+    /// survivor is the same fragment). The depth is written list by list in `draw_color_with`'s
+    /// order, so where two lists meet at one depth the same one holds it.
+    fn draw_color_prepass(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu, opaque: bool, cp: &CutPrepass, shade: &[wgpu::RenderPipeline; 2]) {
         if !self.active.load(Ordering::Relaxed) { return; }
         self.bind_draw(pass, look);
         if opaque {
             pass.set_pipeline(&self.opaque);
             self.draw_list(pass, 0);
+        }
+        pass.set_pipeline(&cp.depth);
+        self.draw_list(pass, 1);
+        if opaque {
             pass.set_pipeline(&self.opaque_fade);
             self.draw_list(pass, 8);
             self.draw_list(pass, 10);
         }
-        pass.set_pipeline(&cp.depth);
-        self.draw_list(pass, 1);
         pass.set_pipeline(&cp.depth_fade);
         self.draw_list(pass, 9);
         self.draw_list(pass, 11);
-        pass.set_pipeline(&cp.shade);
+        pass.set_pipeline(&shade[0]);
         self.draw_list(pass, 1);
-        pass.set_pipeline(&cp.shade_fade);
+        pass.set_pipeline(&shade[1]);
         self.draw_list(pass, 9);
         self.draw_list(pass, 11);
         self.draw_leaves(pass);
