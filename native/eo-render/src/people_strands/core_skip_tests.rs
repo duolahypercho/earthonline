@@ -336,3 +336,31 @@ fn measured_core_draw_gpu_is_empty_wherever_it_is_skipped() {
     }
     eprintln!("strand core skip: {} pixels survive at 0.51 px radius, 0 at 0.48 px; gate at {gate:.3} m", near.covered);
 }
+
+/// What a compute port of the resolved scalp fragment has to bind, and that
+/// nothing in the module depends on pixel derivatives.
+#[test]
+fn resolved_scalp_fragment_takes_no_derivatives() {
+    use wgpu::naga;
+    let source = draw_shader_source(HeroPeopleFeatures::ALL, false);
+    let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+    let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+        .validate(&module)
+        .unwrap();
+    let functions = module.functions.iter().map(|f| f.1).chain(module.entry_points.iter().map(|e| &e.function));
+    for function in functions {
+        for (_, expression) in function.expressions.iter() {
+            let implicit = matches!(expression, naga::Expression::Derivative { .. }
+                | naga::Expression::ImageSample { level: naga::SampleLevel::Auto | naga::SampleLevel::Bias(_), .. });
+            assert!(!implicit, "derivative in {:?}", function.name);
+        }
+    }
+    let entry = module.entry_points.iter().position(|e| e.name == "strand_fringe_fs").unwrap();
+    let usage = info.get_entry_point(entry);
+    let mut used: Vec<(u32, u32, String)> = module.global_variables.iter()
+        .filter(|(id, _)| !usage[*id].is_empty())
+        .filter_map(|(_, v)| v.binding.map(|b| (b.group, b.binding, v.name.clone().unwrap_or_default())))
+        .collect();
+    used.sort();
+    eprintln!("strand_fringe_fs bindings: {used:?}");
+}
