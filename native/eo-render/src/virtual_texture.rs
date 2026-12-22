@@ -1139,12 +1139,6 @@ impl Gpu {
         let mut s = self.stream.lock().unwrap();
         s.frame += 1;
         s.feedback.stamp(queue, s.frame);
-        // (`--vt-visible-feedback`) the frame's number for each pixel's pick,
-        // in the counters' last word. `record` clears it with them.
-        if s.window.is_some() {
-            let at = (s.cache.layout.count() as u64 + 1) * 4;
-            queue.write_buffer(&self.buffer, at, bytemuck::bytes_of(&(s.frame as u32)));
-        }
     }
 
     pub fn record(&self, enc: &mut wgpu::CommandEncoder) {

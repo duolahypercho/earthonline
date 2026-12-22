@@ -11,8 +11,8 @@
 //! that steps through 1..=`PERIOD`, one a frame: the lookup of that number is
 //! kept. A turn past the pixel's lookups keeps one of them at random. So each
 //! of up to `PERIOD` lookups is picked once in every `PERIOD` frames, and each
-//! is equally likely. The frame's number is in the VT buffer, in the word after
-//! the missing-page count.
+//! is equally likely. The frame's number comes from the sky's uniform: a word of
+//! the VT buffer would need an atomic load, and every pixel would wait for it.
 //!
 //! Over a page's pixels and frames that sum equals the lookups its visible
 //! surface made. A page a few pixels wide misses frames, so the streaming
@@ -120,7 +120,7 @@ fn vt_hash(v: u32) -> u32 {{
 }}
 fn vt_begin(at: vec2f) {{
     let pixel = vec2u(at);
-    let frame = atomicLoad(&vt_materials.counts[VT_COUNT + 1u]);
+    let frame = skyu.flags.y;
     let own = vt_hash((pixel.x * 0x8DA6B343u) ^ (pixel.y * 0xD8163841u));
     let seed = vt_hash(own ^ (frame * 0xCB1AB31Fu));
     vt_state |= ((((own >> 26u) + frame) & {turns}u) << 16u) | (seed & 0xffc00000u);

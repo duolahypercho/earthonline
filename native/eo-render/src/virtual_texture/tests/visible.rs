@@ -196,8 +196,19 @@ fn context() -> Option<crate::GpuContext> {
 /// Draws `draws` in order with `source`, then returns the counters. With
 /// `requests` the shader has the attachment, else it counts by itself.
 fn count(ctx: &crate::GpuContext, source: &str, requests: Option<&Requests>, storage: &[u32], draws: &[u32], size: (u32, u32)) -> Vec<u32> {
+    count_in_frame(ctx, source, requests, storage, draws, size, 0)
+}
+
+fn count_in_frame(
+    ctx: &crate::GpuContext, source: &str, requests: Option<&Requests>, storage: &[u32], draws: &[u32], size: (u32, u32), frame: u32,
+) -> Vec<u32> {
     use wgpu::util::DeviceExt;
     let d = &ctx.device;
+    let sky = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("sky fixture"),
+        contents: bytemuck::cast_slice(&[0, frame, 0, 0]),
+        usage: wgpu::BufferUsages::UNIFORM,
+    });
     let words = runtime::layout().feedback() / 4;
     let buffer = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("requests fixture"),
@@ -244,10 +255,15 @@ fn count(ctx: &crate::GpuContext, source: &str, requests: Option<&Requests>, sto
         multiview_mask: None,
         cache: None,
     });
+    // (only a shader with requests reads the frame's number)
+    let entries = [
+        wgpu::BindGroupEntry { binding: 21, resource: buffer.as_entire_binding() },
+        wgpu::BindGroupEntry { binding: 4, resource: sky.as_entire_binding() },
+    ];
     let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
         layout: &pipeline.get_bind_group_layout(0),
-        entries: &[wgpu::BindGroupEntry { binding: 21, resource: buffer.as_entire_binding() }],
+        entries: &entries[..views.len()],
     });
     let staging = d.create_buffer(&wgpu::BufferDescriptor {
         label: None,
@@ -299,6 +315,8 @@ const CC0_MAT_LAYERS: u32 = VT_SET_COUNT;
 @group(0) @binding(2) var cc0_rhm: texture_2d_array<f32>;
 @group(0) @binding(3) var cc0_samp: sampler;
 struct Cc0Tap {{ alb: vec4f, n: vec2f, rough: f32, ao: f32, h: f32, metal: f32 }}
+struct Sky {{ flags: vec4<u32> }}
+@group(0) @binding(4) var<uniform> skyu: Sky;
 {}
 struct RtgOut {{
     @location(0) color: vec4<f32>,
@@ -393,7 +411,7 @@ fn every_page_behind_a_still_view_is_asked_for() {
         let layout = runtime::layout();
         let pages = layout.count();
         let requests = Requests::new(&ctx.device);
-        let mut storage = vec![0u32; (layout.bytes() / 4) as usize + 4];
+        let storage = vec![0u32; (layout.bytes() / 4) as usize + 4];
         let few = 12.min(layout.sets());
         let many = 4 * layout.sets();
         let period = visible::PERIOD;
@@ -411,8 +429,7 @@ fn every_page_behind_a_still_view_is_asked_for() {
             let mut picks = vec![0u64; pages];
             let mut all = None;
             for frame in 1..=frames {
-                storage[pages + 1] = frame;
-                let words = count(&ctx, &shader, Some(&requests), &storage, &[0], size);
+                let words = count_in_frame(&ctx, &shader, Some(&requests), &storage, &[0], size, frame);
                 for (sum, &n) in picks.iter_mut().zip(&words[..pages]) {
                     assert_eq!(n as usize % lookups, 0, "{name}: a pick counts all the pixel's lookups");
                     *sum += u64::from(n) / lookups as u64;
