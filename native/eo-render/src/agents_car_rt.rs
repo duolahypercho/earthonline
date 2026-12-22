@@ -9,6 +9,9 @@
 //! and edges, blurred no less than a map's texel (so a body's rippled normals bend a
 //! smooth image, not a broken one).
 //!
+//! (`--car-rt-maps-in-view`) Only a car that the camera sees reads its map, so the cars
+//! outside the view keep their slots and trace nothing.
+//!
 //! Made only with the switch (`AgentsGpu::new` builds it when `ShaderFeatures::car_rt` is on
 //! and `agents::car_rt_maps()`); nothing of it exists without it.
 
@@ -30,13 +33,64 @@ pub const MAP_W: u32 = 256;
 /// No map for this agent (agents_rt_common.wgsl `AG_RT_NONE`).
 pub const NONE: u32 = u32::MAX;
 
+pub const IN_VIEW_SWITCHES: [&str; 2] = ["--car-rt-maps-in-view", "--no-car-rt-maps-in-view"];
+
+fn in_view_only() -> bool {
+    static LAUNCHED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        crate::rt_gi::process_args().iter().rev().find_map(|a| {
+            IN_VIEW_SWITCHES.contains(&a.as_str()).then(|| a == IN_VIEW_SWITCHES[0])
+        }).unwrap_or(false)
+    });
+    crate::lab::toggle_bool("car_rt_maps_in_view", *LAUNCHED)
+}
+
+/// How far a car reaches past its body's sphere (m): an open door.
+const DOOR_M: f32 = 1.5;
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct ProbeParams {
-    /// x: the slots in use this frame
+    /// x: how many maps to trace this frame
     counts: [u32; 4],
     /// slot -> agent
     agents: [[u32; 4]; (SLOTS / 4) as usize],
+    /// the slots to trace, `counts.x` of them
+    traced: [[u32; 4]; (SLOTS / 4) as usize],
+}
+
+/// The car of a slot, and the sphere round it (agents_cull.wgsl `ag_sphere`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Near {
+    agent: u32,
+    centre: glam::Vec3,
+    radius: f32,
+}
+
+impl Near {
+    fn new(agent: u32, a: &GpuAgent, [x, y, z, radius]: [f32; 4]) -> Self {
+        let centre = glam::Vec3::from(a.pos) + glam::Quat::from_array(a.rot) * (glam::Vec3::new(x, y, z) * a.scale);
+        Self { agent, centre, radius: radius * a.scale.max(1.0) + DOOR_M }
+    }
+
+    fn outside(&self, planes: &[glam::Vec4; 6]) -> bool {
+        planes.iter().any(|p| p.truncate().dot(self.centre) + p.w < -self.radius)
+    }
+}
+
+impl ProbeParams {
+    /// The slots of `near`, and of them those to trace: all, or the ones in view.
+    fn new(near: &[Near], view: Option<&[glam::Vec4; 6]>) -> Self {
+        let mut p = Self::zeroed();
+        for (s, car) in near.iter().enumerate() {
+            p.agents[s / 4][s % 4] = car.agent;
+            if view.is_none_or(|planes| !car.outside(planes)) {
+                let n = p.counts[0] as usize;
+                p.traced[n / 4][n % 4] = s as u32;
+                p.counts[0] += 1;
+            }
+        }
+        p
+    }
 }
 
 pub struct CarProbes {
@@ -48,11 +102,14 @@ pub struct CarProbes {
     /// group 1 of the maps' compute pipeline (group 0 is the traced scene's)
     pub bgl: wgpu::BindGroupLayout,
     pub bg: wgpu::BindGroup,
-    /// which models are cars (eo-agents `CLASS_VEHICLE`)
-    vehicle: Vec<bool>,
+    /// the body's sphere of each model that is a car (eo-agents `CLASS_VEHICLE`)
+    vehicle: Vec<Option<[f32; 4]>>,
+    /// how many maps this frame traces
     used: AtomicU32,
     rows: AtomicU32,
     eye: Mutex<glam::Vec3>,
+    /// this frame's cars by slot
+    near: Mutex<Vec<Near>>,
 }
 
 impl CarProbes {
@@ -107,13 +164,28 @@ impl CarProbes {
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&lo_view) },
             ],
         });
-        let vehicle = lib_models.iter().map(|m| m.class == eo_agents::CLASS_VEHICLE).collect();
-        CarProbes { params, slots, slots_view, hi_view, lo_view, bgl, bg, vehicle, used: AtomicU32::new(0), rows: AtomicU32::new(0), eye: Mutex::new(glam::Vec3::splat(f32::MAX)) }
+        let vehicle = lib_models.iter()
+            .map(|m| (m.class == eo_agents::CLASS_VEHICLE).then(|| [m.center[0], m.center[1], m.center[2], m.radius]))
+            .collect();
+        CarProbes {
+            params, slots, slots_view, hi_view, lo_view, bgl, bg, vehicle,
+            used: AtomicU32::new(0), rows: AtomicU32::new(0), eye: Mutex::new(glam::Vec3::splat(f32::MAX)), near: Default::default(),
+        }
     }
 
-    /// The eye the next `assign` ranks the cars from (the camera's last update).
-    pub fn set_eye(&self, eye: glam::Vec3) {
+    /// This frame's camera: the next `assign` ranks the cars from here, and the maps of
+    /// this frame's cars outside its view are left out.
+    pub fn look_from(&self, queue: &wgpu::Queue, eye: glam::Vec3, view: &[glam::Vec4; 6]) {
         *self.eye.lock().unwrap() = eye;
+        if in_view_only() {
+            self.write(queue, Some(view));
+        }
+    }
+
+    fn write(&self, queue: &wgpu::Queue, view: Option<&[glam::Vec4; 6]>) {
+        let p = ProbeParams::new(&self.near.lock().unwrap(), view);
+        queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&p));
+        self.used.store(p.counts[0], Ordering::Relaxed);
     }
 
     /// With this frame's agents (`AgentsGpu::upload`, the same indices the draw reads): the
@@ -123,7 +195,7 @@ impl CarProbes {
         let mut near: Vec<(f32, u32)> = agents
             .iter()
             .enumerate()
-            .filter(|(_, a)| a.scale > 0.0 && self.vehicle.get(a.model as usize).copied().unwrap_or(false))
+            .filter(|(_, a)| a.scale > 0.0 && self.vehicle.get(a.model as usize).copied().flatten().is_some())
             .filter_map(|(i, a)| {
                 let d2 = (glam::Vec3::from(a.pos) - eye).length_squared();
                 (d2 <= RANGE_M * RANGE_M).then_some((d2, i as u32))
@@ -133,12 +205,11 @@ impl CarProbes {
             near.select_nth_unstable_by(SLOTS as usize, |a, b| a.0.total_cmp(&b.0));
             near.truncate(SLOTS as usize);
         }
-        let mut p = ProbeParams::zeroed();
-        p.counts[0] = near.len() as u32;
-        for (s, &(_, i)) in near.iter().enumerate() {
-            p.agents[s / 4][s % 4] = i;
-        }
-        queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&p));
+        *self.near.lock().unwrap() = near.iter().map(|&(_, i)| {
+            let a = &agents[i as usize];
+            Near::new(i, a, self.vehicle[a.model as usize].unwrap())
+        }).collect();
+        self.write(queue, None);
         // the table's rows this frame's agents and last frame's reach (the rest stay NONE)
         let rows = (agents.len() as u32).div_ceil(MAP_W).max(self.rows.load(Ordering::Relaxed)).clamp(1, crate::agents::AGENT_CAPACITY / MAP_W);
         let mut table = vec![NONE; (rows * MAP_W) as usize];
@@ -154,7 +225,6 @@ impl CarProbes {
             wgpu::Extent3d { width: MAP_W, height: rows, depth_or_array_layers: 1 },
         );
         self.rows.store((agents.len() as u32).div_ceil(MAP_W), Ordering::Relaxed);
-        self.used.store(near.len() as u32, Ordering::Relaxed);
     }
 
     /// The maps of this frame's slots (before the city pass; `rt_bg` the traced scene's group).
@@ -188,4 +258,35 @@ pub fn probe_constants_wgsl() -> String {
     format!(
         "const AG_RT_SLOTS: u32 = {SLOTS}u;\nconst AG_RT_COLS: u32 = {COLS}u;\nconst AG_RT_HI: u32 = {HI}u;\nconst AG_RT_LO: u32 = {LO}u;\nconst AG_RT_MAP_W: u32 = {MAP_W}u;\nconst AG_RT_NONE: u32 = {NONE}u;\n"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every car keeps its slot; only those the camera can see are traced.
+    #[test]
+    fn car_maps_in_view_leave_out_only_hidden_cars() {
+        let cam = crate::camera::Camera::new(glam::Vec3::new(0., 1.6, 0.), 0., 0., 1.6);
+        let planes = crate::camera::frustum_planes(cam.view_proj());
+        let ahead = cam.view_proj().inverse().project_point3(glam::Vec3::new(0., 0., 0.5)) - cam.eye;
+        let ahead = glam::Vec3::new(ahead.x, 0., ahead.z).normalize();
+        let aside = ahead.cross(glam::Vec3::Y);
+        let car = |at: glam::Vec3| GpuAgent { pos: at.to_array(), rot: [0., 0., 0., 1.], scale: 1., ..Default::default() };
+        let near: Vec<_> = [ahead * 20., -ahead * 20., aside * 40., ahead * 8. + aside * 3., -ahead * 2.].iter().enumerate()
+            .map(|(i, &at)| Near::new(10 + i as u32, &car(at), [0., 0.7, 0., 2.6])).collect();
+        let all = ProbeParams::new(&near, None);
+        assert_eq!((all.counts[0], all.traced[0], all.traced[1][0]), (5, [0, 1, 2, 3], 4));
+        let seen = ProbeParams::new(&near, Some(&planes));
+        assert_eq!(seen.agents, all.agents, "the slots stay");
+        assert_eq!((seen.counts[0], &seen.traced[0][..3]), (3, &[0, 3, 4][..]), "a car round the eye is in view too");
+        // No point of a body left out lies in the view.
+        for (s, car) in near.iter().enumerate().filter(|(s, _)| !seen.traced[0][..3].contains(&(*s as u32))) {
+            for k in 0..256 {
+                let turn = glam::Quat::from_rotation_y(k as f32 * 0.7) * glam::Quat::from_rotation_x(k as f32 * 1.3);
+                let point = car.centre + turn * glam::Vec3::Z * (car.radius - DOOR_M);
+                assert!(planes.iter().any(|p| p.truncate().dot(point) + p.w < 0.), "slot {s} at {point}");
+            }
+        }
+    }
 }

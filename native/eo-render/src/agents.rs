@@ -337,6 +337,7 @@ pub fn car_rt_maps() -> bool {
 /// (`--car-rt-maps`) the near cars' traced environment maps.
 #[path = "agents_car_rt.rs"]
 mod car_rt_maps;
+pub use car_rt_maps::IN_VIEW_SWITCHES as CAR_MAPS_IN_VIEW_SWITCHES;
 
 /// (`--car-split`) the cars' pipelines compiled for the materials each one draws.
 #[path = "agents_car_split.rs"]
@@ -4476,15 +4477,16 @@ impl AgentsGpu {
 
     /// The camera's uniforms (after the look's update, which fitted this frame's cascades).
     pub fn update(&self, queue: &wgpu::Queue, cam: &Camera, look: &LookGpu, seconds: f64) {
-        if let Some(m) = self.car_rt_init.as_ref().and_then(|i| i.maps.as_ref()) {
-            m.probes.set_eye(cam.eye); // (`--car-rt-maps`) the next upload ranks the cars from here
-        }
         // (`--car-wear`) the masks of the bodies whose cars are within the second level's range
         self.wear.update(queue, cam.eye, self.tiers.veh_radius[1]);
         self.decals.update(queue); // (`--car-decals`) the atlas once its thread has it
         self.age.update(queue); // (`--car-wear`, CM3) the cars' state on the game's date; the textures once cooked
         let vp = cam.view_proj();
-        let planes = frustum_planes(vp).map(|p| p.to_array());
+        let planes = frustum_planes(vp);
+        if let Some(m) = self.car_rt_init.as_ref().and_then(|i| i.maps.as_ref()) {
+            m.probes.look_from(queue, cam.eye, &planes); // (`--car-rt-maps`)
+        }
+        let planes = planes.map(|p| p.to_array());
         let alt = look.frame().model.sun.altitude_deg as f32;
         // Day / night lamp state from the sun (not the JS's own lamp clock): night below -6 deg, day above 6 deg.
         let night = ((6.0 - alt) / 12.0).clamp(0.0, 1.0);
