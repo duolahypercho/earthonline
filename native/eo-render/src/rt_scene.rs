@@ -1588,14 +1588,27 @@ pub fn module_source(pass: &str) -> String {
     } else {
         "const RT_PASS_GI: bool = false;\n"
     };
+    let scene = crate::rt_gi::lumen::scene::shader(selected_scene(), &pass_sel);
+    let pass_sel = share_card_lighting(pass_sel, &scene);
     format!(
         "enable wgpu_ray_query;\n{}\n{}\n{}{}\n{}",
         crate::look::look_common_source(),
         crate::look::street_constants_wgsl(),
         rt_pass_gi_fallback,
-        crate::rt_gi::lumen::scene::shader(selected_scene(), &pass_sel),
+        scene,
         pass_sel,
     )
+}
+
+/// With radiosity (`lumen::scene::radiosity::direct`) a card hit keeps only its
+/// direct light, which `sky` does not enter. The capture pass then needs one
+/// light evaluation: its sky share is that light minus itself.
+pub(crate) fn share_card_lighting(mut pass: String, scene: &str) -> String {
+    const TWICE: &str = "value.sky = lc_lighting(h,o,d,1.) - base;";
+    if pass.contains(TWICE) && scene.contains("out = clamp(h.albedo,vec3f(0.),vec3f(1.)) * (e/LK_PI);") {
+        pass = pass.replace(TWICE, "value.sky = base - base;");
+    }
+    pass
 }
 
 /// `rt_scene.wgsl` remapped to bind group `group` for fragment-stage inline tracing

@@ -4,7 +4,7 @@
 use super::{Mesh, Rand, former, tlas, wall};
 use crate::look::{ShaderFeatures, with_shader_features};
 use crate::rt_scene::{
-    RT_DYN_BIT, RtScene, RtSceneInit, RtWaterParams, module_source, test_context,
+    RT_DYN_BIT, RtScene, RtSceneInit, RtWaterParams, module_source, share_card_lighting, test_context,
 };
 use crate::{GpuContext, read_mapped};
 use wgpu::util::DeviceExt;
@@ -318,4 +318,75 @@ fn sun_pre_test_keeps_visibility_bits() {
             assert!(lit > 500 && dark > 500 && partial > 50);
         });
     }
+}
+
+const CARD_PROBE: &str = r#"
+const RT_PASS_GI: bool = true;
+@compute @workgroup_size(64)
+fn card_probe(@builtin(global_invocation_id) id: vec3u) {
+    let o = probe_in[2u * id.x];
+    let d = probe_in[2u * id.x + 1u];
+    var h = rt_hit(o.xyz, d.xyz, o.w, d.w);
+    // Hits of every shading class, traced or not.
+    let flags = array<u32, 8>(0u, RT_HF_FOLIAGE, RT_HF_STREET, RT_HF_FACADE, RT_F_GLASS, RT_HF_CAR_PAINT,
+        RT_HF_NEON_SIGN, RT_HF_PERSON);
+    h.flags = flags[id.x % 8u];
+    h.metal = select(0., 0.8, (id.x % 5u) == 0u);
+    h.rough = 0.4;
+    h.emissive = select(vec3f(0.), vec3f(1.5, 1., 0.5), (id.x % 7u) == 0u);
+    if (!h.hit) {
+        h.t = 1. + f32(id.x % 9u);
+        h.n = normalize(vec3f(f32(id.x % 3u) - 1., 1., f32(id.x % 4u) - 2.));
+        h.albedo = vec3f(0.5, 0.4, 0.3);
+    }
+    let closed = rt_hit_light(h, o.xyz, d.xyz, 0., 100., 1.);
+    let open = rt_hit_light(h, o.xyz, d.xyz, 1., 100., 1.);
+    probe_out[2u * 0u + id.x] = vec4u(u32(any(bitcast<vec3u>(closed) != bitcast<vec3u>(open))),
+        u32(any(bitcast<vec3u>(open - closed) != vec3u(0u))), u32(any(closed > vec3f(0.))), u32(h.hit));
+}
+"#;
+
+/// With radiosity the cards keep only direct light, so the sky share is zero
+/// and the second light evaluation can go.
+#[test]
+fn radiosity_cards_get_the_same_light_with_and_without_sky() {
+    let Some(ctx) = test_context() else { return };
+    let f = ShaderFeatures {
+        rt_gi: true, source_lighting: true, surface_lighting: true, rt_refine: true, dynamic_lighting: true,
+        radiance_cache: true, interior_pbr: true, supermarket: true, ..ShaderFeatures::NONE
+    };
+    // Lamps between the faces: position, candela, colour, range, down, cone, kind.
+    let lamps: Vec<[f32; 16]> = (0..12)
+        .map(|i| {
+            let x = -9. + 1.8 * i as f32;
+            [x, 3., 2., 40., 1., 0.8, 0.6, 9., 0., -1., 0., -1., 0.5, f32::from_bits(0), 0.2, 0.]
+        })
+        .collect();
+    with_shader_features(f, || {
+        let s = scene(ctx, &lamps, 0.5);
+        let full = module_source(&format!("{IO}{CARD_PROBE}"));
+        let direct = crate::rt_gi::lumen::scene::radiosity::direct(full.clone());
+        assert_ne!(direct, full, "the radiosity lines did not apply");
+        // Without radiosity the sky must show, or the inputs prove nothing.
+        let sky = run(&s, full, "card_probe").iter().filter(|o| o[0] == 1).count();
+        let out = run(&s, direct.clone(), "card_probe");
+        let lit = out.iter().filter(|o| o[2] == 1).count();
+        for (i, o) in out.iter().enumerate() {
+            assert_eq!((o[0], o[1]), (0, 0), "ray {i}: the sky changed a radiosity card");
+        }
+        eprintln!("cards: sky shows in {sky} without radiosity, {lit} lit with it");
+        assert!(sky > 1000 && lit > 1000);
+
+        // The capture pass is rewritten only for that scene.
+        let pass = crate::look::sf_select(crate::wgsl!("../../lumen/scene_capture.wgsl"));
+        assert_eq!(share_card_lighting(pass.clone(), &full_scene(false)), pass);
+        let shared = share_card_lighting(pass.clone(), &full_scene(true));
+        assert_eq!(shared.matches("lc_lighting(h,o,d,1.)").count(), 0);
+        assert!(shared.contains("value.sky = base - base;"));
+    });
+}
+
+fn full_scene(radiosity: bool) -> String {
+    let scene = crate::rt_scene::selected_scene();
+    if radiosity { crate::rt_gi::lumen::scene::radiosity::direct(scene) } else { scene }
 }
