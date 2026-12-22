@@ -216,6 +216,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--glass-early-tests".into(), "--no-glass-early-tests".into()));
     registered.insert(("--cutout-early-tests".into(), "--no-cutout-early-tests".into()));
     registered.insert(("--strand-core-skip".into(), "--no-strand-core-skip".into()));
+    registered.insert(("--strand-stacks".into(), "--no-strand-stacks".into()));
     registered.insert(("--virtual-texturing-cache".into(), "--no-virtual-texturing-cache".into()));
     registered.extend(lumen::pairs().map(|[on, off]| (on.to_owned(), off.to_owned())));
     let mut options = serde_json::Map::new();

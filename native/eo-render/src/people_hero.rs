@@ -4156,6 +4156,12 @@ impl PeopleHeroGpu {
         receipt: Option<&mut crate::city_probe::scalp::Record>,
     ) {
         let Some(strands) = &self.strands else { return };
+        if receipt.is_none()
+            && strands.draw_stacks(enc, &self.draw_bg.lock().unwrap(), &self.frame_buf, look, color, depth, timestamp_writes.clone())
+        {
+            self.portrait_passes.fetch_or(Self::SCALP, Ordering::Relaxed);
+            return;
+        }
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("measured scalp coverage"),
             timestamp_writes,

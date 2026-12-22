@@ -439,6 +439,8 @@ pub const NOT_REBUILT: &[(&str, &[&str])] = &[
     ("rt_scene/wind/witness.wgsl", &["the wind leaf card recorder"]),
     ("rt_scene/wind/witness/sun.wgsl", &["the compiled primary sun recorder"]),
     ("people_strands/order.wgsl", STRANDS),
+    ("people_strands/stacks.wgsl", STRANDS),
+    ("people_strands/stacks_draw.wgsl", STRANDS),
     ("city_probe/scalp/measured.wgsl", STRANDS),
     ("virtual_texture/visible.wgsl", &["the visible page request tally"]),
     ("lawn_blades_pages.wgsl", &["the paged lawn LOD selector"]),

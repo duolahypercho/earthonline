@@ -9,7 +9,7 @@ pub(super) const KNOTS: u32 = 16;
 pub(super) const SECTIONS: u32 = 4;
 const LANES: u32 = 256;
 const BUCKETS: u32 = 128;
-const MAX_SECTIONS: u32 = STRAND_SIM_VERT_CAP / KNOTS * SECTIONS;
+pub(super) const MAX_SECTIONS: u32 = STRAND_SIM_VERT_CAP / KNOTS * SECTIONS;
 const MAX_ROWS: u32 = MAX_SECTIONS.div_ceil(LANES);
 const SCRATCH_WORDS: u32 = (MAX_ROWS + 1) * BUCKETS + MAX_ROWS * (LANES / 4);
 const _: () = assert!(STRAND_MAX_JOBS <= 256 && MAX_SECTIONS < 1 << 24);

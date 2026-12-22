@@ -5,7 +5,7 @@ use crate::look::LookInit;
 use crate::{GpuContext, GpuOptions, read_mapped};
 use wgpu::util::DeviceExt;
 
-const SIZE: (u32, u32) = (1920, 1080);
+pub(super) const SIZE: (u32, u32) = (1920, 1080);
 const RADIUS_MM: f32 = 0.1;
 /// How far the synthetic knots sit from the head centre towards the camera:
 /// just inside `MEASURED_KNOT_REACH`, far outside the pinned groom's 0.214 m.
@@ -73,14 +73,15 @@ enum Stand {
     Texture(bool, wgpu::TextureViewDimension),
 }
 
-struct Rig {
-    ctx: GpuContext,
-    look: LookGpu,
-    strands: PeopleStrandsGpu,
-    hero_bg: wgpu::BindGroup,
-    frame: wgpu::Buffer,
-    color: wgpu::Texture,
-    depth: wgpu::Texture,
+pub(super) struct Rig {
+    pub(super) ctx: GpuContext,
+    pub(super) look: LookGpu,
+    pub(super) strands: PeopleStrandsGpu,
+    pub(super) hero_bgl: wgpu::BindGroupLayout,
+    pub(super) hero_bg: wgpu::BindGroup,
+    pub(super) frame: wgpu::Buffer,
+    pub(super) color: wgpu::Texture,
+    pub(super) depth: wgpu::Texture,
 }
 
 struct Picture {
@@ -89,10 +90,10 @@ struct Picture {
     depth: Vec<u8>,
 }
 
-const HEAD: Vec3 = Vec3::new(0.0, 1.6, 0.0);
+pub(super) const HEAD: Vec3 = Vec3::new(0.0, 1.6, 0.0);
 
 impl Rig {
-    fn new() -> Option<Self> {
+    pub(super) fn new() -> Option<Self> {
         let opt = GpuOptions::default();
         let ctx = match GpuContext::new(GpuContext::create_instance(&opt), None, opt) {
             Ok(ctx) => ctx,
@@ -189,19 +190,19 @@ impl Rig {
         }).collect();
         let hero_bg = d.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &bgl, entries: &entries });
 
-        let target = |format| d.create_texture(&wgpu::TextureDescriptor {
+        let target = |format, more| d.create_texture(&wgpu::TextureDescriptor {
             label: None,
             size: wgpu::Extent3d { width: SIZE.0, height: SIZE.1, depth_or_array_layers: 1 },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING | more,
             view_formats: &[],
         });
-        let color = target(HDR_FORMAT);
-        let depth = target(DEPTH_FORMAT);
-        Some(Self { ctx, look, strands, hero_bg, frame, color, depth })
+        let color = target(HDR_FORMAT, wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_DST);
+        let depth = target(DEPTH_FORMAT, wgpu::TextureUsages::empty());
+        Some(Self { ctx, look, strands, hero_bgl: bgl, hero_bg, frame, color, depth })
     }
 
     /// Prepares the frame for a camera `distance` from the head centre.
@@ -210,7 +211,7 @@ impl Rig {
         self.prepare_near(distance, CLOSE_NEAR)
     }
 
-    fn prepare_near(&self, distance: f32, near: f32) -> bool {
+    pub(super) fn prepare_near(&self, distance: f32, near: f32) -> bool {
         let q = &self.ctx.queue;
         let mut cam = Camera::new(HEAD + Vec3::Z * distance, 0.0, 0.0, SIZE.0 as f32 / SIZE.1 as f32);
         cam.near = near;

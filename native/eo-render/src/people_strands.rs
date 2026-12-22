@@ -26,6 +26,8 @@ use glam::{Mat4, Vec3};
 use std::sync::Mutex;
 
 mod order;
+mod stacks;
+pub use stacks::SWITCHES as STACKS_SWITCHES;
 
 pub const STRAND_MAX_JOBS: usize = 256;
 pub const STRAND_SIM_VERT_CAP: u32 = 1_835_008; // ~183k live strands @ 10 verts (84 MiB live+prev only when ON; +0 B on medium)
@@ -46,16 +48,16 @@ fn pack_f16x4(v: [f32; 4]) -> [u32; 2] {
 /// scalp's city-pass core draw while none of its fragments can survive.
 pub const CORE_SKIP_SWITCHES: [&str; 2] = ["--strand-core-skip", "--no-strand-core-skip"];
 
-/// Whether `arg` is one of `CORE_SKIP_SWITCHES`, for eo-app's command line.
+/// Whether `arg` is one of `CORE_SKIP_SWITCHES` or `STACKS_SWITCHES`, for eo-app's command line.
 pub fn accepts(arg: &str) -> bool {
-    CORE_SKIP_SWITCHES.contains(&arg)
+    CORE_SKIP_SWITCHES.contains(&arg) || STACKS_SWITCHES.contains(&arg)
 }
 
 /// The switch, or the lab's `strand_core_skip` while it is set.
 fn core_skip_wanted() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let on = *ON.get_or_init(|| {
-        std::env::args().filter(|a| accepts(a)).last().is_some_and(|a| a == CORE_SKIP_SWITCHES[0])
+        std::env::args().filter(|a| CORE_SKIP_SWITCHES.contains(&a.as_str())).last().is_some_and(|a| a == CORE_SKIP_SWITCHES[0])
     });
     crate::lab::toggle_bool("strand_core_skip", on)
 }
@@ -427,6 +429,22 @@ fn measured_shader_source(features: HeroPeopleFeatures, debug_ids: bool) -> Stri
     source
 }
 
+/// (`--strand-stacks`) The draw module with the pass that records and shades its fragments
+/// apart, for lists of `list` records.
+pub fn stacks_draw_source(features: HeroPeopleFeatures, list: u32) -> String {
+    let mut source = draw_shader_source(features, false);
+    source.push_str(&stacks::constants(list));
+    source.push_str(crate::wgsl!("people_strands/stacks_draw.wgsl"));
+    source
+}
+
+/// (`--strand-stacks`) The passes that order and blend the recorded fragments.
+pub fn stacks_order_source(list: u32) -> String {
+    let mut source = stacks::constants(list);
+    source.push_str(crate::wgsl!("people_strands/stacks.wgsl"));
+    source
+}
+
 struct CatalogBuffers {
     strands: wgpu::Buffer,
     control_verts: wgpu::Buffer,
@@ -474,6 +492,7 @@ pub struct PeopleStrandsGpu {
     fringe_pipe: wgpu::RenderPipeline,
     resolved_pipe: Option<wgpu::RenderPipeline>,
     ordered: Option<(order::Order, wgpu::RenderPipeline)>,
+    stacks: Option<stacks::Stacks>,
     scalp_study: Option<crate::city_probe::scalp::study::Resources>,
     core_ids_pipe: Option<wgpu::RenderPipeline>,
     fringe_ids_pipe: Option<wgpu::RenderPipeline>,
@@ -772,6 +791,10 @@ impl PeopleStrandsGpu {
             let pipe = measured("hero-strands-ordered", true);
             (order::Order::new(d, &live_verts_buf), pipe)
         });
+        let stacks = (ordered.is_some() && stacks::switch()).then(|| {
+            let sources = (stacks_draw_source(features, stacks::LIST), stacks_order_source(stacks::LIST));
+            stacks::Stacks::new(d, q, sources, hero_bgl, look_bgl, stacks::LIST)
+        });
         let scalp_study = ordered.as_ref().and_then(|_| {
             crate::city_probe::scalp::study::Resources::create(d, || {
                 let fragment = d.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -812,6 +835,7 @@ impl PeopleStrandsGpu {
             fringe_pipe,
             resolved_pipe,
             ordered,
+            stacks,
             scalp_study,
             core_ids_pipe,
             fringe_ids_pipe,
@@ -970,6 +994,7 @@ impl PeopleStrandsGpu {
         let cat = self.catalog.lock().unwrap();
         strand_resource_bytes(cat.strands.size(), cat.control_verts.size())
             + self.ordered.as_ref().map_or(0, |(order, _)| order.bytes())
+            + self.stacks.as_ref().map_or(0, |s| s.bytes())
             + self.scalp_study.as_ref().map_or(0, |s| s.indices.size())
     }
 
@@ -1368,6 +1393,51 @@ impl PeopleStrandsGpu {
                 r.issued(d.hero_slot, d.job_idx, d.active_strands, false, d.vert_count, 1);
             }
         }
+    }
+
+    /// (`--strand-stacks`) Draws the measured scalp by recorded fragments instead of
+    /// `draw_resolved`. False, with nothing encoded, when the frame needs the ordered draw.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn draw_stacks(
+        &self, enc: &mut wgpu::CommandEncoder, hero_bg: &wgpu::BindGroup, hero_frame: &wgpu::Buffer, look: &LookGpu,
+        color: &wgpu::TextureView, depth: &wgpu::TextureView, stamps: Option<wgpu::RenderPassTimestampWrites<'_>>,
+    ) -> bool {
+        match &self.stacks {
+            Some(stacks) if stacks::wanted() => self.draw_stacks_with(stacks, enc, hero_bg, hero_frame, look, color, depth, stamps),
+            _ => false,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_stacks_with(
+        &self, stacks: &stacks::Stacks, enc: &mut wgpu::CommandEncoder, hero_bg: &wgpu::BindGroup, hero_frame: &wgpu::Buffer,
+        look: &LookGpu, color: &wgpu::TextureView, depth: &wgpu::TextureView, stamps: Option<wgpu::RenderPassTimestampWrites<'_>>,
+    ) -> bool {
+        let Some((order, ordered)) = &self.ordered else { return false };
+        let draw = {
+            let st = self.state.lock().unwrap();
+            let mut measured = st.active_draws.iter().filter(|d| d.measured);
+            // The recorded coverage and shading are those the shader takes for the slot in the
+            // DOM uniform; any other scalp keeps the ordered draw.
+            match (measured.next(), measured.next()) {
+                (Some(d), None) if d.ordered && st.measured_dom_slot == Some(d.hero_slot) => *d,
+                _ => return false,
+            }
+        };
+        let cat = self.catalog.lock().unwrap();
+        stacks.encode(enc, &stacks::Frame {
+            look,
+            hero_bg,
+            hero_frame,
+            strands: [&self.jobs_buf, &cat.strands, &self.live_verts_buf, &self.draw_u_buf],
+            draw_bg: &cat.draw_bg,
+            order,
+            ordered,
+            sections: draw.active_strands * order::SECTIONS,
+            color,
+            depth,
+            stamps,
+        })
     }
 
     /// Pass C2: Feathered antialiased strand edges & tips (runs AFTER `ssss_v_fs` with `ALPHA_BLENDING`).

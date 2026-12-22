@@ -1,0 +1,564 @@
+//! (`--strand-stacks` / `--no-strand-stacks`, off) The measured scalp without an ordered blend.
+//!
+//! The ordered draw shades every strand fragment in the few tiles a head covers and blends
+//! them one after another, so most of the GPU waits for those tiles. Here instead:
+//!
+//! 1. a compute pass keeps the triangles that may own a fragment (`strand_stack_cull_cs`);
+//! 2. the raster records their fragments and shades nothing (`strand_stack_fs`);
+//! 3. a compute pass puts each pixel's records in the order of the ordered draw;
+//! 4. a pass over a plain texture shades one record per texel, on every core (`strand_texel_fs`);
+//! 5. a compute pass blends each pixel with the blend unit's own arithmetic (`over`).
+//!
+//! The vertices, the raster, the depth test, the coverage and the shading are the ordered
+//! draw's, so the picture is too (tests.rs compares the bytes). When more fragments arrive
+//! than the lists hold, nothing is blended here and the GPU issues the ordered draw.
+use super::order::{MAX_SECTIONS, Order};
+use crate::look::LookGpu;
+use std::sync::{Mutex, OnceLock};
+use wgpu::{BufferUsages as U, ShaderStages as S, TextureUsages as T};
+
+pub const SWITCHES: [&str; 2] = ["--strand-stacks", "--no-strand-stacks"];
+
+/// The switch: the buffers and pipelines exist only with it.
+pub(super) fn switch() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::args().filter(|a| SWITCHES.contains(&a.as_str())).last().is_some_and(|a| a == SWITCHES[0]))
+}
+
+/// Whether this frame draws by stacks: the lab's `strand_stacks` picks while it is set.
+pub(super) fn wanted() -> bool {
+    crate::lab::toggle_bool("strand_stacks", switch())
+}
+
+/// Lists the fragments are spread over, one for each place in an 8 x 8 block of pixels.
+const LISTS: u32 = 64;
+/// Words from one list's counter to the next, so that no two share a cache line.
+const COUNTER_STRIDE: u32 = 32;
+/// Records one list holds. The pinned groom fills 11,300 of them at 1 m.
+pub(super) const LIST: u32 = 32_768;
+const RECORD_WORDS: u32 = 12;
+/// Texels in a row of the shaded records.
+const WIDTH: u32 = 2048;
+
+// First words of the indirect arguments in `args`, then the records to blend and those found.
+const PLACE: u32 = 0;
+const RANK: u32 = 3;
+const TEXELS: u32 = 6;
+const BLEND: u32 = 10;
+const ORDERED: u32 = 13;
+const TOTAL: u32 = 17;
+const FOUND: u32 = 18;
+const ARGS: u32 = 20;
+
+/// The constants both shaders of the pass start with.
+pub(super) fn constants(list: u32) -> String {
+    [
+        ("LISTS", LISTS),
+        ("COUNTER_STRIDE", COUNTER_STRIDE),
+        ("WIDTH", WIDTH),
+        ("ROWS", rows(list)),
+        ("PLACE", PLACE),
+        ("RANK", RANK),
+        ("TEXELS", TEXELS),
+        ("BLEND", BLEND),
+        ("ORDERED", ORDERED),
+        ("TOTAL", TOTAL),
+        ("FOUND", FOUND),
+    ]
+    .iter()
+    .map(|(name, value)| format!("const SK_{name}: u32 = {value}u;\n"))
+    .collect()
+}
+
+fn rows(list: u32) -> u32 {
+    (LISTS * list).div_ceil(WIDTH)
+}
+
+/// What the ordered draw of this frame binds, and where it draws.
+pub(super) struct Frame<'a> {
+    pub(super) look: &'a LookGpu,
+    pub(super) hero_bg: &'a wgpu::BindGroup,
+    pub(super) hero_frame: &'a wgpu::Buffer,
+    /// Jobs, strands, live knots and the draw uniform: bindings 0 to 3 of `draw_bg`.
+    pub(super) strands: [&'a wgpu::Buffer; 4],
+    pub(super) draw_bg: &'a wgpu::BindGroup,
+    pub(super) order: &'a Order,
+    pub(super) ordered: &'a wgpu::RenderPipeline,
+    pub(super) sections: u32,
+    pub(super) color: &'a wgpu::TextureView,
+    pub(super) depth: &'a wgpu::TextureView,
+    pub(super) stamps: Option<wgpu::RenderPassTimestampWrites<'a>>,
+}
+
+/// What depends on the size of the target.
+struct Target {
+    size: (u32, u32),
+    pixels: wgpu::Buffer,
+    bytes: u64,
+    record: wgpu::BindGroup,
+    order: wgpu::BindGroup,
+}
+
+pub(super) struct Stacks {
+    queue: wgpu::Queue,
+    list: u32,
+    cull: wgpu::ComputePipeline,
+    record: wgpu::RenderPipeline,
+    /// `sum_pixels`, `sum_blocks`, `scan_tops`, `scan_blocks`, `scan_pixels`.
+    scan: [wgpu::ComputePipeline; 5],
+    plan: wgpu::ComputePipeline,
+    place: wgpu::ComputePipeline,
+    rank: wgpu::ComputePipeline,
+    texels: wgpu::RenderPipeline,
+    blend: wgpu::ComputePipeline,
+    store: wgpu::ComputePipeline,
+
+    /// The parts of bind groups 0 to 2 that place a vertex.
+    lens: [wgpu::BindGroupLayout; 3],
+    cull_bgl: wgpu::BindGroupLayout,
+    record_bgl: wgpu::BindGroupLayout,
+    order_bgl: wgpu::BindGroupLayout,
+    blend_bgl: wgpu::BindGroupLayout,
+    store_bgl: wgpu::BindGroupLayout,
+    plan_bg: wgpu::BindGroup,
+    texel_bg: wgpu::BindGroup,
+
+    size: wgpu::Buffer,
+    counts: wgpu::Buffer,
+    /// Triangles kept, as places in the ordered draw, and the draw's arguments.
+    found: wgpu::Buffer,
+    draw: wgpu::Buffer,
+    tags: wgpu::Buffer,
+    records: wgpu::Buffer,
+    placed: wgpu::Buffer,
+    sorted: wgpu::Buffer,
+    args: wgpu::Buffer,
+    shaded: wgpu::Texture,
+    shaded_view: wgpu::TextureView,
+
+    written: Mutex<[u32; 4]>,
+    target: Mutex<Option<Target>>,
+}
+
+const UNIFORM: wgpu::BindingType =
+    wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None };
+
+const fn storage(read_only: bool) -> wgpu::BindingType {
+    wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only }, has_dynamic_offset: false, min_binding_size: None }
+}
+
+const fn texture(sample_type: wgpu::TextureSampleType) -> wgpu::BindingType {
+    wgpu::BindingType::Texture { sample_type, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }
+}
+
+fn layout(d: &wgpu::Device, label: &str, entries: &[(u32, S, wgpu::BindingType)]) -> wgpu::BindGroupLayout {
+    let entries: Vec<_> = entries
+        .iter()
+        .map(|&(binding, visibility, ty)| wgpu::BindGroupLayoutEntry { binding, visibility, ty, count: None })
+        .collect();
+    d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(label), entries: &entries })
+}
+
+fn bind(d: &wgpu::Device, layout: &wgpu::BindGroupLayout, entries: &[(u32, wgpu::BindingResource<'_>)]) -> wgpu::BindGroup {
+    let entries: Vec<_> =
+        entries.iter().map(|(binding, resource)| wgpu::BindGroupEntry { binding: *binding, resource: resource.clone() }).collect();
+    d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("scalp stacks"), layout, entries: &entries })
+}
+
+fn words(d: &wgpu::Device, label: &str, words: u32, usage: U) -> wgpu::Buffer {
+    d.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: u64::from(words) * 4, usage, mapped_at_creation: false })
+}
+
+impl Stacks {
+    /// `draw` and `order` are the pass's two shaders (`stacks_draw_source`, `stacks_order_source`)
+    /// for lists of `list` records.
+    pub(super) fn new(
+        d: &wgpu::Device,
+        q: &wgpu::Queue,
+        (draw, order): (String, String),
+        hero_bgl: &wgpu::BindGroupLayout,
+        look_bgl: &wgpu::BindGroupLayout,
+        list: u32,
+    ) -> Self {
+        let place_vertex = S::COMPUTE | S::VERTEX;
+        let lens = [
+            layout(d, "scalp stacks lens", &[(0, place_vertex, UNIFORM)]),
+            layout(d, "scalp stacks look", &[(0, place_vertex, UNIFORM), (6, place_vertex, UNIFORM)]),
+            layout(
+                d,
+                "scalp stacks strands",
+                &[(0, place_vertex, storage(true)), (1, place_vertex, storage(true)), (2, place_vertex, storage(true)), (3, place_vertex, UNIFORM)],
+            ),
+        ];
+        let cull_bgl = layout(
+            d,
+            "scalp stacks triangles",
+            &[
+                (0, S::COMPUTE, UNIFORM),
+                (1, S::COMPUTE, storage(true)),
+                (2, S::COMPUTE, storage(false)),
+                (3, S::COMPUTE, storage(false)),
+                (4, S::COMPUTE, texture(wgpu::TextureSampleType::Depth)),
+            ],
+        );
+        let record_bgl = layout(
+            d,
+            "scalp stacks record",
+            &[
+                (0, S::FRAGMENT, UNIFORM),
+                (1, S::VERTEX, storage(true)),
+                (5, S::VERTEX, storage(true)),
+                (6, S::FRAGMENT, storage(false)),
+                (7, S::FRAGMENT, storage(false)),
+                (8, S::FRAGMENT, storage(false)),
+                (9, S::FRAGMENT, storage(false)),
+            ],
+        );
+        let texel_bgl = layout(
+            d,
+            "scalp stacks texels",
+            &[(10, S::VERTEX_FRAGMENT, storage(true)), (11, S::FRAGMENT, storage(true)), (12, S::FRAGMENT, storage(true))],
+        );
+        let order_bgl = layout(
+            d,
+            "scalp stacks order",
+            &[
+                (0, S::COMPUTE, UNIFORM),
+                (1, S::COMPUTE, storage(false)),
+                (2, S::COMPUTE, storage(true)),
+                (3, S::COMPUTE, storage(false)),
+                (4, S::COMPUTE, storage(false)),
+                (5, S::COMPUTE, storage(false)),
+                (6, S::COMPUTE, storage(false)),
+                (7, S::COMPUTE, storage(false)),
+            ],
+        );
+        let plan_bgl = layout(d, "scalp stacks plan", &[(0, S::COMPUTE, storage(false))]);
+        let plain = wgpu::TextureSampleType::Float { filterable: false };
+        let blend_bgl = layout(d, "scalp stacks blend", &[(1, S::COMPUTE, texture(plain)), (2, S::COMPUTE, texture(plain))]);
+        let store_bgl = layout(
+            d,
+            "scalp stacks store",
+            &[(
+                3,
+                S::COMPUTE,
+                wgpu::BindingType::StorageTexture {
+                    access: wgpu::StorageTextureAccess::WriteOnly,
+                    format: wgpu::TextureFormat::Rgba16Float,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                },
+            )],
+        );
+
+        // A fragment that writes a buffer runs before the depth test unless it is told not to.
+        let label = crate::early_tests::label("people_strands/stacks_draw.wgsl", true);
+        let draw = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(&label), source: wgpu::ShaderSource::Wgsl(draw.into()) });
+        let order = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("people_strands/stacks.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(order.into()),
+        });
+        let pipeline_layout = |groups: &[Option<&wgpu::BindGroupLayout>]| {
+            d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("scalp stacks"), bind_group_layouts: groups, immediate_size: 0 })
+        };
+        let compute = |module, entry: &str, groups: &[Option<&wgpu::BindGroupLayout>]| {
+            d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(&format!("scalp stacks {entry}")),
+                layout: Some(&pipeline_layout(groups)),
+                module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        let raster = |vertex: &str, fragment: &str, groups: &[Option<&wgpu::BindGroupLayout>], target: Option<wgpu::TextureFormat>, depth| {
+            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(&format!("scalp stacks {fragment}")),
+                layout: Some(&pipeline_layout(groups)),
+                vertex: wgpu::VertexState { module: &draw, entry_point: Some(vertex), compilation_options: Default::default(), buffers: &[] },
+                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+                depth_stencil: depth,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &draw,
+                    entry_point: Some(fragment),
+                    compilation_options: Default::default(),
+                    targets: target.map(|format| Some(format.into())).as_slice(),
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let place_vertices = [Some(&lens[0]), Some(&lens[1]), Some(&lens[2])];
+        let cull = compute(&draw, "strand_stack_cull_cs", &[&place_vertices[..], &[Some(&cull_bgl)]].concat());
+        // The ordered draw's depth test.
+        let test = wgpu::DepthStencilState {
+            format: crate::DEPTH_FORMAT,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+            stencil: Default::default(),
+            bias: Default::default(),
+        };
+        let record = raster("strand_stack_vs", "strand_stack_fs", &[&place_vertices[..], &[Some(&record_bgl)]].concat(), None, Some(test));
+        let texels = raster(
+            "strand_texel_vs",
+            "strand_texel_fs",
+            &[Some(hero_bgl), Some(look_bgl), None, Some(&texel_bgl)],
+            Some(wgpu::TextureFormat::Rgba32Float),
+            None,
+        );
+        let own = [Some(&order_bgl)];
+        let scan = ["sum_pixels", "sum_blocks", "scan_tops", "scan_blocks", "scan_pixels"].map(|entry| compute(&order, entry, &own));
+        let [place, rank] = ["place", "rank"].map(|entry| compute(&order, entry, &own));
+        let plan = compute(&order, "plan", &[own[0], Some(&plan_bgl)]);
+        let blend = compute(&order, "blend", &[own[0], Some(&blend_bgl)]);
+        let store = compute(&order, "store", &[own[0], Some(&store_bgl)]);
+
+        let held = LISTS * list;
+        let args = words(d, "scalp stacks arguments", ARGS, U::STORAGE | U::INDIRECT | U::COPY_SRC);
+        let records = words(d, "scalp stacks records", held * RECORD_WORDS, U::STORAGE);
+        let sorted = words(d, "scalp stacks sorted", held, U::STORAGE);
+        let shaded = d.create_texture(&wgpu::TextureDescriptor {
+            label: Some("scalp stacks shaded"),
+            size: wgpu::Extent3d { width: WIDTH, height: rows(list), depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba32Float,
+            usage: T::RENDER_ATTACHMENT | T::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        Self {
+            queue: q.clone(),
+            list,
+            cull,
+            record,
+            scan,
+            plan,
+            place,
+            rank,
+            texels,
+            blend,
+            store,
+            lens,
+            cull_bgl,
+            record_bgl,
+            order_bgl,
+            blend_bgl,
+            store_bgl,
+            plan_bg: bind(d, &plan_bgl, &[(0, args.as_entire_binding())]),
+            texel_bg: bind(
+                d,
+                &texel_bgl,
+                &[(10, args.as_entire_binding()), (11, records.as_entire_binding()), (12, sorted.as_entire_binding())],
+            ),
+            size: words(d, "scalp stacks size", 4, U::UNIFORM | U::COPY_DST),
+            counts: words(d, "scalp stacks counters", LISTS * COUNTER_STRIDE, U::STORAGE | U::COPY_DST),
+            found: words(d, "scalp stacks triangles", MAX_SECTIONS * 8, U::STORAGE),
+            draw: words(d, "scalp stacks draw", 4, U::STORAGE | U::INDIRECT | U::COPY_DST | U::COPY_SRC),
+            tags: words(d, "scalp stacks tags", held * 2, U::STORAGE),
+            records,
+            placed: words(d, "scalp stacks placed", held * 2, U::STORAGE),
+            sorted,
+            args,
+            shaded_view: shaded.create_view(&Default::default()),
+            shaded,
+            written: Mutex::new([0; 4]),
+            target: Mutex::new(None),
+        }
+    }
+
+    pub(super) fn bytes(&self) -> u64 {
+        let buffers = [&self.size, &self.counts, &self.found, &self.draw, &self.tags, &self.records, &self.placed, &self.sorted, &self.args];
+        buffers.iter().map(|b| b.size()).sum::<u64>()
+            + u64::from(self.shaded.width() * self.shaded.height()) * 16
+            + self.target.lock().unwrap().as_ref().map_or(0, |t| t.bytes)
+    }
+
+    fn target(&self, d: &wgpu::Device, order: &Order, size: (u32, u32)) -> Target {
+        let area = size.0 * size.1;
+        let tops = area.div_ceil(256);
+        let pixels = words(d, "scalp stacks pixels", area, U::STORAGE | U::COPY_DST);
+        let bases = words(d, "scalp stacks bases", area + 1, U::STORAGE);
+        let blocks = words(d, "scalp stacks blocks", tops + tops.div_ceil(256), U::STORAGE);
+        let whole = wgpu::Buffer::as_entire_binding;
+        Target {
+            size,
+            bytes: pixels.size() + bases.size() + blocks.size(),
+            record: bind(
+                d,
+                &self.record_bgl,
+                &[
+                    (0, whole(&self.size)),
+                    (1, whole(&order.stream)),
+                    (5, whole(&self.found)),
+                    (6, whole(&self.counts)),
+                    (7, whole(&self.tags)),
+                    (8, whole(&self.records)),
+                    (9, whole(&pixels)),
+                ],
+            ),
+            order: bind(
+                d,
+                &self.order_bgl,
+                &[
+                    (0, whole(&self.size)),
+                    (1, whole(&self.counts)),
+                    (2, whole(&self.tags)),
+                    (3, whole(&pixels)),
+                    (4, whole(&bases)),
+                    (5, whole(&blocks)),
+                    (6, whole(&self.placed)),
+                    (7, whole(&self.sorted)),
+                ],
+            ),
+            pixels,
+        }
+    }
+
+    /// Draws the frame's scalp, or returns false without a trace when the targets cannot be
+    /// read and written by a compute pass.
+    pub(super) fn encode(&self, enc: &mut wgpu::CommandEncoder, f: &Frame<'_>) -> bool {
+        let (color, depth) = (f.color.texture(), f.depth.texture());
+        if color.format() != wgpu::TextureFormat::Rgba16Float
+            || !color.usage().contains(T::TEXTURE_BINDING | T::STORAGE_BINDING)
+            || !depth.usage().contains(T::TEXTURE_BINDING)
+            || color.sample_count() != 1
+            || depth.sample_count() != 1
+            || color.size() != depth.size()
+            || f.sections == 0
+        {
+            return false;
+        }
+        let d = &f.look.device;
+        let size = (color.width(), color.height());
+        let mut target = self.target.lock().unwrap();
+        if target.as_ref().is_none_or(|t| t.size != size) {
+            *target = Some(self.target(d, f.order, size));
+        }
+        let target = target.as_ref().unwrap();
+        let params = [size.0, size.1, f.sections, self.list];
+        let mut written = self.written.lock().unwrap();
+        if *written != params {
+            self.queue.write_buffer(&self.size, 0, bytemuck::cast_slice(&params));
+            *written = params;
+        }
+        let whole = wgpu::Buffer::as_entire_binding;
+        let view = wgpu::BindingResource::TextureView;
+        let lens = [
+            bind(d, &self.lens[0], &[(0, whole(f.hero_frame))]),
+            bind(d, &self.lens[1], &[(0, whole(f.look.look_buffer())), (6, whole(&f.look.sky.uniform))]),
+            bind(d, &self.lens[2], &[(0, whole(f.strands[0])), (1, whole(f.strands[1])), (2, whole(f.strands[2])), (3, whole(f.strands[3]))]),
+        ];
+        let cull = bind(
+            d,
+            &self.cull_bgl,
+            &[(0, whole(&self.size)), (1, whole(&f.order.stream)), (2, whole(&self.found)), (3, whole(&self.draw)), (4, view(f.depth))],
+        );
+        let blend = bind(d, &self.blend_bgl, &[(1, view(&self.shaded_view)), (2, view(f.color))]);
+        let store = bind(d, &self.store_bgl, &[(3, view(f.color))]);
+        let at = |word: u32| u64::from(word) * 4;
+
+        enc.clear_buffer(&self.counts, 0, None);
+        enc.clear_buffer(&self.draw, 0, None);
+        enc.clear_buffer(&target.pixels, 0, None);
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("scalp stacks triangles"),
+                timestamp_writes: f.stamps.as_ref().map(|s| wgpu::ComputePassTimestampWrites {
+                    query_set: s.query_set,
+                    beginning_of_pass_write_index: s.beginning_of_pass_write_index,
+                    end_of_pass_write_index: None,
+                }),
+            });
+            pass.set_pipeline(&self.cull);
+            for (group, bg) in lens.iter().chain([&cull]).enumerate() {
+                pass.set_bind_group(group as u32, bg, &[]);
+            }
+            pass.dispatch_workgroups(f.sections.div_ceil(64), 1, 1);
+        }
+        let read_depth = || Some(wgpu::RenderPassDepthStencilAttachment { view: f.depth, depth_ops: None, stencil_ops: None });
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("scalp stacks record"),
+                color_attachments: &[],
+                depth_stencil_attachment: read_depth(),
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.record);
+            for (group, bg) in lens.iter().chain([&target.record]).enumerate() {
+                pass.set_bind_group(group as u32, bg, &[]);
+            }
+            pass.draw_indirect(&self.draw, 0);
+        }
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("scalp stacks order"), timestamp_writes: None });
+            pass.set_bind_group(0, &target.order, &[]);
+            let blocks = (size.0 * size.1).div_ceil(256);
+            let tops = blocks.div_ceil(256);
+            for (pipe, groups) in self.scan.iter().zip([blocks, tops, 1, tops, blocks]) {
+                pass.set_pipeline(pipe);
+                pass.dispatch_workgroups(groups, 1, 1);
+            }
+            pass.set_pipeline(&self.plan);
+            pass.set_bind_group(1, &self.plan_bg, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+            for (pipe, word) in [(&self.place, PLACE), (&self.rank, RANK)] {
+                pass.set_pipeline(pipe);
+                pass.dispatch_workgroups_indirect(&self.args, at(word));
+            }
+        }
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("scalp stacks shade"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.shaded_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.texels);
+            pass.set_bind_group(0, f.hero_bg, &[]);
+            f.look.bind_main_resolved(&mut pass);
+            pass.set_bind_group(3, &self.texel_bg, &[]);
+            pass.draw_indirect(&self.args, at(TEXELS));
+        }
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("scalp stacks blend"), timestamp_writes: None });
+            pass.set_bind_group(0, &target.order, &[]);
+            for (pipe, bg) in [(&self.blend, &blend), (&self.store, &store)] {
+                pass.set_pipeline(pipe);
+                pass.set_bind_group(1, bg, &[]);
+                pass.dispatch_workgroups_indirect(&self.args, at(BLEND));
+            }
+        }
+        // Only when a list overflowed: no instance otherwise.
+        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("scalp stacks overflow"),
+            timestamp_writes: f.stamps.as_ref().map(|s| wgpu::RenderPassTimestampWrites {
+                query_set: s.query_set,
+                beginning_of_pass_write_index: None,
+                end_of_pass_write_index: s.end_of_pass_write_index,
+            }),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: f.color,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: read_depth(),
+            ..Default::default()
+        });
+        pass.set_pipeline(f.ordered);
+        pass.set_bind_group(0, f.hero_bg, &[]);
+        f.look.bind_main_resolved(&mut pass);
+        pass.set_bind_group(2, f.draw_bg, &[]);
+        pass.set_vertex_buffer(0, f.order.stream.slice(..));
+        pass.draw_indirect(&self.args, at(ORDERED));
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests;

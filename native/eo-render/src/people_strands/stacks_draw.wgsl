@@ -1,0 +1,204 @@
+// (`--strand-stacks`, stacks.rs) The measured scalp's fragments recorded and shaded apart.
+// Appended to the strands' draw module: it uses its vertex function and its radiance.
+//
+// 1. `strand_stack_cull_cs` keeps the triangles that may own a fragment.
+// 2. `strand_stack_vs` / `strand_stack_fs` rasterise them with the ordered draw's state and record
+//    each fragment's interpolants instead of shading it.
+// 3. (stacks.wgsl puts every pixel's records in draw order.)
+// 4. `strand_texel_vs` / `strand_texel_fs` shade one record per texel.
+
+struct StrandRecord {
+    world: vec3<f32>,
+    alpha: f32,
+    // As interpolated, not unit length.
+    tan: vec3<f32>,
+    optics: u32,
+    color: vec3<f32>,
+    spare: u32,
+};
+
+// x, y = target size, z = sections drawn, w = records one list holds.
+@group(3) @binding(0) var<uniform> sk_size: vec4<u32>;
+@group(3) @binding(1) var<storage, read> sk_stream: array<u32>;
+@group(3) @binding(2) var<storage, read_write> sk_found: array<u32>;
+@group(3) @binding(3) var<storage, read_write> sk_draw: array<atomic<u32>>;
+@group(3) @binding(4) var sk_depth: texture_depth_2d;
+@group(3) @binding(5) var<storage, read> sk_kept: array<u32>;
+@group(3) @binding(6) var<storage, read_write> sk_counts: array<atomic<u32>>;
+@group(3) @binding(7) var<storage, read_write> sk_tags: array<vec2<u32>>;
+@group(3) @binding(8) var<storage, read_write> sk_records: array<StrandRecord>;
+@group(3) @binding(9) var<storage, read_write> sk_pixels: array<atomic<u32>>;
+@group(3) @binding(10) var<storage, read> sk_args: array<u32>;
+@group(3) @binding(11) var<storage, read> sk_shade: array<StrandRecord>;
+@group(3) @binding(12) var<storage, read> sk_sorted: array<u32>;
+
+// ---- 1. Triangles that may own a fragment.
+// A pixel centre this far outside a triangle still counts as inside: the raster snaps
+// vertices to its own grid, and this module may round a position differently.
+const SK_MARGIN: f32 = 0.125;
+// Depth is near / w: 0.01 % is 0.2 mm at 2 m, far above any rounding.
+const SK_NEARER: f32 = 1.0001;
+
+var<workgroup> sk_masks: array<u32, 64>;
+var<workgroup> sk_first: u32;
+
+fn sk_outside(a: vec2<f32>, b: vec2<f32>, turn: f32, at: vec2<f32>) -> bool {
+    let edge = b - a;
+    let to = at - a;
+    let reach = length(edge);
+    // Without a direction the edge excludes nothing.
+    return reach > 1e-4 && turn * (edge.x * to.y - edge.y * to.x) < -SK_MARGIN * reach;
+}
+
+fn sk_may_cover(a: vec4<f32>, b: vec4<f32>, c: vec4<f32>) -> bool {
+    let depth = vec3<f32>(a.z / a.w, b.z / b.w, c.z / c.w);
+    // The raster clips what crosses the near plane.
+    if (!(min(a.w, min(b.w, c.w)) > 0.0) || !(max(depth.x, max(depth.y, depth.z)) < 0.999)) {
+        return true;
+    }
+    let size = vec2<f32>(sk_size.xy);
+    let p = (a.xy / a.w * vec2<f32>(0.5, -0.5) + 0.5) * size;
+    let q = (b.xy / b.w * vec2<f32>(0.5, -0.5) + 0.5) * size;
+    let r = (c.xy / c.w * vec2<f32>(0.5, -0.5) + 0.5) * size;
+    let first = max(ceil(min(p, min(q, r)) - SK_MARGIN - 0.5), vec2<f32>(0.0));
+    let last = min(floor(max(p, max(q, r)) + SK_MARGIN - 0.5), size - 1.0);
+    if (!all(first <= last)) {
+        return false;
+    }
+    // Close shafts are long; testing them pixel by pixel would not pay.
+    if (any(last - first > vec2<f32>(7.0))) {
+        return true;
+    }
+    let area = (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+    let turn = select(-1.0, 1.0, area > 0.0);
+    let thin = abs(area) < 1e-3;
+    let nearest = max(depth.x, max(depth.y, depth.z)) * SK_NEARER;
+    for (var y = first.y; y <= last.y; y += 1.0) {
+        for (var x = first.x; x <= last.x; x += 1.0) {
+            let at = vec2<f32>(x, y) + 0.5;
+            if (!thin && (sk_outside(p, q, turn, at) || sk_outside(q, r, turn, at) || sk_outside(r, p, turn, at))) {
+                continue;
+            }
+            if (nearest >= textureLoad(sk_depth, vec2<i32>(i32(x), i32(y)), 0)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+@compute @workgroup_size(64)
+fn strand_stack_cull_cs(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    var mask = 0u;
+    if (id.x == 0u) {
+        // One instance; the vertices are counted below.
+        atomicStore(&sk_draw[1], 1u);
+    }
+    if (id.x < sk_size.z) {
+        let word = sk_stream[id.x];
+        let job = word >> 24u;
+        let part = word & 3u;
+        let first = ((word & 0xffffffu) >> 2u) * 15u + part * 4u;
+        var left = strand_vertex(first * 6u, job, true).clip;
+        var right = strand_vertex(first * 6u + 1u, job, true).clip;
+        // Corners of a quad: 0 start left, 1 start right, 2 end left, 5 end right.
+        for (var q = 0u; q < select(4u, 3u, part == 3u); q++) {
+            let quad = (first + q) * 6u;
+            let left_end = strand_vertex(quad + 2u, job, true).clip;
+            let right_end = strand_vertex(quad + 5u, job, true).clip;
+            mask |= select(0u, 1u, sk_may_cover(left, right, left_end)) << (2u * q);
+            mask |= select(0u, 2u, sk_may_cover(left_end, right, right_end)) << (2u * q);
+            left = left_end;
+            right = right_end;
+        }
+    }
+    sk_masks[lane] = mask;
+    workgroupBarrier();
+    var before = 0u;
+    for (var i = 0u; i < lane; i++) {
+        before += countOneBits(sk_masks[i]);
+    }
+    if (lane == 63u) {
+        let n = before + countOneBits(mask);
+        if (n > 0u) {
+            sk_first = atomicAdd(&sk_draw[0], 3u * n) / 3u;
+        }
+    }
+    workgroupBarrier();
+    var at = sk_first + before;
+    for (var left = mask; left != 0u; left &= left - 1u) {
+        sk_found[at] = id.x * 8u + firstTrailingBit(left);
+        at++;
+    }
+}
+
+// ---- 2. Their fragments, recorded.
+struct StackVertOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) world_t: vec4<f32>,
+    @location(1) tan_edge: vec4<f32>,
+    @location(2) color_cov: vec4<f32>,
+    @location(3) @interpolate(flat) smeta: vec4<u32>,
+    // Place in the ordered draw: instance * 8 + triangle.
+    @location(4) @interpolate(flat) place: u32,
+};
+
+@vertex
+fn strand_stack_vs(@builtin(vertex_index) vi: u32) -> StackVertOut {
+    let place = sk_kept[vi / 3u];
+    let word = sk_stream[place >> 3u];
+    let first = ((word & 0xffffffu) >> 2u) * 15u + (word & 3u) * 4u;
+    let v = strand_vertex((first + ((place >> 1u) & 3u)) * 6u + (place & 1u) * 3u + vi % 3u, word >> 24u, true);
+    var out: StackVertOut;
+    out.clip = v.clip;
+    out.world_t = v.world_t;
+    out.tan_edge = v.tan_edge;
+    out.color_cov = v.color_cov;
+    out.smeta = v.smeta;
+    out.place = place;
+    return out;
+}
+
+@fragment
+fn strand_stack_fs(in: StackVertOut) {
+    // The coverage `strand_shade` gives a measured fragment, and the discards of `strand_fringe_eval`.
+    let radius = in.color_cov.a;
+    let dx = abs(in.tan_edge.w) * (radius + 0.5);
+    let alpha = max(0.0, min(0.5, dx + radius) - max(-0.5, dx - radius));
+    if (alpha <= 0.0 || alpha >= 0.99) {
+        return;
+    }
+    // A list for each place in an 8 x 8 block: neighbours do not queue for one counter.
+    let at = vec2<u32>(in.clip.xy);
+    let list = (at.x & 7u) | ((at.y & 7u) << 3u);
+    let n = atomicAdd(&sk_counts[list * SK_COUNTER_STRIDE], 1u);
+    if (n >= sk_size.w) {
+        return;
+    }
+    let pixel = at.y * sk_size.x + at.x;
+    atomicAdd(&sk_pixels[pixel], 1u);
+    let i = list * sk_size.w + n;
+    sk_tags[i] = vec2<u32>(pixel, in.place);
+    sk_records[i] = StrandRecord(in.world_t.xyz, alpha, in.tan_edge.xyz, in.smeta.z, in.color_cov.rgb, 0u);
+}
+
+// ---- 4. One record per texel, in the order they will be blended.
+@vertex
+fn strand_texel_vs(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
+    let rows = (sk_args[SK_TOTAL] + SK_WIDTH - 1u) / SK_WIDTH;
+    let right = vi == 1u || vi == 4u || vi == 5u;
+    let below = vi == 2u || vi == 3u || vi == 5u;
+    return vec4<f32>(select(-1.0, 1.0, right), select(1.0, 1.0 - 2.0 * f32(rows) / f32(SK_ROWS), below), 0.0, 1.0);
+}
+
+@fragment
+fn strand_texel_fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    let slot = u32(at.y) * SK_WIDTH + u32(at.x);
+    if (slot >= sk_args[SK_TOTAL]) {
+        return vec4<f32>(0.0);
+    }
+    let r = sk_shade[sk_sorted[slot]];
+    let tan = normalize(r.tan);
+    let v = normalize(hframe.cam_pos.xyz - r.world);
+    return vec4<f32>(strand_measured_radiance(r.world, tan, v, r.color, unpack2x16unorm(r.optics)), r.alpha);
+}
