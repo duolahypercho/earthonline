@@ -796,7 +796,7 @@ impl ProbeGpu {
     }
 
     /// Put the face's list (count word 0) in the count emulation with a
-    /// non-blocking seed bound (`4_096`) so cubemap captures never stall
+    /// non-blocking seed bound (`8_192`: the city's faces pass 4,096) so cubemap captures never stall
     /// `camera_update` in synchronous `device.poll(Wait)` recovery while staying
     /// tightly bounded on Metal (halves CPU indirect-draw encoding on `probe_face`
     /// frames; overflows raise on CPU and trigger a clean face recapture).
@@ -805,7 +805,7 @@ impl ProbeGpu {
         let opts = crate::counted::EntryOptions {
             margin: 256,
             recover_sync: false,
-            recover_seed: Some(4_096),
+            recover_seed: Some(8_192),
             ..Default::default()
         };
         let _ = self.counted.set(counts.register_with("probe", &self.counters, vec![list], opts));

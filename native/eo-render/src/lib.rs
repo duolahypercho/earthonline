@@ -3060,8 +3060,10 @@ impl Renderer {
                 total_bounds += sum;
                 parts.push(format!("{}={sum}({:?})", s.label, s.bounds));
             }
+            // the newest list found cut short (counted.rs `Overflow`).
+            let last = c.overflows_since(c.overflow_serial().saturating_sub(1)).last().map_or_else(String::new, |o| format!(" last_overflow=\"{o}\""));
             format!(
-                "mode=count_emulation city_classes={classes} total_cpu_draws={total_bounds} leaf_pbr_routed={routed} overflows={total_ovf} {}",
+                "mode=count_emulation city_classes={classes} total_cpu_draws={total_bounds} leaf_pbr_routed={routed} overflows={total_ovf} {}{last}",
                 parts.join(" ")
             )
         } else {

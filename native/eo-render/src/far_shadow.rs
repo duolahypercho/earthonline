@@ -479,13 +479,15 @@ impl FarShadowGpu {
                 (0..rings)
                     .map(|k| {
                         let ku = k as u64;
-                        let cl = c.register(
+                        // each active frame draws another tile: the peak floors it (counted.rs).
+                        let cl = c.register_with(
                             LABELS[k],
                             &counts,
                             vec![
                                 crate::counted::List { word: 4 * k as u32, draws: draws.clone(), offset: ku * n * crate::DRAW_ARGS_BYTES, stride: crate::DRAW_ARGS_BYTES, max: n as u32, floor: None },
                                 crate::counted::List { word: 4 * k as u32 + 2, draws: cell_draws.clone(), offset: ku * cells * crate::DRAW_ARGS_BYTES, stride: crate::DRAW_ARGS_BYTES, max: cells as u32, floor: None },
                             ],
+                            crate::counted::EntryOptions { floor_peak: true, ..Default::default() },
                         );
                         cl.set_active(false);
                         cl

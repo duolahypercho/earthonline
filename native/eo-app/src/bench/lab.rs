@@ -362,6 +362,8 @@ struct Lab {
     loading: std::collections::BTreeSet<String>,
     /// (this job) pictures that kept a cut draw list however often they were drawn.
     dropped: std::collections::BTreeSet<String>,
+    /// (this job) the lists found cut short while those were drawn.
+    dropped_lists: Vec<Value>,
     /// (the shared live game) when this job must have ended.
     deadline: Option<Instant>,
     /// (this job) the traffic was rebuilt from its seed: the live game gets its own back after.
@@ -480,6 +482,7 @@ impl Lab {
             city_read: Default::default(),
             loading: Default::default(),
             dropped: Default::default(),
+            dropped_lists: Default::default(),
             deadline: None,
             placed: false,
             shot_calendar: None,
@@ -1411,6 +1414,7 @@ fn capture_side(io: &mut Io, lab: &mut Lab, side: &Side, cam: &Camera, frames: u
         let (rebuild_ms, _) = apply_side(io, lab, side, true)?;
         let r: &Renderer = io.renderer;
         let before = overflows(r);
+        let mark = r.counts.as_ref().map_or(0, |c| c.overflow_serial());
         r.look.sky.set_clock(io.world_s, 0.0);
         r.look.sky.snap_adaptation();
         // a camera cut (an update 100 m up, then back): the next frame starts every history afresh.
@@ -1434,7 +1438,12 @@ fn capture_side(io: &mut Io, lab: &mut Lab, side: &Side, cam: &Camera, frames: u
             break (frame, rebuild_ms);
         }
         if tries == 4 {
-            lab.dropped.insert(png.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default());
+            let picture = png.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+            // the last try's records: which list, by how much, on which frame, how long after a cut.
+            lab.dropped_lists.extend(r.counts.iter().flat_map(|c| c.overflows_since(mark)).map(|o| {
+                json!({ "picture": picture, "list": format!("{}[{}]", o.label, o.list), "missed": o.missed(), "count": o.count, "bound": o.bound, "frame": o.frame, "frames_since_cut": o.since_cut })
+            }));
+            lab.dropped.insert(picture);
             break (frame, rebuild_ms);
         }
     };
@@ -1738,6 +1747,7 @@ fn run_job(io: &mut Io, lab: &mut Lab, job: &Job, out: &Path, isolated: bool) ->
     let segs = io.segs;
     lab.loading.clear();
     lab.dropped.clear();
+    lab.dropped_lists.clear();
     let wait0 = eo_render::gpu_turn::wait_ms();
     eo_render::gpu_turn::take()?;
     let gpu_wait_ms = eo_render::gpu_turn::wait_ms() - wait0;
@@ -1935,7 +1945,7 @@ fn run_job(io: &mut Io, lab: &mut Lab, job: &Job, out: &Path, isolated: bool) ->
         "code": code, "resident_replay": replay,
         "name": job.name, "track": job.track, "host": if io.here.is_some() { "live game" } else { "bench" },
         "quality": io.args.quality.name(), "size": [io.color.width(), io.color.height()],
-        "still_loading": lab.loading, "objects_dropped": lab.dropped, "clips_and_shots": evidence,
+        "still_loading": lab.loading, "objects_dropped": lab.dropped, "objects_dropped_lists": lab.dropped_lists, "clips_and_shots": evidence,
         "base": job.base.json(), "new": job.new.json(),
         "order_per_segment_and_round": "one run not counted, then base new new base, the next round new base base new, and so on",
         "rounds": job.rounds, "frames": job.frames, "warmup": job.warmup, "in_flight": job.in_flight,
