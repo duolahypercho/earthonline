@@ -1727,6 +1727,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if s == eo_render::counted::CutWindow::SWITCH => {} // read by its crate (the count emulation's fresh read-back window on a cut)
             s if s == eo_render::counted::TurnMemory::SWITCH => {} // read by its crate (the count emulation's memory of the views a fast turn returns to)
             s if s == eo_render::look::RecoveryCascades::SWITCH => {} // read by its crate (the count recovery's shadow cull of every cascade)
+            s if eo_render::shadow_merge::SWITCHES.contains(&s) => {} // read by its crate (one pass per sun cascade)
             s if s == eo_render::counted::OverflowWindow::SWITCH => {} // read by its crate (an overflow outside a cut recovers from the read-back window)
             s if s == eo_render::sky::UndergroundCull::SWITCH => {} // read by its crate (underground station exterior-pass culling)
             s if s == eo_render::alloc::VmBlocks::SWITCH => {} // read by its crate (macOS: blocks of 1 MiB and more from the VM)
@@ -5542,7 +5543,16 @@ mod tests {
         // (eo-render `street_render::SWITCHES`, read by that crate) the shots, `--play` and `--connect`
         for form in eo_render::street_render::SWITCHES.iter().chain(eo_render::street_render::ASPHALT_DETAIL_SWITCHES)
             .chain(eo_render::street_render::PAVING_FEEDBACK_SWITCHES)
-            .chain(&eo_render::virtual_texture::visible::SWITCHES).chain(&eo_render::rt_scene::local::SWITCHES).chain(&eo_render::early_tests::SWITCHES).chain(&eo_render::people_strands::CORE_SKIP_SWITCHES).chain(&eo_render::people_strands::STACKS_SWITCHES).chain(&eo_render::city_solid::SWITCHES).chain(&eo_render::pipeline_threads::LOOP_SWITCHES).chain(&eo_render::pipeline_threads::RAY_STRUCTURE_SWITCHES) {
+            .chain(&eo_render::virtual_texture::visible::SWITCHES)
+            .chain(&eo_render::rt_scene::local::SWITCHES)
+            .chain(&eo_render::early_tests::SWITCHES)
+            .chain(&eo_render::people_strands::CORE_SKIP_SWITCHES)
+            .chain(&eo_render::people_strands::STACKS_SWITCHES)
+            .chain(&eo_render::city_solid::SWITCHES)
+            .chain(&eo_render::pipeline_threads::LOOP_SWITCHES)
+            .chain(&eo_render::pipeline_threads::RAY_STRUCTURE_SWITCHES)
+            .chain(&eo_render::shadow_merge::SWITCHES)
+        {
             assert!(super::parse_args_from(&[form.to_string()]).is_ok(), "{form}");
             assert!(super::parse_args_from(&[form.to_string(), "--play-look".into()]).is_ok(), "{form} with --play-look");
             assert!(crate::play::parse_full_for_test(&["--play".into(), form.to_string()]).is_ok(), "{form} with --play");

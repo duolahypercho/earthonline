@@ -45,6 +45,7 @@ pub mod counted; // the count-driven draws where MULTI_DRAW_INDIRECT_COUNT is mi
 pub mod brdf; // (`--ms-ggx`) the surface model's multiple-scattering term (SU1)
 pub mod geom_polish; // (`--edge-round`, `--organic-warp`) global rounded-edge bevel & organic surface imperfection shaders
 mod virtual_shadow;
+pub mod shadow_merge; // (`--merge-caster-passes`) one pass per sun cascade
 pub mod micro_shadow; // (`--micro-shadow`) the material occlusion's shadow over the key light
 pub mod surface_ranges; // (SU1) the surface validator: drawn pavement albedos against measured classes
 pub mod cc0; // the CC0 scanned sets
@@ -4848,9 +4849,32 @@ impl Renderer {
         if self.planet.is_none() && !ug.no_sky_portal && rigid_vegetation::foliage_enabled() && lab::toggle_u32("rest_meas", 0) & 4 == 0 {
             self.groundcover.encode_grass_pre(enc);
         }
+        // TEMP (rest track, measurement only): `rest_meas` bits leave parts of the frame out.
+        let rest_meas = lab::toggle_u32("rest_meas", 0);
+        let agents = self.agents.get().filter(|_| self.planet.is_none() && rest_meas & 1 == 0);
+        let props = self.props.get().filter(|_| self.planet.is_none() && rest_meas & 2 == 0);
+        // (`--merge-caster-passes`) their culls first, their casters at the end
+        // of each cascade's own pass.
+        let merged = shadow_merge::wanted();
+        if merged {
+            if let Some(a) = agents {
+                a.encode_with(enc, &self.look, false);
+            }
+            if let Some(p) = props {
+                p.encode_pre_with(enc, &self.look, false);
+            }
+        }
         self.look.encode_shadows_with(enc, &self.vertex_buf, &self.index_buf, ts, &|pass, c| {
             if !ug.no_sky_portal {
                 self.groundcover.draw_shadow(pass, c, &self.look);
+            }
+            if merged {
+                if let Some(a) = agents {
+                    a.draw_shadow_view(pass, c, c, &self.look);
+                }
+                if let Some(p) = props {
+                    p.draw_shadow_view(pass, c, c, &self.look);
+                }
             }
         });
         if ug.no_sky_portal || self.planet.is_some() {
@@ -4863,16 +4887,14 @@ impl Renderer {
         } else {
             lighting::empty_span(enc, lts, lighting::Q_AMBIENT_UPLOAD, "city ambient (regional view)");
         }
-        // TEMP (rest track, measurement only): `rest_meas` bits leave parts of the frame out.
-        let rest_meas = lab::toggle_u32("rest_meas", 0);
-        if let Some(a) = self.agents.get().filter(|_| self.planet.is_none() && rest_meas & 1 == 0) {
+        if let Some(a) = agents.filter(|_| !merged) {
             a.encode(enc, &self.look); // cull + LOD compute, casters into the refreshed cascades
         }
         if let Some(p) = self.props.get() {
-            if self.planet.is_none() && rest_meas & 2 == 0 {
-                p.encode_pre(enc, &self.look); // cascade cull + casters (and the camera cull with occlusion off)
-            } else {
+            if props.is_none() {
                 p.discard_brick_selection(enc);
+            } else if !merged {
+                p.encode_pre(enc, &self.look); // cascade cull + casters (and the camera cull with occlusion off)
             }
         }
         // All near caster lists and live poses are ready. Use the rock list
