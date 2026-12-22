@@ -1361,6 +1361,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::virtual_texture::visible::accepts(s) => {} // read by eo-render (virtual_texture/visible.rs)
             s if eo_render::rt_scene::local::accepts(s) => {} // read by eo-render (rt_scene/local.rs)
             s if eo_render::early_tests::accepts(s) => {} // read by eo-render (early_tests.rs)
+            s if eo_render::people_strands::accepts(s) => {} // read by eo-render (people_strands.rs)
             "--start-underwater" => a.start_underwater = true,
             "--dive-site" => {
                 let s_site = val()?;
@@ -5539,7 +5540,7 @@ mod tests {
         for form in eo_render::street_render::SWITCHES.iter().chain(eo_render::street_render::ASPHALT_DETAIL_SWITCHES)
             .chain(eo_render::street_render::PAVING_FEEDBACK_SWITCHES)
             .chain(&eo_render::virtual_texture::visible::SWITCHES)
-            .chain(&eo_render::rt_scene::local::SWITCHES).chain(&eo_render::early_tests::SWITCHES) {
+            .chain(&eo_render::rt_scene::local::SWITCHES).chain(&eo_render::early_tests::SWITCHES).chain(&eo_render::people_strands::CORE_SKIP_SWITCHES) {
             assert!(super::parse_args_from(&[form.to_string()]).is_ok(), "{form}");
             assert!(super::parse_args_from(&[form.to_string(), "--play-look".into()]).is_ok(), "{form} with --play-look");
             assert!(crate::play::parse_full_for_test(&["--play".into(), form.to_string()]).is_ok(), "{form} with --play");
