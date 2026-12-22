@@ -2344,7 +2344,9 @@ impl crate::Device for super::Device {
         crate::AccelerationStructureBuildSizes {
             acceleration_structure_size: info.accelerationStructureSize as u64,
             update_scratch_size: info.refitScratchBufferSize as u64,
-            build_scratch_size: info.buildScratchBufferSize as u64,
+            // Earth Online change: a build may become a refit (`refit_next_build`), which
+            // is 0 bytes for a structure made without `ALLOW_UPDATE`.
+            build_scratch_size: info.buildScratchBufferSize.max(info.refitScratchBufferSize) as u64,
         }
     }
 
@@ -2367,6 +2369,7 @@ impl crate::Device for super::Device {
                     .device
                     .newAccelerationStructureWithSize(descriptor.size as usize)
                     .ok_or(crate::DeviceError::OutOfMemory)?,
+                refit_next: core::sync::atomic::AtomicBool::new(false),
             })
         })
     }

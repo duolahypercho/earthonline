@@ -1867,7 +1867,25 @@ impl crate::CommandEncoder for super::CommandEncoder {
         for descriptor in descriptors {
             let acceleration_structure_descriptor =
                 conv::map_acceleration_structure_descriptor(descriptor.entries, descriptor.flags);
+            // Earth Online change: a build the caller marked is a refit in place.
+            let refit = descriptor
+                .destination_acceleration_structure
+                .refit_next
+                .swap(false, atomic::Ordering::AcqRel)
+                && descriptor
+                    .flags
+                    .contains(wgt::AccelerationStructureFlags::ALLOW_UPDATE);
             match descriptor.mode {
+                crate::AccelerationStructureBuildMode::Build if refit => unsafe {
+                    super::REFITS.fetch_add(1, atomic::Ordering::Relaxed);
+                    command_encoder.refitAccelerationStructure_descriptor_destination_scratchBuffer_scratchBufferOffset(
+                        &descriptor.destination_acceleration_structure.raw,
+                        &acceleration_structure_descriptor,
+                        None,
+                        Some(&descriptor.scratch_buffer.raw),
+                        descriptor.scratch_buffer_offset as usize,
+                    );
+                },
                 crate::AccelerationStructureBuildMode::Build => {
                     command_encoder
                         .buildAccelerationStructure_descriptor_scratchBuffer_scratchBufferOffset(

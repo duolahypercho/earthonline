@@ -1562,9 +1562,24 @@ impl crate::DynPipelineCache for PipelineCache {}
 #[derive(Debug)]
 pub struct AccelerationStructure {
     raw: Retained<ProtocolObject<dyn MTLAccelerationStructure>>,
+    /// Earth Online change: see `refit_next_build`.
+    refit_next: atomic::AtomicBool,
+}
+
+/// Earth Online change: refits encoded since the start.
+static REFITS: atomic::AtomicU64 = atomic::AtomicU64::new(0);
+pub fn acceleration_structure_refits() -> u64 {
+    REFITS.load(atomic::Ordering::Relaxed)
 }
 
 impl AccelerationStructure {
+    /// Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): encode the next build of
+    /// this structure as a refit in place (`on`) or as a build. wgpu-core only ever builds.
+    /// It must have been made with `ALLOW_UPDATE` and built from the same primitives. Set it
+    /// before each build is recorded, with one encoder open at a time.
+    pub fn refit_next_build(&self, on: bool) {
+        self.refit_next.store(on, atomic::Ordering::Release);
+    }
     fn as_raw(&self) -> NonNull<ProtocolObject<dyn MTLAccelerationStructure>> {
         unsafe { NonNull::new_unchecked(Retained::as_ptr(&self.raw) as *mut _) }
     }

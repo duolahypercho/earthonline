@@ -231,6 +231,21 @@ Set it before the first structure: the size query and the build must agree.
 - `src/metal/mod.rs`: `FAST_TRACE`, `set_fast_trace`, `fast_trace`.
 - `src/metal/conv.rs`: the flag's translation.
 
+## A structure refitted in place of its next build
+
+wgpu-core only ever builds an acceleration structure. For a body that moves and
+keeps its triangles, `AccelerationStructure::refit_next_build(true)` (reached
+through `wgpu::Blas::as_hal`) makes the next build encoded for that structure a
+`refitAccelerationStructure` in place, with the same descriptor and scratch
+buffer. The structure needs `ALLOW_UPDATE`. The caller answers for the
+primitives being the ones of the last build. eo-render's `rt_scene/refit.rs`
+(`--refit-ray-bodies`, off by default) is the only user. Test: `cargo test
+--release -p eo-render --lib rt_scene::refit`.
+
+- `src/metal/mod.rs`: `refit_next`, `refit_next_build`, `acceleration_structure_refits`.
+- `src/metal/command.rs`: `build_acceleration_structures`.
+- `src/metal/device.rs`: the scratch size covers the refit.
+
 ## Pipelines written to disk (diagnostic)
 
 With `EO_PIPELINE_DUMP=<folder>`, `src/metal/pipeline_dump.rs` writes each
