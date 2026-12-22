@@ -31,6 +31,7 @@ pub mod frame_timing;
 // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): early fragment tests for marked modules.
 mod early_tests;
 // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): pipelines built on worker threads.
+mod pipeline_dump;
 mod pipeline_reuse;
 mod pipeline_threads;
 mod surface;
@@ -1204,6 +1205,32 @@ pub const RELAXED_MATH_LABEL_MARK: &str = "[relaxed-math]";
 pub const EARLY_TESTS_LABEL_MARK: &str = "[early-tests]";
 
 pub use early_tests::early_tests_marked;
+/// Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): whether the modules
+/// made from now on keep the counter naga adds to each loop.
+static LOOP_GUARDS: atomic::AtomicBool = atomic::AtomicBool::new(true);
+/// Leave out (false) the counter naga adds to every loop of a shader module made
+/// after this call. The counter ends a loop after 2^64 turns; Apple's compiler
+/// cannot unroll a loop that has one. Every loop of the shaders must end by itself.
+pub fn set_loop_guards(on: bool) {
+    LOOP_GUARDS.store(on, atomic::Ordering::Relaxed);
+}
+/// Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): whether `PREFER_FAST_TRACE`
+/// reaches Metal, which wgpu leaves out.
+static FAST_TRACE: atomic::AtomicBool = atomic::AtomicBool::new(false);
+/// Build the acceleration structures made with `PREFER_FAST_TRACE` for the fastest rays
+/// Metal offers (macOS 26 and later). Set it before the first structure: the sizes asked
+/// for and the later builds must agree.
+pub fn set_fast_trace(on: bool) {
+    FAST_TRACE.store(on, atomic::Ordering::Relaxed);
+}
+fn fast_trace() -> bool {
+    FAST_TRACE.load(atomic::Ordering::Relaxed)
+        && objc2::available!(macos = 26.0, ios = 26.0, tvos = 26.0, visionos = 26.0)
+}
+fn loop_guards_kept(mut checks: wgt::ShaderRuntimeChecks) -> wgt::ShaderRuntimeChecks {
+    checks.force_loop_bounding &= LOOP_GUARDS.load(atomic::Ordering::Relaxed);
+    checks
+}
 pub use pipeline_reuse::{pipeline_reuse, pipeline_reuse_kept, set_pipeline_reuse};
 pub use pipeline_threads::{
     defer_pipelines, defer_pipelines_detached, pipeline_threads, set_pipeline_observer,

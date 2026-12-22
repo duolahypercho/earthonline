@@ -265,6 +265,12 @@ impl super::Device {
                     &pipeline_options,
                 )
                 .map_err(|e| crate::PipelineError::Linkage(stage_bit, format!("MSL: {e:?}")))?;
+                // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md).
+                let dump_variants = if super::pipeline_dump::on() {
+                    super::pipeline_dump::variants(&module, &module_info, &options, &pipeline_options)
+                } else {
+                    Vec::new()
+                };
 
                 log::debug!(
                     "Naga generated shader for entry point '{}' and stage {:?}\n{}",
@@ -465,6 +471,18 @@ impl super::Device {
 
                 // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md).
                 super::pipeline_reuse::note_stage(translated_ep_name, immutable_buffer_mask);
+                if super::pipeline_dump::on() {
+                    super::pipeline_dump::stage(
+                        pipeline_label.unwrap_or_default(),
+                        stage.entry_point,
+                        translated_ep_name,
+                        naga_stage,
+                        stage.module.relaxed_math,
+                        immutable_buffer_mask as usize,
+                        &source,
+                        &dump_variants,
+                    );
+                }
                 Ok(CompiledShader {
                     library,
                     function,
@@ -1379,7 +1397,7 @@ impl crate::Device for super::Device {
             crate::ShaderInput::Naga(naga) => Ok(super::ShaderModule {
                 source: Arc::new(ShaderModuleSource::Naga(naga)),
                 vertex_library: Default::default(),
-                runtime_checks: desc.runtime_checks,
+                runtime_checks: super::loop_guards_kept(desc.runtime_checks),
                 relaxed_math,
                 early_tests,
             }),
@@ -1881,6 +1899,62 @@ impl crate::Device for super::Device {
                 };
             }
 
+            // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md).
+            super::pipeline_dump::pipeline("render", desc.label, || {
+                let colors: Vec<alloc::string::String> = (0..desc.color_targets.len())
+                    .map(|i| {
+                        let a = unsafe { descriptor.colorAttachments().objectAtIndexedSubscript(i) };
+                        format!(
+                            "[{},{},{},{},{},{},{},{},{}]",
+                            a.pixelFormat().0,
+                            a.writeMask().0,
+                            a.isBlendingEnabled() as u32,
+                            a.rgbBlendOperation().0,
+                            a.sourceRGBBlendFactor().0,
+                            a.destinationRGBBlendFactor().0,
+                            a.alphaBlendOperation().0,
+                            a.sourceAlphaBlendFactor().0,
+                            a.destinationAlphaBlendFactor().0,
+                        )
+                    })
+                    .collect();
+                let (mut depth, mut stencil) = (0, 0);
+                if let Some(ref ds) = desc.depth_stencil {
+                    let raw = self.shared.private_texture_format_caps.map_format(ds.format).0;
+                    let aspects = crate::FormatAspects::from(ds.format);
+                    if aspects.contains(crate::FormatAspects::DEPTH) {
+                        depth = raw;
+                    }
+                    if aspects.contains(crate::FormatAspects::STENCIL) {
+                        stencil = raw;
+                    }
+                }
+                let mut buffers = Vec::new();
+                if let crate::VertexProcessor::Standard { vertex_buffers, .. } = desc.vertex_processor {
+                    for (i, vb) in vertex_buffers.iter().enumerate() {
+                        let Some(vb) = vb else { continue };
+                        let attributes: Vec<alloc::string::String> = vb
+                            .attributes
+                            .iter()
+                            .map(|a| format!("[{},{},{}]", a.shader_location, conv::map_vertex_format(a.format).0, a.offset))
+                            .collect();
+                        buffers.push(format!(
+                            "[{},{},{},[{}]]",
+                            MAX_BUFFERS as usize - 1 - i,
+                            vb.array_stride,
+                            conv::map_step_mode(vb.step_mode).0,
+                            attributes.join(",")
+                        ));
+                    }
+                }
+                format!(
+                    "\"colors\":[{}],\"depth\":{depth},\"stencil\":{stencil},\"samples\":{},\"buffers\":[{}]",
+                    colors.join(","),
+                    desc.multisample.count,
+                    buffers.join(",")
+                )
+            });
+
             // Create the pipeline from descriptor
             // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): with
             // `set_pipeline_reuse`, a state kept for the same stages and descriptor.
@@ -2031,6 +2105,9 @@ impl crate::Device for super::Device {
             if let Some(name) = desc.label {
                 descriptor.setLabel(Some(&NSString::from_str(name)));
             }
+
+            // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md).
+            super::pipeline_dump::pipeline("compute", desc.label, alloc::string::String::new);
 
             // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): with
             // `set_pipeline_reuse`, a state kept for the same stage and label.

@@ -494,6 +494,10 @@ pub fn map_acceleration_structure_descriptor<'a>(
     if flags.contains(wgt::AccelerationStructureFlags::PREFER_FAST_BUILD) {
         usage |= MTLAccelerationStructureUsage::PreferFastBuild;
     }
+    // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md)
+    if flags.contains(wgt::AccelerationStructureFlags::PREFER_FAST_TRACE) && super::fast_trace() {
+        usage |= MTLAccelerationStructureUsage::PreferFastIntersection;
+    }
     descriptor.setUsage(usage);
     descriptor
 }

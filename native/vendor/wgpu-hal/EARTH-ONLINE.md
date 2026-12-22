@@ -203,6 +203,34 @@ wgpu's own description, but upstream never tells Metal, which then reads four
 columns of three. `src/metal/conv.rs` sets the row-major layout (macOS 15 and
 later, the first with that property). `--local-ray-structures` is the only
 user. Test: `cargo test --release -p eo-render --lib rt_scene::local`.
+## Loop counters left out on request
+naga adds a counter with its own exit to every loop of a checked shader module,
+so that a loop without an end cannot make Metal's compiler assume it is never
+reached. The counter also keeps that compiler from unrolling short loops, and
+small arrays indexed in such loops then stay on the stack in memory.
+`set_loop_guards(false)` (eo-render `pipeline_threads::set_trusted_loops`,
+`eo-app --trusted-loops`, off by default) leaves the counters out of the modules
+made from then on. Every other check stays: clamped indices, integer division
+and ray query state. The renderer's loops all end by themselves. Set it before
+the first shader module.
+- `src/metal/mod.rs`: `LOOP_GUARDS`, `set_loop_guards`, `loop_guards_kept`.
+- `src/metal/device.rs`: `create_shader_module` passes the module's checks
+  through `loop_guards_kept`.
+## Traced structures built for tracing speed on request
+Upstream ignores `AccelerationStructureFlags::PREFER_FAST_TRACE` on Metal.
+`set_fast_trace(true)` (eo-render `pipeline_threads`, `eo-app
+--fast-ray-structures`, off by default) maps it to
+`MTLAccelerationStructureUsage::PreferFastIntersection` on macOS 26 and later.
+Set it before the first structure: the size query and the build must agree.
+- `src/metal/mod.rs`: `FAST_TRACE`, `set_fast_trace`, `fast_trace`.
+- `src/metal/conv.rs`: the flag's translation.
+## Pipelines written to disk (diagnostic)
+With `EO_PIPELINE_DUMP=<folder>`, `src/metal/pipeline_dump.rs` writes each
+pipeline's MSL as Metal gets it, the same stage translated without loop
+counters, without ray query state and without any check, and one line of
+`index.jsonl` with the fixed state. A tool can then build the same pipelines
+outside the game and read what Apple's compiler reports for them. Nothing is
+written, and nothing is translated twice, without the variable.
 
 ## Updating wgpu
 
