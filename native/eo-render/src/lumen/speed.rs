@@ -122,6 +122,49 @@ mod gpu;
 mod tests {
     use super::*;
 
+    /// Both rewrites find their boundaries and give valid modules in the
+    /// permutations a launch can assemble, the cache receiver included.
+    #[test]
+    fn lumen_experiment_sources_validate_in_launch_permutations() {
+        use crate::look::{ShaderFeatures, with_shader_features};
+        use crate::radiance_cache::with_lumen_radiance_cache;
+        use crate::rt_gi;
+        use wgpu::naga;
+        let validate = |source: &str, entry: &str| {
+            let module = naga::front::wgsl::parse_str(source)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                .validate(&module).unwrap_or_else(|e| panic!("{e:?}"));
+            assert!(module.entry_points.iter().any(|e| e.name == entry), "{entry}");
+        };
+        let base = ShaderFeatures { rt_gi: true, ..ShaderFeatures::NONE };
+        let play = ShaderFeatures {
+            radiance_cache: true, light_field: true, rt_refine: true, surface_lighting: true,
+            dynamic_lighting: true, enclosed_light: true, interior_pbr: true, interior_volumes: true,
+            underwater_gi_atten: true, hybrid_reflect: true, supermarket: true, source_lighting: true,
+            rt_interior_emitters: true, ..base
+        };
+        let house = ShaderFeatures { house_cycles_pbr: true, ..play };
+        for features in [base, play, house] {
+            for on in [false, true] {
+                with_shader_features(features, || rt_gi::with_lumen_screen_probes(true, || {
+                    rt_gi::with_lumen_probe_visibility(true, || rt_gi::with_rt_screen_trace(on, || {
+                        rt_gi::with_lumen_screen_trace(on, || rt_gi::with_lumen_surface_cache(on, || {
+                            rt_gi::with_lumen_radiosity(on, || with_lumen_radiance_cache(on, || {
+                                crate::rt_gi::lumen::isolated::with_test_samples(true, || {
+                                    validate(&culled_trace(rt_gi::lumen_source(true, false)), "rt_trace");
+                                    let integrate = rt_gi::lumen_source(false, false);
+                                    validate(&deferring_integrate(integrate.clone()), "rt_trace");
+                                    validate(&fallback_integrate(integrate), "rt_fallback");
+                                })
+                            }))
+                        }))
+                    }))
+                }));
+            }
+        }
+    }
+
     #[test]
     fn lumen_experiment_switches_are_off_until_named() {
         let [on, off] = PROBE_CULL_SWITCHES.map(str::to_owned);
