@@ -126,6 +126,8 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
         "vt_split_feedback":renderer.vt_split_status(),
         "vt_visible_feedback":renderer.vt_visible_status(),
         "local_ray_structures":renderer.view_rt_scene().map(|s| s.local_status()),
+        "trusted_loops":eo_render::pipeline_threads::trusted_loops(),
+        "fast_ray_structures":eo_render::pipeline_threads::fast_ray_structures(),
         "planet": renderer.planet_scene().map(|scene| json!({
             "objects":scene.objects.len(), "triangles":scene.triangles(), "geometry_bytes":scene.bytes(),
             "lighting":renderer.planet_lighting_status(),

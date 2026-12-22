@@ -45,6 +45,62 @@ pub fn pipeline_threads() -> bool {
     ENABLED.load(Ordering::Relaxed)
 }
 
+/// `--trusted-loops`: shader loops without the counter that naga adds to each of them.
+/// The counter ends a loop after 2^64 turns, so it never acts in a shader that ends, but
+/// Apple's compiler cannot unroll a loop that has one: small arrays then stay in memory.
+/// `--no-trusted-loops` keeps the counters.
+pub const LOOP_SWITCHES: [&str; 2] = ["--trusted-loops", "--no-trusted-loops"];
+
+static TRUSTED_LOOPS: AtomicBool = AtomicBool::new(false);
+
+/// Takes one of [`LOOP_SWITCHES`]; false for any other argument.
+pub fn loop_switch(arg: &str) -> bool {
+    match arg {
+        "--trusted-loops" => set_trusted_loops(true),
+        "--no-trusted-loops" => set_trusted_loops(false),
+        _ => return false,
+    }
+    true
+}
+
+/// For the shader modules made after this call.
+pub fn set_trusted_loops(on: bool) {
+    TRUSTED_LOOPS.store(on, Ordering::Relaxed);
+    #[cfg(target_vendor = "apple")]
+    wgpu_hal::metal::set_loop_guards(!on);
+}
+
+/// Whether shader modules are made without loop counters.
+pub fn trusted_loops() -> bool {
+    TRUSTED_LOOPS.load(Ordering::Relaxed)
+}
+
+/// `--fast-ray-structures`: the acceleration structures the renderer marks for fast rays are
+/// built for them on Metal too (macOS 26 and later). They cost more to build and hold the
+/// same triangles, so a ray meets the same surface. `--no-fast-ray-structures` keeps Metal's
+/// default build.
+pub const RAY_STRUCTURE_SWITCHES: [&str; 2] = ["--fast-ray-structures", "--no-fast-ray-structures"];
+
+static FAST_RAY_STRUCTURES: AtomicBool = AtomicBool::new(false);
+
+/// Takes one of [`RAY_STRUCTURE_SWITCHES`]; false for any other argument.
+pub fn ray_structure_switch(arg: &str) -> bool {
+    let on = match arg {
+        "--fast-ray-structures" => true,
+        "--no-fast-ray-structures" => false,
+        _ => return false,
+    };
+    FAST_RAY_STRUCTURES.store(on, Ordering::Relaxed);
+    #[cfg(target_vendor = "apple")]
+    wgpu_hal::metal::set_fast_trace(on);
+    true
+}
+
+/// Whether acceleration structures are built for the fastest rays.
+pub fn fast_ray_structures() -> bool {
+    FAST_RAY_STRUCTURES.load(Ordering::Relaxed)
+}
+
 /// The worker count: `EO_PIPELINE_THREADS`, else [`THREADS`] (0 turns the workers off).
 pub fn thread_count() -> usize {
     std::env::var("EO_PIPELINE_THREADS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(THREADS)

@@ -689,6 +689,8 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             s if eo_render::rt_scene::local::accepts(s) => {} // read by eo-render (rt_scene/local.rs)
             s if eo_render::early_tests::accepts(s) => {} // read by eo-render (early_tests.rs)
             s if eo_render::people_strands::accepts(s) => {} // read by eo-render (people_strands.rs)
+            s if eo_render::pipeline_threads::loop_switch(s) => {}
+            s if eo_render::pipeline_threads::ray_structure_switch(s) => {}
             // the underwater environment's opt-in parts (render-only; main's `apply_cove_look` reads them)
             s if eo_render::ocean_life::is_env_switch(s) => {}
             // the underwater light and effects (render-only, eo-render `water::UNDERWATER_FX_*` reads them)
