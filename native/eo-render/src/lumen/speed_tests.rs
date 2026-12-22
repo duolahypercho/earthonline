@@ -391,6 +391,31 @@ impl<'a> View<'a> {
         Outputs { gather, geometry, angular, support }
     }
 
+    /// The split pass, and the length of its list and its group count.
+    fn split(&self) -> (Outputs, u32, u32) {
+        let list = self.gi.fallback_list.as_ref().expect("fallback list");
+        let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
+        let entries = std::array::from_fn(|_| vec![
+            entry(0, T(&self.probes.atlas)), entry(4, T(&self.outputs[0])), entry(5, T(&self.outputs[1])),
+            entry(6, T(&self.outputs[2])), entry(13, T(&self.outputs[3])),
+        ]);
+        let targets = list.targets(&self.ctx.device, self.half, &entries).unwrap();
+        let out = self.integrate(|enc| {
+            list.reset(enc, &targets);
+            {
+                let mut pass = enc.begin_compute_pass(&Default::default());
+                pass.set_bind_group(0, self.scene.bind_group(), &[]);
+                pass.set_bind_group(1, &self.frame, &[]);
+                list.dispatch(&mut pass, &targets, 0, (self.half.0.div_ceil(8), self.half.1.div_ceil(8)));
+            }
+            list.observe(enc, &targets, self.half);
+        });
+        let mut enc = self.ctx.device.create_command_encoder(&Default::default());
+        let count = list.observe(&mut enc, &targets, self.half).expect("a count read back");
+        self.ctx.queue.submit([enc.finish()]);
+        (out, count, targets.group_count(self.ctx))
+    }
+
     fn original(&self) -> Outputs {
         self.integrate(|enc| {
             let mut pass = enc.begin_compute_pass(&Default::default());
@@ -449,6 +474,7 @@ fn lumen_probe_cull_matches_every_read_texel_and_receiver_gpu() {
         let culled = pass.culled.as_ref().expect("culled trace");
         let fov = if vp == narrow { "narrow" } else { "wide" };
         let (mut skipped, mut traced, mut accepted) = (0, 0, 0);
+        let (mut flat_zero, mut flat_texels) = (0, 0);
         for size in SIZES {
             for surface in SURFACES {
                 for frame in 0..8 {
@@ -472,12 +498,58 @@ fn lumen_probe_cull_matches_every_read_texel_and_receiver_gpu() {
                         }
                     }
                     old.assert_same(&new, view.half, &case);
+                    if surface == Surface::Flat {
+                        flat_zero += after.chunks(8).filter(|t| t.iter().all(|&b| b == 0)).count();
+                        flat_texels += after.len() / 8;
+                    }
                     let (refused, shaded) = old.refused();
                     accepted += shaded - refused;
                 }
             }
         }
-        eprintln!("probe cull {fov}: {skipped} texels skipped, {traced} unchanged, {accepted} accepted receivers");
+        eprintln!("probe cull {fov}: {skipped} texels skipped, {traced} unchanged, {accepted} accepted receivers; flat wall atlas {flat_zero} of {flat_texels} zero");
+        assert!(flat_zero * 3 > flat_texels, "one normal leaves about half the sphere unread");
         assert!(skipped > 0 && accepted > 0, "the test must exercise both sides");
+    });
+}
+
+#[test]
+#[ignore = "requires a hardware ray-query adapter"]
+fn lumen_fallback_list_matches_every_receiver_gpu() {
+    production(|ctx, scene, gi, vp, narrow| {
+        let pass = gi.probes.as_ref().unwrap();
+        let culled = pass.culled.as_ref().expect("culled trace");
+        let fov = if vp == narrow { "narrow" } else { "wide" };
+        let (mut none, mut all, mut mixed, mut moved) = (0, 0, 0, 0);
+        for size in SIZES {
+            for surface in SURFACES {
+                for frame in 0..8 {
+                    let case = format!("{fov} {surface:?} {size:?} frame {frame}");
+                    let inputs = inputs(surface, size, frame, vp);
+                    let view = View::new(ctx, scene, gi, size, vp, &inputs);
+                    view.set_frame(vp, frame);
+                    view.trace(&pass.trace);
+                    let old = view.original();
+                    let (new, count, groups) = view.split();
+                    old.assert_same(&new, view.half, &case);
+                    let (refused, shaded) = old.refused();
+                    assert_eq!(count as usize, refused, "{case}: listed receivers");
+                    assert_eq!(groups, count.div_ceil(64), "{case}: indirect groups");
+                    // Both experiments together.
+                    view.trace(culled);
+                    let (both, ..) = view.split();
+                    old.assert_same(&both, view.half, &format!("{case} with probe cull"));
+                    none += usize::from(refused == 0 && shaded > 0);
+                    all += usize::from(refused == shaded && shaded > 0);
+                    mixed += usize::from(refused > 0 && refused < shaded);
+                    moved += refused;
+                }
+            }
+        }
+        eprintln!("fallback list {fov}: views with none refused {none}, all {all}, mixed {mixed}; {moved} receivers moved");
+        if vp == narrow {
+            assert!(none > 0, "a view with no refused receiver");
+        }
+        assert!(all > 0 && mixed > 0 && moved > 0);
     });
 }

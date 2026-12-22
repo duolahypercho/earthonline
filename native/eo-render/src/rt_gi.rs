@@ -40,7 +40,7 @@ pub use lumen::scene::{
     with_lumen_surface_cache,
 };
 pub use lumen::isolated::ISOLATED_SWITCHES;
-pub use lumen::speed::PROBE_CULL_SWITCHES;
+pub use lumen::speed::{FALLBACK_LIST_SWITCHES, PROBE_CULL_SWITCHES};
 pub use lumen::{
     LUMEN_PROBE_VISIBILITY_SWITCHES, LUMEN_SCREEN_PROBE_SWITCHES, LUMEN_SCREEN_TRACE_SWITCHES,
     lumen_probe_visibility_enabled, lumen_screen_probes_enabled, lumen_screen_trace_enabled,
@@ -239,20 +239,26 @@ pub struct RtGiStats {
     pub screen_probe_frames: u64,
     pub probe_visibility_frames: u64,
     pub screen_trace_frames: u64,
+    /// (`--lumen-fallback-list`) the refused receivers of a recent frame.
+    pub fallback_receivers: Option<u32>,
     pub encode_ms_sum: f64,
     pub encode_ms_max: f64,
 }
 
 impl RtGiStats {
     pub fn json(&self) -> serde_json::Value {
-        serde_json::json!({
+        let mut report = serde_json::json!({
             "frames": self.frames, "traced_frames": self.traced_frames,
             "screen_probe_frames": self.screen_probe_frames,
             "probe_visibility_frames": self.probe_visibility_frames,
             "screen_trace_frames": self.screen_trace_frames,
             "encode_cpu_ms_mean": if self.frames > 0 { self.encode_ms_sum / self.frames as f64 } else { 0.0 },
             "encode_cpu_ms_max": self.encode_ms_max,
-        })
+        });
+        if let Some(count) = self.fallback_receivers {
+            report["lumen_fallback_receivers"] = count.into();
+        }
+        report
     }
 }
 
@@ -335,6 +341,7 @@ struct Targets {
     moments: [wgpu::TextureView; 2],
     trace: [wgpu::BindGroup; 2],
     probes: Option<Box<lumen::Targets>>,
+    fallback_list: Option<lumen::fallback_list::Targets>,
     temporal: [wgpu::BindGroup; 2],
     atrous: [Vec<wgpu::BindGroup>; 2],
     bytes: u64,
@@ -391,6 +398,7 @@ pub struct RtGi {
     probes: Option<Box<lumen::Pass>>,
     probe_visibility: bool,
     isolated_gather: bool,
+    fallback_list: Option<lumen::fallback_list::FallbackList>,
     screen_fallback: Option<lumen::screen::Frame>,
     temporal: wgpu::ComputePipeline,
     history: Option<[wgpu::Buffer; 2]>,
@@ -590,6 +598,15 @@ impl RtGi {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(label), layout: Some(&layout), module, entry_point: Some(label), compilation_options: Default::default(), cache: None })
         };
         let trace = pipe("rt_trace", &bgl_trace, has_radiance_cache);
+        // Only the guarded isolated gather has refused receivers to move.
+        let experiment = lumen::speed::Experiment::fallback_list();
+        let fallback_list = (probes.is_some() && guard && lumen::isolated::enabled() && experiment.build())
+            .then(|| {
+                lumen::fallback_list::FallbackList::new(
+                    device, experiment, scene, &bgl_frame, &trace_entries,
+                    rc_bgl.filter(|_| has_radiance_cache), &lumen_source(false, false),
+                )
+            });
         let temporal = pipe("rt_temporal", &bgl_temporal, false);
         let atrous = pipe("rt_atrous", &bgl_atrous, false);
         Self {
@@ -609,6 +626,7 @@ impl RtGi {
             trace,
             probe_visibility: guard,
             isolated_gather: guard && lumen::isolated::enabled(),
+            fallback_list,
             screen_fallback,
             probes,
             temporal,
@@ -757,7 +775,7 @@ impl RtGi {
             .probes
             .as_ref()
             .map(|pass| Box::new(pass.targets(d, full)));
-        let trace = [0, 1].map(|p| {
+        let trace_entries = [0, 1].map(|p| {
             let mut entries = vec![be(4, T(&cur)), be(5, T(&g[p]))];
             if self.directional {
                 entries.push(be(6, T(&z)));
@@ -768,8 +786,10 @@ impl RtGi {
                     entries.push(be(13, T(masks[p])));
                 }
             }
-            bg(&self.bgl_trace, &entries)
+            entries
         });
+        let trace = [0, 1].map(|p| bg(&self.bgl_trace, &trace_entries[p]));
+        let fallback_list = self.fallback_list.as_ref().and_then(|f| f.targets(d, size, &trace_entries));
         let temporal = [0, 1].map(|p| {
             let mut entries = vec![be(0, T(&cur)), be(1, T(&g[p])), be(2, T(&g[1 - p])), be(3, T(&hist[1 - p])), be(8, T(&cnt[1 - p])), be(4, T(&hist[p])), be(5, T(&cnt[p]))];
             entries.push(be(11, T(&sky)));
@@ -830,6 +850,7 @@ impl RtGi {
             moments: cnt,
             trace,
             probes,
+            fallback_list,
             temporal,
             atrous,
             bytes,
@@ -1016,6 +1037,11 @@ impl RtGi {
                 }
                 pass.dispatch_workgroups(size_full.0.div_ceil(16), size_full.1.div_ceil(16), 1);
             }
+            let split = self.fallback_list.as_ref().zip(t.fallback_list.as_ref())
+                .filter(|(f, _)| f.experiment.active());
+            if let Some((f, targets)) = split {
+                f.reset(enc, targets);
+            }
             {
                 let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("Lumen probe integrate"),
@@ -1026,13 +1052,18 @@ impl RtGi {
                 });
                 pass.set_bind_group(0, scene.bind_group(), &[]);
                 pass.set_bind_group(1, frame, &[]);
-                pass.set_pipeline(&self.trace);
-                pass.set_bind_group(2, &t.trace[p], &[]);
                 if let Some(bg) = cache {
                     pass.set_bind_group(3, bg, &[]);
                 }
-                pass.dispatch_workgroups(groups.0, groups.1, 1);
+                if let Some((f, targets)) = split {
+                    f.dispatch(&mut pass, targets, p, groups);
+                } else {
+                    pass.set_pipeline(&self.trace);
+                    pass.set_bind_group(2, &t.trace[p], &[]);
+                    pass.dispatch_workgroups(groups.0, groups.1, 1);
+                }
             }
+            st.stats.fallback_receivers = split.and_then(|(f, targets)| f.observe(enc, targets, size));
             st.stats.screen_probe_frames += 1;
             st.stats.probe_visibility_frames += u64::from(self.probe_visibility);
         }

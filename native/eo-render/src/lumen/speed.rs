@@ -4,6 +4,8 @@ use super::super::process_args;
 
 pub const PROBE_CULL_SWITCHES: [&str; 2] = ["--lumen-probe-cull", "--no-lumen-probe-cull"];
 const PROBE_CULL_TOGGLE: &str = "lumen_probe_cull";
+pub const FALLBACK_LIST_SWITCHES: [&str; 2] = ["--lumen-fallback-list", "--no-lumen-fallback-list"];
+const FALLBACK_LIST_TOGGLE: &str = "lumen_fallback_list";
 
 fn selected(pair: [&str; 2], args: &[String]) -> bool {
     args.iter().rev().find_map(|a| pair.contains(&a.as_str()).then(|| a == pair[0])).unwrap_or(false)
@@ -45,6 +47,10 @@ impl Experiment {
         Self::new(PROBE_CULL_SWITCHES, PROBE_CULL_TOGGLE)
     }
 
+    pub(crate) fn fallback_list() -> Self {
+        Self::new(FALLBACK_LIST_SWITCHES, FALLBACK_LIST_TOGGLE)
+    }
+
     pub(crate) fn build(self) -> bool {
         self.launched || crate::lab::enabled()
     }
@@ -70,6 +76,44 @@ pub(crate) fn culled_trace(mut source: String) -> String {
     source
 }
 
+const RECEIVER: &str = "    if (vd > 0. && lp_receiver(px, hp, c.xyz, n, vd)) { return; }\n";
+
+fn list_declarations() -> (&'static str, &'static str) {
+    crate::wgsl!("fallback_list.wgsl").split_once("// fallback:defer").expect("fallback list parts")
+}
+
+/// The integrate pass that lists a refused receiver instead of integrating it.
+pub(crate) fn deferring_integrate(mut source: String) -> String {
+    swap(&mut source, RECEIVER, &format!("{RECEIVER}    lp_defer(hp);\n    return;\n"));
+    let (list, defer) = list_declarations();
+    source.push_str(list);
+    source.push_str(defer);
+    source
+}
+
+/// The listed receivers: the same body from the same pixel, so the same seeds
+/// and inputs. The first dispatch has already written their donor support.
+pub(crate) fn fallback_integrate(mut source: String) -> String {
+    swap(&mut source, "@compute @workgroup_size(8, 8)\nfn rt_trace(@builtin(global_invocation_id) gid: vec3<u32>) {\n",
+        "@compute @workgroup_size(64)\nfn rt_fallback(@builtin(global_invocation_id) item: vec3<u32>) {\n    if (item.x >= atomicLoad(&lp_list.count)) { return; }\n    let listed = lp_list.items[item.x];\n    let gid = vec3u(listed & 0xffffu, listed >> 16u, 0u);\n");
+    swap(&mut source, "    lp_prepare(gid.xy);\n", "");
+    swap(&mut source, "    textureStore(lp_support_out, hp, vec4f(0.));\n", "");
+    swap(&mut source, RECEIVER, "");
+    hoist(&mut source, "let escape = rt_escape(world);", "lp_escape", "escape");
+    hoist(&mut source, "let hc_in_iv = smoothstep(0.05, 0.35, rt_iv_eval(world).weight);", "lp_house_weight", "hc_in_iv");
+    source.push_str(list_declarations().0);
+    source
+}
+
+/// Compute a value that depends only on the receiver once, before the eight
+/// proposals, where the permutation computes it at all.
+fn hoist(source: &mut String, statement: &str, held: &str, name: &str) {
+    if !source.contains(statement) { return; }
+    let value = statement.split_once(" = ").expect("a let statement").1;
+    swap(source, statement, &format!("let {name} = {held};"));
+    swap(source, "    for (var multi_index = 0u;", &format!("    let {held} = {value}\n    for (var multi_index = 0u;"));
+}
+
 #[cfg(test)]
 #[path = "speed_tests.rs"]
 mod gpu;
@@ -84,5 +128,7 @@ mod tests {
         assert!(!selected(PROBE_CULL_SWITCHES, &["--lumen".into()]));
         assert!(selected(PROBE_CULL_SWITCHES, &[off.clone(), on.clone()]));
         assert!(!selected(PROBE_CULL_SWITCHES, &[on, off]));
+        assert!(!selected(FALLBACK_LIST_SWITCHES, &["--lumen-isolated-gather".into()]));
+        assert!(selected(FALLBACK_LIST_SWITCHES, &[FALLBACK_LIST_SWITCHES[0].into()]));
     }
 }

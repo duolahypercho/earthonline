@@ -1,4 +1,5 @@
 //! Earth launch controls and GPU resources for the Lumen final gather pilot.
+pub(crate) mod fallback_list;
 pub(crate) mod history;
 pub(crate) mod isolated;
 pub(crate) mod scene;
