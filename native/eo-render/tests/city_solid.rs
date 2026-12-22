@@ -78,6 +78,8 @@ fn set(on: bool) {
 
 #[test]
 fn depth_first_city_draws_the_same_bytes() {
+    let wanted = eo_render::rt_scene::wanted();
+    eo_render::rt_scene::set_wanted(true); // (the device takes ray queries only when they are wanted)
     let options = GpuOptions::default();
     let ctx = GpuContext::new(GpuContext::create_instance(&options), None, options).expect("a GPU adapter is required");
     assert!(ctx.ray_query, "this test needs ray queries: the depth draw belongs to the traced city");
@@ -104,8 +106,6 @@ fn depth_first_city_draws_the_same_bytes() {
     cutout.base[3] = 0.5;
     cutout.layer = 0;
     let materials = [GpuMaterial::vertex_colour(), eo_render::street::street_material(), cutout];
-    let wanted = eo_render::rt_scene::wanted();
-    eo_render::rt_scene::set_wanted(true);
     eo_render::lab::keep_builders(true);
     eo_render::city_solid::set_on(true);
     let features = ShaderFeatures { rt_gi: true, rt_reflect: true, rt_shadows: true, park_aaa: true, uv0_maps: true, ..ShaderFeatures::ALL };
