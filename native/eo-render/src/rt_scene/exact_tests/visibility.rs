@@ -1,7 +1,7 @@
 //! Yes-or-no visibility and shared card lighting against the former queries,
 //! over one scene with every kind of candidate the traversal can meet.
 
-use super::{Mesh, Rand, tlas, wall};
+use super::{Mesh, Rand, former, tlas, wall};
 use crate::look::{ShaderFeatures, with_shader_features};
 use crate::rt_scene::{
     RT_DYN_BIT, RtScene, RtSceneInit, RtWaterParams, module_source, test_context,
@@ -269,6 +269,53 @@ fn blocked_query_agrees_with_the_nearest_hit_query() {
             eprintln!("{name}: {hits} of {RAYS} blocked, {passed} passed a rejected face");
             assert!(hits > 500 && hits < RAYS as u32 - 500);
             assert!(passed > 20, "{name}: no candidate was rejected");
+        });
+    }
+}
+
+const SUN_PROBE: &str = r#"
+@compute @workgroup_size(64)
+fn sun_probe(@builtin(global_invocation_id) id: vec3u) {
+    let o = probe_in[2u * id.x];
+    let d = probe_in[2u * id.x + 1u];
+    let was = former_sun(o.xyz, d.xyz, d.w);
+    let now = rt_sun_visible(o.xyz, d.xyz, d.w);
+    probe_out[id.x] = vec4u(bitcast<u32>(was), bitcast<u32>(now), 0u, 0u);
+}
+"#;
+
+#[test]
+fn sun_pre_test_keeps_visibility_bits() {
+    let Some(ctx) = test_context() else { return };
+    let variants = [
+        ("leaf proxies", ShaderFeatures { source_lighting: true, ..ShaderFeatures::NONE }),
+        ("leaf proxies and cutouts", ShaderFeatures {
+            source_lighting: true, trace_authored: true, park_aaa: true, rt_refine: true, ..ShaderFeatures::NONE
+        }),
+    ];
+    let mut ctx = Some(ctx);
+    let mut s: Option<Scene> = None;
+    for (name, f) in variants {
+        with_shader_features(f, || {
+            let made = s.get_or_insert_with(|| scene(ctx.take().unwrap(), &[[0.; 16]], 0.));
+            let mut source = module_source(&format!("{IO}{SUN_PROBE}"));
+            // The former function is the current one without its pre-test.
+            let body = former(&source, "rt_sun_visible", "former_sun", &[]);
+            let start = body.find("    // sun:any-hit").expect("pre-test start");
+            let end = body.find("    // sun:any-hit-end\n").expect("pre-test end");
+            source.push_str(&format!("{}{}", &body[..start], &body[end..]));
+            let out = run(made, source, "sun_probe");
+            let (mut lit, mut dark, mut partial) = (0, 0, 0);
+            for (i, o) in out.iter().enumerate() {
+                assert_eq!(o[0], o[1], "{name}: ray {i} {:?}", &rays()[2 * i..2 * i + 2]);
+                match f32::from_bits(o[0]) {
+                    v if v == 1. => lit += 1,
+                    v if v == 0. => dark += 1,
+                    _ => partial += 1,
+                }
+            }
+            eprintln!("{name}: {lit} lit, {dark} dark, {partial} through leaves");
+            assert!(lit > 500 && dark > 500 && partial > 50);
         });
     }
 }

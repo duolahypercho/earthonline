@@ -1214,6 +1214,25 @@ fn rt_sun_visible(o: vec3<f32>, l: vec3<f32>, reach: f32) -> f32 {
     // (`--rt-refine`) from 6 mm: a thin shelf, sill or kerb lip shades what is under it
     let tmin = 0.006;
 // sf:end
+// sf:SOURCE_LIGHTING+
+    // sun:any-hit
+    // A clear segment is lit and any face that is not a leaf makes it dark,
+    // whichever is nearest. Only a leaf needs the whole query below.
+    let limit = rt_secondary_reach(o, l, reach);
+    if (limit > tmin) {
+// sf:SOURCE_LIGHTING&TRACE_CUTOUTS+
+        let found = rt_covered_hit(o, l, tmin, limit, RAY_FLAG_TERMINATE_ON_FIRST_HIT);
+// sf:SOURCE_LIGHTING&!TRACE_CUTOUTS+
+        var rq: ray_query;
+        rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_FORCE_OPAQUE, RT_MASK_SCENE, tmin, limit, o, l));
+        while (rayQueryProceed(&rq)) {}
+        let found = rayQueryGetCommittedIntersection(&rq);
+// sf:SOURCE_LIGHTING+
+        if (found.kind != RAY_QUERY_INTERSECTION_TRIANGLE) { return 1.; }
+        if (!rt_leaf_face(found.instance_custom_data, found.geometry_index, found.primitive_index)) { return 0.; }
+    }
+    // sun:any-hit-end
+// sf:end
     return rt_sun_visibility(o, l, tmin, reach).x;
 }
 
