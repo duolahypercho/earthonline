@@ -72,6 +72,11 @@ fn frame(ctx: &GpuContext, r: &Renderer, cam: &Camera) -> (Vec<u8>, Vec<u8>) {
     (texels(ctx, &depth, wgpu::TextureAspect::DepthOnly, 4), texels(ctx, hdr.texture(), wgpu::TextureAspect::All, 8))
 }
 
+/// The pixels of two HDR images that differ.
+fn apart(a: &[u8], b: &[u8]) -> usize {
+    a.chunks(8).zip(b.chunks(8)).filter(|(x, y)| x != y).count()
+}
+
 fn set(on: bool) {
     eo_render::lab::set_toggles(Some([("city_solid".to_string(), u32::from(on).to_string())].into()));
 }
@@ -108,7 +113,9 @@ fn depth_first_city_draws_the_same_bytes() {
     let materials = [GpuMaterial::vertex_colour(), eo_render::street::street_material(), cutout];
     eo_render::lab::keep_builders(true);
     eo_render::city_solid::set_on(true);
-    let features = ShaderFeatures { rt_gi: true, rt_reflect: true, rt_shadows: true, park_aaa: true, uv0_maps: true, ..ShaderFeatures::ALL };
+    // The cars' own rays make the city pass a traced one, and with no cars nothing traces. Traced
+    // shadows, light and reflections keep histories: no two of their pictures are the same.
+    let features = ShaderFeatures { car_rt: true, park_aaa: true, uv0_maps: true, ..ShaderFeatures::NONE };
     look::with_shader_features(features, || CityClasses::with(true, || {
         let r = Renderer::from_init(&ctx, &RendererInit {
             vertices: &v,
@@ -165,6 +172,10 @@ fn depth_first_city_draws_the_same_bytes() {
                 old.extend((0..4).map(|_| frame(&ctx, &r, &cam)));
             }
             new.retain(|f| !old.contains(f));
+            let nearest = new.iter().flat_map(|n| old.iter().map(|o| apart(&n.1, &o.1))).min().unwrap_or(0);
+            let own = (0..old.len()).flat_map(|a| (0..a).map(move |b| (a, b))).map(|(a, b)| apart(&old[a].1, &old[b].1)).min().unwrap_or(0);
+            println!("{name}: {} pictures without the depth draw, the nearest two {own} pixels apart; {} with it are new, {nearest} pixels from the nearest", old.len(), new.len());
+            assert!(own == 0 || new.is_empty(), "{name}: the pictures never repeat, so nothing can be compared");
             assert!(new.is_empty(), "{name}: {} of 2 pictures were never drawn without the depth draw", new.len());
         }
     }));
