@@ -167,6 +167,7 @@ impl super::Device {
         primitive_class: MTLPrimitiveTopologyClass,
         naga_stage: naga::ShaderStage,
         pipeline_label: crate::Label<'_>, // Earth Online change: VT diagnostic identity.
+        read_only_depth: bool, // Earth Online change: the pipeline writes no depth or stencil.
     ) -> Result<CompiledShader, crate::PipelineError> {
         match *stage.module.source {
             ShaderModuleSource::Naga(ref naga_shader) => {
@@ -271,6 +272,17 @@ impl super::Device {
                     naga_stage,
                     &source
                 );
+                // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md):
+                // the fragment functions of a module marked
+                // EARLY_TESTS_LABEL_MARK test depth before they run.
+                let source = if stage.module.early_tests
+                    && read_only_depth
+                    && naga_stage == naga::ShaderStage::Fragment
+                {
+                    super::early_tests::mark(source, &module, stage.entry_point)
+                } else {
+                    source
+                };
                 super::pipeline_reuse::phase(0, msl_start);
 
                 let options = MTLCompileOptions::new();
@@ -1361,6 +1373,7 @@ impl crate::Device for super::Device {
         self.counters.shader_modules.add(1);
         // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md).
         let relaxed_math = desc.label.is_some_and(|l| l.contains(super::RELAXED_MATH_LABEL_MARK));
+        let early_tests = desc.label.is_some_and(|l| l.contains(super::EARLY_TESTS_LABEL_MARK));
 
         match shader {
             crate::ShaderInput::Naga(naga) => Ok(super::ShaderModule {
@@ -1368,6 +1381,7 @@ impl crate::Device for super::Device {
                 vertex_library: Default::default(),
                 runtime_checks: desc.runtime_checks,
                 relaxed_math,
+                early_tests,
             }),
             crate::ShaderInput::MetalLib {
                 file,
@@ -1388,6 +1402,7 @@ impl crate::Device for super::Device {
                     // This goes unused for passthrough shaders
                     runtime_checks: wgt::ShaderRuntimeChecks::unchecked(),
                     relaxed_math,
+                    early_tests,
                 })
             }
             crate::ShaderInput::Msl {
@@ -1409,6 +1424,7 @@ impl crate::Device for super::Device {
                     vertex_library: Default::default(),
                     runtime_checks: desc.runtime_checks,
                     relaxed_math,
+                    early_tests,
                 })
             }
             crate::ShaderInput::SpirV(_)
@@ -1569,6 +1585,7 @@ impl crate::Device for super::Device {
                             primitive_class,
                             naga::ShaderStage::Vertex,
                             desc.label,
+                            false,
                         )?;
 
                         descriptor.setVertexFunction(Some(&vs.function));
@@ -1667,6 +1684,7 @@ impl crate::Device for super::Device {
                             primitive_class,
                             naga::ShaderStage::Task,
                             desc.label,
+                            false,
                         )?;
                         unsafe { descriptor.setObjectFunction(Some(&ts.function)) };
                         if supports_mutability {
@@ -1697,6 +1715,7 @@ impl crate::Device for super::Device {
                             primitive_class,
                             naga::ShaderStage::Mesh,
                             desc.label,
+                            false,
                         )?;
                         unsafe { descriptor.setMeshFunction(Some(&ms.function)) };
                         if supports_mutability {
@@ -1739,6 +1758,10 @@ impl crate::Device for super::Device {
                         primitive_class,
                         naga::ShaderStage::Fragment,
                         desc.label,
+                        // Earth Online change: for EARLY_TESTS_LABEL_MARK.
+                        desc.depth_stencil
+                            .as_ref()
+                            .is_none_or(|ds| ds.is_read_only(desc.primitive.cull_mode)),
                     )?;
 
                     unsafe { descriptor.setFragmentFunction(Some(&fs.function)) };
@@ -1984,6 +2007,7 @@ impl crate::Device for super::Device {
                     MTLPrimitiveTopologyClass::Unspecified,
                     naga::ShaderStage::Compute,
                     desc.label,
+                    false,
                 )?
             };
 

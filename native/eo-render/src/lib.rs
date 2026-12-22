@@ -21,6 +21,7 @@ pub mod shader_src; // WGSL shader source loader (`--features disk-shaders`)
 pub mod reload;
 pub mod live_game; // (`EO_LIVE_GAME=1`) watched shaders in the real play frame
 pub mod lab; // the resident shader lab: run-time toggles, the traced passes rebuilt (eo-app bench/lab.rs)
+pub mod early_tests; // (`--glass-early-tests`, `--cutout-early-tests`) depth before shading
 mod agents_contact; // (`--car-contact`) the cars' occlusion of the street round them
 pub mod agents_dents; // (`--car-damage`, CM11) the dented cars' vertices follow their crash cages
 pub mod alloc;

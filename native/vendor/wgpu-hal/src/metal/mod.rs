@@ -28,6 +28,8 @@ mod library_from_metallib;
 // Earth Online change: optional profiling of the render thread's submissions.
 #[cfg(target_os = "macos")]
 pub mod frame_timing;
+// Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): early fragment tests for marked modules.
+mod early_tests;
 // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): pipelines built on worker threads.
 mod pipeline_reuse;
 mod pipeline_threads;
@@ -1179,6 +1181,10 @@ pub struct ShaderModule {
     /// Apple's default (fast). True when the module's label contains
     /// [`RELAXED_MATH_LABEL_MARK`].
     relaxed_math: bool,
+    /// Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): whether this
+    /// module's fragment functions test depth before they run. True when the
+    /// module's label contains [`EARLY_TESTS_LABEL_MARK`].
+    early_tests: bool,
 }
 
 /// Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): a shader module
@@ -1188,6 +1194,16 @@ pub struct ShaderModule {
 /// fast math off), every other module as before.
 pub const RELAXED_MATH_LABEL_MARK: &str = "[relaxed-math]";
 
+/// Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): a shader module
+/// whose label contains this mark has `[[early_fragment_tests]]` on its
+/// fragment functions, so a fragment the depth test rejects does not run, even
+/// in a function that writes a buffer or a texture. naga's MSL writer cannot
+/// emit the attribute. It is left off a function that writes depth, and off a
+/// pipeline that writes depth or stencil (a discarded fragment would then have
+/// written them already).
+pub const EARLY_TESTS_LABEL_MARK: &str = "[early-tests]";
+
+pub use early_tests::early_tests_marked;
 pub use pipeline_reuse::{pipeline_reuse, pipeline_reuse_kept, set_pipeline_reuse};
 pub use pipeline_threads::{
     defer_pipelines, defer_pipelines_detached, pipeline_threads, set_pipeline_observer,

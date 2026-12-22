@@ -34,6 +34,35 @@ Each changed place carries an "Earth Online change" comment. Not functional:
 repository's text files are LF), and the registry's `.cargo-ok` marker file was
 not copied.
 
+## Early fragment tests for marked modules
+
+A Metal fragment function that writes a buffer or a texture runs for every
+fragment, the ones the depth test will reject included, unless it declares
+`[[early_fragment_tests]]`. naga's MSL writer has no way to emit it
+(`@early_depth_test` has no effect on Metal).
+
+- `src/metal/mod.rs`: `ShaderModule` has an `early_tests` field, and the
+  constant `EARLY_TESTS_LABEL_MARK` (`"[early-tests]"`) is added.
+- `src/metal/device.rs`: `create_shader_module` sets `early_tests` when the
+  module's label contains that mark. `load_shader` takes `read_only_depth`
+  (the pipeline writes no depth or stencil) and, for a marked module's fragment
+  stage in such a pipeline, passes naga's MSL through `early_tests::mark`
+  before the library is made (so the kept libraries key on the marked text).
+- `src/metal/early_tests.rs` (new): puts the attribute before the `fragment`
+  function, unless that function writes `frag_depth`, and counts them
+  (`early_tests_marked`, for tests).
+
+A pipeline that writes depth or stencil is left alone whatever its module says:
+with early tests the write happens before the shader, so a `discard` would not
+take it back. A marked pipeline's colour is the unmarked one's: a fragment that
+fails the test could never write it. What differs is what the rejected
+fragments did besides colour, their buffer and texture writes. Occlusion
+queries would also count fragments the shader later discards.
+
+The renderer marks blended glass and the cut-out leaves' shading after their
+depth prepass (eo-render `early_tests.rs`). Test: `cargo test --release -p
+eo-render --lib early_tests`.
+
 ## Optional frame timing
 
 `src/metal/frame_timing.rs` and the hooks in `src/metal/mod.rs` retain the
