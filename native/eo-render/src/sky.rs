@@ -4378,6 +4378,7 @@ impl SkyGpu {
         });
         s.reflection_daylight = [u.atmo4, [u.atmo3[0], u.cloud0[2].max(u.prev_eye[3]), u.atmo2[0], u.atmo2[1]]];
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&u));
+        crate::uniform_dump::note("sky", bytemuck::bytes_of(&u));
         s.far_lamps_live = u.far_lamps_live();
         s.bloom_terms = [u.bloom[0], u.bloom[1], u.bloom_w2[1], u.bloom[3]];
         s.cluster_di = (

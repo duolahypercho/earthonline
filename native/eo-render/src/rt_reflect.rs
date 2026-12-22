@@ -768,6 +768,7 @@ impl RtReflect {
             size: [size.0, size.1, size_full.0, size_full.1],
         };
         self.queue.write_buffer(&self.uni_buf, 0, bytemuck::bytes_of(&u));
+        crate::uniform_dump::note("rt-reflect", bytemuck::bytes_of(&u));
         let p = (st.frame % 2) as usize;
         let t = st.targets.as_ref().unwrap();
         {

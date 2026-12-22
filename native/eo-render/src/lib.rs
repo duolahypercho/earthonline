@@ -22,6 +22,7 @@ pub mod reload;
 pub mod live_game; // (`EO_LIVE_GAME=1`) watched shaders in the real play frame
 pub mod lab; // the resident shader lab: run-time toggles, the traced passes rebuilt (eo-app bench/lab.rs)
 pub mod early_tests; // (`--glass-early-tests`, `--cutout-early-tests`) depth before shading
+mod uniform_dump; // the uniform blocks beside the shaders of `EO_PIPELINE_DUMP`
 mod agents_contact; // (`--car-contact`) the cars' occlusion of the street round them
 pub mod agents_dents; // (`--car-damage`, CM11) the dented cars' vertices follow their crash cages
 pub mod alloc;
@@ -4287,6 +4288,7 @@ impl Renderer {
             copy_step: [if self.multiplier > 1 { scene::COPY_STEP_M } else { 0.0 }, surface_flags as f32, 0.0, self.frame_cc0_bits() as f32], // y = switches (+ the weathering and street-life levels, none by default); w = its switches
         };
         queue.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&frame));
+        uniform_dump::note("frame", bytemuck::bytes_of(&frame));
         // the probe's face for this frame (compacted lists only).
         if self.planet.is_none() {
             let sky_up = self.look.frame().sky_irradiance_up;

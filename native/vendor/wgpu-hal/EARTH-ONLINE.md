@@ -282,6 +282,7 @@ counters, without ray query state and without any check, and one line of
 `index.jsonl` with the fixed state. A tool can then build the same pipelines
 outside the game and read what Apple's compiler reports for them. Nothing is
 written, and nothing is translated twice, without the variable.
+`eo-render/src/uniform_dump.rs` adds the frame's uniform blocks to the folder.
 
 ## Updating wgpu
 

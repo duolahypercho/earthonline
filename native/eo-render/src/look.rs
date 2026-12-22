@@ -9209,6 +9209,7 @@ impl LookGpu {
                 self.options.shadow_slope_bias || self.options.z_stabilize);
         }
         queue.write_buffer(&self.look_buf, 0, bytemuck::bytes_of(&u));
+        crate::uniform_dump::note("look", bytemuck::bytes_of(&u));
         // `--photo-finish`: the photo pass's frame (the camera's ISO from the scene's light, the noise's seed, the lens).
         if let (Some(p), true) = (&self.photo, self.options.photo_finish > 0) {
             let (lamps, dome) = terms.map(|t| (t.lamps_on, t.weather.profile.brightness)).unwrap_or((0.0, 1.0));

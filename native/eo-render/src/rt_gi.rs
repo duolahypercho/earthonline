@@ -1014,6 +1014,7 @@ impl RtGi {
             st.last_history = Some((tr.prev_cam[3] > 1.5, prior));
         }
         self.queue.write_buffer(&self.trace_buf, 0, bytemuck::bytes_of(&tr));
+        crate::uniform_dump::note("rt-gi", bytemuck::bytes_of(&tr));
         let p = (st.frame % 2) as usize;
         let t = st.targets.as_mut().unwrap();
         let groups = (size.0.div_ceil(8), size.1.div_ceil(8));
