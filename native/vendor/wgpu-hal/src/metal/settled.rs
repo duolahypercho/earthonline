@@ -59,8 +59,10 @@ static MISSES: AtomicU32 = AtomicU32::new(24);
 /// Milliseconds a word must have kept its value if it ever held something other than a whole
 /// number (a camera or a fade at rest is no switch).
 const MIXED_MS: u32 = 20_000;
-/// Milliseconds between two variants of one pipeline, and after a try with nothing to build in.
+/// Milliseconds between two variants of one pipeline.
 const NEXT_MS: u32 = 4_000;
+/// The longest wait after a try with nothing to build in: the first is as long as a whole number
+/// has to hold, and each one after it twice as long.
 const BARE_MS: u32 = 10_000;
 /// Milliseconds a variant that left is kept: command buffers do not retain it, and one may wait
 /// for a long time behind a GPU that is stuck.
@@ -514,6 +516,8 @@ struct Inner<P> {
     /// Those that left, and when.
     left: Vec<(u32, Arc<Variant<P>>)>,
     built: u32,
+    /// Tries since the last variant that found nothing to build in.
+    bare: u32,
     /// When a variant with more values can be built, though one fits.
     again: Option<u32>,
 }
@@ -574,6 +578,7 @@ impl<K: Kind> Twins<K> {
                 variants: Vec::new(),
                 left: Vec::new(),
                 built: 0,
+                bare: 0,
                 again: None,
             }),
         }))
@@ -649,6 +654,7 @@ impl<K: Kind> Twins<K> {
                 }
                 inner.variants.insert(0, Arc::new(variant));
                 inner.built += 1;
+                inner.bare = 0;
                 let now = now_ms();
                 inner.left.retain(|(when, _)| now.wrapping_sub(*when) < LEFT_MS);
                 while inner.variants.len() > KEEP {
@@ -662,7 +668,10 @@ impl<K: Kind> Twins<K> {
             // Nothing it reads is settled now: look again later.
             Ok(None) => {
                 add(&count::bare, 1);
-                Some(BARE_MS)
+                let mut inner = self.inner.lock();
+                let wait = HOLD_MS.load(Ordering::Relaxed).saturating_mul(1 << inner.bare.min(16));
+                inner.bare += 1;
+                Some(wait.min(BARE_MS))
             }
             Err(e) => {
                 add(&count::failed, 1);

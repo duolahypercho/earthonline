@@ -292,8 +292,8 @@ fn values_that_never_changed_are_built_in_later() {
     assert!(second.reads - first.reads > first.reads - start.reads);
     assert_eq!(bits(&job.run(&bind)), bits(&general));
     words[FLAGS + 3] = 0.75f32.to_bits();
-    ctx.queue.write_buffer(&uniform, 0, bytemuck::cast_slice(&words));
     let before = hal::settled_uniforms();
+    ctx.queue.write_buffer(&uniform, 0, bytemuck::cast_slice(&words));
     let got = job.run(&bind);
     assert_eq!((got[3], got[4]), (0.75, 0.75));
     assert_eq!(bits(&got[8..]), bits(&general[8..]));
