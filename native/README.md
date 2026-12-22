@@ -2152,7 +2152,7 @@ affect the numbers.
   frames. It replaces the split draw. Glass, cut-out leaves and views without
   the G-buffer still count in their shaders, as does a device with no room for
   the attachment. `--no-vt-visible-feedback` (default) restores those counters.
-* `--local-ray-structures` builds each traced body, building, street and tree
+* `--local-ray-structures` builds each traced body, grove and moving leaf
   round a whole-metre origin near its centre, and the instance puts it back.
   Far from the map origin a dense body stored in world coordinates makes
   single rays take milliseconds. The vertex buffers stay in world space, so
@@ -2571,7 +2571,7 @@ online, and crate-level kill switches.
 | Kit walls on slopes (opt-in) | `--kit-wall-datum` anchors trim, age-model runoff and scanned leak bands to the kit floor. Damp follows the ambient ground estimate (8 m cells) where valid and falls back to the floor. `--no-kit-wall-datum` restores the shared height. Used by `--age-model`, `--trim-sheets` or `--decals-by-cause`. Scanned leaks also need CC0 decals. |
 | Virtual paving feedback (opt-in) | `--vt-paving-feedback` resolves each active paving chart once per tap and shares the requested pages across its three PBR maps. Height marches keep their independent samples. This reduces the weight of surviving charts relative to other page requests. `--no-vt-paving-feedback` restores per-map feedback. |
 | Visible page requests (opt-in) | `--vt-visible-feedback` takes virtual texture page requests from visible opaque pixels, one lookup per pixel and frame, and judges demand over eight frames. The opaque G-buffer shaders then write no buffer. Pages wanted only by hidden surfaces are no longer requested. It needs `--virtual-texturing`, a traced G-buffer and room for one more colour attachment, and takes the place of `--vt-split-feedback`. `--no-vt-visible-feedback` restores the counters in the shaders. |
-| Local ray structures (opt-in) | `--local-ray-structures` builds every traced mesh round its own whole-metre origin and places it with its instance. Rays hit the same triangles. Hits on bodies are the same to the last bit. Distances to large static pieces can differ by float rounding. `--no-local-ray-structures` builds them in world coordinates. |
+| Local ray structures (opt-in) | `--local-ray-structures` builds every traced body, grove and moving leaf round its own whole-metre origin and places it with its instance. Rays return the same hits. Streets and buildings stay in world coordinates. `--no-local-ray-structures` builds everything there. |
 | Strand core skip (opt-in) | `--strand-core-skip` leaves out the opaque core draw of a measured scalp while every strand is too thin to pass its alpha test. The picture stays the same. `--no-strand-core-skip` (default) always draws it. |
 | City depth first (opt-in) | `--city-depth-first` draws the opaque city's depth before its materials, so hidden surfaces are not shaded. The picture stays the same. It needs a traced G-buffer, the city's classes, one sample per pixel and, with `--virtual-texturing`, `--vt-visible-feedback`. `--no-city-depth-first` (default) restores the single draw. |
 | Street asphalt grain (opt-in) | `--street-asphalt-detail` selects the shared worn-asphalt grain for the 4K street base and its repairs. It requires `--asphalt-cracks`, `--detail-layer` and the 4K street base. The underlying scan and virtual page requests stay the same. `--no-street-asphalt-detail` restores the prior detail selection. |

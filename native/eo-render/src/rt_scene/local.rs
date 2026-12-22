@@ -1,11 +1,16 @@
-//! `--local-ray-structures`: each traced mesh is built round its own origin.
+//! `--local-ray-structures`: each traced body, grove and moving leaf is built
+//! round its own origin.
 //!
-//! Bodies, streets and buildings keep world positions in their vertex
-//! buffers. Built as they are, a dense body a kilometre from the map origin
-//! makes some single rays take milliseconds: the same body built round its
-//! own origin takes microseconds and returns the same hits. Here the build
-//! subtracts a whole-metre origin and the instance puts it back, so the
-//! vertex buffers, and every shader that reads them, stay in world space.
+//! They keep world positions in their vertex buffers. Built as they are, a
+//! dense body a kilometre from the map origin makes some single rays take
+//! milliseconds: the same body built round its own origin takes microseconds
+//! and returns the same hits. Here the build subtracts a whole-metre origin
+//! and the instance puts it back, so the vertex buffers, and every shader
+//! that reads them, stay in world space.
+//!
+//! Streets and buildings stay where they are. In the street scene moving them
+//! too saved nothing measurable, and it can round a distance. The lab's
+//! `rt_local` still can, to compare.
 //!
 //! Whole metres subtract from these positions without rounding when the
 //! result is no larger than the position. Large pieces that reach across the
@@ -73,9 +78,9 @@ const MOVING: u32 = 1;
 /// Streets and buildings, built once.
 const STATIC: u32 = 2;
 
-/// The lab can put a group's origins back at the map's, to compare in one game.
+/// The groups built round their own origins. The lab can change them, to compare in one game.
 fn live(group: u32) -> bool {
-    on() && crate::lab::toggle_u32("rt_local", MOVING | STATIC) & group != 0
+    on() && crate::lab::toggle_u32("rt_local", MOVING) & group != 0
 }
 
 /// The flags of a structure whose build takes a transform.
