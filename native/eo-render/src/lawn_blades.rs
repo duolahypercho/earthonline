@@ -42,6 +42,7 @@ mod pages;
 pub mod sward; // (`--turf-sward`) the mown sward over the mapped lawns, and the lawn material's reuse API
 #[path = "lawn_blades_cache.rs"]
 pub mod cache; // the lawn's chunks on disk (`--no-lawn-blades-cache`)
+pub mod depth_first; // (`--lawn-depth-first`) the blades' depth before their colour
 
 use crate::camera::{Camera, frustum_planes};
 use crate::look::LookGpu;
@@ -2655,6 +2656,8 @@ pub struct LawnBladesGpu {
     draw_bg: wgpu::BindGroup,
     data_bg: wgpu::BindGroup,
     draw_pipe: wgpu::RenderPipeline,
+    /// (`--lawn-depth-first`) the colour pipeline the depth draw goes before, and the depth draw.
+    depth: Option<(wgpu::RenderPipeline, wgpu::RenderPipeline)>,
     /// (the resident lab) the draw pipeline's builder, kept.
     lab_draw: Option<Box<dyn Fn() -> wgpu::RenderPipeline + Send + Sync>>,
     device: wgpu::Device,
@@ -2783,10 +2786,21 @@ fn draw_setup(
         storage: objects_buf.size() + materials_buf.size() + probe_sh.size() }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum First {
+    /// No depth draw: the module as it is.
+    Never,
+    /// The colour draw, from the module that also holds the depth draw.
+    Colour,
+    Depth,
+}
+
 fn blade_pipeline(
     d: &wgpu::Device, draw_layout: &wgpu::PipelineLayout, shape: pages::Shape,
     paged: bool, sample_count: u32, debug_ids: bool,
     receiver: Option<(String, Vec<Option<wgpu::ColorTargetState>>)>,
+    // (`--lawn-depth-first`) the colour draw beside a depth draw, or that depth draw
+    first: First,
 ) -> impl Fn() -> wgpu::RenderPipeline + Send + Sync + 'static + use<> {
     let (d, draw_layout) = (d.clone(), draw_layout.clone());
     move || {
@@ -2795,14 +2809,19 @@ fn blade_pipeline(
             label: Some("lawn_blades_draw.wgsl"),
             source: wgpu::ShaderSource::Wgsl(match &receiver {
                 Some((src, _)) => std::borrow::Cow::Borrowed(src.as_str()),
-                None => (if paged { shape.source(draw_wgsl()) } else { draw_wgsl() }).into(),
+                None => {
+                    let src = if paged { shape.source(draw_wgsl()) } else { draw_wgsl() };
+                    if first == First::Never { src.into() } else { depth_first::source(&src).into() }
+                }
             }),
         });
         let color = wgpu::ColorTargetState { format: crate::look::HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL };
         let ids = wgpu::ColorTargetState { format: IDS_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL };
         let targets_ids = [Some(color.clone()), Some(ids)];
         let targets = [Some(color)];
-        let fs_entry = if receiver.is_some() { "lawn_rtg" } else if debug_ids { "lawn_fs_ids" } else { "lawn_fs" };
+        let solid = first == First::Depth;
+        let fs_entry = if solid { depth_first::FRAGMENT } else if receiver.is_some() { "lawn_rtg" } else if debug_ids { "lawn_fs_ids" } else { "lawn_fs" };
+        let silent = [Some(wgpu::ColorTargetState { format: crate::look::HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::empty() })];
         d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("lb-draw"),
             layout: Some(&draw_layout),
@@ -2818,14 +2837,14 @@ fn blade_pipeline(
                 depth_write_enabled: Some(true),
                 depth_compare: Some(wgpu::CompareFunction::Greater),
                 stencil: Default::default(),
-                bias: Default::default(),
+                bias: if solid { crate::city_solid::BIAS } else { Default::default() },
             }),
             multisample: wgpu::MultisampleState { count: sample_count, ..Default::default() },
             fragment: Some(wgpu::FragmentState {
                 module: &draw_mod,
                 entry_point: Some(fs_entry),
                 compilation_options: Default::default(),
-                targets: if let Some((_, rt)) = &receiver { rt } else if debug_ids { &targets_ids } else { &targets },
+                targets: if solid { &silent } else if let Some((_, rt)) = &receiver { rt } else if debug_ids { &targets_ids } else { &targets },
             }),
             multiview_mask: None,
             cache: None,
@@ -3041,8 +3060,11 @@ impl LawnBladesGpu {
         let pages = pages::GrassPages::new(d, shape, &tufts_buf, &args, &draw_bgl, main_bgl, &data_bgl, &hzb_bgl, sample_count == 1 && !debug_ids);
         let paged = pages.is_some();
         // (the resident lab keeps this builder to build the draw again from other shaders)
-        let build_draw = blade_pipeline(d,&draw_layout,shape,paged,sample_count,debug_ids,None);
+        let first = !debug_ids && depth_first::wanted();
+        let build_draw = blade_pipeline(d,&draw_layout,shape,paged,sample_count,debug_ids,None,if first { First::Colour } else { First::Never });
         let draw_pipe = build_draw();
+        // Kept with the colour pipeline it goes before: another one (the lab's) draws alone.
+        let depth = first.then(|| (draw_pipe.clone(), blade_pipeline(d,&draw_layout,shape,paged,sample_count,debug_ids,None,First::Depth)()));
         let lab_draw: Option<Box<dyn Fn() -> wgpu::RenderPipeline + Send + Sync>> = crate::lab::enabled().then(|| Box::new(build_draw) as _);
 
         let bytes = [&grid_buf, &verts_buf, &mask_buf, &ov_slots_buf, &ov_data_buf, &wall_mask_buf, &trees_buf, &tufts_buf, &indices, &args, &params, &frame, &bend_buf]
@@ -3077,6 +3099,7 @@ impl LawnBladesGpu {
             draw_bg,
             data_bg,
             draw_pipe,
+            depth,
             lab_draw,
             device: d.clone(),
             draw_layout,
@@ -3363,11 +3386,25 @@ impl LawnBladesGpu {
         pass.dispatch_workgroups(TOTAL_CANDIDATES.div_ceil(64), 1, 1);
     }
 
+    /// (`--lawn-depth-first`) The blades' depth, before `draw`: the same list and groups.
+    pub(crate) fn draw_depth_first(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu) {
+        let Some((_, depth)) = self.depth.as_ref().filter(|(colour, _)| *colour == self.draw_pipe && depth_first::drawing()) else { return };
+        if self.active.load(Ordering::Relaxed) {
+            self.issue(pass, look, depth);
+            depth_first::DRAWS.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu) -> bool {
         if !self.active.load(Ordering::Relaxed) {
             return false;
         }
-        pass.set_pipeline(&self.draw_pipe);
+        self.issue(pass, look, &self.draw_pipe);
+        true
+    }
+
+    fn issue(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu, pipeline: &wgpu::RenderPipeline) {
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &self.draw_bg, &[]);
         look.bind_main(pass);
         pass.set_bind_group(2, &self.data_bg, &[]);
@@ -3377,7 +3414,6 @@ impl LawnBladesGpu {
             pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
             pass.draw_indexed_indirect(&self.args, 0);
         }
-        true
     }
 
     fn init_velocity(&self) -> Option<wgpu::RenderPipeline> {

@@ -208,7 +208,7 @@ impl Blades {
             });
             let receiver = (receiver_source()?, crate::rt_composite::receiver_targets());
             let draw = blade_pipeline(d, &setup.draw_layout, pages::Shape::Clump, false,
-                r.sample_count, r.debug_ids, Some(receiver))();
+                r.sample_count, r.debug_ids, Some(receiver), super::First::Never)();
             Pipelines { roots, draw }
         };
         let bytes = setup.storage + bins.size() + tufts.size() + indices.size()

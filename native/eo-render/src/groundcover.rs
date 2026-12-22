@@ -551,6 +551,8 @@ impl GroundCover {
             drew = true;
         }
         if let Some(l) = self.lawn() {
+            // (`--lawn-depth-first`) outside the sample: its count stays the colour draw's
+            l.draw_depth_first(pass, look);
             drew |= match sample {
                 Some(g) => g.draw(GrassSample::LAWN, pass, |p| l.draw(p, look)),
                 None => l.draw(pass, look),

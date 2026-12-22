@@ -73,6 +73,7 @@ mod metal_bindings;
 mod metal_panel;
 mod rt_gi;
 mod lab_rebuild; // the resident lab: traced passes rebuilt in place
+mod rest_draws; // (`--lawn-depth-first`, `--rest-far-last`)
 mod rt_spike;
 mod shader_features;
 mod shop_fronts;

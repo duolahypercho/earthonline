@@ -54,6 +54,7 @@ pub mod surface_ranges; // (SU1) the surface validator: drawn pavement albedos a
 pub mod cc0; // the CC0 scanned sets
 pub mod virtual_texture;
 pub mod city_solid; // (`--city-depth-first`)
+pub mod rest_order; // (`--rest-far-last`)
 pub mod cc0_decals; // street wear decals
 pub mod devlog; // unified runtime DevLogs mode (`--devlogs` / `EO_DEVLOGS` / F9 / UI toggle)
 pub mod drs; // (`--dynamic-res`) zero-allocation closed-loop dynamic resolution controller
@@ -5383,20 +5384,27 @@ impl Renderer {
                     pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
                 }
                 if std::ptr::eq(pipeline, active_blend) {
-                    if !ug.no_sky_portal
-                        && on(0)
-                        && let Some(h) = self.hlod.get()
-                    {
-                        // the far layer after the opaque city (the late pass with occlusion), before the sky.
-                        h.draw(&mut pass, fb.map(|m| m.hlod.unwrap_or(0))); // (the bounded draws: its bound)
-                        pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
-                        pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
-                    }
-                    if !ug.no_sky_portal
-                        && on(1)
-                        && let Some(t) = self.hlod_trees.get()
-                    {
-                        t.draw(&mut pass, fb.map(|m| m.trees.unwrap_or(0))); // stage 4, the distant trees (the bounded draws: their bound)
+                    let draw_far = |pass: &mut wgpu::RenderPass<'_>| {
+                        if !ug.no_sky_portal
+                            && on(0)
+                            && let Some(h) = self.hlod.get()
+                        {
+                            // the far layer after the opaque city (the late pass with occlusion), before the sky.
+                            h.draw(pass, fb.map(|m| m.hlod.unwrap_or(0))); // (the bounded draws: its bound)
+                            pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
+                            pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
+                        }
+                        if !ug.no_sky_portal
+                            && on(1)
+                            && let Some(t) = self.hlod_trees.get()
+                        {
+                            t.draw(pass, fb.map(|m| m.trees.unwrap_or(0))); // stage 4, the distant trees (the bounded draws: their bound)
+                        }
+                    };
+                    // (`--rest-far-last`; rest_order.rs) behind the near things' depth
+                    let mut far_late = part != CityPart::Opaque && rest_order::far_last();
+                    if !far_late {
+                        draw_far(&mut pass);
                     }
                     if on(2)
                         && let Some(p) = self.props.get()
@@ -5417,6 +5425,13 @@ impl Renderer {
                         && let Some(ocean) = self.ocean_life.get()
                         && ocean.draw(&mut pass, &self.look)
                     {
+                        // (its sediment blends over what is there)
+                        if far_late {
+                            pass.set_bind_group(0, &draw_bg, &[]);
+                            self.look.bind_main(&mut pass);
+                            draw_far(&mut pass);
+                            far_late = false;
+                        }
                         pass.set_bind_group(0, &draw_bg, &[]);
                         pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
                         pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
@@ -5425,6 +5440,13 @@ impl Renderer {
                         // the ground cover after the props; the city buffers again if it bound its own.
                         pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
                         pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
+                    }
+                    if far_late {
+                        // The ground cover bound groups of its own.
+                        pass.set_bind_group(0, &draw_bg, &[]);
+                        self.look.bind_main(&mut pass);
+                        draw_far(&mut pass);
+                        rest_order::DRAWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     }
                     if on(5)
                         && let Some(a) = self.agents.get()
