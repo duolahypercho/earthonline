@@ -451,6 +451,36 @@ Metal buffer at the first command that needs one.
 With the queue's strict event sync on, every buffer is made at `begin_encoding` as
 before. Test: `cargo test --release -p eo-render --lib lazy_command_buffers`.
 
+## Indirect command buffers for multi-draws (off unless asked for)
+
+Metal has no multi-draw: `draw_indexed_indirect` is a CPU loop of one draw per
+slot, empty slots included. With `set_indirect_command_draws(true)` (eo-render
+`--icb-draws`), an indexed multi-draw of 64 slots or more is instead encoded by a
+compute kernel into an indirect command buffer and run with one
+`executeCommandsInBuffer`, the range being the GPU's (the last slot that draws,
+plus one). Draws and order are the loop's.
+
+- `src/metal/indirect_commands.rs` (new): the kernel, the pool of command
+  buffers, the textures and samplers last set on a render encoder, and `rewrite`,
+  which moves an entry function's direct texture and sampler parameters in
+  naga's MSL into one argument buffer (Metal refuses
+  `supportIndirectCommandBuffers` for a function that takes them directly).
+- `src/metal/device.rs`: each render pipeline is built a second time, rewritten
+  (`indirect_pipeline`; buffer index 22 of each stage holds the argument buffer,
+  and a layout that uses it gets no second build); samplers are made usable in
+  argument buffers.
+- `src/metal/command.rs`: `draw_indexed_indirect` takes the path;
+  `update_bind_group_state` notes textures and samplers; `set_render_pipeline`,
+  `end_render_pass`, `discard_encoding` and `end_encoding` keep its state.
+- `src/metal/mod.rs`: the kernel runs in a command buffer of its own
+  (`CommandBuffer::prelude`), committed just before the pass's. This relies on
+  wgpu-core recording each render pass into a fresh command buffer; a second
+  pass in one buffer keeps the loop.
+- `Cargo.toml`: objc2-metal's `MTLIndirectCommandBuffer` and
+  `MTLIndirectCommandEncoder` features.
+
+Test: `cargo test --release -p eo-render --lib icb_draws`.
+
 ## Updating wgpu
 
 On a wgpu upgrade, copy the new `wgpu-hal` release here, apply the same changes

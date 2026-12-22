@@ -34,6 +34,12 @@ mod early_tests;
 mod layer_output;
 // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): what every pass reads and writes.
 mod hazard_log;
+// Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md).
+mod indirect_commands;
+pub use indirect_commands::{
+    indirect_command_draws, set_indirect_command_draws, set_indirect_command_draws_active,
+    set_indirect_command_ray_draws,
+};
 // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): pipelines built on worker threads.
 mod pipeline_dump;
 mod pipeline_reuse;
@@ -431,6 +437,8 @@ struct AdapterShared {
     structure_order: structure_order::Order,
     /// Earth Online change: see `parallel_builds.rs`.
     scratch_ring: parallel_builds::Ring,
+    /// Earth Online change: `indirect_commands`' kernels and command buffers.
+    indirect: Arc<indirect_commands::Shared>,
 }
 
 #[cfg(send_sync)]
@@ -456,6 +464,7 @@ impl AdapterShared {
             kept: Default::default(),
             structure_order: Default::default(),
             scratch_ring: Default::default(),
+            indirect: Default::default(),
         }
     }
 
@@ -831,6 +840,16 @@ impl crate::Queue for Queue {
                 let Some(raw) = cmd_buffer.raw.as_ref() else {
                     continue;
                 };
+                // Earth Online change: the pass's indirect commands are encoded first.
+                if let Some(prelude) = &cmd_buffer.prelude {
+                    #[cfg(target_os = "macos")]
+                    frame_timing::observe(prelude, true);
+                    stuck::watch(prelude);
+                    prelude.commit();
+                    self.shared
+                        .command_buffer_created_not_submitted
+                        .fetch_sub(1, atomic::Ordering::AcqRel);
+                }
                 #[cfg(target_os = "macos")]
                 frame_timing::observe(raw, true);
                 stuck::watch(raw);
@@ -1439,6 +1458,8 @@ pub struct BuiltRenderPipeline {
     /// Earth Online change: the vertex buffers' strides, for `indirect_check.rs`.
     vertex_steps: Arc<[indirect_check::VertexStep]>,
     raw: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    /// Earth Online change: the build for `indirect_commands`.
+    indirect: Option<Arc<indirect_commands::IndirectPipeline>>,
     vs_info: Option<PipelineStageInfo>,
     fs_info: Option<PipelineStageInfo>,
     ts_info: Option<PipelineStageInfo>,
@@ -1624,6 +1645,16 @@ struct CommandState {
     settled: settled::Picker,
     /// Earth Online change: what the passes use (`hazard_log.rs`).
     hazards: hazard_log::Recorder,
+    /// Earth Online change: the pipeline the render pass has set, if it has an
+    /// indirect build (with that pipeline's direct state, set again after).
+    indirect_pipeline: Option<(
+        Arc<indirect_commands::IndirectPipeline>,
+        Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    )>,
+    indirect: indirect_commands::Pass,
+    /// Earth Online change: a settled variant is set in place of the pipeline
+    /// `indirect_pipeline` belongs to.
+    indirect_varied: bool,
 }
 
 // Any state in this struct that may be dirty after an abandoned encoding must
@@ -1658,6 +1689,8 @@ unsafe impl Sync for CommandEncoder {}
 pub struct CommandBuffer {
     /// Earth Online change: None for an encoding that made no Metal buffer.
     raw: Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>>,
+    /// Earth Online change: committed just before `raw` (`indirect_commands`).
+    prelude: Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>>,
     queue_shared: Arc<QueueShared>,
     /// Earth Online change: for `settled::submitted`.
     settled: settled::Taken,

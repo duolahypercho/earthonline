@@ -54,6 +54,7 @@ pub mod small_tiles; // (`--small-tiles`) passes whose work falls on few tiles
 mod same_look_tests; // a surface looks the same however its shader was compiled
 pub mod indirect_calls; // (`--no-indirect-validation`) who checks the arguments of indirect draws
 pub mod ao_chain; // (`--ao-chain`) the occlusion target's passes without their copies
+pub mod icb_draws; // (`--icb-draws`) multi-draws through Metal indirect command buffers
 pub mod micro_shadow; // (`--micro-shadow`) the material occlusion's shadow over the key light
 pub mod surface_ranges; // (SU1) the surface validator: drawn pavement albedos against measured classes
 pub mod cc0; // the CC0 scanned sets
@@ -537,6 +538,7 @@ impl GpuContext {
     pub fn new(instance: wgpu::Instance, surface: Option<&wgpu::Surface<'_>>, options: GpuOptions) -> Result<Self> {
         let _gpu_lease = gpu_turn::on_open()?; // EO_GPU_GATE / EO_GPU_LOCK_FILE: wait for this process's turn on the GPU
         pipeline_threads::observe_builds(); // each pipeline's build under the `shader` perf tag
+        icb_draws::device_made(); // (`--icb-draws`) before the first pipeline and sampler
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             force_fallback_adapter: false,

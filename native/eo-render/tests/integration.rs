@@ -23,6 +23,7 @@ mod cine_wet;
 mod cinematic_post;
 mod city_classes;
 mod city_solid; // (`--city-depth-first`)
+mod icb_draws; // (`--icb-draws`)
 mod clouds;
 mod cmaa2_ssaa;
 mod const_tables; // (the city shader's tables read in place)
