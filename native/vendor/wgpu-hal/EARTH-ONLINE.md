@@ -167,6 +167,14 @@ WGSL text (`pipeline_threads::module`) so the parse is skipped too. Test:
 `cargo test --release -p eo-render --features disk-shaders --test integration
 -- lab_rebuild::an_unchanged_pipeline_is_reused_and_a_changed_one_is_not`.
 
+## The transform of a ray structure's build
+
+`BlasTriangleGeometry::transform_buffer` holds three rows of four floats by
+wgpu's own description, but upstream never tells Metal, which then reads four
+columns of three. `src/metal/conv.rs` sets the row-major layout (macOS 15 and
+later, the first with that property). `--local-ray-structures` is the only
+user. Test: `cargo test --release -p eo-render --lib rt_scene::local`.
+
 ## Updating wgpu
 
 On a wgpu upgrade, copy the new `wgpu-hal` release here, apply the same changes

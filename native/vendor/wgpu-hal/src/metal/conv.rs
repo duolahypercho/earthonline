@@ -1,4 +1,4 @@
-use objc2::rc::Retained;
+use objc2::{available, rc::Retained};
 use objc2_foundation::{NSArray, NSRange};
 use objc2_metal::{
     MTLAccelerationStructureBoundingBoxGeometryDescriptor, MTLAccelerationStructureDescriptor,
@@ -6,7 +6,7 @@ use objc2_metal::{
     MTLAccelerationStructureTriangleGeometryDescriptor, MTLAccelerationStructureUsage,
     MTLAttributeFormat, MTLBlendFactor, MTLBlendOperation, MTLBlitOption, MTLClearColor,
     MTLColorWriteMask, MTLCompareFunction, MTLCullMode, MTLIndexType,
-    MTLInstanceAccelerationStructureDescriptor, MTLOrigin,
+    MTLInstanceAccelerationStructureDescriptor, MTLMatrixLayout, MTLOrigin,
     MTLPrimitiveAccelerationStructureDescriptor, MTLPrimitiveTopologyClass, MTLPrimitiveType,
     MTLRenderStages, MTLResourceUsage, MTLSamplerAddressMode, MTLSamplerBorderColor,
     MTLSamplerMinMagFilter, MTLSize, MTLStencilOperation, MTLStoreAction, MTLTextureType,
@@ -428,6 +428,11 @@ pub fn map_acceleration_structure_descriptor<'a>(
                             descriptor.setTransformationMatrixBuffer(Some(&transform.buffer.raw));
                             descriptor
                                 .setTransformationMatrixBufferOffset(transform.offset as usize);
+                        }
+                        // Earth Online change: wgpu documents three rows of four, and
+                        // Metal reads four columns of three unless told.
+                        if available!(macos = 15.0, ios = 18.0, tvos = 18.0, visionos = 2.0) {
+                            descriptor.setTransformationMatrixLayout(MTLMatrixLayout::RowMajor);
                         }
                     }
                     descriptor.setOpaque(
