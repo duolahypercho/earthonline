@@ -219,6 +219,8 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--order-ray-structures".into(), "--no-order-ray-structures".into()));
     registered.insert(("--merge-caster-passes".into(), "--no-merge-caster-passes".into()));
     registered.insert(("--settled-uniforms".into(), "--no-settled-uniforms".into()));
+    registered.insert(("--ao-chain".into(), "--no-ao-chain".into()));
+    registered.insert(("--post-mrt".into(), "--no-post-mrt".into()));
     registered.insert(("--glass-early-tests".into(), "--no-glass-early-tests".into()));
     registered.insert(("--cutout-early-tests".into(), "--no-cutout-early-tests".into()));
     registered.insert(("--strand-core-skip".into(), "--no-strand-core-skip".into()));
