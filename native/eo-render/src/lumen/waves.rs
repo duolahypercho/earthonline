@@ -25,15 +25,27 @@ const QUERY: &str = "let h = rt_hit(o, d, 0.0, rt.fwd.w);";
 /// The first line of the screen's candidate, where the launch has one.
 const SCREEN: &str = "    if (need_hw) {\n        let candidate = lumen_trace_screen(";
 
-pub(super) fn once(source: &str, old: &str) -> usize {
+pub(crate) fn once(source: &str, old: &str) -> usize {
     assert_eq!(source.matches(old).count(), 1, "ray wave boundary: {old}");
     source.find(old).expect("counted")
 }
 
 /// The end of the function that begins at `header`.
-pub(super) fn function_end(source: &str, header: &str) -> usize {
+pub(crate) fn function_end(source: &str, header: &str) -> usize {
     let at = once(source, header);
     at + source[at..].find("\n}\n").expect("function end") + 3
+}
+
+/// The end of the block whose first line begins at `from`.
+pub(crate) fn block_end(source: &str, from: usize) -> usize {
+    let (mut at, mut depth) = (from, 0i32);
+    for line in source[from..].split_inclusive('\n') {
+        let code = line.split_once("//").map_or(line, |(code, _)| code);
+        depth += code.matches('{').count() as i32 - code.matches('}').count() as i32;
+        at += line.len();
+        if depth == 0 { return at; }
+    }
+    panic!("ray wave block has no end");
 }
 
 /// Stored radiance in place of the screen's candidate.
@@ -247,7 +259,7 @@ pub(super) fn storage(binding: u32) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-pub(super) fn layout(d: &wgpu::Device, outputs: &[wgpu::BindGroupLayoutEntry], buffers: &[u32]) -> wgpu::BindGroupLayout {
+pub(crate) fn layout(d: &wgpu::Device, outputs: &[wgpu::BindGroupLayoutEntry], buffers: &[u32]) -> wgpu::BindGroupLayout {
     let mut entries = outputs.to_vec();
     entries.extend(buffers.iter().copied().map(storage));
     d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("Lumen ray waves"), entries: &entries })
@@ -291,7 +303,7 @@ impl Shared<'_> {
     }
 }
 
-pub(super) fn buffer(d: &wgpu::Device, label: &str, size: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
+pub(crate) fn buffer(d: &wgpu::Device, label: &str, size: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
     d.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false })
 }
 

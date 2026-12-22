@@ -8,6 +8,8 @@ pub const FALLBACK_LIST_SWITCHES: [&str; 2] = ["--lumen-fallback-list", "--no-lu
 const FALLBACK_LIST_TOGGLE: &str = "lumen_fallback_list";
 pub const HIT_CACHE_SWITCHES: [&str; 2] = ["--lumen-hit-cache", "--no-lumen-hit-cache"];
 const HIT_CACHE_TOGGLE: &str = "lumen_hit_cache";
+pub const REFLECT_WAVES_SWITCHES: [&str; 2] = ["--reflect-waves", "--no-reflect-waves"];
+const REFLECT_WAVES_TOGGLE: &str = "reflect_waves";
 
 fn selected(pair: [&str; 2], args: &[String]) -> bool {
     args.iter().rev().find_map(|a| pair.contains(&a.as_str()).then(|| a == pair[0])).unwrap_or(false)
@@ -51,6 +53,10 @@ impl Experiment {
 
     pub(crate) fn fallback_list() -> Self {
         Self::new(FALLBACK_LIST_SWITCHES, FALLBACK_LIST_TOGGLE)
+    }
+
+    pub(crate) fn reflect_waves() -> Self {
+        Self::new(REFLECT_WAVES_SWITCHES, REFLECT_WAVES_TOGGLE)
     }
 
     /// This one changes the picture a little. Tests name it on its own.
@@ -127,7 +133,7 @@ fn hoist(source: &mut String, statement: &str, held: &str, name: &str) {
 
 #[cfg(test)]
 #[path = "speed_tests.rs"]
-mod gpu;
+pub(crate) mod gpu;
 
 #[cfg(test)]
 mod tests {
@@ -188,5 +194,9 @@ mod tests {
         assert!(!selected(HIT_CACHE_SWITCHES, &["--ray-waves".into()]));
         assert!(selected(HIT_CACHE_SWITCHES, &[off.clone(), on.clone()]));
         assert!(!selected(HIT_CACHE_SWITCHES, &[on, off]));
+        let [on, off] = REFLECT_WAVES_SWITCHES.map(str::to_owned);
+        assert!(!selected(REFLECT_WAVES_SWITCHES, &["--ray-waves".into()]));
+        assert!(selected(REFLECT_WAVES_SWITCHES, &[off.clone(), on.clone()]));
+        assert!(!selected(REFLECT_WAVES_SWITCHES, &[on, off]));
     }
 }

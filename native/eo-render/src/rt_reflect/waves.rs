@@ -1,0 +1,206 @@
+//! `--reflect-waves`: the opaque receivers' reflection rays in stages. The
+//! first kernel samples the lobe, asks the screen, walks the structure and
+//! stores each committed intersection; two more light what was hit and what was
+//! missed. Water, lakes and glass keep the one kernel, over a list of their own.
+//! Every kernel is the text of `rr_trace`, so the rays, their light and the
+//! targets stay the same.
+use crate::lab::{leaves_out, part};
+use crate::rt_gi::lumen::speed::Experiment;
+use crate::rt_gi::lumen::waves::{Shared, block_end, buffer, function_end, layout, once, ray_bytes};
+use crate::rt_waves::{Counts, split_query, swap};
+use wgpu::util::DeviceExt;
+
+const LIST: u32 = 22;
+const GROUPS: u32 = 23;
+const RAYS: u32 = 24;
+const MATRICES: u32 = 25;
+const REST: u32 = 26;
+
+const ENTRY: &str = "@compute @workgroup_size(8, 8)\nfn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {\n";
+const CLEAR: &str = "    textureStore(lr_write, hp, vec4f(0.));\n";
+const OPAQUE: &str = "    let lumen_opaque = gc.a >= 0. && gn.a < RR_GLASS_ALPHA;\n";
+const SAMPLE: &str = "        ray = lr_ray(v, n, rough, gid.xy);\n";
+/// The block that keeps the sample for the resolve and asks the screen.
+const KEPT: &str = "    if (lumen_opaque) {\n        textureStore(lr_write, hp, ray);\n";
+const QUERY: &str = "        let hit = rt_hit(o, l, 0.0, trace_reach);\n";
+
+/// The parts of waves.wgsl that every kernel has, that the ray kernel adds and
+/// that the lighting kernels add.
+fn parts() -> [&'static str; 3] {
+    let (common, more) = crate::wgsl!("waves.wgsl").split_once("// wave:rays\n").expect("reflection wave parts");
+    let (rays, light) = more.split_once("// wave:light\n").expect("reflection wave parts");
+    [common, rays, light]
+}
+
+/// The kernel over the 8x8 tiles that stores the opaque receivers' rays and
+/// lists the others.
+fn rays(source: &str) -> String {
+    let mut s = source.to_owned();
+    swap(&mut s, OPAQUE, "    if (!(gc.a >= 0. && gn.a < RR_GLASS_ALPHA)) { rw_leave(gid.xy); return; }\n    let lumen_opaque = true;\n");
+    let from = once(&s, QUERY);
+    let end = function_end(&s, ENTRY);
+    s.replace_range(from..end, "        rw_keep(gid.xy, o, l, trace_reach, ray);\n    }\n}\n");
+    let [common, rays, _] = parts();
+    split_query(s + common + rays)
+}
+
+/// `rr_trace` over a list: `count` receivers, each named by `item`.
+fn listed(source: &str, count: &str, item: &str, opaque: bool) -> String {
+    let mut s = source.to_owned();
+    swap(&mut s, ENTRY, &format!(
+        "@compute @workgroup_size(64)
+fn rr_trace(@builtin(global_invocation_id) rw_item: vec3<u32>) {{
+    if (rw_item.x >= atomicLoad(&rw_list.{count})) {{ return; }}
+    let gid = rw_receiver({item});
+"
+    ));
+    swap(&mut s, OPAQUE, &format!("    let lumen_opaque = {opaque};\n"));
+    s
+}
+
+/// The light of the listed hits, or of the listed misses.
+fn light(source: &str, misses: bool) -> String {
+    let (count, at, hit) = if misses {
+        ("misses", "arrayLength(&rw_list.items) - 1u - rw_item.x", "rw_missed(trace_reach)")
+    } else {
+        ("hits", "rw_item.x", "rt_hit_shade(rw_kept(rw_item.x), o, l, 0.0, trace_reach, false, 0.0)")
+    };
+    let mut s = listed(source, count, &format!("rw_list.items[{at}]"), true);
+    swap(&mut s, CLEAR, "");
+    swap(&mut s, SAMPLE, &format!("        ray = rw_rays[{at}].dir;\n"));
+    let from = once(&s, KEPT);
+    let end = block_end(&s, from);
+    s.replace_range(from..end, "");
+    swap(&mut s, QUERY, &format!("        let hit = {hit};\n"));
+    let [common, _, light] = parts();
+    split_query(s + common + light)
+}
+
+/// The one kernel over the receivers that `rays` left.
+fn rest(source: &str) -> String {
+    split_query(listed(source, "rest", "rw_rest[rw_item.x]", false) + parts()[0])
+}
+
+pub(super) struct Waves {
+    experiment: Experiment,
+    /// Of the ray kernel and of the others, which may not bind the arguments
+    /// of their own dispatch.
+    layouts: [wgpu::BindGroupLayout; 2],
+    rays: wgpu::ComputePipeline,
+    /// Over the hits, the misses and the rest.
+    listed: [wgpu::ComputePipeline; 3],
+}
+
+pub(super) struct Targets {
+    list: wgpu::Buffer,
+    #[cfg(test)]
+    rays: wgpu::Buffer,
+    groups: wgpu::Buffer,
+    reset: wgpu::Buffer,
+    /// Per parity of the outputs, of both layouts.
+    bind: [[wgpu::BindGroup; 2]; 2],
+    counts: Counts<3>,
+    pub bytes: u64,
+}
+
+impl Waves {
+    /// None where the launch does not name the waves or the pass lacks what
+    /// they are cut from: Lumen's reflections and a hit that can be stored.
+    /// `outputs` are the targets of `rr_trace`.
+    pub(super) fn new(d: &wgpu::Device, shared: &Shared<'_>, outputs: &[wgpu::BindGroupLayoutEntry], source: &str) -> Option<Self> {
+        let experiment = Experiment::reflect_waves();
+        if !(experiment.build() && super::lumen_opaque_enabled() && crate::rt_waves::storable()) { return None; }
+        let layouts = [&[LIST, GROUPS, RAYS, MATRICES, REST][..], &[LIST, RAYS, MATRICES, REST]]
+            .map(|buffers| layout(d, outputs, buffers));
+        let pipeline = |stage: usize, name: &str, source: String| shared.pipeline(d, &layouts[stage], name, "rr_trace", &source);
+        let rays = pipeline(0, "rt-reflect-rays", rays(source));
+        let listed = [
+            pipeline(1, "rt-reflect-hits", light(source, false)),
+            pipeline(1, "rt-reflect-misses", light(source, true)),
+            pipeline(1, "rt-reflect-rest", rest(source)),
+        ];
+        Some(Self { experiment, layouts, rays, listed })
+    }
+
+    pub(super) fn active(&self) -> bool { self.experiment.active() }
+
+    /// Room for one ray of every one of `receivers`, where this side runs the
+    /// waves. None where the device cannot hold or dispatch them.
+    pub(super) fn targets(&self, d: &wgpu::Device, receivers: (u32, u32), outputs: [[(u32, &wgpu::TextureView); 3]; 2]) -> Option<Targets> {
+        use wgpu::BufferUsages as U;
+        let count = u64::from(receivers.0) * u64::from(receivers.1);
+        if !self.active() || count.div_ceil(64) > u64::from(d.limits().max_compute_workgroups_per_dimension) { return None; }
+        let (held, matrices) = ray_bytes(&d.limits(), count)?;
+        let list = buffer(d, "rt-reflect-list", 12 + 4 * count, U::STORAGE | U::COPY_DST | U::COPY_SRC);
+        let groups = buffer(d, "rt-reflect-groups", 36, U::STORAGE | U::INDIRECT | U::COPY_DST);
+        let reset = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("rt-reflect-groups-reset"),
+            contents: bytemuck::cast_slice(&[0u32, 1, 1, 0, 1, 1, 0, 1, 1]),
+            usage: U::COPY_SRC,
+        });
+        let rays = buffer(d, "rt-reflect-rays", held, U::STORAGE | U::COPY_SRC);
+        let own = [
+            (LIST, &list),
+            (RAYS, &rays),
+            (MATRICES, &buffer(d, "rt-reflect-matrices", matrices, U::STORAGE)),
+            (REST, &buffer(d, "rt-reflect-rest", 4 * count, U::STORAGE)),
+            (GROUPS, &groups),
+        ];
+        let bind = outputs.map(|views| [0, 1].map(|stage: usize| {
+            let mut entries: Vec<_> = views.iter()
+                .map(|&(binding, view)| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(view) })
+                .collect();
+            entries.extend(own[..own.len() - stage].iter()
+                .map(|&(binding, buffer)| wgpu::BindGroupEntry { binding, resource: buffer.as_entire_binding() }));
+            d.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("rt-reflect-waves"), layout: &self.layouts[stage], entries: &entries,
+            })
+        }));
+        let bytes = own.iter().map(|(_, b)| b.size()).sum();
+        Some(Targets {
+            list,
+            #[cfg(test)]
+            rays,
+            groups,
+            reset,
+            bind,
+            counts: Counts::new(d),
+            bytes,
+        })
+    }
+
+    /// The four kernels, with groups 0, 1 and 3 already set, over `groups` tiles.
+    pub(super) fn dispatch(&self, pass: &mut wgpu::ComputePass<'_>, t: &Targets, parity: usize, groups: (u32, u32)) {
+        let [rays, listed] = &t.bind[parity];
+        pass.set_pipeline(&self.rays);
+        pass.set_bind_group(2, rays, &[]);
+        pass.dispatch_workgroups(groups.0, groups.1, 1);
+        // (measuring) the rays without their light
+        if leaves_out(part::REFLECT_LIGHT) { return; }
+        pass.set_bind_group(2, listed, &[]);
+        for (kernel, offset) in self.listed.iter().zip([0, 12, 24]) {
+            pass.set_pipeline(kernel);
+            pass.dispatch_workgroups_indirect(&t.groups, offset);
+        }
+    }
+}
+
+impl Targets {
+    /// Encode before the pass of `Waves::dispatch`.
+    pub(super) fn reset(&self, enc: &mut wgpu::CommandEncoder) {
+        enc.copy_buffer_to_buffer(&self.reset, 0, &self.groups, 0, 36);
+        enc.clear_buffer(&self.list, 0, Some(12));
+    }
+
+    /// How many rays of a recent frame hit and missed, and how many receivers
+    /// the one kernel kept. Encode after the pass of `Waves::dispatch`.
+    pub(super) fn observe(&self, enc: &mut wgpu::CommandEncoder) -> Option<[u32; 3]> {
+        self.counts.read(enc, &self.list, |[hits, misses, rest]| {
+            eprintln!("rt-reflect waves: {hits} hits, {misses} misses, {rest} receivers in the one kernel");
+        })
+    }
+}
+
+#[cfg(test)]
+#[path = "waves_tests.rs"]
+mod tests;

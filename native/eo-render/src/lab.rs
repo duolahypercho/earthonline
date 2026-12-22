@@ -77,6 +77,8 @@ pub(crate) mod part {
     pub const CAR_PROBES: u32 = 1 << 14;
     pub const SKY_PYRAMID: u32 = 1 << 15;
     pub const AO: u32 = 1 << 16;
+    /// The light of the reflection rays, with the rays traced (`--reflect-waves`).
+    pub const REFLECT_LIGHT: u32 = 1 << 17;
 }
 
 /// Whether this side leaves `part` out.

@@ -4,9 +4,9 @@
 use super::*;
 use crate::rt_scene::exact_tests::visibility::{Scene, scene_lit};
 
-const EYE: Vec3 = Vec3::new(1., 2., 4.);
+pub(crate) const EYE: Vec3 = Vec3::new(1., 2., 4.);
 
-fn look_uniform(vp: Mat4) -> Vec<f32> {
+pub(crate) fn look_uniform(vp: Mat4) -> Vec<f32> {
     let mut uniform = vec![0f32; look::LOOK_UNIFORM_BYTES / 4];
     uniform[0..4].copy_from_slice(&[0.4, 0.8, 0.4, 2.]);
     uniform[4..8].copy_from_slice(&[2., 1.8, 1.5, 1.]);
@@ -35,7 +35,7 @@ fn view_proj_rel_offset() -> usize {
         .expect("Look.view_proj_rel")
 }
 
-fn features() -> ShaderFeatures {
+pub(crate) fn features() -> ShaderFeatures {
     ShaderFeatures {
         rt_gi: true, rt_refine: true, surface_lighting: true, source_lighting: true, trace_authored: true,
         park_aaa: true, enclosed_light: true, ..ShaderFeatures::NONE
@@ -43,7 +43,7 @@ fn features() -> ShaderFeatures {
 }
 
 /// As play launches: without `--enclosed-light`.
-fn play_features() -> ShaderFeatures {
+pub(crate) fn play_features() -> ShaderFeatures {
     ShaderFeatures {
         radiance_cache: true, light_field: true, dynamic_lighting: true, interior_pbr: true,
         interior_volumes: true, supermarket: true, rt_interior_emitters: true, underwater_gi_atten: true,
@@ -77,7 +77,7 @@ fn kinds(bytes: &[u8]) -> [usize; 4] {
     count
 }
 
-fn read_buffer(ctx: &crate::GpuContext, buffer: &wgpu::Buffer) -> Vec<u8> {
+pub(crate) fn read_buffer(ctx: &crate::GpuContext, buffer: &wgpu::Buffer) -> Vec<u8> {
     let staging = ctx.device.create_buffer(&wgpu::BufferDescriptor {
         label: None, size: buffer.size(), mapped_at_creation: false,
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,

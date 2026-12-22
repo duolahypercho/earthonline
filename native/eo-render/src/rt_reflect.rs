@@ -19,12 +19,15 @@
 
 #[path = "lumen/reflection.rs"]
 mod reflection;
+mod waves;
+pub use crate::rt_gi::lumen::speed::REFLECT_WAVES_SWITCHES as WAVES_SWITCHES;
 pub use reflection::{HEMISPHERE_SWITCHES, lumen_reflections_enabled, set_lumen_reflections, with_lumen_reflections};
 pub const LUMEN_REFLECTION_SWITCH: &str = "--lumen-reflections";
 pub const NO_LUMEN_REFLECTION_SWITCH: &str = "--no-lumen-reflections";
 pub const LUMEN_REFLECTION_SWITCHES: [&str; 2] = [LUMEN_REFLECTION_SWITCH, NO_LUMEN_REFLECTION_SWITCH];
 use crate::lighting;
 use crate::rt_gi::lumen::screen;
+use crate::rt_gi::lumen::waves::Shared;
 use crate::rt_scene::RtScene;
 use glam::{Mat4, Vec3};
 use std::sync::Mutex;
@@ -116,6 +119,8 @@ pub struct RtReflectStats {
     pub glass_frames: u64,
     pub lumen_reflection_frames: u64,
     pub lumen_screen_trace_frames: u64,
+    /// (`--reflect-waves`) hits, misses and receivers left to the one kernel, of a recent frame.
+    pub waves: Option<[u32; 3]>,
     pub encode_ms_sum: f64,
     pub encode_ms_max: f64,
 }
@@ -126,6 +131,7 @@ impl RtReflectStats {
             "frames": self.frames, "traced_frames": self.traced_frames, "glass_frames": self.glass_frames,
             "lumen_reflection_frames":self.lumen_reflection_frames,
             "lumen_screen_trace_frames":self.lumen_screen_trace_frames,
+            "waves": self.waves.map(|[hits, misses, rest]| serde_json::json!({"hits": hits, "misses": misses, "rest": rest})),
             "encode_cpu_ms_mean": if self.frames > 0 { self.encode_ms_sum / self.frames as f64 } else { 0.0 },
             "encode_cpu_ms_max": self.encode_ms_max,
         })
@@ -164,6 +170,10 @@ struct Targets {
     glass_view: Option<wgpu::TextureView>,
     glass_bg: Option<wgpu::BindGroup>,
     trace: [wgpu::BindGroup; 2],
+    waves: Option<waves::Targets>,
+    /// What the trace writes for Lumen's resolve, per parity: radiance, geometry, direction.
+    #[cfg(test)]
+    sampled: Option<[[wgpu::TextureView; 3]; 2]>,
     resolve: Option<[wgpu::BindGroup; 2]>,
     temporal: [wgpu::BindGroup; 2],
     atrous: [Vec<wgpu::BindGroup>; 2],
@@ -235,6 +245,8 @@ pub struct RtReflect {
     bgl_temporal: wgpu::BindGroupLayout,
     bgl_atrous: wgpu::BindGroupLayout,
     trace: wgpu::ComputePipeline,
+    /// (`--reflect-waves`) in place of `trace`.
+    waves: Option<waves::Waves>,
     lumen: Option<(wgpu::BindGroupLayout, wgpu::ComputePipeline)>,
     hemisphere: bool,
     screen_fallback: Option<screen::Frame>,
@@ -453,7 +465,7 @@ impl RtReflect {
         let any_hit_source = crate::rt_near::build_cache().then(|| crate::rt_near::cache_any_hit(&source)).flatten();
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rt_reflect.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(source.into()),
+            source: wgpu::ShaderSource::Wgsl(source.as_str().into()),
         });
         let pipe_in = |module: &wgpu::ShaderModule, label: &str, bgl: &wgpu::BindGroupLayout| {
             let mut groups = vec![Some(scene.bind_group_layout()), Some(&bgl_frame), Some(bgl)];
@@ -465,6 +477,8 @@ impl RtReflect {
         };
         let pipe = |label: &str, bgl: &wgpu::BindGroupLayout| pipe_in(&module, label, bgl);
         let trace = pipe("rr_trace", &bgl_trace);
+        let shared = Shared { scene, frame: &bgl_frame, cache: cache.map(|c| c.sample_bind_group_layout()), cells: None };
+        let waves = waves::Waves::new(device, &shared, &trace_entries, &source);
         let lumen = resolve.map(|layout| {
             let pipeline = pipe("lr_resolve", &layout);
             (layout, pipeline)
@@ -497,6 +511,7 @@ impl RtReflect {
             bgl_temporal,
             bgl_atrous,
             trace,
+            waves,
             lumen,
             hemisphere,
             screen_fallback,
@@ -615,6 +630,9 @@ impl RtReflect {
             if let Some((rays, _, _)) = &lumen { entries.push(be(9, T(rays))); }
             bg(&self.bgl_trace, &entries)
         });
+        let waves = self.waves.as_ref().zip(lumen.as_ref()).and_then(|(waves, (rays, ..))| {
+            waves.targets(d, size, [0, 1].map(|p: usize| [(4, &cur), (5, &g[p]), (9, rays)]))
+        });
         let input = lumen.as_ref().map_or(&cur, |(_, radiance, _)| radiance);
         let temporal = [0, 1].map(|p| {
             bg(&self.bgl_temporal, &[be(0, T(input)), be(1, T(&g[p])), be(2, T(&g[1 - p])), be(3, T(&hist[1 - p])), be(8, T(&cnt[1 - p])), be(4, T(&hist[p])), be(5, T(&cnt[p]))])
@@ -631,9 +649,15 @@ impl RtReflect {
             v
         });
         let px = size.0 as u64 * size.1 as u64;
-        let bytes = px * (8 + 2 * 16 + 2 * 8 + 2 * 16 + 2 * 8 + 8 + 4) + glass_bytes + if lumen.is_some() { px * 24 } else { 0 };
+        let bytes = px * (8 + 2 * 16 + 2 * 8 + 2 * 16 + 2 * 8 + 8 + 4) + glass_bytes + if lumen.is_some() { px * 24 } else { 0 }
+            + waves.as_ref().map_or(0, |w| w.bytes);
+        #[cfg(test)]
+        let sampled = lumen.as_ref().map(|(rays, ..)| [0, 1].map(|p: usize| [cur.clone(), g[p].clone(), rays.clone()]));
         let resolve = lumen.map(|(_, _, groups)| groups);
-        Targets { size, full_size, out_view: out, z_view: z, glass_view, glass_bg, trace, resolve, temporal, atrous, bytes }
+        Targets {
+            #[cfg(test)]
+            sampled,
+            size, full_size, out_view: out, z_view: z, glass_view, glass_bg, trace, waves, resolve, temporal, atrous, bytes }
     }
 
     /// The frame's pass, after the city's opaque pass and the scene's
@@ -784,17 +808,23 @@ impl RtReflect {
         crate::uniform_dump::note("rt-reflect", bytemuck::bytes_of(&u));
         let p = (st.frame % 2) as usize;
         let t = st.targets.as_ref().unwrap();
+        let any_hit = self.any_hit.as_ref().filter(|_| crate::rt_near::cache_active());
+        let waves = self.waves.as_ref().zip(t.waves.as_ref()).filter(|_| any_hit.is_none());
+        if let Some((_, held)) = waves { held.reset(enc); }
         {
             let groups = (size.0.div_ceil(8), size.1.div_ceil(8));
             let split = probe_ts.is_some() && self.lumen.is_some();
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("rt-reflect"), timestamp_writes: lighting::compute_range_writes(ts, lighting::Q_RT_REFLECT, true, !split) });
             pass.set_bind_group(0, scene.bind_group(), &[]);
             pass.set_bind_group(1, &st.frame_bgs[frame_bg_idx].1, &[]);
-            let any_hit = self.any_hit.as_ref().filter(|_| crate::rt_near::cache_active());
-            pass.set_pipeline(any_hit.map_or(&self.trace, |a| &a[0]));
-            pass.set_bind_group(2, &t.trace[p], &[]);
             if let Some(cache) = &self.bounce_cache { pass.set_bind_group(3, cache, &[]); }
-            pass.dispatch_workgroups(groups.0, groups.1, 1);
+            if let Some((waves, held)) = waves {
+                waves.dispatch(&mut pass, held, p, groups);
+            } else {
+                pass.set_pipeline(any_hit.map_or(&self.trace, |a| &a[0]));
+                pass.set_bind_group(2, &t.trace[p], &[]);
+                pass.dispatch_workgroups(groups.0, groups.1, 1);
+            }
             if let Some((_, pipeline)) = &self.lumen {
                 if split {
                     drop(pass);
@@ -846,6 +876,7 @@ impl RtReflect {
             }
         }
         let out = (t.out_view.clone(), t.z_view.clone());
+        st.stats.waves = waves.and_then(|(_, held)| held.observe(enc));
         st.made = Some(Cam { vp, eye, fwd, prev_half: st.active_size.map(|_| size) });
         st.glass_ready = t.glass_view.is_some();
         st.stats.traced_frames += 1;

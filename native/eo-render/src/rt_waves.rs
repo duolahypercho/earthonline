@@ -5,6 +5,9 @@
 //! cut where it reads the committed intersection, so the rays, the hits and the
 //! arithmetic are those of the one kernel.
 
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
 pub const SWITCHES: [&str; 2] = ["--ray-waves", "--no-ray-waves"];
 const TOGGLE: &str = "ray_waves";
 
@@ -17,13 +20,18 @@ fn launched(args: &[String]) -> bool {
     args.iter().rev().find_map(|a| SWITCHES.contains(&a.as_str()).then(|| a == SWITCHES[0])).unwrap_or(false)
 }
 
-/// The wave pipelines are built when the switch is on, or in the lab, where the
-/// toggle can turn them on later. The matrix kept is the one the
+/// Whether a hit can be shaded from its record. The matrix kept is the one the
 /// shading reads with surface lighting; canopy gap stepping (`--photoreal`)
 /// retraces from a hit, so it keeps the one kernel.
-pub(crate) fn build() -> bool {
+pub(crate) fn storable() -> bool {
     let f = crate::look::shader_features();
-    f.surface_lighting && !f.photoreal && (launched(crate::rt_gi::process_args()) || crate::lab::enabled() || forced())
+    f.surface_lighting && !f.photoreal
+}
+
+/// The wave pipelines are built when the switch is on, or in the lab, where the
+/// toggle can turn them on later.
+pub(crate) fn build() -> bool {
+    storable() && (launched(crate::rt_gi::process_args()) || crate::lab::enabled() || forced())
 }
 
 pub(crate) fn active() -> bool {
@@ -51,6 +59,44 @@ pub(crate) fn with_test_waves<R>(body: impl FnOnce() -> R) -> R {
     }
     let _restore = Restore(FORCED.with(|s| s.replace(true)));
     body()
+}
+
+/// The first `N` words of a list of rays, read back without waiting for the GPU.
+pub(crate) struct Counts<const N: usize> {
+    buffer: wgpu::Buffer,
+    pending: Arc<AtomicBool>,
+    seen: Arc<Mutex<Option<[u32; N]>>>,
+    reads: AtomicU64,
+}
+
+impl<const N: usize> Counts<N> {
+    pub(crate) fn new(d: &wgpu::Device) -> Self {
+        let buffer = d.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ray counts"), size: 4 * N as u64, mapped_at_creation: false,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        });
+        Self { buffer, pending: Default::default(), seen: Default::default(), reads: Default::default() }
+    }
+
+    /// The words of a recent frame. `log` gets them now and then.
+    pub(crate) fn read(&self, enc: &mut wgpu::CommandEncoder, list: &wgpu::Buffer, log: impl FnOnce([u32; N])) -> Option<[u32; N]> {
+        let last = *self.seen.lock().unwrap();
+        if self.pending.swap(true, Ordering::AcqRel) { return last; }
+        enc.copy_buffer_to_buffer(list, 0, &self.buffer, 0, self.buffer.size());
+        let (buffer, pending, seen) = (self.buffer.clone(), self.pending.clone(), self.seen.clone());
+        enc.map_buffer_on_submit(&self.buffer, wgpu::MapMode::Read, .., move |result| {
+            if result.is_ok() {
+                if let Ok(bytes) = buffer.slice(..).get_mapped_range() {
+                    let word = |i: usize| u32::from_le_bytes(std::array::from_fn(|b| bytes[4 * i + b]));
+                    *seen.lock().unwrap() = Some(std::array::from_fn(word));
+                }
+                buffer.unmap();
+            }
+            pending.store(false, Ordering::Release);
+        });
+        if let (1, Some(words)) = (self.reads.fetch_add(1, Ordering::Relaxed) % 128, last) { log(words); }
+        last
+    }
 }
 
 /// Replace the one occurrence of `old`, which the source must have.

@@ -449,7 +449,7 @@ fn assemble(raw: &str, receiver: bool, guarded: Option<bool>) -> String {
     crate::rt_scene::module_source(&pass)
 }
 
-fn target(device: &wgpu::Device, label: &str, size: (u32, u32), format: wgpu::TextureFormat, usage: wgpu::TextureUsages) -> wgpu::TextureView {
+pub(crate) fn target(device: &wgpu::Device, label: &str, size: (u32, u32), format: wgpu::TextureFormat, usage: wgpu::TextureUsages) -> wgpu::TextureView {
     device
         .create_texture(&wgpu::TextureDescriptor {
             label: Some(label),

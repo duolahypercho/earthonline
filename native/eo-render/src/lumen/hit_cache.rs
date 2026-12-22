@@ -7,10 +7,10 @@
 //! picture changes a little, because a ray takes its cell's mean for the light
 //! at its own hit.
 use super::speed::Experiment;
-use super::waves::{self, Shared, buffer, layout, once};
-use crate::rt_waves::{split_query, swap};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use super::waves::{self, Shared, block_end, buffer, layout, once};
+use crate::rt_waves::{Counts, split_query, swap};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use wgpu::util::DeviceExt;
 
 const SLOTS: u32 = 28;
@@ -45,18 +45,6 @@ fn part(name: &str) -> &'static str {
         text.split_once(&format!("// hit:{name}\n")).expect("hit cache part").1
     };
     from.split_once("// hit:").map_or(from, |(part, _)| part)
-}
-
-/// The end of the block whose first line begins at `from`.
-fn block_end(source: &str, from: usize) -> usize {
-    let (mut at, mut depth) = (from, 0i32);
-    for line in source[from..].split_inclusive('\n') {
-        let code = line.split_once("//").map_or(line, |(code, _)| code);
-        depth += code.matches('{').count() as i32 - code.matches('}').count() as i32;
-        at += line.len();
-        if depth == 0 { return at; }
-    }
-    panic!("hit cache block has no end");
 }
 
 /// A set of stored rays, as its kernels name them.
@@ -270,7 +258,6 @@ pub(crate) struct Kernels {
     /// Find, pick, light, miss, finish.
     pipelines: [wgpu::ComputePipeline; 5],
     sweep: Option<wgpu::ComputePipeline>,
-    reads: AtomicU64,
 }
 
 /// A set's own buffers.
@@ -281,9 +268,7 @@ pub(crate) struct Targets {
     reset: wgpu::Buffer,
     /// Per parity of the outputs, of both layouts.
     bind: Vec<[wgpu::BindGroup; 2]>,
-    readback: wgpu::Buffer,
-    pending: Arc<AtomicBool>,
-    seen: Arc<Mutex<Option<[u32; 2]>>>,
+    lit: Counts<2>,
 }
 
 impl Targets {
@@ -308,7 +293,7 @@ impl Kernels {
             .collect();
         let sweep = rays.sweeps.then(|| pipelines.pop()).flatten();
         let pipelines = pipelines.try_into().unwrap_or_else(|_| unreachable!("five kernels"));
-        Self { name: rays.name, cells: cells.clone(), layouts, pipelines, sweep, reads: Default::default() }
+        Self { name: rays.name, cells: cells.clone(), layouts, pipelines, sweep }
     }
 
     pub(crate) fn active(&self) -> bool { self.cells.active() }
@@ -341,11 +326,7 @@ impl Kernels {
                 })
             })
         }).collect();
-        Targets {
-            rays, list, groups, reset, bind,
-            readback: buffer(d, "Lumen lit rays read back", 8, U::COPY_DST | U::MAP_READ),
-            pending: Default::default(), seen: Default::default(),
-        }
+        Targets { rays, list, groups, reset, bind, lit: Counts::new(d) }
     }
 
     /// Every kernel after the one that traced the rays, with groups 0, 1 and 3
@@ -372,25 +353,9 @@ impl Kernels {
     /// The hits and misses of a recent frame that were lit in full, read back
     /// without waiting and logged now and then.
     pub(crate) fn observe(&self, enc: &mut wgpu::CommandEncoder, t: &Targets) -> Option<[u32; 2]> {
-        let last = *t.seen.lock().unwrap();
-        if !t.pending.swap(true, Ordering::AcqRel) {
-            enc.copy_buffer_to_buffer(&t.list, 0, &t.readback, 0, 8);
-            let (buffer, pending, seen) = (t.readback.clone(), t.pending.clone(), t.seen.clone());
-            enc.map_buffer_on_submit(&t.readback, wgpu::MapMode::Read, .., move |result| {
-                if result.is_ok() {
-                    if let Ok(bytes) = buffer.slice(..).get_mapped_range() {
-                        let word = |i: usize| u32::from_le_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]);
-                        *seen.lock().unwrap() = Some([word(0), word(4)]);
-                    }
-                    buffer.unmap();
-                }
-                pending.store(false, Ordering::Release);
-            });
-            if let (1, Some([hits, misses])) = (self.reads.fetch_add(1, Ordering::Relaxed) % 128, last) {
-                eprintln!("{} hit cache: {hits} hits and {misses} misses lit in full, room for {} rays", self.name, t.rays);
-            }
-        }
-        last
+        t.lit.read(enc, &t.list, |[hits, misses]| {
+            eprintln!("{} hit cache: {hits} hits and {misses} misses lit in full, room for {} rays", self.name, t.rays);
+        })
     }
 }
 

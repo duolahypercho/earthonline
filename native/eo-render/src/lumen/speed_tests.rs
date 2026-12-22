@@ -73,7 +73,7 @@ fn prior_colors(size: (u32, u32), image: u32) -> Vec<[u16; 4]> {
         .collect()
 }
 
-fn hash(mut x: u32) -> u32 {
+pub(crate) fn hash(mut x: u32) -> u32 {
     x = x.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
     x = ((x >> ((x >> 28) + 4)) ^ x).wrapping_mul(277_803_737);
     (x >> 22) ^ x
@@ -100,7 +100,7 @@ struct Inputs {
     depth: Vec<f32>,
 }
 
-fn encode_normal(n: Vec3, tag: u32) -> u32 {
+pub(crate) fn encode_normal(n: Vec3, tag: u32) -> u32 {
     let q = |v: f32| ((v * 0.5 + 0.5) * 1023.).round().clamp(0., 1023.) as u32;
     q(n.x) | (q(n.y) << 10) | (q(n.z) << 20) | (tag << 30)
 }
@@ -115,7 +115,7 @@ fn lp_jitter(frame: u32) -> (u32, u32) {
     (i * 2, i.reverse_bits() >> 28)
 }
 
-fn random_normal(seed: u32) -> Vec3 {
+pub(crate) fn random_normal(seed: u32) -> Vec3 {
     let z = (hash(seed) % 2001) as f32 / 1000. - 1.;
     let phi = (hash(seed ^ 0x9e37) % 6283) as f32 / 1000.;
     let r = (1. - z * z).max(0.).sqrt();
@@ -200,7 +200,7 @@ fn read_texels(inputs: &Inputs, size: (u32, u32), frame: u32) -> Vec<bool> {
     read
 }
 
-fn read_texture(ctx: &crate::GpuContext, view: &wgpu::TextureView) -> Vec<u8> {
+pub(crate) fn read_texture(ctx: &crate::GpuContext, view: &wgpu::TextureView) -> Vec<u8> {
     let tex = view.texture();
     let size = tex.size();
     let row = size.width * tex.format().block_copy_size(None).unwrap();
@@ -219,7 +219,7 @@ fn read_texture(ctx: &crate::GpuContext, view: &wgpu::TextureView) -> Vec<u8> {
         .flat_map(|r| r[..row as usize].to_vec()).collect()
 }
 
-fn write_texture(q: &wgpu::Queue, view: &wgpu::TextureView, bytes: &[u8]) {
+pub(crate) fn write_texture(q: &wgpu::Queue, view: &wgpu::TextureView, bytes: &[u8]) {
     let tex = view.texture();
     let row = tex.width() * tex.format().block_copy_size(None).unwrap_or(4);
     q.write_texture(tex.as_image_copy(), bytes, wgpu::TexelCopyBufferLayout {
@@ -228,7 +228,7 @@ fn write_texture(q: &wgpu::Queue, view: &wgpu::TextureView, bytes: &[u8]) {
 }
 
 // Per-pixel depth, which the compute passes can only read from an attachment.
-fn draw_depth(ctx: &crate::GpuContext, depth: &wgpu::TextureView, values: &[f32]) {
+pub(crate) fn draw_depth(ctx: &crate::GpuContext, depth: &wgpu::TextureView, values: &[f32]) {
     let d = &ctx.device;
     let source = rt_gi::target(d, "depth values", (depth.texture().width(), depth.texture().height()), F::R32Float, U::COPY_DST);
     write_texture(&ctx.queue, &source, bytemuck::cast_slice(values));
@@ -615,4 +615,4 @@ fn lumen_fallback_list_matches_every_receiver_gpu() {
 }
 
 #[path = "waves_tests.rs"]
-mod waves;
+pub(crate) mod waves;
