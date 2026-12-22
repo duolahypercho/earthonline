@@ -479,7 +479,17 @@ plus one). Draws and order are the loop's.
 - `Cargo.toml`: objc2-metal's `MTLIndirectCommandBuffer` and
   `MTLIndirectCommandEncoder` features.
 
-Test: `cargo test --release -p eo-render --lib icb_draws`.
+Safety (a command that reads freed or rewritten memory resets the GPU for every
+program): the pass declares the index buffer, the textures, the commands and the
+range with `useResource`; the buffers the commands inherit are the ones bound on
+the pass; the commands return to the pool only when the pass's command buffer has
+completed; the kernel encodes or resets every slot below the range, which the CPU
+zeroes first, so a kernel that did not run draws nothing. A pipeline whose stage
+traces rays gets no second build (the commands are not made for ray tracing).
+
+Test: `cargo test --release -p eo-render --lib icb_draws`; after a change to the
+path run `indirect_command_draws_tiny` alone first, with
+`MTL_DEBUG_LAYER=1 MTL_SHADER_VALIDATION=1`.
 
 ## Updating wgpu
 

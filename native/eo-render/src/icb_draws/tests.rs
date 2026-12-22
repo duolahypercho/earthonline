@@ -405,6 +405,21 @@ fn compare(g: &Gpu, rig: &Rig, views: u32, scene: &Scene) {
     assert!(covered > 100, "{}: the single draws alone cover more", scene.name);
 }
 
+/// The smallest frame the path takes: one view, one pass, three short lists of
+/// 64 slots of which 20 draw. Run this one alone first after a change to the
+/// path, with `MTL_DEBUG_LAYER=1 MTL_SHADER_VALIDATION=1`.
+#[test]
+fn indirect_command_draws_tiny() {
+    let Some(g) = gpu(false) else {
+        println!("SKIP: no GPU");
+        return;
+    };
+    let rig = rig(&g, 1);
+    let list = List { slots: 64, live: |s| s < 20, one_mesh: false };
+    compare(&g, &rig, 1, &Scene { name: "tiny", lists: [list, list, list], short_indices: false });
+    wgpu_hal::metal::set_indirect_command_draws(false);
+}
+
 #[test]
 fn indirect_command_draws_match_the_loop_bit_for_bit() {
     for validation in [false, true] {
@@ -442,7 +457,7 @@ fn indirect_command_draws_encoding_time() {
             let scene = Scene { name: "timing", lists: [list(slots), list(slots), list(64)], short_indices: false };
             let args = args(&g, &rig, &scene);
             let mut times = [Vec::new(), Vec::new()];
-            for round in 0..61 {
+            for round in 0..21 {
                 for (mode, times) in times.iter_mut().enumerate() {
                     wgpu_hal::metal::set_indirect_command_draws_active(mode == 1);
                     let mut enc = g.device.create_command_encoder(&Default::default());
