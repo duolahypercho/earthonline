@@ -164,20 +164,20 @@ fn ground_spreading(chart_up: vec3f, speed: f32) -> f32 {
     return smoothstep(1536., 3072., pole_m) * smoothstep(0., 1.5, speed);
 }
 
+const GROUND_WAVE_MODES = array<vec3f, 24>(
+    vec3f(  1,   2,   -1), vec3f( -3,   -1,    2), vec3f(  2,   -3,   1), vec3f( -1,    3,   4),
+    vec3f(  4,  -2,   -5), vec3f( -5,    5,   -2), vec3f(  3,    7,   5), vec3f(  7,   -4,   6),
+    vec3f( -9, -10,    7), vec3f( 11,   12,    3), vec3f(  7,   -5, -17), vec3f(-14,    7, -13),
+    vec3f( 13,  21,  -19), vec3f(-28,   -9,   17), vec3f( 36,  -15,  11), vec3f( -8,  -39, -24),
+    vec3f( 19, -29,   47), vec3f(-34,   56,   13), vec3f( 54,   23, -49), vec3f(-51,  -58, -44),
+    vec3f(-73,   9,  -93), vec3f( 45, -123,  -40), vec3f(106,   79,  91), vec3f(-91, -126, 110),
+);
 // Wind sea without the city's bathymetry or FFT textures. Each ECEF wave
 // makes an integer number of cycles along a chart period. Spread the
 // directions over the sphere so the tangent projection works at both poles.
 // The result is the normal perturbation in ECEF and remaining slope variance.
 fn ground_waves(p: vec3f, dx: vec3f, dy: vec3f, up: vec3f, view: vec3f,
                 wind: vec3f, chart_up: vec3f, amount: f32) -> vec4f {
-    let modes = array<vec3f, 24>(
-        vec3f(  1,   2,   -1), vec3f( -3,   -1,    2), vec3f(  2,   -3,   1), vec3f( -1,    3,   4),
-        vec3f(  4,  -2,   -5), vec3f( -5,    5,   -2), vec3f(  3,    7,   5), vec3f(  7,   -4,   6),
-        vec3f( -9, -10,    7), vec3f( 11,   12,    3), vec3f(  7,   -5, -17), vec3f(-14,    7, -13),
-        vec3f( 13,  21,  -19), vec3f(-28,   -9,   17), vec3f( 36,  -15,  11), vec3f( -8,  -39, -24),
-        vec3f( 19, -29,   47), vec3f(-34,   56,   13), vec3f( 54,   23, -49), vec3f(-51,  -58, -44),
-        vec3f(-73,   9,  -93), vec3f( 45, -123,  -40), vec3f(106,   79,  91), vec3f(-91, -126, 110),
-    );
     let speed = length(wind);
     let spreading = ground_spreading(chart_up, speed);
     let direction = wind / max(speed, 0.01);
@@ -187,7 +187,7 @@ fn ground_waves(p: vec3f, dx: vec3f, dy: vec3f, up: vec3f, view: vec3f,
     var total = 0.;
     var resolved = 0.;
     for (var i = 0u; i < 24u; i++) {
-        let k = modes[i];
+        let k = GROUND_WAVE_MODES[i];
         let freq = length(k) / GROUND_PERIOD_M;
         let dir = normalize(k);
         // Cross seas in a calm, cosine spreading with a sustained wind.

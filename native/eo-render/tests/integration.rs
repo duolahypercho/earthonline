@@ -25,6 +25,7 @@ mod city_classes;
 mod city_solid; // (`--city-depth-first`)
 mod clouds;
 mod cmaa2_ssaa;
+mod const_tables; // (the city shader's tables read in place)
 mod cluster_cook_city;
 mod cluster_gameplay;
 mod count_cuts;

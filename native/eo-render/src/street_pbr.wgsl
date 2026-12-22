@@ -1407,10 +1407,9 @@ fn sp_kerb(s: ptr<function, Surface>, world: vec3<f32>, cls: u32, kd: f32, n_geo
 
 // (`--slab-pours`) a tone from the measured quantiles (street_pbr.rs `slab_pour_q`), u in [0, 1]
 fn sp_pour_q(u: f32) -> f32 {
-    var q = SP_POUR_Q;
     let x = clamp(u, 0.0, 1.0) * 8.0;
     let i = min(u32(floor(x)), 7u);
-    return mix(q[i], q[i + 1u], x - f32(i));
+    return mix(SP_POUR_Q[i], SP_POUR_Q[i + 1u], x - f32(i));
 }
 
 // (`--slab-pours`) a slab's tone over the walk's mean: its run's pour (one lot long, across

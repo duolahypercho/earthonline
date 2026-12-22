@@ -1351,7 +1351,6 @@ const VOL_CI2_CUT: array<f32, 36> = array<f32, 36>(
 
 /// The cut (`VOL_CI2_CUT`) at an amount 0..1 (linear between eighths) and a mip (linear between rows).
 fn vol_ci2_cut(amt: f32, lod: f32) -> f32 {
-    var cut = VOL_CI2_CUT;
     let a = clamp(amt, 0.0, 1.0) * 8.0;
     let k = min(u32(a), 7u);
     let fa = a - f32(k);
@@ -1360,7 +1359,7 @@ fn vol_ci2_cut(amt: f32, lod: f32) -> f32 {
     let fl = l - f32(r);
     let i0 = r * 9u + k;
     let i1 = i0 + 9u;
-    return mix(mix(cut[i0], cut[i0 + 1u], fa), mix(cut[i1], cut[i1 + 1u], fa), fl);
+    return mix(mix(VOL_CI2_CUT[i0], VOL_CI2_CUT[i0 + 1u], fa), mix(VOL_CI2_CUT[i1], VOL_CI2_CUT[i1 + 1u], fa), fl);
 }
 
 /// Cirrus as the second deck: how much of the core optical depth (`VOL_CI2_TAU`) a point of

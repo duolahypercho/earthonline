@@ -5022,14 +5022,15 @@ fn ag_rail_words(uv: vec2f, source: f32) -> f32 {
     return ag_rail_coverage(vec2f(uv.x*h.z,uv.y*47.),h);
 }
 
+const AG_MAP_COLORS = array<vec3f,11>(
+    vec3f(.024,.040,.060), vec3f(.075,.126,.196), vec3f(.076,.554,1.24),
+    vec3f(.036,.39,.21), vec3f(.64,.06,.06), vec3f(.85,.60,.045),
+    vec3f(.87,.25,.06), vec3f(.33,.48,.61), vec3f(.88,.94,1.0),
+    vec3f(.006,.009,.015), vec3f(.052,.088,.13)
+);
 // Original map from rail/passenger_map.rs. No per-car texture upload.
 fn ag_map_color(index: u32) -> vec3f {
-    let colors = array<vec3f,11>(
-        vec3f(.024,.040,.060), vec3f(.075,.126,.196), vec3f(.076,.554,1.24),
-        vec3f(.036,.39,.21), vec3f(.64,.06,.06), vec3f(.85,.60,.045),
-        vec3f(.87,.25,.06), vec3f(.33,.48,.61), vec3f(.88,.94,1.0),
-        vec3f(.006,.009,.015), vec3f(.052,.088,.13));
-    return colors[min(10u,index)];
+    return AG_MAP_COLORS[min(10u,index)];
 }
 
 fn ag_map_pixel(origin: u32, xy: vec2u) -> vec3f {

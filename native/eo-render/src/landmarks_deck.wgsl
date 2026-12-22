@@ -16,6 +16,16 @@ fn deck_room_vis(world: vec3<f32>) -> f32 {
     return 1.0;
 }
 
+const DECK_BODY_SPHERES = array<vec2<f32>, 8>(
+    vec2<f32>(0.08, 0.10),
+    vec2<f32>(0.32, 0.12),
+    vec2<f32>(0.55, 0.13),
+    vec2<f32>(0.80, 0.15),
+    vec2<f32>(1.02, 0.17),
+    vec2<f32>(1.25, 0.18),
+    vec2<f32>(1.42, 0.17),
+    vec2<f32>(1.60, 0.11),
+);
 // The player's body as an occluder of the indirect light on what it stands
 // on: a stack of spheres up the body (an adult's proportions for a 1.7 m
 // body: ankles, shins, knees, thighs, hips, chest, shoulders, head; INFERRED
@@ -35,20 +45,10 @@ fn deck_player_occlusion(world: vec3<f32>, n: vec3<f32>) -> f32 {
     }
     let k = h / 1.7;
     // (height over the feet, radius) for a 1.7 m body.
-    var spheres = array<vec2<f32>, 8>(
-        vec2<f32>(0.08, 0.10),
-        vec2<f32>(0.32, 0.12),
-        vec2<f32>(0.55, 0.13),
-        vec2<f32>(0.80, 0.15),
-        vec2<f32>(1.02, 0.17),
-        vec2<f32>(1.25, 0.18),
-        vec2<f32>(1.42, 0.17),
-        vec2<f32>(1.60, 0.11),
-    );
     var occ = 0.0;
     for (var i = 0; i < 8; i = i + 1) {
-        let c = feet + vec3<f32>(0.0, spheres[i].x * k, 0.0);
-        let r = spheres[i].y * k;
+        let c = feet + vec3<f32>(0.0, DECK_BODY_SPHERES[i].x * k, 0.0);
+        let r = DECK_BODY_SPHERES[i].y * k;
         let to = c - world;
         let d2 = max(dot(to, to), 1e-6);
         if (d2 <= r * r) {

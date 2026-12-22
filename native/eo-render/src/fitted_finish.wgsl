@@ -74,10 +74,10 @@ fn fitted_spatial(uv: vec2<f32>, region: FinishRegion, source: u32, layer: i32, 
     let far=mix(fitted_probe(uv,c.z,source,layer,tier),fitted_probe(uv,c.w,source,layer,tier),region.blend.x);
     return mix(near,far,region.blend.y);
 }
+const FITTED_ROUGH_INTERVALS = array<vec2<f32>,3>(vec2<f32>(.035,.20),vec2<f32>(.20,.38),vec2<f32>(.38,.70));
 fn fitted_lobe(uv: vec2<f32>, region: FinishRegion, source: u32, layer: i32, rough: f32) -> vec3<f32> {
     let tier=select(select(0u,1u,rough>.20),2u,rough>.38);
-    let intervals=array<vec2<f32>,3>(vec2<f32>(.035,.20),vec2<f32>(.20,.38),vec2<f32>(.38,.70));
-    let range=intervals[tier];
+    let range=FITTED_ROUGH_INTERVALS[tier];
     let blend=clamp((rough-range.x)/(range.y-range.x),0.,1.);
     if (blend>=1.) { return fitted_spatial(uv,region,source,layer,tier+1u); }
     let low=fitted_spatial(uv,region,source,layer,tier);
