@@ -4564,6 +4564,12 @@ impl AgentsGpu {
     /// The compute pass and the casters into the cascades the look refreshed
     /// this frame (after `LookGpu::encode_shadows`, before the city pass).
     pub fn encode(&self, enc: &mut wgpu::CommandEncoder, look: &LookGpu) {
+        self.encode_with(enc, look, true);
+    }
+
+    /// `encode`; without `casters` the caller draws them (`draw_shadow_view`)
+    /// in a pass of its own (`--merge-caster-passes`).
+    pub(crate) fn encode_with(&self, enc: &mut wgpu::CommandEncoder, look: &LookGpu, casters: bool) {
         let n = self.count();
         let on = self.enabled() && n > 0;
         self.active.store(on, Ordering::Relaxed);
@@ -4603,7 +4609,7 @@ impl AgentsGpu {
             }
         }
         let layers = look.shadow_layer_views();
-        if list.is_empty() {
+        if list.is_empty() || !casters {
             if let Some((q, b)) = &ts {
                 // Keep the query pair written.
                 enc.begin_compute_pass(&wgpu::ComputePassDescriptor {

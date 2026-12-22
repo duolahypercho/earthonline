@@ -4273,6 +4273,12 @@ impl PropsGpu {
     /// Before the city pass, after `LookGpu::encode_shadows` (and the agents'
     /// casters): the cascades' cull and their casters.
     pub fn encode_pre(&self, enc: &mut wgpu::CommandEncoder, look: &LookGpu) {
+        self.encode_pre_with(enc, look, true);
+    }
+
+    /// `encode_pre`; without `casters` the caller draws them (`draw_shadow_view`)
+    /// in a pass of its own (`--merge-caster-passes`).
+    pub(crate) fn encode_pre_with(&self, enc: &mut wgpu::CommandEncoder, look: &LookGpu, casters: bool) {
         let n = self.high_water();
         let nw = self.wire_high_water();
         let cam_ok = self.cam_in_range.load(Ordering::Relaxed);
@@ -4333,11 +4339,11 @@ impl PropsGpu {
                 pass.dispatch_workgroups(nw.div_ceil(64), 1, 1);
             }
         }
-        if list.is_empty() {
+        if list.is_empty() || !casters {
             Self::empty_ts(enc, &ts, 2);
         }
         let layers = look.shadow_layer_views();
-        for (k, &c) in list.iter().enumerate() {
+        for (k, &c) in list.iter().enumerate().filter(|_| casters) {
             let tw = ts.as_ref().map(|(q, b)| wgpu::RenderPassTimestampWrites {
                 query_set: q,
                 beginning_of_pass_write_index: (k == 0).then_some(*b + 2),
