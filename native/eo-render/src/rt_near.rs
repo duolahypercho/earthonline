@@ -7,19 +7,19 @@
 pub const SWITCHES: [&str; 2] = ["--traced-near-hits", "--no-traced-near-hits"];
 const TOGGLE: &str = "traced_near_hits";
 
-fn launched(args: &[String]) -> bool {
-    args.iter().rev().find_map(|a| SWITCHES.contains(&a.as_str()).then(|| a == SWITCHES[0])).unwrap_or(false)
+fn launched(pair: [&str; 2], args: &[String]) -> bool {
+    args.iter().rev().find_map(|a| pair.contains(&a.as_str()).then(|| a == pair[0])).unwrap_or(false)
 }
 
 /// The near pipelines are built when the switch is on, or in the lab, where the
 /// toggle can turn them on later.
 pub(crate) fn build() -> bool {
-    launched(crate::rt_gi::process_args()) || crate::lab::enabled()
+    launched(SWITCHES, crate::rt_gi::process_args()) || crate::lab::enabled()
 }
 
 /// Whether this frame's passes run them.
 pub(crate) fn active() -> bool {
-    crate::lab::toggle_bool(TOGGLE, launched(crate::rt_gi::process_args()))
+    crate::lab::toggle_bool(TOGGLE, launched(SWITCHES, crate::rt_gi::process_args()))
 }
 
 /// The text of the function `name` of `source`, to its closing brace.
@@ -93,6 +93,31 @@ pub(crate) fn radiance(source: String) -> String {
     specialize(source, &["o,d,0.,limit,false,limit+1.", "origin,lrc_ray(i),0.,reach,false,reach+1."])
 }
 
+/// `--traced-cache-any-hit`: the radiance cache's probe visibility
+/// (lumen/radiance_interpolation.wgsl, placed by rt_scene.rs `module_source`)
+/// asks only whether anything blocks the segment, up to eight times a sample.
+/// `rt_blocked` answers that and ends at the first blocker.
+pub const CACHE_SWITCHES: [&str; 2] = ["--traced-cache-any-hit", "--no-traced-cache-any-hit"];
+const CACHE_TOGGLE: &str = "traced_cache_any_hit";
+const NEAREST: &str = "return !rt_hit_ex(origin,delta/span,1e-5,span,false,span+1.).hit;";
+const BLOCKED: &str = "return !rt_blocked(origin,delta/span,1e-5,span);";
+
+pub(crate) fn build_cache() -> bool {
+    launched(CACHE_SWITCHES, crate::rt_gi::process_args()) || crate::lab::enabled()
+}
+
+pub(crate) fn cache_active() -> bool {
+    crate::lab::toggle_bool(CACHE_TOGGLE, launched(CACHE_SWITCHES, crate::rt_gi::process_args()))
+}
+
+/// The source with the yes-or-no query, where it samples the cache at all.
+pub(crate) fn cache_any_hit(source: &str) -> Option<String> {
+    source.contains(NEAREST).then(|| {
+        once(source, NEAREST);
+        source.replacen(NEAREST, BLOCKED, 1)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -101,10 +126,11 @@ mod tests {
     #[test]
     fn traced_near_hits_are_off_until_named() {
         let [on, off] = SWITCHES.map(str::to_owned);
-        assert!(!launched(&["--lumen".into()]));
-        assert!(launched(std::slice::from_ref(&on)));
-        assert!(launched(&[off.clone(), on.clone()]));
-        assert!(!launched(&[on, off]));
+        assert!(!launched(SWITCHES, &["--lumen".into()]));
+        assert!(!launched(CACHE_SWITCHES, std::slice::from_ref(&on)));
+        assert!(launched(SWITCHES, std::slice::from_ref(&on)));
+        assert!(launched(SWITCHES, &[off.clone(), on.clone()]));
+        assert!(!launched(SWITCHES, &[on, off]));
     }
 
     fn validate(source: &str, name: &str) {
@@ -113,6 +139,27 @@ mod tests {
         wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
             .validate(&module)
             .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(source)));
+    }
+
+    /// The cache's visibility is one text in every pass that samples it.
+    /// `rt_blocked` against `.hit` bit for bit is the GPU test
+    /// rt_scene/exact_tests/visibility.rs `blocked_query_agrees_with_the_nearest_hit_query`.
+    #[test]
+    fn traced_cache_any_hit_specializes_the_pipeline_sources() {
+        let f = ShaderFeatures {
+            rt_gi: true, rt_reflect: true, glass_rt: true, surface_lighting: true, source_lighting: true,
+            radiance_cache: true, dynamic_lighting: true, rt_refine: true, trace_authored: true,
+            ..ShaderFeatures::NONE
+        };
+        with_shader_features(f, || {
+            crate::radiance_cache::with_lumen_radiance_cache(true, || {
+                for (name, source) in [("reflect", crate::rt_reflect::shader_source()), ("cache", crate::radiance_cache::shader_source())] {
+                    let after = cache_any_hit(&source).unwrap_or_else(|| panic!("{name}: no cache visibility"));
+                    assert!(!after.contains(NEAREST) && after.contains(BLOCKED));
+                    validate(&after, name);
+                }
+            })
+        });
     }
 
     /// The pipelines' own sources take the near query, with the game's features

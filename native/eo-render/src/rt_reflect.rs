@@ -239,6 +239,8 @@ pub struct RtReflect {
     hemisphere: bool,
     screen_fallback: Option<screen::Frame>,
     trace_glass: wgpu::ComputePipeline,
+    /// (`--traced-cache-any-hit`) the two traces with the cache's yes-or-no visibility.
+    any_hit: Option<[wgpu::ComputePipeline; 2]>,
     temporal: wgpu::ComputePipeline,
     atrous: wgpu::ComputePipeline,
     state: Mutex<State>,
@@ -447,18 +449,21 @@ impl RtReflect {
             entries: &[e(0, tex), e(1, tex), e(2, tex), e(4, store(RESULT_FORMAT)), e(6, store(Z_FORMAT)), e(7, ubuf)],
         });
         let hemisphere = reflection::hemisphere_active();
+        let source = source_with_hemisphere(hemisphere);
+        let any_hit_source = crate::rt_near::build_cache().then(|| crate::rt_near::cache_any_hit(&source)).flatten();
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rt_reflect.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(source_with_hemisphere(hemisphere).into()),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
         });
-        let pipe = |label: &str, bgl: &wgpu::BindGroupLayout| {
+        let pipe_in = |module: &wgpu::ShaderModule, label: &str, bgl: &wgpu::BindGroupLayout| {
             let mut groups = vec![Some(scene.bind_group_layout()), Some(&bgl_frame), Some(bgl)];
             if let Some(c) = cache.filter(|_| label == "rr_trace" || label == "rr_trace_glass") {
                 groups.push(Some(c.sample_bind_group_layout()));
             }
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(label), bind_group_layouts: &groups, immediate_size: 0 });
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(label), layout: Some(&layout), module: &module, entry_point: Some(label), compilation_options: Default::default(), cache: None })
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(label), layout: Some(&layout), module, entry_point: Some(label), compilation_options: Default::default(), cache: None })
         };
+        let pipe = |label: &str, bgl: &wgpu::BindGroupLayout| pipe_in(&module, label, bgl);
         let trace = pipe("rr_trace", &bgl_trace);
         let lumen = resolve.map(|layout| {
             let pipeline = pipe("lr_resolve", &layout);
@@ -467,6 +472,13 @@ impl RtReflect {
         let trace_glass = pipe("rr_trace_glass", &bgl_glass);
         let temporal = pipe("rr_temporal", &bgl_temporal);
         let atrous = pipe("rr_atrous", &bgl_atrous);
+        let any_hit = any_hit_source.map(|code| {
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("rt_reflect.wgsl, cache any hit"),
+                source: wgpu::ShaderSource::Wgsl(code.into()),
+            });
+            [pipe_in(&module, "rr_trace", &bgl_trace), pipe_in(&module, "rr_trace_glass", &bgl_glass)]
+        });
         Self {
             config,
             glass_rt: AtomicBool::new(false),
@@ -489,6 +501,7 @@ impl RtReflect {
             hemisphere,
             screen_fallback,
             trace_glass,
+            any_hit,
             temporal,
             atrous,
             state: Mutex::new(State { frame: 0, made: None, glass_ready: false, targets: None, frame_bgs: Vec::new(), hybrid_ssr: None, active_size: None, stats: RtReflectStats::default() }),
@@ -777,7 +790,8 @@ impl RtReflect {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("rt-reflect"), timestamp_writes: lighting::compute_range_writes(ts, lighting::Q_RT_REFLECT, true, !split) });
             pass.set_bind_group(0, scene.bind_group(), &[]);
             pass.set_bind_group(1, &st.frame_bgs[frame_bg_idx].1, &[]);
-            pass.set_pipeline(&self.trace);
+            let any_hit = self.any_hit.as_ref().filter(|_| crate::rt_near::cache_active());
+            pass.set_pipeline(any_hit.map_or(&self.trace, |a| &a[0]));
             pass.set_bind_group(2, &t.trace[p], &[]);
             if let Some(cache) = &self.bounce_cache { pass.set_bind_group(3, cache, &[]); }
             pass.dispatch_workgroups(groups.0, groups.1, 1);
@@ -822,7 +836,7 @@ impl RtReflect {
                 }
                 let span = if self.adaptive_glass { 16 } else { 8 };
                 let full_groups = (size_full.0.div_ceil(span), size_full.1.div_ceil(span));
-                pass.set_pipeline(&self.trace_glass);
+                pass.set_pipeline(any_hit.map_or(&self.trace_glass, |a| &a[1]));
                 pass.set_bind_group(2, gbg, &[]);
                 if let Some(cache) = &self.bounce_cache { pass.set_bind_group(3, cache, &[]); }
                 pass.dispatch_workgroups(full_groups.0, full_groups.1, 1);

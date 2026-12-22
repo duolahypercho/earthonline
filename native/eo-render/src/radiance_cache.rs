@@ -1426,6 +1426,8 @@ pub struct RadianceCache {
     revalidate: Option<(wgpu::ComputePipeline, wgpu::BindGroup)>,
     /// (`--traced-near-hits`) relocation and motion check on the near query.
     near: Option<[wgpu::ComputePipeline; 2]>,
+    /// (`--traced-cache-any-hit`) the probe trace with the cache's yes-or-no visibility.
+    any_hit: Option<wgpu::ComputePipeline>,
     pipe_trace: wgpu::ComputePipeline,
     pipe_blend_irr: wgpu::ComputePipeline,
     pipe_blend_vis: wgpu::ComputePipeline,
@@ -1707,6 +1709,21 @@ impl RadianceCache {
                 })
             })
         });
+        let any_hit = crate::rt_near::build_cache().then(|| crate::rt_near::cache_any_hit(&shader_source())).flatten().map(|code| {
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("radiance_cache.wgsl, cache any hit"),
+                source: wgpu::ShaderSource::Wgsl(code.into()),
+            });
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("rc_trace"),
+                bind_group_layouts: &[Some(rt_scene.bind_group_layout()), Some(&bgl_sample), Some(&bgl_trace)],
+                immediate_size: 0,
+            });
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("rc_trace"), layout: Some(&layout), module: &module,
+                entry_point: Some("rc_trace"), compilation_options: Default::default(), cache: None,
+            })
+        });
         let pipe_reset = make_pipe("rc_reset_probes", &bgl_empty, &bgl_reset);
         let pipe_trace = make_pipe("rc_trace", &bgl_sample, &bgl_trace);
         let pipe_blend_irr = make_pipe("rc_blend_irr", &bgl_sample, &bgl_blend_irr);
@@ -1742,6 +1759,7 @@ impl RadianceCache {
             relocate,
             revalidate,
             near,
+            any_hit,
             pipe_trace,
             pipe_blend_irr,
             pipe_blend_vis,
@@ -2028,7 +2046,7 @@ impl RadianceCache {
                     pass.set_bind_group(2, &self.bg_blend_vis, &[]);
                     pass.dispatch_workgroups(active as u32, 1, 1);
                 }
-                pass.set_pipeline(&self.pipe_trace);
+                pass.set_pipeline(self.any_hit.as_ref().filter(|_| crate::rt_near::cache_active()).unwrap_or(&self.pipe_trace));
                 pass.set_bind_group(1, &self.sample_bg, &[]);
                 pass.set_bind_group(2, &self.bg_trace, &[]);
                 pass.dispatch_workgroups(active as u32, rays_per_probe.div_ceil(32), 1);
