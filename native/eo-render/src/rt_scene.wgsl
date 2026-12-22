@@ -207,6 +207,13 @@ fn rt_next_light(c: ptr<function, RtLightCursor>, sequential: u32) -> u32 {
     return i;
 }
 
+// Frame lights as `rt_next_light` gives them, then every index from
+// `frame_count` up: interior lights follow the frame list and are not binned.
+fn rt_next_local(c: ptr<function, RtLightCursor>, sequential: u32, frame_count: u32) -> u32 {
+    if (sequential >= frame_count) { return sequential; }
+    return min(rt_next_light(c, sequential), frame_count);
+}
+
 // Abstracted light fetch so `blend_trace_wgsl` can read Group 1's `sky_lights` without
 // adding a fragment-stage buffer slot (preserving Metal's 31-buffer limit).
 fn rt_fetch_local_light(i: u32) -> RtLocalLight {
@@ -2182,10 +2189,11 @@ fn rt_eval_local_lights(p: vec3f, n: vec3f, hit: RtHit, v: vec3f, spec: ptr<func
 // sf:!SOURCE_LIGHTING&SURFACE_LIGHTING+
     select_lamps = test_local || hit.metal > 0.;
 // sf:end
-    // Matching an interior fixture to the frame list precedes the
-    // distance test. Walk all entries when that deduplication is active.
-    var cursor = rt_candidates(p, select(0u, frame_count, n_lights == frame_count));
-    for (var i = rt_next_light(&cursor, 0u); i < n_lights; i = rt_next_light(&cursor, i + 1u)) {
+    // The grid culls the frame list only. A frame light outside its bins is
+    // out of range here, and so is the interior fixture it would have matched
+    // (equal position and range), so skipping that match changes nothing.
+    var cursor = rt_candidates(p, frame_count);
+    for (var i = rt_next_local(&cursor, 0u, frame_count); i < n_lights; i = rt_next_local(&cursor, i + 1u, frame_count)) {
 // sf:SOURCE_LIGHTING&INTERIOR_PBR+
         var li: RtLocalLight;
         if (i < frame_count) {

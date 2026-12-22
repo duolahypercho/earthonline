@@ -48,6 +48,8 @@ pub(crate) mod wind;
 pub(crate) mod grove;
 pub mod local;
 #[cfg(test)]
+mod exact_tests;
+#[cfg(test)]
 mod regional_tests;
 pub use posed::PosedFigStats;
 
