@@ -16,10 +16,10 @@ const DYN_GEO: usize = 24576;
 const DYN_VERT: usize = 40960;
 const DYN_IDX: usize = 6594560;
 
-pub(super) struct Scene {
-    ctx: GpuContext,
-    scene: RtScene,
-    bg: wgpu::BindGroup,
+pub(crate) struct Scene {
+    pub(crate) ctx: GpuContext,
+    pub(crate) scene: RtScene,
+    pub(crate) bg: wgpu::BindGroup,
 }
 
 /// Six faces, back to front apart in z: an opaque wall, an alpha-tested wall,
@@ -31,6 +31,12 @@ pub(super) fn scene(ctx: GpuContext, lights: &[[f32; 16]], look_word: f32) -> Sc
 
 /// `scene`, with the two moving bodies turned, scaled unevenly and shifted.
 pub(super) fn scene_at(ctx: GpuContext, lights: &[[f32; 16]], look_word: f32, moved: bool) -> Scene {
+    let look = vec![look_word; crate::look::LOOK_UNIFORM_BYTES / 4];
+    scene_lit(ctx, lights, &look, moved)
+}
+
+/// `scene_at` under a whole look uniform.
+pub(crate) fn scene_lit(ctx: GpuContext, lights: &[[f32; 16]], look_uniform: &[f32], moved: bool) -> Scene {
     let (d, q) = (&ctx.device, &ctx.queue);
     let init = |contents: &[u8], usage| d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents, usage });
     let storage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
@@ -69,10 +75,7 @@ pub(super) fn scene_at(ctx: GpuContext, lights: &[[f32; 16]], look_word: f32, mo
         m
     };
     let material_buf = init(bytemuck::cast_slice(&[material(-1), material(0)]), storage);
-    let look = init(
-        bytemuck::cast_slice(&vec![look_word; crate::look::LOOK_UNIFORM_BYTES / 4]),
-        wgpu::BufferUsages::UNIFORM,
-    );
+    let look = init(bytemuck::cast_slice(look_uniform), wgpu::BufferUsages::UNIFORM);
 
     let foliage = wall(4., 8., 0., 4., 0.);
     let figure = wall(8., 10., 0., 4., -2.);

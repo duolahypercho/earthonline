@@ -8,7 +8,7 @@ use crate::{GpuContext, GpuOptions, read_mapped};
 use wgpu::util::DeviceExt;
 
 mod near;
-mod visibility;
+pub(crate) mod visibility;
 mod waves;
 
 pub(crate) fn context() -> Option<GpuContext> {

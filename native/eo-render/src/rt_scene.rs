@@ -49,7 +49,7 @@ pub(crate) mod grove;
 pub mod local;
 pub mod refit;
 #[cfg(test)]
-mod exact_tests;
+pub(crate) mod exact_tests;
 #[cfg(test)]
 mod regional_tests;
 pub use posed::PosedFigStats;
