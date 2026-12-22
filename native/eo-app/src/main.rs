@@ -1361,6 +1361,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::virtual_texture::visible::accepts(s) => {} // read by eo-render (virtual_texture/visible.rs)
             s if eo_render::city_solid::accepts(s) => {} // read by eo-render (city_solid.rs)
             s if eo_render::rt_scene::local::accepts(s) => {} // read by eo-render (rt_scene/local.rs)
+            s if eo_render::rt_scene::refit::accepts(s) => {} // read by eo-render (rt_scene/refit.rs)
             s if eo_render::early_tests::accepts(s) => {} // read by eo-render (early_tests.rs)
             s if eo_render::people_strands::accepts(s) => {} // read by eo-render (people_strands.rs)
             s if eo_render::pipeline_threads::loop_switch(s) => {}
@@ -5552,6 +5553,7 @@ mod tests {
             .chain(&eo_render::pipeline_threads::LOOP_SWITCHES)
             .chain(&eo_render::pipeline_threads::RAY_STRUCTURE_SWITCHES)
             .chain(&eo_render::shadow_merge::SWITCHES)
+            .chain(&eo_render::rt_scene::refit::SWITCHES)
         {
             assert!(super::parse_args_from(&[form.to_string()]).is_ok(), "{form}");
             assert!(super::parse_args_from(&[form.to_string(), "--play-look".into()]).is_ok(), "{form} with --play-look");

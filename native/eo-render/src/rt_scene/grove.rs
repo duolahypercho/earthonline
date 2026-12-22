@@ -349,6 +349,14 @@ struct Item {
     dirty: bool,
 }
 
+impl Item {
+    /// The raster pair's generation covers what its index range holds.
+    fn mesh(&self) -> super::refit::Mesh {
+        let p = self.owner.pair;
+        [p.generation as u32, (p.generation >> 32) as u32, self.job[1], self.job[2], p.wood_vertices, p.vertices, p.indices, self.job[9]]
+    }
+}
+
 #[derive(Default)]
 struct State {
     serial: u64,
@@ -369,7 +377,7 @@ pub(crate) struct Gpu {
     pipeline: wgpu::ComputePipeline,
     // Slot capacity survives ownership changes and scene retirement.
     // The active cache below is the sole source of reusable contents.
-    slots: [std::sync::OnceLock<Blas>; MAX_SLOTS],
+    slots: [std::sync::OnceLock<super::refit::Moving>; MAX_SLOTS],
     state: Mutex<State>,
 }
 
@@ -512,21 +520,16 @@ impl Gpu {
             let dirty = !st.cache.iter().any(|v| {
                 v.owner == owner && v.job == job && v.pose == st.pose && v.origin == origin
             });
-            let blas = self.slots[i].get_or_init(|| {
+            let slot = self.slots[i].get_or_init(|| {
                 use crate::rigid_vegetation::grove::{SLOT_BYTES, VERTEX_BYTES};
                 let capacity = wgpu::BlasTriangleGeometrySizeDescriptor {
                     vertex_count: (VERTEX_BYTES / 32) as u32,
                     index_count: Some(((SLOT_BYTES - VERTEX_BYTES) / 4) as u32),
                     ..size(pair)
                 };
-                self.device.create_blas(
-                    &wgpu::CreateBlasDescriptor {
-                        label: Some("grove triangles"), flags: super::local::flags(wgpu::AccelerationStructureFlags::PREFER_FAST_BUILD),
-                        update_mode: wgpu::AccelerationStructureUpdateMode::Build,
-                    },
-                    wgpu::BlasGeometrySizeDescriptors::Triangles { descriptors: vec![capacity] },
-                )
-            }).clone();
+                super::refit::Moving::new(&self.device, "grove triangles", i, capacity)
+            });
+            let blas = Blas::clone(slot);
             plan.owners.push(owner);
             plan.items.push(Item { owner, pose: st.pose, job, blas, size: size(pair), origin, dirty });
         }
@@ -578,7 +581,7 @@ impl Plan<'_> {
     }
 
     pub(super) fn encode<'a>(&'a self, q: &wgpu::Queue, enc: &mut wgpu::CommandEncoder,
-        entries: &mut Vec<wgpu::BlasBuildEntry<'a>>, local: &mut super::local::Batch<'a>,
+        entries: &mut Vec<wgpu::BlasBuildEntry<'a>>, local: &mut super::local::Batch<'a>, turn: u64,
     ) {
         let Some(gpu) = self.gpu else { return };
         let jobs: Vec<Job> = self.items.iter().filter(|i| i.dirty).map(|i| i.job).collect();
@@ -597,7 +600,7 @@ impl Plan<'_> {
             // Keep the pose, BLAS writes and all referring TLAS instances
             // in one ordered build so the backend can declare dependencies.
             entries.extend(self.items.iter().filter(|i| i.dirty).map(|i| (i, local.add(i.origin))).map(|(i, (transform_buffer, transform_buffer_offset))| wgpu::BlasBuildEntry {
-                blas: &i.blas,
+                blas: gpu.slots[i.owner.pair.slot].get().expect("planned slot").next(i.mesh(), turn),
                 geometry: wgpu::BlasGeometries::TriangleGeometries(vec![wgpu::BlasTriangleGeometry {
                     size: &i.size, vertex_buffer: pool, first_vertex: i.job[8] / 5, vertex_stride: 20,
                     index_buffer: Some(pool), first_index: Some(i.job[9]),

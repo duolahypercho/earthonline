@@ -1,0 +1,328 @@
+//! `--refit-ray-bodies`: the ray structure of a moving body that keeps its
+//! mesh is refitted to the new pose instead of built again.
+//!
+//! People, moving leaves and groves are posed into world space, so their
+//! structures change every frame. A build sorts all their triangles into a
+//! new tree of boxes. A refit keeps the tree and moves its boxes, in about a
+//! tenth of the time. The triangles are the same, so a ray meets the same
+//! surface, to the rounding of its distance.
+//!
+//! A structure is built in full when its slot gets another mesh and once
+//! every `FULL_EVERY` updates, each slot in its own turn, so no tree stays on
+//! a pose it no longer fits.
+//!
+//! wgpu only ever builds. The vendored `wgpu-hal` turns the next build of a
+//! structure into a refit on request (vendor/wgpu-hal/EARTH-ONLINE.md).
+use std::ops::Deref;
+use std::sync::{Mutex, OnceLock};
+
+use wgpu::{AccelerationStructureFlags as Flags, Blas, BlasTriangleGeometrySizeDescriptor as Size};
+
+pub const SWITCHES: [&str; 2] = ["--refit-ray-bodies", "--no-refit-ray-bodies"];
+const FULL_EVERY: u64 = 64;
+
+pub fn accepts(arg: &str) -> bool {
+    SWITCHES.contains(&arg)
+}
+
+fn requested<S: AsRef<str>>(args: impl Iterator<Item = S>) -> bool {
+    args.fold(false, |on, arg| match arg.as_ref() {
+        "--refit-ray-bodies" => true,
+        "--no-refit-ray-bodies" => false,
+        _ => on,
+    })
+}
+
+#[cfg(test)]
+thread_local! {
+    static FORCED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn with<R>(on: bool, body: impl FnOnce() -> R) -> R {
+    struct Restore(Option<bool>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            FORCED.with(|f| f.set(self.0));
+        }
+    }
+    let _restore = Restore(FORCED.with(|f| f.replace(Some(on))));
+    body()
+}
+
+/// Fixed for the process: a structure is made to be refitted, or not.
+fn on() -> bool {
+    #[cfg(test)]
+    if let Some(on) = FORCED.with(|f| f.get()) {
+        return on;
+    }
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| requested(std::env::args()))
+}
+
+/// Everything that decides a body's triangles: which vertices they join and
+/// in what order. Two builds from equal values may differ only in positions.
+pub(crate) type Mesh = [u32; 8];
+
+/// One slot's structure, built or refitted in place as its body moves.
+pub(crate) struct Moving {
+    blas: Blas,
+    phase: u64,
+    built: Mutex<Option<Mesh>>,
+}
+
+impl Moving {
+    /// `slot` spreads the full builds over the frames. `size` is the most it may hold.
+    pub(crate) fn new(device: &wgpu::Device, label: &str, slot: usize, size: Size) -> Self {
+        let mut flags = super::local::flags(Flags::PREFER_FAST_BUILD);
+        flags.set(Flags::ALLOW_UPDATE, on());
+        let update_mode = wgpu::AccelerationStructureUpdateMode::Build;
+        let blas = device.create_blas(
+            &wgpu::CreateBlasDescriptor { label: Some(label), flags, update_mode },
+            wgpu::BlasGeometrySizeDescriptors::Triangles { descriptors: vec![size] },
+        );
+        // 29 and 64 share no factor, so 64 slots take 64 different turns
+        Self { blas, phase: slot as u64 * 29, built: Mutex::new(None) }
+    }
+
+    /// The structure for one build from `mesh`, which the caller must record in
+    /// the encoder it is filling. `turn` counts the updates.
+    pub(crate) fn next(&self, mesh: Mesh, turn: u64) -> &Blas {
+        if on() {
+            let kept = self.built.lock().unwrap().replace(mesh) == Some(mesh);
+            let due = turn.wrapping_add(self.phase) % FULL_EVERY == 0;
+            refit_next(&self.blas, kept && !due && crate::lab::toggle_bool("rt_refit", true));
+        }
+        &self.blas
+    }
+}
+
+impl Deref for Moving {
+    type Target = Blas;
+    fn deref(&self) -> &Blas {
+        &self.blas
+    }
+}
+
+fn refit_next(blas: &Blas, refit: bool) {
+    #[cfg(target_vendor = "apple")]
+    {
+        let mut blas = blas.clone();
+        // SAFETY: only sets the mark. The structure outlives the guard.
+        if let Some(metal) = unsafe { blas.as_hal::<wgpu_hal::api::Metal>() } {
+            metal.refit_next_build(refit);
+        }
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    let _ = (blas, refit);
+}
+
+/// Structures refitted since the start.
+pub(crate) fn refits() -> u64 {
+    #[cfg(target_vendor = "apple")]
+    return wgpu_hal::metal::acceleration_structure_refits();
+    #[cfg(not(target_vendor = "apple"))]
+    0
+}
+
+pub fn status() -> serde_json::Value {
+    serde_json::json!({ "requested": on(), "refits": refits() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glam::Vec3;
+    use wgpu::BufferUsages as U;
+    use wgpu::util::DeviceExt;
+
+    #[test]
+    fn the_last_switch_wins_and_off_is_the_default() {
+        let on = |args: &[&str]| requested(args.iter());
+        assert!(!on(&[]) && on(&["--refit-ray-bodies"]));
+        assert!(!on(&["--refit-ray-bodies", "--no-refit-ray-bodies"]));
+        assert!(SWITCHES.iter().all(|s| accepts(s)) && !accepts("--refit-ray"));
+    }
+
+    const PROBE: &str = r#"
+enable wgpu_ray_query;
+struct Ray { o: vec4f, d: vec4f }
+@group(0) @binding(0) var tlas: acceleration_structure;
+@group(0) @binding(1) var<storage, read> rays: array<Ray>;
+@group(0) @binding(2) var<storage, read_write> hits: array<vec4u>;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+    if id.x >= arrayLength(&rays) { return; }
+    let r = rays[id.x];
+    var q: ray_query;
+    rayQueryInitialize(&q, tlas, RayDesc(0u, 0xffu, 0.001, 100.0, r.o.xyz, r.d.xyz));
+    while rayQueryProceed(&q) {}
+    let h = rayQueryGetCommittedIntersection(&q);
+    if h.kind == RAY_QUERY_INTERSECTION_NONE { hits[id.x] = vec4u(0xffffffffu, 0u, 0u, 0u); return; }
+    hits[id.x] = vec4u(h.primitive_index, bitcast<u32>(h.t), bitcast<vec2u>(h.barycentrics));
+}
+"#;
+
+    /// The refit count is the whole process's, so the tests that read it take turns.
+    static COUNTED: Mutex<()> = Mutex::new(());
+
+    const RINGS: u32 = 64;
+    const TURNS: u32 = 96;
+
+    /// A body with two legs that swing by `swing`, its feet at `at`.
+    fn body(at: Vec3, swing: f32) -> Vec<[f32; 3]> {
+        let mut points = vec![];
+        for r in 0..=RINGS {
+            for t in 0..TURNS {
+                let (a, b) = (r as f32 / RINGS as f32 * std::f32::consts::PI, t as f32 / TURNS as f32 * std::f32::consts::TAU);
+                let bump = 1. + 0.05 * (9. * a).sin() * (7. * b).cos();
+                let mut p = Vec3::new(a.sin() * b.cos() * 0.4, a.cos() * 0.9, a.sin() * b.sin() * 0.3) * bump;
+                if p.y < 0. {
+                    let (s, c) = (swing * p.x.signum() * (-p.y / 0.2).min(1.)).sin_cos();
+                    p = Vec3::new(p.x, p.y * c - p.z * s, p.y * s + p.z * c);
+                }
+                points.push((at + Vec3::Y * 0.9 + p).to_array());
+            }
+        }
+        points
+    }
+
+    fn index() -> Vec<u32> {
+        let mut index = vec![];
+        for r in 0..RINGS {
+            for t in 0..TURNS {
+                let (a, b) = (r * TURNS + t, r * TURNS + (t + 1) % TURNS);
+                index.extend([a, b, a + TURNS, b, b + TURNS, a + TURNS]);
+            }
+        }
+        index
+    }
+
+    fn rays(at: Vec3) -> Vec<[f32; 8]> {
+        (0..8192).map(|i| {
+            let k = i as f32;
+            let center = at + Vec3::Y * 0.9;
+            let from = center + Vec3::new((k * 0.317).sin() * 4., (k * 0.091).cos() * 2., (k * 0.713).cos() * 4.);
+            let to = center + Vec3::new((k * 1.31).sin() * 0.5, (k * 0.77).cos(), (k * 2.17).sin() * 0.6);
+            let v = (to - from).normalize();
+            [from.x, from.y, from.z, 0., v.x, v.y, v.z, 0.]
+        }).collect()
+    }
+
+    /// Build the poses one after the other in one slot, a submission each, and
+    /// trace the last one.
+    fn trace(ctx: &crate::GpuContext, poses: &[(Vec3, f32)], turn: u64) -> Vec<[u32; 4]> {
+        let (d, q) = (&ctx.device, &ctx.queue);
+        let upload = |contents: &[u8], usage| d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents, usage });
+        let index = index();
+        let ib = upload(bytemuck::cast_slice(&index), U::BLAS_INPUT);
+        let size = Size {
+            vertex_format: wgpu::VertexFormat::Float32x3, vertex_count: (RINGS + 1) * TURNS,
+            index_format: Some(wgpu::IndexFormat::Uint32), index_count: Some(index.len() as u32),
+            flags: wgpu::AccelerationStructureGeometryFlags::OPAQUE,
+        };
+        // a slot holds more than its body, as the game's do
+        let room = Size { vertex_count: size.vertex_count + 500, index_count: Some(index.len() as u32 + 900), ..size.clone() };
+        let slot = Moving::new(d, "test body", 0, room);
+        let mut tlas = d.create_tlas(&wgpu::CreateTlasDescriptor {
+            label: None, max_instances: 1, flags: Flags::PREFER_FAST_BUILD, update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+        });
+        let rows = super::super::local::Rows::new(d);
+        for (i, &(at, swing)) in poses.iter().enumerate() {
+            let vb = upload(bytemuck::cast_slice(&body(at, swing)), U::BLAS_INPUT);
+            let origin = super::super::local::origin(at);
+            tlas[0] = Some(wgpu::TlasInstance::new(&slot, super::super::local::moved(origin), 0, 0xff));
+            let mut batch = rows.begin();
+            let (transform_buffer, transform_buffer_offset) = batch.add(origin);
+            batch.upload(q);
+            let entry = wgpu::BlasBuildEntry {
+                blas: slot.next([size.vertex_count, index.len() as u32, 0, 0, 0, 0, 0, 0], turn + i as u64),
+                geometry: wgpu::BlasGeometries::TriangleGeometries(vec![wgpu::BlasTriangleGeometry {
+                    size: &size, vertex_buffer: &vb, first_vertex: 0, vertex_stride: 12, index_buffer: Some(&ib), first_index: Some(0),
+                    transform_buffer, transform_buffer_offset,
+                }]),
+            };
+            let mut enc = d.create_command_encoder(&Default::default());
+            enc.build_acceleration_structures(std::iter::once(&entry), std::iter::once(&tlas));
+            q.submit([enc.finish()]);
+        }
+        let rays = rays(poses.last().unwrap().0);
+        let rb = upload(bytemuck::cast_slice(&rays), U::STORAGE);
+        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(PROBE.into()) });
+        let pipe = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: None, layout: None, module: &module, entry_point: None, compilation_options: Default::default(), cache: None,
+        });
+        let bytes = rays.len() as u64 * 16;
+        let out = d.create_buffer(&wgpu::BufferDescriptor { label: None, size: bytes, usage: U::STORAGE | U::COPY_SRC, mapped_at_creation: false });
+        let read = d.create_buffer(&wgpu::BufferDescriptor { label: None, size: bytes, usage: U::MAP_READ | U::COPY_DST, mapped_at_creation: false });
+        let bind = d.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &pipe.get_bind_group_layout(0), entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: tlas.as_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: rb.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 2, resource: out.as_entire_binding() },
+        ] });
+        let mut enc = d.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipe);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.dispatch_workgroups((rays.len() as u32).div_ceil(64), 1, 1);
+        }
+        enc.copy_buffer_to_buffer(&out, 0, &read, 0, bytes);
+        q.submit([enc.finish()]);
+        bytemuck::pod_collect_to_vec(&crate::read_mapped(ctx, &read).unwrap())
+    }
+
+    /// A walk of forty steps, then the same rays through the refitted
+    /// structure and through one built from the last pose alone.
+    #[test]
+    fn a_refitted_body_returns_the_hits_of_a_new_build() {
+        let Some(ctx) = super::super::test_context() else { return };
+        let _turn = COUNTED.lock().unwrap_or_else(|e| e.into_inner());
+        let walk: Vec<(Vec3, f32)> = (0..40).map(|i| {
+            let k = i as f32;
+            (Vec3::new(1412.3 + 0.07 * k, 13.4 + 0.002 * k, -1017.2 - 0.11 * k), 0.6 * (k * 0.35).sin())
+        }).collect();
+        for around in [false, true] {
+            super::super::local::with(around, || {
+                let built = with(false, || trace(&ctx, &walk[39..], 1));
+                let before = refits();
+                let whole = with(true, || trace(&ctx, &walk[39..], 1));
+                assert_eq!(refits(), before, "a new slot is built in full");
+                let moved = with(true, || trace(&ctx, &walk, 1));
+                assert!(refits() >= before + 39, "{} refits", refits() - before);
+                let hits = built.iter().filter(|h| h[0] != u32::MAX).count();
+                assert!(hits > 2000 && hits < built.len(), "{hits} hits");
+                for (name, got) in [("refit allowed", &whole), ("refitted", &moved)] {
+                    let (mut other, mut worst) = (0, 0f32);
+                    for (a, b) in built.iter().zip(got) {
+                        if a[0] != b[0] {
+                            other += 1;
+                        } else {
+                            worst = worst.max((f32::from_bits(a[1]) - f32::from_bits(b[1])).abs());
+                        }
+                    }
+                    let equal = built.iter().zip(got).filter(|(a, b)| a == b).count();
+                    println!("local {around}, {name}: {equal} of {} rays bit-equal, {other} on another triangle, distance off by at most {worst:e}", built.len());
+                    // a ray through a shared edge may name either triangle
+                    assert!(other <= 2 && worst < 2e-5, "{name}: {other} on another triangle, {worst} m");
+                }
+            });
+        }
+    }
+
+    /// The first build, another mesh and the slot's own turn are full builds.
+    #[test]
+    fn a_new_mesh_and_the_slots_turn_are_built_in_full() {
+        let Some(ctx) = super::super::test_context() else { return };
+        let _turn = COUNTED.lock().unwrap_or_else(|e| e.into_inner());
+        with(true, || {
+            let before = refits();
+            // slot 0 is due when the turn is a multiple of 64
+            let poses = vec![(Vec3::ZERO, 0.1); 3];
+            trace(&ctx, &poses, FULL_EVERY - 1);
+            assert_eq!(refits() - before, 1, "only the third is a refit");
+        });
+        let turns: std::collections::HashSet<u64> = (0..FULL_EVERY).map(|slot| slot * 29 % FULL_EVERY).collect();
+        assert_eq!(turns.len(), FULL_EVERY as usize);
+    }
+}

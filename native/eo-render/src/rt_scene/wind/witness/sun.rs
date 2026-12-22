@@ -323,6 +323,7 @@ mod tests {
     #[test]
     fn wind_primary_sun_variants_with_local_structures() {
         crate::rt_scene::local::with(true, wind_primary_sun_variants);
+        crate::rt_scene::refit::with(true, || crate::rt_scene::local::with(true, wind_primary_sun_variants));
     }
 
     #[test]

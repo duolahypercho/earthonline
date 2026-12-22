@@ -1373,6 +1373,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if eo_render::virtual_texture::visible::accepts(s) => {} // read by eo-render (virtual_texture/visible.rs)
             s if eo_render::city_solid::accepts(s) => {} // read by eo-render (city_solid.rs)
             s if eo_render::rt_scene::local::accepts(s) => {} // read by eo-render (rt_scene/local.rs)
+            s if eo_render::rt_scene::refit::accepts(s) => {} // read by eo-render (rt_scene/refit.rs)
             s if eo_render::early_tests::accepts(s) => {} // read by eo-render (early_tests.rs)
             s if eo_render::people_strands::accepts(s) => {} // read by eo-render (people_strands.rs)
             s if eo_render::pipeline_threads::loop_switch(s) => {}

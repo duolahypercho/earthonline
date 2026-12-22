@@ -337,6 +337,7 @@ fn grove_rt_pose_abi() {
 #[test]
 fn grove_rt_gpu_local_structures_trace_the_same_blades() {
     crate::rt_scene::local::with(true, grove_rt_gpu_swaps_both_originals_and_traces_physical_blades);
+    crate::rt_scene::refit::with(true, || crate::rt_scene::local::with(true, grove_rt_gpu_swaps_both_originals_and_traces_physical_blades));
 }
 
 #[test]

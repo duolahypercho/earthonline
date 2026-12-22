@@ -27,8 +27,8 @@
 //!   posed each frame on the GPU by `rt_skin.wgsl`, which runs `agents_common.wgsl::ag_pose`,
 //!   the function the colour and shadow passes pose them with, at the level of detail the sun
 //!   shadow map draws them at, into slots of their own past the shared dynamic pool
-//!   (`rt_scene::DYN_TOTAL_WORDS`); each slot's BLAS is rebuilt every frame (wgpu 30 has no
-//!   refit) and placed with an identity transform. Everyone further out keeps the quantized pose.
+//!   (`rt_scene::DYN_TOTAL_WORDS`); each slot's BLAS is built again every frame, or
+//!   refitted (`--refit-ray-bodies`), and placed with an identity transform. Everyone further out keeps the quantized pose.
 //!
 //! Off: the dynamic pool, the geometry table's capacity, the kit rung choice and every pass are
 //! today's, so the frame and its cost are unchanged.
@@ -181,6 +181,13 @@ pub struct SkinKey {
     /// `base_vertex - src_first`: a raw index plus this is slot-local.
     pub index_shift: i32,
     pub col_off: u32,
+}
+
+impl SkinKey {
+    /// What a refit needs unchanged. The skin pass writes the same indices for equal keys.
+    pub(crate) fn mesh(&self) -> crate::rt_scene::refit::Mesh {
+        [self.src_first, self.vcount, self.first_index, self.index_count, self.index_shift as u32, self.col_off, 0, 0]
+    }
 }
 
 /// What the slots can pose (eo-render agents.rs `build_skin_sources`): every person and animal at
@@ -493,8 +500,8 @@ pub struct RtSkinGpu {
     bg0: wgpu::BindGroup,
     bg2: wgpu::BindGroup,
     jobs: wgpu::Buffer,
-    /// One BLAS a slot, created at the slot's capacity and rebuilt every frame it holds a body.
-    pub blas: Vec<wgpu::Blas>,
+    /// One BLAS a slot, created at the slot's capacity and built or refitted every frame it holds a body.
+    pub(crate) blas: Vec<crate::rt_scene::refit::Moving>,
     /// The baked colours' bytes (the pass's own buffer).
     pub color_bytes: u64,
 }
@@ -567,10 +574,7 @@ impl RtSkinGpu {
         let blas = (0..layout.slots())
             .map(|s| {
                 let (v, i) = player::blas_capacity(&layout, player_pair, s);
-                device.create_blas(
-                    &wgpu::CreateBlasDescriptor { label: Some("rt-skin-blas"), flags: crate::rt_scene::local::flags(wgpu::AccelerationStructureFlags::PREFER_FAST_BUILD), update_mode: wgpu::AccelerationStructureUpdateMode::Build },
-                    wgpu::BlasGeometrySizeDescriptors::Triangles { descriptors: vec![size_descriptor(v, i)] },
-                )
+                crate::rt_scene::refit::Moving::new(device, "rt-skin-blas", s, size_descriptor(v, i))
             })
             .collect();
         Some(RtSkinGpu { layout, player_pair, agent_buffer: inp.agents.clone(), hero_vertices: hero_vertices.cloned(), pipeline, bg0, bg2, jobs, blas, color_bytes: color_buf.size() })

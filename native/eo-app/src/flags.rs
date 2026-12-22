@@ -127,6 +127,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
         "vt_visible_feedback":renderer.vt_visible_status(),
         "city_depth_first_passes":renderer.city_solid_draws(),
         "local_ray_structures":renderer.view_rt_scene().map(|s| s.local_status()),
+        "ray_body_refits":renderer.view_rt_scene().map(|_| eo_render::rt_scene::refit::status()),
         "trusted_loops":eo_render::pipeline_threads::trusted_loops(),
         "fast_ray_structures":eo_render::pipeline_threads::fast_ray_structures(),
         "planet": renderer.planet_scene().map(|scene| json!({
@@ -213,6 +214,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--vt-visible-feedback".into(), "--no-vt-visible-feedback".into()));
     registered.insert(("--city-depth-first".into(), "--no-city-depth-first".into()));
     registered.insert(("--local-ray-structures".into(), "--no-local-ray-structures".into()));
+    registered.insert(("--refit-ray-bodies".into(), "--no-refit-ray-bodies".into()));
     registered.insert(("--glass-early-tests".into(), "--no-glass-early-tests".into()));
     registered.insert(("--cutout-early-tests".into(), "--no-cutout-early-tests".into()));
     registered.insert(("--strand-core-skip".into(), "--no-strand-core-skip".into()));

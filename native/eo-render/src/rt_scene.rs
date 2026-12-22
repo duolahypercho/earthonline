@@ -47,6 +47,7 @@ pub(crate) mod posed;
 pub(crate) mod wind;
 pub(crate) mod grove;
 pub mod local;
+pub mod refit;
 #[cfg(test)]
 mod exact_tests;
 #[cfg(test)]
@@ -3093,7 +3094,7 @@ impl RtScene {
 
     /// (`--rt-scene-match`) Make the skin pass and its slots over `agents` (once; nothing without
     /// the switch's skin part or its room in the pool). Their geometry table entries are written
-    /// here; their BLASes are rebuilt each frame they hold a body.
+    /// here; their BLASes follow the pose each frame they hold a body.
     pub fn attach_skin(&self, agents: &crate::agents::AgentsGpu) {
         if self.skin.get().is_some() || (self.dyn_prefix as usize) < crate::rt_match::SKIN_TOTAL_WORDS * 4 {
             return;
@@ -3826,8 +3827,8 @@ impl RtScene {
                 st.stats.blas_dropped += 1;
             }
         }
-        // (`--rt-scene-match`) the posed bodies' slots: rebuilt every frame they hold one (wgpu 30
-        // builds, never refits), which also rebuilds the TLAS below (a BLAS never newer than it).
+        // (`--rt-scene-match`) the posed bodies' slots: built again or refitted every frame
+        // they hold one, which also rebuilds the TLAS below (a BLAS never newer than it).
         let skin = self.skin.get().filter(|_| !st.skin_active.is_empty());
         let skin_n = if skin.is_some() { st.skin_active.len() } else { 0 };
         let skin_sizes: Vec<wgpu::BlasTriangleGeometrySizeDescriptor>;
@@ -4091,7 +4092,7 @@ impl RtScene {
         let tracked = grove_changed || st.skin_changed || st.stats.wind.bytes != 0 || st.posed.is_some() || self.lumen_attached || self.authored_motion.is_some()
             || self.surface_cache.is_some() || st.lumen_ownership.is_some();
         let publish = publish_trace_set(rebuild, total_inst, st.tlas_live, tracked);
-        if publish { groves.encode(&self.queue, enc, &mut entries, &mut local); }
+        if publish { groves.encode(&self.queue, enc, &mut entries, &mut local, st.frame_seq); }
         st.stats.blas_builds += groves.builds();
         st.stats.built_triangles += grove_build;
         if publish {
@@ -4101,7 +4102,7 @@ impl RtScene {
                 for (i, pick) in wind_plan.picks.iter().enumerate() {
                     let (transform_buffer, transform_buffer_offset) = local.add(pick.origin);
                     entries.push(wgpu::BlasBuildEntry {
-                        blas: &gpu.blas[i],
+                        blas: gpu.blas[i].next(pick.mesh, st.frame_seq),
                         geometry: wgpu::BlasGeometries::TriangleGeometries(vec![wgpu::BlasTriangleGeometry {
                             size: &pick.size, vertex_buffer: &gpu.positions, first_vertex: pick.first_vertex, vertex_stride: 16,
                             index_buffer: Some(&self.dyn_buf), first_index: Some(pick.first_index),
@@ -4133,7 +4134,7 @@ impl RtScene {
                     let (v, i) = sk.layout.words(p.slot as usize);
                     let (transform_buffer, transform_buffer_offset) = local.add(local::origin(Vec3::from_array(p.pos)));
                     entries.push(wgpu::BlasBuildEntry {
-                        blas: &sk.blas[p.slot as usize],
+                        blas: sk.blas[p.slot as usize].next(p.key.mesh(), st.frame_seq),
                         geometry: wgpu::BlasGeometries::TriangleGeometries(vec![wgpu::BlasTriangleGeometry {
                             size: s,
                             vertex_buffer: &self.dyn_buf,
@@ -4223,7 +4224,7 @@ impl RtScene {
                 for (ti, &(id, source, _)) in twins.iter().enumerate() {
                     let custom = RT_DYN_BIT | RT_LEAF_BIT | leaf.models[&id].geo_base;
                     let (blas, transform) = if let Some(i) = wind_plan.slot_of(ti) {
-                        (&wind.unwrap().blas[i], local::moved(wind_plan.picks[i].origin))
+                        (&*wind.unwrap().blas[i], local::moved(wind_plan.picks[i].origin))
                     } else {
                         let p = &st.props[source];
                         (leaf_blas_of(id), prop_transform_3x4(p.pos, p.yaw, p.scale))
