@@ -128,7 +128,7 @@ fn lumen_ray_waves_match_the_one_kernel_gpu() {
             let culled = pass.culled.as_ref().expect("culled trace");
             let list = gi.fallback_list.as_ref().expect("fallback list");
             let mut rays = [0; 4];
-            let (mut empty, mut moved) = (0, 0);
+            let (mut empty, mut moved, mut screened) = (0, 0, 0);
             for surface in SURFACES {
                 for frame in [0, 3, 6] {
                     let case = format!("{fov} {surface:?} frame {frame}");
@@ -150,6 +150,8 @@ fn lumen_ray_waves_match_the_one_kernel_gpu() {
                     same_texels(&was_culled, &view.probe_waves(waves, &targets, true), &format!("{case} culled"));
                     // The listed receivers, from the whole atlas.
                     view.trace(&pass.trace);
+                    let listed_any = view.original().refused().0 > 0;
+                    screened += usize::from(listed_any && view.screen_reaches(|| view.original().gather));
                     let old = view.original();
                     let entries = view.views();
                     let bound = std::array::from_fn(|p| entries[p].iter().map(|(binding, v)| wgpu::BindGroupEntry {
@@ -173,6 +175,7 @@ fn lumen_ray_waves_match_the_one_kernel_gpu() {
                 rays[0], rays[1], rays[2], rays[3]);
             assert!(rays.iter().all(|&n| n > 0), "every kind of stored ray");
             assert!(moved > 0);
+            assert!(screened > 0, "no listed receiver accepted a screen hit");
         }));
     }
 }

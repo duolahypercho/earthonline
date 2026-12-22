@@ -24,6 +24,7 @@ fn scene(ctx: &crate::GpuContext, vp: Mat4) -> RtScene {
     uniform[20..24].copy_from_slice(&[0.125, 0.125, 0.75, 0.]); // hemi_ground
     let inv = look::SAMPLE_INV_VP as usize / 4;
     uniform[inv..inv + 16].copy_from_slice(&vp.inverse().to_cols_array());
+    project_screen(&mut uniform, vp);
     let look_buf = upload(bytemuck::cast_slice(&uniform), B::UNIFORM);
     let vertices = [
         [-32., -32., -6.], [32., -32., -6.], [0., 32., -6.],
@@ -46,6 +47,30 @@ fn scene(ctx: &crate::GpuContext, vp: Mat4) -> RtScene {
     q.submit([enc.finish()]);
     assert!(scene.live(), "a live hardware scene is required");
     scene
+}
+
+/// The screen trace projects its rays with `look.view_proj_rel`. Left zero, it
+/// rejects every ray at its origin and the screen route is never compared.
+fn project_screen(uniform: &mut [f32], vp: Mat4) {
+    use wgpu::naga;
+    // Where the field lies, read from the WGSL the trace compiles.
+    let module = naga::front::wgsl::parse_str(&rt_gi::lumen_source(true, false)).expect("trace source");
+    let at = module.types.iter()
+        .filter(|(_, t)| t.name.as_deref() == Some("Look"))
+        .find_map(|(_, t)| match &t.inner {
+            naga::TypeInner::Struct { members, .. } => members.iter()
+                .find(|m| m.name.as_deref() == Some("view_proj_rel")).map(|m| m.offset as usize / 4),
+            _ => None,
+        })
+        .expect("Look.view_proj_rel");
+    uniform[at..at + 16].copy_from_slice(&vp.to_cols_array());
+}
+
+/// One of two images for the prior opaque frame.
+fn prior_colors(size: (u32, u32), image: u32) -> Vec<[u16; 4]> {
+    (0..size.0 * size.1)
+        .map(|i| [hash(i), hash(i ^ 5), hash(i ^ 9), 0].map(|h| (0x3000 + 0x800 * image + h % 0x800) as u16))
+        .collect()
 }
 
 fn hash(mut x: u32) -> u32 {
@@ -296,6 +321,7 @@ struct View<'a> {
     gn: wgpu::TextureView,
     depth: wgpu::TextureView,
     hdr: wgpu::TextureView,
+    prior: wgpu::TextureView,
     frame: wgpu::BindGroup,
     outputs: [wgpu::TextureView; 4],
     receiver: wgpu::BindGroup,
@@ -322,10 +348,7 @@ impl<'a> View<'a> {
         let depth = rt_gi::target(d, "depth", size, crate::DEPTH_FORMAT, U::RENDER_ATTACHMENT);
         draw_depth(ctx, &depth, &inputs.depth);
         let hdr = rt_gi::target(d, "prior opaque", size, look::HDR_FORMAT, U::COPY_DST);
-        let color: Vec<[u16; 4]> = (0..size.0 * size.1)
-            .map(|i| [hash(i), hash(i ^ 5), hash(i ^ 9), 0].map(|h| 0x3000 + (h % 0x1000) as u16))
-            .collect();
-        write_texture(q, &hdr, bytemuck::cast_slice(&color));
+        write_texture(q, &hdr, bytemuck::cast_slice(&prior_colors(size, 0)));
         let depths = lumen::screen::Depths::new(d);
         let mut enc = d.create_command_encoder(&Default::default());
         depths.encode(&mut enc, &depth, size, None, None, None);
@@ -353,7 +376,18 @@ impl<'a> View<'a> {
                 entry(6, T(&outputs[2])), entry(13, T(&outputs[3])),
             ],
         });
-        Self { ctx, gi, bg, size, eye: Vec3::ZERO, half, probes, gn, depth, hdr, frame, outputs, receiver }
+        Self { ctx, gi, bg, size, eye: Vec3::ZERO, half, probes, gn, depth, hdr, prior, frame, outputs, receiver }
+    }
+
+    /// Whether an accepted screen hit reaches `output`: only an accepted hit
+    /// reads the prior opaque image, so another image then changes the bits.
+    /// `output` must be a whole run of the pass. The first image is put back.
+    fn screen_reaches(&self, output: impl Fn() -> Vec<u8>) -> bool {
+        let first = output();
+        write_texture(&self.ctx.queue, &self.prior, bytemuck::cast_slice(&prior_colors(self.size, 1)));
+        let second = output();
+        write_texture(&self.ctx.queue, &self.prior, bytemuck::cast_slice(&prior_colors(self.size, 0)));
+        first != second
     }
 
     fn set_frame(&self, vp: Mat4, frame: u32) {
@@ -488,6 +522,7 @@ fn lumen_probe_cull_matches_every_read_texel_and_receiver_gpu() {
         let fov = if vp == narrow { "narrow" } else { "wide" };
         let (mut skipped, mut traced, mut accepted) = (0, 0, 0);
         let (mut flat_zero, mut flat_texels) = (0, 0);
+        let mut screened = 0;
         for size in SIZES {
             for surface in SURFACES {
                 for frame in 0..8 {
@@ -495,6 +530,7 @@ fn lumen_probe_cull_matches_every_read_texel_and_receiver_gpu() {
                     let inputs = inputs(surface, size, frame, vp);
                     let view = View::new(ctx, scene, gi, size, &inputs);
                     view.set_frame(vp, frame);
+                    screened += usize::from(view.screen_reaches(|| view.trace(&pass.trace)));
                     let before = view.trace(&pass.trace);
                     let old = view.original();
                     let after = view.trace(culled);
@@ -522,7 +558,9 @@ fn lumen_probe_cull_matches_every_read_texel_and_receiver_gpu() {
         }
         eprintln!("probe cull {fov}: {skipped} texels skipped, {traced} unchanged, {accepted} accepted receivers; flat wall atlas {flat_zero} of {flat_texels} zero");
         assert!(flat_zero * 3 > flat_texels, "one normal leaves about half the sphere unread");
+        eprintln!("probe cull {fov}: {screened} views where the screen answered a probe ray");
         assert!(skipped > 0 && accepted > 0, "the test must exercise both sides");
+        assert!(screened > 0, "no probe ray accepted a screen hit");
     });
 }
 
@@ -534,6 +572,7 @@ fn lumen_fallback_list_matches_every_receiver_gpu() {
         let culled = pass.culled.as_ref().expect("culled trace");
         let fov = if vp == narrow { "narrow" } else { "wide" };
         let (mut none, mut all, mut mixed, mut moved) = (0, 0, 0, 0);
+        let mut screened = 0;
         for size in SIZES {
             for surface in SURFACES {
                 for frame in 0..8 {
@@ -542,6 +581,10 @@ fn lumen_fallback_list_matches_every_receiver_gpu() {
                     let view = View::new(ctx, scene, gi, size, &inputs);
                     view.set_frame(vp, frame);
                     view.trace(&pass.trace);
+                    // Over one atlas, only the listed receivers' own rays read the image
+                    // again: count the views with a refused receiver that does.
+                    let listed = view.original().refused().0 > 0;
+                    screened += usize::from(listed && view.screen_reaches(|| view.original().gather));
                     let old = view.original();
                     let (new, count, groups) = view.split();
                     old.assert_same(&new, view.half, &case);
@@ -559,7 +602,8 @@ fn lumen_fallback_list_matches_every_receiver_gpu() {
                 }
             }
         }
-        eprintln!("fallback list {fov}: views with none refused {none}, all {all}, mixed {mixed}; {moved} receivers moved");
+        eprintln!("fallback list {fov}: views with none refused {none}, all {all}, mixed {mixed}; {moved} receivers moved; {screened} views where the screen answered a listed receiver");
+        assert!(screened > 0, "no listed receiver accepted a screen hit");
         if vp == narrow {
             assert!(none > 0, "a view with no refused receiver");
         }
