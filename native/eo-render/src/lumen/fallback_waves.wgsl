@@ -10,9 +10,9 @@ fn lp_defer(hp: vec2i) {
     if (i % 8u == 0u) { atomicAdd(&lp_groups.x, 1u); }
 }
 // wave:shade
-struct LpWave { total: vec4f, angular: vec2f, hp: vec2i, n: vec3f, vd: f32 }
+struct LpWave { total: vec4f, factors: vec2f, hp: vec2i, n: vec3f, vd: f32 }
 var<workgroup> lp_wave_total: array<vec4f, 64>;
-var<workgroup> lp_wave_angular: array<vec2f, 64>;
+var<workgroup> lp_wave_factors: array<vec2f, 64>;
 // Shade eight receivers' rays, then add each one's in the order the one kernel
 // does and write what it writes.
 @compute @workgroup_size(64)
@@ -21,14 +21,16 @@ fn rt_wave_shade_rays(@builtin(global_invocation_id) item: vec3<u32>, @builtin(l
     var one = LpWave();
     if (live) { one = lp_wave_one(item.x); }
     lp_wave_total[lane] = one.total;
-    lp_wave_angular[lane] = one.angular;
+    lp_wave_factors[lane] = one.factors;
     workgroupBarrier();
     if (live && lane % 8u == 0u) {
         var total = vec4f(0.);
         var angular = vec2f(0.);
         for (var i = 0u; i < 8u; i++) {
             total += lp_wave_total[lane + i];
-            angular += lp_wave_angular[lane + i];
+            // The one kernel's own statement, so that it rounds as that does.
+            let f = lp_wave_factors[lane + i];
+            angular += vec2f(f.x * f.y, f.x);
         }
         textureStore(rt_out_c, one.hp, vec4f(angular / f32(RT_ISOLATED_RAYS), 0., 0.));
         textureStore(rt_out_a, one.hp, rt_isolated_mean(total));

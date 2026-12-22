@@ -121,6 +121,10 @@ pub(crate) fn probe_shade(source: &str) -> String {
 const ENTRY: &str = "@compute @workgroup_size(64)\nfn rt_fallback(@builtin(global_invocation_id) item: vec3<u32>) {\n    if (item.x >= atomicLoad(&lp_list.count)) { return; }\n    let listed = lp_list.items[item.x];\n";
 const LOOP: &str = "for (var multi_index = 0u; multi_index < RT_ISOLATED_RAYS; multi_index++) {";
 const SUM: &str = "        multi_total += vec4f(irr, open);\n    }\n";
+/// The one kernel adds this product into its sum, which fast math may fuse into
+/// one rounding. The waves keep the two factors, so the reduction multiplies and
+/// adds in the same step.
+const ANGULAR: &str = "multi_angular += vec2f(y * weight, y);";
 const STORES: &str = "textureStore(rt_out_c, hp, vec4f(multi_angular / f32(RT_ISOLATED_RAYS), 0., 0.));";
 
 /// The integrate pass that lists refused receivers for the waves.
@@ -165,7 +169,7 @@ pub(crate) fn fallback_rays(source: &str) -> String {
 /// The shade kernel (entry `rt_wave_shade_rays`): the stored hit in place of the
 /// sample, the screen and the query, then the rest of the proposal as it was.
 pub(crate) fn fallback_shade(source: &str) -> String {
-    let (mut s, tail) = one_proposal(source, "fn lp_wave_one(lp_item: u32) -> LpWave {\n    let listed = lp_list.items[lp_item / 8u];\n    let lp_k = lp_item % 8u;\n");
+    let (mut s, tail) = one_proposal(source, "fn lp_wave_one(lp_item: u32) -> LpWave {\n    var lp_factors = vec2f(0.);\n    let listed = lp_list.items[lp_item / 8u];\n    let lp_k = lp_item % 8u;\n");
     // The sample is the first text after the proposal's resets that declares
     // the direction: guided with a screen trace, a cosine sample without.
     let guided = "    let u_main = multi_u.xy;\n";
@@ -186,9 +190,10 @@ pub(crate) fn fallback_shade(source: &str) -> String {
     );
     swap(&mut s, QUERY, "let h = rt_hit_shade(lp_kept(lp_item), o, d, 0.0, rt.fwd.w, false, 0.0);");
     once(&s, SUM);
+    swap(&mut s, ANGULAR, "lp_factors = vec2f(y, weight);");
     let from = once(&s, STORES);
     s.truncate(from);
-    s.push_str("return LpWave(multi_total, multi_angular, hp, n, vd);\n}\n");
+    s.push_str("return LpWave(multi_total, lp_factors, hp, n, vd);\n}\n");
     // A listed receiver passed the sky test, so the early ways out are not taken.
     let at = once(&s, "fn lp_wave_one(");
     let body = s.split_off(at).replace("return;", "return LpWave();");

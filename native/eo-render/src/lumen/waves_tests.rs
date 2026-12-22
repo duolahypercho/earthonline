@@ -14,7 +14,25 @@ fn look_uniform(vp: Mat4) -> Vec<f32> {
     uniform[20..24].copy_from_slice(&[0.125, 0.125, 0.75, 0.]);
     let inv = look::SAMPLE_INV_VP as usize / 4;
     uniform[inv..inv + 16].copy_from_slice(&vp.inverse().to_cols_array());
+    // The screen trace projects its rays with this. Left zero, it rejects
+    // every ray at its origin and no stored ray is ever the screen's.
+    let rel = view_proj_rel_offset() / 4;
+    uniform[rel..rel + 16].copy_from_slice(&vp.to_cols_array());
     uniform
+}
+
+/// Where `Look.view_proj_rel` lies, read from the WGSL the trace compiles.
+fn view_proj_rel_offset() -> usize {
+    use wgpu::naga;
+    let module = naga::front::wgsl::parse_str(&rt_gi::lumen_source(true, false)).expect("trace source");
+    module.types.iter()
+        .filter(|(_, t)| t.name.as_deref() == Some("Look"))
+        .find_map(|(_, t)| match &t.inner {
+            naga::TypeInner::Struct { members, .. } => members.iter()
+                .find(|m| m.name.as_deref() == Some("view_proj_rel")).map(|m| m.offset as usize),
+            _ => None,
+        })
+        .expect("Look.view_proj_rel")
 }
 
 fn features() -> ShaderFeatures {
@@ -176,7 +194,7 @@ fn lumen_ray_waves_play_pipelines_build_gpu() {
     look::with_shader_features(features, || launch(|| {
         rt_gi::with_lumen_surface_cache(true, || rt_gi::with_lumen_radiosity(true, || {
             crate::radiance_cache::with_lumen_radiance_cache(true, || {
-                let Scene { ctx, scene, .. } = scene_lit(ctx, &[[0.; 16]], &look_uniform(vp), true);
+                let scene = scene(&ctx, vp);
                 let cache = crate::radiance_cache::RadianceCache::new(&ctx.device, &scene);
                 let gi = RtGi::new_with_radiance_cache(&ctx.device, &ctx.queue, &scene,
                     Some(cache.sample_bind_group_layout()));
