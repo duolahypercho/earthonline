@@ -47,6 +47,8 @@ pub const Q_CLOUD_SHADOW: u32 = 32;
 mod lamp_pools;
 #[cfg(test)]
 mod district_test;
+#[cfg(test)]
+mod post_mrt_test; // (`--post-mrt`)
 
 pub const LAMP_CAP: u32 = 65_536;
 
@@ -1088,17 +1090,30 @@ fn bloom_source() -> String {
 
 /// The resolve's pipeline (`tsr`: with the temporal confidence target) and (`pre_aa`) its
 /// one-target pre-AA twin, from the resolve module `rm`.
-/// Whether the resolve's twin writing the post target as one more output is built
-/// (`resolve_post_pipe`, lab toggle `post_mrt`): in the lab, or with `EO_LAB_POST_MRT` set.
-fn post_mrt_built() -> bool {
-    crate::lab::enabled() || std::env::var_os("EO_LAB_POST_MRT").is_some()
+/// The pair eo-app accepts for the resolve's post output; the last one given wins.
+pub const POST_MRT_SWITCHES: [&str; 2] = ["--post-mrt", "--no-post-mrt"];
+
+fn post_mrt_switch() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::args()
+            .filter_map(|a| POST_MRT_SWITCHES.iter().position(|s| *s == a))
+            .next_back()
+            .is_some_and(|i| i == 0)
+    })
 }
 
-/// (lab toggle `post_mrt`, default off) The resolve writes the non-history post target in the
+/// Whether the resolve's twin writing the post target as one more output is built
+/// (`resolve_post_pipe`): with `--post-mrt`, in the lab, or with the toggle set.
+fn post_mrt_built() -> bool {
+    post_mrt_switch() || crate::lab::enabled() || crate::lab::toggle("post_mrt").is_some()
+}
+
+/// (`--post-mrt`, lab toggle `post_mrt`, default off) The resolve writes the non-history post target in the
 /// same pass (`resolve_post_pipe`) instead of a copy of the history after it: the same colour
 /// written to two targets of the same format, so the post target's bytes are the copy's.
 fn post_mrt_on() -> bool {
-    crate::lab::toggle_bool("post_mrt", false)
+    crate::lab::toggle_bool("post_mrt", post_mrt_switch())
 }
 
 /// The resolve, (`pre_aa`) its pre-AA twin and (`post`) its twin with the post target as one more output.
