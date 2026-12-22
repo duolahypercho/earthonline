@@ -5368,12 +5368,9 @@ impl Renderer {
             }
             if let Some((b, _, frame)) = binned {
                 b.draw(&mut pass, frame);
-                // Cut-outs have no face there. Their class again, both lists: the rest of it
-                // lies on its own depth and is rejected.
+                // Cut-outs have no face there: the classes that can have some once more.
                 lists.clear();
-                if let Some(special) = classes.and_then(|c| c.special.as_ref()) {
-                    lists.extend([0, 1].map(|later| (special, (7 + later) * n * DRAW_ARGS_BYTES, 4 * (CLASS_WORD as u64 + 4 + later))));
-                }
+                lists.extend(classes.into_iter().flat_map(|c| b.again(c)).map(|(p, region, word)| (p, region * n * DRAW_ARGS_BYTES, 4 * word)));
             }
             let feedback = self.vt_split.as_ref().filter(|split| {
                 control.is_none() && full_early() && city_skip == 0
@@ -5691,8 +5688,9 @@ impl Renderer {
             }
             pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
             pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
-            for (region, word) in b.lists(late) {
+            for (cuts, region, word) in b.lists(late) {
                 let list = city_list(4 * word);
+                pass.set_pipeline(frame.faces(cuts));
                 draw_compacted(&mut pass, Some(bounds[list]), self.main_lists.as_ref(), list, &self.draw_buf, region * self.object_count as u64 * DRAW_ARGS_BYTES, &self.counter_buf, 4 * word, self.object_count);
             }
         };
@@ -5793,7 +5791,7 @@ impl Renderer {
             }
             if let Some((b, bounds, frame)) = &bins {
                 city_faces(enc, true, None);
-                let most = [false, true].into_iter().flat_map(|late| b.lists(late)).map(|(_, word)| bounds[city_list(4 * word)]);
+                let most = [false, true].into_iter().flat_map(|late| b.lists(late)).map(|(_, _, word)| bounds[city_list(4 * word)]);
                 b.sort(enc, frame, most.max().unwrap_or(0));
             }
             city_pass(enc, true, rt.is_none(), first, ts.map(|(q, b)| (q, b + Q_LATE_DRAW)), None, None);

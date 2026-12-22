@@ -2,7 +2,7 @@
 use super::{p, production_city_features, production_city_source, runtime};
 use crate::authored::{F_ALPHA_MASK, F_GLASS, F_STREET, F_UV0_MAPS, GpuMaterial};
 use crate::cache_visibility_test::validate;
-use crate::city_bins::{faces_source, signature, source};
+use crate::city_bins::{drops, faces_source, signature, source};
 use crate::look;
 use runtime::visible::{self, check};
 
@@ -33,6 +33,8 @@ fn city_bins_shade_every_class_and_write_no_buffer() {
                 (look::CITY_SPECIAL, false, &[(4, 2)]),
                 (look::CITY_GLASS, false, &[(5, 3)]),
             ] {
+                // (only these are drawn again for what the face pass leaves out)
+                assert_eq!(drops(&traced(class, free)), class == look::CITY_SPECIAL, "class {class}");
                 let whole = source(traced(class, free));
                 check(&whole, &["fs_rtg"], true);
                 for &(kind, record) in kinds {

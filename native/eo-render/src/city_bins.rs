@@ -169,11 +169,31 @@ struct Targets {
     bytes: u64,
 }
 
+/// The list's pipeline of the city's G-buffer pass.
+fn own<'a>(l: &List, p: &'a ClassPipelines) -> Option<&'a RenderPipeline> {
+    match l.class {
+        look::CITY_STREET if l.free => Some(&p.street),
+        look::CITY_STREET => p.street_near.as_ref(),
+        look::CITY_LANDMARK => Some(&p.landmark),
+        look::CITY_SPECIAL => p.special.as_ref(),
+        look::CITY_GLASS => p.glass.as_ref(),
+        _ if l.free => Some(&p.general),
+        _ => p.general_near.as_ref(),
+    }
+}
+
 /// What every pass of one frame by bins uses.
 pub(crate) struct Frame {
     targets: Arc<Targets>,
-    faces: RenderPipeline,
+    faces: [RenderPipeline; 2],
     bins: Vec<(u64, RenderPipeline)>,
+}
+
+impl Frame {
+    /// Step 1's pipeline for a list. `cuts`: its own shader can drop fragments.
+    pub(crate) fn faces(&self, cuts: bool) -> &RenderPipeline {
+        &self.faces[usize::from(cuts)]
+    }
 }
 
 struct Kernels {
@@ -190,6 +210,8 @@ pub(crate) struct CityBins {
     materials: Arc<Vec<GpuMaterial>>,
     /// Each list's shader, whole.
     sources: Vec<Option<Arc<str>>>,
+    /// The lists whose shader can drop fragments.
+    cuts: [bool; LISTS.len()],
     layout: wgpu::PipelineLayout,
     kernels: Kernels,
     sort_layout: wgpu::BindGroupLayout,
@@ -232,7 +254,7 @@ const AT_ONCE: usize = 4;
 /// Where a finished pipeline goes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Place {
-    Faces,
+    Faces(usize),
     Bin(usize),
 }
 
@@ -247,7 +269,7 @@ struct Bin {
 
 /// Which materials have a shader, and what the screen shows of the others.
 struct Choice {
-    faces: Option<RenderPipeline>,
+    faces: [Option<RenderPipeline>; 2],
     bins: Vec<Option<Bin>>,
     /// Every material's shader built so far: one that returns to the screen has it at once.
     kept: HashMap<u32, RenderPipeline>,
@@ -353,13 +375,9 @@ impl CityBins {
         };
         let materials = if init.materials.is_empty() { vec![GpuMaterial::vertex_colour()] } else { init.materials.to_vec() };
         let (of, one) = signature::material_classes(&materials);
-        // A bit for every triangle an object can draw. What streams in has its indices in
-        // the rest of the index buffer.
-        let words = |indices: u64| indices.div_ceil(96);
-        let fixed: u64 = init.objects.iter().map(|o| words(u64::from(o.index_count.max(o.far_index_count)))).sum();
-        let marks = fixed + words(init.index_buf.size() / 4) + init.objects.len() as u64;
+        let marks = mark_words(init.objects, init.index_buf.size() / 4);
         if 4 * marks > limits.max_storage_buffer_binding_size.min(limits.max_buffer_size) {
-            eprintln!("city bins: too many triangles to mark; the city is drawn by class");
+            eprintln!("city bins: too many triangles to mark ({} MB); the city is drawn by class", marks >> 18);
             return None;
         }
         let mut params = Params {
@@ -396,16 +414,22 @@ impl CityBins {
         let traced = |l: &List| recipe.traced_source(&materials, l.class, l.free && recipe.volume_classes);
         let general = traced(&LISTS[0]);
         let faces = faces_source(general.clone(), init.ownership_layout.is_some());
+        let mut cuts = [false; LISTS.len()];
         let sources: Vec<Option<Arc<str>>> = LISTS
             .iter()
             .enumerate()
-            .map(|(i, l)| listed(&recipe, l).then(|| source(if i == 0 { general.clone() } else { traced(l) }).into()))
+            .map(|(i, l)| listed(&recipe, l).then(|| {
+                let src = if i == 0 { general.clone() } else { traced(l) };
+                cuts[i] = drops(&src);
+                source(src).into()
+            }))
             .collect();
         let (sender, built) = mpsc::channel();
         let bins = Self {
             device: d.clone(),
             general: init.classes.general.clone(),
             sources,
+            cuts,
             layout: layout("City by material", &[Some(init.draw_layout), Some(init.look_layout), Some(&draw_layout)]),
             kernels,
             sort_layout,
@@ -426,7 +450,7 @@ impl CityBins {
                 stage: Arc::new(AtomicU8::new(FREE)),
             }),
             choice: Mutex::new(Choice {
-                faces: None,
+                faces: [None, None],
                 bins: (0..BINS).map(|_| None).collect(),
                 kept: HashMap::new(),
                 failed: HashSet::new(),
@@ -444,10 +468,13 @@ impl CityBins {
         };
         let faces_layout = layout("City faces", &[Some(init.draw_layout), Some(init.look_layout), init.ownership_layout]);
         let mut c = bins.choice.lock().unwrap();
-        bins.build(&c, Place::Faces, move |d| {
-            let module = pipeline_threads::module(d, Some("city-faces"), &faces);
-            faces_pipeline(d, &faces_layout, &module)
-        });
+        for cuts in [false, true] {
+            let (faces, faces_layout) = (faces.clone(), faces_layout.clone());
+            bins.build(&c, Place::Faces(usize::from(cuts)), move |d| {
+                let module = pipeline_threads::module(d, Some("city-faces"), &faces);
+                faces_pipeline(d, &faces_layout, &module, cuts)
+            });
+        }
         for i in (0..LISTS.len()).filter(|&i| bins.sources[i].is_some()) {
             bins.ask(&mut c, i, i, None);
         }
@@ -517,7 +544,7 @@ impl CityBins {
             return None;
         }
         let c = self.choice.lock().unwrap();
-        let faces = c.faces.clone()?;
+        let [Some(whole), Some(cut)] = c.faces.clone() else { return None };
         let ready = |i: usize| c.bins[i].as_ref().and_then(|b| b.pipeline.clone());
         if !(0..LISTS.len()).all(|i| self.sources[i].is_none() || ready(i).is_some()) {
             return None;
@@ -529,7 +556,7 @@ impl CityBins {
             *targets = Some(Arc::new(self.make_targets(queue, size)));
         }
         self.frames.fetch_add(1, Ordering::Relaxed);
-        Some(Frame { targets: targets.clone()?, faces, bins })
+        Some(Frame { targets: targets.clone()?, faces: [whole, cut], bins })
     }
 
     /// Takes a finished shader in, and sends its material's faces to it.
@@ -552,9 +579,12 @@ impl CityBins {
                 return;
             }
         };
-        let Place::Bin(at) = place else {
-            c.faces = Some(pipeline);
-            return;
+        let at = match place {
+            Place::Faces(cuts) => {
+                c.faces[cuts] = Some(pipeline);
+                return;
+            }
+            Place::Bin(at) => at,
         };
         let Some(bin) = c.bins[at].as_mut() else { return };
         bin.pipeline = Some(pipeline.clone());
@@ -670,13 +700,22 @@ impl CityBins {
         Targets { size, ids, sort, draw, bytes: 32 * pixels }
     }
 
-    /// The early or late lists: region of the draw buffer, word of the counters.
-    pub(crate) fn lists(&self, late: bool) -> impl Iterator<Item = (u64, u64)> {
+    /// The early or late lists: whether their shader can drop fragments, region of the draw
+    /// buffer, word of the counters.
+    pub(crate) fn lists(&self, late: bool) -> impl Iterator<Item = (bool, u64, u64)> {
         let late = usize::from(late);
-        LISTS.iter().filter(|l| listed(&self.recipe, l)).map(move |l| (u64::from(l.regions[late]), u64::from(l.words[late])))
+        LISTS.iter().zip(self.cuts).filter(|(l, _)| listed(&self.recipe, l))
+            .map(move |(l, cuts)| (cuts, u64::from(l.regions[late]), u64::from(l.words[late])))
     }
 
-    /// Step 1's pass, its pipeline set: the caller draws the early or the late lists.
+    /// The lists to draw again after `draw`, early and late, with their class's own shader:
+    /// what it can drop has no face in the bins. The rest lies on its own depth.
+    pub(crate) fn again<'a>(&self, classes: &'a ClassPipelines) -> impl Iterator<Item = (&'a RenderPipeline, u64, u64)> {
+        LISTS.iter().zip(self.cuts).filter(|(_, cuts)| *cuts).filter_map(|(l, _)| Some((l, own(l, classes)?)))
+            .flat_map(|(l, p)| [0, 1].map(|late| (p, u64::from(l.regions[late]), u64::from(l.words[late]))))
+    }
+
+    /// Step 1's pass: the caller draws the early or the late lists (`Frame::faces`).
     pub(crate) fn faces<'e>(&self, enc: &'e mut wgpu::CommandEncoder, frame: &Frame, depth: &TextureView, late: bool, tsw: Option<(&wgpu::QuerySet, u32)>) -> wgpu::RenderPass<'e> {
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some(if late { "city-faces-late" } else { "city-faces" }),
@@ -705,7 +744,6 @@ impl CityBins {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_pipeline(&frame.faces);
         pass
     }
 
@@ -759,7 +797,7 @@ impl CityBins {
         serde_json::json!({
             "frames": self.frames.load(Ordering::Relaxed),
             "shaders": c.bins.iter().flatten().filter(|b| b.pipeline.is_some()).count(),
-            "building": c.building() + usize::from(c.faces.is_none()),
+            "building": c.building() + c.faces.iter().filter(|p| p.is_none()).count(),
             "failed": c.failed.len(),
             "triangles_on_screen": c.triangles,
             "objects_without_marks": c.crowded,
@@ -769,6 +807,18 @@ impl CityBins {
             "bytes": targets + self.marks.size() + self.records.size(),
         })
     }
+}
+
+/// Words with a bit for every triangle the objects can draw. What streams in has its indices
+/// in the rest of the index buffer. (Only terrain and authored detail
+/// have a coarse index range: elsewhere its fields hold other things.)
+fn mark_words(objects: &[GpuObject], indices: u64) -> u64 {
+    let words = |indices: u64| indices.div_ceil(96);
+    let most = |o: &GpuObject| match o.lod_role {
+        crate::scene::LOD_TERRAIN | crate::scene::LOD_AUTHORED_DETAIL => o.index_count.max(o.far_index_count),
+        _ => o.index_count,
+    };
+    objects.iter().map(|o| words(u64::from(most(o)))).sum::<u64>() + words(indices) + objects.len() as u64
 }
 
 /// The class's G-buffer shader `src` for the triangles of a bin (`city_bins/draw.wgsl`).
@@ -787,13 +837,21 @@ pub(crate) fn source(src: String) -> String {
 /// The general class's shader `src` with step 1's fragment entry. `owned`:
 /// Nanite says which of its faces own a pixel.
 pub(crate) fn faces_source(src: String, owned: bool) -> String {
+    const WHOLE: &str = FACES[0];
+    const CUT: &str = FACES[1];
     let src = if owned { crate::cluster_draw::raster::ownership::source(src) } else { format!("enable primitive_index;\n{src}") };
     let test = if owned { "!nanite_owns_fragment(in.object, triangle, in.clip.xy) || " } else { "" };
+    let keep = if owned { "    if (!nanite_owns_fragment(in.object, triangle, in.clip.xy)) { discard; }\n" } else { "" };
     format!(
         r#"{}
-// (`--city-bins`; city_bins.rs) the face that wins the pixel, unless its material can have holes
+// (`--city-bins`; city_bins.rs) the face that wins the pixel
 @fragment
-fn fs_faces(in: SolidOut, @builtin(primitive_index) triangle: u32) -> @location(0) vec2<u32> {{
+fn {WHOLE}(in: SolidOut, @builtin(primitive_index) triangle: u32) -> @location(0) vec2<u32> {{
+{keep}    return vec2<u32>(in.object + 1u, triangle);
+}}
+// The same for a class that can drop fragments, unless its material can have holes.
+@fragment
+fn {CUT}(in: SolidOut, @builtin(primitive_index) triangle: u32) -> @location(0) vec2<u32> {{
     let holes = (materials[in.material].flags & {mask}u) != 0u || materials[in.material].emissive.w < 0.0;
     if ({test}holes) {{ discard; }}
     return vec2<u32>(in.object + 1u, triangle);
@@ -804,7 +862,14 @@ fn fs_faces(in: SolidOut, @builtin(primitive_index) triangle: u32) -> @location(
     )
 }
 
-fn faces_pipeline(d: &wgpu::Device, layout: &wgpu::PipelineLayout, module: &wgpu::ShaderModule) -> RenderPipeline {
+const FACES: [&str; 2] = ["fs_faces", "fs_faces_cut"];
+
+/// Whether a class's shader can drop fragments.
+pub(crate) fn drops(src: &str) -> bool {
+    src.lines().any(|l| l.split("//").next().unwrap().contains("discard"))
+}
+
+fn faces_pipeline(d: &wgpu::Device, layout: &wgpu::PipelineLayout, module: &wgpu::ShaderModule, cuts: bool) -> RenderPipeline {
     d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("city-faces"),
         layout: Some(layout),
@@ -827,7 +892,7 @@ fn faces_pipeline(d: &wgpu::Device, layout: &wgpu::PipelineLayout, module: &wgpu
             bias: Default::default(),
         }),
         multisample: Default::default(),
-        fragment: Some(wgpu::FragmentState { module, entry_point: Some("fs_faces"), compilation_options: Default::default(), targets: &[Some(IDS.into())] }),
+        fragment: Some(wgpu::FragmentState { module, entry_point: Some(FACES[usize::from(cuts)]), compilation_options: Default::default(), targets: &[Some(IDS.into())] }),
         multiview_mask: None,
         cache: None,
     })

@@ -47,3 +47,14 @@ fn every_list_has_its_own_regions_and_words() {
     assert_eq!(words.len(), 14);
     assert!(words.iter().all(|w| (*w as u64) < crate::COUNTER_WORDS as u64 && *w != 1));
 }
+
+#[test]
+fn marks_count_a_coarse_range_only_where_an_object_has_one() {
+    use crate::scene::{LOD_ALWAYS, LOD_AUTHORED_DETAIL, LOD_FAR, LOD_KIT_NEAR, LOD_TERRAIN};
+    let object = |lod_role, index_count, far_index_count| GpuObject { lod_role, index_count, far_index_count, ..bytemuck::Zeroable::zeroed() };
+    // (a far box's colours, a kit's glass mark)
+    let others = [object(LOD_ALWAYS, 96, 0x0162_0032), object(LOD_FAR, 97, 0x71a2_060d), object(LOD_KIT_NEAR, 3, u32::MAX)];
+    assert_eq!(mark_words(&others, 0), 1 + 2 + 1 + 3);
+    let coarse = [object(LOD_TERRAIN, 96, 960), object(LOD_AUTHORED_DETAIL, 960, 96), object(LOD_TERRAIN, 0, 96)];
+    assert_eq!(mark_words(&coarse, 97), 10 + 10 + 1 + 2 + 3);
+}
