@@ -7,6 +7,7 @@ use crate::rt_dynamic_lights::{RtDynamicLight, RtDynamicLightsGpu};
 use crate::{GpuContext, GpuOptions, read_mapped};
 use wgpu::util::DeviceExt;
 
+mod near;
 mod visibility;
 
 pub(crate) fn context() -> Option<GpuContext> {

@@ -1424,6 +1424,8 @@ pub struct RadianceCache {
     pipe_reset: wgpu::ComputePipeline,
     relocate: Option<wgpu::ComputePipeline>,
     revalidate: Option<(wgpu::ComputePipeline, wgpu::BindGroup)>,
+    /// (`--traced-near-hits`) relocation and motion check on the near query.
+    near: Option<[wgpu::ComputePipeline; 2]>,
     pipe_trace: wgpu::ComputePipeline,
     pipe_blend_irr: wgpu::ComputePipeline,
     pipe_blend_vis: wgpu::ComputePipeline,
@@ -1688,6 +1690,23 @@ impl RadianceCache {
             (make_pipe("lrc_revalidate", &bgl_empty, &bgl_blend_vis), group)
         });
         let relocate = native.then(|| make_pipe("lrc_relocate", &bgl_empty, &bgl_blend_vis));
+        let near = (native && crate::rt_near::build()).then(|| {
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("radiance_cache.wgsl, near hits"),
+                source: wgpu::ShaderSource::Wgsl(crate::rt_near::radiance(shader_source()).into()),
+            });
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("lrc near"),
+                bind_group_layouts: &[Some(rt_scene.bind_group_layout()), Some(&bgl_empty), Some(&bgl_blend_vis)],
+                immediate_size: 0,
+            });
+            ["lrc_relocate", "lrc_revalidate"].map(|label| {
+                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some(label), layout: Some(&layout), module: &module,
+                    entry_point: Some(label), compilation_options: Default::default(), cache: None,
+                })
+            })
+        });
         let pipe_reset = make_pipe("rc_reset_probes", &bgl_empty, &bgl_reset);
         let pipe_trace = make_pipe("rc_trace", &bgl_sample, &bgl_trace);
         let pipe_blend_irr = make_pipe("rc_blend_irr", &bgl_sample, &bgl_blend_irr);
@@ -1722,6 +1741,7 @@ impl RadianceCache {
             pipe_reset,
             relocate,
             revalidate,
+            near,
             pipe_trace,
             pipe_blend_irr,
             pipe_blend_vis,
@@ -1963,6 +1983,7 @@ impl RadianceCache {
         let native_ts = probe_ts.filter(|_| self.lumen_radiance_cache_active());
         let ts = ts.or_else(|| native_ts.map(|(q, base)| (q, base + crate::lighting::Q_LUMEN_RADIANCE)));
         let timed_motion = revalidate && native_ts.is_some();
+        let near = self.near.as_ref().filter(|_| crate::rt_near::active());
         let prepare = |pass: &mut wgpu::ComputePass<'_>| {
             if reset_count > 0 {
                 pass.set_pipeline(&self.pipe_reset);
@@ -1971,7 +1992,7 @@ impl RadianceCache {
                 pass.dispatch_workgroups(reset_count.div_ceil(64), 1, 1);
             }
             if revalidate && let Some((pipeline, group)) = &self.revalidate {
-                pass.set_pipeline(pipeline);
+                pass.set_pipeline(near.map_or(pipeline, |n| &n[1]));
                 pass.set_bind_group(1, &self.empty_bg, &[]);
                 pass.set_bind_group(2, group, &[]);
                 pass.dispatch_workgroups(TOTAL_PROBES as u32, 1, 1);
@@ -2002,7 +2023,7 @@ impl RadianceCache {
             if !timed_motion { prepare(&mut pass); }
             if active > 0 {
                 if let Some(relocate) = &self.relocate {
-                    pass.set_pipeline(relocate);
+                    pass.set_pipeline(near.map_or(relocate, |n| &n[0]));
                     pass.set_bind_group(1, &self.empty_bg, &[]);
                     pass.set_bind_group(2, &self.bg_blend_vis, &[]);
                     pass.dispatch_workgroups(active as u32, 1, 1);

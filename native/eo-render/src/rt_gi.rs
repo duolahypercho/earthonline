@@ -401,6 +401,8 @@ pub struct RtGi {
     fallback_list: Option<lumen::fallback_list::FallbackList>,
     screen_fallback: Option<lumen::screen::Frame>,
     temporal: wgpu::ComputePipeline,
+    /// (`--traced-near-hits`) the same pass with its history proof on the near query.
+    temporal_near: Option<wgpu::ComputePipeline>,
     history: Option<[wgpu::Buffer; 2]>,
     atrous: wgpu::ComputePipeline,
     state: Mutex<State>,
@@ -579,6 +581,8 @@ impl RtGi {
             shader_source()
         };
         let temporal_source = history.as_ref().map(|_| lumen::history::source(source.clone()));
+        let near_source = temporal_source.as_ref().filter(|_| crate::rt_near::build())
+            .map(|code| crate::rt_near::temporal(code.clone()));
         let separate = temporal_source.map(|code| device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("GI static history visibility"),
             source: wgpu::ShaderSource::Wgsl(code.into()),
@@ -608,6 +612,21 @@ impl RtGi {
                 )
             });
         let temporal = pipe("rt_temporal", &bgl_temporal, false);
+        let temporal_near = near_source.map(|code| {
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("GI static history visibility, near hits"),
+                source: wgpu::ShaderSource::Wgsl(code.into()),
+            });
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("rt_temporal"),
+                bind_group_layouts: &[Some(scene.bind_group_layout()), Some(&bgl_frame), Some(&bgl_temporal)],
+                immediate_size: 0,
+            });
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("rt_temporal"), layout: Some(&layout), module: &module,
+                entry_point: Some("rt_temporal"), compilation_options: Default::default(), cache: None,
+            })
+        });
         let atrous = pipe("rt_atrous", &bgl_atrous, false);
         Self {
             config,
@@ -630,6 +649,7 @@ impl RtGi {
             screen_fallback,
             probes,
             temporal,
+            temporal_near,
             history,
             atrous,
             state: Mutex::new(State {
@@ -1080,7 +1100,8 @@ impl RtGi {
                 }
                 pass.dispatch_workgroups(groups.0, groups.1, 1);
             }
-            pass.set_pipeline(&self.temporal);
+            let near = self.temporal_near.as_ref().filter(|_| crate::rt_near::active());
+            pass.set_pipeline(near.unwrap_or(&self.temporal));
             pass.set_bind_group(2, &t.temporal[p], &[]);
             pass.dispatch_workgroups(groups.0, groups.1, 1);
             pass.set_pipeline(&self.atrous);

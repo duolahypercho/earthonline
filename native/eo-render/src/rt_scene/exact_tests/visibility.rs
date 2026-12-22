@@ -9,14 +9,14 @@ use crate::rt_scene::{
 use crate::{GpuContext, read_mapped};
 use wgpu::util::DeviceExt;
 
-const RAYS: usize = 4096;
+pub(super) const RAYS: usize = 4096;
 
 // rt_scene.wgsl's dynamic pool offsets, in words.
 const DYN_GEO: usize = 24576;
 const DYN_VERT: usize = 40960;
 const DYN_IDX: usize = 6594560;
 
-struct Scene {
+pub(super) struct Scene {
     ctx: GpuContext,
     scene: RtScene,
     bg: wgpu::BindGroup,
@@ -25,7 +25,7 @@ struct Scene {
 /// Six faces, back to front apart in z: an opaque wall, an alpha-tested wall,
 /// a non-opaque wall that takes the foliage lace, a foliage proxy with a wall
 /// behind it, a grove figure, and a wall that only the leaf-card mask sees.
-fn scene(ctx: GpuContext, lights: &[[f32; 16]], look_word: f32) -> Scene {
+pub(super) fn scene(ctx: GpuContext, lights: &[[f32; 16]], look_word: f32) -> Scene {
     let (d, q) = (&ctx.device, &ctx.queue);
     let init = |contents: &[u8], usage| d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents, usage });
     let storage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
@@ -184,13 +184,13 @@ fn rays() -> Vec<[f32; 4]> {
     out
 }
 
-const IO: &str = r#"
+pub(super) const IO: &str = r#"
 @group(1) @binding(0) var<storage, read> probe_in: array<vec4f>;
 @group(1) @binding(1) var<storage, read_write> probe_out: array<vec4u>;
 "#;
 
 /// Runs `entry` over the rays and returns one `uvec4` per ray.
-fn run(s: &Scene, source: String, entry: &str) -> Vec<[u32; 4]> {
+pub(super) fn run(s: &Scene, source: String, entry: &str) -> Vec<[u32; 4]> {
     let d = &s.ctx.device;
     let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(entry), source: wgpu::ShaderSource::Wgsl(source.into()) });
     let buffer = |read_only: bool| wgpu::BindGroupLayoutEntry {
