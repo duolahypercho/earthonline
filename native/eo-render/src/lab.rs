@@ -609,6 +609,9 @@ pub const REBUILT_ELSEWHERE: &[&str] = &[
     "lumen/probe_cull.wgsl",
     "rt_scene/waves.wgsl",
     "lumen/fallback_list.wgsl",
+    "lumen/fallback_waves.wgsl",
+    "lumen/wave_rays.wgsl",
+    "lumen/probe_waves.wgsl",
     "lumen/integrate.wgsl",
     "lumen/isolated.wgsl", // guarded receiver gathers
     "virtual_texture/instance_feedback.wgsl", // prop and agent instance feedback

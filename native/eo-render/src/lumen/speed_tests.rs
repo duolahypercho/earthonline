@@ -287,9 +287,10 @@ impl Outputs {
 
 struct View<'a> {
     ctx: &'a crate::GpuContext,
-    scene: &'a RtScene,
     gi: &'a RtGi,
+    bg: &'a wgpu::BindGroup,
     size: (u32, u32),
+    eye: Vec3,
     half: (u32, u32),
     probes: lumen::Targets,
     gn: wgpu::TextureView,
@@ -303,7 +304,13 @@ struct View<'a> {
 impl<'a> View<'a> {
     /// The inputs of one view, with a real closest-depth pyramid and prior
     /// opaque colour so the screen route can accept.
-    fn new(ctx: &'a crate::GpuContext, scene: &'a RtScene, gi: &'a RtGi, size: (u32, u32), vp: Mat4, inputs: &Inputs) -> Self {
+    fn new(ctx: &'a crate::GpuContext, scene: &'a RtScene, gi: &'a RtGi, size: (u32, u32), inputs: &Inputs) -> Self {
+        Self::bound(ctx, scene, scene.bind_group(), gi, size, inputs)
+    }
+
+    /// `new` with the traced scene bound at `bg`.
+    fn bound(ctx: &'a crate::GpuContext, scene: &'a RtScene, bg: &'a wgpu::BindGroup, gi: &'a RtGi,
+        size: (u32, u32), inputs: &Inputs) -> Self {
         let (d, q) = (&ctx.device, &ctx.queue);
         let half = (size.0 / 2, size.1 / 2);
         let probes = gi.probes.as_ref().unwrap().targets(d, size);
@@ -346,15 +353,15 @@ impl<'a> View<'a> {
                 entry(6, T(&outputs[2])), entry(13, T(&outputs[3])),
             ],
         });
-        Self { ctx, scene, gi, size, half, probes, gn, depth, hdr, frame, outputs, receiver }
+        Self { ctx, gi, bg, size, eye: Vec3::ZERO, half, probes, gn, depth, hdr, frame, outputs, receiver }
     }
 
     fn set_frame(&self, vp: Mat4, frame: u32) {
         let c = self.gi.config;
         let trace = RtTrace {
-            cam: [0., 0., 0., frame as f32], fwd: [0., 0., -1., c.reach_m],
+            cam: [self.eye.x, self.eye.y, self.eye.z, frame as f32], fwd: [0., 0., -1., c.reach_m],
             cur_vp: vp.to_cols_array_2d(), prev_vp: vp.to_cols_array_2d(),
-            prev_cam: [0., 0., 0., 1.], prev_fwd: [0., 0., -1., 0.],
+            prev_cam: [self.eye.x, self.eye.y, self.eye.z, 1.], prev_fwd: [0., 0., -1., 0.],
             params: [c.origin_m, c.origin_per_m, c.hit_sky, c.max_frames],
             fade: [c.fade_start_m, c.fade_end_m, c.normal_power, c.plane_m],
             size: [self.half.0, self.half.1, self.size.0, self.size.1],
@@ -367,7 +374,7 @@ impl<'a> View<'a> {
         {
             let mut pass = enc.begin_compute_pass(&Default::default());
             pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, self.scene.bind_group(), &[]);
+            pass.set_bind_group(0, self.bg, &[]);
             pass.set_bind_group(1, &self.frame, &[]);
             pass.set_bind_group(2, &self.probes.trace, &[]);
             pass.dispatch_workgroups(self.size.0.div_ceil(16), self.size.1.div_ceil(16), 1);
@@ -399,12 +406,12 @@ impl<'a> View<'a> {
             entry(0, T(&self.probes.atlas)), entry(4, T(&self.outputs[0])), entry(5, T(&self.outputs[1])),
             entry(6, T(&self.outputs[2])), entry(13, T(&self.outputs[3])),
         ]);
-        let targets = list.targets(&self.ctx.device, self.half, &entries).unwrap();
+        let targets = list.targets(&self.ctx.device, self.half, &entries, self.views()).unwrap();
         let out = self.integrate(|enc| {
             list.reset(enc, &targets);
             {
                 let mut pass = enc.begin_compute_pass(&Default::default());
-                pass.set_bind_group(0, self.scene.bind_group(), &[]);
+                pass.set_bind_group(0, self.bg, &[]);
                 pass.set_bind_group(1, &self.frame, &[]);
                 list.dispatch(&mut pass, &targets, 0, (self.half.0.div_ceil(8), self.half.1.div_ceil(8)));
             }
@@ -416,11 +423,17 @@ impl<'a> View<'a> {
         (out, count, targets.group_count(self.ctx))
     }
 
+    /// The integrate outputs by view, as `RtGi` keeps them for the waves.
+    fn views(&self) -> [Vec<(u32, wgpu::TextureView)>; 2] {
+        std::array::from_fn(|_| [(0, &self.probes.atlas), (4, &self.outputs[0]), (5, &self.outputs[1]),
+            (6, &self.outputs[2]), (13, &self.outputs[3])].map(|(b, v)| (b, v.clone())).to_vec())
+    }
+
     fn original(&self) -> Outputs {
         self.integrate(|enc| {
             let mut pass = enc.begin_compute_pass(&Default::default());
             pass.set_pipeline(&self.gi.trace);
-            pass.set_bind_group(0, self.scene.bind_group(), &[]);
+            pass.set_bind_group(0, self.bg, &[]);
             pass.set_bind_group(1, &self.frame, &[]);
             pass.set_bind_group(2, &self.receiver, &[]);
             pass.dispatch_workgroups(self.half.0.div_ceil(8), self.half.1.div_ceil(8), 1);
@@ -480,7 +493,7 @@ fn lumen_probe_cull_matches_every_read_texel_and_receiver_gpu() {
                 for frame in 0..8 {
                     let case = format!("{fov} {surface:?} {size:?} frame {frame}");
                     let inputs = inputs(surface, size, frame, vp);
-                    let view = View::new(ctx, scene, gi, size, vp, &inputs);
+                    let view = View::new(ctx, scene, gi, size, &inputs);
                     view.set_frame(vp, frame);
                     let before = view.trace(&pass.trace);
                     let old = view.original();
@@ -526,7 +539,7 @@ fn lumen_fallback_list_matches_every_receiver_gpu() {
                 for frame in 0..8 {
                     let case = format!("{fov} {surface:?} {size:?} frame {frame}");
                     let inputs = inputs(surface, size, frame, vp);
-                    let view = View::new(ctx, scene, gi, size, vp, &inputs);
+                    let view = View::new(ctx, scene, gi, size, &inputs);
                     view.set_frame(vp, frame);
                     view.trace(&pass.trace);
                     let old = view.original();
@@ -553,3 +566,6 @@ fn lumen_fallback_list_matches_every_receiver_gpu() {
         assert!(all > 0 && mixed > 0 && moved > 0);
     });
 }
+
+#[path = "waves_tests.rs"]
+mod waves;

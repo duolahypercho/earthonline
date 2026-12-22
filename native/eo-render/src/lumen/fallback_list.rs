@@ -1,8 +1,9 @@
 //! The split integrate pass of `--lumen-fallback-list`: the usual dispatch
 //! lists refused receivers, an indirect one integrates them.
 use super::speed::{self, Experiment};
+use super::waves::{FallbackTargets, FallbackWaves, Shared};
 use crate::rt_scene::RtScene;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use wgpu::util::DeviceExt;
 
@@ -14,12 +15,19 @@ pub(crate) struct FallbackList {
     pub experiment: Experiment,
     layouts: [wgpu::BindGroupLayout; 2],
     pipelines: [wgpu::ComputePipeline; 2],
+    /// (`--ray-waves`) the listed receivers as waves, and their device.
+    waves: Option<(FallbackWaves, wgpu::Device)>,
     /// The last count read back, plus one. Zero until the first arrives.
     seen: Arc<AtomicU64>,
     reads: AtomicU64,
 }
 
 pub(crate) struct Targets {
+    /// (`--ray-waves`) made on the first frame that runs the waves, from the
+    /// outputs kept here.
+    waves: OnceLock<Option<FallbackTargets>>,
+    outputs: [Vec<(u32, wgpu::TextureView)>; 2],
+    receivers: (u32, u32),
     list: wgpu::Buffer,
     groups: wgpu::Buffer,
     reset: wgpu::Buffer,
@@ -61,32 +69,13 @@ impl FallbackList {
             ("rt_trace", speed::deferring_integrate(source.to_owned())),
             ("rt_fallback", speed::fallback_integrate(source.to_owned())),
         ];
+        let shared = Shared { scene, frame, cache };
         let pipelines = std::array::from_fn(|i| {
             let (entry, source) = &sources[i];
-            let label = Some(*entry);
-            let mut groups = vec![Some(scene.bind_group_layout()), Some(frame), Some(&layouts[i])];
-            if cache.is_some() {
-                groups.push(cache);
-            }
-            let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label,
-                bind_group_layouts: &groups,
-                immediate_size: 0,
-            });
-            let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label,
-                source: wgpu::ShaderSource::Wgsl(source.as_str().into()),
-            });
-            d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label,
-                layout: Some(&layout),
-                module: &module,
-                entry_point: Some(entry),
-                compilation_options: Default::default(),
-                cache: None,
-            })
+            shared.pipeline(d, &layouts[i], entry, source)
         });
-        Self { experiment, layouts, pipelines, seen: Default::default(), reads: Default::default() }
+        let waves = crate::rt_waves::build().then(|| (FallbackWaves::new(d, &shared, outputs, source), d.clone()));
+        Self { experiment, layouts, pipelines, waves, seen: Default::default(), reads: Default::default() }
     }
 
     /// Room for every one of `receivers`, or None where the worst case needs
@@ -97,6 +86,7 @@ impl FallbackList {
         d: &wgpu::Device,
         receivers: (u32, u32),
         outputs: &[Vec<wgpu::BindGroupEntry<'_>>; 2],
+        views: [Vec<(u32, wgpu::TextureView)>; 2],
     ) -> Option<Targets> {
         let count = u64::from(receivers.0) * u64::from(receivers.1);
         let limit = u64::from(d.limits().max_compute_workgroups_per_dimension);
@@ -129,17 +119,35 @@ impl FallbackList {
                 })
             })
         });
-        Some(Targets { list, groups, reset, bind, readback, pending: Default::default() })
+        Some(Targets {
+            waves: Default::default(), outputs: views, receivers,
+            list, groups, reset, bind, readback, pending: Default::default(),
+        })
+    }
+
+    /// The waves' buffers when this frame runs them, made at the first such
+    /// frame. None with the toggle off, or where the device cannot hold them.
+    fn waves<'t>(&self, t: &'t Targets) -> Option<(&FallbackWaves, &'t FallbackTargets)> {
+        let (waves, d) = self.waves.as_ref().filter(|_| crate::rt_waves::active())?;
+        let targets = t.waves.get_or_init(|| waves.targets(d, &t.list, t.receivers, &t.outputs));
+        Some((waves, targets.as_ref()?))
     }
 
     /// Empty the list. Encode before the pass of `dispatch`.
     pub fn reset(&self, enc: &mut wgpu::CommandEncoder, t: &Targets) {
+        if let Some((waves, targets)) = self.waves(t) {
+            waves.reset(enc, targets);
+        }
         enc.copy_buffer_to_buffer(&t.reset, 0, &t.groups, 0, 12);
         enc.clear_buffer(&t.list, 0, Some(4));
     }
 
     /// Both dispatches, with the shared groups 0, 1 and 3 already set.
     pub fn dispatch(&self, pass: &mut wgpu::ComputePass<'_>, t: &Targets, parity: usize, groups: (u32, u32)) {
+        if let Some((waves, targets)) = self.waves(t) {
+            waves.dispatch(pass, targets, parity, groups);
+            return;
+        }
         pass.set_pipeline(&self.pipelines[0]);
         pass.set_bind_group(2, &t.bind[parity][0], &[]);
         pass.dispatch_workgroups(groups.0, groups.1, 1);

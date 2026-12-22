@@ -78,7 +78,7 @@ pub(crate) fn culled_trace(mut source: String) -> String {
 
 const RECEIVER: &str = "    if (vd > 0. && lp_receiver(px, hp, c.xyz, n, vd)) { return; }\n";
 
-fn list_declarations() -> (&'static str, &'static str) {
+pub(super) fn list_declarations() -> (&'static str, &'static str) {
     crate::wgsl!("fallback_list.wgsl").split_once("// fallback:defer").expect("fallback list parts")
 }
 

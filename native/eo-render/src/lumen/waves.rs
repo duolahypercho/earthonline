@@ -1,0 +1,439 @@
+//! `--ray-waves` for the two Lumen ray passes. A ray kernel samples, asks the
+//! screen, walks the structure and stores each committed intersection; a shade
+//! kernel lights the stored hits. Both are the text of the one kernel, cut at
+//! its `rt_hit` call, so the rays, the hits, the arithmetic and the order of
+//! every sum are its own.
+use super::speed;
+use crate::rt_scene::RtScene;
+use crate::rt_waves::{MATRIX_BYTES, RECORD_BYTES, split_query, swap};
+use wgpu::util::DeviceExt;
+
+/// A stored ray (`LpRay`): the hit record and the direction.
+const RAY_BYTES: u64 = RECORD_BYTES + 16;
+const LIST: u32 = 22;
+const GROUPS: u32 = 23;
+const RAYS: u32 = 24;
+const MATRICES: u32 = 25;
+const PROBES: u32 = 26;
+const PROBE_GROUPS: u32 = 27;
+
+const HARDWARE: &str = "    if (need_hw) {\n        let h = rt_hit(o, d, 0.0, rt.fwd.w);\n";
+const QUERY: &str = "let h = rt_hit(o, d, 0.0, rt.fwd.w);";
+/// The first line of the screen's candidate, where the launch has one.
+const SCREEN: &str = "    if (need_hw) {\n        let candidate = lumen_trace_screen(";
+
+fn once(source: &str, old: &str) -> usize {
+    assert_eq!(source.matches(old).count(), 1, "ray wave boundary: {old}");
+    source.find(old).expect("counted")
+}
+
+/// The end of the function that begins at `header`.
+fn function_end(source: &str, header: &str) -> usize {
+    let at = once(source, header);
+    at + source[at..].find("\n}\n").expect("function end") + 3
+}
+
+/// Stored radiance in place of the screen's candidate.
+fn screen_answer(source: &str) -> String {
+    let lit = if source.contains("var lf_hit") { "        lf_hit = true;\n" } else { "" };
+    // Without a screen route nothing is stored as the screen's, and `need_hw`
+    // is a constant.
+    if !source.contains(SCREEN) { return String::new(); }
+    format!(
+        "    if (lp_r.rec.hit.x == RT_REC_SCREEN) {{
+        l = bitcast<vec3f>(lp_r.rec.ids.xyz);
+        open = 0.;
+        need_hw = false;
+{lit}    }}
+"
+    )
+}
+
+fn parts(text: &'static str, at: &str) -> (&'static str, &'static str) {
+    text.split_once(at).expect("wave parts")
+}
+
+fn ray_declarations() -> &'static str {
+    crate::wgsl!("wave_rays.wgsl")
+}
+
+// ---- the probe trace ----
+
+const PROBE_ENTRY: &str = "fn rt_trace(@builtin(global_invocation_id) gid: vec3<u32>) {\n    let tile = gid.xy / 8u;\n    if (any(tile >= lp_grid(rt.size.zw))) { return; }\n";
+const PROBE_DIRECTION: &str = "    let d = lp_direction(gid.xy % 8u);\n";
+
+/// The probe ray kernel (entry `rt_trace`), over the same grid as the one
+/// kernel. With `cull`, the directions no receiver reads store no ray.
+pub(crate) fn probe_rays(source: &str, cull: bool) -> String {
+    let mut s = source.to_owned();
+    swap(&mut s, PROBE_DIRECTION, &format!("    lp_list_probe(gid.xy);\n{PROBE_DIRECTION}"));
+    if cull {
+        s = speed::culled_trace(s);
+        swap(&mut s, "if (!lp_cull_read(lp_lane)) { ",
+            "if (!lp_cull_read(lp_lane)) { lp_keep_other(lp_ray_index(gid.xy), RT_REC_NONE, vec3f(0.), vec4f(0.)); ");
+    }
+    let from = once(&s, HARDWARE);
+    let end = function_end(&s, "fn rt_trace(");
+    s.replace_range(
+        from..end,
+        "    if (need_hw) {
+        lp_keep(lp_ray_index(gid.xy), o, d, 0.0, rt.fwd.w, vec4f(d, 0.));
+    } else {
+        lp_keep_other(lp_ray_index(gid.xy), RT_REC_SCREEN, l, vec4f(d, 0.));
+    }
+}
+",
+    );
+    s.push_str(ray_declarations());
+    let (list, groups) = parts(crate::wgsl!("probe_waves.wgsl"), "// wave:list\n");
+    s.push_str(list);
+    s.push_str(groups);
+    split_query(s)
+}
+
+/// The probe shade kernel (entry `rt_wave_shade`): one group a listed probe,
+/// the stored hit in place of the screen and the query.
+pub(crate) fn probe_shade(source: &str) -> String {
+    let mut s = source.to_owned();
+    let answer = screen_answer(&s);
+    swap(&mut s, &format!("@compute @workgroup_size(8, 8)\n{PROBE_ENTRY}"),
+        "@compute @workgroup_size(8, 8)\nfn rt_wave_shade(@builtin(workgroup_id) lp_group: vec3<u32>, @builtin(local_invocation_id) lp_local_id: vec3<u32>) {
+    let listed = lp_probes.items[lp_group.x];
+    let tile = vec2u(listed & 0xffffu, listed >> 16u);
+    let gid = vec3u(tile * 8u + lp_local_id.xy, 0u);
+");
+    swap(&mut s, PROBE_DIRECTION, "    let lp_r = lp_rays[lp_ray_index(gid.xy)];
+    if (lp_r.rec.hit.x == RT_REC_NONE) { return; }
+    let d = lp_r.dir.xyz;
+");
+    let to = once(&s, HARDWARE);
+    let from = if s.contains(SCREEN) { once(&s, SCREEN) } else { to };
+    s.replace_range(from..to, &answer);
+    swap(&mut s, QUERY, "let h = rt_hit_shade(lp_kept(lp_ray_index(gid.xy)), o, d, 0.0, rt.fwd.w, false, 0.0);");
+    s.push_str(ray_declarations());
+    s.push_str(parts(crate::wgsl!("probe_waves.wgsl"), "// wave:list\n").0);
+    split_query(s)
+}
+
+// ---- the listed receivers ----
+
+/// The receiver's header in `speed::fallback_integrate`'s kernel.
+const ENTRY: &str = "@compute @workgroup_size(64)\nfn rt_fallback(@builtin(global_invocation_id) item: vec3<u32>) {\n    if (item.x >= atomicLoad(&lp_list.count)) { return; }\n    let listed = lp_list.items[item.x];\n";
+const LOOP: &str = "for (var multi_index = 0u; multi_index < RT_ISOLATED_RAYS; multi_index++) {";
+const SUM: &str = "        multi_total += vec4f(irr, open);\n    }\n";
+const STORES: &str = "textureStore(rt_out_c, hp, vec4f(multi_angular / f32(RT_ISOLATED_RAYS), 0., 0.));";
+
+/// The integrate pass that lists refused receivers for the waves.
+pub(crate) fn fallback_defer(source: &str) -> String {
+    let mut s = speed::deferring_integrate(source.to_owned());
+    // The list's own count of groups gives way to one of eight receivers each.
+    swap(&mut s, speed::list_declarations().1, "");
+    s.push_str(parts(parts(crate::wgsl!("fallback_waves.wgsl"), "// wave:defer\n").1, "// wave:shade\n").0);
+    s
+}
+
+/// One proposal as a function body under `header`, and the module after it.
+fn one_proposal(source: &str, header: &str) -> (String, String) {
+    let mut s = speed::fallback_integrate(source.to_owned());
+    swap(&mut s, ENTRY, header);
+    swap(&mut s, LOOP, "for (var multi_index = lp_k; multi_index <= lp_k; multi_index++) {");
+    let end = function_end(&s, header);
+    let tail = s.split_off(end);
+    (s, tail)
+}
+
+/// The ray kernel (entry `rt_wave_rays`): sample, screen, traverse, store.
+pub(crate) fn fallback_rays(source: &str) -> String {
+    let (mut s, tail) = one_proposal(source, "@compute @workgroup_size(64)\nfn rt_wave_rays(@builtin(global_invocation_id) item: vec3<u32>) {\n    if (item.x >= 8u * atomicLoad(&lp_list.count)) { return; }\n    let listed = lp_list.items[item.x / 8u];\n    let lp_k = item.x % 8u;\n");
+    let from = once(&s, HARDWARE);
+    s.truncate(from);
+    s.push_str(
+        "    if (need_hw) {
+        lp_keep(item.x, o, d, 0.0, rt.fwd.w, vec4f(d, inv_pdf));
+    } else {
+        lp_keep_other(item.x, select(RT_REC_NONE, RT_REC_SCREEN, inv_pdf > 0.0), l, vec4f(d, inv_pdf));
+    }
+    }
+}
+",
+    );
+    s.push_str(&tail);
+    s.push_str(ray_declarations());
+    split_query(s)
+}
+
+/// The shade kernel (entry `rt_wave_shade_rays`): the stored hit in place of the
+/// sample, the screen and the query, then the rest of the proposal as it was.
+pub(crate) fn fallback_shade(source: &str) -> String {
+    let (mut s, tail) = one_proposal(source, "fn lp_wave_one(lp_item: u32) -> LpWave {\n    let listed = lp_list.items[lp_item / 8u];\n    let lp_k = lp_item % 8u;\n");
+    // The sample is the first text after the proposal's resets that declares
+    // the direction: guided with a screen trace, a cosine sample without.
+    let guided = "    let u_main = multi_u.xy;\n";
+    let from = once(&s, if s.contains(guided) { guided } else { "    let d = rt_cosine(n, multi_u.xy);\n" });
+    let to = once(&s, HARDWARE);
+    let answer = screen_answer(&s);
+    // `need_hw` is assigned only by the screen's answer.
+    let kind = if answer.is_empty() { "let" } else { "var" };
+    s.replace_range(
+        from..to,
+        &format!(
+            "    let lp_r = lp_rays[lp_item];
+    let d = lp_r.dir.xyz;
+    let inv_pdf = lp_r.dir.w;
+    {kind} need_hw = (lp_r.rec.hit.x & 255u) == RT_REC_TRACED;
+{answer}"
+        ),
+    );
+    swap(&mut s, QUERY, "let h = rt_hit_shade(lp_kept(lp_item), o, d, 0.0, rt.fwd.w, false, 0.0);");
+    once(&s, SUM);
+    let from = once(&s, STORES);
+    s.truncate(from);
+    s.push_str("return LpWave(multi_total, multi_angular, hp, n, vd);\n}\n");
+    // A listed receiver passed the sky test, so the early ways out are not taken.
+    let at = once(&s, "fn lp_wave_one(");
+    let body = s.split_off(at).replace("return;", "return LpWave();");
+    s.push_str(&body);
+    s.push_str(&tail);
+    s.push_str(ray_declarations());
+    let (_, shade) = parts(crate::wgsl!("fallback_waves.wgsl"), "// wave:shade\n");
+    s.push_str(shade);
+    split_query(s)
+}
+
+// ---- pipelines and buffers ----
+
+fn storage(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::COMPUTE,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only: false },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    }
+}
+
+fn layout(d: &wgpu::Device, outputs: &[wgpu::BindGroupLayoutEntry], buffers: &[u32]) -> wgpu::BindGroupLayout {
+    let mut entries = outputs.to_vec();
+    entries.extend(buffers.iter().copied().map(storage));
+    d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("Lumen ray waves"), entries: &entries })
+}
+
+/// What every kernel of a pass binds besides its own group 2.
+pub(crate) struct Shared<'a> {
+    pub scene: &'a RtScene,
+    pub frame: &'a wgpu::BindGroupLayout,
+    pub cache: Option<&'a wgpu::BindGroupLayout>,
+}
+
+impl Shared<'_> {
+    pub(crate) fn pipeline(&self, d: &wgpu::Device, outputs: &wgpu::BindGroupLayout, entry: &str, source: &str)
+        -> wgpu::ComputePipeline {
+        let label = Some(entry);
+        let mut groups = vec![Some(self.scene.bind_group_layout()), Some(self.frame), Some(outputs)];
+        if self.cache.is_some() {
+            groups.push(self.cache);
+        }
+        let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label,
+            bind_group_layouts: &groups,
+            immediate_size: 0,
+        });
+        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label,
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label,
+            layout: Some(&layout),
+            module: &module,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            cache: None,
+        })
+    }
+}
+
+fn buffer(d: &wgpu::Device, label: &str, size: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
+    d.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false })
+}
+
+fn group_args(d: &wgpu::Device) -> (wgpu::Buffer, wgpu::Buffer) {
+    use wgpu::BufferUsages as U;
+    let groups = buffer(d, "Lumen wave groups", 12, U::STORAGE | U::INDIRECT | U::COPY_DST | U::COPY_SRC);
+    let reset = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("Lumen wave groups reset"),
+        contents: bytemuck::cast_slice(&[0u32, 1, 1]),
+        usage: U::COPY_SRC,
+    });
+    (groups, reset)
+}
+
+/// Bytes of the ray and matrix buffers for `rays` rays, or None where the
+/// device cannot bind them.
+pub(crate) fn ray_bytes(limits: &wgpu::Limits, rays: u64) -> Option<(u64, u64)> {
+    let (held, matrices) = (rays * RAY_BYTES, rays * MATRIX_BYTES);
+    let largest = held.max(matrices);
+    (largest <= u64::from(limits.max_storage_buffer_binding_size) && largest <= limits.max_buffer_size)
+        .then_some((held, matrices))
+}
+
+fn ray_buffers(d: &wgpu::Device, rays: u64) -> Option<(wgpu::Buffer, wgpu::Buffer)> {
+    let (held, matrices) = ray_bytes(&d.limits(), rays)?;
+    let usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC;
+    Some((buffer(d, "Lumen wave rays", held, usage), buffer(d, "Lumen wave matrices", matrices, usage)))
+}
+
+pub(crate) struct ProbeWaves {
+    /// Of the ray kernels and of the shade kernel, which may not bind the
+    /// arguments of its own dispatch.
+    layouts: [wgpu::BindGroupLayout; 2],
+    rays: wgpu::ComputePipeline,
+    culled: Option<wgpu::ComputePipeline>,
+    shade: wgpu::ComputePipeline,
+}
+
+pub(crate) struct ProbeTargets {
+    list: wgpu::Buffer,
+    groups: wgpu::Buffer,
+    reset: wgpu::Buffer,
+    bind: [wgpu::BindGroup; 2],
+    #[cfg(test)]
+    rays: wgpu::Buffer,
+}
+
+impl ProbeWaves {
+    pub(crate) fn new(d: &wgpu::Device, shared: &Shared<'_>, atlas: wgpu::BindGroupLayoutEntry,
+        source: &str, cull: bool) -> Self {
+        let layouts = [&[RAYS, MATRICES, PROBES, PROBE_GROUPS][..], &[RAYS, MATRICES, PROBES]]
+            .map(|buffers| layout(d, &[atlas], buffers));
+        let rays = shared.pipeline(d, &layouts[0], "rt_trace", &probe_rays(source, false));
+        let culled = cull.then(|| shared.pipeline(d, &layouts[0], "rt_trace", &probe_rays(source, true)));
+        let shade = shared.pipeline(d, &layouts[1], "rt_wave_shade", &probe_shade(source));
+        Self { layouts, rays, culled, shade }
+    }
+
+    /// Room for all 64 directions of every probe of `grid`. None where the
+    /// device cannot hold or dispatch them (the one kernel then stays).
+    pub(crate) fn targets(&self, d: &wgpu::Device, atlas: &wgpu::TextureView, grid: (u32, u32)) -> Option<ProbeTargets> {
+        let probes = u64::from(grid.0) * u64::from(grid.1);
+        if probes > u64::from(d.limits().max_compute_workgroups_per_dimension) { return None; }
+        let (rays, matrices) = ray_buffers(d, 64 * probes)?;
+        let list = buffer(d, "Lumen traced probes", 4 + 4 * probes,
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST);
+        let (groups, reset) = group_args(d);
+        let bind = [0, 1].map(|stage| {
+            let mut entries = vec![
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(atlas) },
+                wgpu::BindGroupEntry { binding: RAYS, resource: rays.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: MATRICES, resource: matrices.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: PROBES, resource: list.as_entire_binding() },
+            ];
+            if stage == 0 {
+                entries.push(wgpu::BindGroupEntry { binding: PROBE_GROUPS, resource: groups.as_entire_binding() });
+            }
+            d.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Lumen probe waves"),
+                layout: &self.layouts[stage],
+                entries: &entries,
+            })
+        });
+        Some(ProbeTargets { list, groups, reset, bind, #[cfg(test)] rays })
+    }
+
+    /// Encode before the pass of `dispatch`.
+    pub(crate) fn reset(&self, enc: &mut wgpu::CommandEncoder, t: &ProbeTargets) {
+        enc.copy_buffer_to_buffer(&t.reset, 0, &t.groups, 0, 12);
+        enc.clear_buffer(&t.list, 0, Some(4));
+    }
+
+    /// Both dispatches, with the shared groups 0, 1 and 3 already set.
+    pub(crate) fn dispatch(&self, pass: &mut wgpu::ComputePass<'_>, t: &ProbeTargets, cull: bool, grid: (u32, u32)) {
+        pass.set_pipeline(self.culled.as_ref().filter(|_| cull).unwrap_or(&self.rays));
+        pass.set_bind_group(2, &t.bind[0], &[]);
+        pass.dispatch_workgroups(grid.0, grid.1, 1);
+        pass.set_pipeline(&self.shade);
+        pass.set_bind_group(2, &t.bind[1], &[]);
+        pass.dispatch_workgroups_indirect(&t.groups, 0);
+    }
+}
+
+pub(crate) struct FallbackWaves {
+    /// Of the listing pass and of the two wave kernels.
+    layouts: [wgpu::BindGroupLayout; 2],
+    /// Listing, rays, shading.
+    pipelines: [wgpu::ComputePipeline; 3],
+}
+
+pub(crate) struct FallbackTargets {
+    groups: wgpu::Buffer,
+    reset: wgpu::Buffer,
+    bind: [[wgpu::BindGroup; 2]; 2],
+}
+
+impl FallbackWaves {
+    pub(crate) fn new(d: &wgpu::Device, shared: &Shared<'_>, outputs: &[wgpu::BindGroupLayoutEntry], source: &str) -> Self {
+        let layouts = [&[LIST, GROUPS][..], &[LIST, RAYS, MATRICES]].map(|buffers| layout(d, outputs, buffers));
+        let pipelines = [
+            shared.pipeline(d, &layouts[0], "rt_trace", &fallback_defer(source)),
+            shared.pipeline(d, &layouts[1], "rt_wave_rays", &fallback_rays(source)),
+            shared.pipeline(d, &layouts[1], "rt_wave_shade_rays", &fallback_shade(source)),
+        ];
+        Self { layouts, pipelines }
+    }
+
+    /// Room for eight rays of every one of `receivers`. None where the device
+    /// cannot hold or dispatch them (the list then runs in one kernel).
+    pub(crate) fn targets(&self, d: &wgpu::Device, list: &wgpu::Buffer, receivers: (u32, u32),
+        outputs: &[Vec<(u32, wgpu::TextureView)>; 2]) -> Option<FallbackTargets> {
+        let count = u64::from(receivers.0) * u64::from(receivers.1);
+        if count.div_ceil(8) > u64::from(d.limits().max_compute_workgroups_per_dimension) { return None; }
+        let (rays, matrices) = ray_buffers(d, 8 * count)?;
+        let (groups, reset) = group_args(d);
+        let bind = [0, 1].map(|parity| {
+            [0, 1].map(|stage| {
+                let mut entries: Vec<wgpu::BindGroupEntry<'_>> = outputs[parity].iter()
+                    .map(|(binding, view)| wgpu::BindGroupEntry {
+                        binding: *binding, resource: wgpu::BindingResource::TextureView(view),
+                    })
+                    .collect();
+                entries.push(wgpu::BindGroupEntry { binding: LIST, resource: list.as_entire_binding() });
+                if stage == 0 {
+                    entries.push(wgpu::BindGroupEntry { binding: GROUPS, resource: groups.as_entire_binding() });
+                } else {
+                    entries.push(wgpu::BindGroupEntry { binding: RAYS, resource: rays.as_entire_binding() });
+                    entries.push(wgpu::BindGroupEntry { binding: MATRICES, resource: matrices.as_entire_binding() });
+                }
+                d.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("Lumen ray waves"),
+                    layout: &self.layouts[stage],
+                    entries: &entries,
+                })
+            })
+        });
+        Some(FallbackTargets { groups, reset, bind })
+    }
+
+    pub(crate) fn reset(&self, enc: &mut wgpu::CommandEncoder, t: &FallbackTargets) {
+        enc.copy_buffer_to_buffer(&t.reset, 0, &t.groups, 0, 12);
+    }
+
+    /// The listing pass and both waves, with groups 0, 1 and 3 already set.
+    pub(crate) fn dispatch(&self, pass: &mut wgpu::ComputePass<'_>, t: &FallbackTargets, parity: usize, groups: (u32, u32)) {
+        pass.set_pipeline(&self.pipelines[0]);
+        pass.set_bind_group(2, &t.bind[parity][0], &[]);
+        pass.dispatch_workgroups(groups.0, groups.1, 1);
+        pass.set_bind_group(2, &t.bind[parity][1], &[]);
+        for pipeline in &self.pipelines[1..] {
+            pass.set_pipeline(pipeline);
+            pass.dispatch_workgroups_indirect(&t.groups, 0);
+        }
+    }
+}
+
+#[cfg(test)]
+impl ProbeTargets {
+    pub(crate) fn rays_buffer(&self) -> &wgpu::Buffer { &self.rays }
+}

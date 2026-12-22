@@ -5,6 +5,7 @@ pub(crate) mod isolated;
 pub(crate) mod scene;
 pub(crate) mod screen;
 pub(crate) mod speed;
+pub(crate) mod waves;
 #[cfg(test)]
 mod tests;
 use std::cell::Cell;
@@ -90,6 +91,8 @@ pub(super) struct Targets {
     pub atlas: wgpu::TextureView,
     pub trace: wgpu::BindGroup,
     pub full: (u32, u32),
+    /// (`--ray-waves`) made on the first frame that traces in waves.
+    pub waves: std::sync::OnceLock<Option<waves::ProbeTargets>>,
 }
 
 // These boundaries live in Earth's production gather. Reuse the exact
@@ -292,6 +295,8 @@ pub(super) struct Pass {
     /// (`--lumen-probe-cull`) the same trace without the unread directions.
     pub culled: Option<wgpu::ComputePipeline>,
     pub cull: speed::Experiment,
+    /// (`--ray-waves`) the trace as a ray kernel and a shade kernel (waves.rs).
+    pub waves: Option<waves::ProbeWaves>,
     layout: wgpu::BindGroupLayout,
 }
 
@@ -335,10 +340,15 @@ impl Pass {
         let cull = speed::Experiment::probe_cull();
         let trace = pipeline(super::lumen_source(true, false));
         let culled = cull.build().then(|| pipeline(speed::culled_trace(super::lumen_source(true, false))));
+        let waves = crate::rt_waves::build().then(|| {
+            let shared = waves::Shared { scene, frame, cache };
+            waves::ProbeWaves::new(d, &shared, outputs[0], &super::lumen_source(true, false), cull.build())
+        });
         Self {
             trace,
             culled,
             cull,
+            waves,
             layout,
         }
     }
@@ -371,6 +381,7 @@ impl Pass {
             atlas,
             trace: ordinary,
             full: size,
+            waves: Default::default(),
         }
     }
 }

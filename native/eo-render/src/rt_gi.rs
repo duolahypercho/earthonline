@@ -809,7 +809,23 @@ impl RtGi {
             entries
         });
         let trace = [0, 1].map(|p| bg(&self.bgl_trace, &trace_entries[p]));
-        let fallback_list = self.fallback_list.as_ref().and_then(|f| f.targets(d, size, &trace_entries));
+        let fallback_list = self.fallback_list.as_ref().and_then(|f| {
+            // The same outputs by view, for buffers made at a later frame.
+            let views = [0, 1].map(|p| {
+                let mut views = vec![(4u32, cur.clone()), (5, g[p].clone())];
+                if self.directional {
+                    views.push((6, z.clone()));
+                }
+                if let Some(lp) = &probes {
+                    views.push((0, lp.atlas.clone()));
+                    if self.probe_visibility {
+                        views.push((13, masks[p].clone()));
+                    }
+                }
+                views
+            });
+            f.targets(d, size, &trace_entries, views)
+        });
         let temporal = [0, 1].map(|p| {
             let mut entries = vec![be(0, T(&cur)), be(1, T(&g[p])), be(2, T(&g[1 - p])), be(3, T(&hist[1 - p])), be(8, T(&cnt[1 - p])), be(4, T(&hist[p])), be(5, T(&cnt[p]))];
             entries.push(be(11, T(&sky)));
@@ -1043,6 +1059,14 @@ impl RtGi {
         // The native cache already read the freshly captured cards earlier in this encoder.
         if !self.native_cache || cache.is_none() { scene.refresh_lumen_surface_cache(enc, probe_ts); }
         if let (Some(pipeline), Some(lp)) = (&self.probes, &mut t.probes) {
+            let waves = pipeline.waves.as_ref().filter(|_| crate::rt_waves::active()).and_then(|w| {
+                let grid = (lp.full.0.div_ceil(16), lp.full.1.div_ceil(16));
+                let targets = lp.waves.get_or_init(|| w.targets(&self.device, &lp.atlas, grid));
+                Some((w, targets.as_ref()?))
+            });
+            if let Some((w, targets)) = waves {
+                w.reset(enc, targets);
+            }
             {
                 let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("Lumen probe trace"),
@@ -1050,13 +1074,18 @@ impl RtGi {
                 });
                 pass.set_bind_group(0, scene.bind_group(), &[]);
                 pass.set_bind_group(1, frame, &[]);
-                let culled = pipeline.culled.as_ref().filter(|_| pipeline.cull.active());
-                pass.set_pipeline(culled.unwrap_or(&pipeline.trace));
-                pass.set_bind_group(2, &lp.trace, &[]);
                 if let Some(bg) = cache {
                     pass.set_bind_group(3, bg, &[]);
                 }
-                pass.dispatch_workgroups(size_full.0.div_ceil(16), size_full.1.div_ceil(16), 1);
+                let grid = (size_full.0.div_ceil(16), size_full.1.div_ceil(16));
+                if let Some((w, targets)) = waves {
+                    w.dispatch(&mut pass, targets, pipeline.cull.active(), grid);
+                } else {
+                    let culled = pipeline.culled.as_ref().filter(|_| pipeline.cull.active());
+                    pass.set_pipeline(culled.unwrap_or(&pipeline.trace));
+                    pass.set_bind_group(2, &lp.trace, &[]);
+                    pass.dispatch_workgroups(grid.0, grid.1, 1);
+                }
             }
             let split = self.fallback_list.as_ref().zip(t.fallback_list.as_ref())
                 .filter(|(f, _)| f.experiment.active());
