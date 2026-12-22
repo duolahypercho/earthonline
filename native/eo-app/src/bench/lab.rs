@@ -1220,6 +1220,17 @@ impl PathRun {
     fn typical(&self) -> (Vec<f64>, Vec<f64>, Vec<f64>, f64, f64) {
         (self.serial.iter().map(|v| typical(v)).collect(), self.late.iter().map(|v| typical(v)).collect(), self.spans.iter().map(|v| typical(v)).collect(), typical(&self.frame), typical(&self.cpu))
     }
+
+    /// Every frame of the run, whole and by pass. Other programs' GPU work only ever adds to a
+    /// pass, so on a shared GPU the least of its frames is nearest to its own cost.
+    fn frames(&self, side: &str, round: usize) -> Value {
+        let r = |v: &[f64]| v.iter().map(|x| r3(*x)).collect::<Vec<_>>();
+        let passes = |names: &[&str], v: &[Vec<f64>]| -> serde_json::Map<String, Value> {
+            names.iter().zip(v).filter(|(_, v)| v.iter().any(|x| *x > 0.0)).map(|(n, v)| (n.to_string(), json!(r(v)))).collect()
+        };
+        let serial: Vec<&str> = SERIAL.iter().map(|s| s.0).collect();
+        json!({ "side": side, "round": round, "frame_ms": r(&self.frame), "serial_ms": passes(&serial, &self.serial), "late_to_water_ms": passes(&LATE_TO_WATER, &self.late) })
+    }
 }
 
 fn time_path(io: &mut Io, seg: &Segment, job: &Job) -> Result<PathRun> {
@@ -1813,7 +1824,7 @@ fn run_job(io: &mut Io, lab: &mut Lab, job: &Job, out: &Path, isolated: bool) ->
                     lab.loading.insert(seg.name.to_string());
                 }
                 let m = run.typical();
-                series[si].push(json!({ "side": if new_side { "new" } else { "base" }, "round": round, "frame_ms": run.frame.iter().map(|x| r3(*x)).collect::<Vec<_>>() }));
+                series[si].push(run.frames(if new_side { "new" } else { "base" }, round));
                 if new_side { runs[si].1.push(m) } else { runs[si].0.push(m) }
             }
         }
@@ -1932,7 +1943,7 @@ fn run_job(io: &mut Io, lab: &mut Lab, job: &Job, out: &Path, isolated: bool) ->
         "rebuilt_traced_passes": rebuilds,
         "overlay_files_not_rebuilt": lab.ignored, "partly_applied": partly,
         "asset_warnings": swapped.warnings, "assets_swapped": lab.assets.report(), "agent_sets": lab.libraries.report(), "keep_new": job.keep_new,
-        "how_to_read": "gpu_serial_ms and late_to_water_serial_ms are serial shares (end minus the previous pass's end): trust these. lighting_passes_ms_OVERLAPPING_spans are begin..end spans that overlap (a render pass's begin is its vertex stage): orientation only. A run's value is the mean of its frames without the top and bottom tenth; base/new are means over runs; proves_ms is the smallest change these runs can prove, clear says the delta is past it. canary over ~1.5 ms means other GPU work ran beside the job. Captures: null_base_vs_base is this job's floor; new_vs_base must be inside it for class A.",
+        "how_to_read": "gpu_serial_ms and late_to_water_serial_ms are serial shares (end minus the previous pass's end): trust these. lighting_passes_ms_OVERLAPPING_spans are begin..end spans that overlap (a render pass's begin is its vertex stage): orientation only. A run's value is the mean of its frames without the top and bottom tenth; base/new are means over runs; proves_ms is the smallest change these runs can prove, clear says the delta is past it. canary over ~1.5 ms means other GPU work ran beside the job: compare the least frames of each pass in frames_by_run then. Captures: null_base_vs_base is this job's floor; new_vs_base must be inside it for class A.",
         "segments": segments,
         "captures": captures,
         "phase": 2,
