@@ -160,7 +160,7 @@ impl CarProbes {
     /// The maps of this frame's slots (before the city pass; `rt_bg` the traced scene's group).
     pub fn encode(&self, enc: &mut wgpu::CommandEncoder, pipeline: &wgpu::ComputePipeline, rt_bg: &wgpu::BindGroup) {
         let n = self.used.load(Ordering::Relaxed);
-        if n == 0 {
+        if n == 0 || crate::lab::leaves_out(crate::lab::part::CAR_PROBES) {
             return;
         }
         let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("car-rt-probes"), timestamp_writes: None });

@@ -5825,8 +5825,18 @@ impl Renderer {
             // `rt_gi`, `rt_reflect`, and `rt_composite` sample it this frame.
             if let (Some(rc), Some((_, eye, _, _))) = (&self.radiance_cache, self.look.current_camera()) {
                 let frame_idx = self.rc_frame.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                if rc.lumen_radiance_cache_active() { scene.refresh_lumen_surface_cache(enc, probe_ts); }
-                rc.encode_observed_with_look(&self.queue, enc, eye, scene, &self.look, ug.below_street, frame_idx, probe_ts);
+                if lab::leaves_out(lab::part::SURFACE_CACHE) {
+                    lighting::empty_span(enc, probe_ts, lighting::Q_LUMEN_CARDS, "Lumen surface cache (left out)");
+                    lighting::empty_span(enc, probe_ts, lighting::Q_LUMEN_RADIOSITY, "Lumen radiosity (left out)");
+                } else if rc.lumen_radiance_cache_active() {
+                    scene.refresh_lumen_surface_cache(enc, probe_ts);
+                }
+                if lab::leaves_out(lab::part::RADIANCE_CACHE) {
+                    lighting::empty_span(enc, probe_ts, lighting::Q_LUMEN_RADIANCE, "radiance cache (left out)");
+                    lighting::empty_span(enc, probe_ts, lighting::Q_LUMEN_REVALIDATE, "radiance cache check (left out)");
+                } else {
+                    rc.encode_observed_with_look(&self.queue, enc, eye, scene, &self.look, ug.below_street, frame_idx, probe_ts);
+                }
                 if let Some(w) = water {
                     w.resolve_water_gi(enc, scene, rc, eye, frame_idx);
                 }
@@ -5915,7 +5925,7 @@ impl Renderer {
                     lighting::empty_span(enc, lts, lighting::Q_RT_GLASS, "rt-glass (pt-spec)");
                     None
                 }
-                (Some(r), Some(n), Some(c), Some(d)) => r.encode_with_screen(enc, scene, &self.look, active_depth, &n, &c, &d, lts, probe_ts, lumen_screen.as_ref()),
+                (Some(r), Some(n), Some(c), Some(d)) if !lab::leaves_out(lab::part::REFLECTIONS) => r.encode_with_screen(enc, scene, &self.look, active_depth, &n, &c, &d, lts, probe_ts, lumen_screen.as_ref()),
                 _ => {
                     lighting::empty_span(enc, lts, lighting::Q_RT_REFLECT, "rt-reflect (off)");
                     lighting::empty_span(enc, lts, lighting::Q_RT_GLASS, "rt-glass (off)");
@@ -5923,7 +5933,7 @@ impl Renderer {
                 }
             };
             let shad = match (&self.rt_shadow, gb(rt_composite::GSlot::N)) {
-                (Some(sh), Some(n)) => sh.encode_with_samples(enc, scene, &self.look, active_depth, &n, lts, samples),
+                (Some(sh), Some(n)) if !lab::leaves_out(lab::part::SUN_SHADOW) => sh.encode_with_samples(enc, scene, &self.look, active_depth, &n, lts, samples),
                 _ => {
                     if let Some(sh) = &self.rt_shadow { sh.retire_wind_observation(); }
                     lighting::empty_span(enc, lts, lighting::Q_RT_SHADOW, "rt-shadow (off)");
@@ -5953,7 +5963,7 @@ impl Renderer {
             if crate::look::shader_features().glass_reproject {
                 glass_reproject = gb(rt_composite::GSlot::N).zip(glass_view.clone());
             }
-            let restir_view = self.restir_di.as_ref().and_then(|rdi_m| {
+            let restir_view = self.restir_di.as_ref().filter(|_| !lab::leaves_out(lab::part::LAMPS)).and_then(|rdi_m| {
                 let (vp, eye, _, _) = self.look.current_camera()?;
                 let (gb_a, gb_b, gb_n) = (gb(rt_composite::GSlot::A)?, gb(rt_composite::GSlot::B)?, gb(rt_composite::GSlot::N)?);
                 // Read the sky producer before locking DI. Without post,
@@ -6054,7 +6064,9 @@ impl Renderer {
             self.groundcover.encode_grass_feedback(enc, grass_sample.as_ref(), origin);
         }
         if let Some(a) = self.agents.get().filter(|_| city_view) {
-            if drs_subrect {
+            if lab::leaves_out(lab::part::AGENT_CONTACT) {
+                a.encode_hero_ssss_active(enc, &self.look, &hdr, active_depth, active_size);
+            } else if drs_subrect {
                 a.encode_contact_active(enc, &self.look, &hdr, active_depth, active_size); // (`--car-contact`) DRS-clamped
                 a.encode_hero_ssss_active(enc, &self.look, &hdr, active_depth, active_size); // (`--npc-hero`) DRS-clamped
             } else {
@@ -6150,9 +6162,14 @@ impl Renderer {
                 self.look.request_ao_chain(self.rt_contact.is_some());
             }
         }
-        let ao_source = self.look.encode_ao_observed(enc, active_depth, &hdr, ts, samples.is_some());
+        let ao_source = if lab::leaves_out(lab::part::AO) {
+            lighting::empty_span(enc, ts, look::Q_AO, "ao (left out)");
+            None
+        } else {
+            self.look.encode_ao_observed(enc, active_depth, &hdr, ts, samples.is_some())
+        };
         let ao_layers = samples.and_then(|m| m.begin_ao(enc, self, ao_source?));
-        if let (Some(f), Some(rc), Some((scene, _, _))) = (&self.light_field, &self.radiance_cache, &rt) {
+        if let (Some(f), Some(rc), Some((scene, _, _)), false) = (&self.light_field, &self.radiance_cache, &rt, lab::leaves_out(lab::part::LIGHT_FIELD)) {
             f.encode_active(enc, scene, rc.sample_bind_group(), &self.look, active_depth, drs_active_size, lts); // (`--light-field`) the cache into the occlusion target
         } else {
             if let Some(f) = &self.light_field {
@@ -6161,7 +6178,7 @@ impl Renderer {
             lighting::empty_span(enc, lts, lighting::Q_LIGHT_FIELD, "light-field-feed (off)");
         }
         if let Some(a) = &ao_layers { a.after_field(enc); }
-        if let (Some(c), Some((scene, _, _))) = (&self.rt_contact, &rt) {
+        if let (Some(c), Some((scene, _, _)), false) = (&self.rt_contact, &rt, lab::leaves_out(lab::part::CONTACT)) {
             c.encode(enc, scene, &self.look, active_depth); // (`--rt-contact`) the traced near field into the occlusion target
         }
         self.look.finish_ao_chain(enc); // (`--ao-chain`) a pass that did not run after all

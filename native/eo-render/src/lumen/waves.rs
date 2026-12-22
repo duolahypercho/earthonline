@@ -4,6 +4,7 @@
 //! its `rt_hit` call, so the rays, the hits, the arithmetic and the order of
 //! every sum are its own.
 use super::speed;
+use crate::lab::{leaves_out, part};
 use crate::rt_scene::RtScene;
 use crate::rt_waves::{MATRIX_BYTES, RECORD_BYTES, split_query, swap};
 use wgpu::util::DeviceExt;
@@ -360,6 +361,7 @@ impl ProbeWaves {
         pass.set_pipeline(self.culled.as_ref().filter(|_| cull).unwrap_or(&self.rays));
         pass.set_bind_group(2, &t.bind[0], &[]);
         pass.dispatch_workgroups(grid.0, grid.1, 1);
+        if leaves_out(part::PROBE_LIGHT) { return; }
         pass.set_pipeline(&self.shade);
         pass.set_bind_group(2, &t.bind[1], &[]);
         pass.dispatch_workgroups_indirect(&t.groups, 0);
@@ -432,7 +434,9 @@ impl FallbackWaves {
         pass.set_bind_group(2, &t.bind[parity][0], &[]);
         pass.dispatch_workgroups(groups.0, groups.1, 1);
         pass.set_bind_group(2, &t.bind[parity][1], &[]);
-        for pipeline in &self.pipelines[1..] {
+        // (measuring) neither wave, or the rays alone
+        let last = if leaves_out(part::LIST) { 1 } else if leaves_out(part::LIST_LIGHT) { 2 } else { 3 };
+        for pipeline in &self.pipelines[1..last] {
             pass.set_pipeline(pipeline);
             pass.dispatch_workgroups_indirect(&t.groups, 0);
         }

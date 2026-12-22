@@ -22,6 +22,7 @@
 //! still hit a tree, prop or moving proxy that receives its own lighting
 //! in a forward pass.
 
+use crate::lab::{leaves_out, part};
 use crate::lighting;
 use crate::rt_scene::RtScene;
 use glam::{Mat4, Vec3};
@@ -1078,7 +1079,8 @@ impl RtGi {
                     pass.set_bind_group(3, bg, &[]);
                 }
                 let grid = (size_full.0.div_ceil(16), size_full.1.div_ceil(16));
-                if let Some((w, targets)) = waves {
+                if leaves_out(part::PROBE_TRACE) {
+                } else if let Some((w, targets)) = waves {
                     w.dispatch(&mut pass, targets, pipeline.cull.active(), grid);
                 } else {
                     let culled = pipeline.culled.as_ref().filter(|_| pipeline.cull.active());
@@ -1105,7 +1107,8 @@ impl RtGi {
                 if let Some(bg) = cache {
                     pass.set_bind_group(3, bg, &[]);
                 }
-                if let Some((f, targets)) = split {
+                if leaves_out(part::INTEGRATE) {
+                } else if let Some((f, targets)) = split {
                     f.dispatch(&mut pass, targets, p, groups);
                 } else {
                     pass.set_pipeline(&self.trace);
@@ -1129,14 +1132,16 @@ impl RtGi {
                 }
                 pass.dispatch_workgroups(groups.0, groups.1, 1);
             }
-            let near = self.temporal_near.as_ref().filter(|_| crate::rt_near::active());
-            pass.set_pipeline(near.unwrap_or(&self.temporal));
-            pass.set_bind_group(2, &t.temporal[p], &[]);
-            pass.dispatch_workgroups(groups.0, groups.1, 1);
-            pass.set_pipeline(&self.atrous);
-            for b in &t.atrous[p] {
-                pass.set_bind_group(2, b, &[]);
+            if !leaves_out(part::GI_FILTER) {
+                let near = self.temporal_near.as_ref().filter(|_| crate::rt_near::active());
+                pass.set_pipeline(near.unwrap_or(&self.temporal));
+                pass.set_bind_group(2, &t.temporal[p], &[]);
                 pass.dispatch_workgroups(groups.0, groups.1, 1);
+                pass.set_pipeline(&self.atrous);
+                for b in &t.atrous[p] {
+                    pass.set_bind_group(2, b, &[]);
+                    pass.dispatch_workgroups(groups.0, groups.1, 1);
+                }
             }
         }
         if let Some(samples) = samples {

@@ -54,6 +54,36 @@ pub fn toggle_bool(name: &str, default: bool) -> bool {
     toggle(name).map_or(default, |v| matches!(v.trim(), "1" | "true" | "on" | "yes"))
 }
 
+/// (measuring only) The parts of a frame a job's side leaves out with `pass_skip` (these bits
+/// added up), for what each costs. The picture is then wrong. A timed pass that is left out
+/// still writes its slots.
+pub(crate) mod part {
+    pub const SURFACE_CACHE: u32 = 1;
+    pub const RADIANCE_CACHE: u32 = 1 << 1;
+    pub const LAMPS: u32 = 1 << 2;
+    pub const PROBE_TRACE: u32 = 1 << 3;
+    /// The light of the probes' hits, with their rays traced (`--ray-waves`).
+    pub const PROBE_LIGHT: u32 = 1 << 4;
+    pub const INTEGRATE: u32 = 1 << 5;
+    /// The listed receivers' own rays and their light, with the listing done (`--ray-waves`).
+    pub const LIST: u32 = 1 << 6;
+    pub const LIST_LIGHT: u32 = 1 << 7;
+    pub const GI_FILTER: u32 = 1 << 8;
+    pub const REFLECTIONS: u32 = 1 << 9;
+    pub const SUN_SHADOW: u32 = 1 << 10;
+    pub const LIGHT_FIELD: u32 = 1 << 11;
+    pub const CONTACT: u32 = 1 << 12;
+    pub const AGENT_CONTACT: u32 = 1 << 13;
+    pub const CAR_PROBES: u32 = 1 << 14;
+    pub const SKY_PYRAMID: u32 = 1 << 15;
+    pub const AO: u32 = 1 << 16;
+}
+
+/// Whether this side leaves `part` out.
+pub(crate) fn leaves_out(part: u32) -> bool {
+    toggle_u32("pass_skip", 0) & part != 0
+}
+
 /// Whether this process is the resident lab (`EO_LAB_DIR`): the renderer then keeps what it
 /// needs to build its city pipelines again.
 pub fn enabled() -> bool {
