@@ -19,14 +19,14 @@ struct Params {
     pad0: u32,
     pad1: u32,
     // the object kind words with shaders of their own; 0 of them unused
-    kinds: array<vec4<u32>, 4>,
+    kinds: array<vec4<u32>, 8>,
     // a list of the city: x its region of `draws`, y its word of `counters`
     lists: array<vec4<u32>, 14>,
     // region of `draws` -> list class
     classes: array<vec4<u32>, 4>,
 };
 
-const KINDS: u32 = 16u;
+const KINDS: u32 = 32u;
 const BINS: u32 = 64u;
 const BIN_SHIFT: u32 = 24u;
 const OBJECT: u32 = 0xffffffu;
@@ -39,6 +39,8 @@ struct State {
     total: atomic<u32>,
     // objects whose triangles had no room in `marks`
     crowded: atomic<u32>,
+    // 1 + a kind word on screen that `kinds` does not have
+    unknown: atomic<u32>,
     count: array<atomic<u32>, 64>,
     next: array<atomic<u32>, 64>,
     first: array<u32, 64>,
@@ -104,7 +106,9 @@ fn key_of(object: u32, triangle: u32) -> u32 {
     }
     let list = p.classes[region >> 2u][region & 3u];
     let class_ = material_class[min(material, p.records - 1u)];
-    return (list * KINDS + kind_class(kind)) * p.materials + class_;
+    let known = kind_class(kind);
+    if (known == 0u) { atomicStore(&state.unknown, kind + 1u); }
+    return (list * KINDS + known) * p.materials + class_;
 }
 
 var<workgroup> found: array<vec2<u32>, 64>;

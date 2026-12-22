@@ -5,7 +5,9 @@ use crate::{GpuMaterial, GpuObject};
 use std::collections::HashMap;
 
 /// The object kinds with shaders of their own; class 0 is every other kind.
-pub(crate) const KINDS: usize = 16;
+pub(crate) const KINDS: usize = 32;
+/// As many get their class at the start. The rest waits for kinds that come on screen later.
+const AT_START: usize = 15;
 
 /// A kind word and a material record that stands for its class.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,7 +47,7 @@ pub(crate) fn material_classes(materials: &[GpuMaterial]) -> (Vec<u32>, Vec<usiz
     (of.collect(), one)
 }
 
-/// The kind words of the most triangles, for classes 1 and up.
+/// The kind words of the most triangles, for the first classes from 1 up.
 pub(crate) fn kinds(objects: &[GpuObject]) -> Vec<u32> {
     let mut triangles = HashMap::<u32, u64>::new();
     for o in objects.iter().filter(|o| o.index_count > 0) {
@@ -53,7 +55,7 @@ pub(crate) fn kinds(objects: &[GpuObject]) -> Vec<u32> {
     }
     let mut kinds: Vec<_> = triangles.into_iter().collect();
     kinds.sort_by_key(|&(kind, n)| (std::cmp::Reverse(n), kind));
-    kinds.truncate(KINDS - 1);
+    kinds.truncate(AT_START);
     kinds.into_iter().map(|(kind, _)| kind).collect()
 }
 
@@ -116,10 +118,10 @@ mod tests {
     #[test]
     fn the_kinds_with_the_most_triangles_get_classes() {
         let object = |kind, index_count| GpuObject { kind, index_count, ..GpuObject::new(ObjectKind::Building, [0.; 3], [1.; 3], 0, 0, 0) };
-        let mut objects: Vec<_> = (0..20).map(|k| object(100 + k, 3 * k)).collect();
+        let mut objects: Vec<_> = (0..40).map(|k| object(100 + k, 3 * k)).collect();
         objects.push(object(7, 3000));
         let kinds = kinds(&objects);
-        assert_eq!(kinds.len(), KINDS - 1);
-        assert_eq!(kinds[..3], [7, 119, 118]);
+        assert_eq!(kinds.len(), AT_START);
+        assert_eq!(kinds[..3], [7, 139, 138]);
     }
 }

@@ -22,7 +22,8 @@ fn city_bins_shade_every_class_and_write_no_buffer() {
         GpuMaterial { flags: 0, emissive: [1e-30, 0.1, 12_345.678, -7.0], params: [f32::MIN_POSITIVE, 1.0 / 3.0, -0.0, 1e20], ..plain },
     ];
     p::with_mask(p::PLAY_DEFAULT_MASK | CITY | p::BIT_MATERIAL_PARALLAX, || {
-        look::with_shader_features(production_city_features(), || visible::with(true, || {
+        // (a scene with alpha masks compiles its cut-outs in)
+        [false, true].map(|park_aaa| look::with_shader_features(look::ShaderFeatures { park_aaa, ..production_city_features() }, || visible::with(true, || {
             let traced = |class, free| visible::source(production_city_source(class, free, false));
             for (class, free, kinds) in [
                 (look::CITY_GENERAL, true, &[(0, 2), (1, 0), (5, 2)][..]),
@@ -34,7 +35,7 @@ fn city_bins_shade_every_class_and_write_no_buffer() {
                 (look::CITY_GLASS, false, &[(5, 3)]),
             ] {
                 // (only these are drawn again for what the face pass leaves out)
-                assert_eq!(drops(&traced(class, free)), class == look::CITY_SPECIAL, "class {class}");
+                assert_eq!(drops(&traced(class, free)), park_aaa && class == look::CITY_SPECIAL, "class {class}, cut-outs {park_aaa}");
                 let whole = source(traced(class, free));
                 check(&whole, &["fs_rtg"], true);
                 for &(kind, record) in kinds {
@@ -51,6 +52,6 @@ fn city_bins_shade_every_class_and_write_no_buffer() {
                 validate(&faces);
                 assert_eq!(faces.matches("fn nanite_owns_fragment(").count(), usize::from(owned));
             }
-        }));
+        })));
     });
 }

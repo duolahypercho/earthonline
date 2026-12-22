@@ -1,8 +1,9 @@
 //! `--city-bins` against the city drawn by class: the depth, the HDR colour and every
 //! attachment of the G-buffer, from one renderer whose bins the lab's toggle turns on and off.
-//! Runs of the ordinary draw stand beside it, so a pass that takes turns over a few pictures is
-//! seen as such. The depth is the same to the bit. A bin's shader is another program with the
-//! same formulas, and Metal's fast maths may round the last bit of a sum another way there.
+//! Every pass that counts its own frames starts again before a run, and the captures that take
+//! several frames are held, so runs repeat to the bit.
+//! The depth is the same to the bit. A bin's shader is another program with the same formulas,
+//! and Metal's fast maths may round the last bit of a sum another way there.
 use super::*;
 use crate::authored::{F_ALPHA_MASK, F_TEXTURED, F_UV0_MAPS, pack_uv0_f16};
 use crate::camera::Camera;
@@ -172,6 +173,10 @@ fn frame(ctx: &GpuContext, r: &Renderer, cam: &Camera, after: u32) -> Vec<(Vec<u
     draw(&Camera { eye: cam.eye + Vec3::new(0.0, 100.0, 0.0), ..*cam });
     r.look.align_frame_phase(1 << 14);
     r.lab_restart_frames();
+    // The traced passes count their own frames, which pick their rays: from the first one in every run.
+    r.rt_gi.iter().for_each(|p| p.invalidate_lumen_history());
+    r.rt_reflect.iter().for_each(|p| p.invalidate_lumen_history());
+    r.rt_shadow.iter().for_each(|p| p.restart());
     (0..after).for_each(|_| draw(cam));
     let hdr = r.look.hdr_target(SIZE.0, SIZE.1);
     let mut all = vec![read(ctx, &depth, wgpu::TextureAspect::DepthOnly), read(ctx, hdr.texture(), wgpu::TextureAspect::All)];
@@ -179,6 +184,14 @@ fn frame(ctx: &GpuContext, r: &Renderer, cam: &Camera, after: u32) -> Vec<(Vec<u
         all.push(read(ctx, view.texture(), wgpu::TextureAspect::All));
     }
     all
+}
+
+/// The scene's cube and its like follow the camera a face a frame, also to where a run cuts from.
+fn hold(r: &Renderer, on: bool) {
+    r.probe.set_frozen(on);
+    r.probe_grid.set_frozen(on);
+    r.ambient.set_frozen(on);
+    r.far_shadow.set_frozen(on);
 }
 
 fn set(on: bool) {
@@ -201,56 +214,52 @@ fn settle(ctx: &GpuContext, r: &Renderer, cam: &Camera) {
     }
 }
 
-/// How far two pixels are apart, and in how many steps of a half float: by their channels,
-/// or for any other format 1 and no number of steps.
-fn apart(a: &[u8], b: &[u8]) -> (f32, i32) {
-    if a.len() != 8 {
-        return (1.0, i32::MAX);
-    }
-    let half = |v: &[u8]| u16::from_le_bytes([v[0], v[1]]);
-    let place = |h: u16| if h & 0x8000 == 0 { i32::from(h) } else { -i32::from(h & 0x7fff) };
-    a.chunks(2).zip(b.chunks(2)).map(|(x, y)| (half(x), half(y))).fold((0.0, 0), |(far, steps), (x, y)| {
-        ((crate::ambient_bake::f16_value(x) - crate::ambient_bake::f16_value(y)).abs().max(far), (place(x) - place(y)).abs().max(steps))
-    })
+type Picture = Vec<(Vec<u8>, usize)>;
+
+/// One step of a half float as large as `v`.
+fn step(v: f32) -> f32 {
+    v.abs().max(6.103_515_6e-5).log2().floor().exp2() / 1024.0
 }
 
-/// Pixels no earlier picture has: how many, how far the farthest is from its nearest, also in
-/// steps of a half float, and their mean distance over all pixels.
-#[derive(Clone, Copy, Default, Debug)]
-struct Unseen {
-    pixels: usize,
-    farthest: f32,
-    steps: i32,
-    mean: f64,
-}
-
-/// For each picture of `new`, what no picture of `pool` has.
-fn unseen(pool: &[Vec<(Vec<u8>, usize)>], new: &[(Vec<u8>, usize)]) -> Vec<Unseen> {
-    new.iter().enumerate().map(|(t, (data, b))| {
-        let mut u = data.chunks(*b).enumerate().fold(Unseen::default(), |mut u, (p, v)| {
-            let old = || pool.iter().map(|old| &old[t].0[b * p..b * (p + 1)]);
-            if !old().any(|o| o == v) {
-                let near = old().map(|o| apart(o, v));
-                let (far, steps) = near.fold((f32::INFINITY, i32::MAX), |(f, s), (far, steps)| (f.min(far), s.min(steps)));
-                u = Unseen { pixels: u.pixels + 1, farthest: u.farthest.max(far), steps: u.steps.max(steps), mean: u.mean + f64::from(far) };
+/// How many pixels of picture `t` differ, and the farthest of them in parts of what rounding can
+/// do: one step of a half float in an attachment. The colour is a sum. The composite takes the old
+/// light (A, C) and the sun (K) off what the city drew and puts the traced ones there: each may be
+/// a step off, and so may what the city drew, which is no more than all of them together.
+fn off(a: &Picture, b: &Picture, t: usize) -> (usize, f32) {
+    let bytes = a[t].1;
+    let at = |run: &Picture, t: usize, p: usize, c: usize| {
+        let k = 8 * p + 2 * c;
+        crate::ambient_bake::f16_value(u16::from_le_bytes([run[t].0[k], run[t].0[k + 1]]))
+    };
+    let (mut pixels, mut farthest) = (0, 0.0f32);
+    for (p, _) in a[t].0.chunks(bytes).zip(b[t].0.chunks(bytes)).enumerate().filter(|(_, (x, y))| x != y) {
+        pixels += 1;
+        for c in 0..4 {
+            if bytes != 8 {
+                farthest = f32::INFINITY;
+                break;
             }
-            u
-        });
-        u.mean /= f64::from(SIZE.0 * SIZE.1);
-        u
-    }).collect()
+            let (x, y) = (at(a, t, p, c), at(b, t, p, c));
+            let summed = t == 1 && a.len() > 2 && c < 3;
+            let parts = [2, 5, 7].map(|k| if summed { at(a, k, p, c).abs() } else { 0.0 });
+            let own = if summed { parts.map(step).iter().sum() } else { 0.0 };
+            let room = own + step(parts.iter().sum::<f32>() + x.abs().max(y.abs()));
+            let part = (x - y).abs() / room;
+            farthest = if part.is_nan() { f32::INFINITY } else { farthest.max(part) };
+        }
+    }
+    (pixels, farthest)
 }
 
-/// The colour: the cars' own rays make the city pass a traced one, and with no cars nothing traces, so
-/// a run by class repeats to the bit. (The G-buffer has no attachments then.)
+/// The colour: the cars' own rays make the city pass a traced one, and with no cars nothing traces.
+/// (The G-buffer has no attachments then.)
 #[test]
 #[ignore = "builds a dozen city shaders on a ray-query GPU; run it alone"]
 fn city_bins_draw_the_same_colour_gpu() {
     compare(ShaderFeatures { car_rt: true, park_aaa: true, uv0_maps: true, ..ShaderFeatures::NONE }, 0);
 }
 
-/// Every attachment, with traced light, reflections and shadows. What reads their histories never
-/// repeats to the bit: there the bins' mean distance may be no greater than another run's by class.
+/// Every attachment, with traced light, reflections and shadows.
 #[test]
 #[ignore = "builds a dozen city shaders on a ray-query GPU; run it alone"]
 fn city_bins_draw_the_same_gbuffer_gpu() {
@@ -291,36 +300,31 @@ fn compare(features: ShaderFeatures, attachments: usize) {
             let cam = Camera::new(eye, yaw, pitch, SIZE.0 as f32 / SIZE.1 as f32);
             set(true);
             settle(&ctx, &r, &cam);
-            set(false);
-            (0..2).for_each(|_| { frame(&ctx, &r, &cam, after); });
-            let pool: Vec<_> = (0..5).map(|_| frame(&ctx, &r, &cam, after)).collect();
-            assert!(pool[0][0].0.chunks(4).any(|d| d != [0; 4]), "{name}: nothing was drawn");
-            assert_eq!(pool[0].len(), 2 + attachments, "{name}: another G-buffer");
-            let mut worst = [vec![Unseen::default(); pool[0].len()], vec![Unseen::default(); pool[0].len()]];
-            for on in [false, true, true, false, true, false] {
+            hold(&r, true);
+            frame(&ctx, &r, &cam, after);
+            let mut runs = [vec![], vec![]];
+            for on in [false, true, true, false] {
                 set(on);
                 let before = number(&r, "frames");
-                let new = frame(&ctx, &r, &cam, after);
+                runs[usize::from(on)].push(frame(&ctx, &r, &cam, after));
                 assert_eq!(number(&r, "frames") > before, on, "{name}: the bins drew the city, or did not, against the toggle");
-                for (w, n) in worst[usize::from(on)].iter_mut().zip(unseen(&pool, &new)) {
-                    *w = Unseen { pixels: n.pixels.max(w.pixels), farthest: n.farthest.max(w.farthest), steps: n.steps.max(w.steps), mean: n.mean.max(w.mean) };
-                }
             }
+            hold(&r, false);
+            let [by_class, by_bins] = &runs;
+            assert!(by_class[0][0].0.chunks(4).any(|d| d != [0; 4]), "{name}: nothing was drawn");
+            assert_eq!(by_class[0].len(), 2 + attachments, "{name}: another G-buffer");
             let s = r.city_bins_status();
-            println!("{name}: never seen before\n  {s}");
-            for (t, (a, b)) in worst[0].iter().zip(&worst[1]).enumerate() {
-                println!("  {}: by class {a:?}, by bins {b:?}", ["depth", "colour", "A", "B", "N", "C", "D", "K"][t]);
-            }
+            println!("{name}\n  {s}");
             assert!(number(&r, "shaders") > lists, "{name}: no material has a shader of its own: {s}");
             assert_eq!(number(&r, "failed"), 0, "{name}: {s}");
             assert!(s["pixels_with_their_materials_shader"].as_f64().unwrap() > 0.5, "{name}: {s}");
-            for (t, (a, b)) in worst[0].iter().zip(&worst[1]).enumerate() {
-                // Where a run by class repeats to the bit, one step in one pixel of a thousand is
-                // rounding and anything more is another picture. The depth has no such play.
-                let rounding = t > 0 && b.steps <= 1 && b.pixels <= (SIZE.0 * SIZE.1) as usize / 1000;
-                let near = a.pixels > 0 && b.pixels <= a.pixels + a.pixels / 4 + 100 && b.mean <= 1.25 * a.mean;
-                if b.pixels > 0 && !rounding && !near {
-                    wrong.push(format!("{name}: picture {t}: {b:?} by bins, {a:?} by class"));
+            for (t, picture) in ["depth", "colour", "A", "B", "N", "C", "D", "K"].into_iter().enumerate().take(2 + attachments) {
+                let repeats = [by_class, by_bins].map(|runs| off(&runs[0], &runs[1], t).0);
+                let (pixels, farthest) = off(&by_class[0], &by_bins[0], t);
+                println!("  {picture}: {pixels} pixels differ, by {farthest:.2} of what rounding can do; between equal runs {repeats:?}");
+                // One pixel of a thousand may round another way, but none of the depth.
+                if repeats != [0; 2] || farthest > 1.0 || pixels > if t == 0 { 0 } else { (SIZE.0 * SIZE.1) as usize / 1000 } {
+                    wrong.push(format!("{name}: {picture}: {pixels} pixels, {farthest}, between equal runs {repeats:?}"));
                 }
             }
         }

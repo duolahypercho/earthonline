@@ -419,6 +419,14 @@ impl RtShadow {
         if let Some(sun) = &self.sun { sun.invalidate(); }
     }
 
+    /// (tests) The next frame is the first again: no history, and the first frame's ray seeds.
+    #[cfg(test)]
+    pub(crate) fn restart(&self) {
+        let mut state = self.state.lock().unwrap();
+        (state.frame, state.made) = (0, None);
+        self.retire_wind_observation();
+    }
+
     pub fn stats(&self) -> RtShadowStats {
         self.state.lock().unwrap().stats
     }

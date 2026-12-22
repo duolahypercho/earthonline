@@ -137,8 +137,8 @@ struct Params {
     classes: [u32; 16],
 }
 
-/// `State` of city_bins.wgsl in words: frame, words, total, crowded, then its three lists.
-const HEAD: usize = 4;
+/// `State` of city_bins.wgsl in words: frame, words, total, crowded, unknown, then its three lists.
+const HEAD: usize = 5;
 const STATE: usize = HEAD + 3 * BINS;
 /// `commands`: a draw for each bin, then the dispatch of `scatter`.
 const DISPATCH: u64 = 16 * BINS as u64;
@@ -217,7 +217,9 @@ pub(crate) struct CityBins {
     sort_layout: wgpu::BindGroupLayout,
     args_group: wgpu::BindGroup,
     draw_layout: wgpu::BindGroupLayout,
+    /// The start's; what the shaders read is `Choice::params`, in `uniform`.
     params: Params,
+    uniform: wgpu::Buffer,
     /// objects, draws, counters, indices, vertices
     city: [wgpu::Buffer; 5],
     material_class: wgpu::Buffer,
@@ -269,6 +271,8 @@ struct Bin {
 
 /// Which materials have a shader, and what the screen shows of the others.
 struct Choice {
+    /// With the picture's size and the kinds met so far.
+    params: Params,
     faces: [Option<RenderPipeline>; 2],
     bins: Vec<Option<Bin>>,
     /// Every material's shader built so far: one that returns to the screen has it at once.
@@ -284,6 +288,8 @@ struct Choice {
     /// The last look: triangles on screen, objects without marks, and the triangles in each bin.
     triangles: u32,
     crowded: u32,
+    /// 1 + a kind word on screen that had no class then.
+    unnamed: u32,
     counts: Vec<u32>,
 }
 
@@ -436,6 +442,7 @@ impl CityBins {
             args_group,
             draw_layout,
             params,
+            uniform: buffer("city-bins-params", size_of::<Params>() as u64, Usage::UNIFORM | Usage::COPY_DST),
             city: [init.object_buf, init.draw_buf, init.counter_buf, init.index_buf, init.vertex_buf].map(Clone::clone),
             material_class: filled("city-bins-material-class", &of),
             table: filled("city-bins-table", &table),
@@ -450,6 +457,7 @@ impl CityBins {
                 stage: Arc::new(AtomicU8::new(FREE)),
             }),
             choice: Mutex::new(Choice {
+                params,
                 faces: [None, None],
                 bins: (0..BINS).map(|_| None).collect(),
                 kept: HashMap::new(),
@@ -460,6 +468,7 @@ impl CityBins {
                 built,
                 triangles: 0,
                 crowded: 0,
+                unnamed: 0,
                 counts: vec![0; BINS],
             }),
             frames: AtomicU64::new(0),
@@ -543,18 +552,20 @@ impl CityBins {
         if classes.is_none_or(|p| p.general != self.general) {
             return None;
         }
-        let c = self.choice.lock().unwrap();
+        let mut c = self.choice.lock().unwrap();
         let [Some(whole), Some(cut)] = c.faces.clone() else { return None };
         let ready = |i: usize| c.bins[i].as_ref().and_then(|b| b.pipeline.clone());
         if !(0..LISTS.len()).all(|i| self.sources[i].is_none() || ready(i).is_some()) {
             return None;
         }
         let bins = (0..BINS).filter_map(|i| Some((i as u64, ready(i)?))).collect();
-        drop(c);
         let mut targets = self.targets.lock().unwrap();
         if targets.as_ref().is_none_or(|t| t.size != size) {
-            *targets = Some(Arc::new(self.make_targets(queue, size)));
+            *targets = Some(Arc::new(self.make_targets(size)));
+            (c.params.width, c.params.height) = size;
+            queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&c.params));
         }
+        drop(c);
         self.frames.fetch_add(1, Ordering::Relaxed);
         Some(Frame { targets: targets.clone()?, faces: [whole, cut], bins })
     }
@@ -605,10 +616,23 @@ impl CityBins {
         (key / materials / KINDS, key / materials % KINDS, key % materials)
     }
 
+    /// Gives `kind` (a kind word + 1) a class if it has none. A class keeps its kind for good:
+    /// the places in `table` hang on it.
+    fn meet(&self, c: &mut Choice, queue: &wgpu::Queue, kind: u32) {
+        if kind == 0 || c.params.kinds.contains(&kind) {
+            return;
+        }
+        if let Some(free) = c.params.kinds[1..].iter_mut().find(|k| **k == 0) {
+            *free = kind;
+            queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&c.params));
+        }
+    }
+
     /// `words`: a look at the last frames. Gives the materials worth it a bin of their own.
     fn choose(&self, c: &mut Choice, queue: &wgpu::Queue, words: &[u32]) {
         let (state, seen) = words.split_at(STATE);
-        (c.triangles, c.crowded) = (state[2], state[3]);
+        (c.triangles, c.crowded, c.unnamed) = (state[2], state[3], state[4]);
+        self.meet(c, queue, state[4]);
         c.counts.copy_from_slice(&state[HEAD..HEAD + BINS]);
         c.weight.values_mut().for_each(|w| *w *= 0.5);
         c.weight.retain(|_, w| *w > 0.01);
@@ -617,16 +641,13 @@ impl CityBins {
         }
         let all: f32 = c.weight.values().sum();
         let has = |key: u32| c.failed.contains(&key) || c.bins.iter().flatten().any(|b| b.key == Some(key));
-        let mut wanted: Vec<_> = c.weight.iter().filter(|(k, w)| **w > SHARE * all && !has(**k)).map(|(k, w)| (*k, *w)).collect();
+        // (kind class 0: a kind without a class, or none yet)
+        let named = |key: u32| self.parts(key).1 != 0;
+        let mut wanted: Vec<_> = c.weight.iter().filter(|(k, w)| **w > SHARE * all && named(**k) && !has(**k)).map(|(k, w)| (*k, *w)).collect();
         wanted.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
         for (key, _) in wanted {
             let (list, kind, class) = self.parts(key);
             let record = c.one[class];
-            // (kind class 0: a kind that came with a later part of the world)
-            if kind == 0 {
-                c.failed.insert(key);
-                continue;
-            }
             let kept = c.kept.get(&key).cloned();
             if kept.is_none() && c.building() >= AT_ONCE {
                 break;
@@ -640,12 +661,12 @@ impl CityBins {
                     c.bins[at] = Some(Bin { key: Some(key), pipeline: Some(pipeline) });
                     self.send(queue, key, at);
                 }
-                None => self.ask(c, at, list, Some((key, Known { kind: self.params.kinds[kind].wrapping_sub(1), record }))),
+                None => self.ask(c, at, list, Some((key, Known { kind: c.params.kinds[kind].wrapping_sub(1), record }))),
             }
         }
     }
 
-    fn make_targets(&self, queue: &wgpu::Queue, size: (u32, u32)) -> Targets {
+    fn make_targets(&self, size: (u32, u32)) -> Targets {
         let d = &self.device;
         let ids = d.create_texture(&wgpu::TextureDescriptor {
             label: Some("city-faces"),
@@ -665,8 +686,6 @@ impl CityBins {
         };
         let triangles = buffer("city-bins-triangles", 8 * pixels, Usage::STORAGE);
         let entries = buffer("city-bins-entries", 16 * pixels, Usage::STORAGE);
-        let params = buffer("city-bins-params", size_of::<Params>() as u64, Usage::UNIFORM | Usage::COPY_DST);
-        queue.write_buffer(&params, 0, bytemuck::bytes_of(&Params { width: size.0, height: size.1, ..self.params }));
         let bind = |label, layout, resources: &[wgpu::BindingResource<'_>]| {
             let entries: Vec<_> = resources.iter().enumerate()
                 .map(|(i, r)| wgpu::BindGroupEntry { binding: i as u32, resource: r.clone() })
@@ -675,7 +694,7 @@ impl CityBins {
         };
         let [objects, draws, counters, indices, vertices] = self.city.each_ref().map(|b| b.as_entire_binding());
         let sort = bind("city-bins-sort", &self.sort_layout, &[
-            params.as_entire_binding(),
+            self.uniform.as_entire_binding(),
             objects,
             draws,
             counters,
@@ -799,6 +818,8 @@ impl CityBins {
             "shaders": c.bins.iter().flatten().filter(|b| b.pipeline.is_some()).count(),
             "building": c.building() + c.faces.iter().filter(|p| p.is_none()).count(),
             "failed": c.failed.len(),
+            "kinds": c.params.kinds.iter().filter(|k| **k != 0).count(),
+            "kinds_without_a_class": u32::from(c.unnamed != 0),
             "triangles_on_screen": c.triangles,
             "objects_without_marks": c.crowded,
             "materials_on_screen": c.weight.len(),
