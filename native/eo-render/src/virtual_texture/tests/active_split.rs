@@ -10,6 +10,9 @@ mod batch;
 #[path = "instance_draw.rs"]
 mod instance_draw;
 
+#[path = "rest.rs"]
+mod rest;
+
 #[path = "visible.rs"]
 mod visible;
 
