@@ -1764,6 +1764,7 @@ impl Renderer {
         ctx.queue.write_buffer(&index_buf, 0, bytemuck::cast_slice(init.indices));
         let object_buf = buffer("objects", ob_bytes, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC);
         ctx.queue.write_buffer(&object_buf, 0, bytemuck::cast_slice(&objects));
+        uniform_dump::table("objects", bytemuck::cast_slice(&objects));
         let groups: Vec<GpuLodGroup> = if init.groups.is_empty() { vec![GpuLodGroup::zeroed()] } else { init.groups.to_vec() };
         let group_buf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("lod-groups"),
@@ -1773,6 +1774,7 @@ impl Renderer {
         let bytes = material_bytes(init.materials, if gltf_maps.is_some() { uv_pairs } else { &[] });
         anyhow::ensure!(bytes.len() <= limits.max_storage_buffer_binding_size as usize,
             "materials and UV pairs exceed the GPU storage binding limit");
+        uniform_dump::table("materials", &bytes);
         let material_buf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("materials"),
             contents: &bytes,
