@@ -1121,6 +1121,7 @@ impl Flags {
                 s if eo_render::people_strands::accepts(s) => {} // read by eo-render (people_strands.rs)
                 s if eo_render::pipeline_threads::loop_switch(s) => {}
                 s if eo_render::pipeline_threads::ray_structure_switch(s) => {}
+                s if eo_render::settled_uniforms::accepts(s) => {}
                 "--cc0-4k" | "--no-cc0-4k" | "--rough-mips" | "--no-rough-mips" => {} // main's `cc0_res_flags`
                 s if eo_render::pbr_pipeline::SWITCHES.contains(&s) => {} // read by its crate (Priorities 2-8)
                 s if s == eo_render::pbr_pipeline::TEXTURE_POOL_MB_SWITCH => { val()?; }

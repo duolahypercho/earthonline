@@ -1366,6 +1366,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::people_strands::accepts(s) => {} // read by eo-render (people_strands.rs)
             s if eo_render::pipeline_threads::loop_switch(s) => {}
             s if eo_render::pipeline_threads::ray_structure_switch(s) => {}
+            s if eo_render::settled_uniforms::accepts(s) => {}
             "--start-underwater" => a.start_underwater = true,
             "--dive-site" => {
                 let s_site = val()?;
@@ -5552,6 +5553,7 @@ mod tests {
             .chain(&eo_render::city_solid::SWITCHES)
             .chain(&eo_render::pipeline_threads::LOOP_SWITCHES)
             .chain(&eo_render::pipeline_threads::RAY_STRUCTURE_SWITCHES)
+            .chain(&eo_render::settled_uniforms::SWITCHES)
             .chain(&eo_render::shadow_merge::SWITCHES)
             .chain(&eo_render::rt_scene::refit::SWITCHES)
         {

@@ -1,0 +1,70 @@
+//! (`--settled-uniforms`) The shaders with the settings of the moment built in.
+//!
+//! The city's, the light's and the glass' shaders read hundreds of switches and strengths
+//! from uniform buffers that hold the same values for minutes. Apple's compiler has to keep
+//! room for every value, which costs registers, and what does not fit is written to memory at
+//! every pixel. With the switch, the vendored `wgpu-hal` builds a second pipeline on worker
+//! threads from the same shader, with the values that have held still written in, and takes it
+//! for a draw only while the bound buffers hold exactly those values. A setting that changes
+//! goes through the pipeline as it was made from the next frame on. Whole numbers go in after
+//! a second and a half, other values once they never changed for 20 seconds. See
+//! `vendor/wgpu-hal/src/metal/settled.rs`.
+
+/// The pair eo-app accepts. The last one given wins.
+pub const SWITCHES: [&str; 2] = ["--settled-uniforms", "--no-settled-uniforms"];
+
+/// Threads that build the second pipelines.
+#[cfg(target_vendor = "apple")]
+const THREADS: u32 = 4;
+
+static ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Takes one of [`SWITCHES`], before the GPU context is made; false for any other argument.
+pub fn accepts(arg: &str) -> bool {
+    let Some(i) = SWITCHES.iter().position(|s| *s == arg) else { return false };
+    ON.store(i == 0, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(target_vendor = "apple")]
+    {
+        wgpu_hal::metal::settle_uniforms_after(1500, 20_000, 24);
+        wgpu_hal::metal::set_settled_uniforms(if i == 0 { THREADS } else { 0 });
+    }
+    true
+}
+
+fn on() -> bool {
+    ON.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Once a frame: the lab toggle `settled` (0: every draw takes the pipeline as it was made).
+pub(crate) fn frame() {
+    #[cfg(target_vendor = "apple")]
+    if on() {
+        wgpu_hal::metal::use_settled_uniforms(crate::lab::toggle_bool("settled", true));
+    }
+}
+
+/// What the status shows while it is on: counts since the start, by name.
+pub fn status() -> Option<Vec<(&'static str, u64)>> {
+    #[cfg(target_vendor = "apple")]
+    if on() {
+        let s = wgpu_hal::metal::settled_uniforms();
+        return Some(vec![
+            ("buffers", s.buffers),
+            ("pipelines", s.pipelines),
+            ("variants", s.variants),
+            ("bare", s.bare),
+            ("failed", s.failed),
+            ("waiting", s.waiting),
+            ("reads", s.reads),
+            ("uses_settled", s.uses_settled),
+            ("uses_general", s.uses_general),
+            ("changes", s.changes),
+            ("late", s.late),
+            ("build_ms", s.build_ms),
+        ]);
+    }
+    None
+}
+
+#[cfg(all(test, target_vendor = "apple"))]
+mod tests;

@@ -47,6 +47,7 @@ pub mod brdf; // (`--ms-ggx`) the surface model's multiple-scattering term (SU1)
 pub mod geom_polish; // (`--edge-round`, `--organic-warp`) global rounded-edge bevel & organic surface imperfection shaders
 mod virtual_shadow;
 pub mod shadow_merge; // (`--merge-caster-passes`) one pass per sun cascade
+pub mod settled_uniforms; // (`--settled-uniforms`) the shaders with the settings of the moment built in
 pub mod micro_shadow; // (`--micro-shadow`) the material occlusion's shadow over the key light
 pub mod surface_ranges; // (SU1) the surface validator: drawn pavement albedos against measured classes
 pub mod cc0; // the CC0 scanned sets
@@ -4057,6 +4058,7 @@ impl Renderer {
     /// Upload this frame's camera (two small uniform writes; the only
     /// per-frame CPU data).
     pub fn update(&self, queue: &wgpu::Queue, cam: &Camera) {
+        settled_uniforms::frame();
         self.update_with(queue, cam, self.occlusion_on()); // occlusion
     }
 

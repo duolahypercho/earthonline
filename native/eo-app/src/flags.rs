@@ -129,6 +129,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
         "local_ray_structures":renderer.view_rt_scene().map(|s| s.local_status()),
         "ray_body_refits":renderer.view_rt_scene().map(|_| eo_render::rt_scene::refit::status()),
         "trusted_loops":eo_render::pipeline_threads::trusted_loops(),
+        "settled_uniforms":eo_render::settled_uniforms::status(),
         "fast_ray_structures":eo_render::pipeline_threads::fast_ray_structures(),
         "planet": renderer.planet_scene().map(|scene| json!({
             "objects":scene.objects.len(), "triangles":scene.triangles(), "geometry_bytes":scene.bytes(),
@@ -217,6 +218,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--refit-ray-bodies".into(), "--no-refit-ray-bodies".into()));
     registered.insert(("--order-ray-structures".into(), "--no-order-ray-structures".into()));
     registered.insert(("--merge-caster-passes".into(), "--no-merge-caster-passes".into()));
+    registered.insert(("--settled-uniforms".into(), "--no-settled-uniforms".into()));
     registered.insert(("--glass-early-tests".into(), "--no-glass-early-tests".into()));
     registered.insert(("--cutout-early-tests".into(), "--no-cutout-early-tests".into()));
     registered.insert(("--strand-core-skip".into(), "--no-strand-core-skip".into()));
