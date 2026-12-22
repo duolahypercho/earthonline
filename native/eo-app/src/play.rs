@@ -1371,6 +1371,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-hillside-grounding" => {} // read by eo-street (grounding.rs)
             s if eo_render::street_render::accepts(s) => {} // read by eo-render (street_render.rs: the street render fixes)
             s if eo_render::virtual_texture::visible::accepts(s) => {} // read by eo-render (virtual_texture/visible.rs)
+            s if eo_render::rt_scene::local::accepts(s) => {} // read by eo-render (rt_scene/local.rs)
             "--no-city-planting" => {} // read by props/vegetation.rs
             "--no-ground-cover" => {} // read by eo-landmarks/src/vegetation.rs
             s if s == crate::props::vegetation::CITY_LITHOLOGY_SWITCH => {} // read by props/vegetation.rs (the city's bedrock map)

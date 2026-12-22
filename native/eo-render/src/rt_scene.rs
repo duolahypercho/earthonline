@@ -46,6 +46,7 @@ pub mod lumen_evidence;
 pub(crate) mod posed;
 pub(crate) mod wind;
 pub(crate) mod grove;
+pub mod local;
 #[cfg(test)]
 mod regional_tests;
 pub use posed::PosedFigStats;
@@ -1117,6 +1118,8 @@ struct Built {
     moved: bool,
     table_at: u32,
     table_len: u32,
+    /// Where its own coordinates begin (local.rs).
+    origin: Vec3,
 }
 
 struct Entry {
@@ -1128,6 +1131,10 @@ struct Entry {
 }
 
 impl Entry {
+    fn center(&self) -> Vec3 {
+        (self.min + self.max) * 0.5
+    }
+
     fn ready(&self) -> bool {
         self.built.as_ref().is_some_and(|b| !b.moved)
     }
@@ -1463,6 +1470,8 @@ pub struct RtScene {
     /// (`--interior-volumes`) rt_scene.wgsl binding 18 (compute-only; `blend-rt` reads Group 1's `lx_interiors`).
     interior_volumes_buf: Option<wgpu::Buffer>,
     tlas: Mutex<wgpu::Tlas>,
+    /// (`--local-ray-structures`) the build transforms
+    local: local::Rows,
     bgl: wgpu::BindGroupLayout,
     bg: wgpu::BindGroup,
     /// Direct car fragments need binding 5 visible, unlike city blend.
@@ -2101,6 +2110,8 @@ impl RtScene {
                 | if cfg!(test) { wgpu::BufferUsages::COPY_SRC } else { wgpu::BufferUsages::empty() },
             mapped_at_creation: false,
         });
+        let local = local::Rows::new(device);
+        let local_bytes = local.bytes();
         let tlas = device.create_tlas(&wgpu::CreateTlasDescriptor { label: Some("rt-tlas"), max_instances: MAX_INSTANCES, flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE, update_mode: wgpu::AccelerationStructureUpdateMode::Build });
         // (`--interior-pbr`) the market's enclosure and practicals: bindings 7 and 8, only with its code.
         let init_int = RtInteriorParams { light_scale: [0.0014, 0.0, 1.0, 0.0], ..Default::default() };
@@ -2271,6 +2282,7 @@ impl RtScene {
             interior_volumes_buf,
             surface_cache,
             tlas: Mutex::new(tlas),
+            local,
             bgl,
             bg,
             city_blend_bgl,
@@ -2324,7 +2336,7 @@ impl RtScene {
             }),
             authored_motion: features.trace_authored.then(Default::default),
             skin: std::sync::OnceLock::new(),
-            bytes: cache_bytes + entries as u64 * 16 + if regional { 0 } else { layers as u64 * 16 } + int_bytes + dyn_buf_bytes + water_field_bytes + std::mem::size_of::<RtWaterParams>() as u64 + 96,
+            bytes: cache_bytes + entries as u64 * 16 + if regional { 0 } else { layers as u64 * 16 } + int_bytes + dyn_buf_bytes + water_field_bytes + local_bytes + std::mem::size_of::<RtWaterParams>() as u64 + 96,
         }
     }
 
@@ -3575,6 +3587,17 @@ impl RtScene {
     ) -> usize {
         const KIT_TILE_M: f32 = crate::kit::KIT_TILE_M as f32;
         let cfg = self.config;
+        let mut local = self.local.begin();
+        // (the lab's `rt_local`) build every static mesh again round its new origin, all at once
+        let mut budget = budget;
+        for k in st.built_set.iter().filter(|_| local::on()) {
+            let Some(e) = st.entries.get_mut(k) else { continue };
+            let center = e.center();
+            if let Some(b) = &mut e.built && !b.moved && b.origin != local::static_origin(center) {
+                b.moved = true;
+                budget = u64::MAX / 4;
+            }
+        }
         // A preparation pass may rebuild the same camera without presenting it.
         st.grove_origin = None;
         if let Some(tracker) = st.wind_witness.sun.as_mut() {
@@ -3725,7 +3748,7 @@ impl RtScene {
                 RtKey::StructureFar(g) if st.entries.get(&RtKey::StructureNear(g)).is_some_and(|n| n.built.is_some()) => continue,
                 _ => {}
             }
-            if !builds.take(e.triangles) {
+            if (local::on() && new_blas.len() == local::STATIC_BUILDS) || !builds.take(e.triangles) {
                 break;
             }
             let sizes: Vec<wgpu::BlasTriangleGeometrySizeDescriptor> = e
@@ -3747,7 +3770,7 @@ impl RtScene {
                 b.blas.clone()
             } else {
                 self.device.create_blas(
-                    &wgpu::CreateBlasDescriptor { label: Some("rt-blas"), flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE, update_mode: wgpu::AccelerationStructureUpdateMode::Build },
+                    &wgpu::CreateBlasDescriptor { label: Some("rt-blas"), flags: local::flags(wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE), update_mode: wgpu::AccelerationStructureUpdateMode::Build },
                     wgpu::BlasGeometrySizeDescriptors::Triangles { descriptors: sizes.clone() },
                 )
             };
@@ -3799,14 +3822,15 @@ impl RtScene {
             .iter()
             .zip(&tables)
             .filter(|(_, t)| t.is_some())
-            .map(|((k, blas, sizes), _)| wgpu::BlasBuildEntry {
+            .map(|((k, blas, sizes), _)| (blas, sizes, &st.entries[k], local.add(local::static_origin(st.entries[k].center()))))
+            .map(|(blas, sizes, e, (transform_buffer, transform_buffer_offset))| wgpu::BlasBuildEntry {
                 blas,
                 geometry: wgpu::BlasGeometries::TriangleGeometries(
-                    st.entries[k]
+                    e
                         .geoms
                         .iter()
                         .zip(sizes)
-                        .map(|(g, s)| wgpu::BlasTriangleGeometry { size: s, vertex_buffer: &self.vertex_buf, first_vertex: g.base_vertex, vertex_stride: STRIDE, index_buffer: Some(&self.index_buf), first_index: Some(g.first_index), transform_buffer: None, transform_buffer_offset: None })
+                        .map(|(g, s)| wgpu::BlasTriangleGeometry { size: s, vertex_buffer: &self.vertex_buf, first_vertex: g.base_vertex, vertex_stride: STRIDE, index_buffer: Some(&self.index_buf), first_index: Some(g.first_index), transform_buffer, transform_buffer_offset })
                         .collect(),
                 ),
             })
@@ -4052,7 +4076,7 @@ impl RtScene {
         let tracked = grove_changed || st.skin_changed || st.stats.wind.bytes != 0 || st.posed.is_some() || self.lumen_attached || self.authored_motion.is_some()
             || self.surface_cache.is_some() || st.lumen_ownership.is_some();
         let publish = publish_trace_set(rebuild, total_inst, st.tlas_live, tracked);
-        if publish { groves.encode(&self.queue, enc, &mut entries); }
+        if publish { groves.encode(&self.queue, enc, &mut entries, &mut local); }
         st.stats.blas_builds += groves.builds();
         st.stats.built_triangles += grove_build;
         if publish {
@@ -4060,12 +4084,13 @@ impl RtScene {
                 wind_plan = gpu.plan(leaf, &st.props, &twins, eye, wind_budget);
                 gpu.dispatch(enc, &self.queue, &wind_plan);
                 for (i, pick) in wind_plan.picks.iter().enumerate() {
+                    let (transform_buffer, transform_buffer_offset) = local.add(pick.origin);
                     entries.push(wgpu::BlasBuildEntry {
                         blas: &gpu.blas[i],
                         geometry: wgpu::BlasGeometries::TriangleGeometries(vec![wgpu::BlasTriangleGeometry {
                             size: &pick.size, vertex_buffer: &gpu.positions, first_vertex: pick.first_vertex, vertex_stride: 16,
                             index_buffer: Some(&self.dyn_buf), first_index: Some(pick.first_index),
-                            transform_buffer: None, transform_buffer_offset: None,
+                            transform_buffer, transform_buffer_offset,
                         }]),
                     });
                 }
@@ -4091,6 +4116,7 @@ impl RtScene {
                 skin_sizes = st.skin_active.iter().map(|p| crate::rt_match::size_descriptor(p.key.vcount, p.key.index_count)).collect();
                 for (p, s) in st.skin_active.iter().zip(&skin_sizes) {
                     let (v, i) = sk.layout.words(p.slot as usize);
+                    let (transform_buffer, transform_buffer_offset) = local.add(local::origin(Vec3::from_array(p.pos)));
                     entries.push(wgpu::BlasBuildEntry {
                         blas: &sk.blas[p.slot as usize],
                         geometry: wgpu::BlasGeometries::TriangleGeometries(vec![wgpu::BlasTriangleGeometry {
@@ -4100,8 +4126,8 @@ impl RtScene {
                             vertex_stride: STRIDE,
                             index_buffer: Some(&self.dyn_buf),
                             first_index: Some(i as u32),
-                            transform_buffer: None,
-                            transform_buffer_offset: None,
+                            transform_buffer,
+                            transform_buffer_offset,
                         }]),
                     });
                 }
@@ -4121,12 +4147,12 @@ impl RtScene {
             }
             let mut tlas = self.tlas.lock().unwrap();
             let table_of: HashMap<RtKey, u32> = new_blas.iter().zip(&tables).filter_map(|((k, _, _), t)| t.map(|t| (*k, t.0))).collect();
-            let blas_of = |k: &RtKey| -> (&wgpu::Blas, u32) {
+            let blas_of = |k: &RtKey| -> (&wgpu::Blas, u32, Vec3) {
                 match new_blas.iter().find(|(nk, _, _)| nk == k) {
-                    Some((_, b, _)) if table_of.contains_key(k) => (b, table_of[k]),
+                    Some((_, b, _)) if table_of.contains_key(k) => (b, table_of[k], local::static_origin(st.entries[k].center())),
                     _ => {
                         let b = st.entries[k].built.as_ref().unwrap();
-                        (&b.blas, b.table_at)
+                        (&b.blas, b.table_at, b.origin)
                     }
                 }
             };
@@ -4144,8 +4170,8 @@ impl RtScene {
             };
             let old_total = st.instances.len() + st.dyn_count + st.leaf.as_ref().map_or(0, |l| l.placed);
             for (i, k) in inst.iter().enumerate() {
-                let (b, at) = blas_of(k);
-                tlas[i] = Some(wgpu::TlasInstance::new(b, [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0], at, 0xff));
+                let (b, at, origin) = blas_of(k);
+                tlas[i] = Some(wgpu::TlasInstance::new(b, local::moved(origin), at, 0xff));
             }
             if !placed.is_empty() || skin_n > 0 || fig.groups > 0 {
                 let mut gpu_insts: Vec<RtDynInstGpu> = Vec::with_capacity(placed.len() + skin_n + fig.groups);
@@ -4159,7 +4185,7 @@ impl RtScene {
                     let b = dyn_blas_of(p.model_key);
                     tlas[inst.len() + di] = Some(wgpu::TlasInstance::new(b, p.transform, encode_dyn_custom_data(di as u32), 0xff));
                 }
-                // (`--rt-scene-match`) the posed bodies: world-space vertices, an identity transform.
+                // (`--rt-scene-match`) the posed bodies: world-space vertices, so no rotation (local.rs).
                 if let Some(sk) = skin {
                     for (j, p) in st.skin_active.iter().enumerate() {
                         let di = placed.len() + j;
@@ -4168,8 +4194,8 @@ impl RtScene {
                             meta: [(crate::rt_match::SKIN_GEO_FIRST + p.slot as usize) as u32, RT_DYN_KIND_PERSON, 0, 0],
                             pos_radius: [p.pos[0], p.pos[1], p.pos[2], p.radius],
                         });
-                        let identity = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
-                        tlas[inst.len() + di] = Some(wgpu::TlasInstance::new(&sk.blas[p.slot as usize], identity, encode_dyn_custom_data(di as u32), 0xff));
+                        let place = local::moved(local::origin(Vec3::from_array(p.pos)));
+                        tlas[inst.len() + di] = Some(wgpu::TlasInstance::new(&sk.blas[p.slot as usize], place, encode_dyn_custom_data(di as u32), 0xff));
                     }
                 }
                 if let Some(p) = &st.posed {
@@ -4182,7 +4208,7 @@ impl RtScene {
                 for (ti, &(id, source, _)) in twins.iter().enumerate() {
                     let custom = RT_DYN_BIT | RT_LEAF_BIT | leaf.models[&id].geo_base;
                     let (blas, transform) = if let Some(i) = wind_plan.slot_of(ti) {
-                        (&wind.unwrap().blas[i], [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.])
+                        (&wind.unwrap().blas[i], local::moved(wind_plan.picks[i].origin))
                     } else {
                         let p = &st.props[source];
                         (leaf_blas_of(id), prop_transform_3x4(p.pos, p.yaw, p.scale))
@@ -4190,6 +4216,7 @@ impl RtScene {
                     tlas[inst.len() + placed.len() + skin_n + fig.groups + grove_n + ti] = Some(wgpu::TlasInstance::new(blas, transform, custom, RT_MASK_LEAF_CARDS as u8));
                 }
             }
+            local.upload(&self.queue);
             for i in total_inst..old_total.max(total_inst) {
                 tlas[i] = None;
             }
@@ -4208,6 +4235,7 @@ impl RtScene {
                 );
             }
         } else if n_builds > 0 {
+            local.upload(&self.queue);
             enc.build_acceleration_structures(entries.iter(), std::iter::empty());
         }
         drop(entries);
@@ -4220,7 +4248,8 @@ impl RtScene {
                     if st.tlas_live && let Some(changes) = &mut st.static_changes {
                         changes.record(&inst, k, e.min, e.max);
                     }
-                    e.built = Some(Built { blas, moved: false, table_at: at, table_len: n });
+                    let origin = local::static_origin(e.center());
+                    e.built = Some(Built { blas, moved: false, table_at: at, table_len: n, origin });
                     st.built_set.insert(k);
                 }
             }

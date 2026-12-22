@@ -31,6 +31,12 @@ fn regional_selection_keeps_the_cut_while_city_selection_follows_the_eye() {
 /// receiver 300 m from the origin and a wall 450 m out along its bearing.
 #[cfg(target_os = "macos")]
 #[test]
+fn regional_tlas_gpu_local_structures_hit_the_same_casters() {
+    super::local::with(true, regional_tlas_gpu_publishes_a_whole_cut_and_hits_distant_casters);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn regional_tlas_gpu_publishes_a_whole_cut_and_hits_distant_casters() {
     use crate::look::{ShaderFeatures, with_shader_features};
     use crate::scene::ObjectKind;

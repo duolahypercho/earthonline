@@ -685,6 +685,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             flag if crate::kit_look_switch(flag) => {}
             s if eo_render::street_render::accepts(s) => {} // read by eo-render (street_render.rs)
             s if eo_render::virtual_texture::visible::accepts(s) => {} // read by eo-render (virtual_texture/visible.rs)
+            s if eo_render::rt_scene::local::accepts(s) => {} // read by eo-render (rt_scene/local.rs)
             // the underwater environment's opt-in parts (render-only; main's `apply_cove_look` reads them)
             s if eo_render::ocean_life::is_env_switch(s) => {}
             // the underwater light and effects (render-only, eo-render `water::UNDERWATER_FX_*` reads them)

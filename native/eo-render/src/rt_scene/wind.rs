@@ -10,7 +10,7 @@ mod witness;
 pub(crate) use witness::sun;
 pub(super) use witness::{Witness, publish_witness, report_witness, witness_requested};
 
-const SLOTS: usize = 8;
+pub(super) const SLOTS: usize = 8;
 const VERTICES: u32 = 8192;
 const TRIANGLES: u32 = 4096;
 const DISTANCE_M: f32 = 16.;
@@ -81,7 +81,7 @@ impl Catalog {
         });
         let blas = std::array::from_fn(|_| d.create_blas(
             &wgpu::CreateBlasDescriptor {
-                label: Some("wind leaf BLAS"), flags: wgpu::AccelerationStructureFlags::PREFER_FAST_BUILD,
+                label: Some("wind leaf BLAS"), flags: super::local::flags(wgpu::AccelerationStructureFlags::PREFER_FAST_BUILD),
                 update_mode: wgpu::AccelerationStructureUpdateMode::Build,
             },
             wgpu::BlasGeometrySizeDescriptors::Triangles { descriptors: vec![size(VERTICES, TRIANGLES * 3)] },
@@ -165,6 +165,7 @@ pub(super) struct Pick {
     pub size: wgpu::BlasTriangleGeometrySizeDescriptor,
     pub first_index: u32,
     pub first_vertex: u32,
+    pub origin: Vec3,
 }
 
 #[derive(Default)]
@@ -204,7 +205,7 @@ impl Plan {
         job[7] = p.yaw.to_bits();
         job[8..11].copy_from_slice(&p.scale.map(f32::to_bits));
         job[11] = p.model;
-        self.picks.push(Pick { twin, first_index: index, first_vertex, size: size(n, count) });
+        self.picks.push(Pick { twin, first_index: index, first_vertex, size: size(n, count), origin: super::local::origin(Vec3::from_array(p.pos)) });
         self.triangles += u64::from(count / 3);
     }
 }

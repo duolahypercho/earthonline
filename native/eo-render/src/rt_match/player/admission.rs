@@ -60,7 +60,7 @@ impl Published {
         let o = &self.offer;
         let mut trace = Value::Null;
         let picks: Vec<_> = self.picks.iter().enumerate().map(|(j, p)| {
-            // Match the order of the identity-transform skin instances
+            // Match the order of the world-space skin instances
             // between ordinary dynamic placements and the posed trees.
             let di = self.placed_count + j;
             let entry = json!({

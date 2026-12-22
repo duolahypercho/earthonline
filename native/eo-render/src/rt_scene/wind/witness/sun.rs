@@ -321,6 +321,11 @@ mod tests {
     use super::*;
 
     #[test]
+    fn wind_primary_sun_variants_with_local_structures() {
+        crate::rt_scene::local::with(true, wind_primary_sun_variants);
+    }
+
+    #[test]
     fn wind_primary_sun_variants() {
         for high in [false, true] {
             let f = crate::look::ShaderFeatures {

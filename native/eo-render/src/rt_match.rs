@@ -568,7 +568,7 @@ impl RtSkinGpu {
             .map(|s| {
                 let (v, i) = player::blas_capacity(&layout, player_pair, s);
                 device.create_blas(
-                    &wgpu::CreateBlasDescriptor { label: Some("rt-skin-blas"), flags: wgpu::AccelerationStructureFlags::PREFER_FAST_BUILD, update_mode: wgpu::AccelerationStructureUpdateMode::Build },
+                    &wgpu::CreateBlasDescriptor { label: Some("rt-skin-blas"), flags: crate::rt_scene::local::flags(wgpu::AccelerationStructureFlags::PREFER_FAST_BUILD), update_mode: wgpu::AccelerationStructureUpdateMode::Build },
                     wgpu::BlasGeometrySizeDescriptors::Triangles { descriptors: vec![size_descriptor(v, i)] },
                 )
             })

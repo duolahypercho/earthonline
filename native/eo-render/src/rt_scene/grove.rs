@@ -302,6 +302,7 @@ pub(crate) struct Bank {
     layout: Layout,
     pool: Buffer,
     rows: Vec<[u32; 2]>,
+    centers: Vec<glam::Vec3>,
 }
 
 impl RtScene {
@@ -320,11 +321,13 @@ impl RtScene {
                 return None;
             }
         }
+        let center = |row| state.entries[&RtKey::Grove(row)].center();
+        let centers = rows.iter().map(|&[a, b]| (center(a) + center(b)) * 0.5).collect();
         for &[a, b] in &rows {
             state.grove_pairs.insert(RtKey::Grove(a), RtKey::Grove(b));
             state.grove_pairs.insert(RtKey::Grove(b), RtKey::Grove(a));
         }
-        Some(Bank { layout, pool: self.dyn_buf.clone(), rows })
+        Some(Bank { layout, pool: self.dyn_buf.clone(), rows, centers })
     }
 }
 
@@ -342,6 +345,7 @@ struct Item {
     job: Job,
     blas: Blas,
     size: wgpu::BlasTriangleGeometrySizeDescriptor,
+    origin: glam::Vec3,
     dirty: bool,
 }
 
@@ -504,8 +508,9 @@ impl Gpu {
             // across retire/re-admit cycles. Allocate each slot on first use,
             // sized for its *bounded* raster range. Only the live prefix is
             // built. Reusing a handle does not confer content ownership.
+            let origin = super::local::origin(self.bank.centers[source as usize]);
             let dirty = !st.cache.iter().any(|v| {
-                v.owner == owner && v.job == job && v.pose == st.pose
+                v.owner == owner && v.job == job && v.pose == st.pose && v.origin == origin
             });
             let blas = self.slots[i].get_or_init(|| {
                 use crate::rigid_vegetation::grove::{SLOT_BYTES, VERTEX_BYTES};
@@ -516,14 +521,14 @@ impl Gpu {
                 };
                 self.device.create_blas(
                     &wgpu::CreateBlasDescriptor {
-                        label: Some("grove triangles"), flags: wgpu::AccelerationStructureFlags::PREFER_FAST_BUILD,
+                        label: Some("grove triangles"), flags: super::local::flags(wgpu::AccelerationStructureFlags::PREFER_FAST_BUILD),
                         update_mode: wgpu::AccelerationStructureUpdateMode::Build,
                     },
                     wgpu::BlasGeometrySizeDescriptors::Triangles { descriptors: vec![capacity] },
                 )
             }).clone();
             plan.owners.push(owner);
-            plan.items.push(Item { owner, pose: st.pose, job, blas, size: size(pair), dirty });
+            plan.items.push(Item { owner, pose: st.pose, job, blas, size: size(pair), origin, dirty });
         }
         Some(plan)
     }
@@ -573,7 +578,7 @@ impl Plan<'_> {
     }
 
     pub(super) fn encode<'a>(&'a self, q: &wgpu::Queue, enc: &mut wgpu::CommandEncoder,
-        entries: &mut Vec<wgpu::BlasBuildEntry<'a>>,
+        entries: &mut Vec<wgpu::BlasBuildEntry<'a>>, local: &mut super::local::Batch<'a>,
     ) {
         let Some(gpu) = self.gpu else { return };
         let jobs: Vec<Job> = self.items.iter().filter(|i| i.dirty).map(|i| i.job).collect();
@@ -591,12 +596,12 @@ impl Plan<'_> {
             let pool = &gpu.bank.pool;
             // Keep the pose, BLAS writes and all referring TLAS instances
             // in one ordered build so the backend can declare dependencies.
-            entries.extend(self.items.iter().filter(|i| i.dirty).map(|i| wgpu::BlasBuildEntry {
+            entries.extend(self.items.iter().filter(|i| i.dirty).map(|i| (i, local.add(i.origin))).map(|(i, (transform_buffer, transform_buffer_offset))| wgpu::BlasBuildEntry {
                 blas: &i.blas,
                 geometry: wgpu::BlasGeometries::TriangleGeometries(vec![wgpu::BlasTriangleGeometry {
                     size: &i.size, vertex_buffer: pool, first_vertex: i.job[8] / 5, vertex_stride: 20,
                     index_buffer: Some(pool), first_index: Some(i.job[9]),
-                    transform_buffer: None, transform_buffer_offset: None,
+                    transform_buffer, transform_buffer_offset,
                 }]),
             }));
         }
@@ -614,7 +619,7 @@ impl Plan<'_> {
             let custom = RT_DYN_BIT | (item.job[6] / DYN_INST_WORDS as u32);
             debug_assert_eq!(custom & RT_LEAF_BIT, 0);
             tlas[first + i] = Some(wgpu::TlasInstance::new(
-                &item.blas, [1.,0.,0.,0., 0.,1.,0.,0., 0.,0.,1.,0.], custom, RT_MASK_SCENE as u8,
+                &item.blas, super::local::moved(item.origin), custom, RT_MASK_SCENE as u8,
             ));
         }
     }

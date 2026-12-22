@@ -13,12 +13,6 @@ pub(crate) fn requested() -> bool {
     })
 }
 
-const IDENTITY: [f32; 12] = [
-    1., 0., 0., 0.,
-    0., 1., 0., 0.,
-    0., 0., 1., 0.,
-];
-
 pub(crate) struct Plant {
     pub source: usize,
     pub site: &'static str,
@@ -55,9 +49,9 @@ pub(super) fn original(st: &SceneState, tlas: &wgpu::Tlas, row: u32) -> (Option<
         return (None, false);
     };
     let ok = st.instances.get(at + 1) != Some(&key) && st.tlas_live && instance.mask == 0xff
-        && instance.transform == IDENTITY
         && st.entries.get(&key).filter(|entry| entry.ready()).and_then(|entry| entry.built.as_ref())
-            .is_some_and(|built| built.table_at == instance.custom_data);
+            .is_some_and(|built| built.table_at == instance.custom_data
+                && instance.transform == crate::rt_scene::local::moved(built.origin));
     (Some([at, instance.custom_data as usize, instance.mask as usize]), ok)
 }
 
@@ -78,7 +72,7 @@ pub(super) fn placed(st: &SceneState, tlas: &wgpu::Tlas, i: usize, item: &Item) 
     let at = st.instances.len() + st.dyn_count.checked_sub(st.grove_owners.len())? + i;
     let instance = tlas.get().get(at)?.as_ref()?;
     let custom = RT_DYN_BIT | (item.job[6] / DYN_INST_WORDS as u32);
-    (instance.transform == IDENTITY && instance.mask == RT_MASK_SCENE as u8 && instance.custom_data == custom)
+    (instance.transform == crate::rt_scene::local::moved(item.origin) && instance.mask == RT_MASK_SCENE as u8 && instance.custom_data == custom)
         .then_some([at, instance.custom_data as usize, instance.mask as usize])
 }
 
