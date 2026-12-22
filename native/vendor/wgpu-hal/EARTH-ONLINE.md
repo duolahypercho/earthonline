@@ -273,9 +273,9 @@ value in naga's IR. `settle_uniforms_after` says for how long whole numbers and
 other values have to hold. A draw or dispatch takes such a pipeline only while the
 bound buffers hold exactly the words it was built for (of several, the one with the
 most built in). `EO_SETTLED_LOG=1` prints a line for each one built and for each
-value that changes under one. A buffer that the GPU writes,
-one bound with a dynamic offset and one that takes turns with others at a binding
-are never built in. Vertex stages are left alone. Without the call nothing is
+value that changes under one. A buffer that shaders can write, one bound with a
+dynamic offset and one that takes turns with others at a binding are never built
+in, and neither are the bytes that a copy on the GPU writes in any other. Vertex stages are left alone. Without the call nothing is
 followed and no descriptor is kept. The one difference to a pipeline as it was
 made: a write between the end of an encoder and its submission reaches the next
 encoder, not that one (`SettledUniforms::late` counts them).

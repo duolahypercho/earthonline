@@ -777,7 +777,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
                     // SAFETY: inside `src`, which wgpu-core has filled and writes no more.
                     unsafe { block.copied(from.add(copy.src_offset as usize), copy.dst_offset, copy.size.get()) };
                 } else {
-                    block.lost();
+                    block.lost(copy.dst_offset, copy.size.get());
                 }
             }
         }
@@ -879,7 +879,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         T: Iterator<Item = crate::BufferTextureCopy>,
     {
         if let Some(block) = &dst.settled {
-            block.lost(); // Earth Online change.
+            block.lost(0, dst.size); // Earth Online change.
         }
         let encoder = self.enter_blit();
         for copy in regions {
@@ -1029,7 +1029,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         _: wgt::BufferSize, // Metal doesn't support queries that are bigger than a single element are not supported
     ) {
         if let Some(block) = &buffer.settled {
-            block.lost(); // Earth Online change.
+            block.lost(0, buffer.size); // Earth Online change.
         }
         let encoder = self.enter_blit();
         match set.ty {

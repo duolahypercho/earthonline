@@ -341,6 +341,45 @@ fn only_buffers_the_cpu_alone_writes_are_built_in() {
     drop(on);
 }
 
+/// The GPU writes one word of a buffer in the frame, as the sun's page count is written into the
+/// look's: that word is read each time, and all the others are still built in.
+#[test]
+fn a_copy_on_the_gpu_takes_only_its_own_bytes_out() {
+    let Some(ctx) = context() else { return };
+    let on = On::new();
+    let job = Compute::new(&ctx, READS, &[]);
+    let (words, uniform) = (contents(), job.uniform(&contents()));
+    let bind = job.bind(&uniform);
+    let one = |mode: u32| {
+        let source = ctx.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents: bytemuck::bytes_of(&mode),
+            usage: wgpu::BufferUsages::COPY_SRC,
+        });
+        ctx.queue.write_buffer(&uniform, 0, bytemuck::cast_slice(&words));
+        let (buffer, out) = job.encode(&bind, |enc| enc.copy_buffer_to_buffer(&source, 0, &uniform, 4 * MODE as u64, 4));
+        ctx.queue.submit([buffer]);
+        floats(&crate::read_mapped(&ctx, &out).unwrap())
+    };
+    let general = one(4);
+    assert_eq!(general[28], 2.0);
+    let start = hal::settled_uniforms();
+    let settled = settle(|| one(4));
+    let built = hal::settled_uniforms();
+    assert_eq!(bits(&settled), bits(&general));
+    assert!(built.reads - start.reads >= 10, "{} reads replaced", built.reads - start.reads);
+    for (mode, first) in [(3u32, 1.0), (8, 9.0), (4, 2.0)] {
+        let before = hal::settled_uniforms();
+        let got = one(mode);
+        assert_eq!(got[28], first, "mode {mode}");
+        assert_eq!(bits(&got[..28]), bits(&general[..28]));
+        let after = hal::settled_uniforms();
+        assert_eq!(after.uses_settled, before.uses_settled + 1, "mode {mode}");
+        assert_eq!((after.changes, after.late), (before.changes, before.late), "mode {mode}");
+    }
+    drop(on);
+}
+
 /// What differs from the pipeline as it was made: a write between the end of an encoder and its
 /// submission reaches the next one. It is counted.
 #[test]

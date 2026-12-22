@@ -286,28 +286,36 @@ impl Block {
         self.write(offset, bytes.chunks_exact(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])));
     }
 
-    /// A command buffer sets the bytes to zero, but it may never be submitted: what they hold is
-    /// not known until the CPU writes them again.
+    /// A command buffer sets `size` bytes to zero, but it may never be submitted: what they hold
+    /// is not known until the CPU writes them again.
     pub(super) fn cleared(&self, offset: u64, size: u64) {
+        self.forget(offset, size, |word| {
+            word.changed |= word.known;
+            word.known = false;
+        });
+    }
+
+    /// The GPU writes to these bytes, or they are copied from a buffer that may still change:
+    /// never again is one of their words built in. The rest of the buffer stays as it is.
+    pub(super) fn lost(&self, offset: u64, size: u64) {
+        self.forget(offset, size, |word| {
+            let wanted = word.wanted;
+            *word = Word { broken: u8::MAX, changed: true, mixed: true, wanted, ..Word::default() };
+        });
+    }
+
+    fn forget(&self, offset: u64, size: u64, mut change: impl FnMut(&mut Word)) {
         let mut held = self.held.lock();
         let (first, end) = (offset as usize / 4, offset.saturating_add(size).div_ceil(4) as usize);
         let end = end.min(held.words.len());
+        let mut moved = false;
         for word in held.words.get_mut(first..end).into_iter().flatten() {
-            word.changed |= word.known;
-            word.known = false;
+            moved |= word.wanted && word.known;
+            change(word);
         }
-        self.moved();
-    }
-
-    /// The GPU wrote to it, or it was copied from a buffer that may still change: never again
-    /// is a word of it built in.
-    pub(super) fn lost(&self) {
-        let mut held = self.held.lock();
-        for word in &mut held.words {
-            let wanted = word.wanted;
-            *word = Word { broken: u8::MAX, changed: true, mixed: true, wanted, ..Word::default() };
+        if moved {
+            self.moved();
         }
-        self.moved();
     }
 
     /// The values that are settled at `now`, and when more will be if nothing changes.
