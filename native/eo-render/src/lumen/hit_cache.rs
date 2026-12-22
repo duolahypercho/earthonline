@@ -32,8 +32,9 @@ const LIGHT: &str = "    var l = vec3<f32>(0.0);\n";
 const SCREEN: &str = "    if (lp_r.rec.hit.x == RT_REC_SCREEN) {\n";
 /// Its block for a ray that walked the structure.
 const LIT: &str = "    if (need_hw) {\n        let h = ";
-/// The hit's whole light is in `l` before this.
-const HIT_LIT: &str = "            open = 0.0;\n        } else {\n";
+/// The hit's whole light is in `l` before this. With `--enclosed-light` the
+/// rays that leave a room follow in an `else`.
+const HIT_LIT: &str = "            open = 0.0;\n        }";
 
 /// A part of hit_cache.wgsl. The unnamed one is in every module.
 fn part(name: &str) -> &'static str {
@@ -226,11 +227,12 @@ pub(crate) struct Cells {
 
 impl Cells {
     /// None where the launch does not name the cache or its passes lack what it
-    /// is cut from: the waves, the light field's sky and the enclosed rooms'.
+    /// is cut from: the waves and the light field's sky.
     pub(crate) fn new(d: &wgpu::Device) -> Option<Arc<Self>> {
-        let f = crate::look::shader_features();
         let experiment = Experiment::hit_cache();
-        if !(experiment.build() && crate::rt_waves::build() && f.light_field && f.enclosed_light) { return None; }
+        if !(experiment.build() && crate::rt_waves::build() && crate::look::shader_features().light_field) {
+            return None;
+        }
         let words = |label, each: u64| {
             buffer(d, label, each * u64::from(CELL_COUNT), wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST
                 | wgpu::BufferUsages::COPY_SRC)

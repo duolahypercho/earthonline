@@ -42,11 +42,12 @@ fn features() -> ShaderFeatures {
     }
 }
 
+/// As play launches: without `--enclosed-light`.
 fn play_features() -> ShaderFeatures {
     ShaderFeatures {
         radiance_cache: true, light_field: true, dynamic_lighting: true, interior_pbr: true,
         interior_volumes: true, supermarket: true, rt_interior_emitters: true, underwater_gi_atten: true,
-        hybrid_reflect: true, ..features()
+        hybrid_reflect: true, enclosed_light: false, ..features()
     }
 }
 
@@ -225,7 +226,7 @@ fn lumen_ray_wave_sources_validate() {
     };
     let play = play_features();
     let plain = ShaderFeatures { rt_gi: true, surface_lighting: true, ..ShaderFeatures::NONE };
-    for f in [plain, features(), play] {
+    for f in [plain, features(), play, ShaderFeatures { enclosed_light: true, ..play }] {
         for on in [false, true] {
             look::with_shader_features(f, || rt_gi::with_lumen_screen_probes(true, || {
                 rt_gi::with_lumen_probe_visibility(true, || rt_gi::with_rt_screen_trace(on, || {
@@ -241,7 +242,7 @@ fn lumen_ray_wave_sources_validate() {
                                 validate(&w::fallback_defer(&integrate), "rt_trace");
                                 validate(&w::fallback_rays(&integrate), "rt_wave_rays");
                                 validate(&w::fallback_shade(&integrate), "rt_wave_shade_rays");
-                                if !(f.light_field && f.enclosed_light) { return; }
+                                if !f.light_field { return; }
                                 use lumen::hit_cache as h;
                                 for mode in [h::TestMode::Cells, h::TestMode::AllInFull] {
                                     h::with_test_mode(mode, || {
