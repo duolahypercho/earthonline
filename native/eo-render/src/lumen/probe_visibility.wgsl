@@ -58,9 +58,9 @@ fn lp_owners(hp: vec2i, pixel: vec2i, c: vec3f, n: vec3f, depth: f32) -> u32 {
             // lp:observe inspection_route(34u, vec2u(p), 1u);
             if (!(span > 0. && span < 3.4028234e38)) { continue; }
             // lp:observe let before = inspection_queries;
-            let blocker = rt_hit_ex(start, segment / span, 0., span, false, span + 1.);
+            let blocked = rt_blocked(start, segment / span, 0., span);
             // lp:observe inspection_route(35u, vec2u(p), inspection_queries - before);
-            if (!blocker.hit) {
+            if (!blocked) {
                 bits |= 1u << (x + 3u*y);
                 // lp:observe inspection_route(36u, vec2u(p), 1u);
             }
@@ -107,13 +107,13 @@ fn lp_supported(stencil: LpStencil, pixel: vec2i, c: vec3f, n: vec3f, depth: f32
         let span = length(segment);
         if (!(span > 0.)) { return false; }
         // No near clip. Even a thin divider very close to an endpoint
-        // invalidates the stencil. The distance-only mode keeps Earth's
-        // cutout, foliage and water tests without shading the blocker.
+        // invalidates the stencil. The query keeps Earth's cutout, foliage
+        // and water tests without shading the blocker.
         // lp:observe let before = inspection_queries;
-        let blocker = rt_hit_ex(start, segment / span, 0., span, false, span + 1.);
+        let blocked = rt_blocked(start, segment / span, 0., span);
         // lp:observe inspection_route(4u, vec2u(pixel), 1u);
         // lp:observe inspection_route(5u, vec2u(pixel), inspection_queries - before);
-        if (blocker.hit) { return false; }
+        if (blocked) { return false; }
     }
     return true;
 }

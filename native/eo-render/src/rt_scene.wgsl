@@ -1455,6 +1455,44 @@ fn rt_canopy_edge(n: vec3<f32>, d: vec3<f32>) -> f32 {
 // sf:end
 }
 
+// sf:PHOTOREAL-
+// Whether the non-opaque candidate `ch` of the ray (o, d) is a hit: an
+// authored cutout's texel, or the lace of a dynamic foliage proxy.
+fn rt_accepts(ch: RayIntersection, o: vec3f, d: vec3f) -> bool {
+// sf:!PHOTOREAL&TRACE_CUTOUTS+
+    if ((ch.instance_custom_data & RT_DYN_BIT) == 0u) {
+        return rt_covers(ch);
+    }
+// sf:PHOTOREAL-
+    // Exact geometry normally commits in hardware. Never punch proxy gaps
+    // in a blade if the backend presents it as a candidate.
+    let cslot = ch.instance_custom_data & 0x7fffffu;
+    if ((ch.instance_custom_data & RT_DYN_BIT) != 0u &&
+        rt_dyn[cslot * RT_DYN_INST_WORDS + 5u] == RT_DYN_KIND_FIG) {
+        return true;
+    }
+    let cp = o + d * ch.t;
+    let n1 = rt_vnoise3(cp * 2.8);
+    let n2 = rt_vnoise3(cp * 7.8 + vec3<f32>(17.3, 31.7, 11.1));
+    let lace = 0.56 * n1 + 0.44 * n2;
+    var thresh = 0.40;
+    if ((ch.instance_custom_data & RT_DYN_BIT) != 0u) {
+        let cgb = RT_DYN_GEO_BASE_W + (rt_dyn[cslot * RT_DYN_INST_WORDS + 4u] + ch.geometry_index) * RT_DYN_GEO_WORDS;
+        let cv = rt_dyn[cgb];
+        let cia = RT_DYN_IDX_BASE_W + rt_dyn[cgb + 1u] + 3u * ch.primitive_index;
+        let cp0 = rt_dyn_vpos(cv + rt_dyn[cia]);
+        let cp1 = rt_dyn_vpos(cv + rt_dyn[cia + 1u]);
+        let cp2 = rt_dyn_vpos(cv + rt_dyn[cia + 2u]);
+        let cn_o = cross(cp1 - cp0, cp2 - cp0);
+        let cn_w = rt_proxy_normal(cn_o, ch.object_to_world, ch.world_to_object);
+        let cnd = abs(dot(cn_w * inverseSqrt(max(dot(cn_w, cn_w), 1e-30)), d));
+        // Open lacy twig gaps along tuft silhouettes while keeping cohesive foliage interior.
+        thresh = mix(0.66, 0.34, smoothstep(0.08, 0.72, cnd));
+    }
+    return lace >= thresh;
+}
+// sf:end
+
 // The nearest hit along d from o within [tmin, tmax].
 // When `stop_on_bf` is true (used by DDGI `radiance_cache.wgsl`), solid backface hits
 // return early with `RT_HF_BACKFACE` in a single BVH traversal without shading albedo.
@@ -1468,42 +1506,8 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool,
     while (rayQueryProceed(&rq)) {
         // The only candidates are authored cutouts and dynamic foliage.
         let ch = rayQueryGetCandidateIntersection(&rq);
-        if (ch.kind == RAY_QUERY_INTERSECTION_TRIANGLE) {
-// sf:!PHOTOREAL&TRACE_CUTOUTS+
-            if ((ch.instance_custom_data & RT_DYN_BIT) == 0u) {
-                if (rt_covers(ch)) { rayQueryConfirmIntersection(&rq); }
-                continue;
-            }
-// sf:PHOTOREAL-
-            // Exact geometry normally commits in hardware. Never punch proxy gaps
-            // in a blade if the backend presents it as a candidate.
-            let cslot = ch.instance_custom_data & 0x7fffffu;
-            if ((ch.instance_custom_data & RT_DYN_BIT) != 0u &&
-                rt_dyn[cslot * RT_DYN_INST_WORDS + 5u] == RT_DYN_KIND_FIG) {
-                rayQueryConfirmIntersection(&rq);
-                continue;
-            }
-            let cp = o + d * ch.t;
-            let n1 = rt_vnoise3(cp * 2.8);
-            let n2 = rt_vnoise3(cp * 7.8 + vec3<f32>(17.3, 31.7, 11.1));
-            let lace = 0.56 * n1 + 0.44 * n2;
-            var thresh = 0.40;
-            if ((ch.instance_custom_data & RT_DYN_BIT) != 0u) {
-                let cgb = RT_DYN_GEO_BASE_W + (rt_dyn[cslot * RT_DYN_INST_WORDS + 4u] + ch.geometry_index) * RT_DYN_GEO_WORDS;
-                let cv = rt_dyn[cgb];
-                let cia = RT_DYN_IDX_BASE_W + rt_dyn[cgb + 1u] + 3u * ch.primitive_index;
-                let cp0 = rt_dyn_vpos(cv + rt_dyn[cia]);
-                let cp1 = rt_dyn_vpos(cv + rt_dyn[cia + 1u]);
-                let cp2 = rt_dyn_vpos(cv + rt_dyn[cia + 2u]);
-                let cn_o = cross(cp1 - cp0, cp2 - cp0);
-                let cn_w = rt_proxy_normal(cn_o, ch.object_to_world, ch.world_to_object);
-                let cnd = abs(dot(cn_w * inverseSqrt(max(dot(cn_w, cn_w), 1e-30)), d));
-                // Open lacy twig gaps along tuft silhouettes while keeping cohesive foliage interior.
-                thresh = mix(0.66, 0.34, smoothstep(0.08, 0.72, cnd));
-            }
-            if (lace >= thresh) {
-                rayQueryConfirmIntersection(&rq);
-            }
+        if (ch.kind == RAY_QUERY_INTERSECTION_TRIANGLE && rt_accepts(ch, o, d)) {
+            rayQueryConfirmIntersection(&rq);
         }
     }
     let h = rayQueryGetCommittedIntersection(&rq);
@@ -1961,6 +1965,31 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool,
         r.flags = r.flags | RT_HF_FACADE;
     }
     return r;
+}
+
+// `rt_hit_ex(o, d, tmin, tmax, ..).hit`, for callers that read nothing
+// else. Any accepted face or the sea will do, so the traversal ends at the first.
+fn rt_blocked(o: vec3f, d: vec3f, tmin: f32, tmax: f32) -> bool {
+// sf:PHOTOREAL-
+    if (rt_water.sea.y > 0.5 && o.y > rt_water.sea.x + 0.01 && d.y < -1e-4) {
+        let t_w = (rt_water.sea.x - o.y) / d.y;
+        if (t_w > tmin && t_w < tmax && rt_water_shore((o + d * t_w).xz).x > -0.5) {
+            return true;
+        }
+    }
+    var rq: ray_query;
+    rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, RT_MASK_SCENE, tmin, tmax, o, d));
+    while (rayQueryProceed(&rq)) {
+        let ch = rayQueryGetCandidateIntersection(&rq);
+        if (ch.kind == RAY_QUERY_INTERSECTION_TRIANGLE && rt_accepts(ch, o, d)) {
+            rayQueryConfirmIntersection(&rq);
+        }
+    }
+    return rayQueryGetCommittedIntersection(&rq).kind == RAY_QUERY_INTERSECTION_TRIANGLE;
+// sf:PHOTOREAL+
+    // Canopy gap stepping starts from the nearest hit, so it keeps that query.
+    return rt_hit_ex(o, d, tmin, tmax, false, tmax + 1.).hit;
+// sf:end
 }
 
 // Incident lighting is supported only on the contiguous part of this ray

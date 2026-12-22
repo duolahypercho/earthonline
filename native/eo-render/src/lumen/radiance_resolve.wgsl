@@ -82,7 +82,7 @@ fn lrc_gather(world:vec3f,o:vec3f,d:vec3f,h:RtHit)->vec4f{
             }
             let delta=probe-o;
             let span=length(delta);
-            if(span>1e-5&&rt_hit_ex(o,delta/span,0.,span,false,span+1.).hit){
+            if(span>1e-5&&rt_blocked(o,delta/span,0.,span)){
                 lrc_observe(45u);
                 return vec4f(0.);
             }

@@ -121,8 +121,7 @@ fn proof_candidate(hp: vec2i, q: vec2i, uv: vec2f, c: vec3f, g: vec4f) -> bool {
     proof_distance = span;
     if (!(span >= 0. && span < rt.fwd.w)) { proof_reason = 9u; return false; }
     if (span > 0.) {
-        let obstacle = rt_hit_ex(start, segment / span, 0., span, false, span+1.);
-        if (obstacle.hit) { proof_reason = 10u; return false; }
+        if (rt_blocked(start, segment / span, 0., span)) { proof_reason = 10u; return false; }
     }
     proof_reason = 11u;
     return true;
