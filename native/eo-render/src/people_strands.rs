@@ -42,6 +42,41 @@ fn pack_f16x4(v: [f32; 4]) -> [u32; 2] {
     [x | (y << 16), z | (w << 16)]
 }
 
+/// (`--strand-core-skip` / `--no-strand-core-skip`, off) Leave out the measured
+/// scalp's city-pass core draw while none of its fragments can survive.
+pub const CORE_SKIP_SWITCHES: [&str; 2] = ["--strand-core-skip", "--no-strand-core-skip"];
+
+/// Whether `arg` is one of `CORE_SKIP_SWITCHES`, for eo-app's command line.
+pub fn accepts(arg: &str) -> bool {
+    CORE_SKIP_SWITCHES.contains(&arg)
+}
+
+/// The switch, or the lab's `strand_core_skip` while it is set.
+fn core_skip_wanted() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let on = *ON.get_or_init(|| {
+        std::env::args().filter(|a| accepts(a)).last().is_some_and(|a| a == CORE_SKIP_SWITCHES[0])
+    });
+    crate::lab::toggle_bool("strand_core_skip", on)
+}
+
+/// How far a measured scalp knot can be from the live eye midpoint, in metres
+/// at unit scale. The pinned groom's rest knots are all within 0.214 m and are
+/// rigid to their root triangle (stiffness 1); the rest covers live skinning.
+const MEASURED_KNOT_REACH: f32 = 0.45;
+/// The most coverage a skipped core draw may still reach. `strand_core_eval`
+/// keeps a measured fragment only from 0.99.
+const CORE_SKIP_MAX_COVERAGE: f32 = 0.98;
+
+/// Whether no fragment of a measured core draw can survive. A measured
+/// fragment's coverage is the overlap of its pixel with the shaft, at most
+/// `2 * radius_px`, and `radius_px = radius * focal_y / distance` at the knots.
+fn measured_core_is_empty(head_distance: f32, scale: f32, max_radius_mm: f32, focal_y: f32) -> bool {
+    let nearest = head_distance - MEASURED_KNOT_REACH * scale;
+    let radius = max_radius_mm * 0.001 * scale;
+    nearest > 0.0 && radius.is_finite() && 2.0 * radius * focal_y < CORE_SKIP_MAX_COVERAGE * nearest
+}
+
 /// Two-pass fair-share strand budget allocator for crowded scenes (e.g. 16 simultaneous Phase 2 DNA citizens).
 ///
 /// Each entry in `demands` is `(kind, desired_strands, verts_per_strand)`.
@@ -282,11 +317,15 @@ struct GroomMeta {
     vert_offset: u32,
     verts_per_strand: u32,
     default_color_lin: [f32; 3],
+    /// The widest knot radius as uploaded (f16), in the fourth component's unit (mm when measured).
+    max_radius: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
 struct ActiveDraw {
     measured: bool,
+    /// The measured core draw can produce no fragment this frame (`measured_core_is_empty`).
+    core_empty: bool,
     ordered: bool,
     job_idx: u32,
     hero_slot: u32,
@@ -831,7 +870,10 @@ impl PeopleStrandsGpu {
             let measured = g.kind == STRAND_KIND_SCALP && g.flags & 2 != 0;
             // Never replace an entire scalp with a truncated catalog entry.
             let complete = !measured || (s_cnt == g.strands.len() && vps == 16);
+            // Rounded up by one f16 step, so the packed radius never exceeds it.
+            let max_radius = g.control_verts[..s_cnt * vps as usize].iter().fold(0.0f32, |m, cv| m.max(cv[3])) * (1.0 + 1.0 / 1024.0);
             meta.push(GroomMeta {
+                max_radius,
                 kind: g.kind,
                 measured,
                 strand_offset: s_off,
@@ -1048,6 +1090,8 @@ impl PeopleStrandsGpu {
         }
         let allocs = allocate_fair_strand_budgets(&demands, STRAND_SIM_VERT_CAP);
         let mut scalp_slot = None;
+        // (job, head distance, scale, widest radius) of the measured job.
+        let mut scalp_reach = None;
 
         let mut jobs: Vec<StrandJobGpu> = Vec::with_capacity(pending.len());
         let mut dst_vert_cursor = 0u32;
@@ -1074,6 +1118,7 @@ impl PeopleStrandsGpu {
                 // It marks mm radius in each control point's fourth component.
                 tint[3] = -1.;
                 scalp_slot = Some(pj.slot);
+                scalp_reach = Some((jobs.len() as u32, pj.dist_m, pj.scale, pj.g.max_radius));
             }
             let job_idx = jobs.len() as u32;
             jobs.push(StrandJobGpu {
@@ -1108,6 +1153,7 @@ impl PeopleStrandsGpu {
             let segs = pj.g.verts_per_strand - 1;
             st.active_draws.push(ActiveDraw {
                 measured: pj.g.measured,
+                core_empty: false,
                 ordered,
                 job_idx,
                 hero_slot: pj.si.hero_slot,
@@ -1166,6 +1212,17 @@ impl PeopleStrandsGpu {
             q.write_buffer(&self.dom_u_buf, 0, bytemuck::bytes_of(&dom_u));
             st.dom_active = true;
             st.measured_dom_slot = scalp_slot.map(|slot| slot as u32);
+            // Only with the slot written above does the shader take the
+            // measured coverage, and only then does the bound hold. The
+            // resolved pipeline exists exactly where it draws these edges.
+            if let Some((job, distance, scale, radius)) = scalp_reach
+                && self.resolved_pipe.is_some()
+                && measured_core_is_empty(distance, scale, radius, focal_y)
+            {
+                for draw in st.active_draws.iter_mut().filter(|d| d.job_idx == job) {
+                    draw.core_empty = true;
+                }
+            }
         } else {
             q.write_buffer(&self.dom_u_buf, 0, bytemuck::bytes_of(&HeroStrandDomUniform::default()));
         }
@@ -1238,6 +1295,10 @@ impl PeopleStrandsGpu {
 
     /// Pass C1: Opaque core strand depth+color pass (runs inside city pass, `depth_write = true`).
     pub fn draw_core(&self, pass: &mut wgpu::RenderPass<'_>, hero_bg: &wgpu::BindGroup, look: &LookGpu, debug_ids: bool) {
+        self.draw_core_with(pass, hero_bg, look, debug_ids, core_skip_wanted());
+    }
+
+    fn draw_core_with(&self, pass: &mut wgpu::RenderPass<'_>, hero_bg: &wgpu::BindGroup, look: &LookGpu, debug_ids: bool, skip_empty: bool) {
         let draws = self.state.lock().unwrap().active_draws.clone();
         if draws.is_empty() {
             return;
@@ -1249,6 +1310,10 @@ impl PeopleStrandsGpu {
         look.bind_main(pass);
         pass.set_bind_group(2, &cat.draw_bg, &[]);
         for d in &draws {
+            // ID views keep every draw.
+            if skip_empty && d.core_empty && !debug_ids {
+                continue;
+            }
             if d.vert_count > 0 {
                 pass.draw(0..d.vert_count, d.job_idx..d.job_idx + 1);
             }
@@ -1331,6 +1396,9 @@ impl PeopleStrandsGpu {
 }
 
 #[cfg(test)]
+mod core_skip_tests;
+
+#[cfg(test)]
 mod measured_tests {
     use super::*;
 
@@ -1394,7 +1462,7 @@ mod measured_tests {
         assert_eq!(jobs, [job(0), job(1)]);
         let scalp = GroomMeta {
             measured: true, kind: STRAND_KIND_SCALP, strand_count: 111789,
-            verts_per_strand: 16, strand_offset: 0, vert_offset: 0, default_color_lin: [0.; 3],
+            verts_per_strand: 16, strand_offset: 0, vert_offset: 0, default_color_lin: [0.; 3], max_radius: 0.1,
         };
         let heads = [Some(Vec3::Z * 3.), Some(Vec3::Z)];
         assert_eq!(nearest_scalp(&jobs, &[scalp], &heads, Vec3::ZERO), Some(1));
@@ -1412,7 +1480,7 @@ mod measured_tests {
         let planes = crate::camera::frustum_planes(cam.view_proj());
         let scalp = GroomMeta {
             measured: true, kind: STRAND_KIND_SCALP, strand_count: 111789,
-            verts_per_strand: 16, strand_offset: 0, vert_offset: 0, default_color_lin: [0.; 3],
+            verts_per_strand: 16, strand_offset: 0, vert_offset: 0, default_color_lin: [0.; 3], max_radius: 0.1,
         };
         let jobs = [0, 1].map(|hero_slot| HeroStrandInstance { hero_slot, ..Default::default() });
         let front = cam.eye + cam.forward() * 3.;
