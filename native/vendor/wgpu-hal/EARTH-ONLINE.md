@@ -246,6 +246,15 @@ primitives being the ones of the last build. eo-render's `rt_scene/refit.rs`
 - `src/metal/command.rs`: `build_acceleration_structures`.
 - `src/metal/device.rs`: the scratch size covers the refit.
 
+## The work a wait is stuck on (diagnostic)
+
+With `EO_STUCK_GPU_SECONDS=<n>`, `src/metal/stuck.rs` keeps the committed command
+buffers until they finish, and a wait longer than `n` seconds prints the open
+ones in commit order with their labels. wgpu gives each pass its own, so the
+first line names the pass that hangs. Nothing is kept without the variable.
+
+- `src/metal/stuck.rs`; one line in `Queue::submit`, one branch in `Device::wait`.
+
 ## Pipelines written to disk (diagnostic)
 
 With `EO_PIPELINE_DUMP=<folder>`, `src/metal/pipeline_dump.rs` writes each

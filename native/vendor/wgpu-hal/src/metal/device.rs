@@ -2301,6 +2301,17 @@ impl crate::Device for super::Device {
             if result.timed_out() {
                 return Ok(*lock >= wait_value);
             }
+        } else if let Some(limit) = super::stuck::limit() {
+            // Earth Online change: say what a long wait waits for, then go on waiting.
+            let mut waited = core::time::Duration::ZERO;
+            while condvar
+                .wait_while_for(&mut lock, |value| *value < wait_value, limit)
+                .timed_out()
+                && *lock < wait_value
+            {
+                waited += limit;
+                super::stuck::report(wait_value, waited);
+            }
         } else {
             condvar.wait_while(&mut lock, |value| *value < wait_value);
         }

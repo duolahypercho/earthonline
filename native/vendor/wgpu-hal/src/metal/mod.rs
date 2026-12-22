@@ -34,6 +34,7 @@ mod early_tests;
 mod pipeline_dump;
 mod pipeline_reuse;
 mod pipeline_threads;
+mod stuck;
 mod surface;
 mod time;
 
@@ -800,6 +801,7 @@ impl crate::Queue for Queue {
             for cmd_buffer in command_buffers {
                 #[cfg(target_os = "macos")]
                 frame_timing::observe(&cmd_buffer.raw, true);
+                stuck::watch(&cmd_buffer.raw);
                 cmd_buffer.raw.commit();
                 // One command buffer per `end_encoding` call moves from the
                 // "created but not yet submitted" bucket into the submitted
