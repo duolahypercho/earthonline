@@ -125,6 +125,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
         "virtual_texturing":renderer.cc0.virtual_report(),
         "vt_split_feedback":renderer.vt_split_status(),
         "vt_visible_feedback":renderer.vt_visible_status(),
+        "city_depth_first_passes":renderer.city_solid_draws(),
         "local_ray_structures":renderer.view_rt_scene().map(|s| s.local_status()),
         "trusted_loops":eo_render::pipeline_threads::trusted_loops(),
         "fast_ray_structures":eo_render::pipeline_threads::fast_ray_structures(),

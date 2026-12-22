@@ -2144,7 +2144,7 @@ impl Renderer {
         {
             city_probe::shaded::Builder::new(d, &rt_targets)
         } else { None };
-        let city_solid = (city_solid::on() && vt_visible && classes && init.sample_count == 1 && !init.debug_ids).then(city_solid::Pairs::default);
+        let city_solid = (city_solid::on() && rt_live && classes && init.sample_count == 1 && !init.debug_ids).then(city_solid::Pairs::default);
         let city_recipe = live_game::CityRecipe {
             layout: draw_layout.clone(),
             visibility_layout: cluster_draw.as_ref().and_then(|c| c.material_layout()).map(|ownership| {

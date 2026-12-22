@@ -22,6 +22,7 @@ mod cine_lamps;
 mod cine_wet;
 mod cinematic_post;
 mod city_classes;
+mod city_solid; // (`--city-depth-first`)
 mod clouds;
 mod cmaa2_ssaa;
 mod cluster_cook_city;

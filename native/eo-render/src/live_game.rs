@@ -245,6 +245,8 @@ impl CityRecipe {
         let feedback = matches!(variant, Variant::Feedback | Variant::BatchedFeedback);
         let visible = self.requests == Some(true);
         assert!(!visible || !probe, "the split and probe shaders count pages in the shader");
+        // (`--city-depth-first`) no hidden fragment of these shaders counts a page
+        let solid = self.solid.as_ref().filter(|_| !probe && (visible || !crate::virtual_texture::enabled()));
         let ct0 = std::time::Instant::now();
         let mut class_features = self.features;
         // Do not inline a whole unrelated map and extension evaluator
@@ -286,7 +288,7 @@ impl CityRecipe {
             let rt0 = std::time::Instant::now();
             let build = |module: &ShaderModule, src: &str| {
                 let p = self.pipeline_for(d, layout, module, rt_label, false, true, feedback, false);
-                if let Some(pairs) = self.solid.as_ref().filter(|_| visible) {
+                if let Some(pairs) = solid {
                     pairs.register(&p, self.solid_pipeline(d, layout, module, &format!("solid-{rt_label}")));
                 }
                 if let Some(builder) = shaded {
@@ -318,7 +320,7 @@ impl CityRecipe {
                     rt_csrc = rt_csrc.replacen("const LK_FRAG_SSR_ANY: bool = true;", "const LK_FRAG_SSR_ANY: bool = false;", 1);
                 }
                 if visible { rt_csrc = crate::virtual_texture::visible::source(rt_csrc); }
-                if visible && self.solid.is_some() { rt_csrc = crate::city_solid::source(rt_csrc, visibility.is_some()); }
+                if solid.is_some() { rt_csrc = crate::city_solid::source(rt_csrc, visibility.is_some()); }
                 if probe || crate::city_probe::vt_null() || crate::city_probe::vt_split() {
                     crate::virtual_texture::specialization::check_control(&rt_csrc, probe, feedback);
                 }
@@ -332,8 +334,8 @@ impl CityRecipe {
                 }
                 // The forward pipeline keeps the shader counters, so the two no longer share a module.
                 let csrc = if visible { crate::virtual_texture::visible::source(csrc) } else { csrc };
-                let csrc = if visible && self.solid.is_some() { crate::city_solid::source(csrc, visibility.is_some()) } else { csrc };
-                let module = module.filter(|_| !visible).unwrap_or_else(|| crate::pipeline_threads::module(d, Some(rt_label), &csrc));
+                let csrc = if solid.is_some() { crate::city_solid::source(csrc, visibility.is_some()) } else { csrc };
+                let module = module.filter(|_| !visible && solid.is_none()).unwrap_or_else(|| crate::pipeline_threads::module(d, Some(rt_label), &csrc));
                 let p = build(&module, &csrc);
                 perf_log::log_shader(rt_label, &csrc, rt0.elapsed().as_secs_f64() * 1e3);
                 p
