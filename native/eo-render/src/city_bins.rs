@@ -1,0 +1,864 @@
+//! `--city-bins`: every pixel of the opaque city runs a shader made for its
+//! material.
+//!
+//! The city's shaders each hold every surface their class can have. A pixel
+//! needs one of them, but pays for all: Apple's compiler keeps room in memory
+//! for the values of the largest path, and the pixel writes and reads them. A
+//! shader with one material built in has a fraction of the code and of that
+//! memory. The draws cannot choose it, since one object holds many materials,
+//! and to draw the city once for each would cost more than it saves.
+//!
+//! So the opaque city is drawn in two steps:
+//!
+//! 1. The lists as before, in the same order, with a shader that writes the
+//!    depth and which face won the pixel (`IDS`). Early, then the pyramid and
+//!    the late cull, then late.
+//! 2. A compute pass gathers the faces on screen into one list for each shader
+//!    (`BINS` of them; `city_bins.wgsl`), and each list is drawn with its
+//!    shader. A pixel runs its own face's material, once.
+//!
+//! The second draw runs the city's vertex and fragment shaders over the same
+//! triangles, so what a face interpolates, and the differences between the
+//! pixels of a quad, are the ones of the ordinary draw. Cut-outs have no face
+//! in step 1: after step 2 their class is drawn as before.
+//!
+//! Every list has a bin with its class's whole shader. Which materials get one
+//! of their own follows from what is on screen (`Choice`): one pixel in 64 is
+//! counted, and the shaders are built on worker threads. Until one is ready its
+//! faces stay in the list's bin, and until all of those are ready the city is
+//! drawn as before.
+//!
+//! It needs the traced G-buffer, the city's classes, occlusion culling, no
+//! multisampling, `--city-depth-first` (its shaders and these compute a
+//! position the same way) and page requests that no hidden fragment makes
+//! (`--vt-visible-feedback`, or no virtual textures).
+use crate::live_game::CityRecipe;
+use crate::{CLASS_WORD, ClassPipelines, GpuMaterial, GpuObject, NEAR_WORD, look, pipeline_threads};
+use signature::{KINDS, Known};
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use wgpu::{BufferUsages as Usage, RenderPipeline, ShaderStages, TextureView};
+
+pub(crate) mod signature;
+#[cfg(test)]
+mod gpu_tests;
+#[cfg(test)]
+mod tests;
+
+pub const SWITCHES: [&str; 2] = ["--city-bins", "--no-city-bins"];
+
+pub fn accepts(arg: &str) -> bool {
+    SWITCHES.contains(&arg)
+}
+
+fn requested<S: AsRef<str>>(args: impl Iterator<Item = S>) -> bool {
+    args.fold(false, |on, arg| match arg.as_ref() {
+        "--city-bins" => true,
+        "--no-city-bins" => false,
+        _ => on,
+    })
+}
+
+/// Whether the renderers made from now on have the bins; by default the command line's.
+static ON: OnceLock<AtomicBool> = OnceLock::new();
+
+fn cell() -> &'static AtomicBool {
+    ON.get_or_init(|| AtomicBool::new(requested(std::env::args())))
+}
+
+pub fn on() -> bool {
+    cell().load(Ordering::Relaxed)
+}
+
+/// Overrides the command line, for tests.
+pub fn set_on(on: bool) {
+    cell().store(on, Ordering::Relaxed);
+}
+
+/// Shaders at most, those of the lists among them (`city_bins.wgsl` `BINS`).
+const BINS: usize = 64;
+/// The face a pixel shows: object + 1, its triangle in the draw.
+const IDS: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Uint;
+
+/// One of the opaque city's lists: its class, whether no interior volume
+/// reaches its objects, and the early and late list's region of the draw buffer
+/// and word of the counters.
+struct List {
+    name: &'static str,
+    class: u32,
+    free: bool,
+    regions: [u32; 2],
+    words: [u32; 2],
+}
+
+const fn list(name: &'static str, class: u32, free: bool, region: u32, words: [usize; 2]) -> List {
+    // (the general class's late list is not next to its early one)
+    List { name, class, free, regions: [region, if region == 0 { 2 } else { region + 1 }], words: [words[0] as u32, words[1] as u32] }
+}
+
+const CLASS: usize = CLASS_WORD as usize;
+const NEAR: usize = NEAR_WORD as usize;
+
+/// In the order the city pass draws them: where two faces have one depth, the
+/// first stays.
+const LISTS: [List; 7] = [
+    list("general-free", look::CITY_GENERAL, true, 0, [0, 10]),
+    list("general", look::CITY_GENERAL, false, 11, [NEAR, NEAR + 1]),
+    list("street-free", look::CITY_STREET, true, 3, [CLASS, CLASS + 1]),
+    list("street", look::CITY_STREET, false, 13, [NEAR + 2, NEAR + 3]),
+    list("landmark", look::CITY_LANDMARK, false, 5, [CLASS + 2, CLASS + 3]),
+    list("special", look::CITY_SPECIAL, false, 7, [CLASS + 4, CLASS + 5]),
+    list("glass", look::CITY_GLASS, false, 9, [CLASS + 6, CLASS + 7]),
+];
+
+/// Whether the city has the list: one without opaque glass builds no shader for it.
+fn listed(recipe: &CityRecipe, l: &List) -> bool {
+    match l.class {
+        look::CITY_SPECIAL => recipe.special_active,
+        look::CITY_GLASS => recipe.glass_active,
+        look::CITY_LANDMARK => true,
+        _ => l.free || recipe.volume_classes,
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Params {
+    object_count: u32,
+    width: u32,
+    height: u32,
+    words: u32,
+    materials: u32,
+    records: u32,
+    pad: [u32; 2],
+    kinds: [u32; KINDS],
+    lists: [[u32; 4]; 2 * LISTS.len()],
+    classes: [u32; 16],
+}
+
+/// `State` of city_bins.wgsl in words: frame, words, total, crowded, then its three lists.
+const HEAD: usize = 4;
+const STATE: usize = HEAD + 3 * BINS;
+/// `commands`: a draw for each bin, then the dispatch of `scatter`.
+const DISPATCH: u64 = 16 * BINS as u64;
+
+/// What the renderer hands over.
+pub(crate) struct Init<'a> {
+    pub recipe: Arc<CityRecipe>,
+    pub draw_layout: &'a wgpu::BindGroupLayout,
+    pub look_layout: &'a wgpu::BindGroupLayout,
+    pub ownership_layout: Option<&'a wgpu::BindGroupLayout>,
+    /// The pipelines these bins stand in for. Others (a lab's other side) have none.
+    pub classes: &'a ClassPipelines,
+    pub materials: &'a [GpuMaterial],
+    pub objects: &'a [GpuObject],
+    pub object_buf: &'a wgpu::Buffer,
+    pub draw_buf: &'a wgpu::Buffer,
+    pub counter_buf: &'a wgpu::Buffer,
+    pub index_buf: &'a wgpu::Buffer,
+    pub vertex_buf: &'a wgpu::Buffer,
+}
+
+/// The targets and groups of one picture size.
+struct Targets {
+    size: (u32, u32),
+    ids: TextureView,
+    sort: wgpu::BindGroup,
+    draw: wgpu::BindGroup,
+    bytes: u64,
+}
+
+/// What every pass of one frame by bins uses.
+pub(crate) struct Frame {
+    targets: Arc<Targets>,
+    faces: RenderPipeline,
+    bins: Vec<(u64, RenderPipeline)>,
+}
+
+struct Kernels {
+    record: wgpu::ComputePipeline,
+    mark: wgpu::ComputePipeline,
+    args: wgpu::ComputePipeline,
+    scatter: wgpu::ComputePipeline,
+}
+
+pub(crate) struct CityBins {
+    device: wgpu::Device,
+    recipe: Arc<CityRecipe>,
+    general: RenderPipeline,
+    materials: Arc<Vec<GpuMaterial>>,
+    /// Each list's shader, whole.
+    sources: Vec<Option<Arc<str>>>,
+    layout: wgpu::PipelineLayout,
+    kernels: Kernels,
+    sort_layout: wgpu::BindGroupLayout,
+    args_group: wgpu::BindGroup,
+    draw_layout: wgpu::BindGroupLayout,
+    params: Params,
+    /// objects, draws, counters, indices, vertices
+    city: [wgpu::Buffer; 5],
+    material_class: wgpu::Buffer,
+    table: wgpu::Buffer,
+    records: wgpu::Buffer,
+    marks: wgpu::Buffer,
+    state: wgpu::Buffer,
+    seen: wgpu::Buffer,
+    commands: wgpu::Buffer,
+    targets: Mutex<Option<Arc<Targets>>>,
+    looks: [Look; 3],
+    choice: Mutex<Choice>,
+    frames: AtomicU64,
+}
+
+/// A copy of `state` and `seen` on its way to the CPU.
+struct Look {
+    buf: wgpu::Buffer,
+    stage: Arc<AtomicU8>,
+}
+
+const FREE: u8 = 0;
+const COPIED: u8 = 1;
+const MAPPING: u8 = 2;
+const MAPPED: u8 = 3;
+
+/// Frames between two looks at what is on screen.
+const LOOK_EVERY: u64 = 16;
+/// The share of the city's pixels that is worth a shader.
+const SHARE: f32 = 0.002;
+/// Materials' shaders being built at a time.
+const AT_ONCE: usize = 4;
+
+/// Where a finished pipeline goes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Place {
+    Faces,
+    Bin(usize),
+}
+
+type Built = (Place, anyhow::Result<RenderPipeline>);
+
+/// One bin: the place in `table` of the material it is for (none for a list's
+/// own), and its shader once it is built.
+struct Bin {
+    key: Option<u32>,
+    pipeline: Option<RenderPipeline>,
+}
+
+/// Which materials have a shader, and what the screen shows of the others.
+struct Choice {
+    faces: Option<RenderPipeline>,
+    bins: Vec<Option<Bin>>,
+    /// Every material's shader built so far: one that returns to the screen has it at once.
+    kept: HashMap<u32, RenderPipeline>,
+    /// Materials without a shader of their own: their list's bin keeps them.
+    failed: HashSet<u32>,
+    /// Pixels a look, by place in `table`; half of each look's count stays for the next.
+    weight: HashMap<u32, f32>,
+    /// One record of each material class.
+    one: Vec<usize>,
+    sender: mpsc::Sender<Built>,
+    built: mpsc::Receiver<Built>,
+    /// The last look: triangles on screen, objects without marks, and the triangles in each bin.
+    triangles: u32,
+    crowded: u32,
+    counts: Vec<u32>,
+}
+
+impl Choice {
+    fn building(&self) -> usize {
+        self.bins.iter().flatten().filter(|b| b.pipeline.is_none()).count()
+    }
+
+    /// A free bin, or one whose material has left the screen.
+    fn room(&self) -> Option<usize> {
+        let gone = |b: &Bin| b.pipeline.is_some() && b.key.is_some_and(|k| !self.weight.contains_key(&k));
+        let bins = || (LISTS.len()..BINS).map(|i| (i, &self.bins[i]));
+        let free = bins().find(|(_, b)| b.is_none());
+        free.or_else(|| bins().find(|(_, b)| b.as_ref().is_some_and(gone))).map(|(i, _)| i)
+    }
+}
+
+fn storage(read_only: bool) -> wgpu::BindingType {
+    wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only }, has_dynamic_offset: false, min_binding_size: None }
+}
+
+const IDS_BINDING: wgpu::BindingType = wgpu::BindingType::Texture {
+    sample_type: wgpu::TextureSampleType::Uint,
+    view_dimension: wgpu::TextureViewDimension::D2,
+    multisampled: false,
+};
+
+impl CityBins {
+    pub(crate) fn new(d: &wgpu::Device, queue: &wgpu::Queue, init: &Init<'_>) -> Option<Self> {
+        let recipe = init.recipe.clone();
+        let limits = d.limits();
+        let fits = recipe.rt_live
+            && recipe.sample_count == 1
+            && !recipe.debug_ids
+            && recipe.solid.is_some()
+            && (recipe.requests == Some(true) || !crate::virtual_texture::enabled())
+            && d.features().contains(wgpu::Features::PRIMITIVE_INDEX)
+            && limits.max_storage_buffers_per_shader_stage >= 14
+            && limits.max_inter_stage_shader_variables >= 16
+            && init.objects.len() < 1 << 24;
+        if !fits {
+            eprintln!("city bins: not with these settings (they need the traced G-buffer, --city-depth-first and --vt-visible-feedback); the city is drawn by class");
+            return None;
+        }
+        let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry { binding, visibility, ty, count: None };
+        let sort_entries: Vec<_> = (0..15)
+            .map(|binding| {
+                let ty = match binding {
+                    0 => wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                    8 => IDS_BINDING,
+                    b => storage(b < 8),
+                };
+                entry(binding, ShaderStages::COMPUTE, ty)
+            })
+            .collect();
+        let group_layout = |label, entries: &[wgpu::BindGroupLayoutEntry]| d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(label), entries });
+        let sort_layout = group_layout("city-bins-sort", &sort_entries);
+        let args_layout = group_layout("city-bins-args", &[entry(0, ShaderStages::COMPUTE, storage(false))]);
+        let draw_layout = group_layout("city-bins-draw", &[
+            entry(0, ShaderStages::FRAGMENT, IDS_BINDING),
+            entry(1, ShaderStages::VERTEX, storage(true)),
+            entry(2, ShaderStages::VERTEX, storage(true)),
+            entry(3, ShaderStages::VERTEX, storage(true)),
+        ]);
+        let layout = |label, groups: &[Option<&wgpu::BindGroupLayout>]| {
+            d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(label), bind_group_layouts: groups, immediate_size: 0 })
+        };
+        let module = pipeline_threads::module(d, Some("city_bins.wgsl"), crate::wgsl!("city_bins.wgsl"));
+        let plain = layout("city-bins-sort", &[Some(&sort_layout)]);
+        let with_args = layout("city-bins-args", &[Some(&sort_layout), Some(&args_layout)]);
+        let kernel = |entry: &str, layout: &wgpu::PipelineLayout| {
+            d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(&format!("city-bins-{entry}")),
+                layout: Some(layout),
+                module: &module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        let kernels = Kernels { record: kernel("record", &plain), mark: kernel("mark", &plain), args: kernel("args", &with_args), scatter: kernel("scatter", &plain) };
+        let buffer = |label: &str, size: u64, usage| {
+            d.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: size.max(4), usage, mapped_at_creation: false })
+        };
+        let filled = |label: &str, words: &[u32]| {
+            let b = buffer(label, 4 * words.len() as u64, Usage::STORAGE | Usage::COPY_DST);
+            queue.write_buffer(&b, 0, bytemuck::cast_slice(words));
+            b
+        };
+        let materials = if init.materials.is_empty() { vec![GpuMaterial::vertex_colour()] } else { init.materials.to_vec() };
+        let (of, one) = signature::material_classes(&materials);
+        // A bit for every triangle an object can draw. What streams in has its indices in
+        // the rest of the index buffer.
+        let words = |indices: u64| indices.div_ceil(96);
+        let fixed: u64 = init.objects.iter().map(|o| words(u64::from(o.index_count.max(o.far_index_count)))).sum();
+        let marks = fixed + words(init.index_buf.size() / 4) + init.objects.len() as u64;
+        if 4 * marks > limits.max_storage_buffer_binding_size.min(limits.max_buffer_size) {
+            eprintln!("city bins: too many triangles to mark; the city is drawn by class");
+            return None;
+        }
+        let mut params = Params {
+            object_count: init.objects.len() as u32,
+            width: 0,
+            height: 0,
+            words: marks as u32,
+            materials: one.len() as u32,
+            records: materials.len() as u32,
+            pad: [0; 2],
+            kinds: [0; KINDS],
+            lists: [[0; 4]; 2 * LISTS.len()],
+            classes: [0; 16],
+        };
+        for (k, kind) in signature::kinds(init.objects).into_iter().enumerate() {
+            params.kinds[k + 1] = kind.wrapping_add(1);
+        }
+        for (i, l) in LISTS.iter().enumerate() {
+            for late in 0..2 {
+                params.classes[l.regions[late] as usize] = i as u32;
+                params.lists[2 * i + late] = [l.regions[late], l.words[late], 0, 0];
+            }
+        }
+        // Until its material has a shader, a face goes to its list's bin.
+        let places = KINDS * one.len();
+        let table: Vec<u32> = (0..LISTS.len() * places).map(|key| (key / places) as u32).collect();
+        let table_bytes = 4 * table.len() as u64;
+        let commands = buffer("city-bins-commands", DISPATCH + 12, Usage::STORAGE | Usage::INDIRECT);
+        let args_group = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("city-bins-args"),
+            layout: &args_layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: commands.as_entire_binding() }],
+        });
+        let traced = |l: &List| recipe.traced_source(&materials, l.class, l.free && recipe.volume_classes);
+        let general = traced(&LISTS[0]);
+        let faces = faces_source(general.clone(), init.ownership_layout.is_some());
+        let sources: Vec<Option<Arc<str>>> = LISTS
+            .iter()
+            .enumerate()
+            .map(|(i, l)| listed(&recipe, l).then(|| source(if i == 0 { general.clone() } else { traced(l) }).into()))
+            .collect();
+        let (sender, built) = mpsc::channel();
+        let bins = Self {
+            device: d.clone(),
+            general: init.classes.general.clone(),
+            sources,
+            layout: layout("City by material", &[Some(init.draw_layout), Some(init.look_layout), Some(&draw_layout)]),
+            kernels,
+            sort_layout,
+            args_group,
+            draw_layout,
+            params,
+            city: [init.object_buf, init.draw_buf, init.counter_buf, init.index_buf, init.vertex_buf].map(Clone::clone),
+            material_class: filled("city-bins-material-class", &of),
+            table: filled("city-bins-table", &table),
+            records: buffer("city-bins-records", 8 * init.objects.len() as u64, Usage::STORAGE),
+            marks: buffer("city-bins-marks", 4 * marks, Usage::STORAGE | Usage::COPY_DST),
+            state: buffer("city-bins-state", 4 * STATE as u64, Usage::STORAGE | Usage::COPY_DST | Usage::COPY_SRC),
+            seen: buffer("city-bins-seen", table_bytes, Usage::STORAGE | Usage::COPY_DST | Usage::COPY_SRC),
+            commands,
+            targets: Mutex::new(None),
+            looks: std::array::from_fn(|_| Look {
+                buf: buffer("city-bins-look", 4 * STATE as u64 + table_bytes, Usage::MAP_READ | Usage::COPY_DST),
+                stage: Arc::new(AtomicU8::new(FREE)),
+            }),
+            choice: Mutex::new(Choice {
+                faces: None,
+                bins: (0..BINS).map(|_| None).collect(),
+                kept: HashMap::new(),
+                failed: HashSet::new(),
+                weight: HashMap::new(),
+                one,
+                sender,
+                built,
+                triangles: 0,
+                crowded: 0,
+                counts: vec![0; BINS],
+            }),
+            frames: AtomicU64::new(0),
+            materials: Arc::new(materials),
+            recipe,
+        };
+        let faces_layout = layout("City faces", &[Some(init.draw_layout), Some(init.look_layout), init.ownership_layout]);
+        let mut c = bins.choice.lock().unwrap();
+        bins.build(&c, Place::Faces, move |d| {
+            let module = pipeline_threads::module(d, Some("city-faces"), &faces);
+            faces_pipeline(d, &faces_layout, &module)
+        });
+        for i in (0..LISTS.len()).filter(|&i| bins.sources[i].is_some()) {
+            bins.ask(&mut c, i, i, None);
+        }
+        drop(c);
+        Some(bins)
+    }
+
+    /// Runs `build` on a thread of its own and sends what it made to `begin_frame`.
+    fn build(&self, c: &Choice, place: Place, build: impl FnOnce(&wgpu::Device) -> RenderPipeline + Send + 'static) {
+        let (d, sender) = (self.device.clone(), c.sender.clone());
+        let run = move || {
+            let built = pipeline_threads::detach(|| pipeline_threads::checked(&d, || Ok(build(&d)))).0;
+            let _ = sender.send((place, built)); // (the renderer may be gone)
+        };
+        std::thread::Builder::new().name("city-bins".into()).spawn(run).expect("a thread for a shader");
+    }
+
+    /// Asks for the shader of bin `at`: list `list`'s, for one material if `known`.
+    fn ask(&self, c: &mut Choice, at: usize, list: usize, known: Option<(u32, Known)>) {
+        c.bins[at] = Some(Bin { key: known.map(|k| k.0), pipeline: None });
+        let (recipe, materials, layout) = (self.recipe.clone(), self.materials.clone(), self.layout.clone());
+        let src = self.sources[list].clone().expect("a list the city has");
+        let name = LISTS[list].name;
+        self.build(c, Place::Bin(at), move |d| {
+            let (src, label) = match known {
+                Some((_, k)) => (signature::source(&src, k, &materials).into(), format!("city-bin-{name}-{:x}-{}", k.kind, k.record)),
+                None => (src, format!("city-bin-{name}")),
+            };
+            let module = pipeline_threads::module(d, Some(&crate::early_tests::label(&label, true)), &src);
+            bin_pipeline(d, &layout, &module, &label, &recipe.rt_targets)
+        });
+    }
+
+    /// Before a frame is recorded: takes in finished shaders and what earlier frames showed.
+    pub(crate) fn begin_frame(&self, queue: &wgpu::Queue) {
+        let mut c = self.choice.lock().unwrap();
+        while let Ok((place, built)) = c.built.try_recv() {
+            self.install(&mut c, queue, place, built);
+        }
+        for look in &self.looks {
+            match look.stage.load(Ordering::Acquire) {
+                // (the frame that copied it was submitted before this one began)
+                COPIED => {
+                    look.stage.store(MAPPING, Ordering::Release);
+                    let stage = look.stage.clone();
+                    look.buf.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+                        stage.store(if r.is_ok() { MAPPED } else { FREE }, Ordering::Release);
+                    });
+                }
+                MAPPED => {
+                    let words = look.buf.slice(..).get_mapped_range().ok().map(|v| bytemuck::pod_collect_to_vec::<u8, u32>(&v[..]));
+                    look.buf.unmap();
+                    look.stage.store(FREE, Ordering::Release);
+                    if let Some(words) = words {
+                        self.choose(&mut c, queue, &words);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The frame's bins, or nothing while the city has to be drawn by class.
+    /// `classes`: the pipelines the frame would use.
+    pub(crate) fn begin(&self, queue: &wgpu::Queue, classes: Option<&ClassPipelines>, size: (u32, u32)) -> Option<Frame> {
+        if classes.is_none_or(|p| p.general != self.general) {
+            return None;
+        }
+        let c = self.choice.lock().unwrap();
+        let faces = c.faces.clone()?;
+        let ready = |i: usize| c.bins[i].as_ref().and_then(|b| b.pipeline.clone());
+        if !(0..LISTS.len()).all(|i| self.sources[i].is_none() || ready(i).is_some()) {
+            return None;
+        }
+        let bins = (0..BINS).filter_map(|i| Some((i as u64, ready(i)?))).collect();
+        drop(c);
+        let mut targets = self.targets.lock().unwrap();
+        if targets.as_ref().is_none_or(|t| t.size != size) {
+            *targets = Some(Arc::new(self.make_targets(queue, size)));
+        }
+        self.frames.fetch_add(1, Ordering::Relaxed);
+        Some(Frame { targets: targets.clone()?, faces, bins })
+    }
+
+    /// Takes a finished shader in, and sends its material's faces to it.
+    fn install(&self, c: &mut Choice, queue: &wgpu::Queue, place: Place, built: anyhow::Result<RenderPipeline>) {
+        let pipeline = match built {
+            Ok(p) => p,
+            Err(e) => {
+                let Place::Bin(at) = place else {
+                    eprintln!("city bins: the face pass did not build, the city stays drawn by class: {e:#}");
+                    return;
+                };
+                match c.bins[at].as_ref().and_then(|b| b.key) {
+                    Some(key) => {
+                        eprintln!("city bins: a material's shader did not build, its faces keep their class's: {e:#}");
+                        c.failed.insert(key);
+                        c.bins[at] = None;
+                    }
+                    None => eprintln!("city bins: the shader of {} did not build, the city stays drawn by class: {e:#}", LISTS[at].name),
+                }
+                return;
+            }
+        };
+        let Place::Bin(at) = place else {
+            c.faces = Some(pipeline);
+            return;
+        };
+        let Some(bin) = c.bins[at].as_mut() else { return };
+        bin.pipeline = Some(pipeline.clone());
+        if let Some(key) = bin.key {
+            c.kept.insert(key, pipeline);
+            self.send(queue, key, at);
+        }
+    }
+
+    /// From this frame on, the faces of material `key` go to bin `at`.
+    fn send(&self, queue: &wgpu::Queue, key: u32, at: usize) {
+        queue.write_buffer(&self.table, 4 * u64::from(key), bytemuck::bytes_of(&(at as u32)));
+    }
+
+    /// The list, kind class and material class of a place in `table`.
+    fn parts(&self, key: u32) -> (usize, usize, usize) {
+        let (key, materials) = (key as usize, self.params.materials as usize);
+        (key / materials / KINDS, key / materials % KINDS, key % materials)
+    }
+
+    /// `words`: a look at the last frames. Gives the materials worth it a bin of their own.
+    fn choose(&self, c: &mut Choice, queue: &wgpu::Queue, words: &[u32]) {
+        let (state, seen) = words.split_at(STATE);
+        (c.triangles, c.crowded) = (state[2], state[3]);
+        c.counts.copy_from_slice(&state[HEAD..HEAD + BINS]);
+        c.weight.values_mut().for_each(|w| *w *= 0.5);
+        c.weight.retain(|_, w| *w > 0.01);
+        for (key, &n) in seen.iter().enumerate().filter(|(_, n)| **n > 0) {
+            *c.weight.entry(key as u32).or_default() += n as f32;
+        }
+        let all: f32 = c.weight.values().sum();
+        let has = |key: u32| c.failed.contains(&key) || c.bins.iter().flatten().any(|b| b.key == Some(key));
+        let mut wanted: Vec<_> = c.weight.iter().filter(|(k, w)| **w > SHARE * all && !has(**k)).map(|(k, w)| (*k, *w)).collect();
+        wanted.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        for (key, _) in wanted {
+            let (list, kind, class) = self.parts(key);
+            let record = c.one[class];
+            // (kind class 0: a kind that came with a later part of the world)
+            if kind == 0 {
+                c.failed.insert(key);
+                continue;
+            }
+            let kept = c.kept.get(&key).cloned();
+            if kept.is_none() && c.building() >= AT_ONCE {
+                break;
+            }
+            let Some(at) = c.room() else { break };
+            if let Some(old) = c.bins[at].as_ref().and_then(|b| b.key) {
+                self.send(queue, old, self.parts(old).0);
+            }
+            match kept {
+                Some(pipeline) => {
+                    c.bins[at] = Some(Bin { key: Some(key), pipeline: Some(pipeline) });
+                    self.send(queue, key, at);
+                }
+                None => self.ask(c, at, list, Some((key, Known { kind: self.params.kinds[kind].wrapping_sub(1), record }))),
+            }
+        }
+    }
+
+    fn make_targets(&self, queue: &wgpu::Queue, size: (u32, u32)) -> Targets {
+        let d = &self.device;
+        let ids = d.create_texture(&wgpu::TextureDescriptor {
+            label: Some("city-faces"),
+            size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: IDS,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let ids = ids.create_view(&Default::default());
+        // A triangle on screen has a pixel, so there are no more triangles than pixels.
+        let pixels = u64::from(size.0) * u64::from(size.1);
+        let buffer = |label: &str, size: u64, usage| {
+            d.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false })
+        };
+        let triangles = buffer("city-bins-triangles", 8 * pixels, Usage::STORAGE);
+        let entries = buffer("city-bins-entries", 16 * pixels, Usage::STORAGE);
+        let params = buffer("city-bins-params", size_of::<Params>() as u64, Usage::UNIFORM | Usage::COPY_DST);
+        queue.write_buffer(&params, 0, bytemuck::bytes_of(&Params { width: size.0, height: size.1, ..self.params }));
+        let bind = |label, layout, resources: &[wgpu::BindingResource<'_>]| {
+            let entries: Vec<_> = resources.iter().enumerate()
+                .map(|(i, r)| wgpu::BindGroupEntry { binding: i as u32, resource: r.clone() })
+                .collect();
+            d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some(label), layout, entries: &entries })
+        };
+        let [objects, draws, counters, indices, vertices] = self.city.each_ref().map(|b| b.as_entire_binding());
+        let sort = bind("city-bins-sort", &self.sort_layout, &[
+            params.as_entire_binding(),
+            objects,
+            draws,
+            counters,
+            indices.clone(),
+            vertices.clone(),
+            self.material_class.as_entire_binding(),
+            self.table.as_entire_binding(),
+            wgpu::BindingResource::TextureView(&ids),
+            self.records.as_entire_binding(),
+            self.marks.as_entire_binding(),
+            self.state.as_entire_binding(),
+            triangles.as_entire_binding(),
+            entries.as_entire_binding(),
+            self.seen.as_entire_binding(),
+        ]);
+        let draw = bind("city-bins-draw", &self.draw_layout, &[
+            wgpu::BindingResource::TextureView(&ids),
+            entries.as_entire_binding(),
+            indices,
+            vertices,
+        ]);
+        Targets { size, ids, sort, draw, bytes: 32 * pixels }
+    }
+
+    /// The early or late lists: region of the draw buffer, word of the counters.
+    pub(crate) fn lists(&self, late: bool) -> impl Iterator<Item = (u64, u64)> {
+        let late = usize::from(late);
+        LISTS.iter().filter(|l| listed(&self.recipe, l)).map(move |l| (u64::from(l.regions[late]), u64::from(l.words[late])))
+    }
+
+    /// Step 1's pass, its pipeline set: the caller draws the early or the late lists.
+    pub(crate) fn faces<'e>(&self, enc: &'e mut wgpu::CommandEncoder, frame: &Frame, depth: &TextureView, late: bool, tsw: Option<(&wgpu::QuerySet, u32)>) -> wgpu::RenderPass<'e> {
+        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some(if late { "city-faces-late" } else { "city-faces" }),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &frame.targets.ids,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: if late { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) },
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: if late { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(0.0) },
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: tsw.map(|(query_set, slot)| wgpu::RenderPassTimestampWrites {
+                query_set,
+                beginning_of_pass_write_index: Some(slot),
+                end_of_pass_write_index: Some(slot + 1),
+            }),
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&frame.faces);
+        pass
+    }
+
+    /// Between the two steps. `most`: the most commands any of the lists was drawn with.
+    pub(crate) fn sort(&self, enc: &mut wgpu::CommandEncoder, frame: &Frame, most: u32) {
+        let t = &frame.targets;
+        enc.clear_buffer(&self.state, 4, None); // (all but the frame's number)
+        enc.clear_buffer(&self.marks, 0, None);
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("city-bins"), timestamp_writes: None });
+            pass.set_bind_group(0, &t.sort, &[]);
+            pass.set_pipeline(&self.kernels.record);
+            pass.dispatch_workgroups(most.min(self.params.object_count).div_ceil(64), self.params.lists.len() as u32, 1);
+            pass.set_pipeline(&self.kernels.mark);
+            pass.dispatch_workgroups(t.size.0.div_ceil(8), t.size.1.div_ceil(8), 1);
+            pass.set_pipeline(&self.kernels.args);
+            pass.set_bind_group(1, &self.args_group, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        {
+            // (a pass of its own: `args` wrote the buffer this dispatch reads)
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("city-bins-scatter"), timestamp_writes: None });
+            pass.set_bind_group(0, &t.sort, &[]);
+            pass.set_pipeline(&self.kernels.scatter);
+            pass.dispatch_workgroups_indirect(&self.commands, DISPATCH);
+        }
+        if self.frames.load(Ordering::Relaxed).is_multiple_of(LOOK_EVERY)
+            && let Some(look) = self.looks.iter().find(|r| r.stage.load(Ordering::Acquire) == FREE)
+        {
+            enc.copy_buffer_to_buffer(&self.state, 0, &look.buf, 0, self.state.size());
+            enc.copy_buffer_to_buffer(&self.seen, 0, &look.buf, self.state.size(), self.seen.size());
+            enc.clear_buffer(&self.seen, 0, None);
+            look.stage.store(COPIED, Ordering::Release);
+        }
+    }
+
+    /// Step 2, in the city's G-buffer pass with groups 0 and 1 bound. Leaves its own group 2.
+    pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass<'_>, frame: &Frame) {
+        pass.set_bind_group(2, &frame.targets.draw, &[]);
+        for (bin, pipeline) in &frame.bins {
+            pass.set_pipeline(pipeline);
+            pass.draw_indirect(&self.commands, 16 * bin);
+        }
+    }
+
+    fn status(&self) -> serde_json::Value {
+        let c = self.choice.lock().unwrap();
+        let all: f32 = c.weight.values().sum();
+        let own: f32 = c.bins.iter().flatten().filter(|b| b.pipeline.is_some()).filter_map(|b| c.weight.get(&b.key?)).sum();
+        let targets = self.targets.lock().unwrap().as_ref().map_or(0, |t| t.bytes);
+        serde_json::json!({
+            "frames": self.frames.load(Ordering::Relaxed),
+            "shaders": c.bins.iter().flatten().filter(|b| b.pipeline.is_some()).count(),
+            "building": c.building() + usize::from(c.faces.is_none()),
+            "failed": c.failed.len(),
+            "triangles_on_screen": c.triangles,
+            "objects_without_marks": c.crowded,
+            "materials_on_screen": c.weight.len(),
+            "pixels_with_their_materials_shader": if all > 0.0 { own / all } else { 0.0 },
+            "triangles_by_bin": c.counts,
+            "bytes": targets + self.marks.size() + self.records.size(),
+        })
+    }
+}
+
+/// The class's G-buffer shader `src` for the triangles of a bin (`city_bins/draw.wgsl`).
+pub(crate) fn source(src: String) -> String {
+    // (for its `vs_body` and the `@invariant` position)
+    let src = crate::city_solid::source(src, false);
+    const POSITION: &str = "struct VOut {\n    @builtin(position) @invariant clip: vec4<f32>,";
+    const ENTRY: &str = "fn fs_rtg(in: VOut) -> RtgOut {";
+    assert!(src.matches(POSITION).count() == 1 && src.matches(ENTRY).count() == 1, "the city's G-buffer shader has another form");
+    let src = src
+        .replacen(POSITION, &format!("{POSITION}\n    @location(15) @interpolate(flat) bin_triangle: u32,"), 1)
+        .replacen(ENTRY, &format!("{ENTRY}\n    if (!bin_owns(in.object, in.bin_triangle, in.clip.xy)) {{ discard; }}"), 1);
+    src + "\n" + crate::wgsl!("city_bins/draw.wgsl")
+}
+
+/// The general class's shader `src` with step 1's fragment entry. `owned`:
+/// Nanite says which of its faces own a pixel.
+pub(crate) fn faces_source(src: String, owned: bool) -> String {
+    let src = if owned { crate::cluster_draw::raster::ownership::source(src) } else { format!("enable primitive_index;\n{src}") };
+    let test = if owned { "!nanite_owns_fragment(in.object, triangle, in.clip.xy) || " } else { "" };
+    format!(
+        r#"{}
+// (`--city-bins`; city_bins.rs) the face that wins the pixel, unless its material can have holes
+@fragment
+fn fs_faces(in: SolidOut, @builtin(primitive_index) triangle: u32) -> @location(0) vec2<u32> {{
+    let holes = (materials[in.material].flags & {mask}u) != 0u || materials[in.material].emissive.w < 0.0;
+    if ({test}holes) {{ discard; }}
+    return vec2<u32>(in.object + 1u, triangle);
+}}
+"#,
+        crate::city_solid::source(src, owned),
+        mask = crate::authored::F_ALPHA_MASK,
+    )
+}
+
+fn faces_pipeline(d: &wgpu::Device, layout: &wgpu::PipelineLayout, module: &wgpu::ShaderModule) -> RenderPipeline {
+    d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("city-faces"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some(crate::city_solid::VERTEX),
+            compilation_options: Default::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: size_of::<crate::Vertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &crate::live_game::ATTRS,
+            })],
+        },
+        primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: crate::DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Greater),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState { module, entry_point: Some("fs_faces"), compilation_options: Default::default(), targets: &[Some(IDS.into())] }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+fn bin_pipeline(d: &wgpu::Device, layout: &wgpu::PipelineLayout, module: &wgpu::ShaderModule, label: &str, rt_targets: &[wgpu::TextureFormat]) -> RenderPipeline {
+    let targets: Vec<_> = std::iter::once(look::HDR_FORMAT).chain(rt_targets.iter().copied()).map(|f| Some(f.into())).collect();
+    d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(layout),
+        vertex: wgpu::VertexState { module, entry_point: Some("vs_bin"), compilation_options: Default::default(), buffers: &[] },
+        primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+        // Step 1 wrote the depth. The test only spares the hidden pixels of these triangles,
+        // with some play for a position rounded differently; `bin_owns` decides.
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: crate::DEPTH_FORMAT,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+            stencil: Default::default(),
+            bias: wgpu::DepthBiasState { constant: -crate::city_solid::BIAS.constant, slope_scale: 0.0, clamp: 0.0 },
+        }),
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState { module, entry_point: Some("fs_rtg"), compilation_options: Default::default(), targets: &targets }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+impl crate::Renderer {
+    /// (`--city-bins`) what the bins did so far; `null` without them
+    pub fn city_bins_status(&self) -> serde_json::Value {
+        self.city_bins.as_ref().map_or(serde_json::Value::Null, CityBins::status)
+    }
+}

@@ -56,7 +56,7 @@ pub(crate) struct CityRecipe {
     pub glass_pairs: crate::early_tests::GlassPairs,
 }
 
-const ATTRS: [wgpu::VertexAttribute; 3] = [
+pub(crate) const ATTRS: [wgpu::VertexAttribute; 3] = [
     wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 },
     wgpu::VertexAttribute { format: wgpu::VertexFormat::Snorm8x4, offset: 12, shader_location: 1 },
     wgpu::VertexAttribute { format: wgpu::VertexFormat::Unorm8x4, offset: 16, shader_location: 2 },
@@ -239,15 +239,8 @@ impl CityRecipe {
         })
     }
 
-    /// One class and (with the traced passes) its G-buffer twin.
-    fn class(&self, d: &wgpu::Device, materials: &[crate::GpuMaterial], class: u32, label: &str, rt_label: &str, free: bool, variant: Variant, shaded: Option<&crate::city_probe::shaded::Builder>) -> (RenderPipeline, Option<RenderPipeline>) {
-        let probe = variant != Variant::Original;
-        let feedback = matches!(variant, Variant::Feedback | Variant::BatchedFeedback);
-        let visible = self.requests == Some(true);
-        assert!(!visible || !probe, "the split and probe shaders count pages in the shader");
-        // (`--city-depth-first`) no hidden fragment of these shaders counts a page
-        let solid = self.solid.as_ref().filter(|_| !probe && (visible || !crate::virtual_texture::enabled()));
-        let ct0 = std::time::Instant::now();
+    /// A class's source with the G-buffer's outputs, before any route adds its own.
+    fn class_source(&self, materials: &[crate::GpuMaterial], class: u32, label: &str, free: bool) -> String {
         let mut class_features = self.features;
         // Do not inline a whole unrelated map and extension evaluator
         // into the pavement fragment. Metal can exhaust compiler memory
@@ -265,7 +258,45 @@ impl CityRecipe {
         }
         // (`VolumeClasses`) the twin for the class's objects no volume reaches
         let raw_csrc = if free { look::volume_free(raw_csrc) } else { raw_csrc };
-        let csrc = if self.rt_live { rt_composite::ensure_rt_gbuf_wgsl(raw_csrc, self.rt_gi, self.rt_refl_on, self.rt_shad_on) } else { raw_csrc };
+        if self.rt_live { rt_composite::ensure_rt_gbuf_wgsl(raw_csrc, self.rt_gi, self.rt_refl_on, self.rt_shad_on) } else { raw_csrc }
+    }
+
+    /// When hardware compute `rt_reflect` replaces opaque reflections (`!light_balance`),
+    /// strip the unreachable Hi-Z fragment SSR from `fs_rtg` (AGX register pressure),
+    /// keeping `CITY_GENERAL` park-lake SSR, `CITY_SPECIAL` interior SSR and the covered
+    /// garage decks' SSR (`--garage-lights` with `--ref-lookdev` or an `EO_*` light env).
+    fn without_fragment_ssr(&self, class: u32, csrc: &str) -> Option<String> {
+        let keep_garage_ssr = class == look::CITY_GENERAL
+            && look::shader_features().garage_lights
+            && (crate::garage_lights::ref_lookdev() || crate::light_env::current().shader_active());
+        (self.strip_frag_ssr_rt && class != look::CITY_SPECIAL && !keep_garage_ssr).then(|| {
+            let src = csrc
+                .replacen("const LK_FRAG_SSR_COMPLEX: bool = true;", "const LK_FRAG_SSR_COMPLEX: bool = false;", 1)
+                .replacen("const LK_RT_OPAQUE_REFL: bool = false;", "const LK_RT_OPAQUE_REFL: bool = true;", 1);
+            if class != look::CITY_GENERAL {
+                src.replacen("const LK_FRAG_SSR_ANY: bool = true;", "const LK_FRAG_SSR_ANY: bool = false;", 1)
+            } else { src }
+        })
+    }
+
+    /// The source of a class's G-buffer pipeline, without Nanite's ownership test: a pixel
+    /// that already knows its face (`--city-bins`) needs none.
+    pub(crate) fn traced_source(&self, materials: &[crate::GpuMaterial], class: u32, free: bool) -> String {
+        let src = self.class_source(materials, class, "city-bins", free);
+        let src = self.without_fragment_ssr(class, &src).unwrap_or(src);
+        if self.requests == Some(true) { crate::virtual_texture::visible::source(src) } else { src }
+    }
+
+    /// One class and (with the traced passes) its G-buffer twin.
+    fn class(&self, d: &wgpu::Device, materials: &[crate::GpuMaterial], class: u32, label: &str, rt_label: &str, free: bool, variant: Variant, shaded: Option<&crate::city_probe::shaded::Builder>) -> (RenderPipeline, Option<RenderPipeline>) {
+        let probe = variant != Variant::Original;
+        let feedback = matches!(variant, Variant::Feedback | Variant::BatchedFeedback);
+        let visible = self.requests == Some(true);
+        assert!(!visible || !probe, "the split and probe shaders count pages in the shader");
+        // (`--city-depth-first`) no hidden fragment of these shaders counts a page
+        let solid = self.solid.as_ref().filter(|_| !probe && (visible || !crate::virtual_texture::enabled()));
+        let ct0 = std::time::Instant::now();
+        let csrc = self.class_source(materials, class, label, free);
         // The static route admits only general and landmark surfaces.
         // Keep street, special and glass shaders on their native layouts.
         let visibility = self.visibility_layout.as_ref()
@@ -305,20 +336,7 @@ impl CityRecipe {
                 }
                 p
             };
-            // When hardware compute `rt_reflect` replaces opaque reflections (`!light_balance`),
-            // strip the unreachable Hi-Z fragment SSR from `fs_rtg` (AGX register pressure),
-            // keeping `CITY_GENERAL` park-lake SSR, `CITY_SPECIAL` interior SSR and the covered
-            // garage decks' SSR (`--garage-lights` with `--ref-lookdev` or an `EO_*` light env).
-            let keep_garage_ssr = class == look::CITY_GENERAL
-                && look::shader_features().garage_lights
-                && (crate::garage_lights::ref_lookdev() || crate::light_env::current().shader_active());
-            if self.strip_frag_ssr_rt && class != look::CITY_SPECIAL && !keep_garage_ssr {
-                let mut rt_csrc = csrc
-                    .replacen("const LK_FRAG_SSR_COMPLEX: bool = true;", "const LK_FRAG_SSR_COMPLEX: bool = false;", 1)
-                    .replacen("const LK_RT_OPAQUE_REFL: bool = false;", "const LK_RT_OPAQUE_REFL: bool = true;", 1);
-                if class != look::CITY_GENERAL {
-                    rt_csrc = rt_csrc.replacen("const LK_FRAG_SSR_ANY: bool = true;", "const LK_FRAG_SSR_ANY: bool = false;", 1);
-                }
+            if let Some(mut rt_csrc) = self.without_fragment_ssr(class, &csrc) {
                 if visible { rt_csrc = crate::virtual_texture::visible::source(rt_csrc); }
                 if solid.is_some() { rt_csrc = crate::city_solid::source(rt_csrc, visibility.is_some()); }
                 if probe || crate::city_probe::vt_null() || crate::city_probe::vt_split() {

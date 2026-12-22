@@ -1108,6 +1108,11 @@ impl ClusterDraw {
         self.shading.as_ref().map(|s| &s.ownership.layout)
     }
 
+    /// Whether the clusters are drawn through the city's own commands (`draw` adds none).
+    pub(crate) fn in_arena(&self) -> bool {
+        self.arena.is_some()
+    }
+
     pub(crate) fn material_bindings(&self) -> Option<wgpu::BindGroup> {
         self.shading.as_ref().map(|s| s.camera())
     }

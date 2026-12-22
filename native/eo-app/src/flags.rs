@@ -126,6 +126,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
         "vt_split_feedback":renderer.vt_split_status(),
         "vt_visible_feedback":renderer.vt_visible_status(),
         "city_depth_first_passes":renderer.city_solid_draws(),
+        "city_bins":renderer.city_bins_status(),
         "local_ray_structures":renderer.view_rt_scene().map(|s| s.local_status()),
         "ray_body_refits":renderer.view_rt_scene().map(|_| eo_render::rt_scene::refit::status()),
         "trusted_loops":eo_render::pipeline_threads::trusted_loops(),
@@ -216,6 +217,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--lawn-depth-first".into(), "--no-lawn-depth-first".into()));
     registered.insert(("--rest-far-last".into(), "--no-rest-far-last".into()));
     registered.insert(("--city-depth-first".into(), "--no-city-depth-first".into()));
+    registered.insert(("--city-bins".into(), "--no-city-bins".into()));
     registered.insert(("--local-ray-structures".into(), "--no-local-ray-structures".into()));
     registered.insert(("--refit-ray-bodies".into(), "--no-refit-ray-bodies".into()));
     registered.insert(("--order-ray-structures".into(), "--no-order-ray-structures".into()));

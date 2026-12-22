@@ -53,6 +53,7 @@ pub mod micro_shadow; // (`--micro-shadow`) the material occlusion's shadow over
 pub mod surface_ranges; // (SU1) the surface validator: drawn pavement albedos against measured classes
 pub mod cc0; // the CC0 scanned sets
 pub mod virtual_texture;
+pub mod city_bins; // (`--city-bins`)
 pub mod city_solid; // (`--city-depth-first`)
 pub mod rest_order; // (`--rest-far-last`)
 pub mod cc0_decals; // street wear decals
@@ -1102,6 +1103,8 @@ pub struct Renderer {
     vt_counting: Option<ClassPipelines>,
     /// (`--city-depth-first`) the class pipelines' depth twins; the lab's builds share it
     city_solid: Option<city_solid::Pairs>,
+    /// (`--city-bins`) the opaque city's faces, and a shader for each material on screen
+    city_bins: Option<city_bins::CityBins>,
     /// (`EO_LIVE_GAME=1`) the class recipe and the installed real-frame reload, if any.
     live_game: Option<live_game::LiveGame>,
     /// (the resident lab, `EO_LAB_DIR`) the city's class pipelines' builder, kept (lab.rs).
@@ -2606,6 +2609,22 @@ impl Renderer {
                 (p, rt, glass, lab::CityVariants { split, control, shaded, counting })
             }) as lab::CityBuild
         });
+        let city_bins = class_rt_pipelines.as_ref().filter(|_| city_bins::on()).and_then(|classes| {
+            city_bins::CityBins::new(d, &ctx.queue, &city_bins::Init {
+                recipe: city_recipe.clone(),
+                draw_layout: &draw_bgl,
+                look_layout: look_gpu.main_bind_group_layout(),
+                ownership_layout: cluster_draw.as_ref().and_then(|c| c.material_layout()),
+                classes,
+                materials: init.materials,
+                objects: &objects,
+                object_buf: &object_buf,
+                draw_buf: &draw_buf,
+                counter_buf: &counter_buf,
+                index_buf: &index_buf,
+                vertex_buf: &vertex_buf,
+            })
+        });
         let live_game = live_game::enabled().then(|| live_game::LiveGame::new(city_recipe, init.materials));
         let mut renderer = Self {
             object_count,
@@ -2658,6 +2677,7 @@ impl Renderer {
             vt_visible,
             vt_counting,
             city_solid,
+            city_bins,
             live_game,
             lab_city,
             lab_traced: None,
@@ -4165,6 +4185,7 @@ impl Renderer {
             *last = Some((*cam, writes, added));
             drop(last);
             c.begin_frame(step); // the emulated lists' bounds for this frame, from the counts read back
+            if let Some(b) = &self.city_bins { b.begin_frame(&self.queue); }
             if self.probe_grid.active(&self.look) {
                 if self.probe.take_face_overflow() {
                     self.probe_grid.redo(); // the grid's face missed objects: capture again (lighting)
@@ -5145,6 +5166,13 @@ impl Renderer {
         let people_drawn = std::cell::Cell::new(false);
         if let Some(a) = self.agents.get() { a.begin_people_view(); }
         let counting = self.vt_counting.as_ref().filter(|_| lab::toggle_u32("vt_visible", 1) == 0);
+        // (`--city-bins`) the city by faces and materials; anything unusual keeps the lists' own shaders.
+        let bins = self.city_bins.as_ref().zip(city_bounds.as_ref()).filter(|_| {
+            rt.is_some() && occlusion && fb.is_none() && previews.is_empty() && live_city.is_none() && counting.is_none()
+                && self.city_probe.is_none() && drs_active_size.is_none() && scaled_depth.is_none() && !self.debug_ids
+                && self.cluster_draw.as_ref().is_none_or(|c| c.in_arena() && c.material_layout().is_some())
+                && lab::toggle_u32("city_skip", 0) == 0 && lab::toggle_bool("city_bins", true)
+        }).and_then(|(b, bounds)| Some((b, bounds, b.begin(&self.queue, self.class_rt_pipelines.as_ref(), render_size)?)));
         let city_pass = |enc: &mut wgpu::CommandEncoder, late: bool, last: bool, part: CityPart, tsw: Option<(&wgpu::QuerySet, u32)>, replay: Option<(&reload::Targets, &reload::Version)>, control: Option<&ClassPipelines>| {
             // Reuse the real early/late lists and camera for private raster previews.
             // No second cull, simulation tick, temporal write or shared target.
@@ -5196,12 +5224,15 @@ impl Renderer {
                     tw = p.timestamps(false);
                 }
             }
+            // (`--city-bins`) the early lists drew faces only, so the late pass draws the city's first colour.
+            let binned = bins.as_ref().filter(|_| late && part == CityPart::Opaque && replay.is_none() && control.is_none());
+            let load_colour = late && binned.is_none();
             let mut attachments = vec![Some(wgpu::RenderPassColorAttachment {
                 view: color,
                 depth_slice: None,
                 resolve_target: if last { resolve } else { None },
                 ops: wgpu::Operations {
-                    load: if late { wgpu::LoadOp::Load } else if self.planet.is_some() { wgpu::LoadOp::Clear(wgpu::Color::BLACK) } else { wgpu::LoadOp::Clear(wgpu::Color { r: 0.55, g: 0.66, b: 0.78, a: 1.0 }) },
+                    load: if load_colour { wgpu::LoadOp::Load } else if self.planet.is_some() { wgpu::LoadOp::Clear(wgpu::Color::BLACK) } else { wgpu::LoadOp::Clear(wgpu::Color { r: 0.55, g: 0.66, b: 0.78, a: 1.0 }) },
                     store: wgpu::StoreOp::Store,
                 },
             })];
@@ -5224,7 +5255,7 @@ impl Renderer {
                         view: v,
                         depth_slice: None,
                         resolve_target: None,
-                        ops: wgpu::Operations { load: if late { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) }, store: wgpu::StoreOp::Store },
+                        ops: wgpu::Operations { load: if load_colour { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) }, store: wgpu::StoreOp::Store },
                     }));
                 }
             }
@@ -5333,6 +5364,15 @@ impl Renderer {
                     _ => lists.push((pipeline, offset, counter)),
                 }
             }
+            if let Some((b, _, frame)) = binned {
+                b.draw(&mut pass, frame);
+                // Cut-outs have no face there. Their class again, both lists: the rest of it
+                // lies on its own depth and is rejected.
+                lists.clear();
+                if let Some(special) = classes.and_then(|c| c.special.as_ref()) {
+                    lists.extend([0, 1].map(|later| (special, (7 + later) * n * DRAW_ARGS_BYTES, 4 * (CLASS_WORD as u64 + 4 + later))));
+                }
+            }
             let feedback = self.vt_split.as_ref().filter(|split| {
                 control.is_none() && full_early() && city_skip == 0
                     // Retaining builders in the managed host is safe. Only
@@ -5346,7 +5386,7 @@ impl Renderer {
             let skip = if part == CityPart::Rest { rest_skip } else { 0 };
             let on = |bit: u32| skip & (1 << bit) == 0;
             // (`--city-depth-first`) the lists' depth, so the draws below shade only what is seen.
-            if part == CityPart::Opaque && self.compact && let Some(pairs) = &self.city_solid
+            if part == CityPart::Opaque && self.compact && binned.is_none() && let Some(pairs) = &self.city_solid
                 && lab::toggle_u32("city_solid", 1) != 0
                 && preview.is_none() && control.is_none() && probe.is_none() && shaded.is_none()
                 && let Some(depth) = pairs.of(lists.iter().map(|l| l.0))
@@ -5638,6 +5678,22 @@ impl Renderer {
                 city_probe::capture_late_routes(self, enc, lanes);
             }
         };
+        // (`--city-bins`) the lists as faces: the depth, and what each pixel shows
+        let city_faces = |enc: &mut wgpu::CommandEncoder, late: bool, tsw: Option<(&wgpu::QuerySet, u32)>| {
+            let (b, bounds, frame) = bins.as_ref().expect("a frame by bins");
+            let mut pass = b.faces(enc, frame, active_depth, late, tsw);
+            pass.set_bind_group(0, &draw_bg, &[]);
+            self.look.bind_main(&mut pass);
+            if let Some(visibility) = self.cluster_draw.as_ref().and_then(|c| c.material_bindings()) {
+                pass.set_bind_group(2, &visibility, &[]);
+            }
+            pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
+            pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
+            for (region, word) in b.lists(late) {
+                let list = city_list(4 * word);
+                draw_compacted(&mut pass, Some(bounds[list]), self.main_lists.as_ref(), list, &self.draw_buf, region * self.object_count as u64 * DRAW_ARGS_BYTES, &self.counter_buf, 4 * word, self.object_count);
+            }
+        };
         // Previews can replay the same lists with different geometry.
         // Only filter draws when visibility describes every consumer.
         let issued = self.cluster_draw.as_ref().filter(|c| c.raster.is_some())
@@ -5679,7 +5735,11 @@ impl Renderer {
                     city_pass(enc, false, false, first, ts.map(|(q, b)| (q, b + 2)), None, Some(control));
                 }
             }
-            city_pass(enc, false, false, first, ts.map(|(q, b)| (q, b + 2)), None, None);
+            if bins.is_some() {
+                city_faces(enc, false, ts.map(|(q, b)| (q, b + 2)));
+            } else {
+                city_pass(enc, false, false, first, ts.map(|(q, b)| (q, b + 2)), None, None);
+            }
             {
                 if look::shader_features().drs {
                     self.occlusion.set_active_size(&self.queue, active_depth, active_size);
@@ -5728,6 +5788,11 @@ impl Renderer {
             if let Some(c) = &self.cluster_draw {
                 // Both phases must run, even if the early phase already dispatched.
                 shading_active |= c.submit_visible(enc, &draw_bg, self, active_size, true, issued);
+            }
+            if let Some((b, bounds, frame)) = &bins {
+                city_faces(enc, true, None);
+                let most = [false, true].into_iter().flat_map(|late| b.lists(late)).map(|(_, word)| bounds[city_list(4 * word)]);
+                b.sort(enc, frame, most.max().unwrap_or(0));
             }
             city_pass(enc, true, rt.is_none(), first, ts.map(|(q, b)| (q, b + Q_LATE_DRAW)), None, None);
         } else {

@@ -13,6 +13,9 @@ mod instance_draw;
 #[path = "rest.rs"]
 mod rest;
 
+#[path = "city_bins.rs"]
+mod city_bins;
+
 #[path = "visible.rs"]
 mod visible;
 
