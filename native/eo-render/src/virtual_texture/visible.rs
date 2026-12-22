@@ -5,9 +5,14 @@
 //! the whole material of every surface behind the front one. Here the opaque
 //! G-buffer pass writes no buffer. Each pixel keeps one of its lookups in an
 //! extra attachment, each equally likely, with the number it made. A compute
-//! pass adds those to the counters the streaming already reads. The pick is a
-//! new random one for every pixel and frame: the frame's number is in the VT
-//! buffer, in the word after the missing-page count.
+//! pass adds those to the counters the streaming already reads.
+//!
+//! The pick takes the pixel and the frame, never the UV. Each pixel has a turn
+//! that steps through 1..=`PERIOD`, one a frame: the lookup of that number is
+//! kept. A turn past the pixel's lookups keeps one of them at random. So each
+//! of up to `PERIOD` lookups is picked once in every `PERIOD` frames, and each
+//! is equally likely. The frame's number is in the VT buffer, in the word after
+//! the missing-page count.
 //!
 //! Over a page's pixels and frames that sum equals the lookups its visible
 //! surface made. A page a few pixels wide misses frames, so the streaming
@@ -96,34 +101,45 @@ pub(super) fn fits(limits: &wgpu::Limits, gbuffer: &[wgpu::TextureFormat]) -> bo
 
 const ASK: &str = "        if (mip == level) { vt_ask(id, entry == 0u); }";
 
+/// The frames in which a pixel picks each of its first this many lookups.
+pub(super) const PERIOD: u32 = 64;
+
 fn request() -> String {
     format!(
         r#"
 // (`--vt-visible-feedback`; virtual_texture/visible.rs) One of this pixel's page
-// lookups, each equally likely, and how many it made. The pick of the nth
-// lookup comes from a number made of the pixel, the frame and n.
+// lookups, each equally likely, and how many it made.
 var<private> vt_kept: u32;
-// Lookups so far in the low half, the pixel's and frame's seed in the high half.
+// Bits 0..16: lookups so far. 16..22: the turn, one less than the lookup this
+// pixel is due to keep this frame. 22..32: a seed for the other picks.
 var<private> vt_state: u32;
+fn vt_hash(v: u32) -> u32 {{
+    var h = (v ^ (v >> 15u)) * 0x2C1B3C6Du;
+    h = (h ^ (h >> 12u)) * 0x297A2D39u;
+    return h ^ (h >> 15u);
+}}
 fn vt_begin(at: vec2f) {{
     let pixel = vec2u(at);
-    var h = (pixel.x * 0x8DA6B343u) ^ (pixel.y * 0xD8163841u)
-        ^ (atomicLoad(&vt_materials.counts[VT_COUNT + 1u]) * 0xCB1AB31Fu);
-    h = (h ^ (h >> 15u)) * 0x2C1B3C6Du;
-    h = (h ^ (h >> 12u)) * 0x297A2D39u;
-    vt_state |= h & 0xffff0000u;
+    let frame = atomicLoad(&vt_materials.counts[VT_COUNT + 1u]);
+    let own = vt_hash((pixel.x * 0x8DA6B343u) ^ (pixel.y * 0xD8163841u));
+    let seed = vt_hash(own ^ (frame * 0xCB1AB31Fu));
+    vt_state |= ((((own >> 26u) + frame) & {turns}u) << 16u) | (seed & 0xffc00000u);
 }}
 fn vt_ask(id: u32, missing: bool) {{
     vt_state++;
+    let n = vt_state & 0xffffu;
+    let turn = ((vt_state >> 16u) & {turns}u) + 1u;
     var r = vt_state * 0x9E3779B1u;
     r = (r ^ (r >> 15u)) * 0x85EBCA77u;
-    r = (r ^ (r >> 13u)) * 0xC2B2AE3Du;
-    // The nth lookup replaces the kept one with a chance of 1 in n.
-    if ((r >> 16u) * (vt_state & 0xffffu) < 65536u) {{
+    // Until the turn's lookup, and past the {period}th, the nth lookup replaces
+    // the kept one with a chance of 1 in n.
+    if ((n == turn) | (((n < turn) | (n > {period}u)) & ((r >> 16u) * n < 65536u))) {{
         vt_kept = (id + 1u) | select(0u, {MISSING}u, missing);
     }}
 }}
-"#
+"#,
+        period = PERIOD,
+        turns = PERIOD - 1,
     )
 }
 
@@ -357,12 +373,16 @@ impl Window {
 }
 
 /// A page is kept until it has been silent for `PATIENCE` of its own mean gaps
-/// between requests. A visible page whose chance of a request in a frame is p
-/// is silent that long with a chance of about e^-PATIENCE (1 in 9 million).
+/// between requests.
 const PATIENCE: u64 = 16;
-/// Feedback frames a page is kept at least and at most. The most is enough for
-/// a page one pixel wide behind 64 lookups ((63/64)^1536 = 3e-11).
-pub(super) const HOLD_MIN: u64 = 16;
+/// Feedback frames a page is kept at least and at most. A visible page is asked
+/// for once in `PERIOD` frames by each pixel that shows it (with up to `PERIOD`
+/// lookups), so a rare one is kept longer than that whatever its history says.
+pub(super) const HOLD_MIN: u64 = PERIOD as u64 + 8;
+/// A page with this many lookups a frame is behind many pixels, which do not all
+/// fall silent for long. It goes soon after it leaves the view.
+const COMMON: u64 = 1024;
+pub(super) const HOLD_COMMON: u64 = 16;
 pub(super) const HOLD_MAX: u64 = 1536;
 /// Frames without a request assumed of a page before its first one, so that a
 /// page seen once is taken for a rare one until it shows otherwise.
@@ -419,7 +439,8 @@ impl Memory {
     pub(super) fn hold(&self, id: usize) -> u64 {
         let page = &self.pages[id];
         let span = page.last - page.first + 1 + PRIOR;
-        (PATIENCE * span / (page.hits + 1)).clamp(HOLD_MIN, HOLD_MAX)
+        let least = if page.lookups >= COMMON * span { HOLD_COMMON } else { HOLD_MIN };
+        (PATIENCE * span / (page.hits + 1)).clamp(least, HOLD_MAX)
     }
 
     pub(super) fn holds(&self, id: usize, frame: u64) -> bool {

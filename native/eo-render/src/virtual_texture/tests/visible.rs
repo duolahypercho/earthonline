@@ -369,12 +369,13 @@ fn gpu_requests_of_the_front_surface_match_its_shader_counts() {
     });
 }
 
-/// Every pixel makes `lookups` lookups, each of its own page. `flat_uv`: all
-/// pixels sample one UV (a face with no UV gradient).
+/// Every pixel makes `lookups` lookups, each of its own page: lookup i takes
+/// scan `i % scans` at mip `2 + i / scans`. `flat_uv`: all pixels sample one UV
+/// (a face with no UV gradient).
 fn probe_shader(flat_uv: bool, lookups: usize) -> String {
     let uv = if flat_uv { "vec2f(0.375, 0.625)" } else { "vec2f(0.25 + in.clip.x / 4096., 0.5 + in.clip.y / 4096.)" };
     let body = format!(
-        "var sum = 0.; for (var i = 0u; i < min({lookups}u, VT_SET_COUNT); i++) {{ sum += vt_lookup(VT_BASE + i32(i), {uv}, 3u).scale; }}"
+        "var sum = 0.; for (var i = 0u; i < {lookups}u; i++) {{ sum += vt_lookup(VT_BASE + i32(i % VT_SET_COUNT), {uv}, 2u + i / VT_SET_COUNT).scale; }}"
     );
     let base = surfaces(1);
     let start = base.find("    let pixel = vec2u").unwrap();
@@ -383,8 +384,8 @@ fn probe_shader(flat_uv: bool, lookups: usize) -> String {
 }
 
 /// Flat UVs and UVs equal over small pixel groups: every page is asked for
-/// within a bounded number of still frames, and over the frames each lookup is
-/// picked about equally often.
+/// within `PERIOD` still frames, and over the frames each lookup is picked
+/// about equally often.
 #[test]
 fn every_page_behind_a_still_view_is_asked_for() {
     let Some(ctx) = context() else { return };
@@ -393,16 +394,19 @@ fn every_page_behind_a_still_view_is_asked_for() {
         let pages = layout.count();
         let requests = Requests::new(&ctx.device);
         let mut storage = vec![0u32; (layout.bytes() / 4) as usize + 4];
+        let few = 12.min(layout.sets());
+        let many = 4 * layout.sets();
+        let period = visible::PERIOD;
         // (name, flat UV, pixels, lookups, frames run, frames allowed)
         for (name, flat, size, lookups, frames, within) in [
-            ("flat uv, 256x256", true, (256, 256), 12, 32, 1),
-            ("1x1 pixel", false, (1, 1), 12, 1024, 256),
-            ("2x2 pixels", false, (2, 2), 12, 512, 64),
-            ("4x4 pixels", false, (4, 4), 12, 256, 32),
-            ("8x8 pixels", false, (8, 8), 12, 128, 8),
-            ("flat uv, 27 lookups", true, (64, 64), 27, 64, 1),
+            ("flat uv, 64x64", true, (64, 64), few, period, 2),
+            ("1x1 pixel", false, (1, 1), few, 8 * period, period),
+            ("2x2 pixels", false, (2, 2), few, 2 * period, period),
+            ("4x4 pixels", false, (4, 4), few, 2 * period, period),
+            ("8x8 pixels", false, (8, 8), few, period, period),
+            ("flat uv, 1x1, all scans", true, (1, 1), layout.sets(), 2 * period, period),
+            ("more lookups than the period", true, (32, 32), many, period, period),
         ] {
-            let lookups = lookups.min(layout.sets());
             let shader = source(probe_shader(flat, lookups));
             let mut picks = vec![0u64; pages];
             let mut all = None;
@@ -425,24 +429,28 @@ fn every_page_behind_a_still_view_is_asked_for() {
             let chi2: f64 = asked.iter().map(|&n| (n as f64 - expect).powi(2) / expect).sum();
             let (low, high) = (asked.iter().min().unwrap(), asked.iter().max().unwrap());
             eprintln!(
-                "VT picks {name}: all {lookups} pages by frame {all:?}; {total} picks over {frames} frames, share {:.2}..{:.2} % (uniform {:.2} %), chi2 {chi2:.1} on {} degrees",
+                "VT picks {name}: {lookups} pages, all by frame {all:?}; {total} picks over {frames} frames, share {:.3}..{:.3} % (uniform {:.3} %), chi2 {chi2:.1} on {} degrees",
                 100. * *low as f64 / total as f64, 100. * *high as f64 / total as f64, 100. / lookups as f64, lookups - 1
             );
             assert!(all.is_some_and(|f| f <= within), "{name}: {all:?} frames");
-            // Beyond the 1-in-10,000 point of chi2 for 11 and 26 degrees.
-            assert!(chi2 < if lookups == 12 { 40. } else { 65. }, "{name}: chi2 {chi2}");
+            // About the 1-in-10,000 point of chi2.
+            let degrees = (lookups - 1) as f64;
+            assert!(chi2 < degrees + 4. * (2. * degrees).sqrt() + 12., "{name}: chi2 {chi2}");
         }
     });
 }
 
 /// One page of a still view: `pixels` pixels show it and each makes `lookups`
-/// lookups, one of them of this page, so a frame counts `lookups` for every
-/// pixel that picked it.
-#[derive(Clone, Copy)]
+/// lookups, one of them of this page (number `index`), so a frame counts
+/// `lookups` for every pixel that picked it. Few pixels are followed one by one,
+/// each with its own turn as in the shader.
+#[derive(Clone)]
 struct Seen {
     id: usize,
     pixels: u32,
     lookups: u32,
+    /// (turn's phase, this page's number among the pixel's lookups)
+    each: Vec<(u32, u32)>,
 }
 
 fn uniform(state: &mut u64) -> f64 {
@@ -452,12 +460,24 @@ fn uniform(state: &mut u64) -> f64 {
     (*state >> 11) as f64 / (1u64 << 53) as f64
 }
 
-fn frame_words(view: &[Seen], words: &mut [u32], state: &mut u64) {
+fn frame_words(view: &[Seen], frame: usize, words: &mut [u32], state: &mut u64) {
     words.fill(0);
+    let period = visible::PERIOD;
     for seen in view {
         let p = 1. / f64::from(seen.lookups);
-        let picks = if seen.pixels <= 64 {
-            (0..seen.pixels).filter(|_| uniform(state) < p).count() as u32
+        let picks = if !seen.each.is_empty() {
+            seen.each
+                .iter()
+                .filter(|&&(phase, index)| {
+                    let turn = (phase + frame as u32) % period + 1;
+                    if turn == index {
+                        // Past the period a later lookup may still replace it.
+                        uniform(state) < (f64::from(period) / f64::from(seen.lookups)).min(1.)
+                    } else {
+                        (turn > seen.lookups || index > period) && uniform(state) < p
+                    }
+                })
+                .count() as u32
         } else {
             let mean = f64::from(seen.pixels) * p;
             let normal = (-2. * uniform(state).max(1e-12).ln()).sqrt() * (std::f64::consts::TAU * uniform(state)).cos();
@@ -480,7 +500,12 @@ fn still_view(from: usize, n: usize, state: &mut u64) -> Vec<Seen> {
                 3..7 => (pick(4, 64), pick(8, 48)),
                 _ => (pick(1, 3), pick(12, 64)),
             };
-            Seen { id, pixels, lookups }
+            let each = if pixels <= 64 {
+                (0..pixels).map(|_| (pick(0, 63), pick(1, lookups))).collect()
+            } else {
+                Vec::new()
+            };
+            Seen { id, pixels, lookups, each }
         })
         .collect()
 }
@@ -513,7 +538,7 @@ fn stream(visible_rule: bool, slots: usize, visible: usize) -> Run {
     const LATE: usize = 2600;
     let mut run = Run { late_evictions: 0, late_visible_evictions: 0, resident: 0, large_in: None };
     for frame in 0..FRAMES {
-        frame_words(if frame < CHANGE { &old } else { &new }, &mut words, &mut state);
+        frame_words(if frame < CHANGE { &old } else { &new }, frame, &mut words, &mut state);
         cache.observe_demand(&words, window.push(&words));
         let held: Vec<bool> = if frame >= LATE { new.iter().map(|s| cache.table[s.id] != 0).collect() } else { vec![] };
         let evictions = cache.metrics.evictions;
@@ -541,6 +566,13 @@ fn stream(visible_rule: bool, slots: usize, visible: usize) -> Run {
 
 #[test]
 fn a_still_view_stops_evicting_with_visible_requests() {
+    // A page seen for the first time, or twice at once, outlasts the gap the
+    // shader guarantees.
+    let mut memory = visible::Memory::new(1);
+    memory.ask(0, 1, 40, true);
+    assert!(memory.hold(0) >= u64::from(visible::PERIOD) + 8);
+    memory.ask(0, 2, 40, true);
+    assert!(memory.hold(0) >= u64::from(visible::PERIOD) + 8);
     // Room: the pool holds the view and its parents. No room: half of it.
     for (name, slots, visible) in [("room", 1600, 1000), ("no room", 500, 1000), ("city pool, no room", 2776, 4000)] {
         let old = stream(false, slots, visible);

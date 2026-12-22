@@ -2148,8 +2148,11 @@ affect the numbers.
   `--virtual-texturing` and a traced G-buffer, each opaque pixel writes one of
   its page lookups to an extra attachment and a compute pass adds them to the
   counters. The opaque shaders then write no buffer, so the GPU can skip
-  surfaces behind the front one. The cache judges demand over the last eight
-  frames. It replaces the split draw. Glass, cut-out leaves and views without
+  surfaces behind the front one. The pick takes the pixel and the frame, so each
+  of a pixel's first 64 lookups is picked once in every 64 frames. The cache
+  ranks pages over the last eight frames and keeps a resident page for at least
+  72 feedback frames, longer for one asked for rarely, 16 for one behind many
+  pixels. It replaces the split draw. Glass, cut-out leaves and views without
   the G-buffer still count in their shaders, as does a device with no room for
   the attachment. `--no-vt-visible-feedback` (default) restores those counters.
 * `--local-ray-structures` builds each traced body, grove and moving leaf
