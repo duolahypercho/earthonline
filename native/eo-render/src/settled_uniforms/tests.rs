@@ -266,6 +266,39 @@ fn a_changed_value_takes_effect_in_the_next_run() {
     drop(on);
 }
 
+/// A write between the end of an encoder and its submission: the pass has the old value once,
+/// which is counted, and from then on the word is read.
+#[test]
+fn a_write_between_a_pass_and_its_submit_is_noticed() {
+    let Some(ctx) = context() else { return };
+    let on = On::new();
+    let job = Compute::new(&ctx, READS, &[]);
+    let (mut words, uniform) = (contents(), job.uniform(&contents()));
+    let bind = job.bind(&uniform);
+    job.settle(&bind);
+    let mut late = |mode: u32| {
+        let (buffer, out) = job.encode(&bind, |_| ());
+        words[MODE] = mode;
+        ctx.queue.write_buffer(&uniform, 0, bytemuck::cast_slice(&words));
+        ctx.queue.submit([buffer]);
+        floats(&crate::read_mapped(&ctx, &out).unwrap())[28]
+    };
+    let before = hal::settled_uniforms();
+    assert_eq!(late(4), 1.0, "the value that was built in");
+    let after = hal::settled_uniforms();
+    assert_eq!((after.late, after.uses_settled), (before.late + 1, before.uses_settled + 1));
+    for (mode, first) in [(3, 1.0), (4, 2.0), (77, 9.0), (3, 1.0)] {
+        assert_eq!(late(mode), first, "mode {mode}");
+    }
+    // the next pipeline reads the word, so the same write is right
+    assert_eq!(job.settle(&bind)[28], 1.0);
+    let settled = hal::settled_uniforms();
+    assert_eq!(late(4), 2.0);
+    let last = hal::settled_uniforms();
+    assert_eq!((last.late, last.uses_settled), (after.late, settled.uses_settled + 1));
+    drop(on);
+}
+
 /// Fractions that seldom change go in later, on top of a pipeline without them, and when one
 /// changes that first pipeline takes over again. One that changed often, as a camera does,
 /// stays out however long it holds.

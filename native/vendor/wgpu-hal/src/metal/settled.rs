@@ -17,8 +17,10 @@
 //!   replaced by its value in naga's IR, and the list of the words it relies on;
 //! - a draw or dispatch takes a variant only if the blocks bound now hold exactly the values
 //!   it relies on. Otherwise it takes the pipeline as it was made. A changed word takes effect
-//!   in the pass that is encoded next (without this module: also in passes encoded earlier for
-//!   the same submission; [`SettledUniforms::late`] counts where that could differ);
+//!   in the pass that is encoded next. Without this module it also does in passes encoded earlier
+//!   for the same submission, so every command buffer keeps what its variants rely on until it is
+//!   submitted: a word that changed in between is never built in again, and the command buffer
+//!   counts in [`SettledUniforms::late`];
 //! - variants are built on threads of their own once a pipeline is in use. Nothing waits.
 //!   The first has the whole numbers that have held for a moment (switches, counts, modes).
 //!   A second one, some time later, also has every other value that has held for longer and
@@ -34,7 +36,7 @@ use alloc::{
     sync::{Arc, Weak},
     vec::Vec,
 };
-use core::{cell::Cell, fmt, num::NonZeroU64, ptr::NonNull};
+use core::{cell::Cell, fmt, ptr::NonNull};
 use naga::{Expression, Handle, Literal, Scalar, ScalarKind, Statement, TypeInner, VectorSize};
 use parking_lot::Mutex;
 use std::{
@@ -136,7 +138,8 @@ counters!(
     uses_general,
     /// Changes of a word to or from a value that a variant relies on.
     changes,
-    /// Command buffers submitted after such a change that took a variant before it.
+    /// Command buffers with a variant that no longer held when they were submitted: its passes
+    /// had an old value for this once.
     late,
     /// Milliseconds of building, over all threads.
     build_ms,
@@ -163,7 +166,7 @@ pub(super) struct Block {
     held: Mutex<Held>,
     /// Moves when a word enters or leaves a value that a variant relies on.
     version: AtomicU32,
-    /// The buffer's name, for [`log`].
+    /// The buffer's name, for the log.
     name: String,
 }
 
@@ -188,6 +191,8 @@ struct Word {
     mixed: bool,
     /// It is in [`Held::wanted`].
     wanted: bool,
+    /// It changed between a pass that had it built in and the submit: no variant may rely on it.
+    late: bool,
 }
 
 /// Whether the bits are a whole number of modest size, as a float or as an integer: switches,
@@ -201,7 +206,7 @@ fn whole(bits: u32) -> bool {
 impl Word {
     /// How long it has to hold its present value to be built in. None: as it is, never.
     fn needs(&self) -> Option<u32> {
-        if !self.known {
+        if !self.known || self.late {
             return None;
         }
         // 24 s, 96 s, ...: each time it cost a variant it has to hold for longer
@@ -234,7 +239,7 @@ impl Block {
         Some(Arc::new(Self {
             held: Mutex::new(Held { words, wanted: HashMap::new() }),
             version: AtomicU32::new(0),
-            name: desc.label.filter(|_| log()).unwrap_or_default().into(),
+            name: desc.label.unwrap_or_default().into(),
         }))
     }
 
@@ -307,8 +312,8 @@ impl Block {
     /// never again is one of their words built in. The rest of the buffer stays as it is.
     pub(super) fn lost(&self, offset: u64, size: u64) {
         self.forget(offset, size, |word| {
-            let wanted = word.wanted;
-            *word = Word { broken: u8::MAX, changes: u8::MAX, mixed: true, wanted, ..Word::default() };
+            let (wanted, late) = (word.wanted, word.late);
+            *word = Word { broken: u8::MAX, changes: u8::MAX, mixed: true, wanted, late, ..Word::default() };
         });
     }
 
@@ -424,17 +429,51 @@ impl Reliance {
         // (the version cannot move while the lock is held)
         let version = u64::from(self.block.version.load(Ordering::Acquire));
         let same = self.words.iter().all(|&(at, bits)| {
-            held.words.get(at as usize).is_some_and(|w| w.known && w.bits == bits)
+            held.words.get(at as usize).is_some_and(|w| w.known && !w.late && w.bits == bits)
         });
         self.seen.store(version << 1 | u64::from(same), Ordering::Relaxed);
         same
     }
+
+    /// A pass has these values built in, and it is submitted now: whether they still hold. Those
+    /// that do not are never built in again, and no variant with them is taken again.
+    fn held_until_now(&self) -> bool {
+        if self.holds() {
+            return true;
+        }
+        let mut held = self.block.held.lock();
+        let (mut same, mut moved) = (true, false);
+        for &(at, bits) in &self.words {
+            let Some(word) = held.words.get_mut(at as usize) else { continue };
+            if word.known && word.bits == bits {
+                continue;
+            }
+            same = false;
+            if core::mem::replace(&mut word.late, true) {
+                continue;
+            }
+            moved = true;
+            let f = f32::from_bits;
+            log::warn!(
+                "settled uniforms: {} word {at} went from {:?} ({bits}) to {:?} ({}) between a pass and its submit",
+                self.block.name, f(bits), f(word.bits), word.bits
+            );
+        }
+        if moved {
+            self.block.moved();
+        }
+        same
+    }
 }
+
+/// What the variants of a command buffer rely on.
+#[derive(Debug, Default)]
+pub(super) struct Taken(Vec<Arc<[Reliance]>>);
 
 /// A pipeline with some uniform words built in.
 #[derive(Debug)]
 pub(super) struct Variant<P> {
-    relies: Vec<Reliance>,
+    relies: Arc<[Reliance]>,
     pub(super) pipeline: P,
 }
 
@@ -748,7 +787,7 @@ impl<K: Kind> Twins<K> {
             // (never compared yet)
             relies.push(Reliance { slot, block, words, seen: AtomicU64::new(u64::MAX) });
         }
-        Ok(Some((Variant { relies, pipeline }, more)))
+        Ok(Some((Variant { relies: relies.into(), pipeline }, more)))
     }
 
     /// Size of the module it is made from: the larger, the sooner it is built.
@@ -866,8 +905,8 @@ pub(super) struct Picker {
     dirty: bool,
     /// The encoder holds a variant.
     varied: bool,
-    /// [`SettledUniforms::changes`] at this command buffer's first variant.
-    first: Option<u64>,
+    /// Of this command buffer so far.
+    taken: Taken,
 }
 
 /// What the encoder has to set before the next draw or dispatch.
@@ -881,8 +920,8 @@ pub(super) enum Pick<P> {
 impl Picker {
     /// A pass begins.
     pub(super) fn reset(&mut self) {
-        let first = self.first;
-        *self = Self { first, ..Self::default() };
+        let taken = core::mem::take(&mut self.taken);
+        *self = Self { taken, ..Self::default() };
     }
 
     pub(super) fn group(&mut self, index: u32, group: &super::BindGroup) {
@@ -930,7 +969,11 @@ impl Picker {
         let varied = core::mem::replace(&mut self.varied, picked.is_some());
         match picked {
             Some(variant) => {
-                self.first.get_or_insert_with(|| count::changes.load(Ordering::Relaxed));
+                // (draws in turns take the same few again and again)
+                let taken = &mut self.taken.0;
+                if !taken.iter().rev().take(8).any(|t| Arc::ptr_eq(t, &variant.relies)) {
+                    taken.push(variant.relies.clone());
+                }
                 Pick::Variant(variant)
             }
             None if varied => Pick::General(general),
@@ -939,15 +982,16 @@ impl Picker {
     }
 
     /// The command buffer ends or is discarded: what [`submitted`] asks for.
-    pub(super) fn finish(&mut self) -> Option<NonZeroU64> {
-        self.reset();
-        self.first.take().and_then(|n| NonZeroU64::new(n + 1))
+    pub(super) fn finish(&mut self) -> Taken {
+        core::mem::take(self).taken
     }
 }
 
-/// A command buffer whose [`Picker::finish`] was `first` is submitted.
-pub(super) fn submitted(first: Option<NonZeroU64>) {
-    if first.is_some_and(|n| n.get() - 1 != count::changes.load(Ordering::Relaxed)) {
+/// A command buffer whose [`Picker::finish`] was `taken` is submitted.
+pub(super) fn submitted(taken: &Taken) {
+    // (each is looked at, so that all late words are found at once)
+    let late = taken.0.iter().flat_map(|r| r.iter()).filter(|r| !r.held_until_now()).count();
+    if late > 0 {
         add(&count::late, 1);
     }
 }

@@ -279,7 +279,9 @@ dynamic offset and one that takes turns with others at a binding are never built
 in, and neither are the bytes that a copy on the GPU writes in any other. Vertex stages are left alone. Without the call nothing is
 followed and no descriptor is kept. The one difference to a pipeline as it was
 made: a write between the end of an encoder and its submission reaches the next
-encoder, not that one (`SettledUniforms::late` counts them).
+encoder, not that one. A command buffer keeps what its pipelines rely on, so this
+is seen at the submit: such a word is never built in again, a warning names it, and
+`SettledUniforms::late` counts the command buffer. It can happen once a word.
 
 eo-render's `settled_uniforms.rs` (`--settled-uniforms`, off by default) is the
 only user. Test: `cargo test --release -p eo-render --lib settled_uniforms`.

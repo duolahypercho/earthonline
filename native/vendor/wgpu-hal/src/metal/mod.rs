@@ -808,7 +808,7 @@ impl crate::Queue for Queue {
                 #[cfg(target_os = "macos")]
                 frame_timing::observe(&cmd_buffer.raw, true);
                 stuck::watch(&cmd_buffer.raw);
-                settled::submitted(cmd_buffer.settled);
+                settled::submitted(&cmd_buffer.settled);
                 cmd_buffer.raw.commit();
                 // One command buffer per `end_encoding` call moves from the
                 // "created but not yet submitted" bucket into the submitted
@@ -1569,7 +1569,7 @@ pub struct CommandBuffer {
     raw: Retained<ProtocolObject<dyn MTLCommandBuffer>>,
     queue_shared: Arc<QueueShared>,
     /// Earth Online change: for `settled::submitted`.
-    settled: Option<core::num::NonZeroU64>,
+    settled: settled::Taken,
 }
 
 impl crate::DynCommandBuffer for CommandBuffer {}
