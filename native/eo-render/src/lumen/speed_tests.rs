@@ -392,9 +392,12 @@ impl<'a> View<'a> {
 
     fn set_frame(&self, vp: Mat4, frame: u32) {
         let c = self.gi.config;
+        // `vp` projects from the eye; the trace gives these two world positions, as `RtGi`
+        // sets them. From another eye the screen's history check would refuse every hit.
+        let world = (vp * Mat4::from_translation(-self.eye)).to_cols_array_2d();
         let trace = RtTrace {
             cam: [self.eye.x, self.eye.y, self.eye.z, frame as f32], fwd: [0., 0., -1., c.reach_m],
-            cur_vp: vp.to_cols_array_2d(), prev_vp: vp.to_cols_array_2d(),
+            cur_vp: world, prev_vp: world,
             prev_cam: [self.eye.x, self.eye.y, self.eye.z, 1.], prev_fwd: [0., 0., -1., 0.],
             params: [c.origin_m, c.origin_per_m, c.hit_sky, c.max_frames],
             fade: [c.fade_start_m, c.fade_end_m, c.normal_power, c.plane_m],
