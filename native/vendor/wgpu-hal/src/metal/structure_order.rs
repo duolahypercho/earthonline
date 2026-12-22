@@ -1,0 +1,76 @@
+//! Earth Online change (see EARTH-ONLINE.md): ray passes and structure builds in order.
+//!
+//! A shader binds the top level structure alone. Metal is told that the ones it points to
+//! are resident, but not that the pass reads them, so it may run the next build of one of
+//! them while the rays of the frame before still walk it, or the rays before that build is
+//! done. A structure changed in place under a ray can keep the ray unit busy for good.
+//!
+//! Every encoder that builds structures therefore declares a write to one small buffer, and
+//! every pass that binds a structure a read. Metal's own hazard tracking then orders builds
+//! against ray passes, and leaves ray passes free to overlap each other.
+use super::command::Encoder;
+use objc2::{rc::Retained, runtime::ProtocolObject};
+use objc2_metal::{
+    MTLAccelerationStructureCommandEncoder, MTLBuffer, MTLComputeCommandEncoder, MTLDevice,
+    MTLRenderCommandEncoder, MTLRenderStages, MTLResource, MTLResourceOptions, MTLResourceUsage,
+};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    OnceLock,
+};
+
+static OFF: AtomicBool = AtomicBool::new(false);
+
+/// Without the order (`false`) the passes run as upstream lets them. For measurements.
+pub fn order_acceleration_structures(on: bool) {
+    OFF.store(!on, Ordering::Relaxed);
+}
+
+#[derive(Default, Debug)]
+pub(super) struct Order(OnceLock<Option<Retained<ProtocolObject<dyn MTLBuffer>>>>);
+
+// SAFETY: a Metal buffer may be used from any thread; its contents are never read or written.
+unsafe impl Send for Order {}
+unsafe impl Sync for Order {}
+
+impl Order {
+    fn token(
+        &self,
+        device: &ProtocolObject<dyn MTLDevice>,
+    ) -> Option<&ProtocolObject<dyn MTLResource>> {
+        if OFF.load(Ordering::Relaxed) {
+            return None;
+        }
+        self.0
+            .get_or_init(|| {
+                device.newBufferWithLength_options(16, MTLResourceOptions::StorageModePrivate)
+            })
+            .as_deref()
+            .map(ProtocolObject::from_ref)
+    }
+
+    pub(super) fn build(
+        &self,
+        device: &ProtocolObject<dyn MTLDevice>,
+        encoder: &ProtocolObject<dyn MTLAccelerationStructureCommandEncoder>,
+    ) {
+        if let Some(token) = self.token(device) {
+            encoder.useResource_usage(token, MTLResourceUsage::Read | MTLResourceUsage::Write);
+        }
+    }
+
+    pub(super) fn read(&self, device: &ProtocolObject<dyn MTLDevice>, encoder: &Encoder<'_>) {
+        let Some(token) = self.token(device) else {
+            return;
+        };
+        let use_ = MTLResourceUsage::Read;
+        match *encoder {
+            Encoder::Compute(e) => e.useResource_usage(token, use_),
+            Encoder::Vertex(e) => e.useResource_usage_stages(token, use_, MTLRenderStages::Vertex),
+            Encoder::Fragment(e) => {
+                e.useResource_usage_stages(token, use_, MTLRenderStages::Fragment)
+            }
+            Encoder::Task(_) | Encoder::Mesh(_) => {}
+        }
+    }
+}

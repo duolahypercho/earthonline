@@ -3603,6 +3603,7 @@ impl RtScene {
     ) -> usize {
         const KIT_TILE_M: f32 = crate::kit::KIT_TILE_M as f32;
         let cfg = self.config;
+        refit::begin();
         let mut local = self.local.begin();
         // (the lab's `rt_local`) build every static mesh again round its new origin, all at once
         let mut budget = budget;

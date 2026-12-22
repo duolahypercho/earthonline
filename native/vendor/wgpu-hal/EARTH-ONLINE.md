@@ -246,12 +246,31 @@ primitives being the ones of the last build. eo-render's `rt_scene/refit.rs`
 - `src/metal/command.rs`: `build_acceleration_structures`.
 - `src/metal/device.rs`: the scratch size covers the refit.
 
+## Ray passes in order with structure builds
+
+A shader binds the top level structure. The ones it points to are only made
+resident, so Metal's hazard tracking does not know that a ray pass, or the
+build of the top level, reads them. It may start the rays before the build of a
+body is done. With refits in place that left a ray pass stuck about once every
+thousand frames (a stress program without wgpu, 781,760 triangles in 25 bodies).
+
+`src/metal/structure_order.rs` keeps one 16 byte buffer. Every encoder that
+builds structures declares a write to it, every pass that binds a structure a
+read. Ray passes can still overlap each other. It is on by default;
+`order_acceleration_structures(false)` gives the old behaviour for measurements
+(`--no-order-ray-structures`, the lab's `rt_order`).
+
+- `src/metal/structure_order.rs`; one call each in `enter_acceleration_structure_builder`
+  and `update_bind_group_state` (`command.rs`), one field of `AdapterShared`.
+
 ## The work a wait is stuck on (diagnostic)
 
 With `EO_STUCK_GPU_SECONDS=<n>`, `src/metal/stuck.rs` keeps the committed command
 buffers until they finish, and a wait longer than `n` seconds prints the open
 ones in commit order with their labels. wgpu gives each pass its own, so the
-first line names the pass that hangs. Nothing is kept without the variable.
+first line names the pass that hangs. A buffer that failed is named as well: the
+system ends GPU work that blocks the screen for too long, and wgpu does not
+notice. Nothing is kept without the variable.
 
 - `src/metal/stuck.rs`; one line in `Queue::submit`, one branch in `Device::wait`.
 

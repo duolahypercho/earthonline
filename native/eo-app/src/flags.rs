@@ -215,6 +215,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--city-depth-first".into(), "--no-city-depth-first".into()));
     registered.insert(("--local-ray-structures".into(), "--no-local-ray-structures".into()));
     registered.insert(("--refit-ray-bodies".into(), "--no-refit-ray-bodies".into()));
+    registered.insert(("--order-ray-structures".into(), "--no-order-ray-structures".into()));
     registered.insert(("--merge-caster-passes".into(), "--no-merge-caster-passes".into()));
     registered.insert(("--glass-early-tests".into(), "--no-glass-early-tests".into()));
     registered.insert(("--cutout-early-tests".into(), "--no-cutout-early-tests".into()));

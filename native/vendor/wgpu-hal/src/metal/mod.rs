@@ -34,6 +34,7 @@ mod early_tests;
 mod pipeline_dump;
 mod pipeline_reuse;
 mod pipeline_threads;
+mod structure_order;
 mod stuck;
 mod surface;
 mod time;
@@ -413,6 +414,8 @@ struct AdapterShared {
     /// Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): the Metal
     /// libraries and pipeline states kept for reuse (`set_pipeline_reuse`).
     kept: pipeline_reuse::Kept,
+    /// Earth Online change: see `structure_order.rs`.
+    structure_order: structure_order::Order,
 }
 
 #[cfg(send_sync)]
@@ -436,6 +439,7 @@ impl AdapterShared {
             settings: Settings::default(),
             presentation_timer: time::PresentationTimer::new(),
             kept: Default::default(),
+            structure_order: Default::default(),
         }
     }
 
@@ -1234,6 +1238,7 @@ fn loop_guards_kept(mut checks: wgt::ShaderRuntimeChecks) -> wgt::ShaderRuntimeC
     checks
 }
 pub use pipeline_reuse::{pipeline_reuse, pipeline_reuse_kept, set_pipeline_reuse};
+pub use structure_order::order_acceleration_structures;
 pub use pipeline_threads::{
     defer_pipelines, defer_pipelines_detached, pipeline_threads, set_pipeline_observer,
     set_pipeline_threads, PendingPipelines, PipelineBuilt,

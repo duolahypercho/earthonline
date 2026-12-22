@@ -12,13 +12,18 @@
 //! a pose it no longer fits.
 //!
 //! wgpu only ever builds. The vendored `wgpu-hal` turns the next build of a
-//! structure into a refit on request (vendor/wgpu-hal/EARTH-ONLINE.md).
+//! structure into a refit on request (vendor/wgpu-hal/EARTH-ONLINE.md). It also
+//! puts builds and ray passes in order, which Metal does not do by itself for
+//! structures reached through the scene's. Without that order
+//! (`--no-order-ray-structures`) nothing is refitted: rays that enter a
+//! structure during a refit can hang the GPU.
 use std::ops::Deref;
 use std::sync::{Mutex, OnceLock};
 
 use wgpu::{AccelerationStructureFlags as Flags, Blas, BlasTriangleGeometrySizeDescriptor as Size};
 
-pub const SWITCHES: [&str; 2] = ["--refit-ray-bodies", "--no-refit-ray-bodies"];
+pub const SWITCHES: [&str; 4] =
+    ["--refit-ray-bodies", "--no-refit-ray-bodies", "--order-ray-structures", "--no-order-ray-structures"];
 const FULL_EVERY: u64 = 64;
 
 pub fn accepts(arg: &str) -> bool {
@@ -60,6 +65,26 @@ fn on() -> bool {
     *ON.get_or_init(|| requested(std::env::args()))
 }
 
+fn order_requested<S: AsRef<str>>(args: impl Iterator<Item = S>) -> bool {
+    args.fold(true, |on, arg| match arg.as_ref() {
+        "--order-ray-structures" => true,
+        "--no-order-ray-structures" => false,
+        _ => on,
+    })
+}
+
+/// Builds and ray passes run in order. The lab's `rt_order` changes it between frames.
+fn ordered() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    crate::lab::toggle_bool("rt_order", *ON.get_or_init(|| order_requested(std::env::args())))
+}
+
+/// Before a frame's first structure build.
+pub(crate) fn begin() {
+    #[cfg(target_vendor = "apple")]
+    wgpu_hal::metal::order_acceleration_structures(ordered());
+}
+
 /// Everything that decides a body's triangles: which vertices they join and
 /// in what order. Two builds from equal values may differ only in positions.
 pub(crate) type Mesh = [u32; 8];
@@ -91,7 +116,7 @@ impl Moving {
         if on() {
             let kept = self.built.lock().unwrap().replace(mesh) == Some(mesh);
             let due = turn.wrapping_add(self.phase) % FULL_EVERY == 0;
-            refit_next(&self.blas, kept && !due && crate::lab::toggle_bool("rt_refit", true));
+            refit_next(&self.blas, kept && !due && ordered() && crate::lab::toggle_bool("rt_refit", true));
         }
         &self.blas
     }
@@ -126,7 +151,7 @@ pub(crate) fn refits() -> u64 {
 }
 
 pub fn status() -> serde_json::Value {
-    serde_json::json!({ "requested": on(), "refits": refits() })
+    serde_json::json!({ "requested": on(), "refits": refits(), "ordered": ordered() })
 }
 
 #[cfg(test)]
@@ -142,6 +167,9 @@ mod tests {
         assert!(!on(&[]) && on(&["--refit-ray-bodies"]));
         assert!(!on(&["--refit-ray-bodies", "--no-refit-ray-bodies"]));
         assert!(SWITCHES.iter().all(|s| accepts(s)) && !accepts("--refit-ray"));
+        let order = |args: &[&str]| order_requested(args.iter());
+        assert!(order(&[]) && !order(&["--no-order-ray-structures"]));
+        assert!(order(&["--no-order-ray-structures", "--order-ray-structures"]));
     }
 
     const PROBE: &str = r#"

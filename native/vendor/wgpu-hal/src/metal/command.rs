@@ -52,7 +52,7 @@ impl Default for super::CommandState {
 ///
 /// Combines [`naga::ShaderStage`] and an encoder of the appropriate type for
 /// that stage.
-enum Encoder<'e> {
+pub(super) enum Encoder<'e> {
     Vertex(&'e ProtocolObject<dyn MTLRenderCommandEncoder>),
     Fragment(&'e ProtocolObject<dyn MTLRenderCommandEncoder>),
     Task(&'e ProtocolObject<dyn MTLRenderCommandEncoder>),
@@ -351,6 +351,10 @@ impl super::CommandEncoder {
                 self.state.acceleration_structure_builder =
                     cmd_buf.accelerationStructureCommandEncoder().to_owned();
             });
+            // Earth Online change: after the passes that read any structure, before the next.
+            if let Some(encoder) = &self.state.acceleration_structure_builder {
+                self.shared.structure_order.build(&self.shared.device, encoder);
+            }
         }
         self.state.acceleration_structure_builder.clone().unwrap()
     }
@@ -461,6 +465,8 @@ impl super::CommandEncoder {
                     let buffer = Some(unsafe { ptr.as_ref() });
                     let index = resource_indices.buffers as usize + index;
                     encoder.set_acceleration_structure(buffer, index);
+                    // Earth Online change: this pass reads the structures below it too.
+                    self.shared.structure_order.read(&self.shared.device, &encoder);
                 }
             }
         }
