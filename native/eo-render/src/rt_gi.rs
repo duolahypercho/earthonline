@@ -465,6 +465,9 @@ pub(crate) fn target(device: &wgpu::Device, label: &str, size: (u32, u32), forma
 }
 
 impl RtGi {
+    /// (`--lumen-hit-cache`) the cells that hold the light of ray hits.
+    pub(crate) fn hit_cells(&self) -> Option<&std::sync::Arc<lumen::hit_cache::Cells>> { self.hit_cells.as_ref() }
+
     pub(crate) fn invalidate_lumen_history(&self) {
         self.state.lock().unwrap().invalidate();
     }

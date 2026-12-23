@@ -1423,7 +1423,9 @@ const LX_BIT_REGIONAL: u32 = 1 << 8;
 /// once per frame on CPU in `LookGpu::update` so `ambient.wgsl` avoids per-pixel SH loads.
 /// Rows 24..26 carry the unified camera-local liquid simulation window and parameters.
 pub(crate) const LX_VSM: usize = 59;
-pub const LX_LEN: usize = LX_VSM + crate::virtual_shadow::TABLE_ROWS;
+/// (`--real-windows`) The kinds of window glass (glass_types.rs), after the sun tiles' table.
+const LX_GLASS: usize = LX_VSM + crate::virtual_shadow::TABLE_ROWS;
+pub const LX_LEN: usize = LX_GLASS + crate::glass_types::ROWS;
 /// Six rows of conservative bounds for active interior volumes.
 const LX_INTERIOR_BOUNDS: usize = 53;
 /// The existing sea field's origin and span in metres. Zero when the field is absent.
@@ -2853,6 +2855,10 @@ pub struct ShaderFeatures {
     /// `rt_reflect::traced_windows_from_args`). Compiled in only with the switch (no runtime
     /// gate): `ALL` and `NONE` leave it false, and no tier or look turns it on.
     pub traced_windows: bool,
+    /// (`--glass-detail`) The traced glass reflection meets the trees' real leaves and the walls'
+    /// relief (rt_reflect.wgsl `rr_leaf_hit`; `rt_reflect::glass_detail_from_args`). It needs the
+    /// leaves the traced sun shadow loads (`rt_leaf_shadows`).
+    pub glass_detail: bool,
     /// Share a mirror sample inside flat, distant panes only (`--adaptive-glass`).
     pub adaptive_glass: bool,
     /// (`--glass-reproject`, opt-in, acts with `--glass-rt`; `--no-glass-reproject`) The resolve's
@@ -3150,6 +3156,7 @@ impl ShaderFeatures {
         night_light: false,
         window_glass: false,
         traced_windows: false,
+        glass_detail: false,
         adaptive_glass: false,
         glass_reproject: false,
         car_rt: false,
@@ -3303,6 +3310,7 @@ impl ShaderFeatures {
         night_light: false,
         window_glass: false,
         traced_windows: false,
+        glass_detail: false,
         adaptive_glass: false,
         glass_reproject: false,
         car_rt: false,
@@ -3520,6 +3528,7 @@ impl ShaderFeatures {
             night_light: eo_sky::night::night_light(),
             window_glass: crate::hybrid_rooms::window_glass_from_args(),
             traced_windows: crate::rt_reflect::traced_windows_from_args(),
+            glass_detail: o.glass_rt && o.rt_shadows && o.rt_leaf_shadows && crate::rt_reflect::glass_detail_from_args(),
             adaptive_glass: o.glass_rt && crate::rt_reflect::adaptive_glass_from_args(),
             glass_reproject: o.glass_rt && crate::rt_reflect::glass_reproject_from_args(),
             car_rt: crate::agents::car_rt() && o.car_materials > 0,
@@ -3527,7 +3536,7 @@ impl ShaderFeatures {
             interior_volumes: o.interior_volumes,
             far_haze: o.far_haze,
             far_filter: o.far_filter,
-            pane_grid: o.pane_grid,
+            pane_grid: o.pane_grid || crate::rooms::real_windows_pane_grid(), // (`--real-windows` brings it)
             path_trace: o.lighting.path_trace,
             pt_restir_di: o.lighting.pt_restir_di,
             sharc: o.lighting.sharc,
@@ -4323,6 +4332,7 @@ fn sf_select_receiver(
         "WINDOW_GLASS_ALL" => f.window_glass,
         // (`--traced-windows`) the windows the traced glass reflection meets (rt_reflect.wgsl)
         "TRACED_WINDOWS" => f.traced_windows,
+        "GLASS_DETAIL" => f.glass_detail && f.rt_shadows && f.rt_leaf_shadows, // rt_scene.wgsl, rt_reflect.wgsl
         "ADAPTIVE_GLASS" => f.adaptive_glass,
         // (`--glass-reproject`, opt-in, with `--glass-rt`) the glass's history read where its reflection was (sky_resolve.wgsl)
         "GLASS_REPROJECT" => f.glass_reproject,
@@ -9325,6 +9335,9 @@ impl LookGpu {
         }
         // A missing page pass (including a cold frame) must see only cascades.
         u.lx[LX_VSM..].fill([0.; 4]);
+        if crate::rooms::real_windows() {
+            u.lx[LX_GLASS..].copy_from_slice(&crate::glass_types::rows());
+        }
         if let Some(maps) = self.virtual_maps.as_ref().filter(|_| !regional) {
             maps.update(cascades[0].view_proj, f.key_dir, cam.eye.to_array(), fwd.to_array(), copy_step,
                 self.options.shadow_slope_bias || self.options.z_stabilize);
@@ -12183,9 +12196,11 @@ mod window_daylight_tests {
 
     #[test]
     fn window_daylight_is_one_constant_and_validates() {
+        for real in [false, true] {
         let f = ShaderFeatures {
             hybrid_rooms: true,
             window_sunlight: true,
+            window_glass: true, // (`--real-windows` acts on its zones and film)
             glass_rt: true,
             rt_reflect: true,
             unified_reflect: true,
@@ -12201,13 +12216,16 @@ mod window_daylight_tests {
             ] {
                 assert!(src.contains("const SF_HYBRID_ROOMS: bool = true;") && src.contains("const SF_GLASS_RT: bool = true;"), "{name}: the paths the switch acts on");
                 assert!(src.contains("const RM_WIN_DAYLIGHT: bool = false;"), "{name}: off by default");
+                assert!(src.contains("const RM_REAL_WIN: bool = false;"), "{name}: real windows off by default");
                 let on = src.replacen("const RM_WIN_DAYLIGHT: bool = false;", "const RM_WIN_DAYLIGHT: bool = true;", 1);
+                let on = if real { on.replacen("const RM_REAL_WIN: bool = false;", "const RM_REAL_WIN: bool = true;", 1) } else { on };
                 let m = naga::front::wgsl::parse_str(&on).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&on)));
                 naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
                     .validate(&m)
                     .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&on)));
             }
         });
+        }
     }
 }
 

@@ -117,11 +117,14 @@ fn common(a: &Words, b: &Words) -> Words {
 
 /// Write the file, if there is one.
 pub(super) fn write() -> Result<(), String> {
+    // (one writer at a time in this process, and a file of its own beside other processes')
+    static WRITING: Mutex<()> = Mutex::new(());
+    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     // (the text is made under the lock, the file written without it)
     let Some((file, text)) = memory().as_ref().map(|m| (m.file.clone(), text(&m.lists))) else {
         return Ok(());
     };
-    let new = file.with_extension("new");
+    let new = file.with_extension(std::format!("{}.new", std::process::id()));
     file.parent()
         .map_or(Ok(()), std::fs::create_dir_all)
         .and_then(|()| std::fs::write(&new, text))

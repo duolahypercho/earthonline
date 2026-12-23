@@ -64,6 +64,11 @@ impl Order {
             .map(ProtocolObject::from_ref)
     }
 
+    /// Whether encoders that build structures run in the order they were made.
+    pub(super) fn keeps(&self, device: &ProtocolObject<dyn MTLDevice>) -> bool {
+        self.token(device).is_some()
+    }
+
     pub(super) fn build(
         &self,
         device: &ProtocolObject<dyn MTLDevice>,

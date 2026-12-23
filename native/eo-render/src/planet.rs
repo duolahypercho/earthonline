@@ -161,10 +161,11 @@ impl Scene {
     }
 }
 
-/// Only city glazing supplies the baked pane dimensions for rm_kit_pane.
+/// Only glazing with baked pane dimensions draws rm_kit_pane's rooms: the city's, and a region's
+/// with `--real-windows` (`Buildings::rooms`).
 /// Filter one frame's switches without mutating the parked city settings.
-pub(super) fn surface_flags(configured: u32, remote: bool) -> u32 {
-    if remote {
+pub(super) fn surface_flags(configured: u32, remote: bool, framed: bool) -> u32 {
+    if remote && !framed {
         configured & !crate::facade::RUN_ROOMS
     } else {
         configured
@@ -224,8 +225,9 @@ fn planet_glass_never_decodes_paint_as_room_dimensions() {
     use crate::facade::{RUN_AGE, RUN_FACADE_GLASS, RUN_ROOMS};
     let ordinary = RUN_AGE | RUN_FACADE_GLASS;
     for flags in [ordinary, ordinary | RUN_ROOMS] {
-        assert_eq!(surface_flags(flags, true), ordinary);
-        assert_eq!(surface_flags(flags, false), flags);
+        assert_eq!(surface_flags(flags, true, false), ordinary);
+        assert_eq!(surface_flags(flags, true, true), flags, "framed panes draw their rooms");
+        assert_eq!(surface_flags(flags, false, false), flags);
     }
 }
 

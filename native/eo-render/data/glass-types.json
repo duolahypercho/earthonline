@@ -1,0 +1,38 @@
+{
+  "schema": "eo-glass-types-v1",
+  "about": "One row per kind of window glass, everywhere on Earth. 'a' and 'b' are two real products; each building takes its own point between them. tv: share of daylight the glass lets through. reflect: share it mirrors back outside, seen head on. dirt: times the measured city film (rooms.rs RW_FILM). tint: colour of the light let through. Change a copy while the game runs: EO_LAB_GLASS_TYPES=<file>, or an A/B job's glass_types=<file>.",
+  "types": {
+    "home": {
+      "a": { "tv": 0.89, "reflect": 0.08, "source": "one 6 mm clear pane: Viracon 1/4 in clear, Tv 0.89; Fresnel for n 1.52" },
+      "b": { "tv": 0.78, "reflect": 0.14, "source": "clear double pane: Viracon 1 in insulating clear" },
+      "dirt": 1.0, "tint": [1.0, 1.0, 1.0]
+    },
+    "shop": {
+      "a": { "tv": 0.91, "reflect": 0.08, "source": "10 mm low-iron pane: Pilkington Optiwhite data sheet" },
+      "b": { "tv": 0.78, "reflect": 0.14, "source": "clear double pane: Viracon 1 in insulating clear" },
+      "dirt": 0.5, "tint": [1.0, 1.0, 1.0],
+      "note": "dirt 0.5 is an estimate: shop fronts are washed more often than upper windows"
+    },
+    "market": {
+      "a": { "tv": 0.91, "reflect": 0.08, "source": "10 mm low-iron pane: Pilkington Optiwhite data sheet" },
+      "b": { "tv": 0.91, "reflect": 0.08, "source": "the same pane" },
+      "dirt": 0.5, "tint": [1.0, 1.0, 1.0]
+    },
+    "office": {
+      "a": { "tv": 0.63, "reflect": 0.15, "source": "Viracon VE1-2M (triple unit)" },
+      "b": { "tv": 0.47, "reflect": 0.32, "source": "Viracon VRE1-54, 1 in insulating" },
+      "dirt": 1.0, "tint": [0.97, 1.0, 1.0],
+      "note": "tint is an estimate"
+    },
+    "office_tinted": {
+      "a": { "tv": 0.40, "reflect": 0.07, "source": "Solargray over clear, Tv from Vitro; reflectance worked out from the two panes" },
+      "b": { "tv": 0.30, "reflect": 0.07, "source": "estimate: dark tint with a solar film" },
+      "dirt": 1.0, "tint": [1.0, 1.0, 1.0]
+    },
+    "office_mirror": {
+      "a": { "tv": 0.46, "reflect": 0.36, "source": "Viracon VRE31-46, 1 in insulating" },
+      "b": { "tv": 0.25, "reflect": 0.36, "source": "estimate: 1970s-80s silver coating, Tv as rooms.rs pane_transmittance" },
+      "dirt": 1.0, "tint": [1.0, 1.0, 1.0]
+    }
+  }
+}
