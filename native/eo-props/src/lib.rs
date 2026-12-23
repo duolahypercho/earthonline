@@ -25,6 +25,7 @@
 
 pub mod arbor; // the in-repo street-tree generator (eo-app `--arbor`) and the SF species table (`--species-table`)
 pub mod auto_lod; // Priority 7 (`--auto-lod`): automated meshopt LOD chain builder & cache
+pub mod model_lods; // (`--model-lods`) coarser index ranges for Model meshes
 // (V0) the attachment check: leaf stalks against the drawn wood. Declared here, not in arbor/mod.rs,
 // so the arbor cook's key (which hashes mod.rs) does not change: the check only reads forms.
 #[path = "arbor/attach.rs"]
