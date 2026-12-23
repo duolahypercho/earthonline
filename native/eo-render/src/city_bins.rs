@@ -279,6 +279,8 @@ const LOOK_EVERY: u64 = 16;
 const SHARE: f32 = 0.002;
 /// Materials' shaders being built at a time.
 const AT_ONCE: usize = 4;
+/// (`--lamp-kinds`) The share of the city's pixels that is worth a second shader.
+const LAMP_SHARE: f32 = 0.02;
 
 /// Where a finished pipeline goes.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -287,6 +289,8 @@ enum Place {
     Bin(usize),
     /// (`--drop-replaced-light`) a list's old-light-only shader
     Old(usize),
+    /// (`--lamp-kinds`) a material's shader with the lamp loop of interior tubes
+    Lamps(u32),
 }
 
 type Built = (Place, anyhow::Result<RenderPipeline>);
@@ -310,6 +314,10 @@ struct Choice {
     failed: HashSet<u32>,
     /// (`--drop-replaced-light`) the lists' old-light-only shaders
     old: Vec<Option<RenderPipeline>>,
+    /// (`--lamp-kinds`) by place in `table`: the material's second shader, `None` while it is built.
+    lamps: HashMap<u32, Option<RenderPipeline>>,
+    /// Materials whose second shader did not build: they keep their first.
+    lampless: HashSet<u32>,
     /// Pixels a look, by place in `table`; half of each look's count stays for the next.
     weight: HashMap<u32, f32>,
     /// One record of each material class.
@@ -545,6 +553,8 @@ impl CityBins {
                 kept: HashMap::new(),
                 failed: HashSet::new(),
                 old: vec![None; old_light::NEAR_LISTS],
+                lamps: HashMap::new(),
+                lampless: HashSet::new(),
                 weight: HashMap::new(),
                 one,
                 sender,
@@ -652,9 +662,51 @@ impl CityBins {
         }
     }
 
+    /// (`--lamp-kinds`) The second shaders of the bins that have one, and a request for those
+    /// that are worth one: the light list holds interior tubes alone this frame.
+    fn lamp_bins(&self, c: &mut Choice, bins: &mut [(u64, RenderPipeline)]) {
+        let all: f32 = c.weight.values().sum();
+        for (at, pipeline) in bins {
+            let Some(key) = c.bins[*at as usize].as_ref().and_then(|b| b.key) else { continue };
+            match c.lamps.get(&key) {
+                Some(Some(own)) => *pipeline = own.clone(),
+                Some(None) => {}
+                None => {
+                    let worth = c.weight.get(&key).is_some_and(|w| *w > LAMP_SHARE * all);
+                    if worth && !c.lampless.contains(&key) && c.lamps.values().filter(|p| p.is_none()).count() < AT_ONCE {
+                        self.ask_lamps(c, key);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Asks for material `key`'s shader with the lamp loop of interior tubes.
+    fn ask_lamps(&self, c: &mut Choice, key: u32) {
+        let (list, kind, class, near) = self.parts(key);
+        let known = Known { kind: c.params.kinds[kind].wrapping_sub(1), record: c.one[class] };
+        let (recipe, materials, layout) = (self.recipe.clone(), self.materials.clone(), self.layout.clone());
+        let src = self.sources[list].clone().expect("a list the city has");
+        let (name, free) = (LISTS[list].name, LISTS[list].free);
+        let own = signature::source(&src, known, &materials);
+        let own = if near { old_light::near_source(&own, free) } else { Some(own) };
+        let Some(src) = own.and_then(|s| crate::lamp_kinds::source(&s)) else {
+            c.lampless.insert(key);
+            return;
+        };
+        let near = if near { "-near" } else { "" };
+        let label = format!("city-bin-{name}-{:x}-{}{near}-lamps", known.kind, known.record);
+        c.lamps.insert(key, None);
+        self.build(c, Place::Lamps(key), move |d| {
+            let module = pipeline_threads::module(d, Some(&crate::early_tests::label(&label, true)), &src);
+            bin_pipeline(d, &layout, &module, &label, &recipe.rt_targets)
+        });
+    }
+
     /// The frame's bins, or nothing while the city has to be drawn by class.
-    /// `classes`: the pipelines the frame would use.
-    pub(crate) fn begin(&self, queue: &wgpu::Queue, classes: Option<&ClassPipelines>, size: (u32, u32)) -> Option<Frame> {
+    /// `classes`: the pipelines the frame would use. `tubes`: (`--lamp-kinds`) the light list
+    /// holds interior tubes alone.
+    pub(crate) fn begin(&self, queue: &wgpu::Queue, classes: Option<&ClassPipelines>, size: (u32, u32), tubes: bool) -> Option<Frame> {
         if classes.is_none_or(|p| p.general != self.general) {
             return None;
         }
@@ -664,7 +716,10 @@ impl CityBins {
         if !(0..LISTS.len()).all(|i| self.sources[i].is_none() || ready(i).is_some()) {
             return None;
         }
-        let bins = (0..BINS).filter_map(|i| Some((i as u64, ready(i)?))).collect();
+        let mut bins: Vec<_> = (0..BINS).filter_map(|i| Some((i as u64, ready(i)?))).collect();
+        if tubes {
+            self.lamp_bins(&mut c, &mut bins);
+        }
         // near shaders only with every old-light shader that makes up for them
         let old = (0..old_light::NEAR_LISTS).all(|i| self.sources[i].is_none() || c.old[i].is_some());
         let near = self.old.is_some() && old && self.near.load(Ordering::Relaxed);
@@ -783,6 +838,12 @@ impl CityBins {
         let pipeline = match built {
             Ok(p) => p,
             Err(e) => {
+                if let Place::Lamps(key) = place {
+                    eprintln!("--lamp-kinds: a material's second shader did not build, it keeps its first: {e:#}");
+                    c.lamps.remove(&key);
+                    c.lampless.insert(key);
+                    return;
+                }
                 let Place::Bin(at) = place else {
                     match place {
                         Place::Old(list) => eprintln!("--drop-replaced-light: the old light of {} did not build, no triangle is near: {e:#}", LISTS[list].name),
@@ -808,6 +869,10 @@ impl CityBins {
             }
             Place::Faces(cuts) => {
                 c.faces[cuts] = Some(pipeline);
+                return;
+            }
+            Place::Lamps(key) => {
+                c.lamps.insert(key, Some(pipeline));
                 return;
             }
             Place::Bin(at) => at,
@@ -1041,6 +1106,9 @@ impl CityBins {
         serde_json::json!({
             "frames": self.frames.load(Ordering::Relaxed),
             "shaders": c.bins.iter().flatten().filter(|b| b.pipeline.is_some()).count(),
+            "lamp_shaders": c.lamps.values().filter(|p| p.is_some()).count(),
+            "lamp_building": c.lamps.values().filter(|p| p.is_none()).count(),
+            "lamp_failed": c.lampless.len(),
             "building": c.building() + c.faces.iter().filter(|p| p.is_none()).count(),
             "failed": c.failed.len(),
             "kinds": c.params.kinds.iter().filter(|k| **k != 0).count(),
