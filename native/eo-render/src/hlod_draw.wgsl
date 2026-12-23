@@ -885,7 +885,12 @@ fn hl_glass_sky(in: HlOut, n: vec3<f32>, v: vec3<f32>, cov: f32) -> vec3<f32> {
         f0 = (0.08 + 0.14 * h) * tint;
     }
     // The light rig already reflects the sky at its plain 0.04 (look_light, fss): add the rest.
-    let extra = glass_far_extra(f0, max(dot(n, v), 1e-3));
+    var extra = glass_far_extra(f0, max(dot(n, v), 1e-3));
+    if (RM_REAL_WIN && !(FL_TOWER && (in.flags & HL_TOWER) != 0u)) {
+        // down a street most far panes are seen at a slant: a home's glass at that angle (rooms.wgsl)
+        let nv = max(dot(n, v), 1e-3);
+        extra = vec3<f32>(max(rw_glass_at(RW_GT_HOME, in.group, nv).refl - glass_schlick(0.04, nv, 5.0), 0.0));
+    }
     let r = reflect(-v, n);
     let sky = hl_reflect_env(r); // the city below the horizon
     let env_i = look.ambient.w * look.env_class.y;

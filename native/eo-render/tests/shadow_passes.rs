@@ -211,6 +211,36 @@ fn merged_caster_passes_draw_the_same_depth_bytes() {
     assert!(distinct.len() > 8, "cascade 0 took {} states over {} frames", distinct.len(), apart.len());
 }
 
+/// (`--icb-draws`) The same script with the multi-draws through indirect command
+/// buffers: the agents' and the props' casters write the same bytes.
+#[cfg(target_vendor = "apple")]
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn indirect_command_draws_cast_the_same_depth_bytes() {
+    // before the device's first pipeline and sampler
+    wgpu_hal::metal::set_indirect_command_draws(true);
+    let ctx = ctx();
+    let paths = eo_data::DataPaths::discover().expect("repo data");
+    let agents = Library::load(&paths.repo_root, Some(&eo_assets::default_cache_dir())).expect("agent library");
+    let js = eo_props::JsProps::load().unwrap();
+    let ca = eo_data::CaStandards::load(&paths).unwrap();
+    let lens = ca.metric_key("signal-lens-size", "circularNewFaces").unwrap();
+    let props = PropLibrary::cook(&paths.repo_root, &js, lens).unwrap();
+    wgpu_hal::metal::set_indirect_command_draws_active(false);
+    let (looped, _) = run(&ctx, &agents, &props, false);
+    wgpu_hal::metal::set_indirect_command_draws_active(true);
+    let before = wgpu_hal::metal::indirect_command_draws();
+    let (commands, _) = run(&ctx, &agents, &props, false);
+    let ran = wgpu_hal::metal::indirect_command_draws() - before;
+    wgpu_hal::metal::set_indirect_command_draws(false);
+    eo_render::lab::set_toggles(None);
+    assert!(ran > 0, "no multi-draw went through a command buffer");
+    println!("{ran} multi-draws through command buffers over {} frames", commands.len());
+    for (k, (a, b)) in looped.iter().zip(&commands).enumerate() {
+        assert_eq!(a, b, "frame {k}: (hash, drawn texels) per layer");
+    }
+}
+
 /// What one more load and store of a 3072 x 3072 cascade costs on this GPU:
 /// the same draws in one pass and in three. A timing, printed; nothing asserted
 /// but that it ran.

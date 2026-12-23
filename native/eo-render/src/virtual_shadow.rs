@@ -475,6 +475,8 @@ impl Renderer {
             frame.reserve_c0(self.look.options.shadow_map, area, origin, &mut counts)
         }).unwrap_or_default();
         let source_epoch = maps.epoch.load(Ordering::Relaxed);
+        let keeping = self.shadow_casters.as_ref().filter(|_| crate::shadow_bounds::keep::on());
+        st.cache.keep = keeping.is_some();
         let mut plan = st.cache.plan(
             frame,
             source_epoch,
@@ -490,14 +492,30 @@ impl Renderer {
         let mut views = [[0f32; 64]; SLOTS];
         for page in &mut plan.pages {
             let i = page.slot;
-            if page.redraw {
+            let view = page.view(&frame, maps.tile);
+            let mut stale = page.redraw;
+            if let Some(b) = keeping {
+                // every input of the depth: the matrix and copy step's bits,
+                // the pipeline, and what the bounds' copy says would be drawn
+                let mut words = [0u32; 17];
+                for (w, v) in words.iter_mut().zip(view.as_flattened().iter().chain([&frame.copy_step])) {
+                    *w = v.to_bits();
+                }
+                let planes = self.look.shadow_cull_planes().0;
+                let mut b = b.lock().unwrap();
+                stale |= !b.page_unchanged(i, words, frame.sloped, &planes[..6]);
+                if stale {
+                    b.page_drawn(i, words, frame.sloped, &planes[..6]);
+                }
+            }
+            if stale {
                 st.generation[i] = serial;
             }
             page.redraw = st.confirmed[i] != st.generation[i];
             if page.redraw {
                 ticket.written[i] = st.generation[i];
             }
-            views[i][..16].copy_from_slice(&page.view(&frame, maps.tile).as_flattened()[..]);
+            views[i][..16].copy_from_slice(&view.as_flattened()[..]);
             views[i][16] = frame.copy_step;
             views[i][17] = u32::from(page.redraw) as f32;
         }
@@ -510,6 +528,13 @@ impl Renderer {
         );
         st.encoded = (!plan.pages.is_empty()).then(|| EncodedTable::new(serial, source_epoch, &plan));
         let redraws = plan.pages.iter().filter(|p| p.redraw).count();
+        if let Some(b) = &self.shadow_casters {
+            let mut b = b.lock().unwrap();
+            b.count_pages((plan.pages.len() - redraws) as u32, redraws as u32);
+            if keeping.is_none() {
+                b.forget_pages();
+            }
+        }
         let reason = if excluded.invalid {
             Some("invalid_c0_projection")
         } else if excluded.cells > 0 {

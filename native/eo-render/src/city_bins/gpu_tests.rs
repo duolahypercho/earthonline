@@ -23,7 +23,7 @@ const PLAIN: u32 = 7;
 const MAPPED: u32 = 8;
 const LANDMARK: u32 = 9;
 
-fn materials() -> Vec<GpuMaterial> {
+pub(crate) fn materials() -> Vec<GpuMaterial> {
     let of = |flags, layer, base: [f32; 3], params| GpuMaterial {
         base: [base[0], base[1], base[2], 1.0], params, layer, flags, ..GpuMaterial::vertex_colour()
     };
@@ -135,7 +135,7 @@ fn city() -> City {
     c
 }
 
-fn read(ctx: &GpuContext, texture: &wgpu::Texture, aspect: wgpu::TextureAspect) -> (Vec<u8>, usize) {
+pub(crate) fn read(ctx: &GpuContext, texture: &wgpu::Texture, aspect: wgpu::TextureAspect) -> (Vec<u8>, usize) {
     let bytes = texture.format().block_copy_size(Some(aspect)).unwrap();
     let row = (SIZE.0 * bytes).next_multiple_of(256);
     let b = ctx.device.create_buffer(&wgpu::BufferDescriptor {

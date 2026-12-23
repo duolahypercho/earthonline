@@ -463,6 +463,8 @@ features = [
     "MTLAccelerationStructureTypes",
     "MTLAccelerationStructureCommandEncoder",
     "MTLResidencySet",
+    "MTLIndirectCommandBuffer",
+    "MTLIndirectCommandEncoder",
 ]
 optional = true
 default-features = false

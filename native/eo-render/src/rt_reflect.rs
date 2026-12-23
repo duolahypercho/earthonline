@@ -1309,6 +1309,47 @@ fn furnace() {
         }
     }
 
+    /// (`--glass-detail`) The shader's own packing, through a ten-bit store: the traced mirror
+    /// turns by a sixth of what the plain store turned it, and a plain reader still gets the normal.
+    #[test]
+    fn a_pane_normal_keeps_its_mirror_still_gpu() {
+        let common = crate::look::with_shader_features(crate::look::ShaderFeatures { glass_detail: true, ..crate::look::ShaderFeatures::NONE },
+            || crate::look::sf_select(crate::wgsl!("look_common.wgsl")));
+        let start = common.find("const LK_PANE_TOP").unwrap();
+        let body = &common[start..start + common[start..].find("return normalize(q);\n}\n").unwrap() + 23];
+        let src = String::from(r#"
+@group(0) @binding(0) var<storage,read_write> results: array<vec4f>;
+fn store(e: vec3f) -> vec3f { return floor(e * 1023.0 + 0.5) / 1023.0; }
+fn turn(a: vec3f, b: vec3f) -> f32 { return 2.0 * degrees(length(a - b)); }
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) gid: vec3u) {
+    var sum = vec2f(0.0);
+    var most = vec2f(0.0);
+    for (var i = 0u; i < 512u; i++) {
+        // row 0 all round and near upright (a street's panes), row 1 any way, row 2 along the diagonals
+        let k = f32(gid.x * 512u + i);
+        let a = select(k * 2.3999632, 0.7853982 + 1.5707963 * f32(i & 3u) + (k / 65536.0 - 0.5) * 0.01, gid.y == 2u);
+        let y = select((fract(k * 0.7548777) - 0.5) * 0.03, fract(k * 0.7548777) * 2.0 - 1.0, gid.y == 1u);
+        let h = sqrt(1.0 - y * y);
+        let n = vec3f(h * cos(a), y, h * sin(a));
+        let e = store(lk_pane_pack(n));
+        let was = turn(n, normalize(store(n * 0.5 + 0.5) * 2.0 - 1.0));
+        let now = turn(n, lk_pane_unpack(e));
+        let plain = turn(n, normalize(e * 2.0 - 1.0));
+        sum += vec2f(was, now);
+        most = max(most, vec2f(now, plain));
+    }
+    results[2u * (gid.y * 64u + gid.x)] = vec4f(sum / 512.0, most);
+}
+"#) + body;
+        crate::cache_visibility_test::validate(&src);
+        let Some(rows) = crate::metal_energy_tests::read_grid(src, 64, 3) else { return };
+        for (i, r) in rows.iter().enumerate() {
+            assert!(r[1] < 0.02 && r[1] * 4.0 < r[0] && r[2] < 0.04, "group {i}: mean was {} now {}, most {} degrees", r[0], r[1], r[2]);
+            assert!(r[3] < 0.8, "group {i}: a plain reader is {} degrees out", r[3]);
+        }
+    }
+
     #[test]
     fn hybrid_reflect_validates_and_strips_cleanly_when_off() {
         let base_f = crate::look::ShaderFeatures {

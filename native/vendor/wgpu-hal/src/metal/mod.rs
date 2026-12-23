@@ -34,6 +34,15 @@ mod early_tests;
 mod layer_output;
 // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): what every pass reads and writes.
 mod hazard_log;
+// Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md).
+mod indirect_commands;
+// Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): the residency sets kept between submits.
+mod residency_kept;
+pub use residency_kept::{KeptSets, KEEP as KEPT_SET_LOOKUPS};
+pub use indirect_commands::{
+    indirect_command_draws, set_indirect_command_draws, set_indirect_command_draws_active,
+    set_indirect_command_ray_draws,
+};
 // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): pipelines built on worker threads.
 mod pipeline_dump;
 mod pipeline_reuse;
@@ -72,7 +81,7 @@ use objc2_metal::{
     MTLAccelerationStructure, MTLAccelerationStructureCommandEncoder, MTLArgumentBuffersTier,
     MTLBlitCommandEncoder, MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandQueue,
     MTLComputeCommandEncoder, MTLComputePipelineState, MTLCounterSampleBuffer, MTLCullMode,
-    MTLDepthClipMode, MTLDepthStencilState, MTLDevice, MTLDrawable, MTLIndexType,
+    MTLDepthClipMode, MTLDepthStencilState, MTLDevice, MTLDrawable, MTLEvent, MTLIndexType,
     MTLLanguageVersion, MTLLibrary, MTLPrimitiveType, MTLReadWriteTextureTier,
     MTLRenderCommandEncoder, MTLRenderPipelineState, MTLRenderStages, MTLResource,
     MTLResourceUsage, MTLSamplerState, MTLSharedEvent, MTLSize, MTLTexture, MTLTextureType,
@@ -431,6 +440,8 @@ struct AdapterShared {
     structure_order: structure_order::Order,
     /// Earth Online change: see `parallel_builds.rs`.
     scratch_ring: parallel_builds::Ring,
+    /// Earth Online change: `indirect_commands`' kernels and command buffers.
+    indirect: Arc<indirect_commands::Shared>,
 }
 
 #[cfg(send_sync)]
@@ -456,6 +467,7 @@ impl AdapterShared {
             kept: Default::default(),
             structure_order: Default::default(),
             scratch_ring: Default::default(),
+            indirect: Default::default(),
         }
     }
 
@@ -518,6 +530,7 @@ impl Queue {
                 pending_waits: Mutex::new(Vec::new()),
                 pending_signals: Mutex::new(Vec::new()),
                 relay: OnceLock::new(),
+                residency: Default::default(),
             }),
             timestamp_period,
         }
@@ -663,6 +676,26 @@ pub struct QueueShared {
     pending_waits: PendingEvents,
     pending_signals: PendingEvents,
     relay: OnceLock<Relay>,
+    /// Earth Online change: see `set_keep_residency_set`.
+    residency: Mutex<residency_kept::KeptSets<KeptSet>>,
+}
+
+/// Earth Online change: a committed residency set and what is in it.
+pub(super) struct KeptSet {
+    set: Retained<ProtocolObject<dyn objc2_metal::MTLResidencySet>>,
+    /// Held so that the set's members live as long as it does.
+    _structures: Vec<Retained<ProtocolObject<dyn MTLAccelerationStructure>>>,
+}
+
+// SAFETY: a committed Metal residency set is only used, never changed, and Metal's objects may
+// be retained and released from any thread.
+unsafe impl Send for KeptSet {}
+unsafe impl Sync for KeptSet {}
+
+impl fmt::Debug for KeptSet {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("KeptSet")
+    }
 }
 
 #[derive(Debug)]
@@ -777,8 +810,10 @@ impl crate::Queue for Queue {
                     fence_sync.1.notify_all();
                 });
 
-                let raw = match command_buffers.last() {
-                    Some(&cmd_buf) => cmd_buf.raw.clone(),
+                // Earth Online change: the last buffer that exists carries the fence.
+                let last = command_buffers.iter().rev().find_map(|b| b.raw.as_ref());
+                let raw = match last {
+                    Some(raw) => raw.clone(),
                     None => {
                         // We do not bother adjusting `command_buffer_created_not_submitted`
                         // because we immediately commit this buffer.
@@ -788,7 +823,11 @@ impl crate::Queue for Queue {
                             .ok_or(crate::DeviceError::Lost)?
                     }
                 };
-                raw.setLabel(Some(ns_string!("(wgpu internal) Signal")));
+                // Earth Online change: when the submit's last buffer was left unmade the
+                // signal goes on an earlier one, which keeps its pass's label (stuck.rs).
+                if command_buffers.last().is_none_or(|b| b.raw.is_some()) || raw.label().is_none() {
+                    raw.setLabel(Some(ns_string!("(wgpu internal) Signal")));
+                }
                 unsafe { raw.addCompletedHandler(block2::RcBlock::as_ptr(&block)) };
 
                 signal_fence.maintain();
@@ -811,7 +850,7 @@ impl crate::Queue for Queue {
                 }
 
                 // only return an extra one if it's extra
-                match command_buffers.last() {
+                match last {
                     Some(_) => None,
                     None => Some(raw),
                 }
@@ -820,12 +859,26 @@ impl crate::Queue for Queue {
             // Earth Online change: observe the buffers before commit.
             hazard_log::submitted(command_buffers.iter().map(|b| &b.hazards));
             for cmd_buffer in command_buffers {
-                #[cfg(target_os = "macos")]
-                frame_timing::observe(&cmd_buffer.raw, true);
-                stuck::watch(&cmd_buffer.raw);
                 settled::submitted(&cmd_buffer.settled);
-                cmd_buffer.raw.commit();
-                // One command buffer per `end_encoding` call moves from the
+                // Earth Online change: one left unmade was counted out in `end_encoding`.
+                let Some(raw) = cmd_buffer.raw.as_ref() else {
+                    continue;
+                };
+                // Earth Online change: the pass's indirect commands are encoded first.
+                if let Some(prelude) = &cmd_buffer.prelude {
+                    #[cfg(target_os = "macos")]
+                    frame_timing::observe(prelude, true);
+                    stuck::watch(prelude);
+                    prelude.commit();
+                    self.shared
+                        .command_buffer_created_not_submitted
+                        .fetch_sub(1, atomic::Ordering::AcqRel);
+                }
+                #[cfg(target_os = "macos")]
+                frame_timing::observe(raw, true);
+                stuck::watch(raw);
+                raw.commit();
+                // One command buffer per Metal buffer made moves from the
                 // "created but not yet submitted" bucket into the submitted
                 // set, so update the counter.
                 let previous = self
@@ -837,7 +890,9 @@ impl crate::Queue for Queue {
 
             if let Some(raw) = extra_command_buffer {
                 #[cfg(target_os = "macos")]
-                frame_timing::observe(&raw, false);
+                // With every buffer of the submit left unmade, this one stands for the
+                // caller's work.
+                frame_timing::observe(&raw, !command_buffers.is_empty());
                 raw.commit();
             }
             Ok(())
@@ -1268,6 +1323,35 @@ static LOOP_GUARDS: atomic::AtomicBool = atomic::AtomicBool::new(true);
 pub fn set_loop_guards(on: bool) {
     LOOP_GUARDS.store(on, atomic::Ordering::Relaxed);
 }
+/// Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): whether an encoding's
+/// Metal command buffer waits for a command that needs it.
+static LAZY_COMMAND_BUFFERS: atomic::AtomicBool = atomic::AtomicBool::new(false);
+/// Make (true) each Metal command buffer at its first command, so an encoding with none,
+/// as wgpu's barrier-only "Pre Pass" is on Metal, is never made or committed. The other
+/// buffers hold the same commands and are committed in the same order. Read at
+/// `begin_encoding`, so it can change between any two.
+pub fn set_lazy_command_buffers(on: bool) {
+    LAZY_COMMAND_BUFFERS.store(on, atomic::Ordering::Relaxed);
+}
+/// Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): whether the residency set of the
+/// ray structures is kept while their list is the same.
+static KEEP_RESIDENCY_SET: atomic::AtomicBool = atomic::AtomicBool::new(false);
+static RESIDENCY_SETS_MADE: atomic::AtomicU64 = atomic::AtomicU64::new(0);
+/// Keep (true) the residency set of the ray structures until their list changes, in place of a
+/// new one at every submit. Can change between any two submits.
+pub fn set_keep_residency_set(on: bool) {
+    KEEP_RESIDENCY_SET.store(on, atomic::Ordering::Relaxed);
+}
+fn keep_residency_set() -> bool {
+    KEEP_RESIDENCY_SET.load(atomic::Ordering::Relaxed)
+}
+/// The residency sets made for ray structures since the start.
+pub fn residency_sets_made() -> u64 {
+    RESIDENCY_SETS_MADE.load(atomic::Ordering::Relaxed)
+}
+fn lazy_command_buffers() -> bool {
+    LAZY_COMMAND_BUFFERS.load(atomic::Ordering::Relaxed)
+}
 /// Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): whether `PREFER_FAST_TRACE`
 /// reaches Metal, which wgpu leaves out.
 static FAST_TRACE: atomic::AtomicBool = atomic::AtomicBool::new(false);
@@ -1414,6 +1498,8 @@ pub struct BuiltRenderPipeline {
     /// Earth Online change: the vertex buffers' strides, for `indirect_check.rs`.
     vertex_steps: Arc<[indirect_check::VertexStep]>,
     raw: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    /// Earth Online change: the build for `indirect_commands`.
+    indirect: Option<Arc<indirect_commands::IndirectPipeline>>,
     vs_info: Option<PipelineStageInfo>,
     fs_info: Option<PipelineStageInfo>,
     ts_info: Option<PipelineStageInfo>,
@@ -1599,6 +1685,16 @@ struct CommandState {
     settled: settled::Picker,
     /// Earth Online change: what the passes use (`hazard_log.rs`).
     hazards: hazard_log::Recorder,
+    /// Earth Online change: the pipeline the render pass has set, if it has an
+    /// indirect build (with that pipeline's direct state, set again after).
+    indirect_pipeline: Option<(
+        Arc<indirect_commands::IndirectPipeline>,
+        Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    )>,
+    indirect: indirect_commands::Pass,
+    /// Earth Online change: a settled variant is set in place of the pipeline
+    /// `indirect_pipeline` belongs to.
+    indirect_varied: bool,
 }
 
 // Any state in this struct that may be dirty after an abandoned encoding must
@@ -1607,6 +1703,12 @@ pub struct CommandEncoder {
     shared: Arc<AdapterShared>,
     queue_shared: Arc<QueueShared>,
     raw_cmd_buf: Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>>,
+    /// Earth Online change: an encoding is open and its command buffer is not made yet
+    /// (`set_lazy_command_buffers`), with the label to give it.
+    deferred: bool,
+    deferred_label: Option<String>,
+    /// Earth Online change: see `order_timestamp_resolve`.
+    resolve_events: Vec<Retained<ProtocolObject<dyn MTLEvent>>>,
     state: CommandState,
     temp: Temp,
     counters: Arc<wgt::HalCounters>,
@@ -1625,7 +1727,12 @@ unsafe impl Sync for CommandEncoder {}
 
 #[derive(Debug)]
 pub struct CommandBuffer {
-    raw: Retained<ProtocolObject<dyn MTLCommandBuffer>>,
+    /// Earth Online change: None for an encoding that made no Metal buffer.
+    raw: Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>>,
+    /// Earth Online change: committed just before `raw` (`indirect_commands`).
+    prelude: Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>>,
+    /// Earth Online change: the residency set this submission uses (`set_keep_residency_set`).
+    kept: OnceLock<Arc<KeptSet>>,
     queue_shared: Arc<QueueShared>,
     /// Earth Online change: for `settled::submitted`.
     settled: settled::Taken,

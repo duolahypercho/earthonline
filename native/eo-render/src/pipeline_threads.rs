@@ -75,6 +75,64 @@ pub fn trusted_loops() -> bool {
     TRUSTED_LOOPS.load(Ordering::Relaxed)
 }
 
+/// `--lazy-command-buffers`: each Metal command buffer is made at its first command, so
+/// the empty buffer wgpu keeps for every pass's barriers is never made or committed. The
+/// GPU gets the same commands in the same order. `--no-lazy-command-buffers` makes every
+/// buffer. Lab toggle `lazy_command_buffers`.
+pub const COMMAND_BUFFER_SWITCHES: [&str; 4] = ["--lazy-command-buffers", "--no-lazy-command-buffers", "--keep-residency-set", "--no-keep-residency-set"];
+/// `--keep-residency-set`: the residency set of the ray structures is made again only when
+/// their list changes, not at every submit. Lab toggle `keep_residency_set`.
+static KEEP_RESIDENCY_SET: AtomicBool = AtomicBool::new(false);
+
+/// The switch, for the submits after this call.
+pub fn set_keep_residency_set(on: bool) {
+    KEEP_RESIDENCY_SET.store(on, Ordering::Relaxed);
+    #[cfg(target_vendor = "apple")]
+    wgpu_hal::metal::set_keep_residency_set(on);
+}
+
+/// Whether the set is kept: the switch, or the lab's toggle.
+pub fn keep_residency_set() -> bool {
+    let on = KEEP_RESIDENCY_SET.load(Ordering::Relaxed);
+    if crate::lab::enabled() { crate::lab::toggle_bool("keep_residency_set", on) } else { on }
+}
+
+static LAZY_COMMAND_BUFFERS: AtomicBool = AtomicBool::new(false);
+
+/// Takes one of [`COMMAND_BUFFER_SWITCHES`]; false for any other argument.
+pub fn command_buffer_switch(arg: &str) -> bool {
+    match arg {
+        "--lazy-command-buffers" => set_lazy_command_buffers(true),
+        "--no-lazy-command-buffers" => set_lazy_command_buffers(false),
+        "--keep-residency-set" => set_keep_residency_set(true),
+        "--no-keep-residency-set" => set_keep_residency_set(false),
+        _ => return false,
+    }
+    true
+}
+
+/// The switch, for the encodings begun after this call.
+pub fn set_lazy_command_buffers(on: bool) {
+    LAZY_COMMAND_BUFFERS.store(on, Ordering::Relaxed);
+    #[cfg(target_vendor = "apple")]
+    wgpu_hal::metal::set_lazy_command_buffers(on);
+}
+
+/// Whether command buffers wait for their first command: the switch, or the lab's toggle.
+pub fn lazy_command_buffers() -> bool {
+    let on = LAZY_COMMAND_BUFFERS.load(Ordering::Relaxed);
+    if crate::lab::enabled() { crate::lab::toggle_bool("lazy_command_buffers", on) } else { on }
+}
+
+/// (the lab, once a frame) Put the toggle in force. A normal run keeps the switch.
+pub(crate) fn apply_command_buffer_toggle() {
+    #[cfg(target_vendor = "apple")]
+    if crate::lab::enabled() {
+        wgpu_hal::metal::set_lazy_command_buffers(lazy_command_buffers());
+        wgpu_hal::metal::set_keep_residency_set(keep_residency_set());
+    }
+}
+
 /// `--fast-ray-structures`: the acceleration structures the renderer marks for fast rays are
 /// built for them on Metal too (macOS 26 and later). They cost more to build and hold the
 /// same triangles, so a ray meets the same surface. `--no-fast-ray-structures` keeps Metal's

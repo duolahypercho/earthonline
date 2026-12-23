@@ -90,9 +90,40 @@ mod tests {
     }
 
     #[test]
+    fn a_pane_seen_at_a_slant_mirrors_more_and_never_makes_light() {
+        let wgsl = include_str!("rooms.wgsl");
+        let k = |name: &str| -> [f64; 4] {
+            let at = wgsl.find(&format!("const {name}: vec4<f32> = vec4<f32>(")).expect(name);
+            let v = &wgsl[at..][wgsl[at..].find("= vec4<f32>(").unwrap() + 12..];
+            let v: Vec<f64> = v[..v.find(')').unwrap()].split(',').map(|x| x.trim().parse().unwrap()).collect();
+            v.try_into().unwrap()
+        };
+        let at = |k: [f64; 4], c: f64| (1..=4).map(|i| k[i - 1] * c.powi(i as i32)).sum::<f64>();
+        // each kind's lightest and heaviest product, on the curves `rw_glass_at` gives it
+        for (kind, curves) in [("home", "AE"), ("shop", "AE"), ("market", "AA"), ("office", "FH"), ("office_tinted", "II"), ("office_mirror", "HH")] {
+            let row = built_in()[2 * TYPES.iter().position(|t| *t == kind).unwrap()];
+            for (i, c) in curves.chars().enumerate() {
+                let (t, r) = (k(&format!("RW_T{c}")), k(&format!("RW_R{c}")));
+                let (tv, r0) = (row[i] as f64, row[2 + i] as f64);
+                let mut last = r0;
+                for deg in 0..=88 {
+                    let cos = (deg as f64).to_radians().cos();
+                    let rise = (1.0 + at(r, cos) - at(t, cos)).clamp(0.0, 1.0);
+                    let refl = r0 + (1.0 - r0) * rise;
+                    let pass = tv * at(t, cos) / at(t, 1.0);
+                    assert!(pass > 0.0 && pass + refl <= 1.02, "{kind} {c} at {deg}: {pass} + {refl}");
+                    assert!(refl > last - 0.012, "{kind} {c} at {deg}: {refl} after {last}");
+                    last = refl;
+                }
+                assert!(last > 0.8, "{kind} {c}: nearly edge-on a pane is a mirror, not {last}");
+            }
+        }
+    }
+
+    #[test]
     fn impossible_glass_and_missing_sources_are_refused() {
         assert!(parse(&TEXT.replacen("0.89", "0.95", 1)).unwrap_err().to_string().contains("home"));
-        assert!(parse(&TEXT.replacen("the same pane", " ", 1)).unwrap_err().root_cause().to_string().contains("no source"));
+        assert!(parse(&TEXT.replacen("anti-reflective shop glass: SCHOTT AMIRAN", " ", 1)).unwrap_err().root_cause().to_string().contains("no source"));
         assert!(parse(&TEXT.replacen("\"office\":", "\"offices\":", 1)).is_err());
     }
 }

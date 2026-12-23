@@ -102,6 +102,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
         "car_receiver_ready": agents.car_receiver_ready(),
         "people_receiver_ready": agents.people_receiver_ready(),
         "people_receiver_slots": agents.people_receiver_slots(),
+        "receivers_by_kind": agents.receivers_by_kind(),
         "player_trace_sample": (renderer.planet_scene().is_none() && agents.enabled() && renderer.trace_camera_supported())
             .then(|| agents.player_trace_sample()).flatten(),
         "metahuman_actor": portrait_status(renderer, agents)
@@ -173,6 +174,20 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     });
     // added here: one more row in the literal passes `json!`'s recursion limit
     status["shadow_draw_bounds"] = renderer.shadow_draw_bounds_status();
+    // added only when asked for (and one more key is past what `json!` expands)
+    if renderer.view_rt_scene().is_some() {
+        status["indoor_lamp_table"] = eo_render::rt_scene::lamp_table::status();
+    }
+    if let Some(counts) = renderer.city_counts_status() {
+        status["city_counts"] = counts;
+    }
+    if let Some(clusters) = renderer.city_clusters_status() {
+        status["city_clusters"] = clusters;
+    }
+    // (apart: json! above is at its recursion limit)
+    status["lazy_command_buffers"] = json!(eo_render::pipeline_threads::lazy_command_buffers());
+    status["keep_sun_pages"] = renderer.keep_sun_pages_status();
+    status["keep_residency_set"] = json!(eo_render::pipeline_threads::keep_residency_set());
     status
 }
 
@@ -224,16 +239,22 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--rest-far-last".into(), "--no-rest-far-last".into()));
     registered.insert(("--city-depth-first".into(), "--no-city-depth-first".into()));
     registered.insert(("--city-bins".into(), "--no-city-bins".into()));
+    registered.insert(("--city-counts".into(), "--no-city-counts".into()));
+    registered.insert(("--city-clusters".into(), "--no-city-clusters".into()));
     registered.insert(("--glass-by-material".into(), "--no-glass-by-material".into()));
+    registered.insert(("--agent-shaders-by-kind".into(), "--no-agent-shaders-by-kind".into()));
     registered.insert(("--receivers-first".into(), "--no-receivers-first".into()));
     registered.insert(("--agents-depth-first".into(), "--no-agents-depth-first".into()));
     registered.insert(("--shadow-draw-bounds".into(), "--no-shadow-draw-bounds".into()));
+    registered.insert(("--keep-sun-pages".into(), "--no-keep-sun-pages".into()));
     registered.insert(("--light-field-link-history".into(), "--no-light-field-link-history".into()));
     registered.insert(("--local-ray-structures".into(), "--no-local-ray-structures".into()));
     registered.insert(("--refit-ray-bodies".into(), "--no-refit-ray-bodies".into()));
     registered.insert(("--order-ray-structures".into(), "--no-order-ray-structures".into()));
     registered.insert(("--rays-in-turn".into(), "--no-rays-in-turn".into()));
     registered.insert(("--parallel-ray-builds".into(), "--no-parallel-ray-builds".into()));
+    registered.insert(("--refit-ray-scene".into(), "--no-refit-ray-scene".into()));
+    registered.insert(("--indoor-lamp-table".into(), "--no-indoor-lamp-table".into()));
     registered.insert(("--merge-caster-passes".into(), "--no-merge-caster-passes".into()));
     registered.insert(("--settled-uniforms".into(), "--no-settled-uniforms".into()));
     registered.insert(("--indirect-validation".into(), "--no-indirect-validation".into()));
@@ -248,6 +269,11 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--strand-record-early".into(), "--no-strand-record-early".into()));
     registered.insert(("--strand-spread".into(), "--no-strand-spread".into()));
     registered.insert(("--virtual-texturing-cache".into(), "--no-virtual-texturing-cache".into()));
+    registered.insert(("--lazy-command-buffers".into(), "--no-lazy-command-buffers".into()));
+    registered.insert(("--keep-residency-set".into(), "--no-keep-residency-set".into()));
+    for [on, off] in [eo_render::icb_draws::SWITCHES, eo_render::icb_draws::RAY_SWITCHES] {
+        registered.insert((on.into(), off.into()));
+    }
     registered.extend(lumen::pairs().map(|[on, off]| (on.to_owned(), off.to_owned())));
     let mut options = serde_json::Map::new();
     let booleans = LOOK_OPTIONS.iter().map(|(name, get)| (*name, get(&look), None));
