@@ -429,8 +429,8 @@ impl ShadowBounds {
 
 /// The meshes a street-prop cascade list can name (module doc).
 pub struct PropCasters {
-    /// per model: meshes (the four of `GpuPropModel`), cascades, plant flag.
-    models: Vec<([u32; 4], u32, bool)>,
+    /// per model: meshes and cast words of `GpuPropModel`.
+    models: Vec<([u32; 4], [u32; 4])>,
     /// per mesh whether it has an opaque and a cut part (all true where records are rewritten).
     parts: Vec<[bool; 2]>,
     seen: Vec<bool>,
@@ -445,9 +445,9 @@ const INSTANCE_BYTES: u64 = 48;
 const MODEL_AT: u64 = 28;
 
 impl PropCasters {
-    /// `models`: (meshes, casts.x, casts.y); `parts`: per mesh (count > 0, cut_count > 0).
-    pub fn new(models: impl IntoIterator<Item = ([u32; 4], u32, u32)>, parts: Vec<[bool; 2]>) -> Self {
-        let models: Vec<_> = models.into_iter().map(|(m, x, y)| (m, x, y & 3 == 1)).collect();
+    /// `models`: (meshes, cast); `parts`: per mesh (count > 0, cut_count > 0).
+    pub fn new(models: impl IntoIterator<Item = ([u32; 4], [u32; 4])>, parts: Vec<[bool; 2]>) -> Self {
+        let models: Vec<_> = models.into_iter().collect();
         Self { seen: vec![false; models.len()], models, parts, any: false, caps: None, saved: 0 }
     }
 
@@ -483,8 +483,8 @@ impl PropCasters {
         let mut caps = [[0; 2]; 3];
         for (c, cap) in caps.iter_mut().enumerate() {
             let mut used = vec![false; self.parts.len()];
-            for (_, (meshes, casts, plant)) in self.models.iter().enumerate().filter(|(i, _)| self.any || self.seen[*i]) {
-                if !(c < *casts as usize || (c == 0 && *plant)) {
+            for (_, (meshes, cast)) in self.models.iter().enumerate().filter(|(i, _)| self.any || self.seen[*i]) {
+                if !(c < cast[0] as usize || (c == 0 && cast[1] & 3 == 1)) {
                     continue;
                 }
                 let mut mark = |m: u32| {
@@ -495,8 +495,15 @@ impl PropCasters {
                 if c == 0 {
                     meshes.iter().for_each(|&m| mark(m));
                 } else {
-                    // the outer cascades draw level 2, or the nearest one below it (`pr_mesh_at`).
-                    mark((0..3).rev().map(|l| meshes[l]).find(|&m| m != u32::MAX).unwrap_or(u32::MAX));
+                    // a level's mesh, or the nearest one below it (`pr_mesh_at`)
+                    let at = |level: usize| (0..=level).rev().map(|l| meshes[l]).find(|&m| m != u32::MAX).unwrap_or(u32::MAX);
+                    // the outer cascades draw level 2; a street tree (a camera
+                    // end, `cast.z`) may draw level 1 into the second
+                    // (`--tree-shadow-detail`), whether or not it is on
+                    mark(at(2));
+                    if c == 1 && cast[2] != 0 {
+                        mark(at(1));
+                    }
                 }
             }
             for (part, n) in cap.iter_mut().enumerate() {

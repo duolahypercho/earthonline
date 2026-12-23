@@ -603,6 +603,9 @@ impl Renderer {
         } else {
             lighting::empty_span(enc, ts, lighting::Q_VSM_CULL, "sun pages cached");
         }
+        // (`--posed-page-cull`) each page's own prop lists, from cascade 0's
+        let pages = plan.pages.iter().fold(0u32, |m, p| m | 1 << p.slot);
+        let own_lists = self.props.get().is_some_and(|p| p.encode_page_cull(self.gpu_device(), &self.queue, enc, self.look.shadow_view_buffer(), pages));
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("virtual sun pages"),
             color_attachments: &[],
@@ -642,7 +645,11 @@ impl Renderer {
                         a.draw_shadow_view(&mut pass, 0, view, &self.look);
                     }
                     if let Some(p) = self.props.get() {
-                        p.draw_shadow_view(&mut pass, 0, view, &self.look);
+                        if own_lists {
+                            p.draw_page_shadow(&mut pass, page.slot, view, &self.look);
+                        } else {
+                            p.draw_shadow_view(&mut pass, 0, view, &self.look);
+                        }
                     }
                 } else {
                     self.look

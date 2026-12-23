@@ -252,6 +252,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--agents-depth-first".into(), "--no-agents-depth-first".into()));
     registered.insert(("--shadow-draw-bounds".into(), "--no-shadow-draw-bounds".into()));
     registered.insert(("--keep-sun-pages".into(), "--no-keep-sun-pages".into()));
+    registered.insert(("--posed-page-cull".into(), "--no-posed-page-cull".into()));
     registered.insert(("--light-field-link-history".into(), "--no-light-field-link-history".into()));
     registered.insert(("--local-ray-structures".into(), "--no-local-ray-structures".into()));
     registered.insert(("--refit-ray-bodies".into(), "--no-refit-ray-bodies".into()));
