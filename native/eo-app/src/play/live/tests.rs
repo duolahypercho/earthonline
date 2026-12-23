@@ -1091,6 +1091,7 @@ fn plant_scene() -> Scene {
         asset: asset.into(),
         label: asset.into(),
         model,
+        unit: [1.0; 3],
         height_m,
         crown_m: [1.0, 1.0],
         far_picture: false,
@@ -1148,6 +1149,51 @@ fn a_placed_plant_takes_its_height_and_stands_in_its_pot() {
     hidden["hidden"] = json!(true);
     s.apply("a", &s.revision(), &set("object.pot", hidden)).unwrap();
     assert_eq!(s.placements(|_| false).len(), 1);
+}
+
+/// The panel's steps keep a plant with a set height, or in a pot, one the editor takes.
+#[test]
+fn the_panels_steps_suit_a_sized_and_a_potted_plant() {
+    let mut s = plant_scene();
+    s.apply("a", &s.revision(), &set("object.pot", json!({"asset":"planter/glazed-pot","position":[0,0,0]}))).unwrap();
+    let mut o: editor::Object = serde_json::from_value(json!({"asset":"plant/street-oak","on":"pot","position":[0,0,0],"height_m":2})).unwrap();
+    o.grow(0.1, &s.catalog);
+    assert!((o.height_m.unwrap() - 2.8).abs() < 1e-5 && o.scale == 1.);
+    for _ in 0..200 {
+        o.grow(-0.1, &s.catalog);
+        for axis in 0..3 {
+            o.nudge(axis, 0.25, &s);
+        }
+        s.apply("a", &s.revision(), &set("object.oak", json!(o))).unwrap();
+    }
+    assert!((o.height_m.unwrap() - 0.8).abs() < 1e-5 && o.position[0].hypot(o.position[2]) > 0.18, "{o:?}");
+    let mut free: editor::Object = serde_json::from_value(json!({"asset":"plant/street-oak","position":[0,0,0]})).unwrap();
+    free.nudge(1, 0.1, &s);
+    free.grow(0.1, &s.catalog);
+    assert_eq!((free.position, free.scale, free.height_m), ([0., 0.1, 0.], 1.1, None));
+}
+
+/// A new plant's roof is asked at once; the known ones are asked again a few a turn.
+#[test]
+fn the_roof_over_a_plant_is_asked_again_a_few_at_a_time() {
+    let asked = std::cell::Cell::new(0);
+    let roof = std::cell::Cell::new(false);
+    let mut roofs = editor::Roofs::default();
+    let mut turn = |n: usize| {
+        asked.set(0);
+        roofs.turn();
+        let over = (0..n).filter(|i| roofs.over([*i as f32, 0., 0.], |_| { asked.set(asked.get() + 1); roof.get() })).count();
+        (asked.get(), over)
+    };
+    assert_eq!(turn(200), (200, 0));
+    roof.set(true);
+    // (each turn's 64 are asked before the first answer is given)
+    assert_eq!(turn(200), (64, 64));
+    assert_eq!(turn(200), (64, 128));
+    assert_eq!(turn(200), (64, 192));
+    assert_eq!(turn(200), (64, 200));
+    assert_eq!(turn(1), (64, 1));
+    assert_eq!(turn(1), (1, 1), "the ones taken away are forgotten");
 }
 
 #[test]

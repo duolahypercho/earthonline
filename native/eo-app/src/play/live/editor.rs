@@ -202,7 +202,84 @@ impl Catalog {
     }
 }
 
+/// Whether something solid is over each placed plant: a new place is asked at once, and the
+/// known ones are asked again `Roofs::AGAIN` a turn, in the order they were last asked.
+#[derive(Default)]
+pub struct Roofs {
+    /// By place: the answer, and the turn it was given or last wanted in.
+    known: BTreeMap<[u32; 3], (bool, u64)>,
+    order: VecDeque<[u32; 3]>,
+    turn: u64,
+    left: usize,
+}
+
+impl Roofs {
+    const AGAIN: usize = 64;
+
+    /// A new set of questions; places nothing asked about in the last turn are forgotten.
+    pub fn turn(&mut self) {
+        let last = self.turn;
+        self.known.retain(|_, k| k.1 == last);
+        self.order.retain(|p| self.known.contains_key(p));
+        self.turn += 1;
+        self.left = Self::AGAIN.min(self.order.len());
+    }
+
+    pub fn over(&mut self, p: [f32; 3], ask: impl Fn([f32; 3]) -> bool) -> bool {
+        let key = p.map(f32::to_bits);
+        // (the ones due are asked here, whichever place was wanted)
+        while self.left > 0 {
+            self.left -= 1;
+            let Some(due) = self.order.pop_front() else { break };
+            if let Some(k) = self.known.get_mut(&due) {
+                k.0 = ask(due.map(f32::from_bits));
+            }
+            self.order.push_back(due);
+        }
+        let turn = self.turn;
+        let order = &mut self.order;
+        let k = self.known.entry(key).or_insert_with(|| {
+            order.push_back(key);
+            (ask(p), turn)
+        });
+        k.1 = turn;
+        k.0
+    }
+}
+
 impl Object {
+    /// The panel's Scale: of the model, or of the height it was given.
+    pub fn grow(&mut self, by: f32, catalog: &Catalog) {
+        let model = catalog.plants.get(&self.asset).map(|p| p.height_m);
+        match (&mut self.height_m, model) {
+            (Some(h), Some(m)) => *h = (*h + by * m).clamp(m * SCALE.start(), m * SCALE.end()),
+            _ => self.scale = (self.scale + by).clamp(*SCALE.start(), *SCALE.end()),
+        }
+    }
+
+    /// The panel's step along an axis: on a planter a fifth of the usual, and never off its soil.
+    pub fn nudge(&mut self, axis: usize, by: f32, scene: &Scene) {
+        let Some(id) = &self.on else {
+            self.position[axis] += by;
+            return;
+        };
+        let holder = scene.objects.get(&format!("object.{id}"));
+        let soil = holder.and_then(|h| Some((h, scene.catalog.plants.get(&h.asset)?)));
+        let Some((shape, k)) = soil.and_then(|(h, p)| Some((p.soil_shape?, h.size(p)))) else { return };
+        self.position[axis] += by * 0.2;
+        self.position[1] = 0.;
+        // (a hair inside, so the sum the check makes of it is not over the edge)
+        const INSIDE: f32 = 0.999;
+        let [x, _, z] = &mut self.position;
+        match shape {
+            SoilShape::Round(r) => {
+                let fit = (r * k * INSIDE / x.hypot(*z).max(f32::MIN_POSITIVE)).min(1.);
+                (*x, *z) = (*x * fit, *z * fit);
+            }
+            SoilShape::Rect([a, b]) => (*x, *z) = (x.clamp(-a * k * INSIDE, a * k * INSIDE), z.clamp(-b * k * INSIDE, b * k * INSIDE)),
+        }
+    }
+
     fn validate(&self, catalog: &Catalog) -> Result<()> {
         if is_prop(&self.asset) {
             return self.validate_prop(catalog);

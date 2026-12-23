@@ -187,6 +187,7 @@ pub(super) struct Session {
     city_lights: Option<u32>,
     /// (scene version, when) the placed plants were last handed to the props.
     plants_synced: Option<(u64, Instant)>,
+    roofs: editor::Roofs,
     seen: VecDeque<(String, String, String, Value)>,
     started: Option<Instant>,
     test_seconds: Option<u64>,
@@ -373,6 +374,7 @@ impl Session {
             activated: 0,
             city_lights: None,
             plants_synced: None,
+            roofs: editor::Roofs::default(),
             seen: VecDeque::new(),
             started: None,
             test_seconds: std::env::var("EO_LIVE_TEST_SECONDS")
@@ -921,8 +923,8 @@ impl Session {
 
     /// The placed plants and planters to the props, and the props' plants to the
     /// catalog. A plant with no `wind` of its own stands still under a roof: a ray
-    /// straight up from it meets the fixed world. It is asked again each second, as
-    /// the collision streams in.
+    /// straight up from it meets the fixed world. A few are asked again each second
+    /// (`Roofs`), as the collision streams in.
     pub(super) fn sync_plants(&mut self, props: &mut crate::props::PropsRuntime, cw: &eo_player::world::CollisionWorld) {
         use eo_props::ground_plants as ground;
         self.scene.catalog.planted_areas = ground::on(ground::AREAS);
@@ -942,10 +944,14 @@ impl Session {
             return;
         }
         self.plants_synced = Some((self.scene.version, now));
+        self.roofs.turn();
+        let roofs = &mut self.roofs;
         let placements = self.scene.placements(|p| {
-            // (from 5 cm over its foot, clear of the floor it stands on; 10 km is past any roof)
-            let from = glam::DVec3::new(f64::from(p[0]), f64::from(p[1]) + 0.05, f64::from(p[2]));
-            cw.raycast(from, glam::DVec3::Y, 10_000.0, eo_player::world::layer::WORLD | eo_player::world::layer::STREET, None).is_some()
+            roofs.over(p, |p| {
+                // (from 5 cm over its foot, clear of the floor it stands on; 10 km is past any roof)
+                let from = glam::DVec3::new(f64::from(p[0]), f64::from(p[1]) + 0.05, f64::from(p[2]));
+                cw.raycast(from, glam::DVec3::Y, 10_000.0, eo_player::world::layer::WORLD | eo_player::world::layer::STREET, None).is_some()
+            })
         });
         props.set_placed(&placements);
     }
