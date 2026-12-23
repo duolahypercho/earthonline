@@ -2550,51 +2550,78 @@ impl crate::CommandEncoder for super::CommandEncoder {
         let Some(first) = command_buffers.iter().find_map(|b| b.raw.as_ref()) else {
             return;
         };
-        let make = || {
+        let make = |members: &mut dyn Iterator<Item = &&super::AccelerationStructure>| {
             super::RESIDENCY_SETS_MADE.fetch_add(1, atomic::Ordering::Relaxed);
             let desc = MTLResidencySetDescriptor::new();
             desc.setLabel(first.label().as_deref());
-            let residency_set = first
+            let set = first
                 .device()
                 .newResidencySetWithDescriptor_error(&desc)
                 .unwrap();
-            for dependency in dependencies {
-                residency_set.addAllocation(ProtocolObject::from_ref(&*dependency.raw));
+            let mut structures = Vec::new();
+            for dependency in members {
+                set.addAllocation(ProtocolObject::from_ref(&*dependency.raw));
+                structures.push(dependency.raw.clone());
             }
-            residency_set.commit();
-            residency_set
+            set.commit();
+            super::RESIDENCY_USE[1].fetch_add(structures.len() as u64, atomic::Ordering::Relaxed);
+            super::KeptSet {
+                set,
+                _structures: structures,
+            }
         };
         let buffers = || command_buffers.iter().filter_map(|b| b.raw.as_ref());
-        // Earth Online change (`set_keep_residency_set`): the set of the last time, while the
-        // list of structures is the same. A committed set is never changed: a changed list
-        // gets a new one.
+        // Earth Online change (`set_keep_residency_set`, `residency_kept.rs`): a set of the
+        // structures that stay and a small one of the rest, each made again only when its
+        // members change. A committed set is never changed.
         let Some(holder) = command_buffers.iter().find(|b| b.raw.is_some()) else {
             return;
         };
-        let mut sets = holder.queue_shared.residency.lock();
+        let mut kept = holder.queue_shared.residency.lock();
         if !super::keep_residency_set() {
-            sets.clear();
-            drop(sets);
-            let residency_set = make();
+            *kept = Default::default();
+            drop(kept);
+            let all = make(&mut dependencies.iter());
             for raw in buffers() {
-                raw.useResidencySet(&residency_set);
+                raw.useResidencySet(&all.set);
             }
             return;
         }
-        let kept = sets.get(
-            dependencies.iter().map(|d| Retained::as_ptr(&d.raw).cast::<u8>() as usize),
-            || super::KeptSet {
-                set: make(),
-                _structures: dependencies.iter().map(|d| d.raw.clone()).collect(),
-            },
-        );
-        drop(sets);
-        for raw in buffers() {
-            raw.useResidencySet(&kept.set);
+        let key = |d: &&super::AccelerationStructure| {
+            Retained::as_ptr(&d.raw).cast::<u8>() as usize
+        };
+        let parts = kept.steady.split(dependencies.iter().map(key));
+        if parts.base_changed {
+            let base = kept.steady.base();
+            // (one of each: a list may name a structure twice)
+            let mut taken = alloc::collections::BTreeSet::new();
+            let made = make(&mut dependencies.iter().filter(|d| {
+                base.binary_search(&key(d)).is_ok() && taken.insert(key(d))
+            }));
+            kept.base = (!made._structures.is_empty()).then(|| Arc::new(made));
+        }
+        super::RESIDENCY_USE[0].fetch_add(1, atomic::Ordering::Relaxed);
+        super::RESIDENCY_USE[2]
+            .store(kept.steady.base().len() as u64, atomic::Ordering::Relaxed);
+        super::RESIDENCY_USE[3].store(parts.rest.len() as u64, atomic::Ordering::Relaxed);
+        let base = kept.base.clone();
+        let rest = (!parts.rest.is_empty()).then(|| {
+            kept.rest.get(parts.rest.iter().copied(), || {
+                let mut taken = alloc::collections::BTreeSet::new();
+                make(&mut dependencies.iter().filter(|d| {
+                    parts.rest.binary_search(&key(d)).is_ok() && taken.insert(key(d))
+                }))
+            })
+        });
+        drop(kept);
+        for set in base.iter().chain(rest.iter()) {
+            for raw in buffers() {
+                raw.useResidencySet(&set.set);
+            }
         }
         // Held until wgpu-core lets this buffer go, which is after the GPU is done with the
-        // submission, however soon the list changes.
-        let _ = holder.kept.set(kept);
+        // submission, however soon the lists change.
+        let _ = holder.kept.set([base, rest]);
     }
 
     unsafe fn begin_ray_tracing_pass(&mut self, _desc: &crate::RayTracingPassDescriptor) {

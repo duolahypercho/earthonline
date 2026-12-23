@@ -124,6 +124,26 @@ fn log_joins() {
     *seen = (0, joined, refused);
 }
 
+/// Once every 120 frames with the sets kept: what was made, and the parts of the newest list.
+#[cfg(target_vendor = "apple")]
+fn log_residency() {
+    static SEEN: std::sync::Mutex<(u32, u64, [u64; 4])> = std::sync::Mutex::new((0, 0, [0; 4]));
+    if !keep_residency_set() {
+        return;
+    }
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    seen.0 += 1;
+    if seen.0 < 120 {
+        return;
+    }
+    let (made, used) = (wgpu_hal::metal::residency_sets_made(), wgpu_hal::metal::residency_use());
+    eprintln!(
+        "[residency] 120 frames: {} lists, {} sets made of {} members in all; newest list: {} steady, {} other",
+        used[0] - seen.2[0], made - seen.1, used[1] - seen.2[1], used[2], used[3]
+    );
+    *seen = (0, made, used);
+}
+
 /// `--keep-residency-set`: the residency set of the ray structures is made again only when
 /// their list changes, not at every submit. Lab toggle `keep_residency_set`.
 static KEEP_RESIDENCY_SET: AtomicBool = AtomicBool::new(false);
@@ -174,6 +194,8 @@ pub fn lazy_command_buffers() -> bool {
 pub(crate) fn apply_command_buffer_toggle() {
     #[cfg(target_vendor = "apple")]
     log_joins();
+    #[cfg(target_vendor = "apple")]
+    log_residency();
     #[cfg(target_vendor = "apple")]
     if crate::lab::enabled() {
         wgpu_hal::metal::set_lazy_command_buffers(lazy_command_buffers());

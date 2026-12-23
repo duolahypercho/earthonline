@@ -80,7 +80,10 @@ pub fn command_buffer_joins() -> (u64, [u64; 4]) {
         core::array::from_fn(|i| REFUSED[i].load(atomic::Ordering::Relaxed)),
     )
 }
-pub use residency_kept::{KeptSets, KEEP as KEPT_SET_LOOKUPS};
+pub use residency_kept::{
+    KeptSets, Parts, Steady, KEEP as KEPT_SET_LOOKUPS, SETTLE as STEADY_LOOKUPS,
+    WORTH as STEADY_WORTH,
+};
 pub use indirect_commands::{
     indirect_command_draws, set_indirect_command_draws, set_indirect_command_draws_active,
     set_indirect_command_ray_draws, set_indirect_command_colour_draws,
@@ -728,9 +731,17 @@ pub struct QueueShared {
     pending_signals: PendingEvents,
     relay: OnceLock<Relay>,
     /// Earth Online change: see `set_keep_residency_set`.
-    residency: Mutex<residency_kept::KeptSets<KeptSet>>,
+    residency: Mutex<Residency>,
     /// Earth Online change: see `sample_gate.rs`.
     samples: sample_gate::Samples,
+}
+
+/// Earth Online change: the kept sets of one queue: the steady one and those of the rest.
+#[derive(Debug, Default)]
+pub(super) struct Residency {
+    steady: residency_kept::Steady,
+    base: Option<Arc<KeptSet>>,
+    rest: residency_kept::KeptSets<KeptSet>,
 }
 
 /// Earth Online change: a committed residency set and what is in it.
@@ -1407,6 +1418,13 @@ pub fn set_lazy_command_buffers(on: bool) {
 /// ray structures is kept while their list is the same.
 static KEEP_RESIDENCY_SET: atomic::AtomicBool = atomic::AtomicBool::new(false);
 static RESIDENCY_SETS_MADE: atomic::AtomicU64 = atomic::AtomicU64::new(0);
+/// Lookups, members added to sets, and the last lookup's steady and other members.
+static RESIDENCY_USE: [atomic::AtomicU64; 4] = [const { atomic::AtomicU64::new(0) }; 4];
+/// `[lookups, members added, steady members, other members]`: the first two since the
+/// start, the last two of the newest lookup.
+pub fn residency_use() -> [u64; 4] {
+    core::array::from_fn(|i| RESIDENCY_USE[i].load(atomic::Ordering::Relaxed))
+}
 /// Keep (true) the residency set of the ray structures until their list changes, in place of a
 /// new one at every submit. Can change between any two submits.
 pub fn set_keep_residency_set(on: bool) {
@@ -1806,7 +1824,7 @@ pub struct CommandBuffer {
     /// Earth Online change: committed just before `raw` (`indirect_commands`).
     prelude: Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>>,
     /// Earth Online change: the residency set this submission uses (`set_keep_residency_set`).
-    kept: OnceLock<Arc<KeptSet>>,
+    kept: OnceLock<[Option<Arc<KeptSet>>; 2]>,
     /// Earth Online change: see `sample_gate.rs`.
     sampled: bool,
     gates: Vec<sample_gate::Gate>,

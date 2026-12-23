@@ -495,6 +495,9 @@ level one. `set_keep_residency_set(true)` (`--keep-residency-set`, off) keeps it
 the same (as a set of identities: order and repeats do not count); a changed list gets a new set, a committed one is never
 changed. A kept set retains its structures; the submission's first buffer holds it until wgpu-core
 lets the buffers go; one not asked for in 8 lookups is dropped, so a destroyed structure leaves.
+In use there are two: a steady set of what every list of the last 64 lookups held, made
+again only when one of them goes or more than 8 have come to stay, and a set of the rest.
+Every member of a list is in one of them.
 `src/metal/residency_kept.rs`; `set_acceleration_structure_dependencies` in `command.rs`.
 Tests: `cargo test --release -p eo-render --lib kept_residency`.
 
