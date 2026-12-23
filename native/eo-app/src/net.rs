@@ -710,6 +710,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             s if eo_render::pipeline_threads::ray_structure_switch(s) => {}
             s if eo_render::settled_uniforms::accepts(s) => {}
             "--indirect-validation" | "--no-indirect-validation" => a.indirect_validation = s == "--indirect-validation",
+            s if eo_render::pipeline_threads::command_buffer_switch(s) => {}
             // the underwater environment's opt-in parts (render-only; main's `apply_cove_look` reads them)
             s if eo_render::ocean_life::is_env_switch(s) => {}
             // the underwater light and effects (render-only, eo-render `water::UNDERWATER_FX_*` reads them)

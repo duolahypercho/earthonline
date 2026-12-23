@@ -94,6 +94,8 @@ pub mod landmarks; // landmarks
 pub mod deck_rooms; // the landmark decks' rooms: the camera meter's room and the player on a deck (look uniform)
 pub mod light_shadow; // the lamp and headlight shadow hook (lighting)
 pub mod lighting; // the lighting additions' timestamp set and slots
+#[cfg(all(test, target_vendor = "apple"))]
+mod lazy_command_buffers;
 pub mod lab_smoke;
 pub mod lit_fog; // the lit fog hook (lighting)
 pub mod look;
@@ -4916,6 +4918,7 @@ impl Renderer {
         origin: Option<cluster_draw::PresentedFrame>,
         sample_live_grass: bool,
     ) {
+        crate::pipeline_threads::apply_command_buffer_toggle();
         if let Some(agents) = self.agents.get() { agents.begin_player_trace(); }
         if let Some(split) = &self.vt_split {
             split.begin_frame();
