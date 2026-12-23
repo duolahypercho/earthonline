@@ -2130,7 +2130,7 @@ impl Renderer {
         let authored_groups = init.groups.iter().take_while(|g| g.kind == 0).count() as u32;
         let facade_gpu = facade::FacadeGpu::new(d, &ctx.queue, groups.len() as u32, authored_groups);
         // the light rig, sky, shadows and post (bind group 1 of the city pipelines).
-        let look_gpu = look::LookGpu::new(
+        let mut look_gpu = look::LookGpu::new(
             d,
             look::LookInit {
                 object_buf: &object_buf,
@@ -2145,6 +2145,9 @@ impl Renderer {
                 vertex_stride: std::mem::size_of::<Vertex>() as u64,
             },
         );
+        if let Some(m) = &model_lods {
+            look_gpu.attach_model_lods(d, &object_buf, &group_buf, m.clone());
+        }
         if city_features.pbr.has(brdf::PbrFeatures::LIGHTING) {
             let mut sources = look_gpu.pbr_sources.lock().unwrap();
             sources.register(init.materials);
