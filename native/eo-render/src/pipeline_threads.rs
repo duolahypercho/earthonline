@@ -79,7 +79,71 @@ pub fn trusted_loops() -> bool {
 /// the empty buffer wgpu keeps for every pass's barriers is never made or committed. The
 /// GPU gets the same commands in the same order. `--no-lazy-command-buffers` makes every
 /// buffer. Lab toggle `lazy_command_buffers`.
-pub const COMMAND_BUFFER_SWITCHES: [&str; 4] = ["--lazy-command-buffers", "--no-lazy-command-buffers", "--keep-residency-set", "--no-keep-residency-set"];
+pub const COMMAND_BUFFER_SWITCHES: [&str; 6] = ["--lazy-command-buffers", "--no-lazy-command-buffers", "--keep-residency-set", "--no-keep-residency-set", "--merge-command-buffers", "--no-merge-command-buffers"];
+/// `--merge-command-buffers`: what wgpu would put in one Metal command buffer after another
+/// goes into one, where the order cannot change. Lab toggle `merge_command_buffers`: 0 off,
+/// 1 copy and build runs, 2 compute passes too, 3 render passes too (only without indirect
+/// validation and indirect command draws).
+static MERGE_COMMAND_BUFFERS: AtomicBool = AtomicBool::new(false);
+
+/// The switch, for the encodings begun after this call.
+pub fn set_merge_command_buffers(on: bool) {
+    MERGE_COMMAND_BUFFERS.store(on, Ordering::Relaxed);
+    #[cfg(target_vendor = "apple")]
+    wgpu_hal::metal::set_merge_command_buffers(if on { 3 } else { 0 });
+}
+
+/// The level in force: the switch's, or the lab's toggle.
+pub fn merge_command_buffers() -> u8 {
+    let on = if MERGE_COMMAND_BUFFERS.load(Ordering::Relaxed) { 3 } else { 0 };
+    if !crate::lab::enabled() {
+        return on;
+    }
+    crate::lab::toggle("merge_command_buffers").and_then(|v| v.trim().parse().ok()).unwrap_or(on)
+}
+
+/// Once every 120 frames with merging on: the joins and refusals of those frames.
+#[cfg(target_vendor = "apple")]
+fn log_joins() {
+    static SEEN: std::sync::Mutex<(u32, u64, [u64; 4])> = std::sync::Mutex::new((0, 0, [0; 4]));
+    let level = merge_command_buffers();
+    if level == 0 {
+        return;
+    }
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    seen.0 += 1;
+    if seen.0 < 120 {
+        return;
+    }
+    let (joined, refused) = wgpu_hal::metal::command_buffer_joins();
+    let by: [u64; 4] = std::array::from_fn(|i| refused[i] - seen.2[i]);
+    eprintln!(
+        "[merge] level {level}, 120 frames: {} joined; refused: {} after a discard, {} indirect check, {} indirect commands, {} nothing before",
+        joined - seen.1, by[0], by[1], by[2], by[3]
+    );
+    *seen = (0, joined, refused);
+}
+
+/// Once every 120 frames with the sets kept: what was made, and the parts of the newest list.
+#[cfg(target_vendor = "apple")]
+fn log_residency() {
+    static SEEN: std::sync::Mutex<(u32, u64, [u64; 4])> = std::sync::Mutex::new((0, 0, [0; 4]));
+    if !keep_residency_set() {
+        return;
+    }
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    seen.0 += 1;
+    if seen.0 < 120 {
+        return;
+    }
+    let (made, used) = (wgpu_hal::metal::residency_sets_made(), wgpu_hal::metal::residency_use());
+    eprintln!(
+        "[residency] 120 frames: {} lists, {} sets made of {} members in all; newest list: {} steady, {} other",
+        used[0] - seen.2[0], made - seen.1, used[1] - seen.2[1], used[2], used[3]
+    );
+    *seen = (0, made, used);
+}
+
 /// `--keep-residency-set`: the residency set of the ray structures is made again only when
 /// their list changes, not at every submit. Lab toggle `keep_residency_set`.
 static KEEP_RESIDENCY_SET: AtomicBool = AtomicBool::new(false);
@@ -106,6 +170,8 @@ pub fn command_buffer_switch(arg: &str) -> bool {
         "--no-lazy-command-buffers" => set_lazy_command_buffers(false),
         "--keep-residency-set" => set_keep_residency_set(true),
         "--no-keep-residency-set" => set_keep_residency_set(false),
+        "--merge-command-buffers" => set_merge_command_buffers(true),
+        "--no-merge-command-buffers" => set_merge_command_buffers(false),
         _ => return false,
     }
     true
@@ -127,9 +193,14 @@ pub fn lazy_command_buffers() -> bool {
 /// (the lab, once a frame) Put the toggle in force. A normal run keeps the switch.
 pub(crate) fn apply_command_buffer_toggle() {
     #[cfg(target_vendor = "apple")]
+    log_joins();
+    #[cfg(target_vendor = "apple")]
+    log_residency();
+    #[cfg(target_vendor = "apple")]
     if crate::lab::enabled() {
         wgpu_hal::metal::set_lazy_command_buffers(lazy_command_buffers());
         wgpu_hal::metal::set_keep_residency_set(keep_residency_set());
+        wgpu_hal::metal::set_merge_command_buffers(merge_command_buffers());
     }
 }
 

@@ -14,6 +14,66 @@ struct Entry<V> {
     idle: u32,
 }
 
+/// The lookups between two looks at what has stayed.
+pub const SETTLE: u32 = 64;
+/// How many members must have come to stay before the steady set is made again for them.
+pub const WORTH: usize = 8;
+
+/// A list in two parts: a steady one, chosen rarely from what every list of the last
+/// `SETTLE` lookups held, and the rest. Every member of a list is in one of the two, so
+/// making both resident is making the list resident.
+#[derive(Debug, Default)]
+pub struct Steady {
+    /// Sorted. The steady set holds exactly these, until `split` says it changed.
+    base: Vec<usize>,
+    /// Sorted: what every list since the last look held.
+    stayed: Vec<usize>,
+    lookups: u32,
+}
+
+/// What `split` answers.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Parts {
+    /// `Steady::base` is new: make its set again, from the objects of this list.
+    pub base_changed: bool,
+    /// Sorted: the members of the list that the steady set does not hold.
+    pub rest: Vec<usize>,
+}
+
+impl Steady {
+    pub fn base(&self) -> &[usize] {
+        &self.base
+    }
+
+    pub fn split(&mut self, list: impl Iterator<Item = usize>) -> Parts {
+        let mut list: Vec<usize> = list.collect();
+        list.sort_unstable();
+        list.dedup();
+        if self.lookups == 0 {
+            self.stayed.clone_from(&list);
+        } else {
+            self.stayed.retain(|m| list.binary_search(m).is_ok());
+        }
+        self.lookups += 1;
+        let mut base_changed = false;
+        if self.lookups >= SETTLE {
+            let gone = self.base.iter().any(|m| self.stayed.binary_search(m).is_err());
+            let come = self.stayed.len() > self.base.len() + WORTH;
+            // Everything that stayed is in this list, so the set can be made from it.
+            if gone || come {
+                self.base.clone_from(&self.stayed);
+                base_changed = true;
+            }
+            self.lookups = 0;
+        }
+        list.retain(|m| self.base.binary_search(m).is_err());
+        Parts {
+            base_changed,
+            rest: list,
+        }
+    }
+}
+
 /// Sets by the list they were made from. Several, because the passes of one frame may use
 /// different lists.
 #[derive(Debug)]

@@ -644,6 +644,7 @@ impl super::Device {
         Some(super::indirect_commands::IndirectPipeline {
             raw,
             colour: desc.color_targets.iter().any(Option::is_some),
+            label: desc.label.unwrap_or_default().into(),
             vs: vs_args,
             fs: fs_args,
         })
@@ -1039,7 +1040,7 @@ impl crate::Device for super::Device {
             raw_cmd_buf: None,
             deferred: false,
             deferred_label: None,
-            resolve_events: Vec::new(),
+            chain: Default::default(),
             state: super::CommandState::default(),
             temp: super::Temp::default(),
             counters: Arc::clone(&self.counters),

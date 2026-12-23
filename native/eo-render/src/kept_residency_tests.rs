@@ -4,7 +4,7 @@
 use crate::pipeline_threads::set_keep_residency_set;
 use std::cell::Cell;
 use std::sync::Arc;
-use wgpu_hal::metal::{KEPT_SET_LOOKUPS, KeptSets, residency_sets_made};
+use wgpu_hal::metal::{KEPT_SET_LOOKUPS, KeptSets, STEADY_LOOKUPS, STEADY_WORTH, Steady, residency_sets_made};
 
 #[test]
 fn a_set_is_made_again_only_when_its_list_changes() {
@@ -39,6 +39,40 @@ fn a_set_is_made_again_only_when_its_list_changes() {
     }
     assert_eq!(Arc::strong_count(&gone), 1, "a dropped structure stayed held");
     assert_eq!(sets.len(), 1);
+}
+
+#[test]
+fn every_member_of_a_list_is_in_the_steady_set_or_the_rest() {
+    let mut steady = Steady::default();
+    // 100 structures that stay, one that changes every time, and two lists in turn.
+    let stay: Vec<usize> = (1..=100).collect();
+    let mut remade = 0;
+    for turn in 0..10 * STEADY_LOOKUPS as usize {
+        let mut list = stay.clone();
+        list.push(1000 + turn % 3);
+        if turn % 2 == 0 {
+            list.push(2000);
+        }
+        list.push(1); // named twice
+        let parts = steady.split(list.iter().copied());
+        remade += u32::from(parts.base_changed);
+        for m in &list {
+            assert!(steady.base().contains(m) || parts.rest.contains(m), "turn {turn}: {m} is in neither");
+        }
+        assert!(parts.rest.iter().all(|m| list.contains(m) && !steady.base().contains(m)));
+        if turn >= STEADY_LOOKUPS as usize {
+            assert_eq!(steady.base(), stay, "turn {turn}");
+            assert!(parts.rest.len() <= 2, "turn {turn}: {:?}", parts.rest);
+        }
+    }
+    assert_eq!(remade, 1, "a churning list made the steady set again");
+    // A structure that goes leaves the steady set at the next look; few newcomers wait in the rest.
+    let less: Vec<usize> = (2..=100).chain(3000..3000 + STEADY_WORTH).collect();
+    for _ in 0..2 * STEADY_LOOKUPS {
+        let parts = steady.split(less.iter().copied());
+        assert!(less.iter().all(|m| steady.base().contains(m) || parts.rest.contains(m)));
+    }
+    assert!(!steady.base().contains(&1), "a destroyed structure stayed");
 }
 
 const RAY: &str = r#"
