@@ -40,6 +40,8 @@ mod indirect_commands;
 mod residency_kept;
 // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): timestamp resolves after their samples.
 mod sample_gate;
+mod sample_ranges;
+pub use sample_ranges::{add as add_sample, Outstanding, Sampled};
 // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): encodings in one command buffer.
 mod merge;
 pub use merge::{may_join, Before, Place, Refusal, Work};
@@ -925,7 +927,9 @@ impl crate::Queue for Queue {
             // Earth Online change: one left unmade, or joined to the one before (`merge.rs`),
             // was counted out in `end_encoding`. What it sampled belongs to the buffer that
             // holds its commands, so each is committed when the next one's turn comes.
-            let commit = |cmd_buffer: &CommandBuffer, sampled: bool| {
+            let commit = |cmd_buffer: &CommandBuffer,
+                          gates: Vec<&sample_gate::Gate>,
+                          sampled: Vec<sample_ranges::Sampled>| {
                 let Some(raw) = cmd_buffer.raw.as_ref() else {
                     return;
                 };
@@ -943,7 +947,7 @@ impl crate::Queue for Queue {
                 frame_timing::observe(raw, true);
                 stuck::watch(raw);
                 // Earth Online change (`sample_gate.rs`).
-                self.shared.samples.submit(raw, &cmd_buffer.gates, sampled);
+                self.shared.samples.submit(raw, &gates, sampled);
                 raw.commit();
                 // One command buffer per Metal buffer made moves from the
                 // "created but not yet submitted" bucket into the submitted
@@ -954,19 +958,28 @@ impl crate::Queue for Queue {
                     .fetch_sub(1, atomic::Ordering::AcqRel);
                 debug_assert!(previous > 0);
             };
-            let mut held: Option<(&CommandBuffer, bool)> = None;
+            let mut held: Option<(&CommandBuffer, Vec<_>, Vec<_>)> = None;
             for &cmd_buffer in command_buffers {
                 settled::submitted(&cmd_buffer.settled);
                 if cmd_buffer.raw.is_some() {
-                    if let Some((owner, sampled)) = held.replace((cmd_buffer, cmd_buffer.sampled)) {
-                        commit(owner, sampled);
+                    let next = (
+                        cmd_buffer,
+                        cmd_buffer.gates.iter().collect(),
+                        cmd_buffer.sampled.clone(),
+                    );
+                    if let Some((owner, gates, sampled)) = held.replace(next) {
+                        commit(owner, gates, sampled);
                     }
-                } else if let Some((_, sampled)) = &mut held {
-                    *sampled |= cmd_buffer.sampled;
+                } else if let Some((_, gates, sampled)) = &mut held {
+                    gates.extend(cmd_buffer.gates.iter());
+                    for range in &cmd_buffer.sampled {
+                        sample_ranges::add(sampled, range.set, range.first);
+                        sample_ranges::add(sampled, range.set, range.last);
+                    }
                 }
             }
-            if let Some((owner, sampled)) = held {
-                commit(owner, sampled);
+            if let Some((owner, gates, sampled)) = held {
+                commit(owner, gates, sampled);
             }
 
             if let Some(raw) = extra_command_buffer {
@@ -1785,7 +1798,7 @@ struct CommandState {
     indirect_varied: bool,
     /// Earth Online change: this command buffer samples counters (`sample_gate.rs`), and
     /// what holds back its resolves.
-    sampled: bool,
+    sampled: Vec<sample_ranges::Sampled>,
     gates: Vec<sample_gate::Gate>,
 }
 
@@ -1826,7 +1839,7 @@ pub struct CommandBuffer {
     /// Earth Online change: the residency set this submission uses (`set_keep_residency_set`).
     kept: OnceLock<[Option<Arc<KeptSet>>; 2]>,
     /// Earth Online change: see `sample_gate.rs`.
-    sampled: bool,
+    sampled: Vec<sample_ranges::Sampled>,
     gates: Vec<sample_gate::Gate>,
     queue_shared: Arc<QueueShared>,
     /// Earth Online change: for `settled::submitted`.

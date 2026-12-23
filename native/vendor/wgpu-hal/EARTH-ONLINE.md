@@ -504,8 +504,9 @@ Tests: `cargo test --release -p eo-render --lib kept_residency`.
 ## Timestamp resolves after their samples
 Always on. Newer Apple GPUs can resolve counter samples before they are written (Dawn
 crbug.com/372698905). A buffer with a timestamp resolve waits for a shared event of its own,
-signalled by the processor when the sampled buffers committed before it have completed.
-It costs a round trip through the completion handler in a submit that resolves; nothing else.
+signalled by the processor when the last buffer committed before it that sampled any of the
+resolved queries has completed (`sample_ranges.rs`); at once if there is none. It costs a
+round trip through the completion handler only for a resolve of queries still being sampled.
 `src/metal/sample_gate.rs`; `gate_timestamp_resolve` in `command.rs`; one call in `submit`.
 
 ## Encodings in one command buffer, on request

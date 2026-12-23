@@ -18,6 +18,7 @@ use super::{
     conv,
     hazard_log::{self, Access},
     merge::{self, Work},
+    sample_gate, sample_ranges,
     parallel_builds,
     settled::Pick,
     TimestampQuerySupport,
@@ -55,7 +56,7 @@ impl Default for super::CommandState {
             settled: Default::default(),
             hazards: Default::default(),
             indirect_pipeline: None,
-            sampled: false,
+            sampled: Vec::new(),
             gates: Vec::new(),
             indirect_varied: false,
             indirect: Default::default(),
@@ -322,7 +323,7 @@ impl super::CommandEncoder {
 
     /// Earth Online change (`sample_gate.rs`): the resolve that follows waits, on the GPU,
     /// until the buffers that sampled before this one have completed.
-    fn gate_timestamp_resolve(&mut self) {
+    fn gate_timestamp_resolve(&mut self, set: &super::QuerySet, range: &Range<u32>) {
         self.leave_blit();
         self.leave_acceleration_structure_builder();
         self.ensure_command_buffer(Work::Run);
@@ -332,12 +333,28 @@ impl super::CommandEncoder {
             self.chain.tail = Some(made.clone());
             self.raw_cmd_buf = Some(made);
         }
-        let Some(gate) = self.shared.device.newSharedEvent() else {
+        let Some(event) = self.shared.device.newSharedEvent() else {
+            return;
+        };
+        let Some(samples) = set.counter_sample_buffer.as_ref() else {
             return;
         };
         let commands = self.raw_cmd_buf.as_ref().unwrap();
-        commands.encodeWaitForEvent_value(ProtocolObject::from_ref(&*gate), 1);
-        self.state.gates.push(gate);
+        commands.encodeWaitForEvent_value(ProtocolObject::from_ref(&*event), 1);
+        self.state.gates.push(sample_gate::Gate {
+            event,
+            set: Retained::as_ptr(samples).cast::<u8>() as usize,
+            first: range.start,
+            end: range.end,
+        });
+    }
+
+    /// Earth Online change (`sample_gate.rs`): this buffer samples query `index` of `set`.
+    fn note_sample(&mut self, set: &super::QuerySet, index: Option<u32>) {
+        if let (Some(samples), Some(index)) = (set.counter_sample_buffer.as_ref(), index) {
+            let set = Retained::as_ptr(samples).cast::<u8>() as usize;
+            sample_ranges::add(&mut self.state.sampled, set, index);
+        }
     }
 
     fn enter_blit(&mut self) -> Retained<ProtocolObject<dyn MTLBlitCommandEncoder>> {
@@ -929,7 +946,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         let _ = self.state.settled.finish();
         let _ = self.state.hazards.finish();
         self.state.check.clear();
-        self.state.sampled = false; // Earth Online change (`sample_gate.rs`).
+        self.state.sampled.clear(); // Earth Online change (`sample_gate.rs`).
         self.chain.tail = None; // Earth Online change (`merge.rs`).
         self.chain.joined = false;
         self.state.gates.clear();
@@ -1325,7 +1342,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         );
         let sample_buffer = set.counter_sample_buffer.as_ref().unwrap();
         let with_barrier = true;
-        self.state.sampled = true; // Earth Online change (`sample_gate.rs`).
+        self.note_sample(set, Some(index)); // Earth Online change (`sample_gate.rs`).
 
         // Try to use an existing encoder for timestamp query if possible.
         // This works only if it's supported for the active encoder.
@@ -1389,7 +1406,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
             block.lost(0, buffer.size); // Earth Online change.
         }
         if matches!(set.ty, wgt::QueryType::Timestamp) {
-            self.gate_timestamp_resolve(); // Earth Online change.
+            self.gate_timestamp_resolve(set, &range); // Earth Online change.
         }
         let encoder = self.enter_blit();
         self.state.hazards.bytes(
@@ -1459,7 +1476,11 @@ impl crate::CommandEncoder for super::CommandEncoder {
                         && !at.stencil_ops.contains(crate::AttachmentOps::STORE))
             });
         self.chain.discarded |= discards;
-        self.state.sampled |= desc.timestamp_writes.is_some(); // Earth Online change.
+        // Earth Online change (`sample_gate.rs`).
+        if let Some(writes) = &desc.timestamp_writes {
+            self.note_sample(writes.query_set, writes.beginning_of_pass_write_index);
+            self.note_sample(writes.query_set, writes.end_of_pass_write_index);
+        }
 
         autoreleasepool(|_| {
             let descriptor = MTLRenderPassDescriptor::new();
@@ -2301,7 +2322,11 @@ impl crate::CommandEncoder for super::CommandEncoder {
 
         self.ensure_command_buffer(Work::Compute); // Earth Online change.
         self.chain.had_pass = true;
-        self.state.sampled |= desc.timestamp_writes.is_some(); // Earth Online change.
+        // Earth Online change (`sample_gate.rs`).
+        if let Some(writes) = &desc.timestamp_writes {
+            self.note_sample(writes.query_set, writes.beginning_of_pass_write_index);
+            self.note_sample(writes.query_set, writes.end_of_pass_write_index);
+        }
         let raw = self.raw_cmd_buf.as_ref().unwrap();
 
         autoreleasepool(|_| {

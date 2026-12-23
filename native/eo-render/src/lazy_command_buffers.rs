@@ -511,3 +511,32 @@ fn the_same_results_from_merged_buffers() {
     }
     set_merge_command_buffers(false);
 }
+
+#[test]
+fn a_resolve_waits_only_for_the_buffers_that_sampled_its_queries() {
+    use wgpu_hal::metal::{Outstanding, add_sample};
+    let span = |set, queries: &[u32]| {
+        let mut ranges = Vec::new();
+        queries.iter().for_each(|&q| add_sample(&mut ranges, set, q));
+        ranges
+    };
+    let mut running = Outstanding::default();
+    assert_eq!(running.wait_for(1, 0, 8), None);
+    // two frames of a ring of two slots, and another set
+    let first = running.commit(span(1, &[0, 3]));
+    let second = running.commit(span(1, &[4, 7]));
+    let other = running.commit(span(2, &[0, 1]));
+    assert_eq!(running.wait_for(1, 0, 4), Some(first), "the older slot must not wait for the newer");
+    assert_eq!(running.wait_for(1, 4, 8), Some(second));
+    assert_eq!(running.wait_for(1, 0, 8), Some(second), "a resolve of both waits for the last");
+    assert_eq!(running.wait_for(1, 3, 4), Some(first), "the last query of a span is inside it");
+    assert_eq!(running.wait_for(1, 8, 16), None);
+    assert_eq!(running.wait_for(2, 0, 2), Some(other));
+    assert_eq!(running.wait_for(3, 0, 8), None);
+    // The live timer: it resolves a slot after its frame completed.
+    running.complete(first);
+    assert_eq!(running.wait_for(1, 0, 4), None);
+    assert_eq!(running.wait_for(1, 4, 8), Some(second));
+    running.complete(other);
+    assert_eq!(running.wait_for(1, 0, 8), None, "a later buffer's completion covers the earlier ones");
+}
