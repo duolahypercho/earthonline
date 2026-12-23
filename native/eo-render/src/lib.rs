@@ -61,6 +61,7 @@ pub mod city_bins; // (`--city-bins`)
 pub mod glass_runs; // (`--glass-by-material`)
 pub mod city_solid; // (`--city-depth-first`)
 pub mod rest_order; // (`--rest-far-last`)
+pub mod prop_kinds; // (measuring only) one kind of plant left out of the picture or of the shadow maps
 pub mod cc0_decals; // street wear decals
 pub mod devlog; // unified runtime DevLogs mode (`--devlogs` / `EO_DEVLOGS` / F9 / UI toggle)
 pub mod drs; // (`--dynamic-res`) zero-allocation closed-loop dynamic resolution controller

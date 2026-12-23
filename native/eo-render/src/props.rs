@@ -2369,6 +2369,8 @@ pub struct PropsGpu {
     time_bits: AtomicU32,
     pub mesh_count: u32,
     pub model_count: u32,
+    models: wgpu::Buffer,
+    kinds: crate::prop_kinds::Kinds,
     indirect_count: bool,
     vbuf: wgpu::Buffer,
     ibuf: wgpu::Buffer,
@@ -2987,7 +2989,9 @@ impl PropsGpu {
             .then(crate::rt_scene::wind::Catalog::default);
         let rt_leaf = (rt_on && crate::rt_leaf::enabled()).then(|| crate::rt_leaf::build_with_wind(lib, wind.as_mut()));
         let meshes = init("prop-meshes", bytemuck::cast_slice(packed.as_ref().map_or(&lib.meshes, |p| &p.meshes)), U::STORAGE | dynamic);
-        let models = init("prop-models", bytemuck::cast_slice(packed.as_ref().map_or(&lib.models, |p| &p.models)), U::STORAGE);
+        let model_table = packed.as_ref().map_or(&lib.models, |p| &p.models);
+        let models = init("prop-models", bytemuck::cast_slice(model_table), U::STORAGE | U::COPY_DST);
+        let kinds = crate::prop_kinds::Kinds::new(model_table);
         let foliage = packed.map(|p| Population::new(d, p.stream));
         let material_rows = grove_arena.as_ref().map_or(&lib.materials, |g| &g.materials);
         let materials = init("prop-materials", bytemuck::cast_slice(material_rows), U::STORAGE);
@@ -3666,6 +3670,8 @@ impl PropsGpu {
             time_bits: AtomicU32::new(0),
             mesh_count,
             model_count: lib.models.len() as u32,
+            models,
+            kinds,
             indirect_count,
             vbuf,
             ibuf,
@@ -4197,6 +4203,7 @@ impl PropsGpu {
         let cascade_bits = if shadow_in { (look.encoded_shadow_mask() & 0b111) << 1 } else { 0 };
         let cam_bits = if occlusion || !cam_in { 0 } else { 0b110001 };
         let run_s = cascade_bits | cam_bits;
+        self.kinds.update(queue, &self.models);
         let s = PrParams { mode: [run_s, run_s, feat, plant_h0], ..base };
         let c = PrParams { mode: [0b110001, 0b110001, feat, plant_h0], ..base };
         queue.write_buffer(&self.params_s, 0, bytemuck::bytes_of(&s));
