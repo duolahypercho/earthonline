@@ -4847,6 +4847,7 @@ impl Renderer {
     pub fn arm_split_finish(&self) {
         if let Some(p) = self.split_finish.get() {
             p.set_cuts(lab::toggle_u32("split_cuts", split_finish::CUTS));
+            p.set_hold(settled_uniforms::on());
             p.arm();
         }
     }
@@ -5013,7 +5014,9 @@ impl Renderer {
             && !ug.no_sky_portal && !self.debug_ids && rest_meas & 7 == 0
             && depth.texture().sample_count() == 1
             && depth.texture().usage().contains(wgpu::TextureUsages::TEXTURE_BINDING);
+        self.cut_frame(enc, split_finish::at::CASCADES);
         self.encode_virtual_depth(enc, page_receivers, lts);
+        self.cut_frame(enc, split_finish::at::PAGES);
         if self.planet.is_none() && !ug.no_sky_portal {
             if rest_meas & 4 == 0 { self.groundcover.encode_pre(enc, &self.look); }
             if let Some(hr) = &self.hybrid_rooms {

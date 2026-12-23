@@ -19,6 +19,16 @@ fn buffer(ctx: &GpuContext, label: &str, usage: wgpu::BufferUsages) -> wgpu::Buf
 
 #[test]
 fn parts_run_in_their_order() {
+    run_in_order(false);
+}
+
+/// With `--settled-uniforms` the workers get the parts only in `take`.
+#[test]
+fn held_parts_run_in_their_order() {
+    run_in_order(true);
+}
+
+fn run_in_order(hold: bool) {
     let ctx = ctx();
     let copy = wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST;
     let seed = [7u32, 11, 13, 17];
@@ -29,6 +39,7 @@ fn parts_run_in_their_order() {
     let readback = buffer(&ctx, "readback", wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
 
     let pool = FinishPool::new(&ctx.device, WORKERS);
+    pool.set_hold(hold);
     pool.arm();
     assert!(pool.armed());
     let mut enc = ctx.device.create_command_encoder(&Default::default());
@@ -56,7 +67,14 @@ fn arm_drops_a_frame_left_behind() {
     let readback = buffer(&ctx, "readback", wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
 
     let pool = FinishPool::new(&ctx.device, WORKERS);
-    // a frame armed and cut, then abandoned (never taken): its part writes ones.
+    // frames armed and cut, then abandoned (never taken): their parts write ones.
+    pool.set_hold(true);
+    pool.arm();
+    let mut held = ctx.device.create_command_encoder(&Default::default());
+    held.copy_buffer_to_buffer(&ones, 0, &target, 0, 16);
+    pool.cut(&mut held);
+    drop(held);
+    pool.set_hold(false);
     pool.arm();
     let mut stale = ctx.device.create_command_encoder(&Default::default());
     stale.copy_buffer_to_buffer(&ones, 0, &target, 0, 16);

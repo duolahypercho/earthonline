@@ -57,7 +57,8 @@ pub fn accepts(arg: &str) -> bool {
     true
 }
 
-fn on() -> bool {
+/// Whether pipelines are picked by what the uniform buffers hold at encode time.
+pub(crate) fn on() -> bool {
     ON.load(std::sync::atomic::Ordering::Relaxed)
 }
 
