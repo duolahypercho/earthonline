@@ -19,12 +19,19 @@ mod tests {
 
     #[test]
     fn every_vertex_carries_its_place_and_nothing_else_changes() {
-        // a crown of level leaves 4 m across, with a stem's vertex in its middle and one above it
+        // a crown of level leaves 4 m across, 80 m^2 of them, with a stem's vertex in its middle
+        // and one above it
         let mut m = EzMesh::default();
         for i in 0..4000u32 {
-            let r = |k: u32| (i.wrapping_mul(2_654_435_761).wrapping_add(k.wrapping_mul(40_503)).wrapping_mul(2_246_822_519) >> 8) as f32 / (1u32 << 24) as f32 * 4.0;
-            let (p, k) = ([r(1), r(2) + 2.0, r(3)], m.positions.len() as u32);
-            m.positions.extend([p, [p[0] + 0.12, p[1], p[2]], [p[0], p[1], p[2] + 0.12]]);
+            let r = |k: u32| {
+                let mut h = i * 3 + k;
+                for f in [0x85eb_ca6bu32, 0xc2b2_ae35] {
+                    h = (h ^ (h >> 15)).wrapping_mul(f);
+                }
+                ((h ^ (h >> 16)) >> 8) as f32 / (1u32 << 24) as f32 * 4.0
+            };
+            let (p, k) = ([r(0), r(1) + 2.0, r(2)], m.positions.len() as u32);
+            m.positions.extend([p, [p[0] + 0.2, p[1], p[2]], [p[0], p[1], p[2] + 0.2]]);
             m.part.extend([1; 3]);
             m.indices.extend([k, k + 1, k + 2]);
         }
@@ -37,6 +44,10 @@ mod tests {
         assert!(v.iter().all(|v| (1..=127).contains(&v.normal[3]) && (1..=127).contains(&v.color[3])));
         assert!(v.iter().all(|v| v.normal[..3] == [1, 2, 3] && v.color[..3] == [4, 5, 6] && (v.material, v.pad) == (7, 8)));
         let (inside, above) = (v[v.len() - 2], v[v.len() - 1]);
+        // from the middle every ray up meets 2 m (straight up) to 3.5 m (to a corner) of leaves
+        let sky = |m: f32| 1.0 + 126.0 * (-eo_props::crown_light::G * 80.0 / 64.0 * m).exp();
+        let (least, most) = (sky(12f32.sqrt()), sky(2.0));
+        assert!((least - 3.0..most + 3.0).contains(&f32::from(inside.normal[3])), "{} not in {least}..{most}", inside.normal[3]);
         assert!(inside.normal[3] < 60 && above.normal[3] == 127 && above.color[3] < 90, "{} {} {}", inside.normal[3], above.normal[3], above.color[3]);
     }
 }

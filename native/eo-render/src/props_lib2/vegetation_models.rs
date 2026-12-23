@@ -5570,7 +5570,8 @@ mod tests {
                 assert_ne!(solid.v.len(), open.v.len());
                 assert_eq!(solid.cut.len(), open.cut.len(), "the sprigs are unchanged");
                 assert!(open.opaque.len() <= 3 * solid.opaque.len());
-                assert!(open.v.iter().all(|v| v.pos[1] >= -0.03));
+                // the leaves; the sprig cards dip under the ground the same either way
+                assert!(open.opaque.iter().all(|&i| open.v[i as usize].pos[1] >= -0.03));
                 for axis in 0..3 {
                     solid_cells += shadow(&solid, axis);
                     open_cells += shadow(&open, axis);

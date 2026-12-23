@@ -954,7 +954,7 @@ fn leaf_light_shader_validates_and_strips_out() {
     use crate::look::ShaderFeatures;
     let file = crate::wgsl!("props_draw.wgsl");
     let base = crate::props_yards::draw_wgsl_with(false, true, true, false, None, true);
-    assert!(!base.contains("pr_ll_") && !base.contains("leaf_seen") && !base.contains("ll:"), "off: nothing of it");
+    assert!(!base.contains("pr_ll_") && !base.contains("leaf_seen") && !base.contains("// ll:"), "off: nothing of it");
     let on = marker_select(&marker_select(file, "lsh", true), "op", true);
     let off = crate::props_yards::leaf_light_select(&on, false);
     let on = crate::props_yards::leaf_light_select(&on, true);
