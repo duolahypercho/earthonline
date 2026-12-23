@@ -539,6 +539,32 @@ pub fn car_rt_glass_source(cars: &str) -> Option<String> {
     ))
 }
 
+/// Where the cars' module asks for the far shadow map before the lamps light the lacquer: the
+/// lamps near it (sky_light.wgsl), those farther off (agents_draw.wgsl `ag_car_far_lights`), and
+/// what the lacquer takes from the sun it lets through.
+const COAT_LAMPS_AT: [&str; 3] = [
+    "if (LK_GLASS_COAT && LK_COAT && SKY_CINE_FULL && sky_coat > 0.0) {",
+    "if (!SF_CAR_REFLECTIONS || !SKY_CINE_FULL || !sky_on(skyu.flags.x, SKY_LIGHTS)",
+    ", SKY_CINE_FULL && sky_coat > 0.0);",
+];
+
+/// (`--car-sharp-reflections`) The cars' module with every lamp mirrored in the lacquer. The look's
+/// street code is compiled with the far shadow map (`SKY_CINE_FULL`), and with tunnels and garages
+/// the cars have only the near maps (`agents_city_source_for`): their lacquer then showed no lamp
+/// at all, near or far. It needs no far map, so the cars' three places ask for the look alone.
+fn coat_lamps(mut src: String) -> String {
+    for at in COAT_LAMPS_AT {
+        if src.matches(at).count() != 1 {
+            eprintln!("car-sharp-reflections: the lamps stay out of the lacquer: a line is not found once in the cars' shader");
+            return src;
+        }
+    }
+    for at in COAT_LAMPS_AT {
+        src = src.replacen(at, &at.replace("SKY_CINE_FULL", "(SF_CINEMATIC && LK_SHADOW_CASCADES)"), 1);
+    }
+    src
+}
+
 // Libraries are immutable once installed. A library without rail meshes
 // cannot receive either rolling stock or riders. Let Metal eliminate the
 // station lighting and reflection paths before it inlines the city shader.
@@ -3230,6 +3256,9 @@ impl AgentsGpu {
                         if npc_fade() {
                             src = src.replacen("const SF_NPC_FADE: bool = false;", "const SF_NPC_FADE: bool = true;", 1);
                         }
+                        if crate::rt_reflect::mirror::enabled() {
+                            src = coat_lamps(src);
+                        }
                         // (`--car-wear`) the masks' code and its `enable` with the switch alone (car_wear.rs), over the dents' splice
                         crate::car_wear::module(crate::agents_dents::splice_if(src.replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 1u;", 1), dents_on))
                     };
@@ -5815,18 +5844,24 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
                 car_rt: true,
                 ..crate::look::ShaderFeatures::ALL
             };
+            let cars = || {
+                let mut parts = [super::agents_city_source(), super::people_shading_wgsl(), super::car_wgsl()].to_vec();
+                parts.extend([crate::wgsl!("agents_types.wgsl"), crate::wgsl!("agents_common.wgsl")].map(|s| s.to_string()));
+                parts.extend([crate::wgsl!("agents_draw.wgsl"), crate::wgsl!("sky_velocity.wgsl")].map(crate::look::sf_select));
+                parts.join("\n").replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 1u;", 1)
+            };
+            // (`--car-sharp-reflections`) the lamps in the lacquer of cars with near shadows alone: play's, by its garages
+            crate::look::with_shader_features(crate::look::ShaderFeatures { garage_lights: true, ..f }, || {
+                let cars = cars();
+                assert!(cars.contains("const LK_SHADOW_FAR: bool = false;"), "SKY_CINE_FULL is off");
+                let lamps = super::coat_lamps(cars.clone());
+                assert_eq!(lamps.matches("(SF_CINEMATIC && LK_SHADOW_CASCADES)").count(), 3, "every line found");
+                assert_eq!(lamps.replace("(SF_CINEMATIC && LK_SHADOW_CASCADES)", "SKY_CINE_FULL"), cars, "and nothing else changed");
+                crate::cache_visibility_test::validate(&lamps);
+                assert!(super::car_rt_maps_source(&lamps).is_some() && super::car_rt_glass_source(&lamps).is_some(), "the traced cars' splices still find their lines");
+            });
             crate::look::with_shader_features(f, || {
-                let cars = format!(
-                    "{}\n{}\n{}\n{}\n{}\n{}\n{}",
-                    super::agents_city_source(),
-                    super::people_shading_wgsl(),
-                    super::car_wgsl(),
-                    crate::wgsl!("agents_types.wgsl"),
-                    crate::wgsl!("agents_common.wgsl"),
-                    crate::look::sf_select(crate::wgsl!("agents_draw.wgsl")),
-                    crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")),
-                )
-                .replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 1u;", 1);
+                let cars = cars();
                 assert!(!cars.contains("ag_rt_") && !cars.contains("wgpu_ray_query"), "the agents' own module carries none of it");
                 let receivers = crate::rt_composite::receiver_source(&cars, "AgOut", "ag_shade(in)");
                 crate::cache_visibility_test::validate(&receivers);
