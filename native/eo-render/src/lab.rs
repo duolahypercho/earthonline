@@ -463,6 +463,7 @@ pub const NOT_REBUILT: &[(&str, &[&str])] = &[
     ("light_field.wgsl", &["the light field"]),
     ("light_field/support.wgsl", &["the compiled light field support recorder"]),
     ("light_field/posed.wgsl", &["the compiled light field receiver test"]),
+    ("light_field/history.wgsl", &["the light field's kept link answers (`--light-field-link-history`)"]),
     ("virtual_shadow.wgsl", &["the virtual shadow page cache"]),
     ("virtual_shadow_cull.wgsl", &["virtual shadow caster culling"]),
     ("rt_skin.wgsl", &["the scene's skinned acceleration structures"]),
