@@ -295,6 +295,8 @@ pub struct PackBuilding {
     pub tier_a_index_count: u32,
     pub tier_a_min: [f32; 3],
     pub tier_a_max: [f32; 3],
+    /// How many of those, the last ones, are panes of a `fixed` plan: a real room is behind them.
+    pub plan_pane_index_count: u32,
     /// Slice `[room_start .. room_start + room_count)` inside `Pack::rooms` owned by this building.
     pub room_start: u32,
     pub room_count: u32,
@@ -302,6 +304,14 @@ pub struct PackBuilding {
     /// `[vertex_start + door_first ..][..door_count]` (0: none).
     pub door_first: u32,
     pub door_count: u32,
+}
+
+impl PackBuilding {
+    /// How many clear-glass objects `KitRuntime::make_job` makes of it: its plan's panes stand apart.
+    /// Whoever numbers a pack's objects counts by this.
+    pub fn clear_objects(&self) -> u32 {
+        u32::from(self.tier_a_index_count > self.plan_pane_index_count) + u32::from(self.plan_pane_index_count > 0)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -317,6 +327,7 @@ pub struct Pack {
 }
 
 const PACK_HYBRID_MAGIC: &[u8; 4] = b"HR02";
+const PACK_PLAN_PANE_MAGIC: &[u8; 4] = b"PP01";
 const PACK_DOOR_MAGIC: &[u8; 4] = b"DR01";
 
 impl Pack {
@@ -423,6 +434,13 @@ impl Pack {
             for pb in &self.buildings {
                 u32le(&mut b, pb.door_first);
                 u32le(&mut b, pb.door_count);
+            }
+        }
+        // the panes of `fixed` plans, only when a building has some.
+        if self.buildings.iter().any(|pb| pb.plan_pane_index_count > 0) {
+            b.extend_from_slice(PACK_PLAN_PANE_MAGIC);
+            for pb in &self.buildings {
+                u32le(&mut b, pb.plan_pane_index_count);
             }
         }
         let digest = Sha256::digest(&b);
@@ -547,6 +565,15 @@ impl Pack {
             for pb in &mut buildings {
                 pb.door_first = rd(&mut at)?;
                 pb.door_count = rd(&mut at)?;
+            }
+        }
+        if body.get(at..at + 4) == Some(PACK_PLAN_PANE_MAGIC.as_slice()) {
+            at += 4;
+            for pb in &mut buildings {
+                pb.plan_pane_index_count = rd(&mut at)?;
+                if pb.plan_pane_index_count > pb.tier_a_index_count {
+                    return Err("more plan panes than clear glass".into());
+                }
             }
         }
         if at != body.len() {
@@ -1629,6 +1656,7 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
             let tier_a_openings: &[eo_kit::interiors::TierAOpeningRect] = interior_plan.as_ref().map(|p| p.openings.as_slice()).unwrap_or(&[]);
             let mut matched_rooms = vec![false; interior_plan.as_ref().map_or(0, |p| p.rooms.len())];
             let mut tier_a_indices: Vec<u32> = Vec::new();
+            let mut plan_pane_indices: Vec<u32> = Vec::new();
             // (a `fixed` plan, near rung) the panes with a lined hole, and the plan's middle (s, w).
             // Without `--hybrid-rooms` there is no clear kit glass, and they stay as they are.
             let lined = exit_inner.as_ref().filter(|_| hybrid && k == 0).and_then(|inner| {
@@ -1761,7 +1789,7 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                         }
                         let pane = lined.filter(|_| is_lined_glass).and_then(|(panes, middle)| lined_glass(panes, middle, center, avg_n));
                         if pane == Some(true) {
-                            tier_a_indices.extend(tri.iter().map(|ix| ix + first_vertex));
+                            plan_pane_indices.extend(tri.iter().map(|ix| ix + first_vertex));
                             for p in [p0, p1, p2] {
                                 for a in 0..3 {
                                     let v = p[a] as f32;
@@ -2043,6 +2071,8 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
             // Pack Tier A glass indices contiguously at the tail of this building's index slice so
             // `rt_pending` keeps the building's full index range solid for opposing-window RT reflections.
             // Only emit a `PlannedRoom` when outward Tier A glass triangles were actually cut for THAT room.
+            let plan_pane_index_count = plan_pane_indices.len() as u32;
+            tier_a_indices.append(&mut plan_pane_indices);
             let tier_a_index_count = tier_a_indices.len() as u32;
             let room_start = pack.rooms.len() as u32;
             if tier_a_index_count > 0 {
@@ -2083,6 +2113,7 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                 tier_a_index_count,
                 tier_a_min: if tier_a_index_count > 0 { ta_mn } else { [0.0; 3] },
                 tier_a_max: if tier_a_index_count > 0 { ta_mx } else { [0.0; 3] },
+                plan_pane_index_count,
                 room_start,
                 room_count,
                 door_first: door_first.unwrap_or(0),
@@ -2387,6 +2418,23 @@ pub fn is_glass_part(o: &GpuObject) -> bool {
     o.object_kind() == ObjectKind::Kit as u32 && o.far_index_count == GLASS_PART_MARK
 }
 
+/// The panes of a `fixed` plan are a clear-glass object of their own. Its `far_index_count` holds
+/// `PLAN_PANE_MARK` in the low byte and, in the next, how much of the real room is there: at 0 the
+/// pane shows its painted room at every distance, at 255 only what is behind it.
+pub const PLAN_PANE_MARK: u32 = 2;
+
+pub fn plan_pane_word(share: u8) -> u32 {
+    PLAN_PANE_MARK | u32::from(share) << 8
+}
+
+/// A resident building's plan panes: their object in the renderer's table, and the share it holds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PlanPanes {
+    building: u32,
+    object: u32,
+    share: u8,
+}
+
 /// Load a pack from the cache, or cook its tile (both rungs) and cache both.
 pub fn load_pack(ctx: &CookContext, tile: u32, rung: u8) -> PackArrival {
     let mut arrival = load_boxes(ctx, tile, rung);
@@ -2684,6 +2732,9 @@ pub struct KitRuntime {
     doors_by_tile: HashMap<u32, Vec<u32>>,
     doors_pending: HashMap<u32, Vec<(u32, DoorSpan)>>,
     pub door_generation: u64,
+    /// The resident near packs' plan panes by tile, and the uploading ones'.
+    plan_panes: HashMap<u32, Vec<PlanPanes>>,
+    plan_panes_pending: HashMap<u32, Vec<PlanPanes>>,
     /// (`--front-fittings`) the resident near packs' lamps by tile, and a count of their changes.
     fit_lights: HashMap<u32, Vec<crate::shop_lights::GpuShopLight>>,
     fit_lights_pending: HashMap<u32, Vec<crate::shop_lights::GpuShopLight>>,
@@ -2871,6 +2922,50 @@ mod pressure_tests {
         assert_eq!(ready(&rt), [0, 3, 2, 1, 0]);
         rt.set_ready(0, RUNG_NEAR, false);
         assert_eq!(ready(&rt), [0, 2, 2, 0, 0]);
+    }
+
+    #[test]
+    fn plan_panes_are_an_object_of_their_own_that_starts_painted_and_lets_rays_through() {
+        let b = PackBuilding { vertex_count: 3, index_count: 12, tier_a_index_count: 9, plan_pane_index_count: 6, ..Default::default() };
+        let pack = Pack {
+            rung: RUNG_NEAR,
+            vertices: (0..3).map(|color| Vertex { pos: [0.; 3], normal: 0, color }).collect(),
+            indices: [0, 1, 2].repeat(4),
+            buildings: vec![b.clone()],
+            ..Default::default()
+        };
+        assert_eq!(Pack::decode(&pack.encode()).unwrap(), pack);
+        let mut bad = pack.clone();
+        bad.buildings[0].plan_pane_index_count = 12;
+        assert!(Pack::decode(&bad.encode()).is_err());
+
+        let groups = [GpuLodGroup { center: [0.; 3], radius: 1., ready: 0, detailed: 2, kind: GROUP_KIND_KIT, level: 2 }];
+        let (geoms, ..) = build_rt_geoms(&pack.buildings, &[0], &groups, 0, 0, 0, 0).unwrap();
+        assert_eq!(geoms[0].index_count, 6);
+
+        let (mut rt, _) = fixture_with(&[-10.], |set| {
+            set.tiles[0].buildings = vec![0];
+            set.building_group = vec![0];
+            set.groups = groups.to_vec();
+        });
+        rt.arena.object_base = 40;
+        let mut a = PackArrival {
+            pack, source: PackSource::Cooked, ms: 0., stats: Default::default(),
+            vbytes: vec![], ibytes: vec![], nv: 0, ni: 0, opaque_glass_counts: vec![],
+        }.into_upload();
+        assert_eq!(rt.upload_size(&a), [3, 12, 3]);
+        let alloc = rt.alloc_ranges(true, [3, 12, 3]).unwrap();
+        let job = rt.make_job(&mut a, 3, alloc, None).unwrap();
+        let Data::Objects(objects) = &job.finish[0].data else { panic!("the objects first") };
+        assert_eq!(objects.iter().map(|o| (o.first_index, o.index_count, o.far_index_count)).collect::<Vec<_>>(), [
+            (alloc.index, 3, 0),
+            (alloc.index + 3, 3, 0),
+            (alloc.index + 6, 6, plan_pane_word(0)),
+        ]);
+        assert_eq!(rt.plan_panes_pending[&0], [PlanPanes { building: 0, object: 40 + alloc.object + 2, share: 0 }]);
+        rt.cancel_upload((0, RUNG_NEAR), alloc);
+        assert!(rt.plan_panes_pending.is_empty());
+        assert_eq!(plan_pane_word(255), 0xff02);
     }
 
     fn worker_pack(tile: u32, count: u32) -> WorkerPack {
@@ -3388,6 +3483,8 @@ impl KitRuntime {
             doors_by_tile: HashMap::new(),
             doors_pending: HashMap::new(),
             door_generation: 0,
+            plan_panes: HashMap::new(),
+            plan_panes_pending: HashMap::new(),
             fit_lights: HashMap::new(),
             fit_lights_pending: HashMap::new(),
             fit_light_generation: 0,
@@ -3790,6 +3887,7 @@ impl KitRuntime {
         if key.1 == RUNG_NEAR {
             self.rooms_pending.remove(&key.0);
             self.doors_pending.remove(&key.0);
+            self.plan_panes_pending.remove(&key.0);
             self.fit_lights_pending.remove(&key.0);
         }
         self.free(a);
@@ -3839,7 +3937,7 @@ impl KitRuntime {
     fn upload_size(&self, a: &PackArrival) -> [u32; 3] {
         let building_objs = |(bi, b): (usize, &PackBuilding)| -> u32 {
             let opaque_count = b.index_count.saturating_sub(b.tier_a_index_count);
-            let tier_a = u32::from(b.tier_a_index_count > 0);
+            let tier_a = b.clear_objects();
             if self.split_materials {
                 b.splits.len() as u32 + tier_a
             } else if let Some(&gc) = a.opaque_glass_counts.get(bi) {
@@ -3868,6 +3966,7 @@ impl KitRuntime {
         let tile = &self.set.tiles[pack.tile as usize];
         let mut next = tile.group_first;
         let mut omitted = Vec::new();
+        let mut plan_panes = Vec::new();
         for (bi, b) in pack.buildings.iter().enumerate() {
             let before = objects.len();
             let group = self.set.building_group[b.building as usize];
@@ -3903,8 +4002,15 @@ impl KitRuntime {
             } else if opaque_count > 0 {
                 objects.push(mk(b.index_start, opaque_count, b.min, b.max, false, false));
             }
-            if b.tier_a_index_count > 0 {
-                objects.push(mk(b.index_start + opaque_count, b.tier_a_index_count, b.tier_a_min, b.tier_a_max, true, false));
+            let other_clear = b.tier_a_index_count.saturating_sub(b.plan_pane_index_count);
+            if other_clear > 0 {
+                objects.push(mk(b.index_start + opaque_count, other_clear, b.tier_a_min, b.tier_a_max, true, false));
+            }
+            if b.plan_pane_index_count > 0 {
+                plan_panes.push(PlanPanes { building: b.building, object: ar.object_base + o + objects.len() as u32, share: 0 });
+                let mut ob = mk(b.index_start + opaque_count + other_clear, b.plan_pane_index_count, b.tier_a_min, b.tier_a_max, true, false);
+                ob.far_index_count = plan_pane_word(0);
+                objects.push(ob);
             }
             // The cook and checked cache preserve tile order. Gaps, including
             // buildings with no drawable split, still need their previous LOD.
@@ -3913,6 +4019,9 @@ impl KitRuntime {
                 omitted.extend(next..relative);
                 next = relative + 1;
             }
+        }
+        if !plan_panes.is_empty() {
+            self.plan_panes_pending.insert(pack.tile, plan_panes);
         }
         // (`--front-fittings`) the items: model objects on their building's near role
         for f in &a.stats.fits {
@@ -4076,6 +4185,8 @@ impl KitRuntime {
             self.rooms_pending.remove(&key.0);
             renderer.evict_hybrid_rooms(queue, key.0);
             self.doors_pending.remove(&key.0);
+            self.plan_panes_pending.remove(&key.0);
+            self.plan_panes.remove(&key.0);
             self.fit_lights_pending.remove(&key.0);
             if self.fit_lights.remove(&key.0).is_some() {
                 self.fit_light_generation += 1;
@@ -4150,6 +4261,19 @@ impl KitRuntime {
         self.doors.get(&b)
     }
 
+    /// Sets how much of the real room each building's plan panes show (`plan_pane_word`), writing
+    /// only what changed. A pack starts at 0, so call it every frame.
+    pub fn show_rooms(&mut self, renderer: &crate::Renderer, queue: &wgpu::Queue, share: impl Fn(u32) -> u8) {
+        for p in self.plan_panes.values_mut().flatten() {
+            let want = share(p.building);
+            if want != p.share {
+                p.share = want;
+                let at = u64::from(p.object) * std::mem::size_of::<GpuObject>() as u64 + std::mem::offset_of!(GpuObject, far_index_count) as u64;
+                renderer.write(queue, Target::Object, at, bytemuck::bytes_of(&plan_pane_word(want)));
+            }
+        }
+    }
+
     /// Mark the packs whose upload finished this frame resident (their
     /// objects were written by the job; their groups are written here).
     pub fn after_pump(&mut self, renderer: &crate::Renderer, queue: &wgpu::Queue, done: &[u64]) {
@@ -4184,6 +4308,9 @@ impl KitRuntime {
                     self.doors_by_tile.insert(key.0, spans.iter().map(|d| d.0).collect());
                     self.doors.extend(spans);
                     self.door_generation += 1;
+                }
+                if let Some(panes) = self.plan_panes_pending.remove(&key.0) {
+                    self.plan_panes.insert(key.0, panes);
                 }
                 if let Some(rooms) = self.rooms_pending.remove(&key.0) {
                     renderer.register_hybrid_rooms(queue, key.0, &rooms);
@@ -4473,8 +4600,6 @@ fn build_rt_geoms(
 ) -> Option<(Vec<crate::rt_scene::RtGeom>, Vec3, Vec3)> {
     let (mut mn, mut mx) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
     let mut geoms = Vec::with_capacity(buildings.len());
-    // a `fixed` plan's clear panes (the last indices of a building without raster rooms) let rays through
-    let clear_panes = !crate::enterable_plans::fixed_plans().is_empty();
     for b in buildings {
         let g = building_group.get(b.building as usize).copied().unwrap_or(NO_GROUP);
         let claimed = g != NO_GROUP
@@ -4490,7 +4615,8 @@ fn build_rt_geoms(
             base_vertex: vertex_base + b.vertex_start,
             vertex_count: b.vertex_count,
             first_index: index_base + b.index_start,
-            index_count: (b.index_count - if clear_panes && b.room_count == 0 { b.tier_a_index_count } else { 0 }) / 3 * 3,
+            // a `fixed` plan's panes, the last indices, let rays through
+            index_count: b.index_count.saturating_sub(b.plan_pane_index_count) / 3 * 3,
             material: palette_base,
             kind: ObjectKind::Kit as u32,
         });
@@ -4639,6 +4765,7 @@ mod window_depth_tests {
                 tier_a_index_count: 0,
                 tier_a_min: [0.0; 3],
                 tier_a_max: [0.0; 3],
+                plan_pane_index_count: 0,
                 room_start: 0,
                 room_count: 0,
                 door_first: 0,
@@ -4707,6 +4834,7 @@ mod window_depth_tests {
             tier_a_index_count: 0,
             tier_a_min: [0.0; 3],
             tier_a_max: [0.0; 3],
+            plan_pane_index_count: 0,
             room_start: 0,
             room_count: 0,
             door_first: 0,
