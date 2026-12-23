@@ -31,8 +31,12 @@ fn noon() -> Sources {
 #[test]
 fn the_tube_loop_is_taken_only_while_nothing_else_can_be_listed() {
     let mut records = Records::default();
-    records.replace(&[tube([3.0, 4.0, 0.0], INTERIOR_TUBE_Y_KIND)], true);
+    assert!(!records.replace(&[tube([3.0, 4.0, 0.0], INTERIOR_TUBE_Y_KIND)], true));
     assert!(tubes_only(&noon(), &records));
+    // a tube written over (a flicker) leaves the count of such frames, another kind ends it
+    assert!(!records.write(0, &[tube([3.0, 4.0, 0.0], INTERIOR_TUBE_Y_KIND)], true));
+    assert!(records.write(1, &[tube([900.0, 4.0, 0.0], INTERIOR_TUBE_Y_KIND | INTERIOR_SHADOW_FLAG)], true));
+    assert!(tubes_only(&noon(), &records), "it is out of reach");
     // each other source of the list alone takes it away
     let others: [(&str, fn(&mut Sources)); 8] = [
         ("street lamps lit", |s| s.lamps.1 = 1.0),

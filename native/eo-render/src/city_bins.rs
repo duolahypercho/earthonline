@@ -1020,6 +1020,7 @@ impl CityBins {
             let Some(at) = c.room() else { break };
             if let Some(old) = c.bins[at].as_ref().and_then(|b| b.key) {
                 self.send(queue, old, self.parts(old).0);
+                c.bins[at] = None; // (`ask` may find nothing to build)
             }
             match kept {
                 Some(pipeline) => {

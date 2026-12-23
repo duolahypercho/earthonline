@@ -3521,7 +3521,9 @@ impl SkyGpu {
     pub fn set_shop_lights(&self, queue: &wgpu::Queue, lights: &[crate::shop_lights::GpuShopLight]) {
         let mut s = self.state.lock().unwrap();
         s.has_interior_shops = lights.iter().any(|l| crate::shop_lights::gathers_interior(l, self.source_lighting));
-        s.lamp_records.replace(lights, self.source_lighting);
+        if s.lamp_records.replace(lights, self.source_lighting) {
+            s.tube_frames = 0;
+        }
         if let Some(index) = &mut s.interior_shadow_lights {
             index.replace(lights);
         }
@@ -3565,8 +3567,8 @@ impl SkyGpu {
         }
         let mut s = self.state.lock().unwrap();
         let end = first.saturating_add(lights.len() as u32);
-        if s.shops.as_ref().is_some_and(|(_, count)| end <= *count) {
-            s.lamp_records.write(first, lights, self.source_lighting);
+        if s.shops.as_ref().is_some_and(|(_, count)| end <= *count) && s.lamp_records.write(first, lights, self.source_lighting) {
+            s.tube_frames = 0;
         }
         if let Some((buf, count)) = &s.shops {
             if end <= *count {

@@ -103,23 +103,30 @@ fn record(l: &crate::shop_lights::GpuShopLight, source_lighting: bool) -> Option
 }
 
 impl Records {
-    pub(crate) fn replace(&mut self, lights: &[crate::shop_lights::GpuShopLight], source_lighting: bool) {
+    /// All records are these now. Whether one of them is no plain tube.
+    pub(crate) fn replace(&mut self, lights: &[crate::shop_lights::GpuShopLight], source_lighting: bool) -> bool {
         self.tubes.clear();
         self.others.clear();
-        self.write(0, lights, source_lighting);
+        self.write(0, lights, source_lighting)
     }
 
-    /// Records `first ..` were written over.
-    pub(crate) fn write(&mut self, first: u32, lights: &[crate::shop_lights::GpuShopLight], source_lighting: bool) {
+    /// Records `first ..` were written over. Whether one of them is no plain tube now: the frame
+    /// about to be recorded may gather it, though `tubes_only` was asked before.
+    pub(crate) fn write(&mut self, first: u32, lights: &[crate::shop_lights::GpuShopLight], source_lighting: bool) -> bool {
+        let mut other_came = false;
         for (i, l) in (first..).zip(lights) {
             self.tubes.remove(&i);
             self.others.remove(&i);
             match record(l, source_lighting) {
                 Some(Record::Tube) => drop(self.tubes.insert(i, l.pos)),
-                Some(other) => drop(self.others.insert(i, (other, l.pos))),
+                Some(other) => {
+                    self.others.insert(i, (other, l.pos));
+                    other_came = true;
+                }
                 None => {}
             }
         }
+        other_came
     }
 
     /// (a tube in reach, another of these lights in reach)
