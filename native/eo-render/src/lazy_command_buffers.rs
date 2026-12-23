@@ -385,3 +385,129 @@ fn the_same_results_from_fewer_buffers() {
         );
     }
 }
+
+#[test]
+fn a_pass_joins_only_where_nothing_can_come_before_it() {
+    use wgpu_hal::metal::{Before, Place, Refusal, Work, may_join};
+    let clean = Before::default();
+    let joins = |level, before| [Work::Run, Work::Compute, Work::Render, Work::Own].map(|w| may_join(level, w, Place::InOrder, before) == Some(Ok(())));
+    assert_eq!(joins(0, clean), [false; 4]);
+    assert_eq!(joins(1, clean), [true, false, false, false]);
+    assert_eq!(joins(2, clean), [true, true, false, false]);
+    assert_eq!(joins(3, clean), [true, true, true, false]);
+    assert_eq!(joins(3, Before { discarded: true, ..clean }), [true, false, false, false]);
+    assert_eq!(joins(3, Before { indirect_checked: true, ..clean }), [true, true, false, false]);
+    assert_eq!(joins(3, Before { indirect_commands: true, ..clean }), [true, true, false, false]);
+    assert_eq!(may_join(3, Work::Compute, Place::InOrder, Before { discarded: true, ..clean }), Some(Err(Refusal::Discarded)));
+    assert_eq!(Place::of(Some("(wgpu internal) Pre Pass")), Place::PrePass);
+    assert_eq!(Place::of(Some("(wgpu internal) Deferred query set resolve")), Place::Internal);
+    assert_eq!(Place::of(Some("frame")), Place::InOrder);
+    assert_eq!(Place::of(None), Place::InOrder);
+    for place in [Place::PrePass, Place::Internal] {
+        assert_eq!(may_join(3, Work::Run, place, clean), None);
+    }
+}
+
+const AFTER_DISCARD: &str = r#"
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+    return vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
+}
+@fragment fn fs() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }
+@group(0) @binding(0) var left: texture_2d<f32>;
+@group(0) @binding(1) var<storage, read_write> seen: array<u32>;
+@compute @workgroup_size(64) fn cs(@builtin(global_invocation_id) id: vec3<u32>) {
+    seen[id.x] = seen[id.x] * 7u + u32(textureLoad(left, vec2<u32>(id.x, 0u), 0).r * 255.0) + 1u;
+}
+"#;
+
+/// A frame with a discarding pass in its middle whose target is read afterwards: wgpu-core
+/// clears it in the reading pass' Pre Pass, which a joined pass would run too early.
+fn discard_in_the_middle(rig: &Rig) -> Vec<u8> {
+    let d = &rig.ctx.device;
+    let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("merge-discard"), source: wgpu::ShaderSource::Wgsl(AFTER_DISCARD.into()) });
+    let left = d.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d { width: WORDS as u32, height: 1, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let view = left.create_view(&Default::default());
+    let draw = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: None,
+        layout: None,
+        vertex: wgpu::VertexState { module: &module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs"), compilation_options: Default::default(), targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())] }),
+        multiview_mask: None,
+        cache: None,
+    });
+    let read = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: None, layout: None, module: &module, entry_point: Some("cs"), compilation_options: Default::default(), cache: None });
+    let seen = buffer(d, WORDS * 4, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
+    let bind = d.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &read.get_bind_group_layout(0), entries: &[
+        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+        wgpu::BindGroupEntry { binding: 1, resource: seen.as_entire_binding() },
+    ] });
+    let mut enc = rig.encoder("merge-middle");
+    rig.compute(&mut enc);
+    rig.render(&mut enc, 1, None);
+    {
+        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("merge-discards"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Discard } })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&draw);
+        pass.draw(0..3, 0..1);
+    }
+    rig.compute(&mut enc);
+    {
+        let mut pass = enc.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&read);
+        pass.set_bind_group(0, &bind, &[]);
+        pass.dispatch_workgroups(1, 1, 1);
+    }
+    rig.compute(&mut enc);
+    rig.submit(vec![enc.finish()]);
+    rig.read(&seen)
+}
+
+/// Picture, compute words and timestamps at every level. The switch is process-wide: alone.
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn the_same_results_from_merged_buffers() {
+    use crate::pipeline_threads::set_merge_command_buffers;
+    use wgpu_hal::metal::{command_buffer_joins, set_merge_command_buffers as level};
+    let rig = Rig::new(false);
+    set_merge_command_buffers(false);
+    let old = rig.work();
+    let old_middle = discard_in_the_middle(&rig);
+    let old_count = rig.committed(20);
+    // A discarded target reads as zero: each word is 0 * 7 + 0 + 1.
+    assert!(bytemuck::pod_collect_to_vec::<u8, u32>(&old_middle).iter().all(|&w| w == 1), "{old_middle:?}");
+    for n in 1..=3 {
+        level(n);
+        for turn in 0..4 {
+            let before = command_buffer_joins().0;
+            let new = rig.work();
+            assert!(old.0 == new.0, "level {n}: pictures differ");
+            assert!(old.1 == new.1, "level {n}: compute results differ");
+            assert!(!rig.ctx.timestamps || (new.2[0] > 0 && new.2[1] >= new.2[0]), "level {n} turn {turn}: {:?}", new.2);
+            assert!(discard_in_the_middle(&rig) == old_middle, "level {n}: the discarded target was read before its clear");
+            assert!(command_buffer_joins().0 > before, "level {n}: nothing joined");
+        }
+        let count = rig.committed(20);
+        println!("level {n}: 20 compute passes in {count} Metal buffers, {old_count} without; {:?}", command_buffer_joins());
+        assert!(if n >= 2 { count <= 2 } else { count < old_count });
+    }
+    set_merge_command_buffers(false);
+}

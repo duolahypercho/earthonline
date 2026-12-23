@@ -188,6 +188,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     status["lazy_command_buffers"] = json!(eo_render::pipeline_threads::lazy_command_buffers());
     status["keep_sun_pages"] = renderer.keep_sun_pages_status();
     status["keep_residency_set"] = json!(eo_render::pipeline_threads::keep_residency_set());
+    status["merge_command_buffers"] = json!(eo_render::pipeline_threads::merge_command_buffers());
     status
 }
 
@@ -271,6 +272,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--virtual-texturing-cache".into(), "--no-virtual-texturing-cache".into()));
     registered.insert(("--lazy-command-buffers".into(), "--no-lazy-command-buffers".into()));
     registered.insert(("--keep-residency-set".into(), "--no-keep-residency-set".into()));
+    registered.insert(("--merge-command-buffers".into(), "--no-merge-command-buffers".into()));
     for [on, off] in [eo_render::icb_draws::SWITCHES, eo_render::icb_draws::RAY_SWITCHES, eo_render::icb_draws::COLOUR_SWITCHES] {
         registered.insert((on.into(), off.into()));
     }

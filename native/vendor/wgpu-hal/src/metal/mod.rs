@@ -40,6 +40,46 @@ mod indirect_commands;
 mod residency_kept;
 // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): timestamp resolves after their samples.
 mod sample_gate;
+// Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): encodings in one command buffer.
+mod merge;
+pub use merge::{may_join, Before, Place, Refusal, Work};
+
+/// Earth Online change: where one recording's encodings stand (`merge.rs`).
+#[derive(Default)]
+struct Chain {
+    /// The last buffer made that is committed in the order encoded.
+    tail: Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>>,
+    discarded: bool,
+    /// Of the encoding in progress.
+    level: u8,
+    place: merge::Place,
+    joined: bool,
+    had_pass: bool,
+    transition_pending: bool,
+}
+
+static MERGE_COMMAND_BUFFERS: atomic::AtomicU8 = atomic::AtomicU8::new(0);
+static JOINED: atomic::AtomicU64 = atomic::AtomicU64::new(0);
+static REFUSED: [atomic::AtomicU64; 4] = [const { atomic::AtomicU64::new(0) }; 4];
+/// An instance drops the labels, or has wgpu-core check indirect arguments.
+static LABELS_DROPPED: atomic::AtomicBool = atomic::AtomicBool::new(false);
+static INDIRECT_CHECKED: atomic::AtomicBool = atomic::AtomicBool::new(false);
+/// Encode into as few command buffers as possible (`may_join`'s level; 0: off). It also
+/// makes each buffer at its first command. Read at `begin_encoding`.
+pub fn set_merge_command_buffers(level: u8) {
+    MERGE_COMMAND_BUFFERS.store(level, atomic::Ordering::Relaxed);
+}
+fn merge_command_buffers() -> u8 {
+    MERGE_COMMAND_BUFFERS.load(atomic::Ordering::Relaxed)
+}
+/// Since the start: the encodings that went into the buffer before them, and those the level
+/// asked for that did not, by `Refusal`.
+pub fn command_buffer_joins() -> (u64, [u64; 4]) {
+    (
+        JOINED.load(atomic::Ordering::Relaxed),
+        core::array::from_fn(|i| REFUSED[i].load(atomic::Ordering::Relaxed)),
+    )
+}
 pub use residency_kept::{KeptSets, KEEP as KEPT_SET_LOOKUPS};
 pub use indirect_commands::{
     indirect_command_draws, set_indirect_command_draws, set_indirect_command_draws_active,
@@ -189,6 +229,13 @@ impl crate::Instance for Instance {
         profiling::scope!("Init Metal Backend");
         // We do not enable metal validation based on the validation flags as it affects the entire
         // process. Instead, we enable the validation inside the test harness itself in tests/src/native.rs.
+        // Earth Online change (`merge.rs`).
+        if desc.flags.contains(wgt::InstanceFlags::DISCARD_HAL_LABELS) {
+            LABELS_DROPPED.store(true, atomic::Ordering::Relaxed);
+        }
+        if desc.flags.contains(wgt::InstanceFlags::VALIDATION_INDIRECT_CALL) {
+            INDIRECT_CHECKED.store(true, atomic::Ordering::Relaxed);
+        }
         observer::load(); // Earth Online change
         Ok(Instance { flags: desc.flags })
     }
@@ -864,11 +911,12 @@ impl crate::Queue for Queue {
 
             // Earth Online change: observe the buffers before commit.
             hazard_log::submitted(command_buffers.iter().map(|b| &b.hazards));
-            for cmd_buffer in command_buffers {
-                settled::submitted(&cmd_buffer.settled);
-                // Earth Online change: one left unmade was counted out in `end_encoding`.
+            // Earth Online change: one left unmade, or joined to the one before (`merge.rs`),
+            // was counted out in `end_encoding`. What it sampled belongs to the buffer that
+            // holds its commands, so each is committed when the next one's turn comes.
+            let commit = |cmd_buffer: &CommandBuffer, sampled: bool| {
                 let Some(raw) = cmd_buffer.raw.as_ref() else {
-                    continue;
+                    return;
                 };
                 // Earth Online change: the pass's indirect commands are encoded first.
                 if let Some(prelude) = &cmd_buffer.prelude {
@@ -884,9 +932,7 @@ impl crate::Queue for Queue {
                 frame_timing::observe(raw, true);
                 stuck::watch(raw);
                 // Earth Online change (`sample_gate.rs`).
-                self.shared
-                    .samples
-                    .submit(raw, &cmd_buffer.gates, cmd_buffer.sampled);
+                self.shared.samples.submit(raw, &cmd_buffer.gates, sampled);
                 raw.commit();
                 // One command buffer per Metal buffer made moves from the
                 // "created but not yet submitted" bucket into the submitted
@@ -896,6 +942,20 @@ impl crate::Queue for Queue {
                     .command_buffer_created_not_submitted
                     .fetch_sub(1, atomic::Ordering::AcqRel);
                 debug_assert!(previous > 0);
+            };
+            let mut held: Option<(&CommandBuffer, bool)> = None;
+            for &cmd_buffer in command_buffers {
+                settled::submitted(&cmd_buffer.settled);
+                if cmd_buffer.raw.is_some() {
+                    if let Some((owner, sampled)) = held.replace((cmd_buffer, cmd_buffer.sampled)) {
+                        commit(owner, sampled);
+                    }
+                } else if let Some((_, sampled)) = &mut held {
+                    *sampled |= cmd_buffer.sampled;
+                }
+            }
+            if let Some((owner, sampled)) = held {
+                commit(owner, sampled);
             }
 
             if let Some(raw) = extra_command_buffer {
@@ -1721,6 +1781,8 @@ pub struct CommandEncoder {
     /// (`set_lazy_command_buffers`), with the label to give it.
     deferred: bool,
     deferred_label: Option<String>,
+    /// Earth Online change: see `merge.rs`.
+    chain: Chain,
     state: CommandState,
     temp: Temp,
     counters: Arc<wgt::HalCounters>,

@@ -505,6 +505,14 @@ signalled by the processor when the sampled buffers committed before it have com
 It costs a round trip through the completion handler in a submit that resolves; nothing else.
 `src/metal/sample_gate.rs`; `gate_timestamp_resolve` in `command.rs`; one call in `submit`.
 
+## Encodings in one command buffer, on request
+`set_merge_command_buffers(level)` (`--merge-command-buffers`, off): an encoding goes on in the
+Metal command buffer of the one before it in the same recording when nothing can still be put
+between them (`src/metal/merge.rs`, `may_join`). 1: copy and build runs; 2: compute passes too,
+while the recording has discarded no attachment; 3: render passes too, without indirect
+validation and indirect command draws. A timestamp resolve never shares a buffer that may hold
+its samples. `ensure_command_buffer`, `end_encoding` in `command.rs`; `submit` in `mod.rs`.
+
 ## Updating wgpu
 
 On a wgpu upgrade, copy the new `wgpu-hal` release here, apply the same changes
