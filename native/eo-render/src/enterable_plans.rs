@@ -121,6 +121,36 @@ fn is_window_glass(part: &Part, floor: f64) -> bool {
     !is_door_glass && part.y1 > floor + 0.45 && part.y1 - part.y0 >= 0.35 && is_glass_slot
 }
 
+/// A part's box on the door's basis: (s0, s1, w0, w1, y0, y1).
+fn sw_box(part: &Part, bs: &eo_kit::frame::Basis) -> [f64; 6] {
+    let mut b = [f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY, part.y0, part.y1];
+    for (ps, pw) in [(part.s0, part.w0), (part.s1, part.w0), (part.s1, part.w1), (part.s0, part.w1)] {
+        let (x, z) = part.basis.at(ps, pw);
+        let (dx, dz) = (x - bs.origin[0], z - bs.origin[1]);
+        let (s, w) = (dx * bs.u[0] + dz * bs.u[1], dx * bs.n[0] + dz * bs.n[1]);
+        b = [b[0].min(s), b[1].max(s), b[2].min(w), b[3].max(w), b[4], b[5]];
+    }
+    b
+}
+
+/// The house's real openings besides its front door where the plan goes outside: the garage
+/// door, and another door leaf standing where one of the plan's doorways does.
+fn other_doorways(hp: &HousePlan, plan: &eo_kit::elevation::Plan, door: &FrontDoor, fit: &FixedFit, garage: Option<&BasisBox>) -> Vec<[f64; 6]> {
+    let mut out: Vec<[f64; 6]> = garage.map(|g| [g.s0, g.s1, g.w0, g.w1, g.y0, g.y1]).into_iter().collect();
+    let leaves: Vec<[f64; 6]> = plan
+        .parts
+        .iter()
+        .filter(|p| p.kind == "door-leaf" && p.meta.get("aperture").and_then(|v| v.as_str()) != Some(door.aperture.as_str()))
+        .map(|p| sw_box(p, &door.basis))
+        .collect();
+    for d in hp.levels.iter().flat_map(|l| &l.doors).filter(|d| d.from == "outside" || d.to == "outside") {
+        let x = if fit.mirror { hp.front_width_m - d.at[0] } else { d.at[0] };
+        let (s, w) = (x + fit.shift, -d.at[1]);
+        out.extend(leaves.iter().filter(|b| ((b[0] + b[1]) / 2.0 - s).abs() < d.width_m / 2.0 + 0.3 && ((b[2] + b[3]) / 2.0 - w).abs() < 0.6));
+    }
+    out
+}
+
 /// Where a `fixed` plan goes, or every rule the preferred attempt fails. The plan's
 /// entry is its entry level's doorway from "outside".
 fn fixed_fit(hp: &HousePlan, planned: &eo_kit::pipeline::Planned, door: &FrontDoor, floor: f64, ring: &[[f64; 2]]) -> Result<FixedFit, Vec<Miss>> {
@@ -150,18 +180,7 @@ fn fixed_fit(hp: &HousePlan, planned: &eo_kit::pipeline::Planned, door: &FrontDo
         .parts
         .iter()
         .filter(|p| matches!(p.shape, Shape::Box) && is_window_glass(p, floor))
-        .map(|part| {
-            let mut b = [f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY, part.y0, part.y1];
-            for (ps, pw) in [(part.s0, part.w0), (part.s1, part.w0), (part.s1, part.w1), (part.s0, part.w1)] {
-                let (x, z) = part.basis.at(ps, pw);
-                let [s, w] = sw(x, z);
-                b[0] = b[0].min(s);
-                b[1] = b[1].max(s);
-                b[2] = b[2].min(w);
-                b[3] = b[3].max(w);
-            }
-            b
-        })
+        .map(|part| sw_box(part, &bs))
         .collect();
     let s_door = (door.s0 + door.s1) / 2.0;
     let door_depth = -(door.w0 + door.w1) / 2.0;
@@ -545,12 +564,13 @@ fn exit_opened(_hp: &HousePlan, _exit: &eo_kit::house_plans::NeedExit) -> bool {
 
 /// A `fixed` plan's own outer walls on level `k`, as (s0, s1, w0, w1, y0, y1): the band of
 /// `exterior_wall_m`, kept out of the facade's thickness but for a lining, holed where the
-/// house's panes and door stand, with each hole lined out to them. `outline` is (s, w).
+/// house's panes, doors (`doorways`, boxes as the panes) and front door stand, each hole lined out to them. `outline` is (s, w).
 #[allow(clippy::too_many_arguments)]
 fn outer_walls(
     hp: &HousePlan,
     k: usize,
     fit: &FixedFit,
+    doorways: &[[f64; 6]],
     outline: &[[f64; 2]],
     facade_m: f64,
     door: &FrontDoor,
@@ -603,7 +623,7 @@ fn outer_walls(
         holes.push([door.s0, door.s1, -ext - 0.001, 1e3, y0 - 1.0, door.y1]);
     }
     let (s_in, w_in) = ([shift + ext, shift + pw - ext], [-pd + ext, -ext]);
-    for p in &fit.panes {
+    for p in fit.panes.iter().chain(doorways) {
         let [s0, s1, w0, w1, py0, py1] = *p;
         if py1 <= y0 || py0 >= top {
             continue;
@@ -632,7 +652,10 @@ fn outer_walls(
             let y = [py0.max(y0), py1.min(top)];
             boxes.push(boxed([a0 - REVEAL_M, a0], d, y));
             boxes.push(boxed([a1, a1 + REVEAL_M], d, y));
-            boxes.push(boxed([a0 - REVEAL_M, a1 + REVEAL_M], d, [py0 - REVEAL_M, py0]));
+            // a doorway keeps a clear threshold
+            if py0 > y0 + 0.05 {
+                boxes.push(boxed([a0 - REVEAL_M, a1 + REVEAL_M], d, [py0 - REVEAL_M, py0]));
+            }
             boxes.push(boxed([a0 - REVEAL_M, a1 + REVEAL_M], d, [py1, py1 + REVEAL_M]));
         }
     }
@@ -1106,6 +1129,7 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
     };
     let outline_sw: Vec<[f64; 2]> = ring.iter().map(|p| [s_of(*p), w_of(*p)]).collect();
     out.plan_pose = fixed.as_ref().map(|f| crate::enterable::PlanPose { basis: bs, shift: f.shift, mirror, width: pw, floors: ys.clone() });
+    let doorways = fixed.as_ref().map_or_else(Vec::new, |f| other_doorways(hp, plan, door, f, out.garage_opening.as_ref()));
     for (k, &y) in ys.iter().enumerate() {
         // under a floor above, the walls stop beneath its slab (the near pack draws it 0.2 m thick):
         // a wall's top flush with the floor would fight it in depth
@@ -1190,7 +1214,7 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
             }
         }
         if let Some(fit) = &fixed {
-            for b in outer_walls(hp, k, fit, &outline_sw, plan.envelope.wall_thickness, door, y - 0.02, top) {
+            for b in outer_walls(hp, k, fit, &doorways, &outline_sw, plan.envelope.wall_thickness, door, y - 0.02, top) {
                 out.walls.push(boxed([b[0], b[1], b[2], b[3]], b[4], b[5]));
             }
         }
@@ -2716,14 +2740,22 @@ mod tests {
         let hp = fixed_plan("t-closed");
         let lot = [[0.0, 0.0], [7.4, 0.0], [7.4, -11.0], [0.0, -11.0]];
         // plain and mirrored; the door flush with the plan's wall and 0.25 m deeper
-        for (door_s, window_s, mirror) in [(1.9, 4.9, false), (5.5, 2.5, true)] {
+        for (door_s, window_s, garage_s, mirror) in [(1.9, 4.9, [2.45, 4.28], false), (5.5, 2.5, [3.15, 5.0], true)] {
             for leaf_w in [-0.2, -0.45] {
                 let (mut planned, mut door) = house(&lot, door_s, 0.0, Some(window_s));
                 (door.w0, door.w1) = (leaf_w - 0.02, leaf_w + 0.02);
                 // a side window 0.9 m beyond the plan's wall
                 let side = if mirror { (7.38, 7.4) } else { (0.0, 0.02) };
                 planned.plan.add_box(&door.basis, eo_kit::elevation::PartArgs::new("glass", "glass", side.0, side.1, 10.9, 12.2, -3.0, -2.0));
+                let [g0, g1] = garage_s;
+                planned.plan.add_box(&door.basis, eo_kit::elevation::PartArgs::new("roller-door", "roller", g0, g1, 10.0, 12.2, -0.12, -0.07));
                 let inner = fit_template(hp, &planned, &door, 10.0, &lot, 1).expect("fits");
+                let mid = (g0 + g1) / 2.0;
+                assert!(inner.garage_opening.is_some());
+                assert!(
+                    !inner.walls.iter().any(|b| b.s0 < mid && b.s1 > mid && b.w0 < -0.15 && b.w1 > -0.15 && b.y0 < 11.0 && b.y1 > 11.0),
+                    "a wall stands across the garage door"
+                );
                 assert_eq!(inner.plan_pose.as_ref().map(|p| p.mirror), Some(mirror));
                 let panes = [[window_s - 0.6, window_s + 0.6, -0.02, 0.0], [side.0, side.1, -3.0, -2.0]];
                 for room in &inner.rooms {
@@ -2735,7 +2767,8 @@ mod tests {
                             let a = f64::from(step) * std::f64::consts::TAU / 720.0;
                             let d = [a.cos(), a.sin()];
                             let walls = inner.walls.iter().filter(|b| b.y0 <= y && b.y1 >= y).map(|b| [b.s0, b.s1, b.w0, b.w1]);
-                            let met = walls.chain(glass.iter().copied()).chain(leaf).any(|b| hit(o, d, b).is_some());
+                            let garage = (y <= 12.2).then_some([g0, g1, -0.12, -0.07]);
+                            let met = walls.chain(glass.iter().copied()).chain(leaf).chain(garage).any(|b| hit(o, d, b).is_some());
                             assert!(met, "{mirror} leaf {leaf_w} {} y {y} angle {a:.3} escapes", room.id);
                         }
                     }
