@@ -84,6 +84,7 @@ mod display;
 mod window;
 mod game_lane; // the game lane's switches (GA): one table, read by every parser into `Args::game`
 mod audio; // the sound (eo-audio), see audio.rs
+mod block_at; // the city block around a point, from the road map (scoped live settings)
 mod switch_census; // `--switch-census IN OUT` and `--switch-report` (plan EN12, QA12)
 mod ui; // the interface (eo-ui): `--ui`, `--capture-ui`, `--ui-bench`; at the crate root so its tests run
 

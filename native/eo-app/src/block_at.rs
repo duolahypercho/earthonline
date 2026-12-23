@@ -1,6 +1,8 @@
-//! The city block that holds a point: the smallest ring of streets around it, from the road
-//! map alone, so a point names the same block after any rebuild. The ring runs along the streets'
+//! The city block that holds a point: the smallest ring of streets around it, from the road map
+//! alone, so a point names the same block after any rebuild. The ring runs along the streets'
 //! centre lines: a street's near side belongs to the block it faces.
+//!
+//! It is here, not in eo-street, because every edit of that crate cooks the city's tiles again.
 
 use eo_data::Road;
 use eo_streetscape::geom2d::{P2, PlanarDcel, point_in_polygon, signed_area};

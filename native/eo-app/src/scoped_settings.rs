@@ -7,7 +7,7 @@ use eo_assets::material_live::{self, LiveRecords, Store};
 use eo_assets::material_record::Reach;
 use eo_data::geo::GeoFrame;
 use eo_data::scoped::{Layer, block_point};
-use eo_street::block_at::Streets;
+use crate::block_at::Streets;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
