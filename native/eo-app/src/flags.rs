@@ -221,6 +221,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--city-depth-first".into(), "--no-city-depth-first".into()));
     registered.insert(("--city-bins".into(), "--no-city-bins".into()));
     registered.insert(("--glass-by-material".into(), "--no-glass-by-material".into()));
+    registered.insert(("--receivers-first".into(), "--no-receivers-first".into()));
     registered.insert(("--local-ray-structures".into(), "--no-local-ray-structures".into()));
     registered.insert(("--refit-ray-bodies".into(), "--no-refit-ray-bodies".into()));
     registered.insert(("--order-ray-structures".into(), "--no-order-ray-structures".into()));
