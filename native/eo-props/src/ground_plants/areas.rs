@@ -522,6 +522,26 @@ mod tests {
         }
     }
 
+    /// (`EO_PLANTINGS=<file>`) Checks a file of plantings, a list or an object's `plantings`,
+    /// in any level metres, and prints how many plants each one holds.
+    #[test]
+    fn a_file_of_plantings_can_be_planted() {
+        let Ok(file) = std::env::var("EO_PLANTINGS") else { return };
+        let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        let list = from_json(&v.get_mut("plantings").map(serde_json::Value::take).unwrap_or(v).to_string()).unwrap();
+        for p in &list {
+            Area::new(p.clone()).unwrap_or_else(|e| panic!("{}: {e:#}", p.id));
+        }
+        let plants = planted(list.clone(), [-512.0, -512.0, 512.0, 512.0]);
+        let mut store = Store::default();
+        store.set("file", list).unwrap();
+        for a in &store.sources["file"] {
+            let n = plants.iter().filter(|p| a.touches(p.pos[0], p.pos[2], 0.0)).count();
+            println!("{}: {n} plants stand on it", a.spec.id);
+        }
+        println!("{} plants in all", plants.len());
+    }
+
     #[test]
     fn a_planting_that_cannot_be_planted_is_refused_and_changes_nothing() {
         let mut store = Store::default();
