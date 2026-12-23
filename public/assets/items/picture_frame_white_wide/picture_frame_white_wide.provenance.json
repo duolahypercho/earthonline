@@ -1,0 +1,144 @@
+{
+ "version": "items-picture_frame_white_wide-v1",
+ "title": "hanging_picture_frame_02",
+ "author": "James Ray Cock",
+ "page": "https://polyhaven.com/a/hanging_picture_frame_02",
+ "licence": "CC0-1.0",
+ "changes": [
+  "origin at the middle of the back, on the wall plane (offset [0.0003, -0.0286, 0.002] m)",
+  "front faces +Z, +Y up; node rotations baked into the vertices",
+  "hanging_picture_frame_02_artwork: albedo eased into 0.03-0.85 linear luminance (24.33% of used texels were below, 20.70% above)",
+  "hanging_picture_frame_02: albedo eased into 0.03-0.85 linear luminance (3.26% of used texels were below, 16.09% above)",
+  "hanging_picture_frame_02_glass: scan glass had no alpha map (drew opaque black); now a flat blend pane, colour and alpha [1.0, 1.0, 1.0, 0.08], roughness 0.06 (chosen)"
+ ],
+ "pivotAnchor": "wall mount; front +Z",
+ "front": "+Z",
+ "front_is": "image",
+ "bulb": null,
+ "assets": {
+  "picture_frame_white_wide": {
+   "path": "external/household-items/picture_frame_white_wide/picture_frame_white_wide.glb",
+   "sha256": "1c8bc8928ddfc628f38a57460b052bf295fcd1d366ae85e7fc6a3822d8b732e4",
+   "bytes": 2871344,
+   "triangles": 3678,
+   "dimensionsM": [
+    0.7518,
+    0.5,
+    0.0331
+   ],
+   "sourceSha256": "1c8bc8928ddfc628f38a57460b052bf295fcd1d366ae85e7fc6a3822d8b732e4",
+   "sourceBytes": 2871344
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "hanging_picture_frame_02.bin",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/hanging_picture_frame_02/hanging_picture_frame_02.bin",
+   "sha256": "0ed5813c8b30f63807ffac962e47135d3248b3804e07cb93862c13e29bed83d8",
+   "bytes": 115080
+  },
+  {
+   "file": "hanging_picture_frame_02_2k.gltf",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/hanging_picture_frame_02/hanging_picture_frame_02_2k.gltf",
+   "sha256": "db73af9bc09a74c4ba873d8248422ed23bd1d0e054185fde3ff0a9559a5eb7f9",
+   "bytes": 6433
+  },
+  {
+   "file": "textures/hanging_picture_frame_02_arm_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/hanging_picture_frame_02/hanging_picture_frame_02_arm_2k.jpg",
+   "sha256": "16c1e2d401e78595bde03b001eec97fef5a7ff6d1de160e6bb0dfd744c1dc6a6",
+   "bytes": 419233
+  },
+  {
+   "file": "textures/hanging_picture_frame_02_artwork_diff_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/hanging_picture_frame_02/hanging_picture_frame_02_artwork_diff_2k.jpg",
+   "sha256": "92a822e480473a92a481327de111cd00bae94eebb28228567a4c88569e36c918",
+   "bytes": 432108
+  },
+  {
+   "file": "textures/hanging_picture_frame_02_artwork_nor_gl_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/hanging_picture_frame_02/hanging_picture_frame_02_artwork_nor_gl_2k.jpg",
+   "sha256": "d877cbc16df0f21b9f25027321ddf2d02d451824eafe2d5bf1d03f42d9bc90eb",
+   "bytes": 214002
+  },
+  {
+   "file": "textures/hanging_picture_frame_02_artwork_roughness_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/hanging_picture_frame_02/hanging_picture_frame_02_artwork_roughness_2k.jpg",
+   "sha256": "0551342319b57b44db8ca68408bd70555c065c2a4c29910bcad4e99c5233f5bb",
+   "bytes": 222104
+  },
+  {
+   "file": "textures/hanging_picture_frame_02_diff_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/hanging_picture_frame_02/hanging_picture_frame_02_diff_2k.jpg",
+   "sha256": "3007b7b902b60df23a182e97f960abe3c577f4063e45c270688cc5cc7613ba2b",
+   "bytes": 582791
+  },
+  {
+   "file": "textures/hanging_picture_frame_02_nor_gl_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/hanging_picture_frame_02/hanging_picture_frame_02_nor_gl_2k.jpg",
+   "sha256": "07d7e14ee2cb81f78feb3a16a581795ffa352bf57bcef029e5edace01d039d0b",
+   "bytes": 245446
+  }
+ ],
+ "sourceFilesChecked": true,
+ "generator": {
+  "script": "items/src-scripts/build.py",
+  "scriptSha256": "90fdd31254af887d3c9dd282a304d2dd303031bfe163021199d5c5144f1482a9",
+  "blender": "4.5.3 LTS"
+ },
+ "original": {
+  "author": "James Ray Cock",
+  "link": "https://polyhaven.com/a/hanging_picture_frame_02",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "hanging_picture_frame_02.bin",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/hanging_picture_frame_02/hanging_picture_frame_02.bin",
+    "sha256": "0ed5813c8b30f63807ffac962e47135d3248b3804e07cb93862c13e29bed83d8",
+    "bytes": 115080
+   },
+   {
+    "file": "hanging_picture_frame_02_2k.gltf",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/hanging_picture_frame_02/hanging_picture_frame_02_2k.gltf",
+    "sha256": "db73af9bc09a74c4ba873d8248422ed23bd1d0e054185fde3ff0a9559a5eb7f9",
+    "bytes": 6433
+   },
+   {
+    "file": "textures/hanging_picture_frame_02_arm_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/hanging_picture_frame_02/hanging_picture_frame_02_arm_2k.jpg",
+    "sha256": "16c1e2d401e78595bde03b001eec97fef5a7ff6d1de160e6bb0dfd744c1dc6a6",
+    "bytes": 419233
+   },
+   {
+    "file": "textures/hanging_picture_frame_02_artwork_diff_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/hanging_picture_frame_02/hanging_picture_frame_02_artwork_diff_2k.jpg",
+    "sha256": "92a822e480473a92a481327de111cd00bae94eebb28228567a4c88569e36c918",
+    "bytes": 432108
+   },
+   {
+    "file": "textures/hanging_picture_frame_02_artwork_nor_gl_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/hanging_picture_frame_02/hanging_picture_frame_02_artwork_nor_gl_2k.jpg",
+    "sha256": "d877cbc16df0f21b9f25027321ddf2d02d451824eafe2d5bf1d03f42d9bc90eb",
+    "bytes": 214002
+   },
+   {
+    "file": "textures/hanging_picture_frame_02_artwork_roughness_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/hanging_picture_frame_02/hanging_picture_frame_02_artwork_roughness_2k.jpg",
+    "sha256": "0551342319b57b44db8ca68408bd70555c065c2a4c29910bcad4e99c5233f5bb",
+    "bytes": 222104
+   },
+   {
+    "file": "textures/hanging_picture_frame_02_diff_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/hanging_picture_frame_02/hanging_picture_frame_02_diff_2k.jpg",
+    "sha256": "3007b7b902b60df23a182e97f960abe3c577f4063e45c270688cc5cc7613ba2b",
+    "bytes": 582791
+   },
+   {
+    "file": "textures/hanging_picture_frame_02_nor_gl_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/hanging_picture_frame_02/hanging_picture_frame_02_nor_gl_2k.jpg",
+    "sha256": "07d7e14ee2cb81f78feb3a16a581795ffa352bf57bcef029e5edace01d039d0b",
+    "bytes": 245446
+   }
+  ]
+ }
+}

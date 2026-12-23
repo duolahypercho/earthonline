@@ -1,0 +1,19 @@
+{
+ "item": "books_stack",
+ "front": "+Z",
+ "frame": "GLB axes: +Y up, +Z front, same origin",
+ "boxes": [
+  {
+   "min": [
+    -0.125,
+    0.0,
+    -0.09
+   ],
+   "max": [
+    0.125,
+    0.1608,
+    0.09
+   ]
+  }
+ ]
+}

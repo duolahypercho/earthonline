@@ -1,0 +1,106 @@
+{
+ "version": "items-pot_clay_stained-v1",
+ "title": "planter_pot_clay",
+ "author": "Amal Kumar",
+ "page": "https://polyhaven.com/a/planter_pot_clay",
+ "licence": "CC0-1.0",
+ "changes": [
+  "origin on the floor at the centre of the body footprint (offset [-0.001, 0.0004, 0.0114] m)",
+  "front faces +Z, +Y up; node rotations baked into the vertices",
+  "planter_pot_clay: roughness limited to 0.04-0.98 (0.94% of used texels)"
+ ],
+ "pivotAnchor": "floor mount; front +Z",
+ "front": "+Z",
+ "front_is": "any",
+ "bulb": null,
+ "assets": {
+  "pot_clay_stained": {
+   "path": "external/household-items/pot_clay_stained/pot_clay_stained.glb",
+   "sha256": "15bf3a6613a3f3727b0d619607f2fd78f027246187a5acdd61498ebe5375179e",
+   "bytes": 4669212,
+   "triangles": 3080,
+   "dimensionsM": [
+    0.266,
+    0.2219,
+    0.2635
+   ],
+   "sourceSha256": "15bf3a6613a3f3727b0d619607f2fd78f027246187a5acdd61498ebe5375179e",
+   "sourceBytes": 4669212
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "planter_pot_clay.bin",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/planter_pot_clay/planter_pot_clay.bin",
+   "sha256": "effd0a038a75a054e55e2f5f71a84c57c1c6efc4e453ae3e62d4ce5167a2913c",
+   "bytes": 78096
+  },
+  {
+   "file": "planter_pot_clay_2k.gltf",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/planter_pot_clay/planter_pot_clay_2k.gltf",
+   "sha256": "04d36b78db26de0771456fb88dd5f07db2e2b5b1ab15b81056159bac6ef89299",
+   "bytes": 2813
+  },
+  {
+   "file": "textures/planter_pot_clay_arm_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/planter_pot_clay/planter_pot_clay_arm_2k.jpg",
+   "sha256": "0f315973c8126a62261660b28b45d7727628a9b3e912c9fd435f99dfd309a25b",
+   "bytes": 2311213
+  },
+  {
+   "file": "textures/planter_pot_clay_diff_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/planter_pot_clay/planter_pot_clay_diff_2k.jpg",
+   "sha256": "df68fcd5f8be67b2e61f82619a60de71b21176df1e4d19afc2635bc9fc1c70d3",
+   "bytes": 2097198
+  },
+  {
+   "file": "textures/planter_pot_clay_nor_gl_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/planter_pot_clay/planter_pot_clay_nor_gl_2k.jpg",
+   "sha256": "db5ec3351dc70c1148ec11c62abc9613ffb87534e3da4475df391b6589dc41fb",
+   "bytes": 1469255
+  }
+ ],
+ "sourceFilesChecked": true,
+ "generator": {
+  "script": "items/src-scripts/build.py",
+  "scriptSha256": "b6957f25a2977d5c3841475b354be7f01b8116f63e57aded922176ad81fe6ae0",
+  "blender": "4.5.3 LTS"
+ },
+ "original": {
+  "author": "Amal Kumar",
+  "link": "https://polyhaven.com/a/planter_pot_clay",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "planter_pot_clay.bin",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/planter_pot_clay/planter_pot_clay.bin",
+    "sha256": "effd0a038a75a054e55e2f5f71a84c57c1c6efc4e453ae3e62d4ce5167a2913c",
+    "bytes": 78096
+   },
+   {
+    "file": "planter_pot_clay_2k.gltf",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/planter_pot_clay/planter_pot_clay_2k.gltf",
+    "sha256": "04d36b78db26de0771456fb88dd5f07db2e2b5b1ab15b81056159bac6ef89299",
+    "bytes": 2813
+   },
+   {
+    "file": "textures/planter_pot_clay_arm_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/planter_pot_clay/planter_pot_clay_arm_2k.jpg",
+    "sha256": "0f315973c8126a62261660b28b45d7727628a9b3e912c9fd435f99dfd309a25b",
+    "bytes": 2311213
+   },
+   {
+    "file": "textures/planter_pot_clay_diff_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/planter_pot_clay/planter_pot_clay_diff_2k.jpg",
+    "sha256": "df68fcd5f8be67b2e61f82619a60de71b21176df1e4d19afc2635bc9fc1c70d3",
+    "bytes": 2097198
+   },
+   {
+    "file": "textures/planter_pot_clay_nor_gl_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/planter_pot_clay/planter_pot_clay_nor_gl_2k.jpg",
+    "sha256": "db5ec3351dc70c1148ec11c62abc9613ffb87534e3da4475df391b6589dc41fb",
+    "bytes": 1469255
+   }
+  ]
+ }
+}

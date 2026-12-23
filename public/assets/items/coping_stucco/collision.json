@@ -1,0 +1,19 @@
+{
+ "item": "coping_stucco",
+ "front": "+Z",
+ "frame": "GLB axes: +Y up, +Z front, same origin",
+ "boxes": [
+  {
+   "min": [
+    -0.5,
+    0.0,
+    -0.124
+   ],
+   "max": [
+    0.5,
+    0.108,
+    0.124
+   ]
+  }
+ ]
+}

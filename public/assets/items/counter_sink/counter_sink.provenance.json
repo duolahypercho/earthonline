@@ -1,0 +1,421 @@
+{
+ "version": "hard-counter_sink-v1",
+ "title": "counter_sink",
+ "author": "this project",
+ "page": "not published: original model",
+ "licence": "CC0-1.0",
+ "front": "+Z",
+ "changes": [
+  "square-edge laminate counter with low splash, modelled from scratch; flecks, scratches, stains, seam dirt, one corner broken to the chipboard"
+ ],
+ "pivotAnchor": "floor centre of footprint; front -Y in model frame, +Z in glTF",
+ "assets": {
+  "counter_sink": {
+   "path": "external/household-items/counter_sink/counter_sink.glb",
+   "sha256": "22acda614a609cd1c5b949d787023b8b56792f443bc44c6e0ee44365d16ed193",
+   "bytes": 1608800,
+   "triangles": 96,
+   "dimensionsM": [
+    1.219,
+    0.14,
+    0.635
+   ],
+   "sourceSha256": "691e6b2ea8240aba4a297166f7816a7c45e264f4fafced5da91faa97b18ff754",
+   "sourceBytes": 4288036
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "oak_veneer_01_diff_4k.jpg",
+   "page": "https://polyhaven.com/a/oak_veneer_01",
+   "author": "Jenelle van Heerden",
+   "licence": "CC0-1.0",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/oak_veneer_01/oak_veneer_01_diff_4k.jpg",
+   "sha256": "7e8c64811e580ef6664c20524606359c739e6fe030eff5c2c06c3482ecc8b1cf",
+   "bytes": 12587069
+  },
+  {
+   "file": "oak_veneer_01_nor_gl_4k.jpg",
+   "page": "https://polyhaven.com/a/oak_veneer_01",
+   "author": "Jenelle van Heerden",
+   "licence": "CC0-1.0",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/oak_veneer_01/oak_veneer_01_nor_gl_4k.jpg",
+   "sha256": "e9bb26f63682773895ce3f0dfd9a43554a719c4caae65b6bcf41712ecfaf3d26",
+   "bytes": 11584844
+  },
+  {
+   "file": "oak_veneer_01_arm_4k.jpg",
+   "page": "https://polyhaven.com/a/oak_veneer_01",
+   "author": "Jenelle van Heerden",
+   "licence": "CC0-1.0",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/oak_veneer_01/oak_veneer_01_arm_4k.jpg",
+   "sha256": "114a5f9f9422c4fe12339ea98ec72ccd8ce1a1cf7d3b33b5fbe567e448a06586",
+   "bytes": 21094151
+  },
+  {
+   "file": "Chipboard004_2K-JPG_Color.jpg",
+   "page": "https://ambientcg.com/a/Chipboard004",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Chipboard004_2K-JPG.zip (zip sha256 710336189a265380619b04934e2d1a5dd1cfedf8e65908e779cf7ae66be70764)",
+   "sha256": "488eddac33a9c9a754818643488c27a3ec5f14c69bc117fdc1fd0d7999270666",
+   "bytes": 5262203
+  },
+  {
+   "file": "Chipboard004_2K-JPG_NormalGL.jpg",
+   "page": "https://ambientcg.com/a/Chipboard004",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Chipboard004_2K-JPG.zip (zip sha256 710336189a265380619b04934e2d1a5dd1cfedf8e65908e779cf7ae66be70764)",
+   "sha256": "c76f4fff18ffdb7a76b383aaf473b219b305eb0cec5db41e1cf71478f075cac1",
+   "bytes": 8637023
+  },
+  {
+   "file": "Chipboard004_2K-JPG_Roughness.jpg",
+   "page": "https://ambientcg.com/a/Chipboard004",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Chipboard004_2K-JPG.zip (zip sha256 710336189a265380619b04934e2d1a5dd1cfedf8e65908e779cf7ae66be70764)",
+   "sha256": "b1b7c35c48c1468c67c37fe217b90b05fb178c20a5023412a84ebed45c8867b0",
+   "bytes": 1731580
+  },
+  {
+   "file": "Metal032_2K-JPG_Color.jpg",
+   "page": "https://ambientcg.com/a/Metal032",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Metal032_2K-JPG.zip (zip sha256 4b8884843c490963d5734be036c35639d064e7a817eb61145322f69c6c19895a)",
+   "sha256": "f444c07a08de291049d0dda880d6fca9faae4b172f293f604c87e5e96ad30370",
+   "bytes": 3843751
+  },
+  {
+   "file": "Metal032_2K-JPG_NormalGL.jpg",
+   "page": "https://ambientcg.com/a/Metal032",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Metal032_2K-JPG.zip (zip sha256 4b8884843c490963d5734be036c35639d064e7a817eb61145322f69c6c19895a)",
+   "sha256": "b84a0bfe4639b7e3fac36d04adf1844e0e2654f987a36ece5c966ad77921cd27",
+   "bytes": 1572994
+  },
+  {
+   "file": "Metal032_2K-JPG_Roughness.jpg",
+   "page": "https://ambientcg.com/a/Metal032",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Metal032_2K-JPG.zip (zip sha256 4b8884843c490963d5734be036c35639d064e7a817eb61145322f69c6c19895a)",
+   "sha256": "8a0570593c028cf0eca32a0107d7bc936817f0de7076f1b8b8f48ea7745aee27",
+   "bytes": 2105192
+  },
+  {
+   "file": "Metal032_2K-JPG_Metalness.jpg",
+   "page": "https://ambientcg.com/a/Metal032",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Metal032_2K-JPG.zip (zip sha256 4b8884843c490963d5734be036c35639d064e7a817eb61145322f69c6c19895a)",
+   "sha256": "b65d6b9091747bd81ee58adedcb6209d8ee21b2bde9298d7216989ada85ef622",
+   "bytes": 16545
+  },
+  {
+   "file": "Metal049A_2K-JPG_Color.jpg",
+   "page": "https://ambientcg.com/a/Metal049A",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Metal049A_2K-JPG.zip (zip sha256 7c9da1f87d9c22306587e428db740e9db7119817af67d04d3b68cd33776511b2)",
+   "sha256": "c1a10d52fdff335204c5105531e563f4cb36e48df2cdf2f2be2fa4535a31a658",
+   "bytes": 1968543
+  },
+  {
+   "file": "Metal049A_2K-JPG_NormalGL.jpg",
+   "page": "https://ambientcg.com/a/Metal049A",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Metal049A_2K-JPG.zip (zip sha256 7c9da1f87d9c22306587e428db740e9db7119817af67d04d3b68cd33776511b2)",
+   "sha256": "8c85a1e25aeb40bf8c00d03e2ba7caee6ecc5692a4c33d3b12e80cdc3c1d8113",
+   "bytes": 1291902
+  },
+  {
+   "file": "Metal049A_2K-JPG_Roughness.jpg",
+   "page": "https://ambientcg.com/a/Metal049A",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Metal049A_2K-JPG.zip (zip sha256 7c9da1f87d9c22306587e428db740e9db7119817af67d04d3b68cd33776511b2)",
+   "sha256": "037db8698cbb75d85ea377e1ce75ee0b54dcf4d481fe4ca6dfc92202bb02b81c",
+   "bytes": 1308267
+  },
+  {
+   "file": "Metal049A_2K-JPG_Metalness.jpg",
+   "page": "https://ambientcg.com/a/Metal049A",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Metal049A_2K-JPG.zip (zip sha256 7c9da1f87d9c22306587e428db740e9db7119817af67d04d3b68cd33776511b2)",
+   "sha256": "840760dbcea6fb163553d93c1617950f0e190b18ceb0e1c7d7b005f57ffc5b66",
+   "bytes": 20213
+  },
+  {
+   "file": "Plastic013B_2K-JPG_Color.jpg",
+   "page": "https://ambientcg.com/a/Plastic013B",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Plastic013B_2K-JPG.zip (zip sha256 7c0b384e7118035883b27f23839381a851323d3b26e75696966330a61ed04bce)",
+   "sha256": "22b43d53fac0484014fd865ec0580da241196a641a32599ad806fde4b875c94d",
+   "bytes": 1937651
+  },
+  {
+   "file": "Plastic013B_2K-JPG_NormalGL.jpg",
+   "page": "https://ambientcg.com/a/Plastic013B",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Plastic013B_2K-JPG.zip (zip sha256 7c0b384e7118035883b27f23839381a851323d3b26e75696966330a61ed04bce)",
+   "sha256": "0828ad4885505f38d5ef7e3170c3d95df0739335b2408a57556a1a4925a02d00",
+   "bytes": 8430620
+  },
+  {
+   "file": "Plastic013B_2K-JPG_Roughness.jpg",
+   "page": "https://ambientcg.com/a/Plastic013B",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Plastic013B_2K-JPG.zip (zip sha256 7c0b384e7118035883b27f23839381a851323d3b26e75696966330a61ed04bce)",
+   "sha256": "d8056ac9181b49c609b5ea04cc43a32550f43738b4a6ffac4246b8bb907e7646",
+   "bytes": 2682428
+  },
+  {
+   "file": "oak_veneer_05_diff_4k.jpg",
+   "page": "https://polyhaven.com/a/oak_veneer_05",
+   "author": "Jenelle van Heerden",
+   "licence": "CC0-1.0",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/oak_veneer_05/oak_veneer_05_diff_4k.jpg",
+   "sha256": "d41dae06c67b23a9c6737f1e58e52a7110e579f8f87cef014f32a925e09ee31b",
+   "bytes": 7413660
+  },
+  {
+   "file": "oak_veneer_05_nor_gl_4k.jpg",
+   "page": "https://polyhaven.com/a/oak_veneer_05",
+   "author": "Jenelle van Heerden",
+   "licence": "CC0-1.0",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/oak_veneer_05/oak_veneer_05_nor_gl_4k.jpg",
+   "sha256": "daa860ec025b4c2d8ce8fb0aeb2a03b140edf8bfaa54fa54b2c771b492496e4b",
+   "bytes": 6631103
+  },
+  {
+   "file": "oak_veneer_05_arm_4k.jpg",
+   "page": "https://polyhaven.com/a/oak_veneer_05",
+   "author": "Jenelle van Heerden",
+   "licence": "CC0-1.0",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/oak_veneer_05/oak_veneer_05_arm_4k.jpg",
+   "sha256": "3e4617551146d1646a12b0315c7496412fa49306560981ed76705ee59076143e",
+   "bytes": 10661475
+  }
+ ],
+ "sourceFilesChecked": true,
+ "fonts": [],
+ "generator": {
+  "scripts": {
+   "lib.py": "81f4e3cfeb83b1f8599ab31b57bea6579f5dd8a36ef8122a10717d64ba8c1634",
+   "cabinets.py": "c3cd0be0d48b49d2342b14a81382fec07b2f1a004f65137987a4a82ac0851b8e"
+  }
+ },
+ "original": {
+  "author": "this project",
+  "link": "not published: original model",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "oak_veneer_01_diff_4k.jpg",
+    "page": "https://polyhaven.com/a/oak_veneer_01",
+    "author": "Jenelle van Heerden",
+    "licence": "CC0-1.0",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/oak_veneer_01/oak_veneer_01_diff_4k.jpg",
+    "sha256": "7e8c64811e580ef6664c20524606359c739e6fe030eff5c2c06c3482ecc8b1cf",
+    "bytes": 12587069
+   },
+   {
+    "file": "oak_veneer_01_nor_gl_4k.jpg",
+    "page": "https://polyhaven.com/a/oak_veneer_01",
+    "author": "Jenelle van Heerden",
+    "licence": "CC0-1.0",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/oak_veneer_01/oak_veneer_01_nor_gl_4k.jpg",
+    "sha256": "e9bb26f63682773895ce3f0dfd9a43554a719c4caae65b6bcf41712ecfaf3d26",
+    "bytes": 11584844
+   },
+   {
+    "file": "oak_veneer_01_arm_4k.jpg",
+    "page": "https://polyhaven.com/a/oak_veneer_01",
+    "author": "Jenelle van Heerden",
+    "licence": "CC0-1.0",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/oak_veneer_01/oak_veneer_01_arm_4k.jpg",
+    "sha256": "114a5f9f9422c4fe12339ea98ec72ccd8ce1a1cf7d3b33b5fbe567e448a06586",
+    "bytes": 21094151
+   },
+   {
+    "file": "Chipboard004_2K-JPG_Color.jpg",
+    "page": "https://ambientcg.com/a/Chipboard004",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Chipboard004_2K-JPG.zip (zip sha256 710336189a265380619b04934e2d1a5dd1cfedf8e65908e779cf7ae66be70764)",
+    "sha256": "488eddac33a9c9a754818643488c27a3ec5f14c69bc117fdc1fd0d7999270666",
+    "bytes": 5262203
+   },
+   {
+    "file": "Chipboard004_2K-JPG_NormalGL.jpg",
+    "page": "https://ambientcg.com/a/Chipboard004",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Chipboard004_2K-JPG.zip (zip sha256 710336189a265380619b04934e2d1a5dd1cfedf8e65908e779cf7ae66be70764)",
+    "sha256": "c76f4fff18ffdb7a76b383aaf473b219b305eb0cec5db41e1cf71478f075cac1",
+    "bytes": 8637023
+   },
+   {
+    "file": "Chipboard004_2K-JPG_Roughness.jpg",
+    "page": "https://ambientcg.com/a/Chipboard004",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Chipboard004_2K-JPG.zip (zip sha256 710336189a265380619b04934e2d1a5dd1cfedf8e65908e779cf7ae66be70764)",
+    "sha256": "b1b7c35c48c1468c67c37fe217b90b05fb178c20a5023412a84ebed45c8867b0",
+    "bytes": 1731580
+   },
+   {
+    "file": "Metal032_2K-JPG_Color.jpg",
+    "page": "https://ambientcg.com/a/Metal032",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Metal032_2K-JPG.zip (zip sha256 4b8884843c490963d5734be036c35639d064e7a817eb61145322f69c6c19895a)",
+    "sha256": "f444c07a08de291049d0dda880d6fca9faae4b172f293f604c87e5e96ad30370",
+    "bytes": 3843751
+   },
+   {
+    "file": "Metal032_2K-JPG_NormalGL.jpg",
+    "page": "https://ambientcg.com/a/Metal032",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Metal032_2K-JPG.zip (zip sha256 4b8884843c490963d5734be036c35639d064e7a817eb61145322f69c6c19895a)",
+    "sha256": "b84a0bfe4639b7e3fac36d04adf1844e0e2654f987a36ece5c966ad77921cd27",
+    "bytes": 1572994
+   },
+   {
+    "file": "Metal032_2K-JPG_Roughness.jpg",
+    "page": "https://ambientcg.com/a/Metal032",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Metal032_2K-JPG.zip (zip sha256 4b8884843c490963d5734be036c35639d064e7a817eb61145322f69c6c19895a)",
+    "sha256": "8a0570593c028cf0eca32a0107d7bc936817f0de7076f1b8b8f48ea7745aee27",
+    "bytes": 2105192
+   },
+   {
+    "file": "Metal032_2K-JPG_Metalness.jpg",
+    "page": "https://ambientcg.com/a/Metal032",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Metal032_2K-JPG.zip (zip sha256 4b8884843c490963d5734be036c35639d064e7a817eb61145322f69c6c19895a)",
+    "sha256": "b65d6b9091747bd81ee58adedcb6209d8ee21b2bde9298d7216989ada85ef622",
+    "bytes": 16545
+   },
+   {
+    "file": "Metal049A_2K-JPG_Color.jpg",
+    "page": "https://ambientcg.com/a/Metal049A",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Metal049A_2K-JPG.zip (zip sha256 7c9da1f87d9c22306587e428db740e9db7119817af67d04d3b68cd33776511b2)",
+    "sha256": "c1a10d52fdff335204c5105531e563f4cb36e48df2cdf2f2be2fa4535a31a658",
+    "bytes": 1968543
+   },
+   {
+    "file": "Metal049A_2K-JPG_NormalGL.jpg",
+    "page": "https://ambientcg.com/a/Metal049A",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Metal049A_2K-JPG.zip (zip sha256 7c9da1f87d9c22306587e428db740e9db7119817af67d04d3b68cd33776511b2)",
+    "sha256": "8c85a1e25aeb40bf8c00d03e2ba7caee6ecc5692a4c33d3b12e80cdc3c1d8113",
+    "bytes": 1291902
+   },
+   {
+    "file": "Metal049A_2K-JPG_Roughness.jpg",
+    "page": "https://ambientcg.com/a/Metal049A",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Metal049A_2K-JPG.zip (zip sha256 7c9da1f87d9c22306587e428db740e9db7119817af67d04d3b68cd33776511b2)",
+    "sha256": "037db8698cbb75d85ea377e1ce75ee0b54dcf4d481fe4ca6dfc92202bb02b81c",
+    "bytes": 1308267
+   },
+   {
+    "file": "Metal049A_2K-JPG_Metalness.jpg",
+    "page": "https://ambientcg.com/a/Metal049A",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Metal049A_2K-JPG.zip (zip sha256 7c9da1f87d9c22306587e428db740e9db7119817af67d04d3b68cd33776511b2)",
+    "sha256": "840760dbcea6fb163553d93c1617950f0e190b18ceb0e1c7d7b005f57ffc5b66",
+    "bytes": 20213
+   },
+   {
+    "file": "Plastic013B_2K-JPG_Color.jpg",
+    "page": "https://ambientcg.com/a/Plastic013B",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Plastic013B_2K-JPG.zip (zip sha256 7c0b384e7118035883b27f23839381a851323d3b26e75696966330a61ed04bce)",
+    "sha256": "22b43d53fac0484014fd865ec0580da241196a641a32599ad806fde4b875c94d",
+    "bytes": 1937651
+   },
+   {
+    "file": "Plastic013B_2K-JPG_NormalGL.jpg",
+    "page": "https://ambientcg.com/a/Plastic013B",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Plastic013B_2K-JPG.zip (zip sha256 7c0b384e7118035883b27f23839381a851323d3b26e75696966330a61ed04bce)",
+    "sha256": "0828ad4885505f38d5ef7e3170c3d95df0739335b2408a57556a1a4925a02d00",
+    "bytes": 8430620
+   },
+   {
+    "file": "Plastic013B_2K-JPG_Roughness.jpg",
+    "page": "https://ambientcg.com/a/Plastic013B",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Plastic013B_2K-JPG.zip (zip sha256 7c0b384e7118035883b27f23839381a851323d3b26e75696966330a61ed04bce)",
+    "sha256": "d8056ac9181b49c609b5ea04cc43a32550f43738b4a6ffac4246b8bb907e7646",
+    "bytes": 2682428
+   },
+   {
+    "file": "oak_veneer_05_diff_4k.jpg",
+    "page": "https://polyhaven.com/a/oak_veneer_05",
+    "author": "Jenelle van Heerden",
+    "licence": "CC0-1.0",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/oak_veneer_05/oak_veneer_05_diff_4k.jpg",
+    "sha256": "d41dae06c67b23a9c6737f1e58e52a7110e579f8f87cef014f32a925e09ee31b",
+    "bytes": 7413660
+   },
+   {
+    "file": "oak_veneer_05_nor_gl_4k.jpg",
+    "page": "https://polyhaven.com/a/oak_veneer_05",
+    "author": "Jenelle van Heerden",
+    "licence": "CC0-1.0",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/oak_veneer_05/oak_veneer_05_nor_gl_4k.jpg",
+    "sha256": "daa860ec025b4c2d8ce8fb0aeb2a03b140edf8bfaa54fa54b2c771b492496e4b",
+    "bytes": 6631103
+   },
+   {
+    "file": "oak_veneer_05_arm_4k.jpg",
+    "page": "https://polyhaven.com/a/oak_veneer_05",
+    "author": "Jenelle van Heerden",
+    "licence": "CC0-1.0",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/oak_veneer_05/oak_veneer_05_arm_4k.jpg",
+    "sha256": "3e4617551146d1646a12b0315c7496412fa49306560981ed76705ee59076143e",
+    "bytes": 10661475
+   }
+  ]
+ },
+ "halvedPictures": [
+  {
+   "sourceSha256": "4b44968e644eba2c5635bb995a0b03d716e35f44363d8869555b520d557535ef",
+   "sha256": "d9ed39a085aa02d4fa00017fe3549c499f61e07f16076c68097c92c01d7d9737",
+   "medianTexelsPerMetreBefore": 1520
+  },
+  {
+   "sourceSha256": "ef90e1f0f8ca37a70b750db81d8bba9ea08b3df3d4e8ff6734bd7ae940fb412a",
+   "sha256": "1f61da332c160d90be57fe9d7773dd55ab6882fae57d5d600ebd288e8a6dc438",
+   "medianTexelsPerMetreBefore": 1520
+  },
+  {
+   "sourceSha256": "ff17b4e474ff27caa762fc27a3808a1ca07b8f2ad5bad4a63abffd4275e81947",
+   "sha256": "19f1d5594eeb7fa5c0b545204d36d061329a971a198526b6d9cb4b948ddad7ab",
+   "medianTexelsPerMetreBefore": 1520
+  }
+ ]
+}

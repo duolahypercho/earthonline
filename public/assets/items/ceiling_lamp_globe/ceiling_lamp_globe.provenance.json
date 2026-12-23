@@ -1,0 +1,116 @@
+{
+ "version": "items-ceiling_lamp_globe-v1",
+ "title": "modern_ceiling_lamp_01",
+ "author": "James Ray Cock",
+ "page": "https://polyhaven.com/a/modern_ceiling_lamp_01",
+ "licence": "CC0-1.0",
+ "changes": [
+  "cord shortened by 0.36 m (chosen) so the globe hangs higher in a low room",
+  "origin at the top centre of the mount, on the ceiling plane (offset [0.0006, 1.1726, 0.0003] m)",
+  "front faces +Z, +Y up; node rotations baked into the vertices",
+  "modern_ceiling_lamp_01: albedo eased into 0.03-0.85 linear luminance (9.95% of used texels were below, 0.00% above)",
+  "modern_ceiling_lamp_01: restrained use-wear painted into albedo and roughness {'seed': 3323550002, 'grime_mean': 0.0267, 'dust_mean': 0.006, 'seat_fade': False, 'scuffs': 1}",
+  "modern_ceiling_globe: restrained use-wear painted into albedo and roughness {'seed': 3323550002, 'grime_mean': 0.0008, 'dust_mean': 0.0, 'seat_fade': False, 'scuffs': 1}",
+  "modern_ceiling_globe: source marks it emissive; written without emission, the engine lamp system should drive it",
+  "modern_ceiling_lamp_01_glass: albedo eased into 0.03-0.85 linear luminance (0.00% of used texels were below, 0.27% above)",
+  "modern_ceiling_lamp_01_glass: restrained use-wear painted into albedo and roughness {'seed': 3323550002, 'grime_mean': 0.0177, 'dust_mean': 0.0015, 'seat_fade': False, 'scuffs': 1}"
+ ],
+ "pivotAnchor": "ceiling mount; front +Z",
+ "front": "+Z",
+ "front_is": "any",
+ "bulb": [
+  -0.0006,
+  -0.3929,
+  0.0012
+ ],
+ "assets": {
+  "ceiling_lamp_globe": {
+   "path": "external/household-items/ceiling_lamp_globe/ceiling_lamp_globe.glb",
+   "sha256": "4bb1e02303ef3f7f08ee94998285fc2d5bde44bfb53b637f96a97c7b3c0a717a",
+   "bytes": 4094408,
+   "triangles": 5602,
+   "dimensionsM": [
+    0.4316,
+    0.5916,
+    0.4317
+   ],
+   "sourceSha256": "4bb1e02303ef3f7f08ee94998285fc2d5bde44bfb53b637f96a97c7b3c0a717a",
+   "sourceBytes": 4094408
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "modern_ceiling_lamp_01.bin",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/modern_ceiling_lamp_01/modern_ceiling_lamp_01.bin",
+   "sha256": "ae5140a64e12e639554158901a5e92340bb37c706096ff255804e3220fb96367",
+   "bytes": 146828
+  },
+  {
+   "file": "modern_ceiling_lamp_01_2k.gltf",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/modern_ceiling_lamp_01/modern_ceiling_lamp_01_2k.gltf",
+   "sha256": "d7417dd85e54626a51632d6eaf93712986ac2620ca3041dadc51a08b8ffa9bc9",
+   "bytes": 6177
+  },
+  {
+   "file": "textures/modern_ceiling_lamp_01_arm_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/modern_ceiling_lamp_01/modern_ceiling_lamp_01_arm_2k.jpg",
+   "sha256": "53afe6f7b309782f937cd13893ad7cef92ae8d49669fc5b86ddd3bc82b30f14f",
+   "bytes": 412296
+  },
+  {
+   "file": "textures/modern_ceiling_lamp_01_diff_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/modern_ceiling_lamp_01/modern_ceiling_lamp_01_diff_2k.jpg",
+   "sha256": "b0341690dc56eeddd3efa8a91c179a26e163f330907e5483b6903626b600347e",
+   "bytes": 240872
+  },
+  {
+   "file": "textures/modern_ceiling_lamp_01_nor_gl_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/modern_ceiling_lamp_01/modern_ceiling_lamp_01_nor_gl_2k.jpg",
+   "sha256": "80a790f97f096d05358231f9af1d5935a33deff6ce0cfe6ee9690f8130a5c4ef",
+   "bytes": 267241
+  }
+ ],
+ "sourceFilesChecked": true,
+ "generator": {
+  "script": "items/src-scripts/build.py",
+  "scriptSha256": "b6957f25a2977d5c3841475b354be7f01b8116f63e57aded922176ad81fe6ae0",
+  "blender": "4.5.3 LTS"
+ },
+ "original": {
+  "author": "James Ray Cock",
+  "link": "https://polyhaven.com/a/modern_ceiling_lamp_01",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "modern_ceiling_lamp_01.bin",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/modern_ceiling_lamp_01/modern_ceiling_lamp_01.bin",
+    "sha256": "ae5140a64e12e639554158901a5e92340bb37c706096ff255804e3220fb96367",
+    "bytes": 146828
+   },
+   {
+    "file": "modern_ceiling_lamp_01_2k.gltf",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/modern_ceiling_lamp_01/modern_ceiling_lamp_01_2k.gltf",
+    "sha256": "d7417dd85e54626a51632d6eaf93712986ac2620ca3041dadc51a08b8ffa9bc9",
+    "bytes": 6177
+   },
+   {
+    "file": "textures/modern_ceiling_lamp_01_arm_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/modern_ceiling_lamp_01/modern_ceiling_lamp_01_arm_2k.jpg",
+    "sha256": "53afe6f7b309782f937cd13893ad7cef92ae8d49669fc5b86ddd3bc82b30f14f",
+    "bytes": 412296
+   },
+   {
+    "file": "textures/modern_ceiling_lamp_01_diff_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/modern_ceiling_lamp_01/modern_ceiling_lamp_01_diff_2k.jpg",
+    "sha256": "b0341690dc56eeddd3efa8a91c179a26e163f330907e5483b6903626b600347e",
+    "bytes": 240872
+   },
+   {
+    "file": "textures/modern_ceiling_lamp_01_nor_gl_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/modern_ceiling_lamp_01/modern_ceiling_lamp_01_nor_gl_2k.jpg",
+    "sha256": "80a790f97f096d05358231f9af1d5935a33deff6ce0cfe6ee9690f8130a5c4ef",
+    "bytes": 267241
+   }
+  ]
+ }
+}

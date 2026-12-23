@@ -1,0 +1,1769 @@
+{
+ "item": "mini_blind_122x107",
+ "front": "+Z",
+ "units": "m; plan axes x right, y back (away from the front), up; same origin as the GLB, where plan (x, y, up) is GLB (x, up, -y)",
+ "parts": [
+  {
+   "id": "raise",
+   "motion": {
+    "type": "raise",
+    "folds": 48,
+    "height_m": 1.032,
+    "stack_m": 0.0025
+   },
+   "nodes": [
+    "slat_00",
+    "slat_01",
+    "slat_02",
+    "slat_03",
+    "slat_04",
+    "slat_05",
+    "slat_06",
+    "slat_07",
+    "slat_08",
+    "slat_09",
+    "slat_10",
+    "slat_11",
+    "slat_12",
+    "slat_13",
+    "slat_14",
+    "slat_15",
+    "slat_16",
+    "slat_17",
+    "slat_18",
+    "slat_19",
+    "slat_20",
+    "slat_21",
+    "slat_22",
+    "slat_23",
+    "slat_24",
+    "slat_25",
+    "slat_26",
+    "slat_27",
+    "slat_28",
+    "slat_29",
+    "slat_30",
+    "slat_31",
+    "slat_32",
+    "slat_33",
+    "slat_34",
+    "slat_35",
+    "slat_36",
+    "slat_37",
+    "slat_38",
+    "slat_39",
+    "slat_40",
+    "slat_41",
+    "slat_42",
+    "slat_43",
+    "slat_44",
+    "slat_45",
+    "slat_46",
+    "slat_47"
+   ],
+   "handle": [
+    0.56,
+    -0.04,
+    -0.0735
+   ],
+   "prompt": "Raise blinds",
+   "seconds": 2.0,
+   "collider": false,
+   "drives": [
+    "raise_ladders",
+    "raise_rail",
+    "pull_tug"
+   ],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "raise_ladders",
+   "motion": {
+    "type": "raise",
+    "folds": 48,
+    "height_m": 1.032,
+    "stack_m": 0.0025
+   },
+   "nodes": [
+    "ladder_00",
+    "ladder_01",
+    "ladder_02",
+    "ladder_03",
+    "ladder_04",
+    "ladder_05",
+    "ladder_06",
+    "ladder_07",
+    "ladder_08",
+    "ladder_09",
+    "ladder_10",
+    "ladder_11",
+    "ladder_12",
+    "ladder_13",
+    "ladder_14",
+    "ladder_15",
+    "ladder_16",
+    "ladder_17",
+    "ladder_18",
+    "ladder_19",
+    "ladder_20",
+    "ladder_21",
+    "ladder_22",
+    "ladder_23",
+    "ladder_24",
+    "ladder_25",
+    "ladder_26",
+    "ladder_27",
+    "ladder_28",
+    "ladder_29",
+    "ladder_30",
+    "ladder_31",
+    "ladder_32",
+    "ladder_33",
+    "ladder_34",
+    "ladder_35",
+    "ladder_36",
+    "ladder_37",
+    "ladder_38",
+    "ladder_39",
+    "ladder_40",
+    "ladder_41",
+    "ladder_42",
+    "ladder_43",
+    "ladder_44",
+    "ladder_45",
+    "ladder_46",
+    "ladder_47"
+   ],
+   "handle": [
+    0.0,
+    -0.017,
+    0.235
+   ],
+   "prompt": "Raise blinds",
+   "seconds": 2.0,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "raise_rail",
+   "motion": {
+    "type": "slide",
+    "offset": [
+     0,
+     0,
+     0.912
+    ]
+   },
+   "nodes": [
+    "bottom_rail"
+   ],
+   "handle": [
+    0.0,
+    -0.017,
+    -0.523
+   ],
+   "prompt": "Raise blinds",
+   "seconds": 2.0,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "pull_tug",
+   "motion": {
+    "type": "press",
+    "offset": [
+     0,
+     0,
+     -0.02
+    ]
+   },
+   "nodes": [
+    "pull"
+   ],
+   "handle": [
+    0.56,
+    -0.04,
+    -0.0735
+   ],
+   "prompt": "Pull cord",
+   "seconds": 0.4,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_wand",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     -0.555,
+     -0.04,
+     0.509
+    ],
+    "axis": [
+     0,
+     0,
+     1
+    ],
+    "open_deg": 360.0
+   },
+   "nodes": [
+    "wand"
+   ],
+   "handle": [
+    -0.555,
+    -0.045,
+    -0.1984
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [
+    "tilt_00",
+    "tilt_01",
+    "tilt_02",
+    "tilt_03",
+    "tilt_04",
+    "tilt_05",
+    "tilt_06",
+    "tilt_07",
+    "tilt_08",
+    "tilt_09",
+    "tilt_10",
+    "tilt_11",
+    "tilt_12",
+    "tilt_13",
+    "tilt_14",
+    "tilt_15",
+    "tilt_16",
+    "tilt_17",
+    "tilt_18",
+    "tilt_19",
+    "tilt_20",
+    "tilt_21",
+    "tilt_22",
+    "tilt_23",
+    "tilt_24",
+    "tilt_25",
+    "tilt_26",
+    "tilt_27",
+    "tilt_28",
+    "tilt_29",
+    "tilt_30",
+    "tilt_31",
+    "tilt_32",
+    "tilt_33",
+    "tilt_34",
+    "tilt_35",
+    "tilt_36",
+    "tilt_37",
+    "tilt_38",
+    "tilt_39",
+    "tilt_40",
+    "tilt_41",
+    "tilt_42",
+    "tilt_43",
+    "tilt_44",
+    "tilt_45",
+    "tilt_46",
+    "tilt_47"
+   ],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_00",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.017,
+     0.4983
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 60.0
+   },
+   "nodes": [
+    "slat_00"
+   ],
+   "handle": [
+    0.0,
+    -0.029,
+    0.4983
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_01",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.017,
+     0.4768
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 60.0
+   },
+   "nodes": [
+    "slat_01"
+   ],
+   "handle": [
+    0.0,
+    -0.029,
+    0.4768
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_02",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.017,
+     0.4553
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 60.0
+   },
+   "nodes": [
+    "slat_02"
+   ],
+   "handle": [
+    0.0,
+    -0.029,
+    0.4553
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_03",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.017,
+     0.4338
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 60.0
+   },
+   "nodes": [
+    "slat_03"
+   ],
+   "handle": [
+    0.0,
+    -0.029,
+    0.4338
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_04",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.017,
+     0.4123
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 60.0
+   },
+   "nodes": [
+    "slat_04"
+   ],
+   "handle": [
+    0.0,
+    -0.029,
+    0.4123
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_05",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.017,
+     0.3908
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 60.0
+   },
+   "nodes": [
+    "slat_05"
+   ],
+   "handle": [
+    0.0,
+    -0.029,
+    0.3908
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_06",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.017,
+     0.3693
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 60.0
+   },
+   "nodes": [
+    "slat_06"
+   ],
+   "handle": [
+    0.0,
+    -0.029,
+    0.3693
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_07",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.017,
+     0.3478
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 60.0
+   },
+   "nodes": [
+    "slat_07"
+   ],
+   "handle": [
+    0.0,
+    -0.029,
+    0.3478
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_08",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.017,
+     0.3263
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 60.0
+   },
+   "nodes": [
+    "slat_08"
+   ],
+   "handle": [
+    0.0,
+    -0.029,
+    0.3263
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_09",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.017,
+     0.3048
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 60.0
+   },
+   "nodes": [
+    "slat_09"
+   ],
+   "handle": [
+    0.0,
+    -0.029,
+    0.3048
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_10",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.017,
+     0.2833
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 60.0
+   },
+   "nodes": [
+    "slat_10"
+   ],
+   "handle": [
+    0.0,
+    -0.029,
+    0.2833
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_11",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.017,
+     0.2618
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 60.0
+   },
+   "nodes": [
+    "slat_11"
+   ],
+   "handle": [
+    0.0,
+    -0.029,
+    0.2618
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_12",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.017,
+     0.2402
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 60.0
+   },
+   "nodes": [
+    "slat_12"
+   ],
+   "handle": [
+    0.0,
+    -0.029,
+    0.2402
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_13",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.017,
+     0.2188
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 60.0
+   },
+   "nodes": [
+    "slat_13"
+   ],
+   "handle": [
+    0.0,
+    -0.029,
+    0.2188
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_14",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.017,
+     0.1973
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 60.0
+   },
+   "nodes": [
+    "slat_14"
+   ],
+   "handle": [
+    0.0,
+    -0.029,
+    0.1973
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_15",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.017,
+     0.1757
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 60.0
+   },
+   "nodes": [
+    "slat_15"
+   ],
+   "handle": [
+    0.0,
+    -0.029,
+    0.1757
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_16",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.017,
+     0.1543
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 60.0
+   },
+   "nodes": [
+    "slat_16"
+   ],
+   "handle": [
+    0.0,
+    -0.029,
+    0.1543
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_17",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.017,
+     0.1328
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 60.0
+   },
+   "nodes": [
+    "slat_17"
+   ],
+   "handle": [
+    0.0,
+    -0.029,
+    0.1328
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_18",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.017,
+     0.1112
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 60.0
+   },
+   "nodes": [
+    "slat_18"
+   ],
+   "handle": [
+    0.0,
+    -0.029,
+    0.1112
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_19",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.017,
+     0.0898
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 60.0
+   },
+   "nodes": [
+    "slat_19"
+   ],
+   "handle": [
+    0.0,
+    -0.029,
+    0.0898
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_20",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.017,
+     0.0683
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 60.0
+   },
+   "nodes": [
+    "slat_20"
+   ],
+   "handle": [
+    0.0,
+    -0.029,
+    0.0683
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_21",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.017,
+     0.0468
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 60.0
+   },
+   "nodes": [
+    "slat_21"
+   ],
+   "handle": [
+    0.0,
+    -0.029,
+    0.0468
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_22",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.017,
+     0.0253
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 60.0
+   },
+   "nodes": [
+    "slat_22"
+   ],
+   "handle": [
+    0.0,
+    -0.029,
+    0.0253
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_23",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.017,
+     0.0038
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 60.0
+   },
+   "nodes": [
+    "slat_23"
+   ],
+   "handle": [
+    0.0,
+    -0.029,
+    0.0038
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_24",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.017,
+     -0.0177
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 60.0
+   },
+   "nodes": [
+    "slat_24"
+   ],
+   "handle": [
+    0.0,
+    -0.029,
+    -0.0177
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_25",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.017,
+     -0.0392
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 60.0
+   },
+   "nodes": [
+    "slat_25"
+   ],
+   "handle": [
+    0.0,
+    -0.029,
+    -0.0392
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_26",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.017,
+     -0.0608
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 60.0
+   },
+   "nodes": [
+    "slat_26"
+   ],
+   "handle": [
+    0.0,
+    -0.029,
+    -0.0608
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_27",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.017,
+     -0.0822
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 60.0
+   },
+   "nodes": [
+    "slat_27"
+   ],
+   "handle": [
+    0.0,
+    -0.029,
+    -0.0822
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_28",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.017,
+     -0.1037
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 60.0
+   },
+   "nodes": [
+    "slat_28"
+   ],
+   "handle": [
+    0.0,
+    -0.029,
+    -0.1037
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_29",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.017,
+     -0.1253
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 60.0
+   },
+   "nodes": [
+    "slat_29"
+   ],
+   "handle": [
+    0.0,
+    -0.029,
+    -0.1253
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_30",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.017,
+     -0.1467
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 60.0
+   },
+   "nodes": [
+    "slat_30"
+   ],
+   "handle": [
+    0.0,
+    -0.029,
+    -0.1467
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_31",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.017,
+     -0.1682
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 60.0
+   },
+   "nodes": [
+    "slat_31"
+   ],
+   "handle": [
+    0.0,
+    -0.029,
+    -0.1682
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_32",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.017,
+     -0.1898
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 60.0
+   },
+   "nodes": [
+    "slat_32"
+   ],
+   "handle": [
+    0.0,
+    -0.029,
+    -0.1898
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_33",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.017,
+     -0.2112
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 60.0
+   },
+   "nodes": [
+    "slat_33"
+   ],
+   "handle": [
+    0.0,
+    -0.029,
+    -0.2112
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_34",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.017,
+     -0.2327
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 60.0
+   },
+   "nodes": [
+    "slat_34"
+   ],
+   "handle": [
+    0.0,
+    -0.029,
+    -0.2327
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_35",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.017,
+     -0.2543
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 60.0
+   },
+   "nodes": [
+    "slat_35"
+   ],
+   "handle": [
+    0.0,
+    -0.029,
+    -0.2543
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_36",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.017,
+     -0.2757
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 60.0
+   },
+   "nodes": [
+    "slat_36"
+   ],
+   "handle": [
+    0.0,
+    -0.029,
+    -0.2757
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_37",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.017,
+     -0.2972
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 60.0
+   },
+   "nodes": [
+    "slat_37"
+   ],
+   "handle": [
+    0.0,
+    -0.029,
+    -0.2972
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_38",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.017,
+     -0.3188
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 60.0
+   },
+   "nodes": [
+    "slat_38"
+   ],
+   "handle": [
+    0.0,
+    -0.029,
+    -0.3188
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_39",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.017,
+     -0.3402
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 60.0
+   },
+   "nodes": [
+    "slat_39"
+   ],
+   "handle": [
+    0.0,
+    -0.029,
+    -0.3402
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_40",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.017,
+     -0.3617
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 60.0
+   },
+   "nodes": [
+    "slat_40"
+   ],
+   "handle": [
+    0.0,
+    -0.029,
+    -0.3617
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_41",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.017,
+     -0.3832
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 60.0
+   },
+   "nodes": [
+    "slat_41"
+   ],
+   "handle": [
+    0.0,
+    -0.029,
+    -0.3832
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_42",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.017,
+     -0.4047
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 60.0
+   },
+   "nodes": [
+    "slat_42"
+   ],
+   "handle": [
+    0.0,
+    -0.029,
+    -0.4047
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_43",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.017,
+     -0.4262
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 60.0
+   },
+   "nodes": [
+    "slat_43"
+   ],
+   "handle": [
+    0.0,
+    -0.029,
+    -0.4262
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_44",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.017,
+     -0.4477
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 60.0
+   },
+   "nodes": [
+    "slat_44"
+   ],
+   "handle": [
+    0.0,
+    -0.029,
+    -0.4477
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_45",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.017,
+     -0.4692
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 60.0
+   },
+   "nodes": [
+    "slat_45"
+   ],
+   "handle": [
+    0.0,
+    -0.029,
+    -0.4692
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_46",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.017,
+     -0.4907
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 60.0
+   },
+   "nodes": [
+    "slat_46"
+   ],
+   "handle": [
+    0.0,
+    -0.029,
+    -0.4907
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tilt_47",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.017,
+     -0.5123
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 60.0
+   },
+   "nodes": [
+    "slat_47"
+   ],
+   "handle": [
+    0.0,
+    -0.029,
+    -0.5123
+   ],
+   "prompt": "Tilt blinds",
+   "seconds": 1.2,
+   "collider": false,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  }
+ ]
+}

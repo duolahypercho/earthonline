@@ -346,6 +346,16 @@ file digests and the changes made are in
   [public/assets/buildings/supermarket/bay-market-fonts.LICENSE.txt](public/assets/buildings/supermarket/bay-market-fonts.LICENSE.txt).
   The font file is not copied into the repository.
   Source and digest are in `native/eo-props/data/sign-art-manifest.json`.
+- **Handwriting and print on household items** (`books_stack`, `fridge`, `mail_pile`):
+  SIL Open Font License 1.1. Glyphs are drawn into the items' textures; no font
+  file is copied into the repository. The licence texts are in
+  [public/assets/items/household-items-fonts.LICENSE.txt](public/assets/items/household-items-fonts.LICENSE.txt).
+  - [Caveat](https://github.com/google/fonts/tree/main/ofl/caveat): Copyright 2014 The Caveat Project Authors (https://github.com/googlefonts/caveat)
+  - [EB Garamond](https://github.com/google/fonts/tree/main/ofl/ebgaramond): Copyright 2017 The EB Garamond Project Authors (https://github.com/octaviopardo/EBGaramond12)
+  - [Gochi Hand](https://github.com/google/fonts/tree/main/ofl/gochihand): Copyright (c) 2011, Juan Pablo del Peral (juandelperal@htfonts.com)
+  - [Libre Franklin](https://github.com/google/fonts/tree/main/ofl/librefranklin): Copyright 2020 The Libre Franklin Project Authors (https://github.com/googlefonts/Libre-Franklin)
+  - [Oswald](https://github.com/google/fonts/tree/main/ofl/oswald): Copyright 2016 The Oswald Project Authors (https://github.com/googlefonts/OswaldFont)
+  - [Reenie Beanie](https://github.com/google/fonts/tree/main/ofl/reeniebeanie): Copyright (c) 2010, James Grieshaber (james@typeco.com)
 
 ## City and map data (shipped)
 
@@ -506,6 +516,57 @@ source, licence and SHA-256; the program refuses a file that does not match.
   anyone be permitted to use them, to develop, train or improve AI or
   machine-learning models that compete with Tripo (Holymolly). The puddle and
   poop props are not Tripo output.
+- **Household items** (not in the repository: `external/household-items/`, pinned by
+  `native/assets/household-items.json`): 88 items, installed by
+  `scripts/assets/household-items/items/src-scripts/install.py`. Each item's
+  folder has a provenance file with its source files, authors, links, licences
+  and SHA-256. Modified from their sources: resized, re-origined, retextured,
+  worn, split into moving parts and, for some, texture-halved by script.
+- **Household items from Poly Haven** (models, or made by script around a scan; CC0 1.0):
+  - [Television_01](https://polyhaven.com/a/Television_01), Gabriel Radić: `television_tube_small`
+  - [alarm_clock_01](https://polyhaven.com/a/alarm_clock_01), Yann Kervran; James Ray Cock: `alarm_clock_twin_bell`
+  - [cardboard_box_01](https://polyhaven.com/a/cardboard_box_01), Rahul Chaudhary: `cardboard_box_taped`
+  - [desk_lamp_arm_01](https://polyhaven.com/a/desk_lamp_arm_01), Yann Kervran; Kuutti Siitonen: `desk_lamp_jointed`
+  - [dustpan](https://polyhaven.com/a/dustpan), Balen: `dustpan_painted`
+  - [faded curtain panel, drawn further across, pulled toward one side](https://polyhaven.com/a/rough_linen), made by script; fabric scan by colormass and Rico Cilliers: `curtain_faded_drawn`
+  - [faded curtain panel, pushed well back](https://polyhaven.com/a/rough_linen), made by script; fabric scan by colormass and Rico Cilliers: `curtain_faded_gathered`
+  - [garden_hose_wall_mounted_01](https://polyhaven.com/a/garden_hose_wall_mounted_01), Kuutti Siitonen: `hose_wall_reel`
+  - [hanging_picture_frame_02](https://polyhaven.com/a/hanging_picture_frame_02), James Ray Cock: `picture_frame_white_wide`
+  - [long wooden curtain rod with end knobs](https://polyhaven.com/a/weathered_brown_planks), made by script; wood scan by Dimitrios Savva and Rico Cilliers: `curtain_rod_long`
+  - [loose square cushion](https://polyhaven.com/a/throw_pillows_01), Serhii Khromov (scan); covers by script: `cushion_loose_faded_print`, `cushion_loose_green`
+  - [metal_trash_can](https://polyhaven.com/a/metal_trash_can), GurJas Studios: `trash_can_metal`
+  - [modern_ceiling_lamp_01](https://polyhaven.com/a/modern_ceiling_lamp_01), James Ray Cock: `ceiling_lamp_globe`
+  - [modern_wooden_cabinet](https://polyhaven.com/a/modern_wooden_cabinet), Patrik Pangerl: `cabinet_low_long`
+  - [painted_wooden_chair_01](https://polyhaven.com/a/painted_wooden_chair_01), Kuutti Siitonen: `chair_wood_white`
+  - [painted_wooden_chair_02](https://polyhaven.com/a/painted_wooden_chair_02), Kirill Sannikov: `chair_wood_ladderback_blue`
+  - [painted_wooden_nightstand](https://polyhaven.com/a/painted_wooden_nightstand), Kirill Sannikov: `nightstand_painted`
+  - [planter_box_01](https://polyhaven.com/a/planter_box_01), James Ray Cock: `planter_box_wood`
+  - [planter_pot_clay](https://polyhaven.com/a/planter_pot_clay), Amal Kumar: `pot_clay_stained`
+  - [plastic_broom](https://polyhaven.com/a/plastic_broom), L: `broom_push_leaning`
+  - [plastic_crate_01](https://polyhaven.com/a/plastic_crate_01), PierreB3D: `crate_plastic`
+  - [plastic_monobloc_chair_01](https://polyhaven.com/a/plastic_monobloc_chair_01), Kuutti Siitonen: `chair_plastic_garden`
+  - [pot_enamel_01](https://polyhaven.com/a/pot_enamel_01), Kuutti Siitonen: `pot_enamel`
+  - [pull_chain_light_socket](https://polyhaven.com/a/pull_chain_light_socket), Josh Dean: `ceiling_socket_bulb_pull_chain`
+  - [rubber_boots](https://polyhaven.com/a/rubber_boots), L: `boots_rubber_pair`
+  - [small_wooden_table_01](https://polyhaven.com/a/small_wooden_table_01), Ulan Cabanilla: `table_low_wood`
+  - [thin dark fringed throw with a woven border](https://polyhaven.com/a/poly_wool_herringbone), made by script; fabric scan by colormass and Rico Cilliers: `throw_blanket_dark_fringed`
+  - [watering_can_metal_01](https://polyhaven.com/a/watering_can_metal_01), Charles Nderitu: `watering_can_galvanised`
+  - [waxed canvas jacket and cloth tote on a two-hook rail](https://polyhaven.com/a/hessian_380), made by script; fabric scans by colormass and Rico Cilliers, wood scan by Dimitrios Savva and Rico Cilliers: `coat_on_hook`
+  - [wicker_basket_01](https://polyhaven.com/a/wicker_basket_01), Kuutti Siitonen: `basket_wicker_shallow`
+  - [wooden_cutting_board](https://polyhaven.com/a/wooden_cutting_board), Kuutti Siitonen: `cutting_board_wood`
+  - [wooden_table_02](https://polyhaven.com/a/wooden_table_02), Serhii Khromov: `table_wood_plain`
+  - [worn bordered rug](https://polyhaven.com/a/dirty_carpet), made by script; carpet scan from Poly Haven: `rug_worn_bordered`
+  - [worn wooden armchair with leather cushions](https://polyhaven.com/a/modern_arm_chair_01), Vibrant Nordic (scan); wear by script: `armchair_wood_leather_worn`
+- **Household items modelled for this project** (52; their scanned surfaces are CC0 1.0, listed next):
+  `area_drain`, `base_cabinet`, `basin_wall_or_pedestal`, `bath_mat`, `bathtub_alcove`, `bed_double_slept_in`, `books_stack`, `cabinet_filler`, `coping_metal`, `coping_stucco`, `cord_lamp_to_socket`, `counter_run`, `counter_short`, `counter_sink`, `dish_rack`, `downpipe`, `drawer_base`, `dryer_vent`, `entry_gate`, `entry_gate_b`, `fridge`, `furnace_grille`, `garage_door`, `garage_door_glazed`, `garage_door_plain`, `grill`, `house_number_plate`, `kettle`, `ladder`, `laundry_line`, `mail_pile`, `medicine_cabinet`, `mini_blind_122x107`, `outlet_plate`, `porch_light`, `porch_light_b`, `rail_level`, `rail_post`, `rail_slope`, `range`, `shower_rail_curtain`, `sink`, `sink_base`, `stool`, `switch_plate`, `table_lamp_cloth_shade`, `toilet_roll_holder`, `toilet_two_piece`, `towel_on_bar`, `vent_round`, `vent_square`, `wall_cabinet`.
+- **Scanned surfaces on household items** (CC0 1.0): [Chipboard004](https://ambientcg.com/a/Chipboard004) (Lennart Demes (ambientCG)); [Fabric030](https://ambientcg.com/a/Fabric030) (Lennart Demes (ambientCG)); [Ground054](https://ambientcg.com/a/Ground054) (Lennart Demes (ambientCG)); [Metal009](https://ambientcg.com/a/Metal009) (Lennart Demes (ambientCG)); [Metal032](https://ambientcg.com/a/Metal032) (Lennart Demes (ambientCG)); [Metal049A](https://ambientcg.com/a/Metal049A) (Lennart Demes (ambientCG)); [Paint001](https://ambientcg.com/a/Paint001) (Lennart Demes (ambientCG)); [PaintedWood009C](https://ambientcg.com/a/PaintedWood009C) (Lennart Demes (ambientCG)); [Paper001](https://ambientcg.com/a/Paper001) (Lennart Demes (ambientCG)); [Plastic010](https://ambientcg.com/a/Plastic010) (Lennart Demes (ambientCG)); [Plastic013B](https://ambientcg.com/a/Plastic013B) (Lennart Demes (ambientCG)); [Porcelain002](https://ambientcg.com/a/Porcelain002) (Lennart Demes (ambientCG)); [Rubber004](https://ambientcg.com/a/Rubber004) (Lennart Demes (ambientCG)); [Rust004](https://ambientcg.com/a/Rust004) (Lennart Demes (ambientCG)); [blue_metal_plate](https://polyhaven.com/a/blue_metal_plate) (Rob Tuytel); [brown_leather](https://polyhaven.com/a/brown_leather) (Rob Tuytel); [fine_grained_wood](https://polyhaven.com/a/fine_grained_wood) (Rob Tuytel); [hessian_380](https://polyhaven.com/a/hessian_380) (colormass and Rico Cilliers); [metal_trash_can](https://polyhaven.com/a/metal_trash_can) (GurJas Studios); [oak_veneer_01](https://polyhaven.com/a/oak_veneer_01) (Jenelle van Heerden); [oak_veneer_05](https://polyhaven.com/a/oak_veneer_05) (Jenelle van Heerden); [poly_wool_herringbone](https://polyhaven.com/a/poly_wool_herringbone) (colormass and Rico Cilliers); [ribbed_corduroy](https://polyhaven.com/a/ribbed_corduroy) (colormass and Rico Cilliers); [rough_linen](https://polyhaven.com/a/rough_linen) (colormass and Rico Cilliers); [weathered_brown_planks](https://polyhaven.com/a/weathered_brown_planks) (Dimitrios Savva; Rico Cilliers); [white_stucco_02](https://polyhaven.com/a/white_stucco_02) (Dimitrios Savva).
+- **Household couch** (`couch_three_seat_worn`): its shape was generated with Tripo
+  Studio and rebuilt by script; the generated weave, normal and roughness maps
+  were dropped, and its cloth is a scanned CC0 fabric. The plan the account was
+  on when it was generated is not recorded. Tripo's terms apply to it as to the
+  animals above: the file keeps its AI-generated label
+  (`asset.extras.aiGenerated`), and it may not be used to develop, train or
+  improve AI or machine-learning models that compete with Tripo (Holymolly).
 - **Street props** (`public/assets/street-props/`): three models, all
   from Poly Haven under CC0 1.0: `cafeSet` (Outdoor Table Chair Set 01,
   James Ray Cock), `sandwichBoard` (Standing Chalkboard 01, ParzivalCG) and

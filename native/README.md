@@ -3836,6 +3836,11 @@ hand (click or `E`), and an open door lets daylight in.
 In an open house and at its doors play's camera draws from 7.5 cm (as in the
 shop and the subway), so a wall at arm's length is not cut away.
 
+A plan's items are read from `external/household-items/` (or
+`EO_HOUSEHOLD_ITEMS_ROOT`), pinned by `native/assets/household-items.json`;
+`EO_ASSET_REMOTE=<store> python3 scripts/assets/household-items/items/src-scripts/install.py --fetch`
+fills the folder. Without it the house stands empty and the log says so once.
+
 With `--house-plans`, each placed item and each of a walk-in house's own doors
 can be changed in the running game (`interior/item.*`, `interior/door.*`), and
 so can how the house sounds (`house/sound.*`): [earth_perf README](tools/earth_perf/README.md).

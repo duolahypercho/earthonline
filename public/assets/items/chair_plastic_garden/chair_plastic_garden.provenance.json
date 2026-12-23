@@ -1,0 +1,108 @@
+{
+ "version": "items-chair_plastic_garden-v1",
+ "title": "plastic_monobloc_chair_01",
+ "author": "Kuutti Siitonen",
+ "page": "https://polyhaven.com/a/plastic_monobloc_chair_01",
+ "licence": "CC0-1.0",
+ "changes": [
+  "origin on the floor at the centre of the body footprint (offset [0.0, -0.0, -0.0222] m)",
+  "front faces +Z, +Y up; node rotations baked into the vertices",
+  "plastic_monobloc_chair_01: albedo eased into 0.03-0.85 linear luminance (0.00% of used texels were below, 0.06% above)",
+  "plastic_monobloc_chair_01: roughness limited to 0.04-0.98 (0.32% of used texels)",
+  "plastic_monobloc_chair_01: restrained use-wear painted into albedo and roughness {'seed': 3590974579, 'grime_mean': 0.0592, 'dust_mean': 0.0092, 'seat_fade': True, 'scuffs': 1}"
+ ],
+ "pivotAnchor": "floor mount; front +Z",
+ "front": "+Z",
+ "front_is": "open-side",
+ "bulb": null,
+ "assets": {
+  "chair_plastic_garden": {
+   "path": "external/household-items/chair_plastic_garden/chair_plastic_garden.glb",
+   "sha256": "fde3b688e5e0b6b0730079cfc7eb60eebf97721668b3dce31e4b02d16ffea829",
+   "bytes": 4669412,
+   "triangles": 3356,
+   "dimensionsM": [
+    0.6419,
+    0.8798,
+    0.6276
+   ],
+   "sourceSha256": "fde3b688e5e0b6b0730079cfc7eb60eebf97721668b3dce31e4b02d16ffea829",
+   "sourceBytes": 4669412
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "plastic_monobloc_chair_01.bin",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/plastic_monobloc_chair_01/plastic_monobloc_chair_01.bin",
+   "sha256": "db5c778488d01d7e7d3409e2cda53ee8f6dd523a327c080000d549dd0f83b375",
+   "bytes": 124808
+  },
+  {
+   "file": "plastic_monobloc_chair_01_2k.gltf",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/plastic_monobloc_chair_01/plastic_monobloc_chair_01_2k.gltf",
+   "sha256": "1f5976383ee8064012babb608cd40b9653d3855113ef0e4fdf4e8b96fd5d6615",
+   "bytes": 2892
+  },
+  {
+   "file": "textures/plastic_monobloc_chair_01_arm_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/plastic_monobloc_chair_01/plastic_monobloc_chair_01_arm_2k.jpg",
+   "sha256": "a8eda64bc7dc6e50c85b9a45af2201c758d98ca54d144d90c70eaf10a4dc1164",
+   "bytes": 2136069
+  },
+  {
+   "file": "textures/plastic_monobloc_chair_01_diff_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/plastic_monobloc_chair_01/plastic_monobloc_chair_01_diff_2k.jpg",
+   "sha256": "97aa591b9291614799ba98b02a37913c381dee6695e1e5f9f42574e0119d755e",
+   "bytes": 2010853
+  },
+  {
+   "file": "textures/plastic_monobloc_chair_01_nor_gl_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/plastic_monobloc_chair_01/plastic_monobloc_chair_01_nor_gl_2k.jpg",
+   "sha256": "d20c1838a13b3efc0b51a2edd12a3d701f1d2846abc06bb202bff99952e994de",
+   "bytes": 2390698
+  }
+ ],
+ "sourceFilesChecked": true,
+ "generator": {
+  "script": "items/src-scripts/build.py",
+  "scriptSha256": "b6957f25a2977d5c3841475b354be7f01b8116f63e57aded922176ad81fe6ae0",
+  "blender": "4.5.3 LTS"
+ },
+ "original": {
+  "author": "Kuutti Siitonen",
+  "link": "https://polyhaven.com/a/plastic_monobloc_chair_01",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "plastic_monobloc_chair_01.bin",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/plastic_monobloc_chair_01/plastic_monobloc_chair_01.bin",
+    "sha256": "db5c778488d01d7e7d3409e2cda53ee8f6dd523a327c080000d549dd0f83b375",
+    "bytes": 124808
+   },
+   {
+    "file": "plastic_monobloc_chair_01_2k.gltf",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/plastic_monobloc_chair_01/plastic_monobloc_chair_01_2k.gltf",
+    "sha256": "1f5976383ee8064012babb608cd40b9653d3855113ef0e4fdf4e8b96fd5d6615",
+    "bytes": 2892
+   },
+   {
+    "file": "textures/plastic_monobloc_chair_01_arm_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/plastic_monobloc_chair_01/plastic_monobloc_chair_01_arm_2k.jpg",
+    "sha256": "a8eda64bc7dc6e50c85b9a45af2201c758d98ca54d144d90c70eaf10a4dc1164",
+    "bytes": 2136069
+   },
+   {
+    "file": "textures/plastic_monobloc_chair_01_diff_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/plastic_monobloc_chair_01/plastic_monobloc_chair_01_diff_2k.jpg",
+    "sha256": "97aa591b9291614799ba98b02a37913c381dee6695e1e5f9f42574e0119d755e",
+    "bytes": 2010853
+   },
+   {
+    "file": "textures/plastic_monobloc_chair_01_nor_gl_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/plastic_monobloc_chair_01/plastic_monobloc_chair_01_nor_gl_2k.jpg",
+    "sha256": "d20c1838a13b3efc0b51a2edd12a3d701f1d2846abc06bb202bff99952e994de",
+    "bytes": 2390698
+   }
+  ]
+ }
+}

@@ -1,0 +1,114 @@
+{
+ "version": "items-desk_lamp_jointed-v1",
+ "title": "desk_lamp_arm_01",
+ "author": "Yann Kervran; Kuutti Siitonen",
+ "page": "https://polyhaven.com/a/desk_lamp_arm_01",
+ "licence": "CC0-1.0",
+ "changes": [
+  "turned 180 degrees about +Y so the lit-side faces +Z",
+  "origin on the floor at the centre of the body footprint (offset [0.0, -0.088, -0.0119] m)",
+  "front faces +Z, +Y up; node rotations baked into the vertices",
+  "painted out a printed maker name in desk_lamp_arm_01 at (1140, 1668, 1230, 1760) of 2048 px, all three maps",
+  "desk_lamp_arm_01: 42 of 42 pieces that lay on other texels moved to their own patch, texels copied unchanged",
+  "desk_lamp_arm_01_light: albedo eased into 0.03-0.85 linear luminance (0.00% of used texels were below, 99.55% above)",
+  "desk_lamp_arm_01_light: source marks it emissive; written without emission, the engine lamp system should drive it"
+ ],
+ "pivotAnchor": "floor mount; front +Z",
+ "front": "+Z",
+ "front_is": "lit-side",
+ "bulb": [
+  0.0047,
+  0.7836,
+  0.1886
+ ],
+ "assets": {
+  "desk_lamp_jointed": {
+   "path": "external/household-items/desk_lamp_jointed/desk_lamp_jointed.glb",
+   "sha256": "a10f2de1be8d1ce9afc1b4192086ed9090869909742edf75810d1fa874d33795",
+   "bytes": 11773032,
+   "triangles": 24102,
+   "dimensionsM": [
+    0.2017,
+    0.8926,
+    0.6139
+   ],
+   "sourceSha256": "a10f2de1be8d1ce9afc1b4192086ed9090869909742edf75810d1fa874d33795",
+   "sourceBytes": 11773032
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "desk_lamp_arm_01.bin",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/desk_lamp_arm_01/desk_lamp_arm_01.bin",
+   "sha256": "07f34e32abecbaa63d28b9d12d6a0eb82b775a0f50c92327655909d72ff8489b",
+   "bytes": 736804
+  },
+  {
+   "file": "desk_lamp_arm_01_2k.gltf",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/desk_lamp_arm_01/desk_lamp_arm_01_2k.gltf",
+   "sha256": "b3f03ff2c7c186ec73682f7447b3594db2362cbfc0d72a89d2d8967111d2a2b6",
+   "bytes": 4453
+  },
+  {
+   "file": "textures/desk_lamp_arm_01_arm_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/desk_lamp_arm_01/desk_lamp_arm_01_arm_2k.jpg",
+   "sha256": "d2d55bb3d929ab583d4068adc3dce4e45d29852fd37602ddbb992183a9471b79",
+   "bytes": 2801607
+  },
+  {
+   "file": "textures/desk_lamp_arm_01_diff_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/desk_lamp_arm_01/desk_lamp_arm_01_diff_2k.jpg",
+   "sha256": "c5f8c5be367a40585f89ce0aeac0224e36146eef63c12864222af080a9784869",
+   "bytes": 2438937
+  },
+  {
+   "file": "textures/desk_lamp_arm_01_nor_gl_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/desk_lamp_arm_01/desk_lamp_arm_01_nor_gl_2k.jpg",
+   "sha256": "289e2b9a9d0dcbc02dd8d8dbe612380c13dc48fb7c4484fb39c303f6cf822379",
+   "bytes": 2491219
+  }
+ ],
+ "sourceFilesChecked": true,
+ "generator": {
+  "script": "items/src-scripts/build.py",
+  "scriptSha256": "90fdd31254af887d3c9dd282a304d2dd303031bfe163021199d5c5144f1482a9",
+  "blender": "4.5.3 LTS"
+ },
+ "original": {
+  "author": "Yann Kervran; Kuutti Siitonen",
+  "link": "https://polyhaven.com/a/desk_lamp_arm_01",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "desk_lamp_arm_01.bin",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/desk_lamp_arm_01/desk_lamp_arm_01.bin",
+    "sha256": "07f34e32abecbaa63d28b9d12d6a0eb82b775a0f50c92327655909d72ff8489b",
+    "bytes": 736804
+   },
+   {
+    "file": "desk_lamp_arm_01_2k.gltf",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/desk_lamp_arm_01/desk_lamp_arm_01_2k.gltf",
+    "sha256": "b3f03ff2c7c186ec73682f7447b3594db2362cbfc0d72a89d2d8967111d2a2b6",
+    "bytes": 4453
+   },
+   {
+    "file": "textures/desk_lamp_arm_01_arm_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/desk_lamp_arm_01/desk_lamp_arm_01_arm_2k.jpg",
+    "sha256": "d2d55bb3d929ab583d4068adc3dce4e45d29852fd37602ddbb992183a9471b79",
+    "bytes": 2801607
+   },
+   {
+    "file": "textures/desk_lamp_arm_01_diff_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/desk_lamp_arm_01/desk_lamp_arm_01_diff_2k.jpg",
+    "sha256": "c5f8c5be367a40585f89ce0aeac0224e36146eef63c12864222af080a9784869",
+    "bytes": 2438937
+   },
+   {
+    "file": "textures/desk_lamp_arm_01_nor_gl_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/desk_lamp_arm_01/desk_lamp_arm_01_nor_gl_2k.jpg",
+    "sha256": "289e2b9a9d0dcbc02dd8d8dbe612380c13dc48fb7c4484fb39c303f6cf822379",
+    "bytes": 2491219
+   }
+  ]
+ }
+}

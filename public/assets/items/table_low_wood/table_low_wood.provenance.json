@@ -1,0 +1,106 @@
+{
+ "version": "items-table_low_wood-v1",
+ "title": "small_wooden_table_01",
+ "author": "Ulan Cabanilla",
+ "page": "https://polyhaven.com/a/small_wooden_table_01",
+ "licence": "CC0-1.0",
+ "changes": [
+  "origin on the floor at the centre of the body footprint (offset [0.0, -0.0, -0.0001] m)",
+  "front faces +Z, +Y up; node rotations baked into the vertices",
+  "small_wooden_table_01: albedo eased into 0.03-0.85 linear luminance (5.02% of used texels were below, 0.00% above)"
+ ],
+ "pivotAnchor": "floor mount; front +Z",
+ "front": "+Z",
+ "front_is": "long-side",
+ "bulb": null,
+ "assets": {
+  "table_low_wood": {
+   "path": "external/household-items/table_low_wood/table_low_wood.glb",
+   "sha256": "a1941272386671ff32b88ef6eacd378ed5db07bdea9283dedbb3e57a4e44396a",
+   "bytes": 1716992,
+   "triangles": 3410,
+   "dimensionsM": [
+    0.9162,
+    0.5331,
+    0.44
+   ],
+   "sourceSha256": "a1941272386671ff32b88ef6eacd378ed5db07bdea9283dedbb3e57a4e44396a",
+   "sourceBytes": 1716992
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "small_wooden_table_01.bin",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/small_wooden_table_01/small_wooden_table_01.bin",
+   "sha256": "f0ca88dac6cf094e1ba260ee1bc21756a84a27b5456bcf45bda2227819458d84",
+   "bytes": 92428
+  },
+  {
+   "file": "small_wooden_table_01_2k.gltf",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/small_wooden_table_01/small_wooden_table_01_2k.gltf",
+   "sha256": "0428be43dc295de29aab0a552fdb5dda1ee49641db6c227f0fb6500bf933751f",
+   "bytes": 2764
+  },
+  {
+   "file": "textures/small_wooden_table_01_arm_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/small_wooden_table_01/small_wooden_table_01_arm_2k.jpg",
+   "sha256": "1c7709c844ab8c1530e0d08459f59758d71bf46ed309e88f9f5e80a43392faf5",
+   "bytes": 539664
+  },
+  {
+   "file": "textures/small_wooden_table_01_diff_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/small_wooden_table_01/small_wooden_table_01_diff_2k.jpg",
+   "sha256": "90cc53a6e15d0043c358d3a6295a479852ab12856feca7a1c5d8016eddfe50b7",
+   "bytes": 616699
+  },
+  {
+   "file": "textures/small_wooden_table_01_nor_gl_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/small_wooden_table_01/small_wooden_table_01_nor_gl_2k.jpg",
+   "sha256": "a35ea1017c6c12566b60effca01ba1ee7dc0abed8c13c5ed59c9994f782f1295",
+   "bytes": 132706
+  }
+ ],
+ "sourceFilesChecked": true,
+ "generator": {
+  "script": "items/src-scripts/build.py",
+  "scriptSha256": "b6957f25a2977d5c3841475b354be7f01b8116f63e57aded922176ad81fe6ae0",
+  "blender": "4.5.3 LTS"
+ },
+ "original": {
+  "author": "Ulan Cabanilla",
+  "link": "https://polyhaven.com/a/small_wooden_table_01",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "small_wooden_table_01.bin",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/small_wooden_table_01/small_wooden_table_01.bin",
+    "sha256": "f0ca88dac6cf094e1ba260ee1bc21756a84a27b5456bcf45bda2227819458d84",
+    "bytes": 92428
+   },
+   {
+    "file": "small_wooden_table_01_2k.gltf",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/small_wooden_table_01/small_wooden_table_01_2k.gltf",
+    "sha256": "0428be43dc295de29aab0a552fdb5dda1ee49641db6c227f0fb6500bf933751f",
+    "bytes": 2764
+   },
+   {
+    "file": "textures/small_wooden_table_01_arm_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/small_wooden_table_01/small_wooden_table_01_arm_2k.jpg",
+    "sha256": "1c7709c844ab8c1530e0d08459f59758d71bf46ed309e88f9f5e80a43392faf5",
+    "bytes": 539664
+   },
+   {
+    "file": "textures/small_wooden_table_01_diff_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/small_wooden_table_01/small_wooden_table_01_diff_2k.jpg",
+    "sha256": "90cc53a6e15d0043c358d3a6295a479852ab12856feca7a1c5d8016eddfe50b7",
+    "bytes": 616699
+   },
+   {
+    "file": "textures/small_wooden_table_01_nor_gl_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/small_wooden_table_01/small_wooden_table_01_nor_gl_2k.jpg",
+    "sha256": "a35ea1017c6c12566b60effca01ba1ee7dc0abed8c13c5ed59c9994f782f1295",
+    "bytes": 132706
+   }
+  ]
+ }
+}
