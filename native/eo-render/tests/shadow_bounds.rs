@@ -1,4 +1,4 @@
-//! (lab toggle `shadow_draw_bounds`, shadow_bounds.rs) The sun's and the far
+//! (`--shadow-draw-bounds`, shadow_bounds.rs) The sun's and the far
 //! shadow's lists drawn no further than the processor's copy says the culls can
 //! fill them give the same depth bytes: every cascade and the virtual page atlas,
 //! over frames with camera cuts, a streamed building, props and a sun change.
@@ -84,6 +84,7 @@ fn run(ctx: &eo_render::GpuContext, props: &PropLibrary, bounded: bool) -> (Vec<
 #[test]
 #[ignore = "requires a GPU"]
 fn bounded_shadow_draws_give_the_same_depth_bytes() {
+    eo_render::shadow_bounds::set_asked(true); // the copies are made with the renderer
     let ctx = ctx();
     let paths = eo_data::DataPaths::discover().expect("repo data");
     let js = eo_props::JsProps::load().unwrap();
@@ -93,6 +94,7 @@ fn bounded_shadow_draws_give_the_same_depth_bytes() {
     let (full, none) = run(&ctx, &props, false);
     let (bounded, saved) = run(&ctx, &props, true);
     eo_render::lab::set_toggles(None);
+    eo_render::shadow_bounds::set_asked(false);
     assert_eq!(none, 0);
     assert_eq!(full[0].len(), 4, "three cascades and the page atlas");
     eprintln!("command slots left out over {} frames: {saved}", full.len());

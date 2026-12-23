@@ -108,7 +108,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     }));
     let lumen = lumen::state(renderer);
     let view_trace = renderer.view_rt_scene().is_some() && renderer.trace_camera_supported();
-    json!({
+    let mut status = json!({
         "lumen":lumen,
         "virtual_shadow_maps":renderer.virtual_shadow_stats(),
         // Cumulative on this pipeline. A night frame can enter the pass
@@ -170,7 +170,10 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
         "light_field_link_history":renderer.light_field_link_history(),
         "nanite_pages":renderer.cluster_draw.as_ref().filter(|_| renderer.planet_scene().is_none())
             .map(|draw| crate::cluster_scene::page_status(&draw.stats()))
-    })
+    });
+    // added here: one more row in the literal passes `json!`'s recursion limit
+    status["shadow_draw_bounds"] = renderer.shadow_draw_bounds_status();
+    status
 }
 
 // These are draw bindings, not coverage or fine-page residency. Use the
@@ -223,6 +226,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--city-bins".into(), "--no-city-bins".into()));
     registered.insert(("--glass-by-material".into(), "--no-glass-by-material".into()));
     registered.insert(("--receivers-first".into(), "--no-receivers-first".into()));
+    registered.insert(("--shadow-draw-bounds".into(), "--no-shadow-draw-bounds".into()));
     registered.insert(("--light-field-link-history".into(), "--no-light-field-link-history".into()));
     registered.insert(("--local-ray-structures".into(), "--no-local-ray-structures".into()));
     registered.insert(("--refit-ray-bodies".into(), "--no-refit-ray-bodies".into()));

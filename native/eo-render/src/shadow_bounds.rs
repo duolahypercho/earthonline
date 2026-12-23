@@ -1,5 +1,12 @@
-//! How many commands a sun or far-shadow cull can append, from the processor's
-//! copy of the object table (lab toggle `shadow_draw_bounds`).
+//! `--shadow-draw-bounds` (off by default): the sun and far-shadow lists drawn no
+//! further than their culls can fill them, and the static sun pages kept across
+//! texture uploads (`Renderer::note_streamed_texture_bytes`). The processor's copy
+//! of the table and of the prop models is made only when the launch names the
+//! switch, so the lab toggle `shadow_draw_bounds` can turn the caps off and on
+//! in such a launch and does nothing without it. `shadow_texture_keep` needs no
+//! copy and works either way. Both toggles default to the switch.
+//!
+//! The bound is how many commands a cull can append, from that copy.
 //!
 //! Metal has no count-driven multi-draw, so a compacted list is drawn to a bound
 //! read back from earlier frames (counted.rs), which after a camera cut is far
@@ -20,6 +27,8 @@
 //! instance arena.
 
 use crate::scene::{BLEND_BIT, GpuObject, NO_GROUP};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const BLOCK: usize = 64;
 pub const VOLATILE_FRAMES: u32 = 8;
@@ -35,9 +44,35 @@ fn min_cap() -> u32 {
     crate::lab::toggle_u32("shadow_draw_bounds_min", MIN_CAP)
 }
 
-/// The lab toggle: on unless a lab sets `shadow_draw_bounds` to 0.
+pub const SWITCHES: [&str; 2] = ["--shadow-draw-bounds", "--no-shadow-draw-bounds"];
+
+pub fn accepts(arg: &str) -> bool {
+    SWITCHES.contains(&arg)
+}
+
+fn requested<S: AsRef<str>>(args: impl Iterator<Item = S>) -> bool {
+    args.fold(false, |on, arg| if accepts(arg.as_ref()) { arg.as_ref() == SWITCHES[0] } else { on })
+}
+
+static ASKED: OnceLock<AtomicBool> = OnceLock::new();
+
+fn cell() -> &'static AtomicBool {
+    ASKED.get_or_init(|| AtomicBool::new(requested(std::env::args())))
+}
+
+/// Whether the launch named the switch: then the copies are made and kept.
+pub fn asked() -> bool {
+    cell().load(Ordering::Relaxed)
+}
+
+/// Overrides the command line, for tests (before the renderer is made).
+pub fn set_asked(on: bool) {
+    cell().store(on, Ordering::Relaxed);
+}
+
+/// Whether the caps apply where a copy exists (lab toggle `shadow_draw_bounds`).
 pub fn on() -> bool {
-    crate::lab::toggle_bool("shadow_draw_bounds", true)
+    crate::lab::toggle_bool("shadow_draw_bounds", asked())
 }
 
 #[derive(Clone, Copy)]
@@ -359,6 +394,8 @@ pub struct PropCasters {
     /// a write split a model word: every model may be present.
     any: bool,
     caps: Option<[[u32; 2]; 3]>,
+    /// command slots the caps have left out since start.
+    pub saved: u64,
 }
 
 const INSTANCE_BYTES: u64 = 48;
@@ -368,7 +405,7 @@ impl PropCasters {
     /// `models`: (meshes, casts.x, casts.y); `parts`: per mesh (count > 0, cut_count > 0).
     pub fn new(models: impl IntoIterator<Item = ([u32; 4], u32, u32)>, parts: Vec<[bool; 2]>) -> Self {
         let models: Vec<_> = models.into_iter().map(|(m, x, y)| (m, x, y & 3 == 1)).collect();
-        Self { seen: vec![false; models.len()], models, parts, any: false, caps: None }
+        Self { seen: vec![false; models.len()], models, parts, any: false, caps: None, saved: 0 }
     }
 
     /// A write (or a staged copy) of `data` at byte `offset` of the instance arena.
@@ -469,6 +506,18 @@ impl crate::Renderer {
     /// Command slots the object bounds have left out since start (lab and tests).
     pub fn shadow_slots_saved(&self) -> u64 {
         self.shadow_casters.as_ref().map_or(0, |b| b.lock().unwrap().saved)
+    }
+
+    /// The lab's status row: the command slots left out since start, of the
+    /// city's lists (cascades, pages, far) and of the props'.
+    pub fn shadow_draw_bounds_status(&self) -> serde_json::Value {
+        serde_json::json!({
+            "asked": asked(),
+            "bounds": on() && self.shadow_casters.is_some(),
+            "texture_keep": crate::lab::toggle_bool("shadow_texture_keep", asked()),
+            "city_commands_left_out": self.shadow_slots_saved(),
+            "prop_commands_left_out": self.props.get().map_or(0, |p| p.shadow_commands_saved()),
+        })
     }
 
     /// A staged copy into the prop instance arena.

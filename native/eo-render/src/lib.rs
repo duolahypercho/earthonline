@@ -1285,7 +1285,7 @@ pub struct Renderer {
     /// conservative ranges the fixed-slot lists are drawn in (`draw_ranges`;
     /// None: the whole lists, as before: `--no-draw-ranges`, the compacted lists, a stress copy).
     ranges: Option<std::sync::Mutex<draw_ranges::DrawRanges>>,
-    /// the shadow lists' bounds from the CPU copy of the object table (None: a stress copy).
+    /// the shadow lists' bounds from the CPU copy of the object table (None: no `--shadow-draw-bounds`, or a stress copy).
     shadow_casters: Option<std::sync::Mutex<shadow_bounds::ShadowBounds>>,
     /// this frame's ranges of the camera's opaque list and transparent list (slots), set by `update`.
     frame_ranges: std::sync::Mutex<Option<(draw_ranges::Ranges, draw_ranges::Ranges)>>,
@@ -2805,7 +2805,7 @@ impl Renderer {
             rt_restir_di,
             ranges: (!ctx.compaction() && n == 1 && pace::draw_ranges_on()).then(|| std::sync::Mutex::new(draw_ranges::DrawRanges::new(&objects, hlod::HlodOptions::from_env().on))),
             frame_ranges: std::sync::Mutex::new(None),
-            shadow_casters: (n == 1).then(|| std::sync::Mutex::new(shadow_bounds::ShadowBounds::new(&objects))),
+            shadow_casters: (n == 1 && shadow_bounds::asked()).then(|| std::sync::Mutex::new(shadow_bounds::ShadowBounds::new(&objects))),
             last_frustum: std::sync::Mutex::new(None),
             photo_mode: photo_mode::PhotoModeGpu::new(&ctx.device, &ctx.queue), // photo mode
             keep_depth_readback: std::sync::atomic::AtomicBool::new(false),
@@ -3491,14 +3491,14 @@ impl Renderer {
     /// Streamed texture bytes: counted for probe deferral like any upload. They
     /// cannot change a static sun page, whose casters are drawn by a vertex
     /// stage that reads no texture (look_shadow_draw.wgsl, no fragment stage),
-    /// so the pages stay (lab toggle `shadow_texture_keep`).
+    /// so with `--shadow-draw-bounds` the pages stay (lab toggle `shadow_texture_keep`).
     pub fn note_streamed_texture_bytes(&self, bytes: u64) {
         if bytes != 0 { self.invalidate_for_texture(); }
         self.frame_upload_bytes.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
     }
 
     fn invalidate_for_texture(&self) {
-        if !lab::toggle_bool("shadow_texture_keep", true) {
+        if !lab::toggle_bool("shadow_texture_keep", shadow_bounds::asked()) {
             self.invalidate_shadow_sources();
         }
     }

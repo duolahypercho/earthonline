@@ -289,6 +289,20 @@ fn no_cull_emits_more_than_its_bound() {
 }
 
 #[test]
+fn the_switch_is_off_until_named() {
+    for (line, want) in [
+        (vec![], false),
+        (vec!["--vsm"], false),
+        (vec!["--shadow-draw-bounds"], true),
+        (vec!["--shadow-draw-bounds", "--no-shadow-draw-bounds"], false),
+        (vec!["--no-shadow-draw-bounds", "--shadow-draw-bounds"], true),
+    ] {
+        assert_eq!(requested(line.iter()), want, "{line:?}");
+    }
+    assert!(SWITCHES.iter().all(|s| accepts(s)) && !accepts("--shadow-draw"));
+}
+
+#[test]
 fn an_object_on_the_edge_is_counted_and_more_than_a_page_holds() {
     let o = GpuObject { min: [10.0, 0.0, 0.0], max: [11.0, 1.0, 1.0], index_count: 36, ..GpuObject::zeroed() };
     let mut bounds = ShadowBounds::new(&vec![o; 1500]);
