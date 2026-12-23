@@ -93,6 +93,48 @@ pub struct CeilingFixture {
     pub kind: u8,
 }
 
+/// A `fixed` plan's rigid place on a house: plan `[x, y, up above the level's floor]`
+/// to world, `s = x + shift` (x from the far side when mirrored) and `w = -y`.
+#[derive(Clone, Debug)]
+pub struct PlanPose {
+    pub basis: eo_kit::frame::Basis,
+    pub shift: f64,
+    pub mirror: bool,
+    pub width: f64,
+    pub floors: Vec<f64>,
+}
+
+impl PlanPose {
+    fn floor(&self, level: usize) -> f64 {
+        self.floors.get(level).or_else(|| self.floors.last()).copied().unwrap_or(0.0)
+    }
+
+    pub fn to_world(&self, level: usize, p: [f64; 3]) -> [f64; 3] {
+        let x = if self.mirror { self.width - p[0] } else { p[0] };
+        let (wx, wz) = self.basis.at(x + self.shift, -p[1]);
+        [wx, self.floor(level) + p[2], wz]
+    }
+
+    pub fn to_plan(&self, level: usize, q: [f64; 3]) -> [f64; 3] {
+        let (b, dx, dz) = (self.basis, q[0] - self.basis.origin[0], q[2] - self.basis.origin[1]);
+        let x = dx * b.u[0] + dz * b.u[1] - self.shift;
+        let w = dx * b.n[0] + dz * b.n[1];
+        [if self.mirror { self.width - x } else { x }, -w, q[1] - self.floor(level)]
+    }
+
+    pub fn world_dir(&self, d: [f64; 3]) -> [f64; 3] {
+        let (b, ds, dw) = (self.basis, if self.mirror { -d[0] } else { d[0] }, -d[1]);
+        [b.u[0] * ds + b.n[0] * dw, d[2], b.u[1] * ds + b.n[1] * dw]
+    }
+
+    pub fn plan_dir(&self, d: [f64; 3]) -> [f64; 3] {
+        let b = self.basis;
+        let ds = d[0] * b.u[0] + d[2] * b.u[1];
+        let dw = d[0] * b.n[0] + d[2] * b.n[1];
+        [if self.mirror { -ds } else { ds }, -dw, d[1]]
+    }
+}
+
 /// A house's interior: its floors (world y and the polygons each covers) and its stairs' steps;
 /// with a floor-plan template (`--house-plans`), its partitions and open door leaves too.
 #[derive(Clone, Debug, Default)]
@@ -134,6 +176,8 @@ pub struct Interior {
     /// (`--house-interior-detail`) Hinged interior room doors built closed in their frames for
     /// smooth interactive open/close animation and dynamic blocking collision.
     pub interactive_doors: Vec<InteractiveDoor>,
+    /// Where a `fixed` plan stands: set only for one, so its parts can be placed.
+    pub plan_pose: Option<PlanPose>,
     /// (`--doelger-blueprint`) Open-sky roof cutouts (center patio, entry lightwell, skylights).
     pub sky_cutouts: Vec<SkyCutout>,
     /// (`--doelger-blueprint`) Vertical glass facets harvested from curved/canted projecting bays.
