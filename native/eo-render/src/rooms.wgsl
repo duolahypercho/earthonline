@@ -343,6 +343,49 @@ var<private> rm_sash_cov: f32 = 0.0;
 var<private> rm_cov_share: f32 = 0.0;
 var<private> rm_ws_home: bool = false;
 var<private> rm_sash_off: bool = false;
+
+// (`--real-windows`) What the pane's glass is (glass_types.rs, `Look.lx` rows from RW_GT_ROW): chosen by what the
+// building is and by its glass, then by the building between the kind's two products.
+const RW_GT_ROW: u32 = 71u;
+const RW_GT_HOME: u32 = 0u;
+const RW_GT_SHOP: u32 = 1u;
+const RW_GT_MARKET: u32 = 2u;
+const RW_GT_OFFICE: u32 = 3u;
+const RW_GT_TINTED: u32 = 4u;
+const RW_GT_MIRROR: u32 = 5u;
+struct RwGlass {
+    tv: f32,      // the daylight it lets through
+    f0: f32,      // each of its two faces' reflectance (`glass_igu` gives back the whole)
+    inside: f32,  // what it passes of the light it does not reflect
+    dirt: f32,
+    tint: vec3<f32>,
+};
+// the glass share a room's light was already given on its way out (`rm_ws_day_rad`), and the light
+// the pane's film scatters, which no glass dims
+var<private> rw_tv_used: f32 = 0.6232;
+var<private> rw_film_rad: vec3<f32> = vec3<f32>(0.0);
+
+fn rw_glass_kind(flags: u32, room: u32, office: bool) -> u32 {
+    let tv = (flags >> RM_PANE_TV_SHIFT) & 15u;
+    if (room == 2u) { return RW_GT_SHOP; }
+    if (tv != 0u && tv <= 4u) { return RW_GT_MIRROR; }
+    if (tv != 0u && tv <= 6u) { return RW_GT_TINTED; }
+    return select(RW_GT_HOME, RW_GT_OFFICE, office || room == 3u || (tv != 0u && tv <= 10u));
+}
+
+fn rw_glass(kind: u32, group: u32) -> RwGlass {
+    let p = look.lx[RW_GT_ROW + 2u * kind];
+    let q = look.lx[RW_GT_ROW + 2u * kind + 1u];
+    let t = fract(f32(group % 4096u) * 0.6180339 + 0.31);
+    let refl = mix(p.z, p.w, t);
+    var g: RwGlass;
+    g.tv = mix(p.x, p.y, t);
+    g.f0 = refl / (2.0 - refl);
+    g.inside = min(g.tv / (1.0 - refl), 1.0);
+    g.dirt = q.x;
+    g.tint = q.yzw;
+    return g;
+}
 // sf:WINDOW_SUNLIGHT+
 // (`--window-sunlight`) Real sunlight beam projection & interior daylight bounce state.
 var<private> rm_ws_sun_vis: f32 = 0.0;
@@ -1709,7 +1752,7 @@ fn rm_hybrid_room(
 // sf:HYBRID_ROOMS+
         if (RM_REAL_WIN) {
             let seen_lamps = rw_lamps(day_alb, day_self / max(day_self_scale, 1e-3), lamp_tint, office, max(shop, select(0.0, 1.0, lobby)));
-            night_out = night_out + seen_lamps * (transmit * day_w * day_on * frame_ao * select(0.82, 0.56, office > 0.5 && !lobby));
+            night_out = night_out + seen_lamps * (transmit * day_w * day_on * frame_ao);
         } else {
             night_out = night_out + interior_glow * transmit * day_w * day_on * frame_ao;
         }
@@ -1717,6 +1760,7 @@ fn rm_hybrid_room(
     o.night = night_out;
 
     let ws_tv_out = select(0.82, 0.56, office > 0.5 && !lobby);
+    rw_tv_used = ws_tv_out * tv_in;
     rm_ws_day_rad = ws_rad * (frame_ao * top_head_ao * (1.0 - 0.85 * sash) * transmit * ws_tv_out * (1.0 - far));
     rm_ws_f0 = select(0.082, 0.14, office > 0.5 && !lobby);
     rm_ws_home = is_res_home;
@@ -3052,7 +3096,8 @@ fn rm_blender_pane(
     if (rm_ws_active) {
         // (`--window-glass`) the light the old glass's film scatters toward the eye (`wg_film`)
         _ = rm_blender_pane_normal(pos, ng, group);
-        out.night = out.night + wg_film_light(n);
+        rw_film_rad = wg_film_light(n);
+        out.night = out.night + rw_film_rad;
     }
 // sf:end
     return out;
@@ -3066,6 +3111,7 @@ fn rm_kit_pane(pane: vec4<f32>, pos: vec3<f32>, ng: vec3<f32>, cam: vec3<f32>, k
     rm_sash_cov = 0.0;
     rm_cov_share = 0.0;
     rm_ws_home = false;
+    rw_film_rad = vec3<f32>(0.0);
     let b = u32(round(pane.z * 255.0));
     let qw = f32(b & 127u);
     let shop_code = f32(b >> 7u);
@@ -3253,7 +3299,8 @@ fn rm_kit_pane(pane: vec4<f32>, pos: vec3<f32>, ng: vec3<f32>, cam: vec3<f32>, k
     if (rm_ws_active) {
         // (`--window-glass`) the light the old glass's film scatters toward the eye (`wg_film`)
         _ = rm_pane_normal(pane, pos, ng);
-        r.night = r.night + wg_film_light(n);
+        rw_film_rad = wg_film_light(n);
+        r.night = r.night + rw_film_rad;
     }
 // sf:end
     return r;

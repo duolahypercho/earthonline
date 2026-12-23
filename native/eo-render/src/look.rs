@@ -1423,7 +1423,9 @@ const LX_BIT_REGIONAL: u32 = 1 << 8;
 /// once per frame on CPU in `LookGpu::update` so `ambient.wgsl` avoids per-pixel SH loads.
 /// Rows 24..26 carry the unified camera-local liquid simulation window and parameters.
 pub(crate) const LX_VSM: usize = 59;
-pub const LX_LEN: usize = LX_VSM + crate::virtual_shadow::TABLE_ROWS;
+/// (`--real-windows`) The kinds of window glass (glass_types.rs), after the sun tiles' table.
+const LX_GLASS: usize = LX_VSM + crate::virtual_shadow::TABLE_ROWS;
+pub const LX_LEN: usize = LX_GLASS + crate::glass_types::ROWS;
 /// Six rows of conservative bounds for active interior volumes.
 const LX_INTERIOR_BOUNDS: usize = 53;
 /// The existing sea field's origin and span in metres. Zero when the field is absent.
@@ -9330,6 +9332,9 @@ impl LookGpu {
         }
         // A missing page pass (including a cold frame) must see only cascades.
         u.lx[LX_VSM..].fill([0.; 4]);
+        if crate::rooms::real_windows() {
+            u.lx[LX_GLASS..].copy_from_slice(&crate::glass_types::rows());
+        }
         if let Some(maps) = self.virtual_maps.as_ref().filter(|_| !regional) {
             maps.update(cascades[0].view_proj, f.key_dir, cam.eye.to_array(), fwd.to_array(), copy_step,
                 self.options.shadow_slope_bias || self.options.z_stabilize);
