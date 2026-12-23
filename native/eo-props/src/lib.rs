@@ -67,6 +67,7 @@ pub mod tree_survey; // the list trees joined to the current DataSF records (`--
 pub mod trees;
 pub mod veg_instance; // the vegetation programme's instance words and region-grid record (layouts only)
 pub mod veg_region; // the place layer: regional look for every plant (R1; empty in the base)
+pub mod veg_stand_in; // which held model draws a plant, for any place (eo-app `--planet-trees`)
 pub mod veg_traits; // the one trait database for every plant (T1; empty in the base)
 pub mod veg_wind; // one wind for every plant: pivots and sway (W2; empty in the base)
 pub mod vlog_street_props; // citywide SF street-vlog hero props & shipped prop reuse (`--vlog-street-assets`)
