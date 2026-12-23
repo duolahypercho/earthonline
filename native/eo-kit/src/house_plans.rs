@@ -65,6 +65,38 @@ pub struct HousePlan {
     pub parts: Vec<PartSpec>,
     #[serde(default)]
     pub anchors: Vec<Anchor>,
+    /// Ground outside the house that a `fixed` plan places items on.
+    #[serde(default)]
+    pub areas: Vec<Area>,
+}
+
+/// The face of the house an outdoor area is measured from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Face {
+    Front,
+    Back,
+}
+
+/// Open ground with no walls, ceiling or volume. `rect` is x0, near, x1, far: plan x, and how
+/// far out from the face. A placement in it keeps plan coordinates (behind is y over `depth_m`,
+/// in front is y below 0) and stands `at[2]` above the real ground there.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Area {
+    pub id: String,
+    pub from: Face,
+    pub rect: [f64; 4],
+}
+
+impl Area {
+    /// How far out from the face plan `y` is, on a plan `depth` deep.
+    pub fn out(&self, depth: f64, y: f64) -> f64 {
+        match self.from {
+            Face::Front => -y,
+            Face::Back => y - depth,
+        }
+    }
 }
 
 /// What a `fixed` plan asks of a house. Plan metres; an absent value takes its default.
@@ -125,6 +157,10 @@ pub struct NeedExit {
     /// The plan part that is its leaf (hinge or slide); without one the wall stays whole.
     #[serde(default)]
     pub part: Option<String>,
+    /// A stair down from it turns at the door and runs along the wall. A preference: whichever
+    /// kind is asked for, the other is built where only that one fits.
+    #[serde(default)]
+    pub along_wall: bool,
 }
 
 /// An item from the shared library. `at` is plan x, plan y and height above its level's floor.
@@ -450,6 +486,19 @@ impl HousePlan {
                 }
             }
         }
+        let mut area_ids = BTreeSet::new();
+        for a in &self.areas {
+            if !self.fixed {
+                return fail(&a.id, "outdoor areas need a fixed plan");
+            }
+            if a.id.is_empty() || !area_ids.insert(a.id.as_str()) || self.levels.iter().any(|l| l.rooms.iter().any(|r| r.id == a.id)) {
+                return fail(&a.id, "ids must be non-empty and unique");
+            }
+            let r = a.rect;
+            if !(finite(&r) && r[2] > r[0] && r[3] > r[1] && r[1] >= 0.0) {
+                return fail(&a.id, "a rect is x0, near, x1, far with near from 0");
+            }
+        }
         if self.placements.is_empty() && self.lamps.is_empty() && self.parts.is_empty() && self.anchors.is_empty() {
             return Ok(());
         }
@@ -472,6 +521,17 @@ impl HousePlan {
         for p in &self.placements {
             if !(finite(&p.at) && finite(&[p.yaw_deg, p.pitch_deg, p.roll_deg])) || p.asset.is_empty() {
                 return fail(&p.id, "needs an asset and finite numbers");
+            }
+            if let Some(area) = self.areas.iter().find(|a| a.id == p.room) {
+                let (r, out) = (area.rect, area.out(self.depth_m, p.at[1]));
+                if p.level != 0 || p.at[0] < r[0] - 0.01 || p.at[0] > r[2] + 0.01 || out < r[1] - 0.01 || out > r[3] + 0.01 {
+                    return fail(&p.id, "lies outside its area (level 0)");
+                }
+                // nothing yet moves or lights a thing that stands on the ground
+                if self.parts.iter().any(|q| q.placement.as_deref() == Some(&p.id)) || self.lamps.iter().any(|l| l.belongs_to == p.id) {
+                    return fail(&p.id, "an outdoor item has no parts or lamps");
+                }
+                continue;
             }
             let Some(room) = self.levels[p.level].rooms.iter().find(|r| r.id == p.room) else {
                 return fail(&p.id, "the room is not on its level");
@@ -1044,5 +1104,26 @@ mod tests {
         let fixed = |asked: Option<&str>| fixed_in_play(&plans, asked).iter().map(|p| p.id.as_str()).collect::<Vec<_>>();
         assert_eq!(fixed(None), ["alone"]);
         assert_eq!(fixed(Some("a")), ["a", "b", "alone"]);
+    }
+
+    #[test]
+    fn a_placement_may_stand_in_an_outdoor_area() {
+        let mut p = extended();
+        p.areas = vec![serde_json::from_str(r#"{"id":"yard","from":"back","rect":[0,0,6,8]}"#).expect("area")];
+        let item = r#"{"id":"can","asset":"items/can","at":[5,12,0],"room":"yard"}"#;
+        p.placements.push(serde_json::from_str(item).expect("item"));
+        p.check().expect("3 m behind a 9 m plan");
+        let bad = |change: fn(&mut HousePlan), id: &str| {
+            let mut q = p.clone();
+            change(&mut q);
+            let e = q.check().expect_err(id);
+            assert!(e.contains(&format!("'{id}'")), "{e}");
+        };
+        bad(|q| q.placements[1].at[1] = 8.0, "can");
+        bad(|q| q.areas[0].from = Face::Front, "can");
+        bad(|q| q.fixed = false, "yard");
+        bad(|q| q.areas[0].id = "room".into(), "room");
+        bad(|q| q.areas[0].rect[1] = -1.0, "yard");
+        bad(|q| q.lamps[0].belongs_to = "can".into(), "can");
     }
 }

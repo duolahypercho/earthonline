@@ -18,7 +18,7 @@ OUT = os.path.join(ROOT, 'public/data/sf/house-plans.json')
 KEEP = ['id', 'family', 'name', 'archetype', 'era', 'storeys', 'front_width_m', 'depth_m', 'exterior_wall_m', 'partition_m',
         'selection_weight', 'fits', 'walkable',
         # optional (eo-kit house_plans): written only where a drafted plan has them
-        'opt_in', 'fixed', 'needs', 'placements', 'lamps', 'parts', 'anchors']
+        'opt_in', 'fixed', 'needs', 'placements', 'lamps', 'parts', 'anchors', 'areas']
 KEEP_LEVEL = ['height_m', 'rooms', 'doors', 'stairs', 'windows', 'skylights', 'bays']
 
 def main():

@@ -291,58 +291,22 @@ pub fn add_plan_exits(
             }
             inside.push(boxed(-STAIR_HALF_M, STAIR_HALF_M, floor, threshold, -wall_m, 0.0));
         } else if near_lo < floor - FLUSH_M {
-            // the last riser ends on the highest ground at the foot
-            let mut foot = near_hi.min(floor);
-            // (from, to, height) of the top landing, the treads and any landing between flights
-            let walking = |foot: f64| {
-                let count = ((floor - foot) / RISER_M).ceil().max(1.0) as usize;
-                let rise = (floor - foot) / count as f64;
-                let flight = ((FLIGHT_RISE_M / rise.max(1e-6)).floor() as usize).max(1);
-                let (mut out, mut w) = (vec![(0.0, LANDING_M, floor)], LANDING_M);
-                for i in 1..count {
-                    let length = if i % flight == 0 { LANDING_M } else { TREAD_M };
-                    out.push((w, w + length, floor - i as f64 * rise));
-                    w += length;
-                }
-                (out, w, count, rise)
+            let sides = [-STAIR_HALF_M - BALUSTER_M, STAIR_HALF_M];
+            let posts = [-STAIR_HALF_M - POST_M, STAIR_HALF_M];
+            // the stair the plan asks for, or else the other kind
+            let straight = stair(basis, floor, near_hi, &sides, &posts, 0.0, ring, ground);
+            let turning = || along_stair(hp, need, &pose, plan, basis, wall_m, floor, near_hi, ring, ground);
+            let built = match straight {
+                Ok((s, g, _)) if need.along_wall => turning().or(Ok((s, g))),
+                Ok((s, g, _)) => Ok((s, g)),
+                Err(_) if need.along_wall => turning(),
+                Err(run) => turning().map_err(|_| Miss { rule: "exit_room", subject: need.id.clone(), wanted: run, got: 0.0 }),
             };
-            for _ in 0..2 {
-                let run = walking(foot).1;
-                foot = span(run, run + 0.3).1.min(floor);
-            }
-            let (treads, run, count, rise) = walking(foot);
-            // nothing may stand in another part of the house
-            let samples = ((run / 0.15).ceil() as usize).max(1);
-            let in_house = (0..=samples).any(|i| {
-                [-STAIR_HALF_M, -STAIR_HALF_M / 2.0, 0.0, STAIR_HALF_M / 2.0, STAIR_HALF_M].iter().any(|&s| {
-                    let (x, z) = basis.at(s, 0.05 + (run - 0.05) * i as f64 / samples as f64);
-                    eo_player_free_point_in_ring([x, z], ring)
-                })
-            });
-            if in_house {
-                miss(&mut misses, "exit_room", &need.id, run, 0.0);
-                continue;
-            }
-            let base = span(0.05, run + 0.3).0 - 0.1;
-            let railed = count >= HANDRAIL_RISERS || floor - base - 0.1 > GUARD_DROP_M;
-            for (i, &(w0, w1, y)) in treads.iter().enumerate() {
-                steps.push(boxed(-STAIR_HALF_M, STAIR_HALF_M, y - BOARD_M, y, w0, w1));
-                // the riser board below this level's far edge
-                let below = if i + 1 < treads.len() { y - rise } else { base };
-                steps.push(boxed(-STAIR_HALF_M, STAIR_HALF_M, below, y - BOARD_M, w1 - RISER_BOARD_M, w1));
-                if railed {
-                    let height = if w1 - w0 > 0.5 { GUARD_M } else { HANDRAIL_M };
-                    for s0 in [-STAIR_HALF_M - BALUSTER_M, STAIR_HALF_M] {
-                        guards.push(boxed(s0, s0 + BALUSTER_M, y, y + height, w0, w1));
-                    }
-                }
-                // posts to the ground at the corners of the landings and the foot
-                let corners = if w1 - w0 > 0.5 { vec![w0, w1] } else if i + 1 == treads.len() { vec![w1] } else { vec![] };
-                for w in corners {
-                    let w = w.max(POST_M);
-                    for s0 in [-STAIR_HALF_M - POST_M, STAIR_HALF_M] {
-                        guards.push(boxed(s0, s0 + POST_M, base, if railed { y + GUARD_M } else { y }, w - POST_M, w));
-                    }
+            match built {
+                Ok((s, g)) => (steps, guards) = (s, g),
+                Err(m) => {
+                    misses.push(m);
+                    continue;
                 }
             }
         }
@@ -412,6 +376,179 @@ pub fn add_plan_exits(
     misses
 }
 
+type Stair = (Vec<BasisBox>, Vec<BasisBox>);
+
+/// The stair down to a lower yard, running out along `basis`' n from its origin: a landing,
+/// treads (and landings between flights) and posts, with a rail at each s of `rails` where
+/// one is needed and posts at each s of `posts`. Also its run. Err(run) when it would enter the house; `inset` keeps that
+/// test off a wall the stair runs along.
+#[allow(clippy::too_many_arguments)]
+fn stair(
+    basis: eo_kit::frame::Basis,
+    floor: f64,
+    near_hi: f64,
+    rails: &[f64],
+    posts: &[f64],
+    inset: f64,
+    ring: &[[f64; 2]],
+    ground: &dyn Fn(f64, f64) -> f64,
+) -> Result<(Vec<BasisBox>, Vec<BasisBox>, f64), f64> {
+    let across = [-STAIR_HALF_M, -STAIR_HALF_M / 2.0, 0.0, STAIR_HALF_M / 2.0, STAIR_HALF_M];
+    // lowest and highest ground over a stretch of the way
+    let span = |w0: f64, w1: f64| {
+        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        let count = ((w1 - w0) / 0.15).ceil().max(1.0) as usize;
+        for i in 0..=count {
+            for s in across {
+                let (x, z) = basis.at(s, w0 + (w1 - w0) * i as f64 / count as f64);
+                let y = ground(x, z);
+                (lo, hi) = (lo.min(y), hi.max(y));
+            }
+        }
+        (lo, hi)
+    };
+    let boxed = |s0: f64, s1: f64, y0: f64, y1: f64, w0: f64, w1: f64| BasisBox { basis, s0, s1, y0, y1, w0, w1 };
+    let (mut steps, mut guards) = (vec![], vec![]);
+    // the last riser ends on the highest ground at the foot
+    let mut foot = near_hi.min(floor);
+    // (from, to, height) of the top landing, the treads and any landing between flights
+    let walking = |foot: f64| {
+        let count = ((floor - foot) / RISER_M).ceil().max(1.0) as usize;
+        let rise = (floor - foot) / count as f64;
+        let flight = ((FLIGHT_RISE_M / rise.max(1e-6)).floor() as usize).max(1);
+        let (mut out, mut w) = (vec![(0.0, LANDING_M, floor)], LANDING_M);
+        for i in 1..count {
+            let length = if i % flight == 0 { LANDING_M } else { TREAD_M };
+            out.push((w, w + length, floor - i as f64 * rise));
+            w += length;
+        }
+        (out, w, count, rise)
+    };
+    for _ in 0..2 {
+        let run = walking(foot).1;
+        foot = span(run, run + 0.3).1.min(floor);
+    }
+    let (treads, run, count, rise) = walking(foot);
+    // nothing may stand in another part of the house
+    let samples = ((run / 0.15).ceil() as usize).max(1);
+    let in_house = (0..=samples).any(|i| {
+        across.iter().any(|&s| {
+            let (x, z) = basis.at(s.clamp(-STAIR_HALF_M + inset, STAIR_HALF_M - inset), 0.05 + (run - 0.05) * i as f64 / samples as f64);
+            eo_player_free_point_in_ring([x, z], ring)
+        })
+    });
+    if in_house {
+        return Err(run);
+    }
+    let base = span(0.05, run + 0.3).0 - 0.1;
+    let railed = count >= HANDRAIL_RISERS || floor - base - 0.1 > GUARD_DROP_M;
+    for (i, &(w0, w1, y)) in treads.iter().enumerate() {
+        steps.push(boxed(-STAIR_HALF_M, STAIR_HALF_M, y - BOARD_M, y, w0, w1));
+        // the riser board below this level's far edge
+        let below = if i + 1 < treads.len() { y - rise } else { base };
+        steps.push(boxed(-STAIR_HALF_M, STAIR_HALF_M, below, y - BOARD_M, w1 - RISER_BOARD_M, w1));
+        if railed {
+            let height = if w1 - w0 > 0.5 { GUARD_M } else { HANDRAIL_M };
+            for &s0 in rails {
+                guards.push(boxed(s0, s0 + BALUSTER_M, y, y + height, w0, w1));
+            }
+        }
+        // posts to the ground at the corners of the landings and the foot
+        let corners = if w1 - w0 > 0.5 { vec![w0, w1] } else if i + 1 == treads.len() { vec![w1] } else { vec![] };
+        for w in corners {
+            let w = w.max(POST_M);
+            for &s0 in posts {
+                guards.push(boxed(s0, s0 + POST_M, base, if railed { y + GUARD_M } else { y }, w - POST_M, w));
+            }
+        }
+    }
+    Ok((steps, guards, run))
+}
+
+/// A landing at the door and the flight along the wall, to whichever side holds it: within the
+/// house's width, clear of its windows and of its other ways out.
+#[allow(clippy::too_many_arguments)]
+fn along_stair(
+    hp: &HousePlan,
+    need: &eo_kit::house_plans::NeedExit,
+    pose: &crate::enterable::PlanPose,
+    plan: &eo_kit::elevation::Plan,
+    basis: eo_kit::frame::Basis,
+    wall_m: f64,
+    floor: f64,
+    near_hi: f64,
+    ring: &[[f64; 2]],
+    ground: &dyn Fn(f64, f64) -> f64,
+) -> Result<Stair, Miss> {
+    let (u, n) = (basis.u, basis.n);
+    let local = |x: f64, z: f64| {
+        let (dx, dz) = (x - basis.origin[0], z - basis.origin[1]);
+        [dx * u[0] + dz * u[1], dx * n[0] + dz * n[1]]
+    };
+    let (lo, hi) = ring.iter().map(|p| local(p[0], p[1])[0]).fold((f64::INFINITY, f64::NEG_INFINITY), |a, s| (a.0.min(s), a.1.max(s)));
+    // what the stair may not stand before: (what, s0, s1, y0, y1, how far out it needs)
+    let mut keep: Vec<(&str, [f64; 4], f64)> = vec![];
+    for part in plan.parts.iter().filter(|p| matches!(p.shape, Shape::Box) && is_window_glass(p, floor)) {
+        let b = sw_box(part, &basis);
+        if b[2] > -wall_m - 0.3 && b[3] < 0.4 {
+            keep.push(("window", [b[0], b[1], b[4], b[5]], 0.3));
+        }
+    }
+    for other in hp.needs.iter().flat_map(|x| &x.exits).filter(|x| x.id != need.id) {
+        let q = pose.to_world(other.level, [other.at[0], other.at[1], 0.0]);
+        let [s, w] = local(q[0], q[2]);
+        if w.abs() < 0.5 {
+            // the middle of the door, which a body needs
+            keep.push((other.id.as_str(), [s - 0.35, s + 0.35, q[1], q[1] + DOOR_HEAD_M], LANDING_M));
+        }
+    }
+    let mut refused = Miss { rule: "exit_room", subject: need.id.clone(), wanted: 0.0, got: 0.0 };
+    let sides = if hi >= -lo { [1.0, -1.0] } else { [-1.0, 1.0] };
+    for d in sides {
+        let (ox, oz) = basis.at(-d * STAIR_HALF_M, STAIR_HALF_M);
+        // the same handedness as the wall's own basis
+        let flight = eo_kit::frame::Basis { origin: [ox, oz], u: [-d * n[0], -d * n[1]], n: [d * u[0], d * u[1]] };
+        let outer = if d > 0.0 { -STAIR_HALF_M - BALUSTER_M } else { STAIR_HALF_M };
+        // no posts on the wall side: a ledger holds it there
+        let post = if d > 0.0 { -STAIR_HALF_M - POST_M } else { STAIR_HALF_M };
+        let (steps, mut guards, run) = match stair(flight, floor, near_hi, &[outer], &[post], 0.03, ring, ground) {
+            Ok(built) => built,
+            Err(run) => {
+                (refused.rule, refused.wanted, refused.got) = ("exit_room", run, 0.0);
+                continue;
+            }
+        };
+        let end = d * (run - STAIR_HALF_M);
+        if end > hi + 1e-6 || end < lo - 1e-6 {
+            (refused.rule, refused.wanted, refused.got) = ("exit_width", end.abs(), if d > 0.0 { hi } else { -lo });
+            continue;
+        }
+        if guards.iter().any(|g| g.s1 - g.s0 <= BALUSTER_M + 0.01) {
+            // the landing's end, away from the flight
+            let (ex, ez) = flight.at(-STAIR_HALF_M, 0.0);
+            let across = eo_kit::frame::Basis { origin: [ex, ez], u: [-flight.n[0], -flight.n[1]], n: flight.u };
+            guards.push(BasisBox { basis: across, s0: -BALUSTER_M, s1: 0.0, y0: floor, y1: floor + GUARD_M, w0: 0.0, w1: 2.0 * STAIR_HALF_M });
+        }
+        let hit = keep.iter().find(|(_, k, reach)| {
+            steps.iter().chain(&guards).any(|b| {
+                let corners = [(b.s0, b.w0), (b.s1, b.w0), (b.s1, b.w1), (b.s0, b.w1)].map(|(s, w)| {
+                    let (x, z) = b.basis.at(s, w);
+                    local(x, z)
+                });
+                let (s0, s1) = corners.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |a, c| (a.0.min(c[0]), a.1.max(c[0])));
+                let w0 = corners.iter().map(|c| c[1]).fold(f64::INFINITY, f64::min);
+                s0 < k[1] - 1e-6 && s1 > k[0] + 1e-6 && b.y0 < k[3] - 1e-6 && b.y1 > k[2] + 1e-6 && w0 < *reach - 1e-6
+            })
+        });
+        if let Some((what, k, _)) = hit {
+            refused = Miss { rule: "exit_blocked", subject: format!("{} by {what}", need.id), wanted: 0.0, got: k[0] };
+            continue;
+        }
+        return Ok((steps, guards));
+    }
+    Err(refused)
+}
+
 /// A wood stair as parts: the boards and risers, two stringers, and along each side the posts,
 /// sloped rail and balusters that stand where `guards` collides. Open below.
 fn draw_stair(plan: &mut eo_kit::elevation::Plan, x: &ExitWay) {
@@ -419,7 +556,7 @@ fn draw_stair(plan: &mut eo_kit::elevation::Plan, x: &ExitWay) {
     // out of the footprint and below the floor: said, or the clamp pulls it in
     let meta = |w: f64| serde_json::json!({ "projection": w + 1.0, "belowFloor": true });
     for b in x.steps.iter().chain(x.guards.iter().filter(|b| b.s1 - b.s0 > BALUSTER_M + 0.01)) {
-        plan.add_box(&x.basis, PartArgs::new("stoop-step", "frame", b.s0, b.s1, b.y0, b.y1, b.w0, b.w1).meta(meta(b.w1)));
+        plan.add_box(&b.basis, PartArgs::new("stoop-step", "frame", b.s0, b.s1, b.y0, b.y1, b.w0, b.w1).meta(meta(b.w1)));
     }
     // the height at the far end of the level starting at w0: the next one's, down a stair
     let treads: Vec<&BasisBox> = x.steps.iter().filter(|b| b.w1 - b.w0 > 2.0 * RISER_BOARD_M).collect();
@@ -430,19 +567,19 @@ fn draw_stair(plan: &mut eo_kit::elevation::Plan, x: &ExitWay) {
         let (y, end) = (t.y1, slope(t.w1, t.y1, t.w1 - t.w0 > 0.5));
         for s0 in [-STAIR_HALF_M, STAIR_HALF_M - BOARD_M] {
             let side = vec![[t.w0, y - STRINGER_M], [t.w0, y - BOARD_M], [t.w1, end - BOARD_M], [t.w1, end - STRINGER_M]];
-            plan.add_profile(&x.basis, PartArgs::profile("stoop-step", "frame", s0, s0 + BOARD_M, side).meta(meta(t.w1)));
+            plan.add_profile(&t.basis, PartArgs::profile("stoop-step", "frame", s0, s0 + BOARD_M, side).meta(meta(t.w1)));
         }
     }
     for g in x.guards.iter().filter(|b| b.s1 - b.s0 <= BALUSTER_M + 0.01) {
         let long = g.w1 - g.w0 > 0.5;
         let (y, end, height) = (g.y0, slope(g.w1, g.y0, long), g.y1 - g.y0);
         let rail = vec![[g.w0, y + height - RAIL_M], [g.w0, y + height], [g.w1, end + height], [g.w1, end + height - RAIL_M]];
-        plan.add_profile(&x.basis, PartArgs::profile("exit-guard", "frame", g.s0, g.s1, rail).meta(meta(g.w1)));
+        plan.add_profile(&g.basis, PartArgs::profile("exit-guard", "frame", g.s0, g.s1, rail).meta(meta(g.w1)));
         let mut w = g.w0 + BALUSTER_M;
         while w < g.w1 - BALUSTER_M / 2.0 {
             let top = y + (end - y) * (w - g.w0) / (g.w1 - g.w0) + height - RAIL_M;
             let picket = PartArgs::new("exit-guard", "frame", g.s0, g.s1, y - BOARD_M, top, w - BALUSTER_M / 2.0, w + BALUSTER_M / 2.0);
-            plan.add_box(&x.basis, picket.meta(meta(g.w1)));
+            plan.add_box(&g.basis, picket.meta(meta(g.w1)));
             w += BALUSTER_STEP_M;
         }
     }
@@ -3245,6 +3382,46 @@ mod tests {
             let covered = inner.ceilings[0].2.iter().any(|c| eo_player_free_point_in_ring([4.4, -0.3], c));
             let lid = inner.walls.iter().any(|w| w.s0 < 4.4 && w.s1 > 4.4 && w.w0 < -0.3 && w.w1 > -0.3 && (w.y0 - (10.02 + head)).abs() < 1e-9);
             assert_eq!((covered, lid), if head < 2.4 { (true, false) } else { (false, true) });
+        }
+    }
+
+    #[test]
+    fn a_stair_asked_to_turn_runs_along_the_wall_or_goes_straight_out() {
+        let mut hp = fixed_plan("t-turn").clone();
+        let needs = hp.needs.as_mut().expect("needs");
+        needs.openings.clear();
+        needs.exits = vec![serde_json::from_str(r#"{"id":"back","at":[1.2,9],"part":"leaf","along_wall":true}"#).expect("exit")];
+        let hp: &'static HousePlan = Box::leak(Box::new(hp));
+        let lot = [[0.0, 0.0], [6.4, 0.0], [6.4, -9.0], [0.0, -9.0]];
+        let rear = eo_kit::frame::Basis { origin: [6.4, -9.0], u: [-1.0, 0.0], n: [0.0, -1.0] };
+        for window in [false, true] {
+            let (mut planned, door) = house(&lot, 1.4, 0.0, None);
+            planned.plan.add_box(&rear, eo_kit::elevation::PartArgs::new("wall", "wall", 0.0, 6.4, 10.0, 12.8, -0.3, 0.0));
+            if window {
+                // beside the door, where the top of the flight would cross it
+                planned.plan.add_box(&rear, eo_kit::elevation::PartArgs::new("glass", "glass", 3.8, 4.45, 9.3, 10.6, -0.1, -0.08));
+            }
+            let mut inner = fit_template(hp, &planned, &door, 10.0, &lot, 1).expect("fits");
+            assert!(!inner.plan_pose.as_ref().expect("pose").mirror);
+            let misses = add_plan_exits(hp, &mut inner, &planned.plan, &lot, &|_, _| 10.0 - 2.78);
+            assert!(misses.is_empty(), "{misses:?}");
+            let x = &inner.exits[0];
+            if window {
+                // the way along the wall is blocked: straight out from the door
+                assert!(x.steps.iter().all(|b| b.basis == x.basis) && x.steps.iter().any(|b| b.w1 > 2.0), "{:?}", x.steps);
+                continue;
+            }
+            for b in x.steps.iter().chain(&x.guards) {
+                for (s, w) in [(b.s0, b.w0), (b.s1, b.w1)] {
+                    let (px, pz) = b.basis.at(s, w);
+                    // behind the back wall by no more than the stair's width and posts, within the house
+                    assert!(pz < -9.0 + 0.01 && pz > -9.0 - 2.0 * STAIR_HALF_M - POST_M - 0.01, "{pz}");
+                    assert!(px > -0.02 && px < 6.42, "{px}");
+                }
+            }
+            let treads: Vec<&BasisBox> = x.steps.iter().filter(|b| b.w1 - b.w0 > 0.1).collect();
+            assert!(treads[0].y1 == 10.0 && treads.windows(2).all(|t| t[0].y1 - t[1].y1 <= RISER_M + 1e-9));
+            assert!(treads.last().expect("steps").y1 - 7.22 <= RISER_M + 1e-9);
         }
     }
 }

@@ -6,11 +6,11 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::mpsc::Receiver;
 use std::time::Instant;
 
-use eo_kit::house_plans::{HousePlan, Moved, PlanLamp, Placement};
+use eo_kit::house_plans::{Face, HousePlan, Moved, PlanLamp, Placement};
 use eo_player::solids::SolidBox;
 use eo_render::Renderer;
 use eo_render::authored::{ArenaBase, AuthoredSet, F_ALPHA_MASK, MaterialTable, Uv0HeroLibrary, Uv0HeroStats};
@@ -144,6 +144,58 @@ pub struct HouseItems {
     plans: BTreeSet<String>,
     pub capacity: Capacity,
     pub uv4k_specs: Vec<Uv4kSpec>,
+    /// Per building, where its outdoor items stand (plan `at` on the real ground); an item
+    /// without one there is left out.
+    yards: Mutex<BTreeMap<String, Yard>>,
+}
+
+type Yard = BTreeMap<String, [f64; 3]>;
+
+/// Where each outdoor item stands behind or before this house. `ring` is the house's outline;
+/// `open(x, z)` says the ground there is free to walk out over (no other building, no street),
+/// `clear(x, z)` that an item may stand there; `ground(x, z)` is the terrain; `reach` an item's
+/// half width. Areas behind are measured from the house's own back wall.
+fn yard_places(
+    plan: &HousePlan,
+    pose: &PlanPose,
+    ring: &[[f64; 2]],
+    open: &dyn Fn(f64, f64) -> bool,
+    clear: &dyn Fn(f64, f64) -> bool,
+    ground: &dyn Fn(f64, f64) -> f64,
+    reach: &dyn Fn(&Placement) -> f64,
+) -> Yard {
+    let b = pose.basis;
+    let depth = ring.iter().map(|p| -((p[0] - b.origin[0]) * b.n[0] + (p[1] - b.origin[1]) * b.n[1])).fold(0.0, f64::max);
+    let mut out = Yard::new();
+    for p in &plan.placements {
+        let Some(area) = plan.areas.iter().find(|a| a.id == p.room) else { continue };
+        let metres = area.out(plan.depth_m, p.at[1]);
+        let (face, sign) = match area.from {
+            Face::Back => (depth, 1.0),
+            Face::Front => (0.0, -1.0),
+        };
+        let world = |x: f64, y: f64| {
+            let q = pose.to_world(0, [x, y, 0.0]);
+            (q[0], q[2])
+        };
+        let y = face + sign * metres;
+        let steps = (metres / 0.2).ceil().max(1.0) as usize;
+        let way = (0..=steps).all(|i| {
+            let t = 0.05 + (metres - 0.05).max(0.0) * i as f64 / steps as f64;
+            let (x, z) = world(p.at[0], face + sign * t);
+            open(x, z)
+        });
+        let r = reach(p);
+        let (x, z) = world(p.at[0], y);
+        let spot = (0..8).all(|k| {
+            let a = f64::from(k) * std::f64::consts::FRAC_PI_4;
+            clear(x + r * a.cos(), z + r * a.sin())
+        });
+        if way && spot && clear(x, z) {
+            out.insert(p.id.clone(), [p.at[0], y, ground(x, z) - pose.floors.first().copied().unwrap_or(0.0) + p.at[2]]);
+        }
+    }
+    out
 }
 
 fn asset_id(asset: &str) -> Option<&str> {
@@ -217,6 +269,7 @@ impl HouseItems {
             plans: plans.iter().map(|p| p.id.clone()).collect(),
             capacity: Capacity::default(),
             uv4k_specs: vec![],
+            yards: Mutex::default(),
         };
         let placed = || plans.iter().flat_map(|p| &p.placements);
         let assets: BTreeSet<&str> = placed().filter(|p| p.state != WAITING).filter_map(|p| asset_id(&p.asset)).collect();
@@ -342,6 +395,27 @@ impl HouseItems {
         eo_kit::house_plans::all().iter().find(|p| p.id == id)
     }
 
+    /// A placement as it stands in this building; None when it is outdoors and there is no
+    /// room for it. Before the building's ground is read, `guess` keeps it at its plan place.
+    fn standing(&self, plan: &HousePlan, building_id: &str, p: &Placement, guess: bool) -> Option<State> {
+        let mut state = resolve(&thing_name(building_id, &p.id), Thing::Item(p));
+        if plan.areas.iter().any(|a| a.id == p.room) {
+            let known = self.yards.lock().ok().and_then(|y| y.get(building_id).map(|y| y.get(&p.id).copied()));
+            match known {
+                Some(at) => state.at = at?,
+                None if guess => {}
+                None => return None,
+            }
+        }
+        Some(state)
+    }
+
+    /// An item's half width over the ground.
+    fn reach(&self, p: &Placement) -> f64 {
+        let boxes = asset_id(&p.asset).and_then(|a| self.boxes.get(a));
+        boxes.into_iter().flatten().flat_map(|[lo, hi]| [lo[0], hi[0], lo[2], hi[2]]).fold(0.0, |m, v| m.max(v.abs()))
+    }
+
     fn draws<'a>(&self, plan: &'a HousePlan) -> Vec<Draw<'a>> {
         let mut out = vec![];
         for placement in plan.placements.iter().filter(|p| self.present(p)) {
@@ -383,7 +457,7 @@ impl HouseItems {
         let mut groups: BTreeMap<(usize, &str, u32, u32), Group> = BTreeMap::new();
         let mut parts = vec![];
         for d in self.draws(plan) {
-            let state = resolve(&thing_name(building_id, &d.placement.id), Thing::Item(d.placement));
+            let Some(state) = self.standing(plan, building_id, d.placement, true) else { continue };
             if !state.visible {
                 continue;
             }
@@ -423,7 +497,7 @@ impl HouseItems {
         let mut out = vec![];
         for p in plan.placements.iter().filter(|p| self.present(p)) {
             let Some(boxes) = asset_id(&p.asset).and_then(|a| self.boxes.get(a)) else { continue };
-            let state = resolve(&thing_name(building_id, &p.id), Thing::Item(p));
+            let Some(state) = self.standing(plan, building_id, p, false) else { continue };
             if !state.visible {
                 continue;
             }
@@ -443,7 +517,8 @@ impl HouseItems {
                 .collect();
             let top = solids.iter().map(|s| s.1.y).fold(f64::MIN, f64::max);
             let bottom = solids.iter().map(|s| s.0.y).fold(f64::MAX, f64::min);
-            if top - bottom < FLAT_M || (top - bottom < LOW_M && state.at[2] > FLAT_M) {
+            // `p.at`: a height over its floor or its ground, not the ground's own rise
+            if top - bottom < FLAT_M || (top - bottom < LOW_M && p.at[2] > FLAT_M) {
                 continue;
             }
             out.extend(solids.iter().map(|&(lo, hi)| SolidBox {
@@ -616,6 +691,39 @@ impl ItemStream {
         out
     }
 
+    /// Reads the ground round a house for its outdoor items.
+    fn read_yard(&self, kit: &KitRuntime, e: &KitEntry, plan: &HousePlan, pose: &PlanPose) {
+        if plan.areas.is_empty() {
+            return;
+        }
+        let (Some(kc), Some(sw)) = (kit.kit_city(), kit.set.streets.clone()) else { return };
+        let tile = |v: f64| (v / eo_render::kit::KIT_TILE_M).floor() as i32;
+        let (tx, tz) = (tile(e.mouth[0]), tile(e.mouth[1]));
+        let others: Vec<Vec<[f64; 2]>> = (-1..=1)
+            .flat_map(|dz| (-1..=1).map(move |dx| (tx + dx, tz + dz)))
+            .filter_map(|key| kit.set.tile_of_key.get(&key))
+            .flat_map(|&t| &kit.set.tiles[t as usize].buildings)
+            .filter(|&&b| b != e.building)
+            .map(|&b| kc.records[b as usize].polygon.iter().map(|p| [p.x, p.z]).collect())
+            .collect();
+        let open = |x: f64, z: f64| !others.iter().any(|r| eo_player::world::point_in_ring(x, z, r)) && !sw.in_right_of_way(x, z);
+        // not on an exit's stair, nor in the house
+        let on_stair = |x: f64, z: f64| {
+            e.interior.exits.iter().flat_map(|x| &x.steps).any(|b| {
+                let (dx, dz) = (x - b.basis.origin[0], z - b.basis.origin[1]);
+                let (s, w) = (dx * b.basis.u[0] + dz * b.basis.u[1], dx * b.basis.n[0] + dz * b.basis.n[1]);
+                s > b.s0 && s < b.s1 && w > b.w0 && w < b.w1
+            })
+        };
+        let clear = |x: f64, z: f64| {
+            !others.iter().any(|r| eo_player::world::point_in_ring(x, z, r)) && !sw.in_right_of_way(x, z) && !on_stair(x, z)
+        };
+        let yard = yard_places(plan, pose, &e.ring, &open, &clear, &|x, z| sw.ground(x, z), &|p| self.items.reach(p));
+        if let Ok(mut yards) = self.items.yards.lock() {
+            yards.insert(e.id.clone(), yard);
+        }
+    }
+
     fn object_at(&self, slot: usize) -> usize {
         self.base.object as usize + slot * self.items.capacity.objects as usize
     }
@@ -689,6 +797,7 @@ impl ItemStream {
                 moving: false,
                 lamps: BTreeMap::new(),
             };
+            self.read_yard(kit, e, h.plan, &h.pose);
             self.start(&mut h, authored);
             self.slots[k] = Some(h);
         }
@@ -836,6 +945,7 @@ mod tests {
             plans: BTreeSet::new(),
             capacity: Capacity::default(),
             uv4k_specs: vec![],
+            yards: Mutex::default(),
         }
     }
 
@@ -980,5 +1090,30 @@ mod tests {
         assert_eq!(boxes.len(), 1);
         let h = boxes[0].half;
         assert!((h[0] - 0.5).abs() < 1e-4 && (h[1] - 0.45).abs() < 1e-4 && (h[2] - 0.25).abs() < 1e-4, "{h:?}");
+    }
+
+    #[test]
+    fn an_outdoor_item_stands_on_the_ground_behind_the_house_or_is_left_out() {
+        let mut plan = plan();
+        plan.areas = vec![serde_json::from_str(r#"{"id":"yard","from":"back","rect":[0,0,6,20]}"#).expect("area")];
+        plan.placements = [("near", 10.0), ("far", 25.0)]
+            .map(|(id, y)| {
+                serde_json::from_str(&format!(r#"{{"id":"{id}","asset":"cup","at":[1,{y},0.1],"room":"yard"}}"#)).expect("item")
+            })
+            .into();
+        // a house 11 m deep, 2 m deeper than the plan, and another building 5 m behind it
+        let ring = [[10.0, 20.0], [16.0, 20.0], [16.0, 9.0], [10.0, 9.0]];
+        let open = |_: f64, z: f64| z > 4.0;
+        let yard = yard_places(&plan, &pose(false), &ring, &open, &open, &|_, z| z * 0.1, &|_| 0.05);
+        assert_eq!(yard.keys().collect::<Vec<_>>(), ["near"]);
+        // 1 m behind the real back wall (z = 9), on the ground there, under a floor at 3
+        let at = yard["near"];
+        assert!((at[1] - 12.0).abs() < 1e-9 && (at[2] - (0.8 - 3.0 + 0.1)).abs() < 1e-9, "{at:?}");
+        let mut materials = MaterialTable::new();
+        let items = items(&mut materials);
+        items.yards.lock().expect("yards").insert("a".into(), yard);
+        assert_eq!(items.build(&plan, "a", &pose(false), &materials).vertices.len(), 3);
+        // unread ground: drawn at its plan place only to size the slot, and nothing to walk into
+        assert!(items.colliders(&plan, "b", &pose(false)).is_empty());
     }
 }

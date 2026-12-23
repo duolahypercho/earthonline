@@ -23,8 +23,36 @@ def overlap(a, b):
 def near_rect(p, r, tol):
     return r[0] - tol <= p[0] <= r[2] + tol and r[1] - tol <= p[1] <= r[3] + tol
 
+def check_areas(plan):
+    """Outdoor areas: x0, near, x1, far, out from the front face or the back wall (no walls)."""
+    errs = []
+    areas = plan.get("areas", [])
+    if areas and not plan.get("fixed"):
+        errs.append("outdoor areas need a fixed plan")
+    rooms = {r["id"] for lv in plan["levels"] for r in lv["rooms"]}
+    ids = collections.Counter(a["id"] for a in areas)
+    for a in areas:
+        x0, near, x1, far = a["rect"]
+        if a["from"] not in ("front", "back") or not (x1 > x0 and far > near >= 0):
+            errs.append(f"area {a['id']}: from front or back, rect x0, near, x1, far with near from 0")
+            continue
+        if ids[a["id"]] > 1 or a["id"] in rooms:
+            errs.append(f"area {a['id']}: ids must be unique")
+        for p in plan.get("placements", []):
+            if p["room"] != a["id"]:
+                continue
+            x, y = p["at"][0], p["at"][1]
+            out = -y if a["from"] == "front" else y - plan["depth_m"]
+            if p.get("level", 0) or not (x0 - 0.01 <= x <= x1 + 0.01 and near - 0.01 <= out <= far + 0.01):
+                errs.append(f"{p['id']}: lies outside its area {a['id']} (level 0)")
+            if any(q.get("placement") == p["id"] for q in plan.get("parts", [])) or any(
+                    q.get("belongs_to") == p["id"] for q in plan.get("lamps", [])):
+                errs.append(f"{p['id']}: an outdoor item has no parts or lamps")
+    return errs
+
 def check(plan):
     errs, warns = [], []
+    errs += check_areas(plan)
     W, D = plan["front_width_m"], plan["depth_m"]
     levels = plan["levels"]
     if len(levels) != plan.get("storeys", len(levels)):
