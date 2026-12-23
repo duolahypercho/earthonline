@@ -641,7 +641,12 @@ impl super::Device {
             .newRenderPipelineStateWithDescriptor_error(&descriptor)
             .map_err(|e| log::warn!("{:?}: no indirect build: {e}", desc.label))
             .ok()?;
-        Some(super::indirect_commands::IndirectPipeline { raw, vs: vs_args, fs: fs_args })
+        Some(super::indirect_commands::IndirectPipeline {
+            raw,
+            colour: desc.color_targets.iter().any(Option::is_some),
+            vs: vs_args,
+            fs: fs_args,
+        })
     }
 
     fn set_buffers_mutability(
@@ -2210,7 +2215,9 @@ impl crate::Device for super::Device {
             // Earth Online change: see `indirect_commands`.
             let indirect = match descriptor {
                 MetalGenericRenderPipelineDescriptor::Standard(ref main)
-                    if super::indirect_commands::creating() =>
+                    if super::indirect_commands::creating()
+                        && (super::indirect_commands::colour()
+                            || desc.color_targets.iter().all(Option::is_none)) =>
                 {
                     vs_info.as_ref().and_then(|vs| {
                         self.indirect_pipeline(desc, main, primitive_class, &vs.vertex_buffer_mappings)

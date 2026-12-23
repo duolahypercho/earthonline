@@ -105,6 +105,7 @@ struct Gpu {
 fn gpu(validation: bool) -> Option<Gpu> {
     // Before the device's first sampler and pipeline.
     wgpu_hal::metal::set_indirect_command_draws(true);
+    wgpu_hal::metal::set_indirect_command_colour_draws(true);
     let opts = crate::GpuOptions { indirect_validation: validation, ..Default::default() };
     let instance = crate::GpuContext::create_instance(&opts);
     let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
