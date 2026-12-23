@@ -137,7 +137,7 @@ fn manifest() -> Result<&'static Manifest> {
 }
 
 pub fn source_hash() -> &'static str {
-    static HASH: [OnceLock<String>; 80] = [const { OnceLock::new() }; 80];
+    static HASH: [OnceLock<String>; 160] = [const { OnceLock::new() }; 160];
     let natural = natural_leaves();
     let close = leaf_geometry();
     let botanical = botanical_box();
@@ -145,7 +145,8 @@ pub fn source_hash() -> &'static str {
     // (`--leaf-shapes`) the close polygons' own outline, width and cells: a library of its own
     let shapes = leaf_shapes::enabled();
     let reshaped = forms::active();
-    HASH[natural as usize + close as usize + botanical as usize + growth as usize + 5 * shapes as usize + 10 * collection::active() as usize + 20 * reshaped as usize + 40 * stem::species_bark() as usize].get_or_init(|| {
+    let measured = leaf_shapes::measured();
+    HASH[natural as usize + close as usize + botanical as usize + growth as usize + 5 * shapes as usize + 10 * collection::active() as usize + 20 * reshaped as usize + 40 * stem::species_bark() as usize + 80 * measured as usize].get_or_init(|| {
         let mut sha = Sha256::new();
         sha.update(NOTICE.as_bytes());
         collection::source_hash(&mut sha);
@@ -173,6 +174,10 @@ pub fn source_hash() -> &'static str {
             sha.update(forms::NOTICE.as_bytes());
             sha.update(include_bytes!("survey_models/forms.rs"));
         }
+        if measured {
+            sha.update(b"measured-leaves-v1");
+            sha.update(include_bytes!("survey_models/foliage/canopy/measured.rs"));
+        }
         stem::hash(&mut sha);
         sha.update(include_bytes!("survey_models.rs"));
         sha.finalize().iter().map(|b| format!("{b:02x}")).collect()
@@ -185,6 +190,12 @@ pub fn index(row: usize) -> Option<usize> {
         return (forms::active() && slot < forms::count().ok()?).then_some(slot);
     }
     manifest().ok()?.rows.binary_search(&row).ok()
+}
+
+/// Every slot that holds a model of a species-table row: its shapes with `--tree-forms`, else its
+/// one model. Reads no mesh.
+pub fn slots_of(row: usize) -> Vec<usize> {
+    if forms::active() { forms::slots_of(row) } else { index(row).into_iter().collect() }
 }
 
 pub fn vacant_ids() -> Result<&'static [u32]> {
@@ -209,10 +220,10 @@ struct Growth {
 }
 
 pub fn models() -> Result<&'static [SurveyModel]> {
-    static FORMS: [OnceLock<Result<Vec<SurveyModel>, String>>; 64] = [const { OnceLock::new() }; 64];
+    static FORMS: [OnceLock<Result<Vec<SurveyModel>, String>>; 128] = [const { OnceLock::new() }; 128];
     let natural = natural_leaves();
     // (`--leaf-shapes`) the closest level's blades are its canvases: forms of their own
-    FORMS[natural as usize + botanical_box() as usize + box_growth() as usize + 4 * leaf_shapes::enabled() as usize + 8 * collection::active() as usize + 16 * forms::active() as usize + 32 * stem::species_bark() as usize]
+    FORMS[natural as usize + botanical_box() as usize + box_growth() as usize + 4 * leaf_shapes::enabled() as usize + 8 * collection::active() as usize + 16 * forms::active() as usize + 32 * stem::species_bark() as usize + 64 * leaf_shapes::measured() as usize]
         .get_or_init(|| cook(natural).map_err(|e| e.to_string()))
         .as_deref()
         .map_err(|e| anyhow::anyhow!("{e}"))

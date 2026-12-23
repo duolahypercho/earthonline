@@ -911,7 +911,7 @@ impl DetailPages {
             let table = eo_props::arbor::species::SpeciesTable::get()?;
             for key in PLANE_SPECIES {
                 let row = table.rows.iter().position(|r| r.rank == "species" && r.key == key);
-                if let Some(slot) = row.and_then(eo_props::survey_models::index) {
+                for slot in row.map(eo_props::survey_models::slots_of).unwrap_or_default() {
                     plane_slots.push(slot);
                     slots.push(Some(slot));
                 }

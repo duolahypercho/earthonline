@@ -99,6 +99,11 @@ pub(super) fn count() -> Result<usize> {
     Ok(slots(botanical_box())?.len())
 }
 
+pub(super) fn slots_of(row: usize) -> Vec<usize> {
+    let slots = slots(botanical_box()).unwrap_or_default();
+    slots.iter().enumerate().filter(|(_, s)| s.row == row).map(|(k, _)| k).collect()
+}
+
 /// The records in slot order, and each one's lowest leaf as a fraction of its
 /// height (`None`: the slot keeps the model it has with the switch off).
 pub(super) fn records(botanical: bool) -> Result<(Vec<Growth>, Vec<foliage::Crown>, Vec<Option<f32>>)> {
@@ -354,6 +359,45 @@ mod tests {
         assert_eq!(index(rows[0]), Some(0));
         assert_eq!(index(SHAPE_REF), None);
         assert_eq!(shape(rows[0], 1), None);
+        assert_eq!(slots_of(rows[0]), [0]);
+    }
+
+    /// Sets the process's switches, so it runs in a private test process.
+    #[test]
+    fn species_switches_each_have_a_library_of_their_own() {
+        const CHILD: &str = "EO_TEST_SPECIES_SWITCHES";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .env(CHILD, "1")
+                .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        use crate::survey_models::{configure, leaf_shapes, set_leaf_geometry, set_natural_leaves, slots_of, source_hash, stem};
+        configure(true, true);
+        set_natural_leaves(true);
+        set_leaf_geometry(true);
+        leaf_shapes::set(true);
+        let apply = |k: usize| {
+            set(k & 1 != 0);
+            leaf_shapes::set_measured(k & 2 != 0);
+            stem::set_species_bark(k & 4 != 0);
+        };
+        let keys: Vec<_> = (0..8).map(|k| { apply(k); source_hash() }).collect();
+        for a in 0..8 {
+            assert!((0..a).all(|b| keys[a] != keys[b]), "a warm library of one setting would be drawn for another");
+        }
+        // a species' slots: one with its own size, then its further shapes
+        let plane = SpeciesTable::get().unwrap().rows.iter().position(|r| r.key == "Platanus x hispanica").unwrap();
+        apply(1);
+        let slots = slots_of(plane);
+        assert_eq!((slots.len(), slots[0]), (4, index(plane).unwrap()));
+        assert!(slots[1..].iter().all(|&s| s >= manifest().unwrap().rows.len()));
+        apply(0);
+        assert_eq!(slots_of(plane), [index(plane).unwrap()]);
+        assert_eq!(source_hash(), keys[0]);
     }
 
     /// GPU bytes (32 a vertex, 4 an index) and triangles of all four levels,
