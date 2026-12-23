@@ -166,7 +166,7 @@ fn lumen_ray_waves_match_the_one_kernel_gpu() {
                     let bound = std::array::from_fn(|p| entries[p].iter().map(|(binding, v)| wgpu::BindGroupEntry {
                         binding: *binding, resource: T(v),
                     }).collect::<Vec<_>>());
-                    let listed = list.targets(&ctx.device, view.half, &bound, view.views()).unwrap();
+                    let listed = list.targets(&ctx.device, view.half, &bound, view.views(), view.size).unwrap();
                     let new = view.integrate(|enc| {
                         list.reset(enc, &listed);
                         let mut cp = enc.begin_compute_pass(&Default::default());

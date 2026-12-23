@@ -32,7 +32,7 @@ impl<'a> Sets<'a> {
             binding: *binding, resource: T(v),
         }).collect::<Vec<_>>());
         let listed = gi.fallback_list.as_ref().expect("fallback list")
-            .targets(d, view.half, &bound, view.views()).unwrap();
+            .targets(d, view.half, &bound, view.views(), view.size).unwrap();
         Self { gi, probes, listed }
     }
 
@@ -282,6 +282,9 @@ fn cells_hold_the_mean(metal: f32, close: f64) {
         }
     });
 }
+
+#[path = "adaptive_tests.rs"]
+mod adaptive;
 
 /// A cell that no ray ends in is given up.
 #[test]
