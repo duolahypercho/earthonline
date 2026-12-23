@@ -1398,6 +1398,8 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if eo_render::pipeline_threads::loop_switch(s) => {}
             s if eo_render::pipeline_threads::ray_structure_switch(s) => {}
             s if eo_render::settled_uniforms::accepts(s) => {}
+            s if eo_render::pipeline_threads::command_buffer_switch(s) => {}
+            s if eo_render::icb_draws::SWITCHES.contains(&s) || eo_render::icb_draws::RAY_SWITCHES.contains(&s) => {} // read by eo-render (icb_draws.rs)
             "--no-city-planting" => {} // read by props/vegetation.rs
             "--no-ground-cover" => {} // read by eo-landmarks/src/vegetation.rs
             s if s == crate::props::vegetation::CITY_LITHOLOGY_SWITCH => {} // read by props/vegetation.rs (the city's bedrock map)
@@ -6269,6 +6271,10 @@ mod window {
                 g.renderer.update(&g.ctx.queue, &cam);
             });
             detail!("encoder_setup");
+            // (diagnostic) EO_WGPU_REPORT=1: how many wgpu resources live, which is what a pass costs (reports/cpu-3).
+            if self.counters.presented_frames % 600 == 0 && std::env::var_os("EO_WGPU_REPORT").is_some() {
+                eprintln!("[wgpu] {:?}", g.ctx.instance.generate_report().map(|r| (r.hub.buffers, r.hub.textures, r.hub.texture_views, r.hub.bind_groups)));
+            }
             #[cfg(target_os = "macos")]
             if let Some(p) = &profile { p.capture().begin_encoder(); }
             let mut enc = g.ctx.device.create_command_encoder(&Default::default());

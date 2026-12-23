@@ -1383,6 +1383,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::pipeline_threads::loop_switch(s) => {}
             s if eo_render::pipeline_threads::ray_structure_switch(s) => {}
             s if eo_render::settled_uniforms::accepts(s) => {}
+            s if eo_render::pipeline_threads::command_buffer_switch(s) => {}
             "--start-underwater" => a.start_underwater = true,
             "--dive-site" => {
                 let s_site = val()?;
@@ -1748,6 +1749,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::shadow_merge::SWITCHES.contains(&s) => {} // read by its crate (one pass per sun cascade)
             s if eo_render::ao_chain::SWITCHES.contains(&s) => {} // read by its crate (the occlusion passes without their copies)
             s if eo_render::sky::POST_MRT_SWITCHES.contains(&s) => {} // read by its crate (the resolve writes the post target itself)
+            s if eo_render::icb_draws::SWITCHES.contains(&s) || eo_render::icb_draws::RAY_SWITCHES.contains(&s) => {} // read by eo-render (icb_draws.rs)
             s if s == eo_render::counted::OverflowWindow::SWITCH => {} // read by its crate (an overflow outside a cut recovers from the read-back window)
             s if s == eo_render::sky::UndergroundCull::SWITCH => {} // read by its crate (underground station exterior-pass culling)
             s if s == eo_render::alloc::VmBlocks::SWITCH => {} // read by its crate (macOS: blocks of 1 MiB and more from the VM)
@@ -5563,6 +5565,16 @@ mod tests {
     /// parses here and with `--connect` (`--play`: play.rs), and is not part of the play look
     /// or `--window-glass`.
     #[test]
+    fn the_command_buffer_switch_parses_in_all_four_modes() {
+        for form in eo_render::pipeline_threads::COMMAND_BUFFER_SWITCHES {
+            super::parse_args_from(&[form.to_string()]).unwrap_or_else(|e| panic!("{form}: {e}"));
+            crate::play::parse_full_for_test(&["--play".into(), form.to_string()]).unwrap_or_else(|e| panic!("{form} with --play: {e}"));
+            crate::net::census_parse(form).unwrap_or_else(|e| panic!("{form} with --connect: {e}"));
+            crate::ui::census_parse(form).unwrap_or_else(|e| panic!("{form} with --ui: {e}"));
+        }
+    }
+
+    #[test]
     fn the_street_render_switches_parse_in_every_mode() {
         // (eo-render `street_render::SWITCHES`, read by that crate) the shots, `--play` and `--connect`
         for form in eo_render::street_render::SWITCHES.iter().chain(eo_render::street_render::ASPHALT_DETAIL_SWITCHES)
@@ -5598,6 +5610,9 @@ mod tests {
             .chain(&eo_render::rt_scene::lamp_table::SWITCHES)
             .chain(&eo_render::ao_chain::SWITCHES)
             .chain(&eo_render::sky::POST_MRT_SWITCHES)
+            .chain(&eo_render::pipeline_threads::COMMAND_BUFFER_SWITCHES)
+            .chain(&eo_render::icb_draws::SWITCHES)
+            .chain(&eo_render::icb_draws::RAY_SWITCHES)
         {
             assert!(super::parse_args_from(&[form.to_string()]).is_ok(), "{form}");
             assert!(super::parse_args_from(&[form.to_string(), "--play-look".into()]).is_ok(), "{form} with --play-look");

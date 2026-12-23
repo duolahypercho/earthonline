@@ -184,6 +184,8 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     if let Some(clusters) = renderer.city_clusters_status() {
         status["city_clusters"] = clusters;
     }
+    // (apart: json! above is at its recursion limit)
+    status["lazy_command_buffers"] = json!(eo_render::pipeline_threads::lazy_command_buffers());
     status
 }
 
@@ -264,6 +266,10 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--strand-record-early".into(), "--no-strand-record-early".into()));
     registered.insert(("--strand-spread".into(), "--no-strand-spread".into()));
     registered.insert(("--virtual-texturing-cache".into(), "--no-virtual-texturing-cache".into()));
+    registered.insert(("--lazy-command-buffers".into(), "--no-lazy-command-buffers".into()));
+    for [on, off] in [eo_render::icb_draws::SWITCHES, eo_render::icb_draws::RAY_SWITCHES] {
+        registered.insert((on.into(), off.into()));
+    }
     registered.extend(lumen::pairs().map(|[on, off]| (on.to_owned(), off.to_owned())));
     let mut options = serde_json::Map::new();
     let booleans = LOOK_OPTIONS.iter().map(|(name, get)| (*name, get(&look), None));
