@@ -123,7 +123,7 @@ mod tests {
     #[test]
     fn impossible_glass_and_missing_sources_are_refused() {
         assert!(parse(&TEXT.replacen("0.89", "0.95", 1)).unwrap_err().to_string().contains("home"));
-        assert!(parse(&TEXT.replacen("the same pane", " ", 1)).unwrap_err().root_cause().to_string().contains("no source"));
+        assert!(parse(&TEXT.replacen("anti-reflective shop glass: SCHOTT AMIRAN", " ", 1)).unwrap_err().root_cause().to_string().contains("no source"));
         assert!(parse(&TEXT.replacen("\"office\":", "\"offices\":", 1)).is_err());
     }
 }
