@@ -5555,6 +5555,7 @@ mod tests {
             .chain(&eo_render::early_tests::SWITCHES)
             .chain(&eo_render::people_strands::CORE_SKIP_SWITCHES)
             .chain(&eo_render::people_strands::STACKS_SWITCHES)
+            .chain(&eo_render::people_strands::RECORD_EARLY_SWITCHES)
             .chain(&eo_render::city_solid::SWITCHES)
             .chain(&eo_render::city_bins::SWITCHES)
             .chain(&eo_render::lawn_blades::depth_first::SWITCHES)

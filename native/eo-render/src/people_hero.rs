@@ -4146,6 +4146,14 @@ impl PeopleHeroGpu {
         self.strands.as_ref().is_some_and(|s| s.measured_slot().is_some())
     }
 
+    /// (`--strand-record-early`) Records the scalp's fragments against the opaque scene in
+    /// `depth`, for `draw_resolved_scalp` later in this frame.
+    pub(crate) fn record_resolved_scalp(&self, enc: &mut wgpu::CommandEncoder, look: &LookGpu, depth: &wgpu::TextureView) {
+        if let Some(strands) = &self.strands {
+            strands.record_stacks(enc, &self.frame_buf, look, depth);
+        }
+    }
+
     /// Native-resolution, depth-tested coverage over the composited sky.
     /// The colour target is separate from temporal history. Depth remains
     /// read-only, so strands blend without occluding one another.

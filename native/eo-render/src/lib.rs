@@ -5876,6 +5876,10 @@ impl Renderer {
                 lighting::empty_span(enc, lts, lighting::Q_RT_PRE_VEL, "rt-pre-vel (off)");
                 None
             };
+            // (`--strand-record-early`) the strand hair's fragments, beside the traced passes
+            if let Some(hero) = resolved_scalp.filter(|_| scaled_depth.is_none()) {
+                hero.record_resolved_scalp(enc, &self.look, active_depth);
+            }
             // (`--restir-di` / `--realtime-pt`) spatiotemporal reservoir resampling for shadowed
             // direct illumination across all active local lights + interior fixtures.
             let di = match (&self.rt_restir_di, gb(rt_composite::GSlot::N), gb(rt_composite::GSlot::B), gb(rt_composite::GSlot::C), gb(rt_composite::GSlot::D)) {
@@ -6745,6 +6749,8 @@ impl Targets {
         let mk = |format, label| {
             // the depth target is read by the pyramid build.
             let usage = if format == DEPTH_FORMAT { wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING } else { wgpu::TextureUsages::RENDER_ATTACHMENT };
+            // (`--strand-record-early`) the strand hair is tested against a copy
+            let usage = if format == DEPTH_FORMAT && sample_count == 1 && people_strands::copies_depth() { usage | wgpu::TextureUsages::COPY_SRC } else { usage };
             let usage = if format == DEPTH_FORMAT && sample_count == 1 && (w, h) == (1920, 1080)
                 && (city_probe::copies() || city_probe::scalp::compares())
                 && device.adapter_info().backend == wgpu::Backend::Metal

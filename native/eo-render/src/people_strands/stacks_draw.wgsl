@@ -14,7 +14,8 @@ struct StrandRecord {
     tan: vec3<f32>,
     optics: u32,
     color: vec3<f32>,
-    spare: u32,
+    // As the depth test took it.
+    depth: f32,
 };
 
 // x, y = target size, z = sections drawn, w = records one list holds.
@@ -31,6 +32,9 @@ struct StrandRecord {
 @group(3) @binding(10) var<storage, read> sk_args: array<u32>;
 @group(3) @binding(11) var<storage, read> sk_shade: array<StrandRecord>;
 @group(3) @binding(12) var<storage, read> sk_sorted: array<u32>;
+// (`--strand-record-early`) The depth the records were tested against, and their tags again.
+@group(3) @binding(13) var sk_then: texture_depth_2d;
+@group(3) @binding(14) var<storage, read> sk_at: array<vec2<u32>>;
 
 // ---- 1. Triangles that may own a fragment.
 // A pixel centre this far outside a triangle still counts as inside: the raster snaps
@@ -179,7 +183,7 @@ fn strand_stack_fs(in: StackVertOut) {
     atomicAdd(&sk_pixels[pixel], 1u);
     let i = list * sk_size.w + n;
     sk_tags[i] = vec2<u32>(pixel, in.place);
-    sk_records[i] = StrandRecord(in.world_t.xyz, alpha, in.tan_edge.xyz, in.smeta.z, in.color_cov.rgb, 0u);
+    sk_records[i] = StrandRecord(in.world_t.xyz, alpha, in.tan_edge.xyz, in.smeta.z, in.color_cov.rgb, in.clip.z);
 }
 
 // ---- 4. One record per texel, in the order they will be blended.
@@ -197,7 +201,29 @@ fn strand_texel_fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     if (slot >= sk_args[SK_TOTAL]) {
         return vec4<f32>(0.0);
     }
-    let r = sk_shade[sk_sorted[slot]];
+    return strand_record_radiance(sk_shade[sk_sorted[slot]]);
+}
+
+// The same for records made before the last draws (`--strand-record-early`): what those draws hid
+// gets no coverage, which leaves the blended colour as it is.
+@fragment
+fn strand_texel_early_fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    let slot = u32(at.y) * SK_WIDTH + u32(at.x);
+    if (slot >= sk_args[SK_TOTAL]) {
+        return vec4<f32>(0.0);
+    }
+    let i = sk_sorted[slot];
+    let pixel = sk_at[i].x;
+    let place = vec2<i32>(i32(pixel % sk_size.x), i32(pixel / sk_size.x));
+    let now = textureLoad(sk_depth, place, 0);
+    // Where nothing was drawn since, the raster's own test stands.
+    if (now != textureLoad(sk_then, place, 0) && sk_shade[i].depth < now) {
+        return vec4<f32>(0.0);
+    }
+    return strand_record_radiance(sk_shade[i]);
+}
+
+fn strand_record_radiance(r: StrandRecord) -> vec4<f32> {
     let tan = normalize(r.tan);
     let v = normalize(hframe.cam_pos.xyz - r.world);
     return vec4<f32>(strand_measured_radiance(r.world, tan, v, r.color, unpack2x16unorm(r.optics)), r.alpha);

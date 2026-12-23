@@ -90,6 +90,47 @@ fn picture(rig: &Rig, under: &[u8], plane: f32, draw: Draw<'_>) -> Vec<u8> {
     read_mapped(&rig.ctx, &out).unwrap()
 }
 
+/// Draws the depth `plane` over the left `width` pixels, whatever is there.
+fn later(rig: &Rig, plane: f32, width: u32) -> impl Fn(&mut wgpu::CommandEncoder, &wgpu::TextureView) + use<> {
+    let d = &rig.ctx.device;
+    let source = format!(
+        "@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {{
+            return vec4<f32>(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, {plane:?}, 1.0);
+        }}"
+    );
+    let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(source.into()) });
+    let pipe = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: None,
+        layout: None,
+        vertex: wgpu::VertexState { module: &module, entry_point: None, compilation_options: Default::default(), buffers: &[] },
+        primitive: Default::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: crate::DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        fragment: None,
+        multiview_mask: None,
+        cache: None,
+    });
+    move |enc, depth| {
+        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: depth,
+                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        pass.set_pipeline(&pipe);
+        pass.set_scissor_rect(0, 0, width, SIZE.1);
+        pass.draw(0..3, 0..1);
+    }
+}
+
 /// The quietest of a few GPU runs of `draw` alone, in milliseconds of wall time.
 fn least_ms(rig: &Rig, draw: Draw<'_>) -> f64 {
     let (color, depth) = (rig.color.create_view(&Default::default()), rig.depth.create_view(&Default::default()));
@@ -188,6 +229,40 @@ fn stacked_scalp_is_the_ordered_draw_byte_for_byte() {
         let [blended, again, _] = totals(&rig, &cramped);
         assert!(blended == 0 && again == found, "{distance} m: {blended} blended, {again} of {found} found");
         assert_eq!(difference(&old, &fallback).0, 0, "the fallback differs at {distance} m");
+
+        // (`--strand-record-early`) Recorded against an empty depth, then against one that a
+        // later draw brings nearer in half the picture. The next distance finds the last record
+        // still there and must not use it.
+        for (first, then, width) in [(0.0, plane, SIZE.0), (near / (distance + 0.05), near / (distance - 0.03), SIZE.0 / 2)] {
+            let later = later(&rig, then, width);
+            let record = |stacks: &Stacks, enc: &mut wgpu::CommandEncoder, depth: &wgpu::TextureView| {
+                rig.strands.record_stacks_with(stacks, enc, &rig.frame, &rig.look, depth);
+                assert!(stacks.early.lock().unwrap().is_some());
+            };
+            let old = picture(&rig, &under, first, &|enc, color, depth| {
+                later(enc, depth);
+                ordered(enc, color, depth);
+            });
+            let early = |stacks: &Stacks| {
+                let picture = picture(&rig, &under, first, &|enc, color, depth| {
+                    record(stacks, enc, depth);
+                    later(enc, depth);
+                    stacked(stacks, enc, color, depth);
+                });
+                (difference(&old, &picture), totals(&rig, stacks))
+            };
+            let ((pixels, step), [blended, more, _]) = early(&roomy);
+            assert!(blended == more && more > found, "{distance} m: {blended} of {more} blended, {found} visible");
+            eprintln!("  recorded early: {more} fragments, {pixels} pixels differ, by {step} at most");
+            if pixels > 0 {
+                wrong.push((distance, pixels, step));
+            }
+            let ((pixels, _), [blended, ..]) = early(&cramped);
+            assert_eq!((blended, pixels), (0, 0), "the fallback after an early record differs at {distance} m");
+            let mut enc = rig.ctx.device.create_command_encoder(&Default::default());
+            record(&roomy, &mut enc, &rig.depth.create_view(&Default::default()));
+            rig.ctx.queue.submit([enc.finish()]);
+        }
     }
     assert!(wrong.is_empty(), "(distance, pixels, largest step): {wrong:?}");
     eprintln!("head at {HEAD}, {} MB of buffers", roomy.bytes() >> 20);
@@ -326,7 +401,7 @@ fn stack_shaders_validate_and_the_switch_is_registered() {
             .validate(&module)
             .unwrap();
     }
-    assert!(SWITCHES.iter().all(|s| accepts(s)));
+    assert!(SWITCHES.iter().chain(&EARLY_SWITCHES).all(|s| accepts(s)));
     // Every texel of the shaded records is in the texture, and the argument blocks do not overlap.
     assert_eq!(rows(LIST) * WIDTH, LISTS * LIST);
     assert!(PLACE + 3 <= RANK && RANK + 3 <= TEXELS && TEXELS + 4 <= BLEND && BLEND + 3 <= ORDERED && ORDERED + 4 <= TOTAL && FOUND < ARGS);

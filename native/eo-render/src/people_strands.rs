@@ -27,7 +27,7 @@ use std::sync::Mutex;
 
 mod order;
 mod stacks;
-pub use stacks::SWITCHES as STACKS_SWITCHES;
+pub use stacks::{EARLY_SWITCHES as RECORD_EARLY_SWITCHES, SWITCHES as STACKS_SWITCHES};
 
 pub const STRAND_MAX_JOBS: usize = 256;
 pub const STRAND_SIM_VERT_CAP: u32 = 1_835_008; // ~183k live strands @ 10 verts (84 MiB live+prev only when ON; +0 B on medium)
@@ -48,9 +48,14 @@ fn pack_f16x4(v: [f32; 4]) -> [u32; 2] {
 /// scalp's city-pass core draw while none of its fragments can survive.
 pub const CORE_SKIP_SWITCHES: [&str; 2] = ["--strand-core-skip", "--no-strand-core-skip"];
 
-/// Whether `arg` is one of `CORE_SKIP_SWITCHES` or `STACKS_SWITCHES`, for eo-app's command line.
+/// Whether `arg` is one of this module's switches, for eo-app's command line.
 pub fn accepts(arg: &str) -> bool {
-    CORE_SKIP_SWITCHES.contains(&arg) || STACKS_SWITCHES.contains(&arg)
+    [CORE_SKIP_SWITCHES, STACKS_SWITCHES, RECORD_EARLY_SWITCHES].as_flattened().contains(&arg)
+}
+
+/// Whether the scalp may copy the scene's depth (`--strand-stacks`).
+pub(crate) fn copies_depth() -> bool {
+    stacks::switch()
 }
 
 /// The switch, or the lab's `strand_core_skip` while it is set.
@@ -1413,30 +1418,43 @@ impl PeopleStrandsGpu {
         &self, stacks: &stacks::Stacks, enc: &mut wgpu::CommandEncoder, hero_bg: &wgpu::BindGroup, hero_frame: &wgpu::Buffer,
         look: &LookGpu, color: &wgpu::TextureView, depth: &wgpu::TextureView, stamps: Option<wgpu::RenderPassTimestampWrites<'_>>,
     ) -> bool {
-        let Some((order, ordered)) = &self.ordered else { return false };
-        let draw = {
-            let st = self.state.lock().unwrap();
-            let mut measured = st.active_draws.iter().filter(|d| d.measured);
-            // The recorded coverage and shading are those the shader takes for the slot in the
-            // DOM uniform; any other scalp keeps the ordered draw.
-            match (measured.next(), measured.next()) {
-                (Some(d), None) if d.ordered && st.measured_dom_slot == Some(d.hero_slot) => *d,
-                _ => return false,
-            }
-        };
+        let Some((_, ordered)) = &self.ordered else { return false };
         let cat = self.catalog.lock().unwrap();
-        stacks.encode(enc, &stacks::Frame {
+        let Some(scalp) = self.stacked_scalp(&cat, hero_frame, look, depth) else { return false };
+        stacks.encode(enc, &stacks::Frame { scalp, hero_bg, draw_bg: &cat.draw_bg, ordered, color, stamps })
+    }
+
+    /// (`--strand-record-early`) Records the fragments `draw_stacks` draws later in this frame.
+    /// `depth` holds the opaque scene.
+    pub(super) fn record_stacks(&self, enc: &mut wgpu::CommandEncoder, hero_frame: &wgpu::Buffer, look: &LookGpu, depth: &wgpu::TextureView) {
+        if let Some(stacks) = self.stacks.as_ref().filter(|_| stacks::early_wanted()) {
+            self.record_stacks_with(stacks, enc, hero_frame, look, depth);
+        }
+    }
+
+    fn record_stacks_with(&self, stacks: &stacks::Stacks, enc: &mut wgpu::CommandEncoder, hero_frame: &wgpu::Buffer, look: &LookGpu, depth: &wgpu::TextureView) {
+        let cat = self.catalog.lock().unwrap();
+        if let Some(scalp) = self.stacked_scalp(&cat, hero_frame, look, depth) {
+            stacks.record_early(enc, &scalp);
+        }
+    }
+
+    /// The measured scalp, when the stacks can draw it. The recorded coverage and shading are
+    /// those the shader takes for the slot in the DOM uniform; any other scalp keeps the ordered
+    /// draw.
+    fn stacked_scalp<'a>(&'a self, cat: &'a CatalogBuffers, hero_frame: &'a wgpu::Buffer, look: &'a LookGpu, depth: &'a wgpu::TextureView) -> Option<stacks::Scalp<'a>> {
+        let (order, _) = self.ordered.as_ref()?;
+        let st = self.state.lock().unwrap();
+        let mut measured = st.active_draws.iter().filter(|d| d.measured);
+        let (Some(d), None) = (measured.next(), measured.next()) else { return None };
+        (d.ordered && st.measured_dom_slot == Some(d.hero_slot)).then(|| stacks::Scalp {
             look,
-            hero_bg,
             hero_frame,
             strands: [&self.jobs_buf, &cat.strands, &self.live_verts_buf, &self.draw_u_buf],
-            draw_bg: &cat.draw_bg,
             order,
-            ordered,
-            sections: draw.active_strands * order::SECTIONS,
-            color,
+            sections: d.active_strands * order::SECTIONS,
             depth,
-            stamps,
+            frame: st.frame_index,
         })
     }
 
