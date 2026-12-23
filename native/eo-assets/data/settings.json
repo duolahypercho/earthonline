@@ -7,7 +7,7 @@
       "id": "wall/weather",
       "master": "setting",
       "source": "derived: eo-kit appearance.rs, from the building's year, use, district and upkeep",
-      "note": "How weathered a building's walls look.",
+      "note": "How weathered a building's walls look (eo-render wall_settings.rs). Buildings built in Blender, and the far layer past 520 m, do not take it.",
       "params": {
         "wear": {"value": null, "kind": "number", "bounds": [0, 1], "unit": "share", "scopes": ["place", "world"], "note": "Dirt, run-off and chipping. 0: as built."},
         "paint_fade": {"value": null, "kind": "number", "bounds": [0, 1], "unit": "share", "scopes": ["place", "world"], "note": "Paint chalked and faded by the sun. 0: newly painted."}

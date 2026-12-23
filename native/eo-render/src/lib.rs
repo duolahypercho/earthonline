@@ -169,6 +169,7 @@ pub mod front_daylight; // the playable house's measured garden daylight (`--hou
 pub mod front_yard; // (`--front-yards`) the houses' front yards dressed: driveways, entry paths, beds, lawns
 pub mod ground_level; // (`--ground-level`) houses that meet their street: the planned fronts the yards are drawn from
 pub mod low_frontage; // (`--low-frontage-floor`) a building on two streets at different levels stands on the lower one it opens onto
+pub mod wall_settings; // `wall/weather` set in the running game, by building, place or world
 pub mod window_optics; // the playable house's traced window optics (`--house-window-optics`)
 pub mod glass_types;
 pub mod rooms;

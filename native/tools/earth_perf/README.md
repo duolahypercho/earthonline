@@ -347,6 +347,11 @@ it came from. At an object with no value of its own it cannot tell the object's 
 material, and says so. `{"settings.save":{"worktree":"/absolute/path","file":"tmp/name.json"}}`
 writes every scoped edit as one file, and `--settings-layer <file>` starts a game with it.
 
+A building's walls take `wall/weather.wear` (dirt, run-off, chipping) and
+`wall/weather.paint_fade`, 0 to 1, at `building/<id>`, a block, an area, a city or the world.
+An id is `sf-building-` and the city data's own. Buildings built in Blender and the far
+layer, past 520 m, do not take them.
+
 Window glass is a shared material, one record a kind: `material.glass/home`, `shop`, `market`,
 `office`, `office_tinted` and `office_mirror`, with `tv_a`, `tv_b`, `reflect_a`, `reflect_b`,
 `dirt` and `tint`. An edit shows in the next frame on every window of that kind, with
