@@ -42,6 +42,19 @@ class Restarts(unittest.TestCase):
             "light.lamp": {"position": [1, 3, 2], "candela": 120, "kelvin": 3000, "range": 12},
         }, revision="before")
 
+    def test_restore_waits_for_the_props_before_placing_plants(self):
+        plant = {"asset": "plant/street-oak", "position": [1, 0, 2]}
+        snap = dict(self.scene, values={"object.oak": plant})
+        loading = dict(revision="r0", values={}, plants=0, player=PLAYER)
+        ready = dict(loading, plants=12)
+        restored = dict(ready, values={"object.oak": plant})
+        replies = iter([loading, loading, ready, {"revision": "r1"}, {}, restored])
+        asked = []
+        self.host.ask = lambda name, args, timeout: (asked.append(name), next(replies))[1]
+        with patch.object(game.time, "sleep"), patch.object(hot, "ready", return_value=True):
+            self.host.restore(snap)
+        self.assertEqual(asked, ["earth_status"] * 3 + ["earth_apply", "earth_frame", "earth_status"])
+
     def launch(self, value):
         self.host.launch = value
         sync.save(self.home / "launch.json", dict(launch=value, supervised=True, sync_restart=True,
