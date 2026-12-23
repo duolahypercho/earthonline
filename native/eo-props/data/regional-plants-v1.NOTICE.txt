@@ -1,0 +1,15 @@
+regional-plants-v1.json: which plants belong where (eo-props veg_traits / veg_region).
+
+Only facts are recorded (names, shares, counts, heights, widths, leaf lengths, light need,
+persistence, climate class, coordinates); no text or image is copied. Every plant and city
+cites its `src` ids, listed under `sources` with URL, licence note and the day read (2026-12-23).
+
+- San Francisco street trees: DataSF Street Tree List (tkzw-k3nq), PDDL 1.0, through
+  sf-tree-species-v1.json (its own NOTICE). San Francisco shrubs and herbs: sf-ground-plants-v1.json.
+- Berlin shares: Berlin Senate, "Daten und Fakten: Stadtbaeume" (no licence stated on the page).
+- NC State Extension Gardener Plant Toolbox pages (no open licence).
+- Wikipedia articles and coordinates API, CC BY-SA 4.0.
+
+Limits: a region's plant membership rests on each plant's cited native range, grouped by hand;
+equal weights where no shares were read. A city's climate class stands for the land nearest it
+(a coarse stand-in for a gridded Koeppen-Geiger map).

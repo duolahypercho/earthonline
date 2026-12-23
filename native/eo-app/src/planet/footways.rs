@@ -511,6 +511,47 @@ pub(super) fn turf_survey(
     Ok(survey)
 }
 
+/// Mapped `natural=tree` nodes and `natural=tree_row` ways of the same extract, for
+/// `eo_props::veg_region`. A record outside the package frame is left out.
+#[cfg_attr(not(test), allow(dead_code))] // until --planet-trees reads it
+pub(super) fn tree_survey(bytes: &[u8], frame: LocalFrame) -> Result<eo_props::veg_region::TreeSurvey> {
+    use eo_props::veg_region::{MapTree, MapTreeRow, TreeSurvey};
+    let extract: Extract = serde_json::from_slice(bytes)?;
+    let mut nodes = BTreeMap::new();
+    let mut survey = TreeSurvey::default();
+    for e in extract.elements.iter().filter(|e| e.kind == "node") {
+        let point = Point {
+            lat: e.lat.context("tree source node latitude")?,
+            lon: e.lon.context("tree source node longitude")?,
+        };
+        ensure!(nodes.insert(e.id, point).is_none(), "duplicate OSM node {}", e.id);
+        if tag(&e.tags, "natural") == Some("tree")
+            && on_grade(&e.tags)
+            && let Ok(pos) = project(frame, point)
+        {
+            survey.trees.push(MapTree { key: e.id, pos, tags: e.tags.clone() });
+        }
+    }
+    for way in extract.elements.iter().filter(|e| e.kind == "way") {
+        if tag(&way.tags, "natural") != Some("tree_row") || !on_grade(&way.tags) {
+            continue;
+        }
+        let points: Option<Vec<Point>> = match &way.geometry {
+            Some(inline) => Some(inline.clone()),
+            None => way.nodes.iter().map(|id| nodes.get(id).copied()).collect(),
+        };
+        let line = points
+            .filter(|p| (2..=MAX_WAY_POINTS).contains(&p.len()))
+            .and_then(|p| p.into_iter().map(|p| project(frame, p).ok()).collect::<Option<Vec<_>>>());
+        if let Some(line) = line {
+            survey.rows.push(MapTreeRow { key: way.id, line, tags: way.tags.clone() });
+        }
+    }
+    survey.trees.sort_unstable_by_key(|t| t.key);
+    survey.rows.sort_unstable_by_key(|r| r.key);
+    Ok(survey)
+}
+
 fn explicit_lot(t: &Tags) -> bool {
     tag(t, "amenity") == Some("parking")
         && tag(t, "parking") == Some("surface")
@@ -1511,6 +1552,31 @@ mod tests {
     fn way(id: u64, tags: Value) -> Value {
         json!({"type":"way", "id":id, "tags":tags,
             "geometry":[{"lat":-35.278,"lon":149.1186},{"lat":-35.2781,"lon":149.1187}]})
+    }
+
+    #[test]
+    fn planet_tree_survey_reads_mapped_trees_and_rows() -> Result<()> {
+        let node = |id: u64, lat: f64, tags: Value| json!({"type":"node","id":id,"lat":lat,"lon":149.1186,"tags":tags});
+        let tree = json!({"natural":"tree","leaf_type":"broadleaved"});
+        let bytes = serde_json::to_vec(&json!({"elements": [
+            node(2, -35.2781, tree.clone()),
+            node(1, -35.278, tree.clone()),
+            node(3, -35.2782, json!({"amenity":"bench"})),
+            node(4, -35.4, tree),
+            node(5, -35.2785, json!({})),
+            {"type":"way","id":9,"nodes":[3,5],"tags":{"natural":"tree_row"}},
+        ]}))?;
+        let survey = tree_survey(&bytes, frame())?;
+        // node 4 is 13 km off, outside the frame.
+        assert_eq!(survey.trees.iter().map(|t| t.key).collect::<Vec<_>>(), [1, 2]);
+        assert!(survey.trees[0].pos[0].hypot(survey.trees[0].pos[1]) < 1e-3);
+        // 0.0001 degree of latitude south is +z, about 11.09 m.
+        assert!((survey.trees[1].pos[1] - 11.09).abs() < 0.02 && survey.trees[1].pos[0].abs() < 1e-3);
+        assert_eq!(survey.rows.len(), 1);
+        assert_eq!(survey.rows[0].line.len(), 2);
+        let catalog = eo_props::veg_region::Catalog::get();
+        assert!(catalog.plant_trees(&survey, "australia").len() > 2);
+        Ok(())
     }
 
     #[test]
