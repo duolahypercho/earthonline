@@ -114,6 +114,8 @@ pub struct Needs {
     pub door_depth_m: Option<[f64; 2]>,
     /// Whether the plan may be mirrored (default yes).
     pub mirror: Option<bool>,
+    /// The building may have more storeys over the plan's own (default no).
+    pub storeys_above: bool,
     pub openings: Vec<NeedOpening>,
     pub exits: Vec<NeedExit>,
 }
@@ -124,6 +126,15 @@ fn default_position_tolerance() -> f64 {
 
 fn default_size_tolerance() -> f64 {
     0.2
+}
+
+/// A plain door's opening: 1.0 m with its frame, 2.03 m (6 ft 8 in) high.
+fn default_exit_width() -> f64 {
+    1.0
+}
+
+fn default_exit_head() -> f64 {
+    2.03
 }
 
 /// A window the house must have.
@@ -154,6 +165,11 @@ pub struct NeedExit {
     pub at: [f64; 2],
     #[serde(default = "default_position_tolerance")]
     pub position_tolerance_m: f64,
+    /// The opening's width with its frame, and its head over the threshold.
+    #[serde(default = "default_exit_width")]
+    pub width_m: f64,
+    #[serde(default = "default_exit_head")]
+    pub head_m: f64,
     /// The plan part that is its leaf (hinge or slide); without one the wall stays whole.
     #[serde(default)]
     pub part: Option<String>,
@@ -195,6 +211,9 @@ pub struct PlanLamp {
     pub candela: f64,
     #[serde(default)]
     pub radius_m: f64,
+    /// Which way it shines, in (plan x, plan y, up) (default down).
+    #[serde(default = "down_axis")]
+    pub aim: [f64; 3],
     /// The placement or part the light comes out of.
     #[serde(default)]
     pub belongs_to: String,
@@ -214,6 +233,10 @@ pub struct Anchor {
 
 fn up_axis() -> [f64; 3] {
     [0.0, 0.0, 1.0]
+}
+
+fn down_axis() -> [f64; 3] {
+    [0.0, 0.0, -1.0]
 }
 
 fn full_turn() -> f64 {
@@ -484,6 +507,12 @@ impl HousePlan {
                 if !(finite(&x.at) && x.position_tolerance_m.is_finite() && x.position_tolerance_m >= 0.0) {
                     return fail(&x.id, "exit values are out of range");
                 }
+                if !((0.6..=6.0).contains(&x.width_m) && (1.5..=6.0).contains(&x.head_m)) {
+                    return fail(&x.id, "an exit is 0.6-6 m wide and 1.5-6 m high");
+                }
+                if x.part.as_ref().is_some_and(|id| !self.parts.iter().any(|p| p.id == *id)) {
+                    return fail(&x.id, "its leaf part does not exist");
+                }
             }
         }
         let mut area_ids = BTreeSet::new();
@@ -576,12 +605,17 @@ impl HousePlan {
         }
         Ok(())
     }
+
+    /// Whether it may stand under storeys that are not its own (`needs.storeys_above`).
+    pub fn leaves_storeys_above(&self) -> bool {
+        self.fixed && self.needs.as_ref().is_some_and(|n| n.storeys_above)
+    }
 }
 
 /// What asking for `id` offers a house of `storeys` storeys: that plan and every plan of its
-/// family, in file order.
+/// family, in file order. A `fixed` plan that says so may leave storeys above it.
 pub fn asked_plans<'a>(plans: &'a [HousePlan], id: &str, storeys: usize) -> Vec<&'a HousePlan> {
-    plans.iter().filter(|p| offers(plans, id, p) && p.storeys == storeys && p.levels.len() == storeys).collect()
+    plans.iter().filter(|p| offers(plans, id, p) && p.levels.len() == p.storeys && (p.storeys == storeys || (p.storeys < storeys && p.leaves_storeys_above()))).collect()
 }
 
 /// Whether asking for `id` offers `p`: it is that plan, or of its family.
@@ -812,19 +846,40 @@ pub struct KindFinish {
     pub base_trim_height_m: Option<f64>,
 }
 
-/// The templates, read once (empty if the file is missing or unreadable: houses keep the open plan).
+/// Every place's plan file (`public/data/<place>/house-plans.json`), by path.
+pub fn files() -> Vec<std::path::PathBuf> {
+    let Some(places) = crate::repo_root().and_then(|root| std::fs::read_dir(root.join("public/data")).ok()) else { return vec![] };
+    let mut files: Vec<_> = places.flatten().map(|d| d.path().join("house-plans.json")).filter(|p| p.is_file()).collect();
+    files.sort();
+    files
+}
+
+/// The templates of every place, read once (none if a file is unreadable: houses keep the open
+/// plan). An id met twice keeps its first plan.
 pub fn all() -> &'static [HousePlan] {
     static PLANS: OnceLock<Vec<HousePlan>> = OnceLock::new();
     PLANS.get_or_init(|| {
-        let Some(root) = crate::repo_root() else { return vec![] };
-        let path = root.join("public/data/sf/house-plans.json");
-        match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| serde_json::from_slice::<Vec<HousePlan>>(&b).map_err(|e| e.to_string())) {
-            Ok(plans) => plans.into_iter().filter(|p| p.check().map_err(|e| eprintln!("house plans: {e}; left out")).is_ok()).collect(),
-            Err(e) => {
-                eprintln!("house plans: {} unreadable ({e}); walk-in houses keep the open plan", path.display());
-                vec![]
+        let mut out: Vec<HousePlan> = vec![];
+        for path in files() {
+            match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| serde_json::from_slice::<Vec<HousePlan>>(&b).map_err(|e| e.to_string())) {
+                Ok(plans) => {
+                    for p in plans {
+                        if let Err(e) = p.check() {
+                            eprintln!("house plans: {e}; left out");
+                        } else if out.iter().any(|q| q.id == p.id) {
+                            eprintln!("house plans: {} again in {}; left out", p.id, path.display());
+                        } else {
+                            out.push(p);
+                        }
+                    }
+                }
+                Err(e) => eprintln!("house plans: {} unreadable ({e}); walk-in houses keep the open plan", path.display()),
             }
         }
+        if out.is_empty() {
+            eprintln!("house plans: none; walk-in houses keep the open plan");
+        }
+        out
     })
 }
 
@@ -933,8 +988,8 @@ mod tests {
     #[test]
     fn plans_without_the_optional_fields_load_and_are_picked_as_before() {
         let _guard = FLAG_LOCK.lock().unwrap();
-        let path = crate::repo_root().expect("root").join("public/data/sf/house-plans.json");
-        let raw: Vec<HousePlan> = serde_json::from_slice(&std::fs::read(path).expect("file")).expect("parse");
+        let read = |path| serde_json::from_slice::<Vec<HousePlan>>(&std::fs::read(path).expect("file")).expect("parse");
+        let raw: Vec<HousePlan> = files().into_iter().flat_map(read).collect();
         assert_eq!(raw.len(), all().len());
         for p in &raw {
             p.check().expect("valid");
