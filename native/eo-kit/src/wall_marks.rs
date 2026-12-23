@@ -18,6 +18,7 @@
 use crate::condition::{Condition, Knobs};
 use crate::elevation::Part;
 use crate::frame::Basis;
+use crate::js::JExt;
 use crate::mesh::Sink;
 use crate::pipeline::{DrawnMaterials, Planned, RungMesh, front_edge_index, rung_parts};
 use crate::rng::Rng;
@@ -335,6 +336,11 @@ fn walls(planned: &Planned, on: &[usize], parts: &[Part]) -> Vec<Wall> {
         .collect()
 }
 
+/// What a part is to the marks. The close-detail fittings share one kind; their meta names them.
+fn cause_kind(p: &Part) -> String {
+    p.meta.s("part").filter(|m| SPOUTS.contains(m)).unwrap_or(&p.kind).to_string()
+}
+
 /// The marks into a rung's mesh, as groups of their own (pipeline.rs, with the switch on).
 pub(crate) fn emit(planned: &Planned, rung: u32, drawn: &DrawnMaterials, out: &mut RungMesh) {
     if rung != 0 && rung != 2 {
@@ -355,9 +361,10 @@ pub(crate) fn emit(planned: &Planned, rung: u32, drawn: &DrawnMaterials, out: &m
         .parts
         .iter()
         .chain(&planned.plan.stoop_parts)
+        .chain(&planned.stripped)
         .filter_map(|p| {
             let edge = p.edge.filter(|e| on.contains(e))?;
-            (p.basis == planned.frame.edges.get(edge)?.basis).then(|| Cause { edge, kind: p.kind.clone(), s0: p.s0, s1: p.s1, y0: p.y0, y1: p.y1, w0: p.w0, w1: p.w1 })
+            (p.basis == planned.frame.edges.get(edge)?.basis).then(|| Cause { edge, kind: cause_kind(p), s0: p.s0, s1: p.s1, y0: p.y0, y1: p.y1, w0: p.w0, w1: p.w1 })
         })
         .collect();
     let all = marks(&c, &k, front, &causes, &walls(planned, &on, &planned.plan.parts));
@@ -481,6 +488,18 @@ mod tests {
         }
         assert_eq!(paint(0x808080, Tint::Times([1.0, 0.5, 0.25]), 1.0), 0x804020);
         assert_eq!(paint(0x808080, Tint::Times([0.5; 3]), 0.5), 0x606060);
-        assert_eq!(paint(0xffffff, Tint::Times([1.1; 3]), 1.0), 0xe6e6e6, "no room above white: darker");
+        assert_eq!(paint(0xffffff, Tint::Times([1.25; 3]), 1.0), 0xbfbfbf, "no room above white: darker");
+    }
+
+    #[test]
+    fn a_vent_the_plan_calls_a_fitting_is_still_a_cause() {
+        let b = Basis { origin: [0.0, 0.0], u: [1.0, 0.0], n: [0.0, 1.0] };
+        let mut plan = crate::elevation::Plan::empty();
+        for part in ["dryer-vent", "porch-lamp"] {
+            let args = crate::elevation::PartArgs::new("dentil", "wall", 5.0, 5.16, 0.4, 0.56, 0.0, 0.09);
+            plan.add_box(&b, args.meta(serde_json::json!({ "part": part })));
+        }
+        let kinds: Vec<String> = plan.parts.iter().map(cause_kind).collect();
+        assert_eq!(kinds, ["dryer-vent", "dentil"]);
     }
 }

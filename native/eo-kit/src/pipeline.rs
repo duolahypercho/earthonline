@@ -213,6 +213,9 @@ pub struct Planned {
     /// The spec the archetype module wrote (before the factory's passes).
     pub spec: J,
     pub plan: Plan,
+    /// Parts taken out of `plan` for a cook, because an item stands in for them. What they
+    /// cause on the wall (`--wall-condition`) stays.
+    pub stripped: Vec<Part>,
 }
 
 static ROW_FRONT_FLOOR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
@@ -674,7 +677,7 @@ pub fn plan_building(rec: &LoadedRecord, world: &KitWorld, self_id: u32, base_y:
     mark_lot_line_walls(&mut frame, Some(&world.occlusion), self_id, c.height);
     if let Some(site) = &rec.pcg {
         let (spec, plan) = site.elevation(&c, &frame, base_y, &world.occlusion, self_id)?;
-        return Some(Planned { classified: c, frame, front, street_returns, spec, plan });
+        return Some(Planned { classified: c, frame, front, street_returns, spec, plan, stripped: vec![] });
     }
     // planArchetypeWithLotLines
     let spec0 = archetypes::spec_for(c.archetype, &c, &frame);
@@ -735,7 +738,7 @@ pub fn plan_building(rec: &LoadedRecord, world: &KitWorld, self_id: u32, base_y:
     if let Some(infill) = city_infill {
         infill.record(&mut plan);
     }
-    Some(Planned { classified: c, frame, front, street_returns, spec: spec0, plan })
+    Some(Planned { classified: c, frame, front, street_returns, spec: spec0, plan, stripped: vec![] })
 }
 
 // ---------------------------------------------------------------------------
