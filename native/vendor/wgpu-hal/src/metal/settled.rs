@@ -25,7 +25,9 @@
 //!   The first has the whole numbers that have held for a moment (switches, counts, modes).
 //!   A second one, some time later, also has every other value that has held for longer and
 //!   changed a few times at most since the start (a scene change, not a camera or a clock).
-//!   If one of those does change, the first still fits.
+//!   If one of those does change, the first still fits;
+//! - what a variant that was in use for a while relied on is kept for the next run, which has it
+//!   built before any other (`settled/memory.rs`).
 //!
 //! Vertex stages keep their uniforms: positions stay the same bits in every pass.
 
@@ -47,6 +49,10 @@ use std::{
     },
     time::Instant,
 };
+
+mod memory;
+pub use memory::remember_settled_uniforms;
+use memory::Words;
 
 /// Builder threads (0: off, nothing is tracked and no pipeline keeps its descriptor).
 static THREADS: AtomicU32 = AtomicU32::new(0);
@@ -80,6 +86,13 @@ const LEFT_MS: u32 = 600_000;
 /// Variants kept a pipeline (the one used longest ago leaves first), and the most ever built.
 const KEEP: usize = 6;
 const MOST: u32 = 16;
+/// Milliseconds a pipeline in use waits for the buffers to hold a list of an earlier run before it
+/// asks for a variant of what has settled in this one.
+const PATIENCE_MS: u32 = 30_000;
+/// Milliseconds after which more is looked for to build in than an earlier run had.
+const AGAIN_MS: u32 = 45_000;
+/// Pipelines whose variants are built before the others: parts of their labels, the first ones first.
+static FIRST: StdMutex<&'static [&'static str]> = StdMutex::new(&[]);
 
 /// Build the settled values of uniform buffers into the pipelines, on `threads` threads (0: off).
 /// Only buffers and pipelines made after this call take part.
@@ -99,6 +112,12 @@ pub fn settle_uniforms_after(hold_ms: u32, still_ms: u32, uses: u32) {
     HOLD_MS.store(hold_ms, Ordering::Relaxed);
     STILL_MS.store(still_ms, Ordering::Relaxed);
     MISSES.store(uses, Ordering::Relaxed);
+}
+
+/// Pipelines whose labels have one of these parts get their variants before the others, those with
+/// the first part first of all.
+pub fn settle_uniforms_first(labels: &'static [&'static str]) {
+    *FIRST.lock().unwrap_or_else(|e| e.into_inner()) = labels;
 }
 
 fn on() -> bool {
@@ -125,6 +144,8 @@ counters!(
     pipelines,
     /// Variants built.
     variants,
+    /// Those of them that an earlier run had in use.
+    remembered,
     /// Tries that found nothing settled to build in.
     bare,
     /// Variants that failed to build (the pipeline keeps its uniforms).
@@ -175,6 +196,17 @@ struct Held {
     words: Vec<Word>,
     /// The values that variants rely on, by word.
     wanted: HashMap<u32, Vec<u32>>,
+}
+
+impl Held {
+    /// Whether these words have these values, and may be relied on.
+    fn has(&self, words: &[(u32, u32)]) -> bool {
+        words.iter().all(|&(at, bits)| {
+            self.words
+                .get(at as usize)
+                .is_some_and(|w| w.known && !w.late && w.bits == bits)
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -428,9 +460,7 @@ impl Reliance {
         let held = self.block.held.lock();
         // (the version cannot move while the lock is held)
         let version = u64::from(self.block.version.load(Ordering::Acquire));
-        let same = self.words.iter().all(|&(at, bits)| {
-            held.words.get(at as usize).is_some_and(|w| w.known && !w.late && w.bits == bits)
-        });
+        let same = held.has(&self.words);
         self.seen.store(version << 1 | u64::from(same), Ordering::Relaxed);
         same
     }
@@ -474,6 +504,7 @@ pub(super) struct Taken(Vec<Arc<[Reliance]>>);
 #[derive(Debug)]
 pub(super) struct Variant<P> {
     relies: Arc<[Reliance]>,
+    uses: AtomicU32,
     pub(super) pipeline: P,
 }
 
@@ -575,6 +606,12 @@ struct Inner<P> {
     bare: u32,
     /// When a variant with more values can be built, though one fits.
     again: Option<u32>,
+    /// What variants of earlier runs had built in and none has here yet (`None`: not looked up).
+    known: Option<Vec<Arc<Words>>>,
+    /// The one of them that is built next.
+    next: Option<Arc<Words>>,
+    /// When it was first used without a variant.
+    since: Option<u32>,
 }
 
 impl<K: Kind> fmt::Debug for Twins<K> {
@@ -635,6 +672,9 @@ impl<K: Kind> Twins<K> {
                 built: 0,
                 bare: 0,
                 again: None,
+                known: None,
+                next: None,
+                since: None,
             }),
         }))
     }
@@ -659,10 +699,19 @@ impl<K: Kind> Twins<K> {
                 inner.variants[..=i].rotate_right(1);
             }
             add(&count::uses_settled, 1);
-            if inner.again.is_some_and(|at| now_ms() >= at) {
+            let again = inner.again.is_some_and(|at| now_ms() >= at);
+            if again {
                 inner.again = None;
-                drop(inner);
-                self.ask();
+            }
+            drop(inner);
+            if again {
+                self.ask(false);
+            }
+            if variant.uses.fetch_add(1, Ordering::Relaxed) + 1 == memory::worth() {
+                let words = variant.relies.iter().map(|r| (r.slot, r.words.clone())).collect();
+                if memory::keep(self.from.label(), words) {
+                    write_memory();
+                }
             }
             return Some(variant);
         }
@@ -671,28 +720,53 @@ impl<K: Kind> Twins<K> {
             return None;
         }
         groups.note(&mut inner.bound);
+        let now = now_ms();
+        let known = inner
+            .known
+            .get_or_insert_with(|| memory::lists(self.from.label()));
+        if let Some(i) = known.iter().position(|words| groups.have(words)) {
+            inner.next = Some(known.remove(i));
+            drop(inner);
+            self.ask(true);
+            return None;
+        }
+        let waits = !known.is_empty();
+        let since = *inner.since.get_or_insert(now);
         drop(inner);
+        if waits && now.wrapping_sub(since) < PATIENCE_MS {
+            return None;
+        }
         if self.misses.fetch_add(1, Ordering::Relaxed) + 1 >= MISSES.load(Ordering::Relaxed)
-            && now_ms() >= self.not_before.load(Ordering::Relaxed)
+            && now >= self.not_before.load(Ordering::Relaxed)
         {
-            self.ask();
+            self.ask(false);
         }
         None
     }
 
-    /// Have a variant built, unless one is under way or enough were.
-    fn ask(self: &Arc<Self>) {
+    /// Have a variant built, unless one is under way or enough were; `soon`: before those that
+    /// are not from an earlier run.
+    fn ask(self: &Arc<Self>, soon: bool) {
         let order = Ordering::Relaxed;
-        if self.state.compare_exchange(FRESH, ASKED, order, order).is_ok() {
-            ask(self.weight(), K::job(Arc::downgrade(self)));
+        if self
+            .state
+            .compare_exchange(FRESH, ASKED, order, order)
+            .is_ok()
+        {
+            ask(
+                (soon, self.rank(), self.weight()),
+                K::job(Arc::downgrade(self)),
+            );
         }
     }
 
     /// Build a variant for the blocks bound so far, if there is something settled to build in.
     fn build(&self) {
         let start = Instant::now();
-        let next = match self.make() {
+        let from = self.inner.lock().next.take();
+        let next = match self.make(from.as_deref()) {
             Ok(Some((variant, more))) => {
+                add(&count::remembered, from.is_some().into());
                 let mut inner = self.inner.lock();
                 inner.again = more;
                 if log() {
@@ -703,8 +777,9 @@ impl<K: Kind> Twins<K> {
                         .collect();
                     let turns = inner.bound.iter().filter(|(_, b)| b.is_none()).count();
                     std::eprintln!(
-                        "settled: {:?} number {}: words {}; {turns} bindings in turns; {} ms",
-                        self.from.label(), inner.built + 1, words.join(", "), start.elapsed().as_millis()
+                        "settled: {:?} number {}{}: words {}; {turns} bindings in turns; {} ms, at {} ms",
+                        self.from.label(), inner.built + 1, if from.is_some() { " from an earlier run" } else { "" },
+                        words.join(", "), start.elapsed().as_millis(), now_ms()
                     );
                 }
                 inner.variants.insert(0, Arc::new(variant));
@@ -742,8 +817,10 @@ impl<K: Kind> Twins<K> {
         self.state.store(if next.is_some() { FRESH } else { DONE }, Ordering::Relaxed);
     }
 
-    /// A variant of what is settled now, and when one with more values can be built.
-    fn make(&self) -> Result<Option<(Variant<K::Built>, Option<u32>)>, String> {
+    /// A variant of what is settled now, or of the words `known`, and when one with more values
+    /// can be built.
+    #[expect(clippy::type_complexity)]
+    fn make(&self, known: Option<&Words>) -> Result<Option<(Variant<K::Built>, Option<u32>)>, String> {
         let Some((stage, s)) = self.from.stage() else { return Ok(None) };
         let super::ShaderModuleSource::Naga(shader) = &*s.module.source else { return Ok(None) };
         let bound: HashMap<Slot, Arc<Block>> = {
@@ -752,22 +829,34 @@ impl<K: Kind> Twins<K> {
         };
         let now = now_ms();
         let mut more = None;
-        let values = bound
-            .iter()
-            .map(|(slot, block)| {
-                let (values, later) = block.settled(now);
-                more = more.max(later);
-                (*slot, values)
-            })
-            .collect();
+        let values = match known {
+            Some(known) => {
+                more = Some(now.saturating_add(AGAIN_MS));
+                known
+                    .iter()
+                    .filter(|(slot, _)| bound.contains_key(slot))
+                    .map(by_index)
+                    .collect()
+            }
+            None => bound
+                .iter()
+                .map(|(slot, block)| {
+                    let (values, later) = block.settled(now);
+                    more = more.max(later);
+                    (*slot, values)
+                })
+                .collect(),
+        };
         let Some(baked) = bake(shader, stage, s.entry_point, s.constants, &values)? else {
             return Ok(None);
         };
-        // (what else is settled now, this stage may not read)
+        // One that fits now and has about as much built in is there: a few words more are not worth
+        // a minute of the compiler. (What else is settled now, this stage may not read.)
+        let words: usize = baked.words.iter().map(|(_, words)| words.len()).sum();
         let there = self.inner.lock().variants.iter().any(|v| {
-            v.relies.len() == baked.words.len()
-                && v.relies.iter().zip(&baked.words).all(|(r, (slot, words))| {
-                    r.slot == *slot && r.words == *words && Arc::ptr_eq(&r.block, &bound[slot])
+            v.words() * 10 >= words * 9
+                && v.relies.iter().all(|r| {
+                    bound.get(&r.slot).is_some_and(|b| Arc::ptr_eq(b, &r.block)) && r.holds()
                 })
         });
         if there {
@@ -787,7 +876,13 @@ impl<K: Kind> Twins<K> {
             // (never compared yet)
             relies.push(Reliance { slot, block, words, seen: AtomicU64::new(u64::MAX) });
         }
-        Ok(Some((Variant { relies: relies.into(), pipeline }, more)))
+        Ok(Some((Variant { relies: relies.into(), uses: AtomicU32::new(0), pipeline }, more)))
+    }
+
+    /// Its place among those to be built first ([`settle_uniforms_first`]), the first the highest.
+    fn rank(&self) -> usize {
+        let first = *FIRST.lock().unwrap_or_else(|e| e.into_inner());
+        first.iter().position(|part| self.from.label().contains(part)).map_or(0, |i| first.len() - i)
     }
 
     /// Size of the module it is made from: the larger, the sooner it is built.
@@ -797,6 +892,16 @@ impl<K: Kind> Twins<K> {
         shader.module.functions.iter().map(|(_, f)| f.expressions.len()).sum::<usize>()
             + shader.module.entry_points.iter().map(|e| e.function.expressions.len()).sum::<usize>()
     }
+}
+
+/// A binding's words as [`Block::settled`] gives them.
+fn by_index((slot, words): &(Slot, Vec<(u32, u32)>)) -> (Slot, Vec<Option<u32>>) {
+    let count = words.iter().map(|(at, _)| *at as usize + 1).max().unwrap_or(0);
+    let mut values = alloc::vec![None; count];
+    for &(at, bits) in words {
+        values[at as usize] = Some(bits);
+    }
+    (*slot, values)
 }
 
 impl super::ShaderModule {
@@ -810,10 +915,11 @@ impl super::ShaderModule {
     }
 }
 
-/// A pipeline to build a variant of, if it still exists by then.
+/// A pipeline to build a variant of, if it still exists by then, or the lists to write.
 pub(super) enum Job {
     Render(Weak<Twins<OwnedRenderPipelineDescriptor>>),
     Compute(Weak<Twins<OwnedComputePipelineDescriptor>>),
+    Write,
 }
 
 impl Job {
@@ -821,14 +927,33 @@ impl Job {
         match self {
             Self::Render(t) => t.upgrade().map(|t| t.build()),
             Self::Compute(t) => t.upgrade().map(|t| t.build()),
+            Self::Write => {
+                WRITES.store(false, Ordering::Release);
+                if let Err(e) = memory::write() {
+                    log::warn!("settled uniforms: {e}");
+                }
+                None
+            }
         };
     }
 }
 
-/// Jobs by weight, and the signal that one came.
-static JOBS: (StdMutex<Vec<(usize, Job)>>, Condvar) = (StdMutex::new(Vec::new()), Condvar::new());
+/// A builder writes the lists, or will.
+static WRITES: AtomicBool = AtomicBool::new(false);
 
-fn ask(weight: usize, job: Job) {
+fn write_memory() {
+    if !WRITES.swap(true, Ordering::AcqRel) {
+        ask((true, usize::MAX, 0), Job::Write);
+    }
+}
+
+/// What makes a job come before others: of an earlier run, rank, size.
+type Weight = (bool, usize, usize);
+
+/// Jobs by weight, and the signal that one came.
+static JOBS: (StdMutex<Vec<(Weight, Job)>>, Condvar) = (StdMutex::new(Vec::new()), Condvar::new());
+
+fn ask(weight: Weight, job: Job) {
     static STARTED: OnceLock<()> = OnceLock::new();
     STARTED.get_or_init(|| {
         for i in 0..THREADS.load(Ordering::Relaxed).max(1) {
@@ -868,6 +993,15 @@ fn builder() {
 pub(super) struct Groups([Option<Arc<[Uniform]>>; 8]);
 
 impl Groups {
+    /// Whether the buffers bound now hold these words.
+    fn have(&self, words: &Words) -> bool {
+        words.iter().all(|((group, binding), list)| {
+            let uniforms = self.0.get(*group as usize).and_then(|g| g.as_ref());
+            let bound = uniforms.and_then(|g| g.iter().find(|(b, _)| b == binding));
+            bound.is_some_and(|(_, block)| block.held.lock().has(list))
+        })
+    }
+
     fn holds(&self, (group, binding): Slot, block: &Arc<Block>) -> bool {
         self.0
             .get(group as usize)

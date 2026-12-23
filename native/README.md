@@ -2185,6 +2185,9 @@ affect the numbers.
   once they have not changed for 20 seconds since the start. It works in the
   vendored `wgpu-hal`. The vertex stages stay as they are, so the geometry is
   the same; colours can differ by the rounding of constant arithmetic.
+  What the pipelines in use had built in is kept in
+  `native/cache/settled-uniforms.txt`, and the next start builds those first.
+  Deleting the file is safe: the values settle again as in a first run.
   `--no-settled-uniforms` (default) builds none.
 
 * `--pcg-city-infill` adds upper-floor window bays to exposed blank
@@ -2620,7 +2623,7 @@ online, and crate-level kill switches.
 | City by material (opt-in) | `--city-bins` draws the opaque city in two steps: first its depth and which face each pixel shows, then each face with a shader made for its material, so a pixel runs only its own surface's code and keeps less in memory. The picture stays the same. It needs `--city-depth-first`, the city's classes, a traced G-buffer, occlusion culling, one sample per pixel and, with virtual textures, `--vt-visible-feedback`; without them, and until its first shaders are built, the city is drawn by class. `--no-city-bins` turns it off. |
 | Merge caster passes (opt-in) | `--merge-caster-passes` draws the agents' and props' casters at the end of the city's pass for each sun cascade, not in two more passes that load and store the layer again. The draws, their order and the picture stay the same. `--no-merge-caster-passes` (default) keeps three passes a cascade. |
 | Draw argument check | `--indirect-validation` (default) has wgpu copy and check the arguments of every indirect draw before its pass. The copies share buffers, so Metal runs those passes one after another. `--no-indirect-validation` draws from the renderer's own arguments, which are ranges checked at upload; `EO_CHECK_INDIRECT=1` looks at every one of them as it is drawn. The picture stays the same. |
-| Settings built into the shaders (opt-in) | `--settled-uniforms` builds a second pipeline with the uniform values that hold still written in as constants, and draws with it only while they still hold. The first pipeline stays for every other moment. It costs worker thread time after the start and after a setting changes, and the memory of the second pipelines. `--no-settled-uniforms` (default) keeps one pipeline a shader. |
+| Settings built into the shaders (opt-in) | `--settled-uniforms` builds a second pipeline with the uniform values that hold still written in as constants, and draws with it only while they still hold. The first pipeline stays for every other moment. It costs worker thread time after the start and after a setting changes, and the memory of the second pipelines. A later start begins with the values of the last one (`settled-uniforms.txt` in the native cache). `--no-settled-uniforms` (default) keeps one pipeline a shader. |
 | Lawn depth first (opt-in) | `--lawn-depth-first` draws the 3D grass blades' depth before their colour, so hidden blades are not lit. The picture stays the same. `--no-lawn-depth-first` (default) restores the single draw. |
 | Far surfaces last (opt-in) | `--rest-far-last` draws the far layer and the far trees after the near props and ground cover in the pass after the lighting composite, so what those cover is not lit. It can differ only where two surfaces meet at exactly one depth. `--no-rest-far-last` (default) restores the order. |
 | Street asphalt grain (opt-in) | `--street-asphalt-detail` selects the shared worn-asphalt grain for the 4K street base and its repairs. It requires `--asphalt-cracks`, `--detail-layer` and the 4K street base. The underlying scan and virtual page requests stay the same. `--no-street-asphalt-detail` restores the prior detail selection. |

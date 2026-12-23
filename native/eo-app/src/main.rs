@@ -3191,6 +3191,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     #[cfg(test)]
     let _build_guard = WORLD_BUILD.lock().unwrap_or_else(|error| error.into_inner());
     eo_render::configure_gltf_map_cache(if args.no_pbr_maps_cache { None } else { cache_dir(args) });
+    eo_render::settled_uniforms::remember(cache_dir(args));
     // street props v2 (`--no-street-props-v2`): before anything reads the props manifest.
     eo_props::props_v2::set_street_props_v2(args.props && args.props2.street_v2);
     // wall-mounted electric utility meters (`--no-wall-meter-model`): before prop library & furniture build.

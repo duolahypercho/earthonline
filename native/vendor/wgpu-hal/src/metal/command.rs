@@ -1421,7 +1421,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
             {
                 descriptor.setTileWidth(16);
                 descriptor.setTileHeight(16);
-                super::SMALL_TILE_PASSES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                super::SMALL_TILE_PASSES.fetch_add(1, atomic::Ordering::Relaxed);
             }
             let raw = self.raw_cmd_buf.as_ref().unwrap();
             let encoder = raw.renderCommandEncoderWithDescriptor(&descriptor).unwrap();

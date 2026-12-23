@@ -1282,8 +1282,8 @@ fn loop_guards_kept(mut checks: wgt::ShaderRuntimeChecks) -> wgt::ShaderRuntimeC
 }
 pub use pipeline_reuse::{pipeline_reuse, pipeline_reuse_kept, set_pipeline_reuse};
 pub use settled::{
-    set_settled_uniforms, settle_uniforms_after, settled_uniforms, use_settled_uniforms,
-    SettledUniforms,
+    remember_settled_uniforms, set_settled_uniforms, settle_uniforms_after, settle_uniforms_first,
+    settled_uniforms, use_settled_uniforms, SettledUniforms,
 };
 pub use structure_order::{order_acceleration_structures, trace_in_turn};
 pub use indirect_check::{indirect_check_counts, set_indirect_check, IndirectCounts};
