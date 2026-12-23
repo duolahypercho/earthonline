@@ -560,6 +560,9 @@ pub(in super::super) struct TreeBlocks {
     buildings: Vec<Area>,
     roads: Vec<Area>,
     stalls: Vec<Area>,
+    /// Closed `natural=water` and `waterway=riverbank` ways. Water mapped only as a
+    /// relation or a coastline excludes nothing.
+    water: Vec<Area>,
     /// A centreline segment and half its mapped width.
     strips: Vec<([f64; 2], [f64; 2], f64)>,
 }
@@ -602,6 +605,7 @@ pub(in super::super) enum Blocked {
     Building,
     Carriageway,
     ParkingStall,
+    Water,
 }
 
 impl TreeBlocks {
@@ -617,6 +621,8 @@ impl TreeBlocks {
             Some(Blocked::Carriageway)
         } else if self.stalls.iter().any(|a| a.holds(p)) {
             Some(Blocked::ParkingStall)
+        } else if self.water.iter().any(|a| a.holds(p)) {
+            Some(Blocked::Water)
         } else {
             None
         }
@@ -665,7 +671,9 @@ pub(in super::super) fn tree_blocks(bytes: &[u8], frame: LocalFrame) -> Result<T
             continue;
         };
         let closed = line.len() >= 4 && line.first() == line.last();
-        if closed && tag(&way.tags, "amenity") == Some("parking_space") {
+        if closed && (tag(&way.tags, "natural") == Some("water") || tag(&way.tags, "waterway") == Some("riverbank")) {
+            blocks.water.push(Area::new(vec![line]));
+        } else if closed && tag(&way.tags, "amenity") == Some("parking_space") {
             blocks.stalls.push(Area::new(vec![line]));
         } else if closed && tag(&way.tags, "area:highway").is_some_and(driven) {
             blocks.roads.push(Area::new(vec![line]));

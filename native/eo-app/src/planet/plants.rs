@@ -41,7 +41,7 @@ impl Plants {
         let city = catalog.place(at.lat(), at.lon()).context("no plant list for this place")?;
         let survey = osm::tree_survey(bytes, frame)?;
         let blocks: TreeBlocks = osm::tree_blocks(bytes, frame)?;
-        let (mut building, mut carriageway, mut stall, mut not_drawn) = (0u32, 0u32, 0u32, 0u32);
+        let (mut building, mut carriageway, mut stall, mut water, mut not_drawn) = (0u32, 0u32, 0u32, 0u32, 0u32);
         let mut steps = BTreeMap::new();
         let mut trees = Vec::new();
         for t in veg_stand_in::planted(catalog, &survey, &city.region) {
@@ -49,6 +49,7 @@ impl Plants {
                 Some(Blocked::Building) => building += 1,
                 Some(Blocked::Carriageway) => carriageway += 1,
                 Some(Blocked::ParkingStall) => stall += 1,
+                Some(Blocked::Water) => water += 1,
                 None => {
                     let s = &t.stand_in;
                     let Some(street) = s.street.clone() else {
@@ -79,6 +80,7 @@ impl Plants {
             "in_a_building": building,
             "in_a_carriageway": carriageway,
             "in_a_parking_stall": stall,
+            "in_water": water,
             "no_model": not_drawn,
             "model_found_by": steps,
         });
@@ -87,20 +89,13 @@ impl Plants {
     }
 
     /// Stand each tree on `ground` (the surface height in metres at a place,
-    /// None off the resident tiles), dropping those at or below still water.
-    fn stand(&self, frame: LocalFrame, water_m: f64, mut ground: impl FnMut(GeoPos) -> Option<f64>) -> (Vec<Plant>, serde_json::Value) {
-        let (mut off_ground, mut in_water) = (0u32, 0u32);
+    /// None off the resident tiles). Height alone says nothing about water: much
+    /// dry land lies below the datum.
+    fn stand(&self, frame: LocalFrame, mut ground: impl FnMut(GeoPos) -> Option<f64>) -> (Vec<Plant>, serde_json::Value) {
+        let mut off_ground = 0u32;
         let mut out = Vec::with_capacity(self.trees.len());
         for t in &self.trees {
-            let Some(h) = ground(t.survey) else {
-                off_ground += 1;
-                continue;
-            };
-            if h <= water_m + 0.01 {
-                in_water += 1;
-                continue;
-            }
-            let Some(foot) = GeoPos::new(t.survey.lat(), t.survey.lon(), h) else {
+            let Some(foot) = ground(t.survey).and_then(|h| GeoPos::new(t.survey.lat(), t.survey.lon(), h)) else {
                 off_ground += 1;
                 continue;
             };
@@ -109,15 +104,12 @@ impl Plants {
         }
         let mut report = self.report.clone();
         report["no_resident_ground"] = json!(off_ground);
-        report["in_water"] = json!(in_water);
         (out, report)
     }
 
     /// On the same surface the walk island and the drawn ground use.
     pub(super) fn place(&self, stream: &Stream, frame: LocalFrame) -> (Vec<Plant>, serde_json::Value) {
-        self.stand(frame, stream.store().geoid_m(), |p| {
-            stream.detail_surface(p).and_then(Ecef::geodetic).map(|p| p.height())
-        })
+        self.stand(frame, |p| stream.detail_surface(p).and_then(Ecef::geodetic).map(|p| p.height()))
     }
 }
 

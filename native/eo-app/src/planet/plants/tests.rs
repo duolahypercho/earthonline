@@ -28,9 +28,10 @@ fn extract(lat: f64, lon: f64, species: &str) -> (Vec<u8>, LocalFrame) {
     add(&mut elements, &mut node, &[[-40., 20.], [40., 20.]], false, json!({"highway":"residential","width":"8"}));
     add(&mut elements, &mut node, &square(30., -30., 5.), true, json!({"area:highway":"primary"}));
     add(&mut elements, &mut node, &square(-30., -30., 3.), true, json!({"amenity":"parking_space"}));
-    // inside: building, road strip, road outline, stall. outside: three.
+    add(&mut elements, &mut node, &square(-30., 0., 4.), true, json!({"natural":"water"}));
+    // inside: building, road strip, road outline, stall, water. outside: three.
     let tree = json!({"natural":"tree","species":species});
-    for [x, z] in [[1., 1.], [0., 22.], [30., -30.], [-30., -30.], [12., 0.], [0., 27.], [-20., -10.]] {
+    for [x, z] in [[1., 1.], [0., 22.], [30., -30.], [-30., -30.], [-30., 0.], [12., 0.], [0., 27.], [-20., -10.]] {
         node(&mut elements, x, z, tree.clone());
     }
     elements.extend(ways);
@@ -48,9 +49,10 @@ fn planet_trees_stand_at_their_place_and_outside_buildings_and_roads() -> Result
         let plants = Plants::read(&bytes, frame)?;
         // the cut's frame is elsewhere and the ground is 100 m up.
         let cut = LocalFrame::at(GeoPos::new(lat + 0.002, lon - 0.003, 0.).unwrap());
-        let (placed, report) = plants.stand(cut, 0., |_| Some(100.));
+        let (placed, report) = plants.stand(cut, |_| Some(100.));
         assert_eq!(report["region"], region);
-        assert_eq!(report["mapped_trees"], 7);
+        assert_eq!(report["mapped_trees"], 8);
+        assert_eq!(report["in_water"], 1);
         assert_eq!(
             (&report["in_a_building"], &report["in_a_carriageway"], &report["in_a_parking_stall"]),
             (&json!(1), &json!(2), &json!(1)),
@@ -66,9 +68,12 @@ fn planet_trees_stand_at_their_place_and_outside_buildings_and_roads() -> Result
             let [sx, _, sz] = frame.local(GeoPos::new(at.lat(), at.lon(), 0.).unwrap().ecef());
             assert!((sx - x).hypot(sz - z) < 0.01, "{sx} {sz} for {x} {z}");
         }
-        // under water, and off the resident tiles.
-        assert_eq!(plants.stand(cut, 0., |_| Some(0.)).1["in_water"], 3);
-        assert_eq!(plants.stand(cut, 0., |_| None).1["no_resident_ground"], 3);
+        // dry land at and below the datum keeps its trees; off the resident tiles none stand.
+        for h in [0., -4.] {
+            let (low, report) = plants.stand(cut, |_| Some(h));
+            assert_eq!((low.len(), &report["in_water"]), (3, &json!(1)), "ground at {h} m");
+        }
+        assert_eq!(plants.stand(cut, |_| None).1["no_resident_ground"], 3);
     }
     Ok(())
 }

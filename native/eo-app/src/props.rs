@@ -1218,11 +1218,61 @@ struct TiLoad {
     exact: HashSet<eo_render::hlod_trees::PatchKey>,
 }
 
+/// A thing a worker builds only once it is first needed.
+struct OnDemand<T> {
+    /// Some until asked; dropped unasked, the worker ends.
+    ask: Option<std::sync::mpsc::Sender<()>>,
+    built: Receiver<T>,
+}
+
+impl<T> OnDemand<T> {
+    /// With the worker's ends: it waits for the ask, then sends what it built.
+    fn new() -> (Self, Receiver<()>, std::sync::mpsc::Sender<T>) {
+        let (ask, asked) = std::sync::mpsc::channel();
+        let (send, built) = std::sync::mpsc::channel();
+        (Self { ask: Some(ask), built }, asked, send)
+    }
+
+    /// Once a frame. The outer Some is the end: what was built, or None if the worker could not.
+    fn poll(&mut self, needed: bool) -> Option<Option<T>> {
+        if needed && let Some(ask) = self.ask.take() {
+            let _ = ask.send(());
+        }
+        if self.ask.is_some() {
+            return None;
+        }
+        match self.built.try_recv() {
+            Ok(built) => Some(Some(built)),
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(None),
+        }
+    }
+
+    fn building(&self) -> bool {
+        self.ask.is_none()
+    }
+}
+
+#[test]
+fn planet_trees_instances_are_built_only_once_a_cut_has_trees() {
+    let (mut plants, asked, send) = OnDemand::<u32>::new();
+    assert_eq!(plants.poll(false), None);
+    assert!(asked.try_recv().is_err() && !plants.building(), "nothing is asked of the worker");
+    assert_eq!(plants.poll(true), None);
+    assert!(asked.try_recv().is_ok() && plants.building());
+    send.send(7).unwrap();
+    assert_eq!(plants.poll(false), Some(Some(7)));
+    drop(send);
+    assert_eq!(plants.poll(false), Some(None));
+}
+
 pub struct PropsRuntime {
     pub on: bool,
+    /// (`--planet-trees`) the regional view's instances, after the city's.
+    planet_plants: Option<OnDemand<eo_render::planet::PlantLibrary>>,
     rx: Option<Receiver<Result<Loaded, String>>>,
     #[allow(clippy::type_complexity)]
-    gpu_rx: Option<Receiver<Result<(eo_render::props::PropsGpu, Arc<PropsWorld>, Arc<eo_sim::native::NativeSource>, LibFacts, Option<eo_render::planet::PlantLibrary>), String>>>,
+    gpu_rx: Option<Receiver<Result<(eo_render::props::PropsGpu, Arc<PropsWorld>, Arc<eo_sim::native::NativeSource>, LibFacts), String>>>,
     p2: Props2Args,
     fig_bricks: bool,
     wire_alloc: eo_render::kit::RangeAlloc,
@@ -1320,6 +1370,7 @@ impl PropsRuntime {
             on: args.props,
             rx: None,
             gpu_rx: None,
+            planet_plants: None,
             p2: args.props2,
             fig_bricks: fig::requested(args, crate::last_switch),
             wire_alloc: eo_render::kit::RangeAlloc::new(WIRE_CAPACITY),
@@ -2014,6 +2065,8 @@ impl PropsRuntime {
                 && self.veg_epoch == veg_epoch()
                 && self.slots.values().all(|s| matches!(s, Slot::Resident { .. }))
                 && self.rings.iter().all(|r| r.outbox.is_empty() && r.pending.lock().unwrap().is_empty() && r.slots.values().all(|s| matches!(s, Slot::Resident { .. })))
+                // (`--planet-trees`) a regional library that was asked for has arrived
+                && self.planet_plants.as_ref().is_none_or(|p| !p.building())
                 // (`--tree-impostors`) the far trees' impostors up and their estimates and patches written
                 && self.ti.as_ref().is_none_or(|t| t.supplied && t.estimated && t.drawn)
                 && self.ti_waiting.is_empty()
@@ -2127,6 +2180,14 @@ impl PropsRuntime {
         if !self.on {
             return;
         }
+        if let Some(wait) = &mut self.planet_plants
+            && let Some(built) = wait.poll(renderer.planet_scene().is_some_and(|s| !s.plants().is_empty()))
+        {
+            self.planet_plants = None;
+            if let Some(plants) = built {
+                renderer.attach_planet_plants(plants);
+            }
+        }
         if let Some(rx) = &self.rx {
             if let Some(r) = Self::load_result(rx, "props loader") {
                 self.rx = None;
@@ -2136,7 +2197,11 @@ impl PropsRuntime {
                         // built on a thread of its own, never on this one.
                         let init = renderer.props_init(ctx);
                         // (`--planet-trees`) the regional view's instances over this same library.
-                        let plant_init = eo_render::planet::trees_wanted().then(|| renderer.props_init(ctx));
+                        let plant_build = eo_render::planet::trees_wanted().then(|| {
+                            let (wait, asked, send) = OnDemand::new();
+                            self.planet_plants = Some(wait);
+                            (renderer.props_init(ctx), asked, send)
+                        });
                         let (tx, rx) = std::sync::mpsc::channel();
                         let Loaded { world, mut lib, source, mut facts, wire_look, boats, fences, ti } = l;
                         let prop_options = self.p2;
@@ -2160,18 +2225,24 @@ impl PropsRuntime {
                                     facts.fig = fig::admit(&world, &mut lib, prop_options, &init.device.limits(), fig_bricks);
                                 }
                                 let r = eo_render::pipeline_threads::defer(|| eo_render::props::PropsGpu::new(&init, &lib)).map_err(|e| format!("{e:#}"));
-                                let plants = plant_init.and_then(|i| eo_render::pipeline_threads::defer(|| eo_render::planet::PlantLibrary::new(&i, &lib))
-                                    .map_err(|e| eprintln!("planet trees: no regional instances ({e:#})"))
-                                    .ok());
-                                if let Some(p) = &plants {
-                                    p.set_features(features);
-                                }
                                 let _ = tx.send(r.map(|mut g| {
                                     g.set_wire_look(wire_look);
                                     g.set_features(features);
                                     g.set_grade_model(grade);
-                                    (g, world, source, facts, plants)
+                                    (g, world, source, facts)
                                 }));
+                                // the city's props are on their way; wait for a cut with trees.
+                                if let Some((init, asked, send)) = plant_build
+                                    && asked.recv().is_ok()
+                                {
+                                    match eo_render::pipeline_threads::defer(|| eo_render::planet::PlantLibrary::new(&init, &lib)) {
+                                        Ok(plants) => {
+                                            plants.set_features(features);
+                                            let _ = send.send(plants);
+                                        }
+                                        Err(e) => eprintln!("planet trees: no regional instances ({e:#})"),
+                                    }
+                                }
                             })
                             .expect("spawn props gpu builder");
                         self.gpu_rx = Some(rx);
@@ -2189,11 +2260,8 @@ impl PropsRuntime {
             if let Some(r) = Self::load_result(rx, "eo-props-gpu") {
                 self.gpu_rx = None;
                 match r {
-                    Ok((g, world, source, facts, plants)) => {
+                    Ok((g, world, source, facts)) => {
                         renderer.attach_props_gpu(g);
-                        if let Some(plants) = plants {
-                            renderer.attach_planet_plants(plants);
-                        }
                         if let Some(s) = world.clear_structures() {
                             // A tunnel can be visible down the bore beneath the terrain.
                             for lamp in s.all_tunnel_lights() {

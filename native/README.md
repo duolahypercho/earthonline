@@ -501,11 +501,14 @@ species; otherwise the place's plant list does (`eo-props`
 palm is the library's one palm). The survey models need `--photoreal-trees`;
 without it each tree takes its species' street form. Trunks inside a mapped
 building, a road outline, a road with a mapped width or a parking stall are
-left out, as are trees off the resident ground or in water; the counts are in
+left out, as are trees in a closed water way or off the resident ground (water
+mapped only as a relation or coastline excludes nothing); the counts are in
 `planet.trees` of the live status, and the `planet_trees_draw` run-time toggle
 (0 or 1, default 1) hides them. The trees take the frame's sun and sky. They
 cast no sun shadow in the regional view, are not in its ray scene, and have no
-far impostors.
+far impostors, so each model draws to its own draw distance (the street forms
+to 360 m) even with `--tree-impostors`. Their GPU buffers and pipelines are
+built after the city's props, and only once a drawn cut has trees.
 
 Keep the attributed
 [Berlin extract](https://api.openstreetmap.org/api/0.6/map.json?bbox=13.40480,52.51910,13.40640,52.52060)
