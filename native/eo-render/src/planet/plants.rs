@@ -64,7 +64,8 @@ fn extent(lib: &PropLibrary, model: u32) -> Option<[f32; 2]> {
     let (mut top, mut reach) = (0.0f32, 0.0f32);
     for range in [mesh.first..mesh.first + mesh.count, mesh.cut_first..mesh.cut_first + mesh.cut_count] {
         for &i in lib.indices.get(range.start as usize..range.end as usize)? {
-            let [x, y, z] = lib.vertices.get(i as usize)?.pos;
+            // a mesh's indices count from its own first vertex.
+            let [x, y, z] = lib.vertices.get(usize::try_from(i64::from(mesh.base_vertex) + i64::from(i)).ok()?)?.pos;
             top = top.max(y);
             reach = reach.max(x.hypot(z));
         }
@@ -127,19 +128,7 @@ pub struct PlantLibrary {
 
 impl PlantLibrary {
     pub fn new(init: &PropsInit, lib: &PropLibrary) -> anyhow::Result<Self> {
-        let init = PropsInit {
-            first_prop_id: init.first_prop_id,
-            grove_sources: None,
-            device: init.device.clone(),
-            queue: init.queue.clone(),
-            main_bgl: init.main_bgl.clone(),
-            shadow_views: init.shadow_views.clone(),
-            late_bgl: init.late_bgl.clone(),
-            rt_receivers: init.rt_receivers,
-            sample_count: init.sample_count,
-            debug_ids: init.debug_ids,
-        };
-        Ok(Self { props: PropsGpu::new(&init, lib)?, forms: Forms::of(lib), used: Default::default() })
+        Ok(Self { props: PropsGpu::new_regional(init, lib)?, forms: Forms::of(lib), used: Default::default() })
     }
 
     /// The city's feature bits (wind among them).
@@ -286,5 +275,49 @@ mod tests {
         assert_eq!((i.model, used, i.scale), (21, Used::Palm, [3.0, 2.5, 3.0]));
         assert!(forms.instance(&plant(None, "street-none")).is_none());
         assert!(Forms::default().instance(&plant(Some(4), "palm")).is_none());
+    }
+
+    #[test]
+    fn planet_plants_match_a_cooked_library_and_keep_their_draw_distance() {
+        let ez = eo_props::eztree::cook_all(None).unwrap();
+        let repo = eo_data::DataPaths::discover().unwrap().repo_root;
+        let js = eo_props::JsProps::load().unwrap();
+        let extras = crate::props_lib2::LibExtras { ez: Some(&ez), tree_impostors: true, ..Default::default() };
+        let lib = PropLibrary::cook_full(&repo, &js, 0.3, &extras, [0.0; 4]).unwrap();
+        // the city ends these trees' camera draw for an impostor; the regional view must not.
+        assert!(crate::props::camera_ends(&lib.models, false));
+        assert!(!crate::props::camera_ends(&lib.models, true));
+
+        let forms = Forms::of(&lib);
+        assert!(forms.survey.is_empty(), "no survey model was cooked");
+        assert!(!forms.street.is_empty());
+        for (i, name) in lib.tree_species.iter().enumerate() {
+            let (row, used) = forms.instance(&plant(None, name)).unwrap();
+            assert_eq!((row.model, used), (crate::props_lib2::TREE_BASE + i as u32, Used::Street), "{name}");
+            // the mesh at that scale stands the tree's own height; the crown scales by the
+            // same half width the city draws these forms with.
+            let [top, _] = extent(&lib, row.model).unwrap();
+            assert!((top * row.scale[1] - 20.0).abs() < 0.1, "{name}: {top} m at {:?}", row.scale);
+            assert!((2.0 * lib.tree_dims[i][1] * row.scale[0] - 12.0).abs() < 1e-3, "{name}: {:?}", row.scale);
+        }
+        let (row, used) = forms.instance(&plant(None, "palm")).unwrap();
+        assert_eq!((row.model, used), (eo_props::Model::Palm as u32, Used::Palm));
+        // the palm's size is measured from its own mesh.
+        let mesh = lib.meshes[lib.models[row.model as usize].meshes[0] as usize];
+        let top = (mesh.first..mesh.first + mesh.count)
+            .chain(mesh.cut_first..mesh.cut_first + mesh.cut_count)
+            .map(|k| lib.vertices[(mesh.base_vertex + lib.indices[k as usize] as i32) as usize].pos[1])
+            .fold(0.0f32, f32::max);
+        assert!((top * row.scale[1] - 20.0).abs() < 0.01, "{top} m at {:?}", row.scale);
+    }
+
+    /// The city pass for everything runs both the cut's encode and what follows it, so the
+    /// follow-up draw belongs to the traced split's second pass alone. A source check: the
+    /// pass itself needs a graphics card.
+    #[test]
+    fn planet_plants_are_not_drawn_twice_in_one_pass() {
+        let frame = include_str!("../lib.rs");
+        assert_eq!(frame.matches("draw_plants_rest").count(), 1);
+        assert!(frame.contains("if part == CityPart::Rest { planet.draw_plants_rest(self, &mut pass); }"));
     }
 }

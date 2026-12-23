@@ -2939,6 +2939,12 @@ fn offsets_source(lp_first: Option<u32>, ti: bool, glass: bool, capacity: Option
     marker_select(&body, "mg", glass)
 }
 
+/// (`--tree-impostors`) Whether the cull ends a model's camera draw where its impostor takes
+/// over. The regional view draws no impostors, so its models keep their own draw distance.
+pub(crate) fn camera_ends(models: &[crate::props_lib::GpuPropModel], regional: bool) -> bool {
+    !regional && models.iter().any(|m| m.cast[2] != 0)
+}
+
 pub(super) static SURVEY_LIMITS: std::sync::OnceLock<wgpu::Limits> = std::sync::OnceLock::new();
 
 /// First successful device's limits, for the props loader running off the render thread.
@@ -2980,6 +2986,16 @@ fn survey_buffers_respect_allocation_and_storage_limits() {
 impl PropsGpu {
     /// Build on any thread (pipelines, buffers, texture mips): `init` from `Renderer::props_init`.
     pub fn new(pi: &PropsInit, lib: &PropLibrary) -> Result<Self> {
+        Self::build(pi, lib, false)
+    }
+
+    /// (`--planet-trees`) The regional view's instances: nothing is cooked for the ray
+    /// scene, and no model leaves the camera for an impostor, which that view never draws.
+    pub(crate) fn new_regional(pi: &PropsInit, lib: &PropLibrary) -> Result<Self> {
+        Self::build(pi, lib, true)
+    }
+
+    fn build(pi: &PropsInit, lib: &PropLibrary, regional: bool) -> Result<Self> {
         let d = &pi.device;
         let q = &pi.queue;
         let (sample_count, debug_ids, late_bgl) = (pi.sample_count, pi.debug_ids, &pi.late_bgl);
@@ -3005,7 +3021,7 @@ impl PropsGpu {
         let empty = |label: &str, size: u64, usage: wgpu::BufferUsages| d.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: size.max(16).next_multiple_of(16), usage, mapped_at_creation: false });
         // (also read as storage by the lamp and headlight shadow maps' casters, light_shadow.rs,
         // and as BLAS input when hardware RT is enabled)
-        let rt_on = crate::rt_scene::wanted() && d.features().contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
+        let rt_on = !regional && crate::rt_scene::wanted() && d.features().contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
         let blas_input = if rt_on { U::BLAS_INPUT } else { U::empty() };
         use crate::rigid_vegetation::population::{Population, Prepared};
         let (packed, foliage_failure) = if crate::rigid_vegetation::foliage_enabled() {
@@ -3169,7 +3185,7 @@ impl PropsGpu {
         // (`--leaf-pbr`) the arbor meshes' alpha-tested parts routed to the leaf pipeline
         let lp_first = lib.arbor.as_ref().filter(|_| lib.leaf_pbr).map(|a| a.first_mesh).filter(|&f| f < mesh_count);
         // (`--tree-impostors`) the street trees' camera end, where their models carry one
-        let ti = lib.models.iter().any(|m| m.cast[2] != 0);
+        let ti = camera_ends(&lib.models, regional);
         let capacity = offsets_capacity(mesh_count, eo_props::survey_models::natural_leaves(), d.limits().max_compute_workgroup_storage_size);
         let (offsets, offsets_groups) = if capacity.is_some() { ("offsets", PROP_CULL_VIEWS) } else { ("offsets_large", 1) };
         let mut pr_facts = pr_types_facts(Some(lib));

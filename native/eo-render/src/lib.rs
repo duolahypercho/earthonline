@@ -5344,7 +5344,7 @@ impl Renderer {
                 if part == CityPart::Opaque {
                     if let Some(blades) = planet.blades() { blades.draw(&mut pass, &self.look); }
                 } else if !planet.space {
-                    planet.draw_plants_rest(self, &mut pass); // (`--planet-trees`)
+                    if part == CityPart::Rest { planet.draw_plants_rest(self, &mut pass); } // (`--planet-trees`)
                     self.look.draw_sky(&mut pass);
                 }
                 return;
