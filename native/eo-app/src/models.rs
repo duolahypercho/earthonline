@@ -1131,6 +1131,8 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         [models.object as usize, models_end, kit_end, street_end, objects.len()],
         world,
     ));
+    // (`--model-lods`) the levels are kept beside the cluster cache.
+    eo_render::model_lods::set_cache_dir(crate::cache_dir(args).map(|d| d.join("geometry")));
     let mut r = Renderer::from_init_with_maps(
         ctx,
         &RendererInit {

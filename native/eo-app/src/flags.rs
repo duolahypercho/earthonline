@@ -184,6 +184,9 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     if let Some(clusters) = renderer.city_clusters_status() {
         status["city_clusters"] = clusters;
     }
+    if let Some(lods) = renderer.model_lods_status() {
+        status["model_lods"] = lods;
+    }
     // (apart: json! above is at its recursion limit)
     status["lazy_command_buffers"] = json!(eo_render::pipeline_threads::lazy_command_buffers());
     status["keep_sun_pages"] = renderer.keep_sun_pages_status();
@@ -241,6 +244,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--city-bins".into(), "--no-city-bins".into()));
     registered.insert(("--city-counts".into(), "--no-city-counts".into()));
     registered.insert(("--city-clusters".into(), "--no-city-clusters".into()));
+    registered.insert(("--model-lods".into(), "--no-model-lods".into()));
     registered.insert(("--glass-by-material".into(), "--no-glass-by-material".into()));
     registered.insert(("--agent-shaders-by-kind".into(), "--no-agent-shaders-by-kind".into()));
     registered.insert(("--receivers-first".into(), "--no-receivers-first".into()));
