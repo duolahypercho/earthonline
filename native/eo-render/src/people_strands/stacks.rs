@@ -844,4 +844,4 @@ impl Stacks {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

@@ -26,7 +26,9 @@ use glam::{Mat4, Vec3};
 use std::sync::Mutex;
 
 mod order;
+mod small_tiles;
 mod stacks;
+pub use small_tiles::SWITCHES as SMALL_TILES_SWITCHES;
 pub use stacks::{EARLY_SWITCHES as RECORD_EARLY_SWITCHES, SPREAD_SWITCHES, SWITCHES as STACKS_SWITCHES};
 
 pub const STRAND_MAX_JOBS: usize = 256;
@@ -50,7 +52,7 @@ pub const CORE_SKIP_SWITCHES: [&str; 2] = ["--strand-core-skip", "--no-strand-co
 
 /// Whether `arg` is one of this module's switches, for eo-app's command line.
 pub fn accepts(arg: &str) -> bool {
-    [CORE_SKIP_SWITCHES, STACKS_SWITCHES, RECORD_EARLY_SWITCHES, SPREAD_SWITCHES].as_flattened().contains(&arg)
+    [CORE_SKIP_SWITCHES, STACKS_SWITCHES, RECORD_EARLY_SWITCHES, SPREAD_SWITCHES, SMALL_TILES_SWITCHES].as_flattened().contains(&arg)
 }
 
 /// Whether the scalp may copy the scene's depth (`--strand-stacks`).
@@ -1273,13 +1275,18 @@ impl PeopleStrandsGpu {
         if let Some((order, _)) = &self.ordered && let Some(draw) = draws.iter().find(|d| d.ordered) {
             order.encode(enc, draw.active_strands);
         }
-        if !dom_active {
-            return;
+        if dom_active {
+            self.encode_dom(enc, &draws);
         }
+    }
+
+    /// The Deep Opacity Map of the strands as they lie now.
+    fn encode_dom(&self, enc: &mut wgpu::CommandEncoder, draws: &[ActiveDraw]) {
+        let [depth_label, accum_label] = small_tiles::labels();
         // Pass B1: Light-space nearest-hair depth pre-pass (`Depth32Float`, `Less`)
         {
             let mut rpass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("hero-strands-dom-depth"),
+                label: Some(depth_label),
                 color_attachments: &[],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &self.dom_depth_view,
@@ -1292,7 +1299,7 @@ impl PeopleStrandsGpu {
             });
             rpass.set_pipeline(&self.dom_depth_pipe);
             rpass.set_bind_group(0, &self.dom_depth_bg, &[]);
-            for d in &draws {
+            for d in draws {
                 if d.casts_dom && d.dom_vert_count > 0 {
                     rpass.draw(0..d.dom_vert_count, d.job_idx..d.job_idx + 1);
                 }
@@ -1301,7 +1308,7 @@ impl PeopleStrandsGpu {
         // Pass B2: Additive 4-slab optical density accumulation (`Rgba16Float`, `ADD`)
         {
             let mut rpass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("hero-strands-dom-accum"),
+                label: Some(accum_label),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &self.dom_slab_view,
                     depth_slice: None,
@@ -1315,7 +1322,7 @@ impl PeopleStrandsGpu {
             });
             rpass.set_pipeline(&self.dom_accum_pipe);
             rpass.set_bind_group(0, &self.dom_accum_bg, &[]);
-            for d in &draws {
+            for d in draws {
                 if d.casts_dom && d.dom_vert_count > 0 {
                     rpass.draw(0..d.dom_vert_count, d.job_idx..d.job_idx + 1);
                 }

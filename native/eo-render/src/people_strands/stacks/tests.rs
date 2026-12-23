@@ -7,7 +7,7 @@ use crate::{GpuContext, GpuOptions, read_mapped};
 use glam::Vec3;
 
 /// As many curves as the pinned groom.
-const CURVES: usize = 111_789;
+pub(in crate::people_strands) const CURVES: usize = 111_789;
 
 struct Random(u64);
 
@@ -26,7 +26,7 @@ impl Random {
 }
 
 /// Short curls over the upper part of a head, as dense as the pinned groom.
-fn scalp(curves: usize) -> StrandGroomInput {
+pub(in crate::people_strands) fn scalp(curves: usize) -> StrandGroomInput {
     let mut rng = Random(3);
     let mut strands = Vec::with_capacity(curves);
     let mut control_verts = Vec::with_capacity(curves * 16);
@@ -132,7 +132,7 @@ fn later(rig: &Rig, plane: f32, width: u32) -> impl Fn(&mut wgpu::CommandEncoder
 }
 
 /// The quietest of a few GPU runs of `draw` alone, in milliseconds of wall time.
-fn least_ms(rig: &Rig, draw: Draw<'_>) -> f64 {
+pub(in crate::people_strands) fn least_ms(rig: &Rig, draw: Draw<'_>) -> f64 {
     let (color, depth) = (rig.color.create_view(&Default::default()), rig.depth.create_view(&Default::default()));
     (0..10)
         .map(|_| {
