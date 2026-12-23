@@ -540,6 +540,7 @@ pub const NOT_REBUILT: &[(&str, &[&str])] = &[
     ("cluster_draw.wgsl", &["the city and regional cluster draws"]),
     ("city_bins.wgsl", &["the city drawn by material (`--city-bins`)"]),
     ("city_bins/draw.wgsl", &["the city drawn by material (`--city-bins`)"]),
+    ("city_bins/old_light.wgsl", &["the near city without the replaced light (`--drop-replaced-light`)"]),
     ("glass_runs.wgsl", &["the glass drawn by material (`--glass-by-material`)"]),
     ("cluster_draw/regional.wgsl", &["the regional cluster draw"]),
     ("cluster_draw/regional_runs.wgsl", &["the regional indexed draw spans"]),

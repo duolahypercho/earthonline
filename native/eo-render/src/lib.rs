@@ -5276,6 +5276,8 @@ impl Renderer {
         let people_drawn = std::cell::Cell::new(false);
         if let Some(a) = self.agents.get() { a.begin_people_view(); }
         let counting = self.vt_counting.as_ref().filter(|_| lab::toggle_u32("vt_visible", 1) == 0);
+        // (`--drop-replaced-light`) whether this frame's near triangles may leave the replaced light out
+        if let Some(b) = &self.city_bins { b.set_near(&self.queue, self.old_light_near(rt.is_some())); }
         // (`--city-bins`) the city by faces and materials; anything unusual keeps the lists' own shaders.
         let bins = self.city_bins.as_ref().zip(city_bounds.as_ref()).filter(|_| {
             rt.is_some() && occlusion && fb.is_none() && previews.is_empty() && live_city.is_none() && counting.is_none()
@@ -5283,6 +5285,8 @@ impl Renderer {
                 && self.cluster_draw.as_ref().is_none_or(|c| c.in_arena() && c.material_layout().is_some())
                 && lab::toggle_u32("city_skip", 0) == 0 && lab::toggle_bool("city_bins", true)
         }).and_then(|(b, bounds)| Some((b, bounds, b.begin(&self.queue, self.class_rt_pipelines.as_ref(), render_size)?)));
+        // (`--drop-replaced-light`) and then the composite says what it kept
+        if let Some((_, c, _)) = &rt { c.set_kept(bins.as_ref().filter(|(_, _, f)| f.near).map(|_| render_size)); }
         // (`--city-clusters`) the kit's walls by cluster in the faces pass
         let clustered = bins.as_ref().zip(self.city_clusters()).filter(|_| lab::toggle_bool("city_clusters", true)).and_then(|((b, bounds, _), c)| {
             let lists = |late| b.lists(late).map(|(_, region, word)| city_clusters::List {
@@ -6189,6 +6193,10 @@ impl Renderer {
                     comp.encode_path_trace_full(enc, active_depth, &hdr, pt_in, refl_in, glass_view.as_ref(), shad_in, di_in, rc_bg, rc_debug, restir_view.as_ref(), scene.interior_box_gpu(), lts);
                 }
                 _ => comp.encode_all_full(enc, active_depth, &hdr, gi_in, refl_in, glass_view.as_ref(), shad_in, di_in, rc_bg, rc_debug, restir_view.as_ref(), scene.interior_box_gpu(), lts),
+            }
+            // (`--drop-replaced-light`) the old light the composite kept, where a near shader left it out
+            if let Some((b, _, frame)) = &bins {
+                self.add_old_light(enc, (b, frame), comp, &hdr, active_depth, &draw_bg);
             }
             // Same depth and jitter as the guarded GI pass. All readers of
             // the prior frame have finished, sky and translucency come later.
