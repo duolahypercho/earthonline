@@ -108,6 +108,11 @@ struct Panes {
     /// The panes in the order of their places, each with its key: kept, so that the next sort
     /// starts from it.
     ranked: Vec<(f32, u32)>,
+    /// By slot from `first` on: the newest record staged for it, until a direct write. Only the
+    /// order reads it: a staged copy can be late or never come.
+    staged: BTreeMap<usize, GpuObject>,
+    /// What the last order could not put right.
+    unsure: order::Unsure,
     /// The eye `ranked` was sorted for; None when the panes or a record changed since.
     sorted_for: Option<[f32; 3]>,
     /// By pane (its number in the object table's order): its place.
@@ -142,6 +147,8 @@ impl Panes {
             until,
             shapes,
             ranked: vec![],
+            staged: BTreeMap::new(),
+            unsure: Default::default(),
             sorted_for: None,
             order: vec![],
             #[cfg(test)]
@@ -170,13 +177,15 @@ impl Panes {
             self.ranked.retain(|&(_, o)| std::mem::take(&mut new[o as usize - first]));
             self.ranked.extend((first..).zip(new).filter(|(_, new)| *new).map(|(o, _)| (0.0, o as u32)));
         }
+        let (staged, shapes) = (&self.staged, &self.shapes);
+        let record = |object: u32| staged.get(&(object as usize - first)).unwrap_or(&objects[object as usize - first]);
         for (key, object) in &mut self.ranked {
-            let i = *object as usize - first;
-            *key = order::key(&objects[i], self.shapes[i].as_ref(), eye);
+            *key = order::key(record(*object), shapes[*object as usize - first].as_ref(), eye);
         }
         // farthest first; equal keys by the object's number, so the order never flickers.
         // (the standard stable sort takes a nearly sorted list in nearly one pass)
         self.ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        self.unsure = order::paint(&mut self.ranked, record, |object| shapes[object as usize - first].as_ref(), eye);
         #[cfg(test)]
         if let Some(by_hand) = &self.by_hand {
             self.ranked.sort_by_key(|(_, o)| by_hand.iter().position(|h| h == o));
@@ -212,15 +221,26 @@ impl Panes {
         let to = (offset as usize + data.len()).min(base + table.len());
         table[from - base..to - base].copy_from_slice(&data[from - offset as usize..to - offset as usize]);
         self.sorted_for = None; // a box may have moved
+        self.staged.retain(|i, _| !touched.contains(i));
         self.keep(touched, self.frame + VOLATILE_FRAMES);
     }
 
-    /// A staged copy may write there: now, frames later or never, whatever is written meanwhile.
-    fn stage(&mut self, offset: u64, bytes: usize) {
-        if bytes > 0 {
-            let touched = self.touched(offset, bytes);
-            self.keep(touched, u32::MAX);
+    /// A staged copy of `data` may write there: now, frames later or never, whatever is written
+    /// meanwhile. The bytes are kept beside the table, for the order alone.
+    fn stage(&mut self, offset: u64, data: &[u8]) {
+        if data.is_empty() {
+            return;
         }
+        let touched = self.touched(offset, data.len());
+        let size = size_of::<GpuObject>();
+        for i in touched.clone() {
+            let start = (self.first + i) * size;
+            let (from, to) = ((offset as usize).max(start), (offset as usize + data.len()).min(start + size));
+            let held = self.staged.entry(i).or_insert(self.objects[i]);
+            bytemuck::bytes_of_mut(held)[from - start..to - start].copy_from_slice(&data[from - offset as usize..to - offset as usize]);
+        }
+        self.sorted_for = None;
+        self.keep(touched, u32::MAX);
     }
 
     /// The touched panes, new and gone, are drawn by the general shader up to frame `until`.
@@ -419,8 +439,8 @@ impl GlassRuns {
     }
 
     /// See [`Panes::stage`].
-    pub(crate) fn stage(&self, offset: u64, bytes: usize) {
-        self.panes.lock().unwrap().stage(offset, bytes);
+    pub(crate) fn stage(&self, offset: u64, data: &[u8]) {
+        self.panes.lock().unwrap().stage(offset, data);
     }
 
     fn plain(&self) -> Option<RenderPipeline> {
@@ -500,6 +520,8 @@ impl GlassRuns {
             "drawn": drawn,
             "with_the_plain_shader": plain,
             "calls": runs,
+            "split": self.panes.lock().unwrap().unsure.split,
+            "crossed": self.panes.lock().unwrap().unsure.crossed,
         })
     }
 }

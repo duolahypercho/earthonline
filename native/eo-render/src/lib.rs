@@ -3237,7 +3237,7 @@ impl Renderer {
             limits.lock().unwrap().stage(offset, data.len());
         }
         if let Some(g) = &self.glass_runs {
-            g.stage(offset, data.len());
+            g.stage(offset, data);
         }
         if let Some(b) = &self.shadow_casters {
             b.lock().unwrap().staged(offset, data);
