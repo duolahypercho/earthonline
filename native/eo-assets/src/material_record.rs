@@ -12,6 +12,8 @@
 //! - `estimate, measured in CM<n>` (optionally followed by `: <note>`): a design figure,
 //!   with the step of Docs/CAR-MATERIALS-PLAN.md (or the plan named in the set) that
 //!   measures it;
+//! - `estimate: <reason>`: a design figure no plan step measures yet, with why it is what
+//!   it is (the reason is required: a bare `estimate` is refused);
 //! - `measured: <what and where>`: read from data or a photograph;
 //! - `derived: <how>`: worked out from other recorded numbers or from physics;
 //! - anything else: a citation (a standard, a paper, a publisher's page).
@@ -19,13 +21,41 @@
 //! The first set is the cars' (`eo-agents/data/car-finishes.json`, CM2). SU1 and SU5
 //! adopt the shape for every other material: SU5's friction, sound and map fields join
 //! the record here when that step lands.
+//!
+//! A material more than one kind of thing is made of is recorded once, in the shared
+//! table ([`SHARED`]: `metal/chrome`, `glass/home`). A record of any other set may say
+//! `"uses": "metal/chrome"`: it has that record's parameters, with their sources, and its
+//! own over them. The two must have the same master. A shared record uses no other, so a
+//! chain or a cycle is refused, and it names no shader constant, which belongs to one shader.
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
 /// The schema every record table names.
 pub const SCHEMA: &str = "eo-material-records/1";
+
+/// The shared table, under `native/`: ids are `<family>/<name>`, for any car or building.
+pub const SHARED: &str = "eo-assets/data/materials.json";
+
+/// The shared table's set name.
+pub const SHARED_SET: &str = "shared";
+
+/// The shared table as this run read it, checked.
+pub fn shared() -> Result<&'static RecordSet> {
+    static SET: OnceLock<std::result::Result<RecordSet, String>> = OnceLock::new();
+    SET.get_or_init(|| {
+        let read = || -> Result<RecordSet> {
+            let set = RecordSet::parse(eo_data::tables::text("eo-assets/data/materials.json")?)?;
+            ensure!(set.set == SHARED_SET, "the set is {:?}, not {SHARED_SET:?}", set.set);
+            Ok(set)
+        };
+        read().map_err(|e| format!("{SHARED}: {e:#}"))
+    })
+    .as_ref()
+    .map_err(|e| anyhow!("{e}"))
+}
 
 /// One table of records.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -51,6 +81,9 @@ pub struct Record {
     /// is a surface the validator ranges.
     #[serde(default)]
     pub class: Option<String>,
+    /// The shared record whose parameters this one has where it sets none itself.
+    #[serde(default)]
+    pub uses: Option<String>,
     /// The source of every parameter that names none.
     #[serde(default)]
     pub source: Option<String>,
@@ -64,6 +97,14 @@ pub struct Record {
     /// How it ages.
     #[serde(default)]
     pub age: BTreeMap<String, Param>,
+    /// The parameters that came from `uses`, as [`field_name`] names them.
+    #[serde(skip)]
+    pub taken: BTreeSet<String>,
+}
+
+/// A parameter's name in its record: one of `params` its own, others `wet.<name>`, `age.<name>`.
+pub fn field_name(group: &str, name: &str) -> String {
+    if group == "params" { name.to_owned() } else { format!("{group}.{name}") }
 }
 
 /// A parameter: a bare value, or the value with its bounds, unit, shader constant and source.
@@ -79,7 +120,7 @@ pub struct Param {
     pub note: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum Value {
     Number(f64),
@@ -131,16 +172,22 @@ pub enum Status {
     Derived,
     /// A design figure, measured in the plan's step `CM<step>`.
     Estimate { step: u32 },
+    /// A design figure no plan step measures yet; its source says why it was chosen.
+    OpenEstimate,
 }
 
 /// The status a source string names, or why it names none.
 pub fn status(source: &str) -> Result<Status> {
     let s = source.trim();
     ensure!(!s.is_empty(), "an empty source");
+    if let Some(reason) = s.strip_prefix("estimate:") {
+        ensure!(reason.trim().chars().count() >= 8, "an estimate no step measures says why: \"estimate: <reason>\", not {s:?}");
+        return Ok(Status::OpenEstimate);
+    }
     if let Some(rest) = s.strip_prefix("estimate") {
         let rest = rest
             .strip_prefix(", measured in CM")
-            .ok_or_else(|| anyhow!("an estimate says where it is measured: \"estimate, measured in CM<n>\", not {s:?}"))?;
+            .ok_or_else(|| anyhow!("an estimate says where it is measured: \"estimate, measured in CM<n>\" (or, with no step, why: \"estimate: <reason>\"), not {s:?}"))?;
         let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
         ensure!(!digits.is_empty(), "an estimate names its step's number: {s:?}");
         let tail = &rest[digits.len()..];
@@ -212,14 +259,94 @@ impl Record {
     pub fn source_of<'a>(&'a self, p: &'a Param) -> Option<&'a str> {
         p.source.as_deref().or(self.source.as_deref())
     }
+
+    /// Have `shared`'s parameters, as they are now, where this record sets none itself.
+    pub fn take(&mut self, shared: &Record) {
+        for (group, name, p) in shared.all() {
+            let to = match group {
+                "params" => &mut self.params,
+                "wet" => &mut self.wet,
+                _ => &mut self.age,
+            };
+            let field = field_name(group, name);
+            if !to.contains_key(name) || self.taken.contains(&field) {
+                to.insert(name.clone(), Param { source: shared.source_of(p).map(str::to_owned), ..p.clone() });
+                self.taken.insert(field);
+            }
+        }
+    }
 }
 
 impl RecordSet {
-    /// Parse and check a table.
+    /// Parse and check a table. Records that use a shared one get its parameters.
     pub fn parse(text: &str) -> Result<Self> {
-        let set: RecordSet = serde_json::from_str(text).context("material records")?;
+        Self::parse_with(text, shared)
+    }
+
+    /// [`parse`](Self::parse) against another shared table, asked for only when a record uses one.
+    pub fn parse_with<'a>(text: &str, shared: impl FnOnce() -> Result<&'a RecordSet>) -> Result<Self> {
+        let mut set: RecordSet = serde_json::from_str(text).context("material records")?;
+        if set.set != SHARED_SET && set.uses_shared() {
+            set.resolve(shared()?)?;
+        }
         set.check()?;
         Ok(set)
+    }
+
+    /// Whether any record uses a shared one.
+    pub fn uses_shared(&self) -> bool {
+        self.records.iter().any(|r| r.uses.is_some())
+    }
+
+    fn resolve(&mut self, shared: &RecordSet) -> Result<()> {
+        let mut errors = vec![];
+        for r in &mut self.records {
+            let Some(id) = r.uses.clone() else { continue };
+            match shared.get(&id) {
+                None => errors.push(format!("{} uses {id}, which is not in the shared table ({SHARED})", r.id)),
+                Some(s) if s.master != r.master => errors.push(format!("{} (master {}) uses {id} (master {})", r.id, r.master, s.master)),
+                Some(s) => r.take(s),
+            }
+        }
+        ensure!(errors.is_empty(), "material records ({}): {}", self.set, errors.join("; "));
+        Ok(())
+    }
+
+    /// The shared table's own rules.
+    fn check_shared(&self, errors: &mut Vec<String>) {
+        for r in &self.records {
+            if r.id.split('/').count() != 2 || r.id.split('/').any(|p| p.is_empty()) {
+                errors.push(format!("{}: a shared record is <family>/<name>", r.id));
+            }
+            if let Some(next) = &r.uses {
+                let mut path = vec![r.id.as_str()];
+                let mut at = Some(next.as_str());
+                while let Some(id) = at {
+                    let seen = path.contains(&id);
+                    path.push(id);
+                    if seen {
+                        break;
+                    }
+                    at = self.get(id).and_then(|r| r.uses.as_deref());
+                }
+                errors.push(format!("{}: a shared record uses no other", path.join(" uses ")));
+            }
+            for (group, name, p) in r.all() {
+                if let Some(w) = &p.wgsl {
+                    errors.push(format!("{}.{group}.{name}: a shared record sets no shader constant ({w})", r.id));
+                }
+            }
+            // A pane (`tv_<product>`, `reflect_<product>`) passes and mirrors at most the light there is.
+            for (name, tv) in &r.params {
+                if let Some(product) = name.strip_prefix("tv_")
+                    && let Some(reflect) = r.params.get(&format!("reflect_{product}"))
+                    && let (Ok(tv), Ok(reflect)) = (tv.number(), reflect.number())
+                    && !(tv + reflect <= 1.0)
+                {
+                    errors.push(format!("{}: {name} {tv} and reflect_{product} {reflect} add up to more than 1", r.id));
+                }
+            }
+        }
     }
 
     /// The record `id`.
@@ -286,6 +413,9 @@ impl RecordSet {
                 }
             }
         }
+        if self.set == SHARED_SET {
+            self.check_shared(&mut errors);
+        }
         ensure!(errors.is_empty(), "material records ({}): {}", self.set, errors.join("; "));
         Ok(())
     }
@@ -303,10 +433,11 @@ mod tests {
     fn material_record_sources_name_a_citation_a_measurement_or_the_step_that_measures_them() {
         assert_eq!(status("estimate, measured in CM4").unwrap(), Status::Estimate { step: 4 });
         assert_eq!(status("estimate, measured in CM11: the crash fixture").unwrap(), Status::Estimate { step: 11 });
+        assert_eq!(status("estimate: dark tint with a solar film").unwrap(), Status::OpenEstimate);
         assert_eq!(status("measured: Commons photo, the lower band's mean").unwrap(), Status::Measured);
         assert_eq!(status("derived: sqrt(1e5)").unwrap(), Status::Derived);
         assert_eq!(status("49 CFR 571.205 (FMVSS 205), 70 % light through").unwrap(), Status::Cited);
-        for bad in ["", "  ", "estimate", "estimate, measured later", "estimate, measured in CM", "estimate, measured in CMx", "measured:", "derived: ", "tbd"] {
+        for bad in ["", "  ", "estimate", "estimate, measured later", "estimate, measured in CM", "estimate, measured in CMx", "estimate:", "estimate: ", "estimate: tbd", "measured:", "derived: ", "tbd"] {
             assert!(status(bad).is_err(), "{bad:?}");
         }
     }
@@ -349,5 +480,87 @@ mod tests {
         }
         assert!(RecordSet::parse(&table(r#"{"id": "a", "master": "paint", "colour": 1}"#)).is_err(), "unknown fields are refused");
         assert!(RecordSet::parse(&format!("{{\"schema\": \"other/1\", \"set\": \"t\", \"records\": []}}")).is_err());
+    }
+
+    fn shared_table(records: &str) -> Result<RecordSet> {
+        RecordSet::parse(&table(records).replacen("\"test\"", "\"shared\"", 1))
+    }
+
+    /// A record has the shared parameters and sources, and its own over them.
+    #[test]
+    fn material_record_uses_a_shared_record_under_its_own_fields() {
+        let shared = shared_table(
+            r##"{"id": "metal/chrome", "master": "opaque", "source": "derived: shared",
+                "params": {"color": "#D3D4D6", "roughness": {"value": 0.15, "bounds": [0, 1], "source": "derived: polished"}}, "wet": {"roughness": 0.1}}"##,
+        )
+        .unwrap();
+        let set = RecordSet::parse_with(
+            &table(r#"{"id": "a", "master": "opaque", "uses": "metal/chrome"},
+                      {"id": "b", "master": "opaque", "uses": "metal/chrome", "source": "derived: own", "params": {"roughness": 0.3, "grain": 0.1}}"#),
+            || Ok(&shared),
+        )
+        .unwrap();
+        let (a, b, chrome) = (set.get("a").unwrap(), set.get("b").unwrap(), shared.get("metal/chrome").unwrap());
+        assert_eq!(a.param("roughness").unwrap(), chrome.param("roughness").unwrap());
+        assert_eq!(a.source_of(a.param("color").unwrap()), Some("derived: shared"));
+        assert_eq!(a.taken.iter().collect::<Vec<_>>(), ["color", "roughness", "wet.roughness"]);
+        assert_eq!((b.param("roughness").unwrap().number().unwrap(), b.source_of(b.param("roughness").unwrap())), (0.3, Some("derived: own")));
+        assert_eq!(b.source_of(b.param("color").unwrap()), Some("derived: shared"), "a taken value keeps its own source");
+        assert_eq!(b.taken.iter().collect::<Vec<_>>(), ["color", "wet.roughness"]);
+        // no `uses`: the shared table is not even asked for
+        RecordSet::parse_with(&table(r#"{"id": "a", "master": "paint", "source": "derived: x"}"#), || bail!("read")).unwrap();
+    }
+
+    #[test]
+    fn material_record_refuses_a_missing_target_another_master_a_chain_and_a_cycle() {
+        let shared = shared_table(r#"{"id": "metal/chrome", "master": "opaque", "source": "derived: x", "params": {"r": 0.1}}"#).unwrap();
+        for (record, says) in [
+            (r#"{"id": "a", "master": "opaque", "uses": "metal/none"}"#, "a uses metal/none, which is not in the shared table"),
+            (r#"{"id": "b", "master": "opaque"}, {"id": "a", "master": "opaque", "uses": "b"}"#, "a uses b, which is not in the shared table"),
+            (r#"{"id": "a", "master": "glass", "uses": "metal/chrome"}"#, "a (master glass) uses metal/chrome (master opaque)"),
+            (r#"{"id": "a", "master": "opaque", "uses": "metal/chrome", "params": {"r": 0.2}}"#, "a.params.r: no source"),
+        ] {
+            let e = RecordSet::parse_with(&table(record), || Ok(&shared)).unwrap_err().to_string();
+            assert!(e.contains(says), "{says}: {e}");
+        }
+        for (records, says) in [
+            (r#"{"id": "m/a", "master": "x", "uses": "m/b"}, {"id": "m/b", "master": "x"}"#, "m/a uses m/b: a shared record uses no other"),
+            (r#"{"id": "m/a", "master": "x", "uses": "m/b"}, {"id": "m/b", "master": "x", "uses": "m/a"}"#, "m/a uses m/b uses m/a"),
+            (r#"{"id": "m/a", "master": "x", "uses": "m/a"}"#, "m/a uses m/a"),
+            (r#"{"id": "car/finish/a", "master": "x"}"#, "<family>/<name>"),
+            (r#"{"id": "m/a", "master": "x", "source": "derived: x", "params": {"r": {"value": 1, "wgsl": "AG_X"}}}"#, "AG_X"),
+            (r#"{"id": "glass/a", "master": "glass", "source": "derived: x", "params": {"tv_a": 0.95, "reflect_a": 0.08}}"#, "add up to more than 1"),
+        ] {
+            let e = shared_table(records).unwrap_err().to_string();
+            assert!(e.contains(says), "{says}: {e}");
+        }
+        assert!(RecordSet::parse(&table(r#"{"id": "a", "master": "x", "taken": ["r"]}"#)).is_err(), "`taken` is worked out, never written");
+    }
+
+    /// The table that ships, and the six glasses' numbers as glass-types.json had them.
+    #[test]
+    fn material_record_shared_table_loads_with_the_window_glasses() {
+        let set = shared().unwrap();
+        for (id, a, b, dirt, tint) in [
+            ("glass/home", [0.89, 0.08], [0.78, 0.14], 1.0, [1.0, 1.0, 1.0]),
+            ("glass/shop", [0.91, 0.08], [0.78, 0.14], 0.5, [1.0, 1.0, 1.0]),
+            ("glass/market", [0.91, 0.08], [0.91, 0.08], 0.5, [1.0, 1.0, 1.0]),
+            ("glass/office", [0.63, 0.15], [0.47, 0.32], 1.0, [0.97, 1.0, 1.0]),
+            ("glass/office_tinted", [0.40, 0.07], [0.30, 0.07], 1.0, [1.0, 1.0, 1.0]),
+            ("glass/office_mirror", [0.46, 0.36], [0.25, 0.36], 1.0, [1.0, 1.0, 1.0]),
+        ] {
+            let r = set.get(id).unwrap_or_else(|| panic!("{id}"));
+            let n = |k: &str| r.param(k).unwrap().number().unwrap();
+            assert_eq!(([n("tv_a"), n("reflect_a")], [n("tv_b"), n("reflect_b")], n("dirt")), (a, b, dirt), "{id}");
+            assert_eq!(r.param("tint").unwrap().value, Value::Vector(tint.to_vec()), "{id}");
+        }
+        let estimate = |id: &str, field: &str| {
+            let r = set.get(id).unwrap();
+            status(r.source_of(r.param(field).unwrap()).unwrap()).unwrap() == Status::OpenEstimate
+        };
+        for (id, field) in [("glass/shop", "dirt"), ("glass/market", "dirt"), ("glass/office", "tint"), ("glass/office_tinted", "tv_b"), ("glass/office_mirror", "reflect_b")] {
+            assert!(estimate(id, field), "{id}.{field} is marked an estimate");
+        }
+        assert!(!estimate("glass/home", "tv_a"));
     }
 }

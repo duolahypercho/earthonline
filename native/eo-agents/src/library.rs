@@ -38,7 +38,7 @@ pub const REALISTIC_GAIT_COOK_VERSION: u32 = 1;
 /// (`--no-corridor-life`) Bump when SF corridor human atlas calibration or slope/stair/carry gaits change.
 pub const CORRIDOR_LIFE_COOK_VERSION: u32 = 2;
 /// Bump when the cooked layout or the cook changes.
-pub const COOK_VERSION: u32 = 8; // -> 8 (GpuModel carries both driver_door and pad)
+pub const COOK_VERSION: u32 = 9; // -> 9 (the cars' bound rows, `Library::bound`)
 const MAGIC: &[u8; 4] = b"EOAL";
 /// People tiers in LOD slot order.
 pub const PERSON_TIERS: [&str; LODS] = ["hero", "near", "mid", "far"];
@@ -401,6 +401,9 @@ pub struct Library {
     pub indices: Vec<u32>,
     pub meshes: Vec<GpuMesh>,
     pub materials: Vec<AgentMaterial>,
+    /// The rows of `materials` a car finish was bound to, and what they were before it
+    /// (`automotive::rebind`); empty without `vehicle_materials`.
+    pub bound: Vec<crate::automotive::rebind::BoundRow>,
     pub gltf_maps: eo_assets::extension_atlas::Atlas,
     pub models: Vec<GpuModel>,
     pub bones: Vec<[f32; 4]>,
@@ -566,14 +569,30 @@ impl Builder {
     }
 
     fn material(&mut self, m: &AgentMaterial) -> u32 {
-        let key = bytemuck::bytes_of(m).to_vec();
+        self.bound_material(m, None)
+    }
+
+    /// The row of `m`. `bound`: the finish it was bound to and what it was before. Rows that
+    /// look the same now but were bound otherwise stay apart, so an edit to one finish does
+    /// not reach another's parts.
+    fn bound_material(&mut self, m: &AgentMaterial, bound: Option<(crate::automotive::Binding, AgentMaterial)>) -> u32 {
+        let mut key = bytemuck::bytes_of(m).to_vec();
+        bound_key(&mut key, bound);
         if let Some(&i) = self.mat_ids.get(&key) {
             return i;
         }
         let i = self.lib.materials.len() as u32;
         self.lib.materials.push(*m);
+        self.bound_row(i, bound, m.emissive[3]);
         self.mat_ids.insert(key, i);
         i
+    }
+
+    fn bound_row(&mut self, row: u32, bound: Option<(crate::automotive::Binding, AgentMaterial)>, extensions: f32) {
+        if let Some((binding, mut before)) = bound {
+            before.emissive[3] = extensions;
+            self.lib.bound.push(crate::automotive::rebind::BoundRow { row, binding, before });
+        }
     }
 
     /// Append a cooked body as one mesh; returns the mesh index.
@@ -584,18 +603,15 @@ impl Builder {
     fn body_with_presets(&mut self, b: &CookedBody, presets: Option<crate::automotive::Bindings>) -> u32 {
         let remap: Vec<u32> = b.materials.iter().enumerate().map(|(i, &source)| {
             let mut m = source;
+            let mut bound = None;
             if let (Some(set), Some(name)) = (&presets, b.material_names.get(i)) {
-                if b.workshop_pigment {
-                    let has_rm = b.extension_maps.get(i).is_some_and(|maps| maps.iter().any(|map|
-                        map.kind == eo_assets::material_extensions::MapKind::MetallicRoughness));
-                    set.bind_workshop(name, &mut m, has_rm);
-                } else {
-                    set.bind(name, &mut m);
-                }
+                let workshop = b.workshop_pigment.then(|| b.extension_maps.get(i).is_some_and(|maps| maps.iter().any(|map|
+                    map.kind == eo_assets::material_extensions::MapKind::MetallicRoughness)));
+                bound = set.bind_named(name, &mut m, workshop).map(|b| (b, source));
             }
             let maps = b.extension_maps.get(i).map(Vec::as_slice).unwrap_or_default();
             let Some(p) = b.extensions.get(i).filter(|p| **p != Default::default() || !maps.is_empty()) else {
-                return self.material(&m);
+                return self.bound_material(&m, bound);
             };
             // Include the factors in the key. Rebase the pair only after deduplication.
             let mut key = bytemuck::bytes_of(&m).to_vec();
@@ -607,6 +623,7 @@ impl Builder {
             } else { 0 };
             descriptors.extend(p.scatter_row());
             key.extend_from_slice(bytemuck::cast_slice(&descriptors));
+            bound_key(&mut key, bound);
             if let Some(&id) = self.mat_ids.get(&key) { return id; }
             let mut parent = m;
             parent.emissive[3] = -(self.lib.materials.len() as f32 + 1.);
@@ -616,6 +633,7 @@ impl Builder {
             self.lib.materials.extend(rows.into_iter().chain(descriptors).map(bytemuck::cast::<_, AgentMaterial>));
             let id = self.lib.materials.len() as u32;
             self.lib.materials.push(parent);
+            self.bound_row(id, bound, parent.emissive[3]);
             self.mat_ids.insert(key, id);
             id
         }).collect();
@@ -748,6 +766,14 @@ impl Builder {
     }
 }
 
+/// What tells two bound rows apart beside their bytes. Nothing is added for an unbound one.
+fn bound_key(key: &mut Vec<u8>, bound: Option<(crate::automotive::Binding, AgentMaterial)>) {
+    if let Some((binding, before)) = bound {
+        key.extend_from_slice(bytemuck::bytes_of(&binding));
+        key.extend_from_slice(bytemuck::bytes_of(&before));
+    }
+}
+
 /// The cache key: every source digest, the JS export and the cook version
 /// (and, for the Rocketbox people, their manifest, motions and cook versions).
 fn cache_key(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &MotionRoots, opts: CookOptions) -> String {
@@ -833,6 +859,7 @@ fn cache_key(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &M
     h.update(include_bytes!("automotive.rs"));
     h.update(include_bytes!("automotive/surface.rs"));
     h.update(include_bytes!("automotive/records.rs"));
+    h.update(include_bytes!("automotive/rebind.rs"));
     // (CM2) the finishes the roles bind, as this run reads them (eo-agents/data/car-finishes.json):
     // an edited value re-cooks; an edit to a master's shared look (a shader constant) does not.
     h.update(format!("{:?}", crate::automotive::records::current().catalog).as_bytes());
@@ -3283,6 +3310,7 @@ pub fn write_cache(path: &Path, lib: &Library) -> Result<()> {
         }
     }
     put_dents(&mut payload, lib.dents.as_ref());
+    put_bound(&mut payload, &lib.bound);
     let digest = Sha256::digest(&payload);
     let mut out = Vec::with_capacity(payload.len() + 40);
     out.extend_from_slice(MAGIC);
@@ -3312,6 +3340,15 @@ pub(crate) mod tests_support {
 
 /// (`--car-damage`) The dents' section of a cache (`Library::dents`), after the others.
 const DENTS_TAG: &[u8] = b"DNT1";
+/// The cars' bound rows (`Library::bound`).
+const BOUND_TAG: &[u8] = b"BND1";
+
+fn put_bound(payload: &mut Vec<u8>, bound: &[crate::automotive::rebind::BoundRow]) {
+    if !bound.is_empty() {
+        put(payload, BOUND_TAG);
+        put(payload, bytemuck::cast_slice(bound));
+    }
+}
 
 fn put_dents(payload: &mut Vec<u8>, dents: Option<&crate::automotive::dent_stream::DentStream>) {
     let Some(d) = dents else { return };
@@ -3375,10 +3412,13 @@ pub fn read_cache(path: &Path) -> Result<Library> {
     }
     let (mut hero_extra, mut morph_headers, mut morph_deltas, mut hd_heads) = (vec![], vec![], vec![], vec![]);
     let mut dents = None;
+    let mut bound = vec![];
     while at < payload.len() {
         let tag = take(payload, &mut at)?;
         if tag == DENTS_TAG {
             dents = Some(take_dents(payload, &mut at)?);
+        } else if tag == BOUND_TAG {
+            bound = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
         } else if tag == b"HERO" || tag == b"HER2" {
             let has_body = tag == b"HER2";
             hero_extra = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
@@ -3405,6 +3445,7 @@ pub fn read_cache(path: &Path) -> Result<Library> {
         indices,
         meshes,
         materials,
+        bound,
         gltf_maps,
         models,
         bones,
@@ -3475,6 +3516,7 @@ pub fn write_hum1_cache(path: &Path, lib: &Library) -> Result<()> {
         put(&mut payload, &crate::human_dna::write_eohair(gm));
     }
     put_dents(&mut payload, lib.dents.as_ref());
+    put_bound(&mut payload, &lib.bound);
     let digest = Sha256::digest(&payload);
     let mut out = Vec::with_capacity(payload.len() + 40);
     out.extend_from_slice(crate::human_dna::HUM1_MAGIC);
@@ -3560,12 +3602,23 @@ pub fn read_hum1_cache(path: &Path) -> Result<Library> {
         let blob = take(payload, &mut at)?;
         strand_grooms.push(crate::human_dna::parse_eohair(blob, id)?);
     }
-    let dents = if at < payload.len() && take(payload, &mut at)? == DENTS_TAG { Some(take_dents(payload, &mut at)?) } else { None };
+    let (mut dents, mut bound) = (None, vec![]);
+    while at < payload.len() {
+        let tag = take(payload, &mut at)?;
+        if tag == DENTS_TAG {
+            dents = Some(take_dents(payload, &mut at)?);
+        } else if tag == BOUND_TAG {
+            bound = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
+        } else {
+            break; // a section this build does not read
+        }
+    }
     Ok(Library {
         vertices,
         indices,
         meshes,
         materials,
+        bound,
         gltf_maps,
         models,
         bones,

@@ -1,7 +1,7 @@
 {
   "schema": "eo-material-records/1",
   "set": "car",
-  "about": "The cars' finishes (Docs/CAR-MATERIALS-PLAN.md CM2): the instances the vehicle roles bind (eo-agents automotive.rs maps each role to one) and each master's shared look, the constants agents_draw.wgsl draws with (eo-render car_records.rs sets them from here). Read at run time through eo_data::tables; eo-builtin carries the binaries' copy. A value changes only behind a later step's switch (CM3 to CM11).",
+  "about": "The cars' finishes (Docs/CAR-MATERIALS-PLAN.md CM2): the instances the vehicle roles bind (eo-agents automotive.rs maps each role to one) and each master's shared look, the constants agents_draw.wgsl draws with (eo-render car_records.rs sets them from here). Read at run time through eo_data::tables; eo-builtin carries the binaries' copy. A value changes only behind a later step's switch (CM3 to CM11). A finish with `uses` is a shared material (eo-assets/data/materials.json) and has its values from there.",
   "records": [
     {
       "id": "car/master/paint",
@@ -548,14 +548,12 @@
     {
       "id": "car/finish/clear-glass",
       "master": "glass",
-      "source": "estimate, measured in CM5",
-      "params": {"color": "#E5EFF0", "roughness": 0.06, "metalness": 0.0, "absorption": 0.09}
+      "uses": "glass/clear"
     },
     {
       "id": "car/finish/low-iron",
       "master": "glass",
-      "source": "estimate, measured in CM5",
-      "params": {"color": "#E8EFEF", "roughness": 0.04, "metalness": 0.0, "absorption": 0.06}
+      "uses": "glass/low-iron"
     },
     {
       "id": "car/finish/windscreen",
@@ -566,8 +564,7 @@
     {
       "id": "car/finish/laminated",
       "master": "glass",
-      "source": "estimate, measured in CM5",
-      "params": {"color": "#B7D1CE", "roughness": 0.08, "metalness": 0.0, "absorption": 0.16}
+      "uses": "glass/laminated"
     },
     {
       "id": "car/finish/blue-glass",
@@ -728,8 +725,7 @@
     {
       "id": "car/finish/tire",
       "master": "opaque",
-      "source": "estimate, measured in CM7",
-      "params": {"color": "#272729", "roughness": 0.79, "metalness": 0.0, "grain": 0.16}
+      "uses": "rubber/tyre"
     },
     {
       "id": "car/finish/abs-black",
@@ -782,8 +778,7 @@
     {
       "id": "car/finish/chrome",
       "master": "opaque",
-      "source": "estimate, measured in CM4",
-      "params": {"color": "#D3D4D6", "roughness": 0.15, "metalness": 1.0, "grain": 0.0}
+      "uses": "metal/chrome"
     },
     {
       "id": "car/finish/mirror",
@@ -800,8 +795,7 @@
     {
       "id": "car/finish/bright-alloy",
       "master": "opaque",
-      "source": "estimate, measured in CM7",
-      "params": {"color": "#ADB2B8", "roughness": 0.26, "metalness": 0.96, "grain": 0.06}
+      "uses": "metal/alloy"
     },
     {
       "id": "car/finish/gunmetal",
@@ -818,8 +812,7 @@
     {
       "id": "car/finish/cast-metal",
       "master": "opaque",
-      "source": "estimate, measured in CM7",
-      "params": {"color": "#7D7C7A", "roughness": 0.45, "metalness": 0.91, "grain": 0.14}
+      "uses": "metal/cast"
     },
     {
       "id": "car/finish/dark-metal",
@@ -830,26 +823,22 @@
     {
       "id": "car/finish/steel",
       "master": "opaque",
-      "source": "estimate, measured in CM4",
-      "params": {"color": "#9FA3A6", "roughness": 0.29, "metalness": 0.99, "grain": 0.05}
+      "uses": "metal/steel"
     },
     {
       "id": "car/finish/bronze",
       "master": "opaque",
-      "source": "estimate, measured in CM4",
-      "params": {"color": "#B78B53", "roughness": 0.3, "metalness": 0.96, "grain": 0.08}
+      "uses": "metal/bronze"
     },
     {
       "id": "car/finish/brass",
       "master": "opaque",
-      "source": "estimate, measured in CM4",
-      "params": {"color": "#C09E63", "roughness": 0.25, "metalness": 0.98, "grain": 0.04}
+      "uses": "metal/brass"
     },
     {
       "id": "car/finish/copper-metal",
       "master": "opaque",
-      "source": "estimate, measured in CM4",
-      "params": {"color": "#BD785B", "roughness": 0.32, "metalness": 0.98, "grain": 0.04}
+      "uses": "metal/copper"
     },
     {
       "id": "car/finish/caliper",
@@ -866,8 +855,7 @@
     {
       "id": "car/finish/rubber-seal",
       "master": "opaque",
-      "source": "estimate, measured in CM4",
-      "params": {"color": "#262523", "roughness": 0.67, "metalness": 0.0, "grain": 0.1}
+      "uses": "rubber/epdm"
     },
     {
       "id": "car/finish/silver-trim",
@@ -884,8 +872,7 @@
     {
       "id": "car/finish/white-enamel",
       "master": "opaque",
-      "source": "estimate, measured in CM4",
-      "params": {"color": "#D9D8D3", "roughness": 0.41, "metalness": 0.0, "grain": 0.04}
+      "uses": "paint/white-enamel"
     },
     {
       "id": "car/finish/grey-plastic",
@@ -1004,32 +991,27 @@
     {
       "id": "car/finish/led-white",
       "master": "emissive",
-      "source": "estimate, measured in CM6",
-      "params": {"color": "#F3F6FF", "roughness": 0.24, "metalness": 0.0, "gain": 1.0}
+      "uses": "lamp/led-white"
     },
     {
       "id": "car/finish/led-cool",
       "master": "emissive",
-      "source": "estimate, measured in CM6",
-      "params": {"color": "#DBE9FF", "roughness": 0.2, "metalness": 0.0, "gain": 1.05}
+      "uses": "lamp/led-cool"
     },
     {
       "id": "car/finish/led-warm",
       "master": "emissive",
-      "source": "estimate, measured in CM6",
-      "params": {"color": "#FFE0B7", "roughness": 0.26, "metalness": 0.0, "gain": 0.9}
+      "uses": "lamp/led-warm"
     },
     {
       "id": "car/finish/halogen",
       "master": "emissive",
-      "source": "estimate, measured in CM6",
-      "params": {"color": "#FFD298", "roughness": 0.25, "metalness": 0.0, "gain": 0.83}
+      "uses": "lamp/halogen"
     },
     {
       "id": "car/finish/xenon",
       "master": "emissive",
-      "source": "estimate, measured in CM6",
-      "params": {"color": "#DAE2FF", "roughness": 0.2, "metalness": 0.0, "gain": 1.12}
+      "uses": "lamp/xenon"
     },
     {
       "id": "car/finish/tail-red",
@@ -1256,8 +1238,7 @@
     {
       "id": "car/finish-extra/brushed-aluminium",
       "master": "opaque",
-      "source": "estimate, measured in CM5",
-      "params": {"color": "#B4B6BA", "roughness": 0.32, "metalness": 0.98, "grain": 0.66}
+      "uses": "metal/brushed-aluminium"
     },
     {
       "id": "car/finish-extra/perforated-hide",
