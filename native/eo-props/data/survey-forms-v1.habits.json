@@ -1,0 +1,37 @@
+{
+  "about": "Growth habits of the --tree-forms shapes (scripts/vegetation/build-survey-forms.py). A species takes the first rule that names its key or its species-table archetype. fork: where the stem divides, as a share of tree height, held at or under the lowest leaf (null: one leader, as the generator grew it). base: the lowest leaf as a share of tree height where it was measured, over the generator's own and still inside the city's 8 ft and 14 ft clearances. limbs: upright limbs from the fork. aspect: crown width over tree height, where it replaces the allometry's.",
+  "measurements": {
+    "method": "Read by eye from SF street photos in the owner's reference set (comparison only, not in the repository), pixel heights of fork and tree top over the foot; ids are DataSF tree ids. Rough: few photos, pruned trees, wide-angle lens.",
+    "forkOverHeight": {
+      "Platanus x hispanica": {"134234": 0.29, "51094": 0.24},
+      "Prunus cerasifera": {"117250": 0.40, "65968": 0.46, "17373": 0.42},
+      "Ficus microcarpa": {"tree by 201 (row 2 of the panel)": 0.49},
+      "Metrosideros excelsa": {"131578": 0.35},
+      "Cupressus macrocarpa": {"126418": 0.30, "248489": 0.36}
+    },
+    "crownBaseOverHeight": {
+      "Platanus x hispanica": {"134234": 0.37, "51094": 0.45},
+      "Cupressus macrocarpa": {"126418": 0.40, "248489": 0.40}
+    },
+    "crownWidthOverHeight": {
+      "Cupressus macrocarpa": {"126418": 1.25, "248489 left": 0.82, "248489 right": 0.77}
+    },
+    "shadeFactor": "McPherson et al. 2018, Urban Forestry & Urban Greening 31: 204-211, 11,024 US street trees: foliage and wood fill 0.83 of the crown outline on average (0.76 light, 0.83 medium, 0.88 dense). Not set by any habit: how full a crown draws depends on its leaf cards, not on where the wood or shoots go."
+  },
+  "habits": {
+    "plane": {"fork": 0.27, "base": 0.41, "limbs": 3},
+    "low-fork": {"fork": 0.41, "limbs": 3},
+    "multi-stem": {"fork": 0.35, "limbs": 3},
+    "cypress": {"fork": 0.33, "base": 0.40, "limbs": 5, "aspect": 0.82},
+    "leader": {"fork": null, "limbs": 0}
+  },
+  "rules": [
+    {"habit": "plane", "species": ["Platanus x hispanica", "Platanus racemosa", "Platanus occidentalis"]},
+    {"habit": "cypress", "species": ["Cupressus macrocarpa", "Hesperocyparis macrocarpa"]},
+    {"habit": "multi-stem", "species": ["Metrosideros excelsa"]},
+    {"habit": "leader", "species": ["Ginkgo biloba", "Liquidambar styraciflua"]},
+    {"habit": "multi-stem", "archetype": ["multi-stem"]},
+    {"habit": "leader", "archetype": ["conifer", "columnar"]},
+    {"habit": "low-fork", "archetype": ["round-deciduous", "oval", "dome", "flowering-deciduous", "vase", "umbrella", "weeping", "eucalypt"]}
+  ]
+}

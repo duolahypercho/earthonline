@@ -7,7 +7,9 @@ build-survey-foliage.py, which stay unchanged. What differs:
   the city's list and the Urban Tree Database allometry;
 - the lowest leaf follows the generator's own bole, held between the city's
   8 ft sidewalk and 14 ft curb clearances;
-- the stem keeps the generator's lean and curve;
+- the stem keeps the generator's lean and curve, and divides into upright limbs
+  as its growth habit says (survey-forms-v1.habits.json);
+- wood that carries no leaf is folded away, and no stem thickens upward;
 - the trunk's thickness at breast height is the listed DBH;
 - common species get several shapes, each its own seed and size class.
 
@@ -41,6 +43,7 @@ ROOT, DATA, digest = models.ROOT, models.DATA, models.digest
 OUT = DATA / 'survey-forms-v1.json.gz'
 SIZES = ROOT / 'public/data/sf/sf-tree-sizes.json.gz'
 ALLOMETRY = ROOT / 'public/data/sf/sf-tree-allometry.json'
+HABITS = DATA / 'survey-forms-v1.habits.json'
 
 # City and County of San Francisco, Pruning Standards for Trees (2006-06-27):
 # "Street trees should be pruned to maintain a 14-foot vertical clearance over
@@ -50,6 +53,9 @@ CLEAR_WALK_M, CLEAR_CURB_M = 8 * 0.3048, 14 * 0.3048
 # crown (the same standard says clearance pruning starts young and continues).
 YOUNG_BOLE = 0.5
 BREAST_M = 1.37
+# How far up the crown a forked limb is carried as one bough. Judged by eye
+# against the reference photos, not measured.
+LIMB_REACH = 0.5
 
 # Shapes by the species' trees in the city, and the DBH quantile of each.
 TIERS = ((3000, (0.55, 0.25, 0.85, 0.70)), (1500, (0.55, 0.25, 0.85)),
@@ -95,20 +101,38 @@ def record_size(r, cm):
     return equation(r['crown'], x), equation(r['height'], x)
 
 
+def habit_of(rows, row):
+    table = json.loads(HABITS.read_text())
+    for rule in table['rules']:
+        if rows[row]['key'] in rule.get('species', ()) or rows[row]['archetype'] in rule.get('archetype', ()):
+            return table['habits'][rule['habit']]
+    raise ValueError(f"no growth habit for {rows[row]['key']}")
+
+
 def inventory(rows):
-    """Per species-table row: tree count, DBHs (cm) and the listed names' allometry."""
+    """Per species-table row: tree count, DBHs (cm) and the listed names' allometry.
+
+    The list's placeholder DBH (allometry `young.placeholderDbhIn`) is not a
+    measurement: it counts only for a species that has nothing else."""
     sizes = json.loads(gzip.decompress(SIZES.read_bytes()))
     allometry = json.loads(ALLOMETRY.read_text())
     byname = {n: i for i, r in enumerate(rows) for n in r['names']}
     count, dbh, names = Counter(), defaultdict(list), defaultdict(Counter)
+    placeholder = round(allometry['young']['placeholderDbhIn'] * 10)  # the list holds tenths of an inch
+    held = set()
     for sp, d in zip(sizes['sp'], sizes['dbh']):
         i = byname.get(sizes['species'][sp])
         if i is None:
             continue
         count[i] += 1
         names[i][sp] += 1
-        if d > 0:
+        if d == placeholder:
+            held.add(i)
+        elif d > 0:
             dbh[i].append(d / 10 * 2.54)
+    for i in held:
+        if not dbh[i]:
+            dbh[i] = [placeholder / 10 * 2.54]
     broadleaf = [e for e in allometry['equations']
                  if e['region'] == 'NoCalC' and e['treeType'].startswith('B')]
     return sizes, allometry, broadleaf, count, dbh, names
@@ -139,7 +163,7 @@ def crown_height(inv, row, cm):
     return float(np.median([b[0] for b in both])), float(np.median([b[1] for b in both]))
 
 
-def shapes_for(inv, row):
+def shapes_for(inv, row, aspect=None):
     count, dbh = inv[3][row], sorted(inv[4][row])
     quantiles = next(q for least, q in TIERS if count >= least)
     if not dbh:
@@ -152,6 +176,7 @@ def shapes_for(inv, row):
     for k, q in enumerate(quantiles):
         cm = at(q)
         width, height = crown_height(inv, row, cm)
+        width = aspect * height if aspect else width
         maturity = float(np.clip(height / max(heights), 0.4, 1.0))
         out.append(dict(shape=k, seed=7 + k, maturity=round(maturity, 3), dbh=cm,
                         width=width, height=height))
@@ -161,12 +186,13 @@ def shapes_for(inv, row):
 class Fit:
     """One map from the generator's metres into the build frame."""
 
-    def __init__(self, points, centres, form):
+    def __init__(self, points, centres, form, share=None):
         full = np.vstack((points, centres))
         self.top = full[:, 1].max()
-        self.bottom = float(np.clip(np.percentile(centres[:, 1], 5), 0.01, self.top * 0.8))
+        self.bottom = float(np.clip(np.percentile(centres[:, 1], 1), 0.01, self.top * 0.8))
         height, width = form['height'], form['width']
-        natural = self.bottom / self.top * height
+        # A habit's measured crown base (share of height) lifts the generator's.
+        natural = max(self.bottom / self.top, share or 0.0) * height
         # The wood must reach into the crown it carries.
         lift = 0.6 / TOP
         self.bottom = max(0.01, min(self.bottom, (points[:, 1].max() - lift * self.top) / (1 - lift)))
@@ -177,19 +203,15 @@ class Fit:
         # centre; its half width to about CARD past the outer centre.
         self.depth = max(DEPTH_MIN, min(TOP - FLOOR, (HALF + CARD) / aspect - (FLOOR - 4.3) - CARD))
         self.half = min(HALF, aspect * (self.depth + FLOOR - 4.3 + CARD) - CARD)
-        radius = np.percentile(np.linalg.norm(centres[:, [0, 2]], axis=1), 98)
+        # No soft wall round the crown: it pressed every outline into a flat-
+        # sided drum. The few shoots past the 99th percentile stay where they grew.
+        radius = np.percentile(np.linalg.norm(centres[:, [0, 2]], axis=1), 99)
         self.radial = self.half / radius
 
     def __call__(self, a):
         p = a.copy()
         p[:, 1] = np.interp(a[:, 1], [0.0, self.bottom, self.top], [0.0, FLOOR, FLOOR + self.depth])
         p[:, [0, 2]] *= self.radial
-        r = np.linalg.norm(p[:, [0, 2]], axis=1)
-        soft = self.half - 0.2
-        over = r > soft
-        shrink = (soft + 0.4 * np.tanh((r[over] - soft) / 0.4)) / r[over]
-        p[over, 0] *= shrink
-        p[over, 2] *= shrink
         return p
 
     def scale(self):
@@ -255,6 +277,121 @@ def raised(points, radii, parents, reach):
     return out
 
 
+def ordered(parents):
+    """Joint indices with every parent before its children."""
+    children = defaultdict(list)
+    for i, parent in enumerate(parents):
+        if parent >= 0:
+            children[parent].append(i)
+    order = [0]
+    for i in order:
+        order.extend(children[i])
+    assert len(order) == len(parents), 'the joints are not one tree'
+    return order
+
+
+def bow(start, bend, end):
+    t = np.linspace(0, 1, 9)[1:, None]
+    return (1 - t) ** 2 * start + 2 * t * (1 - t) * bend + t * t * end
+
+
+def along_line(line, count):
+    """`count` points at even arc lengths past the first of a polyline."""
+    at = np.concatenate(([0.0], np.cumsum(np.linalg.norm(np.diff(line, axis=0), axis=1))))
+    want = np.linspace(0, at[-1], count + 1)[1:]
+    return np.stack([np.interp(want, at, line[:, axis]) for axis in range(3)], axis=1)
+
+
+def forked(points, radii, parents, fork_y, limbs):
+    """The stem divides at `fork_y` into upright limbs, one to each side of the
+    crown, and every other limb that enters the crown from below leaves the
+    nearest of those. Returns the moved joints, their parents and radii."""
+    out, parents, radii = points.copy(), list(parents), np.array(radii, dtype=float)
+    children = defaultdict(list)
+    for i in range(1, len(parents)):
+        children[parents[i]].append(i)
+    reach = points[:, 1].copy()
+    for i in range(len(parents) - 1, 0, -1):
+        reach[parents[i]] = max(reach[parents[i]], reach[i])
+    stem = [0]
+    while points[stem[-1], 1] < FLOOR:
+        up = [i for i in children[stem[-1]] if reach[i] >= FLOOR]
+        if not up:
+            break
+        stem.append(max(up, key=lambda i: radii[i]))
+    k = next((k for k in range(1, len(stem)) if points[stem[k], 1] >= fork_y), len(stem) - 1)
+    fork = stem[k]
+    low, high = points[stem[k - 1]], points[fork]
+    if high[1] > fork_y > low[1]:
+        out[fork] = low + (high - low) * (fork_y - low[1]) / (high[1] - low[1])
+    girth = radii[fork] / math.sqrt(limbs)  # the pipe model: the limbs share the stem's section
+    for i in stem[k + 1:]:
+        radii[i] = min(radii[i], girth)
+    inside = points[:, 1] >= FLOOR
+    entries = []
+    for i in range(1, len(parents)):
+        if inside[i] and not inside[parents[i]] and i not in stem:
+            entries.append(i)
+        inside[i] |= inside[parents[i]]
+    entries.sort(key=lambda i: (-radii[i], i))
+    azimuth = {i: math.atan2(points[i, 2] - out[fork, 2], points[i, 0] - out[fork, 0]) for i in entries}
+    apart = lambda a, b: abs((azimuth[a] - azimuth[b] + math.pi) % math.tau - math.pi)
+    leaders = []
+    for i in entries:
+        if len(leaders) < limbs and all(apart(i, j) > math.tau / limbs * 0.6 for j in leaders):
+            leaders.append(i)
+    placed = set(stem)
+    limb_nodes = {}
+
+    def chain(entry):
+        line = [entry]
+        while line[-1] not in placed:
+            line.append(parents[line[-1]])
+        return line[::-1]
+
+    def lay(line, root, end, rise, thick):
+        """Re-lay the joints of `line` past its first from `root` out to `end`."""
+        start = out[root]
+        bend = start + (end - start) * np.array([0.15, 0.0, 0.15])
+        bend[1] = start[1] + max(end[1] - start[1], 0) * rise
+        nodes = line[1:]
+        out[nodes] = along_line(np.vstack((start, bow(start, bend, end))), len(nodes))
+        parents[nodes[0]] = root
+        if thick:
+            for j, node in enumerate(nodes):
+                # never over its share of the stem, or the fork swells wider than the stem under it
+                radii[node] = min(max(radii[node], thick + (radii[nodes[-1]] - thick) * (j + 1) / len(nodes)), thick)
+        placed.update(nodes)
+
+    half_up = FLOOR + (points[:, 1].max() - FLOOR) * LIMB_REACH
+    for entry in leaders:
+        line = chain(entry)
+        if len(line) < 2:
+            continue
+        # on into the crown, along the thickest wood, to where the limb shows
+        while points[line[-1], 1] < half_up:
+            on = [i for i in children[line[-1]] if i not in placed]
+            if not on:
+                break
+            line.append(max(on, key=lambda i: radii[i]))
+        lay(line, fork, points[line[-1]], 0.7, girth)
+        limb_nodes[entry] = line[1:]
+    for entry in entries:
+        if entry in placed:
+            continue
+        line = chain(entry)
+        if len(line) < 2:
+            continue
+        if line[0] in stem and limb_nodes:
+            near = min(limb_nodes, key=lambda j: (apart(entry, j), j))
+            under = [n for n in limb_nodes[near] if out[n, 1] < points[entry, 1] - 0.2]
+            root = max(under, key=lambda n: out[n, 1]) if under else fork
+        else:
+            root = line[0]
+        lay(line, root, points[entry], 0.5, 0)
+    return out, parents, radii
+
+
 def lifted(centres):
     """Leaves that would hang below the crown's base stand as far above it,
     easing out at CARD, so the base is no ruled line of leaves."""
@@ -270,24 +407,46 @@ def clearance(points):
     return FLOOR * away
 
 
-def tidy(points, radii, parents):
+def tidy(points, radii, parents, centres, fork_y, limbs):
     """Wood under the crown is the stem and the limbs rising into it: a twig that
     ends down there folds into its fork, a limb that hangs back out of the crown
-    stops at its floor, and no limb reaches far out under it."""
+    stops at its floor, and no limb reaches far out under it. Wood with no leaf
+    on it or past it folds away too: from the street it is a bent dead stick."""
     reach = points[:, 1].copy()
     for i in range(len(parents) - 1, 0, -1):
         reach[parents[i]] = max(reach[parents[i]], reach[i])
-    out = raised(points, radii, parents, reach)
     above = np.zeros(len(parents), dtype=bool)
     for i in range(1, len(parents)):
-        parent = parents[i]
-        above[i] = above[parent] or points[parent, 1] >= FLOOR
+        above[i] = above[parents[i]] or points[parents[i], 1] >= FLOOR
+    if limbs:
+        out, joined, radii = forked(points, radii, parents, fork_y, limbs)
+    else:
+        out, joined, radii = raised(points, radii, parents, reach), list(parents), np.array(radii, dtype=float)
+    order = ordered(joined)
+    for i in order[1:]:
         if reach[i] < FLOOR and not above[i]:
-            out[i] = out[parent]
+            out[i] = out[joined[i]]
         elif above[i]:
             out[i, 1] = max(out[i, 1], FLOOR)
     out[:, 1] = np.maximum(out[:, 1], clearance(out))
-    return out
+    bare = np.array([((centres - q) ** 2).sum(axis=1).min() > CARD * CARD for q in out])
+    for i in order[:0:-1]:
+        if not bare[i]:
+            bare[joined[i]] = False
+    for i in order[1:]:
+        if bare[i]:
+            out[i] = out[joined[i]]
+            radii[i] = min(radii[i], radii[joined[i]])
+    return out, joined, radii
+
+
+def shaped(fit, points, centres, radii, parents, form, habit):
+    """The generator's joints and shoot centres in the build frame."""
+    c = lifted(fit(centres))
+    # The fork's height in the build frame, where the stem below FLOOR is `base_m` tall.
+    fork_y = FLOOR * min((habit['fork'] or 1) * form['height'] / fit.base_m, 1.0)
+    p, joined, r = tidy(fit(points), radii, parents, c, fork_y, habit['limbs'] if habit['fork'] else 0)
+    return p, c, joined, r
 
 
 def leader(nodes, points, radii, parents):
@@ -327,11 +486,14 @@ def trunk_radii(points, radii, parents, fit, form):
     target = form['dbh'] / 200 * 2 * (fit.half + CARD) / form['width']
     out = radii * (target / at) ** np.clip(radii / at, 0, 1)
     # The root flare keeps at most the generator's own swell over the stem.
-    return np.maximum(np.minimum(out, target * max(1.0, radii[0] / at)), 0.008)
+    out = np.maximum(np.minimum(out, target * max(1.0, radii[0] / at)), 0.008)
+    for i in ordered(parents)[1:]:
+        out[i] = min(out[i], out[parents[i]])
+    return out
 
 
 def grow(item):
-    repo, options, row, key, form = item
+    repo, options, row, key, form, habit = item
     sys.path.insert(0, repo)
     from photoreal_trees import catalog
     from photoreal_trees.generate import generate
@@ -340,22 +502,27 @@ def grow(item):
     sk, radii, sprigs = generate(key, options, structure_only=True)
     points = np.array([q.tuple() for q in sk.p])
     centres = np.array([s['centre'].tuple() for s in sprigs])
-    fit = Fit(points, centres, form)
-    p, c = tidy(fit(points), radii, sk.parent), lifted(fit(centres))
+    fit = Fit(points, centres, form, habit.get('base'))
+    p, c, parents, thick = shaped(fit, points, centres, radii, sk.parent, form, habit)
     p[0] = (0.0, -0.06, 0.0)
-    r = trunk_radii(p, radii, sk.parent, fit, form)
-    wood = [models.wood(p, r, sk.parent, k) for k in (96, 18, 4)]
-    wood = [leader(wood[0], p, r, sk.parent), leader(wood[1], p, r, sk.parent), wood[2]]
+    r = trunk_radii(p, thick, parents, fit, form)
+    # The wood cook wants every parent before its children.
+    order = ordered(parents)
+    at = {i: k for k, i in enumerate(order)}
+    p, r, parents = p[order], r[order], [-1] + [at[parents[i]] for i in order[1:]]
+    wood = [models.wood(p, r, parents, k) for k in (96, 18, 4)]
+    wood = [leader(wood[0], p, r, parents), leader(wood[1], p, r, parents), wood[2]]
     tree = dict(row=row, key=key, rgb=catalog.PROFILES[key]['rgb'], wood=wood,
                 leaves=models.sample(c))
 
     # The foliage cook replays the same generator; give it this shape's map.
     def envelope(a, b):
-        same = Fit(a, b, form)
+        same = Fit(a, b, form, habit.get('base'))
+
+        joints, shoots, _, _ = shaped(same, a, b, radii, sk.parent, form, habit)
 
         def apply(x):
-            y = same(x)
-            return tidy(y, radii, sk.parent) if x is a else lifted(y)
+            return (joints if x is a else shoots).copy()
 
         return apply, same.scale()
 
@@ -383,12 +550,13 @@ def main():
             raise ValueError(f'generator source differs from survey growth cook: {name}')
     rows = json.loads(models.TABLE.read_text())['rows']
     inv = inventory(rows)
-    plan = [(i, form) for i in manifest['rows'] for form in shapes_for(inv, i)]
+    habits = {i: habit_of(rows, i) for i in manifest['rows']}
+    plan = [(i, form) for i in manifest['rows'] for form in shapes_for(inv, i, habits[i].get('aspect'))]
     # Every row's first shape in manifest order (its slot today), then the rest.
     plan.sort(key=lambda x: (x[1]['shape'] > 0, x[0], x[1]['shape']))
     if args.only:
         plan = [x for x in plan if rows[x[0]]['key'] in args.only]
-    work = [(str(repo), manifest['options'], i, rows[i]['key'], form) for i, form in plan]
+    work = [(str(repo), manifest['options'], i, rows[i]['key'], form, habits[i]) for i, form in plan]
     with ProcessPoolExecutor(max_workers=args.jobs) as pool:
         forms = list(pool.map(grow, work))
     raw = json.dumps(forms, separators=(',', ':')).encode()
@@ -401,7 +569,7 @@ def main():
     notice = {k: manifest[k] for k in ('source', 'attribution', 'generator', 'options', 'table', 'rows')}
     notice.update(
         growth=manifest['sha256'], builder=digest(Path(__file__)), sha256=digest(OUT),
-        inventory=digest(SIZES), allometry=digest(ALLOMETRY),
+        inventory=digest(SIZES), allometry=digest(ALLOMETRY), habits=digest(HABITS),
         sizes='DataSF Street Tree List DBH (PDDL 1.0); USDA Forest Service Urban Tree Database '
               '(RDS-2016-0005, McPherson, van Doorn, Peper 2016)',
         clearance='City and County of San Francisco, Pruning Standards for Trees, 2006-06-27: '

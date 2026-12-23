@@ -67,9 +67,10 @@ pub(super) fn row(rows: &Rows, p: &Prop) -> Option<usize> {
     rows.get(&foot(p.pos[0], p.pos[2])).copied()
 }
 
-// Keep the accepted tree's height and never exceed the existing fit against
-// the facade. Preserve specifically pollarded crowns and bare winter trees.
-fn size(facts: &LibFacts, p: &Prop) -> Option<([f32; 3], Option<f32>)> {
+// The accepted tree's height and crown width, and the depth the existing fit
+// leaves before the facade. Preserve specifically pollarded crowns and bare
+// winter trees.
+fn size(facts: &LibFacts, p: &Prop) -> Option<[f32; 3]> {
     let street = eo_props::arbor::untag_variant(p.variant).0 as usize;
     let &[height, reach] = facts.tree_dims.get(street)?;
     let ez = eo_props::eztree::EzData::get().ok()?;
@@ -82,20 +83,18 @@ fn size(facts: &LibFacts, p: &Prop) -> Option<([f32; 3], Option<f32>)> {
         .get(key)?
         .facade_reach_m
         .map_or(reach, |cap| reach.min(cap as f32));
-    Some((
-        [2. * reach * p.scale[0], height * p.scale[1], 2. * r * p.scale[2]],
-        (r < reach).then_some(2. * r * p.scale[2]),
-    ))
+    Some([2. * reach * p.scale[0], height * p.scale[1], 2. * r * p.scale[2]])
 }
 
 /// What `survey_models::index` and the impostors' layer lookup take for this
-/// tree, and its drawn size. With `--tree-forms` that is the shape its place
-/// picks, at that shape's own width over height; off, the row and `size`.
+/// tree, and its drawn size. With `--tree-forms` that is the shape nearest its
+/// own placed size, with its crown width kept and its depth held to the facade;
+/// off, the row and `size`.
 pub(super) fn sized(facts: &LibFacts, p: &Prop, row: usize) -> Option<(usize, [f32; 3])> {
-    let (size, limit) = size(facts, p)?;
-    Some(match survey_models::forms::shape(row, place(p)) {
-        Some(shape) => (shape.row_ref, shape.placed(size[1], limit)),
-        None => (row, size),
+    let [width, height, depth] = size(facts, p)?;
+    Some(match survey_models::forms::shape(row, place(p), [height, width]) {
+        Some(shape) => (shape.row_ref, shape.placed(height, width, depth)),
+        None => (row, [width, height, depth]),
     })
 }
 
