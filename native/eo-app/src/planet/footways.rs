@@ -366,7 +366,7 @@ fn read_outline(
 // centreline nor a road width. Other parking forms and ambiguous grades need
 // different geometry. Accept only the small set of understood qualifiers.
 #[derive(Default)]
-pub(in crate::planet) struct TurfSurvey {
+pub(in super::super) struct TurfSurvey {
     pub bounds: [[f64; 2]; 5],
     pub areas: Vec<(u64, Vec<[f64; 2]>)>,
     pub exclusions: Vec<(u64, Vec<[f64; 2]>)>,
