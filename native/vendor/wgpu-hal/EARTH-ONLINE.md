@@ -328,6 +328,19 @@ are then built with their binding information. Nothing is kept without the varia
 - `src/metal/command.rs`, `src/metal/structure_order.rs`: one call beside each binding,
   copy, build and draw.
 
+## Indirect arguments checked (diagnostic)
+With `EO_CHECK_INDIRECT=1`, `src/metal/indirect_check.rs` copies, after each pass, the
+arguments its indirect draws and dispatches read, and compares them on completion with
+the bound index, vertex and instance buffers by wgpu-core's validation rules. It prints
+each argument that the validation would have emptied, and every 5 s the number looked at
+per argument buffer. Run it with `--no-indirect-validation`: with the validation on, the
+draws read wgpu-core's rewritten copy, which is counted as already validated. Nothing is
+recorded without the variable or the lab toggle `check_indirect`.
+- `src/metal/indirect_check.rs`; in `command.rs` one line in `draw_indirect`,
+  `draw_indexed_indirect` and `dispatch_workgroups_indirect`, the pass begins and ends
+  and `set_render_pipeline`; `vertex_steps` in `BuiltRenderPipeline`, the bound size in
+  `IndexState`. Test: `cargo test --release -p eo-render --lib indirect_calls`.
+
 ## Pipelines written to disk (diagnostic)
 
 With `EO_PIPELINE_DUMP=<folder>`, `src/metal/pipeline_dump.rs` writes each

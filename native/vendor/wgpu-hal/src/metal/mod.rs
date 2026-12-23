@@ -38,6 +38,8 @@ mod pipeline_reuse;
 mod pipeline_threads;
 // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): settled uniform values built into pipelines.
 mod settled;
+// Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): the arguments of indirect draws checked on request.
+mod indirect_check;
 mod structure_order;
 mod stuck;
 mod surface;
@@ -1255,6 +1257,7 @@ pub use settled::{
     SettledUniforms,
 };
 pub use structure_order::order_acceleration_structures;
+pub use indirect_check::{indirect_check_counts, set_indirect_check, IndirectCounts};
 pub use pipeline_threads::{
     defer_pipelines, defer_pipelines_detached, pipeline_threads, set_pipeline_observer,
     set_pipeline_threads, PendingPipelines, PipelineBuilt,
@@ -1367,6 +1370,8 @@ impl RenderPipeline {
 
 #[derive(Debug)]
 pub struct BuiltRenderPipeline {
+    /// Earth Online change: the vertex buffers' strides, for `indirect_check.rs`.
+    vertex_steps: Arc<[indirect_check::VertexStep]>,
     raw: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     vs_info: Option<PipelineStageInfo>,
     fs_info: Option<PipelineStageInfo>,
@@ -1491,6 +1496,8 @@ impl Fence {
 struct IndexState {
     buffer_ptr: NonNull<ProtocolObject<dyn MTLBuffer>>,
     offset: wgt::BufferAddress,
+    /// Earth Online change: the bound bytes, for `indirect_check.rs`.
+    size: wgt::BufferAddress,
     stride: wgt::BufferAddress,
     raw_type: MTLIndexType,
 }
@@ -1510,6 +1517,8 @@ struct CommandState {
     compute: Option<Retained<ProtocolObject<dyn MTLComputeCommandEncoder>>>,
     raw_primitive_type: MTLPrimitiveType,
     index: Option<IndexState>,
+    /// Earth Online change: see `indirect_check.rs`.
+    check: indirect_check::Watch,
     stage_infos: MultiStageData<PipelineStageInfo>,
     sizes_dirty: MultiStageData<bool>,
 

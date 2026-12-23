@@ -48,6 +48,7 @@ pub mod geom_polish; // (`--edge-round`, `--organic-warp`) global rounded-edge b
 mod virtual_shadow;
 pub mod shadow_merge; // (`--merge-caster-passes`) one pass per sun cascade
 pub mod settled_uniforms; // (`--settled-uniforms`) the shaders with the settings of the moment built in
+pub mod indirect_calls; // (`--no-indirect-validation`) who checks the arguments of indirect draws
 pub mod ao_chain; // (`--ao-chain`) the occlusion target's passes without their copies
 pub mod micro_shadow; // (`--micro-shadow`) the material occlusion's shadow over the key light
 pub mod surface_ranges; // (SU1) the surface validator: drawn pavement albedos against measured classes
@@ -4087,6 +4088,7 @@ impl Renderer {
     /// per-frame CPU data).
     pub fn update(&self, queue: &wgpu::Queue, cam: &Camera) {
         settled_uniforms::frame();
+        indirect_calls::frame();
         self.update_with(queue, cam, self.occlusion_on()); // occlusion
     }
 

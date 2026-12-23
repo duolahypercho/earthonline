@@ -181,6 +181,7 @@ pub struct Args {
     pub width: u32,
     pub height: u32,
     pub msaa: u32,
+    /// wgpu's check of indirect draws' arguments (`--no-indirect-validation`; eo-render indirect_calls.rs).
     pub indirect_validation: bool,
     /// (`--split-finish`, off by default: one command buffer a frame, finished
     /// on the render thread) the bench's, play's and the window's frames cut
@@ -853,7 +854,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--msaa" => a.msaa = val()?.parse()?,
             // (the vegetation programme) the leaf pipeline's debug path: 1-5 (props.rs `VegSwitches`)
             "--leaf-diag" => a.props2.veg.leaf_diag = props::VegSwitches::parse_leaf_diag(&val()?)?,
-            "--no-indirect-validation" => a.indirect_validation = false,
+            "--indirect-validation" | "--no-indirect-validation" => a.indirect_validation = s == "--indirect-validation",
             "--split-finish" | "--no-split-finish" => a.split_finish = s == "--split-finish",
             // (`--no-steer-slew`: the raw rack angle) the player car's front wheels at a road wheel's pace (agents.rs `steer_follow`)
             "--steer-slew" | "--no-steer-slew" => crate::agents::STEER_SLEW.store(s == "--steer-slew", std::sync::atomic::Ordering::Relaxed),
@@ -5563,6 +5564,7 @@ mod tests {
             .chain(&eo_render::pipeline_threads::LOOP_SWITCHES)
             .chain(&eo_render::pipeline_threads::RAY_STRUCTURE_SWITCHES)
             .chain(&eo_render::settled_uniforms::SWITCHES)
+            .chain(&eo_render::indirect_calls::SWITCHES)
             .chain(&eo_render::shadow_merge::SWITCHES)
             .chain(&eo_render::rt_scene::refit::SWITCHES)
             .chain(&eo_render::ao_chain::SWITCHES)

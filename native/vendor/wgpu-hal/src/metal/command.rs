@@ -41,6 +41,7 @@ impl Default for super::CommandState {
             compute: None,
             raw_primitive_type: MTLPrimitiveType::Point,
             index: None,
+            check: Default::default(),
             stage_infos: Default::default(),
             sizes_dirty: Default::default(),
             storage_buffer_length_map: Default::default(),
@@ -391,6 +392,41 @@ impl super::CommandEncoder {
         }
     }
 
+    /// Earth Online change (`indirect_check.rs`): what these draws are checked against.
+    fn watch_draw(
+        &mut self,
+        buffer: &Retained<ProtocolObject<dyn MTLBuffer>>,
+        offset: wgt::BufferAddress,
+        count: u32,
+        indexed: bool,
+    ) {
+        if !super::indirect_check::enabled() {
+            return;
+        }
+        let sizes = &self.state.vertex_buffer_size_map;
+        let (vertices, instances) = self.state.check.vertex_limits(|slot| {
+            sizes
+                .get(&(MAX_BUFFERS - 1 - slot))
+                .map_or(0, |size| size.get())
+        });
+        let limits = if indexed {
+            let indices = self.state.index.as_ref().map_or(0, |i| i.size / i.stride);
+            super::indirect_check::Limits::Indexed { indices, instances }
+        } else {
+            super::indirect_check::Limits::Plain {
+                vertices,
+                instances,
+            }
+        };
+        self.state.check.record(buffer, offset, count, limits);
+    }
+
+    fn check_indirect(&mut self) {
+        if let Some(commands) = self.raw_cmd_buf.as_deref() {
+            self.state.check.flush(&self.shared.device, commands);
+        }
+    }
+
     fn begin_pass(&mut self) {
         self.state.reset();
         self.leave_blit();
@@ -730,6 +766,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         self.state.pending_timer_queries.clear();
         let _ = self.state.settled.finish();
         let _ = self.state.hazards.finish();
+        self.state.check.clear();
         let had_command_buffer = self.raw_cmd_buf.is_some();
         // Clear the Option first so the underlying `metal::CommandBuffer` is
         // dropped before we update the counter.
@@ -1179,6 +1216,9 @@ impl crate::CommandEncoder for super::CommandEncoder {
     ) -> Result<(), crate::DeviceError> {
         self.begin_pass();
         self.state.index = None;
+        if super::indirect_check::enabled() {
+            self.state.check.begin(desc.label);
+        }
 
         assert!(self.state.blit.is_none());
         assert!(self.state.compute.is_none());
@@ -1368,6 +1408,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
     unsafe fn end_render_pass(&mut self) {
         self.state.render.take().unwrap().endEncoding();
         self.state.hazards.close(); // Earth Online change.
+        self.check_indirect();
     }
 
     unsafe fn set_bind_group(
@@ -1569,6 +1610,9 @@ impl crate::CommandEncoder for super::CommandEncoder {
 
     unsafe fn set_render_pipeline(&mut self, pipeline: &super::RenderPipeline) {
         self.state.settled.render(pipeline); // Earth Online change.
+        if super::indirect_check::enabled() {
+            self.state.check.pipeline(&pipeline.vertex_steps);
+        }
         self.state.raw_primitive_type = pipeline.raw_primitive_type;
         match pipeline.vs_info {
             Some(ref info) => self.state.stage_infos.vs.assign_from(info),
@@ -1642,6 +1686,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         self.state.index = Some(super::IndexState {
             buffer_ptr: NonNull::from(&*binding.buffer.raw),
             offset: binding.offset,
+            size: binding.resolve_size(),
             stride,
             raw_type,
         });
@@ -1833,6 +1878,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         mut offset: wgt::BufferAddress,
         draw_count: u32,
     ) {
+        self.watch_draw(&buffer.raw, offset, draw_count, false);
         self.flush_render_sizes();
         self.state.hazards.bytes(
             hazard_log::VERTEX,
@@ -1861,6 +1907,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         mut offset: wgt::BufferAddress,
         draw_count: u32,
     ) {
+        self.watch_draw(&buffer.raw, offset, draw_count, true);
         self.flush_render_sizes();
         let encoder = self.state.render.as_ref().unwrap();
         let index = self.state.index.as_ref().unwrap();
@@ -1949,6 +1996,9 @@ impl crate::CommandEncoder for super::CommandEncoder {
         debug_assert!(self.state.blit.is_none());
         debug_assert!(self.state.compute.is_none());
         debug_assert!(self.state.render.is_none());
+        if super::indirect_check::enabled() {
+            self.state.check.begin(desc.label);
+        }
 
         let raw = self.raw_cmd_buf.as_ref().unwrap();
 
@@ -2020,6 +2070,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
     unsafe fn end_compute_pass(&mut self) {
         self.state.compute.take().unwrap().endEncoding();
         self.state.hazards.close(); // Earth Online change.
+        self.check_indirect();
     }
 
     unsafe fn set_compute_pipeline(&mut self, pipeline: &super::ComputePipeline) {
@@ -2048,6 +2099,14 @@ impl crate::CommandEncoder for super::CommandEncoder {
         buffer: &super::Buffer,
         offset: wgt::BufferAddress,
     ) {
+        if super::indirect_check::enabled() {
+            self.state.check.record(
+                &buffer.raw,
+                offset,
+                1,
+                super::indirect_check::Limits::Dispatch,
+            );
+        }
         self.flush_compute_sizes();
         self.state.hazards.bytes(
             hazard_log::COMPUTE,

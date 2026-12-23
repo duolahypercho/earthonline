@@ -223,6 +223,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--order-ray-structures".into(), "--no-order-ray-structures".into()));
     registered.insert(("--merge-caster-passes".into(), "--no-merge-caster-passes".into()));
     registered.insert(("--settled-uniforms".into(), "--no-settled-uniforms".into()));
+    registered.insert(("--indirect-validation".into(), "--no-indirect-validation".into()));
     registered.insert(("--ao-chain".into(), "--no-ao-chain".into()));
     registered.insert(("--post-mrt".into(), "--no-post-mrt".into()));
     registered.insert(("--glass-early-tests".into(), "--no-glass-early-tests".into()));

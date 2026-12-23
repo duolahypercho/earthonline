@@ -1555,6 +1555,7 @@ impl crate::Device for super::Device {
 
             let vs_info;
             let ts_info;
+            let mut vertex_steps: Vec<super::indirect_check::VertexStep> = Vec::new();
             let ms_info;
 
             // Create the pipeline descriptor and do vertex/mesh pipeline specific setup
@@ -1568,6 +1569,17 @@ impl crate::Device for super::Device {
                     let descriptor = MTLRenderPipelineDescriptor::new();
                     ts_info = None;
                     ms_info = None;
+
+                    // Earth Online change: what `indirect_check.rs` sizes vertex ranges by.
+                    vertex_steps.extend(vertex_buffers.iter().enumerate().filter_map(|(i, vbl)| {
+                        let vbl = vbl.as_ref()?;
+                        Some(super::indirect_check::VertexStep {
+                            slot: i as u32,
+                            stride: vbl.array_stride,
+                            last_stride: vbl.attributes.iter().map(|a| a.offset + a.format.size()).max().unwrap_or(0),
+                            instance: vbl.step_mode == wgt::VertexStepMode::Instance,
+                        })
+                    }));
 
                     // Collect vertex buffer mappings
                     let mut vertex_buffer_mappings =
@@ -2040,6 +2052,7 @@ impl crate::Device for super::Device {
             self.counters.render_pipelines.add(1);
 
             Ok(super::BuiltRenderPipeline {
+                vertex_steps: vertex_steps.into(),
                 raw,
                 vs_info,
                 fs_info,
