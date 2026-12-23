@@ -3381,7 +3381,7 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
         let mut got_in = false;
         // (`house_walk_in`) the doors' controller and the frame the body first stood inside
         let mut house_interact = (walk_in && eo_render::enterable::house_interior_detail())
-            .then(|| world.stucco_house_dynamic.clone().map(crate::house_interact::HouseInteraction::new))
+            .then(|| crate::house_interact::for_world(world.stucco_house_dynamic.clone()))
             .flatten();
         let mut kit_doors = walk_in.then(|| {
             let mut kd = crate::kit_doors::KitDoors::default();
@@ -4643,7 +4643,7 @@ mod window {
         let event_loop = event_loop.build()?;
         let swim_feed = swim_water::SwimWaterFeed::new(opts.swim, &world);
         let house_interact = (eo_render::kit::enterable_houses() && eo_render::enterable::house_interior_detail())
-            .then(|| world.stucco_house_dynamic.clone().map(crate::house_interact::HouseInteraction::new))
+            .then(|| crate::house_interact::for_world(world.stucco_house_dynamic.clone()))
             .flatten();
         let kit_doors = eo_render::kit::enterable_houses().then(|| {
             let mut kd = crate::kit_doors::KitDoors::default();

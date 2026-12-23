@@ -181,6 +181,13 @@ impl KitDoors {
         self.open.contains_key(&building)
     }
 
+    /// The open houses' entries, by building.
+    pub fn open_entries(&self) -> Vec<Arc<KitEntry>> {
+        let mut all: Vec<Arc<KitEntry>> = self.open.keys().filter_map(|b| self.entries.get(b).cloned().flatten()).collect();
+        all.sort_by_key(|e| e.building);
+        all
+    }
+
     /// The houses near `feet`: open the near ones' shells, close the far ones,
     /// swing a leaf the player walks up to and advance the ones swinging.
     pub fn update(&mut self, dt: f64, feet: DVec3, cw: &mut CollisionWorld, kit: &KitRuntime) {

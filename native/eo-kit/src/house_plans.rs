@@ -178,7 +178,8 @@ fn full_turn() -> f64 {
     360.0
 }
 
-/// How a part moves, in (plan x, plan y, up): right-handed, so positive angles
+/// How a part moves, in (plan x, plan y, up), or in its placement's own frame of the
+/// same kind when it names one: right-handed, so positive angles
 /// turn counter-clockwise seen from above. A mirrored fit is applied by mapping
 /// the moved points, not by changing these.
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -263,6 +264,12 @@ impl Moved {
         std::array::from_fn(|i| self.rot[i][0] * p[0] + self.rot[i][1] * p[1] + self.rot[i][2] * p[2] + self.shift[i])
     }
 
+    /// The point this move carried to `p`.
+    pub fn undo(&self, p: [f64; 3]) -> [f64; 3] {
+        let q: [f64; 3] = std::array::from_fn(|i| p[i] - self.shift[i]);
+        std::array::from_fn(|i| self.rot[0][i] * q[0] + self.rot[1][i] * q[1] + self.rot[2][i] * q[2])
+    }
+
     fn by(shift: [f64; 3]) -> Moved {
         Moved { shift, ..Moved::REST }
     }
@@ -283,6 +290,20 @@ impl Moved {
         ];
         let turned = Moved { rot, shift: [0.0; 3] }.apply(pivot);
         Moved { rot, shift: std::array::from_fn(|i| to[i] - turned[i]) }
+    }
+}
+
+impl Placement {
+    /// The item's own frame to plan (x, y, up): roll about its y, pitch about its x,
+    /// yaw about up, then carried to `at`.
+    pub fn frame(&self) -> Moved {
+        let turn = |p: [f64; 3], axis: [f64; 3], deg: f64| Moved::about([0.0; 3], axis, deg.to_radians(), [0.0; 3]).apply(p);
+        let column = |i: usize| -> [f64; 3] {
+            let e = std::array::from_fn(|j| if i == j { 1.0 } else { 0.0 });
+            turn(turn(turn(e, [0.0, 1.0, 0.0], self.roll_deg), [1.0, 0.0, 0.0], self.pitch_deg), [0.0, 0.0, 1.0], self.yaw_deg)
+        };
+        let c: [[f64; 3]; 3] = std::array::from_fn(column);
+        Moved { rot: std::array::from_fn(|r| std::array::from_fn(|i| c[i][r])), shift: self.at }
     }
 }
 

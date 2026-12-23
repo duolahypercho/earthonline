@@ -10,7 +10,11 @@
 //! - Interactive seating (bouclé sofa, curved accent chair, dining chairs) with smooth sit/stand poses,
 //! - Right-arm 2-bone IK reach poses for handles, buttons, and switches.
 
+use std::collections::BTreeSet;
+
 use eo_agents::player_rig::{PlayerActionPose, ReachKind};
+use eo_kit::house_plans::{HousePlan, Motion, Moved, OpenedBy, PartSpec, l_track_point};
+use eo_render::enterable::PlanPose;
 use eo_player::world::{CollisionWorld, MovableBox};
 use eo_player::Player;
 use eo_render::scene::Vertex;
@@ -26,6 +30,9 @@ const ENTRY_GATE_APPROACH_M: f64 = 1.85;
 const GARAGE_DOOR_TRAVEL_S: f64 = 3.10;
 const RAY_REACH_M: f64 = 3.60;
 const PROXIMITY_REACH_M: f64 = 1.95;
+const APPROACH_LEAVE_M: f64 = 2.40;
+const BODY_M: f64 = eo_player::tuning::capsule::RADIUS_M;
+const BODY_HEIGHT_M: f64 = 2.0 * (eo_player::tuning::capsule::RADIUS_M + eo_player::tuning::capsule::HALF_HEIGHT_M);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InteractTarget {
@@ -39,6 +46,133 @@ pub enum InteractTarget {
     Fireplace,
     Seat(usize),
     StandUp,
+    /// A part read from a `HousePlan`.
+    Part(usize),
+}
+
+/// A box in the world: centre, half extents, yaw.
+#[derive(Clone, Copy, Debug)]
+struct PartBox {
+    centre: DVec3,
+    half: DVec3,
+    yaw: f64,
+}
+
+impl PartBox {
+    /// Level distance from `p` to the box (negative inside), if a standing body there shares its height.
+    fn distance(&self, p: DVec3) -> Option<f64> {
+        if p.y >= self.centre.y + self.half.y - 0.02 || p.y + BODY_HEIGHT_M <= self.centre.y - self.half.y {
+            return None;
+        }
+        let d = DQuat::from_rotation_y(-self.yaw) * (p - self.centre);
+        let (x, z) = (d.x.abs() - self.half.x, d.z.abs() - self.half.z);
+        Some(if x > 0.0 || z > 0.0 { x.max(0.0).hypot(z.max(0.0)) } else { x.max(z) })
+    }
+
+    fn bounds(&self) -> (DVec3, DVec3) {
+        let (s, c) = self.yaw.sin_cos();
+        let e = DVec3::new(c.abs() * self.half.x + s.abs() * self.half.z, self.half.y, s.abs() * self.half.x + c.abs() * self.half.z);
+        (self.centre - e, self.centre + e)
+    }
+}
+
+struct PlanPart {
+    building: u32,
+    spec: PartSpec,
+    pose: PlanPose,
+    level: usize,
+    /// The part's own frame to plan coordinates.
+    placed: Moved,
+    open: bool,
+    frac: f64,
+    /// A press's standing state; other parts drive by `open`.
+    latched: bool,
+    near: bool,
+    by_approach: bool,
+    dirty: bool,
+    /// One list of vertex spans per node (per panel for a track or raise).
+    meshes: Vec<Vec<DynamicVertSpan>>,
+    /// Each node's closed bounds in the part's frame.
+    bounds: Vec<Option<([f64; 3], [f64; 3])>>,
+    colliders: Vec<MovableBox>,
+}
+
+impl PlanPart {
+    fn world(&self, p: [f64; 3]) -> DVec3 {
+        DVec3::from_array(self.pose.to_world(self.level, self.placed.apply(p)))
+    }
+
+    fn moves(&self, frac: f64) -> Vec<Moved> {
+        self.spec.transforms(smoothstep(frac))
+    }
+
+    fn handle(&self) -> DVec3 {
+        let moves = self.moves(self.frac);
+        // a blind is pulled by its lowest slat, a sectional door by its lowest panel
+        let at = if matches!(self.spec.motion, Motion::Raise { .. }) { moves.last() } else { moves.first() };
+        self.world(at.map_or(self.spec.handle, |m| m.apply(self.spec.handle)))
+    }
+
+    /// The nodes' boxes as they stand at `frac`.
+    fn boxes(&self, frac: f64) -> Vec<PartBox> {
+        let moves = self.moves(frac);
+        let mut out = vec![];
+        for (i, b) in self.bounds.iter().enumerate() {
+            let (Some((lo, hi)), Some(m)) = (b, moves.get(i).or_else(|| moves.last())) else { continue };
+            let corner = |c: usize| {
+                let p = std::array::from_fn(|a| if c & (1 << a) == 0 { lo[a] } else { hi[a] });
+                self.world(m.apply(p))
+            };
+            let o = corner(0);
+            let (x, y, up) = (corner(1) - o, corner(2) - o, corner(4) - o);
+            out.push(if up.x.hypot(up.z) < 1e-6 {
+                PartBox {
+                    centre: o + (x + y + up) * 0.5,
+                    half: DVec3::new(x.length(), up.length(), y.length()) * 0.5,
+                    yaw: (-x.z).atan2(x.x),
+                }
+            } else {
+                // tipped out of level: the upright box around it
+                let (lo, hi) = (1..8).map(corner).fold((o, o), |(a, b), p| (a.min(p), b.max(p)));
+                PartBox { centre: (lo + hi) * 0.5, half: (hi - lo) * 0.5, yaw: 0.0 }
+            });
+        }
+        out
+    }
+
+    fn pick_box(&self) -> (DVec3, DVec3) {
+        let h = self.handle();
+        let start = (h - DVec3::splat(0.12), h + DVec3::splat(0.12));
+        self.boxes(self.frac).iter().map(PartBox::bounds).fold(start, |(a, b), (c, d)| (a.min(c), b.max(d)))
+    }
+
+    /// A node's vertices as they stand now, moved as `m` says.
+    fn moved_vertices(&self, m: Moved, span: &DynamicVertSpan) -> Vec<Vertex> {
+        let turn = Moved { shift: [0.0; 3], ..m };
+        let spun = Moved { shift: [0.0; 3], ..self.placed };
+        span.rest
+            .iter()
+            .map(|rest| {
+                let q = [f64::from(rest.pos[0]), f64::from(rest.pos[1]), f64::from(rest.pos[2])];
+                let p = self.world(m.apply(self.placed.undo(self.pose.to_plan(self.level, q))));
+                let n = eo_assets::glb::unpack_normal(rest.normal);
+                let n = self.pose.plan_dir([f64::from(n.x), f64::from(n.y), f64::from(n.z)]);
+                let n = spun.apply(turn.apply(spun.undo(n)));
+                Vertex {
+                    pos: p.as_vec3().to_array(),
+                    normal: (rest.normal & 0xff00_0000) | eo_assets::glb::pack_normal(DVec3::from_array(self.pose.world_dir(n)).as_vec3()),
+                    color: rest.color,
+                }
+            })
+            .collect()
+    }
+}
+
+/// A plan lamp's state. It gives no light yet: the live lights have no slots for it.
+struct PlanLampState {
+    building: u32,
+    id: String,
+    on: bool,
 }
 
 struct InteriorDoorState {
@@ -97,6 +231,12 @@ pub struct HouseInteraction {
     toast: Option<(String, f32)>,
     colliders_spawned: bool,
     clock_s: f32,
+    parts: Vec<PlanPart>,
+    plan_lamps: Vec<PlanLampState>,
+    effects: BTreeSet<(u32, String)>,
+    /// The open houses whose plan has been read.
+    plan_houses: BTreeSet<u32>,
+    no_mesh_logged: bool,
 }
 
 fn smoothstep(t: f64) -> f64 {
@@ -134,18 +274,8 @@ fn ray_aabb(origin: DVec3, dir: DVec3, lo: [f64; 3], hi: [f64; 3], max_t: f64) -
 /// Evaluate a point `(y, w)` along the curved vertical-to-horizontal L-track at arc distance `d >= 0`
 /// measured upward from `g.floor_y`.
 pub(crate) fn garage_track_point(g: &DynamicGarageDoor, d: f64) -> (f64, f64) {
-    let y_curve = g.track_y - g.curve_r;
-    let d_vert = (y_curve - g.floor_y).max(0.2);
-    let d_arc = std::f64::consts::FRAC_PI_2 * g.curve_r;
-    if d <= d_vert {
-        (g.floor_y + d, g.w_closed)
-    } else if d <= d_vert + d_arc {
-        let theta = (d - d_vert) / g.curve_r;
-        (y_curve + g.curve_r * theta.sin(), g.w_closed - g.curve_r * (1.0 - theta.cos()))
-    } else {
-        let horiz = d - d_vert - d_arc;
-        (g.track_y, g.w_closed - g.curve_r - horiz)
-    }
+    let (up, inward) = l_track_point(g.track_y - g.floor_y, g.curve_r, d);
+    (g.floor_y + up, g.w_closed - inward)
 }
 
 /// Transform one sectional garage door panel (`panel_idx in 0..4`) from its CLOSED vertical rest
@@ -252,6 +382,13 @@ fn set_light_candela(mut l: GpuShopLight, candela: f32) -> GpuShopLight {
     l
 }
 
+/// The controller play needs: over the furnished house's objects, or empty when only
+/// plan parts may turn up in houses as they open.
+pub fn for_world(dyn_data: Option<StuccoHouseDynamic>) -> Option<HouseInteraction> {
+    let plan_parts = || eo_kit::house_plans::all().iter().any(|p| p.fixed && !p.parts.is_empty());
+    dyn_data.or_else(|| plan_parts().then(StuccoHouseDynamic::default)).map(HouseInteraction::new)
+}
+
 impl HouseInteraction {
     pub fn new(dyn_data: StuccoHouseDynamic) -> Self {
         let n_doors = dyn_data.interior_doors.len();
@@ -299,6 +436,183 @@ impl HouseInteraction {
             toast: None,
             colliders_spawned: false,
             clock_s: 0.0,
+            parts: vec![],
+            plan_lamps: vec![],
+            effects: BTreeSet::new(),
+            plan_houses: BTreeSet::new(),
+            no_mesh_logged: false,
+        }
+    }
+
+    /// Takes one house's plan parts and lamps, standing as `pose` puts them.
+    pub fn add_plan_house(&mut self, building: u32, plan: &HousePlan, pose: &PlanPose) {
+        if !self.plan_houses.insert(building) {
+            return;
+        }
+        for spec in &plan.parts {
+            let placement = spec.placement.as_ref().and_then(|id| plan.placements.iter().find(|p| p.id == *id));
+            let nodes = spec.transforms(0.0).len().max(spec.nodes.len()).max(1);
+            self.parts.push(PlanPart {
+                building,
+                spec: spec.clone(),
+                pose: pose.clone(),
+                level: placement.map_or(spec.level, |p| p.level),
+                placed: placement.map_or(Moved::REST, |p| p.frame()),
+                open: false,
+                frac: 0.0,
+                latched: false,
+                near: false,
+                by_approach: false,
+                dirty: false,
+                meshes: vec![Vec::new(); nodes],
+                bounds: vec![None; nodes],
+                colliders: vec![],
+            });
+        }
+        for lamp in &plan.lamps {
+            let driven = plan.parts.iter().any(|p| p.drives.contains(&lamp.id));
+            self.plan_lamps.push(PlanLampState { building, id: lamp.id.clone(), on: !driven });
+        }
+    }
+
+    /// Drops the houses that closed and reads the fixed plans of those that opened.
+    fn sync_plan_houses(&mut self, open: &[std::sync::Arc<eo_render::enterable::KitEntry>], cw: &mut CollisionWorld) {
+        let here: BTreeSet<u32> = open.iter().map(|e| e.building).collect();
+        if self.plan_houses.iter().any(|b| !here.contains(b)) {
+            for part in self.parts.iter_mut().filter(|p| !here.contains(&p.building)) {
+                for c in part.colliders.drain(..) {
+                    c.remove(cw);
+                }
+            }
+            self.parts.retain(|p| here.contains(&p.building));
+            self.plan_lamps.retain(|l| here.contains(&l.building));
+            self.effects.retain(|e| here.contains(&e.0));
+            self.plan_houses.retain(|b| here.contains(b));
+        }
+        for e in open {
+            if self.plan_houses.contains(&e.building) {
+                continue;
+            }
+            let (Some(id), Some(pose)) = (e.interior.template, &e.interior.plan_pose) else { continue };
+            if let Some(plan) = eo_kit::house_plans::all().iter().find(|p| p.id == id) {
+                self.add_plan_house(e.building, plan, pose);
+            }
+        }
+    }
+
+    /// The item loader's hand-over: node `node` of part `id` is drawn by `spans`, built
+    /// closed in world coordinates.
+    #[allow(dead_code)]
+    pub fn set_part_mesh(&mut self, building: u32, id: &str, node: usize, spans: Vec<DynamicVertSpan>) {
+        let Some(part) = self.parts.iter_mut().find(|p| p.building == building && p.spec.id == id) else { return };
+        if node >= part.meshes.len() {
+            return;
+        }
+        let points = spans.iter().flat_map(|s| &s.rest).map(|v| {
+            let q = [f64::from(v.pos[0]), f64::from(v.pos[1]), f64::from(v.pos[2])];
+            part.placed.undo(part.pose.to_plan(part.level, q))
+        });
+        let bounds = points.fold(None, |b: Option<([f64; 3], [f64; 3])>, p| {
+            let (lo, hi) = b.unwrap_or((p, p));
+            Some((std::array::from_fn(|i| lo[i].min(p[i])), std::array::from_fn(|i| hi[i].max(p[i]))))
+        });
+        part.bounds[node] = bounds;
+        part.meshes[node] = spans;
+        part.dirty = true;
+    }
+
+    #[allow(dead_code)]
+    pub fn plan_lamp_on(&self, building: u32, id: &str) -> Option<bool> {
+        self.plan_lamps.iter().find(|l| l.building == building && l.id == id).map(|l| l.on)
+    }
+
+    #[allow(dead_code)]
+    pub fn effect_on(&self, building: u32, name: &str) -> bool {
+        self.effects.contains(&(building, name.to_string()))
+    }
+
+    /// Opens or closes a part (a lock only refuses opening) and passes it on.
+    fn set_part_open(&mut self, i: usize, open: bool, depth: u8) {
+        let Some(part) = self.parts.get_mut(i) else { return };
+        if open && part.spec.locked {
+            return;
+        }
+        let state = if matches!(part.spec.motion, Motion::Press { .. }) {
+            if !open {
+                return;
+            }
+            part.latched = !part.latched;
+            part.latched
+        } else {
+            open
+        };
+        part.open = open;
+        let (building, drives) = (part.building, part.spec.drives.clone());
+        for target in &drives {
+            if let Some(name) = target.strip_prefix("effect:") {
+                if state {
+                    self.effects.insert((building, name.to_string()));
+                } else {
+                    self.effects.remove(&(building, name.to_string()));
+                }
+            }
+            for lamp in self.plan_lamps.iter_mut().filter(|l| l.building == building && l.id == *target) {
+                lamp.on = state;
+            }
+            // parts that drive each other stop here
+            if depth < 4
+                && let Some(j) = self.parts.iter().position(|p| p.building == building && p.spec.id == *target)
+                && self.parts[j].open != state
+            {
+                self.set_part_open(j, state, depth + 1);
+            }
+        }
+    }
+
+    /// Approach, motion and colliders of the plan parts. A part waits, where it is, while
+    /// its next step would bring it into the body at `feet`.
+    fn step_parts(&mut self, dt: f64, feet: DVec3, cw: &mut CollisionWorld) {
+        for i in 0..self.parts.len() {
+            let part = &mut self.parts[i];
+            if part.spec.opened_by != OpenedBy::Hand && !part.spec.locked {
+                let h = part.world(part.spec.handle);
+                let reach = if part.near { APPROACH_LEAVE_M } else { ENTRY_GATE_APPROACH_M };
+                let near = (h.x - feet.x).hypot(h.z - feet.z) < reach && (h.y - feet.y - 1.0).abs() < 1.35;
+                if near != part.near {
+                    part.near = near;
+                    if near && !part.open {
+                        part.by_approach = true;
+                        self.set_part_open(i, true, 0);
+                    } else if !near && part.by_approach {
+                        part.by_approach = false;
+                        self.set_part_open(i, false, 0);
+                    }
+                }
+            }
+            let part = &mut self.parts[i];
+            let by = dt / part.spec.seconds;
+            let next = if part.open { (part.frac + by).min(1.0) } else { (part.frac - by).max(0.0) };
+            if next != part.frac {
+                let now = part.boxes(part.frac);
+                let blocked = part.spec.collider
+                    && part.boxes(next).iter().zip(&now).any(|(n, o)| {
+                        n.distance(feet).is_some_and(|d| d < BODY_M && d < o.distance(feet).unwrap_or(f64::INFINITY) - 1e-9)
+                    });
+                if !blocked {
+                    part.frac = next;
+                    part.dirty = true;
+                    // a box may change size as it tips, so it is made again
+                    for c in part.colliders.drain(..) {
+                        c.remove(cw);
+                    }
+                }
+            }
+            if part.spec.collider && part.colliders.is_empty() {
+                part.colliders = part.boxes(part.frac).iter().map(|b| MovableBox::new(cw, b.half, b.centre, b.yaw)).collect();
+            }
+            if part.open && part.frac >= 1.0 && matches!(part.spec.motion, Motion::Press { .. }) {
+                part.open = false;
+            }
         }
     }
 
@@ -525,6 +839,17 @@ impl HouseInteraction {
             }
             InteractTarget::Seat(i) => format!("Sit on {}", self.dyn_data.seats[i].label),
             InteractTarget::StandUp => "Stand Up".into(),
+            InteractTarget::Part(i) => {
+                let part = &self.parts[i];
+                let verb = match part.spec.motion {
+                    Motion::Press { .. } => "Press",
+                    Motion::Turn { .. } => "Turn",
+                    _ if part.open => "Close",
+                    _ => "Open",
+                };
+                let locked = if part.spec.locked && !part.open { " (locked)" } else { "" };
+                format!("{verb} {}{locked}", part.spec.prompt)
+            }
         }
     }
 
@@ -579,6 +904,12 @@ impl HouseInteraction {
         if self.seated.is_none() {
             for (i, seat) in self.dyn_data.seats.iter().enumerate() {
                 consider_ray(InteractTarget::Seat(i), seat.pick_min, seat.pick_max, 0.0);
+            }
+        }
+        for (i, part) in self.parts.iter().enumerate() {
+            if part.spec.opened_by != OpenedBy::Approach {
+                let (lo, hi) = part.pick_box();
+                consider_ray(InteractTarget::Part(i), lo.to_array(), hi.to_array(), 0.08);
             }
         }
         if let Some(gd) = &self.dyn_data.garage_door
@@ -643,6 +974,11 @@ impl HouseInteraction {
         }
         for (i, seat) in self.dyn_data.seats.iter().enumerate() {
             consider_prox(InteractTarget::Seat(i), seat.seat_feet, 1.45, 0.0);
+        }
+        for (i, part) in self.parts.iter().enumerate() {
+            if part.spec.opened_by != OpenedBy::Approach {
+                consider_prox(InteractTarget::Part(i), part.handle().to_array(), PROXIMITY_REACH_M, 0.25);
+            }
         }
         best_prox.map(|(_, t)| (t, self.label_for(t)))
     }
@@ -751,6 +1087,22 @@ impl HouseInteraction {
                     blend: 0.0,
                     standing_up: false,
                 });
+                true
+            }
+            InteractTarget::Part(i) => {
+                let Some(part) = self.parts.get_mut(i) else { return false };
+                if part.spec.opened_by == OpenedBy::Approach {
+                    return false;
+                }
+                if part.spec.locked && !part.open {
+                    self.toast = Some(("Locked".into(), 2.0));
+                    return true;
+                }
+                let press = matches!(part.spec.motion, Motion::Press { .. });
+                let (open, handle) = (press || !part.open, part.handle().as_vec3());
+                part.by_approach = false;
+                self.set_part_open(i, open, 0);
+                self.start_reach(handle, if press { ReachKind::LightSwitch } else { ReachKind::DoorHandle }, 0.52);
                 true
             }
             InteractTarget::StandUp => {
@@ -887,6 +1239,7 @@ impl HouseInteraction {
 
         // Sync front door warm-white interior liner with `KitDoors`
         if let Some(kd) = kit_doors {
+            self.sync_plan_houses(&kd.open_entries(), cw);
             self.ensure_colliders(cw, kd.is_house_open(self.dyn_data.building));
             if let Some((angle_rad, target_open, _)) = kd.front_door_state(self.dyn_data.building) {
                 self.front_door_open = target_open;
@@ -895,6 +1248,11 @@ impl HouseInteraction {
                     self.front_door_dirty = true;
                 }
             }
+        }
+
+        if !self.parts.is_empty() {
+            let feet = player.position(cw);
+            self.step_parts(dt, feet, cw);
         }
 
         // Advance street-facing wrought-iron tunnel entry gate (automatic gentle swing-open on
@@ -1293,6 +1651,22 @@ impl HouseInteraction {
             self.fireplace_dirty = false;
         }
 
+        // Plan parts: the same vertex writes, for the nodes that have a mesh
+        for part in self.parts.iter_mut().filter(|p| p.dirty) {
+            if part.meshes.iter().all(Vec::is_empty) && !self.no_mesh_logged {
+                self.no_mesh_logged = true;
+                eprintln!("plan parts: '{}' has no item mesh yet; parts without one are not drawn", part.spec.id);
+            }
+            let moves = part.moves(part.frac);
+            for (i, spans) in part.meshes.iter().enumerate() {
+                let Some(&m) = moves.get(i).or_else(|| moves.last()) else { continue };
+                for span in spans {
+                    renderer.write_vertices(queue, span.vertex_at, &part.moved_vertices(m, span));
+                }
+            }
+            part.dirty = false;
+        }
+
         // 7. Live GPU shop lights patch (re-applies cleanly whenever shop_lights rebuilds too!)
         if let Some(base) = light_base
             && (self.lights_dirty || self.last_shop_gen != shop_gen)
@@ -1638,5 +2012,104 @@ mod tests {
         assert!(stair_done.is_some(), "never completed stair tour to garage (stopped at wp {stair_next}/{}, y={:.2})", tour.waypoints.len(), p_end.y);
         assert!((p_end.y - tour.dest_y).abs() < 0.3, "ended at y={:.2} expected {:.2}", p_end.y, tour.dest_y);
         assert!(hi.garage_open_fraction() >= 0.99, "garage door did not fully open (frac={:.2})", hi.garage_open_fraction());
+    }
+
+    fn plan() -> HousePlan {
+        serde_json::from_str(
+            r#"{"id":"t","archetype":"x","storeys":1,"front_width_m":6,"depth_m":9,"fixed":true,"levels":[{"height_m":2.7,"rooms":[]}],
+                "lamps":[{"id":"glow","at":[1,1,2],"color":[1,1,1],"candela":5,"belongs_to":"knob"}],
+                "parts":[
+                  {"id":"door","handle":[2,4,1],"prompt":"door","seconds":1,"collider":true,
+                   "motion":{"type":"hinge","pivot":[1,4,0],"open_deg":90}},
+                  {"id":"knob","handle":[1,1,1],"prompt":"lamp","seconds":1,"drives":["glow","effect:hum"],
+                   "motion":{"type":"turn","pivot":[1,1,1]}},
+                  {"id":"drawer","handle":[3,3,1],"prompt":"drawer","seconds":1,"motion":{"type":"slide","offset":[0,-0.4,0]}},
+                  {"id":"button","handle":[4,4,1],"prompt":"button","seconds":1,"motion":{"type":"press","offset":[0,0.01,0]}},
+                  {"id":"shutter","handle":[3,0,0],"prompt":"shutter","seconds":1,
+                   "motion":{"type":"track","bottom":[3,0,0],"inward":[0,1],"track_up_m":2.3,"radius_m":0.3,"travel_m":2.5,"panels":2,"panel_m":1}},
+                  {"id":"blind","handle":[5,2,0.2],"prompt":"blind","seconds":1,"motion":{"type":"raise","folds":4,"height_m":2,"stack_m":0.05}}
+                ]}"#,
+        )
+        .expect("plan")
+    }
+
+    fn plan_world() -> CollisionWorld {
+        struct Flat;
+        impl eo_player::world::GroundProvider for Flat {
+            fn ground_y(&self, _: f64, _: f64) -> f64 {
+                0.0
+            }
+        }
+        CollisionWorld::new(std::sync::Arc::new(Flat), std::sync::Arc::new(eo_player::world::BuildingSet::empty()), 0)
+    }
+
+    fn plan_house(mirror: bool) -> HouseInteraction {
+        let basis = eo_kit::frame::Basis { origin: [0.0, 0.0], u: [1.0, 0.0], n: [0.0, 1.0] };
+        let mut hi = HouseInteraction::new(StuccoHouseDynamic::default());
+        hi.add_plan_house(3, &plan(), &PlanPose { basis, shift: 0.2, mirror, width: 6.0, floors: vec![0.0] });
+        hi
+    }
+
+    const FAR: DVec3 = DVec3::new(50.0, 0.0, 50.0);
+
+    fn close_to(a: DVec3, b: [f64; 3]) {
+        assert!(a.distance(DVec3::from_array(b)) < 1e-6, "{a:?} != {b:?}");
+    }
+
+    #[test]
+    fn plan_parts_move_closed_half_and_open_and_drive_what_they_name() {
+        let (mut hi, mut cw) = (plan_house(false), plan_world());
+        let mut player = Player::new(FAR, 0.0);
+        // closed handles: plan (x, y) stands at world (x + 0.2, up, -y)
+        close_to(hi.parts[0].handle(), [2.2, 1.0, -4.0]);
+        for i in 0..6 {
+            assert!(hi.trigger(InteractTarget::Part(i), &mut player, None, &mut cw));
+        }
+        assert_eq!(hi.plan_lamp_on(3, "glow"), Some(true));
+        assert!(hi.effect_on(3, "hum"));
+        hi.step(0.5, &mut player, false, None, &mut cw);
+        let c = std::f64::consts::FRAC_1_SQRT_2;
+        close_to(hi.parts[0].handle(), [1.2 + c, 1.0, -4.0 - c]);
+        close_to(hi.parts[2].handle(), [3.2, 1.0, -2.8]);
+        assert!(hi.parts[4].handle().y > 0.5 && hi.parts[5].handle().y > 0.2);
+        hi.step(0.5, &mut player, false, None, &mut cw);
+        close_to(hi.parts[0].handle(), [1.2, 1.0, -5.0]);
+        close_to(hi.parts[2].handle(), [3.2, 1.0, -2.6]);
+        close_to(hi.parts[3].handle(), [4.2, 1.0, -4.01]);
+        assert!(!hi.parts[3].open, "a pressed button springs back");
+        assert!(hi.trigger(InteractTarget::Part(1), &mut player, None, &mut cw));
+        assert_eq!(hi.plan_lamp_on(3, "glow"), Some(false));
+        assert!(!hi.effect_on(3, "hum"));
+    }
+
+    #[test]
+    fn a_mirrored_hinge_swings_to_the_same_side_of_the_room() {
+        let (mut hi, mut cw) = (plan_house(true), plan_world());
+        close_to(hi.parts[0].handle(), [4.2, 1.0, -4.0]);
+        hi.set_part_open(0, true, 0);
+        hi.step_parts(1.0, FAR, &mut cw);
+        // the pivot is at x 5.2; the leaf still swings into the deeper side
+        close_to(hi.parts[0].handle(), [5.2, 1.0, -5.0]);
+    }
+
+    #[test]
+    fn a_part_waits_for_a_body_in_its_way() {
+        let (mut hi, mut cw) = (plan_house(false), plan_world());
+        // a leaf 1 m wide from the pivot, 5 cm thick, 2 m tall
+        let rest = [[1.2_f32, 0.0, -4.025], [2.2, 2.0, -3.975]]
+            .map(|p| Vertex { pos: p, normal: eo_assets::glb::pack_normal(Vec3::Z), color: 0 });
+        hi.set_part_mesh(3, "door", 0, vec![DynamicVertSpan { vertex_at: 0, rest: rest.to_vec() }]);
+        let feet = DVec3::new(1.9, 0.0, -4.7);
+        hi.set_part_open(0, true, 0);
+        for _ in 0..40 {
+            hi.step_parts(0.05, feet, &mut cw);
+        }
+        let held = hi.parts[0].frac;
+        assert!(held > 0.0 && held < 1.0, "{held}");
+        assert!(hi.parts[0].boxes(held)[0].distance(feet).is_some_and(|d| d >= BODY_M - 1e-6));
+        for _ in 0..40 {
+            hi.step_parts(0.05, FAR, &mut cw);
+        }
+        assert_eq!(hi.parts[0].frac, 1.0);
     }
 }
