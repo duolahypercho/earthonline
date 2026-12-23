@@ -1907,7 +1907,6 @@ impl AgentPipes {
         self.make_for_depth(layout, module, label, fs, blend, Default::default(), targets)
     }
 
-    /// (`--agents-depth-first`) The depth of the solid part of what the receiver `src` draws, in its pass.
     /// (`--agent-shaders-by-kind`) A receiver over `src` and its solid depth; None keeps the
     /// whole receiver (an interrupted compile, or a source that does not build).
     fn make_receiver_by_kind(&self, layout: &wgpu::PipelineLayout, src: &str, label: &str) -> Option<by_kind::Pair> {
@@ -1920,6 +1919,7 @@ impl AgentPipes {
         build.map_err(|e| eprintln!("{}: {label} keeps the whole shader: {e:#}", by_kind::SWITCHES[0])).ok()
     }
 
+    /// (`--agents-depth-first`) The depth of the solid part of what the receiver `src` draws, in its pass.
     fn make_solid_depth(&self, layout: &wgpu::PipelineLayout, src: &str, label: &str) -> wgpu::RenderPipeline {
         let module = crate::pipeline_threads::module(&self.device, Some(draw_module_label()), &depth_first::source(src));
         let targets = depth_first::unwritten(&crate::rt_composite::receiver_targets());

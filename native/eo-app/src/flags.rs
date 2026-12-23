@@ -130,7 +130,6 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
         "city_bins":renderer.city_bins_status(),
         "local_ray_structures":renderer.view_rt_scene().map(|s| s.local_status()),
         "ray_body_refits":renderer.view_rt_scene().map(|_| eo_render::rt_scene::refit::status()),
-        "indoor_lamp_table":renderer.view_rt_scene().map(|_| eo_render::rt_scene::lamp_table::status()),
         "trusted_loops":eo_render::pipeline_threads::trusted_loops(),
         "settled_uniforms":eo_render::settled_uniforms::status(),
         "fast_ray_structures":eo_render::pipeline_threads::fast_ray_structures(),
@@ -176,6 +175,9 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     // added here: one more row in the literal passes `json!`'s recursion limit
     status["shadow_draw_bounds"] = renderer.shadow_draw_bounds_status();
     // added only when asked for (and one more key is past what `json!` expands)
+    if renderer.view_rt_scene().is_some() {
+        status["indoor_lamp_table"] = eo_render::rt_scene::lamp_table::status();
+    }
     if let Some(counts) = renderer.city_counts_status() {
         status["city_counts"] = counts;
     }
