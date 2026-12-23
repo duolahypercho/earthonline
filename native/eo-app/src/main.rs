@@ -1144,6 +1144,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             | "--facade-patina" | "--no-facade-patina" | "--window-depth" | "--no-window-depth" => {}
             "--drip-grime" | "--no-drip-grime" => {} // read by eo_render::facade::drip_grime_from_args
             "--far-city" | "--no-far-city" => {} // read by eo_render::facade::far_city_from_args
+            "--far-canopy" | "--no-far-canopy" => {} // read by eo_render::farshore::far_canopy
             "--no-agent-occlusion" => a.look.facade &= !eo_render::facade::RUN_AGENT_HZB, // agents not tested against the pyramid
             "--no-probe-defer" => a.look.facade &= !eo_render::facade::RUN_PROBE_DEFER, // a probe face on any frame
             // canonical group 1: soft & distant shadows (`--soft-shadows` / `--no-soft-shadows`)
@@ -4311,6 +4312,10 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
                     list.bake_black_point_canopy(&root, &js);
                 }
                 if let Some(root) = park_crown_root { list.bake_park_crowns(&root, &js, habitat); }
+                // (`--far-canopy`) the same trees as a map for the far terrain past the cards
+                if eo_render::farshore::far_canopy::requested() {
+                    eo_render::farshore::far_canopy::publish(&list.trees, [g.0 as f32, g.1 as f32, g.2 as f32, g.3 as f32]);
+                }
                 let _ = tx.send(list);
             });
             Some(rx)
