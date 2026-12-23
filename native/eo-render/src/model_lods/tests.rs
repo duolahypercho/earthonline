@@ -274,3 +274,110 @@ fn model_lods_measure_a_recorded_city() {
     }
     set_cache_dir(None);
 }
+
+/// The recorded market's panes (`pad/small/export_panes.py` writes them): what the glass levels
+/// are, and the fragment invocations the frame's plain glass would have at each limit, counted on
+/// the processor (2x2 quads, both faces, the recorded opaque depth; triangles behind the eye left
+/// out).
+#[test]
+#[ignore = "requires the recorded market panes (pad/small/export_panes.py)"]
+fn model_lods_market_glass_levels_and_invocations() {
+    let dir = std::env::var("HOME").unwrap() + "/Code/earth/engine10/pad/small/";
+    let data = std::fs::read(dir.clone() + "market_panes.bin").expect("run pad/small/export_panes.py");
+    let view = std::fs::read(dir + "market_view.bin").unwrap();
+    let word = |at: usize| u32::from_le_bytes(data[at..at + 4].try_into().unwrap()) as usize;
+    let (n, vertex_count, index_count) = (word(0), word(4), word(8));
+    let eye = Vec3::from([12, 16, 20].map(|at| f32::from_le_bytes(data[at..at + 4].try_into().unwrap())));
+    let mut at = 24;
+    let mut take = |bytes: usize| {
+        at += bytes;
+        data[at - bytes..at].to_vec()
+    };
+    let mut objects: Vec<GpuObject> = bytemuck::pod_collect_to_vec(&take(n * size_of::<GpuObject>()));
+    let vertices: Vec<Vertex> = bytemuck::pod_collect_to_vec(&take(vertex_count * size_of::<Vertex>()));
+    let indices: Vec<u32> = bytemuck::pod_collect_to_vec(&take(index_count * 4));
+    let materials: Vec<GpuMaterial> = bytemuck::pod_collect_to_vec(&take(n * size_of::<GpuMaterial>()));
+    objects.iter_mut().enumerate().for_each(|(i, o)| o.material = i as u32);
+
+    let start = std::time::Instant::now();
+    let p = plan(&objects, &vertices, &indices, &materials, indices.len() as u32);
+    println!("{n} panes: {:?}, {} level indices, built in {:?}", p.kept, p.indices.len(), start.elapsed());
+
+    let vp = Mat4::from_cols_slice(&bytemuck::pod_collect_to_vec::<u8, f32>(&view[..64]));
+    let depth: Vec<f32> = bytemuck::pod_collect_to_vec(&view[64..]);
+    let (w, h) = (1920i32, 1080i32);
+    let fwd = Vec3::new(vp.x_axis.w, vp.y_axis.w, vp.z_axis.w);
+    let focal = Vec3::new(vp.x_axis.y, vp.y_axis.y, vp.z_axis.y).length();
+    let row = |i: usize| (HEAD + (i + 1) * ROW <= p.words.len()).then(|| &p.words[HEAD + i * ROW..][..ROW]).filter(|r| r[1] != 0);
+    // the walls, one mesh of each size
+    let mut walls: std::collections::BTreeMap<u32, f32> = Default::default();
+    for (i, o) in objects.iter().enumerate() {
+        if row(i).is_some() && !walls.contains_key(&o.index_count) {
+            if let Ok((m, _)) = mesh(o, &vertices, &indices, &materials, true) {
+                walls.insert(o.index_count, eo_props::model_lods::wall_m(&m));
+            }
+        }
+    }
+    let mut thick: Vec<f32> = walls.values().copied().filter(|w| w.is_finite()).collect();
+    thick.sort_by(f32::total_cmp);
+    println!("walls of {} mesh sizes: {} with a wall, thinnest {:?} m, median {:?} m", walls.len(), thick.len(), thick.first(), thick.get(thick.len() / 2));
+    for k in 0..LEVELS {
+        let errors: Vec<f32> = (0..n).filter_map(row).filter(|r| r[2 + LEVELS + k] != 0).map(|r| f32::from_bits(r[2 + 2 * LEVELS + k])).collect();
+        let tris: u64 = (0..n).filter_map(row).map(|r| u64::from(r[2 + LEVELS + k]) / 3).sum();
+        println!("level {}: {} objects, {tris} triangles, largest error {:.4} m", k + 1, errors.len(), errors.iter().copied().fold(0.0, f32::max));
+    }
+    for quarters in [0u32, 4, 2] {
+        let limit = view_word(quarters, h as u32);
+        let (mut quads, mut fine_quads, mut triangles, mut by_level) = (0u64, 0u64, 0u64, [0u32; LEVELS + 1]);
+        let mut seen: Vec<(i32, i32)> = vec![];
+        for (i, o) in objects.iter().enumerate() {
+            if !glass(o, &materials) {
+                continue;
+            }
+            let (mut first, mut count, mut level) = (o.first_index, o.index_count, 0);
+            // model_lods_view.wgsl `ml_view`
+            let rel = (Vec3::from(o.min) + Vec3::from(o.max)) * 0.5 - eye;
+            let r = (Vec3::from(o.max) - Vec3::from(o.min)).length() * 0.5;
+            let z = rel.dot(fwd) - r;
+            if let Some(row) = row(i).filter(|_| limit > 0.0 && z > 0.0) {
+                let allowed = limit * z * (z / (rel.length() + r)) / focal;
+                for k in 0..LEVELS {
+                    if row[2 + LEVELS + k] != 0 && f32::from_bits(row[2 + 2 * LEVELS + k]) <= allowed {
+                        (first, count, level) = (row[2 + k], row[2 + LEVELS + k], k + 1);
+                    }
+                }
+            }
+            by_level[level] += 1;
+            let range = if level == 0 { &indices[first as usize..][..count as usize] } else { &p.indices[(first as usize - indices.len())..][..count as usize] };
+            let fine = o.index_count >= 300;
+            for t in range.chunks_exact(3) {
+                triangles += 1;
+                let clip = [0, 1, 2].map(|k| vp * Vec3::from(vertices[(o.base_vertex as i64 + i64::from(t[k])) as usize].pos).extend(1.0));
+                if clip.iter().any(|c| c.w <= 0.05) {
+                    continue;
+                }
+                let s = clip.map(|c| [(c.x / c.w * 0.5 + 0.5) * w as f32, (0.5 - c.y / c.w * 0.5) * h as f32, c.z / c.w]);
+                let edge = |a: usize, b: usize, x: f32, y: f32| (s[b][0] - s[a][0]) * (y - s[a][1]) - (s[b][1] - s[a][1]) * (x - s[a][0]);
+                let area = edge(0, 1, s[2][0], s[2][1]);
+                if area == 0.0 {
+                    continue;
+                }
+                let lo = |k: usize, max: i32| ((s[0][k].min(s[1][k]).min(s[2][k]) - 0.5).ceil() as i32).clamp(0, max);
+                let hi = |k: usize, max: i32| ((s[0][k].max(s[1][k]).max(s[2][k]) - 0.5).floor() as i32 + 1).clamp(0, max);
+                seen.clear();
+                for y in lo(1, h)..hi(1, h) {
+                    for x in lo(0, w)..hi(0, w) {
+                        let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                        let b = [edge(1, 2, px, py) / area, edge(2, 0, px, py) / area, edge(0, 1, px, py) / area];
+                        if b.iter().all(|&v| v >= 0.0) && b[0] * s[0][2] + b[1] * s[1][2] + b[2] * s[2][2] >= depth[(y * w + x) as usize] && !seen.contains(&(x / 2, y / 2)) {
+                            seen.push((x / 2, y / 2));
+                        }
+                    }
+                }
+                quads += seen.len() as u64;
+                fine_quads += if fine { seen.len() as u64 } else { 0 };
+            }
+        }
+        println!("limit {} px: {} invocations ({} in meshes of 100 triangles or more), {triangles} triangles, objects by level {by_level:?}", quarters as f32 / 4.0, quads * 4, fine_quads * 4);
+    }
+}
