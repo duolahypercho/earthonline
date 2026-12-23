@@ -15,8 +15,9 @@ const RM_SHELL_M: f32 = 0.10;
 // What another part of the car, another car or the street shows is a front face, so it stays.
 fn rm_own_shell(world: vec3f, n: vec3f, o: vec3f, l: vec3f) -> f32 {
     var past = 0.0;
+    // outside the loop: Metal has no way to assign a query, which a loop's own `var` asks for
+    var rq: ray_query;
     for (var i = 0u; i < 3u; i++) {
-        var rq: ray_query;
         rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_FORCE_OPAQUE, RT_MASK_SCENE, past, RM_SHELL_REACH, o, l));
         while (rayQueryProceed(&rq)) {}
         let c = rayQueryGetCommittedIntersection(&rq);
