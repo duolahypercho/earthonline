@@ -5,7 +5,7 @@
 use super::together::{ALL, GLASS, check, features, module, module_of, name, spread, with};
 use super::*;
 use crate::agents::with_car_look;
-use crate::look::with_shader_features;
+use crate::look::{ShaderFeatures, with_shader_features};
 use crate::wgsl_cpu::{Shader, V};
 
 const DAY: &str = "ag_dg_";
@@ -119,6 +119,11 @@ fn every_module(what: &str) {
                         let rays = crate::agents::car_rt_glass_source(&src).expect("the windows' splice point");
                         assert_eq!(rays.contains("ag_dg_open = ag_dg_saw("), day, "{what}: the windows' rays");
                         check(&format!("{what} window rays"), &rays);
+                        // play's city has a market, whose lamps light what a window mirrors
+                        let market = ShaderFeatures { supermarket: true, interior_pbr: true, interior_volumes: true, ..features(true) };
+                        let rays = with_shader_features(market, || crate::agents::car_rt_glass_source(&src)).expect("the windows' splice point");
+                        assert!(rays.contains("= lk_interior_diffuser_d2("), "{what}: the market's lamps");
+                        check(&format!("{what} window rays by the market"), &rays);
                     }
                 });
             });
