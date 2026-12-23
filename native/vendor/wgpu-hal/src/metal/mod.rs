@@ -42,6 +42,8 @@ mod pipeline_threads;
 mod settled;
 // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): the arguments of indirect draws checked on request.
 mod indirect_check;
+// Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): a library that watches Metal, on request.
+mod observer;
 mod structure_order;
 mod stuck;
 mod surface;
@@ -173,6 +175,7 @@ impl crate::Instance for Instance {
         profiling::scope!("Init Metal Backend");
         // We do not enable metal validation based on the validation flags as it affects the entire
         // process. Instead, we enable the validation inside the test harness itself in tests/src/native.rs.
+        observer::load(); // Earth Online change
         Ok(Instance { flags: desc.flags })
     }
 

@@ -388,6 +388,15 @@ recorded without the variable or the lab toggle `check_indirect`.
   and `set_render_pipeline`; `vertex_steps` in `BuiltRenderPipeline`, the bound size in
   `IndexState`. Test: `cargo test --release -p eo-render --lib indirect_calls`.
 
+## A library that watches Metal (diagnostic)
+
+With `EO_METAL_OBSERVER=<library>`, `src/metal/observer.rs` loads that library when the
+instance is made, before any device object. A frame recorder uses it: it hooks Metal's
+classes, writes one whole frame to disk, and another program can then run that frame, or
+one of its passes, again without the game. Nothing is loaded without the variable.
+
+- `src/metal/observer.rs`; one line in `Instance::init`.
+
 ## Pipelines written to disk (diagnostic)
 
 With `EO_PIPELINE_DUMP=<folder>`, `src/metal/pipeline_dump.rs` writes each
