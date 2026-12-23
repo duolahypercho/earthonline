@@ -174,8 +174,8 @@ fn pr_eye_model(inst: PrInstance, sphere: PrSphere) -> PrModel {
         if (PR_BOX_MODEL != PR_NONE && inst.model == PR_BOX_MODEL && m.casts.w == 2u) {
             m.lod.x = min(m.lod.x, far * 0.84); // (the box tree's own near levels, as above)
             m.lod.z = min(m.lod.z, m.lod.x * 0.84);
-        } else {
-            m.lod.x *= near;
+        } else if (!PR_NANITE_FOLIAGE || (m.casts.y & 0x80000000u) == 0u) {
+            m.lod.x *= near; // (Nanite plants size their near levels themselves, below)
             m.lod.z *= near;
         }
         m.lod.y = far;
