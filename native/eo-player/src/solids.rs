@@ -115,6 +115,19 @@ pub struct TileSolids {
 }
 
 impl TileSolids {
+    /// Add an object by its name in the breakaway table (`data/breakaway.json`): `standing`, the
+    /// boxes a body meets while it stands, and `whole`, all of it in its own frame (origin at
+    /// `pos`, yaw 0). A name the table does not have, or that holds, is its standing boxes alone.
+    /// `index` is the source's own number for it in this tile, handed back when it is loose.
+    pub fn add_object(&mut self, name: &str, index: u32, pos: [f64; 3], yaw: f64, standing: impl IntoIterator<Item = SolidBox>, whole: impl FnOnce() -> Vec<SolidBox>) {
+        let first = self.boxes.len() as u32;
+        self.boxes.extend(standing);
+        let boxes = first..self.boxes.len() as u32;
+        if let Some(kind) = crate::breakaway::table().breakable(name).filter(|_| !boxes.is_empty()) {
+            self.breakables.push(crate::breakaway::Breakable { kind, index, pos, yaw, boxes, whole: whole() });
+        }
+    }
+
     pub fn append(&mut self, mut other: TileSolids) {
         self.triangles.append(&mut other.triangles);
         let first = self.boxes.len() as u32;

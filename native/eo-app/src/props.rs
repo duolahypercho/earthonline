@@ -1279,6 +1279,137 @@ pub struct PropsRuntime {
     /// Moored boats (`boat_block`) and rear-yard fences/items (`yards.block`) cached for `RtScene::sync_props`.
     rt_boats: Vec<eo_render::rt_scene::RtPropInstance>,
     rt_yards: Vec<eo_render::rt_scene::RtPropInstance>,
+    /// (`--breakaway-props`) the props that have come loose, as they are drawn.
+    loose: LooseProps,
+}
+
+/// (`--breakaway-props`) Set before the world and the renderer are made: the physics' switch and
+/// the shaders' together.
+pub(crate) fn set_breakaway(on: bool) {
+    eo_player::breakaway::set_breakaway_props(on);
+    eo_render::props::set_loose_props(on);
+}
+
+/// (`--breakaway-props`) A prop that has come loose: what `follow_breakaway` reads of it.
+struct LoosePose {
+    id: u32,
+    key: Key,
+    index: u32,
+    home: glam::DVec3,
+    home_yaw: f64,
+    at: glam::DVec3,
+    turn: glam::DQuat,
+}
+
+/// One of its instances: its place in the tile's block, and as it was cooked there and in the
+/// traced scene's list (`Slot::Resident::rt_props`).
+struct LoosePart {
+    slot: u32,
+    cooked: GpuPropInstance,
+    traced: Option<(usize, eo_render::rt_scene::RtPropInstance)>,
+}
+
+/// One as it is drawn, in its tile's block of the arena.
+struct LooseDrawn {
+    id: u32,
+    key: Key,
+    at: u32,
+    parts: Vec<LoosePart>,
+    pose: Option<(glam::DVec3, glam::DQuat)>,
+}
+
+/// (`--breakaway-props`) The drawn props that have come loose. Each keeps its own instances in
+/// its tile's block, and only their poses change.
+#[derive(Default)]
+struct LooseProps(Vec<LooseDrawn>);
+
+/// `GpuPropInstance::lamp` of a loose prop: its `pad` is then its roll and pitch, packed as a
+/// boat's (props_types.wgsl `pr_loose`). "LOOS"; no lamp channel or tint is this.
+const LOOSE_LAMP: u32 = 0x4c4f_4f53;
+/// The traced scene places a prop by its yaw alone. One tipped further than this (the cosine of
+/// 10 degrees) leaves it, and one that slides is placed again each time it has gone this far (m).
+const RT_UPRIGHT: f64 = 0.985;
+const RT_STEP_M: f32 = 0.25;
+const RT_GONE_Y: f32 = -1000.0;
+
+/// `g`, cooked on a prop that stood at `home`, now that the prop is at `l`'s pose.
+fn loose_instance(g: &GpuPropInstance, l: &LoosePose) -> (GpuPropInstance, glam::DQuat) {
+    let stood = glam::DQuat::from_rotation_y(l.home_yaw);
+    let moved = l.turn * stood.inverse();
+    let pos = l.at + moved * (glam::DVec3::from(g.pos.map(f64::from)) - l.home);
+    let turn = (moved * glam::DQuat::from_rotation_y(f64::from(g.yaw))).normalize();
+    let (yaw, pitch, roll) = turn.to_euler(glam::EulerRot::YXZ);
+    let pos = pos.to_array().map(|v| v as f32);
+    (GpuPropInstance { pos, yaw: yaw as f32, lamp: LOOSE_LAMP, pad: eo_props::boats::afloat_word(roll, pitch), ..*g }, turn)
+}
+
+impl LooseProps {
+    /// The instances to write (arena slot, instance) for `loose` to be drawn where it is, and
+    /// what stands again to be drawn as cooked. `parts` gives a prop's instances in its tile,
+    /// `pending` whether the tile's own upload is still on its way. Returns whether the traced
+    /// scene's copies changed.
+    fn follow(
+        &mut self,
+        slots: &mut HashMap<Key, Slot>,
+        loose: &[LoosePose],
+        parts: impl Fn(Key, u32) -> Option<Vec<(u32, GpuPropInstance)>>,
+        pending: impl Fn(Key) -> bool,
+        writes: &mut Vec<(u32, GpuPropInstance)>,
+    ) -> bool {
+        let mut retraced = false;
+        self.0.retain(|d| {
+            // a tile that went took the pose with it; it comes back as cooked
+            let Some(Slot::Resident { at, rt_props, .. }) = slots.get_mut(&d.key) else { return false };
+            if *at != d.at {
+                return false;
+            }
+            let still = loose.iter().any(|l| l.id == d.id);
+            for p in d.parts.iter().filter(|_| !still) {
+                writes.push((*at + p.slot, p.cooked));
+                if let Some((k, cooked)) = p.traced {
+                    rt_props[k] = cooked;
+                    retraced = true;
+                }
+            }
+            still
+        });
+        for l in loose {
+            let Some(Slot::Resident { at, n, bounds, rt_props, .. }) = slots.get_mut(&l.key) else { continue };
+            let known = self.0.iter().position(|d| d.id == l.id).or_else(|| {
+                let parts = if pending(l.key) { None } else { parts(l.key, l.index) }?;
+                // (a source other than the props has its own numbers: the place says whose this is)
+                let home = glam::DVec3::from(parts.first()?.1.pos.map(f64::from));
+                if home.distance(l.home) > 0.01 || parts.iter().any(|(i, _)| i >= n) {
+                    return None;
+                }
+                let traced = |g: &GpuPropInstance| rt_props.iter().position(|r| r.model == g.model && r.pos == g.pos && r.yaw == g.yaw).map(|k| (k, rt_props[k]));
+                let parts = parts.into_iter().map(|(slot, cooked)| LoosePart { slot, cooked, traced: traced(&cooked) }).collect();
+                self.0.push(LooseDrawn { id: l.id, key: l.key, at: *at, parts, pose: None });
+                Some(self.0.len() - 1)
+            });
+            let Some(d) = known.map(|k| &mut self.0[k]) else { continue };
+            if d.pose == Some((l.at, l.turn)) {
+                continue;
+            }
+            d.pose = Some((l.at, l.turn));
+            for p in &d.parts {
+                let (now, turn) = loose_instance(&p.cooked, l);
+                writes.push((*at + p.slot, now));
+                // the tile is culled by the box of its instances
+                if let (Some(b), Some(here)) = (bounds.as_mut(), eo_render::props::PropRegion::from_instances(&[now])) {
+                    *b = b.union(here);
+                }
+                let Some(r) = p.traced.map(|(k, _)| &mut rt_props[k]) else { continue };
+                let upright = (turn * glam::DVec3::Y).y > RT_UPRIGHT;
+                let to = if upright { now.pos } else { [now.pos[0], RT_GONE_Y, now.pos[2]] };
+                if (upright || r.pos[1] != RT_GONE_Y) && Vec3::from(to).distance(Vec3::from(r.pos)) > RT_STEP_M {
+                    (r.pos, r.yaw) = (to, now.yaw);
+                    retraced = true;
+                }
+            }
+        }
+        retraced
+    }
 }
 
 /// Resolve the actual body shown at a parking spot even in a partial asset checkout.
@@ -1357,6 +1488,7 @@ impl PropsRuntime {
             rt_wind_tags: HashSet::new(),
             rt_boats: Vec::new(),
             rt_yards: Vec::new(),
+            loose: LooseProps::default(),
         };
         if args.props2.fig_assembly && (!args.props || world.street.is_none()) {
             eprintln!("fig assembly skipped, requires street props (check --no-props and --no-streets)");
@@ -2678,6 +2810,29 @@ impl PropsRuntime {
         }
         let ms = t0.elapsed().as_secs_f64() * 1e3;
         self.stats.pump_ms_max = self.stats.pump_ms_max.max(ms);
+    }
+
+    /// (`--breakaway-props`) Draw the props a car has knocked loose where their bodies are,
+    /// `alpha` of the way from the poses before the newest physics step to those after it
+    /// (`Player::step_alpha`). Each frame, after `pump`. With nothing loose it returns at once.
+    pub fn follow_breakaway(&mut self, ctx: &GpuContext, renderer: &Renderer, uploads: &UploadQueue, props: &eo_player::breakaway::Breakaway, alpha: Option<f64>) {
+        if props.loose().is_empty() && self.loose.0.is_empty() {
+            return;
+        }
+        let Some(solids) = crate::solids::prop_solids().get() else { return };
+        let loose: Vec<LoosePose> = props
+            .loose()
+            .iter()
+            .map(|l| {
+                let (at, turn) = l.pose(alpha);
+                LoosePose { id: l.id, key: (l.tile.x, l.tile.z), index: l.index, home: l.home.into(), home_yaw: l.home_yaw, at, turn }
+            })
+            .collect();
+        let mut writes = vec![];
+        self.rt_props_dirty |= self.loose.follow(&mut self.slots, &loose, |key, i| solids.drawn(key, i), |key| uploads.pending_tag(TAG_PROPS | tag_of(key)), &mut writes);
+        for (slot, g) in &writes {
+            renderer.write_prop_poses(&ctx.queue, u64::from(*slot) * 48, bytemuck::bytes_of(g));
+        }
     }
 
     /// A vegetation ring's requests, and its cells gone freed: the fine ring
@@ -4785,6 +4940,75 @@ mod tests {
         let d = |t: &eo_render::props::FallTree| t.pos[0].hypot(t.pos[2]);
         assert!(list.windows(2).all(|w| d(&w[0]) <= d(&w[1]) + 1e-4), "nearest first");
         assert!(list.iter().all(|t| (t.rate - 0.05 * 6.0).abs() < 0.01), "autumn: six times the tree's 0.05");
+    }
+
+    /// (`--breakaway-props`) a loose post and its plate are drawn on the body, the rest of the tile
+    /// is not written, and it all goes back.
+    #[test]
+    fn a_loose_prop_is_drawn_on_its_body_with_what_it_carries() {
+        use glam::{DQuat, DVec3};
+        let at = |model: Model, pos: [f32; 3], yaw: f32| GpuPropInstance { pos, yaw, scale: [1.0; 3], model: model as u32, pad: 7, ..Default::default() };
+        let cooked = [at(Model::Bench, [0.0; 3], 0.0), at(Model::SignPost, [10.0, 2.0, 20.0], 0.5), at(Model::SignPlate, [10.0, 4.0, 20.05], 0.5)];
+        let rt: Vec<_> = cooked[1..].iter().map(|g| eo_render::rt_scene::RtPropInstance { pos: g.pos, yaw: g.yaw, scale: g.scale, model: g.model, variant: 0, color: [1.0; 3] }).collect();
+        let resident = |at: u32| Slot::Resident { at, n: 3, lamps: vec![], parked: Arc::new(vec![]), counts: HashMap::new(), wire_at: 0, wire_n: 0, light_at: 0, light_n: 0, extra: HashMap::new(), bounds: eo_render::props::PropRegion::from_instances(&cooked), wire_bounds: None, rt_props: rt.clone(), rt_fig: None, wind: None, fall: Arc::new(vec![]) };
+        let mut slots: HashMap<Key, Slot> = HashMap::from([((0, 0), resident(100))]);
+        let parts = |key: Key, i: u32| (key == (0, 0) && i == 0).then(|| vec![(1, cooked[1]), (2, cooked[2])]);
+        let body = |at: DVec3, turn: DQuat| [LoosePose { id: 9, key: (0, 0), index: 0, home: DVec3::new(10.0, 2.0, 20.0), home_yaw: 0.5, at, turn }];
+        // as the shader places a point of it (props_types.wgsl `pr_afloat_turn`, then `pr_rot`)
+        let placed = |g: &GpuPropInstance, p: DVec3| {
+            assert_eq!((g.lamp, g.pad >> 31), (LOOSE_LAMP, 1));
+            let roll = f64::from((g.pad & 0xffff) as u16 as i16) * 1e-4;
+            let pitch = f64::from((((g.pad >> 16) & 0x7fff) << 1) as u16 as i16 / 2) * 1e-4;
+            let (r, c) = (roll.sin(), roll.cos());
+            let a = DVec3::new(p.x * c - p.y * r, p.x * r + p.y * c, p.z);
+            let (r, c) = (pitch.sin(), pitch.cos());
+            let a = DVec3::new(a.x, a.y * c - a.z * r, a.y * r + a.z * c);
+            let (r, c) = f64::from(g.yaw).sin_cos();
+            DVec3::from(g.pos.map(f64::from)) + DVec3::new(a.x * c + a.z * r, a.y, -a.x * r + a.z * c)
+        };
+        let mut drawn = LooseProps::default();
+        let mut run = |slots: &mut HashMap<Key, Slot>, loose: &[LoosePose], pending: bool| {
+            let mut writes = vec![];
+            let traced = drawn.follow(slots, loose, parts, |_| pending, &mut writes);
+            (writes, traced)
+        };
+        let traced = |slots: &HashMap<Key, Slot>| match &slots[&(0, 0)] {
+            Slot::Resident { rt_props, .. } => rt_props.clone(),
+            _ => unreachable!(),
+        };
+        // turned every way, and gone 30 m
+        let stood = DQuat::from_rotation_y(0.5);
+        for (yaw, pitch, roll) in [(0.5, 0.0, 0.0), (2.0, 1.5, 0.3), (-3.0, -1.2, 3.0), (0.1, 0.4, -2.9)] {
+            let turn = DQuat::from_euler(glam::EulerRot::YXZ, yaw, pitch, roll);
+            let to = DVec3::new(40.0, 2.5, 25.0 + yaw);
+            assert!(run(&mut slots, &body(to, turn), true).0.is_empty() || yaw != 0.5, "not before its tile is up");
+            let (writes, _) = run(&mut slots, &body(to, turn), false);
+            assert_eq!(writes.iter().map(|w| w.0).collect::<Vec<_>>(), if yaw == 0.5 { vec![101, 102] } else { vec![] }, "written once a pose");
+            for g in [&cooked[1], &cooked[2]] {
+                let (now, _) = loose_instance(g, &body(to, turn)[0]);
+                for p in [DVec3::new(0.3, 1.0, -0.2), DVec3::new(-0.1, 0.0, 0.4)] {
+                    let world = DVec3::from(g.pos.map(f64::from)) + DQuat::from_rotation_y(0.5) * p;
+                    let want = to + turn * (stood.inverse() * (world - DVec3::new(10.0, 2.0, 20.0)));
+                    assert!(placed(&now, p).distance(want) < 1e-3, "{:?} against {want:?}", placed(&now, p));
+                }
+            }
+        }
+        // it lies on its side: out of the traced scene, and its tile's box reaches it
+        assert!(traced(&slots).iter().all(|r| r.pos[1] == RT_GONE_Y));
+        let Slot::Resident { bounds: Some(b), .. } = &slots[&(0, 0)] else { unreachable!() };
+        assert!(b.max[0] >= 40.0 && b.min[0] <= 0.0);
+        // back where it stood, bit for bit
+        let (writes, retraced) = run(&mut slots, &[], false);
+        assert_eq!(writes, [(101, cooked[1]), (102, cooked[2])]);
+        assert!(retraced && traced(&slots) == rt);
+        assert!(run(&mut slots, &[], false).0.is_empty());
+        // a tile that was dropped and is drawn again elsewhere is written again
+        let lies = body(DVec3::new(12.0, 2.1, 20.0), DQuat::from_rotation_x(1.5));
+        assert_eq!(run(&mut slots, &lies, false).0.len(), 2);
+        slots.insert((0, 0), Slot::Requested);
+        assert!(run(&mut slots, &lies, false).0.is_empty());
+        slots.insert((0, 0), resident(500));
+        assert_eq!(run(&mut slots, &lies, false).0.iter().map(|w| w.0).collect::<Vec<_>>(), [501, 502]);
     }
 
     /// (`--arbor`) a tagged street tree takes its arbor model at its street form's drawn size; an

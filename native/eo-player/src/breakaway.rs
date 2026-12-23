@@ -16,8 +16,13 @@
 //!   rest. The step that follows makes it and the car collide, so the two share the momentum the
 //!   way Rapier's solver shares it between any two bodies.
 //!
-//! What gives way, and how much it takes, is `data/breakaway.json`, by the kind's name in the
-//! street's catalogue. A kind with no record holds.
+//! What gives way, and how much it takes, is `data/breakaway.json`, by the name its source gives
+//! the object. A name with no record holds. Any source of solids can name its objects
+//! (`TileSolids::add_object`): one in a room or a station breaks as one on a street does. The
+//! table can be edited while the game runs ([`replace`]); the next break uses the edit.
+//!
+//! What strikes is any body Rapier moves by its mass that meets fixed solids and weighs
+//! `least_mass_kg`: a car, a boat adrift. A body that follows a path (a train) is not one.
 //!
 //! At most [`MAX_LIVE`] bodies are loose at once: past that the one that has slept longest is
 //! held where it lies. One far from the player is held too, before its ground is dropped, and
@@ -29,10 +34,12 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
 
 use anyhow::{Context, Result, ensure};
+use eo_data::material_live::{Fields, LiveRecords, Saved};
 use eo_data::material_record::{Record, RecordSet};
 use glam::{DQuat, DVec3};
 use rapier3d::parry::query::{ShapeCastOptions, cast_shapes};
@@ -174,19 +181,70 @@ impl Table {
         self.kinds.get(usize::from(kind))?.gives
     }
 
-    fn name(&self, kind: u16) -> &str {
-        self.kinds.get(usize::from(kind)).map_or("", |k| &k.name)
-    }
 }
 
-/// The table as this run read it.
-pub fn table() -> &'static Table {
-    static TABLE: OnceLock<Table> = OnceLock::new();
-    TABLE.get_or_init(|| {
-        let read = || Table::read(&RecordSet::parse(eo_data::tables::text("eo-player/data/breakaway.json")?)?);
+/// The table and its edits, held as the cars' settings are (`vehicle/settings.rs`).
+struct Live {
+    records: Mutex<LiveRecords>,
+    now: RwLock<Arc<Table>>,
+    /// The kinds' names by row. An edit changes values, never the rows.
+    names: Vec<String>,
+    revision: AtomicU64,
+}
+
+fn live() -> &'static Live {
+    static LIVE: OnceLock<Live> = OnceLock::new();
+    LIVE.get_or_init(|| {
+        let read = || -> Result<Live> {
+            let set = RecordSet::parse(eo_data::tables::text("eo-player/data/breakaway.json")?)?;
+            let table = Table::read(&set)?;
+            let mut records = LiveRecords::default();
+            records.add(PATH, set, |s| Table::read(s).map(|_| ()))?;
+            let names = table.kinds.iter().map(|k| k.name.clone()).collect();
+            Ok(Live { records: Mutex::new(records), now: RwLock::new(Arc::new(table)), names, revision: AtomicU64::new(0) })
+        };
         // A broken table is an edit to fix, as the cars' is.
         read().unwrap_or_else(|e| panic!("native/{PATH}: {e:#}"))
     })
+}
+
+/// The table now.
+pub fn table() -> Arc<Table> {
+    live().now.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+fn name_of(kind: u16) -> &'static str {
+    live().names.get(usize::from(kind)).map_or("", |n| n)
+}
+
+/// Counts up at every edit of the table.
+pub fn table_revision() -> u64 {
+    live().revision.load(Ordering::Acquire)
+}
+
+/// The records themselves, to list and describe. Hold it briefly.
+pub fn records() -> MutexGuard<'static, LiveRecords> {
+    live().records.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Make `id` (`prop/<name>`, `breakaway/all`) the table's record with exactly `edits` over it
+/// (empty: as the table has it). The next break uses it; what is already loose keeps the mass it
+/// broke with, and `max_width_m` is read when a tile loads. Returns whether anything changed.
+pub fn replace(id: &str, edits: &Fields) -> Result<bool> {
+    let mut records = records();
+    let changed = records.replace(id, edits)?;
+    if changed {
+        let (_, set) = records.sets().next().expect("one set");
+        let table = Arc::new(Table::read(set)?);
+        *live().now.write().unwrap_or_else(|e| e.into_inner()) = table;
+        live().revision.fetch_add(1, Ordering::Release);
+    }
+    Ok(changed)
+}
+
+/// Write the edits into the table of the checkout whose `native/` folder this is.
+pub fn save(native: &Path) -> Result<Vec<Saved>> {
+    records().save(native)
 }
 
 /// What the ground takes off a car of mass `mass_kg` that closes on a standing prop at
@@ -236,8 +294,12 @@ struct CookedProp {
 /// counted from `first`).
 pub(crate) fn cook(solids: &TileSolids, placed: &[Option<(u32, u32)>], first: usize) -> Arc<Cooked> {
     let mut out = Cooked::default();
+    if solids.breakables.is_empty() {
+        return Arc::new(out);
+    }
+    let rule = table();
     for it in &solids.breakables {
-        let Some(gives) = table().gives(it.kind) else { continue };
+        let Some(gives) = rule.gives(it.kind) else { continue };
         let mut prop = CookedProp { it: it.clone(), parts: vec![], lo: Vector::splat(f32::INFINITY), hi: Vector::splat(f32::NEG_INFINITY) };
         let mut foot: Option<&SolidBox> = None;
         for i in it.boxes.clone() {
@@ -470,19 +532,20 @@ impl Breakaway {
     pub(crate) fn before_step(&mut self, world: &mut CollisionWorld) {
         let rule = table();
         // the cars, and what they have already sent flying
-        let strikers: Vec<(RigidBodyHandle, ColliderHandle)> = world
+        let strikers: Vec<(RigidBodyHandle, ColliderHandle, bool)> = world
             .physics
             .active_bodies()
             .filter(|(_, b)| b.is_dynamic() && b.is_enabled() && f64::from(b.linvel().length()) >= rule.least_speed_mps)
             .filter_map(|(h, b)| {
-                let is_car = |c: &&ColliderHandle| world.physics.colliders.get(**c).is_some_and(|c| c.collision_groups().memberships.intersects(layer::VEHICLE));
-                let car = (f64::from(b.mass()) >= rule.least_mass_kg).then(|| b.colliders().iter().find(is_car).copied()).flatten();
-                Some((h, car.or_else(|| self.loose.iter().any(|l| l.body == h).then(|| b.colliders()[0]))?))
+                // the part of it that meets fixed solids
+                let meets = |c: &&ColliderHandle| world.physics.colliders.get(**c).is_some_and(|c| c.collision_groups().test(loose_groups()));
+                let heavy = (f64::from(b.mass()) >= rule.least_mass_kg).then(|| b.colliders().iter().find(meets).copied()).flatten();
+                Some((h, heavy.or_else(|| self.loose.iter().any(|l| l.body == h).then(|| b.colliders()[0]))?, heavy.is_some()))
             })
             .collect();
-        for (body, collider) in strikers {
+        for (body, collider, heavy) in strikers {
             for _ in 0..PASSES {
-                let Some(hit) = self.first_hit(&world.physics, body, collider) else { break };
+                let Some(hit) = self.first_hit(&world.physics, body, collider, heavy) else { break };
                 let gave = match hit.target {
                     Target::Held(i) => {
                         self.release(&mut world.physics, i);
@@ -502,16 +565,16 @@ impl Breakaway {
         }
     }
 
-    /// The prop a car reaches first in the step to come, standing or held where it fell. A loose
-    /// one in the way goes ahead of the car: what it is pushed against, the car is.
-    fn first_hit(&self, physics: &PhysicsWorld, body: RigidBodyHandle, collider: ColliderHandle) -> Option<Hit> {
+    /// The prop a body reaches first in the step to come, standing or held where it fell. A loose
+    /// one in the way of a `heavy` body goes ahead of it: what that is pushed against, it is.
+    fn first_hit(&self, physics: &PhysicsWorld, body: RigidBodyHandle, collider: ColliderHandle, heavy: bool) -> Option<Hit> {
         let b = physics.bodies.get(body)?;
         let mut first: Option<Hit> = None;
         let mut pushing = vec![(collider, 0.0)];
         let mut n = 0;
         while let Some(&(front, since)) = pushing.get(n) {
             n += 1;
-            let hit = self.first_hit_by(physics, b, front, since, &mut pushing);
+            let hit = self.first_hit_by(physics, b, front, since, heavy.then_some(&mut pushing));
             if let Some(hit) = hit
                 && first.as_ref().is_none_or(|f| hit.at_time < f.at_time)
             {
@@ -523,7 +586,7 @@ impl Breakaway {
 
     /// `first_hit` for one collider that moves with body `b`: itself, or a loose prop ahead of it
     /// that it reaches `since` seconds into the step. Adds the loose ones it reaches to `pushing`.
-    fn first_hit_by(&self, physics: &PhysicsWorld, b: &RigidBody, collider: ColliderHandle, since: f32, pushing: &mut Vec<(ColliderHandle, f32)>) -> Option<Hit> {
+    fn first_hit_by(&self, physics: &PhysicsWorld, b: &RigidBody, collider: ColliderHandle, since: f32, pushing: Option<&mut Vec<(ColliderHandle, f32)>>) -> Option<Hit> {
         let c = physics.colliders.get(collider)?;
         let bounds = c.compute_aabb();
         let speed = b.linvel().length() + b.angvel().length() * (bounds.half_extents().length() + (bounds.center() - b.center_of_mass()).length());
@@ -532,14 +595,16 @@ impl Breakaway {
         let options = ShapeCastOptions { max_time_of_impact: SWEEP - since, target_distance: TOUCH_M, stop_at_penetration: true, compute_impact_geometry_on_penetration: true };
         // the speed of the part of the car that is nearest to it, so a swinging tail counts
         let cast = |pose: &Pose, shape: &dyn Shape, centre: Vector| cast_shapes(c.position(), b.velocity_at_point(centre), c.shape(), pose, Vector::ZERO, shape, options).ok().flatten();
-        for l in self.loose.iter().filter(|l| !l.held) {
-            let Some(&other) = physics.bodies.get(l.body).and_then(|b| b.colliders().first()) else { continue };
-            let Some(part) = physics.colliders.get(other).filter(|_| pushing.len() < PASSES && !pushing.iter().any(|p| p.0 == other)) else { continue };
-            let around = part.compute_aabb();
-            if !apart(lo, hi, around.mins, around.maxs)
-                && let Some(hit) = cast(part.position(), part.shape(), around.center())
-            {
-                pushing.push((other, since + hit.time_of_impact));
+        if let Some(pushing) = pushing {
+            for l in self.loose.iter().filter(|l| !l.held) {
+                let Some(&other) = physics.bodies.get(l.body).and_then(|b| b.colliders().first()) else { continue };
+                let Some(part) = physics.colliders.get(other).filter(|_| pushing.len() < PASSES && !pushing.iter().any(|p| p.0 == other)) else { continue };
+                let around = part.compute_aabb();
+                if !apart(lo, hi, around.mins, around.maxs)
+                    && let Some(hit) = cast(part.position(), part.shape(), around.center())
+                {
+                    pushing.push((other, since + hit.time_of_impact));
+                }
             }
         }
         let mut first: Option<Hit> = None;
@@ -590,7 +655,7 @@ impl Breakaway {
             return false;
         }
         let Some(ground_ns) = breaking_impulse(&gives, rule.crush_stiffness_per_kg, f64::from(car.mass()), inverse_mass, closing) else { return false };
-        let Some((body_of_it, collider)) = loose_body(world, it, &gives, rule) else { return false };
+        let Some((body_of_it, collider)) = loose_body(world, it, &gives, &rule) else { return false };
         let (kind, index, home, home_yaw) = (it.kind, it.index, it.pos, it.yaw);
 
         let tile = self.tiles.get_mut(&key).expect("the tile just read");
@@ -614,7 +679,7 @@ impl Breakaway {
         }
         self.events.push(BreakEvent {
             id,
-            kind: rule.name(kind),
+            kind: name_of(kind),
             pos: DVec3::from(hit.at.to_array().map(f64::from)),
             impulse_ns: ground_ns + to_prop,
             ground_ns,
@@ -689,6 +754,11 @@ impl Breakaway {
     }
 }
 
+/// The groups a prop's boxes are in, standing or loose.
+fn loose_groups() -> InteractionGroups {
+    InteractionGroups::new(layer::WORLD | layer::VERTICAL_FACE, Group::ALL, InteractionTestMode::And)
+}
+
 /// A prop as a free body where it stands: its whole boxes down to the ground, its mass, and its
 /// centre of mass at the height the table gives. None when nothing of it is over the ground.
 fn loose_body(world: &CollisionWorld, it: &Breakable, gives: &Gives, rule: &Table) -> Option<(RigidBody, Collider)> {
@@ -739,7 +809,7 @@ fn loose_body(world: &CollisionWorld, it: &Breakable, gives: &Gives, rule: &Tabl
         .friction(rule.friction as f32)
         .restitution(rule.restitution as f32)
         .restitution_combine_rule(CoefficientCombineRule::Max)
-        .collision_groups(InteractionGroups::new(layer::WORLD | layer::VERTICAL_FACE, Group::ALL, InteractionTestMode::And))
+        .collision_groups(loose_groups())
         .user_data(solid_user_data(None))
         .build();
     Some((body, collider))

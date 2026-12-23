@@ -907,6 +907,30 @@ fn vehicle_fields_edit_undo_and_refuse_like_other_fields() {
 }
 
 #[test]
+fn breakaway_fields_edit_undo_and_refuse_like_other_fields() {
+    let mut s = scene();
+    s.apply("a", &s.revision(), &set("breakaway.wasteBin", json!({"force_n": 20000}))).unwrap();
+    let both = s.apply("a", &s.revision(), &set("breakaway.wasteBin", json!({"mass_kg": 90}))).unwrap();
+    assert_eq!(both["breakaway.wasteBin"], json!({"force_n": 20000, "mass_kg": 90}));
+    s.apply("a", &s.revision(), &set("breakaway.all", json!({"least_speed_mps": 3}))).unwrap();
+    for (key, value, says) in [
+        ("breakaway.airship", json!({"force_n": 300}), "no material record"),
+        ("breakaway.wasteBin", json!({"wings": 2}), "no field wings"),
+        ("breakaway.wasteBin", json!({"mass_kg": -1}), "mass_kg"),
+        ("breakaway.bollard", json!({"force_n": 300}), "no field force_n"),
+    ] {
+        let e = format!("{:#}", s.apply("a", &s.revision(), &set(key, value)).unwrap_err());
+        assert!(e.contains(says), "{key}: {e}");
+    }
+    let bin = &breakaway::page("breakaway.wasteBin", 0).unwrap()["props"][0];
+    assert_eq!((&bin["field"], &bin["values"]["mass_kg"]["unit"]), (&json!("breakaway.wasteBin"), &json!("kg")));
+    let features = breakaway::features();
+    let names = features["names"].as_array().unwrap();
+    assert!(names.contains(&json!("breakaway.all")) && names.contains(&json!("breakaway.hydrant")));
+    assert!(features["holds"].as_array().unwrap().contains(&json!("breakaway.bollard")));
+}
+
+#[test]
 fn a_placed_car_takes_a_finish_and_its_undo() {
     let mut s = scene();
     let key = "object.car";

@@ -2,7 +2,7 @@
 //! bin, a hydrant, a sign post and a rigid pole, the momentum of the pair, and the bounds. The
 //! boxes are the props' own sizes; their masses and strengths come from `data/breakaway.json`.
 
-use eo_player::breakaway::{Breakable, HOLD_M, MAX_LIVE, RESTORE_M, table};
+use eo_player::breakaway::{HOLD_M, MAX_LIVE, RESTORE_M, table};
 use eo_player::solids::{SolidBox, SolidSource, TileSolids};
 use eo_player::vehicle::{Vehicle, VehicleSpec};
 use eo_player::world::{BuildingSet, CollisionWorld, GroundProvider, TileKey, layer};
@@ -36,11 +36,7 @@ impl SolidSource for Props {
         let mut out = TileSolids::default();
         for (index, Prop(kind, [x, z], size)) in self.0.iter().enumerate().filter(|(_, p)| TileKey::of(p.1[0], p.1[1]) == key) {
             let block = |x: f64, z: f64, top: f64| SolidBox { center: [x, 0.5 * top, z], half: [0.5 * size[0], 0.5 * top, 0.5 * size[2]], yaw: 0.0, support: false };
-            let at = out.boxes.len() as u32;
-            out.boxes.push(block(*x, *z, size[1].min(1.8)));
-            if let Some(kind) = table().breakable(kind) {
-                out.breakables.push(Breakable { kind, index: index as u32, pos: [*x, 0.0, *z], yaw: 0.0, boxes: at..at + 1, whole: vec![block(0.0, 0.0, size[1])] });
-            }
+            out.add_object(kind, index as u32, [*x, 0.0, *z], 0.0, [block(*x, *z, size[1].min(1.8))], || vec![block(0.0, 0.0, size[1])]);
         }
         out
     }
@@ -388,6 +384,38 @@ fn what_stands_stays_upright_and_a_post_falls() {
     }
 }
 
+/// A boat's hull adrift (harbour.rs): not a car, and in no car's layer.
+#[test]
+fn a_boat_adrift_breaks_what_it_strikes() {
+    let mut w = world(vec![Prop("wasteBin", [0.0, 6.0], BIN), Prop("bollard", [0.0, 9.0], [0.25, 0.9, 0.25])], true);
+    let groups = InteractionGroups::new(layer::BOAT_HULL, layer::WORLD | layer::STREET, InteractionTestMode::And);
+    let hull = w.physics.insert_body(RigidBodyBuilder::dynamic().translation(Vector::new(0.0, 0.7, 0.0)).gravity_scale(0.0).linvel(Vector::new(0.0, 0.0, 6.0)).additional_mass(2500.0));
+    w.physics.insert_collider(ColliderBuilder::cuboid(1.2, 0.6, 3.0).density(0.0).collision_groups(groups), Some(hull));
+    for _ in 0..120 {
+        w.step_physics();
+    }
+    let broke: Vec<_> = w.breakaway.take_events().iter().map(|e| e.kind).collect();
+    assert_eq!(broke, ["wasteBin"]);
+    assert!(w.physics.bodies[hull].translation().z < 6.5, "the bollard holds it");
+}
+
+#[test]
+fn an_edit_of_the_table_reaches_the_next_break() {
+    use eo_data::material_record::Value;
+    // a kind no other test here strikes
+    let strength = |force: f64| [("force_n".to_owned(), Value::Number(force))].into();
+    let (first, ..) = hit("mailbox", [0.5, 1.2, 0.5], 14.0);
+    let before = eo_player::breakaway::table_revision();
+    assert!(eo_player::breakaway::replace("prop/mailbox", &strength(900_000.0)).unwrap());
+    assert!(eo_player::breakaway::table_revision() > before);
+    let (held, ..) = hit("mailbox", [0.5, 1.2, 0.5], 14.0);
+    assert!(eo_player::breakaway::replace("prop/mailbox", &Default::default()).unwrap());
+    let (again, ..) = hit("mailbox", [0.5, 1.2, 0.5], 14.0);
+    assert_eq!((first.broke, held.broke, again.broke), (1, 0, 1));
+    assert_eq!(first.after.to_bits(), again.after.to_bits());
+    assert!(eo_player::breakaway::replace("prop/mailbox", &strength(-1.0)).is_err(), "under the bound");
+}
+
 #[test]
 fn a_loose_pose_is_drawn_between_two_steps() {
     let (_, w, _) = hit("wasteBin", BIN, 14.0);
@@ -427,8 +455,9 @@ fn breakaway_cost() {
         let (p50, p95) = quiet(&mut w, &mut car, 300);
         println!("nothing loose, switch {}: median {p50:.1} us, p95 {p95:.1} us", if on { "on" } else { "off" });
     }
-    for n in [20, 64] {
-        let mut w = world(street(row("wasteBin", n, 6.0, 1.5, BIN)), true);
+    // (a car climbs over a pile of more bins than that)
+    for (n, lane) in [(20, row("wasteBin", 20, 6.0, 1.5, BIN)), (MAX_LIVE, row("signPole", MAX_LIVE, 6.0, 1.2, POST))] {
+        let mut w = world(street(lane), true);
         let mut car = mow(&mut w, 14.0, n);
         let (p50, p95) = quiet(&mut w, &mut car, 60);
         println!("{} loose and moving: median {p50:.1} us, p95 {p95:.1} us", w.breakaway.live());

@@ -203,7 +203,7 @@ fn sky_fields(look: &LookGpu) -> Patch {
 
 /// A field that holds the edits of one record, merged value by value.
 fn is_record(key: &str) -> bool {
-    [materials::KEY, vehicles::KEY, settings::KEY].iter().any(|k| key.starts_with(k))
+    [materials::KEY, vehicles::KEY, breakaway::KEY, settings::KEY].iter().any(|k| key.starts_with(k))
 }
 
 pub fn send(look: &mut LookGpu, patch: &Patch) {
@@ -219,6 +219,10 @@ pub fn send(look: &mut LookGpu, patch: &Patch) {
             }
             k if k.starts_with(vehicles::KEY) => {
                 vehicles::send(k, v);
+                continue;
+            }
+            k if k.starts_with(breakaway::KEY) => {
+                breakaway::send(k, v);
                 continue;
             }
             "hour" => {
@@ -388,6 +392,10 @@ impl Scene {
                 }
                 key if key.starts_with(vehicles::KEY) => {
                     vehicles::check(key, v)?;
+                    true
+                }
+                key if key.starts_with(breakaway::KEY) => {
+                    breakaway::check(key, v)?;
                     true
                 }
                 // together, below: one scope's edits may need another's outline

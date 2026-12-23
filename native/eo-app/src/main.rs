@@ -1625,6 +1625,9 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             // (`--crash-sound`; off by default, in every tier and the play look) what the cars
             // strike and scrape is heard (eo-player impacts.rs, eo-audio crash.rs)
             "--crash-sound" | "--no-crash-sound" => eo_player::impacts::set_crash_sound(s == "--crash-sound"),
+            // (`--breakaway-props`; off by default, in every tier and the play look) a sign post, a
+            // bin or a hydrant gives way to a car that hits it hard enough (eo-player breakaway.rs)
+            "--breakaway-props" | "--no-breakaway-props" => props::set_breakaway(s == "--breakaway-props"),
             // (`--solid-traffic`; off by default, in every tier and the play look) trains,
             // cyclists and yard fences a car can hit (eo-player moving_solids.rs)
             "--solid-traffic" | "--no-solid-traffic" => eo_player::moving_solids::set_solid_traffic(s == "--solid-traffic"),
@@ -2220,6 +2223,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --car-body-shape     Cars collide as their lower body and cabin, measured on the drawn body: nothing solid over a bonnet or a pickup's bed (opt-in, local play; with --car-materials; --no-car-body-shape: a box to the roof, as before)\n\
     --crash-drive        A hard crash takes engine power and bends the front end, and a wrecked traffic car stays in the road with its hazards on (opt-in, local play; with --car-damage; --no-crash-drive: a crash changes nothing in the driving, as before)\n\
     --crash-sound        The cars' crashes and scrapes, made from the blow itself, and tyres that squeal by their own slip (opt-in, local play; --no-crash-sound: a crash is silent, as before)\n\
+    --breakaway-props    Sign posts, bins, hydrants and other street furniture give way to a car that hits them hard enough, by a table of published strengths (opt-in, local play; --no-breakaway-props: every one stops a car dead, as before)\n\
     --solid-traffic      Trains, cyclists and yard fences a car can hit (opt-in, local play; --no-solid-traffic: cars pass through them, as before)\n\
     --car-tyre-slip      Tyres past their grip: less for a loaded or sliding tyre, brakes that can lock a wheel and power that can spin one where the car has no ABS or traction control (opt-in; --no-car-tyre-slip: every wheel stays at its peak, as before)\n\
     --car-wear           The fleet bodies' baked masks in the car shader: their occlusion on the near cars, faded out over the finest level's range (opt-in; needs the masks fetched; --no-car-wear: as before)\n\

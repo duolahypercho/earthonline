@@ -238,7 +238,7 @@
         "max_width_m": {"value": 0.1, "unit": "m", "bounds": [0, 1], "source": "AASHTO Roadside Design Guide: a tree over 100 mm thick is a fixed object"}
       }
     },
-    {"id": "prop/bollard", "master": "holds", "source": "ASTM F3016: built to stop a car"},
+    {"id": "prop/bollard", "master": "holds", "source": "ASTM F3016, the low speed impact test of storefront barriers: a bollard is there to stop a car"},
     {"id": "prop/signalPole", "master": "holds", "source": "estimate: a signal's pole and mast arm stand on a drilled shaft with no breakaway base, since a fallen signal is the greater danger"},
     {"id": "prop/pedSignalPost", "master": "holds", "source": "estimate: as the signal poles beside it"},
     {"id": "prop/lampHistoric", "master": "holds", "source": "TxDOT Highway Illumination Manual: no breakaway poles where many people walk", "note": "every lamp in a city street"},

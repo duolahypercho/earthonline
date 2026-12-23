@@ -29,7 +29,7 @@ pub(super) fn send(key: &str, value: &Value) {
     }
 }
 
-fn describe(r: &Record, edits: &eo_assets::material_live::Fields) -> Value {
+fn describe(r: &Record, edits: &eo_assets::material_live::Fields, key: fn(&str) -> String) -> Value {
     let mut fields = values(r, edits, |_| "live");
     for (name, p) in &r.params {
         if let Some(n) = p.count {
@@ -49,15 +49,20 @@ fn describe(r: &Record, edits: &eo_assets::material_live::Fields) -> Value {
     out
 }
 
-/// The cars under `prefix`, a few at a time: each has some fifty values.
+/// The cars under `prefix`.
 pub(super) fn page(prefix: &str, offset: usize) -> Result<Value> {
+    page_of(&settings::records(), key, "vehicles", prefix, offset)
+}
+
+/// The records of `s` whose field (`key` of the id) starts with `prefix`, as `list`, a few at a
+/// time: a car has some fifty values.
+pub(super) fn page_of(s: &eo_assets::material_live::LiveRecords, key: fn(&str) -> String, list: &str, prefix: &str, offset: usize) -> Result<Value> {
     const PAGE: usize = 4;
-    let s = settings::records();
     let all: Vec<&Record> = s.sets().flat_map(|(_, set)| &set.records).filter(|r| key(&r.id).starts_with(prefix)).collect();
     let start = offset.min(all.len());
     let end = (start + PAGE).min(all.len());
-    let page: Vec<Value> = all[start..end].iter().map(|r| describe(r, &s.edits(&r.id))).collect();
-    Ok(json!({"vehicles": page, "total": all.len(), "next": (end < all.len()).then_some(end)}))
+    let page: Vec<Value> = all[start..end].iter().map(|r| describe(r, &s.edits(&r.id), key)).collect();
+    Ok(json!({list: page, "total": all.len(), "next": (end < all.len()).then_some(end)}))
 }
 
 /// What `earth_features` says.

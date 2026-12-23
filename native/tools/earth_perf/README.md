@@ -311,6 +311,13 @@ materials; the table is `native/eo-player/data/vehicles.json`. While driving,
 `earth_status` `player.driving` has the engine speed, the gear and each wheel's
 load and slip.
 
+**Change what gives way to a car.** In a game started with `--breakaway-props`,
+`breakaway.<name>` holds the numbers of one kind of street furniture, anywhere:
+`{"breakaway.wasteBin":{"force_n":20000,"mass_kg":90}}`. `breakaway.all` is what every hit
+shares. `earth_assets` with prefix `breakaway.` lists each number with its bounds, unit
+and source, null goes back to the table, and `breakaway.save` writes the edits into
+`native/eo-player/data/breakaway.json`. The next hit uses them.
+
 **Change one thing, one asset, one place or the world.** `earth_features.settings`
 lists the settings that take a scope, each with its unit, range, default, the scopes it
 may be set at, and whether an edit shows at once or waits for a restart. A field

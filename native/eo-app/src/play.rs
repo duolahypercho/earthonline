@@ -1705,6 +1705,8 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--crash-drive" | "--no-crash-drive" => eo_player::vehicle::settings::set_crash_drive(s == "--crash-drive"),
             // (`--crash-sound`; off in the play look too) what the cars strike and scrape is heard (main.rs)
             "--crash-sound" | "--no-crash-sound" => eo_player::impacts::set_crash_sound(s == "--crash-sound"),
+            // (`--breakaway-props`; off in the play look too) street furniture that gives way to a car (main.rs)
+            "--breakaway-props" | "--no-breakaway-props" => crate::props::set_breakaway(s == "--breakaway-props"),
             // (`--solid-traffic`; off in the play look too) trains, cyclists and yard fences a car can hit (main.rs)
             "--solid-traffic" | "--no-solid-traffic" => eo_player::moving_solids::set_solid_traffic(s == "--solid-traffic"),
             // (`--car-wear`; off in the play look too) the fleet bodies' baked masks (main.rs)
@@ -2629,6 +2631,7 @@ fn collision_world_in_region(
     if eo_player::damage::car_damage() {
         collision.damage.set_mode(eo_player::damage::DamageMode::Record);
     }
+    collision.breakaway.set_on(eo_player::breakaway::breakaway_props());
     // play's own world takes the late solids (kit, props) as they arrive; a lockstep one shuts them out
     collision.buildings.open_late_solids();
     // (the door's leaf is cut from the scene's vertices: once the renderer has taken them, as
@@ -5897,6 +5900,7 @@ mod window {
                     });
                     if let Some(g) = &mut self.gfx {
                         g.audio.note_impacts(&self.impacts);
+                        g.audio.note_breaks(&self.cw.breakaway.take_events());
                     }
                     // Each completed player fixed step calls world.step_physics before
                     // incrementing ticks. Freeze only this frame's advance interval.
@@ -6147,6 +6151,7 @@ mod window {
             detail!("props_pump");
             eo_render::hitch::timed(eo_render::hitch::Phase::PropsPump, || {
                 g.props.pump(&g.ctx, &g.renderer, &mut g.models.uploads, cam.eye, Some(g.agents.sim_time), wdt);
+                g.props.follow_breakaway(&g.ctx, &g.renderer, &g.models.uploads, &self.cw.breakaway, self.player.step_alpha());
             });
             detail!("agents_prepare");
             g.props.set_occupied_stalls(g.agents.occupied_stalls()); // (`--npc-life`; empty without it)

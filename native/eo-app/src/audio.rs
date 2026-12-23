@@ -337,6 +337,12 @@ fn tyre_squeal(wheels: &[eo_player::vehicle::WheelTelemetry], speed_mps: f32) ->
     })
 }
 
+/// A break's numbers count down from the top, clear of the contacts' that `Impacts` counts up.
+fn break_of(b: &eo_player::breakaway::BreakEvent) -> crash::Hit {
+    let (pos, impulse_ns, closing_mps) = (b.pos.as_vec3().to_array(), b.ground_ns as f32, b.closing_mps as f32);
+    crash::Hit { id: u32::MAX - b.id, pos, vel: [0.0; 3], impulse_ns, closing_mps, struck: crash::Struck::Hard }
+}
+
 /// (`--crash-sound`) A strike as the sound takes it.
 fn hit_of(i: &eo_player::impacts::Impact) -> crash::Hit {
     use eo_player::impacts::Struck;
@@ -687,6 +693,15 @@ impl AudioRuntime {
             animals: animals_on.then(|| AnimalSounds::new(0xa71_5ead)),
             animal_list: vec![],
             crashes: (eo_player::impacts::crash_sound() && output != Output::Off).then(CrashSounds::default),
+        }
+    }
+
+    /// (`--breakaway-props` with `--crash-sound`) Each prop a car broke loose: the blow the ground
+    /// took while it broke. The blow between the car and the loose prop is a contact, and
+    /// `note_impacts` has it.
+    pub fn note_breaks(&mut self, breaks: &[eo_player::breakaway::BreakEvent]) {
+        if let Some(c) = &mut self.crashes {
+            breaks.iter().for_each(|b| c.hit(break_of(b)));
         }
     }
 

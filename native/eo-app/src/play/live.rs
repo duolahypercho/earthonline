@@ -13,6 +13,7 @@ mod record;
 mod region_clusters;
 mod settings;
 mod vehicles;
+mod breakaway;
 mod walk;
 pub(super) use walk::WALK_DT;
 #[cfg(test)]
@@ -491,6 +492,9 @@ impl Session {
                 if let Some(prefix) = prefix.as_deref().filter(|p| p.starts_with(vehicles::KEY)) {
                     return vehicles::page(prefix, offset.unwrap_or_default());
                 }
+                if let Some(prefix) = prefix.as_deref().filter(|p| p.starts_with(breakaway::KEY)) {
+                    return breakaway::page(prefix, offset.unwrap_or_default());
+                }
                 if let Some(prefix) = prefix.as_deref().filter(|p| p.starts_with(settings::READ)) {
                     return settings::page(prefix, offset.unwrap_or_default());
                 }
@@ -518,6 +522,7 @@ impl Session {
                 "object.<id>":{"asset":"exact earth_assets key","position":"[x,y,z] metres, see placement_m","yaw":"optional degrees +/-360","scale":"optional 0.1 .. 10","color":"optional RRGGBB","finish":"vehicles, optional metallic, gloss, pearl or satin"},
                 "materials":materials::features(),
                 "vehicles":vehicles::features(),
+                "breakaway":breakaway::features(),
                 "settings":settings::features(),
                 "delete":"set object.<id> to null","instances":"visual, session only, up to 512","change_limit":128,
                 "activation":"earth_activate transfers one stock-size sedan, sedanLuxe, deliveryVan or compactHatch to gameplay for the rest of this run. Walk up and press F to drive.",
@@ -654,7 +659,7 @@ impl Session {
                     Action::Apply | Action::Preview => {
                         let raw = changes.as_ref().context("missing changes")?;
                         type Save = fn(&std::path::Path, &std::path::Path, &Patch, bool) -> Result<Value>;
-                        let saves: [(&str, Save); 3] = [(vehicles::SAVE, vehicles::save), (materials::SAVE, materials::save), (settings::SAVE, settings::save)];
+                        let saves: [(&str, Save); 4] = [(vehicles::SAVE, vehicles::save), (breakaway::SAVE, breakaway::save), (materials::SAVE, materials::save), (settings::SAVE, settings::save)];
                         if let Some((_, save)) = saves.iter().find(|(key, _)| raw.contains_key(*key)) {
                             // It writes every session's edits: save the scene this one last read.
                             ensure!(*revision == self.scene.revision(), "scene changed, read earth_status before a save");
