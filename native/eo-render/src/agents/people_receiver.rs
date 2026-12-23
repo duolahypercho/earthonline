@@ -55,6 +55,8 @@ pub(super) fn supports(f: &crate::look::ShaderFeatures) -> bool {
 
 pub(super) struct Receiver {
     pub(super) pipe: wgpu::RenderPipeline,
+    /// (`--agents-depth-first`) the depth of their solid part.
+    pub(super) depth: Option<wgpu::RenderPipeline>,
     pub(super) ranges: Arc<Ranges>,
     pub(super) submitted: std::sync::atomic::AtomicU32,
 }
@@ -202,7 +204,8 @@ impl Receiver {
             let module = crate::pipeline_threads::module(d, Some(super::draw_module_label()), &shader);
             let pipe = pipes.make_for_targets(&pipes.layout, &module, "agent-people-receiver",
                 "fs_rtg", false, &crate::rt_composite::receiver_targets());
-            Ok(Self { pipe, ranges: Arc::clone(ranges), submitted: 0.into() })
+            let depth = super::depth_first::wanted().then(|| pipes.make_solid_depth(&pipes.layout, &shader, "agent-people-receiver-depth"));
+            Ok(Self { pipe, depth, ranges: Arc::clone(ranges), submitted: 0.into() })
         });
         match build {
             Ok(ready) => Some(ready),

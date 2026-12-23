@@ -443,7 +443,7 @@ impl<'a> View<'a> {
             entry(0, T(&self.probes.atlas)), entry(4, T(&self.outputs[0])), entry(5, T(&self.outputs[1])),
             entry(6, T(&self.outputs[2])), entry(13, T(&self.outputs[3])),
         ]);
-        let targets = list.targets(&self.ctx.device, self.half, &entries, self.views()).unwrap();
+        let targets = list.targets(&self.ctx.device, self.half, &entries, self.views(), self.size).unwrap();
         let out = self.integrate(|enc| {
             list.reset(enc, &targets);
             {

@@ -16,7 +16,7 @@ pub const SWITCHES: [&str; 2] = ["--light-field-link-history", "--no-light-field
 /// whole workgroup re-traces together, so the others' threads do not wait for its rays.
 const TILE_SHIFT: u32 = 3;
 /// Words a pixel.
-const RECORD: u64 = 3;
+const RECORD: u64 = 4;
 /// The feed's storage buffers in one stage with the two histories.
 const STORAGE_BUFFERS: u32 = 14;
 
@@ -80,6 +80,7 @@ pub(super) fn specialize(mut src: String) -> String {
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 struct Uniform {
     prev: [[f32; 4]; 4],
+    cur: [[f32; 4]; 4],
     info: [u32; 4],
 }
 
@@ -128,6 +129,13 @@ impl Pipeline {
     }
 }
 
+/// The view-projection of camera-relative positions. A world one's last column holds the eye
+/// against itself, thousands of metres out; a camera-relative one's is the near plane alone,
+/// which no reprojection here reads.
+fn relative(vp: Mat4) -> Mat4 {
+    Mat4::from_cols(vp.x_axis, vp.y_axis, vp.z_axis, glam::Vec4::ZERO)
+}
+
 /// The camera and size a kept frame was made with.
 #[derive(Clone, Copy)]
 struct Made {
@@ -139,7 +147,7 @@ struct Made {
 impl Made {
     /// This frame's camera-relative position to the kept frame's clip.
     fn reproject(&self, eye: Vec3) -> Mat4 {
-        (self.vp.as_dmat4() * glam::DMat4::from_translation(eye.as_dvec3())).as_mat4()
+        relative(self.vp) * Mat4::from_translation(eye - self.eye)
     }
 
     fn continues(&self, vp: Mat4, eye: Vec3, size: [u32; 4]) -> bool {
@@ -184,6 +192,7 @@ impl Kept {
         let kept = self.made.filter(|m| m.continues(vp, eye, size));
         let uniform = Uniform {
             prev: kept.map_or(Mat4::ZERO, |m| m.reproject(eye)).to_cols_array_2d(),
+            cur: relative(vp).to_cols_array_2d(),
             info: [self.frame, u32::from(kept.is_some()), shift, 0],
         };
         self.frame = self.frame.wrapping_add(1);

@@ -109,6 +109,14 @@ pub fn set_tree_shadow_detail(on: bool) {
 pub fn tree_shadow_detail() -> bool {
     crate::lab::toggle_bool("tree_shadow_detail", TREE_SHADOW.load(Ordering::Relaxed))
 }
+
+/// Whether `shadow_bounds::PropCasters` counts every mesh a cascade's list can name. It takes the
+/// second cascade's casters at their coarsest level, where `--tree-shadow-detail` draws a tree's
+/// middle one: that list is then drawn to its own bound.
+fn shadow_cap_holds(list: u64, tree_detail: bool) -> bool {
+    (2..8).contains(&list) && !(tree_detail && list / 2 == 2)
+}
+
 pub const F_ALL: u32 = 31 | F_AFLOAT | F_RETRO_VIEWER | F_SIGN_BACK_AGED | F_PLANT_CAST;
 /// A slot no instance uses (its model is out of range).
 pub const EMPTY: GpuPropInstance = GpuPropInstance { pos: [0.0; 3], yaw: 0.0, scale: [0.0; 3], model: u32::MAX, variant: 0, lamp: 0, slope: 0.0, pad: 0 };
@@ -2445,6 +2453,8 @@ pub struct PropsGpu {
     list_counts: wgpu::Buffer,
     /// The 12 compacted lists in the count emulation (no MULTI_DRAW_INDIRECT_COUNT), registered at attach.
     counted: std::sync::OnceLock<crate::counted::CountedLists>,
+    /// the meshes the cascade lists can name (shadow_bounds.rs).
+    casters_seen: Option<std::sync::Mutex<crate::shadow_bounds::PropCasters>>,
     stats: wgpu::Buffer,
     cull_bg_s: wgpu::BindGroup,
     cull_bg_c: wgpu::BindGroup,
@@ -3047,6 +3057,13 @@ impl PropsGpu {
         let model_table = packed.as_ref().map_or(&lib.models, |p| &p.models);
         let models = init("prop-models", bytemuck::cast_slice(model_table), U::STORAGE | U::COPY_DST);
         let kinds = crate::prop_kinds::Kinds::new(model_table);
+        // streamed plant pages rewrite their mesh records, so every mesh may then have both parts
+        let casters_seen = crate::shadow_bounds::asked().then(|| {
+            std::sync::Mutex::new(crate::shadow_bounds::PropCasters::new(
+                model_table.iter().map(|m| (m.meshes, m.cast[0], m.cast[1])),
+                if packed.is_some() { vec![[true; 2]; lib.meshes.len()] } else { lib.meshes.iter().map(|m| [m.count > 0, m.cut_count > 0]).collect() },
+            ))
+        });
         let foliage = packed.map(|p| Population::new(d, p.stream));
         let material_rows = grove_arena.as_ref().map_or(&lib.materials, |g| &g.materials);
         let materials = init("prop-materials", bytemuck::cast_slice(material_rows), U::STORAGE);
@@ -3745,6 +3762,7 @@ impl PropsGpu {
             cmds,
             list_counts,
             counted: std::sync::OnceLock::new(),
+            casters_seen,
             stats,
             cull_bg_s,
             cull_bg_c,
@@ -4038,6 +4056,17 @@ impl PropsGpu {
 
     pub fn wire_high_water(&self) -> u32 {
         self.wire_high_water.load(Ordering::Relaxed)
+    }
+
+    /// A write or staged copy into the instance arena (shadow_bounds.rs).
+    pub(crate) fn note_instances(&self, offset: u64, data: &[u8]) {
+        if let Some(seen) = &self.casters_seen {
+            seen.lock().unwrap().write(offset, data);
+        }
+    }
+
+    pub(crate) fn shadow_commands_saved(&self) -> u64 {
+        self.casters_seen.as_ref().map_or(0, |s| s.lock().unwrap().saved)
     }
 
     pub fn instance_buffer(&self) -> &wgpu::Buffer {
@@ -4484,6 +4513,20 @@ impl PropsGpu {
             Some(lp) if Self::lp_list(list) => lp.first,
             _ => self.mesh_count,
         };
+        // the cascades' lists (2..8, also the virtual pages'): no more meshes than the models written can name
+        let max = match &self.casters_seen {
+            Some(seen) if shadow_cap_holds(list, tree_shadow_detail()) && crate::shadow_bounds::on() => {
+                let drawn = self.counted.get().map_or(max, |c| c.bound(list as usize).min(max));
+                let mut seen = seen.lock().unwrap();
+                let cap = max.min(seen.caps()[list as usize / 2 - 1][list as usize % 2]);
+                seen.saved += u64::from(drawn.saturating_sub(cap));
+                cap
+            }
+            _ => max,
+        };
+        if max == 0 {
+            return;
+        }
         if let Some(c) = self.counted.get() {
             crate::counted::draw_indexed(pass, Some(c), list as usize, &self.cmds, list * m * DRAW_ARGS_BYTES, &self.list_counts, list * 4, max);
         } else if self.indirect_count {
@@ -5144,6 +5187,26 @@ mod survey_offsets {
 #[cfg(test)]
 mod wind_tests {
     use super::*;
+
+    #[test]
+    fn a_tree_cast_from_its_middle_level_is_not_cut_by_the_shadow_draw_bounds() {
+        // two trees with a middle level each and one coarsest level between them, both standing
+        let mut seen = crate::shadow_bounds::PropCasters::new([([0, 1, 2, u32::MAX], 3, 1), ([0, 3, 2, u32::MAX], 3, 1)], vec![[true; 2]; 4]);
+        let slots = [0, 1].map(|model| GpuPropInstance { model, ..EMPTY });
+        seen.write(0, bytemuck::cast_slice(&slots));
+        let caps = seen.caps();
+        // the lists are (cascade + 1) x 2 and its cut-outs; `props_cull.wgsl` casts from
+        // level 1 there with the switch, two meshes where the bound counts one
+        assert_eq!(caps[1], [1, 1]);
+        assert!(crate::wgsl!("props_cull.wgsl").contains("m.casts.z != 0u && c < 2u"));
+        for list in 0..12 {
+            let cascade = (2..8).contains(&list).then(|| list / 2 - 1);
+            assert_eq!(shadow_cap_holds(list, false), cascade.is_some(), "off: as before, list {list}");
+            assert_eq!(shadow_cap_holds(list, true), matches!(cascade, Some(0 | 2)), "list {list}");
+        }
+        // the nearest cascade's bound already counts every level
+        assert_eq!(caps[0], [4, 4]);
+    }
 
     #[test]
     fn the_cull_shader_holds_max_meshes() {

@@ -136,19 +136,20 @@ fn screen(q: Vec4, dims: Vec2) -> Vec2 {
     Vec2::new(q.x / q.w * 0.5 + 0.5, 0.5 - q.y / q.w * 0.5) * dims
 }
 
-/// history.wgsl `lf_hist_plane_depth`.
-fn plane_depth(prev: Mat4, p: Vec3, n: Vec3, at: Vec2, dims: Vec2) -> f32 {
+/// history.wgsl `lf_hist_plane` and `lf_hist_on_plane`: the offset from `p` and 1/w.
+fn on_plane(prev: Mat4, p: Vec3, n: Vec3, at: Vec2, dims: Vec2) -> (Vec3, f32) {
     let q = prev * p.extend(1.);
-    let t1 = n.cross(if n.x.abs() > 0.5 { Vec3::Y } else { Vec3::X }).normalize();
-    let t2 = n.cross(t1);
-    let q1 = prev * (p + t1 * (0.05 * q.w)).extend(1.);
-    let q2 = prev * (p + t2 * (0.05 * q.w)).extend(1.);
-    let (s, r) = (screen(q, dims), 1. / q.w);
+    let u = n.cross(if n.x.abs() > 0.5 { Vec3::Y } else { Vec3::X }).normalize();
+    let (t1, t2) = (u * (0.05 * q.w), n.cross(u) * (0.05 * q.w));
+    let q1 = prev * (p + t1).extend(1.);
+    let q2 = prev * (p + t2).extend(1.);
+    let s = screen(q, dims);
     let (a, b, d) = (screen(q1, dims) - s, screen(q2, dims) - s, at - s);
+    let r = Vec3::new(1. / q.w, 1. / q1.w, 1. / q2.w);
     let det = a.perp_dot(b);
-    let u = d.perp_dot(b) / det;
-    let v = a.perp_dot(d) / det;
-    1. / (r + u * (1. / q1.w - r) + v * (1. / q2.w - r))
+    let (u, v) = (d.perp_dot(b) / det, a.perp_dot(d) / det);
+    let inv = r.x + u * (r.y - r.x) + v * (r.z - r.x);
+    ((t1 * (u * r.y) + t2 * (v * r.z)) / inv, inv)
 }
 
 /// The receiver a full-resolution pixel position of `cam` sees on the ground, eye-relative.
@@ -185,7 +186,7 @@ fn light_field_link_history_reprojects_receivers_at_city_scale() {
                 // what last frame stored there, and what the plane says it must be
                 let Some(kept) = ground(&before, h * 2. + 0.5, dims) else { continue };
                 let stored = kept.dot(before.forward());
-                let want = plane_depth(prev, p, Vec3::Y, h * 2. + 0.5, dims);
+                let want = 1. / on_plane(prev, p, Vec3::Y, h * 2. + 0.5, dims).1;
                 assert!((stored - want).abs() <= 0.005 * want + 0.002, "{x},{y}: {stored} vs {want}");
                 seen += 1;
             }
@@ -206,6 +207,120 @@ fn light_field_link_history_reprojects_receivers_at_city_scale() {
     assert_eq!(kept.advance(before.view_proj(), before.eye, made.size, 3).0.info[1], 1);
     kept.forget();
     assert_eq!(kept.advance(before.view_proj(), before.eye, made.size, 3).0.info[1], 0);
+}
+
+/// One kept record of the mirror: the traced point (world, in f64, only the test knows it), the
+/// offset and age the shader keeps, and the view depth.
+#[derive(Clone, Copy)]
+struct Record {
+    traced: glam::DVec3,
+    off: Vec2,
+    age: u32,
+    depth: f32,
+}
+
+/// Shares of reused answers, and the farthest a reused answer was traced from its receiver
+/// (full pixels, against the true traced point), for a camera moved by `step` each frame.
+fn chain(step: impl Fn(&mut Camera, u32)) -> (f32, f32) {
+    let (w, h) = (128u32, 72u32);
+    let dims = Vec2::new((2 * w) as f32, (2 * h) as f32);
+    let mut cam = Camera::new(Vec3::new(4850.37, 1.7, -3920.81), 0.73, -0.3, 16. / 9.);
+    // the same pixels a radian as 1080p
+    cam.fov_y_deg = 2. * ((cam.fov_y_deg.to_radians() / 2.).tan() * dims.y / 1080.).atan().to_degrees();
+    let mut kept: Vec<Option<Record>> = Vec::new();
+    let mut made: Option<Made> = None;
+    let (mut reused, mut all, mut worst) = (0u32, 0u32, 0f32);
+    for frame in 0..24u32 {
+        let now = Made { vp: cam.view_proj(), eye: cam.eye, size: [w, h, 2 * w, 2 * h] };
+        let cur = relative(now.vp);
+        let mut next = vec![None; (w * h) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let centre = Vec2::new(x as f32, y as f32) * 2. + 0.5;
+                let Some(p) = ground(&cam, centre, dims) else { continue };
+                if p.length() > 80. { continue; }
+                let mut record = Record { traced: p.as_dvec3() + cam.eye.as_dvec3(), off: Vec2::ZERO, age: 0, depth: p.dot(cam.forward()) };
+                if let Some(before) = made.filter(|_| !due([x, y], frame, 3)) {
+                    let prev = before.reproject(cam.eye);
+                    let here = screen(cur * p.extend(1.), dims);
+                    let first = ((screen(prev * p.extend(1.), dims) - 0.5) * 0.5).floor();
+                    let mut best = 1f32;
+                    for k in 0..4u32 {
+                        let at = first + Vec2::new((k & 1) as f32, (k >> 1) as f32);
+                        if at.cmplt(Vec2::ZERO).any() || at.cmpge(Vec2::new(w as f32, h as f32)).any() { continue; }
+                        let Some(old) = kept[at.y as usize * w as usize + at.x as usize] else { continue };
+                        let c = at * 2. + 0.5;
+                        let inv = on_plane(prev, p, Vec3::Y, c, dims).1;
+                        if old.age >= 7 || !(inv > 0. && (old.depth - 1. / inv).abs() <= 0.005 / inv + 0.002) { continue; }
+                        let traced = on_plane(prev, p, Vec3::Y, c + old.off, dims).0;
+                        let off = screen(cur * (p + traced).extend(1.), dims) - here;
+                        if !(off.length() <= best) { continue; }
+                        best = off.length();
+                        let off = if best < 0.01 { Vec2::ZERO } else { off };
+                        record = Record { traced: old.traced, off, age: old.age + 1, ..record };
+                    }
+                }
+                if record.age > 0 {
+                    let truth = screen(cur * (record.traced - cam.eye.as_dvec3()).as_vec3().extend(1.), dims);
+                    worst = worst.max(truth.distance(screen(cur * p.extend(1.), dims)));
+                }
+                // the shares once the rotation has been round
+                if frame >= 8 {
+                    all += 1;
+                    reused += u32::from(record.age > 0);
+                }
+                next[(y * w + x) as usize] = Some(record);
+            }
+        }
+        kept = next;
+        made = Some(now);
+        step(&mut cam, frame + 1);
+    }
+    (reused as f32 / all as f32, worst)
+}
+
+#[test]
+fn light_field_link_history_never_reuses_an_answer_from_more_than_a_pixel_away() {
+    let turn = |radians: f32| move |c: &mut Camera, _: u32| c.yaw += radians;
+    let halton = |mut i: u32, base: u32| {
+        let (mut f, mut r) = (1.0f32, 0.0f32);
+        while i > 0 {
+            f /= base as f32;
+            r += f * (i % base) as f32;
+            i /= base;
+        }
+        r
+    };
+    // sky.rs's sequence over the mirror's 256 x 144 pixels
+    let jitter = move |c: &mut Camera, frame: u32| {
+        let i = frame % 8 + 1;
+        c.jitter = [(halton(i, 2) - 0.5) * 2. / 256., (halton(i, 3) - 0.5) * 2. / 144.];
+    };
+    let walk = |c: &mut Camera, _: u32| {
+        let ahead = Vec3::new(c.forward().x, 0., c.forward().z).normalize();
+        c.eye += ahead * 0.036;
+    };
+    let cases: [(&str, Box<dyn Fn(&mut Camera, u32)>); 6] = [
+        ("still", Box::new(|_: &mut Camera, _: u32| {})),
+        ("still, jittered", Box::new(jitter)),
+        ("turn 0.3 px", Box::new(turn(0.3 / 935.))),
+        ("turn 4 px", Box::new(turn(4. / 935.))),
+        ("turn 37 px", Box::new(turn(37. / 935.))),
+        ("walk 36 mm", Box::new(walk)),
+    ];
+    for (name, step) in cases {
+        let (share, worst) = chain(step);
+        eprintln!("link history, {name}: {share:.3} of records reused, traced at most {worst:.3} px away");
+        assert!(worst <= 1.02, "{name}: {worst}");
+        assert!(share > if name == "still" { 0.85 } else { 0.25 }, "{name}: {share}");
+        // A still view's answers come from its own point only without jitter: with it they
+        // come from other sub-pixel positions, which the plain feed does not use this frame.
+        match name {
+            "still" => assert!(worst < 0.01, "{worst}"),
+            "still, jittered" => assert!(worst > 0.3, "{worst}"),
+            _ => {}
+        }
+    }
 }
 
 const SIZE: (u32, u32) = (96, 64);
@@ -481,7 +596,7 @@ fn differing(a: &[u32], b: &[u32]) -> usize {
 
 /// (pixels with a receiver, of them with a kept history, with a blocked link)
 fn census(records: &[u32]) -> (usize, usize, usize) {
-    let live = records.chunks(3).filter(|r| f32::from_bits(r[2]) > 0.);
+    let live = records.chunks(4).filter(|r| f32::from_bits(r[2]) > 0.);
     live.fold((0, 0, 0), |(n, old, blocked), r| {
         let (vis, known) = (r[0] & 0xff_ffff, r[1] & 0xff_ffff);
         (n + 1, old + usize::from(r[1] >> 25 > 0), blocked + usize::from(vis != known))
@@ -547,11 +662,75 @@ fn light_field_link_history_gpu_matches_a_still_scene_and_sees_a_moved_blocker()
     let (_, records) = kept.frame(&plate.tlas, &step, None, 3);
     let (pixels, old, _) = census(&records);
     eprintln!("after a 36 mm step: {old} of {pixels} receivers reused");
-    assert!(old * 10 >= pixels * 6, "{old} of {pixels}");
+    assert!(old * 10 >= pixels * 3, "{old} of {pixels}");
+    // A steady turn: no kept record may name a point more than a pixel from its receiver.
+    let mut pan = cam;
+    let mut kept = Run::new(&ctx, true);
+    for frame in 0..12 {
+        let (_, records) = kept.frame(&plate.tlas, &pan, None, 3);
+        let (pixels, old, _) = census(&records);
+        let far = records.chunks(4).filter(|r| {
+            let [x, y] = [r[3] & 0xffff, r[3] >> 16].map(|h| half(h as u16));
+            x.hypot(y) > 1.002
+        }).count();
+        let moved = records.chunks(4).filter(|r| r[1] >> 25 > 0 && r[3] != 0).count();
+        eprintln!("pan frame {frame}: {old} of {pixels} reused, {moved} of them from beside, {far} too far");
+        assert_eq!(far, 0, "frame {frame}");
+        if frame > 0 {
+            assert!(old * 10 >= pixels * 3 && moved > 0, "frame {frame}: {old} {moved} of {pixels}");
+        }
+        pan.yaw += 0.006;
+    }
+}
+
+/// A half float's value.
+fn half(h: u16) -> f32 {
+    let (sign, e, m) = (h >> 15, (h >> 10) & 31, u32::from(h & 1023));
+    let v = match e {
+        0 => m as f32 * 2f32.powi(-24),
+        31 => f32::INFINITY,
+        _ => (1024 + m) as f32 * 2f32.powi(i32::from(e) - 25),
+    };
+    if sign == 1 { -v } else { v }
+}
+
+/// One read of the feed's target: its half floats, the frame's jitter and, with the history,
+/// the records the frame wrote.
+struct Frame {
+    halves: Vec<u16>,
+    /// half floats a row of the copy (padded)
+    row: usize,
+    jitter: [f32; 2],
+    records: Vec<u32>,
+}
+
+/// A half float's place in the order of all of them, so a difference counts the steps between.
+fn steps(h: u16) -> i32 {
+    let m = i32::from(h & 0x7fff);
+    if h & 0x8000 != 0 { -m } else { m }
+}
+
+/// Print how frame `n` of `b` differs from `a`; the values more than one step apart.
+fn report(what: &str, n: usize, a: &Frame, b: &Frame, width: usize) -> usize {
+    let at: Vec<usize> = (0..a.halves.len()).filter(|&i| a.halves[i] != b.halves[i]).collect();
+    let far = at.iter().filter(|&&i| steps(a.halves[i]).abs_diff(steps(b.halves[i])) > 1).count();
+    let most = at.iter().map(|&i| steps(a.halves[i]).abs_diff(steps(b.halves[i]))).max().unwrap_or(0);
+    let value = at.iter().map(|&i| (half(a.halves[i]) - half(b.halves[i])).abs()).fold(0f32, f32::max);
+    eprintln!("{what}, frame {n}: {} values differ, {far} by more than a step, at most {most} steps and {value}; jitter {:?}",
+        at.len(), b.jitter);
+    for &i in at.iter().take(8) {
+        let (x, y) = (i % a.row / 4, i / a.row);
+        let record = b.records.get(4 * (y * width + x)..4 * (y * width + x) + 4).map_or_else(String::new, |r| format!(
+            "; reused {} frames, traced {:?} px away, known {:06x}, visible {:06x}",
+            r[1] >> 25, [half(r[3] as u16), half((r[3] >> 16) as u16)], r[1] & 0xff_ffff, r[0] & 0xff_ffff));
+        eprintln!("    pixel {x},{y} channel {}: {} against {}{record}", i % 4, half(a.halves[i]), half(b.halves[i]));
+    }
+    far
 }
 
 /// The real feed in a small city: the occlusion target is the same bytes with the history as
-/// without it once a still view has settled.
+/// without it once a still view has settled. Run with the camera still in both senses (no
+/// temporal anti-aliasing) and with its sub-pixel jitter, to tell the two apart.
 #[test]
 #[ignore = "requires a GPU with ray queries"]
 fn light_field_link_history_gpu_leaves_the_feed_of_a_still_view() {
@@ -581,7 +760,7 @@ fn light_field_link_history_gpu_leaves_the_feed_of_a_still_view() {
         screen_gi: true, rt_gi: true, radiance_cache: true, light_field: true,
         ..ShaderFeatures::of(&opts, false, false, false)
     };
-    let run = |on: bool| with_lumen_radiance_cache(true, || with_requested(true, || with_shader_features(f, || {
+    let run = |on: bool, jitter: bool| with_lumen_radiance_cache(true, || with_requested(true, || with_shader_features(f, || {
         crate::lab::set_toggles(Some(HashMap::from([
             ("ao_chain".to_string(), "0".to_string()),
             ("lf_link_history".to_string(), u32::from(on).to_string()),
@@ -591,6 +770,8 @@ fn light_field_link_history_gpu_leaves_the_feed_of_a_still_view() {
         boxed(&mut v, &mut i, &mut o, Vec3::new(-6., 0., -3.), Vec3::new(-2., 9., 3.), ObjectKind::Building);
         boxed(&mut v, &mut i, &mut o, Vec3::new(2., 0., -5.), Vec3::new(7., 6., -1.), ObjectKind::Building);
         let mut r = Renderer::from_parts(&ctx, &v, &i, &o, format, 1).unwrap();
+        let mut opts = opts;
+        opts.sky.taa = jitter;
         r.look.set_options(d, opts);
         r.look.set_time_of_day(15.0);
         assert!(r.light_field_link_history());
@@ -621,21 +802,43 @@ fn light_field_link_history_gpu_leaves_the_feed_of_a_still_view() {
                 layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None },
             }, t.size());
             ctx.queue.submit([enc.finish()]);
-            frames.push(crate::read_mapped(&ctx, &buffer).unwrap());
+            let halves = bytemuck::pod_collect_to_vec::<u8, u16>(&crate::read_mapped(&ctx, &buffer).unwrap());
+            let records = if on {
+                let state = r.light_field.as_ref().expect("a light field").state.lock().unwrap();
+                let written = state.links.buffers.as_ref().expect("records").records[state.links.at].clone();
+                let staging = d.create_buffer(&wgpu::BufferDescriptor {
+                    label: None, size: written.size(),
+                    usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false,
+                });
+                let mut enc = d.create_command_encoder(&Default::default());
+                enc.copy_buffer_to_buffer(&written, 0, &staging, 0, written.size());
+                ctx.queue.submit([enc.finish()]);
+                bytemuck::pod_collect_to_vec(&crate::read_mapped(&ctx, &staging).unwrap())
+            } else {
+                Vec::new()
+            };
+            frames.push(Frame { halves, row: row as usize / 2, jitter: r.look.sky.jitter(), records });
         }
         assert!(r.light_field.as_ref().expect("a light field").frames() > 0, "the feed never ran");
         crate::lab::set_toggles(None);
         frames
     })));
-    let (off, again, on) = (run(false), run(false), run(true));
-    for (n, ((a, b), c)) in off.iter().zip(&again).zip(&on).enumerate() {
-        assert!(a == b, "frame {n}: two runs without the history differ");
-        // two compiled programs: a half float may round the other way
-        let halves = |v: &[u8]| bytemuck::pod_collect_to_vec::<u8, u16>(v);
-        let (a, c) = (halves(a), halves(c));
-        let exact = a.iter().zip(&c).filter(|(a, b)| a != b).count();
-        let apart = a.iter().zip(&c).filter(|(a, b)| a.abs_diff(**b) > 1).count();
-        eprintln!("frame {n}: {exact} of {} half floats differ", a.len());
-        assert_eq!(apart, 0, "frame {n}: the occlusion target differs beyond rounding");
+    // every figure of every frame first, so that one run shows the cause
+    let results = [false, true].map(|jitter| {
+        let name = if jitter { "jittered" } else { "no jitter" };
+        let (off, again, on) = (run(false, jitter), run(false, jitter), run(true, jitter));
+        assert_eq!(off.iter().any(|f| f.jitter != [0.0; 2]), jitter, "{name}: the camera's jitter");
+        let mut unsteady = 0;
+        let mut apart = 0;
+        for (n, ((a, b), c)) in off.iter().zip(&again).zip(&on).enumerate() {
+            unsteady += report(&format!("{name}, plain against plain"), n, a, b, 80);
+            unsteady += a.halves.iter().zip(&b.halves).filter(|(a, b)| a != b).count();
+            apart += report(&format!("{name}, history against plain"), n, a, c, 80);
+        }
+        (name, unsteady, apart)
+    });
+    for (name, unsteady, apart) in results {
+        assert_eq!(unsteady, 0, "{name}: two runs without the history differ");
+        assert_eq!(apart, 0, "{name}: the occlusion target differs beyond rounding");
     }
 }

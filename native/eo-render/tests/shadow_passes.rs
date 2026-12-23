@@ -21,14 +21,14 @@ use glam::{Quat, Vec3};
 
 const W: u32 = 640;
 const H: u32 = 360;
-const SIDE: u32 = 2048;
+pub(crate) const SIDE: u32 = 2048;
 
-fn ctx() -> GpuContext {
+pub(crate) fn ctx() -> GpuContext {
     let opts = GpuOptions::default();
     GpuContext::new(GpuContext::create_instance(&opts), None, opts).expect("a GPU adapter is required")
 }
 
-fn boxed(v: &mut Vec<Vertex>, i: &mut Vec<u32>, o: &mut Vec<GpuObject>, min: Vec3, max: Vec3, kind: ObjectKind) {
+pub(crate) fn boxed(v: &mut Vec<Vertex>, i: &mut Vec<u32>, o: &mut Vec<GpuObject>, min: Vec3, max: Vec3, kind: ObjectKind) {
     let base = v.len() as i32;
     let first = i.len() as u32;
     for k in 0..8 {
@@ -43,14 +43,14 @@ fn boxed(v: &mut Vec<Vertex>, i: &mut Vec<u32>, o: &mut Vec<GpuObject>, min: Vec
 
 /// The depth of every layer of the shadow array, read with a compute shader
 /// (the maps have no `COPY_SRC`).
-struct Reader {
+pub(crate) struct Reader {
     pipe: wgpu::ComputePipeline,
     out: wgpu::Buffer,
     back: wgpu::Buffer,
 }
 
 impl Reader {
-    fn new(d: &wgpu::Device) -> Self {
+    pub(crate) fn new(d: &wgpu::Device) -> Self {
         let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: None,
             source: wgpu::ShaderSource::Wgsl(
@@ -71,7 +71,7 @@ impl Reader {
     }
 
     /// (a hash of the layer's bytes, how many texels something was drawn into)
-    fn layer(&self, ctx: &GpuContext, view: &wgpu::TextureView) -> (u64, usize) {
+    pub(crate) fn layer(&self, ctx: &GpuContext, view: &wgpu::TextureView) -> (u64, usize) {
         let d = &ctx.device;
         let bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
