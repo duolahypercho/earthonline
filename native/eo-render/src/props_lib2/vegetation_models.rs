@@ -827,7 +827,7 @@ fn bank_plant_with(b: &mut Builder, form: BankForm, lod: usize, mats: &MeadowMat
                     cards: [1050, 420, 155],
                     reach: 0.82,
                 };
-                shrub_crown(b, mound, sprigs, willow, [0.072, 0.142, 0.044], lod as u32, seed, false, false);
+                shrub_crown(b, mound, sprigs, willow, [0.072, 0.142, 0.044], lod as u32, seed, false, false, false);
                 let uv = sprig_cell(eo_landmarks::flora::Sprig::Oval);
                 for k in 0..[9, 7, 5][lod] {
                     let yaw = k as f32 * 2.40 + r(k, 1) * 0.85;
@@ -2985,7 +2985,7 @@ pub(super) fn tea_tree_spray(b: &mut Builder, interior: u32, sprigs: u32, lod: u
     let outline = Form { h: 0.54, r: 0.42, clumps: 7, upright: 0.83,
         sprig: Sprig::Oval, card: 0.20, aspect: 0.78, cards: [78, 49, 24], reach: 0.92 };
     let mats = MoundMats { leaf: interior, flower: interior };
-    shrub_crown(b, &mats, sprigs, outline, [0.112, 0.157, 0.095], lod, 761 + form * 889, lod == 2, false);
+    shrub_crown(b, &mats, sprigs, outline, [0.112, 0.157, 0.095], lod, 761 + form * 889, lod == 2, false, false);
 }
 
 fn species_shrub(b: &mut Builder, mats: &MoundMats, m_sprig: u32, kind: u8, lod: u32, seed: u32) {
@@ -2997,14 +2997,38 @@ fn species_shrub(b: &mut Builder, mats: &MoundMats, m_sprig: u32, kind: u8, lod:
     }
 }
 
+/// `--open-scrub` (opt-in): the scrub's mid and far masses are loose leaves covering
+/// what their solid dark cores covered, so sky shows at their edges. Keyed by
+/// `PropLibrary::key_with`.
+pub fn open_scrub() -> bool {
+    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::args().any(|a| a == "--open-scrub"))
+}
+
+/// The loose leaves that stand for one mass's core, by level (`--open-scrub`): mid, the
+/// core's own 80 triangles; far, 60 for its 20, so a leaf stays under the far sprig's size.
+const CORE_LEAVES: [u32; 3] = [0, 40, 30];
+
+/// The optical depth through the middle of a ball of uniformly scattered leaves whose
+/// shadow covers the share `fill` of its disc: Beer-Lambert along each chord, over the
+/// disc, fill = 1 - 2 (1 - (1 + t) e^-t) / t^2.
+fn ball_depth(fill: f64) -> f64 {
+    let (mut lo, mut hi) = (1e-3f64, 40.0);
+    for _ in 0..50 {
+        let t = 0.5 * (lo + hi);
+        if 1.0 - 2.0 * (1.0 - (1.0 + t) * (-t).exp()) / (t * t) < fill { lo = t } else { hi = t }
+    }
+    lo
+}
+
 /// A shrub of growth form `f` and leaf `live` (linear) at level `lod`: the leaf
 /// masses and the sprig cards over them (`species_shrub`); the masses returned.
 fn shrub_body(b: &mut Builder, mats: &MoundMats, m_sprig: u32, f: eo_landmarks::flora::Form, live: [f32; 3], lod: u32, seed: u32) -> Vec<([f32; 3], f32)> {
-    shrub_crown(b, mats, m_sprig, f, live, lod, seed, true, false)
+    shrub_crown(b, mats, m_sprig, f, live, lod, seed, true, false, open_scrub())
 }
 
 #[allow(clippy::too_many_arguments)]
-fn shrub_crown(b: &mut Builder, mats: &MoundMats, m_sprig: u32, f: eo_landmarks::flora::Form, live: [f32; 3], lod: u32, seed: u32, solid_core: bool, flowers: bool) -> Vec<([f32; 3], f32)> {
+fn shrub_crown(b: &mut Builder, mats: &MoundMats, m_sprig: u32, f: eo_landmarks::flora::Form, live: [f32; 3], lod: u32, seed: u32, solid_core: bool, flowers: bool, open: bool) -> Vec<([f32; 3], f32)> {
     let (unit, faces) = icosphere([2u32, 1, 0][lod as usize]);
     let centre = [0.0f32, 0.35 * f.h, 0.0];
     let clumps = (f.clumps * [3u32, 2, 1][lod as usize] / 3).max(4);
@@ -3026,6 +3050,50 @@ fn shrub_crown(b: &mut Builder, mats: &MoundMats, m_sprig: u32, f: eo_landmarks:
         if !solid_core || lod == 0 { continue; }
         let core_r = r * [0.0f32, 0.42, 0.92][lod as usize];
         let core_cy = c[1] * [1.0f32, 0.85, 0.96][lod as usize];
+        if open {
+            // the core's mean shadow is a quarter of its surface (Cauchy, a convex body).
+            let shell: Vec<[f32; 3]> = unit
+                .iter()
+                .map(|p| {
+                    let q = [p[0] * 2.2 + c[0] * 3.0, p[1] * 2.2 + c[1] * 3.0, p[2] * 2.2 + c[2] * 3.0];
+                    let rr = core_r * (1.0 + 0.24 * fbm(q, seed + k, 2));
+                    p.map(|v| v * rr)
+                })
+                .collect();
+            let surface: f32 = faces
+                .iter()
+                .map(|t| {
+                    let [a, o, d] = [0, 1, 2].map(|i| shell[t[i] as usize]);
+                    let x = cross3([0, 1, 2].map(|i| o[i] - a[i]), [0, 1, 2].map(|i| d[i] - a[i]));
+                    0.5 * (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt()
+                })
+                .sum();
+            let disc = std::f32::consts::PI * r * r;
+            let n_leaves = CORE_LEAVES[lod as usize];
+            // a leaf turned every way shows half its area on average.
+            let area = (2.0 * ball_depth(f64::from(0.25 * surface / disc).min(0.95)) as f32 * disc) / (1.5 * n_leaves as f32);
+            let len = 2.0 * area.sqrt();
+            for j in 0..n_leaves {
+                let h = |i: i32| hash3(j as i32, i, k as i32, seed ^ 0x09e5);
+                let (y, a) = (2.0 * h(1) - 1.0, h(2) * std::f32::consts::TAU);
+                let flat = (1.0 - y * y).max(0.0).sqrt();
+                // uniform through the mass's own ball.
+                let o = h(3).cbrt();
+                let at = [c[0] + flat * a.cos() * r * o, (core_cy + y * r * f.upright * o).max(0.5 * len), c[2] + flat * a.sin() * r * o];
+                let (y, a) = (2.0 * h(4) - 1.0, h(5) * std::f32::consts::TAU);
+                let flat = (1.0 - y * y).max(0.0).sqrt();
+                let mut n = [flat * a.cos(), y, flat * a.sin()];
+                let out = [at[0] - centre[0], at[1] - centre[1], at[2] - centre[2]];
+                if n[0] * out[0] + n[1] * out[1] + n[2] * out[2] < 0.0 {
+                    n = n.map(|v| -v);
+                }
+                // the sprigs' own tones (below), no darker inside.
+                let r20 = h(6);
+                let lift = (0.62 + 0.45 * (at[1] / f.h).clamp(0.0, 1.0)) * (0.72 + 0.5 * r20) * (0.8 + 0.25 * o);
+                mound_leaf(b, mats.leaf, at, n, h(7) * std::f32::consts::TAU, len, 0.5 * len, live.map(|v| v * lift));
+            }
+            continue;
+        }
         let first = b.v.len() as u32;
         for p in &unit {
             let q = [p[0] * 2.2 + c[0] * 3.0, p[1] * 2.2 + c[1] * 3.0, p[2] * 2.2 + c[2] * 3.0];
@@ -5455,6 +5523,62 @@ mod tests {
             }
         }
         assert!(edges.values().all(|&n| n == 2));
+    }
+
+    /// (`--open-scrub`) At the mid and far levels the loose leaves cover about what the
+    /// solid cores covered, seen from the side and from above, within a bounded triangle
+    /// count. The sprig cards (cut) are the same either way and are left out.
+    #[test]
+    fn open_scrub_keeps_the_cover_of_the_solid_core() {
+        fn shadow(b: &Builder, axis: usize) -> usize {
+            const STEP: f32 = 0.01;
+            let (u, w) = ((axis + 1) % 3, (axis + 2) % 3);
+            let mut hit = std::collections::HashSet::new();
+            for t in b.opaque.chunks_exact(3) {
+                let [a, c, d] = [0, 1, 2].map(|k| {
+                    let p = b.v[t[k] as usize].pos;
+                    [p[u], p[w]]
+                });
+                let den = (c[0] - a[0]) * (d[1] - a[1]) - (d[0] - a[0]) * (c[1] - a[1]);
+                if den.abs() < 1e-12 {
+                    continue;
+                }
+                let span = |k: usize| (a[k].min(c[k]).min(d[k]) / STEP).floor() as i32..=(a[k].max(c[k]).max(d[k]) / STEP).floor() as i32;
+                for i in span(0) {
+                    for j in span(1) {
+                        let (x, y) = ((i as f32 + 0.5) * STEP, (j as f32 + 0.5) * STEP);
+                        let s = ((x - a[0]) * (d[1] - a[1]) - (d[0] - a[0]) * (y - a[1])) / den;
+                        let q = ((c[0] - a[0]) * (y - a[1]) - (x - a[0]) * (c[1] - a[1])) / den;
+                        if s >= 0.0 && q >= 0.0 && s + q <= 1.0 {
+                            hit.insert((i, j));
+                        }
+                    }
+                }
+            }
+            hit.len()
+        }
+        let mats = MoundMats { leaf: 0, flower: 1 };
+        let form = eo_landmarks::flora::species(eo_landmarks::vegetation::MEADOW_COYOTE).unwrap().form;
+        for lod in 1..3u32 {
+            let (mut solid_cells, mut open_cells) = (0, 0);
+            for seed in [700, 913, 1201] {
+                let [solid, open] = [false, true].map(|open| {
+                    let mut b = Builder::default();
+                    shrub_crown(&mut b, &mats, 2, form, [0.1, 0.15, 0.05], lod, seed, true, false, open);
+                    b
+                });
+                assert_ne!(solid.v.len(), open.v.len());
+                assert_eq!(solid.cut.len(), open.cut.len(), "the sprigs are unchanged");
+                assert!(open.opaque.len() <= 3 * solid.opaque.len());
+                assert!(open.v.iter().all(|v| v.pos[1] >= -0.03));
+                for axis in 0..3 {
+                    solid_cells += shadow(&solid, axis);
+                    open_cells += shadow(&open, axis);
+                }
+            }
+            let ratio = open_cells as f32 / solid_cells as f32;
+            assert!((0.8..1.35).contains(&ratio), "level {lod}: {ratio}");
+        }
     }
 
     #[test]

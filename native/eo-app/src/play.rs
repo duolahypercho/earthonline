@@ -1329,6 +1329,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if eo_landmarks::suspension::SWITCHES.contains(&s) => {} // eo_landmarks::suspension::features
             s if eo_landmarks::vegetation::GRASS2_SWITCHES.contains(&s) || eo_landmarks::vegetation::GRASS3_SWITCHES.contains(&s) => {} // read by its crate (the grass passes)
             s if eo_landmarks::vegetation::PLANT_DETAIL_SWITCHES.contains(&s) => {} // read by its crate (the near-plant detail pass)
+            "--open-scrub" => {} // read by eo-render (vegetation_models::open_scrub)
             s if eo_render::props_leaf_vein::SWITCHES.contains(&s) => {} // read by its crate (the leaves' venation programs)
             s if s == eo_landmarks::park_verge_life::NO_SWARD_PARK_MAP_SWITCH => {} // read by its crate (with --turf-sward, the park's open lawn in the sward's lawn map)
             // a timing switch of the free camera's bench (main.rs); never in play
