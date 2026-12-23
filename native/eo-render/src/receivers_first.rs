@@ -7,7 +7,6 @@
 //!
 //! The materials' depth test has some play (city_bins.rs `bin_pipeline`), so where a thing lies
 //! within microns before the city (a tyre's line on the road) the city can show instead of it.
-//! A texture page that only covered pixels would need is no longer asked for.
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
