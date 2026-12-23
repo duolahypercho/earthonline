@@ -359,7 +359,7 @@ mod tests {
         assert_eq!(index(rows[0]), Some(0));
         assert_eq!(index(SHAPE_REF), None);
         assert_eq!(shape(rows[0], 1), None);
-        assert_eq!(slots_of(rows[0]), [0]);
+        assert_eq!(crate::survey_models::slots_of(rows[0]), [0]);
     }
 
     /// Sets the process's switches, so it runs in a private test process.
