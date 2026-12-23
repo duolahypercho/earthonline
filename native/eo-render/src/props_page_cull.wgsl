@@ -46,6 +46,8 @@ struct PcView {
 @group(0) @binding(5) var<uniform> pc_views: array<PcView, 11>;
 @group(0) @binding(6) var<storage, read_write> pc_out_cmds: array<u32>;
 @group(0) @binding(7) var<storage, read_write> pc_out_visible: array<u32>;
+// per page the instances kept and left out (the status row)
+@group(0) @binding(8) var<storage, read_write> pc_counts: array<atomic<u32>, 16>;
 
 // The least and the largest of x * k over x in [a, b].
 fn pc_span(a: f32, b: f32, k: f32) -> vec2<f32> {
@@ -143,6 +145,8 @@ fn pc_cull(@builtin(global_invocation_id) id: vec3<u32>) {
             out++;
         }
     }
+    atomicAdd(&pc_counts[page * 2u], out);
+    atomicAdd(&pc_counts[page * 2u + 1u], words - out);
     let to = ((page * 2u + part) * m + slot) * 5u;
     pc_out_cmds[to] = pc_cmds[from];
     pc_out_cmds[to + 1u] = out * repeats;

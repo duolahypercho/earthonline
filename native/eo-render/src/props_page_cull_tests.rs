@@ -26,6 +26,34 @@ fn put(s: &Shader, of: &str, v: V, name: &str, to: V) -> V {
     V::L(l)
 }
 
+/// Every heavy shadow caster of the whole library is bounded: a model whose
+/// heaviest level holds over 1 % of all models' such triangles.
+#[test]
+fn every_heavy_caster_of_the_library_is_bounded() {
+    let paths = eo_data::DataPaths::discover().expect("repo data");
+    let js = eo_props::JsProps::load().unwrap();
+    let ca = eo_data::CaStandards::load(&paths).unwrap();
+    let lens = ca.metric_key("signal-lens-size", "circularNewFaces").unwrap();
+    let ez = eo_props::eztree::cook_all(Some(&eo_assets::default_cache_dir())).unwrap();
+    let extras = crate::props_lib2::LibExtras { ez: Some(&ez), ..Default::default() };
+    let lib = PropLibrary::cook_full(&paths.repo_root, &js, lens, &extras, crate::props_lib2::dome_standards(&ca).unwrap()).unwrap();
+    let (bounds, _) = model_bounds(&lib).expect("one repeat count");
+    let heaviest: Vec<u64> = lib
+        .models
+        .iter()
+        .map(|m| {
+            if m.cast[0] == 0 && m.cast[1] & 3 != 1 {
+                return 0;
+            }
+            m.meshes.iter().filter_map(|&k| lib.meshes.get(k as usize)).map(|k| u64::from(k.count + k.cut_count) / 3).max().unwrap_or(0)
+        })
+        .collect();
+    let total: u64 = heaviest.iter().sum();
+    assert!(total > 0);
+    let left: Vec<(usize, u64)> = heaviest.iter().enumerate().filter(|&(id, &t)| t * 100 > total && bounds[id].flags & CULLABLE == 0).map(|(id, &t)| (id, t)).collect();
+    assert!(left.is_empty(), "heavy casters the page cull draws into every page (model, triangles of {total}): {left:?}");
+}
+
 #[test]
 fn the_kernel_validates() {
     let source = source();
