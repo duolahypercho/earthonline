@@ -162,6 +162,30 @@ fn the_cull_and_scan_shaders_validate_and_share_their_sizes() {
 }
 
 #[test]
+fn a_static_kind_is_clustered_from_its_own_step() {
+    let step = |kind: ObjectKind, bits: u32| {
+        let mut o = GpuObject::new(kind, [0.; 3], [1.; 3], 0, 3, 0);
+        o.kind |= bits;
+        static_step(&o)
+    };
+    assert_eq!(step(ObjectKind::Street, 0), Some(2));
+    for kind in [ObjectKind::Landmark, ObjectKind::LandmarkNoShadow, ObjectKind::StructureDeck, ObjectKind::Structure, ObjectKind::Skirt] {
+        assert_eq!(step(kind, 0), Some(3));
+        assert_eq!(step(kind, crate::scene::BLEND_BIT), None, "glass stays in its own list");
+    }
+    // a kit wall's records come from its worker; terrain, water and paint stay in the lists
+    for kind in [ObjectKind::Kit, ObjectKind::Terrain, ObjectKind::Sea, ObjectKind::Seabed, ObjectKind::StreetPaint, ObjectKind::Building] {
+        assert_eq!(step(kind, 0), None);
+    }
+    let table = Table { alloc: RangeAlloc::new(TABLE), of: BTreeMap::new(), held: [5, 70, 900] };
+    assert_eq!([0, 1, 2, 3, 4].map(|s| table.upto(s)), [0, 5, 75, 975, 975]);
+    // the shader keeps a record count apart from the step above it
+    assert!(TABLE < 1 << STEP_SHIFT && TABLE >= CAP && STEPS as u32 <= 1 << (32 - STEP_SHIFT));
+    let of_step = format!("(e.records >> {STEP_SHIFT}u) < phase.step");
+    assert!(cull_source().contains(&of_step) && cull_source().contains(&format!("e.records & 0x{:x}u", (1u32 << STEP_SHIFT) - 1)));
+}
+
+#[test]
 fn a_static_draw_is_cut_in_order_and_a_moved_vertex_keeps_its_cluster() {
     let vertices: Vec<Vertex> = (0..900u32)
         .map(|k| Vertex { pos: [(k / 3) as f32, (k % 3) as f32, 0.0], normal: if k == 500 { 26 << 24 } else { 0 }, color: 0 })
@@ -176,6 +200,10 @@ fn a_static_draw_is_cut_in_order_and_a_moved_vertex_keeps_its_cluster() {
     assert_eq!(model.records.iter().map(|r| r.moves).collect::<Vec<_>>(), [0, 1, 0]);
     assert!(cook_draw(ObjectKind::Street as u32, &vertices, &indices[..2]).is_none());
     assert!(cook_draw(ObjectKind::Street as u32, &vertices[..10], &indices).is_none(), "a corner outside");
-    assert!(TABLE >= CAP && static_kind(&GpuObject::new(ObjectKind::Street, [0.; 3], [1.; 3], 0, 3, 0)));
-    assert!(!static_kind(&GpuObject::new(ObjectKind::Terrain, [0.; 3], [1.; 3], 0, 3, 0)));
+    // an escalator's steps, in the landmark that casts and in the one that does not
+    let steps: Vec<Vertex> = vertices.iter().map(|v| Vertex { normal: if v.normal != 0 { (crate::escalators::ESC_TAG_BYTE as u8 as u32) << 24 } else { 0 }, ..*v }).collect();
+    for kind in [ObjectKind::Landmark, ObjectKind::LandmarkNoShadow] {
+        let landmark = cook_draw(kind as u32, &steps, &indices).unwrap();
+        assert_eq!(landmark.records.iter().map(|r| r.moves).collect::<Vec<_>>(), [0, 1, 0]);
+    }
 }

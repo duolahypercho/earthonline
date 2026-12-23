@@ -1,8 +1,9 @@
-//! `--city-clusters`: the kit's walls and the streets drawn by cluster in the
-//! faces pass of `--city-bins`, with exact triangles (no detail choice). The lab
-//! toggle `city_clusters`: 0 off, 1 (with the switch) the kit's walls, 2 the
-//! streets too. A street's records are made when the city loads (the far
-//! strips) and on the street worker (a tile's near pack).
+//! `--city-clusters`: the kit's walls, the streets and the landmarks drawn by
+//! cluster in the faces pass of `--city-bins`, with exact triangles (no detail
+//! choice). The lab toggle `city_clusters`: 0 off, 1 (with the switch) the
+//! kit's walls, 2 the streets too, 3 the landmarks, structures and skirts too.
+//! The records of what the city loads with are made then (the streets' far
+//! strips, the landmarks), a tile's near pack's on the street worker.
 //!
 //! The kit worker cuts each building's opaque draw into clusters of at most
 //! 128 triangles, in the draw's own order, and boxes them. A frame culls the
@@ -68,8 +69,10 @@ pub(crate) const CHUNK: u32 = 128;
 pub(crate) const CAP: u32 = 1 << 17;
 /// Records the table holds: every resident clustered draw's.
 pub(crate) const TABLE: u32 = 1 << 19;
-/// `Entry::records` bit: a static city object, clustered from step 2 on.
-const STATIC: u32 = 1 << 31;
+/// `Entry::records`' top two bits: the step the object is clustered from, less one.
+const STEP_SHIFT: u32 = 30;
+/// The last step of the lab's `city_clusters`.
+const STEPS: usize = 3;
 /// Lists a phase, early and late together (`GROUPS`).
 const GROUPS: usize = 14;
 /// Words of a prefix-sum buffer: the data, the sums of 64, of 4096, the total.
@@ -173,9 +176,20 @@ pub(crate) fn cook_draw(kind: u32, vertices: &[Vertex], indices: &[u32]) -> Opti
     Some(Range { first: 0, count, palette: [1, 0, 0, 0], records })
 }
 
-/// Whether a static object of this kind is drawn by cluster at step 2.
-fn static_kind(o: &GpuObject) -> bool {
-    o.kind == crate::scene::ObjectKind::Street as u32
+/// The step from which a static object is drawn by cluster, if it can be: a
+/// draw of one material that the shader does not move, but for an escalator's
+/// steps (`moves_in_shader`). Terrain stays in the lists: its grids share their
+/// vertices, and a cluster pulls each corner by itself.
+fn static_step(o: &GpuObject) -> Option<u32> {
+    use crate::scene::ObjectKind as K;
+    let kind = o.object_kind();
+    if o.kind & crate::scene::BLEND_BIT != 0 {
+        None
+    } else if kind == K::Street as u32 {
+        Some(2)
+    } else {
+        [K::Landmark, K::LandmarkNoShadow, K::StructureDeck, K::Structure, K::Skirt].iter().any(|&k| kind == k as u32).then_some(3)
+    }
 }
 
 /// A cooked range with the object that draws it.
@@ -185,8 +199,9 @@ pub(crate) struct Placed {
     /// The object's first index in the city's index buffer.
     pub first_index: u32,
     pub range: Range,
-    /// A static city draw, not a kit wall: clustered from step 2 on.
-    pub fixed: bool,
+    /// The step of the lab's `city_clusters` it is clustered from: 1 a kit
+    /// wall, else `static_step`.
+    pub step: u32,
 }
 
 /// The ranges of a pack that one of its `objects` draws whole. `index_base` is
@@ -199,7 +214,7 @@ pub(crate) fn place(ranges: Vec<Range>, objects: &[GpuObject], index_base: u32, 
         .filter(|(o, _)| o.kind == crate::scene::ObjectKind::Kit as u32 && !crate::kit::is_glass_part(o))
         .filter_map(|(o, object)| {
             let range = by.remove(&(o.first_index.checked_sub(index_base)?, o.index_count))?;
-            Some(Placed { object, first_index: o.first_index, range, fixed: false })
+            Some(Placed { object, first_index: o.first_index, range, step: 1 })
         })
         .collect()
 }
@@ -224,7 +239,7 @@ struct Phase {
     late_first: u32,
     records: u32,
     screen: [f32; 2],
-    /// the lab's `city_clusters`: 2 takes the static draws too
+    /// the lab's `city_clusters`
     step: u32,
     pad: u32,
 }
@@ -255,10 +270,17 @@ fn phase(lists: &[List], late_first: usize, records: u32, screen: (u32, u32), st
 /// Where each object's records are.
 struct Table {
     alloc: RangeAlloc,
-    /// per object its records' place, their number, and whether it is static
-    of: BTreeMap<u32, (u32, u32, bool)>,
-    /// records of static objects, of `alloc.used`
-    fixed: u32,
+    /// per object its records' place, their number, and its step
+    of: BTreeMap<u32, (u32, u32, u32)>,
+    /// the records of each step's objects; their sum is `alloc.used`
+    held: [u32; STEPS],
+}
+
+impl Table {
+    /// The records a phase at `step` may take.
+    fn upto(&self, step: u32) -> u32 {
+        self.held.iter().take(step as usize).sum()
+    }
 }
 
 struct Kernels {
@@ -460,7 +482,7 @@ impl CityClusters {
             sides,
             pull,
             holes: init.materials.iter().map(has_holes).collect(),
-            table: Mutex::new(Table { alloc: RangeAlloc::new(TABLE), of: BTreeMap::new(), fixed: 0 }),
+            table: Mutex::new(Table { alloc: RangeAlloc::new(TABLE), of: BTreeMap::new(), held: [0; STEPS] }),
             ring: Ring::new(d, 8),
             frames: AtomicU64::new(0),
         }
@@ -472,9 +494,9 @@ impl CityClusters {
         let mut t = self.table.lock().unwrap();
         let gone: Vec<u32> = t.of.range(first..first.saturating_add(n)).map(|(&o, _)| o).collect();
         for object in gone {
-            let (at, records, fixed) = t.of.remove(&object).expect("listed above");
+            let (at, records, step) = t.of.remove(&object).expect("listed above");
             t.alloc.free(at, records);
-            t.fixed -= if fixed { records } else { 0 };
+            t.held[step as usize - 1] -= records;
             queue.write_buffer(&self.entries, u64::from(object) * 16, &[0; 16]);
         }
     }
@@ -493,11 +515,11 @@ impl CityClusters {
                 continue;
             }
             let Some(at) = t.alloc.alloc(records) else { continue };
-            t.of.insert(p.object, (at, records, p.fixed));
-            t.fixed += if p.fixed { records } else { 0 };
+            t.of.insert(p.object, (at, records, p.step));
+            t.held[p.step as usize - 1] += records;
             queue.write_buffer(&self.records, u64::from(at) * 32, bytemuck::cast_slice(&p.range.records));
             queue.write_buffer(&self.hidden, u64::from(at) * 4, &vec![0; records as usize * 4]);
-            let records = records | if p.fixed { STATIC } else { 0 };
+            let records = records | (p.step - 1) << STEP_SHIFT;
             let entry = Entry { first_record: at, records, first_index: p.first_index, index_count: p.range.count };
             queue.write_buffer(&self.entries, u64::from(p.object) * 16, bytemuck::bytes_of(&entry));
         }
@@ -506,11 +528,11 @@ impl CityClusters {
     /// The city's static draws' records, from the tables the renderer uploads
     /// (`objects`' ids are their places). A draw with holes keeps to its list.
     pub(crate) fn load(&self, queue: &wgpu::Queue, objects: &[GpuObject], vertices: &[Vertex], indices: &[u32]) {
-        for (object, o) in (0u32..).zip(objects).filter(|(_, o)| static_kind(o)) {
+        for (object, o, step) in (0u32..).zip(objects).filter_map(|(object, o)| Some((object, o, static_step(o)?))) {
             let range = indices.get(o.first_index as usize..(o.first_index + o.index_count) as usize);
             let base = usize::try_from(o.base_vertex).ok().and_then(|b| vertices.get(b..));
-            let Some(range) = range.zip(base).and_then(|(i, v)| cook_draw(o.kind & 255, v, i)) else { continue };
-            self.set(queue, object, 1, o.material, &[Placed { object, first_index: o.first_index, range, fixed: true }]);
+            let Some(range) = range.zip(base).and_then(|(i, v)| cook_draw(o.object_kind(), v, i)) else { continue };
+            self.set(queue, object, 1, o.material, &[Placed { object, first_index: o.first_index, range, step }]);
         }
     }
 
@@ -526,10 +548,7 @@ impl CityClusters {
     /// `begin` without the faces pipeline: what the kernels need.
     fn prepare(&self, queue: &wgpu::Queue, early: &[List], late: &[List], screen: (u32, u32), step: u32) -> Option<Frame> {
         // A phase has no more candidates than the records it may take.
-        let records = {
-            let t = self.table.lock().unwrap();
-            (t.alloc.used - if step < 2 { t.fixed } else { 0 }).min(CAP)
-        };
+        let records = self.table.lock().unwrap().upto(step).min(CAP);
         if records == 0 {
             return None;
         }
@@ -632,9 +651,9 @@ impl CityClusters {
     }
 
     fn status(&self) -> Value {
-        let (objects, records, fixed) = {
+        let (objects, records, held) = {
             let t = self.table.lock().unwrap();
-            (t.of.len(), t.alloc.used, t.fixed)
+            (t.of.len(), t.alloc.used, t.held)
         };
         let phase = |w: &[u32]| {
             json!({ "candidates": w[0], "drawn": w[1], "triangles": w[2], "padding_corners": (w[1] as u64 * 384).saturating_sub(w[2] as u64 * 3), "commands_left_to_lists": w[3] })
@@ -644,7 +663,7 @@ impl CityClusters {
             "ready": self.render.get().is_some(),
             "table_objects": objects,
             "table_records": records,
-            "table_static_records": fixed,
+            "table_records_by_step": held,
         });
         if let Some((age, w)) = self.ring.latest() {
             status["age_frames"] = age.into();
