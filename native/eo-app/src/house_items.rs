@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::sync::mpsc::Receiver;
 use std::time::Instant;
 
+use eo_data::external::HOUSEHOLD_ITEMS;
 use eo_kit::fittings::Table;
 use eo_kit::house_plans::{Face, HousePlan, Moved, PlanLamp, Placement};
 use eo_player::solids::SolidBox;
@@ -362,7 +363,7 @@ fn item_files(repo_root: &Path, asset: &str, plans: &[&HousePlan]) -> Option<Ite
             let entry = entries.get(&key)?;
             let text = |k: &str| entry.get(k).and_then(|v| v.as_str());
             Some(ItemFile {
-                path: repo_root.join(text("path")?),
+                path: HOUSEHOLD_ITEMS.file(repo_root, text("path")?)?,
                 sha256: text("sha256")?.to_string(),
                 bytes: entry.get("bytes")?.as_u64()?,
                 thin: entry.get("thinSheet").and_then(|v| v.as_bool()).unwrap_or(false),
@@ -433,7 +434,7 @@ pub fn load_fittings(repo_root: &Path, materials: &mut MaterialTable) -> Option<
         };
         let text = |k: &str| entry.get(k).and_then(|v| v.as_str());
         let (Some(path), Some(sha), Some(len)) = (text("path"), text("sha256"), entry.get("bytes").and_then(|v| v.as_u64())) else { continue };
-        match eo_assets::park_models::load_glb_verified(&repo_root.join(path), len, sha) {
+        match eo_assets::park_models::load_glb_verified(&HOUSEHOLD_ITEMS.file(repo_root, path)?, len, sha) {
             Ok(mesh) if !mesh.positions.is_empty() => {
                 digest.extend_from_slice(sha.as_bytes());
                 lib.insert_mesh(key, mesh, false, materials);
@@ -490,6 +491,14 @@ impl HouseItems {
         }
         let mut specs = vec![];
         let assets: Vec<ItemFiles> = assets.into_iter().filter_map(|a| item_files(repo_root, a, &plans)).collect();
+        let missing = assets.iter().flat_map(|a| &a.files).filter(|f| !f.path.is_file()).count();
+        if missing > 0 {
+            eprintln!(
+                "house items: {missing} of {} model files are not here; those items are left out (looked in {}; `python3 scripts/assets/household-items/items/src-scripts/install.py --fetch` fills it)",
+                assets.iter().map(|a| a.files.len()).sum::<usize>(),
+                HOUSEHOLD_ITEMS.root().map_or_else(|| "no folder".into(), |p| p.display().to_string()),
+            );
+        }
         // the files are read and decoded on threads, a few items at a time: a decoded 4096 set
         // is 200 MB, so an item's pixels go before the next few are read
         for some in assets.chunks(READ_AT_ONCE) {
@@ -1185,6 +1194,24 @@ mod tests {
             entries: Mutex::default(),
             yards: Mutex::default(),
         }
+    }
+
+    #[test]
+    fn a_stripped_part_borrows_the_pictures_and_a_textured_one_keeps_its_own() {
+        let picture = |v: u8| Some(eo_assets::park_models::DecodedImage { width: 1, height: 1, rgba: vec![v; 4] });
+        let mut materials = MaterialTable::new();
+        let mut lib = Uv0HeroLibrary::new("items/");
+        for (key, albedo) in [("a__body", picture(9)), ("a__lid", None), ("b__body", None), ("b__lid", picture(7))] {
+            let mut m = mesh([1.0; 3]);
+            m.materials[0].albedo = albedo;
+            lib.insert_mesh(key, m, false, &mut materials);
+        }
+        let id = |lib: &Uv0HeroLibrary, key: &str| lib.get(key).expect("asset").materials[0];
+        let own = id(&lib, "b__lid");
+        lib.share_materials("a__body", "a__lid");
+        lib.share_materials("b__body", "b__lid");
+        assert_eq!(id(&lib, "a__lid"), id(&lib, "a__body"));
+        assert_eq!(id(&lib, "b__lid"), own);
     }
 
     fn plan() -> HousePlan {

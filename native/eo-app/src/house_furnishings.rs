@@ -355,7 +355,7 @@ pub fn hero_uv4k_specs(
         let Some(rel) = entry.get("path").and_then(|v| v.as_str()) else { continue };
         let Some(sha) = entry.get("sha256").and_then(|v| v.as_str()) else { continue };
         let Some(len) = entry.get("bytes").and_then(|v| v.as_u64()) else { continue };
-        let glb_path = repo_root.join(rel);
+        let Some(glb_path) = eo_data::external::HOUSEHOLD_ITEMS.file(repo_root, rel) else { continue };
         let mats = &asset.mesh.materials;
         for (idx, (mat, &mat_id)) in mats.iter().zip(&asset.materials).enumerate() {
             let Some(gpu) = materials.gpu.get(mat_id as usize) else { continue };
