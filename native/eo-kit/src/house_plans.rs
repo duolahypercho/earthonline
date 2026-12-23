@@ -52,6 +52,9 @@ pub struct HousePlan {
     /// Never stretched: it fits at its drafted size or is refused.
     #[serde(default)]
     pub fixed: bool,
+    /// Plans that are offered together when any one of them is asked for.
+    #[serde(default)]
+    pub family: Option<String>,
     #[serde(default)]
     pub needs: Option<Needs>,
     #[serde(default)]
@@ -513,6 +516,17 @@ impl HousePlan {
         }
         Ok(())
     }
+}
+
+/// What asking for `id` offers a house of `storeys` storeys: that plan and every plan of its
+/// family, in file order.
+pub fn asked_plans<'a>(plans: &'a [HousePlan], id: &str, storeys: usize) -> Vec<&'a HousePlan> {
+    let family = plans.iter().find(|p| p.id == id).and_then(|p| p.family.as_deref());
+    plans
+        .iter()
+        .filter(|p| p.id == id || (family.is_some() && p.family.as_deref() == family))
+        .filter(|p| p.storeys == storeys && p.levels.len() == storeys)
+        .collect()
 }
 
 static ASKED_PLAN: RwLock<Option<String>> = RwLock::new(None);
@@ -1008,5 +1022,17 @@ mod tests {
 
         set_doelger_blueprint(prev_bp);
         crate::archetypes::stucco_row::set_open_bay_windows(prev_bay);
+    }
+
+    #[test]
+    fn asking_for_one_plan_offers_its_family_in_file_order() {
+        let mut plans = vec![extended(), extended(), extended(), extended()];
+        for (p, (id, family)) in plans.iter_mut().zip([("a", Some("f")), ("other", None), ("b", Some("f")), ("alone", None)]) {
+            (p.id, p.family) = (id.into(), family.map(Into::into));
+        }
+        let ids = |asked: &str| asked_plans(&plans, asked, 1).iter().map(|p| p.id.as_str()).collect::<Vec<_>>();
+        assert_eq!(ids("b"), ["a", "b"]);
+        assert_eq!(ids("alone"), ["alone"]);
+        assert!(ids("nothing").is_empty() && asked_plans(&plans, "a", 2).is_empty());
     }
 }

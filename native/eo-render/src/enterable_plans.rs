@@ -155,16 +155,30 @@ fn other_doorways(hp: &HousePlan, plan: &eo_kit::elevation::Plan, door: &FrontDo
 const EXIT_HALF_M: f64 = 0.5;
 const FRAME_M: f64 = 0.05;
 const EXIT_LEAF_M: f64 = 0.045;
-/// Stairs outside an exit (m): riser and width limits, landing, the flush threshold, the drop
-/// a guard starts above and its height (California Residential Code R311/R312); the longest run built.
-const RISER_M: f64 = 0.197;
+/// Stairs outside an exit (m), California Residential Code 2022: riser at most 7 3/4 in
+/// (R311.7.5.1), tread at least 10 in (R311.7.5.2), landing 36 in (R311.3, R311.7.6), a flight
+/// rising at most 12 ft 7 in between landings (R311.7.3), a handrail from four risers
+/// (R311.7.8) 34-38 in above the nosings, a guard 42 in above a 30 in drop (R312).
+const RISER_M: f64 = 0.196;
 const TREAD_M: f64 = 0.27;
 const LANDING_M: f64 = 0.914;
 const STAIR_HALF_M: f64 = 0.457;
 const FLUSH_M: f64 = 0.038;
+const FLIGHT_RISE_M: f64 = 3.835;
+const HANDRAIL_RISERS: usize = 4;
+const HANDRAIL_M: f64 = 0.914;
 const GUARD_DROP_M: f64 = 0.762;
 const GUARD_M: f64 = 1.07;
-const MAX_RUN_M: f64 = 4.0;
+/// Dressed softwood sections (US Voluntary Product Standard PS 20): a 2x board's thickness,
+/// 1x riser board, 4x4 post, 2x2 baluster, 2x4 rail on edge, 2x12 stringer. Balusters leave
+/// gaps under the 4 in sphere of R312.1.3.
+const BOARD_M: f64 = 0.038;
+const RISER_BOARD_M: f64 = 0.019;
+const POST_M: f64 = 0.089;
+const BALUSTER_M: f64 = 0.038;
+const BALUSTER_STEP_M: f64 = 0.139;
+const RAIL_M: f64 = 0.089;
+const STRINGER_M: f64 = 0.286;
 
 /// Whether any plan in play can cut an exit, so that houses without one cook as before.
 pub(crate) fn exit_plans() -> bool {
@@ -173,7 +187,10 @@ pub(crate) fn exit_plans() -> bool {
         && crate::enterable::house_plans()
         && eo_kit::house_plans::all().iter().any(|p| {
             p.fixed
-                && (!p.opt_in || asked.as_deref() == Some(p.id.as_str()))
+                && (!p.opt_in
+                    || asked.as_deref().is_some_and(|id| {
+                        eo_kit::house_plans::asked_plans(eo_kit::house_plans::all(), id, p.storeys).iter().any(|q| q.id == p.id)
+                    }))
                 && p.needs.as_ref().is_some_and(|n| n.exits.iter().any(|x| x.part.is_some()))
         })
 }
@@ -278,30 +295,55 @@ pub fn add_plan_exits(
         } else if near_lo < floor - FLUSH_M {
             // the last riser ends on the highest ground at the foot
             let mut foot = near_hi.min(floor);
-            let (mut count, mut run) = (1.0, LANDING_M);
+            // (from, to, height) of the top landing, the treads and any landing between flights
+            let walking = |foot: f64| {
+                let count = ((floor - foot) / RISER_M).ceil().max(1.0) as usize;
+                let rise = (floor - foot) / count as f64;
+                let flight = ((FLIGHT_RISE_M / rise.max(1e-6)).floor() as usize).max(1);
+                let (mut out, mut w) = (vec![(0.0, LANDING_M, floor)], LANDING_M);
+                for i in 1..count {
+                    let length = if i % flight == 0 { LANDING_M } else { TREAD_M };
+                    out.push((w, w + length, floor - i as f64 * rise));
+                    w += length;
+                }
+                (out, w, count, rise)
+            };
             for _ in 0..2 {
-                count = ((floor - foot) / RISER_M).ceil().max(1.0);
-                run = LANDING_M + (count - 1.0) * TREAD_M;
+                let run = walking(foot).1;
                 foot = span(run, run + 0.3).1.min(floor);
             }
-            count = ((floor - foot) / RISER_M).ceil().max(1.0);
-            run = LANDING_M + (count - 1.0) * TREAD_M;
-            if run > MAX_RUN_M {
-                miss(&mut misses, "exit_drop", &need.id, MAX_RUN_M, run);
+            let (treads, run, count, rise) = walking(foot);
+            // nothing may stand in another part of the house
+            let samples = ((run / 0.15).ceil() as usize).max(1);
+            let in_house = (0..=samples).any(|i| {
+                [-STAIR_HALF_M, -STAIR_HALF_M / 2.0, 0.0, STAIR_HALF_M / 2.0, STAIR_HALF_M].iter().any(|&s| {
+                    let (x, z) = basis.at(s, 0.05 + (run - 0.05) * i as f64 / samples as f64);
+                    eo_player_free_point_in_ring([x, z], ring)
+                })
+            });
+            if in_house {
+                miss(&mut misses, "exit_room", &need.id, run, 0.0);
                 continue;
             }
-            let rise = (floor - foot) / count;
-            let low = span(0.05, run + 0.3).0;
-            let base = low - 0.1;
-            let treads = std::iter::once((0.0, LANDING_M, floor)).chain((1..count as usize).map(|i| {
-                let from = LANDING_M + (i - 1) as f64 * TREAD_M;
-                (from, from + TREAD_M, floor - i as f64 * rise)
-            }));
-            for (w0, w1, y) in treads {
-                steps.push(boxed(-STAIR_HALF_M, STAIR_HALF_M, base, y, w0, w1));
-                if floor - low > GUARD_DROP_M {
-                    for s in [-STAIR_HALF_M - FRAME_M, STAIR_HALF_M] {
-                        guards.push(boxed(s, s + FRAME_M, y, y + GUARD_M, w0, w1));
+            let base = span(0.05, run + 0.3).0 - 0.1;
+            let railed = count >= HANDRAIL_RISERS || floor - base - 0.1 > GUARD_DROP_M;
+            for (i, &(w0, w1, y)) in treads.iter().enumerate() {
+                steps.push(boxed(-STAIR_HALF_M, STAIR_HALF_M, y - BOARD_M, y, w0, w1));
+                // the riser board below this level's far edge
+                let below = if i + 1 < treads.len() { y - rise } else { base };
+                steps.push(boxed(-STAIR_HALF_M, STAIR_HALF_M, below, y - BOARD_M, w1 - RISER_BOARD_M, w1));
+                if railed {
+                    let height = if w1 - w0 > 0.5 { GUARD_M } else { HANDRAIL_M };
+                    for s0 in [-STAIR_HALF_M - BALUSTER_M, STAIR_HALF_M] {
+                        guards.push(boxed(s0, s0 + BALUSTER_M, y, y + height, w0, w1));
+                    }
+                }
+                // posts to the ground at the corners of the landings and the foot
+                let corners = if w1 - w0 > 0.5 { vec![w0, w1] } else if i + 1 == treads.len() { vec![w1] } else { vec![] };
+                for w in corners {
+                    let w = w.max(POST_M);
+                    for s0 in [-STAIR_HALF_M - POST_M, STAIR_HALF_M] {
+                        guards.push(boxed(s0, s0 + POST_M, base, if railed { y + GUARD_M } else { y }, w - POST_M, w));
                     }
                 }
             }
@@ -372,6 +414,42 @@ pub fn add_plan_exits(
     misses
 }
 
+/// A wood stair as parts: the boards and risers, two stringers, and along each side the posts,
+/// sloped rail and balusters that stand where `guards` collides. Open below.
+fn draw_stair(plan: &mut eo_kit::elevation::Plan, x: &ExitWay) {
+    use eo_kit::elevation::PartArgs;
+    // out of the footprint and below the floor: said, or the clamp pulls it in
+    let meta = |w: f64| serde_json::json!({ "projection": w + 1.0, "belowFloor": true });
+    for b in x.steps.iter().chain(x.guards.iter().filter(|b| b.s1 - b.s0 > BALUSTER_M + 0.01)) {
+        plan.add_box(&x.basis, PartArgs::new("stoop-step", "frame", b.s0, b.s1, b.y0, b.y1, b.w0, b.w1).meta(meta(b.w1)));
+    }
+    // the height at the far end of the level starting at w0: the next one's, down a stair
+    let treads: Vec<&BasisBox> = x.steps.iter().filter(|b| b.w1 - b.w0 > 2.0 * RISER_BOARD_M).collect();
+    let slope = |w1: f64, y: f64, long: bool| {
+        if long { y } else { treads.iter().find(|t| (t.w0 - w1).abs() < 1e-6).map_or(y, |t| t.y1) }
+    };
+    for t in &treads {
+        let (y, end) = (t.y1, slope(t.w1, t.y1, t.w1 - t.w0 > 0.5));
+        for s0 in [-STAIR_HALF_M, STAIR_HALF_M - BOARD_M] {
+            let side = vec![[t.w0, y - STRINGER_M], [t.w0, y - BOARD_M], [t.w1, end - BOARD_M], [t.w1, end - STRINGER_M]];
+            plan.add_profile(&x.basis, PartArgs::profile("stoop-step", "frame", s0, s0 + BOARD_M, side).meta(meta(t.w1)));
+        }
+    }
+    for g in x.guards.iter().filter(|b| b.s1 - b.s0 <= BALUSTER_M + 0.01) {
+        let long = g.w1 - g.w0 > 0.5;
+        let (y, end, height) = (g.y0, slope(g.w1, g.y0, long), g.y1 - g.y0);
+        let rail = vec![[g.w0, y + height - RAIL_M], [g.w0, y + height], [g.w1, end + height], [g.w1, end + height - RAIL_M]];
+        plan.add_profile(&x.basis, PartArgs::profile("exit-guard", "frame", g.s0, g.s1, rail).meta(meta(g.w1)));
+        let mut w = g.w0 + BALUSTER_M;
+        while w < g.w1 - BALUSTER_M / 2.0 {
+            let top = y + (end - y) * (w - g.w0) / (g.w1 - g.w0) + height - RAIL_M;
+            let picket = PartArgs::new("exit-guard", "frame", g.s0, g.s1, y - BOARD_M, top, w - BALUSTER_M / 2.0, w + BALUSTER_M / 2.0);
+            plan.add_box(&x.basis, picket.meta(meta(g.w1)));
+            w += BALUSTER_STEP_M;
+        }
+    }
+}
+
 /// Cuts the exits out of the shell's parts and adds their frames, plain leaves, stairs and
 /// guards. The cut parts keep their material and weathering; a plan without exits is untouched.
 pub(crate) fn cut_exit_parts(plan: &mut eo_kit::elevation::Plan, exits: &[ExitWay]) {
@@ -405,13 +483,7 @@ pub(crate) fn cut_exit_parts(plan: &mut eo_kit::elevation::Plan, exits: &[ExitWa
         }
         let l = &x.leaf;
         plan.add_box(&x.basis, PartArgs::new("exit-leaf", &leaf_slot, l.s0, l.s1, l.y0, l.y1, l.w0, l.w1));
-        for (boxes, kind, slot) in [(&x.steps, "stoop-step", "base"), (&x.guards, "exit-guard", "frame")] {
-            for b in boxes {
-                // stands out of the footprint and below the floor: say so, or the clamp pulls it in
-                let meta = serde_json::json!({ "projection": b.w1 + 1.0, "belowFloor": true });
-                plan.add_box(&x.basis, PartArgs::new(kind, slot, b.s0, b.s1, b.y0, b.y1, b.w0, b.w1).meta(meta));
-            }
-        }
+        draw_stair(plan, x);
     }
 }
 
@@ -821,6 +893,29 @@ fn minus3(a: [f64; 6], h: [f64; 6]) -> Vec<[f64; 6]> {
     out
 }
 
+/// How far a ceiling pocket stands into the room before a window taller than the ceiling.
+const POCKET_M: f64 = 0.25;
+
+/// The plan wall a pane of the house stands before: whether it runs along s, the pane's span
+/// on it, the wall's inner face, the pane's near face and whether the wall is the high side.
+fn pane_wall(hp: &HousePlan, fit: &FixedFit, p: [f64; 6]) -> Option<(bool, [f64; 2], f64, f64, bool)> {
+    let (pw, pd, ext) = (hp.front_width_m, hp.depth_m, hp.exterior_wall_m);
+    let (s_in, w_in) = ([fit.shift + ext, fit.shift + pw - ext], [-pd + ext, -ext]);
+    let [s0, s1, w0, w1, ..] = p;
+    // along the wall it faces, and across it
+    let front_or_back = s1 - s0 >= w1 - w0;
+    let (a0, a1, d0, d1) = if front_or_back { (s0, s1, w0, w1) } else { (w0, w1, s0, s1) };
+    let (along_span, wall_span) = if front_or_back { (s_in, w_in) } else { (w_in, s_in) };
+    let span = [a0.max(along_span[0]), a1.min(along_span[1])];
+    if span[1] - span[0] < 0.1 {
+        return None;
+    }
+    let high = (d0 + d1) / 2.0 > (wall_span[0] + wall_span[1]) / 2.0;
+    let (inner, face) = if high { (wall_span[1], d0) } else { (wall_span[0], d1) };
+    let deep = if high { face - inner } else { inner - face };
+    (-ext..=MAX_REVEAL_M).contains(&deep).then_some((front_or_back, span, inner, face, high))
+}
+
 /// A `fixed` plan's own outer walls on level `k`, as (s0, s1, w0, w1, y0, y1): the band of
 /// `exterior_wall_m`, kept out of the facade's thickness but for a lining, holed where the
 /// house's panes, doors (`doorways`, boxes as the panes) and front door stand, each hole lined out to them. `outline` is (s, w).
@@ -835,6 +930,7 @@ fn outer_walls(
     door: &FrontDoor,
     y0: f64,
     top: f64,
+    ceiling: f64,
 ) -> Vec<[f64; 6]> {
     let (pw, pd, ext, shift) = (hp.front_width_m, hp.depth_m, hp.exterior_wall_m, fit.shift);
     let mx = |x: f64| if fit.mirror { pw - x } else { x };
@@ -881,26 +977,14 @@ fn outer_walls(
         holes.push([r0, r1, w_leaf, 1e3, y0 - 1.0, head]);
         holes.push([door.s0, door.s1, -ext - 0.001, 1e3, y0 - 1.0, door.y1]);
     }
-    let (s_in, w_in) = ([shift + ext, shift + pw - ext], [-pd + ext, -ext]);
     for p in fit.panes.iter().chain(doorways) {
-        let [s0, s1, w0, w1, py0, py1] = *p;
-        if py1 <= y0 || py0 >= top {
+        let [.., py0, py1] = *p;
+        // a pane wholly above the ceiling keeps the wall: nobody sees into the space there
+        if py1 <= y0 || py0 >= ceiling.min(top) {
             continue;
         }
-        // along the wall it faces, and across it
-        let front_or_back = s1 - s0 >= w1 - w0;
-        let (a0, a1, d0, d1) = if front_or_back { (s0, s1, w0, w1) } else { (w0, w1, s0, s1) };
-        let (along_span, wall_span) = if front_or_back { (s_in, w_in) } else { (w_in, s_in) };
-        let (a0, a1) = (a0.max(along_span[0]), a1.min(along_span[1]));
-        if a1 - a0 < 0.1 {
-            continue;
-        }
-        let high = (d0 + d1) / 2.0 > (wall_span[0] + wall_span[1]) / 2.0;
-        let (inner, pane_face) = if high { (wall_span[1], d0) } else { (wall_span[0], d1) };
+        let Some((front_or_back, [a0, a1], inner, pane_face, high)) = pane_wall(hp, fit, *p) else { continue };
         let deep = if high { pane_face - inner } else { inner - pane_face };
-        if !(-ext..=MAX_REVEAL_M).contains(&deep) {
-            continue;
-        }
         let boxed = |a: [f64; 2], d: [f64; 2], y: [f64; 2]| {
             if front_or_back { [a[0], a[1], d[0], d[1], y[0], y[1]] } else { [d[0], d[1], a[0], a[1], y[0], y[1]] }
         };
@@ -1021,10 +1105,10 @@ fn fit(planned: &eo_kit::pipeline::Planned, door: &FrontDoor, floor: f64, ring: 
     let (ys, _) = storey_floors(&planned.plan, door, floor);
     let ring_s = |p: [f64; 2]| (p[0] - door.basis.origin[0]) * door.basis.u[0] + (p[1] - door.basis.origin[1]) * door.basis.u[1];
     let ring_w = |p: [f64; 2]| (p[0] - door.basis.origin[0]) * door.basis.n[0] + (p[1] - door.basis.origin[1]) * door.basis.n[1];
-    let asked = eo_kit::house_plans::asked_plan()
-        .and_then(|id| eo_kit::house_plans::all().iter().find(|p| p.id == id && p.storeys == ys.len() && p.levels.len() == ys.len()));
+    let asked: Vec<&'static HousePlan> = eo_kit::house_plans::asked_plan()
+        .map_or_else(Vec::new, |id| eo_kit::house_plans::asked_plans(eo_kit::house_plans::all(), &id, ys.len()));
     let boxed_in = inner_box(ring, &ring_s, &ring_w);
-    if asked.is_none() && boxed_in.is_none() {
+    if asked.is_empty() && boxed_in.is_none() {
         return Err("no inner box in the outline".to_string());
     }
     let seed = eo_kit::rng::hash_seed(&format!("house-plan {building}"));
@@ -1041,10 +1125,8 @@ fn fit(planned: &eo_kit::pipeline::Planned, door: &FrontDoor, floor: f64, ring: 
     let mut tried = boxed_in.map_or_else(Vec::new, |(smin, smax, wrear)| {
         eo_kit::house_plans::candidates_for(eo_kit::house_plans::all(), archetype, ys.len(), smax - smin, -wrear, seed, prefer_tunnel)
     });
-    if let Some(hp) = asked {
-        tried.retain(|p| p.id != hp.id);
-        tried.insert(0, hp);
-    }
+    tried.retain(|p| !asked.iter().any(|a| a.id == p.id));
+    tried.splice(0..0, asked);
     if tried.is_empty() {
         return Err(format!("no {archetype} template of {} storeys", ys.len()));
     }
@@ -1385,6 +1467,12 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
     let outline_sw: Vec<[f64; 2]> = ring.iter().map(|p| [s_of(*p), w_of(*p)]).collect();
     out.plan_pose = fixed.as_ref().map(|f| crate::enterable::PlanPose { basis: bs, shift: f.shift, mirror, width: pw, floors: ys.clone() });
     let doorways = fixed.as_ref().map_or_else(Vec::new, |f| other_doorways(hp, plan, door, f, out.garage_opening.as_ref()));
+    // a `fixed` plan's ceiling stands at its own height, not the house storey's
+    let ceiling_at = |k: usize| {
+        let last = k + 1 == ys.len();
+        let house = if last { tops[k] - 0.02 } else { tops[k] - UNDER_SLAB_M };
+        if hp.fixed { house.min(ys[k] + hp.levels[k].height_m - if last { 0.0 } else { UNDER_SLAB_M }) } else { house }
+    };
     for (k, &y) in ys.iter().enumerate() {
         // under a floor above, the walls stop beneath its slab (the near pack draws it 0.2 m thick):
         // a wall's top flush with the floor would fight it in depth
@@ -1469,12 +1557,12 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
             }
         }
         if let Some(fit) = &fixed {
-            for b in outer_walls(hp, k, fit, &doorways, &outline_sw, plan.envelope.wall_thickness, door, y - 0.02, top) {
+            for b in outer_walls(hp, k, fit, &doorways, &outline_sw, plan.envelope.wall_thickness, door, y - 0.02, top, ceiling_at(k)) {
                 out.walls.push(boxed([b[0], b[1], b[2], b[3]], b[4], b[5]));
             }
         }
         let detail = house_interior_detail();
-        let ceil_y = if k + 1 < ys.len() { tops[k] - UNDER_SLAB_M } else { tops[k] - 0.02 };
+        let ceil_y = ceiling_at(k);
         let default_ceil_rgb = 0xfaf4e8;
         let default_trim_rgb = 0xf5ecdd;
         // Re-emit interior courtyard window aprons, headers, transparent glass apertures & wood sash trim.
@@ -2401,7 +2489,7 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
         }
         out.floors.push((*y, polys));
         if detail {
-            let ceil_y = if k + 1 < ys.len() { tops[k] - UNDER_SLAB_M } else { tops[k] - 0.02 };
+            let ceil_y = ceiling_at(k);
             let mut cpolys = vec![base_poly.clone()];
             if ceil_y < head + 0.05 {
                 // On tunnel-entry ground floor (`k == 0`), keep the covered tunnel vestibule ceiling
@@ -2417,6 +2505,42 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
             if k + 1 == ys.len() {
                 for sc in &out.sky_cutouts {
                     cpolys = cpolys.iter().flat_map(|p| subtract_rect(p, &s_of2, &w_of2, sc.rect)).collect();
+                }
+            }
+            if let Some(fit) = &fixed {
+                // a window taller than the ceiling gets a lined pocket up to its head
+                for p in &fit.panes {
+                    let [.., py0, py1] = *p;
+                    if !(py0 < ceil_y && py1 > ceil_y - 0.01 && py0 >= *y - 0.05) {
+                        continue;
+                    }
+                    let Some((front_or_back, [a0, a1], inner, face, high)) = pane_wall(hp, fit, *p) else { continue };
+                    let room = if high { inner - POCKET_M } else { inner + POCKET_M };
+                    let (d0, d1) = (room.min(face).min(inner), room.max(face).max(inner));
+                    let at = |a: [f64; 2], d: [f64; 2]| if front_or_back { [a[0], a[1], d[0], d[1]] } else { [d[0], d[1], a[0], a[1]] };
+                    cpolys = cpolys.iter().flat_map(|c| subtract_rect(c, &s_of2, &w_of2, at([a0, a1], [d0, d1]))).collect();
+                    let lid = py1 + REVEAL_M;
+                    let end = if high { [room - REVEAL_M, room] } else { [room, room + REVEAL_M] };
+                    out.walls.push(boxed(at([a0 - REVEAL_M, a1 + REVEAL_M], [d0, d1]), lid, lid + REVEAL_M));
+                    out.walls.push(boxed(at([a0 - REVEAL_M, a0], [d0, d1]), ceil_y, lid));
+                    out.walls.push(boxed(at([a1, a1 + REVEAL_M], [d0, d1]), ceil_y, lid));
+                    out.walls.push(boxed(at([a0, a1], end), ceil_y, lid));
+                }
+                // where the ceiling drops under the floor above, close the sides of the stair's opening
+                if let Some(upper) = wells.get(k + 1) {
+                    let slab = tops[k] - UNDER_SLAB_M;
+                    if slab - ceil_y > 0.01 {
+                        for r in upper {
+                            for side in [
+                                [r[0] - REVEAL_M, r[0], r[2], r[3]],
+                                [r[1], r[1] + REVEAL_M, r[2], r[3]],
+                                [r[0], r[1], r[2] - REVEAL_M, r[2]],
+                                [r[0], r[1], r[3], r[3] + REVEAL_M],
+                            ] {
+                                out.walls.push(boxed(side, ceil_y, slab));
+                            }
+                        }
+                    }
                 }
             }
             out.ceilings.push((ceil_y, 0xfaf4e8, cpolys));
@@ -3041,7 +3165,7 @@ mod tests {
         let hp: &'static HousePlan = Box::leak(Box::new(hp));
         let lot = [[0.0, 0.0], [6.4, 0.0], [6.4, -9.0], [0.0, -9.0]];
         for (door_s, mirror) in [(1.4, false), (5.0, true)] {
-            for drop in [0.0, 1.2, -0.3] {
+            for drop in [0.0, 1.2, 2.78, 5.0, -0.3] {
                 let (mut planned, door) = house(&lot, door_s, 0.0, None);
                 let rear = eo_kit::frame::Basis { origin: [6.4, -9.0], u: [-1.0, 0.0], n: [0.0, -1.0] };
                 planned.plan.add_box(&rear, eo_kit::elevation::PartArgs::new("wall", "wall", 0.0, 6.4, 10.0, 12.8, -0.3, 0.0));
@@ -3061,10 +3185,14 @@ mod tests {
                 if drop == 0.0 {
                     assert!(x.steps.is_empty() && x.guards.is_empty() && x.y0 == 10.0);
                 } else if drop > 0.0 {
-                    let tops: Vec<f64> = x.steps.iter().map(|b| b.y1).collect();
-                    assert!(tops[0] == 10.0 && tops.windows(2).all(|t| t[0] - t[1] <= RISER_M + 1e-9));
-                    assert!(tops.last().expect("steps") - (10.0 - drop) <= RISER_M + 1e-9);
-                    assert!(x.steps.iter().all(|b| b.y0 < 10.0 - drop) && !x.guards.is_empty());
+                    let treads: Vec<&BasisBox> = x.steps.iter().filter(|b| b.w1 - b.w0 > 0.1).collect();
+                    assert!(treads[0].y1 == 10.0 && treads.windows(2).all(|t| t[0].y1 - t[1].y1 <= RISER_M + 1e-9));
+                    assert!(treads.last().expect("steps").y1 - (10.0 - drop) <= RISER_M + 1e-9);
+                    assert!(x.steps.iter().any(|b| b.y0 < 10.0 - drop) && !x.guards.is_empty());
+                    // boards, not solid blocks, and a landing before a flight passes its limit
+                    assert!(treads.iter().all(|t| (t.y1 - t.y0 - BOARD_M).abs() < 1e-9));
+                    let landings = treads.iter().filter(|t| t.w1 - t.w0 > 0.5).count();
+                    assert_eq!(landings, if drop > FLIGHT_RISE_M { 2 } else { 1 });
                 } else {
                     assert!((x.y0 - 10.3).abs() < 1e-9 && x.steps.is_empty());
                     let mut at = 10.0;
@@ -3078,10 +3206,11 @@ mod tests {
                 let before = walls(&planned.plan);
                 cut_exit_parts(&mut planned.plan, &inner.exits);
                 assert!(walls(&planned.plan) > before && planned.plan.parts.iter().any(|p| p.kind == "exit-leaf"));
-                // a slope steeper than the run can climb
+                // a wing of the same house behind the door leaves the stair no room
+                let wing = [[0.0, 0.0], [6.4, 0.0], [6.4, -12.0], [3.5, -12.0], [3.5, -9.0], [0.0, -9.0]];
                 let mut again = fit_template(hp, &planned, &door, 10.0, &lot, 1).expect("fits");
-                let misses = add_plan_exits(hp, &mut again, &planned.plan, &lot, &|_, _| 6.0);
-                assert_eq!(misses.first().map(|m| m.rule), Some("exit_drop"));
+                let misses = add_plan_exits(hp, &mut again, &planned.plan, &wing, &|_, _| 8.8);
+                assert_eq!(misses.first().map(|m| m.rule), Some("exit_room"));
             }
         }
     }
@@ -3094,5 +3223,26 @@ mod tests {
         let before = format!("{:?}", planned.plan.parts);
         cut_exit_parts(&mut planned.plan, &[]);
         assert_eq!(before, format!("{:?}", planned.plan.parts));
+    }
+
+    #[test]
+    fn a_fixed_plans_ceiling_stands_at_its_own_height() {
+        let mut low = fixed_plan("t-ceiling").clone();
+        low.levels[0].height_m = 2.4;
+        let low: &'static HousePlan = Box::leak(Box::new(low));
+        // the house's storey is 2.8 m; a window head under the ceiling, then one over it
+        for head in [2.2, 2.6] {
+            let (mut planned, door) = house(&LOT, 1.4, 0.0, None);
+            planned.plan.add_box(&door.basis, eo_kit::elevation::PartArgs::new("glass", "glass", 3.8, 5.0, 10.9, 10.0 + head, -0.02, 0.0));
+            let mut hp = low.clone();
+            hp.needs.as_mut().expect("needs").openings.clear();
+            let inner = fit_template(Box::leak(Box::new(hp)), &planned, &door, 10.0, &LOT, 1).expect("fits");
+            assert!((inner.ceilings[0].0 - 12.4).abs() < 1e-9);
+            assert!(inner.rooms.iter().all(|r| (r.ceiling_y - 12.4).abs() < 1e-9));
+            // just inside the window, is there ceiling?
+            let covered = inner.ceilings[0].2.iter().any(|c| eo_player_free_point_in_ring([4.4, -0.3], c));
+            let lid = inner.walls.iter().any(|w| w.s0 < 4.4 && w.s1 > 4.4 && w.w0 < -0.3 && w.w1 > -0.3 && (w.y0 - (10.02 + head)).abs() < 1e-9);
+            assert_eq!((covered, lid), if head < 2.4 { (true, false) } else { (false, true) });
+        }
     }
 }
