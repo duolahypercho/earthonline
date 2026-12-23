@@ -19,7 +19,7 @@
 //! Without a pool, or with the frame not armed, nothing is cut and the frame is
 //! one command buffer as before (every encode call site that does not arm).
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{mpsc, Mutex};
 
 type Job = (wgpu::CommandEncoder, mpsc::SyncSender<wgpu::CommandBuffer>);
@@ -30,13 +30,35 @@ pub struct FinishPool {
     workers: Vec<mpsc::Sender<Job>>,
     next: AtomicUsize,
     armed: AtomicBool,
+    /// Where the armed frame is cut (`at`).
+    cuts: AtomicU32,
     /// The cut parts of the armed frame, in their order.
     pending: Mutex<Vec<mpsc::Receiver<wgpu::CommandBuffer>>>,
 }
 
-/// Worker threads a pool starts: one per cut (`Renderer::cut_frame` cuts a
-/// frame three times), so every part of a frame finishes at once.
-pub const WORKERS: usize = 3;
+/// The places a frame can be cut at (`Renderer::cut_frame`), as bits.
+pub mod at {
+    /// after the culls, shadows, probes and lights
+    pub const LIGHTS: u32 = 1;
+    /// after the opaque city, the traced light and the rest of the city
+    pub const CITY: u32 = 1 << 1;
+    /// after the water and the wires
+    pub const WATER: u32 = 1 << 2;
+    /// before the second cull, with the city's early pass done
+    pub const EARLY: u32 = 1 << 3;
+    /// before the traced light, with the opaque city done
+    pub const OPAQUE: u32 = 1 << 4;
+    /// after the traced light and its composite
+    pub const TRACED: u32 = 1 << 5;
+    pub const ALL: u32 = (1 << 6) - 1;
+}
+
+/// The cuts of `--split-finish`; the lab toggle `split_cuts` chooses others.
+pub const CUTS: u32 = at::LIGHTS | at::CITY | at::WATER;
+
+/// Worker threads a pool starts: one per place a frame can be cut at, so every
+/// part of a frame finishes at once.
+pub const WORKERS: usize = at::ALL.count_ones() as usize;
 
 impl FinishPool {
     /// A pool of `workers` threads (at least one) that finish encoders made on `device`.
@@ -57,7 +79,7 @@ impl FinishPool {
                 tx
             })
             .collect();
-        Self { device: device.clone(), workers, next: AtomicUsize::new(0), armed: AtomicBool::new(false), pending: Mutex::new(Vec::new()) }
+        Self { device: device.clone(), workers, next: AtomicUsize::new(0), armed: AtomicBool::new(false), cuts: AtomicU32::new(CUTS), pending: Mutex::new(Vec::new()) }
     }
 
     /// Cut the next frame's encoder (until `take`). Parts a frame left behind
@@ -69,6 +91,15 @@ impl FinishPool {
 
     pub fn armed(&self) -> bool {
         self.armed.load(Ordering::Relaxed)
+    }
+
+    /// Where to cut the armed frame. None: it stays one command buffer.
+    pub fn set_cuts(&self, cuts: u32) {
+        self.cuts.store(cuts, Ordering::Relaxed);
+    }
+
+    pub fn cuts_at(&self, place: u32) -> bool {
+        self.armed() && self.cuts.load(Ordering::Relaxed) & place != 0
     }
 
     /// Send what `enc` recorded so far to a worker and leave a fresh encoder in its place.

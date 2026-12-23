@@ -188,6 +188,8 @@ struct Plan {
     tile: u32,
     layer: u32,
     rect: [u32; 4],
+    /// the tile's cull box (shadow_bounds.rs).
+    planes: [[f32; 4]; 6],
 }
 
 #[derive(Default)]
@@ -620,7 +622,7 @@ impl FarShadowGpu {
             if let Some(k) = (0..rings).find(|&k| st.rings[k].back.is_some()) {
                 let (f, tile, layer) = st.rings[k].back.unwrap();
                 let (rect, planes) = f.tile(tile, TILES);
-                st.plan = Some(Plan { ring: k, tile, layer, rect });
+                st.plan = Some(Plan { ring: k, tile, layer, rect, planes });
                 active_ring = Some(k);
                 let v = View { view_proj: f.view_proj, copy_step: [copy_step, 0.0, 0.0, 0.0] };
                 queue.write_buffer(&res.view_buf, k as u64 * SLOT, bytemuck::bytes_of(&v));
@@ -793,7 +795,8 @@ impl FarShadowGpu {
             pass.set_index_buffer(r.index_buf.slice(..), wgpu::IndexFormat::Uint32);
             let offset = k * n as u64 * crate::DRAW_ARGS_BYTES;
             if res.compact {
-                crate::counted::draw_indexed(&mut pass, ring_lists, 0, &res.draws, offset, &res.counts, k * 16, n);
+                let commands = r.far_cap(&p.planes, ring_lists.map_or(n, |l| l.bound(0).min(n)), n);
+                crate::counted::draw_indexed(&mut pass, ring_lists, 0, &res.draws, offset, &res.counts, k * 16, commands);
             } else {
                 pass.multi_draw_indexed_indirect(&res.draws, offset, n);
             }

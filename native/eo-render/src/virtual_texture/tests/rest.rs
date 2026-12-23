@@ -40,7 +40,9 @@ fn rest_draw_facts() {
                 facts("props-opaque", &props::prop_draw_source_split(&props::pr_types_src(), true));
                 facts("hybrid-rooms", &crate::hybrid_rooms::draw_source());
                 facts("lawn", &crate::lawn_blades::draw_wgsl());
-                facts("sward", &crate::lawn_blades::sward::draw_wgsl());
+                // (the sward is only drawn with its lawn material in the city shader: its hashes come from there)
+                let sward = look::ShaderFeatures { turf_sward: true, nature: features.nature | look::NATURE_TURF, ..features };
+                look::with_shader_features(sward, || facts("sward", &crate::lawn_blades::sward::draw_wgsl()));
                 facts("farshore", &crate::farshore::shader_source_for_tests());
                 facts("decals", include_str!("../../mesh_decals.wgsl"));
                 facts("agents", &agents::physical_materials_test_source());

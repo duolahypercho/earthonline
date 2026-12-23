@@ -2059,6 +2059,8 @@ pub struct LookGpu {
     /// (the bounded draws) each cascade's bound for this frame (bounds.rs, set by
     /// the renderer after `update`; None: nothing planned, nothing drawn).
     shadow_bounds: Mutex<Option<[u32; 3]>>,
+    /// the most commands each cascade's compacted list can hold this frame (shadow_bounds.rs).
+    shadow_caps: Mutex<[u32; 3]>,
     shadow_layers: Vec<wgpu::TextureView>,
     pub(crate) virtual_maps: Option<crate::virtual_shadow::Maps>,
     main_bgl: wgpu::BindGroupLayout,
@@ -7275,6 +7277,7 @@ impl LookGpu {
             cull_params: Mutex::new((None, None, false)),
             shadow_ranges: Mutex::new(None),
             shadow_bounds: Mutex::new(None),
+            shadow_caps: Mutex::new([u32::MAX; 3]),
             shadow_layers,
             virtual_maps: None,
             main_bgl,
@@ -9441,6 +9444,7 @@ impl LookGpu {
         *self.shadow_planes.lock().unwrap() = (planes, mask);
         *self.shadow_ranges.lock().unwrap() = None; // the renderer sets this update's (draw_ranges)
         *self.shadow_bounds.lock().unwrap() = None; // and the bounded draws' (bounds.rs)
+        *self.shadow_caps.lock().unwrap() = [u32::MAX; 3];
         for (c, cas) in cascades.iter().enumerate() {
             let mut bytes = [0f32; 20];
             for col in 0..4 {
@@ -9631,13 +9635,25 @@ impl LookGpu {
         self.bind_casters(pass, c, vertex, index);
         let offset = c as u64 * n as u64 * crate::DRAW_ARGS_BYTES;
         if self.compact {
-            crate::draw_compacted(pass, bounds.map(|b| b[c]), self.shadow_lists.as_ref(), c, &self.shadow_draws, offset, &self.shadow_counters, c as u64 * 4, n);
+            let cap = n.min(self.shadow_caps.lock().unwrap()[c]);
+            crate::draw_compacted(pass, bounds.map(|b| b[c]), self.shadow_lists.as_ref(), c, &self.shadow_draws, offset, &self.shadow_counters, c as u64 * 4, cap);
         } else if let Some(r) = self.shadow_ranges.lock().unwrap().as_ref() {
             // the blocks of slots the cascade's cull can fill, in slot order
             crate::draw_ranges::draw(pass, &self.shadow_draws, offset, &r[c]);
         } else {
             pass.multi_draw_indexed_indirect(&self.shadow_draws, offset, n);
         }
+    }
+
+    /// The commands cascade `c`'s compacted list would be drawn with, uncapped
+    /// (None: fixed slots, which a count cannot shorten).
+    pub(crate) fn shadow_list_bound(&self, c: usize) -> Option<u32> {
+        let planned = self.bounded.then(|| self.shadow_bounds.lock().unwrap().map_or(0, |b| b[c]));
+        self.compact.then(|| planned.or_else(|| self.shadow_lists.as_ref().map(|l| l.bound(c))).unwrap_or(self.object_count).min(self.object_count))
+    }
+
+    pub(crate) fn set_shadow_caps(&self, caps: [u32; 3]) {
+        *self.shadow_caps.lock().unwrap() = caps;
     }
 
     /// the planes (6 per cascade) and the refresh mask the last `update` gave the shadow cull.

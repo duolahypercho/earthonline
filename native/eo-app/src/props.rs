@@ -2218,7 +2218,7 @@ impl PropsRuntime {
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
             }
         }
-        renderer.note_streamed_bytes(ft.pump_impostors(&ctx.queue));
+        renderer.note_streamed_texture_bytes(ft.pump_impostors(&ctx.queue)); // atlas layers only
         if ti.supplied && !ti.drawn {
             ti.drawn = ft.impostors().is_none_or(|i| i.ready() || i.atlas_bytes() == 0);
         }
