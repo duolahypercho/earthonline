@@ -44,7 +44,7 @@ fn run(ctx: &eo_render::GpuContext, props: &PropLibrary, weather: eo_sky::Kind, 
         // the vegetation path, 1.3 m apart so that boxes straddle page borders:
         // coastal trees (leaning, half with a shaped crown), shrubs, grass and
         // tufts (sheared by the ground, thinned past 12 m and 7 m), a fork
-        let kinds = [veg::VEG_BASE, veg::VEG_BASE + 13, veg::V_SHRUB, veg::V_GRASS, veg::V_TUFT, veg::V_MEADOW, veg::V_FORK];
+        let kinds = [veg::VEG_BASE, veg::VEG_BASE + 13, veg::V_SHRUB, veg::V_GRASS, veg::V_TUFT, veg::V_MEADOW, veg::V_FORK, eo_props::Model::UtilityBox as u32];
         planted.extend((0..700u32).map(|k| {
             let model = kinds[k as usize % kinds.len()];
             let (x, z) = ((k % 28) as f32 * 1.3 - 18.0, (k / 28) as f32 * -1.3 + 5.0);

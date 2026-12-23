@@ -3,8 +3,8 @@
 //! (props_page_cull.wgsl). The picture is the same: one left out has no vertex
 //! on the page, by its pose (crown shape, ground shear, lean, thinning) and
 //! `pr_caster_reach` (props_caster_bound.wgsl). Every other prop is drawn into
-//! every page as before: only the street, palm, species, arbor and vegetation
-//! models are bounded, and the fig's rigged meshes are not.
+//! every page as before: only the street, palm, species, arbor, vegetation and
+//! street furniture models are bounded, and the fig's rigged meshes are not.
 //!
 //! Without the switch nothing is made. Lab toggle `posed_page_cull`, in a launch
 //! with the switch.
@@ -109,7 +109,11 @@ fn bounded_model(id: u32) -> bool {
     use crate::props_lib2 as lib2;
     let arbor = lib2::arbor_models::ARBOR_BASE..lib2::arbor_models::ARBOR_BASE + lib2::arbor_models::ARBOR_MODELS;
     let veg = lib2::vegetation_models::VEG_BASE..lib2::vegetation_models::VEG_BASE + lib2::vegetation_models::COUNT;
-    id == eo_props::Model::Tree as u32 || id == eo_props::Model::Palm as u32 || (lib2::TREE_BASE..lib2::OH_BASE).contains(&id) || arbor.contains(&id) || veg.contains(&id)
+    // The street furniture catalogue (hydrants to signal cabinets) is rigid: its
+    // scale and yaw, and `pr_wind` for any vertex with sway. No kind in it leans,
+    // shears or floats (the sign post and the tactile pad lie outside it).
+    let furniture = (eo_props::Model::Hydrant as u32..=eo_props::Model::SignalCabinet as u32).contains(&id);
+    furniture || id == eo_props::Model::Tree as u32 || id == eo_props::Model::Palm as u32 || (lib2::TREE_BASE..lib2::OH_BASE).contains(&id) || arbor.contains(&id) || veg.contains(&id)
 }
 
 /// What the instance may do to a model's points, and the largest factor its

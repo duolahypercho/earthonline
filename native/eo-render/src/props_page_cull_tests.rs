@@ -74,7 +74,7 @@ fn no_vertex_leaves_the_reach_bound_and_no_page_with_a_vertex_drops_it() {
     let arbor = crate::props_lib2::arbor_models::ARBOR_BASE;
     use crate::props_lib2::vegetation_models as veg;
     // street, palm, species, arbor; a coastal tree, a shrub, a meadow patch and a fork
-    let models = [eo_props::Model::Tree as u32, eo_props::Model::Palm as u32, crate::props_lib2::TREE_BASE + 3, arbor + 17, veg::VEG_BASE + 13, veg::V_SHRUB, veg::V_MEADOW + 6, veg::V_FORK + 1];
+    let models = [eo_props::Model::Tree as u32, eo_props::Model::Palm as u32, crate::props_lib2::TREE_BASE + 3, arbor + 17, veg::VEG_BASE + 13, veg::V_SHRUB, veg::V_MEADOW + 6, veg::V_FORK + 1, eo_props::Model::UtilityBox as u32, eo_props::Model::LampBanner as u32];
     let (mut worst_h, mut worst_v, mut on_page) = (0.0f32, 0.0f32, 0);
     for round in 0..6000 {
         let model = models[round % models.len()];
