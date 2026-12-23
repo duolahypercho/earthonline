@@ -581,7 +581,7 @@ fn rail_variant(src: String, has_rail: bool) -> String {
 // reserves separate swatches for skin, hair, upper layers, bottoms and shoes.
 fn draw_source(generated: bool) -> String {
     // (`--car-wear`) the masks' code with the switch alone (car_wear.rs)
-    let mut src = crate::car_wear::source(crate::car_records::apply(crate::look::sf_select(crate::shader_src::live_wgsl!("agents_draw.wgsl"))));
+    let mut src = depth_first::position(crate::car_wear::source(crate::car_records::apply(crate::look::sf_select(crate::shader_src::live_wgsl!("agents_draw.wgsl")))));
     if generated {
         // (`--shared-skeleton`, eo-agents `humans::refit`) a generated person
         // refitted onto a crowd skeleton carries its head's move in
@@ -3255,7 +3255,7 @@ impl AgentsGpu {
                             car_wgsl(),
                             crate::wgsl!("agents_types.wgsl"),
                             crate::wgsl!("agents_common.wgsl"),
-                            crate::look::with_shader_features(car_sf, || rail_variant(crate::car_wear::source(crate::car_records::apply(crate::look::sf_select(crate::wgsl!("agents_draw.wgsl")))), has_rail)),
+                            crate::look::with_shader_features(car_sf, || rail_variant(depth_first::position(crate::car_wear::source(crate::car_records::apply(crate::look::sf_select(crate::wgsl!("agents_draw.wgsl"))))), has_rail)),
                             crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")),
                         );
                         if npc_fade() {

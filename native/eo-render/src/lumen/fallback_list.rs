@@ -1,5 +1,6 @@
 //! The split integrate pass of `--lumen-fallback-list`: the usual dispatch
 //! lists refused receivers, an indirect one integrates them.
+use super::adaptive::{self, Adaptive};
 use super::speed::{self, Experiment};
 use super::waves::{FallbackTargets, FallbackWaves, Shared};
 use crate::rt_scene::RtScene;
@@ -17,6 +18,8 @@ pub(crate) struct FallbackList {
     pipelines: [wgpu::ComputePipeline; 2],
     /// (`--ray-waves`) the listed receivers as waves, and their device.
     waves: Option<(FallbackWaves, wgpu::Device)>,
+    /// (`--lumen-adaptive-probes`) between the listing pass and the fallback.
+    pub adaptive: Option<Adaptive>,
     /// The last count read back, plus one. Zero until the first arrives.
     seen: Arc<AtomicU64>,
     reads: AtomicU64,
@@ -34,6 +37,11 @@ pub(crate) struct Targets {
     bind: [[wgpu::BindGroup; 2]; 2],
     readback: wgpu::Buffer,
     pending: Arc<AtomicBool>,
+    /// (`--lumen-adaptive-probes`) made on the first frame that runs them, with
+    /// its bind groups for the one-kernel fallback and, then, for the waves'.
+    pub(crate) adaptive: OnceLock<adaptive::Targets>,
+    forms: [OnceLock<adaptive::Form>; 2],
+    full: (u32, u32),
 }
 
 impl FallbackList {
@@ -76,7 +84,7 @@ impl FallbackList {
             shared.pipeline(d, &layouts[i], ["lumen-list-split", "lumen-list-one-kernel"][i], entry, source)
         });
         let waves = crate::rt_waves::build().then(|| (FallbackWaves::new(d, &shared, outputs, source), d.clone()));
-        Self { experiment, layouts, pipelines, waves, seen: Default::default(), reads: Default::default() }
+        Self { experiment, layouts, pipelines, waves, adaptive: None, seen: Default::default(), reads: Default::default() }
     }
 
     /// Room for every one of `receivers`, or None where the worst case needs
@@ -88,6 +96,7 @@ impl FallbackList {
         receivers: (u32, u32),
         outputs: &[Vec<wgpu::BindGroupEntry<'_>>; 2],
         views: [Vec<(u32, wgpu::TextureView)>; 2],
+        full: (u32, u32),
     ) -> Option<Targets> {
         let count = u64::from(receivers.0) * u64::from(receivers.1);
         let limit = u64::from(d.limits().max_compute_workgroups_per_dimension);
@@ -123,6 +132,7 @@ impl FallbackList {
         Some(Targets {
             waves: Default::default(), outputs: views, receivers,
             list, groups, reset, bind, readback, pending: Default::default(),
+            adaptive: Default::default(), forms: Default::default(), full,
         })
     }
 
@@ -134,6 +144,25 @@ impl FallbackList {
         Some((waves, targets.as_ref()?))
     }
 
+    /// The adaptive probes and their binding to this frame's form of the
+    /// fallback, when this frame runs them.
+    fn adaptive<'t>(&self, t: &'t Targets) -> Option<(&Adaptive, &'t adaptive::Targets, &'t adaptive::Form)> {
+        let a = self.adaptive.as_ref().filter(|a| a.experiment.active())?;
+        let targets = t.adaptive.get_or_init(|| a.targets(t.full, t.receivers));
+        let waves = self.waves(t);
+        let form = t.forms[usize::from(waves.is_some())].get_or_init(|| match waves {
+            Some((w, wt)) => a.form(targets, w.list_layout(), &t.outputs, &t.list, wt.groups()),
+            None => a.form(targets, &self.layouts[0], &t.outputs, &t.list, &t.groups),
+        });
+        Some((a, targets, form))
+    }
+
+    /// (`--lumen-adaptive-probes`) a recent frame's refused receivers before
+    /// them, and their count. Encode after the pass of `dispatch`.
+    pub fn observe_adaptive(&self, enc: &mut wgpu::CommandEncoder, t: &Targets) -> Option<[u32; 2]> {
+        self.adaptive(t).and_then(|(a, targets, _)| a.observe(enc, targets))
+    }
+
     /// Empty the list. Encode before the pass of `dispatch`.
     pub fn reset(&self, enc: &mut wgpu::CommandEncoder, t: &Targets) {
         if let Some((waves, targets)) = self.waves(t) {
@@ -141,10 +170,28 @@ impl FallbackList {
         }
         enc.copy_buffer_to_buffer(&t.reset, 0, &t.groups, 0, 12);
         enc.clear_buffer(&t.list, 0, Some(4));
+        if let Some((a, targets, _)) = self.adaptive(t) { a.reset(enc, targets); }
     }
 
     /// Both dispatches, with the shared groups 0, 1 and 3 already set.
     pub fn dispatch(&self, pass: &mut wgpu::ComputePass<'_>, t: &Targets, parity: usize, groups: (u32, u32)) {
+        if let Some((a, targets, form)) = self.adaptive(t) {
+            let grid = (t.full.0.div_ceil(16), t.full.1.div_ceil(16));
+            if let Some((waves, fallback)) = self.waves(t) {
+                waves.list(pass, &form.bind[parity][0], fallback.wide(), groups);
+                a.dispatch(pass, targets, form, parity, true, fallback.wide(), grid);
+                waves.run(pass, fallback, parity);
+            } else {
+                pass.set_pipeline(&self.pipelines[0]);
+                pass.set_bind_group(2, &form.bind[parity][0], &[]);
+                pass.dispatch_workgroups(groups.0, groups.1, 1);
+                a.dispatch(pass, targets, form, parity, false, false, grid);
+                pass.set_pipeline(&self.pipelines[1]);
+                pass.set_bind_group(2, &t.bind[parity][1], &[]);
+                pass.dispatch_workgroups_indirect(&t.groups, 0);
+            }
+            return;
+        }
         if let Some((waves, targets)) = self.waves(t) {
             waves.dispatch(pass, targets, parity, groups);
             return;
