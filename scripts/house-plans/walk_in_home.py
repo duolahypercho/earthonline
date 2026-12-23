@@ -164,7 +164,7 @@ SIZES = {
     'furnace_grille': (0.406, 0.035, 1.670),
     'chair_plastic_garden': (0.642, 0.628, 0.880),
     'hose_wall_reel': (0.467, 0.250, 0.557),
-    'trash_can_metal': (0.651, 0.556, 0.996),
+    'trash_can_metal': (0.651, 0.558, 0.994),
     'pot_clay_stained': (0.266, 0.264, 0.222),
     'planter_box_wood': (0.913, 0.414, 0.425),
     'crate_plastic': (0.408, 0.298, 0.264),
