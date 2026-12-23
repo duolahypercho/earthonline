@@ -2230,6 +2230,9 @@ Display, world, capture, streaming & hardware:\n\
             // (BU6, off by default, not in the play look) a home's pane by day: covering and room keep the light
             // the glass lets through, and a near pane shows its covering; read by eo_render::rooms::RoomFixes
             "--window-daylight" | "--no-window-daylight" => {}
+            // (every window by day in real light units; off by default, not in the play look) read by eo_render::rooms::real_windows
+            "--glass-detail" | "--no-glass-detail" => {} // read by eo-render `rt_reflect::glass_detail_from_args`
+            "--real-windows" | "--no-real-windows" => {}
             // Opt-in glass tracing and history controls read by eo_render::rt_reflect.
             "--adaptive-glass" | "--no-adaptive-glass" => {}
             "--glass-reproject" | "--no-glass-reproject" => {}
@@ -5591,7 +5594,7 @@ mod tests {
 
     #[test]
     fn the_traced_windows_switch_parses_in_every_mode() {
-        for form in ["--traced-windows", "--no-traced-windows"] {
+        for form in ["--traced-windows", "--no-traced-windows", "--glass-detail", "--no-glass-detail"] {
             assert!(super::parse_args_from(&[form.to_string()]).is_ok(), "{form}");
             assert!(super::parse_args_from(&[form.to_string(), "--play-look".into(), "--glass-rt".into()]).is_ok(), "{form} with --play-look");
             assert!(crate::net::parse_connect_for_test(&["--connect".into(), "local".into(), form.to_string()]).is_ok(), "{form} with --connect");

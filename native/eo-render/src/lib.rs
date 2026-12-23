@@ -157,6 +157,7 @@ pub mod front_yard; // (`--front-yards`) the houses' front yards dressed: drivew
 pub mod ground_level; // (`--ground-level`) houses that meet their street: the planned fronts the yards are drawn from
 pub mod low_frontage; // (`--low-frontage-floor`) a building on two streets at different levels stands on the lower one it opens onto
 pub mod window_optics; // the playable house's traced window optics (`--house-window-optics`)
+pub mod glass_types;
 pub mod rooms;
 pub mod scene_light; // (`--scene-light-capture`, CA0) the scene's linear light beside each capture
 pub mod one_camera; // (`--one-camera`, CA1) one metered camera with a plain response
@@ -4336,6 +4337,7 @@ impl Renderer {
             self.facade_flags.load(std::sync::atomic::Ordering::Relaxed) | facade::grime_bits(self.look.options.grime)
                 | facade::street_life_bits(self.look.options.street_life) | facade::track_run_bits(),
             self.planet.is_some(),
+            self.planet_scene().is_some_and(|s| s.buildings.rooms) && rooms::real_windows(), // (`--real-windows`)
         );
         let frame = FrameUniform {
             view_proj: vp.to_cols_array_2d(),
