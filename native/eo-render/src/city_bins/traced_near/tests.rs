@@ -10,7 +10,7 @@ const KIT: u32 = 5;
 const STREET: u32 = 6;
 
 /// The traced features play has on.
-fn play() -> ShaderFeatures {
+pub(crate) fn play() -> ShaderFeatures {
     ShaderFeatures {
         rt_gi: true, rt_reflect: true, rt_shadows: true, restir_di: true, physical_materials: true,
         surface_lighting: true, radiance_cache: true, light_field: true, source_lighting: true,
@@ -39,7 +39,7 @@ fn metal(src: &str) -> String {
 }
 
 /// A list's whole G-buffer shader as the bins hold it (city_bins.rs `sources`).
-fn list_source(class: u32, free: bool) -> String {
+pub(crate) fn list_source(class: u32, free: bool) -> String {
     let src = look::city_shader_source_class(class);
     let src = if free { look::volume_free(src) } else { src };
     crate::city_bins::source(crate::rt_composite::ensure_rt_gbuf_wgsl(src, true, true, true))
@@ -103,21 +103,45 @@ fn drop_replaced_light_keeps_a_shader_it_does_not_know_whole() {
 }
 
 #[test]
-fn drop_replaced_light_marks_every_stage_that_scales_old_light() {
+fn drop_replaced_light_follows_every_stage_that_touches_old_light() {
     with_shader_features(play(), || {
-        let near = try_source(&list_source(look::CITY_GENERAL, true), Dropped::Both).unwrap();
-        for (line, how) in KNOWN.iter().filter(|(_, how)| *how == Line::Marks) {
+        let list = list_source(look::CITY_GENERAL, true);
+        let near = try_source(&list, Dropped::Both).unwrap();
+        for (line, how) in KNOWN {
+            let want = match how {
+                Line::Scale(t) => format!("lk_old_k({t});"),
+                Line::Adds(a) => format!("lk_old_d += {a};"),
+                _ => continue,
+            };
             for (at, _) in near.match_indices(line) {
                 let before = &near[..at];
                 let before = before[..before.rfind('\n').unwrap()].trim_end();
-                assert!(before.ends_with(MARK.trim_end()), "{line}");
-                assert!(*how == Line::Marks);
+                assert!(before.ends_with(&want), "{line}");
             }
         }
-        assert_eq!(near.matches("rtg_a = select(rtg_a, ").count(), 1);
-        assert!(near.contains("lk_old_mark = lk_old_mark || rg_gl_skip;"));
-        assert!(near.contains("|| finish_trace_coat"));
-        let diffuse = try_source(&list_source(look::CITY_GENERAL, false), Dropped::Diffuse).unwrap();
-        assert!(!diffuse.contains("lk_old_mark || finish_trace_coat"));
+        assert!(near.contains("lk_old_write();"));
+        assert!(near.contains("lk_old_part = rg_gl_skip || lk_portal_weight < 1.0 || finish_trace_coat"));
+        let street = list_source(look::CITY_GENERAL, false);
+        let diffuse = try_source(&street, Dropped::Diffuse).unwrap();
+        assert!(diffuse.contains("lk_old_part = rg_gl_skip || lk_portal_weight < 1.0;"));
+        assert!(!diffuse.contains("vec4<f32>(-max(lk_old_s"));
+    });
+}
+
+#[test]
+fn drop_replaced_light_old_shaders_validate() {
+    with_shader_features(play(), || {
+        for (class, free) in [
+            (look::CITY_GENERAL, true), (look::CITY_GENERAL, false), (look::CITY_STREET, true),
+            (look::CITY_STREET, false), (look::CITY_LANDMARK, false),
+        ] {
+            let dropped = if free { Dropped::Both } else { Dropped::Diffuse };
+            let list = list_source(class, free);
+            let old = try_old(&list, dropped).unwrap_or_else(|e| panic!("{class} {free}: {e}"));
+            crate::cache_visibility_test::validate(&old);
+            assert_eq!(old.matches("fn fs_old(").count(), 1);
+            assert_eq!(old.contains("add += lk_ol_ps"), free);
+            assert!(!old.contains("lk_old_k(") && !old.contains("indirect_d = vec3<f32>(0.0);\n    bounce"));
+        }
     });
 }
