@@ -1412,6 +1412,17 @@ impl crate::CommandEncoder for super::CommandEncoder {
                     descriptor.setRenderTargetArrayLength(layers as usize);
                 }
             }
+            // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md). Memoryless
+            // textures come with the GPUs that draw in tiles.
+            if self.shared.private_caps.supports_memoryless_storage
+                && desc
+                    .label
+                    .is_some_and(|label| label.contains(super::SMALL_TILES_LABEL_MARK))
+            {
+                descriptor.setTileWidth(16);
+                descriptor.setTileHeight(16);
+                super::SMALL_TILE_PASSES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            }
             let raw = self.raw_cmd_buf.as_ref().unwrap();
             let encoder = raw.renderCommandEncoderWithDescriptor(&descriptor).unwrap();
             if let Some(mv) = desc.multiview_mask {

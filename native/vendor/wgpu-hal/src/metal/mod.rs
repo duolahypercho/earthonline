@@ -1239,6 +1239,17 @@ pub const EARLY_TESTS_LABEL_MARK: &str = "[early-tests]";
 /// Fragment functions must not read the location.
 pub const LAYER_OUTPUT_LABEL_MARK: &str = "[layer-at-15]";
 
+/// Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): a render pass
+/// whose label contains this mark is drawn in tiles of 16 by 16 pixels.
+pub const SMALL_TILES_LABEL_MARK: &str = "[small-tiles]";
+
+static SMALL_TILE_PASSES: atomic::AtomicU64 = atomic::AtomicU64::new(0);
+
+/// Earth Online change: the passes begun in small tiles so far, for tests.
+pub fn small_tile_passes() -> u64 {
+    SMALL_TILE_PASSES.load(atomic::Ordering::Relaxed)
+}
+
 pub use early_tests::early_tests_marked;
 /// Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): whether the modules
 /// made from now on keep the counter naga adds to each loop.

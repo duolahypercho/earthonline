@@ -86,6 +86,22 @@ wgpu-core allows such a pass with `Features::MULTIVIEW`, up to
 `people_strands/stacks.rs`) is the only user. Test: `cargo test --release -p
 eo-render --lib layer_output`.
 
+## Small tiles for marked passes
+
+Metal draws a pass in tiles of 32 x 32 pixels unless it asks for smaller ones, and one
+GPU core takes a tile. A pass whose work falls on few tiles therefore leaves most cores
+idle. Tiles of 16 x 16 share that work over four times as many. The order of a pixel's
+fragments and every result stay the same. A pass that covers the whole screen gains
+nothing: it has tiles enough, and each costs a little.
+
+- `src/metal/mod.rs`: `SMALL_TILES_LABEL_MARK` (`"[small-tiles]"`), looked for in a
+  render pass's label, and `small_tile_passes`, which counts such passes for tests.
+- `src/metal/command.rs`: `begin_render_pass` sets the tile size, on GPUs that draw in
+  tiles.
+
+`--strand-small-tiles` (eo-render `people_strands/small_tiles.rs`) is the only user.
+Test: `cargo test --release -p eo-render --lib small_tiles`.
+
 ## Optional frame timing
 
 `src/metal/frame_timing.rs` and the hooks in `src/metal/mod.rs` retain the
