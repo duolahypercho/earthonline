@@ -3845,7 +3845,8 @@ fills the folder. Without it the house stands empty and the log says so once.
 The two nearest houses are furnished (from 16 m, kept to 22 m). A plan's window
 panes are glass objects of their own and carry how furnished their house is, 0 to
 255 over half a second (`kit::plan_pane_word`), for the glass shader to show the
-painted room until the real one is there. draw.wgsl does not read it yet.
+painted room until the real one is there (draw.wgsl, the Tier A pane), with no
+painted curtain over the real room.
 
 With `--house-plans`, each placed item and each of a walk-in house's own doors
 can be changed in the running game (`interior/item.*`, `interior/door.*`), and

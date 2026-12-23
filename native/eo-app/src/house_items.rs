@@ -785,6 +785,8 @@ struct Held {
     parts: Vec<PartMesh>,
     traced: Vec<Traced>,
     resident: bool,
+    /// Nothing of it could be drawn: its panes keep the painted room.
+    bare: bool,
     /// Something of it changed since its mesh was built.
     stale: bool,
     /// The settings revision last looked at, and the placements' states then.
@@ -876,7 +878,7 @@ impl ItemStream {
         self.turning = false;
         for h in self.slots.iter().flatten() {
             let wanted = want.contains(&h.building);
-            let there = h.resident && wanted;
+            let there = h.resident && wanted && !h.bare;
             let s = self.shown.entry(h.building).or_insert(0.0);
             *s = if there { *s + step } else { *s - step }.clamp(0.0, 1.0);
             self.turning |= !wanted || *s != f32::from(there);
@@ -1071,6 +1073,7 @@ impl ItemStream {
                 parts: vec![],
                 traced: vec![],
                 resident: false,
+                bare: false,
                 stale: false,
                 seen: 0,
                 states: vec![],
@@ -1096,6 +1099,7 @@ impl ItemStream {
                 eprintln!("house items: building {}: its worker stopped; not drawn", h.id);
                 h.mesh_rx = None;
                 h.resident = true;
+                h.bare = true;
             }
             if let Some(Ok(mut mesh)) = arrived {
                 h.mesh_rx = None;
@@ -1105,11 +1109,14 @@ impl ItemStream {
                 h.parts.clear();
                 h.traced.clear();
                 h.resident = false;
+                h.bare = false;
                 if mesh.vertices.len() > cap.vertices as usize || mesh.indices.len() > cap.indices as usize || mesh.objects.len() > cap.objects as usize {
                     eprintln!("house items: building {} does not fit its slot; not drawn", h.id);
                     h.resident = true;
+                    h.bare = true;
                 } else if mesh.vertices.is_empty() {
                     h.resident = true;
+                    h.bare = !h.plan.placements.is_empty();
                 } else {
                     let vertex_at = self.base.vertex + k as u32 * cap.vertices;
                     let index_at = self.base.index + k as u32 * cap.indices;
