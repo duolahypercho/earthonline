@@ -70,8 +70,13 @@ fn drop_replaced_light_takes_the_old_light_out_of_the_near_shaders() {
                 }
                 assert_eq!(near.contains("    indirect_s = vec3<f32>(0.0);\n"), free, "{name}");
                 assert!(near.contains("    indirect_d = vec3<f32>(0.0);\n"), "{name}");
-                let (before, after) = (reached(&whole, "fs_rtg"), reached(&near, "fs_rtg"));
-                assert!(after.is_subset(&before), "{name}");
+                let (before, mut after) = (reached(&whole, "fs_rtg"), reached(&near, "fs_rtg"));
+                // The rewrite's own two, which light nothing: `lk_old_k` multiplies the factor a
+                // stage takes, `lk_old_write` puts it into A and C.
+                for own in ["lk_old_k", "lk_old_write"] {
+                    assert!(!before.contains(own) && after.remove(own), "{name}: {own}");
+                }
+                assert!(after.is_subset(&before), "{name}: also reached {:?}", after.difference(&before).collect::<Vec<_>>());
                 let gone: Vec<_> = before.difference(&after).collect();
                 // What a function is counted by is its call. Those left inside functions still
                 // called are not counted, nor is code inlined in `look_light` itself.
