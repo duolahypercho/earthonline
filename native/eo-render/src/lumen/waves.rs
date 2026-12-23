@@ -250,6 +250,85 @@ pub(crate) fn fallback_shade(source: &str) -> String {
     split_query(s)
 }
 
+// ---- the listed receivers' guide lobes, once (`--lumen-list-once`) ----
+//
+// Eight rays of a receiver each ask the radiance cache for the same guide lobe.
+// One kernel over the list asks once and keeps the four words; the ray kernel
+// reads them. A receiver past the record's room asks for itself, as before.
+// The record holds only the lobe: depth, normal and roughness are 12 bytes of
+// textures to read again, fewer than a record of them would be.
+
+const GUIDE: &str = "    let g_alpha = rt_guide_lobe(world, n);\n";
+const RECORD: &str = "@group(2) @binding(38) var<storage, read_write> lo_record: array<vec4f>;\n";
+
+/// Entry `lo_prepare`: the receiver's statements up to its guide lobe, which is
+/// kept at its place in the list. None where the launch samples without a lobe.
+pub(crate) fn list_prepare(source: &str) -> Option<String> {
+    if !speed::fallback_integrate(source.to_owned()).contains(GUIDE) { return None; }
+    let (mut s, tail) = one_proposal(source, "@compute @workgroup_size(8)\nfn lo_prepare(@builtin(global_invocation_id) item: vec3<u32>) {\n    if (item.x >= min(atomicLoad(&lp_list.count), arrayLength(&lo_record))) { return; }\n    let listed = lp_list.items[item.x];\n    let lp_k = 0u;\n");
+    let at = once(&s, GUIDE) + GUIDE.len();
+    s.truncate(at);
+    s.push_str("    lo_record[item.x] = g_alpha;\n}\n");
+    s.push_str(&tail);
+    s.push_str(RECORD);
+    Some(s)
+}
+
+/// The ray kernel with the kept lobe.
+pub(crate) fn list_rays(source: &str) -> String {
+    let mut s = fallback_rays(source);
+    swap(&mut s, GUIDE, "    var g_alpha: vec4f;
+    if (item.x / 8u < arrayLength(&lo_record)) { g_alpha = lo_record[item.x / 8u]; } else { g_alpha = rt_guide_lobe(world, n); }
+");
+    s.push_str(RECORD);
+    s
+}
+
+const ONCE: u32 = 38;
+
+struct Once {
+    experiment: speed::Experiment,
+    layout: wgpu::BindGroupLayout,
+    pipeline_layout: wgpu::PipelineLayout,
+    /// `lo_prepare` and the ray kernel.
+    pipelines: [wgpu::ComputePipeline; 2],
+}
+
+fn once_pipelines(d: &wgpu::Device, layout: &wgpu::PipelineLayout, source: &str, width: Option<u32>)
+    -> Option<[wgpu::ComputePipeline; 2]> {
+    let widened = |text: String| match width {
+        Some(width) => wide::source(&text, width),
+        None => text,
+    };
+    let prepare = widened(list_prepare(source)?);
+    Some([
+        pipeline_of(d, layout, "lumen-list-once", "lo_prepare", &prepare),
+        pipeline_of(d, layout, "lumen-list-rays-once", "rt_wave_rays", &widened(list_rays(source))),
+    ])
+}
+
+/// The record's room for a list of at most `count`: half, at least one. About
+/// twice the share a street view lists; the rest ask for themselves.
+fn record_room(count: u64) -> u64 {
+    #[cfg(test)]
+    if let Some(room) = TEST_ROOM.with(std::cell::Cell::get) { return room; }
+    (count / 2).max(1)
+}
+
+#[cfg(test)]
+thread_local! { static TEST_ROOM: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) }; }
+
+/// (tests) A record of `room` receivers inside `body`.
+#[cfg(test)]
+pub(crate) fn with_test_room<R>(room: u64, body: impl FnOnce() -> R) -> R {
+    struct Restore(Option<u64>);
+    impl Drop for Restore {
+        fn drop(&mut self) { TEST_ROOM.with(|s| s.set(self.0)); }
+    }
+    let _restore = Restore(TEST_ROOM.with(|s| s.replace(Some(room))));
+    body()
+}
+
 // ---- pipelines and buffers ----
 
 pub(super) fn storage(binding: u32) -> wgpu::BindGroupLayoutEntry {
@@ -475,11 +554,14 @@ pub(crate) struct FallbackWaves {
     /// The same three and the same hit kernels for a list of more than one row
     /// of groups, made when a picture first asks for them.
     wide: OnceLock<Wide>,
+    /// (`--lumen-list-once`)
+    once: Option<Once>,
 }
 
 struct Wide {
     pipelines: [wgpu::ComputePipeline; 3],
     hits: Option<hit_cache::Kernels>,
+    once: Option<[wgpu::ComputePipeline; 2]>,
 }
 
 /// Listing, rays, shading: the label, the layout, the entry and the text.
@@ -498,6 +580,8 @@ pub(crate) struct FallbackTargets {
     reset: wgpu::Buffer,
     bind: [[wgpu::BindGroup; 2]; 2],
     hits: Option<hit_cache::Targets>,
+    /// (`--lumen-list-once`) its binding per parity, and the record.
+    once: Option<([wgpu::BindGroup; 2], wgpu::Buffer)>,
 }
 
 impl FallbackTargets {
@@ -515,7 +599,18 @@ impl FallbackWaves {
         let hits = shared.cells.map(|cells| {
             hit_cache::Kernels::of(d, shared, cells, &hit_cache::RECEIVERS, outputs, &[LIST, RAYS, MATRICES], source)
         });
-        Self { layouts, pipelines, hits, pipeline_layouts, source: source.to_owned(), wide: OnceLock::new() }
+        let experiment = speed::Experiment::list_once();
+        let once = experiment.build().then(|| {
+            let mut entries = outputs.to_vec();
+            entries.extend([LIST, RAYS, MATRICES, ONCE].map(storage));
+            let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("Lumen list once"), entries: &entries,
+            });
+            let pipeline_layout = shared.pipeline_layout(d, &layout, "lumen-list-once");
+            let pipelines = once_pipelines(d, &pipeline_layout, source, None)?;
+            Some(Once { experiment, layout, pipeline_layout, pipelines })
+        }).flatten();
+        Self { layouts, pipelines, hits, pipeline_layouts, source: source.to_owned(), wide: OnceLock::new(), once }
     }
 
     fn widened(&self, d: &wgpu::Device) -> &Wide {
@@ -525,7 +620,9 @@ impl FallbackWaves {
                 pipeline_of(d, &self.pipeline_layouts[stage], name, entry, &wide::source(&text, width))
             });
             let hits = self.hits.as_ref().map(|k| k.widened(d, &hit_cache::RECEIVERS, &self.source, width));
-            Wide { pipelines, hits }
+            let once = self.once.as_ref()
+                .and_then(|o| once_pipelines(d, &o.pipeline_layout, &self.source, Some(width)));
+            Wide { pipelines, hits, once }
         })
     }
 
@@ -580,7 +677,24 @@ impl FallbackWaves {
             });
             k.targets(d, 8 * count, &own)
         });
-        Some(FallbackTargets { wide, groups, reset, bind, hits })
+        let once = self.once.as_ref().map(|o| {
+            let record = buffer(d, "Lumen list record", 16 * record_room(count),
+                wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
+            let bind = [0, 1].map(|parity: usize| {
+                let mut entries: Vec<wgpu::BindGroupEntry<'_>> = outputs[parity].iter()
+                    .map(|(binding, view)| wgpu::BindGroupEntry {
+                        binding: *binding, resource: wgpu::BindingResource::TextureView(view),
+                    })
+                    .collect();
+                entries.extend([(LIST, list), (RAYS, &rays), (MATRICES, &matrices), (ONCE, &record)]
+                    .map(|(binding, buffer)| wgpu::BindGroupEntry { binding, resource: buffer.as_entire_binding() }));
+                d.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("Lumen list once"), layout: &o.layout, entries: &entries,
+                })
+            });
+            (bind, record)
+        });
+        Some(FallbackTargets { wide, groups, reset, bind, hits, once })
     }
 
     /// The hit cache's kernels and buffers when this frame runs them.
@@ -622,9 +736,30 @@ impl FallbackWaves {
         let last = if leaves_out(part::LIST) { 1 } else if leaves_out(part::LIST_LIGHT) { 2 } else { 3 };
         let hits = self.hits(t).filter(|_| last == 3);
         let last = if hits.is_some() { 2 } else { last };
-        for pipeline in &self.pipelines(t.wide)[1..last] {
-            pass.set_pipeline(pipeline);
-            pass.dispatch_workgroups_indirect(&t.groups, 0);
+        let once = self.once.as_ref().filter(|o| o.experiment.active()).zip(t.once.as_ref())
+            .and_then(|(o, (bind, _))| {
+                let pipelines = match self.wide.get().filter(|_| t.wide) {
+                    Some(w) => w.once.as_ref()?,
+                    None => &o.pipelines,
+                };
+                Some((pipelines, &bind[parity]))
+            });
+        for (i, pipeline) in self.pipelines(t.wide).iter().enumerate().take(last).skip(1) {
+            match once.filter(|_| i == 1) {
+                // The lobes, then the rays that read them.
+                Some(([prepare, rays], bind)) => {
+                    pass.set_bind_group(2, bind, &[]);
+                    pass.set_pipeline(prepare);
+                    pass.dispatch_workgroups_indirect(&t.groups, 0);
+                    pass.set_pipeline(rays);
+                    pass.dispatch_workgroups_indirect(&t.groups, 0);
+                    pass.set_bind_group(2, &t.bind[parity][1], &[]);
+                }
+                None => {
+                    pass.set_pipeline(pipeline);
+                    pass.dispatch_workgroups_indirect(&t.groups, 0);
+                }
+            }
         }
         if let Some((k, hits)) = hits { k.dispatch(pass, hits, parity, &t.groups); }
     }

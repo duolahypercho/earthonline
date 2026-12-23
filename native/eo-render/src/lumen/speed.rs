@@ -8,6 +8,8 @@ pub const FALLBACK_LIST_SWITCHES: [&str; 2] = ["--lumen-fallback-list", "--no-lu
 const FALLBACK_LIST_TOGGLE: &str = "lumen_fallback_list";
 pub const HIT_CACHE_SWITCHES: [&str; 2] = ["--lumen-hit-cache", "--no-lumen-hit-cache"];
 const HIT_CACHE_TOGGLE: &str = "lumen_hit_cache";
+pub const LIST_ONCE_SWITCHES: [&str; 2] = ["--lumen-list-once", "--no-lumen-list-once"];
+const LIST_ONCE_TOGGLE: &str = "lumen_list_once";
 pub const REFLECT_WAVES_SWITCHES: [&str; 2] = ["--reflect-waves", "--no-reflect-waves"];
 const REFLECT_WAVES_TOGGLE: &str = "reflect_waves";
 pub const REFLECT_HIT_CACHE_SWITCHES: [&str; 2] = ["--reflect-hit-cache", "--no-reflect-hit-cache"];
@@ -29,6 +31,20 @@ pub(crate) fn with_test_experiments<R>(on: bool, body: impl FnOnce() -> R) -> R 
         fn drop(&mut self) { SCOPED.with(|s| s.set(self.0)); }
     }
     let _restore = Restore(SCOPED.with(|s| s.replace(Some(on))));
+    body()
+}
+
+#[cfg(test)]
+thread_local! { static LIST_ONCE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
+/// (tests) Build and run `--lumen-list-once` inside `body`.
+#[cfg(test)]
+pub(crate) fn with_list_once<R>(body: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) { LIST_ONCE.with(|s| s.set(self.0)); }
+    }
+    let _restore = Restore(LIST_ONCE.with(|s| s.replace(true)));
     body()
 }
 
@@ -64,6 +80,16 @@ impl Experiment {
         let mut it = Self::new(["--lumen-adaptive-probes", "--no-lumen-adaptive-probes"], super::adaptive::TOGGLE);
         #[cfg(test)]
         { it.launched = super::adaptive::test_on(); }
+        it
+    }
+
+    /// (`--lumen-list-once`) the listed receivers' guide lobes, once a receiver.
+    pub(crate) fn list_once() -> Self {
+        #[allow(unused_mut)]
+        let mut it = Self::new(LIST_ONCE_SWITCHES, LIST_ONCE_TOGGLE);
+        // Tests name it on their own.
+        #[cfg(test)]
+        { it.launched = LIST_ONCE.with(std::cell::Cell::get); }
         it
     }
 
