@@ -1691,6 +1691,9 @@ impl PropsWorld {
             ground_plants::spacing::separate(&mut out, halo);
             out.retain(|p| p.pos[0] >= x0 && p.pos[0] < x1 && p.pos[2] >= z0 && p.pos[2] < z1);
         }
+        if ground_plants::on(ground_plants::AREAS) {
+            ground_plants::areas::plant(self, [x0, z0, x1, z1], &mut out);
+        }
         out
     }
 

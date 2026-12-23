@@ -12,7 +12,7 @@
 
 use super::rng::{hash_pos, unit};
 use super::species::{Species, index, table};
-use super::{BASIN, CAUSED, CRACK, GroundPlant, IVY, KERB, Site, cell_of, jitter, on, urban_flora};
+use super::{AREAS, BASIN, CAUSED, CRACK, GroundPlant, IVY, KERB, Site, cell_of, jitter, on, urban_flora};
 use crate::roadway::Ring;
 use crate::{Model, Prop, PropsWorld, basins, project, station_at};
 use eo_street::plan::Entry;
@@ -95,7 +95,7 @@ fn at(e: &Entry, s: f64, u: f64) -> (f64, f64, eo_street::plan::Frame) {
 
 /// Clamped ground slope at (x, z) for `verge_tufts`' seam and field tufts (the kerb beds
 /// use their strip-planar grade instead).
-fn grad_at(w: &PropsWorld, x: f64, z: f64) -> [f32; 2] {
+pub(super) fn grad_at(w: &PropsWorld, x: f64, z: f64) -> [f32; 2] {
     let d = 0.3;
     let gx = ((w.ground(x + d, z) - w.ground(x - d, z)) / (2.0 * d)) as f32;
     let gz = ((w.ground(x, z + d) - w.ground(x, z - d)) / (2.0 * d)) as f32;
@@ -113,7 +113,7 @@ fn grad_at(w: &PropsWorld, x: f64, z: f64) -> [f32; 2] {
 /// Longitudinal street-tangent grade for curb/gutter/walk-joint crack plants:
 /// samples strictly along `(tx, tz)` so the 15 cm vertical curb step never
 /// enters the slope shear and stretches moss/weeds into spikes.
-fn crack_grad_at(w: &PropsWorld, x: f64, z: f64, tx: f64, tz: f64) -> [f32; 2] {
+pub(super) fn crack_grad_at(w: &PropsWorld, x: f64, z: f64, tx: f64, tz: f64) -> [f32; 2] {
     let d = 0.35;
     let slope = ((w.ground(x + tx * d, z + tz * d) - w.ground(x - tx * d, z - tz * d)) / (2.0 * d)).clamp(-0.45, 0.45);
     [(slope * tx) as f32, (slope * tz) as f32]
@@ -236,6 +236,10 @@ pub fn species_used(bits: u32) -> Vec<usize> {
     }
     if bits & CAUSED != 0 {
         names.extend(urban_flora::all_species());
+    }
+    if bits & AREAS != 0 {
+        // (an area may ask for any plant that stands on the ground)
+        names.extend(table().iter().filter(|s| s.form != super::Form::Vine).map(|s| s.id.as_str()));
     }
     if super::native_grass() && bits & (BASIN | KERB | CRACK) != 0 {
         names.push("red-fescue");
@@ -943,6 +947,11 @@ fn inner_joint(e: &Entry, curb_top: f64) -> f64 {
 /// Smooth 2D clumping field in [0, 1] (`period` m wavelength) for organic coastal grass
 /// tussock patches across unpaved street verges (bare soil between natural clumps).
 fn verge_clump(x: f64, z: f64, period: f64) -> f64 {
+    clump(x, z, period)
+}
+
+/// `verge_clump`'s field, for any ground: its mean is a half.
+pub(super) fn clump(x: f64, z: f64, period: f64) -> f64 {
     let (fx, fz) = ((x / period).floor(), (z / period).floor());
     let (tx, tz) = (x / period - fx, z / period - fz);
     let (ux, uz) = (tx * tx * (3.0 - 2.0 * tx), tz * tz * (3.0 - 2.0 * tz));
@@ -1394,7 +1403,7 @@ fn cover_m2(id: usize) -> f64 {
 }
 
 /// The area of a mesh's shadow on the ground (m2), sampled every 3 mm.
-fn projected_area(m: &super::PlantMesh) -> f64 {
+pub(super) fn projected_area(m: &super::PlantMesh) -> f64 {
     const STEP: f64 = 0.003;
     let mut hit: HashSet<(i32, i32)> = HashSet::new();
     for t in m.i.chunks_exact(3) {

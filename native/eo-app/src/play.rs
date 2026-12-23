@@ -2301,8 +2301,8 @@ fn play_look_defaults_with(
     // `--no-ground-plants` all of them.
     let all = query("--ground-plants", "--no-ground-plants", None);
     a.props2.native_street_grass = query("--native-street-grass", "--no-native-street-grass", None);
-    // (`--caused-weeds` is opt-in, outside the four parts: only its own bit is kept)
-    a.props2.ground_plants &= if all { eo_props::ground_plants::CAUSED } else { 0 };
+    // (`--caused-weeds` and `--planted-areas` are opt-in, outside the four parts: only their own bits are kept)
+    a.props2.ground_plants &= if all { eo_props::ground_plants::OPT_IN } else { 0 };
     for (on, off, bit) in eo_props::ground_plants::PARTS {
         if query(on, off, None) && all {
             a.props2.ground_plants |= bit;

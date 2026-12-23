@@ -29,6 +29,7 @@
 //! each instance adds its own scale, turn, lean and tint from the hash of its
 //! position (the arbor generator's seeding rule, so the two can share code).
 
+pub mod areas;
 pub mod generator;
 pub mod placement;
 pub mod urban_flora;
@@ -62,6 +63,10 @@ pub const ALL: u32 = BASIN | KERB | CRACK | IVY;
 /// `--caused-weeds` (opt-in, outside `ALL`): weeds only where the map data gives
 /// them a cause (`placement::caused`), in place of the random joint weeds.
 pub const CAUSED: u32 = 16;
+/// `--planted-areas` (opt-in, outside `ALL`): the outlines and lines given as data (`areas`).
+pub const AREAS: u32 = 32;
+/// The opt-in parts: `--ground-plants` leaves them as they are.
+pub const OPT_IN: u32 = CAUSED | AREAS;
 
 static SWITCHES: AtomicU32 = AtomicU32::new(0);
 
@@ -81,6 +86,8 @@ pub const FLAGS: &[&str] = &[
     "--no-ground-plants",
     "--caused-weeds",
     "--no-caused-weeds",
+    "--planted-areas",
+    "--no-planted-areas",
 ];
 
 /// The switch bits a command line asks for, its switches read in order (the last
@@ -101,9 +108,11 @@ pub fn apply_flag(bits: u32, flag: &str) -> u32 {
         "--no-crack-weeds" => bits & !CRACK,
         "--wall-ivy" => bits | IVY,
         "--no-wall-ivy" => bits & !IVY,
-        "--ground-plants" => ALL | (bits & CAUSED),
+        "--ground-plants" => ALL | (bits & OPT_IN),
         "--caused-weeds" => bits | CAUSED,
         "--no-caused-weeds" => bits & !CAUSED,
+        "--planted-areas" => bits | AREAS,
+        "--no-planted-areas" => bits & !AREAS,
         "--no-ground-plants" => 0,
         _ => bits,
     }
@@ -122,7 +131,7 @@ pub const PARTS: [(&str, &str, u32); 4] = [
 /// `--kerb-plantings`, `--crack-weeds`, `--wall-ivy`, on in the play look; all off
 /// with `--no-ground-plants`).
 pub fn set_switches(bits: u32) {
-    SWITCHES.store(bits & (ALL | CAUSED), Ordering::Relaxed);
+    SWITCHES.store(bits & (ALL | OPT_IN), Ordering::Relaxed);
 }
 
 pub fn switches() -> u32 {
@@ -192,6 +201,8 @@ pub enum Site {
     Kerb,
     Crack,
     Ivy,
+    /// Given as data (`areas`): the variants it draws in flower and not.
+    Area([u8; 2]),
 }
 
 /// One ground plant, placed (`placement`). The renderer's instance follows it:
@@ -252,6 +263,15 @@ mod tests {
         assert_eq!(bits_from_args(&["--ground-plants"]) & CAUSED, 0);
         assert_eq!(bits_from_args(&["--caused-weeds", "--ground-plants"]), ALL | CAUSED);
         assert_eq!(bits_from_args(&["--caused-weeds", "--no-caused-weeds"]), 0);
+    }
+
+    #[test]
+    fn planted_areas_are_opt_in_and_survive_the_all_switch() {
+        assert_eq!(bits_from_args(&["--ground-plants"]) & AREAS, 0);
+        assert_eq!(bits_from_args(&["--planted-areas", "--ground-plants"]), ALL | AREAS);
+        assert_eq!(bits_from_args(&["--planted-areas", "--no-planted-areas"]), 0);
+        assert_eq!(placement::species_used(AREAS).len(), table().len() - 1, "all but the climber");
+        assert!(placement::species_used(ALL).len() < table().len() - 1);
     }
 
     #[test]

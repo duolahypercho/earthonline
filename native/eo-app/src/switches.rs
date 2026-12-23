@@ -422,6 +422,9 @@ pub const SWITCHES: &[Switch] = &[
     row("--caused-weeds", "--no-caused-weeds", C::Args, L::Leaves, false, false, "eo-props ground_plants (CAUSED)", "(opt-in) weeds only where the map gives a cause (kerb, wall, fence, tree well, slab joints, vacant land), in place of the random joint weeds")
         .group("--no-ground-plants")
         .probe(|a, _| Some(a.props2.ground_plants & eo_props::ground_plants::CAUSED != 0)),
+    row("--planted-areas", "--no-planted-areas", C::Args, L::Leaves, false, false, "eo-props ground_plants (AREAS)", "(opt-in) ground plants inside the outlines and along the lines given as data (ground_plants::areas::set): a yard, a verge, a roof bed, a joint, or ground kept bare")
+        .group("--no-ground-plants")
+        .probe(|a, _| Some(a.props2.ground_plants & eo_props::ground_plants::AREAS != 0)),
     row("--foliage-light", "--no-foliage-light", C::Args, L::Query, false, true, "eo-render look NATURE_FOLIAGE (props_draw.wgsl pr_foliage, hlod_trees.wgsl ft_foliage)", "leaves and palm fronds pass light through. Outside the play look main.rs takes either form for every nature bit at once (main.rs:1104-1111), and --lawn-pattern, --lawn-tone and --lawn-keep one bit each (main.rs:1113-1118): `--no-lawn-pattern --foliage-light` turns the pattern back on, so those kill switches depend on the order of the line (A2/A3). ui.rs takes it for NATURE_FOLIAGE alone (ui.rs:819-820)")
         .probe(|a, _| nature(a, lk::NATURE_FOLIAGE)),
     row("--temporal-lod-fade", "--no-temporal-lod-fade", C::Args, L::Query, false, true, "eo-render look NATURE_LOD_FADE (props_draw.wgsl, hlod_trees.wgsl, tree_impostors.wgsl)", "the level cross-fades' dither moves every frame, so TAA resolves it to a blend")
@@ -1431,6 +1434,17 @@ mod tests {
         for (more, on) in [(&[][..], false), (&["--caused-weeds"], true), (&["--caused-weeds", "--no-caused-weeds"], false), (&["--caused-weeds", "--no-ground-plants"], false)] {
             for (look, parse) in [("--play-look", main_parse as fn(&[String]) -> _), ("--play", play_parse)] {
                 assert_eq!(caused(parse(&raw(&[&[look], more].concat())).unwrap()), on, "{look} {more:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn planted_areas_are_kept_by_the_play_look_only_when_asked() {
+        let _kept = Globals::keep();
+        let areas = |a: Args| a.props2.ground_plants & eo_props::ground_plants::AREAS != 0;
+        for (more, on) in [(&[][..], false), (&["--planted-areas"], true), (&["--planted-areas", "--no-planted-areas"], false), (&["--planted-areas", "--no-ground-plants"], false)] {
+            for (look, parse) in [("--play-look", main_parse as fn(&[String]) -> _), ("--play", play_parse)] {
+                assert_eq!(areas(parse(&raw(&[&[look], more].concat())).unwrap()), on, "{look} {more:?}");
             }
         }
     }
