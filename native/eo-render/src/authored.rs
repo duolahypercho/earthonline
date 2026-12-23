@@ -1717,6 +1717,26 @@ impl Uv0HeroLibrary {
         }
     }
 
+    /// Assets split out of one model (`to`) draw with `from`'s materials of the same
+    /// name, so their textures are held once.
+    pub fn share_materials(&mut self, from: &str, to: &str) {
+        let Some(source) = self.assets.get(from) else { return };
+        let named: Vec<(String, u32)> = source.mesh.materials.iter().map(|m| m.name.clone()).zip(source.materials.iter().copied()).collect();
+        let Some(asset) = self.assets.get_mut(to) else { return };
+        for (mat, id) in asset.mesh.materials.iter().zip(&mut asset.materials) {
+            if let Some((_, shared)) = named.iter().find(|n| n.0 == mat.name) {
+                *id = *shared;
+            }
+        }
+    }
+
+    /// Frees the decoded source images, once nothing compares or cooks them again.
+    pub fn drop_images(&mut self) {
+        for mat in self.assets.values_mut().flat_map(|a| &mut a.mesh.materials) {
+            (mat.albedo, mat.normal, mat.orm) = (None, None, None);
+        }
+    }
+
     /// Take the deduplicated 512x512 maps to append into `KitUpload::build`.
     pub fn take_texture_maps(&mut self) -> Vec<eo_assets::kit::BakedMaps> {
         std::mem::take(&mut self.texture_maps)

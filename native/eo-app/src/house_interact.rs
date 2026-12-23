@@ -22,6 +22,7 @@ use eo_render::shop_lights::GpuShopLight;
 use glam::{DQuat, DVec3, Quat, Vec3};
 
 use crate::house_furnishings::{DynamicGarageDoor, DynamicVertSpan, StuccoHouseDynamic};
+use crate::house_items::{PartMesh, Thing, resolve, thing_name};
 use crate::kit_doors::KitDoors;
 
 const INTERIOR_DOOR_SWING_S: f64 = 0.48;
@@ -430,22 +431,31 @@ impl HouseInteraction {
     }
 
     /// Takes one house's plan parts and lamps, standing as `pose` puts them.
-    pub fn add_plan_house(&mut self, building: u32, plan: &HousePlan, pose: &PlanPose) {
+    pub fn add_plan_house(&mut self, building: u32, source_id: &str, plan: &HousePlan, pose: &PlanPose) {
         if !self.plan_houses.insert(building) {
             return;
         }
         for spec in &plan.parts {
             let placement = spec.placement.as_ref().and_then(|id| plan.placements.iter().find(|p| p.id == *id));
             let nodes = spec.transforms(0.0).len().max(spec.nodes.len()).max(1);
+            let open = resolve(&thing_name(source_id, &spec.id), Thing::Part).open;
             self.parts.push(PlanPart {
                 exit: false,
                 building,
                 spec: spec.clone(),
                 pose: pose.clone(),
                 level: placement.map_or(spec.level, |p| p.level),
-                placed: placement.map_or(Moved::REST, |p| p.frame()),
-                open: false,
-                frac: 0.0,
+                placed: placement.map_or(Moved::REST, |p| {
+                    // an item's mesh is never mirrored, so under a mirrored house its
+                    // own x runs the other way in the plan
+                    let mut frame = resolve(&thing_name(source_id, &p.id), Thing::Item(p)).frame(p);
+                    if pose.mirror {
+                        frame.rot.iter_mut().for_each(|row| row[0] = -row[0]);
+                    }
+                    frame
+                }),
+                open,
+                frac: if open { 1.0 } else { 0.0 },
                 latched: false,
                 near: false,
                 by_approach: false,
@@ -457,7 +467,8 @@ impl HouseInteraction {
         }
         for lamp in &plan.lamps {
             let driven = plan.parts.iter().any(|p| p.drives.contains(&lamp.id));
-            self.plan_lamps.push(PlanLampState { building, id: lamp.id.clone(), on: !driven });
+            let on = resolve(&thing_name(source_id, &lamp.id), Thing::Lamp(lamp, !driven)).on;
+            self.plan_lamps.push(PlanLampState { building, id: lamp.id.clone(), on });
         }
     }
 
@@ -481,7 +492,7 @@ impl HouseInteraction {
             }
             let (Some(id), Some(pose)) = (e.interior.template, &e.interior.plan_pose) else { continue };
             if let Some(plan) = eo_kit::house_plans::all().iter().find(|p| p.id == id) {
-                self.add_plan_house(e.building, plan, pose);
+                self.add_plan_house(e.building, &e.id, plan, pose);
                 for x in &e.interior.exits {
                     self.set_exit_leaf(e.building, x);
                 }
@@ -513,9 +524,34 @@ impl HouseInteraction {
         self.parts.iter().filter(|p| p.exit).filter_map(moved).collect()
     }
 
+    /// Gives the parts that belong to items the meshes of the houses whose items are
+    /// drawn (`houses`), and takes them back from the others.
+    pub fn sync_item_meshes(&mut self, houses: &[(u32, &[PartMesh])]) {
+        for i in 0..self.parts.len() {
+            if self.parts[i].spec.placement.is_none() {
+                continue;
+            }
+            let building = self.parts[i].building;
+            let meshes = houses.iter().find(|h| h.0 == building).map_or(&[][..], |h| h.1);
+            for node in 0..self.parts[i].meshes.len() {
+                let part = &mut self.parts[i];
+                match meshes.iter().find(|m| m.part == part.spec.id && m.node == node) {
+                    Some(m) if part.meshes[node].first().map(|s| s.vertex_at) != Some(m.span.vertex_at) => {
+                        let id = part.spec.id.clone();
+                        self.set_part_mesh(building, &id, node, vec![m.span.clone()]);
+                    }
+                    None if !part.meshes[node].is_empty() => {
+                        part.meshes[node].clear();
+                        part.bounds[node] = None;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
     /// The item loader's hand-over: node `node` of part `id` is drawn by `spans`, built
     /// closed in world coordinates.
-    #[allow(dead_code)]
     pub fn set_part_mesh(&mut self, building: u32, id: &str, node: usize, spans: Vec<DynamicVertSpan>) {
         let Some(part) = self.parts.iter_mut().find(|p| p.building == building && p.spec.id == id) else { return };
         if node >= part.meshes.len() {
@@ -534,7 +570,6 @@ impl HouseInteraction {
         part.dirty = true;
     }
 
-    #[allow(dead_code)]
     pub fn plan_lamp_on(&self, building: u32, id: &str) -> Option<bool> {
         self.plan_lamps.iter().find(|l| l.building == building && l.id == id).map(|l| l.on)
     }
@@ -2086,7 +2121,7 @@ mod tests {
     fn plan_house(mirror: bool) -> HouseInteraction {
         let basis = eo_kit::frame::Basis { origin: [0.0, 0.0], u: [1.0, 0.0], n: [0.0, 1.0] };
         let mut hi = HouseInteraction::new(StuccoHouseDynamic::default());
-        hi.add_plan_house(3, &plan(), &PlanPose { basis, shift: 0.2, mirror, width: 6.0, floors: vec![0.0] });
+        hi.add_plan_house(3, "sf-building-3", &plan(), &PlanPose { basis, shift: 0.2, mirror, width: 6.0, floors: vec![0.0] });
         hi
     }
 
@@ -2130,6 +2165,23 @@ mod tests {
         hi.step_parts(1.0, FAR, &mut cw);
         // the pivot is at x 5.2; the leaf still swings into the deeper side
         close_to(hi.parts[0].handle(), [5.2, 1.0, -5.0]);
+    }
+
+    #[test]
+    fn item_meshes_reach_their_own_part_and_are_taken_back() {
+        let mut plan = plan();
+        // the drawer is an item's part; the door is the house's
+        plan.parts[2].placement = Some("unit".into());
+        let basis = eo_kit::frame::Basis { origin: [0.0, 0.0], u: [1.0, 0.0], n: [0.0, 1.0] };
+        let mut hi = HouseInteraction::new(StuccoHouseDynamic::default());
+        hi.add_plan_house(3, "sf-building-3", &plan, &PlanPose { basis, shift: 0.0, mirror: false, width: 6.0, floors: vec![0.0] });
+        let rest = vec![Vertex { pos: [1.0, 0.0, -1.0], normal: eo_assets::glb::pack_normal(Vec3::Z), color: 0 }];
+        let meshes = ["drawer", "door"].map(|part| PartMesh { part: part.into(), node: 0, span: DynamicVertSpan { vertex_at: 7, rest: rest.clone() } });
+        hi.sync_item_meshes(&[(3, &meshes)]);
+        assert_eq!(hi.parts[2].meshes[0].first().map(|s| s.vertex_at), Some(7));
+        assert!(hi.parts[0].meshes[0].is_empty() && hi.parts[1].meshes[0].is_empty());
+        hi.sync_item_meshes(&[]);
+        assert!(hi.parts[2].meshes[0].is_empty() && hi.parts[2].bounds[0].is_none());
     }
 
     #[test]

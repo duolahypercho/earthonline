@@ -64,6 +64,8 @@ pub struct KitDoors {
     pub give_way: Option<DVec3>,
     /// The exit leaves' moves (building, part, its own frame, the move in it), from the part states.
     exit_moves: Vec<(u32, String, Moved, Moved)>,
+    /// The plans' items, solid while their house is open.
+    pub items: Option<Arc<crate::house_items::HouseItems>>,
 }
 
 fn angle(fraction: f64) -> f64 {
@@ -119,32 +121,47 @@ impl KitDoors {
 
     /// Register additional solid barrier boxes (such as furnished interior pieces) for building `b`.
     pub fn set_extra_boxes(&mut self, building: u32, boxes: &[eo_player::solids::SolidBox]) {
-        let mut tris = Vec::with_capacity(boxes.len() * 12);
-        for bx in boxes {
-            let rot = DQuat::from_rotation_y(bx.yaw);
-            let c = DVec3::from_array(bx.center);
-            let h = DVec3::from_array(bx.half);
-            let corner = |sx: f64, sy: f64, sz: f64| -> [f64; 3] {
-                (c + rot * DVec3::new(h.x * sx, h.y * sy, h.z * sz)).to_array()
-            };
-            let v = [
-                corner(-1.0, -1.0, -1.0),
-                corner(1.0, -1.0, -1.0),
-                corner(1.0, -1.0, 1.0),
-                corner(-1.0, -1.0, 1.0),
-                corner(-1.0, 1.0, -1.0),
-                corner(1.0, 1.0, -1.0),
-                corner(1.0, 1.0, 1.0),
-                corner(-1.0, 1.0, 1.0),
-            ];
-            for [a, b, c, d] in [[0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7], [4, 5, 6, 7]] {
-                tris.push([v[a], v[b], v[c]]);
-                tris.push([v[a], v[c], v[d]]);
-            }
-        }
-        self.extra_barriers.insert(building, tris);
+        self.extra_barriers.insert(building, box_tris(boxes));
     }
 
+    /// The houses planned so far whose plan places items, each with how far `feet` are from it.
+    pub fn item_houses(&self, feet: DVec3) -> Vec<(Arc<KitEntry>, f64)> {
+        let Some(items) = &self.items else { return vec![] };
+        let has = |e: &&Arc<KitEntry>| e.interior.plan_pose.is_some() && e.interior.template.is_some_and(|id| items.plan(id).is_some());
+        let dist = |e: &KitEntry| if inside(&e.ring, feet.x, feet.z) { 0.0 } else { door_distance(e, feet) };
+        self.entries.values().flatten().filter(has).map(|e| (e.clone(), dist(e))).collect()
+    }
+}
+
+/// The walls and tops of `boxes` as barrier triangles.
+fn box_tris(boxes: &[eo_player::solids::SolidBox]) -> Vec<[[f64; 3]; 3]> {
+    let mut tris = Vec::with_capacity(boxes.len() * 12);
+    for bx in boxes {
+        let rot = DQuat::from_rotation_y(bx.yaw);
+        let c = DVec3::from_array(bx.center);
+        let h = DVec3::from_array(bx.half);
+        let corner = |sx: f64, sy: f64, sz: f64| -> [f64; 3] {
+            (c + rot * DVec3::new(h.x * sx, h.y * sy, h.z * sz)).to_array()
+        };
+        let v = [
+            corner(-1.0, -1.0, -1.0),
+            corner(1.0, -1.0, -1.0),
+            corner(1.0, -1.0, 1.0),
+            corner(-1.0, -1.0, 1.0),
+            corner(-1.0, 1.0, -1.0),
+            corner(1.0, 1.0, -1.0),
+            corner(1.0, 1.0, 1.0),
+            corner(-1.0, 1.0, 1.0),
+        ];
+        for [a, b, c, d] in [[0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7], [4, 5, 6, 7]] {
+            tris.push([v[a], v[b], v[c]]);
+            tris.push([v[a], v[c], v[d]]);
+        }
+    }
+    tris
+}
+
+impl KitDoors {
     /// Prevent proximity auto-open on `building`'s front door so it remains closed until clicked
     /// or toggled via `toggle_front_door` / `set_front_door_open`.
     pub fn set_manual_only(&mut self, building: u32, manual: bool) {
@@ -243,13 +260,16 @@ impl KitDoors {
         for e in near {
             let d = door_distance(&e, feet);
             if d <= OPEN_M && !self.open.contains_key(&e.building) {
+                let mut barrier = e.barrier.clone();
                 if let Some(extra) = self.extra_barriers.get(&e.building) {
-                    let mut barrier = e.barrier.clone();
                     barrier.extend_from_slice(extra);
-                    cw.open_building(e.building, &e.ring, &e.walk, &barrier);
-                } else {
-                    cw.open_building(e.building, &e.ring, &e.walk, &e.barrier);
                 }
+                if let (Some(items), Some(id), Some(pose)) = (&self.items, e.interior.template, &e.interior.plan_pose)
+                    && let Some(plan) = items.plan(id)
+                {
+                    barrier.extend(box_tris(&items.colliders(plan, &e.id, pose)));
+                }
+                cw.open_building(e.building, &e.ring, &e.walk, &barrier);
                 let leaf = MovableBox::new(cw, DVec3::from_array(e.leaf_half), DVec3::from_array(e.leaf_centre), e.leaf_yaw);
                 self.open.insert(e.building, OpenHouse { entry: e, leaf: Some(leaf), fraction: 0.0, opening: false, blocked: false, written: None, dirty: false });
             }

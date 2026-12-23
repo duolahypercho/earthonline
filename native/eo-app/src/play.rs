@@ -3390,6 +3390,7 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
             .flatten();
         let mut kit_doors = walk_in.then(|| {
             let mut kd = crate::kit_doors::KitDoors::default();
+            kd.items = world.house_items.clone();
             if let Some(sh) = &world.stucco_house {
                 kd.set_extra_boxes(sh.building, &sh.colliders);
                 if house_interact.is_some() {
@@ -3913,7 +3914,9 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
                     d.upload(kit, renderer, &ctx.queue);
                 }
                 models.set_camera(cam.eye);
+                crate::house_items::before_pump(models.items.as_mut(), kit_doors.as_ref(), house_interact.as_ref(), pos);
                 models.pump(ctx, renderer, &world, &cam)?;
+                crate::house_items::after_pump(models.items.as_ref(), house_interact.as_mut());
                 if let Some(hi) = house_interact.as_mut() {
                     hi.step(dt, &mut player, false, kit_doors.as_ref(), &mut cw);
                     visual.house_action = hi.player_action_pose();
@@ -4652,6 +4655,7 @@ mod window {
             .flatten();
         let kit_doors = eo_render::kit::enterable_houses().then(|| {
             let mut kd = crate::kit_doors::KitDoors::default();
+            kd.items = world.house_items.clone();
             if let Some(sh) = &world.stucco_house {
                 kd.set_extra_boxes(sh.building, &sh.colliders);
                 if house_interact.is_some() {
@@ -6104,9 +6108,12 @@ mod window {
                 }
             }
             g.models.set_camera(cam.eye);
+            let feet = self.player.position(&self.cw);
+            crate::house_items::before_pump(g.models.items.as_mut(), self.kit_doors.as_ref(), self.house_interact.as_ref(), feet);
             if let Err(e) = g.models.pump(&g.ctx, &g.renderer, &self.world, &cam) {
                 eprintln!("model streaming: {e:#}");
             }
+            crate::house_items::after_pump(g.models.items.as_ref(), self.house_interact.as_mut());
             self.last_cam_ray = Some((cam.eye.as_dvec3(), cam.forward().as_dvec3()));
             if let Some(hi) = &mut self.house_interact {
                 g.visual.house_action = hi.player_action_pose();

@@ -507,6 +507,8 @@ const FLIGHT_WALL_GAP_M: f64 = 0.15;
 #[derive(Clone, Debug)]
 pub struct KitEntry {
     pub building: u32,
+    /// The building's own record id: it lasts where `building` (its place in this run's list) may not.
+    pub id: String,
     pub door: FrontDoor,
     /// The house's floor (the street-front floor the cook plans it at).
     pub floor: f64,
@@ -1230,6 +1232,7 @@ pub fn kit_entry(kc: &KitCity, sw: &StreetWorld, b: u32) -> Option<KitEntry> {
     let swing = if turned[0] * -bs.n[0] + turned[1] * -bs.n[1] >= 0.0 { 1.0 } else { -1.0 };
     let entry_gate = eo_kit::doors::entry_gate(&planned.plan);
     Some(KitEntry {
+        id: rec.id.clone(),
         building: b,
         floor,
         sill,

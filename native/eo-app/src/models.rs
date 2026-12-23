@@ -102,6 +102,8 @@ pub struct Bases {
     /// Some when the Blender models share an arena of these
     /// vertices and indices (view detail on), instead of a slot each.
     pub model_arena: Option<(u32, u32)>,
+    /// The first house's item slot (None without items in play).
+    pub items: Option<ArenaBase>,
     /// the near packs' own part of the kit arena (view detail on).
     pub kit_near: Option<(u32, u32, u32)>,
     /// The far layer's GPU side is attached. It needs multi-draw-indirect-count
@@ -702,6 +704,18 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         );
     }
     objects.extend(set.placeholder_objects());
+    // (`--house-plans`) the streamed houses' items: fixed slots after the models', in the same arenas
+    // (nothing without items in play).
+    let items = world.house_items.as_ref().map(|i| i.capacity);
+    let item_base = items.map(|_| ArenaBase { vertex: models.vertex + model_v, index: models.index + model_i, object: objects.len() as u32 });
+    let (model_v, model_i) = match items {
+        Some(c) => {
+            let n = crate::house_items::HOUSES as u32;
+            objects.extend(std::iter::repeat_n(crate::house_items::placeholder(), (c.objects * n) as usize));
+            (model_v + c.vertices * n, model_i + c.indices * n)
+        }
+        None => (model_v, model_i),
+    };
     let models_end = objects.len();
     let mut groups: Vec<GpuLodGroup> = set.groups.clone();
     // the records kept resident far out: the LOD pass measures to a sphere
@@ -1068,6 +1082,9 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         && let Some(sh) = &world.stucco_house
     {
         uv4k_keys.extend(sh.uv4k_specs().iter().map(|s| s.material_key.clone()));
+    }
+    if let Some(items) = &world.house_items {
+        uv4k_keys.extend(items.uv4k_specs.iter().map(|s| s.material_key.clone()));
     }
     eo_render::cc0::set_uv4k_materials(uv4k_keys);
     if eo_landmarks::fillmore_geary_detail::enabled() {
@@ -1679,7 +1696,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         world.supermarket.as_ref().map_or(0u32, |sm| supermarket_shop_lights(sm).len() as u32)
     });
     let shop_lights = ShopLightRegistration::new(features.source_lighting, initial_interior_lights);
-    Ok((r, Bases { models, kit, street, model_arena, kit_near, far_layer, structures, structures_placement, stucco_house_light_base, shop_lights, coverage }))
+    Ok((r, Bases { models, kit, street, model_arena, kit_near, far_layer, structures, structures_placement, stucco_house_light_base, shop_lights, coverage, items: item_base }))
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1787,11 +1804,13 @@ struct ShopLightRegistration {
     explicit: Option<Vec<GpuShopLight>>,
     windows: Option<Vec<GpuShopLight>>,
     garages: Vec<GpuShopLight>,
+    /// The streamed houses' lamps that are on.
+    lamps: Vec<GpuShopLight>,
 }
 
 impl ShopLightRegistration {
     fn new(source_lighting: bool, initial: Vec<GpuShopLight>) -> Self {
-        Self { explicit: source_lighting.then_some(initial), windows: None, garages: vec![] }
+        Self { explicit: source_lighting.then_some(initial), windows: None, garages: vec![], lamps: vec![] }
     }
 
     fn set_windows(&mut self, mut windows: Vec<GpuShopLight>, legacy_prefix: impl FnOnce(&mut Vec<GpuShopLight>)) {
@@ -1812,6 +1831,7 @@ impl ShopLightRegistration {
             self.windows.clone().unwrap_or_else(legacy_interior)
         };
         all.extend_from_slice(&self.garages);
+        all.extend_from_slice(&self.lamps);
         all
     }
 }
@@ -1876,6 +1896,8 @@ pub struct ModelRuntime {
     world_decal_slots: [Option<(i32, i32)>; eo_render::cc0::SLOTS as usize],
     /// Offset of `world.stucco_house.lights` inside `Sky`'s `shops` storage buffer.
     pub stucco_house_light_base: Option<u32>,
+    /// The items of the walk-in houses near the player.
+    pub items: Option<crate::house_items::ItemStream>,
     /// Incremented whenever `Sky::set_shop_lights` replaces the buffer so interactive toggles re-apply.
     pub shop_lights_generation: u64,
 }
@@ -2120,7 +2142,9 @@ impl ModelRuntime {
         });
         let stucco_house_light_base = bases.stucco_house_light_base;
         let model_gated = gated && streamer.is_some();
+        let items = world.house_items.clone().zip(bases.items).map(|(i, base)| crate::house_items::ItemStream::new(i, base));
         Self {
+            items,
             model_state: vec![ModelState::Absent; world.authored.buildings.len()],
             model_gated,
             residency: Default::default(),
@@ -2223,6 +2247,13 @@ impl ModelRuntime {
                 lights_changed = true;
                 self.garage_rx = None;
             }
+        }
+        if self.kit_ready
+            && let Some(items) = &mut self.items
+            && items.pump(renderer, &ctx.queue, &world.authored, &mut self.uploads)
+        {
+            self.bases.shop_lights.lamps = items.lights().to_vec();
+            lights_changed = true;
         }
         if lights_changed {
             let all = self.bases.shop_lights.snapshot(|| {
@@ -2419,6 +2450,9 @@ impl ModelRuntime {
         drop(up_span); // hitch
         let _after_span = hitch::span(hitch::Phase::AfterPump); // hitch
         self.after_material_uploads(&done);
+        if let Some(items) = &mut self.items {
+            items.done(&done);
+        }
         for &tag in &done {
             if tag & TAG_MODEL != 0 && tag & eo_render::kit::TAG_KIT == 0 && tag & eo_render::street::TAG_STREET == 0 {
                 self.models_in_queue -= 1;
@@ -2559,6 +2593,9 @@ impl ModelRuntime {
                         .map(crate::cc0_runtime::Uv4kSpec::Glb),
                 );
             }
+            if let Some(items) = &world.house_items {
+                uv4k.extend(items.uv4k_specs.iter().cloned().map(crate::cc0_runtime::Uv4kSpec::Glb));
+            }
             self.cc0 = Some(crate::cc0_runtime::Cc0Runtime::start(self.cc0_cache.clone(), self.started, uv4k,
                 self.ground_priority.filter(|_| renderer.cc0.options() & eo_render::cc0::RUN_GROUND != 0),
             ));
@@ -2675,7 +2712,7 @@ impl ModelRuntime {
 
     /// no model requested or queued, nothing with the streamer.
     fn models_wanted_resident(&self) -> bool {
-        self.model_state.iter().all(|s| !matches!(s, ModelState::Requested | ModelState::Queued)) && self.streamer.as_ref().is_none_or(|s| !s.busy())
+        !self.items.as_ref().is_some_and(|i| i.busy()) && self.model_state.iter().all(|s| !matches!(s, ModelState::Requested | ModelState::Queued)) && self.streamer.as_ref().is_none_or(|s| !s.busy())
     }
 
     /// request, keep or drop each Blender building's full model:

@@ -323,7 +323,18 @@ pub fn sunset_hero_uv4k_specs(
     hero_lib: &Uv0HeroLibrary,
     materials: &MaterialTable,
 ) -> Vec<crate::cc0_runtime::GlbUv4kSpec> {
-    let prov_path = repo_root.join(SUNSET_HEROES_PROVENANCE_REL);
+    hero_uv4k_specs(repo_root, SUNSET_HEROES_PROVENANCE_REL, "sunset", hero_lib, materials)
+}
+
+/// The same for any library loaded from `provenance_rel`; `stem` names its cache files.
+pub fn hero_uv4k_specs(
+    repo_root: &Path,
+    provenance_rel: &str,
+    stem: &str,
+    hero_lib: &Uv0HeroLibrary,
+    materials: &MaterialTable,
+) -> Vec<crate::cc0_runtime::GlbUv4kSpec> {
+    let prov_path = repo_root.join(provenance_rel);
     let Ok(bytes) = std::fs::read(&prov_path) else {
         return Vec::new();
     };
@@ -355,7 +366,7 @@ pub fn sunset_hero_uv4k_specs(
                 .names
                 .get(mat_id as usize)
                 .cloned()
-                .unwrap_or_else(|| format!("{SUNSET_HEROES_MATERIAL_PREFIX}{key}/{idx}/{}", mat.name));
+                .unwrap_or_else(|| format!("{stem}/{key}/{idx}/{}", mat.name));
             let has_alpha = mat.alpha_mode != eo_assets::glb::AlphaMode::Opaque;
             let mat_r = (mat.roughness.clamp(0.04, 1.0) * 255.0).round() as u8;
             let mat_m = (mat.metallic.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -388,7 +399,7 @@ pub fn sunset_hero_uv4k_specs(
                 glb_sha256: sha.to_string(),
                 material_index: idx,
                 content_digest: format!("{sha}|slot{canon_idx}|a{}", u8::from(has_alpha)),
-                cache_id: format!("sunset-{key}-s{canon_idx}"),
+                cache_id: format!("{stem}-{key}-s{canon_idx}"),
                 has_alpha,
             });
         }
@@ -5405,6 +5416,7 @@ mod doelger_hero_tests {
         let (hx, hz) = bs.at(door.hinge_s, door.hinge_w);
         let (lx, lz) = door.leaf_centre_xz();
         let entry = KitEntry {
+            id: "sf-building-test".into(),
             building: 91422,
             ring: vec![[0.0, 0.0], [0.0, -7.6], [-13.0, -7.6], [-13.0, 0.0]],
             door,
@@ -5617,6 +5629,7 @@ mod doelger_hero_tests {
             mk_room("bed_right", "bedroom", 1, [3.8, 7.2, -14.6, -11.2], 2.86, 5.56),
         ];
         let entry = KitEntry {
+            id: "sf-building-test".into(),
             building: 91422,
             ring: vec![[0.0, 0.0], [7.6, 0.0], [7.6, -15.0], [0.0, -15.0]],
             door,
@@ -5711,6 +5724,7 @@ mod doelger_hero_tests {
             mk_room("kitchen", "kitchen", 1, [0.2, 4.2, -11.0, -9.0], 2.86, 5.56),
         ];
         let entry = KitEntry {
+            id: "sf-building-test".into(),
             building: 91422,
             ring: vec![[0.0, 0.0], [7.6, 0.0], [7.6, -15.0], [0.0, -15.0]],
             door,
