@@ -215,6 +215,7 @@ fn merged_caster_passes_draw_the_same_depth_bytes() {
 /// buffers: the agents' and the props' casters write the same bytes.
 #[cfg(target_vendor = "apple")]
 #[test]
+#[ignore = "requires a GPU adapter"]
 fn indirect_command_draws_cast_the_same_depth_bytes() {
     // before the device's first pipeline and sampler
     wgpu_hal::metal::set_indirect_command_draws(true);

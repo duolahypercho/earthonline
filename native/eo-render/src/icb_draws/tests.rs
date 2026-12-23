@@ -409,6 +409,7 @@ fn compare(g: &Gpu, rig: &Rig, views: u32, scene: &Scene) {
 /// 64 slots of which 20 draw. Run this one alone first after a change to the
 /// path, with `MTL_DEBUG_LAYER=1 MTL_SHADER_VALIDATION=1`.
 #[test]
+#[ignore = "requires a GPU adapter"]
 fn indirect_command_draws_tiny() {
     let Some(g) = gpu(false) else {
         println!("SKIP: no GPU");
@@ -421,6 +422,7 @@ fn indirect_command_draws_tiny() {
 }
 
 #[test]
+#[ignore = "requires a GPU adapter"]
 fn indirect_command_draws_match_the_loop_bit_for_bit() {
     for validation in [false, true] {
         let Some(g) = gpu(validation) else {
@@ -444,6 +446,7 @@ fn indirect_command_draws_match_the_loop_bit_for_bit() {
 
 /// The CPU time to record and encode the frame's commands, both ways.
 #[test]
+#[ignore = "requires a GPU adapter"]
 fn indirect_command_draws_encoding_time() {
     for validation in [true, false] {
         let Some(g) = gpu(validation) else {

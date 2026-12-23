@@ -83,9 +83,23 @@ fn set(on: bool) {
 }
 
 #[test]
+#[ignore = "requires a GPU adapter"]
 fn city_through_indirect_command_buffers_draws_the_same_bytes() {
+    city(false);
+}
+
+/// (`--icb-ray-draws`) The same with the pipelines that trace rays in the command
+/// buffers too. Run it alone: the switches are process-wide.
+#[test]
+#[ignore = "requires a GPU adapter; traces rays through indirect command buffers"]
+fn city_through_indirect_command_buffers_that_trace_draws_the_same_bytes() {
+    city(true);
+}
+
+fn city(rays: bool) {
     // before the device's first pipeline and sampler
     wgpu_hal::metal::set_indirect_command_draws(true);
+    wgpu_hal::metal::set_indirect_command_ray_draws(rays);
     let wanted = eo_render::rt_scene::wanted();
     eo_render::rt_scene::set_wanted(true); // (the device takes ray queries only when they are wanted)
     let options = GpuOptions::default();
