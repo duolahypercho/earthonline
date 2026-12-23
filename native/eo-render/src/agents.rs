@@ -2857,15 +2857,22 @@ impl AgentsGpu {
         // in tag bits 24..27 (eo-agents automotive/glass.rs `tag_vertices`); off, the library's
         // vertices upload as before. `--car-day-glass` needs the classes too, and marks the parts
         // inside each cabin in the same bits (`tag_cabin`).
+        // `--car-sharp-reflections` gives each pane the normals of one smooth sheet (`smooth_sheets`).
         let mut tagged_vertices: Vec<eo_agents::AgentVertex> = Vec::new();
-        let vertex_bytes: &[u8] = if look.options.car_materials > 0 && car_glass_panes() {
+        let (tag_panes, smooth_panes) = (car_glass_panes(), crate::rt_reflect::mirror::enabled());
+        let vertex_bytes: &[u8] = if look.options.car_materials > 0 && (tag_panes || smooth_panes) {
             use eo_agents::automotive::glass;
-            let rules = glass::FrameRules::from_records().unwrap_or_else(|e| panic!("car glass records: {e:#}"));
             tagged_vertices = lib.vertices.clone();
-            glass::tag_vertices(&mut tagged_vertices, lib, rules);
-            if car_day_glass() {
-                let space = glass::CabinRules::from_records().unwrap_or_else(|e| panic!("car glass records: {e:#}"));
-                glass::tag_cabin(&mut tagged_vertices, lib, rules, space);
+            if tag_panes {
+                let rules = glass::FrameRules::from_records().unwrap_or_else(|e| panic!("car glass records: {e:#}"));
+                glass::tag_vertices(&mut tagged_vertices, lib, rules);
+                if car_day_glass() {
+                    let space = glass::CabinRules::from_records().unwrap_or_else(|e| panic!("car glass records: {e:#}"));
+                    glass::tag_cabin(&mut tagged_vertices, lib, rules, space);
+                }
+            }
+            if smooth_panes {
+                glass::smooth_sheets(&mut tagged_vertices, lib, glass::SheetRules::from_records().unwrap_or_else(|e| panic!("car glass records: {e:#}")));
             }
             bytemuck::cast_slice(&tagged_vertices)
         } else {
