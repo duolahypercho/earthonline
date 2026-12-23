@@ -38,6 +38,8 @@ mod hazard_log;
 mod indirect_commands;
 // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): the residency sets kept between submits.
 mod residency_kept;
+// Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): timestamp resolves after their samples.
+mod sample_gate;
 pub use residency_kept::{KeptSets, KEEP as KEPT_SET_LOOKUPS};
 pub use indirect_commands::{
     indirect_command_draws, set_indirect_command_draws, set_indirect_command_draws_active,
@@ -82,7 +84,7 @@ use objc2_metal::{
     MTLAccelerationStructure, MTLAccelerationStructureCommandEncoder, MTLArgumentBuffersTier,
     MTLBlitCommandEncoder, MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandQueue,
     MTLComputeCommandEncoder, MTLComputePipelineState, MTLCounterSampleBuffer, MTLCullMode,
-    MTLDepthClipMode, MTLDepthStencilState, MTLDevice, MTLDrawable, MTLEvent, MTLIndexType,
+    MTLDepthClipMode, MTLDepthStencilState, MTLDevice, MTLDrawable, MTLIndexType,
     MTLLanguageVersion, MTLLibrary, MTLPrimitiveType, MTLReadWriteTextureTier,
     MTLRenderCommandEncoder, MTLRenderPipelineState, MTLRenderStages, MTLResource,
     MTLResourceUsage, MTLSamplerState, MTLSharedEvent, MTLSize, MTLTexture, MTLTextureType,
@@ -532,6 +534,7 @@ impl Queue {
                 pending_signals: Mutex::new(Vec::new()),
                 relay: OnceLock::new(),
                 residency: Default::default(),
+                samples: Default::default(),
             }),
             timestamp_period,
         }
@@ -679,6 +682,8 @@ pub struct QueueShared {
     relay: OnceLock<Relay>,
     /// Earth Online change: see `set_keep_residency_set`.
     residency: Mutex<residency_kept::KeptSets<KeptSet>>,
+    /// Earth Online change: see `sample_gate.rs`.
+    samples: sample_gate::Samples,
 }
 
 /// Earth Online change: a committed residency set and what is in it.
@@ -878,6 +883,10 @@ impl crate::Queue for Queue {
                 #[cfg(target_os = "macos")]
                 frame_timing::observe(raw, true);
                 stuck::watch(raw);
+                // Earth Online change (`sample_gate.rs`).
+                self.shared
+                    .samples
+                    .submit(raw, &cmd_buffer.gates, cmd_buffer.sampled);
                 raw.commit();
                 // One command buffer per Metal buffer made moves from the
                 // "created but not yet submitted" bucket into the submitted
@@ -1696,6 +1705,10 @@ struct CommandState {
     /// Earth Online change: a settled variant is set in place of the pipeline
     /// `indirect_pipeline` belongs to.
     indirect_varied: bool,
+    /// Earth Online change: this command buffer samples counters (`sample_gate.rs`), and
+    /// what holds back its resolves.
+    sampled: bool,
+    gates: Vec<sample_gate::Gate>,
 }
 
 // Any state in this struct that may be dirty after an abandoned encoding must
@@ -1708,8 +1721,6 @@ pub struct CommandEncoder {
     /// (`set_lazy_command_buffers`), with the label to give it.
     deferred: bool,
     deferred_label: Option<String>,
-    /// Earth Online change: see `order_timestamp_resolve`.
-    resolve_events: Vec<Retained<ProtocolObject<dyn MTLEvent>>>,
     state: CommandState,
     temp: Temp,
     counters: Arc<wgt::HalCounters>,
@@ -1734,6 +1745,9 @@ pub struct CommandBuffer {
     prelude: Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>>,
     /// Earth Online change: the residency set this submission uses (`set_keep_residency_set`).
     kept: OnceLock<Arc<KeptSet>>,
+    /// Earth Online change: see `sample_gate.rs`.
+    sampled: bool,
+    gates: Vec<sample_gate::Gate>,
     queue_shared: Arc<QueueShared>,
     /// Earth Online change: for `settled::submitted`.
     settled: settled::Taken,

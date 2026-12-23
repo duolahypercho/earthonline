@@ -54,6 +54,8 @@ impl Default for super::CommandState {
             settled: Default::default(),
             hazards: Default::default(),
             indirect_pipeline: None,
+            sampled: false,
+            gates: Vec::new(),
             indirect_varied: false,
             indirect: Default::default(),
         }
@@ -285,27 +287,18 @@ impl super::CommandEncoder {
         })
     }
 
-    /// Earth Online change (`set_lazy_command_buffers`): a Metal event signalled and
-    /// waited for between the passes that sampled counters and the blit that resolves
-    /// them. Metal does not track sample buffers, and newer Apple GPUs can resolve
-    /// before the samples are written (Dawn crbug.com/372698905). The empty buffers
-    /// that eager encoding commits in between had hidden it. Signal and wait are in one
-    /// buffer, so a buffer committed out of encoding order cannot wait for ever.
-    fn order_timestamp_resolve(&mut self) {
-        if !super::lazy_command_buffers() {
-            return;
-        }
+    /// Earth Online change (`sample_gate.rs`): the resolve that follows waits, on the GPU,
+    /// until the buffers that sampled before this one have completed.
+    fn gate_timestamp_resolve(&mut self) {
         self.leave_blit();
         self.leave_acceleration_structure_builder();
         self.ensure_command_buffer();
-        let Some(event) = self.shared.device.newEvent() else {
+        let Some(gate) = self.shared.device.newSharedEvent() else {
             return;
         };
         let commands = self.raw_cmd_buf.as_ref().unwrap();
-        commands.encodeSignalEvent_value(&event, 1);
-        commands.encodeWaitForEvent_value(&event, 1);
-        // Kept until `reset_all`: a buffer may hold no reference of its own.
-        self.resolve_events.push(event);
+        commands.encodeWaitForEvent_value(ProtocolObject::from_ref(&*gate), 1);
+        self.state.gates.push(gate);
     }
 
     fn enter_blit(&mut self) -> Retained<ProtocolObject<dyn MTLBlitCommandEncoder>> {
@@ -883,6 +876,8 @@ impl crate::CommandEncoder for super::CommandEncoder {
         let _ = self.state.settled.finish();
         let _ = self.state.hazards.finish();
         self.state.check.clear();
+        self.state.sampled = false; // Earth Online change (`sample_gate.rs`).
+        self.state.gates.clear();
         // Earth Online change: `indirect_commands`' own command buffer.
         self.state.indirect_pipeline = None;
         if self.state.indirect.discard() {
@@ -938,6 +933,8 @@ impl crate::CommandEncoder for super::CommandEncoder {
             raw,
             prelude,
             kept: Default::default(),
+            sampled: core::mem::take(&mut self.state.sampled),
+            gates: core::mem::take(&mut self.state.gates),
             queue_shared: Arc::clone(&self.queue_shared),
             settled: self.state.settled.finish(),
             hazards: self.state.hazards.finish(),
@@ -948,8 +945,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
     where
         I: Iterator<Item = super::CommandBuffer>,
     {
-        // Earth Online change: the GPU is done with them (`order_timestamp_resolve`).
-        self.resolve_events.clear();
+        // do nothing
     }
 
     unsafe fn transition_buffers<'a, T>(&mut self, _barriers: T)
@@ -1256,6 +1252,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         );
         let sample_buffer = set.counter_sample_buffer.as_ref().unwrap();
         let with_barrier = true;
+        self.state.sampled = true; // Earth Online change (`sample_gate.rs`).
 
         // Try to use an existing encoder for timestamp query if possible.
         // This works only if it's supported for the active encoder.
@@ -1319,7 +1316,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
             block.lost(0, buffer.size); // Earth Online change.
         }
         if matches!(set.ty, wgt::QueryType::Timestamp) {
-            self.order_timestamp_resolve(); // Earth Online change.
+            self.gate_timestamp_resolve(); // Earth Online change.
         }
         let encoder = self.enter_blit();
         self.state.hazards.bytes(
@@ -1373,6 +1370,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         assert!(self.state.compute.is_none());
         assert!(self.state.render.is_none());
         self.ensure_command_buffer(); // Earth Online change.
+        self.state.sampled |= desc.timestamp_writes.is_some(); // Earth Online change.
 
         autoreleasepool(|_| {
             let descriptor = MTLRenderPassDescriptor::new();
@@ -2213,6 +2211,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         }
 
         self.ensure_command_buffer(); // Earth Online change.
+        self.state.sampled |= desc.timestamp_writes.is_some(); // Earth Online change.
         let raw = self.raw_cmd_buf.as_ref().unwrap();
 
         autoreleasepool(|_| {

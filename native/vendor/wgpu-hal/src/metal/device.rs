@@ -1040,7 +1040,6 @@ impl crate::Device for super::Device {
             raw_cmd_buf: None,
             deferred: false,
             deferred_label: None,
-            resolve_events: Vec::new(),
             state: super::CommandState::default(),
             temp: super::Temp::default(),
             counters: Arc::clone(&self.counters),

@@ -437,7 +437,7 @@ it, labels it and commits it. `set_lazy_command_buffers(true)` (eo-render
 `pipeline_threads`, `eo-app --lazy-command-buffers`, off by default) makes each
 Metal buffer at the first command that needs one.
 - `src/metal/mod.rs`: `LAZY_COMMAND_BUFFERS`, `set_lazy_command_buffers`;
-  `CommandEncoder` has `deferred`, `deferred_label` and `resolve_events`;
+  `CommandEncoder` has `deferred` and `deferred_label`;
   `CommandBuffer::raw` is an `Option`. `submit` commits the buffers that exist in the
   order given, puts the fence's signal on the last of them, and makes its own signal
   buffer when there is none. Frame timing sees only buffers that exist. No buffer is
@@ -445,9 +445,7 @@ Metal buffer at the first command that needs one.
 - `src/metal/command.rs`: `ensure_command_buffer` before every encoder, debug group
   and `raw_command_buffer` (now `&mut self`); `end_encoding` returns the unmade one
   and takes it out of the outstanding count; `discard_encoding`, `Drop` and the
-  residency sets pass over it. `order_timestamp_resolve` signals and waits for a
-  Metal event before a timestamp resolve: newer Apple GPUs can resolve before the
-  samples are written (Dawn crbug.com/372698905), which the empty buffers had hidden.
+  residency sets pass over it.
 With the queue's strict event sync on, every buffer is made at `begin_encoding` as
 before. Test: `cargo test --release -p eo-render --lib lazy_command_buffers`.
 
@@ -499,6 +497,13 @@ changed. A kept set retains its structures; the submission's first buffer holds 
 lets the buffers go; one not asked for in 8 lookups is dropped, so a destroyed structure leaves.
 `src/metal/residency_kept.rs`; `set_acceleration_structure_dependencies` in `command.rs`.
 Tests: `cargo test --release -p eo-render --lib kept_residency`.
+
+## Timestamp resolves after their samples
+Always on. Newer Apple GPUs can resolve counter samples before they are written (Dawn
+crbug.com/372698905). A buffer with a timestamp resolve waits for a shared event of its own,
+signalled by the processor when the sampled buffers committed before it have completed.
+It costs a round trip through the completion handler in a submit that resolves; nothing else.
+`src/metal/sample_gate.rs`; `gate_timestamp_resolve` in `command.rs`; one call in `submit`.
 
 ## Updating wgpu
 
