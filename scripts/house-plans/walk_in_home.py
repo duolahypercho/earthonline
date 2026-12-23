@@ -150,6 +150,8 @@ SIZES = {
     'laundry_line': (3.101, 0.101, 1.962),
     'area_drain': (0.159, 0.159, 0.008),
     'grill': (0.533, 0.514, 0.914),
+    'bed_double_slept_in': (1.659, 1.950, 1.050),
+    'coat_on_hook': (0.549, 0.124, 0.880),
     'table_lamp_cloth_shade': (0.380, 0.382, 0.641),
     'cord_lamp_to_socket': (0.075, 0.159, 0.448),  # shares the lamp's origin
     'outlet_plate': (0.070, 0.0074, 0.114),
@@ -198,6 +200,7 @@ BOUNDS = {
     'fridge': (-0.438, FRIDGE_BACK, 0.0), 'mini_blind_122x107': (-0.045, 0.0, -0.537),
     'hose_wall_reel': (-0.250, 0.0, -0.279), 'throw_blanket_dark_fringed': (-0.388, 0.488, 0.093),
     'cabinet_filler': (-0.286, -0.198, 0.0), 'furnace_grille': (-0.035, 0.0, -0.835),
+    'bed_double_slept_in': (-0.965, 0.985, 0.0), 'coat_on_hook': (-0.124, 0.0, -0.857),
     'ladder': (-0.062, 0.454, 0.0), 'grill': (-0.278, 0.236, 0.0),
     'cord_lamp_to_socket': (0.055, 0.214, -0.432), 'outlet_plate': (-0.0074, 0.0, -0.057),
     'shower_rail_curtain': (-0.266, -0.171, 0.066), 'toilet_two_piece': (-0.350, 0.359, 0.0),
@@ -208,10 +211,7 @@ BOUNDS = {
 ROD_Z = 2.585                     # the curtain rod's underside: just over BAY_HEAD, under the ceiling
 COUNTER_TOP = 0.914               # [K]
 WALL_UNIT_Z = 1.371               # [K] 457 mm above the counter
-# Not made yet: room kept for them. Only the heights and widths with a letter are sourced.
-WAITING = {
-    'coat': (0.45, 0.12, 1.00),
-}
+WAITING = {}                      # item: size. Not made yet, room kept for it
 
 # ---- the yard: the things of the team's lot plan (yard/lot.json), INFERRED places -------------
 # (id, item, plan x, metres out from the back wall, height above the ground there, yaw)
@@ -509,7 +509,7 @@ def furnish(front):
     put('entry_basket', 'basket_wicker_shallow', 1, 'entry', X0 + 0.16, front.entry_y1 - 0.22, yaw=94.0)
     put('entry_boots', 'boots_rubber_pair', 1, 'entry', X0 + 0.17, front.entry_y0 + 0.19, yaw=74.0)
     put('entry_mail', 'mail_pile', 1, 'entry', front.door_x + 0.12, front.entry_y0 + 0.24, yaw=27.0)
-    put('entry_coat', 'coat', 1, 'entry', X0 + 0.07, front.entry_y1 - 0.25, 0.75, 90.0)
+    put('entry_coat', 'coat_on_hook', 1, 'entry', X0, front.entry_y1 - 0.29, 1.65, 90.0)
     # hall
     put('hall_furnace', 'furnace_grille', 1, 'hall', HALL_X1, MID_Y0 + 2.45, BASEBOARD - BOUNDS['furnace_grille'][2], -90.0)
     # bath: the tub across the back, its taps on the hall wall; basin and toilet on the party wall
@@ -557,7 +557,8 @@ def furnish(front):
     put('kitchen_chair', 'chair_wood_ladderback_blue', 1, 'kitchen', KITCHEN_X1 - 0.38, BACK_Y0 + 0.40, yaw=-20.0)
     put('broom', 'broom_push_leaning', 1, 'kitchen', X0 + 0.30, BACK_Y0 + 1.45, yaw=90.0)
     put('can', 'watering_can_galvanised', 1, 'kitchen', X0 + 0.14, BACK_Y0 + 1.95, yaw=16.0)
-    # bedroom and garage: only what already exists
+    # bedroom: the bed's head on the party wall, its blanket hanging off the far side; garage
+    put('bed', 'bed_double_slept_in', 1, 'bedroom', X1 - BOUNDS['bed_double_slept_in'][1] - 0.02, Y1 - 1.42, yaw=-90.0)
     window_x = (KITCHEN_X1 + X1) / 2
     put('bedroom_blind', 'mini_blind_122x107', 1, 'bedroom', window_x, Y1, BLIND_TOP + BOUNDS['mini_blind_122x107'][2])
     put('nightstand', 'nightstand_painted', 1, 'bedroom', X1 - 0.30, Y1 - 0.29, yaw=-4.0)
