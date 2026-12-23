@@ -440,7 +440,9 @@ position and simulation history.
 
 Use `earth_activate` for the same vehicle transfer. `earth_play` accepts
 an `input` object with `duration_ms` up to 1000, optional `forward` and
-`right` axes from -1 to 1, and `turn` in degrees per second. One session
+`right` axes from -1 to 1, and `turn` in degrees per second. `vehicle` true presses the
+key that enters or leaves the nearest car once, and `handbrake` true holds the handbrake.
+A car is driven by one pulse after another: `{"forward":1,"duration_ms":1000}`. One session
 controls the player at a time. Local input takes priority.
 
 For a stationary on-foot turn on an **offscreen edit host**, read the
