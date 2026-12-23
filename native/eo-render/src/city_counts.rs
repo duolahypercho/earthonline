@@ -21,11 +21,8 @@ pub fn accepts(arg: &str) -> bool {
 pub fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        std::env::args().fold(false, |on, arg| match arg.as_str() {
-            "--city-counts" => true,
-            "--no-city-counts" => false,
-            _ => on,
-        })
+        let args: Vec<String> = std::env::args().collect();
+        crate::facade::last_switch(&args, "--city-counts", "--no-city-counts")
     })
 }
 
