@@ -383,6 +383,8 @@ A walk-in house's items take `interior/item.x`, `.y`, `.z` (m, the building's fr
 or lamp may be named by its own plan id. Position and angles are set on one object only. Block and
 drawn-area scopes are not offered, and the front door does not take them. How the house sounds is
 `house/sound.*` (dB, Hz, m), for the world.
+A walk-in shop (`--walk-in-shops`) takes `interior/shop.busy` (times its usual guests), `.sit_minutes`
+and `.open`, by building, city or world.
 
 Not reached by an edit: the traced scene's copy of the vehicles' roughness, and a
 car painted in the garage, which keeps its paint. Restart the game for those.

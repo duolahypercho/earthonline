@@ -52,7 +52,7 @@ pub(crate) fn revision() -> u64 {
 }
 
 #[cfg(not(test))]
-fn read<T>(f: impl FnOnce(&LiveRecords) -> T) -> Option<T> {
+pub(crate) fn read<T>(f: impl FnOnce(&LiveRecords) -> T) -> Option<T> {
     crate::scoped_settings::store().ok().map(|s| f(&s))
 }
 
@@ -66,7 +66,7 @@ pub(crate) fn revision() -> u64 {
 }
 
 #[cfg(test)]
-fn read<T>(f: impl FnOnce(&LiveRecords) -> T) -> Option<T> {
+pub(crate) fn read<T>(f: impl FnOnce(&LiveRecords) -> T) -> Option<T> {
     Some(TEST.with(|s| f(&s.borrow())))
 }
 
@@ -109,14 +109,14 @@ fn value(s: &LiveRecords, setting: &str, building: &str, ids: &[&str], asset: Op
     None
 }
 
-fn number(v: Option<Value>) -> Option<f64> {
+pub(crate) fn number(v: Option<Value>) -> Option<f64> {
     match v {
         Some(Value::Number(n)) => Some(n),
         _ => None,
     }
 }
 
-fn on(v: Option<Value>) -> Option<bool> {
+pub(crate) fn on(v: Option<Value>) -> Option<bool> {
     match v {
         Some(Value::Flag(f)) => Some(f),
         _ => None,

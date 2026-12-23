@@ -3,12 +3,18 @@
 //! such a plan to a building near the player, the residents' simulation is told of it
 //! (`LifeShared::shops`) and staffs it. A new shop of the kind is a plan and a record, no code.
 
+use crate::house_settings;
+use eo_assets::material_record::Value;
+use eo_data::scoped::Here;
 use eo_kit::house_plans::HousePlan;
 use eo_render::enterable::{KitEntry, PlanPose};
 use eo_sim::cafe::{CafeRecord, Placing};
 use eo_sim::venues::VenueLayout;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicBool, Ordering};
+
+/// The live settings of a shop: how busy, how long people sit, open or shut.
+const RECORD: &str = "interior/shop";
 
 static ON: AtomicBool = AtomicBool::new(false);
 
@@ -17,6 +23,9 @@ pub fn set(on: bool) {
     ON.store(on, Ordering::Relaxed);
     eo_agents::motion::set_walk_in_shops(on);
     ask();
+    if on {
+        house_settings::drawn(RECORD);
+    }
 }
 
 pub fn on() -> bool {
@@ -71,6 +80,47 @@ pub fn venue(e: &KitEntry) -> Option<VenueLayout> {
     Some(r.layout(&e.id, id, &placing(plan, e.interior.plan_pose.as_ref()?)))
 }
 
+/// Runs each shop as the live settings have it now. `seen`: the settings' revision last read.
+pub fn follow_settings(venues: &mut eo_sim::venues::VenueRegistry, shops: &[VenueLayout], seen: &mut u64) {
+    let now = house_settings::revision();
+    if std::mem::replace(seen, now) == now {
+        return;
+    }
+    for s in shops {
+        let Some(own) = &s.cafe else { continue };
+        let Some(id) = venues.all().iter().position(|v| v.building_id == s.building_id) else { continue };
+        if let Some(v) = venues.get_mut(id as eo_sim::venues::VenueId) {
+            v.cafe = Some(edited(&s.building_id, own));
+        }
+    }
+}
+
+/// `own` with what the settings say of the shop in `building`.
+fn edited(building: &str, own: &Arc<CafeRecord>) -> Arc<CafeRecord> {
+    let (busy, sit, open) = house_settings::read(|s| {
+        let here = Here { building: Some(building), ..crate::scoped_settings::in_city(s) };
+        let get = |name: &str| s.resolve(&format!("{RECORD}.{name}"), &here, &Value::Own).ok().map(|got| got.value);
+        (house_settings::number(get("busy")), house_settings::number(get("sit_minutes")), house_settings::on(get("open")))
+    })
+    .unwrap_or_default();
+    if busy.is_none() && sit.is_none() && open.is_none() {
+        return own.clone();
+    }
+    let mut r = CafeRecord::clone(own);
+    if let Some(times) = busy {
+        r.busy.iter_mut().for_each(|b| *b = (*b * times).min(1.0));
+    }
+    if let Some(minutes) = sit {
+        r.sit_minutes = [minutes; 2];
+    }
+    match open {
+        Some(true) => r.hours = [0.0, 24.0],
+        Some(false) => r.hours = [24.0, 25.0], // no hour of the day
+        None => {}
+    }
+    Arc::new(r)
+}
+
 /// Where the record stands: its frame starts at the middle of the glass, on the inside of the front wall.
 fn placing(plan: &HousePlan, pose: &PlanPose) -> Placing {
     let origin = pose.to_world(0, [plan.front_width_m / 2.0, plan.exterior_wall_m, 0.0]);
@@ -82,6 +132,23 @@ fn placing(plan: &HousePlan, pose: &PlanPose) -> Placing {
 mod tests {
     use super::*;
     use eo_sim::venues::SmartSlotKind;
+
+    /// One shop's settings change that shop as it runs, and clearing them gives its record back.
+    #[test]
+    fn a_shops_settings_are_its_own() {
+        let own = Arc::new(records().iter().find(|r| r.0 == "cafe-01").unwrap().1.clone());
+        assert!(Arc::ptr_eq(&edited("a", &own), &own));
+        house_settings::test_edit(r#"{"building/a": {"interior/shop.busy": 0.5, "interior/shop.sit_minutes": 3, "interior/shop.open": false}, "world": {"interior/shop.busy": 4}}"#);
+        let (a, b) = (edited("a", &own), edited("b", &own));
+        for h in 0..24 {
+            assert!((a.busy[h] - own.busy[h] * 0.5).abs() < 1e-9);
+            assert!((b.busy[h] - (own.busy[h] * 4.0).min(1.0)).abs() < 1e-9);
+            assert!(!eo_data::places::PlaceKind::is_open_hours([a.hours[0] as f32, a.hours[1] as f32], h as f64));
+        }
+        assert_eq!((a.sit_minutes, b.sit_minutes, b.hours), ([3.0; 2], own.sit_minutes, own.hours));
+        house_settings::test_edit("{}");
+        assert!(Arc::ptr_eq(&edited("a", &own), &own));
+    }
 
     /// The people sit on the chairs that are drawn, facing the way each chair does, in a shop
     /// turned to any street and mirrored or not.

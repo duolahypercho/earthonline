@@ -133,6 +133,17 @@
         "open": {"value": null, "kind": "number", "bounds": [0, 1], "unit": "share", "scopes": ["object", "building", "city", "world"], "note": "How far the door stands open. It moves there when set; a hand may move it after."},
         "locked": {"value": null, "kind": "flag", "scopes": ["object", "building", "city", "world"], "note": "A locked door does not open by hand. Setting open still moves it."}
       }
+    },
+    {
+      "id": "interior/shop",
+      "master": "setting",
+      "source": "estimate: ranges are limits of the control; unset is the shop's own record (public/data/interiors)",
+      "note": "How a walk-in shop runs (--walk-in-shops, eo-app shops.rs). The building id is its record id, as the log line 'walk-in shop' names it. People already inside finish what they do.",
+      "params": {
+        "busy": {"value": null, "kind": "number", "bounds": [0, 4], "unit": "x", "scopes": ["building", "city", "world"], "note": "Times as many guests as the shop's record has for the hour; never more than it seats. Unset: 1."},
+        "sit_minutes": {"value": null, "kind": "number", "bounds": [0.5, 240], "unit": "min", "scopes": ["building", "city", "world"], "note": "How long a guest who sits down stays. Unset: the record's range."},
+        "open": {"value": null, "kind": "flag", "scopes": ["building", "city", "world"], "note": "Open or shut whatever the hour. Unset: the record's hours."}
+      }
     }
   ]
 }
