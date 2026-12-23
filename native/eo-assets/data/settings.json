@@ -4,6 +4,16 @@
   "about": "Live settings with scope (eo-data scoped.rs): each may be set in the running game for one thing, one asset or material, one place or the world, at the scopes it names. A record is one kind of thing anywhere on Earth. A null value leaves each thing its own. The code that draws a kind of thing reads its settings from here and marks its record drawn; nothing else needs editing to add one.",
   "records": [
     {
+      "id": "vegetation/canopy",
+      "master": "setting",
+      "source": "derived: eo-render far_canopy.rs, from the far trees' own list",
+      "note": "The tree-covered ground past the far plane (--far-canopy). Without the switch nothing reads these.",
+      "params": {
+        "shown": {"value": 1, "bounds": [0, 1], "unit": "0 or 1", "scopes": ["world"], "note": "1: the far terrain draws the mapped canopy. 0: its own guessed woods, as without the switch."},
+        "lift": {"value": 1.0, "bounds": [0, 1], "unit": "share", "scopes": ["world"], "note": "The share of the trees' mean height over the ground (heights averaged over open ground too) by which the far terrain's surface is raised. 1: as measured. 0: flat ground."}
+      }
+    },
+    {
       "id": "wall/weather",
       "master": "setting",
       "source": "derived: eo-kit appearance.rs, from the building's year, use, district and upkeep",

@@ -492,6 +492,7 @@ pub const NOT_REBUILT: &[(&str, &[&str])] = &[
     ("lawn_blades_passes.wgsl", &["the paged lawn shadow and velocity passes"]),
     // The regional renderer outlives the city's lab pipeline swaps.
     ("farshore.wgsl", REGION),
+    ("far_canopy.wgsl", REGION),
     ("virtual_texture.wgsl", REGION),
     ("planet/ground.wgsl", REGION),
     ("planet/ground_receiver.wgsl", REGION),

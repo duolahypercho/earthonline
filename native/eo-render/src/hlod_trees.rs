@@ -91,6 +91,15 @@ pub const SPECIES_IMPOSTOR: u32 = 32;
 pub const IMPOSTOR_SHIFT: u32 = 16;
 
 impl FarTree {
+    /// The crown seen from above as a disc: its radius and the tree's height (m), None where
+    /// nothing is drawn (a hidden record). A surveyed crown's measured ellipse by its area.
+    pub fn crown_disc(&self) -> Option<(f32, f32)> {
+        let ratio = if self.species & SURVEY_CROWN != 0 { ((self.seed >> 10) & 1023) as f32 / 1023.0 } else { 1.0 };
+        let radius = self.crown * ratio.sqrt();
+        (radius > 0.0 && self.height > 0.0).then_some((radius, self.height))
+    }
+
+
     /// (`--tree-impostors`) A tree drawn as form `layer`'s impostor at its foot `pos`, turned
     /// `yaw` (the props' sense), its model scaled by `scale`; `dims` the form's top and reach
     /// (m at scale 1, `impostor_bake::form_dims`); `jitter` the leaf pipeline's tint jitter
