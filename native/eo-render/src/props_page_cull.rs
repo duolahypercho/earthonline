@@ -360,6 +360,7 @@ impl crate::Renderer {
             "pages": cull.map(PageCull::pages),
             "grass_pages": self.groundcover.grass_page_counts(),
             "grove_pages": cull.map(PageCull::grove_pages),
+            "people_pages": self.agents.get().and_then(|a| a.page_cull_counts()),
         })
     }
 }
