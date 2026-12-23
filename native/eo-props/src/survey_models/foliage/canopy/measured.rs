@@ -4,18 +4,16 @@
 //! the inner share as fewer spray cards. Same shoots, wood rule and colour at
 //! each level, so the crown neither thins nor changes colour when they switch.
 //!
-//! `TABLE` is one row a survey model: [species row, blade length mm (0: unknown),
-//! scale x1000, leaf area index x100], from:
-//! - blade length: the middle of `leaf.lengthCm` in sf-tree-species-v1.json (its
-//!   cited floras); unknown or a compound leaf: the kind's `FALLBACK_CM`;
-//! - leaf area index: one-sided leaf area over the crown's ground circle, at the
-//!   median trunk diameter of the species' trees in the DataSF list
-//!   (sf-tree-sizes), by the leaf area equations of the USDA Urban Tree Database
-//!   (McPherson, van Doorn, Peper 2016, RDS-2016-0005 TS6, sha256 85829e05...;
-//!   PSW-GTR-253) and the crown equations of sf-tree-allometry.json. A species
-//!   without a record takes the one the allometry file would (same species in
-//!   the nearest region, its genus, its override, Pinus radiata for a conifer,
-//!   the NoCalC broadleaf median). London plane: NoCalC Platanus x acerifolia;
+//! `TABLE` (measured_table.rs, written by scripts/vegetation/
+//! build-measured-leaves.py, which holds the rules and every source) is one row
+//! a survey model: [species row, blade length mm (0: unknown), scale x1000,
+//! leaf area index x100]:
+//! - blade length: the middle of a published leaf (compound: leaflet) length.
+//!   Known for 95 of the 306 rows, 68 of them from the script's own list; the
+//!   other 211 use the kind's guess, `FALLBACK_CM`;
+//! - leaf area index: the median of the measured trees of the species near its
+//!   median San Francisco trunk (73 rows, at least 8 trees each), else the leaf
+//!   area and crown equations of the USDA Urban Tree Database (RDS-2016-0005);
 //! - scale: how much the instance enlarges the 6 m x 10 m model, (2 D/6 + H/10)/3.
 //!
 //! The model is built at 6 m across, so a model leaf is the species' length over
@@ -26,71 +24,9 @@
 use super::*;
 use crate::survey_models::leaf_shapes;
 
-#[rustfmt::skip]
-const TABLE: [[u16; 4]; 306] = [
-    [0, 165, 1467, 262], [1, 95, 740, 225], [2, 75, 1086, 166], [3, 55, 919, 148], [4, 135, 905, 192],
-    [5, 190, 958, 232], [6, 125, 1003, 269], [7, 60, 763, 240], [8, 115, 1036, 114], [9, 0, 921, 362],
-    [10, 55, 734, 234], [11, 0, 1311, 394], [12, 60, 973, 319], [13, 0, 1004, 361], [14, 0, 780, 196],
-    [15, 65, 847, 425], [17, 75, 1135, 251], [18, 45, 1586, 250], [19, 0, 803, 209], [20, 0, 2321, 343],
-    [21, 125, 1150, 348], [22, 0, 1846, 408], [24, 0, 727, 154], [25, 65, 881, 248], [26, 0, 865, 287],
-    [27, 55, 832, 359], [28, 115, 1095, 448], [29, 0, 715, 338], [30, 0, 832, 359], [31, 115, 962, 813],
-    [32, 110, 1395, 328], [33, 0, 839, 266], [34, 75, 696, 538], [35, 90, 811, 446], [38, 0, 1935, 445],
-    [39, 0, 1012, 234], [40, 90, 660, 192], [42, 75, 580, 274], [44, 0, 921, 362], [45, 0, 889, 207],
-    [46, 45, 869, 281], [47, 75, 698, 237], [48, 0, 542, 983], [49, 150, 1743, 199], [50, 0, 1004, 361],
-    [51, 0, 742, 322], [52, 0, 715, 963], [53, 0, 669, 289], [54, 0, 2481, 382], [55, 0, 1150, 348],
-    [57, 0, 891, 529], [59, 0, 1866, 261], [61, 0, 732, 344], [62, 0, 1004, 314], [63, 0, 698, 237],
-    [64, 0, 1372, 468], [65, 0, 936, 494], [67, 0, 768, 932], [68, 0, 1229, 876], [71, 0, 944, 259],
-    [72, 0, 1720, 273], [73, 0, 1653, 713], [74, 0, 1192, 389], [75, 0, 832, 359], [76, 0, 1743, 397],
-    [77, 0, 763, 240], [78, 0, 962, 314], [79, 0, 1051, 200], [81, 0, 1255, 218], [82, 0, 1004, 205],
-    [84, 0, 696, 269], [85, 0, 1068, 377], [86, 0, 1653, 428], [87, 0, 1028, 398], [88, 0, 883, 264],
-    [89, 0, 813, 559], [90, 0, 842, 137], [92, 0, 601, 201], [93, 0, 1082, 339], [94, 0, 869, 281],
-    [96, 0, 692, 225], [97, 0, 785, 214], [98, 0, 723, 202], [99, 0, 922, 217], [100, 0, 865, 716],
-    [101, 0, 921, 362], [102, 0, 580, 274], [103, 0, 783, 310], [104, 0, 1484, 243], [105, 0, 640, 345],
-    [106, 0, 640, 345], [108, 0, 1003, 269], [109, 0, 921, 362], [110, 0, 997, 417], [111, 0, 701, 520],
-    [112, 0, 979, 194], [113, 0, 922, 270], [114, 0, 1403, 314], [115, 0, 794, 260], [116, 0, 985, 284],
-    [117, 0, 897, 42], [118, 0, 715, 338], [119, 0, 880, 290], [120, 0, 660, 993], [121, 0, 875, 223],
-    [123, 0, 1173, 206], [124, 0, 814, 237], [125, 0, 635, 222], [128, 0, 2154, 417], [129, 0, 1495, 455],
-    [130, 0, 732, 344], [132, 0, 694, 213], [133, 0, 849, 449], [134, 0, 916, 317], [136, 0, 1132, 659],
-    [137, 0, 958, 232], [138, 0, 1160, 311], [140, 0, 1003, 184], [141, 0, 921, 362], [142, 0, 1150, 348],
-    [143, 0, 2224, 409], [145, 0, 621, 325], [146, 0, 603, 356], [147, 0, 1246, 530], [148, 0, 1179, 430],
-    [150, 0, 921, 362], [151, 0, 674, 247], [153, 0, 1458, 333], [154, 0, 1403, 314], [155, 0, 569, 145],
-    [156, 0, 1116, 482], [158, 0, 739, 146], [159, 0, 761, 961], [160, 0, 813, 259], [162, 0, 692, 225],
-    [163, 0, 1584, 190], [164, 0, 783, 351], [165, 0, 681, 152], [166, 0, 1294, 548], [167, 0, 856, 259],
-    [170, 0, 1307, 357], [171, 0, 1004, 361], [172, 0, 883, 264], [173, 0, 1277, 337], [174, 0, 950, 471],
-    [176, 0, 1066, 301], [177, 0, 921, 362], [180, 0, 621, 325], [182, 0, 612, 256], [183, 0, 1181, 704],
-    [185, 0, 1150, 348], [186, 0, 1215, 342], [187, 0, 977, 151], [188, 0, 921, 362], [192, 0, 832, 359],
-    [193, 0, 1048, 448], [195, 0, 692, 225], [196, 0, 1800, 764], [197, 0, 891, 529], [198, 0, 839, 614],
-    [199, 0, 1434, 523], [200, 0, 1279, 402], [203, 0, 1081, 353], [204, 0, 1777, 468], [205, 0, 902, 238],
-    [207, 0, 1375, 407], [208, 0, 1150, 348], [210, 0, 411, 393], [212, 0, 1523, 508], [213, 0, 1133, 368],
-    [214, 0, 917, 465], [215, 0, 732, 344], [216, 0, 1100, 262], [218, 0, 692, 225], [221, 0, 917, 465],
-    [223, 0, 1354, 368], [224, 0, 668, 140], [225, 0, 621, 325], [226, 0, 1316, 287], [227, 0, 1081, 353],
-    [229, 0, 1133, 184], [230, 0, 2430, 582], [231, 0, 732, 344], [232, 0, 1246, 339], [233, 0, 1192, 543],
-    [235, 0, 1335, 332], [241, 0, 497, 204], [243, 0, 1860, 242], [244, 0, 647, 319], [245, 0, 967, 501],
-    [246, 0, 1004, 361], [247, 0, 1172, 654], [248, 0, 849, 449], [250, 0, 693, 310], [251, 0, 1277, 337],
-    [252, 0, 1241, 742], [253, 0, 547, 63], [254, 0, 1935, 445], [255, 0, 2327, 358], [256, 0, 732, 344],
-    [258, 0, 1209, 237], [260, 0, 1502, 305], [261, 0, 338, 34], [262, 0, 1004, 361], [263, 0, 732, 344],
-    [264, 0, 2221, 323], [265, 0, 1450, 331], [266, 0, 732, 344], [267, 0, 621, 325], [268, 0, 866, 357],
-    [270, 0, 779, 66], [271, 0, 580, 274], [272, 0, 1236, 358], [273, 0, 719, 79], [274, 0, 2356, 395],
-    [275, 0, 453, 171], [276, 0, 1081, 353], [278, 0, 1585, 689], [279, 0, 2221, 356], [280, 0, 921, 362],
-    [282, 0, 1309, 474], [284, 0, 1366, 327], [287, 0, 603, 265], [288, 0, 1812, 768], [289, 0, 832, 359],
-    [291, 0, 1150, 348], [292, 0, 497, 301], [293, 0, 715, 963], [294, 0, 640, 345], [295, 0, 1636, 286],
-    [297, 0, 2291, 402], [299, 0, 1603, 282], [300, 0, 982, 284], [302, 0, 1116, 351], [303, 0, 732, 220],
-    [304, 0, 1465, 357], [308, 0, 917, 465], [310, 0, 732, 344], [311, 0, 1928, 480], [312, 0, 963, 362],
-    [313, 0, 1155, 268], [315, 0, 1090, 355], [317, 0, 1287, 240], [318, 0, 1179, 430], [320, 0, 497, 301],
-    [322, 0, 641, 77], [325, 0, 2600, 372], [327, 0, 679, 334], [328, 0, 668, 325], [329, 0, 2937, 276],
-    [330, 0, 542, 983], [331, 0, 795, 435], [332, 0, 1335, 332], [333, 0, 1811, 306], [335, 0, 1309, 474],
-    [336, 0, 1714, 377], [340, 0, 1603, 277], [341, 0, 1116, 516], [343, 0, 621, 325], [344, 0, 731, 590],
-    [345, 0, 694, 568], [348, 0, 497, 301], [349, 0, 832, 359], [350, 0, 832, 359], [351, 0, 1971, 288],
-    [352, 0, 2324, 398], [354, 0, 1732, 304], [357, 0, 476, 184], [360, 0, 621, 325], [361, 0, 1433, 462],
-    [362, 0, 510, 185], [366, 0, 1668, 292], [367, 0, 537, 208], [368, 0, 1636, 286], [370, 0, 1004, 361],
-    [371, 0, 382, 233], [372, 0, 382, 233], [373, 0, 1237, 357], [374, 0, 2992, 549], [376, 0, 1150, 313],
-    [377, 0, 497, 301], [378, 0, 1593, 282], [379, 0, 1260, 329], [380, 0, 526, 90], [383, 0, 832, 200],
-    [384, 0, 632, 9], [385, 0, 468, 128], [386, 0, 794, 294], [387, 0, 921, 362], [394, 0, 1081, 353],
-    [397, 0, 578, 74], [398, 0, 717, 270], [402, 0, 497, 301], [403, 0, 497, 301], [404, 0, 1150, 123],
-    [405, 0, 347, 332], [406, 0, 497, 301], [407, 0, 1119, 539], [411, 0, 737, 524], [412, 0, 1353, 138],
-    [413, 0, 1116, 482], [414, 0, 2081, 670], [415, 0, 510, 185], [418, 0, 497, 301], [419, 0, 1277, 337],
-    [420, 0, 1287, 245],
-];
+#[path = "measured_table.rs"]
+mod measured_table;
+use measured_table::TABLE;
 /// The index held to the range the city records mostly span.
 const LAI: (f32, f32) = (1.0, 6.0);
 /// Blade (a compound leaf: leaflet) length where the table has none, by
@@ -108,7 +44,10 @@ const SPRAY_BLADE: [f32; 15] = [0.058, 0.057, 0.044, 0.056, 0.049, 0.049, 0.046,
 const SPRAY_COVER: [f32; 15] = [0.362, 0.354, 0.341, 0.366, 0.372, 0.369, 0.364, 0.353, 0.279, 0.350, 0.346, 0.372, 0.294, 0.282, 0.345];
 /// The close tier's polygons at most (6 triangles each) and its inner cards.
 const CLOSE_POLYGONS: usize = 4500;
-const CLOSE_CARDS: usize = 360;
+const CLOSE_CARDS: usize = 720;
+/// The mean reach of a close shoot's tip past its centre, model metres
+/// (`close`: 0.22 plus up to 0.29).
+const TIP_REACH_M: f32 = 0.365;
 /// The share of the close crown's shoots, outermost first, that show single leaves.
 const OUTER: f32 = 0.7;
 /// Each distance's triangle cap (survey_models.rs), cards at least and at most,
@@ -120,8 +59,12 @@ const CARD_MAX_M: [f32; 3] = [2.2, 2.8, 3.4];
 /// at the far level two thirds of the 6 m crown, so it does not thin with distance.
 const CARD_FULL_M: [f32; 3] = [2.2, 2.8, 4.0];
 /// The close tier's inner cards stay small enough to read as sprays beside
-/// its single leaves. A large-leaved kind's printed blade is then under its own.
-const CLOSE_CARD_M: f32 = 1.2;
+/// its single leaves, each turned its own way about its stem: cards of twice
+/// this side showed as flat slabs across the crown. A large-leaved kind's
+/// printed blade is then under its own. Only a crown that needs more than
+/// `CLOSE_CARDS` of this side grows them, at most to `CLOSE_CARD_FULL_M`.
+const CLOSE_CARD_M: f32 = 0.6;
+const CLOSE_CARD_FULL_M: f32 = 1.2;
 
 /// The species' numbers in model space.
 #[derive(Clone, Copy)]
@@ -337,7 +280,14 @@ pub(in crate::survey_models) fn reduced(
     let mut cards = Vec::with_capacity(n);
     for (i, (s, pos)) in crown.sprigs.iter().zip(&tree.leaves).take(n).enumerate() {
         let s = sprig(s, pos, level);
-        let (base, dir) = lay(&s, sp.group, s.centre, len);
+        // Near and middle: out where the close crown's shoots carry their
+        // leaves, so the outline stays as ragged and the crown fills about as
+        // much of it (scripts/vegetation/measure-shade-factor.py). The far
+        // level's few cards are short of the area there is to hold.
+        let outward = unit(sub(s.centre, [0., 6.55, 0.]));
+        let reach = if level < 2 { TIP_REACH_M } else { 0. };
+        let at = add(s.centre, mul(unit(add(s.growth, mul(outward, 0.32))), reach));
+        let (base, dir) = lay(&s, sp.group, at, len);
         let root = attachment(&wood, base, s.parent);
         ensure!(
             root[1] >= 4.379 && root.iter().all(|x| x.is_finite()),
@@ -514,8 +464,10 @@ pub(super) fn close(
     if !baking && outer < order.len() {
         let inner = sp.area - count as f32 * one;
         if inner > 0. {
-            let (n, len) = cards_for(group, sp.blade, inner, (1, CLOSE_CARDS), CLOSE_CARD_M, CLOSE_CARD_M);
-            let rest = &order[outer..];
+            let (n, len) = cards_for(group, sp.blade, inner, (1, CLOSE_CARDS), CLOSE_CARD_M, CLOSE_CARD_FULL_M);
+            // Leaves too small to carry the outer crown polygon by polygon
+            // (the count at its cap): its sprays are cards too.
+            let rest = if count == CLOSE_POLYGONS { &order[..] } else { &order[outer..] };
             for k in 0..n {
                 let i = rest[k % rest.len()];
                 let (t, s) = (&twigs[i], &sprigs[i]);
@@ -527,7 +479,10 @@ pub(super) fn close(
                     add(mul(s.growth, 0.6), mul(s.out, 0.35)),
                     [2. * a - 1., b - 0.5 - down, 2. * variation(t.seed, 600 + k)[0] - 1.],
                 ));
-                card(mesh, group, at, dir, s.normal, s.out, len, shoot_color(tree, t.seed), true);
+                let turn = variation(t.seed, 800 + k)[0] * std::f32::consts::TAU;
+                let across = side(s.normal, dir);
+                let normal = add(mul(across, turn.cos()), mul(cross(dir, across), turn.sin()));
+                card(mesh, group, at, dir, normal, s.out, len, shoot_color(tree, t.seed), true);
             }
         }
     }
