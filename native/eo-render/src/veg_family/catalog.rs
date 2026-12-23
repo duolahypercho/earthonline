@@ -13,7 +13,7 @@ use crate::props_lib::{GpuPropMesh, GpuPropModel, PropLibrary, PropVertex};
 use crate::props_lib2::arbor_models::ARBOR_BASE;
 use crate::props_lib2::ground_plant_models::{GP_SLOTS, GROUND_PLANT_BASE};
 use crate::props_lib2::vegetation_models as vm;
-use crate::props_lib2::{BEDDING_BASE, OH_BASE, SURVEY_BASE, SWITCHBACK_PLANT_BASE, TREE_BASE, VERGE_LIFE_BASE, YARD_ITEM_BASE, yard_items};
+use crate::props_lib2::{BEDDING_BASE, CUT_TURF, MONKEYFLOWER_BASE, OH_BASE, SURVEY_BASE, SWITCHBACK_PLANT_BASE, TEA_TREE_BASE, TREE_BASE, VERGE_LIFE_BASE, WORN_TURF_BASE, YARD_ITEM_BASE, yard_items};
 use eo_landmarks::vegetation as veg;
 
 /// A placeable model.
@@ -77,10 +77,13 @@ fn kebab(s: &str) -> String {
 fn name_of(model: u32, trees: &[String]) -> (String, [f32; 3]) {
     const WHITE: [f32; 3] = [1.0; 3];
     let at = |names: &[&str], base: u32| model.checked_sub(base).and_then(|i| names.get(i as usize)).map(|n| (*n).to_owned());
-    let fallback = || {
-        let (family, first) = row_of(model).map_or(("surveyed", SURVEY_BASE), |r| (r.family.map_or("plant", VegFamily::name), r.first));
-        format!("{}-{}", slug(family), model - first + 1)
+    // (a family has several rows: the model's id keeps them apart)
+    let fallback = || match row_of(model).and_then(|r| r.family) {
+        Some(family) => format!("{}-{model}", slug(VegFamily::name(family))),
+        None => format!("surveyed-{}", model.saturating_sub(SURVEY_BASE) + 1),
     };
+    // a run of one kind's forms, numbered from 1
+    let run = |name: &str, base: u32, n: u32| (base..base + n).contains(&model).then(|| format!("{name}-{}", model - base + 1));
     let mut tint = WHITE;
     let name = if model == eo_props::Model::Tree as u32 {
         Some("card-tree".to_owned())
@@ -126,8 +129,15 @@ fn name_of(model: u32, trees: &[String]) -> (String, [f32; 3]) {
         let k = (model - ARBOR_BASE) as usize;
         let n = eo_props::arbor::VARIANTS;
         eo_props::arbor::TAXA.get(k / n).map(|t| format!("arbor-{}-{}", kebab(&format!("{t:?}")), k % n + 1))
+    } else if model == vm::V_LAWN {
+        Some("yard-lawn".to_owned())
+    } else if model == CUT_TURF {
+        Some("cut-turf".to_owned())
     } else {
-        None
+        run("worn-turf", WORN_TURF_BASE, 5)
+            .or_else(|| run("seep-monkeyflower", MONKEYFLOWER_BASE, 3))
+            .or_else(|| run("tea-tree-hedge", TEA_TREE_BASE, WORN_TURF_BASE - TEA_TREE_BASE))
+            .or_else(|| run("bedding", BEDDING_BASE, crate::props_lib2::HUMMINGBIRD - BEDDING_BASE))
     };
     (name.unwrap_or_else(fallback), tint)
 }
