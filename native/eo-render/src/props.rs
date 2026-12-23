@@ -3249,7 +3249,7 @@ impl PropsGpu {
         let data_bg = bind_data(&instances, &visible);
         // the same group with the pages' instance lists in the visible words' place
         let page_cull = page_bounds.map(|bounds| {
-            let cull = crate::props_page_cull::PageCull::new(d, &bounds, mesh_count, INSTANCE_CAPACITY);
+            let cull = crate::props_page_cull::PageCull::new(d, (&bounds.0, bounds.1), mesh_count, INSTANCE_CAPACITY);
             let bg = bind_data(&instances, &cull.visible);
             (cull, bg)
         });
@@ -4469,6 +4469,10 @@ impl PropsGpu {
     /// page's own lists. Only after `encode_page_cull` returned true.
     pub(crate) fn draw_page_shadow(&self, pass: &mut wgpu::RenderPass<'_>, slot: usize, view: usize, look: &LookGpu) {
         self.draw_shadow_lists(pass, 0, view, look, Some(slot as u64));
+    }
+
+    pub(crate) fn page_cull(&self) -> Option<&crate::props_page_cull::PageCull> {
+        self.page_cull.as_ref().map(|c| &c.0)
     }
 
     /// Make the lists of the pages in `pages` (bits by slot), after this frame's

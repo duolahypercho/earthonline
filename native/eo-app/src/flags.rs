@@ -191,6 +191,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     status["lazy_command_buffers"] = json!(eo_render::pipeline_threads::lazy_command_buffers());
     status["keep_sun_pages"] = renderer.keep_sun_pages_status();
     status["drop_replaced_light"] = renderer.drop_replaced_light_status();
+    status["posed_page_cull"] = renderer.posed_page_cull_status();
     status["keep_residency_set"] = json!(eo_render::pipeline_threads::keep_residency_set());
     status["merge_command_buffers"] = json!(eo_render::pipeline_threads::merge_command_buffers());
     status

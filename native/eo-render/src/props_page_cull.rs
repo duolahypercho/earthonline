@@ -1,9 +1,10 @@
 //! `--posed-page-cull` (off by default): each virtual sun page draws only the
-//! street trees that can reach it, not every prop caster of cascade 0
-//! (props_page_cull.wgsl). The picture is the same: a tree left out has no
-//! vertex on the page, by `pr_caster_reach` (props_caster_bound.wgsl). Every
-//! other prop is drawn into every page as before: only the street, palm,
-//! species and arbor tree models are bounded.
+//! trees and plants that can reach it, not every prop caster of cascade 0
+//! (props_page_cull.wgsl). The picture is the same: one left out has no vertex
+//! on the page, by its pose (crown shape, ground shear, lean, thinning) and
+//! `pr_caster_reach` (props_caster_bound.wgsl). Every other prop is drawn into
+//! every page as before: only the street, palm, species, arbor and vegetation
+//! models are bounded, and the fig's rigged meshes are not.
 //!
 //! Without the switch nothing is made. Lab toggle `posed_page_cull`, in a launch
 //! with the switch.
@@ -56,6 +57,12 @@ pub(crate) struct ModelBound {
 
 const CULLABLE: u32 = 1;
 const PALM: u32 = 2;
+const SHAPE: u32 = 4;
+const SHEAR: u32 = 8;
+const LEAN: u32 = 16;
+/// rigid_vegetation/draw.rs `MESH`, and the tags of the fig's wood and blade vertices.
+const REPEATED_MESH: u32 = 0x2000_0000;
+const FIG_TAGS: [u32; 2] = [0x5c00_0000, 0x5d00_0000];
 
 /// The shader's `PcParams`.
 #[repr(C)]
@@ -69,7 +76,7 @@ pub(crate) struct Params {
     pub meshes: u32,
     pub cap: u32,
     pub models: u32,
-    pub pad: u32,
+    pub repeats: u32,
 }
 
 /// props_caster_bound.wgsl `pr_caster_reach`: (horizontal, vertical) metres.
@@ -101,17 +108,43 @@ pub(crate) fn reach(wmax: f32, sy: f32, gain: f32, mode: u32, wind: [f32; 4], ws
 fn bounded_model(id: u32) -> bool {
     use crate::props_lib2 as lib2;
     let arbor = lib2::arbor_models::ARBOR_BASE..lib2::arbor_models::ARBOR_BASE + lib2::arbor_models::ARBOR_MODELS;
-    id == eo_props::Model::Tree as u32 || id == eo_props::Model::Palm as u32 || (lib2::TREE_BASE..lib2::OH_BASE).contains(&id) || arbor.contains(&id)
+    let veg = lib2::vegetation_models::VEG_BASE..lib2::vegetation_models::VEG_BASE + lib2::vegetation_models::COUNT;
+    id == eo_props::Model::Tree as u32 || id == eo_props::Model::Palm as u32 || (lib2::TREE_BASE..lib2::OH_BASE).contains(&id) || arbor.contains(&id) || veg.contains(&id)
 }
 
-/// Each model's box and sway over every vertex any of its levels draws.
-/// None where a mesh is repeated per instance (the fig), which the kernel
-/// does not know.
-pub(crate) fn model_bounds(lib: &PropLibrary) -> Option<Vec<ModelBound>> {
-    if lib.meshes.iter().any(|m| m.pad & 0x2000_0000 != 0) {
+/// What the instance may do to a model's points, and the largest factor its
+/// distance thinning grows it by (None: never thinned).
+fn pose(id: u32, shaped_crowns: bool) -> (u32, Option<f32>) {
+    use crate::props_lib2::vegetation_models as veg;
+    if !(veg::VEG_BASE..veg::VEG_BASE + veg::COUNT).contains(&id) {
+        return (0, None);
+    }
+    let tree = id < veg::VEG_BASE + veg::V_TREES;
+    let fork = (veg::V_FORK..veg::V_FORK + veg::V_FORKS).contains(&id);
+    let mut flags = 0;
+    if shaped_crowns && (tree || fork) {
+        flags |= SHAPE;
+    }
+    if tree {
+        flags |= LEAN;
+    } else if id < veg::V_FORK {
+        flags |= SHEAR;
+    }
+    let (from, _, grows) = veg::THIN[(id - veg::VEG_BASE) as usize];
+    (flags, (from > 0.0).then_some(grows.max(1.0)))
+}
+
+/// Each model's box and sway over every vertex any of its levels draws, and
+/// the repeats of the repeated streams. None where streams repeat by different
+/// counts, which the kernel could not tell apart.
+pub(crate) fn model_bounds(lib: &PropLibrary) -> Option<(Vec<ModelBound>, u32)> {
+    let mut repeats = lib.meshes.iter().filter(|m| m.pad & REPEATED_MESH != 0).map(|m| m.pad & 0xffff);
+    let repeat = repeats.next().unwrap_or(1).max(1);
+    if repeats.any(|r| r != repeat) {
         return None;
     }
-    Some(
+    let shaped_crowns = crate::park_tree_mesh::wind_forms();
+    Some((
         lib.models
             .iter()
             .enumerate()
@@ -131,7 +164,7 @@ pub(crate) fn model_bounds(lib: &PropLibrary) -> Option<Vec<ModelBound>> {
                             }
                             // the sway attribute; -1 - w is a survey card's bend, under -2 a bud word
                             let w = f32::from_bits(v.pad);
-                            known &= w >= -2.0;
+                            known &= w >= -2.0 && !FIG_TAGS.contains(&(v.pad & 0xff00_0000));
                             wmax = wmax.max(if w > -1.0 { w } else { -1.0 - w });
                         }
                     }
@@ -141,10 +174,16 @@ pub(crate) fn model_bounds(lib: &PropLibrary) -> Option<Vec<ModelBound>> {
                 }
                 // a palm's fronds sway by their place under weather wind (`pr_wind`)
                 let wmax = if palm { wmax.max(1.3) } else { wmax };
-                ModelBound { lo, wmax, hi, flags: CULLABLE | if palm { PALM } else { 0 } }
+                // thinning scales the whole instance by 0..=grows about its root
+                let (flags, grows) = pose(id as u32, shaped_crowns);
+                if let Some(grows) = grows {
+                    (lo, hi) = (lo.map(|v| (v * grows).min(0.0)), hi.map(|v| (v * grows).max(0.0)));
+                }
+                ModelBound { lo, wmax, hi, flags: CULLABLE | flags | if palm { PALM } else { 0 } }
             })
             .collect(),
-    )
+        repeat,
+    ))
 }
 
 pub(crate) fn source() -> String {
@@ -160,12 +199,21 @@ pub(crate) struct PageCull {
     pub visible: wgpu::Buffer,
     /// the frame's wind, as the props' shadow uniform has it.
     pub wind: std::sync::Mutex<Params>,
-    /// set when this frame's lists were made.
-    pub made: AtomicBool,
+    counts: wgpu::Buffer,
+    status: std::sync::Mutex<Status>,
 }
 
+/// The counters' read-back: per page (instances kept, left out) of a past frame.
+struct Status {
+    feedback: crate::bounds::Feedback<u64>,
+    frame: u64,
+    last: (u64, [u32; 16]),
+}
+
+const COUNT_BYTES: u64 = 64;
+
 impl PageCull {
-    pub fn new(device: &wgpu::Device, bounds: &[ModelBound], meshes: u32, cap: u32) -> Self {
+    pub fn new(device: &wgpu::Device, (bounds, repeats): (&[ModelBound], u32), meshes: u32, cap: u32) -> Self {
         use wgpu::util::DeviceExt;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("props_page_cull.wgsl"), source: wgpu::ShaderSource::Wgsl(source().into()) });
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("prop page cull"), layout: None, module: &module, entry_point: Some("pc_cull"), compilation_options: Default::default(), cache: None });
@@ -175,8 +223,10 @@ impl PageCull {
         let models = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("prop page cull models"), contents: bytemuck::cast_slice(bounds), usage: U::STORAGE });
         let cmds = buffer("prop page commands", PAGES * 2 * u64::from(meshes) * crate::DRAW_ARGS_BYTES, U::STORAGE | U::INDIRECT | U::COPY_DST | U::COPY_SRC);
         let visible = buffer("prop page visible", PAGES * u64::from(cap) * 4, U::STORAGE);
-        let wind = Params { meshes, cap, models: bounds.len() as u32, ..Default::default() };
-        Self { pipeline, params, models, cmds, visible, wind: std::sync::Mutex::new(wind), made: AtomicBool::new(false) }
+        let wind = Params { meshes, cap, models: bounds.len() as u32, repeats, ..Default::default() };
+        let counts = buffer("prop page cull counts", COUNT_BYTES, U::STORAGE | U::COPY_SRC | U::COPY_DST);
+        let status = Status { feedback: crate::bounds::Feedback::new(device, COUNT_BYTES), frame: 0, last: (0, [0; 16]) };
+        Self { pipeline, params, models, cmds, visible, wind: std::sync::Mutex::new(wind), counts, status: std::sync::Mutex::new(status) }
     }
 
     /// Make the lists of the pages in `pages` (bits by slot) from cascade 0's.
@@ -185,15 +235,45 @@ impl PageCull {
         let mut p = *self.wind.lock().unwrap();
         p.pages = pages;
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&p));
-        let resources = [&self.params, instances, visible, cmds, &self.models, views, &self.cmds, &self.visible];
+        let resources = [&self.params, instances, visible, cmds, &self.models, views, &self.cmds, &self.visible, &self.counts];
         let entries: Vec<_> = resources.iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect();
         let bg = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("prop page cull"), layout: &self.pipeline.get_bind_group_layout(0), entries: &entries });
         enc.clear_buffer(&self.cmds, 0, None);
-        let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("prop page cull"), timestamp_writes: None });
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &bg, &[]);
-        pass.dispatch_workgroups((p.meshes * 16).div_ceil(64), 1, 1);
-        self.made.store(true, Ordering::Relaxed);
+        enc.clear_buffer(&self.counts, 0, None);
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("prop page cull"), timestamp_writes: None });
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &bg, &[]);
+            pass.dispatch_workgroups((p.meshes * 16).div_ceil(64), 1, 1);
+        }
+        let mut s = self.status.lock().unwrap();
+        let Status { feedback, frame, last } = &mut *s;
+        feedback.collect(|f| *f, |f, words| {
+            if let Ok(words) = words[..16].try_into() {
+                *last = (f, words);
+            }
+        });
+        *frame += 1;
+        feedback.stamp(queue, *frame);
+        feedback.record(enc, *frame, &[(&self.counts, COUNT_BYTES, 0)], *frame);
+    }
+
+    /// The last read-back's counts: per page slot, instances kept and left out.
+    pub fn pages(&self) -> Vec<serde_json::Value> {
+        let words = self.status.lock().unwrap().last.1;
+        words.chunks(2).map(|p| serde_json::json!({"kept": p[0], "left_out": p[1]})).collect()
+    }
+}
+
+impl crate::Renderer {
+    /// The lab's status row.
+    pub fn posed_page_cull_status(&self) -> serde_json::Value {
+        let cull = self.props.get().and_then(|p| p.page_cull());
+        serde_json::json!({
+            "asked": asked(),
+            "active": on() && cull.is_some(),
+            "pages": cull.map(PageCull::pages),
+        })
     }
 }
 
