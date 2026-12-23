@@ -58,6 +58,7 @@ pub mod surface_ranges; // (SU1) the surface validator: drawn pavement albedos a
 pub mod cc0; // the CC0 scanned sets
 pub mod virtual_texture;
 pub mod city_bins; // (`--city-bins`)
+pub mod glass_runs; // (`--glass-by-material`)
 pub mod city_solid; // (`--city-depth-first`)
 pub mod rest_order; // (`--rest-far-last`)
 pub mod cc0_decals; // street wear decals
@@ -1111,6 +1112,8 @@ pub struct Renderer {
     city_solid: Option<city_solid::Pairs>,
     /// (`--city-bins`) the opaque city's faces, and a shader for each material on screen
     city_bins: Option<city_bins::CityBins>,
+    /// (`--glass-by-material`) the see-through city in the order of its table, plain glass with a shader of its own
+    glass_runs: Option<glass_runs::GlassRuns>,
     /// (`EO_LIVE_GAME=1`) the class recipe and the installed real-frame reload, if any.
     live_game: Option<live_game::LiveGame>,
     /// (the resident lab, `EO_LAB_DIR`) the city's class pipelines' builder, kept (lab.rs).
@@ -2631,6 +2634,20 @@ impl Renderer {
                 vertex_buf: &vertex_buf,
             })
         });
+        let glass_runs = blend_rt.as_ref().zip(blend_rt_pipeline.as_ref()).filter(|_| glass_runs::on() && n == 1 && ctx.compaction()).and_then(|((layout, strip), general)| {
+            glass_runs::GlassRuns::new(d, &glass_runs::Init {
+                recipe: city_recipe.clone(),
+                features: blend_features,
+                layout,
+                strip: *strip,
+                general,
+                materials: init.materials,
+                objects: &objects,
+                blend_first: init.blend_first_object,
+                draw_buf: &draw_buf,
+                counter_buf: &counter_buf,
+            })
+        });
         let live_game = live_game::enabled().then(|| live_game::LiveGame::new(city_recipe, init.materials));
         let mut renderer = Self {
             object_count,
@@ -2684,6 +2701,7 @@ impl Renderer {
             vt_counting,
             city_solid,
             city_bins,
+            glass_runs,
             live_game,
             lab_city,
             lab_traced: None,
@@ -3161,12 +3179,18 @@ impl Renderer {
         if let Some(limits) = &self.street_limits {
             limits.lock().unwrap().stage(offset, data.len());
         }
+        if let Some(g) = &self.glass_runs {
+            g.stage(offset, data.len());
+        }
         self.track_object_write(offset, data);
     }
 
     fn note_direct_object_write(&self, offset: u64, data: &[u8]) {
         if let Some(limits) = &self.street_limits {
             limits.lock().unwrap().write(offset, data);
+        }
+        if let Some(g) = &self.glass_runs {
+            g.write(offset, data);
         }
         self.track_object_write(offset, data);
     }
@@ -5182,6 +5206,15 @@ impl Renderer {
                 && self.cluster_draw.as_ref().is_none_or(|c| c.in_arena() && c.material_layout().is_some())
                 && lab::toggle_u32("city_skip", 0) == 0 && lab::toggle_bool("city_bins", true)
         }).and_then(|(b, bounds)| Some((b, bounds, b.begin(&self.queue, self.class_rt_pipelines.as_ref(), render_size)?)));
+        // (`--glass-by-material`) the traced glass by its panes' shaders; the cull's list while the
+        // plain one is built, and where its pipeline is another.
+        let glass_runs = self.glass_runs.as_ref().filter(|_| {
+            use_blend_rt && occlusion && fb.is_none() && self.city_probe.is_none() && rest_meas & 8 == 0
+                && early_tests::glass() == early_tests::glass_switch() && lab::toggle_bool("glass_by_material", true)
+        }).and_then(|g| {
+            let planes = (*self.last_frustum.lock().unwrap())?;
+            Some((g, g.begin(&self.queue, self.blend_rt_pipeline.as_ref(), &planes)?))
+        });
         let city_pass = |enc: &mut wgpu::CommandEncoder, late: bool, last: bool, part: CityPart, tsw: Option<(&wgpu::QuerySet, u32)>, replay: Option<(&reload::Targets, &reload::Version)>, control: Option<&ClassPipelines>| {
             // Reuse the real early/late lists and camera for private raster previews.
             // No second cull, simulation tick, temporal write or shared target.
@@ -5599,7 +5632,9 @@ impl Renderer {
                     (keys.for_draw(pipeline), writer.map(|p| keys.for_draw(p)))
                 } else { (pipeline, writer) };
                 pass.set_pipeline(writer.unwrap_or_else(|| preview.map_or(pipeline, |v| v.city(pipeline))));
-                if self.compact {
+                if let Some((g, frame)) = glass_runs.as_ref().filter(|_| replay.is_none() && std::ptr::eq(pipeline, active_blend)) {
+                    g.draw(&mut pass, active_blend, frame);
+                } else if self.compact {
                     // the emulation's list for the count word: opaque 0, transparent 1, late opaque 10,
                     // the classes' from CLASS_WORD (the bounded draws, which keep the classes together:
                     // early / only opaque, glass, late opaque).
@@ -5762,6 +5797,7 @@ impl Renderer {
                     pass.set_bind_group(0, &self.cull_bg, &[]);
                     pass.set_bind_group(1, hzb_bg, &[]);
                     pass.dispatch_workgroups(self.object_count.div_ceil(64), 1, 1);
+                    if let Some((g, frame)) = &glass_runs { g.place(pass, frame); }
                     if let Some(c) = &self.cluster_draw { c.encode(pass); }
                     if let Some(p) = self.props.get() {
                         p.cull_camera(pass, hzb_bg); // the camera view against this frame's pyramid
@@ -6111,6 +6147,8 @@ impl Renderer {
                     pass.set_bind_group(3, &g.bg, &[]); // (`--glass-reproject`) the panes' mirror-image distances
                 }
                 if rest_meas & 8 != 0 {
+                } else if let Some((g, frame)) = &glass_runs {
+                    g.draw(pass, active_blend, frame);
                 } else if self.compact {
                     draw_compacted(pass, fb.map(|m| m.city[2]).or_else(|| city_bounds.as_ref().map(|b| b[1])), self.main_lists.as_ref(), 1, &self.draw_buf, self.object_count as u64 * DRAW_ARGS_BYTES, &self.counter_buf, 4, self.object_count);
                 } else if let Some(fr) = &frame_ranges {
@@ -6454,7 +6492,11 @@ impl Renderer {
         self.look.set_post_hdr_override(None);
         if let Some(m) = samples { m.capture(enc, "display", output); }
         if city_view && let Some(c) = &self.counts {
-            let issued = self.main_lists.as_ref().zip(city_bounds.as_ref().map(|b| b.as_slice()));
+            let mut bounds = city_bounds;
+            if let (Some(b), Some((_, frame))) = (&mut bounds, &glass_runs) {
+                b[1] = frame.issued(); // (a pane in the list and in no call counts as an overflow)
+            }
+            let issued = self.main_lists.as_ref().zip(bounds.as_ref().map(|b| b.as_slice()));
             c.encode_copies_with_limits(enc, issued);
         }
         if let Some(vt) = self.cc0.active_vt() {

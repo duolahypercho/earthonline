@@ -13,7 +13,7 @@ use crate::{CityClasses, GpuContext, KitUpload, Renderer, RendererInit, landmark
 use glam::Vec3;
 use std::time::{Duration, Instant};
 
-const SIZE: (u32, u32) = (640, 360);
+pub(crate) const SIZE: (u32, u32) = (640, 360);
 
 const STREET: u32 = 1;
 const CUTOUT: u32 = 2;
@@ -44,15 +44,15 @@ fn materials() -> Vec<GpuMaterial> {
 }
 
 #[derive(Default)]
-struct City {
-    vertices: Vec<Vertex>,
-    indices: Vec<u32>,
-    objects: Vec<GpuObject>,
+pub(crate) struct City {
+    pub vertices: Vec<Vertex>,
+    pub indices: Vec<u32>,
+    pub objects: Vec<GpuObject>,
 }
 
 impl City {
     /// Boxes as one object, each with its own colour word, their faces with normals.
-    fn add(&mut self, kind: ObjectKind, material: u32, boxes: &[([f32; 3], [f32; 3], u32)]) -> &mut GpuObject {
+    pub(crate) fn add(&mut self, kind: ObjectKind, material: u32, boxes: &[([f32; 3], [f32; 3], u32)]) -> &mut GpuObject {
         let (base, first) = (self.vertices.len(), self.indices.len());
         let (mut min, mut max) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
         for &(a, b, color) in boxes {
@@ -154,7 +154,7 @@ fn read(ctx: &GpuContext, texture: &wgpu::Texture, aspect: wgpu::TextureAspect) 
 
 /// The depth, the HDR colour, then every attachment, `after` frames past a cut to `cam`:
 /// with one, what the last camera did not see is drawn late.
-fn frame(ctx: &GpuContext, r: &Renderer, cam: &Camera, after: u32) -> Vec<(Vec<u8>, usize)> {
+pub(crate) fn frame(ctx: &GpuContext, r: &Renderer, cam: &Camera, after: u32) -> Vec<(Vec<u8>, usize)> {
     let texture = |format, usage| ctx.device.create_texture(&wgpu::TextureDescriptor {
         label: None, size: wgpu::Extent3d { width: SIZE.0, height: SIZE.1, depth_or_array_layers: 1 },
         mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format, usage, view_formats: &[],
@@ -187,7 +187,7 @@ fn frame(ctx: &GpuContext, r: &Renderer, cam: &Camera, after: u32) -> Vec<(Vec<u
 }
 
 /// The scene's cube and its like follow the camera a face a frame, also to where a run cuts from.
-fn hold(r: &Renderer, on: bool) {
+pub(crate) fn hold(r: &Renderer, on: bool) {
     r.probe.set_frozen(on);
     r.probe_grid.set_frozen(on);
     r.ambient.set_frozen(on);

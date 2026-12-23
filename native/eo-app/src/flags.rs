@@ -166,6 +166,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
             "registered_interior_volumes":renderer.look.interior_volume_count()
         },
         "agents":agents,
+        "glass_by_material":renderer.glass_runs_status(),
         "nanite_pages":renderer.cluster_draw.as_ref().filter(|_| renderer.planet_scene().is_none())
             .map(|draw| crate::cluster_scene::page_status(&draw.stats()))
     })
@@ -219,6 +220,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--rest-far-last".into(), "--no-rest-far-last".into()));
     registered.insert(("--city-depth-first".into(), "--no-city-depth-first".into()));
     registered.insert(("--city-bins".into(), "--no-city-bins".into()));
+    registered.insert(("--glass-by-material".into(), "--no-glass-by-material".into()));
     registered.insert(("--local-ray-structures".into(), "--no-local-ray-structures".into()));
     registered.insert(("--refit-ray-bodies".into(), "--no-refit-ray-bodies".into()));
     registered.insert(("--order-ray-structures".into(), "--no-order-ray-structures".into()));

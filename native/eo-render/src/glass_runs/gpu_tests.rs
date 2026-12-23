@@ -1,0 +1,151 @@
+//! `--glass-by-material` against the cull's list: the commands, then the picture.
+use super::*;
+use crate::camera::Camera;
+use crate::city_bins::gpu_tests::{City, SIZE, frame, hold};
+use crate::look::ShaderFeatures;
+use crate::{GpuContext, Renderer, RendererInit, read_mapped};
+use glam::Vec3;
+use std::time::{Duration, Instant};
+
+const COLOUR: u32 = 0;
+const PANE: u32 = 1;
+const THIN: u32 = 2;
+const GLOW: u32 = 3;
+const SHEET: u32 = 4;
+
+fn materials() -> Vec<GpuMaterial> {
+    let pane = GpuMaterial { base: [0.5, 0.65, 0.7, 0.25], params: [0.08, 0.0, 0.0, 0.0], flags: HAS, ..GpuMaterial::vertex_colour() };
+    vec![
+        GpuMaterial::vertex_colour(),
+        pane,
+        GpuMaterial { flags: HAS | F_THIN_GLASS, thin_absorption: 0.12, ..pane },
+        GpuMaterial { emissive: [0.4, 0.2, 0.1, 0.0], ..pane },
+        GpuMaterial { base: [0.8, 0.3, 0.2, 0.5], params: [0.6, 0.0, 0.0, 0.0], flags: F_BLEND, ..pane },
+    ]
+}
+
+/// Walls, then 40 panes one behind the other and beside each other, plain ones between others.
+fn city() -> (City, u32) {
+    let mut c = City::default();
+    c.add(ObjectKind::Terrain, COLOUR, &[([-200.0, -1.0, -200.0], [200.0, 0.0, 200.0], 0xff80_8080)]);
+    for k in 0..6 {
+        let x = k as f32 * 2.2 - 6.0;
+        c.add(ObjectKind::Building, COLOUR, &[([x, 0.0, -30.0], [x + 1.6, 3.0 + k as f32, -29.0], 0xff40_60a0 + k * 0x0010_0803)]);
+    }
+    let first = c.objects.len() as u32;
+    for k in 0..40u32 {
+        let material = [PANE, PANE, THIN, GLOW, PANE, SHEET, PANE, PANE][k as usize % 8];
+        let kind = [ObjectKind::Model, ObjectKind::Landmark, ObjectKind::LandmarkNoShadow][k as usize % 3];
+        // farthest first and nearest first by turns, so the table's order is neither
+        let (z, x) = (-4.0 - (k * 7 % 40) as f32 * 0.55, (k % 5) as f32 * 1.1 - 3.2);
+        c.add(kind, material, &[([x, 0.2, z], [x + 2.4, 2.6, z + 0.02], 0xffd0_e0e0)]).kind |= BLEND_BIT;
+    }
+    (c, first)
+}
+
+fn words(ctx: &GpuContext, from: &wgpu::Buffer, offset: u64, bytes: u64) -> Vec<u32> {
+    let to = ctx.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: bytes, usage: Usage::MAP_READ | Usage::COPY_DST, mapped_at_creation: false });
+    let mut enc = ctx.device.create_command_encoder(&Default::default());
+    enc.copy_buffer_to_buffer(from, offset, &to, 0, bytes);
+    ctx.queue.submit([enc.finish()]);
+    bytemuck::pod_collect_to_vec(&read_mapped(ctx, &to).unwrap()[..])
+}
+
+fn set(on: bool) {
+    crate::lab::set_toggles(Some([("glass_by_material".to_string(), u32::from(on).to_string())].into()));
+}
+
+fn number(r: &Renderer, key: &str) -> u64 {
+    r.glass_runs_status()[key].as_u64().unwrap_or_else(|| panic!("{key}: {}", r.glass_runs_status()))
+}
+
+/// The list's commands by object, and each place's.
+fn commands(ctx: &GpuContext, r: &Renderer) -> (Vec<[u32; 5]>, Vec<[u32; 5]>, u32) {
+    let g = r.glass_runs.as_ref().unwrap();
+    let count = words(ctx, &r.counter_buf, 4, 4)[0];
+    let list = words(ctx, &r.draw_buf, u64::from(r.object_count) * DRAW_ARGS_BYTES, u64::from(count.max(1)) * DRAW_ARGS_BYTES);
+    let places = g.panes.lock().unwrap().places.len() as u64;
+    let own = words(ctx, &g.commands, 0, (places + 1) * DRAW_ARGS_BYTES);
+    let split = |w: &[u32]| w.chunks(5).map(|c| c.try_into().unwrap()).collect::<Vec<[u32; 5]>>();
+    let own = split(&own);
+    (split(&list)[..count as usize].to_vec(), own[1..].to_vec(), own[0][0])
+}
+
+/// How many colour values differ, and the farthest by the larger one's part.
+fn off(a: &[u8], b: &[u8]) -> (usize, f32) {
+    let value = |c: &[u8]| crate::ambient_bake::f16_value(u16::from_le_bytes([c[0], c[1]]));
+    a.chunks(2).zip(b.chunks(2)).filter(|(x, y)| x != y).fold((0, 0.0f32), |(n, most), (x, y)| {
+        let (x, y) = (value(x), value(y));
+        (n + 1, most.max((x - y).abs() / x.abs().max(y.abs()).max(1e-3)))
+    })
+}
+
+#[test]
+#[ignore = "builds the glass's shaders on a ray-query GPU; run it alone"]
+fn the_glass_by_material_draws_the_lists_picture_gpu() {
+    let Some(ctx) = crate::rt_scene::test_context() else { return };
+    let (c, first) = city();
+    let materials = materials();
+    crate::lab::keep_builders(true);
+    ASKED.set(Some(true));
+    let features = ShaderFeatures { glass_rt: true, rt_gi: true, rt_reflect: true, ..ShaderFeatures::NONE };
+    crate::rt_scene::with_test_ray_queries(|| look::with_shader_features(features, || {
+        let r = Renderer::from_init(&ctx, &RendererInit {
+            vertices: &c.vertices, indices: &c.indices, objects: &c.objects, extra_vertices: 0, extra_indices: 0,
+            materials: &materials, groups: &[], hlod_enter_m: 0.0, hlod_exit_m: 0.0, kit_layers: 1, kit_res: 1,
+            color_format: wgpu::TextureFormat::Rgba8UnormSrgb, sample_count: 1, multiplier: 1, debug_ids: false,
+            blend_first_object: first,
+        }).unwrap();
+        r.set_occlusion(true);
+        r.look.set_time_of_day(13.0);
+        let g = r.glass_runs.as_ref().expect("the renderer has no runs");
+        let view = |eye: [f32; 3], yaw, pitch| Camera::new(Vec3::from(eye), yaw, pitch, SIZE.0 as f32 / SIZE.1 as f32);
+        let views = [("along the panes", view([0.3, 1.6, 0.0], 0.0, 0.0)), ("across them", view([-7.0, 1.4, -9.0], -1.2, 0.0)), ("between them", view([0.3, 1.5, -12.0], 0.1, 0.0))];
+        set(true);
+        let start = Instant::now();
+        while g.plain().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(300) && !matches!(*g.plain.lock().unwrap(), Shader::Failed), "{}", r.glass_runs_status());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let own = g.plain().unwrap();
+        for (name, cam) in views {
+            frame(&ctx, &r, &cam, 8);
+            hold(&r, true);
+            frame(&ctx, &r, &cam, 8);
+            // the general shader in the plain one's place (the same bits if the order is the same), then the plain one
+            for (shader, pipeline) in [("general", &g.general), ("plain", &own)] {
+                *g.plain.lock().unwrap() = Shader::Built(pipeline.clone());
+                let mut runs = [vec![], vec![]];
+                let mut ordered = true;
+                for on in [false, true, true, false] {
+                    set(on);
+                    let before = number(&r, "frames");
+                    runs[usize::from(on)].push(frame(&ctx, &r, &cam, 8).swap_remove(1).0);
+                    assert_eq!(number(&r, "frames") > before, on, "{name}: the runs drew the glass, or did not, against the toggle");
+                    if on {
+                        let (list, own, lost) = commands(&ctx, &r);
+                        assert_eq!(lost, 0, "{name}: panes without a place");
+                        let mut wanted = vec![[0; 5]; own.len()];
+                        list.iter().for_each(|c| wanted[(c[4] - first) as usize] = *c);
+                        assert_eq!(own, wanted, "{name}: a command is not in its object's place");
+                    }
+                    ordered &= commands(&ctx, &r).0.windows(2).all(|w| w[0][4] < w[1][4]);
+                }
+                let s = r.glass_runs_status();
+                let [list, own] = &runs;
+                let repeats = [off(&list[0], &list[1]).0, off(&own[0], &own[1]).0];
+                let (n, most) = off(&list[0], &own[0]);
+                println!("{name}, {shader}: {n} values differ, by {most:.5} at most; between equal runs {repeats:?}; list in the table's order: {ordered}; {s}");
+                assert!(number(&r, "with_the_plain_shader") >= 10 && number(&r, "calls") > 3, "{s}");
+                if ordered {
+                    assert_eq!(repeats, [0; 2], "{name}");
+                    assert!(if shader == "general" { n == 0 } else { most < 0.02 && n < list[0].len() / 40 }, "{name}, {shader}: {n} values, {most}");
+                }
+            }
+            hold(&r, false);
+        }
+    }));
+    ASKED.set(None);
+    crate::lab::set_toggles(None);
+    crate::lab::keep_builders(false);
+}

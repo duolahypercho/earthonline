@@ -42,7 +42,7 @@ use wgpu::{BufferUsages as Usage, RenderPipeline, ShaderStages, TextureView};
 
 pub(crate) mod signature;
 #[cfg(test)]
-mod gpu_tests;
+pub(crate) mod gpu_tests;
 #[cfg(test)]
 mod tests;
 
