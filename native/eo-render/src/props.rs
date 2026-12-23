@@ -1307,7 +1307,9 @@ fn park_botanical_shader_flags_and_validation() {
 fn leaf_pbr_off_leaves_the_shaders_as_they_were() {
     let off = cull_source(None, false);
     assert!(!off.contains("PR_LP") && !off.contains("lp:") && !off.contains("pr_lp_view"));
-    let file = marker_select(crate::wgsl!("props_cull.wgsl"), "ti", false);
+    // the shared projection the cull begins with (`cull_source_with`), then the file
+    let (projection, _) = crate::wgsl!("cluster_geometry/nanite_pages/lod.wgsl").split_once("fn evaluate_lod(").unwrap();
+    let file = format!("{projection}\n{}", marker_select(crate::wgsl!("props_cull.wgsl"), "ti", false));
     let unmarked: String = file.lines().filter(|l| !l.contains("lp:")).map(|l| format!("{l}\n")).collect();
     // every line of the off text is the file's own, in order (the routed blocks only taken out)
     let mut it = unmarked.lines();
