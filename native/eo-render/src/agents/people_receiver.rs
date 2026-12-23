@@ -57,6 +57,8 @@ pub(super) struct Receiver {
     pub(super) pipe: wgpu::RenderPipeline,
     /// (`--agents-depth-first`) the depth of their solid part.
     pub(super) depth: Option<wgpu::RenderPipeline>,
+    /// (`--agent-shaders-by-kind`) the same compiled for the early ranges' bodies.
+    pub(super) by_kind: Option<super::by_kind::Pair>,
     pub(super) ranges: Arc<Ranges>,
     pub(super) submitted: std::sync::atomic::AtomicU32,
 }
@@ -197,7 +199,8 @@ fn material_samples(src: &mut String) -> anyhow::Result<()> {
 }
 
 impl Receiver {
-    pub(super) fn build(pipes: &AgentPipes, people: &str, generated: bool, ranges: &Arc<Ranges>) -> Option<Self> {
+    pub(super) fn build(pipes: &AgentPipes, people: &str, generated: bool, ranges: &Arc<Ranges>,
+        facts: Option<super::by_kind::Facts>) -> Option<Self> {
         let d = &pipes.device;
         let build = crate::pipeline_threads::checked(d, || {
             let shader = source(people, generated)?;
@@ -205,7 +208,9 @@ impl Receiver {
             let pipe = pipes.make_for_targets(&pipes.layout, &module, "agent-people-receiver",
                 "fs_rtg", false, &crate::rt_composite::receiver_targets());
             let depth = super::depth_first::wanted().then(|| pipes.make_solid_depth(&pipes.layout, &shader, "agent-people-receiver-depth"));
-            Ok(Self { pipe, depth, ranges: Arc::clone(ranges), submitted: 0.into() })
+            let by_kind = facts.and_then(|f| super::by_kind::people(&shader, f))
+                .and_then(|by| pipes.make_receiver_by_kind(&pipes.layout, &by, "agent-people-receiver"));
+            Ok(Self { pipe, depth, by_kind, ranges: Arc::clone(ranges), submitted: 0.into() })
         });
         match build {
             Ok(ready) => Some(ready),
