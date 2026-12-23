@@ -6,6 +6,7 @@
 //! shape 0 stands in its species' slot, the rest follow all the species. A
 //! placed tree takes the shape nearest its own size.
 
+use super::foliage::canopy::measured::{cover, longest_card};
 use super::*;
 
 const DATA: &[u8] = include_bytes!("../../data/survey-forms-v1.json.gz");
@@ -44,6 +45,18 @@ pub(super) struct Record {
     pub size: [u32; 4],
     pub tree: Growth,
     pub crown: foliage::Crown,
+}
+
+impl Record {
+    /// The shape with its stem set to the listed diameter.
+    fn fitted(self) -> Result<(Growth, foliage::Crown, Base)> {
+        let base = Base { row: self.tree.row, size: self.size };
+        let mut tree = self.tree;
+        let bark = EzData::get()?.bark;
+        let near = leaf_shapes::plain(|| tree.mesh(0, bark, bark, Some(&self.crown)))?;
+        Reshape::of(&near, base)?.fit_trunk(&mut tree);
+        Ok((tree, self.crown, base))
+    }
 }
 
 fn load() -> Result<Vec<Record>> {
@@ -137,14 +150,10 @@ pub(super) fn records(botanical: bool) -> Result<(Vec<Growth>, Vec<foliage::Crow
             }
             continue;
         }
-        let base = Base { row: r.tree.row, size: r.size };
-        let mut tree = r.tree;
-        let bark = EzData::get()?.bark;
-        let near = leaf_shapes::plain(|| tree.mesh(0, bark, bark, Some(&r.crown)))?;
-        Reshape::of(&near, base)?.fit_trunk(&mut tree);
+        let (tree, crown, base) = r.fitted()?;
         bases.push(Some(base));
         trees.push(tree);
-        crowns.push(r.crown);
+        crowns.push(crown);
     }
     Ok((trees, crowns, bases))
 }
@@ -267,6 +276,83 @@ struct Element {
     vertices: Vec<usize>,
     triangles: Vec<usize>,
     anchor: V,
+    /// A single leaf blade (atlas tile 15), not a card with a printed spray.
+    blade: bool,
+}
+
+/// The square metres `e` covers with leaf, its corners scaled by `by` (across, up).
+fn leaf_area(mesh: &EzMesh, e: &Element, group: usize, by: [f32; 2]) -> f32 {
+    let at = |t: usize, k: usize| {
+        let p = mesh.positions[mesh.indices[t * 3 + k] as usize];
+        [p[0] * by[0], p[1] * by[1], p[2] * by[0]]
+    };
+    let one = |&t: &usize| {
+        let n = cross(sub(at(t, 1), at(t, 0)), sub(at(t, 2), at(t, 0)));
+        0.5 * dot(n, n).sqrt()
+    };
+    e.triangles.iter().map(one).sum::<f32>() * cover(group, e.blade)
+}
+
+/// The kind of leaf a crown carries, read from its cards' atlas tile (a mesh
+/// of single blades alone needs none: every one covers the same share).
+fn kind_of(mesh: &EzMesh, elements: &[Element]) -> usize {
+    elements.iter().find(|e| !e.blade).map_or(0, |e| {
+        let n = e.vertices.len() as f32;
+        let [u, v] = e.vertices.iter().fold([0f32; 2], |s, &i| [s[0] + mesh.uvs[i][0] / n, s[1] + mesh.uvs[i][1] / n]);
+        (3 - ((v * 4.) as usize).min(3)) * 4 + ((u * 4.) as usize).min(3)
+    })
+}
+
+/// How many cards and single blades a crown gets for each one built, and how
+/// much larger each stands, as [cards, blades], within `room` triangles.
+///
+/// A blade is as long as its species' whatever happens. A crown that needs more
+/// than fits grows its cards, to `longest` at most; then single blades give way
+/// to cards of the same leaf area, which take fewer triangles; only then does
+/// it hold less leaf. A small shape's cards that pass `longest` are made smaller
+/// and more. A mesh of blades alone (the far picture's source) can only grow them.
+fn share_out(mesh: &EzMesh, m: Measured, elements: &[Element], room: usize, longest: f32) -> ([f32; 2], [f32; 2]) {
+    let group = kind_of(mesh, elements);
+    // number, triangles and leaf area of the cards, then of the blades
+    let (mut n, mut tris, mut area) = ([0usize; 2], [0usize; 2], [0f32; 2]);
+    for e in elements {
+        let k = e.blade as usize;
+        n[k] += 1;
+        tris[k] += e.triangles.len();
+        area[k] += leaf_area(mesh, e, group, m.keep);
+    }
+    let room = room as f32;
+    let [cards, blades] = tris.map(|t| t as f32);
+    let fewest = |k: usize| if n[k] == 0 { 0. } else { 1. / n[k] as f32 };
+    let mut number = [m.share.max(fewest(0)), m.share.max(fewest(1))];
+    let mut grown = [1f32; 2];
+    if n[0] == 0 {
+        number[1] = number[1].min(room / blades).max(fewest(1));
+        grown[1] = (m.share / number[1]).sqrt().max(1.);
+    } else {
+        let side = (area[0] / (n[0] as f32 * cover(group, false))).sqrt();
+        let most = longest / side;
+        let spare = room - m.share * blades;
+        let wanted = if spare > 0. { (m.share * cards / spare).sqrt() } else { f32::MAX };
+        grown[0] = wanted.max(1.).min(most);
+        let size = grown[0] * grown[0];
+        number[0] = m.share / size;
+        if number[0] * cards + number[1] * blades > room {
+            // triangles for a square metre of leaf, as cards and as blades
+            let as_cards = cards / (area[0] * size);
+            let total = m.share * (area[0] + area[1]);
+            let saved = blades - area[1] * as_cards;
+            number[1] = if saved > 0. { ((room - total * as_cards) / saved).clamp(0., m.share) } else { m.share };
+            number[0] = ((total - number[1] * area[1]) / (area[0] * size)).min((room - number[1] * blades) / cards).max(0.);
+        }
+    }
+    // the whole numbers each list gives may pass the cap by an element or two
+    let drawn = |x: [f32; 2]| (0..2).map(|k| if n[k] == 0 { 0 } else { (n[k] as f32 * x[k]) as usize * tris[k].div_ceil(n[k]) }).sum::<usize>();
+    while drawn(number) as f32 > room && number[0].max(number[1]) > 0. {
+        let k = if number[0] > 0. { 0 } else { 1 };
+        number[k] = (number[k] - 1. / n[k] as f32).max(0.);
+    }
+    (number, grown)
 }
 
 /// The leaf cards and blades of a mesh, in the order they were built.
@@ -289,7 +375,7 @@ fn elements(mesh: &EzMesh) -> Vec<Element> {
     let mut at = std::collections::BTreeMap::<usize, Element>::new();
     for v in (0..mesh.positions.len()).filter(|&v| mesh.part[v] != 0) {
         let r = root(&mut of, v);
-        at.entry(r).or_insert_with(|| Element { vertices: vec![], triangles: vec![], anchor: [0.; 3] }).vertices.push(v);
+        at.entry(r).or_insert_with(|| Element { vertices: vec![], triangles: vec![], anchor: [0.; 3], blade: false }).vertices.push(v);
     }
     for (k, t) in mesh.indices.chunks_exact(3).enumerate().filter(|(_, t)| leaf(t)) {
         if let Some(e) = at.get_mut(&root(&mut of, t[0] as usize)) {
@@ -302,7 +388,8 @@ fn elements(mesh: &EzMesh) -> Vec<Element> {
             let uv = mesh.uvs[first];
             // A blade (atlas tile 15) starts at its own base; a card's stem is
             // the middle of its first row.
-            e.anchor = if uv[0] >= 0.75 && uv[1] <= 0.25 || e.vertices.len() < 2 {
+            e.blade = uv[0] >= 0.75 && uv[1] <= 0.25;
+            e.anchor = if e.blade || e.vertices.len() < 2 {
                 mesh.positions[first]
             } else {
                 mul(add(mesh.positions[first], mesh.positions[e.vertices[1]]), 0.5)
@@ -415,8 +502,7 @@ impl Reshape {
     }
 
     /// Each measured card or blade keeps its own size about its mapped stem;
-    /// their number follows the crown's circle, within the level's cap. Where
-    /// the cap leaves too few, those left are enlarged to hold the area.
+    /// their number follows the crown's circle, within the level's cap (`share_out`).
     fn place(&self, mesh: &mut EzMesh, m: Measured, elements: &[Element]) {
         if elements.is_empty() {
             return;
@@ -426,14 +512,9 @@ impl Reshape {
         let wood_indices = mesh.user.wood_triangles as usize * 3;
         let cap = CAPS.into_iter().find(|&c| c >= mesh.triangles()).unwrap_or(mesh.triangles());
         let room = cap.saturating_sub(mesh.user.wood_triangles as usize);
+        let (number, grown) = share_out(mesh, m, elements, room, longest_card(cap));
         let copies = |share: f32, i: usize| ((i + 1) as f32 * share) as usize - (i as f32 * share) as usize;
-        let drawn = |share: f32| elements.iter().enumerate().map(|(i, e)| copies(share, i) * e.triangles.len()).sum::<usize>();
-        let mut share = m.share.max(1. / elements.len() as f32);
-        while drawn(share) > room && share > 1. / elements.len() as f32 {
-            share *= 0.98 * (room as f32 / drawn(share) as f32).min(1.);
-        }
-        let grow = (m.share / share).sqrt().max(1.);
-        let keep = [m.keep[0] * grow, m.keep[1] * grow];
+        let mut built = [0usize; 2];
         let mut out = EzMesh { user: mesh.user, ..EzMesh::default() };
         out.positions = mesh.positions[..wood].to_vec();
         out.normals = mesh.normals[..wood].to_vec();
@@ -442,9 +523,12 @@ impl Reshape {
         out.part = mesh.part[..wood].to_vec();
         out.indices = mesh.indices[..wood_indices].to_vec();
         let limit = WIDTH * 0.5;
-        for (i, e) in elements.iter().enumerate() {
+        for e in elements {
             let anchor = self.map(e.anchor);
-            for copy in 0..copies(share, i) {
+            let kind = e.blade as usize;
+            let keep = m.keep.map(|k| k * grown[kind]);
+            built[kind] += 1;
+            for copy in 0..copies(number[kind], built[kind] - 1) {
                 let (sin, cos) = (GOLDEN * copy as f32).sin_cos();
                 let turn = |[x, y, z]: V| [x * cos - z * sin, y, x * sin + z * cos];
                 let mut at: Vec<V> = e
@@ -740,6 +824,53 @@ mod tests {
         assert_eq!(source_hash(), keys[0]);
     }
 
+    /// For work on the shapes: `EO_FORMS_TRIAL=<file>`, a json.gz as
+    /// build-survey-forms.py writes it (any records of it), and `EO_FORMS_OUT=<dir>`.
+    /// Writes each record's close, near and middle mesh as the game builds them with
+    /// `--tree-forms` and `--measured-leaves`, `<row>-<shape>.bin`, in
+    /// measured_tests.rs's layout, and its sizes beside it. Without the two it does nothing.
+    #[test]
+    fn a_trial_file_of_shapes_is_cooked_for_preview() -> Result<()> {
+        let (Some(file), Some(out)) = (std::env::var_os("EO_FORMS_TRIAL"), std::env::var_os("EO_FORMS_OUT")) else {
+            println!("SKIP: no EO_FORMS_TRIAL and EO_FORMS_OUT");
+            return Ok(());
+        };
+        use crate::survey_models::{configure, set_leaf_geometry, set_natural_leaves};
+        configure(true, true);
+        set_natural_leaves(true);
+        set_leaf_geometry(true);
+        leaf_shapes::set(true);
+        leaf_shapes::set_measured(true);
+        set(true);
+        let out = std::path::PathBuf::from(out);
+        let bark = EzData::get()?.bark;
+        let records: Vec<Record> = serde_json::from_reader(flate2::read::GzDecoder::new(std::fs::File::open(file)?))?;
+        for r in records {
+            let shape = r.shape;
+            let (tree, crown, base) = r.fitted()?;
+            let near = leaf_shapes::plain(|| tree.mesh(0, bark, bark, Some(&crown)))?;
+            let reshape = Reshape::of(&near, base)?;
+            let (mut bytes, mut triangles) = (Vec::new(), Vec::new());
+            for level in [3, 0, 1] {
+                let mut m = tree.mesh_with_detail(level % 3, bark, bark, Some(&crown), level == 3)?;
+                reshape.apply(&mut m);
+                triangles.push(m.triangles());
+                for n in [m.positions.len() as u32, m.indices.len() as u32, m.user.wood_triangles] {
+                    bytes.extend(n.to_le_bytes());
+                }
+                for ((p, c), uv) in m.positions.iter().zip(&m.colors).zip(&m.uvs) {
+                    bytes.extend(p.iter().chain(c).chain(uv).flat_map(|v| v.to_le_bytes()));
+                }
+                bytes.extend(m.indices.iter().flat_map(|i| i.to_le_bytes()));
+            }
+            let name = format!("{}-{shape}", base.row);
+            std::fs::write(out.join(format!("{name}.bin")), bytes)?;
+            let about = serde_json::json!({"key": tree.key, "size": base.size, "triangles": triangles});
+            std::fs::write(out.join(format!("{name}.json")), about.to_string())?;
+        }
+        Ok(())
+    }
+
     /// The measured-leaves checks over the tree-forms shapes: placed at its own
     /// size each keeps its blades' length and its crown circle's leaf area.
     /// Sets the process's switches, so it runs in a private test process.
@@ -765,20 +896,18 @@ mod tests {
         let ez = EzData::get().unwrap();
         let (trees, crowns, bases) = records(false).unwrap();
         assert!(manifest().unwrap().rows.iter().all(|&r| measured_scale(r).is_some()), "rows of the measured table");
-        // one-sided area and summed blade length, cards and blades apart
+        // one-sided leaf area (the polygons' leaf share) and mean blade length, cards and blades apart
         let measure = |m: &EzMesh, sx: f32, sy: f32| {
             let (mut area, mut blade) = ([0f32; 2], (0f32, 0usize));
-            for e in elements(m) {
-                let is_blade = m.uvs[e.vertices[0]][0] >= 0.75 && m.uvs[e.vertices[0]][1] <= 0.25;
+            let all = elements(m);
+            let group = kind_of(m, &all);
+            for e in all {
+                let is_blade = e.blade;
                 let at = |v: usize| {
                     let p = m.positions[v];
                     [p[0] * sx, p[1] * sy, p[2] * sx]
                 };
-                for &t in &e.triangles {
-                    let [a, b, c] = [0, 1, 2].map(|k| at(m.indices[t * 3 + k] as usize));
-                    let n = cross(sub(b, a), sub(c, a));
-                    area[is_blade as usize] += 0.5 * dot(n, n).sqrt();
-                }
+                area[is_blade as usize] += leaf_area(m, &e, group, [sx, sy]);
                 if is_blade && e.vertices.len() == 7 {
                     let axis = sub(at(e.vertices[3]), at(e.vertices[0]));
                     blade = (blade.0 + dot(axis, axis).sqrt(), blade.1 + 1);

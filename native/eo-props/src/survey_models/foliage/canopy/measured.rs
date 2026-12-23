@@ -201,6 +201,16 @@ fn surface(positions: &[V], indices: &[u32]) -> f32 {
         .sum()
 }
 
+/// The leaf share of a card's or a single blade's polygon, by kind.
+pub(in crate::survey_models) fn cover(group: usize, blade: bool) -> f32 {
+    if blade { CANVAS_COVER[group.min(14)] } else { SPRAY_COVER[group.min(14)] }
+}
+
+/// The longest side a card may have in a mesh of at most `cap` triangles.
+pub(in crate::survey_models) fn longest_card(cap: usize) -> f32 {
+    CAP.iter().position(|&c| c == cap).map_or(CLOSE_CARD_FULL_M, |level| CARD_FULL_M[level])
+}
+
 /// Cards' count and side for `area` square metres of leaf: the species' true
 /// printed blade where the counts allow, else the nearest size that keeps the area.
 fn cards_for(group: u8, blade: f32, area: f32, (low, high): (usize, usize), longest: f32, full: f32) -> (usize, f32) {
