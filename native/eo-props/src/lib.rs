@@ -32,6 +32,7 @@ pub mod arbor_attach;
 pub mod basins; // street tree basins (`--tree-basins`)
 pub mod boats; // moored boats at the floating docks' berths (eo-app `--no-boats`)
 pub mod clearance;
+pub mod crown_light; // (`--leaf-light`) the sky and ground a leaf in a crown still sees
 pub mod data;
 pub mod embarcadero_props; // Embarcadero teal double-globe lamps, Ferry café patios, circular grates & plaza exclusion
 pub mod fillmore_geary_props; // Fillmore St Bridge & Geary Blvd native DataSF trees, grates, SFMTA meters, bike racks, L4 lamps & catenary
@@ -1689,6 +1690,9 @@ impl PropsWorld {
         if halo > 0.0 {
             ground_plants::spacing::separate(&mut out, halo);
             out.retain(|p| p.pos[0] >= x0 && p.pos[0] < x1 && p.pos[2] >= z0 && p.pos[2] < z1);
+        }
+        if ground_plants::on(ground_plants::AREAS) {
+            ground_plants::areas::plant(self, [x0, z0, x1, z1], &mut out);
         }
         out
     }

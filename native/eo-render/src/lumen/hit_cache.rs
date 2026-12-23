@@ -10,7 +10,7 @@ use super::speed::Experiment;
 use super::waves::{self, Shared, block_end, buffer, layout, once};
 use crate::rt_waves::{Counts, split_query, swap};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use wgpu::util::DeviceExt;
 
 const SLOTS: u32 = 28;
@@ -21,10 +21,18 @@ const TAGS: u32 = 32;
 const CLAIMS: u32 = 33;
 const USED: u32 = 34;
 /// `LH_CELLS` and `LH_SWEEPS`.
-const CELL_COUNT: u32 = 524_288;
+const CELL_COUNT: u32 = 2_097_152;
 const SWEEPS: u32 = 16;
 
 // ---- the kernels' text ----
+
+/// A kernel's name, layout, entry and source.
+pub(crate) type Kernel = (&'static str, usize, &'static str, String);
+/// The layout of the kernels that place rays, and that of the kernels that
+/// light and finish them, which may not bind the arguments of their own
+/// dispatch.
+pub(crate) const PLACE: usize = 0;
+pub(crate) const SHADE: usize = 1;
 
 /// Where a shade kernel begins to gather a ray's light.
 const LIGHT: &str = "    var l = vec3<f32>(0.0);\n";
@@ -35,9 +43,14 @@ const LIT: &str = "    if (need_hw) {\n        let h = ";
 /// The hit's whole light is in `l` before this. With `--enclosed-light` the
 /// rays that leave a room follow in an `else`.
 const HIT_LIT: &str = "            open = 0.0;\n        }";
+/// What the world cache sends to a hit, and the sky that a hit takes where it
+/// sends nothing. The cells hold the first with its coverage already in it, so
+/// they do without the second, which play's launch does not have either.
+const BOUNCE: &str = "let rc_mb = rc_sample_irradiance(rc_hit_p, h.n, -d);";
+const NO_SKY: &str = "let hit_sky_eff = 0.0;";
 
 /// A part of hit_cache.wgsl. The unnamed one is in every module.
-fn part(name: &str) -> &'static str {
+pub(crate) fn part(name: &str) -> &'static str {
     let text = crate::wgsl!("hit_cache.wgsl");
     let from = if name.is_empty() {
         text
@@ -90,6 +103,10 @@ fn lh_find_rays(@builtin(workgroup_id) lp_group: vec3<u32>, @builtin(local_invoc
     sweeps: true,
 };
 
+/// (`--lumen-adaptive-probes`) the probes' kernels again, under their own name.
+/// The uniform probes already swept the cells this frame.
+pub(crate) static ADAPTIVE_PROBES: Rays = Rays { name: "lumen-adaptive", sweeps: false, ..PROBES };
+
 pub(crate) static RECEIVERS: Rays = Rays {
     name: "lumen-list",
     at: "lp_item",
@@ -126,7 +143,7 @@ impl Rays {
         s.truncate(header + s[header..].find(LIGHT).expect("a ray's light"));
         s.push_str(&format!("    lh_find({0}, o, lp_rays[{0}].dir.xyz);\n}}\n", self.at));
         #[allow(unused_mut)]
-        let mut s = self.module(s, &tail, &["", "place", self.pick]);
+        let mut s = self.module(s, &tail, &["", "gather", "place", "find", self.pick]);
         #[cfg(test)]
         if test_mode() == Some(TestMode::AllInFull) {
             swap(&mut s, "    // lh:all-in-full\n", "    if (true) { return; }\n");
@@ -159,9 +176,12 @@ fn lh_light_rays(@builtin(global_invocation_id) lh_item: vec3<u32>) {{
             s.replace_range(from..to, "let h = lh_missed(rt.fwd.w)");
         } else {
             swap(&mut s, HIT_LIT, &format!("            lh_learn({}, h, l);\n{HIT_LIT}", self.at));
+            if s.contains(NO_SKY) {
+                swap(&mut s, BOUNCE, &format!("let rc_mb = lh_bounce({}, rc_hit_p, h.n, -d);", self.at));
+            }
         }
         s.push_str(&format!("    lh_keep({}, l, open, lf_hit);\n{}}}\n", self.at, self.close));
-        self.module(s, &tail, &["", "light"])
+        self.module(s, &tail, &["", "gather", "light"])
     }
 
     /// The waves' shade kernel with each ray's light looked up.
@@ -185,24 +205,24 @@ fn lh_light_rays(@builtin(global_invocation_id) lh_item: vec3<u32>) {{
         s
     }
 
-    /// Each kernel's name, layout, entry and source, in the order they run.
-    pub(crate) fn kernels(&self, source: &str) -> Vec<(&'static str, usize, &'static str, String)> {
+    /// In the order they run, but for the sweep, which is last.
+    pub(crate) fn kernels(&self, source: &str) -> Vec<Kernel> {
         let find = self.find(source);
         let mut all = vec![
-            ("find", 0, "lh_find_rays", find.clone()),
-            ("pick", 0, "lh_pick_rays", find.clone()),
-            ("light", 1, "lh_light_rays", self.light(source, false)),
-            ("miss", 1, "lh_light_rays", self.light(source, true)),
-            ("finish", 1, self.shade.1, self.finish(source)),
+            ("find", PLACE, "lh_find_rays", find.clone()),
+            ("pick", PLACE, "lh_pick_rays", find.clone()),
+            ("light", SHADE, "lh_light_rays", self.light(source, false)),
+            ("miss", SHADE, "lh_light_rays", self.light(source, true)),
+            ("finish", SHADE, self.shade.1, self.finish(source)),
         ];
-        if self.sweeps { all.push(("sweep", 0, "lh_sweep", find)); }
+        if self.sweeps { all.push(("sweep", PLACE, "lh_sweep", find)); }
         all
     }
 }
 
 // ---- pipelines and buffers ----
 
-/// The cells, which both sets of rays fill and read.
+/// The cells, which every set of rays fills and reads.
 pub(crate) struct Cells {
     experiment: Experiment,
     tags: wgpu::Buffer,
@@ -211,6 +231,8 @@ pub(crate) struct Cells {
     cells: wgpu::Buffer,
     /// The last frame that used them.
     last: AtomicU32,
+    /// Whether `begin` is encoded and no later pass asked yet.
+    begun: AtomicBool,
 }
 
 impl Cells {
@@ -230,8 +252,9 @@ impl Cells {
             tags: words("Lumen hit cell tags", 4),
             claims: words("Lumen hit cell claims", 4),
             used: words("Lumen hit cell use", 4),
-            cells: words("Lumen hit cells", 16),
+            cells: words("Lumen hit cells", 32),
             last: AtomicU32::new(0),
+            begun: AtomicBool::new(false),
         }))
     }
 
@@ -245,6 +268,13 @@ impl Cells {
             enc.clear_buffer(&self.tags, 0, None);
             enc.clear_buffer(&self.cells, 0, None);
         }
+        self.begun.store(true, Ordering::Relaxed);
+    }
+
+    /// The frame that `begin` was encoded for, once: a pass after the gather
+    /// that also uses the cells asks here.
+    pub(crate) fn begun(&self) -> Option<u32> {
+        self.begun.swap(false, Ordering::Relaxed).then(|| self.last.load(Ordering::Relaxed))
     }
 }
 
@@ -252,12 +282,9 @@ impl Cells {
 pub(crate) struct Kernels {
     name: &'static str,
     cells: Arc<Cells>,
-    /// Of the kernels that place rays, and of those that light and finish
-    /// them, which may not bind the arguments of their own dispatch.
     layouts: [wgpu::BindGroupLayout; 2],
-    /// Find, pick, light, miss, finish.
-    pipelines: [wgpu::ComputePipeline; 5],
-    sweep: Option<wgpu::ComputePipeline>,
+    /// Each with its layout.
+    pipelines: Vec<(usize, wgpu::ComputePipeline)>,
 }
 
 /// A set's own buffers.
@@ -272,6 +299,9 @@ pub(crate) struct Targets {
 }
 
 impl Targets {
+    /// The groups over the listed hits, and 12 bytes on over the misses.
+    pub(crate) fn groups(&self) -> &wgpu::Buffer { &self.groups }
+
     /// Encode before the pass of `Kernels::dispatch`.
     pub(crate) fn reset(&self, enc: &mut wgpu::CommandEncoder) {
         enc.copy_buffer_to_buffer(&self.reset, 0, &self.groups, 0, 24);
@@ -282,21 +312,27 @@ impl Targets {
 impl Kernels {
     /// `own` are the buffers of the set's rays, which every kernel binds.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new(d: &wgpu::Device, shared: &Shared<'_>, cells: &Arc<Cells>, rays: &Rays,
-        outputs: &[wgpu::BindGroupLayoutEntry], own: &[u32], source: &str) -> Self {
+    pub(crate) fn new(d: &wgpu::Device, shared: &Shared<'_>, cells: &Arc<Cells>, name: &'static str,
+        outputs: &[wgpu::BindGroupLayoutEntry], own: &[u32], kernels: Vec<Kernel>) -> Self {
         let layouts = [&[SLOTS, LIST, GROUPS, CELLS, TAGS, CLAIMS, USED][..], &[SLOTS, LIST, CELLS]]
             .map(|more| layout(d, outputs, &[own, more].concat()));
-        let mut pipelines: Vec<_> = rays.kernels(source).into_iter()
+        let pipelines = kernels.into_iter()
             .map(|(kernel, stage, entry, source)| {
-                shared.pipeline(d, &layouts[stage], &format!("{}-hit-{kernel}", rays.name), entry, &source)
+                (stage, shared.pipeline(d, &layouts[stage], &format!("{name}-hit-{kernel}"), entry, &source))
             })
             .collect();
-        let sweep = rays.sweeps.then(|| pipelines.pop()).flatten();
-        let pipelines = pipelines.try_into().unwrap_or_else(|_| unreachable!("five kernels"));
-        Self { name: rays.name, cells: cells.clone(), layouts, pipelines, sweep }
+        Self { name, cells: cells.clone(), layouts, pipelines }
+    }
+
+    /// One of the gather's two sets of rays.
+    pub(crate) fn of(d: &wgpu::Device, shared: &Shared<'_>, cells: &Arc<Cells>, rays: &Rays,
+        outputs: &[wgpu::BindGroupLayoutEntry], own: &[u32], source: &str) -> Self {
+        Self::new(d, shared, cells, rays.name, outputs, own, rays.kernels(source))
     }
 
     pub(crate) fn active(&self) -> bool { self.cells.active() }
+
+    pub(crate) fn cells(&self) -> &Cells { &self.cells }
 
     /// Room to list every one of `rays`. `own` are the outputs and the rays'
     /// buffers per parity.
@@ -332,20 +368,25 @@ impl Kernels {
     /// Every kernel after the one that traced the rays, with groups 0, 1 and 3
     /// already set. `rays` holds the groups that the set's rays take.
     pub(crate) fn dispatch(&self, pass: &mut wgpu::ComputePass<'_>, t: &Targets, parity: usize, rays: &wgpu::Buffer) {
-        let [place, light] = &t.bind[parity];
-        let [find, pick, hits, misses, finish] = &self.pipelines;
-        pass.set_bind_group(2, place, &[]);
-        if let Some(sweep) = &self.sweep {
-            pass.set_pipeline(sweep);
+        const SWEEP: usize = 5;
+        if self.pipelines.len() > SWEEP {
+            self.set(pass, t, parity, SWEEP);
             pass.dispatch_workgroups(CELL_COUNT / SWEEPS / 64, 1, 1);
         }
-        for kernel in [find, pick] {
-            pass.set_pipeline(kernel);
-            pass.dispatch_workgroups_indirect(rays, 0);
-        }
-        pass.set_bind_group(2, light, &[]);
-        for (kernel, groups, offset) in [(hits, &t.groups, 0), (misses, &t.groups, 12), (finish, rays, 0)] {
-            pass.set_pipeline(kernel);
+        self.run(pass, t, parity, [(rays, 0), (rays, 0), (&t.groups, 0), (&t.groups, 12), (rays, 0)]);
+    }
+
+    fn set(&self, pass: &mut wgpu::ComputePass<'_>, t: &Targets, parity: usize, kernel: usize) {
+        let (stage, pipeline) = &self.pipelines[kernel];
+        pass.set_bind_group(2, &t.bind[parity][*stage], &[]);
+        pass.set_pipeline(pipeline);
+    }
+
+    /// The first `N` kernels, each over the groups that a buffer holds at a place.
+    pub(crate) fn run<const N: usize>(&self, pass: &mut wgpu::ComputePass<'_>, t: &Targets, parity: usize,
+        groups: [(&wgpu::Buffer, u64); N]) {
+        for (kernel, (groups, offset)) in groups.into_iter().enumerate() {
+            self.set(pass, t, parity, kernel);
             pass.dispatch_workgroups_indirect(groups, offset);
         }
     }
@@ -357,6 +398,12 @@ impl Kernels {
             eprintln!("{} hit cache: {hits} hits and {misses} misses lit in full, room for {} rays", self.name, t.rays);
         })
     }
+}
+
+#[cfg(test)]
+impl Targets {
+    /// How many hits and misses are to be lit in full, and their rays.
+    pub(crate) fn list(&self) -> &wgpu::Buffer { &self.list }
 }
 
 #[cfg(test)]

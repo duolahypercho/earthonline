@@ -1329,6 +1329,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if eo_landmarks::suspension::SWITCHES.contains(&s) => {} // eo_landmarks::suspension::features
             s if eo_landmarks::vegetation::GRASS2_SWITCHES.contains(&s) || eo_landmarks::vegetation::GRASS3_SWITCHES.contains(&s) => {} // read by its crate (the grass passes)
             s if eo_landmarks::vegetation::PLANT_DETAIL_SWITCHES.contains(&s) => {} // read by its crate (the near-plant detail pass)
+            "--open-scrub" => {} // read by eo-render (vegetation_models::open_scrub)
             s if eo_render::props_leaf_vein::SWITCHES.contains(&s) => {} // read by its crate (the leaves' venation programs)
             s if s == eo_landmarks::park_verge_life::NO_SWARD_PARK_MAP_SWITCH => {} // read by its crate (with --turf-sward, the park's open lawn in the sward's lawn map)
             // a timing switch of the free camera's bench (main.rs); never in play
@@ -1378,6 +1379,10 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if eo_render::city_solid::accepts(s) => {} // read by eo-render (city_solid.rs)
             s if eo_render::city_bins::accepts(s) => {} // read by eo-render (city_bins.rs)
             s if eo_render::glass_runs::accepts(s) => {} // read by eo-render (glass_runs.rs)
+            s if eo_render::receivers_first::accepts(s) => {} // read by eo-render (receivers_first.rs)
+            s if eo_render::agents::depth_first::accepts(s) => {} // read by eo-render (agents/depth_first.rs)
+            s if eo_render::shadow_bounds::accepts(s) => {} // read by eo-render (shadow_bounds.rs)
+            s if eo_render::light_field::accepts_history(s) => {} // read by eo-render (light_field/history.rs)
             s if eo_render::rt_scene::local::accepts(s) => {} // read by eo-render (rt_scene/local.rs)
             s if eo_render::rt_scene::refit::accepts(s) => {} // read by eo-render (rt_scene/refit.rs)
             s if eo_render::shadow_merge::SWITCHES.contains(&s) => {} // read by eo-render (shadow_merge.rs)
@@ -1786,6 +1791,9 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--pane-reflectance" | "--no-pane-reflectance" => {}
             // (BU6, off by default, not in the play look) read by eo_render::rooms::RoomFixes
             "--window-daylight" | "--no-window-daylight" => {}
+            // (every window by day in real light units; off by default, not in the play look) read by eo_render::rooms::real_windows
+            "--glass-detail" | "--no-glass-detail" => {} // read by eo-render `rt_reflect::glass_detail_from_args`
+            "--real-windows" | "--no-real-windows" => {}
             // (`--traced-windows`; off by default, not in the play look) read by eo_render::rt_reflect::traced_windows_from_args
             "--traced-windows" | "--no-traced-windows" => {}
             // Opt-in glass tracing and history controls read by eo_render::rt_reflect.
@@ -2293,7 +2301,8 @@ fn play_look_defaults_with(
     // `--no-ground-plants` all of them.
     let all = query("--ground-plants", "--no-ground-plants", None);
     a.props2.native_street_grass = query("--native-street-grass", "--no-native-street-grass", None);
-    a.props2.ground_plants = 0;
+    // (`--caused-weeds` and `--planted-areas` are opt-in, outside the four parts: only their own bits are kept)
+    a.props2.ground_plants &= if all { eo_props::ground_plants::OPT_IN } else { 0 };
     for (on, off, bit) in eo_props::ground_plants::PARTS {
         if query(on, off, None) && all {
             a.props2.ground_plants |= bit;
@@ -8858,6 +8867,15 @@ mod play_defaults_tests {
             assert!(parse_full(&raw(line)).is_ok(), "{line:?}");
         }
         assert!(!play_look_switches().iter().any(|s| s.contains("window-daylight")), "opt-in, not part of the play look");
+    }
+
+    /// `--real-windows` (eo-render `rooms::real_windows`) parses with `--play`; opt-in, not in the play look.
+    #[test]
+    fn play_takes_the_real_windows_switch() {
+        for line in [&["--play", "--real-windows"][..], &["--play", "--real-windows", "--no-real-windows"], &["--play", "--bench", "--real-windows"]] {
+            assert!(parse_full(&raw(line)).is_ok(), "{line:?}");
+        }
+        assert!(!play_look_switches().iter().any(|s| s.contains("real-windows")), "opt-in, not part of the play look");
     }
 
     /// `--traced-windows` (eo-render `rt_reflect::traced_windows_from_args`) parses with `--play`.

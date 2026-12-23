@@ -43,6 +43,15 @@ fn placed(
     rows
 }
 
+/// The survey row list tree `id` draws its model and impostor from once placed: what a tile's
+/// trees and (`--steady-far-trees`) the far estimate both ask.
+pub(super) fn listed_row(world: &PropsWorld, id: u32) -> Option<usize> {
+    if !survey_models::survey_required() {
+        return None;
+    }
+    world.furniture().tree_join.as_ref()?.photoreal_row(world, id)
+}
+
 pub(super) fn rows(
     world: &PropsWorld,
     props: &[Prop],
@@ -51,10 +60,7 @@ pub(super) fn rows(
     if !survey_models::survey_required() || settled.is_empty() {
         return Rows::new();
     }
-    let Some(join) = &world.furniture().tree_join else {
-        return Rows::new();
-    };
-    placed(props, settled, |id| join.photoreal_row(world, id))
+    placed(props, settled, |id| listed_row(world, id))
 }
 
 pub(super) fn row(rows: &Rows, p: &Prop) -> Option<usize> {
@@ -181,6 +187,21 @@ mod tests {
         assert!(a.parse_flag("--botanical-box") && a.botanical_box);
         assert!(a.parse_flag("--no-box-growth") && !a.box_growth);
         assert!(a.botanical_box);
+    }
+
+    #[test]
+    fn survey_models_species_switches_are_off_by_default_and_reversible() {
+        let read = |a: &Props2Args| [a.tree_forms, a.measured_leaves, a.species_bark];
+        for (k, (on, off)) in [("--tree-forms", "--no-tree-forms"), ("--measured-leaves", "--no-measured-leaves"), ("--species-bark", "--no-species-bark")].into_iter().enumerate() {
+            let mut a = Props2Args::default();
+            assert_eq!(read(&a), [false; 3]);
+            assert!(a.parse_flag(on));
+            assert_eq!(read(&a), std::array::from_fn(|i| i == k), "{on} selects itself only");
+            assert!(!a.photoreal_trees && !a.leaf_geometry_enabled() && !a.natural_leaves && !a.leaf_shapes);
+            assert!(a.parse_flag("--no-props2") && read(&a)[k], "the props2 reset keeps the choice");
+            assert!(a.parse_flag(off));
+            assert_eq!(read(&a), [false; 3]);
+        }
     }
 
     #[test]

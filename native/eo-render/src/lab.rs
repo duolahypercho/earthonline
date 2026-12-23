@@ -409,7 +409,7 @@ impl crate::Renderer {
             step(&rebuilt);
         }
         if had[4] {
-            let r = crate::rt_reflect::RtReflect::new_with_cache(&d, &q, scene, self.radiance_cache.as_ref());
+            let r = crate::rt_reflect::RtReflect::new_with_cache(&d, &q, scene, self.radiance_cache.as_ref(), self.rt_gi.as_ref().and_then(|gi| gi.hit_cells()));
             if f.glass_rt {
                 r.set_glass_rt(true);
             }
@@ -463,6 +463,7 @@ pub const NOT_REBUILT: &[(&str, &[&str])] = &[
     ("light_field.wgsl", &["the light field"]),
     ("light_field/support.wgsl", &["the compiled light field support recorder"]),
     ("light_field/posed.wgsl", &["the compiled light field receiver test"]),
+    ("light_field/history.wgsl", &["the light field's kept link answers (`--light-field-link-history`)"]),
     ("virtual_shadow.wgsl", &["the virtual shadow page cache"]),
     ("virtual_shadow_cull.wgsl", &["virtual shadow caster culling"]),
     ("rt_skin.wgsl", &["the scene's skinned acceleration structures"]),
@@ -631,6 +632,9 @@ pub const REBUILT_ELSEWHERE: &[&str] = &[
     "props_leaf_pbr.wgsl",
     "props_leaf_vein.wgsl",
     "props_leaf_shapes.wgsl",
+    "props_leaf_lit.wgsl",
+    "leaf_light.wgsl",
+    "tree_size.wgsl",
     "props_leaf_fall.wgsl",
     "props_yards.wgsl",
     "props_offsets_large.wgsl",
@@ -648,6 +652,7 @@ pub const REBUILT_ELSEWHERE: &[&str] = &[
     "lumen/hit_cache.wgsl",
     "lumen/wave_rays.wgsl",
     "lumen/probe_waves.wgsl",
+    "lumen/adaptive.wgsl",
     "lumen/integrate.wgsl",
     "lumen/isolated.wgsl", // guarded receiver gathers
     "virtual_texture/instance_feedback.wgsl", // prop and agent instance feedback
@@ -664,6 +669,7 @@ pub const REBUILT_ELSEWHERE: &[&str] = &[
     "lumen/reflection_math.wgsl",
     "lumen/reflection_weight.wgsl",
     "lumen/reflection_thin.wgsl",
+    "rt_reflect/hit_cache.wgsl",
     "rt_reflect/waves.wgsl",
     "rt_shadow.wgsl",
     "rt_restir_di.wgsl",

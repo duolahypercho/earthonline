@@ -92,6 +92,31 @@ pub const F_SIGN_BACK_AGED: u32 = 256;
 pub const F_PLANT_CAST: u32 = 512;
 /// Priority 7 (`--screen-cull`): reject camera-view props projecting below ~1.5 px.
 pub const F_SCREEN_CULL: u32 = 1024;
+/// (`--tree-shadow-detail`) a street tree casts into the two nearer cascades from its middle level.
+pub const F_TREE_SHADOW: u32 = 2048;
+
+static TREE_SHADOW: AtomicBool = AtomicBool::new(false);
+
+/// (`--tree-shadow-detail`, off by default, with `--tree-impostors`) Past 10 m every sun caster is
+/// its model's coarsest level: for a street tree a dozen cards up to 3.4 m across, in cascades whose
+/// texels are 2 and 5 cm. On, a street tree casts there from its middle level.
+/// Lab toggle `tree_shadow_detail`; `LookOptions::tree_shadow_detail` holds it, live, and each
+/// frame's props pass carries it here for the traced leaf shadows (rt_leaf.rs).
+pub fn set_tree_shadow_detail(on: bool) {
+    TREE_SHADOW.store(on, Ordering::Relaxed);
+}
+
+pub fn tree_shadow_detail() -> bool {
+    crate::lab::toggle_bool("tree_shadow_detail", TREE_SHADOW.load(Ordering::Relaxed))
+}
+
+/// Whether `shadow_bounds::PropCasters` counts every mesh a cascade's list can name. It takes the
+/// second cascade's casters at their coarsest level, where `--tree-shadow-detail` draws a tree's
+/// middle one: that list is then drawn to its own bound.
+fn shadow_cap_holds(list: u64, tree_detail: bool) -> bool {
+    (2..8).contains(&list) && !(tree_detail && list / 2 == 2)
+}
+
 pub const F_ALL: u32 = 31 | F_AFLOAT | F_RETRO_VIEWER | F_SIGN_BACK_AGED | F_PLANT_CAST;
 /// A slot no instance uses (its model is out of range).
 pub const EMPTY: GpuPropInstance = GpuPropInstance { pos: [0.0; 3], yaw: 0.0, scale: [0.0; 3], model: u32::MAX, variant: 0, lamp: 0, slope: 0.0, pad: 0 };
@@ -930,6 +955,43 @@ fn leaf_shapes_shader_validates_and_strips_out() {
     }
 }
 
+/// (`--leaf-light`) A survey tree's leaves lit by their place in the crown. Off, the draw module is
+/// the file's lines without the `ll:` blocks; on, it holds props_leaf_lit.wgsl, reads no texture the
+/// leaf did not read before, discards nothing of its own, and validates bare and in the play look.
+#[test]
+fn leaf_light_shader_validates_and_strips_out() {
+    use crate::look::ShaderFeatures;
+    let file = crate::wgsl!("props_draw.wgsl");
+    let base = crate::props_yards::draw_wgsl_with(false, true, true, false, None, true);
+    assert!(!base.contains("pr_ll_") && !base.contains("leaf_seen") && !base.contains("// ll:"), "off: nothing of it");
+    let on = marker_select(&marker_select(file, "lsh", true), "op", true);
+    let off = crate::props_yards::leaf_light_select(&on, false);
+    let on = crate::props_yards::leaf_light_select(&on, true);
+    assert!(!on.contains("// ll:") && !off.contains("// ll:"), "no marker is left");
+    let gone: Vec<&str> = off.lines().filter(|l| !on.contains(*l)).collect();
+    assert_eq!(gone.len(), 2, "only two lines are replaced: {gone:?}");
+    let lit = crate::wgsl!("props_leaf_lit.wgsl");
+    assert!(!lit.contains("discard") && !lit.contains("atomic") && !lit.contains("textureSample"));
+    let types = pr_types_src();
+    let play = ShaderFeatures { cinematic: true, cinematic_shaders: true, game_cinematic: true, taa_polish: true, aaa_buildings: crate::look::AAA_ALL, nature: crate::look::NATURE_ALL, ..ShaderFeatures::ALL };
+    let on = {
+        // the whole module as `draw_wgsl_with` puts it together, its switches' blocks in or out
+        let whole = crate::props_leaf_vein::select(&on);
+        let whole = marker_select(&marker_select(&marker_select(&whole, "yd", false), "cr", false), "cl", false);
+        format!("{whole}\n{}", crate::props_yards::leaf_shapes_wgsl())
+    };
+    for (label, features) in [("bare", ShaderFeatures::NONE), ("play look", play)] {
+        let src = crate::look::with_shader_features(features, || {
+            format!("{}\n{}\n{}", crate::look::props_city_base_source(), types, signal_light_select(&crate::look::sf_select(&on)))
+        });
+        assert!(src.contains("return pr_leaf_lit(in, s, m, n, v, leaf_through, dpx, dpy);"));
+        let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(&src)));
+        wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(&src)));
+    }
+}
+
 /// (`--leaf-shapes`) The GPU's own compiler builds every prop pipeline with the drawn leaves in
 /// `prop-cutout`, which stands at Apple Metal's compiler limit, with the play look's cinematic
 /// and nature sets on top of the full set. Its own process: the survey switches are global.
@@ -1468,7 +1530,7 @@ fn tree_impostors_off_leaves_the_cull_as_it_was() {
                 _ => {}
             }
         }
-        let expect = marker_select(&(lines.join("\n") + "\n"), "lp", lp.is_some());
+        let expect = marker_select(&marker_select(&(lines.join("\n") + "\n"), "lp", lp.is_some()), "ts", false);
         assert!(off.ends_with(&expect), "the off cull is the file's off text (after the leaf routing's header)");
     }
 }
@@ -2013,6 +2075,7 @@ pub(crate) fn marker_select(src: &str, tag: &str, on: bool) -> String {
 /// props_lib2.rs `TREE_MID_END_M`) read only when on (the `ti:` blocks); off, the cull as before.
 pub(crate) fn cull_source(lp_first: Option<u32>, ti: bool) -> String {
     let body = marker_select(&marker_select(crate::wgsl!("props_cull.wgsl"), "ti", ti), "lp", lp_first.is_some());
+    let body = crate::tree_impostors::by_size_select(&body, ti && crate::tree_impostors::by_size());
     let (projection, _) = crate::wgsl!("cluster_geometry/nanite_pages/lod.wgsl")
         .split_once("fn evaluate_lod(").expect("shared projected sphere cut");
     let body = format!("{projection}\n{body}");
@@ -2369,6 +2432,8 @@ pub struct PropsGpu {
     time_bits: AtomicU32,
     pub mesh_count: u32,
     pub model_count: u32,
+    models: wgpu::Buffer,
+    kinds: crate::prop_kinds::Kinds,
     indirect_count: bool,
     vbuf: wgpu::Buffer,
     ibuf: wgpu::Buffer,
@@ -2388,6 +2453,8 @@ pub struct PropsGpu {
     list_counts: wgpu::Buffer,
     /// The 12 compacted lists in the count emulation (no MULTI_DRAW_INDIRECT_COUNT), registered at attach.
     counted: std::sync::OnceLock<crate::counted::CountedLists>,
+    /// the meshes the cascade lists can name (shadow_bounds.rs).
+    casters_seen: Option<std::sync::Mutex<crate::shadow_bounds::PropCasters>>,
     stats: wgpu::Buffer,
     cull_bg_s: wgpu::BindGroup,
     cull_bg_c: wgpu::BindGroup,
@@ -2987,7 +3054,16 @@ impl PropsGpu {
             .then(crate::rt_scene::wind::Catalog::default);
         let rt_leaf = (rt_on && crate::rt_leaf::enabled()).then(|| crate::rt_leaf::build_with_wind(lib, wind.as_mut()));
         let meshes = init("prop-meshes", bytemuck::cast_slice(packed.as_ref().map_or(&lib.meshes, |p| &p.meshes)), U::STORAGE | dynamic);
-        let models = init("prop-models", bytemuck::cast_slice(packed.as_ref().map_or(&lib.models, |p| &p.models)), U::STORAGE);
+        let model_table = packed.as_ref().map_or(&lib.models, |p| &p.models);
+        let models = init("prop-models", bytemuck::cast_slice(model_table), U::STORAGE | U::COPY_DST);
+        let kinds = crate::prop_kinds::Kinds::new(model_table);
+        // streamed plant pages rewrite their mesh records, so every mesh may then have both parts
+        let casters_seen = crate::shadow_bounds::asked().then(|| {
+            std::sync::Mutex::new(crate::shadow_bounds::PropCasters::new(
+                model_table.iter().map(|m| (m.meshes, m.cast[0], m.cast[1])),
+                if packed.is_some() { vec![[true; 2]; lib.meshes.len()] } else { lib.meshes.iter().map(|m| [m.count > 0, m.cut_count > 0]).collect() },
+            ))
+        });
         let foliage = packed.map(|p| Population::new(d, p.stream));
         let material_rows = grove_arena.as_ref().map_or(&lib.materials, |g| &g.materials);
         let materials = init("prop-materials", bytemuck::cast_slice(material_rows), U::STORAGE);
@@ -3666,6 +3742,8 @@ impl PropsGpu {
             time_bits: AtomicU32::new(0),
             mesh_count,
             model_count: lib.models.len() as u32,
+            models,
+            kinds,
             indirect_count,
             vbuf,
             ibuf,
@@ -3684,6 +3762,7 @@ impl PropsGpu {
             cmds,
             list_counts,
             counted: std::sync::OnceLock::new(),
+            casters_seen,
             stats,
             cull_bg_s,
             cull_bg_c,
@@ -3979,6 +4058,17 @@ impl PropsGpu {
         self.wire_high_water.load(Ordering::Relaxed)
     }
 
+    /// A write or staged copy into the instance arena (shadow_bounds.rs).
+    pub(crate) fn note_instances(&self, offset: u64, data: &[u8]) {
+        if let Some(seen) = &self.casters_seen {
+            seen.lock().unwrap().write(offset, data);
+        }
+    }
+
+    pub(crate) fn shadow_commands_saved(&self) -> u64 {
+        self.casters_seen.as_ref().map_or(0, |s| s.lock().unwrap().saved)
+    }
+
     pub fn instance_buffer(&self) -> &wgpu::Buffer {
         &self.instances
     }
@@ -4178,6 +4268,10 @@ impl PropsGpu {
         if crate::pbr_pipeline::screen_cull() {
             feat |= F_SCREEN_CULL;
         }
+        set_tree_shadow_detail(look.options.tree_shadow_detail);
+        if tree_shadow_detail() {
+            feat |= F_TREE_SHADOW;
+        }
         let base = PrParams {
             planes,
             cam: [cam.eye.x, cam.eye.y, cam.eye.z, if self.foliage.is_some() {
@@ -4197,6 +4291,7 @@ impl PropsGpu {
         let cascade_bits = if shadow_in { (look.encoded_shadow_mask() & 0b111) << 1 } else { 0 };
         let cam_bits = if occlusion || !cam_in { 0 } else { 0b110001 };
         let run_s = cascade_bits | cam_bits;
+        self.kinds.update(queue, &self.models);
         let s = PrParams { mode: [run_s, run_s, feat, plant_h0], ..base };
         let c = PrParams { mode: [0b110001, 0b110001, feat, plant_h0], ..base };
         queue.write_buffer(&self.params_s, 0, bytemuck::bytes_of(&s));
@@ -4418,6 +4513,20 @@ impl PropsGpu {
             Some(lp) if Self::lp_list(list) => lp.first,
             _ => self.mesh_count,
         };
+        // the cascades' lists (2..8, also the virtual pages'): no more meshes than the models written can name
+        let max = match &self.casters_seen {
+            Some(seen) if shadow_cap_holds(list, tree_shadow_detail()) && crate::shadow_bounds::on() => {
+                let drawn = self.counted.get().map_or(max, |c| c.bound(list as usize).min(max));
+                let mut seen = seen.lock().unwrap();
+                let cap = max.min(seen.caps()[list as usize / 2 - 1][list as usize % 2]);
+                seen.saved += u64::from(drawn.saturating_sub(cap));
+                cap
+            }
+            _ => max,
+        };
+        if max == 0 {
+            return;
+        }
         if let Some(c) = self.counted.get() {
             crate::counted::draw_indexed(pass, Some(c), list as usize, &self.cmds, list * m * DRAW_ARGS_BYTES, &self.list_counts, list * 4, max);
         } else if self.indirect_count {
@@ -4964,6 +5073,20 @@ mod survey_offsets {
         assert_eq!(offsets_capacity(4097, true, 32768), None);
     }
 
+    /// (`--tree-screen-size`) the cull with a street tree's levels by its size on the screen.
+    #[test]
+    fn the_size_rule_validates_in_the_cull() {
+        let body = marker_select(&marker_select(crate::wgsl!("props_cull.wgsl"), "ti", true), "lp", false);
+        let body = crate::tree_impostors::by_size_select(&body, true);
+        let (projection, _) = crate::wgsl!("cluster_geometry/nanite_pages/lod.wgsl").split_once("fn evaluate_lod(").unwrap();
+        let src = format!("{}\n{projection}\n{body}\nfn pr_occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {{ return false; }}\n", pr_types_src());
+        assert!(src.contains("m.lod.y = far;"));
+        let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+        wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+    }
+
     fn source(lp: Option<u32>, ti: bool, glass: bool, capacity: Option<u32>) -> String {
         format!("{}\n{}\nfn pr_occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {{ return false; }}\n", pr_types_src(), offsets_source(lp, ti, glass, capacity))
     }
@@ -5064,6 +5187,26 @@ mod survey_offsets {
 #[cfg(test)]
 mod wind_tests {
     use super::*;
+
+    #[test]
+    fn a_tree_cast_from_its_middle_level_is_not_cut_by_the_shadow_draw_bounds() {
+        // two trees with a middle level each and one coarsest level between them, both standing
+        let mut seen = crate::shadow_bounds::PropCasters::new([([0, 1, 2, u32::MAX], 3, 1), ([0, 3, 2, u32::MAX], 3, 1)], vec![[true; 2]; 4]);
+        let slots = [0, 1].map(|model| GpuPropInstance { model, ..EMPTY });
+        seen.write(0, bytemuck::cast_slice(&slots));
+        let caps = seen.caps();
+        // the lists are (cascade + 1) x 2 and its cut-outs; `props_cull.wgsl` casts from
+        // level 1 there with the switch, two meshes where the bound counts one
+        assert_eq!(caps[1], [1, 1]);
+        assert!(crate::wgsl!("props_cull.wgsl").contains("m.casts.z != 0u && c < 2u"));
+        for list in 0..12 {
+            let cascade = (2..8).contains(&list).then(|| list / 2 - 1);
+            assert_eq!(shadow_cap_holds(list, false), cascade.is_some(), "off: as before, list {list}");
+            assert_eq!(shadow_cap_holds(list, true), matches!(cascade, Some(0 | 2)), "list {list}");
+        }
+        // the nearest cascade's bound already counts every level
+        assert_eq!(caps[0], [4, 4]);
+    }
 
     #[test]
     fn the_cull_shader_holds_max_meshes() {

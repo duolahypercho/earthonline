@@ -4117,6 +4117,9 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
             var op_int_k = mix(1.0, 0.62, op_day_g);
 // sf:OPTICS_PBR&WINDOW_GLASS+
             op_int_k = op_int_k * mix(1.0, 0.34, wg_dirt * op_day_g);
+            if (RM_REAL_WIN) {
+                op_int_k = 1.0; // (`--real-windows`) the room is in the sun's own units already
+            }
 // sf:OPTICS_PBR+
             rm_emit_out = rm_emit_out * op_int_k;
         }
@@ -4772,6 +4775,17 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         if ((m.flags & F_THIN_GLASS) != 0u) {
             let thin_conserve = SF_GLASS_RT || SF_AAA_BRDF || SF_OPTICS_PBR;
             alpha = lk_thin_glass_alpha(fv, lk_luma(fss), m.thin_absorption, thin_conserve);
+// sf:WINDOW_GLASS+
+            if (RM_REAL_WIN && m.thin_absorption < 0.02 && !kitchen) {
+                // (`--real-windows`) a clear low-iron pane (a market front, a cooler door): both its
+                // faces mirror, and it keeps what the table says (glass_types.rs, `market`)
+                let g = rw_glass(RW_GT_MARKET, objects[object].lod_group);
+                let whole = glass_igu(glass_schlick(g.f0, nv, 5.0));
+                indirect_s = indirect_s * (whole / max(fv, 1e-3));
+                direct_s = direct_s * (whole / max(fv, 1e-3));
+                alpha = clamp(1.0 - (1.0 - whole) * g.inside, 0.04, 1.0);
+            }
+// sf:end
             // The hardware blend multiplies the background by 1 - alpha. Return
             // the separate foreground once, including actual direct illumination.
             // lr:thin if (lr_sheet) { alpha = max(1. - lr_sheet_transmission(f0.x, dot(n, v), m.thin_absorption), 1e-6); }

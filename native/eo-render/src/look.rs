@@ -549,6 +549,9 @@ pub struct LookOptions {
     pub rail_lighting: bool,
     /// Layered glazing, exposed metal and scene reflections within rail lighting.
     pub rail_finish: bool,
+    /// (`--tree-shadow-detail`) A street tree's near sun shadow from its middle level
+    /// (props.rs `set_tree_shadow_detail`). Read every frame.
+    pub tree_shadow_detail: bool,
     /// Surface weathering that reads (`--grime 1|2`, stage W1; weathering.rs):
     /// 0 off (the frame as before), 1 high, 2 hyper. Carried to the shaders in
     /// the frame switches (`facade::grime_bits`).
@@ -1261,6 +1264,7 @@ impl Default for LookOptions {
             caliper_pbr: false,
             rail_lighting: false,
             rail_finish: true,
+            tree_shadow_detail: false,
             grime: 0,
             street_life: 0,
             photo_finish: 0,
@@ -1423,7 +1427,9 @@ const LX_BIT_REGIONAL: u32 = 1 << 8;
 /// once per frame on CPU in `LookGpu::update` so `ambient.wgsl` avoids per-pixel SH loads.
 /// Rows 24..26 carry the unified camera-local liquid simulation window and parameters.
 pub(crate) const LX_VSM: usize = 59;
-pub const LX_LEN: usize = LX_VSM + crate::virtual_shadow::TABLE_ROWS;
+/// (`--real-windows`) The kinds of window glass (glass_types.rs), after the sun tiles' table.
+const LX_GLASS: usize = LX_VSM + crate::virtual_shadow::TABLE_ROWS;
+pub const LX_LEN: usize = LX_GLASS + crate::glass_types::ROWS;
 /// Six rows of conservative bounds for active interior volumes.
 const LX_INTERIOR_BOUNDS: usize = 53;
 /// The existing sea field's origin and span in metres. Zero when the field is absent.
@@ -2057,6 +2063,8 @@ pub struct LookGpu {
     /// (the bounded draws) each cascade's bound for this frame (bounds.rs, set by
     /// the renderer after `update`; None: nothing planned, nothing drawn).
     shadow_bounds: Mutex<Option<[u32; 3]>>,
+    /// the most commands each cascade's compacted list can hold this frame (shadow_bounds.rs).
+    shadow_caps: Mutex<[u32; 3]>,
     shadow_layers: Vec<wgpu::TextureView>,
     pub(crate) virtual_maps: Option<crate::virtual_shadow::Maps>,
     main_bgl: wgpu::BindGroupLayout,
@@ -2851,6 +2859,10 @@ pub struct ShaderFeatures {
     /// `rt_reflect::traced_windows_from_args`). Compiled in only with the switch (no runtime
     /// gate): `ALL` and `NONE` leave it false, and no tier or look turns it on.
     pub traced_windows: bool,
+    /// (`--glass-detail`) The traced glass reflection meets the trees' real leaves and the walls'
+    /// relief (rt_reflect.wgsl `rr_leaf_hit`; `rt_reflect::glass_detail_from_args`). It needs the
+    /// leaves the traced sun shadow loads (`rt_leaf_shadows`).
+    pub glass_detail: bool,
     /// Share a mirror sample inside flat, distant panes only (`--adaptive-glass`).
     pub adaptive_glass: bool,
     /// (`--glass-reproject`, opt-in, acts with `--glass-rt`; `--no-glass-reproject`) The resolve's
@@ -3148,6 +3160,7 @@ impl ShaderFeatures {
         night_light: false,
         window_glass: false,
         traced_windows: false,
+        glass_detail: false,
         adaptive_glass: false,
         glass_reproject: false,
         car_rt: false,
@@ -3301,6 +3314,7 @@ impl ShaderFeatures {
         night_light: false,
         window_glass: false,
         traced_windows: false,
+        glass_detail: false,
         adaptive_glass: false,
         glass_reproject: false,
         car_rt: false,
@@ -3518,6 +3532,7 @@ impl ShaderFeatures {
             night_light: eo_sky::night::night_light(),
             window_glass: crate::hybrid_rooms::window_glass_from_args(),
             traced_windows: crate::rt_reflect::traced_windows_from_args(),
+            glass_detail: o.glass_rt && o.rt_shadows && o.rt_leaf_shadows && crate::rt_reflect::glass_detail_from_args(),
             adaptive_glass: o.glass_rt && crate::rt_reflect::adaptive_glass_from_args(),
             glass_reproject: o.glass_rt && crate::rt_reflect::glass_reproject_from_args(),
             car_rt: crate::agents::car_rt() && o.car_materials > 0,
@@ -3525,7 +3540,7 @@ impl ShaderFeatures {
             interior_volumes: o.interior_volumes,
             far_haze: o.far_haze,
             far_filter: o.far_filter,
-            pane_grid: o.pane_grid,
+            pane_grid: o.pane_grid || crate::rooms::real_windows_pane_grid(), // (`--real-windows` brings it)
             path_trace: o.lighting.path_trace,
             pt_restir_di: o.lighting.pt_restir_di,
             sharc: o.lighting.sharc,
@@ -4321,6 +4336,7 @@ fn sf_select_receiver(
         "WINDOW_GLASS_ALL" => f.window_glass,
         // (`--traced-windows`) the windows the traced glass reflection meets (rt_reflect.wgsl)
         "TRACED_WINDOWS" => f.traced_windows,
+        "GLASS_DETAIL" => f.glass_detail && f.rt_shadows && f.rt_leaf_shadows, // rt_scene.wgsl, rt_reflect.wgsl
         "ADAPTIVE_GLASS" => f.adaptive_glass,
         // (`--glass-reproject`, opt-in, with `--glass-rt`) the glass's history read where its reflection was (sky_resolve.wgsl)
         "GLASS_REPROJECT" => f.glass_reproject,
@@ -7260,6 +7276,7 @@ impl LookGpu {
             cull_params: Mutex::new((None, None, false)),
             shadow_ranges: Mutex::new(None),
             shadow_bounds: Mutex::new(None),
+            shadow_caps: Mutex::new([u32::MAX; 3]),
             shadow_layers,
             virtual_maps: None,
             main_bgl,
@@ -9322,6 +9339,9 @@ impl LookGpu {
         }
         // A missing page pass (including a cold frame) must see only cascades.
         u.lx[LX_VSM..].fill([0.; 4]);
+        if crate::rooms::real_windows() {
+            u.lx[LX_GLASS..].copy_from_slice(&crate::glass_types::rows());
+        }
         if let Some(maps) = self.virtual_maps.as_ref().filter(|_| !regional) {
             maps.update(cascades[0].view_proj, f.key_dir, cam.eye.to_array(), fwd.to_array(), copy_step,
                 self.options.shadow_slope_bias || self.options.z_stabilize);
@@ -9423,6 +9443,7 @@ impl LookGpu {
         *self.shadow_planes.lock().unwrap() = (planes, mask);
         *self.shadow_ranges.lock().unwrap() = None; // the renderer sets this update's (draw_ranges)
         *self.shadow_bounds.lock().unwrap() = None; // and the bounded draws' (bounds.rs)
+        *self.shadow_caps.lock().unwrap() = [u32::MAX; 3];
         for (c, cas) in cascades.iter().enumerate() {
             let mut bytes = [0f32; 20];
             for col in 0..4 {
@@ -9613,13 +9634,25 @@ impl LookGpu {
         self.bind_casters(pass, c, vertex, index);
         let offset = c as u64 * n as u64 * crate::DRAW_ARGS_BYTES;
         if self.compact {
-            crate::draw_compacted(pass, bounds.map(|b| b[c]), self.shadow_lists.as_ref(), c, &self.shadow_draws, offset, &self.shadow_counters, c as u64 * 4, n);
+            let cap = n.min(self.shadow_caps.lock().unwrap()[c]);
+            crate::draw_compacted(pass, bounds.map(|b| b[c]), self.shadow_lists.as_ref(), c, &self.shadow_draws, offset, &self.shadow_counters, c as u64 * 4, cap);
         } else if let Some(r) = self.shadow_ranges.lock().unwrap().as_ref() {
             // the blocks of slots the cascade's cull can fill, in slot order
             crate::draw_ranges::draw(pass, &self.shadow_draws, offset, &r[c]);
         } else {
             pass.multi_draw_indexed_indirect(&self.shadow_draws, offset, n);
         }
+    }
+
+    /// The commands cascade `c`'s compacted list would be drawn with, uncapped
+    /// (None: fixed slots, which a count cannot shorten).
+    pub(crate) fn shadow_list_bound(&self, c: usize) -> Option<u32> {
+        let planned = self.bounded.then(|| self.shadow_bounds.lock().unwrap().map_or(0, |b| b[c]));
+        self.compact.then(|| planned.or_else(|| self.shadow_lists.as_ref().map(|l| l.bound(c))).unwrap_or(self.object_count).min(self.object_count))
+    }
+
+    pub(crate) fn set_shadow_caps(&self, caps: [u32; 3]) {
+        *self.shadow_caps.lock().unwrap() = caps;
     }
 
     /// the planes (6 per cascade) and the refresh mask the last `update` gave the shadow cull.
@@ -12167,9 +12200,11 @@ mod window_daylight_tests {
 
     #[test]
     fn window_daylight_is_one_constant_and_validates() {
+        for real in [false, true] {
         let f = ShaderFeatures {
             hybrid_rooms: true,
             window_sunlight: true,
+            window_glass: true, // (`--real-windows` acts on its zones and film)
             glass_rt: true,
             rt_reflect: true,
             unified_reflect: true,
@@ -12185,13 +12220,16 @@ mod window_daylight_tests {
             ] {
                 assert!(src.contains("const SF_HYBRID_ROOMS: bool = true;") && src.contains("const SF_GLASS_RT: bool = true;"), "{name}: the paths the switch acts on");
                 assert!(src.contains("const RM_WIN_DAYLIGHT: bool = false;"), "{name}: off by default");
+                assert!(src.contains("const RM_REAL_WIN: bool = false;"), "{name}: real windows off by default");
                 let on = src.replacen("const RM_WIN_DAYLIGHT: bool = false;", "const RM_WIN_DAYLIGHT: bool = true;", 1);
+                let on = if real { on.replacen("const RM_REAL_WIN: bool = false;", "const RM_REAL_WIN: bool = true;", 1) } else { on };
                 let m = naga::front::wgsl::parse_str(&on).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&on)));
                 naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
                     .validate(&m)
                     .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&on)));
             }
         });
+        }
     }
 }
 

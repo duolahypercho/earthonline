@@ -64,6 +64,7 @@ pub const DRAW_MODULE_LABEL_FAST_MATH: &str = "agents_draw.wgsl";
 mod caliper;
 mod rotor;
 mod people_ranges;
+pub mod depth_first; // (`--agents-depth-first`)
 pub(crate) mod people_receiver;
 pub use people_receiver::SWITCHES as PEOPLE_RECEIVER_SWITCHES;
 
@@ -1651,6 +1652,7 @@ pub(crate) struct LabAgentDraws {
     people_pipes: Option<(u32, wgpu::RenderPipeline, wgpu::RenderPipeline)>,
     split_alt: Option<SplitAlt>,
     solid_depth: Option<wgpu::RenderPipeline>,
+    receiver_depth: Option<wgpu::RenderPipeline>,
     contact: Option<crate::agents_contact::Contact>,
     velocity: Option<wgpu::RenderPipeline>,
     velocity_glass: Option<wgpu::RenderPipeline>,
@@ -1765,6 +1767,8 @@ pub struct AgentsGpu {
     /// ones fail the depth test first. The nearest surface still passes `Greater`, and of two at one
     /// depth the first drawn stays: the picture is the one without it, byte for byte (tests/agent_solid.rs).
     solid_depth: Option<wgpu::RenderPipeline>,
+    /// (`--agents-depth-first`) The same for the cars drawn with the traced light's targets (`receiver`).
+    receiver_depth: Option<wgpu::RenderPipeline>,
     /// (`--tunnels`) the agents in a tunnel's bore drawn by pipelines of their
     /// own (agents_draw.wgsl `agent_bore_fs`: opaque, glass), made by
     /// `enable_bores` when the world has bores; and whether this frame's
@@ -1898,6 +1902,13 @@ impl AgentPipes {
         self.make_for_depth(layout, module, label, fs, blend, Default::default(), targets)
     }
 
+    /// (`--agents-depth-first`) The depth of the solid part of what the receiver `src` draws, in its pass.
+    fn make_solid_depth(&self, layout: &wgpu::PipelineLayout, src: &str, label: &str) -> wgpu::RenderPipeline {
+        let module = crate::pipeline_threads::module(&self.device, Some(draw_module_label()), &depth_first::source(src));
+        let targets = depth_first::unwritten(&crate::rt_composite::receiver_targets());
+        self.make_for_depth(layout, &module, label, "agent_fs_depth", false, SOLID_DEPTH_BIAS, &targets)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn make_for_depth(&self, layout: &wgpu::PipelineLayout, module: &wgpu::ShaderModule, label: &str, fs: &str, blend: bool, bias: wgpu::DepthBiasState, targets: &[Option<wgpu::ColorTargetState>]) -> wgpu::RenderPipeline {
         let d = &self.device;
@@ -1945,12 +1956,6 @@ pub fn person_mesh_split(lib: &Library) -> Option<u32> {
 /// (`agent_solid`) How far behind its surface the depth of the solid part lies, in steps of the
 /// depth format at that depth (reversed: less is farther): microns at street distance.
 const SOLID_DEPTH_BIAS: wgpu::DepthBiasState = wgpu::DepthBiasState { constant: -32, slope_scale: 0.0, clamp: 0.0 };
-
-/// (`agent_solid`) Whether the mixed opaque list draws the depth of its solid part first
-/// (`AgentsGpu::solid_depth`).
-fn agent_solid() -> bool {
-    crate::lab::toggle_u32("agent_solid", 0) != 0
-}
 
 /// (perf lab) `AgentsGpu::split_alt`: the cars' opaque and glass, the people's split and pipelines.
 struct SplitAlt {
@@ -3221,11 +3226,9 @@ impl AgentsGpu {
                         }
                     }
                     // (`agent_solid`) the depth of the mixed list's solid part, by the list's own vertex stage
-                    let solid_depth = (crate::lab::enabled() && people_split.is_none() && !debug_ids).then(|| {
+                    let solid_depth = (depth_first::wanted() && people_split.is_none() && !debug_ids).then(|| {
                         let src = reduced.as_ref().or(car_split_src.as_ref().or(mixed_split_src.as_ref()).filter(|_| !compact).map(|(o, _)| o)).or(cars_draw_src.as_ref()).unwrap_or(&draw_src);
-                        let all = "const AG_SOLID: bool = false;";
-                        assert_eq!(src.matches(all).count(), 1, "agents_draw.wgsl names its solid part once");
-                        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(draw_module_label()), source: wgpu::ShaderSource::Wgsl(src.replacen(all, "const AG_SOLID: bool = true;", 1).into()) });
+                        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(draw_module_label()), source: wgpu::ShaderSource::Wgsl(depth_first::source(src).into()) });
                         let none = [Some(wgpu::ColorTargetState { format: crate::look::HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::empty() })];
                         pipes.make_for_depth(&pipes.layout, &module, "agent-solid-depth", "agent_fs_depth", false, SOLID_DEPTH_BIAS, &none)
                     });
@@ -3236,12 +3239,15 @@ impl AgentsGpu {
                     // opaque surfaces first with the untraced composite receiver.
                     let trace_workshop = workshop && sf.car_rt && !compact && !car_rt_maps();
                     // (`--car-split`) it draws the opaque list: that list's module
+                    let mut receiver_depth = None;
                     let receiver = car_split_src.as_ref().map(|(o, _)| o).or(cars_draw_src.as_ref()).filter(|_| receive && !trace_workshop && split_mode != 1).map(|cars| {
                         // The additional G-buffer outputs increase register pressure.
                         // Keep station shading out of this pipeline if every train is
                         // drawn in the separate range after the first person mesh.
                         let (input, shade) = crate::car_wear::receiver_entry(); // (`--car-wear`) the masks in `fs_rtg` too
                         let src = rail_variant(opaque_receiver_source(cars, input, shade), car_rail);
+                        // (`--agents-depth-first`) the cars' solid depth, by the receiver's own vertex stage
+                        receiver_depth = depth_first::wanted().then(|| pipes.make_solid_depth(&draw_layout, &src, "agent-car-receiver-depth"));
                         let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
                             label: Some(draw_module_label()),
                             source: wgpu::ShaderSource::Wgsl(src.into()),
@@ -3442,6 +3448,7 @@ impl AgentsGpu {
                         people_pipes,
                         split_alt,
                         solid_depth,
+                        receiver_depth,
                         contact,
                         velocity,
                         velocity_glass,
@@ -3475,7 +3482,7 @@ impl AgentsGpu {
         })?;
         eprintln!("agents: car receiver ready={}, eligible={receive}, restir_di={}, compact={compact}", draws.receiver.is_some(), sf.restir_di);
         let lab_build: Option<LabAgentBuild> = crate::lab::enabled().then(|| (compact, sf, Box::new(build_draws) as _));
-        let LabAgentDraws { module: draw_module, cars_src: cars_draw_src, cars_glass_src, opaque, glass, receiver, people_receiver, people_pipes, split_alt, solid_depth, contact, velocity, velocity_glass, people_contact: people_contact_pipe, shadow, shadow_sloped, cull, cull_c, .. } = draws;
+        let LabAgentDraws { module: draw_module, cars_src: cars_draw_src, cars_glass_src, opaque, glass, receiver, people_receiver, people_pipes, split_alt, solid_depth, receiver_depth, contact, velocity, velocity_glass, people_contact: people_contact_pipe, shadow, shadow_sloped, cull, cull_c, .. } = draws;
         let pipes = AgentPipes { device: d.clone(), module: draw_module, layout: draw_layout, sample_count, debug_ids, glass_pairs };
         // (`--car-rt`) the cars' own module (`AG_PIPE` 1) kept for their traced pipelines (`enable_car_rt`).
         // With `--car-rt-maps`, the cars' maps (agents_car_rt.rs) and the cars' group 2 with them (bindings 6-8).
@@ -3665,6 +3672,7 @@ impl AgentsGpu {
             people_pipes,
             split_alt,
             solid_depth,
+            receiver_depth,
             bore: std::sync::OnceLock::new(),
             bore_live: AtomicBool::new(false),
             car_rt_init,
@@ -4415,6 +4423,7 @@ impl AgentsGpu {
             people_pipes: r(&mut self.people_pipes, p.people_pipes),
             split_alt: r(&mut self.split_alt, p.split_alt),
             solid_depth: r(&mut self.solid_depth, p.solid_depth),
+            receiver_depth: r(&mut self.receiver_depth, p.receiver_depth),
             contact: r(&mut self.contact, p.contact),
             velocity: r(&mut self.velocity, p.velocity),
             velocity_glass: r(&mut self.velocity_glass, p.velocity_glass),
@@ -4741,7 +4750,7 @@ impl AgentsGpu {
     pub(crate) fn draw_receivers(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu, people: bool) -> bool {
         let Some(pipe) = &self.receiver else { return false };
         if !self.active.load(Ordering::Relaxed) { return false; }
-        pass.set_pipeline(pipe);
+        let first = depth_first::whose();
         pass.set_bind_group(0, self.draw_bg_cc0.get().unwrap_or(&self.draw_bg), &[]);
         look.bind_main(pass);
         let wear = self.wear.group(0); // (`--car-wear`) with the masks once a body's are ready
@@ -4749,14 +4758,23 @@ impl AgentsGpu {
         pass.set_vertex_buffer(0, self.vbuf.slice(..));
         pass.set_index_buffer(self.ibuf.slice(..), wgpu::IndexFormat::Uint32);
         let vehicles =self.people_pipes.as_ref().map_or(self.mesh_count, |(k, _, _)| *k);
+        // every solid depth before anything is lit: a person behind a car is not lit either
+        if let Some(depth) = self.receiver_depth.as_ref().filter(|_| first & depth_first::CARS != 0) {
+            pass.set_pipeline(depth);
+            pass.multi_draw_indexed_indirect(&self.cmds, 0, vehicles);
+        }
+        let people = self.people_receiver.as_ref().filter(|_| people
+            && (!crate::lab::enabled() || crate::lab::toggle_bool("people_receivers", true)));
+        if let Some((r, depth)) = people.and_then(|r| r.depth.as_ref().map(|d| (r, d))).filter(|_| first & depth_first::PEOPLE != 0) {
+            pass.set_pipeline(depth);
+            people_receiver::draw(pass, &self.cmds, &r.ranges.early);
+        }
+        pass.set_pipeline(pipe);
         pass.multi_draw_indexed_indirect(&self.cmds, 0, vehicles);
         if let Some(slots) = self.sampled_car_slots.get() {
             slots.store(vehicles, Ordering::Relaxed);
         }
-        let Some(r) = self.people_receiver.as_ref().filter(|_| people
-            && (!crate::lab::enabled() || crate::lab::toggle_bool("people_receivers", true))) else {
-            return false;
-        };
+        let Some(r) = people else { return false };
         pass.set_pipeline(&r.pipe);
         let n = people_receiver::draw(pass, &self.cmds, &r.ranges.early);
         r.submitted.store(n, Ordering::Relaxed);
@@ -4831,7 +4849,7 @@ impl AgentsGpu {
                     taps[1].fetch_add(n, Ordering::Relaxed);
                 }
             } else if vehicles {
-                if let Some(depth) = self.solid_depth.as_ref().filter(|_| rt.is_none() && agent_solid()) {
+                if let Some(depth) = self.solid_depth.as_ref().filter(|_| rt.is_none() && depth_first::whose() != 0) {
                     pass.set_pipeline(depth);
                     pass.multi_draw_indexed_indirect(&self.cmds, 0, self.mesh_count);
                     pass.set_pipeline(set_opaque);
@@ -5500,6 +5518,7 @@ mod tests {
                 let (opaque, _) = super::car_split::specialise(&cars, super::car_split::Kinds::ALL).unwrap();
                 let receiver = super::opaque_receiver_source(&opaque, "AgOut", "ag_shade(in)");
                 crate::cache_visibility_test::validate(&receiver);
+                super::depth_first::check(&receiver);
                 if !restir_di {
                     assert!(receiver == crate::rt_composite::receiver_source(&opaque, "AgOut", "ag_shade(in)"));
                 }

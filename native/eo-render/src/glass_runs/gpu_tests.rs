@@ -24,7 +24,8 @@ fn materials() -> Vec<GpuMaterial> {
     ]
 }
 
-/// Walls, then 40 panes one behind the other and beside each other, plain ones between others.
+/// Walls, then 40 panes one behind the other and beside each other, plain ones between others, and behind the
+/// first eye 16 in a row, none of which hides another.
 fn city() -> (City, u32) {
     let mut c = City::default();
     c.add(ObjectKind::Terrain, COLOUR, &[([-200.0, -1.0, -200.0], [200.0, 0.0, 200.0], 0xff80_8080)]);
@@ -33,12 +34,16 @@ fn city() -> (City, u32) {
         c.add(ObjectKind::Building, COLOUR, &[([x, 0.0, -30.0], [x + 1.6, 3.0 + k as f32, -29.0], 0xff40_60a0 + k * 0x0010_0803)]);
     }
     let first = c.objects.len() as u32;
-    for k in 0..40u32 {
+    for k in 0..56u32 {
         let material = [PANE, PANE, THIN, GLOW, PANE, SHEET, PANE, PANE][k as usize % 8];
         let kind = [ObjectKind::Model, ObjectKind::Landmark, ObjectKind::LandmarkNoShadow][k as usize % 3];
         // farthest first and nearest first by turns, so the table's order is neither
-        let (z, x) = (-4.0 - (k * 7 % 40) as f32 * 0.55, (k % 5) as f32 * 1.1 - 3.2);
-        c.add(kind, material, &[([x, 0.2, z], [x + 2.4, 2.6, z + 0.02], 0xffd0_e0e0)]).kind |= BLEND_BIT;
+        let (z, x, wide) = if k < 40 {
+            (-4.0 - (k * 7 % 40) as f32 * 0.55, (k % 5) as f32 * 1.1 - 3.2, 2.4)
+        } else {
+            (26.0, (k - 40) as f32 * 2.2 - 17.4, 1.8)
+        };
+        c.add(kind, material, &[([x, 0.2, z], [x + wide, 2.6, z + 0.02], 0xffd0_e0e0)]).kind |= BLEND_BIT;
     }
     (c, first)
 }
@@ -100,7 +105,13 @@ fn the_glass_by_material_draws_the_lists_picture_gpu() {
         r.look.set_time_of_day(13.0);
         let g = r.glass_runs.as_ref().expect("the renderer has no runs");
         let view = |eye: [f32; 3], yaw, pitch| Camera::new(Vec3::from(eye), yaw, pitch, SIZE.0 as f32 / SIZE.1 as f32);
-        let views = [("along the panes", view([0.3, 1.6, 0.0], 0.0, 0.0)), ("across them", view([-7.0, 1.4, -9.0], -1.2, 0.0)), ("between them", view([0.3, 1.5, -12.0], 0.1, 0.0))];
+        // (in the last one the order of the panes cannot show)
+        let views = [
+            ("along the panes", view([0.3, 1.6, 0.0], 0.0, 0.0), false),
+            ("across them", view([-7.0, 1.4, -9.0], 1.2, 0.0), false),
+            ("between them", view([0.3, 1.5, -12.0], 0.1, 0.0), false),
+            ("side by side", view([0.3, 1.6, 0.0], std::f32::consts::PI, 0.0), true),
+        ];
         set(true);
         let start = Instant::now();
         while g.plain().is_none() {
@@ -108,11 +119,13 @@ fn the_glass_by_material_draws_the_lists_picture_gpu() {
             std::thread::sleep(Duration::from_millis(50));
         }
         let own = g.plain().unwrap();
-        for (name, cam) in views {
+        let mut compared = 0;
+        for (name, cam, apart) in views {
             frame(&ctx, &r, &cam, 8);
             hold(&r, true);
             frame(&ctx, &r, &cam, 8);
             // the general shader in the plain one's place (the same bits if the order is the same), then the plain one
+            let mut general = vec![];
             for (shader, pipeline) in [("general", &g.general), ("plain", &own)] {
                 *g.plain.lock().unwrap() = Shader::Built(pipeline.clone());
                 let mut runs = [vec![], vec![]];
@@ -129,7 +142,9 @@ fn the_glass_by_material_draws_the_lists_picture_gpu() {
                         list.iter().for_each(|c| wanted[(c[4] - first) as usize] = *c);
                         assert_eq!(own, wanted, "{name}: a command is not in its object's place");
                     }
-                    ordered &= commands(&ctx, &r).0.windows(2).all(|w| w[0][4] < w[1][4]);
+                    let list = commands(&ctx, &r).0;
+                    assert!(list.len() >= 10, "{name}: {} panes in view", list.len());
+                    ordered &= list.windows(2).all(|w| w[0][4] < w[1][4]);
                 }
                 let s = r.glass_runs_status();
                 let [list, own] = &runs;
@@ -137,13 +152,24 @@ fn the_glass_by_material_draws_the_lists_picture_gpu() {
                 let (n, most) = off(&list[0], &own[0]);
                 println!("{name}, {shader}: {n} values differ, by {most:.5} at most; between equal runs {repeats:?}; list in the table's order: {ordered}; {s}");
                 assert!(number(&r, "with_the_plain_shader") >= 10 && number(&r, "calls") > 3, "{s}");
-                if ordered {
+                // (the runs keep one order, whatever the list's was)
+                assert_eq!(repeats[1], 0, "{name}, {shader}: two frames by the runs differ");
+                if shader == "general" {
+                    general = own[0].clone();
+                } else {
+                    let (n, most) = off(&general, &own[0]);
+                    println!("{name}: {n} values differ between the general and the plain shader, by {most:.5} at most");
+                    assert!(most < 0.02 && n < general.len() / 40, "{name}: {n} values, {most}");
+                }
+                if ordered || apart {
+                    compared += 1;
                     assert_eq!(repeats, [0; 2], "{name}");
                     assert!(if shader == "general" { n == 0 } else { most < 0.02 && n < list[0].len() / 40 }, "{name}, {shader}: {n} values, {most}");
                 }
             }
             hold(&r, false);
         }
+        assert!(compared >= 2, "the runs were compared with the list {compared} times");
     }));
     ASKED.set(None);
     crate::lab::set_toggles(None);

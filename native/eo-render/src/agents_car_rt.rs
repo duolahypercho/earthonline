@@ -37,9 +37,7 @@ pub const IN_VIEW_SWITCHES: [&str; 2] = ["--car-rt-maps-in-view", "--no-car-rt-m
 
 fn in_view_only() -> bool {
     static LAUNCHED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
-        crate::rt_gi::process_args().iter().rev().find_map(|a| {
-            IN_VIEW_SWITCHES.contains(&a.as_str()).then(|| a == IN_VIEW_SWITCHES[0])
-        }).unwrap_or(false)
+        crate::facade::last_switch(crate::rt_gi::process_args(), "--car-rt-maps-in-view", "--no-car-rt-maps-in-view")
     });
     crate::lab::toggle_bool("car_rt_maps_in_view", *LAUNCHED)
 }

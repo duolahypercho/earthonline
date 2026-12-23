@@ -35,7 +35,10 @@ pub fn instance(p: &gp::GroundPlant, day: f64) -> GpuPropInstance {
     let sp = &gp::table()[p.species as usize];
     let (x, z) = (p.pos[0], p.pos[2]);
     let bloom = gp::in_bloom(sp, x, z, day);
-    let v = gp::variant_for(sp, x, z, bloom);
+    let v = match p.site {
+        gp::Site::Area(forms) => u32::from(forms[usize::from(!bloom)]),
+        _ => gp::variant_for(sp, x, z, bloom),
+    };
     GpuPropInstance {
         pos: [x as f32, p.pos[1] as f32, z as f32],
         yaw: p.yaw,
@@ -66,16 +69,21 @@ pub fn cell_instances(world: &PropsWorld, palace_width: Option<f64>, x0: f64, z0
             gp::Site::Kerb => "ground plants: kerb strips",
             gp::Site::Crack => "ground plants: joints",
             gp::Site::Ivy => "ground plants: ivy",
+            gp::Site::Area(_) => "ground plants: planted areas",
         };
         *counts.entry(k).or_insert(0) += 1;
     }
 }
 
 /// What the fine cells' planting depends on besides the place, for the ground
-/// plants: the day (their bloom); 0 with every switch off, so the vegetation's
-/// epoch is the one before.
+/// plants: the day (their bloom) and the planted areas given; 0 with every switch
+/// off, so the vegetation's epoch is the one before.
 pub fn epoch() -> u32 {
-    if gp::any() { (eo_look::sun::day_of_year().round() as u32).wrapping_mul(0x9e37_79b9) | 1 } else { 0 }
+    if !gp::any() {
+        return 0;
+    }
+    let areas = if gp::on(gp::AREAS) { gp::areas::revision().wrapping_mul(0x85eb_ca6a) } else { 0 };
+    ((eo_look::sun::day_of_year().round() as u32).wrapping_mul(0x9e37_79b9) ^ areas) | 1
 }
 
 #[cfg(test)]

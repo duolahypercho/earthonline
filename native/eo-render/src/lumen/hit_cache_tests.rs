@@ -3,7 +3,7 @@
 //! table that gives a key one place and forgets what is no longer hit.
 use super::*;
 use eo_water::field::half_to_f32;
-use crate::rt_scene::exact_tests::visibility::scene_by_sea;
+use crate::rt_scene::exact_tests::visibility::scene_of;
 use lumen::hit_cache::{Cells, TestMode, with_test_mode};
 
 const SIZE: (u32, u32) = (64, 48);
@@ -32,7 +32,7 @@ impl<'a> Sets<'a> {
             binding: *binding, resource: T(v),
         }).collect::<Vec<_>>());
         let listed = gi.fallback_list.as_ref().expect("fallback list")
-            .targets(d, view.half, &bound, view.views()).unwrap();
+            .targets(d, view.half, &bound, view.views(), view.size).unwrap();
         Self { gi, probes, listed }
     }
 
@@ -72,12 +72,17 @@ impl<'a> Sets<'a> {
     }
 }
 
-/// The table's tags, and each cell's light and state.
+/// The table's tags, and each cell's light and state, with its bounce checked.
 fn table(ctx: &crate::GpuContext, cells: &Cells) -> (Vec<u32>, Vec<([f32; 3], u32)>) {
     let [tags, cells] = cells.table().map(|b| read_buffer(ctx, b));
     let word = |b: &[u8]| u32::from_le_bytes(b.try_into().unwrap());
-    let cells = cells.chunks(16)
-        .map(|c| (std::array::from_fn(|i| f32::from_bits(word(&c[4 * i..4 * i + 4]))), word(&c[12..])))
+    let three = |c: &[u8]| std::array::from_fn(|i| f32::from_bits(word(&c[4 * i..4 * i + 4])));
+    let cells = cells.chunks(32)
+        .map(|c| {
+            let (bounce, asked): ([f32; 3], u32) = (three(&c[16..]), word(&c[28..]));
+            assert!(asked & 255 <= 4 && bounce.iter().all(|v| v.is_finite() && *v >= 0.), "{bounce:?} {asked}");
+            (three(c), word(&c[12..16]))
+        })
         .collect();
     (tags.chunks(4).map(word).collect(), cells)
 }
@@ -92,7 +97,7 @@ struct Play {
     vp: Mat4,
 }
 
-fn play(sea: bool, body: impl FnOnce(&Play)) {
+fn play(sea: bool, metal: f32, body: impl FnOnce(&Play)) {
     let vp = crate::camera::Camera::new(EYE, 0., 0., 1.6).view_proj_rel();
     let Some(ctx) = crate::rt_scene::test_context() else {
         eprintln!("SKIP: no ray-query adapter");
@@ -101,7 +106,7 @@ fn play(sea: bool, body: impl FnOnce(&Play)) {
     look::with_shader_features(play_features(), || launch(|| {
         rt_gi::with_lumen_surface_cache(false, || rt_gi::with_lumen_radiosity(false, || {
             crate::radiance_cache::with_lumen_radiance_cache(true, || {
-                let Scene { ctx, scene, bg } = scene_by_sea(ctx, &[[0.; 16]], &look_uniform(vp), true, sea);
+                let Scene { ctx, scene, bg } = scene_of(ctx, &[[0.; 16]], &look_uniform(vp), true, sea, metal);
                 let cache = crate::radiance_cache::RadianceCache::new(&ctx.device, &scene);
                 body(&Play { ctx, scene, bg, cache, vp });
             })
@@ -164,7 +169,7 @@ fn float_steps(a: &[u8], b: &[u8], width: usize) -> (usize, f32) {
 #[test]
 #[ignore = "requires a hardware ray-query adapter"]
 fn lumen_hit_cache_in_full_matches_the_waves_gpu() {
-    play(true, |p| {
+    play(true, 0., |p| {
         let (was, new) = (p.gather(None), p.gather(Some(TestMode::AllInFull)));
         let (mut rays, mut lit, mut words, mut differ) = ([0; 4], [[0u32; 2]; 2], 0, [0; 5]);
         for surface in SURFACES {
@@ -206,13 +211,21 @@ fn lumen_hit_cache_in_full_matches_the_waves_gpu() {
 /// the same frames give the same bits.
 #[test]
 #[ignore = "requires a hardware ray-query adapter"]
-fn lumen_hit_cache_cells_hold_the_mean_gpu() {
+fn lumen_hit_cache_cells_hold_the_mean_gpu() { cells_hold_the_mean(0., 0.02); }
+
+/// The same on metal, whose cells are by direction. Its scattered rays make the
+/// two means less sure.
+#[test]
+#[ignore = "requires a hardware ray-query adapter"]
+fn lumen_hit_cache_cells_hold_the_mean_on_metal_gpu() { cells_hold_the_mean(1., 0.04); }
+
+fn cells_hold_the_mean(metal: f32, close: f64) {
     const FRAMES: u32 = 96;
     const FROM: u32 = 33;
     /// Each colour word's sum over the frames from FROM, of the atlas and of the receivers.
     struct Run { sums: [Vec<f64>; 2], lit: Vec<[[u32; 2]; 2]>, last: Frame }
     // Without the sea, which has no cells and would take most of these rays.
-    play(false, |p| {
+    play(false, metal, |p| {
         let (was, new) = (p.gather(None), p.gather(Some(TestMode::Cells)));
         let full = p.gather(Some(TestMode::AllInFull));
         for surface in [Surface::Axes, Surface::Noise, Surface::Refused] {
@@ -244,7 +257,7 @@ fn lumen_hit_cache_cells_hold_the_mean_gpu() {
                 }
                 let off = a.iter().zip(b).map(|(a, b)| (a - b).abs()).sum::<f64>() / total_a;
                 eprintln!("hit cache {surface:?} {name}: {:.4} of the waves' light, texels off by {off:.4} of it on average", total_b / total_a);
-                assert!((total_b / total_a - 1.).abs() < 0.02, "{surface:?} {name}: {total_a} {total_b}");
+                assert!((total_b / total_a - 1.).abs() < close, "{surface:?} {name}: {total_a} {total_b}");
             }
             eprintln!("hit cache {surface:?}: hits and misses lit in full, probes then receivers: frame 1 {:?}, 2 {:?}, 9 {:?}, {FRAMES} {:?}",
                 new_run.lit[0], new_run.lit[1], new_run.lit[8], new_run.lit.last().unwrap());
@@ -262,16 +275,22 @@ fn lumen_hit_cache_cells_hold_the_mean_gpu() {
             let lit = tags.iter().zip(&cells).filter(|(t, c)| **t != 0 && c.1 & 255 != 0).count();
             eprintln!("hit cache {surface:?}: {used} cells, {lit} with light");
             assert!(lit > 0);
+            let by_direction = cells.iter().filter(|c| c.1 & 255 == 255).count();
+            eprintln!("hit cache {surface:?}: {by_direction} of them have a cell for each direction");
+            assert_eq!(by_direction > 0, metal > 0.);
             assert!(cells.iter().all(|c| c.0.iter().all(|v| v.is_finite() && *v >= 0.)));
         }
     });
 }
 
+#[path = "adaptive_tests.rs"]
+mod adaptive;
+
 /// A cell that no ray ends in is given up.
 #[test]
 #[ignore = "requires a hardware ray-query adapter"]
 fn lumen_hit_cache_gives_up_idle_cells_gpu() {
-    play(true, |p| {
+    play(true, 0., |p| {
         let gi = p.gather(Some(TestMode::Cells));
         let used = || table(&p.ctx, gi.hit_cells.as_ref().unwrap()).0.iter().filter(|&&t| t != 0).count();
         for frame in 1..=4 { p.frame(&gi, Surface::Noise, frame); }

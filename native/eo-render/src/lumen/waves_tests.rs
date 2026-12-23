@@ -166,7 +166,7 @@ fn lumen_ray_waves_match_the_one_kernel_gpu() {
                     let bound = std::array::from_fn(|p| entries[p].iter().map(|(binding, v)| wgpu::BindGroupEntry {
                         binding: *binding, resource: T(v),
                     }).collect::<Vec<_>>());
-                    let listed = list.targets(&ctx.device, view.half, &bound, view.views()).unwrap();
+                    let listed = list.targets(&ctx.device, view.half, &bound, view.views(), view.size).unwrap();
                     let new = view.integrate(|enc| {
                         list.reset(enc, &listed);
                         let mut cp = enc.begin_compute_pass(&Default::default());
@@ -247,7 +247,12 @@ fn lumen_ray_wave_sources_validate() {
                                 for mode in [h::TestMode::Cells, h::TestMode::AllInFull] {
                                     h::with_test_mode(mode, || {
                                         for (rays, source) in [(&h::PROBES, &trace), (&h::RECEIVERS, &integrate)] {
-                                            for (_, _, entry, text) in rays.kernels(source) { validate(&text, entry); }
+                                            for (kernel, _, entry, text) in rays.kernels(source) {
+                                                validate(&text, entry);
+                                                // Play's launch asks the world cache through the hit's cell.
+                                                let held = kernel == "light" && f.radiance_cache && f.dynamic_lighting;
+                                                assert_eq!(text.contains("let rc_mb = lh_bounce("), held, "{kernel}");
+                                            }
                                         }
                                     });
                                 }

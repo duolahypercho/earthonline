@@ -17,7 +17,7 @@ pub(crate) const RECORD_BYTES: u64 = 32;
 pub(crate) const MATRIX_BYTES: u64 = 48;
 
 fn launched(args: &[String]) -> bool {
-    args.iter().rev().find_map(|a| SWITCHES.contains(&a.as_str()).then(|| a == SWITCHES[0])).unwrap_or(false)
+    crate::facade::last_switch(args, "--ray-waves", "--no-ray-waves")
 }
 
 /// Whether a hit can be shaded from its record. The matrix kept is the one the

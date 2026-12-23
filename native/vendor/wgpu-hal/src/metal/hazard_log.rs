@@ -607,6 +607,7 @@ impl Recorder {
             super::Buffer,
             super::AccelerationStructure,
         >,
+        scratch: &ProtocolObject<dyn MTLBuffer>,
     ) {
         if !self.done.on {
             return;
@@ -633,7 +634,7 @@ impl Recorder {
         }
         self.bytes(
             COPY,
-            &build.scratch_buffer.raw,
+            scratch,
             Access::Write,
             "scratch",
             0,

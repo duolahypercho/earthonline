@@ -116,6 +116,9 @@ const OUTER: f32 = 0.7;
 const CAP: [usize; 3] = [2500, 420, 80];
 const CARDS: [(usize, usize); 3] = [(96, 258), (40, 56), (10, 18)];
 const CARD_MAX_M: [f32; 3] = [2.2, 2.8, 3.4];
+/// The longest side of a crown's cards once it uses all it may have (a dense needle crown):
+/// at the far level two thirds of the 6 m crown, so it does not thin with distance.
+const CARD_FULL_M: [f32; 3] = [2.2, 2.8, 4.0];
 /// The close tier's inner cards stay small enough to read as sprays beside
 /// its single leaves. A large-leaved kind's printed blade is then under its own.
 const CLOSE_CARD_M: f32 = 1.2;
@@ -143,13 +146,21 @@ pub(super) fn species(crown: &Crown, tree: &Growth) -> Result<Species> {
         row[1] as f32 * 0.001
     };
     let scale = (row[2] as f32 * 0.001).clamp(0.5, 2.5);
-    let lai = (row[3] as f32 * 0.01).clamp(LAI.0, LAI.1);
-    let circle = std::f32::consts::PI * (WIDTH * 0.5).powi(2);
     Ok(Species {
         group,
         blade: metres / scale,
-        area: lai * circle,
+        area: area(row),
     })
+}
+
+fn area(row: &[u16; 4]) -> f32 {
+    let lai = (row[3] as f32 * 0.01).clamp(LAI.0, LAI.1);
+    lai * std::f32::consts::PI * (WIDTH * 0.5).powi(2)
+}
+
+/// The leaf area a species-table row's crown holds, model square metres of one side.
+pub fn leaf_area(row: usize) -> Option<f32> {
+    TABLE.iter().find(|r| r[0] as usize == row).map(area)
 }
 
 fn oklab([r, g, b]: V) -> V {
@@ -249,13 +260,14 @@ fn surface(positions: &[V], indices: &[u32]) -> f32 {
 
 /// Cards' count and side for `area` square metres of leaf: the species' true
 /// printed blade where the counts allow, else the nearest size that keeps the area.
-fn cards_for(group: u8, blade: f32, area: f32, (low, high): (usize, usize), longest: f32) -> (usize, f32) {
+fn cards_for(group: u8, blade: f32, area: f32, (low, high): (usize, usize), longest: f32, full: f32) -> (usize, f32) {
     let g = group as usize;
     let true_side = blade / SPRAY_BLADE[g];
     let n = (area / (SPRAY_COVER[g] * true_side * true_side)).round() as usize;
     // never so few that a card would pass its longest side
     let fewest = (area / (SPRAY_COVER[g] * longest * longest)).ceil() as usize;
     let n = n.max(fewest).max(low).min(high);
+    let longest = if n == high { full } else { longest };
     (n, (area / (SPRAY_COVER[g] * n.max(1) as f32)).sqrt().min(longest))
 }
 
@@ -321,7 +333,7 @@ pub(in crate::survey_models) fn reduced(
     let room = CAP[level].saturating_sub(mesh.triangles()) / each;
     let (low, high) = CARDS[level];
     let high = high.min(room).min(crown.sprigs.len());
-    let (n, len) = cards_for(sp.group, sp.blade, sp.area, (low, high), CARD_MAX_M[level]);
+    let (n, len) = cards_for(sp.group, sp.blade, sp.area, (low, high), CARD_MAX_M[level], CARD_FULL_M[level]);
     let mut cards = Vec::with_capacity(n);
     for (i, (s, pos)) in crown.sprigs.iter().zip(&tree.leaves).take(n).enumerate() {
         let s = sprig(s, pos, level);
@@ -502,7 +514,7 @@ pub(super) fn close(
     if !baking && outer < order.len() {
         let inner = sp.area - count as f32 * one;
         if inner > 0. {
-            let (n, len) = cards_for(group, sp.blade, inner, (1, CLOSE_CARDS), CLOSE_CARD_M);
+            let (n, len) = cards_for(group, sp.blade, inner, (1, CLOSE_CARDS), CLOSE_CARD_M, CLOSE_CARD_M);
             let rest = &order[outer..];
             for k in 0..n {
                 let i = rest[k % rest.len()];

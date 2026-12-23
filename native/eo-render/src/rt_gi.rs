@@ -41,6 +41,7 @@ pub use lumen::scene::{
     with_lumen_surface_cache,
 };
 pub use lumen::isolated::ISOLATED_SWITCHES;
+pub use lumen::adaptive::SWITCHES as ADAPTIVE_PROBES_SWITCHES;
 pub use lumen::speed::{FALLBACK_LIST_SWITCHES, HIT_CACHE_SWITCHES, PROBE_CULL_SWITCHES};
 pub use lumen::{
     LUMEN_PROBE_VISIBILITY_SWITCHES, LUMEN_SCREEN_PROBE_SWITCHES, LUMEN_SCREEN_TRACE_SWITCHES,
@@ -242,6 +243,10 @@ pub struct RtGiStats {
     pub screen_trace_frames: u64,
     /// (`--lumen-fallback-list`) the refused receivers of a recent frame.
     pub fallback_receivers: Option<u32>,
+    /// (`--lumen-adaptive-probes`) of a recent frame: the receivers the uniform
+    /// grid refused, and the adaptive probes placed for them.
+    /// `fallback_receivers` is then what no probe of either kind serves.
+    pub adaptive: Option<[u32; 2]>,
     /// (`--lumen-hit-cache`) hits and misses lit in full in a recent frame, of
     /// the probes' rays and of the listed receivers'.
     pub lit_rays: [Option<[u32; 2]>; 2],
@@ -261,6 +266,10 @@ impl RtGiStats {
         });
         if let Some(count) = self.fallback_receivers {
             report["lumen_fallback_receivers"] = count.into();
+        }
+        if let Some([refused, probes]) = self.adaptive {
+            report["lumen_adaptive_refused_receivers"] = refused.into();
+            report["lumen_adaptive_probes"] = probes.into();
         }
         for (name, lit) in ["lumen_probe_rays_lit", "lumen_receiver_rays_lit"].into_iter().zip(self.lit_rays) {
             if let Some([hits, misses]) = lit {
@@ -465,6 +474,9 @@ pub(crate) fn target(device: &wgpu::Device, label: &str, size: (u32, u32), forma
 }
 
 impl RtGi {
+    /// (`--lumen-hit-cache`) the cells that hold the light of ray hits.
+    pub(crate) fn hit_cells(&self) -> Option<&std::sync::Arc<lumen::hit_cache::Cells>> { self.hit_cells.as_ref() }
+
     pub(crate) fn invalidate_lumen_history(&self) {
         self.state.lock().unwrap().invalidate();
     }
@@ -625,6 +637,19 @@ impl RtGi {
                     rc_bgl.filter(|_| has_radiance_cache), hit_cells.as_ref(), &lumen_source(false, false),
                 )
             });
+        let adaptive = lumen::speed::Experiment::adaptive_probes();
+        if adaptive.build() && fallback_list.is_none() && screen_probes {
+            eprintln!("lumen adaptive probes: needs --lumen-fallback-list and the isolated gather; off");
+        }
+        let fallback_list = fallback_list.map(|mut list| {
+            if adaptive.build() {
+                list.adaptive = Some(lumen::adaptive::Adaptive::new(
+                    device, adaptive, scene, &bgl_frame, &trace_entries, e(4, store(GI_FORMAT)),
+                    rc_bgl.filter(|_| has_radiance_cache), hit_cells.as_ref(), &lumen_source(false, false),
+                ));
+            }
+            list
+        });
         let temporal = pipe("rt_temporal", &bgl_temporal, false);
         let temporal_near = near_source.map(|code| {
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -839,7 +864,7 @@ impl RtGi {
                 }
                 views
             });
-            f.targets(d, size, &trace_entries, views)
+            f.targets(d, size, &trace_entries, views, full)
         });
         let temporal = [0, 1].map(|p| {
             let mut entries = vec![be(0, T(&cur)), be(1, T(&g[p])), be(2, T(&g[1 - p])), be(3, T(&hist[1 - p])), be(8, T(&cnt[1 - p])), be(4, T(&hist[p])), be(5, T(&cnt[p]))];
@@ -1135,6 +1160,7 @@ impl RtGi {
                 }
             }
             st.stats.fallback_receivers = split.and_then(|(f, targets)| f.observe(enc, targets, size));
+            st.stats.adaptive = split.and_then(|(f, targets)| f.observe_adaptive(enc, targets));
             st.stats.lit_rays[1] = split.and_then(|(f, targets)| f.observe_hits(enc, targets));
             st.stats.screen_probe_frames += 1;
             st.stats.probe_visibility_frames += u64::from(self.probe_visibility);

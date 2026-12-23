@@ -436,8 +436,9 @@ const _: () = assert!(LEAF_TOTAL_WORDS * 4 <= 128 << 20, "rt_dyn stays within th
 pub const LEAF_MASK_RES_SHIFT: u32 = 27;
 const _: () = assert!(LEAF_MASK_CAP <= 1 << LEAF_MASK_RES_SHIFT);
 /// (`--rt-shadows`) The instance masks: every instance but a leaf card twin is `0xff`; the card
-/// twins are `RT_MASK_LEAF_CARDS`, which only the primary sun shadow's query includes. Every
-/// other query asks for `RT_MASK_SCENE`.
+/// twins are `RT_MASK_LEAF_CARDS`, which only the primary sun shadow's query and the window
+/// glass's (`--glass-detail`, rt_reflect.wgsl `rr_leaf_hit`) include. Every other query asks for
+/// `RT_MASK_SCENE`.
 pub const RT_MASK_SCENE: u32 = 0x7f;
 pub const RT_MASK_LEAF_CARDS: u32 = 0x80;
 /// A card twin's `custom_data`: `RT_DYN_BIT | RT_LEAF_BIT | geo_base` (its model's first part
@@ -5168,7 +5169,8 @@ const RT_PASS_GI: bool = false;
         assert!(SCENE_WGSL.contains(&format!("const RT_LEAF_MASK_BASE_W: u32 = {LEAF_MASK_BASE_W}u;")));
         assert!(SCENE_WGSL.contains(&format!("const RT_LEAF_MASK_RES_SHIFT: u32 = {LEAF_MASK_RES_SHIFT}u;")));
         assert!(SCENE_WGSL.contains(&format!("const RT_LEAF_MASK_OPAQUE: u32 = {}u;", crate::rt_leaf::MASK_OPAQUE)));
-        // every query but the primary sun shadow's leaves the card twins out
+        // every query here but the primary sun shadow's leaves the card twins out (the window
+        // glass's own, rt_reflect.wgsl `rr_leaf_hit`, meets them too)
         for src in [SCENE_WGSL.as_str(), crate::wgsl!("rt_contact.wgsl")] {
             for line in src.lines().filter(|l| l.contains("rayQueryInitialize(")) {
                 assert!(line.contains("RT_MASK_SCENE"), "a query without the scene mask: {line}");

@@ -257,6 +257,9 @@ pub struct Props2Args {
     /// draws behind the band, to the first building footprint (eo-props
     /// `furniture::set_tree_walk_room`); the Valencia Street row the survey parking narrows is placed.
     pub tree_walk_room: bool,
+    /// `--steady-far-trees` (off by default; eo-props `furniture::set_steady_far_trees`): a far list
+    /// tree is drawn as the tree its tile plans.
+    pub steady_far_trees: bool,
     /// `--arbor` (on in the play look, off elsewhere; `--no-arbor`): a list tree of a hero species (London plane,
     /// water gum, NZ Christmas tree, Indian laurel fig, Brisbane box, southern magnolia, by its
     /// genus class) draws as that species' arbor tree (eo-props `arbor`; eo-render
@@ -286,6 +289,9 @@ pub struct Props2Args {
     /// form as before (eo-render `props_lib2/arbor_models.rs`). Off: no hero level, the library and
     /// the frame as before.
     pub grown_trees: bool,
+    /// (`--plane-look`, with `--grown-trees`; off by default) the hero plane's leaves, knuckles and bark
+    /// from measured photos (eo-props `arbor::grow3::PlaneLook`).
+    pub plane_look: bool,
     /// `--palm-leaf-albedo` (off by default and in the play look until captures and a blind
     /// review; `--no-palm-leaf-albedo`): the corridor's date palm leaflets (eo-landmarks palms.rs)
     /// at a measured leaf's reflectance (LOPEX93's fresh-leaf luminance, the chroma measured on
@@ -313,6 +319,19 @@ pub struct Props2Args {
     /// (with `--tree-impostors`; `--no-tree-impostor-shadow` turns it off) the impostors cast into
     /// the far sun map (eo-render `tree_impostors::set_shadows`).
     pub tree_impostor_shadow: bool,
+    /// (`--full-far-crowns`, with `--tree-impostors`; off by default) the impostors' outline keeps
+    /// the mean coverage of the three views it blends.
+    pub full_far_crowns: bool,
+    /// (`--leaf-light`, with `--natural-leaves`; off by default) a street tree's leaves are lit by
+    /// their place in the crown and by what a leaf reflects and passes, the same near and far, in
+    /// place of the leaf tints and gains (eo-props `crown_light`).
+    pub leaf_light: bool,
+    /// (`--tree-screen-size`, with `--tree-impostors`; off by default) a street tree changes level, and
+    /// hands over to its picture, by its size on the screen (eo-render tree_size.wgsl).
+    pub tree_screen_size: bool,
+    /// (`--tree-shadow-detail`, with `--tree-impostors`; off by default) a street tree casts into the
+    /// two nearer sun cascades from its middle level (eo-render props_cull.wgsl).
+    pub tree_shadow_detail: bool,
     /// Generated forms for positively identified, placed street trees only.
     pub photoreal_trees: bool,
     pub photoreal_trees_cache: bool,
@@ -330,6 +349,15 @@ pub struct Props2Args {
     pub tree_tone: bool,
     /// (`--leaf-shapes`) The close blade polygons draw their kind's leaves (needs `--leaf-geometry`).
     pub leaf_shapes: bool,
+    /// (`--tree-forms`) A surveyed street tree has its species' own height, width and trunk, and
+    /// one of several shapes (needs `--photoreal-trees --natural-leaves`).
+    pub tree_forms: bool,
+    /// (`--measured-leaves`) It holds its species' measured leaf area and blade length at every
+    /// level (needs `--natural-leaves`).
+    pub measured_leaves: bool,
+    /// (`--species-bark`) Its near stem is one welded surface in its species' scanned bark (needs
+    /// `--leaf-geometry`).
+    pub species_bark: bool,
     pub plane_crowns: bool,
     /// Use only the stored impostors whose species is known at the placement.
     pub photoreal_impostors: bool,
@@ -464,7 +492,7 @@ impl VegSwitches {
 
 impl Default for Props2Args {
     fn default() -> Self {
-        Self { furniture: true, eztree: true, overhead: true, wires: true, features: eo_render::props::F_ALL, capture: false, stand_ins: false, surveyed_furniture: false, tree_basins: false, ground_plants: 0, native_street_grass: false, boats: true, street_v2: true, luminaires: false, shared_poles: true, joint_dedupe: true, poster_hoardings: false, wall_meter_model: true, sign_models: true, sign_post_merge: true, sign_variants: true, signal_models: true, signal_poles: true, signal_pole_variants: true, arm_rise: true, arm_name_signs: true, push_buttons: true, arm_rise_routes: true, arm_lower: true, ramp_level: true, rise_clearance: true, arm_diameter: true, arm_far: true, pole_cut: true, signal_luminaires: true, name_sign_matte: true, signal_light: true, one_cabinet: true, cabinet_model: true, pull_boxes: true, sign_channels: true, tree_keep: false, tree_sizes: false, tree_species: false, species_table: false, allometry_fix: false, young_trees: false, inventory_trees: false, fig_assembly: false, fig_visible_normals: false, fig_trace: false, tree_walk_room: false, arbor: false, arbor2: false, arbor_fit: false, grown_trees: false, palm_leaf_albedo: false, leaf_fall: false, leaf_pbr: false, veg: VegSwitches::default(), tree_impostors: false, tree_impostor_shadow: true, photoreal_trees: false, photoreal_trees_cache: true, natural_leaves: false, leaf_geometry: false, botanical_box: false, box_growth: false, tree_nursery: false, tree_collection: false, street_tree_pack: false, tree_tone: false, leaf_shapes: false, plane_crowns: false, photoreal_impostors: false, geometry_impostors: false }
+        Self { furniture: true, eztree: true, overhead: true, wires: true, features: eo_render::props::F_ALL, capture: false, stand_ins: false, surveyed_furniture: false, tree_basins: false, ground_plants: 0, native_street_grass: false, boats: true, street_v2: true, luminaires: false, shared_poles: true, joint_dedupe: true, poster_hoardings: false, wall_meter_model: true, sign_models: true, sign_post_merge: true, sign_variants: true, signal_models: true, signal_poles: true, signal_pole_variants: true, arm_rise: true, arm_name_signs: true, push_buttons: true, arm_rise_routes: true, arm_lower: true, ramp_level: true, rise_clearance: true, arm_diameter: true, arm_far: true, pole_cut: true, signal_luminaires: true, name_sign_matte: true, signal_light: true, one_cabinet: true, cabinet_model: true, pull_boxes: true, sign_channels: true, tree_keep: false, tree_sizes: false, tree_species: false, species_table: false, allometry_fix: false, young_trees: false, inventory_trees: false, fig_assembly: false, fig_visible_normals: false, fig_trace: false, tree_walk_room: false, steady_far_trees: false, arbor: false, arbor2: false, arbor_fit: false, grown_trees: false, plane_look: false, palm_leaf_albedo: false, leaf_fall: false, leaf_pbr: false, veg: VegSwitches::default(), tree_impostors: false, tree_impostor_shadow: true, full_far_crowns: false, leaf_light: false, tree_screen_size: false, tree_shadow_detail: false, photoreal_trees: false, photoreal_trees_cache: true, natural_leaves: false, leaf_geometry: false, botanical_box: false, box_growth: false, tree_nursery: false, tree_collection: false, street_tree_pack: false, tree_tone: false, leaf_shapes: false, tree_forms: false, measured_leaves: false, species_bark: false, plane_crowns: false, photoreal_impostors: false, geometry_impostors: false }
     }
 }
 
@@ -516,7 +544,7 @@ impl Props2Args {
     pub fn parse_flag(&mut self, s: &str) -> bool {
         match s {
             "--no-props2" => {
-                *self = Self { furniture: false, eztree: false, overhead: false, wires: false, features: 0, capture: self.capture, stand_ins: self.stand_ins, surveyed_furniture: self.surveyed_furniture, tree_basins: self.tree_basins, ground_plants: self.ground_plants, native_street_grass: self.native_street_grass, boats: false, street_v2: false, luminaires: self.luminaires, shared_poles: self.shared_poles, joint_dedupe: self.joint_dedupe, poster_hoardings: self.poster_hoardings, wall_meter_model: false, sign_models: false, sign_post_merge: self.sign_post_merge, sign_variants: self.sign_variants, signal_models: false, signal_poles: false, signal_pole_variants: self.signal_pole_variants, arm_rise: self.arm_rise, arm_name_signs: self.arm_name_signs, push_buttons: self.push_buttons, arm_rise_routes: self.arm_rise_routes, arm_lower: self.arm_lower, ramp_level: self.ramp_level, rise_clearance: self.rise_clearance, arm_diameter: self.arm_diameter, arm_far: self.arm_far, pole_cut: self.pole_cut, signal_luminaires: self.signal_luminaires, name_sign_matte: self.name_sign_matte, signal_light: false, one_cabinet: self.one_cabinet, cabinet_model: self.cabinet_model, pull_boxes: self.pull_boxes, sign_channels: self.sign_channels, tree_keep: self.tree_keep, tree_sizes: self.tree_sizes, tree_species: self.tree_species, species_table: self.species_table, allometry_fix: self.allometry_fix, young_trees: self.young_trees, inventory_trees: self.inventory_trees, fig_assembly: self.fig_assembly, fig_visible_normals: self.fig_visible_normals, fig_trace: self.fig_trace, tree_walk_room: self.tree_walk_room, arbor: self.arbor, arbor2: self.arbor2, arbor_fit: self.arbor_fit, grown_trees: self.grown_trees, palm_leaf_albedo: self.palm_leaf_albedo, leaf_fall: self.leaf_fall, leaf_pbr: self.leaf_pbr, veg: self.veg, tree_impostors: self.tree_impostors, tree_impostor_shadow: self.tree_impostor_shadow, photoreal_trees: self.photoreal_trees, photoreal_trees_cache: self.photoreal_trees_cache, natural_leaves: self.natural_leaves, leaf_geometry: self.leaf_geometry, botanical_box: self.botanical_box, box_growth: self.box_growth, tree_nursery: false, tree_collection: false, street_tree_pack: false, tree_tone: false, leaf_shapes: self.leaf_shapes, plane_crowns: self.plane_crowns, photoreal_impostors: self.photoreal_impostors, geometry_impostors: self.geometry_impostors };
+                *self = Self { furniture: false, eztree: false, overhead: false, wires: false, features: 0, capture: self.capture, stand_ins: self.stand_ins, surveyed_furniture: self.surveyed_furniture, tree_basins: self.tree_basins, ground_plants: self.ground_plants, native_street_grass: self.native_street_grass, boats: false, street_v2: false, luminaires: self.luminaires, shared_poles: self.shared_poles, joint_dedupe: self.joint_dedupe, poster_hoardings: self.poster_hoardings, wall_meter_model: false, sign_models: false, sign_post_merge: self.sign_post_merge, sign_variants: self.sign_variants, signal_models: false, signal_poles: false, signal_pole_variants: self.signal_pole_variants, arm_rise: self.arm_rise, arm_name_signs: self.arm_name_signs, push_buttons: self.push_buttons, arm_rise_routes: self.arm_rise_routes, arm_lower: self.arm_lower, ramp_level: self.ramp_level, rise_clearance: self.rise_clearance, arm_diameter: self.arm_diameter, arm_far: self.arm_far, pole_cut: self.pole_cut, signal_luminaires: self.signal_luminaires, name_sign_matte: self.name_sign_matte, signal_light: false, one_cabinet: self.one_cabinet, cabinet_model: self.cabinet_model, pull_boxes: self.pull_boxes, sign_channels: self.sign_channels, tree_keep: self.tree_keep, tree_sizes: self.tree_sizes, tree_species: self.tree_species, species_table: self.species_table, allometry_fix: self.allometry_fix, young_trees: self.young_trees, inventory_trees: self.inventory_trees, fig_assembly: self.fig_assembly, fig_visible_normals: self.fig_visible_normals, fig_trace: self.fig_trace, tree_walk_room: self.tree_walk_room, steady_far_trees: self.steady_far_trees, arbor: self.arbor, arbor2: self.arbor2, arbor_fit: self.arbor_fit, grown_trees: self.grown_trees, plane_look: self.plane_look, palm_leaf_albedo: self.palm_leaf_albedo, leaf_fall: self.leaf_fall, leaf_pbr: self.leaf_pbr, veg: self.veg, tree_impostors: self.tree_impostors, tree_impostor_shadow: self.tree_impostor_shadow, full_far_crowns: self.full_far_crowns, leaf_light: self.leaf_light, tree_screen_size: self.tree_screen_size, tree_shadow_detail: self.tree_shadow_detail, photoreal_trees: self.photoreal_trees, photoreal_trees_cache: self.photoreal_trees_cache, natural_leaves: self.natural_leaves, leaf_geometry: self.leaf_geometry, botanical_box: self.botanical_box, box_growth: self.box_growth, tree_nursery: false, tree_collection: false, street_tree_pack: false, tree_tone: false, leaf_shapes: self.leaf_shapes, tree_forms: self.tree_forms, measured_leaves: self.measured_leaves, species_bark: self.species_bark, plane_crowns: self.plane_crowns, photoreal_impostors: self.photoreal_impostors, geometry_impostors: self.geometry_impostors };
             }
             "--signals" => self.set_signals(true),
             "--no-signals" => self.set_signals(false),
@@ -575,6 +603,7 @@ impl Props2Args {
             "--no-inventory-trees" => self.inventory_trees = false,
             "--tree-walk-room" => self.tree_walk_room = true,
             "--no-tree-walk-room" => self.tree_walk_room = false,
+            "--steady-far-trees" | "--no-steady-far-trees" => self.steady_far_trees = s == "--steady-far-trees",
             "--arbor" => self.arbor = true,
             "--no-arbor" => self.arbor = false,
             "--arbor2" => self.arbor2 = true,
@@ -583,6 +612,7 @@ impl Props2Args {
             "--no-arbor-fit" => self.arbor_fit = false,
             "--grown-trees" => self.grown_trees = true,
             "--no-grown-trees" => self.grown_trees = false,
+            "--plane-look" | "--no-plane-look" => self.plane_look = s == "--plane-look",
             "--palm-leaf-albedo" => self.palm_leaf_albedo = true,
             "--no-palm-leaf-albedo" => self.palm_leaf_albedo = false,
             "--leaf-fall" => self.leaf_fall = true,
@@ -595,6 +625,10 @@ impl Props2Args {
             "--tree-impostors" => self.tree_impostors = true,
             "--no-tree-impostors" => self.tree_impostors = false,
             "--no-tree-impostor-shadow" => self.tree_impostor_shadow = false,
+            "--full-far-crowns" | "--no-full-far-crowns" => self.full_far_crowns = s == "--full-far-crowns",
+            "--leaf-light" | "--no-leaf-light" => self.leaf_light = s == "--leaf-light",
+            "--tree-screen-size" | "--no-tree-screen-size" => self.tree_screen_size = s == "--tree-screen-size",
+            "--tree-shadow-detail" | "--no-tree-shadow-detail" => self.tree_shadow_detail = s == "--tree-shadow-detail",
             "--photoreal-trees" | "--no-photoreal-trees" => {
                 self.photoreal_trees = s == "--photoreal-trees";
                 self.photoreal_impostors = self.photoreal_trees;
@@ -608,6 +642,9 @@ impl Props2Args {
             "--tree-nursery" | "--no-tree-nursery" => self.tree_nursery = s == "--tree-nursery",
             "--box-growth" | "--no-box-growth" => self.box_growth = s == "--box-growth",
             "--leaf-shapes" | "--no-leaf-shapes" => self.leaf_shapes = s == "--leaf-shapes",
+            "--tree-forms" | "--no-tree-forms" => self.tree_forms = s == "--tree-forms",
+            "--measured-leaves" | "--no-measured-leaves" => self.measured_leaves = s == "--measured-leaves",
+            "--species-bark" | "--no-species-bark" => self.species_bark = s == "--species-bark",
             "--botanical-box" | "--no-botanical-box" => self.botanical_box = s == "--botanical-box",
             "--leaf-geometry" | "--no-leaf-geometry" => self.leaf_geometry = s == "--leaf-geometry",
             "--no-photoreal-trees-cache" => self.photoreal_trees_cache = false,
@@ -1595,7 +1632,7 @@ impl PropsRuntime {
                     let heroes = (p2.grown_trees && p2.arbor2 && arbor.is_some())
                         .then(|| {
                             let t = std::time::Instant::now();
-                            let h = eo_props::arbor::hero3::cook_heroes(Some(&cache_root), eo_props::arbor::grow3::Season::May);
+                            let h = eo_props::arbor::hero3::cook_heroes_with(Some(&cache_root), eo_props::arbor::grow3::Season::May, eo_props::arbor::grow3::PlaneLook { on: p2.plane_look });
                             match &h {
                                 Ok(f) => eprintln!("props2: grown trees: {} pollarded plane hero levels ({} leaves) in {:.0} ms", f.len(), f.iter().map(|x| x.leaves.len()).sum::<usize>(), t.elapsed().as_secs_f64() * 1e3),
                                 Err(e) => eprintln!("props2: grown trees not drawn ({e:#})"),
@@ -1793,7 +1830,9 @@ impl PropsRuntime {
                                                     (k * chunk..((k + 1) * chunk).min(n))
                                                         .filter_map(|id| {
                                                             let p = fu.tree_estimate(w, id)?;
-                                                            far_impostor(f, &p, eo_render::hlod_trees::street_tree_tint(id as usize, false).0, None).map(|t| (eo_render::hlod_trees::PatchKey::Street(id), t))
+                                                            // (`--steady-far-trees`) the survey model's impostor where the tile will draw one
+                                                            let row = fu.steady_far_trees.then(|| surveyed::listed_row(w, id)).flatten();
+                                                            far_impostor(f, &p, eo_render::hlod_trees::street_tree_tint(id as usize, false).0, row).map(|t| (eo_render::hlod_trees::PatchKey::Street(id), t))
                                                         })
                                                         .collect::<Vec<_>>()
                                                 })
@@ -2091,7 +2130,7 @@ impl PropsRuntime {
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
             }
         }
-        renderer.note_streamed_bytes(ft.pump_impostors(&ctx.queue));
+        renderer.note_streamed_texture_bytes(ft.pump_impostors(&ctx.queue)); // atlas layers only
         if ti.supplied && !ti.drawn {
             ti.drawn = ft.impostors().is_none_or(|i| i.ready() || i.atlas_bytes() == 0);
         }
@@ -3005,6 +3044,7 @@ pub(crate) fn configure_parking_placement(p2: Props2Args) {
     eo_props::furniture::set_young_trees(p2.young_trees);
     // (`--tree-walk-room`) a list tree's through route over the drawn footway behind the band.
     eo_props::furniture::set_tree_walk_room(p2.tree_walk_room);
+    eo_props::furniture::set_steady_far_trees(p2.steady_far_trees);
 }
 
 /// Front axle z (`> 0`), rear axle z (`< 0`), and half track width (`> 0`) in world

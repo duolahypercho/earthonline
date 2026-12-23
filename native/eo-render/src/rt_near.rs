@@ -7,19 +7,23 @@
 pub const SWITCHES: [&str; 2] = ["--traced-near-hits", "--no-traced-near-hits"];
 const TOGGLE: &str = "traced_near_hits";
 
-fn launched(pair: [&str; 2], args: &[String]) -> bool {
-    args.iter().rev().find_map(|a| pair.contains(&a.as_str()).then(|| a == pair[0])).unwrap_or(false)
+fn launched(args: &[String]) -> bool {
+    crate::facade::last_switch(args, "--traced-near-hits", "--no-traced-near-hits")
+}
+
+fn cache_launched(args: &[String]) -> bool {
+    crate::facade::last_switch(args, "--traced-cache-any-hit", "--no-traced-cache-any-hit")
 }
 
 /// The near pipelines are built when the switch is on, or in the lab, where the
 /// toggle can turn them on later.
 pub(crate) fn build() -> bool {
-    launched(SWITCHES, crate::rt_gi::process_args()) || crate::lab::enabled()
+    launched(crate::rt_gi::process_args()) || crate::lab::enabled()
 }
 
 /// Whether this frame's passes run them.
 pub(crate) fn active() -> bool {
-    crate::lab::toggle_bool(TOGGLE, launched(SWITCHES, crate::rt_gi::process_args()))
+    crate::lab::toggle_bool(TOGGLE, launched(crate::rt_gi::process_args()))
 }
 
 /// The text of the function `name` of `source`, to its closing brace.
@@ -103,11 +107,11 @@ const NEAREST: &str = "return !rt_hit_ex(origin,delta/span,1e-5,span,false,span+
 const BLOCKED: &str = "return !rt_blocked(origin,delta/span,1e-5,span);";
 
 pub(crate) fn build_cache() -> bool {
-    launched(CACHE_SWITCHES, crate::rt_gi::process_args()) || crate::lab::enabled()
+    cache_launched(crate::rt_gi::process_args()) || crate::lab::enabled()
 }
 
 pub(crate) fn cache_active() -> bool {
-    crate::lab::toggle_bool(CACHE_TOGGLE, launched(CACHE_SWITCHES, crate::rt_gi::process_args()))
+    crate::lab::toggle_bool(CACHE_TOGGLE, cache_launched(crate::rt_gi::process_args()))
 }
 
 /// The source with the yes-or-no query, where it samples the cache at all.
@@ -126,11 +130,11 @@ mod tests {
     #[test]
     fn traced_near_hits_are_off_until_named() {
         let [on, off] = SWITCHES.map(str::to_owned);
-        assert!(!launched(SWITCHES, &["--lumen".into()]));
-        assert!(!launched(CACHE_SWITCHES, std::slice::from_ref(&on)));
-        assert!(launched(SWITCHES, std::slice::from_ref(&on)));
-        assert!(launched(SWITCHES, &[off.clone(), on.clone()]));
-        assert!(!launched(SWITCHES, &[on, off]));
+        assert!(!launched(&["--lumen".into()]));
+        assert!(!cache_launched(std::slice::from_ref(&on)));
+        assert!(launched(std::slice::from_ref(&on)));
+        assert!(launched(&[off.clone(), on.clone()]));
+        assert!(!launched(&[on, off]));
     }
 
     fn validate(source: &str, name: &str) {

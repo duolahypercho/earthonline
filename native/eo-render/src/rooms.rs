@@ -394,6 +394,12 @@ pub fn wgsl_constants() -> String {
         f.window_daylight,
         f.steady
     ));
+    s.push_str(&format!(
+        "const RM_REAL_WIN: bool = {};\nconst RW_ROOM_R: f32 = {:?};\nconst RW_HOME_LUX: f32 = {:?};\nconst RW_OFFICE_LUX: f32 = {:?};\nconst RW_SHOP_LUX: f32 = {:?};\nconst RW_LENS_CD: f32 = {:?};\nconst RW_FILM: f32 = {:?};\nconst RW_DAY_UNITS: f32 = {:.6e};\n",
+        f.real_windows, RW_ROOM_R, RW_LUX[0], RW_LUX[1], RW_LUX[2], RW_LENS_CD,
+        if f.real_windows { RW_FILM } else { 1.0 },
+        1.0 / eo_look::phys::lux_per_unit(),
+    ));
     s
 }
 
@@ -440,6 +446,11 @@ pub struct RoomFixes {
     /// shaded painted wall (Scott St, CC BY-SA 4.0), a bare pane 0.12-0.30 of a sunlit wall; the
     /// play look's panes were 0.05-0.20 of their walls.
     pub window_daylight: bool,
+    /// (`--real-windows`, off by default; `--no-real-windows`) every window by day in real light
+    /// units: the room lit by what its glass lets in and its lamps in lux, blinds set window by
+    /// window, and glass as clean as city windows measure. Brings `window_daylight` with it and
+    /// the traced windows across the street (`rt_reflect::traced_windows_from_args`).
+    pub real_windows: bool,
     /// (`--steady-rooms`, off; `--no-steady-rooms`) the windows' random draws come from whole
     /// numbers (rooms.wgsl `rm_draw`), so a window keeps its room, blinds and lamp in every
     /// compiled form of its shader. The shares stay; which window gets which room changes.
@@ -463,6 +474,44 @@ pub fn window_daylight_in(args: &[String]) -> bool {
     args.iter().rev().find(|a| *a == "--window-daylight" || *a == "--no-window-daylight").is_some_and(|a| a == "--window-daylight")
 }
 
+/// Whether `args` turn `--real-windows` on (neither switch: off; the last of the two wins).
+pub fn real_windows_in(args: &[String]) -> bool {
+    args.iter().rev().find(|a| *a == "--real-windows" || *a == "--no-real-windows").is_some_and(|a| a == "--real-windows")
+}
+
+/// `--real-windows`, or a live A/B job's `real_windows` (lab.rs).
+pub fn real_windows() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let on = *ON.get_or_init(|| real_windows_in(&std::env::args().collect::<Vec<_>>()));
+    crate::lab::toggle_bool("real_windows", on)
+}
+
+/// `--real-windows` on the command line alone: what geometry built once follows (a region's
+/// window frames, planet/buildings.rs), which a live toggle cannot rebuild.
+pub fn real_windows_at_start() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| real_windows_in(&std::env::args().collect::<Vec<_>>()))
+}
+
+/// Whether `--real-windows` brings the one pane model (`--pane-grid`) to every glass path, near
+/// and far; `--no-pane-grid` on the command line still leaves it out.
+pub fn real_windows_pane_grid() -> bool {
+    static OUT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    real_windows() && !*OUT.get_or_init(|| std::env::args().any(|a| a == "--no-pane-grid"))
+}
+
+/// (`--real-windows`) The mean reflectance of a room's surfaces: the BRE average daylight
+/// factor's usual 0.5 (BS 8206-2, Crisp and Littlefair 1984).
+pub const RW_ROOM_R: f32 = 0.5;
+/// Lamps by day, lux: offices 500 on the work plane and shops 300 to 750 (EN 12464-1); a home's are off.
+pub const RW_LUX: [f32; 3] = [0.0, 500.0, 750.0];
+/// A ceiling light's lens, cd/m2: a 0.6 x 1.2 m panel of 4000 lm, evenly spread (lm / (pi m2)).
+pub const RW_LENS_CD: f32 = 4000.0 / (std::f32::consts::PI * 0.72);
+/// The dirt against `wg_film`'s own: about 500 city windows lost 10 % of their light, half of it
+/// to the outer face (Sheffield survey, Building and Environment 2001), so a reflection, which
+/// crosses the outer film twice, loses about 10 %, where the film as drawn took about 21 %.
+pub const RW_FILM: f32 = 0.48;
+
 pub const DAY_DEPTH: f32 = 0.5;
 pub const DAY_THROUGH: f32 = 0.6;
 /// The largest frame the packing holds, in its 1/8 m steps (rooms.wgsl reads a full count as "clamped").
@@ -482,7 +531,8 @@ impl RoomFixes {
             atlas: !no_atlas,
             atlas_force: force_atlas && !no_atlas,
             pane_reflectance: pane_reflectance_in(&args),
-            window_daylight: window_daylight_in(&args),
+            window_daylight: window_daylight_in(&args) || real_windows(),
+            real_windows: real_windows(),
             steady: steady_in(&args),
         }
     }
@@ -2530,6 +2580,28 @@ mod tests {
         let s = super::wgsl_constants();
         let on = super::RoomFixes::from_args().window_daylight;
         assert!(s.contains(&format!("const RM_WIN_DAYLIGHT: bool = {on};")), "the constant follows the switch");
+    }
+
+    /// (`--real-windows`) opt-in, the last of the two wins, and the light scale is the daylight's.
+    #[test]
+    fn the_real_windows_switch_is_opt_in() {
+        let line = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(!super::real_windows_in(&line(&["--play", "--play-look"])), "off by default");
+        assert!(super::real_windows_in(&line(&["--play-look", "--real-windows"])));
+        assert!(!super::real_windows_in(&line(&["--real-windows", "--no-real-windows"])));
+        let s = super::wgsl_constants();
+        let unit = eo_look::phys::lux_per_unit();
+        println!("lux per unit {unit:.0}; a ceiling light's lens {:.4}, a 500 lx white wall {:.4} units", super::RW_LENS_CD as f64 / unit, 500.0 * 0.5 / std::f64::consts::PI / unit);
+        assert!(s.contains(&format!("const RW_DAY_UNITS: f32 = {:.6e};", 1.0 / unit)));
+        assert!(s.contains("const RM_REAL_WIN: bool = false;") && s.contains("const RW_FILM: f32 = 1.0;"), "off: the film as before");
+    }
+
+    /// (`--real-windows`) blinds cover 40 % of an office's glass on average (`rw_blind_drop`).
+    #[test]
+    fn blinds_cover_two_fifths_of_the_glass() {
+        let drop = |r: f64| if r < 0.4 { 0.0 } else if r >= 0.8 { 1.0 } else { 0.12 + 0.76 * (r - 0.4) / 0.4 };
+        let mean = (0..10_000).map(|i| drop((i as f64 + 0.5) / 10_000.0)).sum::<f64>() / 10_000.0;
+        assert!((mean - 0.40).abs() < 0.01, "{mean}");
     }
 
     use super::*;

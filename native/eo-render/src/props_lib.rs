@@ -1297,6 +1297,10 @@ impl PropLibrary {
         if eo_landmarks::vegetation::plant_detail().shrub_leaves {
             h.update(include_bytes!("props_lib2/vegetation_models/shrub_leaves.rs"));
         }
+        // (`--open-scrub`, opt-in) off: the key as before.
+        if crate::props_lib2::vegetation_models::open_scrub() {
+            h.update(b"open-scrub-v1");
+        }
         // the scrub's models follow the flora pass (`--no-scrub-species`, vegetation_models.rs).
         h.update([eo_landmarks::flora::flora().species as u8]);
         // (and their species' forms and colours, eo_landmarks::flora::SPECIES).
@@ -1447,6 +1451,11 @@ impl PropLibrary {
             h.update(b"survey-trees");
             h.update(include_bytes!("props_lib2/survey_models.rs"));
             h.update(eo_props::survey_models::source_hash().as_bytes());
+            if eo_props::crown_light::enabled() {
+                h.update(b"leaf-light");
+                h.update(include_bytes!("props_lib2/leaf_light.rs"));
+                h.update(include_bytes!("../../eo-props/src/crown_light.rs"));
+            }
             if eo_props::survey_models::natural_leaves() {
                 h.update(survey_models::SPRAY_PROVENANCE.as_bytes());
             }

@@ -108,10 +108,17 @@ pub struct RtLeafPick {
 
 impl RtLeafPick {
     /// The mesh it casts at `d` metres from the eye to its bounding sphere.
+    /// (`--tree-shadow-detail`) its level 1 mesh to that level's end, not only to
+    /// [`SHADOW_NEAR_M`]: with plant pages the near cascade draws the camera's own level there,
+    /// so the coarsest one would shade less truly than the map it replaces.
     pub fn mesh_at(&self, d: f32) -> u32 {
+        self.mesh_with(d, crate::props::tree_shadow_detail())
+    }
+
+    fn mesh_with(&self, d: f32, detail: bool) -> u32 {
         if self.close != crate::props_lib::NONE && d < self.close_m {
             self.close
-        } else if d > SHADOW_NEAR_M || d >= self.level1_m {
+        } else if (d > SHADOW_NEAR_M && !detail) || d >= self.level1_m {
             self.far
         } else {
             self.near
@@ -404,6 +411,16 @@ mod tests {
 
     /// The mask's alpha is the cascades' texture's, mip for mip, with and without the coverage
     /// scale (the albedo array's upload path, props.rs `texture_array`).
+    /// (`--tree-shadow-detail`) Level 1 is cast to its own end instead of to 10 m; nearer than that
+    /// and past it nothing changes.
+    #[test]
+    fn shadow_detail_keeps_the_middle_level_to_its_end() {
+        let pick = RtLeafPick { model_id: 7, near: 1, far: 2, close: 3, close_m: 5.0, level1_m: 200.0, center: [0.0; 3], radius: 4.0 };
+        let at = |detail| [2.0, 8.0, 30.0, 199.0, 200.0].map(|d| pick.mesh_with(d, detail));
+        assert_eq!(at(false), [3, 1, 2, 2, 2]);
+        assert_eq!(at(true), [3, 1, 1, 1, 2]);
+    }
+
     #[test]
     fn alpha_mip_is_the_uploaded_alpha() {
         let res = 64;

@@ -47,6 +47,7 @@ pub mod brdf; // (`--ms-ggx`) the surface model's multiple-scattering term (SU1)
 pub mod geom_polish; // (`--edge-round`, `--organic-warp`) global rounded-edge bevel & organic surface imperfection shaders
 mod virtual_shadow;
 pub mod shadow_merge; // (`--merge-caster-passes`) one pass per sun cascade
+pub mod shadow_bounds; // the sun and far-shadow lists drawn no further than their culls can fill
 pub mod settled_uniforms; // (`--settled-uniforms`) the shaders with the settings of the moment built in
 pub mod small_tiles; // (`--small-tiles`) passes whose work falls on few tiles
 #[cfg(test)]
@@ -59,8 +60,10 @@ pub mod cc0; // the CC0 scanned sets
 pub mod virtual_texture;
 pub mod city_bins; // (`--city-bins`)
 pub mod glass_runs; // (`--glass-by-material`)
+pub mod receivers_first; // (`--receivers-first`)
 pub mod city_solid; // (`--city-depth-first`)
 pub mod rest_order; // (`--rest-far-last`)
+pub mod prop_kinds; // (measuring only) one kind of plant left out of the picture or of the shadow maps
 pub mod cc0_decals; // street wear decals
 pub mod devlog; // unified runtime DevLogs mode (`--devlogs` / `EO_DEVLOGS` / F9 / UI toggle)
 pub mod drs; // (`--dynamic-res`) zero-allocation closed-loop dynamic resolution controller
@@ -156,6 +159,7 @@ pub mod front_yard; // (`--front-yards`) the houses' front yards dressed: drivew
 pub mod ground_level; // (`--ground-level`) houses that meet their street: the planned fronts the yards are drawn from
 pub mod low_frontage; // (`--low-frontage-floor`) a building on two streets at different levels stands on the lower one it opens onto
 pub mod window_optics; // the playable house's traced window optics (`--house-window-optics`)
+pub mod glass_types;
 pub mod rooms;
 pub mod scene_light; // (`--scene-light-capture`, CA0) the scene's linear light beside each capture
 pub mod one_camera; // (`--one-camera`, CA1) one metered camera with a plain response
@@ -1282,6 +1286,8 @@ pub struct Renderer {
     /// conservative ranges the fixed-slot lists are drawn in (`draw_ranges`;
     /// None: the whole lists, as before: `--no-draw-ranges`, the compacted lists, a stress copy).
     ranges: Option<std::sync::Mutex<draw_ranges::DrawRanges>>,
+    /// the shadow lists' bounds from the CPU copy of the object table (None: no `--shadow-draw-bounds`, or a stress copy).
+    shadow_casters: Option<std::sync::Mutex<shadow_bounds::ShadowBounds>>,
     /// this frame's ranges of the camera's opaque list and transparent list (slots), set by `update`.
     frame_ranges: std::sync::Mutex<Option<(draw_ranges::Ranges, draw_ranges::Ranges)>>,
     /// this frame's 6 camera frustum planes (set by `update`, used for CPU-side overlay culling).
@@ -2502,7 +2508,7 @@ impl Renderer {
             r
         });
         let rt_reflect = rt_scene.as_ref().filter(|_| rt_refl_on).map(|s| {
-            let r = rt_reflect::RtReflect::new_with_cache(d, &ctx.queue, s, radiance_cache.as_ref());
+            let r = rt_reflect::RtReflect::new_with_cache(d, &ctx.queue, s, radiance_cache.as_ref(), rt_gi.as_ref().and_then(|gi| gi.hit_cells()));
             if rt_features.glass_rt {
                 r.set_glass_rt(true);
             }
@@ -2800,6 +2806,7 @@ impl Renderer {
             rt_restir_di,
             ranges: (!ctx.compaction() && n == 1 && pace::draw_ranges_on()).then(|| std::sync::Mutex::new(draw_ranges::DrawRanges::new(&objects, hlod::HlodOptions::from_env().on))),
             frame_ranges: std::sync::Mutex::new(None),
+            shadow_casters: (n == 1 && shadow_bounds::asked()).then(|| std::sync::Mutex::new(shadow_bounds::ShadowBounds::new(&objects))),
             last_frustum: std::sync::Mutex::new(None),
             photo_mode: photo_mode::PhotoModeGpu::new(&ctx.device, &ctx.queue), // photo mode
             keep_depth_readback: std::sync::atomic::AtomicBool::new(false),
@@ -3182,6 +3189,9 @@ impl Renderer {
         if let Some(g) = &self.glass_runs {
             g.stage(offset, data.len());
         }
+        if let Some(b) = &self.shadow_casters {
+            b.lock().unwrap().staged(offset, data.len());
+        }
         self.track_object_write(offset, data);
     }
 
@@ -3200,6 +3210,9 @@ impl Renderer {
         self.note_vis_added(objs);
         if let Some(r) = &self.ranges {
             r.lock().unwrap().write(offset, data);
+        }
+        if let Some(b) = &self.shadow_casters {
+            b.lock().unwrap().write(offset, data);
         }
     }
 
@@ -3353,6 +3366,9 @@ impl Renderer {
         if let Some(r) = &self.ranges {
             r.lock().unwrap().set_hlod_map(&words);
         }
+        if let Some(b) = &self.shadow_casters {
+            b.lock().unwrap().set_hlod_map(&words);
+        }
     }
 
     /// the wire members' pipeline over the city's own groups (once;
@@ -3473,6 +3489,21 @@ impl Renderer {
         self.frame_upload_bytes.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// Streamed texture bytes: counted for probe deferral like any upload. They
+    /// cannot change a static sun page, whose casters are drawn by a vertex
+    /// stage that reads no texture (look_shadow_draw.wgsl, no fragment stage),
+    /// so with `--shadow-draw-bounds` the pages stay (lab toggle `shadow_texture_keep`).
+    pub fn note_streamed_texture_bytes(&self, bytes: u64) {
+        if bytes != 0 { self.invalidate_for_texture(); }
+        self.frame_upload_bytes.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn invalidate_for_texture(&self) {
+        if !lab::toggle_bool("shadow_texture_keep", shadow_bounds::asked()) {
+            self.invalidate_shadow_sources();
+        }
+    }
+
     /// A structural write that can change what the cull selects (counted.rs `ViewStep::quiet`).
     pub fn note_vis_write(&self) {
         self.invalidate_shadow_sources();
@@ -3514,8 +3545,10 @@ impl Renderer {
     }
 
     fn write_untimed(&self, queue: &wgpu::Queue, target: upload::Target, offset: u64, data: &[u8]) {
-        if matches!(target, upload::Target::Vertex | upload::Target::Index | upload::Target::Texture { .. }) {
-            self.invalidate_shadow_sources();
+        match target {
+            upload::Target::Vertex | upload::Target::Index => self.invalidate_shadow_sources(),
+            upload::Target::Texture { .. } => self.invalidate_for_texture(),
+            _ => {}
         }
         use upload::Target;
         match target {
@@ -3549,6 +3582,7 @@ impl Renderer {
             Target::PropInstances => {
                 if let Some(p) = self.props.get() {
                     queue.write_buffer(p.instance_buffer(), offset, data);
+                    p.note_instances(offset, data);
                 }
             }
             // wire segments and lamp lights.
@@ -4297,6 +4331,9 @@ impl Renderer {
             wide: if self.bounded { frustum_planes(bounds::ViewKey::widened(cam).view_proj()).map(|p| p.to_array()) } else { [[0.0; 4]; 6] },
             guard: [cam.far + ring_margin, bounds::NEAR_M, self.bounded as u32 as f32, self.look.sky.underground_roof_cut_y()],
         };
+        if let Some(b) = &self.shadow_casters {
+            b.lock().unwrap().begin_frame();
+        }
         // (no multi-draw-indirect-count) the blocks of slots this frame's cull can fill.
         *self.frame_ranges.lock().unwrap() = self.ranges.as_ref().map(|r| {
             let mut r = r.lock().unwrap();
@@ -4335,6 +4372,7 @@ impl Renderer {
             self.facade_flags.load(std::sync::atomic::Ordering::Relaxed) | facade::grime_bits(self.look.options.grime)
                 | facade::street_life_bits(self.look.options.street_life) | facade::track_run_bits(),
             self.planet.is_some(),
+            self.planet_scene().is_some_and(|s| s.buildings.rooms) && rooms::real_windows(), // (`--real-windows`)
         );
         let frame = FrameUniform {
             view_proj: vp.to_cols_array_2d(),
@@ -4802,6 +4840,7 @@ impl Renderer {
     /// without a pool). The frame's encoder then goes to `finish_frame`.
     pub fn arm_split_finish(&self) {
         if let Some(p) = self.split_finish.get() {
+            p.set_cuts(lab::toggle_u32("split_cuts", split_finish::CUTS));
             p.arm();
         }
     }
@@ -4816,8 +4855,8 @@ impl Renderer {
     }
 
     /// (split finish) at a pass boundary of an armed frame: what `enc` holds to a worker.
-    fn cut_frame(&self, enc: &mut wgpu::CommandEncoder) {
-        if let Some(p) = self.split_finish.get().filter(|p| p.armed()) {
+    fn cut_frame(&self, enc: &mut wgpu::CommandEncoder, place: u32) {
+        if let Some(p) = self.split_finish.get().filter(|p| p.cuts_at(place)) {
             p.cut(enc);
         }
     }
@@ -4928,6 +4967,7 @@ impl Renderer {
                 p.encode_pre_with(enc, &self.look, false);
             }
         }
+        self.bound_shadow_lists(); // at encode time: every write so far is in the CPU copy
         self.look.encode_shadows_with(enc, &self.vertex_buf, &self.index_buf, ts, &|pass, c| {
             if !ug.no_sky_portal {
                 self.groundcover.draw_shadow(pass, c, &self.look);
@@ -5009,7 +5049,7 @@ impl Renderer {
         }
         // unified 2D liquid SWE physics + phase memory + micro-ripple compute substeps, before the city & water read them.
         self.liquid.encode_compute(enc, ts.map(|(q, b)| (q, b + Q_LIQUID_SIM)));
-        self.cut_frame(enc); // (split finish) the culls, shadows, probes and lights finish on a worker
+        self.cut_frame(enc, split_finish::at::LIGHTS); // (split finish) the culls, shadows, probes and lights finish on a worker
         let output = resolve.unwrap_or(color);
         let out_size = (output.texture().width(), output.texture().height());
         let allow_scale = !self.debug_ids
@@ -5406,7 +5446,29 @@ impl Renderer {
                     _ => lists.push((pipeline, offset, counter)),
                 }
             }
+            // HZB culling builds these lists between the early and late passes.
+            // Submit each opaque receiver once, before tracing against this depth.
+            let draw_receivers = |pass: &mut wgpu::RenderPass<'_>| {
+                if let Some(p) = self.props.get() {
+                    p.draw_receivers(pass, &self.look);
+                }
+                if let Some(a) = self.agents.get() {
+                    let main = replay.is_none() && control.is_none();
+                    let submitted = a.draw_receivers(pass, &self.look, main && rest_skip & (1 << 5) == 0);
+                    if main { people_drawn.set(submitted); }
+                }
+            };
+            let receivers = part == CityPart::Opaque && self.rt_receivers && (!occlusion || late);
+            // (`--receivers-first`) the bins draw against a whole depth: behind these too.
+            let receivers_first = receivers && binned.is_some() && receivers_first::on();
             if let Some((b, _, frame)) = binned {
+                if receivers_first {
+                    draw_receivers(&mut pass);
+                    pass.set_bind_group(0, &draw_bg, &[]);
+                    self.look.bind_main(&mut pass);
+                    pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
+                    pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
+                }
                 b.draw(&mut pass, frame);
                 // Cut-outs have no face there: the classes that can have some once more.
                 lists.clear();
@@ -5678,17 +5740,8 @@ impl Renderer {
                 }
                 if let Some(c) = &self.cluster_draw { c.draw(&mut pass, offset, &self.index_buf); }
             }
-            // HZB culling builds these lists between the early and late passes.
-            // Submit each opaque receiver once, before tracing against this depth.
-            if part == CityPart::Opaque && self.rt_receivers && (!occlusion || late) {
-                if let Some(p) = self.props.get() {
-                    p.draw_receivers(&mut pass, &self.look);
-                }
-                if let Some(a) = self.agents.get() {
-                    let main = replay.is_none() && control.is_none();
-                    let submitted = a.draw_receivers(&mut pass, &self.look, main && rest_skip & (1 << 5) == 0);
-                    if main { people_drawn.set(submitted); }
-                }
+            if receivers && !receivers_first {
+                draw_receivers(&mut pass);
             }
             if last && !water_on {
                 if let Some(a) = self.agents.get() {
@@ -5782,6 +5835,7 @@ impl Renderer {
             } else {
                 city_pass(enc, false, false, first, ts.map(|(q, b)| (q, b + 2)), None, None);
             }
+            self.cut_frame(enc, split_finish::at::EARLY);
             {
                 if look::shader_features().drs {
                     self.occlusion.set_active_size(&self.queue, active_depth, active_size);
@@ -5856,6 +5910,7 @@ impl Renderer {
             p.foliage_feedback(enc);
         }
         self.request_virtual_pages(enc, active_depth, drs_active_size.unwrap_or(render_size), lts);
+        self.cut_frame(enc, split_finish::at::OPAQUE);
         // (`--glass-reproject`) the RT G-buffer's normal and the glass's traced reflection for the resolve
         let samples = self.light_samples.get();
         if let Some(m) = samples {
@@ -6079,6 +6134,7 @@ impl Renderer {
                     comp.capture_cache_half(enc, m);
                 }
             }
+            self.cut_frame(enc, split_finish::at::TRACED);
             city_pass(enc, true, true, CityPart::Rest, lts.map(|(q, b)| (q, b + lighting::Q_CITY_REST)), None, None);
             if city_view && skin_timed && rest_skip == 0 && rest_meas == 0 && let Some(agents) = self.agents.get() {
                 agents.sample_player_trace(enc, scene);
@@ -6121,7 +6177,7 @@ impl Renderer {
                 a.encode_hero_ssss(enc, &self.look, &hdr, active_depth); // (`--npc-hero`) the heroes' separable subsurface blur
             }
         }
-        self.cut_frame(enc); // (split finish) the city passes finish on a worker
+        self.cut_frame(enc, split_finish::at::CITY); // (split finish) the city passes finish on a worker
         // the FFT (+ the plain patch cull), the frame copy and the water
         // pass, the city's and the agents' glass drawn over it in the same pass.
         if let Some(w) = water {
@@ -6202,7 +6258,7 @@ impl Renderer {
                 p.draw_wires(enc, color, resolve, active_depth, &self.look); // the overhead wires, a timed pass of their own
             }
         }
-        self.cut_frame(enc); // (split finish) the water and the wires finish on a worker
+        self.cut_frame(enc, split_finish::at::WATER); // (split finish) the water and the wires finish on a worker
         if let Some(m) = samples { m.capture(enc, "scene", &hdr); }
         // (`--ao-chain`) the passes after the filter are known: they take its result where it is
         if ao_chain::wanted() && samples.is_none() && rt.is_some() {
@@ -6494,7 +6550,7 @@ impl Renderer {
         if city_view && let Some(c) = &self.counts {
             let mut bounds = city_bounds;
             if let (Some(b), Some((_, frame))) = (&mut bounds, &glass_runs) {
-                b[1] = frame.issued(); // (a pane in the list and in no call counts as an overflow)
+                b[1] = frame.issued(); // (the calls made; the list may be longer only if some panes had no place)
             }
             let issued = self.main_lists.as_ref().zip(bounds.as_ref().map(|b| b.as_slice()));
             c.encode_copies_with_limits(enc, issued);
@@ -6681,6 +6737,9 @@ impl Renderer {
         queue.write_buffer(&self.hlod_flags_buf, 0, bytemuck::cast_slice(flags));
         if let Some(r) = &self.ranges {
             r.lock().unwrap().set_hlod_flags(flags); // the kit boxes' rule (draw_ranges)
+        }
+        if let Some(b) = &self.shadow_casters {
+            b.lock().unwrap().set_hlod_flags(flags);
         }
     }
 
