@@ -10,7 +10,7 @@
 //! smooth image, not a broken one).
 //!
 //! (`--car-rt-maps-in-view`) Only a car that the camera sees reads its map, so the cars
-//! outside the view keep their slots and trace nothing.
+//! outside the view keep their slots and trace nothing. `--car-sharp-reflections` turns it on.
 //!
 //! Made only with the switch (`AgentsGpu::new` builds it when `ShaderFeatures::car_rt` is on
 //! and `agents::car_rt_maps()`); nothing of it exists without it.
@@ -36,12 +36,12 @@ pub const NONE: u32 = u32::MAX;
 pub const IN_VIEW_SWITCHES: [&str; 2] = ["--car-rt-maps-in-view", "--no-car-rt-maps-in-view"];
 
 fn in_view_only() -> bool {
-    static LAUNCHED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+    static LAUNCHED: std::sync::LazyLock<Option<bool>> = std::sync::LazyLock::new(|| {
         crate::rt_gi::process_args().iter().rev().find_map(|a| {
             IN_VIEW_SWITCHES.contains(&a.as_str()).then(|| a == IN_VIEW_SWITCHES[0])
-        }).unwrap_or(false)
+        })
     });
-    crate::lab::toggle_bool("car_rt_maps_in_view", *LAUNCHED)
+    crate::lab::toggle_bool("car_rt_maps_in_view", LAUNCHED.unwrap_or_else(crate::rt_reflect::mirror::active))
 }
 
 /// How far a car reaches past its body's sphere (m): an open door.

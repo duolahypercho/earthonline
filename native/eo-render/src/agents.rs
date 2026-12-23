@@ -1970,6 +1970,12 @@ pub fn agent_split_mode() -> u32 {
     crate::lab::toggle_u32("agent_split", 0)
 }
 
+/// Whether the dog's ground marks stay in the people's range (`person_mesh_split_with`): with
+/// `--car-split`, the lab's `agent_split` or `--car-sharp-reflections`, whose cars need a receiver.
+fn marks_split(split_mode: u32) -> bool {
+    split_mode != 0 || car_split::car_split() || crate::rt_reflect::mirror::enabled()
+}
+
 /// `person_mesh_split`; `marks_helpers`: the dog's ground marks are helpers for every library
 /// (they are vehicle-class static props after the people), not only the workshop's.
 pub fn person_mesh_split_with(lib: &Library, marks_helpers: bool) -> Option<u32> {
@@ -3020,7 +3026,7 @@ impl AgentsGpu {
         // (`--car-split`) the opt-in split keeps the dog's ground marks in the people's
         // range too, so the play look's library builds the car-only module, the receiver
         // and the traced car pipelines; the default path stays as before.
-        let split = if split_pipes { person_mesh_split_with(lib, split_mode != 0 || car_split::car_split()) } else { None };
+        let split = if split_pipes { person_mesh_split_with(lib, marks_split(split_mode)) } else { None };
         eprintln!("agents: person split {split:?} (mode {split_mode}, plain {:?}, meshes {mesh_count})", person_mesh_split(lib));
         let fs = if debug_ids { "agent_fs_ids" } else { "agent_fs" };
         let generated = lib.generator.is_some();
@@ -4360,7 +4366,8 @@ impl AgentsGpu {
         }
         if maps.is_some() {
             eprintln!(
-                "car-rt: on (the near cars' paint, glass and bare metal from their traced maps, {} at most (`--car-rt-maps`), zero fragment rays; pipelines made in {:.0} ms)",
+                "car-rt: on (the near cars' {} from their traced maps, {} at most (`--car-rt-maps`), zero fragment rays; pipelines made in {:.0} ms)",
+                if self.receiver.is_some() { "glass and lenses" } else { "paint, glass and bare metal" },
                 car_rt_maps::SLOTS,
                 t0.elapsed().as_secs_f64() * 1e3
             );
@@ -6172,6 +6179,27 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
         // a real vehicle after the people still breaks it
         lib.meta.model_names[2] = "van".into();
         assert_eq!(super::person_mesh_split(&lib), None, "a vehicle after the people");
+    }
+
+    /// Under `--car-sharp-reflections` the dog's ground marks after the people keep the cars'
+    /// module, and without it the split stays as it was. A real vehicle there still breaks it.
+    #[test]
+    fn car_sharp_reflections_keep_the_split_with_dog_marks_after_the_people() {
+        use crate::rt_reflect::mirror::with_enabled;
+        use eo_agents::{CLASS_PERSON, CLASS_VEHICLE, GpuMesh, GpuModel, NO_MESH};
+        let mut lib = eo_agents::library::Library::default();
+        let mesh = GpuMesh { first_index: 0, index_count: 3, glass_first: 3, glass_count: 0, base_vertex: 0, pad: [0; 3] };
+        let model = |k: u32, class| GpuModel { meshes: [k, k, NO_MESH, NO_MESH], radius: 2.0, class, ..Default::default() };
+        lib.meshes = vec![mesh; 4];
+        lib.models = vec![model(0, CLASS_VEHICLE), model(1, CLASS_PERSON), model(2, CLASS_VEHICLE), model(3, CLASS_VEHICLE)];
+        lib.meta.model_names = vec!["sedan".into(), "person".into(), "dog-puddle".into(), "dog-poop".into()];
+        lib.meta.dog_puddle_model = Some(2);
+        lib.meta.dog_poop_model = Some(3);
+        let split = |lib: &_| super::person_mesh_split_with(lib, super::marks_split(0));
+        assert_eq!(with_enabled(false, || split(&lib)), None, "off: as before");
+        assert_eq!(with_enabled(true, || split(&lib)), Some(1), "on: the marks draw with the people");
+        lib.meta.dog_poop_model = None;
+        assert_eq!(with_enabled(true, || split(&lib)), None, "a vehicle after the people");
     }
 
     /// `--npc-daily`'s dogs without the workshop: the real `install_creatures` appends the
