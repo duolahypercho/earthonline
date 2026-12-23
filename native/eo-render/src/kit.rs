@@ -1413,6 +1413,28 @@ fn append_stoop_plinths(
     }
 }
 
+/// A glass triangle against a `fixed` plan's lined panes (boxes on the door's basis): `None`
+/// outside them all, else whether it is the pane's face turned away from the plan's `middle` (s, w).
+fn lined_glass(panes: &[crate::enterable::BasisBox], middle: [f64; 2], center: [f64; 3], normal: [f32; 3]) -> Option<bool> {
+    const PAD: f64 = 0.02;
+    panes.iter().find_map(|p| {
+        let b = p.basis;
+        let (dx, dz) = (center[0] - b.origin[0], center[2] - b.origin[1]);
+        let (s, w) = (dx * b.u[0] + dz * b.u[1], dx * b.n[0] + dz * b.n[1]);
+        let inside = |v: f64, lo: f64, hi: f64| v >= lo - PAD && v <= hi + PAD;
+        if !(inside(s, p.s0, p.s1) && inside(center[1], p.y0, p.y1) && inside(w, p.w0, p.w1)) {
+            return None;
+        }
+        // the pane's thin axis, turned outward
+        let (axis, out) = if p.s1 - p.s0 >= p.w1 - p.w0 {
+            (b.n, (p.w0 + p.w1) / 2.0 - middle[1])
+        } else {
+            (b.u, (p.s0 + p.s1) / 2.0 - middle[0])
+        };
+        Some((f64::from(normal[0]) * axis[0] + f64::from(normal[2]) * axis[1]) * out.signum() > 0.9)
+    })
+}
+
 /// Cook one tile: plan every kit building, mesh rungs 0 and 2.
 pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
     let set = &ctx.set;
@@ -1466,11 +1488,12 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
         // (`--enterable-houses`) the front door the near pack draws apart
         let door = if enterable_houses() && set.streets.is_some() { eo_kit::doors::front_door(&planned.plan) } else { None };
         let entry_gate = if enterable_houses() && set.streets.is_some() { eo_kit::doors::entry_gate(&planned.plan) } else { None };
-        // (a `fixed` plan's exits) cut through both rungs' walls, so near and mid agree
+        // (a `fixed` plan's exits) cut through both rungs' walls, so near and mid agree; its
+        // lined panes are the near rung's clear glass
         let mut exit_inner: Option<crate::enterable::Interior> = None;
         if let Some(d) = &door
             && let Some(streets) = &set.streets
-            && crate::enterable_plans::exit_plans()
+            && !crate::enterable_plans::fixed_plans().is_empty()
             && crate::enterable::furnished_building() != Some(b)
         {
             let ring: Vec<[f64; 2]> = eo_street::grounding::open_ring(&kc.records[i].polygon.iter().map(|p| [p.x, p.z]).collect::<Vec<_>>());
@@ -1478,6 +1501,8 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
             crate::enterable_plans::add_exits(&mut inner, &planned.plan, &ring, &|x, z| streets.ground(x, z));
             if !inner.exits.is_empty() {
                 crate::enterable_plans::cut_exit_parts(&mut planned.plan, &inner.exits);
+            }
+            if inner.plan_pose.is_some() {
                 exit_inner = Some(inner);
             }
         }
@@ -1587,6 +1612,13 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
             let tier_a_openings: &[eo_kit::interiors::TierAOpeningRect] = interior_plan.as_ref().map(|p| p.openings.as_slice()).unwrap_or(&[]);
             let mut matched_rooms = vec![false; interior_plan.as_ref().map_or(0, |p| p.rooms.len())];
             let mut tier_a_indices: Vec<u32> = Vec::new();
+            // (a `fixed` plan, near rung) the panes with a lined hole, and the plan's middle (s, w).
+            // Without `--hybrid-rooms` there is no clear kit glass, and they stay as they are.
+            let lined = exit_inner.as_ref().filter(|_| hybrid && k == 0).and_then(|inner| {
+                let pose = inner.plan_pose.as_ref()?;
+                let hp = eo_kit::house_plans::all().iter().find(|p| Some(p.id.as_str()) == inner.template)?;
+                Some((inner.panes.as_slice(), [pose.shift + pose.width / 2.0, -hp.depth_m / 2.0]))
+            });
             let (mut ta_mn, mut ta_mx) = ([f32::MAX; 3], [f32::MIN; 3]);
             for (gi, (name, tint, sink)) in mesh.groups.iter().enumerate() {
                 if gi == door_group {
@@ -1690,7 +1722,8 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                     }
                 }
                 let is_tier_a_glass = !tier_a_openings.is_empty() && (crate::rooms::kit_glass_room(base) != 0 || base.starts_with("glass-"));
-                if !is_tier_a_glass {
+                let is_lined_glass = lined.is_some() && (crate::rooms::kit_glass_room(base) != 0 || base.starts_with("glass-"));
+                if !is_tier_a_glass && !is_lined_glass {
                     pack.indices.extend(sink.indices.iter().map(|ix| ix + first_vertex));
                 } else {
                     for tri in sink.indices.chunks_exact(3) {
@@ -1709,7 +1742,19 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                         } else {
                             avg_n = n0;
                         }
-                        if let Some(op) = tier_a_openings.iter().find(|op| op.contains_point(center, avg_n)) {
+                        let pane = lined.filter(|_| is_lined_glass).and_then(|(panes, middle)| lined_glass(panes, middle, center, avg_n));
+                        if pane == Some(true) {
+                            tier_a_indices.extend(tri.iter().map(|ix| ix + first_vertex));
+                            for p in [p0, p1, p2] {
+                                for a in 0..3 {
+                                    let v = p[a] as f32;
+                                    ta_mn[a] = ta_mn[a].min(v);
+                                    ta_mx[a] = ta_mx[a].max(v);
+                                }
+                            }
+                        } else if pane == Some(false) {
+                            // the pane box's other faces: clear glass is one face
+                        } else if let Some(op) = tier_a_openings.iter().find(|op| op.contains_point(center, avg_n)) {
                             // Keep only the outward-facing glass quad (+op.n) in `tier_a_glass_obj`
                             // and omit the redundant inward back-face (-op.n) of the 2 cm glass box
                             // so `opaque_pipeline`/`look_shadow` (`cull_mode: None`) let real sun
@@ -2068,6 +2113,9 @@ pub fn inputs_key_with(repo_root: &Path, palette: &[String], streets: bool, stre
             if let Some(id) = eo_kit::house_plans::asked_plan() {
                 h.update(b"house-plan-asked-v1");
                 h.update(id.as_bytes());
+            }
+            if !crate::enterable_plans::fixed_plans().is_empty() {
+                h.update(b"house-lined-glass-v1");
             }
             if crate::enterable::house_interior_detail() {
                 h.update(b"house-interior-detail-v10");
@@ -4574,5 +4622,23 @@ mod window_depth_tests {
 
         // Tile containing ONLY claimed landmarks must return None (never empty/inverted bounds).
         assert!(build_rt_geoms(&[b_claimed], &building_group, &groups, group_base, 1000, 2000, 7).is_none());
+    }
+}
+
+#[cfg(test)]
+mod lined_glass_tests {
+    use super::lined_glass;
+
+    #[test]
+    fn a_lined_pane_keeps_its_outward_face_and_other_glass_is_left() {
+        let basis = eo_kit::frame::Basis { origin: [10.0, 20.0], u: [1.0, 0.0], n: [0.0, 1.0] };
+        let front = crate::enterable::BasisBox { basis, s0: 1.0, s1: 2.0, y0: 4.0, y1: 5.0, w0: -0.06, w1: -0.04 };
+        let back = crate::enterable::BasisBox { w0: -8.96, w1: -8.94, ..front };
+        let (panes, middle) = ([front, back], [3.0, -4.5]);
+        let tri = |w: f64, n: f32| lined_glass(&panes, middle, [11.5, 4.5, 20.0 + w], [0.0, 0.0, n]);
+        assert_eq!((tri(-0.04, 1.0), tri(-0.06, -1.0)), (Some(true), Some(false)));
+        assert_eq!((tri(-8.96, -1.0), tri(-8.94, 1.0)), (Some(true), Some(false)));
+        assert_eq!(tri(-0.5, 1.0), None, "glass off the lined panes");
+        assert_eq!(lined_glass(&[], middle, [11.5, 4.5, 19.96], [0.0, 0.0, 1.0]), None, "no fixed plan");
     }
 }

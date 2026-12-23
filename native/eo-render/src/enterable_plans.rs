@@ -182,17 +182,15 @@ const STRINGER_M: f64 = 0.286;
 
 /// Whether any plan in play can cut an exit, so that houses without one cook as before.
 pub(crate) fn exit_plans() -> bool {
-    let asked = eo_kit::house_plans::asked_plan();
-    house_interior_detail()
-        && crate::enterable::house_plans()
-        && eo_kit::house_plans::all().iter().any(|p| {
-            p.fixed
-                && (!p.opt_in
-                    || asked.as_deref().is_some_and(|id| {
-                        eo_kit::house_plans::asked_plans(eo_kit::house_plans::all(), id, p.storeys).iter().any(|q| q.id == p.id)
-                    }))
-                && p.needs.as_ref().is_some_and(|n| n.exits.iter().any(|x| x.part.is_some()))
-        })
+    fixed_plans().iter().any(|p| p.needs.as_ref().is_some_and(|n| n.exits.iter().any(|x| x.part.is_some())))
+}
+
+/// The `fixed` plans houses can take in this run; none with the plans switched off.
+pub(crate) fn fixed_plans() -> Vec<&'static HousePlan> {
+    if !(house_interior_detail() && crate::enterable::house_plans()) {
+        return vec![];
+    }
+    eo_kit::house_plans::fixed_in_play(eo_kit::house_plans::all(), eo_kit::house_plans::asked_plan().as_deref())
 }
 
 pub(crate) fn add_exits(inner: &mut Interior, plan: &eo_kit::elevation::Plan, ring: &[[f64; 2]], ground: &dyn Fn(f64, f64) -> f64) -> Vec<Miss> {
@@ -1466,6 +1464,10 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
     };
     let outline_sw: Vec<[f64; 2]> = ring.iter().map(|p| [s_of(*p), w_of(*p)]).collect();
     out.plan_pose = fixed.as_ref().map(|f| crate::enterable::PlanPose { basis: bs, shift: f.shift, mirror, width: pw, floors: ys.clone() });
+    out.panes = fixed.as_ref().map_or_else(Vec::new, |f| {
+        let lined = f.panes.iter().filter(|p| p[5] > ys[0] && pane_wall(hp, f, **p).is_some());
+        lined.map(|p| boxed([p[0], p[1], p[2], p[3]], p[4], p[5])).collect()
+    });
     let doorways = fixed.as_ref().map_or_else(Vec::new, |f| other_doorways(hp, plan, door, f, out.garage_opening.as_ref()));
     // a `fixed` plan's ceiling stands at its own height, not the house storey's
     let ceiling_at = |k: usize| {

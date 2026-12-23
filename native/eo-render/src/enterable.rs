@@ -265,6 +265,8 @@ pub struct Interior {
     pub exits: Vec<ExitWay>,
     /// Where a `fixed` plan stands: set only for one, so its parts can be placed.
     pub plan_pose: Option<PlanPose>,
+    /// The house's window panes that stand before a wall of a `fixed` plan, each with its lined hole.
+    pub panes: Vec<BasisBox>,
     /// (`--doelger-blueprint`) Open-sky roof cutouts (center patio, entry lightwell, skylights).
     pub sky_cutouts: Vec<SkyCutout>,
     /// (`--doelger-blueprint`) Vertical glass facets harvested from curved/canted projecting bays.

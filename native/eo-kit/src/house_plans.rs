@@ -521,12 +521,18 @@ impl HousePlan {
 /// What asking for `id` offers a house of `storeys` storeys: that plan and every plan of its
 /// family, in file order.
 pub fn asked_plans<'a>(plans: &'a [HousePlan], id: &str, storeys: usize) -> Vec<&'a HousePlan> {
-    let family = plans.iter().find(|p| p.id == id).and_then(|p| p.family.as_deref());
-    plans
-        .iter()
-        .filter(|p| p.id == id || (family.is_some() && p.family.as_deref() == family))
-        .filter(|p| p.storeys == storeys && p.levels.len() == storeys)
-        .collect()
+    plans.iter().filter(|p| offers(plans, id, p) && p.storeys == storeys && p.levels.len() == storeys).collect()
+}
+
+/// Whether asking for `id` offers `p`: it is that plan, or of its family.
+fn offers(plans: &[HousePlan], id: &str, p: &HousePlan) -> bool {
+    p.id == id || (p.family.is_some() && plans.iter().any(|q| q.id == id && q.family == p.family))
+}
+
+/// The `fixed` plans a run that asked for `asked` can take: an `opt_in` one only when it, or
+/// a plan of its family, is asked for.
+pub fn fixed_in_play<'a>(plans: &'a [HousePlan], asked: Option<&str>) -> Vec<&'a HousePlan> {
+    plans.iter().filter(|p| p.fixed && (!p.opt_in || asked.is_some_and(|id| offers(plans, id, p)))).collect()
 }
 
 static ASKED_PLAN: RwLock<Option<String>> = RwLock::new(None);
@@ -1034,5 +1040,9 @@ mod tests {
         assert_eq!(ids("b"), ["a", "b"]);
         assert_eq!(ids("alone"), ["alone"]);
         assert!(ids("nothing").is_empty() && asked_plans(&plans, "a", 2).is_empty());
+        plans.iter_mut().for_each(|p| (p.fixed, p.opt_in) = (true, p.id != "alone"));
+        let fixed = |asked: Option<&str>| fixed_in_play(&plans, asked).iter().map(|p| p.id.as_str()).collect::<Vec<_>>();
+        assert_eq!(fixed(None), ["alone"]);
+        assert_eq!(fixed(Some("a")), ["a", "b", "alone"]);
     }
 }
