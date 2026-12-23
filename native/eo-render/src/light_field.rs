@@ -16,6 +16,7 @@
 //! Without the switch the pass is not made: the frame and its cost are today's.
 
 mod evidence;
+mod history;
 #[cfg(test)]
 mod sampling;
 mod support;
@@ -54,6 +55,12 @@ pub const COVERAGE_SWITCHES: [&str; 2] = [POSE_COVERAGE_ON, POSE_COVERAGE_OFF];
 const RAW_BLEND: &str = "let w = clamp(e.a, 0.0, 1.0) * lf.params.x;";
 const POSED_BLEND: &str =
     "let w = clamp(select(e.a, max(e.a, lf_pose_confidence), lf.params.z > 0.5 && lf_pose_used && e.a > 0.), 0., 1.) * lf.params.x;";
+pub const HISTORY_SWITCHES: [&str; 2] = history::SWITCHES;
+
+pub fn accepts_history(arg: &str) -> bool {
+    HISTORY_SWITCHES.contains(&arg)
+}
+
 pub const PHASE_SWITCHES: [&str; 2] = ["--lf-phase-correct", "--no-lf-phase-correct"];
 
 fn receiver_requested(raw: &[String]) -> bool {
@@ -114,6 +121,8 @@ struct State {
     posed_visibility_used: bool,
     pose_coverage_used: bool,
     skipped: Option<&'static str>,
+    /// (`--light-field-link-history`)
+    links: history::Kept,
 }
 
 /// The forward feed (made only with `--light-field` on a traced scene with the radiance cache).
@@ -130,10 +139,17 @@ pub struct LightField {
     record: bool,
     support: Option<support::Buffers>,
     support_unavailable: Option<&'static str>,
+    /// (`--light-field-link-history`) the feed that keeps its link answers
+    history: Option<history::Pipeline>,
     state: Mutex<State>,
 }
 
 impl crate::Renderer {
+    /// True when the forward field pipeline that keeps its link answers was built.
+    pub fn light_field_link_history(&self) -> bool {
+        self.light_field.as_ref().is_some_and(|field| field.history.is_some())
+    }
+
     /// True when the forward field pipeline was built with receiver bias.
     pub fn light_field_receiver_guard(&self) -> bool {
         self.light_field.as_ref().is_some_and(|field| field.receiver_guard)
@@ -182,6 +198,15 @@ impl LightField {
         });
         let source = if record { evidence::shader_source() } else { shader_source() };
         let source = if support.is_some() { support::shader_source(source, receiver_active()) } else { source };
+        let history = if history::requested(crate::rt_gi::process_args()) {
+            match history::unavailable(crate::radiance_cache::native::active(), record, &device.limits()) {
+                None => Some(history::Pipeline::new(device, &layout_entries[..4], source.clone(), scene.bind_group_layout(), rc_bgl)),
+                Some(why) => {
+                    eprintln!("{}: {why}", history::SWITCHES[0]);
+                    None
+                }
+            }
+        } else { None };
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("light_field.wgsl"),
             source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -213,11 +238,15 @@ impl LightField {
             ),
             record,
             support, support_unavailable,
-            state: Mutex::new(State { src: None, frame_bg: None, frames: 0, evidence: None, candidate_contact: None, support_uv: None, support_winner: None, posed_visibility_used: false, pose_coverage_used: false, skipped: Some("no_frame") }),
+            history,
+            state: Mutex::new(State { src: None, frame_bg: None, frames: 0, evidence: None, candidate_contact: None, support_uv: None, support_winner: None, posed_visibility_used: false, pose_coverage_used: false, skipped: Some("no_frame"), links: Default::default() }),
         }
     }
 
     pub(crate) fn skip_evidence(&self) {
+        if self.history.is_some() {
+            self.state.lock().unwrap().links.forget(); // a frame without the feed
+        }
         if self.record {
             let mut state = self.state.lock().unwrap();
             state.candidate_contact = None;
@@ -256,7 +285,7 @@ impl LightField {
         let dt = depth.texture();
         let usable = dt.sample_count() == 1 && dt.usage().contains(wgpu::TextureUsages::TEXTURE_BINDING) && dt.format() == crate::DEPTH_FORMAT;
         let views = look.ao_target_views().filter(|_| usable && scene.live() && self.share > 0.0);
-        let (Some((ao_view, _)), Some((_, eye, _, _))) = (views, look.current_camera()) else {
+        let (Some((ao_view, _)), Some((vp, eye, _, _))) = (views, look.current_camera()) else {
             if self.record {
                 st.skipped = Some(if !(self.share > 0.0) { "disabled" }
                     else if !usable { "unusable_depth" }
@@ -264,6 +293,7 @@ impl LightField {
                     else if look.current_camera().is_none() { "no_camera" }
                     else { "no_ao" });
             }
+            st.links.forget();
             crate::lighting::empty_span(enc, lts, crate::lighting::Q_LIGHT_FIELD, "light-field-feed (idle)");
             return;
         };
@@ -273,6 +303,7 @@ impl LightField {
             if self.record {
                 st.skipped = Some("unusable_ao");
             }
+            st.links.forget();
             crate::lighting::empty_span(enc, lts, crate::lighting::Q_LIGHT_FIELD, "light-field-feed (no target)");
             return;
         }
@@ -328,6 +359,7 @@ impl LightField {
                 entries: support_entries.as_deref().unwrap_or(&entries[..if self.record { 5 } else { 4 }]),
             });
             st.frame_bg = Some((key, bg));
+            st.links.rebind();
         }
         // A lab pair can roll back either contribution in the same process.
         // A toggle can never enable a path absent from the launch.
@@ -348,11 +380,28 @@ impl LightField {
         if chained.is_none() {
             enc.copy_texture_to_texture(at.as_image_copy(), src.texture().as_image_copy(), wgpu::Extent3d { width: u.size[0], height: u.size[1], depth_or_array_layers: 1 });
         }
+        // The lab can time the two feeds in one process; neither appears without the switch.
+        let history = self.history.as_ref().filter(|_| crate::lab::toggle_bool("lf_link_history", true));
+        let kept = match history {
+            Some(pipeline) => {
+                let base = [
+                    wgpu::BindGroupEntry { binding: 0, resource: self.uni_buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(depth) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(input) },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(output) },
+                ];
+                Some((pipeline, st.links.prepare(&self.device, &self.queue, pipeline, size, &base, vp, eye, u.size)))
+            }
+            None => {
+                st.links.forget();
+                None
+            }
+        };
         {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("light-field-feed"), timestamp_writes: crate::lighting::compute_writes(lts, crate::lighting::Q_LIGHT_FIELD) });
-            pass.set_pipeline(&self.feed);
+            pass.set_pipeline(kept.as_ref().map_or(&self.feed, |(p, _)| &p.feed));
             pass.set_bind_group(0, scene.bind_group(), &[]);
-            pass.set_bind_group(1, &st.frame_bg.as_ref().unwrap().1, &[]);
+            pass.set_bind_group(1, kept.as_ref().map_or(&st.frame_bg.as_ref().unwrap().1, |(_, bg)| bg), &[]);
             pass.set_bind_group(2, rc_bg, &[]);
             pass.dispatch_workgroups(u.size[0].div_ceil(8), u.size[1].div_ceil(8), 1);
         }

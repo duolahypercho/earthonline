@@ -5170,6 +5170,16 @@ fn shade(in: VOut) -> vec4<f32> {
                     lk_win_f0 = RM_PANE_IGU_F0;
                     lk_pane_clear = true;
                 }
+                let rw_g = rw_glass(rw_glass_kind(m.flags, room, in.aux.y < 0.0), objects[in.object].lod_group);
+                if (RM_REAL_WIN) {
+                    // (`--real-windows`) what this kind of glass keeps, and mirrors (glass_types.rs)
+                    pane_abs = clamp(1.0 - rw_g.inside + (1.0 - tb_frame_ao) * 0.28, 0.02, 0.90);
+                    lk_win_f0 = rw_g.f0;
+                    lk_pane_clear = false;
+// sf:HYBRID_ROOMS&WINDOW_GLASS+
+                    wg_dirt = wg_dirt * rw_g.dirt;
+// sf:HYBRID_ROOMS+
+                }
                 s.alpha = mix(pane_abs, 1.0, tier_b_blend);
                 rm_emit = vec3<f32>(0.0);
                 // (`--window-daylight`) a near home's pane also reads its Tier B window for the curtain,
@@ -5193,7 +5203,7 @@ fn shade(in: VOut) -> vec4<f32> {
                     let tb_w = select(tier_b_blend, tier_b_blend + rm_cov_share * (1.0 - tier_b_blend), RM_WIN_DAYLIGHT && rm_ws_home);
                     s.alpha = mix(pane_abs, 1.0, tb_w);
                     var through = 1.0;
-                    if (RM_PANE_TV) {
+                    if (RM_PANE_TV && !RM_REAL_WIN) {
                         let tv = f32((m.flags >> RM_PANE_TV_SHIFT) & 15u) / 15.0;
                         through = select(1.0, min(tv * tv / (RM_PANE_TV_REFERENCE * RM_PANE_TV_REFERENCE), 1.0), tv > 0.0);
                     }
@@ -5203,8 +5213,12 @@ fn shade(in: VOut) -> vec4<f32> {
                         through = through * wd.y;
                     }
                     // (`--window-daylight`) a home's room and covering keep the light the glass lets through
-                    let ws_day_gain = select(select(1.0, select(0.55, 0.92, room == 2u), SF_GLASS_RT), 1.0, RM_WIN_DAYLIGHT && rm_ws_home);
+                    let ws_day_gain = select(select(1.0, select(0.55, 0.92, room == 2u), SF_GLASS_RT), 1.0, RM_REAL_WIN || (RM_WIN_DAYLIGHT && rm_ws_home));
                     var tier_b_rad = (r_tb.night + rm_ws_day_rad * (through * ws_day_gain)) * tint;
+                    if (RM_REAL_WIN) {
+                        tier_b_rad = ((r_tb.night - rw_film_rad) * rw_g.inside
+                            + rm_ws_day_rad * (through * rw_g.tv * rw_g.inside / rw_tv_used)) * rw_g.tint + rw_film_rad * rw_g.dirt;
+                    }
                     if (rm_sash_cov > 0.005) {
                         let sash_w = rm_sash_cov * tier_b_blend;
                         s.albedo = mix(s.albedo, vec3<f32>(0.38, 0.37, 0.35), sash_w);
@@ -5253,7 +5267,7 @@ fn shade(in: VOut) -> vec4<f32> {
             // its share goes as the glass's Tv squared against the clear unit's
             // (rooms.rs `pane_transmittance`; no Tv bits: as before).
             var through = 1.0;
-            if (RM_PANE_TV) { // (`--no-pane-transmittance` compiles it out)
+            if (RM_PANE_TV && !RM_REAL_WIN) { // (`--no-pane-transmittance` compiles it out)
                 let tv = f32((m.flags >> RM_PANE_TV_SHIFT) & 15u) / 15.0;
                 through = select(1.0, min(tv * tv / (RM_PANE_TV_REFERENCE * RM_PANE_TV_REFERENCE), 1.0), tv > 0.0);
             }
@@ -5312,7 +5326,7 @@ fn shade(in: VOut) -> vec4<f32> {
                 // Unlit daytime residential/office rooms sit 2-3 stops darker than the sunlit outdoor sky
                 // while retail storefronts (`room == 2u`) keep full interior display clarity.
                 // (`--window-daylight`) a home's room and covering keep the light the glass lets through
-                let ws_day_gain = select(select(1.0, select(0.55, 0.92, room == 2u), SF_GLASS_RT), 1.0, RM_WIN_DAYLIGHT && rm_ws_home);
+                let ws_day_gain = select(select(1.0, select(0.55, 0.92, room == 2u), SF_GLASS_RT), 1.0, RM_REAL_WIN || (RM_WIN_DAYLIGHT && rm_ws_home));
                 rm_emit = rm_emit + rm_ws_day_rad * (ws_scale * ws_day_gain * ws_tint);
                 s.albedo = vec3<f32>(0.0);
                 s.metal = 0.0;
@@ -5332,6 +5346,18 @@ fn shade(in: VOut) -> vec4<f32> {
                     lk_win_f0 = RM_PANE_IGU_F0;
                     lk_pane_clear = true;
                 }
+                if (RM_REAL_WIN) {
+                    // (`--real-windows`) the pane as its kind of glass is (glass_types.rs): lit through it,
+                    // seen back through it, and mirroring what that glass mirrors
+                    let g = rw_glass(rw_glass_kind(m.flags, room, in.aux.y < 0.0), objects[in.object].lod_group);
+                    rm_emit = ((r.night - rw_film_rad) * g.inside
+                        + rm_ws_day_rad * (ws_scale * g.tv * g.inside / rw_tv_used)) * g.tint + rw_film_rad * g.dirt;
+                    lk_win_f0 = g.f0;
+                    lk_pane_clear = false;
+// sf:WINDOW_SUNLIGHT&WINDOW_GLASS+
+                    wg_dirt = wg_dirt * g.dirt;
+// sf:WINDOW_SUNLIGHT+
+                }
             }
 // sf:end
             glass_canyon = true;
@@ -5344,7 +5370,9 @@ fn shade(in: VOut) -> vec4<f32> {
                 // instead of matte dust cutouts or rough denoiser noise; opaque stickers/scratches keep scatter.
                 let sticker_like = dot(s.albedo, vec3<f32>(0.2126, 0.7152, 0.0722)) > 0.18;
                 if (!sticker_like) {
-                    s.albedo = min(s.albedo, vec3<f32>(0.025));
+                    // (`--real-windows`) the pane's dirt is the film's (rooms.wgsl `wg_film_light`), once:
+                    // a dust layer here as well veiled every sunlit pane grey-brown
+                    s.albedo = min(s.albedo, vec3<f32>(select(0.025, 0.0, RM_REAL_WIN)));
                     s.rough = min(s.rough, 0.055);
                 }
                 if (rm_sash_cov > 0.005) {

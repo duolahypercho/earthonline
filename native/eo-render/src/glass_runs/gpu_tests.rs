@@ -108,11 +108,13 @@ fn the_glass_by_material_draws_the_lists_picture_gpu() {
             std::thread::sleep(Duration::from_millis(50));
         }
         let own = g.plain().unwrap();
+        let mut compared = 0;
         for (name, cam) in views {
             frame(&ctx, &r, &cam, 8);
             hold(&r, true);
             frame(&ctx, &r, &cam, 8);
             // the general shader in the plain one's place (the same bits if the order is the same), then the plain one
+            let mut general = vec![];
             for (shader, pipeline) in [("general", &g.general), ("plain", &own)] {
                 *g.plain.lock().unwrap() = Shader::Built(pipeline.clone());
                 let mut runs = [vec![], vec![]];
@@ -137,13 +139,24 @@ fn the_glass_by_material_draws_the_lists_picture_gpu() {
                 let (n, most) = off(&list[0], &own[0]);
                 println!("{name}, {shader}: {n} values differ, by {most:.5} at most; between equal runs {repeats:?}; list in the table's order: {ordered}; {s}");
                 assert!(number(&r, "with_the_plain_shader") >= 10 && number(&r, "calls") > 3, "{s}");
+                // (the runs keep one order, whatever the list's was)
+                assert_eq!(repeats[1], 0, "{name}, {shader}: two frames by the runs differ");
+                if shader == "general" {
+                    general = own[0].clone();
+                } else {
+                    let (n, most) = off(&general, &own[0]);
+                    println!("{name}: {n} values differ between the general and the plain shader, by {most:.5} at most");
+                    assert!(most < 0.02 && n < general.len() / 40, "{name}: {n} values, {most}");
+                }
                 if ordered {
+                    compared += 1;
                     assert_eq!(repeats, [0; 2], "{name}");
                     assert!(if shader == "general" { n == 0 } else { most < 0.02 && n < list[0].len() / 40 }, "{name}, {shader}: {n} values, {most}");
                 }
             }
             hold(&r, false);
         }
+        assert!(compared > 0, "no view had its list in the table's order: the runs were never compared with it");
     }));
     ASKED.set(None);
     crate::lab::set_toggles(None);
