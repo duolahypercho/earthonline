@@ -3466,6 +3466,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     }
     var indirect_s = sky_sr_spec(rad_e, ssr, fss, spec_occ); // (`--screen-reflect`) the occlusion on what the trace did not find
     indirect_s = indirect_s + gl_runway_add;
+    var lk_spec_f = lk_luma(fss); // the reflectance `indirect_s` was weighed by (the hook sets its own)
     // BLEND_GLASS_RT_HOOK
 // sf:ONE_BRDF+
     // Environment-reflection spectral thin-film (coated low-E architectural glazing & damp/wet road oil slicks)
@@ -3773,6 +3774,10 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         let wg_r1 = 0.04 + 0.96 * pow(1.0 - max(dot(n, v), 1e-3), 5.0);
         let wg_sg = min((2.0 * wg_r1) / (1.0 + wg_r1), 0.72) * mix(0.86, 1.0, spec_occ);
         lk_rt_fss = mix(lk_rt_fss, min(lk_rt_fss, vec3<f32>(wg_sg)), wg_single) * (1.0 - (WG_FILM_REFL * 0.30) * wg_dirt);
+        if (RM_REAL_WIN && rw_pane_r > 0.0) {
+            // (`--real-windows`) what this glass mirrors at this angle (rooms.wgsl `rw_glass_at`)
+            lk_rt_fss = vec3<f32>(rw_pane_r * glass_trace_occ(spec_occ) * (1.0 - (WG_FILM_REFL * 0.30) * wg_dirt));
+        }
 // sf:end
     }
 // sf:AAA_BUILDINGS+
@@ -4750,7 +4755,10 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
             // (`--glass-rt`) Physically conserved Fresnel reflection + background transmission under
             // hardware `ALPHA_BLENDING` (`src * alpha + dst * (1 - alpha)`): scale reflections by
             // `1 / alpha` so transparent storefront/lobby glass never loses 70-80% of its reflection at normal incidence.
-            let fv_g = clamp(lk_luma(fss), fv, 1.0);
+            var fv_g = clamp(lk_luma(fss), fv, 1.0);
+// sf:WINDOW_GLASS+
+            if (RM_REAL_WIN && rw_pane_r > 0.0) { fv_g = rw_pane_r; }
+// sf:end
             alpha = clamp(mix(s.alpha, 1.0, fv_g), 0.08, 1.0);
             lit = lit + (indirect_s + direct_s) * (1.0 / alpha - 1.0);
         }
@@ -4778,10 +4786,11 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:WINDOW_GLASS+
             if (RM_REAL_WIN && m.thin_absorption < 0.02 && !kitchen) {
                 // (`--real-windows`) a clear low-iron pane (a market front, a cooler door): both its
-                // faces mirror, and it keeps what the table says (glass_types.rs, `market`)
-                let g = rw_glass(RW_GT_MARKET, objects[object].lod_group);
-                let whole = glass_igu(glass_schlick(g.f0, nv, 5.0));
-                indirect_s = indirect_s * (whole / max(fv, 1e-3));
+                // faces mirror, and it keeps what the table says (glass_types.rs, `market`). A traced
+                // reflection has both faces in it already: scale from what it was weighed by.
+                let g = rw_glass_at(RW_GT_MARKET, objects[object].lod_group, nv);
+                let whole = g.refl;
+                indirect_s = indirect_s * (whole / max(lk_spec_f, 1e-3));
                 direct_s = direct_s * (whole / max(fv, 1e-3));
                 alpha = clamp(1.0 - (1.0 - whole) * g.inside, 0.04, 1.0);
             }

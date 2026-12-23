@@ -359,7 +359,25 @@ struct RwGlass {
     inside: f32,  // what it passes of the light it does not reflect
     dirt: f32,
     tint: vec3<f32>,
+    refl: f32,    // what the whole pane mirrors
 };
+// How a pane changes with the angle it is seen from: past about 50 degrees it lets less through and
+// mirrors more, a double or coated one sooner than one sheet. The published curves of building energy
+// models (EnergyPlus engineering reference, window module, "Determine angular performance"), against the
+// pane seen head-on, in powers 1-4 of the angle's cosine: one clear sheet (A), two clear (E), a coated
+// pane over a clear one (F 3 mm, H 6 mm), a tinted one over a clear one (I).
+const RW_TA: vec4<f32> = vec4<f32>(3.36, -3.85, 1.49, 0.01);
+const RW_RA: vec4<f32> = vec4<f32>(-0.70, 2.57, -3.20, 1.33);
+const RW_TE: vec4<f32> = vec4<f32>(1.51, 2.49, -5.87, 2.88);
+const RW_RE: vec4<f32> = vec4<f32>(-1.57, 5.60, -6.82, 2.80);
+const RW_TF: vec4<f32> = vec4<f32>(1.21, 3.14, -6.37, 3.03);
+const RW_RF: vec4<f32> = vec4<f32>(-3.15, 10.98, -13.14, 5.32);
+const RW_TH: vec4<f32> = vec4<f32>(0.98, 3.83, -7.13, 3.33);
+const RW_RH: vec4<f32> = vec4<f32>(-3.39, 11.70, -13.94, 5.64);
+const RW_TI: vec4<f32> = vec4<f32>(0.79, 3.93, -6.86, 3.15);
+const RW_RI: vec4<f32> = vec4<f32>(-4.06, 13.55, -15.74, 6.27);
+// what this fragment's pane mirrors at its angle (look_light.wgsl), 0 where the pane is not one of the table's
+var<private> rw_pane_r: f32 = 0.0;
 // the glass share a room's light was already given on its way out (`rm_ws_day_rad`), and the light
 // the pane's film scatters, which no glass dims
 var<private> rw_tv_used: f32 = 0.6232;
@@ -434,6 +452,35 @@ fn rw_glass(kind: u32, group: u32) -> RwGlass {
     g.inside = min(g.tv / (1.0 - refl), 1.0);
     g.dirt = q.x;
     g.tint = q.yzw;
+    g.refl = refl;
+    return g;
+}
+
+// the pane as seen at `cos_v` to its normal (RW_TA..): `refl`, and `inside` for what it does not reflect
+fn rw_glass_at(kind: u32, group: u32, cos_v: f32) -> RwGlass {
+    var g = rw_glass(kind, group);
+    let t = fract(f32(group % 4096u) * 0.6180339 + 0.31);
+    var kt = RW_TA;
+    var kr = RW_RA;
+    if (kind == RW_GT_HOME || kind == RW_GT_SHOP) {
+        kt = mix(RW_TA, RW_TE, t); // the table's two products: one sheet, then a double pane
+        kr = mix(RW_RA, RW_RE, t);
+    } else if (kind == RW_GT_OFFICE) {
+        kt = mix(RW_TF, RW_TH, t);
+        kr = mix(RW_RF, RW_RH, t);
+    } else if (kind == RW_GT_TINTED) {
+        kt = RW_TI;
+        kr = RW_RI;
+    } else if (kind == RW_GT_MIRROR) {
+        kt = RW_TH;
+        kr = RW_RH;
+    }
+    let c = clamp(cos_v, 0.02, 1.0);
+    let p = vec4<f32>(c, c * c, c * c * c, c * c * c * c);
+    let pass_k = dot(kt, p);
+    let rise = clamp(1.0 + dot(kr, p) - pass_k, 0.0, 1.0);
+    g.refl = g.refl + (1.0 - g.refl) * rise;
+    g.inside = clamp(g.tv * pass_k / (dot(kt, vec4<f32>(1.0)) * max(1.0 - g.refl, 1e-3)), 0.0, 1.0);
     return g;
 }
 // sf:WINDOW_SUNLIGHT+
