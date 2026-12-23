@@ -2626,7 +2626,7 @@ impl crate::Device for super::Device {
                     .device
                     .newAccelerationStructureWithSize(descriptor.size as usize)
                     .ok_or(crate::DeviceError::OutOfMemory)?,
-                refit_next: core::sync::atomic::AtomicBool::new(false),
+                refit_next: Default::default(),
             })
         })
     }

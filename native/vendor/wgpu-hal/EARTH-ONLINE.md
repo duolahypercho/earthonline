@@ -277,7 +277,8 @@ keeps its triangles, `AccelerationStructure::refit_next_build(true)` (reached
 through `wgpu::Blas::as_hal`) makes the next build encoded for that structure a
 `refitAccelerationStructure` in place, with the same descriptor and scratch
 buffer. The structure needs `ALLOW_UPDATE`. The caller answers for the
-primitives being the ones of the last build. eo-render's `rt_scene/refit.rs`
+primitives being the ones of the last build. A mark set while the last one is
+unread (`RefitMark`) makes both builds full and returns true. eo-render's `rt_scene/refit.rs`
 (`--refit-ray-bodies`, off by default) is the only user. Test: `cargo test
 --release -p eo-render --lib rt_scene::refit`.
 
