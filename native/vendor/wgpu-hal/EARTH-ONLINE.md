@@ -430,6 +430,27 @@ outside the game and read what Apple's compiler reports for them. Nothing is
 written, and nothing is translated twice, without the variable.
 `eo-render/src/uniform_dump.rs` adds the frame's uniform blocks to the folder.
 
+## Command buffers made at their first command, on request
+wgpu-core makes a second command buffer for every pass, for the barriers that go
+before it. Metal has no barriers here, so that buffer is empty, yet upstream makes
+it, labels it and commits it. `set_lazy_command_buffers(true)` (eo-render
+`pipeline_threads`, `eo-app --lazy-command-buffers`, off by default) makes each
+Metal buffer at the first command that needs one.
+- `src/metal/mod.rs`: `LAZY_COMMAND_BUFFERS`, `set_lazy_command_buffers`;
+  `CommandEncoder` has `deferred`, `deferred_label` and `resolve_events`;
+  `CommandBuffer::raw` is an `Option`. `submit` commits the buffers that exist in the
+  order given, puts the fence's signal on the last of them, and makes its own signal
+  buffer when there is none. Frame timing sees only buffers that exist. No buffer is
+  enqueued before its commit, so the order Metal sees is the commit order.
+- `src/metal/command.rs`: `ensure_command_buffer` before every encoder, debug group
+  and `raw_command_buffer` (now `&mut self`); `end_encoding` returns the unmade one
+  and takes it out of the outstanding count; `discard_encoding`, `Drop` and the
+  residency sets pass over it. `order_timestamp_resolve` signals and waits for a
+  Metal event before a timestamp resolve: newer Apple GPUs can resolve before the
+  samples are written (Dawn crbug.com/372698905), which the empty buffers had hidden.
+With the queue's strict event sync on, every buffer is made at `begin_encoding` as
+before. Test: `cargo test --release -p eo-render --lib lazy_command_buffers`.
+
 ## Updating wgpu
 
 On a wgpu upgrade, copy the new `wgpu-hal` release here, apply the same changes
