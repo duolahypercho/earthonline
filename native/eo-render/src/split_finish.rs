@@ -20,13 +20,78 @@
 //! buffers hold when it encodes. The render thread still writes some after the first
 //! cut, so the parts wait and go to the workers together in `take`, after every write.
 //!
+//! `EO_FINISH_STAMPS=<file>` writes one line a part a frame: frame, part (in order; `last`
+//! and `take` are the render thread's), the cut's bit, thread, and in µs since the first
+//! line when the part was handed over, begun and finished.
+//!
 //! Without a pool, or with the frame not armed, nothing is cut and the frame is
 //! one command buffer as before (every encode call site that does not arm).
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{mpsc, Mutex};
 
-type Job = (wgpu::CommandEncoder, mpsc::SyncSender<wgpu::CommandBuffer>);
+struct Job {
+    part: wgpu::CommandEncoder,
+    back: mpsc::SyncSender<wgpu::CommandBuffer>,
+    /// With `EO_FINISH_STAMPS`: (its place in the frame, the cut's bit, when handed over).
+    stamp: Option<(usize, u32, u64)>,
+}
+
+/// The file of `EO_FINISH_STAMPS`, and the lines of the frame in progress.
+struct Stamps {
+    file: Mutex<std::fs::File>,
+    lines: Mutex<String>,
+    frame: AtomicUsize,
+    from: std::time::Instant,
+}
+
+fn stamps() -> Option<&'static Stamps> {
+    static STAMPS: std::sync::OnceLock<Option<Stamps>> = std::sync::OnceLock::new();
+    STAMPS
+        .get_or_init(|| {
+            let path = std::env::var_os("EO_FINISH_STAMPS")?;
+            match std::fs::File::create(&path) {
+                Ok(file) => Some(Stamps { file: Mutex::new(file), lines: Mutex::default(), frame: AtomicUsize::new(0), from: std::time::Instant::now() }),
+                Err(e) => {
+                    eprintln!("EO_FINISH_STAMPS: {e}");
+                    None
+                }
+            }
+        })
+        .as_ref()
+}
+
+impl Stamps {
+    fn now(&self) -> u64 {
+        self.from.elapsed().as_micros() as u64
+    }
+
+    /// A part that ran on this thread from `begun` until now.
+    fn line(&self, part: &str, place: u32, handed: u64, begun: u64) {
+        use std::fmt::Write as _;
+        let end = self.now();
+        let thread = std::thread::current();
+        let _ = writeln!(self.lines.lock().unwrap(), "{}\t{part}\t{place}\t{}\t{handed}\t{begun}\t{end}", self.frame.load(Ordering::Relaxed), thread.name().unwrap_or("?"));
+    }
+
+    /// The frame is over: its lines go to the file.
+    fn flush(&self) {
+        use std::io::Write as _;
+        let lines = std::mem::take(&mut *self.lines.lock().unwrap());
+        let _ = self.file.lock().unwrap().write_all(lines.as_bytes());
+        self.frame.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+fn finish(job: Job) {
+    let begun = job.stamp.and_then(|_| stamps()).map(Stamps::now);
+    let buffer = job.part.finish();
+    if let (Some((index, place, handed)), Some(begun), Some(s)) = (job.stamp, begun, stamps()) {
+        // (before the buffer goes back, so that the frame's flush has the line)
+        s.line(&index.to_string(), place, handed, begun);
+    }
+    let _ = job.back.send(buffer);
+}
 
 /// Workers that finish the parts of a frame's command buffer.
 pub struct FinishPool {
@@ -41,6 +106,8 @@ pub struct FinishPool {
     /// Parts that wait for `take`, in their order (`hold`).
     held: Mutex<Vec<Job>>,
     hold: AtomicBool,
+    /// The bit of the cut in hand (`cuts_at`), for the stamps.
+    place: AtomicU32,
 }
 
 /// The places a frame can be cut at (`Renderer::cut_frame`), as bits.
@@ -82,15 +149,15 @@ impl FinishPool {
                     .spawn(move || {
                         // the frame waits for these parts as it would for its own finish.
                         crate::hitch::raise_render_thread();
-                        while let Ok((enc, back)) = rx.recv() {
-                            let _ = back.send(enc.finish());
+                        while let Ok(job) = rx.recv() {
+                            finish(job);
                         }
                     })
                     .expect("spawn a command buffer finish worker");
                 tx
             })
             .collect();
-        Self { device: device.clone(), workers, next: AtomicUsize::new(0), armed: AtomicBool::new(false), cuts: AtomicU32::new(CUTS), pending: Mutex::new(Vec::new()), held: Mutex::new(Vec::new()), hold: AtomicBool::new(false) }
+        Self { device: device.clone(), workers, next: AtomicUsize::new(0), armed: AtomicBool::new(false), cuts: AtomicU32::new(CUTS), pending: Mutex::new(Vec::new()), held: Mutex::new(Vec::new()), hold: AtomicBool::new(false), place: AtomicU32::new(0) }
     }
 
     /// Cut the next frame's encoder (until `take`). Parts a frame left behind
@@ -111,7 +178,11 @@ impl FinishPool {
     }
 
     pub fn cuts_at(&self, place: u32) -> bool {
-        self.armed() && self.cuts.load(Ordering::Relaxed) & place != 0
+        let cuts = self.armed() && self.cuts.load(Ordering::Relaxed) & place != 0;
+        if cuts {
+            self.place.store(place, Ordering::Relaxed);
+        }
+        cuts
     }
 
     /// Keep the armed frame's parts until `take`: no worker encodes while the frame still writes.
@@ -123,19 +194,23 @@ impl FinishPool {
     pub fn cut(&self, enc: &mut wgpu::CommandEncoder) {
         let part = std::mem::replace(enc, self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame-part") }));
         let (back, rx) = mpsc::sync_channel(1);
-        self.pending.lock().unwrap().push(rx);
+        let mut pending = self.pending.lock().unwrap();
+        let stamp = stamps().map(|s| (pending.len(), self.place.load(Ordering::Relaxed), s.now()));
+        pending.push(rx);
+        drop(pending);
+        let job = Job { part, back, stamp };
         if self.hold.load(Ordering::Relaxed) {
-            self.held.lock().unwrap().push((part, back));
+            self.held.lock().unwrap().push(job);
         } else {
-            self.send((part, back));
+            self.send(job);
         }
     }
 
     fn send(&self, job: Job) {
         let k = self.next.fetch_add(1, Ordering::Relaxed) % self.workers.len();
         // (a worker that is gone: finish the part here; its place in `pending` is kept)
-        if let Err(mpsc::SendError((part, back))) = self.workers[k].send(job) {
-            let _ = back.send(part.finish());
+        if let Err(mpsc::SendError(job)) = self.workers[k].send(job) {
+            finish(job);
         }
     }
 
@@ -154,12 +229,27 @@ impl FinishPool {
     /// every part in its order, `last` at the end.
     pub fn take(&self, last: wgpu::CommandEncoder) -> Vec<wgpu::CommandBuffer> {
         self.armed.store(false, Ordering::Relaxed);
+        let taken = stamps().map(Stamps::now);
         let held = std::mem::take(&mut *self.held.lock().unwrap());
-        held.into_iter().for_each(|job| self.send(job));
+        held.into_iter().for_each(|mut job| {
+            // a held part is handed over now, not where it was cut
+            if let (Some(stamp), Some(s)) = (&mut job.stamp, stamps()) {
+                stamp.2 = s.now();
+            }
+            self.send(job)
+        });
+        let begun = stamps().map(Stamps::now);
         let last = last.finish();
+        if let (Some(s), Some(begun)) = (stamps(), begun) {
+            s.line("last", 0, begun, begun);
+        }
         let parts = std::mem::take(&mut *self.pending.lock().unwrap());
         let mut out: Vec<wgpu::CommandBuffer> = parts.into_iter().map(|rx| rx.recv().expect("a finish worker stopped")).collect();
         out.push(last);
+        if let (Some(s), Some(taken)) = (stamps(), taken) {
+            s.line("take", 0, taken, taken);
+            s.flush();
+        }
         out
     }
 }
