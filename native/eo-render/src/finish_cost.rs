@@ -219,11 +219,15 @@ fn finish_cost() {
         row(&format!("dispatch with a group of {n} already set"), UNITS, dispatches, [0.0; 2]);
         row(&format!("compute set_bind_group + flush, {n} resources"), UNITS, one(true), dispatches);
     }
-    // Resources alive and never bound: the usage scopes are sized by every one there is.
-    let _idle: Vec<_> = (0..30_000).map(|_| rig.d.create_buffer(&wgpu::BufferDescriptor { label: None, size: 16, usage: wgpu::BufferUsages::UNIFORM, mapped_at_creation: false })).collect();
-    let _idle_textures: Vec<_> = (0..5_000).map(|_| rig.d.create_texture(&texture(wgpu::TextureUsages::TEXTURE_BINDING))).collect();
-    let late = rig.group(8);
-    passes(&rig, &late, ", 35000 more resources alive");
+    // Resources alive and never bound: each pass clears and refills vectors as long as
+    // the highest tracker index ever given out.
+    for (buffers, textures) in [(2_500, 0), (5_000, 0), (10_000, 0), (20_000, 0), (0, 2_500), (0, 5_000), (10_000, 5_000), (30_000, 5_000)] {
+        let rig = Rig::new(false);
+        let _buffers: Vec<_> = (0..buffers).map(|_| rig.d.create_buffer(&wgpu::BufferDescriptor { label: None, size: 16, usage: wgpu::BufferUsages::UNIFORM, mapped_at_creation: false })).collect();
+        let _textures: Vec<_> = (0..textures).map(|_| rig.d.create_texture(&texture(wgpu::TextureUsages::TEXTURE_BINDING))).collect();
+        let late = rig.group(8);
+        passes(&rig, &late, &format!(", +{buffers} buffers +{textures} textures"));
+    }
     for validation in [true, false] {
         let rig = Rig::new(validation);
         let g = rig.group(8);
@@ -242,6 +246,9 @@ fn finish_cost() {
             })
         };
         row(&format!("indirect dispatch over direct, validation {validation}"), UNITS, dispatch(true), dispatch(false));
+        if validation {
+            continue;
+        }
         let draws = |count: u32| {
             rig.cost(|enc| {
                 let mut pass = rig.render(enc);
