@@ -44,6 +44,7 @@ impl Default for super::CommandState {
             check: Default::default(),
             stage_infos: Default::default(),
             sizes_dirty: Default::default(),
+            structures_due: Default::default(),
             storage_buffer_length_map: Default::default(),
             vertex_buffer_size_map: Default::default(),
             immediates: Vec::new(),
@@ -521,12 +522,14 @@ impl super::CommandEncoder {
                     let buffer = Some(unsafe { ptr.as_ref() });
                     let index = resource_indices.buffers as usize + index;
                     encoder.set_acceleration_structure(buffer, index);
-                    // Earth Online change: this pass reads the structures below it too.
-                    let log = &mut self.state.hazards;
-                    log.structure(stage, slot, *ptr);
-                    self.shared
-                        .structure_order
-                        .read(&self.shared.device, &encoder, log);
+                    // Earth Online change: a draw that traces reads the structures below it too.
+                    self.state.hazards.structure(stage, slot, *ptr);
+                    match stage {
+                        naga::ShaderStage::Vertex => self.state.structures_due.vs = true,
+                        naga::ShaderStage::Fragment => self.state.structures_due.fs = true,
+                        naga::ShaderStage::Compute => self.state.structures_due.cs = true,
+                        _ => {}
+                    }
                 }
             }
         }
@@ -565,6 +568,7 @@ impl super::CommandEncoder {
             Pick::General(pipeline) => self.change_fragment(unsafe { pipeline.as_ref() }),
         }
         self.state.hazards.draw();
+        self.order_structures();
         let dirty = core::mem::take(&mut self.state.sizes_dirty);
         if !(dirty.vs || dirty.fs || dirty.ts || dirty.ms) {
             return;
@@ -593,9 +597,35 @@ impl super::CommandEncoder {
             Pick::General(pipeline) => self.take_compute_pipeline(unsafe { pipeline.as_ref() }),
         }
         self.state.hazards.draw();
+        self.order_structures();
         if core::mem::take(&mut self.state.sizes_dirty.cs) {
             let compute = self.state.compute.as_ref().unwrap();
             self.state.write_sizes(Encoder::Compute(compute), &mut self.temp.binding_sizes);
+        }
+    }
+
+    /// Earth Online change (`structure_order.rs`): before the pass' first draw with a shader that
+    /// traces, the pass is put after the builds. A pass that only binds a structure is not.
+    fn order_structures(&mut self) {
+        let state = &mut self.state;
+        let (due, infos) = (&mut state.structures_due, &state.stage_infos);
+        let order = &self.shared.structure_order;
+        let (device, log) = (&self.shared.device, &mut state.hazards);
+        if let Some(render) = &state.render {
+            if due.vs && infos.vs.traces {
+                due.vs = false;
+                order.read(device, &Encoder::Vertex(render), log);
+            }
+            if due.fs && infos.fs.traces {
+                due.fs = false;
+                order.read(device, &Encoder::Fragment(render), log);
+            }
+        }
+        if let Some(compute) = &state.compute {
+            if due.cs && infos.cs.traces {
+                due.cs = false;
+                order.read(device, &Encoder::Compute(compute), log);
+            }
         }
     }
 
@@ -655,6 +685,7 @@ impl super::CommandState {
     fn reset(&mut self) {
         self.storage_buffer_length_map.clear();
         self.sizes_dirty = Default::default();
+        self.structures_due = Default::default();
         self.vertex_buffer_size_map.clear();
         self.stage_infos.vs.clear();
         self.stage_infos.fs.clear();

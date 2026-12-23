@@ -55,6 +55,9 @@ struct CompiledShader {
     sized_bindings: Vec<(naga::ResourceBinding, u32)>,
 
     immutable_buffer_mask: usize,
+
+    /// Earth Online change: the entry point uses a ray structure.
+    traces: bool,
 }
 
 fn create_stencil_desc(
@@ -423,6 +426,13 @@ impl super::Device {
                         eprintln!("[VT_MSL] label={label} b21=absent");
                     }
                 }
+                let traces = module.global_variables.iter().any(|(h, var)| {
+                    !ep_info[h].is_empty()
+                        && matches!(
+                            module.types[var.ty].inner,
+                            naga::TypeInner::AccelerationStructure { .. }
+                        )
+                });
                 let mut wg_memory_sizes = Vec::new();
                 let mut sized_bindings = Vec::new();
                 let mut immutable_buffer_mask = 0;
@@ -500,6 +510,7 @@ impl super::Device {
                     wg_memory_sizes,
                     sized_bindings,
                     immutable_buffer_mask,
+                    traces,
                 })
             }
             ShaderModuleSource::Passthrough(ref shader) => {
@@ -520,6 +531,7 @@ impl super::Device {
                     wg_memory_sizes: vec![],
                     sized_bindings: vec![],
                     immutable_buffer_mask: 0,
+                    traces: true,
                 })
             }
         }
@@ -1649,6 +1661,7 @@ impl crate::Device for super::Device {
                             immediates: desc.layout.immediates_infos.vs,
                             sizes_slot: desc.layout.per_stage_map.vs.sizes_buffer,
                             sized_bindings: vs.sized_bindings,
+                            traces: vs.traces,
                             vertex_buffer_mappings,
                             library: Some(vs.library),
                             raw_wg_size: MTLSize {
@@ -1745,6 +1758,7 @@ impl crate::Device for super::Device {
                             immediates: desc.layout.immediates_infos.ts,
                             sizes_slot: desc.layout.per_stage_map.ts.sizes_buffer,
                             sized_bindings: ts.sized_bindings,
+                            traces: ts.traces,
                             vertex_buffer_mappings: vec![],
                             library: Some(ts.library),
                             raw_wg_size: ts.wg_size,
@@ -1776,6 +1790,7 @@ impl crate::Device for super::Device {
                             immediates: desc.layout.immediates_infos.ms,
                             sizes_slot: desc.layout.per_stage_map.ms.sizes_buffer,
                             sized_bindings: ms.sized_bindings,
+                            traces: ms.traces,
                             vertex_buffer_mappings: vec![],
                             library: Some(ms.library),
                             raw_wg_size: ms.wg_size,
@@ -1824,6 +1839,7 @@ impl crate::Device for super::Device {
                         immediates: desc.layout.immediates_infos.fs,
                         sizes_slot: desc.layout.per_stage_map.fs.sizes_buffer,
                         sized_bindings: fs.sized_bindings,
+                        traces: fs.traces,
                         vertex_buffer_mappings: vec![],
                         library: Some(fs.library),
                         raw_wg_size: MTLSize {
@@ -2130,6 +2146,7 @@ impl crate::Device for super::Device {
                     wg_memory_sizes: vec![],
                     sized_bindings: vec![],
                     immutable_buffer_mask: 0,
+                    traces: true,
                 }
             } else {
                 self.load_shader(
@@ -2155,6 +2172,7 @@ impl crate::Device for super::Device {
                 immediates: desc.layout.immediates_infos.cs,
                 sizes_slot: desc.layout.per_stage_map.cs.sizes_buffer,
                 sized_bindings: cs.sized_bindings,
+                traces: cs.traces,
                 vertex_buffer_mappings: vec![],
                 raw_wg_size: cs.wg_size,
                 work_group_memory_sizes: cs.wg_memory_sizes,

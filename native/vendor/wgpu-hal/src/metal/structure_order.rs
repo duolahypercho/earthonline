@@ -6,8 +6,9 @@
 //! done. A structure changed in place under a ray can keep the ray unit busy for good.
 //!
 //! Every encoder that builds structures therefore declares a write to one small buffer, and
-//! every pass that binds a structure a read. Metal's own hazard tracking then orders builds
-//! against ray passes, and leaves ray passes free to overlap each other.
+//! every pass a read before its first draw or dispatch with a shader that traces. Metal's own
+//! hazard tracking then orders builds against ray passes, and leaves ray passes free to overlap
+//! each other. A pass that only binds a structure waits for no build.
 use super::{
     command::Encoder,
     hazard_log::{self, Access, Recorder},

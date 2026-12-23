@@ -255,13 +255,15 @@ body is done. With refits in place that left a ray pass stuck about once every
 thousand frames (a stress program without wgpu, 781,760 triangles in 25 bodies).
 
 `src/metal/structure_order.rs` keeps one 16 byte buffer. Every encoder that
-builds structures declares a write to it, every pass that binds a structure a
-read. Ray passes can still overlap each other. It is on by default;
+builds structures declares a write to it, every pass a read before its first draw
+or dispatch with a shader that traces. Ray passes can still overlap each other,
+and a pass that only binds a structure waits for no build. It is on by default;
 `order_acceleration_structures(false)` gives the old behaviour for measurements
 (`--no-order-ray-structures`, the lab's `rt_order`).
 
-- `src/metal/structure_order.rs`; one call each in `enter_acceleration_structure_builder`
-  and `update_bind_group_state` (`command.rs`), one field of `AdapterShared`.
+- `src/metal/structure_order.rs`; one call in `enter_acceleration_structure_builder`,
+  `order_structures` before each draw and dispatch (`command.rs`), `traces` in
+  `PipelineStageInfo` (`device.rs`), one field of `AdapterShared`.
 
 ## Pipelines with their settled uniform values built in
 

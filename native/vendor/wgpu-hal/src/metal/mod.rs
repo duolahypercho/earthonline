@@ -1289,6 +1289,9 @@ struct PipelineStageInfo {
 
     /// The workgroup memory sizes for compute task or mesh stages
     work_group_memory_sizes: Vec<u32>,
+
+    /// Earth Online change: the shader traces rays (see `structure_order.rs`).
+    traces: bool,
 }
 
 // TODO(madsmtm): Derive this when a release with
@@ -1307,6 +1310,7 @@ impl Default for PipelineStageInfo {
                 depth: 0,
             },
             work_group_memory_sizes: Default::default(),
+            traces: false,
         }
     }
 }
@@ -1319,6 +1323,7 @@ impl PipelineStageInfo {
         self.vertex_buffer_mappings.clear();
         self.library = None;
         self.work_group_memory_sizes.clear();
+        self.traces = false;
         self.raw_wg_size = MTLSize {
             width: 0,
             height: 0,
@@ -1336,6 +1341,7 @@ impl PipelineStageInfo {
             .extend_from_slice(&other.vertex_buffer_mappings);
         self.library = Some(other.library.as_ref().unwrap().clone());
         self.raw_wg_size = other.raw_wg_size;
+        self.traces = other.traces;
         self.work_group_memory_sizes.clear();
         self.work_group_memory_sizes
             .extend_from_slice(&other.work_group_memory_sizes);
@@ -1521,6 +1527,8 @@ struct CommandState {
     check: indirect_check::Watch,
     stage_infos: MultiStageData<PipelineStageInfo>,
     sizes_dirty: MultiStageData<bool>,
+    /// Earth Online change: stages with a ray structure bound, not yet ordered after its build.
+    structures_due: MultiStageData<bool>,
 
     /// Sizes of currently bound [`wgt::BufferBindingType::Storage`] buffers.
     ///
