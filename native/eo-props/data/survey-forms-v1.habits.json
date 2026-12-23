@@ -6,7 +6,9 @@
   "crownBaseOverHeight": {"Platanus x hispanica": {"134234": 0.37, "51094": 0.45}, "Cupressus macrocarpa": {"126418": 0.4, "248489": 0.4}},
   "crownWidthOverHeight": {"Cupressus macrocarpa": {"126418": 1.25, "248489 left": 0.82, "248489 right": 0.77}},
   "shadeFactor": "McPherson et al. 2018, Urban Forestry & Urban Greening 31: 204-211, 11,024 US street trees: foliage and wood fill 0.83 of the crown outline on average (0.76 light, 0.83 medium, 0.88 dense). Not set by any habit: how full a crown draws depends on its leaf cards, not on where the wood or shoots go.",
-  "criticReadings": {"method": "Three readers, medians, from SF street photos (comparison only, not in the repository). Rough: wide-angle, tilted upward, a few of uncertain species. Order: fork/height, crown base/height, crown width/height, big limbs seen, share of sky through the crown (null: unclear).", "Platanus x hispanica": [0.25, 0.42, 0.75, 4, 0.25], "Ficus microcarpa": [0.25, 0.3, 1.15, 8, 0.05], "Metrosideros excelsa": [0.28, 0.4, 0.8, 5, 0.08], "Prunus cerasifera": [0.38, 0.42, 0.8, 5, 0.12], "Lophostemon confertus": [0.3, 0.37, 0.75, 3, 0.1], "Magnolia grandiflora": [0.22, 0.35, 0.95, 5, 0.1], "Tristaniopsis laurina": [0.25, 0.37, 0.85, 3, 0.09], "Pittosporum undulatum": [null, 0.28, 0.8, null, 0.05], "Ginkgo biloba": [0.27, 0.37, 0.85, 3, 0.25], "Cupressus macrocarpa": [0.17, 0.3, 1.1, 4, 0.1]}
+  "criticReadings": {"method": "Three readers, medians, from SF street photos (comparison only, not in the repository). Rough: wide-angle, tilted upward, a few of uncertain species. Order: fork/height, crown base/height, crown width/height, big limbs seen, share of sky through the crown (null: unclear).", "Platanus x hispanica": [0.25, 0.42, 0.75, 4, 0.25], "Ficus microcarpa": [0.25, 0.3, 1.15, 8, 0.05], "Metrosideros excelsa": [0.28, 0.4, 0.8, 5, 0.08], "Prunus cerasifera": [0.38, 0.42, 0.8, 5, 0.12], "Lophostemon confertus": [0.3, 0.37, 0.75, 3, 0.1], "Magnolia grandiflora": [0.22, 0.35, 0.95, 5, 0.1], "Tristaniopsis laurina": [0.25, 0.37, 0.85, 3, 0.09], "Pittosporum undulatum": [null, 0.28, 0.8, null, 0.05], "Ginkgo biloba": [0.27, 0.37, 0.85, 3, 0.25], "Cupressus macrocarpa": [0.17, 0.3, 1.1, 4, 0.1]},
+  "habitReadings": {"method": "Habit researcher, 2026-12-23, one reader, pixel heights over the foot on the reference crops. Most crops could not be used: the listed tree is absent, hidden, cut by the frame or not clearly of its listed species.", "Corymbia ficifolia 126241": {"forkOverHeight": 0.35, "crownBaseOverHeight": 0.36, "crownWidthOverHeight": 0.65, "confidence": "medium: whole tree in frame, camera tilted slightly up, no flowers to confirm the species"}},
+  "allometryNote": "aspect null keeps the width/height of the Urban Tree Database allometry. Published mature height and spread figures were not used to override it."
  },
  "habits": {
   "plane": {
@@ -27,7 +29,7 @@
    "kink_deg": [9, 20],
    "shell": 0.22,
    "sky": [0.18, 0.32],
-   "sources": ["critics reading of SF street photos, 2026-12 (medians of three readers; see measurements.criticReadings)", "engine arbor/grow2.rs Growth and arbor/hero.rs ArborSpecies for this species (values judged by eye there)"],
+   "sources": ["critics reading of SF street photos, 2026-12 (medians of three readers; see measurements.criticReadings)", "engine arbor/grow2.rs Growth and arbor/hero.rs ArborSpecies for this species (values judged by eye there)", "NC State Extension Gardener Plant Toolbox, https://plants.ces.ncsu.edu/plants/platanus-x-acerifolia/ (read 2026-12-23): pyramidal when young, open and spreading with age", "measured on Platanus x hispanica only; pollard share as the engine sets it for this city"],
    "judged": ["regimes", "rise_deg", "leader_p", "profile", "clumps", "clump_m", "up", "sag", "lift_deg", "kink_m", "kink_deg", "shell"]
   },
   "clipped-fig": {
@@ -48,7 +50,7 @@
    "kink_deg": [6, 14],
    "shell": 0.25,
    "sky": [0.02, 0.08],
-   "sources": ["critics reading of SF street photos, 2026-12 (medians of three readers; see measurements.criticReadings)", "engine arbor/grow2.rs Growth and arbor/hero.rs ArborSpecies for this species (values judged by eye there)"],
+   "sources": ["critics reading of SF street photos, 2026-12 (medians of three readers; see measurements.criticReadings)", "engine arbor/grow2.rs Growth and arbor/hero.rs ArborSpecies for this species (values judged by eye there)", "NC State Extension Gardener Plant Toolbox, https://plants.ces.ncsu.edu/plants/ficus-microcarpa/ (read 2026-12-23): dense, several trunks; crown about as wide as tall at full size"],
    "judged": ["regimes", "rise_deg", "leader_p", "profile", "clumps", "clump_m", "up", "sag", "lift_deg", "kink_m", "kink_deg", "shell"]
   },
   "pohutukawa": {
@@ -69,7 +71,7 @@
    "kink_deg": [5, 12],
    "shell": 0.24,
    "sky": [0.05, 0.11],
-   "sources": ["critics reading of SF street photos, 2026-12 (medians of three readers; see measurements.criticReadings)", "engine arbor/grow2.rs Growth and arbor/hero.rs ArborSpecies for this species (values judged by eye there)"],
+   "sources": ["critics reading of SF street photos, 2026-12 (medians of three readers; see measurements.criticReadings)", "engine arbor/grow2.rs Growth and arbor/hero.rs ArborSpecies for this species (values judged by eye there)", "Wikipedia, https://en.wikipedia.org/wiki/P%C5%8Dhutukawa (CC BY-SA 4.0; read 2026-12-23): spreading dome, usually several trunks"],
    "judged": ["regimes", "rise_deg", "leader_p", "profile", "clumps", "clump_m", "up", "sag", "lift_deg", "kink_m", "kink_deg", "shell"]
   },
   "water-gum": {
@@ -90,7 +92,7 @@
    "kink_deg": [5, 12],
    "shell": 0.22,
    "sky": [0.06, 0.13],
-   "sources": ["critics reading of SF street photos, 2026-12 (medians of three readers; see measurements.criticReadings)", "engine arbor/grow2.rs Growth and arbor/hero.rs ArborSpecies for this species (values judged by eye there)"],
+   "sources": ["critics reading of SF street photos, 2026-12 (medians of three readers; see measurements.criticReadings)", "engine arbor/grow2.rs Growth and arbor/hero.rs ArborSpecies for this species (values judged by eye there)", "engine arbor/hero.rs cites SelecTree and ANBG for this species (not re-read: both refused automated reading)"],
    "judged": ["regimes", "rise_deg", "leader_p", "profile", "clumps", "clump_m", "up", "sag", "lift_deg", "kink_m", "kink_deg", "shell"]
   },
   "brisbane-box": {
@@ -111,7 +113,7 @@
    "kink_deg": [5, 12],
    "shell": 0.2,
    "sky": [0.07, 0.14],
-   "sources": ["critics reading of SF street photos, 2026-12 (medians of three readers; see measurements.criticReadings)", "engine arbor/grow2.rs Growth and arbor/hero.rs ArborSpecies for this species (values judged by eye there)"],
+   "sources": ["critics reading of SF street photos, 2026-12 (medians of three readers; see measurements.criticReadings)", "engine arbor/grow2.rs Growth and arbor/hero.rs ArborSpecies for this species (values judged by eye there)", "Wikipedia, https://en.wikipedia.org/wiki/Lophostemon_confertus (CC BY-SA 4.0; read 2026-12-23): dense dome-like crown of dark leaves"],
    "judged": ["regimes", "rise_deg", "leader_p", "profile", "clumps", "clump_m", "up", "sag", "lift_deg", "kink_m", "kink_deg", "shell"]
   },
   "southern-magnolia": {
@@ -132,7 +134,7 @@
    "kink_deg": [5, 12],
    "shell": 0.18,
    "sky": [0.06, 0.13],
-   "sources": ["critics reading of SF street photos, 2026-12 (medians of three readers; see measurements.criticReadings)", "engine arbor/grow2.rs Growth and arbor/hero.rs ArborSpecies for this species (values judged by eye there)"],
+   "sources": ["critics reading of SF street photos, 2026-12 (medians of three readers; see measurements.criticReadings)", "engine arbor/grow2.rs Growth and arbor/hero.rs ArborSpecies for this species (values judged by eye there)", "NC State Extension Gardener Plant Toolbox, https://plants.ces.ncsu.edu/plants/magnolia-grandiflora/ (read 2026-12-23): pyramidal to rounded crown"],
    "judged": ["regimes", "rise_deg", "leader_p", "profile", "clumps", "clump_m", "up", "sag", "lift_deg", "kink_m", "kink_deg", "shell"]
   },
   "pittosporum-dome": {
@@ -153,7 +155,7 @@
    "kink_deg": [5, 12],
    "shell": 0.22,
    "sky": [0.03, 0.08],
-   "sources": ["critics reading of SF street photos, 2026-12 (medians of three readers; see measurements.criticReadings)"],
+   "sources": ["critics reading of SF street photos, 2026-12 (medians of three readers; see measurements.criticReadings)", "measured on Pittosporum undulatum only; its fork was not readable"],
    "judged": ["regimes", "fork", "rise_deg", "leader_p", "profile", "clumps", "clump_m", "up", "sag", "lift_deg", "kink_m", "kink_deg", "shell"]
   },
   "purple-plum": {
@@ -174,7 +176,7 @@
    "kink_deg": [5, 12],
    "shell": 0.22,
    "sky": [0.08, 0.16],
-   "sources": ["critics reading of SF street photos, 2026-12 (medians of three readers; see measurements.criticReadings)"],
+   "sources": ["critics reading of SF street photos, 2026-12 (medians of three readers; see measurements.criticReadings)", "NC State Extension Gardener Plant Toolbox, https://plants.ces.ncsu.edu/plants/prunus-cerasifera/ (read 2026-12-23): upright, twiggy, rounded to vase-shaped crown", "measured on Prunus cerasifera only"],
    "judged": ["regimes", "rise_deg", "leader_p", "profile", "clumps", "clump_m", "up", "sag", "lift_deg", "kink_m", "kink_deg", "shell"]
   },
   "ginkgo": {
@@ -195,12 +197,12 @@
    "kink_deg": [4, 10],
    "shell": 0.22,
    "sky": [0.18, 0.32],
-   "sources": ["critics reading of SF street photos, 2026-12 (medians of three readers; see measurements.criticReadings)"],
+   "sources": ["critics reading of SF street photos, 2026-12 (medians of three readers; see measurements.criticReadings)", "NC State Extension Gardener Plant Toolbox, https://plants.ces.ncsu.edu/plants/ginkgo-biloba/ (read 2026-12-23): pyramidal outline"],
    "judged": ["regimes", "rise_deg", "leader_p", "profile", "clumps", "clump_m", "up", "sag", "lift_deg", "kink_m", "kink_deg", "shell"]
   },
   "monterey-cypress": {
    "regimes": [["natural", 1]],
-   "fork": [0.15, 0.33],
+   "fork": [0.16, 0.36],
    "scaffolds": [3, 6],
    "rise_deg": [35, 70],
    "leader_p": 0.3,
@@ -216,14 +218,14 @@
    "kink_deg": [10, 22],
    "shell": 0.22,
    "sky": [0.07, 0.14],
-   "sources": ["critics reading of SF street photos, 2026-12 (medians of three readers; see measurements.criticReadings)"],
+   "sources": ["critics reading of SF street photos, 2026-12 (medians of three readers; see measurements.criticReadings)", "NC State Extension Gardener Plant Toolbox, https://plants.ces.ncsu.edu/plants/cupressus-macrocarpa/ (read 2026-12-23): narrow cone when young, irregular and wide-spreading when mature"],
    "judged": ["regimes", "rise_deg", "leader_p", "profile", "clumps", "clump_m", "up", "sag", "lift_deg", "kink_m", "kink_deg", "shell"]
   },
   "pine-open": {
    "regimes": [["natural", 1]],
    "fork": [0.3, 0.5],
    "scaffolds": [3, 5],
-   "rise_deg": [35, 65],
+   "rise_deg": [30, 60],
    "leader_p": 0.55,
    "base": [0.35, 0.5],
    "aspect": null,
@@ -237,7 +239,7 @@
    "kink_deg": [8, 18],
    "shell": 0.22,
    "sky": [0.15, 0.35],
-   "sources": [],
+   "sources": ["Wikipedia, https://en.wikipedia.org/wiki/Pinus_radiata (CC BY-SA 4.0; read 2026-12-23): upward-pointing branches and a rounded top"],
    "judged": ["regimes", "fork", "scaffolds", "rise_deg", "leader_p", "base", "aspect", "profile", "clumps", "clump_m", "up", "sag", "lift_deg", "kink_m", "kink_deg", "shell", "sky"]
   },
   "pine-conical": {
@@ -279,7 +281,7 @@
    "kink_deg": [5, 12],
    "shell": 0.25,
    "sky": [0.08, 0.2],
-   "sources": [],
+   "sources": ["NC State Extension Gardener Plant Toolbox, https://plants.ces.ncsu.edu/plants/pinus-pinea/ (read 2026-12-23): one trunk, branches at the top radiating like an umbrella"],
    "judged": ["regimes", "fork", "scaffolds", "rise_deg", "leader_p", "base", "aspect", "profile", "clumps", "clump_m", "up", "sag", "lift_deg", "kink_m", "kink_deg", "shell", "sky"]
   },
   "conifer-spire": {
@@ -300,7 +302,7 @@
    "kink_deg": [2, 7],
    "shell": 0.22,
    "sky": [0.06, 0.18],
-   "sources": [],
+   "sources": ["NC State Extension Gardener Plant Toolbox, https://plants.ces.ncsu.edu/plants/sequoia-sempervirens/ (read 2026-12-23): columnar to conical, level branches when young, lower ones lost with age, flared base"],
    "judged": ["regimes", "fork", "scaffolds", "rise_deg", "leader_p", "base", "aspect", "profile", "clumps", "clump_m", "up", "sag", "lift_deg", "kink_m", "kink_deg", "shell", "sky"]
   },
   "conifer-column": {
@@ -321,7 +323,7 @@
    "kink_deg": [5, 12],
    "shell": 0.18,
    "sky": [0.0, 0.06],
-   "sources": [],
+   "sources": ["NC State Extension Gardener Plant Toolbox, https://plants.ces.ncsu.edu/plants/juniperus-chinensis/ (read 2026-12-23): bushy cone, much narrower than tall", "Wikipedia, https://en.wikipedia.org/wiki/Cupressus_sempervirens (CC BY-SA 4.0; read 2026-12-23): cultivated trees mostly narrow with erect branches"],
    "judged": ["regimes", "fork", "scaffolds", "rise_deg", "leader_p", "base", "aspect", "profile", "clumps", "clump_m", "up", "sag", "lift_deg", "kink_m", "kink_deg", "shell", "sky"]
   },
   "broadleaf-column": {
@@ -363,7 +365,7 @@
    "kink_deg": [5, 12],
    "shell": 0.22,
    "sky": [0.05, 0.15],
-   "sources": [],
+   "sources": ["NC State Extension Gardener Plant Toolbox, https://plants.ces.ncsu.edu/plants/ceratonia-siliqua/ (read 2026-12-23): broad dense crown on sturdy limbs", "Wikipedia, https://en.wikipedia.org/wiki/Myoporum_laetum (CC BY-SA 4.0; read 2026-12-23): dome-shaped when young, distorted with age"],
    "judged": ["regimes", "fork", "scaffolds", "rise_deg", "leader_p", "base", "aspect", "profile", "clumps", "clump_m", "up", "sag", "lift_deg", "kink_m", "kink_deg", "shell", "sky"]
   },
   "upright-oval": {
@@ -384,7 +386,7 @@
    "kink_deg": [5, 12],
    "shell": 0.22,
    "sky": [0.08, 0.2],
-   "sources": [],
+   "sources": ["Wikipedia, https://en.wikipedia.org/wiki/Pittosporum_crassifolium (CC BY-SA 4.0; read 2026-12-23): erect growth, small tree with several trunks"],
    "judged": ["regimes", "fork", "scaffolds", "rise_deg", "leader_p", "base", "aspect", "profile", "clumps", "clump_m", "up", "sag", "lift_deg", "kink_m", "kink_deg", "shell", "sky"]
   },
   "leader-oval": {
@@ -405,7 +407,7 @@
    "kink_deg": [3, 9],
    "shell": 0.22,
    "sky": [0.12, 0.28],
-   "sources": [],
+   "sources": ["NC State Extension Gardener Plant Toolbox, https://plants.ces.ncsu.edu/plants/liquidambar-styraciflua/ (read 2026-12-23): pyramidal then spreading", "Wikipedia, https://en.wikipedia.org/wiki/Lagunaria (CC BY-SA 4.0; read 2026-12-23): straight trunk"],
    "judged": ["regimes", "fork", "scaffolds", "rise_deg", "leader_p", "base", "aspect", "profile", "clumps", "clump_m", "up", "sag", "lift_deg", "kink_m", "kink_deg", "shell", "sky"]
   },
   "round-deciduous": {
@@ -426,7 +428,7 @@
    "kink_deg": [5, 12],
    "shell": 0.22,
    "sky": [0.12, 0.28],
-   "sources": [],
+   "sources": ["NC State Extension Gardener Plant Toolbox, https://plants.ces.ncsu.edu/plants/acer-rubrum/ (read 2026-12-23): rounded crown on ascending branches"],
    "judged": ["regimes", "fork", "scaffolds", "rise_deg", "leader_p", "base", "aspect", "profile", "clumps", "clump_m", "up", "sag", "lift_deg", "kink_m", "kink_deg", "shell", "sky"]
   },
   "spreading": {
@@ -447,7 +449,7 @@
    "kink_deg": [5, 12],
    "shell": 0.22,
    "sky": [0.15, 0.32],
-   "sources": [],
+   "sources": ["NC State Extension Gardener Plant Toolbox, https://plants.ces.ncsu.edu/plants/jacaranda-mimosifolia/ (read 2026-12-23): ascending, irregular", "NC State Extension Gardener Plant Toolbox, https://plants.ces.ncsu.edu/plants/pistacia-chinensis/ (read 2026-12-23): rounded spreading crown, upright to arching limbs"],
    "judged": ["regimes", "fork", "scaffolds", "rise_deg", "leader_p", "base", "aspect", "profile", "clumps", "clump_m", "up", "sag", "lift_deg", "kink_m", "kink_deg", "shell", "sky"]
   },
   "vase-elm": {
@@ -468,7 +470,7 @@
    "kink_deg": [5, 12],
    "shell": 0.22,
    "sky": [0.1, 0.25],
-   "sources": [],
+   "sources": ["NC State Extension Gardener Plant Toolbox, https://plants.ces.ncsu.edu/plants/ulmus-parvifolia/ (read 2026-12-23): upright, arching branches; as wide as tall", "NC State Extension Gardener Plant Toolbox, https://plants.ces.ncsu.edu/plants/zelkova-serrata/ (read 2026-12-23): vase when young, more open with age", "NC State Extension Gardener Plant Toolbox, https://plants.ces.ncsu.edu/plants/ulmus-americana/ (read 2026-12-23): urn shape"],
    "judged": ["regimes", "fork", "scaffolds", "rise_deg", "leader_p", "base", "aspect", "profile", "clumps", "clump_m", "up", "sag", "lift_deg", "kink_m", "kink_deg", "shell", "sky"]
   },
   "flowering-vase": {
@@ -489,7 +491,7 @@
    "kink_deg": [5, 12],
    "shell": 0.22,
    "sky": [0.12, 0.28],
-   "sources": [],
+   "sources": ["NC State Extension Gardener Plant Toolbox, https://plants.ces.ncsu.edu/plants/prunus-serrulata/ (read 2026-12-23): habit varies by cultivar from wide-spreading to vase; as wide as tall", "NC State Extension Gardener Plant Toolbox, https://plants.ces.ncsu.edu/plants/crataegus-phaenopyrum/ (read 2026-12-23): low-branching, rounded"],
    "judged": ["regimes", "fork", "scaffolds", "rise_deg", "leader_p", "base", "aspect", "profile", "clumps", "clump_m", "up", "sag", "lift_deg", "kink_m", "kink_deg", "shell", "sky"]
   },
   "weeping": {
@@ -510,7 +512,7 @@
    "kink_deg": [5, 12],
    "shell": 0.22,
    "sky": [0.12, 0.28],
-   "sources": [],
+   "sources": ["NC State Extension Gardener Plant Toolbox, https://plants.ces.ncsu.edu/plants/agonis-flexuosa/ (read 2026-12-23): rounded, weeping when mature", "NC State Extension Gardener Plant Toolbox, https://plants.ces.ncsu.edu/plants/callistemon-viminalis/ (read 2026-12-23): arching, pendulous branches"],
    "judged": ["regimes", "fork", "scaffolds", "rise_deg", "leader_p", "base", "aspect", "profile", "clumps", "clump_m", "up", "sag", "lift_deg", "kink_m", "kink_deg", "shell", "sky"]
   },
   "multi-stem": {
@@ -531,7 +533,7 @@
    "kink_deg": [5, 12],
    "shell": 0.22,
    "sky": [0.08, 0.2],
-   "sources": [],
+   "sources": ["NC State Extension Gardener Plant Toolbox, https://plants.ces.ncsu.edu/plants/callistemon-citrinus/ (read 2026-12-23): large shrub to small several-trunked tree", "NC State Extension Gardener Plant Toolbox, https://plants.ces.ncsu.edu/plants/arbutus-unedo/ (read 2026-12-23): dense, several trunks"],
    "judged": ["regimes", "fork", "scaffolds", "rise_deg", "leader_p", "base", "aspect", "profile", "clumps", "clump_m", "up", "sag", "lift_deg", "kink_m", "kink_deg", "shell", "sky"]
   },
   "eucalypt-tall": {
@@ -575,6 +577,111 @@
    "sky": [0.08, 0.2],
    "sources": [],
    "judged": ["regimes", "fork", "scaffolds", "rise_deg", "leader_p", "base", "aspect", "profile", "clumps", "clump_m", "up", "sag", "lift_deg", "kink_m", "kink_deg", "shell", "sky"]
+  },
+  "flowering-gum": {
+   "regimes": [["natural", 0.75], ["clearance", 0.25]],
+   "fork": [0.28, 0.4],
+   "scaffolds": [3, 5],
+   "rise_deg": [28, 52],
+   "leader_p": 0.15,
+   "base": [0.31, 0.41],
+   "aspect": null,
+   "profile": {"widest": 0.55, "bottom_p": 2.0, "top_p": 2.3},
+   "clumps": [9, 17],
+   "clump_m": [0.6, 1.2],
+   "up": 0.11,
+   "sag": 0.07,
+   "lift_deg": [10, 26],
+   "kink_m": [0.9, 1.9],
+   "kink_deg": [5, 12],
+   "shell": 0.22,
+   "sky": [0.05, 0.14],
+   "sources": ["one SF photo, tree 126241: see measurements.habitReadings"],
+   "judged": ["regimes", "scaffolds", "rise_deg", "leader_p", "aspect", "profile", "clumps", "clump_m", "up", "sag", "lift_deg", "kink_m", "kink_deg", "shell", "sky"]
+  },
+  "callery-pear": {
+   "regimes": [["natural", 0.75], ["clearance", 0.25]],
+   "fork": [0.24, 0.34],
+   "scaffolds": [4, 7],
+   "rise_deg": [18, 40],
+   "leader_p": 0.4,
+   "base": [0.3, 0.4],
+   "aspect": null,
+   "profile": {"widest": 0.4, "bottom_p": 2.0, "top_p": 1.7},
+   "clumps": [10, 18],
+   "clump_m": [0.5, 1.0],
+   "up": 0.16,
+   "sag": 0.02,
+   "lift_deg": [10, 26],
+   "kink_m": [0.9, 1.9],
+   "kink_deg": [5, 12],
+   "shell": 0.22,
+   "sky": [0.05, 0.12],
+   "sources": ["NC State Extension Gardener Plant Toolbox, https://plants.ces.ncsu.edu/plants/pyrus-calleryana/ (read 2026-12-23): large dense pyramidal crown"],
+   "judged": ["regimes", "fork", "scaffolds", "rise_deg", "leader_p", "base", "aspect", "profile", "clumps", "clump_m", "up", "sag", "lift_deg", "kink_m", "kink_deg", "shell", "sky"]
+  },
+  "olive": {
+   "regimes": [["natural", 1]],
+   "fork": [0.12, 0.28],
+   "scaffolds": [2, 5],
+   "rise_deg": [22, 48],
+   "leader_p": 0.0,
+   "base": [0.28, 0.4],
+   "aspect": null,
+   "profile": {"widest": 0.5, "bottom_p": 2.0, "top_p": 2.2},
+   "clumps": [9, 17],
+   "clump_m": [0.5, 1.0],
+   "up": 0.1,
+   "sag": 0.08,
+   "lift_deg": [10, 26],
+   "kink_m": [0.5, 1.1],
+   "kink_deg": [10, 22],
+   "shell": 0.22,
+   "sky": [0.12, 0.28],
+   "sources": ["NC State Extension Gardener Plant Toolbox, https://plants.ces.ncsu.edu/plants/olea-europaea/ (read 2026-12-23): gnarled trunk, rounded crown"],
+   "judged": ["regimes", "fork", "scaffolds", "rise_deg", "leader_p", "base", "aspect", "profile", "clumps", "clump_m", "up", "sag", "lift_deg", "kink_m", "kink_deg", "shell", "sky"]
+  },
+  "evergreen-oak": {
+   "regimes": [["natural", 0.75], ["clearance", 0.25]],
+   "fork": [0.18, 0.3],
+   "scaffolds": [3, 6],
+   "rise_deg": [35, 65],
+   "leader_p": 0.1,
+   "base": [0.28, 0.38],
+   "aspect": null,
+   "profile": {"widest": 0.45, "bottom_p": 2.2, "top_p": 2.2},
+   "clumps": [10, 20],
+   "clump_m": [0.6, 1.2],
+   "up": 0.08,
+   "sag": 0.08,
+   "lift_deg": [10, 26],
+   "kink_m": [0.6, 1.3],
+   "kink_deg": [10, 20],
+   "shell": 0.22,
+   "sky": [0.04, 0.12],
+   "sources": ["Wikipedia, https://en.wikipedia.org/wiki/Quercus_agrifolia (CC BY-SA 4.0; read 2026-12-23): much-branched, often contorted trunk; broad, rounded, dense crown"],
+   "judged": ["regimes", "fork", "scaffolds", "rise_deg", "leader_p", "base", "aspect", "profile", "clumps", "clump_m", "up", "sag", "lift_deg", "kink_m", "kink_deg", "shell", "sky"]
+  },
+  "japanese-maple": {
+   "regimes": [["natural", 1]],
+   "fork": [0.12, 0.26],
+   "scaffolds": [3, 6],
+   "rise_deg": [30, 60],
+   "leader_p": 0.0,
+   "base": [0.28, 0.4],
+   "aspect": null,
+   "profile": {"widest": 0.45, "bottom_p": 2.0, "top_p": 2.4},
+   "clumps": [8, 16],
+   "clump_m": [0.4, 0.8],
+   "up": 0.06,
+   "sag": 0.1,
+   "lift_deg": [10, 26],
+   "kink_m": [0.9, 1.9],
+   "kink_deg": [8, 16],
+   "shell": 0.22,
+   "sky": [0.08, 0.18],
+   "sources": ["NC State Extension Gardener Plant Toolbox, https://plants.ces.ncsu.edu/plants/acer-palmatum/ (read 2026-12-23): low, dense, rounded and layered"],
+   "judged": ["regimes", "fork", "scaffolds", "rise_deg", "leader_p", "base", "aspect", "profile", "clumps", "clump_m", "up", "sag", "lift_deg", "kink_m", "kink_deg", "shell", "sky"]
   }
  },
  "rules": [
@@ -589,11 +696,17 @@
   {"habit": "conifer-column", "species": ["Cupressus sempervirens"]},
   {"habit": "stone-pine", "species": ["Pinus pinea"]},
   {"habit": "pine-conical", "species": ["Pinus canariensis"]},
-  {"habit": "leader-oval", "species": ["Liquidambar styraciflua", "Liquidambar orientalis", "Liquidambar formosana", "Liriodendron tulipifera", "Alnus cordata", "Alnus rhombifolia", "Nyssa sylvatica"]},
-  {"habit": "upright-oval", "species": ["Pyrus calleryana", "Acacia melanoxylon", "Melaleuca quinquenervia", "Eucalyptus polyanthemos"]},
-  {"habit": "gum-rounded", "species": ["Corymbia ficifolia", "Eucalyptus sideroxylon"]},
+  {"habit": "leader-oval", "species": ["Liquidambar styraciflua", "Liquidambar orientalis", "Liquidambar formosana", "Liriodendron tulipifera", "Alnus cordata", "Alnus rhombifolia", "Nyssa sylvatica", "Lagunaria patersonia"]},
+  {"habit": "upright-oval", "species": ["Acacia melanoxylon", "Melaleuca quinquenervia", "Eucalyptus polyanthemos", "Pittosporum crassifolium"]},
+  {"habit": "gum-rounded", "species": ["Eucalyptus sideroxylon"]},
   {"habit": "spreading", "species": ["Pyrus kawakamii"]},
-  {"habit": "weeping", "species": ["Callistemon viminalis", "Maytenus boaria", "Agonis flexuosa", "Geijera parviflora"]},
+  {"habit": "weeping", "species": ["Callistemon viminalis", "Maytenus boaria", "Agonis flexuosa", "Geijera parviflora", "Schinus molle"]},
+  {"habit": "flowering-gum", "species": ["Corymbia ficifolia"]},
+  {"habit": "callery-pear", "species": ["Pyrus calleryana"]},
+  {"habit": "olive", "species": ["Olea europaea"]},
+  {"habit": "evergreen-oak", "species": ["Quercus agrifolia", "Quercus ilex", "Quercus suber", "Quercus tomentella", "Quercus virginiana", "Quercus wislizenii"]},
+  {"habit": "japanese-maple", "species": ["Acer palmatum", "Acer japonicum", "Acer circinatum"]},
+  {"habit": "multi-stem", "species": ["Arbutus unedo"]},
   {"habit": "plane", "genus": ["Platanus"]},
   {"habit": "pittosporum-dome", "genus": ["Pittosporum"]},
   {"habit": "pine-open", "genus": ["Pinus"]},
