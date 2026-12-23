@@ -1,5 +1,9 @@
-//! `--city-clusters`: the kit's walls drawn by cluster in the faces pass of
-//! `--city-bins`, with exact triangles (no detail choice).
+//! `--city-clusters`: the kit's walls, the streets and the landmarks drawn by
+//! cluster in the faces pass of `--city-bins`, with exact triangles (no detail
+//! choice). The lab toggle `city_clusters`: 0 off, 1 (with the switch) the
+//! kit's walls, 2 the streets too, 3 the landmarks, structures and skirts too.
+//! The records of what the city loads with are made then (the streets' far
+//! strips, the landmarks), a tile's near pack's on the street worker.
 //!
 //! The kit worker cuts each building's opaque draw into clusters of at most
 //! 128 triangles, in the draw's own order, and boxes them. A frame culls the
@@ -9,8 +13,8 @@
 //! writes the same (object + 1, triangle of the draw) as the object path, so the
 //! bins and every later pass are unchanged.
 //!
-//! Left to the lists: objects without records (other kinds, glass, what the
-//! cluster route of `--nanite-city` rewrote), a material with holes, and every
+//! Left to the lists: objects without records (other kinds, street paint, glass,
+//! what the cluster route of `--nanite-city` rewrote), a material with holes, and every
 //! frame in which the bins do not run. A cluster with a door's vertex is never
 //! culled.
 use crate::city_counts::Ring;
@@ -61,8 +65,14 @@ pub fn set_on(on: bool) {
 
 /// Triangles in a cluster (`city_clusters.wgsl`; 384 corners a draw instance).
 pub(crate) const CHUNK: u32 = 128;
-/// Records, candidates and commands a frame at most (the shaders' `CAP`).
+/// Candidates and commands a frame at most (the shaders' `CAP`).
 pub(crate) const CAP: u32 = 1 << 17;
+/// Records the table holds: every resident clustered draw's.
+pub(crate) const TABLE: u32 = 1 << 19;
+/// `Entry::records`' top two bits: the step the object is clustered from, less one.
+const STEP_SHIFT: u32 = 30;
+/// The last step of the lab's `city_clusters`.
+const STEPS: usize = 3;
 /// Lists a phase, early and late together (`GROUPS`).
 const GROUPS: usize = 14;
 /// Words of a prefix-sum buffer: the data, the sums of 64, of 4096, the total.
@@ -70,7 +80,10 @@ const SCAN_WORDS: u64 = CAP as u64 + CAP as u64 / 64 + CAP as u64 / 4096 + 1;
 /// Words of a phase's `args`: a draw for each group, then its counts.
 const ARGS_WORDS: u64 = GROUPS as u64 * 4 + 4;
 
-/// A cluster's box, in the metres of its vertices.
+/// A cluster: its box, in the metres of its vertices, and its triangles. Only
+/// `cl_first` and `cl_count` (city_clusters.wgsl) read `span`, and only
+/// `cc_vertex` (faces.wgsl) turns a corner into a vertex: a cluster with a
+/// vertex list and 8-bit indices of its own changes those and this word.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct Record {
@@ -78,7 +91,8 @@ pub(crate) struct Record {
     /// 1: the game moves some of its vertices (a door's leaf).
     pub moves: u32,
     pub hi: [f32; 3],
-    pub pad: u32,
+    /// the first triangle in the draw, times 128, plus the triangles less one
+    pub span: u32,
 }
 
 /// One building's opaque draw, cut into clusters: indices `first .. first +
@@ -111,24 +125,71 @@ pub(crate) fn cook(a: &PackArrival) -> Vec<Range> {
         }
         let door = b.door_first..b.door_first + b.door_count;
         let mut range = Range { first: b.index_start, count, ..Default::default() };
-        for chunk in (0..count / 3).step_by(CHUNK as usize) {
-            let mut record = Record { lo: [f32::INFINITY; 3], hi: [f32::NEG_INFINITY; 3], ..Default::default() };
-            for corner in 3 * chunk..(3 * (chunk + CHUNK)).min(count) {
-                let Some(local) = index((b.index_start + corner) as usize) else { continue 'building };
-                let Some(v) = vertex((b.vertex_start + local) as usize) else { continue 'building };
-                for k in 0..3 {
-                    record.lo[k] = record.lo[k].min(v.pos[k]);
-                    record.hi[k] = record.hi[k].max(v.pos[k]);
-                }
-                record.moves |= u32::from(door.contains(&local));
-                let entry = (v.color >> 24) as usize;
-                range.palette[entry / 64] |= 1 << (entry % 64);
-            }
-            range.records.push(record);
-        }
+        let records = records(count, |corner| {
+            let local = index((b.index_start + corner) as usize)?;
+            let v = vertex((b.vertex_start + local) as usize)?;
+            let entry = (v.color >> 24) as usize;
+            range.palette[entry / 64] |= 1 << (entry % 64);
+            Some((v.pos, door.contains(&local)))
+        });
+        let Some(records) = records else { continue 'building };
+        range.records = records;
         out.push(range);
     }
     out
+}
+
+/// The records of a draw of `count` indices, `corner` giving each one's place
+/// and whether the game moves it; `None` if a corner is missing.
+fn records(count: u32, mut corner: impl FnMut(u32) -> Option<([f32; 3], bool)>) -> Option<Vec<Record>> {
+    (0..count / 3)
+        .step_by(CHUNK as usize)
+        .map(|first| {
+            let end = (first + CHUNK).min(count / 3);
+            let mut record = Record { lo: [f32::INFINITY; 3], hi: [f32::NEG_INFINITY; 3], moves: 0, span: first * CHUNK + (end - first - 1) };
+            for c in 3 * first..3 * end {
+                let (pos, moves) = corner(c)?;
+                for k in 0..3 {
+                    record.lo[k] = record.lo[k].min(pos[k]);
+                    record.hi[k] = record.hi[k].max(pos[k]);
+                }
+                record.moves |= u32::from(moves);
+            }
+            Some(record)
+        })
+        .collect()
+}
+
+/// The clusters of a draw with one material over `vertices`: its indices, each
+/// counted from the draw's base vertex. A street tile's worker makes its near
+/// pack's this way; the city's static draws do at load.
+pub(crate) fn cook_draw(kind: u32, vertices: &[Vertex], indices: &[u32]) -> Option<Range> {
+    let count = indices.len() as u32;
+    if count < 3 || count % 3 != 0 {
+        return None;
+    }
+    let records = records(count, |c| {
+        let v = vertices.get(indices[c as usize] as usize)?;
+        Some((v.pos, crate::cluster_geometry::submission::moves_in_shader(kind, v)))
+    })?;
+    // (the palette's first entry: the object's own material)
+    Some(Range { first: 0, count, palette: [1, 0, 0, 0], records })
+}
+
+/// The step from which a static object is drawn by cluster, if it can be: a
+/// draw of one material that the shader does not move, but for an escalator's
+/// steps (`moves_in_shader`). Terrain stays in the lists: its grids share their
+/// vertices, and a cluster pulls each corner by itself.
+fn static_step(o: &GpuObject) -> Option<u32> {
+    use crate::scene::ObjectKind as K;
+    let kind = o.object_kind();
+    if o.kind & crate::scene::BLEND_BIT != 0 {
+        None
+    } else if kind == K::Street as u32 {
+        Some(2)
+    } else {
+        [K::Landmark, K::LandmarkNoShadow, K::StructureDeck, K::Structure, K::Skirt].iter().any(|&k| kind == k as u32).then_some(3)
+    }
 }
 
 /// A cooked range with the object that draws it.
@@ -138,6 +199,9 @@ pub(crate) struct Placed {
     /// The object's first index in the city's index buffer.
     pub first_index: u32,
     pub range: Range,
+    /// The step of the lab's `city_clusters` it is clustered from: 1 a kit
+    /// wall, else `static_step`.
+    pub step: u32,
 }
 
 /// The ranges of a pack that one of its `objects` draws whole. `index_base` is
@@ -150,7 +214,7 @@ pub(crate) fn place(ranges: Vec<Range>, objects: &[GpuObject], index_base: u32, 
         .filter(|(o, _)| o.kind == crate::scene::ObjectKind::Kit as u32 && !crate::kit::is_glass_part(o))
         .filter_map(|(o, object)| {
             let range = by.remove(&(o.first_index.checked_sub(index_base)?, o.index_count))?;
-            Some(Placed { object, first_index: o.first_index, range })
+            Some(Placed { object, first_index: o.first_index, range, step: 1 })
         })
         .collect()
 }
@@ -175,7 +239,9 @@ struct Phase {
     late_first: u32,
     records: u32,
     screen: [f32; 2],
-    pad: [f32; 2],
+    /// the lab's `city_clusters`
+    step: u32,
+    pad: u32,
 }
 
 /// One list of the faces pass: its region of the draw buffer (in slots), its
@@ -189,11 +255,11 @@ pub(crate) struct List {
 
 /// A phase's lists in order, numbered one after the other. `None` if their
 /// commands do not fit.
-fn phase(lists: &[List], late_first: usize, records: u32, screen: (u32, u32)) -> Option<Phase> {
+fn phase(lists: &[List], late_first: usize, records: u32, screen: (u32, u32), step: u32) -> Option<Phase> {
     if lists.len() > GROUPS {
         return None;
     }
-    let mut p = Phase { groups: [[0; 4]; GROUPS], count: lists.len() as u32, commands: 0, late_first: late_first as u32, records, screen: [screen.0 as f32, screen.1 as f32], pad: [0.0; 2] };
+    let mut p = Phase { groups: [[0; 4]; GROUPS], count: lists.len() as u32, commands: 0, late_first: late_first as u32, records, screen: [screen.0 as f32, screen.1 as f32], step, pad: 0 };
     for (g, l) in p.groups.iter_mut().zip(lists) {
         *g = [l.base, l.word, p.commands, l.bound];
         p.commands = p.commands.checked_add(l.bound).filter(|&n| n <= CAP)?;
@@ -204,9 +270,17 @@ fn phase(lists: &[List], late_first: usize, records: u32, screen: (u32, u32)) ->
 /// Where each object's records are.
 struct Table {
     alloc: RangeAlloc,
-    of: BTreeMap<u32, (u32, u32)>,
-    /// Past the last record ever written.
-    high: u32,
+    /// per object its records' place, their number, and its step
+    of: BTreeMap<u32, (u32, u32, u32)>,
+    /// the records of each step's objects; their sum is `alloc.used`
+    held: [u32; STEPS],
+}
+
+impl Table {
+    /// The records a phase at `step` may take.
+    fn upto(&self, step: u32) -> u32 {
+        self.held.iter().take(step as usize).sum()
+    }
 }
 
 struct Kernels {
@@ -316,8 +390,8 @@ impl CityClusters {
         };
         let storage = Usage::STORAGE | Usage::COPY_DST | Usage::COPY_SRC;
         let entries = buffer("city-clusters-entries", u64::from(init.objects.max(1)) * 16, storage);
-        let records = buffer("city-clusters-records", u64::from(CAP) * 32, storage);
-        let hidden = buffer("city-clusters-hidden", u64::from(CAP) * 4, storage);
+        let records = buffer("city-clusters-records", u64::from(TABLE) * 32, storage);
+        let hidden = buffer("city-clusters-hidden", u64::from(TABLE) * 4, storage);
         let places = buffer("city-clusters-places", SCAN_WORDS * 4, storage);
         let ranks = buffer("city-clusters-ranks", SCAN_WORDS * 4, storage);
         let candidates = buffer("city-clusters-candidates", u64::from(CAP) * 8, storage);
@@ -408,7 +482,7 @@ impl CityClusters {
             sides,
             pull,
             holes: init.materials.iter().map(has_holes).collect(),
-            table: Mutex::new(Table { alloc: RangeAlloc::new(CAP), of: BTreeMap::new(), high: 0 }),
+            table: Mutex::new(Table { alloc: RangeAlloc::new(TABLE), of: BTreeMap::new(), held: [0; STEPS] }),
             ring: Ring::new(d, 8),
             frames: AtomicU64::new(0),
         }
@@ -420,8 +494,9 @@ impl CityClusters {
         let mut t = self.table.lock().unwrap();
         let gone: Vec<u32> = t.of.range(first..first.saturating_add(n)).map(|(&o, _)| o).collect();
         for object in gone {
-            let (at, records) = t.of.remove(&object).expect("listed above");
+            let (at, records, step) = t.of.remove(&object).expect("listed above");
             t.alloc.free(at, records);
+            t.held[step as usize - 1] -= records;
             queue.write_buffer(&self.entries, u64::from(object) * 16, &[0; 16]);
         }
     }
@@ -440,32 +515,45 @@ impl CityClusters {
                 continue;
             }
             let Some(at) = t.alloc.alloc(records) else { continue };
-            t.of.insert(p.object, (at, records));
-            t.high = t.high.max(at + records);
+            t.of.insert(p.object, (at, records, p.step));
+            t.held[p.step as usize - 1] += records;
             queue.write_buffer(&self.records, u64::from(at) * 32, bytemuck::cast_slice(&p.range.records));
             queue.write_buffer(&self.hidden, u64::from(at) * 4, &vec![0; records as usize * 4]);
+            let records = records | (p.step - 1) << STEP_SHIFT;
             let entry = Entry { first_record: at, records, first_index: p.first_index, index_count: p.range.count };
             queue.write_buffer(&self.entries, u64::from(p.object) * 16, bytemuck::bytes_of(&entry));
         }
     }
 
+    /// The city's static draws' records, from the tables the renderer uploads
+    /// (`objects`' ids are their places). A draw with holes keeps to its list.
+    pub(crate) fn load(&self, queue: &wgpu::Queue, objects: &[GpuObject], vertices: &[Vertex], indices: &[u32]) {
+        for (object, o, step) in (0u32..).zip(objects).filter_map(|(object, o)| Some((object, o, static_step(o)?))) {
+            let range = indices.get(o.first_index as usize..(o.first_index + o.index_count) as usize);
+            let base = usize::try_from(o.base_vertex).ok().and_then(|b| vertices.get(b..));
+            let Some(range) = range.zip(base).and_then(|(i, v)| cook_draw(o.object_kind(), v, i)) else { continue };
+            self.set(queue, object, 1, o.material, &[Placed { object, first_index: o.first_index, range, step }]);
+        }
+    }
+
     /// This frame's lists, or nothing if the lists have to draw everything: the
     /// shader is not built, nothing has records, or the commands do not fit.
-    pub(crate) fn begin(&self, queue: &wgpu::Queue, early: &[List], late: &[List], screen: (u32, u32)) -> Option<Frame> {
+    pub(crate) fn begin(&self, queue: &wgpu::Queue, early: &[List], late: &[List], screen: (u32, u32), step: u32) -> Option<Frame> {
         let pipeline = self.render.get()?.clone();
-        let mut frame = self.prepare(queue, early, late, screen)?;
+        let mut frame = self.prepare(queue, early, late, screen, step)?;
         frame.pipeline = Some(pipeline);
         Some(frame)
     }
 
     /// `begin` without the faces pipeline: what the kernels need.
-    fn prepare(&self, queue: &wgpu::Queue, early: &[List], late: &[List], screen: (u32, u32)) -> Option<Frame> {
-        let records = self.table.lock().unwrap().high;
+    fn prepare(&self, queue: &wgpu::Queue, early: &[List], late: &[List], screen: (u32, u32), step: u32) -> Option<Frame> {
+        // A phase has no more candidates than the records it may take.
+        let records = self.table.lock().unwrap().upto(step).min(CAP);
         if records == 0 {
             return None;
         }
         let both: Vec<List> = early.iter().chain(late).copied().collect();
-        let phases = [phase(early, early.len(), records, screen)?, phase(&both, early.len(), records, screen)?];
+        let phases = [phase(early, early.len(), records, screen, step)?, phase(&both, early.len(), records, screen, step)?];
         for (side, p) in self.sides.iter().zip(&phases) {
             queue.write_buffer(&side.uniform, 0, bytemuck::bytes_of(p));
             for (b, n) in side.lengths.iter().zip([p.commands, records]) {
@@ -563,9 +651,9 @@ impl CityClusters {
     }
 
     fn status(&self) -> Value {
-        let (objects, records) = {
+        let (objects, records, held) = {
             let t = self.table.lock().unwrap();
-            (t.of.len(), t.alloc.used)
+            (t.of.len(), t.alloc.used, t.held)
         };
         let phase = |w: &[u32]| {
             json!({ "candidates": w[0], "drawn": w[1], "triangles": w[2], "padding_corners": (w[1] as u64 * 384).saturating_sub(w[2] as u64 * 3), "commands_left_to_lists": w[3] })
@@ -575,6 +663,7 @@ impl CityClusters {
             "ready": self.render.get().is_some(),
             "table_objects": objects,
             "table_records": records,
+            "table_records_by_step": held,
         });
         if let Some((age, w)) = self.ring.latest() {
             status["age_frames"] = age.into();

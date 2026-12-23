@@ -4,6 +4,9 @@
 //! lawns. Only instance IDs and the two cut counts change each frame.
 #[path = "lawn_blades_feedback.rs"]
 mod feedback;
+#[path = "lawn_blades_reach.rs"]
+mod reach;
+pub(super) use reach::Inputs as ReachInputs;
 use super::{Camera, LbBendU, LookGpu};
 use crate::cluster_geometry::{PAGE_INDICES, Residency, nanite_pages as pages};
 use bytemuck::{Pod, Zeroable};
@@ -210,6 +213,8 @@ pub(super) struct GrassPages {
     previous: Mutex<Option<Motion>>,
     history: wgpu::BindGroup,
     velocity: Option<wgpu::RenderPipeline>,
+    // (`--posed-page-cull`) the clump grass' own list per sun page
+    reach: Option<reach::ReachCull>,
 }
 
 impl GrassPages {
@@ -385,8 +390,10 @@ impl GrassPages {
         } else {
             super::draw_wgsl()
         };
-        let module =
-            crate::pipeline_threads::module(d, Some("grass shared pose"), &shape.source(src));
+        let drawn = shape.source(src);
+        let module = crate::pipeline_threads::module(d, Some("grass shared pose"), &drawn);
+        let reach = (shape == Shape::Clump && crate::props_page_cull::asked())
+            .then(|| reach::ReachCull::new(d, &drawn, capacity as u32));
         let buffers = vertex_buffers(true);
         let make = |velocity| {
             let color = [Some(wgpu::ColorTargetState {
@@ -463,7 +470,8 @@ impl GrassPages {
             .iter()
             .map(|b| b.size())
             .sum::<u64>()
-            + feedback::bytes();
+            + feedback::bytes()
+            + reach.as_ref().map_or(0, reach::ReachCull::bytes);
         eprintln!(
             "grass {shape:?}: Nanite root {} faces, page {} faces, {} placements max, {} bytes",
             page.root_count / 3,
@@ -489,6 +497,7 @@ impl GrassPages {
             previous: Mutex::new(None),
             history,
             velocity,
+            reach,
         })
     }
 
@@ -582,6 +591,7 @@ impl GrassPages {
         look: &LookGpu,
         frame: &wgpu::BindGroup,
         data: &wgpu::BindGroup,
+        page: Option<usize>,
     ) {
         if !self.feedback.caster(view) {
             return;
@@ -614,7 +624,25 @@ impl GrassPages {
         pass.set_bind_group(0, frame, &[]);
         pass.set_bind_group(1, bg, &[(view as u32) * 256]);
         pass.set_bind_group(2, data, &[]);
-        self.issue(pass, false);
+        match (page, &self.reach) {
+            (Some(slot), Some(reach)) => {
+                pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
+                reach.issue(pass, slot);
+            }
+            _ => self.issue(pass, false),
+        }
+    }
+
+    /// (`--posed-page-cull`) The sun pages' lists, from this frame's selection.
+    /// False when this grass has none (then each page draws the whole selection).
+    pub fn encode_page_cull(&self, device: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, at: &ReachInputs<'_>, pages: u32) -> bool {
+        let Some(reach) = &self.reach else { return false };
+        reach.encode(device, queue, enc, at, &self.ids, &self.cuts, pages);
+        true
+    }
+
+    pub fn page_counts(&self) -> Option<Vec<serde_json::Value>> {
+        self.reach.as_ref().map(reach::ReachCull::pages)
     }
 
     pub fn velocity(

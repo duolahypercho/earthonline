@@ -16,7 +16,8 @@ struct Params {
     materials: u32,
     // records in `material_class`
     records: u32,
-    pad0: u32,
+    // (`--city-surface-shaders`) 1: a street's and the ground's triangles go by surface too
+    surfaces: u32,
     pad1: u32,
     // the object kind words with shaders of their own; 0 of them unused
     kinds: array<vec4<u32>, 8>,
@@ -91,6 +92,21 @@ fn kind_class(kind: u32) -> u32 {
     return 0u;
 }
 
+// (`--city-surface-shaders`; city_bins/surfaces.rs) A kind word's top byte for a surface:
+// 1 + a street's class, or one of these for the ground.
+const SURFACES: u32 = 32u;
+const PLAIN: u32 = 64u;
+const FULL: u32 = 65u;
+
+// `kind` with the surface its triangle's corners name in their colour's `alpha` and their
+// normal's `spare` byte, where the three agree.
+fn surface_of(kind: u32, alpha: vec3<u32>, spare: vec3<u32>) -> u32 {
+    if (any(alpha != alpha.xxx)) { return kind; }
+    if (kind == 6u && alpha.x < SURFACES) { return kind | ((alpha.x + 1u) << 24u); }
+    if (kind == 1u && alpha.x == 255u) { return kind | (select(FULL, PLAIN, all(spare == vec3<u32>(0u))) << 24u); }
+    return kind;
+}
+
 // The place in `table` of the shader for a triangle: its list, the object's kind
 // and its material without the colour.
 fn key_of(object: u32, triangle: u32) -> u32 {
@@ -106,8 +122,22 @@ fn key_of(object: u32, triangle: u32) -> u32 {
     }
     let list = p.classes[region >> 2u][region & 3u];
     let class_ = material_class[min(material, p.records - 1u)];
-    let known = kind_class(kind);
-    if (known == 0u) { atomicStore(&state.unknown, kind + 1u); }
+    var named = kind;
+    if (p.surfaces != 0u && (kind == 6u || kind == 1u)) {
+        let first = draws[slot * 5u + 2u] + triangle * 3u;
+        let base = draws[slot * 5u + 3u];
+        // (a vertex's fourth word is its normal, the fifth its colour)
+        let at = (vec3<u32>(indices[first], indices[first + 1u], indices[first + 2u]) + base) * 5u;
+        named = surface_of(kind,
+            vec3<u32>(vertices[at.x + 4u], vertices[at.y + 4u], vertices[at.z + 4u]) >> vec3<u32>(24u),
+            vec3<u32>(vertices[at.x + 3u], vertices[at.y + 3u], vertices[at.z + 3u]) >> vec3<u32>(24u));
+    }
+    var known = kind_class(named);
+    if (known == 0u) {
+        atomicStore(&state.unknown, named + 1u);
+        // (a surface that has no class yet: its object's)
+        known = kind_class(kind);
+    }
     return (list * KINDS + known) * p.materials + class_;
 }
 

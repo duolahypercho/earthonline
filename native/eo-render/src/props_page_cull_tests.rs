@@ -68,7 +68,10 @@ fn the_kernel_validates() {
 /// lies on leaves the tree out. The bound's WGSL and Rust agree.
 #[test]
 fn no_vertex_leaves_the_reach_bound_and_no_page_with_a_vertex_drops_it() {
-    let mut stage = shader(&format!("{}\n{}", crate::props::pr_types_src(), crate::wgsl!("props_shadow.wgsl")));
+    // the pose below shapes crowns, whatever this process has set for the park's trees
+    let types = crate::props::pr_types_src().replace("const PR_PARK_TREE_FORMS: bool = false;", "const PR_PARK_TREE_FORMS: bool = true;");
+    assert!(types.contains("const PR_PARK_TREE_FORMS: bool = true;"));
+    let mut stage = shader(&format!("{types}\n{}", crate::wgsl!("props_shadow.wgsl")));
     let kernel = shader(&source());
     let mut rng = Rng(0x6c07_8965);
     let arbor = crate::props_lib2::arbor_models::ARBOR_BASE;

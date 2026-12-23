@@ -33,6 +33,16 @@
       }
     },
     {
+      "id": "car/wear",
+      "master": "setting",
+      "source": "derived: eo-agents automotive/wear.rs, from each car's age, miles and days since its wash",
+      "note": "How dirty and how worn the cars are (--car-wear, eo-render car_age.rs). Each car keeps its own share of it. An edit reaches every car at the next frame.",
+      "params": {
+        "dirt": {"value": 1, "bounds": [0, 3], "unit": "ratio", "scopes": ["city", "climate", "world"], "note": "Times what has settled since the last wash: dust, road film, water spots, finger marks. 0: just washed."},
+        "age": {"value": 1, "bounds": [0, 3], "unit": "ratio", "scopes": ["city", "climate", "world"], "note": "Times what the years have done: swirls, chips, dings, scuffs, failed clear coat, faded trim, hazed lenses. 0: as new."}
+      }
+    },
+    {
       "id": "crash/sound",
       "master": "setting",
       "source": "estimate: set by measured level and brightness (eo-audio tests/crash.rs), not tuned by ear",

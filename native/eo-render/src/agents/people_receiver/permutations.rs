@@ -48,31 +48,27 @@ fn profile(full: bool, restir_di: bool) -> ShaderFeatures {
     }
 }
 
-// The same sources and specializations as AgentsGpu::new's make_people_module.
-// Pin the person's three optional shading constants in this local source
-// instead of changing process-wide switches during parallel tests.
+// AgentsGpu::new's own people's module, its three optional shading constants given here instead
+// of by the process-wide switches (tests run in parallel).
 fn forward(f: ShaderFeatures, generated: bool, full: bool) -> String {
-    with_shader_features(f, || {
-        let mut person = f;
-        person.car_materials = false;
-        person.car_reflections = false;
-        person.car_lamps = false;
-        person.car_wet = false;
-        person.car_finish = false;
-        person.car_signals = false;
-        let drl = crate::car_records::drl_cd_m2() / eo_sky::photometry::lux_per_unit();
-        let source = format!(
-            "{}\nconst SF_PEOPLE_SHADING: bool = {full};\nconst SF_PEOPLE_BOUNCE: bool = {full};\nconst SF_PEOPLE_LAMPS: bool = {full};\nconst SF_CAR_PANELS: bool = false;\nconst AG_CAR_DRL_DAY: f32 = {drl:.6};\n{}\n{}\n{}\n{}",
-            agents::agents_city_source_for(f.interior_volumes, true),
-            crate::wgsl!("../../agents_types.wgsl"),
-            crate::wgsl!("../../agents_common.wgsl"),
-            with_shader_features(person, || agents::rail_variant(agents::draw_source(generated), full)),
-            crate::look::sf_select(crate::wgsl!("../../sky_velocity.wgsl")),
-        );
-        crate::car_wear::module(
-            source.replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 2u;", 1),
-        )
-    })
+    let shading = format!("const SF_PEOPLE_SHADING: bool = {full};\nconst SF_PEOPLE_BOUNCE: bool = {full};\nconst SF_PEOPLE_LAMPS: bool = {full};");
+    with_shader_features(f, || agents::people_source(f, shading, f.interior_volumes, generated, full))
+}
+
+/// No switch of the cars' changes the people's module or its receiver.
+#[test]
+fn people_receiver_text_does_not_hang_on_the_cars_switches() {
+    let f = profile(true, true);
+    let both = || {
+        let forward = forward(f, true, true);
+        let receiver = with_shader_features(f, || super::source(&forward, true)).unwrap();
+        (forward, receiver)
+    };
+    let before = agents::car_split::with_car_switches(0, false, both);
+    for i in 0..7 {
+        assert!(agents::car_split::with_car_switches(1 << i, false, both) == before, "switch {i}");
+    }
+    assert!(agents::car_split::with_car_switches(127, true, both) == before, "all of them");
 }
 
 #[test]

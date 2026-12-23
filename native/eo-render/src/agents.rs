@@ -524,6 +524,30 @@ fn between<'a>(text: &'a str, from: &str, to: &str) -> &'a str {
     &text[at..at + text[at..].find(to).expect("the end of a traced file's part")]
 }
 
+/// The functions of look_common.wgsl that the traced scene calls and the cars' module `cars` is
+/// compiled without: a car has no shop's lamps of its own (`agents_city_source_for`), what a
+/// window mirrors has.
+fn common_left_out(traced: &str, cars: &str) -> String {
+    let common = crate::look::sf_select(crate::wgsl!("look_common.wgsl"));
+    let mut out = String::new();
+    loop {
+        let more: String = common
+            .split("\nfn ")
+            .skip(1)
+            .filter_map(|f| {
+                let (call, defined) = (&f[..=f.find('(')?], format!("fn {}", &f[..=f.find('(')?]));
+                let wanted = (traced.contains(call) || out.contains(call)) && ![cars, traced, &out].iter().any(|t| t.contains(&defined));
+                let end = f.lines().next().filter(|l| l.ends_with('}')).map_or_else(|| f.find("\n}").map(|at| at + 2), |l| Some(l.len()))?;
+                wanted.then(|| format!("fn {}\n", &f[..end]))
+            })
+            .collect();
+        if more.is_empty() {
+            return out;
+        }
+        out.push_str(&more);
+    }
+}
+
 /// (`--car-sharp-reflections`) The glass list's module with the maps in (`car_rt_maps_source`),
 /// and a window's reflection from one ray a pixel in place of its map. The traced scene is at
 /// group 3. None when a splice point is not found: the windows then keep their maps.
@@ -533,9 +557,10 @@ pub fn car_rt_glass_source(cars: &str) -> Option<String> {
         return None;
     }
     let maps = maps.replacen(CAR_RT_PANE_AT, "        let s = ag_rt_pane(in, g, ng, dist);\n", 1);
+    let traced = crate::rt_scene::blend_trace_wgsl(3);
     Some(format!(
-        "enable wgpu_ray_query;\n{maps}\nconst RT_PASS_GI: bool = false;\n{}\n{}\n{}\n{}",
-        crate::rt_scene::blend_trace_wgsl(3),
+        "enable wgpu_ray_query;\n{maps}\n{}const RT_PASS_GI: bool = false;\n{traced}\n{}\n{}\n{}",
+        common_left_out(&traced, &maps),
         between(crate::wgsl!("agents_rt_common.wgsl"), "// The rays reach as far", "// The car's body box across"),
         between(crate::wgsl!("agents_rt.wgsl"), "const AG_RT_FLANK_M: f32", "// Before look_light: the car's layer"),
         crate::look::sf_select(crate::wgsl!("agents_rt_glass.wgsl"))
@@ -568,6 +593,24 @@ fn coat_lamps(mut src: String) -> String {
     src
 }
 
+/// The people's module (`make_people_module`), with `shading` its three constants.
+fn people_source(f: crate::look::ShaderFeatures, shading: impl std::fmt::Display, interior_volumes: bool, generated: bool, has_rail: bool) -> String {
+    let person = crate::look::ShaderFeatures { car_materials: false, car_reflections: false, car_lamps: false, car_wet: false, car_finish: false, car_signals: false, ..f };
+    let drl = crate::car_records::drl_cd_m2() / eo_sky::photometry::lux_per_unit();
+    let mut src = format!(
+        "{}\n{shading}\nconst SF_CAR_PANELS: bool = false;\nconst AG_CAR_DRL_DAY: f32 = {drl:.6};\n{}\n{}\n{}\n{}",
+        crate::look::with_shader_features(f, || agents_city_source_for(interior_volumes, true)),
+        crate::wgsl!("agents_types.wgsl"),
+        crate::wgsl!("agents_common.wgsl"),
+        crate::look::with_shader_features(person, || rail_variant(draw_source_of(generated, false), has_rail)),
+        crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")),
+    );
+    if npc_fade() {
+        src = src.replacen("const SF_NPC_FADE: bool = false;", "const SF_NPC_FADE: bool = true;", 1);
+    }
+    src.replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 2u;", 1)
+}
+
 // Libraries are immutable once installed. A library without rail meshes
 // cannot receive either rolling stock or riders. Let Metal eliminate the
 // station lighting and reflection paths before it inlines the city shader.
@@ -582,8 +625,20 @@ fn rail_variant(src: String, has_rail: bool) -> String {
 // Specialize only the pipelines which can draw generated people. The atlas
 // reserves separate swatches for skin, hair, upper layers, bottoms and shoes.
 fn draw_source(generated: bool) -> String {
-    // (`--car-wear`) the masks' code with the switch alone (car_wear.rs)
-    let mut src = depth_first::position(crate::car_wear::source(crate::car_records::apply(crate::look::sf_select(crate::shader_src::live_wgsl!("agents_draw.wgsl")))));
+    draw_source_of(generated, true)
+}
+
+/// `vehicles` false: the people's own module. No vehicle is drawn with it (`AG_PIPE` 2), so the
+/// cars' switches leave its text alone. Apple's compiler refuses some texts of the people's
+/// receiver, and how people look must not hang on how cars do.
+fn draw_source_of(generated: bool, vehicles: bool) -> String {
+    let raw = || crate::look::sf_select(crate::shader_src::live_wgsl!("agents_draw.wgsl"));
+    let mut src = depth_first::position(if vehicles {
+        // (`--car-wear`) the masks' code with the switch alone (car_wear.rs)
+        crate::car_wear::source(crate::car_records::apply(raw()))
+    } else {
+        crate::car_lamp_master::with_car_lamp_master(false, || crate::car_records::apply_records(raw()))
+    });
     if generated {
         // (`--shared-skeleton`, eo-agents `humans::refit`) a generated person
         // refitted onto a crowd skeleton carries its head's move in
@@ -2802,15 +2857,22 @@ impl AgentsGpu {
         // in tag bits 24..27 (eo-agents automotive/glass.rs `tag_vertices`); off, the library's
         // vertices upload as before. `--car-day-glass` needs the classes too, and marks the parts
         // inside each cabin in the same bits (`tag_cabin`).
+        // `--car-sharp-reflections` gives each pane the normals of one smooth sheet (`smooth_sheets`).
         let mut tagged_vertices: Vec<eo_agents::AgentVertex> = Vec::new();
-        let vertex_bytes: &[u8] = if look.options.car_materials > 0 && car_glass_panes() {
+        let (tag_panes, smooth_panes) = (car_glass_panes(), crate::rt_reflect::mirror::enabled());
+        let vertex_bytes: &[u8] = if look.options.car_materials > 0 && (tag_panes || smooth_panes) {
             use eo_agents::automotive::glass;
-            let rules = glass::FrameRules::from_records().unwrap_or_else(|e| panic!("car glass records: {e:#}"));
             tagged_vertices = lib.vertices.clone();
-            glass::tag_vertices(&mut tagged_vertices, lib, rules);
-            if car_day_glass() {
-                let space = glass::CabinRules::from_records().unwrap_or_else(|e| panic!("car glass records: {e:#}"));
-                glass::tag_cabin(&mut tagged_vertices, lib, rules, space);
+            if tag_panes {
+                let rules = glass::FrameRules::from_records().unwrap_or_else(|e| panic!("car glass records: {e:#}"));
+                glass::tag_vertices(&mut tagged_vertices, lib, rules);
+                if car_day_glass() {
+                    let space = glass::CabinRules::from_records().unwrap_or_else(|e| panic!("car glass records: {e:#}"));
+                    glass::tag_cabin(&mut tagged_vertices, lib, rules, space);
+                }
+            }
+            if smooth_panes {
+                glass::smooth_sheets(&mut tagged_vertices, lib, glass::SheetRules::from_records().unwrap_or_else(|e| panic!("car glass records: {e:#}")));
             }
             bytemuck::cast_slice(&tagged_vertices)
         } else {
@@ -3339,27 +3401,7 @@ impl AgentsGpu {
                     // code and ground-contact entry points from `agent-opaque-people` while keeping 100%
                     // `InteriorVolume` + `people_shading` + `people_bounce` + `people_lamps` active.
                     let make_people_module = |people_features: crate::look::ShaderFeatures| {
-                        let mut ppl_sf = people_features;
-                        ppl_sf.car_materials = false;
-                        ppl_sf.car_reflections = false;
-                        ppl_sf.car_lamps = false;
-                        ppl_sf.car_wet = false;
-                        ppl_sf.car_finish = false;
-                        ppl_sf.car_signals = false;
-                        let drl = crate::car_records::drl_cd_m2() / eo_sky::photometry::lux_per_unit();
-                        let mut src = format!(
-                            "{}\n{}\nconst SF_CAR_PANELS: bool = false;\nconst AG_CAR_DRL_DAY: f32 = {drl:.6};\n{}\n{}\n{}\n{}",
-                            crate::look::with_shader_features(people_features, || agents_city_source_for(sf.interior_volumes, true)),
-                            people_shading_wgsl(),
-                            crate::wgsl!("agents_types.wgsl"),
-                            crate::wgsl!("agents_common.wgsl"),
-                            crate::look::with_shader_features(ppl_sf, || rail_variant(draw_source(generated), has_rail)),
-                            crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")),
-                        );
-                        if npc_fade() {
-                            src = src.replacen("const SF_NPC_FADE: bool = false;", "const SF_NPC_FADE: bool = true;", 1);
-                        }
-                        let src = crate::car_wear::module(src.replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 2u;", 1)); // (`--car-wear`) its `enable`
+                        let src = people_source(people_features, people_shading_wgsl(), sf.interior_volumes, generated, has_rail);
                         (crate::pipeline_threads::module(&d, Some(draw_module_label()), &src), src)
                     };
                     // An interrupted Metal compiler can return a pipeline handle that

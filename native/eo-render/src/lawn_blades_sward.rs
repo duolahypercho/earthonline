@@ -1348,7 +1348,7 @@ impl SwardGpu {
 
     pub(crate) fn draw_shadow(&self, pass: &mut wgpu::RenderPass<'_>, cascade: usize, view: usize, look: &LookGpu) {
         if cascade == 0 && self.active.load(Ordering::Relaxed) && let Some(pages) = &self.pages {
-            pages.shadow(pass, view, look, &self.draw_bg, &self.data_bg);
+            pages.shadow(pass, view, look, &self.draw_bg, &self.data_bg, None);
         }
     }
 
