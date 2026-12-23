@@ -63,6 +63,29 @@ The renderer marks blended glass and the cut-out leaves' shading after their
 depth prepass (eo-render `early_tests.rs`). Test: `cargo test --release -p
 eo-render --lib early_tests`.
 
+## The layer a triangle is drawn into
+
+Metal draws a triangle into the layer its vertex function names
+(`[[render_target_array_index]]`). naga has no such output, only the view index of
+multiview, which repeats every triangle in every layer. An M5 Ultra shades the
+fragments of one 32 x 32 tile a few groups at a time, so a lot of work on few pixels
+is slow while most of the GPU waits. Spread over the same tiles of several layers it
+runs two to three times as fast, with every fragment's bits the same (a shifted
+viewport is not exact).
+
+- `src/metal/layer_output.rs` (new), `src/metal/mod.rs`: in a module whose label
+  contains `LAYER_OUTPUT_LABEL_MARK` (`"[layer-at-15]"`), a vertex output
+  `@location(15) @interpolate(flat)` of type `u32` becomes the layer.
+- `src/metal/device.rs`: `load_shader` edits the MSL, a pipeline of such a module
+  names its input topology (Metal asks for it), and a view knows its layers.
+- `src/metal/command.rs`: a pass that attaches several layers without a multiview
+  mask tells Metal how many.
+
+wgpu-core allows such a pass with `Features::MULTIVIEW`, up to
+`max_multiview_view_count` layers (8 on an M5 Ultra). `--strand-spread` (eo-render
+`people_strands/stacks.rs`) is the only user. Test: `cargo test --release -p
+eo-render --lib layer_output`.
+
 ## Optional frame timing
 
 `src/metal/frame_timing.rs` and the hooks in `src/metal/mod.rs` retain the

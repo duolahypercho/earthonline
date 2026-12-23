@@ -30,6 +30,8 @@ mod library_from_metallib;
 pub mod frame_timing;
 // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): early fragment tests for marked modules.
 mod early_tests;
+// Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): the layer a triangle is drawn into.
+mod layer_output;
 // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): what every pass reads and writes.
 mod hazard_log;
 // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): pipelines built on worker threads.
@@ -936,6 +938,8 @@ unsafe impl Sync for Texture {}
 pub struct TextureView {
     raw: Retained<ProtocolObject<dyn MTLTexture>>,
     aspects: crate::FormatAspects,
+    /// Earth Online change: the array layers it shows, for `LAYER_OUTPUT_LABEL_MARK`.
+    layers: u32,
 }
 
 impl crate::DynTextureView for TextureView {}
@@ -1206,6 +1210,10 @@ pub struct ShaderModule {
     /// module's fragment functions test depth before they run. True when the
     /// module's label contains [`EARLY_TESTS_LABEL_MARK`].
     early_tests: bool,
+    /// Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): whether this
+    /// module's vertex functions may pick the layer they draw into. True when the
+    /// module's label contains [`LAYER_OUTPUT_LABEL_MARK`].
+    layer_output: bool,
 }
 
 /// Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): a shader module
@@ -1223,6 +1231,13 @@ pub const RELAXED_MATH_LABEL_MARK: &str = "[relaxed-math]";
 /// pipeline that writes depth or stencil (a discarded fragment would then have
 /// written them already).
 pub const EARLY_TESTS_LABEL_MARK: &str = "[early-tests]";
+
+/// Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): in a shader module
+/// whose label contains this mark, a vertex output `@location(15)
+/// @interpolate(flat)` of type `u32` is the layer that the triangle is drawn
+/// into. The pass attaches views of several layers and has no multiview mask.
+/// Fragment functions must not read the location.
+pub const LAYER_OUTPUT_LABEL_MARK: &str = "[layer-at-15]";
 
 pub use early_tests::early_tests_marked;
 /// Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): whether the modules

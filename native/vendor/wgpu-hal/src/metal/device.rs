@@ -289,6 +289,9 @@ impl super::Device {
                     && naga_stage == naga::ShaderStage::Fragment
                 {
                     super::early_tests::mark(source, &module, stage.entry_point)
+                } else if stage.module.layer_output && naga_stage == naga::ShaderStage::Vertex {
+                    // Earth Online change: LAYER_OUTPUT_LABEL_MARK.
+                    super::layer_output::mark(source)
                 } else {
                     source
                 };
@@ -826,7 +829,16 @@ impl crate::Device for super::Device {
 
         self.counters.texture_views.add(1);
 
-        Ok(super::TextureView { raw, aspects })
+        // Earth Online change: a pass over several layers has to say how many.
+        let layers = desc
+            .range
+            .array_layer_count
+            .unwrap_or(texture.array_layers - desc.range.base_array_layer);
+        Ok(super::TextureView {
+            raw,
+            aspects,
+            layers,
+        })
     }
 
     unsafe fn destroy_texture_view(&self, _view: super::TextureView) {
@@ -1416,8 +1428,15 @@ impl crate::Device for super::Device {
     ) -> Result<super::ShaderModule, crate::ShaderError> {
         self.counters.shader_modules.add(1);
         // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md).
-        let relaxed_math = desc.label.is_some_and(|l| l.contains(super::RELAXED_MATH_LABEL_MARK));
-        let early_tests = desc.label.is_some_and(|l| l.contains(super::EARLY_TESTS_LABEL_MARK));
+        let relaxed_math = desc
+            .label
+            .is_some_and(|l| l.contains(super::RELAXED_MATH_LABEL_MARK));
+        let early_tests = desc
+            .label
+            .is_some_and(|l| l.contains(super::EARLY_TESTS_LABEL_MARK));
+        let layer_output = desc
+            .label
+            .is_some_and(|l| l.contains(super::LAYER_OUTPUT_LABEL_MARK));
 
         match shader {
             crate::ShaderInput::Naga(naga) => Ok(super::ShaderModule {
@@ -1426,6 +1445,7 @@ impl crate::Device for super::Device {
                 runtime_checks: super::loop_guards_kept(desc.runtime_checks),
                 relaxed_math,
                 early_tests,
+                layer_output,
             }),
             crate::ShaderInput::MetalLib {
                 file,
@@ -1447,6 +1467,7 @@ impl crate::Device for super::Device {
                     runtime_checks: wgt::ShaderRuntimeChecks::unchecked(),
                     relaxed_math,
                     early_tests,
+                    layer_output,
                 })
             }
             crate::ShaderInput::Msl {
@@ -1469,6 +1490,7 @@ impl crate::Device for super::Device {
                     runtime_checks: desc.runtime_checks,
                     relaxed_math,
                     early_tests,
+                    layer_output,
                 })
             }
             crate::ShaderInput::SpirV(_)
@@ -1649,6 +1671,10 @@ impl crate::Device for super::Device {
                         )?;
 
                         descriptor.setVertexFunction(Some(&vs.function));
+                        // Earth Online change: Metal asks for it where a vertex function picks a layer.
+                        if vertex_stage.module.layer_output {
+                            unsafe { descriptor.setInputPrimitiveTopology(primitive_class) };
+                        }
 
                         if supports_mutability {
                             Self::set_buffers_mutability(

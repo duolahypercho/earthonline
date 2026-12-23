@@ -1402,6 +1402,15 @@ impl crate::CommandEncoder for super::CommandEncoder {
             // So this is just one of those undocumented requirements.
             if let Some(mv) = desc.multiview_mask {
                 descriptor.setRenderTargetArrayLength(32 - mv.leading_zeros() as usize);
+            } else {
+                // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): layers without a
+                // mask are for the vertex functions of LAYER_OUTPUT_LABEL_MARK.
+                let colors = desc.color_attachments.iter().flatten().map(|at| &at.target);
+                let depth = desc.depth_stencil_attachment.iter().map(|at| &at.target);
+                let layers = colors.chain(depth).map(|at| at.view.layers).max();
+                if let Some(layers @ 2..) = layers {
+                    descriptor.setRenderTargetArrayLength(layers as usize);
+                }
             }
             let raw = self.raw_cmd_buf.as_ref().unwrap();
             let encoder = raw.renderCommandEncoderWithDescriptor(&descriptor).unwrap();
