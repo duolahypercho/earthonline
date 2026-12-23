@@ -282,6 +282,19 @@ pub fn traced_windows_in(args: &[String]) -> bool {
     args.iter().rev().find(|a| *a == "--traced-windows" || *a == "--no-traced-windows").is_some_and(|a| a == "--traced-windows")
 }
 
+/// `--glass-detail` (`--no-glass-detail`; off by default, `--real-windows` brings it): the traced
+/// glass reflection meets the trees' own alpha-tested leaves, not their closed stand-ins, and
+/// the walls' relief (rt_reflect.wgsl `rr_leaf_hit`, rt_scene.wgsl `rt_fine`).
+pub fn glass_detail_from_args() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let on = *ON.get_or_init(|| glass_detail_in(&std::env::args().collect::<Vec<_>>()));
+    crate::lab::toggle_bool("glass_detail", on)
+}
+
+pub fn glass_detail_in(args: &[String]) -> bool {
+    args.iter().rev().find(|a| *a == "--glass-detail" || *a == "--no-glass-detail").map_or_else(|| crate::rooms::real_windows_in(args), |a| a == "--glass-detail")
+}
+
 /// One invocation can shade a 2 x 2 region of a distant flat pane. No tier implies it.
 pub fn adaptive_glass_from_args() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -1233,6 +1246,39 @@ fn furnace() {
                 assert!(!off.contains("wg_window_hit") && !off.contains("WG_HIT_NEAR"), "off: none of the switch's code");
                 let glass = crate::look::with_shader_features(crate::look::ShaderFeatures { window_glass: true, ..base }, shader_source);
                 assert!(!glass.contains("wg_window_hit") && !glass.contains("WG_SHELL_M"), "--window-glass alone: none of the switch's code");
+            }
+        }
+    }
+
+    #[test]
+    fn glass_detail_follows_real_windows_unless_told() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(!glass_detail_in(&a(&["--play", "--play-look", "--glass-rt"])), "off by default");
+        assert!(glass_detail_in(&a(&["--real-windows"])));
+        assert!(!glass_detail_in(&a(&["--no-glass-detail", "--real-windows"])));
+        assert!(glass_detail_in(&a(&["--glass-detail"])));
+    }
+
+    /// (`--glass-detail`) the leaves and the relief validate with each form of the solid trace, and
+    /// the leaf query is absent without the switch or without the leaves it reads.
+    #[test]
+    fn glass_detail_validates_and_is_absent_when_off() {
+        for (photoreal, trace_cutouts) in [(false, false), (true, false), (true, true)] {
+            for physical_materials in [false, true] {
+                let base = crate::look::ShaderFeatures {
+                    photoreal, trace_authored: trace_cutouts, physical_materials,
+                    rt_reflect: true, unified_reflect: true, glass_rt: true, traced_windows: true, rt_shadows: true, rt_leaf_shadows: true,
+                    ..crate::look::ShaderFeatures::NONE
+                };
+                let on = crate::look::with_shader_features(crate::look::ShaderFeatures { glass_detail: true, ..base }, shader_source);
+                assert!(on.contains("fn rr_leaf_hit(") && on.contains("const RT_GLASS_DETAIL: bool = true;"));
+                crate::cache_visibility_test::validate(&on);
+                let bare = crate::look::ShaderFeatures { glass_detail: true, rt_leaf_shadows: false, ..base };
+                for f in [base, bare] {
+                    let off = crate::look::with_shader_features(f, shader_source);
+                    assert!(!off.contains("fn rr_leaf_hit(") && off.contains("const RT_GLASS_DETAIL: bool = false;"));
+                    crate::cache_visibility_test::validate(&off);
+                }
             }
         }
     }

@@ -1515,6 +1515,37 @@ fn rt_accepts(ch: RayIntersection, o: vec3f, d: vec3f) -> bool {
 // The nearest hit along d from o within [tmin, tmax].
 // When `stop_on_bf` is true (used by DDGI `radiance_cache.wgsl`), solid backface hits
 // return early with `RT_HF_BACKFACE` in a single BVH traversal without shading albedo.
+// (`--glass-detail`) Set by the window-glass trace alone (rt_reflect.wgsl): a pane shows the real
+// street at near full size, so its ray takes the leaves (not the crowns' closed stand-ins) and
+// the walls' relief. Every other pass leaves it false.
+var<private> rt_fine: bool = false;
+// sf:GLASS_DETAIL+
+const RT_GLASS_DETAIL: bool = true;
+// sf:!GLASS_DETAIL+
+const RT_GLASS_DETAIL: bool = false;
+// sf:end
+
+// The nearest surface with the stand-ins of the crowns that have traced leaves passed over
+// (rt_reflect.wgsl `rr_leaf_hit` finds those leaves).
+fn rt_solid_hit(o: vec3f, d: vec3f, tmin: f32, tmax: f32) -> RayIntersection {
+    var rq: ray_query;
+    rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_NONE, RT_MASK_SCENE, tmin, tmax, o, d));
+    while (rayQueryProceed(&rq)) {
+        let c = rayQueryGetCandidateIntersection(&rq);
+        if (c.kind != RAY_QUERY_INTERSECTION_TRIANGLE) { continue; }
+// sf:TRACE_CUTOUTS+
+        if (!rt_covers(c)) { continue; }
+// sf:end
+        if ((c.instance_custom_data & RT_DYN_BIT) != 0u) {
+            let ib = (c.instance_custom_data & 0x7fffffu) * RT_DYN_INST_WORDS;
+            let gb = RT_DYN_GEO_BASE_W + (rt_dyn[ib + 4u] + c.geometry_index) * RT_DYN_GEO_WORDS;
+            if ((rt_dyn[ib + 7u] & RT_DYN_INST_HAS_CARDS) != 0u && rt_dyn[gb + 2u] == RT_DYN_PART_FOLIAGE) { continue; }
+        }
+        rayQueryConfirmIntersection(&rq);
+    }
+    return rayQueryGetCommittedIntersection(&rq);
+}
+
 // A glass retry only needs the hit distance below distance_only_before.
 // Keep the full traversal, including foliage gaps and the water test, so
 // the next ray starts at exactly the same point. Other rays pass zero.
@@ -1537,11 +1568,17 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool,
     // Resolve the first forced-opaque hit before inspecting it. At most four
     // gaps can be skipped, so the fifth traversal always supplies the result.
 // sf:PHOTOREAL&TRACE_CUTOUTS+
-    var h = rt_covered_hit(o, d, tmin, tmax, RAY_FLAG_NONE);
+    var h: RayIntersection;
+    if (RT_GLASS_DETAIL && rt_fine) { h = rt_solid_hit(o, d, tmin, tmax); } else { h = rt_covered_hit(o, d, tmin, tmax, RAY_FLAG_NONE); }
 // sf:PHOTOREAL&!TRACE_CUTOUTS+
-    rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_FORCE_OPAQUE, RT_MASK_SCENE, tmin, tmax, o, d));
-    while (rayQueryProceed(&rq)) {}
-    var h = rayQueryGetCommittedIntersection(&rq);
+    var h: RayIntersection;
+    if (RT_GLASS_DETAIL && rt_fine) {
+        h = rt_solid_hit(o, d, tmin, tmax);
+    } else {
+        rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_FORCE_OPAQUE, RT_MASK_SCENE, tmin, tmax, o, d));
+        while (rayQueryProceed(&rq)) {}
+        h = rayQueryGetCommittedIntersection(&rq);
+    }
 // sf:PHOTOREAL+
     for (var step_f = 1u; step_f < 5u; step_f = step_f + 1u) {
         if (h.kind != RAY_QUERY_INTERSECTION_TRIANGLE || (h.instance_custom_data & RT_DYN_BIT) == 0u) {
@@ -1569,11 +1606,15 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool,
             break;
         }
 // sf:PHOTOREAL&TRACE_CUTOUTS+
-        h = rt_covered_hit(o, d, h.t + 0.48, tmax, RAY_FLAG_NONE);
+        if (RT_GLASS_DETAIL && rt_fine) { h = rt_solid_hit(o, d, h.t + 0.48, tmax); } else { h = rt_covered_hit(o, d, h.t + 0.48, tmax, RAY_FLAG_NONE); }
 // sf:PHOTOREAL&!TRACE_CUTOUTS+
-        rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_FORCE_OPAQUE, RT_MASK_SCENE, h.t + 0.48, tmax, o, d));
-        while (rayQueryProceed(&rq)) {}
-        h = rayQueryGetCommittedIntersection(&rq);
+        if (RT_GLASS_DETAIL && rt_fine) {
+            h = rt_solid_hit(o, d, h.t + 0.48, tmax);
+        } else {
+            rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_FORCE_OPAQUE, RT_MASK_SCENE, h.t + 0.48, tmax, o, d));
+            while (rayQueryProceed(&rq)) {}
+            h = rayQueryGetCommittedIntersection(&rq);
+        }
 // sf:PHOTOREAL+
     }
 // sf:end
@@ -1941,6 +1982,19 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool,
             if (m_hit.layer >= 0 && u32(m_hit.layer) < textureNumLayers(rt_orm_tex)) {
                 if (!has_uv) { uv = rt_planar_uv(m_hit, hit_p, n); }
                 orm = textureSampleLevel(rt_orm_tex, rt_albedo_samp, uv, m_hit.layer, lod);
+                if (RT_GLASS_DETAIL && rt_fine && !has_uv && m_hit.params.z > 0. && u32(m_hit.layer) < textureNumLayers(rt_normal_tex)) {
+                    // a wall's own relief, on `rt_planar_uv`'s axes
+                    let bump = textureSampleLevel(rt_normal_tex, rt_albedo_samp, uv, m_hit.layer, lod);
+                    if (bump.a > 0.5) {
+                        let an = abs(n);
+                        let on_x = an.x >= an.y && an.x >= an.z;
+                        let on_y = !on_x && an.y >= an.x && an.y >= an.z;
+                        let pu = select(vec3f(1., 0., 0.), vec3f(0., 0., 1.), on_x);
+                        let pv = select(vec3f(0., 1., 0.), vec3f(0., 0., 1.), on_y);
+                        let ns = uv_relief(n, pu, pv, vec2f(1., 0.), vec2f(0., 1.), bump.xyz * 2. - 1., m_hit.params.z);
+                        if (dot(ns, d) < 0.) { r.n = ns; }
+                    }
+                }
             }
             finish = finish_streamed(orm, finish, m_hit.rough_flatten, has_uv);
         }
