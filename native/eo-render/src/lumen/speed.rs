@@ -10,6 +10,8 @@ pub const HIT_CACHE_SWITCHES: [&str; 2] = ["--lumen-hit-cache", "--no-lumen-hit-
 const HIT_CACHE_TOGGLE: &str = "lumen_hit_cache";
 pub const LIST_ONCE_SWITCHES: [&str; 2] = ["--lumen-list-once", "--no-lumen-list-once"];
 const LIST_ONCE_TOGGLE: &str = "lumen_list_once";
+pub const PROBE_SHARE_SWITCHES: [&str; 2] = ["--lumen-probe-share", "--no-lumen-probe-share"];
+const PROBE_SHARE_TOGGLE: &str = "lumen_probe_share";
 pub const REFLECT_WAVES_SWITCHES: [&str; 2] = ["--reflect-waves", "--no-reflect-waves"];
 const REFLECT_WAVES_TOGGLE: &str = "reflect_waves";
 pub const REFLECT_HIT_CACHE_SWITCHES: [&str; 2] = ["--reflect-hit-cache", "--no-reflect-hit-cache"];
@@ -45,6 +47,20 @@ pub(crate) fn with_list_once<R>(body: impl FnOnce() -> R) -> R {
         fn drop(&mut self) { LIST_ONCE.with(|s| s.set(self.0)); }
     }
     let _restore = Restore(LIST_ONCE.with(|s| s.replace(true)));
+    body()
+}
+
+#[cfg(test)]
+thread_local! { static PROBE_SHARE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
+/// (tests) Build and run `--lumen-probe-share` inside `body`.
+#[cfg(test)]
+pub(crate) fn with_probe_share<R>(body: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) { PROBE_SHARE.with(|s| s.set(self.0)); }
+    }
+    let _restore = Restore(PROBE_SHARE.with(|s| s.replace(true)));
     body()
 }
 
@@ -90,6 +106,16 @@ impl Experiment {
         // Tests name it on their own.
         #[cfg(test)]
         { it.launched = LIST_ONCE.with(std::cell::Cell::get); }
+        it
+    }
+
+    /// (`--lumen-probe-share`) the listing pass reads each probe once a group.
+    pub(crate) fn probe_share() -> Self {
+        #[allow(unused_mut)]
+        let mut it = Self::new(PROBE_SHARE_SWITCHES, PROBE_SHARE_TOGGLE);
+        // Tests name it on their own.
+        #[cfg(test)]
+        { it.launched = PROBE_SHARE.with(std::cell::Cell::get); }
         it
     }
 

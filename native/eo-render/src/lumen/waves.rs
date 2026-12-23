@@ -4,6 +4,7 @@
 //! its `rt_hit` call, so the rays, the hits, the arithmetic and the order of
 //! every sum are its own.
 use super::hit_cache::{self, Cells};
+use super::probe_share;
 use super::speed;
 use super::wide;
 use crate::lab::{leaves_out, part};
@@ -556,12 +557,15 @@ pub(crate) struct FallbackWaves {
     wide: OnceLock<Wide>,
     /// (`--lumen-list-once`)
     once: Option<Once>,
+    /// (`--lumen-probe-share`) in place of the listing pass.
+    share: Option<(speed::Experiment, wgpu::ComputePipeline)>,
 }
 
 struct Wide {
     pipelines: [wgpu::ComputePipeline; 3],
     hits: Option<hit_cache::Kernels>,
     once: Option<[wgpu::ComputePipeline; 2]>,
+    share: Option<wgpu::ComputePipeline>,
 }
 
 /// Listing, rays, shading: the label, the layout, the entry and the text.
@@ -610,7 +614,11 @@ impl FallbackWaves {
             let pipelines = once_pipelines(d, &pipeline_layout, source, None)?;
             Some(Once { experiment, layout, pipeline_layout, pipelines })
         }).flatten();
-        Self { layouts, pipelines, hits, pipeline_layouts, source: source.to_owned(), wide: OnceLock::new(), once }
+        let experiment = speed::Experiment::probe_share();
+        let share = experiment.build().then(|| {
+            (experiment, probe_share::pipeline(d, &pipeline_layouts[0], &probe_share::source(&fallback_defer(source))))
+        });
+        Self { layouts, pipelines, hits, pipeline_layouts, source: source.to_owned(), wide: OnceLock::new(), once, share }
     }
 
     fn widened(&self, d: &wgpu::Device) -> &Wide {
@@ -622,7 +630,11 @@ impl FallbackWaves {
             let hits = self.hits.as_ref().map(|k| k.widened(d, &hit_cache::RECEIVERS, &self.source, width));
             let once = self.once.as_ref()
                 .and_then(|o| once_pipelines(d, &o.pipeline_layout, &self.source, Some(width)));
-            Wide { pipelines, hits, once }
+            let share = self.share.as_ref().map(|_| {
+                let text = wide::source(&probe_share::source(&fallback_defer(&self.source)), width);
+                probe_share::pipeline(d, &self.pipeline_layouts[0], &text)
+            });
+            Wide { pipelines, hits, once, share }
         })
     }
 
@@ -721,7 +733,13 @@ impl FallbackWaves {
 
     /// The listing pass into whatever list and group count `bind` names.
     pub(crate) fn list(&self, pass: &mut wgpu::ComputePass<'_>, bind: &wgpu::BindGroup, wide: bool, groups: (u32, u32)) {
-        pass.set_pipeline(&self.pipelines(wide)[0]);
+        let share = self.share.as_ref().filter(|(e, _)| e.active()).and_then(|(_, narrow)| {
+            match self.wide.get().filter(|_| wide) {
+                Some(w) => w.share.as_ref(),
+                None => Some(narrow),
+            }
+        });
+        pass.set_pipeline(share.unwrap_or(&self.pipelines(wide)[0]));
         pass.set_bind_group(2, bind, &[]);
         pass.dispatch_workgroups(groups.0, groups.1, 1);
     }
