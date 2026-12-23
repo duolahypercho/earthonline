@@ -2226,6 +2226,8 @@ Display, world, capture, streaming & hardware:\n\
             // (BU6, off by default, not in the play look) a home's pane by day: covering and room keep the light
             // the glass lets through, and a near pane shows its covering; read by eo_render::rooms::RoomFixes
             "--window-daylight" | "--no-window-daylight" => {}
+            // (every window by day in real light units; off by default, not in the play look) read by eo_render::rooms::real_windows
+            "--real-windows" | "--no-real-windows" => {}
             // Opt-in glass tracing and history controls read by eo_render::rt_reflect.
             "--adaptive-glass" | "--no-adaptive-glass" => {}
             "--glass-reproject" | "--no-glass-reproject" => {}
