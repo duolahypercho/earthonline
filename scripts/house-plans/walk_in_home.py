@@ -29,6 +29,7 @@ FAMILY = 'walk-in-stucco-home'
 END_PIER = 0.14                   # DOELGER_END_PIER_M
 CHEEK = 0.12                      # enterable_plans CHEEK_M
 SILL = 2.78                       # DOELGER_GROUND_STOREY_M: the porch rise
+UNDER_SLAB = 0.21                 # eo-render enterable_plans.rs UNDER_SLAB_M: from a floor down to the ceiling under it
 FRONT_LEAF = 0.96                 # the front door's leaf, both fronts
 GARAGE_DOOR = 2.70                # DOELGER_GARAGE_WIDTH_M
 BAY_DEPTH = 0.50                  # near the bay's panes at its shallowest and deepest
@@ -566,20 +567,26 @@ def furnish(front):
     put('switch_kitchen', 'switch_plate', 1, 'kitchen', HALL_CX - 0.62, BACK_Y0, SWITCH_H, 180.0)
     put('switch_hall', 'switch_plate', 1, 'hall', FRONT_X0, MID_Y0 + 1.55, SWITCH_H, 90.0)
     put('switch_bath', 'switch_plate', 1, 'bath', COLUMN_X1, front.bath_y0 + 1.33, SWITCH_H, -90.0)
-    # the top storey's ceiling stands at the plan's height; the fixtures hang from it
+    put('switch_bedroom', 'switch_plate', 1, 'bedroom', KITCHEN_X1 + PART + 1.24, BACK_Y0, SWITCH_H, 180.0)
+    put('switch_garage', 'switch_plate', 0, 'garage', STAIR_X0 - PART, GARAGE_SPLIT + 0.10, SWITCH_H, -90.0)
+    # the top storey's ceiling stands at the plan's height, the one below a floor's thickness lower
     put('bath_fixture', 'ceiling_lamp_globe', 1, 'bath', X0 + 0.95, front.bath_y0 + 1.05, LIVING_H)
     put('hall_fixture', 'ceiling_socket_bulb_pull_chain', 1, 'hall', HALL_CX, MID_Y0 + 2.2, LIVING_H)
     put('kitchen_fixture', 'ceiling_lamp_globe', 1, 'kitchen', (X0 + KITCHEN_X1) / 2, (BACK_Y0 + Y1) / 2, LIVING_H)
+    put('bedroom_fixture', 'ceiling_lamp_globe', 1, 'bedroom', (KITCHEN_X1 + PART + X1) / 2, (BACK_Y0 + Y1) / 2, LIVING_H)
+    put('garage_fixture', 'ceiling_socket_bulb_pull_chain', 0, 'garage', (FRONT_X0 + X1) / 2, 3.4, SILL - UNDER_SLAB)
 
     for id_, asset, x, out, z, yaw in YARD:
         put(id_, asset, 0, 'yard', x, DEPTH + out, z, yaw)
 
     at = {p['id']: p['at'] for p in placements}
+    level = {p['id']: p['level'] for p in placements}
     candela = round(LUMENS / (4 * math.pi), 1)
     for id_, owner, lift in (('living_light', 'living_table_lamp', 0.455), ('hall_light', 'hall_fixture', -0.12),
-                             ('kitchen_light', 'kitchen_fixture', -0.44), ('bath_light', 'bath_fixture', -0.44)):
+                             ('kitchen_light', 'kitchen_fixture', -0.44), ('bath_light', 'bath_fixture', -0.44),
+                             ('bedroom_light', 'bedroom_fixture', -0.44), ('garage_light', 'garage_fixture', -0.12)):
         x, y, z = at[owner]
-        lamps.append({'id': id_, 'level': 1, 'at': [x, y, r(z + lift)], 'color': WARM_2700K, 'candela': candela,
+        lamps.append({'id': id_, 'level': level[owner], 'at': [x, y, r(z + lift)], 'color': WARM_2700K, 'candela': candela,
                       'radius_m': BULB_R, 'belongs_to': owner})
 
     # the fridge's own bulb, lit by its fresh-food door
@@ -601,8 +608,9 @@ def furnish(front):
             parts.append(part)
     # the wall switch and the lamp's own work each other, so either one turns it off
     for plate, *works in (('switch_entry', 'living_light', 'living_table_lamp_switch'), ('switch_hall', 'hall_light'),
-                          ('switch_kitchen', 'kitchen_light'), ('switch_bath', 'bath_light')):
-        parts.append({'id': f'{plate}_toggle', 'level': 1, 'placement': plate, 'nodes': ['toggle'],
+                          ('switch_kitchen', 'kitchen_light'), ('switch_bath', 'bath_light'),
+                          ('switch_bedroom', 'bedroom_light'), ('switch_garage', 'garage_light')):
+        parts.append({'id': f'{plate}_toggle', 'level': level[plate], 'placement': plate, 'nodes': ['toggle'],
                       'motion': TOGGLE[0], 'handle': TOGGLE[1], 'prompt': 'Flip switch', 'seconds': 0.12,
                       'drives': works})
     # the back doors' leaves (the game draws a plain 0.9 m leaf mid-wall), swinging in
