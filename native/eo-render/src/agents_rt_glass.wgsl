@@ -24,6 +24,11 @@ fn ag_rt_pane(in: AgOut, g: AgSurf, n: vec3<f32>, dist: f32) -> vec4<f32> {
     let rad = rt_hit_light(h, o, d, AG_RT_HIT_SKY, 2.0 * AG_RT_REACH_M, 1.0);
 // sf:end
     let gap = select(0.0, AG_RT_CROWN_GAP, (h.flags & RT_HF_FOLIAGE) != 0u);
+// sf:CAR_DAY_GLASS+
+    // (`--car-day-glass`) the window shows what this ray met, as far as the ray is used at all: the
+    // daylight sky mix takes only the rest (agents_draw.wgsl `ag_shade_all`)
+    ag_dg_open = mix(1.0, gap, 1.0 - smoothstep(AG_RT_FULL_M, AG_RT_END_M, dist));
+// sf:end
     let cap = AG_RT_MAX_WHITE / max(look.key.w, 0.15);
     return vec4<f32>(clamp(rad, vec3<f32>(0.0), vec3<f32>(cap)) * (1.0 - gap), gap);
 }

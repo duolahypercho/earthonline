@@ -860,6 +860,71 @@ pub fn car_glass_master() -> bool {
     crate::lab::toggle_bool("car_glass_master", CAR_GLASS.load(std::sync::atomic::Ordering::Relaxed))
 }
 
+/// (`--car-day-glass`) The windows by day (agents_draw.wgsl `// sf:CAR_DAY_GLASS+`, with
+/// `--car-materials`): a cabin lit only by what comes in through its glass, the same at every
+/// level of detail; both faces of a pane reflecting; and with `--car-sharp-reflections` a
+/// window's mirror ray shown as it is, with no open sky mixed over what it met. It takes in
+/// `--car-glass-master`'s panes, on or off itself. Off, the shader and the vertices are as before.
+static CAR_DAY_GLASS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_car_day_glass(on: bool) {
+    CAR_DAY_GLASS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The switch, or the lab's toggle `car_day_glass` for the side being drawn (the shader alone:
+/// the parts inside a cabin are marked when the cars load, with the switch).
+pub fn car_day_glass() -> bool {
+    #[cfg(test)]
+    if let Some(on) = CAR_LOOK_SCOPED.get()[0] {
+        return on;
+    }
+    crate::lab::toggle_bool("car_day_glass", CAR_DAY_GLASS.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Whether the windows' panes are drawn by position: either switch's.
+pub(crate) fn car_glass_panes() -> bool {
+    car_glass_master() || car_day_glass()
+}
+
+/// (`--car-fleet-finish`) Which ordinary cars are metallic (agents_draw.wgsl
+/// `// sf:CAR_FLEET_FINISH+`, with `--car-materials`): the fleet's share from the records
+/// (car-paint.json `car/paint/fleet-flakes`, editable in the running game with
+/// `--car-live-look`), and any car's own finish, `automotive::PaintChoice` on its `GpuAgent`.
+/// Off, the shader is as before; on, a car without a finish is drawn as before by the shipped records.
+static CAR_FLEET_FINISH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_car_fleet_finish(on: bool) {
+    CAR_FLEET_FINISH.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The switch, or the lab's toggle `car_fleet_finish` for the side being drawn.
+pub fn car_fleet_finish() -> bool {
+    #[cfg(test)]
+    if let Some(on) = CAR_LOOK_SCOPED.get()[1] {
+        return on;
+    }
+    crate::lab::toggle_bool("car_fleet_finish", CAR_FLEET_FINISH.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// (tests) `--car-day-glass` and `--car-fleet-finish` on this thread alone.
+    pub(crate) static CAR_LOOK_SCOPED: std::cell::Cell<[Option<bool>; 2]> = const { std::cell::Cell::new([None; 2]) };
+}
+
+/// (tests) `body` with `--car-day-glass` and `--car-fleet-finish` as given.
+#[cfg(test)]
+pub(crate) fn with_car_look<R>(day_glass: bool, fleet_finish: bool, body: impl FnOnce() -> R) -> R {
+    struct Restore([Option<bool>; 2]);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CAR_LOOK_SCOPED.set(self.0);
+        }
+    }
+    let _restore = Restore(CAR_LOOK_SCOPED.replace([Some(day_glass), Some(fleet_finish)]));
+    body()
+}
+
 /// (tests) Whether the agents attached from now on bind the glass frames (binding 21) with
 /// `--car-materials`: on, as a run does; off, the layouts as before the switch existed.
 static CAR_GLASS_FRAMES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
@@ -2677,12 +2742,18 @@ impl AgentsGpu {
         let blas_input = if rt_on { U::BLAS_INPUT } else { U::empty() };
         // (`--car-glass-master`) on, the draw's vertex copy carries each glass pane's class
         // in tag bits 24..27 (eo-agents automotive/glass.rs `tag_vertices`); off, the library's
-        // vertices upload as before.
+        // vertices upload as before. `--car-day-glass` needs the classes too, and marks the parts
+        // inside each cabin in the same bits (`tag_cabin`).
         let mut tagged_vertices: Vec<eo_agents::AgentVertex> = Vec::new();
-        let vertex_bytes: &[u8] = if look.options.car_materials > 0 && car_glass_master() {
-            let rules = eo_agents::automotive::glass::FrameRules::from_records().unwrap_or_else(|e| panic!("car glass records: {e:#}"));
+        let vertex_bytes: &[u8] = if look.options.car_materials > 0 && car_glass_panes() {
+            use eo_agents::automotive::glass;
+            let rules = glass::FrameRules::from_records().unwrap_or_else(|e| panic!("car glass records: {e:#}"));
             tagged_vertices = lib.vertices.clone();
-            eo_agents::automotive::glass::tag_vertices(&mut tagged_vertices, lib, rules);
+            glass::tag_vertices(&mut tagged_vertices, lib, rules);
+            if car_day_glass() {
+                let space = glass::CabinRules::from_records().unwrap_or_else(|e| panic!("car glass records: {e:#}"));
+                glass::tag_cabin(&mut tagged_vertices, lib, rules, space);
+            }
             bytemuck::cast_slice(&tagged_vertices)
         } else {
             bytemuck::cast_slice(&lib.vertices)

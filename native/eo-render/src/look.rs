@@ -4190,7 +4190,12 @@ fn sf_select_receiver(
         "STRUCTURE_WEATHER" => f.structure_weather && weather_fx_floor,
         "CAR_SIGNALS" => f.car_signals,
         // (`--car-glass-master`, CM5) the windows' glass by position and body type, with the cars' materials
-        "CAR_GLASS" => f.car_materials && crate::agents::car_glass_master(),
+        // (`--car-day-glass` too: a cabin's light needs what each pane passes)
+        "CAR_GLASS" => f.car_materials && crate::agents::car_glass_panes(),
+        // (`--car-day-glass`) the cabins' light through the glass, and a traced window's own mirror
+        "CAR_DAY_GLASS" => f.car_materials && crate::agents::car_day_glass(),
+        // (`--car-fleet-finish`) which ordinary cars are metallic, by record and by car
+        "CAR_FLEET_FINISH" => f.car_materials && crate::agents::car_fleet_finish(),
         // (`--car-lamp-master`, CM6) the cars' lamps from their records: the shader as before without it
         "CAR_LAMP_MASTER" => crate::car_lamp_master::car_lamp_master(),
         // (`--car-wheel-master`, CM7) the wheels from their records and the tyres' maps, in the

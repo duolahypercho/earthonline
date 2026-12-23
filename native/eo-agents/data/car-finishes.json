@@ -9,7 +9,7 @@
       "note": "The paint master's shared look: the shader constants every paint instance draws with",
       "params": {
         "coat_rough_new": {"value": 0.04, "wgsl": "AG_CAR_COAT_NEW", "source": "estimate, measured in CM4", "note": "GGX roughness of a new car's lacquer (the shader's comment: automotive clear coat 0.03-0.05)"},
-        "flake_metal": {"value": 0.55, "wgsl": "AG_CAR_FLAKE_METAL", "source": "estimate, measured in CM4", "note": "a metallic base coat's metalness, flake in a binder; CM4 replaces it with a flake layer"},
+        "flake_metal": {"value": 0.55, "bounds": [0.01, 1.0], "wgsl": "AG_CAR_FLAKE_METAL", "source": "estimate, measured in CM4", "note": "a metallic base coat's metalness, flake in a binder; CM4 replaces it with a flake layer"},
         "base_coat": {
           "value": 0.8,
           "wgsl": "AG_CAR_BASE_COAT",
