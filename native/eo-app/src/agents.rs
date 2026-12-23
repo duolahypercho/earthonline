@@ -2722,6 +2722,11 @@ impl AgentRuntime {
     /// once a frame before the physics (`dt`: the frame, s).
     pub fn sync_moving_solids(&mut self, solids: &mut eo_player::moving_solids::MovingSolids, cw: &mut eo_player::CollisionWorld, near: glam::DVec3, dt: f64) {
         if !eo_player::moving_solids::solid_traffic() { return; }
+        solids.tune(eo_assets::material_live::scoped_revision(), || {
+            let mut s = crate::scoped_settings::store()?;
+            s.set_drawn(eo_player::moving_solids::RECORD);
+            eo_player::moving_solids::Riders::of(&s)
+        });
         // the time the trains are drawn at
         let clock = if self.interp_on() { self.interp.clock() } else { None };
         let time = self.rail_view_time.or(clock).unwrap_or(self.sim_time);

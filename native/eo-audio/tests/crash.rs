@@ -2,9 +2,11 @@
 //! brightness are measured, nobody has judged them by ear.
 
 use eo_audio::bank::{Bank, Clip};
-use eo_audio::crash::{CrashSounds, Hit, Rub, Struck, squeal};
+use eo_audio::crash::{CrashSounds, Hit, RECORD, Rub, Settings, Struck, Tone, squeal};
 use eo_audio::mixer::Source;
 use eo_audio::{Bus, Engine, Falloff, Listener, Offline, Play, Spatial};
+use eo_data::material_live::LiveRecords;
+use eo_data::scoped::Layer;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -200,6 +202,90 @@ fn with_no_crash_the_mix_is_as_it_was() {
     assert!(rms(&off.0) > 0.01);
     assert_eq!(off.1, on.1);
     assert!(off.0.iter().zip(&on.0).all(|(a, b)| a.to_bits() == b.to_bits()));
+}
+
+/// The table holds what the code had before there was one, so nothing sounds different.
+/// `with_no_crash_the_mix_is_as_it_was` has the rest of the mix.
+#[test]
+fn the_table_sounds_as_it_did() {
+    let was = Settings {
+        level: 1.0,
+        scrape_level: 1.0,
+        full_energy_j: 0.5 * 1600.0 * 14.0 * 14.0,
+        full_power_w: 5_000.0 * 14.0 * 0.4,
+        crash_reach_m: 700.0,
+        scrape_reach_m: 200.0,
+        grain_m: 0.005,
+        tone: Tone {
+            glass_mps: 9.0,
+            fold_s: 0.045,
+            shell_loss: 0.10,
+            panel_loss: 0.012,
+            shell_hz: [58.0, 87.0, 131.0, 196.0],
+            panel_hz: [243.0, 317.0, 412.0, 541.0, 688.0, 903.0, 1187.0, 1561.0, 2069.0, 2740.0, 3590.0, 4730.0],
+            glass_hz: [3_350.0, 4_210.0, 5_240.0, 6_480.0, 7_900.0, 9_600.0],
+        },
+    };
+    assert_eq!(Settings::default(), was);
+}
+
+/// Every setting is heard when it is edited, and clearing the edit gives the same samples back.
+#[test]
+fn an_edit_is_heard_and_clearing_it_restores_the_sound() {
+    let mut store = LiveRecords::default();
+    store.add_settings().unwrap();
+    let mut set = |at: serde_json::Value| {
+        store.set_layer(Layer { at: serde_json::from_value(at).unwrap(), ..Default::default() }).unwrap();
+        Settings::of(&store).unwrap()
+    };
+    // A fast blow near and one 150 m off, a scrape near and one 40 m off.
+    let scene = |now: Settings| {
+        play(150, |k, s| {
+            s.tune(1, || Ok(now));
+            match k {
+                0 => s.hit(blow(14.0, 5.0)),
+                60 => s.hit(Hit { id: 9, ..blow(12.0, 150.0) }),
+                90.. => (0..2).for_each(|i| s.rub(Rub { id: i, pos: [0.0, 0.0, -4.0 - 36.0 * i as f32], vel: [0.0; 3], force_n: 3_000.0, slide_mps: 6.0 })),
+                _ => (),
+            }
+        })
+        .0
+    };
+    let same = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits());
+    let own = scene(set(serde_json::json!({})));
+    let edits = serde_json::json!({
+        "level": 0.5, "scrape_level": 0.5, "full_energy_j": 40000, "full_power_w": 7000, "crash_reach_m": 100, "scrape_reach_m": 30,
+        "glass_mps": 20, "fold_s": 0.1, "shell_loss": 0.3, "panel_loss": 0.05, "grain_m": 0.01,
+        "shell_hz": [40, 61, 92, 140], "panel_hz": [180, 240, 310, 400, 520, 680, 890, 1170, 1550, 2050, 2700, 3500], "glass_hz": [5000, 6000, 7000, 8000, 9000, 10000],
+    });
+    for (name, value) in edits.as_object().unwrap() {
+        let edited = scene(set(serde_json::json!({"world": {format!("{RECORD}.{name}"): value}})));
+        let change = rms(&own.iter().zip(&edited).map(|(a, b)| a - b).collect::<Vec<_>>());
+        println!("{name} {value}: the change is {:.1} dBFS, the sound {:.1}", db(change), db(rms(&own)));
+        assert!(!same(&own, &edited), "{name} is not heard");
+        assert!(same(&own, &scene(set(serde_json::json!({})))), "{name} stays after it is cleared");
+    }
+    let all: Vec<String> = store.settings().filter_map(|(n, ..)| n.strip_prefix("crash/sound.").map(str::to_owned)).collect();
+    assert_eq!(all, edits.as_object().unwrap().keys().cloned().collect::<Vec<_>>(), "every setting of the record is tried");
+}
+
+/// A scrape already sounding takes an edit to its level, and the numbers are read once an edit.
+#[test]
+fn an_edit_reaches_a_scrape_that_sounds() {
+    let own = Settings::default();
+    let mut reads = 0;
+    let (v, sounds, _) = play(120, |k, s| {
+        let level = if (40..80).contains(&k) { 0.25 } else { 1.0 };
+        s.tune([1, 2, 3][k / 40], || {
+            reads += 1;
+            Ok(Settings { level, ..own })
+        });
+        s.rub(Rub { id: 3, pos: [0.0, 0.0, -4.0], vel: [0.0; 3], force_n: 5_000.0, slide_mps: 9.0 });
+    });
+    let held = |k: usize| rms(&v[2 * k * FRAME..2 * (k + 15) * FRAME]);
+    println!("a scrape at level 1 {:.1} dBFS, at 0.25 {:.1}, at 1 again {:.1}", db(held(25)), db(held(65)), db(held(105)));
+    assert!((held(65) / held(25) - 0.25).abs() < 0.05 && (held(105) / held(25) - 1.0).abs() < 0.15);
+    assert_eq!((reads, sounds.scrapes), (3, 1));
 }
 
 #[test]

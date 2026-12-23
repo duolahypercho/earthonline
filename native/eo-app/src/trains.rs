@@ -37,9 +37,6 @@ pub(crate) fn riders_enabled() -> bool {
     enabled() && *ON.get_or_init(|| switch("rail-riders"))
 }
 
-/// Half the width and the whole height over the rail of a car's drawn body, m, by `Line::tier`:
-/// the meshes' bounds in public/assets/trains/trains.provenance.json (BART, Muni, Caltrain).
-const BODY: [[f32; 2]; 3] = [[1.625, 3.918], [1.38, 4.298], [1.5255, 5.598]];
 /// A train this far over or under the player, m, is no body: a bore under the street, a deck
 /// over it. Estimate, more than a car can fall in the frames it takes to get one.
 const LEVEL_M: f64 = 10.;
@@ -513,6 +510,13 @@ pub struct Network {
     has_tracks: bool,
     patina: bool,
     riders: Option<riders::Roster>,
+    bodies: Arc<HashMap<u32, (Vec3, Vec3)>>,
+}
+
+/// (`--solid-traffic`) The low and high corners over the rail of each model a train's car is
+/// drawn with, m, from its own mesh: the box a road vehicle hits.
+fn bodies(lib: &Library, models: &[Models]) -> HashMap<u32, (Vec3, Vec3)> {
+    models.iter().flat_map(|m| [m.cab, m.coach]).filter_map(|m| Some((m, lib.vehicle_chassis_bounds(m)?))).collect()
 }
 
 impl Network {
@@ -586,6 +590,7 @@ impl Network {
         let mut tiles = HashMap::<Cell, Vec<(usize, usize)>>::new();
         let mut seen = HashSet::new();
         let mut labels = HashMap::new();
+        let bodies = bodies(lib, &models);
         let mut print = signs::Print::new(cache, !switch("trains-cache"));
         let destinations = switch("rail-destinations");
         let cabin_light = switch("rail-cabin");
@@ -754,6 +759,7 @@ impl Network {
             has_tracks: false,
             patina: switch("train-patina"),
             riders,
+            bodies: Arc::new(bodies),
         })
     }
 
@@ -771,6 +777,7 @@ impl Network {
             has_tracks: false,
             patina: self.patina,
             riders: self.riders.as_ref().map(riders::Roster::for_shot),
+            bodies: self.bodies.clone(),
         }
     }
 
@@ -922,12 +929,12 @@ impl Network {
                             return None;
                         }
                         let rotation = Quat::from_array(car.rot);
-                        let [half_width, height] = BODY[line.tier()];
+                        let &(low, high) = self.bodies.get(&car.model)?;
                         Some(eo_player::moving_solids::TrainBox {
                             id: (route as u64) << 48 | (trip as u64 & 0xff_ffff_ffff) << 8 | i as u64,
-                            centre: rail + rotation * Vec3::Y * (height * 0.5),
+                            centre: rail + rotation * ((low + high) * 0.5),
                             rotation,
-                            half: Vec3::new(half_width, height * 0.5, line.cars[i] as f32 * 0.5),
+                            half: (high - low) * 0.5,
                             // the rear cab is drawn turned about (`car`)
                             velocity: rotation * Vec3::Z * (car.steer * car.speed),
                         })
@@ -1040,6 +1047,22 @@ mod tests {
         )
         .unwrap();
         let rail = Network::from_routes(&mut lib, Ground::Flat, models, routes().unwrap(), &Datum::from_deck(&b), None, false).unwrap();
+        // each box is what the asset's own maker measured, and grows with the mesh
+        let made: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join("public/assets/trains/trains.provenance.json")).unwrap()).unwrap();
+        let t = Instant::now();
+        let own = bodies(&lib, &models);
+        let took = t.elapsed().as_secs_f64() * 1e3;
+        assert_eq!(own, *rail.bodies);
+        for (&model, &(low, high)) in &own {
+            let name = lib.meta.model_names[model as usize].strip_prefix("rail-").unwrap();
+            let corner = |key: &str| Vec3::from_array(serde_json::from_value(made["models"][name][key].clone()).unwrap());
+            println!("{name}: {low} to {high} m, measured {} to {}", corner("min"), corner("max"));
+            assert!((low - corner("min")).abs().max_element() < 0.02 && (high - corner("max")).abs().max_element() < 0.02);
+        }
+        println!("{} bodies measured in {took:.2} ms", own.len());
+        lib.vertices.iter_mut().for_each(|v| v.pos = v.pos.map(|x| x * 1.5));
+        let larger = bodies(&lib, &models);
+        assert!(own.len() == 5 && own.iter().all(|(m, b)| (larger[m].1 - larger[m].0).distance((b.1 - b.0) * 1.5) < 1e-3));
         let (mut seen, mut moving) = ([0; 3], 0);
         for line in rail.lines.iter() {
             for time in [30., 95., 400.] {

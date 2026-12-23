@@ -1,5 +1,8 @@
 //! The strikes and scrapes the crash sound is made of (`--crash-sound`).
-use eo_player::impacts::{Impact, Impacts, Struck, set_crash_sound};
+use eo_data::material_live::LiveRecords;
+use eo_data::scoped::Layer;
+use eo_player::damage::PRESS_SPEED_MPS;
+use eo_player::impacts::{Contacts, Impact, Impacts, Struck, set_contacts, set_crash_sound};
 use eo_player::tuning::FIXED_STEP_S;
 use eo_player::world::layer;
 use eo_player::{BuildingSet, CollisionWorld, GroundProvider, Player, StepInput};
@@ -150,6 +153,67 @@ fn a_car_along_a_wall_strikes_once_and_then_scrapes() {
     assert!(longest >= 30, "the scrape runs on: {longest} frames");
     assert_eq!(ids, [hits[0].id], "the scrape is the strike's own pair");
     assert!(hits[0].slide_mps > 5.0 * hits[0].closing_mps);
+}
+
+/// The live settings with this one set everywhere, or as the table has them.
+pub fn settings(edit: Option<(&str, f64)>) -> LiveRecords {
+    let mut s = LiveRecords::default();
+    s.add_settings().unwrap();
+    let at = edit.map(|(name, value)| ("world".to_owned(), serde_json::from_value(serde_json::json!({ name: value })).unwrap()));
+    s.set_layer(Layer { at: at.into_iter().collect(), ..Default::default() }).unwrap();
+    s
+}
+
+/// (`crash/contacts`) Each speed decides what is heard, and clearing the edit restores it.
+#[test]
+fn an_edited_speed_changes_what_counts_as_a_strike() {
+    let _turn = on();
+    // The table holds what the code had before there was one.
+    // (Reading a decimal may miss by the last bit of an f64; the speeds compared are f32s.)
+    let table = Contacts::default();
+    for (now, was) in [(table.hit_mps, 2.0 * PRESS_SPEED_MPS), (table.rehit_mps, 4.0 * PRESS_SPEED_MPS), (table.slide_mps, 0.5)] {
+        assert!((now - was).abs() < 1e-12, "{now} {was}");
+    }
+    // Into a wall at 4 m/s and sent at it again at 2 m/s while it still leans on it; and another
+    // car along the wall of `a_car_along_a_wall_strikes_once_and_then_scrapes`.
+    let run = |edit: Option<(&str, f64)>| {
+        set_contacts(Contacts::of(&settings(edit)).unwrap());
+        let (mut world, mut player, car) = sedan();
+        wall(&mut world, [40.0, 3.0, 0.5], [0.0, 3.0, 4.0], 0.0);
+        let mut impacts = Impacts::default();
+        let mut hits = vec![];
+        for i in 0..200 {
+            match i {
+                0 => launch(&mut world, &player, car, [0.0, 0.0, 4.0]),
+                // pressed against it all the while
+                20..150 => launch(&mut world, &player, car, [0.0, 0.0, 0.5]),
+                150 => launch(&mut world, &player, car, [0.0, 0.0, 2.0]),
+                _ => (),
+            }
+            frame(&mut impacts, &mut player, &mut world, FIXED_STEP_S);
+            hits.extend(impacts.hits().iter().map(|h| (i, h.closing_mps)));
+        }
+        let (mut world, mut player, car) = sedan();
+        wall(&mut world, [0.5, 3.0, 40.0], [0.1, 3.0, 30.0], -0.07);
+        launch(&mut world, &player, car, [0.0, 0.0, 14.0]);
+        let mut impacts = Impacts::default();
+        let mut scrapes = 0;
+        for _ in 0..90 {
+            frame(&mut impacts, &mut player, &mut world, FIXED_STEP_S);
+            scrapes += impacts.scrapes().len();
+        }
+        (hits, scrapes)
+    };
+    let own = run(None);
+    println!("by the table: hits {:?}, sliding on {} frames", own.0, own.1);
+    assert!(own.0.len() == 2 && own.1 > 10);
+    for (edit, hits, slides) in [("hit_mps", 1, true), ("rehit_mps", 1, true), ("slide_mps", 2, false)] {
+        let value = if edit == "hit_mps" { 3.0 } else { 20.0 };
+        let got = run(Some((&format!("crash/contacts.{edit}"), value)));
+        println!("{edit} {value}: hits {:?}, sliding on {} frames", got.0, got.1);
+        assert_eq!((got.0.len(), got.1 > 0), (hits, slides), "{edit}");
+        assert_eq!(run(None), own, "{edit} is cleared");
+    }
 }
 
 #[test]

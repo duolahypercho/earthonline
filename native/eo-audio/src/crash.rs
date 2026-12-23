@@ -12,12 +12,18 @@
 //! late by the way the sound has to come. [`Voice`] is the mixer's side: a fixed pool of them,
 //! nothing allocated on the audio thread. The same blow gives the same samples.
 //!
-//! Numbers without a source are estimates and say so. Nobody has tuned them by ear.
+//! The numbers someone would tune are the live settings `crash/sound` (eo-data `scoped`), with
+//! their sources; [`Settings`] is them as they are now. Numbers here without a source are
+//! estimates and say so. Nobody has tuned any by ear.
 
 use crate::city::{hash32, smooth};
-use crate::mixer::{Bus, Play, Source, Spatial, svf_coeffs, xorshift_f32};
+use crate::mixer::{Bus, Cmd, Play, Source, Spatial, svf_coeffs, xorshift_f32};
 use crate::spatial::{self, Falloff, Listener, one_pole_coeff};
 use crate::{Engine, Handle};
+use anyhow::{Result, anyhow};
+use eo_data::material_live::LiveRecords;
+use eo_data::material_record::Value;
+use eo_data::scoped::Here;
 use std::f32::consts::{PI, TAU};
 
 /// Crash and scrape voices the mixer holds: those below and a few still fading out.
@@ -28,32 +34,91 @@ const SCRAPES: usize = 4;
 const BLOWS: usize = 8;
 /// New blows a frame, the loudest first.
 const BLOWS_A_FRAME: usize = 4;
-/// The blow at full level, J: a 1.6 t car into a wall at 14 m/s (its kinetic energy).
-const FULL_J: f32 = 0.5 * 1600.0 * 14.0 * 14.0;
-/// Louder than that a blow gains no more than this. Estimate: the limiter's room.
+/// Louder than the full blow (`Settings::full_energy_j`) one gains no more than this. Estimate:
+/// the limiter's room.
 const MOST: f32 = 1.3;
-/// The scrape at full level, W: 5 kN of press at 14 m/s with the body's 0.4 friction. Estimate.
-const FULL_W: f32 = 5_000.0 * 14.0 * FRICTION;
 /// The car body's friction in the game (eo-player `vehicle.rs`).
 const FRICTION: f32 = 0.4;
-/// The grain a panel slides over, m: concrete and stucco. Estimate; 10 m/s over it is 2 kHz.
-const GRAIN_M: f32 = 0.005;
-/// Glass breaks over this closing speed, m/s, about 32 km/h. Estimate: low-speed bumper tests
-/// (up to 15 km/h) leave it whole, 56 km/h barrier tests do not.
-const GLASS_MPS: f32 = 9.0;
-/// The time constant of the fold: down to a tenth in 0.1 s, about the length of a barrier
-/// test's pulse at any speed.
-const FOLD_S: f32 = 0.045;
 /// How long the first hard contact lasts, s. Estimate.
 const KNOCK_S: f32 = 0.007;
-/// The share of its energy a panel loses in a radian, lined sheet steel. Estimate (bare steel
-/// is far under 0.01, a damped floor over 0.05); a mode at f dies with 1 / (pi f loss).
-const LOSS: f32 = 0.012;
-/// The shell's own: seats, trim and tyres damp it. Estimate.
-const SHELL_LOSS: f32 = 0.10;
 /// Under this level (about -48 dB) a voice is not worth starting: the street's own bed covers
 /// it. Estimate.
 const FAINT: f32 = 0.004;
+
+/// The settings' record.
+pub const RECORD: &str = "crash/sound";
+
+/// The numbers of the record [`RECORD`], which says what each is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Settings {
+    pub level: f32,
+    pub scrape_level: f32,
+    pub full_energy_j: f32,
+    pub full_power_w: f32,
+    pub crash_reach_m: f32,
+    pub scrape_reach_m: f32,
+    pub grain_m: f32,
+    pub tone: Tone,
+}
+
+/// Those of them the mixer makes the sound from.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Tone {
+    pub glass_mps: f32,
+    pub fold_s: f32,
+    pub shell_loss: f32,
+    pub panel_loss: f32,
+    pub shell_hz: [f32; SHELL],
+    pub panel_hz: [f32; PANELS],
+    pub glass_hz: [f32; GLASS],
+}
+
+impl Settings {
+    /// As `s` has them now, everywhere in the world.
+    pub fn of(s: &LiveRecords) -> Result<Self> {
+        fn list<const N: usize>(s: &LiveRecords, name: &str) -> Result<[f32; N]> {
+            let v = s.resolve(&format!("{RECORD}.{name}"), &Here::default(), &Value::Own)?.value.components()?;
+            v.iter().map(|&v| v as f32).collect::<Vec<_>>().try_into().map_err(|v: Vec<f32>| anyhow!("{RECORD}.{name}: {} numbers, not {N}", v.len()))
+        }
+        let one = |name| list::<1>(s, name).map(|[v]| v);
+        Ok(Self {
+            level: one("level")?,
+            scrape_level: one("scrape_level")?,
+            full_energy_j: one("full_energy_j")?,
+            full_power_w: one("full_power_w")?,
+            crash_reach_m: one("crash_reach_m")?,
+            scrape_reach_m: one("scrape_reach_m")?,
+            grain_m: one("grain_m")?,
+            tone: Tone {
+                glass_mps: one("glass_mps")?,
+                fold_s: one("fold_s")?,
+                shell_loss: one("shell_loss")?,
+                panel_loss: one("panel_loss")?,
+                shell_hz: list(s, "shell_hz")?,
+                panel_hz: list(s, "panel_hz")?,
+                glass_hz: list(s, "glass_hz")?,
+            },
+        })
+    }
+
+    /// Full level inside 5 m of a blow and 4 m of a scrape. Estimates: about a car's length.
+    fn crash_falloff(&self) -> Falloff {
+        Falloff::new(5.0, self.crash_reach_m, 1.0)
+    }
+
+    fn scrape_falloff(&self) -> Falloff {
+        Falloff::new(4.0, self.scrape_reach_m, 1.0)
+    }
+}
+
+/// The table's own.
+impl Default for Settings {
+    fn default() -> Self {
+        let mut s = LiveRecords::default();
+        // As with the cars' numbers, a broken table is an edit to fix.
+        s.add_settings().and_then(|()| Self::of(&s)).unwrap_or_else(|e| panic!("{RECORD}: {e:#}"))
+    }
+}
 
 /// What was struck, as far as it sounds different.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -96,16 +161,14 @@ impl Hit {
         0.5 * self.impulse_ns.max(0.0) * self.closing_mps.max(0.0)
     }
 
-    /// 1 at `FULL_J`.
-    pub fn level(&self) -> f32 {
-        (self.energy_j() / FULL_J).sqrt().min(MOST)
+    fn level(&self, s: &Settings) -> f32 {
+        (self.energy_j() / s.full_energy_j).sqrt().min(MOST) * s.level
     }
 }
 
 impl Rub {
-    /// 1 at `FULL_W`.
-    pub fn level(&self) -> f32 {
-        (FRICTION * self.force_n.max(0.0) * self.slide_mps.max(0.0) / FULL_W).sqrt().min(1.0)
+    fn level(&self, s: &Settings) -> f32 {
+        (FRICTION * self.force_n.max(0.0) * self.slide_mps.max(0.0) / s.full_power_w).sqrt().min(1.0) * s.level * s.scrape_level
     }
 }
 
@@ -114,10 +177,6 @@ impl Rub {
 fn edge_hz(closing_mps: f32) -> f32 {
     400.0 + 5_600.0 * (closing_mps / 14.0).clamp(0.0, 1.0).powf(1.3)
 }
-
-/// How far each is heard, m. Estimates: a crash carries a few streets, a scrape along one.
-const BLOW_FALLOFF: Falloff = Falloff::new(5.0, 700.0, 1.0);
-const SCRAPE_FALLOFF: Falloff = Falloff::new(4.0, 200.0, 1.0);
 
 struct Ringing {
     handle: Handle,
@@ -136,6 +195,10 @@ struct Rubbing {
 /// The crashes and scrapes of the cars around the listener.
 #[derive(Default)]
 pub struct CrashSounds {
+    /// None: the table's own, read at the first frame.
+    settings: Option<Settings>,
+    /// The revision `settings` was read at.
+    tuned: Option<u64>,
     time: f64,
     /// Blows on their way: when each is heard.
     coming: Vec<(f64, Hit)>,
@@ -148,6 +211,19 @@ pub struct CrashSounds {
 }
 
 impl CrashSounds {
+    /// Sound by the numbers `read` gives, asked for again only when `at`, the settings'
+    /// revision, is another than the last time.
+    pub fn tune(&mut self, at: u64, read: impl FnOnce() -> Result<Settings>) {
+        if self.tuned == Some(at) {
+            return;
+        }
+        self.tuned = Some(at);
+        match read() {
+            Ok(s) => self.settings = Some(s),
+            Err(e) => eprintln!("{RECORD}: {e:#}"),
+        }
+    }
+
     pub fn hit(&mut self, hit: Hit) {
         self.coming.push((f64::NAN, hit));
     }
@@ -159,11 +235,12 @@ impl CrashSounds {
 
     /// Once a frame, `dt` s after the last.
     pub fn frame(&mut self, e: &mut Engine, listener: &Listener, dt: f32) {
+        let s = *self.settings.get_or_insert_with(Settings::default);
         self.time += f64::from(dt.max(0.0));
         let now = self.time;
         self.ringing.retain(|r| r.until > now);
         let away = |pos: [f32; 3]| spatial::len(spatial::sub(pos, listener.pos));
-        let heard = |h: &Hit| h.level() * spatial::attenuation(away(h.pos), &BLOW_FALLOFF);
+        let heard = |h: &Hit| h.level(&s) * spatial::attenuation(away(h.pos), &s.crash_falloff());
         for (due, hit) in &mut self.coming {
             if due.is_nan() {
                 *due = now + f64::from(away(hit.pos) / spatial::SPEED_OF_SOUND);
@@ -187,27 +264,28 @@ impl CrashSounds {
                 room -= 1;
                 self.blows += 1;
                 let blow = Blow { closing_mps: hit.closing_mps, struck: hit.struck, seed: hash32(hit.id ^ hit.impulse_ns.to_bits()) | 1 };
+                e.send(Cmd::Tone(s.tone));
                 let handle = e.play(Play {
                     source: Source::Crash(blow),
                     bus: Bus::Effects,
                     priority: 6,
-                    gain: hit.level(),
+                    gain: hit.level(&s),
                     pitch: 1.0,
                     pan: 0.0,
-                    spatial: Some(Spatial { pos: hit.pos, vel: hit.vel, falloff: BLOW_FALLOFF, doppler: 0.0 }),
+                    spatial: Some(Spatial { pos: hit.pos, vel: hit.vel, falloff: s.crash_falloff(), doppler: 0.0 }),
                     fade_in_s: 0.0,
                     lowpass_hz: 20_000.0,
                 });
-                self.ringing.push(Ringing { handle, until: now + f64::from(blow.lasts_s()), heard });
+                self.ringing.push(Ringing { handle, until: now + f64::from(blow.lasts_s(&s.tone)), heard });
             }
             false
         });
-        self.scrape(e, away, dt);
+        self.scrape(e, &s, away, dt);
     }
 
-    fn scrape(&mut self, e: &mut Engine, away: impl Fn([f32; 3]) -> f32, dt: f32) {
-        self.rubs.retain(|r| r.level() * spatial::attenuation(away(r.pos), &SCRAPE_FALLOFF) > FAINT);
-        self.rubs.sort_by(|a, b| b.level().total_cmp(&a.level()));
+    fn scrape(&mut self, e: &mut Engine, s: &Settings, away: impl Fn([f32; 3]) -> f32, dt: f32) {
+        self.rubs.retain(|r| r.level(s) * spatial::attenuation(away(r.pos), &s.scrape_falloff()) > FAINT);
+        self.rubs.sort_by(|a, b| b.level(s).total_cmp(&a.level(s)));
         for v in &mut self.rubbing {
             v.seen = false;
         }
@@ -217,6 +295,7 @@ impl CrashSounds {
                 v.seen = true;
             } else if self.rubbing.len() < SCRAPES {
                 self.scrapes += 1;
+                e.send(Cmd::Tone(s.tone));
                 let handle = e.play(Play {
                     source: Source::Scrape { seed: hash32(rub.id) | 1 },
                     bus: Bus::Effects,
@@ -224,7 +303,7 @@ impl CrashSounds {
                     gain: 0.0,
                     pitch: 1.0,
                     pan: 0.0,
-                    spatial: Some(Spatial { pos: rub.pos, vel: rub.vel, falloff: SCRAPE_FALLOFF, doppler: 1.0 }),
+                    spatial: Some(Spatial { pos: rub.pos, vel: rub.vel, falloff: s.scrape_falloff(), doppler: 1.0 }),
                     fade_in_s: 0.0,
                     lowpass_hz: 20_000.0,
                 });
@@ -233,10 +312,10 @@ impl CrashSounds {
         }
         // The press jumps from step to step: up in 30 ms, down in 120 (estimates).
         for v in &mut self.rubbing {
-            let want = if v.seen { v.rub.level() } else { 0.0 };
+            let want = if v.seen { v.rub.level(s) } else { 0.0 };
             let tau = if want > v.level { 0.03 } else { 0.12 };
             v.level += (want - v.level) * (1.0 - (-dt / tau).exp());
-            e.update(v.handle, v.rub.pos, v.rub.vel, v.level, v.rub.slide_mps * GRAIN_M.recip() / SCRAPE_HZ, 20_000.0);
+            e.update(v.handle, v.rub.pos, v.rub.vel, v.level, v.rub.slide_mps * s.grain_m.recip() / SCRAPE_HZ, 20_000.0);
         }
         self.rubbing.retain(|v| {
             let on = v.seen || v.level > FAINT;
@@ -272,29 +351,21 @@ pub struct Blow {
 }
 
 impl Blow {
-    fn breaks_glass(&self) -> bool {
-        self.closing_mps > GLASS_MPS && self.struck != Struck::Soft
+    fn breaks_glass(&self, tone: &Tone) -> bool {
+        self.closing_mps > tone.glass_mps && self.struck != Struck::Soft
     }
 
-    fn lasts_s(&self) -> f32 {
-        if self.breaks_glass() { 1.4 } else { 0.9 }
+    fn lasts_s(&self, tone: &Tone) -> f32 {
+        if self.breaks_glass(tone) { 1.4 } else { 0.9 }
     }
 }
 
-/// The scrape's pitch at rate 1, Hz: 10 m/s over the grain.
-const SCRAPE_HZ: f32 = 10.0 / GRAIN_M;
+/// The scrape's pitch at rate 1, Hz.
+const SCRAPE_HZ: f32 = 2_000.0;
 
 const SHELL: usize = 4;
 const PANELS: usize = 12;
 const GLASS: usize = 6;
-/// The shell's low modes, Hz: its first bending and twisting ones and the cabin's air (a small
-/// car's body in white has them from about 25 to 60, its cabin from about 70). Estimates; the
-/// lowest are left out, no speaker plays them.
-const SHELL_HZ: [f32; SHELL] = [58.0, 87.0, 131.0, 196.0];
-/// Door, bonnet and wing panels, Hz: a panel has a mode every few Hz, so these only spread over
-/// the band without sitting on a scale. Estimates.
-const PANEL_HZ: [f32; PANELS] = [243.0, 317.0, 412.0, 541.0, 688.0, 903.0, 1187.0, 1561.0, 2069.0, 2740.0, 3590.0, 4730.0];
-const GLASS_HZ: [f32; GLASS] = [3_350.0, 4_210.0, 5_240.0, 6_480.0, 7_900.0, 9_600.0];
 
 #[derive(Clone, Copy, Default)]
 struct Mode {
@@ -334,6 +405,9 @@ pub(crate) struct Voice {
     /// The emitter it sounds for (0: free).
     pub(crate) owner: u32,
     blow: Option<Blow>,
+    fold_s: f32,
+    /// How much of the glass goes; 0: it holds.
+    shards: f32,
     shell: [Mode; SHELL],
     panels: [Mode; PANELS],
     glass: [Mode; GLASS],
@@ -356,7 +430,7 @@ const GLASS_OUT: f32 = 0.11;
 const SCRAPE_OUT: f32 = 0.20;
 
 impl Voice {
-    pub(crate) fn crash(owner: u32, blow: Blow, rate: f32) -> Self {
+    pub(crate) fn crash(owner: u32, blow: Blow, tone: &Tone, rate: f32) -> Self {
         let mut rng = blow.seed | 1;
         let mut near = |hz: f32| hz * (1.0 + 0.08 * xorshift_f32(&mut rng)); // no two cars alike
         let edge = edge_hz(blow.closing_mps);
@@ -367,15 +441,18 @@ impl Voice {
             Struck::Hard => 1.0,
             Struck::Soft => 0.2,
         };
-        let shell = SHELL_HZ.map(|hz| Mode::driven(near(hz), SHELL_LOSS, 1.0, rate));
-        let panels = PANEL_HZ.map(|hz| Mode::driven(near(hz), LOSS, metal * reach(hz), rate));
+        let shell = tone.shell_hz.map(|hz| Mode::driven(near(hz), tone.shell_loss, 1.0, rate));
+        let panels = tone.panel_hz.map(|hz| Mode::driven(near(hz), tone.panel_loss, metal * reach(hz), rate));
         // thick and short: a shard rings for some milliseconds
-        let glass = GLASS_HZ.map(|hz| Mode::new(near(hz), 0.01, 1.0, rate));
-        Self { owner, blow: Some(blow), shell, panels, glass, rng, t: 0, end: (blow.lasts_s() * rate) as u32, edge_a: one_pole_coeff(edge, rate), ..Self::default() }
+        let glass = tone.glass_hz.map(|hz| Mode::new(near(hz), 0.01, 1.0, rate));
+        // all of it from 11 m/s over the speed it breaks at (estimate)
+        let shards = if blow.breaks_glass(tone) { smooth(tone.glass_mps, tone.glass_mps + 11.0, blow.closing_mps) * 0.7 + 0.3 } else { 0.0 };
+        let end = (blow.lasts_s(tone) * rate) as u32;
+        Self { owner, blow: Some(blow), fold_s: tone.fold_s, shards, shell, panels, glass, rng, t: 0, end, edge_a: one_pole_coeff(edge, rate), ..Self::default() }
     }
 
-    pub(crate) fn scrape(owner: u32, seed: u32, rate: f32) -> Self {
-        let panels = PANEL_HZ.map(|hz| Mode::driven(hz, LOSS, 1.0, rate));
+    pub(crate) fn scrape(owner: u32, seed: u32, tone: &Tone, rate: f32) -> Self {
+        let panels = tone.panel_hz.map(|hz| Mode::driven(hz, tone.panel_loss, 1.0, rate));
         Self { owner, panels, rng: seed | 1, end: u32::MAX, ..Self::default() }
     }
 
@@ -395,15 +472,12 @@ impl Voice {
     }
 
     fn render_crash(&mut self, out: &mut [f32], rate: f32, blow: Blow) {
-        let glass = blow.breaks_glass();
         let soft = blow.struck == Struck::Soft;
-        // more to break, longer: 1 from 20 m/s
-        let shards = smooth(GLASS_MPS, 20.0, blow.closing_mps) * 0.7 + 0.3;
         let per = 1.0 / rate;
         for (i, x) in out.iter_mut().enumerate() {
             let t = (self.t + i as u32) as f32 * per;
             let knock = if t < KNOCK_S { (PI * t / KNOCK_S).sin() } else { 0.0 };
-            let fold = (t / 0.002).min(1.0) * (-t / FOLD_S).exp();
+            let fold = (t / 0.002).min(1.0) * (-t / self.fold_s).exp();
             // the buckles: noise with sharp cracks in it
             let u = xorshift_f32(&mut self.rng);
             let crack = xorshift_f32(&mut self.rng);
@@ -417,7 +491,7 @@ impl Voice {
             let shell: f32 = self.shell.iter_mut().map(|m| m.tick(0.12 * knock + 0.3 * crunch)).sum();
             let panels: f32 = self.panels.iter_mut().map(|m| m.tick(crunch)).sum();
             let mut y = SHELL_OUT * shell + PANEL_OUT * panels + CRUNCH_OUT * crunch * if soft { 0.3 } else { 1.0 };
-            if glass {
+            if self.shards > 0.0 {
                 // the panes go a moment later and fall for a while: taps that grow rare
                 let late = t - 0.012;
                 let rare = if late > 0.0 { (-late / 0.16).exp() } else { 0.0 };
@@ -428,7 +502,7 @@ impl Voice {
                     let tap = if u.abs() < 150.0 * per * rare { 0.4 + 0.6 * rare } else { 0.0 };
                     shard += m.tick(tap);
                 }
-                y += GLASS_OUT * shards * shard;
+                y += GLASS_OUT * self.shards * shard;
             }
             *x = y;
         }

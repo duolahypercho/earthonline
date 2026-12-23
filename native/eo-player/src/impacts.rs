@@ -2,8 +2,9 @@
 //!
 //! After each physics step the solver's contacts of the watched bodies (the player's own cars,
 //! the traffic promoted to driven bodies, `traffic_contact.rs`, and any other body named with
-//! [`Impacts::watch`]: a boat, a train, a bicycle) are read the way `damage.rs` reads them: the normal impulse from Rapier, the closing and slide speeds from the two
-//! bodies' velocities before the step. Two short lists come out:
+//! [`Impacts::watch`]: a boat, a train, a bicycle) are read the way `damage.rs` reads them: the
+//! normal impulse from Rapier, the closing and slide speeds from the two bodies' velocities
+//! before the step. Two short lists come out:
 //!
 //! - `hits`: a strike, once. Its impulse is gathered over the few steps the blow takes, so a
 //!   listener hears one bang and not one per step.
@@ -12,15 +13,22 @@
 //!
 //! A body pressing on something or standing on the ground gives neither. Nothing here changes
 //! the world: with the switch off `advance` only runs the caller's own step once.
+//!
+//! The speeds a strike and a scrape need are the live settings `crash/contacts` (eo-data
+//! `scoped`); [`Contacts`] is them as they are now.
 
-use crate::damage::{CARRY_COS, PRESS_SPEED_MPS, is_fixed_world};
+use crate::damage::{CARRY_COS, is_fixed_world};
 use crate::moving_solids::CYCLIST_USER_DATA;
 use crate::tuning::FIXED_STEP_S;
 use crate::vehicle::Vehicle;
 use crate::world::layer;
 use crate::{CollisionWorld, Player, StepInput};
+use anyhow::Result;
+use eo_data::material_live::LiveRecords;
+use eo_data::scoped::Here;
 use glam::DVec3;
 use rapier3d::prelude::*;
+use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 static CRASH_SOUND: AtomicBool = AtomicBool::new(false);
@@ -34,13 +42,47 @@ pub fn crash_sound() -> bool {
     CRASH_SOUND.load(Ordering::Relaxed)
 }
 
-/// A contact closing slower than this, m/s, is not a strike: twice the speed two pressing cars
-/// build in a step (`PRESS_SPEED_MPS`), 0.65 m/s. Estimate; 49 CFR 581.5 tests a bumper's
-/// corners at about the same speed (1.5 mph, 0.67 m/s) and asks for no mark.
-pub const HIT_SPEED_MPS: f64 = 2.0 * PRESS_SPEED_MPS;
-/// While a pair stays together a second strike must close at least this fast. Estimate: twice
-/// a first one, so a car rocking against a wall after the blow stays silent.
-const REHIT_SPEED_MPS: f64 = 2.0 * HIT_SPEED_MPS;
+/// The settings' record.
+pub const RECORD: &str = "crash/contacts";
+
+/// The numbers of the record [`RECORD`], which says what each is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Contacts {
+    pub hit_mps: f64,
+    pub rehit_mps: f64,
+    pub slide_mps: f64,
+}
+
+impl Contacts {
+    /// As `s` has them now, everywhere in the world.
+    pub fn of(s: &LiveRecords) -> Result<Self> {
+        let get = |name| s.resolve_number(&format!("{RECORD}.{name}"), &Here::default(), f64::NAN);
+        Ok(Self { hit_mps: get("hit_mps")?, rehit_mps: get("rehit_mps")?, slide_mps: get("slide_mps")? })
+    }
+}
+
+/// The table's own.
+impl Default for Contacts {
+    fn default() -> Self {
+        let mut s = LiveRecords::default();
+        // As with the cars' numbers, a broken table is an edit to fix.
+        s.add_settings().and_then(|()| Self::of(&s)).unwrap_or_else(|e| panic!("{RECORD}: {e:#}"))
+    }
+}
+
+/// None: the table's own, read at the first frame with the switch on.
+static CONTACTS: RwLock<Option<Contacts>> = RwLock::new(None);
+
+/// Judge by these from the next [`Impacts::advance`] on.
+pub fn set_contacts(contacts: Contacts) {
+    *CONTACTS.write().unwrap_or_else(|e| e.into_inner()) = Some(contacts);
+}
+
+fn contacts() -> Contacts {
+    let set = *CONTACTS.read().unwrap_or_else(|e| e.into_inner());
+    set.unwrap_or_else(|| *CONTACTS.write().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Contacts::default))
+}
+
 /// A pair apart for this long has parted, and strikes closer together than this are one blow
 /// unless the later one is much harder. Estimate: a quarter of a second, longer than the
 /// chatter of a settling body and shorter than a car takes to come back.
@@ -51,8 +93,6 @@ const HARDER: f64 = 1.5;
 /// A blow's impulse is gathered for at most this many steps (50 ms), or until a step adds under
 /// a tenth of it. ITU-R BT.1359 puts the point where late sound is noticed at 125 ms.
 const GATHER_STEPS: u32 = 3;
-/// A contact sliding slower than this, m/s, makes no scrape. Estimate.
-pub const SLIDE_SPEED_MPS: f64 = 0.5;
 /// A scrape outlives a gap in its contact of this many steps: a rigid body skips along a flat
 /// wall, touching on some steps and not on others. Estimate.
 const SKIP_STEPS: u64 = 6;
@@ -203,6 +243,7 @@ impl Impacts {
             self.touches.clear();
             return run(player, world, input, dt);
         }
+        let limits = contacts();
         // the frame's cap (`Player::advance`)
         let mut left = dt.clamp(0.0, 0.25);
         let mut piece = input;
@@ -213,7 +254,7 @@ impl Impacts {
             self.before(world, &player.vehicles);
             run(player, world, piece, now);
             if player.ticks != ticks {
-                self.after(world);
+                self.after(world, &limits);
             }
             if left <= 0.0 {
                 break;
@@ -240,12 +281,12 @@ impl Impacts {
         }
     }
 
-    fn after(&mut self, world: &CollisionWorld) {
+    fn after(&mut self, world: &CollisionWorld, limits: &Contacts) {
         self.step += 1;
         self.read(&world.physics);
         let mut contacts = std::mem::take(&mut self.contacts);
         for c in contacts.drain(..) {
-            self.touch(c);
+            self.touch(c, limits);
         }
         self.contacts = contacts; // its room is kept for the next step
         let step = self.step;
@@ -340,7 +381,7 @@ impl Impacts {
         }
     }
 
-    fn touch(&mut self, c: Contact) {
+    fn touch(&mut self, c: Contact, limits: &Contacts) {
         let step = self.step;
         let i = match self.touches.iter().position(|t| t.body == c.body && t.other == c.other) {
             Some(i) => i,
@@ -352,8 +393,8 @@ impl Impacts {
         };
         let t = &mut self.touches[i];
         t.seen = step;
-        let strikes = c.closing >= HIT_SPEED_MPS
-            && t.hit.is_none_or(|(when, closing)| if step - when > PART_STEPS { c.closing >= REHIT_SPEED_MPS } else { c.closing > HARDER * closing });
+        let strikes = c.closing >= limits.hit_mps
+            && t.hit.is_none_or(|(when, closing)| if step - when > PART_STEPS { c.closing >= limits.rehit_mps } else { c.closing > HARDER * closing });
         let pos = DVec3::from(c.at.to_array().map(f64::from));
         let vel = DVec3::from(c.vel.to_array().map(f64::from));
         if let Some((hit, push, steps)) = &mut t.gather {
@@ -368,7 +409,7 @@ impl Impacts {
             let hit = Impact { id: t.id, body: c.body, struck: c.struck, pos, normal: DVec3::ZERO, vel, impulse_ns: 0.0, closing_mps: c.closing, slide_mps: c.slide };
             t.gather = Some((hit, c.push, 1));
         }
-        t.scrape = (c.slide >= SLIDE_SPEED_MPS).then(|| Scrape {
+        t.scrape = (c.slide >= limits.slide_mps).then(|| Scrape {
             id: t.id,
             body: c.body,
             struck: c.struck,

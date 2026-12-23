@@ -114,6 +114,8 @@ pub enum Cmd {
     Master(f32),
     StopAll { fade_s: f32 },
     StopAllExcept { bus: Bus, fade_s: f32 },
+    /// What the crashes and scrapes played after it are made from.
+    Tone(crash::Tone),
 }
 
 /// What the audio thread reports (read from any thread).
@@ -253,6 +255,7 @@ pub struct Mixer {
     comb_bufs: Vec<[f32; COMB_LEN]>,
     /// The crash and scrape voices (an emitter of one holds its index in `lo`).
     crashes: Vec<crash::Voice>,
+    tone: crash::Tone,
     map: Vec<u16>,
     listener: Listener,
     bus_t: [f32; BUSES],
@@ -367,6 +370,7 @@ impl Mixer {
             ems: vec![empty; MAX_EMITTERS],
             comb_bufs: vec![[0.0; COMB_LEN]; MAX_EMITTERS],
             crashes: vec![Default::default(); crash::VOICES],
+            tone: crash::Tone::default(),
             map: vec![NO_SLOT; MAP],
             listener: Listener::default(),
             bus_t: [1.0; BUSES],
@@ -534,8 +538,8 @@ impl Mixer {
                     return;
                 };
                 self.crashes[v] = match p.source {
-                    Source::Crash(blow) => crash::Voice::crash(id, blow, self.rate),
-                    Source::Scrape { seed } => crash::Voice::scrape(id, seed, self.rate),
+                    Source::Crash(blow) => crash::Voice::crash(id, blow, &self.tone, self.rate),
+                    Source::Scrape { seed } => crash::Voice::scrape(id, seed, &self.tone, self.rate),
                     _ => unreachable!(),
                 };
                 e.lo = v as u32;
@@ -588,6 +592,7 @@ impl Mixer {
             Cmd::Master(g) => self.master_t = g.max(0.0),
             Cmd::StopAll { fade_s } => self.stop_voices(fade_s, None),
             Cmd::StopAllExcept { bus, fade_s } => self.stop_voices(fade_s, Some(bus)),
+            Cmd::Tone(t) => self.tone = t,
         }
     }
 

@@ -1,6 +1,6 @@
 //! Trains and cyclists a car can hit (`--solid-traffic`).
 use eo_player::impacts::{Impact, Impacts, Struck};
-use eo_player::moving_solids::{CyclistTarget, MovingSolids, TrainBox};
+use eo_player::moving_solids::{CYCLIST_USER_DATA, CyclistTarget, MovingSolids, Riders, TrainBox};
 use eo_player::tuning::FIXED_STEP_S;
 use eo_player::{BuildingSet, CollisionWorld, GroundProvider, Player, StepInput};
 use glam::{DVec3, Quat, Vec3};
@@ -128,6 +128,69 @@ fn a_cyclist_takes_momentum_falls_and_rides_on() {
     assert!(flung > 5.0);
     assert!(last.0 < 600 && last.1.distance(Vec3::Z * route(last.0)) < 0.3, "it rode back to its route: {last:?}");
     assert!(solids.is_empty(), "and on, without a body");
+}
+
+/// (`traffic/solid`) Each number changes the blow, and clearing the edit restores it to the bit.
+#[test]
+fn an_edited_cyclist_takes_the_blow_differently() {
+    let own = Riders { rider_kg: 75.0, bicycle_kg: 15.0, knock_mps: 1.5, down_s: 1.5, fall_friction: 0.6 };
+    assert_eq!(Riders::default(), own, "the table holds what the code had before there was one");
+    struct Blow {
+        /// The car's speed a second on, how far along the cyclist was flung after 1.7 s and the
+        /// steps it first lay for.
+        car: f32,
+        far: f32,
+        lay: usize,
+        trace: Vec<u32>,
+    }
+    // The edit is made with the cyclist already beside the car, as someone tuning it would.
+    let run = |edit: Option<(&str, f64)>| {
+        let (mut world, mut player, car) = sedan();
+        let mut solids = MovingSolids::default();
+        world.physics.bodies[player.vehicles[car].body].set_linvel([0.0, 0.0, 10.0].into(), true);
+        let mut out = Blow { car: 0.0, far: 0.0, lay: 0, trace: vec![] };
+        let settings = crate::impacts::settings(edit);
+        let mut up_again = false;
+        for i in 0..360 {
+            let dt = FIXED_STEP_S as f32;
+            solids.sync_cyclists(&mut world, dt, [cyclist(5.0 + 2.0 * dt * i as f32, 2.0)]);
+            if i == 2 {
+                assert_eq!(solids.len(), 1);
+                solids.tune(1, || Riders::of(&settings));
+            }
+            solids.tune(1.max(i as u64 / 3), || Riders::of(&settings));
+            player.fixed_step(&mut world, &StepInput { brake: if i > 40 { 1.0 } else { 0.0 }, ..Default::default() });
+            if i == 60 {
+                out.car = velocity(&world, &player, car).z;
+            }
+            if let Some((_, at, ..)) = solids.cyclist_poses(&world.physics).next() {
+                let body = world.physics.colliders.iter().find(|(_, c)| c.user_data == CYCLIST_USER_DATA).unwrap().1.parent().unwrap();
+                let lies = !world.physics.bodies[body].is_rotation_locked()[0];
+                up_again |= out.lay > 0 && !lies;
+                out.lay += usize::from(lies && !up_again);
+                if i == 100 {
+                    out.far = at[2];
+                }
+                out.trace.extend(at.map(f32::to_bits));
+            }
+        }
+        out
+    };
+    let table = run(None);
+    println!("by the table: the car at {:.2} m/s, flung to {:.1} m, lay for {} steps", table.car, table.far, table.lay);
+    let mut edited = std::collections::BTreeMap::new();
+    for (name, value) in [("rider_kg", 200.0), ("bicycle_kg", 150.0), ("knock_mps", 40.0), ("down_s", 4.0), ("fall_friction", 0.05)] {
+        let b = run(Some((&format!("traffic/solid.{name}"), value)));
+        println!("{name} {value}: the car at {:.2} m/s, flung to {:.1} m, lay for {} steps", b.car, b.far, b.lay);
+        assert_ne!(b.trace, table.trace, "{name}");
+        assert_eq!(run(None).trace, table.trace, "{name} is cleared");
+        edited.insert(name, b);
+    }
+    assert!(edited["rider_kg"].car < table.car - 0.2 && edited["bicycle_kg"].car < table.car - 0.2, "a heavier one takes more from the car");
+    assert!(edited["knock_mps"].lay == 0 && table.lay >= 89, "it keeps its seat");
+    assert!(edited["down_s"].lay >= 239, "it lies longer");
+    assert!(edited["fall_friction"].far > table.far + 0.5, "it slides farther");
+    assert_eq!(edited.len(), crate::impacts::settings(None).settings().filter(|(n, ..)| n.starts_with("traffic/solid.")).count(), "every setting is tried");
 }
 
 /// Riding beside a car that does not touch it, a cyclist keeps to its route and is drawn by it.

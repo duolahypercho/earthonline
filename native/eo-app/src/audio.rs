@@ -31,8 +31,10 @@ use crate::World;
 use anyhow::{Result, anyhow};
 use eo_audio::city::{self, CityInput, Director, Menu, Place, PlayerAudio, Surface, Weather};
 use eo_audio::animals::{Animal, AnimalSounds, Kind};
+use eo_assets::material_live::{LiveRecords, scoped_revision};
 use eo_audio::crash::{self, CrashSounds};
 use eo_audio::{Engine, Listener, Output};
+use eo_player::impacts::Contacts;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, Sender};
@@ -358,6 +360,22 @@ fn hit_of(i: &eo_player::impacts::Impact) -> crash::Hit {
             Struck::Person => crash::Struck::Soft,
         },
     }
+}
+
+/// (`--crash-sound`) What `s` has set for the crash: how it sounds, and what counts as one.
+fn crash_settings(s: &mut LiveRecords) -> Result<(crash::Settings, Contacts)> {
+    s.set_drawn(crash::RECORD);
+    s.set_drawn(eo_player::impacts::RECORD);
+    Ok((crash::Settings::of(s)?, Contacts::of(s)?))
+}
+
+/// The same from the running game's settings, read again only after an edit to one.
+fn tune_crash(c: &mut CrashSounds) {
+    c.tune(scoped_revision(), || {
+        let (sound, contacts) = crash_settings(&mut *crate::scoped_settings::store()?)?;
+        eo_player::impacts::set_contacts(contacts);
+        Ok(sound)
+    });
 }
 
 fn rub_of(s: &eo_player::impacts::Scrape) -> crash::Rub {
@@ -692,7 +710,11 @@ impl AudioRuntime {
             cues,
             animals: animals_on.then(|| AnimalSounds::new(0xa71_5ead)),
             animal_list: vec![],
-            crashes: (eo_player::impacts::crash_sound() && output != Output::Off).then(CrashSounds::default),
+            crashes: (eo_player::impacts::crash_sound() && output != Output::Off).then(|| {
+                let mut c = CrashSounds::default();
+                tune_crash(&mut c);
+                c
+            }),
         }
     }
 
@@ -835,6 +857,7 @@ impl AudioRuntime {
             n += self.engine.pending().saturating_sub(before);
         }
         if let Some(c) = &mut self.crashes {
+            tune_crash(c);
             let before = self.engine.pending();
             c.frame(&mut self.engine, &input.listener, f.dt as f32);
             n += self.engine.pending().saturating_sub(before);
@@ -1022,7 +1045,7 @@ mod crash_tests {
 
     /// Two seconds of a car sent at the wall, from the physics to the samples: the
     /// loudest sample, and the blows sounded.
-    fn drive(speed: f32) -> (f32, u64) {
+    fn drive(speed: f32, sound: crash::Settings) -> (f32, u64) {
         let mut world = CollisionWorld::new(Arc::new(Flat), Arc::new(BuildingSet::empty().with_solids(vec![Arc::new(Wall)])), 1);
         world.load_blocking(glam::DVec3::ZERO, 100.0);
         let mut player = Player::new(glam::DVec3::ZERO, 0.0);
@@ -1034,6 +1057,7 @@ mod crash_tests {
         world.physics.bodies[player.vehicles[car].body].set_linvel([0.0, 0.0, speed].into(), true);
         let (mut engine, mut off) = Engine::offline(Arc::new(eo_audio::bank::Bank::empty()), 48_000);
         let (mut impacts, mut sounds, mut out) = (Impacts::default(), CrashSounds::default(), vec![]);
+        sounds.tune(1, || Ok(sound));
         for _ in 0..120 {
             impacts.advance(&mut player, &mut world, StepInput::default(), 1.0 / 60.0, |p, w, i, dt| {
                 p.advance(w, &i, dt);
@@ -1049,7 +1073,23 @@ mod crash_tests {
     #[test]
     fn a_crash_is_heard_and_a_parked_car_is_not() {
         set_crash_sound(true);
-        let (parked, slow, fast) = (drive(0.0), drive(6.0), drive(14.0));
+        let mut s = LiveRecords::default();
+        s.add_settings().unwrap();
+        let mut at = |world: &str| {
+            s.set_layer(eo_data::scoped::Layer { at: serde_json::from_str(world).unwrap(), ..Default::default() }).unwrap();
+            let read = crash_settings(&mut s).unwrap();
+            assert!(s.is_drawn("crash/sound") && s.is_drawn("crash/contacts"));
+            read
+        };
+        let (own, contacts) = at("{}");
+        assert_eq!((own, contacts), Default::default());
+        let (parked, slow, fast) = (drive(0.0, own), drive(6.0, own), drive(14.0, own));
+        // the live settings reach the sound and the contacts, and give the table's back
+        let edited = at(r#"{"world": {"crash/sound.level": 0.5, "crash/contacts.hit_mps": 20}}"#);
+        assert_eq!(edited.1, Contacts { hit_mps: 20.0, ..contacts });
+        let half = drive(6.0, edited.0);
+        assert_eq!((half.1, at("{}")), (1, (own, contacts)));
+        assert!((half.0 / slow.0 - 0.5).abs() < 0.01, "{half:?} {slow:?}");
         set_crash_sound(false);
         println!("peak and blows: parked {parked:?}, 6 m/s {slow:?}, 14 m/s {fast:?}");
         assert_eq!(parked, (0.0, 0));

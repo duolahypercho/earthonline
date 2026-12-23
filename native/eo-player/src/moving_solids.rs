@@ -12,9 +12,15 @@
 //! player's bicycle meet. Scripted traffic does not: its boxes follow the simulation and may
 //! pass closer to a cyclist than two solid bodies can. Nor does anyone on foot, so a rider can
 //! still board a train.
+//!
+//! What a cyclist weighs and how they take a blow are the live settings `traffic/solid` (eo-data
+//! `scoped`); [`Riders`] is them as they are now.
 
 use crate::bicycle::{FRONT_AXLE_Z, REAR_AXLE_Z, WHEEL_RADIUS, WHEELBASE};
 use crate::world::{CollisionWorld, layer};
+use anyhow::Result;
+use eo_data::material_live::LiveRecords;
+use eo_data::scoped::Here;
 use glam::{DVec3, Quat, Vec3};
 use rapier3d::prelude::*;
 use std::collections::BTreeMap;
@@ -40,17 +46,38 @@ pub const CYCLIST_USER_DATA: u128 = 0x4359_434c_4953_54; // "CYCLIST"
 const FOLLOW_RATE: f32 = 10.0;
 const FOLLOW_MPS: f32 = 3.0;
 
-/// The rider alone, as the walkers weigh (`people_contact.rs`), and the bicycle under them:
-/// together the player's own 90 kg (`bicycle.rs` `WEIGHT_KG`).
-const RIDER_KG: f32 = 75.0;
-const BICYCLE_KG: f32 = 15.0;
+/// The settings' record.
+pub const RECORD: &str = "traffic/solid";
+
+/// The numbers of the record [`RECORD`], which says what each is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Riders {
+    pub rider_kg: f32,
+    pub bicycle_kg: f32,
+    pub knock_mps: f32,
+    pub down_s: f32,
+    pub fall_friction: f32,
+}
+
+impl Riders {
+    /// As `s` has them now, everywhere in the world.
+    pub fn of(s: &LiveRecords) -> Result<Self> {
+        let get = |name| s.resolve_number(&format!("{RECORD}.{name}"), &Here::default(), f64::NAN).map(|v| v as f32);
+        Ok(Self { rider_kg: get("rider_kg")?, bicycle_kg: get("bicycle_kg")?, knock_mps: get("knock_mps")?, down_s: get("down_s")?, fall_friction: get("fall_friction")? })
+    }
+}
+
+/// The table's own.
+impl Default for Riders {
+    fn default() -> Self {
+        let mut s = LiveRecords::default();
+        // As with the cars' numbers, a broken table is an edit to fix.
+        s.add_settings().and_then(|()| Self::of(&s)).unwrap_or_else(|e| panic!("{RECORD}: {e:#}"))
+    }
+}
+
 /// The hardest a cyclist pulls, brakes or swerves, m/s2: the walkers' own limit. Estimate.
 const RIDE_ACCEL: f32 = 7.0;
-/// A change of speed over this between two frames is a blow, m/s. Estimate: the walkers fall at
-/// 1 m/s; the rider's own force adds up to 0.7 in four steps.
-const STRUCK_MPS: f32 = 1.5;
-/// How long a struck cyclist lies before getting up, s: the walkers' 90 steps. Estimate.
-const DOWN_S: f32 = 1.5;
 /// Further than this from the route, m, a cyclist is drawn from its body. Estimate: more than
 /// the simulation's own step moves one between two frames.
 const OFF_ROUTE_M: f32 = 0.6;
@@ -59,8 +86,6 @@ const ON_ROUTE_M: f32 = 0.15;
 /// A cyclist gets a body when a driven vehicle's box is within this, m. Estimate: 45 m/s for one
 /// frame at 15 Hz.
 const NEAR_M: f32 = 3.0;
-/// Clothing and a bicycle's metal on asphalt. Estimate.
-const FALL_FRICTION: f32 = 0.6;
 
 /// One car of a train as it is drawn: its box and how it moves.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -98,6 +123,7 @@ struct Train {
 struct Cyclist {
     body: RigidBodyHandle,
     target: CyclistTarget,
+    riders: Riders,
     seen: u64,
     /// The velocity the last frame left it with.
     was: Vector,
@@ -111,6 +137,10 @@ pub struct MovingSolids {
     trains: BTreeMap<u64, Train>,
     cyclists: BTreeMap<u64, Cyclist>,
     generation: u64,
+    /// None: the table's own, read for the first cyclist.
+    riders: Option<Riders>,
+    /// The revision `riders` was read at.
+    tuned: Option<u64>,
 }
 
 fn vector(v: Vec3) -> Vector {
@@ -124,6 +154,19 @@ impl MovingSolids {
 
     pub fn is_empty(&self) -> bool {
         self.trains.is_empty() && self.cyclists.is_empty()
+    }
+
+    /// Take the cyclists' numbers `read` gives, asked for again only when `at`, the settings'
+    /// revision, is another than the last time.
+    pub fn tune(&mut self, at: u64, read: impl FnOnce() -> Result<Riders>) {
+        if self.tuned == Some(at) {
+            return;
+        }
+        self.tuned = Some(at);
+        match read() {
+            Ok(riders) => self.riders = Some(riders),
+            Err(e) => eprintln!("{RECORD}: {e:#}"),
+        }
     }
 
     /// The train cars near the player, once a frame before the physics. A car not in the list
@@ -177,14 +220,18 @@ impl MovingSolids {
                 self.cyclists.remove(&target.id);
             }
             if driven_near(world, vector(target.datum)) && world.is_resident(target.datum.x.into(), target.datum.z.into()) {
-                self.cyclists.insert(target.id, Cyclist::new(&mut world.physics, target, self.generation));
+                let riders = *self.riders.get_or_insert_with(Riders::default);
+                self.cyclists.insert(target.id, Cyclist::new(&mut world.physics, target, riders, self.generation));
             }
         }
-        let generation = self.generation;
+        let (generation, riders) = (self.generation, self.riders);
         self.cyclists.retain(|_, c| {
             let at = world.physics.bodies[c.body].translation();
             let keep = c.seen == generation && (c.off_route || driven_near(world, at));
             if keep {
+                if let Some(now) = riders.filter(|now| *now != c.riders) {
+                    c.weigh(&mut world.physics, now);
+                }
                 c.ride(world, dt);
             } else {
                 world.physics.remove_body(c.body);
@@ -214,7 +261,7 @@ fn driven_near(world: &CollisionWorld, datum: Vector) -> bool {
 }
 
 impl Cyclist {
-    fn new(physics: &mut PhysicsWorld, target: CyclistTarget, seen: u64) -> Self {
+    fn new(physics: &mut PhysicsWorld, target: CyclistTarget, riders: Riders, seen: u64) -> Self {
         let velocity = target.rotation() * Vector::Z * target.speed;
         let body = physics.insert_body(
             RigidBodyBuilder::dynamic()
@@ -228,21 +275,30 @@ impl Cyclist {
         // From 10 cm over the road, so a grade does not catch the wheels, to the handlebar.
         let frame = ColliderBuilder::cuboid(0.10, 0.45, (WHEELBASE * 0.5 + WHEEL_RADIUS) as f32)
             .translation(Vector::new(0.0, 0.55, ((FRONT_AXLE_Z + REAR_AXLE_Z) * 0.5) as f32))
-            .mass(BICYCLE_KG);
+            .mass(riders.bicycle_kg);
         // The rider's upper body, as on the player's bicycle.
-        let rider = ColliderBuilder::capsule_y(0.26, 0.20).translation(Vector::new(0.0, 1.37, -0.15)).mass(RIDER_KG);
+        let rider = ColliderBuilder::capsule_y(0.26, 0.20).translation(Vector::new(0.0, 1.37, -0.15)).mass(riders.rider_kg);
         for part in [frame, rider] {
-            physics.insert_collider(part.friction(FALL_FRICTION).collision_groups(groups).user_data(CYCLIST_USER_DATA), Some(body));
+            physics.insert_collider(part.friction(riders.fall_friction).collision_groups(groups).user_data(CYCLIST_USER_DATA), Some(body));
         }
-        Self { body, target, seen, was: velocity, down_s: 0.0, off_route: false }
+        Self { body, target, riders, seen, was: velocity, down_s: 0.0, off_route: false }
+    }
+
+    /// Give the body it has the numbers a new one would get.
+    fn weigh(&mut self, physics: &mut PhysicsWorld, now: Riders) {
+        self.riders = now;
+        for (&part, kg) in physics.bodies[self.body].colliders().iter().zip([now.bicycle_kg, now.rider_kg]) {
+            physics.colliders[part].set_mass(kg);
+            physics.colliders[part].set_friction(now.fall_friction);
+        }
     }
 
     /// Hold the body on its route, let it fall when it was struck, and get it up again.
     fn ride(&mut self, world: &mut CollisionWorld, dt: f32) {
         let body = &world.physics.bodies[self.body];
         let (at, turned, velocity) = (body.translation(), *body.rotation(), body.linvel());
-        if (velocity - self.was).length() > STRUCK_MPS && self.down_s <= 0.0 {
-            self.down_s = DOWN_S;
+        if (velocity - self.was).length() > self.riders.knock_mps && self.down_s <= 0.0 {
+            self.down_s = self.riders.down_s;
             self.off_route = true;
             let body = &mut world.physics.bodies[self.body];
             body.lock_rotations(false, true);
@@ -288,6 +344,6 @@ impl Cyclist {
         let turn = if self.off_route { 1.0 - (-4.0 * dt).exp() } else { 1.0 };
         body.set_rotation(turned.slerp(heading, turn), true);
         body.reset_forces(true);
-        body.add_force(pull * (RIDER_KG + BICYCLE_KG), true);
+        body.add_force(pull * (self.riders.rider_kg + self.riders.bicycle_kg), true);
     }
 }
