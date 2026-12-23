@@ -113,8 +113,10 @@ struct Panes {
     staged: BTreeMap<usize, GpuObject>,
     /// What the last order could not put right.
     unsure: order::Unsure,
-    /// The eye `ranked` was sorted for; None when the panes or a record changed since.
-    sorted_for: Option<[f32; 3]>,
+    /// The eye and frustum `ranked` was sorted for; None when the panes or a record changed since.
+    sorted_for: Option<([f32; 3], Vec<[f32; 4]>)>,
+    /// The wide panes the last order placed by their planes.
+    painted: Vec<u32>,
     /// By pane (its number in the object table's order): its place.
     order: Vec<u32>,
     /// The order a test gives by hand, farthest first.
@@ -150,6 +152,7 @@ impl Panes {
             staged: BTreeMap::new(),
             unsure: Default::default(),
             sorted_for: None,
+            painted: vec![],
             order: vec![],
             #[cfg(test)]
             by_hand: None,
@@ -163,10 +166,10 @@ impl Panes {
         }
     }
 
-    /// Puts the panes in the order for `eye`; true when a pane's place changed. A still eye over
-    /// an unchanged table costs nothing.
-    fn sort(&mut self, eye: [f32; 3]) -> bool {
-        if self.sorted_for == Some(eye) && !self.moved {
+    /// Puts the panes in the order for `eye` and the frustum `planes`; true when a pane's place
+    /// changed. A still camera over an unchanged table costs nothing.
+    fn sort(&mut self, eye: [f32; 3], planes: &[[f32; 4]]) -> bool {
+        if self.sorted_for.as_ref().is_some_and(|(e, p)| *e == eye && p == planes) && !self.moved {
             return false;
         }
         let (first, objects) = (self.first, &self.objects);
@@ -185,12 +188,12 @@ impl Panes {
         // farthest first; equal keys by the object's number, so the order never flickers.
         // (the standard stable sort takes a nearly sorted list in nearly one pass)
         self.ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-        self.unsure = order::paint(&mut self.ranked, record, |object| shapes[object as usize - first].as_ref(), eye);
+        self.unsure = order::paint(&mut self.ranked, record, |object| shapes[object as usize - first].as_ref(), eye, planes, &mut self.painted);
         #[cfg(test)]
         if let Some(by_hand) = &self.by_hand {
             self.ranked.sort_by_key(|(_, o)| by_hand.iter().position(|h| h == o));
         }
-        self.sorted_for = Some(eye);
+        self.sorted_for = Some((eye, planes.to_vec()));
         // each pane's number is its rank in `places`
         let mut pane = vec![0u32; objects.len()];
         (0..).zip(self.places.keys()).for_each(|(n, &o)| pane[o as usize - first] = n);
@@ -270,7 +273,7 @@ impl Panes {
         let before = self.places.len();
         self.places.retain(|&object, until| *until >= frame || is_pane(&objects[object as usize - first]));
         self.moved |= self.places.len() != before;
-        let reordered = self.sort(eye);
+        let reordered = self.sort(eye, planes);
         let objects = &self.objects;
         let mut runs: Vec<Run> = vec![];
         for (place, &(_, object)) in (0..).zip(&self.ranked) {
@@ -522,6 +525,8 @@ impl GlassRuns {
             "calls": runs,
             "split": self.panes.lock().unwrap().unsure.split,
             "crossed": self.panes.lock().unwrap().unsure.crossed,
+            "left": self.panes.lock().unwrap().unsure.left,
+            "pairs": self.panes.lock().unwrap().unsure.pairs,
         })
     }
 }

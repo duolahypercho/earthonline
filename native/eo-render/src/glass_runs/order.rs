@@ -238,66 +238,156 @@ fn side(boxes: &[Turned], (n, d): ([f32; 3], f32), eye_at: f32) -> i32 {
     }
 }
 
-/// What `paint` could not do.
+/// Panes farther than this keep the nearest-point order: what one draws over another there is a
+/// few pixels.
+pub(super) const PAINT_M: f32 = 40.0;
+/// Pane pairs looked at for one order, at most (about 0.1 ms). The widest on screen go first.
+pub(super) const MAX_PAIRS: u32 = 10_000;
+/// Slices of the bearings.
+const BINS: usize = 32;
+
+/// What `paint` could not do, and what it cost.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub(super) struct Unsure {
     /// Objects of several wide pieces that ask for places on both sides of a pane.
     pub(super) split: u32,
     /// Orders that would have to hold both ways (panes that cross, or go round in a ring).
     pub(super) crossed: u32,
+    /// Wide panes left in the nearest-point order: their pairs did not fit in `MAX_PAIRS`.
+    pub(super) left: u32,
+    /// Pane pairs looked at.
+    pub(super) pairs: u32,
 }
 
-/// Puts `ranked` (farthest first) right by the planes of the wide flat pieces. A pane only moves
-/// forward, to come before one that it lies behind. `record` and `shape` are by object.
-pub(super) fn paint<'a>(ranked: &mut Vec<(f32, u32)>, record: impl Fn(u32) -> &'a GpuObject, shape: impl Fn(u32) -> Option<&'a Shape>, eye: [f32; 3]) -> Unsure {
-    let boxes: Vec<std::borrow::Cow<'a, [Turned]>> = ranked
+/// How much of the screen, roughly: bearings by slopes.
+fn area(s: &Seen) -> f32 {
+    s.half * (s.high.min(10.0) - s.low.max(-10.0))
+}
+
+/// The bins a span of bearings touches.
+fn bins(at: f32, half: f32) -> impl Iterator<Item = usize> {
+    let per = BINS as f32 / 4.0;
+    let (first, count) = if half >= 1.9 {
+        (0, BINS)
+    } else {
+        let first = ((at - half) * per).floor() as i32;
+        let last = ((at + half) * per).floor() as i32;
+        (first.rem_euclid(BINS as i32) as usize, ((last - first + 1) as usize).min(BINS))
+    };
+    (0..count).map(move |k| (first + k) % BINS)
+}
+
+/// A pane's pieces, or its world box.
+fn pieces<'a>(o: &GpuObject, shape: Option<&'a Shape>) -> std::borrow::Cow<'a, [Turned]> {
+    match shape.filter(|s| s.made_from(o)) {
+        Some(s) => std::borrow::Cow::Borrowed(s.pieces.as_slice()),
+        None => std::borrow::Cow::Owned(vec![world(o)]),
+    }
+}
+
+fn world(o: &GpuObject) -> Turned {
+    Turned { cos: 1.0, sin: 0.0, min: o.min, max: o.max }
+}
+
+/// A pane as a whole: its one box, or its world box.
+fn whole(o: &GpuObject, shape: Option<&Shape>) -> Turned {
+    shape.filter(|s| s.made_from(o) && s.pieces.len() == 1).map_or_else(|| world(o), |s| s.pieces[0])
+}
+
+/// Whether the order of this pane can show: near enough, and in the frustum.
+pub(super) fn shows(key: f32, o: &GpuObject, planes: &[[f32; 4]]) -> bool {
+    key <= PAINT_M * PAINT_M && crate::draw_ranges::meets(o, planes)
+}
+
+/// The wide flat piece of a pane that covers most of the screen, with its view, plane and the
+/// eye's side of it.
+fn widest(all: &[Turned], eye: [f32; 3]) -> Option<(Seen, ([f32; 3], f32), f32, usize)> {
+    all.iter()
+        .enumerate()
+        .filter_map(|(k, b)| {
+            let plane @ (n, d) = plane(b)?;
+            let eye_at = n[0] * eye[0] + n[1] * eye[1] + n[2] * eye[2] - d;
+            (eye_at.abs() > SIDE_M).then(|| (seen(b, eye), plane, eye_at, k))
+        })
+        .max_by(|a, b| area(&a.0).total_cmp(&area(&b.0)))
+}
+
+/// Puts `ranked` (farthest first, keys squared distances) right by the planes of the wide flat
+/// pieces, among the panes that show (`shows`). A pane only moves forward, to come before one that
+/// it lies behind. `record` and `shape` are by object; `painted` gets the wide panes placed.
+pub(super) fn paint<'a>(
+    ranked: &mut Vec<(f32, u32)>,
+    record: impl Fn(u32) -> &'a GpuObject,
+    shape: impl Fn(u32) -> Option<&'a Shape>,
+    eye: [f32; 3],
+    planes: &[[f32; 4]],
+    painted: &mut Vec<u32>,
+) -> Unsure {
+    painted.clear();
+    let mut unsure = Unsure::default();
+    let shown: Vec<u32> = (0..ranked.len() as u32).filter(|&r| shows(ranked[r as usize].0, record(ranked[r as usize].1), planes)).collect();
+    let mut wide: Vec<_> = shown
         .iter()
-        .map(|&(_, object)| {
-            let o = record(object);
-            match shape(object).filter(|s| s.made_from(o)) {
-                Some(s) => std::borrow::Cow::Borrowed(s.pieces.as_slice()),
-                None => std::borrow::Cow::Owned(vec![Turned { cos: 1.0, sin: 0.0, min: o.min, max: o.max }]),
-            }
+        .filter_map(|&r| {
+            let object = ranked[r as usize].1;
+            widest(&pieces(record(object), shape(object)), eye).map(|w| (r, w))
         })
         .collect();
-    let mut unsure = Unsure::default();
-    if !boxes.iter().any(|b| b.iter().any(|b| plane(b).is_some())) {
+    if wide.is_empty() {
         return unsure;
     }
-    // each pane as a whole: its world box, or its one turned box
-    let whole: Vec<Turned> = ranked.iter().zip(&boxes).map(|(&(_, object), b)| {
-        let o = record(object);
-        if b.len() == 1 { b[0] } else { Turned { cos: 1.0, sin: 0.0, min: o.min, max: o.max } }
-    }).collect();
-    let views: Vec<Seen> = whole.iter().map(|b| seen(b, eye)).collect();
+    wide.sort_by(|a, b| area(&b.1.0).total_cmp(&area(&a.1.0)));
+    // the shown panes by the bearings their round bounds can reach
+    let mut slices: [Vec<u32>; BINS] = std::array::from_fn(|_| vec![]);
+    for &r in &shown {
+        let o = record(ranked[r as usize].1);
+        let (x, z) = (0.5 * (o.min[0] + o.max[0]) - eye[0], 0.5 * (o.min[2] + o.max[2]) - eye[2]);
+        let (round, away) = (0.5 * (o.max[0] - o.min[0]).hypot(o.max[2] - o.min[2]), x.hypot(z));
+        // (a bearing moves at most a quarter turn a radian, a round bound spans at most pi / 2 * r / d)
+        let half = if round >= away { 2.0 } else { 1.6 * round / away };
+        bins(bearing(x, z), half).for_each(|b| slices[b].push(r));
+    }
+    let mut views: Vec<Option<Seen>> = vec![None; ranked.len()];
+    let mut met = vec![u32::MAX; ranked.len()];
     // by place: the places that must be drawn before it
     let mut before: Vec<Vec<u32>> = vec![vec![]; ranked.len()];
-    for (w, pieces) in boxes.iter().enumerate() {
-        // the wide flat pieces, the one that covers most of the screen first
-        let mut wide: Vec<(Seen, ([f32; 3], f32), f32)> = pieces
-            .iter()
-            .filter_map(|b| {
-                let plane @ (n, d) = plane(b)?;
-                let eye_at = n[0] * eye[0] + n[1] * eye[1] + n[2] * eye[2] - d;
-                (eye_at.abs() > SIDE_M).then(|| (seen(b, eye), plane, eye_at))
-            })
-            .collect();
-        let area = |s: &Seen| s.half * (s.high.min(10.0) - s.low.max(-10.0));
-        let Some(most) = (0..wide.len()).max_by(|&a, &b| area(&wide[a].0).total_cmp(&area(&wide[b].0))) else { continue };
-        wide.swap(0, most);
+    for &(w, (view, plane_of, eye_at, chosen)) in &wide {
+        let most: usize = bins(view.at, view.half).map(|b| slices[b].len()).sum::<usize>().min(shown.len());
+        if unsure.pairs as usize + most > MAX_PAIRS as usize {
+            unsure.left += 1;
+            continue;
+        }
+        let object = ranked[w as usize].1;
+        painted.push(object);
+        let others = pieces(record(object), shape(object));
         let mut split = false;
-        for x in 0..ranked.len() {
-            if x == w {
-                continue;
+        for b in bins(view.at, view.half) {
+            for &x in &slices[b] {
+                if x == w || std::mem::replace(&mut met[x as usize], w) == w {
+                    continue;
+                }
+                unsure.pairs += 1;
+                let other = ranked[x as usize].1;
+                let body = whole(record(other), shape(other));
+                let wants = side(std::slice::from_ref(&body), plane_of, eye_at);
+                if wants == 0 && others.len() == 1 {
+                    continue;
+                }
+                let seen_x = *views[x as usize].get_or_insert_with(|| seen(&body, eye));
+                let wants = if covers(&view, &seen_x) { wants } else { 0 };
+                match wants {
+                    -1 => before[w as usize].push(x),
+                    1 => before[x as usize].push(w),
+                    _ => continue,
+                }
+                split |= others.iter().enumerate().any(|(k, p)| {
+                    k != chosen
+                        && plane(p).is_some_and(|(n, d)| {
+                            let at = n[0] * eye[0] + n[1] * eye[1] + n[2] * eye[2] - d;
+                            at.abs() > SIDE_M && side(std::slice::from_ref(&body), (n, d), at) == -wants && covers(&seen(p, eye), &seen_x)
+                        })
+                });
             }
-            let at = |(view, plane, eye_at): &(Seen, ([f32; 3], f32), f32)| if covers(view, &views[x]) { side(std::slice::from_ref(&whole[x]), *plane, *eye_at) } else { 0 };
-            let wants = at(&wide[0]);
-            match wants {
-                -1 => before[w].push(x as u32),
-                1 => before[x].push(w as u32),
-                _ => {}
-            }
-            split |= wants != 0 && wide[1..].iter().any(|p| at(p) == -wants);
         }
         unsure.split += u32::from(split);
     }
@@ -336,29 +426,27 @@ pub(super) fn paint<'a>(ranked: &mut Vec<(f32, u32)>, record: impl Fn(u32) -> &'
     unsure
 }
 
-/// (test) The pairs of places (wide pane, later pane) that break the rule, each wide pane judged
-/// by its largest piece on screen as `paint` does.
+/// (test) The pairs (wide pane, pane drawn under it) that break the rule, for the wide panes
+/// `paint` placed and the panes that show.
 #[cfg(test)]
-pub(super) fn wrongly_after<'a>(ranked: &[(f32, u32)], record: impl Fn(u32) -> &'a GpuObject, shape: impl Fn(u32) -> Option<&'a Shape>, eye: [f32; 3]) -> Vec<(u32, u32)> {
-    let boxes = |object: u32| {
-        let o = record(object);
-        shape(object).filter(|s| s.made_from(o)).map_or_else(|| vec![Turned { cos: 1.0, sin: 0.0, min: o.min, max: o.max }], |s| s.pieces.clone())
-    };
+pub(super) fn wrongly_after<'a>(
+    ranked: &[(f32, u32)],
+    record: impl Fn(u32) -> &'a GpuObject,
+    shape: impl Fn(u32) -> Option<&'a Shape>,
+    eye: [f32; 3],
+    planes: &[[f32; 4]],
+    painted: &[u32],
+) -> Vec<(u32, u32)> {
     let mut wrong = vec![];
     for (place, &(_, object)) in ranked.iter().enumerate() {
-        let area = |b: &Turned| {
-            let s = seen(b, eye);
-            s.half * (s.high.min(10.0) - s.low.max(-10.0))
-        };
-        let Some(piece) = boxes(object).into_iter().filter(|b| plane(b).is_some()).max_by(|a, b| area(a).total_cmp(&area(b))) else { continue };
-        let (n, d) = plane(&piece).unwrap();
-        let eye_at = n[0] * eye[0] + n[1] * eye[1] + n[2] * eye[2] - d;
+        if !painted.contains(&object) {
+            continue;
+        }
+        let Some((view, plane_of, eye_at, _)) = widest(&pieces(record(object), shape(object)), eye) else { continue };
         // drawn before the wide pane, so under it, though wholly in front of it
-        for &(_, other) in &ranked[..place] {
-            let o = record(other);
-            let all = boxes(other);
-            let whole = if all.len() == 1 { all[0] } else { Turned { cos: 1.0, sin: 0.0, min: o.min, max: o.max } };
-            if eye_at.abs() > SIDE_M && covers(&seen(&piece, eye), &seen(&whole, eye)) && side(&[whole], (n, d), eye_at) == 1 {
+        for &(key, other) in &ranked[..place] {
+            let body = whole(record(other), shape(other));
+            if shows(key, record(other), planes) && covers(&view, &seen(&body, eye)) && side(&[body], plane_of, eye_at) == 1 {
                 wrong.push((object, other));
             }
         }
