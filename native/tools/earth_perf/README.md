@@ -352,6 +352,14 @@ that body, driven, parked or in traffic; `at.world` every car that is not in a l
 (buses, taxis, police). One placed car takes `finish` beside `color` in its `object.<id>`.
 The edit is on the drawn car, so its reflections follow and nothing is compiled.
 
+A material of the world can take its look from the shared table the cars use:
+`at.material/<name>` with `surface/shared.record` (`"metal/steel"`) draws every use of that
+material in the record's colour, roughness and metalness, and `material.metal/steel` then
+edits it together with the cars that use the record. `earth_assets` with `prefix` `surface.`
+lists the materials that can: named ones made of plain factors. A material with maps, or
+glass, takes none; one coloured in its vertices takes the finish alone. The street
+furniture's own table and the far city's baked boxes are not reached.
+
 To add a setting, put a parameter with `scopes` in `native/eo-assets/data/settings.json`
 (or your own record table), call `set_drawn` for its record where the thing is drawn, and
 read it with `LiveRecords::resolve` when a thing is placed or `scoped_revision` changes

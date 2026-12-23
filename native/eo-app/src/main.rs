@@ -20,6 +20,7 @@ mod water_life;
 mod beach_life;
 mod test_characters;
 mod car_access;
+mod live_surfaces; // the shared material table on the world's own surfaces, by name
 mod scoped_settings; // `--settings-layer`: settings for one thing, material, place or the world
 mod car_full; // `--car-full`: the car look switches together
 mod bicycle;

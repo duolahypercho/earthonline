@@ -21,6 +21,7 @@ mod tests;
 
 pub(super) use control::PlanetInput;
 use super::window::{WEATHER_CYCLE, weather_label};
+use crate::live_surfaces;
 use anyhow::{Context, Result, bail, ensure};
 use editor::{Patch, Scene};
 use eo_render::{camera::Camera, look::LookGpu, wgpu};
@@ -498,6 +499,9 @@ impl Session {
                 if let Some(prefix) = prefix.as_deref().filter(|p| p.starts_with(settings::READ)) {
                     return settings::page(prefix, offset.unwrap_or_default());
                 }
+                if let Some(prefix) = prefix.as_deref().filter(|p| p.starts_with(live_surfaces::READ)) {
+                    return live_surfaces::page(prefix, offset.unwrap_or_default());
+                }
                 let keys = self
                     .scene
                     .catalog
@@ -524,6 +528,7 @@ impl Session {
                 "vehicles":vehicles::features(),
                 "breakaway":breakaway::features(),
                 "settings":settings::features(),
+                "surfaces":live_surfaces::features(),
                 "delete":"set object.<id> to null","instances":"visual, session only, up to 512","change_limit":128,
                 "activation":"earth_activate transfers one stock-size sedan, sedanLuxe, deliveryVan or compactHatch to gameplay for the rest of this run. Walk up and press F to drive.",
                 "play":"earth_play accepts forward and right inputs (-1..1), turn (degrees/s, positive left), duration_ms up to 1000. Local input takes priority. With --planet, a grounded on-foot player can send input.planet city with duration_ms 0 to open the SF fly camera. Wait for planet.view city before choosing a region. With the fly camera active, input.planet accepts land/fly/sf/player or a mounted region1 through region4 with duration_ms 0, walk for 1-1000 ms while walking, or look for 1-1000 ms while flying or walking with turn (left positive) and/or pitch (up positive), each +/-180 degrees/s.",
@@ -838,6 +843,10 @@ impl Session {
         let pipelines = eo_render::pipeline_threads::built();
         if let Some(written) = renderer.agents.get().and_then(|a| a.update_materials(queue)) {
             self.materials = Some(materials::Upload { written, pipelines });
+        }
+        let surfaces = live_surfaces::update(renderer, queue);
+        if surfaces > 0 {
+            eprintln!("live surfaces: {surfaces} materials written, {} pipelines built", eo_render::pipeline_threads::built() - pipelines);
         }
         if std::mem::take(&mut self.scene.lights_dirty) {
             let lamps = self

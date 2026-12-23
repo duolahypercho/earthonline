@@ -896,7 +896,8 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     let profiled = set.materials.profiles_for_upload(
         materials, features, ctx.ray_query, args.msaa, debug_ids,
     );
-    materials = &profiled;
+    let shared = crate::live_surfaces::start(&set.materials.names, &profiled);
+    materials = &shared;
     if (args.look.lighting.rt_gi
         || args.look.lighting.rt_reflect
         || args.look.lighting.path_trace

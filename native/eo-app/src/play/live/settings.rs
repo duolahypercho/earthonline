@@ -53,8 +53,15 @@ pub(super) fn check(values: &Patch, patch: &Patch, catalog: &editor::Catalog) ->
     if !has(patch) {
         return Ok(());
     }
-    let s = store()?;
     let next = layer(values, patch)?;
+    for (scope, edits) in next.at.iter().filter(|(scope, _)| patch.contains_key(&format!("{KEY}{scope}"))) {
+        if let Some((Reach::Material, id)) = Scope::parse(scope)?.of
+            && edits.values.keys().any(|k| k.starts_with(live_surfaces::RECORD))
+        {
+            live_surfaces::check(id)?;
+        }
+    }
+    let s = store()?;
     for (scope, edits) in next.at.iter().filter(|(scope, _)| patch.contains_key(&format!("{KEY}{scope}"))) {
         known(catalog, scope)?;
         for name in edits.values.keys() {

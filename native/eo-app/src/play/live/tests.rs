@@ -970,6 +970,32 @@ fn a_bodys_paint_is_set_by_its_asset_and_refused_by_name() {
     }
 }
 
+/// A material of the world is given a record of the shared table by its name, and only one made
+/// of plain factors can take it.
+#[test]
+fn a_worlds_material_takes_a_shared_record_by_name() {
+    use eo_render::authored::{F_GLASS, GpuMaterial};
+    let names = ["test-door-pull|[0.5]|0|0.7", "test-pane"].map(String::from);
+    let plain = GpuMaterial { flags: 0, ..GpuMaterial::vertex_colour() };
+    let rows = [plain, GpuMaterial { flags: F_GLASS, ..plain }];
+    assert_eq!(*live_surfaces::start(&names, &rows), rows, "unset, each is uploaded as it was");
+    let mut s = scene();
+    let mut edit = |key: &str, v: Value| s.apply("a", &s.revision(), &set(key, v)).map_err(|e| format!("{e:#}"));
+    let steel = json!({"surface/shared.record": "metal/steel"});
+    edit("at.material/test-door-pull", steel.clone()).unwrap();
+    for (key, value, says) in [
+        ("at.material/test-pane", steel.clone(), "no material of that name is made of plain factors"),
+        ("at.material/test-door-pull", json!({"surface/shared.record": "glass/clear"}), "is not one of metal/chrome"),
+        ("at.world", steel, "only at material"),
+    ] {
+        let e = edit(key, value).unwrap_err();
+        assert!(e.contains(says), "{key}: {e}");
+    }
+    let page = live_surfaces::page("surface.test-", 0).unwrap();
+    assert_eq!((&page["total"], &page["surfaces"][0]["field"]), (&json!(1), &json!("at.material/test-door-pull")));
+    assert_eq!(live_surfaces::features()["count"], 1);
+}
+
 /// Scoped settings are scene edits like the others: merged by value, taken together, undone, read
 /// back with the scope that gave them, and refused by the settings' own rules.
 #[test]

@@ -68,6 +68,15 @@
         "down_s": {"value": 1.5, "bounds": [0.1, 60], "unit": "s", "scopes": ["world"], "source": "estimate: the walkers' 90 steps", "note": "How long they lie before they get up. They first slide to a stop."},
         "fall_friction": {"value": 0.6, "bounds": [0, 2], "unit": "ratio", "scopes": ["world"], "source": "estimate: clothing and a bicycle's metal on asphalt", "note": "Less slides farther."}
       }
+    },
+    {
+      "id": "surface/shared",
+      "master": "setting",
+      "source": "derived: each model's own factors, as authored",
+      "note": "What a named material of the world is made of: a record of the shared table (eo-assets data/materials.json), the one the cars' trim is made from. Set for one material by its name, material/<name>; earth_assets with prefix surface. lists those that can take one. It gives the colour, roughness and metalness; a material coloured in its vertices takes no colour. An edit of the record then shows on every surface that uses it.",
+      "params": {
+        "record": {"value": null, "kind": "name", "choices": ["metal/chrome", "metal/steel", "metal/alloy", "metal/cast", "metal/bronze", "metal/brass", "metal/copper", "metal/brushed-aluminium", "rubber/epdm", "rubber/tyre", "paint/white-enamel"], "scopes": ["material"], "note": "Unset: its own."}
+      }
     }
   ]
 }
