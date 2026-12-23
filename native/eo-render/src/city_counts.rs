@@ -8,7 +8,7 @@
 //! are the old ones. It draws nothing differently either way.
 use crate::COUNTER_WORDS;
 use serde_json::{Value, json};
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub const SWITCHES: [&str; 2] = ["--city-counts", "--no-city-counts"];
@@ -89,14 +89,15 @@ struct State {
     last: Option<(u64, Vec<u32>)>,
 }
 
-pub(crate) struct Counts(Mutex<State>);
+/// Words copied out of GPU buffers a frame or two late, never waited for.
+pub(crate) struct Ring(Mutex<State>);
 
-impl Counts {
-    pub(crate) fn new(d: &wgpu::Device) -> Self {
+impl Ring {
+    pub(crate) fn new(d: &wgpu::Device, words: usize) -> Self {
         let slot = || Slot {
             buf: d.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("city counts readback"),
-                size: (words(true) * 4) as u64,
+                label: Some("counts readback"),
+                size: (words * 4) as u64,
                 usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
                 mapped_at_creation: false,
             }),
@@ -106,9 +107,10 @@ impl Counts {
         Self(Mutex::new(State { slots: [slot(), slot(), slot()], serial: 0, last: None }))
     }
 
-    /// Takes what has arrived, then copies this frame's words if a slot is
-    /// free. Never waits: with every slot in flight the frame is not sampled.
-    pub(crate) fn record(&self, enc: &mut wgpu::CommandEncoder, counters: &wgpu::Buffer) {
+    /// Takes what has arrived, then copies `parts` (buffer, offset, bytes; one
+    /// after the other) if a slot is free. With every slot in flight the frame
+    /// is not sampled.
+    pub(crate) fn record(&self, enc: &mut wgpu::CommandEncoder, parts: &[(&wgpu::Buffer, u64, u64)]) {
         let mut s = self.0.lock().unwrap();
         let State { slots, serial, last } = &mut *s;
         for slot in slots.iter_mut() {
@@ -132,17 +134,38 @@ impl Counts {
         };
         slot.serial = *serial;
         slot.state.store(PENDING, Ordering::Release);
-        enc.copy_buffer_to_buffer(counters, 0, &slot.buf, 0, slot.buf.size());
+        let mut at = 0;
+        for &(buf, offset, bytes) in parts {
+            enc.copy_buffer_to_buffer(buf, offset, &slot.buf, at, bytes);
+            at += bytes;
+        }
         let state = slot.state.clone();
         enc.map_buffer_on_submit(&slot.buf, wgpu::MapMode::Read, .., move |r| {
             state.store(if r.is_ok() { READY } else { FAILED }, Ordering::Release)
         });
     }
 
-    pub(crate) fn status(&self) -> Value {
+    /// The newest words that have arrived and how many frames old they are.
+    pub(crate) fn latest(&self) -> Option<(u64, Vec<u32>)> {
         let s = self.0.lock().unwrap();
-        match &s.last {
-            Some((serial, words)) => report(words, s.serial - serial),
+        s.last.as_ref().map(|(serial, words)| (s.serial - serial, words.clone()))
+    }
+}
+
+pub(crate) struct Counts(Ring);
+
+impl Counts {
+    pub(crate) fn new(d: &wgpu::Device) -> Self {
+        Self(Ring::new(d, words(true)))
+    }
+
+    pub(crate) fn record(&self, enc: &mut wgpu::CommandEncoder, counters: &wgpu::Buffer) {
+        self.0.record(enc, &[(counters, 0, counters.size())]);
+    }
+
+    pub(crate) fn status(&self) -> Value {
+        match self.0.latest() {
+            Some((age, words)) => report(&words, age),
             None => json!({ "ready": false }),
         }
     }
