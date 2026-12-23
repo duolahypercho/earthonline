@@ -1,6 +1,7 @@
 //! Near the player, a traffic chassis can exchange momentum through Rapier.
 //! The traffic route supplies the driver's target. Only the solver moves the body.
 use crate::traffic::{TrafficBodies, TrafficChassis, TrafficPose};
+use crate::vehicle::settings::Car;
 use crate::vehicle::{Vehicle, VehicleConfig, VehicleModel, VehicleSpec};
 use crate::world::layer;
 use crate::{CollisionWorld, WeatherPhysics};
@@ -63,48 +64,43 @@ impl TrafficModel {
         }
     }
 
+    /// The settings it drives by.
+    pub fn car(self) -> Car {
+        match self {
+            Self::Road(model) => model.car().unwrap_or(Car::Sedan),
+            Self::Wagon => Car::Wagon,
+            Self::Coupe => Car::Coupe,
+            Self::MidEngineCoupe => Car::MidEngineCoupe,
+            Self::CompactSuv => Car::CompactSuv,
+            Self::FullSizeSuv => Car::FullSizeSuv,
+            Self::Minivan => Car::Minivan,
+            Self::Pickup => Car::Pickup,
+            Self::Taxi => Car::Taxi,
+            Self::PatrolSedan => Car::PatrolSedan,
+            Self::PatrolSuv => Car::PatrolSuv,
+            Self::BoxTruck => Car::BoxTruck,
+            Self::CityBus => Car::CityBus,
+        }
+    }
+
+    /// At the curb, on the body its mechanical setup was fitted on.
     pub fn reference(self) -> VehicleSpec {
-        let base = match self {
+        let model = match self {
             Self::Road(model) => model,
             Self::Pickup | Self::FullSizeSuv | Self::BoxTruck | Self::CityBus => VehicleModel::DeliveryVan,
             _ => VehicleModel::Sedan,
         };
-        let mut spec = VehicleConfig { model: base, ..Default::default() }.spec();
-        let (curb_lb, front_share, front_torque) = match self {
-            Self::Road(_) => return spec,
-            Self::Wagon => (3770., spec.curb_front_share, 0.5),
-            Self::Coupe => (2815., 0.53, 0.0),
-            Self::MidEngineCoupe => (3199., 0.44, 0.0),
-            Self::CompactSuv => (3542., spec.curb_front_share, 1.0),
-            Self::FullSizeSuv => (5534., spec.curb_front_share, 0.0),
-            Self::Minivan => (3457., spec.curb_front_share, 1.0),
-            Self::Pickup => (4465., 2588. / 4465., 0.0),
-            Self::Taxi => (3668., spec.curb_front_share, 1.0),
-            Self::PatrolSedan => (4371., spec.curb_front_share, 0.5),
-            Self::PatrolSuv => (4672., spec.curb_front_share, 0.5),
-            Self::BoxTruck => (8800., spec.curb_front_share, 0.0),
-            Self::CityBus => (27730., 8750. / 27730., 0.0),
-        };
-        let mass = curb_lb * 0.453_592_37;
-        let ratio = mass / spec.curb_mass_kg;
-        spec.rolling_resistance_n *= ratio;
-        spec.engine_brake_force_n *= ratio;
-        spec.max_suspension_force *= ratio;
-        spec.curb_mass_kg = mass;
-        spec.mass_kg = mass;
-        spec.curb_front_share = front_share;
-        spec.front_torque_share = front_torque;
-        spec
+        VehicleSpec::of(self.car(), VehicleConfig { model, ..Default::default() })
     }
 }
 
 impl TrafficTarget {
     fn spec(&self) -> VehicleSpec {
-        let mut spec = self.model.reference();
+        let reference = self.model.reference();
+        let mut spec = reference;
         let chassis = self.pose.chassis;
         let (offset, half) = chassis.road_box(&spec);
         let (length, width) = (half.z * 2.0, half.x * 2.0);
-        let mass = spec.mass_kg;
         let mut height = match self.model {
             TrafficModel::BoxTruck => 2.85,
             TrafficModel::CityBus => 3.15,
@@ -133,16 +129,13 @@ impl TrafficTarget {
                 spec.wheel_radius = f64::from(wheel_radius);
             }
         }
-        // The longitudinal centre belongs between the drawn axles, even when
-        // their midpoint differs from the drivetrain reference's midpoint.
-        spec.com_offset_z = spec.rear_axle_z + spec.wheelbase * spec.curb_front_share;
         spec.length = length;
         spec.width = width;
-        spec.com_offset_y *= height / spec.height;
         spec.height = height;
-        spec.pitch_inertia = mass * (length * length + height * height) / 12.0;
-        spec.yaw_inertia = mass * (length * length + width * width) / 12.0;
-        spec.roll_inertia = mass * (width * width + height * height) / 12.0;
+        spec.mass_follows_body = true;
+        let fitted = spec;
+        spec = reference;
+        spec.take_body(&fitted);
         spec
     }
 
@@ -153,9 +146,13 @@ impl TrafficTarget {
             .unwrap_or_else(|| (datum, self.rotation()));
         let half_height = DVec3::Y * (spec.height / 2.0);
         let (offset, half) = self.pose.chassis.road_box(&spec);
-        Vehicle::spawn_chassis(
+        let mut car = Vehicle::spawn_chassis(
             world, spec, (datum + rot * half_height, rot), offset - half_height, half,
-        )
+        );
+        if let Some(cabin) = self.pose.chassis.cabin() {
+            car.fit_cabin(world, cabin);
+        }
+        car
     }
 
     /// Initialise a promoted traffic body on the same support its wheel rays
@@ -300,6 +297,12 @@ impl TrafficDriver {
             car.pre_step_with_weather(world, 0.0, 0.0, 0.0, true, false, weather);
             return;
         }
+        if car.wrecked() {
+            // Its driver stops where it is.
+            let speed = car.forward_speed(world);
+            car.pre_step_with_weather(world, 0.0, 0.0, if speed > 0.4 { 1.0 } else { 0.0 }, speed.abs() < 0.5, true, weather);
+            return;
+        }
         let dir = DQuat::from_rotation_y(f64::from(t.pose.yaw)) * DVec3::Z;
         let at = car.datum(world);
         let goal = DVec3::from(t.pose.datum.map(f64::from));
@@ -421,6 +424,18 @@ impl ContactTraffic {
         self.drivers.iter().map(|(&id, d)| (id, &d.car, d.target.model))
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_crash_drive(&mut self, on: bool) {
+        for d in self.drivers.values_mut() {
+            d.car.spec.settings.as_mut().expect("traffic has settings").crash_drive = on;
+        }
+    }
+
+    /// (`--crash-drive`) The cars on the road that a crash stopped for good.
+    pub fn wrecks(&self) -> impl Iterator<Item = u64> + '_ {
+        self.drivers.iter().filter(|(_, d)| !d.target.parked && d.car.wrecked()).map(|(&id, _)| id)
+    }
+
     /// The traffic body whose chassis is `collider` (a report): its id, whether
     /// it is parked, and its target speed (m/s).
     pub fn driver_of(&self, collider: rapier3d::prelude::ColliderHandle) -> Option<(u64, bool, f32)> {
@@ -495,7 +510,8 @@ impl ContactTraffic {
     }
 
     pub(crate) fn step(&mut self, world: &mut CollisionWorld) {
-        for driver in self.drivers.values_mut() {
+        for (id, driver) in &mut self.drivers {
+            driver.car.follow_crash(world.damage.book.get(*id), driver.target.model);
             driver.before_step = Some(driver.car.pose(world));
             if has_actor_contact(world, driver.car.collider) {
                 driver.quiet_ticks = 0;
@@ -700,6 +716,7 @@ mod tests {
                 wheels: [[0.8, 0.31 * length], [-0.8, 0.31 * length],
                          [0.8, -0.27 * length], [-0.8, -0.27 * length]],
                 wheel_radius: 0.38,
+                cabin: None,
             };
             let mut vehicle = target.spawn(&mut world, DVec3::ZERO);
             for _ in 0..360 {

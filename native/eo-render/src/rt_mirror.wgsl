@@ -1,0 +1,272 @@
+// (`--car-sharp-reflections`; rt_mirror.rs) Exact mirror rays for the near, smooth, opaque
+// surfaces: a car's lacquer and chrome first, and any other surface as smooth and as near.
+// The part before `rm:pass` also goes into rt_reflect.wgsl's own module (the guard of its
+// opaque trace); the rest is a module of its own over rt_reflect.wgsl's code and bindings.
+
+// The traced scene holds each car as a coarser copy, which does not lie exactly on the drawn
+// body. Where the copy lies outside the body a ray starts inside it, and the first thing it
+// meets is the inside of its own copy's skin, black or in the car's colour.
+// How far along the ray that skin has to reach (m), and how high over the body it may lie.
+const RM_SHELL_REACH: f32 = 0.6;
+const RM_SHELL_M: f32 = 0.10;
+
+// The distance to skip along l so that the ray starts outside its own copy (0: nothing to
+// skip). Only a vehicle's triangle met from its back, close over the receiver, is skipped.
+// What another part of the car, another car or the street shows is a front face, so it stays.
+fn rm_own_shell(world: vec3f, n: vec3f, o: vec3f, l: vec3f) -> f32 {
+    var past = 0.0;
+    // outside the loop: Metal has no way to assign a query, which a loop's own `var` asks for
+    var rq: ray_query;
+    for (var i = 0u; i < 3u; i++) {
+        rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_FORCE_OPAQUE, RT_MASK_SCENE, past, RM_SHELL_REACH, o, l));
+        while (rayQueryProceed(&rq)) {}
+        let c = rayQueryGetCommittedIntersection(&rq);
+        if (c.kind != RAY_QUERY_INTERSECTION_TRIANGLE || (c.instance_custom_data & RT_DYN_BIT) == 0u) { break; }
+        let ib = (c.instance_custom_data & 0x7fffffu) * RT_DYN_INST_WORDS;
+        if (rt_dyn[ib + 5u] != RT_DYN_KIND_VEHICLE) { break; }
+        if (dot(o + l * c.t - world, n) > RM_SHELL_M) { break; }
+        let gb = RT_DYN_GEO_BASE_W + (rt_dyn[ib + 4u] + c.geometry_index) * RT_DYN_GEO_WORDS;
+        let ia = RT_DYN_IDX_BASE_W + rt_dyn[gb + 1u] + 3u * c.primitive_index;
+        // the copy's own normals point out of the body (rt_scene.wgsl reads its back faces so)
+        var side = vec3f(0.0);
+        let bary = vec3f(1.0 - c.barycentrics.x - c.barycentrics.y, c.barycentrics);
+        for (var k = 0u; k < 3u; k++) {
+            let v = rt_dyn[gb] + rt_dyn[ia + k];
+            side += bary[k] * unpack4x8snorm(rt_dyn[RT_DYN_VERT_BASE_W + v * 5u + 3u]).xyz;
+        }
+        if (dot(rt_proxy_normal(side, c.object_to_world, c.world_to_object), l) <= 0.0) { break; }
+        past = c.t + 0.004;
+        if (past >= RM_SHELL_REACH) { break; }
+    }
+    return past;
+}
+// rm:pass
+
+struct RmParams {
+    // x the most pixels traced a frame, y the view (0 none, 1 what the ray met, 2 how far,
+    // 3 its light, 4 the own-copy skips), z 1: count, w 1: skip the own copy
+    limits: vec4u,
+    // x full weight to this view depth (m), y none past it, z full weight to this roughness,
+    // w none past it
+    near: vec4f,
+    // the pixel whose ray is written out
+    probe: vec4u,
+};
+
+const RM_BINS: u32 = 64u;
+const RM_COUNTS: u32 = 12u;
+
+struct RmState {
+    // pixels listed (it can pass the cap; the trace stops at the cap)
+    count: atomic<u32>,
+    // the view depth this frame's rays reach (the cap pulls it in)
+    far_m: f32,
+    // eligible pixels, estimated from every fourth
+    eligible: u32,
+    spare: u32,
+    counts: array<atomic<u32>, RM_COUNTS>,
+    probe: array<u32, 16>,
+    bins: array<atomic<u32>, RM_BINS>,
+    items: array<u32>,
+};
+
+@group(2) @binding(20) var<uniform> rm: RmParams;
+@group(2) @binding(21) var<storage, read_write> rm_state: RmState;
+@group(2) @binding(22) var<storage, read_write> rm_args: array<u32, 3>;
+
+// Bins of equal ratio from half a metre to the reach, so a car that fills the screen still
+// spreads over several.
+fn rm_bin(vd: f32) -> u32 {
+    let x = log(max(vd, 0.5) / 0.5) / log(rm.near.y / 0.5);
+    return min(u32(x * f32(RM_BINS)), RM_BINS - 1u);
+}
+
+fn rm_bin_edge(x: f32) -> f32 {
+    return 0.5 * pow(rm.near.y / 0.5, x / f32(RM_BINS));
+}
+
+// x the mirror ray's share at a pixel, y its view depth. People, glass, lakes and the sea keep
+// their own paths, and a surface without a response keeps the raster's environment.
+fn rm_share(px: vec2i) -> vec2f {
+    let gn = textureLoad(rr_gb_n, px, 0);
+    if (gn.a < 0.5 || gn.a >= RR_GLASS_ALPHA) { return vec2f(0.0); }
+    let rough = textureLoad(rr_gb_c, px, 0).a;
+    if (rough < 0.0 || rough >= rm.near.w) { return vec2f(0.0); }
+    let c = rr_pos(px);
+    let vd = dot(c.xyz, rr.fwd.xyz);
+    if (c.w <= 0.0 || vd <= 0.0 || vd >= rm.near.y) { return vec2f(0.0); }
+    let gd = textureLoad(rr_gb_d, px, 0).rgb;
+    if (max(gd.r, max(gd.g, gd.b)) < 1e-3 || (lk_regional_view() && rr_is_sea(gn.xyz * 2.0 - 1.0))) { return vec2f(0.0); }
+    return vec2f((1.0 - smoothstep(rm.near.z, rm.near.w, rough)) * (1.0 - smoothstep(rm.near.x, rm.near.y, vd)), vd);
+}
+
+// 1. How many eligible pixels lie at each depth, from one pixel of every 2 x 2.
+@compute @workgroup_size(8, 8)
+fn rm_measure(@builtin(global_invocation_id) gid: vec3u) {
+    let px = gid.xy * 2u;
+    if (any(px >= rr.size.zw)) { return; }
+    let s = rm_share(vec2i(px));
+    if (s.x > 0.004) { atomicAdd(&rm_state.bins[rm_bin(s.y)], 4u); }
+}
+
+// 2. The depth the cap allows. It is a continuous function of this frame alone, so it neither
+// flickers nor depends on the order the pixels are listed in.
+@compute @workgroup_size(1)
+fn rm_reach() {
+    let room = 0.9 * f32(rm.limits.x);
+    var far = rm.near.y;
+    var sum = 0.0;
+    for (var i = 0u; i < RM_BINS; i++) {
+        let here = f32(atomicLoad(&rm_state.bins[i]));
+        if (sum <= room && sum + here > room) { far = rm_bin_edge(f32(i) + (room - sum) / here); }
+        sum += here;
+    }
+    rm_state.far_m = far;
+    rm_state.eligible = u32(sum);
+}
+
+var<workgroup> rm_tile: array<u32, 64>;
+var<workgroup> rm_tile_n: atomic<u32>;
+
+// 3. List the pixels, a tile together, and clear what the composite reads at every pixel that
+// is not glass.
+@compute @workgroup_size(8, 8)
+fn rm_list(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_index) li: u32) {
+    if (all(gid.xy < rr.size.zw)) {
+        let px = vec2i(gid.xy);
+        if (textureLoad(rr_gb_n, px, 0).a < RR_GLASS_ALPHA) { textureStore(rr_out_a, px, vec4f(0.0)); }
+        let s = rm_share(px);
+        if (s.x * rm_reach_share(s.y) > 0.004) {
+            rm_tile[atomicAdd(&rm_tile_n, 1u)] = gid.x | (gid.y << 16u);
+        }
+    }
+    workgroupBarrier();
+    if (li != 0u) { return; }
+    let n = atomicLoad(&rm_tile_n);
+    if (n == 0u) { return; }
+    let at = atomicAdd(&rm_state.count, n);
+    for (var i = 0u; i < n && at + i < rm.limits.x; i++) { rm_state.items[at + i] = rm_tile[i]; }
+}
+
+// The fade before the depth the cap allows (1 where the cap does not bind).
+fn rm_reach_share(vd: f32) -> f32 {
+    let far = rm_state.far_m;
+    return select(1.0 - smoothstep(0.7 * far, far, vd), 1.0, far >= rm.near.y);
+}
+
+// 4. The dispatch of the trace.
+@compute @workgroup_size(1)
+fn rm_dispatch() {
+    rm_args[0] = (min(atomicLoad(&rm_state.count), rm.limits.x) + 63u) / 64u;
+    rm_args[1] = 1u;
+    rm_args[2] = 1u;
+}
+
+// N has 10 bits an axis: a step turns the reflection by about 0.2 degrees, several pixels. The
+// mean of the neighbours on the same smooth surface gives the bits back.
+fn rm_normal(px: vec2i) -> vec3f {
+    let n = normalize(textureLoad(rr_gb_n, px, 0).xyz * 2.0 - 1.0);
+    var sum = n;
+    for (var i = 0; i < 12; i++) {
+        let step = 1 + i / 4;
+        let to = select(vec2i(step, 0), vec2i(0, step), (i & 1) == 1) * select(1, -1, (i & 2) == 2);
+        let g = textureLoad(rr_gb_n, clamp(px + to, vec2i(0), vec2i(rr.size.zw) - 1), 0);
+        let m = g.xyz * 2.0 - 1.0;
+        if (g.a >= 0.5 && g.a < RR_GLASS_ALPHA && dot(m, n) > 0.9995 * length(m)) { sum += m; }
+    }
+    return normalize(sum);
+}
+
+// What a ray met: 0 sky, 1 street, 2 facade, 3 foliage, 4 person, 5 car, 6 glass, 7 water,
+// 8 anything else.
+fn rm_kind(h: RtHit) -> u32 {
+    if (!h.hit) { return 0u; }
+    if ((h.flags & RT_HF_WATER) != 0u) { return 7u; }
+    if ((h.flags & RT_F_GLASS) != 0u) { return 6u; }
+    if ((h.flags & RT_HF_STREET) != 0u) { return 1u; }
+    if ((h.flags & RT_HF_FACADE) != 0u) { return 2u; }
+    if ((h.flags & RT_HF_FOLIAGE) != 0u) { return 3u; }
+    if ((h.flags & RT_HF_PERSON) != 0u) { return 4u; }
+    if ((h.flags & (RT_HF_CAR_PAINT | RT_HF_HEADLIGHT | RT_HF_TAILLIGHT)) != 0u) { return 5u; }
+    return 8u;
+}
+
+fn rm_kind_colour(kind: u32) -> vec3f {
+    switch kind {
+        case 0u: { return vec3f(0.10, 0.35, 1.00); }
+        case 1u: { return vec3f(0.25, 0.25, 0.25); }
+        case 2u: { return vec3f(1.00, 0.45, 0.05); }
+        case 3u: { return vec3f(0.05, 0.70, 0.10); }
+        case 4u: { return vec3f(1.00, 0.10, 0.80); }
+        case 5u: { return vec3f(0.90, 0.02, 0.02); }
+        case 6u: { return vec3f(0.05, 0.85, 0.85); }
+        case 7u: { return vec3f(0.02, 0.05, 0.40); }
+        default: { return vec3f(0.90, 0.90, 0.90); }
+    }
+}
+
+// 5. One mirror ray a listed pixel.
+@compute @workgroup_size(64)
+fn rm_trace(@builtin(global_invocation_id) gid: vec3u) {
+    if (gid.x >= min(atomicLoad(&rm_state.count), rm.limits.x)) { return; }
+    let item = rm_state.items[gid.x];
+    let px = vec2i(i32(item & 0xffffu), i32(item >> 16u));
+    let s = rm_share(px);
+    let share = s.x * rm_reach_share(s.y);
+    let gc = textureLoad(rr_gb_c, px, 0);
+    let gd = textureLoad(rr_gb_d, px, 0);
+    let c = rr_pos(px);
+    let v = normalize(-c.xyz);
+    var n = rm_normal(px);
+    if (dot(n, v) < 0.0) { n = -n; }
+    let l = reflect(-v, n);
+    let world = c.xyz + rr.cam.xyz;
+    var o = world + n * (min(rr.params.x, max(0.003, s.y * 0.004)) + rr.params.y * s.y);
+    var past = 0.0;
+    if (rm.limits.w != 0u) { past = rm_own_shell(world, n, o, l); }
+    o += l * past;
+    let hit = rt_hit(o, l, 0.0, rr.fwd.w);
+    var rad: vec3f;
+    if (hit.hit) {
+// sf:DYNAMIC_LIGHTING+
+        rad = rr_bounced_hit(hit, o, l, true);
+// sf:!DYNAMIC_LIGHTING&!RT_REFINE+
+        rad = rt_hit_light(hit, o, l, rr.params.z, 2.0 * rr.fwd.w);
+// sf:!DYNAMIC_LIGHTING&RT_REFINE+
+        rad = rt_hit_light(hit, o, l, rr.params.z, 2.0 * rr.fwd.w, 1.0);
+// sf:end
+    } else {
+        rad = rr_eval_miss(world, n, o, l, gc.a, gd.a * 4.0).rgb;
+    }
+    rad = max(rad, vec3f(0.0));
+    if (any(rad != rad)) { rad = vec3f(0.0); }
+    let white = 1.0 / max(look.key.w, 0.15);
+    let y = lk_luma(rad);
+    rad *= min(1.0, 32.0 * white / max(y, 1e-6));
+    if (rm.limits.z != 0u) {
+        let kind = rm_kind(hit);
+        atomicAdd(&rm_state.counts[kind], 1u);
+        if (past > 0.0) { atomicAdd(&rm_state.counts[9], 1u); }
+        if (y < 0.02 * white) { atomicAdd(&rm_state.counts[10], 1u); }
+        if (hit.hit && hit.t < 1.0) { atomicAdd(&rm_state.counts[11], 1u); }
+        if (all(vec2u(px) == rm.probe.xy)) {
+            rm_state.probe = array<u32, 16>(
+                1u, kind, bitcast<u32>(hit.t + past), bitcast<u32>(past),
+                bitcast<u32>(rad.r), bitcast<u32>(rad.g), bitcast<u32>(rad.b), hit.flags,
+                bitcast<u32>(hit.albedo.r), bitcast<u32>(hit.albedo.g), bitcast<u32>(hit.albedo.b), bitcast<u32>(gc.a),
+                bitcast<u32>(l.x), bitcast<u32>(l.y), bitcast<u32>(l.z), bitcast<u32>(s.y));
+        }
+    }
+    var out = vec4f(rad, share);
+    switch rm.limits.y {
+        case 1u: { out = vec4f(rm_kind_colour(rm_kind(hit)) * white, 1.0); }
+        case 2u: {
+            let t = select(0.0, 1.0 - log2(1.0 + hit.t + past) / log2(1.0 + rr.fwd.w), hit.hit);
+            out = vec4f(vec3f(t) * white, 1.0);
+        }
+        case 3u: { out = vec4f(rad, 1.0); }
+        case 4u: { out = vec4f(select(vec3f(0.03), vec3f(1.0, 0.85, 0.0), past > 0.0) * white, 1.0); }
+        default: {}
+    }
+    textureStore(rr_out_a, px, out);
+}

@@ -22,7 +22,8 @@
 //! * a binary with no built-in copies (the crates' own test binaries): the
 //!   file under `native_dir`, as every other `data/` table is read.
 //!
-//! A table that is neither on disk nor built in is an error naming it.
+//! A table that is neither on disk nor built in is an error naming it. One on disk that its
+//! reader refuses is reported, and the built-in copy read in its place ([`parsed`]).
 //! [`report`] lists every table read, its digest and its copy.
 
 use anyhow::{Result, anyhow};
@@ -71,7 +72,8 @@ pub fn install_builtin(tables: &'static [(&'static str, &'static str)]) {
     let _ = BUILTIN.set(tables);
 }
 
-fn builtin(path: &str) -> Option<&'static str> {
+/// The binary's built-in copy of a table.
+pub fn builtin(path: &str) -> Option<&'static str> {
     BUILTIN.get().and_then(|t| t.iter().find(|(p, _)| *p == path)).map(|(_, s)| *s)
 }
 
@@ -146,6 +148,32 @@ pub fn text(path: &'static str) -> Result<&'static str> {
     Ok(text)
 }
 
+/// The table at `path` as `parse` reads it. A file `parse` refuses is reported, and from then
+/// on the copy built into the binary is the table: a slip in a file is no reason for the game
+/// to stop. Without such a copy (a crate's own tests), or when it is refused too, the error
+/// stands.
+pub fn parsed<T>(path: &'static str, parse: impl Fn(&'static str) -> Result<T>) -> Result<T> {
+    let value = parse(text(path)?);
+    let (Err(e), Some(copy)) = (&value, builtin(path)) else { return value };
+    let Ok(good) = parse(copy) else { return value };
+    eprintln!("data: {path} is not used: {e:#}; the copy built into this binary stands");
+    set(path, copy, Origin::BuiltIn);
+    Ok(good)
+}
+
+/// `text` is the table at `path` for every read from now on.
+fn set(path: &'static str, text: &'static str, origin: Origin) {
+    let sha256 = sha256_hex(text.as_bytes());
+    let builtin_sha256 = builtin(path).map(|b| sha256_hex(b.as_bytes())).filter(|b| *b != sha256);
+    reads().lock().unwrap_or_else(|e| e.into_inner()).insert(path, (text, Read { path, origin, sha256, builtin_sha256 }));
+}
+
+/// (tests) `text` as if the checkout's file at `path` held it.
+#[doc(hidden)]
+pub fn stand_in(path: &'static str, text: &'static str) {
+    set(path, text, Origin::Checkout);
+}
+
 /// Every table read so far, in path order.
 pub fn report() -> Vec<Read> {
     reads().lock().unwrap_or_else(|e| e.into_inner()).values().map(|(_, r)| r.clone()).collect()
@@ -210,6 +238,17 @@ mod tests {
         assert_eq!(r.sha256, sha256_hex(&disk));
         assert_eq!(r.builtin_sha256, None);
         assert_eq!(r.sha256.len(), 64);
+    }
+
+    /// A crate's own test binary has no built-in copy: a broken table is its error. (The
+    /// fallback itself: eo-builtin tests/broken_tables.rs.)
+    #[test]
+    fn a_refused_table_without_a_built_in_copy_is_an_error() {
+        let path = "eo-data/data/refused.json";
+        stand_in(path, "{");
+        let e = parsed(path, |t| Ok(serde_json::from_str::<serde_json::Value>(t)?)).unwrap_err().to_string();
+        assert!(e.contains("EOF"), "{e}");
+        assert_eq!(parsed(path, |t| Ok(t.len())).unwrap(), 1);
     }
 
     #[test]

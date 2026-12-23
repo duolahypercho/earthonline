@@ -1,5 +1,5 @@
-//! `--local-ray-structures`: each traced body, grove and moving leaf is built
-//! round its own origin.
+//! `--local-ray-structures`: each traced body, grove, moving leaf, street tile,
+//! building and room is built round its own origin.
 //!
 //! They keep world positions in their vertex buffers. Built as they are, a
 //! dense body a kilometre from the map origin makes some single rays take
@@ -8,9 +8,10 @@
 //! and the instance puts it back, so the vertex buffers, and every shader
 //! that reads them, stay in world space.
 //!
-//! Streets and buildings stay where they are. In the street scene moving them
-//! too saved nothing measurable, and it can round a distance. The lab's
-//! `rt_local` still can, to compare.
+//! Rooms full of small goods gain most: the recorded market frame's ray passes
+//! took 47 ms with its shelves built in world coordinates and 11 ms round their
+//! own origins. In the street scene the static meshes gain nothing measurable.
+//! The lab's `rt_local` picks the groups, to compare: 1 moving, 2 static.
 //!
 //! Whole metres subtract from these positions without rounding when the
 //! result is no larger than the position. Large pieces that reach across the
@@ -80,7 +81,7 @@ const STATIC: u32 = 2;
 
 /// The groups built round their own origins. The lab can change them, to compare in one game.
 fn live(group: u32) -> bool {
-    on() && crate::lab::toggle_u32("rt_local", MOVING) & group != 0
+    on() && crate::lab::toggle_u32("rt_local", MOVING | STATIC) & group != 0
 }
 
 /// The flags of a structure whose build takes a transform.
@@ -203,6 +204,19 @@ mod tests {
             for i in 0..4000 {
                 let v = center + (i as f32 * 0.7713).sin() * 3.;
                 assert_eq!(f64::from(v - o), f64::from(v) - f64::from(o), "{v} - {o}");
+            }
+        }
+    }
+
+    /// A street tile or a building: 160 m across, anywhere on the map.
+    #[test]
+    fn a_static_mesh_moves_by_less_than_its_positions_are_apart() {
+        for center in [40.3f32, 129.2, 1816.9, 5321.9, -978.2, -8191.5] {
+            let o = whole(Vec3::splat(center)).x;
+            for i in 0..4000 {
+                let v = center + (i as f32 * 0.7713).sin() * 80.;
+                let off = (f64::from(v - o) - (f64::from(v) - f64::from(o))).abs();
+                assert!(off <= 4e-6, "{v} - {o} is off by {off} m");
             }
         }
     }

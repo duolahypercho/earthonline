@@ -1424,6 +1424,8 @@ pub struct RadianceCache {
     pipe_reset: wgpu::ComputePipeline,
     relocate: Option<wgpu::ComputePipeline>,
     revalidate: Option<(wgpu::ComputePipeline, wgpu::BindGroup)>,
+    /// (`--radiance-motion-moving-only`) the guard over the moving instances.
+    revalidate_moving: Option<(crate::rt_gi::lumen::speed::Experiment, wgpu::ComputePipeline)>,
     /// (`--traced-near-hits`) relocation and motion check on the near query.
     near: Option<[wgpu::ComputePipeline; 2]>,
     /// (`--traced-cache-any-hit`) the probe trace with the cache's yes-or-no visibility.
@@ -1691,6 +1693,26 @@ impl RadianceCache {
             });
             (make_pipe("lrc_revalidate", &bgl_empty, &bgl_blend_vis), group)
         });
+        let guard = crate::rt_gi::lumen::speed::Experiment::motion_guard();
+        let revalidate_moving = (native && guard.build()).then(|| {
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("radiance_cache.wgsl, motion guard over moving instances"),
+                source: wgpu::ShaderSource::Wgsl(crate::rt_gi::lumen::motion_guard::source(&shader_source()).into()),
+            });
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("lrc_revalidate"),
+                bind_group_layouts: &[Some(rt_scene.bind_group_layout()), Some(&bgl_empty), Some(&bgl_blend_vis)],
+                immediate_size: 0,
+            });
+            (guard, device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("lrc_revalidate"),
+                layout: Some(&layout),
+                module: &module,
+                entry_point: Some("lrc_revalidate"),
+                compilation_options: Default::default(),
+                cache: None,
+            }))
+        });
         let relocate = native.then(|| make_pipe("lrc_relocate", &bgl_empty, &bgl_blend_vis));
         let near = (native && crate::rt_near::build()).then(|| {
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -1758,6 +1780,7 @@ impl RadianceCache {
             pipe_reset,
             relocate,
             revalidate,
+            revalidate_moving,
             near,
             any_hit,
             pipe_trace,
@@ -2010,6 +2033,12 @@ impl RadianceCache {
                 pass.dispatch_workgroups(reset_count.div_ceil(64), 1, 1);
             }
             if revalidate && let Some((pipeline, group)) = &self.revalidate {
+                // (`--radiance-motion-moving-only`) the whole guard runs once after a
+                // static change that keeps the instance set, and on the near query.
+                let moving = self.revalidate_moving.as_ref()
+                    .filter(|(e, _)| near.is_none() && e.active() && rt_scene.statics_checked());
+                if moving.is_none() { rt_scene.mark_statics_checked(); }
+                let pipeline = moving.map_or(pipeline, |(_, moving)| moving);
                 pass.set_pipeline(near.map_or(pipeline, |n| &n[1]));
                 pass.set_bind_group(1, &self.empty_bg, &[]);
                 pass.set_bind_group(2, group, &[]);

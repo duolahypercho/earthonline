@@ -20,6 +20,9 @@ mod water_life;
 mod beach_life;
 mod test_characters;
 mod car_access;
+mod live_surfaces; // the shared material table on the world's own surfaces, by name
+mod scoped_settings; // `--settings-layer`: settings for one thing, material, place or the world
+mod car_full; // `--car-full`: the car look switches together
 mod bicycle;
 mod boarding;
 mod house;
@@ -81,6 +84,7 @@ mod display;
 mod window;
 mod game_lane; // the game lane's switches (GA): one table, read by every parser into `Args::game`
 mod audio; // the sound (eo-audio), see audio.rs
+mod block_at; // the city block around a point, from the road map (scoped live settings)
 mod switch_census; // `--switch-census IN OUT` and `--switch-report` (plan EN12, QA12)
 mod ui; // the interface (eo-ui): `--ui`, `--capture-ui`, `--ui-bench`; at the crate root so its tests run
 
@@ -1375,13 +1379,21 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::rest_order::accepts(s) => {} // read by eo-render (rest_order.rs)
             s if eo_render::city_solid::accepts(s) => {} // read by eo-render (city_solid.rs)
             s if eo_render::city_bins::accepts(s) => {} // read by eo-render (city_bins.rs)
+            s if eo_render::city_counts::accepts(s) => {} // read by eo-render (city_counts.rs)
+            s if eo_render::city_clusters::accepts(s) => {} // read by eo-render (city_clusters.rs)
+            s if eo_render::model_lods::accepts(s) => {} // read by eo-render (model_lods.rs)
             s if eo_render::glass_runs::accepts(s) => {} // read by eo-render (glass_runs.rs)
+            s if eo_render::city_bins::old_light::accepts(s) => {} // read by eo-render (city_bins/old_light.rs)
+            s if eo_render::agents::accepts_by_kind(s) => {} // read by eo-render (agents/by_kind.rs)
             s if eo_render::receivers_first::accepts(s) => {} // read by eo-render (receivers_first.rs)
             s if eo_render::agents::depth_first::accepts(s) => {} // read by eo-render (agents/depth_first.rs)
             s if eo_render::shadow_bounds::accepts(s) => {} // read by eo-render (shadow_bounds.rs)
+            s if eo_render::shadow_bounds::keep::accepts(s) => {} // read by eo-render (shadow_bounds/keep.rs)
+            s if eo_render::props_page_cull::accepts(s) => {} // read by eo-render (props_page_cull.rs)
             s if eo_render::light_field::accepts_history(s) => {} // read by eo-render (light_field/history.rs)
             s if eo_render::rt_scene::local::accepts(s) => {} // read by eo-render (rt_scene/local.rs)
             s if eo_render::rt_scene::refit::accepts(s) => {} // read by eo-render (rt_scene/refit.rs)
+            s if eo_render::rt_scene::lamp_table::accepts(s) => {} // read by eo-render (rt_scene/lamp_table.rs)
             s if eo_render::early_tests::accepts(s) => {} // read by eo-render (early_tests.rs)
             s if eo_render::small_tiles::accepts(s) => {} // read by eo-render (small_tiles.rs)
             s if eo_render::rooms::STEADY_SWITCHES.contains(&s) => {} // read by eo-render (rooms.rs)
@@ -1389,6 +1401,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::pipeline_threads::loop_switch(s) => {}
             s if eo_render::pipeline_threads::ray_structure_switch(s) => {}
             s if eo_render::settled_uniforms::accepts(s) => {}
+            s if eo_render::pipeline_threads::command_buffer_switch(s) => {}
             "--start-underwater" => a.start_underwater = true,
             "--dive-site" => {
                 let s_site = val()?;
@@ -1599,6 +1612,13 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             // windows' light-through by position and body type (eo-render agents_draw.wgsl
             // `// sf:CAR_GLASS+`, with `--car-materials`); off, compiled out, the frame as before
             "--car-glass-master" | "--no-car-glass-master" => eo_render::agents::set_car_glass_master(s == "--car-glass-master"),
+            // (`--car-day-glass`; off by default, in every tier and the play look) a cabin lit only
+            // through its windows, and windows that show what their ray met (eo-render
+            // agents_draw.wgsl `// sf:CAR_DAY_GLASS+`)
+            "--car-day-glass" | "--no-car-day-glass" => eo_render::agents::set_car_day_glass(s == "--car-day-glass"),
+            // (`--car-fleet-finish`; off by default, in every tier and the play look) the fleet's
+            // metallic paint by record, and a finish on any car (car-paint.json `fleet-flakes`)
+            "--car-fleet-finish" | "--no-car-fleet-finish" => eo_render::agents::set_car_fleet_finish(s == "--car-fleet-finish"),
             // (`--car-lamp-master`; off by default, in every tier and the play look; CM6) the cars'
             // lamps from their records (eo-render car_lamp_master.rs; `--no-car-lamp-master`: as before)
             "--car-lamp-master" | "--no-car-lamp-master" => eo_render::car_lamp_master::set_car_lamp_master(s == "--car-lamp-master"),
@@ -1618,12 +1638,41 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             // record the authoritative contact step writes (eo-player damage.rs; online, the
             // server's, eo-server damage.rs); `--no-car-damage`: nothing measured, kept or sent
             "--car-damage" | "--no-car-damage" => eo_player::damage::set_car_damage(s == "--car-damage"),
+            // (`--car-body-shape`; off by default, in every tier and the play look) cars collide
+            // as their lower body and cabin, measured on the drawn body (eo-player vehicle/body.rs)
+            "--car-body-shape" | "--no-car-body-shape" => eo_player::vehicle::set_body_shapes(s == "--car-body-shape"),
+            // (`--car-tyre-slip`; off by default, in every tier and the play look) tyres past their
+            // grip: wheels that lock and spin (eo-player vehicle/slip.rs)
+            "--car-tyre-slip" | "--no-car-tyre-slip" => eo_player::vehicle::settings::set_tyre_slip(s == "--car-tyre-slip"),
+            // (`--crash-drive`; off by default, in every tier and the play look; needs
+            // `--car-damage`) a hard crash takes power and bends the front end, and a wrecked
+            // traffic car stays in the road with its hazards on (eo-player vehicle/wreck.rs).
+            "--crash-drive" | "--no-crash-drive" => eo_player::vehicle::settings::set_crash_drive(s == "--crash-drive"),
+            // (`--crash-sound`; off by default, in every tier and the play look) what the cars
+            // strike and scrape is heard (eo-player impacts.rs, eo-audio crash.rs)
+            "--crash-sound" | "--no-crash-sound" => eo_player::impacts::set_crash_sound(s == "--crash-sound"),
+            // (`--breakaway-props`; off by default, in every tier and the play look) a sign post, a
+            // bin or a hydrant gives way to a car that hits it hard enough (eo-player breakaway.rs)
+            "--breakaway-props" | "--no-breakaway-props" => props::set_breakaway(s == "--breakaway-props"),
+            // (`--solid-traffic`; off by default, in every tier and the play look) trains,
+            // cyclists and yard fences a car can hit (eo-player moving_solids.rs)
+            "--solid-traffic" | "--no-solid-traffic" => eo_player::moving_solids::set_solid_traffic(s == "--solid-traffic"),
             // (`--car-wear`; off by default, in every tier and the play look) the fleet bodies'
             // baked masks in the car shader, their occlusion on the near cars (eo-render car_wear.rs)
             "--car-wear" | "--no-car-wear" => eo_render::car_wear::set_car_wear(s == "--car-wear"),
+            // (`--car-live-look`; off by default, in every tier and the play look) the car shader reads
+            // its look constants from the material buffer, so the live editor can change them with no
+            // compile (eo-render car_records.rs)
+            "--car-live-look" | "--no-car-live-look" => eo_render::car_records::set_live_look(s == "--car-live-look"),
             // (`--car-decals`; off by default, in every tier and the play look) the cars'
             // stickers and liveries in the car shader (eo-render car_decals.rs)
             "--car-decals" | "--no-car-decals" => eo_render::car_decals::set_car_decals(s == "--car-decals"),
+            // (`--settings-layer <file>`; none by default) settings for one thing, material, place or the
+            // world, as the live editor saves them (scoped_settings.rs)
+            "--settings-layer" => scoped_settings::load(&val()?)?,
+            // (`--car-full`; off by default, in every tier and the play look) the car look
+            // switches above together, each one's own switch winning (car_full.rs)
+            "--car-full" | "--no-car-full" => car_full::set(raw, s == "--car-full"),
             // (`--supermarket`; off by default) the walkable Bay Market (supermarket.rs).
             "--supermarket" | "--no-supermarket" => a.supermarket = s == "--supermarket",
             // (`--gas-station`; off by default) the hand-built fuel station on 19th Avenue (gas_station.rs).
@@ -1754,6 +1803,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::shadow_merge::SWITCHES.contains(&s) => {} // read by its crate (one pass per sun cascade)
             s if eo_render::ao_chain::SWITCHES.contains(&s) => {} // read by its crate (the occlusion passes without their copies)
             s if eo_render::sky::POST_MRT_SWITCHES.contains(&s) => {} // read by its crate (the resolve writes the post target itself)
+            s if eo_render::icb_draws::SWITCHES.contains(&s) || eo_render::icb_draws::RAY_SWITCHES.contains(&s) || eo_render::icb_draws::COLOUR_SWITCHES.contains(&s) => {} // read by eo-render (icb_draws.rs)
             s if s == eo_render::counted::OverflowWindow::SWITCH => {} // read by its crate (an overflow outside a cut recovers from the read-back window)
             s if s == eo_render::sky::UndergroundCull::SWITCH => {} // read by its crate (underground station exterior-pass culling)
             s if s == eo_render::alloc::VmBlocks::SWITCH => {} // read by its crate (macOS: blocks of 1 MiB and more from the VM)
@@ -2195,11 +2245,21 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --car-rt-maps        With --car-rt: near cars' paint, glass & bare metal sample each car's traced octahedral map with zero fragment rays (on in --play/--play-look; --no-car-rt-maps: per-pixel --car-rt)\n\
     --car-split          Each car pipeline (opaque list, glass list) compiled for the materials it draws, the same pixels (opt-in; with --car-finish; --no-car-split: one module, as before)\n\
     --car-glass-master   The cars' windows pass light by position and body type (privacy glass on SUVs, vans and pickups, film), at the angle seen, with the film and water spots of days since a wash (opt-in; with --car-materials; --no-car-glass-master: as before)\n\
+    --car-day-glass      A car's cabin is lit only by what comes in through its windows, so they look dark by day, and a window shows the people and cars its ray met with no sky over them (opt-in; with --car-materials; --no-car-day-glass: as before)\n\
+    --car-fleet-finish   How many cars are metallic and how much flake each colour has, from a record, and a finish set on any car (opt-in; with --car-materials; --no-car-fleet-finish: as before)\n\
+    --car-live-look      The cars' look constants (coat, flakes, glass transmission) read from the material buffer, for the live editor to change with no compile (opt-in; --no-car-live-look: compiled in, as before)\n\
     --car-lamp-master    The cars' lamps from their FMVSS 108 records: one set of rear-lamp numbers, J578 lamp colours (opt-in; --no-car-lamp-master: as before)\n\
     --car-wheel-master   The wheels from their records: tyre tread and sidewall maps, new rubber and its bloom, the rotor's swept track and rust, floating calipers (opt-in; --no-car-wheel-master: as before)\n\
     --car-damage         Each car's crash record: hits over the 49 CFR 581 bumper speeds and their dents, kept by the authoritative side and sent to every player; nothing drawn yet (opt-in; --no-car-damage: nothing measured)\n\
+    --car-body-shape     Cars collide as their lower body and cabin, measured on the drawn body: nothing solid over a bonnet or a pickup's bed (opt-in, local play; with --car-materials; --no-car-body-shape: a box to the roof, as before)\n\
+    --crash-drive        A hard crash takes engine power and bends the front end, and a wrecked traffic car stays in the road with its hazards on (opt-in, local play; with --car-damage; --no-crash-drive: a crash changes nothing in the driving, as before)\n\
+    --crash-sound        The cars' crashes and scrapes, made from the blow itself, and tyres that squeal by their own slip (opt-in, local play; --no-crash-sound: a crash is silent, as before)\n\
+    --breakaway-props    Sign posts, bins, hydrants and other street furniture give way to a car that hits them hard enough, by a table of published strengths (opt-in, local play; --no-breakaway-props: every one stops a car dead, as before)\n\
+    --solid-traffic      Trains, cyclists and yard fences a car can hit (opt-in, local play; --no-solid-traffic: cars pass through them, as before)\n\
+    --car-tyre-slip      Tyres past their grip: less for a loaded or sliding tyre, brakes that can lock a wheel and power that can spin one where the car has no ABS or traction control (opt-in; --no-car-tyre-slip: every wheel stays at its peak, as before)\n\
     --car-wear           The fleet bodies' baked masks in the car shader: their occlusion on the near cars, faded out over the finest level's range (opt-in; needs the masks fetched; --no-car-wear: as before)\n\
     --car-decals         The cars' stickers in the car shader: plate registration stickers, old SF permits, toll tags, clean-air decals, bumper stickers, taxi and van liveries (opt-in; needs the sticker atlas fetched; --no-car-decals: as before)\n\
+    --car-full           --car-paint-master, --car-glass-master, --car-lamp-master, --car-wheel-master, --car-wear, --car-damage, --car-decals, --car-day-glass and --car-fleet-finish together; a switch of its own wins, wherever it stands (opt-in; with --car-materials)\n\
     --rt-contact         With a traced scene (--rt-shadows): traced near-field occlusion + contact-true RT sun shadows (on in --play/--play-look; opt-in in quality tiers; --no-rt-contact: off)\n\
     --rt-scene-match     With a traced scene: trace the kit rung the raster draws and the nearest people/animals at their drawn pose (EO_RT_MATCH_PARTS 1 kit, 2 people; off in all presets)\n\
     --photoreal          Unified photorealism lookdev pass (opt-in; bundles --light-balance, --air-lens, --camera-chroma, --cinematic-shaders, --grade-retune, --shade-fix; --no-photoreal restores baseline)\n\
@@ -3732,6 +3792,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
         eo_kit::clutter::set_level(args.facade_clutter);
         eo_kit::typology::set_detail(args.kit_detail);
     eo_street::options::set_urban_curb_edges(args.urban_curb_edges);
+        eo_render::wall_settings::set_city(scoped_settings::in_city, eo_data::geo::GeoFrame::of_city(&city.meta));
         kit_city_rx = Some(eo_render::kit::spawn_kit_city(city.clone(), paths.repo_root.clone(), set.palette.clone(), args.streets, street_tag));
         set.streets = street_world.clone();
         kit_set = Some(Arc::new(set));
@@ -5573,6 +5634,16 @@ mod tests {
     /// parses here and with `--connect` (`--play`: play.rs), and is not part of the play look
     /// or `--window-glass`.
     #[test]
+    fn the_command_buffer_switch_parses_in_all_four_modes() {
+        for form in eo_render::pipeline_threads::COMMAND_BUFFER_SWITCHES {
+            super::parse_args_from(&[form.to_string()]).unwrap_or_else(|e| panic!("{form}: {e}"));
+            crate::play::parse_full_for_test(&["--play".into(), form.to_string()]).unwrap_or_else(|e| panic!("{form} with --play: {e}"));
+            crate::net::census_parse(form).unwrap_or_else(|e| panic!("{form} with --connect: {e}"));
+            crate::ui::census_parse(form).unwrap_or_else(|e| panic!("{form} with --ui: {e}"));
+        }
+    }
+
+    #[test]
     fn the_street_render_switches_parse_in_every_mode() {
         // (eo-render `street_render::SWITCHES`, read by that crate) the shots, `--play` and `--connect`
         for form in eo_render::street_render::SWITCHES.iter().chain(eo_render::street_render::ASPHALT_DETAIL_SWITCHES)
@@ -5589,10 +5660,17 @@ mod tests {
             .chain(&eo_render::people_strands::SPREAD_SWITCHES)
             .chain(&eo_render::city_solid::SWITCHES)
             .chain(&eo_render::city_bins::SWITCHES)
+            .chain(&eo_render::city_counts::SWITCHES)
+            .chain(&eo_render::city_clusters::SWITCHES)
+            .chain(&eo_render::model_lods::SWITCHES)
             .chain(&eo_render::glass_runs::SWITCHES)
+            .chain(&eo_render::city_bins::old_light::SWITCHES)
+            .chain(&eo_render::agents::BY_KIND_SWITCHES)
             .chain(&eo_render::receivers_first::SWITCHES)
             .chain(&eo_render::agents::depth_first::SWITCHES)
             .chain(&eo_render::shadow_bounds::SWITCHES)
+            .chain(&["--keep-sun-pages", "--no-keep-sun-pages"])
+            .chain(&["--posed-page-cull", "--no-posed-page-cull"])
             .chain(&eo_render::light_field::HISTORY_SWITCHES)
             .chain(&eo_render::lawn_blades::depth_first::SWITCHES)
             .chain(&eo_render::rest_order::SWITCHES)
@@ -5602,8 +5680,13 @@ mod tests {
             .chain(&eo_render::indirect_calls::SWITCHES)
             .chain(&eo_render::shadow_merge::SWITCHES)
             .chain(&eo_render::rt_scene::refit::SWITCHES)
+            .chain(&eo_render::rt_scene::lamp_table::SWITCHES)
             .chain(&eo_render::ao_chain::SWITCHES)
             .chain(&eo_render::sky::POST_MRT_SWITCHES)
+            .chain(&eo_render::pipeline_threads::COMMAND_BUFFER_SWITCHES)
+            .chain(&eo_render::icb_draws::SWITCHES)
+            .chain(&eo_render::icb_draws::RAY_SWITCHES)
+            .chain(&eo_render::icb_draws::COLOUR_SWITCHES)
         {
             assert!(super::parse_args_from(&[form.to_string()]).is_ok(), "{form}");
             assert!(super::parse_args_from(&[form.to_string(), "--play-look".into()]).is_ok(), "{form} with --play-look");

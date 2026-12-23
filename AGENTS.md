@@ -129,11 +129,14 @@ Before changing a global value, check it in several unlike places, such as a
 street, a room, a tunnel and the shore. Scopes are for looks and tuning.
 Physics, real sizes and the brightness of the sun stay the same everywhere.
 
-Not built yet: today `earth_apply` sets the hour, weather and on/off flags for
-the whole world, and edits placed objects and point lights. It has no
-per-material, per-asset or per-place settings. Until it does, never use a
-global change to fix a local problem. Report the gap, and do not build a
-private settings system for one feature.
+What exists: `earth_features` lists the scoped settings and `earth_apply` sets
+them. They are rows in `native/eo-assets/data/settings.json`, and materials are
+rows in `materials.json` beside it. Adding a value means adding a row and one
+read of it, not a new system. `settings.save` writes the edits to a file and
+`--settings-layer <file>` starts with it. Not every feature reads its scope
+yet: a setting refuses a scope it does not support. If you need that scope, add
+it to that feature. Never use a global change to fix a local problem, and do
+not build a private settings system for one feature.
 
 ## Choosing an approach
 

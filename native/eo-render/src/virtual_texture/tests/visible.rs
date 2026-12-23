@@ -547,11 +547,18 @@ struct Run {
 /// An old view fills the pool, then a still view of `visible` pages follows.
 /// Eight pages a frame are loaded, as the pump's most.
 fn stream(visible_rule: bool, slots: usize, visible: usize) -> Run {
+    stream_pan(visible_rule, slots, visible, 0, 1)
+}
+
+/// As `stream`, but the new view first slides `pan` pages, one every `every`
+/// frames, and only then stands still.
+fn stream_pan(visible_rule: bool, slots: usize, visible: usize, pan: usize, every: usize) -> Run {
     let layout = runtime::CITY_LAYOUT;
     let count = layout.count();
     let mut state = 0x9E37_79B9_7F4A_7C15u64;
     let old = still_view(20_000, slots, &mut state);
-    let new = still_view(0, visible, &mut state);
+    let path = still_view(0, visible + pan, &mut state);
+    let new = &path[pan..];
     let large: Vec<usize> = new.iter().filter(|s| s.pixels >= 200).map(|s| s.id).collect();
     let mut cache = runtime::Residency::for_layout(layout, slots);
     cache.memory = visible_rule.then(|| visible::Memory::new(count));
@@ -562,7 +569,8 @@ fn stream(visible_rule: bool, slots: usize, visible: usize) -> Run {
     const LATE: usize = 2600;
     let mut run = Run { late_evictions: 0, late_visible_evictions: 0, resident: 0, large_in: None };
     for frame in 0..FRAMES {
-        frame_words(if frame < CHANGE { &old } else { &new }, frame, &mut words, &mut state);
+        let at = (frame.saturating_sub(CHANGE) / every).min(pan);
+        frame_words(if frame < CHANGE { &old } else { &path[at..at + visible] }, frame, &mut words, &mut state);
         cache.observe_demand(&words, window.push(&words));
         let held: Vec<bool> = if frame >= LATE { new.iter().map(|s| cache.table[s.id] != 0).collect() } else { vec![] };
         let evictions = cache.metrics.evictions;
@@ -610,5 +618,24 @@ fn a_still_view_stops_evicting_with_visible_requests() {
             // 4,000 late frames: nothing like a steady churn.
             assert!(new.late_visible_evictions <= slots as u64 / 100, "{name}: {new:?}");
         }
+        assert!(new.large_in <= old.large_in, "{name}: a view change loads no slower: {new:?}, {old:?}");
+    }
+}
+
+/// Other ratios of slots to pages, and a slow pan that stops: every one comes to
+/// rest, parents' slots included.
+#[test]
+fn a_view_stops_evicting_at_other_ratios_and_after_a_pan() {
+    // (slots, visible pages, pages panned, frames a page); a pan is over long
+    // before the frames that count evictions.
+    for (slots, visible, pan, every) in
+        [(1000, 1400, 0, 1), (2776, 2800, 0, 1), (500, 1000, 200, 4), (1000, 1400, 300, 4), (2776, 4000, 1200, 1)]
+    {
+        let name = format!("{slots} slots, {visible} pages, pan {pan}");
+        let new = stream_pan(true, slots, visible, pan, every);
+        eprintln!("VT still view, {name}: new rule {new:?}");
+        assert!(new.late_evictions <= slots as u64 / 100, "{name}: {new:?}");
+        assert!(new.late_visible_evictions <= slots as u64 / 100, "{name}: {new:?}");
+        assert!(new.resident * 100 >= slots.min(visible) * 98, "{name}: {new:?}");
     }
 }

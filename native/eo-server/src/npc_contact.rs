@@ -372,6 +372,8 @@ fn route_target(game: &GameWorld, net: &Network, fleet: &Fleet, i: usize) -> Tra
                 max: glam::Vec3::from_array(geometry.max_xyz_m),
                 wheels: geometry.wheels_xz_m,
                 wheel_radius: geometry.wheel_radius_m,
+                // The scale report does not carry it: online, a car is a box to its roof.
+                cabin: None,
             },
             TrafficModel::from_body(&m.model),
             geometry.half_wheelbase_m(),

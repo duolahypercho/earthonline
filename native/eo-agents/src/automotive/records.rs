@@ -12,12 +12,17 @@
 //! - `car/master/<master>` and `car/look/<topic>`: each master's shared look, the
 //!   constants agents_draw.wgsl draws with (eo-render `car_records` sets them).
 //!
+//! A finish that is the same material on anything (chrome, tyre rubber, clear glass) says
+//! `uses` and has its values from the shared table (`eo-assets/data/materials.json`). It
+//! keeps its own id and place here: a cooked binding indexes them.
+//!
 //! Read once, at first use, through `eo_data::tables` (inside the build's folder the
 //! checkout's file, else the binary's copy in eo-builtin). [`reload`] swaps in an edited
 //! table after the same checks; it may change values, not which instances there are or
 //! their order (a cooked binding indexes them). What reads the table after a reload
-//! sees it (the car shader's constants when its pipelines are next built); rows an
-//! already-cooked library bound keep their values (the plan's decision 10). The live
+//! sees it (the car shader's constants when its pipelines are next built). An edit in the
+//! running game goes through eo-assets `material_live` instead ([`join_live`]), which
+//! `rebind` puts on the rows an already-cooked library bound. The live
 //! preview reads a watched copy instead (eo-render `car_records`).
 
 use super::{Instance, Master, SLOTS};
@@ -66,8 +71,9 @@ pub struct Loaded {
 
 static CURRENT: RwLock<Option<&'static Loaded>> = RwLock::new(None);
 
-/// The table this run reads. A table that fails its checks stops the program, naming
-/// the fault (the binary's own copy always passes: eo-agents tests check it).
+/// The table this run reads. For one that fails its checks the binary's own copy stands in
+/// (eo-agents tests check that it passes), and so it does for the shared table when that is
+/// what the finishes are refused for.
 pub fn current() -> &'static Loaded {
     if let Some(l) = *CURRENT.read().unwrap_or_else(|e| e.into_inner()) {
         return l;
@@ -76,8 +82,9 @@ pub fn current() -> &'static Loaded {
     if let Some(l) = *w {
         return l;
     }
-    let text = eo_data::tables::text("eo-agents/data/car-finishes.json").unwrap_or_else(|e| panic!("car records: {e:#}"));
-    let l: &'static Loaded = Box::leak(Box::new(load(text).unwrap_or_else(|e| panic!("car records ({PATH}): {e:#}"))));
+    let read = || eo_data::tables::parsed("eo-agents/data/car-finishes.json", load);
+    let read = read().or_else(|e| if eo_assets::material_record::shared_from_build(&e) { read() } else { Err(e) });
+    let l: &'static Loaded = Box::leak(Box::new(read.unwrap_or_else(|e| panic!("car records ({PATH}): {e:#}"))));
     *w = Some(l);
     l
 }
@@ -99,6 +106,12 @@ pub fn reload(text: &str) -> Result<&'static Loaded> {
 pub fn load(text: &str) -> Result<Loaded> {
     let set = RecordSet::parse(text)?;
     ensure!(set.set == "car", "car records: the set is {:?}", set.set);
+    let (catalog, count) = catalog_of(&set)?;
+    Ok(Loaded { text: text.to_owned(), set, catalog, library: count })
+}
+
+/// The instances a set gives, checked as [`load`] checks them, and how many are the library's.
+pub fn catalog_of(set: &RecordSet) -> Result<(Vec<Instance>, usize)> {
     let mut library = vec![];
     let mut extras = vec![];
     for r in &set.records {
@@ -130,7 +143,23 @@ pub fn load(text: &str) -> Result<Loaded> {
         .map(|(role, default)| format!("{role} (its finish {default})"))
         .collect();
     ensure!(missing.is_empty(), "car records: no record for role {}", missing.join(", "));
-    Ok(Loaded { text: text.to_owned(), set, catalog, library: count })
+    Ok((catalog, count))
+}
+
+/// The tables whose records the running game can edit (eo-assets `material_live`), by path
+/// under `native/`: the finishes, and the look records eo-render `car_records` puts in its
+/// live table.
+pub const LIVE_SETS: &[&str] = &["car-glass.json", "car-wheels.json", "car-calipers.json", "car-paint.json"];
+
+/// Put the cars' records and the shared ones in `store`, as this run read them. Again:
+/// nothing changes.
+pub fn join_live(store: &mut eo_assets::material_live::LiveRecords) -> Result<()> {
+    store.add_shared()?;
+    store.add(PATH, current().set.clone(), |s| catalog_of(s).map(|_| ()))?;
+    for (name, text) in SHADER_SETS.iter().filter(|(n, _)| LIVE_SETS.contains(n)) {
+        store.add(&format!("eo-agents/data/{name}"), RecordSet::parse(text())?, |_| Ok(()))?;
+    }
+    Ok(())
 }
 
 fn master(name: &str) -> Result<Master> {
@@ -165,8 +194,16 @@ pub fn detail_name(m: Master) -> &'static str {
     }
 }
 
+/// `s`, kept for the process's life, once however often it is read again.
 fn leak(s: &str) -> &'static str {
-    Box::leak(s.to_owned().into_boxed_str())
+    static KEPT: std::sync::Mutex<std::collections::BTreeSet<&'static str>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(k) = kept.get(s) {
+        return k;
+    }
+    let k: &'static str = Box::leak(s.to_owned().into_boxed_str());
+    kept.insert(k);
+    k
 }
 
 /// A fraction with two decimals as the percent the GPU row carries.
@@ -220,6 +257,27 @@ mod tests {
         }
     }
 
+    /// The shared materials the finishes use: each finish's values are the shared record's,
+    /// and every surface in the shared table is used by one.
+    #[test]
+    fn car_records_take_shared_materials_by_id() {
+        let l = load(&shipped()).unwrap();
+        let shared = eo_assets::material_record::shared().unwrap();
+        let mut used = std::collections::BTreeSet::new();
+        for r in l.set.records.iter().filter(|r| r.uses.is_some()) {
+            let s = shared.get(r.uses.as_ref().unwrap()).unwrap();
+            assert_eq!(r.taken.len(), s.all().count(), "{} sets a value of its own", r.id);
+            assert!(s.all().all(|(_, k, p)| r.params[k].value == p.value), "{}", r.id);
+            used.insert(s.id.as_str());
+        }
+        assert_eq!(used.len(), 19);
+        for s in shared.records.iter().filter(|s| s.params.contains_key("color")) {
+            assert!(used.contains(s.id.as_str()), "{} is used by no finish", s.id);
+        }
+        let i = l.catalog.iter().find(|i| i.name == "chrome").unwrap();
+        assert_eq!((i.color, i.roughness, i.metalness, i.detail), ("#D3D4D6", 15, 100, 0));
+    }
+
     /// A role whose finish has no record is refused, by name; so are a finish with a
     /// parameter it cannot carry, and a value the GPU row cannot hold.
     #[test]
@@ -248,7 +306,7 @@ mod tests {
             ("metalness", serde_json::json!(1.2), "0 to 1"),
             ("color", serde_json::json!("red"), "#RRGGBB"),
         ] {
-            let e = format!("{:#}", load(&with("car/finish/tire", key, value)).unwrap_err());
+            let e = format!("{:#}", load(&with("car/finish/caliper", key, value)).unwrap_err());
             assert!(e.contains(says), "{key}: {e}");
         }
     }

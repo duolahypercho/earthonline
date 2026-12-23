@@ -66,6 +66,9 @@ pub struct Drive {
     pub handbrake: bool,
     /// Sideways speed of the body, m/s (slip).
     pub lateral: f32,
+    /// (`--crash-sound`) How hard the tyres squeal, 0..1, from their own slip
+    /// ([`crate::crash::squeal`]). None: judged from the body, the brake and the handbrake.
+    pub squeal: Option<f32>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -868,7 +871,7 @@ impl Director {
         let slide = smooth(2.5, 6.0, d.lateral.abs()) * smooth(3.0, 8.0, v);
         let hand = if d.handbrake && v > 5.0 { 0.8 } else { 0.0 };
         let lock = if d.brake > 0.9 && v > 12.0 { 0.5 } else { 0.0 };
-        let sq = slide.max(hand).max(lock) * (1.0 - 0.6 * wet);
+        let sq = d.squeal.unwrap_or(slide.max(hand).max(lock)) * (1.0 - 0.6 * wet);
         e.update(self.drive.squeal, d.pos, d.vel, sq, 0.95 + 0.1 * smooth(5.0, 25.0, v), 20_000.0);
         // Brakes: a squeal as the car comes to rest.
         if d.brake > 0.4 && v > 1.0 && v < 5.0 && !self.drive.brake_latch {

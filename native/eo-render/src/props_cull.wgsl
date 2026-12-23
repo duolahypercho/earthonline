@@ -69,6 +69,11 @@ fn pr_sphere(i: PrInstance, m: PrModel) -> PrSphere {
     if ((pr.mode.z & PR_F_WEATHER_WIND) != 0u && (i.model == PR_TREE || i.model == PR_PALM || (i.model >= PR_TREE_BASE && i.model < PR_OH_BASE))) {
         s.r = s.r + pr.wind.z * 2.5 * max(i.scale.y, 1.0);
     }
+// lo:on+
+    if (pr_loose(i)) {
+        s.c = i.pos + pr_rot(i.yaw, pr_local(i, m.center)); // lying down, its middle is beside its foot
+    }
+// lo:end
     return s;
 }
 

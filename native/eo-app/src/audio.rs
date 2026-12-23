@@ -17,6 +17,10 @@
 //! and the walkable market's sliding doors and room tone (`--supermarket`).
 //! Without the switch no clip is made, no cue is read and the mix is as before.
 //!
+//! (`--crash-sound`, off by default) what the cars strike and scrape (eo-player `impacts`,
+//! handed over by [`AudioRuntime::note_impacts`]) is synthesised where it happens (eo-audio
+//! `crash`), and the player's tyres squeal by their own slip where they have one.
+//!
 //!   eo-app --audio-render walk|drive|rain|all [--out DIR] [--seconds 30]
 //!
 //! renders 30 s mixes through the same mixer offline from scripted runs (no
@@ -27,7 +31,10 @@ use crate::World;
 use anyhow::{Result, anyhow};
 use eo_audio::city::{self, CityInput, Director, Menu, Place, PlayerAudio, Surface, Weather};
 use eo_audio::animals::{Animal, AnimalSounds, Kind};
+use eo_assets::material_live::{LiveRecords, scoped_revision};
+use eo_audio::crash::{self, CrashSounds};
 use eo_audio::{Engine, Listener, Output};
+use eo_player::impacts::Contacts;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, Sender};
@@ -318,9 +325,61 @@ pub fn player_audio(p: &eo_player::Player, cw: &eo_player::world::CollisionWorld
                 brake: v.controls.brake as f32,
                 handbrake: v.controls.handbrake,
                 lateral: vel[0] * right[0] + vel[2] * right[2],
+                squeal: if eo_player::impacts::crash_sound() { tyre_squeal(&v.telemetry(cw).wheels, glam::Vec3::from(vel).length()) } else { None },
             })
         }
     }
+}
+
+/// (`--crash-sound`) The loudest wheel's squeal at the car's speed. None for a car whose tyres
+/// have no slip model: `slip_mps` is always 0 there, and the director judges by the body.
+fn tyre_squeal(wheels: &[eo_player::vehicle::WheelTelemetry], speed_mps: f32) -> Option<f32> {
+    wheels.iter().any(|w| w.slip_mps != 0.0).then(|| {
+        wheels.iter().filter(|w| w.on_ground).map(|w| crash::squeal(w.slip_angle_rad as f32, w.slip_mps as f32, speed_mps)).fold(0.0, f32::max)
+    })
+}
+
+/// A break's numbers count down from the top, clear of the contacts' that `Impacts` counts up.
+fn break_of(b: &eo_player::breakaway::BreakEvent) -> crash::Hit {
+    let (pos, impulse_ns, closing_mps) = (b.pos.as_vec3().to_array(), b.ground_ns as f32, b.closing_mps as f32);
+    crash::Hit { id: u32::MAX - b.id, pos, vel: [0.0; 3], impulse_ns, closing_mps, struck: crash::Struck::Hard }
+}
+
+/// (`--crash-sound`) A strike as the sound takes it.
+fn hit_of(i: &eo_player::impacts::Impact) -> crash::Hit {
+    use eo_player::impacts::Struck;
+    crash::Hit {
+        id: i.id,
+        pos: i.pos.as_vec3().to_array(),
+        vel: i.vel.as_vec3().to_array(),
+        impulse_ns: i.impulse_ns as f32,
+        closing_mps: i.closing_mps as f32,
+        struck: match i.struck {
+            Struck::Car => crash::Struck::Car,
+            Struck::Building | Struck::Pole | Struck::Prop => crash::Struck::Hard,
+            Struck::Person => crash::Struck::Soft,
+        },
+    }
+}
+
+/// (`--crash-sound`) What `s` has set for the crash: how it sounds, and what counts as one.
+fn crash_settings(s: &mut LiveRecords) -> Result<(crash::Settings, Contacts)> {
+    s.set_drawn(crash::RECORD);
+    s.set_drawn(eo_player::impacts::RECORD);
+    Ok((crash::Settings::of(s)?, Contacts::of(s)?))
+}
+
+/// The same from the running game's settings, read again only after an edit to one.
+fn tune_crash(c: &mut CrashSounds) {
+    c.tune(scoped_revision(), || {
+        let (sound, contacts) = crash_settings(&mut *crate::scoped_settings::store()?)?;
+        eo_player::impacts::set_contacts(contacts);
+        Ok(sound)
+    });
+}
+
+fn rub_of(s: &eo_player::impacts::Scrape) -> crash::Rub {
+    crash::Rub { id: s.id, pos: s.pos.as_vec3().to_array(), vel: s.vel.as_vec3().to_array(), force_n: s.force_n as f32, slide_mps: s.slide_mps as f32 }
 }
 
 /// One frame's inputs.
@@ -384,6 +443,8 @@ pub struct AudioRuntime {
     animals: Option<AnimalSounds>,
     /// The animals this frame (kept to reuse its memory).
     animal_list: Vec<Animal>,
+    /// (`--crash-sound`) The cars' crashes and scrapes; None without it.
+    crashes: Option<CrashSounds>,
 }
 
 /// (`--npc-life` dogs, `--pigeons`) The shipped animal sounds' manifest
@@ -649,6 +710,29 @@ impl AudioRuntime {
             cues,
             animals: animals_on.then(|| AnimalSounds::new(0xa71_5ead)),
             animal_list: vec![],
+            crashes: (eo_player::impacts::crash_sound() && output != Output::Off).then(|| {
+                let mut c = CrashSounds::default();
+                tune_crash(&mut c);
+                c
+            }),
+        }
+    }
+
+    /// (`--breakaway-props` with `--crash-sound`) Each prop a car broke loose: the blow the ground
+    /// took while it broke. The blow between the car and the loose prop is a contact, and
+    /// `note_impacts` has it.
+    pub fn note_breaks(&mut self, breaks: &[eo_player::breakaway::BreakEvent]) {
+        if let Some(c) = &mut self.crashes {
+            breaks.iter().for_each(|b| c.hit(break_of(b)));
+        }
+    }
+
+    /// (`--crash-sound`) What the frame's physics struck and scraped, once after each
+    /// `Impacts::advance`; nothing without the switch.
+    pub fn note_impacts(&mut self, impacts: &eo_player::impacts::Impacts) {
+        if let Some(c) = &mut self.crashes {
+            impacts.hits().iter().for_each(|i| c.hit(hit_of(i)));
+            impacts.scrapes().iter().for_each(|s| c.rub(rub_of(s)));
         }
     }
 
@@ -770,6 +854,12 @@ impl AudioRuntime {
         if let (Some(an), Some(bank)) = (&mut self.animals, self.engine.bank().cloned()) {
             let before = self.engine.pending();
             an.frame(&mut self.engine, &bank, f.eye, f.dt as f32, &self.animal_list);
+            n += self.engine.pending().saturating_sub(before);
+        }
+        if let Some(c) = &mut self.crashes {
+            tune_crash(c);
+            let before = self.engine.pending();
+            c.frame(&mut self.engine, &input.listener, f.dt as f32);
             n += self.engine.pending().saturating_sub(before);
         }
         if let Some(radio) = &mut self.radio {
@@ -927,6 +1017,94 @@ mod animal_tests {
             }
             None => eprintln!("(the owner's dog sounds are not here: only the shipped set checked)"),
         }
+    }
+}
+
+#[cfg(test)]
+mod crash_tests {
+    use super::*;
+    use eo_player::impacts::{Impacts, set_crash_sound};
+    use eo_player::solids::{SolidBox, SolidSource, TileSolids};
+    use eo_player::{BuildingSet, CollisionWorld, GroundProvider, Player, StepInput, TileKey};
+
+    struct Flat;
+    impl GroundProvider for Flat {
+        fn ground_y(&self, _: f64, _: f64) -> f64 {
+            0.0
+        }
+    }
+
+    /// A wall across the way, its face 11.5 m on.
+    struct Wall;
+    impl SolidSource for Wall {
+        fn tile(&self, key: TileKey, _: &[u32]) -> TileSolids {
+            let wall = SolidBox { center: [0.0, 3.0, 12.0], half: [10.0, 3.0, 0.5], yaw: 0.0, support: false };
+            TileSolids { boxes: if key == TileKey::of(0.0, 12.0) { vec![wall] } else { vec![] }, ..Default::default() }
+        }
+    }
+
+    /// Two seconds of a car sent at the wall, from the physics to the samples: the
+    /// loudest sample, and the blows sounded.
+    fn drive(speed: f32, sound: crash::Settings) -> (f32, u64) {
+        let mut world = CollisionWorld::new(Arc::new(Flat), Arc::new(BuildingSet::empty().with_solids(vec![Arc::new(Wall)])), 1);
+        world.load_blocking(glam::DVec3::ZERO, 100.0);
+        let mut player = Player::new(glam::DVec3::ZERO, 0.0);
+        let car = player.spawn_vehicle(&mut world, 0.0, 0.0, 0.0);
+        player.enter_vehicle(car);
+        for _ in 0..60 {
+            player.fixed_step(&mut world, &StepInput::default());
+        }
+        world.physics.bodies[player.vehicles[car].body].set_linvel([0.0, 0.0, speed].into(), true);
+        let (mut engine, mut off) = Engine::offline(Arc::new(eo_audio::bank::Bank::empty()), 48_000);
+        let (mut impacts, mut sounds, mut out) = (Impacts::default(), CrashSounds::default(), vec![]);
+        sounds.tune(1, || Ok(sound));
+        for _ in 0..120 {
+            impacts.advance(&mut player, &mut world, StepInput::default(), 1.0 / 60.0, |p, w, i, dt| {
+                p.advance(w, &i, dt);
+            });
+            impacts.hits().iter().for_each(|i| sounds.hit(hit_of(i)));
+            impacts.scrapes().iter().for_each(|s| sounds.rub(rub_of(s)));
+            sounds.frame(&mut engine, &Listener { pos: [0.0, 1.6, 0.0], ..Default::default() }, 1.0 / 60.0);
+            off.render(&mut out, 800);
+        }
+        (out.iter().fold(0.0, |a: f32, x| a.max(x.abs())), sounds.blows)
+    }
+
+    #[test]
+    fn a_crash_is_heard_and_a_parked_car_is_not() {
+        set_crash_sound(true);
+        let mut s = LiveRecords::default();
+        s.add_settings().unwrap();
+        let mut at = |world: &str| {
+            s.set_layer(eo_data::scoped::Layer { at: serde_json::from_str(world).unwrap(), ..Default::default() }).unwrap();
+            let read = crash_settings(&mut s).unwrap();
+            assert!(s.is_drawn("crash/sound") && s.is_drawn("crash/contacts"));
+            read
+        };
+        let (own, contacts) = at("{}");
+        assert_eq!((own, contacts), Default::default());
+        let (parked, slow, fast) = (drive(0.0, own), drive(6.0, own), drive(14.0, own));
+        // the live settings reach the sound and the contacts, and give the table's back
+        let edited = at(r#"{"world": {"crash/sound.level": 0.5, "crash/contacts.hit_mps": 20}}"#);
+        assert_eq!(edited.1, Contacts { hit_mps: 20.0, ..contacts });
+        let half = drive(6.0, edited.0);
+        assert_eq!((half.1, at("{}")), (1, (own, contacts)));
+        assert!((half.0 / slow.0 - 0.5).abs() < 0.01, "{half:?} {slow:?}");
+        set_crash_sound(false);
+        println!("peak and blows: parked {parked:?}, 6 m/s {slow:?}, 14 m/s {fast:?}");
+        assert_eq!(parked, (0.0, 0));
+        assert_eq!((slow.1, fast.1), (1, 1));
+        assert!(slow.0 > 0.02 && fast.0 > 2.0 * slow.0);
+    }
+
+    #[test]
+    fn only_slipping_tyres_answer_for_the_squeal() {
+        let mut wheels = [eo_player::vehicle::WheelTelemetry { on_ground: true, slip_angle_rad: 0.4, ..Default::default() }; 4];
+        assert_eq!(tyre_squeal(&wheels, 14.0), None, "no slip model: the body's own slide decides");
+        wheels[2].slip_mps = -14.0;
+        assert!(tyre_squeal(&wheels, 14.0).is_some_and(|s| s > 0.9));
+        wheels = [eo_player::vehicle::WheelTelemetry { slip_mps: -14.0, ..Default::default() }; 4];
+        assert_eq!(tyre_squeal(&wheels, 14.0), Some(0.0), "in the air");
     }
 }
 

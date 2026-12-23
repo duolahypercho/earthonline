@@ -54,11 +54,15 @@ pub mod small_tiles; // (`--small-tiles`) passes whose work falls on few tiles
 mod same_look_tests; // a surface looks the same however its shader was compiled
 pub mod indirect_calls; // (`--no-indirect-validation`) who checks the arguments of indirect draws
 pub mod ao_chain; // (`--ao-chain`) the occlusion target's passes without their copies
+pub mod icb_draws; // (`--icb-draws`) multi-draws through Metal indirect command buffers
 pub mod micro_shadow; // (`--micro-shadow`) the material occlusion's shadow over the key light
 pub mod surface_ranges; // (SU1) the surface validator: drawn pavement albedos against measured classes
 pub mod cc0; // the CC0 scanned sets
 pub mod virtual_texture;
 pub mod city_bins; // (`--city-bins`)
+pub mod city_clusters; // (`--city-clusters`)
+pub mod city_counts; // (`--city-counts`)
+pub mod model_lods; // (`--model-lods`)
 pub mod glass_runs; // (`--glass-by-material`)
 pub mod receivers_first; // (`--receivers-first`)
 pub mod city_solid; // (`--city-depth-first`)
@@ -95,6 +99,12 @@ pub mod landmarks; // landmarks
 pub mod deck_rooms; // the landmark decks' rooms: the camera meter's room and the player on a deck (look uniform)
 pub mod light_shadow; // the lamp and headlight shadow hook (lighting)
 pub mod lighting; // the lighting additions' timestamp set and slots
+#[cfg(all(test, target_vendor = "apple"))]
+mod lazy_command_buffers;
+#[cfg(all(test, target_vendor = "apple"))]
+mod kept_residency_tests;
+#[cfg(all(test, unix))]
+mod finish_cost;
 pub mod lab_smoke;
 pub mod lit_fog; // the lit fog hook (lighting)
 pub mod look;
@@ -103,8 +113,11 @@ mod agents_swap_test;
 #[cfg(test)]
 mod metal_energy_tests;
 #[cfg(test)]
+mod wgsl_cpu; // a function of an assembled shader, run on the CPU
+#[cfg(test)]
 mod car_material_tests; // (CM1) the cars' material harness: paint furnace, glints, lamp chromaticity
 pub mod car_records; // (CM2) the car shader's look constants from the car records (eo-agents data/car-finishes.json)
+pub mod materials_live; // material records edited while the game runs, on the agents' buffer
 pub mod car_wear; // (`--car-wear`, CM8) the fleet bodies' baked masks in the car shader
 pub mod car_age; // (`--car-wear`, CM3) each car's age and dirt in the car shader
 pub mod car_lamp_master; // (CM6, `--car-lamp-master`) the cars' lamps from their records (eo-agents data/car-lamps.json)
@@ -150,6 +163,7 @@ pub mod props_lib; // props
 pub mod props_lib2;
 pub mod props_leaf_vein; // (`--leaf-venation`, opt-in) the leaves' venation programs by their rows' leaf types
 pub mod props_yards; // the rear-yard fence's model (`--yard-detail`)
+pub mod props_page_cull; // (`--posed-page-cull`) the sun pages' own prop lists
 pub mod veg_family; // the vegetation families: every props render model's family, or not a plant (VEGETATION-PLAN V0)
 pub mod yards; // the rear yards' ground classes in the terrain's shader (`--yard-detail`)
 pub mod probe; // facade
@@ -158,6 +172,7 @@ pub mod front_daylight; // the playable house's measured garden daylight (`--hou
 pub mod front_yard; // (`--front-yards`) the houses' front yards dressed: driveways, entry paths, beds, lawns
 pub mod ground_level; // (`--ground-level`) houses that meet their street: the planned fronts the yards are drawn from
 pub mod low_frontage; // (`--low-frontage-floor`) a building on two streets at different levels stands on the lower one it opens onto
+pub mod wall_settings; // `wall/weather` set in the running game, by building, place or world
 pub mod window_optics; // the playable house's traced window optics (`--house-window-optics`)
 pub mod glass_types;
 pub mod rooms;
@@ -534,6 +549,7 @@ impl GpuContext {
     pub fn new(instance: wgpu::Instance, surface: Option<&wgpu::Surface<'_>>, options: GpuOptions) -> Result<Self> {
         let _gpu_lease = gpu_turn::on_open()?; // EO_GPU_GATE / EO_GPU_LOCK_FILE: wait for this process's turn on the GPU
         pipeline_threads::observe_builds(); // each pipeline's build under the `shader` perf tag
+        icb_draws::device_made(); // (`--icb-draws`) before the first pipeline and sampler
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             force_fallback_adapter: false,
@@ -1116,6 +1132,9 @@ pub struct Renderer {
     city_solid: Option<city_solid::Pairs>,
     /// (`--city-bins`) the opaque city's faces, and a shader for each material on screen
     city_bins: Option<city_bins::CityBins>,
+    /// (`--city-counts`) the cull's counts by kind, copied out without a wait
+    city_counts: Option<city_counts::Counts>,
+    model_lods: Option<std::sync::Arc<model_lods::ModelLods>>, // (`--model-lods`)
     /// (`--glass-by-material`) the see-through city in the order of its table, plain glass with a shader of its own
     glass_runs: Option<glass_runs::GlassRuns>,
     /// (`EO_LIVE_GAME=1`) the class recipe and the installed real-frame reload, if any.
@@ -1292,6 +1311,8 @@ pub struct Renderer {
     frame_ranges: std::sync::Mutex<Option<(draw_ranges::Ranges, draw_ranges::Ranges)>>,
     /// this frame's 6 camera frustum planes (set by `update`, used for CPU-side overlay culling).
     last_frustum: std::sync::Mutex<Option<[[f32; 4]; 6]>>,
+    /// The same camera's eye (`glass_runs`' back to front order).
+    last_eye: std::sync::Mutex<[f32; 3]>,
     /// photo mode's depth of field and finish (photo_mode.rs); nothing runs until a photo is set.
     pub photo_mode: photo_mode::PhotoModeGpu,
     /// (`--scale-card`) the scene depth is stored after the frame for a bench to read back
@@ -1483,7 +1504,8 @@ fn make_draw_bg(
 /// cull.wgsl with (clusters, the virtual plan) their parts, the pyramid test, the set's near
 /// rule, the far layer's switch and band and the city's classes.
 pub(crate) fn city_cull_source(clusters: bool, virtual_plan: bool) -> String {
-    format!("{}\n{}{}{}{}", cluster_draw::cull_source(crate::wgsl!("cull.wgsl"), clusters, virtual_plan), occlusion::OCCLUSION_WGSL, landmarks::cull_constants_wgsl(), hlod::cull_constants_wgsl(), CityClasses::cull_wgsl())
+    let src = city_counts::source(format!("{}\n{}{}{}{}", cluster_draw::cull_source(crate::wgsl!("cull.wgsl"), clusters, virtual_plan), occlusion::OCCLUSION_WGSL, landmarks::cull_constants_wgsl(), hlod::cull_constants_wgsl(), CityClasses::cull_wgsl()), city_counts::on());
+    model_lods::cull_source(src, model_lods::on())
 }
 
 /// Strip opaque-ground-only `yd_map` (binding 31), `park_margins` (bindings 33-34), and
@@ -1731,7 +1753,10 @@ impl Renderer {
             route_alpha_mask_to_special(&mut objects, init.materials);
         }
         let vertex_capacity = init.vertices.len() as u32 + init.extra_vertices;
-        let index_capacity = init.indices.len() as u32 + init.extra_indices;
+        // (`--model-lods`) the levels' indices go after every other range.
+        let lod_base = init.indices.len() as u32 + init.extra_indices;
+        let lod_plan = model_lods::on().then(|| model_lods::plan(init.objects, init.vertices, init.indices, init.materials, lod_base));
+        let index_capacity = lod_base + lod_plan.as_ref().map_or(0, |p| p.indices.len() as u32);
         let vb_bytes = vertex_capacity as u64 * std::mem::size_of::<Vertex>() as u64;
         let ib_bytes = index_capacity as u64 * 4;
         let clusters = clusters.filter(|c| n == 1 && (!c.clusters.is_empty() || c.stream_kit.is_some()));
@@ -1780,6 +1805,10 @@ impl Renderer {
         ctx.queue.write_buffer(&vertex_buf, 0, bytemuck::cast_slice(init.vertices));
         let index_buf = buffer("indices", ib_bytes, wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::STORAGE | blas_input);
         ctx.queue.write_buffer(&index_buf, 0, bytemuck::cast_slice(init.indices));
+        let model_lods = lod_plan.map(|plan| {
+            ctx.queue.write_buffer(&index_buf, u64::from(lod_base) * 4, bytemuck::cast_slice(&plan.indices));
+            std::sync::Arc::new(model_lods::ModelLods::new(d, &ctx.queue, &plan))
+        });
         let object_buf = buffer("objects", ob_bytes, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC);
         ctx.queue.write_buffer(&object_buf, 0, bytemuck::cast_slice(&objects));
         uniform_dump::table("objects", bytemuck::cast_slice(&objects));
@@ -1819,7 +1848,7 @@ impl Renderer {
         let draw_buf = buffer("indirect-draws", draw_bytes, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST); // COPY_DST: the count emulation and the bounded lists zero it
         let counter_buf = buffer(
             "draw-counters",
-            (COUNTER_WORDS * 4) as u64,
+            (city_counts::words(city_counts::on()) * 4) as u64,
             wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
         );
         // the count emulation (no MULTI_DRAW_INDIRECT_COUNT): its registry and
@@ -1910,9 +1939,7 @@ impl Renderer {
         };
         let cs = wgpu::ShaderStages::COMPUTE;
         let storage = |read_only| wgpu::BufferBindingType::Storage { read_only };
-        let cull_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("cull-bgl"),
-            entries: &cluster_draw::layout_entries(&[
+        let mut cull_entries = vec![
                 buf_entry(0, cs, wgpu::BufferBindingType::Uniform),
                 buf_entry(1, cs, storage(true)),
                 buf_entry(2, cs, storage(false)),
@@ -1925,7 +1952,13 @@ impl Renderer {
                 buf_entry(9, cs, storage(true)),  // the materials (the city's classes)
                 buf_entry(10, cs, wgpu::BufferBindingType::Uniform), // the look (`VolumeClasses`: the active volumes' count)
                 buf_entry(11, cs, storage(true)), // the active interior volumes (`VolumeClasses`)
-            ], cluster_draw.as_ref()),
+        ];
+        if model_lods.is_some() {
+            cull_entries.push(buf_entry(model_lods::CULL_BINDING, cs, storage(false)));
+        }
+        let cull_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("cull-bgl"),
+            entries: &cluster_draw::layout_entries(&cull_entries, cluster_draw.as_ref()),
         });
         let cull_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("cull-layout"),
@@ -2105,7 +2138,7 @@ impl Renderer {
         let authored_groups = init.groups.iter().take_while(|g| g.kind == 0).count() as u32;
         let facade_gpu = facade::FacadeGpu::new(d, &ctx.queue, groups.len() as u32, authored_groups);
         // the light rig, sky, shadows and post (bind group 1 of the city pipelines).
-        let look_gpu = look::LookGpu::new(
+        let mut look_gpu = look::LookGpu::new(
             d,
             look::LookInit {
                 object_buf: &object_buf,
@@ -2120,15 +2153,15 @@ impl Renderer {
                 vertex_stride: std::mem::size_of::<Vertex>() as u64,
             },
         );
+        if let Some(m) = &model_lods {
+            look_gpu.attach_model_lods(d, &object_buf, &group_buf, m.clone());
+        }
         if city_features.pbr.has(brdf::PbrFeatures::LIGHTING) {
             let mut sources = look_gpu.pbr_sources.lock().unwrap();
             sources.register(init.materials);
             sources.ingest(init.objects, init.vertices, init.indices, 0, 0);
         }
-        let cull_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("cull-bg"),
-            layout: &cull_bgl,
-            entries: &cluster_draw::bind_entries(&[
+        let mut cull_binds = vec![
                 wgpu::BindGroupEntry { binding: 0, resource: cull_params_buf.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: object_buf.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 2, resource: draw_buf.as_entire_binding() },
@@ -2141,7 +2174,14 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 9, resource: material_buf.as_entire_binding() },          // the city's classes
                 wgpu::BindGroupEntry { binding: 10, resource: look_gpu.look_buffer().as_entire_binding() }, // `VolumeClasses`
                 wgpu::BindGroupEntry { binding: 11, resource: look_gpu.interior_volumes_buffer().as_entire_binding() }, // `VolumeClasses`
-            ], cluster_draw.as_ref()),
+        ];
+        if let Some(m) = &model_lods {
+            cull_binds.push(wgpu::BindGroupEntry { binding: model_lods::CULL_BINDING, resource: m.buf.as_entire_binding() });
+        }
+        let cull_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("cull-bg"),
+            layout: &cull_bgl,
+            entries: &cluster_draw::bind_entries(&cull_binds, cluster_draw.as_ref()),
         });
         let draw_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("draw-layout"),
@@ -2638,6 +2678,8 @@ impl Renderer {
                 counter_buf: &counter_buf,
                 index_buf: &index_buf,
                 vertex_buf: &vertex_buf,
+                cull_params: &cull_params_buf,
+                hzb_layout: &occlusion_gpu.late_bgl,
             })
         });
         let glass_runs = blend_rt.as_ref().zip(blend_rt_pipeline.as_ref()).filter(|_| glass_runs::on() && n == 1 && ctx.compaction()).and_then(|((layout, strip), general)| {
@@ -2652,6 +2694,8 @@ impl Renderer {
                 blend_first: init.blend_first_object,
                 draw_buf: &draw_buf,
                 counter_buf: &counter_buf,
+                vertices: init.vertices,
+                indices: init.indices,
             })
         });
         let live_game = live_game::enabled().then(|| live_game::LiveGame::new(city_recipe, init.materials));
@@ -2682,6 +2726,8 @@ impl Renderer {
             kit_textures: [albedo_tex, normal_tex, orm_tex],
             draw_buf,
             counter_buf,
+            city_counts: city_counts::on().then(|| city_counts::Counts::new(d)),
+            model_lods,
             cluster_draw,
             light_samples: Default::default(),
             cull_params_buf,
@@ -2806,8 +2852,13 @@ impl Renderer {
             rt_restir_di,
             ranges: (!ctx.compaction() && n == 1 && pace::draw_ranges_on()).then(|| std::sync::Mutex::new(draw_ranges::DrawRanges::new(&objects, hlod::HlodOptions::from_env().on))),
             frame_ranges: std::sync::Mutex::new(None),
-            shadow_casters: (n == 1 && shadow_bounds::asked()).then(|| std::sync::Mutex::new(shadow_bounds::ShadowBounds::new(&objects))),
+            shadow_casters: (n == 1 && shadow_bounds::copies()).then(|| {
+                let mut b = shadow_bounds::ShadowBounds::new(&objects);
+                b.set_groups(&groups);
+                std::sync::Mutex::new(b)
+            }),
             last_frustum: std::sync::Mutex::new(None),
+            last_eye: std::sync::Mutex::new([0.0; 3]),
             photo_mode: photo_mode::PhotoModeGpu::new(&ctx.device, &ctx.queue), // photo mode
             keep_depth_readback: std::sync::atomic::AtomicBool::new(false),
             dof: look::shader_features().dof.then(|| dof::DofPass::new(&ctx.device)),
@@ -3187,10 +3238,10 @@ impl Renderer {
             limits.lock().unwrap().stage(offset, data.len());
         }
         if let Some(g) = &self.glass_runs {
-            g.stage(offset, data.len());
+            g.stage(offset, data);
         }
         if let Some(b) = &self.shadow_casters {
-            b.lock().unwrap().staged(offset, data.len());
+            b.lock().unwrap().staged(offset, data);
         }
         self.track_object_write(offset, data);
     }
@@ -3554,7 +3605,10 @@ impl Renderer {
         match target {
             Target::Vertex => queue.write_buffer(&self.vertex_buf, offset, data),
             Target::Index => queue.write_buffer(&self.index_buf, offset, data),
-            Target::Group => queue.write_buffer(&self.group_buf, offset, data),
+            Target::Group => {
+                queue.write_buffer(&self.group_buf, offset, data);
+                self.note_group_write(offset, data);
+            }
             Target::Age => queue.write_buffer(&self.facade.age_buf, offset, data), // facade
             Target::Object => {
                 if self.multiplier <= 1 {
@@ -3700,6 +3754,7 @@ impl Renderer {
         self.note_vis_write();
         let at = group as u64 * std::mem::size_of::<GpuLodGroup>() as u64 + 16;
         queue.write_buffer(&self.group_buf, at, bytemuck::bytes_of(&(ready as u32)));
+        self.note_group_write(at, bytemuck::bytes_of(&(ready as u32)));
     }
 
     /// Write the kit maps into the texture arrays (once, when the bake is done).
@@ -4300,8 +4355,12 @@ impl Renderer {
         let vp = cam.view_proj();
         let planes = frustum_planes(vp).map(|p| p.to_array());
         *self.last_frustum.lock().unwrap() = Some(planes);
+        *self.last_eye.lock().unwrap() = cam.eye.to_array();
         if let Some(planet) = &self.planet {
             planet.update_clusters(queue, planes, cam.eye.to_array());
+        }
+        if let Some(m) = &self.model_lods && m.frame(queue, self.look.out_size().1) {
+            self.invalidate_shadow_sources();
         }
         let params = CullParams {
             planes,
@@ -4333,6 +4392,17 @@ impl Renderer {
         };
         if let Some(b) = &self.shadow_casters {
             b.lock().unwrap().begin_frame();
+        }
+        // (`--keep-sun-pages`) what this frame's LOD pass decides with
+        if let Some(b) = self.shadow_casters.as_ref().filter(|_| shadow_bounds::keep::on()) {
+            let rules = &eo_landmarks::LandmarksJs::get().rules;
+            b.lock().unwrap().set_view(shadow_bounds::keep::View {
+                eye: [cam.eye.x, cam.eye.y, cam.eye.z],
+                kit: self.kit_radii,
+                street: self.street_radii,
+                hlod: [self.hlod_enter_m, self.hlod_exit_m],
+                landmark: [rules.near_m as f32, rules.hysteresis_m as f32],
+            });
         }
         // (no multi-draw-indirect-count) the blocks of slots this frame's cull can fill.
         *self.frame_ranges.lock().unwrap() = self.ranges.as_ref().map(|r| {
@@ -4790,6 +4860,7 @@ impl Renderer {
             return encoded;
         }
         if let Some(c) = &self.cluster_draw { c.clear(enc); }
+        if let Some(m) = &self.model_lods { m.clear_view(enc); }
         let ug = self.look.sky.underground_frame();
         // (the bounded draws: the far layer's and the distant trees' bounds; a list not planned draws nothing)
         let fb = self.frame_bounds();
@@ -4841,6 +4912,7 @@ impl Renderer {
     pub fn arm_split_finish(&self) {
         if let Some(p) = self.split_finish.get() {
             p.set_cuts(lab::toggle_u32("split_cuts", split_finish::CUTS));
+            p.set_hold(settled_uniforms::on());
             p.arm();
         }
     }
@@ -4917,6 +4989,7 @@ impl Renderer {
         origin: Option<cluster_draw::PresentedFrame>,
         sample_live_grass: bool,
     ) {
+        crate::pipeline_threads::apply_command_buffer_toggle();
         if let Some(agents) = self.agents.get() { agents.begin_player_trace(); }
         if let Some(split) = &self.vt_split {
             split.begin_frame();
@@ -5007,7 +5080,9 @@ impl Renderer {
             && !ug.no_sky_portal && !self.debug_ids && rest_meas & 7 == 0
             && depth.texture().sample_count() == 1
             && depth.texture().usage().contains(wgpu::TextureUsages::TEXTURE_BINDING);
+        self.cut_frame(enc, split_finish::at::CASCADES);
         self.encode_virtual_depth(enc, page_receivers, lts);
+        self.cut_frame(enc, split_finish::at::PAGES);
         if self.planet.is_none() && !ug.no_sky_portal {
             if rest_meas & 4 == 0 { self.groundcover.encode_pre(enc, &self.look); }
             if let Some(hr) = &self.hybrid_rooms {
@@ -5239,6 +5314,8 @@ impl Renderer {
         let people_drawn = std::cell::Cell::new(false);
         if let Some(a) = self.agents.get() { a.begin_people_view(); }
         let counting = self.vt_counting.as_ref().filter(|_| lab::toggle_u32("vt_visible", 1) == 0);
+        // (`--drop-replaced-light`) whether this frame's near triangles may leave the replaced light out
+        if let Some(b) = &self.city_bins { b.set_near(&self.queue, self.old_light_near(rt.is_some())); }
         // (`--city-bins`) the city by faces and materials; anything unusual keeps the lists' own shaders.
         let bins = self.city_bins.as_ref().zip(city_bounds.as_ref()).filter(|_| {
             rt.is_some() && occlusion && fb.is_none() && previews.is_empty() && live_city.is_none() && counting.is_none()
@@ -5246,6 +5323,18 @@ impl Renderer {
                 && self.cluster_draw.as_ref().is_none_or(|c| c.in_arena() && c.material_layout().is_some())
                 && lab::toggle_u32("city_skip", 0) == 0 && lab::toggle_bool("city_bins", true)
         }).and_then(|(b, bounds)| Some((b, bounds, b.begin(&self.queue, self.class_rt_pipelines.as_ref(), render_size)?)));
+        // (`--drop-replaced-light`) and then the composite says what it kept
+        if let Some((_, c, _)) = &rt { c.set_kept(bins.as_ref().filter(|(_, _, f)| f.near).map(|_| render_size)); }
+        // (`--city-clusters`) the kit's walls by cluster in the faces pass
+        let clustered = bins.as_ref().zip(self.city_clusters()).filter(|_| lab::toggle_bool("city_clusters", true)).and_then(|((b, bounds, _), c)| {
+            let lists = |late| b.lists(late).map(|(_, region, word)| city_clusters::List {
+                base: region as u32 * self.object_count,
+                word: word as u32,
+                bound: bounds[city_list(4 * word)].min(self.object_count),
+            }).collect::<Vec<_>>();
+            let early = lists(false);
+            Some((c, c.begin(&self.queue, &early, &lists(true), render_size)?, early.len()))
+        });
         // (`--glass-by-material`) the traced glass by its panes' shaders; the cull's list while the
         // plain one is built, and where its pipeline is another.
         let glass_runs = self.glass_runs.as_ref().filter(|_| {
@@ -5253,7 +5342,8 @@ impl Renderer {
                 && early_tests::glass() == early_tests::glass_switch() && lab::toggle_bool("glass_by_material", true)
         }).and_then(|g| {
             let planes = (*self.last_frustum.lock().unwrap())?;
-            Some((g, g.begin(&self.queue, self.blend_rt_pipeline.as_ref(), &planes)?))
+            let eye = *self.last_eye.lock().unwrap();
+            Some((g, g.begin(&self.queue, self.blend_rt_pipeline.as_ref(), &planes, eye)?))
         });
         let city_pass = |enc: &mut wgpu::CommandEncoder, late: bool, last: bool, part: CityPart, tsw: Option<(&wgpu::QuerySet, u32)>, replay: Option<(&reload::Targets, &reload::Version)>, control: Option<&ClassPipelines>| {
             // Reuse the real early/late lists and camera for private raster previews.
@@ -5783,10 +5873,26 @@ impl Renderer {
             }
             pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
             pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
-            for (cuts, region, word) in b.lists(late) {
+            let ownership = clustered.as_ref().and_then(|_| self.cluster_draw.as_ref()?.material_bindings());
+            // what the early lists' clusters left to the late pass, before the late lists
+            if late && let Some((c, f, early)) = &clustered {
+                for group in 0..*early {
+                    c.draw(&mut pass, f, true, group);
+                }
+                if let Some(visibility) = &ownership {
+                    pass.set_bind_group(2, visibility, &[]);
+                }
+            }
+            for (at, (cuts, region, word)) in b.lists(late).enumerate() {
                 let list = city_list(4 * word);
                 pass.set_pipeline(frame.faces(cuts));
                 draw_compacted(&mut pass, Some(bounds[list]), self.main_lists.as_ref(), list, &self.draw_buf, region * self.object_count as u64 * DRAW_ARGS_BYTES, &self.counter_buf, 4 * word, self.object_count);
+                if let Some((c, f, early)) = &clustered {
+                    c.draw(&mut pass, f, late, if late { early + at } else { at });
+                    if let Some(visibility) = &ownership {
+                        pass.set_bind_group(2, visibility, &[]);
+                    }
+                }
             }
         };
         // Previews can replay the same lists with different geometry.
@@ -5831,6 +5937,9 @@ impl Renderer {
                 }
             }
             if bins.is_some() {
+                if let Some((c, f, _)) = &clustered {
+                    c.early(enc, f);
+                }
                 city_faces(enc, false, ts.map(|(q, b)| (q, b + 2)));
             } else {
                 city_pass(enc, false, false, first, ts.map(|(q, b)| (q, b + 2)), None, None);
@@ -5880,6 +5989,9 @@ impl Renderer {
                     {
                         t.encode_cull(pass, Some(hzb_bg)); // stage 4, the tree blocks against it too
                     }
+                    if let Some((c, f, _)) = &clustered {
+                        c.late(pass, f, hzb_bg); // (`--city-clusters`) the kit's clusters against this frame's pyramid
+                    }
                 });
             }
             if let Some(c) = &self.cluster_draw {
@@ -5888,6 +6000,9 @@ impl Renderer {
             }
             if let Some((b, bounds, frame)) = &bins {
                 city_faces(enc, true, None);
+                if let Some((c, f, _)) = &clustered {
+                    c.restore(enc, f);
+                }
                 let most = [false, true].into_iter().flat_map(|late| b.lists(late)).map(|(_, _, word)| bounds[city_list(4 * word)]);
                 b.sort(enc, frame, most.max().unwrap_or(0));
             }
@@ -6117,6 +6232,10 @@ impl Renderer {
                     comp.encode_path_trace_full(enc, active_depth, &hdr, pt_in, refl_in, glass_view.as_ref(), shad_in, di_in, rc_bg, rc_debug, restir_view.as_ref(), scene.interior_box_gpu(), lts);
                 }
                 _ => comp.encode_all_full(enc, active_depth, &hdr, gi_in, refl_in, glass_view.as_ref(), shad_in, di_in, rc_bg, rc_debug, restir_view.as_ref(), scene.interior_box_gpu(), lts),
+            }
+            // (`--drop-replaced-light`) the old light the composite kept, where a near shader left it out
+            if let Some((b, _, frame)) = &bins {
+                self.add_old_light(enc, (b, frame), comp, &hdr, active_depth, &draw_bg);
             }
             // Same depth and jitter as the guarded GI pass. All readers of
             // the prior frame have finished, sky and translucency come later.
@@ -6547,6 +6666,8 @@ impl Renderer {
         }
         self.look.set_post_hdr_override(None);
         if let Some(m) = samples { m.capture(enc, "display", output); }
+        if city_view && let Some(c) = &self.city_counts { c.record(enc, &self.counter_buf); }
+        if city_view && let Some(m) = &self.model_lods { m.record(enc); }
         if city_view && let Some(c) = &self.counts {
             let mut bounds = city_bounds;
             if let (Some(b), Some((_, frame))) = (&mut bounds, &glass_runs) {

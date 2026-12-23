@@ -46,6 +46,7 @@ wgpu-hal = { version = "30.0.2", features = ["metal"] } # pipeline_threads.rs: t
 [dev-dependencies]
 eo-data = { path = "../eo-data" }
 png = "0.18.1" # facade: examples/png_box.rs
+wgpu = { version = "30.0.2", features = ["noop"] } # finish_cost.rs: wgpu-core alone, no GPU
 
 [[test]]
 name = "integration"

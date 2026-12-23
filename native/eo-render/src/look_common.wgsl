@@ -418,6 +418,42 @@ fn lk_luma(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
 }
 
+// sf:PANE_BITS+
+// (`--glass-detail`) A pane's normal in the thin G-buffer. Ten bits an axis turn a mirror by up to
+// 0.16 degrees, three pixels in play, so a bowed pane broke its reflection into steps. Every reader
+// normalizes what it loads, so the length is free: its 64 steps hold three more bits for each of
+// the two lesser axes, for the traced mirror alone. The lesser axes stay below the greatest one
+// (0.9965), so both ends agree on which it is.
+const LK_PANE_TOP: f32 = 6399.0; // 800 coarse steps of 8
+fn lk_pane_axis(a: vec3<f32>) -> u32 {
+    return select(select(2u, 1u, a.y >= a.z), 0u, a.x >= a.y && a.x >= a.z);
+}
+fn lk_pane_pack(n: vec3<f32>) -> vec3<f32> {
+    let axis = lk_pane_axis(abs(n));
+    var q = n;
+    if (axis == 1u) { q = n.yzx; } else if (axis == 2u) { q = n.zxy; }
+    let fine = vec2<u32>((q.yz / abs(q.x) * (0.9965 * 0.5) + 0.5) * LK_PANE_TOP + 0.5);
+    let m = (1023.0 - 2.0 * f32((fine.x & 7u) * 8u + (fine.y & 7u))) / 1023.0;
+    let coarse = (vec2<f32>(fine & vec2<u32>(~7u)) + 4.0) / LK_PANE_TOP * 2.0 - 1.0;
+    q = vec3<f32>(select(-1.0, 1.0, q.x >= 0.0), coarse) * m;
+    if (axis == 1u) { q = q.zxy; } else if (axis == 2u) { q = q.yzx; }
+    return q * 0.5 + 0.5;
+}
+fn lk_pane_unpack(e: vec3<f32>) -> vec3<f32> {
+    let o = round(e * 1023.0) * 2.0 - 1023.0;
+    let axis = lk_pane_axis(abs(o));
+    var q = o;
+    if (axis == 1u) { q = o.yzx; } else if (axis == 2u) { q = o.zxy; }
+    let m = abs(q.x);
+    let bits = u32(clamp((1023.0 - m) * 0.5, 0.0, 63.0));
+    let coarse = floor((q.yz / m * 0.5 + 0.5) * LK_PANE_TOP / 8.0) * 8.0;
+    let t = ((coarse + vec2<f32>(f32(bits >> 3u), f32(bits & 7u))) / LK_PANE_TOP * 2.0 - 1.0) / 0.9965;
+    q = vec3<f32>(sign(q.x), t);
+    if (axis == 1u) { q = q.zxy; } else if (axis == 2u) { q = q.yzx; }
+    return normalize(q);
+}
+// sf:end
+
 fn lk_smooth(e0: f32, e1: f32, x: f32) -> f32 {
     let t = clamp((x - e0) / (e1 - e0), 0.0, 1.0);
     return t * t * (3.0 - 2.0 * t);

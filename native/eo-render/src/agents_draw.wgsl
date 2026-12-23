@@ -1225,9 +1225,7 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
             }
         }
 // sf:CAR_LAMP_MASTER+
-        if (lm_on && m.layer != -3 && m.layer != -4) {
-            em = lm_em;
-        }
+        em = select(em, lm_em, lm_on & (m.layer != -3) & (m.layer != -4));
         if ((m.flags & AG_M_HEAD) != 0u) {
             // (item 10) the light through the car's aged cover (its look is CM3's, `--car-wear`)
             em = em * ag_lm_cover(a);
@@ -1892,15 +1890,16 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     }
     // CAR_WEAR_SURFACE
 // sf:CAR_WHEEL_MASTER+
-    if (ag_cm7_bloom_guard) {
-        // (`--car-wheel-master`) the tyre's role back after CM3's age layer (above)
-        let role_bits = 15u << AG_ROLE_SHIFT;
-        g.m.flags = (g.m.flags & ~role_bits) | (AG_ROLE_TYRE << AG_ROLE_SHIFT);
-        ag_cm7_bloom_guard = false;
-    }
+    // (`--car-wheel-master`) the tyre's role back after CM3's age layer (above; a select, no
+    // branch: `ag_cp_settle`)
+    g.m.flags = select(g.m.flags, (g.m.flags & ~(15u << AG_ROLE_SHIFT)) | (AG_ROLE_TYRE << AG_ROLE_SHIFT), ag_cm7_bloom_guard);
+    ag_cm7_bloom_guard = false;
 // sf:end
     // CAR_DECALS_SURFACE
     // CAR_DAMAGE_SURFACE
+// sf:CAR_PAINT_DRAW+
+    ag_cp_settle(&g);
+// sf:end
     // (`--people-shading`) a person's skin, cloth and hair; compiled out without it.
     let is_person_model = ag_pipe_people() && ag_models[ag_agents[in.agent].model].model_class == AG_PERSON;
     let is_person = is_person_model && (g.m.flags & AG_M_ATLAS) != 0u; // (`AG_PIPE`)
@@ -1919,6 +1918,9 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
         let h_foot = max(in.world.y - ag_agents[in.agent].pos.y, 0.0);
         g.s.ao = g.s.ao * mix(0.58, 1.0, smoothstep(0.0, 0.22, h_foot));
     }
+// sf:CAR_DAY_GLASS+
+    let in_cabin = is_person_model && rail_agent.clip == AG_CABIN_CLIP; // (`--car-day-glass`) lit at the end
+// sf:end
     let person = SF_PEOPLE_SHADING && is_person;
     // GENERATED_SKIN_VISIBILITY
     if (person && person_class == PP_SKIN) {
@@ -2110,7 +2112,12 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
 // sf:end
                 let a_g = max(c.a, 0.05);
                 let live_add = (live_env * fv_v * g.s.ao) * (1.0 - fog_w) / a_g;
+// sf:CAR_DAY_GLASS-
                 c = vec4<f32>(mix(c.rgb, max(live_add + ff_g, c.rgb * 0.45), 0.55 * day_g), c.a);
+// sf:CAR_DAY_GLASS+
+                // (`--car-day-glass`) the open sky only where no ray said what the window mirrors
+                c = vec4<f32>(mix(c.rgb, max(live_add + ff_g, c.rgb * 0.45), ag_dg_sky(day_g)), c.a);
+// sf:end
             }
         } else if (!ag_is_lamp) {
             // Suppress stochastic `surfaces_ao` bounce fireflies at night (white cargo van in `06b`).
@@ -2133,12 +2140,17 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
         }
     }
 // sf:CAR_GLASS+
-    if (car_on && car.cg != 1.0) {
-        // (`--car-glass-master`) a window's reflection with its second face's, or the
-        // cabin's light through the glass (`ag_cg_pane`), the fog as it was; a pane gone, nothing
-        let ff = look.fog_color.xyz * ag_car_fog(in.world, g.m);
-        c = select(vec4<f32>(ff + (c.rgb - ff) * car.cg, c.a), vec4<f32>(0.0), car.cg < 0.0);
-    }
+    // (`--car-glass-master`) a window's reflection with its second face's, or the
+    // cabin's light through the glass (`ag_cg_pane`), the fog as it was; a pane gone, nothing
+    // (a select, no branch: `ag_cp_settle`)
+    let cg_fog = look.fog_color.xyz * ag_car_fog(in.world, g.m);
+// sf:CAR_DAY_GLASS+
+    let cg_direct = ag_dg_direct(g, c.rgb - cg_fog, (1.0 - ag_car_fog(in.world, g.m)) * select(vec3<f32>(1.0), AG_CF_CABIN, car.fx.y > 0.0));
+// sf:end
+// sf:CAR_GLASS+
+    c = select(c, select(vec4<f32>(cg_fog + (c.rgb - cg_fog) * car.cg, c.a), vec4<f32>(0.0), car.cg < 0.0), car_on & (car.cg != 1.0));
+// sf:CAR_DAY_GLASS+
+    c = vec4<f32>(c.rgb + cg_direct * ag_dg_sun, c.a); // (`--car-day-glass`) the sun where it reaches into the cabin
 // sf:end
     if (person) {
         c = vec4<f32>(c.rgb + pp_person(g, person_class), c.a);
@@ -2177,6 +2189,13 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
             }
         }
     }
+// sf:CAR_DAY_GLASS+
+    // (`--car-day-glass`) a driver or passenger sits in the cabin's light, come in by the front glass
+    let cabin_fog = look.fog_color.xyz * lk_fog_out;
+    let seat = ag_dg_cabin(true, 0.0, false, AG_CG_T_FRONT);
+    let seat_lit = c.rgb - cabin_fog;
+    c = select(c, vec4<f32>(cabin_fog + seat_lit * seat.x + ag_dg_direct(g, seat_lit, vec3<f32>(1.0 - lk_fog_out)) * seat.y, c.a), in_cabin);
+// sf:end
     return c;
 }
 
@@ -3312,6 +3331,42 @@ fn ag_wheel_finish(g: ptr<function, AgSurf>, a: AgAgent, local: vec3f, pivot: ve
     return k;
 }
 
+// sf:CAR_FLEET_FINISH+
+// ---- (`--car-fleet-finish`) The ordinary cars' paint as records an edit can change: which of them
+// have flakes under the lacquer, and one car's own finish (car-paint.json car/paint/fleet-flakes;
+// how strong the flakes are is AG_CAR_FLAKE_METAL).
+const AG_CAR_FLAKE_CARS: f32 = 0.5;
+const AG_CAR_FLAKE_LIGHT: f32 = 0.6;
+const AG_CAR_FLAKE_GREY: vec2<f32> = vec2<f32>(0.08, 0.6);
+const AG_CAR_FLAKE_BOUND: f32 = 1.0;
+const AG_CAR_CHOSEN: vec2<f32> = vec2<f32>(0.39, 0.46);
+
+// 1 for a car whose paint has flakes, by its own number `h`, its colour's lightness `pl` and
+// whether that is a grey: a mid grey has them, a light colour has none, any other by the share.
+// A share of 0 is no car at all and 1 every car, light colours and all.
+fn ag_fleet_flake(h: f32, pl: f32, grey: bool) -> f32 {
+    let mid_grey = grey & (pl > AG_CAR_FLAKE_GREY.x) & (pl < AG_CAR_FLAKE_GREY.y);
+    let drawn = select(select(0.0, 1.0, h < AG_CAR_FLAKE_CARS), 0.0, pl >= AG_CAR_FLAKE_LIGHT);
+    let flake = select(drawn, 1.0, mid_grey);
+    return select(select(flake, 0.0, AG_CAR_FLAKE_CARS <= 0.0), 1.0, AG_CAR_FLAKE_CARS >= 1.0);
+}
+
+// A car that carries a finish (1 to 4: metallic, gloss, pearl, satin; the top byte of its clip) but
+// whose paint is not bound to the master's records is drawn as if it were, in its own colour.
+fn ag_fleet_choice(g: ptr<function, AgSurf>, a: AgAgent) {
+    let code = a.clip >> 24u;
+    // (selects, no branch: `ag_cp_settle`)
+    let chosen = (ag_selected.params.w == 0.0) & ((ag_selected.flags & AG_M_PAINT) != 0u) & (code >= 1u) & (code <= 4u) & !lk_coupe_lacquer;
+    ag_paint_finish = select(ag_paint_finish, code, chosen);
+    ag_selected.params = select(ag_selected.params, vec4<f32>(AG_CAR_CHOSEN, ag_selected.params.z, -1.0), chosen);
+    (*g).m.params.w = select((*g).m.params.w, -1.0, chosen);
+    // the master's own coat (`ag_vehicle_instance`)
+    ag_controls.params = select(ag_controls.params, vec4<f32>(1.0, 1.0, 0.65, 0.12), chosen);
+    ag_controls.thin_absorption = select(ag_controls.thin_absorption, 0.38, chosen);
+    ag_controls.rough_flatten = select(ag_controls.rough_flatten, 1.0, chosen);
+}
+
+// sf:end
 // The surface and material of a car's fragment by its role, and the lacquer
 // (sky_coat) for look_light; what `ag_car_finish` needs after it.
 fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
@@ -3325,6 +3380,9 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
     if (md.model_class != AG_VEHICLE) {
         return k;
     }
+// sf:CAR_FLEET_FINISH+
+    ag_fleet_choice(g, a); // (`--car-fleet-finish`) a finish chosen for this one car
+// sf:end
     let base = ag_selected;
     let role = (base.flags >> AG_ROLE_SHIFT) & 15u;
     k.role = role;
@@ -3341,6 +3399,12 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
     let family = -base.params.w;
     let body_vinyl = family == 8. && base.rough_flatten < 0. && (a.clip >> 24u) != 0u;
     let custom_paint = (family == 1. && (base.flags & AG_M_PAINT) != 0u) || body_vinyl;
+// sf:CAR_FLEET_FINISH+
+    // (`--car-fleet-finish`) traffic whose paint is bound to the master's records
+    // (`--vehicle-materials`): the records' share of it keeps the flakes, the rest is a solid gloss
+    ag_paint_finish = select(ag_paint_finish, 2u, (base.params.w == -1.0) & ((base.flags & AG_M_PAINT) != 0u)
+        & ((a.clip >> 24u) == 0u) & (base.layer != -2) & (base.layer != -6) & !(h < AG_CAR_FLAKE_BOUND));
+// sf:end
     let finish = max(1u, ag_paint_finish);
     let age = select(smoothstep(0.25, 1.0, st_hash(hs + vec2<f32>(7.7, 2.1))), 0., coupe_paint);
     let hd = st_hash(hs + vec2<f32>(3.3, 1.7));
@@ -3529,6 +3593,15 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
         let inside = smoothstep(0.05, 0.25, -dot(normalize(in.normal), (*g).v)) * smoothstep(1.3, 1.6, arch);
         k.cg = mix(1.0, AG_CAR_CABIN_AO * ag_cg_cabin(ag_cg_frame(a.model), hs, local.z), inside);
     }
+// sf:CAR_DAY_GLASS+
+    // (`--car-day-glass`) the same for the shell's and trim's parts inside the cabin, whichever way
+    // they face, at every level of detail (eo-agents glass.rs `tag_cabin`)
+    if (paint || role == 0u || role == AG_ROLE_TRIM) {
+        let turned = smoothstep(0.05, 0.25, -dot(normalize(in.normal), (*g).v)) * smoothstep(1.3, 1.6, arch);
+        let lit = ag_dg_cabin(in.glass_pane == 8u, turned, paint, ag_cg_cabin(ag_cg_frame(a.model), hs, local.z));
+        k.cg = lit.x;
+        ag_dg_sun = lit.y;
+    }
 // sf:end
     if (paint) {
         // The base coat (flake in a binder) under the lacquer, at the environment's physical strength.
@@ -3540,12 +3613,16 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
         let pc = ag_unpack_srgb(a.color);
         let pl = dot(pc, vec3<f32>(0.2126, 0.7152, 0.0722));
         let grey = max(max(pc.r, pc.g), pc.b) - min(min(pc.r, pc.g), pc.b) < 0.25 * max(max(pc.r, pc.g), pc.b);
+// sf:CAR_FLEET_FINISH-
         var flake = select(0.0, 1.0, h < 0.5);
         if (grey && pl > 0.08 && pl < 0.6) {
             flake = 1.0;
         } else if (pl >= 0.6) {
             flake = 0.0;
         }
+// sf:CAR_FLEET_FINISH+
+        var flake = ag_fleet_flake(h, pl, grey);
+// sf:end
         if (muni) {
             flake = select(1.0, 0.0, muni_red); // (`--muni-livery`) a metallic silver, a solid red
         }
@@ -3620,7 +3697,8 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             k.far_rough = ag_car_aa(sky_coat_rough, AG_CAR_FAR_AA * d.dn);
         }
 // sf:CAR_PAINT_DRAW+
-        // (`--car-paint-master`) the base coat as pigment and flakes (the fleet's metallic
+        // (`--car-paint-master`) the base coat as pigment and flakes, under the layers to come
+        // (`ag_cp_settle` ends it after them; the fleet's metallic
         // share is AG_CAR_FLAKE_METAL x its flakes; a custom, coupe or livery finish's is its coverage)
         ag_cp_paint(g, &k, a, local, nb, d, select((*g).s.metal / AG_CAR_FLAKE_METAL, (*g).s.metal, (custom_paint && !muni) || coupe_paint || role == AG_ROLE_LIVERY));
 // sf:end
@@ -3794,17 +3872,16 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             // its roughness; the sidewall's own-compound letters and ribs (B and A,
             // car/tyre/rubber lettering_same_compound) read a little darker and rougher (0.85,
             // the old lettering roughness) than the moulded surface
-            if (cm7.part == 1u) {
-                let void_m = saturate(max(cm7.ink, (1.0 - cm7.height) * 0.5));
-                c = mix(c, AG_CAR_RUBBER, void_m * 0.6);
-                ro = mix(ro, 0.9, void_m * 0.4);
-                c = mix(c, AG_CM7_RUBBER_NEW, cm7.rib * 0.5);
-                ro = mix(ro, AG_CM7_RUBBER_ROUGH, cm7.rib * 0.5);
-            } else if (cm7.part == 2u) {
-                let ink = max(cm7.ink, cm7.rib);
-                c = mix(c, AG_CAR_RUBBER, ink * 0.35);
-                ro = mix(ro, 0.85, ink * 0.5);
-            }
+            // (each by its own weight, 0 off its part: no branch, `ag_cp_settle`)
+            let void_m = select(0.0, saturate(max(cm7.ink, (1.0 - cm7.height) * 0.5)), cm7.part == 1u);
+            let bar_m = select(0.0, cm7.rib, cm7.part == 1u);
+            let ink_m = select(0.0, max(cm7.ink, cm7.rib), cm7.part == 2u);
+            c = mix(c, AG_CAR_RUBBER, void_m * 0.6);
+            ro = mix(ro, 0.9, void_m * 0.4);
+            c = mix(c, AG_CM7_RUBBER_NEW, bar_m * 0.5);
+            ro = mix(ro, AG_CM7_RUBBER_ROUGH, bar_m * 0.5);
+            c = mix(c, AG_CAR_RUBBER, ink_m * 0.35);
+            ro = mix(ro, 0.85, ink_m * 0.5);
             if (base.layer != -2) {
                 // (`--car-wheel-master`) CM3's age layer (car_age.wgsl) blooms every tyre
                 // surface toward AG_WEAR_TYRE_BLOOM; the wheels' records own the sidewall's
@@ -3906,7 +3983,9 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
                 return k; // (`--car-split`) no material of this role in the pipeline's draws
             }
             // The cabin in its own shade; the screen dark in a parked car.
+// sf:CAR_DAY_GLASS-
             (*g).s.ao = (*g).s.ao * AG_CAR_CABIN_AO;
+// sf:end
             (*g).m.emissive = (*g).m.emissive * select(0.35, 0.0, parked);
             if (ag_car_finish_on()) {
                 // (`--car-finish`) matte dark plastics and cloth (no sun-lit
@@ -3926,6 +4005,11 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             // clear) behind it (`ag_shade` scales the lit colour); with `--car-finish` the
             // cabin's colour (`AG_CF_CABIN`) already holds float glass's light-through once
             k.cg = ag_cg_cabin(ag_cg_frame(a.model), hs, local.z) / select(1.0, dot(AG_CF_GLASS_T, vec3<f32>(0.2126, 0.7152, 0.0722)), k.fx.y > 0.0);
+// sf:CAR_DAY_GLASS+
+            // (`--car-day-glass`) and of all of it but the sun's, only what the windows leave open
+            let inside = ag_dg_cabin(true, 0.0, false, k.cg);
+            k.cg = inside.x;
+            ag_dg_sun = inside.y;
 // sf:end
         }
         case 8u: {
@@ -4613,17 +4697,21 @@ const AG_CP_GLINT_PX: f32 = 0.006;
 const AG_CP_GLINT_GAIN: f32 = 16.0;
 const AG_CP_PEEL_M: f32 = 0.004;
 const AG_CP_PEEL_SLOPE: f32 = 0.001;
+const AG_CP_BARE_F0: f32 = 0.04;
 
 // The paint's layers for look_light (`lk_cp_*`): `cov` the flakes' coverage of the
 // base coat (0 a solid colour, 1 a metallic), `local` the point in the body's frame,
 // `nb` its normal there. The sun's glints are the lobes' own (look_light), so
-// `ag_cf_light`'s are off (`fx.x`).
+// `ag_cf_light`'s are off (`fx.x`). The paint's metalness is spent on its flakes, so
+// `s.metal` holds the paint's share of the surface from here (1: all paint) until
+// `ag_cp_settle`: each layer over the paint (CM3's dirt and wear, CM9's stickers, CM11's
+// marks) already takes its own cover out of it.
 fn ag_cp_paint(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, a: AgAgent, local: vec3<f32>, nb: vec3<f32>, d: AgCarD, cov: f32) {
     let c = saturate(cov);
     let share = c * AG_CP_FLAKE_SHARE;
     lk_cp_on = true;
     lk_cp_flake = vec2<f32>(share / AG_CP_FLAKE_ALBEDO, 1.0 - share);
-    (*g).s.metal = 0.0;
+    (*g).s.metal = 1.0;
     (*g).s.rough = max((*g).s.rough, ag_car_aa(AG_CP_FLAKE_ROUGH, d.dn));
     lk_cp_spark = vec4<f32>(d.px, AG_CP_FLAKE_DENSITY * c, AG_CP_FLAKE_SLOPE, AG_CP_GLINT_PX);
     lk_cp_pos = local;
@@ -4634,15 +4722,35 @@ fn ag_cp_paint(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, a: AgAgent, lo
     // spans most of a wave (fading 35 % to 85 % of it), wider than the generic 2-3 px
     // pattern fade; past it the lacquer's wider lobe (ag_cf_paint) carries its mean.
     let keep = 1.0 - smoothstep(AG_CP_PEEL_M * 0.35, AG_CP_PEEL_M * 0.85, d.px);
-    if (keep > 0.0) {
-        // two value noises across the panel (st_noise's rms about its mean, 0.18 each)
-        let uv = select(local.xy, local.zy, abs(nb.x) > abs(nb.z));
-        let q = select(uv, local.xz, abs(nb.y) > max(abs(nb.x), abs(nb.z))) / AG_CP_PEEL_M;
-        let r = vec2<f32>(st_noise(q), st_noise(q + vec2<f32>(29.0, 6.0))) - 0.5;
-        let t = ag_rotate(a.rot, vec3<f32>(r.x, r.y, r.x - r.y));
-        lk_cp_peel = (t - (*g).n * dot(t, (*g).n)) * (AG_CP_PEEL_SLOPE / 0.25 * keep);
-    }
+    // two value noises across the panel (st_noise's rms about its mean, 0.18 each); no branch
+    // (`ag_cp_settle`)
+    let uv = select(local.xy, local.zy, abs(nb.x) > abs(nb.z));
+    let q = select(uv, local.xz, abs(nb.y) > max(abs(nb.x), abs(nb.z))) / AG_CP_PEEL_M;
+    let r = vec2<f32>(st_noise(q), st_noise(q + vec2<f32>(29.0, 6.0))) - 0.5;
+    let t = ag_rotate(a.rot, vec3<f32>(r.x, r.y, r.x - r.y));
+    lk_cp_peel = (t - (*g).n * dot(t, (*g).n)) * (AG_CP_PEEL_SLOPE / 0.25 * keep);
     (*k).fx.x = 0.0;
+}
+
+// After every layer over the paint, before the light: the flakes keep the paint's share
+// of the surface that is left, and what covers or replaces it (dust, film, vinyl, primer,
+// plastic, another car's paint) reflects off its own face, a dielectric's AG_CP_BARE_F0,
+// over its whole diffuse. A surface all paint is left as `ag_cp_paint` set it, to the bit.
+// Both sides are computed and selected: a branch few pixels take, deep in a shader this long,
+// loses values kept since its start (Apple's compiler; look_common.wgsl `lk_sky_sample_flat`).
+fn ag_cp_settle(g: ptr<function, AgSurf>) {
+    if (!(AG_FAM_PAINT || ag_fam_role(AG_ROLE_LIVERY))) {
+        return; // (`--car-split`: a constant)
+    }
+    let left = select(1.0, saturate((*g).s.metal), lk_cp_on);
+    let part = left < 1.0;
+    (*g).s.metal = select((*g).s.metal, 0.0, lk_cp_on);
+    lk_cp_flake = select(lk_cp_flake, vec2<f32>(lk_cp_flake.x * left, 1.0 - (1.0 - lk_cp_flake.y) * left), part);
+    lk_cp_spark.y = lk_cp_spark.y * left;
+    lk_cp_bare = AG_CP_BARE_F0 * (1.0 - left);
+    // the flakes' part of the base's F0: what the glints scale
+    let y = dot((*g).s.albedo, vec3<f32>(0.2126, 0.7152, 0.0722)) * lk_cp_flake.x;
+    lk_cp_part = y / max(y + lk_cp_bare, 1e-6);
 }
 // sf:end
 
@@ -4684,13 +4792,11 @@ fn ag_cg_frame(model: u32) -> vec4<f32> {
 // by its share (not on a bus), else clear. `hs`: the car's own numbers (`ag_car_prepare`).
 fn ag_cg_behind(fr: vec4<f32>, hs: vec2<f32>) -> f32 {
     let mpv = fr.y > AG_CG_MPV_TOP && fr.y <= AG_CG_BUS_TOP;
-    if (mpv && st_hash(hs + vec2<f32>(23.1, 7.9)) < AG_CG_PRIVACY_SHARE) {
-        return mix(AG_CG_T_PRIVACY.x, AG_CG_T_PRIVACY.y, st_hash(hs + vec2<f32>(17.3, 2.9)));
-    }
-    if (fr.y <= AG_CG_BUS_TOP && st_hash(hs + vec2<f32>(5.7, 31.3)) < AG_CG_FILM_SHARE) {
-        return AG_CG_T_FILM;
-    }
-    return AG_CG_T_REAR;
+    // (selects, no branch: `ag_cp_settle`)
+    let private_glass = mpv & (st_hash(hs + vec2<f32>(23.1, 7.9)) < AG_CG_PRIVACY_SHARE);
+    let filmed = (fr.y <= AG_CG_BUS_TOP) & (st_hash(hs + vec2<f32>(5.7, 31.3)) < AG_CG_FILM_SHARE);
+    let film = select(AG_CG_T_REAR, AG_CG_T_FILM, filmed);
+    return select(film, mix(AG_CG_T_PRIVACY.x, AG_CG_T_PRIVACY.y, st_hash(hs + vec2<f32>(17.3, 2.9))), private_glass);
 }
 
 // The light-through of the glass the cabin's light comes in by at `z` along the body: the
@@ -4724,13 +4830,20 @@ fn ag_cg_pane(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, in: AgOut, a: A
     let nout = select(-nraw, nraw, dot(nraw, local - vec3<f32>(0.0, md.center.y, md.center.z)) >= 0.0);
     var side = abs(nout.x) > AG_CG_SIDE_NX;
     var front = select(nout.z > 0.0, local.z >= fr.x, side);
-    if (in.glass_pane >= 1u && in.glass_pane <= 4u) {
-        // (`--car-glass-master`) the pane's class from the body's glass components: every
-        // fragment of a wrapped edge, quarter pane or stretched driver's window stays in it.
-        let pane = in.glass_pane - 1u;
-        side = pane == 1u || pane == 2u;
-        front = pane == 0u || pane == 1u;
-    }
+    // (`--car-glass-master`) the pane's class (1 to 4) from the body's glass components: every
+    // fragment of a wrapped edge, quarter pane or stretched driver's window stays in it.
+    let classed = (in.glass_pane >= 1u) & (in.glass_pane <= 4u);
+    side = select(side, (in.glass_pane == 2u) | (in.glass_pane == 3u), classed);
+    front = select(front, in.glass_pane <= 2u, classed);
+// sf:CAR_DAY_GLASS+
+    // (`--car-day-glass`) 9 to 12: the same classes on a level that draws one face a pane where
+    // the body's finest level draws two (eo-agents glass.rs `ONE_FACE`)
+    let one_face = in.glass_pane > 8u;
+    let pane_class = in.glass_pane & 7u;
+    side = select(side, (pane_class == 2u) | (pane_class == 3u), one_face);
+    front = select(front, pane_class <= 2u, one_face);
+// sf:end
+// sf:CAR_GLASS+
     let screen = front && !side;
     let t0 = select(ag_cg_behind(fr, hs), select(AG_CG_T_FRONT, AG_CG_T_WINDSCREEN, screen), front);
     let nv = saturate(dot((*g).n, (*g).v));
@@ -4740,28 +4853,124 @@ fn ag_cg_pane(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, in: AgOut, a: A
     let ct = sqrt(max(1.0 - (1.0 - nv * nv) / (AG_CG_N * AG_CG_N), 1e-4));
     let tv = pow(ti, 1.0 / ct);
     let near = dot(in.normal, (*g).v) >= 0.0;
-    var absorb = 1.0 - (1.0 - fv) * tv;
-    var cg = 1.0 + (1.0 - fv) * tv * (1.0 - fv) * tv;
-    if (fr.z > 0.5) {
-        absorb = select(0.0, 1.0 - tv, near);
-        cg = select((1.0 - fv) * tv, 1.0, near);
-        (*k).fx.z = select(0.0, (*k).fx.z, near);
-    }
+    // (selects, no branch: `ag_cp_settle`)
+    let faces2 = fr.z > 0.5;
+    let absorb = select(1.0 - (1.0 - fv) * tv, select(0.0, 1.0 - tv, near), faces2);
+    let cg = select(1.0 + (1.0 - fv) * tv * (1.0 - fv) * tv, select((1.0 - fv) * tv, 1.0, near), faces2);
+    (*k).fx.z = select((*k).fx.z, 0.0, faces2 & !near);
     // the days since the wash (a plain per-car draw until CM3's wear layer gives each car its own)
     let days = -AG_CG_WASH_DAYS * log(max(1.0 - st_hash(hs + vec2<f32>(41.3, 13.7)), 1e-4));
-    if (fr.z < 0.5 || near) {
-        let film = AG_CG_FILM_ROUGH * (1.0 - exp(-days / AG_CG_FILM_DAYS));
-        sky_coat_rough = sqrt(sky_coat_rough * sky_coat_rough + film * film);
-        (*k).far_rough = sqrt((*k).far_rough * (*k).far_rough + film * film);
-        (*k).fx.z = (*k).fx.z + AG_CG_SPOT_HAZE * (1.0 - exp(-days / AG_CG_SPOT_DAYS));
-    }
+    let facing = (fr.z < 0.5) | near;
+    let film = AG_CG_FILM_ROUGH * (1.0 - exp(-days / AG_CG_FILM_DAYS));
+    sky_coat_rough = select(sky_coat_rough, sqrt(sky_coat_rough * sky_coat_rough + film * film), facing);
+    (*k).far_rough = select((*k).far_rough, sqrt((*k).far_rough * (*k).far_rough + film * film), facing);
+    (*k).fx.z = (*k).fx.z + select(0.0, AG_CG_SPOT_HAZE * (1.0 - exp(-days / AG_CG_SPOT_DAYS)), facing);
     let dmg = ag_cg_damage(a, local, screen);
-    if (dmg.x > 0.0) {
-        sky_coat_rough = max(sky_coat_rough, dmg.x);
-        (*g).s.rough = max((*g).s.rough, dmg.x);
-    }
+    sky_coat_rough = max(sky_coat_rough, dmg.x); // (0 whole: as it was)
+    (*g).s.rough = max((*g).s.rough, dmg.x);
     (*g).m.thin_absorption = absorb;
     (*k).cg = select(cg, -1.0, dmg.y > 0.5);
+// sf:CAR_DAY_GLASS+
+    // (`--car-day-glass`) both faces' reflection and the light-through exactly, so clear glass
+    // mirrors more than tinted: `look_light` draws a face as Schlick's `fv` over (1 - fv)(1 -
+    // absorption), so each is written as its ratio to that. Of two drawn faces the far one is
+    // seen through the near.
+    let whole = !faces2 | one_face;
+    let o = ag_dg_optics(t0, nv);
+    let through = o.z / ((1.0 - fv) * select(1.0 - fv, 1.0, whole));
+    (*g).m.thin_absorption = select(max(1.0 - through, 0.0), 0.0, !whole & !near);
+    let mirrored = select(select(o.y * (1.0 - fv) / (fv * o.z), o.x / fv, near), (o.x + o.y) / fv, whole);
+    (*k).cg = select(mirrored, -1.0, dmg.y > 0.5);
+// sf:end
+// sf:CAR_GLASS+
+}
+
+// sf:end
+// sf:CAR_DAY_GLASS+
+// ---- (`--car-day-glass`) The windows by day. A cabin is lit only by what comes in through its
+// glass, and is seen through the glass again: that is why a car's windows look dark, not black
+// glass. Its surfaces see this share of the street and sky (car-glass.json car-glass/cabin/light),
+// each part of it through a pane, and look the same at every level of detail.
+const AG_CG_OPEN_SHARE: f32 = 0.23;
+
+// How much of a window's daylight open-sky mix (`ag_shade_all`) is left: 1 where no ray was
+// traced for this pixel or it met nothing, 0 where its colour is what the ray saw
+// (agents_rt_glass.wgsl `ag_rt_pane`).
+var<private> ag_dg_open: f32 = 1.0;
+
+// The share of the sun's own light, and of a part's own glow, that a surface in a cabin gets back
+// after its light was scaled (`ag_dg_cabin` y): the sun's shadow already says where it reaches in.
+var<private> ag_dg_sun: f32 = 0.0;
+
+// The light on a part of a car by a window, for `t` the light-through of the glass there: x what
+// all of its light is scaled by, y the share `ag_dg_direct` adds back. Sky, street and lamps alike
+// reach a cabin only through the share of its view the windows leave open (the lamps' light has no
+// roof in its way otherwise), so nothing here knows whether it is day, night or a garage.
+// `marked`: inside the cabin. The back of an outer panel (`turned`) is lit by its street side's
+// normal, and lacquer (`lacquered`) mirrors a sky no shadow holds back: neither gets the sun back.
+fn ag_dg_cabin(marked: bool, turned: f32, lacquered: bool, t: f32) -> vec2<f32> {
+    let part = select(0.0, 1.0, marked);
+    let shell = max(turned, select(0.0, part, lacquered));
+    return vec2<f32>(mix(1.0, AG_CG_OPEN_SHARE * t, max(part, shell)), (1.0 - AG_CG_OPEN_SHARE) * t * part * (1.0 - shell));
+}
+
+// The sun's own light on a surface after `look_light` (its shadow as found there), and the
+// surface's own glow, of `lit`, all of its light; `kept` what is left of both on the way out.
+fn ag_dg_direct(g: AgSurf, lit: vec3<f32>, kept: vec3<f32>) -> vec3<f32> {
+    let sun = g.s.albedo * (1.0 - g.s.metal) / LK_PI * look.key.xyz * (lk_key_vis * max(dot(g.s.n, look.key_dir.xyz), 0.0));
+    return min((sun + g.m.emissive.rgb) * kept, max(lit, vec3<f32>(0.0)));
+}
+
+// How much of the open sky the daylight glass still mixes in, for `day` the day's share.
+fn ag_dg_sky(day: f32) -> f32 {
+    return 0.55 * day * ag_dg_open;
+}
+
+// A pane that passes `t0` head-on, seen at cosine `nv`: x its first face's reflection, y its
+// second's through the glass both ways, with what bounces between them, z the light it passes;
+// Fresnel's own equations for the two polarisations, their mean (eo-agents glass.rs `pane`).
+fn ag_dg_optics(t0: f32, nv_in: f32) -> vec3<f32> {
+    let nv = max(nv_in, 0.02);
+    let f0 = (AG_CG_N - 1.0) * (AG_CG_N - 1.0) / ((AG_CG_N + 1.0) * (AG_CG_N + 1.0));
+    let ct = sqrt(max(1.0 - (1.0 - nv * nv) / (AG_CG_N * AG_CG_N), 1e-4));
+    let t = pow(min(t0 / ((1.0 - f0) * (1.0 - f0)), 1.0), 1.0 / ct);
+    let r = vec2<f32>((nv - AG_CG_N * ct) / (nv + AG_CG_N * ct), (AG_CG_N * nv - ct) / (AG_CG_N * nv + ct));
+    let f = r * r;
+    let once = (1.0 - f) * (1.0 - f) / (1.0 - f * f * (t * t));
+    return vec3<f32>(0.5 * (f.x + f.y), 0.5 * dot(once, f) * t * t, 0.5 * (once.x + once.y) * t);
+}
+
+// (`--car-day-glass`) A car or its driver in a tunnel, before `ag_shade_bore_all` lights it (by the
+// bore's lamps and the portal's daylight; the cars' own materials are not drawn there): a window
+// passes and mirrors as in the street. Returns what the light is scaled by: the cabin's, through
+// its windows; a window's mirror over its blend; else 1.
+fn ag_dg_bore(g: ptr<function, AgSurf>, in: AgOut) -> f32 {
+    let a = ag_agents[in.agent];
+    let kind = ag_models[a.model].model_class;
+    let car = ag_car_on() & (kind == AG_VEHICLE);
+    let role = ((*g).m.flags >> AG_ROLE_SHIFT) & 15u;
+    let fr = ag_cg_frame(a.model);
+    let hs = vec2<f32>(f32(a.color & 0xfffu), f32(a.model) + f32((a.color >> 12u) & 0xfffu) * 0.37); // (`ag_car_prepare`'s)
+    let away = dot(normalize(in.normal), (*g).v) < 0.0;
+    // the pane, one face for both: of two drawn faces the far one draws nothing
+    let pane = in.glass_pane & 7u;
+    let t0 = select(ag_cg_behind(fr, hs), select(AG_CG_T_FRONT, AG_CG_T_WINDSCREEN, pane == 1u), (pane == 1u) | (pane == 2u));
+    let nv = saturate(dot((*g).n, (*g).v));
+    let o = ag_dg_optics(t0, nv);
+    let window = car & ((role == AG_ROLE_GLASS) | (role == AG_ROLE_GLASS_TINT));
+    let hidden = (fr.z > 0.5) & (in.glass_pane <= 8u) & away;
+    let alpha = select(max(1.0 - o.z, 0.02), 0.0, hidden);
+    (*g).s.albedo = select((*g).s.albedo, vec3<f32>(0.0), window);
+    (*g).s.metal = select((*g).s.metal, 0.0, window);
+    (*g).s.alpha = select((*g).s.alpha, alpha, window);
+    let mirrored = select((o.x + o.y) / (glass_schlick(0.04, nv, 5.0) * max(alpha, 0.02)), 0.0, hidden);
+    // the cabin and the shell's inside
+    let paint = ((*g).m.flags & AG_M_PAINT) != 0u;
+    let interior = role == AG_ROLE_INTERIOR;
+    let shell = paint | (role == AG_ROLE_LIVERY) | (role == 0u) | (role == AG_ROLE_TRIM);
+    let inside = ag_dg_cabin(interior | (shell & (in.glass_pane == 8u)), 0.0, false, ag_cg_cabin(fr, hs, in.local.z)).x;
+    let seated = (kind == AG_PERSON) & (a.clip == AG_CABIN_CLIP);
+    return select(select(select(1.0, inside, car), AG_CG_OPEN_SHARE * AG_CG_T_FRONT, seated), mirrored, window);
 }
 
 // sf:end
@@ -4881,7 +5090,13 @@ fn ag_shade_bore_all(in: AgOut) -> vec4<f32> {
     }
 // sf:end
     let d = f32(ag_agents[in.agent].flags >> AG_BORE_DEPTH_SHIFT) / AG_BORE_DEPTH_QUANT;
+// sf:CAR_DAY_GLASS-
     let c = sx_bore_light_at(g.s, g.m, g.v, in.world, 0u, d);
+// sf:CAR_DAY_GLASS+
+    let through = ag_dg_bore(&g, in); // (`--car-day-glass`) a cabin and its windows, by the bore's own light
+    let bore_lit = sx_bore_light_at(g.s, g.m, g.v, in.world, 0u, d);
+    let c = vec4<f32>(bore_lit.rgb * through, bore_lit.a);
+// sf:end
 // sf:BORE_PROBE+
     let channel = i32(round(look.ao_params.z));
     if (channel == 22) { return vec4f(c.rgb + vec3f(0., 0., lk_luma(g.m.emissive.rgb)), c.a); }

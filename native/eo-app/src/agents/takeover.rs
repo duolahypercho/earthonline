@@ -301,6 +301,7 @@ mod tests {
             max: Vec3::new(1.2, 3.0, 6.0),
             wheels: [[0.0; 2]; 4],
             wheel_radius: 0.45,
+            cabin: None,
         });
         let car = GpuAgent {
             rot: Quat::IDENTITY.to_array(),

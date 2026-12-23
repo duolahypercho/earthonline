@@ -754,6 +754,7 @@ impl Counts {
     /// and fix every list's bound for this frame. `step`: what changed since
     /// the last frame (the motion-aware bounds; None: unknown, no such bounds).
     pub fn begin_frame(&self, step: Option<ViewStep>) {
+        crate::icb_draws::frame(); // (`--icb-draws`) its lab toggle
         let mut guard = self.state.lock().unwrap();
         let st = &mut *guard;
         st.step = step;

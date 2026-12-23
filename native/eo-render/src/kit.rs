@@ -2532,6 +2532,9 @@ pub struct KitRuntime {
     rx: Receiver<WorkerPack>,
     cluster_config: Arc<std::sync::OnceLock<crate::cluster_geometry::KitConfig>>,
     cluster_pending: HashMap<(u32, u8), crate::cluster_draw::kit::Upload>,
+    /// (`--city-clusters`) the worker's clusters of the pack `make_job` is staging, then by pack with their objects
+    city_staged: Vec<crate::city_clusters::Range>,
+    city_pending: HashMap<(u32, u8), Vec<crate::city_clusters::Placed>>,
     stop: Arc<AtomicBool>,
     in_flight: Arc<AtomicUsize>,
     threads: Vec<std::thread::JoinHandle<()>>,
@@ -2583,6 +2586,8 @@ pub struct KitRuntime {
     pub door_generation: u64,
     /// the cook's context once the planner's city is there (`kit_city`).
     ctx_slot: Arc<Mutex<Option<Arc<CookContext>>>>,
+    /// The walls' rows an edit of `wall/weather` changes (wall_settings.rs).
+    walls: crate::wall_settings::WallRows,
 }
 
 // Hash iteration otherwise changes which equally ranked tile enters a
@@ -3256,6 +3261,8 @@ impl KitRuntime {
             rx,
             cluster_config,
             cluster_pending: HashMap::new(),
+            city_staged: Vec::new(),
+            city_pending: HashMap::new(),
             stop,
             in_flight,
             threads: handles,
@@ -3278,6 +3285,7 @@ impl KitRuntime {
             doors_pending: HashMap::new(),
             door_generation: 0,
             ctx_slot: ctx_slot.clone(),
+            walls: Default::default(),
             wanted_scratch: HashSet::new(),
             gone_scratch: HashSet::new(),
             evict_zeros: vec![],
@@ -3561,6 +3569,7 @@ impl KitRuntime {
             }
             match ranges {
                 Some(alloc) => {
+                    self.city_staged = std::mem::take(&mut candidates.city);
                     let job = match self.make_job(&mut a, source_vertices, alloc, renderer.rt_scene()) {
                         Ok(job) => job,
                         Err(e) => {
@@ -3670,6 +3679,7 @@ impl KitRuntime {
         self.omitted_pending.remove(&key);
         self.rt_pending.remove(&key);
         self.cluster_pending.remove(&key);
+        self.city_pending.remove(&key);
         if key.1 == RUNG_NEAR {
             self.rooms_pending.remove(&key.0);
             self.doors_pending.remove(&key.0);
@@ -3863,12 +3873,17 @@ impl KitRuntime {
         let osize = std::mem::size_of::<GpuObject>() as u64;
         // the buildings' appearance, one contiguous write over the tile's groups.
         let gs: Vec<u32> = pack.buildings.iter().map(|b| self.set.building_group[b.building as usize]).collect();
+        let ranges = std::mem::take(&mut self.city_staged);
+        if !ranges.is_empty() {
+            self.city_pending.insert((pack.tile, pack.rung), crate::city_clusters::place(ranges, &objects, ar.index_base + i, ar.object_base + o));
+        }
         let mut finals = vec![Write { target: Target::Object, offset: (ar.object_base + o) as u64 * osize, data: Data::Objects(objects) }];
         if let (Some(&g0), Some(&g1)) = (gs.iter().min(), gs.iter().max()) {
             let mut ages = vec![[0f32, 0.0, 0.0, (512 * 1024 + 512) as f32]; (g1 - g0 + 1) as usize];
             for (b, g) in pack.buildings.iter().zip(&gs) {
                 ages[(g - g0) as usize] = b.age;
             }
+            self.walls.uploads(pack.tile, g0, &ages, gs.iter().copied().zip(pack.buildings.iter().map(|b| b.building)));
             finals.push(Write { target: Target::Age, offset: g0 as u64 * 16, data: Data::Bytes(bytemuck::cast_slice(&ages).to_vec()) });
         }
         Ok(Job::new(
@@ -3918,6 +3933,9 @@ impl KitRuntime {
         renderer.rt_remove(crate::rt_scene::RtKey::Kit(key.0, key.1)); // (`--rt-gi`) out of the traced set this frame
         if let Some(c) = &renderer.cluster_draw {
             c.remove_kit_range(queue, self.arena.object_base + a.object, a.objects);
+        }
+        if let Some(c) = renderer.city_clusters() {
+            c.release(queue, self.arena.object_base + a.object, a.objects);
         }
         if key.1 == RUNG_NEAR {
             self.rooms_pending.remove(&key.0);
@@ -3989,6 +4007,7 @@ impl KitRuntime {
     /// Mark the packs whose upload finished this frame resident (their
     /// objects were written by the job; their groups are written here).
     pub fn after_pump(&mut self, renderer: &crate::Renderer, queue: &wgpu::Queue, done: &[u64]) {
+        let mut landed = vec![];
         for &tag in done {
             if tag & TAG_KIT == 0 {
                 continue;
@@ -4005,6 +4024,10 @@ impl KitRuntime {
                 && let Some(c) = &renderer.cluster_draw
             {
                 c.offer_upload(key.0, self.arena.object_base + a.object, a.objects, candidates);
+            }
+            if let Some(c) = renderer.city_clusters() {
+                let placed = self.city_pending.remove(&key).unwrap_or_default();
+                c.set(queue, self.arena.object_base + a.object, a.objects, self.set.palette_base, &placed);
             }
             if key.1 == RUNG_NEAR {
                 if let Some(spans) = self.doors_pending.remove(&key.0) {
@@ -4023,7 +4046,11 @@ impl KitRuntime {
             self.write_groups(renderer, queue, key.0);
             self.account(a, true, key.1);
             self.stats.packs_uploaded += 1;
+            landed.push(key.0);
         }
+        let mut walls = std::mem::take(&mut self.walls);
+        walls.update(&landed, || self.kit_city(), |row, rows| renderer.write(queue, Target::Age, row as u64 * 16, bytemuck::cast_slice(rows)));
+        self.walls = walls;
     }
 
     /// Reset the per-frame group byte count (call before `update`).

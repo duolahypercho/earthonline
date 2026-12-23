@@ -177,6 +177,7 @@ pub fn source_hash() -> &'static str {
         if measured {
             sha.update(b"measured-leaves-v1");
             sha.update(include_bytes!("survey_models/foliage/canopy/measured.rs"));
+            sha.update(include_bytes!("survey_models/foliage/canopy/measured_table.rs"));
         }
         stem::hash(&mut sha);
         sha.update(include_bytes!("survey_models.rs"));

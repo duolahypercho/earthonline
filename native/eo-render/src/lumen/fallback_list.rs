@@ -1,6 +1,7 @@
 //! The split integrate pass of `--lumen-fallback-list`: the usual dispatch
 //! lists refused receivers, an indirect one integrates them.
 use super::adaptive::{self, Adaptive};
+use super::probe_share;
 use super::speed::{self, Experiment};
 use super::waves::{FallbackTargets, FallbackWaves, Shared};
 use crate::rt_scene::RtScene;
@@ -20,6 +21,8 @@ pub(crate) struct FallbackList {
     waves: Option<(FallbackWaves, wgpu::Device)>,
     /// (`--lumen-adaptive-probes`) between the listing pass and the fallback.
     pub adaptive: Option<Adaptive>,
+    /// (`--lumen-probe-share`) in place of the one-kernel listing pass.
+    share: Option<(Experiment, wgpu::ComputePipeline)>,
     /// The last count read back, plus one. Zero until the first arrives.
     seen: Arc<AtomicU64>,
     reads: AtomicU64,
@@ -84,7 +87,12 @@ impl FallbackList {
             shared.pipeline(d, &layouts[i], ["lumen-list-split", "lumen-list-one-kernel"][i], entry, source)
         });
         let waves = crate::rt_waves::build().then(|| (FallbackWaves::new(d, &shared, outputs, source), d.clone()));
-        Self { experiment, layouts, pipelines, waves, adaptive: None, seen: Default::default(), reads: Default::default() }
+        let sharing = Experiment::probe_share();
+        let share = sharing.build().then(|| {
+            let layout = shared.pipeline_layout(d, &layouts[0], "lumen-list-share");
+            (sharing, probe_share::pipeline(d, &layout, &probe_share::source(&sources[0].1)))
+        });
+        Self { experiment, layouts, pipelines, waves, adaptive: None, share, seen: Default::default(), reads: Default::default() }
     }
 
     /// Room for every one of `receivers`, or None where the worst case needs
@@ -136,6 +144,14 @@ impl FallbackList {
         })
     }
 
+    /// The one-kernel listing pass of this frame.
+    fn listing(&self) -> &wgpu::ComputePipeline {
+        match &self.share {
+            Some((e, pipeline)) if e.active() => pipeline,
+            _ => &self.pipelines[0],
+        }
+    }
+
     /// The waves' buffers when this frame runs them, made at the first such
     /// frame. None with the toggle off, or where the device cannot hold them.
     fn waves<'t>(&self, t: &'t Targets) -> Option<(&FallbackWaves, &'t FallbackTargets)> {
@@ -178,14 +194,14 @@ impl FallbackList {
         if let Some((a, targets, form)) = self.adaptive(t) {
             let grid = (t.full.0.div_ceil(16), t.full.1.div_ceil(16));
             if let Some((waves, fallback)) = self.waves(t) {
-                waves.list(pass, &form.bind[parity][0], groups);
-                a.dispatch(pass, targets, form, parity, true, grid);
+                waves.list(pass, &form.bind[parity][0], fallback.wide(), groups);
+                a.dispatch(pass, targets, form, parity, true, fallback.wide(), grid);
                 waves.run(pass, fallback, parity);
             } else {
-                pass.set_pipeline(&self.pipelines[0]);
+                pass.set_pipeline(self.listing());
                 pass.set_bind_group(2, &form.bind[parity][0], &[]);
                 pass.dispatch_workgroups(groups.0, groups.1, 1);
-                a.dispatch(pass, targets, form, parity, false, grid);
+                a.dispatch(pass, targets, form, parity, false, false, grid);
                 pass.set_pipeline(&self.pipelines[1]);
                 pass.set_bind_group(2, &t.bind[parity][1], &[]);
                 pass.dispatch_workgroups_indirect(&t.groups, 0);
@@ -196,7 +212,7 @@ impl FallbackList {
             waves.dispatch(pass, targets, parity, groups);
             return;
         }
-        pass.set_pipeline(&self.pipelines[0]);
+        pass.set_pipeline(self.listing());
         pass.set_bind_group(2, &t.bind[parity][0], &[]);
         pass.dispatch_workgroups(groups.0, groups.1, 1);
         pass.set_pipeline(&self.pipelines[1]);

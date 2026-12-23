@@ -75,6 +75,7 @@ const AG_WEAR_COAT_TOPS: vec2<f32> = vec2<f32>(0.0, 1.0);
 const AG_WEAR_CHALK_SOFT: f32 = 0.15;
 const AG_WEAR_CHALK_MIP: f32 = 6.0;
 const AG_WEAR_CHALK_CONTRAST: f32 = 2.214;
+const AG_WEAR_METALLIC_FROM: f32 = 0.1;
 const AG_WEAR_CHALK_TINT: vec3<f32> = vec3<f32>(0.75, 0.63, 0.49);
 const AG_WEAR_CHALK_EDGE: f32 = 1.0;
 const AG_WEAR_CHALK_SCREEN: f32 = 0.12;
@@ -196,13 +197,8 @@ fn ag_wear_state(a: AgAgent) -> AgWearState {
 fn ag_age_coat(st: AgWearState, lin: vec3<f32>, metallic: bool) -> f32 {
     let hd = ag_age_header();
     let y = dot(lin, vec3<f32>(0.2126, 0.7152, 0.0722));
-    if (y < hd.x) {
-        return st.coat.x;
-    }
-    if (metallic && (y > hd.y || lin.b > max(lin.r, lin.g))) {
-        return st.coat.y;
-    }
-    return st.coat.z;
+    let light = metallic & ((y > hd.y) | (lin.b > max(lin.r, lin.g)));
+    return select(select(st.coat.z, st.coat.y, light), st.coat.x, y < hd.x);
 }
 
 // A role vector's weight for slot `slot` (0 paint, 1-14 the roles, 15 unpainted body).
@@ -298,10 +294,7 @@ fn ag_age_spray(p: vec3<f32>, w: vec4<f32>, behind: vec2<f32>, wr: f32) -> f32 {
 // A marked tell's share `c` of its channel `v` (each mark holds its rank, 0 between them),
 // edge `soft`.
 fn ag_age_mark(v: f32, c: f32, soft: f32) -> f32 {
-    if (c <= 0.0) {
-        return 0.0;
-    }
-    return smoothstep(1.0 - c - soft, 1.0 - c + soft, v) * step(1e-4, v);
+    return select(smoothstep(1.0 - c - soft, 1.0 - c + soft, v) * step(1e-4, v), 0.0, c <= 0.0);
 }
 
 // `c` screened with `tint` by `f` (a lighter, greyer film over it).
@@ -378,14 +371,12 @@ fn ag_age_surface(g: ptr<function, AgSurf>, in: AgOut, a: AgAgent, cm8: AgWear) 
     let fade = select(select(st.lv2.x, st.lv2.y, role == AG_ROLE_LENS), st.lv2.z, role == AG_ROLE_TYRE) * ag_wear_role(AG_WEAR_ROLE_SUN_FADE_V, slot);
     let faded = select(select(AG_WEAR_TRIM_FADED, AG_WEAR_LENS_YELLOW, role == AG_ROLE_LENS), AG_WEAR_TYRE_BLOOM, role == AG_ROLE_TYRE);
     s.albedo = mix(s.albedo, faded, fade * AG_WEAR_FADE_SHARE);
-    if (role == AG_ROLE_LENS) {
-        s.rough = mix(s.rough, AG_WEAR_LENS_ROUGH.x, fade * AG_WEAR_LENS_ROUGH.y);
-    }
+    s.rough = select(s.rough, mix(s.rough, AG_WEAR_LENS_ROUGH.x, fade * AG_WEAR_LENS_ROUGH.y), role == AG_ROLE_LENS);
 
     // failed clear coat on the sun-facing tops (the paint's class from the car's paint code):
     // one broad region read from a coarse mip, soft-edged, all of it chalked; the base coat
     // bared only in a ragged band along its edge (the finer mip), by the peel share
-    let coat_c = ag_age_coat(st, ag_unpack_srgb(a.color), s.metal > 0.1) * (AG_WEAR_COAT_TOPS.x + AG_WEAR_COAT_TOPS.y * top) * ag_wear_role(AG_WEAR_ROLE_CLEARCOAT_V, slot);
+    let coat_c = ag_age_coat(st, ag_unpack_srgb(a.color), s.metal /* CAR_PAINT_FLAKES */ > AG_WEAR_METALLIC_FROM) * (AG_WEAR_COAT_TOPS.x + AG_WEAR_COAT_TOPS.y * top) * ag_wear_role(AG_WEAR_ROLE_CLEARCOAT_V, slot);
     // the coarse region's edge gains the finer mip's deviation from the coarse mip, so it
     // breaks into the scan's grain instead of the mip's bilinear cells
     let rv = saturate(0.5 + (region_v - 0.5) * AG_WEAR_CHALK_CONTRAST + (peel_v - region_v) * AG_WEAR_CHALK_EDGE * fine);
@@ -503,31 +494,19 @@ fn ag_age_surface(g: ptr<function, AgSurf>, in: AgOut, a: AgAgent, cm8: AgWear) 
     // swirl glints: the direction channels (marks B, A as cos 2t, sin 2t) tilt the coat's
     // normal across each scratch, so its highlight glints along the scratch round the sun
     let sw_glint = sw_sel * fine;
-    if (textured && sw_glint > 0.0 && length(swirl2) > 0.0) {
-        let dir2 = swirl2 / length(swirl2);
-        let hv2 = vec2<f32>(1.0 + dir2.x, dir2.y);
-        let hl = length(hv2);
-        var t2 = vec2<f32>(0.0, 1.0);
-        if (hl > 1e-4) {
-            t2 = hv2 / hl;
-        }
-        var tl = vec3<f32>(0.0);
-        if (w.x >= w.y && w.x >= w.z) {
-            tl = vec3<f32>(0.0, t2.y, t2.x);
-        } else if (w.y >= w.z) {
-            tl = vec3<f32>(t2.x, 0.0, t2.y);
-        } else {
-            tl = vec3<f32>(t2.x, t2.y, 0.0);
-        }
-        let tw = ag_rotate(a.rot, tl);
-        let nrm = normalize(s.n);
-        let tt = tw - nrm * dot(tw, nrm);
-        let tlen = length(tt);
-        if (tlen > 1e-4) {
-            let across = cross(nrm, tt / tlen);
-            s.n = normalize(s.n + across * (AG_WEAR_SWIRL_GLINT * sw_glint));
-        }
-    }
+    // (single scattered pixels: both sides computed and selected, agents_draw.wgsl `ag_cp_settle`)
+    let sl = length(swirl2);
+    let dir2 = swirl2 / max(sl, 1e-20);
+    let hv2 = vec2<f32>(1.0 + dir2.x, dir2.y);
+    let hl = length(hv2);
+    let t2 = select(vec2<f32>(0.0, 1.0), hv2 / max(hl, 1e-4), hl > 1e-4);
+    let tl = select(select(vec3<f32>(t2.x, t2.y, 0.0), vec3<f32>(t2.x, 0.0, t2.y), w.y >= w.z), vec3<f32>(0.0, t2.y, t2.x), (w.x >= w.y) & (w.x >= w.z));
+    let tw = ag_rotate(a.rot, tl);
+    let nrm = normalize(s.n);
+    let tt = tw - nrm * dot(tw, nrm);
+    let tlen = length(tt);
+    let across = cross(nrm, tt / max(tlen, 1e-4));
+    s.n = select(s.n, normalize(s.n + across * (AG_WEAR_SWIRL_GLINT * sw_glint)), textured & (sw_glint > 0.0) & (sl > 0.0) & (tlen > 1e-4));
     sky_coat_rough = mix(sky_coat_rough, AG_WEAR_CHALK_COAT_ROUGH, chalk);
     if (AG_AGE_VIEW == 1u) {
         // (car_age.rs `set_view`) the region channel, the failed coat, the bared base coat

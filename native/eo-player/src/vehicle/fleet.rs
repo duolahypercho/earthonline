@@ -1,6 +1,9 @@
-//! Mechanical references and modelling assumptions are in Docs/VEHICLE-PHYSICS.md.
+//! The playable models, the bodies they are drawn with, and the driveline that turns a car's
+//! settings into force at the wheels. The settings are `settings.rs`; their references and
+//! the modelling assumptions are in Docs/VEHICLE-PHYSICS.md.
 //! Wheel centres and radii are in the shipped vehicle bodies' local coordinates.
 use super::VehicleSpec;
+use super::settings::{Car, Settings};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
@@ -80,39 +83,82 @@ impl VehicleConfig {
     }
 
     pub fn spec(self) -> VehicleSpec {
+        self.model.car().map_or_else(VehicleSpec::sedan, |car| VehicleSpec::of(car, self))
+    }
+}
+
+impl VehicleModel {
+    /// The settings it drives by. The catalogue sedan has a drive model of its own.
+    pub fn car(self) -> Option<Car> {
+        Some(match self {
+            Self::CatalogueSedan => return None,
+            Self::Sedan => Car::Sedan,
+            Self::EmeraldLuxe => Car::SedanLuxe,
+            Self::Hatchback => Car::Hatchback,
+            Self::MetroSport => Car::HatchbackSport,
+            Self::DeliveryVan => Car::Van,
+            Self::LocalCoupe => Car::WorkshopCoupe,
+        })
+    }
+}
+
+/// Reference dimensions, for a car whose drawn body has not been measured.
+struct Body {
+    /// Length, width, height.
+    size_m: [f64; 3],
+    /// Tyre radius, front and rear axle z, front and rear track.
+    wheels_m: [f64; 5],
+    clearance_m: f64,
+}
+
+/// The Luxe rig shares the sedan's axle centres, tracks and tyre radius.
+const SEDAN: Body = Body { size_m: [4.85, 1.84, 1.45], wheels_m: [0.34, 1.465, -1.355, 1.58, 1.57], clearance_m: 0.205 };
+const HATCH: Body = Body { size_m: [4.06, 1.75, 1.48], wheels_m: [0.315, 1.17, -1.39, 1.53, 1.52], clearance_m: 0.18 };
+const VAN: Body = Body { size_m: [5.53, 2.06, 2.55], wheels_m: [0.375, 1.765, -1.535, 1.74, 1.72], clearance_m: 0.24 };
+/// Axles and tyres measured on the 4.5 m Blender export.
+const WORKSHOP_COUPE: Body = Body { size_m: [4.5, 1.86, 1.435], wheels_m: [0.3650, 1.2573, -1.30005, 1.593, 1.6155], clearance_m: 0.17 };
+
+impl Car {
+    fn body(self) -> &'static Body {
+        match self {
+            Self::Hatchback | Self::HatchbackSport => &HATCH,
+            Self::Van | Self::Pickup | Self::FullSizeSuv | Self::BoxTruck | Self::CityBus => &VAN,
+            Self::WorkshopCoupe => &WORKSHOP_COUPE,
+            _ => &SEDAN,
+        }
+    }
+}
+
+impl VehicleSpec {
+    /// `car` as its settings are now, carrying `config`'s load, on its reference body.
+    pub fn of(car: Car, config: VehicleConfig) -> Self {
+        let set = super::settings::of(car);
+        let r = &set;
+        let body = car.body();
         let mut s = VehicleSpec::sedan();
-        let reference = match self.model {
-            VehicleModel::CatalogueSedan => return s,
-            // The Luxe rig shares the sedan's axle centres, tracks and tyre radius.
-            VehicleModel::Sedan | VehicleModel::EmeraldLuxe => &SEDAN,
-            VehicleModel::Hatchback | VehicleModel::MetroSport => &HATCH,
-            VehicleModel::DeliveryVan => &VAN,
-            VehicleModel::LocalCoupe => &LOCAL_COUPE,
-        };
-        let r = reference;
-        s.config = self;
-        s.powertrain = Some(r);
-        [s.length, s.width, s.height] = r.body_m;
+        s.config = config;
+        [s.length, s.width, s.height] = body.size_m;
         [
             s.wheel_radius,
             s.front_axle_z,
             s.rear_axle_z,
             s.track_front,
             s.track_rear,
-        ] = r.wheels_m;
+        ] = body.wheels_m;
         s.wheelbase = s.front_axle_z - s.rear_axle_z;
         // Curb-to-curb diameter follows the outer front tire. Remove its
         // section width and use the Ackermann radius at the rear axle centre.
-        let outer_radius = (r.turning_circle_ft * 0.3048 - r.front_tire_width_m) / 2.0;
-        let rear_radius = (outer_radius.powi(2) - s.wheelbase.powi(2)).sqrt() - s.track_front / 2.0;
-        s.max_steer_rad = s.wheelbase.atan2(rear_radius);
-        s.sill_y = r.clearance_m;
+        let outer_radius = (r.turning_circle_ft * 0.3048 - r.front_tyre_width_m) / 2.0;
+        // An edit may ask for a circle the wheelbase cannot turn in: 60 degrees is the most.
+        let rear_radius = (outer_radius.powi(2) - s.wheelbase.powi(2)).max(0.0).sqrt() - s.track_front / 2.0;
+        s.max_steer_rad = s.wheelbase.atan2(rear_radius).min(60_f64.to_radians());
+        s.sill_y = body.clearance_m;
         let curb_mass = r.curb_lb * 0.453_592_37;
-        let cargo_mass = f64::from(self.cargo_kg);
-        let occupants = f64::from(self.occupants_kg);
+        let cargo_mass = f64::from(config.cargo_kg);
+        let occupants = f64::from(config.occupants_kg);
         s.curb_mass_kg = curb_mass;
         s.curb_front_share = r.front_share;
-        s.front_torque_share = if r.front_drive { 1.0 } else { 0.0 };
+        s.front_torque_share = r.front_torque_share;
         s.mass_kg = curb_mass + cargo_mass + occupants;
         let curb_z = s.rear_axle_z + r.front_share * s.wheelbase;
         // Occupants sit in the cabin. Cargo is centred inside the rear axle.
@@ -140,67 +186,86 @@ impl VehicleConfig {
             dy2 += m * (y - com_y).powi(2);
             dz2 += m * (z - s.com_offset_z).powi(2);
         }
-        s.pitch_inertia = pitch0 + dy2 + dz2;
-        s.yaw_inertia = yaw0 + dz2;
-        s.roll_inertia = roll0 + dy2;
-        s.rolling_resistance_n = 0.013 * s.mass_kg * crate::tuning::GRAVITY_MPS2;
-        s.aero_factor = 0.5 * 1.225 * r.drag_area_m2;
-        s.engine_brake_force_n = 0.35 * curb_mass;
+        let [pitch, yaw, roll] = r.inertia_scale;
+        s.pitch_inertia = pitch0 * pitch + dy2 + dz2;
+        s.yaw_inertia = yaw0 * yaw + dz2;
+        s.roll_inertia = roll0 * roll + dy2;
+        s.rolling_resistance_n = r.rolling_resistance * s.mass_kg * crate::tuning::GRAVITY_MPS2;
+        s.aero_factor = 0.5 * r.air_density * r.drag_area_m2;
+        s.engine_brake_force_n = r.engine_brake_mps2 * curb_mass;
         s.braking_scale = 1.0;
-        s.tyre_friction = r.dry_tire_grip;
+        s.tyre_friction = r.tyre_grip;
         s.engine_power_w = r.power_hp * 745.699872;
-        if self.model == VehicleModel::LocalCoupe {
-            s.suspension_stiffness = 32.0;
-            s.suspension_compression = 3.3;
-            s.suspension_relaxation = 4.9;
-            s.max_suspension_travel = 0.22;
-            s.service_brake_decel_mps2 = 11.4;
-        }
+        s.suspension_stiffness = r.spring;
+        [s.suspension_compression, s.suspension_relaxation] = r.damping;
+        s.max_suspension_travel = r.travel_m;
+        s.service_brake_decel_mps2 = r.brake_mps2;
         s.max_suspension_force = 4.5 * curb_mass * crate::tuning::GRAVITY_MPS2 / 4.0;
+        s.settings = Some(set);
         s
+    }
+
+    /// The same car on the same drawn body, by its settings as they are now.
+    pub(super) fn retuned(&self) -> Self {
+        let Some(set) = &self.settings else { return *self };
+        let mut s = Self::of(set.car, self.config);
+        s.take_body(self);
+        s
+    }
+
+    /// Take `fitted`'s dimensions, which are its drawn body's, and move the mass with them.
+    pub(crate) fn take_body(&mut self, fitted: &Self) {
+        self.com_offset_y *= fitted.height / self.height;
+        self.length = fitted.length;
+        self.width = fitted.width;
+        self.height = fitted.height;
+        self.sill_y = fitted.sill_y;
+        self.wheelbase = fitted.wheelbase;
+        self.track_front = fitted.track_front;
+        self.track_rear = fitted.track_rear;
+        self.wheel_radius = fitted.wheel_radius;
+        self.front_axle_z = fitted.front_axle_z;
+        self.rear_axle_z = fitted.rear_axle_z;
+        self.mass_follows_body = fitted.mass_follows_body;
+        if self.mass_follows_body {
+            // The longitudinal centre belongs between the drawn axles, even when
+            // their midpoint differs from the drivetrain reference's midpoint.
+            self.com_offset_z = self.rear_axle_z + self.wheelbase * self.curb_front_share;
+            let (mass, length, width, height) = (self.mass_kg, self.length, self.width, self.height);
+            let [pitch, yaw, roll] = self.settings.map_or([1.0; 3], |s| s.inertia_scale);
+            self.pitch_inertia = mass * (length * length + height * height) / 12.0 * pitch;
+            self.yaw_inertia = mass * (length * length + width * width) / 12.0 * yaw;
+            self.roll_inertia = mass * (width * width + height * height) / 12.0 * roll;
+        }
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct Powertrain {
-    body_m: [f64; 3],
-    wheels_m: [f64; 5],
-    turning_circle_ft: f64,
-    front_tire_width_m: f64,
-    curb_lb: f64,
-    clearance_m: f64,
-    cg_height_m: f64,
-    cargo_height_m: f64,
-    front_share: f64,
-    drag_area_m2: f64,
-    dry_tire_grip: f64,
-    front_drive: bool,
-    power_hp: f64,
-    torque_lb_ft: f64,
-    torque_rpm: f64,
-    rated_rpm: f64,
-    gears: &'static [f64],
-    final_drive: f64,
-    reverse: f64,
-    pub(super) shift_duration_ticks: u8,
-    automatic: bool,
-}
-
-impl Powertrain {
+/// The engine, the gearbox and the final drive.
+impl Settings {
     /// Full-demand wheel force at this speed. Engine speed follows wheel speed
-    /// and gear ratio above the launch RPM, with torque interpolated between
-    /// the launch, peak-torque, and rated-power points.
+    /// and gear ratio above the launch RPM.
     pub fn wheel_force(&self, speed: f64, radius: f64, reverse: bool) -> f64 {
         let rpm = self.axle_rpm(speed, radius);
-        let gear = self.select_gear(rpm, 0, self.rated_rpm, self.rated_rpm * 0.75);
+        let gear = self.select_gear(rpm, 0, self.rated_rpm, self.rated_rpm * self.downshift_share[0]);
         self.force_in_gear(rpm, radius, gear, reverse)
     }
 
+    /// The engine's speed with the clutch or converter locked.
     pub(super) fn engaged_rpm(&self, speed: f64, radius: f64, transmission: Transmission) -> f64 {
-        let ratio = if transmission.reverse_selected { self.reverse } else {
+        self.axle_rpm(speed, radius) * self.ratio(transmission)
+    }
+
+    fn ratio(&self, transmission: Transmission) -> f64 {
+        if transmission.reverse_selected { self.reverse_gear } else {
             self.gears[usize::from(transmission.gear).min(self.gears.len()-1)]
-        };
-        self.axle_rpm(speed, radius) * ratio
+        }
+    }
+
+    /// What one wheel turns with, as a mass moving with its tread, kg. `drive_share`: its
+    /// share of the engine's torque, 0 while nothing drives it.
+    pub(super) fn turning_kg(&self, radius: f64, transmission: Transmission, drive_share: f64) -> f64 {
+        let engine = if transmission.shift_left > 0 { 0.0 } else { self.engine_inertia_kgm2 * (self.ratio(transmission) * self.final_drive).powi(2) };
+        (self.wheel_inertia_kgm2 + engine * drive_share) / (radius * radius)
     }
 
     fn axle_rpm(&self, speed: f64, radius: f64) -> f64 {
@@ -233,23 +298,24 @@ impl Powertrain {
         if !reverse && state.shift_left == 0 {
             // A keyboard lift is a coast command. Keep the full-throttle
             // upshift threshold so tapping the accelerator cannot hunt gears.
+            let (up, down) = (self.upshift_share, self.downshift_share);
             let (upshift_rpm, downshift_ratio) = if self.automatic && throttle > 0.0 {
-                (self.rated_rpm * (0.78 + 0.22 * throttle), 0.75 + 0.15 * throttle)
+                (self.rated_rpm * (up[0] + up[1] * throttle), down[0] + down[1] * throttle)
             } else {
-                (self.rated_rpm, 0.75)
+                (self.rated_rpm, down[0])
             };
             let gear = self.select_gear(rpm, state.gear, upshift_rpm, upshift_rpm * downshift_ratio) as u8;
             if gear != state.gear {
                 state.gear = gear;
-                state.shift_left = self.shift_duration_ticks;
+                state.shift_left = self.shift_ticks;
             }
         }
         let gear = usize::from(state.gear).min(self.gears.len() - 1);
         let engagement = if state.shift_left == 0 {
             1.0
         } else {
-            state.shift_left = state.shift_left.min(self.shift_duration_ticks) - 1;
-            let progress = 1.0 - f64::from(state.shift_left) / f64::from(self.shift_duration_ticks);
+            state.shift_left = state.shift_left.min(self.shift_ticks) - 1;
+            let progress = 1.0 - f64::from(state.shift_left) / f64::from(self.shift_ticks);
             if self.automatic || reverse || gear == 0 {
                 progress * progress * (3.0 - 2.0 * progress)
             } else {
@@ -259,22 +325,31 @@ impl Powertrain {
         engagement * self.force_in_gear(rpm, radius, gear, reverse)
     }
 
+    /// Full-throttle torque at the crank, N m: the car's curve where it has one, else
+    /// straight lines through the published torque and power points.
+    pub fn torque_nm(&self, rpm: f64) -> f64 {
+        let peak = self.torque_lb_ft * 1.35581795;
+        let limiter = (1.0 - (rpm - self.rated_rpm).max(0.0) / self.limiter_rpm).max(0.0);
+        if self.torque_curve.len() > 1 {
+            return peak * self.torque_curve.at(rpm) * limiter;
+        }
+        let rated = self.power_hp * 745.699872 / (self.rated_rpm * std::f64::consts::TAU / 60.0);
+        if rpm < self.torque_rpm {
+            peak * (self.low_torque_share[0] + self.low_torque_share[1] * rpm / self.torque_rpm)
+        } else {
+            let t = ((rpm - self.torque_rpm) / (self.rated_rpm - self.torque_rpm)).min(1.0);
+            (peak + t * (rated - peak)) * limiter
+        }
+    }
+
     fn force_in_gear(&self, axle_rpm: f64, radius: f64, gear: usize, reverse: bool) -> f64 {
         let gear = if reverse {
-            self.reverse
+            self.reverse_gear
         } else {
             self.gears[gear]
         };
-        let rpm = (axle_rpm * gear).max(1800.0);
-        let peak = self.torque_lb_ft * 1.35581795;
-        let rated = self.power_hp * 745.699872 / (self.rated_rpm * std::f64::consts::TAU / 60.0);
-        let torque = if rpm < self.torque_rpm {
-            peak * (0.70 + 0.30 * rpm / self.torque_rpm)
-        } else {
-            let t = ((rpm - self.torque_rpm) / (self.rated_rpm - self.torque_rpm)).min(1.0);
-            (peak + t * (rated - peak)) * (1.0 - (rpm - self.rated_rpm).max(0.0) / 350.0).max(0.0)
-        };
-        torque * gear * self.final_drive * 0.9 / radius
+        let torque = self.torque_nm((axle_rpm * gear).max(self.launch_rpm));
+        torque * gear * self.final_drive * self.driveline_efficiency / radius
     }
 }
 
@@ -285,100 +360,3 @@ pub struct Transmission {
     pub gear: u8,
     pub shift_left: u8,
 }
-
-const HATCH: Powertrain = Powertrain {
-    body_m: [4.06, 1.75, 1.48],
-    wheels_m: [0.315, 1.17, -1.39, 1.53, 1.52],
-    turning_circle_ft: 34.4,
-    front_tire_width_m: 0.185,
-    curb_lb: 2536.0,
-    clearance_m: 0.18,
-    cg_height_m: 0.52,
-    cargo_height_m: 0.70,
-    front_share: 0.60,
-    drag_area_m2: 0.64,
-    dry_tire_grip: 0.885,
-    front_drive: true,
-    power_hp: 120.0,
-    torque_lb_ft: 112.0,
-    torque_rpm: 5000.0,
-    rated_rpm: 6350.0,
-    gears: &[3.846, 2.038, 1.28, 0.95, 0.756],
-    final_drive: 4.07,
-    reverse: 3.615,
-    shift_duration_ticks: 40,
-    automatic: false,
-};
-const SEDAN: Powertrain = Powertrain {
-    body_m: [4.85, 1.84, 1.45],
-    wheels_m: [0.34, 1.465, -1.355, 1.58, 1.57],
-    turning_circle_ft: 37.6,
-    front_tire_width_m: 0.215,
-    curb_lb: 3472.0,
-    clearance_m: 0.205,
-    cg_height_m: 0.54,
-    cargo_height_m: 0.72,
-    front_share: 0.59,
-    drag_area_m2: 0.68,
-    dry_tire_grip: 0.95,
-    front_drive: true,
-    power_hp: 175.0,
-    torque_lb_ft: 175.0,
-    torque_rpm: 4500.0,
-    rated_rpm: 6000.0,
-    gears: &[4.58, 2.96, 1.91, 1.45, 1.0, 0.75],
-    final_drive: 3.07,
-    reverse: 2.94,
-    shift_duration_ticks: 12,
-    automatic: true,
-};
-// Axles and tyres measured on the 4.5 m Blender export. Fictional dry-road
-// tune for a front-engine, rear-drive coupe with a close-ratio automatic.
-const LOCAL_COUPE: Powertrain = Powertrain {
-    body_m: [4.5, 1.86, 1.435],
-    wheels_m: [0.3650, 1.2573, -1.30005, 1.593, 1.6155],
-    front_tire_width_m: 0.238,
-    clearance_m: 0.17,
-    turning_circle_ft: 35.2,
-    curb_lb: 3280.0,
-    cg_height_m: 0.47,
-    cargo_height_m: 0.62,
-    front_share: 0.51,
-    drag_area_m2: 0.62,
-    dry_tire_grip: 1.15,
-    front_drive: false,
-    power_hp: 405.0,
-    torque_lb_ft: 370.0,
-    torque_rpm: 3100.0,
-    rated_rpm: 6500.0,
-    gears: &[4.71, 3.14, 2.10, 1.67, 1.29, 1.0, 0.84, 0.67],
-    final_drive: 3.46,
-    reverse: 3.30,
-    shift_duration_ticks: 7,
-    automatic: true,
-};
-const VAN: Powertrain = Powertrain {
-    body_m: [5.53, 2.06, 2.55],
-    wheels_m: [0.375, 1.765, -1.535, 1.74, 1.72],
-    turning_circle_ft: 42.9,
-    front_tire_width_m: 0.235,
-    curb_lb: 5115.0,
-    clearance_m: 0.24,
-    cg_height_m: 0.82,
-    cargo_height_m: 0.95,
-    front_share: 0.54,
-    drag_area_m2: 1.58,
-    dry_tire_grip: 0.95,
-    front_drive: false,
-    power_hp: 275.0,
-    torque_lb_ft: 262.0,
-    torque_rpm: 3750.0,
-    rated_rpm: 6500.0,
-    gears: &[
-        4.696, 2.985, 2.146, 1.769, 1.520, 1.275, 1.0, 0.854, 0.689, 0.636,
-    ],
-    final_drive: 3.73,
-    reverse: 4.866,
-    shift_duration_ticks: 12,
-    automatic: true,
-};

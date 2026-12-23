@@ -313,12 +313,8 @@ impl CarRef {
     pub fn of(physics: &PhysicsWorld, key: u64, car: &Vehicle, crush: Option<Crush>) -> Option<Self> {
         let body = physics.bodies.get(car.body)?;
         let collider = physics.colliders.get(car.collider)?;
-        let half = match (collider.shape().as_round_cuboid(), collider.shape().as_cuboid()) {
-            (Some(r), _) => r.inner_shape.half_extents + Vector::splat(r.border_radius),
-            (None, Some(c)) => c.half_extents,
-            _ => return None,
-        };
-        let offset = collider.position_wrt_parent().map_or(Vector::ZERO, |p| p.translation);
+        let (at, half) = crate::vehicle::outer_box(collider.shape())?;
+        let offset = collider.position_wrt_parent().map_or(Vector::ZERO, |p| p.translation) + at;
         let centre = model_point(DVec3::from(offset.to_array().map(f64::from)), car.spec.height / 2.0);
         let half = DVec3::from(half.to_array().map(f64::from));
         Some(Self { key, mass_kg: f64::from(body.mass()), min: centre - half, max: centre + half, crush })
@@ -748,8 +744,21 @@ impl CarDamage {
         }
         for (k, car) in cars.iter().enumerate() {
             let key = PLAYER_KEY | k as u64;
-            let model = self.adopted.get(&key).copied().unwrap_or(TrafficModel::Road(car.spec.config.model));
-            self.name(physics, key, car, model);
+            self.name(physics, key, car, self.model_of(key, car));
+        }
+    }
+
+    /// The traffic model of the player's car `key`: what it was in traffic, or its own.
+    fn model_of(&self, key: u64, car: &Vehicle) -> TrafficModel {
+        self.adopted.get(&key).copied().unwrap_or(TrafficModel::Road(car.spec.config.model))
+    }
+
+    /// (`--crash-drive`) Have the player's cars drive by their records (vehicle/wreck.rs).
+    pub(crate) fn follow_crashes(&self, cars: &mut [Vehicle]) {
+        for (k, car) in cars.iter_mut().enumerate() {
+            let key = PLAYER_KEY | k as u64;
+            let model = self.model_of(key, car);
+            car.follow_crash(self.book.get(key), model);
         }
     }
 
@@ -838,7 +847,7 @@ fn measure(physics: &PhysicsWorld, pair: &ContactPair, (n1, s1): (&Named, &Befor
             if !(j > 0.0) {
                 continue;
             }
-            let world = *c1.position() * p.local_p1;
+            let world = *c1.position() * manifold.subshape_pos1().map_or(p.local_p1, |part| *part * p.local_p1);
             impulse += j;
             at += world * j;
             normal += manifold.data.normal * j;
@@ -914,7 +923,7 @@ fn measure_world(physics: &PhysicsWorld, pair: &ContactPair, (n, s): (&Named, &B
             if !(j > 0.0) {
                 continue;
             }
-            let world = *c1.position() * p.local_p1;
+            let world = *c1.position() * manifold.subshape_pos1().map_or(p.local_p1, |part| *part * p.local_p1);
             impulse += j;
             at += world * j;
             push += on_car * j;

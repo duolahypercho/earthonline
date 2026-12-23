@@ -48,6 +48,7 @@ pub(crate) mod wind;
 pub(crate) mod grove;
 pub mod local;
 pub mod refit;
+pub mod lamp_table; // (`--indoor-lamp-table`)
 #[cfg(test)]
 pub(crate) mod exact_tests;
 #[cfg(test)]
@@ -331,7 +332,7 @@ struct RtInteriorParams {
     origin_extent: [f32; 4],
     /// xy = inv_x (dot(dp, inv_x) = local_x), zw = inv_z (dot(dp, inv_z) = local_z)
     inv_basis: [f32; 4],
-    /// x = floor_y, y = ceiling_y, z = active (1.0 when set, else 0.0), w = spare
+    /// x = floor_y, y = ceiling_y, z = active (1.0 when set, else 0.0), w = the lamps' table is in use (lamp_table.rs)
     y_active: [f32; 4],
     /// x = night units per candela, y = lamps on (0..1), z = the weather's beam (0..1), w = light count
     light_scale: [f32; 4],
@@ -1430,6 +1431,10 @@ struct SceneState {
 /// The traced scene (made only with a tracing pass on a device with ray queries).
 pub struct RtScene {
     pub(crate) regional: bool,
+    /// (`--radiance-motion-moving-only`) statics lack the moving mask bit.
+    split_masks: bool,
+    /// Something static changed a hit since the guard last traced everything.
+    statics_dirty: std::sync::atomic::AtomicBool,
     history_bound: bool,
     surface_cache: Option<crate::rt_gi::lumen::scene::SurfaceCache>,
     pub config: RtSceneConfig,
@@ -1474,6 +1479,7 @@ pub struct RtScene {
     /// (`--interior-volumes`) rt_scene.wgsl binding 18 (compute-only; `blend-rt` reads Group 1's `lx_interiors`).
     interior_volumes_buf: Option<wgpu::Buffer>,
     tlas: Mutex<wgpu::Tlas>,
+    tlas_refit: refit::Whole,
     /// (`--local-ray-structures`) the build transforms
     local: local::Rows,
     bgl: wgpu::BindGroupLayout,
@@ -1513,7 +1519,7 @@ pub struct RtSceneInit<'a> {
 pub const SCENE_WGSL: crate::shader_src::WgslSrc = crate::shader_src::WgslSrc(|| crate::wgsl!("rt_scene.wgsl"));
 
 pub(crate) fn selected_scene() -> String {
-    let mut source = crate::look::sf_select(&SCENE_WGSL);
+    let mut source = lamp_table::shader(crate::look::sf_select(&SCENE_WGSL));
     if crate::pbr_pipeline::rt_wardrobe() {
         crate::agents::rt_wardrobe::specialize(&mut source);
     }
@@ -2129,7 +2135,7 @@ impl RtScene {
         });
         let local = local::Rows::new(device);
         let local_bytes = local.bytes();
-        let tlas = device.create_tlas(&wgpu::CreateTlasDescriptor { label: Some("rt-tlas"), max_instances: MAX_INSTANCES, flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE, update_mode: wgpu::AccelerationStructureUpdateMode::Build });
+        let tlas = device.create_tlas(&wgpu::CreateTlasDescriptor { label: Some("rt-tlas"), max_instances: MAX_INSTANCES, flags: refit::Whole::flags(wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE), update_mode: wgpu::AccelerationStructureUpdateMode::Build });
         // (`--interior-pbr`) the market's enclosure and practicals: bindings 7 and 8, only with its code.
         let init_int = RtInteriorParams { light_scale: [0.0014, 0.0, 1.0, 0.0], ..Default::default() };
         let interior_bufs = (features.interior_pbr && features.supermarket).then(|| {
@@ -2271,6 +2277,8 @@ impl RtScene {
             material_buf: init.material_buf.clone(),
             look_buf: init.look_buf.clone(),
             regional,
+            split_masks: crate::rt_gi::lumen::speed::Experiment::motion_guard().build(),
+            statics_dirty: std::sync::atomic::AtomicBool::new(true),
             history_bound: false,
             geo_buf,
             layer_mean_buf,
@@ -2299,6 +2307,7 @@ impl RtScene {
             interior_volumes_buf,
             surface_cache,
             tlas: Mutex::new(tlas),
+            tlas_refit: Default::default(),
             local,
             bgl,
             bg,
@@ -2827,6 +2836,7 @@ impl RtScene {
         st.water_params.update_sea(true, ready, sea_level_y, clock_s, wind_rough);
         let params = st.water_params;
         drop(st);
+        self.mark_statics_changed();
         self.queue.write_buffer(&self.water_buf, 0, bytemuck::bytes_of(&params));
     }
 
@@ -2839,6 +2849,8 @@ impl RtScene {
         let cut = st.water_params.update_sea(active, ready, sea_level_y, clock_s, wind_rough);
         let sea = st.water_params.sea;
         drop(st);
+        // the sea's height and presence; its clock and wind move no hit of the guard
+        if previous[..2] != sea[..2] { self.mark_statics_changed(); }
         if previous != sea {
             self.queue.write_buffer(
                 &self.water_buf,
@@ -3370,8 +3382,24 @@ impl RtScene {
         }
     }
 
+    /// Whether the statics are where the radiance cache's guard last saw them
+    /// all, and the structure splits the masks.
+    pub(crate) fn statics_checked(&self) -> bool {
+        self.split_masks && !self.statics_dirty.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The guard is about to trace every resident probe whole.
+    pub(crate) fn mark_statics_checked(&self) {
+        self.statics_dirty.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn mark_statics_changed(&self) {
+        self.statics_dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// The kit maps' layers landed: their mean albedo (the last mip, linear).
     pub fn set_layer_means(&self, first: usize, means: &[[f32; 4]]) {
+        self.mark_statics_changed();
         if !means.is_empty() {
             self.queue.write_buffer(&self.layer_mean_buf, first as u64 * 16, bytemuck::cast_slice(means));
         }
@@ -3383,7 +3411,12 @@ impl RtScene {
         let Some((params_buf, lights_buf)) = &self.interior_bufs else { return };
         let packed = enclosure.and_then(pack_interior_box);
         let count = lights.len().min(MAX_INTERIOR_LIGHTS);
-        if count > 0 {
+        if count > 0 && lamp_table::wanted() {
+            let mut all = [RtInteriorLight { pos_range: [0.0; 4], color_intensity: [0.0; 4], size_cone_kind: [0.0; 4], dir_pad: [0.0; 4] }; MAX_INTERIOR_LIGHTS];
+            all[..count].copy_from_slice(&lights[..count]);
+            lamp_table::fill(&mut all, count);
+            self.queue.write_buffer(lights_buf, 0, bytemuck::cast_slice(&all));
+        } else if count > 0 {
             self.queue.write_buffer(lights_buf, 0, bytemuck::cast_slice(&lights[..count]));
         }
         let mut st = self.state.lock().unwrap();
@@ -3392,7 +3425,7 @@ impl RtScene {
         let [oe, ib, ya] = packed.unwrap_or([[0.0; 4]; 3]);
         st.interior_params.origin_extent = oe;
         st.interior_params.inv_basis = ib;
-        st.interior_params.y_active = ya;
+        st.interior_params.y_active = [ya[0], ya[1], ya[2], if lamp_table::on() { 1.0 } else { ya[3] }];
         st.interior_params.light_scale[3] = count as f32;
         let params = st.interior_params;
         drop(st);
@@ -3413,8 +3446,12 @@ impl RtScene {
             self.compiled_features.source_lighting.then(|| look.sky.source_transport()).flatten(),
             st.interior_light_count,
         );
-        if st.interior_params.light_scale != next {
+        let table = if lamp_table::on() { 1.0 } else { 0.0 };
+        if st.interior_params.light_scale != next || (lamp_table::wanted() && st.interior_params.y_active[3] != table) {
             st.interior_params.light_scale = next;
+            if lamp_table::wanted() {
+                st.interior_params.y_active[3] = table;
+            }
             let params = st.interior_params;
             drop(st);
             self.queue.write_buffer(params_buf, 0, bytemuck::bytes_of(&params));
@@ -4189,7 +4226,8 @@ impl RtScene {
             let old_total = st.instances.len() + st.dyn_count + st.leaf.as_ref().map_or(0, |l| l.placed);
             for (i, k) in inst.iter().enumerate() {
                 let (b, at, origin) = blas_of(k);
-                tlas[i] = Some(wgpu::TlasInstance::new(b, local::moved(origin), at, 0xff));
+                let mask = crate::rt_gi::lumen::motion_guard::static_mask(self.split_masks);
+                tlas[i] = Some(wgpu::TlasInstance::new(b, local::moved(origin), at, mask));
             }
             if !placed.is_empty() || skin_n > 0 || fig.groups > 0 {
                 let mut gpu_insts: Vec<RtDynInstGpu> = Vec::with_capacity(placed.len() + skin_n + fig.groups);
@@ -4239,6 +4277,7 @@ impl RtScene {
                 tlas[i] = None;
             }
             if total_inst > 0 {
+                self.tlas_refit.next(&mut tlas, total_inst, !static_changed);
                 enc.build_acceleration_structures(entries.iter(), std::iter::once(&*tlas));
                 st.stats.tlas_builds += 1;
             } else if n_builds > 0 {

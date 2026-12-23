@@ -21,12 +21,16 @@
 //!
 //! `--parallel-ray-builds`: the bodies' structures of a frame are built or
 //! refitted side by side, each with scratch memory of its own.
+//!
+//! `--refit-ray-scene`: the structure of all instances is refitted too while
+//! the static set and the number of instances stay the same, and built in full
+//! every `SCENE_FULL_EVERY` updates. A ray meets the same triangles either way.
 use std::ops::Deref;
 use std::sync::{Mutex, OnceLock};
 
-use wgpu::{AccelerationStructureFlags as Flags, Blas, BlasTriangleGeometrySizeDescriptor as Size};
+use wgpu::{AccelerationStructureFlags as Flags, Blas, BlasTriangleGeometrySizeDescriptor as Size, Tlas};
 
-pub const SWITCHES: [&str; 8] = [
+pub const SWITCHES: [&str; 10] = [
     "--refit-ray-bodies",
     "--no-refit-ray-bodies",
     "--order-ray-structures",
@@ -35,8 +39,12 @@ pub const SWITCHES: [&str; 8] = [
     "--no-rays-in-turn",
     "--parallel-ray-builds",
     "--no-parallel-ray-builds",
+    "--refit-ray-scene",
+    "--no-refit-ray-scene",
 ];
 const FULL_EVERY: u64 = 64;
+/// Cars cross several metres in this many frames; their boxes grow by that much at most.
+const SCENE_FULL_EVERY: u64 = 8;
 /// Scratch buffers the builds of a frame take in turn.
 const WAYS: u32 = 16;
 
@@ -123,6 +131,69 @@ fn side_by_side() -> u32 {
     crate::lab::toggle_u32("ray_builds", if on { WAYS } else { 0 })
 }
 
+fn scene_requested<S: AsRef<str>>(args: impl Iterator<Item = S>) -> bool {
+    args.fold(false, |on, arg| match arg.as_ref() {
+        "--refit-ray-scene" => true,
+        "--no-refit-ray-scene" => false,
+        _ => on,
+    })
+}
+
+/// The structure of the instances: how many it was last built or refitted from.
+#[derive(Default)]
+pub(crate) struct Whole(Mutex<Option<(usize, u64)>>);
+
+impl Whole {
+    fn wanted() -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| scene_requested(std::env::args()))
+    }
+
+    /// The flags the structure is made with: it can be refitted only if it was made for it.
+    pub(crate) fn flags(flags: Flags) -> Flags {
+        if Self::wanted() || crate::lab::enabled() { flags | Flags::ALLOW_UPDATE } else { flags }
+    }
+
+    /// Before `tlas` is recorded with `count` instances. `same`: the static ones are those of the last time.
+    pub(crate) fn next(&self, tlas: &mut Tlas, count: usize, same: bool) {
+        let refit = self.refits(count, same) && ordered() && crate::lab::toggle_bool("rt_refit_scene", Self::wanted());
+        if !refit { self.restart(); }
+        // (a mark still unread: the hal builds both in full, and the turns count from here)
+        if scene_refit_next(tlas, refit) { self.restart(); }
+    }
+
+    /// The last build was, or will be, a full one.
+    fn restart(&self) {
+        if let Some((_, turn)) = self.0.lock().unwrap().as_mut() {
+            *turn = 0;
+        }
+    }
+
+    /// Whether the structure can take `count` instances by a refit; counts the refits since the last build.
+    fn refits(&self, count: usize, same: bool) -> bool {
+        let mut last = self.0.lock().unwrap();
+        let turn = match *last {
+            Some((n, turn)) if same && n == count && turn + 1 < SCENE_FULL_EVERY => turn + 1,
+            _ => 0,
+        };
+        *last = Some((count, turn));
+        turn != 0
+    }
+}
+
+fn scene_refit_next(tlas: &mut Tlas, refit: bool) -> bool {
+    #[cfg(target_vendor = "apple")]
+    {
+        // SAFETY: only sets the mark. The structure outlives the guard.
+        if let Some(metal) = unsafe { tlas.as_hal::<wgpu_hal::api::Metal>() } {
+            return metal.refit_next_build(refit);
+        }
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    let _ = (tlas, refit);
+    false
+}
+
 /// Before a frame's first structure build.
 pub(crate) fn begin() {
     #[cfg(target_vendor = "apple")]
@@ -199,7 +270,7 @@ pub(crate) fn refits() -> u64 {
 }
 
 pub fn status() -> serde_json::Value {
-    serde_json::json!({ "requested": on(), "refits": refits(), "ordered": ordered(), "in_turn": ordered() && in_turn(), "side_by_side": if ordered() { side_by_side() } else { 0 } })
+    serde_json::json!({ "requested": on(), "scene": Whole::wanted(), "refits": refits(), "ordered": ordered(), "in_turn": ordered() && in_turn(), "side_by_side": if ordered() { side_by_side() } else { 0 } })
 }
 
 #[cfg(test)]
@@ -223,6 +294,113 @@ mod tests {
         let parallel = |args: &[&str]| parallel_requested(args.iter());
         assert!(!parallel(&[]) && parallel(&["--parallel-ray-builds"]));
         assert!(!parallel(&["--parallel-ray-builds", "--no-parallel-ray-builds"]));
+        let scene = |args: &[&str]| scene_requested(args.iter());
+        assert!(!scene(&[]) && scene(&["--refit-ray-scene"]) && !scene(&["--refit-ray-scene", "--no-refit-ray-scene"]));
+    }
+
+    #[test]
+    fn the_scene_is_built_in_full_when_its_set_changes_and_every_eighth_time() {
+        let whole = Whole::default();
+        let turns: Vec<bool> = (0..17).map(|_| whole.refits(5, true)).collect();
+        assert_eq!(turns.iter().positions(|r| !r), [0, 8, 16]);
+        assert!(whole.refits(5, true) && !whole.refits(6, true) && whole.refits(6, true));
+        assert!(!whole.refits(6, false) && whole.refits(6, true));
+    }
+
+    /// Two updates in one encoder, or a dropped encoder: the mark is still unread
+    /// when the next is set.
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn a_mark_over_an_unread_one_builds_in_full_and_starts_the_turns_over() {
+        use wgpu_hal::metal::RefitMark;
+        let mark = RefitMark::default();
+        assert!(!mark.set(true));
+        assert!(mark.take() && !mark.take());
+        // two marks, then wgpu encodes both builds
+        assert!(!mark.set(true));
+        assert!(mark.set(true));
+        assert!(!mark.take() && !mark.take());
+        // a dropped encoder leaves its mark, whatever it was
+        for left in [false, true] {
+            assert!(!mark.set(left));
+            assert!(mark.set(true));
+            assert!(!mark.take());
+        }
+        let whole = Whole::default();
+        assert!(!whole.refits(5, true) && whole.refits(5, true) && whole.refits(5, true));
+        whole.restart();
+        let turns: Vec<bool> = (0..8).map(|_| whole.refits(5, true)).collect();
+        assert_eq!(turns.iter().positions(|r| !r), [7]);
+    }
+
+    trait Positions { fn positions(self, f: impl Fn(&bool) -> bool) -> Vec<usize>; }
+    impl<'a, I: Iterator<Item = &'a bool>> Positions for I {
+        fn positions(self, f: impl Fn(&bool) -> bool) -> Vec<usize> {
+            self.enumerate().filter(|(_, r)| f(r)).map(|(i, _)| i).collect()
+        }
+    }
+
+    /// Six hundred copies of two bodies move for thirty steps, some take the other body's shape. The rays
+    /// through the structure refitted all along are those through one built from the last step alone.
+    #[test]
+    fn a_refitted_scene_returns_the_hits_of_a_new_build() {
+        let Some(ctx) = super::super::test_context() else { return };
+        let _turn = COUNTED.lock().unwrap_or_else(|e| e.into_inner());
+        #[cfg(target_vendor = "apple")]
+        wgpu_hal::metal::order_acceleration_structures(true);
+        const N: usize = 600;
+        let (d, q) = (&ctx.device, &ctx.queue);
+        let index = index();
+        let ib = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&index), usage: U::BLAS_INPUT });
+        let size = Size {
+            vertex_format: wgpu::VertexFormat::Float32x3, vertex_count: (RINGS + 1) * TURNS,
+            index_format: Some(wgpu::IndexFormat::Uint32), index_count: Some(index.len() as u32),
+            flags: wgpu::AccelerationStructureGeometryFlags::OPAQUE,
+        };
+        let shapes: Vec<Blas> = (0..2).map(|_| d.create_blas(
+            &wgpu::CreateBlasDescriptor { label: None, flags: Flags::PREFER_FAST_TRACE, update_mode: wgpu::AccelerationStructureUpdateMode::Build },
+            wgpu::BlasGeometrySizeDescriptors::Triangles { descriptors: vec![size.clone()] },
+        )).collect();
+        let points = [0.0, 0.7].map(|swing| d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None, contents: bytemuck::cast_slice(&body(Vec3::ZERO, swing)), usage: U::BLAS_INPUT,
+        }));
+        let entries: Vec<_> = (0..2).map(|i| wgpu::BlasBuildEntry {
+            blas: &shapes[i],
+            geometry: wgpu::BlasGeometries::TriangleGeometries(vec![wgpu::BlasTriangleGeometry {
+                size: &size, vertex_buffer: &points[i], first_vertex: 0, vertex_stride: 12, index_buffer: Some(&ib), first_index: Some(0),
+                transform_buffer: None, transform_buffer_offset: None,
+            }]),
+        }).collect();
+        let at = |i: usize, step: usize| Vec3::new((i % 30) as f32 * 1.5 + 0.2 * step as f32 * (i % 3) as f32, (i % 7) as f32 * 0.1, (i / 30) as f32 * 1.7);
+        let run = |steps: std::ops::Range<usize>, refit: bool| {
+            let mut tlas = d.create_tlas(&wgpu::CreateTlasDescriptor {
+                label: None, max_instances: N as u32 + 50, flags: Flags::PREFER_FAST_TRACE | Flags::ALLOW_UPDATE,
+                update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+            });
+            for step in steps.clone() {
+                for i in 0..N {
+                    let (p, turn) = (at(i, step), (i + step) as f32 * 0.3);
+                    let (s, c) = turn.sin_cos();
+                    let place = [c, 0., s, p.x, 0., 1., 0., p.y, -s, 0., c, p.z];
+                    tlas[i] = Some(wgpu::TlasInstance::new(&shapes[(i + step / 9) % 2], place, i as u32, 0xff));
+                }
+                scene_refit_next(&mut tlas, refit && step != steps.start);
+                let mut enc = d.create_command_encoder(&Default::default());
+                let first = if step == steps.start { &entries[..] } else { &[] };
+                enc.build_acceleration_structures(first.iter(), std::iter::once(&tlas));
+                q.submit([enc.finish()]);
+            }
+            let rays: Vec<_> = (0..N).step_by(37).flat_map(|i| rays(at(i, 29))).collect();
+            shoot(&ctx, &tlas, &rays)
+        };
+        let built = run(29..30, false);
+        let before = refits();
+        let moved = run(0..30, true);
+        assert_eq!(refits(), before + 29);
+        let hits = built.iter().filter(|h| h[0] != u32::MAX).count();
+        let other = built.iter().zip(&moved).filter(|(a, b)| a != b).count();
+        println!("{other} of {} rays differ, {hits} hits", built.len());
+        assert!(hits > built.len() / 2 && other <= 2, "{other} of {} differ, {hits} hits", built.len());
     }
 
     const PROBE: &str = r#"

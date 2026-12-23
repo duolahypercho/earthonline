@@ -20,6 +20,7 @@
 //! into `data/agents-js.json`.
 
 pub mod bicycle;
+pub mod cabin; // (`--car-body-shape`) where a drawn car's cabin is, for the physics
 mod bicycle_pedaling;
 pub mod catalog;
 pub mod cmu_retarget; // (`--hero-locomotion`) curated 60 fps continuous athletic mocap retargeter & motion-matching database

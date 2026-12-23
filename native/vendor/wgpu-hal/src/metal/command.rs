@@ -17,6 +17,8 @@ use super::{
     adapter::{self, MAX_BUFFERS},
     conv,
     hazard_log::{self, Access},
+    merge::{self, Work},
+    sample_gate, sample_ranges,
     parallel_builds,
     settled::Pick,
     TimestampQuerySupport,
@@ -53,6 +55,11 @@ impl Default for super::CommandState {
             pending_timer_queries: Vec::new(),
             settled: Default::default(),
             hazards: Default::default(),
+            indirect_pipeline: None,
+            sampled: Vec::new(),
+            gates: Vec::new(),
+            indirect_varied: false,
+            indirect: Default::default(),
         }
     }
 }
@@ -237,14 +244,125 @@ impl Encoder<'_> {
 }
 
 impl super::CommandEncoder {
-    pub fn raw_command_buffer(&self) -> Option<&ProtocolObject<dyn MTLCommandBuffer>> {
+    /// The Metal command buffer of the encoding in progress, for a caller that encodes
+    /// into it itself.
+    // Earth Online change: `&mut`, because the buffer may not exist until it is asked for.
+    pub fn raw_command_buffer(&mut self) -> Option<&ProtocolObject<dyn MTLCommandBuffer>> {
+        self.ensure_command_buffer(Work::Own);
         self.raw_cmd_buf.as_deref()
     }
 
+    /// Earth Online change (`set_lazy_command_buffers`): make the command buffer that
+    /// `begin_encoding` put off, or go on in the one before (`merge.rs`). Nothing to do
+    /// when there is one, or none was put off.
+    fn ensure_command_buffer(&mut self, work: Work) {
+        if !core::mem::take(&mut self.deferred) {
+            return;
+        }
+        let label = self.deferred_label.take();
+        let before = merge::Before {
+            discarded: self.chain.discarded,
+            indirect_checked: super::INDIRECT_CHECKED.load(atomic::Ordering::Relaxed),
+            indirect_commands: super::indirect_commands::active(),
+        };
+        if let Some(answer) = merge::may_join(self.chain.level, work, self.chain.place, before) {
+            let tail = self
+                .chain
+                .tail
+                .as_ref()
+                .filter(|t| t.status() == MTLCommandBufferStatus::NotEnqueued);
+            match (answer, tail) {
+                (Ok(()), Some(tail)) => {
+                    self.raw_cmd_buf = Some(tail.clone());
+                    self.chain.joined = true;
+                    super::JOINED.fetch_add(1, atomic::Ordering::Relaxed);
+                    return;
+                }
+                (answer, _) => {
+                    let why = answer.err().unwrap_or(merge::Refusal::First);
+                    super::REFUSED[why as usize].fetch_add(1, atomic::Ordering::Relaxed);
+                }
+            }
+        }
+        let made = self.new_command_buffer(label.as_deref());
+        match self.chain.place {
+            merge::Place::InOrder => self.chain.tail = Some(made.clone()),
+            merge::Place::PrePass => {}
+            merge::Place::Internal => self.chain.tail = None,
+        }
+        self.raw_cmd_buf = Some(made);
+    }
+
+    fn new_command_buffer(
+        &self,
+        label: Option<&str>,
+    ) -> Retained<ProtocolObject<dyn MTLCommandBuffer>> {
+        let queue = &self.queue_shared.raw;
+        let retain_references = self.shared.settings.retain_command_buffer_references;
+        let relay = self.queue_shared.relay.get();
+        autoreleasepool(move |_| {
+            let cmd_buf_ref = if retain_references {
+                queue.commandBuffer()
+            } else {
+                queue.commandBufferWithUnretainedReferences()
+            }
+            .unwrap();
+            if let Some(label) = label {
+                cmd_buf_ref.setLabel(Some(&NSString::from_str(label)));
+            }
+            // If strict event sync is enabled on this queue, gate the
+            // CB on the relay event at the value the next submit will
+            // signal. The CB pauses at the start until the relay fires.
+            if let Some(relay) = relay {
+                let expected = relay.next_release_value.load(atomic::Ordering::Acquire);
+                cmd_buf_ref.encodeWaitForEvent_value(relay.event.as_ref(), expected);
+            }
+            cmd_buf_ref.to_owned()
+        })
+    }
+
+    /// Earth Online change (`sample_gate.rs`): the resolve that follows waits, on the GPU,
+    /// until the buffers that sampled before this one have completed.
+    fn gate_timestamp_resolve(&mut self, set: &super::QuerySet, range: &Range<u32>) {
+        self.leave_blit();
+        self.leave_acceleration_structure_builder();
+        self.ensure_command_buffer(Work::Run);
+        // In a joined buffer the wait could be for that buffer's own completion.
+        if core::mem::take(&mut self.chain.joined) {
+            let made = self.new_command_buffer(None);
+            self.chain.tail = Some(made.clone());
+            self.raw_cmd_buf = Some(made);
+        }
+        let Some(event) = self.shared.device.newSharedEvent() else {
+            return;
+        };
+        let Some(samples) = set.counter_sample_buffer.as_ref() else {
+            return;
+        };
+        let commands = self.raw_cmd_buf.as_ref().unwrap();
+        commands.encodeWaitForEvent_value(ProtocolObject::from_ref(&*event), 1);
+        self.state.gates.push(sample_gate::Gate {
+            event,
+            set: Retained::as_ptr(samples).cast::<u8>() as usize,
+            first: range.start,
+            end: range.end,
+        });
+    }
+
+    /// Earth Online change (`sample_gate.rs`): this buffer samples query `index` of `set`.
+    fn note_sample(&mut self, set: &super::QuerySet, index: Option<u32>) {
+        if let (Some(samples), Some(index)) = (set.counter_sample_buffer.as_ref(), index) {
+            let set = Retained::as_ptr(samples).cast::<u8>() as usize;
+            sample_ranges::add(&mut self.state.sampled, set, index);
+        }
+    }
+
     fn enter_blit(&mut self) -> Retained<ProtocolObject<dyn MTLBlitCommandEncoder>> {
+        self.chain.transition_pending = false;
         if self.state.blit.is_none() {
             self.leave_acceleration_structure_builder();
             debug_assert!(self.state.render.is_none() && self.state.compute.is_none());
+            self.ensure_command_buffer(Work::Run);
             let cmd_buf = self.raw_cmd_buf.as_ref().unwrap();
 
             // This code path is currently unused since the written timestamp is always 0.
@@ -357,6 +475,8 @@ impl super::CommandEncoder {
                     && self.state.compute.is_none()
                     && self.state.blit.is_none()
             );
+            self.ensure_command_buffer(Work::Run);
+            self.chain.transition_pending = false;
             let cmd_buf = self.raw_cmd_buf.as_ref().unwrap();
             autoreleasepool(|_| {
                 self.state.acceleration_structure_builder =
@@ -551,6 +671,28 @@ impl super::CommandEncoder {
             &group.samplers[first..first + counts.samplers as usize],
             resource_indices.samplers as usize,
         );
+        // Earth Online change: see `indirect_commands`.
+        if super::indirect_commands::creating() {
+            let stage = match encoder {
+                Encoder::Vertex(_) => Some(0),
+                Encoder::Fragment(_) => Some(1),
+                _ => None,
+            };
+            if let Some(stage) = stage {
+                let first = index_base.textures as usize;
+                self.state.indirect.set_textures(
+                    stage,
+                    resource_indices.textures as usize,
+                    &group.textures[first..first + counts.textures as usize],
+                );
+                let first = index_base.samplers as usize;
+                self.state.indirect.set_samplers(
+                    stage,
+                    resource_indices.samplers as usize,
+                    &group.samplers[first..first + counts.samplers as usize],
+                );
+            }
+        }
         let first = index_base.textures as usize;
         let textures = &group.textures[first..first + counts.textures as usize];
         encoder.set_textures(textures, resource_indices.textures as usize);
@@ -567,8 +709,14 @@ impl super::CommandEncoder {
         // Earth Online change: the pipeline for what the uniform buffers hold now.
         match self.state.settled.pick_render() {
             Pick::Same => {}
-            Pick::Variant(variant) => self.change_fragment(&variant.pipeline),
-            Pick::General(pipeline) => self.change_fragment(unsafe { pipeline.as_ref() }),
+            Pick::Variant(variant) => {
+                self.state.indirect_varied = true;
+                self.change_fragment(&variant.pipeline)
+            }
+            Pick::General(pipeline) => {
+                self.state.indirect_varied = false;
+                self.change_fragment(unsafe { pipeline.as_ref() })
+            }
         }
         self.state.hazards.draw();
         self.order_structures();
@@ -732,10 +880,6 @@ impl crate::CommandEncoder for super::CommandEncoder {
     type A = super::Api;
 
     unsafe fn begin_encoding(&mut self, label: crate::Label) -> Result<(), crate::DeviceError> {
-        let queue = &self.queue_shared.raw;
-        let retain_references = self.shared.settings.retain_command_buffer_references;
-        let relay = self.queue_shared.relay.get();
-
         // Guard against exhausting Metal's command buffer budget. Use the hard
         // limit (`MAX_COMMAND_BUFFERS`) so we fail before Metal can hang inside
         // `new_command_buffer`.
@@ -755,32 +899,33 @@ impl crate::CommandEncoder for super::CommandEncoder {
             return Err(crate::DeviceError::Lost);
         }
 
-        let raw = autoreleasepool(move |_| {
-            let cmd_buf_ref = if retain_references {
-                queue.commandBuffer()
-            } else {
-                queue.commandBufferWithUnretainedReferences()
-            }
-            .unwrap();
-            if let Some(label) = label {
-                cmd_buf_ref.setLabel(Some(&NSString::from_str(label)));
-            }
-            // If strict event sync is enabled on this queue, gate the
-            // CB on the relay event at the value the next submit will
-            // signal. The CB pauses at the start until the relay fires.
-            if let Some(relay) = relay {
-                let expected = relay.next_release_value.load(atomic::Ordering::Acquire);
-                cmd_buf_ref.encodeWaitForEvent_value(relay.event.as_ref(), expected);
-            }
-            cmd_buf_ref.to_owned()
-        });
-
         // Queries should either be closed out, or cleared in `discard_encoding`.
         // This assertion is here mainly to facilitate comparison with the other
         // backends, which clear in `begin_encoding` rather than `discard_encoding`.
         debug_assert!(self.state.pending_timer_queries.is_empty());
 
-        self.raw_cmd_buf = Some(raw);
+        // Earth Online change: with `set_lazy_command_buffers` the Metal buffer is made
+        // at the first command that needs one, and an encoding with none never has one.
+        // Strict event sync gates each buffer on the value the next submit signals, read
+        // when the buffer is made, so there it is made here as before.
+        // Earth Online change (`merge.rs`). Without labels a Pre Pass cannot be told apart.
+        self.chain.level = if super::LABELS_DROPPED.load(atomic::Ordering::Relaxed) {
+            0
+        } else {
+            super::merge_command_buffers()
+        };
+        self.chain.place = merge::Place::of(label);
+        self.chain.joined = false;
+        self.chain.had_pass = false;
+        self.chain.transition_pending = false;
+        if (super::lazy_command_buffers() || self.chain.level > 0)
+            && self.queue_shared.relay.get().is_none()
+        {
+            self.deferred = true;
+            self.deferred_label = label.map(|l| l.to_owned());
+        } else {
+            self.raw_cmd_buf = Some(self.new_command_buffer(label));
+        }
         self.state.hazards.begin(label); // Earth Online change.
 
         Ok(())
@@ -801,7 +946,20 @@ impl crate::CommandEncoder for super::CommandEncoder {
         let _ = self.state.settled.finish();
         let _ = self.state.hazards.finish();
         self.state.check.clear();
-        let had_command_buffer = self.raw_cmd_buf.is_some();
+        self.state.sampled.clear(); // Earth Online change (`sample_gate.rs`).
+        self.chain.tail = None; // Earth Online change (`merge.rs`).
+        self.chain.joined = false;
+        self.state.gates.clear();
+        // Earth Online change: `indirect_commands`' own command buffer.
+        self.state.indirect_pipeline = None;
+        if self.state.indirect.discard() {
+            self.queue_shared
+                .command_buffer_created_not_submitted
+                .fetch_sub(1, atomic::Ordering::AcqRel);
+        }
+        let had_command_buffer =
+            core::mem::take(&mut self.deferred) || self.raw_cmd_buf.is_some();
+        self.deferred_label = None;
         // Clear the Option first so the underlying `metal::CommandBuffer` is
         // dropped before we update the counter.
         self.raw_cmd_buf = None;
@@ -825,8 +983,45 @@ impl crate::CommandEncoder for super::CommandEncoder {
         debug_assert!(self.state.compute.is_none());
         debug_assert!(self.state.pending_timer_queries.is_empty());
 
+        // Earth Online change: nothing needed a Metal buffer. It holds no budget either,
+        // and neither `submit` nor the drop counts it again.
+        let raw = if core::mem::take(&mut self.deferred) {
+            self.deferred_label = None;
+            self.queue_shared
+                .command_buffer_created_not_submitted
+                .fetch_sub(1, atomic::Ordering::AcqRel);
+            None
+        } else if core::mem::take(&mut self.chain.joined) {
+            // Its commands are in the buffer of an encoding before it (`merge.rs`).
+            self.raw_cmd_buf = None;
+            self.queue_shared
+                .command_buffer_created_not_submitted
+                .fetch_sub(1, atomic::Ordering::AcqRel);
+            None
+        } else {
+            Some(self.raw_cmd_buf.take().unwrap())
+        };
+        // A run that ends in a transition with no command is wgpu-core putting a query
+        // resolve off, to a buffer committed here: nothing may join what is before it.
+        if core::mem::take(&mut self.chain.transition_pending) && !self.chain.had_pass {
+            self.chain.tail = None;
+        }
+
+        // Earth Online change: see `indirect_commands`. An encoding left without a
+        // buffer had no pass, so it has nothing of its own either.
+        let prelude = match &raw {
+            Some(main) => self.state.indirect.end(&self.shared.indirect, main),
+            None => {
+                let _ = self.state.indirect.discard();
+                None
+            }
+        };
         Ok(super::CommandBuffer {
-            raw: self.raw_cmd_buf.take().unwrap(),
+            raw,
+            prelude,
+            kept: Default::default(),
+            sampled: core::mem::take(&mut self.state.sampled),
+            gates: core::mem::take(&mut self.state.gates),
             queue_shared: Arc::clone(&self.queue_shared),
             settled: self.state.settled.finish(),
             hazards: self.state.hazards.finish(),
@@ -837,13 +1032,16 @@ impl crate::CommandEncoder for super::CommandEncoder {
     where
         I: Iterator<Item = super::CommandBuffer>,
     {
-        //do nothing
+        // Earth Online change (`merge.rs`): the next recording starts its own buffers.
+        self.chain = Default::default();
     }
 
-    unsafe fn transition_buffers<'a, T>(&mut self, _barriers: T)
+    unsafe fn transition_buffers<'a, T>(&mut self, mut barriers: T)
     where
         T: Iterator<Item = crate::BufferBarrier<'a, super::Buffer>>,
     {
+        // Earth Online change (`merge.rs`): Metal needs no barrier; only that one was asked.
+        self.chain.transition_pending |= barriers.next().is_some();
     }
 
     unsafe fn transition_textures<'a, T>(&mut self, _barriers: T)
@@ -1144,6 +1342,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         );
         let sample_buffer = set.counter_sample_buffer.as_ref().unwrap();
         let with_barrier = true;
+        self.note_sample(set, Some(index)); // Earth Online change (`sample_gate.rs`).
 
         // Try to use an existing encoder for timestamp query if possible.
         // This works only if it's supported for the active encoder.
@@ -1206,6 +1405,9 @@ impl crate::CommandEncoder for super::CommandEncoder {
         if let Some(block) = &buffer.settled {
             block.lost(0, buffer.size); // Earth Online change.
         }
+        if matches!(set.ty, wgt::QueryType::Timestamp) {
+            self.gate_timestamp_resolve(set, &range); // Earth Online change.
+        }
         let encoder = self.enter_blit();
         self.state.hazards.bytes(
             hazard_log::COPY,
@@ -1257,6 +1459,28 @@ impl crate::CommandEncoder for super::CommandEncoder {
         assert!(self.state.blit.is_none());
         assert!(self.state.compute.is_none());
         assert!(self.state.render.is_none());
+        self.ensure_command_buffer(Work::Render); // Earth Online change.
+        self.chain.had_pass = true;
+        // Earth Online change (`merge.rs`): a discarded attachment may be cleared again by a
+        // later pass' Pre Pass.
+        let discards = desc
+            .color_attachments
+            .iter()
+            .flatten()
+            .any(|at| !at.ops.contains(crate::AttachmentOps::STORE))
+            || desc.depth_stencil_attachment.as_ref().is_some_and(|at| {
+                let aspects = at.target.view.aspects;
+                (aspects.contains(crate::FormatAspects::DEPTH)
+                    && !at.depth_ops.contains(crate::AttachmentOps::STORE))
+                    || (aspects.contains(crate::FormatAspects::STENCIL)
+                        && !at.stencil_ops.contains(crate::AttachmentOps::STORE))
+            });
+        self.chain.discarded |= discards;
+        // Earth Online change (`sample_gate.rs`).
+        if let Some(writes) = &desc.timestamp_writes {
+            self.note_sample(writes.query_set, writes.beginning_of_pass_write_index);
+            self.note_sample(writes.query_set, writes.end_of_pass_write_index);
+        }
 
         autoreleasepool(|_| {
             let descriptor = MTLRenderPassDescriptor::new();
@@ -1463,6 +1687,9 @@ impl crate::CommandEncoder for super::CommandEncoder {
         self.state.render.take().unwrap().endEncoding();
         self.state.hazards.close(); // Earth Online change.
         self.check_indirect();
+        // Earth Online change: see `indirect_commands`.
+        self.state.indirect_pipeline = None;
+        self.state.indirect.passes += 1;
     }
 
     unsafe fn set_bind_group(
@@ -1648,6 +1875,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         }
     }
     unsafe fn begin_debug_marker(&mut self, group_label: &str) {
+        self.ensure_command_buffer(Work::Own); // Earth Online change.
         if let Some(encoder) = self.active_encoder() {
             encoder.pushDebugGroup(&NSString::from_str(group_label));
         } else if let Some(ref buf) = self.raw_cmd_buf {
@@ -1685,6 +1913,12 @@ impl crate::CommandEncoder for super::CommandEncoder {
             None => self.state.stage_infos.ms.clear(),
         }
 
+        // Earth Online change: see `indirect_commands`.
+        self.state.indirect_varied = false;
+        self.state.indirect_pipeline = pipeline
+            .indirect
+            .as_ref()
+            .map(|p| (Arc::clone(p), pipeline.raw.clone()));
         let encoder = self.state.render.as_ref().unwrap();
         encoder.setRenderPipelineState(&pipeline.raw);
         self.state
@@ -1974,6 +2208,38 @@ impl crate::CommandEncoder for super::CommandEncoder {
             offset,
             offset + draw_count as u64 * size_of::<wgt::DrawIndexedIndirectArgs>() as u64,
         );
+        // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md).
+        // A relay event (strict event sync) gates each command buffer at its
+        // start; the kernel's own would not be gated.
+        if super::indirect_commands::active()
+            && !self.state.indirect_varied
+            && self.queue_shared.relay.get().is_none()
+            && self.state.raw_primitive_type == MTLPrimitiveType::Triangle
+        {
+            if let Some((pipeline, direct)) = &self.state.indirect_pipeline {
+                let draws = super::indirect_commands::Draws {
+                    args: &buffer.raw,
+                    offset,
+                    count: draw_count,
+                    // SAFETY: the index buffer set on this pass is alive for it.
+                    indices: unsafe { index.buffer_ptr.as_ref() },
+                    index_offset: index.offset,
+                    wide_indices: index.raw_type == objc2_metal::MTLIndexType::UInt32,
+                };
+                if self.state.indirect.draw(
+                    &self.shared.indirect,
+                    &self.shared.device,
+                    &self.queue_shared.raw,
+                    &self.queue_shared.command_buffer_created_not_submitted,
+                    encoder,
+                    pipeline,
+                    direct,
+                    draws,
+                ) {
+                    return;
+                }
+            }
+        }
         for _ in 0..draw_count {
             unsafe {
                 encoder.drawIndexedPrimitives_indexType_indexBuffer_indexBufferOffset_indirectBuffer_indirectBufferOffset(
@@ -2054,6 +2320,13 @@ impl crate::CommandEncoder for super::CommandEncoder {
             self.state.check.begin(desc.label);
         }
 
+        self.ensure_command_buffer(Work::Compute); // Earth Online change.
+        self.chain.had_pass = true;
+        // Earth Online change (`sample_gate.rs`).
+        if let Some(writes) = &desc.timestamp_writes {
+            self.note_sample(writes.query_set, writes.beginning_of_pass_write_index);
+            self.note_sample(writes.query_set, writes.end_of_pass_write_index);
+        }
         let raw = self.raw_cmd_buf.as_ref().unwrap();
 
         autoreleasepool(|_| {
@@ -2235,7 +2508,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
             let refit = descriptor
                 .destination_acceleration_structure
                 .refit_next
-                .swap(false, atomic::Ordering::AcqRel)
+                .take()
                 && descriptor
                     .flags
                     .contains(wgt::AccelerationStructureFlags::ALLOW_UPDATE);
@@ -2298,23 +2571,82 @@ impl crate::CommandEncoder for super::CommandEncoder {
         command_buffers: &[&super::CommandBuffer],
         dependencies: &[&super::AccelerationStructure],
     ) {
-        let Some(first_command_buffer) = command_buffers.first() else {
+        // Earth Online change: a buffer that was never made reads nothing.
+        let Some(first) = command_buffers.iter().find_map(|b| b.raw.as_ref()) else {
             return;
         };
-        let desc = MTLResidencySetDescriptor::new();
-        desc.setLabel(first_command_buffer.raw.label().as_deref());
-        let residency_set = first_command_buffer
-            .raw
-            .device()
-            .newResidencySetWithDescriptor_error(&desc)
-            .unwrap();
-        for command_buffer in command_buffers {
-            command_buffer.raw.useResidencySet(&residency_set);
+        let make = |members: &mut dyn Iterator<Item = &&super::AccelerationStructure>| {
+            super::RESIDENCY_SETS_MADE.fetch_add(1, atomic::Ordering::Relaxed);
+            let desc = MTLResidencySetDescriptor::new();
+            desc.setLabel(first.label().as_deref());
+            let set = first
+                .device()
+                .newResidencySetWithDescriptor_error(&desc)
+                .unwrap();
+            let mut structures = Vec::new();
+            for dependency in members {
+                set.addAllocation(ProtocolObject::from_ref(&*dependency.raw));
+                structures.push(dependency.raw.clone());
+            }
+            set.commit();
+            super::RESIDENCY_USE[1].fetch_add(structures.len() as u64, atomic::Ordering::Relaxed);
+            super::KeptSet {
+                set,
+                _structures: structures,
+            }
+        };
+        let buffers = || command_buffers.iter().filter_map(|b| b.raw.as_ref());
+        // Earth Online change (`set_keep_residency_set`, `residency_kept.rs`): a set of the
+        // structures that stay and a small one of the rest, each made again only when its
+        // members change. A committed set is never changed.
+        let Some(holder) = command_buffers.iter().find(|b| b.raw.is_some()) else {
+            return;
+        };
+        let mut kept = holder.queue_shared.residency.lock();
+        if !super::keep_residency_set() {
+            *kept = Default::default();
+            drop(kept);
+            let all = make(&mut dependencies.iter());
+            for raw in buffers() {
+                raw.useResidencySet(&all.set);
+            }
+            return;
         }
-        for dependency in dependencies {
-            residency_set.addAllocation(ProtocolObject::from_ref(&*dependency.raw));
+        let key = |d: &&super::AccelerationStructure| {
+            Retained::as_ptr(&d.raw).cast::<u8>() as usize
+        };
+        let parts = kept.steady.split(dependencies.iter().map(key));
+        if parts.base_changed {
+            let base = kept.steady.base();
+            // (one of each: a list may name a structure twice)
+            let mut taken = alloc::collections::BTreeSet::new();
+            let made = make(&mut dependencies.iter().filter(|d| {
+                base.binary_search(&key(d)).is_ok() && taken.insert(key(d))
+            }));
+            kept.base = (!made._structures.is_empty()).then(|| Arc::new(made));
         }
-        residency_set.commit();
+        super::RESIDENCY_USE[0].fetch_add(1, atomic::Ordering::Relaxed);
+        super::RESIDENCY_USE[2]
+            .store(kept.steady.base().len() as u64, atomic::Ordering::Relaxed);
+        super::RESIDENCY_USE[3].store(parts.rest.len() as u64, atomic::Ordering::Relaxed);
+        let base = kept.base.clone();
+        let rest = (!parts.rest.is_empty()).then(|| {
+            kept.rest.get(parts.rest.iter().copied(), || {
+                let mut taken = alloc::collections::BTreeSet::new();
+                make(&mut dependencies.iter().filter(|d| {
+                    parts.rest.binary_search(&key(d)).is_ok() && taken.insert(key(d))
+                }))
+            })
+        });
+        drop(kept);
+        for set in base.iter().chain(rest.iter()) {
+            for raw in buffers() {
+                raw.useResidencySet(&set.set);
+            }
+        }
+        // Held until wgpu-core lets this buffer go, which is after the GPU is done with the
+        // submission, however soon the lists change.
+        let _ = holder.kept.set([base, rest]);
     }
 
     unsafe fn begin_ray_tracing_pass(&mut self, _desc: &crate::RayTracingPassDescriptor) {
@@ -2366,7 +2698,17 @@ impl Drop for super::CommandBuffer {
         // `command_buffer_created_not_submitted` is usually decremented when the command
         // buffer is submitted. But if we're dropping a command buffer that was never
         // submitted, we need to decrement the count here.
-        let status = self.raw.status();
+        // Earth Online change: `indirect_commands`' own buffer is counted apart.
+        if let Some(prelude) = &self.prelude {
+            if prelude.status() == MTLCommandBufferStatus::NotEnqueued {
+                self.queue_shared
+                    .command_buffer_created_not_submitted
+                    .fetch_sub(1, atomic::Ordering::AcqRel);
+            }
+        }
+        // Earth Online change: one never made was counted out in `end_encoding`.
+        let Some(raw) = self.raw.as_ref() else { return };
+        let status = raw.status();
         if status == MTLCommandBufferStatus::NotEnqueued
             || status == MTLCommandBufferStatus::Enqueued
         {

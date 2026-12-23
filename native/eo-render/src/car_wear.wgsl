@@ -43,7 +43,7 @@ fn ag_wear_shade(in: AgOut, prim: u32, bary: vec3<f32>) -> vec4<f32> {
 fn ag_wear_begin(in: AgOut, prim: u32, bary: vec3<f32>) {
     ag_wear_layer = 0u;
     var uv = vec2<f32>(0.0);
-    if (in.wear_lod == 0u) {
+    if (AG_FAM_OPAQUE && in.wear_lod == 0u) { // (the glass list has no coordinates)
         let h = ag_wear_texel(ag_agents[in.agent].model);
         if (h.x != 0u && prim < h.z) {
             let c = ag_wear_texel(h.y + prim);
@@ -90,19 +90,12 @@ fn ag_wear_surface(g: ptr<function, AgSurf>, in: AgOut, car: bool) {
     }
     let a = ag_agents[in.agent];
     let k = ag_wear_at(a);
-    if (ag_wear_layer != 0u) {
-        if (AG_WEAR_VIEW == 1u) {
-            (*g).s.albedo = k.m.rgb;
-            (*g).s.metal = 0.0;
-            return;
-        }
-        if (AG_WEAR_VIEW == 2u) {
-            (*g).s.albedo = vec3<f32>(ag_wear_uv, 0.0);
-            (*g).s.metal = 0.0;
-            return;
-        }
-        (*g).s.ao = (*g).s.ao * mix(1.0, k.m.r, k.w);
+    if (AG_WEAR_VIEW != 0u && ag_wear_layer != 0u) { // (a constant: compiled out)
+        (*g).s.albedo = select(vec3<f32>(ag_wear_uv, 0.0), k.m.rgb, AG_WEAR_VIEW == 1u);
+        (*g).s.metal = 0.0;
+        return;
     }
+    (*g).s.ao = (*g).s.ao * mix(1.0, k.m.r, k.w); // (no masks: weight 0)
     // (CM3, car_age.wgsl) the car's age and dirt, on every level of detail
     if (AG_WEAR_AGE) {
         ag_age_surface(g, in, a, k);

@@ -8,6 +8,7 @@
 //! at its own hit.
 use super::speed::Experiment;
 use super::waves::{self, Shared, block_end, buffer, layout, once};
+use super::wide;
 use crate::rt_waves::{Counts, split_query, swap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -283,8 +284,14 @@ pub(crate) struct Kernels {
     name: &'static str,
     cells: Arc<Cells>,
     layouts: [wgpu::BindGroupLayout; 2],
+    /// Of a pipeline over each of them, for `widened`.
+    pipeline_layouts: [wgpu::PipelineLayout; 2],
     /// Each with its layout.
     pipelines: Vec<(usize, wgpu::ComputePipeline)>,
+    /// (tests) the mode these texts were built in, for `widened`, which
+    /// builds after that scope has ended.
+    #[cfg(test)]
+    mode: Option<TestMode>,
 }
 
 /// A set's own buffers.
@@ -316,12 +323,34 @@ impl Kernels {
         outputs: &[wgpu::BindGroupLayoutEntry], own: &[u32], kernels: Vec<Kernel>) -> Self {
         let layouts = [&[SLOTS, LIST, GROUPS, CELLS, TAGS, CLAIMS, USED][..], &[SLOTS, LIST, CELLS]]
             .map(|more| layout(d, outputs, &[own, more].concat()));
+        let pipeline_layouts = std::array::from_fn(|i| shared.pipeline_layout(d, &layouts[i], name));
         let pipelines = kernels.into_iter()
             .map(|(kernel, stage, entry, source)| {
-                (stage, shared.pipeline(d, &layouts[stage], &format!("{name}-hit-{kernel}"), entry, &source))
+                (stage, waves::pipeline_of(d, &pipeline_layouts[stage], &format!("{name}-hit-{kernel}"), entry, &source))
             })
             .collect();
-        Self { name, cells: cells.clone(), layouts, pipelines }
+        Self { name, cells: cells.clone(), layouts, pipeline_layouts, pipelines, #[cfg(test)] mode: test_mode() }
+    }
+
+    /// These kernels from `source`, `width` groups to a row (wide.rs). They run
+    /// over the same buffers and bind groups.
+    pub(crate) fn widened(&self, d: &wgpu::Device, rays: &Rays, source: &str, width: u32) -> Self {
+        let texts = || rays.kernels(source);
+        #[cfg(not(test))]
+        let texts = texts();
+        #[cfg(test)]
+        let texts = match self.mode {
+            Some(mode) => with_test_mode(mode, texts),
+            None => texts(),
+        };
+        let pipelines = texts.into_iter()
+            .map(|(kernel, stage, entry, text)| {
+                (stage, waves::pipeline_of(d, &self.pipeline_layouts[stage], &format!("{}-hit-{kernel}", self.name),
+                    entry, &wide::source(&text, width)))
+            })
+            .collect();
+        Self { name: self.name, cells: self.cells.clone(), layouts: self.layouts.clone(),
+            pipeline_layouts: self.pipeline_layouts.clone(), pipelines, #[cfg(test)] mode: self.mode }
     }
 
     /// One of the gather's two sets of rays.

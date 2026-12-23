@@ -517,8 +517,13 @@ fn play_default() -> bool {
 }
 
 /// Whether `on` is set on `args`: the last of `on` and `off` given wins; neither, `default`.
+/// What the last of `on` and `off` on `args` says; None: neither is given.
+pub fn given_switch(args: &[String], on: &str, off: &str) -> Option<bool> {
+    args.iter().rev().find(|a| *a == on || *a == off).map(|a| a == on)
+}
+
 fn last_switch_default(args: &[String], on: &str, off: &str, default: bool) -> bool {
-    args.iter().rev().find(|a| *a == on || *a == off).map_or(default, |a| a == on)
+    given_switch(args, on, off).unwrap_or(default)
 }
 
 /// Whether `on` is set on `args`: the last of `on` and `off` given wins; neither, off.

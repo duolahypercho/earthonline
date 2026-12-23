@@ -23,7 +23,7 @@ const PLAIN: u32 = 7;
 const MAPPED: u32 = 8;
 const LANDMARK: u32 = 9;
 
-fn materials() -> Vec<GpuMaterial> {
+pub(crate) fn materials() -> Vec<GpuMaterial> {
     let of = |flags, layer, base: [f32; 3], params| GpuMaterial {
         base: [base[0], base[1], base[2], 1.0], params, layer, flags, ..GpuMaterial::vertex_colour()
     };
@@ -82,7 +82,7 @@ impl City {
     }
 }
 
-fn city() -> City {
+pub(crate) fn city() -> City {
     let mut c = City::default();
     // walls behind walls, the farthest first
     for k in (0..12).rev() {
@@ -135,7 +135,7 @@ fn city() -> City {
     c
 }
 
-fn read(ctx: &GpuContext, texture: &wgpu::Texture, aspect: wgpu::TextureAspect) -> (Vec<u8>, usize) {
+pub(crate) fn read(ctx: &GpuContext, texture: &wgpu::Texture, aspect: wgpu::TextureAspect) -> (Vec<u8>, usize) {
     let bytes = texture.format().block_copy_size(Some(aspect)).unwrap();
     let row = (SIZE.0 * bytes).next_multiple_of(256);
     let b = ctx.device.create_buffer(&wgpu::BufferDescriptor {
@@ -198,12 +198,12 @@ fn set(on: bool) {
     crate::lab::set_toggles(Some([("city_solid", 1), ("city_bins", u32::from(on))].map(|(k, v)| (k.to_string(), v.to_string())).into()));
 }
 
-fn number(r: &Renderer, key: &str) -> u64 {
+pub(crate) fn number(r: &Renderer, key: &str) -> u64 {
     r.city_bins_status()[key].as_u64().unwrap_or_else(|| panic!("{key}: {}", r.city_bins_status()))
 }
 
 /// Draws with the bins until no shader is being built, over four looks at the screen.
-fn settle(ctx: &GpuContext, r: &Renderer, cam: &Camera) {
+pub(crate) fn settle(ctx: &GpuContext, r: &Renderer, cam: &Camera) {
     let start = Instant::now();
     let mut still = 0;
     while still < 8 {
@@ -217,7 +217,7 @@ fn settle(ctx: &GpuContext, r: &Renderer, cam: &Camera) {
 type Picture = Vec<(Vec<u8>, usize)>;
 
 /// One step of a half float as large as `v`.
-fn step(v: f32) -> f32 {
+pub(crate) fn step(v: f32) -> f32 {
     v.abs().max(6.103_515_6e-5).log2().floor().exp2() / 1024.0
 }
 
