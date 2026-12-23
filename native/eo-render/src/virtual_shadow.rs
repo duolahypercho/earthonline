@@ -605,7 +605,7 @@ impl Renderer {
         }
         // (`--posed-page-cull`) each page's own prop lists, from cascade 0's
         let pages = plan.pages.iter().fold(0u32, |m, p| m | 1 << p.slot);
-        let own_lists = self.props.get().is_some_and(|p| p.encode_page_cull(self.gpu_device(), &self.queue, enc, self.look.shadow_view_buffer(), pages));
+        let own_lists = self.props.get().is_some_and(|p| p.encode_page_cull(self.gpu_device(), &self.queue, enc, self.look.shadow_view_buffer(), &views, pages));
         let own_grass = self.groundcover.encode_page_cull(self.gpu_device(), &self.queue, enc, &self.look, pages);
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("virtual sun pages"),

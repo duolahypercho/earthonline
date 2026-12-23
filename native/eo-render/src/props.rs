@@ -4477,11 +4477,12 @@ impl PropsGpu {
 
     /// Make the lists of the pages in `pages` (bits by slot), after this frame's
     /// cascade cull. False: not asked for, off, or nothing casts.
-    pub(crate) fn encode_page_cull(&self, device: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, views: &wgpu::Buffer, pages: u32) -> bool {
+    pub(crate) fn encode_page_cull(&self, device: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, views: &wgpu::Buffer, matrices: &[[f32; 64]; 8], pages: u32) -> bool {
         let Some((cull, _)) = self.page_cull.as_ref().filter(|_| crate::props_page_cull::on()) else { return false };
         if !self.enabled() || self.high_water() == 0 || !self.shadow_in_range.load(Ordering::Relaxed) {
             return false;
         }
+        cull.set_views(matrices);
         cull.encode(device, queue, enc, &self.instances, &self.visible_words, &self.cmds, views, pages);
         true
     }
@@ -4496,7 +4497,16 @@ impl PropsGpu {
         pass.set_pipeline(if look.options.z_stabilize { &self.shadow_sloped } else { &self.shadow });
         if c == 0 && let Some(grove) = &self.grove {
             let consumer = if view == 0 { grove::Consumer::Sun } else { grove::Consumer::Page };
-            grove.draw(pass, consumer, &self.data_bg);
+            // (`--posed-page-cull`) a page draws only the grove plants that reach it
+            match (page, &self.page_cull) {
+                (Some(page), Some((cull, _))) => {
+                    let test = cull.page_test(page as usize);
+                    cull.count_grove(page as usize, grove.draw(pass, consumer, &self.data_bg, Some(&test)));
+                }
+                _ => {
+                    grove.draw(pass, consumer, &self.data_bg, None);
+                }
+            }
         }
         // Projected points are in the original cascade's clip coordinates.
         // Only the indexed casters can follow a virtual page's cropped view.
@@ -4535,7 +4545,7 @@ impl PropsGpu {
     /// else bounded by the count emulation (Metal).
     fn draw_list(&self, pass: &mut wgpu::RenderPass<'_>, list: u64) {
         if list == 0 && let Some(grove) = &self.grove {
-            grove.draw(pass, grove::Consumer::Camera, &self.data_bg);
+            grove.draw(pass, grove::Consumer::Camera, &self.data_bg, None);
         }
         self.draw_population(pass, list);
     }
@@ -4910,7 +4920,7 @@ impl PropsGpu {
         pass.set_index_buffer(self.ibuf.slice(..), wgpu::IndexFormat::Uint32);
         pass.set_pipeline(&vel.opaque);
         if let Some(grove) = &self.grove {
-            grove.draw(pass, grove::Consumer::Velocity, &self.data_bg);
+            grove.draw(pass, grove::Consumer::Velocity, &self.data_bg, None);
         }
         self.draw_population(pass, 0);
         pass.set_pipeline(&vel.cutout);
