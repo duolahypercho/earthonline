@@ -1,8 +1,10 @@
 //! (`--species-bark`, off by default) Stems and bark for the survey trees.
 //!
 //! The close level's wood is one swept surface a limb: the thickest child carries
-//! a limb on through each node, every other child leaves it as a limb of its own
-//! with a collar, rings turn with the limb (parallel transport), and the trunk
+//! a limb on through each node, every other child leaves it as a limb of its own,
+//! its first ring laid on the parent's surface with the parent's normals and a
+//! concave fillet from the collar's radius, rings turn with the limb (parallel
+//! transport), each limb tapers from its last fork to a point, and the trunk
 //! flares to the ground. Bark coordinates are metres over the class scan's true
 //! size (`public/assets/vegetation/bark/`, CC0 Poly Haven, see its provenance).
 //!
@@ -238,12 +240,17 @@ pub(super) fn sweep(m: &mut EzMesh, nodes: &[Node], done: usize, key: &str, bark
         let parent = nodes[i][0] as usize;
         run[i] = run[parent] + len(sub(point(nodes[i]), point(nodes[parent])));
     }
+    let mut children = vec![0u32; nodes.len()];
+    for n in nodes.iter().skip(1) {
+        children[n[0] as usize] += 1;
+    }
+    let forks: Vec<bool> = children.iter().map(|&c| c > 1).collect();
+    // each limb's path as drawn, and the limb that carries each node
+    let mut drawn: Vec<Vec<Station>> = vec![Vec::new(); limbs.len()];
+    let mut owner = vec![0usize; nodes.len()];
     for (number, chain) in limbs.into_iter().enumerate() {
         let trunk = number == 0;
         let skip = chain.iter().skip(1).take_while(|&&i| i <= done).count();
-        if skip + 1 >= chain.len() {
-            continue;
-        }
         let mut path: Vec<Station> = chain
             .iter()
             .map(|&i| Station { p: point(nodes[i]), r: nodes[i][4] as f32 * 0.001, s: run[i] })
@@ -255,24 +262,41 @@ pub(super) fn sweep(m: &mut EzMesh, nodes: &[Node], done: usize, key: &str, bark
         let junction = (!trunk).then(|| {
             let onward = nodes.iter().skip(1).filter(|n| n[0] as usize == chain[0]).map(|n| n[4]).max();
             let onward = onward.map_or(path[0].r, |r| r as f32 * 0.001);
-            (path[0].r, (path[0].r * 0.9).min(path[1].r * 1.8).min(onward))
+            (path[0].r * 0.9).min(path[1].r * 1.8).min(onward)
         });
-        if let Some((_, collar)) = junction {
+        if let Some(collar) = junction {
             path[0].r = collar;
         }
         let mut path = smooth(&path);
-        if let Some((parent, collar)) = junction {
-            path = with_collar(path, chain[0], nodes, parent, collar);
+        // A limb's bark starts at its own base: no repeat ends inside its joint.
+        let base = if trunk { 0. } else { run[chain[0]] };
+        path.iter_mut().for_each(|st| st.s -= base);
+        // the drawn parent's surface, for the joint
+        let parent = if trunk { Vec::new() } else { drawn[owner[chain[0]]].clone() };
+        // where the taper to the tip starts: the last fork on this limb
+        let mut taper_from = chain.iter().skip(1).filter(|&&i| forks[i]).map(|&i| run[i] - base).fold(0., f32::max);
+        if let Some(collar) = junction {
+            let (jointed, settled) = with_joint(path, &parent, collar);
+            path = jointed;
+            taper_from = taper_from.max(settled);
+        }
+        taper(&mut path, taper_from);
+        for &i in chain.iter().skip(usize::from(!trunk)) {
+            owner[i] = number;
+        }
+        drawn[number] = path.clone();
+        if skip + 1 >= chain.len() {
+            continue;
         }
         if trunk && done == 0 {
             path = with_flare(path, flare_b(key));
         }
         // A part already drawn is cut off at its last node.
         if skip > 0 {
-            let from = run[chain[skip]];
+            let from = run[chain[skip]] - base;
             path.retain(|st| st.s >= from - 1e-5);
         }
-        skin(m, &path, tile, colour, bark);
+        skin(m, &path, tile, colour, bark, &parent);
     }
     Ok(())
 }
@@ -298,31 +322,95 @@ fn smooth(path: &[Station]) -> Vec<Station> {
     out
 }
 
-/// The collar: the limb keeps the junction's radius until it is clear of its
-/// parent's surface, then tapers to its own over one collar radius.
-fn with_collar(path: Vec<Station>, node: usize, nodes: &[Node], parent: f32, collar: f32) -> Vec<Station> {
-    let first = len(sub(path[1].p, path[0].p));
-    if first < 1e-4 {
-        return path;
-    }
-    let out = unit(sub(path[1].p, path[0].p));
-    let axis = if node == 0 {
-        [0., 1., 0.]
-    } else {
-        unit(sub(point(nodes[node]), point(nodes[nodes[node][0] as usize])))
-    };
-    let sine = len(cross(out, axis)).max(0.35);
-    let exit = (parent / sine).min(first * 0.5);
-    let end = (exit + collar).min(first * 0.85);
-    let mut surface = lerp(path[0], path[1], exit / first);
-    surface.r = collar;
-    let own = path[1].r;
-    let mut settled = lerp(path[0], path[1], end / first);
-    settled.r = own + (collar - own) * 0.25;
-    let mut result = vec![path[0], surface, settled];
-    result.extend_from_slice(&path[1..]);
-    result
+/// How far `q` is outside the surface of `parent`'s rings (under it: inside
+/// their facets too), and the surface's normal there.
+fn outside(parent: &[Station], q: V) -> (f32, V) {
+    parent.windows(2).fold((f32::INFINITY, [0., 1., 0.]), |best, w| {
+        let along = sub(w[1].p, w[0].p);
+        let t = (dot(sub(q, w[0].p), along) / dot(along, along).max(1e-12)).clamp(0., 1.);
+        let at = lerp(w[0], w[1], t);
+        let from = sub(q, at.p);
+        let d = len(from) - at.r * (std::f32::consts::PI / sides(at.r) as f32).cos();
+        if d < best.0 { (d, unit(from)) } else { best }
+    })
 }
+
+/// How far along `axis` from `q`, inside the parent, its surface is: `None` when
+/// `q` starts outside. Never past `most`.
+fn exit(parent: &[Station], q: V, axis: V, most: f32) -> Option<f32> {
+    let inside = |t: f32| outside(parent, add(q, mul(axis, t))).0 < 0.;
+    if !inside(0.) {
+        return None;
+    }
+    let (mut low, mut high) = (0., most);
+    let step = most / 32.;
+    let mut t = step;
+    while t < most {
+        if !inside(t) {
+            high = t;
+            break;
+        }
+        low = t;
+        t += step;
+    }
+    for _ in 0..12 {
+        let mid = 0.5 * (low + high);
+        if inside(mid) {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    Some(low)
+}
+
+/// The joint: rings at the parent's surface and past it, their radius running
+/// concave from the collar's down to the limb's own over one collar radius.
+/// The first ring is laid on the parent by `skin`. Also the metres along the limb
+/// where the joint ends.
+fn with_joint(path: Vec<Station>, parent: &[Station], collar: f32) -> (Vec<Station>, f32) {
+    let first = len(sub(path[1].p, path[0].p));
+    // a three-sided twig's collar is thinner than the leaves' own twigs: no rings
+    if first < 1e-4 || parent.len() < 2 || sides(collar) == 3 {
+        return (path, 0.);
+    }
+    let axis = unit(sub(path[1].p, path[0].p));
+    let side = unit(cross(if axis[2].abs() < 0.9 { [0., 0., 1.] } else { [1., 0., 0.] }, axis));
+    let across = cross(axis, side);
+    // the farthest the surface is from the limb's start, round the collar
+    let surface = (0..12)
+        .filter_map(|k| {
+            let (s, c) = (std::f32::consts::TAU * k as f32 / 12.).sin_cos();
+            exit(parent, add(path[0].p, mul(add(mul(side, c), mul(across, s)), collar)), axis, first * 0.7)
+        })
+        .fold(0f32, f32::max);
+    let own = path[1].r;
+    let near = (surface + collar / 3.).min(first * 0.75);
+    let end = (surface + collar).min(first * 0.9);
+    let at = |d: f32, r: f32| Station { r, ..lerp(path[0], path[1], d / first) };
+    let mut out = vec![path[0], at(near, own + (collar - own) * 4. / 9.), at(end, own)];
+    let s = out[2].s;
+    out.extend_from_slice(&path[1..]);
+    (out, s)
+}
+
+/// A limb's radius falls evenly from `from` metres along it to a point, as the
+/// leaves' own twigs do (`measured.rs` `twig_to`).
+fn taper(path: &mut [Station], from: f32) {
+    let end = path[path.len() - 1].s;
+    let start = path.windows(2).find(|w| w[1].s >= from && w[1].s > w[0].s).map_or(path[0].r, |w| {
+        lerp(w[0], w[1], ((from - w[0].s) / (w[1].s - w[0].s)).clamp(0., 1.)).r
+    });
+    if end - from < 1e-4 {
+        return;
+    }
+    for st in path.iter_mut().filter(|st| st.s > from) {
+        st.r = st.r.min(TIP_M + (start - TIP_M).max(0.) * (end - st.s) / (end - from));
+    }
+}
+
+/// The radius a limb ends at (m): a point, kept wide enough to have a surface.
+const TIP_M: f32 = 0.001;
 
 /// Rings down the butt, their radius from the published stump profile.
 fn with_flare(path: Vec<Station>, b: f32) -> Vec<Station> {
@@ -411,7 +499,7 @@ fn zip(m: &mut EzMesh, a: &[u32], b: &[u32]) {
     }
 }
 
-fn skin(m: &mut EzMesh, path: &[Station], tile: [f32; 2], colour: V, bark: AtlasRect) {
+fn skin(m: &mut EzMesh, path: &[Station], tile: [f32; 2], colour: V, bark: AtlasRect, parent: &[Station]) {
     // Rings on the bark's repeats, so no triangle runs over an edge of the layer.
     let mut stations = vec![path[0]];
     for w in path.windows(2) {
@@ -451,6 +539,7 @@ fn skin(m: &mut EzMesh, path: &[Station], tile: [f32; 2], colour: V, bark: Atlas
     let mut girth = stations[0].r;
     let mut lay = Lay::round(girth, tile[0]);
     let mut last: Option<(Vec<Vec<u32>>, i32, Lay)> = None;
+    let mut joint = None;
     for i in 0..count - 1 {
         let (a, b) = (stations[i], stations[i + 1]);
         // thinner by half: lay the bark round the stem afresh
@@ -466,10 +555,37 @@ fn skin(m: &mut EzMesh, path: &[Station], tile: [f32; 2], colour: V, bark: Atlas
             _ => ring(m, a, frames[i], slope(i), lay, row(a.s), colour, bark),
         };
         let upper = ring(m, b, frames[i + 1], slope(i + 1), lay, row(b.s), colour, bark);
+        if i == 0 && parent.len() > 1 {
+            joint = Some((lower.clone(), upper.clone()));
+        }
         for (l, u) in lower.iter().zip(&upper) {
             zip(m, l, u);
         }
         last = Some((upper, cell, lay));
+    }
+    // The first ring slides along the limb onto the parent and takes its
+    // normals, the next one half of them: no hole, lip or crease at the joint.
+    if let Some((foot, next)) = joint {
+        let axis = frames[0][0];
+        let most = len(sub(stations[1].p, stations[0].p)) * 0.95;
+        for &k in foot.iter().flatten() {
+            let k = k as usize;
+            if let Some(t) = exit(parent, m.positions[k], axis, most) {
+                m.positions[k] = add(m.positions[k], mul(axis, t));
+                // (in a narrow crotch the parent faces the other way: keep the limb's)
+                let surface = outside(parent, m.positions[k]).1;
+                if dot(surface, m.normals[k]) > 0. {
+                    m.normals[k] = surface;
+                }
+            }
+        }
+        for &k in next.iter().flatten() {
+            let k = k as usize;
+            let surface = outside(parent, m.positions[k]).1;
+            if dot(surface, m.normals[k]) > 0. {
+                m.normals[k] = unit(add(m.normals[k], surface));
+            }
+        }
     }
     // close the tip
     if let Some((ids, ..)) = last {
@@ -600,6 +716,40 @@ mod tests {
         let old: usize = records.iter().map(|g| (g.wood[0].len() - 1) * 2 * 5).sum();
         println!("swept wood: {n} species, {} triangles and {} vertices a species, worst {worst}; tubes about {}", tris / n, verts / n, old / n);
         assert!(worst <= 10_000, "{worst}");
+        // (`--tree-forms`) the same bound and the true totals over every shape
+        let (forms, ..) = super::super::forms::records(false).unwrap();
+        let (mut worst, mut tris, mut verts) = (0, 0, 0);
+        for g in &forms {
+            let mut m = EzMesh::default();
+            sweep(&mut m, &g.wood[0], 0, &g.key, cell).unwrap();
+            worst = worst.max(m.indices.len() / 3);
+            tris += m.indices.len() / 3;
+            verts += m.positions.len();
+            assert!(m.positions.iter().flatten().all(|x| x.is_finite()));
+            assert!(outward(&m) > 0.95, "{}: {}", g.key, outward(&m));
+        }
+        println!("swept wood, tree forms: {} models, {tris} triangles, {verts} vertices, {} GPU bytes, worst {worst}", forms.len(), verts * 32 + tris * 12);
+        assert!(worst <= 10_000, "{worst}");
+    }
+
+    #[test]
+    fn species_bark_joint_lies_on_its_parent_and_tips_end_in_points() {
+        let nodes: Vec<Node> = vec![[-1, 0, -60, 0, 150], [0, 0, 3000, 0, 150], [1, 0, 6000, 0, 150], [1, 1500, 3800, 0, 60]];
+        let cell = AtlasRect { u0: 0., u1: 1., v0: 0.004, v1: 0.246 };
+        let mut m = EzMesh::default();
+        sweep(&mut m, &nodes, 0, "Platanus x hispanica", cell).unwrap();
+        // the limb's foot is on the trunk's surface and takes its normals
+        let foot = (0..m.positions.len())
+            .filter(|&k| {
+                let (p, n) = (m.positions[k], m.normals[k]);
+                let r = p[0].hypot(p[2]);
+                p[0] > 0.02 && (p[1] - 3.).abs() < 0.2 && (0.13..0.1505).contains(&r) && n[1].abs() < 1e-3 && (n[0] * p[0] + n[2] * p[2]) / r > 0.999
+            })
+            .count();
+        assert!(foot >= 8, "{foot}");
+        // the limb ends in a point
+        let end = [1.5, 3.8, 0.];
+        assert!(m.positions.iter().filter(|&&p| len(sub(p, end)) < 3. * TIP_M).count() >= 3);
     }
 
     /// `EO_STEM_DUMP=<dir>` writes the close wood of five species as OBJ, its
