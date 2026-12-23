@@ -1755,7 +1755,34 @@ impl crate::DynPipelineCache for PipelineCache {}
 pub struct AccelerationStructure {
     raw: Retained<ProtocolObject<dyn MTLAccelerationStructure>>,
     /// Earth Online change: see `refit_next_build`.
-    refit_next: atomic::AtomicBool,
+    refit_next: RefitMark,
+}
+
+/// Earth Online change: what the next recorded build of a structure was asked to be.
+/// wgpu records the commands here only at `finish`, so a mark set over one that is
+/// still unread (two builds in one encoder, or an encoder that was dropped) cannot
+/// be matched to its build: it then stands for a full build, which is always right.
+#[derive(Debug, Default)]
+pub struct RefitMark(atomic::AtomicU8);
+
+impl RefitMark {
+    const NONE: u8 = 0;
+    const BUILD: u8 = 1;
+    const REFIT: u8 = 2;
+
+    /// True when the last mark was never read: this one then asks for a full build.
+    pub fn set(&self, refit: bool) -> bool {
+        let next = if refit { Self::REFIT } else { Self::BUILD };
+        let was = self.0.fetch_update(atomic::Ordering::AcqRel, atomic::Ordering::Acquire, |was| {
+            Some(if was == Self::NONE { next } else { Self::BUILD })
+        });
+        was != Ok(Self::NONE)
+    }
+
+    /// Whether the build being encoded is a refit; reads the mark away.
+    pub fn take(&self) -> bool {
+        self.0.swap(Self::NONE, atomic::Ordering::AcqRel) == Self::REFIT
+    }
 }
 
 /// Earth Online change: refits encoded since the start.
@@ -1768,9 +1795,10 @@ impl AccelerationStructure {
     /// Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): encode the next build of
     /// this structure as a refit in place (`on`) or as a build. wgpu-core only ever builds.
     /// It must have been made with `ALLOW_UPDATE` and built from the same primitives. Set it
-    /// before each build is recorded, with one encoder open at a time.
-    pub fn refit_next_build(&self, on: bool) {
-        self.refit_next.store(on, atomic::Ordering::Release);
+    /// before each build is recorded. True when the last mark was still unread: this
+    /// build and that one are then full (`RefitMark`).
+    pub fn refit_next_build(&self, on: bool) -> bool {
+        self.refit_next.set(on)
     }
     fn as_raw(&self) -> NonNull<ProtocolObject<dyn MTLAccelerationStructure>> {
         unsafe { NonNull::new_unchecked(Retained::as_ptr(&self.raw) as *mut _) }

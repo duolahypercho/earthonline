@@ -3212,7 +3212,7 @@ impl Renderer {
             g.stage(offset, data.len());
         }
         if let Some(b) = &self.shadow_casters {
-            b.lock().unwrap().staged(offset, data.len());
+            b.lock().unwrap().staged(offset, data);
         }
         self.track_object_write(offset, data);
     }

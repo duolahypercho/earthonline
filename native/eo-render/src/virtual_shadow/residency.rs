@@ -175,6 +175,11 @@ pub(super) struct Cache {
     source: Option<(Frame, u64)>,
     /// (`--keep-sun-pages`) slots outlive camera motion; the caller decides what to redraw.
     pub keep: bool,
+    /// The camera and source the choice of pages was last made for, and the
+    /// slots filled or asked for since it changed. Without `keep` these are the
+    /// filled slots; with it they keep the choice what it is without it.
+    seen: Option<(Frame, u64)>,
+    touched: u8,
 }
 
 pub(super) struct Plan {
@@ -203,6 +208,9 @@ impl Cache {
             self.slots.fill(None);
             self.source = Some((source, epoch));
         }
+        if self.seen != Some((frame, epoch)) {
+            (self.seen, self.touched) = (Some((frame, epoch)), 0);
+        }
         self.clock += 1;
         let origin = frame.origin();
         let mut votes = Vec::with_capacity(CELLS);
@@ -215,7 +223,9 @@ impl Cache {
                     .position(|slot| slot.is_some_and(|(k, _)| k == key));
                 // Prefer near contact and resist alternating equal-area requests.
                 let weight = if key.level == 0 { 2 } else { 1 };
-                let score = u64::from(n) * weight * if hit.is_some() { 9 } else { 8 };
+                // (a slot kept from another view earns nothing: see `seen`)
+                let held = hit.is_some_and(|s| self.touched & (1 << s) != 0);
+                let score = u64::from(n) * weight * if held { 9 } else { 8 };
                 votes.push((std::cmp::Reverse(score), key, cell, n, hit));
             }
         }
@@ -234,6 +244,7 @@ impl Cache {
         for &(_, key, _, _, hit) in &votes {
             if let Some(s) = hit {
                 self.slots[s] = Some((key, self.clock));
+                self.touched |= 1 << s;
             }
         }
         let tile_px = tile as f32;
@@ -246,11 +257,11 @@ impl Cache {
         }
         for (_, key, cell, n, hit) in votes {
             let slot = hit.unwrap_or_else(|| {
-                let s = (0..SLOTS)
-                    .min_by_key(|&s| self.slots[s].map(|(_, t)| t))
-                    .unwrap();
-                plan.evictions += usize::from(self.slots[s].is_some());
+                let held = |s: usize| self.slots[s].filter(|_| self.touched & (1 << s) != 0).map(|(_, t)| t);
+                let s = (0..SLOTS).min_by_key(|&s| held(s)).unwrap();
+                plan.evictions += usize::from(held(s).is_some());
                 self.slots[s] = Some((key, self.clock));
+                self.touched |= 1 << s;
                 s
             });
             plan.pages.push(Allocation {
@@ -438,6 +449,43 @@ mod tests {
         assert!(cache.plan(f, 2, 768, f.origin(), &counts).pages[0].redraw);
         f.axes[0] = [0., 0., 1.];
         assert!(cache.plan(f, 2, 768, f.origin(), &counts).pages[0].redraw);
+    }
+
+    #[test]
+    fn keeping_pages_chooses_the_same_pages_as_redrawing_them() {
+        let (mut plain, mut keeping) = (Cache::default(), Cache { keep: true, ..Default::default() });
+        let mut f = frame();
+        let mut seed = 0x9e37_79b9u32;
+        let mut rnd = |n: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed % n
+        };
+        let mut counts = [0; CELLS];
+        let (mut over, mut retained) = (0, 0);
+        for k in 0..4000 {
+            // stretches of a still camera and of motion; votes that drift and jitter
+            if (k / 37) % 3 == 0 {
+                f.vp[3][2] += 1e-3;
+                f.eye[0] += 0.02;
+            }
+            if k % 11 == 0 {
+                counts[rnd(20) as usize] = rnd(4) * 8;
+            }
+            let epoch = k / 900;
+            let a = plain.plan(f, epoch, 768, f.origin(), &counts);
+            let b = keeping.plan(f, epoch, 768, f.origin(), &counts);
+            let cells = |p: &Plan| {
+                let mut c: Vec<usize> = p.pages.iter().map(|page| page.cell).collect();
+                c.sort_unstable();
+                c
+            };
+            assert_eq!(cells(&a), cells(&b), "frame {k}");
+            over += usize::from(a.requests > SLOTS);
+            retained += b.pages.iter().filter(|p| !p.redraw).count() - a.pages.iter().filter(|p| !p.redraw).count();
+        }
+        assert!(over > 100 && retained > 1000, "over {over}, retained {retained}");
     }
 
     #[test]

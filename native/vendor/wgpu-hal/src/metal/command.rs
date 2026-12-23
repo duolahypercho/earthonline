@@ -2394,7 +2394,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
             let refit = descriptor
                 .destination_acceleration_structure
                 .refit_next
-                .swap(false, atomic::Ordering::AcqRel)
+                .take()
                 && descriptor
                     .flags
                     .contains(wgt::AccelerationStructureFlags::ALLOW_UPDATE);
