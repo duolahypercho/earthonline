@@ -1,0 +1,122 @@
+{
+ "version": "items-table_wood_plain-v1",
+ "title": "wooden_table_02",
+ "author": "Serhii Khromov",
+ "page": "https://polyhaven.com/a/wooden_table_02",
+ "licence": "CC0-1.0",
+ "changes": [
+  "origin on the floor at the centre of the body footprint (offset [0.0, -0.0001, 0.0] m)",
+  "front faces +Z, +Y up; node rotations baked into the vertices"
+ ],
+ "pivotAnchor": "floor mount; front +Z",
+ "front": "+Z",
+ "front_is": "long-side",
+ "bulb": null,
+ "assets": {
+  "table_wood_plain": {
+   "path": "external/household-items/table_wood_plain/table_wood_plain.glb",
+   "sha256": "44c5a3853e7981570e8cf1170629669c8969942a4958403ed2b9fac32933feb5",
+   "bytes": 5062168,
+   "triangles": 196,
+   "dimensionsM": [
+    1.1344,
+    0.7995,
+    0.706
+   ],
+   "sourceSha256": "38baa00dd28805b9745170a0034c00d9338d6be17521d52d8d74ac2592762abf",
+   "sourceBytes": 8487556
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "textures/wooden_table_02_arm_4k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/wooden_table_02/wooden_table_02_arm_4k.jpg",
+   "sha256": "86365c1195c70311ef2193121ecaa7e5d974257bcdf131eeb596534f5abf9b07",
+   "bytes": 3083864
+  },
+  {
+   "file": "textures/wooden_table_02_diff_4k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/wooden_table_02/wooden_table_02_diff_4k.jpg",
+   "sha256": "45a00a81ad0d2d6ecef27eb9ad06ce549f13eca5ede0ba77f2a640ae4b3c45e8",
+   "bytes": 3181514
+  },
+  {
+   "file": "textures/wooden_table_02_nor_gl_4k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/wooden_table_02/wooden_table_02_nor_gl_4k.jpg",
+   "sha256": "a557fc069d20596d6add3244378c0d5be31a32220eab45225095ca5e108ac116",
+   "bytes": 2208878
+  },
+  {
+   "file": "wooden_table_02.bin",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/wooden_table_02/wooden_table_02.bin",
+   "sha256": "52ed7cc67b3aa403375cf9bd18050e8cc21bcced6532a0183c1a733f0965df6d",
+   "bytes": 7576
+  },
+  {
+   "file": "wooden_table_02_4k.gltf",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/wooden_table_02/wooden_table_02_4k.gltf",
+   "sha256": "4022b710ee44c669ba4de25a269ce66b14345cfb3d802668281a148d4e117979",
+   "bytes": 2687
+  }
+ ],
+ "sourceFilesChecked": true,
+ "generator": {
+  "script": "items/src-scripts/build.py",
+  "scriptSha256": "b6957f25a2977d5c3841475b354be7f01b8116f63e57aded922176ad81fe6ae0",
+  "blender": "4.5.3 LTS"
+ },
+ "original": {
+  "author": "Serhii Khromov",
+  "link": "https://polyhaven.com/a/wooden_table_02",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "textures/wooden_table_02_arm_4k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/wooden_table_02/wooden_table_02_arm_4k.jpg",
+    "sha256": "86365c1195c70311ef2193121ecaa7e5d974257bcdf131eeb596534f5abf9b07",
+    "bytes": 3083864
+   },
+   {
+    "file": "textures/wooden_table_02_diff_4k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/wooden_table_02/wooden_table_02_diff_4k.jpg",
+    "sha256": "45a00a81ad0d2d6ecef27eb9ad06ce549f13eca5ede0ba77f2a640ae4b3c45e8",
+    "bytes": 3181514
+   },
+   {
+    "file": "textures/wooden_table_02_nor_gl_4k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/wooden_table_02/wooden_table_02_nor_gl_4k.jpg",
+    "sha256": "a557fc069d20596d6add3244378c0d5be31a32220eab45225095ca5e108ac116",
+    "bytes": 2208878
+   },
+   {
+    "file": "wooden_table_02.bin",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/wooden_table_02/wooden_table_02.bin",
+    "sha256": "52ed7cc67b3aa403375cf9bd18050e8cc21bcced6532a0183c1a733f0965df6d",
+    "bytes": 7576
+   },
+   {
+    "file": "wooden_table_02_4k.gltf",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/wooden_table_02/wooden_table_02_4k.gltf",
+    "sha256": "4022b710ee44c669ba4de25a269ce66b14345cfb3d802668281a148d4e117979",
+    "bytes": 2687
+   }
+  ]
+ },
+ "halvedPictures": [
+  {
+   "sourceSha256": "45a00a81ad0d2d6ecef27eb9ad06ce549f13eca5ede0ba77f2a640ae4b3c45e8",
+   "sha256": "7bd0f59a3fbd401876dbc5ff637e4d4564cc144458ee8b3c2d617dbc82dc2cdc",
+   "medianTexelsPerMetreBefore": 2298
+  },
+  {
+   "sourceSha256": "86365c1195c70311ef2193121ecaa7e5d974257bcdf131eeb596534f5abf9b07",
+   "sha256": "ff163589887442039a55b760de4da13b3a73b6b570a9766488dc78cc94ed04cd",
+   "medianTexelsPerMetreBefore": 2298
+  },
+  {
+   "sourceSha256": "a557fc069d20596d6add3244378c0d5be31a32220eab45225095ca5e108ac116",
+   "sha256": "bd5f5d3beee81ee8582bbd5217b0c328ac40338578e1a2fa608edbd5d7c22d9b",
+   "medianTexelsPerMetreBefore": 2298
+  }
+ ]
+}

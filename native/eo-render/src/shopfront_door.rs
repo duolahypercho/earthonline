@@ -4,7 +4,17 @@
 
 use eo_kit::doors::{FrontDoor, front_door};
 use eo_kit::elevation::{Part, Plan};
+use eo_kit::house_plans::EntryDoor;
+use eo_kit::pipeline::Planned;
 use eo_kit::shop_ground::{SHOP_DETAIL_KIND, SHOP_GLASS_SLOTS};
+
+/// The street door a walk-in building is entered by: its front door, or its shop's when a plan
+/// in play that goes into this building asks for that one (`needs.entry`).
+pub fn street_door(planned: &Planned) -> Option<FrontDoor> {
+    let kind = &planned.classified;
+    let by_shop = crate::enterable_plans::fixed_plans().iter().any(|p| p.entry_door() == EntryDoor::Shop && p.goes_into(kind.archetype, &kind.record_id));
+    by_shop.then(|| shopfront_door(&planned.plan)).flatten().or_else(|| front_door(&planned.plan))
+}
 
 fn shop_leaf(p: &Part) -> bool {
     p.kind == "door-leaf" && SHOP_GLASS_SLOTS.contains(&p.slot.as_str()) && p.meta.get("hinge").is_some()

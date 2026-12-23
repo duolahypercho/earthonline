@@ -1,0 +1,73 @@
+{
+ "item": "basin_wall_or_pedestal",
+ "front": "+Z",
+ "units": "m; plan axes x right, y back (away from the front), up; same origin as the GLB, where plan (x, y, up) is GLB (x, up, -y)",
+ "parts": [
+  {
+   "id": "tap_hot",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     -0.102,
+     0.152,
+     0.89
+    ],
+    "axis": [
+     0,
+     0,
+     1
+    ],
+    "open_deg": 200.0
+   },
+   "nodes": [
+    "tap_hot"
+   ],
+   "handle": [
+    -0.102,
+    0.152,
+    0.928
+   ],
+   "prompt": "Hot tap",
+   "seconds": 0.5,
+   "collider": false,
+   "drives": [
+    "effect:basin_water"
+   ],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "tap_cold",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.102,
+     0.152,
+     0.89
+    ],
+    "axis": [
+     0,
+     0,
+     1
+    ],
+    "open_deg": 200.0
+   },
+   "nodes": [
+    "tap_cold"
+   ],
+   "handle": [
+    0.102,
+    0.152,
+    0.928
+   ],
+   "prompt": "Cold tap",
+   "seconds": 0.5,
+   "collider": false,
+   "drives": [
+    "effect:basin_water"
+   ],
+   "opened_by": "hand",
+   "locked": false
+  }
+ ]
+}

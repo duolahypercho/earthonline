@@ -1,0 +1,148 @@
+{
+ "version": "items-boots_rubber_pair-v1",
+ "title": "rubber_boots",
+ "author": "L",
+ "page": "https://polyhaven.com/a/rubber_boots",
+ "licence": "CC0-1.0",
+ "changes": [
+  "the pair was moved together to 0.12 m between centres (chosen)",
+  "origin on the floor at the centre of the body footprint (offset [-0.3, 0.0, -0.0008] m)",
+  "front faces +Z, +Y up; node rotations baked into the vertices",
+  "painted out a printed maker name in rubber_boots at (890, 100, 1010, 145) of 2048 px, all three maps",
+  "painted out a printed maker name in rubber_boots at (1290, 800, 1415, 848) of 2048 px, all three maps",
+  "rubber_boots: 61 of 61 pieces that lay on other texels moved to their own patch, texels copied unchanged",
+  "rubber_boots: albedo eased into 0.03-0.85 linear luminance (62.71% of used texels were below, 0.00% above)",
+  "rubber_boots: roughness limited to 0.04-0.98 (100.00% of used texels)",
+  "rubber_boots: restrained use-wear painted into albedo and roughness {'seed': 779439667, 'grime_mean': 0.0437, 'dust_mean': 0.0018, 'seat_fade': False, 'scuffs': 1}"
+ ],
+ "pivotAnchor": "floor mount; front +Z",
+ "front": "+Z",
+ "front_is": "toes",
+ "bulb": null,
+ "assets": {
+  "boots_rubber_pair": {
+   "path": "external/household-items/boots_rubber_pair/boots_rubber_pair.glb",
+   "sha256": "ac22955c941ae663680f2af31d1c917fb40a9f8b589859791efd87a31788f96b",
+   "bytes": 1721984,
+   "triangles": 28064,
+   "dimensionsM": [
+    0.2107,
+    0.3728,
+    0.2662
+   ],
+   "sourceSha256": "ac22955c941ae663680f2af31d1c917fb40a9f8b589859791efd87a31788f96b",
+   "sourceBytes": 1721984
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "rubber_boots.bin",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/rubber_boots/rubber_boots.bin",
+   "sha256": "2b0aa0fcf7ed8363bdb9a7f200c64620780ef3581f44b63cc55ef5f7bc6c6a9c",
+   "bytes": 653312
+  },
+  {
+   "file": "rubber_boots_2k.gltf",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/rubber_boots/rubber_boots_2k.gltf",
+   "sha256": "1d454fc9d668f4cb1f8c9a80bdbf6c60b1fc187c8759d13928cf6dfbc919a1fb",
+   "bytes": 6106
+  },
+  {
+   "file": "textures/rubber_boots_arm_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/rubber_boots/rubber_boots_arm_2k.jpg",
+   "sha256": "8e79aa61d1bac6c9c0212d9de0956118e0880c36b6a9e071037e95d437b05ee1",
+   "bytes": 366279
+  },
+  {
+   "file": "textures/rubber_boots_diff_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/rubber_boots/rubber_boots_diff_2k.jpg",
+   "sha256": "edfa6972a7596c601a27398ad3fdaf66d294230cc145ed3b4fe7cb04e20535c5",
+   "bytes": 475228
+  },
+  {
+   "file": "textures/rubber_boots_dirty_arm_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/rubber_boots/rubber_boots_dirty_arm_2k.jpg",
+   "sha256": "403014c471163effa23bfe0f7a8a0aecdb6e4c735a255d80f72db80ff34e2f3e",
+   "bytes": 1338424
+  },
+  {
+   "file": "textures/rubber_boots_dirty_diff_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/rubber_boots/rubber_boots_dirty_diff_2k.jpg",
+   "sha256": "67a685564c0a16dfeb996bab01e028a83986f2278db13d7d6cbd2e2120a0198b",
+   "bytes": 1052242
+  },
+  {
+   "file": "textures/rubber_boots_dirty_nor_gl_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/rubber_boots/rubber_boots_dirty_nor_gl_2k.jpg",
+   "sha256": "c5166dd02d93899a240da1aa4736524f7131c8542811b3c589b4b69c8e92f39a",
+   "bytes": 919521
+  },
+  {
+   "file": "textures/rubber_boots_nor_gl_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/rubber_boots/rubber_boots_nor_gl_2k.jpg",
+   "sha256": "b105a0a2ee88452fb0e536a06740fda4c4a537d715132d7c20c8d570fcf88bf4",
+   "bytes": 694489
+  }
+ ],
+ "sourceFilesChecked": true,
+ "generator": {
+  "script": "items/src-scripts/build.py",
+  "scriptSha256": "b6957f25a2977d5c3841475b354be7f01b8116f63e57aded922176ad81fe6ae0",
+  "blender": "4.5.3 LTS"
+ },
+ "original": {
+  "author": "L",
+  "link": "https://polyhaven.com/a/rubber_boots",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "rubber_boots.bin",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/rubber_boots/rubber_boots.bin",
+    "sha256": "2b0aa0fcf7ed8363bdb9a7f200c64620780ef3581f44b63cc55ef5f7bc6c6a9c",
+    "bytes": 653312
+   },
+   {
+    "file": "rubber_boots_2k.gltf",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/rubber_boots/rubber_boots_2k.gltf",
+    "sha256": "1d454fc9d668f4cb1f8c9a80bdbf6c60b1fc187c8759d13928cf6dfbc919a1fb",
+    "bytes": 6106
+   },
+   {
+    "file": "textures/rubber_boots_arm_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/rubber_boots/rubber_boots_arm_2k.jpg",
+    "sha256": "8e79aa61d1bac6c9c0212d9de0956118e0880c36b6a9e071037e95d437b05ee1",
+    "bytes": 366279
+   },
+   {
+    "file": "textures/rubber_boots_diff_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/rubber_boots/rubber_boots_diff_2k.jpg",
+    "sha256": "edfa6972a7596c601a27398ad3fdaf66d294230cc145ed3b4fe7cb04e20535c5",
+    "bytes": 475228
+   },
+   {
+    "file": "textures/rubber_boots_dirty_arm_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/rubber_boots/rubber_boots_dirty_arm_2k.jpg",
+    "sha256": "403014c471163effa23bfe0f7a8a0aecdb6e4c735a255d80f72db80ff34e2f3e",
+    "bytes": 1338424
+   },
+   {
+    "file": "textures/rubber_boots_dirty_diff_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/rubber_boots/rubber_boots_dirty_diff_2k.jpg",
+    "sha256": "67a685564c0a16dfeb996bab01e028a83986f2278db13d7d6cbd2e2120a0198b",
+    "bytes": 1052242
+   },
+   {
+    "file": "textures/rubber_boots_dirty_nor_gl_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/rubber_boots/rubber_boots_dirty_nor_gl_2k.jpg",
+    "sha256": "c5166dd02d93899a240da1aa4736524f7131c8542811b3c589b4b69c8e92f39a",
+    "bytes": 919521
+   },
+   {
+    "file": "textures/rubber_boots_nor_gl_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/rubber_boots/rubber_boots_nor_gl_2k.jpg",
+    "sha256": "b105a0a2ee88452fb0e536a06740fda4c4a537d715132d7c20c8d570fcf88bf4",
+    "bytes": 694489
+   }
+  ]
+ }
+}

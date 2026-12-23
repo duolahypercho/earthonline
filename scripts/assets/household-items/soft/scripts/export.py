@@ -33,6 +33,7 @@ for m in keys:
 log = list(c['changes'])
 g = glbw.clean(g, log)
 extras = dict(item=name, license=c['licence'], source=c['source'])
+if c.get('ai'): extras.update(aiGenerated=True, aiGenerator='Tripo')   # the generator's terms: the label stays in the file
 files = {}
 def emit(fn, geo):
     b = glbw.write_glb(f'{odir}/{fn}', [('body', np.zeros(3), geo)], mats, images, extras)

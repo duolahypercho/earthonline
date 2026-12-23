@@ -1,0 +1,195 @@
+{
+ "version": "hard-medicine_cabinet-v1",
+ "title": "medicine_cabinet",
+ "author": "this project",
+ "page": "not published: original model",
+ "licence": "CC0-1.0",
+ "front": "+Z",
+ "changes": [
+  "surface-mounted steel cabinet with a flat mirror door and two shelves, modelled from scratch; edge spotting, rust rings"
+ ],
+ "pivotAnchor": "middle of the back, on the wall; front +Z in the GLB",
+ "assets": {
+  "medicine_cabinet__body": {
+   "path": "external/household-items/medicine_cabinet/medicine_cabinet__body.glb",
+   "sha256": "1516363f61babc0281266b02b85c0c5fbc233315776d7c2dfd2d4461c6b5f547",
+   "bytes": 699220,
+   "triangles": 334,
+   "sourceSha256": "1516363f61babc0281266b02b85c0c5fbc233315776d7c2dfd2d4461c6b5f547",
+   "sourceBytes": 699220
+  },
+  "medicine_cabinet__mirror_door": {
+   "path": "external/household-items/medicine_cabinet/medicine_cabinet__mirror_door.glb",
+   "sha256": "9cca2daf2512ba23b9da6bed3b0d9561705c98c5d3759c508973a70bce5771c4",
+   "bytes": 694780,
+   "triangles": 212,
+   "sourceSha256": "1e8a36ca8b307180ef4ce07717a59fbfddc1a2dfad7c26dba8361f514d8538ee",
+   "sourceBytes": 695036,
+   "sharedPictures": [
+    "chrome:chrome:interior",
+    "steel:painted-metal:interior"
+   ]
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "Paint001_2K-JPG_Color.jpg",
+   "page": "https://ambientcg.com/a/Paint001",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Paint001_2K-JPG.zip (zip sha256 193702511416a711ee37b8398266d431569f4721db2dc35c78ed018b378f1479)",
+   "sha256": "e4f89e9167fbbaa7e2ddde5dbe5d440b24a2dc5552053763881ad9a32b61eb5c",
+   "bytes": 861962
+  },
+  {
+   "file": "Paint001_2K-JPG_NormalGL.jpg",
+   "page": "https://ambientcg.com/a/Paint001",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Paint001_2K-JPG.zip (zip sha256 193702511416a711ee37b8398266d431569f4721db2dc35c78ed018b378f1479)",
+   "sha256": "b8a20ddcafefb0158132cdd5247ab917e5bc43e33bf296af66f7c236b355b96e",
+   "bytes": 5459921
+  },
+  {
+   "file": "Paint001_2K-JPG_Roughness.jpg",
+   "page": "https://ambientcg.com/a/Paint001",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Paint001_2K-JPG.zip (zip sha256 193702511416a711ee37b8398266d431569f4721db2dc35c78ed018b378f1479)",
+   "sha256": "e48ed116c1632d2a5620c7050b3bf73f92638413f784e565533d7bd606bc2e21",
+   "bytes": 1768932
+  },
+  {
+   "file": "Paint001_2K-JPG_AmbientOcclusion.jpg",
+   "page": "https://ambientcg.com/a/Paint001",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Paint001_2K-JPG.zip (zip sha256 193702511416a711ee37b8398266d431569f4721db2dc35c78ed018b378f1479)",
+   "sha256": "291ab76ba6a294af7dcbbfb20af46c874c6ba4b4ffa5539b5ea70d3d3d45e2b5",
+   "bytes": 2228389
+  },
+  {
+   "file": "Metal049A_2K-JPG_Color.jpg",
+   "page": "https://ambientcg.com/a/Metal049A",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Metal049A_2K-JPG.zip (zip sha256 7c9da1f87d9c22306587e428db740e9db7119817af67d04d3b68cd33776511b2)",
+   "sha256": "c1a10d52fdff335204c5105531e563f4cb36e48df2cdf2f2be2fa4535a31a658",
+   "bytes": 1968543
+  },
+  {
+   "file": "Metal049A_2K-JPG_NormalGL.jpg",
+   "page": "https://ambientcg.com/a/Metal049A",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Metal049A_2K-JPG.zip (zip sha256 7c9da1f87d9c22306587e428db740e9db7119817af67d04d3b68cd33776511b2)",
+   "sha256": "8c85a1e25aeb40bf8c00d03e2ba7caee6ecc5692a4c33d3b12e80cdc3c1d8113",
+   "bytes": 1291902
+  },
+  {
+   "file": "Metal049A_2K-JPG_Roughness.jpg",
+   "page": "https://ambientcg.com/a/Metal049A",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Metal049A_2K-JPG.zip (zip sha256 7c9da1f87d9c22306587e428db740e9db7119817af67d04d3b68cd33776511b2)",
+   "sha256": "037db8698cbb75d85ea377e1ce75ee0b54dcf4d481fe4ca6dfc92202bb02b81c",
+   "bytes": 1308267
+  },
+  {
+   "file": "Metal049A_2K-JPG_Metalness.jpg",
+   "page": "https://ambientcg.com/a/Metal049A",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Metal049A_2K-JPG.zip (zip sha256 7c9da1f87d9c22306587e428db740e9db7119817af67d04d3b68cd33776511b2)",
+   "sha256": "840760dbcea6fb163553d93c1617950f0e190b18ceb0e1c7d7b005f57ffc5b66",
+   "bytes": 20213
+  }
+ ],
+ "sourceFilesChecked": true,
+ "fonts": [],
+ "generator": {
+  "scripts": {
+   "lib.py": "81f4e3cfeb83b1f8599ab31b57bea6579f5dd8a36ef8122a10717d64ba8c1634",
+   "bath.py": "e275da0eb672bf0d130e10bdae39d139a2577fe082678c15621a87169c1b605e"
+  }
+ },
+ "original": {
+  "author": "this project",
+  "link": "not published: original model",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "Paint001_2K-JPG_Color.jpg",
+    "page": "https://ambientcg.com/a/Paint001",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Paint001_2K-JPG.zip (zip sha256 193702511416a711ee37b8398266d431569f4721db2dc35c78ed018b378f1479)",
+    "sha256": "e4f89e9167fbbaa7e2ddde5dbe5d440b24a2dc5552053763881ad9a32b61eb5c",
+    "bytes": 861962
+   },
+   {
+    "file": "Paint001_2K-JPG_NormalGL.jpg",
+    "page": "https://ambientcg.com/a/Paint001",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Paint001_2K-JPG.zip (zip sha256 193702511416a711ee37b8398266d431569f4721db2dc35c78ed018b378f1479)",
+    "sha256": "b8a20ddcafefb0158132cdd5247ab917e5bc43e33bf296af66f7c236b355b96e",
+    "bytes": 5459921
+   },
+   {
+    "file": "Paint001_2K-JPG_Roughness.jpg",
+    "page": "https://ambientcg.com/a/Paint001",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Paint001_2K-JPG.zip (zip sha256 193702511416a711ee37b8398266d431569f4721db2dc35c78ed018b378f1479)",
+    "sha256": "e48ed116c1632d2a5620c7050b3bf73f92638413f784e565533d7bd606bc2e21",
+    "bytes": 1768932
+   },
+   {
+    "file": "Paint001_2K-JPG_AmbientOcclusion.jpg",
+    "page": "https://ambientcg.com/a/Paint001",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Paint001_2K-JPG.zip (zip sha256 193702511416a711ee37b8398266d431569f4721db2dc35c78ed018b378f1479)",
+    "sha256": "291ab76ba6a294af7dcbbfb20af46c874c6ba4b4ffa5539b5ea70d3d3d45e2b5",
+    "bytes": 2228389
+   },
+   {
+    "file": "Metal049A_2K-JPG_Color.jpg",
+    "page": "https://ambientcg.com/a/Metal049A",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Metal049A_2K-JPG.zip (zip sha256 7c9da1f87d9c22306587e428db740e9db7119817af67d04d3b68cd33776511b2)",
+    "sha256": "c1a10d52fdff335204c5105531e563f4cb36e48df2cdf2f2be2fa4535a31a658",
+    "bytes": 1968543
+   },
+   {
+    "file": "Metal049A_2K-JPG_NormalGL.jpg",
+    "page": "https://ambientcg.com/a/Metal049A",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Metal049A_2K-JPG.zip (zip sha256 7c9da1f87d9c22306587e428db740e9db7119817af67d04d3b68cd33776511b2)",
+    "sha256": "8c85a1e25aeb40bf8c00d03e2ba7caee6ecc5692a4c33d3b12e80cdc3c1d8113",
+    "bytes": 1291902
+   },
+   {
+    "file": "Metal049A_2K-JPG_Roughness.jpg",
+    "page": "https://ambientcg.com/a/Metal049A",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Metal049A_2K-JPG.zip (zip sha256 7c9da1f87d9c22306587e428db740e9db7119817af67d04d3b68cd33776511b2)",
+    "sha256": "037db8698cbb75d85ea377e1ce75ee0b54dcf4d481fe4ca6dfc92202bb02b81c",
+    "bytes": 1308267
+   },
+   {
+    "file": "Metal049A_2K-JPG_Metalness.jpg",
+    "page": "https://ambientcg.com/a/Metal049A",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Metal049A_2K-JPG.zip (zip sha256 7c9da1f87d9c22306587e428db740e9db7119817af67d04d3b68cd33776511b2)",
+    "sha256": "840760dbcea6fb163553d93c1617950f0e190b18ceb0e1c7d7b005f57ffc5b66",
+    "bytes": 20213
+   }
+  ]
+ }
+}

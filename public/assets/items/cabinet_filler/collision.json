@@ -1,0 +1,19 @@
+{
+ "item": "cabinet_filler",
+ "front": "+Z",
+ "frame": "GLB axes: +Y up, +Z front, same origin",
+ "boxes": [
+  {
+   "min": [
+    -0.0765,
+    0.102,
+    0.267
+   ],
+   "max": [
+    0.0765,
+    0.876,
+    0.286
+   ]
+  }
+ ]
+}

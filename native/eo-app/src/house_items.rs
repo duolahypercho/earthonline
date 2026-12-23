@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Instant;
 
 use eo_data::external::HOUSEHOLD_ITEMS;
@@ -1051,7 +1051,13 @@ impl ItemStream {
             if h.stale {
                 self.start(&mut h, authored);
             }
-            if let Some(mut mesh) = h.mesh_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            let arrived = h.mesh_rx.as_ref().map(Receiver::try_recv);
+            if matches!(arrived, Some(Err(TryRecvError::Disconnected))) {
+                eprintln!("house items: building {}: its worker stopped; not drawn", h.id);
+                h.mesh_rx = None;
+                h.resident = true;
+            }
+            if let Some(Ok(mut mesh)) = arrived {
                 h.mesh_rx = None;
                 // a re-posed house goes blank while its slot is written again
                 trace(renderer, &mut h, false);
@@ -1129,6 +1135,13 @@ pub fn before_pump(stream: Option<&mut ItemStream>, hi: Option<&HouseInteraction
     crate::house_sound::scene(&stream.round, hi);
     for h in stream.slots.iter_mut().flatten() {
         h.lamps = h.plan.lamps.iter().filter_map(|l| Some((l.id.clone(), hi?.plan_lamp_on(h.building, &l.id)?))).collect();
+    }
+}
+
+/// The player is no longer known: the camera's place counts again.
+pub fn forget_walker(stream: Option<&mut ItemStream>) {
+    if let Some(stream) = stream {
+        stream.walker = None;
     }
 }
 

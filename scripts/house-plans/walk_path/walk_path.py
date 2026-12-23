@@ -890,7 +890,9 @@ def main():
         f = frames[k]
         d = pose.turn(direction(f))
         indoors = leg not in ('arrive', 'sidewalk', 'front_stairs', 'landing', 'end')
-        stills.append(dict(**({'near': NEAR_M} if indoors else {}), name=name, eye=[round(v, 4) for v in pose.point(f['x'], f['y'], f['z'], f['feet_z'])],
+        # the doors that stand open by then (shots.rs `walker`, `open`); out on the street it needs none
+        at_house = dict(walker=round(EYE, 3), open=[n for n, (s, _) in doors.items() if s <= k / FPS]) if leg not in ('arrive', 'sidewalk') else {}
+        stills.append(dict(**({'near': NEAR_M} if indoors else {}), **at_house, name=name, eye=[round(v, 4) for v in pose.point(f['x'], f['y'], f['z'], f['feet_z'])],
                            yaw=round(math.degrees(math.atan2(d[0], -d[2])), 3), pitch=round(math.degrees(math.asin(d[1])), 3), fov=fov,
                            time_of_day=light['time_of_day'], sky=light['sky'], what=f'frame {k} of the walk; {focal} mm lens', _frame=k))
     (out / f'stills{tag}.json').write_text(json.dumps(stills, indent=1) + '\n')

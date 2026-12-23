@@ -1547,7 +1547,7 @@ Every major visual and world feature is organized into **26 canonical feature gr
 | `--photo-bench` | Every path through photo mode at the depth of field's heaviest (f/1.4 focused at 0.5 m); writes `photo-cost-<label>.json` |
 | `--worst-frames N` | How many of the worst frames to report |
 | `--pace realtime\|60hz\|all-60hz\|none` | How the bench paces its frames |
-| `--shots FILE.json --out DIR` | Offscreen stills instead of the timing: one PNG per shot of the file, and `DIR/<name>.json` beside it (below) |
+| `--shots FILE.json --out DIR` | Offscreen stills instead of the timing: one PNG per shot of the file, and `DIR/<name>.json` beside it (below). A shot indoors takes `near` (m), and `"walker": 1.59, "open": ["front_door"]` for a person's eye in a walk-in house and what stands open (`bench/shots.rs`) |
 | `--scene-cards --out DIR` | The eight scene cards of [the visual gate](../Docs/VISUAL_QUALITY_GATE.md) at the Ferry Building and The Embarcadero, 2560 x 1440 unless `--width`/`--height` are given (below) |
 | `--clip FILE.json --out DIR` | Moving clips along camera paths: every frame drawn at 60 Hz of wall time, every `60 / fps`-th written as `DIR/<name>/NNNN.png` with `DIR/<name>.json`; each clip is `{"name", "seconds", "fps", "time_of_day", "fov", "keys": [{"t", "eye", "look_at"}]}` in game metres, with optional `"weather"` (a preset or `"schedule"`, clear without it) and `"world_time_s"` (the world clock at the first frame; it runs at 1 s a second, so a schedule's gusts move the sea as in play). `"near"` is the near plane (m; a shot takes it too), for a camera indoors. With `"walker": true` (or the eye's height, m) the eye is a person's on foot: walk-in houses open round them and the front door swings as they reach it, and `"moves": [{"at_s", "part", "open"}]` opens or shuts the nearest part of that id on the way; the front door, named as `front_door`, waits for its times instead (`bench/clip.rs`) |
 | `--shots-only a,b` | Only the shots or cards whose name contains `a` or `b` |
@@ -3819,7 +3819,9 @@ in through the door, 2.8 m up; with the house closed it stops at the wall).
 `--house-plans <id>` also asks for a template by id, or several with commas: they
 are tried first on every walk-in house with their storey count, and houses they are
 refused on keep their usual pick. `needs.archetypes` and `needs.records` name the
-kinds of building, or the single buildings, a template goes into. A template marked `opt_in` is used no other way. One marked `fixed` is
+kinds of building, or the single buildings, a template goes into, and
+`needs.entry` (`front`, or `shop` in a building with flats over a shop) the
+street door it is entered by. A template marked `opt_in` is used no other way. One marked `fixed` is
 never stretched: it is shifted (mirrored if need be) until its front doorway
 meets the house's, at its drafted size, or refused with every rule it fails and
 the wanted and got values (`clear_width`, `clear_depth`, `sill_height`,
@@ -3835,6 +3837,11 @@ furnished house keeps its own furniture. Its front door also opens and shuts by
 hand (click or `E`), and an open door lets daylight in.
 In an open house and at its doors play's camera draws from 7.5 cm (as in the
 shop and the subway), so a wall at arm's length is not cut away.
+
+A plan's items are read from `external/household-items/` (or
+`EO_HOUSEHOLD_ITEMS_ROOT`), pinned by `native/assets/household-items.json`;
+`EO_ASSET_REMOTE=<store> python3 scripts/assets/household-items/items/src-scripts/install.py --fetch`
+fills the folder. Without it the house stands empty and the log says so once.
 
 With `--house-plans`, each placed item and each of a walk-in house's own doors
 can be changed in the running game (`interior/item.*`, `interior/door.*`), and

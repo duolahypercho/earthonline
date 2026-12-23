@@ -379,6 +379,11 @@ impl KitDoors {
         self.open.values().any(|h| h.opening && !h.blocked && h.fraction < 1.0)
     }
 
+    /// Whether any front leaf is on its way, open or shut.
+    pub fn moving(&self) -> bool {
+        self.open.values().any(|h| !h.blocked && h.fraction != if h.opening { 1.0 } else { 0.0 })
+    }
+
     /// An open house's front leaf where it now stands, its handle, and whether it is open or opening.
     pub fn front_leaf(&self, building: u32) -> Option<(BoxPose, DVec3, bool)> {
         let h = self.open.get(&building)?;

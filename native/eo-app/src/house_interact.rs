@@ -534,7 +534,8 @@ impl HouseInteraction {
             self.plan_houses.retain(|b| here.contains(b));
         }
         for e in open {
-            if self.plan_houses.contains(&e.building) {
+            // the furnished house keeps its own things
+            if self.plan_houses.contains(&e.building) || eo_render::enterable::furnished_building() == Some(e.building) {
                 continue;
             }
             let (Some(id), Some(pose)) = (e.interior.template, &e.interior.plan_pose) else { continue };
@@ -1300,12 +1301,17 @@ impl HouseInteraction {
         }
     }
 
+    /// Whether any plan part is still on its way.
+    pub fn parts_moving(&self) -> bool {
+        self.parts.iter().any(|p| p.dirty || p.frac != p.goal())
+    }
+
     /// Opens or shuts the part `id` nearest `near` (a scripted walk's hand). False: no such part.
     pub fn ask(&mut self, near: DVec3, id: &str, open: bool) -> bool {
-        let far = |p: &PlanPart| p.handle().distance(near);
-        let Some(part) = self.parts.iter_mut().filter(|p| p.spec.id == id).min_by(|a, b| far(a).total_cmp(&far(b))) else { return false };
-        part.open = open;
-        part.by_approach = false;
+        let far = |i: &usize| self.parts[*i].handle().distance(near);
+        let Some(i) = (0..self.parts.len()).filter(|&i| self.parts[i].spec.id == id).min_by(|a, b| far(a).total_cmp(&far(b))) else { return false };
+        self.parts[i].by_approach = false;
+        self.set_part_open(i, open, 0);
         true
     }
 
@@ -1437,7 +1443,7 @@ impl HouseInteraction {
             let open = kd.open_entries();
             self.front_leaves = open
                 .iter()
-                .filter(|e| e.interior.plan_pose.is_some() && self.dyn_data.front_door.is_none())
+                .filter(|e| e.interior.plan_pose.is_some() && (self.dyn_data.front_door.is_none() || e.building != self.dyn_data.building))
                 .filter_map(|e| {
                     let (p, handle, open) = kd.front_leaf(e.building)?;
                     let (sin, cos) = (p.yaw.sin().abs(), p.yaw.cos().abs());

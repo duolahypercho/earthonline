@@ -90,13 +90,12 @@ pub fn front_door(plan: &Plan) -> Option<FrontDoor> {
     (s1 - s0 > 0.4 && y1 - y0 > 1.5).then(|| FrontDoor { aperture, edge: first.edge, basis: first.basis, s0, s1, y0, y1, w0, w1, hinge_s, hinge_w, recess_s0, recess_s1, steps })
 }
 
-/// Hangs the front door from its other side: the leaf, the detail on it and its hinge mirrored
-/// about the leaf's middle. A mirrored interior (`--house-plans`) then finds the open leaf
+/// Hangs `door` from its other side: the leaf, the detail on it (what `swings` with it) and its
+/// hinge mirrored about the leaf's middle. A mirrored interior (`--house-plans`) then finds the open leaf
 /// against the wall it was drafted for, not across its way in.
-pub fn hang_from_other_side(plan: &mut Plan) {
-    let Some(door) = front_door(plan) else { return };
+pub fn hang_from_other_side(plan: &mut Plan, door: &FrontDoor, swings: impl Fn(&Part) -> bool) {
     let across = door.s0 + door.s1;
-    for p in plan.parts.iter_mut().filter(|p| door.is_door_part(p)) {
+    for p in plan.parts.iter_mut().filter(|p| swings(p)) {
         (p.s0, p.s1) = (across - p.s1, across - p.s0);
         if let Shape::Plate(outline) = &mut p.shape {
             outline.iter_mut().for_each(|q| q[0] = across - q[0]);
@@ -227,14 +226,14 @@ mod tests {
         plan.add_box(&basis, PartArgs::new("lever", "metal", 1.80, 1.92, 0.95, 1.0, -0.58, -0.52).edge(0).meta(json!({ "close": "door", "part": "lever" })));
         plan.add_box(&basis, PartArgs::new("wall", "wall", 0.0, 8.0, 0.0, 3.0, -0.28, 0.0).edge(0));
         let before = front_door(&plan).expect("a door");
-        hang_from_other_side(&mut plan);
+        hang_from_other_side(&mut plan, &before, |p| before.is_door_part(p));
         let after = front_door(&plan).expect("a door");
         assert!((after.s0 - before.s0).abs() < 1e-9 && (after.s1 - before.s1).abs() < 1e-9);
         assert!((before.hinge_s - 1.0).abs() < 1e-9 && (after.hinge_s - 1.96).abs() < 1e-9);
         let lever = plan.parts.iter().find(|p| p.kind == "lever").expect("the lever");
         assert!((lever.s0 - 1.04).abs() < 1e-9 && (lever.s1 - 1.16).abs() < 1e-9);
         assert_eq!(plan.parts.iter().find(|p| p.kind == "wall").map(|p| (p.s0, p.s1)), Some((0.0, 8.0)));
-        hang_from_other_side(&mut plan);
+        hang_from_other_side(&mut plan, &after, |p| after.is_door_part(p));
         assert!((front_door(&plan).expect("a door").hinge_s - before.hinge_s).abs() < 1e-9);
     }
 
