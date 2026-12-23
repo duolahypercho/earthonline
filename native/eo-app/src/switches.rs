@@ -295,9 +295,12 @@ pub const SWITCHES: &[Switch] = &[
     row("--arbor-fit", "--no-arbor-fit", C::Args, L::Leaves, false, false, "eo-props arbor::set_arbor_fit (main.rs, with --arbor --arbor2)", "(opt-in until captures and a blind review) the arbor variants fitted to the drawn height per taxon, near cards no larger than the species' true leaf (arbor::fit)")
         .probe(|a, _| Some(a.props2.arbor_fit))
         .calls(&["set_arbor_fit("]),
-    row("--grown-trees", "--no-grown-trees", C::Args, L::Leaves, false, false, "eo-app props.rs (the library's `heroes`, with --arbor --arbor2; eo-props arbor::hero3::cook_heroes)", "the pollarded London planes' hero level to 20 m: welded wood, this year's shoots, every leaf on its shoot (eo-render props_lib2/arbor_hero.rs)")
+    row("--grown-trees", "--no-grown-trees", C::Args, L::Leaves, false, false, "eo-app props.rs (the library's `heroes`, with --arbor --arbor2; eo-props arbor::hero3::cook_heroes_with)", "the pollarded London planes' hero level to 20 m: welded wood, this year's shoots, every leaf on its shoot (eo-render props_lib2/arbor_hero.rs)")
         .probe(|a, _| Some(a.props2.grown_trees))
-        .calls(&["hero3::cook_heroes("]),
+        .calls(&["hero3::cook_heroes_with("]),
+    row("--plane-look", "--no-plane-look", C::Args, L::Leaves, false, false, "eo-app props.rs (with --grown-trees; eo-props arbor::hero3::cook_heroes_with)", "(opt-in) the hero plane: blades 15-18 cm long, hue by shoot and leaf, up-turned shoots, burled knuckles, plated bark")
+        .probe(|a, _| Some(a.props2.plane_look))
+        .calls(&["hero3::cook_heroes_with("]),
     row("--foliage-velocity", "--no-foliage-velocity", C::Args, L::Leaves, false, false, "eo-render props_velocity.wgsl, sky_resolve.wgsl and motion_blur.wgsl", "wind motion for temporal reprojection and camera-only blur on swaying leaves")
         .probe(|a, _| Some(a.look.foliage_velocity))
         .calls(&["vel_format("]),
