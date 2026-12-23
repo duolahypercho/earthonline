@@ -55,6 +55,10 @@
 //!   surface, or the ground off the streets, at (lat, lon); compass `heading`,
 //!   `pitch` degrees (up positive, default 0).
 //!
+//! `"walker": true` (or the eye's height, m) makes the eye a person's on foot, as in a clip:
+//! the walk-in house round them is open, and `"open": ["front_door", "back_door"]` names the
+//! doors and parts that stand open; the front door stays shut unless it is named.
+//!
 //! Photo mode (`photo`, `subject`; see `PhotoSpec`): a shot with `"photo"`
 //! renders through photo mode's pipeline (eo-render `photo_mode`): `focal_mm`
 //! (35 mm equivalent; sets the field of view), `f_number` (no aperture: all
@@ -425,7 +429,7 @@ pub struct Spec {
     pub input: Value,
 }
 
-const SHOT_KEYS: &[&str] = &["name", "geo", "geo_eye", "lat", "lon", "alt", "range", "heading", "tilt", "fov", "eye", "yaw", "pitch", "look_at", "far", "near", "time_of_day", "day_of_year", "sky", "sky_oktas", "game_day", "world_time_s", "calendar", "weather", "what", "note", "water_clock", "bay_wind_mps", "photo", "subject", "person", "vehicles", "frame", "agent_steps", "agent_sim_time_s", "lift_pose", "transport_only"];
+const SHOT_KEYS: &[&str] = &["name", "geo", "geo_eye", "lat", "lon", "alt", "range", "heading", "tilt", "fov", "eye", "yaw", "pitch", "look_at", "far", "near", "time_of_day", "day_of_year", "sky", "sky_oktas", "game_day", "world_time_s", "calendar", "weather", "what", "note", "water_clock", "bay_wind_mps", "photo", "subject", "person", "vehicles", "frame", "agent_steps", "agent_sim_time_s", "lift_pose", "transport_only", "walker", "open"];
 
 // ---------------------------------------------------------------------------
 // Photo mode's shots.
@@ -681,6 +685,7 @@ pub fn parse_specs(v: &Value) -> Result<Vec<Spec>> {
         if !bad.is_empty() {
             bail!("shot \"{name}\": unknown keys {bad:?} (known: {SHOT_KEYS:?}; a key starting with '_' is a comment)");
         }
+        super::clip::still_walker(o).with_context(|| format!("shot \"{name}\""))?;
         let num = |m: &Map<String, Value>, k: &str| -> Result<Option<f64>> {
             match m.get(k) {
                 None | Some(Value::Null) => Ok(None),
@@ -2394,7 +2399,14 @@ pub fn shoot(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path, 
 
 fn shoot_until(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path, timeout_s: f64, deadline: Option<Instant>) -> Result<Value> {
     let steps = still_steps(shot.agent_steps, crate::last_switch("sync-capture") == Some(true), capture_lock())?;
-    let result = with_still_rail(io, replace_rail, |io| shoot_held(io, common, shot, dir, timeout_s, steps, deadline));
+    let mut walker = match shot.info.get("input").and_then(Value::as_object).map(super::clip::still_walker).transpose()?.flatten() {
+        Some((eye_m, open)) => Some((super::clip::Walker::new(io.world, shot.cam.eye.as_dvec3(), eye_m), open)),
+        None => None,
+    };
+    let result = with_still_rail(io, replace_rail, |io| shoot_held(io, common, shot, dir, timeout_s, steps, deadline, walker.as_mut()));
+    if let Some((w, open)) = &mut walker {
+        w.leave(io, &shot.cam, open)?;
+    }
     if shot.info.get("input").and_then(|i| i.get("lift_pose")).is_some() {
         if let Some(Ok(mut cars)) = io.world.lift_cars.as_ref().map(|c| c.lock()) {
             for (at, v) in cars.update(None, 10.0) {
@@ -2406,7 +2418,7 @@ fn shoot_until(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path
     result
 }
 
-fn shoot_held(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path, timeout_s: f64, steps: usize, deadline: Option<Instant>) -> Result<Value> {
+fn shoot_held(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path, timeout_s: f64, steps: usize, deadline: Option<Instant>, walker: Option<&mut (super::clip::Walker, Vec<super::clip::PartMove>)>) -> Result<Value> {
     let t0 = Instant::now();
     let mut cam = shot.cam;
     eprintln!("shots: {}: eye ({:.1}, {:.1}, {:.1}), heading {:.1}, pitch {:.1}, {} h, {}", shot.name, cam.eye.x, cam.eye.y, cam.eye.z, compass(cam.yaw as f64), (cam.pitch as f64).to_degrees(), shot.hour, weather_name(shot.weather));
@@ -2496,6 +2508,10 @@ fn shoot_held(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path,
         io.agents.keep_focus(crate::agents::AgentRuntime::focus_of(cam.eye, cam.forward()), io.renderer.look.time_of_day());
     }
     let settle = io.settle_until(&cam, timeout_s, deadline)?;
+    if let Some((w, open)) = walker {
+        w.stand(io, &cam, open, timeout_s.min(120.0))?;
+        settle_p(io.ctx, io.renderer, io.world, io.models, Some(&mut *io.props), &cam, timeout_s)?;
+    }
     if cold_camera_banks_requested() {
         anyhow::ensure!(settle["settled"] == true && settle["stale_left"] == 0
             && settle["lock"]["locked"] == true && settle["lock"]["flushed"] == true,
@@ -2868,7 +2884,7 @@ impl AgentShots {
             // Shared lift, faregate, fixed sea and transport overrides
             // have no live snapshot here. A reframed camera would select
             // vehicle occupants from the wrong eye at placement.
-            for field in ["lift_pose", "agent_sim_time_s", "bay_wind_mps", "transport_only", "frame"] {
+            for field in ["walker", "lift_pose", "agent_sim_time_s", "bay_wind_mps", "transport_only", "frame"] {
                 anyhow::ensure!(s.input.get(field).is_none(), "shot_agents: {} has unsupported {field}", s.name);
             }
         }
@@ -3312,6 +3328,18 @@ mod tests {
     }
 
     #[test]
+    fn a_still_names_the_doors_that_stand_open() {
+        let shot = |more: &str| parse_specs(&serde_json::from_str(&format!(r#"[{{"name":"hall","eye":[0,3,0],"yaw":0,"pitch":0{more}}}]"#)).unwrap());
+        let ok = shot(r#","walker":1.59,"open":["front_door"]"#).unwrap();
+        let (eye, open) = crate::bench::clip::still_walker(ok[0].input.as_object().unwrap()).unwrap().unwrap();
+        assert_eq!((eye, open.len()), (1.59, 1));
+        for bad in [r#","open":["front_door"]"#, r#","walker":9"#, r#","walker":true,"open":"front_door""#] {
+            assert!(shot(bad).is_err(), "{bad}");
+        }
+        assert!(crate::bench::clip::still_walker(shot("").unwrap()[0].input.as_object().unwrap()).unwrap().is_none());
+    }
+
+    #[test]
     fn shot_agents_requires_selected_locked_stills_without_shared_world_overrides() {
         let end = Instant::now() + std::time::Duration::from_secs(1);
         let shot = || parse_specs(&json!([{"name":"near","eye":[0,3,0],"yaw":0,"pitch":0}])).unwrap();
@@ -3322,7 +3350,7 @@ mod tests {
         assert!(AgentShots::checked(vec![], end, true, true).is_err());
         assert!(AgentShots::checked(shot(), end, false, true).is_err());
         assert!(AgentShots::checked(shot(), end, true, false).is_err());
-        for key in ["lift_pose", "agent_sim_time_s", "bay_wind_mps", "frame", "transport_only"] {
+        for key in ["walker", "lift_pose", "agent_sim_time_s", "bay_wind_mps", "frame", "transport_only"] {
             let mut input = shot();
             input[0].input[key] = json!(1);
             assert!(AgentShots::checked(input, end, true, true).is_err(), "{key}");
