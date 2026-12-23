@@ -5,14 +5,18 @@
 //! of it in memory traffic. Nearly every pane is plain glass (1,825 of San Francisco's 1,833),
 //! and a shader that knows this does the same sums in about half the time.
 //!
-//! Panes blend, so they cannot be sorted by shader. The cull's list has them in the order its
-//! threads came in. Here every pane has a place of its own instead, in the order of the object
-//! table (one of the orders the list could have had):
+//! Panes blend, so they cannot be sorted by shader, and the one in front has to be drawn last.
+//! The cull's list has them in the order its threads came in. Here every pane has a place of its
+//! own instead, farthest from the eye first (`order.rs`):
 //!
-//! 1. The CPU keeps the records of the objects that can be see-through and numbers the panes.
+//! 1. The CPU keeps the records of the objects that can be see-through, numbers the panes and
+//!    sorts them for the frame's eye.
 //! 2. After the late cull a small kernel (`glass_runs.wgsl`) moves each command of the list to
 //!    its pane's place. The other places stay empty and draw nothing.
 //! 3. The pass goes through the places in order. Neighbours of one shader are one draw call.
+//!
+//! An object's own triangles keep their order: a bottle's two sides, or panes of one object that
+//! hide each other, cannot be sorted.
 //!
 //! What the CPU cannot be sure of keeps the general shader: a record written in the last frames
 //! or by a staged copy, and a kit's panes, whose material hangs on the vertex. The list is
@@ -21,7 +25,7 @@
 use crate::authored::{F_BLEND, F_GLASS, F_THIN_GLASS, F_UV0_MAPS, F_VERTEX_COLOUR};
 use crate::draw_ranges::VOLATILE_FRAMES;
 use crate::live_game::CityRecipe;
-use crate::scene::{BLEND_BIT, ObjectKind};
+use crate::scene::{BLEND_BIT, ObjectKind, Vertex};
 use crate::{DRAW_ARGS_BYTES, GpuMaterial, GpuObject, look, pipeline_threads};
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -31,6 +35,7 @@ use wgpu::{BufferUsages as Usage, RenderPipeline};
 
 #[cfg(test)]
 mod gpu_tests;
+mod order;
 #[cfg(test)]
 mod tests;
 
@@ -91,11 +96,25 @@ struct Panes {
     objects: Vec<GpuObject>,
     /// By material record: whether its glass is plain.
     plain: Vec<bool>,
-    /// The objects with a place, and the last frame in which the GPU may not have their record yet.
+    /// The panes, and the last frame in which the GPU may not have their record yet.
     places: BTreeMap<u32, u32>,
     /// `places` has other objects than the GPU knows.
     moved: bool,
     frame: u32,
+    /// `places`' frames by object from `first` on: the runs look one up for every place.
+    until: Vec<u32>,
+    /// By object from `first` on: its boxes where its world box does not do (`order::shape`).
+    shapes: Vec<Option<order::Shape>>,
+    /// The panes in the order of their places, each with its key: kept, so that the next sort
+    /// starts from it.
+    ranked: Vec<(f32, u32)>,
+    /// The eye `ranked` was sorted for; None when the panes or a record changed since.
+    sorted_for: Option<[f32; 3]>,
+    /// By pane (its number in the object table's order): its place.
+    order: Vec<u32>,
+    /// The order a test gives by hand, farthest first.
+    #[cfg(test)]
+    by_hand: Option<Vec<u32>>,
 }
 
 /// Places drawn by one shader, in one call: whether it is the plain one.
@@ -112,7 +131,65 @@ impl Panes {
     fn new(objects: &[GpuObject], materials: &[GpuMaterial], first: usize) -> Self {
         let objects = objects[first.min(objects.len())..].to_vec();
         let places = objects.iter().enumerate().filter(|(_, o)| is_pane(o)).map(|(i, _)| ((first + i) as u32, 0)).collect();
-        Self { first, objects, plain: materials.iter().map(plain).collect(), places, moved: true, frame: 1 }
+        let (shapes, until) = (vec![None; objects.len()], vec![0; objects.len()]);
+        Self {
+            first,
+            objects,
+            plain: materials.iter().map(plain).collect(),
+            places,
+            moved: true,
+            frame: 1,
+            until,
+            shapes,
+            ranked: vec![],
+            sorted_for: None,
+            order: vec![],
+            #[cfg(test)]
+            by_hand: None,
+        }
+    }
+
+    /// Boxes the pieces of the panes the city starts with.
+    fn shape(&mut self, vertices: &[Vertex], indices: &[u32]) {
+        for (o, shape) in self.objects.iter().zip(&mut self.shapes) {
+            *shape = is_pane(o).then(|| order::shape(o, vertices, indices)).flatten();
+        }
+    }
+
+    /// Puts the panes in the order for `eye`; true when a pane's place changed. A still eye over
+    /// an unchanged table costs nothing.
+    fn sort(&mut self, eye: [f32; 3]) -> bool {
+        if self.sorted_for == Some(eye) && !self.moved {
+            return false;
+        }
+        let (first, objects) = (self.first, &self.objects);
+        if self.moved || self.ranked.len() != self.places.len() {
+            // the panes that stay keep their order, the new ones follow
+            let mut new: Vec<bool> = vec![false; objects.len()];
+            self.places.keys().for_each(|&o| new[o as usize - first] = true);
+            self.ranked.retain(|&(_, o)| std::mem::take(&mut new[o as usize - first]));
+            self.ranked.extend((first..).zip(new).filter(|(_, new)| *new).map(|(o, _)| (0.0, o as u32)));
+        }
+        for (key, object) in &mut self.ranked {
+            let i = *object as usize - first;
+            *key = order::key(&objects[i], self.shapes[i].as_ref(), eye);
+        }
+        // farthest first; equal keys by the object's number, so the order never flickers.
+        // (the standard stable sort takes a nearly sorted list in nearly one pass)
+        self.ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        #[cfg(test)]
+        if let Some(by_hand) = &self.by_hand {
+            self.ranked.sort_by_key(|(_, o)| by_hand.iter().position(|h| h == o));
+        }
+        self.sorted_for = Some(eye);
+        // each pane's number is its rank in `places`
+        let mut pane = vec![0u32; objects.len()];
+        (0..).zip(self.places.keys()).for_each(|(n, &o)| pane[o as usize - first] = n);
+        let mut order = vec![0u32; self.ranked.len()];
+        (0..).zip(&self.ranked).for_each(|(place, &(_, o))| order[pane[o as usize - first] as usize] = place);
+        let changed = order != self.order;
+        self.order = order;
+        changed
     }
 
     /// The objects a write of `bytes` at `offset` of the table touches, by their place in `objects`.
@@ -134,6 +211,7 @@ impl Panes {
         let from = (offset as usize).max(base);
         let to = (offset as usize + data.len()).min(base + table.len());
         table[from - base..to - base].copy_from_slice(&data[from - offset as usize..to - offset as usize]);
+        self.sorted_for = None; // a box may have moved
         self.keep(touched, self.frame + VOLATILE_FRAMES);
     }
 
@@ -150,9 +228,13 @@ impl Panes {
         for i in touched {
             let object = (self.first + i) as u32;
             match self.places.get_mut(&object) {
-                Some(kept) => *kept = until.max(*kept),
+                Some(kept) => {
+                    *kept = until.max(*kept);
+                    self.until[i] = *kept;
+                }
                 None if until == u32::MAX || is_pane(&self.objects[i]) => {
                     self.places.insert(object, until);
+                    self.until[i] = until;
                     self.moved = true;
                 }
                 None => {}
@@ -160,17 +242,20 @@ impl Panes {
         }
     }
 
-    /// The coming frame's draws for a camera with these frustum planes.
-    fn runs(&mut self, planes: &[[f32; 4]]) -> Vec<Run> {
+    /// The coming frame's draws for a camera with these frustum planes and this eye, and whether
+    /// a pane's place changed.
+    fn runs(&mut self, planes: &[[f32; 4]], eye: [f32; 3]) -> (Vec<Run>, bool) {
         self.frame += 1;
         let (frame, first, objects) = (self.frame, self.first, &self.objects);
         let before = self.places.len();
         self.places.retain(|&object, until| *until >= frame || is_pane(&objects[object as usize - first]));
         self.moved |= self.places.len() != before;
+        let reordered = self.sort(eye);
+        let objects = &self.objects;
         let mut runs: Vec<Run> = vec![];
-        for (place, (&object, &until)) in (0..).zip(&self.places) {
+        for (place, &(_, object)) in (0..).zip(&self.ranked) {
             let o = &objects[object as usize - first];
-            let sure = until < frame;
+            let sure = self.until[object as usize - first] < frame;
             if sure && !crate::draw_ranges::meets(o, planes) {
                 continue;
             }
@@ -180,14 +265,14 @@ impl Panes {
                 _ => runs.push((plain, place..place + 1)),
             }
         }
-        runs
+        (runs, reordered)
     }
 
-    /// For each object from `first` on its place, or `u32::MAX`.
+    /// For each object from `first` on its pane number, or `u32::MAX`.
     fn table(&self) -> Vec<u32> {
         let mut table = vec![u32::MAX; self.objects.len()];
-        for (place, &object) in (0..).zip(self.places.keys()) {
-            table[object as usize - self.first] = place;
+        for (pane, &object) in (0..).zip(self.places.keys()) {
+            table[object as usize - self.first] = pane;
         }
         table
     }
@@ -216,6 +301,9 @@ pub(crate) struct Init<'a> {
     pub blend_first: u32,
     pub draw_buf: &'a wgpu::Buffer,
     pub counter_buf: &'a wgpu::Buffer,
+    /// The geometry the city starts with, for the panes' boxes.
+    pub vertices: &'a [Vertex],
+    pub indices: &'a [u32],
 }
 
 enum Shader {
@@ -245,6 +333,8 @@ pub(crate) struct GlassRuns {
     params: wgpu::Buffer,
     list: u32,
     table: wgpu::Buffer,
+    /// By pane: its place.
+    order: wgpu::Buffer,
     /// How many commands of the list had no place, then a command for each place.
     commands: wgpu::Buffer,
     kernels: [wgpu::ComputePipeline; 2],
@@ -256,10 +346,11 @@ pub(crate) struct GlassRuns {
 
 impl GlassRuns {
     pub(crate) fn new(d: &wgpu::Device, init: &Init<'_>) -> Option<Self> {
-        let panes = Panes::new(init.objects, init.materials, init.blend_first as usize);
+        let mut panes = Panes::new(init.objects, init.materials, init.blend_first as usize);
         if panes.objects.is_empty() {
             return None;
         }
+        panes.shape(init.vertices, init.indices);
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
@@ -267,7 +358,7 @@ impl GlassRuns {
             count: None,
         };
         let storage = |read_only| wgpu::BufferBindingType::Storage { read_only };
-        let entries = [entry(0, wgpu::BufferBindingType::Uniform), entry(1, storage(true)), entry(2, storage(true)), entry(3, storage(true)), entry(4, storage(false))];
+        let entries = [entry(0, wgpu::BufferBindingType::Uniform), entry(1, storage(true)), entry(2, storage(true)), entry(3, storage(true)), entry(4, storage(false)), entry(5, storage(true))];
         let group_layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("glass-runs"), entries: &entries });
         let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("glass-runs"), bind_group_layouts: &[Some(&group_layout)], immediate_size: 0 });
         let module = pipeline_threads::module(d, Some("glass_runs.wgsl"), crate::wgsl!("glass_runs.wgsl"));
@@ -286,11 +377,12 @@ impl GlassRuns {
         let params = buffer("glass-runs-params", size_of::<Params>() as u64, Usage::UNIFORM | Usage::COPY_DST);
         let table = buffer("glass-runs-table", 4 * objects, Usage::STORAGE | Usage::COPY_DST);
         let commands = buffer("glass-runs-commands", (objects + 1) * DRAW_ARGS_BYTES, Usage::STORAGE | Usage::INDIRECT | Usage::COPY_SRC);
-        let bound = [&params, init.draw_buf, init.counter_buf, &table, &commands];
+        let order = buffer("glass-runs-order", 4 * objects, Usage::STORAGE | Usage::COPY_DST);
+        let bound = [&params, init.draw_buf, init.counter_buf, &table, &commands, &order];
         let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("glass-runs"),
             layout: &group_layout,
-            entries: &std::array::from_fn::<_, 5, _>(|i| wgpu::BindGroupEntry { binding: i as u32, resource: bound[i].as_entire_binding() }),
+            entries: &std::array::from_fn::<_, 6, _>(|i| wgpu::BindGroupEntry { binding: i as u32, resource: bound[i].as_entire_binding() }),
         });
         // Built on a thread of its own: the list is drawn as before meanwhile.
         let (sender, built) = mpsc::channel();
@@ -312,6 +404,7 @@ impl GlassRuns {
             params,
             list: init.objects.len() as u32,
             table,
+            order,
             commands,
             kernels,
             group,
@@ -345,15 +438,18 @@ impl GlassRuns {
         if let Shader::Built(p) = &*plain { Some(p.clone()) } else { None }
     }
 
-    /// The frame about to be recorded, for a camera with these planes: nothing while the list has
-    /// to be drawn. `general`: the pipeline the list would be drawn with.
-    pub(crate) fn begin(&self, queue: &wgpu::Queue, general: Option<&RenderPipeline>, planes: &[[f32; 4]]) -> Option<Frame> {
+    /// The frame about to be recorded, for a camera with these planes and this eye: nothing while
+    /// the list has to be drawn. `general`: the pipeline the list would be drawn with.
+    pub(crate) fn begin(&self, queue: &wgpu::Queue, general: Option<&RenderPipeline>, planes: &[[f32; 4]], eye: [f32; 3]) -> Option<Frame> {
         if general != Some(&self.general) {
             return None;
         }
         let plain = self.plain()?;
         let mut panes = self.panes.lock().unwrap();
-        let runs = panes.runs(planes);
+        let (runs, reordered) = panes.runs(planes, eye);
+        if reordered {
+            queue.write_buffer(&self.order, 0, bytemuck::cast_slice(&panes.order));
+        }
         let places = panes.places.len() as u32;
         if std::mem::take(&mut panes.moved) {
             queue.write_buffer(&self.table, 0, bytemuck::cast_slice(&panes.table()));

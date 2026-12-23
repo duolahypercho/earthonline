@@ -1309,6 +1309,8 @@ pub struct Renderer {
     frame_ranges: std::sync::Mutex<Option<(draw_ranges::Ranges, draw_ranges::Ranges)>>,
     /// this frame's 6 camera frustum planes (set by `update`, used for CPU-side overlay culling).
     last_frustum: std::sync::Mutex<Option<[[f32; 4]; 6]>>,
+    /// The same camera's eye (`glass_runs`' back to front order).
+    last_eye: std::sync::Mutex<[f32; 3]>,
     /// photo mode's depth of field and finish (photo_mode.rs); nothing runs until a photo is set.
     pub photo_mode: photo_mode::PhotoModeGpu,
     /// (`--scale-card`) the scene depth is stored after the frame for a bench to read back
@@ -2690,6 +2692,8 @@ impl Renderer {
                 blend_first: init.blend_first_object,
                 draw_buf: &draw_buf,
                 counter_buf: &counter_buf,
+                vertices: init.vertices,
+                indices: init.indices,
             })
         });
         let live_game = live_game::enabled().then(|| live_game::LiveGame::new(city_recipe, init.materials));
@@ -2852,6 +2856,7 @@ impl Renderer {
                 std::sync::Mutex::new(b)
             }),
             last_frustum: std::sync::Mutex::new(None),
+            last_eye: std::sync::Mutex::new([0.0; 3]),
             photo_mode: photo_mode::PhotoModeGpu::new(&ctx.device, &ctx.queue), // photo mode
             keep_depth_readback: std::sync::atomic::AtomicBool::new(false),
             dof: look::shader_features().dof.then(|| dof::DofPass::new(&ctx.device)),
@@ -4348,6 +4353,7 @@ impl Renderer {
         let vp = cam.view_proj();
         let planes = frustum_planes(vp).map(|p| p.to_array());
         *self.last_frustum.lock().unwrap() = Some(planes);
+        *self.last_eye.lock().unwrap() = cam.eye.to_array();
         if let Some(planet) = &self.planet {
             planet.update_clusters(queue, planes, cam.eye.to_array());
         }
@@ -5330,7 +5336,8 @@ impl Renderer {
                 && early_tests::glass() == early_tests::glass_switch() && lab::toggle_bool("glass_by_material", true)
         }).and_then(|g| {
             let planes = (*self.last_frustum.lock().unwrap())?;
-            Some((g, g.begin(&self.queue, self.blend_rt_pipeline.as_ref(), &planes)?))
+            let eye = *self.last_eye.lock().unwrap();
+            Some((g, g.begin(&self.queue, self.blend_rt_pipeline.as_ref(), &planes, eye)?))
         });
         let city_pass = |enc: &mut wgpu::CommandEncoder, late: bool, last: bool, part: CityPart, tsw: Option<(&wgpu::QuerySet, u32)>, replay: Option<(&reload::Targets, &reload::Version)>, control: Option<&ClassPipelines>| {
             // Reuse the real early/late lists and camera for private raster previews.
