@@ -133,6 +133,7 @@ impl Cook {
         self.models.clear();
         self.package = None;
         self.osm = None;
+        self.plants = None;
         if let Some(stop) = next {
             let pkg = Package::open(&route.root, &stop.file)?;
             ensure!(
@@ -146,6 +147,7 @@ impl Cook {
                     self.turf && survey.footways,
                 ).with_context(|| format!("loading region {}", stop.file.display()))?,
             );
+            self.plants = super::read_plants(self.trees, &stop.file, survey);
             self.package = Some(pkg);
         }
         Ok(true)

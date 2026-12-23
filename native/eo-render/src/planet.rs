@@ -5,6 +5,8 @@ mod clusters;
 mod ground;
 pub(crate) use ground::trace_query_shader as trace_finish_query_shader;
 mod lighting;
+mod plants;
+pub use plants::{Plant, PlantLibrary, set_trees_wanted, trees_wanted};
 
 pub(crate) const LIGHTING_REACH_M: f32 = 768.;
 use crate::{GpuContext, Renderer};
@@ -36,6 +38,9 @@ pub struct Scene {
     lighting_requested: bool,
     cluster_request: Option<Result<buildings::spans::Plan, &'static str>>,
     surface: Option<ground::Surface>,
+    /// (`--planet-trees`) empty without it.
+    plants: Vec<Plant>,
+    plant_report: Option<serde_json::Value>,
     vertices: Vec<Vertex>,
     indices: Vec<u32>,
 }
@@ -60,6 +65,8 @@ impl Scene {
             lighting_requested: false,
             cluster_request: None,
             surface: None,
+            plants: Vec::new(),
+            plant_report: None,
             vertices: Vec::with_capacity(count * SIDE * SIDE),
             indices: Vec::with_capacity(count * INTERVALS * INTERVALS * 6),
         };
@@ -152,6 +159,7 @@ impl Scene {
         self.vertices.len() * std::mem::size_of::<Vertex>()
             + self.indices.len() * 4
             + self.buildings.bytes()
+            + std::mem::size_of_val(self.plants.as_slice())
             + self.cluster_bytes()
             + self.surface.as_ref().map_or(0, ground::Surface::bytes)
             + self.lighting.as_ref().map_or(0, lighting::Lighting::bytes)
@@ -252,12 +260,14 @@ pub(crate) struct Draw {
     indices: wgpu::Buffer,
     count: u32,
     pub space: bool,
+    plants_written: std::sync::atomic::AtomicBool,
     _scene: std::sync::Arc<Scene>,
 }
 
 impl Draw {
     pub(super) fn encode_blades(&self, r: &Renderer, enc: &mut wgpu::CommandEncoder, traced: bool) {
         if let Some(s) = &self.surface { s.encode_blades(&self._scene, r, enc, traced); }
+        self.encode_plants_pre(r, enc);
     }
 
     pub(super) fn blades(&self) -> Option<&crate::lawn_blades::regional::Blades> {
@@ -272,7 +282,21 @@ impl Draw {
         }
     }
 
+    /// The cut's ground, buildings and trees.
     pub(super) fn encode(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        renderer: &Renderer,
+        opaque: &wgpu::RenderPipeline,
+        ownership: Option<&wgpu::BindGroup>,
+        traced: bool,
+        clusters_encoded: bool,
+    ) {
+        self.encode_built(pass, renderer, opaque, ownership, traced, clusters_encoded);
+        self.draw_plants(renderer, pass, traced);
+    }
+
+    fn encode_built(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         renderer: &Renderer,
@@ -530,6 +554,7 @@ impl Renderer {
             buildings,
             pipeline,
             space,
+            plants_written: Default::default(),
             _scene: scene.clone(),
             vertices: buffer(
                 bytemuck::cast_slice(&scene.vertices),
