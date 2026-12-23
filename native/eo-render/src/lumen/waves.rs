@@ -363,7 +363,7 @@ impl ProbeWaves {
         let culled = cull.then(|| shared.pipeline(d, &layouts[0], "lumen-probe-rays-culled", "rt_trace", &probe_rays(source, true)));
         let shade = shared.pipeline(d, &layouts[1], "lumen-probe-shade", "rt_wave_shade", &probe_shade(source));
         let hits = shared.cells.map(|cells| {
-            hit_cache::Kernels::new(d, shared, cells, &hit_cache::PROBES, &[atlas], &[RAYS, MATRICES, PROBES], source)
+            hit_cache::Kernels::of(d, shared, cells, &hit_cache::PROBES, &[atlas], &[RAYS, MATRICES, PROBES], source)
         });
         Self { layouts, rays, culled, shade, hits }
     }
@@ -462,7 +462,7 @@ impl FallbackWaves {
             shared.pipeline(d, &layouts[1], "lumen-list-shade", "rt_wave_shade_rays", &fallback_shade(source)),
         ];
         let hits = shared.cells.map(|cells| {
-            hit_cache::Kernels::new(d, shared, cells, &hit_cache::RECEIVERS, outputs, &[LIST, RAYS, MATRICES], source)
+            hit_cache::Kernels::of(d, shared, cells, &hit_cache::RECEIVERS, outputs, &[LIST, RAYS, MATRICES], source)
         });
         Self { layouts, pipelines, hits }
     }

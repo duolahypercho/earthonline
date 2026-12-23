@@ -4,29 +4,32 @@
 //! missed. Water, lakes and glass keep the one kernel, over a list of their own.
 //! Every kernel is the text of `rr_trace`, so the rays, their light and the
 //! targets stay the same.
+use super::hit_cache::{self, Cache};
 use crate::lab::{leaves_out, part};
 use crate::rt_gi::lumen::speed::Experiment;
 use crate::rt_gi::lumen::waves::{Shared, block_end, buffer, function_end, layout, once, ray_bytes};
 use crate::rt_waves::{Counts, split_query, swap};
 use wgpu::util::DeviceExt;
 
-const LIST: u32 = 22;
+pub(super) const LIST: u32 = 22;
 const GROUPS: u32 = 23;
-const RAYS: u32 = 24;
-const MATRICES: u32 = 25;
+pub(super) const RAYS: u32 = 24;
+pub(super) const MATRICES: u32 = 25;
 const REST: u32 = 26;
 
 const ENTRY: &str = "@compute @workgroup_size(8, 8)\nfn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {\n";
+/// The same over a list.
+pub(super) const LISTED: &str = "@compute @workgroup_size(64)\nfn rr_trace(@builtin(global_invocation_id) rw_item: vec3<u32>) {\n";
 const CLEAR: &str = "    textureStore(lr_write, hp, vec4f(0.));\n";
 const OPAQUE: &str = "    let lumen_opaque = gc.a >= 0. && gn.a < RR_GLASS_ALPHA;\n";
 const SAMPLE: &str = "        ray = lr_ray(v, n, rough, gid.xy);\n";
 /// The block that keeps the sample for the resolve and asks the screen.
 const KEPT: &str = "    if (lumen_opaque) {\n        textureStore(lr_write, hp, ray);\n";
-const QUERY: &str = "        let hit = rt_hit(o, l, 0.0, trace_reach);\n";
+pub(super) const QUERY: &str = "        let hit = rt_hit(o, l, 0.0, trace_reach);\n";
 
 /// The parts of waves.wgsl that every kernel has, that the ray kernel adds and
 /// that the lighting kernels add.
-fn parts() -> [&'static str; 3] {
+pub(super) fn parts() -> [&'static str; 3] {
     let (common, more) = crate::wgsl!("waves.wgsl").split_once("// wave:rays\n").expect("reflection wave parts");
     let (rays, light) = more.split_once("// wave:light\n").expect("reflection wave parts");
     [common, rays, light]
@@ -44,13 +47,11 @@ fn rays(source: &str) -> String {
     split_query(s + common + rays)
 }
 
-/// `rr_trace` over a list: `count` receivers, each named by `item`.
+/// `rr_trace` over a list of `count` receivers, each named by `item`.
 fn listed(source: &str, count: &str, item: &str, opaque: bool) -> String {
     let mut s = source.to_owned();
     swap(&mut s, ENTRY, &format!(
-        "@compute @workgroup_size(64)
-fn rr_trace(@builtin(global_invocation_id) rw_item: vec3<u32>) {{
-    if (rw_item.x >= atomicLoad(&rw_list.{count})) {{ return; }}
+        "{LISTED}    if (rw_item.x >= {count}) {{ return; }}
     let gid = rw_receiver({item});
 "
     ));
@@ -58,19 +59,32 @@ fn rr_trace(@builtin(global_invocation_id) rw_item: vec3<u32>) {{
     s
 }
 
-/// The light of the listed hits, or of the listed misses.
-fn light(source: &str, misses: bool) -> String {
-    let (count, at, hit) = if misses {
-        ("misses", "arrayLength(&rw_list.items) - 1u - rw_item.x", "rw_missed(trace_reach)")
-    } else {
-        ("hits", "rw_item.x", "rt_hit_shade(rw_kept(rw_item.x), o, l, 0.0, trace_reach, false, 0.0)")
-    };
+/// The same over the opaque receivers' stored rays, each `at` its place, up to
+/// the query that gives way to what was stored.
+pub(super) fn stored(source: &str, count: &str, at: &str) -> String {
     let mut s = listed(source, count, &format!("rw_list.items[{at}]"), true);
     swap(&mut s, CLEAR, "");
     swap(&mut s, SAMPLE, &format!("        ray = rw_rays[{at}].dir;\n"));
     let from = once(&s, KEPT);
     let end = block_end(&s, from);
     s.replace_range(from..end, "");
+    once(&s, QUERY);
+    s
+}
+
+/// What the stored ray `at` hit, as the query returns it.
+pub(super) fn kept(at: &str) -> String {
+    format!("rt_hit_shade(rw_kept({at}), o, l, 0.0, trace_reach, false, 0.0)")
+}
+
+/// The light of the listed hits, or of the listed misses.
+fn light(source: &str, misses: bool) -> String {
+    let (count, at, hit) = if misses {
+        ("atomicLoad(&rw_list.misses)", "arrayLength(&rw_list.items) - 1u - rw_item.x", "rw_missed(trace_reach)".to_owned())
+    } else {
+        ("atomicLoad(&rw_list.hits)", "rw_item.x", kept("rw_item.x"))
+    };
+    let mut s = stored(source, count, at);
     swap(&mut s, QUERY, &format!("        let hit = {hit};\n"));
     let [common, _, light] = parts();
     split_query(s + common + light)
@@ -78,7 +92,7 @@ fn light(source: &str, misses: bool) -> String {
 
 /// The one kernel over the receivers that `rays` left.
 fn rest(source: &str) -> String {
-    split_query(listed(source, "rest", "rw_rest[rw_item.x]", false) + parts()[0])
+    split_query(listed(source, "atomicLoad(&rw_list.rest)", "rw_rest[rw_item.x]", false) + parts()[0])
 }
 
 pub(super) struct Waves {
@@ -89,6 +103,8 @@ pub(super) struct Waves {
     rays: wgpu::ComputePipeline,
     /// Over the hits, the misses and the rest.
     listed: [wgpu::ComputePipeline; 3],
+    /// (`--reflect-hit-cache`) in place of the kernel over the hits.
+    cache: Option<Cache>,
 }
 
 pub(super) struct Targets {
@@ -100,6 +116,7 @@ pub(super) struct Targets {
     /// Per parity of the outputs, of both layouts.
     bind: [[wgpu::BindGroup; 2]; 2],
     counts: Counts<3>,
+    cache: Option<hit_cache::Targets>,
     pub bytes: u64,
 }
 
@@ -109,7 +126,9 @@ impl Waves {
     /// `outputs` are the targets of `rr_trace`.
     pub(super) fn new(d: &wgpu::Device, shared: &Shared<'_>, outputs: &[wgpu::BindGroupLayoutEntry], source: &str) -> Option<Self> {
         let experiment = Experiment::reflect_waves();
-        if !(experiment.build() && super::lumen_opaque_enabled() && crate::rt_waves::storable()) { return None; }
+        if !(super::lumen_opaque_enabled() && crate::rt_waves::storable()) { return None; }
+        let cache = Cache::new(d, shared, outputs, source);
+        if !experiment.build() && cache.is_none() { return None; }
         let layouts = [&[LIST, GROUPS, RAYS, MATRICES, REST][..], &[LIST, RAYS, MATRICES, REST]]
             .map(|buffers| layout(d, outputs, buffers));
         let pipeline = |stage: usize, name: &str, source: String| shared.pipeline(d, &layouts[stage], name, "rr_trace", &source);
@@ -119,10 +138,17 @@ impl Waves {
             pipeline(1, "rt-reflect-misses", light(source, true)),
             pipeline(1, "rt-reflect-rest", rest(source)),
         ];
-        Some(Self { experiment, layouts, rays, listed })
+        Some(Self { experiment, layouts, rays, listed, cache })
     }
 
-    pub(super) fn active(&self) -> bool { self.experiment.active() }
+    pub(super) fn active(&self) -> bool {
+        self.experiment.active() || self.cache.as_ref().is_some_and(Cache::active)
+    }
+
+    /// The frame of the cells, where the hits are lit from them in this one.
+    pub(super) fn cells(&self, t: &Targets) -> Option<u32> {
+        self.cache.as_ref().zip(t.cache.as_ref()).and_then(|(cache, _)| cache.begun())
+    }
 
     /// Room for one ray of every one of `receivers`, where this side runs the
     /// waves. None where the device cannot hold or dispatch them.
@@ -157,6 +183,14 @@ impl Waves {
             })
         }));
         let bytes = own.iter().map(|(_, b)| b.size()).sum();
+        let cache = self.cache.as_ref().filter(|c| c.active()).map(|cache| {
+            let bound = outputs.map(|views| {
+                let views = views.iter().map(|&(binding, view)| (binding, wgpu::BindingResource::TextureView(view)));
+                let rays = own[..3].iter().map(|&(binding, buffer)| (binding, buffer.as_entire_binding()));
+                views.chain(rays).map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource }).collect()
+            });
+            cache.targets(d, count, &bound)
+        });
         Some(Targets {
             list,
             #[cfg(test)]
@@ -165,20 +199,24 @@ impl Waves {
             reset,
             bind,
             counts: Counts::new(d),
+            cache,
             bytes,
         })
     }
 
-    /// The four kernels, with groups 0, 1 and 3 already set, over `groups` tiles.
-    pub(super) fn dispatch(&self, pass: &mut wgpu::ComputePass<'_>, t: &Targets, parity: usize, groups: (u32, u32)) {
+    /// The kernels, with groups 0, 1 and 3 already set, over `groups` tiles.
+    /// `cells`: the hits' light comes from them.
+    pub(super) fn dispatch(&self, pass: &mut wgpu::ComputePass<'_>, t: &Targets, parity: usize, groups: (u32, u32), cells: bool) {
         let [rays, listed] = &t.bind[parity];
         pass.set_pipeline(&self.rays);
         pass.set_bind_group(2, rays, &[]);
         pass.dispatch_workgroups(groups.0, groups.1, 1);
         // (measuring) the rays without their light
         if leaves_out(part::REFLECT_LIGHT) { return; }
+        let cache = self.cache.as_ref().zip(t.cache.as_ref()).filter(|_| cells);
+        if let Some((cache, targets)) = cache { cache.dispatch(pass, targets, parity, &t.groups); }
         pass.set_bind_group(2, listed, &[]);
-        for (kernel, offset) in self.listed.iter().zip([0, 12, 24]) {
+        for (kernel, offset) in self.listed.iter().zip([0, 12, 24]).skip(usize::from(cache.is_some())) {
             pass.set_pipeline(kernel);
             pass.dispatch_workgroups_indirect(&t.groups, offset);
         }
@@ -190,6 +228,7 @@ impl Targets {
     pub(super) fn reset(&self, enc: &mut wgpu::CommandEncoder) {
         enc.copy_buffer_to_buffer(&self.reset, 0, &self.groups, 0, 36);
         enc.clear_buffer(&self.list, 0, Some(12));
+        if let Some(cache) = &self.cache { cache.reset(enc); }
     }
 
     /// How many rays of a recent frame hit and missed, and how many receivers
@@ -201,6 +240,20 @@ impl Targets {
     }
 }
 
+impl Waves {
+    /// The hits of a recent frame that were lit in full, where the others took
+    /// a cell's light. Encode as `Targets::observe`.
+    pub(super) fn observe_lit(&self, enc: &mut wgpu::CommandEncoder, t: &Targets) -> Option<u32> {
+        self.cache.as_ref().zip(t.cache.as_ref()).and_then(|(cache, targets)| cache.observe(enc, targets))
+    }
+}
+
+#[cfg(test)]
+impl Targets {
+    pub(super) fn list(&self) -> &wgpu::Buffer { &self.list }
+    pub(super) fn cache(&self) -> Option<&hit_cache::Targets> { self.cache.as_ref() }
+}
+
 #[cfg(test)]
 #[path = "waves_tests.rs"]
-mod tests;
+pub(super) mod tests;
