@@ -48,6 +48,7 @@ mod game_cinematic_shaders;
 mod grounding;
 mod hlod;
 mod keep_sun_pages;
+mod page_compare;
 mod kit;
 mod landmarks;
 mod light_shadow;
