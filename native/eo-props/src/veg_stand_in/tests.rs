@@ -88,3 +88,18 @@ fn rows_and_nodes_with_one_id_keep_their_own_tags() {
     assert_eq!(key(&got[0].stand_in), Some("Tilia cordata"));
     assert!(got.len() > 2 && got[1..].iter().all(|t| key(&t.stand_in) == Some("Ginkgo biloba")));
 }
+
+#[test]
+fn a_mapped_species_with_a_height_keeps_its_own_proportions() {
+    let c = Catalog::get();
+    let survey = TreeSurvey {
+        trees: vec![MapTree { key: 7, pos: [1.0, 2.0], tags: tags(&[("species", "Liquidambar styraciflua"), ("height", "30")]) }],
+        rows: vec![],
+    };
+    let t = planted(c, &survey, "berlin").remove(0);
+    let row = &kinship().rows[t.stand_in.row.unwrap()];
+    assert_eq!((t.stand_in.step, key(&t.stand_in)), (Step::Species, Some("Liquidambar styraciflua")));
+    let want = 30.0 * mid(row.spread_m.unwrap()) / mid(row.height_m.unwrap());
+    assert_eq!(t.height_m, 30.0);
+    assert!((t.crown_m - want).abs() < 1e-3, "{} against {want}", t.crown_m);
+}

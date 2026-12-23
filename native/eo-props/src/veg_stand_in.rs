@@ -360,8 +360,11 @@ pub fn planted(catalog: &Catalog, survey: &TreeSurvey, region: &str) -> Vec<Tree
             let (mut height_m, mut crown_m) = (p.pick.height_m, p.pick.crown_m);
             if let Some(row) = stand_in.row.filter(|_| mapped_name && stand_in.step == Step::Species) {
                 let k = &kinship().rows[row];
-                if let Some([lo, hi]) = k.height_m.filter(|_| !tags.contains_key("height")) {
-                    height_m = lo + (hi - lo) * ((p.pick.seed >> 40) as f32 / (1u64 << 24) as f32);
+                if let Some([lo, hi]) = k.height_m {
+                    if !tags.contains_key("height") {
+                        height_m = lo + (hi - lo) * ((p.pick.seed >> 40) as f32 / (1u64 << 24) as f32);
+                    }
+                    // a mapped height still takes the named species' proportions.
                     if !tags.contains_key("diameter_crown") {
                         crown_m = height_m * k.spread_m.map_or(shape, |s| mid(s) / mid([lo, hi]));
                     }
