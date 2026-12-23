@@ -5,6 +5,10 @@
 //! skin, glass or a few cars cover few of them, so some cores shade for milliseconds while the
 //! others wait. Small tiles share the same fragments over four times as many cores. Every pixel's
 //! fragments keep their order and their bits.
+//!
+//! The table holds the passes that got faster in the game. Shadow maps and the virtual sun pages
+//! got slower (each tile costs a little, and their fragments are cheap); the city's faces and the
+//! velocity passes stayed the same.
 use std::sync::OnceLock;
 
 pub const SWITCHES: [&str; 2] = ["--small-tiles", "--no-small-tiles"];
@@ -28,12 +32,6 @@ const PASSES: &[(&str, &str)] = passes![
     "people-hero-fur-and-fringe-post",
     "city-rest",
     "city-late",
-    "city-faces",
-    "city-faces-late",
-    "shadow-depth",
-    "virtual sun pages",
-    "rt-pre-velocity",
-    "sky-velocity",
     "agents-contact",
     "Nanite hardware visibility",
 ];

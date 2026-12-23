@@ -4928,7 +4928,7 @@ impl SkyGpu {
         };
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some(crate::small_tiles::label("rt-pre-velocity")),
+                label: Some("rt-pre-velocity"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &t.vel,
                     depth_slice: None,
@@ -5095,7 +5095,7 @@ impl SkyGpu {
         // The agents' velocity (cleared to "none": the camera's motion).
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some(crate::small_tiles::label("sky-velocity")),
+                label: Some("sky-velocity"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &t.vel,
                     depth_slice: None,

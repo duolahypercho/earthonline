@@ -579,7 +579,7 @@ impl Renderer {
             lighting::empty_span(enc, ts, lighting::Q_VSM_CULL, "sun pages cached");
         }
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some(crate::small_tiles::label("virtual sun pages")),
+            label: Some("virtual sun pages"),
             color_attachments: &[],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &self.look.shadow_layer_views()[3],
