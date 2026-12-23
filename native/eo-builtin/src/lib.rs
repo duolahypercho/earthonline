@@ -8,7 +8,7 @@
 //! outside the folder it was built in, or with `--no-live-data`; inside it,
 //! it reads the files and says when one differs from its copy here.
 //!
-//! Every path `eo_data::tables::text` is called with in the workspace is
+//! Every path `eo_data::tables::text` or `parsed` is called with in the workspace is
 //! listed here (the test below reads the sources to check it).
 
 /// (path under `native/`, the file as it was when this crate was built).
@@ -61,7 +61,7 @@ mod tests {
         }
     }
 
-    /// Every table read through `eo_data::tables::text("...")` in the workspace's sources
+    /// Every table read through `eo_data::tables::text("...")` or `parsed("...", ..)` in the workspace's sources
     /// (not this crate's, nor the reader's own tests in eo-data `tables.rs`).
     fn read_paths() -> Vec<(String, PathBuf)> {
         let mut files = vec![];
@@ -70,9 +70,11 @@ mod tests {
         let mut found = vec![];
         for f in files.into_iter().filter(|f| !skip.contains(f)) {
             let Ok(src) = std::fs::read_to_string(&f) else { continue };
-            for piece in src.split("tables::text(\"").skip(1) {
-                if let Some(end) = piece.find('"') {
-                    found.push((piece[..end].to_string(), f.clone()));
+            for call in ["tables::text(\"", "tables::parsed(\""] {
+                for piece in src.split(call).skip(1) {
+                    if let Some(end) = piece.find('"') {
+                        found.push((piece[..end].to_string(), f.clone()));
+                    }
                 }
             }
         }

@@ -195,16 +195,16 @@ struct Live {
 fn live() -> &'static Live {
     static LIVE: OnceLock<Live> = OnceLock::new();
     LIVE.get_or_init(|| {
-        let read = || -> Result<Live> {
-            let set = RecordSet::parse(eo_data::tables::text("eo-player/data/breakaway.json")?)?;
+        let read = |text: &str| -> Result<Live> {
+            let set = RecordSet::parse(text)?;
             let table = Table::read(&set)?;
             let mut records = LiveRecords::default();
             records.add(PATH, set, |s| Table::read(s).map(|_| ()))?;
             let names = table.kinds.iter().map(|k| k.name.clone()).collect();
             Ok(Live { records: Mutex::new(records), now: RwLock::new(Arc::new(table)), names, revision: AtomicU64::new(0) })
         };
-        // A broken table is an edit to fix, as the cars' is.
-        read().unwrap_or_else(|e| panic!("native/{PATH}: {e:#}"))
+        // A broken file leaves the program's own copy, as the cars' does.
+        eo_data::tables::parsed("eo-player/data/breakaway.json", read).unwrap_or_else(|e| panic!("native/{PATH}: {e:#}"))
     })
 }
 

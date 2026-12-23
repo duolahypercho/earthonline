@@ -363,15 +363,15 @@ struct Live {
 fn live() -> &'static Live {
     static LIVE: OnceLock<Live> = OnceLock::new();
     LIVE.get_or_init(|| {
-        let read = || -> Result<Live> {
-            let set = RecordSet::parse(eo_data::tables::text("eo-player/data/vehicles.json")?)?;
+        let read = |text: &str| -> Result<Live> {
+            let set = RecordSet::parse(text)?;
             let table = Table::read(&set)?;
             let mut records = LiveRecords::default();
             records.add(PATH, set, |s| Table::read(s).map(|_| ()))?;
             Ok(Live { records: Mutex::new(records), now: RwLock::new(Arc::new(table)), revision: AtomicU64::new(0) })
         };
-        // No car can be built without its numbers, and a broken table is an edit to fix.
-        read().unwrap_or_else(|e| panic!("native/{PATH}: {e:#}"))
+        // No car can be built without its numbers. A broken file leaves the program's own copy.
+        eo_data::tables::parsed("eo-player/data/vehicles.json", read).unwrap_or_else(|e| panic!("native/{PATH}: {e:#}"))
     })
 }
 

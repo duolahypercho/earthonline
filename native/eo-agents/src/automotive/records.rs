@@ -71,8 +71,9 @@ pub struct Loaded {
 
 static CURRENT: RwLock<Option<&'static Loaded>> = RwLock::new(None);
 
-/// The table this run reads. A table that fails its checks stops the program, naming
-/// the fault (the binary's own copy always passes: eo-agents tests check it).
+/// The table this run reads. For one that fails its checks the binary's own copy stands in
+/// (eo-agents tests check that it passes), and so it does for the shared table when that is
+/// what the finishes are refused for.
 pub fn current() -> &'static Loaded {
     if let Some(l) = *CURRENT.read().unwrap_or_else(|e| e.into_inner()) {
         return l;
@@ -81,8 +82,9 @@ pub fn current() -> &'static Loaded {
     if let Some(l) = *w {
         return l;
     }
-    let text = eo_data::tables::text("eo-agents/data/car-finishes.json").unwrap_or_else(|e| panic!("car records: {e:#}"));
-    let l: &'static Loaded = Box::leak(Box::new(load(text).unwrap_or_else(|e| panic!("car records ({PATH}): {e:#}"))));
+    let read = || eo_data::tables::parsed("eo-agents/data/car-finishes.json", load);
+    let read = read().or_else(|e| if eo_assets::material_record::shared_from_build(&e) { read() } else { Err(e) });
+    let l: &'static Loaded = Box::leak(Box::new(read.unwrap_or_else(|e| panic!("car records ({PATH}): {e:#}"))));
     *w = Some(l);
     l
 }
