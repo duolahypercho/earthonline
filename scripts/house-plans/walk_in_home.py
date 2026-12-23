@@ -177,7 +177,7 @@ SIZES = {
     'chair_wood_ladderback_blue': (0.503, 0.520, 0.993),
     'nightstand_painted': (0.505, 0.509, 0.616),
     'picture_frame_white_wide': (0.752, 0.033, 0.500),
-    'cardboard_box_taped': (0.387, 0.516, 0.342),
+    'cardboard_box_taped': (0.516, 0.387, 0.342),
     'basket_wicker_shallow': (0.383, 0.295, 0.117),
     'broom_push_leaning': (0.416, 0.567, 1.198),
     'alarm_clock_twin_bell': (0.132, 0.067, 0.174),
@@ -311,11 +311,11 @@ FRIDGE_BULB = {'at': [0.0, 0.287, 1.0575], 'color': [1.0, 0.72, 0.45], 'candela'
 
 # hard/out/mini_blind_122x107/parts.json
 SLATS = 48
-SLAT_TOP, SLAT_BOTTOM = 0.4983, -0.5123
 
 
 def blind_parts(id_):
-    """The blind's own parts: raise (slats, ladders, rail, cord), the wand and each slat's tilt."""
+    """The blind's own parts: raise (slats, ladders, rail, cord) and the wand. The slats do not
+    tilt: a node takes its motion from one part."""
     def part(name, nodes, motion, handle, prompt, seconds, drives=()):
         q = {'id': f'{id_}_{name}', 'level': 1, 'placement': id_, 'nodes': nodes, 'motion': motion,
              'handle': handle, 'prompt': prompt, 'seconds': seconds, 'collider': False}
@@ -325,7 +325,6 @@ def blind_parts(id_):
 
     fold = {'type': 'raise', 'folds': SLATS, 'height_m': 1.032, 'stack_m': 0.0025}
     cord = [0.56, -0.04, -0.0735]
-    tilts = [f'tilt_{i:02}' for i in range(SLATS)]
     out = [part('raise', [f'slat_{i:02}' for i in range(SLATS)], fold, cord, 'Raise blinds', 2.0,
                 ('raise_ladders', 'raise_rail', 'pull_tug')),
            part('raise_ladders', [f'ladder_{i:02}' for i in range(SLATS)], fold, [0.0, -0.017, 0.235],
@@ -334,11 +333,7 @@ def blind_parts(id_):
                 'Raise blinds', 2.0),
            part('pull_tug', ['pull'], {'type': 'press', 'offset': [0, 0, -0.02]}, cord, 'Pull cord', 0.4),
            part('tilt_wand', ['wand'], {'type': 'turn', 'pivot': [-0.555, -0.04, 0.509], 'axis': [0, 0, 1],
-                                        'open_deg': 360.0}, [-0.555, -0.045, -0.1984], 'Tilt blinds', 1.2, tilts)]
-    for i, name in enumerate(tilts):
-        z = r(SLAT_TOP - i * (SLAT_TOP - SLAT_BOTTOM) / (SLATS - 1))
-        out.append(part(name, [f'slat_{i:02}'], {'type': 'turn', 'pivot': [0.0, -0.017, z], 'axis': [1, 0, 0],
-                                                 'open_deg': 60.0}, [0.0, -0.029, z], 'Tilt blinds', 1.2))
+                                        'open_deg': 360.0}, [-0.555, -0.045, -0.1984], 'Turn wand', 1.2)]
     return out
 
 
@@ -496,7 +491,7 @@ def furnish(front):
     put('cabinet_lamp', 'desk_lamp_jointed', 1, 'living', stand_x, 3.42, top, 6.0)
     put('armchair', 'armchair_wood_leather_worn', 1, 'living', HALL_X1 + 0.62, 4.12, yaw=38.0)
     put('window_chair', 'chair_wood_white', 1, 'living', FRONT_X0 + 1.02, 1.45, yaw=148.0)
-    put('window_box', 'cardboard_box_taped', 1, 'living', FRONT_X0 + 0.27, 0.82, yaw=12.0)
+    put('window_box', 'cardboard_box_taped', 1, 'living', FRONT_X0 + 0.27, 0.82, yaw=102.0)
     # one rod over the window, a curtain pushed to its left end and one left half drawn on the right
     rod = SIZES['curtain_rod_long']
     rod_y = EXT + 0.07
@@ -563,8 +558,8 @@ def furnish(front):
     put('bedroom_blind', 'mini_blind_122x107', 1, 'bedroom', window_x, Y1, BLIND_TOP + BOUNDS['mini_blind_122x107'][2])
     put('nightstand', 'nightstand_painted', 1, 'bedroom', X1 - 0.30, Y1 - 0.29, yaw=-4.0)
     put('clock', 'alarm_clock_twin_bell', 1, 'bedroom', X1 - 0.34, Y1 - 0.30, 0.616, -27.0)
-    put('garage_box_a', 'cardboard_box_taped', 0, 'garage', X1 - 0.34, Y1 - 0.40, yaw=8.0)
-    put('garage_box_b', 'cardboard_box_taped', 0, 'garage', X1 - 0.31, Y1 - 0.43, 0.342, -14.0)
+    put('garage_box_a', 'cardboard_box_taped', 0, 'garage', X1 - 0.34, Y1 - 0.40, yaw=98.0)
+    put('garage_box_b', 'cardboard_box_taped', 0, 'garage', X1 - 0.31, Y1 - 0.43, 0.342, 76.0)
     put('garage_dustpan', 'dustpan_painted', 0, 'garage', X1 - 0.90, Y1 - 0.30, yaw=31.0)
     # fixtures: switches and ceiling lamps
     put('switch_entry', 'switch_plate', 1, 'entry', X0, front.entry_y0 + 0.55, SWITCH_H, 90.0)
