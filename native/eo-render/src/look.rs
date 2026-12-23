@@ -5601,6 +5601,8 @@ pub fn props_city_source(src: String) -> String {
     let s = src
         .replace("const SKY_LEAF_ON: bool = false;", "const SKY_LEAF_ON: bool = true;")
         .replace("const LK_GLASS_COAT: bool = true;", "const LK_GLASS_COAT: bool = false;");
+    // (`--prop-room-light`) the room code stays live: its two flags are not folded
+    let rooms = crate::props_yards::room_light_active();
     fold_const_false(
         s,
         &[
@@ -5691,7 +5693,7 @@ pub fn props_city_source(src: String) -> String {
             "SF_BLOOM_KARIS",
             "SF_MOTION_VECTORS",
             "SF_TSR",
-            "SF_INTERIOR_VOLUMES",
+            if rooms { "" } else { "SF_INTERIOR_VOLUMES" },
             "SF_OPTICS_PBR",
             "SF_ONE_BRDF",
             "SF_SCAN_COLOUR",
@@ -5718,7 +5720,7 @@ pub fn props_city_source(src: String) -> String {
             "SF_HYBRID_REFLECT",
             "SF_RADIANCE_CACHE",
             "SF_RESTIR_DI",
-            "SF_ENCLOSED_LIGHT",
+            if rooms { "" } else { "SF_ENCLOSED_LIGHT" },
             "SF_GARAGE_CINEMATIC",
             "SF_GARAGE_GRIME",
             "SF_FAR_CITY",
@@ -6043,9 +6045,15 @@ fn props_base(virtual_textures: bool) -> String {
     // Keep CSM there unless the one-level specialization is requested.
     let mut features = shader_features();
     features.virtual_shadow_maps &= !cfg!(target_os = "macos") || features.vsm_compact_receivers;
+    // (`--prop-room-light`) the registered rooms' light, as the walls take it (look_light's
+    // `iv` code and interior_volumes.wgsl); off, neither is in the props' modules.
+    let rooms = crate::props_yards::room_light_active();
+    let raw = if rooms { raw + &crate::interior_volumes::wgsl() } else { raw };
     let mut props = with_shader_features(features, || {
         let src = if virtual_textures {
-            sf_select_full(&raw, false, false, true, false, false, 0, true, false)
+            sf_select_full(&raw, false, false, true, rooms, false, 0, true, false)
+        } else if rooms {
+            sf_select_full(&raw, false, false, true, true, false, 0, false, false)
         } else {
             sf_select_with(&raw, false, false)
         };
