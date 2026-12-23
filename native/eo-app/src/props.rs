@@ -1862,7 +1862,8 @@ impl PropsRuntime {
                     if crate::solids::props_wanted() && crate::solids::prop_solids().get().is_none() {
                         // (play, `--no-prop-colliders` off) each model's solid profile, for the collision tiles
                         let t = Instant::now();
-                        let ps = Arc::new(crate::solids::PropSolids::new(&lib));
+                        // (the yard fences are one block, not tile props: their boxes go along)
+                        let ps = Arc::new(crate::solids::PropSolids::new(&lib).with_fixed(crate::yards::fence_solids(&world)));
                         eprintln!("collision: prop profiles for {} of {} models in {:.0} ms", ps.solid_models(), lib.models.len(), t.elapsed().as_secs_f64() * 1e3);
                         if crate::solids::prop_solids().set(ps.clone()).is_ok() {
                             crate::solids::prop_slot().set(ps);

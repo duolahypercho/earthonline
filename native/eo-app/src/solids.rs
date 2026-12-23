@@ -72,6 +72,9 @@ pub fn tee_kit_city(
 pub struct PropSolids {
     profiles: Vec<eo_player::solids::Profile>,
     tiles: std::sync::Mutex<std::collections::HashMap<(i32, i32), Arc<Vec<SolidBox>>>>,
+    /// Boxes that no tile's cook places (the yard fences, eo-app yards.rs), by
+    /// the tile of their centre: each tile publishes its own with its props.
+    fixed: std::collections::HashMap<(i32, i32), Vec<SolidBox>>,
 }
 
 /// The parked cars get boxes of their own only without the contact traffic
@@ -104,7 +107,17 @@ impl PropSolids {
                 eo_player::solids::Profile::of(tris)
             })
             .collect();
-        Self { profiles, tiles: Default::default() }
+        Self { profiles, tiles: Default::default(), fixed: Default::default() }
+    }
+
+    /// With boxes of fixed things, each published with the tile its centre is in
+    /// (before the props' workers publish).
+    pub fn with_fixed(mut self, boxes: Vec<SolidBox>) -> Self {
+        for b in boxes {
+            let key = TileKey::of(b.center[0], b.center[2]);
+            self.fixed.entry((key.x, key.z)).or_default().push(b);
+        }
+        self
     }
 
     /// Models with a profile (some solid level-0 triangles).
@@ -133,6 +146,7 @@ impl PropSolids {
             let top = (y + height).min(ground(pos[0], pos[2]) + SOLID_REACH_M);
             boxes.push(SolidBox { center: [pos[0], (y + top) * 0.5, pos[2]], half: [width * 0.5, (top - y) * 0.5, length * 0.5], yaw, support: false });
         }
+        boxes.extend_from_slice(self.fixed.get(&key).map_or(&[][..], Vec::as_slice));
         self.tiles.lock().unwrap().insert(key, Arc::new(boxes));
     }
 
@@ -436,6 +450,18 @@ fn part_box(points: impl Iterator<Item = [f64; 3]>, basis: Option<&eo_kit::frame
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fixed_box_is_published_with_its_own_tile_only() {
+        let at = |x: f64| SolidBox { center: [x, 1.0, 5.0], half: [0.03, 1.0, 1.0], yaw: 0.0, support: false };
+        let s = PropSolids { profiles: vec![], tiles: Default::default(), fixed: Default::default() }.with_fixed(vec![at(5.0), at(-5.0)]);
+        let key = TileKey::of(5.0, 5.0);
+        assert!(!s.ready_for(key), "nothing before the tile's cook publishes");
+        s.publish((key.x, key.z), &[], std::iter::empty(), |_, _| 0.0);
+        let got = s.tile(key, &[]).boxes;
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].center, [5.0, 1.0, 5.0]);
+    }
 
     #[test]
     fn parked_cars_take_no_box_while_the_contact_traffic_makes_them_bodies() {
