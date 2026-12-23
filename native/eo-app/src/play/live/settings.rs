@@ -64,6 +64,7 @@ pub(super) fn check(values: &Patch, patch: &Patch, catalog: &editor::Catalog) ->
     let s = store()?;
     for (scope, edits) in next.at.iter().filter(|(scope, _)| patch.contains_key(&format!("{KEY}{scope}"))) {
         known(catalog, scope)?;
+        ensure!(!matches!(Scope::parse(scope)?.place, Some((Reach::Climate, _))) || edits.values.is_empty(), "{scope}: this run does not know what climate a place has, so nothing would change");
         for name in edits.values.keys() {
             if let Some((r, p)) = s.setting(name) {
                 ensure!(p.apply == Apply::Restart || s.is_drawn(&r.id), "{name} at {scope}: nothing in this run reads {}", r.id);

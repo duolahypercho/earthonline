@@ -1042,6 +1042,7 @@ fn scoped_settings_edit_undo_read_and_refuse_like_other_fields() {
         ("at.building/b1", json!(3), "object of fields"),
         ("at.material/brick", json!({wear: 0.5}), "only at place, world"),
         ("at.moon/b1", json!({wear: 0.5}), "no kind of scope"),
+        ("at.climate/Csb", json!({wear: 0.5}), "does not know what climate"),
         ("at.area/lawn", json!({wear: 0.5}), "needs an outline"),
         ("at.block/10,10", json!({wear: 0.5}), "no block is known"),
     ] {
