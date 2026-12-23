@@ -25,8 +25,14 @@
 //! A material more than one kind of thing is made of is recorded once, in the shared
 //! table ([`SHARED`]: `metal/chrome`, `glass/home`). A record of any other set may say
 //! `"uses": "metal/chrome"`: it has that record's parameters, with their sources, and its
-//! own over them. The two must have the same master. A shared record uses no other, so a
-//! chain or a cycle is refused, and it names no shader constant, which belongs to one shader.
+//! own over them. It may use a record of its own set the same way (`vehicle/taxi` uses
+//! `vehicle/sedan`). The two must have the same master. A record that is used uses no other,
+//! so a chain or a cycle is refused, and a shared one names no shader constant, which belongs
+//! to one shader.
+//!
+//! The shape is not only for materials: the cars' driving settings are a set too
+//! (`eo-player/data/vehicles.json`). A list that may grow or shrink there, such as a gearbox's
+//! ratios, says how many numbers it holds (`count`).
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -47,7 +53,7 @@ pub fn shared() -> Result<&'static RecordSet> {
     static SET: OnceLock<std::result::Result<RecordSet, String>> = OnceLock::new();
     SET.get_or_init(|| {
         let read = || -> Result<RecordSet> {
-            let set = RecordSet::parse(eo_data::tables::text("eo-assets/data/materials.json")?)?;
+            let set = RecordSet::parse(crate::tables::text("eo-assets/data/materials.json")?)?;
             ensure!(set.set == SHARED_SET, "the set is {:?}, not {SHARED_SET:?}", set.set);
             Ok(set)
         };
@@ -81,7 +87,8 @@ pub struct Record {
     /// is a surface the validator ranges.
     #[serde(default)]
     pub class: Option<String>,
-    /// The shared record whose parameters this one has where it sets none itself.
+    /// The record, shared or of its own set, whose parameters this one has where it sets
+    /// none itself.
     #[serde(default)]
     pub uses: Option<String>,
     /// The source of every parameter that names none.
@@ -113,6 +120,8 @@ pub struct Param {
     pub value: Value,
     /// Measured or physical bounds every component lies in.
     pub bounds: Option<[f64; 2]>,
+    /// How many numbers a list may hold, for one an edit may lengthen or shorten.
+    pub count: Option<[usize; 2]>,
     pub unit: Option<String>,
     /// The shader constant this value sets (`AG_CAR_COAT_NEW`).
     pub wgsl: Option<String>,
@@ -136,6 +145,8 @@ struct FullParam {
     #[serde(default)]
     bounds: Option<[f64; 2]>,
     #[serde(default)]
+    count: Option<[usize; 2]>,
+    #[serde(default)]
     unit: Option<String>,
     #[serde(default)]
     wgsl: Option<String>,
@@ -155,8 +166,8 @@ enum ParamRepr {
 impl<'de> Deserialize<'de> for Param {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
         Ok(match ParamRepr::deserialize(d)? {
-            ParamRepr::Full(f) => Param { value: f.value, bounds: f.bounds, unit: f.unit, wgsl: f.wgsl, source: f.source, note: f.note },
-            ParamRepr::Bare(value) => Param { value, bounds: None, unit: None, wgsl: None, source: None, note: None },
+            ParamRepr::Full(f) => Param { value: f.value, bounds: f.bounds, count: f.count, unit: f.unit, wgsl: f.wgsl, source: f.source, note: f.note },
+            ParamRepr::Bare(value) => Param { value, bounds: None, count: None, unit: None, wgsl: None, source: None, note: None },
         })
     }
 }
@@ -286,24 +297,28 @@ impl RecordSet {
     /// [`parse`](Self::parse) against another shared table, asked for only when a record uses one.
     pub fn parse_with<'a>(text: &str, shared: impl FnOnce() -> Result<&'a RecordSet>) -> Result<Self> {
         let mut set: RecordSet = serde_json::from_str(text).context("material records")?;
-        if set.set != SHARED_SET && set.uses_shared() {
-            set.resolve(shared()?)?;
+        if set.set != SHARED_SET {
+            let shared = if set.uses_shared() { Some(shared()?) } else { None };
+            set.resolve(shared)?;
         }
         set.check()?;
         Ok(set)
     }
 
-    /// Whether any record uses a shared one.
+    /// Whether any record uses one that is not in this set.
     pub fn uses_shared(&self) -> bool {
-        self.records.iter().any(|r| r.uses.is_some())
+        self.records.iter().filter_map(|r| r.uses.as_deref()).any(|id| self.get(id).is_none())
     }
 
-    fn resolve(&mut self, shared: &RecordSet) -> Result<()> {
+    fn resolve(&mut self, shared: Option<&RecordSet>) -> Result<()> {
         let mut errors = vec![];
+        let used: BTreeSet<_> = self.records.iter().filter_map(|r| r.uses.clone()).collect();
+        let own: Vec<Record> = used.iter().filter_map(|id| self.get(id)).cloned().collect();
         for r in &mut self.records {
             let Some(id) = r.uses.clone() else { continue };
-            match shared.get(&id) {
-                None => errors.push(format!("{} uses {id}, which is not in the shared table ({SHARED})", r.id)),
+            match own.iter().find(|r| r.id == id).or_else(|| shared.and_then(|s| s.get(&id))) {
+                None => errors.push(format!("{} uses {id}, which is not in its own table or the shared table ({SHARED})", r.id)),
+                Some(s) if s.uses.is_some() => errors.push(format!("{} uses {id}, which uses {}: a record that is used uses no other", r.id, s.uses.as_deref().unwrap_or_default())),
                 Some(s) if s.master != r.master => errors.push(format!("{} (master {}) uses {id} (master {})", r.id, r.master, s.master)),
                 Some(s) => r.take(s),
             }
@@ -398,6 +413,11 @@ impl RecordSet {
                 };
                 if values.is_empty() || values.iter().any(|v| !v.is_finite()) {
                     errors.push(format!("{at}: no value, or one not finite"));
+                }
+                if let Some([lo, hi]) = p.count
+                    && !(matches!(p.value, Value::Vector(_)) && (lo..=hi).contains(&values.len()))
+                {
+                    errors.push(format!("{at}: not a list of {lo} to {hi} numbers"));
                 }
                 if let Some([lo, hi]) = p.bounds {
                     if !(lo <= hi) {
@@ -515,8 +535,9 @@ mod tests {
     fn material_record_refuses_a_missing_target_another_master_a_chain_and_a_cycle() {
         let shared = shared_table(r#"{"id": "metal/chrome", "master": "opaque", "source": "derived: x", "params": {"r": 0.1}}"#).unwrap();
         for (record, says) in [
-            (r#"{"id": "a", "master": "opaque", "uses": "metal/none"}"#, "a uses metal/none, which is not in the shared table"),
-            (r#"{"id": "b", "master": "opaque"}, {"id": "a", "master": "opaque", "uses": "b"}"#, "a uses b, which is not in the shared table"),
+            (r#"{"id": "a", "master": "opaque", "uses": "metal/none"}"#, "a uses metal/none, which is not in its own table or the shared table"),
+            (r#"{"id": "b", "master": "opaque", "uses": "metal/chrome"}, {"id": "a", "master": "opaque", "uses": "b"}"#, "a uses b, which uses metal/chrome: a record that is used uses no other"),
+            (r#"{"id": "a", "master": "opaque", "uses": "a"}"#, "a uses a, which uses a"),
             (r#"{"id": "a", "master": "glass", "uses": "metal/chrome"}"#, "a (master glass) uses metal/chrome (master opaque)"),
             (r#"{"id": "a", "master": "opaque", "uses": "metal/chrome", "params": {"r": 0.2}}"#, "a.params.r: no source"),
         ] {
@@ -535,6 +556,23 @@ mod tests {
             assert!(e.contains(says), "{says}: {e}");
         }
         assert!(RecordSet::parse(&table(r#"{"id": "a", "master": "x", "taken": ["r"]}"#)).is_err(), "`taken` is worked out, never written");
+    }
+
+    /// A record of its own set is used as a shared one is, and the shared table is not asked for.
+    #[test]
+    fn material_record_uses_a_record_of_its_own_set() {
+        let set = RecordSet::parse_with(
+            &table(r#"{"id": "taxi", "master": "vehicle", "uses": "sedan", "source": "derived: own", "params": {"mass": 3}},
+                      {"id": "sedan", "master": "vehicle", "source": "derived: x", "params": {"mass": 2, "gears": {"value": [3, 2, 1], "count": [1, 4]}}}"#),
+            || bail!("read"),
+        )
+        .unwrap();
+        let taxi = set.get("taxi").unwrap();
+        assert_eq!(taxi.param("mass").unwrap().number().unwrap(), 3.0);
+        assert_eq!(taxi.param("gears").unwrap().value, Value::Vector(vec![3.0, 2.0, 1.0]));
+        assert_eq!(taxi.taken.iter().collect::<Vec<_>>(), ["gears"]);
+        let e = RecordSet::parse(&table(r#"{"id": "a", "master": "x", "source": "derived: x", "params": {"g": {"value": [1, 2, 3], "count": [1, 2]}}}"#)).unwrap_err().to_string();
+        assert!(e.contains("a.params.g: not a list of 1 to 2 numbers"), "{e}");
     }
 
     /// The table that ships, and the six glasses' numbers as glass-types.json had them.

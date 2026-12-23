@@ -11,7 +11,8 @@
 //! Records that use a shared one (`material_record`, `uses`) follow it: an edit to
 //! `metal/chrome` changes every record that has the value from there, in every set, and each
 //! of them counts as changed. An edit to a value a record has from the shared one makes that
-//! value its own from then on, and is saved into its own table.
+//! value its own from then on, and is saved into its own table. The same goes for a record
+//! that uses one of its own set.
 //!
 //! An edit changes a parameter's value only. Its bounds, unit, shader constant, note and
 //! source stay the record's, and the edited record passes the same checks as at start-up.
@@ -154,12 +155,13 @@ fn overlay(r: &mut Record, edits: &Fields) -> Result<()> {
         let (params, name) = group(r, field);
         let p = params.get_mut(&name).with_context(|| format!("{id}: no field {field}"))?;
         let (old, new) = (p.value.components()?, value.components().with_context(|| format!("{id}.{field}"))?);
+        let fits = p.count.map_or(old.len() == new.len(), |[lo, hi]| (lo..=hi).contains(&new.len()));
         ensure!(
-            old.len() == new.len() && std::mem::discriminant(&p.value) == std::mem::discriminant(value),
+            fits && std::mem::discriminant(&p.value) == std::mem::discriminant(value),
             "{id}.{field} is {}",
             match &p.value {
                 Value::Number(_) => "a number".to_owned(),
-                Value::Vector(v) => format!("{} numbers", v.len()),
+                Value::Vector(v) => p.count.map_or_else(|| format!("{} numbers", v.len()), |[lo, hi]| format!("{lo} to {hi} numbers")),
                 Value::Text(_) => "a #RRGGBB colour".to_owned(),
             }
         );
@@ -187,7 +189,7 @@ impl LiveRecords {
         for r in &mut now.records {
             ensure!(self.get(&r.id).is_none(), "{path}: another record set has {}", r.id);
             if let Some(id) = &r.uses {
-                let shared = self.get(id).with_context(|| format!("{} uses {id}, which is not in the shared table", r.id))?.clone();
+                let shared = set.get(id).or_else(|| self.get(id)).with_context(|| format!("{} uses {id}, which is not in its own table or the shared table", r.id))?.clone();
                 r.take(&shared);
             }
         }
@@ -208,7 +210,7 @@ impl LiveRecords {
         self.find(id).is_some_and(|(s, _)| self.sets[s].path == SHARED)
     }
 
-    /// The records that use the shared record `id`, in every set.
+    /// The records that use the record `id`, in every set.
     pub fn users<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a Record> {
         self.sets.iter().flat_map(|s| &s.now.records).filter(move |r| r.uses.as_deref() == Some(id))
     }
@@ -270,14 +272,12 @@ impl LiveRecords {
         }
         overlay(&mut record, edits)?;
         let mut all = vec![(s, r, record)];
-        if self.sets[s].path == SHARED {
-            for (k, set) in self.sets.iter().enumerate() {
-                for (n, user) in set.now.records.iter().enumerate().filter(|(_, u)| u.uses.as_deref() == Some(id)) {
-                    let mut next = user.clone();
-                    next.take(&all[0].2);
-                    if next != *user {
-                        all.push((k, n, next));
-                    }
+        for (k, set) in self.sets.iter().enumerate() {
+            for (n, user) in set.now.records.iter().enumerate().filter(|(_, u)| u.uses.as_deref() == Some(id)) {
+                let mut next = user.clone();
+                next.take(&all[0].2);
+                if next != *user {
+                    all.push((k, n, next));
                 }
             }
         }
@@ -506,6 +506,9 @@ fn insert(text: &mut String, id: &str, field: &str, p: &Param) -> Result<()> {
     let mut full = format!("{{\"value\": {}", written(&p.value, "."));
     if let Some([lo, hi]) = p.bounds {
         full += &format!(", \"bounds\": {}", written(&Value::Vector(vec![lo, hi]), ""));
+    }
+    if let Some([lo, hi]) = p.count {
+        full += &format!(", \"count\": [{lo}, {hi}]");
     }
     for (key, v) in [("unit", &p.unit), ("source", &p.source), ("note", &p.note)] {
         if let Some(v) = v {
@@ -828,6 +831,43 @@ mod tests {
         assert!(!s.is_drawn("metal/chrome"));
         s.set_drawn("metal/chrome");
         assert!(s.is_drawn("metal/chrome") && s.is_shared("metal/chrome") && !s.is_shared("car/a"));
+    }
+
+    /// A record used by others of its own set: they follow it, and one that is given a value
+    /// or a longer list of its own keeps that, through a save.
+    #[test]
+    fn material_live_edit_reaches_the_records_of_its_own_set_that_use_it() {
+        const FLEET: &str = r#"{
+  "schema": "eo-material-records/1", "set": "vehicle",
+  "records": [
+    {"id": "v/sedan", "master": "vehicle", "source": "derived: x", "params": {"mass": 2.0, "gears": {"value": [3.0, 2.0], "count": [1, 4]}}},
+    {"id": "v/taxi", "master": "vehicle", "uses": "v/sedan", "source": "derived: own", "params": {"mass": 3.0}}
+  ]
+}
+"#;
+        let dir = std::env::temp_dir().join(format!("eo-material-own-set-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("fleet.json"), FLEET).unwrap();
+        let mut s = LiveRecords::default();
+        s.add("fleet.json", RecordSet::parse(FLEET).unwrap(), |_| Ok(())).unwrap();
+        assert!(!s.sets().any(|(path, _)| path == SHARED), "the shared table is not needed");
+        let gears = |s: &LiveRecords, id: &str| s.get(id).unwrap().param("gears").unwrap().value.components().unwrap();
+        s.set("v/sedan", &f(&[("gears", Value::Vector(vec![4.0, 2.0, 1.0])), ("mass", Value::Number(2.5))])).unwrap();
+        assert_eq!((gears(&s, "v/taxi"), s.changed_since(0)), (vec![4.0, 2.0, 1.0], vec!["v/sedan", "v/taxi"]));
+        assert_eq!(s.get("v/taxi").unwrap().param("mass").unwrap().number().unwrap(), 3.0);
+        assert!(s.set("v/taxi", &f(&[("gears", Value::Vector(vec![1.0; 5]))])).is_err(), "too many");
+        s.set("v/taxi", &f(&[("gears", Value::Vector(vec![5.0]))])).unwrap();
+        s.set("v/sedan", &f(&[("gears", Value::Vector(vec![3.5]))])).unwrap();
+        assert_eq!((gears(&s, "v/sedan"), gears(&s, "v/taxi")), (vec![3.5], vec![5.0]));
+        s.save(&dir).unwrap();
+        let saved = RecordSet::parse(&std::fs::read_to_string(dir.join("fleet.json")).unwrap()).unwrap();
+        assert!(s.sets().next().unwrap().1.records.iter().zip(&saved.records).all(|(a, b)| a.params == b.params && a.taken == b.taken));
+        for _ in 0..3 {
+            s.undo().unwrap();
+        }
+        s.save(&dir).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("fleet.json")).unwrap(), FLEET);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A shared edit goes to the shared table alone; a local one into the record's own text
