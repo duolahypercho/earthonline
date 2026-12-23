@@ -41,6 +41,8 @@ use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use wgpu::{BufferUsages as Usage, RenderPipeline, ShaderStages, TextureView};
 
 pub(crate) mod signature;
+pub(crate) mod traced_near; // (`--drop-replaced-light`)
+pub mod old_light; // (`--drop-replaced-light`)
 #[cfg(test)]
 pub(crate) mod gpu_tests;
 #[cfg(test)]
@@ -167,6 +169,7 @@ pub(crate) struct Init<'a> {
 struct Targets {
     size: (u32, u32),
     ids: TextureView,
+    entries: wgpu::Buffer,
     sort: wgpu::BindGroup,
     draw: wgpu::BindGroup,
     bytes: u64,
@@ -190,6 +193,18 @@ pub(crate) struct Frame {
     targets: Arc<Targets>,
     faces: [RenderPipeline; 2],
     bins: Vec<(u64, RenderPipeline)>,
+    /// (`--drop-replaced-light`) near triangles run their near shaders this frame: the
+    /// composite writes `kept` and `old_light` follows it.
+    pub(crate) near: bool,
+}
+
+/// (`--drop-replaced-light`) What the small pass after the composite is made of.
+struct Old {
+    mark: wgpu::ComputePipeline,
+    args: wgpu::ComputePipeline,
+    textures: wgpu::BindGroupLayout,
+    draw: wgpu::BindGroupLayout,
+    layout: wgpu::PipelineLayout,
 }
 
 impl Frame {
@@ -207,6 +222,10 @@ struct Kernels {
 }
 
 pub(crate) struct CityBins {
+    /// (`--drop-replaced-light`)
+    old: Option<Old>,
+    /// whether this frame's triangles may be near (`set_near`)
+    near: AtomicBool,
     device: wgpu::Device,
     recipe: Arc<CityRecipe>,
     general: RenderPipeline,
@@ -263,6 +282,8 @@ const AT_ONCE: usize = 4;
 enum Place {
     Faces(usize),
     Bin(usize),
+    /// (`--drop-replaced-light`) a list's old-light-only shader
+    Old(usize),
 }
 
 type Built = (Place, anyhow::Result<RenderPipeline>);
@@ -284,6 +305,8 @@ struct Choice {
     kept: HashMap<u32, RenderPipeline>,
     /// Materials without a shader of their own: their list's bin keeps them.
     failed: HashSet<u32>,
+    /// (`--drop-replaced-light`) the lists' old-light-only shaders
+    old: Vec<Option<RenderPipeline>>,
     /// Pixels a look, by place in `table`; half of each look's count stays for the next.
     weight: HashMap<u32, f32>,
     /// One record of each material class.
@@ -362,7 +385,12 @@ impl CityBins {
         let layout = |label, groups: &[Option<&wgpu::BindGroupLayout>]| {
             d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(label), bind_group_layouts: groups, immediate_size: 0 })
         };
-        let module = pipeline_threads::module(d, Some("city_bins.wgsl"), crate::wgsl!("city_bins.wgsl"));
+        // (`--drop-replaced-light`) not beside the path tracer, whose composite reads A compact
+        let drop_light = old_light::requested() && !look::shader_features().path_trace;
+        let near_kernel = drop_light.then(|| old_light::kernel(true)).flatten();
+        let drop_light = near_kernel.is_some();
+        let kernel_src = near_kernel.or_else(|| old_light::kernel(false))?;
+        let module = pipeline_threads::module(d, Some("city_bins.wgsl"), &kernel_src);
         let plain = layout("city-bins-sort", &[Some(&sort_layout)]);
         let with_args = layout("city-bins-args", &[Some(&sort_layout), Some(&args_layout)]);
         let kernel = |entry: &str, layout: &wgpu::PipelineLayout| {
@@ -414,7 +442,9 @@ impl CityBins {
         }
         // Until its material has a shader, a face goes to its list's bin.
         let places = KINDS * one.len();
-        let table: Vec<u32> = (0..LISTS.len() * places).map(|key| (key / places) as u32).collect();
+        // (`--drop-replaced-light`: every place twice, the second for its near triangles)
+        let kinds_of_bin = 1 + usize::from(drop_light);
+        let table: Vec<u32> = (0..kinds_of_bin * LISTS.len() * places).map(|key| (key / places % LISTS.len()) as u32).collect();
         let table_bytes = 4 * table.len() as u64;
         let commands = buffer("city-bins-commands", DISPATCH + 12, Usage::STORAGE | Usage::INDIRECT);
         let args_group = d.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -449,7 +479,36 @@ impl CityBins {
             objects: init.objects.len() as u32,
             materials: &materials,
         }));
+        let old = drop_light.then(|| {
+            let texture = |binding, visibility| entry(binding, visibility, wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            });
+            let textures = group_layout("city-bins-old-textures", &[0, 1, 2].map(|b| texture(b, ShaderStages::COMPUTE)));
+            let mark_layout = layout("city-bins-mark-old", &[Some(&sort_layout), None, Some(&textures)]);
+            let mark = kernel("mark_old", &mark_layout);
+            let args = kernel("args_old", &with_args);
+            let draw = group_layout("city-bins-old-draw", &[
+                entry(0, ShaderStages::FRAGMENT, IDS_BINDING),
+                entry(1, ShaderStages::VERTEX, storage(true)),
+                entry(2, ShaderStages::VERTEX, storage(true)),
+                entry(3, ShaderStages::VERTEX, storage(true)),
+                texture(4, ShaderStages::FRAGMENT),
+                texture(5, ShaderStages::FRAGMENT),
+                texture(6, ShaderStages::FRAGMENT),
+            ]);
+            let old_layout = layout("City old light", &[Some(init.draw_layout), Some(init.look_layout), Some(&draw)]);
+            Old { mark, args, textures, draw, layout: old_layout }
+        });
+        // no near shader for a pane (`pbr_glass` and the glass blocks read the reflection)
+        let of: Vec<u32> = of.iter().zip(&materials).map(|(&class, m)| {
+            class | u32::from(drop_light && m.flags & (crate::authored::F_GLASS | crate::authored::F_BLEND) != 0) << 31
+        }).collect();
+        let near_words = if drop_light { size_of::<old_light::Near>() } else { 0 };
         let bins = Self {
+            old,
+            near: AtomicBool::new(false),
             clusters,
             device: d.clone(),
             general: init.classes.general.clone(),
@@ -461,7 +520,7 @@ impl CityBins {
             args_group,
             draw_layout,
             params,
-            uniform: buffer("city-bins-params", size_of::<Params>() as u64, Usage::UNIFORM | Usage::COPY_DST),
+            uniform: buffer("city-bins-params", (size_of::<Params>() + near_words) as u64, Usage::UNIFORM | Usage::COPY_DST),
             city: [init.object_buf, init.draw_buf, init.counter_buf, init.index_buf, init.vertex_buf].map(Clone::clone),
             material_class: filled("city-bins-material-class", &of),
             table: filled("city-bins-table", &table),
@@ -481,6 +540,7 @@ impl CityBins {
                 bins: (0..BINS).map(|_| None).collect(),
                 kept: HashMap::new(),
                 failed: HashSet::new(),
+                old: vec![None; old_light::NEAR_LISTS],
                 weight: HashMap::new(),
                 one,
                 sender,
@@ -504,7 +564,19 @@ impl CityBins {
             });
         }
         for i in (0..LISTS.len()).filter(|&i| bins.sources[i].is_some()) {
-            bins.ask(&mut c, i, i, None);
+            bins.ask(&mut c, i, i, None, false);
+        }
+        if let Some(old) = &bins.old {
+            for i in (0..old_light::NEAR_LISTS).filter(|&i| bins.sources[i].is_some()) {
+                let src = bins.sources[i].as_deref().expect("a list the city has");
+                let Some(src) = old_light::old_source(src, LISTS[i].free) else { continue };
+                let (layout, name) = (old.layout.clone(), LISTS[i].name);
+                bins.build(&c, Place::Old(i), move |d| {
+                    let label = format!("city-old-light-{name}");
+                    let module = pipeline_threads::module(d, Some(&label), &src);
+                    old_pipeline(d, &layout, &module, &label)
+                });
+            }
         }
         drop(c);
         Some(bins)
@@ -521,16 +593,27 @@ impl CityBins {
     }
 
     /// Asks for the shader of bin `at`: list `list`'s, for one material if `known`.
-    fn ask(&self, c: &mut Choice, at: usize, list: usize, known: Option<(u32, Known)>) {
-        c.bins[at] = Some(Bin { key: known.map(|k| k.0), pipeline: None });
+    /// `near`: (`--drop-replaced-light`) the material's shader without the replaced light.
+    fn ask(&self, c: &mut Choice, at: usize, list: usize, known: Option<(u32, Known)>, near: bool) {
         let (recipe, materials, layout) = (self.recipe.clone(), self.materials.clone(), self.layout.clone());
         let src = self.sources[list].clone().expect("a list the city has");
         let name = LISTS[list].name;
-        self.build(c, Place::Bin(at), move |d| {
-            let (src, label) = match known {
-                Some((_, k)) => (signature::source(&src, k, &materials).into(), format!("city-bin-{name}-{:x}-{}", k.kind, k.record)),
-                None => (src, format!("city-bin-{name}")),
+        let (src, label) = match known {
+            Some((_, k)) => (signature::source(&src, k, &materials).into(), format!("city-bin-{name}-{:x}-{}", k.kind, k.record)),
+            None => (src, format!("city-bin-{name}")),
+        };
+        let (src, label): (Arc<str>, String) = if near {
+            let Some(src) = old_light::near_source(&src, LISTS[list].free) else {
+                // (its near faces stay with the list's whole shader)
+                c.failed.extend(known.map(|k| k.0));
+                return;
             };
+            (src.into(), format!("{label}-near"))
+        } else {
+            (src, label)
+        };
+        c.bins[at] = Some(Bin { key: known.map(|k| k.0), pipeline: None });
+        self.build(c, Place::Bin(at), move |d| {
             let module = pipeline_threads::module(d, Some(&crate::early_tests::label(&label, true)), &src);
             bin_pipeline(d, &layout, &module, &label, &recipe.rt_targets)
         });
@@ -578,6 +661,9 @@ impl CityBins {
             return None;
         }
         let bins = (0..BINS).filter_map(|i| Some((i as u64, ready(i)?))).collect();
+        // near shaders only with every old-light shader that makes up for them
+        let old = (0..old_light::NEAR_LISTS).all(|i| self.sources[i].is_none() || c.old[i].is_some());
+        let near = self.old.is_some() && old && self.near.load(Ordering::Relaxed);
         let mut targets = self.targets.lock().unwrap();
         if targets.as_ref().is_none_or(|t| t.size != size) {
             *targets = Some(Arc::new(self.make_targets(size)));
@@ -586,7 +672,101 @@ impl CityBins {
         }
         drop(c);
         self.frames.fetch_add(1, Ordering::Relaxed);
-        Some(Frame { targets: targets.clone()?, faces: [whole, cut], bins })
+        Some(Frame { targets: targets.clone()?, faces: [whole, cut], bins, near })
+    }
+
+    /// (`--drop-replaced-light`) before `begin`: `near`, the eye and the porch lamp, or none
+    /// where no triangle may be near this frame.
+    pub(crate) fn set_near(&self, queue: &wgpu::Queue, near: Option<old_light::Near>) {
+        if self.old.is_none() {
+            return;
+        }
+        let ready = {
+            let c = self.choice.lock().unwrap();
+            (0..old_light::NEAR_LISTS).all(|i| self.sources[i].is_none() || c.old[i].is_some())
+        };
+        let near = near.filter(|_| ready);
+        self.near.store(near.is_some(), Ordering::Relaxed);
+        queue.write_buffer(&self.uniform, size_of::<Params>() as u64, bytemuck::bytes_of(&near.unwrap_or_default()));
+    }
+
+    /// (`--drop-replaced-light`) After the composite: the old light it did not replace, added
+    /// to `hdr`. `kept`, `a`, `c`: the composite's target and the G-buffer's A and C. `groups`
+    /// binds the city's groups 0 and 1. After `sort`, whose record of the objects it uses.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn old_light(&self, enc: &mut wgpu::CommandEncoder, frame: &Frame,
+        hdr: &TextureView, depth: &TextureView, [kept, a, c]: [&TextureView; 3],
+        groups: impl FnOnce(&mut wgpu::RenderPass<'_>)) {
+        let Some(old) = self.old.as_ref().filter(|_| frame.near) else { return };
+        let pipelines = self.choice.lock().unwrap().old.clone();
+        let d = &self.device;
+        let t = &frame.targets;
+        let textures = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("city-bins-old-textures"),
+            layout: &old.textures,
+            entries: &[kept, a, c].into_iter().enumerate()
+                .map(|(i, v)| wgpu::BindGroupEntry { binding: i as u32, resource: wgpu::BindingResource::TextureView(v) })
+                .collect::<Vec<_>>(),
+        });
+        enc.clear_buffer(&self.state, 4, None);
+        enc.clear_buffer(&self.marks, 0, None);
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("city-bins-old"), timestamp_writes: None });
+            pass.set_bind_group(0, &t.sort, &[]);
+            pass.set_bind_group(2, &textures, &[]);
+            pass.set_pipeline(&old.mark);
+            pass.dispatch_workgroups(t.size.0.div_ceil(8), t.size.1.div_ceil(8), 1);
+            pass.set_pipeline(&old.args);
+            pass.set_bind_group(1, &self.args_group, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("city-bins-old-scatter"), timestamp_writes: None });
+            pass.set_bind_group(0, &t.sort, &[]);
+            pass.set_pipeline(&self.kernels.scatter);
+            pass.dispatch_workgroups_indirect(&self.commands, DISPATCH);
+        }
+        let [_, _, _, indices, vertices] = self.city.each_ref().map(|b| b.as_entire_binding());
+        let draw = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("city-bins-old-draw"),
+            layout: &old.draw,
+            entries: &[
+                wgpu::BindingResource::TextureView(&t.ids),
+                t.entries.as_entire_binding(),
+                indices,
+                vertices,
+                wgpu::BindingResource::TextureView(kept),
+                wgpu::BindingResource::TextureView(a),
+                wgpu::BindingResource::TextureView(c),
+            ].into_iter().enumerate()
+                .map(|(i, resource)| wgpu::BindGroupEntry { binding: i as u32, resource })
+                .collect::<Vec<_>>(),
+        });
+        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("city-old-light"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: hdr,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: depth,
+                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        groups(&mut pass);
+        pass.set_bind_group(2, &draw, &[]);
+        for (list, pipeline) in pipelines.iter().enumerate() {
+            if let Some(p) = pipeline {
+                pass.set_pipeline(p);
+                pass.draw_indirect(&self.commands, 16 * list as u64);
+            }
+        }
     }
 
     /// Takes a finished shader in, and sends its material's faces to it.
@@ -595,7 +775,10 @@ impl CityBins {
             Ok(p) => p,
             Err(e) => {
                 let Place::Bin(at) = place else {
-                    eprintln!("city bins: the face pass did not build, the city stays drawn by class: {e:#}");
+                    match place {
+                        Place::Old(list) => eprintln!("--drop-replaced-light: the old light of {} did not build, no triangle is near: {e:#}", LISTS[list].name),
+                        _ => eprintln!("city bins: the face pass did not build, the city stays drawn by class: {e:#}"),
+                    }
                     return;
                 };
                 match c.bins[at].as_ref().and_then(|b| b.key) {
@@ -610,6 +793,10 @@ impl CityBins {
             }
         };
         let at = match place {
+            Place::Old(list) => {
+                c.old[list] = Some(pipeline);
+                return;
+            }
             Place::Faces(cuts) => {
                 c.faces[cuts] = Some(pipeline);
                 return;
@@ -629,10 +816,13 @@ impl CityBins {
         queue.write_buffer(&self.table, 4 * u64::from(key), bytemuck::bytes_of(&(at as u32)));
     }
 
-    /// The list, kind class and material class of a place in `table`.
-    fn parts(&self, key: u32) -> (usize, usize, usize) {
+    /// The list, kind class and material class of a place in `table`, and whether it is a
+    /// near triangle's (the second half).
+    fn parts(&self, key: u32) -> (usize, usize, usize, bool) {
         let (key, materials) = (key as usize, self.params.materials as usize);
-        (key / materials / KINDS, key / materials % KINDS, key % materials)
+        let half = LISTS.len() * KINDS * materials;
+        let (near, key) = (key >= half, key % half);
+        (key / materials / KINDS, key / materials % KINDS, key % materials, near)
     }
 
     /// Gives `kind` (a kind word + 1) a class if it has none. A class keeps its kind for good:
@@ -665,7 +855,7 @@ impl CityBins {
         let mut wanted: Vec<_> = c.weight.iter().filter(|(k, w)| **w > SHARE * all && named(**k) && !has(**k)).map(|(k, w)| (*k, *w)).collect();
         wanted.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
         for (key, _) in wanted {
-            let (list, kind, class) = self.parts(key);
+            let (list, kind, class, near) = self.parts(key);
             let record = c.one[class];
             let kept = c.kept.get(&key).cloned();
             if kept.is_none() && c.building() >= AT_ONCE {
@@ -680,7 +870,7 @@ impl CityBins {
                     c.bins[at] = Some(Bin { key: Some(key), pipeline: Some(pipeline) });
                     self.send(queue, key, at);
                 }
-                None => self.ask(c, at, list, Some((key, Known { kind: c.params.kinds[kind].wrapping_sub(1), record }))),
+                None => self.ask(c, at, list, Some((key, Known { kind: c.params.kinds[kind].wrapping_sub(1), record })), near),
             }
         }
     }
@@ -736,7 +926,7 @@ impl CityBins {
             indices,
             vertices,
         ]);
-        Targets { size, ids, sort, draw, bytes: 32 * pixels }
+        Targets { size, ids, entries, sort, draw, bytes: 32 * pixels }
     }
 
     /// The early or late lists: whether their shader can drop fragments, region of the draw
@@ -968,7 +1158,46 @@ fn bin_pipeline(d: &wgpu::Device, layout: &wgpu::PipelineLayout, module: &wgpu::
     })
 }
 
+/// (`--drop-replaced-light`) a list's old-light-only shader: the bins' triangles and depth
+/// test, added to the colour.
+fn old_pipeline(d: &wgpu::Device, layout: &wgpu::PipelineLayout, module: &wgpu::ShaderModule, label: &str) -> RenderPipeline {
+    let add = wgpu::BlendState {
+        color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
+        alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
+    };
+    d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(layout),
+        vertex: wgpu::VertexState { module, entry_point: Some("vs_bin"), compilation_options: Default::default(), buffers: &[] },
+        primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: crate::DEPTH_FORMAT,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+            stencil: Default::default(),
+            bias: wgpu::DepthBiasState { constant: -crate::city_solid::BIAS.constant, slope_scale: 0.0, clamp: 0.0 },
+        }),
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState { module, entry_point: Some("fs_old"), compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState { format: look::HDR_FORMAT, blend: Some(add), write_mask: wgpu::ColorWrites::ALL })] }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
 impl crate::Renderer {
+    /// (`--drop-replaced-light`) what of it is built; `null` without it
+    pub fn drop_replaced_light_status(&self) -> serde_json::Value {
+        self.city_bins.as_ref().filter(|b| b.old.is_some()).map_or(serde_json::Value::Null, |b| {
+            let c = b.choice.lock().unwrap();
+            serde_json::json!({
+                "near_this_frame": b.near.load(Ordering::Relaxed),
+                "old_light_shaders": c.old.iter().filter(|p| p.is_some()).count(),
+                "composite_says_kept": self.rt_composite.as_ref().is_some_and(|c| c.says_kept()),
+            })
+        })
+    }
+
     /// (`--city-bins`) what the bins did so far; `null` without them
     pub fn city_bins_status(&self) -> serde_json::Value {
         self.city_bins.as_ref().map_or(serde_json::Value::Null, CityBins::status)

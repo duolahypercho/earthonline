@@ -190,6 +190,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     // (apart: json! above is at its recursion limit)
     status["lazy_command_buffers"] = json!(eo_render::pipeline_threads::lazy_command_buffers());
     status["keep_sun_pages"] = renderer.keep_sun_pages_status();
+    status["drop_replaced_light"] = renderer.drop_replaced_light_status();
     status["keep_residency_set"] = json!(eo_render::pipeline_threads::keep_residency_set());
     status["merge_command_buffers"] = json!(eo_render::pipeline_threads::merge_command_buffers());
     status
@@ -247,6 +248,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--city-clusters".into(), "--no-city-clusters".into()));
     registered.insert(("--model-lods".into(), "--no-model-lods".into()));
     registered.insert(("--glass-by-material".into(), "--no-glass-by-material".into()));
+    registered.insert(("--drop-replaced-light".into(), "--no-drop-replaced-light".into()));
     registered.insert(("--agent-shaders-by-kind".into(), "--no-agent-shaders-by-kind".into()));
     registered.insert(("--receivers-first".into(), "--no-receivers-first".into()));
     registered.insert(("--agents-depth-first".into(), "--no-agents-depth-first".into()));

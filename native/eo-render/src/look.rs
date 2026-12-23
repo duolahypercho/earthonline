@@ -5959,7 +5959,7 @@ fn pendant_gloss(direct: vec3<f32>, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>
 }
 "#;
 
-fn probe_channel() -> f32 {
+pub(crate) fn probe_channel() -> f32 {
     static PROBE: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
     *PROBE.get_or_init(|| {
         std::env::var("EO_LOOK_DEBUG")
@@ -7453,6 +7453,11 @@ impl LookGpu {
     /// True when `world` lies inside any explicitly uploaded `InteriorVolume`.
     pub fn in_interior_volume(&self, world: [f32; 3]) -> bool {
         self.interior_volumes.lock().unwrap().iter().any(|v| v.contains(world))
+    }
+
+    /// The porch lamp and its reach squared (w 0: none).
+    pub(crate) fn porch_lamp(&self) -> [f32; 4] {
+        self.porch_light[0]
     }
 
     /// The optical survey measured the entry leaf at its closed position.
