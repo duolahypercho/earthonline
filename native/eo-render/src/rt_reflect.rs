@@ -269,10 +269,12 @@ pub struct RtReflect {
 /// command line; the last of the two wins.
 pub fn traced_windows_from_args() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
+    let on = *ON.get_or_init(|| {
         let args: Vec<String> = std::env::args().collect();
-        traced_windows_in(&args)
-    })
+        // (`--real-windows` brings them; `--no-traced-windows` still leaves them out)
+        traced_windows_in(&args) || (crate::rooms::real_windows_in(&args) && !args.iter().any(|a| a == "--no-traced-windows"))
+    });
+    crate::lab::toggle_bool("traced_windows", on)
 }
 
 /// Whether `--traced-windows` is the last of it and `--no-traced-windows` in `args` (neither: off).

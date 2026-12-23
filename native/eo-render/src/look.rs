@@ -3525,7 +3525,7 @@ impl ShaderFeatures {
             interior_volumes: o.interior_volumes,
             far_haze: o.far_haze,
             far_filter: o.far_filter,
-            pane_grid: o.pane_grid,
+            pane_grid: o.pane_grid || crate::rooms::real_windows_pane_grid(), // (`--real-windows` brings it)
             path_trace: o.lighting.path_trace,
             pt_restir_di: o.lighting.pt_restir_di,
             sharc: o.lighting.sharc,
@@ -12167,9 +12167,11 @@ mod window_daylight_tests {
 
     #[test]
     fn window_daylight_is_one_constant_and_validates() {
+        for real in [false, true] {
         let f = ShaderFeatures {
             hybrid_rooms: true,
             window_sunlight: true,
+            window_glass: true, // (`--real-windows` acts on its zones and film)
             glass_rt: true,
             rt_reflect: true,
             unified_reflect: true,
@@ -12185,13 +12187,16 @@ mod window_daylight_tests {
             ] {
                 assert!(src.contains("const SF_HYBRID_ROOMS: bool = true;") && src.contains("const SF_GLASS_RT: bool = true;"), "{name}: the paths the switch acts on");
                 assert!(src.contains("const RM_WIN_DAYLIGHT: bool = false;"), "{name}: off by default");
+                assert!(src.contains("const RM_REAL_WIN: bool = false;"), "{name}: real windows off by default");
                 let on = src.replacen("const RM_WIN_DAYLIGHT: bool = false;", "const RM_WIN_DAYLIGHT: bool = true;", 1);
+                let on = if real { on.replacen("const RM_REAL_WIN: bool = false;", "const RM_REAL_WIN: bool = true;", 1) } else { on };
                 let m = naga::front::wgsl::parse_str(&on).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&on)));
                 naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
                     .validate(&m)
                     .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&on)));
             }
         });
+        }
     }
 }
 
