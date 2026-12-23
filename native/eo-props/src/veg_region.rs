@@ -7,13 +7,20 @@
 //! map's own trees turned into plants and sizes. A mapped species, genus or size
 //! wins; the region's list fills the rest. Pure: the same OSM id and tags give
 //! the same plant.
+//!
+//! A list is data: it names the zones of `climate`'s world grid it plants (plant
+//! realm and biome, narrowed by climate class or by ecoregion). [`Catalog::place`]
+//! gives any latitude and longitude its list and says which step found it.
+
+pub mod climate;
 
 use crate::veg_traits::{self, Cycle, Leaves, PlantType, RawPlant};
 use crate::veg_wind::sway_hz;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
+use climate::{Cell, Grid, treeless};
 use eo_data::osm_buildings::Tags;
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::OnceLock;
 
 pub const JSON: &str = include_str!("../data/regional-plants-v1.json");
@@ -29,6 +36,77 @@ pub struct PlantList {
     pub trees: Weighted,
     pub shrubs: Weighted,
     pub herbs: Weighted,
+    zones: Vec<Zone>,
+    ecoregions: Vec<String>,
+    /// The trees a mapped genus or leaf type the list lacks is drawn from.
+    pool: Vec<usize>,
+    /// Set when the file names the pool: nothing outside it is drawn for one.
+    closed: bool,
+}
+
+/// `REALM/biome` or `REALM/biome/class prefix`.
+#[derive(Debug)]
+struct Zone {
+    realm: String,
+    biome: u8,
+    class: String,
+}
+
+impl PlantList {
+    /// How exactly the list names a cell: by ecoregion, else by zone, a longer
+    /// climate class winning. None: it does not.
+    fn claim(&self, cell: &Cell) -> Option<usize> {
+        if self.ecoregions.iter().any(|e| e == cell.ecoregion) {
+            return Some(usize::MAX);
+        }
+        self.zones
+            .iter()
+            .filter(|z| z.realm == cell.realm && z.biome == cell.biome && cell.koppen.starts_with(&z.class))
+            .map(|z| z.class.len())
+            .max()
+    }
+}
+
+/// How a place found its list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// Inside a city that has its own planting list.
+    City,
+    /// A list names the place's realm and biome, or its ecoregion.
+    Zone,
+    /// None does: the nearest land of the same biome that has a list.
+    Biome,
+    /// No list covers the biome: the nearest land of the closest climate class.
+    Climate,
+}
+
+impl Step {
+    pub fn name(self) -> &'static str {
+        match self {
+            Step::City => "city",
+            Step::Zone => "zone",
+            Step::Biome => "biome",
+            Step::Climate => "climate",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Place<'a> {
+    /// Into `Catalog::regions`.
+    pub region: &'a str,
+    pub step: Step,
+    pub city: Option<&'a City>,
+    /// What the world grid says of the place.
+    pub cell: Cell<'static>,
+}
+
+/// Land that a list claims, thinned to one a 2 degree block.
+struct Sample<'a> {
+    at: [f64; 2],
+    biome: u8,
+    class: &'a str,
+    region: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -36,12 +114,12 @@ pub struct City {
     pub name: String,
     pub lat: f64,
     pub lon: f64,
-    /// Its Koeppen-Geiger class.
+    /// Its Koeppen-Geiger class, as its source gives it.
     pub koppen: String,
     pub region: String,
-    /// Set for a city with its own planting list: the list then holds within a
-    /// square root of this area of the centre, and nowhere else.
-    pub area_km2: Option<f64>,
+    /// The city's own list holds within a square root of this area of the
+    /// centre, and nowhere else.
+    pub area_km2: f64,
 }
 
 #[derive(Deserialize)]
@@ -54,18 +132,37 @@ struct File {
 #[derive(Deserialize)]
 struct Meta {
     leaf_t_over_r: [f32; 3],
+    #[serde(default)]
+    typical_from: Vec<String>,
 }
 #[derive(Deserialize)]
 struct RawList {
     trees: Vec<(String, f32)>,
     shrubs: Vec<(String, f32)>,
     herbs: Vec<(String, f32)>,
+    #[serde(default)]
+    zones: Vec<String>,
+    #[serde(default)]
+    ecoregions: Vec<String>,
+    fallback: Option<Vec<String>>,
+}
+
+fn zone(s: &str) -> Result<Zone> {
+    let mut part = s.split('/');
+    let realm = part.next().unwrap_or_default().to_owned();
+    let biome = part.next().and_then(|b| b.parse().ok()).with_context(|| format!("zone {s}: no biome"))?;
+    let class = part.next().unwrap_or_default().to_owned();
+    let grid = Grid::get();
+    ensure!(part.next().is_none() && grid.has_class(&class), "zone {s}: an unknown climate class");
+    ensure!(grid.ecoregions().any(|e| e.1 == realm && e.2 == biome), "zone {s}: no such realm and biome");
+    Ok(Zone { realm, biome, class })
 }
 
 pub struct Catalog {
     pub plants: Vec<PlantType>,
     pub regions: BTreeMap<String, PlantList>,
     pub cities: Vec<City>,
+    samples: Vec<Sample<'static>>,
 }
 
 /// A mapped `natural=tree`: position in the caller's local x/z metres.
@@ -175,10 +272,71 @@ fn draw(list: &[(usize, f32)], u: f32) -> Option<usize> {
     list.last().map(|e| e.0)
 }
 
+/// The list that claims a cell most exactly.
+fn claimant<'a>(regions: &'a BTreeMap<String, PlantList>, cell: &Cell) -> Option<&'a str> {
+    regions
+        .iter()
+        .filter_map(|(id, l)| Some((l.claim(cell)?, id)))
+        .max_by_key(|e| e.0)
+        .map(|e| e.1.as_str())
+}
+
+/// The plant realms a list's zones and ecoregions lie in.
+fn realms<'a>(l: &'a PlantList, realm_of: &HashMap<&str, &'a str>) -> BTreeSet<&'a str> {
+    let zones = l.zones.iter().map(|z| z.realm.as_str());
+    zones.chain(l.ecoregions.iter().filter_map(|e| realm_of.get(e.as_str()).copied())).collect()
+}
+
+/// A list with no pool of its own shares the trees of the lists of its realms.
+fn share_pools(regions: &mut BTreeMap<String, PlantList>) {
+    let realm_of: HashMap<&str, &str> = Grid::get().ecoregions().map(|e| (e.0, e.1)).collect();
+    let shared: Vec<(String, Vec<usize>)> = regions
+        .iter()
+        .filter(|(_, l)| !l.closed)
+        .map(|(id, l)| {
+            let own = realms(l, &realm_of);
+            let kin = regions.values().filter(|o| !own.is_disjoint(&realms(o, &realm_of)));
+            let pool: BTreeSet<usize> = kin.flat_map(|o| o.trees.iter().map(|e| e.0)).collect();
+            (id.clone(), pool.into_iter().collect())
+        })
+        .collect();
+    for (id, pool) in shared {
+        if let Some(l) = regions.get_mut(&id) {
+            l.pool = pool;
+        }
+    }
+}
+
+/// The claimed land of the grid. Refuses a list without trees on land that
+/// grows them.
+fn samples(grid: &'static Grid, regions: &BTreeMap<String, PlantList>) -> Result<Vec<Sample<'static>>> {
+    let [width, height] = grid.size();
+    let block = width / 180;
+    let mut claims = HashMap::new();
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for i in 0..width * height {
+        let cell = grid.cell(i);
+        if cell.sea {
+            continue;
+        }
+        let Some(region) = *claims.entry(grid.kind(i)).or_insert_with(|| claimant(regions, &cell)) else {
+            continue;
+        };
+        if !treeless(cell.biome) && regions[region].trees.is_empty() {
+            bail!("{region}: no tree, but it plants {}", cell.ecoregion);
+        }
+        if seen.insert((i / width / block, i % width / block, region, cell.biome, cell.koppen)) {
+            out.push(Sample { at: grid.centre(i), biome: cell.biome, class: cell.koppen, region: region.to_owned() });
+        }
+    }
+    Ok(out)
+}
+
 impl Catalog {
     pub fn parse(json: &str) -> Result<Catalog> {
         let file: File = serde_json::from_str(json).context("regional plants")?;
-        let plants = veg_traits::resolve(&file.plants, file.meta.leaf_t_over_r)?;
+        let plants = veg_traits::resolve(&file.plants, &file.meta.typical_from, file.meta.leaf_t_over_r)?;
         let ids: BTreeMap<String, usize> = plants.iter().enumerate().map(|(i, p)| (p.id.clone(), i)).collect();
         ensure!(ids.len() == plants.len(), "a plant id twice");
         let list = |v: &[(String, f32)]| -> Result<Weighted> {
@@ -186,14 +344,40 @@ impl Catalog {
                 .map(|(id, w)| Ok((*ids.get(id.as_str()).with_context(|| format!("unknown plant {id}"))?, *w)))
                 .collect()
         };
+        let grid = Grid::get();
         let mut regions = BTreeMap::new();
+        let mut keys = BTreeSet::new();
         for (id, r) in &file.regions {
-            let l = PlantList { trees: list(&r.trees)?, shrubs: list(&r.shrubs)?, herbs: list(&r.herbs)? };
+            let zones = r.zones.iter().map(|z| zone(z)).collect::<Result<Vec<_>>>()?;
+            for key in r.zones.iter().chain(&r.ecoregions) {
+                ensure!(keys.insert(key.as_str()), "{id}: {key} is another list's already");
+            }
+            for e in &r.ecoregions {
+                ensure!(grid.ecoregions().any(|g| g.0 == e), "{id}: no ecoregion {e}");
+            }
+            let pool = match &r.fallback {
+                Some(v) => v
+                    .iter()
+                    .map(|p| ids.get(p.as_str()).copied().with_context(|| format!("unknown plant {p}")))
+                    .collect::<Result<BTreeSet<_>>>()?,
+                None => BTreeSet::new(),
+            };
+            let l = PlantList {
+                trees: list(&r.trees)?,
+                shrubs: list(&r.shrubs)?,
+                herbs: list(&r.herbs)?,
+                zones,
+                ecoregions: r.ecoregions.clone(),
+                pool: pool.into_iter().collect(),
+                closed: r.fallback.is_some(),
+            };
             ensure!(l.trees.iter().all(|e| plants[e.0].form.is_tree()), "{id}: a tree list holds a shrub or herb");
             regions.insert(id.clone(), l);
         }
+        share_pools(&mut regions);
         ensure!(file.cities.iter().all(|c| regions.contains_key(&c.region)), "a city with no region list");
-        Ok(Catalog { plants, regions, cities: file.cities })
+        let samples = samples(grid, &regions)?;
+        Ok(Catalog { plants, regions, cities: file.cities, samples })
     }
 
     /// The shipped file's catalog.
@@ -202,19 +386,38 @@ impl Catalog {
         C.get_or_init(|| Catalog::parse(JSON).expect("regional-plants-v1.json"))
     }
 
-    /// The city whose planting a place follows: its own city's list within that
-    /// city, else the nearest climate anchor. None only for a non-finite place.
-    pub fn place(&self, lat: f64, lon: f64) -> Option<&City> {
-        if !lat.is_finite() || !lon.is_finite() {
-            return None;
-        }
+    /// The list a place follows: its own city's within that city, else the
+    /// list of its zone on the world grid, else the nearest like it. None only
+    /// for a non-finite place, or a catalog whose lists claim no land at all.
+    pub fn place(&self, lat: f64, lon: f64) -> Option<Place<'_>> {
+        let cell = Grid::get().at(lat, lon)?;
         let near = |c: &&City| km([lat, lon], [c.lat, c.lon]);
-        let nearest = |a: &&City, b: &&City| near(a).total_cmp(&near(b));
-        self.cities
+        if let Some(city) = self
+            .cities
             .iter()
-            .filter(|c| c.area_km2.is_some_and(|area| near(c) <= area.sqrt()))
-            .min_by(nearest)
-            .or_else(|| self.cities.iter().filter(|c| c.area_km2.is_none()).min_by(nearest))
+            .filter(|c| near(c) <= c.area_km2.sqrt())
+            .min_by(|a, b| near(a).total_cmp(&near(b)))
+        {
+            return Some(Place { region: &city.region, step: Step::City, city: Some(city), cell });
+        }
+        let (region, step) = self.zone_list(&cell, [lat, lon])?;
+        Some(Place { region, step, city: None, cell })
+    }
+
+    /// The list of a grid cell, and which step found it.
+    fn zone_list(&self, cell: &Cell, at: [f64; 2]) -> Option<(&str, Step)> {
+        if let Some(id) = claimant(&self.regions, cell) {
+            return Some((id, Step::Zone));
+        }
+        // a place that grows trees never takes a list without one.
+        let usable = |s: &&Sample| treeless(cell.biome) || !self.regions[&s.region].trees.is_empty();
+        let nearest = |a: &&Sample, b: &&Sample| km(at, a.at).total_cmp(&km(at, b.at));
+        if let Some(s) = self.samples.iter().filter(usable).filter(|s| s.biome == cell.biome).min_by(nearest) {
+            return Some((&s.region, Step::Biome));
+        }
+        let shared = |s: &Sample| s.class.chars().zip(cell.koppen.chars()).take_while(|(a, b)| a == b).count();
+        let s = self.samples.iter().filter(usable).min_by(|a, b| shared(b).cmp(&shared(a)).then_with(|| nearest(a, b)))?;
+        Some((&s.region, Step::Climate))
     }
 
     /// The tree a mapped record stands for in a region. `seed` names the record.
@@ -256,9 +459,14 @@ impl Catalog {
             let of_genus = |i: usize| {
                 genus.as_deref().is_some_and(|g| name(&self.plants[i].latin).split(' ').next() == Some(g))
             };
+            let pooled = || -> Weighted { list.pool.iter().map(|&i| (i, 1.0)).collect() };
+            let anywhere = || -> Weighted { trees().map(|(i, _)| (i, 1.0)).collect() };
             let mut kin: Weighted = list.trees.iter().copied().filter(|e| of_genus(e.0)).collect();
             if kin.is_empty() {
-                kin = trees().filter(|(i, _)| of_genus(*i)).map(|(i, _)| (i, 1.0)).collect();
+                kin = pooled().into_iter().filter(|e| of_genus(e.0)).collect();
+            }
+            if kin.is_empty() && !list.closed {
+                kin = anywhere().into_iter().filter(|e| of_genus(e.0)).collect();
             }
             if !kin.is_empty() {
                 let narrowed = fitting(&kin);
@@ -269,7 +477,10 @@ impl Catalog {
                 }
                 let mut pool = fitting(&list.trees);
                 if pool.is_empty() {
-                    pool = fitting(&trees().map(|(i, _)| (i, 1.0)).collect::<Vec<_>>());
+                    pool = fitting(&pooled());
+                }
+                if pool.is_empty() && !list.closed {
+                    pool = fitting(&anywhere());
                 }
                 (draw(if pool.is_empty() { &list.trees } else { &pool }, u)?, Chosen::Regional)
             }
@@ -357,7 +568,11 @@ mod tests {
     }
 
     fn region(at: [f64; 2]) -> &'static str {
-        &Catalog::get().place(at[0], at[1]).unwrap().region
+        Catalog::get().place(at[0], at[1]).unwrap().region
+    }
+
+    fn latins(list: &[(usize, f32)]) -> Vec<&'static str> {
+        list.iter().map(|e| Catalog::get().plants[e.0].latin.as_str()).collect()
     }
 
     fn nodes(n: u64, t: &Tags) -> TreeSurvey {
@@ -426,27 +641,126 @@ mod tests {
     }
 
     #[test]
-    fn every_place_on_earth_has_a_list() {
+    fn every_land_cell_has_a_list_with_a_tree_where_trees_grow() {
         let c = Catalog::get();
-        for lat in (-90i32..=90).step_by(10) {
-            for lon in (-180i32..=180).step_by(20) {
-                let city = c.place(lat.into(), lon.into()).unwrap();
-                assert!(city.area_km2.is_none() || city.region == "sf" || city.region == "berlin");
-                assert!(c.regions.contains_key(&city.region));
+        let grid = Grid::get();
+        let [w, h] = grid.size();
+        let mut seen = BTreeSet::new();
+        for i in 0..w * h {
+            let cell = grid.cell(i);
+            if cell.sea || !seen.insert(grid.kind(i)) {
+                continue;
             }
+            let at = grid.centre(i);
+            let p = c.place(at[0], at[1]).unwrap();
+            let list = &c.regions[p.region];
+            assert!(treeless(cell.biome) || !list.trees.is_empty(), "{}: {}", cell.ecoregion, p.region);
         }
+        assert!(seen.len() > 847);
+        // ice and bare rock are planted with nothing, by name.
+        let ice = c.place(75.0, -40.0).unwrap();
+        assert_eq!((ice.region, ice.step), ("ice", Step::Zone));
+        assert!(c.regions["ice"].trees.is_empty());
+        // and the sea reads as its nearest land.
+        assert!(c.place(0.0, -140.0).unwrap().cell.sea);
+        assert!(c.place(f64::NAN, 0.0).is_none());
+    }
+
+    #[test]
+    fn places_far_from_any_listed_city_get_their_own_list() {
+        let c = Catalog::get();
         for (at, want) in [
-            ([37.759, -122.505], "sf"),         // Ocean Beach
+            ([37.759, -122.505], "sf"),           // Ocean Beach
             ([37.8044, -122.2712], "california"), // Oakland
             ([51.34, 12.37], "temperate-europe"), // Leipzig
-            ([32.22, -110.97], "arid-america"),  // Tucson
-            ([25.2, 55.3], "arid-old-world"),    // Dubai
-            ([-37.81, 144.96], "australia"),     // Melbourne
-            ([69.65, 18.96], "boreal-eurasia"),  // Tromso: forest, not Svalbard's tundra
+            ([32.22, -110.97], "arid-america"),   // Tucson
+            ([25.2, 55.3], "arid-old-world"),     // Dubai
+            ([-37.81, 144.96], "australia"),      // Melbourne
+            ([69.65, 18.96], "boreal-eurasia"),   // Tromso: forest, not Svalbard's tundra
+            ([47.61, -122.33], "pacific-northwest"), // Seattle
+            ([49.28, -123.12], "pacific-northwest"), // Vancouver
+            ([39.74, -104.99], "great-plains"),   // Denver
+            ([25.77, -80.19], "south-florida"),   // Miami
+            ([21.31, -157.86], "hawaii"),         // Honolulu
+            ([4.71, -74.07], "northern-andes"),   // Bogota
+            ([-16.50, -68.15], "central-andes"),  // La Paz
+            ([-12.05, -77.04], "peruvian-coast"), // Lima
+            ([14.72, -17.47], "sahel-sudan"),     // Dakar
+            ([9.03, 38.74], "ethiopian-highlands"), // Addis Ababa
+            ([41.01, 28.98], "balkan-anatolia"),  // Istanbul
+            ([35.69, 51.39], "iranian-plateau"),  // Tehran
+            ([27.72, 85.32], "himalaya"),         // Kathmandu
+            ([47.92, 106.92], "inner-asian-steppe"), // Ulaanbaatar
+            ([21.03, 105.85], "tropical-asia"),   // Hanoi
+            ([-6.21, 106.85], "tropical-asia"),   // Jakarta
+            ([-12.46, 130.84], "northern-australia"), // Darwin
+            ([-43.53, 172.64], "new-zealand"),    // Christchurch
+            ([35.69, 139.69], "east-asia"),       // Tokyo
+            ([19.43, -99.13], "mexican-highlands"), // Mexico City
+            ([52.52, 13.4055], "berlin"),
+            ([37.7749, -122.4194], "sf"),
         ] {
-            assert_eq!(region(at), want, "{at:?}");
+            let p = c.place(at[0], at[1]).unwrap();
+            let step = if p.city.is_some() { Step::City } else { Step::Zone };
+            assert_eq!((p.region, p.step), (want, step), "{at:?} {}", p.cell.ecoregion);
+            let l = &c.regions[p.region];
+            assert!(!l.trees.is_empty() && !l.shrubs.is_empty(), "{want}");
         }
-        assert!(c.place(f64::NAN, 0.0).is_none());
+        let seattle = &c.regions["pacific-northwest"];
+        let trees = latins(&seattle.trees);
+        for conifer in ["Pseudotsuga menziesii", "Tsuga heterophylla", "Thuja plicata"] {
+            assert!(trees.contains(&conifer), "{trees:?}");
+        }
+        assert!(!trees.contains(&"Quercus agrifolia"));
+        // nor does a mapped oak or needle-leaved tree bring one in.
+        for t in [tags(&[("genus", "Quercus")]), tags(&[("leaf_type", "needleleaved")])] {
+            for seed in 0..200 {
+                let p = c.assign(seed, &t, "pacific-northwest").unwrap();
+                assert_ne!(c.plants[p.plant].latin, "Quercus agrifolia");
+            }
+        }
+    }
+
+    #[test]
+    fn a_zone_without_a_list_takes_the_same_biome_then_the_nearest_climate() {
+        // New Guinea's forest has no list: the nearest moist forest's stands in.
+        let c = Catalog::get();
+        let p = c.place(-5.5, 141.5).unwrap();
+        assert_eq!((p.cell.realm, p.cell.biome, p.step), ("AA", 1, Step::Biome), "{}", p.cell.ecoregion);
+        assert_eq!(p.region, "tropical-asia");
+        // a new list is a new record: with only one, everything else is found
+        // by biome, then by climate class.
+        let mut file: Value = serde_json::from_str(JSON).unwrap();
+        file["regions"] = json!({"only": {"trees": [["tilia-cordata", 1]], "shrubs": [], "herbs": [], "zones": ["PA/4"]}});
+        file["cities"] = json!([]);
+        let one = Catalog::parse(&file.to_string()).unwrap();
+        for (at, step) in [([48.86, 2.35], Step::Zone), ([40.71, -74.0], Step::Biome), ([47.61, -122.33], Step::Climate)] {
+            let p = one.place(at[0], at[1]).unwrap();
+            assert_eq!((p.region, p.step, p.step.name()), ("only", step, step.name()), "{at:?}");
+        }
+        file["regions"]["only"]["trees"] = json!([]);
+        assert!(Catalog::parse(&file.to_string()).is_err(), "forest planted with no tree");
+        file["regions"]["only"]["zones"] = json!(["PA/99"]);
+        assert!(Catalog::parse(&file.to_string()).is_err(), "no such zone");
+    }
+
+    #[test]
+    fn the_shipped_plants_cite_a_source_and_new_ones_a_native_range() {
+        let file: Value = serde_json::from_str(JSON).unwrap();
+        let old: BTreeSet<&str> = file["meta"]["typical_from"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        assert_eq!(old.len(), 61);
+        for p in file["plants"].as_array().unwrap() {
+            let id = p["id"].as_str().unwrap();
+            let src = p["src"].as_array().unwrap();
+            assert!(!src.is_empty() && src.iter().all(|s| file["sources"][s.as_str().unwrap()]["licence"].is_string()), "{id}");
+            assert!(old.contains(id) || p["native"].as_str().is_some_and(|n| !n.is_empty()), "{id}");
+        }
+        // the plants added since leave the first ones' derived sizes alone.
+        let raw: Vec<RawPlant> = serde_json::from_value(file["plants"].clone()).unwrap();
+        let first: Vec<RawPlant> = raw.iter().filter(|p| old.contains(p.id.as_str())).cloned().collect();
+        for (was, now) in veg_traits::resolve(&first, &[], [1.0; 3]).unwrap().iter().zip(&Catalog::get().plants) {
+            assert_eq!((&was.id, was.height_m, was.crown_m), (&now.id, now.height_m, now.crown_m));
+        }
     }
 
     #[test]

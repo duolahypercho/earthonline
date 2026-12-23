@@ -62,6 +62,8 @@ pub struct RawPlant {
     pub id: String,
     pub latin: String,
     pub form: Form,
+    /// Its native range, as its source gives it.
+    pub native: Option<String>,
     #[serde(default)]
     pub aka: Vec<String>,
     pub cycle: Option<Cycle>,
@@ -81,6 +83,7 @@ pub struct PlantType {
     pub latin: String,
     pub aka: Vec<String>,
     pub form: Form,
+    pub native: Option<String>,
     /// None: the sources read do not say.
     pub cycle: Option<Cycle>,
     pub leaves: Leaves,
@@ -126,17 +129,21 @@ fn range(raw: &[RawPlant], form: Form, own: Option<[Option<f32>; 2]>, pick: fn(&
     }
 }
 
-/// Every plant with every trait the drawing needs.
-pub fn resolve(raw: &[RawPlant], leaf_t_over_r: [f32; 3]) -> Result<Vec<PlantType>> {
+/// Every plant with every trait the drawing needs. What a plant omits is derived
+/// from the plants `typical_from` names (all of them when it names none), so a
+/// plant added later never moves another's size.
+pub fn resolve(raw: &[RawPlant], typical_from: &[String], leaf_t_over_r: [f32; 3]) -> Result<Vec<PlantType>> {
+    let named: Vec<RawPlant> = raw.iter().filter(|p| typical_from.contains(&p.id)).cloned().collect();
+    let basis = if named.is_empty() { raw } else { &named };
     raw.iter()
         .map(|p| {
-            let height_m = range(raw, p.form, p.height_m, |p| p.height_m)
+            let height_m = range(basis, p.form, p.height_m, |p| p.height_m)
                 .with_context(|| format!("{}: no height and none to derive one from", p.id))?;
             let crown_m = match (p.crown_m, p.form, p.leaf_len_cm) {
-                (Some([Some(_), _] | [_, Some(_)]), ..) => range(raw, p.form, p.crown_m, |p| p.crown_m),
+                (Some([Some(_), _] | [_, Some(_)]), ..) => range(basis, p.form, p.crown_m, |p| p.crown_m),
                 // a palm's crown spans at most two fronds.
                 (_, Form::Palm, Some([lo, Some(hi)])) => Some([lo.unwrap_or(hi) * 0.02, hi * 0.02]),
-                _ => typical(raw, p.form, |p| {
+                _ => typical(basis, p.form, |p| {
                     let (h, c) = (both(p.height_m)?, both(p.crown_m)?);
                     Some((c[0] + c[1]) / (h[0] + h[1]))
                 })
@@ -159,6 +166,7 @@ pub fn resolve(raw: &[RawPlant], leaf_t_over_r: [f32; 3]) -> Result<Vec<PlantTyp
                 latin: p.latin.clone(),
                 aka: p.aka.clone(),
                 form: p.form,
+                native: p.native.clone(),
                 cycle: p.cycle,
                 leaves: p.leaves.unwrap_or(if p.form == Form::Conifer { Leaves::Needleleaved } else { Leaves::Broadleaved }),
                 height_m,
