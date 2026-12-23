@@ -2681,6 +2681,10 @@ impl Renderer {
                 hzb_layout: &occlusion_gpu.late_bgl,
             })
         });
+        // (`--city-clusters`) the static draws' records (the scene's own, not the stress copies')
+        if let Some(c) = city_bins.as_ref().and_then(|b| b.clusters.as_ref()).filter(|_| n == 1) {
+            c.load(&ctx.queue, &objects, init.vertices, init.indices);
+        }
         let glass_runs = blend_rt.as_ref().zip(blend_rt_pipeline.as_ref()).filter(|_| glass_runs::on() && n == 1 && ctx.compaction()).and_then(|((layout, strip), general)| {
             glass_runs::GlassRuns::new(d, &glass_runs::Init {
                 recipe: city_recipe.clone(),
@@ -5325,14 +5329,14 @@ impl Renderer {
         // (`--drop-replaced-light`) and then the composite says what it kept
         if let Some((_, c, _)) = &rt { c.set_kept(bins.as_ref().filter(|(_, _, f)| f.near).map(|_| render_size)); }
         // (`--city-clusters`) the kit's walls by cluster in the faces pass
-        let clustered = bins.as_ref().zip(self.city_clusters()).filter(|_| lab::toggle_bool("city_clusters", true)).and_then(|((b, bounds, _), c)| {
+        let clustered = bins.as_ref().zip(self.city_clusters()).zip(Some(lab::toggle_u32("city_clusters", 1)).filter(|&step| step > 0)).and_then(|(((b, bounds, _), c), step)| {
             let lists = |late| b.lists(late).map(|(_, region, word)| city_clusters::List {
                 base: region as u32 * self.object_count,
                 word: word as u32,
                 bound: bounds[city_list(4 * word)].min(self.object_count),
             }).collect::<Vec<_>>();
             let early = lists(false);
-            Some((c, c.begin(&self.queue, &early, &lists(true), render_size)?, early.len()))
+            Some((c, c.begin(&self.queue, &early, &lists(true), render_size, step)?, early.len()))
         });
         // (`--glass-by-material`) the traced glass by its panes' shaders; the cull's list while the
         // plain one is built, and where its pipeline is another.
