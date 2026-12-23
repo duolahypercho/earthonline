@@ -11,11 +11,16 @@ use eo_render::enterable_plans::fit_template;
 
 const FLOOR: f64 = 10.0;
 
-fn shop() -> &'static HousePlan {
-    let json = include_str!("../../eo-kit/tests/fixtures/second_interior.json");
+const FIXTURE: &str = include_str!("../../eo-kit/tests/fixtures/second_interior.json");
+
+fn leaked(json: &str) -> &'static HousePlan {
     let plan: HousePlan = serde_json::from_str(json).expect("fixture parses");
     plan.check().expect("valid");
     Box::leak(Box::new(plan))
+}
+
+fn shop() -> &'static HousePlan {
+    leaked(FIXTURE)
 }
 
 fn lot(width: f64) -> [[f64; 2]; 4] {
@@ -103,13 +108,18 @@ fn a_shell_too_narrow_is_refused_by_a_named_rule() {
     assert!(why.contains("clear_width"), "{why}");
 }
 
-/// The limit found: a `fixed` plan needs a building of exactly its own storey count, so a
-/// ground floor shop under flats is refused. Turn this round when that rule changes.
 #[test]
-fn today_a_ground_floor_plan_is_refused_under_a_second_storey() {
+fn a_shop_goes_under_flats_only_when_its_plan_says_so() {
     let (planned, door) = shell(5.4, 3.8, 1.6, 2);
     let why = fit_template(shop(), &planned, &door, FLOOR, &lot(5.4), 1).expect_err("two storeys");
     assert!(why.contains("storeys"), "{why}");
+
+    let mut json: serde_json::Value = serde_json::from_str(FIXTURE).expect("json");
+    json["needs"]["storeys_above"] = true.into();
+    let under = leaked(&json.to_string());
+    let inner = fit_template(under, &planned, &door, FLOOR, &lot(5.4), 1).expect("fits under flats");
+    assert_eq!(inner.template, Some("fixture-corner-shop"));
+    assert_eq!(inner.rooms.iter().filter(|r| r.id == "sales").count(), 1);
 }
 
 #[test]
