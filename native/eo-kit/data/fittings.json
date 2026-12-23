@@ -1,0 +1,63 @@
+{
+  "note": "Front fittings: which box parts of a planned front a library item replaces. anchor: the parts that make its rectangle (kind, or meta part). fit_width/fit_height: that rectangle's range in metres (absent: any). at: the item's origin on it (bottom or centre of s,y). w: the wall plane, or the front or back face of the first anchor part. replaces: parts whose middle lies in the rectangle grown by margin_m. lod: the library's detail level drawn. A light's `at` is in the item's GLB frame (x, up, out), lit from open_h for hours.",
+  "rules": [
+    {
+      "id": "garage-door",
+      "anchor": { "kinds": ["roller-door", "roller-guide"] },
+      "fit_width": [2.44, 2.6],
+      "fit_height": [2.1, 2.2],
+      "at": "bottom",
+      "w": "front",
+      "replaces": {
+        "kinds": ["roller-door", "roller-guide", "roller-slat", "roller-bar", "roller-hardware", "door-handle"],
+        "parts": ["door-rib", "door-panel", "door-lite", "garage-lites", "garage-handle", "garage-casing", "weatherstrip"]
+      },
+      "margin_m": 0.12,
+      "variants": ["garage_door"],
+      "paints": ["#ffffff", "#d8cfbc", "#b9c4c2", "#a58f7a", "#8d949b"],
+      "tilt_deg": 0.15,
+      "drop_m": 0.004,
+      "lod": 1
+    },
+    {
+      "id": "porch-light",
+      "anchor": { "parts": ["lamp"] },
+      "at": "centre",
+      "w": "wall",
+      "replaces": { "parts": ["lamp", "lamp-plate", "lamp-arm", "lamp-cap"] },
+      "margin_m": 0.2,
+      "variants": ["porch_light"],
+      "tilt_deg": 2.5,
+      "drop_m": 0.006,
+      "lod": 1,
+      "light": { "at": [0.0, -0.002, 0.118], "color": [1.0, 0.62, 0.3], "candela": 25.0, "open_h": 18.0, "hours": 12.5 }
+    },
+    {
+      "id": "dryer-vent",
+      "anchor": { "parts": ["dryer-vent"] },
+      "at": "centre",
+      "w": "wall",
+      "replaces": { "parts": ["dryer-vent", "dryer-flap"] },
+      "margin_m": 0.05,
+      "variants": ["dryer_vent"],
+      "tilt_deg": 3.0,
+      "lod": 1
+    },
+    {
+      "id": "entry-gate",
+      "anchor": { "parts": ["entry-gate"] },
+      "fit_width": [0.96, 1.1],
+      "fit_height": [2.22, 2.4],
+      "at": "bottom",
+      "w": "front",
+      "replaces": {
+        "kinds": ["gate-post", "gate-rail", "gate-picket", "gate-scroll", "gate-crest", "gate-lock"],
+        "parts": ["entry-gate", "entry-gate-crest", "entry-gate-scroll"]
+      },
+      "margin_m": 0.05,
+      "variants": ["entry_gate"],
+      "tilt_deg": 0.3,
+      "lod": 1
+    }
+  ]
+}

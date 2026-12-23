@@ -2482,6 +2482,7 @@ pub(crate) fn kit_look_switch(flag: &str) -> bool {
         "--pcg-opening-trim" | "--no-pcg-opening-trim" => eo_kit::pcg::set_pcg_opening_trim(flag == "--pcg-opening-trim"),
         "--street-dress" | "--no-street-dress" => eo_street::street_dress::set_street_dress(flag == "--street-dress"),
         "--enterable-houses" | "--no-enterable-houses" => eo_render::kit::set_enterable_houses(flag == "--enterable-houses"),
+        "--front-fittings" | "--no-front-fittings" => eo_kit::fittings::set_enabled(flag == "--front-fittings"),
         "--house-plans" | "--no-house-plans" => eo_render::enterable::set_house_plans(flag == "--house-plans"),
         "--house-interior-detail" | "--no-house-interior-detail" => eo_render::enterable::set_house_interior_detail(flag == "--house-interior-detail"),
         "--house-cycles-pbr" | "--no-house-cycles-pbr" => eo_render::enterable::set_house_cycles_pbr(flag == "--house-cycles-pbr"),
@@ -3001,6 +3002,8 @@ pub struct World {
     pub house: Option<Arc<house::House>>,
     pub stucco_house: Option<Arc<house_furnishings::StuccoHouseInterior>>,
     pub house_items: Option<Arc<house_items::HouseItems>>,
+    /// (`--front-fittings`) the fitting textures' full-size layers.
+    pub fittings_uv4k: Vec<cc0_runtime::Uv4kSpec>,
     pub stucco_house_objects: Option<(usize, usize)>,
     pub stucco_house_dynamic: Option<house_furnishings::StuccoHouseDynamic>,
     pub park: Option<Arc<park::Preview>>,
@@ -3820,6 +3823,15 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     if let Some(items) = &mut house_items {
         hero_uv0_maps.extend(items.lib.take_texture_maps());
     }
+    // (`--front-fittings`) the fronts' items, their maps after those
+    let mut front_fittings = (eo_kit::fittings::enabled() && uv0_maps_enabled() && kit_lib.is_some())
+        .then(|| house_items::load_fittings(&paths.repo_root, &mut authored.materials))
+        .flatten();
+    let fitting_maps_at = hero_uv0_maps.len();
+    if let Some(fittings) = &mut front_fittings {
+        hero_uv0_maps.extend(fittings.lib.take_texture_maps());
+    }
+    let mut fittings_uv4k = vec![];
     let hero_uv0_layer_count = hero_uv0_maps.len() as u32;
     // (`--gas-station`) Fuel station UV0 graphic/decal maps: after the Phase 3 heroes', before the house's.
     let gas_station_maps = gas_station_loaded.as_mut().map(gas_station::GasStation::take_texture_maps).unwrap_or_default();
@@ -3857,6 +3869,11 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
             hero_uv0.bind_all(&mut authored.materials, first);
             if let Some(items) = &house_items {
                 items.lib.bind_texture_layers(&mut authored.materials, first + item_maps_at);
+            }
+            if let Some(fittings) = front_fittings.take() {
+                fittings.lib.bind_texture_layers(&mut authored.materials, first + fitting_maps_at);
+                eo_render::fittings::install(eo_render::fittings::FitSet::new(fittings.table, &fittings.lib, &mut authored.materials, fittings.cache_tag));
+                fittings_uv4k = fittings.specs;
             }
         }
         if !gas_station_maps.is_empty() {
@@ -5021,7 +5038,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
         shader_lab::append(&mut scene, &mut authored.materials, shader_lab::center());
     }
     let house_items = house_items.map(Arc::new);
-    let mut world = World { house_items, landmark_solids, landmark_claims, kit_city_shared, farshore, park, places, terrain_grid: None, scene_released: false, marine_floor: None, house_layer_count, supermarket_layer_count, park_aaa_layer_count, hero_uv0_layer_count, supermarket, supermarket_handles, gas_station_objects, station_objects, house_objects, stucco_house_dynamic, stucco_house, stucco_house_objects, station_vertex_base, station, station_zone, station_textures, hero_faregate_leaves, hero_faregate_beacons, lift_defs, lift_cars, ferry_clock, house_vertex_base, house, paths, city, elevation, scene, authored: Arc::new(authored), kit_rx, kit: kit_set, kit_city_rx, shop_lights, street, load_ms, street_maps, facade_detail, water, dive_sites, landmarks, inland_water, hlod, hlod_trees, structures, structures_drawn, berths: Arc::new(berths), pier_piles, fleet, fleet_bodies, beach_picnics: beach_picnics.into(), boat_interiors, dock_walls, footway_decks: Arc::new(footway_decks), garage_cuts, bridge_walk, promenades, russian_hill_plants: Arc::new(russian_hill_plants), fillmore_geary_plants: Arc::new(fillmore_geary_plants), gas_station_layer_count, gas_station }; // hlod
+    let mut world = World { fittings_uv4k, house_items, landmark_solids, landmark_claims, kit_city_shared, farshore, park, places, terrain_grid: None, scene_released: false, marine_floor: None, house_layer_count, supermarket_layer_count, park_aaa_layer_count, hero_uv0_layer_count, supermarket, supermarket_handles, gas_station_objects, station_objects, house_objects, stucco_house_dynamic, stucco_house, stucco_house_objects, station_vertex_base, station, station_zone, station_textures, hero_faregate_leaves, hero_faregate_beacons, lift_defs, lift_cars, ferry_clock, house_vertex_base, house, paths, city, elevation, scene, authored: Arc::new(authored), kit_rx, kit: kit_set, kit_city_rx, shop_lights, street, load_ms, street_maps, facade_detail, water, dive_sites, landmarks, inland_water, hlod, hlod_trees, structures, structures_drawn, berths: Arc::new(berths), pier_piles, fleet, fleet_bodies, beach_picnics: beach_picnics.into(), boat_interiors, dock_walls, footway_decks: Arc::new(footway_decks), garage_cuts, bridge_walk, promenades, russian_hill_plants: Arc::new(russian_hill_plants), fillmore_geary_plants: Arc::new(fillmore_geary_plants), gas_station_layer_count, gas_station }; // hlod
     let marine = args.look.ocean_life && args.look.water;
     // the vegetation's (props.rs) and the ocean floor's ground, copied before the scene's vertices are freed.
     if marine || eo_landmarks::vegetation::switches().any() {

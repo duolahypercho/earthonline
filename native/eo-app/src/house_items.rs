@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::sync::mpsc::Receiver;
 use std::time::Instant;
 
+use eo_kit::fittings::Table;
 use eo_kit::house_plans::{Face, HousePlan, Moved, PlanLamp, Placement};
 use eo_player::solids::SolidBox;
 use eo_render::Renderer;
@@ -254,6 +255,68 @@ struct Draw<'a> {
     moving: bool,
 }
 
+/// Packs the library's textures four to a layer and returns what to cook: one spec a packed
+/// layer, and one for every material that kept its own.
+fn pack_specs(lib: &mut Uv0HeroLibrary, materials: &mut MaterialTable, mut specs: Vec<GlbUv4kSpec>) -> Vec<Uv4kSpec> {
+    specs.sort_by(|a, b| a.material_key.cmp(&b.material_key));
+    specs.dedup_by(|a, b| a.material_key == b.material_key);
+    let mut out = vec![];
+    for pack in lib.pack_quarters(materials) {
+        let quarters = std::array::from_fn(|q| {
+            pack.rows.iter().filter(|r| r.0 == q).find_map(|r| specs.iter().find(|s| s.material_key == r.1).cloned())
+        });
+        specs.retain(|s| !pack.rows.iter().any(|r| r.1 == s.material_key));
+        out.push(Uv4kSpec::Pack(PackUv4kSpec { material_key: pack.name, quarters }));
+    }
+    out.extend(specs.into_iter().map(Uv4kSpec::Glb));
+    out
+}
+
+/// (`--front-fittings`) The fitting table's items, loaded and packed like the house items.
+pub struct FrontFittings {
+    pub table: Table,
+    pub lib: Uv0HeroLibrary,
+    pub specs: Vec<Uv4kSpec>,
+    pub cache_tag: String,
+}
+
+pub fn load_fittings(repo_root: &Path, materials: &mut MaterialTable) -> Option<FrontFittings> {
+    let bytes = eo_kit::fittings::table_bytes()?;
+    let table: Table = serde_json::from_slice(&bytes).map_err(|e| eprintln!("front fittings: the table is unreadable ({e})")).ok()?;
+    let mut lib = Uv0HeroLibrary::new("fittings/");
+    let mut specs = vec![];
+    let mut digest = bytes;
+    let wanted: BTreeSet<(&str, u32)> = table.rules.iter().flat_map(|r| r.variants.iter().map(move |v| (v.as_str(), r.lod))).collect();
+    for (asset, lod) in wanted {
+        let Some(asset) = asset_id(asset) else { continue };
+        let rel = format!("{ITEMS_DIR}/{asset}/{asset}.provenance.json");
+        let prov = std::fs::read(repo_root.join(&rel)).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+        let key = eo_kit::fittings::library_key(asset, lod);
+        let Some(entry) = prov.as_ref().and_then(|p| p.get("assets")?.get(&key)) else {
+            eprintln!("front fittings: '{key}' is not in the library; its boxes stay");
+            continue;
+        };
+        let text = |k: &str| entry.get(k).and_then(|v| v.as_str());
+        let (Some(path), Some(sha), Some(len)) = (text("path"), text("sha256"), entry.get("bytes").and_then(|v| v.as_u64())) else { continue };
+        match eo_assets::park_models::load_glb_verified(&repo_root.join(path), len, sha) {
+            Ok(mesh) if !mesh.positions.is_empty() => {
+                digest.extend_from_slice(sha.as_bytes());
+                lib.insert_mesh(key, mesh, false, materials);
+                specs.extend(crate::house_furnishings::hero_uv4k_specs(repo_root, &rel, "fitting", &lib, materials));
+            }
+            Ok(_) => eprintln!("front fittings: '{key}' is empty"),
+            Err(e) => eprintln!("front fittings: '{key}' left out ({e:#})"),
+        }
+    }
+    if lib.is_empty() {
+        return None;
+    }
+    let specs = pack_specs(&mut lib, materials, specs);
+    lib.drop_images();
+    let cache_tag = format!(":fittings-{}", eo_assets::glb::sha256_hex(&digest));
+    Some(FrontFittings { table, lib, specs, cache_tag })
+}
+
 impl HouseItems {
     /// Reads the assets the `fixed` plans in play place, and only those; None (and nothing read
     /// or registered) without such a plan.
@@ -281,16 +344,7 @@ impl HouseItems {
         for asset in assets {
             items.load_asset(repo_root, asset, &plans, materials, &mut specs);
         }
-        specs.sort_by(|a: &GlbUv4kSpec, b| a.material_key.cmp(&b.material_key));
-        specs.dedup_by(|a, b| a.material_key == b.material_key);
-        for pack in items.lib.pack_quarters(materials) {
-            let quarters = std::array::from_fn(|q| {
-                pack.rows.iter().filter(|r| r.0 == q).find_map(|r| specs.iter().find(|s| s.material_key == r.1).cloned())
-            });
-            specs.retain(|s| !pack.rows.iter().any(|r| r.1 == s.material_key));
-            items.uv4k_specs.push(Uv4kSpec::Pack(PackUv4kSpec { material_key: pack.name, quarters }));
-        }
-        items.uv4k_specs.extend(specs.into_iter().map(Uv4kSpec::Glb));
+        items.uv4k_specs = pack_specs(&mut items.lib, materials, specs);
         items.lib.drop_images();
         // the slot's size: the largest plan in play, as built
         for plan in &plans {

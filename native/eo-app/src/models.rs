@@ -693,7 +693,14 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         mid_v = mid_v.saturating_mul(3) / 2;
         mid_i = mid_i.saturating_mul(3) / 2;
     }
-    let kit_near = (sized && kit_default).then_some((near_v, near_i, VD_KIT_NEAR.2 * near_mul));
+    let mut near_o = VD_KIT_NEAR.2 * near_mul;
+    if eo_render::fittings::set().is_some() {
+        // (`--front-fittings`) the items in the near packs: room for their triangles and objects
+        near_v += 3_000_000;
+        near_i += 6_000_000;
+        near_o *= 8;
+    }
+    let kit_near = (sized && kit_default).then_some((near_v, near_i, near_o));
     let (kit_v, kit_i, kit_o) = match kit_near {
         Some(n) => (mid_v + n.0, mid_i + n.1, VD_KIT_MID.2 * glass_mul + n.2),
         None => (args.kit_vertices, args.kit_indices, args.kit_objects * glass_mul),
@@ -1088,6 +1095,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     if let Some(items) = &world.house_items {
         uv4k_keys.extend(items.uv4k_specs.iter().map(|s| s.material_key().to_owned()));
     }
+    uv4k_keys.extend(world.fittings_uv4k.iter().map(|s| s.material_key().to_owned()));
     eo_render::cc0::set_uv4k_materials(uv4k_keys);
     if eo_landmarks::fillmore_geary_detail::enabled() {
         eo_render::cc0::append_uv4k_materials(
@@ -1810,11 +1818,13 @@ struct ShopLightRegistration {
     garages: Vec<GpuShopLight>,
     /// The streamed houses' lamps that are on.
     lamps: Vec<GpuShopLight>,
+    /// (`--front-fittings`) the resident near packs' porch lamps.
+    porch: Vec<GpuShopLight>,
 }
 
 impl ShopLightRegistration {
     fn new(source_lighting: bool, initial: Vec<GpuShopLight>) -> Self {
-        Self { explicit: source_lighting.then_some(initial), windows: None, garages: vec![], lamps: vec![] }
+        Self { explicit: source_lighting.then_some(initial), windows: None, garages: vec![], lamps: vec![], porch: vec![] }
     }
 
     fn set_windows(&mut self, mut windows: Vec<GpuShopLight>, legacy_prefix: impl FnOnce(&mut Vec<GpuShopLight>)) {
@@ -1836,6 +1846,7 @@ impl ShopLightRegistration {
         };
         all.extend_from_slice(&self.garages);
         all.extend_from_slice(&self.lamps);
+        all.extend_from_slice(&self.porch);
         all
     }
 }
@@ -1902,6 +1913,8 @@ pub struct ModelRuntime {
     pub stucco_house_light_base: Option<u32>,
     /// The items of the walk-in houses near the player.
     pub items: Option<crate::house_items::ItemStream>,
+    /// (`--front-fittings`) the kit's lamp count last handed to the sky.
+    fit_light_generation: u64,
     /// Incremented whenever `Sky::set_shop_lights` replaces the buffer so interactive toggles re-apply.
     pub shop_lights_generation: u64,
 }
@@ -2149,6 +2162,7 @@ impl ModelRuntime {
         let items = world.house_items.clone().filter(|_| kit.is_some()).zip(bases.items).map(|(i, base)| crate::house_items::ItemStream::new(i, base));
         Self {
             items,
+            fit_light_generation: 0,
             model_state: vec![ModelState::Absent; world.authored.buildings.len()],
             model_gated,
             residency: Default::default(),
@@ -2264,6 +2278,13 @@ impl ModelRuntime {
             && let Some(table) = volumes.update(items.houses(), cam, |_, _| false)
         {
             renderer.set_interior_volumes(&ctx.queue, &table);
+        }
+        if let Some(kit) = &self.kit
+            && kit.fit_light_generation != self.fit_light_generation
+        {
+            self.fit_light_generation = kit.fit_light_generation;
+            self.bases.shop_lights.porch = kit.fit_lights();
+            lights_changed = true;
         }
         if lights_changed {
             let all = self.bases.shop_lights.snapshot(|| {
@@ -2606,6 +2627,7 @@ impl ModelRuntime {
             if let Some(items) = &world.house_items {
                 uv4k.extend(items.uv4k_specs.iter().cloned());
             }
+            uv4k.extend(world.fittings_uv4k.iter().cloned());
             self.cc0 = Some(crate::cc0_runtime::Cc0Runtime::start(self.cc0_cache.clone(), self.started, uv4k,
                 self.ground_priority.filter(|_| renderer.cc0.options() & eo_render::cc0::RUN_GROUND != 0),
             ));

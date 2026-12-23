@@ -1339,6 +1339,9 @@ pub struct CookStats {
     pub buildings: usize,
     pub unplanned: usize,
     pub unknown_materials: BTreeMap<String, usize>,
+    /// (`--front-fittings`, near rung) the items appended to the pack, and their lamps.
+    pub fits: Vec<crate::fittings::PackFit>,
+    pub lights: Vec<crate::shop_lights::GpuShopLight>,
 }
 
 /// Extend solid concrete/stone retaining plinths down to the drawn hillside
@@ -1529,6 +1532,10 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                     precomputed_inner = Some(inner);
                 }
             }
+            // (`--front-fittings`) the near rung goes without the boxes the items stand in for
+            let unfitted = (k == 0 && crate::enterable::furnished_building() != Some(b))
+                .then(|| crate::fittings::set().and_then(|f| f.strip(&mut planned)))
+                .flatten();
             let mut mesh = match (&door, k == 0) {
                 (Some(d), true) => {
                     let open_garage = crate::enterable::furnished_building() == Some(b) && crate::enterable::house_interior_detail();
@@ -1588,6 +1595,9 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                 }
                 _ => (eo_kit::pipeline::build_rung(&planned, rung), usize::MAX),
             };
+            if let Some(parts) = unfitted {
+                planned.plan.parts = parts;
+            }
             // the door's groups, last (none: usize::MAX)
             let door_group = mesh.1;
             let mesh = std::mem::take(&mut mesh.0);
@@ -2230,6 +2240,9 @@ pub fn tile_cache_key(inputs_key: &str) -> String {
     if crate::front_yard::frontage_paths() {
         tag.push_str(":frontage-paths-v3"); // (`--frontage-paths`) 4K entry paths, vestibules & between-building passages
     }
+    if let Some(fittings) = crate::fittings::set() {
+        tag.push_str(&fittings.cache_tag); // (`--front-fittings`) near packs without the replaced boxes
+    }
     if tag.is_empty() {
         return inputs_key.to_string();
     }
@@ -2368,6 +2381,15 @@ pub fn is_glass_part(o: &GpuObject) -> bool {
 
 /// Load a pack from the cache, or cook its tile (both rungs) and cache both.
 pub fn load_pack(ctx: &CookContext, tile: u32, rung: u8) -> PackArrival {
+    let mut arrival = load_boxes(ctx, tile, rung);
+    if rung == RUNG_NEAR && let Some(f) = crate::fittings::set() {
+        (arrival.stats.fits, arrival.stats.lights) = f.append(ctx, &mut arrival.pack);
+    }
+    arrival
+}
+
+/// The pack as cooked or cached.
+fn load_boxes(ctx: &CookContext, tile: u32, rung: u8) -> PackArrival {
     let t0 = Instant::now();
     let t = &ctx.set.tiles[tile as usize];
     if let Some(dir) = &ctx.cache_dir {
@@ -2651,6 +2673,10 @@ pub struct KitRuntime {
     doors_by_tile: HashMap<u32, Vec<u32>>,
     doors_pending: HashMap<u32, Vec<(u32, DoorSpan)>>,
     pub door_generation: u64,
+    /// (`--front-fittings`) the resident near packs' lamps by tile, and a count of their changes.
+    fit_lights: HashMap<u32, Vec<crate::shop_lights::GpuShopLight>>,
+    fit_lights_pending: HashMap<u32, Vec<crate::shop_lights::GpuShopLight>>,
+    pub fit_light_generation: u64,
     /// the cook's context once the planner's city is there (`kit_city`).
     ctx_slot: Arc<Mutex<Option<Arc<CookContext>>>>,
 }
@@ -3347,6 +3373,9 @@ impl KitRuntime {
             doors_by_tile: HashMap::new(),
             doors_pending: HashMap::new(),
             door_generation: 0,
+            fit_lights: HashMap::new(),
+            fit_lights_pending: HashMap::new(),
+            fit_light_generation: 0,
             ctx_slot: ctx_slot.clone(),
             wanted_scratch: HashSet::new(),
             gone_scratch: HashSet::new(),
@@ -3800,7 +3829,7 @@ impl KitRuntime {
                 u32::from(opaque_count > 0) + tier_a
             }
         };
-        let objects_needed: u32 = a.pack.buildings.iter().enumerate().map(building_objs).sum();
+        let objects_needed: u32 = a.pack.buildings.iter().enumerate().map(building_objs).sum::<u32>() + a.stats.fits.len() as u32;
         [a.nv, a.ni, objects_needed]
     }
 
@@ -3866,6 +3895,17 @@ impl KitRuntime {
                 next = relative + 1;
             }
         }
+        // (`--front-fittings`) the items: model objects on their building's near role
+        for f in &a.stats.fits {
+            let mut ob = GpuObject::new(ObjectKind::Model, f.min, f.max, ar.index_base + i + f.index_start, f.index_count, (ar.vertex_base + v + f.vertex_start) as i32);
+            if f.blend {
+                ob.kind |= crate::scene::BLEND_BIT;
+            }
+            ob.material = f.material;
+            ob.lod_group = self.set.building_group[f.building as usize];
+            ob.lod_role = role;
+            objects.push(ob);
+        }
         omitted.extend(next..tile.group_first + tile.buildings.len() as u32);
         if !omitted.is_empty() {
             self.omitted_pending.insert((pack.tile, pack.rung), omitted);
@@ -3875,7 +3915,7 @@ impl KitRuntime {
             // in the arena (opaque + Tier A outward glass panes) so opposing windows stay solid in
             // RT reflections while claimed landmarks (Conservatory, Windmills, Ferry Building,
             // 21 Beaver St, Bay Market) never inject invisible phantom kit shells into RT shadows.
-            if let Some(entry) = build_rt_geoms(
+            if let Some(mut entry) = build_rt_geoms(
                 &pack.buildings,
                 &self.set.building_group,
                 &self.set.groups,
@@ -3884,6 +3924,15 @@ impl KitRuntime {
                 ar.index_base + i,
                 self.set.palette_base,
             ) {
+                // (`--front-fittings`) the items are traced with their tile
+                entry.0.extend(a.stats.fits.iter().filter(|f| !f.blend).map(|f| crate::rt_scene::RtGeom {
+                    base_vertex: ar.vertex_base + v + f.vertex_start,
+                    vertex_count: f.vertex_count,
+                    first_index: ar.index_base + i + f.index_start,
+                    index_count: f.index_count,
+                    material: f.material,
+                    kind: ObjectKind::Model as u32,
+                }));
                 // The pack already owns the exact upload buffers. The plan
                 // follows the same pending/resident/cancellation boundary.
                 let plan = if scene.lumen_surface_cache_active() {
@@ -3899,6 +3948,9 @@ impl KitRuntime {
                 } else { None };
                 self.rt_pending.insert((pack.tile, pack.rung), (entry, plan));
             }
+        }
+        if pack.rung == RUNG_NEAR && !a.stats.lights.is_empty() {
+            self.fit_lights_pending.insert(pack.tile, a.stats.lights.clone());
         }
         let tile_id = pack.tile;
         let rung_id = pack.rung;
@@ -3993,6 +4045,10 @@ impl KitRuntime {
             self.rooms_pending.remove(&key.0);
             renderer.evict_hybrid_rooms(queue, key.0);
             self.doors_pending.remove(&key.0);
+            self.fit_lights_pending.remove(&key.0);
+            if self.fit_lights.remove(&key.0).is_some() {
+                self.fit_light_generation += 1;
+            }
             if let Some(bs) = self.doors_by_tile.remove(&key.0) {
                 for b in bs {
                     self.doors.remove(&b);
@@ -4051,6 +4107,13 @@ impl KitRuntime {
         self.ctx_slot.lock().unwrap().as_ref().map(|c| c.city.clone())
     }
 
+    /// (`--front-fittings`) the resident near packs' lamps, in tile order.
+    pub fn fit_lights(&self) -> Vec<crate::shop_lights::GpuShopLight> {
+        let mut tiles: Vec<_> = self.fit_lights.iter().collect();
+        tiles.sort_by_key(|t| *t.0);
+        tiles.into_iter().flat_map(|t| t.1.iter().copied()).collect()
+    }
+
     /// (`--enterable-houses`) the front door leaf of building `b`, when its near pack is resident.
     pub fn door_span(&self, b: u32) -> Option<&DoorSpan> {
         self.doors.get(&b)
@@ -4077,6 +4140,10 @@ impl KitRuntime {
                 c.offer_upload(key.0, self.arena.object_base + a.object, a.objects, candidates);
             }
             if key.1 == RUNG_NEAR {
+                if let Some(lights) = self.fit_lights_pending.remove(&key.0) {
+                    self.fit_lights.insert(key.0, lights);
+                    self.fit_light_generation += 1;
+                }
                 if let Some(spans) = self.doors_pending.remove(&key.0) {
                     self.doors_by_tile.insert(key.0, spans.iter().map(|d| d.0).collect());
                     self.doors.extend(spans);
