@@ -399,8 +399,11 @@ carries its sources under `meta.sources`.
 - **World ecoregion and climate grid**
   (`native/eo-props/data/biome-grid-v1.bin.gz`): Ecoregions 2017 (c) RESOLVE
   (Dinerstein et al. 2017, doi:10.1093/biosci/bix014), CC BY 4.0; Koeppen-Geiger
-  maps (Beck et al. 2023, doi:10.1038/s41597-023-02549-6), CC BY 4.0. Both
-  rasterised to 0.25 degrees; see the [build record](native/eo-props/data/biome-grid-v1.NOTICE.txt).
+  maps (Beck et al. 2023, doi:10.1038/s41597-023-02549-6), CC BY 4.0 as the
+  text of https://www.gloh2o.org/koppen/ states. To confirm before a release:
+  the link under those words points at the CC BY-NC 4.0 deed and the figshare
+  record names no licence. Both rasterised to 0.25 degrees; see the
+  [build record](native/eo-props/data/biome-grid-v1.NOTICE.txt).
 - **SF Planning, San Francisco Land Use** (`c5ge-t6pj`): CC0 1.0, as
   recorded in `public/data/sf/building-metadata/*/index.json`.
 - **U.S. Geological Survey, 3D Elevation Program** (1 m DEM in
