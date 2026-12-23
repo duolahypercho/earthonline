@@ -18,7 +18,7 @@ use crate::kit::{PackArrival, RangeAlloc};
 use crate::{GpuMaterial, GpuObject, Vertex};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use wgpu::{BufferUsages as Usage, ShaderStages};
 
@@ -36,12 +36,17 @@ pub fn accepts(arg: &str) -> bool {
 fn cell() -> &'static AtomicBool {
     static ON: OnceLock<AtomicBool> = OnceLock::new();
     ON.get_or_init(|| {
-        AtomicBool::new(std::env::args().fold(false, |on, arg| match arg.as_str() {
-            "--city-clusters" => true,
-            "--no-city-clusters" => false,
-            _ => on,
-        }))
+        let args: Vec<String> = std::env::args().collect();
+        AtomicBool::new(crate::facade::last_switch(&args, "--city-clusters", "--no-city-clusters"))
     })
+}
+
+/// Candidates a phase at most (the shader's `LIMIT`): `CAP`, or what a test set.
+static LIMIT: AtomicU32 = AtomicU32::new(CAP);
+
+#[cfg(test)]
+pub(crate) fn set_limit(n: u32) {
+    LIMIT.store(n, Ordering::Relaxed);
 }
 
 /// Whether renderers and kit packs made from now on have clusters.
@@ -206,6 +211,7 @@ struct Table {
 
 struct Kernels {
     sizes: wgpu::ComputePipeline,
+    hide: wgpu::ComputePipeline,
     restore: wgpu::ComputePipeline,
     expand: wgpu::ComputePipeline,
     test_early: wgpu::ComputePipeline,
@@ -229,8 +235,9 @@ struct Side {
 
 /// What the renderer hands over.
 pub(crate) struct Init<'a> {
-    /// The faces pass's shader (`city_bins::faces_source` of the general class).
-    pub faces: String,
+    /// The faces pass's shader (`city_bins::faces_source` of the general class);
+    /// `None`: the kernels alone, for their test.
+    pub faces: Option<String>,
     pub draw_layout: &'a wgpu::BindGroupLayout,
     pub look_layout: &'a wgpu::BindGroupLayout,
     pub hzb_layout: &'a wgpu::BindGroupLayout,
@@ -249,7 +256,7 @@ pub(crate) struct Frame {
     /// commands and records, early and late
     commands: [u32; 2],
     records: u32,
-    pipeline: wgpu::RenderPipeline,
+    pipeline: Option<wgpu::RenderPipeline>,
 }
 
 pub struct CityClusters {
@@ -260,6 +267,9 @@ pub struct CityClusters {
     hidden: wgpu::Buffer,
     sides: [Side; 2],
     pull: wgpu::BindGroup,
+    /// the drawn list, for the kernels' test to read
+    #[cfg(test)]
+    sides_visible: wgpu::Buffer,
     /// The materials with holes, by place in the material table.
     holes: Vec<bool>,
     table: Mutex<Table>,
@@ -274,7 +284,11 @@ fn has_holes(m: &GpuMaterial) -> bool {
 
 /// The cull's kernels and the five of the prefix sum, and the two module sources.
 pub(crate) fn cull_source() -> String {
-    format!("{}\n{}", crate::wgsl!("city_clusters.wgsl"), crate::occlusion::OCCLUSION_WGSL)
+    let at = format!("const LIMIT: u32 = {CAP}u;");
+    let src = crate::wgsl!("city_clusters.wgsl");
+    assert!(src.contains(&at), "no {at}");
+    let limit = LIMIT.load(Ordering::Relaxed).min(CAP);
+    format!("{}\n{}", src.replace(&at, &format!("const LIMIT: u32 = {limit}u;")), crate::occlusion::OCCLUSION_WGSL)
 }
 
 pub(crate) fn scan_source() -> &'static str {
@@ -339,6 +353,7 @@ impl CityClusters {
         };
         let kernels = Kernels {
             sizes: kernel(&cull, &plain, "sizes"),
+            hide: kernel(&cull, &plain, "hide"),
             restore: kernel(&cull, &plain, "restore"),
             expand: kernel(&cull, &plain, "expand"),
             test_early: kernel(&cull, &plain, "test_early"),
@@ -364,24 +379,27 @@ impl CityClusters {
         // The faces pipeline holds the city's whole vertex shader: built aside,
         // and until it is there the lists draw everything.
         let render: Arc<OnceLock<wgpu::RenderPipeline>> = Arc::default();
-        let faces_layout = pipeline_layout(&[Some(init.draw_layout), Some(init.look_layout), Some(&pull_layout)]);
-        let source = faces_source(&init.faces);
-        let (device, out) = (d.clone(), render.clone());
-        std::thread::Builder::new()
-            .name("city-clusters".into())
-            .spawn(move || {
-                let built = crate::pipeline_threads::detach(|| {
-                    crate::pipeline_threads::checked(&device, || Ok(faces_pipeline(&device, &faces_layout, &source)))
+        if let Some(source) = init.faces.as_deref().map(faces_source) {
+            let faces_layout = pipeline_layout(&[Some(init.draw_layout), Some(init.look_layout), Some(&pull_layout)]);
+            let (device, out) = (d.clone(), render.clone());
+            std::thread::Builder::new()
+                .name("city-clusters".into())
+                .spawn(move || {
+                    let built = crate::pipeline_threads::detach(|| {
+                        crate::pipeline_threads::checked(&device, || Ok(faces_pipeline(&device, &faces_layout, &source)))
+                    })
+                    .0;
+                    match built {
+                        Ok(p) => drop(out.set(p)),
+                        Err(e) => eprintln!("city clusters: the faces shader did not build, the lists draw the kit: {e:#}"),
+                    }
                 })
-                .0;
-                match built {
-                    Ok(p) => drop(out.set(p)),
-                    Err(e) => eprintln!("city clusters: the faces shader did not build, the lists draw the kit: {e:#}"),
-                }
-            })
-            .expect("a thread for a shader");
+                .expect("a thread for a shader");
+        }
 
         Self {
+            #[cfg(test)]
+            sides_visible: visible.clone(),
             kernels,
             render,
             entries,
@@ -435,6 +453,13 @@ impl CityClusters {
     /// shader is not built, nothing has records, or the commands do not fit.
     pub(crate) fn begin(&self, queue: &wgpu::Queue, early: &[List], late: &[List], screen: (u32, u32)) -> Option<Frame> {
         let pipeline = self.render.get()?.clone();
+        let mut frame = self.prepare(queue, early, late, screen)?;
+        frame.pipeline = Some(pipeline);
+        Some(frame)
+    }
+
+    /// `begin` without the faces pipeline: what the kernels need.
+    fn prepare(&self, queue: &wgpu::Queue, early: &[List], late: &[List], screen: (u32, u32)) -> Option<Frame> {
         let records = self.table.lock().unwrap().high;
         if records == 0 {
             return None;
@@ -447,7 +472,7 @@ impl CityClusters {
                 queue.write_buffer(b, 0, bytemuck::cast_slice(&[n, 0, 0, 0]));
             }
         }
-        Some(Frame { commands: phases.map(|p| p.commands), records, pipeline })
+        Some(Frame { commands: phases.map(|p| p.commands), records, pipeline: None })
     }
 
     fn scan(&self, pass: &mut wgpu::ComputePass<'_>, group: &wgpu::BindGroup, n: u32) {
@@ -471,6 +496,7 @@ impl CityClusters {
         };
         run(pass, &self.kernels.sizes, commands);
         self.scan(pass, &side.scans[0], commands);
+        run(pass, &self.kernels.hide, commands);
         run(pass, &self.kernels.expand, commands);
         match late {
             Some(hzb) => {
@@ -516,7 +542,7 @@ impl CityClusters {
     /// One list's clusters: group `group` of the early (`late` false) or late
     /// phase. Leaves its own pipeline and group 2.
     pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass<'_>, frame: &Frame, late: bool, group: usize) {
-        pass.set_pipeline(&frame.pipeline);
+        pass.set_pipeline(frame.pipeline.as_ref().expect("a frame from `begin`"));
         pass.set_bind_group(2, &self.pull, &[]);
         pass.draw_indirect(&self.sides[usize::from(late)].args, 16 * group as u64);
     }
@@ -527,7 +553,7 @@ impl CityClusters {
             (t.of.len(), t.alloc.used)
         };
         let phase = |w: &[u32]| {
-            json!({ "candidates": w[0], "drawn": w[1], "triangles": w[2], "padding_corners": (w[1] as u64 * 384).saturating_sub(w[2] as u64 * 3) })
+            json!({ "candidates": w[0], "drawn": w[1], "triangles": w[2], "padding_corners": (w[1] as u64 * 384).saturating_sub(w[2] as u64 * 3), "commands_left_to_lists": w[3] })
         };
         let mut status = json!({
             "frames": self.frames.load(Ordering::Relaxed),

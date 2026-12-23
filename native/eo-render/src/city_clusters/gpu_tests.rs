@@ -8,6 +8,7 @@ use crate::look::{self, ShaderFeatures};
 use crate::scene::ObjectKind;
 use crate::{CityClasses, KitUpload, Renderer, RendererInit, read_mapped};
 use glam::Vec3;
+use wgpu::ShaderStages;
 use std::time::{Duration, Instant};
 
 /// The kit's palette entry in `materials()`.
@@ -211,4 +212,125 @@ fn city_clusters_draw_the_same_ids_depth_and_gbuffer_gpu() {
     crate::lab::set_toggles(None);
     crate::lab::keep_builders(false);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Six clusters' worth of commands against a limit of seven candidates: every
+/// triangle of every command is drawn once, by a cluster or by its list.
+#[test]
+#[ignore = "requires a GPU: the cull's kernels with more candidates than they hold"]
+fn city_clusters_over_the_limit_leave_whole_commands_to_the_lists_gpu() {
+    let Some(ctx) = crate::rt_scene::test_context() else { return };
+    for limit in [CAP, 7, 3, 2] {
+        overflow(&ctx, limit);
+    }
+}
+
+fn overflow(ctx: &crate::GpuContext, limit: u32) {
+    let d = &ctx.device;
+    set_limit(limit);
+    let buffer = |size: u64, usage| d.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage, mapped_at_creation: false });
+    let storage = Usage::STORAGE | Usage::COPY_DST | Usage::COPY_SRC;
+    // clusters of each object's command; the fifth object has no records
+    let clusters = [3u32, 3, 2, 1, 1];
+    let records = 4usize;
+    let layout = |entries: &[wgpu::BindGroupLayoutEntry]| d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries });
+    let compute = ShaderStages::COMPUTE;
+    let hzb_layout = layout(&[
+        wgpu::BindGroupLayoutEntry { binding: 0, visibility: compute, count: None, ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false } },
+        buffer_entry(1, compute, wgpu::BufferBindingType::Uniform),
+    ]);
+    let empty = layout(&[]);
+    // a view that holds every box: x, y, z a thousandth, w one
+    let params = buffer(512, Usage::UNIFORM | Usage::COPY_DST);
+    let mut view = [0.0f32; 60];
+    for (k, v) in [(44, 0.001), (49, 0.001), (54, 0.001), (59, 1.0)] {
+        view[k] = v;
+    }
+    ctx.queue.write_buffer(&params, 0, bytemuck::cast_slice(&view));
+    let n = clusters.len() as u32;
+    let draws = buffer(u64::from(n) * 20, storage);
+    let counters = buffer(128, storage);
+    ctx.queue.write_buffer(&counters, 0, bytemuck::cast_slice(&[n]));
+    let geometry = buffer(1024, storage);
+    let c = CityClusters::new(d, Init {
+        faces: None, draw_layout: &empty, look_layout: &empty, hzb_layout: &hzb_layout, cull_params: &params,
+        draws: &draws, counters: &counters, indices: &geometry, vertices: &geometry, objects: n,
+        materials: &[crate::GpuMaterial::vertex_colour()],
+    });
+    let mut commands = vec![];
+    for (object, &k) in clusters.iter().enumerate() {
+        // (the last cluster of each is one triangle)
+        let count = 3 * (CHUNK * (k - 1) + 1);
+        let first = 1000 * object as u32;
+        commands.extend([count, 1, first, 0, object as u32]);
+        if object < records {
+            let range = Range { first: 0, count, palette: [1, 0, 0, 0], records: vec![Record { lo: [-1.0; 3], hi: [1.0; 3], ..Default::default() }; k as usize] };
+            c.set(&ctx.queue, object as u32, 1, 0, &[Placed { object: object as u32, first_index: first, range }]);
+        }
+    }
+    ctx.queue.write_buffer(&draws, 0, bytemuck::cast_slice(&commands));
+    // a pyramid with nothing drawn: nothing is behind it
+    let hzb = d.create_texture(&wgpu::TextureDescriptor {
+        label: None, size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1,
+        dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::R32Float, usage: wgpu::TextureUsages::TEXTURE_BINDING, view_formats: &[],
+    });
+    let info = buffer(16, Usage::UNIFORM | Usage::COPY_DST);
+    ctx.queue.write_buffer(&info, 0, bytemuck::cast_slice(&[64.0f32, 64.0, 0.0, 0.0]));
+    let hzb_view = hzb.create_view(&Default::default());
+    let hzb_group = d.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &hzb_layout, entries: &[
+        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&hzb_view) },
+        wgpu::BindGroupEntry { binding: 1, resource: info.as_entire_binding() },
+    ] });
+    let list = [List { base: 0, word: 0, bound: n }];
+    let frame = c.prepare(&ctx.queue, &list, &[], (64, 64)).expect("a frame");
+    let read = |b: &wgpu::Buffer| -> Vec<u32> {
+        let out = buffer(b.size(), Usage::MAP_READ | Usage::COPY_DST);
+        let mut enc = d.create_command_encoder(&Default::default());
+        enc.copy_buffer_to_buffer(b, 0, &out, 0, b.size());
+        ctx.queue.submit([enc.finish()]);
+        bytemuck::pod_collect_to_vec(&crate::read_mapped(ctx, &out).unwrap())
+    };
+    // the clusters take the commands that fit, in order
+    let mut used = 0;
+    let taken: Vec<bool> = clusters.iter().enumerate().map(|(o, &k)| {
+        let fits = o < records && used + k <= limit;
+        used += if o < records { k } else { 0 };
+        fits
+    }).collect();
+    let left = (0..records).filter(|&o| !taken[o]).count() as u32;
+
+    let mut enc = d.create_command_encoder(&Default::default());
+    c.early(&mut enc, &frame);
+    ctx.queue.submit([enc.finish()]);
+    let (hidden, visible, args) = (read(&draws), read(&c.sides_visible), read(&c.sides[0].args));
+    let drawn = args[GROUPS * 4 + 1] as usize;
+    let mut seen = vec![];
+    for slot in 0..drawn {
+        let [object, first, count]: [u32; 3] = visible[4 * slot..4 * slot + 3].try_into().unwrap();
+        seen.extend((first..first + count).map(|t| (object, t)));
+    }
+    let want: Vec<(u32, u32)> = (0..records as u32)
+        .filter(|&o| taken[o as usize])
+        .flat_map(|o| (0..CHUNK * (clusters[o as usize] - 1) + 1).map(move |t| (o, t)))
+        .collect();
+    assert_eq!(seen, want, "limit {limit}: each triangle of the taken commands once, in order");
+    for (o, &t) in taken.iter().enumerate() {
+        assert_eq!(hidden[5 * o + 1], u32::from(!t), "limit {limit}: object {o} draws in one of the two");
+    }
+    assert_eq!(args[GROUPS * 4 + 3], left, "limit {limit}: commands left to the lists");
+
+    // the late phase draws nothing a second time, and the restore gives the commands back
+    let mut enc = d.create_command_encoder(&Default::default());
+    {
+        let mut pass = enc.begin_compute_pass(&Default::default());
+        c.late(&mut pass, &frame, &hzb_group);
+    }
+    c.restore(&mut enc, &frame);
+    ctx.queue.submit([enc.finish()]);
+    let (restored, late) = (read(&draws), read(&c.sides[1].args));
+    assert_eq!(late[GROUPS * 4 + 1], 0, "limit {limit}: nothing drawn twice");
+    assert_eq!(late[GROUPS * 4 + 3], left);
+    assert!((0..n as usize).all(|o| restored[5 * o + 1] == 1), "limit {limit}: {restored:?}");
+    set_limit(CAP);
 }

@@ -437,7 +437,7 @@ impl CityBins {
             .collect();
         let (sender, built) = mpsc::channel();
         let clusters = crate::city_clusters::on().then(|| crate::city_clusters::CityClusters::new(d, crate::city_clusters::Init {
-            faces: faces.clone(),
+            faces: Some(faces.clone()),
             draw_layout: init.draw_layout,
             look_layout: init.look_layout,
             hzb_layout: init.hzb_layout,

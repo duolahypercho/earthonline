@@ -58,6 +58,11 @@ struct Entry {
 
 // Prefix sums: `data` words 0..CAP, then the sums of 64, then the sums of those.
 const CAP: u32 = 131072u;
+// Candidates a phase at most. A command whose clusters do not all fit below it
+// stays in its list, whole. (CAP; a test sets less.)
+const LIMIT: u32 = 131072u;
+// a candidate of such a command
+const NONE: u32 = 0xffffffffu;
 const L1: u32 = CAP;
 const L2: u32 = L1 + CAP / 64u;
 const TOTAL: u32 = L2 + CAP / 4096u;
@@ -117,7 +122,7 @@ fn entry_of(slot: u32) -> Entry {
     return Entry(0u, 0u, 0u, 0u);
 }
 
-// Sizes of the commands, and hides those the clusters draw.
+// Sizes of the commands.
 @compute @workgroup_size(64)
 fn sizes(@builtin(global_invocation_id) id: vec3<u32>) {
     let at = id.x;
@@ -127,10 +132,34 @@ fn sizes(@builtin(global_invocation_id) id: vec3<u32>) {
         let slot = command_at(at);
         if (slot != 0xffffffffu) {
             n = entry_of(slot).records;
-            if (n != 0u) { draws[slot * 5u + 1u] = 0u; }
         }
     }
     places[at] = n;
+}
+
+// Whether the clusters draw command `at`: known once the sizes are summed.
+fn taken(at: u32, e: Entry) -> bool {
+    return e.records != 0u && places[at] < LIMIT && e.records <= LIMIT - places[at];
+}
+
+// The candidates the tests look at.
+fn candidates_in_all() -> u32 {
+    return min(places[TOTAL], LIMIT);
+}
+
+// Hides the commands the clusters draw, and counts those left to the lists for
+// want of room.
+@compute @workgroup_size(64)
+fn hide(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= phase.commands) { return; }
+    let slot = command_at(id.x);
+    if (slot == 0xffffffffu) { return; }
+    let e = entry_of(slot);
+    if (taken(id.x, e)) {
+        draws[slot * 5u + 1u] = 0u;
+    } else if (e.records != 0u) {
+        atomicAdd(&args[STATS + 3u], 1u);
+    }
 }
 
 // The same commands drawn again by the lists (the classes' cut-outs).
@@ -138,7 +167,7 @@ fn sizes(@builtin(global_invocation_id) id: vec3<u32>) {
 fn restore(@builtin(global_invocation_id) id: vec3<u32>) {
     if (id.x >= phase.commands) { return; }
     let slot = command_at(id.x);
-    if (slot != 0xffffffffu && entry_of(slot).records != 0u) {
+    if (slot != 0xffffffffu && taken(id.x, entry_of(slot))) {
         draws[slot * 5u + 1u] = 1u;
     }
 }
@@ -151,8 +180,10 @@ fn expand(@builtin(global_invocation_id) id: vec3<u32>) {
     let e = entry_of(slot);
     let at = places[id.x];
     let object = draws[slot * 5u + 4u];
-    for (var k = 0u; k < e.records; k++) {
-        if (at + k < CAP) { candidates[at + k] = vec2<u32>(object, e.first_record + k); }
+    if (e.records == 0u) { return; }
+    let whole = taken(id.x, e);
+    for (var k = 0u; k < e.records && at + k < LIMIT; k++) {
+        candidates[at + k] = vec2<u32>(object, select(NONE, e.first_record + k, whole));
     }
 }
 
@@ -180,7 +211,7 @@ fn test_early(@builtin(global_invocation_id) id: vec3<u32>) {
     let at = id.x;
     if (at >= CAP) { return; }
     var draw = 0u;
-    if (at < places[TOTAL]) {
+    if (at < candidates_in_all() && candidates[at].y != NONE) {
         let r = records[candidates[at].y];
         if (r.moves != 0u || (hidden[candidates[at].y] == 0u && !outside(r.lo, r.hi))) { draw = 1u; }
     }
@@ -203,7 +234,7 @@ fn test_late(@builtin(global_invocation_id) id: vec3<u32>) {
     let at = id.x;
     if (at >= CAP) { return; }
     var draw = 0u;
-    if (at < places[TOTAL]) {
+    if (at < candidates_in_all() && candidates[at].y != NONE) {
         let record = candidates[at].y;
         let r = records[record];
         if (r.moves != 0u) {
@@ -225,9 +256,9 @@ fn test_late(@builtin(global_invocation_id) id: vec3<u32>) {
 @compute @workgroup_size(64)
 fn emit(@builtin(global_invocation_id) id: vec3<u32>) {
     let at = id.x;
-    if (at >= places[TOTAL] || at >= CAP) { return; }
+    if (at >= candidates_in_all()) { return; }
     var next = ranks[TOTAL];
-    if (at + 1u < places[TOTAL]) { next = ranks[at + 1u]; }
+    if (at + 1u < candidates_in_all()) { next = ranks[at + 1u]; }
     if (next == ranks[at]) { return; }
     let object = candidates[at].x;
     let e = entries[object];
@@ -246,13 +277,13 @@ fn group_args() {
         let last = candidates_before(group.first + group.bound);
         var start = ranks[TOTAL];
         var end = ranks[TOTAL];
-        if (first < CAP && first < places[TOTAL]) { start = ranks[first]; }
-        if (last < CAP && last < places[TOTAL]) { end = ranks[last]; }
+        if (first < candidates_in_all()) { start = ranks[first]; }
+        if (last < candidates_in_all()) { end = ranks[last]; }
         atomicStore(&args[g * 4u], 384u);
         atomicStore(&args[g * 4u + 1u], end - start);
         atomicStore(&args[g * 4u + 2u], 0u);
         atomicStore(&args[g * 4u + 3u], start);
     }
-    atomicStore(&args[STATS], places[TOTAL]);
+    atomicStore(&args[STATS], candidates_in_all());
     atomicStore(&args[STATS + 1u], ranks[TOTAL]);
 }

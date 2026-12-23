@@ -144,6 +144,8 @@ fn the_cull_and_scan_shaders_validate_and_share_their_sizes() {
         assert!(src.contains(&format!("const CAP: u32 = {CAP}u;")));
     }
     assert!(cull_source().contains(&format!("const GROUPS: u32 = {GROUPS}u;")));
+    // the shader's own limit is the capacity, so `cull_source` can put another in its place
+    assert!(crate::wgsl!("../city_clusters.wgsl").contains(&format!("const LIMIT: u32 = {CAP}u;")));
     let module = wgpu::naga::front::wgsl::parse_str(&cull_source()).unwrap();
     let size = |name: &str| {
         let (_, t) = module.types.iter().find(|(_, t)| t.name.as_deref() == Some(name)).unwrap();
