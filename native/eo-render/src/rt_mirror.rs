@@ -134,7 +134,7 @@ pub(super) fn pass() -> &'static str {
 
 const COMPOSITE_AT: &str = "        if (fade > 0.0 && s.w > 0.0) {\n            let gc = textureLoad(rc_gb_c, p, 0);\n";
 /// Where the half-resolution result has nothing here, the raster's own reflection is under it.
-const COMPOSITE: &str = r#"        if (read_trace && !is_glass && rc_view.refl.x > 1.5) {
+pub(crate) const COMPOSITE: &str = r#"        if (read_trace && !is_glass && rc_view.refl.x > 1.5) {
             let mirror = textureLoad(rc_glass_refl, p, 0);
             if (mirror.a > 0.0) {
                 var under = s.v;
@@ -150,7 +150,13 @@ const COMPOSITE: &str = r#"        if (read_trace && !is_glass && rc_view.refl.x
 pub(crate) fn composite(source: String) -> String {
     if !enabled() { return source; }
     assert_eq!(source.matches(COMPOSITE_AT).count(), 1, "the composite's reflection");
-    source.replacen(COMPOSITE_AT, &format!("{COMPOSITE}{COMPOSITE_AT}"), 1)
+    // (`--drop-replaced-light`) a composite that says what it kept takes the block that says it too
+    let block = if crate::city_bins::old_light::says_what_it_kept(&source) {
+        crate::city_bins::old_light::mirror_block(COMPOSITE).expect("the mirror block's read of C")
+    } else {
+        COMPOSITE.to_string()
+    };
+    source.replacen(COMPOSITE_AT, &format!("{block}{COMPOSITE_AT}"), 1)
 }
 
 #[repr(C)]

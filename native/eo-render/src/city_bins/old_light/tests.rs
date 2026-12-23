@@ -36,6 +36,34 @@ fn drop_replaced_light_shaders_validate() {
     });
 }
 
+/// The composite with the cars' mirror block and with `kept`, alone and together in either order.
+#[test]
+fn drop_replaced_light_and_the_mirror_compose_in_either_order() {
+    use crate::rt_reflect::mirror;
+    let features = ShaderFeatures { rt_reflect: true, glass_rt: true, ..play() };
+    with_shader_features(features, || {
+        let base = mirror::with_enabled(false, crate::rt_composite::shader_source);
+        let with_mirror = |s: String| mirror::with_enabled(true, || mirror::composite(s));
+        let kept = |s: &str| composite_source(s).expect("a composite of known lines");
+        let mirrored = with_mirror(base.clone());
+        let both = kept(&mirrored);
+        let other = with_mirror(kept(&base));
+        assert!(both == other, "the order of the two edits changes the text");
+        for src in [&base, &mirrored, &kept(&base), &both] {
+            crate::cache_visibility_test::validate(src);
+        }
+        assert!(mirrored.contains(mirror::COMPOSITE) && !both.contains(mirror::COMPOSITE));
+        assert_eq!(both.matches("kept_part = min(mirror.a, 1.0);").count(), 1);
+        assert!(both.matches(" * kept_part;").count() > 0);
+        // an anchor of either that is gone is not passed over
+        let unanchored = base.replace("if (fade > 0.0 && s.w > 0.0) {", "if (s.w > 0.0 && fade > 0.0) {");
+        assert!(unanchored != base);
+        assert!(std::panic::catch_unwind(|| mirror::with_enabled(true, || mirror::composite(unanchored.clone()))).is_err());
+        assert!(composite_source(&base.replace("var add = vec3<f32>(0.0);", "var add = vec3f(0.0);")).is_none());
+        assert!(mirror_block(&mirror::COMPOSITE.replace("under = vec4f(textureLoad", "under = vec4f( textureLoad")).is_none());
+    });
+}
+
 /// A material's own shader, its constants built in, still has every line `traced_near` follows.
 #[test]
 fn drop_replaced_light_follows_the_materials_own_shaders() {
@@ -81,7 +109,7 @@ fn drop_replaced_light_adds_up_to_the_old_order() {
     // the composite's coverage of the reflection (0 skips it), the enclosure's skip)
     let stages = [
         "none", "street coat", "house coat", "house sheen", "fitted coat", "oak", "fibre sheen", "haze",
-        "tunnel mouth", "portal", "rough finish", "finish skips the ray", "enclosure", "no traced diffuse",
+        "tunnel mouth", "portal", "rough finish", "finish skips the ray", "enclosure", "no traced diffuse", "mirror alone",
     ];
     for stage in stages {
         let mut worst = 0.0f32;
@@ -107,11 +135,14 @@ fn drop_replaced_light_adds_up_to_the_old_order() {
             let colour = base + pd * (t + sheen) + ps * t;
             let (sd, ss) = if skipped { (0.0, 0.0) } else { (portal, portal * coverage) };
             let (a, c) = (half(pd * sd), half(ps * ss));
-            let old = half(half(colour) + w_d * (traced_d - a) + w_s * (traced_s - c));
+            // (the mirror ray alone lies over the raster's reflection by its share)
+            let part = if stage == "mirror alone" { random() } else { 1.0 };
+            let under = |raster: f32| raster + part * (traced_s - raster);
+            let old = half(half(colour) + w_d * (traced_d - a) + w_s * (under(c) - c));
             // the near shader, the composite (a negative A or C counts as 0), the small pass
             let (t_d, t_s) = (half((t + sheen).max(LEAST)), half(t.max(LEAST)));
-            let near = half(half(base) + w_d * traced_d + w_s * traced_s);
-            let (kept_d, kept_s) = (half(1.0 - w_d), half(1.0 - w_s));
+            let near = half(half(base) + w_d * traced_d + w_s * under(0.0));
+            let (kept_d, kept_s) = (half(1.0 - w_d), half(1.0 - w_s * part));
             let add = pd * (t_d - (1.0 - kept_d) * sd) + ps * (t_s - (1.0 - kept_s) * ss);
             let new = half(near + add);
             let room = step(base + pd * 2.0 + ps * 2.0 + traced_d + traced_s);
