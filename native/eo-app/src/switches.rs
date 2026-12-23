@@ -286,6 +286,15 @@ pub const SWITCHES: &[Switch] = &[
     row("--leaf-shapes", "--no-leaf-shapes", C::Args, L::Query, false, true, "eo-props survey_models::leaf_shapes::set (main.rs configure_survey_foliage; eo-render props_leaf_shapes.wgsl)", "(with --leaf-geometry) cut each species kind's own leaves out of the close blade polygons")
         .probe(|a, _| Some(a.props2.leaf_shapes))
         .calls(&["leaf_shapes::set(", "leaf_shapes::enabled("]),
+    row("--tree-forms", "--no-tree-forms", C::Args, L::Leaves, false, false, "eo-props survey_models::forms::set (main.rs configure_survey_foliage)", "(with --photoreal-trees --natural-leaves) each surveyed species' own height, width and trunk, in one of several shapes")
+        .probe(|a, _| Some(a.props2.tree_forms))
+        .calls(&["forms::set(", "forms::active("]),
+    row("--measured-leaves", "--no-measured-leaves", C::Args, L::Leaves, false, false, "eo-props survey_models::leaf_shapes::set_measured (main.rs configure_survey_foliage)", "(with --natural-leaves) each surveyed species' measured leaf area and blade length at every distance")
+        .probe(|a, _| Some(a.props2.measured_leaves))
+        .calls(&["leaf_shapes::set_measured(", "leaf_shapes::measured("]),
+    row("--species-bark", "--no-species-bark", C::Args, L::Leaves, false, false, "eo-props survey_models::stem::set_species_bark (main.rs configure_survey_foliage)", "(with --leaf-geometry) a welded near stem in the species' scanned bark")
+        .probe(|a, _| Some(a.props2.species_bark))
+        .calls(&["set_species_bark(", "species_bark("]),
     row("--geometry-impostors", "--no-geometry-impostors", C::Args, L::Query, false, true, "eo-render impostor_bake::set_geometry_impostors (main.rs configure_survey_foliage)", "(with --leaf-geometry --photoreal-impostors --tree-impostors) bake distant impostors from close leaf-geometry models")
         .probe(|a, _| Some(a.props2.geometry_impostors))
         .calls(&["set_geometry_impostors("]),
@@ -987,7 +996,7 @@ mod tests {
         frontage_paths: bool,
         real_switchbacks: bool,
         tree_impostors: [bool; 6],
-        survey_models: [bool; 7],
+        survey_models: [bool; 10],
         impostor_bake: [bool; 3],
         render: [bool; 8],
         pbr_pipeline: (u32, u32),
@@ -1010,7 +1019,7 @@ mod tests {
                 frontage_paths: eo_render::front_yard::frontage_paths(),
                 real_switchbacks: eo_street::options::real_switchbacks(),
                 tree_impostors: [ti::requested(), ti::shadows(), ti::full_far(), eo_props::crown_light::enabled(), ti::by_size(), eo_render::props::tree_shadow_detail()],
-                survey_models: [sm::natural_leaves(), sm::enabled(), sm::survey_required(), sm::leaf_geometry(), sm::botanical_box(), sm::box_growth(), sm::leaf_shapes::enabled()],
+                survey_models: [sm::natural_leaves(), sm::enabled(), sm::survey_required(), sm::leaf_geometry(), sm::botanical_box(), sm::box_growth(), sm::leaf_shapes::enabled(), sm::forms::active(), sm::leaf_shapes::measured(), sm::stem::species_bark()],
                 impostor_bake: [ib::photoreal(), ib::geometry_impostors(), ib::plane_crowns()],
                 render: [
                     eo_render::rt_scene::wanted(),
@@ -1056,6 +1065,9 @@ mod tests {
             sm::set_botanical_box(self.survey_models[4]);
             sm::set_box_growth(self.survey_models[5]);
             sm::leaf_shapes::set(self.survey_models[6]);
+            sm::forms::set(self.survey_models[7]);
+            sm::leaf_shapes::set_measured(self.survey_models[8]);
+            sm::stem::set_species_bark(self.survey_models[9]);
             ib::set_photoreal(self.impostor_bake[0]);
             ib::set_geometry_impostors(self.impostor_bake[1]);
             ib::set_plane_crowns(self.impostor_bake[2]);
