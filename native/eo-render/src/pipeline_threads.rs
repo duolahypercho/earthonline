@@ -273,6 +273,11 @@ pub struct BuildStats {
 
 static STATS: std::sync::Mutex<BuildStats> = std::sync::Mutex::new(BuildStats { built: 0, reused: 0, modules: 0, modules_reused: 0, build_ms: 0.0, msl_ms: 0.0, library_ms: 0.0, state_ms: 0.0 });
 
+/// The pipelines built since `take_stats` last ran (every thread), left in place.
+pub fn built() -> usize {
+    STATS.lock().unwrap_or_else(|e| e.into_inner()).built
+}
+
 /// The builds since the last call (every thread).
 pub fn take_stats() -> BuildStats {
     std::mem::take(&mut *STATS.lock().unwrap_or_else(|e| e.into_inner()))

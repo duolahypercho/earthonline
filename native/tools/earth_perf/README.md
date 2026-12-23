@@ -254,6 +254,46 @@ revision in this edit.
 {"revision":"launch-0","request":"evening-1","changes":{"hour":18.5,"weather":"clear","panel":"Lighting"}}
 ```
 
+**Change a material record.** A field `material.<record id>` holds the values
+to change in that record, for example the windscreen's roughness:
+
+```json
+{"revision":"launch-0","request":"glass-1","changes":{"material.car/finish/windscreen":{"roughness":0.05}}}
+```
+
+The game writes only the rows of the material buffer that use the finish and
+compiles nothing. The reply's `materials` gives the rows written and the
+pipelines built, and the game logs the same line. A field set to null, or the whole record set to
+null, goes back to the table's value. Revisions, `earth_undo` and `earth_redo`
+work as for other fields. `earth_assets` with `prefix` `material.` lists every
+record with its values, bounds, units and whether an edit shows in this run.
+A material that is the same on anything is recorded once, in
+`native/eo-assets/data/materials.json`: `metal/chrome`, `rubber/tyre`,
+`glass/clear`, `glass/home`. A record in another table names one with `"uses"`
+and has its values from there; fields it sets itself win. In `earth_assets`
+such a record shows `uses`, each value it has from there is marked `shared`,
+and the shared record lists `used_by`. An edit to `material.metal/chrome`
+changes every record that uses it. An edit to a shared value on
+`material.car/finish/chrome` makes that value the finish's own. A shared record
+that nothing draws live in this run is refused as `launch only`.
+The finishes (`car/finish/...`) are live in any run. The look records (coat,
+flakes, glass transmission, tyres, brakes) are live when the game was started
+with `--car-live-look`.
+
+To keep the edits, name the worktree that owns the tables, as the only change:
+`{"material.save":{"worktree":"/absolute/path/of/worktree"}}`. With the current
+revision, it writes the changed values of every session into that checkout's tables, each into the
+one that defines it (a shared record's into `materials.json`, a record's own
+into its table), and leaves the rest of each file as it is. A value that
+becomes a record's own is written with the shared one's bounds and source:
+correct the source by hand if the new value has another. A value changed there since the game read it
+stops the save. The engine's own managed checkout is refused.
+
+Not reached by an edit: a car's body colour and coat type (each car's own; set
+`object.<id>.color`), the traced scene's copy of the vehicles' colour and
+roughness, and a garage car's profile until its paint is next chosen. Restart
+the game for those.
+
 Inspect `earth_features.rendering` before a visual capture. It includes the
 configured renderer booleans, their live or launch controls, the selected
 shader specialization, the actually attached ray-traced passes and the

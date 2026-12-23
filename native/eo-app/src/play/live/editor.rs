@@ -190,6 +190,10 @@ pub fn send(look: &mut LookGpu, patch: &Patch) {
     let mut changed = false;
     for (k, v) in patch {
         match k.as_str() {
+            k if k.starts_with(materials::KEY) => {
+                materials::send(k, v);
+                continue;
+            }
             "hour" => {
                 look.set_time_of_day(v.as_f64().unwrap());
                 continue;
@@ -304,6 +308,10 @@ impl Scene {
                 self.lights
                     .insert(k.clone(), serde_json::from_value(v.clone()).unwrap());
             }
+            if k.starts_with(materials::KEY) && v.is_null() {
+                self.values.remove(k);
+                continue;
+            }
             if k.starts_with("object.") {
                 if v.is_null() {
                     self.objects.remove(k);
@@ -346,6 +354,10 @@ impl Scene {
                 "master" | "music" => v.as_f64().is_some_and(|n| (0.0..=1.).contains(&n)),
                 "panel" => v.is_null() || PAGES.iter().any(|(name, _)| *name == v),
                 key if crate::flags::is_live(key) => v.is_boolean(),
+                key if key.starts_with(materials::KEY) => {
+                    materials::check(key, v)?;
+                    true
+                }
                 key if key.starts_with("light.") => {
                     let id = &key[6..];
                     ensure!(
@@ -438,6 +450,10 @@ impl Scene {
                     crate::flags::SPECS[i].name.to_owned(),
                     json!(target),
                 );
+                continue;
+            }
+            if key.starts_with(materials::KEY) {
+                resolved.insert(key.clone(), materials::merge(&self.values, key, value)?);
                 continue;
             }
             resolved.insert(key.clone(), value.clone());

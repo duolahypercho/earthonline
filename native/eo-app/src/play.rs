@@ -1695,6 +1695,8 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--car-damage" | "--no-car-damage" => eo_player::damage::set_car_damage(s == "--car-damage"),
             // (`--car-wear`; off in the play look too) the fleet bodies' baked masks (main.rs)
             "--car-wear" | "--no-car-wear" => eo_render::car_wear::set_car_wear(s == "--car-wear"),
+            // (`--car-live-look`; off in the play look too) the cars' look constants editable live (main.rs)
+            "--car-live-look" | "--no-car-live-look" => eo_render::car_records::set_live_look(s == "--car-live-look"),
             // (`--car-decals`; off in the play look too) the cars' stickers (main.rs)
             "--car-decals" | "--no-car-decals" => eo_render::car_decals::set_car_decals(s == "--car-decals"),
             "--people-idles" => g.people_idles = Some(true),
@@ -6063,7 +6065,7 @@ mod window {
                         && !self.clipper_kiosk_open && !g.visual.paint.active(),
                     self.planet.as_ref().zip(self.fly.as_ref()));
                 live.transfer(&mut self.player, &mut self.cw, &mut g.visual, &mut self.first_person);
-                live.upload(&g.renderer.look, &g.ctx.queue);
+                live.upload(&g.renderer, &g.ctx.queue);
             }
             #[cfg(unix)]
             let editor_panel = self.live.as_ref().and_then(live::Session::panel);

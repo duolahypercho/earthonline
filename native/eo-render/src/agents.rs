@@ -1739,6 +1739,8 @@ pub struct AgentsGpu {
     camera_late: AtomicBool,
     draw_bg: wgpu::BindGroup,
     draw_parts: crate::props::DrawParts,
+    /// (materials_live.rs) What `draw_parts.materials` holds of the records a game can edit.
+    live_materials: std::sync::Mutex<crate::materials_live::LiveMaterials>,
     draw_bg_cc0: std::sync::OnceLock<wgpu::BindGroup>,
     cc0_run: AtomicU32,
     data_bg: wgpu::BindGroup,
@@ -2676,14 +2678,9 @@ impl AgentsGpu {
             init("agent-models", bytemuck::cast_slice(data.as_ref()), U::STORAGE)
         };
         let bones = init("agent-bones", bytemuck::cast_slice(&lib.bones), U::STORAGE | U::COPY_DST);
-        let materials = if lib.materials.iter().any(|m| eo_agents::automotive::slot_of(m).is_some()) {
-            use eo_agents::automotive::{Profile, PROFILE_COUNT};
-            let mut bytes = bytemuck::cast_slice::<_, u8>(&lib.materials).to_vec();
-            bytes.resize(bytes.len() + PROFILE_COUNT * std::mem::size_of::<Profile>(), 0);
-            init("agent-materials", &bytes, U::STORAGE | U::COPY_DST)
-        } else {
-            init("agent-materials", bytemuck::cast_slice(&lib.materials), U::STORAGE)
-        };
+        let (live_materials, material_bytes, writable) = crate::materials_live::LiveMaterials::new(lib);
+        let materials = init("agent-materials", &material_bytes, if writable { U::STORAGE | U::COPY_DST } else { U::STORAGE });
+        drop(material_bytes);
         // One object entry: the look's material class "painted" (draw.wgsl kind 0).
         let objects = init("agent-object", &[0u8; 64], U::STORAGE);
         let n = AGENT_CAPACITY as u64;
@@ -3653,6 +3650,7 @@ impl AgentsGpu {
             camera_late: AtomicBool::new(false),
             draw_bg,
             draw_parts,
+            live_materials: std::sync::Mutex::new(live_materials),
             draw_bg_cc0: std::sync::OnceLock::new(),
             cc0_run: AtomicU32::new(0),
             data_bg,
@@ -3764,6 +3762,12 @@ impl AgentsGpu {
 
     pub(super) fn bind_cc0(&self, d: &wgpu::Device, scans: &crate::cc0::Bind, sampler: &wgpu::Sampler) {
         self.draw_bg_cc0.get_or_init(|| self.draw_parts.bind(d, "agent-draw-bg-cc0", Some((scans, sampler))));
+    }
+
+    /// Put the material records' edits since the last call on the GPU (materials_live.rs).
+    /// None: no edit since.
+    pub fn update_materials(&self, queue: &wgpu::Queue) -> Option<crate::materials_live::Written> {
+        self.live_materials.lock().unwrap_or_else(|e| e.into_inner()).update(queue, &self.draw_parts.materials)
     }
 
     /// Only an edit or loading a saved finish writes this range. It never

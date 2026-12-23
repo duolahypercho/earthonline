@@ -2746,6 +2746,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     out["car_paint_master"] = serde_json::json!(eo_render::agents::car_paint_master()); // the layered paint (`--car-paint-master`)
     out["car_damage"] = serde_json::json!(eo_player::damage::car_damage()); // the cars' crash record (`--car-damage`)
     out["car_wear"] = serde_json::json!(eo_render::car_wear::active()); // the bodies' baked masks (`--car-wear`, on a device that has their features)
+    out["car_live_look"] = serde_json::json!(eo_render::car_records::live_look()); // the look constants from the material buffer (`--car-live-look`)
     out["car_decals"] = serde_json::json!(eo_render::car_decals::car_decals()); // the cars' stickers (`--car-decals`)
     out["rt_shadows"] = serde_json::json!(args.look.rt_shadows); // primary hardware RT sun shadows (`--rt-shadows`)
     out["rt_local_lights"] = serde_json::json!(args.look.rt_local_lights); // real `lt_frame` local lights inside `RtScene` (`--rt-local-lights`)

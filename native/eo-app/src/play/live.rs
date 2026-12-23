@@ -6,6 +6,7 @@ mod control;
 mod editor;
 mod frame;
 mod hot;
+mod materials;
 mod panel;
 mod record;
 mod region_clusters;
@@ -156,6 +157,9 @@ pub(super) struct Session {
     pub(super) offscreen: bool,
     city_return: CityReturn,
     grove_frames: Option<GroveFrames>,
+    /// The engine's state folder; its own checkout is under it.
+    dir: std::path::PathBuf,
+    materials: Option<materials::Upload>,
     recording: record::Recorder,
     walk: Option<Box<walk::Trial>>,
     previews: Option<hot::Previews>,
@@ -334,6 +338,8 @@ impl Session {
             grove_frames: (std::env::var("EO_GROVE_FRAME_EVIDENCE").as_deref() == Ok("1"))
                 .then(GroveFrames::default),
             walk: None,
+            dir: dir.clone(),
+            materials: None,
             recording: record::Recorder::new(
                 dir,
                 enabled && std::env::var("EO_LIVE_RECORD_STEP").as_deref() == Ok("1"),
@@ -476,6 +482,9 @@ impl Session {
                 offset,
             } => {
                 self.touch(actor)?;
+                if let Some(prefix) = prefix.as_deref().filter(|p| p.starts_with(materials::KEY)) {
+                    return materials::page(prefix, offset.unwrap_or_default());
+                }
                 let keys = self
                     .scene
                     .catalog
@@ -498,6 +507,7 @@ impl Session {
                 "light.<id>":{"position":"[x,y,z] metres","candela":"0-100000","kelvin":"2000-12000","range":"0.5-100 metres","limit":self.scene.light_limit,
                     "kind":"point, existing night-light gather. Delete with null."},
                 "object.<id>":{"asset":"exact earth_assets key","position":"[x,y,z] metres, see placement_m","yaw":"optional degrees +/-360","scale":"optional 0.1 .. 10","color":"optional RRGGBB"},
+                "materials":materials::features(),
                 "delete":"set object.<id> to null","instances":"visual, session only, up to 512","change_limit":128,
                 "activation":"earth_activate transfers one stock-size sedan, sedanLuxe, deliveryVan or compactHatch to gameplay for the rest of this run. Walk up and press F to drive.",
                 "play":"earth_play accepts forward and right inputs (-1..1), turn (degrees/s, positive left), duration_ms up to 1000. Local input takes priority. With --planet, a grounded on-foot player can send input.planet city with duration_ms 0 to open the SF fly camera. Wait for planet.view city before choosing a region. With the fly camera active, input.planet accepts land/fly/sf/player or a mounted region1 through region4 with duration_ms 0, walk for 1-1000 ms while walking, or look for 1-1000 ms while flying or walking with turn (left positive) and/or pitch (up positive), each +/-180 degrees/s.",
@@ -632,6 +642,18 @@ impl Session {
                     }
                     Action::Apply | Action::Preview => {
                         let raw = changes.as_ref().context("missing changes")?;
+                        if raw.contains_key(materials::SAVE) {
+                            // It writes every session's edits: save the scene this one last read.
+                            ensure!(*revision == self.scene.revision(), "scene changed, read earth_status before a save");
+                            let host = eo_data::DataPaths::discover()?.repo_root;
+                            let preview = *action == Action::Preview;
+                            let mut data = materials::save(&host, &self.dir.join("sync/engine"), raw, preview)?;
+                            if !preview {
+                                data["revision"] = json!(self.scene.revision());
+                                self.remember(actor, request, fingerprint, &data);
+                            }
+                            return Ok(data);
+                        }
                         if *action == Action::Preview {
                             let patch = self.scene.resolve_patch(raw)?;
                             self.scene.check(revision, &patch)?;
@@ -649,15 +671,19 @@ impl Session {
                 }
                 editor::send(&mut renderer.look, &patch);
                 let data = json!({"applied":patch,"change":(*action!=Action::Play).then_some(self.scene.version),"revision":self.scene.revision(),"actor":actor});
-                if self.seen.len() >= 256 {
-                    self.seen.pop_front();
-                }
-                self.seen
-                    .push_back((actor.clone(), request.clone(), fingerprint, data.clone()));
+                self.remember(actor, request, fingerprint, &data);
                 data
             }
             _ => bail!("unknown game request"),
         })
+    }
+
+    /// Keep a request's reply, for the same request sent again.
+    fn remember(&mut self, actor: &str, request: &str, fingerprint: String, data: &Value) {
+        if self.seen.len() >= 256 {
+            self.seen.pop_front();
+        }
+        self.seen.push_back((actor.to_owned(), request.to_owned(), fingerprint, data.clone()));
     }
 
     pub(super) fn begin(
@@ -788,7 +814,13 @@ impl Session {
         }
     }
 
-    pub(super) fn upload(&mut self, look: &LookGpu, queue: &wgpu::Queue) {
+    pub(super) fn upload(&mut self, renderer: &eo_render::Renderer, queue: &wgpu::Queue) {
+        let look = &renderer.look;
+        // Agents made after an edit take it here too: they start at the store's first revision.
+        let pipelines = eo_render::pipeline_threads::built();
+        if let Some(written) = renderer.agents.get().and_then(|a| a.update_materials(queue)) {
+            self.materials = Some(materials::Upload { written, pipelines });
+        }
         if std::mem::take(&mut self.scene.lights_dirty) {
             let lamps = self
                 .scene
@@ -998,6 +1030,7 @@ impl Session {
             readback.and_then(|r| r.finish(renderer, frame, &self.scene.revision(), cam, viewport, planet))
                 .unwrap_or_else(|error| region_clusters::Reports::unavailable(region_clusters::requests(),error))
         });
+        let written = self.materials.take().map(materials::Upload::finish);
         let mut city_sample = None;
         for mut p in self.pending.drain(..) {
             // The flight worker may have installed a new cut before begin(),
@@ -1033,6 +1066,13 @@ impl Session {
                 Command::Features {} => {
                     p.data["rendering"] =
                         crate::flags::rendering(renderer, &self.scene.catalog.models);
+                }
+                Command::Edit { .. } => {
+                    if let (Some(w), Some(fields)) = (&written, p.data["applied"].as_object())
+                        && fields.keys().any(|k| k.starts_with(materials::KEY))
+                    {
+                        p.data["materials"] = w.clone();
+                    }
                 }
                 _ => {}
             }

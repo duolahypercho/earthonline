@@ -19,9 +19,21 @@
 //! watched text is read in place of the run's records, so an edit rebuilds the agents'
 //! preview pipelines with the new values. Another set is read the same way under its
 //! file's name, once reload.rs lists that name.
+//!
+//! In the running game (`--car-live-look`, off by default): the shader reads the look
+//! constants that only tune a value from a table in the agents' material buffer
+//! ([`live_source`], [`look_rows`]), so an edit is a buffer write with no compile. Off,
+//! the source and the buffer are as they were, byte for byte. On, the compiler can no longer fold
+//! those values, so the picture is not promised to be bit-equal.
 
 use anyhow::{Context, Result, bail, ensure};
+use eo_agents::AgentMaterial;
+use eo_agents::automotive::{PROFILE_COUNT, Profile, records};
+use eo_assets::material_live::LiveRecords;
 use eo_assets::material_record::{RecordSet, Value, hex};
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The records' module name for the live preview (reload.rs `MODULES`).
 pub const MODULE: &str = "car-finishes.json";
@@ -52,8 +64,214 @@ fn other_sets() -> Vec<(&'static str, RecordSet)> {
         .collect()
 }
 
-/// agents_draw.wgsl with the records' look constants (unchanged where they agree).
+static LIVE_LOOK: AtomicBool = AtomicBool::new(false);
+
+/// `--car-live-look` / `--no-car-live-look` (eo-app main.rs, play.rs, net.rs), before the
+/// agents' pipelines are made.
+pub fn set_live_look(on: bool) {
+    LIVE_LOOK.store(on, Ordering::Relaxed);
+}
+
+pub fn live_look() -> bool {
+    LIVE_LOOK.load(Ordering::Relaxed)
+}
+
+/// Constants an edit cannot reach in the running game: where the geometry's code finds a
+/// body type, a livery's bands, the bus sign or a tread's shape, and the two colours
+/// `--car-lamp-master` works out from its own records.
+const LAUNCH_ONLY: &[&str] = &[
+    "AG_CAR_LED_RED",
+    "AG_CAR_LED_AMBER",
+    "AG_CG_MPV_TOP",
+    "AG_CG_BUS_TOP",
+    "AG_CG_SIDE_NX",
+    "AG_MUNI_WIN_BOTTOM",
+    "AG_MUNI_WIN_TOP",
+    "AG_MUNI_UP_GAP",
+    "AG_MUNI_UP_H",
+    "AG_MUNI_LOW_SILVER",
+    "AG_MUNI_LOW_H",
+    "AG_SIGN_HALF_W",
+    "AG_SIGN_MID_Y",
+    "AG_SIGN_DOT_MEAN",
+    "AG_CM7_TWI_MM",
+    "AG_CM7_TWI_COUNT",
+    "AG_CM7_TREAD_DEPTH_PASSENGER",
+    "AG_CM7_TREAD_DEPTH_LIGHT_TRUCK",
+    "AG_CM7_TREAD_DEPTH_BUS_TRUCK",
+];
+
+/// One constant of the live table: a vec4 of it.
+struct LookSlot {
+    set: &'static str,
+    id: String,
+    field: String,
+    wgsl: String,
+    /// The record's value holds this many numbers.
+    n: usize,
+}
+
+/// The live table's constants in order. The order comes from this run's records alone, so
+/// every shader and the buffer agree on it.
+fn look_slots() -> &'static [LookSlot] {
+    static SLOTS: OnceLock<Vec<LookSlot>> = OnceLock::new();
+    SLOTS.get_or_init(|| {
+        let draw = crate::wgsl!("agents_draw.wgsl");
+        let mut out = vec![];
+        let mut add = |name: &'static str, set: &RecordSet| {
+            for r in &set.records {
+                for (field, p) in eo_assets::material_live::fields(r) {
+                    let Some(wgsl) = p.wgsl.as_ref().filter(|w| !LAUNCH_ONLY.contains(&w.as_str()) && !declared(draw, w).is_empty()) else { continue };
+                    let n = record_f32(&p.value).map_or(0, |v| v.len());
+                    if (1..=4).contains(&n) {
+                        out.push(LookSlot { set: name, id: r.id.clone(), field, wgsl: wgsl.clone(), n });
+                    }
+                }
+            }
+        };
+        add(MODULE, &records::current().set);
+        for (name, text) in records::SHADER_SETS.iter().filter(|(n, _)| records::LIVE_SETS.contains(n)) {
+            add(name, &RecordSet::parse(text()).unwrap_or_else(|e| panic!("car records ({name}): {e:#}")));
+        }
+        out
+    })
+}
+
+/// Whether an edit to this field of a look record shows in the running game.
+pub fn is_live(id: &str, field: &str) -> bool {
+    live_look() && can_be_live(id, field)
+}
+
+/// Whether [`is_live`] would hold with `--car-live-look`.
+pub fn can_be_live(id: &str, field: &str) -> bool {
+    look_slots().iter().any(|s| s.id == id && s.field == field)
+}
+
+/// How many vec4 constants one material row holds.
+const PER_ROW: usize = 3;
+
+/// The live table as `store` has it: rows that go between the library's materials and the
+/// vehicle profiles.
+pub(crate) fn look_rows(store: &LiveRecords) -> Vec<AgentMaterial> {
+    let slots = look_slots();
+    let mut rows = vec![AgentMaterial::default(); slots.len().div_ceil(PER_ROW)];
+    for (k, s) in slots.iter().enumerate() {
+        let p = eo_assets::material_live::fields(store.get(&s.id).expect("a joined set")).find(|(f, _)| *f == s.field).expect("the slot's field").1;
+        let v = record_f32(&p.value).expect("a checked value");
+        let row = &mut rows[k / PER_ROW];
+        let lane = [&mut row.base, &mut row.emissive, &mut row.params][k % PER_ROW].as_mut_slice();
+        lane[..v.len()].copy_from_slice(&v);
+    }
+    rows
+}
+
+/// The rows the vehicle profiles take at the buffer's end.
+const PROFILE_TAIL: usize = PROFILE_COUNT * std::mem::size_of::<Profile>() / std::mem::size_of::<AgentMaterial>();
+
+/// `src` reading the live table: each constant's uses in function bodies become a call that
+/// reads its row. The declarations stay, for text put in later and for constant
+/// expressions, which keep the launch value. Constants of the sets in `watched` (a
+/// preview's own text) stay as they are.
+fn live_source(src: String, watched: &[&str]) -> String {
+    let slots = look_slots();
+    let rows = slots.len().div_ceil(PER_ROW);
+    let calls: BTreeMap<&str, (String, String)> = slots
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| !watched.contains(&s.set) && !declared(&src, &s.wgsl).is_empty())
+        .map(|(k, s)| {
+            let name = format!("ag_live_{}", s.wgsl.to_lowercase());
+            let (ty, part) = [("f32", "x"), ("vec2<f32>", "xy"), ("vec3<f32>", "xyz"), ("vec4<f32>", "xyzw")][s.n - 1];
+            let back = PROFILE_TAIL + rows - k / PER_ROW;
+            let lane = ["base", "emissive", "params"][k % PER_ROW];
+            let code = format!("fn {name}() -> {ty} {{ return materials[arrayLength(&materials) - {back}u].{lane}.{part}; }}\n");
+            (s.wgsl.as_str(), (name, code))
+        })
+        .collect();
+    let mut out = String::with_capacity(src.len() + 16 * 1024);
+    let mut copied = 0;
+    let mut used = std::collections::BTreeSet::new();
+    each_use(&src, |name, at| {
+        if let Some((call, _)) = calls.get(name) {
+            out.push_str(&src[copied..at]);
+            out.push_str(call);
+            out.push_str("()");
+            copied = at + name.len();
+            used.insert(name);
+        }
+    });
+    out.push_str(&src[copied..]);
+    out.push_str("\n// (`--car-live-look`) the look constants from the material buffer (car_records.rs)\n");
+    for name in used {
+        out.push_str(&calls[name].1);
+    }
+    out
+}
+
+/// Every word of `src` outside comments and `const` statements, and where it stands.
+fn each_use<'a>(src: &'a str, mut f: impl FnMut(&'a str, usize)) {
+    let b = src.as_bytes();
+    let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let (mut i, mut first, mut constant) = (0, true, false);
+    while i < b.len() {
+        if src[i..].starts_with("//") {
+            i += src[i..].find('\n').unwrap_or(b.len() - i);
+        } else if src[i..].starts_with("/*") {
+            let mut depth = 0;
+            loop {
+                if b[i..].starts_with(b"/*") {
+                    depth += 1;
+                    i += 2;
+                } else if b[i..].starts_with(b"*/") {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+                if depth == 0 || i >= b.len() {
+                    break;
+                }
+            }
+            // a comment may hold more than ASCII
+            while !src.is_char_boundary(i.min(b.len())) {
+                i += 1;
+            }
+        } else if word(b[i]) {
+            let start = i;
+            while i < b.len() && word(b[i]) {
+                i += 1;
+            }
+            let w = &src[start..i];
+            if std::mem::take(&mut first) {
+                constant = w == "const";
+            }
+            if !constant {
+                f(w, start);
+            }
+        } else {
+            if matches!(b[i], b';' | b'{' | b'}') {
+                first = true;
+                constant = false;
+            }
+            i += 1;
+        }
+    }
+}
+
+/// The sets a preview's own text stands in for in this compile.
+fn watched_sets() -> Vec<&'static str> {
+    let owned = |name: &str| matches!(crate::shader_src::current(name, ""), std::borrow::Cow::Owned(_));
+    std::iter::once(MODULE).chain(records::SHADER_SETS.iter().map(|(n, _)| *n)).filter(|n| owned(n)).collect()
+}
+
+/// agents_draw.wgsl with the records' look constants (unchanged where they agree), read
+/// from the live table with `--car-live-look`.
 pub(crate) fn apply(src: String) -> String {
+    let src = apply_records(src);
+    if live_look() { live_source(src, &watched_sets()) } else { src }
+}
+
+fn apply_records(src: String) -> String {
     let others = other_sets();
     with_records(|finishes| {
         // (`--car-lamp-master`) the lamp colours worked out from the lamp records (item 3)
@@ -314,5 +532,70 @@ mod tests {
         let src = crate::shader_src::scoped([(MODULE.to_owned(), text)].into(), || apply(crate::wgsl!("agents_draw.wgsl").to_owned()));
         assert!(src.contains("const AG_CAR_COAT_NEW: f32 = 0.05;"));
         assert!(apply(crate::wgsl!("agents_draw.wgsl").to_owned()).contains("const AG_CAR_COAT_NEW: f32 = 0.04;"), "outside the scope the run's records");
+    }
+
+    /// (`--car-live-look`) Every use of a live constant in a function body reads the table,
+    /// at the row `look_rows` puts it in; no constant expression holds one; the later
+    /// splices still find their places; the cars' module and the mixed one validate.
+    #[test]
+    fn car_records_live_look_reads_every_constant_from_the_table() {
+        use crate::look::{ShaderFeatures, with_shader_features};
+        assert!(!live_look(), "off by default");
+        let f = ShaderFeatures { car_materials: true, car_reflections: true, car_finish: true, car_lamps: true, car_wet: true, ..ShaderFeatures::ALL };
+        with_shader_features(f, || {
+            for wear in [false, true] {
+                let draw = live_source(apply(crate::look::sf_select(crate::wgsl!("agents_draw.wgsl"))), &[]);
+                let draw = if wear { crate::car_wear::source_on(draw) } else { draw };
+                let mut bare = vec![];
+                each_use(&draw, |w, _| bare.extend(look_slots().iter().filter(|s| s.wgsl == w).map(|s| &s.wgsl)));
+                assert!(bare.is_empty(), "read as constants: {bare:?}");
+                for line in draw.lines().filter(|l| l.trim_start().starts_with("const ")) {
+                    let rhs = line.split_once('=').map_or("", |(_, r)| r);
+                    each_use(rhs, |w, _| assert!(look_slots().iter().all(|s| s.wgsl != w), "a constant expression keeps the launch value: {line}"));
+                }
+                for pipe in ["0u", "1u"] {
+                    let src = format!(
+                        "{}\n{}\n{}\n{}\n{}\n{}\n{}",
+                        crate::agents::agents_city_source(),
+                        crate::agents::people_shading_wgsl(),
+                        crate::agents::car_wgsl(),
+                        crate::wgsl!("agents_types.wgsl"),
+                        crate::wgsl!("agents_common.wgsl"),
+                        draw,
+                        crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")),
+                    )
+                    .replacen("const AG_PIPE: u32 = 0u;", &format!("const AG_PIPE: u32 = {pipe};"), 1);
+                    let src = if wear { format!("enable primitive_index;\n{src}") } else { src };
+                    let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("wear {wear}, AG_PIPE {pipe}: {}", e.emit_to_string(&src)));
+                    wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all()).validate(&module).unwrap_or_else(|e| panic!("wear {wear}, AG_PIPE {pipe}: {e:?}"));
+                }
+            }
+        });
+    }
+
+    /// Each constant's function reads the lane its value is in, counted from the buffer's end.
+    #[test]
+    fn car_records_live_look_rows_match_their_reads() {
+        let mut store = LiveRecords::default();
+        records::join_live(&mut store).unwrap();
+        let rows = look_rows(&store);
+        let src = live_source(apply(crate::wgsl!("agents_draw.wgsl").to_owned()), &[]);
+        let mut seen = 0;
+        for s in look_slots() {
+            let Some(code) = src.lines().find(|l| l.starts_with(&format!("fn ag_live_{}()", s.wgsl.to_lowercase()))) else { continue };
+            let back: usize = code.split("arrayLength(&materials) - ").nth(1).unwrap().split('u').next().unwrap().parse().unwrap();
+            let row = &rows[PROFILE_TAIL + rows.len() - back];
+            let lane = if code.contains("].base.") { row.base } else if code.contains("].emissive.") { row.emissive } else { row.params };
+            let (_, declared) = declaration(&src, &s.wgsl).and_then(|(ty, rhs, _)| read(ty, rhs)).unwrap();
+            assert_eq!(lane[..s.n], declared[..], "{}", s.wgsl);
+            seen += 1;
+        }
+        println!("{} constants in {} rows, {seen} read by agents_draw.wgsl; launch only: {}", look_slots().len(), rows.len(), LAUNCH_ONLY.len());
+        for name in LAUNCH_ONLY {
+            assert_eq!(declared(&src, name).len(), 1, "{name}");
+        }
+        assert!(seen > 100);
+        let watched = live_source(apply(crate::wgsl!("agents_draw.wgsl").to_owned()), &["car-paint.json"]);
+        assert!(!watched.contains("ag_live_ag_cp_") && watched.contains("ag_live_ag_cg_"), "a preview's own set stays constants");
     }
 }

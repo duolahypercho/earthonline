@@ -785,3 +785,80 @@ fn keyboard_editor_leaves_play_and_photo_controls_available() {
     assert!(d.key(true, Escape, false));
     assert_eq!(d.keys, [F2, ArrowLeft, Escape]);
 }
+
+/// A material edit is a scene edit like the others: merged by field, undone to the state
+/// before, refused by the record's own checks and by another session's newer edit. The
+/// scene holds the values; the store takes them from `send`.
+#[test]
+fn material_fields_edit_undo_and_refuse_like_other_fields() {
+    let key = "material.car/finish/windscreen";
+    let mut s = scene();
+    let rev = s.revision();
+    s.apply("a", &rev, &set(key, json!({"roughness": 0.05}))).unwrap();
+    let second = s.apply("a", &s.revision(), &set(key, json!({"absorption": 0.4}))).unwrap();
+    assert_eq!(second[key], json!({"roughness": 0.05, "absorption": 0.4}), "merged by field");
+    assert!(s.apply("b", &rev, &set(key, json!({"roughness": 0.5}))).is_err(), "changed since that revision");
+    s.revert("a", &s.revision(), false, None).unwrap();
+    assert_eq!(s.values[key], json!({"roughness": 0.05}));
+    s.revert("a", &s.revision(), true, None).unwrap();
+    assert_eq!(s.values[key], json!({"roughness": 0.05, "absorption": 0.4}));
+    s.apply("a", &s.revision(), &set(key, json!({"roughness": null, "absorption": null}))).unwrap();
+    assert!(!s.values.contains_key(key), "back to the table's values");
+    s.revert("a", &s.revision(), false, None).unwrap();
+    assert_eq!(s.values[key]["absorption"], 0.4);
+
+    for (key, value, says) in [
+        ("material.car/finish/none", json!({"roughness": 0.1}), "no material record"),
+        ("material.car/finish/windscreen", json!({"gloss": 0.1}), "no field gloss"),
+        ("material.car/finish/windscreen", json!({"roughness": 1.5}), "roughness"),
+        ("material.car/finish/windscreen", json!(3), "object of fields"),
+        ("material.car/finish/metallic-ruby", json!({"color": "#102030"}), "object.<id>.color"),
+        ("material.car/paint/flake-layer", json!({"flake_share": 0.2}), "--car-live-look"),
+        ("material.car-glass/body/type", json!({"mpv_top": 1.51}), "launch only"),
+        ("material.glass/home", json!({"tv_a": 0.8}), "nothing this run draws live uses it"),
+        ("material.glass/home", json!({"tv_a": 0.95}), "add up to more than 1"),
+    ] {
+        let e = format!("{:#}", s.apply("a", &s.revision(), &set(key, value)).unwrap_err());
+        assert!(e.contains(says), "{key}: {e}");
+    }
+
+    // Every record is listed once, with what an edit needs to know.
+    let (mut at, mut n) = (0, 0);
+    loop {
+        let p = materials::page("material.", at).unwrap();
+        n += p["materials"].as_array().unwrap().len();
+        let Some(next) = p["next"].as_u64() else {
+            assert_eq!(p["total"], n);
+            break;
+        };
+        at = next as usize;
+    }
+    let p = materials::page("material.car/finish/windscreen", 0).unwrap();
+    assert_eq!(p["materials"][0]["values"]["roughness"]["live"], "live");
+    let p = materials::page("material.car/paint/flake-layer", 0).unwrap();
+    assert_eq!(p["materials"][0]["values"]["flake_share"]["bounds"], json!([0.0, 1.0]));
+    s.apply("a", &s.revision(), &set("material.metal/chrome", json!({"roughness": 0.2}))).unwrap();
+    let p = &materials::page("material.metal/chrome", 0).unwrap()["materials"][0];
+    assert_eq!((&p["used_by"], &p["values"]["roughness"]["live"]), (&json!(["car/finish/chrome"]), &json!("live")));
+    let p = &materials::page("material.car/finish/chrome", 0).unwrap()["materials"][0];
+    assert_eq!((&p["uses"], &p["values"]["roughness"]["shared"]), (&json!("metal/chrome"), &json!(true)));
+    let text = materials::features().to_string();
+    assert!(text.contains("car-calipers.json"), "{text}");
+    assert!(text.len() < 8192);
+}
+
+/// A save names its checkout: another folder and the engine's own checkout are refused.
+#[test]
+fn material_save_refuses_the_managed_checkout() {
+    let host = eo_data::DataPaths::discover().unwrap().repo_root;
+    let to = |p: &std::path::Path| set("material.save", json!({"worktree": p}));
+    let elsewhere = std::env::temp_dir();
+    let e = materials::save(&host, &elsewhere, &to(&host), true).unwrap();
+    assert_eq!(e["valid"], true);
+    let e = format!("{:#}", materials::save(&host, &host, &to(&host), true).unwrap_err());
+    assert!(e.contains("managed checkout"), "{e}");
+    assert!(materials::save(&host, &elsewhere, &to(&elsewhere), true).is_err(), "not a checkout of this game");
+    let mut two = to(&host);
+    two.insert("hour".into(), json!(3));
+    assert!(materials::save(&host, &elsewhere, &two, true).is_err());
+}
