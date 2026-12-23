@@ -2993,7 +2993,7 @@ impl PropsGpu {
         // streamed plant pages rewrite their mesh records, so every mesh may then have both parts
         let casters_seen = crate::shadow_bounds::asked().then(|| {
             std::sync::Mutex::new(crate::shadow_bounds::PropCasters::new(
-                packed.as_ref().map_or(&lib.models, |p| &p.models).iter().map(|m| (m.meshes, m.cast[0], m.cast[1])),
+                packed.as_ref().map_or(&lib.models, |p| &p.models).iter().map(|m| (m.meshes, m.cast)),
                 if packed.is_some() { vec![[true; 2]; lib.meshes.len()] } else { lib.meshes.iter().map(|m| [m.count > 0, m.cut_count > 0]).collect() },
             ))
         });
