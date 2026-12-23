@@ -281,21 +281,18 @@ fn claimant<'a>(regions: &'a BTreeMap<String, PlantList>, cell: &Cell) -> Option
         .map(|e| e.1.as_str())
 }
 
-/// The plant realms a list's zones and ecoregions lie in.
-fn realms<'a>(l: &'a PlantList, realm_of: &HashMap<&str, &'a str>) -> BTreeSet<&'a str> {
-    let zones = l.zones.iter().map(|z| z.realm.as_str());
-    zones.chain(l.ecoregions.iter().filter_map(|e| realm_of.get(e.as_str()).copied())).collect()
-}
-
-/// A list with no pool of its own shares the trees of the lists of its realms.
+/// A list with no pool of its own shares the trees of the lists whose zones name
+/// a realm and biome it names too: the same kind of place. An ecoregion claim is
+/// local and shares nothing.
 fn share_pools(regions: &mut BTreeMap<String, PlantList>) {
-    let realm_of: HashMap<&str, &str> = Grid::get().ecoregions().map(|e| (e.0, e.1)).collect();
+    let kinds =
+        |l: &PlantList| -> BTreeSet<(String, u8)> { l.zones.iter().map(|z| (z.realm.clone(), z.biome)).collect() };
     let shared: Vec<(String, Vec<usize>)> = regions
         .iter()
         .filter(|(_, l)| !l.closed)
         .map(|(id, l)| {
-            let own = realms(l, &realm_of);
-            let kin = regions.values().filter(|o| !own.is_disjoint(&realms(o, &realm_of)));
+            let own = kinds(l);
+            let kin = regions.values().filter(|o| !own.is_disjoint(&kinds(o)));
             let pool: BTreeSet<usize> = kin.flat_map(|o| o.trees.iter().map(|e| e.0)).collect();
             (id.clone(), pool.into_iter().collect())
         })
@@ -476,11 +473,9 @@ impl Catalog {
                     return None;
                 }
                 let mut pool = fitting(&list.trees);
+                // (a leaf tag alone never brings in a tree from another kind of place)
                 if pool.is_empty() {
                     pool = fitting(&pooled());
-                }
-                if pool.is_empty() && !list.closed {
-                    pool = fitting(&anywhere());
                 }
                 (draw(if pool.is_empty() { &list.trees } else { &pool }, u)?, Chosen::Regional)
             }
@@ -697,6 +692,19 @@ mod tests {
             ([-43.53, 172.64], "new-zealand"),    // Christchurch
             ([35.69, 139.69], "east-asia"),       // Tokyo
             ([19.43, -99.13], "mexican-highlands"), // Mexico City
+            ([45.52, -122.68], "pacific-northwest"), // Portland: Willamette savanna
+            ([38.58, -121.49], "california"),     // Sacramento
+            ([28.54, -81.38], "southeast-coast"), // Orlando
+            ([29.76, -95.37], "southeast-coast"), // Houston
+            ([41.88, -87.63], "eastern-north-america"), // Chicago
+            ([-23.55, -46.63], "tropical-america"), // Sao Paulo: not Andean
+            ([21.12, -101.68], "tropical-america"), // Leon
+            ([23.11, -82.37], "dry-caribbean"),   // Havana
+            ([-0.18, -78.47], "northern-andes"),  // Quito
+            ([31.55, 74.34], "arid-old-world"),   // Lahore
+            ([24.86, 67.0], "arid-old-world"),    // Karachi
+            ([51.17, 71.43], "inner-asian-steppe"), // Astana
+            ([41.30, 69.24], "central-asian-desert"), // Tashkent
             ([52.52, 13.4055], "berlin"),
             ([37.7749, -122.4194], "sf"),
         ] {
@@ -719,6 +727,23 @@ mod tests {
                 assert_ne!(c.plants[p.plant].latin, "Quercus agrifolia");
             }
         }
+    }
+
+    #[test]
+    fn a_leaf_tag_draws_only_from_the_same_kind_of_place() {
+        let c = Catalog::get();
+        let evergreen = tags(&[("leaf_type", "broadleaved"), ("leaf_cycle", "evergreen")]);
+        let drawn = |region: &str| -> BTreeSet<&'static str> {
+            (0..200).map(|seed| c.plants[c.assign(seed, &evergreen, region).unwrap().plant].latin.as_str()).collect()
+        };
+        // Europe's temperate list has no evergreen: the Mediterranean's, on the
+        // same biome, stand in, and no desert palm does.
+        let europe = drawn("temperate-europe");
+        assert!(europe.contains("Quercus ilex") && !europe.contains("Phoenix dactylifera"), "{europe:?}");
+        // the plains have none of their own kind, so the local trees stand.
+        let local = latins(&c.regions["great-plains"].trees);
+        let plains = drawn("great-plains");
+        assert!(plains.iter().all(|p| local.contains(p)), "{plains:?}");
     }
 
     #[test]
