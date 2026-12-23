@@ -16,6 +16,7 @@ use objc2_metal::{
 use super::{
     adapter::{self, MAX_BUFFERS},
     conv,
+    hazard_log::{self, Access},
     settled::Pick,
     TimestampQuerySupport,
 };
@@ -47,6 +48,7 @@ impl Default for super::CommandState {
             immediates: Vec::new(),
             pending_timer_queries: Vec::new(),
             settled: Default::default(),
+            hazards: Default::default(),
         }
     }
 }
@@ -313,6 +315,7 @@ impl super::CommandEncoder {
             autoreleasepool(|_| {
                 self.state.blit = Some(cmd_buf.blitCommandEncoder().unwrap());
             });
+            self.state.hazards.open("blit", None); // Earth Online change.
 
             #[allow(clippy::panicking_unwrap, reason = "false positive (fixed by 1.93.1)")]
             let encoder = self.state.blit.as_ref().unwrap();
@@ -336,6 +339,7 @@ impl super::CommandEncoder {
     pub(super) fn leave_blit(&mut self) {
         if let Some(encoder) = self.state.blit.take() {
             encoder.endEncoding();
+            self.state.hazards.close(); // Earth Online change.
         }
     }
 
@@ -356,7 +360,11 @@ impl super::CommandEncoder {
             });
             // Earth Online change: after the passes that read any structure, before the next.
             if let Some(encoder) = &self.state.acceleration_structure_builder {
-                self.shared.structure_order.build(&self.shared.device, encoder);
+                let log = &mut self.state.hazards;
+                log.open("structures", None);
+                self.shared
+                    .structure_order
+                    .build(&self.shared.device, encoder, log);
             }
         }
         self.state.acceleration_structure_builder.clone().unwrap()
@@ -365,6 +373,7 @@ impl super::CommandEncoder {
     pub(super) fn leave_acceleration_structure_builder(&mut self) {
         if let Some(encoder) = self.state.acceleration_structure_builder.take() {
             encoder.endEncoding();
+            self.state.hazards.close(); // Earth Online change.
         }
     }
 
@@ -418,6 +427,7 @@ impl super::CommandEncoder {
         // the underlying buffers were set together or individually.
         let mut changes_sizes_buffer = false;
         for (index, res) in group.buffers[range].iter().enumerate() {
+            let slot = resource_indices.buffers + index as u32; // Earth Online change: for the log.
             match res {
                 super::BufferLikeResource::Buffer {
                     ptr,
@@ -434,6 +444,13 @@ impl super::CommandEncoder {
                         let index = resource_indices.buffers as usize + index;
                         encoder.set_buffer(buffer, offset as usize, index);
                     }
+                    self.state.hazards.buffer(
+                        stage,
+                        slot,
+                        *ptr,
+                        offset,
+                        binding_size.map(|s| s.get()),
+                    ); // Earth Online change.
                     let br = naga::ResourceBinding {
                         group: group_index,
                         binding: *binding_location,
@@ -469,7 +486,11 @@ impl super::CommandEncoder {
                     let index = resource_indices.buffers as usize + index;
                     encoder.set_acceleration_structure(buffer, index);
                     // Earth Online change: this pass reads the structures below it too.
-                    self.shared.structure_order.read(&self.shared.device, &encoder);
+                    let log = &mut self.state.hazards;
+                    log.structure(stage, slot, *ptr);
+                    self.shared
+                        .structure_order
+                        .read(&self.shared.device, &encoder, log);
                 }
             }
         }
@@ -489,10 +510,11 @@ impl super::CommandEncoder {
             resource_indices.samplers as usize,
         );
         let first = index_base.textures as usize;
-        encoder.set_textures(
-            &group.textures[first..first + counts.textures as usize],
-            resource_indices.textures as usize,
-        );
+        let textures = &group.textures[first..first + counts.textures as usize];
+        encoder.set_textures(textures, resource_indices.textures as usize);
+        self.state
+            .hazards
+            .textures(stage, resource_indices.textures, textures); // Earth Online change.
     }
 
     // A pipeline switch, several bind groups and vertex stream changes
@@ -506,6 +528,7 @@ impl super::CommandEncoder {
             Pick::Variant(variant) => self.change_fragment(&variant.pipeline),
             Pick::General(pipeline) => self.change_fragment(unsafe { pipeline.as_ref() }),
         }
+        self.state.hazards.draw();
         let dirty = core::mem::take(&mut self.state.sizes_dirty);
         if !(dirty.vs || dirty.fs || dirty.ts || dirty.ms) {
             return;
@@ -533,6 +556,7 @@ impl super::CommandEncoder {
             Pick::Variant(variant) => self.take_compute_pipeline(&variant.pipeline),
             Pick::General(pipeline) => self.take_compute_pipeline(unsafe { pipeline.as_ref() }),
         }
+        self.state.hazards.draw();
         if core::mem::take(&mut self.state.sizes_dirty.cs) {
             let compute = self.state.compute.as_ref().unwrap();
             self.state.write_sizes(Encoder::Compute(compute), &mut self.temp.binding_sizes);
@@ -545,7 +569,14 @@ impl super::CommandEncoder {
             self.state.stage_infos.fs.assign_from(info);
             self.state.sizes_dirty.fs = info.sizes_slot.is_some();
         }
-        self.state.render.as_ref().unwrap().setRenderPipelineState(&pipeline.raw);
+        self.state
+            .render
+            .as_ref()
+            .unwrap()
+            .setRenderPipelineState(&pipeline.raw);
+        self.state
+            .hazards
+            .pipeline(Retained::as_ptr(&pipeline.raw) as usize);
     }
 
     fn take_compute_pipeline(&mut self, pipeline: &super::BuiltComputePipeline) {
@@ -555,6 +586,9 @@ impl super::CommandEncoder {
 
         let encoder = self.state.compute.as_ref().unwrap();
         encoder.setComputePipelineState(&pipeline.raw);
+        self.state
+            .hazards
+            .pipeline(Retained::as_ptr(&pipeline.raw) as usize); // Earth Online change.
 
         self.state.sizes_dirty.cs = self.state.stage_infos.cs.sizes_slot.is_some();
 
@@ -593,6 +627,7 @@ impl super::CommandState {
         self.stage_infos.ms.clear();
         self.immediates.clear();
         self.settled.reset();
+        self.hazards.reset();
     }
 
     fn write_sizes(&self, encoder: Encoder<'_>, result_sizes: &mut Vec<u32>) {
@@ -676,6 +711,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         debug_assert!(self.state.pending_timer_queries.is_empty());
 
         self.raw_cmd_buf = Some(raw);
+        self.state.hazards.begin(label); // Earth Online change.
 
         Ok(())
     }
@@ -693,6 +729,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         }
         self.state.pending_timer_queries.clear();
         let _ = self.state.settled.finish();
+        let _ = self.state.hazards.finish();
         let had_command_buffer = self.raw_cmd_buf.is_some();
         // Clear the Option first so the underlying `metal::CommandBuffer` is
         // dropped before we update the counter.
@@ -721,6 +758,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
             raw: self.raw_cmd_buf.take().unwrap(),
             queue_shared: Arc::clone(&self.queue_shared),
             settled: self.state.settled.finish(),
+            hazards: self.state.hazards.finish(),
         })
     }
 
@@ -746,6 +784,14 @@ impl crate::CommandEncoder for super::CommandEncoder {
     unsafe fn clear_buffer(&mut self, buffer: &super::Buffer, range: crate::MemoryRange) {
         let encoder = self.enter_blit();
         encoder.fillBuffer_range_value(&buffer.raw, conv::map_range(&range), 0);
+        self.state.hazards.bytes(
+            hazard_log::COPY,
+            &buffer.raw,
+            Access::Write,
+            "clear",
+            range.start,
+            range.end,
+        ); // Earth Online change.
         if let Some(block) = &buffer.settled {
             block.cleared(range.start, range.end - range.start); // Earth Online change.
         }
@@ -770,6 +816,24 @@ impl crate::CommandEncoder for super::CommandEncoder {
                     copy.size.get() as usize,
                 )
             };
+            // Earth Online change: for the log.
+            let log = &mut self.state.hazards;
+            log.bytes(
+                hazard_log::COPY,
+                &src.raw,
+                Access::Read,
+                "copy",
+                copy.src_offset,
+                copy.src_offset + copy.size.get(),
+            );
+            log.bytes(
+                hazard_log::COPY,
+                &dst.raw,
+                Access::Write,
+                "copy",
+                copy.dst_offset,
+                copy.dst_offset + copy.size.get(),
+            );
             // Earth Online change: what a uniform buffer holds from here on.
             if let Some(block) = &dst.settled {
                 if src.staging {
@@ -804,6 +868,12 @@ impl crate::CommandEncoder for super::CommandEncoder {
             Cow::Borrowed(&dst.raw)
         };
         let encoder = self.enter_blit();
+        self.state
+            .hazards
+            .texture(hazard_log::COPY, &src.raw, Access::Read, "copy"); // Earth Online change.
+        self.state
+            .hazards
+            .texture(hazard_log::COPY, &dst.raw, Access::Write, "copy");
         for copy in regions {
             let src_origin = conv::map_origin(&copy.src_base.origin);
             let dst_origin = conv::map_origin(&copy.dst_base.origin);
@@ -834,6 +904,17 @@ impl crate::CommandEncoder for super::CommandEncoder {
         T: Iterator<Item = crate::BufferTextureCopy>,
     {
         let encoder = self.enter_blit();
+        self.state.hazards.bytes(
+            hazard_log::COPY,
+            &src.raw,
+            Access::Read,
+            "copy",
+            0,
+            u64::MAX,
+        ); // Earth Online change.
+        self.state
+            .hazards
+            .texture(hazard_log::COPY, &dst.raw, Access::Write, "copy");
         for copy in regions {
             let dst_origin = conv::map_origin(&copy.texture_base.origin);
             // Metal expects buffer-texture copies in virtual sizes
@@ -882,6 +963,17 @@ impl crate::CommandEncoder for super::CommandEncoder {
             block.lost(0, dst.size); // Earth Online change.
         }
         let encoder = self.enter_blit();
+        self.state
+            .hazards
+            .texture(hazard_log::COPY, &src.raw, Access::Read, "copy"); // Earth Online change.
+        self.state.hazards.bytes(
+            hazard_log::COPY,
+            &dst.raw,
+            Access::Write,
+            "copy",
+            0,
+            u64::MAX,
+        );
         for copy in regions {
             let src_origin = conv::map_origin(&copy.texture_base.origin);
             // Metal expects texture-buffer copies in virtual sizes
@@ -918,6 +1010,18 @@ impl crate::CommandEncoder for super::CommandEncoder {
         copy: wgt::AccelerationStructureCopy,
     ) {
         let command_encoder = self.enter_acceleration_structure_builder();
+        self.state.hazards.resource(
+            hazard_log::COPY,
+            ProtocolObject::from_ref(&*src.raw),
+            Access::Read,
+            "copy",
+        ); // Earth Online change.
+        self.state.hazards.resource(
+            hazard_log::COPY,
+            ProtocolObject::from_ref(&*dst.raw),
+            Access::Write,
+            "copy",
+        );
         match copy {
             wgt::AccelerationStructureCopy::Clone => unsafe {
                 command_encoder
@@ -1032,6 +1136,14 @@ impl crate::CommandEncoder for super::CommandEncoder {
             block.lost(0, buffer.size); // Earth Online change.
         }
         let encoder = self.enter_blit();
+        self.state.hazards.bytes(
+            hazard_log::COPY,
+            &buffer.raw,
+            Access::Write,
+            "queries",
+            offset,
+            u64::MAX,
+        ); // Earth Online change.
         match set.ty {
             wgt::QueryType::Occlusion => {
                 let size = (range.end - range.start) as u64 * crate::QUERY_SIZE;
@@ -1248,12 +1360,14 @@ impl crate::CommandEncoder for super::CommandEncoder {
             }
             self.state.render = Some(encoder);
         });
+        self.state.hazards.render(desc); // Earth Online change.
 
         Ok(())
     }
 
     unsafe fn end_render_pass(&mut self) {
         self.state.render.take().unwrap().endEncoding();
+        self.state.hazards.close(); // Earth Online change.
     }
 
     unsafe fn set_bind_group(
@@ -1321,6 +1435,11 @@ impl crate::CommandEncoder for super::CommandEncoder {
                     use_info.uses,
                     use_info.stages,
                 );
+                self.state.hazards.declared(
+                    Some(use_info.stages),
+                    unsafe { resource.as_ref() },
+                    use_info.uses,
+                ); // Earth Online change.
             }
         }
         if let Some(encoder) = compute_encoder {
@@ -1351,6 +1470,10 @@ impl crate::CommandEncoder for super::CommandEncoder {
                     continue;
                 }
                 encoder.useResource_usage(unsafe { resource.as_ref() }, use_info.uses);
+                self.state
+                    .hazards
+                    .declared(None, unsafe { resource.as_ref() }, use_info.uses);
+                // Earth Online change.
             }
         }
     }
@@ -1466,6 +1589,9 @@ impl crate::CommandEncoder for super::CommandEncoder {
 
         let encoder = self.state.render.as_ref().unwrap();
         encoder.setRenderPipelineState(&pipeline.raw);
+        self.state
+            .hazards
+            .pipeline(Retained::as_ptr(&pipeline.raw) as usize); // Earth Online change.
         encoder.setFrontFacingWinding(pipeline.raw_front_winding);
         encoder.setCullMode(pipeline.raw_cull_mode);
         encoder.setTriangleFillMode(pipeline.raw_triangle_fill_mode);
@@ -1537,6 +1663,13 @@ impl crate::CommandEncoder for super::CommandEncoder {
         };
 
         let buffer_size = binding.resolve_size();
+        self.state.hazards.buffer(
+            naga::ShaderStage::Vertex,
+            buffer_index,
+            NonNull::from(&*binding.buffer.raw),
+            binding.offset,
+            Some(buffer_size),
+        ); // Earth Online change.
         if buffer_size > 0 {
             self.state.vertex_buffer_size_map.insert(
                 buffer_index,
@@ -1635,6 +1768,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         self.flush_render_sizes();
         let encoder = self.state.render.as_ref().unwrap();
         let index = self.state.index.as_ref().unwrap();
+        self.state.hazards.index(index); // Earth Online change.
         let offset = (index.offset + index.stride * first_index as wgt::BufferAddress) as usize;
         if base_vertex != 0 || first_instance != 0 {
             unsafe {
@@ -1700,6 +1834,14 @@ impl crate::CommandEncoder for super::CommandEncoder {
         draw_count: u32,
     ) {
         self.flush_render_sizes();
+        self.state.hazards.bytes(
+            hazard_log::VERTEX,
+            &buffer.raw,
+            Access::Read,
+            "indirect",
+            offset,
+            offset + draw_count as u64 * size_of::<wgt::DrawIndirectArgs>() as u64,
+        ); // Earth Online change.
         let encoder = self.state.render.as_ref().unwrap();
         for _ in 0..draw_count {
             unsafe {
@@ -1722,6 +1864,15 @@ impl crate::CommandEncoder for super::CommandEncoder {
         self.flush_render_sizes();
         let encoder = self.state.render.as_ref().unwrap();
         let index = self.state.index.as_ref().unwrap();
+        self.state.hazards.index(index); // Earth Online change.
+        self.state.hazards.bytes(
+            hazard_log::VERTEX,
+            &buffer.raw,
+            Access::Read,
+            "indirect",
+            offset,
+            offset + draw_count as u64 * size_of::<wgt::DrawIndexedIndirectArgs>() as u64,
+        );
         for _ in 0..draw_count {
             unsafe {
                 encoder.drawIndexedPrimitives_indexType_indexBuffer_indexBufferOffset_indirectBuffer_indirectBufferOffset(
@@ -1864,9 +2015,11 @@ impl crate::CommandEncoder for super::CommandEncoder {
 
             self.state.compute = Some(encoder.to_owned());
         });
+        self.state.hazards.open("compute", desc.label); // Earth Online change.
     }
     unsafe fn end_compute_pass(&mut self) {
         self.state.compute.take().unwrap().endEncoding();
+        self.state.hazards.close(); // Earth Online change.
     }
 
     unsafe fn set_compute_pipeline(&mut self, pipeline: &super::ComputePipeline) {
@@ -1896,6 +2049,14 @@ impl crate::CommandEncoder for super::CommandEncoder {
         offset: wgt::BufferAddress,
     ) {
         self.flush_compute_sizes();
+        self.state.hazards.bytes(
+            hazard_log::COMPUTE,
+            &buffer.raw,
+            Access::Read,
+            "indirect",
+            offset,
+            offset + 12,
+        ); // Earth Online change.
         let encoder = self.state.compute.as_ref().unwrap();
         unsafe {
             encoder
@@ -1923,6 +2084,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
     {
         let command_encoder = self.enter_acceleration_structure_builder();
         for descriptor in descriptors {
+            self.state.hazards.build(&descriptor); // Earth Online change.
             let acceleration_structure_descriptor =
                 conv::map_acceleration_structure_descriptor(descriptor.entries, descriptor.flags);
             // Earth Online change: a build the caller marked is a refit in place.
@@ -1978,6 +2140,9 @@ impl crate::CommandEncoder for super::CommandEncoder {
         buffer: &super::Buffer,
     ) {
         let command_encoder = self.enter_acceleration_structure_builder();
+        self.state
+            .hazards
+            .bytes(hazard_log::COPY, &buffer.raw, Access::Write, "size", 0, 8); // Earth Online change.
         command_encoder.writeCompactedAccelerationStructureSize_toBuffer_offset(
             &acceleration_structure.raw,
             &buffer.raw,

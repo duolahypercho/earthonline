@@ -8,7 +8,10 @@
 //! Every encoder that builds structures therefore declares a write to one small buffer, and
 //! every pass that binds a structure a read. Metal's own hazard tracking then orders builds
 //! against ray passes, and leaves ray passes free to overlap each other.
-use super::command::Encoder;
+use super::{
+    command::Encoder,
+    hazard_log::{self, Access, Recorder},
+};
 use objc2::{rc::Retained, runtime::ProtocolObject};
 use objc2_metal::{
     MTLAccelerationStructureCommandEncoder, MTLBuffer, MTLComputeCommandEncoder, MTLDevice,
@@ -53,16 +56,29 @@ impl Order {
         &self,
         device: &ProtocolObject<dyn MTLDevice>,
         encoder: &ProtocolObject<dyn MTLAccelerationStructureCommandEncoder>,
+        log: &mut Recorder,
     ) {
         if let Some(token) = self.token(device) {
+            log.resource(hazard_log::COPY, token, Access::Write, "structure order");
             encoder.useResource_usage(token, MTLResourceUsage::Read | MTLResourceUsage::Write);
         }
     }
 
-    pub(super) fn read(&self, device: &ProtocolObject<dyn MTLDevice>, encoder: &Encoder<'_>) {
+    pub(super) fn read(
+        &self,
+        device: &ProtocolObject<dyn MTLDevice>,
+        encoder: &Encoder<'_>,
+        log: &mut Recorder,
+    ) {
         let Some(token) = self.token(device) else {
             return;
         };
+        let stage = match *encoder {
+            Encoder::Compute(_) => hazard_log::COMPUTE,
+            Encoder::Fragment(_) => hazard_log::FRAGMENT,
+            _ => hazard_log::VERTEX,
+        };
+        log.resource(stage, token, Access::Read, "structure order");
         let use_ = MTLResourceUsage::Read;
         match *encoder {
             Encoder::Compute(e) => e.useResource_usage(token, use_),

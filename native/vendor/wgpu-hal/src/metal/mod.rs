@@ -30,6 +30,8 @@ mod library_from_metallib;
 pub mod frame_timing;
 // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): early fragment tests for marked modules.
 mod early_tests;
+// Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): what every pass reads and writes.
+mod hazard_log;
 // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): pipelines built on worker threads.
 mod pipeline_dump;
 mod pipeline_reuse;
@@ -804,6 +806,7 @@ impl crate::Queue for Queue {
             };
 
             // Earth Online change: observe the buffers before commit.
+            hazard_log::submitted(command_buffers.iter().map(|b| &b.hazards));
             for cmd_buffer in command_buffers {
                 #[cfg(target_os = "macos")]
                 frame_timing::observe(&cmd_buffer.raw, true);
@@ -1540,6 +1543,8 @@ struct CommandState {
 
     /// Earth Online change: picks the pipelines with settled values (`settled.rs`).
     settled: settled::Picker,
+    /// Earth Online change: what the passes use (`hazard_log.rs`).
+    hazards: hazard_log::Recorder,
 }
 
 // Any state in this struct that may be dirty after an abandoned encoding must
@@ -1570,6 +1575,8 @@ pub struct CommandBuffer {
     queue_shared: Arc<QueueShared>,
     /// Earth Online change: for `settled::submitted`.
     settled: settled::Taken,
+    /// Earth Online change: for `hazard_log::submitted`.
+    hazards: hazard_log::Recorded,
 }
 
 impl crate::DynCommandBuffer for CommandBuffer {}

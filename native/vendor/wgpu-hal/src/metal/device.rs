@@ -370,6 +370,16 @@ impl super::Device {
 
                 // collect sizes indices, immutable buffers, and work group memory sizes
                 let ep_info = &module_info.get_entry_point(ep_index);
+                // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md).
+                if super::hazard_log::on() {
+                    super::hazard_log::stage(
+                        naga_stage,
+                        &module,
+                        ep_info,
+                        ep_resources,
+                        vertex_buffer_mappings,
+                    );
+                }
                 // Earth Online change: audit actual MSL for the opt-in VT control.
                 // Report the declaration and Naga usage, never shader or asset data.
                 let label = pipeline_label.unwrap_or_default();
@@ -1983,7 +1993,18 @@ impl crate::Device for super::Device {
                     desc.multiview_mask,
                 )
             };
+            // Earth Online change: for the log, Metal says which slots the shaders use.
+            let log = super::hazard_log::on();
+            let mut reflection = None;
             let raw = self.shared.kept.render(state, || match descriptor {
+                MetalGenericRenderPipelineDescriptor::Standard(ref d) if log => self
+                    .shared
+                    .device
+                    .newRenderPipelineStateWithDescriptor_options_reflection_error(
+                        d,
+                        MTLPipelineOption::BindingInfo,
+                        Some(&mut reflection),
+                    ),
                 MetalGenericRenderPipelineDescriptor::Standard(ref d) => self
                     .shared
                     .device
@@ -2003,6 +2024,18 @@ impl crate::Device for super::Device {
                     format!("new_render_pipeline_state: {e:?}"),
                 )
             }))?;
+
+            if log {
+                let writes_depth = desc
+                    .depth_stencil
+                    .as_ref()
+                    .is_some_and(|ds| !ds.is_read_only(desc.primitive.cull_mode));
+                super::hazard_log::render_pipeline(
+                    Retained::as_ptr(&raw) as usize,
+                    reflection.as_deref().map(|r| &**r),
+                    writes_depth,
+                );
+            }
 
             self.counters.render_pipelines.add(1);
 
@@ -2124,14 +2157,22 @@ impl crate::Device for super::Device {
             // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): with
             // `set_pipeline_reuse`, a state kept for the same stage and label.
             let state = || format!("compute {:?}", desc.label);
+            // Earth Online change: for the log, Metal says which slots the shader uses.
+            let log = super::hazard_log::on();
+            let options = if log {
+                MTLPipelineOption::BindingInfo
+            } else {
+                MTLPipelineOption::empty()
+            };
+            let mut reflection = None;
             let raw: Retained<ProtocolObject<dyn MTLComputePipelineState>> =
                 self.shared.kept.compute(state, || {
                     self.shared
                         .device
                         .newComputePipelineStateWithDescriptor_options_reflection_error(
                             &descriptor,
-                            MTLPipelineOption::empty(),
-                            None,
+                            options,
+                            log.then_some(&mut reflection),
                         )
                         .map_err(|e: Retained<NSError>| {
                             crate::PipelineError::Linkage(
@@ -2140,6 +2181,13 @@ impl crate::Device for super::Device {
                             )
                         })
                 })?;
+
+            if log {
+                super::hazard_log::compute_pipeline(
+                    Retained::as_ptr(&raw) as usize,
+                    reflection.as_deref().map(|r| &**r),
+                );
+            }
 
             self.counters.compute_pipelines.add(1);
 

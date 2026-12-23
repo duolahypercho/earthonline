@@ -308,6 +308,26 @@ notice. Nothing is kept without the variable.
 
 - `src/metal/stuck.rs`; one line in `Queue::submit`, one branch in `Device::wait`.
 
+## What every pass reads and writes (diagnostic)
+
+Metal starts a pass when nothing that it uses is still being written, and nothing
+that it writes is still in use. It looks at whole buffers and textures, takes an
+atomic that is only loaded for a write, and an attached depth for a write even in a
+pass that writes none. So passes can wait for each other without need. With
+`EO_HAZARD_LOG=<file>`, `src/metal/hazard_log.rs` follows what each stage of each
+encoder uses: Metal's reflection says which slots a shader touches, naga which of them
+it writes. When `<file>.now` appears, the next 12 submissions are appended to `<file>`:
+one JSON line for each encoder, in the order in which Metal gets them, with the
+resources, the bytes or levels and layers seen, and why each is in the list. Pipelines
+are then built with their binding information. Nothing is kept without the variable.
+
+- `src/metal/hazard_log.rs`: all of it.
+- `src/metal/mod.rs`: `CommandState::hazards`, `CommandBuffer::hazards`, one call in
+  `Queue::submit`.
+- `src/metal/device.rs`: one call for each stage and each pipeline built.
+- `src/metal/command.rs`, `src/metal/structure_order.rs`: one call beside each binding,
+  copy, build and draw.
+
 ## Pipelines written to disk (diagnostic)
 
 With `EO_PIPELINE_DUMP=<folder>`, `src/metal/pipeline_dump.rs` writes each
