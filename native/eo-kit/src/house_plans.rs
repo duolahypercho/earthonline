@@ -857,10 +857,14 @@ mod tests {
         let raw: Vec<HousePlan> = serde_json::from_slice(&std::fs::read(path).expect("file")).expect("parse");
         assert_eq!(raw.len(), all().len());
         for p in &raw {
-            assert!(!p.opt_in && !p.fixed && p.needs.is_none(), "{}", p.id);
-            assert!(p.placements.is_empty() && p.lamps.is_empty() && p.parts.is_empty() && p.anchors.is_empty(), "{}", p.id);
             p.check().expect("valid");
+            // only a plan that must be asked for may use the optional fields
+            if !p.opt_in {
+                assert!(!p.fixed && p.needs.is_none(), "{}", p.id);
+                assert!(p.placements.is_empty() && p.lamps.is_empty() && p.parts.is_empty() && p.anchors.is_empty(), "{}", p.id);
+            }
         }
+        assert!(raw.iter().filter(|p| !p.opt_in).count() >= 15);
         let mut asked_only = raw.clone();
         for p in &mut asked_only {
             p.opt_in = true;
