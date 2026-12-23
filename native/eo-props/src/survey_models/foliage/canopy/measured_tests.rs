@@ -22,6 +22,29 @@ fn drawn(m: &EzMesh, group: u8, canvas: bool) -> f32 {
         .sum()
 }
 
+/// The share of a level's card leaf that stands nearly edge-on to someone looking
+/// level at the tree (a card showing under a fifth of its area), over twelve directions.
+fn edge_on(m: &EzMesh) -> f32 {
+    let wood = m.user.wood_triangles as usize;
+    let cards: Vec<[V; 4]> = m.indices[wood * 3..]
+        .chunks_exact(12)
+        .map(|c| {
+            std::array::from_fn(|t| {
+                let [a, b, c] = [0, 1, 2].map(|k| m.positions[c[t * 3 + k] as usize]);
+                mul(cross(sub(b, a), sub(c, a)), 0.5)
+            })
+        })
+        .collect();
+    let area = |c: &[V; 4]| c.iter().map(|&n| dot(n, n).sqrt()).sum::<f32>();
+    let whole = 12. * cards.iter().map(area).sum::<f32>();
+    let edge = (0..12).flat_map(|k| {
+        let (s, c) = (k as f32 * std::f32::consts::PI / 6.).sin_cos();
+        let shown = move |q: &&[V; 4]| q.iter().map(|&n| dot(n, [c, 0., s]).abs()).sum::<f32>() < 0.2 * area(q);
+        cards.iter().filter(shown).map(area)
+    });
+    edge.sum::<f32>() / whole
+}
+
 fn mesh_bytes(m: &EzMesh, out: &mut Vec<u8>) {
     let n = m.positions.len() as u32;
     out.extend(n.to_le_bytes());
@@ -68,6 +91,8 @@ fn measured_leaves_keep_the_species_area_and_blade_at_every_level() -> anyhow::R
     let mut report = String::new();
     let mut bytes = [0usize; 2];
     let mut peak = [[0usize; 4]; 2];
+    // the most card leaf standing edge-on in any species' near and middle level
+    let mut edge = [0f32; 2];
     // each level's least and most held share of the area, with the switch
     let mut held = [(f32::MAX, 0f32); 5];
     let mut wrong = Vec::new();
@@ -135,6 +160,13 @@ fn measured_leaves_keep_the_species_area_and_blade_at_every_level() -> anyhow::R
                 }
                 held[l] = (held[l].0.min(share), held[l].1.max(share));
             }
+            for (l, most) in edge.iter_mut().enumerate() {
+                let e = edge_on(&levels[l]);
+                *most = most.max(e);
+                if e >= 0.2 {
+                    wrong.push(format!("{} level {l}: {e:.2} of the cards' leaf is edge-on", g.key));
+                }
+            }
             // close single leaves are the species' blade: a canvas polygon's mean length
             let m = &levels[3];
             let wood = m.user.wood_vertex_count as usize;
@@ -153,6 +185,7 @@ fn measured_leaves_keep_the_species_area_and_blade_at_every_level() -> anyhow::R
         }
     }
     println!("measured-leaves held shares, levels near mid far close bake: {held:.2?}");
+    println!("measured-leaves most card leaf edge-on, near and middle: {edge:.2?}");
     println!("measured-leaves peaks off {:?} on {:?}; geometry bytes off {} on {}", peak[0], peak[1], bytes[0], bytes[1]);
     if let Some(dir) = dump {
         std::fs::write(dir.join("table.tsv"), report)?;

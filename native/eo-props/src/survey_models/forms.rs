@@ -386,10 +386,12 @@ fn elements(mesh: &EzMesh) -> Vec<Element> {
         .map(|mut e| {
             let first = e.vertices[0];
             let uv = mesh.uvs[first];
-            // A blade (atlas tile 15) starts at its own base; a card's stem is
-            // the middle of its first row.
+            // A blade (atlas tile 15) and a folded card start at their own stem;
+            // a flat card's stem is the middle of its first row.
             e.blade = uv[0] >= 0.75 && uv[1] <= 0.25;
-            e.anchor = if e.blade || e.vertices.len() < 2 {
+            let folded = matches!(e.vertices[..], [a, b, c, _, _, _]
+                if (2. * mesh.uvs[a][0] - mesh.uvs[b][0] - mesh.uvs[c][0]).abs() < 1e-4);
+            e.anchor = if e.blade || folded || e.vertices.len() < 2 {
                 mesh.positions[first]
             } else {
                 mul(add(mesh.positions[first], mesh.positions[e.vertices[1]]), 0.5)
