@@ -3775,7 +3775,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
         eo_kit::clutter::set_level(args.facade_clutter);
         eo_kit::typology::set_detail(args.kit_detail);
     eo_street::options::set_urban_curb_edges(args.urban_curb_edges);
-        eo_render::wall_settings::set_city(scoped_settings::CITY, eo_data::geo::GeoFrame::of_city(&city.meta));
+        eo_render::wall_settings::set_city(scoped_settings::in_city, eo_data::geo::GeoFrame::of_city(&city.meta));
         kit_city_rx = Some(eo_render::kit::spawn_kit_city(city.clone(), paths.repo_root.clone(), set.palette.clone(), args.streets, street_tag));
         set.streets = street_world.clone();
         kit_set = Some(Arc::new(set));

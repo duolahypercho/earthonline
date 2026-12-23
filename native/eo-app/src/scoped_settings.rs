@@ -6,7 +6,7 @@ use anyhow::{Context, Result, anyhow, ensure};
 use eo_assets::material_live::{self, LiveRecords, Store};
 use eo_assets::material_record::Reach;
 use eo_data::geo::GeoFrame;
-use eo_data::scoped::{Layer, block_point};
+use eo_data::scoped::{Here, Layer, block_point};
 use crate::block_at::Streets;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -26,6 +26,11 @@ static PLAN: OnceLock<Option<Plan>> = OnceLock::new();
 /// Hand over the city the run has loaded, so a block is found without reading it again.
 pub(crate) fn set_city(city: &eo_data::City) {
     PLAN.get_or_init(|| Some(Plan { streets: Streets::new(&city.roads), frame: GeoFrame::of_city(&city.meta) }));
+}
+
+/// What holds everywhere in this city, for a thing's own `Here` to start from.
+pub(crate) fn in_city(_: &LiveRecords) -> Here<'static> {
+    Here { city: Some(CITY), ..Default::default() }
 }
 
 fn block(id: &str) -> Option<Vec<[f64; 2]>> {
