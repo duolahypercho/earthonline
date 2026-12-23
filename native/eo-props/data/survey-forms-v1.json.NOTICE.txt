@@ -376,10 +376,11 @@
     420
   ],
   "growth": "d4bd21cdbc1ebf91c7a0bbca89949941ae643e5c116486f641f8ab5eb2e82515",
-  "builder": "65e4d454d6855fd44dd638b2a91aa4cfa468cb72f444ea21fe49c2e26880e26e",
-  "sha256": "2ae2586976f96bb9ae526878f75193e688870c55f8360df6b3b89b6da13ba326",
+  "builder": "4268966595c78896ccc5a92fada04f02455f06bb6efa14c4c1329cb272426af9",
+  "sha256": "3c7002b64ffcbe539bb830d0113945dfc3f669d2f2e991d7cf9b61716b6c497c",
   "inventory": "f8de05d781b775e91f1e1f50819132e7cfea290b13fd32b546bb9ba49684b5e0",
   "allometry": "0d349c457acda96ce75b3f79d9b6f23970003f36d62434e732b19d461795a0fa",
+  "habits": "fb585a687bf4a3595bf6771b58a65bd5aa087ba3d2fa0160972c9b3438b01992",
   "sizes": "DataSF Street Tree List DBH (PDDL 1.0); USDA Forest Service Urban Tree Database (RDS-2016-0005, McPherson, van Doorn, Peper 2016)",
   "clearance": "City and County of San Francisco, Pruning Standards for Trees, 2006-06-27: 14 ft over curbing, 8 ft over sidewalks. https://sfpublicworks.org/sites/default/files/234-SF_Pruning_Stds_6.27approved.pdf",
   "format": "Every manifest row's shape 0 in manifest order, then further shapes by row. size is [height cm, crown width cm, lowest leaf cm, DBH mm]."

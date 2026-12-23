@@ -38,8 +38,9 @@ fn mesh_bytes(m: &EzMesh, out: &mut Vec<u8>) {
 }
 
 /// Sets the process's switches, so it runs in a private test process. With
-/// `EO_LEAVES_DUMP=<dir>` it also writes the table and three species' meshes,
-/// without and with the switch, for the CPU preview.
+/// `EO_LEAVES_DUMP=<dir>` it also writes the table and the twenty commonest
+/// species' close, near and middle meshes, without and with the switch, for the
+/// CPU preview and scripts/vegetation/measure-shade-factor.py.
 #[test]
 fn measured_leaves_keep_the_species_area_and_blade_at_every_level() -> anyhow::Result<()> {
     const CHILD: &str = "EO_TEST_MEASURED_LEAVES";
@@ -64,7 +65,6 @@ fn measured_leaves_keep_the_species_area_and_blade_at_every_level() -> anyhow::R
     let dump = std::env::var_os("EO_LEAVES_DUMP").map(std::path::PathBuf::from);
     // species rows: London plane, Indian laurel fig, Victorian box, and the rest of the twenty commonest
     let common = [0usize, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17, 18, 19, 20];
-    let shown = [0usize, 3, 7];
     let mut report = String::new();
     let mut bytes = [0usize; 2];
     let mut peak = [[0usize; 4]; 2];
@@ -104,11 +104,12 @@ fn measured_leaves_keep_the_species_area_and_blade_at_every_level() -> anyhow::R
                     levels.iter().map(|m| m.triangles()).collect::<Vec<_>>(),
                 );
             }
-            if shown.contains(&g.row) {
+            if common.contains(&g.row) {
                 if let Some(dir) = &dump {
                     let mut out = Vec::new();
-                    mesh_bytes(&levels[0], &mut out);
-                    mesh_bytes(&levels[3], &mut out);
+                    for l in [3, 0, 1] {
+                        mesh_bytes(&levels[l], &mut out);
+                    }
                     std::fs::write(dir.join(format!("{}-{on}.bin", g.row)), out)?;
                 }
             }
