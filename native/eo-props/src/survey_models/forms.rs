@@ -286,24 +286,26 @@ mod tests {
             let across = width / (2. * b.reach);
             let up = (height - base) / (b.top - COOK_FLOOR);
             stretch.push(up / across);
-            // The trunk at breast height against the list's diameter.
+            // The trunk at breast height against the list's diameter: the
+            // wood's cross-section there, about its own middle.
             let near = &b.lods[0];
             let breast = 1.37 * HEIGHT / height;
             let wood = near.user.wood_vertex_count as usize;
-            let mut widest = 0f32;
+            let mut cut = Vec::<V>::new();
             for tri in near.indices.chunks_exact(3).filter(|t| (t[0] as usize) < wood) {
                 for (i, j) in [(0, 1), (1, 2), (2, 0)] {
                     let (a, c) = (near.positions[tri[i] as usize], near.positions[tri[j] as usize]);
-                    if (a[1] - breast) * (c[1] - breast) <= 0. && (a[1] - c[1]).abs() > 1e-6 {
+                    if (a[1] - breast) * (c[1] - breast) < 0. {
                         let t = (breast - a[1]) / (c[1] - a[1]);
-                        let p: V = std::array::from_fn(|k| a[k] + (c[k] - a[k]) * t);
-                        widest = widest.max(p[0].hypot(p[2]));
+                        cut.push(std::array::from_fn(|k| a[k] + (c[k] - a[k]) * t));
                     }
                 }
             }
-            if widest > 0. {
-                // Offset from the foot includes the lean, so this is an upper bound.
-                trunk.push(widest * width / WIDTH / (dbh * 0.5));
+            if !cut.is_empty() {
+                let mid = mul(cut.iter().fold([0.; 3], |s, p| add(s, *p)), 1. / cut.len() as f32);
+                let mean = cut.iter().map(|p| (p[0] - mid[0]).hypot(p[2] - mid[2])).sum::<f32>() / cut.len() as f32;
+                // Placed at its own size the envelope's width is `width`.
+                trunk.push(mean * width / WIDTH / (dbh * 0.5));
             }
         }
         assert!(shapes.values().any(|&n| n == 4) && shapes.values().all(|&n| (1..=4).contains(&n)));
@@ -311,16 +313,20 @@ mod tests {
             v.sort_by(f32::total_cmp);
             v[((v.len() - 1) as f32 * q) as usize]
         };
-        eprintln!(
+        let report = format!(
             "{} forms of {} species; bytes per level {bytes:?}; width/height {:.2}..{:.2}; crown stretch p05 {:.2} p50 {:.2} p95 {:.2}; trunk/DBH p05 {:.2} p50 {:.2} p95 {:.2}",
             built.len(), shapes.len(),
             pct(&mut aspects, 0.), pct(&mut aspects, 1.),
             pct(&mut stretch, 0.05), pct(&mut stretch, 0.5), pct(&mut stretch, 0.95),
             pct(&mut trunk, 0.05), pct(&mut trunk, 0.5), pct(&mut trunk, 0.95),
         );
+        eprintln!("{report}");
+        if let Ok(dir) = std::env::var("EO_FORMS_DUMP") {
+            std::fs::write(format!("{dir}/../report.txt"), &report).unwrap();
+        }
         // The single old envelope gave every species one proportion.
         assert!(pct(&mut aspects, 0.95) / pct(&mut aspects, 0.05) > 1.5);
-        assert!(pct(&mut stretch, 0.05) > 1. / STRETCH && pct(&mut stretch, 0.95) < STRETCH);
+        assert!(pct(&mut stretch, 0.05) > 1. / STRETCH && pct(&mut stretch, 0.95) < STRETCH, "{report}");
     }
 
     #[test]
@@ -348,6 +354,29 @@ mod tests {
         assert_eq!(index(rows[0]), Some(0));
         assert_eq!(index(SHAPE_REF), None);
         assert_eq!(shape(rows[0], 1), None);
+    }
+
+    /// GPU bytes (32 a vertex, 4 an index) and triangles of all four levels,
+    /// for the switch off and on. A report, when EO_FORMS_DUMP asks for it.
+    #[test]
+    fn tree_forms_memory_report() {
+        let Ok(dir) = std::env::var("EO_FORMS_DUMP") else { return };
+        let ez = EzData::get().unwrap();
+        let sum = |trees: &[Growth], crowns: &[foliage::Crown]| {
+            let (mut bytes, mut triangles) = ([0usize; 4], [0usize; 4]);
+            for (tree, crown) in trees.iter().zip(crowns) {
+                for level in 0..4 {
+                    let mesh = tree.mesh_with_detail(level % 3, ez.bark, ez.bark, Some(crown), level == 3).unwrap();
+                    bytes[level] += mesh.positions.len() * 32 + mesh.indices.len() * 4;
+                    triangles[level] += mesh.triangles();
+                }
+            }
+            format!("{} models; near/mid/far/close bytes {bytes:?} triangles {triangles:?}", trees.len())
+        };
+        let trees: Vec<Growth> = serde_json::from_reader(flate2::read::GzDecoder::new(super::super::DATA)).unwrap();
+        let off = sum(&trees, &foliage::load(manifest().unwrap()).unwrap());
+        let (trees, crowns, _) = records(false).unwrap();
+        std::fs::write(format!("{dir}/../memory.txt"), format!("off: {off}\non: {}\n", sum(&trees, &crowns))).unwrap();
     }
 
     /// Writes near meshes for a preview when EO_FORMS_DUMP names a folder.

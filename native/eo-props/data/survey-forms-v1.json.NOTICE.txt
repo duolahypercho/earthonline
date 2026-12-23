@@ -376,8 +376,8 @@
     420
   ],
   "growth": "d4bd21cdbc1ebf91c7a0bbca89949941ae643e5c116486f641f8ab5eb2e82515",
-  "builder": "77366dcb113be6182e8becbda1983e31e53688a6aa4bc3d1df6671609a51cfbc",
-  "sha256": "97ba526bda35d0a0ac9a1bf732327df5b78fa62b0d151afe6057b3e3dacfb2d3",
+  "builder": "65e4d454d6855fd44dd638b2a91aa4cfa468cb72f444ea21fe49c2e26880e26e",
+  "sha256": "2ae2586976f96bb9ae526878f75193e688870c55f8360df6b3b89b6da13ba326",
   "inventory": "f8de05d781b775e91f1e1f50819132e7cfea290b13fd32b546bb9ba49684b5e0",
   "allometry": "0d349c457acda96ce75b3f79d9b6f23970003f36d62434e732b19d461795a0fa",
   "sizes": "DataSF Street Tree List DBH (PDDL 1.0); USDA Forest Service Urban Tree Database (RDS-2016-0005, McPherson, van Doorn, Peper 2016)",
