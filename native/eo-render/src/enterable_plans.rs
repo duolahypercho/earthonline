@@ -519,9 +519,14 @@ fn along_stair(
             }
         };
         let end = d * (run - STAIR_HALF_M);
-        if end > hi + 1e-6 || end < lo - 1e-6 {
-            (refused.rule, refused.wanted, refused.got) = ("exit_width", end.abs(), if d > 0.0 { hi } else { -lo });
+        let start = -d * (STAIR_HALF_M + POST_M);
+        if let Some(out) = [end, start].into_iter().find(|s| *s > hi + 1e-6 || *s < lo - 1e-6) {
+            (refused.rule, refused.wanted, refused.got) = ("exit_width", out.abs(), if out > 0.0 { hi } else { -lo });
             continue;
+        }
+        // the landing's first post stands beside it, not under it: a door below keeps its width
+        for g in guards.iter_mut().filter(|g| g.s1 - g.s0 > BALUSTER_M + 0.01 && g.w0.abs() < 1e-9) {
+            (g.w0, g.w1) = (-POST_M, 0.0);
         }
         if guards.iter().any(|g| g.s1 - g.s0 <= BALUSTER_M + 0.01) {
             // the landing's end, away from the flight
@@ -3419,6 +3424,11 @@ mod tests {
                     assert!(px > -0.02 && px < 6.42, "{px}");
                 }
             }
+            // a body (0.70 m across) can come out of a door below the landing
+            let posts = || x.guards.iter().filter(|b| b.s1 - b.s0 > BALUSTER_M + 0.01);
+            let left = posts().filter(|b| b.w0 < 0.3).map(|b| b.w1).fold(f64::NEG_INFINITY, f64::max);
+            let right = posts().filter(|b| b.w0 > 0.3).map(|b| b.w0).fold(f64::INFINITY, f64::min);
+            assert!(right - left > 0.80, "{}", right - left);
             let treads: Vec<&BasisBox> = x.steps.iter().filter(|b| b.w1 - b.w0 > 0.1).collect();
             assert!(treads[0].y1 == 10.0 && treads.windows(2).all(|t| t[0].y1 - t[1].y1 <= RISER_M + 1e-9));
             assert!(treads.last().expect("steps").y1 - 7.22 <= RISER_M + 1e-9);
