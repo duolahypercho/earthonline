@@ -14,7 +14,7 @@
   "other_program": 20,
   "accepted_unread": 29,
   "read_by_index": 0,
-  "documented_refused": 24
+  "documented_refused": 23
  },
  "by_stream": {
   "AU": 5,
@@ -112,7 +112,6 @@
   "read_by_index": [],
   "documented_refused": [
    "--area-paint",
-   "--bicycle",
    "--brake",
    "--check",
    "--frontage",
@@ -52004,19 +52003,6 @@
     "main_play_look": "accepted",
     "play": "accepted",
     "net": "accepted",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--bicycle",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "unknown",
-    "main_play_look": "unknown",
-    "play": "unknown",
-    "net": "unknown",
     "ui": "unknown"
    }
   },
