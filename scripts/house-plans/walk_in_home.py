@@ -435,7 +435,7 @@ def furnish(front):
     on_couch('sofa_cushion_a', 'cushion_loose_faded_print', -0.63, -0.04, 0.46, 9.0, -16.0)
     on_couch('sofa_cushion_b', 'cushion_loose_green', 0.57, -0.01, 0.45, -17.0, -11.0)
     put('sofa_throw', 'throw_blanket_dark_fringed', 1, 'living', sofa_x, 2.75, yaw=-88.5)
-    put('rug', 'rug_worn_bordered', 1, 'living', sofa_x - 1.25, 2.62, yaw=83.0)
+    put('rug', 'rug_worn_bordered', 1, 'living', sofa_x - 1.25, 2.62, yaw=-97.0)   # the walked side toward the hall
     put('coffee_table', 'table_low_wood', 1, 'living', sofa_x - 1.02, 2.88, yaw=83.0)
     put('table_basket', 'basket_wicker_shallow', 1, 'living', sofa_x - 1.05, 3.08, 0.533, 61.0)
     put('lamp_table', 'nightstand_painted', 1, 'living', X1 - 0.29, 1.28, yaw=-84.0)
@@ -456,7 +456,7 @@ def furnish(front):
     put('curtain_rod', 'curtain_rod_long', 1, 'living', front.bay_x, rod_y, ROD_Z)
     for id_, asset, side in (('curtain_left', 'curtain_faded_gathered', -1), ('curtain_right', 'curtain_faded_drawn', 1)):
         w, _, h = SIZES[asset]
-        x = front.bay_x + side * (rod[0] / 2 - 0.04 - w / 2)
+        x = front.bay_x + side * (rod[0] / 2 - 0.045 - w / 2)
         put(id_, asset, 1, 'living', x, rod_y, ROD_Z + rod[2] - h)
     # entry: the front door's swing takes most of it
     put('entry_basket', 'basket_wicker_shallow', 1, 'entry', X0 + 0.16, front.entry_y1 - 0.22, yaw=94.0)
