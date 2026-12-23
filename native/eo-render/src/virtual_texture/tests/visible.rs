@@ -35,36 +35,41 @@ fn visible_requests_need_room_beside_the_gbuffer() {
 #[test]
 fn visible_requests_replace_every_buffer_write_of_the_city() {
     let _switches = crate::garage_lights::SWITCHES.lock().unwrap_or_else(|e| e.into_inner());
+    let every_class = || {
+        for (class, free) in [
+            (look::CITY_GENERAL, true),
+            (look::CITY_GENERAL, false),
+            (look::CITY_STREET, true),
+            (look::CITY_STREET, false),
+            (look::CITY_LANDMARK, false),
+            (look::CITY_SPECIAL, false),
+            (look::CITY_GLASS, false),
+        ] {
+            let routed = matches!(class, look::CITY_GENERAL | look::CITY_LANDMARK);
+            let src = production_city_source(class, free, routed);
+            assert_eq!(src.matches("atomicAdd(&vt_materials").count(), 2, "class {class}");
+            let src = source(src);
+            assert!(!src.contains("atomicAdd(&vt_materials"), "class {class}");
+            check(&src, &["fs_rtg"], true);
+            // (`--city-depth-first`) The depth draw may only cover what the colour draw
+            // keeps: these are all the ways the city's shaders drop a fragment.
+            let drops: std::collections::BTreeSet<_> = src.lines().map(str::trim).filter(|l| l.contains("discard;")).collect();
+            let known = [
+                "discard;", // `park_aaa_discard`, F_ALPHA_MASK only
+                "if (pbr_record != 0u && !pbr_core(pbr_record, &s, &m)) { discard; }",
+                "if (!nanite_owns_fragment(in.object, triangle, in.clip.xy)) { discard; }",
+            ];
+            assert!(drops.iter().all(|l| known.contains(l)), "class {class}: {drops:?}");
+            assert_eq!(src.matches("                discard;").count(), src.matches("if (park_aaa_discard) {").count(), "class {class}");
+            assert_eq!(src.lines().filter(|l| l.trim() == "discard;").count(), src.matches("if (park_aaa_discard) {").count(), "class {class}");
+            let both = crate::city_solid::source(src, routed);
+            check(&both, &["fs_rtg"], true);
+        }
+    };
     p::with_mask(p::PLAY_DEFAULT_MASK | CITY | p::BIT_MATERIAL_PARALLAX, || {
         look::with_shader_features(production_city_features(), || visible::with(true, || {
-            for (class, free) in [
-                (look::CITY_GENERAL, true),
-                (look::CITY_GENERAL, false),
-                (look::CITY_STREET, true),
-                (look::CITY_STREET, false),
-                (look::CITY_LANDMARK, false),
-                (look::CITY_SPECIAL, false),
-                (look::CITY_GLASS, false),
-            ] {
-                let routed = matches!(class, look::CITY_GENERAL | look::CITY_LANDMARK);
-                let src = production_city_source(class, free, routed);
-                assert_eq!(src.matches("atomicAdd(&vt_materials").count(), 2, "class {class}");
-                let src = source(src);
-                assert!(!src.contains("atomicAdd(&vt_materials"), "class {class}");
-                check(&src, &["fs_rtg"], true);
-                // (`--city-depth-first`) The depth draw may only cover what the colour draw
-                // keeps: these are all the ways the city's shaders drop a fragment.
-                let drops: std::collections::BTreeSet<_> = src.lines().map(str::trim).filter(|l| l.contains("discard;")).collect();
-                let known = [
-                    "discard;", // `park_aaa_discard`, F_ALPHA_MASK only
-                    "if (pbr_record != 0u && !pbr_core(pbr_record, &s, &m)) { discard; }",
-                    "if (!nanite_owns_fragment(in.object, triangle, in.clip.xy)) { discard; }",
-                ];
-                assert!(drops.iter().all(|l| known.contains(l)), "class {class}: {drops:?}");
-                assert_eq!(src.matches("                discard;").count(), src.matches("if (park_aaa_discard) {").count(), "class {class}");
-                assert_eq!(src.lines().filter(|l| l.trim() == "discard;").count(), src.matches("if (park_aaa_discard) {").count(), "class {class}");
-                let both = crate::city_solid::source(src, routed);
-                check(&both, &["fs_rtg"], true);
+            for resolved in [false, true] {
+                runtime::resolved::with(resolved, every_class);
             }
         }));
     });
@@ -103,7 +108,9 @@ fn visible_requests_replace_the_writes_of_props_and_agents() {
     p::with_mask(CITY | p::BIT_TAG_MATERIALS, || {
         visible::with(true, || {
             run(false);
-            runtime::with_shared_city_test(|| run(true));
+            for resolved in [false, true] {
+                runtime::resolved::with(resolved, || runtime::with_shared_city_test(|| run(true)));
+            }
         });
     });
 }

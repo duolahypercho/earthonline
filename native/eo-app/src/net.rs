@@ -685,6 +685,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             flag if crate::kit_look_switch(flag) => {}
             s if eo_render::street_render::accepts(s) => {} // read by eo-render (street_render.rs)
             s if eo_render::virtual_texture::visible::accepts(s) => {} // read by eo-render (virtual_texture/visible.rs)
+            s if eo_render::virtual_texture::resolved::accepts(s) => {} // read by eo-render (virtual_texture/resolved.rs)
             s if eo_render::lawn_blades::depth_first::accepts(s) => {} // read by eo-render (lawn_blades/depth_first.rs)
             s if eo_render::rest_order::accepts(s) => {} // read by eo-render (rest_order.rs)
             s if eo_render::city_solid::accepts(s) => {} // read by eo-render (city_solid.rs)

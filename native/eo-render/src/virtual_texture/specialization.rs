@@ -239,7 +239,7 @@ mod tests {
             const VT_SET_COUNT:u32=4u; const CC0_MAT_LAYERS:u32=36u;
             const VT_PAGES:u32=6u; const VT_SIDE:f32=4096.; const VT_TILE:u32=128u;
             const VT_FINE:u32=0u; const VT_TAIL:u32=0u; const VT_LAST:u32=5u;
-            const VT_EXTRA_LEVEL:bool=false; const VT_MIP_START:u32=2500u;
+            const VT_EXTRA_LEVEL:bool=false; const VT_MIP_START:u32=2500u; const VT_RESOLVED:bool=false;
             const VT_GRID:u32=25u; const VT_PITCH:u32=160u; const VT_GUTTER:u32=16u;
             {prefix}
             @vertex fn vs()->@builtin(position) vec4f {{return vec4f(0.);}}

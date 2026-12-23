@@ -12,6 +12,7 @@ use std::{
     time::Instant,
 };
 
+pub mod resolved;
 pub(crate) mod specialization;
 pub(crate) mod split;
 pub mod visible;
@@ -470,6 +471,7 @@ pub(crate) fn shader() -> String {
     let count = active.count();
     let sets = active.sets();
     let extra = active.extra_level;
+    let resolved = resolved::on();
     let mut source = format!(
         "
 const VT_COUNT: u32 = {count}u;
@@ -485,6 +487,7 @@ const VT_EXTRA_LEVEL: bool = {extra};
 const VT_MIP_START: u32 = {MIP_START}u;
 const VT_TAIL: u32 = {}u;
 const VT_LAST: u32 = {}u;
+const VT_RESOLVED: bool = {resolved};
 ",
         vt::PAGES,
         vt::FINE,
@@ -499,6 +502,8 @@ const VT_LAST: u32 = {}u;
     // A stale disk override could compile yet index slice 4 for page 2500.
     assert!(!extra || lookup.contains("const VT_ATLAS_VERSION: u32 = 2u;"),
         "expanded VT needs matching physical mip atlas shaders");
+    // And one that knows only slots would read the words as slots.
+    assert!(!resolved || lookup.contains("if (VT_RESOLVED) {"), "resolved page table needs matching shaders");
     source.push_str(lookup);
     source
 }
@@ -1023,6 +1028,8 @@ struct Stream {
     feedback: Feedback<(u64, u64)>,
     window: Option<visible::Window>,
     cache: Residency,
+    /// (`--vt-resolved-table`) the words the shader reads instead of the slots.
+    resolved: Option<resolved::Published>,
     keys: Vec<Key>,
     pageable: Vec<bool>,
     fallback: Vec<bool>,
@@ -1048,6 +1055,7 @@ impl Gpu {
                 feedback: Feedback::new(device, layout.feedback()),
                 window: visible::on().then(|| visible::Window::new(layout.feedback() as usize / 4)),
                 cache,
+                resolved: resolved::on().then(Default::default),
                 keys: vec![[0; 32]; layout.sets()],
                 pageable: vec![false; layout.sets()],
                 fallback: vec![false; layout.sets()],
@@ -1417,7 +1425,11 @@ impl Stream {
         if count > 0 {
             // Queue writes are ordered after previous submissions. Publish
             // all removals and replacements together, after all three maps.
-            q.write_buffer(table, layout.feedback(), bytemuck::cast_slice(&cache.table));
+            let words = match &mut self.resolved {
+                Some(published) => published.update(layout, &cache.table),
+                None => &cache.table,
+            };
+            q.write_buffer(table, layout.feedback(), bytemuck::cast_slice(words));
             bytes = table_bytes + count as u64 * vt::PAGE_BYTES as u64;
         }
         if let Some(worker) = &self.reader {
