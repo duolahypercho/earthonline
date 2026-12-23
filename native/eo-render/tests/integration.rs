@@ -85,6 +85,7 @@ mod shop_fronts;
 mod shop_lights;
 mod shop_lights_gpu;
 mod shop_rooms;
+mod shopfront_door;
 mod signal_models;
 mod signal_poles;
 mod signal_poles_round3;
