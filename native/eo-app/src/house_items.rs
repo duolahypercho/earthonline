@@ -237,7 +237,7 @@ impl HouseItems {
         let unsplit: BTreeSet<&str> = plans
             .iter()
             .flat_map(|plan| {
-                plan.parts.iter().filter(|s| plan.placements.iter().any(|p| Some(&p.id) == s.placement.as_ref() && asset_id(&p.asset) == Some(asset)))
+                plan.parts.iter().filter(move |s| plan.placements.iter().any(|p| Some(&p.id) == s.placement.as_ref() && asset_id(&p.asset) == Some(asset)))
             })
             .flat_map(|s| &s.nodes)
             .filter(|n| !nodes.contains(n))
