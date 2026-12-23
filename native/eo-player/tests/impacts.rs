@@ -241,3 +241,39 @@ fn reading_the_contacts_is_cheap() {
     let more = report("against a wall", &mut world, &mut player);
     assert!(more < 100.0, "{more} us");
 }
+
+/// Any body can be watched, whatever it is made of: here a 5 t hull of two parts, with no car
+/// in the world.
+#[test]
+fn a_body_that_is_no_car_is_heard_when_it_is_watched() {
+    let _turn = on();
+    for watched in [true, false] {
+        let mut world = CollisionWorld::new(Arc::new(Flat), Arc::new(BuildingSet::empty()), 1);
+        world.load_blocking(DVec3::ZERO, 100.0);
+        let mut player = Player::new(DVec3::new(30.0, 0.0, 0.0), 0.0);
+        wall(&mut world, [10.0, 3.0, 0.5], [0.0, 3.0, 12.0], 0.0);
+        let hull = world.physics.insert_body(RigidBodyBuilder::dynamic().translation(Vector::new(0.0, 1.5, 0.0)).gravity_scale(0.0).linvel(Vector::Z * 4.0));
+        let groups = InteractionGroups::new(layer::BOAT_HULL, Group::ALL, InteractionTestMode::And);
+        for x in [-1.0, 1.0] {
+            let part = ColliderBuilder::cuboid(1.0, 0.5, 3.0).translation(Vector::X * x).mass(2_500.0).collision_groups(groups);
+            world.physics.insert_collider(part, Some(hull));
+        }
+        let mut impacts = Impacts::default();
+        let mut hits: Vec<Impact> = vec![];
+        for _ in 0..240 {
+            if watched {
+                impacts.watch(hull);
+            }
+            frame(&mut impacts, &mut player, &mut world, FIXED_STEP_S);
+            hits.extend(impacts.hits());
+        }
+        let after = f64::from(world.physics.bodies[hull].linvel().z);
+        println!("watched {watched}: {hits:?}, left at {after:.2} m/s");
+        assert_eq!(hits.len(), usize::from(watched));
+        if let [hit] = hits[..] {
+            assert!(hit.body == hull && (hit.closing_mps - 4.0).abs() < 0.05);
+            let lost = 5_000.0 * (4.0 - after);
+            assert!((hit.impulse_ns / lost - 1.0).abs() < 0.05, "{} against {lost}", hit.impulse_ns);
+        }
+    }
+}

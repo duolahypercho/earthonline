@@ -1703,6 +1703,10 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--car-tyre-slip" | "--no-car-tyre-slip" => eo_player::vehicle::settings::set_tyre_slip(s == "--car-tyre-slip"),
             // (`--crash-drive`; off in the play look too) a crash changes how the car drives (main.rs)
             "--crash-drive" | "--no-crash-drive" => eo_player::vehicle::settings::set_crash_drive(s == "--crash-drive"),
+            // (`--crash-sound`; off in the play look too) what the cars strike and scrape is heard (main.rs)
+            "--crash-sound" | "--no-crash-sound" => eo_player::impacts::set_crash_sound(s == "--crash-sound"),
+            // (`--solid-traffic`; off in the play look too) trains, cyclists and yard fences a car can hit (main.rs)
+            "--solid-traffic" | "--no-solid-traffic" => eo_player::moving_solids::set_solid_traffic(s == "--solid-traffic"),
             // (`--car-wear`; off in the play look too) the fleet bodies' baked masks (main.rs)
             "--car-wear" | "--no-car-wear" => eo_render::car_wear::set_car_wear(s == "--car-wear"),
             // (`--car-live-look`; off in the play look too) the cars' look constants editable live (main.rs)
@@ -2615,6 +2619,9 @@ fn collision_world_in_region(
     if eo_player::solids::prop_colliders() {
         crate::solids::want_props();
         solids.push(Arc::new(crate::solids::prop_slot().clone()));
+    }
+    if eo_player::moving_solids::solid_traffic() {
+        solids.push(Arc::new(crate::yards::fence_slot().clone()));
     }
     let ground = crate::ocean_habitat::swim_ground(world, ground);
     let mut collision = CollisionWorld::new(ground, Arc::new(buildings.with_decks(decks).with_solids(solids)), threads);
@@ -4477,6 +4484,10 @@ mod window {
         cw: CollisionWorld,
         traffic_bodies: eo_player::traffic::TrafficBodies,
         people_bodies: eo_player::people_contact::PeopleBodies,
+        /// (`--crash-sound`) what the cars struck and scraped in the frame.
+        impacts: eo_player::impacts::Impacts,
+        /// (`--solid-traffic`) the trains and cyclists near the player as bodies.
+        moving_solids: eo_player::moving_solids::MovingSolids,
         door: Option<crate::house::Door>,
         /// (`--enterable-houses`) the kit houses opened round the player and their front doors.
         kit_doors: Option<crate::kit_doors::KitDoors>,
@@ -4726,6 +4737,8 @@ mod window {
             cw,
             traffic_bodies: Default::default(),
             people_bodies: Default::default(),
+            impacts: Default::default(),
+            moving_solids: Default::default(),
             door,
             kit_doors,
             house_interact,
@@ -5835,6 +5848,8 @@ mod window {
                 if let Some(g) = &mut self.gfx {
                     g.agents.fit_player_vehicles(&mut g.visual, &mut self.player, &mut self.cw);
                     g.agents.sync_local_bodies(&mut self.traffic_bodies, &mut self.people_bodies, &self.player, &mut self.cw, self.contact_physics, self.pedestrian_physics, self.dog_physics, Some(&g.props));
+                    let near = self.player.position(&self.cw);
+                    g.agents.sync_moving_solids(&mut self.moving_solids, &mut self.cw, near, dt);
                     // Keep normal vehicle, bicycle and boat interaction ahead of a new handoff.
                     if self.car_theft
                         && self.player.lift.is_none()
@@ -5869,13 +5884,19 @@ mod window {
                 if self.start_boat.is_none() && !bench_step.controls_locked && !self.clipper_kiosk_open {
                     #[cfg(unix)]
                     let before_advance = self.player.ticks;
-                    if self.args.vehicle_entry && let Some(g) = &self.gfx {
-                        self.car_access.advance_all(&mut self.player, &mut self.cw, g.agents.lib.as_deref(), &g.visual, input, dt);
-                    } else if self.car_door_animation {
-                        let library = self.gfx.as_ref().and_then(|g| g.agents.lib.as_deref());
-                        self.car_access.advance(&mut self.player, &mut self.cw, library, input, dt);
-                    } else {
-                        self.player.advance(&mut self.cw, &input, dt);
+                    // (one call with the whole frame, unless `--crash-sound` reads the contacts)
+                    self.impacts.advance(&mut self.player, &mut self.cw, input, dt, |player, cw, input, dt| {
+                        if self.args.vehicle_entry && let Some(g) = &self.gfx {
+                            self.car_access.advance_all(player, cw, g.agents.lib.as_deref(), &g.visual, input, dt);
+                        } else if self.car_door_animation {
+                            let library = self.gfx.as_ref().and_then(|g| g.agents.lib.as_deref());
+                            self.car_access.advance(player, cw, library, input, dt);
+                        } else {
+                            player.advance(cw, &input, dt);
+                        }
+                    });
+                    if let Some(g) = &mut self.gfx {
+                        g.audio.note_impacts(&self.impacts);
                     }
                     // Each completed player fixed step calls world.step_physics before
                     // incrementing ticks. Freeze only this frame's advance interval.
@@ -5885,6 +5906,7 @@ mod window {
             }
             if let Some(g) = &mut self.gfx {
                 g.agents.publish_physical_poses(&self.cw, self.player.step_alpha());
+                g.agents.publish_cyclists(&self.moving_solids, &self.cw);
                 if self.cw.damage.measuring() {
                     g.agents.publish_damage(&self.cw.damage.book); // (`--car-damage`) the record beside the cars
                 }

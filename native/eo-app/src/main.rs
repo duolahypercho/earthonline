@@ -1622,6 +1622,12 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             // `--car-damage`) a hard crash takes power and bends the front end, and a wrecked
             // traffic car stays in the road with its hazards on (eo-player vehicle/wreck.rs).
             "--crash-drive" | "--no-crash-drive" => eo_player::vehicle::settings::set_crash_drive(s == "--crash-drive"),
+            // (`--crash-sound`; off by default, in every tier and the play look) what the cars
+            // strike and scrape is heard (eo-player impacts.rs, eo-audio crash.rs)
+            "--crash-sound" | "--no-crash-sound" => eo_player::impacts::set_crash_sound(s == "--crash-sound"),
+            // (`--solid-traffic`; off by default, in every tier and the play look) trains,
+            // cyclists and yard fences a car can hit (eo-player moving_solids.rs)
+            "--solid-traffic" | "--no-solid-traffic" => eo_player::moving_solids::set_solid_traffic(s == "--solid-traffic"),
             // (`--car-wear`; off by default, in every tier and the play look) the fleet bodies'
             // baked masks in the car shader, their occlusion on the near cars (eo-render car_wear.rs)
             "--car-wear" | "--no-car-wear" => eo_render::car_wear::set_car_wear(s == "--car-wear"),
@@ -2213,6 +2219,8 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --car-damage         Each car's crash record: hits over the 49 CFR 581 bumper speeds and their dents, kept by the authoritative side and sent to every player; nothing drawn yet (opt-in; --no-car-damage: nothing measured)\n\
     --car-body-shape     Cars collide as their lower body and cabin, measured on the drawn body: nothing solid over a bonnet or a pickup's bed (opt-in, local play; with --car-materials; --no-car-body-shape: a box to the roof, as before)\n\
     --crash-drive        A hard crash takes engine power and bends the front end, and a wrecked traffic car stays in the road with its hazards on (opt-in, local play; with --car-damage; --no-crash-drive: a crash changes nothing in the driving, as before)\n\
+    --crash-sound        The cars' crashes and scrapes, made from the blow itself, and tyres that squeal by their own slip (opt-in, local play; --no-crash-sound: a crash is silent, as before)\n\
+    --solid-traffic      Trains, cyclists and yard fences a car can hit (opt-in, local play; --no-solid-traffic: cars pass through them, as before)\n\
     --car-tyre-slip      Tyres past their grip: less for a loaded or sliding tyre, brakes that can lock a wheel and power that can spin one where the car has no ABS or traction control (opt-in; --no-car-tyre-slip: every wheel stays at its peak, as before)\n\
     --car-wear           The fleet bodies' baked masks in the car shader: their occlusion on the near cars, faded out over the finest level's range (opt-in; needs the masks fetched; --no-car-wear: as before)\n\
     --car-decals         The cars' stickers in the car shader: plate registration stickers, old SF permits, toll tags, clean-air decals, bumper stickers, taxi and van liveries (opt-in; needs the sticker atlas fetched; --no-car-decals: as before)\n\

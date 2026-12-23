@@ -1,8 +1,8 @@
-//! What the cars struck in this frame, for a sound (`--crash-sound`).
+//! What the moving bodies struck in this frame, for a sound (`--crash-sound`).
 //!
-//! After each physics step the solver's contacts of the watched cars (the player's own and
-//! the traffic promoted to driven bodies, `traffic_contact.rs`) are read the way `damage.rs`
-//! reads them: the normal impulse from Rapier, the closing and slide speeds from the two
+//! After each physics step the solver's contacts of the watched bodies (the player's own cars,
+//! the traffic promoted to driven bodies, `traffic_contact.rs`, and any other body named with
+//! [`Impacts::watch`]: a boat, a train, a bicycle) are read the way `damage.rs` reads them: the normal impulse from Rapier, the closing and slide speeds from the two
 //! bodies' velocities before the step. Two short lists come out:
 //!
 //! - `hits`: a strike, once. Its impulse is gathered over the few steps the blow takes, so a
@@ -10,7 +10,7 @@
 //! - `scrapes`: a contact that goes on sliding, with its press and its speed, every frame it
 //!   lasts.
 //!
-//! A car pressing on something or standing on the ground gives neither. Nothing here changes
+//! A body pressing on something or standing on the ground gives neither. Nothing here changes
 //! the world: with the switch off `advance` only runs the caller's own step once.
 
 use crate::damage::{CARRY_COS, PRESS_SPEED_MPS, is_fixed_world};
@@ -57,7 +57,7 @@ pub const SLIDE_SPEED_MPS: f64 = 0.5;
 /// wall, touching on some steps and not on others. Estimate.
 const SKIP_STEPS: u64 = 6;
 
-/// What a car struck.
+/// What a watched body struck.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Struck {
     /// Another car, a train or a boat's hull.
@@ -77,14 +77,15 @@ pub enum Struck {
 pub struct Impact {
     /// The pair's number: the scrape that follows carries the same one.
     pub id: u32,
-    pub car: RigidBodyHandle,
+    /// The watched body.
+    pub body: RigidBodyHandle,
     pub struck: Struck,
     pub pos: DVec3,
-    /// Out of what was struck, into the car.
+    /// Out of what was struck, into the body.
     pub normal: DVec3,
     /// The contact's own speed over the ground, for the listener's Doppler.
     pub vel: DVec3,
-    /// The push along `normal`, N s: the momentum the car lost to it.
+    /// The push along `normal`, N s: the momentum the body lost to it.
     pub impulse_ns: f64,
     pub closing_mps: f64,
     pub slide_mps: f64,
@@ -94,7 +95,8 @@ pub struct Impact {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Scrape {
     pub id: u32,
-    pub car: RigidBodyHandle,
+    /// The watched body.
+    pub body: RigidBodyHandle,
     pub struck: Struck,
     pub pos: DVec3,
     pub vel: DVec3,
@@ -106,7 +108,6 @@ pub struct Scrape {
 #[derive(Clone, Copy)]
 struct Watched {
     body: RigidBodyHandle,
-    collider: ColliderHandle,
     linvel: Vector,
     angvel: Vector,
     com: Vector,
@@ -128,12 +129,12 @@ enum Other {
 /// One pair's contact in one step.
 #[derive(Clone, Copy)]
 struct Contact {
-    car: RigidBodyHandle,
+    body: RigidBodyHandle,
     other: Other,
     struck: Struck,
     at: Vector,
     vel: Vector,
-    /// Summed pushes on the car, N s.
+    /// Summed pushes on the body, N s.
     push: Vector,
     /// Of a loose body nobody watched, 1/kg: `closing` is first taken with its speed after the
     /// step, and the blow's share is put back once all its colliders are read.
@@ -144,7 +145,7 @@ struct Contact {
 
 struct Touch {
     id: u32,
-    car: RigidBodyHandle,
+    body: RigidBodyHandle,
     other: Other,
     seen: u64,
     hit: Option<(u64, f64)>,
@@ -156,6 +157,7 @@ struct Touch {
 pub struct Impacts {
     step: u64,
     next: u32,
+    also: Vec<RigidBodyHandle>,
     before: Vec<Watched>,
     contacts: Vec<Contact>,
     touches: Vec<Touch>,
@@ -174,9 +176,14 @@ impl Impacts {
         &self.scrapes
     }
 
+    /// Watch this body too in the next `advance`, beside the cars.
+    pub fn watch(&mut self, body: RigidBodyHandle) {
+        self.also.push(body);
+    }
+
     /// Run a frame's physics through `run` (the play loop's own call to `Player::advance`),
-    /// reading the contacts after every fixed step of it. With `--crash-sound` off, or no car
-    /// to watch, `run` gets the whole frame at once, as without this.
+    /// reading the contacts after every fixed step of it. With `--crash-sound` off, or
+    /// nothing to watch, `run` gets the whole frame at once, as without this.
     ///
     /// On, the frame goes in pieces of one fixed step, since Rapier keeps only the last step's
     /// contacts. A tap goes with the first piece: when a frame has a step at all, that is
@@ -190,7 +197,8 @@ impl Impacts {
         mut run: impl FnMut(&mut Player, &mut CollisionWorld, StepInput, f64),
     ) {
         self.hits.clear();
-        if !crash_sound() || (player.vehicles.is_empty() && world.contact_traffic.is_empty()) {
+        if !crash_sound() || (player.vehicles.is_empty() && world.contact_traffic.is_empty() && self.also.is_empty()) {
+            self.also.clear();
             self.scrapes.clear();
             self.touches.clear();
             return run(player, world, input, dt);
@@ -217,14 +225,18 @@ impl Impacts {
             // held, not tapped, while swimming
             piece.jump = input.jump && player.is_swimming(world);
         }
+        self.also.clear();
     }
 
-    /// The watched cars as a step finds them.
+    /// The watched bodies as a step finds them.
     fn before(&mut self, world: &CollisionWorld, vehicles: &[Vehicle]) {
         self.before.clear();
-        for car in vehicles.iter().chain(world.contact_traffic.cars().map(|(_, car, _)| car)) {
-            let Some(b) = world.physics.bodies.get(car.body).filter(|b| b.is_enabled()) else { continue };
-            self.before.push(Watched { body: car.body, collider: car.collider, linvel: b.linvel(), angvel: b.angvel(), com: b.center_of_mass() });
+        let cars = vehicles.iter().chain(world.contact_traffic.cars().map(|(_, car, _)| car)).map(|car| car.body);
+        for body in cars.chain(self.also.iter().copied()) {
+            let Some(b) = world.physics.bodies.get(body).filter(|b| b.is_enabled()) else { continue };
+            if self.before.iter().all(|w| w.body != body) {
+                self.before.push(Watched { body, linvel: b.linvel(), angvel: b.angvel(), com: b.center_of_mass() });
+            }
         }
     }
 
@@ -251,36 +263,37 @@ impl Impacts {
         self.touches.retain(|t| step - t.seen <= PART_STEPS);
     }
 
-    /// The step's contacts of every watched car, one entry per pair.
+    /// The step's contacts of every watched body, one entry per pair.
     fn read(&mut self, physics: &PhysicsWorld) {
-        for (i, car) in self.before.iter().enumerate() {
-            for pair in physics.narrow_phase.contact_pairs_with(car.collider) {
+        for (i, body) in self.before.iter().enumerate() {
+            let own = physics.bodies.get(body.body).map_or(&[][..], |b| b.colliders());
+            for (part, pair) in own.iter().flat_map(|&c| physics.narrow_phase.contact_pairs_with(c).map(move |pair| (c, pair))) {
                 if !pair.has_any_active_contact() {
                     continue;
                 }
-                let first = pair.collider1 == car.collider;
+                let first = pair.collider1 == part;
                 let handle = if first { pair.collider2 } else { pair.collider1 };
                 // a collider removed since the step keeps its pair until the next one
                 let (Some(c1), Some(other)) = (physics.colliders.get(pair.collider1), physics.colliders.get(handle)) else { continue };
                 let fixed = is_fixed_world(physics, other);
                 let mate = other.parent().and_then(|h| self.before.iter().position(|w| w.body == h));
-                // two watched cars are one pair
+                // two watched bodies are one pair
                 if mate.is_some_and(|m| m <= i) {
                     continue;
                 }
                 let (mut push, mut at, mut weight) = (Vector::ZERO, Vector::ZERO, 0.0_f32);
                 for manifold in pair.solver_manifolds() {
                     // Rapier pushes the first collider along -normal
-                    let on_car = if first { -manifold.data.normal } else { manifold.data.normal };
+                    let on_body = if first { -manifold.data.normal } else { manifold.data.normal };
                     // the ground carrying the body is not a strike
-                    if fixed && f64::from(on_car.y.abs()) > CARRY_COS {
+                    if fixed && f64::from(on_body.y.abs()) > CARRY_COS {
                         continue;
                     }
                     for p in &manifold.points {
                         let j = p.data.impulse;
                         if j > 0.0 {
                             at += (*c1.position() * manifold.subshape_pos1().map_or(p.local_p1, |part| *part * p.local_p1)) * j;
-                            push += on_car * j;
+                            push += on_body * j;
                             weight += j;
                         }
                     }
@@ -292,11 +305,11 @@ impl Impacts {
                     (None, Some(b)) => (b.velocity_at_point(at), if b.is_dynamic() { b.mass_properties().local_mprops.inv_mass } else { 0.0 }),
                     (None, None) => (Vector::ZERO, 0.0),
                 };
-                let ours = car.velocity_at(at);
+                let ours = body.velocity_at(at);
                 let relative = ours - theirs;
                 let closing = -relative.dot(normal);
                 let contact = Contact {
-                    car: car.body,
+                    body: body.body,
                     other: match other.parent() {
                         Some(h) if !fixed => Other::Body(h),
                         _ => Other::World,
@@ -309,7 +322,7 @@ impl Impacts {
                     closing: closing.into(),
                     slide: (relative + normal * closing).length().into(),
                 };
-                match self.contacts.iter_mut().find(|c| c.car == contact.car && c.other == contact.other) {
+                match self.contacts.iter_mut().find(|c| c.body == contact.body && c.other == contact.other) {
                     // several colliders of one thing at once: the hardest speaks for them
                     Some(c) => {
                         let push = c.push + contact.push;
@@ -329,11 +342,11 @@ impl Impacts {
 
     fn touch(&mut self, c: Contact) {
         let step = self.step;
-        let i = match self.touches.iter().position(|t| t.car == c.car && t.other == c.other) {
+        let i = match self.touches.iter().position(|t| t.body == c.body && t.other == c.other) {
             Some(i) => i,
             None => {
                 self.next = self.next.wrapping_add(1);
-                self.touches.push(Touch { id: self.next, car: c.car, other: c.other, seen: step, hit: None, gather: None, scrape: None });
+                self.touches.push(Touch { id: self.next, body: c.body, other: c.other, seen: step, hit: None, gather: None, scrape: None });
                 self.touches.len() - 1
             }
         };
@@ -352,12 +365,12 @@ impl Impacts {
             }
         } else if strikes {
             t.hit = Some((step, c.closing));
-            let hit = Impact { id: t.id, car: c.car, struck: c.struck, pos, normal: DVec3::ZERO, vel, impulse_ns: 0.0, closing_mps: c.closing, slide_mps: c.slide };
+            let hit = Impact { id: t.id, body: c.body, struck: c.struck, pos, normal: DVec3::ZERO, vel, impulse_ns: 0.0, closing_mps: c.closing, slide_mps: c.slide };
             t.gather = Some((hit, c.push, 1));
         }
         t.scrape = (c.slide >= SLIDE_SPEED_MPS).then(|| Scrape {
             id: t.id,
-            car: c.car,
+            body: c.body,
             struck: c.struck,
             pos,
             vel,

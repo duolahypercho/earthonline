@@ -51,8 +51,9 @@ const KNOCK_S: f32 = 0.007;
 const LOSS: f32 = 0.012;
 /// The shell's own: seats, trim and tyres damp it. Estimate.
 const SHELL_LOSS: f32 = 0.10;
-/// Under this level (about -54 dB) a voice is not worth starting.
-const FAINT: f32 = 0.002;
+/// Under this level (about -48 dB) a voice is not worth starting: the street's own bed covers
+/// it. Estimate.
+const FAINT: f32 = 0.004;
 
 /// What was struck, as far as it sounds different.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -313,6 +314,11 @@ impl Mode {
         Self { b1: 2.0 * r * w.cos(), b2: r * r, gain: gain * w.sin(), y1: 0.0, y2: 0.0 }
     }
 
+    /// Scaled so that noise of level 1 keeps it at level 1, whatever its pitch and loss.
+    fn driven(hz: f32, loss: f32, gain: f32, rate: f32) -> Self {
+        Self::new(hz, loss, gain * (4.0 * PI * hz * loss / rate).sqrt(), rate)
+    }
+
     #[inline]
     fn tick(&mut self, x: f32) -> f32 {
         let y = self.gain * x + self.b1 * self.y1 - self.b2 * self.y2;
@@ -341,13 +347,13 @@ pub(crate) struct Voice {
     grit: [f32; 4],
 }
 
-/// Outputs calibrated so that the full blow peaks near 0.8 and the full scrape sounds at the
-/// bank's loop loudness (-24 LUFS), before gain.
+/// Set so that the full blow peaks just under the limiter (0.9) and the full scrape has a level
+/// of about -24 dBFS, the bank's loop loudness (tests/crash.rs prints both).
 const SHELL_OUT: f32 = 0.30;
-const PANEL_OUT: f32 = 0.55;
-const CRUNCH_OUT: f32 = 0.50;
-const GLASS_OUT: f32 = 0.16;
-const SCRAPE_OUT: f32 = 0.42;
+const PANEL_OUT: f32 = 0.22;
+const CRUNCH_OUT: f32 = 0.30;
+const GLASS_OUT: f32 = 0.11;
+const SCRAPE_OUT: f32 = 0.20;
 
 impl Voice {
     pub(crate) fn crash(owner: u32, blow: Blow, rate: f32) -> Self {
@@ -361,15 +367,15 @@ impl Voice {
             Struck::Hard => 1.0,
             Struck::Soft => 0.2,
         };
-        let shell = SHELL_HZ.map(|hz| Mode::new(near(hz), SHELL_LOSS, 1.0, rate));
-        let panels = PANEL_HZ.map(|hz| Mode::new(near(hz), LOSS, metal * reach(hz), rate));
+        let shell = SHELL_HZ.map(|hz| Mode::driven(near(hz), SHELL_LOSS, 1.0, rate));
+        let panels = PANEL_HZ.map(|hz| Mode::driven(near(hz), LOSS, metal * reach(hz), rate));
         // thick and short: a shard rings for some milliseconds
         let glass = GLASS_HZ.map(|hz| Mode::new(near(hz), 0.01, 1.0, rate));
         Self { owner, blow: Some(blow), shell, panels, glass, rng, t: 0, end: (blow.lasts_s() * rate) as u32, edge_a: one_pole_coeff(edge, rate), ..Self::default() }
     }
 
     pub(crate) fn scrape(owner: u32, seed: u32, rate: f32) -> Self {
-        let panels = PANEL_HZ.map(|hz| Mode::new(hz, LOSS, 1.0, rate));
+        let panels = PANEL_HZ.map(|hz| Mode::driven(hz, LOSS, 1.0, rate));
         Self { owner, panels, rng: seed | 1, end: u32::MAX, ..Self::default() }
     }
 
@@ -401,7 +407,7 @@ impl Voice {
             // the buckles: noise with sharp cracks in it
             let u = xorshift_f32(&mut self.rng);
             let crack = xorshift_f32(&mut self.rng);
-            let crack = if crack.abs() > 0.985 { crack.signum() * 6.0 } else { 0.0 };
+            let crack = if crack.abs() > 0.985 { crack.signum() * 5.0 } else { 0.0 };
             let noise = (0.35 * u + crack) * fold;
             for lp in 0..2 {
                 let input = if lp == 0 { noise } else { self.lp[0] };
@@ -455,7 +461,7 @@ impl Voice {
             };
             let grain = 0.8 * band(0, a1, a2, a3, k) + 0.35 * band(2, b1, b2, b3, l);
             // the panel under it hums along
-            let panel: f32 = self.panels.iter_mut().take(6).map(|m| m.tick(0.05 * grain)).sum();
+            let panel: f32 = self.panels.iter_mut().map(|m| m.tick(0.15 * grain)).sum();
             *x = level * (grain + panel);
         }
     }
