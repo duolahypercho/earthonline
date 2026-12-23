@@ -24,9 +24,10 @@
 //! through the keys on a Catmull-Rom spline (uniform in key index, timed by
 //! `t`), so the camera's speed is continuous through each key.
 //! `near` is the near plane (m), for a camera indoors. With `"walker": true`
-//! the eye is a person's on foot: walk-in houses open round them and the front
+//! the eye is a person's on foot (or the eye's height in metres, 1.7 without one): walk-in houses open round them and the front
 //! door swings as they reach it, as in play. `"moves": [{"at_s": 40.8, "part":
-//! "back_door", "open": true}]` then opens or shuts the nearest part of that id.
+//! "back_door", "open": true}]` then opens or shuts the nearest part of that id;
+//! a move of `front_door` makes that door wait for its times.
 //! With `"train_car":{"line":"BART","direction":0,"car":0}`, both vectors
 //! are metres from that car's centre at rail height, +X to the right when
 //! looking toward its nose (+Z), +Y up. Cars count from the front at zero.
@@ -89,7 +90,7 @@ struct Clip {
     /// (`near`) The near plane (m).
     near: Option<f32>,
     /// (`walker`) The eye is a person's on foot, and what their hand opens or shuts on the way.
-    walker: bool,
+    walker: Option<f64>,
     moves: Vec<PartMove>,
 }
 
@@ -100,6 +101,10 @@ struct PartMove {
     #[serde(default = "yes")]
     open: bool,
 }
+
+/// A move of this name is the walk-in house's own front door: named once, it waits for its
+/// times instead of swinging as it is reached.
+const FRONT_DOOR: &str = "front_door";
 
 fn yes() -> bool {
     true
@@ -121,29 +126,36 @@ struct Walker {
     doors: crate::kit_doors::KitDoors,
     hands: Option<crate::house_interact::HouseInteraction>,
     next: usize,
+    eye_m: f64,
 }
 
 impl Walker {
-    fn new(world: &crate::World, feet: DVec3) -> Self {
+    fn new(world: &crate::World, eye: DVec3, eye_m: f64) -> Self {
         let empty = std::sync::Arc::new(eo_player::BuildingSet::empty());
         let mut doors = crate::kit_doors::KitDoors::default();
         doors.items = world.house_items.clone();
         Self {
             cw: eo_player::CollisionWorld::new(std::sync::Arc::new(NoGround), empty, 1),
-            player: eo_player::Player::new(feet, 0.0),
+            player: eo_player::Player::new(eye - DVec3::Y * eye_m, 0.0),
             doors,
             hands: crate::house_interact::for_world(world.stucco_house_dynamic.clone()),
             next: 0,
+            eye_m,
         }
     }
 
     /// One frame before the models' pump: the feet under the eye, the doors round them.
     fn before(&mut self, io: &mut Io, cam: &Camera, t: f64, moves: &[PartMove]) {
-        let feet = cam.eye.as_dvec3() - DVec3::Y * f64::from(crate::bench::EYE_HEIGHT_M);
+        let feet = cam.eye.as_dvec3() - DVec3::Y * self.eye_m;
         self.player.character.teleport_feet(feet);
+        if moves.iter().any(|m| m.part == FRONT_DOOR) {
+            for e in self.doors.open_entries() {
+                self.doors.set_manual_only(e.building, true);
+            }
+        }
         while let Some(m) = moves.get(self.next).filter(|m| m.at_s <= t) {
             self.next += 1;
-            if !self.hands.as_mut().is_some_and(|h| h.ask(feet, &m.part, m.open)) {
+            if !self.hands.as_mut().is_some_and(|h| h.ask(feet, &m.part, m.open)) && !(m.part == FRONT_DOOR && self.front_door(feet, m.open)) {
                 eprintln!("clip: no part '{}' near the camera at {t:.1} s", m.part);
             }
         }
@@ -153,6 +165,14 @@ impl Walker {
         }
         crate::house_items::before_pump(io.models.items.as_mut(), self.hands.as_ref(), feet, cam.forward(), true);
         io.models.set_open_doors(self.hands.as_ref(), Some(&self.doors));
+    }
+
+    /// Opens or shuts the front door nearest `feet`. False: no open house here.
+    fn front_door(&mut self, feet: DVec3, open: bool) -> bool {
+        let far = |e: &eo_render::enterable::KitEntry| crate::kit_doors::door_distance(e, feet);
+        let Some(e) = self.doors.open_entries().into_iter().min_by(|a, b| far(a).total_cmp(&far(b))) else { return false };
+        self.doors.set_front_door_open(e.building, open);
+        true
     }
 
     fn after(&mut self, io: &mut Io) {
@@ -317,9 +337,13 @@ fn parse(v: Value) -> Result<Vec<Clip>> {
             Some(_) => bail!("clip {name}: anchor must be conservatory_wing, conservatory_dome, rustic_bridge, or north_bank"),
         };
         let near = shots::near_m(c.as_object().ok_or_else(|| anyhow!("clip {name} is not an object"))?, &format!("clip {name}"))?;
-        let walker = c.get("walker").and_then(Value::as_bool).unwrap_or(false);
+        let walker = match c.get("walker") {
+            None | Some(Value::Null | Value::Bool(false)) => None,
+            Some(Value::Bool(true)) => Some(f64::from(crate::bench::EYE_HEIGHT_M)),
+            Some(v) => Some(v.as_f64().filter(|h| (0.3..=2.5).contains(h)).ok_or_else(|| anyhow!("clip {name}: walker is true or an eye height of 0.3 to 2.5 m"))?),
+        };
         let mut moves: Vec<PartMove> = c.get("moves").map(Vec::deserialize).transpose().with_context(|| format!("clip {name}: moves"))?.unwrap_or_default();
-        if !moves.is_empty() && !walker {
+        if !moves.is_empty() && walker.is_none() {
             bail!("clip {name}: moves need \"walker\": true");
         }
         moves.sort_by(|a, b| a.at_s.total_cmp(&b.at_s));
@@ -507,7 +531,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         p.set_drs_active(drs_on);
         p
     });
-    let mut walker = c.walker.then(|| Walker::new(world, cam0.eye.as_dvec3()));
+    let mut walker = c.walker.map(|eye_m| Walker::new(world, cam0.eye.as_dvec3(), eye_m));
     for i in 0..=frames {
         let due = t0 + Duration::from_secs_f64(i as f64 / 60.0);
         let now = Instant::now();
@@ -844,12 +868,12 @@ mod tests {
     #[test]
     fn a_walkers_clip_lists_what_it_opens_in_order_and_may_draw_nearer() {
         let v: Value = serde_json::from_str(&format!(
-            r#"{{"name": "home", "near": 0.075, "walker": true, "moves": [{{"at_s": 40.8, "part": "back_door"}}, {{"at_s": 3, "part": "tap", "open": false}}], {KEYS}}}"#
+            r#"{{"name": "home", "near": 0.075, "walker": 1.59, "moves": [{{"at_s": 40.8, "part": "back_door"}}, {{"at_s": 3, "part": "tap", "open": false}}], {KEYS}}}"#
         )).unwrap();
         let c = parse(v).unwrap().remove(0);
-        assert_eq!((c.near, c.walker), (Some(0.075), true));
+        assert_eq!((c.near, c.walker), (Some(0.075), Some(1.59)));
         assert_eq!(c.moves.iter().map(|m| (m.part.as_str(), m.open)).collect::<Vec<_>>(), [("tap", false), ("back_door", true)]);
-        for bad in [r#""near": 0"#, r#""near": 2"#, r#""moves": [{"at_s": 1, "part": "tap"}]"#, r#""walker": true, "moves": [{"part": "tap"}]"#] {
+        for bad in [r#""near": 0"#, r#""near": 2"#, r#""walker": 9"#, r#""moves": [{"at_s": 1, "part": "tap"}]"#, r#""walker": true, "moves": [{"part": "tap"}]"#] {
             let v: Value = serde_json::from_str(&format!(r#"{{"name": "a", {bad}, {KEYS}}}"#)).unwrap();
             assert!(parse(v).is_err(), "{bad}");
         }

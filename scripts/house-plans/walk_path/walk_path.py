@@ -52,7 +52,6 @@ KIT_PLANS_RS = 'native/eo-kit/src/house_plans.rs'
 K = {n: rust_const(PLANS_RS, n) for n in ('RISER_M', 'TREAD_M', 'LANDING_M', 'STAIR_HALF_M', 'BALUSTER_M', 'POST_M',
                                           'GUARD_M', 'DOOR_HEAD_M', 'FRAME_M', 'EXIT_LEAF_M', 'LEAF_M')}
 SWING_S = rust_const('native/eo-app/src/kit_doors.rs', 'SWING_S')
-TOUCH_M = rust_const('native/eo-app/src/kit_doors.rs', 'TOUCH_M')
 NEAR_M = 0.075  # the near plane asked of `--clip` and `--shots` indoors (the game's own is 0.5 m)
 
 
@@ -581,13 +580,6 @@ def direction(f):
     return math.sin(y) * math.cos(p), math.cos(y) * math.cos(p), math.sin(p)
 
 
-def walker_opens_front(world, frames):
-    """With `"walker"` the front door swings as it is reached (kit_doors TOUCH_M of the leaf's middle)."""
-    d = next(d for d in world.plan['levels'][1]['doors'] if d['id'] == 'front_door')
-    mid = (world.door_x, sum(d['wall_faces_m']) / 2)
-    return next(f['f'] / FPS for f in frames if abs(f['feet_z'] - world.sill) < 0.9 and math.dist((f['x'], f['y']), mid) < TOUCH_M)
-
-
 def door_times(legs, spans):
     out = {}
     for leg in legs:
@@ -859,7 +851,6 @@ def main():
     falls = gait(world, samples, rng)
     frames = camera(world, legs, samples, spans, rng)
     doors = door_times(legs, spans)
-    doors['front_door'] = (walker_opens_front(world, frames), SWING_S)
     focal = M['lens']['focal_mm']
     lens_y = math.degrees(2 * math.atan(0.5 * 36.0 / (16 / 9) / focal))
     result = checks(world, frames, samples, falls, doors, lens_y)
@@ -887,8 +878,8 @@ def main():
         eye = pose.point(f['x'], f['y'], f['z'], f['feet_z'])
         d = pose.turn(direction(f))
         keys.append(dict(t=round(f['f'] / FPS, 5), eye=[round(v, 4) for v in eye], look_at=[round(e + 4 * v, 4) for e, v in zip(eye, d)]))
-    # the front door needs no move: the walker's own approach swings it
-    moves = [dict(at_s=round(doors['back_door'][0], 3), part='back_door', open=True)]
+    # named here, the front door waits for its time instead of swinging as it is reached (clip.rs)
+    moves = [dict(at_s=round(s, 3), part=n, open=True) for n, (s, _) in sorted(doors.items(), key=lambda d: d[1][0])]
     clip = dict(name='home_walk', seconds=FRAMES / FPS, fps=FPS, fov=fov, time_of_day=light['time_of_day'], sky=light['sky'],
                 near=NEAR_M, walker=round(EYE, 3), moves=moves, keys=keys)
     (out / f'clip{tag}.json').write_text(json.dumps(clip, separators=(',', ':')) + '\n')
