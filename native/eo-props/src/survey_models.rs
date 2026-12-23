@@ -15,8 +15,10 @@ use std::sync::{
 mod box_wood;
 pub mod collection;
 mod foliage;
+pub mod forms; // (`--tree-forms`) each species' own proportions and shapes
 pub use foliage::canopy::grove::{Attachment, GroveCook, GroveFit, GroveKind};
 pub mod leaf_shapes; // (`--leaf-shapes`) what a close blade polygon draws
+pub mod stem; // (`--species-bark`) swept close wood and each species' bark
 
 pub const WIDTH: f32 = 6.;
 pub const HEIGHT: f32 = 10.;
@@ -75,6 +77,9 @@ pub fn leaf_geometry() -> bool {
 }
 
 pub fn model_count() -> Result<usize> {
+    if forms::active() {
+        return forms::count();
+    }
     Ok(manifest()?.rows.len())
 }
 
@@ -132,14 +137,15 @@ fn manifest() -> Result<&'static Manifest> {
 }
 
 pub fn source_hash() -> &'static str {
-    static HASH: [OnceLock<String>; 20] = [const { OnceLock::new() }; 20];
+    static HASH: [OnceLock<String>; 80] = [const { OnceLock::new() }; 80];
     let natural = natural_leaves();
     let close = leaf_geometry();
     let botanical = botanical_box();
     let growth = box_growth();
     // (`--leaf-shapes`) the close polygons' own outline, width and cells: a library of its own
     let shapes = leaf_shapes::enabled();
-    HASH[natural as usize + close as usize + botanical as usize + growth as usize + 5 * shapes as usize + 10 * collection::active() as usize].get_or_init(|| {
+    let reshaped = forms::active();
+    HASH[natural as usize + close as usize + botanical as usize + growth as usize + 5 * shapes as usize + 10 * collection::active() as usize + 20 * reshaped as usize + 40 * stem::species_bark() as usize].get_or_init(|| {
         let mut sha = Sha256::new();
         sha.update(NOTICE.as_bytes());
         collection::source_hash(&mut sha);
@@ -162,12 +168,22 @@ pub fn source_hash() -> &'static str {
             sha.update(include_bytes!("survey_models/foliage/canopy/box_tree.rs"));
             sha.update(include_bytes!("survey_models/foliage/box_lods.rs"));
         }
+        if reshaped {
+            sha.update(b"tree-forms-v1");
+            sha.update(forms::NOTICE.as_bytes());
+            sha.update(include_bytes!("survey_models/forms.rs"));
+        }
+        stem::hash(&mut sha);
         sha.update(include_bytes!("survey_models.rs"));
         sha.finalize().iter().map(|b| format!("{b:02x}")).collect()
     })
 }
 
 pub fn index(row: usize) -> Option<usize> {
+    if row >= forms::SHAPE_REF {
+        let slot = row - forms::SHAPE_REF;
+        return (forms::active() && slot < forms::count().ok()?).then_some(slot);
+    }
     manifest().ok()?.rows.binary_search(&row).ok()
 }
 
@@ -193,10 +209,10 @@ struct Growth {
 }
 
 pub fn models() -> Result<&'static [SurveyModel]> {
-    static FORMS: [OnceLock<Result<Vec<SurveyModel>, String>>; 16] = [const { OnceLock::new() }; 16];
+    static FORMS: [OnceLock<Result<Vec<SurveyModel>, String>>; 64] = [const { OnceLock::new() }; 64];
     let natural = natural_leaves();
     // (`--leaf-shapes`) the closest level's blades are its canvases: forms of their own
-    FORMS[natural as usize + botanical_box() as usize + box_growth() as usize + 4 * leaf_shapes::enabled() as usize + 8 * collection::active() as usize]
+    FORMS[natural as usize + botanical_box() as usize + box_growth() as usize + 4 * leaf_shapes::enabled() as usize + 8 * collection::active() as usize + 16 * forms::active() as usize + 32 * stem::species_bark() as usize]
         .get_or_init(|| cook(natural).map_err(|e| e.to_string()))
         .as_deref()
         .map_err(|e| anyhow::anyhow!("{e}"))
@@ -222,13 +238,23 @@ pub fn source_hash_plain() -> &'static str {
 fn close_tier(plain: bool) -> Result<impl Iterator<Item = Result<(usize, EzMesh)>>> {
     let meta = manifest()?;
     let ez = EzData::get()?;
-    let mut records: Vec<Growth> = serde_json::from_reader(flate2::read::GzDecoder::new(DATA))?;
-    let mut foliage = foliage::load(meta)?;
-    ensure!(records.len() == meta.rows.len(), "wrong close tree count");
-    collection::replace(&mut records, &mut foliage)?;
-    Ok(records.into_iter().zip(foliage).map(move |(g, crown)| {
+    let (records, foliage, bases) = if forms::active() {
+        forms::records(botanical_box())?
+    } else {
+        let mut records: Vec<Growth> = serde_json::from_reader(flate2::read::GzDecoder::new(DATA))?;
+        let mut foliage = foliage::load(meta)?;
+        ensure!(records.len() == meta.rows.len(), "wrong close tree count");
+        collection::replace(&mut records, &mut foliage)?;
+        let bases = vec![None; records.len()];
+        (records, foliage, bases)
+    };
+    Ok(records.into_iter().zip(foliage).zip(bases).map(move |((g, crown), base)| {
         let grow = || g.mesh_with_detail(0, ez.bark, ez.bark, Some(&crown), true);
-        let mesh = if plain { leaf_shapes::plain(grow) } else { grow() }?;
+        let mut mesh = if plain { leaf_shapes::plain(grow) } else { grow() }?;
+        if let Some(base) = base {
+            let near = leaf_shapes::plain(|| g.mesh(0, ez.bark, ez.bark, Some(&crown)))?;
+            forms::Reshape::of(&near, base)?.apply(&mut mesh);
+        }
         Ok((g.row, mesh))
     }))
 }
@@ -237,25 +263,33 @@ fn cook(natural: bool) -> Result<Vec<SurveyModel>> {
     let meta = manifest()?;
     let table = SpeciesTable::get()?;
     let ez = EzData::get()?;
-    let mut records: Vec<Growth> = serde_json::from_reader(flate2::read::GzDecoder::new(DATA))?;
-    ensure!(records.len() == meta.rows.len(), "wrong survey model count");
-    let mut foliage = natural.then(|| foliage::load(meta)).transpose()?;
-    if let Some(crowns) = &mut foliage {
-        collection::replace(&mut records, crowns)?;
-    }
+    let (records, foliage, bases) = if natural && forms::active() {
+        let (records, foliage, bases) = forms::records(botanical_box())?;
+        (records, Some(foliage), bases)
+    } else {
+        let mut records: Vec<Growth> = serde_json::from_reader(flate2::read::GzDecoder::new(DATA))?;
+        ensure!(records.len() == meta.rows.len(), "wrong survey model count");
+        let mut foliage = natural.then(|| foliage::load(meta)).transpose()?;
+        if let Some(crowns) = &mut foliage {
+            collection::replace(&mut records, crowns)?;
+        }
+        ensure!(records.iter().zip(&meta.rows).all(|(g, &row)| g.row == row), "survey row order changed");
+        let bases = vec![None; records.len()];
+        (records, foliage, bases)
+    };
     records
         .iter()
-        .zip(&meta.rows)
+        .zip(bases)
         .enumerate()
-        .map(|(slot, (g, &row))| {
+        .map(|(slot, (g, base))| {
+            let row = g.row;
             let crown = foliage.as_ref().map(|data| &data[slot]);
             let profile = table
                 .rows
                 .get(row)
                 .ok_or_else(|| anyhow::anyhow!("unknown survey row {row}"))?;
             ensure!(
-                row == g.row
-                    && g.key == profile.key
+                g.key == profile.key
                     && matches!(profile.rank.as_str(), "species" | "cultivar")
                     && profile.archetype != "palm",
                 "invalid survey row {row}"
@@ -270,11 +304,16 @@ fn cook(natural: bool) -> Result<Vec<SurveyModel>> {
                 .cells
                 .get(cell)
                 .ok_or_else(|| anyhow::anyhow!("missing leaf atlas cell {cell}"))?;
-            let lods = [
+            let mut lods = [
                 g.mesh(0, ez.bark, leaf, crown)?,
                 g.mesh(1, ez.bark, leaf, crown)?,
                 g.mesh(2, ez.bark, leaf, crown)?,
             ];
+            if let Some(base) = base {
+                let near = leaf_shapes::plain(|| g.mesh(0, ez.bark, leaf, crown))?;
+                let reshape = forms::Reshape::of(&near, base)?;
+                lods.iter_mut().for_each(|m| reshape.apply(m));
+            }
             let transmission_class = crown.map_or(0, |c| c.transmission(&g.key));
             Ok(SurveyModel {
                 row,
@@ -372,7 +411,16 @@ impl Growth {
         };
         let point = |n: [i16; 5]| mul([n[1] as f32, n[2] as f32, n[3] as f32], 0.001);
         let sides = [6, 4, 3][level];
-        for (i, &node) in nodes.iter().enumerate().skip(1 + stem_segments) {
+        // (`--species-bark`) the species' bark colour and scan height, and the
+        // close wood swept a limb at a time in place of the tubes
+        let barked = (stem::species_bark() && crown.is_some())
+            .then(|| (stem::vertex_colour(&self.key), stem::tile_height(&self.key)));
+        let swept = close && barked.is_some();
+        if swept {
+            stem::sweep(&mut m, nodes, stem_segments, &self.key, bark)?;
+        }
+        let tubes = if swept { nodes.len() } else { 1 + stem_segments };
+        for (i, &node) in nodes.iter().enumerate().skip(tubes) {
             let parent = node[0] as usize;
             ensure!(parent < i, "unrooted survey branch");
             let base = nodes[parent];
@@ -407,7 +455,9 @@ impl Growth {
             };
             // Overlap successive rings slightly to close bends.
             let first = m.positions.len() as u32;
-            let (stem, twig) = if crown.is_some() {
+            let (stem, twig) = if let Some((colour, _)) = barked {
+                (colour, colour)
+            } else if crown.is_some() {
                 (
                     foliage::wood(&self.key, r0, a[1]),
                     foliage::wood(&self.key, r, b[1]),
@@ -415,6 +465,11 @@ impl Growth {
             } else {
                 ([0.78, 0.74, 0.7], [0.87, 0.83, 0.8])
             };
+            // metres along the bark, as far as one scan's height
+            let top = barked.map_or(1., |(_, tall)| {
+                let d = add(b, mul(a, -1.));
+                (d.iter().map(|x| x * x).sum::<f32>().sqrt() / tall).min(1.)
+            });
             for j in 0..=sides {
                 let u = j as f32 / sides as f32;
                 let (s, c) = (std::f32::consts::TAU * u).sin_cos();
@@ -422,7 +477,7 @@ impl Growth {
                 let p = add(add(a, mul(axis, -0.32 * r0)), mul(n, r0));
                 let q = add(add(b, mul(axis, 0.32 * r)), mul(n, r));
                 vertex(&mut m, p, n, stem, 0, bark, u, 0.);
-                vertex(&mut m, q, n, twig, 0, bark, u, 1.);
+                vertex(&mut m, q, n, twig, 0, bark, u, top);
                 if j > 0 {
                     let k = first + 2 * j;
                     m.indices.extend([k - 2, k, k + 1, k - 2, k + 1, k - 1]);

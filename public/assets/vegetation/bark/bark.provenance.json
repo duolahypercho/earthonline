@@ -1,0 +1,355 @@
+{
+ "description": "Downsized copies of CC0 Poly Haven bark scans for --species-bark.",
+ "license": "CC0-1.0",
+ "method": "Each 4K input checked against the digest below. Albedo: Lanczos to 512x512 RGB (class \"smooth\" then reduced to luminance and scaled in linear light to a mean of 0.2 and capped at 0.4, so its multipliers stay near 1 and its pale lichen stays a plausible albedo). Normal: box filter to 256x256, renormalised, OpenGL +Y. Roughness: box filter to 256x256 into the normal file's alpha. A non-square scan is stretched to square; bark UVs use its true size.",
+ "species_classes": "Species to class: the bark scan choices and bark families of the Photoreal Trees generator (bark_scans.select, bark_variation.family; the project owner's tool), with families that have no scan mapped to the nearest shipped scan by hand.",
+ "colours": {
+  "scan": "the scan mean (multiplier 1)",
+  "grey": "chromaticity (0.980, 1.007, 0.984) from a San Francisco Ficus microcarpa trunk photo in open shade (iNaturalist reference set, comparison only, not stored); luminance of the japanese_sycamore scan mean",
+  "brown": "chinese_hackberry_bark scan mean",
+  "red": "metasequoia_bark scan mean",
+  "green": "fever_tree_bark scan mean"
+ },
+ "files": [
+  {
+   "name": "plane",
+   "source": "https://polyhaven.com/a/japanese_sycamore",
+   "asset": "Japanese Sycamore",
+   "authors": {
+    "Charlotte Baglioni": "All"
+   },
+   "license": "CC0-1.0",
+   "license_url": "https://polyhaven.com/license",
+   "dimensions_mm": [
+    1099.9999046325684,
+    2199.9998092651367
+   ],
+   "scan_mean_linear": [
+    0.33968,
+    0.29876,
+    0.23522
+   ],
+   "inputs": {
+    "albedo": {
+     "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/japanese_sycamore/japanese_sycamore_diff_4k.jpg",
+     "sha256": "f67762ff34c4043e4d4cd26eb7660bce445f5b8c51db98044cbabafb70d69508"
+    },
+    "normal": {
+     "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/japanese_sycamore/japanese_sycamore_nor_gl_4k.jpg",
+     "sha256": "97dc3306708e908b17e8bc108d9961db7927eb9b5ef85f35de46d60619d69628"
+    },
+    "rough": {
+     "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/japanese_sycamore/japanese_sycamore_rough_4k.jpg",
+     "sha256": "ad0e329bcd970a83ed1cd0b59b1a8f004adaa807382ad9586fcf745927e1486d"
+    }
+   },
+   "bytes": 613042
+  },
+  {
+   "name": "cherry",
+   "source": "https://polyhaven.com/a/sakura_bark",
+   "asset": "Sakura Bark",
+   "authors": {
+    "Charlotte Baglioni": "All"
+   },
+   "license": "CC0-1.0",
+   "license_url": "https://polyhaven.com/license",
+   "dimensions_mm": [
+    1599.9999046325684,
+    1599.9999046325684
+   ],
+   "scan_mean_linear": [
+    0.20399,
+    0.14365,
+    0.10048
+   ],
+   "inputs": {
+    "albedo": {
+     "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/sakura_bark/sakura_bark_diff_4k.jpg",
+     "sha256": "7952f02d0cf0a9214d0e8f621aad66c34ff18052574e59c70282858f13ae634e"
+    },
+    "normal": {
+     "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/sakura_bark/sakura_bark_nor_gl_4k.jpg",
+     "sha256": "160018dca062ea7264252d1482ce905bf0f7eb369a25758dc72c67a5f50eb9eb"
+    },
+    "rough": {
+     "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/sakura_bark/sakura_bark_rough_4k.jpg",
+     "sha256": "c61cb76c6ced43b2943853be84b49a561b24a16da561462e3b3bc534e6155efd"
+    }
+   },
+   "bytes": 680277
+  },
+  {
+   "name": "pine",
+   "source": "https://polyhaven.com/a/pine_bark",
+   "asset": "Pine Bark",
+   "authors": {
+    "Dimitrios Savva": "All"
+   },
+   "license": "CC0-1.0",
+   "license_url": "https://polyhaven.com/license",
+   "dimensions_mm": [
+    1999.9996423721313,
+    1999.9996423721313
+   ],
+   "scan_mean_linear": [
+    0.13834,
+    0.08872,
+    0.0538
+   ],
+   "inputs": {
+    "albedo": {
+     "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/pine_bark/pine_bark_diff_4k.jpg",
+     "sha256": "ee29dfafa102dfec9c54753c42b4d0813f6f4b642975c493dd847da8fc02a5d5"
+    },
+    "normal": {
+     "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/pine_bark/pine_bark_nor_gl_4k.jpg",
+     "sha256": "de75047a450de79ed9d33ad84995f7eea08ea37a40d921b428ecdd6e813bc1b3"
+    },
+    "rough": {
+     "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/pine_bark/pine_bark_rough_4k.jpg",
+     "sha256": "4c1bf9356c63924e2ebcf29cf56cc38eff3597180e99f43929649984f02d7174"
+    }
+   },
+   "bytes": 651364
+  },
+  {
+   "name": "willow",
+   "source": "https://polyhaven.com/a/bark_willow_02",
+   "asset": "Bark Willow 02",
+   "authors": {
+    "Charlotte Baglioni": "All"
+   },
+   "license": "CC0-1.0",
+   "license_url": "https://polyhaven.com/license",
+   "dimensions_mm": [
+    2150.0000953674316,
+    2150.0000953674316
+   ],
+   "scan_mean_linear": [
+    0.2449,
+    0.1928,
+    0.15013
+   ],
+   "inputs": {
+    "albedo": {
+     "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/bark_willow_02/bark_willow_02_diff_4k.jpg",
+     "sha256": "c43752aedf4d10fb55479223d4935368c407af8834a7450c52a6dba13308ef8e"
+    },
+    "normal": {
+     "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/bark_willow_02/bark_willow_02_nor_gl_4k.jpg",
+     "sha256": "61ba79159ee88883bbd005d1d44217df2a25fc5f99afbd8e14f70be29c8080f8"
+    },
+    "rough": {
+     "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/bark_willow_02/bark_willow_02_rough_4k.jpg",
+     "sha256": "afc30bc2e18daf9b8b8eb7e1e6005c065c4a5752af7bac29cdd2b4bef44f33ee"
+    }
+   },
+   "bytes": 746937
+  },
+  {
+   "name": "oak",
+   "source": "https://polyhaven.com/a/jolcham_oak_bark_01",
+   "asset": "Jolcham Oak Bark 01",
+   "authors": {
+    "Charlotte Baglioni": "All"
+   },
+   "license": "CC0-1.0",
+   "license_url": "https://polyhaven.com/license",
+   "dimensions_mm": [
+    1000,
+    2000
+   ],
+   "scan_mean_linear": [
+    0.11076,
+    0.08567,
+    0.05002
+   ],
+   "inputs": {
+    "albedo": {
+     "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/jolcham_oak_bark_01/jolcham_oak_bark_01_diff_4k.jpg",
+     "sha256": "030866e13b959d93073bff31ea13c3a0c5f2a5dca5452e7840d5e50ab7d85ab8"
+    },
+    "normal": {
+     "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/jolcham_oak_bark_01/jolcham_oak_bark_01_nor_gl_4k.jpg",
+     "sha256": "96485e1211cb737b799d383e31a724df525b4e8a23177ff4b61031217c757f02"
+    },
+    "rough": {
+     "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/jolcham_oak_bark_01/jolcham_oak_bark_01_rough_4k.jpg",
+     "sha256": "33b88952e4a8b65c83d29812e431eebe26a266cbd6bff476e9731d073cc35d60"
+    }
+   },
+   "bytes": 739318
+  },
+  {
+   "name": "camphor",
+   "source": "https://polyhaven.com/a/japanese_camphor_bark",
+   "asset": "Japanese Camphor Bark",
+   "authors": {
+    "Charlotte Baglioni": "All"
+   },
+   "license": "CC0-1.0",
+   "license_url": "https://polyhaven.com/license",
+   "dimensions_mm": [
+    1799.9999523162842,
+    1799.9999523162842
+   ],
+   "scan_mean_linear": [
+    0.37129,
+    0.24684,
+    0.16425
+   ],
+   "inputs": {
+    "albedo": {
+     "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/japanese_camphor_bark/japanese_camphor_bark_diff_4k.jpg",
+     "sha256": "7a036b29020d05d91f18416c212945ca26aebeafde9a9d4447f9d411a3f7de9e"
+    },
+    "normal": {
+     "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/japanese_camphor_bark/japanese_camphor_bark_nor_gl_4k.jpg",
+     "sha256": "5973fdea6f8dcf9a71cac0397ab8f4d67df802069307c117d0c95eae6022b1df"
+    },
+    "rough": {
+     "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/japanese_camphor_bark/japanese_camphor_bark_rough_4k.jpg",
+     "sha256": "ccba148fb9b5840a2097e304c110d841d3aed5dc3759b66379e8a56cab77385c"
+    }
+   },
+   "bytes": 738631
+  },
+  {
+   "name": "fibrous",
+   "source": "https://polyhaven.com/a/metasequoia_bark",
+   "asset": "Metasequoia Bark",
+   "authors": {
+    "Charlotte Baglioni": "All"
+   },
+   "license": "CC0-1.0",
+   "license_url": "https://polyhaven.com/license",
+   "dimensions_mm": [
+    1939.9999380111694,
+    1939.9999380111694
+   ],
+   "scan_mean_linear": [
+    0.10045,
+    0.05052,
+    0.02661
+   ],
+   "inputs": {
+    "albedo": {
+     "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/metasequoia_bark/metasequoia_bark_diff_4k.jpg",
+     "sha256": "04b3e18d237ac104d781ed979857e1edaccd3387f510e58de7237e46c8e9f291"
+    },
+    "normal": {
+     "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/metasequoia_bark/metasequoia_bark_nor_gl_4k.jpg",
+     "sha256": "770e61170962150252fab033be454d0c962445d37509b9b105c8b67435325f7c"
+    },
+    "rough": {
+     "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/metasequoia_bark/metasequoia_bark_rough_4k.jpg",
+     "sha256": "61995512d1745dcdf8c553fdc8aad68dc92896dd127bbb66a2345f7847df8944"
+    }
+   },
+   "bytes": 640423
+  },
+  {
+   "name": "smooth",
+   "source": "https://polyhaven.com/a/chinese_hackberry_bark",
+   "asset": "Chinese Hackberry Bark",
+   "authors": {
+    "Charlotte Baglioni": "All"
+   },
+   "license": "CC0-1.0",
+   "license_url": "https://polyhaven.com/license",
+   "dimensions_mm": [
+    1800.0000715255737,
+    1800.0000715255737
+   ],
+   "scan_mean_linear": [
+    0.09053,
+    0.06433,
+    0.03465
+   ],
+   "inputs": {
+    "albedo": {
+     "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/chinese_hackberry_bark/chinese_hackberry_bark_diff_4k.jpg",
+     "sha256": "6efa22505c4d0c459e34c9f1de641e321f4d3d25f7410e5204e5dfd4a47c333f"
+    },
+    "normal": {
+     "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/chinese_hackberry_bark/chinese_hackberry_bark_nor_gl_4k.jpg",
+     "sha256": "9dacea9f48064826a203665a8ef55a0c59828ab46eacc2834ac7dc865893996e"
+    },
+    "rough": {
+     "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/chinese_hackberry_bark/chinese_hackberry_bark_rough_4k.jpg",
+     "sha256": "b9ef0db383192eda5c23f8f13b86b16069af496bd492fcb382f0fc82896616ef"
+    }
+   },
+   "bytes": 325585
+  },
+  {
+   "name": "gum",
+   "source": "https://polyhaven.com/a/bark_bluegum",
+   "asset": "Bark Blue gum",
+   "authors": {
+    "Dimitrios Savva": "All"
+   },
+   "license": "CC0-1.0",
+   "license_url": "https://polyhaven.com/license",
+   "dimensions_mm": [
+    1820.0000524520874,
+    1820.0000524520874
+   ],
+   "scan_mean_linear": [
+    0.10635,
+    0.07724,
+    0.05394
+   ],
+   "inputs": {
+    "albedo": {
+     "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/bark_bluegum/bark_bluegum_diff_4k.jpg",
+     "sha256": "d57de1c3d773b9a9f4ca4286377f5838450d6fa8bdff7a1104ee161dc7e9126d"
+    },
+    "normal": {
+     "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/bark_bluegum/bark_bluegum_nor_gl_4k.jpg",
+     "sha256": "9440aa0c361d0369fc5bf7488c147faf861411026fbc7c8eb99f1d710d16a4b3"
+    },
+    "rough": {
+     "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/bark_bluegum/bark_bluegum_rough_4k.jpg",
+     "sha256": "ecb9ac44154a0573cdd73c026c90b11f233a8504a0a44462430774a6b176001d"
+    }
+   },
+   "bytes": 651269
+  },
+  {
+   "name": "knot",
+   "source": "https://polyhaven.com/a/bark_brown_02",
+   "asset": "Bark Brown 02",
+   "authors": {
+    "Rob Tuytel": "All"
+   },
+   "license": "CC0-1.0",
+   "license_url": "https://polyhaven.com/license",
+   "dimensions_mm": [
+    999.9990463256836,
+    999.998927116394
+   ],
+   "scan_mean_linear": [
+    0.12742,
+    0.10451,
+    0.06289
+   ],
+   "inputs": {
+    "albedo": {
+     "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/bark_brown_02/bark_brown_02_diff_4k.jpg",
+     "sha256": "6c8a25592af62af9630091d5153f5dbabe3a8e8863dc03724a3027a7b3036c39"
+    },
+    "normal": {
+     "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/bark_brown_02/bark_brown_02_nor_gl_4k.jpg",
+     "sha256": "f42d78f47337c438645cb69231e8bed28966c8fae24777a47ff8d4da1de5b652"
+    },
+    "rough": {
+     "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/bark_brown_02/bark_brown_02_rough_4k.jpg",
+     "sha256": "7f05b6113e3fd31086f9ee1b0a39f45d7c56e8889adb28d40266e0eabaad9773"
+    }
+   },
+   "bytes": 775085
+  }
+ ]
+}

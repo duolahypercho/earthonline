@@ -352,6 +352,9 @@ impl Crown {
         if crate::survey_models::botanical_box() && tree.key == canopy::box_tree::KEY {
             return box_lods::grow(self, tree, mesh, level, nodes);
         }
+        if leaf_shapes::measured() {
+            return canopy::measured::reduced(self, tree, mesh, level, nodes);
+        }
         let group = family(&tree.key, &self.kind);
         let cell = tile(group);
         let blade_cell = tile(15);
