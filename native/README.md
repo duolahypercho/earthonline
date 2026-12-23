@@ -1362,6 +1362,16 @@ the registry records, not that a switch's code ran.
 | `--perf-log [PATH]`, `--perf-tags CSV`, `--perf-hitch-ms MS`, `--perf-interval-ms MS` | Tagged performance log on stderr, appended to PATH when given (`--no-perf-log` turns it off): `CONFIG`, `SHADER` (compile time and each shader's size, `SF_*` features and `look_light` calls; on Metal one `build` line per render or compute pipeline: its build time, its time queued for a worker and the thread that built it), `WINDOW`, `GPU` and `CPU` pass times, `DRAWS` (counted draw bounds), `SYNC` (blocking GPU waits), `STREAM`, `HITCH` (frames over MS, default 16.6), `ALL`; GPU and CPU summaries every interval (default 1000 ms, at least 100) |
 | `--audio-render all --out DIR` | Offline sound mixes; no GPU, no audio device |
 
+**Plant settings, live** (`eo-render/src/plant_settings.rs`, records in
+`eo-assets/data/settings.json`; `earth_apply` field `at.<scope>`, listed by `earth_assets`
+prefix `setting.`): `plant/wind.sway` (city, world), `plant/placed.height_scale` and `.moves`
+(plants placed by hand only), `grass/stand.height_scale`, `grass/wild.cured` and
+`weeds/joints.amount` (place, world; the near ground is planted again). Unset, each plant keeps
+its own. With `--planted-areas`, the field `planting.<id>` adds, changes and removes a planted
+area (`eo_props::ground_plants::areas::Planting`), with undo; only the fine cells it touches are
+planted again. `earth_assets` lists surveyed tree models as `plant/<species>`, `-2`, `-3` for
+further shapes.
+
 ### World and view
 
 Core world, view, and quality switches:
