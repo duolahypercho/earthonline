@@ -983,6 +983,8 @@ pub struct StreetPack {
     pub decals: Option<crate::cc0_decals::TileDecals>,
     /// optional per-vertex layout semantics bytes (`--streetscape-look`, `eo-streetscape`).
     pub sem_bytes: Option<Vec<u8>>,
+    /// (`--city-clusters`) the street part's clusters.
+    pub(crate) city: Option<crate::city_clusters::Range>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1082,6 +1084,9 @@ pub struct StreetRuntime {
     /// (`--rt-near-streets`) an uploading pack's traced geometry, added to the traced
     /// scene when the pack turns resident (`after_pump`), as kit.rs does.
     rt_pending: HashMap<u32, (Vec<crate::rt_scene::RtGeom>, Vec3, Vec3)>,
+    /// (`--city-clusters`) an uploading pack's records, given to the table when
+    /// the pack turns resident.
+    city_pending: HashMap<u32, crate::city_clusters::Placed>,
     /// tiles drawn this run with their near pack requested inside the near zone
     /// whatever the view (`--no-street-near-zone` off), for the bench and the log.
     pub near_zone_requests: u64,
@@ -1244,7 +1249,9 @@ pub fn cook_pack(set: &StreetSet, tile: u32) -> StreetPack {
         .load(Ordering::Relaxed)
         .then(|| crate::cc0_decals::pack(key, eo_street::STREET_TILE_M as f32, crate::cc0_decals::place(&set.world, key)));
     let sem_bytes = sem.map(|s| bytemuck::cast_slice(&s).to_vec());
+    let city = crate::city_clusters::on().then(|| crate::city_clusters::cook_draw(ObjectKind::Street as u32, &verts, &tex)).flatten();
     StreetPack {
+        city,
         decals,
         sem_bytes,
         tile,
@@ -1339,6 +1346,7 @@ impl StreetRuntime {
             wanted_scratch: HashSet::new(),
             gone_scratch: HashSet::new(),
             rt_pending: HashMap::new(),
+            city_pending: HashMap::new(),
             near_zone_requests: 0,
         }
     }
@@ -1447,6 +1455,7 @@ impl StreetRuntime {
                     Some(Slot::Uploading(a)) => {
                         self.free(a);
                         self.rt_pending.remove(&k); // (`--rt-near-streets`) never traced
+                        self.city_pending.remove(&k);
                         self.stats.packs_dropped_unneeded += 1;
                     }
                     _ => {}
@@ -1561,6 +1570,11 @@ impl StreetRuntime {
                 self.rt_pending.insert(p.tile, entry);
             }
         }
+        // (`--city-clusters`) the street part is the pack's first object and index range.
+        if let Some(range) = p.city.take() {
+            let placed = crate::city_clusters::Placed { object: ar.object_base + o, first_index: ar.index_base + i, range, fixed: true };
+            self.city_pending.insert(p.tile, placed);
+        }
         let mut idx = std::mem::take(&mut p.tex);
         idx.extend_from_slice(&p.plain);
         idx.extend_from_slice(&p.ground);
@@ -1632,6 +1646,9 @@ impl StreetRuntime {
         // (`--rt-near-streets`) out of the traced set this frame, before its ranges are reused
         renderer.rt_remove(crate::rt_scene::RtKey::Street(self.set.group_base + tile));
         self.rt_pending.remove(&tile);
+        if let Some(c) = renderer.city_clusters() {
+            c.release(queue, self.arena.object_base + a.object, a.objects);
+        }
         self.write_group(renderer, queue, tile, false);
         let zero = vec![GpuObject::zeroed_street(); a.objects as usize];
         renderer.write(queue, Target::Object, (self.arena.object_base + a.object) as u64 * std::mem::size_of::<GpuObject>() as u64, bytemuck::cast_slice(&zero));
@@ -1669,6 +1686,11 @@ impl StreetRuntime {
             let tile = (tag & 0xffff_ffff) as u32;
             let Some(Slot::Uploading(a)) = self.slots.remove(&tile) else { continue };
             self.slots.insert(tile, Slot::Resident(a));
+            if let Some(c) = renderer.city_clusters() {
+                let placed = self.city_pending.remove(&tile);
+                let material = self.set.palette.map(|q| q.base).unwrap_or(MATERIAL_VERTEX_COLOUR);
+                c.set(queue, self.arena.object_base + a.object, a.objects, material, placed.as_slice());
+            }
             crate::hitch::mark(crate::hitch::Mark::StreetTileResident, 1);
             if let Some((g, mn, mx)) = self.rt_pending.remove(&tile) {
                 // (`--rt-near-streets`) traced from the next encode, in place of the tile's far strips
@@ -1747,7 +1769,7 @@ mod tests {
         StreetPack {
             tile, vbytes: vec![], tex: vec![], plain: vec![], ground: vec![], nv: 0,
             min: [0.; 3], max: [0.; 3], ms: 1., triangles: 0, walk_triangles: 0,
-            brick_triangles: 0, decals: None, sem_bytes: None,
+            brick_triangles: 0, decals: None, sem_bytes: None, city: None,
         }
     }
 

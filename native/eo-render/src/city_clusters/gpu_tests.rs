@@ -108,7 +108,7 @@ fn give_records(ctx: &crate::GpuContext, r: &Renderer, c: &City) -> usize {
         }
         .into_upload();
         let range = cook(&arrival).remove(0);
-        clusters.set(&ctx.queue, id as u32, 1, o.material, &[Placed { object: id as u32, first_index: o.first_index, range }]);
+        clusters.set(&ctx.queue, id as u32, 1, o.material, &[Placed { object: id as u32, first_index: o.first_index, range, fixed: false }]);
         given += 1;
     }
     given
@@ -131,22 +131,52 @@ impl Drop for Restore {
     }
 }
 
-fn toggles(on: bool) {
-    crate::lab::set_toggles(Some([("city_solid", 1), ("city_bins", 1), ("city_clusters", u32::from(on))].map(|(k, v)| (k.to_string(), v.to_string())).into()));
+fn toggles(step: u32) {
+    crate::lab::set_toggles(Some([("city_solid", 1), ("city_bins", 1), ("city_clusters", step)].map(|(k, v)| (k.to_string(), v.to_string())).into()));
 }
 
 #[test]
 #[ignore = "requires a ray-query GPU: builds the city's shaders; run it alone"]
 fn city_clusters_draw_the_same_ids_depth_and_gbuffer_gpu() {
+    compare(city(), [0, 1]);
+}
+
+/// Streets alone: step 1 (the kit's walls by cluster in both) against step 2.
+#[test]
+#[ignore = "requires a ray-query GPU: builds the city's shaders; run it alone"]
+fn city_clusters_draw_the_streets_with_the_same_ids_depth_and_gbuffer_gpu() {
+    compare(streets(city()), [1, 2]);
+}
+
+/// Street draws of more than one cluster, with faces on one plane: within a
+/// draw, across two street draws, and with the ground under them.
+fn streets(mut c: City) -> City {
+    let street = 1;
+    let row = |z: f32, y: f32| (0..24u32).map(|k| {
+        let x = -6.0 + k as f32 * 0.5;
+        ([x, y - 0.2, z - 1.0], [x + 0.5, y, z], 0xff60_6060 + (k % 3) * 0x0010_1010)
+    }).collect::<Vec<_>>();
+    let mut near = row(-3.0, 0.03);
+    near.push(near[4]);
+    c.add(ObjectKind::Street, street, &near);
+    c.add(ObjectKind::Street, street, &row(-3.0, 0.03)[3..]);
+    // in the ground's own plane
+    c.add(ObjectKind::Street, street, &row(-1.6, 0.0));
+    c.add(ObjectKind::Street, street, &row(-18.0, 0.4));
+    c
+}
+
+/// The pictures of `c` with the lab's `city_clusters` at `steps[0]` against
+/// `steps[1]`; where the ids differ, which pairs of faces won.
+fn compare(c: City, steps: [u32; 2]) {
     let Some(ctx) = crate::rt_scene::test_context() else { return };
-    let c = city();
     let materials = materials();
     let _restore = Restore;
     crate::lab::keep_builders(true);
     crate::city_solid::set_on(true);
     crate::city_bins::set_on(true);
     set_on(true);
-    toggles(true);
+    toggles(steps[1]);
     let mut wrong = vec![];
     let features = ShaderFeatures { rt_gi: true, rt_reflect: true, rt_shadows: true, park_aaa: true, uv0_maps: true, ..ShaderFeatures::NONE };
     crate::rt_scene::with_test_ray_queries(|| look::with_shader_features(features, || CityClasses::with(true, || {
@@ -161,7 +191,9 @@ fn city_clusters_draw_the_same_ids_depth_and_gbuffer_gpu() {
         let maps = KitUpload { res: 1, layers: vec![[vec![vec![160, 140, 110, 255]], vec![vec![128, 128, 255, 255]], vec![vec![255, 170, 0, 255]]]] };
         r.upload_kit(&ctx.queue, &maps).unwrap();
         let kits = give_records(&ctx, &r, &c);
-        assert_eq!(r.city_clusters_status().unwrap()["table_objects"].as_u64(), Some(kits as u64));
+        // the renderer made the static draws' records itself
+        let fixed = c.objects.iter().filter(|o| static_kind(o)).count();
+        assert_eq!(r.city_clusters_status().unwrap()["table_objects"].as_u64(), Some((kits + fixed) as u64));
         let walls = Vec3::new(0.3, 1.6, 0.0);
         for (name, eye, yaw, pitch, after) in [
             ("walls", walls, 0.0, 0.0, 8),
@@ -170,7 +202,7 @@ fn city_clusters_draw_the_same_ids_depth_and_gbuffer_gpu() {
             ("above", Vec3::new(4.0, 14.0, 4.0), 0.0, -0.6, 8),
         ] {
             let cam = Camera::new(eye, yaw, pitch, SIZE.0 as f32 / SIZE.1 as f32);
-            toggles(true);
+            toggles(steps[1]);
             // until the shaders of the bins and of the clusters are there
             let start = Instant::now();
             let mut still = 0;
@@ -185,16 +217,17 @@ fn city_clusters_draw_the_same_ids_depth_and_gbuffer_gpu() {
             frame(&ctx, &r, &cam, after);
             let mut runs = [vec![], vec![]];
             for on in [false, true, true, false] {
-                toggles(on);
+                toggles(steps[usize::from(on)]);
                 let before = r.city_clusters_status().unwrap()["frames"].as_u64();
                 let mut pictures = frame(&ctx, &r, &cam, after);
                 pictures.push(read(&ctx, &r.city_bins.as_ref().unwrap().ids_texture(), wgpu::TextureAspect::All));
                 runs[usize::from(on)].push(pictures);
                 let after = r.city_clusters_status().unwrap()["frames"].as_u64();
-                assert_eq!(after > before, on, "{name}: the clusters drew, or did not, against the toggle");
+                assert_eq!(after > before, steps[usize::from(on)] > 0, "{name}: the clusters drew, or did not, against the toggle");
             }
             hold(&r, false);
             let [by_lists, by_clusters] = &runs;
+            pairs(name, &c, &by_lists[0][8].0, &by_clusters[0][8].0);
             assert!(by_lists[0].last().unwrap().0.iter().any(|&b| b != 0), "{name}: no face");
             println!("{name}\n  {}", r.city_clusters_status().unwrap());
             for (t, picture) in ["depth", "colour", "A", "B", "N", "C", "D", "K", "ids"].into_iter().enumerate() {
@@ -209,9 +242,15 @@ fn city_clusters_draw_the_same_ids_depth_and_gbuffer_gpu() {
             }
             // The counts of this view's own frame: the status's are a frame or
             // more old, and the frame before this one is the cut's.
-            toggles(true);
+            let [before_early, before_late] = if steps[0] == 0 { [[0; 4]; 2] } else {
+                toggles(steps[0]);
+                frame(&ctx, &r, &cam, after);
+                r.city_clusters().unwrap().last_counts(&ctx)
+            };
+            toggles(steps[1]);
             frame(&ctx, &r, &cam, after);
             let [early, late] = r.city_clusters().unwrap().last_counts(&ctx);
+            assert!(early[0] + late[0] > before_early[0] + before_late[0], "{name}: step {} took no more draws", steps[1]);
             println!("  {name}: candidates, drawn, triangles, left to the lists: early {early:?}, late {late:?}");
             assert!(early[1] + late[1] > 0, "{name}: no cluster was drawn: early {early:?}, late {late:?}");
             if name.contains("after a cut") {
@@ -229,6 +268,23 @@ fn city_clusters_draw_the_same_ids_depth_and_gbuffer_gpu() {
         assert!(off.city_bins.is_some() && off.city_clusters_status().is_none());
     })));
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Says which faces won where the two id pictures differ: (object, kind,
+/// triangle) by the first against the second, and the pixels of each pair.
+fn pairs(name: &str, c: &City, a: &[u8], b: &[u8]) {
+    let face = |p: &[u8]| {
+        let word = |k: usize| u32::from_le_bytes(p[k..k + 4].try_into().unwrap());
+        let object = word(0).checked_sub(1);
+        (object, object.map(|o| c.objects[o as usize].kind & 255), word(4))
+    };
+    let mut seen = std::collections::BTreeMap::new();
+    for (x, y) in a.chunks(8).zip(b.chunks(8)).filter(|(x, y)| x != y) {
+        *seen.entry((face(x), face(y))).or_insert(0u32) += 1;
+    }
+    for ((x, y), pixels) in seen.iter().take(40) {
+        println!("  {name}: tie or miss: {x:?} against {y:?}, {pixels} pixels");
+    }
 }
 
 /// Six clusters' worth of commands against a limit of seven candidates: every
@@ -285,8 +341,8 @@ fn overflow(ctx: &crate::GpuContext, limit: u32) {
         let first = 1000 * object as u32;
         commands.extend([count, 1, first, 0, object as u32]);
         if object < records {
-            let range = Range { first: 0, count, palette: [1, 0, 0, 0], records: vec![Record { lo: [-1.0; 3], hi: [1.0; 3], ..Default::default() }; k as usize] };
-            c.set(&ctx.queue, object as u32, 1, 0, &[Placed { object: object as u32, first_index: first, range }]);
+            let range = Range { first: 0, count, palette: [1, 0, 0, 0], records: (0..k).map(|i| Record { lo: [-1.0; 3], hi: [1.0; 3], moves: 0, span: i * CHUNK * CHUNK + if i + 1 == k { 0 } else { CHUNK - 1 } }).collect() };
+            c.set(&ctx.queue, object as u32, 1, 0, &[Placed { object: object as u32, first_index: first, range, fixed: false }]);
         }
     }
     ctx.queue.write_buffer(&draws, 0, bytemuck::cast_slice(&commands));
@@ -303,7 +359,7 @@ fn overflow(ctx: &crate::GpuContext, limit: u32) {
         wgpu::BindGroupEntry { binding: 1, resource: info.as_entire_binding() },
     ] });
     let list = [List { base: 0, word: 0, bound: n }];
-    let frame = c.prepare(&ctx.queue, &list, &[], (64, 64)).expect("a frame");
+    let frame = c.prepare(&ctx.queue, &list, &[], (64, 64), 1).expect("a frame");
     let read = |b: &wgpu::Buffer| -> Vec<u32> {
         let out = buffer(b.size(), Usage::MAP_READ | Usage::COPY_DST);
         let mut enc = d.create_command_encoder(&Default::default());
