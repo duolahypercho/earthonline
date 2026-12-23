@@ -4330,6 +4330,8 @@ fn sf_select_receiver(
         "WINDOW_GLASS_ALL" => f.window_glass,
         // (`--traced-windows`) the windows the traced glass reflection meets (rt_reflect.wgsl)
         "TRACED_WINDOWS" => f.traced_windows,
+        // a pane's normal with three more bits (look_common.wgsl `lk_pane_pack`), in every shader that writes or traces glass
+        "PANE_BITS" => f.glass_detail,
         "GLASS_DETAIL" => f.glass_detail && f.rt_shadows && f.rt_leaf_shadows, // rt_scene.wgsl, rt_reflect.wgsl
         "ADAPTIVE_GLASS" => f.adaptive_glass,
         // (`--glass-reproject`, opt-in, with `--glass-rt`) the glass's history read where its reflection was (sky_resolve.wgsl)
