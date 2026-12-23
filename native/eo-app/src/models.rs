@@ -2285,6 +2285,9 @@ impl ModelRuntime {
             self.bases.shop_lights.lamps = items.lights().to_vec();
             lights_changed = true;
         }
+        if let (Some(items), Some(kit)) = (&self.items, &mut self.kit) {
+            kit.show_rooms(renderer, &ctx.queue, |building| items.shown(building));
+        }
         if let (Some(items), Some(volumes)) = (&self.items, &mut self.bases.house_volumes)
             && let Some(table) = volumes.update(items.houses(), cam, |_, _| false)
         {

@@ -51,6 +51,8 @@ const PLAN_M: f64 = 60.0;
 const PLAN_RISE_M: f64 = 20.0;
 /// Upload tag, with the slot's number (no other stream uses bit 55).
 const TAG_ITEMS: u64 = 1 << 55;
+/// Seconds for a house's panes to turn from the painted room to the real one, and back.
+const REVEAL_S: f32 = 0.5;
 /// How far a moving part's room is widened for culling.
 const PART_REACH_M: f32 = 0.6;
 /// A lamp's reach: the plan gives none.
@@ -834,16 +836,53 @@ pub struct ItemStream {
     round: Vec<(Arc<KitEntry>, f64)>,
     slots: [Option<Held>; HOUSES],
     lights: Vec<GpuShopLight>,
+    /// How much of its real rooms a house's panes show, by building; the houses left out show none.
+    shown: BTreeMap<u32, f32>,
+    shown_at: Instant,
+    /// A house's panes are still turning, or it is leaving.
+    turning: bool,
 }
 
 impl ItemStream {
     pub fn new(items: Arc<HouseItems>, base: ArenaBase) -> Self {
-        Self { items, base, planning: None, unplanned: true, walker: None, round: vec![], slots: std::array::from_fn(|_| None), lights: vec![] }
+        Self {
+            items,
+            base,
+            planning: None,
+            unplanned: true,
+            walker: None,
+            round: vec![],
+            slots: std::array::from_fn(|_| None),
+            lights: vec![],
+            shown: BTreeMap::new(),
+            shown_at: Instant::now(),
+            turning: false,
+        }
     }
 
-    /// Houses are still to plan, or a house's mesh to build or upload.
+    /// Houses are still to plan, a house's mesh to build or upload, or its panes to turn.
     pub fn busy(&self) -> bool {
-        self.unplanned || self.slots.iter().flatten().any(|h| !h.resident || h.stale || h.mesh_rx.is_some())
+        self.unplanned || self.turning || self.slots.iter().flatten().any(|h| !h.resident || h.stale || h.mesh_rx.is_some())
+    }
+
+    /// How much of its real rooms a building's plan panes show, 0 to 255 (`KitRuntime::show_rooms`).
+    pub fn shown(&self, building: u32) -> u8 {
+        self.shown.get(&building).map_or(0, |s| (s * 255.0).round() as u8)
+    }
+
+    /// Turns each house's panes towards its real rooms while they are drawn and `want`ed, and back.
+    fn turn_panes(&mut self, want: &[u32]) {
+        let step = std::mem::replace(&mut self.shown_at, Instant::now()).elapsed().as_secs_f32().min(0.1) / REVEAL_S;
+        self.turning = false;
+        for h in self.slots.iter().flatten() {
+            let wanted = want.contains(&h.building);
+            let there = h.resident && wanted;
+            let s = self.shown.entry(h.building).or_insert(0.0);
+            *s = if there { *s + step } else { *s - step }.clamp(0.0, 1.0);
+            self.turning |= !wanted || *s != f32::from(there);
+        }
+        let held: Vec<u32> = self.slots.iter().flatten().map(|h| h.building).collect();
+        self.shown.retain(|b, _| held.contains(b));
     }
 
     pub fn lights(&self) -> &[GpuShopLight] {
@@ -1008,7 +1047,8 @@ impl ItemStream {
         let want = choose(&held, &near, may_start);
         let cap = self.items.capacity;
         for k in 0..HOUSES {
-            if self.slots[k].as_ref().is_some_and(|h| !want.contains(&h.building)) {
+            // a house leaves once its panes show the painted room again
+            if self.slots[k].as_ref().is_some_and(|h| !want.contains(&h.building) && self.shown(h.building) == 0) {
                 if let Some(mut h) = self.slots[k].take() {
                     trace(renderer, &mut h, false);
                     self.clear(k, renderer, queue, uploads);
@@ -1105,6 +1145,7 @@ impl ItemStream {
             trace(renderer, &mut h, true);
             self.slots[k] = Some(h);
         }
+        self.turn_panes(&want);
         let mut lights = vec![];
         for h in self.slots.iter().flatten().filter(|h| h.resident) {
             lights.extend(self.items.lamp_lights(h.plan, &h.id, &h.pose, |id| h.lamps.get(id).copied()));
