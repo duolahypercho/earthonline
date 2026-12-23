@@ -110,6 +110,15 @@ pub fn tree_shadow_detail() -> bool {
     crate::lab::toggle_bool("tree_shadow_detail", TREE_SHADOW.load(Ordering::Relaxed))
 }
 
+static TREE_SHADOW_TRACED: AtomicBool = AtomicBool::new(false);
+
+/// The props pass's last answer, for the traced leaves (rt_leaf.rs), which ask once per
+/// tree: `tree_shadow_detail` reads the environment. As the cascades' rule, only with
+/// `--tree-impostors`.
+pub(crate) fn tree_shadow_detail_traced() -> bool {
+    TREE_SHADOW_TRACED.load(Ordering::Relaxed)
+}
+
 pub const F_ALL: u32 = 31 | F_AFLOAT | F_RETRO_VIEWER | F_SIGN_BACK_AGED | F_PLANT_CAST;
 
 static LOOSE_PROPS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -4366,9 +4375,11 @@ impl PropsGpu {
             feat |= F_SCREEN_CULL;
         }
         set_tree_shadow_detail(look.options.tree_shadow_detail);
-        if tree_shadow_detail() {
+        let detail = tree_shadow_detail();
+        if detail {
             feat |= F_TREE_SHADOW;
         }
+        TREE_SHADOW_TRACED.store(detail && crate::tree_impostors::enabled(), Ordering::Relaxed);
         let base = PrParams {
             planes,
             cam: [cam.eye.x, cam.eye.y, cam.eye.z, if self.foliage.is_some() {
