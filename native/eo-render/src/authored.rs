@@ -1760,13 +1760,17 @@ impl Uv0HeroLibrary {
     }
 
     /// Assets split out of one model (`to`) draw with `from`'s materials of the same
-    /// name, so their textures are held once.
+    /// name, so their textures are held once. A textured one keeps its own over an untextured.
     pub fn share_materials(&mut self, from: &str, to: &str) {
         let Some(source) = self.assets.get(from) else { return };
-        let named: Vec<(String, u32)> = source.mesh.materials.iter().map(|m| m.name.clone()).zip(source.materials.iter().copied()).collect();
+        let textured = |m: &eo_assets::park_models::ParkAssetMaterial| m.albedo.is_some() || m.normal.is_some() || m.orm.is_some();
+        let named: Vec<(String, u32, bool)> =
+            source.mesh.materials.iter().zip(&source.materials).map(|(m, id)| (m.name.clone(), *id, textured(m))).collect();
         let Some(asset) = self.assets.get_mut(to) else { return };
         for (mat, id) in asset.mesh.materials.iter().zip(&mut asset.materials) {
-            if let Some((_, shared)) = named.iter().find(|n| n.0 == mat.name) {
+            if let Some((_, shared, pictures)) = named.iter().find(|n| n.0 == mat.name)
+                && (*pictures || !textured(mat))
+            {
                 *id = *shared;
             }
         }
