@@ -31469,6 +31469,43 @@
    "status": []
   },
   {
+   "feature": "planet-trees",
+   "on": "--planet-trees",
+   "off": "--no-planet-trees",
+   "form": "both",
+   "stream": "VG",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/flags.rs",
+    "native/eo-app/src/play.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-23",
+   "added_commit": "2eefaf7e",
+   "parser": {
+    "--planet-trees": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
+    },
+    "--no-planet-trees": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "planet-turf",
    "on": "--planet-turf",
    "off": "--no-planet-turf",
