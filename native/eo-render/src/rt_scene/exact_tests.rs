@@ -1,7 +1,7 @@
 //! Cheaper ray and light work must give the same bits. Each probe runs the
 //! former WGSL beside the current one over the same inputs on the GPU.
 
-use super::{RtInteriorLight, RtInteriorParams, RtWaterParams, module_source};
+use super::{RtInteriorLight, RtInteriorParams, RtWaterParams, lamp_table, module_source};
 use crate::look::{ShaderFeatures, with_shader_features};
 use crate::rt_dynamic_lights::{RtDynamicLight, RtDynamicLightsGpu};
 use crate::{GpuContext, GpuOptions, read_mapped};
@@ -183,9 +183,16 @@ const OLD_LOOP: [(&str, &str); 2] = [
     ),
 ];
 
-fn light_source(f: ShaderFeatures, gi: bool) -> String {
-    let mut src = with_shader_features(f, || module_source(&format!("const RT_PASS_GI: bool = {gi};\n{LIGHT_PROBE}")));
-    let old = former(&src, "rt_eval_local_lights", "former_lights", &OLD_LOOP);
+fn light_source(f: ShaderFeatures, gi: bool, table: bool) -> String {
+    let source = |table| with_shader_features(f, || lamp_table::with(table, || module_source(&format!("const RT_PASS_GI: bool = {gi};\n{LIGHT_PROBE}"))));
+    let mut src = source(table);
+    let mut old = former(&src, "rt_eval_local_lights", "former_lights", &OLD_LOOP);
+    if table && f.source_lighting {
+        // The former lights keep the former match, which reads the list from its start.
+        old = old.replace("rt_mark_practical(li, extra, &seen);", "former_mark(li, extra, &seen);");
+        old.push_str(&former(&source(false), "rt_mark_practical", "former_mark", &[]));
+        assert!(src.contains("fn rt_mark_practical_at("));
+    }
     // Without the one-to-one match, to show the inputs reach it.
     let mut unmatched = former(&src, "rt_eval_local_lights", "unmatched_lights", &[]);
     unmatched = unmatched.replace("rt_mark_practical(li, extra, &seen);", "");
@@ -254,6 +261,16 @@ fn lights(r: &mut Rand) -> (Vec<RtDynamicLight>, Vec<RtInteriorLight>) {
 
 #[test]
 fn interior_grid_cull_keeps_local_light_bits() {
+    local_light_bits(false);
+}
+
+/// `--indoor-lamp-table`: the same bits as the match that reads the whole list.
+#[test]
+fn indoor_lamp_table_keeps_local_light_bits_gpu() {
+    local_light_bits(true);
+}
+
+fn local_light_bits(table: bool) {
     let Some(ctx) = context() else { return };
     let d = &ctx.device;
     let base = ShaderFeatures {
@@ -272,7 +289,11 @@ fn interior_grid_cull_keeps_local_light_bits() {
         ("no source lighting", ShaderFeatures { source_lighting: false, ..base }, false),
     ];
     let mut r = Rand(0x51f1_5e5e);
-    let (frame, interior) = lights(&mut r);
+    let (frame, mut interior) = lights(&mut r);
+    if table {
+        let count = interior.len();
+        lamp_table::fill(interior.as_mut_slice().try_into().unwrap(), count);
+    }
     let cars: Vec<_> = frame[..3].iter().map(|l| RtDynamicLight { kind: 1, pos: [200., 1., 200.], ..*l }).collect();
 
     // Walls between lamps and receivers, so visibility differs by lamp.
@@ -340,7 +361,7 @@ fn interior_grid_cull_keeps_local_light_bits() {
     let params = RtInteriorParams {
         origin_extent: [-8., -8., 16., 16.],
         inv_basis: [1., 0., 0., 1.],
-        y_active: [0., 4., 1., 0.],
+        y_active: [0., 4., 1., f32::from(u8::from(table))],
         light_scale: [0.5, 1., 0., interior.len() as f32],
     };
     let params = init(bytemuck::bytes_of(&params), wgpu::BufferUsages::UNIFORM);
@@ -355,7 +376,7 @@ fn interior_grid_cull_keeps_local_light_bits() {
     ctx.queue.submit([enc.finish()]);
 
     for (name, f, gi) in variants {
-        let source = light_source(f, gi);
+        let source = light_source(f, gi, table);
         assert_eq!(
             source.contains("direction_length_squared >= 0.98"),
             f.rt_interior_emitters,

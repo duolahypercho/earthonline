@@ -129,6 +129,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
         "city_bins":renderer.city_bins_status(),
         "local_ray_structures":renderer.view_rt_scene().map(|s| s.local_status()),
         "ray_body_refits":renderer.view_rt_scene().map(|_| eo_render::rt_scene::refit::status()),
+        "indoor_lamp_table":renderer.view_rt_scene().map(|_| eo_render::rt_scene::lamp_table::status()),
         "trusted_loops":eo_render::pipeline_threads::trusted_loops(),
         "settled_uniforms":eo_render::settled_uniforms::status(),
         "fast_ray_structures":eo_render::pipeline_threads::fast_ray_structures(),
@@ -235,6 +236,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--rays-in-turn".into(), "--no-rays-in-turn".into()));
     registered.insert(("--parallel-ray-builds".into(), "--no-parallel-ray-builds".into()));
     registered.insert(("--refit-ray-scene".into(), "--no-refit-ray-scene".into()));
+    registered.insert(("--indoor-lamp-table".into(), "--no-indoor-lamp-table".into()));
     registered.insert(("--merge-caster-passes".into(), "--no-merge-caster-passes".into()));
     registered.insert(("--settled-uniforms".into(), "--no-settled-uniforms".into()));
     registered.insert(("--indirect-validation".into(), "--no-indirect-validation".into()));
