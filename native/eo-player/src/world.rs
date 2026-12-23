@@ -1159,6 +1159,9 @@ pub struct CollisionWorld {
 /// building meets it (`meets_inside`). Clear of the drawn solids' mark and source bits.
 const MOVABLE_USER_DATA: u128 = 0x4d4f_5645; // "MOVE"
 
+/// The pace at which a body steps out of the way of a leaf it asked for (m/s).
+pub const GIVE_WAY_MPS: f64 = 0.8;
+
 /// Where a box stands: centre, half extents, yaw. For leaves that must not swing into a body.
 #[derive(Clone, Copy, Debug)]
 pub struct BoxPose {
@@ -1183,6 +1186,14 @@ impl BoxPose {
     pub fn enters(&self, from: &BoxPose, feet: DVec3) -> bool {
         self.distance(feet)
             .is_some_and(|d| d < tuning::capsule::RADIUS_M && d < from.distance(feet).unwrap_or(f64::INFINITY) - 1e-9)
+    }
+
+    /// The level way from the box to a body at `feet`: the way to step back from a leaf.
+    pub fn away(&self, feet: DVec3) -> DVec3 {
+        let turn = glam::DQuat::from_rotation_y(self.yaw);
+        let d = turn.inverse() * (feet - self.centre);
+        let out = turn * DVec3::new(d.x - d.x.clamp(-self.half.x, self.half.x), 0.0, d.z - d.z.clamp(-self.half.z, self.half.z));
+        out.try_normalize().unwrap_or_else(|| turn * DVec3::Z * d.z.signum())
     }
 
     /// The upright, axis-aligned box round it.

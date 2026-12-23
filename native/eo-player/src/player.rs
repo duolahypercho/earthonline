@@ -237,6 +237,10 @@ pub struct OnFootAnchor {
 }
 
 pub struct Player {
+    /// The level velocity at which to step out of a swinging leaf's way, while no move key is held.
+    pub give_way: DVec3,
+    /// The last step could not: a wall, furniture or a drop.
+    pub give_way_stuck: bool,
     pub character: Character,
     pub momentum: Momentum,
     /// Camera yaw, the JS convention: forward = (sin yaw, 0, cos yaw).
@@ -342,6 +346,8 @@ const BLEND_JUMP_RAD: f64 = 0.6;
 impl Player {
     pub fn new(feet: DVec3, yaw: f64) -> Self {
         Self {
+            give_way: DVec3::ZERO,
+            give_way_stuck: false,
             character: Character::new(feet),
             momentum: Momentum::default(),
             yaw,
@@ -1180,7 +1186,24 @@ impl Player {
         // a running escalator under a grounded body carries it along its belt, up or down the incline with it;
         // the walker's own stride on it is what is left
         let belt = if self.character.grounded { self.character.ride(world, world.buildings.decks.belt_velocity(before) * dt) } else { DVec3::ZERO };
+        // a step back from a leaf goes through the same sweep; any move key takes over, and never off a drop
+        let mut back = DVec3::ZERO;
+        self.give_way_stuck = false;
+        if self.give_way != DVec3::ZERO && input.move_x == 0.0 && input.move_y == 0.0 && self.character.grounded {
+            let step = self.give_way.clamp_length_max(crate::world::GIVE_WAY_MPS) * dt;
+            let feet = self.character.feet();
+            let ahead = feet + step + self.give_way.normalize_or_zero() * 0.2 + DVec3::Y * 0.4;
+            if world.raycast(ahead, DVec3::NEG_Y, 0.75, crate::world::layer::WORLD | crate::world::layer::STREET, None).is_some() {
+                back = step;
+                (dx, dz) = (dx + step.x, dz + step.z);
+            } else {
+                self.give_way_stuck = true;
+            }
+        }
         let (result, floor) = self.character.step_before_physics(world, dx, dz, true);
+        if back != DVec3::ZERO && result.moved.dot(back) < 0.25 * back.length_squared() {
+            self.give_way_stuck = true;
+        }
         if !shafts.is_empty() && self.lift_shafts.len() == shafts.len() {
             let cur = self.character.feet();
             let mut safe = cur;

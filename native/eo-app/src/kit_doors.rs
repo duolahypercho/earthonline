@@ -8,7 +8,8 @@
 //! (`KitRuntime::door_span`), and the player plays the door clip. A house the
 //! player has left far behind is closed again (its door shut, its prism back).
 
-use eo_player::world::{BoxPose, CollisionWorld, MovableBox};
+use eo_kit::house_plans::Moved;
+use eo_player::world::{BoxPose, CollisionWorld, GIVE_WAY_MPS, MovableBox};
 use eo_render::enterable::KitEntry;
 use eo_render::kit::KitRuntime;
 use eo_render::scene::Vertex;
@@ -59,6 +60,10 @@ pub struct KitDoors {
     manual_only: std::collections::HashSet<u32>,
     /// The door clip to play this frame (a leaf started to swing).
     pub started: bool,
+    /// The velocity at which the player should step back from a front door it is waiting on.
+    pub give_way: Option<DVec3>,
+    /// The exit leaves' moves (building, part, its own frame, the move in it), from the part states.
+    exit_moves: Vec<(u32, String, Moved, Moved)>,
 }
 
 fn angle(fraction: f64) -> f64 {
@@ -67,6 +72,12 @@ fn angle(fraction: f64) -> f64 {
 
 fn inside(ring: &[[f64; 2]], x: f64, z: f64) -> bool {
     eo_player::world::point_in_ring(x, z, ring)
+}
+
+/// How far `feet` are from the house's nearest way in: the front mouth or an exit.
+fn door_distance(e: &KitEntry, feet: DVec3) -> f64 {
+    let front = (e.mouth[0] - feet.x).hypot(e.mouth[1] - feet.z);
+    e.interior.exits.iter().map(|x| (x.basis.origin[0] - feet.x).hypot(x.basis.origin[1] - feet.z)).fold(front, f64::min)
 }
 
 /// New house entries planned in one `KitDoors::update` at most.
@@ -230,7 +241,7 @@ impl KitDoors {
             }
         }
         for e in near {
-            let d = (e.mouth[0] - feet.x).hypot(e.mouth[1] - feet.z);
+            let d = door_distance(&e, feet);
             if d <= OPEN_M && !self.open.contains_key(&e.building) {
                 if let Some(extra) = self.extra_barriers.get(&e.building) {
                     let mut barrier = e.barrier.clone();
@@ -247,7 +258,7 @@ impl KitDoors {
         let far: Vec<u32> = self
             .open
             .iter()
-            .filter(|(_, h)| (h.entry.mouth[0] - feet.x).hypot(h.entry.mouth[1] - feet.z) > CLOSE_M && !inside(&h.entry.ring, feet.x, feet.z))
+            .filter(|(_, h)| door_distance(&h.entry, feet) > CLOSE_M && !inside(&h.entry.ring, feet.x, feet.z))
             .map(|(&b, _)| b)
             .collect();
         for b in far {
@@ -256,7 +267,9 @@ impl KitDoors {
                     leaf.remove(cw);
                 }
                 cw.close_building(b);
-                if h.fraction > 0.0 {
+                let swung = self.exit_moves.iter().any(|m| m.0 == b);
+                self.exit_moves.retain(|m| m.0 != b);
+                if h.fraction > 0.0 || swung {
                     // shut, drawn closed again
                     h.fraction = 0.0;
                     h.dirty = true;
@@ -266,6 +279,7 @@ impl KitDoors {
         }
         // the leaf the player walks up to swings in (unless manual-only); all swinging leaves advance
         let mut started = false;
+        self.give_way = None;
         for h in self.open.values_mut() {
             let e = &h.entry;
             if !h.opening && !self.manual_only.contains(&e.building) {
@@ -285,6 +299,9 @@ impl KitDoors {
                 BoxPose { centre, half: DVec3::from_array(e.leaf_half), yaw: e.leaf_yaw + a }
             };
             h.blocked = next != h.fraction && pose(next).enters(&pose(h.fraction), feet);
+            if h.blocked && h.opening {
+                self.give_way = Some(pose(h.fraction).away(feet) * GIVE_WAY_MPS);
+            }
             if next != h.fraction && !h.blocked {
                 h.fraction = next;
                 if let Some(leaf) = &h.leaf {
@@ -316,6 +333,15 @@ impl KitDoors {
         self.open.values().any(|h| h.opening && !h.blocked && h.fraction < 1.0)
     }
 
+    pub fn set_exit_moves(&mut self, moves: Vec<(u32, String, Moved, Moved)>) {
+        if moves != self.exit_moves {
+            for h in self.open.values_mut().filter(|h| moves.iter().any(|m| m.0 == h.entry.building)) {
+                h.dirty = true;
+            }
+            self.exit_moves = moves;
+        }
+    }
+
     /// Write the swung leaves' vertices (and a leaf again after its pack reloaded).
     pub fn upload(&mut self, kit: &KitRuntime, renderer: &eo_render::Renderer, queue: &eo_render::wgpu::Queue) {
         let generation = kit.door_generation;
@@ -333,11 +359,36 @@ impl KitDoors {
             let a = (angle(h.fraction) * h.entry.swing) as f32;
             let rotation = Quat::from_rotation_y(a);
             let pivot = DVec3::from_array(h.entry.hinge).as_vec3();
+            let exits: Vec<_> = h
+                .entry
+                .interior
+                .exits
+                .iter()
+                .filter_map(|x| {
+                    let m = self.exit_moves.iter().find(|m| m.0 == h.entry.building && m.1 == x.part)?;
+                    Some((x, m.2, m.3))
+                })
+                .collect();
             let live: Vec<Vertex> = span
                 .closed
                 .iter()
                 .map(|rest| {
                     let mut v = *rest;
+                    let at = DVec3::from_array(rest.pos.map(f64::from));
+                    // an exit's leaf shares the door's vertex range and moves by its own part
+                    if let (Some(pose), Some(x)) = (&h.entry.interior.plan_pose, h.entry.interior.exits.iter().find(|x| x.holds_leaf(at.to_array()))) {
+                        if let Some(&(_, placed, moved)) = exits.iter().find(|m| m.0.part == x.part) {
+                            let go = |q: DVec3| {
+                                let p = placed.apply(moved.apply(placed.undo(pose.to_plan(x.level, q.to_array()))));
+                                DVec3::from_array(pose.to_world(x.level, p))
+                            };
+                            let n = eo_assets::glb::unpack_normal(rest.normal);
+                            let turned = (go(at + n.as_dvec3()) - go(at)).as_vec3().normalize_or(n);
+                            v.pos = go(at).as_vec3().to_array();
+                            v.normal = (rest.normal & 0xff00_0000) | eo_assets::glb::pack_normal(turned);
+                        }
+                        return v;
+                    }
                     if a != 0.0 {
                         v.pos = (pivot + rotation * (Vec3::from_array(rest.pos) - pivot)).to_array();
                         v.normal = (rest.normal & 0xff00_0000) | eo_assets::glb::pack_normal(rotation * eo_assets::glb::unpack_normal(rest.normal));
@@ -1575,5 +1626,75 @@ mod tests {
         // a room is counted by its (rounded) centre: the tour's centre waypoints are the rooms
         let room_centres: std::collections::BTreeSet<_> = route.iter().filter(|w| w.room).map(|w| ((w.x * 10.0).round() as i64, (w.z * 10.0).round() as i64, (w.floor * 10.0).round() as i64)).collect();
         WalkReport { rooms: rooms.intersection(&room_centres).count(), seconds: frames as f64 / 60.0, stuck, floors, stalls }
+    }
+
+    #[test]
+    fn a_body_goes_out_of_an_exit_and_back_on_flat_lower_and_higher_yards() {
+        // one level of ground: inside the outline the house's own floors carry the body
+        struct Yard(f64);
+        impl eo_player::world::GroundProvider for Yard {
+            fn ground_y(&self, _: f64, _: f64) -> f64 {
+                self.0
+            }
+        }
+        let basis = eo_kit::frame::Basis { origin: [0.0, -4.0], u: [-1.0, 0.0], n: [0.0, -1.0] };
+        let boxed = |s0: f64, s1: f64, y0: f64, y1: f64, w0: f64, w1: f64| eo_render::enterable::BasisBox { basis, s0, s1, y0, y1, w0, w1 };
+        for drop in [0.0, 1.2, -0.3_f64] {
+            let threshold = (-drop).max(0.0);
+            // the stairs `add_plan_exits` builds for this drop (its own test checks their limits)
+            let mut walk = vec![
+                [[-3.0, 0.0, -4.0], [-3.0, 0.0, 3.0], [3.0, 0.0, 3.0]],
+                [[-3.0, 0.0, -4.0], [3.0, 0.0, 3.0], [3.0, 0.0, -4.0]],
+            ];
+            let mut barrier = vec![];
+            let mut steps = vec![];
+            if drop > 0.0 {
+                let rise = drop / 7.0;
+                steps.push(boxed(-0.457, 0.457, -drop - 0.1, 0.0, 0.0, 0.914));
+                for i in 1..7 {
+                    let from = 0.914 + f64::from(i - 1) * 0.27;
+                    steps.push(boxed(-0.457, 0.457, -drop - 0.1, -f64::from(i) * rise, from, from + 0.27));
+                }
+            } else if drop < 0.0 {
+                steps.push(boxed(-0.457, 0.457, 0.0, 0.15, -0.84, -0.57));
+                steps.push(boxed(-0.457, 0.457, 0.0, 0.3, -0.57, -0.3));
+                steps.push(boxed(-0.457, 0.457, 0.0, 0.3, -0.3, 0.0));
+            }
+            let way = eo_render::enterable::ExitWay {
+                part: "leaf".into(),
+                level: 0,
+                basis,
+                half_w: 0.5,
+                y0: threshold,
+                y1: threshold + 2.03,
+                wall_m: 0.3,
+                leaf: boxed(-0.45, 0.45, threshold, threshold + 2.0, -0.17, -0.13),
+                steps,
+                guards: vec![],
+            };
+            let ring = [[-3.0, -4.0], [3.0, -4.0], [3.0, 3.0], [-3.0, 3.0]];
+            eo_render::enterable::exit_stairs(&mut walk, &mut barrier, std::slice::from_ref(&way));
+            eo_render::enterable::exit_wall(&mut barrier, ring[0], ring[1], -0.3, 3.0, std::slice::from_ref(&way));
+            let mut cw = CollisionWorld::new(Arc::new(Yard(-drop)), Arc::new(eo_player::world::BuildingSet::empty()), 1);
+            cw.load_blocking(DVec3::ZERO, 78.0);
+            cw.open_building(1, &ring, &walk, &barrier);
+            cw.step_physics();
+            let mut player = Player::new(DVec3::new(0.0, 0.0, -1.0), std::f64::consts::PI);
+            let forward = eo_player::StepInput { move_y: 1.0, ..Default::default() };
+            let mut go = |yaw: f64, until: &dyn Fn(f64) -> bool, cw: &mut CollisionWorld| {
+                player.yaw = yaw;
+                for _ in 0..900 {
+                    player.fixed_step(cw, &forward);
+                    if until(player.position(cw).z) {
+                        break;
+                    }
+                }
+                player.position(cw)
+            };
+            let out = go(std::f64::consts::PI, &|z| z < -7.0, &mut cw);
+            assert!(out.z < -7.0 && (out.y + drop).abs() < 0.08, "drop {drop}: out to {out:?}");
+            let back = go(0.0, &|z| z > -1.5, &mut cw);
+            assert!(back.z > -1.5 && back.y.abs() < 0.08, "drop {drop}: back to {back:?}");
+        }
     }
 }

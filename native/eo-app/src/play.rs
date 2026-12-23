@@ -5674,6 +5674,9 @@ mod window {
                         || frame.move_y.abs() > 0.1
                         || frame.tapped(eo_player::input::Action::Jump);
                     hi.step(dt, &mut self.player, move_req, self.kit_doors.as_ref(), &mut self.cw);
+                    if let Some(doors) = &mut self.kit_doors {
+                        doors.set_exit_moves(hi.exit_moves());
+                    }
                 }
                 if let Some(doors) = &mut self.supermarket_doors {
                     // (`--supermarket`) the sliding doors open for the player and the walkers within 6 m of them

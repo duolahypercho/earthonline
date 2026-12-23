@@ -15,7 +15,7 @@ use std::collections::BTreeSet;
 use eo_agents::player_rig::{PlayerActionPose, ReachKind};
 use eo_kit::house_plans::{HousePlan, Motion, Moved, OpenedBy, PartSpec, l_track_point};
 use eo_render::enterable::PlanPose;
-use eo_player::world::{BoxPose, CollisionWorld, MovableBox};
+use eo_player::world::{BoxPose, CollisionWorld, GIVE_WAY_MPS, MovableBox};
 use eo_player::Player;
 use eo_render::scene::Vertex;
 use eo_render::shop_lights::GpuShopLight;
@@ -57,6 +57,8 @@ fn leaf_pose(hinge: [f64; 3], closed_centre: [f64; 3], half: [f64; 3], closed_ya
 }
 
 struct PlanPart {
+    /// The leaf of a house's exit: the near pack draws it where it has no item mesh.
+    exit: bool,
     building: u32,
     spec: PartSpec,
     pose: PlanPose,
@@ -217,6 +219,8 @@ pub struct HouseInteraction {
     /// The open houses whose plan has been read.
     plan_houses: BTreeSet<u32>,
     no_mesh_logged: bool,
+    /// The gate was opened by hand, so the body steps back from it.
+    gate_asked: bool,
 }
 
 fn smoothstep(t: f64) -> f64 {
@@ -421,6 +425,7 @@ impl HouseInteraction {
             effects: BTreeSet::new(),
             plan_houses: BTreeSet::new(),
             no_mesh_logged: false,
+            gate_asked: false,
         }
     }
 
@@ -433,6 +438,7 @@ impl HouseInteraction {
             let placement = spec.placement.as_ref().and_then(|id| plan.placements.iter().find(|p| p.id == *id));
             let nodes = spec.transforms(0.0).len().max(spec.nodes.len()).max(1);
             self.parts.push(PlanPart {
+                exit: false,
                 building,
                 spec: spec.clone(),
                 pose: pose.clone(),
@@ -476,8 +482,35 @@ impl HouseInteraction {
             let (Some(id), Some(pose)) = (e.interior.template, &e.interior.plan_pose) else { continue };
             if let Some(plan) = eo_kit::house_plans::all().iter().find(|p| p.id == id) {
                 self.add_plan_house(e.building, plan, pose);
+                for x in &e.interior.exits {
+                    self.set_exit_leaf(e.building, x);
+                }
             }
         }
+    }
+
+    /// The part that is an exit's leaf takes the plain leaf's box, to block and be picked.
+    fn set_exit_leaf(&mut self, building: u32, x: &eo_render::enterable::ExitWay) {
+        let Some(part) = self.parts.iter_mut().find(|p| p.building == building && p.spec.id == x.part) else { return };
+        let b = &x.leaf;
+        let points = (0..8).map(|c| {
+            let (s, y, w) = (if c & 1 == 0 { b.s0 } else { b.s1 }, if c & 2 == 0 { b.y0 } else { b.y1 }, if c & 4 == 0 { b.w0 } else { b.w1 });
+            let (px, pz) = b.basis.at(s, w);
+            part.placed.undo(part.pose.to_plan(part.level, [px, y, pz]))
+        });
+        let bounds = points.fold(None, |b: Option<([f64; 3], [f64; 3])>, p| {
+            let (lo, hi) = b.unwrap_or((p, p));
+            Some((std::array::from_fn(|i| lo[i].min(p[i])), std::array::from_fn(|i| hi[i].max(p[i]))))
+        });
+        part.bounds[0] = bounds;
+        part.spec.collider = true;
+        part.exit = true;
+    }
+
+    /// Where the exit leaves stand now, for the pack that draws them (`KitDoors::set_exit_moves`).
+    pub fn exit_moves(&self) -> Vec<(u32, String, Moved, Moved)> {
+        let moved = |p: &PlanPart| p.moves(p.frac).first().map(|m| (p.building, p.spec.id.clone(), p.placed, *m));
+        self.parts.iter().filter(|p| p.exit).filter_map(moved).collect()
     }
 
     /// The item loader's hand-over: node `node` of part `id` is drawn by `spans`, built
@@ -550,8 +583,10 @@ impl HouseInteraction {
     }
 
     /// Approach, motion and colliders of the plan parts. A part waits, where it is, while
-    /// its next step would bring it into the body at `feet`.
-    fn step_parts(&mut self, dt: f64, feet: DVec3, cw: &mut CollisionWorld) {
+    /// its next step would bring it into the body at `feet`; returns the way out of one the
+    /// player asked to open.
+    fn step_parts(&mut self, dt: f64, feet: DVec3, cw: &mut CollisionWorld) -> Option<DVec3> {
+        let mut back = None;
         for i in 0..self.parts.len() {
             let part = &mut self.parts[i];
             if part.spec.opened_by != OpenedBy::Hand && !part.spec.locked {
@@ -574,9 +609,16 @@ impl HouseInteraction {
             let next = if part.open { (part.frac + by).min(1.0) } else { (part.frac - by).max(0.0) };
             if next != part.frac {
                 let now = part.boxes(part.frac);
-                let blocked = part.spec.collider
-                    && part.boxes(next).iter().zip(&now).any(|(n, o)| n.enters(o, feet));
-                if !blocked {
+                let blocked = part
+                    .spec
+                    .collider
+                    .then(|| part.boxes(next).iter().zip(&now).find(|(n, o)| n.enters(o, feet)).map(|(_, o)| *o))
+                    .flatten();
+                if let Some(o) = blocked {
+                    if part.open && !part.by_approach {
+                        back = Some(o.away(feet));
+                    }
+                } else {
                     part.frac = next;
                     part.dirty = true;
                     // a box may change size as it tips, so it is made again
@@ -592,6 +634,7 @@ impl HouseInteraction {
                 part.open = false;
             }
         }
+        back
     }
 
     pub fn building(&self) -> u32 {
@@ -991,6 +1034,7 @@ impl HouseInteraction {
                     return false;
                 }
                 self.entry_gate_open = !self.entry_gate_open;
+                self.gate_asked = self.entry_gate_open;
                 self.entry_gate_dirty = true;
                 self.entry_gate_manual_closed = !self.entry_gate_open;
                 if let Some(h) = self.entry_gate_handle_world() {
@@ -1228,9 +1272,9 @@ impl HouseInteraction {
             }
         }
 
-        // no leaf, gate or panel moves into the body standing here
+        // no leaf, gate or panel moves into the body standing here; one it asked to open, it steps back from
         let body = player.position(cw);
-        self.step_parts(dt, body, cw);
+        let mut back = self.step_parts(dt, body, cw).or_else(|| kit_doors.and_then(|kd| kd.give_way));
 
         // Advance street-facing wrought-iron tunnel entry gate (automatic gentle swing-open on
         // player approach when unlocked + smooth click/E toggle) and update its Rapier collider
@@ -1243,6 +1287,7 @@ impl HouseInteraction {
             }
             if !self.entry_gate_open && !self.entry_gate_manual_closed && dist < ENTRY_GATE_APPROACH_M && dy < 1.05 {
                 self.entry_gate_open = true;
+                self.gate_asked = false;
                 self.entry_gate_dirty = true;
                 if self.active_reach.is_none()
                     && let Some(h) = self.entry_gate_handle_world()
@@ -1256,6 +1301,8 @@ impl HouseInteraction {
             let pose = |f: f64| leaf_pose(eg.hinge, eg.closed_centre, eg.half, eg.closed_yaw, smoothstep(f) * eg.swing_rad);
             if next != prev && !pose(next).enters(&pose(prev), body) {
                 self.entry_gate_frac = next;
+            } else if next != prev && self.entry_gate_open && self.gate_asked {
+                back = Some(pose(prev).away(body));
             }
             if (self.entry_gate_frac - prev).abs() > 1e-6 {
                 self.entry_gate_dirty = true;
@@ -1276,6 +1323,8 @@ impl HouseInteraction {
             let pose = |f: f64| leaf_pose(def.hinge, def.closed_centre, def.half, def.closed_yaw, smoothstep(f) * def.swing_rad);
             if next != prev && !pose(next).enters(&pose(prev), body) {
                 st.frac = next;
+            } else if next != prev && st.open {
+                back = Some(pose(prev).away(body));
             }
             if (st.frac - prev).abs() > 1e-6 {
                 st.dirty = true;
@@ -1286,6 +1335,11 @@ impl HouseInteraction {
                     c.move_to(cw, centre, def.closed_yaw + a);
                 }
             }
+        }
+
+        player.give_way = back.map_or(DVec3::ZERO, |d| d * GIVE_WAY_MPS);
+        if back.is_some() && player.give_way_stuck {
+            self.toast = Some(("No room to step back".into(), 0.5));
         }
 
         // Advance articulated 4-panel sectional garage door & barrier collider
@@ -1639,7 +1693,7 @@ impl HouseInteraction {
 
         // Plan parts: the same vertex writes, for the nodes that have a mesh
         for part in self.parts.iter_mut().filter(|p| p.dirty) {
-            if part.meshes.iter().all(Vec::is_empty) && !self.no_mesh_logged {
+            if !part.exit && part.meshes.iter().all(Vec::is_empty) && !self.no_mesh_logged {
                 self.no_mesh_logged = true;
                 eprintln!("plan parts: '{}' has no item mesh yet; parts without one are not drawn", part.spec.id);
             }
@@ -2026,7 +2080,7 @@ mod tests {
                 0.0
             }
         }
-        CollisionWorld::new(std::sync::Arc::new(Flat), std::sync::Arc::new(eo_player::world::BuildingSet::empty()), 0)
+        CollisionWorld::new(std::sync::Arc::new(Flat), std::sync::Arc::new(eo_player::world::BuildingSet::empty()), 1)
     }
 
     fn plan_house(mirror: bool) -> HouseInteraction {
@@ -2097,5 +2151,40 @@ mod tests {
             hi.step_parts(0.05, FAR, &mut cw);
         }
         assert_eq!(hi.parts[0].frac, 1.0);
+    }
+
+    #[test]
+    fn a_body_steps_back_from_a_leaf_it_opens_and_stays_put_against_a_wall() {
+        for walled in [false, true] {
+            let (mut hi, mut cw) = (plan_house(false), plan_world());
+            cw.load_blocking(DVec3::ZERO, 78.0);
+            let rest = [[1.2_f32, 0.0, -4.025], [2.2, 2.0, -3.975]]
+                .map(|p| Vertex { pos: p, normal: eo_assets::glb::pack_normal(Vec3::Z), color: 0 });
+            hi.set_part_mesh(3, "door", 0, vec![DynamicVertSpan { vertex_at: 0, rest: rest.to_vec() }]);
+            let _walls = walled.then(|| {
+                [
+                    MovableBox::new(&mut cw, DVec3::new(2.0, 1.0, 0.05), DVec3::new(2.0, 1.0, -4.95), 0.0),
+                    MovableBox::new(&mut cw, DVec3::new(0.05, 1.0, 0.5), DVec3::new(1.45, 1.0, -4.6), 0.0),
+                ]
+            });
+            cw.step_physics();
+            let start = DVec3::new(1.9, 0.0, -4.5);
+            let mut player = Player::new(start, 0.0);
+            let still = eo_player::StepInput::default();
+            player.fixed_step(&mut cw, &still);
+            assert!(hi.trigger(InteractTarget::Part(0), &mut player, None, &mut cw));
+            for _ in 0..600 {
+                hi.step(1.0 / 120.0, &mut player, false, None, &mut cw);
+                player.fixed_step(&mut cw, &still);
+            }
+            let feet = player.position(&cw);
+            if walled {
+                assert!(hi.parts[0].frac < 1.0, "opened through a body against a wall");
+                assert!(feet.z > -4.95 && feet.x > 1.45, "pushed through: {feet:?}");
+            } else {
+                assert_eq!(hi.parts[0].frac, 1.0, "still waiting with the body at {feet:?}");
+                assert!(hi.parts[0].boxes(1.0)[0].distance(feet).is_none_or(|d| d >= BODY_M - 0.02), "{feet:?}");
+            }
+        }
     }
 }
