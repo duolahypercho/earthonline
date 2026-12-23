@@ -32,7 +32,7 @@ use alloc::{format, string::String, sync::Arc, vec::Vec};
 use core::{
     ffi::c_void,
     ptr::NonNull,
-    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
 };
 
 use objc2::{rc::Retained, runtime::ProtocolObject};
@@ -48,8 +48,11 @@ use parking_lot::Mutex;
 
 /// Render pipelines made while this is on get the second, indirect build.
 static CREATE: AtomicBool = AtomicBool::new(false);
-/// Whether multi-draws use it (a running process may turn it off and on).
-static ACTIVE: AtomicBool = AtomicBool::new(true);
+/// Pipelines with a colour target get the indirect build too.
+static COLOUR: AtomicBool = AtomicBool::new(false);
+/// Which multi-draws use it (a running process may change it): 0 none, 1 those of
+/// pipelines without a colour target, 2 every one that has the build.
+static LEVEL: AtomicU8 = AtomicU8::new(2);
 /// Pipelines that trace rays get the indirect build too.
 static RAYS: AtomicBool = AtomicBool::new(false);
 static DRAWS: AtomicU64 = AtomicU64::new(0);
@@ -61,9 +64,20 @@ const MIN_DRAWS: u32 = 64;
 const MAX_COMMANDS: u32 = 16384;
 const ARGS_BYTES: u64 = 20;
 
-/// Call before the device's pipelines are made.
+/// Call before the device's pipelines are made. Without
+/// `set_indirect_command_colour_draws` only pipelines with no colour target get
+/// the indirect build: depth passes, shadows.
 pub fn set_indirect_command_draws(on: bool) {
     CREATE.store(on, Ordering::Relaxed);
+}
+
+/// The pipelines with a colour target too. Call before the device's pipelines are made.
+pub fn set_indirect_command_colour_draws(on: bool) {
+    COLOUR.store(on, Ordering::Relaxed);
+}
+
+pub(super) fn colour() -> bool {
+    COLOUR.load(Ordering::Relaxed)
 }
 
 /// Whether pipelines that trace rays get the indirect build too, with command
@@ -76,9 +90,15 @@ pub(super) fn rays() -> bool {
     RAYS.load(Ordering::Relaxed)
 }
 
+/// Which multi-draws use the indirect pipelines from now on: 0 none, 1 those
+/// without a colour target, 2 all that have the build.
+pub fn set_indirect_command_draws_level(level: u8) {
+    LEVEL.store(level, Ordering::Relaxed);
+}
+
 /// Turns the use of the indirect pipelines off and on again.
 pub fn set_indirect_command_draws_active(on: bool) {
-    ACTIVE.store(on, Ordering::Relaxed);
+    set_indirect_command_draws_level(if on { 2 } else { 0 });
 }
 
 /// Multi-draws this process has run through an indirect command buffer (tests).
@@ -91,7 +111,7 @@ pub(super) fn creating() -> bool {
 }
 
 pub(super) fn active() -> bool {
-    CREATE.load(Ordering::Relaxed) && ACTIVE.load(Ordering::Relaxed)
+    CREATE.load(Ordering::Relaxed) && LEVEL.load(Ordering::Relaxed) > 0
 }
 
 /// An argument moved from a function's parameters into its argument buffer, in
@@ -121,6 +141,8 @@ pub(super) struct DirectArgs {
 #[derive(Debug)]
 pub(super) struct IndirectPipeline {
     pub(super) raw: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    /// It has a colour target.
+    pub(super) colour: bool,
     pub(super) vs: DirectArgs,
     pub(super) fs: DirectArgs,
 }
@@ -436,6 +458,9 @@ impl Pass {
         draws: Draws<'_>,
     ) -> bool {
         use objc2_metal::{MTLRenderCommandEncoder as _, MTLRenderStages};
+        if pipeline.colour && LEVEL.load(Ordering::Relaxed) < 2 {
+            return false;
+        }
         if draws.count < MIN_DRAWS || self.passes != 0 || draws.index_offset % 4 != 0 {
             return false;
         }

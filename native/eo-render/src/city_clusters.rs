@@ -547,6 +547,21 @@ impl CityClusters {
         pass.draw_indirect(&self.sides[usize::from(late)].args, 16 * group as u64);
     }
 
+    /// What the last encoded frame's kernels counted, early and late
+    /// (candidates, clusters drawn, triangles, commands left to the lists),
+    /// read from the GPU now. The status's counts are of an earlier frame.
+    #[cfg(test)]
+    pub(crate) fn last_counts(&self, ctx: &crate::GpuContext) -> [[u32; 4]; 2] {
+        self.sides.each_ref().map(|side| {
+            let out = ctx.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 16, usage: Usage::MAP_READ | Usage::COPY_DST, mapped_at_creation: false });
+            let mut enc = ctx.device.create_command_encoder(&Default::default());
+            enc.copy_buffer_to_buffer(&side.args, GROUPS as u64 * 16, &out, 0, 16);
+            ctx.queue.submit([enc.finish()]);
+            let words: Vec<u32> = bytemuck::pod_collect_to_vec(&crate::read_mapped(ctx, &out).expect("the counts"));
+            std::array::from_fn(|k| words[k])
+        })
+    }
+
     fn status(&self) -> Value {
         let (objects, records) = {
             let t = self.table.lock().unwrap();
