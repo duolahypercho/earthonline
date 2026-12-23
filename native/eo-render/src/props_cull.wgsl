@@ -118,6 +118,10 @@ const PR_F_PLANT_CAST: u32 = 512u;
 // a model's `casts.y` bits (props_lib2.rs `CAST_PLANT`, `CAST_EMERGENT`)
 const PR_CAST_PLANT: u32 = 1u;
 const PR_CAST_EMERGENT: u32 = 2u;
+// ti:on+
+// (`--tree-shadow-detail`) a street tree casts into the two nearer cascades from its middle level
+const PR_F_TREE_SHADOW: u32 = 2048u;
+// ti:end
 
 // The cascades an instance casts into: its model's own (`casts.x`), or (G2) at least the near
 // one for a plant whose drawn height (`casts.w`, metres: the top of its levels, props_lib2.rs
@@ -381,7 +385,14 @@ fn classify(@builtin(global_invocation_id) gid: vec3<u32>) {
             || (c == 1u && (s.r < 2.2 || d > 98.0)) || (c == 2u && (s.r < 4.0 || d > 145.0)) || !pr_in_cascade(c, s)) {
             continue;
         }
+// ti:off+
         let shadow_lod = select(max(lod, min(c + 1u, 2u)), 2u, yard || c >= 1u || d > 10.0);
+// ti:on+
+        var shadow_lod = select(max(lod, min(c + 1u, 2u)), 2u, yard || c >= 1u || d > 10.0);
+        if ((pr.mode.z & PR_F_TREE_SHADOW) != 0u && m.casts.z != 0u && c < 2u) {
+            shadow_lod = min(shadow_lod, 1u);
+        }
+// ti:end
         let botanical = m.casts.w == 2u && inst.model == PR_BOX_MODEL;
         let fine_shadow = botanical && c == 0u && d < 18.0;
         let ordinary = pr_mesh_at(m, select(shadow_lod, 0u, fine_shadow));

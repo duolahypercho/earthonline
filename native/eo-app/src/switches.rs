@@ -257,6 +257,9 @@ pub const SWITCHES: &[Switch] = &[
     row("--tree-screen-size", "--no-tree-screen-size", C::Args, L::Leaves, false, false, "eo-render tree_impostors::set_by_size (main.rs)", "(opt-in, with --tree-impostors) a street tree changes level, and hands over to its picture, by its size on the screen")
         .probe(|a, _| Some(a.props2.tree_screen_size))
         .calls(&["tree_impostors::set_by_size("]),
+    row("--tree-shadow-detail", "--no-tree-shadow-detail", C::Args, L::Leaves, false, false, "eo-render props::set_tree_shadow_detail (main.rs)", "(opt-in, with --tree-impostors) a street tree casts into the two nearer sun cascades from its middle level")
+        .probe(|a, _| Some(a.props2.tree_shadow_detail))
+        .calls(&["props::set_tree_shadow_detail("]),
     row("--tree-tone", "--no-tree-tone", C::Args, L::Leaves, false, false, "eo-render tree_tone.wgsl", "daylight tone curve for tree models and distant crowns")
         .probe(|a, _| Some(a.props2.tree_tone)),
     row("--street-tree-pack", "--no-street-tree-pack", C::Args, L::Leaves, false, false, "eo-props survey_models::collection", "source pack on accepted survey sites")
@@ -978,7 +981,7 @@ mod tests {
         street_props_4k: bool,
         frontage_paths: bool,
         real_switchbacks: bool,
-        tree_impostors: [bool; 5],
+        tree_impostors: [bool; 6],
         survey_models: [bool; 7],
         impostor_bake: [bool; 3],
         render: [bool; 8],
@@ -1001,7 +1004,7 @@ mod tests {
                 street_props_4k: eo_assets::street_props_4k::enabled(),
                 frontage_paths: eo_render::front_yard::frontage_paths(),
                 real_switchbacks: eo_street::options::real_switchbacks(),
-                tree_impostors: [ti::requested(), ti::shadows(), ti::full_far(), eo_props::crown_light::enabled(), ti::by_size()],
+                tree_impostors: [ti::requested(), ti::shadows(), ti::full_far(), eo_props::crown_light::enabled(), ti::by_size(), eo_render::props::tree_shadow_detail()],
                 survey_models: [sm::natural_leaves(), sm::enabled(), sm::survey_required(), sm::leaf_geometry(), sm::botanical_box(), sm::box_growth(), sm::leaf_shapes::enabled()],
                 impostor_bake: [ib::photoreal(), ib::geometry_impostors(), ib::plane_crowns()],
                 render: [
@@ -1041,6 +1044,7 @@ mod tests {
             ti::set_full_far(self.tree_impostors[2]);
             eo_props::crown_light::set_enabled(self.tree_impostors[3]);
             ti::set_by_size(self.tree_impostors[4]);
+            eo_render::props::set_tree_shadow_detail(self.tree_impostors[5]);
             sm::set_natural_leaves(self.survey_models[0]);
             sm::configure(self.survey_models[1], self.survey_models[2]);
             sm::set_leaf_geometry(self.survey_models[3]);

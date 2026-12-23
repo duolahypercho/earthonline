@@ -92,6 +92,22 @@ pub const F_SIGN_BACK_AGED: u32 = 256;
 pub const F_PLANT_CAST: u32 = 512;
 /// Priority 7 (`--screen-cull`): reject camera-view props projecting below ~1.5 px.
 pub const F_SCREEN_CULL: u32 = 1024;
+/// (`--tree-shadow-detail`) a street tree casts into the two nearer cascades from its middle level.
+pub const F_TREE_SHADOW: u32 = 2048;
+
+static TREE_SHADOW: AtomicBool = AtomicBool::new(false);
+
+/// (`--tree-shadow-detail`, off by default, with `--tree-impostors`) Past 10 m every sun caster is
+/// its model's coarsest level: for a street tree a dozen cards up to 3.4 m across, in cascades whose
+/// texels are 2 and 5 cm. On, a street tree casts there from its middle level.
+/// Lab toggle `tree_shadow_detail`.
+pub fn set_tree_shadow_detail(on: bool) {
+    TREE_SHADOW.store(on, Ordering::Relaxed);
+}
+
+pub fn tree_shadow_detail() -> bool {
+    crate::lab::toggle_bool("tree_shadow_detail", TREE_SHADOW.load(Ordering::Relaxed))
+}
 pub const F_ALL: u32 = 31 | F_AFLOAT | F_RETRO_VIEWER | F_SIGN_BACK_AGED | F_PLANT_CAST;
 /// A slot no instance uses (its model is out of range).
 pub const EMPTY: GpuPropInstance = GpuPropInstance { pos: [0.0; 3], yaw: 0.0, scale: [0.0; 3], model: u32::MAX, variant: 0, lamp: 0, slope: 0.0, pad: 0 };
@@ -4221,6 +4237,9 @@ impl PropsGpu {
         }
         if crate::pbr_pipeline::screen_cull() {
             feat |= F_SCREEN_CULL;
+        }
+        if tree_shadow_detail() {
+            feat |= F_TREE_SHADOW;
         }
         let base = PrParams {
             planes,
