@@ -942,7 +942,7 @@ pub fn kit_entry(kc: &KitCity, sw: &StreetWorld, b: u32) -> Option<KitEntry> {
     }
     let (floor, _, _) = kit_floor(kc, sw, b);
     let mut planned = eo_kit::pipeline::plan_building(rec, &kc.world, b, floor.y)?;
-    let mut door = crate::shopfront_door::street_door(&planned)?;
+    let mut door = eo_kit::doors::front_door(&planned.plan)?;
     let ring = eo_street::grounding::open_ring(&rec.polygon.iter().map(|p| [p.x, p.z]).collect::<Vec<_>>());
     let floor = floor.y;
     let top = floor + rec.height.max(3.0) + WALL_HEAD_M;
@@ -997,8 +997,8 @@ pub fn kit_entry(kc: &KitCity, sw: &StreetWorld, b: u32) -> Option<KitEntry> {
     let recess_top = storeys.iter().copied().find(|y| *y > sill + 1.0).unwrap_or(top).min(top);
     let mut inner = interior_of(&planned, &door, floor, &ring, b);
     if inner.plan_pose.as_ref().is_some_and(|p| p.mirror) {
-        crate::shopfront_door::hang_from_other_side(&mut planned);
-        door = crate::shopfront_door::street_door(&planned)?;
+        eo_kit::doors::hang_from_other_side(&mut planned.plan);
+        door = eo_kit::doors::front_door(&planned.plan)?;
     }
     if crate::enterable_plans::exit_plans() {
         for m in crate::enterable_plans::add_exits(&mut inner, &planned.plan, &ring, &|x, z| sw.ground(x, z)) {
