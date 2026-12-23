@@ -67,6 +67,8 @@ mod people_ranges;
 pub mod depth_first; // (`--agents-depth-first`)
 pub(crate) mod people_receiver;
 pub use people_receiver::SWITCHES as PEOPLE_RECEIVER_SWITCHES;
+pub(crate) mod by_kind; // (`--agent-shaders-by-kind`)
+pub use by_kind::{SWITCHES as BY_KIND_SWITCHES, accepts as accepts_by_kind};
 
 static RELAXED_MATH: AtomicBool = AtomicBool::new(true);
 
@@ -1648,6 +1650,8 @@ pub(crate) struct LabAgentDraws {
     opaque: wgpu::RenderPipeline,
     glass: wgpu::RenderPipeline,
     receiver: Option<wgpu::RenderPipeline>,
+    /// (`--agent-shaders-by-kind`) the car receiver compiled for its draws' bodies
+    receiver_by_kind: Option<by_kind::Pair>,
     people_receiver: Option<people_receiver::Receiver>,
     people_pipes: Option<(u32, wgpu::RenderPipeline, wgpu::RenderPipeline)>,
     split_alt: Option<SplitAlt>,
@@ -1748,6 +1752,7 @@ pub struct AgentsGpu {
     opaque: wgpu::RenderPipeline,
     /// Vehicle prefix, followed optionally by proven opaque person ranges.
     receiver: Option<wgpu::RenderPipeline>,
+    receiver_by_kind: Option<by_kind::Pair>,
     people_receiver: Option<people_receiver::Receiver>,
     glass: wgpu::RenderPipeline,
     /// (`--car-finish`) the people's own opaque and glass pipelines and the
@@ -1903,6 +1908,18 @@ impl AgentPipes {
     }
 
     /// (`--agents-depth-first`) The depth of the solid part of what the receiver `src` draws, in its pass.
+    /// (`--agent-shaders-by-kind`) A receiver over `src` and its solid depth; None keeps the
+    /// whole receiver (an interrupted compile, or a source that does not build).
+    fn make_receiver_by_kind(&self, layout: &wgpu::PipelineLayout, src: &str, label: &str) -> Option<by_kind::Pair> {
+        let build = crate::pipeline_threads::checked(&self.device, || {
+            let module = crate::pipeline_threads::module(&self.device, Some(draw_module_label()), src);
+            let pipe = self.make_for_targets(layout, &module, label, "fs_rtg", false, &crate::rt_composite::receiver_targets());
+            let depth = depth_first::wanted().then(|| self.make_solid_depth(layout, src, "agent-receiver-by-kind-depth"));
+            Ok(by_kind::Pair { pipe, depth })
+        });
+        build.map_err(|e| eprintln!("{}: {label} keeps the whole shader: {e:#}", by_kind::SWITCHES[0])).ok()
+    }
+
     fn make_solid_depth(&self, layout: &wgpu::PipelineLayout, src: &str, label: &str) -> wgpu::RenderPipeline {
         let module = crate::pipeline_threads::module(&self.device, Some(draw_module_label()), &depth_first::source(src));
         let targets = depth_first::unwritten(&crate::rt_composite::receiver_targets());
@@ -3074,6 +3091,9 @@ impl AgentsGpu {
         // `car_split()` itself, so the resident lab builds each side with its own `car_split`.
         let car_kinds = car_split::list_kinds(lib, 0..split.unwrap_or(mesh_count));
         let mixed_kinds = car_split::list_kinds(lib, 0..mesh_count);
+        // (`--agent-shaders-by-kind`) what each receiver's draws hold (agents/by_kind.rs)
+        let car_facts = by_kind::wanted().then(|| by_kind::facts(lib, 0..split.unwrap_or(mesh_count))).flatten();
+        let people_facts = opaque_people.as_ref().filter(|_| by_kind::wanted()).and_then(|plan| by_kind::range_facts(lib, &plan.early));
         // Every pipeline made of the agents' WGSL, from the sources in force when called (the
         // resident lab keeps it: `lab_draws_build`). `compact`: the reduced lighting; `scoped`:
         // the opaque pair's errors caught here (start-up's Metal fallback), else left to the caller.
@@ -3240,12 +3260,16 @@ impl AgentsGpu {
                     let trace_workshop = workshop && sf.car_rt && !compact && !car_rt_maps();
                     // (`--car-split`) it draws the opaque list: that list's module
                     let mut receiver_depth = None;
+                    let mut receiver_by_kind = None;
                     let receiver = car_split_src.as_ref().map(|(o, _)| o).or(cars_draw_src.as_ref()).filter(|_| receive && !trace_workshop && split_mode != 1).map(|cars| {
                         // The additional G-buffer outputs increase register pressure.
                         // Keep station shading out of this pipeline if every train is
                         // drawn in the separate range after the first person mesh.
                         let (input, shade) = crate::car_wear::receiver_entry(); // (`--car-wear`) the masks in `fs_rtg` too
                         let src = rail_variant(opaque_receiver_source(cars, input, shade), car_rail);
+                        if let Some(by) = car_facts.and_then(|f| by_kind::cars(&src, f)) {
+                            receiver_by_kind = pipes.make_receiver_by_kind(&draw_layout, &by, "agent-car-receiver");
+                        }
                         // (`--agents-depth-first`) the cars' solid depth, by the receiver's own vertex stage
                         receiver_depth = depth_first::wanted().then(|| pipes.make_solid_depth(&draw_layout, &src, "agent-car-receiver-depth"));
                         let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -3258,7 +3282,7 @@ impl AgentsGpu {
                     let people_pipes = people_split.map(|(k, f)| {
                         let (m, src) = make_people_module(f);
                         if let Some(plan) = opaque_people.as_ref().filter(|_| !compact && receiver.is_some()) {
-                            people_receiver = people_receiver::Receiver::build(&pipes, &src, generated, plan);
+                            people_receiver = people_receiver::Receiver::build(&pipes, &src, generated, plan, people_facts);
                         }
                         (k, pipes.make_with_module(&m, "agent-opaque-people", fs, false), pipes.make_glass(&pipes.layout, &m, &src, "agent-glass-people", fs))
                     });
@@ -3444,6 +3468,7 @@ impl AgentsGpu {
                         opaque,
                         glass,
                         receiver,
+                        receiver_by_kind,
                         people_receiver,
                         people_pipes,
                         split_alt,
@@ -3482,7 +3507,7 @@ impl AgentsGpu {
         })?;
         eprintln!("agents: car receiver ready={}, eligible={receive}, restir_di={}, compact={compact}", draws.receiver.is_some(), sf.restir_di);
         let lab_build: Option<LabAgentBuild> = crate::lab::enabled().then(|| (compact, sf, Box::new(build_draws) as _));
-        let LabAgentDraws { module: draw_module, cars_src: cars_draw_src, cars_glass_src, opaque, glass, receiver, people_receiver, people_pipes, split_alt, solid_depth, receiver_depth, contact, velocity, velocity_glass, people_contact: people_contact_pipe, shadow, shadow_sloped, cull, cull_c, .. } = draws;
+        let LabAgentDraws { module: draw_module, cars_src: cars_draw_src, cars_glass_src, opaque, glass, receiver, receiver_by_kind, people_receiver, people_pipes, split_alt, solid_depth, receiver_depth, contact, velocity, velocity_glass, people_contact: people_contact_pipe, shadow, shadow_sloped, cull, cull_c, .. } = draws;
         let pipes = AgentPipes { device: d.clone(), module: draw_module, layout: draw_layout, sample_count, debug_ids, glass_pairs };
         // (`--car-rt`) the cars' own module (`AG_PIPE` 1) kept for their traced pipelines (`enable_car_rt`).
         // With `--car-rt-maps`, the cars' maps (agents_car_rt.rs) and the cars' group 2 with them (bindings 6-8).
@@ -3667,6 +3692,7 @@ impl AgentsGpu {
             preview_variant: (lib.generator.is_some(), !has_atlas_side(lib)),
             opaque,
             receiver,
+            receiver_by_kind,
             people_receiver,
             glass,
             people_pipes,
@@ -4419,6 +4445,7 @@ impl AgentsGpu {
             opaque: r(&mut self.opaque, p.opaque),
             glass: r(&mut self.glass, p.glass),
             receiver: r(&mut self.receiver, p.receiver),
+            receiver_by_kind: r(&mut self.receiver_by_kind, p.receiver_by_kind),
             people_receiver: r(&mut self.people_receiver, p.people_receiver),
             people_pipes: r(&mut self.people_pipes, p.people_pipes),
             split_alt: r(&mut self.split_alt, p.split_alt),
@@ -4743,6 +4770,12 @@ impl AgentsGpu {
         taps.each_ref().map(|t| t.load(Ordering::Relaxed))
     }
 
+    /// (`--agent-shaders-by-kind`) whether the cars' and the people's receivers have a
+    /// version compiled for their bodies.
+    pub fn receivers_by_kind(&self) -> [bool; 2] {
+        [self.receiver_by_kind.is_some(), self.people_receiver.as_ref().is_some_and(|r| r.by_kind.is_some())]
+    }
+
     pub fn people_receiver_ranges(&self) -> &[std::ops::Range<u32>] {
         self.people_receiver.as_ref().map_or(&[], |r| r.ranges.early.as_slice())
     }
@@ -4758,14 +4791,23 @@ impl AgentsGpu {
         pass.set_vertex_buffer(0, self.vbuf.slice(..));
         pass.set_index_buffer(self.ibuf.slice(..), wgpu::IndexFormat::Uint32);
         let vehicles =self.people_pipes.as_ref().map_or(self.mesh_count, |(k, _, _)| *k);
+        // (`--agent-shaders-by-kind`) the same draws with the receivers compiled for their bodies
+        let by_kind = by_kind::drawn();
+        let cars = self.receiver_by_kind.as_ref().filter(|_| by_kind);
+        let (pipe, car_depth) = cars.map_or((pipe, self.receiver_depth.as_ref()), |p| (&p.pipe, p.depth.as_ref()));
         // every solid depth before anything is lit: a person behind a car is not lit either
-        if let Some(depth) = self.receiver_depth.as_ref().filter(|_| first & depth_first::CARS != 0) {
+        if let Some(depth) = car_depth.filter(|_| first & depth_first::CARS != 0) {
             pass.set_pipeline(depth);
             pass.multi_draw_indexed_indirect(&self.cmds, 0, vehicles);
         }
         let people = self.people_receiver.as_ref().filter(|_| people
             && (!crate::lab::enabled() || crate::lab::toggle_bool("people_receivers", true)));
-        if let Some((r, depth)) = people.and_then(|r| r.depth.as_ref().map(|d| (r, d))).filter(|_| first & depth_first::PEOPLE != 0) {
+        let people_of = |r: &'_ people_receiver::Receiver| -> (wgpu::RenderPipeline, Option<wgpu::RenderPipeline>) {
+            r.by_kind.as_ref().filter(|_| by_kind).map_or_else(
+                || (r.pipe.clone(), r.depth.clone()), |p| (p.pipe.clone(), p.depth.clone()))
+        };
+        let people_pipes = people.map(people_of);
+        if let Some((r, depth)) = people.zip(people_pipes.as_ref().and_then(|p| p.1.as_ref())).filter(|_| first & depth_first::PEOPLE != 0) {
             pass.set_pipeline(depth);
             people_receiver::draw(pass, &self.cmds, &r.ranges.early);
         }
@@ -4775,7 +4817,7 @@ impl AgentsGpu {
             slots.store(vehicles, Ordering::Relaxed);
         }
         let Some(r) = people else { return false };
-        pass.set_pipeline(&r.pipe);
+        pass.set_pipeline(&people_pipes.as_ref().expect("with the receiver").0);
         let n = people_receiver::draw(pass, &self.cmds, &r.ranges.early);
         r.submitted.store(n, Ordering::Relaxed);
         if let Some(taps) = self.sampled_people_slots.get() {

@@ -878,3 +878,118 @@ fn draw_player(ctx: &GpuContext, opts: LookOptions, enabled: bool) {
     assert_eq!(cmds[2 * n + mid][1], 2);
     assert_eq!(c0_entries(cmds[2 * n + mid]), [2 << 28, 1 | (2 << 28)]);
 }
+
+/// One frame's targets with a person (the early range) and a car (the vehicle prefix) on
+/// screen, drawn with the whole receivers or with those compiled for their bodies.
+fn receivers_frame(ctx: &GpuContext, opts: LookOptions, by_kind: bool) -> Vec<(&'static str, Vec<u8>)> {
+    use crate::rt_composite::GSlot;
+    crate::lab::set_toggles(Some([("agent_shaders_by_kind".to_string(), u32::from(by_kind).to_string())].into()));
+    let lib = people_receiver_library();
+    let d = &ctx.device;
+    let q = &ctx.queue;
+    let verts = [[-12., 0., -12.], [-12., 0., 12.], [12., 0., 12.], [12., 0., -12.]]
+        .map(|pos| Vertex { pos, normal: 0x00007f00, color: 0xff808080 });
+    let ground = GpuObject::new(ObjectKind::Terrain, [-12., -0.01, -12.], [12., 0., 12.], 0, 6, 0);
+    let color_format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let mut r = Renderer::from_parts(ctx, &verts, &[0, 1, 2, 2, 3, 0], &[ground], color_format, 1).unwrap();
+    r.attach_agents(ctx, &lib).unwrap();
+    r.look.set_options(d, LookOptions { sky: r.look.options.sky, ..opts });
+    r.look.set_time_of_day(12.);
+    r.set_keep_depth(true);
+    let gpu = r.agents.get().unwrap();
+    assert_eq!(gpu.receivers_by_kind(), [true, true], "both receivers have a version by kind");
+
+    const W: u32 = 64;
+    let extent = wgpu::Extent3d { width: W, height: W, depth_or_array_layers: 1 };
+    let texture = |format, usage| d.create_texture(&wgpu::TextureDescriptor {
+        label: None, size: extent, mip_level_count: 1, sample_count: 1,
+        dimension: wgpu::TextureDimension::D2, format, usage, view_formats: &[],
+    });
+    let color = texture(color_format, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
+    let depth = texture(crate::DEPTH_FORMAT,
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC);
+    let (color_view, depth_view) = (color.create_view(&Default::default()), depth.create_view(&Default::default()));
+    let cam = Camera::new(Vec3::new(0., 1., 2.), 0., 0., 1.);
+    let person = GpuAgent {
+        model: 1, flags: AGENT_PLAYER, scale: 1., rot: [0., 0., 0., 1.], color: u32::MAX, ..Default::default()
+    };
+    let car = GpuAgent { model: 0, flags: 0, pos: [0.8, 0.4, -0.2], color: 0xff2b_33a8, ..person };
+    let encode = || {
+        let mut enc = d.create_command_encoder(&Default::default());
+        r.encode(&mut enc, &color_view, None, &depth_view, None);
+        q.submit([enc.finish()]);
+    };
+    assert_eq!(gpu.upload(q, &[]), 0);
+    r.update(q, &cam);
+    encode();
+    assert_eq!(gpu.upload(q, &[person, car]), 2);
+    assert_eq!(gpu.upload_hero_player(q, &lib.bones[3..]), 96);
+    for _ in 0..3 {
+        r.update(q, &cam);
+        encode();
+    }
+    assert_eq!(gpu.people_receiver_slots(), 1);
+    let comp = r.rt_composite.as_ref().expect("actual RT composite");
+    let copy = |texture: &wgpu::Texture, aspect, bpp: u32| {
+        let row = W * bpp;
+        let dst = d.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size: u64::from(row * W),
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false,
+        });
+        let mut enc = d.create_command_encoder(&Default::default());
+        enc.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &dst, layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0, bytes_per_row: Some(row), rows_per_image: Some(W),
+                },
+            },
+            extent,
+        );
+        q.submit([enc.finish()]);
+        read_mapped(ctx, &dst).unwrap()
+    };
+    let scene_depth = r.scene_depth(&depth_view);
+    let mut out = vec![("depth", copy(scene_depth.texture(), wgpu::TextureAspect::DepthOnly, 4))];
+    for (name, slot, bpp) in [("normal", GSlot::N, 4), ("diffuse", GSlot::B, 8), ("key", GSlot::K, 8)] {
+        out.push((name, copy(comp.view(slot).expect(name).texture(), wgpu::TextureAspect::All, bpp)));
+    }
+    out.push(("hdr", copy(r.look.hdr_target(W, W).texture(), wgpu::TextureAspect::All, 8)));
+    out.push(("display", copy(&color, wgpu::TextureAspect::All, 4)));
+    crate::lab::set_toggles(None);
+    out
+}
+
+#[test]
+#[ignore = "requires a GPU with ray queries, run alone (process-wide lab toggles)"]
+fn agent_receivers_by_kind_gpu_draw_the_same_bytes_for_a_person_and_a_car() {
+    let ctx = crate::rt_scene::test_context().expect("a GPU with ray queries");
+    let opts = LookOptions {
+        physical_materials: true,
+        lighting: crate::look::LightingOptions { rt_gi: true, rt_reflect: true, ..crate::look::LightingOptions::OFF },
+        rt_shadows: true, restir_di: true, ao: false, ..Default::default()
+    };
+    let run = |by_kind| {
+        with_shader_features(ShaderFeatures::of(&opts, false, false, false), || {
+            with_hero_features(HeroPeopleFeatures::NONE, || {
+                rt_match::with_enabled(true, || crate::rt_scene::with_test_ray_queries(|| {
+                    rt_match::player::with_player("--no-rt-player-lod", || {
+                        crate::agents::people_receiver::with_setting(true, || {
+                            crate::agents::by_kind::with_setting(true, || receivers_frame(&ctx, opts, by_kind))
+                        })
+                    })
+                }))
+            })
+        })
+    };
+    let (whole, again, by) = (run(false), run(false), run(true));
+    let classes: std::collections::BTreeSet<u32> = whole[1].1.chunks_exact(4)
+        .map(|p| u32::from_le_bytes(p.try_into().unwrap()) >> 30).collect();
+    assert!(classes.contains(&1) && classes.contains(&2), "a person and a car on screen: {classes:?}");
+    for ((name, a), ((_, b), (_, c))) in whole.iter().zip(again.iter().zip(&by)) {
+        assert_eq!(a, b, "{name}: two runs with the whole shaders differ");
+        let differ = a.iter().zip(c).filter(|(a, b)| a != b).count();
+        eprintln!("{name}: {differ} of {} bytes differ", a.len());
+        assert_eq!(differ, 0, "{name}");
+    }
+}

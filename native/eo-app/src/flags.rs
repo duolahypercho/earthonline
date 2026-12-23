@@ -102,6 +102,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
         "car_receiver_ready": agents.car_receiver_ready(),
         "people_receiver_ready": agents.people_receiver_ready(),
         "people_receiver_slots": agents.people_receiver_slots(),
+        "receivers_by_kind": agents.receivers_by_kind(),
         "player_trace_sample": (renderer.planet_scene().is_none() && agents.enabled() && renderer.trace_camera_supported())
             .then(|| agents.player_trace_sample()).flatten(),
         "metahuman_actor": portrait_status(renderer, agents)
@@ -225,6 +226,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--city-depth-first".into(), "--no-city-depth-first".into()));
     registered.insert(("--city-bins".into(), "--no-city-bins".into()));
     registered.insert(("--glass-by-material".into(), "--no-glass-by-material".into()));
+    registered.insert(("--agent-shaders-by-kind".into(), "--no-agent-shaders-by-kind".into()));
     registered.insert(("--receivers-first".into(), "--no-receivers-first".into()));
     registered.insert(("--agents-depth-first".into(), "--no-agents-depth-first".into()));
     registered.insert(("--shadow-draw-bounds".into(), "--no-shadow-draw-bounds".into()));
