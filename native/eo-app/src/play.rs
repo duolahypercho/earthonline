@@ -6266,6 +6266,10 @@ mod window {
                 g.renderer.update(&g.ctx.queue, &cam);
             });
             detail!("encoder_setup");
+            // (diagnostic) EO_WGPU_REPORT=1: how many wgpu resources live, which is what a pass costs (reports/cpu-3).
+            if self.counters.presented_frames % 600 == 0 && std::env::var_os("EO_WGPU_REPORT").is_some() {
+                eprintln!("[wgpu] {:?}", g.ctx.instance.generate_report().map(|r| (r.hub.buffers, r.hub.textures, r.hub.texture_views, r.hub.bind_groups)));
+            }
             #[cfg(target_os = "macos")]
             if let Some(p) = &profile { p.capture().begin_encoder(); }
             let mut enc = g.ctx.device.create_command_encoder(&Default::default());
