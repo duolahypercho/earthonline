@@ -606,6 +606,7 @@ impl Renderer {
         // (`--posed-page-cull`) each page's own prop lists, from cascade 0's
         let pages = plan.pages.iter().fold(0u32, |m, p| m | 1 << p.slot);
         let own_lists = self.props.get().is_some_and(|p| p.encode_page_cull(self.gpu_device(), &self.queue, enc, self.look.shadow_view_buffer(), pages));
+        let own_grass = self.groundcover.encode_page_cull(self.gpu_device(), &self.queue, enc, &self.look, pages);
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("virtual sun pages"),
             color_attachments: &[],
@@ -640,7 +641,7 @@ impl Renderer {
                 pass.draw(0..3, 0..1);
                 if posed {
                     self.groundcover
-                        .draw_shadow_view(&mut pass, 0, view, &self.look);
+                        .draw_page_shadow(&mut pass, own_grass.then_some(page.slot), view, &self.look);
                     if let Some(a) = self.agents.get() {
                         a.draw_shadow_view(&mut pass, 0, view, &self.look);
                     }

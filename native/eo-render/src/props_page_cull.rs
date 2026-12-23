@@ -277,6 +277,7 @@ impl crate::Renderer {
             "asked": asked(),
             "active": on() && cull.is_some(),
             "pages": cull.map(PageCull::pages),
+            "grass_pages": self.groundcover.grass_page_counts(),
         })
     }
 }
