@@ -524,6 +524,30 @@ fn between<'a>(text: &'a str, from: &str, to: &str) -> &'a str {
     &text[at..at + text[at..].find(to).expect("the end of a traced file's part")]
 }
 
+/// The functions of look_common.wgsl that the traced scene calls and the cars' module `cars` is
+/// compiled without: a car has no shop's lamps of its own (`agents_city_source_for`), what a
+/// window mirrors has.
+fn common_left_out(traced: &str, cars: &str) -> String {
+    let common = crate::look::sf_select(crate::wgsl!("look_common.wgsl"));
+    let mut out = String::new();
+    loop {
+        let more: String = common
+            .split("\nfn ")
+            .skip(1)
+            .filter_map(|f| {
+                let (call, defined) = (&f[..=f.find('(')?], format!("fn {}", &f[..=f.find('(')?]));
+                let wanted = (traced.contains(call) || out.contains(call)) && ![cars, traced, &out].iter().any(|t| t.contains(&defined));
+                let end = f.lines().next().filter(|l| l.ends_with('}')).map_or_else(|| f.find("\n}").map(|at| at + 2), |l| Some(l.len()))?;
+                wanted.then(|| format!("fn {}\n", &f[..end]))
+            })
+            .collect();
+        if more.is_empty() {
+            return out;
+        }
+        out.push_str(&more);
+    }
+}
+
 /// (`--car-sharp-reflections`) The glass list's module with the maps in (`car_rt_maps_source`),
 /// and a window's reflection from one ray a pixel in place of its map. The traced scene is at
 /// group 3. None when a splice point is not found: the windows then keep their maps.
@@ -533,9 +557,10 @@ pub fn car_rt_glass_source(cars: &str) -> Option<String> {
         return None;
     }
     let maps = maps.replacen(CAR_RT_PANE_AT, "        let s = ag_rt_pane(in, g, ng, dist);\n", 1);
+    let traced = crate::rt_scene::blend_trace_wgsl(3);
     Some(format!(
-        "enable wgpu_ray_query;\n{maps}\nconst RT_PASS_GI: bool = false;\n{}\n{}\n{}\n{}",
-        crate::rt_scene::blend_trace_wgsl(3),
+        "enable wgpu_ray_query;\n{maps}\n{}const RT_PASS_GI: bool = false;\n{traced}\n{}\n{}\n{}",
+        common_left_out(&traced, &maps),
         between(crate::wgsl!("agents_rt_common.wgsl"), "// The rays reach as far", "// The car's body box across"),
         between(crate::wgsl!("agents_rt.wgsl"), "const AG_RT_FLANK_M: f32", "// Before look_light: the car's layer"),
         crate::look::sf_select(crate::wgsl!("agents_rt_glass.wgsl"))
