@@ -241,7 +241,7 @@ impl LiveRecords {
         if self.sets.iter().any(|s| s.path == SETTINGS) {
             return Ok(());
         }
-        let set = RecordSet::parse(crate::tables::text("eo-assets/data/settings.json")?).context(SETTINGS)?;
+        let set = crate::tables::parsed("eo-assets/data/settings.json", |text| RecordSet::whole(text, crate::tables::builtin(SETTINGS))).context(SETTINGS)?;
         self.add(SETTINGS, set, |_| Ok(()))
     }
 

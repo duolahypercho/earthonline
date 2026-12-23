@@ -65,9 +65,18 @@ pub fn enabled() -> bool {
     *ON
 }
 
+/// The device refused the pass: the picture without it from then on.
+static REFUSED: AtomicBool = AtomicBool::new(false);
+
 /// Whether this frame uses it (a side of the shared engine can leave it out).
 pub fn active() -> bool {
-    enabled() && crate::lab::toggle_bool(TOGGLE, true)
+    enabled() && !REFUSED.load(Ordering::Relaxed) && crate::lab::toggle_bool(TOGGLE, true)
+}
+
+/// Added to the composite's `refl.x` (1: the glass target is there) while the target holds this
+/// pass's pixels too. Without them a pixel that was glass a frame ago still has that light.
+pub(crate) fn composite_flag() -> f32 {
+    if active() { 1.0 } else { 0.0 }
 }
 
 /// (tests) `body` with the switch on or off.
@@ -125,7 +134,7 @@ pub(super) fn pass() -> &'static str {
 
 const COMPOSITE_AT: &str = "        if (fade > 0.0 && s.w > 0.0) {\n            let gc = textureLoad(rc_gb_c, p, 0);\n";
 /// Where the half-resolution result has nothing here, the raster's own reflection is under it.
-const COMPOSITE: &str = r#"        if (read_trace && !is_glass && rc_view.refl.x > 0.5) {
+const COMPOSITE: &str = r#"        if (read_trace && !is_glass && rc_view.refl.x > 1.5) {
             let mirror = textureLoad(rc_glass_refl, p, 0);
             if (mirror.a > 0.0) {
                 var under = s.v;
@@ -183,9 +192,26 @@ pub(super) struct Mirror {
 }
 
 impl Mirror {
-    /// None without the switch. `source` is the composed module with `pass`.
+    /// None without the switch, or when the device refuses it (the log says why). `source` is the
+    /// composed module with `pass`.
     pub(super) fn new(d: &wgpu::Device, scene: &RtScene, frame: &wgpu::BindGroupLayout, cache: Option<&wgpu::BindGroupLayout>, source: impl FnOnce() -> String) -> Option<Self> {
         if !enabled() { return None; }
+        let made = crate::pipeline_threads::checked(d, || Ok(Self::build(d, scene, frame, cache, source())));
+        REFUSED.store(made.is_err(), Ordering::Relaxed);
+        match made {
+            Ok(mirror) => {
+                eprintln!("car-sharp-reflections: built (at most {CAP} mirror rays a frame, to {} m, roughness {}; needs --glass-rt)", NEAR_M[1], ROUGH[1]);
+                Some(mirror)
+            }
+            Err(e) => {
+                eprintln!("car-sharp-reflections: off, the cars keep the half-resolution reflection: {e:#}");
+                None
+            }
+        }
+    }
+
+    /// What the device refuses of this goes to the caller's error scope.
+    fn build(d: &wgpu::Device, scene: &RtScene, frame: &wgpu::BindGroupLayout, cache: Option<&wgpu::BindGroupLayout>, source: String) -> Self {
         use wgpu::BufferUsages as U;
         let buffer = |label, words: u64, usage| d.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: 4 * words, usage, mapped_at_creation: false });
         let params = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("rt-mirror"), contents: bytemuck::bytes_of(&Params::now()), usage: U::UNIFORM | U::COPY_DST });
@@ -201,7 +227,6 @@ impl Mirror {
             entry(22, held(store)),
         ];
         let layouts = [&entries[..], &entries[..3]].map(|entries| d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("rt-mirror-bgl"), entries }));
-        let source = source();
         let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("rt_mirror.wgsl"), source: wgpu::ShaderSource::Wgsl(source.into()) });
         let kernels = [("rm_measure", 0), ("rm_reach", 0), ("rm_list", 0), ("rm_dispatch", 0), ("rm_trace", 1)].map(|(name, own): (&str, usize)| {
             let mut groups = vec![Some(scene.bind_group_layout()), Some(frame), Some(&layouts[own])];
@@ -209,8 +234,7 @@ impl Mirror {
             let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(name), bind_group_layouts: &groups, immediate_size: 0 });
             d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(name), layout: Some(&layout), module: &module, entry_point: Some(name), compilation_options: Default::default(), cache: None })
         });
-        eprintln!("car-sharp-reflections: built (at most {CAP} mirror rays a frame, to {} m, roughness {}; needs --glass-rt)", NEAR_M[1], ROUGH[1]);
-        Some(Self { params, state, args, layouts, kernels, bind: Mutex::new(None), drawn: AtomicBool::new(false), counts: Counts::new(d), frames: AtomicU32::new(0) })
+        Self { params, state, args, layouts, kernels, bind: Mutex::new(None), drawn: AtomicBool::new(false), counts: Counts::new(d), frames: AtomicU32::new(0) }
     }
 
     /// Before the pass of `dispatch`. Whether there is anything to dispatch: this frame's rays,

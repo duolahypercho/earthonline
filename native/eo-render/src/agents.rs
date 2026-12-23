@@ -4560,21 +4560,24 @@ impl AgentsGpu {
             return None;
         };
         let d = &self.pipes.device;
-        let (validation, internal) = (d.push_error_scope(wgpu::ErrorFilter::Validation), d.push_error_scope(wgpu::ErrorFilter::Internal));
-        let module = crate::pipeline_threads::module(d, Some(draw_module_label()), &src);
-        let [draw_bgl, look_bgl, data_bgl] = &init.layouts;
-        let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("agent-car-glass-rays-layout"),
-            bind_group_layouts: &[Some(draw_bgl), Some(look_bgl), Some(data_bgl), Some(rt_bgl)],
-            immediate_size: 0,
+        let made = crate::pipeline_threads::checked(d, || {
+            let module = crate::pipeline_threads::module(d, Some(draw_module_label()), &src);
+            let [draw_bgl, look_bgl, data_bgl] = &init.layouts;
+            let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("agent-car-glass-rays-layout"),
+                bind_group_layouts: &[Some(draw_bgl), Some(look_bgl), Some(data_bgl), Some(rt_bgl)],
+                immediate_size: 0,
+            });
+            let fs = if self.pipes.debug_ids { "agent_fs_ids" } else { "agent_fs" };
+            Ok(self.pipes.make_glass(&layout, &module, &src, "agent-glass-car-rays", fs))
         });
-        let fs = if self.pipes.debug_ids { "agent_fs_ids" } else { "agent_fs" };
-        let made = self.pipes.make_glass(&layout, &module, &src, "agent-glass-car-rays", fs);
-        let errors = [pollster::block_on(internal.pop()), pollster::block_on(validation.pop())];
-        if let Some(e) = errors.iter().flatten().next() {
-            eprintln!("car-sharp-reflections: the windows keep their maps: their pipeline could not be made: {e}");
-            return None;
-        }
+        let made = match made {
+            Ok(made) => made,
+            Err(e) => {
+                eprintln!("car-sharp-reflections: the windows keep their maps: {e:#}");
+                return None;
+            }
+        };
         crate::perf_log::log_shader("agent-glass-car-rays", &src, t0.elapsed().as_secs_f64() * 1e3);
         eprintln!("car-sharp-reflections: the near cars' windows trace a ray a pixel (pipeline made in {:.0} ms)", t0.elapsed().as_secs_f64() * 1e3);
         Some(made)

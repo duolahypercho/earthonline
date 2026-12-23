@@ -41,7 +41,7 @@
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::OnceLock;
+use std::sync::RwLock;
 
 /// The schema every record table names.
 pub const SCHEMA: &str = "eo-material-records/1";
@@ -52,19 +52,34 @@ pub const SHARED: &str = "eo-assets/data/materials.json";
 /// The shared table's set name.
 pub const SHARED_SET: &str = "shared";
 
+static SHARED_NOW: RwLock<Option<&'static RecordSet>> = RwLock::new(None);
+
 /// The shared table as this run read it, checked.
 pub fn shared() -> Result<&'static RecordSet> {
-    static SET: OnceLock<std::result::Result<RecordSet, String>> = OnceLock::new();
-    SET.get_or_init(|| {
-        let read = || -> Result<RecordSet> {
-            let set = RecordSet::parse(crate::tables::text("eo-assets/data/materials.json")?)?;
-            ensure!(set.set == SHARED_SET, "the set is {:?}, not {SHARED_SET:?}", set.set);
-            Ok(set)
-        };
-        read().map_err(|e| format!("{SHARED}: {e:#}"))
-    })
-    .as_ref()
-    .map_err(|e| anyhow!("{e}"))
+    if let Some(set) = *SHARED_NOW.read().unwrap_or_else(|e| e.into_inner()) {
+        return Ok(set);
+    }
+    let set = crate::tables::parsed("eo-assets/data/materials.json", |text| shared_of(text, SHARED)).context(SHARED)?;
+    Ok(SHARED_NOW.write().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(|| Box::leak(Box::new(set))))
+}
+
+fn shared_of(text: &str, path: &str) -> Result<RecordSet> {
+    let set = RecordSet::whole(text, crate::tables::builtin(path))?;
+    ensure!(set.set == SHARED_SET, "the set is {:?}, not {SHARED_SET:?}", set.set);
+    Ok(set)
+}
+
+/// A table that uses the shared one was refused for `why`: from now on the shared table is the
+/// copy built into the binary. False when it is already, or there is none: the fault is the
+/// table's own.
+pub fn shared_from_build(why: &anyhow::Error) -> bool {
+    let Some(set) = crate::tables::builtin(SHARED).and_then(|copy| shared_of(copy, SHARED).ok()) else { return false };
+    if shared().is_ok_and(|now| *now == set) {
+        return false;
+    }
+    eprintln!("data: {SHARED} is not used: {why:#}; the copy built into this binary stands");
+    *SHARED_NOW.write().unwrap_or_else(|e| e.into_inner()) = Some(Box::leak(Box::new(set)));
+    true
 }
 
 /// One table of records.
@@ -437,6 +452,23 @@ impl RecordSet {
             set.resolve(shared)?;
         }
         set.check()?;
+        Ok(set)
+    }
+
+    /// [`parse`](Self::parse), and nothing of `copy` (the table as the program was built with it)
+    /// is gone: the program reads its records and values by name.
+    pub fn whole(text: &str, copy: Option<&str>) -> Result<Self> {
+        let set = Self::parse(text)?;
+        if let Some(copy) = copy.filter(|c| *c != text) {
+            let copy: RecordSet = serde_json::from_str(copy).context("the built-in copy")?;
+            let has = |id: &str, group: &str, name: &str| set.get(id).is_some_and(|r| r.all().any(|(g, k, _)| g == group && k == name));
+            let gone: Vec<String> = copy
+                .records
+                .iter()
+                .flat_map(|r| r.all().filter(|(g, k, _)| !has(&r.id, g, k)).map(|(g, k, _)| format!("{}.{g}.{k}", r.id)))
+                .collect();
+            ensure!(gone.is_empty(), "missing: {}", gone.join(", "));
+        }
         Ok(set)
     }
 

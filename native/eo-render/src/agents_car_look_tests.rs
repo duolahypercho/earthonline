@@ -289,10 +289,11 @@ fn a_traced_window_keeps_what_its_ray_saw() {
     }
     assert!((sky(Some(saw(0.0, 60.0)), 1.0) - 0.55).abs() < 1e-6, "past the rays' range: the map's, as before");
     assert!((sky(None, 1.0) - 0.55).abs() < 1e-6 && sky(None, 0.0) == 0.0, "a miss by day, and by night");
-    // the hit alone sets it, after the miss has returned
+    // a miss leaves it at one, and nothing in the ray's own code branches on the hit
     let pane = &src[src.find("fn ag_rt_pane(").unwrap()..];
     let pane = &pane[..pane.find("\n}").unwrap()];
-    assert!(pane.find("return vec4<f32>(0.0, 0.0, 0.0, 1.0);").unwrap() < pane.find("ag_dg_open = ag_dg_saw(gap, dist);").unwrap());
+    assert!(pane.contains("ag_dg_open = select(1.0, ag_dg_saw(gap, dist), h.hit);"));
+    assert!(!pane.contains("if ") && pane.matches("return").count() == 1);
     assert_eq!(src.matches("ag_dg_open = ").count(), 1);
 }
 

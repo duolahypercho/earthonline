@@ -27,15 +27,18 @@ const FRACTION_MAX: f64 = 0.999;
 
 type Row = [f32; 4];
 
+/// What holds everywhere in the city, under the edits so far: its id, its climate.
+type Everywhere = fn(&LiveRecords) -> Here<'static>;
+
 struct Place {
-    city: &'static str,
+    everywhere: Everywhere,
     frame: GeoFrame,
 }
 static PLACE: OnceLock<Place> = OnceLock::new();
 
-/// The city the kit draws, by its id in the settings' scopes. Without it no wall takes a setting.
-pub fn set_city(city: &'static str, frame: GeoFrame) {
-    PLACE.get_or_init(|| Place { city, frame });
+/// The city the kit draws. Without it no wall takes a setting.
+pub fn set_city(everywhere: Everywhere, frame: GeoFrame) {
+    PLACE.get_or_init(|| Place { everywhere, frame });
     material_live::store().set_drawn(RECORD);
 }
 
@@ -81,7 +84,8 @@ impl WallRows {
         }
         // (the store's own: an edit may have come since `now`)
         let now = s.scoped_revision();
-        self.write(&s, now, landed, |b| here(&kit, place, b), write);
+        let city = (place.everywhere)(&s);
+        self.write(&s, now, landed, |b| here(&kit, place, city, b), write);
     }
 
     fn write<'a>(&mut self, s: &LiveRecords, now: u64, landed: &[u32], here: impl Fn(u32) -> Here<'a>, mut write: impl FnMut(u32, &[Row])) {
@@ -118,11 +122,11 @@ impl WallRows {
 }
 
 /// Building `b`, and where its middle is.
-fn here<'a>(kit: &'a KitCity, place: &Place, b: u32) -> Here<'a> {
+fn here<'a>(kit: &'a KitCity, place: &Place, city: Here<'a>, b: u32) -> Here<'a> {
     let Some(rec) = kit.records.get(b as usize) else { return Here::default() };
     let [x, z] = eo_kit::appearance::polygon_centroid(&rec.polygon);
     let (lat, lon) = place.frame.lat_lon(x, z);
-    Here { building: Some(&rec.id), city: Some(place.city), at: Some([lat, lon]), ..Here::default() }
+    Here { building: Some(&rec.id), at: Some([lat, lon]), ..city }
 }
 
 /// `row` with what is set at `here` in its two fractions; as it is where nothing is.

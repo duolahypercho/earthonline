@@ -1171,7 +1171,7 @@ impl RtComposite {
             refl.as_ref().map(|r| r.debug).unwrap_or(0),
             shadow_bound.as_ref().map(|r| r.debug).unwrap_or(0),
         );
-        let glass_on = if glass_bound.is_some() { 1.0 } else { 0.0 };
+        let glass_on = if glass_bound.is_some() { 1.0 + crate::rt_reflect::mirror::composite_flag() } else { 0.0 };
         let gi_mode = if gi.is_some() {
             if path_trace {
                 if self.compact_ab { 3.0 } else { 2.0 }
