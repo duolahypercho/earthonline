@@ -755,8 +755,13 @@ fn tree_model(facts: &LibFacts, p: &eo_props::Prop) -> Option<(u32, [f32; 3], f3
 /// tint jitter (eo-render `hlod_trees::FarTree::impostor`), `tint` the card's.
 fn far_impostor(facts: &LibFacts, p: &eo_props::Prop, tint: u32, row: Option<usize>) -> Option<eo_render::hlod_trees::FarTree> {
     let ti = facts.ti.as_ref()?;
-    if let Some(layer) = row.and_then(|r| eo_render::impostor_bake::photoreal_layer(&ti.layout, r)) {
-        if let Some([width, height, depth]) = surveyed::size(facts, p) {
+    if let Some(row) = row
+        && let Some((shape, [width, height, depth])) = surveyed::sized(facts, p, row)
+    {
+        // (`--tree-forms`) the shape's own layer; where the impostors have none, its species'
+        let layer = eo_render::impostor_bake::photoreal_layer(&ti.layout, shape)
+            .or_else(|| eo_render::impostor_bake::photoreal_layer(&ti.layout, row));
+        if let Some(layer) = layer {
             let [top, reach] = *ti.dims.get(layer as usize)?;
             let scale = [width / (2. * reach), height / top, depth / (2. * reach)];
             return Some(eo_render::hlod_trees::FarTree::impostor(p.pos.map(|x| x as f32), p.yaw as f32, scale, layer, [top, reach], 0., tint));
