@@ -119,6 +119,9 @@ pub struct NeedExit {
     pub at: [f64; 2],
     #[serde(default = "default_position_tolerance")]
     pub position_tolerance_m: f64,
+    /// The plan part that is its leaf (hinge or slide); without one the wall stays whole.
+    #[serde(default)]
+    pub part: Option<String>,
 }
 
 /// An item from the shared library. `at` is plan x, plan y and height above its level's floor.

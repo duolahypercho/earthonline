@@ -1466,6 +1466,21 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
         // (`--enterable-houses`) the front door the near pack draws apart
         let door = if enterable_houses() && set.streets.is_some() { eo_kit::doors::front_door(&planned.plan) } else { None };
         let entry_gate = if enterable_houses() && set.streets.is_some() { eo_kit::doors::entry_gate(&planned.plan) } else { None };
+        // (a `fixed` plan's exits) cut through both rungs' walls, so near and mid agree
+        let mut exit_inner: Option<crate::enterable::Interior> = None;
+        if let Some(d) = &door
+            && let Some(streets) = &set.streets
+            && crate::enterable_plans::exit_plans()
+            && crate::enterable::furnished_building() != Some(b)
+        {
+            let ring: Vec<[f64; 2]> = eo_street::grounding::open_ring(&kc.records[i].polygon.iter().map(|p| [p.x, p.z]).collect::<Vec<_>>());
+            let mut inner = crate::enterable::interior_of(&planned, d, base_y, &ring, b);
+            crate::enterable_plans::add_exits(&mut inner, &planned.plan, &ring, &|x, z| streets.ground(x, z));
+            if !inner.exits.is_empty() {
+                crate::enterable_plans::cut_exit_parts(&mut planned.plan, &inner.exits);
+                exit_inner = Some(inner);
+            }
+        }
         for (k, rung) in [if ft != 0 { 3u32 } else { 0 }, 2].into_iter().enumerate() {
             // (`--window-depth`) the near rung's ribbons behind piers and floor bands drawn as the openings they leave
             let split = if wd && rung == 0 { split_ribbons(&planned.plan) } else { None };
@@ -1473,9 +1488,9 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
             // (`--doelger-blueprint`, RUNG_NEAR) Cut open-sky roof openings (Center Patio,
             // Entry Stair Lightwell, Hall/Bath Skylights) before `build_rung_split` so the
             // roof mesh genuinely opens to the sky; reuse `inner` below for non-furnished houses.
-            let mut precomputed_inner: Option<crate::enterable::Interior> = None;
+            let mut precomputed_inner: Option<crate::enterable::Interior> = exit_inner.clone();
             let mut saved_roof_parts: Option<Vec<eo_kit::elevation::Part>> = None;
-            if k == 0 && eo_kit::house_plans::doelger_active() {
+            if k == 0 && eo_kit::house_plans::doelger_active() && exit_inner.is_none() {
                 if let (Some(d), Some(_)) = (&door, &set.streets) {
                     let ring: Vec<[f64; 2]> = eo_street::grounding::open_ring(&kc.records[i].polygon.iter().map(|p| [p.x, p.z]).collect::<Vec<_>>());
                     let inner = crate::enterable::interior_of(&planned, d, base_y, &ring, b);
@@ -1540,7 +1555,7 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                         m.groups.extend(leaf.groups);
                         (m, first)
                     } else {
-                        let (mut m, leaf) = eo_kit::pipeline::build_rung_split(&planned, rung, eo_kit::clutter::level(), &|p| d.is_door_part(p));
+                        let (mut m, leaf) = eo_kit::pipeline::build_rung_split(&planned, rung, eo_kit::clutter::level(), &|p| d.is_door_part(p) || p.kind == "exit-leaf");
                         let first = m.groups.len();
                         m.groups.extend(leaf.groups);
                         (m, first)
@@ -2047,6 +2062,9 @@ pub fn inputs_key_with(repo_root: &Path, palette: &[String], streets: bool, stre
             // the rooms from the templates: the fitter (bump with any change to enterable_plans.rs
             // that moves drawn geometry) and the data it reads
             h.update(b"house-plans-v2"); // v2: walls stop under the slab above
+            if crate::enterable_plans::exit_plans() {
+                h.update(b"house-exits-v1");
+            }
             if let Some(id) = eo_kit::house_plans::asked_plan() {
                 h.update(b"house-plan-asked-v1");
                 h.update(id.as_bytes());
