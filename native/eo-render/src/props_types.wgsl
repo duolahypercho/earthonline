@@ -91,6 +91,10 @@ const PR_F_SIGN_BACK_AGED: u32 = 256u;
 // Priority 7 (`--screen-cull`) projected sub-pixel prop culling in camera view
 const PR_F_SCREEN_CULL: u32 = 1024u;
 const PR_AFLOAT_BIT: u32 = 0x80000000u;
+// In an instance's `variant` (props.rs `VARIANT_SHELTERED`, `VARIANT_WHOLE`): under a roof,
+// no wind moves it; no baked far picture stands in for it.
+const PR_SHELTERED_BIT: u32 = 0x80000000u;
+const PR_WHOLE_BIT: u32 = 0x20000000u;
 // Semantic material surface tag packed in `Material.flags` bits 28..31 (props_lib.rs `P_SURFACE_TAG_*`).
 const PR_SURFACE_TAG_SHIFT: u32 = 28u;
 const PR_SURFACE_TAG_MASK: u32 = 0xf0000000u;
@@ -226,7 +230,7 @@ fn pr_shaped_crown(i: PrInstance) -> bool {
 // with traveling gust fronts, cross-wind vortex oscillation, arc-length
 // droop and faster leaf/twig flutter scaled by the live weather wind.
 fn pr_wind(i: PrInstance, p: vec3<f32>, w_in: f32) -> vec3<f32> {
-    if ((pr.mode.z & PR_F_WIND) == 0u) {
+    if ((pr.mode.z & PR_F_WIND) == 0u || (i.variant & PR_SHELTERED_BIT) != 0u) {
         return vec3<f32>(0.0);
     }
     let weather_wind = (pr.mode.z & PR_F_WEATHER_WIND) != 0u;
@@ -313,7 +317,7 @@ fn pr_tree_lean(i: PrInstance) -> vec2<f32> {
 // anchored toward the leaf stem (`uv.y -> 1`) so leaf tips wiggle and flutter out of phase
 // with adjacent clusters and briefly dip & rebound when heavy raindrops strike them.
 fn pr_leaf_wiggle(i: PrInstance, p: vec3<f32>, uv: vec2<f32>, w: f32) -> vec3<f32> {
-    if ((pr.mode.z & (PR_F_WIND | PR_F_WEATHER_WIND)) != (PR_F_WIND | PR_F_WEATHER_WIND) || w <= 0.0) {
+    if ((pr.mode.z & (PR_F_WIND | PR_F_WEATHER_WIND)) != (PR_F_WIND | PR_F_WEATHER_WIND) || w <= 0.0 || (i.variant & PR_SHELTERED_BIT) != 0u) {
         return vec3<f32>(0.0);
     }
     let t = pr.lens.z;

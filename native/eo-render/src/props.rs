@@ -109,6 +109,12 @@ pub fn tree_shadow_detail() -> bool {
     crate::lab::toggle_bool("tree_shadow_detail", TREE_SHADOW.load(Ordering::Relaxed))
 }
 pub const F_ALL: u32 = 31 | F_AFLOAT | F_RETRO_VIEWER | F_SIGN_BACK_AGED | F_PLANT_CAST;
+/// An instance's `variant`, bit 31: it stands under a roof, so the wind does not move it
+/// (props_types.wgsl `PR_SHELTERED_BIT`; no model's own variant word uses it).
+pub const VARIANT_SHELTERED: u32 = 1 << 31;
+/// An instance's `variant`, bit 29: no baked far picture stands in for it (a plant placed
+/// by hand), so it keeps its mesh to its model's draw distance (`PR_WHOLE_BIT`).
+pub const VARIANT_WHOLE: u32 = 1 << 29;
 /// A slot no instance uses (its model is out of range).
 pub const EMPTY: GpuPropInstance = GpuPropInstance { pos: [0.0; 3], yaw: 0.0, scale: [0.0; 3], model: u32::MAX, variant: 0, lamp: 0, slope: 0.0, pad: 0 };
 
