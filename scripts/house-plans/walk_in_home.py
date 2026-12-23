@@ -149,6 +149,18 @@ SIZES = {
     'ladder': (0.533, 0.516, 1.865),            # folded, leaning back 12 degrees
     'laundry_line': (3.101, 0.101, 1.962),
     'area_drain': (0.159, 0.159, 0.008),
+    'grill': (0.533, 0.514, 0.914),
+    'table_lamp_cloth_shade': (0.380, 0.382, 0.641),
+    'cord_lamp_to_socket': (0.075, 0.159, 0.448),  # shares the lamp's origin
+    'outlet_plate': (0.070, 0.0074, 0.114),
+    'bathtub_alcove': (1.524, 0.762, 0.701),
+    'shower_rail_curtain': (1.524, 0.095, 1.918),  # shares the tub's origin
+    'toilet_two_piece': (0.438, 0.709, 0.733),
+    'basin_wall_or_pedestal': (0.559, 0.444, 1.043),
+    'medicine_cabinet': (0.410, 0.114, 0.660),
+    'towel_on_bar': (0.680, 0.136, 0.434),
+    'bath_mat': (0.618, 0.438, 0.023),
+    'toilet_roll_holder': (0.178, 0.133, 0.156),
     'furnace_grille': (0.406, 0.035, 1.670),
     'chair_plastic_garden': (0.642, 0.628, 0.880),
     'hose_wall_reel': (0.467, 0.250, 0.557),
@@ -186,7 +198,11 @@ BOUNDS = {
     'fridge': (-0.438, FRIDGE_BACK, 0.0), 'mini_blind_122x107': (-0.045, 0.0, -0.537),
     'hose_wall_reel': (-0.250, 0.0, -0.279), 'throw_blanket_dark_fringed': (-0.388, 0.488, 0.093),
     'cabinet_filler': (-0.286, -0.198, 0.0), 'furnace_grille': (-0.035, 0.0, -0.835),
-    'ladder': (-0.062, 0.454, 0.0),
+    'ladder': (-0.062, 0.454, 0.0), 'grill': (-0.278, 0.236, 0.0),
+    'cord_lamp_to_socket': (0.055, 0.214, -0.432), 'outlet_plate': (-0.0074, 0.0, -0.057),
+    'shower_rail_curtain': (-0.266, -0.171, 0.066), 'toilet_two_piece': (-0.350, 0.359, 0.0),
+    'medicine_cabinet': (-0.114, 0.0, -0.330), 'towel_on_bar': (-0.136, 0.0, -0.216),
+    'toilet_roll_holder': (-0.133, 0.0, -0.078),
     'ceiling_lamp_globe': (-0.216, 0.216, -0.592), 'ceiling_socket_bulb_pull_chain': (-0.055, 0.055, -0.165),
 }
 ROD_Z = 2.585                     # the curtain rod's underside: just over BAY_HEAD, under the ceiling
@@ -194,9 +210,7 @@ COUNTER_TOP = 0.914               # [K]
 WALL_UNIT_Z = 1.371               # [K] 457 mm above the counter
 # Not made yet: room kept for them. Only the heights and widths with a letter are sourced.
 WAITING = {
-    'table_lamp': (0.30, 0.30, 0.55),
     'coat': (0.45, 0.12, 1.00),
-    'grill': (0.60, 0.60, 1.00),
 }
 
 # ---- the yard: the things of the team's lot plan (yard/lot.json), INFERRED places -------------
@@ -258,6 +272,31 @@ UNIT_PARTS = {
     'wall_cabinet': [hinge('door_L', [-0.357, -0.1385, 0.028], -100.0, [-0.056, -0.1825, 0.123]),
                      hinge('door_R', [0.357, -0.1385, 0.028], 100.0, [0.052, -0.1825, 0.116])],
 }
+# hard/out/<item>/parts.json: the bathroom and the living room's lamp
+def tap(node, pivot, axis, open_deg, handle, prompt, effect):
+    motion = {'type': 'turn', 'pivot': pivot, 'axis': axis, 'open_deg': open_deg}
+    return (node, motion, handle, prompt, 0.5, 'effect:' + effect)
+
+
+UNIT_PARTS['bathtub_alcove'] = [
+    tap('valve_hot', [0.748, 0.117, 0.665], [-1, 0, 0], 180.0, [0.71, 0.117, 0.665], 'Hot tap', 'tub_water'),
+    tap('valve_cold', [0.748, -0.087, 0.665], [-1, 0, 0], 180.0, [0.71, -0.087, 0.665], 'Cold tap', 'tub_water')]
+UNIT_PARTS['basin_wall_or_pedestal'] = [
+    tap('tap_hot', [-0.102, 0.152, 0.89], [0, 0, 1], 200.0, [-0.102, 0.152, 0.928], 'Hot tap', 'basin_water'),
+    tap('tap_cold', [0.102, 0.152, 0.89], [0, 0, 1], 200.0, [0.102, 0.152, 0.928], 'Cold tap', 'basin_water')]
+UNIT_PARTS['toilet_two_piece'] = [
+    ('seat', {'type': 'hinge', 'pivot': [0.0, 0.128, 0.398], 'axis': [1, 0, 0], 'open_deg': -90.0},
+     [0.0, -0.34, 0.4], 'Lift seat', 0.6, 'lid'),
+    ('lid', {'type': 'hinge', 'pivot': [0.0, 0.128, 0.406], 'axis': [1, 0, 0], 'open_deg': -92.0},
+     [0.0, -0.343, 0.418], 'Lift lid', 0.6),
+    ('lever', {'type': 'turn', 'pivot': [-0.15, 0.168, 0.645], 'axis': [0, -1, 0], 'open_deg': -32.0},
+     [-0.064, 0.138, 0.638], 'Flush', 0.3, 'effect:flush')]
+UNIT_PARTS['medicine_cabinet'] = [
+    ('mirror_door', {'type': 'hinge', 'pivot': [-0.2042, -0.0973, 0.0], 'axis': [0, 0, 1], 'open_deg': -100.0},
+     [0.1832, -0.1183, -0.02], 'Open cabinet', 0.6)]
+UNIT_PARTS['table_lamp_cloth_shade'] = [
+    ('switch', {'type': 'turn', 'pivot': [0.02, 0, 0.372], 'axis': [1, 0, 0], 'open_deg': 90.0},
+     [0.046, 0.0, 0.372], 'Turn lamp on', 0.3, 'living_light', 'switch_entry_toggle')]
 # hard/out/switch_plate/parts.json
 TOGGLE = ({'type': 'hinge', 'pivot': [0, -0.0022, 0], 'axis': [1, 0, 0], 'open_deg': -48.0}, [0, -0.0155, -0.0075])
 
@@ -410,7 +449,7 @@ def levels(front):
 
 def furnish(front):
     """Placements (a fixed list, set the way people leave things), lamps and moving parts."""
-    placements, lamps, parts = [], [], []
+    placements, lamps, parts, units = [], [], [], []
 
     def put(id_, asset, level, room_, x, y, z=0.0, yaw=0.0):
         q = {'id': id_, 'asset': 'items/' + asset, 'level': level, 'at': [r(x), r(y), r(z)], 'room': room_}
@@ -419,6 +458,11 @@ def furnish(front):
         if asset in WAITING:
             q['state'] = 'waiting'
         placements.append(q)
+
+    def unit(id_, asset, x, y, z=0.0, yaw=0.0, room_='kitchen'):
+        """An item with moving parts, on the living floor."""
+        put(id_, asset, 1, room_, x, y, z, yaw)
+        units.append((id_, asset))
 
     # living room: seating on the right party wall, the way in along the left
     sofa_x = X1 - SIZES['couch_three_seat_worn'][1] / 2 - 0.03
@@ -439,8 +483,11 @@ def furnish(front):
     put('coffee_table', 'table_low_wood', 1, 'living', sofa_x - 1.02, 2.88, yaw=83.0)
     put('table_basket', 'basket_wicker_shallow', 1, 'living', sofa_x - 1.05, 3.08, 0.533, 61.0)
     put('lamp_table', 'nightstand_painted', 1, 'living', X1 - 0.29, 1.28, yaw=-84.0)
-    put('living_table_lamp', 'table_lamp', 1, 'living', X1 - 0.22, 1.37, 0.616)
-    put('table_books', 'books_stack', 1, 'living', X1 - 0.40, 1.10, 0.616, 17.0)
+    # plugged in behind the table: the cord was made for these distances
+    unit('living_table_lamp', 'table_lamp_cloth_shade', X1 - 0.22, 1.37, 0.616, -90.0, 'living')
+    put('living_lamp_cord', 'cord_lamp_to_socket', 1, 'living', X1 - 0.22, 1.37, 0.616, -90.0)
+    put('living_outlet', 'outlet_plate', 1, 'living', X1, 1.37, 0.319, -90.0)
+    put('table_books', 'books_stack', 1, 'living', X1 - 0.40, 1.145, 0.616, 17.0)
     put('wall_picture', 'picture_frame_white_wide', 1, 'living', X1 - 0.02, 2.66, 1.42, -90.0)
     stand_x = FRONT_X0 + SIZES['cabinet_low_long'][1] / 2 + 0.02
     top = SIZES['cabinet_low_long'][2]
@@ -465,18 +512,23 @@ def furnish(front):
     put('entry_coat', 'coat', 1, 'entry', X0 + 0.07, front.entry_y1 - 0.25, 0.75, 90.0)
     # hall
     put('hall_furnace', 'furnace_grille', 1, 'hall', HALL_X1, MID_Y0 + 2.45, BASEBOARD - BOUNDS['furnace_grille'][2], -90.0)
+    # bath: the tub across the back, its taps on the hall wall; basin and toilet on the party wall
+    b0, tub_y = front.bath_y0, front.bath_y1 - SIZES['bathtub_alcove'][1] / 2
+    tub_x = COLUMN_X1 - SIZES['bathtub_alcove'][0] / 2
+    unit('tub', 'bathtub_alcove', tub_x, tub_y, room_='bath')
+    put('tub_curtain', 'shower_rail_curtain', 1, 'bath', tub_x, tub_y)
+    unit('toilet', 'toilet_two_piece', X0 + BOUNDS['toilet_two_piece'][1], b0 + 1.215, yaw=90.0, room_='bath')
+    unit('basin', 'basin_wall_or_pedestal', X0 + SIZES['basin_wall_or_pedestal'][1] / 2, b0 + 0.46, yaw=90.0, room_='bath')
+    unit('mirror_cabinet', 'medicine_cabinet', X0, b0 + 0.46, 1.56, 90.0, 'bath')
+    put('towel', 'towel_on_bar', 1, 'bath', X0 + 0.82, b0, 1.22, 180.0)
+    put('toilet_roll', 'toilet_roll_holder', 1, 'bath', X0, b0 + 0.868, 0.66, 90.0)
+    put('bath_mat', 'bath_mat', 1, 'bath', X0 + 1.10, b0 + 1.40, yaw=3.0)
     # dining, seen from the living room
     put('table', 'table_wood_plain', 1, 'dining', HALL_X1 + PART + 1.33, MID_Y0 + 1.75, yaw=92.0)
     put('dining_chair_a', 'chair_wood_ladderback_blue', 1, 'dining', HALL_X1 + PART + 0.52, MID_Y0 + 1.45, yaw=64.0)
     put('dining_chair_b', 'chair_wood_white', 1, 'dining', HALL_X1 + PART + 2.08, MID_Y0 + 2.05, yaw=-101.0)
 
     # kitchen: the sink under the back window, one counter line to the partition corner
-    units = []
-
-    def unit(id_, asset, x, y, z=0.0, yaw=0.0):
-        put(id_, asset, 1, 'kitchen', x, y, z, yaw)
-        units.append((id_, asset))
-
     width = lambda asset: SIZES[asset][0]
     back = Y1 - CABINET_BACK
     unit('drawers_a', 'drawer_base', RUN_X0 + width('drawer_base') / 2, back)
@@ -517,7 +569,9 @@ def furnish(front):
     put('switch_entry', 'switch_plate', 1, 'entry', X0, front.entry_y0 + 0.55, SWITCH_H, 90.0)
     put('switch_kitchen', 'switch_plate', 1, 'kitchen', HALL_CX - 0.62, BACK_Y0, SWITCH_H, 180.0)
     put('switch_hall', 'switch_plate', 1, 'hall', FRONT_X0, MID_Y0 + 1.55, SWITCH_H, 90.0)
+    put('switch_bath', 'switch_plate', 1, 'bath', COLUMN_X1, front.bath_y0 + 1.33, SWITCH_H, -90.0)
     # the top storey's ceiling stands at the plan's height; the fixtures hang from it
+    put('bath_fixture', 'ceiling_lamp_globe', 1, 'bath', X0 + 0.95, front.bath_y0 + 1.05, LIVING_H)
     put('hall_fixture', 'ceiling_socket_bulb_pull_chain', 1, 'hall', HALL_CX, MID_Y0 + 2.2, LIVING_H)
     put('kitchen_fixture', 'ceiling_lamp_globe', 1, 'kitchen', (X0 + KITCHEN_X1) / 2, (BACK_Y0 + Y1) / 2, LIVING_H)
 
@@ -526,8 +580,8 @@ def furnish(front):
 
     at = {p['id']: p['at'] for p in placements}
     candela = round(LUMENS / (4 * math.pi), 1)
-    for id_, owner, lift in (('living_light', 'living_table_lamp', 0.40), ('hall_light', 'hall_fixture', -0.12),
-                             ('kitchen_light', 'kitchen_fixture', -0.44)):
+    for id_, owner, lift in (('living_light', 'living_table_lamp', 0.455), ('hall_light', 'hall_fixture', -0.12),
+                             ('kitchen_light', 'kitchen_fixture', -0.44), ('bath_light', 'bath_fixture', -0.44)):
         x, y, z = at[owner]
         lamps.append({'id': id_, 'level': 1, 'at': [x, y, r(z + lift)], 'color': WARM_2700K, 'candela': candela,
                       'radius_m': BULB_R, 'belongs_to': owner})
@@ -541,18 +595,20 @@ def furnish(front):
                           r(fy + math.sin(turn) * bx + math.cos(turn) * by), r(fz + bz)]))
     parts.extend(blind_parts('bedroom_blind'))
     for id_, asset in units:
+        own = {p[0] for p in UNIT_PARTS[asset]}
         for node, motion, handle, prompt, seconds, *drives in UNIT_PARTS[asset]:
             part = {'id': f'{id_}_{node}', 'level': 1, 'placement': id_, 'nodes': [node], 'motion': motion,
                     'handle': handle, 'prompt': prompt, 'seconds': seconds,
                     'collider': motion['type'] != 'turn' and node != 'lever'}
             if drives:
-                part['drives'] = drives
+                part['drives'] = [f'{id_}_{d}' if d in own else d for d in drives]
             parts.append(part)
-    for plate, lamp in (('switch_entry', 'living_light'), ('switch_hall', 'hall_light'),
-                        ('switch_kitchen', 'kitchen_light')):
+    # the wall switch and the lamp's own work each other, so either one turns it off
+    for plate, *works in (('switch_entry', 'living_light', 'living_table_lamp_switch'), ('switch_hall', 'hall_light'),
+                          ('switch_kitchen', 'kitchen_light'), ('switch_bath', 'bath_light')):
         parts.append({'id': f'{plate}_toggle', 'level': 1, 'placement': plate, 'nodes': ['toggle'],
                       'motion': TOGGLE[0], 'handle': TOGGLE[1], 'prompt': 'Flip switch', 'seconds': 0.12,
-                      'drives': [lamp]})
+                      'drives': works})
     # the back doors' leaves (the game draws a plain 0.9 m leaf mid-wall), swinging in
     for id_, level, prompt in (('back_door', 1, 'Open back door'), ('yard_door', 0, 'Open yard door')):
         hinge = [r(EXIT_X - 0.45), r(DEPTH - EXT / 2), 0.0]
