@@ -1489,7 +1489,7 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
         let hybrid = crate::hybrid_rooms::enabled() && !is_claimed;
         let mut planned = planned;
         // (`--enterable-houses`) the front door the near pack draws apart
-        let door = if enterable_houses() && set.streets.is_some() { eo_kit::doors::front_door(&planned.plan) } else { None };
+        let mut door = if enterable_houses() && set.streets.is_some() { eo_kit::doors::front_door(&planned.plan) } else { None };
         let entry_gate = if enterable_houses() && set.streets.is_some() { eo_kit::doors::entry_gate(&planned.plan) } else { None };
         // (a `fixed` plan's exits) cut through both rungs' walls, so near and mid agree; its
         // lined panes are the near rung's clear glass
@@ -1508,6 +1508,10 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
             if inner.plan_pose.is_some() {
                 exit_inner = Some(inner);
             }
+        }
+        if exit_inner.as_ref().and_then(|i| i.plan_pose.as_ref()).is_some_and(|p| p.mirror) {
+            eo_kit::doors::hang_from_other_side(&mut planned.plan);
+            door = eo_kit::doors::front_door(&planned.plan);
         }
         for (k, rung) in [if ft != 0 { 3u32 } else { 0 }, 2].into_iter().enumerate() {
             // (`--window-depth`) the near rung's ribbons behind piers and floor bands drawn as the openings they leave
@@ -1597,6 +1601,7 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
             };
             if let Some(parts) = unfitted {
                 planned.plan.parts = parts;
+                planned.stripped.clear();
             }
             // the door's groups, last (none: usize::MAX)
             let door_group = mesh.1;
@@ -2126,6 +2131,7 @@ pub fn inputs_key_with(repo_root: &Path, palette: &[String], streets: bool, stre
             }
             if !crate::enterable_plans::fixed_plans().is_empty() {
                 h.update(b"house-lined-glass-v1");
+                h.update(b"fixed-plan-own-lamps-v2");
             }
             if crate::enterable::house_interior_detail() {
                 h.update(b"house-interior-detail-v10");
@@ -2133,8 +2139,8 @@ pub fn inputs_key_with(repo_root: &Path, palette: &[String], streets: bool, stre
                     h.update(&fb.to_le_bytes());
                 }
             }
-            if let Some(root) = eo_kit::repo_root() {
-                h.update(&std::fs::read(root.join("public/data/sf/house-plans.json")).unwrap_or_default());
+            for path in eo_kit::house_plans::files() {
+                h.update(&std::fs::read(path).unwrap_or_default());
             }
         }
     }
@@ -3782,6 +3788,7 @@ impl KitRuntime {
         if key.1 == RUNG_NEAR {
             self.rooms_pending.remove(&key.0);
             self.doors_pending.remove(&key.0);
+            self.fit_lights_pending.remove(&key.0);
         }
         self.free(a);
     }
@@ -3943,6 +3950,10 @@ impl KitRuntime {
                     material: f.material,
                     kind: ObjectKind::Model as u32,
                 }));
+                for f in a.stats.fits.iter().filter(|f| !f.blend) {
+                    entry.1 = entry.1.min(Vec3::from(f.min));
+                    entry.2 = entry.2.max(Vec3::from(f.max));
+                }
                 // The pack already owns the exact upload buffers. The plan
                 // follows the same pending/resident/cancellation boundary.
                 let plan = if scene.lumen_surface_cache_active() {
@@ -4460,6 +4471,8 @@ fn build_rt_geoms(
 ) -> Option<(Vec<crate::rt_scene::RtGeom>, Vec3, Vec3)> {
     let (mut mn, mut mx) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
     let mut geoms = Vec::with_capacity(buildings.len());
+    // a `fixed` plan's clear panes (the last indices of a building without raster rooms) let rays through
+    let clear_panes = !crate::enterable_plans::fixed_plans().is_empty();
     for b in buildings {
         let g = building_group.get(b.building as usize).copied().unwrap_or(NO_GROUP);
         let claimed = g != NO_GROUP
@@ -4475,7 +4488,7 @@ fn build_rt_geoms(
             base_vertex: vertex_base + b.vertex_start,
             vertex_count: b.vertex_count,
             first_index: index_base + b.index_start,
-            index_count: b.index_count / 3 * 3,
+            index_count: (b.index_count - if clear_panes && b.room_count == 0 { b.tier_a_index_count } else { 0 }) / 3 * 3,
             material: palette_base,
             kind: ObjectKind::Kit as u32,
         });

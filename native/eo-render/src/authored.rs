@@ -1857,6 +1857,24 @@ impl Uv0HeroLibrary {
         packs
     }
 
+    /// Frees the pixels of one asset's source images and keeps their sizes, which
+    /// `pack_quarters` reads.
+    pub fn drop_pixels(&mut self, key: &str) {
+        for mat in self.assets.get_mut(key).into_iter().flat_map(|a| &mut a.mesh.materials) {
+            for image in [&mut mat.albedo, &mut mat.normal, &mut mat.orm].into_iter().flatten() {
+                image.rgba = vec![];
+            }
+        }
+    }
+
+    /// The materials that draw a texture set, by the set's layer in this library.
+    pub fn layers(&self) -> Vec<(usize, u32)> {
+        let mut rows: Vec<(usize, u32)> = self.uv0_materials.iter().map(|&(id, layer)| (layer, id)).collect();
+        rows.sort_unstable();
+        rows.dedup();
+        rows
+    }
+
     /// Frees the decoded source images, once nothing compares or cooks them again.
     pub fn drop_images(&mut self) {
         for mat in self.assets.values_mut().flat_map(|a| &mut a.mesh.materials) {

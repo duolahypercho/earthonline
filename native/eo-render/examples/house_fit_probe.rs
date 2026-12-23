@@ -3,10 +3,10 @@
 //! look's geometry switches. Draws nothing, needs no GPU.
 //!
 //! cargo run --release -p eo-render --example house_fit_probe -- \
-//!     (--at LAT,LON [--half M] | --all) [--archetype NAME] [--out FILE] [--threads N] [--variety] [--no-relief]
+//!     (--at LAT,LON [--half M] | --all) [--archetype NAME] [--house-plans ID] [--out FILE] [--threads N] [--variety] [--no-relief]
 //!
 //! `--at` takes the buildings within `--half` (120 m) each way; `--archetype` only that kind
-//! of building (`stucco-row`). Door basis: s along the entry wall, w out of it (the house lies
+//! of building (`stucco-row`); `--house-plans` asks for one floor plan by id. Door basis: s along the entry wall, w out of it (the house lies
 //! at w < 0), y in world metres. `inner_box` and `storey_floors` are copies of the
 //! crate-private functions in `enterable_plans.rs` and `enterable.rs`.
 #![recursion_limit = "256"]
@@ -359,6 +359,10 @@ fn survey(cx: &Ctx, b: usize) -> Value {
         "walk_in_garage": e.interior.garage_opening.as_ref().map(|g| [r3(g.s0), r3(g.s1), r3(g.y0 - e.floor), r3(g.y1 - e.floor)]),
         "entry_gate": e.entry_gate.as_ref().map(|g| json!({ "s0": r3(g.s0), "s1": r3(g.s1), "y0": r3(g.y0 - e.floor), "y1": r3(g.y1 - e.floor) })),
         "template": template,
+        // a `fixed` plan's frame here (`PlanPose`): plan metres to world metres
+        "plan_frame": e.interior.plan_pose.as_ref().map(|p| json!({
+            "origin": p.basis.origin, "u": p.basis.u, "n": p.basis.n, "shift": p.shift, "mirror": p.mirror, "floors": p.floors,
+        })),
         "refusal": refusal,
         "behind": behind,
         "free_behind_min": r3(free[0]),
@@ -393,6 +397,7 @@ fn main() {
     eo_kit::pipeline::set_row_front_floor(true);
     eo_kit::relief::set_enabled(!has("--no-relief"));
     eo_render::enterable::set_house_plans(true);
+    eo_kit::house_plans::set_asked_plan(value("--house-plans"));
     eo_render::enterable::set_house_interior_detail(true);
     eo_kit::house_plans::set_doelger_blueprint(true);
     eo_render::kit::set_enterable_houses(true); // (turns the open bay windows on)
