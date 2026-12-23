@@ -17,6 +17,7 @@
 //! * `joins`    where the grade-separated roads meet the paved network
 //!              (plain data a host hands in; off by default).
 
+pub mod block_at; // the city block around a point, from the road map (scoped live settings)
 pub mod city;
 pub mod driveway_cuts;
 pub mod evidence;

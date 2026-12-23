@@ -33,6 +33,10 @@
 //! The shape is not only for materials: the cars' driving settings are a set too
 //! (`eo-player/data/vehicles.json`). A list that may grow or shrink there, such as a gearbox's
 //! ratios, says how many numbers it holds (`count`).
+//!
+//! A parameter that may be set for one thing, material or place alone says where (`scopes`)
+//! and whether an edit shows at once (`apply`): it is a live setting (`scoped`). Its value may
+//! be null, each thing's own, and then it says what kind of value it takes (`kind`).
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -127,6 +131,14 @@ pub struct Param {
     pub wgsl: Option<String>,
     pub source: Option<String>,
     pub note: Option<String>,
+    /// What it holds, where the value alone does not say.
+    pub kind: Option<Kind>,
+    /// The names a `name` may be; none: any.
+    pub choices: Vec<String>,
+    /// Where a live setting may be set (`scoped`). None: the record's value holds everywhere.
+    pub scopes: Vec<Reach>,
+    /// When an edit to a live setting shows.
+    pub apply: Apply,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -134,8 +146,48 @@ pub struct Param {
 pub enum Value {
     Number(f64),
     Vector(Vec<f64>),
-    /// An sRGB colour, `#RRGGBB`.
+    /// An sRGB colour, `#RRGGBB`, or a name (`Kind::Name`).
     Text(String),
+    Flag(bool),
+    /// Null: each thing's own.
+    Own,
+}
+
+/// What a parameter holds.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Number,
+    Numbers,
+    Color,
+    Flag,
+    Name,
+}
+
+/// Where a live setting may be set. `Place` is every kind of place.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Reach {
+    Object,
+    Asset,
+    Material,
+    Place,
+    Building,
+    Block,
+    Area,
+    City,
+    Climate,
+    World,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Apply {
+    /// The running game takes an edit.
+    #[default]
+    Live,
+    /// The value is read once, at start.
+    Restart,
 }
 
 #[derive(Deserialize)]
@@ -154,6 +206,14 @@ struct FullParam {
     source: Option<String>,
     #[serde(default)]
     note: Option<String>,
+    #[serde(default)]
+    kind: Option<Kind>,
+    #[serde(default)]
+    choices: Vec<String>,
+    #[serde(default)]
+    scopes: Vec<Reach>,
+    #[serde(default)]
+    apply: Apply,
 }
 
 #[derive(Deserialize)]
@@ -166,8 +226,32 @@ enum ParamRepr {
 impl<'de> Deserialize<'de> for Param {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
         Ok(match ParamRepr::deserialize(d)? {
-            ParamRepr::Full(f) => Param { value: f.value, bounds: f.bounds, count: f.count, unit: f.unit, wgsl: f.wgsl, source: f.source, note: f.note },
-            ParamRepr::Bare(value) => Param { value, bounds: None, count: None, unit: None, wgsl: None, source: None, note: None },
+            ParamRepr::Full(f) => Param {
+                value: f.value,
+                bounds: f.bounds,
+                count: f.count,
+                unit: f.unit,
+                wgsl: f.wgsl,
+                source: f.source,
+                note: f.note,
+                kind: f.kind,
+                choices: f.choices,
+                scopes: f.scopes,
+                apply: f.apply,
+            },
+            ParamRepr::Bare(value) => Param {
+                value,
+                bounds: None,
+                count: None,
+                unit: None,
+                wgsl: None,
+                source: None,
+                note: None,
+                kind: None,
+                choices: vec![],
+                scopes: vec![],
+                apply: Apply::Live,
+            },
         })
     }
 }
@@ -218,12 +302,14 @@ pub fn status(source: &str) -> Result<Status> {
 }
 
 impl Value {
-    /// Its components: a number is one, a colour three (byte / 255, as sRGB).
+    /// Its components: a number is one, a colour three (byte / 255, as sRGB), on or off 1 or 0.
     pub fn components(&self) -> Result<Vec<f64>> {
         Ok(match self {
             Value::Number(n) => vec![*n],
             Value::Vector(v) => v.clone(),
             Value::Text(t) => hex(t)?.iter().map(|&b| f64::from(b) / 255.0).collect(),
+            Value::Flag(on) => vec![f64::from(u8::from(*on))],
+            Value::Own => bail!("null, each thing's own"),
         })
     }
 }
@@ -237,6 +323,55 @@ pub fn hex(text: &str) -> Result<[u8; 3]> {
 }
 
 impl Param {
+    /// What it holds.
+    pub fn kind(&self) -> Option<Kind> {
+        self.kind.or(match &self.value {
+            Value::Number(_) => Some(Kind::Number),
+            Value::Vector(_) => Some(Kind::Numbers),
+            Value::Text(_) => Some(Kind::Color),
+            Value::Flag(_) => Some(Kind::Flag),
+            Value::Own => None,
+        })
+    }
+
+    /// Whether `value` is one this parameter may hold: its kind, how many, and its bounds.
+    pub fn accepts(&self, value: &Value) -> Result<()> {
+        let kind = self.kind().ok_or_else(|| anyhow!("null, with no kind"))?;
+        let numbers = match (kind, value) {
+            (Kind::Number, Value::Number(n)) => std::slice::from_ref(n),
+            (Kind::Numbers, Value::Vector(v)) => {
+                match (self.count, &self.value) {
+                    (Some([lo, hi]), _) => ensure!((lo..=hi).contains(&v.len()), "{lo} to {hi} numbers, not {}", v.len()),
+                    (None, Value::Vector(own)) => ensure!(own.len() == v.len(), "{} numbers, not {}", own.len(), v.len()),
+                    _ => {}
+                }
+                v
+            }
+            (Kind::Color, Value::Text(t)) => return hex(t).map(drop),
+            (Kind::Flag, Value::Flag(_)) => return Ok(()),
+            (Kind::Name, Value::Text(t)) => {
+                ensure!(!t.trim().is_empty(), "a name is empty");
+                ensure!(self.choices.is_empty() || self.choices.contains(t), "{t:?} is not one of {}", self.choices.join(", "));
+                return Ok(());
+            }
+            _ => bail!(
+                "it is {}",
+                match kind {
+                    Kind::Number => "a number",
+                    Kind::Numbers => "a list of numbers",
+                    Kind::Color => "a #RRGGBB colour",
+                    Kind::Flag => "true or false",
+                    Kind::Name => "a name",
+                }
+            ),
+        };
+        ensure!(!numbers.is_empty() && numbers.iter().all(|v| (*v as f32).is_finite()), "no value, or one the GPU cannot hold");
+        if let Some([lo, hi]) = self.bounds {
+            ensure!(numbers.iter().all(|v| (lo..=hi).contains(v)), "outside its bounds {lo}..{hi}");
+        }
+        Ok(())
+    }
+
     pub fn number(&self) -> Result<f64> {
         match &self.value {
             Value::Number(n) => Ok(*n),
@@ -403,6 +538,20 @@ impl RecordSet {
                             errors.push(format!("{at}: {e}"));
                         }
                     }
+                }
+                if p.value == Value::Own || p.kind.is_some() || !p.choices.is_empty() {
+                    // Only a setting's: a shader constant and a cooked value are numbers.
+                    let own = p.value == Value::Own;
+                    if p.scopes.is_empty() || p.wgsl.is_some() {
+                        errors.push(format!("{at}: null, a kind or choices are for a live setting (scopes), which sets no shader constant"));
+                    } else if own && p.kind.is_none() {
+                        errors.push(format!("{at}: null, so its kind must be given"));
+                    } else if own && matches!(p.kind, Some(Kind::Number | Kind::Numbers)) && p.bounds.is_none() {
+                        errors.push(format!("{at}: null, so its bounds must be given"));
+                    } else if !own && let Err(e) = p.accepts(&p.value) {
+                        errors.push(format!("{at}: {e}"));
+                    }
+                    continue;
                 }
                 let values = match p.value.components() {
                     Ok(v) => v,

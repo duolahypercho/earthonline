@@ -19,12 +19,19 @@
 //! Nothing reaches a disk until [`LiveRecords::save`], which writes the changed values
 //! into the text of the table that defines them, under the folder the caller names, and
 //! leaves every other byte of it alone.
+//!
+//! A parameter that names scopes is a live setting (`scoped`): it is set at a scope, not on its
+//! record, and the store holds those edits too ([`LiveRecords::set_layer`]). Its owner calls
+//! [`LiveRecords::set_drawn`] for the record, compares [`scoped_revision`] each frame, and asks
+//! [`LiveRecords::resolve`] for the value of each thing it places or that an edit may reach.
 
 use crate::material_record::{Param, Record, RecordSet, SHARED, Value, field_name, shared};
+use crate::scoped::{Final, Find, Here, Layer, Scoped};
 use anyhow::{Context, Result, bail, ensure};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 /// Values by field: a parameter of `params` by its name, one of `wet` or `age` as `wet.<name>`
@@ -33,6 +40,9 @@ pub type Fields = BTreeMap<String, Value>;
 
 /// The owner's rules for its set, beyond `RecordSet::check`.
 pub type Check = fn(&RecordSet) -> Result<()>;
+
+/// The live settings' table, under `native/`.
+pub const SETTINGS: &str = "eo-assets/data/settings.json";
 
 /// How many edits [`LiveRecords::undo`] can take back.
 const HISTORY: usize = 256;
@@ -92,6 +102,10 @@ pub struct LiveRecords {
     drawn: BTreeSet<String>,
     undo: Vec<Change>,
     redo: Vec<Change>,
+    scoped: Scoped,
+    /// Counts up at each change to `scoped`.
+    scoped_changes: u64,
+    find: Option<Find>,
 }
 
 /// A table [`LiveRecords::save`] wrote.
@@ -103,6 +117,15 @@ pub struct Saved {
 }
 
 static STORE: Mutex<Option<LiveRecords>> = Mutex::new(None);
+
+/// The process's store's [`LiveRecords::scoped_revision`], read without its lock.
+static SCOPED: AtomicU64 = AtomicU64::new(0);
+
+/// 0 while no setting is set at any scope of the process's store, else another number after each
+/// change to one. An owner compares it with the one it last resolved at.
+pub fn scoped_revision() -> u64 {
+    SCOPED.load(Ordering::Acquire)
+}
 
 /// The process's store.
 pub struct Store(MutexGuard<'static, Option<LiveRecords>>);
@@ -116,6 +139,11 @@ impl std::ops::Deref for Store {
 impl std::ops::DerefMut for Store {
     fn deref_mut(&mut self) -> &mut LiveRecords {
         self.0.as_mut().expect("made by `store`")
+    }
+}
+impl Drop for Store {
+    fn drop(&mut self) {
+        SCOPED.store(self.scoped_revision(), Ordering::Release);
     }
 }
 
@@ -154,6 +182,7 @@ fn overlay(r: &mut Record, edits: &Fields) -> Result<()> {
         let id = r.id.clone();
         let (params, name) = group(r, field);
         let p = params.get_mut(&name).with_context(|| format!("{id}: no field {field}"))?;
+        ensure!(p.scopes.is_empty(), "{id}.{field} is a live setting: set it at a scope, at.world for everywhere");
         let (old, new) = (p.value.components()?, value.components().with_context(|| format!("{id}.{field}"))?);
         let fits = p.count.map_or(old.len() == new.len(), |[lo, hi]| (lo..=hi).contains(&new.len()));
         ensure!(
@@ -163,6 +192,8 @@ fn overlay(r: &mut Record, edits: &Fields) -> Result<()> {
                 Value::Number(_) => "a number".to_owned(),
                 Value::Vector(v) => p.count.map_or_else(|| format!("{} numbers", v.len()), |[lo, hi]| format!("{lo} to {hi} numbers")),
                 Value::Text(_) => "a #RRGGBB colour".to_owned(),
+                Value::Flag(_) => "true or false".to_owned(),
+                Value::Own => "each thing's own".to_owned(),
             }
         );
         ensure!(new.iter().all(|v| (*v as f32).is_finite()), "{id}.{field}: a value outside what the GPU holds");
@@ -205,6 +236,15 @@ impl LiveRecords {
         self.add(SHARED, shared()?.clone(), |_| Ok(()))
     }
 
+    /// Take the table of the live settings in (`scoped`). Again: nothing changes.
+    pub fn add_settings(&mut self) -> Result<()> {
+        if self.sets.iter().any(|s| s.path == SETTINGS) {
+            return Ok(());
+        }
+        let set = RecordSet::parse(crate::tables::text("eo-assets/data/settings.json")?).context(SETTINGS)?;
+        self.add(SETTINGS, set, |_| Ok(()))
+    }
+
     /// Whether `id` is in the shared table.
     pub fn is_shared(&self, id: &str) -> bool {
         self.find(id).is_some_and(|(s, _)| self.sets[s].path == SHARED)
@@ -230,6 +270,69 @@ impl LiveRecords {
     /// The sets as they are now: (path under `native/`, set).
     pub fn sets(&self) -> impl Iterator<Item = (&str, &RecordSet)> {
         self.sets.iter().map(|s| (s.path.as_str(), &s.now))
+    }
+
+    /// Every live setting: its name, its record and its parameter.
+    pub fn settings(&self) -> impl Iterator<Item = (String, &Record, &Param)> {
+        self.sets.iter().flat_map(|s| &s.now.records).flat_map(|r| fields(r).filter(|(_, p)| !p.scopes.is_empty()).map(move |(field, p)| (format!("{}.{field}", r.id), r, p)))
+    }
+
+    /// The parameter `<record id>.<field>`, a live setting or not.
+    pub fn setting(&self, name: &str) -> Option<(&Record, &Param)> {
+        name.match_indices('.').find_map(|(dot, _)| {
+            let r = self.get(&name[..dot])?;
+            fields(r).find(|(field, _)| *field == name[dot + 1..]).map(|(_, p)| (r, p))
+        })
+    }
+
+    /// How the outline of a building, block or city is found from its id.
+    pub fn set_find(&mut self, find: Find) {
+        self.find = Some(find);
+    }
+
+    fn scoped(&self, layer: Layer) -> Result<Scoped> {
+        Scoped::new(layer, |name| self.setting(name).map(|(_, p)| p), self.find.as_ref())
+    }
+
+    /// Every scoped edit.
+    pub fn layer(&self) -> &Layer {
+        self.scoped.layer()
+    }
+
+    /// Whether [`set_layer`](Self::set_layer) would take it; nothing changes.
+    pub fn check_layer(&self, layer: Layer) -> Result<()> {
+        self.scoped(layer).map(|_| ())
+    }
+
+    /// Make `layer` every scoped edit there is. Returns whether anything changed. An editor keeps
+    /// their history: [`undo`](Self::undo) is the records'.
+    pub fn set_layer(&mut self, layer: Layer) -> Result<bool> {
+        if layer.at == self.layer().at {
+            return Ok(false);
+        }
+        self.scoped = self.scoped(layer)?;
+        self.scoped_changes += 1;
+        Ok(true)
+    }
+
+    /// 0 while nothing is scoped, else another number after each change.
+    pub fn scoped_revision(&self) -> u64 {
+        if self.scoped.is_empty() { 0 } else { self.scoped_changes }
+    }
+
+    /// `setting` for one thing (`scoped`), which has `own` where nothing sets it and the table
+    /// leaves it to each thing.
+    pub fn resolve(&self, setting: &str, here: &Here, own: &Value) -> Result<Final> {
+        let (_, param) = self.setting(setting).with_context(|| format!("no setting {setting}"))?;
+        Ok(self.scoped.resolve(setting, param, here, own))
+    }
+
+    /// [`resolve`](Self::resolve) for a number.
+    pub fn resolve_number(&self, setting: &str, here: &Here, own: f64) -> Result<f64> {
+        match self.resolve(setting, here, &Value::Number(own))?.value {
+            Value::Number(v) => Ok(v),
+            other => bail!("{setting} is {other:?}, not a number"),
+        }
     }
 
     fn find(&self, id: &str) -> Option<(usize, usize)> {
@@ -463,6 +566,8 @@ fn written(v: &Value, old: &str) -> String {
         Value::Number(n) => number(*n, old.contains(['.', 'e', 'E'])),
         Value::Vector(v) => format!("[{}]", v.iter().map(|n| number(*n, old.contains(['.', 'e', 'E']))).collect::<Vec<_>>().join(", ")),
         Value::Text(t) => format!("\"{t}\""),
+        Value::Flag(on) => on.to_string(),
+        Value::Own => "null".to_owned(),
     }
 }
 
@@ -913,5 +1018,46 @@ mod tests {
         assert!(e.contains("house/tap.roughness was changed there"), "{e}");
         assert_eq!(now(SHARED), SHARED_TABLE, "no file written");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_live_setting_is_set_at_a_scope_and_read_back_through_it() {
+        let wall = r#"{"schema": "eo-material-records/1", "set": "wall", "records": [
+            {"id": "wall/weather", "master": "setting", "source": "derived: a test", "params": {
+                "wear": {"value": null, "kind": "number", "bounds": [0, 1], "scopes": ["building", "world"]},
+                "bond_mm": 10}, "wet": {"dark": {"value": 0.5, "bounds": [0, 1], "scopes": ["world"]}}}]}"#;
+        let mut s = LiveRecords::default();
+        s.add("w/data/wall.json", RecordSet::parse(wall).unwrap(), |_| Ok(())).unwrap();
+        assert_eq!(s.settings().map(|(n, ..)| n).collect::<Vec<_>>(), ["wall/weather.wear", "wall/weather.wet.dark"]);
+        assert_eq!(s.scoped_revision(), 0);
+        let b = Here { building: Some("b1"), ..Default::default() };
+        assert_eq!(s.resolve_number("wall/weather.wear", &b, 0.3).unwrap(), 0.3, "its own");
+        let layer = |at: &str| Layer { at: serde_json::from_str(at).unwrap(), ..Default::default() };
+        assert!(s.set_layer(layer(r#"{"world": {"wall/weather.wear": 0.6, "wall/weather.wet.dark": 0.1}, "building/b1": {"wall/weather.wear": 0.9}}"#)).unwrap());
+        let first = s.scoped_revision();
+        assert!(first != 0 && s.revision() == 0, "no record changed");
+        assert_eq!(s.resolve_number("wall/weather.wear", &b, 0.3).unwrap(), 0.9);
+        assert_eq!(s.resolve_number("wall/weather.wear", &Here::default(), 0.3).unwrap(), 0.6);
+        assert_eq!(s.resolve_number("wall/weather.wet.dark", &b, 0.0).unwrap(), 0.1);
+        let same = s.layer().clone();
+        assert!(!s.set_layer(same).unwrap(), "no change, no revision");
+        assert!(s.set_layer(layer(r#"{"world": {"wall/weather.wear": 2}}"#)).is_err());
+        assert_eq!((s.scoped_revision(), s.layer().at.len()), (first, 2), "a refused layer changes nothing");
+        let e = format!("{:#}", s.set("wall/weather", &f(&[("wear", Value::Number(0.2))])).unwrap_err());
+        assert!(e.contains("at.world"), "{e}");
+        assert!(s.set("wall/weather", &f(&[("bond_mm", Value::Number(12.0))])).unwrap(), "a plain parameter is still the record's");
+        assert!(s.set_layer(Layer::default()).unwrap());
+        assert_eq!((s.scoped_revision(), s.resolve_number("wall/weather.wear", &b, 0.3).unwrap()), (0, 0.3));
+        assert!(s.resolve("wall/weather.shine", &b, &Value::Own).is_err());
+    }
+
+    #[test]
+    fn the_live_settings_table_loads_and_leaves_each_thing_its_own() {
+        let mut s = LiveRecords::default();
+        s.add_settings().unwrap();
+        s.add_settings().unwrap();
+        for name in ["wall/weather.wear", "wall/weather.paint_fade"] {
+            assert_eq!(s.resolve_number(name, &Here::default(), 0.42).unwrap(), 0.42);
+        }
     }
 }

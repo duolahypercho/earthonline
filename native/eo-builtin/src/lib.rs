@@ -18,6 +18,7 @@ pub const TABLES: &[(&str, &str)] = &[
     ("eo-agents/data/car-lamps.json", include_str!("../../eo-agents/data/car-lamps.json")),
     ("eo-agents/data/car-wheels.json", include_str!("../../eo-agents/data/car-wheels.json")),
     ("eo-assets/data/materials.json", include_str!("../../eo-assets/data/materials.json")),
+    ("eo-assets/data/settings.json", include_str!("../../eo-assets/data/settings.json")),
     ("eo-landmarks/data/ferry-building.json", include_str!("../../eo-landmarks/data/ferry-building.json")),
     ("eo-landmarks/data/golden-gate-lamps.json", include_str!("../../eo-landmarks/data/golden-gate-lamps.json")),
     ("eo-landmarks/data/golden-gate-pylons.json", include_str!("../../eo-landmarks/data/golden-gate-pylons.json")),
@@ -29,6 +30,7 @@ pub const TABLES: &[(&str, &str)] = &[
     ("eo-landmarks/data/sf-terminal.json", include_str!("../../eo-landmarks/data/sf-terminal.json")),
     ("eo-landmarks/data/sf-subway.json", include_str!("../../eo-landmarks/data/sf-subway.json")),
     ("eo-landmarks/data/skyline-buildings.json", include_str!("../../eo-landmarks/data/skyline-buildings.json")),
+    ("eo-player/data/breakaway.json", include_str!("../../eo-player/data/breakaway.json")),
     ("eo-player/data/vehicles.json", include_str!("../../eo-player/data/vehicles.json")),
 ];
 
