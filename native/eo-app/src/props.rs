@@ -1222,7 +1222,7 @@ pub struct PropsRuntime {
     pub on: bool,
     rx: Option<Receiver<Result<Loaded, String>>>,
     #[allow(clippy::type_complexity)]
-    gpu_rx: Option<Receiver<Result<(eo_render::props::PropsGpu, Arc<PropsWorld>, Arc<eo_sim::native::NativeSource>, LibFacts), String>>>,
+    gpu_rx: Option<Receiver<Result<(eo_render::props::PropsGpu, Arc<PropsWorld>, Arc<eo_sim::native::NativeSource>, LibFacts, Option<eo_render::planet::PlantLibrary>), String>>>,
     p2: Props2Args,
     fig_bricks: bool,
     wire_alloc: eo_render::kit::RangeAlloc,
@@ -2135,6 +2135,8 @@ impl PropsRuntime {
                         // The props renderer (pipelines, buffers, texture mips) is
                         // built on a thread of its own, never on this one.
                         let init = renderer.props_init(ctx);
+                        // (`--planet-trees`) the regional view's instances over this same library.
+                        let plant_init = eo_render::planet::trees_wanted().then(|| renderer.props_init(ctx));
                         let (tx, rx) = std::sync::mpsc::channel();
                         let Loaded { world, mut lib, source, mut facts, wire_look, boats, fences, ti } = l;
                         let prop_options = self.p2;
@@ -2158,11 +2160,17 @@ impl PropsRuntime {
                                     facts.fig = fig::admit(&world, &mut lib, prop_options, &init.device.limits(), fig_bricks);
                                 }
                                 let r = eo_render::pipeline_threads::defer(|| eo_render::props::PropsGpu::new(&init, &lib)).map_err(|e| format!("{e:#}"));
+                                let plants = plant_init.and_then(|i| eo_render::pipeline_threads::defer(|| eo_render::planet::PlantLibrary::new(&i, &lib))
+                                    .map_err(|e| eprintln!("planet trees: no regional instances ({e:#})"))
+                                    .ok());
+                                if let Some(p) = &plants {
+                                    p.set_features(features);
+                                }
                                 let _ = tx.send(r.map(|mut g| {
                                     g.set_wire_look(wire_look);
                                     g.set_features(features);
                                     g.set_grade_model(grade);
-                                    (g, world, source, facts)
+                                    (g, world, source, facts, plants)
                                 }));
                             })
                             .expect("spawn props gpu builder");
@@ -2181,8 +2189,11 @@ impl PropsRuntime {
             if let Some(r) = Self::load_result(rx, "eo-props-gpu") {
                 self.gpu_rx = None;
                 match r {
-                    Ok((g, world, source, facts)) => {
+                    Ok((g, world, source, facts, plants)) => {
                         renderer.attach_props_gpu(g);
+                        if let Some(plants) = plants {
+                            renderer.attach_planet_plants(plants);
+                        }
                         if let Some(s) = world.clear_structures() {
                             // A tunnel can be visible down the bore beneath the terrain.
                             for lamp in s.all_tunnel_lights() {

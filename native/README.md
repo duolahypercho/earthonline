@@ -493,6 +493,20 @@ loaded. Older packages and `--no-planet-furniture`
 leave both the geometry and collision out. `--no-planet-cache` also
 bypasses the shared bench model cache.
 
+`--planet-trees` (off by default) draws the package's mapped `natural=tree`
+nodes and `natural=tree_row` ways with the same prop system the city uses.
+A species or genus the map names chooses the model among the 306 survey
+species; otherwise the place's plant list does (`eo-props`
+`veg_stand_in.rs`: own name, genus, family, then leaf type and crown shape; a
+palm is the library's one palm). The survey models need `--photoreal-trees`;
+without it each tree takes its species' street form. Trunks inside a mapped
+building, a road outline, a road with a mapped width or a parking stall are
+left out, as are trees off the resident ground or in water; the counts are in
+`planet.trees` of the live status, and the `planet_trees_draw` run-time toggle
+(0 or 1, default 1) hides them. The trees take the frame's sun and sky. They
+cast no sun shadow in the regional view, are not in its ray scene, and have no
+far impostors.
+
 Keep the attributed
 [Berlin extract](https://api.openstreetmap.org/api/0.6/map.json?bbox=13.40480,52.51910,13.40640,52.52060)
 and its source notice together outside Git. For the surveyed fixture use
@@ -2563,6 +2577,7 @@ online, and crate-level kill switches.
 | Surveyed regional asphalt parking (`--planet-parking`) | `--no-planet-parking` |
 | Surveyed regional grass (`--planet-turf`) | `--no-planet-turf` |
 | Surveyed regional benches (`--planet-furniture`) | `--no-planet-furniture` |
+| Mapped regional trees (`--planet-trees`) | `--no-planet-trees` |
 | Regional lighting (`--planet-lumen`) | `--no-planet-lumen` |
 | Regional kit clusters (`--planet-clusters`) | `--no-planet-clusters` |
 | Secondary kit walls (`--pcg-city-infill`) | `--no-pcg-city-infill` |

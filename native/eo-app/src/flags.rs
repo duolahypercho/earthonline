@@ -136,7 +136,8 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
             "objects":scene.objects.len(), "triangles":scene.triangles(), "geometry_bytes":scene.bytes(),
             "lighting":renderer.planet_lighting_status(),
             "clusters":renderer.planet_cluster_status(),
-            "surface":renderer.planet_surface_status()
+            "surface":renderer.planet_surface_status(),
+            "trees":renderer.planet_plant_status()
         })),
         "gpu_passes": {
             "ray_queries":renderer.gpu_device().features().contains(eo_render::wgpu::Features::EXPERIMENTAL_RAY_QUERY),
@@ -460,6 +461,16 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
         "requires":["--planet-surface-detail","CC0 ground","resident soil and gravel scans"],
         "active":renderer.planet_surface_status().is_some_and(|s| s["ground_ready"]==true
             && s["ground_albedo"]["last_update_measured"]==true && s["submissions"].as_u64().unwrap_or(0)>0)
+    });
+    status["launch_switches"]["planet-trees"] = json!({
+        "control":"launch", "switches":["--planet-trees","--no-planet-trees"],
+        "requested":crate::last_switch_in(&args, "planet-trees").unwrap_or(false),
+        "default":false,
+        "requires":["--planet","surface-level cut","resident regional buildings","mapped trees in the package","the props library"],
+        "live_toggle":{"name":"planet_trees_draw","unit":"on/off","range":[0,1],"default":1},
+        "active":status["planet"]["trees"]["drawn_by_survey_model"].as_u64().unwrap_or(0)
+            + status["planet"]["trees"]["drawn_by_street_form"].as_u64().unwrap_or(0)
+            + status["planet"]["trees"]["drawn_by_palm"].as_u64().unwrap_or(0) > 0
     });
     status["launch_switches"]["planet-footways"] = json!({
         "control":"launch", "switches":["--planet-footways","--no-planet-footways"],
