@@ -744,8 +744,21 @@ impl CarDamage {
         }
         for (k, car) in cars.iter().enumerate() {
             let key = PLAYER_KEY | k as u64;
-            let model = self.adopted.get(&key).copied().unwrap_or(TrafficModel::Road(car.spec.config.model));
-            self.name(physics, key, car, model);
+            self.name(physics, key, car, self.model_of(key, car));
+        }
+    }
+
+    /// The traffic model of the player's car `key`: what it was in traffic, or its own.
+    fn model_of(&self, key: u64, car: &Vehicle) -> TrafficModel {
+        self.adopted.get(&key).copied().unwrap_or(TrafficModel::Road(car.spec.config.model))
+    }
+
+    /// (`--crash-drive`) Have the player's cars drive by their records (vehicle/wreck.rs).
+    pub(crate) fn follow_crashes(&self, cars: &mut [Vehicle]) {
+        for (k, car) in cars.iter_mut().enumerate() {
+            let key = PLAYER_KEY | k as u64;
+            let model = self.model_of(key, car);
+            car.follow_crash(self.book.get(key), model);
         }
     }
 

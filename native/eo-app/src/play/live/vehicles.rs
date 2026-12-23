@@ -89,6 +89,7 @@ pub(super) fn driving(player: &eo_player::Player, cw: &eo_player::world::Collisi
         "car": car.spec.car().map(|c| key(c.record())), "speed_kmh": round(t.speed_mps * 3.6, 10.0), "engine_rpm": t.engine_rpm.round(),
         "gear": if t.reverse { "R".to_owned() } else { (t.gear + 1).to_string() }, "shifting": t.shifting,
         "mass_kg": car.spec.mass_kg.round(), "throttle": round(car.controls.throttle, 100.0), "brake": round(car.controls.brake, 100.0),
+        "crash": car.crash().map(|c| json!({"power_left": round(c.power, 100.0), "pulls_left_deg": round(c.pull_rad.to_degrees(), 10.0)})),
         "wheels": t.wheels.iter().zip(["front left", "front right", "rear left", "rear right"]).map(|(w, at)| json!({
             "at": at, "on_ground": w.on_ground, "load_n": w.load_n.round(), "steer_deg": round(w.steer_rad.to_degrees(), 10.0),
             "slip_angle_deg": round(w.slip_angle_rad.to_degrees(), 10.0), "slip_mps": round(w.slip_mps, 100.0), "spring_m": round(w.spring_m, 1000.0),

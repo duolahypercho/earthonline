@@ -299,11 +299,12 @@ to change on every such car, the player's and the traffic's:
 The cars take it at the next physics step, moving or not, and keep their pose,
 speed and gear; the game logs the settings' revision. Nothing is compiled or
 restarted. `earth_assets` with `prefix` `vehicle.` lists the cars: `vehicle.all`
-is what every car shares, and each car has its mass and balance, engine and
-torque curve, gearbox, steering, brakes, ABS and traction control, tyres, front
-and rear springs, dampers and anti-roll bars, drag and downforce, each with its
-bounds, unit, source and what it is. A list (`gears`, `torque_curve`,
-`steering_curve`) may change length within `count`. A taxi that uses the
+is what every car shares (sliding tyres, air density, grip on bare ground
+beside the paving, what a crash takes from the driving), and each car has its
+mass and balance, engine and torque curve, gearbox, steering, brakes, ABS and
+traction control, tyres, front and rear springs, dampers and anti-roll bars, drag
+and downforce, each with its bounds, unit, source and what it is. A list (`gears`,
+`torque_curve`, `steering_curve`) may change length within `count`. A taxi that uses the
 sedan's settings follows an edit of the sedan, except in the values of its own.
 Null, undo, redo and `{"vehicle.save":{"worktree":"..."}}` work as for
 materials; the table is `native/eo-player/data/vehicles.json`. While driving,

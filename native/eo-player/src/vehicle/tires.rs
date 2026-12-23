@@ -140,7 +140,9 @@ impl Vehicle {
             }
         }
 
-        let rack = c.steer * s.max_steer_rad;
+        // A crash bends the front end (wreck.rs); the lock still limits the wheels.
+        let crash = self.crash.crash;
+        let rack = (c.steer * s.max_steer_rad + crash.map_or(0.0, |c| c.pull_rad)).clamp(-s.max_steer_rad, s.max_steer_rad);
         for (i, w) in self.controller.wheels_mut().iter_mut().enumerate() {
             // The inside front wheel steers farther than the outside one.
             w.steering = if i < 2 && rack.abs() > 1e-6 {
@@ -169,7 +171,8 @@ impl Vehicle {
             f,
         );
         self.controller.update_vehicle(dt, queries);
-        let throttle = if c.handbrake { 0.0 } else { c.throttle };
+        let power = crash.map_or(1.0, |c| c.power);
+        let throttle = if c.handbrake || power <= 0.0 { 0.0 } else { c.throttle };
         let driven_slip = self.driven_slip();
         let mut wheel_force = drive.step_force(
             speed + driven_slip,
@@ -186,7 +189,7 @@ impl Vehicle {
             let taper = ((gone + speed) / (gone - fade)).clamp(0.0, 1.0);
             wheel_force = wheel_force.min(s.mass_kg * (drive.reverse_accel_mps2 + uphill)) * taper;
         }
-        let force = throttle * wheel_force;
+        let force = throttle * wheel_force * power;
         self.traction_w = force.abs() * speed.abs().max(2.);
 
         let chassis_mass = p.bodies[self.body].mass();
@@ -194,6 +197,7 @@ impl Vehicle {
         let mut grazing = [false; 4];
         let mut loads = [0.0_f32; 4];
         let mut others = [None; 4];
+        let mut footing = [[1.0_f64; 2]; 4];
 
         let [stop_start, stop_spring, stop_damp, stop_share] = drive.bump_stop.map(|v| v as f32);
         // 1. Grazing-slope guard & progressive hydraulic bump stops.
@@ -205,6 +209,9 @@ impl Vehicle {
             grounded[i] = true;
             let other = p.colliders[collider].parent();
             others[i] = other;
+            if other.is_none() && !p.colliders[collider].collision_groups().memberships.contains(layer::STREET) {
+                footing[i] = drive.bare_ground;
+            }
             let at = hit.contact_point_ws;
             let n = hit.contact_normal_ws;
             let cos_tilt = n.dot(-w.suspension()).max(0.0);
@@ -387,13 +394,15 @@ impl Vehicle {
             } else {
                 s.tyre_friction
             };
+            let [grip, rolling] = footing[i];
+            let friction = friction * grip;
             let grip_x = (friction as f32 * load * mu_x as f32 * dt).max(1e-7);
             let grip_y = (friction as f32 * load * mu_y as f32 * dt).max(1e-7);
             let supported_mass = load / tuning::GRAVITY_MPS2 as f32;
             let axle_share = if i < 2 { s.front_torque_share } else { 1.0 - s.front_torque_share };
             let wheel_share = 0.5 * axle_share;
             let mut retarding =
-                drive.rolling_resistance as f32 * load + c.brake as f32 * s.service_brake_decel_mps2 as f32 * supported_mass;
+                (drive.rolling_resistance * rolling) as f32 * load + c.brake as f32 * s.service_brake_decel_mps2 as f32 * supported_mass;
             // Smooth engine-braking ramp near zero throttle (avoids step jerk at lift-off).
             let coast = (1.0 - c.throttle.abs() / 0.08).clamp(0.0, 1.0);
             if coast > 0.0 {

@@ -5,7 +5,7 @@ use eo_data::material_record::Value;
 use eo_player::traffic_contact::TrafficModel;
 use eo_player::vehicle::settings;
 use eo_player::vehicle::{Vehicle, VehicleConfig, VehicleModel, VehicleSpec};
-use eo_player::{BuildingSet, CollisionWorld, GroundProvider, Player, StepInput, WeatherPhysics};
+use eo_player::{BuildingSet, CollisionWorld, GroundProvider, Player, StepInput, SurfaceMesh, TileKey, WeatherPhysics};
 use glam::DVec3;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -255,11 +255,29 @@ impl GroundProvider for Flat {
     }
 }
 
+/// The same with a street over it.
+struct Paved;
+impl GroundProvider for Paved {
+    fn ground_y(&self, _: f64, _: f64) -> f64 {
+        -0.05
+    }
+    fn surface_tile(&self, key: TileKey) -> Option<SurfaceMesh> {
+        let (x0, z0) = key.origin();
+        let (x1, z1) = TileKey { x: key.x + 1, z: key.z + 1 }.origin();
+        let at = |x: f64, z: f64| [x, 0.0, z];
+        Some(SurfaceMesh { street: vec![[at(x0, z0), at(x0, z1), at(x1, z1)], [at(x0, z0), at(x1, z1), at(x1, z0)]], barrier: vec![] })
+    }
+}
+
 /// A minivan on a flat road with `edits`, moving at `speed`.
 fn on_the_flat(edits: &[(&str, f64)], speed: f64) -> (CollisionWorld, Vehicle) {
+    on_ground(Arc::new(Flat), edits, speed)
+}
+
+fn on_ground(ground: Arc<dyn GroundProvider>, edits: &[(&str, f64)], speed: f64) -> (CollisionWorld, Vehicle) {
     let fields: Fields = edits.iter().map(|&(k, v)| (k.to_owned(), Value::Number(v))).collect();
     settings::replace(settings::Car::Minivan.record(), &fields).unwrap();
-    let mut world = CollisionWorld::new(Arc::new(Flat), Arc::new(BuildingSet::empty()), 1);
+    let mut world = CollisionWorld::new(ground, Arc::new(BuildingSet::empty()), 1);
     let start = DVec3::new(8.0, 0.0, 120.0);
     world.load_blocking(start, 260.0);
     let mut car = Vehicle::spawn(&mut world, TrafficModel::Minivan.reference(), start, 0.0);
@@ -274,7 +292,10 @@ fn on_the_flat(edits: &[(&str, f64)], speed: f64) -> (CollisionWorld, Vehicle) {
 /// Brake hard from 25 m/s with the rack at `steer`: metres to a stop, metres aside, and the
 /// furthest a front wheel got from rolling.
 fn stop(edits: &[(&str, f64)], steer: f64) -> (f64, f64, f64) {
-    let (mut world, mut car) = on_the_flat(edits, 25.0);
+    stop_from(on_the_flat(edits, 25.0), steer)
+}
+
+fn stop_from((mut world, mut car): (CollisionWorld, Vehicle), steer: f64) -> (f64, f64, f64) {
     let from = car.datum(&world);
     let mut slip: f64 = 0.0;
     for _ in 0..600 {
@@ -287,6 +308,20 @@ fn stop(edits: &[(&str, f64)], steer: f64) -> (f64, f64, f64) {
     }
     let to = car.datum(&world) - from;
     (to.z, to.x.abs(), slip)
+}
+
+/// A tyre on bare ground grips by `bare_ground`, one on a street does not; as the table ships
+/// the two are alike.
+#[test]
+fn bare_ground_holds_a_car_less_than_the_street() {
+    let _lock = settings_lock();
+    let stops = || [Arc::new(Flat) as Arc<dyn GroundProvider>, Arc::new(Paved)].map(|g| stop_from(on_ground(g, &[], 25.0), 0.0).0);
+    let [ground, street] = stops();
+    settings::edit("vehicle/all", &Fields::from([("bare_ground".to_owned(), Value::Vector(vec![0.5, 4.0]))])).unwrap();
+    let [soft, still] = stops();
+    eprintln!("stop from 25 m/s: street {street:.1} m then {still:.1} m, bare ground {ground:.1} m then {soft:.1} m");
+    assert!((ground / street - 1.0).abs() < 0.03 && (still - street).abs() < 0.01, "{ground} {street} {still}");
+    assert!((soft / ground - 2.0).abs() < 0.3, "half the grip, twice as far: {soft} m, {ground} m");
 }
 
 /// Antilock brakes hold the tyres at their peak, so the sliding tyre changes little with them.

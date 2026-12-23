@@ -174,6 +174,12 @@ pub struct Settings {
     pub tyre_slip: bool,
     /// `vehicle/all`.
     pub air_density: f64,
+    /// `vehicle/all`: grip and rolling resistance off the paving, over those on it.
+    pub bare_ground: [f64; 2],
+    /// `vehicle/all`: whether a crash changes the driving, and the crush where power starts to
+    /// fall and where it is gone, over the class's barrier test (wreck.rs).
+    pub crash_drive: bool,
+    pub crash_power_crush: [f64; 2],
 }
 
 /// A record's values, each read once.
@@ -232,13 +238,23 @@ impl<'a> Reader<'a> {
 struct Shared {
     tyre_slip: bool,
     air_density: f64,
+    bare_ground: [f64; 2],
+    crash_drive: bool,
+    crash_power_crush: [f64; 2],
 }
 
 impl Shared {
     fn read(record: &Record) -> Result<Self> {
         let mut r = Reader::new(record);
-        let s = Self { tyre_slip: r.switch("tyre_slip")?, air_density: r.number("air_density")? };
+        let s = Self {
+            tyre_slip: r.switch("tyre_slip")?,
+            air_density: r.number("air_density")?,
+            bare_ground: r.some("bare_ground")?,
+            crash_drive: r.switch("crash_drive")?,
+            crash_power_crush: r.some("crash_power_crush")?,
+        };
         r.done()?;
+        ensure!(s.crash_power_crush[0] < s.crash_power_crush[1], "{ALL}.crash_power_crush: power falls before it is gone");
         Ok(s)
     }
 }
@@ -302,6 +318,9 @@ impl Settings {
             reverse_speed_mps: r.some("reverse_speed_mps")?,
             tyre_slip: r.switch("tyre_slip")? || shared.tyre_slip,
             air_density: shared.air_density,
+            bare_ground: shared.bare_ground,
+            crash_drive: shared.crash_drive,
+            crash_power_crush: shared.crash_power_crush,
         };
         r.done()?;
         let id = &record.id;
@@ -411,8 +430,18 @@ pub fn save(native: &Path) -> Result<Vec<Saved>> {
     records().save(native)
 }
 
+/// Turn a switch every car shares on or off.
+fn set_shared(name: &str, on: bool) {
+    let edit = edit(ALL, &Fields::from([(name.to_owned(), Value::Number(f64::from(u8::from(on))))]));
+    edit.expect("a switch of the table's own");
+}
+
 /// (`--car-tyre-slip`) Turn the sliding tyre on or off for every car.
 pub fn set_tyre_slip(on: bool) {
-    let edit = edit(ALL, &Fields::from([("tyre_slip".to_owned(), Value::Number(f64::from(u8::from(on))))]));
-    edit.expect("a switch of the table's own");
+    set_shared("tyre_slip", on);
+}
+
+/// (`--crash-drive`) Whether a crash changes how cars drive.
+pub fn set_crash_drive(on: bool) {
+    set_shared("crash_drive", on);
 }

@@ -297,6 +297,12 @@ impl TrafficDriver {
             car.pre_step_with_weather(world, 0.0, 0.0, 0.0, true, false, weather);
             return;
         }
+        if car.wrecked() {
+            // Its driver stops where it is.
+            let speed = car.forward_speed(world);
+            car.pre_step_with_weather(world, 0.0, 0.0, if speed > 0.4 { 1.0 } else { 0.0 }, speed.abs() < 0.5, true, weather);
+            return;
+        }
         let dir = DQuat::from_rotation_y(f64::from(t.pose.yaw)) * DVec3::Z;
         let at = car.datum(world);
         let goal = DVec3::from(t.pose.datum.map(f64::from));
@@ -418,6 +424,18 @@ impl ContactTraffic {
         self.drivers.iter().map(|(&id, d)| (id, &d.car, d.target.model))
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_crash_drive(&mut self, on: bool) {
+        for d in self.drivers.values_mut() {
+            d.car.spec.settings.as_mut().expect("traffic has settings").crash_drive = on;
+        }
+    }
+
+    /// (`--crash-drive`) The cars on the road that a crash stopped for good.
+    pub fn wrecks(&self) -> impl Iterator<Item = u64> + '_ {
+        self.drivers.iter().filter(|(_, d)| !d.target.parked && d.car.wrecked()).map(|(&id, _)| id)
+    }
+
     /// The traffic body whose chassis is `collider` (a report): its id, whether
     /// it is parked, and its target speed (m/s).
     pub fn driver_of(&self, collider: rapier3d::prelude::ColliderHandle) -> Option<(u64, bool, f32)> {
@@ -492,7 +510,8 @@ impl ContactTraffic {
     }
 
     pub(crate) fn step(&mut self, world: &mut CollisionWorld) {
-        for driver in self.drivers.values_mut() {
+        for (id, driver) in &mut self.drivers {
+            driver.car.follow_crash(world.damage.book.get(*id), driver.target.model);
             driver.before_step = Some(driver.car.pose(world));
             if has_actor_contact(world, driver.car.collider) {
                 driver.quiet_ticks = 0;

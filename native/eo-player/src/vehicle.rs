@@ -8,9 +8,11 @@ mod fleet;
 mod instruments;
 pub mod settings;
 pub use instruments::Instruments;
+pub use wreck::{Crash, wreck_crush_m};
 mod slip;
 mod tires;
 mod water;
+mod wreck;
 mod peer;
 pub(crate) use body::chassis_shape;
 pub use body::{Cabin, body_shapes, outer_box, set_body_shapes};
@@ -412,6 +414,7 @@ pub struct Vehicle {
     pub controls: Controls,
     /// The last step's wheels, in [`DRIVEN`]'s order. Their slip carries into the next.
     wheels: [WheelTelemetry; 4],
+    crash: wreck::Read,
 }
 
 /// One wheel after a step.
@@ -589,7 +592,7 @@ impl Vehicle {
             let (axle_tuning, rest) = spec.wheel(z == spec.front_axle_z);
             controller.add_wheel(Vector::new(x as f32, y, z as f32), Vector::new(0.0, -1.0, 0.0), Vector::new(-1.0, 0.0, 0.0), rest as f32, spec.wheel_radius as f32, &axle_tuning);
         }
-        Self { instruments: Default::default(), traction_w: 0., transmission: Transmission::default(), flood_ticks: 0, tuned_at: settings::revision(), spec, body, collider, controller, shaper: DriveShaper::new(spec.wheelbase), controls: Controls::default(), wheels: Default::default() }
+        Self { instruments: Default::default(), traction_w: 0., transmission: Transmission::default(), flood_ticks: 0, tuned_at: settings::revision(), spec, body, collider, controller, shaper: DriveShaper::new(spec.wheelbase), controls: Controls::default(), wheels: Default::default(), crash: Default::default() }
     }
 
     /// Drive by the car's settings as they are now, if they were edited since the last step.

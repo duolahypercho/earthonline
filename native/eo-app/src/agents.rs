@@ -2918,6 +2918,8 @@ pub struct AgentRuntime {
     /// the grade-separated roads beside the ground (`--structures`), handed to the feed.
     structures: Option<Arc<eo_structures::StructureWorld>>,
     pub(crate) physical_traffic: eo_agents::feed::TrafficPoses,
+    /// (`--crash-drive`) The cars a crash stopped in the road: their hazards flash.
+    wrecks: Vec<u64>,
     vehicle_slots: Vec<eo_agents::feed::VehicleSlot>,
     /// (`--car-damage`) the drawn cars' crash marks, by draw instance (`publish_damage`).
     pub damage_marks: Vec<eo_agents::feed::DamageMark>,
@@ -3469,6 +3471,13 @@ fn damage_marks(slots: &[eo_agents::feed::VehicleSlot], book: &eo_player::damage
     }
 }
 
+/// A wreck's lamps at `time`, s: both turn signals at the traffic's own rate. Cars do this by
+/// themselves after a hard crash (2014 Fusion owner's manual, SOS Post-Crash Alert System).
+fn hazard_flags(time: f64) -> u32 {
+    let lit = (time * eo_agents::feed::BLINK_HZ).rem_euclid(1.0) < 0.5;
+    u32::from(eo_sim::output::FLAG_HAZARDS) | if lit { eo_agents::AGENT_BLINK_ON } else { 0 }
+}
+
 fn apply_vehicle_poses(
     agents: &mut [GpuAgent],
     slots: &[eo_agents::feed::VehicleSlot],
@@ -3791,6 +3800,7 @@ impl AgentRuntime {
             ground,
             structures: world.structures.clone(),
             physical_traffic: Default::default(),
+            wrecks: vec![],
             vehicle_slots: Vec::new(),
             damage_marks: Vec::new(),
             dent_cars: Default::default(),
@@ -4720,6 +4730,8 @@ impl AgentRuntime {
         if self.reset_traffic { return; }
         self.physical_traffic.clear();
         self.physical_traffic.extend(cw.contact_traffic.poses_at(cw, alpha).map(|(id, p, r, v)| (id, (p, r, v))));
+        self.wrecks.clear();
+        self.wrecks.extend(cw.contact_traffic.wrecks());
         let observations = map_traffic_observations(
             cw.contact_traffic.active_observations(cw),
             &self.ground,
@@ -5146,6 +5158,10 @@ impl AgentRuntime {
                     }
                     if !self.physical_traffic.is_empty() {
                         apply_vehicle_poses(&mut self.posed_agents, &self.vehicle_slots, &self.physical_traffic);
+                        let hazards = hazard_flags(self.sim_time);
+                        for slot in self.vehicle_slots.iter().filter(|s| self.wrecks.contains(&s.id)) {
+                            if let Some(a) = self.posed_agents.get_mut(slot.index) { a.flags |= hazards }
+                        }
                         if self.opts.npc.daily && let Some(lib) = &self.lib {
                             for slot in &self.vehicle_slots {
                                 if let Some(&i) = self.drivers.get(&slot.id) {
@@ -6971,6 +6987,7 @@ impl PlayerVisual {
                     c.clip = panels.step(coupe_moving(v, cw), dt);
                 }
                 self.paint.apply_vehicle(k, &mut c);
+                if v.wrecked() { c.flags |= hazard_flags(self.time) }
                 if let Some((i, fraction)) = door && i == k {
                     c.clip_phase = fraction;
                 }
@@ -8017,6 +8034,7 @@ mod tests {
             ground: Ground::Flat,
             structures: None,
             physical_traffic: Default::default(),
+            wrecks: vec![],
             vehicle_slots: Vec::new(),
             damage_marks: Vec::new(),
             dent_cars: Default::default(),
