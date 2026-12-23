@@ -55,7 +55,7 @@ fn model_lods_rows_only_for_still_opaque_models_and_their_own_vertices() {
     let base = 1000 + c.indices.len() as u32;
     let p = plan(&c.objects, &c.vertices, &c.indices, &materials(), base);
     assert_eq!((c.objects.clone(), c.indices.clone()), before, "the city's own tables are not written");
-    assert_eq!(p.kept, Kept { objects: 2, with_levels: 2, uv_pairs: 0 });
+    assert_eq!(p.kept, Kept { objects: 2, with_levels: 2, uv_pairs: 0, shapes: 1 });
     assert_eq!(p.words.len(), HEAD + 7 * ROW);
     assert!(p.words[..HEAD].iter().all(|&w| w == 0), "no limit until a frame sets one");
     for i in 0..7 {
@@ -68,8 +68,8 @@ fn model_lods_rows_only_for_still_opaque_models_and_their_own_vertices() {
         assert_eq!(&row[..2], &[o.first_index, o.index_count]);
         let own: std::collections::HashSet<u32> = c.indices[o.first_index as usize..][..o.index_count as usize].iter().copied().collect();
         let mut kept = (o.index_count, 0.0f32);
-        for k in 0..3 {
-            let (first, count, error) = (row[2 + k], row[5 + k], f32::from_bits(row[8 + k]));
+        for k in 0..LEVELS {
+            let (first, count, error) = (row[2 + k], row[2 + LEVELS + k], f32::from_bits(row[2 + 2 * LEVELS + k]));
             if count == 0 {
                 continue;
             }

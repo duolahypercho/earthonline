@@ -30,13 +30,7 @@ fn ml_count(i: u32, o: Object, count: u32) {
     if (count == 0u || ml_row(i, o.first_index, o.index_count) == 0u) {
         return;
     }
-    let row = 24u + i * 12u;
-    var level = 0u;
-    for (var k = 0u; k < 3u; k = k + 1u) {
-        if (ml_word(row + 5u + k) == count) {
-            level = k + 1u;
-        }
-    }
-    atomicAdd(&ml[4u + level], count / 3u);
-    atomicAdd(&ml[8u + level], 1u);
+    let level = ml_level(ML_HEAD + i * ML_ROW, count);
+    atomicAdd(&ml[ML_VIEW_TRIANGLES + level], count / 3u);
+    atomicAdd(&ml[ML_VIEW_OBJECTS + level], 1u);
 }

@@ -3,6 +3,7 @@
 //! moves farther than about a pixel and a half.
 use super::tests::ball;
 use super::*;
+use eo_props::model_lods::LEVELS;
 use crate::camera::Camera;
 use crate::city_bins::gpu_tests::{City, SIZE, frame, hold, materials};
 use crate::look::{self, ShaderFeatures};
@@ -83,7 +84,7 @@ fn model_lods_full_at_zero_and_within_a_pixel_at_four_gpu() {
         let view = triangles(&status, "view_triangles_by_level");
         assert!(view[1..].iter().sum::<u64>() > 0, "no coarse level was drawn: {status}");
         let shadows = triangles(&status, "shadow_triangles_by_level");
-        assert!(shadows.chunks(4).any(|c| c[1..].iter().sum::<u64>() > 0), "no coarse level was cast: {status}");
+        assert!(shadows.chunks(LEVELS + 1).any(|c| c[1..].iter().sum::<u64>() > 0), "no coarse level was cast: {status}");
 
         // reverse Z: a pixel of the sky has depth 0
         let covered = |run: &[(Vec<u8>, usize)]| run[0].0.chunks_exact(4).map(|d| d != [0; 4]).collect::<Vec<bool>>();
