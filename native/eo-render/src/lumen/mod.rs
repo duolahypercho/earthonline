@@ -8,6 +8,7 @@ pub(crate) mod scene;
 pub(crate) mod screen;
 pub(crate) mod speed;
 pub(crate) mod waves;
+pub(crate) mod wide;
 #[cfg(test)]
 mod tests;
 use std::cell::Cell;

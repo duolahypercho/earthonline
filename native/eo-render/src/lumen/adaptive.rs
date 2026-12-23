@@ -9,9 +9,10 @@
 //! blended over tiles in place of eight rays of their own.
 use super::hit_cache::{self, Cells};
 use super::speed::{self, Experiment};
-use super::waves::{self, ProbeTargets, Shared};
+use super::waves::{self, ProbeTargets, Shared, pipeline_of};
+use super::wide;
 use crate::rt_scene::RtScene;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use wgpu::util::DeviceExt;
 
@@ -125,6 +126,11 @@ pub(crate) struct Adaptive {
     place: [wgpu::ComputePipeline; 2],
     count: wgpu::ComputePipeline,
     resolve: [Option<wgpu::ComputePipeline>; 2],
+    /// Of the election and of the gather, and the integrate source, for `wide`.
+    pipeline_layouts: [wgpu::PipelineLayout; 2],
+    integrate: String,
+    /// The waves' form of both for more than one row of groups (wide.rs).
+    wide: OnceLock<[wgpu::ComputePipeline; 2]>,
     probes: super::Pass,
     seen: Arc<Seen>,
 }
@@ -190,7 +196,24 @@ impl Adaptive {
         let trace = probe_source(&crate::rt_gi::lumen_source(true, false));
         let probes = super::Pass::build(d, scene, frame, &[atlas, buffer_entry(MARKS, true)], cache, cells,
             &trace, &hit_cache::ADAPTIVE_PROBES, probe_window);
-        Self { experiment, device: d.clone(), layouts, place, count, resolve, probes, seen: Default::default() }
+        let pipeline_layouts = [&layouts[0], &layouts[2]].map(|l| shared.pipeline_layout(d, l, "lumen-adaptive-wide"));
+        Self { experiment, device: d.clone(), layouts, place, count, resolve, pipeline_layouts,
+            integrate: integrate.to_owned(), wide: OnceLock::new(), probes, seen: Default::default() }
+    }
+
+    /// Make the waves' kernels of two dimensions, once.
+    fn widen(&self) {
+        self.wide.get_or_init(|| {
+            let width = wide::width();
+            let texts = [
+                ("lumen-adaptive-place", "la_place", place_source(&self.integrate, GROUP[1])),
+                ("lumen-adaptive-resolve", "la_resolve", resolve_source(&self.integrate, true)),
+            ];
+            std::array::from_fn(|i| {
+                let (name, entry, text) = &texts[i];
+                pipeline_of(&self.device, &self.pipeline_layouts[i], name, entry, &wide::source(text, width))
+            })
+        });
     }
 
     /// Room for `full` pixels and `receivers` half-resolution receivers. None
@@ -285,10 +308,14 @@ impl Adaptive {
 
     /// After the usual pass filled the first list: elect, count, trace and
     /// gather. `waves` says which fallback follows. Groups 0, 1 and 3 are set.
+    /// `wide`: the waves' fallback counts its groups in two dimensions.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn dispatch(&self, pass: &mut wgpu::ComputePass<'_>, t: &Targets, form: &Form, parity: usize,
-        waves: bool, grid: (u32, u32)) {
+        waves: bool, wide: bool, grid: (u32, u32)) {
         let variant = usize::from(waves);
-        pass.set_pipeline(&self.place[variant]);
+        if wide { self.widen(); }
+        let two = self.wide.get().filter(|_| wide);
+        pass.set_pipeline(two.map_or(&self.place[variant], |w| &w[0]));
         pass.set_bind_group(2, &t.place, &[]);
         pass.dispatch_workgroups_indirect(&t.groups, 0);
         pass.set_pipeline(&self.count);
@@ -303,7 +330,7 @@ impl Adaptive {
             pass.set_bind_group(2, &t.atlas.trace, &[]);
             pass.dispatch_workgroups(grid.0, grid.1, 1);
         }
-        pass.set_pipeline(self.resolve[variant].as_ref().expect("the waves' gather"));
+        pass.set_pipeline(two.map_or_else(|| self.resolve[variant].as_ref().expect("the waves' gather"), |w| &w[1]));
         pass.set_bind_group(2, &form.bind[parity][1], &[]);
         pass.dispatch_workgroups_indirect(&t.groups, 0);
     }
