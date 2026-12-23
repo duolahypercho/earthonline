@@ -11,6 +11,8 @@ Sources: [A] SF Planning Sunset historic context statement (lot 25 x 120 ft, sto
 [B] California Residential Code R311 (stairs); [C] bobvila.com / angi.com door sizes;
 [I] a WM 623 stock baseboard; [J] homeguide.com switch height; [K] bobvila.com cabinet sizes;
 [L] maytag.com refrigerator widths; [O] UNC Charlotte housing guide (sofa, table heights);
+[S] SF Planning, Sunset District Residential Builders 1925-1950 (wood sash, wood floors,
+coloured ceramic tile in kitchens and baths);
 [KIT] the facade the game draws (eo-kit archetypes/stucco_row.rs, the open-stair front);
 FTC consumer guide "Shopping for light bulbs" (60 W incandescent = 800 lm);
 M. Charity's blackbody table (2700 K, 2 deg, linear RGB).
@@ -31,6 +33,7 @@ FRONT_LEAF = 0.96                 # the front door's leaf, both fronts
 GARAGE_DOOR = 2.70                # DOELGER_GARAGE_WIDTH_M
 BAY_DEPTH = 0.50                  # near the bay's panes at its shallowest and deepest
 BAY_SILL, BAY_HEAD = 0.55, 2.55   # 0.52 / 2.58 and half of the sash
+BLIND_TOP = 2.07                  # the bedroom window's head (the facade's rear windows: not found)
 # fit_doelger_stair: 14 treads and the landing; the tunnel adds its flat vestibule
 OPEN_DOOR = 14 * 0.255 + 0.85
 TUNNEL_DOOR = 1.85 + 14 * 0.25 + 0.40
@@ -126,6 +129,18 @@ SIZES = {
     'table_wood_plain': (1.134, 0.706, 0.800),
     'ceiling_lamp_globe': (0.432, 0.432, 0.592),
     'ceiling_socket_bulb_pull_chain': (0.110, 0.110, 0.165),
+    'fridge': (0.762, 0.823, 1.697),
+    'mini_blind_122x107': (1.226, 0.045, 1.073),
+    'cushion_loose_faded_print': (0.495, 0.291, 0.382),
+    'cushion_loose_green': (0.411, 0.230, 0.352),
+    'throw_blanket_dark_fringed': (1.394, 1.643, 0.141),   # shares the couch's origin
+    'chair_plastic_garden': (0.642, 0.628, 0.880),
+    'hose_wall_reel': (0.467, 0.250, 0.557),
+    'trash_can_metal': (0.651, 0.556, 0.996),
+    'pot_clay_stained': (0.266, 0.264, 0.222),
+    'planter_box_wood': (0.913, 0.414, 0.425),
+    'crate_plastic': (0.408, 0.298, 0.264),
+    'boots_rubber_pair': (0.211, 0.266, 0.373),
     'switch_plate': (0.070, 0.0173, 0.114),
     'table_low_wood': (0.916, 0.440, 0.533),
     'chair_wood_white': (0.432, 0.540, 0.957),
@@ -143,6 +158,7 @@ SIZES = {
 }
 CABINET_BACK = 0.305              # floor cabinets and tops: origin to their back
 RANGE_BACK = 0.33
+FRIDGE_BACK = 0.385
 WALL_CABINET_BACK = 0.1525
 # items whose origin is not their middle: (front y, back y, lowest z)
 BOUNDS = {
@@ -151,6 +167,8 @@ BOUNDS = {
     'counter_run': (-0.33, CABINET_BACK, 0.876), 'counter_sink': (-0.33, CABINET_BACK, 0.876),
     'counter_short': (-0.33, CABINET_BACK, 0.876),
     'sink': (-0.288, 0.272, 0.698), 'range': (-0.35, RANGE_BACK, 0.0),
+    'fridge': (-0.438, FRIDGE_BACK, 0.0), 'mini_blind_122x107': (-0.045, 0.0, -0.537),
+    'hose_wall_reel': (-0.250, 0.0, -0.279), 'throw_blanket_dark_fringed': (-0.459, 1.185, 0.797),
     'ceiling_lamp_globe': (-0.216, 0.216, -0.592), 'ceiling_socket_bulb_pull_chain': (-0.055, 0.055, -0.165),
 }
 COUNTER_TOP = 0.914               # [K]
@@ -159,21 +177,46 @@ WALL_UNIT_Z = 1.371               # [K] 457 mm above the counter
 WAITING = {
     'table_lamp': (0.30, 0.30, 0.55),
     'armchair': (0.80, 0.85, 0.90),
-    'fridge': (0.762, 0.635, 1.65),            # width [L]; depth [K] counter
     'counter_short': (0.457, 0.635, 0.140),    # the top over one drawer base
     'cabinet_filler': ((COUNTER_L - 0.914) / 2, 0.61, 0.876),
     'dish_rack': (0.45, 0.33, 0.15),
     'kettle': (0.22, 0.18, 0.24),
-    'books': (0.22, 0.16, 0.08),
-    'throw': (0.50, 0.45, 0.06),
-    'cushion': (0.42, 0.20, 0.40),
+    'books_stack': (0.22, 0.16, 0.08),
     'rug': (2.40, 1.70, 0.012),
     'curtain': (0.45, 0.12, 2.25),
-    'shoes': (0.30, 0.28, 0.10),
-    'mail': (0.24, 0.16, 0.006),
+    'mail_pile': (0.24, 0.16, 0.006),
     'coat': (0.45, 0.12, 1.00),
     'furnace_grille': (0.40, 0.03, 0.80),
+    'wooden_stool': (0.43, 0.44, 0.44),
+    'wooden_ladder': (0.96, 0.50, 1.33),
+    'grill': (0.60, 0.60, 1.00),
+    'laundry_line': (3.00, 0.10, 1.90),
+    'area_drain': (0.20, 0.20, 0.005),
 }
+
+# ---- the yard: the things of the team's lot plan (yard/lot.json), INFERRED places -------------
+# (id, item, plan x, metres out from the back wall, height above the ground there, yaw)
+YARD = [
+    ('yard_chair_white', 'chair_plastic_garden', 4.55, 3.05, 0.0, 208.0),
+    ('yard_chair_wood', 'chair_wood_white', 3.30, 3.60, 0.0, 71.0),
+    ('yard_stool', 'wooden_stool', 3.88, 3.12, 0.0, 14.0),
+    ('yard_hose', 'hose_wall_reel', 6.55, 0.0, 0.40, 180.0),
+    ('yard_can', 'watering_can_galvanised', 6.75, 0.55, 0.0, 118.0),
+    ('yard_broom', 'broom_push_leaning', 7.10, 1.80, 0.0, -90.0),
+    ('yard_dustpan', 'dustpan_painted', 7.08, 2.30, 0.0, -63.0),
+    ('yard_trash_a', 'trash_can_metal', 6.55, 5.45, 0.0, -82.0),
+    ('yard_trash_b', 'trash_can_metal', 6.62, 6.17, 0.0, -97.0),
+    ('yard_pot_a', 'pot_clay_stained', 0.22, 2.80, 0.0, 33.0),
+    ('yard_pot_b', 'pot_clay_stained', 0.34, 3.22, 0.0, 190.0),
+    ('yard_planter', 'planter_box_wood', 7.12, 8.10, 0.0, 93.0),
+    ('yard_crate', 'crate_plastic', 0.25, 7.00, 0.0, 12.0),
+    ('yard_ladder', 'wooden_ladder', 0.30, 9.20, 0.0, 88.0),
+    ('yard_pot_enamel', 'pot_enamel', 5.00, 14.30, 0.0, 40.0),
+    ('yard_grill', 'grill', 6.55, 3.90, 0.0, -105.0),
+    ('yard_laundry_line', 'laundry_line', 3.70, 9.70, 0.0, 0.0),
+    ('yard_drain', 'area_drain', 1.80, 1.30, 0.0, 7.0),
+]
+YARD_DEPTH = 17.26                # the lot behind this plan: 36.53 m lot, 4.97 m in front
 
 # hard/out/<unit>/parts.json: (node, motion, handle, prompt, seconds)
 def hinge(node, pivot, open_deg, handle):
@@ -212,6 +255,48 @@ UNIT_PARTS = {
 }
 # hard/out/switch_plate/parts.json
 TOGGLE = ({'type': 'hinge', 'pivot': [0, -0.0022, 0], 'axis': [1, 0, 0], 'open_deg': -48.0}, [0, -0.0155, -0.0075])
+
+# hard/out/fridge/parts.json and lamps.json
+UNIT_PARTS['fridge'] = [
+    ('door_fresh', {'type': 'hinge', 'pivot': [0.381, -0.385, 0.11], 'axis': [0, 0, 1], 'open_deg': 105.0},
+     [-0.341, -0.425, 0.93], 'Open fridge', 0.8, 'fridge_bulb'),
+    ('door_freezer', {'type': 'hinge', 'pivot': [0.381, -0.385, 1.154], 'axis': [0, 0, 1], 'open_deg': 105.0},
+     [-0.341, -0.425, 1.3], 'Open freezer', 0.8),
+]
+FRIDGE_BULB = {'at': [0.0, 0.287, 1.0575], 'color': [1.0, 0.72, 0.45], 'candela': 6.0, 'radius_m': 0.02}
+
+# hard/out/mini_blind_122x107/parts.json
+SLATS = 48
+SLAT_TOP, SLAT_BOTTOM = 0.4983, -0.5123
+
+
+def blind_parts(id_):
+    """The blind's own parts: raise (slats, ladders, rail, cord), the wand and each slat's tilt."""
+    def part(name, nodes, motion, handle, prompt, seconds, drives=()):
+        q = {'id': f'{id_}_{name}', 'level': 1, 'placement': id_, 'nodes': nodes, 'motion': motion,
+             'handle': handle, 'prompt': prompt, 'seconds': seconds, 'collider': False}
+        if drives:
+            q['drives'] = [f'{id_}_{d}' for d in drives]
+        return q
+
+    fold = {'type': 'raise', 'folds': SLATS, 'height_m': 1.032, 'stack_m': 0.0025}
+    cord = [0.56, -0.04, -0.0735]
+    tilts = [f'tilt_{i:02}' for i in range(SLATS)]
+    out = [part('raise', [f'slat_{i:02}' for i in range(SLATS)], fold, cord, 'Raise blinds', 2.0,
+                ('raise_ladders', 'raise_rail', 'pull_tug')),
+           part('raise_ladders', [f'ladder_{i:02}' for i in range(SLATS)], fold, [0.0, -0.017, 0.235],
+                'Raise blinds', 2.0),
+           part('raise_rail', ['bottom_rail'], {'type': 'slide', 'offset': [0, 0, 0.912]}, [0.0, -0.017, -0.523],
+                'Raise blinds', 2.0),
+           part('pull_tug', ['pull'], {'type': 'press', 'offset': [0, 0, -0.02]}, cord, 'Pull cord', 0.4),
+           part('tilt_wand', ['wand'], {'type': 'turn', 'pivot': [-0.555, -0.04, 0.509], 'axis': [0, 0, 1],
+                                        'open_deg': 360.0}, [-0.555, -0.045, -0.1984], 'Tilt blinds', 1.2, tilts)]
+    for i, name in enumerate(tilts):
+        z = r(SLAT_TOP - i * (SLAT_TOP - SLAT_BOTTOM) / (SLATS - 1))
+        out.append(part(name, [f'slat_{i:02}'], {'type': 'turn', 'pivot': [0.0, -0.017, z], 'axis': [1, 0, 0],
+                                                 'open_deg': 60.0}, [0.0, -0.029, z], 'Tilt blinds', 1.2))
+    return out
+
 
 LUMENS = 800.0                    # FTC: a 60 W incandescent
 WARM_2700K = [1.0, 0.425, 0.0889]
@@ -311,7 +396,8 @@ def levels(front):
             window('living_window', 'living', 'front', front.bay_x, front.pane, BAY_SILL, BAY_HEAD),
             # rear windows: the facade decides; sizes not found
             window('kitchen_window', 'kitchen', 'back', SINK_X, 0.90, 1.12, 2.07),
-            window('bedroom_window', 'bedroom', 'back', (KITCHEN_X1 + X1) / 2, 1.20, 0.90, 2.07),
+            # sized to the blind that hangs in it
+            window('bedroom_window', 'bedroom', 'back', (KITCHEN_X1 + X1) / 2, 1.20, BLIND_TOP - 1.07, BLIND_TOP),
         ],
     }
     return [garage, living]
@@ -332,15 +418,24 @@ def furnish(front):
     # living room: seating on the right party wall, the way in along the left
     sofa_x = X1 - SIZES['couch_three_seat_worn'][1] / 2 - 0.03
     put('sofa', 'couch_three_seat_worn', 1, 'living', sofa_x, 2.75, yaw=-88.5)
-    put('sofa_cushion_a', 'cushion', 1, 'living', sofa_x + 0.17, 2.02, 0.45, -76.0)
-    put('sofa_cushion_b', 'cushion', 1, 'living', sofa_x + 0.14, 3.28, 0.45, -101.0)
-    put('sofa_throw', 'throw', 1, 'living', sofa_x - 0.05, 3.62, 0.62, -83.0)
+    c, sn = math.cos(math.radians(-88.5)), math.sin(math.radians(-88.5))
+
+    def on_couch(id_, asset, u, v, z, turn=0.0, lean=0.0):
+        """`u` along the couch from its middle, `v` toward its back, in the couch's own frame."""
+        put(id_, asset, 1, 'living', sofa_x + c * u - sn * v, 2.75 + sn * u + c * v, z, -88.5 + turn)
+        if lean:
+            placements[-1]['pitch_deg'] = lean
+
+    # leaning on the back cushions, neither square nor a pair
+    on_couch('sofa_cushion_a', 'cushion_loose_faded_print', -0.63, -0.04, 0.46, 9.0, -16.0)
+    on_couch('sofa_cushion_b', 'cushion_loose_green', 0.57, -0.01, 0.45, -17.0, -11.0)
+    put('sofa_throw', 'throw_blanket_dark_fringed', 1, 'living', sofa_x, 2.75, yaw=-88.5)
     put('rug', 'rug', 1, 'living', sofa_x - 1.25, 2.62, yaw=83.0)
     put('coffee_table', 'table_low_wood', 1, 'living', sofa_x - 1.02, 2.88, yaw=83.0)
     put('table_basket', 'basket_wicker_shallow', 1, 'living', sofa_x - 1.05, 3.08, 0.533, 61.0)
     put('lamp_table', 'nightstand_painted', 1, 'living', X1 - 0.29, 1.28, yaw=-84.0)
     put('living_table_lamp', 'table_lamp', 1, 'living', X1 - 0.22, 1.37, 0.616)
-    put('table_books', 'books', 1, 'living', X1 - 0.40, 1.10, 0.616, 17.0)
+    put('table_books', 'books_stack', 1, 'living', X1 - 0.40, 1.10, 0.616, 17.0)
     put('wall_picture', 'picture_frame_white_wide', 1, 'living', X1 - 0.02, 2.66, 1.42, -90.0)
     stand_x = FRONT_X0 + SIZES['cabinet_low_long'][1] / 2 + 0.02
     top = SIZES['cabinet_low_long'][2]
@@ -355,8 +450,8 @@ def furnish(front):
         put(id_, 'curtain', 1, 'living', x, X0 + 0.07, 0.40)
     # entry: the front door's swing takes most of it
     put('entry_basket', 'basket_wicker_shallow', 1, 'entry', X0 + 0.16, front.entry_y1 - 0.22, yaw=94.0)
-    put('entry_shoes', 'shoes', 1, 'entry', X0 + 0.17, front.entry_y0 + 0.19, yaw=74.0)
-    put('entry_mail', 'mail', 1, 'entry', front.door_x + 0.12, front.entry_y0 + 0.24, yaw=27.0)
+    put('entry_boots', 'boots_rubber_pair', 1, 'entry', X0 + 0.17, front.entry_y0 + 0.19, yaw=74.0)
+    put('entry_mail', 'mail_pile', 1, 'entry', front.door_x + 0.12, front.entry_y0 + 0.24, yaw=27.0)
     put('entry_coat', 'coat', 1, 'entry', X0 + 0.07, front.entry_y1 - 0.25, 0.75, 90.0)
     # hall
     put('hall_furnace', 'furnace_grille', 1, 'hall', HALL_X1 - 0.016, MID_Y0 + 2.45, 0.08, -90.0)
@@ -396,11 +491,13 @@ def furnish(front):
     put('board', 'cutting_board_wood', 1, 'kitchen', RUN_X0 + 0.28, back - 0.07, COUNTER_TOP, -7.0)
     put('kettle', 'kettle', 1, 'kitchen', KITCHEN_X1 - 0.45, range_y - 0.18, COUNTER_TOP, -118.0)
     put('pot', 'pot_enamel', 1, 'kitchen', KITCHEN_X1 - 0.24, range_y + 0.17, COUNTER_TOP, 23.0)
-    put('fridge', 'fridge', 1, 'kitchen', X0 + WAITING['fridge'][1] / 2 + 0.02, BACK_Y0 + 0.44, yaw=90.0)
+    unit('fridge', 'fridge', X0 + FRIDGE_BACK + 0.01, BACK_Y0 + 0.44, yaw=90.0)
     put('kitchen_chair', 'chair_wood_ladderback_blue', 1, 'kitchen', KITCHEN_X1 - 0.38, BACK_Y0 + 0.40, yaw=-20.0)
     put('broom', 'broom_push_leaning', 1, 'kitchen', X0 + 0.30, BACK_Y0 + 1.45, yaw=90.0)
     put('can', 'watering_can_galvanised', 1, 'kitchen', X0 + 0.14, BACK_Y0 + 1.95, yaw=16.0)
     # bedroom and garage: only what already exists
+    window_x = (KITCHEN_X1 + X1) / 2
+    put('bedroom_blind', 'mini_blind_122x107', 1, 'bedroom', window_x, Y1, BLIND_TOP + BOUNDS['mini_blind_122x107'][2])
     put('nightstand', 'nightstand_painted', 1, 'bedroom', X1 - 0.30, Y1 - 0.29, yaw=-4.0)
     put('clock', 'alarm_clock_twin_bell', 1, 'bedroom', X1 - 0.34, Y1 - 0.30, 0.616, -27.0)
     put('garage_box_a', 'cardboard_box_taped', 0, 'garage', X1 - 0.34, Y1 - 0.40, yaw=8.0)
@@ -414,6 +511,9 @@ def furnish(front):
     put('hall_fixture', 'ceiling_socket_bulb_pull_chain', 1, 'hall', HALL_CX, MID_Y0 + 2.2, LIVING_H)
     put('kitchen_fixture', 'ceiling_lamp_globe', 1, 'kitchen', (X0 + KITCHEN_X1) / 2, (BACK_Y0 + Y1) / 2, LIVING_H)
 
+    for id_, asset, x, out, z, yaw in YARD:
+        put(id_, asset, 0, 'yard', x, DEPTH + out, z, yaw)
+
     at = {p['id']: p['at'] for p in placements}
     candela = round(LUMENS / (4 * math.pi), 1)
     for id_, owner, lift in (('living_light', 'living_table_lamp', 0.40), ('hall_light', 'hall_fixture', -0.12),
@@ -422,6 +522,14 @@ def furnish(front):
         lamps.append({'id': id_, 'level': 1, 'at': [x, y, r(z + lift)], 'color': WARM_2700K, 'candela': candela,
                       'radius_m': BULB_R, 'belongs_to': owner})
 
+    # the fridge's own bulb, lit by its fresh-food door
+    fx, fy, fz = at['fridge']
+    bx, by, bz = FRIDGE_BULB['at']
+    turn = math.radians(next(q for q in placements if q['id'] == 'fridge')['yaw_deg'])
+    lamps.append(dict(FRIDGE_BULB, id='fridge_bulb', level=1, belongs_to='fridge_door_fresh',
+                      at=[r(fx + math.cos(turn) * bx - math.sin(turn) * by),
+                          r(fy + math.sin(turn) * bx + math.cos(turn) * by), r(fz + bz)]))
+    parts.extend(blind_parts('bedroom_blind'))
     for id_, asset in units:
         for node, motion, handle, prompt, seconds, *drives in UNIT_PARTS[asset]:
             part = {'id': f'{id_}_{node}', 'level': 1, 'placement': id_, 'nodes': [node], 'motion': motion,
@@ -455,17 +563,17 @@ def needs(front):
                       'sill_m': BAY_SILL, 'head_m': BAY_HEAD, 'position_tolerance_m': front.pane_tol,
                       'size_tolerance_m': 0.35}],
         'exits': [{'id': 'kitchen_exit', 'level': 1, 'at': [r(EXIT_X), DEPTH], 'position_tolerance_m': EXIT_TOL,
-                   'part': 'back_door'},
+                   'along_wall': True, 'part': 'back_door'},
                   {'id': 'yard_exit', 'level': 0, 'at': [r(EXIT_X), DEPTH], 'position_tolerance_m': EXIT_TOL,
                    'part': 'yard_door'}],
     }
 
 
 def finishes():
-    # floors by use; wall paint sampled (uncalibrated) from a lit painted wall in the reference set
+    # floors by use, wood and coloured tile as built [S]; wall paint sampled (uncalibrated) from a lit painted wall in the reference set
     floors = {'living': 'oak strip, 57 mm', 'dining': 'oak strip, 57 mm', 'hall': 'oak strip, 57 mm',
               'bedroom': 'fir plank, 76 mm', 'entry': 'oak strip, 57 mm', 'landing': 'fir plank, 76 mm',
-              'stair': 'fir plank, 76 mm', 'kitchen': 'sheet linoleum', 'bath': 'unglazed hexagonal tile, 25 mm',
+              'stair': 'fir plank, 76 mm', 'kitchen': 'coloured ceramic tile', 'bath': 'coloured ceramic tile',
               'storage': 'fir plank, 76 mm', 'garage': 'sealed concrete'}
     by_kind = {k: {'floor': v, 'wall_color_srgb': '#C2C0BC',
                    'base_trim_height_m': 0.0 if k in ('garage', 'stair') else BASEBOARD}
@@ -482,6 +590,7 @@ def home(door_depth):
         'era': '1930s-40s, altered', 'storeys': 2, 'front_width_m': WIDTH, 'depth_m': DEPTH,
         'exterior_wall_m': EXT, 'partition_m': PART, 'selection_weight': 0.0, 'opt_in': True, 'fixed': True,
         'needs': needs(front), 'levels': levels(front), 'finishes': finishes(),
+        'areas': [{'id': 'yard', 'from': 'back', 'rect': [0.0, 0.0, WIDTH, YARD_DEPTH]}],
         'placements': placements, 'lamps': lamps, 'parts': parts,
     }
 
