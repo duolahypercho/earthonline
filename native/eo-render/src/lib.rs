@@ -4840,6 +4840,7 @@ impl Renderer {
     /// without a pool). The frame's encoder then goes to `finish_frame`.
     pub fn arm_split_finish(&self) {
         if let Some(p) = self.split_finish.get() {
+            p.set_cuts(lab::toggle_u32("split_cuts", split_finish::CUTS));
             p.arm();
         }
     }
@@ -4854,8 +4855,8 @@ impl Renderer {
     }
 
     /// (split finish) at a pass boundary of an armed frame: what `enc` holds to a worker.
-    fn cut_frame(&self, enc: &mut wgpu::CommandEncoder) {
-        if let Some(p) = self.split_finish.get().filter(|p| p.armed()) {
+    fn cut_frame(&self, enc: &mut wgpu::CommandEncoder, place: u32) {
+        if let Some(p) = self.split_finish.get().filter(|p| p.cuts_at(place)) {
             p.cut(enc);
         }
     }
@@ -5048,7 +5049,7 @@ impl Renderer {
         }
         // unified 2D liquid SWE physics + phase memory + micro-ripple compute substeps, before the city & water read them.
         self.liquid.encode_compute(enc, ts.map(|(q, b)| (q, b + Q_LIQUID_SIM)));
-        self.cut_frame(enc); // (split finish) the culls, shadows, probes and lights finish on a worker
+        self.cut_frame(enc, split_finish::at::LIGHTS); // (split finish) the culls, shadows, probes and lights finish on a worker
         let output = resolve.unwrap_or(color);
         let out_size = (output.texture().width(), output.texture().height());
         let allow_scale = !self.debug_ids
@@ -5834,6 +5835,7 @@ impl Renderer {
             } else {
                 city_pass(enc, false, false, first, ts.map(|(q, b)| (q, b + 2)), None, None);
             }
+            self.cut_frame(enc, split_finish::at::EARLY);
             {
                 if look::shader_features().drs {
                     self.occlusion.set_active_size(&self.queue, active_depth, active_size);
@@ -5908,6 +5910,7 @@ impl Renderer {
             p.foliage_feedback(enc);
         }
         self.request_virtual_pages(enc, active_depth, drs_active_size.unwrap_or(render_size), lts);
+        self.cut_frame(enc, split_finish::at::OPAQUE);
         // (`--glass-reproject`) the RT G-buffer's normal and the glass's traced reflection for the resolve
         let samples = self.light_samples.get();
         if let Some(m) = samples {
@@ -6131,6 +6134,7 @@ impl Renderer {
                     comp.capture_cache_half(enc, m);
                 }
             }
+            self.cut_frame(enc, split_finish::at::TRACED);
             city_pass(enc, true, true, CityPart::Rest, lts.map(|(q, b)| (q, b + lighting::Q_CITY_REST)), None, None);
             if city_view && skin_timed && rest_skip == 0 && rest_meas == 0 && let Some(agents) = self.agents.get() {
                 agents.sample_player_trace(enc, scene);
@@ -6173,7 +6177,7 @@ impl Renderer {
                 a.encode_hero_ssss(enc, &self.look, &hdr, active_depth); // (`--npc-hero`) the heroes' separable subsurface blur
             }
         }
-        self.cut_frame(enc); // (split finish) the city passes finish on a worker
+        self.cut_frame(enc, split_finish::at::CITY); // (split finish) the city passes finish on a worker
         // the FFT (+ the plain patch cull), the frame copy and the water
         // pass, the city's and the agents' glass drawn over it in the same pass.
         if let Some(w) = water {
@@ -6254,7 +6258,7 @@ impl Renderer {
                 p.draw_wires(enc, color, resolve, active_depth, &self.look); // the overhead wires, a timed pass of their own
             }
         }
-        self.cut_frame(enc); // (split finish) the water and the wires finish on a worker
+        self.cut_frame(enc, split_finish::at::WATER); // (split finish) the water and the wires finish on a worker
         if let Some(m) = samples { m.capture(enc, "scene", &hdr); }
         // (`--ao-chain`) the passes after the filter are known: they take its result where it is
         if ao_chain::wanted() && samples.is_none() && rt.is_some() {

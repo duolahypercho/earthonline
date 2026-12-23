@@ -103,6 +103,10 @@ fn lh_find_rays(@builtin(workgroup_id) lp_group: vec3<u32>, @builtin(local_invoc
     sweeps: true,
 };
 
+/// (`--lumen-adaptive-probes`) the probes' kernels again, under their own name.
+/// The uniform probes already swept the cells this frame.
+pub(crate) static ADAPTIVE_PROBES: Rays = Rays { name: "lumen-adaptive", sweeps: false, ..PROBES };
+
 pub(crate) static RECEIVERS: Rays = Rays {
     name: "lumen-list",
     at: "lp_item",
