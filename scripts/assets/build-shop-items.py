@@ -33,6 +33,7 @@ BAR = D * 0.68
 
 # item: (where its origin stands in the room (x, into it, up), triangles at most, textures' side)
 FIXED = {
+    'cafe_brick': ((-HW, D / 2, 0), 400, 2048),
     'cafe_back_bar': ((0, D, 0), 60000, 2048), 'cafe_menu': ((0, D, 2.42), 400, 1024), 'cafe_bar': ((0, BAR, 0), 45000, 2048),
     'cafe_prints_left': ((-HW, 2.35, 1.45), 1500, 1024), 'cafe_prints_right': ((HW, 2.4, 1.6), 1500, 1024), 'cafe_shelves': ((HW, 2.8, 1.5), 16000, 2048),
     'cafe_panelling': ((HW, 2.4, 0), 6000, 2048), 'cafe_bench': ((HW, 3.4, 0), 5000, 2048), 'cafe_wall_lamps': ((HW, 3.375, 2.3), 6000, 512),
@@ -293,6 +294,7 @@ def plan(greens):
         needs=dict(clear_width_m=w, clear_depth_m=dp, sill_m=[-0.2, 0.2], storeys_above=True),
         levels=[dict(height_m=RH, rooms=[dict(id='shop', kind='shop', rect=[wall, wall, round(w - wall, 3), round(dp - wall, 3)])],
                      doors=[dict(id='front', **{'from': 'outside'}, to='shop', at=[px(CAFE['door'][0]), wall], width_m=1.0, type='entry')])],
+        finishes=[dict(name='cafe', by_kind=dict(shop=dict(wall_color_srgb='#E8E4DA', floor='oak', ceiling_color_srgb='#E6E4DE', base_trim_color_srgb='#E8E4DA', base_trim_height_m=0.14)))],
         placements=put, lamps=lamps)]
 
 

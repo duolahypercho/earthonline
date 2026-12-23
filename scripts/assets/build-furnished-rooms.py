@@ -430,7 +430,10 @@ def cafe(b):
 
     # the shell
     b.wall('back', [(-hw, d, 0), (hw, d, 0), (hw, d, rh), (-hw, d, rh)], m['white'])
-    b.wall('left', [(-hw, 0, 0), (-hw, d, 0), (-hw, d, rh), (-hw, 0, rh)], m['brick'])
+    b.item = 'cafe_brick'
+    x = -hw + 0.008  # before the wall it covers
+    b.wall('left', [(x, 0, 0), (x, d, 0), (x, d, rh), (x, 0, rh)], m['brick'])
+    b.item = 'shell'
     b.wall('right', [(hw, d, 0), (hw, 0, 0), (hw, 0, rh), (hw, d, rh)], m['white'])
     b.wall('ceil', [(-hw, 0, rh), (-hw, d, rh), (hw, d, rh), (hw, 0, rh)], m['ceil'])
     b.wall('floor', [(-hw, 0, 0), (hw, 0, 0), (hw, d, 0), (-hw, d, 0)], m['floor'])
