@@ -129,7 +129,7 @@ fn a_written_pane_is_drawn_by_the_general_shader_until_the_table_is_settled() {
 #[test]
 fn a_slot_with_a_staged_copy_keeps_the_general_shader() {
     let mut panes = Panes::new(&[pane(1.0), pane(1.0), object(ObjectKind::Building, false, 0, 1.0)], &materials(), 0);
-    panes.stage(SIZE, 2 * SIZE as usize);
+    panes.stage(SIZE, &[0; 2 * SIZE as usize]);
     panes.write(SIZE, bytemuck::cast_slice(&[pane(-9.0), object(ObjectKind::Building, false, 0, 1.0)]));
     for _ in 0..3 * VOLATILE_FRAMES {
         assert_eq!(in_table_order(&mut panes, &VIEW), [(true, 0..1), (false, 1..3)]);
@@ -329,4 +329,87 @@ fn the_order_of_thousands_of_panes_is_timed() {
         let (still, walking, driving) = (times(0.0), times(0.025), times(0.5));
         println!("{n} panes, ms median / p95: still {:.4} / {:.4}, walking {:.4} / {:.4}, driving {:.4} / {:.4}", still.0, still.1, walking.0, walking.1, driving.0, driving.1);
     }
+}
+
+/// Eye at the origin: a door at 1 m, a bottle beside it at 1.2 m, a long pane behind both whose
+/// near part is closer than the bottle.
+#[test]
+fn a_long_pane_behind_a_bottle_is_drawn_before_it() {
+    let (mut v, mut i) = (vec![], vec![]);
+    let door = solid(&mut v, &mut i, &[wall([-0.45, 1.0], [0.45, 1.0])]);
+    let bottle = solid(&mut v, &mut i, &[wall([1.45, 1.2], [1.55, 1.2])]);
+    let back = solid(&mut v, &mut i, &[wall([-2.2, 1.6], [2.2, 1.6])]);
+    let mut panes = built(&[door, bottle, back], &v, &i);
+    assert_eq!(seen_from(&mut panes, [0.0, 1.0, 0.0]), [2, 1, 0]);
+    assert_eq!(panes.unsure, Default::default());
+    // from behind, the long pane is the front one
+    assert_eq!(*seen_from(&mut panes, [0.0, 1.0, 3.0]).last().unwrap(), 2);
+}
+
+/// A hall's two walls in one object, a pane between them: one wall wants it after, one before.
+#[test]
+fn an_object_that_would_need_two_places_is_counted() {
+    let (mut v, mut i) = (vec![], vec![]);
+    let walls = solid(&mut v, &mut i, &[wall([-3.0, 4.0], [3.0, 4.0]), wall([-0.5, 1.0], [0.5, 1.0])]);
+    let between = solid(&mut v, &mut i, &[wall([-0.2, 2.0], [0.2, 2.0])]);
+    let mut panes = built(&[walls, between], &v, &i);
+    seen_from(&mut panes, [0.0, 1.0, 0.0]);
+    assert_eq!(panes.unsure.split, 1);
+}
+
+#[test]
+fn a_staged_pane_is_sorted_by_its_staged_box() {
+    let empty = GpuObject { index_count: 0, ..object(ObjectKind::Building, false, 0, 0.0) };
+    let mut panes = Panes::new(&[pane(5.0), empty], &materials(), 0);
+    let eye = [0.0, 0.5, 0.5];
+    // nearer than the other: drawn after it, though the table still has the empty slot
+    let near = pane(1.0);
+    let bytes = bytemuck::bytes_of(&near);
+    // (in two parts, as the upload ring may cut a record)
+    panes.stage(SIZE, &bytes[..20]);
+    panes.stage(SIZE + 20, &bytes[20..]);
+    assert_eq!(seen_from(&mut panes, eye), [0, 1]);
+    assert_eq!(panes.objects[1], empty, "the table is not the staged record");
+    panes.stage(SIZE, bytemuck::bytes_of(&pane(9.0)));
+    assert_eq!(seen_from(&mut panes, eye), [1, 0]);
+    panes.write(SIZE, bytemuck::bytes_of(&pane(1.0)));
+    assert!(panes.staged.is_empty());
+    assert_eq!(seen_from(&mut panes, eye), [0, 1]);
+}
+
+/// The recorded market's panes (`pad/small/export_panes.py` writes them): no wide flat pane is
+/// drawn after something it covers that lies wholly in front of it, except where counted.
+#[test]
+#[ignore = "requires the recorded market panes (pad/small/export_panes.py)"]
+fn the_markets_wide_panes_are_behind_what_is_before_them() {
+    let file = std::env::var("HOME").unwrap() + "/Code/earth/engine10/pad/small/market_panes.bin";
+    let data = std::fs::read(&file).expect("run pad/small/export_panes.py");
+    let word = |at: usize| u32::from_le_bytes(data[at..at + 4].try_into().unwrap()) as usize;
+    let (n, vertex_count, index_count) = (word(0), word(4), word(8));
+    let eye = [12, 16, 20].map(|at| f32::from_le_bytes(data[at..at + 4].try_into().unwrap()));
+    let mut at = 24;
+    let mut take = |bytes: usize| {
+        at += bytes;
+        data[at - bytes..at].to_vec()
+    };
+    let objects: Vec<GpuObject> = bytemuck::pod_collect_to_vec(&take(n * size_of::<GpuObject>()));
+    let vertices: Vec<Vertex> = bytemuck::pod_collect_to_vec(&take(vertex_count * size_of::<Vertex>()));
+    let indices: Vec<u32> = bytemuck::pod_collect_to_vec(&take(index_count * 4));
+    let start = std::time::Instant::now();
+    let mut panes = built(&objects, &vertices, &indices);
+    let shaping = start.elapsed();
+    panes.runs(&[], eye);
+    panes.moved = false;
+    let mut times: Vec<f64> = (1..100).map(|k| {
+        let start = std::time::Instant::now();
+        panes.runs(&[], [eye[0] + 0.01 * (k % 2) as f32, eye[1], eye[2]]);
+        start.elapsed().as_secs_f64() * 1000.0
+    }).collect();
+    times.sort_by(f64::total_cmp);
+    panes.sorted_for = None;
+    panes.runs(&[], eye);
+    println!("{n} panes, boxes {shaping:?}; order a frame, moving: median {:.3} ms, p95 {:.3} ms; {:?}", times[49], times[94], panes.unsure);
+    let wrong = order::wrongly_after(&panes.ranked, |o| &panes.objects[o as usize], |o| panes.shapes[o as usize].as_ref(), eye);
+    println!("wide panes drawn after something wholly in front of them: {wrong:?}");
+    assert!(wrong.len() <= (panes.unsure.split + panes.unsure.crossed) as usize);
 }
