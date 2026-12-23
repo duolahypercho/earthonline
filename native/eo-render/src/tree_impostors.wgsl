@@ -94,7 +94,14 @@ struct TiOut {
     @location(5) @interpolate(flat) weights: vec3<f32>,
     // x the fade-in (0..1), y the tint jitter (-1..1)
     @location(6) @interpolate(flat) misc: vec2<f32>,
+// pp:on+
+    // (`--plant-pictures`) the leaf tint the plant is planted with (1: its own colour)
+    @location(7) @interpolate(flat) leaf_tint: vec3<f32>,
+// pp:end
 };
+// pp:on+
+const TI_FLAG_PLANT: u32 = 16u;
+// pp:end
 
 @vertex
 fn ti_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> TiOut {
@@ -125,6 +132,11 @@ fn ti_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> Ti
 // ts:on+
         handoff = ti.range.xy * (tree_handover(frame.view_proj, info.fade.w * smax) / ti.range.y);
 // ts:end
+// pp:on+
+        if ((info.flags & TI_FLAG_PLANT) != 0u) {
+            handoff = ti.range.xy;
+        }
+// pp:end
         if (d < handoff.x) {
             return out;
         }
@@ -199,6 +211,10 @@ fn ti_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> Ti
     let w2 = max(w, vec3<f32>(0.0)) * max(w, vec3<f32>(0.0));
     out.weights = w2 / max(w2.x + w2.y + w2.z, 1e-6);
     out.misc = vec2<f32>(fade, f32((t.seed >> 16u) & 255u) / 127.5 - 1.0);
+// pp:on+
+    // the props' lamp word on a plant (sRGB of tint / 4; 0: none)
+    out.leaf_tint = select(vec3<f32>(1.0), srgb_decode(unpack4x8unorm(t.tint).rgb) * 4.0, (info.flags & TI_FLAG_PLANT) != 0u && t.tint != 0u);
+// pp:end
     return out;
 }
 
@@ -364,6 +380,10 @@ fn ti_shade(in: TiOut) -> TiLit {
     var pass_w = 0.0;
     var all_w = 0.0;
 // far:end
+// pp:on+
+    var pp_pass = 0.0;
+    var pp_all = 0.0;
+// pp:end
     for (var k = 0u; k < 3u; k = k + 1u) {
         let w = in.weights[k];
         if (w <= 1e-4) {
@@ -371,6 +391,10 @@ fn ti_shade(in: TiOut) -> TiLit {
         }
         let s = ti_view(in.views[k], o, d, layer, lod, aux_lod, scale);
         let wa = w * s.albedo.a;
+// pp:on+
+        pp_all += w;
+        pp_pass += select(0.0, w, s.albedo.a >= TI_COVER_TEST);
+// pp:end
 // far:FULL+
         all_w += w;
         pass_w += select(0.0, w, s.albedo.a >= TI_COVER_TEST);
@@ -401,7 +425,15 @@ fn ti_shade(in: TiOut) -> TiLit {
 // far:FULL+
     let cut = !ti_cover_pass(pass_w, all_w, in.clip.xy) || (fade < 0.999 && door >= fade);
 // far:end
+// pp:off+
     if (!TI_LATE_DISCARD && cut) {
+// pp:on+
+    // (`--plant-pictures`) a plant passes a pixel with the views' weighted share of passes, so
+    // that views which disagree do not thin it (tree_impostors/plant_pictures.rs `keep_area`)
+    let pp_plant = (flags & TI_FLAG_PLANT) != 0u;
+    let pp_cut = select(cut, ti_dither(floor(in.clip.xy).yx) * pp_all >= pp_pass || (fade < 0.999 && door >= fade), pp_plant);
+    if (!TI_LATE_DISCARD && pp_cut) {
+// pp:end
         discard;
     }
     let inv = 1.0 / max(cover, 1e-4);
@@ -452,6 +484,12 @@ fn ti_shade(in: TiOut) -> TiLit {
         cs_ti_ao = mix(1.0, mix(0.56, 1.0, clamp(nw.y * 0.5 + 0.5, 0.0, 1.0)), leaf);
     }
 // sf:end
+// pp:on+
+    // a plant keeps its own colour (the tints above are the trees'), under its planting's tint
+    if (pp_plant) {
+        albedo = col * inv * mix(vec3<f32>(1.0), in.leaf_tint, leaf);
+    }
+// pp:end
     var s: Surface;
     s.albedo = albedo;
     s.rough = mix(TI_BARK_ROUGH, select(TI_LEAF_ROUGH, TI_ARBOR_ROUGH, (flags & TI_FLAG_ARBOR) != 0u), leaf);
@@ -582,7 +620,11 @@ fn ti_shade(in: TiOut) -> TiLit {
 // sf:end
     let clip = frame.view_proj * vec4<f32>(hit, 1.0);
     lit.depth = clamp(clip.z / clip.w, 0.0, 1.0);
+// pp:off+
     if (TI_LATE_DISCARD && cut) {
+// pp:on+
+    if (TI_LATE_DISCARD && pp_cut) {
+// pp:end
         discard;
     }
     return lit;

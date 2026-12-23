@@ -6,6 +6,9 @@
 
 use super::*;
 use eo_render::props::{VARIANT_SHELTERED, VARIANT_WHOLE};
+use eo_render::impostor_bake::Layout;
+use eo_render::tree_impostors::{Pictured, plant_pictures};
+use std::collections::BTreeMap;
 use eo_render::veg_family::{VegFamily, catalog::PlantModel, family_of};
 
 /// One placed object, resolved: where it stands and which model draws it.
@@ -63,6 +66,57 @@ pub(super) struct Placed {
     pub(super) rt: Vec<eo_render::rt_scene::RtPropInstance>,
     /// Per `rt` entry, the arena slot whose wind the traced leaves follow (u32::MAX: still).
     pub(super) rt_slots: Vec<u32>,
+    /// (`--plant-pictures`) the far pictures the placed ones may take.
+    pub(super) pictures: Option<Pictures>,
+}
+
+/// A plant's own picture: its layer, its form's top and reach (m), where its mesh ends (m).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct PlantForm {
+    layer: u32,
+    dims: [f32; 2],
+    draw_m: f32,
+}
+
+/// (`--plant-pictures`) What a placed tree or plant can hand over to.
+pub(super) struct Pictures {
+    /// The plants' set from the library's build thread.
+    set: Option<Receiver<plant_pictures::PlantSet>>,
+    /// The trees' set: its layout and each form's top and reach.
+    layout: Layout,
+    dims: Vec<[f32; 2]>,
+    plants: BTreeMap<u32, PlantForm>,
+    /// The trees' and the plants' layers written, when the records were last made.
+    up: [bool; 2],
+}
+
+impl Pictures {
+    pub(super) fn new(set: Receiver<plant_pictures::PlantSet>, layout: Layout, dims: Vec<[f32; 2]>) -> Self {
+        Self { set: Some(set), layout, dims, plants: BTreeMap::new(), up: [false; 2] }
+    }
+}
+
+/// The pictures' records of `slots`, and the instances that have one let go of
+/// their plants' "no camera end" (`VARIANT_WHOLE`), so the cull ends the mesh
+/// where the picture takes over. `up`: the trees' and the plants' layers are
+/// written; a set that is not leaves its instances as they were.
+fn picture(slots: &mut [GpuPropInstance], layout: &Layout, dims: &[[f32; 2]], plants: &BTreeMap<u32, PlantForm>, up: [bool; 2]) -> Vec<Pictured> {
+    let mut out = vec![];
+    for i in slots.iter_mut().filter(|i| i.model != u32::MAX) {
+        let tree = plant_pictures::tree_form(layout, i.model).filter(|_| up[0]).and_then(|l| Some((l, *dims.get(l as usize)?)));
+        let (layer, dims, plant, band) = if let Some((layer, dims)) = tree {
+            (layer, dims, false, None)
+        } else if let Some(f) = plants.get(&i.model).filter(|_| up[1]) {
+            (f.layer, f.dims, true, Some(plant_pictures::band(f.draw_m)))
+        } else {
+            continue;
+        };
+        i.variant &= !VARIANT_WHOLE;
+        let tint = if plant { i.lamp } else { 0 };
+        let tree = eo_render::hlod_trees::FarTree::impostor(i.pos, i.yaw, i.scale, layer, dims, 0.0, tint);
+        out.push(Pictured { tree, plant, band });
+    }
+    out
 }
 
 /// Slots are taken in steps of this many, so adding one does not move the block.
@@ -70,7 +124,7 @@ const BLOCK_STEP: u32 = 32;
 
 impl Default for Placed {
     fn default() -> Self {
-        Self { want: vec![], dirty: false, block: (0, 0), bounds: None, rt: vec![], rt_slots: vec![] }
+        Self { want: vec![], dirty: false, block: (0, 0), bounds: None, rt: vec![], rt_slots: vec![], pictures: None }
     }
 }
 
@@ -79,6 +133,33 @@ impl Placed {
         let want: Vec<GpuPropInstance> = placements.iter().map(Placement::instance).collect();
         if want != self.want {
             self.want = want;
+            self.dirty = true;
+        }
+    }
+
+    /// (`--plant-pictures`) Take the plants' set when it comes and hand it to the far layer;
+    /// once layers are newly written, the placed block is made again with its pictures.
+    fn pump_pictures(&mut self, ctx: &GpuContext, renderer: &Renderer) {
+        let Some(p) = &mut self.pictures else { return };
+        let Some(far) = renderer.hlod_trees.get().and_then(|t| t.impostors()) else { return };
+        if far.ready()
+            && let Some(rx) = &p.set
+        {
+            match rx.try_recv() {
+                Ok(set) => {
+                    eprintln!("plant pictures: {} plants {} in {:.0} ms", set.forms.len(), if set.from_cache { "from cache" } else { "baked" }, set.millis);
+                    p.plants = set.candidates.iter().zip(&set.forms).enumerate().map(|(k, (c, f))| (c.model, PlantForm { layer: k as u32, dims: [f.info.top, f.info.reach], draw_m: c.draw_m })).collect();
+                    let bytes = far.supply_plants(&ctx.device, set);
+                    eprintln!("plant pictures: {:.1} MB of layers", bytes as f64 / 1048576.0);
+                    p.set = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => p.set = None,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        let up = [far.ready(), far.plants_ready()];
+        if up != p.up {
+            p.up = up;
             self.dirty = true;
         }
     }
@@ -106,6 +187,7 @@ impl Placed {
         }
         self.dirty = false;
         let mut slots = self.want.clone();
+        let pictured = self.pictures.as_ref().map(|p| picture(&mut slots, &p.layout, &p.dims, &p.plants, p.up));
         slots.resize(size as usize, EMPTY);
         self.bounds = eo_render::props::PropRegion::from_instances(&self.want);
         let mut wind = vec![];
@@ -118,13 +200,15 @@ impl Placed {
             }
         }
         self.rt_slots = wind;
-        Some(Ok(Writes { blank, block: (self.block.0, slots) }))
+        Some(Ok(Writes { blank, block: (self.block.0, slots), pictured }))
     }
 }
 
 pub(super) struct Writes {
     pub(super) blank: Option<(u32, Vec<GpuPropInstance>)>,
     pub(super) block: (u32, Vec<GpuPropInstance>),
+    /// (`--plant-pictures`) the whole set of pictured records; None without the switch.
+    pub(super) pictured: Option<Vec<Pictured>>,
 }
 
 impl PropsRuntime {
@@ -142,6 +226,7 @@ impl PropsRuntime {
 
     /// From `pump`: write the placed plants' block when the set changed.
     pub(super) fn pump_placed(&mut self, ctx: &GpuContext, renderer: &Renderer) {
+        self.placed.pump_pictures(ctx, renderer);
         match self.placed.update(&mut self.alloc) {
             None => {}
             Some(Err(e)) => {
@@ -156,6 +241,9 @@ impl PropsRuntime {
                         renderer.write(&ctx.queue, Target::PropInstances, u64::from(*at) * stride, bytemuck::cast_slice(slots));
                     }
                 }
+                if let (Some(list), Some(far)) = (&w.pictured, renderer.hlod_trees.get().and_then(|t| t.impostors())) {
+                    far.set_pictured(&ctx.device, &ctx.queue, list);
+                }
                 self.rt_props_dirty = true;
             }
         }
@@ -168,6 +256,28 @@ mod tests {
 
     fn plant(model: u32) -> PlantModel {
         PlantModel { asset: "plant/x".into(), label: "x".into(), model, height_m: 2.0, crown_m: [1.0, 1.0], far_picture: false, draw_distance_m: 300.0, soil_m: None, soil_shape: None, tint: [1.0; 3], species: None }
+    }
+
+    /// (`--plant-pictures`) a tree of the trees' set and a plant of its own give up "whole"
+    /// only once their layers are written; anything else stays as it was.
+    #[test]
+    fn a_pictured_plant_hands_over_and_the_rest_stay_whole() {
+        let layout = Layout { street: 1, arbor: 0, photoreal: false, geometry: 0 };
+        let dims = [[10.0, 3.0]];
+        let shrub = eo_render::props_lib2::vegetation_models::V_GARDEN;
+        let plants = BTreeMap::from([(shrub, PlantForm { layer: 0, dims: [1.5, 0.8], draw_m: 100.0 })]);
+        let of = |model, sheltered| Placement::of(&plant(model), [1.0, 0.0, 2.0], 0.5, 2.0, sheltered).instance();
+        let all = [of(eo_render::props_lib2::TREE_BASE, false), of(shrub, true), of(shrub + 1, false)];
+        let mut slots = all;
+        assert!(picture(&mut slots, &layout, &dims, &plants, [false; 2]).is_empty());
+        assert_eq!(slots, all);
+        let got = picture(&mut slots, &layout, &dims, &plants, [true; 2]);
+        assert_eq!((slots[0].variant, slots[1].variant, slots[2].variant), (0, VARIANT_SHELTERED, VARIANT_WHOLE));
+        assert_eq!((got[0].plant, got[0].band, got[1].plant), (false, None, true));
+        assert_eq!(got[1].band, Some(plant_pictures::band(100.0)));
+        assert_eq!((got[0].tree.height, got[0].tree.crown, got[0].tree.tint), (20.0, 6.0, 0));
+        assert_eq!((got[1].tree.height, got[1].tree.crown, got[1].tree.tint), (3.0, 1.6, all[1].lamp));
+        assert_eq!(got.len(), 2);
     }
 
     #[test]

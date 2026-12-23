@@ -505,6 +505,17 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
         "active":renderer.planet_surface_status().is_some_and(|s| s["ground_ready"]==true
             && s["ground_albedo"]["last_update_measured"]==true && s["submissions"].as_u64().unwrap_or(0)>0)
     });
+    status["launch_switches"]["plant-pictures"] = json!({
+        "control":"launch", "switches":["--plant-pictures","--no-plant-pictures"],
+        "requested":crate::last_switch_in(&args, "plant-pictures").unwrap_or(false),
+        "default":false,
+        "requires":["--tree-impostors","the far tree list","the props library"],
+        "selects":{"name":"drawn size where the mesh ends","unit":"px at 1080 lines","above":eo_render::tree_impostors::plant_pictures::MIN_PIXELS},
+        "live_toggle":{"name":"plant_pictures_draw","unit":"on/off","range":[0,1],"default":1},
+        "pictures_for":["plants placed by hand"],
+        "active":renderer.hlod_trees.get().and_then(|t| t.impostors()).is_some_and(|i| i.plants_ready()),
+        "bytes":renderer.hlod_trees.get().and_then(|t| t.impostors()).map_or(0, |i| i.plant_bytes())
+    });
     status["launch_switches"]["planet-trees"] = json!({
         "control":"launch", "switches":["--planet-trees","--no-planet-trees"],
         "requested":crate::last_switch_in(&args, "planet-trees").unwrap_or(false),
