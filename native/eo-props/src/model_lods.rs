@@ -83,9 +83,10 @@ impl<'a> Grid<'a> {
             }
         }
         let size = (0..3).map(|a| hi[a] - lo[a]).fold(1e-4f32, f32::max);
-        let side = ((indices.len() / 3) as f32).sqrt().clamp(1.0, 48.0);
+        // Coarse enough that a search a few centimetres out stays short.
+        let side = (((indices.len() / 3) as f32).cbrt() * 1.5).clamp(1.0, 24.0);
         let cell = size / side;
-        let n: [i32; 3] = std::array::from_fn(|a| (((hi[a] - lo[a]) / cell) as i32 + 1).clamp(1, 49));
+        let n: [i32; 3] = std::array::from_fn(|a| (((hi[a] - lo[a]) / cell) as i32 + 1).clamp(1, 25));
         let mut g = Grid { positions, indices, lo, cell, n, cells: vec![Vec::new(); (n[0] * n[1] * n[2]) as usize] };
         for (t, tri) in indices.chunks_exact(3).enumerate() {
             let p = tri.iter().map(|&i| positions[i as usize]);
@@ -356,7 +357,9 @@ mod tests {
     #[test]
     fn model_lods_levels_shrink_measure_their_error_and_repeat() {
         let mesh = ball(0.15, 32, 48);
+        let start = std::time::Instant::now();
         let levels = build(&mesh);
+        println!("{} triangles in {:?}: {:?}", mesh.indices.len() / 3, start.elapsed(), levels.each_ref().map(|l| (l.indices.len() / 3, l.error_m)));
         assert_eq!(levels, build(&mesh), "the same bytes");
         let mut kept = mesh.indices.len();
         let mut error = 0.0;
