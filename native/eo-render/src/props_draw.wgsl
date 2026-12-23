@@ -4779,7 +4779,8 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
 // sf:end
 // sf:FOLIAGE&WET_FOLIAGE+
     // (`--wet-foliage`) a palm's trunk and a street tree's bark in the rain
-    if (sky_on(skyu.flags.x, SKY_WET) && skyu.wet.x > 0.02) {
+    // (no rain reaches a plant placed under a roof, `PR_SHELTERED_BIT`)
+    if (sky_on(skyu.flags.x, SKY_WET) && skyu.wet.x > 0.02 && (inst.variant & PR_SHELTERED_BIT) == 0u) {
         if (inst.model == PR_WET_PALM && in.uv.x < 0.5) {
             let run = smoothstep(0.45, 0.75, st_noise(vec2<f32>(in.uv.x * 44.0, in.local.y * 0.35)));
             pr_wet_bark(&s, skyu.wet.x, run);
@@ -4804,13 +4805,13 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
 // sf:end
 // sf:FOLIAGE&!WET_FOLIAGE+
         let wet = skyu.wet.x * leaf;
-        if (sky_on(skyu.flags.x, SKY_WET) && wet > 0.02) {
+        if (sky_on(skyu.flags.x, SKY_WET) && wet > 0.02 && (inst.variant & PR_SHELTERED_BIT) == 0u) {
             s.rough = mix(s.rough, min(s.rough, PR_LEAF_WET_ROUGH), wet);
             s.albedo = s.albedo * mix(1.0, 0.85, wet);
         }
 // sf:end
 // sf:FOLIAGE&WET_FOLIAGE+
-        if (sky_on(skyu.flags.x, SKY_WET) && skyu.wet.x > 0.02) {
+        if (sky_on(skyu.flags.x, SKY_WET) && skyu.wet.x > 0.02 && (inst.variant & PR_SHELTERED_BIT) == 0u) {
             // (`--wet-foliage`) each leaflet (a palm's: its atlas v) or each 25 cm of a leaf card its own water
             let cell = select(fract(sin(dot(floor(in.world * 4.0), vec3<f32>(12.9898, 78.233, 37.719))) * 43758.5453), fract(sin(in.uv.y * 31415.0) * 43758.5453), inst.model == PR_WET_PALM);
             pr_wet_leaf(&s, skyu.wet.x, cell, 1.0 - smoothstep(0.35, 0.9, leaf), max(length(dpx), length(dpy)));

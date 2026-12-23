@@ -212,6 +212,12 @@ fn pr_eye_model(inst: PrInstance, sphere: PrSphere) -> PrModel {
             m.lod.z = min(m.lod.z * factor, m.lod.x * (1.0 - PR_FADE_BAND));
         }
     }
+// ti:on+
+    // (a plant placed by hand: no impostor stands in, so no camera end)
+    if ((inst.variant & PR_WHOLE_BIT) != 0u) {
+        m.casts.z = 0u;
+    }
+// ti:end
     return m;
 }
 fn pr_camera_lod_of(m: PrModel, d: f32) -> u32 {
@@ -394,7 +400,7 @@ fn classify(@builtin(global_invocation_id) gid: vec3<u32>) {
         let shadow_lod = select(max(lod, min(c + 1u, 2u)), 2u, yard || c >= 1u || d > 10.0);
 // ti:on+
         var shadow_lod = select(max(lod, min(c + 1u, 2u)), 2u, yard || c >= 1u || d > 10.0);
-        if ((pr.mode.z & PR_F_TREE_SHADOW) != 0u && m.casts.z != 0u && c < 2u) {
+        if ((pr.mode.z & PR_F_TREE_SHADOW) != 0u && pr_models[inst.model].casts.z != 0u && c < 2u) {
             shadow_lod = min(shadow_lod, 1u);
         }
 // ti:end

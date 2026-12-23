@@ -6129,6 +6129,7 @@ mod window {
                     self.planet.as_ref().zip(self.fly.as_ref()));
                 live.transfer(&mut self.player, &mut self.cw, &mut g.visual, &mut self.first_person);
                 live.upload(&g.renderer, &g.ctx.queue);
+                live.sync_plants(&mut g.props, &self.cw);
             }
             #[cfg(unix)]
             let editor_panel = self.live.as_ref().and_then(live::Session::panel);

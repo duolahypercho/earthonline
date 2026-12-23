@@ -4,7 +4,7 @@ use super::*;
 use eo_ui::photo::{PhotoPanel, PhotoRow};
 use winit::keyboard::KeyCode;
 
-const GROUPS: &[&str] = &["vehicle/", "person/", "creature/", "prop/", ""];
+const GROUPS: &[&str] = &["vehicle/", "person/", "creature/", "prop/", "plant/", "planter/", ""];
 
 pub(super) const PAGES: &[(&str, &[&str])] = &[
     ("Create", &["Library", "Asset", "Distance", "Spawn"]),
@@ -132,6 +132,7 @@ impl Drawer {
             .catalog
             .models
             .keys()
+            .chain(scene.catalog.plants.keys())
             .filter(move |s| s.starts_with(prefix))
     }
     pub fn key(&mut self, visible: bool, key: KeyCode, repeat: bool) -> bool {
@@ -610,7 +611,7 @@ impl Session {
                 }
                 "Library" => format!(
                     "{} ({})",
-                    ["Vehicles", "People", "Creatures", "Props", "All"][d.category],
+                    ["Vehicles", "People", "Creatures", "Props", "Plants", "Planters", "All"][d.category],
                     d.assets(s).count()
                 ),
                 "Asset" => d

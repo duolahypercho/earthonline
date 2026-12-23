@@ -125,6 +125,12 @@ pub(crate) fn loose_props() -> bool {
     LOOSE_PROPS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// An instance's `variant`, bit 31: it stands under a roof, so the wind does not move it
+/// (props_types.wgsl `PR_SHELTERED_BIT`; no model's own variant word uses it).
+pub const VARIANT_SHELTERED: u32 = 1 << 31;
+/// An instance's `variant`, bit 29: no baked far picture stands in for it (a plant placed
+/// by hand), so it keeps its mesh to its model's draw distance (`PR_WHOLE_BIT`).
+pub const VARIANT_WHOLE: u32 = 1 << 29;
 /// A slot no instance uses (its model is out of range).
 pub const EMPTY: GpuPropInstance = GpuPropInstance { pos: [0.0; 3], yaw: 0.0, scale: [0.0; 3], model: u32::MAX, variant: 0, lamp: 0, slope: 0.0, pad: 0 };
 
@@ -1354,6 +1360,24 @@ fn park_botanical_shader_flags_and_validation() {
             validate(&format!("props_draw nature={nature} detail={aaa_buildings}"), &src);
         }
     }
+}
+
+/// A placed plant's two `variant` bits are the shaders': the wind (colour, shadow and
+/// velocity) and the rain stop at a sheltered one, and the impostor's camera end at a whole one.
+#[test]
+fn a_placed_plants_variant_bits_reach_the_shaders() {
+    let types = crate::wgsl!("props_types.wgsl");
+    assert!(types.contains(&format!("const PR_SHELTERED_BIT: u32 = {VARIANT_SHELTERED:#x}u;")));
+    assert!(types.contains(&format!("const PR_WHOLE_BIT: u32 = {VARIANT_WHOLE:#x}u;")));
+    for (file, n) in [(types, 2), (crate::wgsl!("props_velocity.wgsl"), 2), (crate::wgsl!("props_draw.wgsl"), 3)] {
+        assert_eq!(file.matches("& PR_SHELTERED_BIT)").count(), n);
+    }
+    assert!(cull_source(None, true).contains("(inst.variant & PR_WHOLE_BIT) != 0u"));
+    // (nor does the vegetation's thinning grow it past its given size)
+    let scale = types.split("fn pr_veg_scale").nth(1).and_then(|t| t.split("fn pr_verge").next()).expect("pr_veg_scale");
+    let whole = scale.find("(i.variant & PR_WHOLE_BIT) != 0u").expect("a placed plant is not thinned");
+    assert!(whole < scale.find("pr_veg_thin(i.model)").expect("the thinning"));
+    assert!(!cull_source(None, false).contains("PR_WHOLE_BIT"));
 }
 
 /// (`--leaf-pbr` off) the cull's text is the file's with the routing's blocks left out, the
