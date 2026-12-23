@@ -21,7 +21,7 @@ const TAGS: u32 = 32;
 const CLAIMS: u32 = 33;
 const USED: u32 = 34;
 /// `LH_CELLS` and `LH_SWEEPS`.
-const CELL_COUNT: u32 = 524_288;
+const CELL_COUNT: u32 = 2_097_152;
 const SWEEPS: u32 = 16;
 
 // ---- the kernels' text ----
@@ -35,6 +35,11 @@ const LIT: &str = "    if (need_hw) {\n        let h = ";
 /// The hit's whole light is in `l` before this. With `--enclosed-light` the
 /// rays that leave a room follow in an `else`.
 const HIT_LIT: &str = "            open = 0.0;\n        }";
+/// What the world cache sends to a hit, and the sky that a hit takes where it
+/// sends nothing. The cells hold the first with its coverage already in it, so
+/// they do without the second, which play's launch does not have either.
+const BOUNCE: &str = "let rc_mb = rc_sample_irradiance(rc_hit_p, h.n, -d);";
+const NO_SKY: &str = "let hit_sky_eff = 0.0;";
 
 /// A part of hit_cache.wgsl. The unnamed one is in every module.
 fn part(name: &str) -> &'static str {
@@ -159,6 +164,9 @@ fn lh_light_rays(@builtin(global_invocation_id) lh_item: vec3<u32>) {{
             s.replace_range(from..to, "let h = lh_missed(rt.fwd.w)");
         } else {
             swap(&mut s, HIT_LIT, &format!("            lh_learn({}, h, l);\n{HIT_LIT}", self.at));
+            if s.contains(NO_SKY) {
+                swap(&mut s, BOUNCE, &format!("let rc_mb = lh_bounce({}, rc_hit_p, h.n, -d);", self.at));
+            }
         }
         s.push_str(&format!("    lh_keep({}, l, open, lf_hit);\n{}}}\n", self.at, self.close));
         self.module(s, &tail, &["", "light"])
@@ -230,7 +238,7 @@ impl Cells {
             tags: words("Lumen hit cell tags", 4),
             claims: words("Lumen hit cell claims", 4),
             used: words("Lumen hit cell use", 4),
-            cells: words("Lumen hit cells", 16),
+            cells: words("Lumen hit cells", 32),
             last: AtomicU32::new(0),
         }))
     }

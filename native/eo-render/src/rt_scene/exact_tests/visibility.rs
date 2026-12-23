@@ -42,6 +42,11 @@ pub(crate) fn scene_lit(ctx: GpuContext, lights: &[[f32; 16]], look_uniform: &[f
 
 /// `scene_lit`, with or without the sea.
 pub(crate) fn scene_by_sea(ctx: GpuContext, lights: &[[f32; 16]], look_uniform: &[f32], moved: bool, sea: bool) -> Scene {
+    scene_of(ctx, lights, look_uniform, moved, sea, 0.)
+}
+
+/// `scene_by_sea` with walls of some metalness.
+pub(crate) fn scene_of(ctx: GpuContext, lights: &[[f32; 16]], look_uniform: &[f32], moved: bool, sea: bool, metal: f32) -> Scene {
     let (d, q) = (&ctx.device, &ctx.queue);
     let init = |contents: &[u8], usage| d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents, usage });
     let storage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
@@ -76,6 +81,7 @@ pub(crate) fn scene_by_sea(ctx: GpuContext, lights: &[[f32; 16]], look_uniform: 
             m[i] = v.to_bits();
         }
         m[8] = 0.8f32.to_bits();
+        m[9] = metal.to_bits();
         m[12] = layer as u32;
         m
     };
