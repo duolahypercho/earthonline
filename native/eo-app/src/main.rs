@@ -1368,6 +1368,10 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::city_counts::accepts(s) => {} // read by eo-render (city_counts.rs)
             s if eo_render::city_clusters::accepts(s) => {} // read by eo-render (city_clusters.rs)
             s if eo_render::glass_runs::accepts(s) => {} // read by eo-render (glass_runs.rs)
+            s if eo_render::receivers_first::accepts(s) => {} // read by eo-render (receivers_first.rs)
+            s if eo_render::agents::depth_first::accepts(s) => {} // read by eo-render (agents/depth_first.rs)
+            s if eo_render::shadow_bounds::accepts(s) => {} // read by eo-render (shadow_bounds.rs)
+            s if eo_render::light_field::accepts_history(s) => {} // read by eo-render (light_field/history.rs)
             s if eo_render::rt_scene::local::accepts(s) => {} // read by eo-render (rt_scene/local.rs)
             s if eo_render::rt_scene::refit::accepts(s) => {} // read by eo-render (rt_scene/refit.rs)
             s if eo_render::early_tests::accepts(s) => {} // read by eo-render (early_tests.rs)
@@ -2231,6 +2235,9 @@ Display, world, capture, streaming & hardware:\n\
             // (BU6, off by default, not in the play look) a home's pane by day: covering and room keep the light
             // the glass lets through, and a near pane shows its covering; read by eo_render::rooms::RoomFixes
             "--window-daylight" | "--no-window-daylight" => {}
+            // (every window by day in real light units; off by default, not in the play look) read by eo_render::rooms::real_windows
+            "--glass-detail" | "--no-glass-detail" => {} // read by eo-render `rt_reflect::glass_detail_from_args`
+            "--real-windows" | "--no-real-windows" => {}
             // Opt-in glass tracing and history controls read by eo_render::rt_reflect.
             "--adaptive-glass" | "--no-adaptive-glass" => {}
             "--glass-reproject" | "--no-glass-reproject" => {}
@@ -5573,6 +5580,10 @@ mod tests {
             .chain(&eo_render::city_counts::SWITCHES)
             .chain(&eo_render::city_clusters::SWITCHES)
             .chain(&eo_render::glass_runs::SWITCHES)
+            .chain(&eo_render::receivers_first::SWITCHES)
+            .chain(&eo_render::agents::depth_first::SWITCHES)
+            .chain(&eo_render::shadow_bounds::SWITCHES)
+            .chain(&eo_render::light_field::HISTORY_SWITCHES)
             .chain(&eo_render::lawn_blades::depth_first::SWITCHES)
             .chain(&eo_render::rest_order::SWITCHES)
             .chain(&eo_render::pipeline_threads::LOOP_SWITCHES)
@@ -5593,7 +5604,7 @@ mod tests {
 
     #[test]
     fn the_traced_windows_switch_parses_in_every_mode() {
-        for form in ["--traced-windows", "--no-traced-windows"] {
+        for form in ["--traced-windows", "--no-traced-windows", "--glass-detail", "--no-glass-detail"] {
             assert!(super::parse_args_from(&[form.to_string()]).is_ok(), "{form}");
             assert!(super::parse_args_from(&[form.to_string(), "--play-look".into(), "--glass-rt".into()]).is_ok(), "{form} with --play-look");
             assert!(crate::net::parse_connect_for_test(&["--connect".into(), "local".into(), form.to_string()]).is_ok(), "{form} with --connect");

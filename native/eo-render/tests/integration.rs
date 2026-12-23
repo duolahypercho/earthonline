@@ -59,6 +59,7 @@ mod micro_shadow;
 mod night_light;
 mod occlusion;
 mod people_hero;
+mod shadow_bounds;
 mod shadow_passes; // (`--merge-caster-passes`)
 mod photo_finish;
 mod probe_counts;

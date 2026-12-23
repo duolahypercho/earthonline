@@ -532,6 +532,7 @@ impl UploadQueue {
                 let arc = job.cur.get_or_insert_with(|| Arc::new(std::mem::replace(&mut job.bulk[job.next].data, Data::Bytes(Vec::new())))).clone();
                 let tw = std::time::Instant::now();
                 let src = matches!(target, Target::Object).then(|| arc.clone()); // the renderer's CPU copy of the table follows
+                let props = (crate::shadow_bounds::asked() && matches!(target, Target::PropInstances)).then(|| arc.clone()); // and which prop models are present
                 let vis_added = match target {
                     Target::Object => (take / std::mem::size_of::<crate::scene::GpuObject>() as u64).max(1),
                     Target::Group => (take / std::mem::size_of::<crate::GpuLodGroup>() as u64).max(1).saturating_mul(2),
@@ -542,6 +543,9 @@ impl UploadQueue {
                 }
                 if let Some(src) = src {
                     renderer.note_object_write(offset + job.at as u64, &src.bytes()[job.at..job.at + take as usize]);
+                }
+                if let Some(src) = props {
+                    renderer.note_prop_instances(offset + job.at as u64, &src.bytes()[job.at..job.at + take as usize]);
                 }
                 crate::hitch::note_write_to(crate::hitch_target(target), take, tw.elapsed().as_secs_f64() * 1e3);
                 staged_bytes += take;
@@ -798,6 +802,7 @@ impl Stager {
         }
         let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("upload-stager") });
         let mut bytes = 0;
+        let mut texture_bytes = 0;
         let mut vis_added = 0u64;
         for (k, pieces) in &mut ready {
             for p in pieces.iter_mut() {
@@ -818,13 +823,24 @@ impl Stager {
                         ),
                     }
                     bytes += p.len;
+                    if matches!(p.dst, Dst::Texture { .. }) {
+                        texture_bytes += p.len;
+                    }
                     vis_added = vis_added.saturating_add(p.vis_added);
                 }
                 jobs.push(p.job);
             }
         }
         crate::pace::submit(queue, [enc.finish()]); // counted (the driver's submission spike, `pace`)
-        renderer.note_streamed_bytes(bytes);
+        if crate::shadow_bounds::asked() {
+            for p in ready.iter().flat_map(|(_, pieces)| pieces) {
+                if let Dst::Buffer { buf, off } = &p.dst {
+                    renderer.note_copy_landed(buf, *off, p.len);
+                }
+            }
+        }
+        renderer.note_streamed_bytes(bytes - texture_bytes);
+        renderer.note_streamed_texture_bytes(texture_bytes);
         renderer.note_vis_added(vis_added);
         for (k, _) in ready {
             let c = &mut self.chunks[k];
