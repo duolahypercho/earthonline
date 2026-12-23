@@ -802,6 +802,7 @@ impl Stager {
         }
         let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("upload-stager") });
         let mut bytes = 0;
+        let mut texture_bytes = 0;
         let mut vis_added = 0u64;
         for (k, pieces) in &mut ready {
             for p in pieces.iter_mut() {
@@ -822,6 +823,9 @@ impl Stager {
                         ),
                     }
                     bytes += p.len;
+                    if matches!(p.dst, Dst::Texture { .. }) {
+                        texture_bytes += p.len;
+                    }
                     vis_added = vis_added.saturating_add(p.vis_added);
                 }
                 jobs.push(p.job);
@@ -833,7 +837,8 @@ impl Stager {
                 renderer.note_copy_landed(buf, *off, p.len);
             }
         }
-        renderer.note_streamed_bytes(bytes);
+        renderer.note_streamed_bytes(bytes - texture_bytes);
+        renderer.note_streamed_texture_bytes(texture_bytes);
         renderer.note_vis_added(vis_added);
         for (k, _) in ready {
             let c = &mut self.chunks[k];

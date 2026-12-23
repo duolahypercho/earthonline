@@ -3486,6 +3486,21 @@ impl Renderer {
         self.frame_upload_bytes.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// Streamed texture bytes: counted for probe deferral like any upload. They
+    /// cannot change a static sun page, whose casters are drawn by a vertex
+    /// stage that reads no texture (look_shadow_draw.wgsl, no fragment stage),
+    /// so the pages stay (lab toggle `shadow_texture_keep`).
+    pub fn note_streamed_texture_bytes(&self, bytes: u64) {
+        if bytes != 0 { self.invalidate_for_texture(); }
+        self.frame_upload_bytes.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn invalidate_for_texture(&self) {
+        if !lab::toggle_bool("shadow_texture_keep", true) {
+            self.invalidate_shadow_sources();
+        }
+    }
+
     /// A structural write that can change what the cull selects (counted.rs `ViewStep::quiet`).
     pub fn note_vis_write(&self) {
         self.invalidate_shadow_sources();
@@ -3527,8 +3542,10 @@ impl Renderer {
     }
 
     fn write_untimed(&self, queue: &wgpu::Queue, target: upload::Target, offset: u64, data: &[u8]) {
-        if matches!(target, upload::Target::Vertex | upload::Target::Index | upload::Target::Texture { .. }) {
-            self.invalidate_shadow_sources();
+        match target {
+            upload::Target::Vertex | upload::Target::Index => self.invalidate_shadow_sources(),
+            upload::Target::Texture { .. } => self.invalidate_for_texture(),
+            _ => {}
         }
         use upload::Target;
         match target {
