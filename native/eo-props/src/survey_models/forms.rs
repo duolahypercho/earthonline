@@ -6,7 +6,7 @@
 //! shape 0 stands in its species' slot, the rest follow all the species. A
 //! placed tree takes the shape nearest its own size.
 
-use super::foliage::canopy::measured::{cover, longest_card};
+use super::foliage::canopy::measured::{cover, longest_card, scale};
 use super::*;
 
 const DATA: &[u8] = include_bytes!("../../data/survey-forms-v1.json.gz");
@@ -131,6 +131,9 @@ pub(super) struct Base {
 /// model it has with the switch off). Each stem is set to its listed diameter.
 pub(super) fn records(botanical: bool) -> Result<(Vec<Growth>, Vec<foliage::Crown>, Vec<Option<Base>>)> {
     let kept = kept_row(botanical)?;
+    if super::collection::active() {
+        eprintln!("survey trees: --tree-forms draws its own shapes, so --street-tree-pack's trees are not used");
+    }
     let mut original = None;
     if let Some(row) = kept {
         let meta = manifest()?;
@@ -245,23 +248,6 @@ const COOK_FLOOR: f32 = 4.3;
 /// Each level's triangle cap: far, middle, near (survey_models.rs), close.
 const CAPS: [usize; 4] = [80, 420, 2500, 38000];
 const GOLDEN: f32 = 2.399_963;
-
-/// The instance scale `measured.rs` sized a species' blades and area for, read
-/// from its table (rows of [row, blade mm, scale x1000, leaf area index x100]).
-fn measured_scale(row: usize) -> Option<f32> {
-    static TABLE: OnceLock<Vec<(usize, f32)>> = OnceLock::new();
-    let table = TABLE.get_or_init(|| {
-        include_str!("foliage/canopy/measured_table.rs")
-            .lines()
-            .filter_map(|line| {
-                let mut n = line.trim().strip_prefix('[')?.split(']').next()?.split(',').map(|v| v.trim().parse::<u32>());
-                let (row, _, scale) = (n.next()?.ok()?, n.next()?.ok()?, n.next()?.ok()?);
-                Some((row as usize, (scale as f32 * 0.001).clamp(0.5, 2.5)))
-            })
-            .collect()
-    });
-    table.iter().find(|r| r.0 == row).map(|r| r.1)
-}
 
 fn sub(a: V, b: V) -> V {
     std::array::from_fn(|k| a[k] - b[k])
@@ -412,7 +398,7 @@ impl Reshape {
         if !leaf_shapes::measured() {
             return Ok(out);
         }
-        let s = measured_scale(base.row).ok_or_else(|| anyhow::anyhow!("no measured scale for row {}", base.row))?;
+        let s = scale(base.row).ok_or_else(|| anyhow::anyhow!("no measured scale for row {}", base.row))?;
         let keep = [s * WIDTH / width, s * HEIGHT / height];
         out.measured = Some(Measured { keep, share: (width / (WIDTH * s)).powi(2) });
         // The cards keep their own size, so the crown's edge is set by where
@@ -897,7 +883,7 @@ mod tests {
         set(true);
         let ez = EzData::get().unwrap();
         let (trees, crowns, bases) = records(false).unwrap();
-        assert!(manifest().unwrap().rows.iter().all(|&r| measured_scale(r).is_some()), "rows of the measured table");
+        assert!(manifest().unwrap().rows.iter().all(|&r| scale(r).is_some()), "rows of the measured table");
         // one-sided leaf area (the polygons' leaf share) and mean blade length, cards and blades apart
         let measure = |m: &EzMesh, sx: f32, sy: f32| {
             let (mut area, mut blade) = ([0f32; 2], (0f32, 0usize));
@@ -927,7 +913,7 @@ mod tests {
             let [height, width, ..] = base.size.map(|x| x as f32 * 0.01);
             let near = leaf_shapes::plain(|| tree.mesh(0, ez.bark, ez.bark, Some(crown))).unwrap();
             let reshape = Reshape::of(&near, base).unwrap();
-            let s = measured_scale(base.row).unwrap();
+            let s = scale(base.row).unwrap();
             let share = reshape.measured.unwrap().share;
             for level in 0..4 {
                 let mut m = tree.mesh_with_detail(level % 3, ez.bark, ez.bark, Some(crown), level == 3).unwrap();

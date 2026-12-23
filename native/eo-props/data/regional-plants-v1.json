@@ -51,7 +51,7 @@
   {"id": "quercus-agrifolia", "latin": "Quercus agrifolia", "form": "broadleaf", "cycle": "evergreen", "height_m": [10, 25], "src": ["wp-quercus-agrifolia"]},
   {"id": "larrea-tridentata", "latin": "Larrea tridentata", "form": "shrub", "cycle": "evergreen", "height_m": [1, 3], "leaf_len_cm": [0.7, 1.8], "src": ["wp-larrea-tridentata"]},
   {"id": "parkinsonia-florida", "latin": "Parkinsonia florida", "form": "broadleaf", "height_m": [10, 12], "src": ["wp-parkinsonia-florida"]},
-  {"id": "phoenix-dactylifera", "latin": "Phoenix dactylifera", "form": "palm", "cycle": "evergreen", "height_m": [null, 30], "leaf_len_cm": [400, 600], "src": ["wp-phoenix-dactylifera"]},
+  {"id": "phoenix-dactylifera", "latin": "Phoenix dactylifera", "form": "palm", "cycle": "evergreen", "height_m": [null, 30], "crown_m": [6, 10], "leaf_len_cm": [400, 600], "src": ["wp-phoenix-dactylifera"]},
   {"id": "vachellia-tortilis", "latin": "Vachellia tortilis", "form": "broadleaf", "height_m": [null, 21], "leaf_len_cm": [null, 2.5], "src": ["wp-vachellia-tortilis"]},
   {"id": "vachellia-karroo", "latin": "Vachellia karroo", "form": "broadleaf", "height_m": [null, 12], "src": ["wp-vachellia-karroo"]},
   {"id": "cocos-nucifera", "latin": "Cocos nucifera", "form": "palm", "cycle": "evergreen", "height_m": [null, 30], "leaf_len_cm": [400, 600], "src": ["wp-cocos-nucifera"]},

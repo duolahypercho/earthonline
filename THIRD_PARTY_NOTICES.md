@@ -286,6 +286,10 @@ Public Works street-tree data (PDDL 1.0) and the species table described in
 The accompanying shoot orientations and individual blade samples in
 `survey-foliage-v1.json.gz` come from the same procedural generator.
 `survey-foliage-v1.json.NOTICE.txt` records the exporter and input digests.
+`survey-forms-v1.json.gz` (`--tree-forms`) is output of the same generator, reshaped
+by `scripts/vegetation/build-survey-forms.py` with the same city data and the USDA
+Forest Service Urban Tree Database (RDS-2016-0005);
+`survey-forms-v1.json.NOTICE.txt` lists its inputs and digests.
 The original meshes use the game's existing vegetation atlas.
 The optional `public/assets/vegetation/survey-sprays-v1.png` is baked from
 these procedural records by `scripts/vegetation/bake-survey-sprays.py`.
