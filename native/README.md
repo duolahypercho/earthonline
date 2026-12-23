@@ -2171,6 +2171,10 @@ affect the numbers.
   tracks the scene's structure, not the bodies it points to, and rays that
   enter a body during a refit can hang the GPU. `--no-order-ray-structures`
   leaves the order open, and then no body is refitted.
+* `--rays-in-turn` lets no two passes that trace rays run at the same time.
+  Side by side they share the card's ray units badly: on an M5 Ultra two such
+  passes took 2.4 to 3 times as long as one after the other. The picture is the
+  same. `--no-rays-in-turn` (default) lets them overlap.
 * `--settled-uniforms` builds a second pipeline from each shader in use, on
   worker threads, with the settings that have held still written in as
   constants. The city, light and glass shaders carry hundreds of switches that
@@ -2598,6 +2602,7 @@ online, and crate-level kill switches.
 | Local ray structures (opt-in) | `--local-ray-structures` builds every traced body, grove and moving leaf round its own whole-metre origin and places it with its instance. Rays return the same hits. Streets and buildings stay in world coordinates. `--no-local-ray-structures` builds everything there. |
 | Refitted ray bodies (opt-in) | `--refit-ray-bodies` moves the ray structure of a posed person, grove or moving leaf to its new pose instead of building it again, as long as its slot keeps the same mesh. Each slot is still built in full once every 64 updates. Rays meet the same triangles. `--no-refit-ray-bodies` (default) builds them every frame. |
 | Ordered ray structures | `--order-ray-structures` (default) makes ray passes and structure builds wait for each other. Metal does not order them by itself for bodies reached through the scene's structure. `--no-order-ray-structures` leaves the order open, and then no body is refitted. |
+| Ray passes in turn (opt-in) | `--rays-in-turn` runs the passes that trace rays one after the other instead of side by side, where they slow each other down. The picture stays the same. It needs `--order-ray-structures`. `--no-rays-in-turn` (default) lets them overlap. |
 | Strand core skip (opt-in) | `--strand-core-skip` leaves out the opaque core draw of a measured scalp while every strand is too thin to pass its alpha test. The picture stays the same. `--no-strand-core-skip` (default) always draws it. |
 | Strand stacks (opt-in) | `--strand-stacks` records the measured scalp's fragments, puts each pixel's in draw order and shades them over the whole GPU, then blends with the blend unit's arithmetic. The picture stays the same. It holds about 200 MB; a frame with more fragments than its lists hold uses the ordered draw. `--no-strand-stacks` (default) always blends in order. |
 | Strand records early (opt-in) | `--strand-record-early` records those fragments right after the opaque scene, against a copy of its depth, so the traced passes run beside them. What later draws hide is left out when the records are shaded. The picture stays the same. It needs `--strand-stacks` and a traced G-buffer. `--no-strand-record-early` (default) records them at the end of the frame. |

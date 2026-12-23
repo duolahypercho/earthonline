@@ -9,6 +9,10 @@
 //! every pass a read before its first draw or dispatch with a shader that traces. Metal's own
 //! hazard tracking then orders builds against ray passes, and leaves ray passes free to overlap
 //! each other. A pass that only binds a structure waits for no build.
+//!
+//! Overlapping ray passes are slow, though: on an M5 Ultra two passes of rays through one scene
+//! take 2.4 to 3 times as long side by side as one after the other. With [`trace_in_turn`] every
+//! pass that traces declares a write as well, and no two of them run at a time.
 use super::{
     command::Encoder,
     hazard_log::{self, Access, Recorder},
@@ -24,10 +28,17 @@ use std::sync::{
 };
 
 static OFF: AtomicBool = AtomicBool::new(false);
+static IN_TURN: AtomicBool = AtomicBool::new(false);
 
 /// Without the order (`false`) the passes run as upstream lets them. For measurements.
 pub fn order_acceleration_structures(on: bool) {
     OFF.store(!on, Ordering::Relaxed);
+}
+
+/// Passes that trace run one after the other (`true`), or side by side where they share nothing.
+/// Takes effect for passes encoded from now on, and only while the order is kept.
+pub fn trace_in_turn(on: bool) {
+    IN_TURN.store(on, Ordering::Relaxed);
 }
 
 #[derive(Default, Debug)]
@@ -79,8 +90,15 @@ impl Order {
             Encoder::Fragment(_) => hazard_log::FRAGMENT,
             _ => hazard_log::VERTEX,
         };
-        log.resource(stage, token, Access::Read, "structure order");
-        let use_ = MTLResourceUsage::Read;
+        let (use_, access) = if IN_TURN.load(Ordering::Relaxed) {
+            (
+                MTLResourceUsage::Read | MTLResourceUsage::Write,
+                Access::Write,
+            )
+        } else {
+            (MTLResourceUsage::Read, Access::Read)
+        };
+        log.resource(stage, token, access, "structure order");
         match *encoder {
             Encoder::Compute(e) => e.useResource_usage(token, use_),
             Encoder::Vertex(e) => e.useResource_usage_stages(token, use_, MTLRenderStages::Vertex),

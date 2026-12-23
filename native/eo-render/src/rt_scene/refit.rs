@@ -16,14 +16,21 @@
 //! puts builds and ray passes in order, which Metal does not do by itself for
 //! structures reached through the scene's. Without that order
 //! (`--no-order-ray-structures`) nothing is refitted: rays that enter a
-//! structure during a refit can hang the GPU.
+//! structure during a refit can hang the GPU. With `--rays-in-turn` no two
+//! passes that trace run at a time: side by side they are far slower.
 use std::ops::Deref;
 use std::sync::{Mutex, OnceLock};
 
 use wgpu::{AccelerationStructureFlags as Flags, Blas, BlasTriangleGeometrySizeDescriptor as Size};
 
-pub const SWITCHES: [&str; 4] =
-    ["--refit-ray-bodies", "--no-refit-ray-bodies", "--order-ray-structures", "--no-order-ray-structures"];
+pub const SWITCHES: [&str; 6] = [
+    "--refit-ray-bodies",
+    "--no-refit-ray-bodies",
+    "--order-ray-structures",
+    "--no-order-ray-structures",
+    "--rays-in-turn",
+    "--no-rays-in-turn",
+];
 const FULL_EVERY: u64 = 64;
 
 pub fn accepts(arg: &str) -> bool {
@@ -79,10 +86,27 @@ fn ordered() -> bool {
     crate::lab::toggle_bool("rt_order", *ON.get_or_init(|| order_requested(std::env::args())))
 }
 
+fn turns_requested<S: AsRef<str>>(args: impl Iterator<Item = S>) -> bool {
+    args.fold(false, |on, arg| match arg.as_ref() {
+        "--rays-in-turn" => true,
+        "--no-rays-in-turn" => false,
+        _ => on,
+    })
+}
+
+/// Passes that trace run one after the other. The lab's `rays_in_turn` changes it between frames.
+fn in_turn() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    crate::lab::toggle_bool("rays_in_turn", *ON.get_or_init(|| turns_requested(std::env::args())))
+}
+
 /// Before a frame's first structure build.
 pub(crate) fn begin() {
     #[cfg(target_vendor = "apple")]
-    wgpu_hal::metal::order_acceleration_structures(ordered());
+    {
+        wgpu_hal::metal::order_acceleration_structures(ordered());
+        wgpu_hal::metal::trace_in_turn(in_turn());
+    }
 }
 
 /// Everything that decides a body's triangles: which vertices they join and
@@ -151,7 +175,7 @@ pub(crate) fn refits() -> u64 {
 }
 
 pub fn status() -> serde_json::Value {
-    serde_json::json!({ "requested": on(), "refits": refits(), "ordered": ordered() })
+    serde_json::json!({ "requested": on(), "refits": refits(), "ordered": ordered(), "in_turn": ordered() && in_turn() })
 }
 
 #[cfg(test)]
@@ -170,6 +194,8 @@ mod tests {
         let order = |args: &[&str]| order_requested(args.iter());
         assert!(order(&[]) && !order(&["--no-order-ray-structures"]));
         assert!(order(&["--no-order-ray-structures", "--order-ray-structures"]));
+        let turns = |args: &[&str]| turns_requested(args.iter());
+        assert!(!turns(&[]) && turns(&["--rays-in-turn"]) && !turns(&["--rays-in-turn", "--no-rays-in-turn"]));
     }
 
     const PROBE: &str = r#"

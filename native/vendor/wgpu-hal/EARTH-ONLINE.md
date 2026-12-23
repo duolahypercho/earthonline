@@ -261,6 +261,12 @@ and a pass that only binds a structure waits for no build. It is on by default;
 `order_acceleration_structures(false)` gives the old behaviour for measurements
 (`--no-order-ray-structures`, the lab's `rt_order`).
 
+With `trace_in_turn(true)` (`--rays-in-turn`, the lab's `rays_in_turn`, off by
+default) ray passes declare a write too, so no two of them run at a time. On an
+M5 Ultra two compute passes of rays through a million triangles take 11.8 ms
+side by side and 4.8 ms one after the other (8 rays a thread: 32.3 against
+10.8). Passes that only calculate or read memory lose nothing side by side.
+
 - `src/metal/structure_order.rs`; one call in `enter_acceleration_structure_builder`,
   `order_structures` before each draw and dispatch (`command.rs`), `traces` in
   `PipelineStageInfo` (`device.rs`), one field of `AdapterShared`.

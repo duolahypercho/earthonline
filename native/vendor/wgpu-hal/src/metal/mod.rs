@@ -1256,7 +1256,7 @@ pub use settled::{
     set_settled_uniforms, settle_uniforms_after, settled_uniforms, use_settled_uniforms,
     SettledUniforms,
 };
-pub use structure_order::order_acceleration_structures;
+pub use structure_order::{order_acceleration_structures, trace_in_turn};
 pub use indirect_check::{indirect_check_counts, set_indirect_check, IndirectCounts};
 pub use pipeline_threads::{
     defer_pipelines, defer_pipelines_detached, pipeline_threads, set_pipeline_observer,
