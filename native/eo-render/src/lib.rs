@@ -58,6 +58,7 @@ pub mod surface_ranges; // (SU1) the surface validator: drawn pavement albedos a
 pub mod cc0; // the CC0 scanned sets
 pub mod virtual_texture;
 pub mod city_bins; // (`--city-bins`)
+pub mod city_counts; // (`--city-counts`)
 pub mod glass_runs; // (`--glass-by-material`)
 pub mod city_solid; // (`--city-depth-first`)
 pub mod rest_order; // (`--rest-far-last`)
@@ -1112,6 +1113,8 @@ pub struct Renderer {
     city_solid: Option<city_solid::Pairs>,
     /// (`--city-bins`) the opaque city's faces, and a shader for each material on screen
     city_bins: Option<city_bins::CityBins>,
+    /// (`--city-counts`) the cull's counts by kind, copied out without a wait
+    city_counts: Option<city_counts::Counts>,
     /// (`--glass-by-material`) the see-through city in the order of its table, plain glass with a shader of its own
     glass_runs: Option<glass_runs::GlassRuns>,
     /// (`EO_LIVE_GAME=1`) the class recipe and the installed real-frame reload, if any.
@@ -1477,7 +1480,7 @@ fn make_draw_bg(
 /// cull.wgsl with (clusters, the virtual plan) their parts, the pyramid test, the set's near
 /// rule, the far layer's switch and band and the city's classes.
 pub(crate) fn city_cull_source(clusters: bool, virtual_plan: bool) -> String {
-    format!("{}\n{}{}{}{}", cluster_draw::cull_source(crate::wgsl!("cull.wgsl"), clusters, virtual_plan), occlusion::OCCLUSION_WGSL, landmarks::cull_constants_wgsl(), hlod::cull_constants_wgsl(), CityClasses::cull_wgsl())
+    city_counts::source(format!("{}\n{}{}{}{}", cluster_draw::cull_source(crate::wgsl!("cull.wgsl"), clusters, virtual_plan), occlusion::OCCLUSION_WGSL, landmarks::cull_constants_wgsl(), hlod::cull_constants_wgsl(), CityClasses::cull_wgsl()), city_counts::on())
 }
 
 /// Strip opaque-ground-only `yd_map` (binding 31), `park_margins` (bindings 33-34), and
@@ -1813,7 +1816,7 @@ impl Renderer {
         let draw_buf = buffer("indirect-draws", draw_bytes, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST); // COPY_DST: the count emulation and the bounded lists zero it
         let counter_buf = buffer(
             "draw-counters",
-            (COUNTER_WORDS * 4) as u64,
+            (city_counts::words(city_counts::on()) * 4) as u64,
             wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
         );
         // the count emulation (no MULTI_DRAW_INDIRECT_COUNT): its registry and
@@ -2676,6 +2679,7 @@ impl Renderer {
             kit_textures: [albedo_tex, normal_tex, orm_tex],
             draw_buf,
             counter_buf,
+            city_counts: city_counts::on().then(|| city_counts::Counts::new(d)),
             cluster_draw,
             light_samples: Default::default(),
             cull_params_buf,
@@ -6491,6 +6495,7 @@ impl Renderer {
         }
         self.look.set_post_hdr_override(None);
         if let Some(m) = samples { m.capture(enc, "display", output); }
+        if city_view && let Some(c) = &self.city_counts { c.record(enc, &self.counter_buf); }
         if city_view && let Some(c) = &self.counts {
             let mut bounds = city_bounds;
             if let (Some(b), Some((_, frame))) = (&mut bounds, &glass_runs) {

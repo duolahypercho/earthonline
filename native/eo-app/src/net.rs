@@ -690,6 +690,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             s if eo_render::rest_order::accepts(s) => {} // read by eo-render (rest_order.rs)
             s if eo_render::city_solid::accepts(s) => {} // read by eo-render (city_solid.rs)
             s if eo_render::city_bins::accepts(s) => {} // read by eo-render (city_bins.rs)
+            s if eo_render::city_counts::accepts(s) => {} // read by eo-render (city_counts.rs)
             s if eo_render::glass_runs::accepts(s) => {} // read by eo-render (glass_runs.rs)
             s if eo_render::rt_scene::local::accepts(s) => {} // read by eo-render (rt_scene/local.rs)
             s if eo_render::rt_scene::refit::accepts(s) => {} // read by eo-render (rt_scene/refit.rs)
