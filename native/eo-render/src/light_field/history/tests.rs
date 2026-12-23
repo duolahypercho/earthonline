@@ -136,19 +136,20 @@ fn screen(q: Vec4, dims: Vec2) -> Vec2 {
     Vec2::new(q.x / q.w * 0.5 + 0.5, 0.5 - q.y / q.w * 0.5) * dims
 }
 
-/// history.wgsl `lf_hist_plane_depth`.
-fn plane_depth(prev: Mat4, p: Vec3, n: Vec3, at: Vec2, dims: Vec2) -> f32 {
+/// history.wgsl `lf_hist_plane` and `lf_hist_on_plane`: the offset from `p` and 1/w.
+fn on_plane(prev: Mat4, p: Vec3, n: Vec3, at: Vec2, dims: Vec2) -> (Vec3, f32) {
     let q = prev * p.extend(1.);
-    let t1 = n.cross(if n.x.abs() > 0.5 { Vec3::Y } else { Vec3::X }).normalize();
-    let t2 = n.cross(t1);
-    let q1 = prev * (p + t1 * (0.05 * q.w)).extend(1.);
-    let q2 = prev * (p + t2 * (0.05 * q.w)).extend(1.);
-    let (s, r) = (screen(q, dims), 1. / q.w);
+    let u = n.cross(if n.x.abs() > 0.5 { Vec3::Y } else { Vec3::X }).normalize();
+    let (t1, t2) = (u * (0.05 * q.w), n.cross(u) * (0.05 * q.w));
+    let q1 = prev * (p + t1).extend(1.);
+    let q2 = prev * (p + t2).extend(1.);
+    let s = screen(q, dims);
     let (a, b, d) = (screen(q1, dims) - s, screen(q2, dims) - s, at - s);
+    let r = Vec3::new(1. / q.w, 1. / q1.w, 1. / q2.w);
     let det = a.perp_dot(b);
-    let u = d.perp_dot(b) / det;
-    let v = a.perp_dot(d) / det;
-    1. / (r + u * (1. / q1.w - r) + v * (1. / q2.w - r))
+    let (u, v) = (d.perp_dot(b) / det, a.perp_dot(d) / det);
+    let inv = r.x + u * (r.y - r.x) + v * (r.z - r.x);
+    ((t1 * (u * r.y) + t2 * (v * r.z)) / inv, inv)
 }
 
 /// The receiver a full-resolution pixel position of `cam` sees on the ground, eye-relative.
@@ -185,7 +186,7 @@ fn light_field_link_history_reprojects_receivers_at_city_scale() {
                 // what last frame stored there, and what the plane says it must be
                 let Some(kept) = ground(&before, h * 2. + 0.5, dims) else { continue };
                 let stored = kept.dot(before.forward());
-                let want = plane_depth(prev, p, Vec3::Y, h * 2. + 0.5, dims);
+                let want = 1. / on_plane(prev, p, Vec3::Y, h * 2. + 0.5, dims).1;
                 assert!((stored - want).abs() <= 0.005 * want + 0.002, "{x},{y}: {stored} vs {want}");
                 seen += 1;
             }
@@ -206,6 +207,98 @@ fn light_field_link_history_reprojects_receivers_at_city_scale() {
     assert_eq!(kept.advance(before.view_proj(), before.eye, made.size, 3).0.info[1], 1);
     kept.forget();
     assert_eq!(kept.advance(before.view_proj(), before.eye, made.size, 3).0.info[1], 0);
+}
+
+/// One kept record of the mirror: the traced point (world, in f64, only the test knows it), the
+/// offset and age the shader keeps, and the view depth.
+#[derive(Clone, Copy)]
+struct Record {
+    traced: glam::DVec3,
+    off: Vec2,
+    age: u32,
+    depth: f32,
+}
+
+/// Shares of reused answers, and the farthest a reused answer was traced from its receiver
+/// (full pixels, against the true traced point), for a camera moved by `step` each frame.
+fn chain(step: impl Fn(&mut Camera)) -> (f32, f32) {
+    let (w, h) = (128u32, 72u32);
+    let dims = Vec2::new((2 * w) as f32, (2 * h) as f32);
+    let mut cam = Camera::new(Vec3::new(4850.37, 1.7, -3920.81), 0.73, -0.3, 16. / 9.);
+    // the same pixels a radian as 1080p
+    cam.fov_y_deg = 2. * ((cam.fov_y_deg.to_radians() / 2.).tan() * dims.y / 1080.).atan().to_degrees();
+    let mut kept: Vec<Option<Record>> = Vec::new();
+    let mut made: Option<Made> = None;
+    let (mut reused, mut all, mut worst) = (0u32, 0u32, 0f32);
+    for frame in 0..24u32 {
+        let now = Made { vp: cam.view_proj(), eye: cam.eye, size: [w, h, 2 * w, 2 * h] };
+        let cur = relative(now.vp);
+        let mut next = vec![None; (w * h) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let centre = Vec2::new(x as f32, y as f32) * 2. + 0.5;
+                let Some(p) = ground(&cam, centre, dims) else { continue };
+                if p.length() > 80. { continue; }
+                let mut record = Record { traced: p.as_dvec3() + cam.eye.as_dvec3(), off: Vec2::ZERO, age: 0, depth: p.dot(cam.forward()) };
+                if let Some(before) = made.filter(|_| !due([x, y], frame, 3)) {
+                    let prev = before.reproject(cam.eye);
+                    let here = screen(cur * p.extend(1.), dims);
+                    let first = ((screen(prev * p.extend(1.), dims) - 0.5) * 0.5).floor();
+                    let mut best = 1f32;
+                    for k in 0..4u32 {
+                        let at = first + Vec2::new((k & 1) as f32, (k >> 1) as f32);
+                        if at.cmplt(Vec2::ZERO).any() || at.cmpge(Vec2::new(w as f32, h as f32)).any() { continue; }
+                        let Some(old) = kept[at.y as usize * w as usize + at.x as usize] else { continue };
+                        let c = at * 2. + 0.5;
+                        let inv = on_plane(prev, p, Vec3::Y, c, dims).1;
+                        if old.age >= 7 || !(inv > 0. && (old.depth - 1. / inv).abs() <= 0.005 / inv + 0.002) { continue; }
+                        let traced = on_plane(prev, p, Vec3::Y, c + old.off, dims).0;
+                        let off = screen(cur * (p + traced).extend(1.), dims) - here;
+                        if !(off.length() <= best) { continue; }
+                        best = off.length();
+                        let off = if best < 0.01 { Vec2::ZERO } else { off };
+                        record = Record { traced: old.traced, off, age: old.age + 1, ..record };
+                    }
+                }
+                if record.age > 0 {
+                    let truth = screen(cur * (record.traced - cam.eye.as_dvec3()).as_vec3().extend(1.), dims);
+                    worst = worst.max(truth.distance(screen(cur * p.extend(1.), dims)));
+                }
+                // the shares once the rotation has been round
+                if frame >= 8 {
+                    all += 1;
+                    reused += u32::from(record.age > 0);
+                }
+                next[(y * w + x) as usize] = Some(record);
+            }
+        }
+        kept = next;
+        made = Some(now);
+        step(&mut cam);
+    }
+    (reused as f32 / all as f32, worst)
+}
+
+#[test]
+fn light_field_link_history_never_reuses_an_answer_from_more_than_a_pixel_away() {
+    let turn = |radians: f32| move |c: &mut Camera| c.yaw += radians;
+    let walk = |c: &mut Camera| {
+        let ahead = Vec3::new(c.forward().x, 0., c.forward().z).normalize();
+        c.eye += ahead * 0.036;
+    };
+    let cases: [(&str, Box<dyn Fn(&mut Camera)>); 5] = [
+        ("still", Box::new(|_: &mut Camera| {})),
+        ("turn 0.3 px", Box::new(turn(0.3 / 935.))),
+        ("turn 4 px", Box::new(turn(4. / 935.))),
+        ("turn 37 px", Box::new(turn(37. / 935.))),
+        ("walk 36 mm", Box::new(walk)),
+    ];
+    for (name, step) in cases {
+        let (share, worst) = chain(step);
+        eprintln!("link history, {name}: {share:.3} of records reused, traced at most {worst:.3} px away");
+        assert!(worst <= 1.02, "{name}: {worst}");
+        assert!(share > if name == "still" { 0.85 } else { 0.25 }, "{name}: {share}");
+    }
 }
 
 const SIZE: (u32, u32) = (96, 64);
@@ -481,7 +574,7 @@ fn differing(a: &[u32], b: &[u32]) -> usize {
 
 /// (pixels with a receiver, of them with a kept history, with a blocked link)
 fn census(records: &[u32]) -> (usize, usize, usize) {
-    let live = records.chunks(3).filter(|r| f32::from_bits(r[2]) > 0.);
+    let live = records.chunks(4).filter(|r| f32::from_bits(r[2]) > 0.);
     live.fold((0, 0, 0), |(n, old, blocked), r| {
         let (vis, known) = (r[0] & 0xff_ffff, r[1] & 0xff_ffff);
         (n + 1, old + usize::from(r[1] >> 25 > 0), blocked + usize::from(vis != known))
@@ -547,7 +640,36 @@ fn light_field_link_history_gpu_matches_a_still_scene_and_sees_a_moved_blocker()
     let (_, records) = kept.frame(&plate.tlas, &step, None, 3);
     let (pixels, old, _) = census(&records);
     eprintln!("after a 36 mm step: {old} of {pixels} receivers reused");
-    assert!(old * 10 >= pixels * 6, "{old} of {pixels}");
+    assert!(old * 10 >= pixels * 3, "{old} of {pixels}");
+    // A steady turn: no kept record may name a point more than a pixel from its receiver.
+    let mut pan = cam;
+    let mut kept = Run::new(&ctx, true);
+    for frame in 0..12 {
+        let (_, records) = kept.frame(&plate.tlas, &pan, None, 3);
+        let (pixels, old, _) = census(&records);
+        let far = records.chunks(4).filter(|r| {
+            let [x, y] = [r[3] & 0xffff, r[3] >> 16].map(|h| half(h as u16));
+            x.hypot(y) > 1.002
+        }).count();
+        let moved = records.chunks(4).filter(|r| r[1] >> 25 > 0 && r[3] != 0).count();
+        eprintln!("pan frame {frame}: {old} of {pixels} reused, {moved} of them from beside, {far} too far");
+        assert_eq!(far, 0, "frame {frame}");
+        if frame > 0 {
+            assert!(old * 10 >= pixels * 3 && moved > 0, "frame {frame}: {old} {moved} of {pixels}");
+        }
+        pan.yaw += 0.006;
+    }
+}
+
+/// A half float's value.
+fn half(h: u16) -> f32 {
+    let (sign, e, m) = (h >> 15, (h >> 10) & 31, u32::from(h & 1023));
+    let v = match e {
+        0 => m as f32 * 2f32.powi(-24),
+        31 => f32::INFINITY,
+        _ => (1024 + m) as f32 * 2f32.powi(i32::from(e) - 25),
+    };
+    if sign == 1 { -v } else { v }
 }
 
 /// The real feed in a small city: the occlusion target is the same bytes with the history as
