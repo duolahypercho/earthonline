@@ -91,7 +91,7 @@ RUN_EO = Path(os.environ.get("EO_RUN_EO", str(Path.home() / "Code/earth/eo-criti
 LIT = re.compile(r'"(--[a-z0-9][a-z0-9-]*[a-z0-9])"')
 # Switch helpers: functions that build `--name` / `--no-name` from a bare name. Found by
 # reading the sources (a fn whose body builds "--{..}" or strips "--no-"), plus these.
-HELPERS = ("last_switch_in", "last_switch", "given_switch", "group_switch", "opt_street_switch", "on_unless_off")
+HELPERS = ("last_switch_in", "last_switch", "group_switch", "opt_street_switch", "on_unless_off")
 FN_DEF = re.compile(r"\bfn\s+([a-z_][a-z0-9_]*)\s*[(<]")
 BUILDS_NAME = re.compile(r'format!\(\s*"--(?:no-)?\{|strip_prefix\(\s*"--(?:no-)?"\s*\)')
 # names in code that are another program's arguments (git, run-eo.sh), not eo-app switches
