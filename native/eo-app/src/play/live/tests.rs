@@ -795,10 +795,10 @@ fn plant_scene() -> Scene {
         model,
         height_m,
         crown_m: [1.0, 1.0],
-        half_m: [0.5, 0.5],
         far_picture: false,
         draw_distance_m: 300.,
         soil_m,
+        soil_shape: soil_m.map(|_| eo_render::veg_family::catalog::SoilShape::Round(0.19)),
         tint: [1.0; 3],
     };
     s.catalog.load_plants(&[
@@ -816,7 +816,8 @@ fn the_asset_page_lists_plants_with_their_sizes() {
     assert_eq!(page["total"], 1);
     let d = &page["details"]["plant/street-oak"];
     assert_eq!((&d["height_m"], &d["crown_m"], &d["far_picture"]), (&json!(8.0), &json!([1.0, 1.0]), &json!(false)));
-    assert_eq!(s.catalog.page("planter/", 0)["details"]["planter/glazed-pot"]["soil_m"], 0.5);
+    let pot = &s.catalog.page("planter/", 0)["details"]["planter/glazed-pot"];
+    assert_eq!((&pot["soil_m"], &pot["soil_radius_m"]), (&json!(0.5), &json!(0.19)));
     assert!(s.catalog.page("vehicle/", 0).get("details").is_none());
 }
 
@@ -892,7 +893,8 @@ fn bad_plant_names_and_values_are_refused_with_a_reason() {
     }
     let pot = json!({"asset":"planter/glazed-pot","position":[0,0,0]});
     s.apply("a", &rev, &set("object.pot", pot)).unwrap();
-    for position in [json!([0.6, 0, 0]), json!([0, 1, 0])] {
+    // ([0.15, 0, 0.15] is inside the box around the round soil, not on it)
+    for position in [json!([0.6, 0, 0]), json!([0.15, 0, 0.15]), json!([0, 1, 0])] {
         let v = json!({"asset":"plant/street-oak","on":"pot","position":position});
         assert!(s.apply("a", &s.revision(), &set("object.bad", v)).is_err());
     }

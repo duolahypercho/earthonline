@@ -29,19 +29,40 @@ pub struct PlantModel {
     pub height_m: f32,
     /// Its width along x and along z at scale 1 (m).
     pub crown_m: [f32; 2],
-    /// Its box's half extents in x and z about its origin (m), for what stands on it.
-    pub half_m: [f32; 2],
     /// The camera hands the model to a baked far picture (`--tree-impostors`).
     pub far_picture: bool,
     /// Where it stops being drawn (m from the camera).
     pub draw_distance_m: f32,
     /// A planter's soil top over its origin (m); None for a plant.
     pub soil_m: Option<f32>,
+    /// A planter's soil at scale 1: where a plant's foot can stand; None for a plant.
+    pub soil_shape: Option<SoilShape>,
     /// The linear leaf tint its species is planted with (1: the model's own colour).
     pub tint: [f32; 3],
 }
 
-/// The planters: asset, label, yard item, index into `yard_items::SOIL_TOP_M`.
+/// Where a foot can stand on a planter's soil, about its middle.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SoilShape {
+    /// Within this radius (m).
+    Round(f32),
+    /// Within these half extents along x and z (m).
+    Rect([f32; 2]),
+}
+
+/// The soil of the terracotta pot, the glazed pot, the half barrel and the raised
+/// bed, in `yard_items::SOIL_TOP_M` order, as `yard_items.rs` builds them (a test
+/// holds them to it; that file is in the library's cache key, so it is not edited
+/// for this): each pot's and the barrel's soil disc, and the bed's soil sheet along
+/// x and the inside of its boards along z.
+const SOIL_SHAPE: [SoilShape; 4] = [
+    SoilShape::Round(0.195),
+    SoilShape::Round(0.19),
+    SoilShape::Round(0.3),
+    SoilShape::Rect([2.4 / 2.0 * 0.98, (1.2 - 0.038) / 2.0]),
+];
+
+/// The planters: asset, label, yard item, index into `yard_items::SOIL_TOP_M` and `SOIL_SHAPE`.
 const PLANTERS: [(&str, &str, u32, usize); 4] = [
     ("planter/terracotta-pot", "terracotta pot", yard_items::POT_TERRACOTTA, 0),
     ("planter/glazed-pot", "glazed pot", yard_items::POT_GLAZED, 1),
@@ -85,9 +106,7 @@ fn name_of(model: u32, trees: &[String]) -> (String, [f32; 3]) {
     // a run of one kind's forms, numbered from 1
     let run = |name: &str, base: u32, n: u32| (base..base + n).contains(&model).then(|| format!("{name}-{}", model - base + 1));
     let mut tint = WHITE;
-    let name = if model == eo_props::Model::Tree as u32 {
-        Some("card-tree".to_owned())
-    } else if model == eo_props::Model::Palm as u32 {
+    let name = if model == eo_props::Model::Palm as u32 {
         Some("street-palm".to_owned())
     } else if (TREE_BASE..OH_BASE).contains(&model) {
         trees.get((model - TREE_BASE) as usize).map(|n| slug(n))
@@ -180,8 +199,14 @@ pub fn list(lib: &PropLibrary) -> Vec<PlantModel> {
 fn list_cooked(lib: &Cooked) -> Vec<PlantModel> {
     let mut out: Vec<PlantModel> = vec![];
     let mut seen = std::collections::BTreeSet::new();
-    let mut add = |asset: String, label: String, model: u32, soil_m: Option<f32>, tint: [f32; 3]| {
+    let mut add = |asset: String, label: String, model: u32, soil: Option<(f32, SoilShape)>, tint: [f32; 3]| {
         let Some(m) = lib.models.get(model as usize).filter(|m| m.lod[3] > 0.0) else { return };
+        // The card tree is a unit mesh the city stretches to each species' size, and
+        // without the palm's GLB its slot holds a bare 1 m trunk (one mesh at every
+        // level): neither is a plant of the size its mesh has.
+        if model == eo_props::Model::Tree as u32 || (model == eo_props::Model::Palm as u32 && m.meshes[0] == m.meshes[1]) {
+            return;
+        }
         let Some((lo, hi)) = extent(lib, m) else { return };
         if !(hi[1] > 0.0) {
             return;
@@ -194,10 +219,10 @@ fn list_cooked(lib: &Cooked) -> Vec<PlantModel> {
             model,
             height_m: hi[1],
             crown_m: [hi[0] - lo[0], hi[2] - lo[2]],
-            half_m: [hi[0].abs().max(lo[0].abs()), hi[2].abs().max(lo[2].abs())],
             far_picture: m.cast[2] != 0,
             draw_distance_m: m.lod[3],
-            soil_m,
+            soil_m: soil.map(|s| s.0),
+            soil_shape: soil.map(|s| s.1),
             tint,
         });
     };
@@ -210,7 +235,7 @@ fn list_cooked(lib: &Cooked) -> Vec<PlantModel> {
         add(format!("plant/{name}"), name.replace('-', " "), model, None, tint);
     }
     for (asset, label, item, soil) in PLANTERS {
-        add(asset.to_owned(), label.to_owned(), YARD_ITEM_BASE + item, Some(yard_items::SOIL_TOP_M[soil]), [1.0; 3]);
+        add(asset.to_owned(), label.to_owned(), YARD_ITEM_BASE + item, Some((yard_items::SOIL_TOP_M[soil], SOIL_SHAPE[soil])), [1.0; 3]);
     }
     out.sort_by(|a, b| a.asset.cmp(&b.asset));
     out
@@ -237,9 +262,44 @@ mod tests {
         let got = list_cooked(&Cooked { vertices: &vertices, indices: &[0, 1, 2], meshes: &meshes, models: &models, trees: &trees });
         assert_eq!(got.iter().map(|p| p.asset.as_str()).collect::<Vec<_>>(), ["plant/street-oak", "planter/glazed-pot"]);
         let oak = &got[0];
-        assert_eq!((oak.model, oak.height_m, oak.crown_m, oak.half_m), (TREE_BASE, 8.0, [5.0, 2.5], [3.0, 1.5]));
+        assert_eq!((oak.model, oak.height_m, oak.crown_m, oak.soil_shape), (TREE_BASE, 8.0, [5.0, 2.5], None));
         assert_eq!((oak.far_picture, oak.draw_distance_m, oak.soil_m), (false, 300.0, None));
-        assert_eq!(got[1].soil_m, Some(yard_items::SOIL_TOP_M[1]));
+        assert_eq!((got[1].soil_m, got[1].soil_shape), (Some(yard_items::SOIL_TOP_M[1]), Some(SoilShape::Round(0.19))));
+    }
+
+    #[test]
+    fn the_soil_shapes_are_the_ones_the_planters_are_built_with() {
+        let src = include_str!("../props_lib2/yard_items.rs");
+        for built in [
+            "(0.195, SOIL_TOP_M[0])",
+            "(0.19, SOIL_TOP_M[1])",
+            "disc(b, m.soil, 0.3, 0.38,",
+            "let (w, d, h) = (2.4f32, 1.2f32, 0.36f32);",
+            "(0.0, d / 2.0, w, 0.038)",
+            "[x * 0.98, h - 0.04, z * 0.97]",
+        ] {
+            assert!(src.contains(built), "yard_items.rs no longer builds {built}: update SOIL_SHAPE");
+        }
+    }
+
+    #[test]
+    fn a_unit_sized_stand_in_is_not_listed_as_a_plant_of_that_size() {
+        let vertices = [[-0.5, 0.0, -0.5], [0.5, 1.0, 0.5], [0.0, 1.0, 0.5]].map(vertex);
+        let meshes = [GpuPropMesh { first: 0, count: 3, ..Default::default() }; 3];
+        let drawn = GpuPropModel { meshes: [0, 1, 2, u32::MAX], lod: [10.0, 20.0, 0.0, 300.0], ..Default::default() };
+        let palm = eo_props::Model::Palm as usize;
+        let mut models = vec![GpuPropModel::default(); palm.max(eo_props::Model::Tree as usize) + 1];
+        models[eo_props::Model::Tree as usize] = drawn; // the card tree
+        models[palm] = GpuPropModel { meshes: [0, 0, 0, u32::MAX], ..drawn }; // the trunk proxy
+        let listed = |models: &[GpuPropModel]| {
+            list_cooked(&Cooked { vertices: &vertices, indices: &[0, 1, 2], meshes: &meshes, models, trees: &[] })
+                .into_iter()
+                .map(|p| p.asset)
+                .collect::<Vec<_>>()
+        };
+        assert!(listed(&models).is_empty());
+        models[palm] = drawn; // the installed GLB, with its own far mesh
+        assert_eq!(listed(&models), ["plant/street-palm"]);
     }
 
     #[test]

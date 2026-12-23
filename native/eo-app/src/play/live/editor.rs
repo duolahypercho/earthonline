@@ -2,7 +2,7 @@
 //! indivisible. A stale revision may still change a different field.
 use super::*;
 use crate::props::placed::Placement;
-use eo_render::veg_family::catalog::PlantModel;
+use eo_render::veg_family::catalog::{PlantModel, SoilShape};
 use eo_agents::{CLASS_CREATURE, CLASS_PERSON, CLASS_VEHICLE, GpuAgent, library::Library};
 use serde::Serialize;
 use std::collections::{BTreeMap, VecDeque};
@@ -107,6 +107,11 @@ impl Catalog {
                     "far_picture":p.far_picture,"draw_distance_m":mm(p.draw_distance_m)});
                 if let Some(soil) = p.soil_m {
                     d["soil_m"] = json!(mm(soil));
+                }
+                match p.soil_shape {
+                    Some(SoilShape::Round(r)) => d["soil_radius_m"] = json!(mm(r)),
+                    Some(SoilShape::Rect(half)) => d["soil_half_m"] = json!(half.map(mm)),
+                    None => {}
                 }
                 (p.asset.clone(), d)
             })
@@ -538,12 +543,12 @@ impl Scene {
             };
             let k = holder.size(planter);
             let [x, y, z] = obj.position;
-            ensure!(
-                y == 0. && x.abs() <= planter.half_m[0] * k && z.abs() <= planter.half_m[1] * k,
-                "{key}: on a planter, position is [x, 0, z] from its soil centre, within x {:.3} and z {:.3} m",
-                planter.half_m[0] * k,
-                planter.half_m[1] * k
-            );
+            let (on_soil, bounds) = match planter.soil_shape {
+                Some(SoilShape::Round(r)) => (x.hypot(z) <= r * k, format!("within {:.3} m of it", r * k)),
+                Some(SoilShape::Rect([a, b])) => (x.abs() <= a * k && z.abs() <= b * k, format!("within x {:.3} and z {:.3} m", a * k, b * k)),
+                None => (false, "of a planter with soil".to_owned()),
+            };
+            ensure!(y == 0. && on_soil, "{key}: on a planter, position is [x, 0, z] from its soil centre, {bounds}");
         }
         Ok(())
     }

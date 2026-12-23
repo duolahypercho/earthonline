@@ -30,7 +30,8 @@ measure GPU time. For a live measurement see
 The same object fields place any plant the props library holds, live, outdoors
 or in a room. `earth_assets` with prefix `plant/` or `planter/` lists them with
 `height_m` and `crown_m` (along x and z) measured from the model at scale 1,
-`far_picture`, `draw_distance_m` and, for a planter, `soil_m`.
+`far_picture`, `draw_distance_m` and, for a planter, `soil_m` (the soil's
+height) and its shape, `soil_radius_m` or `soil_half_m` [x, z].
 
 `earth_apply` with `object.<id>`:
 
@@ -46,16 +47,17 @@ or in a room. `earth_assets` with prefix `plant/` or `planter/` lists them with
 | `wind` | boolean | moves unless something solid is over it |
 
 With `on`, the plant's foot is on that planter's soil and `position` is
-`[x,0,z]` metres from the soil's centre, turning with the planter. A planter
+`[x,0,z]` metres from the soil's centre, turning with the planter; the foot
+must be on the soil (at the planter's scale). A planter
 that holds a plant cannot be removed unless the plant moves or goes in the same
 change. A placed plant is a prop instance like the city's own, with the same
 model. It takes no baked far picture: it keeps its mesh to
 `draw_distance_m`. Props are not drawn in the regional planet view. Plants are
 listed once the props have loaded (`earth_status.plants` is then above 0).
 
-No model is a house plant. `plant/garden-boxwood`, `plant/garden-rosemary`,
-`plant/garden-pittosporum` and `plant/sword-fern` are species people keep in
-pots; their models were built as outdoor plants.
+No model in the library is a house plant: all were built as outdoor plants.
+The card tree of `--no-eztree` and the bare trunk that stands in for a missing
+palm GLB are not listed, as neither has a size of its own.
 
 ### Automatic worktree sync
 
