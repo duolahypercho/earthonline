@@ -1,7 +1,7 @@
 regional-plants-v1.json: which plants belong where (eo-props veg_traits / veg_region).
 
 Only facts are recorded (names, shares, counts, heights, widths, leaf lengths, light need,
-persistence, climate class, coordinates); no text or image is copied. Every plant and city
+persistence, native range, climate class, coordinates); no text or image is copied. Every plant and city
 cites its `src` ids, listed under `sources` with URL, licence note and the day read (2026-12-23).
 
 - San Francisco street trees: DataSF Street Tree List (tkzw-k3nq), PDDL 1.0, through
@@ -10,6 +10,10 @@ cites its `src` ids, listed under `sources` with URL, licence note and the day r
 - NC State Extension Gardener Plant Toolbox pages (no open licence).
 - Wikipedia articles and coordinates API, CC BY-SA 4.0.
 
-Limits: a region's plant membership rests on each plant's cited native range, grouped by hand;
-equal weights where no shares were read. A city's climate class stands for the land nearest it
-(a coarse stand-in for a gridded Koeppen-Geiger map).
+Which place gets which list: biome-grid-v1 (its own NOTICE).
+
+Limits: a list's plant membership rests on each plant's cited native range, grouped by hand;
+equal weights where no shares were read. A realm and biome is far larger than one plant's
+range, so a list is a fair stand-in for a place, not its flora. Sizes a source did not give are
+derived from the plants named in meta.typical_from. No evergreen share or leaf-fall months are
+recorded: no source was read for them.
