@@ -68,6 +68,9 @@ fn measured_leaves_keep_the_species_area_and_blade_at_every_level() -> anyhow::R
     let mut report = String::new();
     let mut bytes = [0usize; 2];
     let mut peak = [[0usize; 4]; 2];
+    // each level's least and most held share of the area, with the switch
+    let mut held = [(f32::MAX, 0f32); 5];
+    let mut wrong = Vec::new();
     for (on, measured) in [false, true].into_iter().enumerate() {
         leaf_shapes::set_measured(measured);
         assert_eq!(leaf_shapes::measured(), measured);
@@ -126,7 +129,10 @@ fn measured_leaves_keep_the_species_area_and_blade_at_every_level() -> anyhow::R
             // the close, near and middle crowns and the impostors' source hold the area
             for (l, low) in [(3, 0.75), (0, 0.75), (1, 0.6), (4, 0.7), (2, 0.3)] {
                 let share = area[l] / sp.area;
-                assert!((low..1.3).contains(&share), "{} level {l} holds {share} of the area", g.key);
+                if !(low..1.3).contains(&share) {
+                    wrong.push(format!("{} level {l} holds {share} of the area", g.key));
+                }
+                held[l] = (held[l].0.min(share), held[l].1.max(share));
             }
             // close single leaves are the species' blade: a canvas polygon's mean length
             let m = &levels[3];
@@ -140,13 +146,17 @@ fn measured_leaves_keep_the_species_area_and_blade_at_every_level() -> anyhow::R
                 k += 7;
             }
             let blade = sum / n as f32 * CANVAS_BLADE[sp.group as usize];
-            assert!((0.8..1.15).contains(&(blade / sp.blade)), "{}: {blade} for {}", g.key, sp.blade);
+            if !(0.8..1.15).contains(&(blade / sp.blade)) {
+                wrong.push(format!("{}: close blade {blade} for {}", g.key, sp.blade));
+            }
         }
     }
+    println!("measured-leaves held shares, levels near mid far close bake: {held:.2?}");
     println!("measured-leaves peaks off {:?} on {:?}; geometry bytes off {} on {}", peak[0], peak[1], bytes[0], bytes[1]);
     if let Some(dir) = dump {
         std::fs::write(dir.join("table.tsv"), report)?;
     }
+    assert!(wrong.is_empty(), "{} wrong: {:#?}", wrong.len(), &wrong[..wrong.len().min(20)]);
     Ok(())
 }
 

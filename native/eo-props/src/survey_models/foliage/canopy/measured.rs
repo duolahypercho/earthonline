@@ -108,14 +108,17 @@ const SPRAY_BLADE: [f32; 15] = [0.058, 0.057, 0.044, 0.056, 0.049, 0.049, 0.046,
 const SPRAY_COVER: [f32; 15] = [0.362, 0.354, 0.341, 0.366, 0.372, 0.369, 0.364, 0.353, 0.279, 0.350, 0.346, 0.372, 0.294, 0.282, 0.345];
 /// The close tier's polygons at most (6 triangles each) and its inner cards.
 const CLOSE_POLYGONS: usize = 4500;
-const CLOSE_CARDS: usize = 300;
+const CLOSE_CARDS: usize = 360;
 /// The share of the close crown's shoots, outermost first, that show single leaves.
 const OUTER: f32 = 0.7;
 /// Each distance's triangle cap (survey_models.rs), cards at least and at most,
 /// and a card's longest side.
 const CAP: [usize; 3] = [2500, 420, 80];
-const CARDS: [(usize, usize); 3] = [(96, 258), (40, 56), (10, 14)];
-const CARD_MAX_M: [f32; 3] = [2.2, 2.6, 3.4];
+const CARDS: [(usize, usize); 3] = [(96, 258), (40, 56), (10, 18)];
+const CARD_MAX_M: [f32; 3] = [2.2, 2.8, 3.4];
+/// The longest side of a crown's cards once it uses all it may have (a dense needle crown):
+/// at the far level two thirds of the 6 m crown, so it does not thin with distance.
+const CARD_FULL_M: [f32; 3] = [2.2, 2.8, 4.0];
 /// The close tier's inner cards stay small enough to read as sprays beside
 /// its single leaves. A large-leaved kind's printed blade is then under its own.
 const CLOSE_CARD_M: f32 = 1.2;
@@ -243,15 +246,28 @@ fn twig_to(mesh: &mut EzMesh, root: V, end: V, normal: V, bark: AtlasRect) {
     mesh.indices.extend([first, first + 1, first + 2]);
 }
 
+/// The one-sided area of `indices`' triangles.
+fn surface(positions: &[V], indices: &[u32]) -> f32 {
+    indices
+        .chunks_exact(3)
+        .map(|t| {
+            let [a, b, c] = [0, 1, 2].map(|k| positions[t[k] as usize]);
+            let n = cross(sub(b, a), sub(c, a));
+            0.5 * dot(n, n).sqrt()
+        })
+        .sum()
+}
+
 /// Cards' count and side for `area` square metres of leaf: the species' true
 /// printed blade where the counts allow, else the nearest size that keeps the area.
-fn cards_for(group: u8, blade: f32, area: f32, (low, high): (usize, usize), longest: f32) -> (usize, f32) {
+fn cards_for(group: u8, blade: f32, area: f32, (low, high): (usize, usize), longest: f32, full: f32) -> (usize, f32) {
     let g = group as usize;
     let true_side = blade / SPRAY_BLADE[g];
     let n = (area / (SPRAY_COVER[g] * true_side * true_side)).round() as usize;
     // never so few that a card would pass its longest side
     let fewest = (area / (SPRAY_COVER[g] * longest * longest)).ceil() as usize;
     let n = n.max(fewest).max(low).min(high);
+    let longest = if n == high { full } else { longest };
     (n, (area / (SPRAY_COVER[g] * n.max(1) as f32)).sqrt().min(longest))
 }
 
@@ -317,7 +333,7 @@ pub(in crate::survey_models) fn reduced(
     let room = CAP[level].saturating_sub(mesh.triangles()) / each;
     let (low, high) = CARDS[level];
     let high = high.min(room).min(crown.sprigs.len());
-    let (n, len) = cards_for(sp.group, sp.blade, sp.area, (low, high), CARD_MAX_M[level]);
+    let (n, len) = cards_for(sp.group, sp.blade, sp.area, (low, high), CARD_MAX_M[level], CARD_FULL_M[level]);
     let mut cards = Vec::with_capacity(n);
     for (i, (s, pos)) in crown.sprigs.iter().zip(&tree.leaves).take(n).enumerate() {
         let s = sprig(s, pos, level);
@@ -419,17 +435,29 @@ pub(super) fn close(
         let all = crown.variants.iter().flatten();
         all.clone().map(narrowed).sum::<f32>() / all.count().max(1) as f32
     };
-    // one polygon's leaf: the canvas's cover of its hexagon, or the outline's
-    let o = crown.outline.map(|v| v as f32 / 255.);
-    let hexagon = if shaped {
-        1.375 * CANVAS_COVER[g]
-    } else {
-        0.25 * o[2] + 0.375 * (o[2] + o[5]) + 0.375 * o[5]
-    };
-    let one = hexagon * aspect * length * length * 1.013; // the size spread below
+    // one polygon's leaf: a blade of the mean shape as it is emitted (its fold
+    // and camber count), times what a canvas keeps of it
+    let mut probe = EzMesh::default();
+    blade(
+        &mut probe,
+        [0.; 3],
+        [length, 0., 0.],
+        [0., 0., length * aspect],
+        [0.; 3],
+        if shaped { &[255; 9] } else { &crown.outline },
+        0.,
+        shaped.then(|| {
+            let (cell, _, _, fold) = leaf_shapes::canvas(group, 0);
+            (cell, fold)
+        }),
+        |v| v,
+    );
+    let one = surface(&probe.positions, &probe.indices)
+        * if shaped { CANVAS_COVER[g] } else { 1. }
+        * 1.013; // the size spread below
     let outer = if baking { twigs.len() } else { (twigs.len() as f32 * OUTER) as usize };
     let share = if baking { 1. } else { 0.75 };
-    let count = ((share * sp.area / one).ceil() as usize).clamp(outer, CLOSE_POLYGONS);
+    let count = ((share * sp.area / one).ceil() as usize).clamp(1, CLOSE_POLYGONS);
     // the bake alone may enlarge: a distant view shows the area, not the blade
     let length = if baking {
         length * (sp.area / (count as f32 * one)).max(1.).sqrt()
@@ -486,7 +514,7 @@ pub(super) fn close(
     if !baking && outer < order.len() {
         let inner = sp.area - count as f32 * one;
         if inner > 0. {
-            let (n, len) = cards_for(group, sp.blade, inner, (1, CLOSE_CARDS), CLOSE_CARD_M);
+            let (n, len) = cards_for(group, sp.blade, inner, (1, CLOSE_CARDS), CLOSE_CARD_M, CLOSE_CARD_M);
             let rest = &order[outer..];
             for k in 0..n {
                 let i = rest[k % rest.len()];
