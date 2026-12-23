@@ -316,6 +316,25 @@ impl Area {
     }
 }
 
+/// The height kept clear over bare ground (m): 80 inches, the least headroom over a walk
+/// (2010 ADA Standards for Accessible Design, 307.4).
+const HEADROOM_M: f64 = 2.032;
+
+impl Area {
+    /// Whether a plant with its foot in this planting's outline meets the planting, whose
+    /// surface is at `y`: it reaches up to the surface, and its foot is no higher than what
+    /// grows there (over bare ground, than the headroom).
+    fn meets(&self, p: &GroundPlant, y: f64) -> bool {
+        let tall = match self.spec.height_m {
+            _ if self.spec.bare => HEADROOM_M,
+            Some(h) => f64::from(h[1]),
+            None => self.sown.iter().map(|s| f64::from(table()[s.0].height_m[1])).fold(0.0, f64::max),
+        };
+        let top = p.pos[1] + f64::from(table()[p.species as usize].height_m[1] * p.scale[1]);
+        top >= y && p.pos[1] <= y + tall
+    }
+}
+
 impl Store {
     fn set(&mut self, source: &str, plantings: Vec<Planting>) -> Result<()> {
         let mut seen = std::collections::BTreeSet::new();
@@ -351,9 +370,10 @@ impl Store {
         if areas.is_empty() {
             return;
         }
+        // (the street's plants stand on the ground, as a planting with no level does)
         out.retain(|p| {
             let [x, _, z] = p.pos;
-            !areas.iter().any(|a| a.touches(x, z, if a.spec.bare { reach(p) } else { 0.0 }))
+            !areas.iter().any(|a| a.touches(x, z, if a.spec.bare { reach(p) } else { 0.0 }) && a.spec.level_m.is_none_or(|y| a.meets(p, y)))
         });
         for a in &areas {
             a.feet(cell, &mut |id, x, z, line| {
@@ -370,13 +390,17 @@ impl Store {
                     seed: d.seed,
                 };
                 let r = reach(&p);
-                if areas.iter().any(|b| b.spec.bare && b.touches(x, z, r)) {
-                    return;
-                }
                 match a.spec.level_m {
                     Some(y) => p.pos[1] = y,
                     None if openings.iter().any(|o| o.touches(x, z, r)) => return,
                     None => (p.pos[1], p.grad) = ground(x, z, line),
+                }
+                let over = |b: &Area| match (a.spec.level_m, b.spec.level_m) {
+                    (None, None) => true,
+                    (_, level) => b.meets(&p, level.unwrap_or_else(|| ground(x, z, None).0)),
+                };
+                if areas.iter().any(|b| b.spec.bare && b.touches(x, z, r) && over(b)) {
+                    return;
                 }
                 out.push(p);
             });
@@ -537,6 +561,30 @@ mod tests {
             let gap = (2.0 - p.pos[0]).max(p.pos[0] - 3.0);
             assert!(gap >= reach(p), "a plant {gap:.2} m from the path reaches {:.2} m", reach(p));
             assert_eq!((p.pos[1], p.grad), (2.0, [0.1, 0.0]), "on the drawn ground");
+        }
+    }
+
+    /// A bed on a roof leaves the street under it alone, and a bed on the roof's own level or
+    /// just over the ground takes the place of what stands in it.
+    #[test]
+    fn planted_areas_at_a_level_leave_the_plants_of_other_storeys() {
+        let weed = |y: f64| GroundPlant { species: index("dandelion").unwrap() as u16, site: Site::Crack, pos: [2.0, y, 2.0], yaw: 0.0, scale: [1.0; 3], lean: 0.0, tint: [1.0; 3], grad: [0.0; 2], seed: 1 };
+        let left = |p: Planting, y: f64| {
+            let mut store = Store::default();
+            store.set("roof", vec![p]).unwrap();
+            let mut out = vec![weed(y)];
+            store.plant(&flat, &[], CELL, &mut out);
+            out.iter().any(|p| p.site == Site::Crack)
+        };
+        let bed = |level: Option<f64>| Planting { level_m: level, ..square("bed", 5.0, "poa", 0.3) };
+        assert!(left(bed(Some(9.0)), 2.0), "the street under a roof bed");
+        assert!(left(bed(Some(2.0)), 9.0), "a deck over a bed");
+        assert!(!left(bed(Some(2.02)), 2.0) && !left(bed(None), 2.0), "the ground it stands on");
+        let path = |level: Option<f64>| Planting { bare: true, plants: vec![], cover: 0.0, ..bed(level) };
+        assert!(left(path(Some(9.0)), 2.0) && !left(path(Some(2.0)), 2.0));
+        // a path on the ground clears the ground's bed and not the roof's
+        for (level, kept) in [(None, false), (Some(2.1), false), (Some(9.0), true)] {
+            assert_eq!(!planted(vec![bed(level), Planting { id: "path".into(), ..path(None) }], CELL).is_empty(), kept, "{level:?}");
         }
     }
 
