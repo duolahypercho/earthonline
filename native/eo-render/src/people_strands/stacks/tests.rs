@@ -209,20 +209,28 @@ fn stacked_scalp_is_the_ordered_draw_byte_for_byte() {
         let old = picture(&rig, &under, plane, &ordered);
         let (again, _) = difference(&old, &picture(&rig, &under, plane, &ordered));
         assert_eq!(again, 0, "the ordered draw does not repeat");
-        let new = picture(&rig, &under, plane, &|enc, color, depth| stacked(&roomy, enc, color, depth));
-        let [blended, found, triangles] = totals(&rig, &roomy);
         let (drawn, _) = difference(&old, &under);
-        let (pixels, step) = difference(&old, &new);
-        assert!(drawn > 1000 && blended == found, "{distance} m: {drawn} pixels drawn, {blended} of {found} fragments blended");
-        eprintln!(
-            "{distance} m: {found} fragments on {drawn} pixels from {triangles} triangles; {pixels} pixels differ, by {step} at most; \
-             ordered {:.2} ms, stacks {:.2} ms",
-            least_ms(&rig, &ordered),
-            least_ms(&rig, &|enc, color, depth| stacked(&roomy, enc, color, depth)),
-        );
-        if pixels > 0 {
-            wrong.push((distance, pixels, step));
+        eprintln!("{distance} m: {drawn} pixels drawn; ordered {:.2} ms", least_ms(&rig, &ordered));
+        // In one layer, then (`--strand-spread`) as the head asks for, in two and in eight.
+        let mut seen = vec![];
+        for asked in [0, 1, 2, 8] {
+            ASKED.set(Some(asked));
+            let new = picture(&rig, &under, plane, &|enc, color, depth| stacked(&roomy, enc, color, depth));
+            let [blended, found, triangles] = totals(&rig, &roomy);
+            let (pixels, step) = difference(&old, &new);
+            assert!(drawn > 1000 && blended == found, "{distance} m: {drawn} pixels drawn, {blended} of {found} fragments blended");
+            eprintln!(
+                "  spread {asked}: {found} fragments from {triangles} triangles in {} layers; {pixels} pixels differ, by {step} at most; {:.2} ms",
+                spread_layers(&rig, &roomy),
+                least_ms(&rig, &|enc, color, depth| stacked(&roomy, enc, color, depth)),
+            );
+            seen.push((found, triangles));
+            if pixels > 0 {
+                wrong.push((distance, pixels, step));
+            }
         }
+        let found = seen[0].0;
+        assert!(seen.iter().all(|s| *s == seen[0]), "{distance} m: {seen:?}");
 
         // Lists too short: the GPU falls back to the ordered draw by itself.
         let fallback = picture(&rig, &under, plane, &|enc, color, depth| stacked(&cramped, enc, color, depth));
@@ -233,7 +241,9 @@ fn stacked_scalp_is_the_ordered_draw_byte_for_byte() {
         // (`--strand-record-early`) Recorded against an empty depth, then against one that a
         // later draw brings nearer in half the picture. The next distance finds the last record
         // still there and must not use it.
-        for (first, then, width) in [(0.0, plane, SIZE.0), (near / (distance + 0.05), near / (distance - 0.03), SIZE.0 / 2)] {
+        let half = (near / (distance + 0.05), near / (distance - 0.03), SIZE.0 / 2);
+        for (asked, (first, then, width)) in [(0, (0.0, plane, SIZE.0)), (0, half), (8, half)] {
+            ASKED.set(Some(asked));
             let later = later(&rig, then, width);
             let record = |stacks: &Stacks, enc: &mut wgpu::CommandEncoder, depth: &wgpu::TextureView| {
                 rig.strands.record_stacks_with(stacks, enc, &rig.frame, &rig.look, depth);
@@ -266,6 +276,139 @@ fn stacked_scalp_is_the_ordered_draw_byte_for_byte() {
     }
     assert!(wrong.is_empty(), "(distance, pixels, largest step): {wrong:?}");
     eprintln!("head at {HEAD}, {} MB of buffers", roomy.bytes() >> 20);
+}
+
+/// Layers the last record used, 1 without `--strand-spread`.
+fn spread_layers(rig: &Rig, stacks: &Stacks) -> u32 {
+    let d = &rig.ctx.device;
+    let out = stage(d, 4);
+    let mut enc = d.create_command_encoder(&Default::default());
+    enc.copy_buffer_to_buffer(&stacks.draw, 20, &out, 0, 4);
+    rig.ctx.queue.submit([enc.finish()]);
+    bytemuck::pod_read_unaligned::<u32>(&read_mapped(&rig.ctx, &out).unwrap()).max(1)
+}
+
+/// What steps 1 to 3 take on an idle GPU, by distance and layers. Nothing is asserted.
+#[test]
+#[ignore = "prints times; needs a quiet machine"]
+fn spread_record_times() {
+    let Some(rig) = Rig::new() else { return };
+    rig.strands.upload_grooms(&rig.ctx.device, &rig.ctx.queue, &[scalp(CURVES)]);
+    let roomy = stacks(&rig, LIST);
+    let near = crate::camera::GAME_NEAR_M;
+    let under = noise();
+    eprintln!("metres   side px  fragments     none        2        4        8 layers, ms");
+    // Farther heads are not drawn this way.
+    for distance in [0.7f32, 1.0, 1.4, 2.0, 2.5, 3.0, 3.5] {
+        rig.prepare_near(distance, near);
+        let mut enc = rig.ctx.device.create_command_encoder(&Default::default());
+        rig.strands.encode_sim_and_dom(&mut enc);
+        rig.ctx.queue.submit([enc.finish()]);
+        let record = |enc: &mut wgpu::CommandEncoder, _: &wgpu::TextureView, depth: &wgpu::TextureView| {
+            rig.strands.record_stacks_with(&roomy, enc, &rig.frame, &rig.look, depth);
+        };
+        // The plane through the head's middle, for all rounds.
+        picture(&rig, &under, near / distance, &|_, _, _| {});
+        let mut least = [f64::INFINITY; 4];
+        for _ in 0..4 {
+            for (asked, least) in [0, 2, 4, 8].into_iter().zip(&mut least) {
+                ASKED.set(Some(asked));
+                *least = least.min(least_ms(&rig, &record));
+            }
+        }
+        let out = stage(&rig.ctx.device, 16);
+        let mut enc = rig.ctx.device.create_command_encoder(&Default::default());
+        enc.copy_buffer_to_buffer(&roomy.draw, 32, &out, 0, 16);
+        rig.ctx.queue.submit([enc.finish()]);
+        let at: Vec<u32> = bytemuck::pod_collect_to_vec(&read_mapped(&rig.ctx, &out).unwrap());
+        let side = (at[0] + at[2] - SIZE.0).max(at[1] + at[3] - SIZE.1);
+        let [_, found, _] = totals(&rig, &roomy);
+        eprintln!("{distance:6.1} {side:9} {found:10} {:8.2} {:8.2} {:8.2} {:8.2}", least[0], least[1], least[2], least[3]);
+    }
+}
+
+/// A vertex function's location 15 is the layer of its triangle (wgpu-hal `layer_output.rs`).
+#[test]
+fn layer_output_draws_each_quad_into_its_own_layer() {
+    assert_eq!(LAYER_MARK, wgpu_hal::metal::LAYER_OUTPUT_LABEL_MARK);
+    const LAYERS: u32 = 8;
+    const SIDE: u32 = 256;
+    const WGSL: &str = "
+struct Out { @builtin(position) at: vec4<f32>, @location(0) @interpolate(flat) value: f32, @location(15) @interpolate(flat) layer: u32 }
+@vertex fn vs(@builtin(vertex_index) i: u32, @builtin(instance_index) quad: u32) -> Out {
+    let at = vec4<f32>(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0);
+    return Out(at, f32(quad + 1u) / 255.0, 7u - quad);
+}
+@fragment fn fs(@location(0) @interpolate(flat) value: f32) -> @location(0) vec4<f32> { return vec4<f32>(value); }";
+    let opt = GpuOptions::default();
+    let ctx = match GpuContext::new(GpuContext::create_instance(&opt), None, opt) {
+        Ok(ctx) => ctx,
+        Err(e) if e.to_string().contains("no GPU adapter") => {
+            eprintln!("SKIP layer output GPU test: {e}");
+            return;
+        }
+        Err(e) => panic!("GPU context: {e}"),
+    };
+    let d = &ctx.device;
+    assert_eq!(layers(d, (1920, 1080), 1), (LAYERS, REACH));
+    assert_eq!(layers(d, (3840, 2160), 1), (4, REACH));
+    assert_eq!(layers(d, (1920, 1080), 0), (0, 0));
+    let target = d.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d { width: SIDE, height: SIDE, depth_or_array_layers: LAYERS },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R8Unorm,
+        usage: T::RENDER_ATTACHMENT | T::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = target.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
+    let mut wanted: Vec<u8> = (0..LAYERS as u8).map(|layer| LAYERS as u8 - layer).collect();
+    for label in [LAYER_MARK, "no mark"] {
+        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(WGSL.into()) });
+        let pipe = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: None,
+            layout: None,
+            vertex: wgpu::VertexState { module: &module, entry_point: None, compilation_options: Default::default(), buffers: &[] },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: None,
+                compilation_options: Default::default(),
+                targets: &[Some(target.format().into())],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let mut enc = d.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&pipe);
+            pass.draw(0..3, 0..LAYERS);
+        }
+        let area = (SIDE * SIDE) as usize;
+        let out = stage(d, (area * LAYERS as usize) as u64);
+        let row = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(SIDE), rows_per_image: Some(SIDE) };
+        enc.copy_texture_to_buffer(target.as_image_copy(), wgpu::TexelCopyBufferInfo { buffer: &out, layout: row }, target.size());
+        ctx.queue.submit([enc.finish()]);
+        let bytes = read_mapped(&ctx, &out).unwrap();
+        for (layer, (bytes, value)) in bytes.chunks_exact(area).zip(&wanted).enumerate() {
+            assert!(bytes.iter().all(|b| b == value), "{label}: layer {layer} holds {} where {value} belongs", bytes[0]);
+        }
+        // Without the mark all go into the first layer, the last one on top.
+        wanted = vec![LAYERS as u8, 0, 0, 0, 0, 0, 0, 0];
+    }
 }
 
 /// `over` is what the blend unit writes, for any source and target.
@@ -401,7 +544,7 @@ fn stack_shaders_validate_and_the_switch_is_registered() {
             .validate(&module)
             .unwrap();
     }
-    assert!(SWITCHES.iter().chain(&EARLY_SWITCHES).all(|s| accepts(s)));
+    assert!(SWITCHES.iter().chain(&EARLY_SWITCHES).chain(&SPREAD_SWITCHES).all(|s| accepts(s)));
     // Every texel of the shaded records is in the texture, and the argument blocks do not overlap.
     assert_eq!(rows(LIST) * WIDTH, LISTS * LIST);
     assert!(PLACE + 3 <= RANK && RANK + 3 <= TEXELS && TEXELS + 4 <= BLEND && BLEND + 3 <= ORDERED && ORDERED + 4 <= TOTAL && FOUND < ARGS);

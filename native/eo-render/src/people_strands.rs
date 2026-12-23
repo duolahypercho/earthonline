@@ -27,7 +27,7 @@ use std::sync::Mutex;
 
 mod order;
 mod stacks;
-pub use stacks::{EARLY_SWITCHES as RECORD_EARLY_SWITCHES, SWITCHES as STACKS_SWITCHES};
+pub use stacks::{EARLY_SWITCHES as RECORD_EARLY_SWITCHES, SPREAD_SWITCHES, SWITCHES as STACKS_SWITCHES};
 
 pub const STRAND_MAX_JOBS: usize = 256;
 pub const STRAND_SIM_VERT_CAP: u32 = 1_835_008; // ~183k live strands @ 10 verts (84 MiB live+prev only when ON; +0 B on medium)
@@ -50,7 +50,7 @@ pub const CORE_SKIP_SWITCHES: [&str; 2] = ["--strand-core-skip", "--no-strand-co
 
 /// Whether `arg` is one of this module's switches, for eo-app's command line.
 pub fn accepts(arg: &str) -> bool {
-    [CORE_SKIP_SWITCHES, STACKS_SWITCHES, RECORD_EARLY_SWITCHES].as_flattened().contains(&arg)
+    [CORE_SKIP_SWITCHES, STACKS_SWITCHES, RECORD_EARLY_SWITCHES, SPREAD_SWITCHES].as_flattened().contains(&arg)
 }
 
 /// Whether the scalp may copy the scene's depth (`--strand-stacks`).

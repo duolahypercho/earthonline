@@ -582,6 +582,8 @@ impl GpuContext {
         if adapter_features.contains(wgpu::Features::CLIP_DISTANCES) {
             wanted |= wgpu::Features::CLIP_DISTANCES;
         }
+        // (`--strand-spread`) wgpu lets a pass draw into several layers only with it.
+        wanted |= adapter_features & wgpu::Features::MULTIVIEW;
         // (`--car-wear`, car_wear.rs) a car's baked masks are found per triangle corner: the
         // triangle's index in its draw and the fragment's barycentrics. Without both the
         // switch stays off and the cars draw as before.

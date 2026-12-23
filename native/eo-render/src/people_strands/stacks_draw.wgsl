@@ -18,8 +18,19 @@ struct StrandRecord {
     depth: f32,
 };
 
-// x, y = target size, z = sections drawn, w = records one list holds.
-@group(3) @binding(0) var<uniform> sk_size: vec4<u32>;
+struct StackSize {
+    // The target's.
+    x: u32,
+    y: u32,
+    // Sections drawn, and records one list holds.
+    sections: u32,
+    list: u32,
+    // (`--strand-spread`) Layers of the record pass, and the longest side of a head in pixels
+    // that still uses them all.
+    layers: u32,
+    reach: u32,
+};
+@group(3) @binding(0) var<uniform> sk_size: StackSize;
 @group(3) @binding(1) var<storage, read> sk_stream: array<u32>;
 @group(3) @binding(2) var<storage, read_write> sk_found: array<u32>;
 @group(3) @binding(3) var<storage, read_write> sk_draw: array<atomic<u32>>;
@@ -35,6 +46,8 @@ struct StrandRecord {
 // (`--strand-record-early`) The depth the records were tested against, and their tags again.
 @group(3) @binding(13) var sk_then: texture_depth_2d;
 @group(3) @binding(14) var<storage, read> sk_at: array<vec2<u32>>;
+// (`--strand-spread`) `sk_draw` for the vertices.
+@group(3) @binding(15) var<storage, read> sk_spread: array<u32>;
 
 // ---- 1. Triangles that may own a fragment.
 // A pixel centre this far outside a triangle still counts as inside: the raster snaps
@@ -46,6 +59,16 @@ const SK_NEARER: f32 = 1.0001;
 var<workgroup> sk_masks: array<u32, 64>;
 var<workgroup> sk_first: u32;
 
+// Pixels that the kept triangles may cover.
+var<private> sk_low: vec2<f32> = vec2<f32>(65536.0);
+var<private> sk_high: vec2<f32> = vec2<f32>(-1.0);
+
+fn sk_keep(first: vec2<f32>, last: vec2<f32>) -> bool {
+    sk_low = min(sk_low, first);
+    sk_high = max(sk_high, last);
+    return true;
+}
+
 fn sk_outside(a: vec2<f32>, b: vec2<f32>, turn: f32, at: vec2<f32>) -> bool {
     let edge = b - a;
     let to = at - a;
@@ -56,11 +79,11 @@ fn sk_outside(a: vec2<f32>, b: vec2<f32>, turn: f32, at: vec2<f32>) -> bool {
 
 fn sk_may_cover(a: vec4<f32>, b: vec4<f32>, c: vec4<f32>) -> bool {
     let depth = vec3<f32>(a.z / a.w, b.z / b.w, c.z / c.w);
+    let size = vec2<f32>(f32(sk_size.x), f32(sk_size.y));
     // The raster clips what crosses the near plane.
     if (!(min(a.w, min(b.w, c.w)) > 0.0) || !(max(depth.x, max(depth.y, depth.z)) < 0.999)) {
-        return true;
+        return sk_keep(vec2<f32>(0.0), size - 1.0);
     }
-    let size = vec2<f32>(sk_size.xy);
     let p = (a.xy / a.w * vec2<f32>(0.5, -0.5) + 0.5) * size;
     let q = (b.xy / b.w * vec2<f32>(0.5, -0.5) + 0.5) * size;
     let r = (c.xy / c.w * vec2<f32>(0.5, -0.5) + 0.5) * size;
@@ -71,7 +94,7 @@ fn sk_may_cover(a: vec4<f32>, b: vec4<f32>, c: vec4<f32>) -> bool {
     }
     // Close shafts are long; testing them pixel by pixel would not pay.
     if (any(last - first > vec2<f32>(7.0))) {
-        return true;
+        return sk_keep(first, last);
     }
     let area = (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
     let turn = select(-1.0, 1.0, area > 0.0);
@@ -84,7 +107,7 @@ fn sk_may_cover(a: vec4<f32>, b: vec4<f32>, c: vec4<f32>) -> bool {
                 continue;
             }
             if (nearest >= textureLoad(sk_depth, vec2<i32>(i32(x), i32(y)), 0)) {
-                return true;
+                return sk_keep(first, last);
             }
         }
     }
@@ -93,13 +116,17 @@ fn sk_may_cover(a: vec4<f32>, b: vec4<f32>, c: vec4<f32>) -> bool {
 
 @compute @workgroup_size(64)
 fn strand_stack_cull_cs(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    sk_cull(id.x, lane);
+}
+
+fn sk_cull(at_section: u32, lane: u32) {
     var mask = 0u;
-    if (id.x == 0u) {
+    if (at_section == 0u) {
         // One instance; the vertices are counted below.
         atomicStore(&sk_draw[1], 1u);
     }
-    if (id.x < sk_size.z) {
-        let word = sk_stream[id.x];
+    if (at_section < sk_size.sections) {
+        let word = sk_stream[at_section];
         let job = word >> 24u;
         let part = word & 3u;
         let first = ((word & 0xffffffu) >> 2u) * 15u + part * 4u;
@@ -131,9 +158,55 @@ fn strand_stack_cull_cs(@builtin(global_invocation_id) id: vec3<u32>, @builtin(l
     workgroupBarrier();
     var at = sk_first + before;
     for (var left = mask; left != 0u; left &= left - 1u) {
-        sk_found[at] = id.x * 8u + firstTrailingBit(left);
+        sk_found[at] = at_section * 8u + firstTrailingBit(left);
         at++;
     }
+}
+
+// (`--strand-spread`) A head is small on the screen and holds a million fragments: few tiles, so
+// few GPU cores, record them all. Here the same triangles are drawn in turn into the layers of
+// one target, so there are as many tiles more. Each layer tests against its own copy of the
+// scene's depth, filled over the kept triangles' pixels first. The list's order is no matter.
+//
+// Words of `sk_draw`: 0 to 3 draw the records, 4 to 7 fill the depth (one instance a layer),
+// 8 to 11 hold the pixels to fill, counted from the target's right and lower edge and from its
+// left and upper one, so that zero is none.
+var<workgroup> sk_lows: array<vec2<f32>, 64>;
+var<workgroup> sk_highs: array<vec2<f32>, 64>;
+
+@compute @workgroup_size(64)
+fn strand_spread_cull_cs(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    sk_cull(id.x, lane);
+    sk_lows[lane] = sk_low;
+    sk_highs[lane] = sk_high;
+    workgroupBarrier();
+    if (lane != 0u) {
+        return;
+    }
+    var low = sk_lows[0];
+    var high = sk_highs[0];
+    for (var i = 1u; i < 64u; i++) {
+        low = min(low, sk_lows[i]);
+        high = max(high, sk_highs[i]);
+    }
+    if (high.x >= low.x) {
+        atomicMax(&sk_draw[8], sk_size.x - u32(low.x));
+        atomicMax(&sk_draw[9], sk_size.y - u32(low.y));
+        atomicMax(&sk_draw[10], u32(high.x) + 1u);
+        atomicMax(&sk_draw[11], u32(high.y) + 1u);
+    }
+}
+
+@compute @workgroup_size(1)
+fn strand_spread_plan_cs() {
+    if (atomicLoad(&sk_draw[0]) == 0u) {
+        return;
+    }
+    let wide = atomicLoad(&sk_draw[8]) + atomicLoad(&sk_draw[10]) - sk_size.x;
+    let high = atomicLoad(&sk_draw[9]) + atomicLoad(&sk_draw[11]) - sk_size.y;
+    // A head that covers many tiles gains nothing from more of them.
+    atomicStore(&sk_draw[4], 6u);
+    atomicStore(&sk_draw[5], select(1u, sk_size.layers, max(wide, high) <= sk_size.reach));
 }
 
 // ---- 2. Their fragments, recorded.
@@ -149,6 +222,10 @@ struct StackVertOut {
 
 @vertex
 fn strand_stack_vs(@builtin(vertex_index) vi: u32) -> StackVertOut {
+    return sk_vertex(vi);
+}
+
+fn sk_vertex(vi: u32) -> StackVertOut {
     let place = sk_kept[vi / 3u];
     let word = sk_stream[place >> 3u];
     let first = ((word & 0xffffffu) >> 2u) * 15u + (word & 3u) * 4u;
@@ -161,6 +238,45 @@ fn strand_stack_vs(@builtin(vertex_index) vi: u32) -> StackVertOut {
     out.smeta = v.smeta;
     out.place = place;
     return out;
+}
+
+struct SpreadVertOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) world_t: vec4<f32>,
+    @location(1) tan_edge: vec4<f32>,
+    @location(2) color_cov: vec4<f32>,
+    @location(3) @interpolate(flat) smeta: vec4<u32>,
+    @location(4) @interpolate(flat) place: u32,
+    // The Metal backend takes it for the layer (`[layer-at-15]`).
+    @location(15) @interpolate(flat) layer: u32,
+};
+
+@vertex
+fn strand_spread_vs(@builtin(vertex_index) vi: u32) -> SpreadVertOut {
+    let v = sk_vertex(vi);
+    return SpreadVertOut(v.clip, v.world_t, v.tan_edge, v.color_cov, v.smeta, v.place, (vi / 3u) % sk_spread[5]);
+}
+
+struct FillVertOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(15) @interpolate(flat) layer: u32,
+};
+
+@vertex
+fn strand_fill_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) layer: u32) -> FillVertOut {
+    let right = vi == 1u || vi == 4u || vi == 5u;
+    let below = vi == 2u || vi == 3u || vi == 5u;
+    let size = vec2<f32>(f32(sk_size.x), f32(sk_size.y));
+    // A pixel more on each side than the kept triangles reach.
+    let low = size - vec2<f32>(f32(sk_spread[8]), f32(sk_spread[9])) - 1.0;
+    let high = vec2<f32>(f32(sk_spread[10]), f32(sk_spread[11])) + 1.0;
+    let at = select(low, high, vec2<bool>(right, below)) / size;
+    return FillVertOut(vec4<f32>(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0, 0.0, 1.0), layer);
+}
+
+@fragment
+fn strand_fill_fs(@builtin(position) at: vec4<f32>) -> @builtin(frag_depth) f32 {
+    return textureLoad(sk_depth, vec2<i32>(at.xy), 0);
 }
 
 @fragment
@@ -176,12 +292,12 @@ fn strand_stack_fs(in: StackVertOut) {
     let at = vec2<u32>(in.clip.xy);
     let list = (at.x & 7u) | ((at.y & 7u) << 3u);
     let n = atomicAdd(&sk_counts[list * SK_COUNTER_STRIDE], 1u);
-    if (n >= sk_size.w) {
+    if (n >= sk_size.list) {
         return;
     }
     let pixel = at.y * sk_size.x + at.x;
     atomicAdd(&sk_pixels[pixel], 1u);
-    let i = list * sk_size.w + n;
+    let i = list * sk_size.list + n;
     sk_tags[i] = vec2<u32>(pixel, in.place);
     sk_records[i] = StrandRecord(in.world_t.xyz, alpha, in.tan_edge.xyz, in.smeta.z, in.color_cov.rgb, in.clip.z);
 }

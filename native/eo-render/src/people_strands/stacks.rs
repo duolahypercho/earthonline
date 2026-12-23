@@ -17,6 +17,11 @@
 //! a few tiles while most of the GPU waits. With this switch steps 1 to 3 run right after the
 //! opaque scene, against a copy of its depth, so the traced passes run beside them. Draws after
 //! that only bring the depth nearer: step 4 leaves out what they hid. The picture stays the same.
+//!
+//! (`--strand-spread` / `--no-strand-spread`, off) Step 2 draws the triangles in turn into the
+//! layers of one target. A small head then covers that many times as many tiles, and more of the
+//! GPU records it at once. Every fragment and its record are the same, only their order in the
+//! lists is not, and step 3 sorts them anyway.
 use super::order::{MAX_SECTIONS, Order};
 use crate::look::LookGpu;
 use std::sync::{Mutex, OnceLock};
@@ -43,6 +48,46 @@ pub(super) fn early_wanted() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     let on = *ON.get_or_init(|| std::env::args().filter(|a| EARLY_SWITCHES.contains(&a.as_str())).last().is_some_and(|a| a == EARLY_SWITCHES[0]));
     wanted() && crate::lab::toggle_bool("strand_record_early", on)
+}
+
+pub const SPREAD_SWITCHES: [&str; 2] = ["--strand-spread", "--no-strand-spread"];
+
+/// Layers asked for: 0 none, 1 as many as suit the target and the head, more are used whatever
+/// the head. The lab's `strand_spread` picks while it is set.
+pub(super) fn spread_wanted() -> u32 {
+    static ON: OnceLock<bool> = OnceLock::new();
+    #[cfg(test)]
+    if let Some(asked) = ASKED.get() {
+        return asked;
+    }
+    let on = *ON.get_or_init(|| std::env::args().filter(|a| SPREAD_SWITCHES.contains(&a.as_str())).last().is_some_and(|a| a == SPREAD_SWITCHES[0]));
+    crate::lab::toggle_u32("strand_spread", on.into())
+}
+
+#[cfg(test)]
+thread_local! {
+    static ASKED: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+/// wgpu-hal's `metal::LAYER_OUTPUT_LABEL_MARK` (a test holds them equal): location 15 of a vertex
+/// function is the layer of its triangle.
+const LAYER_MARK: &str = "[layer-at-15]";
+/// The most tiles of 32 x 32 pixels in all layers together: more cost more than they bring.
+const MOST_TILES: u32 = 34_000;
+/// The longest side in pixels of a head that uses every layer.
+const REACH: u32 = 400;
+
+/// Layers for `size`, `(0, 0)` without any, and the longest side of a head that uses them.
+fn layers(d: &wgpu::Device, size: (u32, u32), asked: u32) -> (u32, u32) {
+    let most = d.limits().max_multiview_view_count;
+    if asked == 0 || most < 2 || !d.features().contains(wgpu::Features::MULTIVIEW) {
+        return (0, 0);
+    }
+    if asked > 1 {
+        return (asked.min(most), u32::MAX);
+    }
+    let tiles = size.0.div_ceil(32) * size.1.div_ceil(32);
+    [8, 4, 2].into_iter().find(|n| *n <= most && n * tiles <= MOST_TILES).map_or((0, 0), |n| (n, REACH))
 }
 
 /// Lists the fragments are spread over, one for each place in an 8 x 8 block of pixels.
@@ -121,6 +166,17 @@ struct Target {
     order: wgpu::BindGroup,
     /// (`--strand-record-early`) The depth the records are tested against.
     then: Option<(wgpu::Texture, wgpu::TextureView)>,
+    /// (`--strand-spread`) Each layer's own copy of that depth, and how many layers there are.
+    own: Option<(u32, wgpu::TextureView)>,
+}
+
+/// (`--strand-spread`) Steps 1 and 2 for several layers.
+struct Spread {
+    cull: wgpu::ComputePipeline,
+    plan: wgpu::ComputePipeline,
+    fill: wgpu::RenderPipeline,
+    record: wgpu::RenderPipeline,
+    bgl: wgpu::BindGroupLayout,
 }
 
 /// The records made early in a frame: of which strands, and in which depth.
@@ -136,6 +192,7 @@ pub(super) struct Stacks {
     list: u32,
     cull: wgpu::ComputePipeline,
     record: wgpu::RenderPipeline,
+    spread: Option<Spread>,
     /// `sum_pixels`, `sum_blocks`, `scan_tops`, `scan_blocks`, `scan_pixels`.
     scan: [wgpu::ComputePipeline; 5],
     plan: wgpu::ComputePipeline,
@@ -170,10 +227,15 @@ pub(super) struct Stacks {
     shaded: wgpu::Texture,
     shaded_view: wgpu::TextureView,
 
-    written: Mutex<[u32; 4]>,
+    written: Mutex<[u32; SIZE_WORDS as usize]>,
     target: Mutex<Option<Target>>,
     early: Mutex<Option<Early>>,
 }
+
+/// Words of `StackSize`, whole rows of four.
+const SIZE_WORDS: u32 = 8;
+/// Words of `draw`: the records' draw, the depth fill's, and the pixels to fill.
+const DRAW_WORDS: u32 = 12;
 
 const UNIFORM: wgpu::BindingType =
     wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None };
@@ -299,7 +361,7 @@ impl Stacks {
         );
 
         // A fragment that writes a buffer runs before the depth test unless it is told not to.
-        let label = crate::early_tests::label("people_strands/stacks_draw.wgsl", true);
+        let label = format!("{} {LAYER_MARK}", crate::early_tests::label("people_strands/stacks_draw.wgsl", true));
         let draw = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(&label), source: wgpu::ShaderSource::Wgsl(draw.into()) });
         let order = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("people_strands/stacks.wgsl"),
@@ -346,7 +408,38 @@ impl Stacks {
             stencil: Default::default(),
             bias: Default::default(),
         };
-        let record = raster("strand_stack_vs", "strand_stack_fs", &[&place_vertices[..], &[Some(&record_bgl)]].concat(), None, Some(test));
+        let record = raster("strand_stack_vs", "strand_stack_fs", &[&place_vertices[..], &[Some(&record_bgl)]].concat(), None, Some(test.clone()));
+        let spread = d.features().contains(wgpu::Features::MULTIVIEW).then(|| {
+            let bgl = layout(
+                d,
+                "scalp stacks record in layers",
+                &[
+                    (0, S::VERTEX_FRAGMENT, UNIFORM),
+                    (1, S::VERTEX, storage(true)),
+                    (4, S::FRAGMENT, texture(wgpu::TextureSampleType::Depth)),
+                    (5, S::VERTEX, storage(true)),
+                    (6, S::FRAGMENT, storage(false)),
+                    (7, S::FRAGMENT, storage(false)),
+                    (8, S::FRAGMENT, storage(false)),
+                    (9, S::FRAGMENT, storage(false)),
+                    (15, S::VERTEX, storage(true)),
+                ],
+            );
+            let groups = [&place_vertices[..], &[Some(&bgl)]].concat();
+            let fill = wgpu::DepthStencilState {
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                ..test.clone()
+            };
+            let cull_groups = [&place_vertices[..], &[Some(&cull_bgl)]].concat();
+            Spread {
+                cull: compute(&draw, "strand_spread_cull_cs", &cull_groups),
+                plan: compute(&draw, "strand_spread_plan_cs", &cull_groups),
+                fill: raster("strand_fill_vs", "strand_fill_fs", &groups, None, Some(fill)),
+                record: raster("strand_spread_vs", "strand_stack_fs", &groups, None, Some(test)),
+                bgl,
+            }
+        });
         let texels = |fragment, group| {
             let groups = [Some(hero_bgl), Some(look_bgl), None, Some(group)];
             raster("strand_texel_vs", fragment, &groups, Some(wgpu::TextureFormat::Rgba32Float), None)
@@ -378,6 +471,7 @@ impl Stacks {
             list,
             cull,
             record,
+            spread,
             scan,
             plan,
             place,
@@ -399,10 +493,10 @@ impl Stacks {
                 &texel_bgl,
                 &[(10, args.as_entire_binding()), (11, records.as_entire_binding()), (12, sorted.as_entire_binding())],
             ),
-            size: words(d, "scalp stacks size", 4, U::UNIFORM | U::COPY_DST),
+            size: words(d, "scalp stacks size", SIZE_WORDS, U::UNIFORM | U::COPY_DST),
             counts: words(d, "scalp stacks counters", LISTS * COUNTER_STRIDE, U::STORAGE | U::COPY_DST),
             found: words(d, "scalp stacks triangles", MAX_SECTIONS * 8, U::STORAGE),
-            draw: words(d, "scalp stacks draw", 4, U::STORAGE | U::INDIRECT | U::COPY_DST | U::COPY_SRC),
+            draw: words(d, "scalp stacks draw", DRAW_WORDS, U::STORAGE | U::INDIRECT | U::COPY_DST | U::COPY_SRC),
             tags: words(d, "scalp stacks tags", held * 2, U::STORAGE),
             records,
             placed: words(d, "scalp stacks placed", held * 2, U::STORAGE),
@@ -410,7 +504,7 @@ impl Stacks {
             args,
             shaded_view: shaded.create_view(&Default::default()),
             shaded,
-            written: Mutex::new([0; 4]),
+            written: Mutex::new([0; SIZE_WORDS as usize]),
             target: Mutex::new(None),
             early: Mutex::new(None),
         }
@@ -420,7 +514,10 @@ impl Stacks {
         let buffers = [&self.size, &self.counts, &self.found, &self.draw, &self.tags, &self.records, &self.placed, &self.sorted, &self.args];
         buffers.iter().map(|b| b.size()).sum::<u64>()
             + u64::from(self.shaded.width() * self.shaded.height()) * 16
-            + self.target.lock().unwrap().as_ref().map_or(0, |t| t.bytes + t.then.as_ref().map_or(0, |_| u64::from(t.size.0 * t.size.1) * 4))
+            + self.target.lock().unwrap().as_ref().map_or(0, |t| {
+                let depths = u64::from(t.then.is_some()) + t.own.as_ref().map_or(0, |(layers, _)| u64::from(*layers));
+                t.bytes + depths * u64::from(t.size.0 * t.size.1) * 4
+            })
     }
 
     fn target(&self, d: &wgpu::Device, order: &Order, size: (u32, u32)) -> Target {
@@ -462,6 +559,7 @@ impl Stacks {
             ),
             pixels,
             then: None,
+            own: None,
         }
     }
 
@@ -498,16 +596,35 @@ impl Stacks {
     /// The buffers for the size of `s.depth`, and the sizes the shaders read.
     fn sized<'a>(&self, target: &'a mut Option<Target>, s: &Scalp<'_>) -> &'a mut Target {
         let size = (s.depth.texture().width(), s.depth.texture().height());
+        let d = &s.look.device;
         if target.as_ref().is_none_or(|t| t.size != size) {
-            *target = Some(self.target(&s.look.device, s.order, size));
+            *target = Some(self.target(d, s.order, size));
         }
-        let params = [size.0, size.1, s.sections, self.list];
+        let held = target.as_mut().unwrap();
+        let (layers, reach) = if self.spread.is_some() { layers(d, size, spread_wanted()) } else { (0, 0) };
+        if held.own.as_ref().map_or(0, |(n, _)| *n) != layers {
+            held.own = (layers > 1).then(|| {
+                // Cleared and dropped in the pass that uses it, so it costs no memory traffic.
+                let own = d.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("scalp stacks depth of each layer"),
+                    size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: layers },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: crate::DEPTH_FORMAT,
+                    usage: T::RENDER_ATTACHMENT,
+                    view_formats: &[],
+                });
+                (layers, own.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() }))
+            });
+        }
+        let params = [size.0, size.1, s.sections, self.list, layers, reach, 0, 0];
         let mut written = self.written.lock().unwrap();
         if *written != params {
             self.queue.write_buffer(&self.size, 0, bytemuck::cast_slice(&params));
             *written = params;
         }
-        target.as_mut().unwrap()
+        held
     }
 
     /// Draws the frame's scalp, or returns false without a trace when the targets cannot be
@@ -553,6 +670,7 @@ impl Stacks {
             &[(0, whole(&self.size)), (1, whole(&s.order.stream)), (2, whole(&self.found)), (3, whole(&self.draw)), (4, view(depth))],
         );
         let at = |word: u32| u64::from(word) * 4;
+        let spread = self.spread.as_ref().zip(target.own.as_ref());
 
         enc.clear_buffer(&self.counts, 0, None);
         enc.clear_buffer(&self.draw, 0, None);
@@ -566,13 +684,51 @@ impl Stacks {
                     end_of_pass_write_index: None,
                 }),
             });
-            pass.set_pipeline(&self.cull);
+            pass.set_pipeline(spread.map_or(&self.cull, |(s, _)| &s.cull));
             for (group, bg) in lens.iter().chain([&cull]).enumerate() {
                 pass.set_bind_group(group as u32, bg, &[]);
             }
             pass.dispatch_workgroups(s.sections.div_ceil(64), 1, 1);
+            if let Some((spread, _)) = spread {
+                pass.set_pipeline(&spread.plan);
+                pass.dispatch_workgroups(1, 1, 1);
+            }
         }
-        {
+        if let Some((spread, (_, own))) = spread {
+            let record = bind(
+                d,
+                &spread.bgl,
+                &[
+                    (0, whole(&self.size)),
+                    (1, whole(&s.order.stream)),
+                    (4, view(depth)),
+                    (5, whole(&self.found)),
+                    (6, whole(&self.counts)),
+                    (7, whole(&self.tags)),
+                    (8, whole(&self.records)),
+                    (9, whole(&target.pixels)),
+                    (15, whole(&self.draw)),
+                ],
+            );
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("scalp stacks record"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: own,
+                    // The nearest depth: nothing passes where the fill did not reach.
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            for (group, bg) in lens.iter().chain([&record]).enumerate() {
+                pass.set_bind_group(group as u32, bg, &[]);
+            }
+            pass.set_pipeline(&spread.fill);
+            pass.draw_indirect(&self.draw, at(4));
+            pass.set_pipeline(&spread.record);
+            pass.draw_indirect(&self.draw, 0);
+        } else {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("scalp stacks record"),
                 color_attachments: &[],

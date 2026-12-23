@@ -232,6 +232,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--strand-core-skip".into(), "--no-strand-core-skip".into()));
     registered.insert(("--strand-stacks".into(), "--no-strand-stacks".into()));
     registered.insert(("--strand-record-early".into(), "--no-strand-record-early".into()));
+    registered.insert(("--strand-spread".into(), "--no-strand-spread".into()));
     registered.insert(("--virtual-texturing-cache".into(), "--no-virtual-texturing-cache".into()));
     registered.extend(lumen::pairs().map(|[on, off]| (on.to_owned(), off.to_owned())));
     let mut options = serde_json::Map::new();
