@@ -1705,6 +1705,8 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--car-live-look" | "--no-car-live-look" => eo_render::car_records::set_live_look(s == "--car-live-look"),
             // (`--car-decals`; off in the play look too) the cars' stickers (main.rs)
             "--car-decals" | "--no-car-decals" => eo_render::car_decals::set_car_decals(s == "--car-decals"),
+            // (`--settings-layer <file>`) scoped settings to start with (scoped_settings.rs)
+            "--settings-layer" => crate::scoped_settings::load(&val()?)?,
             // (`--car-full`; off in the play look too) the seven car switches together (car_full.rs)
             "--car-full" | "--no-car-full" => crate::car_full::set(raw, s == "--car-full"),
             "--people-idles" => g.people_idles = Some(true),
@@ -4538,6 +4540,9 @@ mod window {
         if let Some(loc) = &saved { loc.apply_world(&mut resolved)?; }
         let args = &resolved;
         let mut world = load_world(args)?;
+        if live.is_some() {
+            crate::scoped_settings::set_city(&world.city);
+        }
         let terrain = opts.planet.enabled(crate::fly::enabled())
             .then(|| eo_farshore::planet::terrain(&world.paths, world.farshore.clone()).map(Arc::new)).transpose()?;
         let (mut cw, door) = collision_world_in_region(&world, opts.collision_threads, args.landmark_access, terrain.clone())?;

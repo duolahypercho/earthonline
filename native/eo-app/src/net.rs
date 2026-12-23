@@ -571,6 +571,8 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--car-live-look" | "--no-car-live-look" => eo_render::car_records::set_live_look(s == "--car-live-look"),
             // (`--car-decals`, render-only) the cars' stickers (eo-render `car_decals::set_car_decals`)
             "--car-decals" | "--no-car-decals" => eo_render::car_decals::set_car_decals(s == "--car-decals"),
+            // (`--settings-layer <file>`) scoped settings to start with (scoped_settings.rs)
+            "--settings-layer" => crate::scoped_settings::load(&val()?)?,
             // (`--car-full`; each single switch wins) the seven car switches together (car_full.rs)
             "--car-full" | "--no-car-full" => crate::car_full::set(raw, s == "--car-full"),
             "--no-vsync" => a.vsync = false,

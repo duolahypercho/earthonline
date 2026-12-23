@@ -11,6 +11,7 @@ mod paint;
 mod panel;
 mod record;
 mod region_clusters;
+mod settings;
 mod vehicles;
 mod walk;
 pub(super) use walk::WALK_DT;
@@ -490,6 +491,9 @@ impl Session {
                 if let Some(prefix) = prefix.as_deref().filter(|p| p.starts_with(vehicles::KEY)) {
                     return vehicles::page(prefix, offset.unwrap_or_default());
                 }
+                if let Some(prefix) = prefix.as_deref().filter(|p| p.starts_with(settings::READ)) {
+                    return settings::page(prefix, offset.unwrap_or_default());
+                }
                 let keys = self
                     .scene
                     .catalog
@@ -514,7 +518,7 @@ impl Session {
                 "object.<id>":{"asset":"exact earth_assets key","position":"[x,y,z] metres, see placement_m","yaw":"optional degrees +/-360","scale":"optional 0.1 .. 10","color":"optional RRGGBB","finish":"vehicles, optional metallic, gloss, pearl or satin"},
                 "materials":materials::features(),
                 "vehicles":vehicles::features(),
-                "paint":paint::features(&self.scene.catalog),
+                "settings":settings::features(),
                 "delete":"set object.<id> to null","instances":"visual, session only, up to 512","change_limit":128,
                 "activation":"earth_activate transfers one stock-size sedan, sedanLuxe, deliveryVan or compactHatch to gameplay for the rest of this run. Walk up and press F to drive.",
                 "play":"earth_play accepts forward and right inputs (-1..1), turn (degrees/s, positive left), duration_ms up to 1000. Local input takes priority. With --planet, a grounded on-foot player can send input.planet city with duration_ms 0 to open the SF fly camera. Wait for planet.view city before choosing a region. With the fly camera active, input.planet accepts land/fly/sf/player or a mounted region1 through region4 with duration_ms 0, walk for 1-1000 ms while walking, or look for 1-1000 ms while flying or walking with turn (left positive) and/or pitch (up positive), each +/-180 degrees/s.",
@@ -649,13 +653,13 @@ impl Session {
                     }
                     Action::Apply | Action::Preview => {
                         let raw = changes.as_ref().context("missing changes")?;
-                        let vehicles = raw.contains_key(vehicles::SAVE);
-                        if vehicles || raw.contains_key(materials::SAVE) {
+                        type Save = fn(&std::path::Path, &std::path::Path, &Patch, bool) -> Result<Value>;
+                        let saves: [(&str, Save); 3] = [(vehicles::SAVE, vehicles::save), (materials::SAVE, materials::save), (settings::SAVE, settings::save)];
+                        if let Some((_, save)) = saves.iter().find(|(key, _)| raw.contains_key(*key)) {
                             // It writes every session's edits: save the scene this one last read.
                             ensure!(*revision == self.scene.revision(), "scene changed, read earth_status before a save");
                             let host = eo_data::DataPaths::discover()?.repo_root;
                             let preview = *action == Action::Preview;
-                            let save = if vehicles { vehicles::save } else { materials::save };
                             let mut data = save(&host, &self.dir.join("sync/engine"), raw, preview)?;
                             if !preview {
                                 data["revision"] = json!(self.scene.revision());

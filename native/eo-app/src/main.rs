@@ -20,6 +20,7 @@ mod water_life;
 mod beach_life;
 mod test_characters;
 mod car_access;
+mod scoped_settings; // `--settings-layer`: settings for one thing, material, place or the world
 mod car_full; // `--car-full`: the seven car switches together
 mod bicycle;
 mod boarding;
@@ -1624,6 +1625,9 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             // (`--car-decals`; off by default, in every tier and the play look) the cars'
             // stickers and liveries in the car shader (eo-render car_decals.rs)
             "--car-decals" | "--no-car-decals" => eo_render::car_decals::set_car_decals(s == "--car-decals"),
+            // (`--settings-layer <file>`; none by default) settings for one thing, material, place or the
+            // world, as the live editor saves them (scoped_settings.rs)
+            "--settings-layer" => scoped_settings::load(&val()?)?,
             // (`--car-full`; off by default, in every tier and the play look) the seven car
             // switches above together, each one's own switch winning (car_full.rs)
             "--car-full" | "--no-car-full" => car_full::set(raw, s == "--car-full"),

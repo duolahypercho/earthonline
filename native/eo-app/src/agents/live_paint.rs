@@ -1,44 +1,36 @@
-//! Paint edits of the running game (live editor, `paint.<body>`): the colour and finish every
-//! car of a body is drawn in, whoever drives it and wherever it is parked. The edit is made on
+//! Paint edits of the running game: the colour and finish every car of a body is drawn in, whoever
+//! drives it and wherever it is parked. They are the live settings `car/body.color` and
+//! `car/body.finish` (eo-data `scoped`), set for one body, a city or the world. The edit is made on
 //! the list as it goes to the renderer, so the raster, the reflections and the shadows agree
 //! and a car has its own paint back when the edit is undone. Without an edit nothing is copied.
 
+use crate::scoped_settings::{CITY, store};
 use eo_agents::GpuAgent;
 use eo_agents::automotive::{FINISHES, PROFILE_START, PaintChoice};
 use eo_agents::catalog::AgentsJs;
 use eo_agents::library::Library;
+use eo_assets::material_live::{LiveRecords, scoped_revision};
+use eo_assets::material_record::Value;
+use eo_data::scoped::Here;
 use std::collections::BTreeMap;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
 
-/// The name of an edit to every body that is not in a livery (buses, taxis, police).
-pub(crate) const ALL: &str = "all";
+/// The settings' record.
+const RECORD: &str = "car/body";
+/// A body's asset, as every drawn thing's: `vehicle/<body>`.
+const ASSET: &str = "vehicle/";
 
 /// What an edit changes; None keeps the car's own.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct Paint {
+struct Paint {
     /// sRGB, packed as `GpuAgent::color`.
-    pub rgb: Option<u32>,
+    rgb: Option<u32>,
     /// A place in `FINISHES`, from 1.
-    pub finish: Option<u8>,
+    finish: Option<u8>,
 }
-
-static EDITS: Mutex<BTreeMap<String, Paint>> = Mutex::new(BTreeMap::new());
-static REVISION: AtomicU64 = AtomicU64::new(0);
 
 /// The finish `name` is (`metallic`), as `GpuAgent::clip` carries it.
 pub(crate) fn finish(name: &str) -> Option<u8> {
     FINISHES.iter().position(|f| f.eq_ignore_ascii_case(name)).map(|i| i as u8 + 1)
-}
-
-/// `body`'s paint from now on; None: each car's own.
-pub(crate) fn set(body: &str, paint: Option<Paint>) {
-    let mut edits = EDITS.lock().unwrap();
-    match paint {
-        Some(p) => drop(edits.insert(body.to_owned(), p)),
-        None => drop(edits.remove(body)),
-    }
-    REVISION.fetch_add(1, Ordering::Release);
 }
 
 /// The edits by model index, made again when an edit or the library changes.
@@ -50,15 +42,27 @@ pub(super) struct LivePaint {
 }
 
 impl LivePaint {
+    /// The cars drawn from here take the settings.
+    pub fn new() -> Self {
+        match store() {
+            Ok(mut s) => s.set_drawn(RECORD),
+            Err(e) => eprintln!("live paint: {e:#}"),
+        }
+        Self::default()
+    }
+
     /// `list` in the edited paint, or None when no edit reaches a model.
     pub fn repaint(&mut self, list: &[GpuAgent], lib: &Library) -> Option<&[GpuAgent]> {
-        let revision = REVISION.load(Ordering::Acquire);
+        let revision = scoped_revision();
         if revision == 0 {
             return None;
         }
         if self.made != (revision, lib.models.len()) {
             self.made = (revision, lib.models.len());
-            self.by_model = by_model(&EDITS.lock().unwrap(), &lib.meta.vehicle_models, lib.models.len());
+            let made = store().and_then(|s| by_model(&s, &lib.meta.vehicle_models, lib.models.len()));
+            self.by_model = made.inspect_err(|e| eprintln!("live paint: {e:#}")).unwrap_or_default();
+            let reached = self.by_model.iter().flatten().count();
+            eprintln!("live paint: {reached} bodies repainted, {} pipelines built since launch", eo_render::pipeline_threads::built());
         }
         if self.by_model.iter().all(Option::is_none) {
             return None;
@@ -72,24 +76,31 @@ impl LivePaint {
     }
 }
 
-fn by_model(edits: &BTreeMap<String, Paint>, models: &BTreeMap<String, u32>, n: usize) -> Vec<Option<Paint>> {
+fn by_model(s: &LiveRecords, models: &BTreeMap<String, u32>, n: usize) -> anyhow::Result<Vec<Option<Paint>>> {
+    let liveries = AgentsJs::load().map(|js| js.specs).unwrap_or_default();
     let mut out = vec![None; n];
-    if let Some(all) = edits.get(ALL) {
-        let liveries = AgentsJs::load().map(|js| js.specs).unwrap_or_default();
-        for (body, &model) in models {
-            if liveries.get(body).is_none_or(|s| s.paint_set != "livery") {
-                out[model as usize] = Some(*all);
-            }
+    for (body, &model) in models {
+        let asset = format!("{ASSET}{body}");
+        let here = Here { asset: Some(&asset), city: Some(CITY), ..Default::default() };
+        let livery = liveries.get(body).is_some_and(|s| s.paint_set == "livery");
+        let set = |field: &str| -> anyhow::Result<Option<String>> {
+            let got = s.resolve(&format!("{RECORD}.{field}"), &here, &Value::Own)?;
+            // a livery is given up only for the body by name
+            let named = got.from.is_some_and(|f| f.starts_with("asset/"));
+            Ok(match got.value {
+                Value::Text(t) if named || !livery => Some(t),
+                _ => None,
+            })
+        };
+        let p = Paint {
+            rgb: set("color")?.map(|c| eo_agents::hex_packed(c.trim_start_matches('#')) & 0x00ff_ffff),
+            finish: set("finish")?.and_then(|f| finish(&f)),
+        };
+        if let Some(slot) = out.get_mut(model as usize).filter(|_| p != Paint::default()) {
+            *slot = Some(p);
         }
     }
-    // A body's own edit wins, value by value.
-    for (body, p) in edits {
-        if let Some(&model) = models.get(body) {
-            let under = out[model as usize].unwrap_or_default();
-            out[model as usize] = Some(Paint { rgb: p.rgb.or(under.rgb), finish: p.finish.or(under.finish) });
-        }
-    }
-    out
+    Ok(out)
 }
 
 fn painted(mut a: GpuAgent, p: Paint) -> GpuAgent {
@@ -112,17 +123,20 @@ mod tests {
 
     #[test]
     fn live_paint_reaches_every_car_but_the_liveries_and_a_body_wins_over_all() {
-        let edits = BTreeMap::from([
-            (ALL.to_owned(), Paint { rgb: None, finish: finish("metallic") }),
-            ("coupe".to_owned(), Paint { rgb: Some(0x112233), finish: None }),
-        ]);
-        let by = by_model(&edits, &models(), 5);
-        assert_eq!(by[1], Some(Paint { rgb: None, finish: Some(1) }));
-        assert_eq!(by[2], None, "a bus keeps its livery");
-        assert_eq!(by[3], Some(Paint { rgb: Some(0x112233), finish: Some(1) }));
-        assert!(by[0].is_none() && by[4].is_none());
-        let bus = BTreeMap::from([("cityBus".to_owned(), Paint { rgb: None, finish: Some(4) })]);
-        assert_eq!(by_model(&bus, &models(), 5)[2], Some(Paint { rgb: None, finish: Some(4) }), "unless it is named");
+        let mut s = LiveRecords::default();
+        s.add_settings().unwrap();
+        let mut by = |at: &str| {
+            s.set_layer(eo_data::scoped::Layer { at: serde_json::from_str(at).unwrap(), ..Default::default() }).unwrap();
+            by_model(&s, &models(), 5).unwrap()
+        };
+        let p = |rgb, finish| Some(Paint { rgb, finish });
+        let got = by(r##"{"world": {"car/body.finish": "metallic"}, "asset/vehicle/coupe": {"car/body.color": "#332211"}}"##);
+        assert_eq!(got, [None, p(None, Some(1)), None, p(Some(0x112233), Some(1)), None], "a bus keeps its livery");
+        let got = by(r#"{"city/sf": {"car/body.finish": "satin"}, "asset/vehicle/cityBus": {"car/body.finish": "satin"}}"#);
+        assert_eq!(got[1..4], [p(None, Some(4)); 3], "unless it is named");
+        assert_eq!(by(r#"{"city/porto": {"car/body.finish": "satin"}}"#), [None; 5], "another city's cars");
+        let choices = s.setting("car/body.finish").unwrap().1.choices.clone();
+        assert_eq!(choices.iter().map(|c| finish(c)).collect::<Vec<_>>(), (1..=FINISHES.len() as u8).map(Some).collect::<Vec<_>>(), "every finish the shader has");
     }
 
     #[test]

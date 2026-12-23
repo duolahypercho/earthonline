@@ -203,13 +203,14 @@ fn sky_fields(look: &LookGpu) -> Patch {
 
 /// A field that holds the edits of one record, merged value by value.
 fn is_record(key: &str) -> bool {
-    [materials::KEY, vehicles::KEY, paint::KEY].iter().any(|k| key.starts_with(k))
+    [materials::KEY, vehicles::KEY, settings::KEY].iter().any(|k| key.starts_with(k))
 }
 
 pub fn send(look: &mut LookGpu, patch: &Patch) {
     let mut options = look.options;
     options.sky = look.sky.options();
     let mut changed = false;
+    settings::send(patch);
     for (k, v) in patch {
         match k.as_str() {
             k if k.starts_with(materials::KEY) => {
@@ -218,10 +219,6 @@ pub fn send(look: &mut LookGpu, patch: &Patch) {
             }
             k if k.starts_with(vehicles::KEY) => {
                 vehicles::send(k, v);
-                continue;
-            }
-            k if k.starts_with(paint::KEY) => {
-                paint::send(k, v);
                 continue;
             }
             "hour" => {
@@ -307,6 +304,7 @@ impl Scene {
             let paused = std::mem::take(&mut self.startup_pause);
             self.values.insert("paused".into(), json!(paused));
             self.values.insert("panel".into(), Value::Null);
+            self.values.append(&mut settings::fields());
             return;
         }
         // Also account for the game's own weather keys and photo controls.
@@ -392,10 +390,8 @@ impl Scene {
                     vehicles::check(key, v)?;
                     true
                 }
-                key if key.starts_with(paint::KEY) => {
-                    paint::check(key, v, &self.catalog)?;
-                    true
-                }
+                // together, below: one scope's edits may need another's outline
+                key if key.starts_with(settings::KEY) => v.is_null() || v.is_object(),
                 key if key.starts_with("light.") => {
                     let id = &key[6..];
                     ensure!(
@@ -451,6 +447,7 @@ impl Scene {
                 "unknown field or invalid value for {key}, see earth_features"
             );
         }
+        settings::check(&self.values, patch, &self.catalog)?;
         ensure!(count <= MAX_INSTANCES, "scene is full");
         ensure!(
             lights <= self.light_limit,

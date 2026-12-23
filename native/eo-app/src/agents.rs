@@ -3874,7 +3874,7 @@ impl AgentRuntime {
             last_steps: 0,
             last_corridor_steps: 0,
             scratch: vec![],
-            live_paint: Default::default(),
+            live_paint: live_paint::LivePaint::new(),
             extras: vec![],
             extra_people: vec![],
             test_rows: vec![],

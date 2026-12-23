@@ -311,14 +311,44 @@ materials; the table is `native/eo-player/data/vehicles.json`. While driving,
 `earth_status` `player.driving` has the engine speed, the gear and each wheel's
 load and slip.
 
-A car's own paint is `paint.<body>`: every car of that body, driven, parked or in
-traffic, takes `{"color":"#205087","finish":"metallic"}`, either or both, and the
-other stays each car's own. `paint.all` does it to every car that is not in a
-livery (buses, taxis, police), and a body's own edit wins over it. The finishes
-are metallic, gloss, pearl and satin; `earth_features.paint` lists the bodies.
-One placed car takes `finish` beside `color` in its `object.<id>`. Null gives the
-cars their own paint back. The edit is on the drawn car, so its reflections
-follow and nothing is compiled. It lasts for the session.
+**Change one thing, one asset, one place or the world.** `earth_features.settings`
+lists the settings that take a scope, each with its unit, range, default, the scopes it
+may be set at, and whether an edit shows at once or waits for a restart. A field
+`at.<scope>` holds the values set there:
+
+```json
+{"revision":"launch-0","request":"wear-1","changes":{"at.building/sf-building-w1":{"wall/weather.wear":0.9}}}
+```
+
+| Scope | Sets |
+| --- | --- |
+| `object/<id>` | one placed thing |
+| `asset/<id>`, `material/<id>` | every use of it; an asset's id is its `earth_assets` key |
+| `material/<id>@building/<id>` | its use in that place only, with any place after the `@` |
+| `building/<id>`, `block/<lat>,<lon>`, `city/<id>`, `climate/<id>` | what stands there; a block is named by any point in it |
+| `area/<name>` | what stands in a drawn `outline`, `[[lat,lon],...]`; numbers ease in over `blend_m` metres inside its edge |
+| `world` | everything |
+
+The first that sets a value wins: the object; the asset or material in a place, the
+smallest place first; the asset; the material; the places, the smallest first; the world;
+the table. Each setting falls through on its own, and with none set each thing keeps its
+own value. Null for a value, or for the scope, clears it. Undo, redo, revisions and
+`earth_preview` work as for other fields.
+
+`earth_assets` with `prefix` `setting.<name>@<scope>` gives the value there and the scope
+it came from. `{"settings.save":{"worktree":"/absolute/path","file":"tmp/name.json"}}`
+writes every scoped edit as one file, and `--settings-layer <file>` starts a game with it.
+
+A car's own paint is such a setting: `at.asset/vehicle/<body>` with `car/body.color`
+(`"#205087"`) and `car/body.finish` (metallic, gloss, pearl or satin) paints every car of
+that body, driven, parked or in traffic; `at.world` every car that is not in a livery
+(buses, taxis, police). One placed car takes `finish` beside `color` in its `object.<id>`.
+The edit is on the drawn car, so its reflections follow and nothing is compiled.
+
+To add a setting, put a parameter with `scopes` in `native/eo-assets/data/settings.json`
+(or your own record table), call `set_drawn` for its record where the thing is drawn, and
+read it with `LiveRecords::resolve` when a thing is placed or `scoped_revision` changes
+(eo-data `scoped.rs`).
 
 Not reached by an edit: the traced scene's copy of the vehicles' roughness, and a
 car painted in the garage, which keeps its paint. Restart the game for those.
