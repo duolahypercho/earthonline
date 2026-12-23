@@ -133,7 +133,19 @@ SIZES = {
     'mini_blind_122x107': (1.226, 0.045, 1.073),
     'cushion_loose_faded_print': (0.495, 0.291, 0.382),
     'cushion_loose_green': (0.411, 0.230, 0.352),
-    'throw_blanket_dark_fringed': (1.394, 1.643, 0.141),   # shares the couch's origin
+    'throw_blanket_dark_fringed': (1.247, 0.876, 0.752),   # shares the couch's origin
+    'armchair_wood_leather_worn': (0.820, 0.987, 1.023),
+    'rug_worn_bordered': (2.412, 1.714, 0.020),
+    'curtain_faded_gathered': (0.460, 0.111, 2.276),
+    'curtain_faded_drawn': (0.991, 0.105, 2.278),
+    'curtain_rod_long': (4.190, 0.044, 0.043),
+    'counter_short': (0.457, 0.635, 0.140),    # the top over one drawer base
+    'cabinet_filler': (0.153, 0.088, 0.876),   # a counter less the sink cabinet, halved
+    'dish_rack': (0.448, 0.351, 0.287),
+    'kettle': (0.232, 0.192, 0.233),
+    'books_stack': (0.249, 0.176, 0.161),
+    'mail_pile': (0.398, 0.313, 0.015),
+    'furnace_grille': (0.406, 0.035, 1.670),
     'chair_plastic_garden': (0.642, 0.628, 0.880),
     'hose_wall_reel': (0.467, 0.250, 0.557),
     'trash_can_metal': (0.651, 0.556, 0.996),
@@ -168,25 +180,17 @@ BOUNDS = {
     'counter_short': (-0.33, CABINET_BACK, 0.876),
     'sink': (-0.288, 0.272, 0.698), 'range': (-0.35, RANGE_BACK, 0.0),
     'fridge': (-0.438, FRIDGE_BACK, 0.0), 'mini_blind_122x107': (-0.045, 0.0, -0.537),
-    'hose_wall_reel': (-0.250, 0.0, -0.279), 'throw_blanket_dark_fringed': (-0.459, 1.185, 0.797),
+    'hose_wall_reel': (-0.250, 0.0, -0.279), 'throw_blanket_dark_fringed': (-0.388, 0.488, 0.093),
+    'cabinet_filler': (-0.286, -0.198, 0.0), 'furnace_grille': (-0.035, 0.0, -0.835),
     'ceiling_lamp_globe': (-0.216, 0.216, -0.592), 'ceiling_socket_bulb_pull_chain': (-0.055, 0.055, -0.165),
 }
+ROD_Z = 2.585                     # the curtain rod's underside: just over BAY_HEAD, under the ceiling
 COUNTER_TOP = 0.914               # [K]
 WALL_UNIT_Z = 1.371               # [K] 457 mm above the counter
 # Not made yet: room kept for them. Only the heights and widths with a letter are sourced.
 WAITING = {
     'table_lamp': (0.30, 0.30, 0.55),
-    'armchair': (0.80, 0.85, 0.90),
-    'counter_short': (0.457, 0.635, 0.140),    # the top over one drawer base
-    'cabinet_filler': ((COUNTER_L - 0.914) / 2, 0.61, 0.876),
-    'dish_rack': (0.45, 0.33, 0.15),
-    'kettle': (0.22, 0.18, 0.24),
-    'books_stack': (0.22, 0.16, 0.08),
-    'rug': (2.40, 1.70, 0.012),
-    'curtain': (0.45, 0.12, 2.25),
-    'mail_pile': (0.24, 0.16, 0.006),
     'coat': (0.45, 0.12, 1.00),
-    'furnace_grille': (0.40, 0.03, 0.80),
     'wooden_stool': (0.43, 0.44, 0.44),
     'wooden_ladder': (0.96, 0.50, 1.33),
     'grill': (0.60, 0.60, 1.00),
@@ -430,7 +434,7 @@ def furnish(front):
     on_couch('sofa_cushion_a', 'cushion_loose_faded_print', -0.63, -0.04, 0.46, 9.0, -16.0)
     on_couch('sofa_cushion_b', 'cushion_loose_green', 0.57, -0.01, 0.45, -17.0, -11.0)
     put('sofa_throw', 'throw_blanket_dark_fringed', 1, 'living', sofa_x, 2.75, yaw=-88.5)
-    put('rug', 'rug', 1, 'living', sofa_x - 1.25, 2.62, yaw=83.0)
+    put('rug', 'rug_worn_bordered', 1, 'living', sofa_x - 1.25, 2.62, yaw=83.0)
     put('coffee_table', 'table_low_wood', 1, 'living', sofa_x - 1.02, 2.88, yaw=83.0)
     put('table_basket', 'basket_wicker_shallow', 1, 'living', sofa_x - 1.05, 3.08, 0.533, 61.0)
     put('lamp_table', 'nightstand_painted', 1, 'living', X1 - 0.29, 1.28, yaw=-84.0)
@@ -442,19 +446,24 @@ def furnish(front):
     put('tv_cabinet', 'cabinet_low_long', 1, 'living', stand_x, 2.68, yaw=90.0)
     put('tv', 'television_tube_small', 1, 'living', stand_x, 2.25, top, 93.0)
     put('cabinet_lamp', 'desk_lamp_jointed', 1, 'living', stand_x, 3.42, top, 6.0)
-    put('armchair', 'armchair', 1, 'living', HALL_X1 + 0.62, 4.12, yaw=38.0)
+    put('armchair', 'armchair_wood_leather_worn', 1, 'living', HALL_X1 + 0.62, 4.12, yaw=38.0)
     put('window_chair', 'chair_wood_white', 1, 'living', FRONT_X0 + 1.02, 1.45, yaw=148.0)
     put('window_box', 'cardboard_box_taped', 1, 'living', FRONT_X0 + 0.27, 0.82, yaw=12.0)
-    for id_, side in (('curtain_left', -1), ('curtain_right', 1)):
-        x = min(max(front.bay_x + side * front.pane / 2, FRONT_X0 + 0.25), X1 - 0.25)
-        put(id_, 'curtain', 1, 'living', x, X0 + 0.07, 0.40)
+    # one rod over the window, a curtain pushed to its left end and one left half drawn on the right
+    rod = SIZES['curtain_rod_long']
+    rod_y = EXT + 0.07
+    put('curtain_rod', 'curtain_rod_long', 1, 'living', front.bay_x, rod_y, ROD_Z)
+    for id_, asset, side in (('curtain_left', 'curtain_faded_gathered', -1), ('curtain_right', 'curtain_faded_drawn', 1)):
+        w, _, h = SIZES[asset]
+        x = front.bay_x + side * (rod[0] / 2 - 0.04 - w / 2)
+        put(id_, asset, 1, 'living', x, rod_y, ROD_Z + rod[2] - h)
     # entry: the front door's swing takes most of it
     put('entry_basket', 'basket_wicker_shallow', 1, 'entry', X0 + 0.16, front.entry_y1 - 0.22, yaw=94.0)
     put('entry_boots', 'boots_rubber_pair', 1, 'entry', X0 + 0.17, front.entry_y0 + 0.19, yaw=74.0)
     put('entry_mail', 'mail_pile', 1, 'entry', front.door_x + 0.12, front.entry_y0 + 0.24, yaw=27.0)
     put('entry_coat', 'coat', 1, 'entry', X0 + 0.07, front.entry_y1 - 0.25, 0.75, 90.0)
     # hall
-    put('hall_furnace', 'furnace_grille', 1, 'hall', HALL_X1 - 0.016, MID_Y0 + 2.45, 0.08, -90.0)
+    put('hall_furnace', 'furnace_grille', 1, 'hall', HALL_X1, MID_Y0 + 2.45, BASEBOARD - BOUNDS['furnace_grille'][2], -90.0)
     # dining, seen from the living room
     put('table', 'table_wood_plain', 1, 'dining', HALL_X1 + PART + 1.33, MID_Y0 + 1.75, yaw=92.0)
     put('dining_chair_a', 'chair_wood_ladderback_blue', 1, 'dining', HALL_X1 + PART + 0.52, MID_Y0 + 1.45, yaw=64.0)
@@ -472,7 +481,7 @@ def furnish(front):
     unit('drawers_a', 'drawer_base', RUN_X0 + width('drawer_base') / 2, back)
     unit('cabinet_a', 'base_cabinet', RUN_X0 + width('drawer_base') + width('base_cabinet') / 2, back)
     unit('sink_cabinet', 'sink_base', SINK_X, back)
-    filler = WAITING['cabinet_filler'][0]
+    filler = width('cabinet_filler')
     put('filler_a', 'cabinet_filler', 1, 'kitchen', SINK_X - (width('sink_base') + filler) / 2, back)
     put('filler_b', 'cabinet_filler', 1, 'kitchen', SINK_X + (width('sink_base') + filler) / 2, back)
     put('counter_a', 'counter_run', 1, 'kitchen', RUN_X0 + COUNTER_L / 2, back)
