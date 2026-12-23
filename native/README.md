@@ -2210,10 +2210,11 @@ affect the numbers.
   rest. It replaces the split draw. Glass, cut-out leaves and views without
   the G-buffer still count in their shaders, as does a device with no room for
   the attachment. `--no-vt-visible-feedback` (default) restores those counters.
-* `--local-ray-structures` builds each traced body, grove and moving leaf
-  round a whole-metre origin near its centre, and the instance puts it back.
-  Far from the map origin a dense body stored in world coordinates makes
-  single rays take milliseconds. The vertex buffers stay in world space, so
+* `--local-ray-structures` builds each traced body, grove, moving leaf, street
+  tile, building and room round a whole-metre origin near its centre, and the
+  instance puts it back. Far from the map origin a dense mesh stored in world
+  coordinates makes single rays take milliseconds, and a shop full of small
+  goods more than doubles the frame. The vertex buffers stay in world space, so
   shading reads the same data. `--no-local-ray-structures` (default) builds
   them in world coordinates.
 * `--refit-ray-bodies` keeps the box tree of a posed person, grove or moving
@@ -2677,7 +2678,7 @@ online, and crate-level kill switches.
 | Virtual paving feedback (opt-in) | `--vt-paving-feedback` resolves each active paving chart once per tap and shares the requested pages across its three PBR maps. Height marches keep their independent samples. This reduces the weight of surviving charts relative to other page requests. `--no-vt-paving-feedback` restores per-map feedback. |
 | Visible page requests (opt-in) | `--vt-visible-feedback` takes virtual texture page requests from visible opaque pixels, one lookup per pixel and frame, and judges demand over eight frames. The opaque G-buffer shaders then write no buffer. Pages wanted only by hidden surfaces are no longer requested. It needs `--virtual-texturing`, a traced G-buffer and room for one more colour attachment, and takes the place of `--vt-split-feedback`. `--no-vt-visible-feedback` restores the counters in the shaders. |
 | Resolved page table (opt-in) | `--vt-resolved-table` publishes virtual textures' page table with the search for a resident ancestor already done: one read finds the page that serves a lookup. The shaders then look up and sample both mips of a tap together, two anisotropic samples at a time. The samples and the page requests stay the same. `--no-vt-resolved-table` (default) searches in the shader. |
-| Local ray structures (opt-in) | `--local-ray-structures` builds every traced body, grove and moving leaf round its own whole-metre origin and places it with its instance. Rays return the same hits. Streets and buildings stay in world coordinates. `--no-local-ray-structures` builds everything there. |
+| Local ray structures (opt-in) | `--local-ray-structures` builds every traced body, grove, moving leaf, street tile, building and room round its own whole-metre origin and places it with its instance. Rays return the same hits; a static mesh's distances can round by at most the spacing of its own positions. `--no-local-ray-structures` builds everything there. |
 | Refitted ray bodies (opt-in) | `--refit-ray-bodies` moves the ray structure of a posed person, grove or moving leaf to its new pose instead of building it again, as long as its slot keeps the same mesh. Each slot is still built in full once every 64 updates. Rays meet the same triangles. `--no-refit-ray-bodies` (default) builds them every frame. |
 | Ordered ray structures | `--order-ray-structures` (default) makes ray passes and structure builds wait for each other. Metal does not order them by itself for bodies reached through the scene's structure. `--no-order-ray-structures` leaves the order open, and then no body is refitted. |
 | Ray passes in turn (opt-in) | `--rays-in-turn` runs the passes that trace rays one after the other instead of side by side, where they slow each other down. The picture stays the same. It needs `--order-ray-structures`. `--no-rays-in-turn` (default) lets them overlap. |
