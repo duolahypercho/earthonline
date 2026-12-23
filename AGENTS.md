@@ -111,8 +111,10 @@ tie code, a switch or a bake to one building, street or city.
 
 **Make settings live and scoped.** Expose each new tunable value through
 `earth_features` and `earth_apply` with its unit, range and default. If it
-needs a restart, say so there. Change the narrowest scope that solves the
-problem:
+needs a restart, say so there. A feature is not finished until it can be found
+and adjusted over MCP. If a control you need is missing, add it to the shared
+MCP in the same change, with a test. Change the narrowest scope that solves
+the problem:
 
 | Scope | Use it for |
 | --- | --- |
