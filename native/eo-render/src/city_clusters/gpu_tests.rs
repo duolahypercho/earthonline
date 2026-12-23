@@ -108,7 +108,7 @@ fn give_records(ctx: &crate::GpuContext, r: &Renderer, c: &City) -> usize {
         }
         .into_upload();
         let range = cook(&arrival).remove(0);
-        clusters.set(&ctx.queue, id as u32, 1, o.material, &[Placed { object: id as u32, first_index: o.first_index, range, fixed: false }]);
+        clusters.set(&ctx.queue, id as u32, 1, o.material, &[Placed { object: id as u32, first_index: o.first_index, range, step: 1 }]);
         given += 1;
     }
     given
@@ -166,6 +166,32 @@ fn streets(mut c: City) -> City {
     c
 }
 
+/// Landmarks, structures and skirts alone: step 2 against step 3.
+#[test]
+#[ignore = "requires a ray-query GPU: builds the city's shaders; run it alone"]
+fn city_clusters_draw_the_landmarks_with_the_same_ids_depth_and_gbuffer_gpu() {
+    compare(landmarks(streets(city())), [2, 3]);
+}
+
+/// Draws of the kinds of step 3, each of more than one cluster, with faces on
+/// one plane: within a draw, across two of one kind and across two kinds.
+fn landmarks(mut c: City) -> City {
+    let wall = |x: f32, z: f32, tint: u32| (0..26u32).map(|k| {
+        let (i, j) = ((k % 7) as f32 * 0.4, (k / 7) as f32 * 0.5);
+        ([x + i, 0.3 + j, z - 0.2], [x + i + 0.4, 0.8 + j, z], 0xff50_5050 + tint + (k % 5) * 0x0008_0810)
+    }).collect::<Vec<_>>();
+    let mut near = wall(-3.4, -3.6, 0);
+    near.push(near[9]);
+    c.add(ObjectKind::Landmark, 0, &near);
+    c.add(ObjectKind::Landmark, 0, &wall(-3.0, -3.6, 0x0020_0000)[4..]);
+    c.add(ObjectKind::LandmarkNoShadow, 0, &wall(-1.8, -3.6, 0x0000_2000));
+    c.add(ObjectKind::Structure, 0, &wall(0.8, -4.2, 0));
+    c.add(ObjectKind::StructureDeck, 0, &wall(1.2, -4.2, 0x0010_1010));
+    c.add(ObjectKind::Skirt, 0, &wall(2.4, -3.2, 0x0018_1000));
+    c.add(ObjectKind::Landmark, 0, &wall(-4.0, -30.0, 0));
+    c
+}
+
 /// The pictures of `c` with the lab's `city_clusters` at `steps[0]` against
 /// `steps[1]`; where the ids differ, which pairs of faces won.
 fn compare(c: City, steps: [u32; 2]) {
@@ -192,8 +218,8 @@ fn compare(c: City, steps: [u32; 2]) {
         r.upload_kit(&ctx.queue, &maps).unwrap();
         let kits = give_records(&ctx, &r, &c);
         // the renderer made the static draws' records itself
-        let fixed = c.objects.iter().filter(|o| static_kind(o)).count();
-        assert_eq!(r.city_clusters_status().unwrap()["table_objects"].as_u64(), Some((kits + fixed) as u64));
+        let statics = c.objects.iter().filter(|o| static_step(o).is_some()).count();
+        assert_eq!(r.city_clusters_status().unwrap()["table_objects"].as_u64(), Some((kits + statics) as u64));
         let walls = Vec3::new(0.3, 1.6, 0.0);
         for (name, eye, yaw, pitch, after) in [
             ("walls", walls, 0.0, 0.0, 8),
@@ -342,7 +368,7 @@ fn overflow(ctx: &crate::GpuContext, limit: u32) {
         commands.extend([count, 1, first, 0, object as u32]);
         if object < records {
             let range = Range { first: 0, count, palette: [1, 0, 0, 0], records: (0..k).map(|i| Record { lo: [-1.0; 3], hi: [1.0; 3], moves: 0, span: i * CHUNK * CHUNK + if i + 1 == k { 0 } else { CHUNK - 1 } }).collect() };
-            c.set(&ctx.queue, object as u32, 1, 0, &[Placed { object: object as u32, first_index: first, range, fixed: false }]);
+            c.set(&ctx.queue, object as u32, 1, 0, &[Placed { object: object as u32, first_index: first, range, step: 1 }]);
         }
     }
     ctx.queue.write_buffer(&draws, 0, bytemuck::cast_slice(&commands));

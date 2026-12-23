@@ -29,7 +29,7 @@ struct Phase {
     records: u32,
     // the target's size in pixels
     screen: vec2<f32>,
-    // 2: the static draws' records count too
+    // the lab's `city_clusters`: an object counts from its own step on
     step: u32,
     pad: u32,
 };
@@ -126,8 +126,8 @@ fn entry_of(slot: u32) -> Entry {
     let object = draws[cmd + 4u];
     if (object < arrayLength(&entries)) {
         let e = entries[object];
-        // (the top bit: a static draw)
-        let records = select(e.records & 0x7fffffffu, 0u, (e.records >> 31u) != 0u && phase.step < 2u);
+        // (the top two bits: the object's step, less one)
+        let records = select(0u, e.records & 0x3fffffffu, (e.records >> 30u) < phase.step);
         if (records != 0u && draws[cmd] == e.index_count && draws[cmd + 2u] == e.first_index) {
             return Entry(e.first_record, records, e.first_index, e.index_count);
         }

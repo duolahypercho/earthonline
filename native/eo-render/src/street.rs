@@ -1572,7 +1572,7 @@ impl StreetRuntime {
         }
         // (`--city-clusters`) the street part is the pack's first object and index range.
         if let Some(range) = p.city.take() {
-            let placed = crate::city_clusters::Placed { object: ar.object_base + o, first_index: ar.index_base + i, range, fixed: true };
+            let placed = crate::city_clusters::Placed { object: ar.object_base + o, first_index: ar.index_base + i, range, step: 2 };
             self.city_pending.insert(p.tile, placed);
         }
         let mut idx = std::mem::take(&mut p.tex);
