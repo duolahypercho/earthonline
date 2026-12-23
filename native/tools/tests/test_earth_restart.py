@@ -296,6 +296,24 @@ class Restarts(unittest.TestCase):
         self.assertEqual(frames, [changed])
         self.assertEqual(snap["player"], PLAYER)
 
+    def test_a_planter_is_restored_before_the_plant_on_it(self):
+        flower = {"asset": "plant/sword-fern", "position": [0, 0, 0], "on": "pot"}
+        values = {"object.a-flower": flower, "object.pot": {"asset": "planter/glazed-pot", "position": [1, 0, 2]}}
+        values.update({f"object.m{i:02}": {"x": i} for i in range(70)})
+        live = {}
+
+        def ask(name, args, _):
+            if name == "earth_apply":
+                after = dict(live, **args["changes"])
+                for v in args["changes"].values():
+                    self.assertTrue(not v.get("on") or f"object.{v['on']}" in after, "planter not there yet")
+                live.update(args["changes"])
+            return dict(values=dict(live), revision="r", plants=12, player=PLAYER)
+
+        with patch.object(self.host, "ask", ask), patch.object(hot, "ready", return_value=True):
+            self.host.restore(dict(self.scene, values=values))
+        self.assertEqual(live, values)
+
     def test_restored_frame_must_match_the_scene_and_pose(self):
         snap = game.save_scene(self.home, self.scene, True)
         game.verify_scene(snap, dict(self.scene, values=dict(self.scene["values"], hour=18.5001)))

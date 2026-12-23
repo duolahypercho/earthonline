@@ -395,7 +395,8 @@ class Supervisor:
                 time.sleep(0.25)
                 status = self.ask("earth_status", {}, 10)
         changes = {k: v for k, v in snap["values"].items() if k not in status["values"] or status["values"][k] != v}
-        keys = sorted(changes)
+        # (a plant `on` a planter goes after it: each part is checked against what is there by then)
+        keys = sorted(changes, key=lambda k: (isinstance(changes[k], dict) and bool(changes[k].get("on")), k))
         revision = status["revision"]
         for i in range(0, len(keys), 64):
             part = {k: changes[k] for k in keys[i:i + 64]}
