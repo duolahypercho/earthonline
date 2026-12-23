@@ -3,6 +3,7 @@
 //! engine torque and load-limited tire impulses. The catalogue sedan retains
 //! its original drive envelope, rack steering and Rapier side friction.
 
+mod body;
 mod fleet;
 mod instruments;
 pub mod settings;
@@ -11,6 +12,8 @@ mod slip;
 mod tires;
 mod water;
 mod peer;
+pub(crate) use body::chassis_shape;
+pub use body::{Cabin, body_shapes, outer_box, set_body_shapes};
 pub use peer::{PeerHit, resolve_peer_contact, resolve_peer_contact_hit};
 pub(crate) use peer::approaching_traffic;
 pub use fleet::{Transmission, VehicleConfig, VehicleModel};

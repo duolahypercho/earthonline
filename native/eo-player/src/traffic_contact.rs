@@ -146,9 +146,13 @@ impl TrafficTarget {
             .unwrap_or_else(|| (datum, self.rotation()));
         let half_height = DVec3::Y * (spec.height / 2.0);
         let (offset, half) = self.pose.chassis.road_box(&spec);
-        Vehicle::spawn_chassis(
+        let mut car = Vehicle::spawn_chassis(
             world, spec, (datum + rot * half_height, rot), offset - half_height, half,
-        )
+        );
+        if let Some(cabin) = self.pose.chassis.cabin() {
+            car.fit_cabin(world, cabin);
+        }
+        car
     }
 
     /// Initialise a promoted traffic body on the same support its wheel rays
@@ -693,6 +697,7 @@ mod tests {
                 wheels: [[0.8, 0.31 * length], [-0.8, 0.31 * length],
                          [0.8, -0.27 * length], [-0.8, -0.27 * length]],
                 wheel_radius: 0.38,
+                cabin: None,
             };
             let mut vehicle = target.spawn(&mut world, DVec3::ZERO);
             for _ in 0..360 {

@@ -74,6 +74,7 @@ fn scene(place: Place, mode: DamageMode, mesh: bool) -> Scene {
             max: glam::Vec3::from_array(MESH_MAX),
             wheels: [[0.79, 1.46], [-0.79, 1.46], [0.79, -1.37], [-0.79, -1.37]],
             wheel_radius: 0.33,
+            cabin: None,
         }
     } else {
         TrafficChassis::Class { length: length as f32, width: width as f32 }

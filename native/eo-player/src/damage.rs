@@ -313,12 +313,8 @@ impl CarRef {
     pub fn of(physics: &PhysicsWorld, key: u64, car: &Vehicle, crush: Option<Crush>) -> Option<Self> {
         let body = physics.bodies.get(car.body)?;
         let collider = physics.colliders.get(car.collider)?;
-        let half = match (collider.shape().as_round_cuboid(), collider.shape().as_cuboid()) {
-            (Some(r), _) => r.inner_shape.half_extents + Vector::splat(r.border_radius),
-            (None, Some(c)) => c.half_extents,
-            _ => return None,
-        };
-        let offset = collider.position_wrt_parent().map_or(Vector::ZERO, |p| p.translation);
+        let (at, half) = crate::vehicle::outer_box(collider.shape())?;
+        let offset = collider.position_wrt_parent().map_or(Vector::ZERO, |p| p.translation) + at;
         let centre = model_point(DVec3::from(offset.to_array().map(f64::from)), car.spec.height / 2.0);
         let half = DVec3::from(half.to_array().map(f64::from));
         Some(Self { key, mass_kg: f64::from(body.mass()), min: centre - half, max: centre + half, crush })
@@ -838,7 +834,7 @@ fn measure(physics: &PhysicsWorld, pair: &ContactPair, (n1, s1): (&Named, &Befor
             if !(j > 0.0) {
                 continue;
             }
-            let world = *c1.position() * p.local_p1;
+            let world = *c1.position() * manifold.subshape_pos1().map_or(p.local_p1, |part| *part * p.local_p1);
             impulse += j;
             at += world * j;
             normal += manifold.data.normal * j;
@@ -914,7 +910,7 @@ fn measure_world(physics: &PhysicsWorld, pair: &ContactPair, (n, s): (&Named, &B
             if !(j > 0.0) {
                 continue;
             }
-            let world = *c1.position() * p.local_p1;
+            let world = *c1.position() * manifold.subshape_pos1().map_or(p.local_p1, |part| *part * p.local_p1);
             impulse += j;
             at += world * j;
             push += on_car * j;

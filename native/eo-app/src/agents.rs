@@ -2638,6 +2638,12 @@ pub struct AgentFrameStats {
     pub feed_ms: f64,
 }
 
+/// (`--car-body-shape`) `model`'s cabin for the physics; None with the switch off.
+fn vehicle_cabin(lib: &Library, model: u32, scale: f32) -> Option<eo_player::vehicle::Cabin> {
+    let c = eo_player::vehicle::body_shapes().then(|| lib.vehicle_cabin(model, scale))??;
+    Some(eo_player::vehicle::Cabin { foot_y: c.foot_y, roof_y: c.roof_y, foot: c.foot, roof: c.roof })
+}
+
 struct TrafficModels {
     catalog: AgentsJs,
     chassis: Vec<Option<TrafficChassis>>,
@@ -2654,7 +2660,12 @@ impl TrafficModels {
                 max: glam::Vec3::from_array(geometry.max_xyz_m),
                 wheels: geometry.wheels_xz_m,
                 wheel_radius: geometry.wheel_radius_m,
+                cabin: vehicle_cabin(lib, id, scale),
             });
+        }
+        if eo_player::vehicle::body_shapes() {
+            let shaped = chassis.iter().flatten().filter(|c| matches!(c, TrafficChassis::Mesh { cabin: Some(_), .. })).count();
+            eprintln!("agents: {shaped} of {} car bodies collide with a cabin of their own", chassis.iter().flatten().count());
         }
         Ok(Self { catalog: AgentsJs::load()?, chassis })
     }
@@ -4682,6 +4693,9 @@ impl AgentRuntime {
                 glam::Vec3::from_array(geom.min_xyz_m),
                 glam::Vec3::from_array(geom.max_xyz_m),
             );
+            if let Some(cabin) = vehicle_cabin(lib, model_id, eo_data::groundscale::vehicles() as f32) {
+                car.fit_cabin(cw, cabin);
+            }
             if body == "localCoupe" && lib.meta.workshop_id.is_some() {
                 let m = &lib.models[model_id as usize];
                 car.fit_workshop_wheels(m.wheel, m.wheel_radius);
@@ -6511,6 +6525,9 @@ fn fit_player_vehicles_observed(
             let min = glam::Vec3::from_array(geom.min_xyz_m);
             let max = glam::Vec3::from_array(geom.max_xyz_m);
             if car.fit_chassis_bounds(cw, min, max) {
+                if let Some(cabin) = vehicle_cabin(lib, model, scale) {
+                    car.fit_cabin(cw, cabin);
+                }
                 if body == "localCoupe" && lib.meta.workshop_id.is_some() {
                     let m = &lib.models[model as usize];
                     car.fit_workshop_wheels(m.wheel, m.wheel_radius);
