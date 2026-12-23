@@ -1319,6 +1319,20 @@ fn park_botanical_shader_flags_and_validation() {
     }
 }
 
+/// A placed plant's two `variant` bits are the shaders': the wind (colour, shadow and
+/// velocity) and the rain stop at a sheltered one, and the impostor's camera end at a whole one.
+#[test]
+fn a_placed_plants_variant_bits_reach_the_shaders() {
+    let types = crate::wgsl!("props_types.wgsl");
+    assert!(types.contains(&format!("const PR_SHELTERED_BIT: u32 = {VARIANT_SHELTERED:#x}u;")));
+    assert!(types.contains(&format!("const PR_WHOLE_BIT: u32 = {VARIANT_WHOLE:#x}u;")));
+    for (file, n) in [(types, 2), (crate::wgsl!("props_velocity.wgsl"), 2), (crate::wgsl!("props_draw.wgsl"), 3)] {
+        assert_eq!(file.matches("& PR_SHELTERED_BIT)").count(), n);
+    }
+    assert!(cull_source(None, true).contains("(inst.variant & PR_WHOLE_BIT) != 0u"));
+    assert!(!cull_source(None, false).contains("PR_WHOLE_BIT"));
+}
+
 /// (`--leaf-pbr` off) the cull's text is the file's with the routing's blocks left out, the
 /// markers dropped and nothing added; the colour module has no leaf pipeline in it.
 #[test]

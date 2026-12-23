@@ -35,7 +35,7 @@ fn pr_leaf_lit(in: PrOut, s0: Surface, m0: Material, n: vec3<f32>, v: vec3<f32>,
     var m = m0;
     let fw = max(length(dpx), length(dpy));
     // rain stands on a leaf's waxy face as drops: a little darker, a little glossier
-    if (sky_on(skyu.flags.x, SKY_WET) && skyu.wet.x > 0.02) {
+    if (sky_on(skyu.flags.x, SKY_WET) && skyu.wet.x > 0.02 && (pr_instances[in.inst].variant & PR_SHELTERED_BIT) == 0u) {
 // sf:FOLIAGE&WET_FOLIAGE+
         let cell = fract(sin(dot(floor(in.world * 4.0), vec3<f32>(12.9898, 78.233, 37.719))) * 43758.5453);
         pr_wet_leaf(&s, skyu.wet.x, cell, 0.0, fw);
