@@ -3249,7 +3249,7 @@ impl PropsGpu {
         let data_bg = bind_data(&instances, &visible);
         // the same group with the pages' instance lists in the visible words' place
         let page_cull = page_bounds.map(|bounds| {
-            let cull = crate::props_page_cull::PageCull::new(d, &bounds, mesh_count, INSTANCE_CAPACITY);
+            let cull = crate::props_page_cull::PageCull::new(d, (&bounds.0, bounds.1), mesh_count, INSTANCE_CAPACITY);
             let bg = bind_data(&instances, &cull.visible);
             (cull, bg)
         });

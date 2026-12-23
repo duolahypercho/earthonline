@@ -1,9 +1,10 @@
 //! `--posed-page-cull` (off by default): each virtual sun page draws only the
-//! street trees that can reach it, not every prop caster of cascade 0
-//! (props_page_cull.wgsl). The picture is the same: a tree left out has no
-//! vertex on the page, by `pr_caster_reach` (props_caster_bound.wgsl). Every
-//! other prop is drawn into every page as before: only the street, palm,
-//! species and arbor tree models are bounded.
+//! trees and plants that can reach it, not every prop caster of cascade 0
+//! (props_page_cull.wgsl). The picture is the same: one left out has no vertex
+//! on the page, by its pose (crown shape, ground shear, lean, thinning) and
+//! `pr_caster_reach` (props_caster_bound.wgsl). Every other prop is drawn into
+//! every page as before: only the street, palm, species, arbor and vegetation
+//! models are bounded, and the fig's rigged meshes are not.
 //!
 //! Without the switch nothing is made. Lab toggle `posed_page_cull`, in a launch
 //! with the switch.
@@ -56,6 +57,12 @@ pub(crate) struct ModelBound {
 
 const CULLABLE: u32 = 1;
 const PALM: u32 = 2;
+const SHAPE: u32 = 4;
+const SHEAR: u32 = 8;
+const LEAN: u32 = 16;
+/// rigid_vegetation/draw.rs `MESH`, and the tags of the fig's wood and blade vertices.
+const REPEATED_MESH: u32 = 0x2000_0000;
+const FIG_TAGS: [u32; 2] = [0x5c00_0000, 0x5d00_0000];
 
 /// The shader's `PcParams`.
 #[repr(C)]
@@ -69,7 +76,7 @@ pub(crate) struct Params {
     pub meshes: u32,
     pub cap: u32,
     pub models: u32,
-    pub pad: u32,
+    pub repeats: u32,
 }
 
 /// props_caster_bound.wgsl `pr_caster_reach`: (horizontal, vertical) metres.
@@ -101,17 +108,43 @@ pub(crate) fn reach(wmax: f32, sy: f32, gain: f32, mode: u32, wind: [f32; 4], ws
 fn bounded_model(id: u32) -> bool {
     use crate::props_lib2 as lib2;
     let arbor = lib2::arbor_models::ARBOR_BASE..lib2::arbor_models::ARBOR_BASE + lib2::arbor_models::ARBOR_MODELS;
-    id == eo_props::Model::Tree as u32 || id == eo_props::Model::Palm as u32 || (lib2::TREE_BASE..lib2::OH_BASE).contains(&id) || arbor.contains(&id)
+    let veg = lib2::vegetation_models::VEG_BASE..lib2::vegetation_models::VEG_BASE + lib2::vegetation_models::COUNT;
+    id == eo_props::Model::Tree as u32 || id == eo_props::Model::Palm as u32 || (lib2::TREE_BASE..lib2::OH_BASE).contains(&id) || arbor.contains(&id) || veg.contains(&id)
 }
 
-/// Each model's box and sway over every vertex any of its levels draws.
-/// None where a mesh is repeated per instance (the fig), which the kernel
-/// does not know.
-pub(crate) fn model_bounds(lib: &PropLibrary) -> Option<Vec<ModelBound>> {
-    if lib.meshes.iter().any(|m| m.pad & 0x2000_0000 != 0) {
+/// What the instance may do to a model's points, and the largest factor its
+/// distance thinning grows it by (None: never thinned).
+fn pose(id: u32, shaped_crowns: bool) -> (u32, Option<f32>) {
+    use crate::props_lib2::vegetation_models as veg;
+    if !(veg::VEG_BASE..veg::VEG_BASE + veg::COUNT).contains(&id) {
+        return (0, None);
+    }
+    let tree = id < veg::VEG_BASE + veg::V_TREES;
+    let fork = (veg::V_FORK..veg::V_FORK + veg::V_FORKS).contains(&id);
+    let mut flags = 0;
+    if shaped_crowns && (tree || fork) {
+        flags |= SHAPE;
+    }
+    if tree {
+        flags |= LEAN;
+    } else if id < veg::V_FORK {
+        flags |= SHEAR;
+    }
+    let (from, _, grows) = veg::THIN[(id - veg::VEG_BASE) as usize];
+    (flags, (from > 0.0).then_some(grows.max(1.0)))
+}
+
+/// Each model's box and sway over every vertex any of its levels draws, and
+/// the repeats of the repeated streams. None where streams repeat by different
+/// counts, which the kernel could not tell apart.
+pub(crate) fn model_bounds(lib: &PropLibrary) -> Option<(Vec<ModelBound>, u32)> {
+    let mut repeats = lib.meshes.iter().filter(|m| m.pad & REPEATED_MESH != 0).map(|m| m.pad & 0xffff);
+    let repeat = repeats.next().unwrap_or(1).max(1);
+    if repeats.any(|r| r != repeat) {
         return None;
     }
-    Some(
+    let shaped_crowns = crate::park_tree_mesh::wind_forms();
+    Some((
         lib.models
             .iter()
             .enumerate()
@@ -131,7 +164,7 @@ pub(crate) fn model_bounds(lib: &PropLibrary) -> Option<Vec<ModelBound>> {
                             }
                             // the sway attribute; -1 - w is a survey card's bend, under -2 a bud word
                             let w = f32::from_bits(v.pad);
-                            known &= w >= -2.0;
+                            known &= w >= -2.0 && !FIG_TAGS.contains(&(v.pad & 0xff00_0000));
                             wmax = wmax.max(if w > -1.0 { w } else { -1.0 - w });
                         }
                     }
@@ -141,10 +174,16 @@ pub(crate) fn model_bounds(lib: &PropLibrary) -> Option<Vec<ModelBound>> {
                 }
                 // a palm's fronds sway by their place under weather wind (`pr_wind`)
                 let wmax = if palm { wmax.max(1.3) } else { wmax };
-                ModelBound { lo, wmax, hi, flags: CULLABLE | if palm { PALM } else { 0 } }
+                // thinning scales the whole instance by 0..=grows about its root
+                let (flags, grows) = pose(id as u32, shaped_crowns);
+                if let Some(grows) = grows {
+                    (lo, hi) = (lo.map(|v| (v * grows).min(0.0)), hi.map(|v| (v * grows).max(0.0)));
+                }
+                ModelBound { lo, wmax, hi, flags: CULLABLE | flags | if palm { PALM } else { 0 } }
             })
             .collect(),
-    )
+        repeat,
+    ))
 }
 
 pub(crate) fn source() -> String {
@@ -165,7 +204,7 @@ pub(crate) struct PageCull {
 }
 
 impl PageCull {
-    pub fn new(device: &wgpu::Device, bounds: &[ModelBound], meshes: u32, cap: u32) -> Self {
+    pub fn new(device: &wgpu::Device, (bounds, repeats): (&[ModelBound], u32), meshes: u32, cap: u32) -> Self {
         use wgpu::util::DeviceExt;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("props_page_cull.wgsl"), source: wgpu::ShaderSource::Wgsl(source().into()) });
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("prop page cull"), layout: None, module: &module, entry_point: Some("pc_cull"), compilation_options: Default::default(), cache: None });
@@ -175,7 +214,7 @@ impl PageCull {
         let models = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("prop page cull models"), contents: bytemuck::cast_slice(bounds), usage: U::STORAGE });
         let cmds = buffer("prop page commands", PAGES * 2 * u64::from(meshes) * crate::DRAW_ARGS_BYTES, U::STORAGE | U::INDIRECT | U::COPY_DST | U::COPY_SRC);
         let visible = buffer("prop page visible", PAGES * u64::from(cap) * 4, U::STORAGE);
-        let wind = Params { meshes, cap, models: bounds.len() as u32, ..Default::default() };
+        let wind = Params { meshes, cap, models: bounds.len() as u32, repeats, ..Default::default() };
         Self { pipeline, params, models, cmds, visible, wind: std::sync::Mutex::new(wind), made: AtomicBool::new(false) }
     }
 
