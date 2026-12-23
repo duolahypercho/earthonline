@@ -384,7 +384,7 @@ pub const SWITCHES: &[Switch] = &[
         .probe(|a, _| Some(a.props2.native_street_grass)),
     row("--ground-plants", "--no-ground-plants", C::Args, L::Query, false, true, "eo-props ground_plants::set_switches (eo-app props/ground_plants.rs `apply`)", "roll-up of the four parts below")
         .roll_up()
-        .probe(|a, _| Some(a.props2.ground_plants == eo_props::ground_plants::ALL)),
+        .probe(|a, _| Some(a.props2.ground_plants & eo_props::ground_plants::ALL == eo_props::ground_plants::ALL)),
     row("--basin-plants", "--no-basin-plants", C::Args, L::Query, false, true, "eo-props ground_plants (BASIN)", "plants in the street trees' basins")
         .group("--no-ground-plants")
         .probe(|a, _| Some(a.props2.ground_plants & eo_props::ground_plants::BASIN != 0)),
@@ -398,6 +398,9 @@ pub const SWITCHES: &[Switch] = &[
         .group("--no-ground-plants")
         .probe(|a, _| Some(a.props2.ground_plants & eo_props::ground_plants::IVY != 0)),
     // ---- the nature track (eo-render LookOptions::nature) ----
+    row("--caused-weeds", "--no-caused-weeds", C::Args, L::Query, false, false, "eo-props ground_plants (CAUSED)", "(opt-in) weeds only where the map gives a cause (kerb, wall, fence, tree well, slab joints, vacant land), in place of the random joint weeds")
+        .group("--no-ground-plants")
+        .probe(|a, _| Some(a.props2.ground_plants & eo_props::ground_plants::CAUSED != 0)),
     row("--foliage-light", "--no-foliage-light", C::Args, L::Query, false, true, "eo-render look NATURE_FOLIAGE (props_draw.wgsl pr_foliage, hlod_trees.wgsl ft_foliage)", "leaves and palm fronds pass light through. Outside the play look main.rs takes either form for every nature bit at once (main.rs:1104-1111), and --lawn-pattern, --lawn-tone and --lawn-keep one bit each (main.rs:1113-1118): `--no-lawn-pattern --foliage-light` turns the pattern back on, so those kill switches depend on the order of the line (A2/A3). ui.rs takes it for NATURE_FOLIAGE alone (ui.rs:819-820)")
         .probe(|a, _| nature(a, lk::NATURE_FOLIAGE)),
     row("--temporal-lod-fade", "--no-temporal-lod-fade", C::Args, L::Query, false, true, "eo-render look NATURE_LOD_FADE (props_draw.wgsl, hlod_trees.wgsl, tree_impostors.wgsl)", "the level cross-fades' dither moves every frame, so TAA resolves it to a blend")

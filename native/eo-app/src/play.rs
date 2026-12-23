@@ -2299,6 +2299,10 @@ fn play_look_defaults_with(
             a.props2.ground_plants |= bit;
         }
     }
+    // (`--caused-weeds`, opt-in, outside the four parts)
+    if query("--caused-weeds", "--no-caused-weeds", None) && all {
+        a.props2.ground_plants |= eo_props::ground_plants::CAUSED;
+    }
     // 10. Camera model under cinematic look (tone, white balance, lens halation, flare, print)
     // The aperture shapes the existing defocus and metered flares. The extra
     // cylindrical streak layer (--anamorphic-lens) stays independently selectable.

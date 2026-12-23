@@ -12,7 +12,7 @@
 
 use super::rng::{hash_pos, unit};
 use super::species::{Species, index, table};
-use super::{BASIN, CRACK, GroundPlant, IVY, KERB, Site, cell_of, jitter, on};
+use super::{BASIN, CAUSED, CRACK, GroundPlant, IVY, KERB, Site, cell_of, jitter, on, urban_flora};
 use crate::roadway::Ring;
 use crate::{Model, Prop, PropsWorld, basins, project, station_at};
 use eo_street::plan::Entry;
@@ -234,6 +234,9 @@ pub fn species_used(bits: u32) -> Vec<usize> {
     if bits & IVY != 0 {
         names.push("ivy");
     }
+    if bits & CAUSED != 0 {
+        names.extend(urban_flora::all_species());
+    }
     if super::native_grass() && bits & (BASIN | KERB | CRACK) != 0 {
         names.push("red-fescue");
         if bits & CRACK != 0 {
@@ -296,8 +299,14 @@ pub fn plan_entry(w: &PropsWorld, e: &Entry, props: &[Prop], out: &mut Vec<Groun
         }
     }
     if on(CRACK) {
-        cracks(w, e, &basins, o);
+        // (`--caused-weeds` takes the random joint weeds' place.)
+        if !on(CAUSED) {
+            cracks(w, e, &basins, o);
+        }
         verge_tufts(w, e, props, &basins, o);
+    }
+    if on(CAUSED) {
+        caused(w, e, &basins, o);
     }
     if on(IVY) {
         ivy(w, e, o);
@@ -988,6 +997,9 @@ fn clear_of_surveyed_trunks(w: &PropsWorld, x: f64, z: f64, r_clear: f64) -> boo
     true
 }
 
+/// How far past the walk a verge (and a vacant parcel's weeds) is planted (m).
+const VERGE_REACH_M: f64 = 8.6;
+
 /// Organic 3D coastal grass tufts, arching strap-leaf sedge tussocks, and low mossy ground
 /// patches across unpaved street verges beside sidewalks (e.g. Market Street brick-to-verge
 /// borders): clumped naturally into multi-tuft islands so bare dark loam shows between
@@ -1116,7 +1128,6 @@ fn verge_tufts(w: &PropsWorld, e: &Entry, props: &[Prop], basins: &[&Prop], o: &
 
     const FIELD_STEP_S: f64 = 0.56;
     const FIELD_STEP_U: f64 = 0.56;
-    const VERGE_REACH_M: f64 = 8.6;
 
     for k in 0..2 {
         let walk = e.walks[k];
@@ -1348,6 +1359,327 @@ fn verge_tufts(w: &PropsWorld, e: &Entry, props: &[Prop], basins: &[&Prop], o: &
     }
 }
 
+// ------------------------------------------------------------------ `--caused-weeds`
+
+/// The share of pavement covered by living weed, by position on the footway: Melander et
+/// al. 2009, Weed Research 49:516-525 (doi:10.1111/j.1365-3180.2009.00713.x), Table 6,
+/// 2006, five North European towns, town centres excluded (so downtown streets are an
+/// assumption), 1 m x 1 m quadrats: the kerb edge, the middle, the
+/// edge away from the road.
+const COVER_KERB: f64 = 0.0115;
+const COVER_MIDDLE: f64 = 0.0071;
+const COVER_WALL: f64 = 0.0142;
+/// Open soil of a vacant or brownfield parcel. The same paper's industrial-zone pavement
+/// mean; NOT a measurement of vacant lots (bare soil surely carries more).
+const COVER_VACANT: f64 = 0.035;
+/// The paper's quadrat side (m): the width of an edge band.
+const BAND_M: f64 = 1.0;
+/// The most caused weeds one ribbon plants in one 32 m cell along its lines, and as many again on
+/// vacant ground (the instance budget; a triangle-budget choice, not a measurement).
+pub const CAUSED_PER_CELL: u32 = 192;
+/// The OSM kinds (sf-lots-parks `greens`) that mark disused open ground.
+const VACANT_KINDS: [&str; 2] = ["brownfield", "vacant_lot"];
+
+/// The ground a plant of species `id` covers seen from above (m2): the mean over its
+/// variants of the raster of its grown mesh, as the paper counts grid points on living
+/// tissue.
+fn cover_m2(id: usize) -> f64 {
+    static C: OnceLock<Vec<OnceLock<f64>>> = OnceLock::new();
+    let c = C.get_or_init(|| table().iter().map(|_| OnceLock::new()).collect());
+    *c[id].get_or_init(|| {
+        let sp = &table()[id];
+        let total: f64 = (0..sp.variants).map(|v| projected_area(&super::grow(sp, v, 0))).sum();
+        total / f64::from(sp.variants)
+    })
+}
+
+/// The area of a mesh's shadow on the ground (m2), sampled every 3 mm.
+fn projected_area(m: &super::PlantMesh) -> f64 {
+    const STEP: f64 = 0.003;
+    let mut hit: HashSet<(i32, i32)> = HashSet::new();
+    for t in m.i.chunks_exact(3) {
+        let [a, b, c] = [0, 1, 2].map(|k| {
+            let p = m.v[t[k] as usize].pos;
+            [f64::from(p[0]), f64::from(p[2])]
+        });
+        let d = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
+        if d.abs() < 1e-12 {
+            continue;
+        }
+        let span = |k: usize| {
+            let lo = a[k].min(b[k]).min(c[k]);
+            let hi = a[k].max(b[k]).max(c[k]);
+            (lo / STEP).floor() as i32..=(hi / STEP).floor() as i32
+        };
+        for i in span(0) {
+            for j in span(1) {
+                let (x, z) = ((f64::from(i) + 0.5) * STEP, (f64::from(j) + 0.5) * STEP);
+                let u = ((x - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (z - a[1])) / d;
+                let v = ((b[0] - a[0]) * (z - a[1]) - (x - a[0]) * (b[1] - a[1])) / d;
+                if u >= 0.0 && v >= 0.0 && u + v <= 1.0 {
+                    hit.insert((i, j));
+                }
+            }
+        }
+    }
+    hit.len() as f64 * STEP * STEP
+}
+
+/// The weeds of this place: species ids with their weights, and their mean cover (m2).
+struct Flora {
+    mix: Vec<(usize, f64)>,
+    mean_m2: f64,
+}
+
+fn flora_at(x: f64, z: f64) -> Option<Flora> {
+    let s = eo_data::groundscale::scale();
+    let (lat, lon) = eo_data::Frame::sf().unproject(x / s, z / s);
+    let mix = ids(urban_flora::at(lat, lon)?.weeds);
+    let total: f64 = mix.iter().map(|m| m.1).sum();
+    let mean_m2 = mix.iter().map(|m| m.1 * cover_m2(m.0)).sum::<f64>() / total.max(1e-9);
+    (mean_m2 > 0.0).then_some(Flora { mix, mean_m2 })
+}
+
+/// The vacant and brownfield parcels (drawn plan), read once.
+fn vacant() -> &'static [eo_landmarks::plaza::Area] {
+    static V: OnceLock<Vec<eo_landmarks::plaza::Area>> = OnceLock::new();
+    V.get_or_init(|| {
+        let read = eo_data::DataPaths::discover().and_then(|p| eo_landmarks::plaza::load_areas(&p.repo_root));
+        match read {
+            Ok((greens, _)) => greens.into_iter().filter(|g| VACANT_KINDS.contains(&g.kind.as_str())).collect(),
+            Err(e) => {
+                eprintln!("ground plants: sf-lots-parks not read ({e:#}); no vacant-lot weeds");
+                vec![]
+            }
+        }
+    })
+}
+
+fn in_vacant(areas: &[eo_landmarks::plaza::Area], x: f64, z: f64) -> bool {
+    areas.iter().any(|a| crate::roadway::point_in_ring(&a.polygon, x, z) && !a.holes.iter().any(|h| crate::roadway::point_in_ring(h, x, z)))
+}
+
+/// The SF walk's scoring pitch (m), the grid the sidewalk shader draws.
+fn scoring_pitch() -> Option<f64> {
+    static P: OnceLock<Option<f64>> = OnceLock::new();
+    *P.get_or_init(|| eo_data::CaStandards::bundled().and_then(|s| s.metric("sidewalk-scoring-grid-sf")).ok())
+}
+
+/// The point moved onto the nearest joint of the walk's drawn scoring grid: along the
+/// walk (`across` = false: whole pitches from the kerb line) or across it (whole pitches
+/// of the street tile's own along coordinate, street_pbr.wgsl `wr_run`, as drawn with
+/// `--street-pbr`). `nrm` is the walk's outward normal, `kd` the distance from the kerb line.
+fn onto_joint(x: f64, z: f64, nrm: [f64; 2], kd: f64, pitch: f64, across: bool) -> (f64, f64) {
+    if across {
+        let t = eo_street::STREET_TILE_M;
+        let tan = [-nrm[1], nrm[0]];
+        let al = (x - (x / t).floor() * t) * tan[0] + (z - (z / t).floor() * t) * tan[1];
+        let d = (al / pitch).round() * pitch - al;
+        (x + d * tan[0], z + d * tan[1])
+    } else {
+        let d = (kd / pitch).round().max(1.0) * pitch - kd;
+        (x + d * nrm[0], z + d * nrm[1])
+    }
+}
+
+/// The gaps of a Poisson line of `rate` plants per metre over [a, b).
+fn along_line(a: f64, b: f64, rate: f64, salt: u32, key: f64, mut f: impl FnMut(f64, u32)) {
+    if !(rate > 0.0) {
+        return;
+    }
+    let mut s = a;
+    let mut n = 0u32;
+    loop {
+        let r = hash_pos(s + f64::from(n), key, salt);
+        n += 1;
+        s += (-(1.0 - f64::from(unit(r)) * 0.999).ln() / rate).max(0.05);
+        if s >= b {
+            break;
+        }
+        f(s, r.rotate_left(7));
+    }
+}
+
+impl Out<'_> {
+    /// One weed of the flora at a caused place, within the cell budget. The species is
+    /// the list's own (no native-grass stand-in).
+    fn weed(&mut self, flora: &Flora, r: u32, x: f64, y: f64, z: f64, tan: [f64; 2], grad: [f32; 2], budget: &mut std::collections::HashMap<(i64, i64), u32>) {
+        let id = pick(&flora.mix, f64::from(unit(r.rotate_left(9))));
+        let sp = &table()[id];
+        let used = budget.entry(((x / 32.0).floor() as i64, (z / 32.0).floor() as i64)).or_insert(0);
+        let c = cell_of(sp, x, z);
+        if *used >= CAUSED_PER_CELL || !self.taken.insert((id as u16, c.0, c.1)) {
+            return;
+        }
+        *used += 1;
+        let (seed, jyaw, scale, lean, tint) = jitter(sp, x, z);
+        // a moss in a joint lies along it.
+        let yaw = if sp.id == "moss" { tan[0].atan2(tan[1]) as f32 } else { jyaw };
+        self.push(GroundPlant { species: id as u16, site: Site::Crack, pos: [x, y, z], yaw, scale, lean, tint, grad, seed });
+    }
+}
+
+/// Weeds where the map gives a cause, along both footways of a ribbon: the kerb's back
+/// joint, the wall's foot, the fences' feet, the tree wells' edges, the walk's slab
+/// joints, and vacant or brownfield ground within the verge's reach. Each line holds the
+/// measured cover over one quadrat's width: plants per metre = cover x 1 m / plant cover.
+/// The gutter is left bare (swept, and the survey gives it no figure).
+fn caused(w: &PropsWorld, e: &Entry, basins: &[&Prop], o: &mut Out) {
+    let Some(flora) = flora_at(e.points[0][0], e.points[0][1]) else { return };
+    let per_m = |cover: f64| cover * BAND_M / flora.mean_m2;
+    let Some(pitch) = scoring_pitch() else { return };
+    let curb = w.street.o.curb_top_width;
+    let mut budget = std::collections::HashMap::new();
+    let excluded = |x: f64, z: f64| {
+        crate::embarcadero_props::in_ferry_plaza_exclusion(x, z)
+            || crate::market_street_props::in_market_hardscape_exclusion(x, z)
+            || crate::stockton_tunnel_props::in_stockton_hardscape_exclusion(x, z)
+            || w.street.buildings.contains(x, z)
+    };
+    // on paving a weed may root in: not a road, a marking or a ramp, and not in a basin's soil.
+    let joint_ok = |x: f64, z: f64| {
+        !excluded(x, z)
+            && !basins.iter().any(|b| in_basin(b, x, z, 0.0))
+            && !w.street.paved_layers(x, z).iter().any(|(_, l)| matches!(l, eo_street::Layer::Carriageway | eo_street::Layer::Marking | eo_street::Layer::Ramp))
+    };
+    let (a, b) = (e.trim_start + 0.3, e.length - e.trim_end - 0.3);
+    let yields = |k: usize, s: f64| e.in_yield_span(s) || e.walk_yield_spans[k].iter().any(|sp| s >= sp[0] && s <= sp[1]);
+    for k in 0..2 {
+        let walk = e.walks[k];
+        if !(walk > 0.0) {
+            continue;
+        }
+        let side = if k == 0 { 1.0 } else { -1.0 };
+        let key = e.half + f64::from(k as u32) * 77.0 + e.points[0][0];
+        // the kerb's back joint and the wall's foot.
+        for line in 0..2u32 {
+            let cover = if line == 0 { COVER_KERB } else { COVER_WALL };
+            along_line(a, b, per_m(cover), 0xca05 + line, key, |s, r| {
+                if yields(k, s) {
+                    return;
+                }
+                // (a hand's breadth into the walk from the joint, out of it at the wall.)
+                let u = if line == 0 {
+                    e.half + curb + 0.02
+                } else {
+                    let Some(u) = facade(w, e, k, s) else { return };
+                    u - 0.06
+                };
+                let (x, z, f) = at(e, s, side * u);
+                if joint_ok(x, z) {
+                    o.weed(&flora, r, x, w.ground(x, z), z, [f.tx, f.tz], crack_grad_at(w, x, z, f.tx, f.tz), &mut budget);
+                }
+            });
+        }
+        // the slab joints of the walk between the two edge bands.
+        let middle = walk - 2.0 * BAND_M;
+        if middle > 0.0 {
+            along_line(a, b, COVER_MIDDLE * middle / flora.mean_m2, 0xca07, key, |s, r| {
+                if yields(k, s) {
+                    return;
+                }
+                let kd = BAND_M + middle * f64::from(unit(r.rotate_left(3)));
+                let (x0, z0, f) = at(e, s, side * (e.half + kd));
+                let (x, z) = onto_joint(x0, z0, [f.nx * side, f.nz * side], kd, pitch, r & 1 == 0);
+                if joint_ok(x, z) && w.street.paved_layer_at(x, z) == Some(eo_street::Layer::Sidewalk) {
+                    o.weed(&flora, r, x, w.ground(x, z), z, [f.tx, f.tz], crack_grad_at(w, x, z, f.tx, f.tz), &mut budget);
+                }
+            });
+        }
+    }
+    // the tree wells' edges: the joint round each basin.
+    for bs in basins {
+        let (c, ax, az) = basin_frame(bs);
+        let (hu, hv) = (0.5 * f64::from(bs.scale[0]) + 0.03, 0.5 * f64::from(bs.scale[2]) + 0.03);
+        let round = 4.0 * (hu + hv);
+        along_line(0.0, round, per_m(COVER_KERB), 0xca0b, c[0] + c[1], |d, r| {
+            let (u, v, along) = if d < 2.0 * hu {
+                (d - hu, -hv, ax)
+            } else if d < 2.0 * hu + 2.0 * hv {
+                (hu, d - 2.0 * hu - hv, az)
+            } else if d < 4.0 * hu + 2.0 * hv {
+                (hu - (d - 2.0 * hu - 2.0 * hv), hv, ax)
+            } else {
+                (-hu, hv - (d - 4.0 * hu - 2.0 * hv), az)
+            };
+            let (x, z) = (c[0] + ax[0] * u + az[0] * v, c[1] + ax[1] * u + az[1] * v);
+            if joint_ok(x, z) {
+                o.weed(&flora, r, x, w.ground(x, z), z, along, crack_grad_at(w, x, z, along[0], along[1]), &mut budget);
+            }
+        });
+    }
+    // the fences' feet (rear-yard fences measured from lidar, `--yard-detail`), both sides.
+    for fence in crate::yards::fences() {
+        let m = [0.5 * (fence.a[0] + fence.b[0]), 0.5 * (fence.a[1] + fence.b[1])];
+        // a cheap box first: every ribbon asks every fence.
+        if (m[0] - e.points[0][0]).abs().max((m[1] - e.points[0][1]).abs()) > e.length + 32.0 {
+            continue;
+        }
+        let Some((s, off, lat)) = project(e, m[0], m[1]) else { continue };
+        let k = usize::from(lat < 0.0);
+        if s < a || s > b || lat.abs() < e.half + curb || off > e.half + e.walks[k] + VERGE_REACH_M {
+            continue;
+        }
+        let (dx, dz) = (fence.b[0] - fence.a[0], fence.b[1] - fence.a[1]);
+        let len = dx.hypot(dz);
+        if len < 0.1 {
+            continue;
+        }
+        let t = [dx / len, dz / len];
+        for face in [-1.0f64, 1.0] {
+            along_line(0.0, len, per_m(COVER_WALL), 0xca0c, m[0] * 3.0 + m[1] + face, |d, r| {
+                let x = fence.a[0] + t[0] * d - t[1] * 0.06 * face;
+                let z = fence.a[1] + t[1] * d + t[0] * 0.06 * face;
+                if joint_ok(x, z) {
+                    o.weed(&flora, r, x, w.ground(x, z), z, t, crack_grad_at(w, x, z, t[0], t[1]), &mut budget);
+                }
+            });
+        }
+    }
+    // vacant and brownfield ground, last and on a budget of its own, so a lot takes no place
+    // from the weeds of the lines.
+    let areas = vacant();
+    if areas.is_empty() {
+        return;
+    }
+    let mut lots = std::collections::HashMap::new();
+    let mut lot_cells = HashSet::new();
+    for k in 0..2 {
+        let walk = e.walks[k];
+        if !(walk > 0.0) {
+            continue;
+        }
+        let side = if k == 0 { 1.0 } else { -1.0 };
+        // vacant and brownfield ground beyond the walk, on a 1 m world lattice (so two
+        // ribbons reaching one cell plant the same weeds).
+        let lot_rate = COVER_VACANT / flora.mean_m2;
+        let mut s = a;
+        while s < b {
+            let mut du = 0.5;
+            while du <= VERGE_REACH_M {
+                let (px, pz, f) = at(e, s, side * (e.half + walk + du));
+                du += 1.0;
+                let cell = (px.floor() as i64, pz.floor() as i64);
+                if !lot_cells.insert(cell) || !in_vacant(areas, px, pz) {
+                    continue;
+                }
+                let r = hash_pos(cell.0 as f64, cell.1 as f64, 0xca09);
+                let n = lot_rate.floor() as u32 + u32::from(f64::from(unit(r)) < lot_rate.fract());
+                for q in 0..n.min(CAUSED_PER_CELL) {
+                    let rq = hash_pos(cell.0 as f64 + f64::from(q), cell.1 as f64, 0xca0a);
+                    let x = cell.0 as f64 + f64::from(unit(rq));
+                    let z = cell.1 as f64 + f64::from(unit(rq.rotate_left(11)));
+                    let soil = matches!(w.street.paved_layer_at(x, z), None | Some(eo_street::Layer::Verge | eo_street::Layer::Ground));
+                    if soil && !excluded(x, z) && w.roadway.hit(x, z, 0.35).is_none() {
+                        o.weed(&flora, rq, x, w.ground(x, z), z, [f.tx, f.tz], grad_at(w, x, z), &mut lots);
+                    }
+                }
+            }
+            s += 1.0;
+        }
+    }
+}
+
 /// Ivy patches on a share of the facade runs along both footways: the run's
 /// facade probed every 1.5 m, a run of two or more probes (3 m) with ivy by
 /// the run's place, its patches 1.2-3 m wide (each scaled 0.8-1.8) anchored at
@@ -1456,6 +1788,39 @@ mod tests {
     fn poor_pavement_grows_more_weeds() {
         assert!(pci_density(Some(100)) < pci_density(Some(60)) && pci_density(Some(60)) < pci_density(Some(15)));
         assert!((pci_density(Some(100)) - 0.6).abs() < 1e-9);
+    }
+
+    #[test]
+    fn caused_weeds_snap_to_the_drawn_scoring_grid() {
+        let (pitch, t) = (0.9144, eo_street::STREET_TILE_M);
+        let n = [0.6, 0.8];
+        let (x, z) = onto_joint(300.3, -77.7, n, 2.3, pitch, true);
+        let al = (x - (x / t).floor() * t) * -n[1] + (z - (z / t).floor() * t) * n[0];
+        assert!((al / pitch - (al / pitch).round()).abs() < 1e-9);
+        assert!((x - 300.3).hypot(z + 77.7) <= 0.5 * pitch + 1e-9);
+        // along the walk: kd becomes a whole number of pitches, never the kerb line.
+        for kd in [0.2, 2.3] {
+            let (x, z) = onto_joint(0.0, 0.0, n, kd, pitch, false);
+            let after = kd + x * n[0] + z * n[1];
+            assert!(after >= pitch - 1e-9 && (after / pitch - (after / pitch).round()).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn a_plants_cover_is_the_shadow_of_its_mesh_not_its_circle() {
+        for name in urban_flora::all_species() {
+            let id = index(name).unwrap_or_else(|| panic!("{name} is not in the species table"));
+            let sp = &table()[id];
+            let circle = std::f64::consts::PI / 4.0 * f64::from(sp.spread_m[1]).powi(2);
+            let a = cover_m2(id);
+            assert!(a > 1e-5 && a < 1.5 * circle, "{name}: {a} m2 against {circle}");
+        }
+    }
+
+    #[test]
+    fn caused_weeds_cook_their_species_only_when_asked() {
+        let sow = index("sowthistle").unwrap();
+        assert!(!species_used(BASIN).contains(&sow) && species_used(BASIN | CAUSED).contains(&sow));
     }
 
     #[test]
