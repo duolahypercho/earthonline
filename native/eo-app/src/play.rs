@@ -1693,6 +1693,8 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             }
             // (`--car-damage`; off in the play look too) the per-car crash record (main.rs)
             "--car-damage" | "--no-car-damage" => eo_player::damage::set_car_damage(s == "--car-damage"),
+            // (`--car-tyre-slip`; off in the play look too) wheels that lock and spin (main.rs)
+            "--car-tyre-slip" | "--no-car-tyre-slip" => eo_player::vehicle::settings::set_tyre_slip(s == "--car-tyre-slip"),
             // (`--car-wear`; off in the play look too) the fleet bodies' baked masks (main.rs)
             "--car-wear" | "--no-car-wear" => eo_render::car_wear::set_car_wear(s == "--car-wear"),
             // (`--car-live-look`; off in the play look too) the cars' look constants editable live (main.rs)

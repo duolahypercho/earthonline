@@ -2,7 +2,7 @@
 //! changed (eo-assets `material_live`), null for none. The records' own checks decide what
 //! is allowed; the renderer takes the changes at its next upload.
 use super::*;
-use eo_assets::material_live::{self, Fields, Store};
+use eo_assets::material_live::{self, Fields, LiveRecords, Store};
 use eo_assets::material_record::Record;
 use std::path::PathBuf;
 
@@ -40,7 +40,7 @@ fn reach(s: &Store, r: &Record, field: &str) -> &'static str {
     }
 }
 
-fn parse(value: &Value) -> Result<Fields> {
+pub(super) fn parse(value: &Value) -> Result<Fields> {
     if value.is_null() {
         return Ok(Fields::new());
     }
@@ -85,11 +85,11 @@ pub(super) fn send(key: &str, value: &Value) {
     }
 }
 
-fn describe(s: &Store, r: &Record) -> Value {
-    let edits = s.edits(&r.id);
-    let fields: serde_json::Map<String, Value> = material_live::fields(r)
+/// A record's fields with what an edit needs to know. `live`: whether an edit shows.
+pub(super) fn values(r: &Record, edits: &Fields, live: impl Fn(&str) -> &'static str) -> serde_json::Map<String, Value> {
+    material_live::fields(r)
         .map(|(name, p)| {
-            let mut v = json!({"value": p.value, "live": reach(s, r, &name)});
+            let mut v = json!({"value": p.value, "live": live(&name)});
             if let Some(b) = p.bounds {
                 v["bounds"] = json!(b);
             }
@@ -104,7 +104,11 @@ fn describe(s: &Store, r: &Record) -> Value {
             }
             (name, v)
         })
-        .collect();
+        .collect()
+}
+
+fn describe(s: &Store, r: &Record) -> Value {
+    let fields = values(r, &s.edits(&r.id), |name| reach(s, r, name));
     let mut out = json!({"field": format!("{KEY}{}", r.id), "master": r.master, "values": fields});
     if let Some(id) = &r.uses {
         out["uses"] = json!(id);
@@ -158,14 +162,18 @@ struct SaveTo {
 /// Write the edits to the tables of the checkout `request` names (`preview`: only say what
 /// would be written). `managed`: the engine's own checkout, which syncs overwrite.
 pub(super) fn save(host: &std::path::Path, managed: &std::path::Path, request: &Patch, preview: bool) -> Result<Value> {
-    ensure!(request.len() == 1, "{SAVE} is a change of its own");
-    let to: SaveTo = serde_json::from_value(request[SAVE].clone()).context("material.save needs {\"worktree\": \"/absolute/path\"}")?;
+    save_records(&mut *store()?, SAVE, host, managed, request, preview)
+}
+
+/// [`save`] for any records: `key` is their save field.
+pub(super) fn save_records(s: &mut LiveRecords, key: &str, host: &std::path::Path, managed: &std::path::Path, request: &Patch, preview: bool) -> Result<Value> {
+    ensure!(request.len() == 1, "{key} is a change of its own");
+    let to: SaveTo = serde_json::from_value(request[key].clone()).with_context(|| format!("{key} needs {{\"worktree\": \"/absolute/path\"}}"))?;
     let root = hot::trusted_root(host, &to.worktree)?;
     ensure!(
         managed.canonicalize().ok().is_none_or(|m| !root.starts_with(m)),
         "that is the engine's managed checkout, which the next sync replaces: name the worktree that owns the records"
     );
-    let mut s = store()?;
     for (path, _) in s.sets() {
         hot::file(&root, &format!("native/{path}"))?;
     }
@@ -174,7 +182,7 @@ pub(super) fn save(host: &std::path::Path, managed: &std::path::Path, request: &
     }
     let saved = s.save(&root.join("native"))?;
     for t in &saved {
-        eprintln!("live materials: saved {} to {}", t.fields.join(", "), t.path.display());
+        eprintln!("live records: saved {} to {}", t.fields.join(", "), t.path.display());
     }
     Ok(json!({"saved": saved.iter().map(|t| json!({"file": t.path, "fields": t.fields})).collect::<Vec<_>>()}))
 }

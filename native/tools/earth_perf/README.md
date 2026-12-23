@@ -289,6 +289,27 @@ becomes a record's own is written with the shared one's bounds and source:
 correct the source by hand if the new value has another. A value changed there since the game read it
 stops the save. The engine's own managed checkout is refused.
 
+**Change how a car drives.** A field `vehicle.<name>` holds the driving settings
+to change on every such car, the player's and the traffic's:
+
+```json
+{"revision":"launch-0","request":"power-1","changes":{"vehicle.sedan":{"power_hp":300,"tyre_grip":1.1,"gears":[3.6,2.2,1.5,1.1,0.8]}}}
+```
+
+The cars take it at the next physics step, moving or not, and keep their pose,
+speed and gear; the game logs the settings' revision. Nothing is compiled or
+restarted. `earth_assets` with `prefix` `vehicle.` lists the cars: `vehicle.all`
+is what every car shares, and each car has its mass and balance, engine and
+torque curve, gearbox, steering, brakes, ABS and traction control, tyres, front
+and rear springs, dampers and anti-roll bars, drag and downforce, each with its
+bounds, unit, source and what it is. A list (`gears`, `torque_curve`,
+`steering_curve`) may change length within `count`. A taxi that uses the
+sedan's settings follows an edit of the sedan, except in the values of its own.
+Null, undo, redo and `{"vehicle.save":{"worktree":"..."}}` work as for
+materials; the table is `native/eo-player/data/vehicles.json`. While driving,
+`earth_status` `player.driving` has the engine speed, the gear and each wheel's
+load and slip.
+
 Not reached by an edit: a car's body colour and coat type (each car's own; set
 `object.<id>.color`), the traced scene's copy of the vehicles' colour and
 roughness, and a garage car's profile until its paint is next chosen. Restart

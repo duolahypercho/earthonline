@@ -563,6 +563,8 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             }
             // (`--car-damage`) the server keeps the crash record and sends it (`--connect local`'s server too)
             "--car-damage" | "--no-car-damage" => eo_player::damage::set_car_damage(s == "--car-damage"),
+            // (`--car-tyre-slip`) wheels that lock and spin, on both sides (`--connect local`'s server too)
+            "--car-tyre-slip" | "--no-car-tyre-slip" => eo_player::vehicle::settings::set_tyre_slip(s == "--car-tyre-slip"),
             // (`--car-wear`, render-only) the fleet bodies' baked masks (eo-render `car_wear::set_car_wear`)
             "--car-wear" | "--no-car-wear" => eo_render::car_wear::set_car_wear(s == "--car-wear"),
             // (`--car-live-look`, render-only) the cars' look constants from the material buffer (eo-render `car_records::set_live_look`)

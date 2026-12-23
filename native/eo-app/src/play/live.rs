@@ -10,6 +10,7 @@ mod materials;
 mod panel;
 mod record;
 mod region_clusters;
+mod vehicles;
 mod walk;
 pub(super) use walk::WALK_DT;
 #[cfg(test)]
@@ -485,6 +486,9 @@ impl Session {
                 if let Some(prefix) = prefix.as_deref().filter(|p| p.starts_with(materials::KEY)) {
                     return materials::page(prefix, offset.unwrap_or_default());
                 }
+                if let Some(prefix) = prefix.as_deref().filter(|p| p.starts_with(vehicles::KEY)) {
+                    return vehicles::page(prefix, offset.unwrap_or_default());
+                }
                 let keys = self
                     .scene
                     .catalog
@@ -508,6 +512,7 @@ impl Session {
                     "kind":"point, existing night-light gather. Delete with null."},
                 "object.<id>":{"asset":"exact earth_assets key","position":"[x,y,z] metres, see placement_m","yaw":"optional degrees +/-360","scale":"optional 0.1 .. 10","color":"optional RRGGBB"},
                 "materials":materials::features(),
+                "vehicles":vehicles::features(),
                 "delete":"set object.<id> to null","instances":"visual, session only, up to 512","change_limit":128,
                 "activation":"earth_activate transfers one stock-size sedan, sedanLuxe, deliveryVan or compactHatch to gameplay for the rest of this run. Walk up and press F to drive.",
                 "play":"earth_play accepts forward and right inputs (-1..1), turn (degrees/s, positive left), duration_ms up to 1000. Local input takes priority. With --planet, a grounded on-foot player can send input.planet city with duration_ms 0 to open the SF fly camera. Wait for planet.view city before choosing a region. With the fly camera active, input.planet accepts land/fly/sf/player or a mounted region1 through region4 with duration_ms 0, walk for 1-1000 ms while walking, or look for 1-1000 ms while flying or walking with turn (left positive) and/or pitch (up positive), each +/-180 degrees/s.",
@@ -642,12 +647,14 @@ impl Session {
                     }
                     Action::Apply | Action::Preview => {
                         let raw = changes.as_ref().context("missing changes")?;
-                        if raw.contains_key(materials::SAVE) {
+                        let vehicles = raw.contains_key(vehicles::SAVE);
+                        if vehicles || raw.contains_key(materials::SAVE) {
                             // It writes every session's edits: save the scene this one last read.
                             ensure!(*revision == self.scene.revision(), "scene changed, read earth_status before a save");
                             let host = eo_data::DataPaths::discover()?.repo_root;
                             let preview = *action == Action::Preview;
-                            let mut data = materials::save(&host, &self.dir.join("sync/engine"), raw, preview)?;
+                            let save = if vehicles { vehicles::save } else { materials::save };
+                            let mut data = save(&host, &self.dir.join("sync/engine"), raw, preview)?;
                             if !preview {
                                 data["revision"] = json!(self.scene.revision());
                                 self.remember(actor, request, fingerprint, &data);
@@ -721,7 +728,7 @@ impl Session {
         }
         if first.is_some() || self.player_looking() {
             self.player = json!({"feet":player.position(cw).to_array(),"mode":format!("{:?}",player.mode),
-                "vehicles":player.vehicles.len(),"yaw":player.yaw,"pitch":player.pitch,"activated":self.activated,
+                "vehicles":player.vehicles.len(),"driving":vehicles::driving(player, cw),"yaw":player.yaw,"pitch":player.pitch,"activated":self.activated,
                 "first_person":first_person,"temporary_view":temporary_view,
                 "swimming":player.is_swimming(cw),"in_lift":player.lift.is_some() || player.in_lift_cab(cw)});
         }

@@ -184,6 +184,11 @@ fn sky_fields(look: &LookGpu) -> Patch {
     fields
 }
 
+/// A field that holds the edits of one record, merged value by value.
+fn is_record(key: &str) -> bool {
+    key.starts_with(materials::KEY) || key.starts_with(vehicles::KEY)
+}
+
 pub fn send(look: &mut LookGpu, patch: &Patch) {
     let mut options = look.options;
     options.sky = look.sky.options();
@@ -192,6 +197,10 @@ pub fn send(look: &mut LookGpu, patch: &Patch) {
         match k.as_str() {
             k if k.starts_with(materials::KEY) => {
                 materials::send(k, v);
+                continue;
+            }
+            k if k.starts_with(vehicles::KEY) => {
+                vehicles::send(k, v);
                 continue;
             }
             "hour" => {
@@ -308,7 +317,7 @@ impl Scene {
                 self.lights
                     .insert(k.clone(), serde_json::from_value(v.clone()).unwrap());
             }
-            if k.starts_with(materials::KEY) && v.is_null() {
+            if is_record(k) && v.is_null() {
                 self.values.remove(k);
                 continue;
             }
@@ -356,6 +365,10 @@ impl Scene {
                 key if crate::flags::is_live(key) => v.is_boolean(),
                 key if key.starts_with(materials::KEY) => {
                     materials::check(key, v)?;
+                    true
+                }
+                key if key.starts_with(vehicles::KEY) => {
+                    vehicles::check(key, v)?;
                     true
                 }
                 key if key.starts_with("light.") => {
@@ -452,7 +465,7 @@ impl Scene {
                 );
                 continue;
             }
-            if key.starts_with(materials::KEY) {
+            if is_record(key) {
                 resolved.insert(key.clone(), materials::merge(&self.values, key, value)?);
                 continue;
             }

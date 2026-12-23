@@ -862,3 +862,46 @@ fn material_save_refuses_the_managed_checkout() {
     two.insert("hour".into(), json!(3));
     assert!(materials::save(&host, &elsewhere, &two, true).is_err());
 }
+
+/// A car's driving settings are edited like a material's: merged value by value, undone, and
+/// refused by the settings' own checks. The cars take them from `send`.
+#[test]
+fn vehicle_fields_edit_undo_and_refuse_like_other_fields() {
+    let key = "vehicle.sedan";
+    let mut s = scene();
+    s.apply("a", &s.revision(), &set(key, json!({"power_hp": 300}))).unwrap();
+    let second = s.apply("a", &s.revision(), &set(key, json!({"gears": [3.6, 2.0, 1.2]}))).unwrap();
+    assert_eq!(second[key], json!({"power_hp": 300, "gears": [3.6, 2.0, 1.2]}));
+    s.revert("a", &s.revision(), false, None).unwrap();
+    assert_eq!(s.values[key], json!({"power_hp": 300}));
+    s.apply("a", &s.revision(), &set(key, Value::Null)).unwrap();
+    assert!(!s.values.contains_key(key), "back to the table's values");
+    for (key, value, says) in [
+        ("vehicle.hovercraft", json!({"power_hp": 300}), "no material record"),
+        ("vehicle.sedan", json!({"wings": 2}), "no field wings"),
+        ("vehicle.sedan", json!({"curb_lb": 1}), "curb_lb"),
+        ("vehicle.sedan", json!({"gears": [1.0, 2.0]}), "gears fall"),
+        ("vehicle.sedan", json!(3), "object of fields"),
+    ] {
+        let e = format!("{:#}", s.apply("a", &s.revision(), &set(key, value)).unwrap_err());
+        assert!(e.contains(says), "{key}: {e}");
+    }
+    let (mut at, mut names) = (0, vec![]);
+    loop {
+        let p = vehicles::page("vehicle.", at).unwrap();
+        assert!(p.to_string().len() < 60_000);
+        names.extend(p["vehicles"].as_array().unwrap().iter().map(|v| v["field"].as_str().unwrap().to_owned()));
+        let Some(next) = p["next"].as_u64() else { break };
+        at = next as usize;
+    }
+    let features = vehicles::features();
+    assert_eq!(features["names"], json!(names));
+    assert!(names.len() == 19 && names.contains(&"vehicle.city_bus".to_owned()));
+    let taxi = &vehicles::page("vehicle.taxi", 0).unwrap()["vehicles"][0];
+    assert_eq!((&taxi["uses"], &taxi["values"]["gears"]["count"]), (&json!("vehicle.sedan"), &json!([1, 12])));
+
+    let host = eo_data::DataPaths::discover().unwrap().repo_root;
+    let to = set("vehicle.save", json!({"worktree": host}));
+    assert_eq!(vehicles::save(&host, &std::env::temp_dir(), &to, true).unwrap()["valid"], true);
+    assert!(vehicles::save(&host, &host, &to, true).is_err(), "the engine's own checkout");
+}
