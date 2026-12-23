@@ -2741,6 +2741,8 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     out["car_rt_maps"] = serde_json::json!(eo_render::agents::car_rt_maps()); // their paint from per-car traced maps (`--car-rt-maps`)
     out["car_split"] = serde_json::json!(eo_render::agents::car_split()); // their pipelines per list (`--car-split`)
     out["car_glass_master"] = serde_json::json!(eo_render::agents::car_glass_master()); // their windows by position and body type (`--car-glass-master`)
+    out["car_day_glass"] = serde_json::json!(eo_render::agents::car_day_glass()); // their cabins lit through the glass (`--car-day-glass`)
+    out["car_fleet_finish"] = serde_json::json!(eo_render::agents::car_fleet_finish()); // the fleet's metallic paint by record (`--car-fleet-finish`)
     out["car_lamp_master"] = serde_json::json!(eo_render::car_lamp_master::car_lamp_master()); // the lamps from their records (`--car-lamp-master`)
     out["car_wheel_master"] = serde_json::json!(eo_render::car_wheel_master::car_wheel_master()); // the wheels from their records (`--car-wheel-master`)
     out["car_paint_master"] = serde_json::json!(eo_render::agents::car_paint_master()); // the layered paint (`--car-paint-master`)

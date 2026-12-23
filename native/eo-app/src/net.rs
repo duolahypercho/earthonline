@@ -552,6 +552,10 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--car-split" | "--no-car-split" => eo_render::agents::set_car_split(s == "--car-split"),
             // (`--car-glass-master`, render-only) the windows by position and body type (eo-render `agents::set_car_glass_master`)
             "--car-glass-master" | "--no-car-glass-master" => eo_render::agents::set_car_glass_master(s == "--car-glass-master"),
+            // (`--car-day-glass`, render-only) dark cabins and windows that show what their ray met (eo-render `agents::set_car_day_glass`)
+            "--car-day-glass" | "--no-car-day-glass" => eo_render::agents::set_car_day_glass(s == "--car-day-glass"),
+            // (`--car-fleet-finish`, render-only) the fleet's metallic paint by record (eo-render `agents::set_car_fleet_finish`)
+            "--car-fleet-finish" | "--no-car-fleet-finish" => eo_render::agents::set_car_fleet_finish(s == "--car-fleet-finish"),
             // (`--car-lamp-master`, render-only) the cars' lamps from their records (eo-render `car_lamp_master`)
             "--car-lamp-master" | "--no-car-lamp-master" => eo_render::car_lamp_master::set_car_lamp_master(s == "--car-lamp-master"),
             // (`--car-wheel-master`, render-only) the wheels from their records (eo-render `car_wheel_master`)

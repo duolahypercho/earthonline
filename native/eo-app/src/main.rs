@@ -21,7 +21,7 @@ mod beach_life;
 mod test_characters;
 mod car_access;
 mod scoped_settings; // `--settings-layer`: settings for one thing, material, place or the world
-mod car_full; // `--car-full`: the seven car switches together
+mod car_full; // `--car-full`: the car look switches together
 mod bicycle;
 mod boarding;
 mod house;
@@ -1586,6 +1586,13 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             // windows' light-through by position and body type (eo-render agents_draw.wgsl
             // `// sf:CAR_GLASS+`, with `--car-materials`); off, compiled out, the frame as before
             "--car-glass-master" | "--no-car-glass-master" => eo_render::agents::set_car_glass_master(s == "--car-glass-master"),
+            // (`--car-day-glass`; off by default, in every tier and the play look) a cabin lit only
+            // through its windows, and windows that show what their ray met (eo-render
+            // agents_draw.wgsl `// sf:CAR_DAY_GLASS+`)
+            "--car-day-glass" | "--no-car-day-glass" => eo_render::agents::set_car_day_glass(s == "--car-day-glass"),
+            // (`--car-fleet-finish`; off by default, in every tier and the play look) the fleet's
+            // metallic paint by record, and a finish on any car (car-paint.json `fleet-flakes`)
+            "--car-fleet-finish" | "--no-car-fleet-finish" => eo_render::agents::set_car_fleet_finish(s == "--car-fleet-finish"),
             // (`--car-lamp-master`; off by default, in every tier and the play look; CM6) the cars'
             // lamps from their records (eo-render car_lamp_master.rs; `--no-car-lamp-master`: as before)
             "--car-lamp-master" | "--no-car-lamp-master" => eo_render::car_lamp_master::set_car_lamp_master(s == "--car-lamp-master"),
@@ -1628,7 +1635,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             // (`--settings-layer <file>`; none by default) settings for one thing, material, place or the
             // world, as the live editor saves them (scoped_settings.rs)
             "--settings-layer" => scoped_settings::load(&val()?)?,
-            // (`--car-full`; off by default, in every tier and the play look) the seven car
+            // (`--car-full`; off by default, in every tier and the play look) the car look
             // switches above together, each one's own switch winning (car_full.rs)
             "--car-full" | "--no-car-full" => car_full::set(raw, s == "--car-full"),
             // (`--supermarket`; off by default) the walkable Bay Market (supermarket.rs).
@@ -2198,6 +2205,8 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --car-rt-maps        With --car-rt: near cars' paint, glass & bare metal sample each car's traced octahedral map with zero fragment rays (on in --play/--play-look; --no-car-rt-maps: per-pixel --car-rt)\n\
     --car-split          Each car pipeline (opaque list, glass list) compiled for the materials it draws, the same pixels (opt-in; with --car-finish; --no-car-split: one module, as before)\n\
     --car-glass-master   The cars' windows pass light by position and body type (privacy glass on SUVs, vans and pickups, film), at the angle seen, with the film and water spots of days since a wash (opt-in; with --car-materials; --no-car-glass-master: as before)\n\
+    --car-day-glass      A car's cabin is lit only by what comes in through its windows, so they look dark by day, and a window shows the people and cars its ray met with no sky over them (opt-in; with --car-materials; --no-car-day-glass: as before)\n\
+    --car-fleet-finish   How many cars are metallic and how much flake each colour has, from a record, and a finish set on any car (opt-in; with --car-materials; --no-car-fleet-finish: as before)\n\
     --car-live-look      The cars' look constants (coat, flakes, glass transmission) read from the material buffer, for the live editor to change with no compile (opt-in; --no-car-live-look: compiled in, as before)\n\
     --car-lamp-master    The cars' lamps from their FMVSS 108 records: one set of rear-lamp numbers, J578 lamp colours (opt-in; --no-car-lamp-master: as before)\n\
     --car-wheel-master   The wheels from their records: tyre tread and sidewall maps, new rubber and its bloom, the rotor's swept track and rust, floating calipers (opt-in; --no-car-wheel-master: as before)\n\
@@ -2207,7 +2216,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --car-tyre-slip      Tyres past their grip: less for a loaded or sliding tyre, brakes that can lock a wheel and power that can spin one where the car has no ABS or traction control (opt-in; --no-car-tyre-slip: every wheel stays at its peak, as before)\n\
     --car-wear           The fleet bodies' baked masks in the car shader: their occlusion on the near cars, faded out over the finest level's range (opt-in; needs the masks fetched; --no-car-wear: as before)\n\
     --car-decals         The cars' stickers in the car shader: plate registration stickers, old SF permits, toll tags, clean-air decals, bumper stickers, taxi and van liveries (opt-in; needs the sticker atlas fetched; --no-car-decals: as before)\n\
-    --car-full           --car-paint-master, --car-glass-master, --car-lamp-master, --car-wheel-master, --car-wear, --car-damage and --car-decals together; a switch of its own wins, wherever it stands (opt-in; with --car-materials)\n\
+    --car-full           --car-paint-master, --car-glass-master, --car-lamp-master, --car-wheel-master, --car-wear, --car-damage, --car-decals, --car-day-glass and --car-fleet-finish together; a switch of its own wins, wherever it stands (opt-in; with --car-materials)\n\
     --rt-contact         With a traced scene (--rt-shadows): traced near-field occlusion + contact-true RT sun shadows (on in --play/--play-look; opt-in in quality tiers; --no-rt-contact: off)\n\
     --rt-scene-match     With a traced scene: trace the kit rung the raster draws and the nearest people/animals at their drawn pose (EO_RT_MATCH_PARTS 1 kit, 2 people; off in all presets)\n\
     --photoreal          Unified photorealism lookdev pass (opt-in; bundles --light-balance, --air-lens, --camera-chroma, --cinematic-shaders, --grade-retune, --shade-fix; --no-photoreal restores baseline)\n\

@@ -1,17 +1,20 @@
-//! `--car-full` / `--no-car-full` (off by default, in every tier and the play look): the seven
-//! car switches of Docs/CAR-MATERIALS-PLAN.md together. A switch of its own on the same line
-//! wins over the group, wherever it stands, so `--car-full --no-car-decals` is the other six.
+//! `--car-full` / `--no-car-full` (off by default, in every tier and the play look): the car
+//! look switches together, the seven of Docs/CAR-MATERIALS-PLAN.md, the dark cabins and the
+//! fleet's finish. A switch of its own on the same line wins over the group, wherever it
+//! stands, so `--car-full --no-car-decals` is the others.
 //! It sets the same process-wide switches as the single ones and nothing else: the masters
 //! still need the cars' own materials (`--car-materials`) and the fetched masks, treads and
 //! sticker atlas.
 
 /// The group: each switch's name and its setter.
-const GROUP: [(&str, fn(bool)); 7] = [
+const GROUP: [(&str, fn(bool)); 9] = [
     ("car-paint-master", |on| {
         eo_render::agents::set_car_paint_master(on);
         eo_agents::car_paint::set_colour_shares(on);
     }),
     ("car-glass-master", eo_render::agents::set_car_glass_master),
+    ("car-day-glass", eo_render::agents::set_car_day_glass),
+    ("car-fleet-finish", eo_render::agents::set_car_fleet_finish),
     ("car-lamp-master", eo_render::car_lamp_master::set_car_lamp_master),
     ("car-wheel-master", eo_render::car_wheel_master::set_car_wheel_master),
     ("car-wear", eo_render::car_wear::set_car_wear),
@@ -50,12 +53,12 @@ mod tests {
             let raw: Vec<String> = line.iter().map(|s| s.to_string()).collect();
             left_to_group(&raw).map(|(n, _)| *n).collect::<Vec<_>>()
         };
-        assert_eq!(names(&["--play", "--car-full"]).len(), 7);
+        assert_eq!(names(&["--play", "--car-full"]).len(), GROUP.len());
         for (own, _) in GROUP {
             // before or after the group, on or off
             for line in [[format!("--no-{own}"), "--car-full".into()], ["--car-full".into(), format!("--{own}")]] {
                 let got = names(&line.each_ref().map(|s| s.as_str()));
-                assert!(got.len() == 6 && !got.contains(&own), "{line:?}: {got:?}");
+                assert!(got.len() == GROUP.len() - 1 && !got.contains(&own), "{line:?}: {got:?}");
             }
         }
     }
