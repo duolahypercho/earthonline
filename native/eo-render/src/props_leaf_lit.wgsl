@@ -24,6 +24,7 @@ fn pr_ll_irradiance(b: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
     if (amb_on()) {
         irr = amb_irradiance(amb_sample(world, b), b, lk_sh(b) * env_i);
     }
+    // rl+ irr = pr_room_irr(irr, b.y);
     if (frame.copy_step.z < 0.5) {
         irr = irr * ao_multi_bounce(ao_fetch(world).a);
     }
@@ -61,6 +62,7 @@ fn pr_leaf_lit(in: PrOut, s0: Surface, m0: Material, n: vec3<f32>, v: vec3<f32>,
     var far = pr_ll_irradiance(-n, in.world) * ll_passed(ll_face(seen, -n.y), r, t);
     let behind = dot(-n, l);
     if (behind > 0.0) {
+        // rl= far = far + look.key.xyz * (behind * ll_forward(dot(-v, l)) * lk_shadow(in.world, -n) * sky_cloud_transmittance(in.world) * pr_room_sun);
         far = far + look.key.xyz * (behind * ll_forward(dot(-v, l)) * lk_shadow(in.world, -n) * sky_cloud_transmittance(in.world));
     }
     var passed = t * far / LK_PI;

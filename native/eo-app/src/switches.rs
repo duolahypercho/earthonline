@@ -254,6 +254,9 @@ pub const SWITCHES: &[Switch] = &[
     row("--leaf-light", "--no-leaf-light", C::Args, L::Leaves, false, false, "eo-props crown_light::set_enabled (main.rs)", "(opt-in, with --natural-leaves) street trees' leaves lit by their place in the crown and a leaf's measured reflectance and transmittance, near and far")
         .probe(|a, _| Some(a.props2.leaf_light))
         .calls(&["crown_light::set_enabled("]),
+    row("--prop-room-light", "--no-prop-room-light", C::Args, L::Leaves, false, false, "eo-render props_yards::set_room_light (main.rs)", "(opt-in, with --interior-volumes) plants and other props take the registered rooms' light as walls do: sky and sun sealed by the room, open toward its portals, its bounce")
+        .probe(|a, _| Some(a.props2.prop_room_light))
+        .calls(&["set_room_light("]),
     row("--tree-screen-size", "--no-tree-screen-size", C::Args, L::Leaves, false, false, "eo-render tree_impostors::set_by_size (main.rs)", "(opt-in, with --tree-impostors) a street tree changes level, and hands over to its picture, by its size on the screen")
         .probe(|a, _| Some(a.props2.tree_screen_size))
         .calls(&["tree_impostors::set_by_size("]),
