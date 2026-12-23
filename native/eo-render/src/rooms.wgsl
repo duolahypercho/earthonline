@@ -409,6 +409,7 @@ const RW_GT_MARKET: u32 = 2u;
 const RW_GT_OFFICE: u32 = 3u;
 const RW_GT_TINTED: u32 = 4u;
 const RW_GT_MIRROR: u32 = 5u;
+const RW_GLASS_SETS: u32 = 255u;
 struct RwGlass {
     tv: f32,      // the daylight it lets through
     f0: f32,      // each of its two faces' reflectance (`glass_igu` gives back the whole)
@@ -497,9 +498,24 @@ fn rw_glass_kind(flags: u32, room: u32, office: bool) -> u32 {
     return select(RW_GT_HOME, RW_GT_OFFICE, office || room == 3u || (tv != 0u && tv <= 10u));
 }
 
+// Which set of glass the building has (glass_settings.rs), 0: everyone's. `fa_ages` holds the buildings'
+// own rows, then the set numbers, four a row and the last building's first, then the sets.
+fn rw_glass_set(group: u32) -> u32 {
+    let rows = arrayLength(&fa_ages);
+    let own = rows - min(rows, RW_GLASS_SETS * 12u); // the buildings' rows, and a quarter as many of numbers
+    if (group >= (own * 4u) / 5u) { return 0u; }
+    return u32(fa_ages[own - 1u - group / 4u][group % 4u]);
+}
+
 fn rw_glass(kind: u32, group: u32) -> RwGlass {
-    let p = look.lx[RW_GT_ROW + 2u * kind];
-    let q = look.lx[RW_GT_ROW + 2u * kind + 1u];
+    var p = look.lx[RW_GT_ROW + 2u * kind];
+    var q = look.lx[RW_GT_ROW + 2u * kind + 1u];
+    let set = rw_glass_set(group);
+    if (set != 0u) {
+        let row = arrayLength(&fa_ages) - (RW_GLASS_SETS + 1u - set) * 12u + 2u * kind;
+        p = fa_ages[row];
+        q = fa_ages[row + 1u];
+    }
     let t = fract(f32(group % 4096u) * 0.6180339 + 0.31);
     let refl = mix(p.z, p.w, t);
     var g: RwGlass;
@@ -587,6 +603,15 @@ fn rw_room_light(p: vec3<f32>, n_in: vec3<f32>, W: f32, H: f32, depth: f32, open
     let surf = select(2.0 * (W + 1.2) * (rh + depth) + 2.0 * rh * depth, 2.0 * W * (rh + depth), office);
     let spread = W * H * RW_ROOM_R / (surf * (1.0 - RW_ROOM_R));
     return (rm_ws_sky_irr * seen + facade * spread) * (tv * open_share);
+}
+
+// how much of the lamps' lux a surface `z` metres behind the glass gets by day, `face` its share by the
+// way it looks. The lamps run over the whole ceiling, so it does not fall off to the back as daylight
+// does. A shop's window display, the first metre, has its own spots (RW_DISPLAY_LUX): `aimed` 1 for what
+// they point at, the goods and the floor under them, 0 for the walls and the ceiling.
+fn rw_lamp_share(z: f32, aimed: f32, face: f32, shop: f32) -> f32 {
+    let spots = shop * aimed * (1.0 - smoothstep(0.9, 1.6, z));
+    return face * mix(1.0, RW_DISPLAY_LUX / RW_SHOP_LUX, spots);
 }
 
 // the lamps by day: the lux they give the room's surfaces, and their lenses' luminance (cd/m2)
@@ -1489,6 +1514,7 @@ fn rm_hybrid_room(
     var acc_night = vec3<f32>(0.0);
     var acc_day_self = 0.0;
     var acc_alb = vec3<f32>(0.0);
+    var rw_alb = vec3<f32>(0.0); // (`--real-windows`) the same under the lamps alone (`rw_lamp_share`)
     var acc_a = 0.0;
 // sf:HYBRID_ROOMS&WINDOW_GLASS+
     // (`--window-glass`) a lamp in a home or a shop (offices keep their troffers, the atlas's):
@@ -1576,6 +1602,7 @@ fn rm_hybrid_room(
         acc_night = acc_night + c_night * w;
         acc_day_self = acc_day_self + cn.a * day_self_scale * w;
         acc_alb = acc_alb + cc.rgb * mix(0.94, 0.50, sqrt(zf)) * w;
+        if (RM_REAL_WIN) { rw_alb = rw_alb + cc.rgb * (rw_lamp_share(zc, 1.0, 0.82, shop) * w); }
         acc_a = acc_a + w;
 // sf:HYBRID_ROOMS&WINDOW_GLASS+
         if (zc < wg_lamp.z) {
@@ -1682,6 +1709,7 @@ fn rm_hybrid_room(
         night_col = night_col + s_night * rem;
         day_self = day_self + shell_c.a * day_self_scale * rem;
         day_alb = day_alb + shell_c.rgb * day_face * mix(1.0, 0.34, sqrt(uz_depth)) * rem;
+        if (RM_REAL_WIN) { rw_alb = rw_alb + shell_c.rgb * (rw_lamp_share(pz, select(1.0, 0.0, hit_back || hit_side || hit_ceil), day_face, shop) * rem); }
     }
 
     // Lighting state & Kelvin temperature (occupancy / office-zone / shop-light / lobby)
@@ -1960,7 +1988,7 @@ fn rm_hybrid_room(
         let interior_glow = (day_alb * 0.035 + lamp_tint * day_self * 0.48) * select(select(0.72, 0.90, shop > 0.5), 1.12, lobby);
 // sf:HYBRID_ROOMS+
         if (RM_REAL_WIN) {
-            let seen_lamps = rw_lamps(day_alb, day_self / max(day_self_scale, 1e-3), lamp_tint, office, max(shop, select(0.0, 1.0, lobby)));
+            let seen_lamps = rw_lamps(rw_alb, day_self / max(day_self_scale, 1e-3), lamp_tint, office, max(shop, select(0.0, 1.0, lobby)));
             night_out = night_out + seen_lamps * (transmit * day_w * day_on * frame_ao);
         } else {
             night_out = night_out + interior_glow * transmit * day_w * day_on * frame_ao;

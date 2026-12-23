@@ -42,6 +42,11 @@ pub fn set_city(everywhere: Everywhere, frame: GeoFrame) {
     material_live::store().set_drawn(RECORD);
 }
 
+/// What holds everywhere in the city; nothing without one.
+pub(crate) fn everywhere(s: &LiveRecords) -> Here<'static> {
+    PLACE.get().map_or_else(Here::default, |p| (p.everywhere)(s))
+}
+
 /// One tile's buildings as its upload holds them.
 struct Tile {
     /// The table's row of `own[0]`.

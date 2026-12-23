@@ -4889,6 +4889,12 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     } else {
         None
     };
+    // (`--real-windows`) whose windows a live glass setting can change: every building and landmark.
+    {
+        let (city, kit, authored, landmarks) = (city.clone(), kit_set.clone(), authored.group_of_record.clone(), landmarks.clone());
+        let owners = move || eo_render::glass_settings::city_owners(&city, kit.as_deref(), &authored, landmarks.as_deref());
+        eo_render::glass_settings::set_city(Box::new(owners), scoped_settings::block);
+    }
     // the far layer's cells; a code-built authored building's box gets a group of its own (after every other group).
     let hlod = match (&kit_set, eo_render::hlod::HlodOptions::from_env().on && args.models && args.kit) {
         (Some(k), true) => {

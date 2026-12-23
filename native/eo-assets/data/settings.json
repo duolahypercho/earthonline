@@ -14,6 +14,18 @@
       }
     },
     {
+      "id": "window/glass",
+      "master": "setting",
+      "source": "derived: the shared records glass/<kind> (eo-assets materials.json), each with its product's data sheet",
+      "note": "The window glass of a building, a place or the world (--real-windows, eo-render glass_settings.rs), near and far. For one kind of glass only, set it at material/glass/<kind> or material/glass/<kind>@<place>; the kinds are home, shop, market, office, office_tinted, office_mirror. To change what a kind is everywhere, edit its record, material.glass/<kind>. Not reached: panes of models that are no building of the map, such as a market's own front and cooler doors, which take the world's and the record's value.",
+      "params": {
+        "tv": {"value": null, "kind": "number", "bounds": [0.01, 1], "unit": "share", "scopes": ["material", "place", "world"], "note": "Daylight the pane lets through, seen head-on. Lower: darker rooms behind it by day. With reflect it adds up to at most 1: the one that is not set gives way, else this one."},
+        "reflect": {"value": null, "kind": "number", "bounds": [0.005, 0.99], "unit": "share", "scopes": ["material", "place", "world"], "note": "What the whole pane mirrors, seen head-on; more at a slant, as glass does. Clear glass 0.08 to 0.14, coated office glass 0.15 to 0.36."},
+        "dirt": {"value": null, "kind": "number", "bounds": [0, 4], "unit": "ratio", "scopes": ["material", "place", "world"], "note": "The film of dirt on the pane. 1: as measured in a city; 0: just washed."},
+        "tint": {"value": null, "kind": "numbers", "count": [3, 3], "bounds": [0, 1], "unit": "share", "scopes": ["material", "place", "world"], "note": "What is left of red, green and blue on the way through. [1, 1, 1]: colourless."}
+      }
+    },
+    {
       "id": "car/body",
       "master": "setting",
       "source": "derived: eo-agents AGENTS_JS, the colours and finishes each body is made in",
