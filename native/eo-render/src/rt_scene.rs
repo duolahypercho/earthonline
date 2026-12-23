@@ -48,6 +48,7 @@ pub(crate) mod wind;
 pub(crate) mod grove;
 pub mod local;
 pub mod refit;
+pub mod lamp_table; // (`--indoor-lamp-table`)
 #[cfg(test)]
 pub(crate) mod exact_tests;
 #[cfg(test)]
@@ -331,7 +332,7 @@ struct RtInteriorParams {
     origin_extent: [f32; 4],
     /// xy = inv_x (dot(dp, inv_x) = local_x), zw = inv_z (dot(dp, inv_z) = local_z)
     inv_basis: [f32; 4],
-    /// x = floor_y, y = ceiling_y, z = active (1.0 when set, else 0.0), w = spare
+    /// x = floor_y, y = ceiling_y, z = active (1.0 when set, else 0.0), w = the lamps' table is in use (lamp_table.rs)
     y_active: [f32; 4],
     /// x = night units per candela, y = lamps on (0..1), z = the weather's beam (0..1), w = light count
     light_scale: [f32; 4],
@@ -1474,6 +1475,7 @@ pub struct RtScene {
     /// (`--interior-volumes`) rt_scene.wgsl binding 18 (compute-only; `blend-rt` reads Group 1's `lx_interiors`).
     interior_volumes_buf: Option<wgpu::Buffer>,
     tlas: Mutex<wgpu::Tlas>,
+    tlas_refit: refit::Whole,
     /// (`--local-ray-structures`) the build transforms
     local: local::Rows,
     bgl: wgpu::BindGroupLayout,
@@ -1513,7 +1515,7 @@ pub struct RtSceneInit<'a> {
 pub const SCENE_WGSL: crate::shader_src::WgslSrc = crate::shader_src::WgslSrc(|| crate::wgsl!("rt_scene.wgsl"));
 
 pub(crate) fn selected_scene() -> String {
-    let mut source = crate::look::sf_select(&SCENE_WGSL);
+    let mut source = lamp_table::shader(crate::look::sf_select(&SCENE_WGSL));
     if crate::pbr_pipeline::rt_wardrobe() {
         crate::agents::rt_wardrobe::specialize(&mut source);
     }
@@ -2129,7 +2131,7 @@ impl RtScene {
         });
         let local = local::Rows::new(device);
         let local_bytes = local.bytes();
-        let tlas = device.create_tlas(&wgpu::CreateTlasDescriptor { label: Some("rt-tlas"), max_instances: MAX_INSTANCES, flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE, update_mode: wgpu::AccelerationStructureUpdateMode::Build });
+        let tlas = device.create_tlas(&wgpu::CreateTlasDescriptor { label: Some("rt-tlas"), max_instances: MAX_INSTANCES, flags: refit::Whole::flags(wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE), update_mode: wgpu::AccelerationStructureUpdateMode::Build });
         // (`--interior-pbr`) the market's enclosure and practicals: bindings 7 and 8, only with its code.
         let init_int = RtInteriorParams { light_scale: [0.0014, 0.0, 1.0, 0.0], ..Default::default() };
         let interior_bufs = (features.interior_pbr && features.supermarket).then(|| {
@@ -2299,6 +2301,7 @@ impl RtScene {
             interior_volumes_buf,
             surface_cache,
             tlas: Mutex::new(tlas),
+            tlas_refit: Default::default(),
             local,
             bgl,
             bg,
@@ -3383,7 +3386,12 @@ impl RtScene {
         let Some((params_buf, lights_buf)) = &self.interior_bufs else { return };
         let packed = enclosure.and_then(pack_interior_box);
         let count = lights.len().min(MAX_INTERIOR_LIGHTS);
-        if count > 0 {
+        if count > 0 && lamp_table::wanted() {
+            let mut all = [RtInteriorLight { pos_range: [0.0; 4], color_intensity: [0.0; 4], size_cone_kind: [0.0; 4], dir_pad: [0.0; 4] }; MAX_INTERIOR_LIGHTS];
+            all[..count].copy_from_slice(&lights[..count]);
+            lamp_table::fill(&mut all, count);
+            self.queue.write_buffer(lights_buf, 0, bytemuck::cast_slice(&all));
+        } else if count > 0 {
             self.queue.write_buffer(lights_buf, 0, bytemuck::cast_slice(&lights[..count]));
         }
         let mut st = self.state.lock().unwrap();
@@ -3392,7 +3400,7 @@ impl RtScene {
         let [oe, ib, ya] = packed.unwrap_or([[0.0; 4]; 3]);
         st.interior_params.origin_extent = oe;
         st.interior_params.inv_basis = ib;
-        st.interior_params.y_active = ya;
+        st.interior_params.y_active = [ya[0], ya[1], ya[2], if lamp_table::on() { 1.0 } else { ya[3] }];
         st.interior_params.light_scale[3] = count as f32;
         let params = st.interior_params;
         drop(st);
@@ -3413,8 +3421,12 @@ impl RtScene {
             self.compiled_features.source_lighting.then(|| look.sky.source_transport()).flatten(),
             st.interior_light_count,
         );
-        if st.interior_params.light_scale != next {
+        let table = if lamp_table::on() { 1.0 } else { 0.0 };
+        if st.interior_params.light_scale != next || (lamp_table::wanted() && st.interior_params.y_active[3] != table) {
             st.interior_params.light_scale = next;
+            if lamp_table::wanted() {
+                st.interior_params.y_active[3] = table;
+            }
             let params = st.interior_params;
             drop(st);
             self.queue.write_buffer(params_buf, 0, bytemuck::bytes_of(&params));
@@ -4239,6 +4251,7 @@ impl RtScene {
                 tlas[i] = None;
             }
             if total_inst > 0 {
+                self.tlas_refit.next(&mut tlas, total_inst, !static_changed);
                 enc.build_acceleration_structures(entries.iter(), std::iter::once(&*tlas));
                 st.stats.tlas_builds += 1;
             } else if n_builds > 0 {

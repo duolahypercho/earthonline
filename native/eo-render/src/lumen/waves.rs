@@ -5,10 +5,11 @@
 //! every sum are its own.
 use super::hit_cache::{self, Cells};
 use super::speed;
+use super::wide;
 use crate::lab::{leaves_out, part};
 use crate::rt_scene::RtScene;
 use crate::rt_waves::{MATRIX_BYTES, RECORD_BYTES, split_query, swap};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use wgpu::util::DeviceExt;
 
 /// A stored ray (`LpRay`): the hit record and the direction.
@@ -159,12 +160,17 @@ const SUM: &str = "        multi_total += vec4f(irr, open);\n    }\n";
 const ANGULAR: &str = "multi_angular += vec2f(y * weight, y);";
 const STORES: &str = "textureStore(rt_out_c, hp, vec4f(multi_angular / f32(RT_ISOLATED_RAYS), 0., 0.));";
 
+/// The waves' list append: one group to eight receivers.
+pub(super) fn defer_declarations() -> &'static str {
+    parts(parts(crate::wgsl!("fallback_waves.wgsl"), "// wave:defer\n").1, "// wave:shade\n").0
+}
+
 /// The integrate pass that lists refused receivers for the waves.
 pub(crate) fn fallback_defer(source: &str) -> String {
     let mut s = speed::deferring_integrate(source.to_owned());
     // The list's own count of groups gives way to one of eight receivers each.
     swap(&mut s, speed::list_declarations().1, "");
-    s.push_str(parts(parts(crate::wgsl!("fallback_waves.wgsl"), "// wave:defer\n").1, "// wave:shade\n").0);
+    s.push_str(defer_declarations());
     s
 }
 
@@ -278,29 +284,39 @@ impl Shared<'_> {
     /// `name` is the pipeline's label, which tells the kernels apart in a capture.
     pub(crate) fn pipeline(&self, d: &wgpu::Device, outputs: &wgpu::BindGroupLayout, name: &str, entry: &str,
         source: &str) -> wgpu::ComputePipeline {
-        let label = Some(name);
+        pipeline_of(d, &self.pipeline_layout(d, outputs, name), name, entry, source)
+    }
+
+    pub(crate) fn pipeline_layout(&self, d: &wgpu::Device, outputs: &wgpu::BindGroupLayout, name: &str)
+        -> wgpu::PipelineLayout {
         let mut groups = vec![Some(self.scene.bind_group_layout()), Some(self.frame), Some(outputs)];
         if self.cache.is_some() {
             groups.push(self.cache);
         }
-        let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label,
+        d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some(name),
             bind_group_layouts: &groups,
             immediate_size: 0,
-        });
-        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label,
-            source: wgpu::ShaderSource::Wgsl(source.into()),
-        });
-        d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label,
-            layout: Some(&layout),
-            module: &module,
-            entry_point: Some(entry),
-            compilation_options: Default::default(),
-            cache: None,
         })
     }
+}
+
+/// `name` is the pipeline's label.
+pub(crate) fn pipeline_of(d: &wgpu::Device, layout: &wgpu::PipelineLayout, name: &str, entry: &str, source: &str)
+    -> wgpu::ComputePipeline {
+    let label = Some(name);
+    let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label,
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
+    d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label,
+        layout: Some(layout),
+        module: &module,
+        entry_point: Some(entry),
+        compilation_options: Default::default(),
+        cache: None,
+    })
 }
 
 pub(crate) fn buffer(d: &wgpu::Device, label: &str, size: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
@@ -355,15 +371,15 @@ pub(crate) struct ProbeTargets {
 }
 
 impl ProbeWaves {
-    pub(crate) fn new(d: &wgpu::Device, shared: &Shared<'_>, atlas: wgpu::BindGroupLayoutEntry,
-        source: &str, cull: bool) -> Self {
+    pub(crate) fn new(d: &wgpu::Device, shared: &Shared<'_>, outputs: &[wgpu::BindGroupLayoutEntry],
+        source: &str, cull: bool, stored: &'static hit_cache::Rays, window: fn(String) -> String) -> Self {
         let layouts = [&[RAYS, MATRICES, PROBES, PROBE_GROUPS][..], &[RAYS, MATRICES, PROBES]]
-            .map(|buffers| layout(d, &[atlas], buffers));
+            .map(|buffers| layout(d, outputs, buffers));
         let rays = shared.pipeline(d, &layouts[0], "lumen-probe-rays", "rt_trace", &probe_rays(source, false));
-        let culled = cull.then(|| shared.pipeline(d, &layouts[0], "lumen-probe-rays-culled", "rt_trace", &probe_rays(source, true)));
+        let culled = cull.then(|| shared.pipeline(d, &layouts[0], "lumen-probe-rays-culled", "rt_trace", &window(probe_rays(source, true))));
         let shade = shared.pipeline(d, &layouts[1], "lumen-probe-shade", "rt_wave_shade", &probe_shade(source));
         let hits = shared.cells.map(|cells| {
-            hit_cache::Kernels::of(d, shared, cells, &hit_cache::PROBES, &[atlas], &[RAYS, MATRICES, PROBES], source)
+            hit_cache::Kernels::of(d, shared, cells, stored, outputs, &[RAYS, MATRICES, PROBES], source)
         });
         Self { layouts, rays, culled, shade, hits }
     }
@@ -371,6 +387,13 @@ impl ProbeWaves {
     /// Room for all 64 directions of every probe of `grid`. None where the
     /// device cannot hold or dispatch them (the one kernel then stays).
     pub(crate) fn targets(&self, d: &wgpu::Device, atlas: &wgpu::TextureView, grid: (u32, u32)) -> Option<ProbeTargets> {
+        self.targets_with(d, atlas, grid, &[])
+    }
+
+    /// `targets` for a source that also binds `extra` buffers.
+    pub(crate) fn targets_with(&self, d: &wgpu::Device, atlas: &wgpu::TextureView, grid: (u32, u32),
+        extra: &[(u32, &wgpu::Buffer)]) -> Option<ProbeTargets> {
+        let extras = || extra.iter().map(|&(binding, b)| wgpu::BindGroupEntry { binding, resource: b.as_entire_binding() });
         let probes = u64::from(grid.0) * u64::from(grid.1);
         if probes > u64::from(d.limits().max_compute_workgroups_per_dimension) { return None; }
         let (rays, matrices) = ray_buffers(d, 64 * probes)?;
@@ -387,18 +410,20 @@ impl ProbeWaves {
             if stage == 0 {
                 entries.push(wgpu::BindGroupEntry { binding: PROBE_GROUPS, resource: groups.as_entire_binding() });
             }
+            entries.extend(extras());
             d.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Lumen probe waves"),
                 layout: &self.layouts[stage],
                 entries: &entries,
             })
         });
-        let own = [vec![
+        let mut own = [vec![
             wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(atlas) },
             wgpu::BindGroupEntry { binding: RAYS, resource: rays.as_entire_binding() },
             wgpu::BindGroupEntry { binding: MATRICES, resource: matrices.as_entire_binding() },
             wgpu::BindGroupEntry { binding: PROBES, resource: list.as_entire_binding() },
         ]];
+        own[0].extend(extras());
         let hits = self.hits.as_ref().map(|k| k.targets(d, 64 * probes, &own));
         Some(ProbeTargets { list, groups, reset, bind, hits, #[cfg(test)] rays })
     }
@@ -444,27 +469,71 @@ pub(crate) struct FallbackWaves {
     pipelines: [wgpu::ComputePipeline; 3],
     /// (`--lumen-hit-cache`) in place of the shading.
     hits: Option<hit_cache::Kernels>,
+    pipeline_layouts: [wgpu::PipelineLayout; 2],
+    /// The integrate source, for `wide`.
+    source: String,
+    /// The same three and the same hit kernels for a list of more than one row
+    /// of groups, made when a picture first asks for them.
+    wide: OnceLock<Wide>,
+}
+
+struct Wide {
+    pipelines: [wgpu::ComputePipeline; 3],
+    hits: Option<hit_cache::Kernels>,
+}
+
+/// Listing, rays, shading: the label, the layout, the entry and the text.
+fn listed_kernels(source: &str) -> [(&'static str, usize, &'static str, String); 3] {
+    [
+        ("lumen-list-defer", 0, "rt_trace", fallback_defer(source)),
+        ("lumen-list-rays", 1, "rt_wave_rays", fallback_rays(source)),
+        ("lumen-list-shade", 1, "rt_wave_shade_rays", fallback_shade(source)),
+    ]
 }
 
 pub(crate) struct FallbackTargets {
+    /// Whether the receivers need two dimensions of groups.
+    wide: bool,
     groups: wgpu::Buffer,
     reset: wgpu::Buffer,
     bind: [[wgpu::BindGroup; 2]; 2],
     hits: Option<hit_cache::Targets>,
 }
 
+impl FallbackTargets {
+    pub(crate) fn groups(&self) -> &wgpu::Buffer { &self.groups }
+
+    pub(crate) fn wide(&self) -> bool { self.wide }
+}
+
 impl FallbackWaves {
     pub(crate) fn new(d: &wgpu::Device, shared: &Shared<'_>, outputs: &[wgpu::BindGroupLayoutEntry], source: &str) -> Self {
         let layouts = [&[LIST, GROUPS][..], &[LIST, RAYS, MATRICES]].map(|buffers| layout(d, outputs, buffers));
-        let pipelines = [
-            shared.pipeline(d, &layouts[0], "lumen-list-defer", "rt_trace", &fallback_defer(source)),
-            shared.pipeline(d, &layouts[1], "lumen-list-rays", "rt_wave_rays", &fallback_rays(source)),
-            shared.pipeline(d, &layouts[1], "lumen-list-shade", "rt_wave_shade_rays", &fallback_shade(source)),
-        ];
+        let pipeline_layouts = std::array::from_fn(|i| shared.pipeline_layout(d, &layouts[i], "lumen-list"));
+        let pipelines = listed_kernels(source)
+            .map(|(name, stage, entry, text)| pipeline_of(d, &pipeline_layouts[stage], name, entry, &text));
         let hits = shared.cells.map(|cells| {
             hit_cache::Kernels::of(d, shared, cells, &hit_cache::RECEIVERS, outputs, &[LIST, RAYS, MATRICES], source)
         });
-        Self { layouts, pipelines, hits }
+        Self { layouts, pipelines, hits, pipeline_layouts, source: source.to_owned(), wide: OnceLock::new() }
+    }
+
+    fn widened(&self, d: &wgpu::Device) -> &Wide {
+        self.wide.get_or_init(|| {
+            let width = wide::width();
+            let pipelines = listed_kernels(&self.source).map(|(name, stage, entry, text)| {
+                pipeline_of(d, &self.pipeline_layouts[stage], name, entry, &wide::source(&text, width))
+            });
+            let hits = self.hits.as_ref().map(|k| k.widened(d, &hit_cache::RECEIVERS, &self.source, width));
+            Wide { pipelines, hits }
+        })
+    }
+
+    fn pipelines(&self, wide: bool) -> &[wgpu::ComputePipeline; 3] {
+        match self.wide.get().filter(|_| wide) {
+            Some(w) => &w.pipelines,
+            None => &self.pipelines,
+        }
     }
 
     /// Room for eight rays of every one of `receivers`. None where the device
@@ -472,8 +541,9 @@ impl FallbackWaves {
     pub(crate) fn targets(&self, d: &wgpu::Device, list: &wgpu::Buffer, receivers: (u32, u32),
         outputs: &[Vec<(u32, wgpu::TextureView)>; 2]) -> Option<FallbackTargets> {
         let count = u64::from(receivers.0) * u64::from(receivers.1);
-        if count.div_ceil(8) > u64::from(d.limits().max_compute_workgroups_per_dimension) { return None; }
         let (rays, matrices) = ray_buffers(d, 8 * count)?;
+        let wide = wide::needed(count, 8);
+        if wide { self.widened(d); }
         let (groups, reset) = group_args(d);
         let bind = [0, 1].map(|parity| {
             [0, 1].map(|stage| {
@@ -510,12 +580,13 @@ impl FallbackWaves {
             });
             k.targets(d, 8 * count, &own)
         });
-        Some(FallbackTargets { groups, reset, bind, hits })
+        Some(FallbackTargets { wide, groups, reset, bind, hits })
     }
 
     /// The hit cache's kernels and buffers when this frame runs them.
     fn hits<'a>(&'a self, t: &'a FallbackTargets) -> Option<(&'a hit_cache::Kernels, &'a hit_cache::Targets)> {
-        self.hits.as_ref().zip(t.hits.as_ref()).filter(|(k, _)| k.active())
+        let kernels = self.wide.get().filter(|_| t.wide).and_then(|w| w.hits.as_ref()).or(self.hits.as_ref());
+        kernels.zip(t.hits.as_ref()).filter(|(k, _)| k.active())
     }
 
     pub(crate) fn reset(&self, enc: &mut wgpu::CommandEncoder, t: &FallbackTargets) {
@@ -530,15 +601,28 @@ impl FallbackWaves {
 
     /// The listing pass and both waves, with groups 0, 1 and 3 already set.
     pub(crate) fn dispatch(&self, pass: &mut wgpu::ComputePass<'_>, t: &FallbackTargets, parity: usize, groups: (u32, u32)) {
-        pass.set_pipeline(&self.pipelines[0]);
-        pass.set_bind_group(2, &t.bind[parity][0], &[]);
+        self.list(pass, &t.bind[parity][0], t.wide, groups);
+        self.run(pass, t, parity);
+    }
+
+    /// The listing pass into whatever list and group count `bind` names.
+    pub(crate) fn list(&self, pass: &mut wgpu::ComputePass<'_>, bind: &wgpu::BindGroup, wide: bool, groups: (u32, u32)) {
+        pass.set_pipeline(&self.pipelines(wide)[0]);
+        pass.set_bind_group(2, bind, &[]);
         pass.dispatch_workgroups(groups.0, groups.1, 1);
+    }
+
+    /// The layout of the listing pass.
+    pub(crate) fn list_layout(&self) -> &wgpu::BindGroupLayout { &self.layouts[0] }
+
+    /// Both waves over the fallback's list.
+    pub(crate) fn run(&self, pass: &mut wgpu::ComputePass<'_>, t: &FallbackTargets, parity: usize) {
         pass.set_bind_group(2, &t.bind[parity][1], &[]);
         // (measuring) neither wave, or the rays alone
         let last = if leaves_out(part::LIST) { 1 } else if leaves_out(part::LIST_LIGHT) { 2 } else { 3 };
         let hits = self.hits(t).filter(|_| last == 3);
         let last = if hits.is_some() { 2 } else { last };
-        for pipeline in &self.pipelines[1..last] {
+        for pipeline in &self.pipelines(t.wide)[1..last] {
             pass.set_pipeline(pipeline);
             pass.dispatch_workgroups_indirect(&t.groups, 0);
         }

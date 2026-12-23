@@ -14,21 +14,21 @@
       "guards": [
         {
           "find": "--lumen-probe-visibility",
-          "line": 19,
+          "line": 21,
           "path": "native/eo-render/src/lumen/mod.rs",
-          "sha256": "64cd9441ddba051c6fbdadf73fa0178bdc5fbecf1b69d09523d9f3d3f83ec15e"
+          "sha256": "45ff4dad10c6b2f9a12959bb7b8c39863aa49ba9e66bef0b4fb2be30aa0a58f2"
         },
         {
           "find": "lumen_probe_visibility_enabled()",
-          "line": 534,
+          "line": 546,
           "path": "native/eo-render/src/rt_gi.rs",
-          "sha256": "b8a3e8f143628b1704b4f1a4331d2c10d99f03c311ad46da4bcd457c401f59b4"
+          "sha256": "8d4617579beabb828a2c2b2662d90b6cb82b483a6458e0e2be34937f206192be"
         },
         {
           "find": "lumen_probe_visibility_enabled()",
-          "line": 2405,
+          "line": 2419,
           "path": "native/eo-render/src/lib.rs",
-          "sha256": "c47ba4704241857d2d3693893e6b28b23cff14e478e2a355edcaff85341a02ac"
+          "sha256": "05e01b48bf2ebd217009e1476082e0ce921d33c20a6319758c8d14099ee66cfe"
         }
       ],
       "off": "--no-lumen-probe-visibility",
@@ -64,9 +64,9 @@
       "guards": [
         {
           "find": "--lumen-radiosity",
-          "line": 52,
+          "line": 53,
           "path": "native/eo-render/src/rt_gi.rs",
-          "sha256": "b8a3e8f143628b1704b4f1a4331d2c10d99f03c311ad46da4bcd457c401f59b4"
+          "sha256": "8d4617579beabb828a2c2b2662d90b6cb82b483a6458e0e2be34937f206192be"
         },
         {
           "find": "lumen_radiosity_enabled()",
@@ -89,9 +89,9 @@
       "guards": [
         {
           "find": "--lumen-reflections",
-          "line": 25,
+          "line": 26,
           "path": "native/eo-render/src/rt_reflect.rs",
-          "sha256": "e82536170cbe973adaf022b04a268f98d79cfc0bdc432fa91d668c861ad376fe"
+          "sha256": "2f074ec58b2b528303c5317f4edef0ce06a92cbb0734ff89ceb4c79e5f3c83ec"
         },
         {
           "find": "lumen_reflections_enabled()",
@@ -101,9 +101,9 @@
         },
         {
           "find": "lumen_reflections_enabled()",
-          "line": 325,
+          "line": 344,
           "path": "native/eo-render/src/rt_reflect.rs",
-          "sha256": "e82536170cbe973adaf022b04a268f98d79cfc0bdc432fa91d668c861ad376fe"
+          "sha256": "2f074ec58b2b528303c5317f4edef0ce06a92cbb0734ff89ceb4c79e5f3c83ec"
         }
       ],
       "off": "--no-lumen-reflections",
@@ -114,15 +114,15 @@
       "guards": [
         {
           "find": "--lumen-screen-probes",
-          "line": 16,
+          "line": 18,
           "path": "native/eo-render/src/lumen/mod.rs",
-          "sha256": "64cd9441ddba051c6fbdadf73fa0178bdc5fbecf1b69d09523d9f3d3f83ec15e"
+          "sha256": "45ff4dad10c6b2f9a12959bb7b8c39863aa49ba9e66bef0b4fb2be30aa0a58f2"
         },
         {
           "find": "lumen_screen_probes_enabled()",
-          "line": 573,
+          "line": 585,
           "path": "native/eo-render/src/rt_gi.rs",
-          "sha256": "b8a3e8f143628b1704b4f1a4331d2c10d99f03c311ad46da4bcd457c401f59b4"
+          "sha256": "8d4617579beabb828a2c2b2662d90b6cb82b483a6458e0e2be34937f206192be"
         }
       ],
       "off": "--no-lumen-screen-probes",
@@ -133,15 +133,15 @@
       "guards": [
         {
           "find": "--lumen-screen-trace",
-          "line": 21,
+          "line": 23,
           "path": "native/eo-render/src/lumen/mod.rs",
-          "sha256": "64cd9441ddba051c6fbdadf73fa0178bdc5fbecf1b69d09523d9f3d3f83ec15e"
+          "sha256": "45ff4dad10c6b2f9a12959bb7b8c39863aa49ba9e66bef0b4fb2be30aa0a58f2"
         },
         {
           "find": "lumen_screen_trace_enabled()",
-          "line": 443,
+          "line": 452,
           "path": "native/eo-render/src/rt_gi.rs",
-          "sha256": "b8a3e8f143628b1704b4f1a4331d2c10d99f03c311ad46da4bcd457c401f59b4"
+          "sha256": "8d4617579beabb828a2c2b2662d90b6cb82b483a6458e0e2be34937f206192be"
         },
         {
           "find": "lumen_screen_trace_enabled()",
@@ -151,9 +151,9 @@
         },
         {
           "find": "lumen_screen_trace_active()",
-          "line": 2766,
+          "line": 2795,
           "path": "native/eo-render/src/lib.rs",
-          "sha256": "c47ba4704241857d2d3693893e6b28b23cff14e478e2a355edcaff85341a02ac"
+          "sha256": "05e01b48bf2ebd217009e1476082e0ce921d33c20a6319758c8d14099ee66cfe"
         }
       ],
       "off": "--no-lumen-screen-trace",
@@ -176,9 +176,9 @@
         },
         {
           "find": "scene::requested(features)",
-          "line": 2398,
+          "line": 2399,
           "path": "native/eo-render/src/rt_scene.rs",
-          "sha256": "a64d48c205655ee3fcf52378a143ab9995a17c1514f3be6f98ff5e28769a6934"
+          "sha256": "5b42298eb5e14ab080a75ff40671f98eaab13ae227925a33707ca967a2412e6d"
         }
       ],
       "off": "--no-lumen-surface-cache",
@@ -191,21 +191,21 @@
   "earth_integration": {
     "changes_from_review": {
       "native/eo-app/src/flags.rs": {
-        "added_lines": 393,
-        "integrated_sha256": "9328f1831f7dac5bbe1b0b7f7d9c0519e8fde6af85a022539be8e9c283f65767",
-        "removed_lines": 14,
+        "added_lines": 413,
+        "integrated_sha256": "dde8d2dd8963be332a0ead4134047b67999c226572d522318a506b75156d9a90",
+        "removed_lines": 16,
         "review_sha256": "a0e40d281c190e14c693058f3df8e062ab8bc4f281fa553a818203169d036972"
       },
       "native/eo-app/src/flags/lumen.rs": {
-        "added_lines": 91,
-        "integrated_sha256": "addc9127d4ac6cfca0cf1e006f0e767baf6d754dd27d982ea6dac61ba3235393",
+        "added_lines": 95,
+        "integrated_sha256": "1a848828e92edb764c33da4187ed255f6bfe19d984157b919aac82e6aba50e1b",
         "removed_lines": 15,
         "review_sha256": "0059bd473638ef5faf80bd2324c474718cad92107becfd184e5e6f5434c62165"
       },
       "native/eo-app/src/main.rs": {
-        "added_lines": 203,
-        "integrated_sha256": "9b0cb308ab40fe626ff9045e81d38f0a950bc017834883dedd6b571f960b1414",
-        "removed_lines": 6,
+        "added_lines": 229,
+        "integrated_sha256": "f9ac59c79744f88ace77e89648b6ab999d5a50487a63756417e449accec1ca4e",
+        "removed_lines": 8,
         "review_sha256": "42d63281c134b872086afaa2ac49369e959650b8a51f93f617f0839e0d8cfe27"
       },
       "native/eo-app/src/models.rs": {
@@ -215,8 +215,8 @@
         "review_sha256": "e5f7c42c1c39bff8161dfd12a6044a6734e173468218180978e1c55d1733ceaf"
       },
       "native/eo-app/src/net.rs": {
-        "added_lines": 61,
-        "integrated_sha256": "de5dfd96d2ec2967e0c1ab77eae4678fab9cd42ec6a6dcfa52a133fb38a85caf",
+        "added_lines": 72,
+        "integrated_sha256": "e932ec12fd8f42eba18ce93e4c128f355801e23b93c27a5801ae343ac267f467",
         "removed_lines": 12,
         "review_sha256": "fc1c560df430043c7b65ab7f883e15e3e47496560e504ba558af3b1b09fe4633"
       },
@@ -227,14 +227,14 @@
         "review_sha256": "024f9eca1b3a71b998bab73b9790c27b7fb25c5174b87e427b66b05f91f8a276"
       },
       "native/eo-app/src/play.rs": {
-        "added_lines": 721,
-        "integrated_sha256": "de9b787a59594810844664e0b7417deb3b5ffaff5e787c02aec38852d14587fc",
+        "added_lines": 742,
+        "integrated_sha256": "866a046ab06ac041dd9d7af687279f8c6b7fc5837a1b16c3f98baded93c9bff1",
         "removed_lines": 51,
         "review_sha256": "5e27840c726571ed732417f97974ebcb281fb0993458ce99fb15e2b14bd2285b"
       },
       "native/eo-app/src/ui.rs": {
-        "added_lines": 79,
-        "integrated_sha256": "6cadf98628d1a4e861e4a22cb8e4568ed2983836e8f00d4066afedf82a17b66a",
+        "added_lines": 88,
+        "integrated_sha256": "efa59817790645fb308cde54d045eb949acd23372bdee8f5fe21f05f1bf9a135",
         "removed_lines": 9,
         "review_sha256": "8b55f5c66018c5bbb69024ac31167511e4891465e34ae79c67261bd158279e92"
       },
@@ -245,15 +245,15 @@
         "review_sha256": "63fd7cdd3d36d71d68920b36f11fe2ab4b40f1ddee05aabe81321f9ebac4ff21"
       },
       "native/eo-render/src/lab.rs": {
-        "added_lines": 118,
-        "integrated_sha256": "a7a32a73e031726e4d5206c59923f3e4756c6002d4bfa858efb23bd43f045058",
-        "removed_lines": 13,
+        "added_lines": 127,
+        "integrated_sha256": "58fe7685b29a4da7185e186d0a9c7d616eda1d144f3627415dd9f9f8e3054ac4",
+        "removed_lines": 14,
         "review_sha256": "152c776ede855e5b5d71b4cb2a3be9e9a9c0339a420355f8fa4d0fa7bf1de924"
       },
       "native/eo-render/src/lib.rs": {
-        "added_lines": 942,
-        "integrated_sha256": "c47ba4704241857d2d3693893e6b28b23cff14e478e2a355edcaff85341a02ac",
-        "removed_lines": 207,
+        "added_lines": 1073,
+        "integrated_sha256": "05e01b48bf2ebd217009e1476082e0ce921d33c20a6319758c8d14099ee66cfe",
+        "removed_lines": 225,
         "review_sha256": "c3fa1498643a034a0ab6c5866c861773eade69623a4b3b4cc102834a683efdab"
       },
       "native/eo-render/src/lighting.rs": {
@@ -263,21 +263,21 @@
         "review_sha256": "bc12b473c657e935fd9944edd78365c443e5755e6aae5943c846b0f414ec91c8"
       },
       "native/eo-render/src/look.rs": {
-        "added_lines": 626,
-        "integrated_sha256": "a5fdd97b67b8d7d41d3d9bc3708a63375898042528006ae4ec2d7d994cb29e74",
-        "removed_lines": 118,
+        "added_lines": 661,
+        "integrated_sha256": "29fa962a84fafcabe5ae62cdfe5e7935ea29a375779254dc14a3b9b472f9549b",
+        "removed_lines": 119,
         "review_sha256": "b67a3db0589b21616cd9498972a2a5ddd2559026c6c1a18098597f138a86f289"
       },
       "native/eo-render/src/look_light.wgsl": {
-        "added_lines": 151,
-        "integrated_sha256": "0a2b1935dadabc6e7b32400f7aa02c503b50ccc39d966347f560f2965375df7d",
-        "removed_lines": 8,
+        "added_lines": 166,
+        "integrated_sha256": "27ee4466ceb3e301391bd2e3fc5df9707fba6e69feb98fccf8086e48e032bdd8",
+        "removed_lines": 9,
         "review_sha256": "3f859962c8b035718636fcbdd5e23a2e070a6d38d214e6a3fab8754eae9c26cc"
       },
       "native/eo-render/src/lumen/mod.rs": {
-        "added_lines": 53,
-        "integrated_sha256": "64cd9441ddba051c6fbdadf73fa0178bdc5fbecf1b69d09523d9f3d3f83ec15e",
-        "removed_lines": 15,
+        "added_lines": 81,
+        "integrated_sha256": "45ff4dad10c6b2f9a12959bb7b8c39863aa49ba9e66bef0b4fb2be30aa0a58f2",
+        "removed_lines": 18,
         "review_sha256": "482839a13e9769771e63a08591121571bbe5680b7deec7cd382e30878ddfc72c"
       },
       "native/eo-render/src/lumen/probe_visibility.wgsl": {
@@ -341,8 +341,8 @@
         "review_sha256": "dab67e8e996382a2f0902e160419fe17308edfbad2097a08c4a37853ee31f30a"
       },
       "native/eo-render/src/planet.rs": {
-        "added_lines": 376,
-        "integrated_sha256": "ffc3cfd4acfc357c94db9b168ecf6b9d7521e309cbaa497c07e1643a8ab6c442",
+        "added_lines": 378,
+        "integrated_sha256": "b7ce4fe432628d3c905cd22fd5373eb4f024a142833fa2dcd18a1edce71e727d",
         "removed_lines": 36,
         "review_sha256": "ec64d5e37435a93cbb7b5a94839658775bb61b3b2282cf31cc8b8a46fff44e52"
       },
@@ -377,8 +377,8 @@
         "review_sha256": "f82b6dc319b5ac867f14ac7b241a4f47c389ebb31b3e0c864a4162d2918744e0"
       },
       "native/eo-render/src/rt_gi.rs": {
-        "added_lines": 149,
-        "integrated_sha256": "b8a3e8f143628b1704b4f1a4331d2c10d99f03c311ad46da4bcd457c401f59b4",
+        "added_lines": 175,
+        "integrated_sha256": "8d4617579beabb828a2c2b2662d90b6cb82b483a6458e0e2be34937f206192be",
         "removed_lines": 22,
         "review_sha256": "f4d6de8b1e4c1ab1f0da638ddc9b0169e5a6d5c76cbf5605ea39934683ad481f"
       },
@@ -389,27 +389,27 @@
         "review_sha256": "d514c31ef0d911094fc2740aa8bed65b58218f2b5610e5f3f2ca14640a3c7ad6"
       },
       "native/eo-render/src/rt_reflect.rs": {
-        "added_lines": 78,
-        "integrated_sha256": "e82536170cbe973adaf022b04a268f98d79cfc0bdc432fa91d668c861ad376fe",
-        "removed_lines": 29,
+        "added_lines": 143,
+        "integrated_sha256": "2f074ec58b2b528303c5317f4edef0ce06a92cbb0734ff89ceb4c79e5f3c83ec",
+        "removed_lines": 36,
         "review_sha256": "a2df6cf8668e825c53b89d9bc261623330bb271845f2c8622baf5231d9705a26"
       },
       "native/eo-render/src/rt_reflect.wgsl": {
-        "added_lines": 150,
-        "integrated_sha256": "b6d9a3c169867733646c40c12a583f8483f30ecdf88190384c3425d0bda181a4",
-        "removed_lines": 46,
+        "added_lines": 206,
+        "integrated_sha256": "bb961b834ae5e0684ef274427ce5024a763d90c12ed570b7af62bd9221615cf2",
+        "removed_lines": 48,
         "review_sha256": "33be35716d608c1d14849907e50a6fefdb17129d963990f1a7c389608814c925"
       },
       "native/eo-render/src/rt_scene.rs": {
-        "added_lines": 1159,
-        "integrated_sha256": "a64d48c205655ee3fcf52378a143ab9995a17c1514f3be6f98ff5e28769a6934",
-        "removed_lines": 245,
+        "added_lines": 1164,
+        "integrated_sha256": "5b42298eb5e14ab080a75ff40671f98eaab13ae227925a33707ca967a2412e6d",
+        "removed_lines": 248,
         "review_sha256": "77a431b083109eeb2504dd59749dc4995c5e4346187c8085650f04335d584aae"
       },
       "native/eo-render/src/rt_scene.wgsl": {
-        "added_lines": 254,
-        "integrated_sha256": "36216b3277416a97cc1e4eff039b1940f7965511eb1b821e159325cbcbfa4517",
-        "removed_lines": 43,
+        "added_lines": 316,
+        "integrated_sha256": "a9eb1e3060b1991ae74c8f27a9f1999e88c99a0dc951a241d661f1346baab761",
+        "removed_lines": 51,
         "review_sha256": "c23ff592290ace5a20501fd25a8ee5716e09e81aae0bcc1e64c174ac22c7f954"
       },
       "native/eo-render/src/sky.rs": {
@@ -420,26 +420,26 @@
       }
     },
     "files": {
-      "native/eo-app/src/flags.rs": "9328f1831f7dac5bbe1b0b7f7d9c0519e8fde6af85a022539be8e9c283f65767",
-      "native/eo-app/src/flags/lumen.rs": "addc9127d4ac6cfca0cf1e006f0e767baf6d754dd27d982ea6dac61ba3235393",
-      "native/eo-app/src/main.rs": "9b0cb308ab40fe626ff9045e81d38f0a950bc017834883dedd6b571f960b1414",
+      "native/eo-app/src/flags.rs": "dde8d2dd8963be332a0ead4134047b67999c226572d522318a506b75156d9a90",
+      "native/eo-app/src/flags/lumen.rs": "1a848828e92edb764c33da4187ed255f6bfe19d984157b919aac82e6aba50e1b",
+      "native/eo-app/src/main.rs": "f9ac59c79744f88ace77e89648b6ab999d5a50487a63756417e449accec1ca4e",
       "native/eo-app/src/models.rs": "c7645057bf54952c9225275abdbbd4aaa8008f0bcc31a49d32921bba5a5efc40",
-      "native/eo-app/src/net.rs": "de5dfd96d2ec2967e0c1ab77eae4678fab9cd42ec6a6dcfa52a133fb38a85caf",
+      "native/eo-app/src/net.rs": "e932ec12fd8f42eba18ce93e4c128f355801e23b93c27a5801ae343ac267f467",
       "native/eo-app/src/perf_log.rs": "70b654025a2f1ed05105a0027aaaf113d1b1b7c9e15d29b444236c399bbc207a",
-      "native/eo-app/src/play.rs": "de9b787a59594810844664e0b7417deb3b5ffaff5e787c02aec38852d14587fc",
-      "native/eo-app/src/ui.rs": "6cadf98628d1a4e861e4a22cb8e4568ed2983836e8f00d4066afedf82a17b66a",
+      "native/eo-app/src/play.rs": "866a046ab06ac041dd9d7af687279f8c6b7fc5837a1b16c3f98baded93c9bff1",
+      "native/eo-app/src/ui.rs": "efa59817790645fb308cde54d045eb949acd23372bdee8f5fe21f05f1bf9a135",
       "native/eo-assets/src/kit.rs": "fd904f23db04128bb3ebd855fcc986597ca525adf6f8f2afc1b18314e06610b7",
       "native/eo-render/src/authored.rs": "3c9a5e80e7c6be01b228a6e7714090a177c8eb48adf30b8da91596459b13a0db",
       "native/eo-render/src/kit.rs": "1f36cb482c9a6850f4dcaab55bdf70e1a406f1d93300e006c9798c6e8c5795ca",
-      "native/eo-render/src/lab.rs": "a7a32a73e031726e4d5206c59923f3e4756c6002d4bfa858efb23bd43f045058",
-      "native/eo-render/src/lib.rs": "c47ba4704241857d2d3693893e6b28b23cff14e478e2a355edcaff85341a02ac",
+      "native/eo-render/src/lab.rs": "58fe7685b29a4da7185e186d0a9c7d616eda1d144f3627415dd9f9f8e3054ac4",
+      "native/eo-render/src/lib.rs": "05e01b48bf2ebd217009e1476082e0ce921d33c20a6319758c8d14099ee66cfe",
       "native/eo-render/src/lighting.rs": "43dcb6244aa7396dd1404005778b4a28672a440cd37c0614082242bc69ceaa7f",
-      "native/eo-render/src/look.rs": "a5fdd97b67b8d7d41d3d9bc3708a63375898042528006ae4ec2d7d994cb29e74",
-      "native/eo-render/src/look_light.wgsl": "0a2b1935dadabc6e7b32400f7aa02c503b50ccc39d966347f560f2965375df7d",
+      "native/eo-render/src/look.rs": "29fa962a84fafcabe5ae62cdfe5e7935ea29a375779254dc14a3b9b472f9549b",
+      "native/eo-render/src/look_light.wgsl": "27ee4466ceb3e301391bd2e3fc5df9707fba6e69feb98fccf8086e48e032bdd8",
       "native/eo-render/src/lumen/closest.wgsl": "9b07ed57d82843d17ecb94656b60d3cf37a31972fb1f83dfc1342b0144a8c8ec",
       "native/eo-render/src/lumen/history.rs": "ac592756e29310b1d944d5bbab07b07ab1ce9c57291a606a852360e35f298e59",
       "native/eo-render/src/lumen/history_support.wgsl": "a20a8307fcf0206d2abf75ca863ced9b2c38148f9a2b58f97af22823acbadaad",
-      "native/eo-render/src/lumen/mod.rs": "64cd9441ddba051c6fbdadf73fa0178bdc5fbecf1b69d09523d9f3d3f83ec15e",
+      "native/eo-render/src/lumen/mod.rs": "45ff4dad10c6b2f9a12959bb7b8c39863aa49ba9e66bef0b4fb2be30aa0a58f2",
       "native/eo-render/src/lumen/probe_visibility.wgsl": "9cac08ec80a3405cd509a1c0b4ea54c7a703a91f3aeb188ba3df2fef52e933de",
       "native/eo-render/src/lumen/radiance_host.rs": "b227f2b37f60805ea849e1e17af15eb94b32d9fdf8d46894290c3297216e7307",
       "native/eo-render/src/lumen/radiance_visibility.wgsl": "e384701f083c0eb26e093655172622f16e4b191cea72163eaef51adbd37b4265",
@@ -454,35 +454,35 @@
       "native/eo-render/src/lumen/support.wgsl": "b885fc3b97d76284a4a1c96ea1e653a7806881b769b726808c61fa68c25d22c5",
       "native/eo-render/src/lumen/tests.rs": "eb0efecf6e8a7b15d96c37bc3abfd47c19a25de8488ff36d10fef9c6d6fb68e1",
       "native/eo-render/src/perf_log.rs": "03794b4c9d600720737d83ef19bc824caab145f411bdf5fff237b5411abb0a30",
-      "native/eo-render/src/planet.rs": "ffc3cfd4acfc357c94db9b168ecf6b9d7521e309cbaa497c07e1643a8ab6c442",
+      "native/eo-render/src/planet.rs": "b7ce4fe432628d3c905cd22fd5373eb4f024a142833fa2dcd18a1edce71e727d",
       "native/eo-render/src/radiance_cache.rs": "3070697b675c33bed7cfa2f609bc0306b6432a33e5dcc1f3f6b3d1fba34f2462",
       "native/eo-render/src/restir_di.wgsl": "7f79d7b3ad422dc205d1f8bb8552b743fc8fbaf9b78ca2d3312b8398b93e3fe5",
       "native/eo-render/src/rt_composite.rs": "308748a4c4174643933b1dac112313f76a145b6ba6a62abcaf6083317d7df9ca",
       "native/eo-render/src/rt_composite.wgsl": "1b78e7ef15fd5d9d2286b5bc99fc4cced9e47840fae886d58a86ac76984a07cd",
       "native/eo-render/src/rt_contact.wgsl": "1b7b4ec142472be6e05f4c64e6ebdddaf3ca9002ed3b248e68846138611bb29a",
-      "native/eo-render/src/rt_gi.rs": "b8a3e8f143628b1704b4f1a4331d2c10d99f03c311ad46da4bcd457c401f59b4",
+      "native/eo-render/src/rt_gi.rs": "8d4617579beabb828a2c2b2662d90b6cb82b483a6458e0e2be34937f206192be",
       "native/eo-render/src/rt_gi.wgsl": "3e414e71096e1bc6a910a987ead7fefbe376c5714460017f7a37046abc404b9a",
-      "native/eo-render/src/rt_reflect.rs": "e82536170cbe973adaf022b04a268f98d79cfc0bdc432fa91d668c861ad376fe",
-      "native/eo-render/src/rt_reflect.wgsl": "b6d9a3c169867733646c40c12a583f8483f30ecdf88190384c3425d0bda181a4",
-      "native/eo-render/src/rt_scene.rs": "a64d48c205655ee3fcf52378a143ab9995a17c1514f3be6f98ff5e28769a6934",
-      "native/eo-render/src/rt_scene.wgsl": "36216b3277416a97cc1e4eff039b1940f7965511eb1b821e159325cbcbfa4517",
+      "native/eo-render/src/rt_reflect.rs": "2f074ec58b2b528303c5317f4edef0ce06a92cbb0734ff89ceb4c79e5f3c83ec",
+      "native/eo-render/src/rt_reflect.wgsl": "bb961b834ae5e0684ef274427ce5024a763d90c12ed570b7af62bd9221615cf2",
+      "native/eo-render/src/rt_scene.rs": "5b42298eb5e14ab080a75ff40671f98eaab13ae227925a33707ca967a2412e6d",
+      "native/eo-render/src/rt_scene.wgsl": "a9eb1e3060b1991ae74c8f27a9f1999e88c99a0dc951a241d661f1346baab761",
       "native/eo-render/src/sky.rs": "61020b5e573245bb249e02f44e6148603c2749cbb9f394f4a8eac8277816e7ed",
       "native/eo-render/tests/fixtures/probe_routes.wgsl": "b7c38555e1ade01cb9e09c0c3a6c085b645e1c9b9326dadfc3e9aa65f514ceb9"
     },
     "reference_updates": {
       "controls/probe-visibility/guards/0": {
         "file": "native/eo-render/src/lumen/mod.rs",
-        "integrated_line": 19,
+        "integrated_line": 21,
         "review_line": 14
       },
       "controls/probe-visibility/guards/1": {
         "file": "native/eo-render/src/rt_gi.rs",
-        "integrated_line": 534,
+        "integrated_line": 546,
         "review_line": 505
       },
       "controls/probe-visibility/guards/2": {
         "file": "native/eo-render/src/lib.rs",
-        "integrated_line": 2405,
+        "integrated_line": 2419,
         "review_line": 2297
       },
       "controls/radiance-cache/guards/0": {
@@ -502,7 +502,7 @@
       },
       "controls/radiosity/guards/0": {
         "file": "native/eo-render/src/rt_gi.rs",
-        "integrated_line": 52,
+        "integrated_line": 53,
         "review_file": "native/eo-render/src/lumen/scene_radiosity.rs",
         "review_line": 6
       },
@@ -518,7 +518,7 @@
       },
       "controls/reflections/guards/0": {
         "file": "native/eo-render/src/rt_reflect.rs",
-        "integrated_line": 25,
+        "integrated_line": 26,
         "review_file": "native/eo-render/src/lumen/reflection.rs",
         "review_line": 6
       },
@@ -529,27 +529,27 @@
       },
       "controls/reflections/guards/2": {
         "file": "native/eo-render/src/rt_reflect.rs",
-        "integrated_line": 325,
+        "integrated_line": 344,
         "review_line": 307
       },
       "controls/screen-probes/guards/0": {
         "file": "native/eo-render/src/lumen/mod.rs",
-        "integrated_line": 16,
+        "integrated_line": 18,
         "review_line": 11
       },
       "controls/screen-probes/guards/1": {
         "file": "native/eo-render/src/rt_gi.rs",
-        "integrated_line": 573,
+        "integrated_line": 585,
         "review_line": 544
       },
       "controls/screen-trace/guards/0": {
         "file": "native/eo-render/src/lumen/mod.rs",
-        "integrated_line": 21,
+        "integrated_line": 23,
         "review_line": 16
       },
       "controls/screen-trace/guards/1": {
         "file": "native/eo-render/src/rt_gi.rs",
-        "integrated_line": 443,
+        "integrated_line": 452,
         "review_line": 414
       },
       "controls/screen-trace/guards/2": {
@@ -559,7 +559,7 @@
       },
       "controls/screen-trace/guards/3": {
         "file": "native/eo-render/src/lib.rs",
-        "integrated_line": 2766,
+        "integrated_line": 2795,
         "review_line": 2584
       },
       "controls/surface-cache/guards/0": {
@@ -574,7 +574,7 @@
       },
       "controls/surface-cache/guards/2": {
         "file": "native/eo-render/src/rt_scene.rs",
-        "integrated_line": 2398,
+        "integrated_line": 2399,
         "review_line": 1954
       },
       "launch/source/0": {
@@ -584,37 +584,37 @@
       },
       "launch/source/1": {
         "file": "native/eo-app/src/flags/lumen.rs",
-        "integrated_line": 109,
+        "integrated_line": 111,
         "review_line": 83
       },
       "launch/source/2": {
         "file": "native/eo-app/src/flags/lumen.rs",
-        "integrated_line": 183,
+        "integrated_line": 185,
         "review_line": 157
       },
       "launch/source/3": {
         "file": "native/eo-app/src/flags/lumen.rs",
-        "integrated_line": 225,
+        "integrated_line": 227,
         "review_line": 193
       },
       "launch/source/4": {
         "file": "native/eo-app/src/flags/lumen.rs",
-        "integrated_line": 228,
+        "integrated_line": 230,
         "review_line": 194
       },
       "ports/0/consumers/0": {
         "file": "native/eo-render/src/lumen/mod.rs",
-        "integrated_line": 188,
+        "integrated_line": 190,
         "review_line": 181
       },
       "ports/1/consumers/0": {
         "file": "native/eo-render/src/lumen/mod.rs",
-        "integrated_line": 248,
+        "integrated_line": 250,
         "review_line": 241
       },
       "ports/1/consumers/1": {
         "file": "native/eo-render/src/lumen/mod.rs",
-        "integrated_line": 251,
+        "integrated_line": 253,
         "review_line": 244
       },
       "ports/10/consumers/0": {
@@ -644,17 +644,17 @@
       },
       "ports/14/consumers/0": {
         "file": "native/eo-render/src/look.rs",
-        "integrated_line": 5507,
+        "integrated_line": 5519,
         "review_line": 5338
       },
       "ports/14/consumers/1": {
         "file": "native/eo-render/src/look.rs",
-        "integrated_line": 5505,
+        "integrated_line": 5517,
         "review_line": 5336
       },
       "ports/14/consumers/2": {
         "file": "native/eo-render/src/look.rs",
-        "integrated_line": 5436,
+        "integrated_line": 5448,
         "review_line": 5268
       },
       "ports/14/consumers/3": {
@@ -669,12 +669,12 @@
       },
       "ports/14/consumers/5": {
         "file": "native/eo-render/src/look_light.wgsl",
-        "integrated_line": 4777,
+        "integrated_line": 4791,
         "review_line": 4634
       },
       "ports/14/consumers/6": {
         "file": "native/eo-app/src/flags/lumen.rs",
-        "integrated_line": 264,
+        "integrated_line": 266,
         "review_line": 228
       },
       "ports/2/consumers/0": {
@@ -704,7 +704,7 @@
       },
       "ports/4/consumers/1": {
         "file": "native/eo-render/src/rt_scene.rs",
-        "integrated_line": 1592,
+        "integrated_line": 1593,
         "review_line": 1380
       },
       "ports/5/consumers/0": {
@@ -740,7 +740,7 @@
     },
     "review_base": "ecd872e1701f24e21d5ce2d2178ff7b7757e0538",
     "review_component_sha256": "3bcaf7d93d5e70ebdf590e043882efda094014b37627af7d035d30a75d96b405",
-    "revision": "b5b0aae23924194e9dc1e7d502a74bd3b370944c",
+    "revision": "247131cf4d9c729f2927619aafc2df89ff4cf902",
     "scope": "The 48 Earth source, control and fixture files in the reviewed Lumen patch. Hashes cover complete files at the integration revision. Integrated file hashes do not reclassify upstream code, credit text or other workstreams. Shared package files are outside this list."
   },
   "inputs": {
@@ -1135,31 +1135,31 @@
         "find": "--lumen",
         "line": 6,
         "path": "native/eo-app/src/flags/lumen.rs",
-        "sha256": "addc9127d4ac6cfca0cf1e006f0e767baf6d754dd27d982ea6dac61ba3235393"
+        "sha256": "1a848828e92edb764c33da4187ed255f6bfe19d984157b919aac82e6aba50e1b"
       },
       {
         "find": "values.radiance_cache = false",
-        "line": 109,
+        "line": 111,
         "path": "native/eo-app/src/flags/lumen.rs",
-        "sha256": "addc9127d4ac6cfca0cf1e006f0e767baf6d754dd27d982ea6dac61ba3235393"
+        "sha256": "1a848828e92edb764c33da4187ed255f6bfe19d984157b919aac82e6aba50e1b"
       },
       {
         "find": "inherited",
-        "line": 183,
+        "line": 185,
         "path": "native/eo-app/src/flags/lumen.rs",
-        "sha256": "addc9127d4ac6cfca0cf1e006f0e767baf6d754dd27d982ea6dac61ba3235393"
+        "sha256": "1a848828e92edb764c33da4187ed255f6bfe19d984157b919aac82e6aba50e1b"
       },
       {
         "find": "requested",
-        "line": 225,
+        "line": 227,
         "path": "native/eo-app/src/flags/lumen.rs",
-        "sha256": "addc9127d4ac6cfca0cf1e006f0e767baf6d754dd27d982ea6dac61ba3235393"
+        "sha256": "1a848828e92edb764c33da4187ed255f6bfe19d984157b919aac82e6aba50e1b"
       },
       {
         "find": "submitted_frames",
-        "line": 228,
+        "line": 230,
         "path": "native/eo-app/src/flags/lumen.rs",
-        "sha256": "addc9127d4ac6cfca0cf1e006f0e767baf6d754dd27d982ea6dac61ba3235393"
+        "sha256": "1a848828e92edb764c33da4187ed255f6bfe19d984157b919aac82e6aba50e1b"
       }
     ]
   },
@@ -1198,9 +1198,9 @@
       "consumers": [
         {
           "find": "probe_trace.wgsl",
-          "line": 188,
+          "line": 190,
           "path": "native/eo-render/src/lumen/mod.rs",
-          "sha256": "64cd9441ddba051c6fbdadf73fa0178bdc5fbecf1b69d09523d9f3d3f83ec15e"
+          "sha256": "45ff4dad10c6b2f9a12959bb7b8c39863aa49ba9e66bef0b4fb2be30aa0a58f2"
         }
       ],
       "control": "screen-probes",
@@ -1241,15 +1241,15 @@
       "consumers": [
         {
           "find": "integrate.wgsl",
-          "line": 248,
+          "line": 250,
           "path": "native/eo-render/src/lumen/mod.rs",
-          "sha256": "64cd9441ddba051c6fbdadf73fa0178bdc5fbecf1b69d09523d9f3d3f83ec15e"
+          "sha256": "45ff4dad10c6b2f9a12959bb7b8c39863aa49ba9e66bef0b4fb2be30aa0a58f2"
         },
         {
           "find": "probe_visibility.wgsl",
-          "line": 251,
+          "line": 253,
           "path": "native/eo-render/src/lumen/mod.rs",
-          "sha256": "64cd9441ddba051c6fbdadf73fa0178bdc5fbecf1b69d09523d9f3d3f83ec15e"
+          "sha256": "45ff4dad10c6b2f9a12959bb7b8c39863aa49ba9e66bef0b4fb2be30aa0a58f2"
         }
       ],
       "control": "screen-probes",
@@ -1394,9 +1394,9 @@
         },
         {
           "find": "scene::shader",
-          "line": 1592,
+          "line": 1593,
           "path": "native/eo-render/src/rt_scene.rs",
-          "sha256": "a64d48c205655ee3fcf52378a143ab9995a17c1514f3be6f98ff5e28769a6934"
+          "sha256": "5b42298eb5e14ab080a75ff40671f98eaab13ae227925a33707ca967a2412e6d"
         }
       ],
       "control": "surface-cache",
@@ -1812,45 +1812,45 @@
       "consumers": [
         {
           "find": "reflection_thin.wgsl",
-          "line": 5507,
+          "line": 5519,
           "path": "native/eo-render/src/look.rs",
-          "sha256": "a5fdd97b67b8d7d41d3d9bc3708a63375898042528006ae4ec2d7d994cb29e74"
+          "sha256": "29fa962a84fafcabe5ae62cdfe5e7935ea29a375779254dc14a3b9b472f9549b"
         },
         {
           "find": "thin_sheet_unavailable",
-          "line": 5505,
+          "line": 5517,
           "path": "native/eo-render/src/look.rs",
-          "sha256": "a5fdd97b67b8d7d41d3d9bc3708a63375898042528006ae4ec2d7d994cb29e74"
+          "sha256": "29fa962a84fafcabe5ae62cdfe5e7935ea29a375779254dc14a3b9b472f9549b"
         },
         {
           "find": "lr_sheet",
-          "line": 5436,
+          "line": 5448,
           "path": "native/eo-render/src/look.rs",
-          "sha256": "a5fdd97b67b8d7d41d3d9bc3708a63375898042528006ae4ec2d7d994cb29e74"
+          "sha256": "29fa962a84fafcabe5ae62cdfe5e7935ea29a375779254dc14a3b9b472f9549b"
         },
         {
           "find": "lr_sheet",
           "line": 1896,
           "path": "native/eo-render/src/look_light.wgsl",
-          "sha256": "0a2b1935dadabc6e7b32400f7aa02c503b50ccc39d966347f560f2965375df7d"
+          "sha256": "27ee4466ceb3e301391bd2e3fc5df9707fba6e69feb98fccf8086e48e032bdd8"
         },
         {
           "find": "lr_sheet_f0",
           "line": 1903,
           "path": "native/eo-render/src/look_light.wgsl",
-          "sha256": "0a2b1935dadabc6e7b32400f7aa02c503b50ccc39d966347f560f2965375df7d"
+          "sha256": "27ee4466ceb3e301391bd2e3fc5df9707fba6e69feb98fccf8086e48e032bdd8"
         },
         {
           "find": "lr_sheet_transmission",
-          "line": 4777,
+          "line": 4791,
           "path": "native/eo-render/src/look_light.wgsl",
-          "sha256": "0a2b1935dadabc6e7b32400f7aa02c503b50ccc39d966347f560f2965375df7d"
+          "sha256": "27ee4466ceb3e301391bd2e3fc5df9707fba6e69feb98fccf8086e48e032bdd8"
         },
         {
           "find": "thin_sheet",
-          "line": 264,
+          "line": 266,
           "path": "native/eo-app/src/flags/lumen.rs",
-          "sha256": "addc9127d4ac6cfca0cf1e006f0e767baf6d754dd27d982ea6dac61ba3235393"
+          "sha256": "1a848828e92edb764c33da4187ed255f6bfe19d984157b919aac82e6aba50e1b"
         }
       ],
       "control": "reflections",

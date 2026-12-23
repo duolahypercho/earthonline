@@ -57,6 +57,16 @@ impl Experiment {
         Self::new(["--lumen-fallback-list", "--no-lumen-fallback-list"], FALLBACK_LIST_TOGGLE)
     }
 
+    /// (`--lumen-adaptive-probes`) changes the picture a little, so tests name
+    /// it on their own.
+    pub(crate) fn adaptive_probes() -> Self {
+        #[allow(unused_mut)]
+        let mut it = Self::new(["--lumen-adaptive-probes", "--no-lumen-adaptive-probes"], super::adaptive::TOGGLE);
+        #[cfg(test)]
+        { it.launched = super::adaptive::test_on(); }
+        it
+    }
+
     pub(crate) fn reflect_waves() -> Self {
         Self::new(["--reflect-waves", "--no-reflect-waves"], REFLECT_WAVES_TOGGLE)
     }
@@ -196,6 +206,7 @@ mod tests {
         assert!(!selected(PROBE_CULL_SWITCHES, &[on, off]));
         assert!(!selected(FALLBACK_LIST_SWITCHES, &["--lumen-isolated-gather".into()]));
         assert!(selected(FALLBACK_LIST_SWITCHES, &[FALLBACK_LIST_SWITCHES[0].into()]));
+        assert!(!selected(super::super::adaptive::SWITCHES, &["--lumen-fallback-list".into()]));
         let [on, off] = HIT_CACHE_SWITCHES.map(str::to_owned);
         assert!(!selected(HIT_CACHE_SWITCHES, &["--ray-waves".into()]));
         assert!(selected(HIT_CACHE_SWITCHES, &[off.clone(), on.clone()]));

@@ -403,6 +403,8 @@ pub(crate) struct Upload {
     pub(super) candidates: Vec<Candidate>,
     pub(super) sources: Vec<(u32, Source)>,
     pub(super) original_nv: u32,
+    /// (`--city-clusters`) the pack's walls by cluster, cut on this worker
+    pub(crate) city: Vec<crate::city_clusters::Range>,
 }
 
 impl Upload {
@@ -414,6 +416,7 @@ impl Upload {
     ) -> Self {
         let mut upload = Self {
             original_nv: a.nv,
+            city: if crate::city_clusters::on() { crate::city_clusters::cook(a) } else { Vec::new() },
             ..Self::default()
         };
         let Some(config) = config else { return upload };

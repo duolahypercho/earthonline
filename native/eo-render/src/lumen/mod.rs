@@ -1,4 +1,5 @@
 //! Earth launch controls and GPU resources for the Lumen final gather pilot.
+pub(crate) mod adaptive;
 pub(crate) mod fallback_list;
 pub(crate) mod history;
 pub(crate) mod hit_cache;
@@ -7,6 +8,7 @@ pub(crate) mod scene;
 pub(crate) mod screen;
 pub(crate) mod speed;
 pub(crate) mod waves;
+pub(crate) mod wide;
 #[cfg(test)]
 mod tests;
 use std::cell::Cell;
@@ -310,11 +312,28 @@ impl Pass {
         cache: Option<&wgpu::BindGroupLayout>,
         cells: Option<&std::sync::Arc<hit_cache::Cells>>,
     ) -> Self {
+        Self::build(d, scene, frame, &[output], cache, cells, &super::lumen_source(true, false), &hit_cache::PROBES,
+            |culled| culled)
+    }
+
+    /// The probe trace of `source`, whose first output is the atlas. `rays`
+    /// names its stored rays, `window` rewrites the culled text.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn build(
+        d: &wgpu::Device,
+        scene: &RtScene,
+        frame: &wgpu::BindGroupLayout,
+        outputs: &[wgpu::BindGroupLayoutEntry],
+        cache: Option<&wgpu::BindGroupLayout>,
+        cells: Option<&std::sync::Arc<hit_cache::Cells>>,
+        source: &str,
+        rays: &'static hit_cache::Rays,
+        window: fn(String) -> String,
+    ) -> Self {
         let label = Some("Lumen uniform probe traces");
-        let outputs = [output];
         let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label,
-            entries: &outputs,
+            entries: outputs,
         });
         let mut groups = vec![Some(scene.bind_group_layout()), Some(frame), Some(&layout)];
         if cache.is_some() {
@@ -340,11 +359,11 @@ impl Pass {
             })
         };
         let cull = speed::Experiment::probe_cull();
-        let trace = pipeline(super::lumen_source(true, false));
-        let culled = cull.build().then(|| pipeline(speed::culled_trace(super::lumen_source(true, false))));
+        let trace = pipeline(source.to_owned());
+        let culled = cull.build().then(|| pipeline(window(speed::culled_trace(source.to_owned()))));
         let waves = crate::rt_waves::build().then(|| {
             let shared = waves::Shared { scene, frame, cache, cells };
-            waves::ProbeWaves::new(d, &shared, outputs[0], &super::lumen_source(true, false), cull.build())
+            waves::ProbeWaves::new(d, &shared, outputs, source, cull.build(), rays, window)
         });
         Self {
             trace,
@@ -356,6 +375,11 @@ impl Pass {
     }
 
     pub fn targets(&self, d: &wgpu::Device, size: (u32, u32)) -> Targets {
+        self.targets_with(d, size, &[])
+    }
+
+    /// `targets` for a source that also binds `extra` buffers.
+    pub(crate) fn targets_with(&self, d: &wgpu::Device, size: (u32, u32), extra: &[(u32, &wgpu::Buffer)]) -> Targets {
         let label = Some("Lumen uniform probe atlas");
         let mut store = wgpu::TextureUsages::STORAGE_BINDING;
         // (tests) filled with another value before a pass that must write it all
@@ -370,10 +394,11 @@ impl Pass {
             super::GI_FORMAT,
             store,
         );
-        let entries = [wgpu::BindGroupEntry {
+        let mut entries = vec![wgpu::BindGroupEntry {
             binding: 4,
             resource: wgpu::BindingResource::TextureView(&atlas),
         }];
+        entries.extend(extra.iter().map(|&(binding, b)| wgpu::BindGroupEntry { binding, resource: b.as_entire_binding() }));
         let ordinary = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label,
             layout: &self.layout,

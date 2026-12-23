@@ -277,3 +277,45 @@ fn people_receiver_indoor_response_stays_with_material() {
     assert_eq!(rows[7][1], 1.); // rough vertical wall keeps its probe
     assert_eq!(rows[8][1..4], [0., 0., 1.]); // glass
 }
+
+#[test]
+fn people_receiver_by_kind_leaves_out_rail_stock_and_cars_and_the_whole_shader_stays() {
+    use crate::agents::by_kind::{self, tests::reached};
+    use crate::agents::car_split::Kinds;
+    let drawn = Kinds::of(&eo_agents::AgentMaterial { flags: eo_agents::M_ATLAS, ..Default::default() });
+    let facts = by_kind::Facts { kinds: drawn, contact: false, pbr: false, brushed: false };
+    for (full, restir_di, generated) in [(false, false, false), (true, false, true), (true, true, false), (true, true, true)] {
+        let f = profile(full, restir_di);
+        let original = forward(f, generated, full);
+        let (off, on) = with_shader_features(f, || {
+            (by_kind::with_setting(false, || super::source(&original, generated).unwrap()),
+             by_kind::with_setting(true, || super::source(&original, generated).unwrap()))
+        });
+        // the switch changes no byte of the receivers drawn without it
+        assert_eq!(off, on, "full={full} di={restir_di} generated={generated}");
+        let by = by_kind::people(&off, facts)
+            .unwrap_or_else(|| panic!("no receiver by kind, full={full} di={restir_di} generated={generated}"));
+        crate::cache_visibility_test::validate(&by);
+        agents::depth_first::check(&by);
+        let (before, after) = (reached(&off, "fs_rtg"), reached(&by, "fs_rtg"));
+        for gone in ["ag_car_prepare", "ag_car_finish", "ag_vehicle_instance", "ag_coupe_optic", "ag_lamp",
+            "ag_weather", "ag_contact", "ag_rail_finish", "ag_rail_indoor"] {
+            assert!(!after.contains(gone), "{gone} full={full}");
+        }
+        assert!(before.contains("ag_car_prepare") && before.contains("ag_vehicle_instance"));
+        // riders are the same bodies as walkers
+        assert_eq!(after.contains("ag_rail_rider"), before.contains("ag_rail_rider"));
+        for kept in ["ag_surface", "look_light"] {
+            assert!(after.contains(kept), "{kept}");
+        }
+        eprintln!("people receiver full={full} di={restir_di} generated={generated}: {} functions, {} by kind; left out: {:?}",
+            before.len(), after.len(), before.difference(&after).collect::<Vec<_>>());
+        // anything the draws' guarantee excludes keeps the whole shader
+        for flags in [eo_agents::M_PAINT, eo_agents::M_HEAD, eo_agents::F_GLASS, eo_agents::F_BLEND] {
+            let kinds = Kinds::of(&eo_agents::AgentMaterial { flags, ..Default::default() });
+            assert!(by_kind::people(&off, by_kind::Facts { kinds, ..facts }).is_none(), "{flags:#x}");
+        }
+        assert!(by_kind::people(&off, by_kind::Facts { contact: true, ..facts }).is_none());
+        assert!(by_kind::people(&off, by_kind::Facts { pbr: true, ..facts }).is_none());
+    }
+}
