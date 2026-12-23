@@ -20,10 +20,11 @@ struct LhList { hits: atomic<u32>, misses: atomic<u32>, items: array<u32> }
 
 const LH_CELLS: u32 = 2097152u;
 const LH_BUCKET: u32 = 8u;
-const LH_LEAST: f32 = 0.0625;     // the smallest side of a cell, m
+const LH_LEAST: f32 = 0.03125;    // the smallest side of a cell, m
+const LH_RAY_LEAST: f32 = 0.0625; // the smallest for a ray of the gather
 const LH_RAY: f32 = 0.25;         // the largest side for a ray's length
 const LH_EYE: f32 = 0.02;         // and for the distance from the eye
-const LH_LEVELS: f32 = 12.;
+const LH_LEVELS: f32 = 13.;
 const LH_QUICK: u32 = 8u;         // samples taken in successive frames
 const LH_REST: u32 = 8u;          // frames between samples after those
 const LH_KEEP: u32 = 8u;          // samples the running mean holds
@@ -39,9 +40,10 @@ const LH_ASK_REST: u32 = 32u;     // frames between them after the first ones
 const LH_VIEW: u32 = 255u;        // the light depends on the view, see the cells by direction
 const LH_WATER: u32 = 254u;       // every ray is lit in full
 
-// A ray's word in `lh_slots`: a cell, whether it is one by direction, and
-// whether this ray writes it.
-const LH_SLOT: u32 = 0x3fffffffu;
+// A ray's word in `lh_slots`: a cell, whether it holds the bounce alone or is
+// one by direction, and whether this ray writes it.
+const LH_SLOT: u32 = 0x1fffffffu;
+const LH_BOUNCE: u32 = 0x20000000u;
 const LH_TOWARD: u32 = 0x40000000u;
 const LH_WRITES: u32 = 0x80000000u;
 const LH_MISS: u32 = 0xfffffffeu;
@@ -52,9 +54,11 @@ const LH_LIT: u32 = 3u;
 @group(2) @binding(28) var<storage, read_write> lh_slots: array<u32>;
 @group(2) @binding(29) var<storage, read_write> lh_list: LhList;
 @group(2) @binding(31) var<storage, read_write> lh_cells: array<LhCell>;
-
+// hit:gather
 fn lh_frame() -> u32 { return u32(rt.cam.w) & LH_FRAMES; }
 // hit:place
+// A set of rays adds `lh_frame`, `lh_ray`, `lh_eye` and its stored hits:
+// `lh_ids` and `lh_kept`.
 @group(2) @binding(30) var<storage, read_write> lh_groups: array<atomic<u32>, 6>;
 @group(2) @binding(32) var<storage, read_write> lh_tags: array<atomic<u32>>;
 @group(2) @binding(33) var<storage, read_write> lh_claims: array<atomic<u32>>;
@@ -84,9 +88,9 @@ fn lh_facing(n: vec3f, side: f32) -> u32 {
     return q.y * u32(side) + q.x;
 }
 
-// The cell's hash: a bucket and a tag that is never zero.
-fn lh_key(p: vec3f, n: vec3f, t: f32, what: u32) -> vec2u {
-    let size = max(max(t * LH_RAY, distance(p, rt.cam.xyz) * LH_EYE), LH_LEAST);
+// The hash of the cell at `p` no wider than `size`: a bucket and a tag that is
+// never zero. `owner` parts the sets of rays whose light is not the same.
+fn lh_key(p: vec3f, n: vec3f, size: f32, what: u32, owner: u32) -> vec2u {
     let level = clamp(floor(log2(size / LH_LEAST)), 0., LH_LEVELS);
     let side = LH_LEAST * exp2(level);
     // A step along the normal keeps faces that lie on a cell's border in one
@@ -95,13 +99,14 @@ fn lh_key(p: vec3f, n: vec3f, t: f32, what: u32) -> vec2u {
     let across = round(n * 8.) * .125;
     let layer = i32(floor(dot(p, across) / (.5 * side) + .37));
     let a = lh_mix(vec4u(bitcast<vec3u>(q), bitcast<u32>(layer)));
-    let b = lh_mix(a ^ vec4u(what, u32(level) | (lh_facing(n, 5.) << 8u), 0x9e3779b9u, 0x7f4a7c15u));
+    let b = lh_mix(a ^ vec4u(what, u32(level) | (lh_facing(n, 5.) << 8u) | (owner << 16u), 0x9e3779b9u, 0x7f4a7c15u));
     return vec2u(b.x % (LH_CELLS / LH_BUCKET) * LH_BUCKET, max(b.y, 1u));
 }
 
-// The hash of the cell of `key` as it is seen along `d`.
-fn lh_toward(key: vec2u, d: vec3f) -> vec2u {
-    let b = lh_mix(vec4u(key, lh_facing(d, LH_TOWARDS), 0x2545f491u));
+// The hash of the cell of `key` as it is seen along `d`, one of `side` x `side`
+// directions.
+fn lh_toward(key: vec2u, d: vec3f, side: f32) -> vec2u {
+    let b = lh_mix(vec4u(key, lh_facing(d, side), 0x2545f491u));
     return vec2u(b.x % (LH_CELLS / LH_BUCKET) * LH_BUCKET, max(b.y, 1u));
 }
 
@@ -141,7 +146,7 @@ fn lh_sea(o: vec3f, d: vec3f, t: f32) -> bool {
 // finds them before it reads any texture.
 struct LhFace { n: vec3f, what: u32 }
 fn lh_face(at: u32) -> LhFace {
-    let id = lp_rays[at].rec.ids;
+    let id = lh_ids(at);
     if ((id.x & RT_DYN_BIT) != 0u) {
         let ib = (id.x & 0x7fffffu) * RT_DYN_INST_WORDS;
         let part = rt_dyn[ib + 4u] + id.z;
@@ -152,7 +157,7 @@ fn lh_face(at: u32) -> LhFace {
         let p0 = rt_dyn_vpos(i0);
         let p1 = rt_dyn_vpos(v + rt_dyn[ia + 1u]);
         let p2 = rt_dyn_vpos(v + rt_dyn[ia + 2u]);
-        let h = lp_kept(at);
+        let h = lh_kept(at);
         let n = rt_dynamic_normal(cross(p1 - p0, p2 - p0), h.object_to_world, h.world_to_object, rt_dyn[ib + 5u]);
         // The vertex's tag tells paint, glass and lamps apart, the instance's
         // colour one car from the next.
@@ -177,6 +182,10 @@ fn lh_wants(state: u32) -> bool {
     let age = (lh_frame() - (state >> 8u)) & LH_FRAMES;
     return age >= select(LH_REST, 1u, seen < LH_QUICK);
 }
+// hit:find
+fn lh_eye() -> vec3f { return rt.cam.xyz; }
+fn lh_ids(at: u32) -> vec4u { return lp_rays[at].rec.ids; }
+fn lh_kept(at: u32) -> RayIntersection { return lp_kept(at); }
 
 // Find the ray's cell, and offer the ray to it if it wants a sample.
 fn lh_find(at: u32, o: vec3f, d: vec3f) {
@@ -191,13 +200,15 @@ fn lh_find(at: u32, o: vec3f, d: vec3f) {
     let face = lh_face(at);
     var n = face.n * inverseSqrt(max(dot(face.n, face.n), 1e-30));
     if (dot(n, d) > 0.) { n = -n; }
-    let key = lh_key(o + d * t, n, t, face.what);
+    let p = o + d * t;
+    let size = max(max(t * LH_RAY, distance(p, lh_eye()) * LH_EYE), LH_RAY_LEAST);
+    let key = lh_key(p, n, size, face.what, 0u);
     var slot = lh_place(key);
     if (slot == LH_NONE) { return; }
     var state = lh_touch(slot);
     var toward = 0u;
     if ((state & 255u) == LH_VIEW) {
-        slot = lh_place(lh_toward(key, d));
+        slot = lh_place(lh_toward(key, d, LH_TOWARDS));
         if (slot == LH_NONE) { return; }
         state = lh_touch(slot);
         toward = LH_TOWARD;

@@ -2502,7 +2502,7 @@ impl Renderer {
             r
         });
         let rt_reflect = rt_scene.as_ref().filter(|_| rt_refl_on).map(|s| {
-            let r = rt_reflect::RtReflect::new_with_cache(d, &ctx.queue, s, radiance_cache.as_ref());
+            let r = rt_reflect::RtReflect::new_with_cache(d, &ctx.queue, s, radiance_cache.as_ref(), rt_gi.as_ref().and_then(|gi| gi.hit_cells()));
             if rt_features.glass_rt {
                 r.set_glass_rt(true);
             }

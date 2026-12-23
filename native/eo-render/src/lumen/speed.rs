@@ -10,6 +10,8 @@ pub const HIT_CACHE_SWITCHES: [&str; 2] = ["--lumen-hit-cache", "--no-lumen-hit-
 const HIT_CACHE_TOGGLE: &str = "lumen_hit_cache";
 pub const REFLECT_WAVES_SWITCHES: [&str; 2] = ["--reflect-waves", "--no-reflect-waves"];
 const REFLECT_WAVES_TOGGLE: &str = "reflect_waves";
+pub const REFLECT_HIT_CACHE_SWITCHES: [&str; 2] = ["--reflect-hit-cache", "--no-reflect-hit-cache"];
+const REFLECT_HIT_CACHE_TOGGLE: &str = "reflect_hit_cache";
 
 fn selected(pair: [&str; 2], args: &[String]) -> bool {
     args.iter().rev().find_map(|a| pair.contains(&a.as_str()).then(|| a == pair[0])).unwrap_or(false)
@@ -59,10 +61,14 @@ impl Experiment {
         Self::new(REFLECT_WAVES_SWITCHES, REFLECT_WAVES_TOGGLE)
     }
 
-    /// This one changes the picture a little. Tests name it on its own.
-    pub(crate) fn hit_cache() -> Self {
+    pub(crate) fn hit_cache() -> Self { Self::cells(HIT_CACHE_SWITCHES, HIT_CACHE_TOGGLE) }
+
+    pub(crate) fn reflect_hit_cache() -> Self { Self::cells(REFLECT_HIT_CACHE_SWITCHES, REFLECT_HIT_CACHE_TOGGLE) }
+
+    /// These two change the picture a little. Tests name them on their own.
+    fn cells(pair: [&str; 2], toggle: &'static str) -> Self {
         #[allow(unused_mut)]
-        let mut it = Self::new(HIT_CACHE_SWITCHES, HIT_CACHE_TOGGLE);
+        let mut it = Self::new(pair, toggle);
         #[cfg(test)]
         { it.launched = super::hit_cache::test_mode().is_some(); }
         it
@@ -194,6 +200,10 @@ mod tests {
         assert!(!selected(HIT_CACHE_SWITCHES, &["--ray-waves".into()]));
         assert!(selected(HIT_CACHE_SWITCHES, &[off.clone(), on.clone()]));
         assert!(!selected(HIT_CACHE_SWITCHES, &[on, off]));
+        let [on, off] = REFLECT_HIT_CACHE_SWITCHES.map(str::to_owned);
+        assert!(!selected(REFLECT_HIT_CACHE_SWITCHES, &["--lumen-hit-cache".into(), "--reflect-waves".into()]));
+        assert!(selected(REFLECT_HIT_CACHE_SWITCHES, &[off.clone(), on.clone()]));
+        assert!(!selected(REFLECT_HIT_CACHE_SWITCHES, &[on, off]));
         let [on, off] = REFLECT_WAVES_SWITCHES.map(str::to_owned);
         assert!(!selected(REFLECT_WAVES_SWITCHES, &["--ray-waves".into()]));
         assert!(selected(REFLECT_WAVES_SWITCHES, &[off.clone(), on.clone()]));

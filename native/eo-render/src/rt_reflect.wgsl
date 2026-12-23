@@ -32,6 +32,7 @@ struct RtRefl {
     prev_cam: vec4<f32>,
     prev_fwd: vec4<f32>,
     // dot(xyz, vec3(uv, 1)) gives the previous height per metre of view depth.
+    // w the frame of the light cells (`--reflect-hit-cache`)
     prev_height: vec4f,
     // x origin offset (m), y per metre of view depth, z the sky's share at a
     // hit, w the most frames a rough surface's history averages

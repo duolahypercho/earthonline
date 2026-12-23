@@ -409,7 +409,7 @@ impl crate::Renderer {
             step(&rebuilt);
         }
         if had[4] {
-            let r = crate::rt_reflect::RtReflect::new_with_cache(&d, &q, scene, self.radiance_cache.as_ref());
+            let r = crate::rt_reflect::RtReflect::new_with_cache(&d, &q, scene, self.radiance_cache.as_ref(), self.rt_gi.as_ref().and_then(|gi| gi.hit_cells()));
             if f.glass_rt {
                 r.set_glass_rt(true);
             }
@@ -664,6 +664,7 @@ pub const REBUILT_ELSEWHERE: &[&str] = &[
     "lumen/reflection_math.wgsl",
     "lumen/reflection_weight.wgsl",
     "lumen/reflection_thin.wgsl",
+    "rt_reflect/hit_cache.wgsl",
     "rt_reflect/waves.wgsl",
     "rt_shadow.wgsl",
     "rt_restir_di.wgsl",
