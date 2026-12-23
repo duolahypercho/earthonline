@@ -29,6 +29,9 @@ pub struct PlantModel {
     pub label: String,
     /// The props render model.
     pub model: u32,
+    /// The instance scale its scale 1 is drawn at. Not 1 for the surveyed trees of
+    /// `--tree-forms`, whose meshes share one box: this gives each its own tree's size.
+    pub unit: [f32; 3],
     /// Its top over its origin at scale 1 (m).
     pub height_m: f32,
     /// Its width along x and along z at scale 1 (m).
@@ -197,6 +200,13 @@ fn surveyed_species() -> std::collections::BTreeMap<u32, (String, usize)> {
     out
 }
 
+/// `PlantModel::unit` of a model.
+fn unit(model: u32) -> [f32; 3] {
+    use eo_props::survey_models::{HEIGHT, WIDTH, forms};
+    let own = model.checked_sub(SURVEY_BASE).and_then(|slot| forms::own_size(slot as usize));
+    own.map_or([1.0; 3], |[height, width]| [width / WIDTH, height / HEIGHT, width / WIDTH])
+}
+
 /// The box of a model's finest level that holds triangles, in its own frame.
 fn extent(lib: &Cooked, m: &GpuPropModel) -> Option<([f32; 3], [f32; 3])> {
     for mesh in m.meshes {
@@ -240,12 +250,14 @@ fn list_cooked(lib: &Cooked) -> Vec<PlantModel> {
         }
         let asset = if seen.contains(&asset) { format!("{asset}-m{model}") } else { asset };
         seen.insert(asset.clone());
+        let unit = unit(model);
         out.push(PlantModel {
             asset,
             label,
             model,
-            height_m: hi[1],
-            crown_m: [hi[0] - lo[0], hi[2] - lo[2]],
+            unit,
+            height_m: hi[1] * unit[1],
+            crown_m: [(hi[0] - lo[0]) * unit[0], (hi[2] - lo[2]) * unit[2]],
             far_picture: m.cast[2] != 0,
             draw_distance_m: m.lod[3],
             soil_m: soil.map(|s| s.0),

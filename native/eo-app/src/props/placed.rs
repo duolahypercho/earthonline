@@ -20,6 +20,8 @@ pub struct Placement {
     /// Radians about +y.
     pub yaw: f32,
     pub scale: f32,
+    /// The instance scale of its scale 1 (`PlantModel::unit`).
+    pub unit: [f32; 3],
     /// Its species' linear leaf tint (`PlantModel::tint`).
     pub tint: [f32; 3],
     /// Under a roof: the wind does not move it.
@@ -28,7 +30,7 @@ pub struct Placement {
 
 impl Placement {
     pub fn of(plant: &PlantModel, pos: [f32; 3], yaw: f32, scale: f32, sheltered: bool) -> Self {
-        Self { model: plant.model, pos, yaw, scale, tint: plant.tint, sheltered }
+        Self { model: plant.model, pos, yaw, scale, unit: plant.unit, tint: plant.tint, sheltered }
     }
 
     /// The instance, its words as the city's own planting writes them for this model.
@@ -46,7 +48,7 @@ impl Placement {
         GpuPropInstance {
             pos: self.pos,
             yaw: self.yaw,
-            scale: [self.scale; 3],
+            scale: self.unit.map(|u| u * self.scale),
             model: self.model,
             variant: VARIANT_WHOLE | if self.sheltered { VARIANT_SHELTERED } else { 0 },
             lamp,
@@ -255,7 +257,15 @@ mod tests {
     use super::*;
 
     fn plant(model: u32) -> PlantModel {
-        PlantModel { asset: "plant/x".into(), label: "x".into(), model, height_m: 2.0, crown_m: [1.0, 1.0], far_picture: false, draw_distance_m: 300.0, soil_m: None, soil_shape: None, tint: [1.0; 3], species: None }
+        PlantModel { asset: "plant/x".into(), label: "x".into(), model, unit: [1.0; 3], height_m: 2.0, crown_m: [1.0, 1.0], far_picture: false, draw_distance_m: 300.0, soil_m: None, soil_shape: None, tint: [1.0; 3], species: None }
+    }
+
+    /// (`--tree-forms`) every shape is stored in one box, so a tree is drawn at its own width
+    /// and height, whatever single scale it is given.
+    #[test]
+    fn a_placed_tree_keeps_its_shapes_own_proportions() {
+        let tree = PlantModel { unit: [1.5, 0.8, 1.5], ..plant(eo_render::props_lib2::SURVEY_BASE) };
+        assert_eq!(Placement::of(&tree, [0.0; 3], 0.0, 2.0, false).instance().scale, [3.0, 1.6, 3.0]);
     }
 
     /// (`--plant-pictures`) a tree of the trees' set and a plant of its own give up "whole"

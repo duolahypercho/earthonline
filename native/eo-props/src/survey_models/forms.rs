@@ -203,6 +203,13 @@ pub fn shape(row: usize, place: u64, own: [f32; 2]) -> Option<Shape> {
     pick(slots(botanical_box()).ok()?, row, place, own)
 }
 
+/// The [height, crown width] (m) of the tree a slot's shape was grown for; every shape is
+/// stored in the same 6 x 10 envelope. `None` as for `shape`.
+pub fn own_size(slot: usize) -> Option<[f32; 2]> {
+    let s = active().then(|| slots(botanical_box()).ok()?.get(slot)).flatten()?;
+    (kept_row(botanical_box()).ok()? != Some(s.row)).then(|| [s.size[0] as f32 * 0.01, s.size[1] as f32 * 0.01])
+}
+
 impl Shape {
     /// Instance size [width, height, depth] for a tree placed `height` tall with
     /// a crown `width` across, its depth held to `limit` (the facade). The model
