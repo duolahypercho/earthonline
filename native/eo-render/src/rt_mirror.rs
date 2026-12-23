@@ -42,8 +42,11 @@ const BINS: usize = 64;
 const COUNTS_AT: usize = 4;
 const PROBE_AT: usize = 16;
 
+/// Its own switch, or the cars' look together (`--car-full`): dark cabins without the
+/// reflections in front of them read as flat black glass.
 fn launched_in(args: &[String]) -> bool {
-    args.iter().rev().find_map(|a| SWITCHES.contains(&a.as_str()).then(|| a == SWITCHES[0])).unwrap_or(false)
+    let last = |of: [&str; 2]| args.iter().rev().find_map(|a| of.contains(&a.as_str()).then(|| a == of[0]));
+    last(SWITCHES).or_else(|| last(["--car-full", "--no-car-full"])).unwrap_or(false)
 }
 
 #[cfg(test)]

@@ -4,7 +4,8 @@
 //! stands, so `--car-full --no-car-decals` is the others.
 //! It sets the same process-wide switches as the single ones and nothing else: the masters
 //! still need the cars' own materials (`--car-materials`) and the fetched masks, treads and
-//! sticker atlas.
+//! sticker atlas. The renderer reads the line for one more, `--car-sharp-reflections`
+//! (eo-render rt_mirror.rs): the dark cabins need the reflections in front of them.
 
 /// The group: each switch's name and its setter.
 const GROUP: [(&str, fn(bool)); 9] = [

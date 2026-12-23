@@ -30,7 +30,10 @@ fn car_sharp_reflections_are_off_until_named() {
     assert!(!launched_in(&["--play".into(), "--play-look".into(), "--car-rt".into()]));
     assert!(launched_in(std::slice::from_ref(&on)));
     assert!(launched_in(&[off.clone(), on.clone()]));
-    assert!(!launched_in(&[on, off]));
+    assert!(!launched_in(&[on.clone(), off.clone()]));
+    let (full, none) = ("--car-full".to_string(), "--no-car-full".to_string());
+    assert!(launched_in(std::slice::from_ref(&full)) && launched_in(&[on, none.clone()]), "with the cars' look");
+    assert!(!launched_in(&[off.clone(), full.clone()]) && !launched_in(&[full.clone(), off]) && !launched_in(&[full, none]), "its own switch wins");
 }
 
 /// Off, the reflection's module is the text composed without this file, byte for byte, and the
