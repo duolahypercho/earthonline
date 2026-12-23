@@ -48,6 +48,7 @@ pub mod geom_polish; // (`--edge-round`, `--organic-warp`) global rounded-edge b
 mod virtual_shadow;
 pub mod shadow_merge; // (`--merge-caster-passes`) one pass per sun cascade
 pub mod settled_uniforms; // (`--settled-uniforms`) the shaders with the settings of the moment built in
+pub mod small_tiles; // (`--small-tiles`) passes whose work falls on few tiles
 pub mod indirect_calls; // (`--no-indirect-validation`) who checks the arguments of indirect draws
 pub mod ao_chain; // (`--ao-chain`) the occlusion target's passes without their copies
 pub mod micro_shadow; // (`--micro-shadow`) the material occlusion's shadow over the key light
@@ -5270,8 +5271,8 @@ impl Renderer {
             }
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some(match (part, late) {
-                    (CityPart::Rest, _) => "city-rest",
-                    (_, true) => "city-late",
+                    (CityPart::Rest, _) => small_tiles::label("city-rest"),
+                    (_, true) => small_tiles::label("city-late"),
                     _ => "city",
                 }),
                 color_attachments: &attachments,

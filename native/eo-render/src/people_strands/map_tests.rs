@@ -1,13 +1,9 @@
-//! The map in small tiles against the map in the usual ones. Needs a GPU.
-use super::super::core_skip_tests::Rig;
-use super::super::stacks::tests::{CURVES, least_ms, scalp};
-use super::super::{ActiveDraw, STRAND_DOM_SIZE};
-use super::*;
+//! The opacity map in small tiles (`--small-tiles`) against the map in the usual ones. Needs a GPU.
+use super::core_skip_tests::Rig;
+use super::stacks::tests::{CURVES, least_ms, scalp};
+use super::{ActiveDraw, STRAND_DOM_SIZE};
 use crate::read_mapped;
-
-thread_local! {
-    pub(super) static ASKED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
-}
+use crate::small_tiles::ASKED;
 
 /// Draws the map; every texel's nearest depth and four densities.
 fn map(rig: &Rig, draws: &[ActiveDraw]) -> Vec<[u32; 5]> {
@@ -82,7 +78,7 @@ fn small_tiles_draw_the_same_map() {
     let mut maps = vec![];
     for _ in 0..3 {
         for (small, ms) in [false, true].into_iter().zip(&mut ms) {
-            ASKED.set(Some(small));
+            ASKED.set(Some(if small { u32::MAX } else { 0 }));
             let before = passes();
             maps.push(map(&rig, &draws));
             assert_eq!(passes() - before, if small { 2 } else { 0 }, "passes in small tiles");
@@ -96,13 +92,4 @@ fn small_tiles_draw_the_same_map() {
         assert_eq!(differ, 0, "texels of map {i} with other bits");
     }
     eprintln!("{hair} texels with hair, the same bits in {} maps; {:.2} ms in the usual tiles, {:.2} in small ones", maps.len(), ms[0], ms[1]);
-}
-
-#[test]
-fn small_tiles_switch_is_registered_and_the_mark_is_the_librarys() {
-    assert!(SWITCHES.iter().all(|s| super::super::accepts(s)));
-    ASKED.set(Some(true));
-    assert!(labels().iter().all(|label| label.contains(wgpu_hal::metal::SMALL_TILES_LABEL_MARK)));
-    ASKED.set(Some(false));
-    assert!(labels().iter().all(|label| !label.contains('[')));
 }

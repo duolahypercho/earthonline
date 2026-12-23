@@ -737,7 +737,7 @@ impl CityBins {
     /// Step 1's pass: the caller draws the early or the late lists (`Frame::faces`).
     pub(crate) fn faces<'e>(&self, enc: &'e mut wgpu::CommandEncoder, frame: &Frame, depth: &TextureView, late: bool, tsw: Option<(&wgpu::QuerySet, u32)>) -> wgpu::RenderPass<'e> {
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some(if late { "city-faces-late" } else { "city-faces" }),
+            label: Some(if late { crate::small_tiles::label("city-faces-late") } else { crate::small_tiles::label("city-faces") }),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: &frame.targets.ids,
                 depth_slice: None,

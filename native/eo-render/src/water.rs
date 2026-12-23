@@ -2449,7 +2449,7 @@ impl WaterGpu {
         {
             let tw = ts.map(|(q, b)| wgpu::RenderPassTimestampWrites { query_set: q, beginning_of_pass_write_index: Some(b), end_of_pass_write_index: Some(b + 1) });
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("water"),
+                label: Some(crate::small_tiles::label("water")),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: hdr,
                     depth_slice: None,

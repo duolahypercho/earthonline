@@ -228,12 +228,12 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--ao-chain".into(), "--no-ao-chain".into()));
     registered.insert(("--post-mrt".into(), "--no-post-mrt".into()));
     registered.insert(("--glass-early-tests".into(), "--no-glass-early-tests".into()));
+    registered.insert(("--small-tiles".into(), "--no-small-tiles".into()));
     registered.insert(("--cutout-early-tests".into(), "--no-cutout-early-tests".into()));
     registered.insert(("--strand-core-skip".into(), "--no-strand-core-skip".into()));
     registered.insert(("--strand-stacks".into(), "--no-strand-stacks".into()));
     registered.insert(("--strand-record-early".into(), "--no-strand-record-early".into()));
     registered.insert(("--strand-spread".into(), "--no-strand-spread".into()));
-    registered.insert(("--strand-small-tiles".into(), "--no-strand-small-tiles".into()));
     registered.insert(("--virtual-texturing-cache".into(), "--no-virtual-texturing-cache".into()));
     registered.extend(lumen::pairs().map(|[on, off]| (on.to_owned(), off.to_owned())));
     let mut options = serde_json::Map::new();

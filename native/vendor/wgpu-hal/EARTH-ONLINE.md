@@ -99,8 +99,8 @@ nothing: it has tiles enough, and each costs a little.
 - `src/metal/command.rs`: `begin_render_pass` sets the tile size, on GPUs that draw in
   tiles.
 
-`--strand-small-tiles` (eo-render `people_strands/small_tiles.rs`) is the only user.
-Test: `cargo test --release -p eo-render --lib small_tiles`.
+`--small-tiles` (eo-render `small_tiles.rs`) marks its passes. Test: `cargo test --release
+-p eo-render --lib small_tiles`.
 
 ## Optional frame timing
 

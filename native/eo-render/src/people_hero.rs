@@ -4390,7 +4390,7 @@ impl PeopleHeroGpu {
                     .and_then(|pending| pending.lock().unwrap().take())
                     .filter(|sample| sample.matches(&draws, self.portrait_passes.load(Ordering::Relaxed)));
                 let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("people-hero-sss-mask"),
+                    label: Some(crate::small_tiles::label("people-hero-sss-mask")),
                     color_attachments: &[
                         Some(wgpu::RenderPassColorAttachment {
                             view: mask_att_view,
@@ -4491,7 +4491,7 @@ impl PeopleHeroGpu {
             let draw_bg = self.draw_bg.lock().unwrap();
             let ibuf = self.hero_ibuf.lock().unwrap();
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("people-hero-fur-and-fringe-post"),
+                label: Some(crate::small_tiles::label("people-hero-fur-and-fringe-post")),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: hdr,
                     depth_slice: None,

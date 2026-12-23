@@ -549,7 +549,7 @@ impl Raster {
             // The depth attachment defines the viewport. All fragments
             // participate, including equal depth. No color writes here.
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Nanite hardware visibility"),
+                label: Some(crate::small_tiles::label("Nanite hardware visibility")),
                 depth_stencil_attachment: Some(depth(wgpu::StoreOp::Discard)),
                 ..Default::default()
             });

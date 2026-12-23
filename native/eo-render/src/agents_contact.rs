@@ -124,7 +124,7 @@ impl Contact {
         let aw = active_size.0.clamp(1, hw);
         let ah = active_size.1.clamp(1, hh);
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("agents-contact"),
+            label: Some(crate::small_tiles::label("agents-contact")),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: hdr, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } })],
             depth_stencil_attachment: None,
             timestamp_writes: None,

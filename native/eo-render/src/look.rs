@@ -9581,7 +9581,7 @@ impl LookGpu {
                 continue;
             };
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("shadow-depth"),
+                label: Some(crate::small_tiles::label("shadow-depth")),
                 color_attachments: &[],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &self.shadow_layers[c],
