@@ -116,6 +116,10 @@ pub struct Needs {
     pub mirror: Option<bool>,
     /// The building may have more storeys over the plan's own (default no).
     pub storeys_above: bool,
+    /// The kinds of building it goes into (`classify`'s archetypes), and the single buildings
+    /// by source record id. Empty: any.
+    pub archetypes: Vec<String>,
+    pub records: Vec<String>,
     pub openings: Vec<NeedOpening>,
     pub exits: Vec<NeedExit>,
 }
@@ -610,17 +614,28 @@ impl HousePlan {
     pub fn leaves_storeys_above(&self) -> bool {
         self.fixed && self.needs.as_ref().is_some_and(|n| n.storeys_above)
     }
+
+    /// Whether it goes into a building of this kind and record (`needs.archetypes`, `needs.records`).
+    pub fn goes_into(&self, archetype: &str, record: &str) -> bool {
+        let named = |list: &[String], v: &str| list.is_empty() || list.iter().any(|x| x == v);
+        self.needs.as_ref().is_none_or(|n| named(&n.archetypes, archetype) && named(&n.records, record))
+    }
 }
 
-/// What asking for `id` offers a house of `storeys` storeys: that plan and every plan of its
-/// family, in file order. A `fixed` plan that says so may leave storeys above it.
-pub fn asked_plans<'a>(plans: &'a [HousePlan], id: &str, storeys: usize) -> Vec<&'a HousePlan> {
-    plans.iter().filter(|p| offers(plans, id, p) && p.levels.len() == p.storeys && (p.storeys == storeys || (p.storeys < storeys && p.leaves_storeys_above()))).collect()
+/// What asking for `ids` (one, or several with commas) offers a house of `storeys` storeys: those
+/// plans and every plan of their families, in file order. A `fixed` plan that says so may leave storeys above it.
+pub fn asked_plans<'a>(plans: &'a [HousePlan], ids: &str, storeys: usize) -> Vec<&'a HousePlan> {
+    plans.iter().filter(|p| offers(plans, ids, p) && p.levels.len() == p.storeys && (p.storeys == storeys || (p.storeys < storeys && p.leaves_storeys_above()))).collect()
 }
 
-/// Whether asking for `id` offers `p`: it is that plan, or of its family.
-fn offers(plans: &[HousePlan], id: &str, p: &HousePlan) -> bool {
-    p.id == id || (p.family.is_some() && plans.iter().any(|q| q.id == id && q.family == p.family))
+/// The plan ids in what was asked for.
+pub fn asked_ids(asked: &str) -> impl Iterator<Item = &str> {
+    asked.split(',').map(str::trim).filter(|id| !id.is_empty())
+}
+
+/// Whether asking for `ids` offers `p`: it is one of those plans, or of one's family.
+fn offers(plans: &[HousePlan], ids: &str, p: &HousePlan) -> bool {
+    asked_ids(ids).any(|id| p.id == id || (p.family.is_some() && plans.iter().any(|q| q.id == id && q.family == p.family)))
 }
 
 /// The `fixed` plans a run that asked for `asked` can take: an `opt_in` one only when it, or
@@ -1154,11 +1169,23 @@ mod tests {
         let ids = |asked: &str| asked_plans(&plans, asked, 1).iter().map(|p| p.id.as_str()).collect::<Vec<_>>();
         assert_eq!(ids("b"), ["a", "b"]);
         assert_eq!(ids("alone"), ["alone"]);
+        assert_eq!(ids("alone, b"), ["a", "b", "alone"]);
         assert!(ids("nothing").is_empty() && asked_plans(&plans, "a", 2).is_empty());
         plans.iter_mut().for_each(|p| (p.fixed, p.opt_in) = (true, p.id != "alone"));
         let fixed = |asked: Option<&str>| fixed_in_play(&plans, asked).iter().map(|p| p.id.as_str()).collect::<Vec<_>>();
         assert_eq!(fixed(None), ["alone"]);
         assert_eq!(fixed(Some("a")), ["a", "b", "alone"]);
+    }
+
+    #[test]
+    fn a_plan_goes_only_into_the_buildings_it_names() {
+        let mut p = extended();
+        p.needs = None;
+        assert!(p.goes_into("any", "r1"));
+        p.needs = Some(Needs { archetypes: vec!["shop".into()], ..Needs::default() });
+        assert!(p.goes_into("shop", "r1") && !p.goes_into("house", "r1"));
+        p.needs = Some(Needs { records: vec!["r1".into(), "r2".into()], ..Needs::default() });
+        assert!(p.goes_into("house", "r2") && !p.goes_into("house", "r3"));
     }
 
     #[test]

@@ -1272,6 +1272,7 @@ fn fit(planned: &eo_kit::pipeline::Planned, door: &FrontDoor, floor: f64, ring: 
     });
     tried.retain(|p| !asked.iter().any(|a| a.id == p.id));
     tried.splice(0..0, asked);
+    tried.retain(|p| p.goes_into(archetype, &planned.classified.record_id));
     if tried.is_empty() {
         return Err(format!("no {archetype} template of {} storeys", ys.len()));
     }

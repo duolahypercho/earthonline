@@ -1968,7 +1968,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --stucco-storey-heights Stucco rows as tall as SF Planning's measured garage + living storey + roof zone (on; --no-stucco-storey-heights: the old stack)\n\
     --real-doors         Door leaves at least the standard 2.03 m; base plinths stop at doors, garages & shop fronts (on; --no-real-doors: as before)\n\
     --front-walk-floor   Kit floors raised to the walk beside their front; front yards paved to the facade; foundation slabs (on by default)\n\
-    --enterable-houses   In --play, walk into the kit's houses: the front door swings open as you reach it; with it --house-plans [id] lays the rooms out from floor-plan templates (off in all presets; --no-enterable-houses, --no-house-plans)\n\
+    --enterable-houses   In --play, walk into the kit's houses: the front door swings open as you reach it; with it --house-plans [id,id...] lays the rooms out from floor-plan templates (off in all presets; --no-enterable-houses, --no-house-plans)\n\
     --row-front-floor    Kit floors, clutter, shop lights and back yards find a stucco row's front by its own frame (on by default)\n\
     --front-yards        Front yards paved to the facade at the walk's level, dressed with driveways, entry paths, beds and lawns (on by default; needs --front-walk-floor)\n\
     --ground-level       Houses that meet their street: the frontage stops at the outline, front yards drawn from the house's planned front (the walk's concrete before doors, a lawn or bed elsewhere, nothing before shops), stucco storeys in a real band (off by default; yards need --front-walk-floor and --front-yards)\n\
@@ -2491,7 +2491,7 @@ pub fn street_pbr() -> bool {
     street_pbr_in(&args)
 }
 
-/// `--house-plans [id]`: turns the plans on and asks for the plan `id` (none: asks for
+/// `--house-plans [id,id...]`: turns the plans on and asks for those plans (none: asks for
 /// nothing). Returns how many following arguments it took; None for any other flag.
 pub(crate) fn house_plans_switch(flag: &str, next: Option<&str>) -> Option<usize> {
     if flag != "--house-plans" {
@@ -2499,10 +2499,10 @@ pub(crate) fn house_plans_switch(flag: &str, next: Option<&str>) -> Option<usize
     }
     kit_look_switch(flag);
     let id = next.filter(|v| !v.starts_with('-'));
-    if let Some(id) = id
-        && !eo_kit::house_plans::all().iter().any(|p| p.id == id)
-    {
-        eprintln!("--house-plans: no plan '{id}'; houses take their usual plans");
+    for id in id.into_iter().flat_map(eo_kit::house_plans::asked_ids) {
+        if !eo_kit::house_plans::all().iter().any(|p| p.id == id) {
+            eprintln!("--house-plans: no plan '{id}'; houses take their usual plans");
+        }
     }
     eo_kit::house_plans::set_asked_plan(id);
     Some(usize::from(id.is_some()))

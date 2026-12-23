@@ -3816,9 +3816,10 @@ and eo-app `kit_doors::tests` (a body walks from the walk up a stair porch and
 in through the door, 2.8 m up; with the house closed it stops at the wall).
 `--play --bench --segments house_walk_in --capture` walks it on camera.
 
-`--house-plans <id>` also asks for one template by id: it is tried first on every
-walk-in house with its storey count, and houses it is refused on keep their usual
-pick. A template marked `opt_in` is used no other way. One marked `fixed` is
+`--house-plans <id>` also asks for a template by id, or several with commas: they
+are tried first on every walk-in house with their storey count, and houses they are
+refused on keep their usual pick. `needs.archetypes` and `needs.records` name the
+kinds of building, or the single buildings, a template goes into. A template marked `opt_in` is used no other way. One marked `fixed` is
 never stretched: it is shifted (mirrored if need be) until its front doorway
 meets the house's, at its drafted size, or refused with every rule it fails and
 the wanted and got values (`clear_width`, `clear_depth`, `sill_height`,
