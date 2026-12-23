@@ -13,4 +13,3 @@ def montage(out, cols, files, step=2):
         r, c = divmod(i, cols); y = can.shape[0] - (r + 1) * h - r * 6; x = c * (w + 6); can[y:y + h, x:x + w] = t
     o = bpy.data.images.new('m', can.shape[1], can.shape[0], alpha=True); o.pixels.foreach_set(can.ravel())
     o.filepath_raw = out; o.file_format = 'PNG'; o.save(); bpy.data.images.remove(o)
-

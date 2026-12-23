@@ -11,8 +11,8 @@ bins, pots, books, food) into the same format.
   boxes and provenance. It is not kept in Git. `hard/FILES.sha256` lists the files this version made.
 - Surfaces are scanned CC0 materials at their true size. `hard/scripts/fetch_surfaces.py`
   and `fetch_fonts.py` download the ones that set uses; `front/FRONT.md` lists the others.
-- `items/ITEMS.md`: commands, loader limits and results; `items/table.md`: every scan with its author and licence;
-  `items/FILES.md`: file hashes. `install.py <folder>` copies checked items into `public/assets/items/`.
+- `items/ITEMS.md`: commands, loader limits and results; `items/table.md`: each scan's size, checks and wear;
+  `items/FILES.md`: file hashes. `LICENCES.md`: author, page and licence of everything, written by `licences.py`. `install.py <folder>` copies checked items into `public/assets/items/`.
 - Real maker names found on scans were painted out. Invented food and cleaner labels were kept.
 - Maker names in comments are size sources only. No item carries a name or a logo.
 
