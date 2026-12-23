@@ -399,6 +399,8 @@ struct Page {
     /// Frames with a request, and the lookups they brought.
     hits: u64,
     lookups: u64,
+    /// Gave its slot to a finer page of its own while only standing in for it.
+    stood_down: bool,
 }
 
 /// Each page's request history, in feedback frames (from 1).
@@ -419,6 +421,9 @@ impl Memory {
         let page = &mut self.pages[id];
         if page.last == 0 {
             page.first = frame;
+        } else if frame - page.last >= HOLD_MAX {
+            // The page left the view and is back.
+            page.stood_down = false;
         }
         if page.last != frame {
             page.hits += 1;
@@ -446,6 +451,14 @@ impl Memory {
     pub(super) fn holds(&self, id: usize, frame: u64) -> bool {
         let last = self.pages[id].last;
         last > 0 && frame - last < self.hold(id)
+    }
+
+    pub(super) fn stand_down(&mut self, id: usize) {
+        self.pages[id].stood_down = true;
+    }
+
+    pub(super) fn stood_down(&self, id: usize) -> bool {
+        self.pages[id].stood_down
     }
 
     pub(super) fn holds_direct(&self, id: usize, frame: u64) -> bool {

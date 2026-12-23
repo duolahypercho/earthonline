@@ -2152,7 +2152,10 @@ affect the numbers.
   of a pixel's first 64 lookups is picked once in every 64 frames. The cache
   ranks pages over the last eight frames and keeps a resident page for at least
   72 feedback frames, longer for one asked for rarely, 16 for one behind many
-  pixels. It replaces the split draw. Glass, cut-out leaves and views without
+  pixels. With too few slots, pages a pixel asks for load first, and a parent
+  that only stands in for missing pages, once it has given its slot to one of
+  them, takes no slot from a page a pixel asks for, so a still view comes to
+  rest. It replaces the split draw. Glass, cut-out leaves and views without
   the G-buffer still count in their shaders, as does a device with no room for
   the attachment. `--no-vt-visible-feedback` (default) restores those counters.
 * `--local-ray-structures` builds each traced body, grove and moving leaf
