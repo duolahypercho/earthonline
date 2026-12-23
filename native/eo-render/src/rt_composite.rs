@@ -543,7 +543,7 @@ pub fn shader_source() -> String {
         s.push_str("\n@group(0) @binding(16) var<storage, read> lx_interiors: array<InteriorVolume>;\n");
         s.push_str(&crate::look::sf_select(&crate::interior_volumes::wgsl_all()));
     }
-    s
+    crate::rt_reflect::mirror::composite(s)
 }
 
 impl RtComposite {

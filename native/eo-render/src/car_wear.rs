@@ -60,6 +60,10 @@ pub fn set_car_wear(on: bool) {
 /// resident lab's toggle `car_wear` for the side being drawn (`earth_ab --toggle
 /// car_wear=1`), else the process's.
 pub fn car_wear() -> bool {
+    #[cfg(test)]
+    if let Some(on) = SCOPED_ON.with(|s| s.get()) {
+        return on;
+    }
     crate::lab::toggle_bool("car_wear", CAR_WEAR.load(Ordering::Relaxed))
 }
 
@@ -70,7 +74,17 @@ pub(crate) fn set_supported(on: bool) {
 
 /// The switch, on a device that has what it needs.
 pub fn active() -> bool {
+    #[cfg(test)]
+    if let Some(on) = SCOPED_ON.with(|s| s.get()) {
+        return on;
+    }
     car_wear() && SUPPORTED.load(Ordering::Relaxed)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// (tests) The switch on this thread alone, on a device taken to support it.
+    pub(crate) static SCOPED_ON: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 /// Whether the masks load: with the switch, or in the resident lab (every body's at once,
@@ -93,9 +107,16 @@ pub(crate) fn source(src: String) -> String {
 
 /// [`source`] with the switch on, whatever the switch says (tests).
 pub(crate) fn source_on(src: String) -> String {
+    // (`--car-wheel-master`) the drawn level already crosses to the fragments as `wheel_lod`:
+    // the same word read from there, no second interpolant
+    let shared = src.contains("    out.wheel_lod = ag_visible[inst] >> 28u;\n");
+    let src = if shared {
+        src
+    } else {
+        src.replacen("// CAR_WEAR_OUT", "@location(9) @interpolate(flat) wear_lod: u32,", 1)
+            .replacen("// CAR_WEAR_VERTEX", "out.wear_lod = ag_visible[inst] >> 28u;", 1)
+    };
     let src = src
-        .replacen("// CAR_WEAR_OUT", "@location(9) @interpolate(flat) wear_lod: u32,", 1)
-        .replacen("// CAR_WEAR_VERTEX", "out.wear_lod = ag_visible[inst] >> 28u;", 1)
         .replace("in: AgOut /* CAR_WEAR_IN */", "in: AgOut, @builtin(primitive_index) wear_prim: u32, @builtin(barycentric) wear_bary: vec3<f32>")
         .replace("// CAR_WEAR_FS", "ag_wear_begin(in, wear_prim, wear_bary);")
         .replacen("// CAR_WEAR_SURFACE", "ag_wear_surface(&g, in, ag_is_car);", 1);
@@ -110,11 +131,20 @@ pub(crate) fn source_on(src: String) -> String {
     } else {
         src
     };
+    // (`--car-paint-master`) the paint's metalness is spent on its flakes by then: the class
+    // reads their share of the reflectance
+    let code = crate::car_age::code();
+    let code = if src.contains("fn ag_cp_paint(") {
+        code.replacen("s.metal /* CAR_PAINT_FLAKES */", "select(s.metal, 1.0 - lk_cp_flake.y, lk_cp_on)", 1)
+    } else {
+        code
+    };
     let wear = crate::shader_src::live_wgsl!("car_wear.wgsl");
     let view = VIEW.load(Ordering::Relaxed);
     let wear = if view == 0 { wear.to_owned() } else { wear.replacen("const AG_WEAR_VIEW: u32 = 0u;", &format!("const AG_WEAR_VIEW: u32 = {view}u;"), 1) };
+    let wear = if shared { wear.replace("in.wear_lod", "in.wheel_lod") } else { wear };
     let wear = if age { wear } else { wear.replacen("const AG_WEAR_AGE: bool = true;", "const AG_WEAR_AGE: bool = false;", 1) };
-    format!("{src}\n{wear}\n{}", crate::car_age::code())
+    format!("{src}\n{wear}\n{code}")
 }
 
 static VIEW: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -182,6 +212,8 @@ struct Body {
     runs: Vec<[u32; 3]>,
     maps: MaskFile,
     uv: MaskFile,
+    /// An imported car's own folder (`masks::kit`); None: the fleet's.
+    kit: Option<std::path::PathBuf>,
 }
 
 /// A body made ready on its thread.
@@ -264,8 +296,12 @@ impl WearGpu {
                     }),
                     "a glass triangle's material lacks the blend flag"
                 );
-                let body = masks.as_ref().and_then(|m| m.bodies.get(&vm.lod0_url)).context("not in data/vehicle-masks.json")?;
-                Ok(Body { id: id.clone(), model: vm.model, triangles: mesh.index_count / 3, runs: vm.opaque.clone(), maps: body.maps.clone(), uv: body.uv.clone() })
+                let kit = eo_agents::automotive::masks::kit::of_url(&vm.lod0_url)?;
+                let (maps, uv) = match &kit {
+                    Some(k) => k.mask_files().context("its kit has no masks")?,
+                    None => masks.as_ref().and_then(|m| m.bodies.get(&vm.lod0_url)).map(|b| (&b.maps, &b.uv)).context("not in data/vehicle-masks.json")?,
+                };
+                Ok(Body { id: id.clone(), model: vm.model, triangles: mesh.index_count / 3, runs: vm.opaque.clone(), maps: maps.clone(), uv: uv.clone(), kit: kit.as_ref().map(|k| k.dir.clone()) })
             })();
             match checked {
                 Ok(b) => {
@@ -483,8 +519,10 @@ fn group(d: &wgpu::Device, t: &Target, views: &[wgpu::TextureView; 2]) -> wgpu::
 /// A body's masks made ready: the BC7 chain (from the cache, else made and cached) and its
 /// triangles' corners.
 fn cook(body: &Body) -> Result<Cooked> {
-    let repo = eo_data::DataPaths::discover()?.repo_root;
-    let root = eo_agents::automotive::masks::root(&repo).context("no masks' folder this run")?;
+    let root = match &body.kit {
+        Some(dir) => dir.clone(),
+        None => eo_agents::automotive::masks::root(&eo_data::DataPaths::discover()?.repo_root).context("no masks' folder this run")?,
+    };
     let uv = body.uv.read(&root)?;
     let corners = eo_agents::automotive::masks::read_corners(&uv).with_context(|| body.uv.path.clone())?;
     let mut texels = vec![[0u32; 4]; body.triangles as usize];

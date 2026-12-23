@@ -637,6 +637,9 @@ impl Session {
             let id =
                 player.spawn_vehicle_with_config(cw, config, datum, (obj.yaw as f64).to_radians());
             visual.set_vehicle_override(id, model.body().into(), format!("#{}", obj.color));
+            if let Some(p) = obj.paint() {
+                visual.paint.put(id, p);
+            }
             self.activated += 1;
         }
     }

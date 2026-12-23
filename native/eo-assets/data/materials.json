@@ -1,0 +1,195 @@
+{
+  "schema": "eo-material-records/1",
+  "set": "shared",
+  "about": "Materials more than one kind of thing is made of, each recorded once: any car or building anywhere on Earth names one by id. A record of another table takes a record's values with `uses` (eo-assets material_record.rs). The CM steps in the sources are Docs/CAR-MATERIALS-PLAN.md's. metal, rubber, paint, lamp and glass/clear, low-iron and laminated are surfaces: color (sRGB), roughness and metalness (fractions), and the master's detail (opaque grain, glass absorption, emissive gain). The other glasses are kinds of window glass: 'a' and 'b' are two real products, and each building takes its own point between them. tv: share of daylight the glass lets through. reflect: share it mirrors back outside, seen head on. dirt: times the measured city film (rooms.rs RW_FILM). tint: colour of the light let through.",
+  "records": [
+    {
+      "id": "glass/clear",
+      "master": "glass",
+      "source": "estimate, measured in CM5",
+      "params": {"color": "#E5EFF0", "roughness": 0.06, "metalness": 0.0, "absorption": 0.09}
+    },
+    {
+      "id": "glass/low-iron",
+      "master": "glass",
+      "source": "estimate, measured in CM5",
+      "params": {"color": "#E8EFEF", "roughness": 0.04, "metalness": 0.0, "absorption": 0.06}
+    },
+    {
+      "id": "glass/laminated",
+      "master": "glass",
+      "source": "estimate, measured in CM5",
+      "params": {"color": "#B7D1CE", "roughness": 0.08, "metalness": 0.0, "absorption": 0.16}
+    },
+    {
+      "id": "glass/home",
+      "master": "glass",
+      "params": {
+        "tv_a": {"value": 0.89, "bounds": [0, 1], "source": "one 6 mm clear pane: Viracon 1/4 in clear, Tv 0.89; Fresnel for n 1.52"},
+        "reflect_a": {"value": 0.08, "bounds": [0, 1], "source": "one 6 mm clear pane: Viracon 1/4 in clear, Tv 0.89; Fresnel for n 1.52"},
+        "tv_b": {"value": 0.78, "bounds": [0, 1], "source": "clear double pane: Viracon 1 in insulating clear"},
+        "reflect_b": {"value": 0.14, "bounds": [0, 1], "source": "clear double pane: Viracon 1 in insulating clear"},
+        "dirt": {"value": 1.0, "bounds": [0, 4], "source": "estimate: the measured city film (rooms.rs RW_FILM) used as it is"},
+        "tint": {"value": [1.0, 1.0, 1.0], "bounds": [0, 1], "source": "estimate: no tint assumed"}
+      }
+    },
+    {
+      "id": "glass/shop",
+      "master": "glass",
+      "note": "dirt 0.5 is an estimate: shop fronts are washed more often than upper windows",
+      "params": {
+        "tv_a": {"value": 0.91, "bounds": [0, 1], "source": "10 mm low-iron pane: Pilkington Optiwhite data sheet"},
+        "reflect_a": {"value": 0.08, "bounds": [0, 1], "source": "10 mm low-iron pane: Pilkington Optiwhite data sheet"},
+        "tv_b": {"value": 0.78, "bounds": [0, 1], "source": "clear double pane: Viracon 1 in insulating clear"},
+        "reflect_b": {"value": 0.14, "bounds": [0, 1], "source": "clear double pane: Viracon 1 in insulating clear"},
+        "dirt": {"value": 0.5, "bounds": [0, 4], "source": "estimate: shop fronts are washed more often than upper windows"},
+        "tint": {"value": [1.0, 1.0, 1.0], "bounds": [0, 1], "source": "estimate: no tint assumed"}
+      }
+    },
+    {
+      "id": "glass/market",
+      "master": "glass",
+      "params": {
+        "tv_a": {"value": 0.98, "bounds": [0, 1], "source": "anti-reflective shop glass: SCHOTT AMIRAN"},
+        "reflect_a": {"value": 0.01, "bounds": [0, 1], "source": "anti-reflective shop glass: SCHOTT AMIRAN"},
+        "tv_b": {"value": 0.92, "bounds": [0, 1], "source": "reflect: Pilkington OptiView, under 2 % (cooler doors: Groglass anti-reflective low-e, under 1 %); tv: Groglass, over 92 %"},
+        "reflect_b": {"value": 0.02, "bounds": [0, 1], "source": "reflect: Pilkington OptiView, under 2 % (cooler doors: Groglass anti-reflective low-e, under 1 %); tv: Groglass, over 92 %"},
+        "dirt": {"value": 0.5, "bounds": [0, 4], "source": "estimate: the shop front's value"},
+        "tint": {"value": [1.0, 1.0, 1.0], "bounds": [0, 1], "source": "estimate: no tint assumed"}
+      }
+    },
+    {
+      "id": "glass/office",
+      "master": "glass",
+      "note": "tint is an estimate",
+      "params": {
+        "tv_a": {"value": 0.63, "bounds": [0, 1], "source": "Viracon VE1-2M (triple unit)"},
+        "reflect_a": {"value": 0.15, "bounds": [0, 1], "source": "Viracon VE1-2M (triple unit)"},
+        "tv_b": {"value": 0.47, "bounds": [0, 1], "source": "Viracon VRE1-54, 1 in insulating"},
+        "reflect_b": {"value": 0.32, "bounds": [0, 1], "source": "Viracon VRE1-54, 1 in insulating"},
+        "dirt": {"value": 1.0, "bounds": [0, 4], "source": "estimate: the measured city film (rooms.rs RW_FILM) used as it is"},
+        "tint": {"value": [0.97, 1.0, 1.0], "bounds": [0, 1], "source": "estimate: a slight green, no source found"}
+      }
+    },
+    {
+      "id": "glass/office_tinted",
+      "master": "glass",
+      "params": {
+        "tv_a": {"value": 0.40, "bounds": [0, 1], "source": "Solargray over clear, Tv from Vitro; reflectance worked out from the two panes"},
+        "reflect_a": {"value": 0.07, "bounds": [0, 1], "source": "Solargray over clear, Tv from Vitro; reflectance worked out from the two panes"},
+        "tv_b": {"value": 0.30, "bounds": [0, 1], "source": "estimate: dark tint with a solar film"},
+        "reflect_b": {"value": 0.07, "bounds": [0, 1], "source": "estimate: dark tint with a solar film"},
+        "dirt": {"value": 1.0, "bounds": [0, 4], "source": "estimate: the measured city film (rooms.rs RW_FILM) used as it is"},
+        "tint": {"value": [1.0, 1.0, 1.0], "bounds": [0, 1], "source": "estimate: no tint assumed"}
+      }
+    },
+    {
+      "id": "glass/office_mirror",
+      "master": "glass",
+      "params": {
+        "tv_a": {"value": 0.46, "bounds": [0, 1], "source": "Viracon VRE31-46, 1 in insulating"},
+        "reflect_a": {"value": 0.36, "bounds": [0, 1], "source": "Viracon VRE31-46, 1 in insulating"},
+        "tv_b": {"value": 0.25, "bounds": [0, 1], "source": "estimate: 1970s-80s silver coating, Tv as rooms.rs pane_transmittance"},
+        "reflect_b": {"value": 0.36, "bounds": [0, 1], "source": "estimate: 1970s-80s silver coating, Tv as rooms.rs pane_transmittance"},
+        "dirt": {"value": 1.0, "bounds": [0, 4], "source": "estimate: the measured city film (rooms.rs RW_FILM) used as it is"},
+        "tint": {"value": [1.0, 1.0, 1.0], "bounds": [0, 1], "source": "estimate: no tint assumed"}
+      }
+    },
+    {
+      "id": "metal/chrome",
+      "master": "opaque",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#D3D4D6", "roughness": 0.15, "metalness": 1.0, "grain": 0.0}
+    },
+    {
+      "id": "metal/steel",
+      "master": "opaque",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#9FA3A6", "roughness": 0.29, "metalness": 0.99, "grain": 0.05}
+    },
+    {
+      "id": "metal/alloy",
+      "master": "opaque",
+      "source": "estimate, measured in CM7",
+      "params": {"color": "#ADB2B8", "roughness": 0.26, "metalness": 0.96, "grain": 0.06}
+    },
+    {
+      "id": "metal/cast",
+      "master": "opaque",
+      "source": "estimate, measured in CM7",
+      "params": {"color": "#7D7C7A", "roughness": 0.45, "metalness": 0.91, "grain": 0.14}
+    },
+    {
+      "id": "metal/bronze",
+      "master": "opaque",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#B78B53", "roughness": 0.3, "metalness": 0.96, "grain": 0.08}
+    },
+    {
+      "id": "metal/brass",
+      "master": "opaque",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#C09E63", "roughness": 0.25, "metalness": 0.98, "grain": 0.04}
+    },
+    {
+      "id": "metal/copper",
+      "master": "opaque",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#BD785B", "roughness": 0.32, "metalness": 0.98, "grain": 0.04}
+    },
+    {
+      "id": "metal/brushed-aluminium",
+      "master": "opaque",
+      "source": "estimate, measured in CM5",
+      "params": {"color": "#B4B6BA", "roughness": 0.32, "metalness": 0.98, "grain": 0.66}
+    },
+    {
+      "id": "rubber/epdm",
+      "master": "opaque",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#262523", "roughness": 0.67, "metalness": 0.0, "grain": 0.1}
+    },
+    {
+      "id": "rubber/tyre",
+      "master": "opaque",
+      "source": "estimate, measured in CM7",
+      "params": {"color": "#272729", "roughness": 0.79, "metalness": 0.0, "grain": 0.16}
+    },
+    {
+      "id": "paint/white-enamel",
+      "master": "opaque",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#D9D8D3", "roughness": 0.41, "metalness": 0.0, "grain": 0.04}
+    },
+    {
+      "id": "lamp/led-white",
+      "master": "emissive",
+      "source": "estimate, measured in CM6",
+      "params": {"color": "#F3F6FF", "roughness": 0.24, "metalness": 0.0, "gain": 1.0}
+    },
+    {
+      "id": "lamp/led-cool",
+      "master": "emissive",
+      "source": "estimate, measured in CM6",
+      "params": {"color": "#DBE9FF", "roughness": 0.2, "metalness": 0.0, "gain": 1.05}
+    },
+    {
+      "id": "lamp/led-warm",
+      "master": "emissive",
+      "source": "estimate, measured in CM6",
+      "params": {"color": "#FFE0B7", "roughness": 0.26, "metalness": 0.0, "gain": 0.9}
+    },
+    {
+      "id": "lamp/halogen",
+      "master": "emissive",
+      "source": "estimate, measured in CM6",
+      "params": {"color": "#FFD298", "roughness": 0.25, "metalness": 0.0, "gain": 0.83}
+    },
+    {
+      "id": "lamp/xenon",
+      "master": "emissive",
+      "source": "estimate, measured in CM6",
+      "params": {"color": "#DAE2FF", "roughness": 0.2, "metalness": 0.0, "gain": 1.12}
+    }
+  ]
+}

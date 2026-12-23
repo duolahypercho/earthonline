@@ -60,16 +60,18 @@ pub(crate) fn cars_light(f: &crate::look::ShaderFeatures, strip_car_features: bo
 
 /// The flake layer (look_light): after the base's F0, the pigment's share of the
 /// diffuse and the flakes' own lobe (their F0; the binder's interface with the lacquer
-/// reflects nothing, their indices match), in place of mixed metalness.
+/// reflects nothing, their indices match), in place of mixed metalness. Where dirt, a
+/// sticker or a bared primer lies over part of the paint, that part is a dielectric of
+/// its own (`lk_cp_bare`, 0 on a clean car: agents_draw.wgsl `ag_cp_settle`).
 pub(crate) const FLAKE_AT: &str = "    var f0 = mix(vec3<f32>(0.04), s.albedo, s.metal);\n";
-const FLAKE: &str = "    if (lk_cp_on) { // (`--car-paint-master`) the base coat under the lacquer: pigment and flakes\n        diffuse = diffuse * lk_cp_flake.y;\n        f0 = s.albedo * lk_cp_flake.x;\n    }\n";
+const FLAKE: &str = "    // (`--car-paint-master`) the base coat under the lacquer: pigment and flakes, and what lies\n    // over the paint off its own face (`lk_cp_bare`); selects, no branch (`ag_cp_settle`)\n    diffuse = diffuse * select(1.0, lk_cp_flake.y, lk_cp_on);\n    f0 = select(f0, s.albedo * lk_cp_flake.x + lk_cp_bare, lk_cp_on);\n";
 /// The sun's glints (look_light), before the sun's specular is taken.
 pub(crate) const SUN_AT: &str = "    var direct_s = key * lk_sun_ggx;\n";
 const SUN: &str = "    lk_sun_ggx = lk_sun_ggx * lk_cp_sparkle(n, v, l, LK_CP_SUN_SR, 0u); // (`--car-paint-master`) the flakes' glints from the sun\n";
 /// The sky's and the probes' glints (look_light): every flake sends some of them to the
 /// eye, so a cell's count is all its flakes (and its mirrors').
 pub(crate) const SKY_AT: &str = "        environment_spec = saturate(single_spec * surface_ms);\n    }\n";
-const SKY: &str = "    environment_spec = environment_spec * lk_cp_glint(lk_cp_spark.y * vec2<f32>(1.0, lk_cp_mirror), 1u); // (`--car-paint-master`) the flakes' glints from the sky and the probes\n";
+const SKY: &str = "    environment_spec = environment_spec * lk_cp_among(lk_cp_glint(lk_cp_spark.y * vec2<f32>(1.0, lk_cp_mirror), 1u)); // (`--car-paint-master`) the flakes' glints from the sky and the probes\n";
 /// The lacquer's normal with its orange peel (look_light; one of the two, `--pbr-maps`).
 pub(crate) const COAT_N_AT: [&str; 2] = ["let coat_n = select(ng, n, lk_no_contact_shadow && !lk_coupe_lacquer);", "let coat_n = pbr_coat_n;"];
 const COAT_N: [&str; 2] = ["let coat_n = lk_cp_tilt(select(ng, n, lk_no_contact_shadow && !lk_coupe_lacquer)); // (`--car-paint-master`) its orange peel", "let coat_n = lk_cp_tilt(pbr_coat_n); // (`--car-paint-master`) its orange peel"];
@@ -165,7 +167,7 @@ pub(crate) mod tests {
     /// agents' module holds none either.
     #[test]
     fn car_paint_compiles_into_the_cars_module_alone() {
-        let lobes = ["fn lk_cp_sparkle(", "fn ag_cp_paint(", "f0 = s.albedo * lk_cp_flake.x;", "lk_cp_sparkle(n, v, l, LK_CP_SUN_SR, 0u)", "lk_cp_glint(lk_cp_spark.y * vec2<f32>(1.0, lk_cp_mirror), 1u)", "lk_cp_tilt(", "(1.0 - sky_coat * (0.04 * dfg_c.x + dfg_c.y)) / max(1.0 - sky_coat * fcc, 1e-4), lk_cp_on)", "2u + sky_clusters[base + k]"];
+        let lobes = ["fn lk_cp_sparkle(", "fn ag_cp_paint(", "f0 = select(f0, s.albedo * lk_cp_flake.x + lk_cp_bare, lk_cp_on);", "lk_cp_sparkle(n, v, l, LK_CP_SUN_SR, 0u)", "lk_cp_glint(lk_cp_spark.y * vec2<f32>(1.0, lk_cp_mirror), 1u)", "lk_cp_tilt(", "(1.0 - sky_coat * (0.04 * dfg_c.x + dfg_c.y)) / max(1.0 - sky_coat * fcc, 1e-4), lk_cp_on)", "2u + sky_clusters[base + k]"];
         with_car_paint_master(true, || {
             for pbr in [ShaderFeatures::ALL.pbr, ShaderFeatures::NONE.pbr] {
                 with_shader_features(ShaderFeatures { pbr, ..ShaderFeatures::ALL }, || {

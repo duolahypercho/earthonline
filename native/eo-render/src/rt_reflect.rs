@@ -21,6 +21,8 @@
 mod reflection;
 mod hit_cache;
 mod waves;
+#[path = "rt_mirror.rs"]
+pub mod mirror;
 pub use crate::rt_gi::lumen::speed::{REFLECT_HIT_CACHE_SWITCHES as HIT_CACHE_SWITCHES, REFLECT_WAVES_SWITCHES as WAVES_SWITCHES};
 pub use reflection::{HEMISPHERE_SWITCHES, lumen_reflections_enabled, set_lumen_reflections, with_lumen_reflections};
 pub const LUMEN_REFLECTION_SWITCH: &str = "--lumen-reflections";
@@ -255,6 +257,8 @@ pub struct RtReflect {
     hemisphere: bool,
     screen_fallback: Option<screen::Frame>,
     trace_glass: wgpu::ComputePipeline,
+    /// (`--car-sharp-reflections`)
+    mirror: Option<mirror::Mirror>,
     /// (`--traced-cache-any-hit`) the two traces with the cache's yes-or-no visibility.
     any_hit: Option<[wgpu::ComputePipeline; 2]>,
     temporal: wgpu::ComputePipeline,
@@ -357,8 +361,14 @@ pub fn shader_source() -> String {
 }
 
 fn source_with_hemisphere(hemisphere: bool) -> String {
+    composed(hemisphere, "")
+}
+
+/// The module's source, with a pass of its own (`mirror::pass`) after the reflection's code.
+fn composed(hemisphere: bool, own: &str) -> String {
     let features = crate::look::shader_features();
-    let mut body = reflection::shader(String::from(crate::wgsl!("rt_reflect.wgsl")), hemisphere);
+    let mut body = mirror::guard(reflection::shader(String::from(crate::wgsl!("rt_reflect.wgsl")), hemisphere));
+    body.push_str(own);
     if features.dynamic_lighting && features.radiance_cache {
         body = format!("{}\n{}", crate::radiance_cache::sample_wgsl_at(3), body);
     }
@@ -505,6 +515,7 @@ impl RtReflect {
             (layout, pipeline)
         });
         let trace_glass = pipe("rr_trace_glass", &bgl_glass);
+        let mirror = mirror::Mirror::new(device, scene, &bgl_frame, cache.map(|c| c.sample_bind_group_layout()), || composed(hemisphere, mirror::pass()));
         let temporal = pipe("rr_temporal", &bgl_temporal);
         let atrous = pipe("rr_atrous", &bgl_atrous);
         let any_hit = any_hit_source.map(|code| {
@@ -537,6 +548,7 @@ impl RtReflect {
             hemisphere,
             screen_fallback,
             trace_glass,
+            mirror,
             any_hit,
             temporal,
             atrous,
@@ -811,7 +823,7 @@ impl RtReflect {
         let cells = waves.and_then(|(waves, held)| waves.cells(held));
         let mut prev_height = prev.filter(|_| look.options.wave_optics).map(Cam::height_plane).unwrap_or_default();
         prev_height[3] = cells.map_or(0., |frame| (frame % (1 << 23)) as f32);
-        let u = RtRefl {
+        let mut u = RtRefl {
             cam: [eye.x, eye.y, eye.z, (st.frame % (1 << 23)) as f32],
             fwd: [fwd.x, fwd.y, fwd.z, cfg.reach_m],
             prev_vp: prev.map(|p| p.vp.to_cols_array_2d()).unwrap_or([[0.0; 4]; 4]),
@@ -830,11 +842,13 @@ impl RtReflect {
             sky_weather,
             size: [size.0, size.1, size_full.0, size_full.1],
         };
+        if mirror::skips() { u.sky_flags[3] += mirror::SKIP; }
         self.queue.write_buffer(&self.uni_buf, 0, bytemuck::bytes_of(&u));
         crate::uniform_dump::note("rt-reflect", bytemuck::bytes_of(&u));
         let p = (st.frame % 2) as usize;
         let t = st.targets.as_ref().unwrap();
         if let Some((_, held)) = waves { held.reset(enc); }
+        let mirror = self.mirror.as_ref().zip(t.glass_view.as_ref()).filter(|(m, _)| m.begin(enc, &self.queue));
         {
             let groups = (size.0.div_ceil(8), size.1.div_ceil(8));
             let split = probe_ts.is_some() && self.lumen.is_some();
@@ -894,12 +908,14 @@ impl RtReflect {
                 pass.set_bind_group(2, gbg, &[]);
                 if let Some(cache) = &self.bounce_cache { pass.set_bind_group(3, cache, &[]); }
                 pass.dispatch_workgroups(full_groups.0, full_groups.1, 1);
+                if let Some((mirror, target)) = mirror { mirror.dispatch(&self.device, &mut pass, target, size_full); }
             } else {
                 drop(pass);
                 lighting::empty_span(enc, ts, lighting::Q_RT_GLASS, "rt-glass (off)");
             }
         }
         let out = (t.out_view.clone(), t.z_view.clone());
+        if let Some((mirror, _)) = mirror { mirror.observe(enc); }
         st.stats.waves = waves.and_then(|(_, held)| held.observe(enc));
         st.stats.hits_lit = waves.filter(|_| cells.is_some()).and_then(|(waves, held)| waves.observe_lit(enc, held));
         st.made = Some(Cam { vp, eye, fwd, prev_half: st.active_size.map(|_| size) });
@@ -919,7 +935,7 @@ impl RtReflect {
     /// What the composite takes from a result (rt_composite.rs `RtResult`).
     pub fn composite_input<'a>(&self, result: &'a wgpu::TextureView, z: &'a wgpu::TextureView) -> crate::rt_composite::RtResult<'a> {
         let c = self.config;
-        crate::rt_composite::RtResult { result, z, weight: c.weight, fade: (c.fade_start_m, c.fade_end_m), keep: c.max_rough, debug: c.debug }
+        crate::rt_composite::RtResult { result, z, weight: c.weight, fade: (c.fade_start_m, c.fade_end_m), keep: c.max_rough, debug: mirror::debug(c.debug) }
     }
 
     /// The result's views (tests).

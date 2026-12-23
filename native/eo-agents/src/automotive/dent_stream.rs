@@ -63,6 +63,13 @@ pub struct WheelSolid {
 }
 
 impl DentStream {
+    /// The mesh table after the library moved its last `count` meshes to index `first`
+    /// (`local_coupe`'s `group_vehicle_meshes`), `meshes` in all.
+    pub(crate) fn regroup(&mut self, meshes: usize, first: usize, count: usize) {
+        self.meshes.resize(meshes, NO_STREAM);
+        self.meshes[first..].rotate_right(count);
+    }
+
     pub fn model(&self, model: u32) -> Option<&DentModel> {
         self.models.iter().find(|m| m.model == model)
     }
@@ -130,6 +137,22 @@ pub fn body_words(cage: &Cage, prims: &[[u32; 4]], vertices: usize) -> Result<Ve
     ensure!(map.len() == vertices, "{} cooked vertices in its primitives, {vertices} cooked", map.len());
     ensure!(map.iter().all(|&v| (v as usize) < cage.vertices()), "a cooked vertex past the cage's {}", cage.vertices());
     Ok(map.iter().map(|&v| strongest(cage, v as usize)).collect())
+}
+
+/// A coarser level's words, from the finest level's (`words`, one a vertex of `finest`): the
+/// simplifier only picks among the finest level's vertices (vehicles.rs `far_body`), so each
+/// of `level`'s is one of them, and takes its weights. An error when one is not.
+pub fn level_words(finest: &[crate::AgentVertex], words: &[[u32; DENT_WEIGHTS]], level: &[crate::AgentVertex]) -> Result<Vec<[u32; DENT_WEIGHTS]>> {
+    ensure!(finest.len() == words.len(), "{} words for {} vertices", words.len(), finest.len());
+    // the place and the part (a wheel's vertex is rigid where a panel's beside it is not)
+    let key = |v: &crate::AgentVertex| (v.pos.map(f32::to_bits), v.tag);
+    let mut found: HashMap<_, Option<[u32; DENT_WEIGHTS]>> = level.iter().map(|v| (key(v), None)).collect();
+    for (v, w) in finest.iter().zip(words) {
+        if let Some(slot) = found.get_mut(&key(v)) {
+            slot.get_or_insert(*w);
+        }
+    }
+    level.iter().map(|v| found[&key(v)].ok_or_else(|| anyhow::anyhow!("a vertex at {:?} is not the finest level's", v.pos))).collect()
 }
 
 /// How far each vertex moves with the drawn words (`strongest`) for cage offsets `moved`.

@@ -5,7 +5,7 @@ use crate::look;
 use crate::rt_gi::lumen::hit_cache::{Cells, TestMode, with_test_mode};
 use crate::rt_gi::lumen::speed::gpu::waves as gather;
 use crate::rt_reflect::waves::tests::{How, View, launch, play};
-use crate::rt_reflect::{RtReflect, source_with_hemisphere};
+use crate::rt_reflect::{RtReflect, mirror, source_with_hemisphere};
 use crate::rt_scene::exact_tests::visibility::{Scene, scene_of};
 use crate::rt_waves::with_test_waves;
 use eo_water::field::half_to_f32;
@@ -19,8 +19,9 @@ fn reflect_hit_cache_sources_validate() {
         look::ShaderFeatures { cinematic_reflections: true, ..play() }];
     for f in modes {
         for on_screen in [false, true] {
-            launch(f, on_screen, || for hemisphere in [false, true] {
-                for (name, _, entry, text) in kernels(&source_with_hemisphere(hemisphere)) {
+            // (`--car-sharp-reflections`) the skip of a ray's own copy is in the text both read
+            launch(f, on_screen, || for (hemisphere, sharp) in [(false, false), (true, false), (false, true), (true, true)] {
+                for (name, _, entry, text) in kernels(&mirror::with_enabled(sharp, || source_with_hemisphere(hemisphere))) {
                     let module = naga::front::wgsl::parse_str(&text).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&text)));
                     assert!(module.entry_points.iter().any(|e| e.name == entry), "{name}: {entry}");
                     naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())

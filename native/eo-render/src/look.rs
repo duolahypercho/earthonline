@@ -2089,6 +2089,7 @@ pub struct LookGpu {
     ao_chain: Mutex<crate::ao_chain::Chain>,
     cull_pipeline: wgpu::ComputePipeline,
     cull_bg: wgpu::BindGroup,
+    model_lods: Option<std::sync::Arc<crate::model_lods::ModelLods>>, // (`--model-lods`)
     depth_pipeline: wgpu::RenderPipeline,
     /// `--shadow-slope-bias`: the same pass with the slope-scaled caster bias.
     depth_pipeline_sloped: wgpu::RenderPipeline,
@@ -4201,7 +4202,12 @@ fn sf_select_receiver(
         "STRUCTURE_WEATHER" => f.structure_weather && weather_fx_floor,
         "CAR_SIGNALS" => f.car_signals,
         // (`--car-glass-master`, CM5) the windows' glass by position and body type, with the cars' materials
-        "CAR_GLASS" => f.car_materials && crate::agents::car_glass_master(),
+        // (`--car-day-glass` too: a cabin's light needs what each pane passes)
+        "CAR_GLASS" => f.car_materials && crate::agents::car_glass_panes(),
+        // (`--car-day-glass`) the cabins' light through the glass, and a traced window's own mirror
+        "CAR_DAY_GLASS" => f.car_materials && crate::agents::car_day_glass(),
+        // (`--car-fleet-finish`) which ordinary cars are metallic, by record and by car
+        "CAR_FLEET_FINISH" => f.car_materials && crate::agents::car_fleet_finish(),
         // (`--car-lamp-master`, CM6) the cars' lamps from their records: the shader as before without it
         "CAR_LAMP_MASTER" => crate::car_lamp_master::car_lamp_master(),
         // (`--car-wheel-master`, CM7) the wheels from their records and the tyres' maps, in the
@@ -6528,8 +6534,8 @@ fn post_pipeline_make(device: &wgpu::Device, layout: &wgpu::PipelineLayout, form
 }
 
 /// look_shadow_cull.wgsl, as the sun casters' cull compiles it.
-fn shadow_cull_source() -> String {
-    crate::wgsl!("look_shadow_cull.wgsl").to_string()
+fn shadow_cull_source(model_lods: bool) -> String {
+    crate::model_lods::shadow_source(crate::wgsl!("look_shadow_cull.wgsl").to_string(), model_lods)
 }
 
 /// The sun casters' depth pipelines (plain, slope bias) over `layout`, from the sources in force.
@@ -6611,7 +6617,7 @@ impl LookGpu {
                 },
                 ao_gi,
                 sky_gpu: self.sky.lab_pipes_build(),
-                shadow_cull: crate::lab::compute_again(device, &self.cull_pipeline, 1, "look_shadow_cull.wgsl", shadow_cull_source(), "shadow_cull"),
+                shadow_cull: crate::lab::compute_again(device, &self.cull_pipeline, 1, "look_shadow_cull.wgsl", shadow_cull_source(self.model_lods.is_some()), "shadow_cull"),
                 shadow_depth: {
                     let bgl = self.depth_pipeline.get_bind_group_layout(0);
                     let l = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("shadow-depth-layout"), bind_group_layouts: &[Some(&bgl)], immediate_size: 0 });
@@ -7140,7 +7146,7 @@ impl LookGpu {
         // Shadow cull.
         let cull_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("look_shadow_cull.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(shadow_cull_source().into()),
+            source: wgpu::ShaderSource::Wgsl(shadow_cull_source(false).into()),
         });
         let cull_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("shadow-cull-bgl"),
@@ -7297,6 +7303,7 @@ impl LookGpu {
             ao_chain: Default::default(),
             cull_pipeline,
             cull_bg,
+            model_lods: None,
             depth_pipeline,
             depth_pipeline_sloped,
             depth_bg,
@@ -9441,6 +9448,12 @@ impl LookGpu {
             fitted_planes[c * 6..c * 6 + 6].copy_from_slice(&cas.planes);
         }
         queue.write_buffer(&self.cull_buf, 0, bytemuck::bytes_of(&p));
+        // (`--model-lods`) the finest map a cascade's list is drawn into: the
+        // first also fills the sun pages (6 m over 760 texels).
+        if let Some(m) = &self.model_lods {
+            let texel = |c: usize| cascades[c].texel_world as f32;
+            m.shadow_texels(queue, [texel(0).min(6.0 / 760.0), texel(1), texel(2)]);
+        }
         *self.cull_params.lock().unwrap() = (Some(p), every_cascade(&p, &fitted_planes), false);
         *self.shadow_planes.lock().unwrap() = (planes, mask);
         *self.shadow_ranges.lock().unwrap() = None; // the renderer sets this update's (draw_ranges)
@@ -9494,8 +9507,30 @@ impl LookGpu {
         self.shadows_active()
     }
 
+    /// (`--model-lods`) The sun casters' cull again, each cascade taking a
+    /// Model's level by its own texel.
+    pub(crate) fn attach_model_lods(&mut self, device: &wgpu::Device, object_buf: &wgpu::Buffer, group_buf: &wgpu::Buffer, lods: std::sync::Arc<crate::model_lods::ModelLods>) {
+        let cs = wgpu::ShaderStages::COMPUTE;
+        let buffer = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: cs, ty: wgpu::BindingType::Buffer { ty, has_dynamic_offset: false, min_binding_size: None }, count: None };
+        let storage = |read_only| wgpu::BufferBindingType::Storage { read_only };
+        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("shadow-cull-bgl"),
+            entries: &[buffer(0, wgpu::BufferBindingType::Uniform), buffer(1, storage(true)), buffer(2, storage(true)), buffer(3, storage(false)), buffer(4, storage(false)), buffer(crate::model_lods::SHADOW_BINDING, storage(false))],
+        });
+        let buffers = [&self.cull_buf, object_buf, group_buf, &self.shadow_draws, &self.shadow_counters, &lods.buf];
+        let entries: Vec<_> = buffers.iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect();
+        self.cull_bg = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("shadow-cull-bg"), layout: &bgl, entries: &entries });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("shadow-cull-layout"), bind_group_layouts: &[Some(&bgl)], immediate_size: 0 });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("look_shadow_cull.wgsl"), source: wgpu::ShaderSource::Wgsl(shadow_cull_source(true).into()) });
+        self.cull_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("shadow_cull"), layout: Some(&layout), module: &module, entry_point: Some("shadow_cull"), compilation_options: Default::default(), cache: None });
+        self.model_lods = Some(lods);
+    }
+
     pub(crate) fn encode_shadow_cull(&self, enc: &mut wgpu::CommandEncoder, active: bool, ts: Option<(&wgpu::QuerySet, u32)>) {
         enc.clear_buffer(&self.shadow_counters, 0, None);
+        if let Some(m) = &self.model_lods {
+            m.clear_shadows(enc);
+        }
         {
             let tw = ts.map(|(q, b)| wgpu::ComputePassTimestampWrites { query_set: q, beginning_of_pass_write_index: Some(b + Q_SHADOW_CULL), end_of_pass_write_index: Some(b + Q_SHADOW_CULL + 1) });
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("shadow-cull"), timestamp_writes: tw });

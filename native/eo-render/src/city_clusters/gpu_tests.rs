@@ -114,12 +114,25 @@ fn give_records(ctx: &crate::GpuContext, r: &Renderer, c: &City) -> usize {
     given
 }
 
-fn toggles(on: bool) {
-    crate::lab::set_toggles(Some([("city_solid", 1), ("city_bins", 1), ("city_clusters", u32::from(on))].map(|(k, v)| (k.to_string(), v.to_string())).into()));
+/// The switches the tests set, put back when a test ends, however it ends. Kept
+/// builders are keyed by the device, and two tests' devices compare equal (each
+/// is the first of its own instance): a test that failed must not leave its
+/// modules to the next one.
+struct Restore;
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        set_on(false);
+        set_limit(CAP);
+        crate::city_bins::set_on(false);
+        crate::city_solid::set_on(false);
+        crate::lab::set_toggles(None);
+        crate::lab::keep_builders(false);
+    }
 }
 
-fn drawn(r: &Renderer, phase: &str) -> u64 {
-    r.city_clusters_status().unwrap()[phase]["drawn"].as_u64().unwrap_or(0)
+fn toggles(on: bool) {
+    crate::lab::set_toggles(Some([("city_solid", 1), ("city_bins", 1), ("city_clusters", u32::from(on))].map(|(k, v)| (k.to_string(), v.to_string())).into()));
 }
 
 #[test]
@@ -128,6 +141,7 @@ fn city_clusters_draw_the_same_ids_depth_and_gbuffer_gpu() {
     let Some(ctx) = crate::rt_scene::test_context() else { return };
     let c = city();
     let materials = materials();
+    let _restore = Restore;
     crate::lab::keep_builders(true);
     crate::city_solid::set_on(true);
     crate::city_bins::set_on(true);
@@ -187,14 +201,22 @@ fn city_clusters_draw_the_same_ids_depth_and_gbuffer_gpu() {
                 let differ = |a: &[u8], b: &[u8]| a.chunks(by_lists[0][t].1).zip(b.chunks(by_lists[0][t].1)).filter(|(x, y)| x != y).count();
                 let repeats = [by_lists, by_clusters].map(|runs| differ(&runs[0][t].0, &runs[1][t].0));
                 let pixels = differ(&by_lists[0][t].0, &by_clusters[0][t].0);
+                // said at once: a later assertion must not hide a view's result
+                println!("  {name}: {picture}: {pixels} pixels differ; between equal runs {repeats:?}");
                 if pixels != 0 || repeats != [0; 2] {
                     wrong.push(format!("{name}: {picture}: {pixels} pixels differ; between equal runs {repeats:?}"));
                 }
             }
-            // the counts arrive a few frames late
+            // The counts of this view's own frame: the status's are a frame or
+            // more old, and the frame before this one is the cut's.
             toggles(true);
-            (0..4).for_each(|_| drop(frame(&ctx, &r, &cam, after)));
-            assert!(drawn(&r, "early") + drawn(&r, "late") > 0, "{name}: no cluster was drawn: {}", r.city_clusters_status().unwrap());
+            frame(&ctx, &r, &cam, after);
+            let [early, late] = r.city_clusters().unwrap().last_counts(&ctx);
+            println!("  {name}: candidates, drawn, triangles, left to the lists: early {early:?}, late {late:?}");
+            assert!(early[1] + late[1] > 0, "{name}: no cluster was drawn: early {early:?}, late {late:?}");
+            if name.contains("after a cut") {
+                assert!(late[1] > 0, "{name}: the late lists' clusters took no part: early {early:?}, late {late:?}");
+            }
         }
         // without the switch a renderer has no table, no kernels and no draw of them
         set_on(false);
@@ -206,11 +228,6 @@ fn city_clusters_draw_the_same_ids_depth_and_gbuffer_gpu() {
         }).unwrap();
         assert!(off.city_bins.is_some() && off.city_clusters_status().is_none());
     })));
-    set_on(false);
-    crate::city_bins::set_on(false);
-    crate::city_solid::set_on(false);
-    crate::lab::set_toggles(None);
-    crate::lab::keep_builders(false);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
@@ -220,6 +237,9 @@ fn city_clusters_draw_the_same_ids_depth_and_gbuffer_gpu() {
 #[ignore = "requires a GPU: the cull's kernels with more candidates than they hold"]
 fn city_clusters_over_the_limit_leave_whole_commands_to_the_lists_gpu() {
     let Some(ctx) = crate::rt_scene::test_context() else { return };
+    let _restore = Restore;
+    // nothing another test of this process kept may serve this device
+    crate::lab::keep_builders(false);
     for limit in [CAP, 7, 3, 2] {
         overflow(&ctx, limit);
     }

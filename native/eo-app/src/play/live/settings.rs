@@ -1,0 +1,227 @@
+//! Live settings with scope (eo-data `scoped`) in the live editor. A field `at.<scope>` holds the
+//! values set there: one thing, an asset or a material, a place, or the world. Whoever draws a
+//! thing reads its settings through the same store; nothing here knows what they are for.
+use super::*;
+use crate::scoped_settings::{self, CITY, store};
+use eo_assets::material_live::{self, Store};
+use eo_assets::material_record::{Apply, Param, Reach, Value as Held};
+use eo_data::scoped::{self, Edits, Here, Layer, Scope};
+use std::path::{Path, PathBuf};
+
+pub(super) const KEY: &str = "at.";
+/// The field that writes the edits to a layer file. It changes no scene value.
+pub(super) const SAVE: &str = "settings.save";
+/// `earth_assets` with this prefix lists the settings, or gives one's value at a scope.
+pub(super) const READ: &str = "setting.";
+const PAGE: usize = 64;
+
+/// The scene's fields for the edits the run started with.
+pub(super) fn fields() -> Patch {
+    let s = material_live::store();
+    s.layer().at.iter().map(|(scope, e)| (format!("{KEY}{scope}"), json!(e))).collect()
+}
+
+/// Every scoped edit of `values` with `patch` over it.
+fn layer(values: &Patch, patch: &Patch) -> Result<Layer> {
+    let mut at = std::collections::BTreeMap::new();
+    for (key, v) in values.iter().filter(|(k, _)| !patch.contains_key(*k)).chain(patch) {
+        let Some(scope) = key.strip_prefix(KEY).filter(|_| !v.is_null()) else { continue };
+        let edits: Edits = serde_json::from_value(v.clone()).with_context(|| format!("{key}: give an object of settings, each a number, numbers, \"#RRGGBB\", a name, true or false"))?;
+        at.insert(scope.to_owned(), edits);
+    }
+    Ok(Layer { at, ..Layer::default() })
+}
+
+fn has(patch: &Patch) -> bool {
+    patch.keys().any(|k| k.starts_with(KEY))
+}
+
+/// An asset the catalogue has the like of (`vehicle/...`) must be in it. Other kinds, such as a
+/// plant's species, are their owner's.
+fn known(catalog: &editor::Catalog, scope: &str) -> Result<()> {
+    if let Some((Reach::Asset, id)) = Scope::parse(scope)?.of
+        && let Some((kind, _)) = id.split_once('/')
+        && catalog.models.keys().any(|k| k.strip_prefix(kind).is_some_and(|k| k.starts_with('/')))
+    {
+        ensure!(catalog.models.contains_key(id), "{scope}: no such asset, check earth_assets with prefix {kind}/");
+    }
+    Ok(())
+}
+
+/// Whether the store would take the scoped edits of `patch` over `values`, all at once.
+pub(super) fn check(values: &Patch, patch: &Patch, catalog: &editor::Catalog) -> Result<()> {
+    if !has(patch) {
+        return Ok(());
+    }
+    let next = layer(values, patch)?;
+    for (scope, edits) in next.at.iter().filter(|(scope, _)| patch.contains_key(&format!("{KEY}{scope}"))) {
+        if let Some((Reach::Material, id)) = Scope::parse(scope)?.of
+            && edits.values.keys().any(|k| k.starts_with(live_surfaces::RECORD))
+        {
+            live_surfaces::check(id)?;
+        }
+    }
+    let s = store()?;
+    for (scope, edits) in next.at.iter().filter(|(scope, _)| patch.contains_key(&format!("{KEY}{scope}"))) {
+        known(catalog, scope)?;
+        ensure!(!matches!(Scope::parse(scope)?.place, Some((Reach::Climate, _))) || edits.values.is_empty(), "{scope}: this run does not know what climate a place has, so nothing would change");
+        for name in edits.values.keys() {
+            if let Some((r, p)) = s.setting(name) {
+                ensure!(p.apply == Apply::Restart || s.is_drawn(&r.id), "{name} at {scope}: nothing in this run reads {}", r.id);
+            }
+        }
+    }
+    s.check_layer(next)
+}
+
+pub(super) fn send(patch: &Patch) {
+    if !has(patch) {
+        return;
+    }
+    let set = || -> Result<bool> {
+        let mut s = store()?;
+        let next = layer(&s.layer().at.iter().map(|(scope, e)| (format!("{KEY}{scope}"), json!(e))).collect(), patch)?;
+        s.set_layer(next)
+    };
+    if let Err(e) = set() {
+        eprintln!("live settings: {e:#}");
+    }
+}
+
+/// The restart settings whose value now is not the one this run started with.
+fn waiting(s: &Store) -> Vec<String> {
+    let none = Layer::default();
+    let start = scoped_settings::start().unwrap_or(&none);
+    let mut out = vec![];
+    let scopes: std::collections::BTreeSet<_> = s.layer().at.keys().chain(start.at.keys()).collect();
+    for scope in scopes {
+        let of = |l: &Layer| l.at.get(scope).map(|e| e.values.clone()).unwrap_or_default();
+        let (now, then) = (of(s.layer()), of(start));
+        let names: std::collections::BTreeSet<_> = now.keys().chain(then.keys()).cloned().collect();
+        out.extend(names.into_iter().filter(|n| now.get(n) != then.get(n) && s.setting(n).is_some_and(|(_, p)| p.apply == Apply::Restart)).map(|n| format!("{n} at {scope}")));
+    }
+    out
+}
+
+fn describe(s: &Store, name: &str, record: &str, p: &Param) -> Value {
+    let mut v = json!({"name": name, "kind": p.kind(), "default": p.value, "scopes": p.scopes, "apply": p.apply, "read_in_this_run": s.is_drawn(record)});
+    let mut put = |key: &str, value: Option<Value>| {
+        if let Some(value) = value {
+            v[key] = value;
+        }
+    };
+    put("range", p.bounds.map(|b| json!(b)));
+    put("unit", p.unit.as_ref().map(|u| json!(u)));
+    put("count", p.count.map(|c| json!(c)));
+    put("choices", (!p.choices.is_empty()).then(|| json!(p.choices)));
+    put("note", p.note.as_ref().map(|n| json!(n)));
+    v
+}
+
+/// `setting.<prefix>`: the settings under it, a page of them. `setting.<name>@<scope>`: its value
+/// there, and the scope that gave it.
+pub(super) fn page(prefix: &str, offset: usize) -> Result<Value> {
+    let s = store()?;
+    let what = prefix.strip_prefix(READ).unwrap_or(prefix);
+    if let Some((name, scope)) = what.split_once('@') {
+        return read(&s, name, scope);
+    }
+    let all: Vec<Value> = s.settings().filter(|(n, ..)| n.starts_with(what)).map(|(n, r, p)| describe(&s, &n, &r.id, p)).collect();
+    let start = offset.min(all.len());
+    let end = (start + PAGE).min(all.len());
+    Ok(json!({"settings": &all[start..end], "total": all.len(), "next": (end < all.len()).then_some(end)}))
+}
+
+fn read(s: &Store, name: &str, text: &str) -> Result<Value> {
+    let scope = Scope::parse(text)?;
+    let mut here = Here::default();
+    for (kind, id) in scope.of.into_iter().chain(scope.place) {
+        match kind {
+            Reach::Object => here.object = Some(id),
+            Reach::Asset => here.asset = Some(id),
+            Reach::Material => here.material = Some(id),
+            Reach::Building => here.building = Some(id),
+            Reach::City => here.city = Some(id),
+            Reach::Climate => here.climate = Some(id),
+            Reach::Block => here.at = Some(scoped::block_point(id)?),
+            Reach::Area => {
+                let outline = s.layer().at.get(&format!("area/{id}")).and_then(|e| e.outline.as_ref()).with_context(|| format!("area/{id} is not drawn"))?;
+                here.at = Some(scoped::point_in(outline)?);
+            }
+            Reach::Place | Reach::World => {}
+        }
+    }
+    if matches!(scope.place, Some((Reach::Building | Reach::Block, _))) {
+        here.city = Some(CITY);
+    }
+    let got = s.resolve(name, &here, &Held::Own)?;
+    let mut v = json!({
+        "setting": name, "at": text, "value": got.value, "blended": got.blended,
+        "from": got.from.as_deref().unwrap_or(if got.value == Held::Own { "each thing's own" } else { "table" }),
+    });
+    if here.object.is_some() && got.from.as_deref() != Some(text) {
+        v["note"] = json!("Nothing is set on this object itself. Its asset, material and place are not known here, so an edit to one of those may give it another value: read the setting there too.");
+    }
+    Ok(v)
+}
+
+/// What `earth_features` says: every setting, how to set and read one, and what waits for a restart.
+pub(super) fn features() -> Value {
+    let s = match store() {
+        Ok(s) => s,
+        Err(e) => return json!({"unavailable": format!("{e:#}")}),
+    };
+    let list: Vec<Value> = s.settings().map(|(n, r, p)| describe(&s, &n, &r.id, p)).collect();
+    json!({
+        "list": list,
+        "at.<scope>": "object of settings, e.g. at.building/<id> {\"wall/weather.wear\":0.9}. A null setting, or null for the scope, clears it: the next wider scope's value shows.",
+        "scopes": ["object/<id>", "asset/<id>", "material/<id>", "building/<id>", "block/<lat>,<lon>, any point in it", "area/<name>", "city/<id>", "climate/<id>", "world", "asset/<id>@<place> or material/<id>@<place>: its use in that place only"],
+        "order": "first match wins: object; asset or material in a place, the smallest place first; asset; material; places, the smallest first; world; the table",
+        "assets": "an asset's id is its earth_assets key, e.g. at.asset/vehicle/sedan {\"car/body.color\":\"#205087\",\"car/body.finish\":\"metallic\"}",
+        "area": "at.area/<name> {\"outline\":[[lat,lon],...], \"blend_m\":5, settings}: a drawn area. Numbers ease in over blend_m metres inside its edge.",
+        "read": "earth_assets with prefix setting.<name>@<scope> gives the value there and the scope it came from; prefix setting. lists the settings",
+        "save": {SAVE: {"worktree": "absolute path of a registered checkout", "file": "tmp/<name>.json"}, "how": "the only change in an earth_apply; writes every scoped edit as one file, which --settings-layer <file> starts a game with"},
+        "city": format!("city/{CITY}"),
+        "scopes_set": s.layer().at.len(),
+        "waiting_restart": waiting(&s),
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SaveTo {
+    worktree: PathBuf,
+    file: String,
+}
+
+/// Write every scoped edit to the file `request` names (`preview`: only say so). A file that is
+/// not a layer is left alone.
+pub(super) fn save(host: &Path, managed: &Path, request: &Patch, preview: bool) -> Result<Value> {
+    ensure!(request.len() == 1, "{SAVE} is a change of its own");
+    let to: SaveTo = serde_json::from_value(request[SAVE].clone()).with_context(|| format!("{SAVE} needs {{\"worktree\": \"/absolute/path\", \"file\": \"tmp/<name>.json\"}}"))?;
+    let root = hot::trusted_root(host, &to.worktree)?;
+    ensure!(
+        managed.canonicalize().ok().is_none_or(|m| !root.starts_with(m)),
+        "that is the engine's managed checkout, which the next sync replaces: name your own worktree"
+    );
+    let name = Path::new(&to.file);
+    ensure!(name.extension().is_some_and(|e| e == "json"), "{SAVE}: the file is a .json");
+    let folder = name.parent().and_then(Path::to_str).with_context(|| format!("{SAVE}: {}", to.file))?;
+    let path = hot::file(&root, folder)?.join(name.file_name().context("a file name")?);
+    match std::fs::symlink_metadata(&path) {
+        Ok(m) => {
+            ensure!(m.is_file(), "{} is not a plain file", path.display());
+            Layer::parse(&std::fs::read_to_string(&path)?).with_context(|| format!("{} holds something else, name another file", path.display()))?;
+        }
+        Err(e) => ensure!(e.kind() == std::io::ErrorKind::NotFound, "{}: {e}", path.display()),
+    }
+    let s = store()?;
+    let scopes: Vec<_> = s.layer().at.keys().collect();
+    if preview {
+        return Ok(json!({"valid": true, "would_save": scopes, "file": path}));
+    }
+    let part = path.with_extension("json.part");
+    std::fs::write(&part, s.layer().text()?).and_then(|()| std::fs::rename(&part, &path)).with_context(|| path.display().to_string())?;
+    eprintln!("live settings: saved {} scopes to {}", scopes.len(), path.display());
+    Ok(json!({"saved": scopes, "file": path}))
+}

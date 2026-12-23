@@ -354,3 +354,270 @@ mod tests {
         });
     }
 }
+
+/// `--car-day-glass` and `--car-fleet-finish` in the modules of `together`, and what they give.
+#[cfg(test)]
+#[path = "agents_car_look_tests.rs"]
+mod look_tests;
+
+/// The seven car switches together (paint, glass, lamps, wheels, wear, damage, stickers):
+/// the cars' module as agents.rs composes it with none, each, every pair and all of them.
+#[cfg(test)]
+mod together {
+    use super::*;
+    use crate::look::{ShaderFeatures, sf_select, with_shader_features};
+    use wgpu::naga;
+
+    const NAMES: [&str; 7] = ["paint", "glass", "lamp", "wheel", "wear", "damage", "decals"];
+    pub(super) const GLASS: u32 = 2;
+    const DAMAGE: u32 = 32;
+    pub(super) const ALL: u32 = 127;
+
+    pub(super) fn name(bits: u32) -> String {
+        let on: Vec<_> = (0..7).filter(|i| bits >> i & 1 != 0).map(|i| NAMES[i]).collect();
+        if on.is_empty() { "none".into() } else { on.join("+") }
+    }
+
+    /// `f` with the switches of `bits` on this thread alone (the glass's are its text's
+    /// markers, the damage's its splice: `module`).
+    pub(super) fn with<T>(bits: u32, f: impl FnOnce() -> T) -> T {
+        let on = |i: u32| bits >> i & 1 != 0;
+        let wear = crate::car_wear::SCOPED_ON.with(|s| s.replace(Some(on(4))));
+        let decals = crate::car_decals::SCOPED_ON.with(|s| s.replace(Some(on(6))));
+        let out = super::super::car_paint::tests::with_car_paint_master(on(0), || {
+            crate::car_lamp_master::with_car_lamp_master(on(2), || crate::car_wheel_master::with_car_wheel_master(on(3), f))
+        });
+        crate::car_wear::SCOPED_ON.with(|s| s.set(wear));
+        crate::car_decals::SCOPED_ON.with(|s| s.set(decals));
+        out
+    }
+
+    pub(super) fn features(car_rt: bool) -> ShaderFeatures {
+        ShaderFeatures {
+            car_materials: true,
+            car_reflections: true,
+            car_finish: true,
+            car_lamps: true,
+            car_wet: true,
+            car_signals: true,
+            structures: true,
+            tunnels: true,
+            glass_rt: true,
+            rt_reflect: true,
+            unified_reflect: true,
+            window_sunlight: true,
+            rt_shadows: true,
+            aaa_buildings: crate::look::AAA_ALL,
+            car_rt,
+            ..ShaderFeatures::ALL
+        }
+    }
+
+    /// The cars' module (agents.rs `make_cars_src`; `cars` false: the mixed one) in `f`.
+    pub(super) fn module(bits: u32, cars: bool, f: ShaderFeatures) -> String {
+        module_of(crate::wgsl!("agents_draw.wgsl"), bits, cars, f)
+    }
+
+    /// `module` with `raw` as its agents_draw.wgsl.
+    pub(super) fn module_of(raw: &str, bits: u32, cars: bool, f: ShaderFeatures) -> String {
+        let draw = || {
+            // (`--car-day-glass` selects the master's blocks itself)
+            let raw = if bits & GLASS != 0 && !super::super::car_glass_panes() { raw.replace("// sf:CAR_GLASS+", "// sf:!CAR_GLASS+").replace("// sf:CAR_GLASS-", "// sf:!CAR_GLASS-") } else { raw.to_owned() };
+            super::super::rail_variant(crate::car_wear::source(crate::car_records::apply(sf_select(&raw))), true)
+        };
+        with(bits, || {
+            with_shader_features(f, || {
+                let car_sf = ShaderFeatures { interior_volumes: false, station: false, supermarket: false, interior_pbr: false, house_cycles_pbr: false, ..f };
+                let (people, draw) = if cars {
+                    ("const SF_PEOPLE_SHADING: bool = false;\nconst SF_PEOPLE_BOUNCE: bool = false;\nconst SF_PEOPLE_LAMPS: bool = false;".to_owned(), with_shader_features(car_sf, draw))
+                } else {
+                    (super::super::people_shading_wgsl().to_string(), draw())
+                };
+                let src = format!(
+                    "{}\n{people}\n{}\n{}\n{}\n{draw}\n{}",
+                    if cars { super::super::agents_city_source_for(false, false) } else { super::super::agents_city_source() },
+                    super::super::car_wgsl(),
+                    crate::wgsl!("agents_types.wgsl"),
+                    crate::wgsl!("agents_common.wgsl"),
+                    sf_select(crate::wgsl!("sky_velocity.wgsl")),
+                );
+                let src = if cars { src.replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 1u;", 1) } else { src };
+                crate::car_wear::module(crate::agents_dents::splice_if(src, bits & DAMAGE != 0))
+            })
+        })
+    }
+
+    pub(super) fn check(what: &str, src: &str) -> naga::Module {
+        let m = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{what}: {}", e.emit_to_string(src).chars().take(1500).collect::<String>()));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&m)
+            .unwrap_or_else(|e| panic!("{what}: {}", e.emit_to_string(src).chars().take(1500).collect::<String>()));
+        m
+    }
+
+    /// `f` over `jobs` on a few threads (the switches and features are each thread's own).
+    pub(super) fn spread<J: Sync>(jobs: &[J], f: impl Fn(&J) + Sync) {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    while let Some(j) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        f(j);
+                    }
+                });
+            }
+        });
+    }
+
+    /// None, each switch, every pair and all seven validate in the cars' module, and with
+    /// none or all of them the mixed module, each list's specialisation, the G-buffer
+    /// receiver and both traced copies do too. `EO_CAR_MODULES_OUT` names a folder that
+    /// takes each module's text (a change's off-state proof compares two runs).
+    #[test]
+    fn the_seven_car_switches_compose() {
+        let mut sets = vec![0u32, ALL];
+        sets.extend((0..7).map(|i| 1 << i));
+        sets.extend((0..7).flat_map(|a| (a + 1..7).map(move |b| 1 << a | 1 << b)));
+        let out = std::env::var_os("EO_CAR_MODULES_OUT").map(std::path::PathBuf::from);
+        spread(&sets, |&bits| {
+            let what = name(bits);
+            let src = module(bits, true, features(false));
+            if let Some(dir) = &out {
+                std::fs::write(dir.join(format!("{what}.wgsl")), &src).unwrap();
+            }
+            check(&what, &src);
+        });
+        let role = |r: u32| 1u32 << (Kinds::ROLES + r);
+        let opaque = Kinds(Kinds::PAINT | Kinds::LAMP | Kinds::OPAQUE | role(0) | role(3) | role(4) | role(5) | role(7) | role(8) | role(9) | role(12));
+        let glass = Kinds(Kinds::GLASS | Kinds::THIN | Kinds::BLEND | role(1) | role(2) | role(6));
+        spread(&[(0, 0), (0, 1), (0, 2), (ALL, 0), (ALL, 1), (ALL, 2)], |&(bits, part)| {
+            let what = name(bits);
+            if part == 0 {
+                let mixed = module(bits, false, features(false));
+                if let Some(dir) = &out {
+                    std::fs::write(dir.join(format!("mixed-{what}.wgsl")), &mixed).unwrap();
+                }
+                check(&format!("mixed {what}"), &mixed);
+                return;
+            }
+            let (list, kinds) = [("opaque", opaque), ("glass", glass)][part - 1];
+            let own = module(bits, true, features(true));
+            let (src, _) = specialise(&own, kinds).unwrap_or_else(|| panic!("{list} {what}: a constant or look_light is missing"));
+            check(&format!("{list} {what}"), &src);
+            with(bits, || {
+                with_shader_features(features(true), || {
+                    let traced = super::super::car_rt_source(&src).unwrap_or_else(|| panic!("{list} {what}: a --car-rt splice point is missing"));
+                    check(&format!("traced {list} {what}"), &traced);
+                    let maps = super::super::car_rt_maps_source(&src).unwrap_or_else(|| panic!("{list} {what}: a --car-rt-maps splice point is missing"));
+                    check(&format!("traced maps {list} {what}"), &maps);
+                    if part == 2 {
+                        // (`--car-sharp-reflections`) the windows' own rays, from the glass list's module
+                        let rays = super::super::car_rt_glass_source(&src).unwrap_or_else(|| panic!("{what}: the windows' splice point is missing"));
+                        check(&format!("window rays {what}"), &rays);
+                    }
+                    if part == 1 {
+                        let (input, shade) = crate::car_wear::receiver_entry();
+                        check(&format!("receiver {what}"), &super::super::opaque_receiver_source(&src, input, shade));
+                    }
+                })
+            });
+        });
+        // each switch's code is in the whole
+        let whole = module(ALL, true, features(false));
+        for part in ["fn ag_cp_paint(", "fn ag_cg_pane(", "fn ag_lm_led(", "ag_cm7_table", "fn ag_age_surface(", "fn ag_mk_surface(", "fn ag_decal_surface("] {
+            assert!(whole.contains(part), "all seven hold {part}");
+        }
+    }
+
+    /// The workshop car this checkout holds, with its kit (eo-agents `masks::kit`): its library
+    /// entry names the kit, and the sticker and tyre tables, the masks and the dents take it as
+    /// they take a fleet body. A checkout without either has nothing to check.
+    #[test]
+    fn an_imported_cars_kit_fills_its_tables() {
+        use eo_agents::automotive::masks::kit;
+        use eo_agents::library::{CookOptions, Library, local_coupe::LocalCoupe};
+        let root = eo_data::DataPaths::discover().unwrap().repo_root.join("external/vehicle-workshop/active.json");
+        let Ok(text) = std::fs::read_to_string(&root) else { return };
+        let receipt: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let Some(kit) = kit::of(receipt["sha256"].as_str().unwrap()).unwrap() else { return };
+        let cook = |car_damage| CookOptions { vehicle_materials: Some(Default::default()), car_materials: true, car_panels: true, gltf_materials: true, car_damage, ..Default::default() };
+        let install = |car_damage| {
+            let car = LocalCoupe::for_play(true).unwrap();
+            let mut lib = Library::default();
+            let t = std::time::Instant::now();
+            car.install(&mut lib, cook(car_damage)).unwrap();
+            (lib, t.elapsed().as_secs_f64() * 1e3)
+        };
+        let ((plain, plain_ms), (lib, _), (_, warm_ms)) = (install(false), install(true), install(true));
+        // off: the car as it was, but for the rows that name its kit
+        assert!(plain.dents.is_none());
+        assert_eq!(bytemuck::cast_slice::<_, u8>(&plain.vertices), bytemuck::cast_slice::<_, u8>(&lib.vertices));
+        assert_eq!(plain.indices, lib.indices);
+        let model = lib.meta.vehicle_models["localCoupe"] as usize;
+        assert_eq!(lib.meta.vehicle_lods["localCoupe"][0].url, kit.lods()[0].url);
+        let masks = &lib.meta.vehicle_masks["localCoupe"];
+        assert_eq!((masks.model as usize, masks.lod0_url.as_str()), (model, kit.lods()[0].url.as_str()));
+        let mesh = &lib.meshes[lib.models[model].meshes[0] as usize];
+        assert!(masks.opaque.iter().map(|r| r[1]).sum::<u32>() <= mesh.index_count);
+        let dents = lib.dents.as_ref().expect("the kit's cage");
+        assert_eq!((dents.models.len(), dents.models[0].model as usize, dents.meshes.len()), (1, model, lib.meshes.len()));
+        for k in &lib.models[model].meshes[..3] {
+            assert_ne!(dents.meshes[*k as usize], eo_agents::automotive::dent_stream::NO_STREAM, "each cooked level dents");
+        }
+        assert_eq!(lib.meta.vehicle_notes, Vec::<String>::new());
+        let (table, _, notes) = crate::car_decals::table(&lib).unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        let width = table.len() / (lib.models.len() + 1);
+        let rows = table[(model + 1) * width..(model + 2) * width].iter().filter(|t| **t != [0; 4]).count();
+        assert!(rows > 0, "its frames are in the table");
+        let wheels = crate::car_wheel_master::table(&lib, &eo_agents::automotive::treads::Treads::compiled().unwrap(), [true; 3]).unwrap();
+        assert_eq!((wheels.bodies, wheels.tyres), (1, 8), "four tyres, on the two levels with maps");
+        eprintln!("the workshop car: {rows} sticker texels, {} tyre rows, {} mask runs; install {plain_ms:.0} ms, with the dents' weights cached {warm_ms:.0} ms", wheels.tyres, masks.opaque.len());
+    }
+
+    /// The seven with `--car-live-look`. Alone in its process (the switch is the process's):
+    /// `-- --ignored --exact agents::car_split::together::the_seven_compose_with_the_live_look`.
+    #[test]
+    #[ignore = "sets the process's live look; run alone"]
+    fn the_seven_compose_with_the_live_look() {
+        crate::car_records::set_live_look(true);
+        let mut sets = vec![0u32, ALL];
+        sets.extend((0..7).map(|i| 1 << i));
+        spread(&sets, |&bits| {
+            for cars in [true, false] {
+                let src = module(bits, cars, features(false));
+                assert!(src.contains("fn ag_live_"), "{}: reads the live table", name(bits));
+                assert_eq!(src.contains("fn ag_live_ag_cp_bare_f0()"), bits & 1 != 0, "{}", name(bits));
+                check(&format!("live {}", name(bits)), &src);
+            }
+        });
+        crate::car_records::set_live_look(false);
+    }
+
+    /// The merge's gate: with the seven off, the assembled shader is the base commit's, byte for
+    /// byte (cars' and mixed module, plain and traced features), and the four sets of text the
+    /// switches add leave a module as it is. `EO_CAR_BASE_REV` names the base (the commit the
+    /// branch left main at). Run it on the merged tree:
+    /// `-- --ignored --exact agents::car_split::together::the_seven_off_leave_the_base_text`.
+    #[test]
+    #[ignore = "the merge's gate: compares with a commit's file"]
+    fn the_seven_off_leave_the_base_text() {
+        let rev = std::env::var("EO_CAR_BASE_REV").unwrap_or_else(|_| "a0e2688a5".into());
+        let repo = eo_data::DataPaths::discover().unwrap().repo_root;
+        let show = std::process::Command::new("git").arg("-C").arg(&repo).args(["show", &format!("{rev}:native/eo-render/src/agents_draw.wgsl")]).output().unwrap();
+        assert!(show.status.success(), "{}", String::from_utf8_lossy(&show.stderr));
+        let base = String::from_utf8(show.stdout).unwrap();
+        for (cars, car_rt) in [(true, false), (false, false), (true, true), (false, true)] {
+            let now = module_of(crate::wgsl!("agents_draw.wgsl"), 0, cars, features(car_rt));
+            assert!(now == module_of(&base, 0, cars, features(car_rt)), "cars {cars}, traced {car_rt}: not {rev}'s text");
+            for added in ["fn ag_cp_", "lk_cp_", "ag_cg_", "ag_cm7_", "ag_lm_", "fn ag_wear_", "fn ag_age_", "fn ag_decal_", "fn ag_mk_", "ag_dent"] {
+                assert!(!now.contains(added), "cars {cars}, traced {car_rt}: holds {added}");
+            }
+        }
+        with(0, || {
+            let text = "fn f() {}\n".to_owned();
+            assert_eq!(crate::car_wear::source(text.clone()), text);
+            assert_eq!(crate::car_wear::module(crate::agents_dents::splice_if(text.clone(), false)), text);
+        });
+    }
+}

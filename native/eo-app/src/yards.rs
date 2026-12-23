@@ -10,9 +10,48 @@
 //! trees are planted with the measured trees (props.rs `cook`, main.rs's far trees).
 //! The yards' ground is the terrain shader's (eo-render `yards.rs`).
 
+use eo_player::solids::{LateSolids, SolidBox, SolidSource, TileSolids};
+use eo_player::world::TileKey;
 use eo_props::PropsWorld;
 use eo_render::props::GpuPropInstance;
 use eo_render::props_lib2 as lib2;
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
+
+/// (`--solid-traffic`) The slot the fences' boxes go into once they are cut for drawing, for
+/// the collision tiles (`play.rs` `collision_world`), which cook again with them.
+pub fn fence_slot() -> &'static LateSolids {
+    static SLOT: OnceLock<LateSolids> = OnceLock::new();
+    SLOT.get_or_init(LateSolids::new)
+}
+
+/// The drawn fences' pieces as boxes, by the collision tile their middle is in.
+#[derive(Default)]
+struct FenceSolids(HashMap<TileKey, Vec<SolidBox>>);
+
+impl FenceSolids {
+    /// A piece as its boards stand: level, so on a grade it reaches from the lower end's foot
+    /// to the higher end's top.
+    fn push(&mut self, p: &eo_props::yards::FencePiece) {
+        let rise = 0.5 * p.slope.abs() * p.length;
+        self.0.entry(TileKey::of(p.pos[0], p.pos[2])).or_default().push(SolidBox {
+            center: [p.pos[0], p.pos[1] + 0.5 * p.height, p.pos[2]],
+            half: [0.5 * eo_props::yards::THICKNESS_M, 0.5 * p.height + rise, 0.5 * p.length],
+            yaw: p.yaw,
+            support: false,
+        });
+    }
+}
+
+impl SolidSource for FenceSolids {
+    fn tile(&self, key: TileKey, _buildings: &[u32]) -> TileSolids {
+        TileSolids { boxes: self.0.get(&key).cloned().unwrap_or_default(), ..Default::default() }
+    }
+
+    fn name(&self) -> &'static str {
+        "yard_fences"
+    }
+}
 
 mod backs; // the houses' backs: back stairs, doors, downspouts (`--no-yard-stairs`)
 
@@ -20,7 +59,12 @@ mod backs; // the houses' backs: back stairs, doors, downspouts (`--no-yard-stai
 /// instances (none without the switch or the survey).
 pub fn fence_instances(world: &PropsWorld) -> Vec<GpuPropInstance> {
     let fences = eo_props::yards::fences();
+    let mut solid = eo_player::moving_solids::solid_traffic().then(FenceSolids::default);
     if fences.is_empty() && eo_props::yards::plants().is_empty() {
+        // (the tiles wait for the slot: fill it with none)
+        if let Some(solid) = solid {
+            fence_slot().set(Arc::new(solid));
+        }
         return vec![];
     }
     let sw = &world.street;
@@ -35,6 +79,9 @@ pub fn fence_instances(world: &PropsWorld) -> Vec<GpuPropInstance> {
         let pieces = eo_props::yards::pieces(f, &ground, &blocked);
         for (k, p) in pieces.iter().enumerate() {
             drawn += p.length;
+            if let Some(solid) = &mut solid {
+                solid.push(p);
+            }
             out.push(GpuPropInstance {
                 pos: [p.pos[0] as f32, p.pos[1] as f32, p.pos[2] as f32],
                 yaw: p.yaw as f32,
@@ -53,6 +100,9 @@ pub fn fence_instances(world: &PropsWorld) -> Vec<GpuPropInstance> {
         }
     }
     eprintln!("yards: {} fences in {} pieces, {drawn:.0} m drawn of {measured:.0} m measured (drawn plan; the rest under a drawn building or street)", fences.len(), out.len());
+    if let Some(solid) = solid {
+        fence_slot().set(Arc::new(solid));
+    }
     // the houses' backs first: the plants and objects keep off their stairs.
     let mut backs = vec![];
     let clear = backs::back_instances(world, &mut backs);
@@ -443,4 +493,52 @@ pub const TIMBER_BIT: u32 = 1 << 30;
 pub struct FenceBlock {
     pub pending: Vec<GpuPropInstance>,
     pub block: (u32, u32),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eo_player::{BuildingSet, CollisionWorld, GroundProvider, Player, StepInput};
+    use glam::DVec3;
+
+    struct Flat;
+    impl GroundProvider for Flat {
+        fn ground_y(&self, _: f64, _: f64) -> f64 {
+            0.0
+        }
+    }
+
+    /// (`--solid-traffic`) A fence across the way, cut into the pieces that are drawn: a walker
+    /// and a car come to rest at it, and pass where there is none.
+    #[test]
+    fn a_yard_fence_stops_a_walker_and_a_car() {
+        // Over the seam between two collision tiles (z = 0 is one), at an angle to them.
+        let fence = eo_props::yards::Fence { a: [-9.0, 11.0], b: [9.0, 13.0], height_m: 1.8 };
+        let mut solids = FenceSolids::default();
+        for p in eo_props::yards::pieces(&fence, &|_, _| 0.0, &|_, _| false) {
+            solids.push(&p);
+        }
+        assert!(solids.0.len() == 2 && solids.0.values().map(Vec::len).sum::<usize>() >= 9);
+        let solids = Arc::new(solids);
+        let run = |fenced: bool, drive: bool| {
+            let sources: Vec<Arc<dyn SolidSource>> = if fenced { vec![solids.clone()] } else { vec![] };
+            let mut world = CollisionWorld::new(Arc::new(Flat), Arc::new(BuildingSet::empty().with_solids(sources)), 1);
+            world.load_blocking(DVec3::ZERO, 60.0);
+            let mut player = Player::new(DVec3::ZERO, 0.0);
+            if drive {
+                let car = player.spawn_vehicle(&mut world, 0.0, 0.0, 0.0);
+                player.enter_vehicle(car);
+                world.physics.bodies[player.vehicles[car].body].set_linvel([0.0, 0.0, 14.0].into(), true);
+            }
+            for _ in 0..if drive { 120 } else { 600 } {
+                player.fixed_step(&mut world, &StepInput { move_y: 1.0, ..Default::default() });
+            }
+            player.position(&world).z
+        };
+        let (walk, walk_stopped) = (run(false, false), run(true, false));
+        let (drive, drive_stopped) = (run(false, true), run(true, true));
+        println!("walker {walk:.2} m without, {walk_stopped:.2} m with; car {drive:.2} m without, {drive_stopped:.2} m with (fence at 12 m)");
+        assert!(walk > 13.0 && (11.0..11.8).contains(&walk_stopped));
+        assert!(drive > 16.0 && drive_stopped < 10.5);
+    }
 }

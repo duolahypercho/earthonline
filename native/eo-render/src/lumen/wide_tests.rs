@@ -74,12 +74,23 @@ fn lumen_wide_rows_of_seven_groups_give_the_same_bits_gpu() {
                     let run = |gi: &RtGi| {
                         let view = p.view(gi, &inputs, frame);
                         let sets = Sets::new(&view, gi);
-                        sets.run(&view, p.cache.sample_bind_group(), frame).out
+                        sets.run(&view, p.cache.sample_bind_group(), frame)
                     };
-                    let was = run(&one);
-                    let now = with_test_width(7, || run(&two));
-                    assert!(was.refused().0 > 56, "{case}: more than one row of 7 groups");
-                    was.assert_same(&now, (SIZE.0 / 2, SIZE.1 / 2), &case);
+                    // Each arrangement twice: its own noise apart from the rows'.
+                    let [was, again] = [run(&one), run(&one)];
+                    let [now, now_again] = with_test_width(7, || [run(&two), run(&two)]);
+                    let runs = [("one row", &was), ("one row again", &again), ("rows of 7", &now), ("rows of 7 again", &now_again)];
+                    for (name, frame) in runs {
+                        eprintln!("{case}, {name}: hits and misses lit in full, probes then receivers {:?}", frame.lit);
+                    }
+                    let half = (SIZE.0 / 2, SIZE.1 / 2);
+                    assert!(was.out.refused().0 > 56, "{case}: more than one row of 7 groups");
+                    was.out.assert_same(&again.out, half, &format!("{case}, one row twice"));
+                    now.out.assert_same(&now_again.out, half, &format!("{case}, rows of 7 twice"));
+                    was.out.assert_same(&now.out, half, &format!("{case}, one row against rows of 7"));
+                    for (name, frame) in runs {
+                        assert_eq!(frame.lit, was.lit, "{case}, {name}: the same rays lit in full");
+                    }
                 }
             }
         }

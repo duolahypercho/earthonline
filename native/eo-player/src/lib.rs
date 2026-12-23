@@ -8,6 +8,7 @@
 //! scripted walk and drive the bench and tests run.
 
 pub mod bicycle;
+pub mod breakaway; // street furniture a car knocks loose (`--breakaway-props`)
 pub mod camera;
 pub mod character;
 pub mod crash_marks; // CM11: dent depth from a hit's energy, one dent per hit, the cage's inward move
@@ -15,9 +16,11 @@ pub mod damage; // CM11: the per-car damage record the contact step writes (`--c
 pub mod dog_contact;
 pub mod water;
 pub mod harbour; // moored boats floating on the drawn sea
+pub mod impacts; // what the cars struck this frame, for a sound (`--crash-sound`)
 pub mod input;
 pub mod lift;
 pub mod momentum;
+pub mod moving_solids; // trains and cyclists a car can hit (`--solid-traffic`)
 pub mod player;
 pub mod routes;
 pub mod solids; // the drawn solids besides the ground, street and prisms: landmarks, kit parts, props

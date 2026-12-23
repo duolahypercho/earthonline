@@ -15,6 +15,13 @@
           "source": "derived: fit to the EPFL RGL BRDF database (CC0), entry id 37 (a metallic paint swatch): flakes F0 0.35 at roughness 0.17 and a broad lobe F0 0.17 at 0.56 over a pigment albedo of 0.18; the flakes' share of the reflectance at n.v 0.7 (0.52 x 0.76 / (0.52 x 0.76 + 0.18)). MERL metallic paints fit 0.53 to 1.0 (offline target only)",
           "note": "the share of a metallic colour's reflectance its flakes carry"
         },
+        "bare_f0": {
+          "value": 0.04,
+          "bounds": [0.02, 0.08],
+          "wgsl": "AG_CP_BARE_F0",
+          "source": "derived: the Fresnel reflectance at normal incidence of a dielectric of index 1.5 in air, ((1.5 - 1) / (1.5 + 1))^2 = 0.04; the glTF 2.0 specification gives a dielectric's base the same index and value (appendix B)",
+          "note": "the F0 of what covers or replaces part of the paint: dust, road film, vinyl, primer, plastic, another car's paint. Lacquer over whole paint keeps none under it"
+        },
         "flake_albedo": {
           "value": 0.76,
           "bounds": [0.0, 1.0],
@@ -93,6 +100,49 @@
         }
       },
       "source": "estimate, measured in CM4"
+    },
+    {
+      "id": "car/paint/fleet-flakes",
+      "master": "paint",
+      "note": "(--car-fleet-finish) Which ordinary cars have metallic flakes under their lacquer (agents_draw.wgsl ag_fleet_flake, ag_fleet_choice). How strong the flakes are is car/master/paint flake_metal, or with --car-paint-master car/paint/flake-layer flake_share. A car given its own finish (metallic, gloss, pearl or satin) keeps it whatever these say.",
+      "source": "estimate: the numbers the shader held before they were a record; no count of metallic paint on a street was found (searched 2026-12-23), so they are kept and can be edited",
+      "params": {
+        "cars": {
+          "value": 0.5,
+          "bounds": [0.0, 1.0],
+          "wgsl": "AG_CAR_FLAKE_CARS",
+          "source": "estimate: half of the colours that are neither a mid grey nor light, as the shader drew them before",
+          "note": "the share of the fleet with flakes; 0 is no car and 1 is every car, white ones and greys with them"
+        },
+        "light_from": {
+          "value": 0.6,
+          "bounds": [0.0, 1.1],
+          "wgsl": "AG_CAR_FLAKE_LIGHT",
+          "source": "estimate: most white cars are a solid white; as the shader drew them before",
+          "note": "a colour of this linear luminance or lighter has no flakes; over 1, light colours are drawn like the others"
+        },
+        "grey_band": {
+          "value": [0.08, 0.6],
+          "bounds": [0.0, 1.1],
+          "wgsl": "AG_CAR_FLAKE_GREY",
+          "source": "estimate: silver and mid grey are metallic colours; as the shader drew them before",
+          "note": "greys of a linear luminance between the two always have flakes; the same number twice turns this off"
+        },
+        "bound_cars": {
+          "value": 1.0,
+          "bounds": [0.0, 1.0],
+          "wgsl": "AG_CAR_FLAKE_BOUND",
+          "source": "estimate: with --vehicle-materials every body's paint is the metallic master, as before",
+          "note": "with --vehicle-materials, the share of traffic that keeps the master's flakes; the rest is drawn as a solid gloss"
+        },
+        "chosen": {
+          "value": [0.39, 0.46],
+          "bounds": [0.0, 1.0],
+          "wgsl": "AG_CAR_CHOSEN",
+          "source": "derived: the roughness and metalness of car/finish/metallic-ruby, the paint --vehicle-materials binds to every body",
+          "note": "roughness and metalness of a car given the metallic finish; the other three finishes have their own"
+        }
+      }
     },
     {
       "id": "car/fleet-colours/on-street",

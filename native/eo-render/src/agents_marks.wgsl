@@ -408,11 +408,12 @@ fn ag_mk_surface(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, in: AgOut, d
     }
     let a = ag_agents[in.agent];
     let md = ag_models[a.model];
-    let p = in.local;
+    let p = in.local; // (agents_dents.rs: the undented body's, `in.rest`, as the marks' record is)
     let nb = normalize(ag_rotate(vec4<f32>(-a.rot.xyz, a.rot.w), (*g).n));
     let px = max(d.px, 0.0015 * distance(in.world, frame.cam_pos.xyz));
-    let lamp = role == AG_ROLE_LENS || role == AG_ROLE_REFLECTOR || (flags & (AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR | AG_M_HEAD | AG_M_DRL | AG_M_REVERSE)) != 0u;
-    let paint = (flags & AG_M_PAINT) != 0u || role == AG_ROLE_LIVERY;
+    // (`--car-split`: a kind no material of this pipeline has compiles out)
+    let lamp = (ag_fam_role(AG_ROLE_LENS) && role == AG_ROLE_LENS) || (ag_fam_role(AG_ROLE_REFLECTOR) && role == AG_ROLE_REFLECTOR) || (AG_FAM_LAMP && (flags & (AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR | AG_M_HEAD | AG_M_DRL | AG_M_REVERSE)) != 0u);
+    let paint = (AG_FAM_PAINT && (flags & AG_M_PAINT) != 0u) || (ag_fam_role(AG_ROLE_LIVERY) && role == AG_ROLE_LIVERY);
     // the bumper covers: low, ahead of the front axle or behind the rear one
     let y = p.y - (md.wheel[0].y - md.wheel_radius);
     let ahead = max(max(md.wheel[0].z, md.wheel[1].z), max(md.wheel[2].z, md.wheel[3].z));
@@ -575,7 +576,7 @@ fn ag_mk_surface(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, in: AgOut, d
     // the bare plastic on a bumper (some chips down to the primer, greyer)
     // (only paint, or a body part of no role, flakes or is cut through: a plate, a grille or
     // bare trim keeps its face)
-    let painted = paint || role == 0u;
+    let painted = paint || (ag_fam_role(0u) && role == 0u);
     let flakes = select(0.0, ag_mk_chips(p.xy + p.zz * vec2<f32>(0.8, -0.5), AG_MK_FLAKE_CELL_M, AG_MK_FLAKE_SHARE * flake * bumper, px, 77u), painted);
     let bare = mix(AG_MK_PLASTIC, AG_MK_PRIMER, step(0.62, ag_mk_noise((p.xy + p.zz * vec2<f32>(0.8, -0.5)) / (1.5 * AG_MK_FLAKE_CELL_M), 78u)));
     let under = mix(AG_MK_PRIMER, mix(AG_MK_PLASTIC_TORN, bare, flakes), bumper);
@@ -759,27 +760,21 @@ fn ag_mk_ggx(nh: f32, nv: f32, nl: f32, a: f32) -> f32 {
 // sky's share over the glass, y the garages' light (as `ag_cf_light` lights the haze). By day
 // only: no crack glows of itself, and the night's own light is the street's lamps.
 fn ag_mk_glints(c: vec4<f32>, agent: u32, g: AgSurf, world: vec3<f32>, open: vec2<f32>) -> vec4<f32> {
-    if (ag_mk_glint.w <= 0.0) {
-        return c;
-    }
+    // (few pixels have a crack: both sides computed and selected, agents_draw.wgsl `ag_cp_settle`)
     let day = smoothstep(-0.03, 0.18, look.sun.y);
-    if (day <= 0.0) {
-        return c;
-    }
+    let live = (ag_mk_glint.w > 0.0) & (day > 0.0);
     // the face turned to the eye (the crack's other face looks the other way)
-    let n0 = normalize(ag_rotate(ag_agents[agent].rot, ag_mk_glint.xyz));
+    let n0 = normalize(ag_rotate(ag_agents[agent].rot, select(vec3<f32>(0.0, 1.0, 0.0), ag_mk_glint.xyz, live)));
     let n = select(-n0, n0, dot(n0, g.v) >= 0.0);
     let nv = max(dot(n, g.v), 1e-3);
     let r = reflect(-g.v, n);
     let sky = (mix(look.hemi_ground.xyz, look.hemi_sky.xyz, r.y * 0.5 + 0.5) + look.ambient.xyz) * (open.x * g.s.ao / LK_PI);
     let l = look.key_dir.xyz;
     let nl = dot(n, l);
-    var sun = vec3<f32>(0.0);
-    if (nl > 0.0 && dot(g.n, l) > 0.0 && lk_key_vis > 0.0) {
-        let h = normalize(l + g.v);
-        sun = look.key.xyz * (lk_key_vis * open.y * nl * ag_mk_ggx(max(dot(n, h), 0.0), nv, nl, AG_MK_FACE_A));
-    }
+    let h = (l + g.v) * inverseSqrt(max(dot(l + g.v, l + g.v), 1e-8));
+    let nl0 = max(nl, 0.0);
+    let sun = look.key.xyz * select(0.0, lk_key_vis * open.y * nl0 * ag_mk_ggx(max(dot(n, h), 0.0), nv, nl0, AG_MK_FACE_A), (nl > 0.0) & (dot(g.n, l) > 0.0) & (lk_key_vis > 0.0));
     let a = max(c.a, 0.02);
     let add = (sky + sun) * (AG_MK_FACE_F * ag_mk_glint.w * day * (1.0 - ag_car_fog(world, g.m)) / a);
-    return vec4<f32>(c.rgb + add, c.a);
+    return vec4<f32>(c.rgb + select(vec3<f32>(0.0), add, live), c.a);
 }

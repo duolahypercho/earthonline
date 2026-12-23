@@ -93,6 +93,20 @@ pub const F_PLANT_CAST: u32 = 512;
 /// Priority 7 (`--screen-cull`): reject camera-view props projecting below ~1.5 px.
 pub const F_SCREEN_CULL: u32 = 1024;
 pub const F_ALL: u32 = 31 | F_AFLOAT | F_RETRO_VIEWER | F_SIGN_BACK_AGED | F_PLANT_CAST;
+
+static LOOSE_PROPS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// (eo-app `--breakaway-props`) Compile in the poses of props that have come loose (the `lo:`
+/// blocks of props_types.wgsl and props_cull.wgsl). Set before the pipelines are made; off, the
+/// shaders' text is as before.
+pub fn set_loose_props(on: bool) {
+    LOOSE_PROPS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn loose_props() -> bool {
+    LOOSE_PROPS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// A slot no instance uses (its model is out of range).
 pub const EMPTY: GpuPropInstance = GpuPropInstance { pos: [0.0; 3], yaw: 0.0, scale: [0.0; 3], model: u32::MAX, variant: 0, lamp: 0, slope: 0.0, pad: 0 };
 
@@ -1160,6 +1174,33 @@ fn leaf_pbr_shaders_validate() {
     validate("cull routed (tree impostors)", &plain(Some(700), true));
 }
 
+/// (`--breakaway-props`) the poses of loose props are in the shaders with the switch alone: on, the
+/// text is the off one with the `lo:` blocks added, and it validates drawn, shadowed and culled.
+#[test]
+fn loose_props_are_in_the_shaders_with_their_switch_alone() {
+    let types = |loose: bool| pr_types_src_from(PrTypesFacts { loose, ..pr_types_facts(None) });
+    let cull = |loose: bool| cull_source_with(Some(700), true, loose);
+    for (file, off, on) in [(crate::wgsl!("props_types.wgsl"), types(false), types(true)), (crate::wgsl!("props_cull.wgsl"), cull(false), cull(true))] {
+        assert!(!off.contains("pr_loose") && !off.contains("// lo:") && !on.contains("// lo:"));
+        let mut inside = false;
+        let blocks: Vec<&str> = file.lines().filter(|l| {
+            let l = l.trim();
+            inside = (inside || l == "// lo:on+") && l != "// lo:end";
+            inside && l != "// lo:on+"
+        }).collect();
+        let (mut left, mut added) = (off.lines().peekable(), vec![]);
+        for l in on.lines() {
+            if left.peek() == Some(&l) { left.next(); } else { added.push(l); }
+        }
+        assert!(left.next().is_none(), "nothing of the off text is lost");
+        assert_eq!(added.len(), blocks.len(), "and only the blocks are new");
+    }
+    let validate = crate::cache_visibility_test::validate;
+    validate(&prop_draw_source_with(&types(true)));
+    validate(&format!("{}\n{}", types(true), crate::wgsl!("props_shadow.wgsl")));
+    validate(&format!("{}\n{}\nfn pr_occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {{ return false; }}\n", types(true), cull(true)));
+}
+
 /// (`--leaf-fall`) the falling leaves' module parses and validates with the colour module's
 /// feature sets, its entry points there, and the leaf pipeline's own module is untouched by it.
 #[test]
@@ -1266,7 +1307,9 @@ fn park_botanical_shader_flags_and_validation() {
 fn leaf_pbr_off_leaves_the_shaders_as_they_were() {
     let off = cull_source(None, false);
     assert!(!off.contains("PR_LP") && !off.contains("lp:") && !off.contains("pr_lp_view"));
-    let file = marker_select(crate::wgsl!("props_cull.wgsl"), "ti", false);
+    // the shared projection the cull begins with (`cull_source_with`), then the file
+    let (projection, _) = crate::wgsl!("cluster_geometry/nanite_pages/lod.wgsl").split_once("fn evaluate_lod(").unwrap();
+    let file = format!("{projection}\n{}", marker_select(crate::wgsl!("props_cull.wgsl"), "ti", false));
     let unmarked: String = file.lines().filter(|l| !l.contains("lp:")).map(|l| format!("{l}\n")).collect();
     // every line of the off text is the file's own, in order (the routed blocks only taken out)
     let mut it = unmarked.lines();
@@ -1468,7 +1511,7 @@ fn tree_impostors_off_leaves_the_cull_as_it_was() {
                 _ => {}
             }
         }
-        let expect = marker_select(&(lines.join("\n") + "\n"), "lp", lp.is_some());
+        let expect = marker_select(&marker_select(&(lines.join("\n") + "\n"), "lp", lp.is_some()), "lo", false);
         assert!(off.ends_with(&expect), "the off cull is the file's off text (after the leaf routing's header)");
     }
 }
@@ -1529,6 +1572,8 @@ pub(crate) struct PrTypesFacts {
     mats: bool,
     fig: bool,
     population: bool,
+    /// (`--breakaway-props`) `set_loose_props`.
+    loose: bool,
 }
 
 fn pr_types_facts(library: Option<&PropLibrary>) -> PrTypesFacts {
@@ -1556,7 +1601,7 @@ fn pr_types_facts(library: Option<&PropLibrary>) -> PrTypesFacts {
     // the chain-link fabric (props_lib2.rs `CHAIN_LINK_BASE`, `--underpass-dressing`): sheared along its length by its grade.
     // and switchback terrace botanicals (`SWITCHBACK_PLANT_BASE`, `--switchback-streets`): sheared to exact terrace slope via `pr_veg_grad`.
     let fig = library.is_some_and(|lib| lib.fig.is_some());
-    PrTypesFacts { opaque_flags, grove_rows: [u32::MAX; 2], park_leaf, sign_atlas, birds, bank_flowers, verge_life, mats, fig, population: crate::rigid_vegetation::foliage_enabled() }
+    PrTypesFacts { opaque_flags, grove_rows: [u32::MAX; 2], park_leaf, sign_atlas, birds, bank_flowers, verge_life, mats, fig, population: crate::rigid_vegetation::foliage_enabled(), loose: loose_props() }
 }
 
 fn pr_types_src_with(library: Option<&PropLibrary>) -> String {
@@ -1564,7 +1609,7 @@ fn pr_types_src_with(library: Option<&PropLibrary>) -> String {
 }
 
 fn pr_types_src_from(f: PrTypesFacts) -> String {
-    let PrTypesFacts { opaque_flags, grove_rows: [understory, tea], park_leaf, sign_atlas, birds, bank_flowers, verge_life, mats, fig, population } = f;
+    let PrTypesFacts { opaque_flags, grove_rows: [understory, tea], park_leaf, sign_atlas, birds, bank_flowers, verge_life, mats, fig, population, loose } = f;
     let (ferry_nw, ferry_u, ferry_n, _) = eo_props::embarcadero_props::ferry_frame();
     let emb_scale = eo_data::groundscale::scale() as f32;
     let chain = format!(
@@ -1631,7 +1676,7 @@ fn pr_types_src_from(f: PrTypesFacts) -> String {
         crate::props_lib2::YARD_ITEM_BASE,
         crate::props_lib2::YARD_BACK_BASE + crate::props_lib2::yard_backs::COUNT,
         // (`--leaf-shapes`) a survey tree's blade polygon flutters by its own cell's length (the `lsh:` pair)
-        crate::props_lib2::ground_plant_models::types_wgsl(&format!("{}\n{}", crate::wgsl!("props_types.wgsl"), marker_select(crate::wgsl!("props_instance.wgsl"), "lsh", eo_props::survey_models::leaf_shapes::enabled())))
+        crate::props_lib2::ground_plant_models::types_wgsl(&format!("{}\n{}", marker_select(crate::wgsl!("props_types.wgsl"), "lo", loose), marker_select(crate::wgsl!("props_instance.wgsl"), "lsh", eo_props::survey_models::leaf_shapes::enabled())))
     ) + &leaf_legacy_wgsl(veg_bits() & VEG_LEGACY_LEAF_HUE != 0)
         + crate::rigid_vegetation::draw::shader()
         + &format!("\nconst PR_FIG: bool = {fig};\nconst PR_NANITE_FOLIAGE: bool = {population};\n")
@@ -2011,8 +2056,14 @@ pub(crate) fn marker_select(src: &str, tag: &str, on: bool) -> String {
 ///
 /// (`--tree-impostors`, `ti`) a model's camera end (its `cast[2]`: at its mid level's end,
 /// props_lib2.rs `TREE_MID_END_M`) read only when on (the `ti:` blocks); off, the cull as before.
+///
+/// (`--breakaway-props`) a prop that has come loose is culled where it lies (the `lo:` block).
 pub(crate) fn cull_source(lp_first: Option<u32>, ti: bool) -> String {
-    let body = marker_select(&marker_select(crate::wgsl!("props_cull.wgsl"), "ti", ti), "lp", lp_first.is_some());
+    cull_source_with(lp_first, ti, loose_props())
+}
+
+fn cull_source_with(lp_first: Option<u32>, ti: bool, loose: bool) -> String {
+    let body = marker_select(&marker_select(&marker_select(crate::wgsl!("props_cull.wgsl"), "ti", ti), "lp", lp_first.is_some()), "lo", loose);
     let (projection, _) = crate::wgsl!("cluster_geometry/nanite_pages/lod.wgsl")
         .split_once("fn evaluate_lod(").expect("shared projected sphere cut");
     let body = format!("{projection}\n{body}");

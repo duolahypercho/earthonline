@@ -71,7 +71,7 @@ struct Build {
 
 // Worktree roots are known to the running checkout. Never execute anything
 // from a candidate checkout or accept a path into an unrelated repository.
-fn trusted_root(host: &Path, requested: &Path) -> Result<PathBuf> {
+pub(super) fn trusted_root(host: &Path, requested: &Path) -> Result<PathBuf> {
     ensure!(requested.is_absolute(), "supply an absolute worktree root");
     let root = requested.canonicalize().context("unknown worktree")?;
     let host = host.canonicalize()?;
@@ -105,7 +105,7 @@ fn trusted_root(host: &Path, requested: &Path) -> Result<PathBuf> {
     Ok(root)
 }
 
-fn file(root: &Path, name: &str) -> Result<PathBuf> {
+pub(super) fn file(root: &Path, name: &str) -> Result<PathBuf> {
     let rel = Path::new(name);
     ensure!(
         name.len() <= 512

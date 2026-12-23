@@ -35,6 +35,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 RECORDS = ROOT / "native/eo-agents/data/car-finishes.json"
+SHARED = ROOT / "native/eo-assets/data/materials.json"
 AUTOMOTIVE = ROOT / "native/eo-agents/src/automotive.rs"
 SCHEMA = "eo-material-records/1"
 
@@ -60,6 +61,12 @@ def table():
     data = json.loads(RECORDS.read_text(encoding="utf-8"))
     assert data["schema"] == SCHEMA, data["schema"]
     records = {r["id"]: r for r in data["records"]}
+    # A finish that `uses` a shared material has its parameters under its own.
+    shared = {r["id"]: r for r in json.loads(SHARED.read_text(encoding="utf-8"))["records"]}
+    for r in records.values():
+        if "uses" in r:
+            assert shared[r["uses"]]["master"] == r["master"], r["id"]
+            r["params"] = {**shared[r["uses"]]["params"], **r.get("params", {})}
     src = AUTOMOTIVE.read_text(encoding="utf-8")
     block = src[src.index("pub const SLOTS"):]
     block = block[:block.index("];")]

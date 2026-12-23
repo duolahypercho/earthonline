@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use glam::DVec3;
 use rapier3d::prelude::*;
 
-use crate::vehicle::VehicleSpec;
+use crate::vehicle::{Cabin, VehicleSpec, chassis_shape};
 use crate::world::{CollisionWorld, layer};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -13,7 +13,8 @@ pub enum TrafficChassis {
     /// Proxy for an actor without a measured mesh, or for a parked catalogue body.
     Class { length: f32, width: f32 },
     /// Chassis bounds and wheel placement in metres relative to the drawn road datum.
-    Mesh { min: glam::Vec3, max: glam::Vec3, wheels: [[f32; 2]; 4], wheel_radius: f32 },
+    /// `cabin`: the body's own (`--car-body-shape`), for a car that is not a box to its roof.
+    Mesh { min: glam::Vec3, max: glam::Vec3, wheels: [[f32; 2]; 4], wheel_radius: f32, cabin: Option<Cabin> },
 }
 
 impl TrafficChassis {
@@ -21,6 +22,13 @@ impl TrafficChassis {
         match self {
             Self::Class { length, .. } => length,
             Self::Mesh { min, max, .. } => max.z - min.z,
+        }
+    }
+
+    pub(crate) fn cabin(self) -> Option<Cabin> {
+        match self {
+            Self::Class { .. } => None,
+            Self::Mesh { cabin, .. } => cabin,
         }
     }
 
@@ -120,7 +128,7 @@ impl TrafficBodies {
                     .pose(pose)
                     .build(),
             );
-            let collider = crate::vehicle::chassis_collider_builder(half)
+            let collider = ColliderBuilder::new(chassis_shape(offset, half, car.chassis.cabin()))
                 .collision_groups(InteractionGroups::new(
                     layer::VEHICLE,
                     layer::VEHICLE | layer::CHARACTER | layer::PEDESTRIAN,
@@ -213,6 +221,7 @@ mod tests {
             max,
             wheels: [[0.78, 1.45], [-0.78, 1.45], [0.78, -1.35], [-0.78, -1.35]],
             wheel_radius: 0.34,
+            cabin: None,
         };
         let mut traffic = TrafficBodies::default();
         traffic.sync(

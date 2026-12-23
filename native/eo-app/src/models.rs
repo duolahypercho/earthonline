@@ -896,7 +896,8 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     let profiled = set.materials.profiles_for_upload(
         materials, features, ctx.ray_query, args.msaa, debug_ids,
     );
-    materials = &profiled;
+    let shared = crate::live_surfaces::start(&set.materials.names, &profiled);
+    materials = &shared;
     if (args.look.lighting.rt_gi
         || args.look.lighting.rt_reflect
         || args.look.lighting.path_trace
@@ -1131,6 +1132,8 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         [models.object as usize, models_end, kit_end, street_end, objects.len()],
         world,
     ));
+    // (`--model-lods`) the levels are kept beside the cluster cache.
+    eo_render::model_lods::set_cache_dir(crate::cache_dir(args).map(|d| d.join("geometry")));
     let mut r = Renderer::from_init_with_maps(
         ctx,
         &RendererInit {

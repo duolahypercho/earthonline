@@ -586,6 +586,7 @@ pub const REBUILT_ELSEWHERE: &[&str] = &[
     "agents_rt_maps.wgsl",
     "agents_rt_common.wgsl",
     "agents_rt_probe.wgsl",
+    "rt_mirror.wgsl",
     "people_contact.wgsl",
     "people_contact_depth.wgsl",
     "people_capsules.wgsl",

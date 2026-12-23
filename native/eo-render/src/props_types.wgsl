@@ -185,7 +185,20 @@ fn pr_blackbird(i: PrInstance) -> bool {
     return PR_VERGE_LIFE && (i.model == PR_BLACKBIRD || i.model == PR_BLACKBIRD + 1u);
 }
 
+// lo:on+
+// (`--breakaway-props`) A prop that has come loose: `lamp` says so, and `pad` is its body's roll
+// and pitch, packed as a boat's (eo-app props.rs `LOOSE_LAMP`).
+fn pr_loose(i: PrInstance) -> bool {
+    return i.lamp == 0x4c4f4f53u && (i.pad & PR_AFLOAT_BIT) != 0u;
+}
+
+// lo:end
 fn pr_afloat_on(i: PrInstance) -> bool {
+// lo:on+
+    if (pr_loose(i)) {
+        return true;
+    }
+// lo:end
     // A boat only (`BOAT_BASE .. BOAT_BASE + PR_BOAT_COUNT`, i.e. `PR_BOAT_START..PR_BOAT_END`).
     // Vegetation, pull boxes, and district/pole lamps store gradients or lamp seeds in `pad`
     // whose top bit can be set and must never be turned as a hull's roll and pitch.
@@ -299,6 +312,11 @@ fn pr_veg_grad(i: PrInstance) -> vec2<f32> {
 // aged street sign post's subtle deterministic lean (`<= 1.5°`, eo-props `signs::post_lean_xz`,
 // `--aged-signs`): the horizontal shear per metre of its height, in `pad`.
 fn pr_tree_lean(i: PrInstance) -> vec2<f32> {
+// lo:on+
+    if (pr_loose(i)) {
+        return vec2<f32>(0.0);
+    }
+// lo:end
     if (i.model == PR_SIGN_POST && i.pad != 0u) {
         return unpack2x16snorm(i.pad) * 4.0;
     }
