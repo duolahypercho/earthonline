@@ -228,6 +228,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--refit-ray-bodies".into(), "--no-refit-ray-bodies".into()));
     registered.insert(("--order-ray-structures".into(), "--no-order-ray-structures".into()));
     registered.insert(("--rays-in-turn".into(), "--no-rays-in-turn".into()));
+    registered.insert(("--parallel-ray-builds".into(), "--no-parallel-ray-builds".into()));
     registered.insert(("--merge-caster-passes".into(), "--no-merge-caster-passes".into()));
     registered.insert(("--settled-uniforms".into(), "--no-settled-uniforms".into()));
     registered.insert(("--indirect-validation".into(), "--no-indirect-validation".into()));
