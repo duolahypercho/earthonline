@@ -47,6 +47,7 @@ pub mod brdf; // (`--ms-ggx`) the surface model's multiple-scattering term (SU1)
 pub mod geom_polish; // (`--edge-round`, `--organic-warp`) global rounded-edge bevel & organic surface imperfection shaders
 mod virtual_shadow;
 pub mod shadow_merge; // (`--merge-caster-passes`) one pass per sun cascade
+pub mod shadow_bounds; // the sun and far-shadow lists drawn no further than their culls can fill
 pub mod settled_uniforms; // (`--settled-uniforms`) the shaders with the settings of the moment built in
 pub mod small_tiles; // (`--small-tiles`) passes whose work falls on few tiles
 #[cfg(test)]
@@ -1282,6 +1283,8 @@ pub struct Renderer {
     /// conservative ranges the fixed-slot lists are drawn in (`draw_ranges`;
     /// None: the whole lists, as before: `--no-draw-ranges`, the compacted lists, a stress copy).
     ranges: Option<std::sync::Mutex<draw_ranges::DrawRanges>>,
+    /// the shadow lists' bounds from the CPU copy of the object table (None: a stress copy).
+    shadow_casters: Option<std::sync::Mutex<shadow_bounds::ShadowBounds>>,
     /// this frame's ranges of the camera's opaque list and transparent list (slots), set by `update`.
     frame_ranges: std::sync::Mutex<Option<(draw_ranges::Ranges, draw_ranges::Ranges)>>,
     /// this frame's 6 camera frustum planes (set by `update`, used for CPU-side overlay culling).
@@ -2800,6 +2803,7 @@ impl Renderer {
             rt_restir_di,
             ranges: (!ctx.compaction() && n == 1 && pace::draw_ranges_on()).then(|| std::sync::Mutex::new(draw_ranges::DrawRanges::new(&objects, hlod::HlodOptions::from_env().on))),
             frame_ranges: std::sync::Mutex::new(None),
+            shadow_casters: (n == 1).then(|| std::sync::Mutex::new(shadow_bounds::ShadowBounds::new(&objects))),
             last_frustum: std::sync::Mutex::new(None),
             photo_mode: photo_mode::PhotoModeGpu::new(&ctx.device, &ctx.queue), // photo mode
             keep_depth_readback: std::sync::atomic::AtomicBool::new(false),
@@ -3182,6 +3186,9 @@ impl Renderer {
         if let Some(g) = &self.glass_runs {
             g.stage(offset, data.len());
         }
+        if let Some(b) = &self.shadow_casters {
+            b.lock().unwrap().staged(offset, data.len());
+        }
         self.track_object_write(offset, data);
     }
 
@@ -3200,6 +3207,9 @@ impl Renderer {
         self.note_vis_added(objs);
         if let Some(r) = &self.ranges {
             r.lock().unwrap().write(offset, data);
+        }
+        if let Some(b) = &self.shadow_casters {
+            b.lock().unwrap().write(offset, data);
         }
     }
 
@@ -3352,6 +3362,9 @@ impl Renderer {
         queue.write_buffer(&self.hlod_map_buf, 0, bytemuck::cast_slice(&words));
         if let Some(r) = &self.ranges {
             r.lock().unwrap().set_hlod_map(&words);
+        }
+        if let Some(b) = &self.shadow_casters {
+            b.lock().unwrap().set_hlod_map(&words);
         }
     }
 
@@ -3549,6 +3562,7 @@ impl Renderer {
             Target::PropInstances => {
                 if let Some(p) = self.props.get() {
                     queue.write_buffer(p.instance_buffer(), offset, data);
+                    p.note_instances(offset, data);
                 }
             }
             // wire segments and lamp lights.
@@ -4297,6 +4311,9 @@ impl Renderer {
             wide: if self.bounded { frustum_planes(bounds::ViewKey::widened(cam).view_proj()).map(|p| p.to_array()) } else { [[0.0; 4]; 6] },
             guard: [cam.far + ring_margin, bounds::NEAR_M, self.bounded as u32 as f32, self.look.sky.underground_roof_cut_y()],
         };
+        if let Some(b) = &self.shadow_casters {
+            b.lock().unwrap().begin_frame();
+        }
         // (no multi-draw-indirect-count) the blocks of slots this frame's cull can fill.
         *self.frame_ranges.lock().unwrap() = self.ranges.as_ref().map(|r| {
             let mut r = r.lock().unwrap();
@@ -4928,6 +4945,7 @@ impl Renderer {
                 p.encode_pre_with(enc, &self.look, false);
             }
         }
+        self.bound_shadow_lists(); // at encode time: every write so far is in the CPU copy
         self.look.encode_shadows_with(enc, &self.vertex_buf, &self.index_buf, ts, &|pass, c| {
             if !ug.no_sky_portal {
                 self.groundcover.draw_shadow(pass, c, &self.look);
@@ -6681,6 +6699,9 @@ impl Renderer {
         queue.write_buffer(&self.hlod_flags_buf, 0, bytemuck::cast_slice(flags));
         if let Some(r) = &self.ranges {
             r.lock().unwrap().set_hlod_flags(flags); // the kit boxes' rule (draw_ranges)
+        }
+        if let Some(b) = &self.shadow_casters {
+            b.lock().unwrap().set_hlod_flags(flags);
         }
     }
 

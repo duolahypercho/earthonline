@@ -393,6 +393,11 @@ impl Maps {
     }
 }
 
+/// The view-projection at the head of a page's view uniform.
+fn page_views(words: &[f32; 64]) -> crate::shadow_bounds::Mat {
+    std::array::from_fn(|c| std::array::from_fn(|r| words[4 * c + r]))
+}
+
 impl Renderer {
     pub fn virtual_shadow_stats(&self) -> serde_json::Value {
         let Some(maps) = &self.look.virtual_maps else {
@@ -621,16 +626,21 @@ impl Renderer {
                     self.look
                         .bind_casters(&mut pass, view, &self.vertex_buf, &self.index_buf);
                     let offset = page.slot as u64 * u64::from(COMMANDS) * crate::DRAW_ARGS_BYTES;
+                    // the page's list is compacted: no further than the cull can fill it
+                    let commands = self.page_cap(&page_views(&views[page.slot]), COMMANDS);
+                    if commands == 0 {
+                        continue;
+                    }
                     if maps.indirect_count {
                         pass.multi_draw_indexed_indirect_count(
                             &maps.draws,
                             offset,
                             &maps.bins,
                             page.slot as u64 * 4,
-                            COMMANDS,
+                            commands,
                         );
                     } else {
-                        pass.multi_draw_indexed_indirect(&maps.draws, offset, COMMANDS);
+                        pass.multi_draw_indexed_indirect(&maps.draws, offset, commands);
                     }
                 }
             }
