@@ -8,6 +8,14 @@
 const AG_RT_PANE_BIAS_M: f32 = 0.035;
 const AG_RT_PANE_BIAS_PER_M: f32 = 0.0008;
 
+// sf:CAR_DAY_GLASS+
+// (`--car-day-glass`) What is left of a window's daylight sky mix (agents_draw.wgsl `ag_dg_sky`) where
+// its ray met something: the gaps in a tree's crown, and past the rays' range the share they fade by.
+fn ag_dg_saw(gap: f32, dist: f32) -> f32 {
+    return mix(1.0, gap, 1.0 - smoothstep(AG_RT_FULL_M, AG_RT_END_M, dist));
+}
+
+// sf:end
 // rgb the light of what the ray met, a the share of open sky it saw, as the map holds them. `n` the
 // pane's shading normal toward the eye. The car's traced copy is coarser than the drawn body, so
 // the ray is taken up where it leaves the car's own box (agents_rt.wgsl `ag_rt_self_exit`).
@@ -25,9 +33,7 @@ fn ag_rt_pane(in: AgOut, g: AgSurf, n: vec3<f32>, dist: f32) -> vec4<f32> {
 // sf:end
     let gap = select(0.0, AG_RT_CROWN_GAP, (h.flags & RT_HF_FOLIAGE) != 0u);
 // sf:CAR_DAY_GLASS+
-    // (`--car-day-glass`) the window shows what this ray met, as far as the ray is used at all: the
-    // daylight sky mix takes only the rest (agents_draw.wgsl `ag_shade_all`)
-    ag_dg_open = mix(1.0, gap, 1.0 - smoothstep(AG_RT_FULL_M, AG_RT_END_M, dist));
+    ag_dg_open = ag_dg_saw(gap, dist);
 // sf:end
     let cap = AG_RT_MAX_WHITE / max(look.key.w, 0.15);
     return vec4<f32>(clamp(rad, vec3<f32>(0.0), vec3<f32>(cap)) * (1.0 - gap), gap);

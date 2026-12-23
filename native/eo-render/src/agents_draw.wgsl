@@ -1919,9 +1919,7 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
         g.s.ao = g.s.ao * mix(0.58, 1.0, smoothstep(0.0, 0.22, h_foot));
     }
 // sf:CAR_DAY_GLASS+
-    // (`--car-day-glass`) a driver or passenger sits in the cabin's light (its glass: the end)
-    let in_cabin = is_person_model && rail_agent.clip == AG_CABIN_CLIP;
-    g.s.ao = g.s.ao * select(1.0, AG_CG_OPEN_SHARE, in_cabin);
+    let in_cabin = is_person_model && rail_agent.clip == AG_CABIN_CLIP; // (`--car-day-glass`) lit at the end
 // sf:end
     let person = SF_PEOPLE_SHADING && is_person;
     // GENERATED_SKIN_VISIBILITY
@@ -2118,7 +2116,7 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
                 c = vec4<f32>(mix(c.rgb, max(live_add + ff_g, c.rgb * 0.45), 0.55 * day_g), c.a);
 // sf:CAR_DAY_GLASS+
                 // (`--car-day-glass`) the open sky only where no ray said what the window mirrors
-                c = vec4<f32>(mix(c.rgb, max(live_add + ff_g, c.rgb * 0.45), 0.55 * day_g * ag_dg_open), c.a);
+                c = vec4<f32>(mix(c.rgb, max(live_add + ff_g, c.rgb * 0.45), ag_dg_sky(day_g)), c.a);
 // sf:end
             }
         } else if (!ag_is_lamp) {
@@ -2146,7 +2144,13 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     // cabin's light through the glass (`ag_cg_pane`), the fog as it was; a pane gone, nothing
     // (a select, no branch: `ag_cp_settle`)
     let cg_fog = look.fog_color.xyz * ag_car_fog(in.world, g.m);
+// sf:CAR_DAY_GLASS+
+    let cg_direct = ag_dg_direct(g, c.rgb - cg_fog, (1.0 - ag_car_fog(in.world, g.m)) * select(vec3<f32>(1.0), AG_CF_CABIN, car.fx.y > 0.0));
+// sf:end
+// sf:CAR_GLASS+
     c = select(c, select(vec4<f32>(cg_fog + (c.rgb - cg_fog) * car.cg, c.a), vec4<f32>(0.0), car.cg < 0.0), car_on & (car.cg != 1.0));
+// sf:CAR_DAY_GLASS+
+    c = vec4<f32>(c.rgb + cg_direct * ag_dg_sun, c.a); // (`--car-day-glass`) the sun where it reaches into the cabin
 // sf:end
     if (person) {
         c = vec4<f32>(c.rgb + pp_person(g, person_class), c.a);
@@ -2186,9 +2190,11 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
         }
     }
 // sf:CAR_DAY_GLASS+
-    // (`--car-day-glass`) all of a driver's light came in through the front glass
+    // (`--car-day-glass`) a driver or passenger sits in the cabin's light, come in by the front glass
     let cabin_fog = look.fog_color.xyz * lk_fog_out;
-    c = select(c, vec4<f32>(cabin_fog + (c.rgb - cabin_fog) * AG_CG_T_FRONT, c.a), in_cabin);
+    let seat = ag_dg_cabin(true, 0.0, false, AG_CG_T_FRONT);
+    let seat_lit = c.rgb - cabin_fog;
+    c = select(c, vec4<f32>(cabin_fog + seat_lit * seat.x + ag_dg_direct(g, seat_lit, vec3<f32>(1.0 - lk_fog_out)) * seat.y, c.a), in_cabin);
 // sf:end
     return c;
 }
@@ -3593,8 +3599,8 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
     if (paint || role == 0u || role == AG_ROLE_TRIM) {
         let turned = smoothstep(0.05, 0.25, -dot(normalize(in.normal), (*g).v)) * smoothstep(1.3, 1.6, arch);
         let lit = ag_dg_cabin(in.glass_pane == 8u, turned, paint, ag_cg_cabin(ag_cg_frame(a.model), hs, local.z));
-        (*g).s.ao = (*g).s.ao * lit.x;
-        k.cg = lit.y;
+        k.cg = lit.x;
+        ag_dg_sun = lit.y;
     }
 // sf:end
     if (paint) {
@@ -3979,8 +3985,6 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             // The cabin in its own shade; the screen dark in a parked car.
 // sf:CAR_DAY_GLASS-
             (*g).s.ao = (*g).s.ao * AG_CAR_CABIN_AO;
-// sf:CAR_DAY_GLASS+
-            (*g).s.ao = (*g).s.ao * AG_CG_OPEN_SHARE; // (`--car-day-glass`) what its windows leave open, measured
 // sf:end
             (*g).m.emissive = (*g).m.emissive * select(0.35, 0.0, parked);
             if (ag_car_finish_on()) {
@@ -4001,6 +4005,11 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             // clear) behind it (`ag_shade` scales the lit colour); with `--car-finish` the
             // cabin's colour (`AG_CF_CABIN`) already holds float glass's light-through once
             k.cg = ag_cg_cabin(ag_cg_frame(a.model), hs, local.z) / select(1.0, dot(AG_CF_GLASS_T, vec3<f32>(0.2126, 0.7152, 0.0722)), k.fx.y > 0.0);
+// sf:CAR_DAY_GLASS+
+            // (`--car-day-glass`) and of all of it but the sun's, only what the windows leave open
+            let inside = ag_dg_cabin(true, 0.0, false, k.cg);
+            k.cg = inside.x;
+            ag_dg_sun = inside.y;
 // sf:end
         }
         case 8u: {
@@ -4889,14 +4898,32 @@ const AG_CG_OPEN_SHARE: f32 = 0.23;
 // (agents_rt_glass.wgsl `ag_rt_pane`).
 var<private> ag_dg_open: f32 = 1.0;
 
-// The light on a part of the shell or the trim: x what its sky light is scaled by, y what all of
-// its light is, for `t` the light-through of the glass by it. `marked`: inside the cabin. The
-// back of an outer panel (`turned`) is lit by its street side's normal, and lacquer (`lacquered`)
-// mirrors a sky its shade does not hold back: both take the open share on all their light.
+// The share of the sun's own light, and of a part's own glow, that a surface in a cabin gets back
+// after its light was scaled (`ag_dg_cabin` y): the sun's shadow already says where it reaches in.
+var<private> ag_dg_sun: f32 = 0.0;
+
+// The light on a part of a car by a window, for `t` the light-through of the glass there: x what
+// all of its light is scaled by, y the share `ag_dg_direct` adds back. Sky, street and lamps alike
+// reach a cabin only through the share of its view the windows leave open (the lamps' light has no
+// roof in its way otherwise), so nothing here knows whether it is day, night or a garage.
+// `marked`: inside the cabin. The back of an outer panel (`turned`) is lit by its street side's
+// normal, and lacquer (`lacquered`) mirrors a sky no shadow holds back: neither gets the sun back.
 fn ag_dg_cabin(marked: bool, turned: f32, lacquered: bool, t: f32) -> vec2<f32> {
     let part = select(0.0, 1.0, marked);
     let shell = max(turned, select(0.0, part, lacquered));
-    return vec2<f32>(mix(1.0, AG_CG_OPEN_SHARE, part * (1.0 - shell)), mix(mix(1.0, t, part), AG_CG_OPEN_SHARE * t, shell));
+    return vec2<f32>(mix(1.0, AG_CG_OPEN_SHARE * t, max(part, shell)), (1.0 - AG_CG_OPEN_SHARE) * t * part * (1.0 - shell));
+}
+
+// The sun's own light on a surface after `look_light` (its shadow as found there), and the
+// surface's own glow, of `lit`, all of its light; `kept` what is left of both on the way out.
+fn ag_dg_direct(g: AgSurf, lit: vec3<f32>, kept: vec3<f32>) -> vec3<f32> {
+    let sun = g.s.albedo * (1.0 - g.s.metal) / LK_PI * look.key.xyz * (lk_key_vis * max(dot(g.s.n, look.key_dir.xyz), 0.0));
+    return min((sun + g.m.emissive.rgb) * kept, max(lit, vec3<f32>(0.0)));
+}
+
+// How much of the open sky the daylight glass still mixes in, for `day` the day's share.
+fn ag_dg_sky(day: f32) -> f32 {
+    return 0.55 * day * ag_dg_open;
 }
 
 // A pane that passes `t0` head-on, seen at cosine `nv`: x its first face's reflection, y its
@@ -4911,6 +4938,39 @@ fn ag_dg_optics(t0: f32, nv_in: f32) -> vec3<f32> {
     let f = r * r;
     let once = (1.0 - f) * (1.0 - f) / (1.0 - f * f * (t * t));
     return vec3<f32>(0.5 * (f.x + f.y), 0.5 * dot(once, f) * t * t, 0.5 * (once.x + once.y) * t);
+}
+
+// (`--car-day-glass`) A car or its driver in a tunnel, before `ag_shade_bore_all` lights it (by the
+// bore's lamps and the portal's daylight; the cars' own materials are not drawn there): a window
+// passes and mirrors as in the street. Returns what the light is scaled by: the cabin's, through
+// its windows; a window's mirror over its blend; else 1.
+fn ag_dg_bore(g: ptr<function, AgSurf>, in: AgOut) -> f32 {
+    let a = ag_agents[in.agent];
+    let kind = ag_models[a.model].model_class;
+    let car = ag_car_on() & (kind == AG_VEHICLE);
+    let role = ((*g).m.flags >> AG_ROLE_SHIFT) & 15u;
+    let fr = ag_cg_frame(a.model);
+    let hs = vec2<f32>(f32(a.color & 0xfffu), f32(a.model) + f32((a.color >> 12u) & 0xfffu) * 0.37); // (`ag_car_prepare`'s)
+    let away = dot(normalize(in.normal), (*g).v) < 0.0;
+    // the pane, one face for both: of two drawn faces the far one draws nothing
+    let pane = in.glass_pane & 7u;
+    let t0 = select(ag_cg_behind(fr, hs), select(AG_CG_T_FRONT, AG_CG_T_WINDSCREEN, pane == 1u), (pane == 1u) | (pane == 2u));
+    let nv = saturate(dot((*g).n, (*g).v));
+    let o = ag_dg_optics(t0, nv);
+    let window = car & ((role == AG_ROLE_GLASS) | (role == AG_ROLE_GLASS_TINT));
+    let hidden = (fr.z > 0.5) & (in.glass_pane <= 8u) & away;
+    let alpha = select(max(1.0 - o.z, 0.02), 0.0, hidden);
+    (*g).s.albedo = select((*g).s.albedo, vec3<f32>(0.0), window);
+    (*g).s.metal = select((*g).s.metal, 0.0, window);
+    (*g).s.alpha = select((*g).s.alpha, alpha, window);
+    let mirrored = select((o.x + o.y) / (glass_schlick(0.04, nv, 5.0) * max(alpha, 0.02)), 0.0, hidden);
+    // the cabin and the shell's inside
+    let paint = ((*g).m.flags & AG_M_PAINT) != 0u;
+    let interior = role == AG_ROLE_INTERIOR;
+    let shell = paint | (role == AG_ROLE_LIVERY) | (role == 0u) | (role == AG_ROLE_TRIM);
+    let inside = ag_dg_cabin(interior | (shell & (in.glass_pane == 8u)), 0.0, false, ag_cg_cabin(fr, hs, in.local.z)).x;
+    let seated = (kind == AG_PERSON) & (a.clip == AG_CABIN_CLIP);
+    return select(select(select(1.0, inside, car), AG_CG_OPEN_SHARE * AG_CG_T_FRONT, seated), mirrored, window);
 }
 
 // sf:end
@@ -5030,7 +5090,13 @@ fn ag_shade_bore_all(in: AgOut) -> vec4<f32> {
     }
 // sf:end
     let d = f32(ag_agents[in.agent].flags >> AG_BORE_DEPTH_SHIFT) / AG_BORE_DEPTH_QUANT;
+// sf:CAR_DAY_GLASS-
     let c = sx_bore_light_at(g.s, g.m, g.v, in.world, 0u, d);
+// sf:CAR_DAY_GLASS+
+    let through = ag_dg_bore(&g, in); // (`--car-day-glass`) a cabin and its windows, by the bore's own light
+    let bore_lit = sx_bore_light_at(g.s, g.m, g.v, in.world, 0u, d);
+    let c = vec4<f32>(bore_lit.rgb * through, bore_lit.a);
+// sf:end
 // sf:BORE_PROBE+
     let channel = i32(round(look.ao_params.z));
     if (channel == 22) { return vec4f(c.rgb + vec3f(0., 0., lk_luma(g.m.emissive.rgb)), c.a); }

@@ -1,0 +1,422 @@
+//! (tests) Runs one function of an assembled shader on the CPU, from naga's own reading of it,
+//! so a test checks the numbers the shader's text gives with no graphics card. Scalars, vectors,
+//! structs, arrays, `if`, calls, private and buffer variables; no loops, matrices, textures or
+//! derivatives: a function that needs one of those is given a value instead (`Shader::stub`).
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use wgpu::naga::{self, BinaryOperator as Bin, Expression as Ex, Function, Handle, Literal, MathFunction as Math, ScalarKind, Statement, TypeInner, UnaryOperator};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum V {
+    F(f32),
+    U(u32),
+    I(i32),
+    B(bool),
+    /// A vector, struct or array.
+    L(Vec<V>),
+    /// Memory: which variable, and the members taken into it.
+    Ptr(usize, Vec<usize>),
+}
+
+impl V {
+    pub fn f(&self) -> f32 {
+        let V::F(x) = self else { panic!("not a float: {self:?}") };
+        *x
+    }
+    pub fn u(&self) -> u32 {
+        let V::U(x) = self else { panic!("not a u32: {self:?}") };
+        *x
+    }
+    fn b(&self) -> bool {
+        let V::B(x) = self else { panic!("not a bool: {self:?}") };
+        *x
+    }
+    pub fn list(&self) -> &[V] {
+        let V::L(x) = self else { panic!("not a list: {self:?}") };
+        x
+    }
+    pub fn floats(&self) -> Vec<f32> {
+        self.list().iter().map(V::f).collect()
+    }
+    pub fn vec(x: &[f32]) -> V {
+        V::L(x.iter().map(|x| V::F(*x)).collect())
+    }
+    fn index(&self) -> usize {
+        match self {
+            V::U(x) => *x as usize,
+            V::I(x) => *x as usize,
+            v => panic!("not an index: {v:?}"),
+        }
+    }
+}
+
+pub struct Shader {
+    m: naga::Module,
+    memory: RefCell<Vec<V>>,
+    globals: RefCell<HashMap<Handle<naga::GlobalVariable>, usize>>,
+    stubs: HashMap<String, V>,
+}
+
+struct Frame<'a> {
+    f: &'a Function,
+    args: Vec<V>,
+    done: Vec<Option<V>>,
+    locals: HashMap<Handle<naga::LocalVariable>, usize>,
+}
+
+/// `f` over the lanes of its operands, a scalar given to every lane.
+fn lanes(of: &[&V], f: &impl Fn(&[&V]) -> V) -> V {
+    let Some(n) = of.iter().find_map(|v| if let V::L(l) = v { Some(l.len()) } else { None }) else { return f(of) };
+    V::L((0..n).map(|k| f(&of.iter().map(|v| if let V::L(l) = v { &l[k] } else { *v }).collect::<Vec<_>>())).collect())
+}
+
+impl Shader {
+    pub fn new(m: naga::Module) -> Self {
+        Self { m, memory: RefCell::default(), globals: RefCell::default(), stubs: HashMap::new() }
+    }
+
+    /// Every call of `name` gives `v`.
+    pub fn stub(&mut self, name: &str, v: V) {
+        assert!(self.m.functions.iter().any(|(_, f)| f.name.as_deref() == Some(name)), "no {name} in the shader");
+        self.stubs.insert(name.into(), v);
+    }
+
+    /// A struct's member by its name.
+    pub fn member(&self, of: &str, name: &str) -> usize {
+        let (_, t) = self.m.types.iter().find(|(_, t)| t.name.as_deref() == Some(of)).unwrap_or_else(|| panic!("no struct {of}"));
+        let TypeInner::Struct { members, .. } = &t.inner else { panic!("{of} is no struct") };
+        members.iter().position(|m| m.name.as_deref() == Some(name)).unwrap_or_else(|| panic!("{of} has no {name}"))
+    }
+
+    /// The shader's constant `name`.
+    pub fn named(&self, name: &str) -> V {
+        let (_, c) = self.m.constants.iter().find(|(_, c)| c.name.as_deref() == Some(name)).unwrap_or_else(|| panic!("no constant {name}"));
+        self.constant(c.init)
+    }
+
+    /// A struct of zeros.
+    pub fn zeros(&self, of: &str) -> V {
+        let (h, _) = self.m.types.iter().find(|(_, t)| t.name.as_deref() == Some(of)).unwrap_or_else(|| panic!("no struct {of}"));
+        self.zero(h)
+    }
+
+    /// New memory holding `v`: a pointer to give a function, or to read after it.
+    pub fn alloc(&self, v: V) -> V {
+        self.memory.borrow_mut().push(v);
+        V::Ptr(self.memory.borrow().len() - 1, vec![])
+    }
+
+    /// The shader's own variable `name`, zero until it is written.
+    pub fn global(&self, name: &str) -> V {
+        let (h, _) = self.m.global_variables.iter().find(|(_, g)| g.name.as_deref() == Some(name)).unwrap_or_else(|| panic!("no variable {name}"));
+        V::Ptr(self.global_slot(h), vec![])
+    }
+
+    pub fn load(&self, p: &V) -> V {
+        let V::Ptr(slot, path) = p else { panic!("not a pointer: {p:?}") };
+        let memory = self.memory.borrow();
+        path.iter().fold(&memory[*slot], |v, k| &v.list()[(*k).min(v.list().len() - 1)]).clone()
+    }
+
+    pub fn store(&self, p: &V, v: V) {
+        let V::Ptr(slot, path) = p else { panic!("not a pointer: {p:?}") };
+        let mut memory = self.memory.borrow_mut();
+        let mut at = &mut memory[*slot];
+        for k in path {
+            let V::L(l) = at else { panic!("no member {k}") };
+            let last = l.len() - 1;
+            at = &mut l[(*k).min(last)];
+        }
+        *at = v;
+    }
+
+    pub fn call(&self, name: &str, args: Vec<V>) -> Option<V> {
+        let (h, _) = self.m.functions.iter().find(|(_, f)| f.name.as_deref() == Some(name)).unwrap_or_else(|| panic!("no {name} in the shader"));
+        self.run(h, args)
+    }
+
+    fn run(&self, h: Handle<Function>, args: Vec<V>) -> Option<V> {
+        let f = &self.m.functions[h];
+        if let Some(v) = self.stubs.get(f.name.as_deref().unwrap_or("")) {
+            return Some(v.clone());
+        }
+        let mut frame = Frame { f, args, done: vec![None; f.expressions.len()], locals: HashMap::new() };
+        for (l, var) in f.local_variables.iter() {
+            let v = var.init.map_or_else(|| self.zero(var.ty), |e| self.value(&mut frame, e));
+            let V::Ptr(slot, _) = self.alloc(v) else { unreachable!() };
+            frame.locals.insert(l, slot);
+        }
+        self.block(&mut frame, &f.body).flatten()
+    }
+
+    /// Some once the function has returned.
+    fn block(&self, fr: &mut Frame, b: &naga::Block) -> Option<Option<V>> {
+        for s in b.iter() {
+            match s {
+                Statement::Emit(range) => {
+                    for e in range.clone() {
+                        fr.done[e.index()] = None;
+                        self.value(fr, e);
+                    }
+                }
+                Statement::Block(b) => {
+                    if let Some(out) = self.block(fr, b) {
+                        return Some(out);
+                    }
+                }
+                Statement::If { condition, accept, reject } => {
+                    let side = if self.value(fr, *condition).b() { accept } else { reject };
+                    if let Some(out) = self.block(fr, side) {
+                        return Some(out);
+                    }
+                }
+                Statement::Return { value } => return Some(value.map(|e| self.value(fr, e))),
+                Statement::Store { pointer, value } => {
+                    let (p, v) = (self.value(fr, *pointer), self.value(fr, *value));
+                    self.store(&p, v);
+                }
+                Statement::Call { function, arguments, result } => {
+                    let args = arguments.iter().map(|a| self.value(fr, *a)).collect();
+                    let v = self.run(*function, args);
+                    if let Some(r) = result {
+                        fr.done[r.index()] = v;
+                    }
+                }
+                s => panic!("{}: not run here: {s:?}", fr.f.name.as_deref().unwrap_or("")),
+            }
+        }
+        None
+    }
+
+    fn value(&self, fr: &mut Frame, e: Handle<Ex>) -> V {
+        if let Some(v) = &fr.done[e.index()] {
+            return v.clone();
+        }
+        let f = fr.f;
+        let v = match &f.expressions[e] {
+            Ex::FunctionArgument(k) => fr.args[*k as usize].clone(),
+            Ex::LocalVariable(l) => V::Ptr(fr.locals[l], vec![]),
+            Ex::GlobalVariable(g) => match self.m.global_variables[*g].space {
+                naga::AddressSpace::Handle => V::U(0), // a texture: only a stub reads one
+                _ => V::Ptr(self.global_slot(*g), vec![]),
+            },
+            Ex::Load { pointer } => {
+                let p = self.value(fr, *pointer);
+                self.load(&p)
+            }
+            x => self.pure(x, &mut |e| self.value(fr, e)),
+        };
+        fr.done[e.index()] = Some(v.clone());
+        v
+    }
+
+    fn constant(&self, e: Handle<Ex>) -> V {
+        self.pure(&self.m.global_expressions[e], &mut |e| self.constant(e))
+    }
+
+    fn global_slot(&self, h: Handle<naga::GlobalVariable>) -> usize {
+        if let Some(slot) = self.globals.borrow().get(&h) {
+            return *slot;
+        }
+        let g = &self.m.global_variables[h];
+        let v = g.init.map_or_else(|| self.zero(g.ty), |e| self.constant(e));
+        let V::Ptr(slot, _) = self.alloc(v) else { unreachable!() };
+        self.globals.borrow_mut().insert(h, slot);
+        slot
+    }
+
+    fn scalar_zero(kind: ScalarKind) -> V {
+        match kind {
+            ScalarKind::Float | ScalarKind::AbstractFloat => V::F(0.0),
+            ScalarKind::Uint => V::U(0),
+            ScalarKind::Sint | ScalarKind::AbstractInt => V::I(0),
+            ScalarKind::Bool => V::B(false),
+        }
+    }
+
+    fn zero(&self, t: Handle<naga::Type>) -> V {
+        match &self.m.types[t].inner {
+            TypeInner::Scalar(s) | TypeInner::Atomic(s) => Self::scalar_zero(s.kind),
+            TypeInner::Vector { size, scalar } => V::L(vec![Self::scalar_zero(scalar.kind); *size as usize]),
+            TypeInner::Matrix { columns, rows, .. } => V::L(vec![V::vec(&vec![0.0; *rows as usize]); *columns as usize]),
+            TypeInner::Array { base, size, .. } => {
+                // a buffer's open-ended list is one entry long here
+                let n = if let naga::ArraySize::Constant(n) = size { n.get() as usize } else { 1 };
+                V::L(vec![self.zero(*base); n])
+            }
+            TypeInner::Struct { members, .. } => V::L(members.iter().map(|m| self.zero(m.ty)).collect()),
+            t => panic!("no zero of {t:?}"),
+        }
+    }
+
+    /// What an expression that reads no memory gives.
+    fn pure(&self, x: &Ex, get: &mut dyn FnMut(Handle<Ex>) -> V) -> V {
+        match x {
+            Ex::Literal(l) => match l {
+                Literal::F32(x) => V::F(*x),
+                Literal::AbstractFloat(x) => V::F(*x as f32),
+                Literal::U32(x) => V::U(*x),
+                Literal::I32(x) => V::I(*x),
+                Literal::AbstractInt(x) => V::I(*x as i32),
+                Literal::Bool(x) => V::B(*x),
+                l => panic!("literal {l:?}"),
+            },
+            Ex::Constant(c) => self.constant(self.m.constants[*c].init),
+            Ex::ZeroValue(t) => self.zero(*t),
+            Ex::Compose { ty, components } => {
+                let parts: Vec<V> = components.iter().map(|c| get(*c)).collect();
+                // a vector takes its parts' lanes
+                if matches!(self.m.types[*ty].inner, TypeInner::Vector { .. }) {
+                    V::L(parts.into_iter().flat_map(|p| if let V::L(l) = p { l } else { vec![p] }).collect())
+                } else {
+                    V::L(parts)
+                }
+            }
+            Ex::Splat { size, value } => V::L(vec![get(*value); *size as usize]),
+            Ex::Swizzle { size, vector, pattern } => {
+                let v = get(*vector);
+                V::L(pattern[..*size as usize].iter().map(|c| v.list()[*c as usize].clone()).collect())
+            }
+            Ex::Access { base, index } => {
+                let k = get(*index).index();
+                Self::part(get(*base), k)
+            }
+            Ex::AccessIndex { base, index } => Self::part(get(*base), *index as usize),
+            Ex::Unary { op, expr } => lanes(&[&get(*expr)], &|v| match (op, v[0]) {
+                (UnaryOperator::Negate, V::F(x)) => V::F(-x),
+                (UnaryOperator::Negate, V::I(x)) => V::I(-x),
+                (UnaryOperator::LogicalNot, V::B(x)) => V::B(!x),
+                (UnaryOperator::BitwiseNot, V::U(x)) => V::U(!x),
+                (op, v) => panic!("{op:?} of {v:?}"),
+            }),
+            Ex::Binary { op, left, right } => lanes(&[&get(*left), &get(*right)], &|v| Self::binary(*op, v[0], v[1])),
+            Ex::Select { condition, accept, reject } => {
+                let (c, a, r) = (get(*condition), get(*accept), get(*reject));
+                match &c {
+                    V::B(c) => if *c { a } else { r },
+                    c => lanes(&[c, &a, &r], &|v| if v[0].b() { v[1].clone() } else { v[2].clone() }),
+                }
+            }
+            Ex::Relational { fun, argument } => {
+                let v = get(*argument);
+                match fun {
+                    naga::RelationalFunction::All => V::B(v.list().iter().all(V::b)),
+                    naga::RelationalFunction::Any => V::B(v.list().iter().any(V::b)),
+                    f => panic!("{f:?}"),
+                }
+            }
+            Ex::As { expr, kind, convert } => lanes(&[&get(*expr)], &|v| match (kind, convert.is_some(), v[0]) {
+                (ScalarKind::Float, true, V::U(x)) => V::F(*x as f32),
+                (ScalarKind::Float, true, V::I(x)) => V::F(*x as f32),
+                (ScalarKind::Float, true, V::F(x)) => V::F(*x),
+                (ScalarKind::Uint, true, V::F(x)) => V::U(*x as u32),
+                (ScalarKind::Uint, true, V::I(x)) => V::U(*x as u32),
+                (ScalarKind::Uint, true, V::B(x)) => V::U(*x as u32),
+                (ScalarKind::Uint, _, V::U(x)) => V::U(*x),
+                (ScalarKind::Sint, true, V::F(x)) => V::I(*x as i32),
+                (ScalarKind::Sint, true, V::U(x)) => V::I(*x as i32),
+                (ScalarKind::Bool, true, V::U(x)) => V::B(*x != 0),
+                (ScalarKind::Uint, false, V::F(x)) => V::U(x.to_bits()),
+                (ScalarKind::Float, false, V::U(x)) => V::F(f32::from_bits(*x)),
+                (k, c, v) => panic!("{v:?} as {k:?} ({c})"),
+            }),
+            Ex::Math { fun, arg, arg1, arg2, .. } => {
+                let mut of = vec![get(*arg)];
+                of.extend([arg1, arg2].into_iter().flatten().map(|e| get(*e)));
+                Self::math(*fun, &of)
+            }
+            x => panic!("not run here: {x:?}"),
+        }
+    }
+
+    fn part(v: V, k: usize) -> V {
+        match v {
+            V::Ptr(slot, mut path) => {
+                path.push(k);
+                V::Ptr(slot, path)
+            }
+            V::L(l) => l[k].clone(),
+            v => panic!("no part {k} of {v:?}"),
+        }
+    }
+
+    fn binary(op: Bin, a: &V, b: &V) -> V {
+        match (op, a, b) {
+            (Bin::Add, V::F(a), V::F(b)) => V::F(a + b),
+            (Bin::Subtract, V::F(a), V::F(b)) => V::F(a - b),
+            (Bin::Multiply, V::F(a), V::F(b)) => V::F(a * b),
+            (Bin::Divide, V::F(a), V::F(b)) => V::F(a / b),
+            (Bin::Add, V::U(a), V::U(b)) => V::U(a.wrapping_add(*b)),
+            (Bin::Subtract, V::U(a), V::U(b)) => V::U(a.wrapping_sub(*b)),
+            (Bin::Multiply, V::U(a), V::U(b)) => V::U(a.wrapping_mul(*b)),
+            (Bin::Divide, V::U(a), V::U(b)) => V::U(a / b),
+            (Bin::Modulo, V::U(a), V::U(b)) => V::U(a % b),
+            (Bin::ShiftLeft, V::U(a), V::U(b)) => V::U(a << b),
+            (Bin::ShiftRight, V::U(a), V::U(b)) => V::U(a >> b),
+            (Bin::And, V::U(a), V::U(b)) => V::U(a & b),
+            (Bin::InclusiveOr, V::U(a), V::U(b)) => V::U(a | b),
+            (Bin::ExclusiveOr, V::U(a), V::U(b)) => V::U(a ^ b),
+            (Bin::And | Bin::LogicalAnd, V::B(a), V::B(b)) => V::B(a & b),
+            (Bin::InclusiveOr | Bin::LogicalOr, V::B(a), V::B(b)) => V::B(a | b),
+            (Bin::Equal, a, b) => V::B(a == b),
+            (Bin::NotEqual, a, b) => V::B(a != b),
+            (op, a, b) => {
+                let order = match (a, b) {
+                    (V::F(a), V::F(b)) => a.partial_cmp(b),
+                    (V::U(a), V::U(b)) => a.partial_cmp(b),
+                    (V::I(a), V::I(b)) => a.partial_cmp(b),
+                    _ => panic!("{op:?} of {a:?} and {b:?}"),
+                };
+                V::B(order.is_some_and(|o| match op {
+                    Bin::Less => o.is_lt(),
+                    Bin::LessEqual => o.is_le(),
+                    Bin::Greater => o.is_gt(),
+                    Bin::GreaterEqual => o.is_ge(),
+                    op => panic!("{op:?} of {a:?} and {b:?}"),
+                }))
+            }
+        }
+    }
+
+    fn math(fun: Math, of: &[V]) -> V {
+        let dot = |a: &V, b: &V| a.floats().iter().zip(b.floats()).map(|(a, b)| a * b).sum::<f32>();
+        match fun {
+            Math::Dot => return V::F(dot(&of[0], &of[1])),
+            Math::Length => return V::F(dot(&of[0], &of[0]).sqrt()),
+            Math::Normalize => {
+                let l = dot(&of[0], &of[0]).sqrt();
+                return V::vec(&of[0].floats().iter().map(|x| x / l).collect::<Vec<_>>());
+            }
+            _ => {}
+        }
+        lanes(&of.iter().collect::<Vec<_>>(), &|v| {
+            if let (Math::Max | Math::Min, V::U(a), V::U(b)) = (fun, v[0], *v.get(1).unwrap_or(&v[0])) {
+                return V::U(if fun == Math::Max { *a.max(b) } else { *a.min(b) });
+            }
+            let x: Vec<f32> = v.iter().map(|v| v.f()).collect();
+            V::F(match fun {
+                Math::Abs => x[0].abs(),
+                Math::Min => x[0].min(x[1]),
+                Math::Max => x[0].max(x[1]),
+                Math::Clamp => x[0].max(x[1]).min(x[2]),
+                Math::Saturate => x[0].clamp(0.0, 1.0),
+                Math::Floor => x[0].floor(),
+                Math::Fract => x[0] - x[0].floor(),
+                Math::Exp => x[0].exp(),
+                Math::Log => x[0].ln(),
+                Math::Pow => x[0].powf(x[1]),
+                Math::Sqrt => x[0].sqrt(),
+                Math::Sign => if x[0] == 0.0 { 0.0 } else { x[0].signum() },
+                Math::Step => if x[1] >= x[0] { 1.0 } else { 0.0 },
+                Math::Mix => x[0] * (1.0 - x[2]) + x[1] * x[2],
+                Math::SmoothStep => {
+                    let t = ((x[2] - x[0]) / (x[1] - x[0])).clamp(0.0, 1.0);
+                    t * t * (3.0 - 2.0 * t)
+                }
+                f => panic!("not run here: {f:?}"),
+            })
+        })
+    }
+}

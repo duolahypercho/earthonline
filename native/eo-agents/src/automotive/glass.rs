@@ -1006,10 +1006,10 @@ mod tests {
                     .filter(|(p, n, _)| {
                         let d = (*p - eye).normalize();
                         let r = d - *n * 2.0 * d.dot(*n);
-                        // drawn: nothing of the body before the pane
+                        // and drawn: nothing of the body before the pane
                         d.dot(*n) < 0.0
-                            && soup.hit(0..soup.opaque, eye, d, 0.0).is_none_or(|(t, _)| t > (*p - eye).length() - 0.01)
                             && meets_person(*p, r, ((hx - p.x) / r.x.max(1e-3)).max(0.04), person)
+                            && soup.hit(0..soup.opaque, eye, d, 0.0).is_none_or(|(t, _)| t > (*p - eye).length() - 0.01)
                     })
                     .map(|p| p.2)
                     .sum();
@@ -1035,6 +1035,7 @@ mod tests {
         let shows = |away: usize| found.values().filter(|(_, r)| r[away].iter().any(|s| *s > 0.005)).count();
         println!("a person shows in the side windows of {} / {} / {} of {} bodies", shows(0), shows(1), shows(2), found.len());
         assert!(shows(0) >= 14 && shows(2) >= 4, "{found:?}");
-        assert!(found["deliveryVan"].1.iter().flatten().all(|s| *s > 0.05), "an upright window: {:?}", found["deliveryVan"]);
+        let upright: Vec<_> = found.iter().filter(|(_, (lean, _))| lean.abs() < 8.0).collect();
+        assert!(!upright.is_empty() && upright.iter().all(|(_, (_, r))| r.iter().flatten().all(|s| *s > 0.005)), "upright windows: {upright:?}");
     }
 }

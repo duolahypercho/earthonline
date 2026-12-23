@@ -355,6 +355,11 @@ mod tests {
     }
 }
 
+/// `--car-day-glass` and `--car-fleet-finish` in the modules of `together`, and what they give.
+#[cfg(test)]
+#[path = "agents_car_look_tests.rs"]
+mod look_tests;
+
 /// The seven car switches together (paint, glass, lamps, wheels, wear, damage, stickers):
 /// the cars' module as agents.rs composes it with none, each, every pair and all of them.
 #[cfg(test)]
@@ -364,18 +369,18 @@ mod together {
     use wgpu::naga;
 
     const NAMES: [&str; 7] = ["paint", "glass", "lamp", "wheel", "wear", "damage", "decals"];
-    const GLASS: u32 = 2;
+    pub(super) const GLASS: u32 = 2;
     const DAMAGE: u32 = 32;
-    const ALL: u32 = 127;
+    pub(super) const ALL: u32 = 127;
 
-    fn name(bits: u32) -> String {
+    pub(super) fn name(bits: u32) -> String {
         let on: Vec<_> = (0..7).filter(|i| bits >> i & 1 != 0).map(|i| NAMES[i]).collect();
         if on.is_empty() { "none".into() } else { on.join("+") }
     }
 
     /// `f` with the switches of `bits` on this thread alone (the glass's are its text's
     /// markers, the damage's its splice: `module`).
-    fn with<T>(bits: u32, f: impl FnOnce() -> T) -> T {
+    pub(super) fn with<T>(bits: u32, f: impl FnOnce() -> T) -> T {
         let on = |i: u32| bits >> i & 1 != 0;
         let wear = crate::car_wear::SCOPED_ON.with(|s| s.replace(Some(on(4))));
         let decals = crate::car_decals::SCOPED_ON.with(|s| s.replace(Some(on(6))));
@@ -387,7 +392,7 @@ mod together {
         out
     }
 
-    fn features(car_rt: bool) -> ShaderFeatures {
+    pub(super) fn features(car_rt: bool) -> ShaderFeatures {
         ShaderFeatures {
             car_materials: true,
             car_reflections: true,
@@ -409,14 +414,15 @@ mod together {
     }
 
     /// The cars' module (agents.rs `make_cars_src`; `cars` false: the mixed one) in `f`.
-    fn module(bits: u32, cars: bool, f: ShaderFeatures) -> String {
+    pub(super) fn module(bits: u32, cars: bool, f: ShaderFeatures) -> String {
         module_of(crate::wgsl!("agents_draw.wgsl"), bits, cars, f)
     }
 
     /// `module` with `raw` as its agents_draw.wgsl.
-    fn module_of(raw: &str, bits: u32, cars: bool, f: ShaderFeatures) -> String {
+    pub(super) fn module_of(raw: &str, bits: u32, cars: bool, f: ShaderFeatures) -> String {
         let draw = || {
-            let raw = if bits & GLASS != 0 { raw.replace("// sf:CAR_GLASS+", "// sf:!CAR_GLASS+").replace("// sf:CAR_GLASS-", "// sf:!CAR_GLASS-") } else { raw.to_owned() };
+            // (`--car-day-glass` selects the master's blocks itself)
+            let raw = if bits & GLASS != 0 && !super::super::car_glass_panes() { raw.replace("// sf:CAR_GLASS+", "// sf:!CAR_GLASS+").replace("// sf:CAR_GLASS-", "// sf:!CAR_GLASS-") } else { raw.to_owned() };
             super::super::rail_variant(crate::car_wear::source(crate::car_records::apply(sf_select(&raw))), true)
         };
         with(bits, || {
@@ -441,7 +447,7 @@ mod together {
         })
     }
 
-    fn check(what: &str, src: &str) -> naga::Module {
+    pub(super) fn check(what: &str, src: &str) -> naga::Module {
         let m = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{what}: {}", e.emit_to_string(src).chars().take(1500).collect::<String>()));
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
             .validate(&m)
@@ -450,7 +456,7 @@ mod together {
     }
 
     /// `f` over `jobs` on a few threads (the switches and features are each thread's own).
-    fn spread<J: Sync>(jobs: &[J], f: impl Fn(&J) + Sync) {
+    pub(super) fn spread<J: Sync>(jobs: &[J], f: impl Fn(&J) + Sync) {
         let next = std::sync::atomic::AtomicUsize::new(0);
         std::thread::scope(|s| {
             for _ in 0..4 {
