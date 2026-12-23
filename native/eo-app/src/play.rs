@@ -1377,6 +1377,8 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if eo_render::rest_order::accepts(s) => {} // read by eo-render (rest_order.rs)
             s if eo_render::city_solid::accepts(s) => {} // read by eo-render (city_solid.rs)
             s if eo_render::city_bins::accepts(s) => {} // read by eo-render (city_bins.rs)
+            s if eo_render::city_counts::accepts(s) => {} // read by eo-render (city_counts.rs)
+            s if eo_render::city_clusters::accepts(s) => {} // read by eo-render (city_clusters.rs)
             s if eo_render::glass_runs::accepts(s) => {} // read by eo-render (glass_runs.rs)
             s if eo_render::receivers_first::accepts(s) => {} // read by eo-render (receivers_first.rs)
             s if eo_render::agents::depth_first::accepts(s) => {} // read by eo-render (agents/depth_first.rs)

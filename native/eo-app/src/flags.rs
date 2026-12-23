@@ -174,6 +174,13 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     });
     // added here: one more row in the literal passes `json!`'s recursion limit
     status["shadow_draw_bounds"] = renderer.shadow_draw_bounds_status();
+    // added only when asked for (and one more key is past what `json!` expands)
+    if let Some(counts) = renderer.city_counts_status() {
+        status["city_counts"] = counts;
+    }
+    if let Some(clusters) = renderer.city_clusters_status() {
+        status["city_clusters"] = clusters;
+    }
     status
 }
 
@@ -225,6 +232,8 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--rest-far-last".into(), "--no-rest-far-last".into()));
     registered.insert(("--city-depth-first".into(), "--no-city-depth-first".into()));
     registered.insert(("--city-bins".into(), "--no-city-bins".into()));
+    registered.insert(("--city-counts".into(), "--no-city-counts".into()));
+    registered.insert(("--city-clusters".into(), "--no-city-clusters".into()));
     registered.insert(("--glass-by-material".into(), "--no-glass-by-material".into()));
     registered.insert(("--receivers-first".into(), "--no-receivers-first".into()));
     registered.insert(("--agents-depth-first".into(), "--no-agents-depth-first".into()));
