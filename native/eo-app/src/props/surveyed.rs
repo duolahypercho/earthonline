@@ -43,6 +43,15 @@ fn placed(
     rows
 }
 
+/// The survey row list tree `id` draws its model and impostor from once placed: what a tile's
+/// trees and (`--steady-far-trees`) the far estimate both ask.
+pub(super) fn listed_row(world: &PropsWorld, id: u32) -> Option<usize> {
+    if !survey_models::survey_required() {
+        return None;
+    }
+    world.furniture().tree_join.as_ref()?.photoreal_row(world, id)
+}
+
 pub(super) fn rows(
     world: &PropsWorld,
     props: &[Prop],
@@ -51,10 +60,7 @@ pub(super) fn rows(
     if !survey_models::survey_required() || settled.is_empty() {
         return Rows::new();
     }
-    let Some(join) = &world.furniture().tree_join else {
-        return Rows::new();
-    };
-    placed(props, settled, |id| join.photoreal_row(world, id))
+    placed(props, settled, |id| listed_row(world, id))
 }
 
 pub(super) fn row(rows: &Rows, p: &Prop) -> Option<usize> {

@@ -227,6 +227,9 @@ pub const SWITCHES: &[Switch] = &[
         .group("--no-street-trees")
         .probe(|a, _| Some(a.props2.tree_walk_room))
         .calls(&["set_tree_walk_room("]),
+    row("--steady-far-trees", "--no-steady-far-trees", C::Args, L::Leaves, false, false, "eo-props furniture::set_steady_far_trees (eo-app props.rs, as the furniture is installed)", "(opt-in until its captures) a list tree's far impostor is the tree its tile plans: species form, scale, height, yaw and survey row")
+        .probe(|a, _| Some(a.props2.steady_far_trees))
+        .calls(&["set_steady_far_trees("]),
     row("--species-table", "--no-species-table", C::Args, L::Query, false, true, "eo-props furniture::set_species_table (arbor::species)", "a list tree drawn as its row's street form in the SF species table")
         .probe(|a, _| Some(a.props2.species_table)),
     row("--allometry-fix", "--no-allometry-fix", C::Args, L::Query, false, true, "eo-props furniture::set_allometry_fix", "(with --tree-sizes) the cited allometry overrides and the archetype crown/height range")

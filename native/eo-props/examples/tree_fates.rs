@@ -8,7 +8,7 @@
 //! is listed by its station along the block (`s`) and its offset (`n`,
 //! positive to the south of an eastbound block). Switches: `EO_TREE_KEEP=1`,
 //! `EO_TREE_SIZES=1`, `EO_TREE_SPECIES=1` plan as `--tree-keep`, `--tree-sizes`,
-//! `--tree-species` do. `EO_TREE_CSV=path` writes the block's trees,
+//! `--tree-species` do. `--planes` counts how the London planes draw in play. `EO_TREE_CSV=path` writes the block's trees,
 //! `EO_TREE_ALL=path` every list tree (game metres).
 use std::collections::{BTreeMap, HashMap};
 
@@ -18,6 +18,20 @@ fn main() {
     eo_props::furniture::set_tree_keep(has("--tree-keep"));
     eo_props::furniture::set_tree_sizes(has("--tree-sizes"));
     eo_props::furniture::set_tree_species(has("--tree-species"));
+    // (`--planes`) how the London planes draw, under the play look's tree switches.
+    let planes = has("--planes");
+    if planes {
+        eo_props::furniture::set_tree_keep(true);
+        eo_props::furniture::set_tree_sizes(true);
+        eo_props::furniture::set_tree_species(true);
+        eo_props::furniture::set_species_table(true);
+        eo_props::furniture::set_allometry_fix(true);
+        eo_props::furniture::set_young_trees(true);
+        eo_props::arbor::set_enabled(true);
+        eo_props::arbor::set_arbor2(true);
+        eo_props::inventory_trees::set_enabled(true);
+        eo_props::survey_models::configure(true, true);
+    }
     let paths = eo_data::DataPaths::discover().unwrap();
     let w = std::sync::Arc::new(eo_props::load_world(&paths).unwrap());
     let f = w.furniture().clone();
@@ -106,6 +120,9 @@ fn main() {
     for (k, v) in &by {
         println!("  {k:<44} {v:>7}");
     }
+    if planes {
+        print_planes(&w, &f, &fates);
+    }
     let a: Vec<f64> = std::env::args().skip(1).filter_map(|s| s.parse().ok()).collect();
     if a.len() >= 5 {
         let (ax, az, bx, bz, half) = (a[0], a[1], a[2], a[3], a[4]);
@@ -166,4 +183,35 @@ fn main() {
             );
         }
     }
+}
+
+/// The list trees recorded as Platanus x hispanica, by the model that draws them in play: the
+/// survey model (eo-app `surveyed.rs`: an exact record and no pollard form), else the arbor tree
+/// (of which the hero level, `--grown-trees` to 20 m, takes the pollarded variants), else the
+/// street form. Placed trees only; `--planes` sets the play look's tree switches in `main`
+/// (`--arbor2` picks the variants by size class; `--arbor-fit` is not in play).
+fn print_planes(w: &eo_props::PropsWorld, f: &eo_props::furniture::Furniture, fates: &[(u32, u32, eo_props::furniture::TreeFate)]) {
+    let Some(j) = &f.tree_join else { return };
+    let forms = eo_props::eztree::street_tree_species().unwrap();
+    let hero = eo_props::arbor::hero3::hero_variants();
+    let mut seen = std::collections::HashSet::new();
+    let (mut total, mut survey, mut arbor, mut arbor_hero, mut street) = (0usize, 0usize, 0usize, 0usize, 0usize);
+    for &(id, _, t) in fates {
+        if t.why != "placed" || !j.species(id).is_some_and(|s| s.starts_with("Platanus x hispanica")) || !seen.insert(id) {
+            continue;
+        }
+        total += 1;
+        // (a fate's variant is the street form's: the walk tags the arbor slot after it)
+        let taxon = eo_props::arbor::taxon_for_genus(&eo_props::trees::record(w, id).genus);
+        let pollard = forms.get(t.variant as usize).is_some_and(|s| s.starts_with("street-pollard"));
+        if !pollard && j.photoreal_row(w, id).and_then(eo_props::survey_models::index).is_some() {
+            survey += 1;
+        } else if taxon.is_some() {
+            arbor += 1;
+            arbor_hero += f.arbor_variants.get(id as usize).is_some_and(|&v| hero.contains(&(v as usize % eo_props::arbor::VARIANTS))) as usize;
+        } else {
+            street += 1;
+        }
+    }
+    println!("placed Platanus x hispanica {total}: survey model {survey}, arbor {arbor} ({arbor_hero} of them a hero variant, {} of {} variants), street form {street}", hero.len(), eo_props::arbor::VARIANTS);
 }
