@@ -9,7 +9,7 @@
 //! gives the finish alone. `grain` is not drawn here. The far city's baked boxes and the street
 //! furniture's own table are not reached.
 
-use crate::scoped_settings::{CITY, store};
+use crate::scoped_settings::{in_city, store};
 use anyhow::{Context, Result, ensure};
 use eo_assets::material_live::{LiveRecords, scoped_revision};
 use eo_assets::material_record::{SHARED, Value, hex};
@@ -93,8 +93,9 @@ impl Surfaces {
         }
         self.made = made;
         let mut out = vec![];
+        let city = in_city(s);
         for row in &mut self.rows {
-            let here = Here { material: Some(&row.name), city: Some(CITY), ..Default::default() };
+            let here = Here { material: Some(&row.name), ..city };
             let new = match s.resolve(SETTING, &here, &Value::Own)?.value {
                 Value::Text(id) => {
                     s.set_drawn(&id);
@@ -166,7 +167,7 @@ pub(crate) fn page(prefix: &str, offset: usize) -> Result<serde_json::Value> {
     let end = (start + PAGE).min(by.len());
     let mut list = vec![];
     for (name, rows) in by.iter().skip(start).take(end - start) {
-        let here = Here { material: Some(name), city: Some(CITY), ..Default::default() };
+        let here = Here { material: Some(name), ..in_city(&s) };
         let m = &rows[0].now;
         list.push(json!({
             "field": format!("at.material/{name}"), "record": s.resolve(SETTING, &here, &Value::Own)?.value,

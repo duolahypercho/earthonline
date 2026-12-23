@@ -391,7 +391,8 @@ may be set at, and whether an edit shows at once or waits for a restart. A field
 | `object/<id>` | one placed thing; the id may hold slashes, `object/<building>/<item>`, never an `@` |
 | `asset/<id>`, `material/<id>` | every use of it; an asset's id is its `earth_assets` key |
 | `material/<id>@building/<id>` | its use in that place only, with any place after the `@` |
-| `building/<id>`, `block/<lat>,<lon>`, `city/<id>`, `climate/<id>` | what stands there; a block is named by any point in it |
+| `building/<id>`, `block/<lat>,<lon>`, `city/<id>` | what stands there; a block is named by any point in it |
+| `climate/<class>` | every city of that Koeppen-Geiger class, read at the city's centre; a class is broad: `climate/Csb` is San Francisco and Seattle |
 | `area/<name>` | what stands in a drawn `outline`, `[[lat,lon],...]`; numbers ease in over `blend_m` metres inside its edge |
 | `world` | everything |
 

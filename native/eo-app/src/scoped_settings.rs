@@ -1,13 +1,14 @@
 //! The live settings with scope (eo-data `scoped`) of this run: the layer it starts with
-//! (`--settings-layer`), the city its places are in, and the blocks a point names. The live
+//! (`--settings-layer`), the city and climate its places are in, and the blocks a point names. The live
 //! editor (play/live/settings.rs) changes them.
 
+use crate::block_at::Streets;
 use anyhow::{Context, Result, anyhow, ensure};
 use eo_assets::material_live::{self, LiveRecords, Store};
 use eo_assets::material_record::Reach;
 use eo_data::geo::GeoFrame;
 use eo_data::scoped::{Here, Layer, block_point};
-use crate::block_at::Streets;
+use eo_props::veg_region::climate::Grid;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -20,26 +21,54 @@ static START: OnceLock<(PathBuf, Layer)> = OnceLock::new();
 struct Plan {
     streets: Streets,
     frame: GeoFrame,
+    centre: [f64; 2],
 }
 static PLAN: OnceLock<Option<Plan>> = OnceLock::new();
 
-/// Hand over the city the run has loaded, so a block is found without reading it again.
-pub(crate) fn set_city(city: &eo_data::City) {
-    PLAN.get_or_init(|| Some(Plan { streets: Streets::new(&city.roads), frame: GeoFrame::of_city(&city.meta) }));
+impl Plan {
+    fn of(city: &eo_data::City) -> Self {
+        let c = &city.meta.center;
+        Self { streets: Streets::new(&city.roads), frame: GeoFrame::of_city(&city.meta), centre: [c.lat, c.lon] }
+    }
 }
 
-/// What holds everywhere in this city, for a thing's own `Here` to start from.
-pub(crate) fn in_city(_: &LiveRecords) -> Here<'static> {
-    Here { city: Some(CITY), ..Default::default() }
+/// Hand over the city the run has loaded, so a block is found without reading it again.
+pub(crate) fn set_city(city: &eo_data::City) {
+    PLAN.get_or_init(|| Some(Plan::of(city)));
+}
+
+fn plan() -> Option<&'static Plan> {
+    PLAN.get_or_init(|| {
+        let city = eo_data::DataPaths::discover().and_then(|p| eo_data::City::load(&p)).inspect_err(|e| eprintln!("live settings: no blocks and no climate: {e:#}")).ok()?;
+        Some(Plan::of(&city))
+    })
+    .as_ref()
+}
+
+/// The Koeppen-Geiger class of the city this run draws, such as `Csb`. One for all of it, read at
+/// its centre: the map's cells are 28 km, so a class can change along a straight line in a city.
+pub(crate) fn climate() -> Option<&'static str> {
+    let [lat, lon] = plan()?.centre;
+    Some(Grid::get().at(lat, lon)?.koppen)
+}
+
+/// Whether some place on Earth has this class.
+pub(crate) fn is_climate(class: &str) -> bool {
+    let grid = Grid::get();
+    let [w, h] = grid.size();
+    (0..w * h).any(|i| grid.cell(i).koppen == class)
+}
+
+/// What holds everywhere in this city, for a thing's own `Here` to start from. The climate is
+/// looked up only when an edit names one.
+pub(crate) fn in_city(s: &LiveRecords) -> Here<'static> {
+    let asked = s.layer().at.keys().any(|scope| scope.contains("climate/"));
+    Here { city: Some(CITY), climate: if asked { climate() } else { None }, ..Default::default() }
 }
 
 /// The outline of the block the point `id` is in.
 pub(crate) fn block(id: &str) -> Option<Vec<[f64; 2]>> {
-    let plan = PLAN.get_or_init(|| {
-        let city = eo_data::DataPaths::discover().and_then(|p| eo_data::City::load(&p)).inspect_err(|e| eprintln!("live settings: no blocks: {e:#}")).ok()?;
-        Some(Plan { streets: Streets::new(&city.roads), frame: GeoFrame::of_city(&city.meta) })
-    });
-    let plan = plan.as_ref()?;
+    let plan = plan()?;
     let [lat, lon] = block_point(id).ok()?;
     let ring = plan.streets.block(plan.frame.plan_xz(lat, lon))?;
     Some(ring.iter().map(|p| plan.frame.lat_lon(p[0], p[1])).map(|(lat, lon)| [lat, lon]).collect())

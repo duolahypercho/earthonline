@@ -1031,8 +1031,15 @@ fn scoped_settings_edit_undo_read_and_refuse_like_other_fields() {
     assert_eq!(s.values["at.building/b1"], json!({wear: 0.9, "wall/weather.paint_fade": 0.1}), "merged by value");
     edit(&mut s, &set("at.building/b1", json!({wear: null}))).unwrap();
     assert_eq!(read("building/b1"), (json!(0.5), "world".into()), "falls to the next wider scope");
-    let back = s.revert("a", &s.revision(), false, None).unwrap();
-    settings::send(&back);
+    edit(&mut s, &set("at.climate/Cfb", json!({wear: 0.7}))).unwrap();
+    assert_eq!(read("building/b1"), (json!(0.5), "world".into()), "another climate's edit does not reach this city");
+    edit(&mut s, &set("at.climate/Csb", json!({wear: 0.6}))).unwrap();
+    assert_eq!(read("building/b1"), (json!(0.6), "climate/Csb".into()));
+    assert_eq!(read("city/sf"), (json!(0.6), "climate/Csb".into()));
+    for _ in 0..3 {
+        let back = s.revert("a", &s.revision(), false, None).unwrap();
+        settings::send(&back);
+    }
     assert_eq!(read("building/b1"), (json!(0.9), "building/b1".into()));
 
     let far = eo_assets::material_live::scoped_revision();
@@ -1042,7 +1049,7 @@ fn scoped_settings_edit_undo_read_and_refuse_like_other_fields() {
         ("at.building/b1", json!(3), "object of fields"),
         ("at.material/brick", json!({wear: 0.5}), "only at place, world"),
         ("at.moon/b1", json!({wear: 0.5}), "no kind of scope"),
-        ("at.climate/Csb", json!({wear: 0.5}), "does not know what climate"),
+        ("at.climate/Cs", json!({wear: 0.5}), "no such climate"),
         ("at.area/lawn", json!({wear: 0.5}), "needs an outline"),
         ("at.block/10,10", json!({wear: 0.5}), "no block is known"),
     ] {
