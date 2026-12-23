@@ -127,8 +127,7 @@ fn measured_leaves_keep_the_species_area_and_blade_at_every_level() -> anyhow::R
                 }
             }
             // the close, near and middle crowns and the impostors' source hold the area
-            // (the middle and far caps hold less for the densest needle crowns)
-            for (l, low) in [(3, 0.75), (0, 0.75), (1, 0.5), (4, 0.7), (2, 0.2)] {
+            for (l, low) in [(3, 0.75), (0, 0.75), (1, 0.6), (4, 0.7), (2, 0.3)] {
                 let share = area[l] / sp.area;
                 if !(low..1.3).contains(&share) {
                     wrong.push(format!("{} level {l} holds {share} of the area", g.key));
