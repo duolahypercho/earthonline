@@ -1,28 +1,32 @@
 //! (`--house-plans`) The items a walk-in house's plan places (`placements`), from the shared item
 //! library `public/assets/items/<asset>/`: each house's items are one more streamed model, posed
 //! on a worker thread into a fixed slot of the model arenas, for at most `HOUSES` houses at once.
+//! The stream plans the houses round the eye itself, so a still capture shows them as play does.
 //! With no plan in play that places items, nothing here is read or reserved.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
+use std::time::Instant;
 
 use eo_kit::house_plans::{HousePlan, Moved, PlanLamp, Placement};
 use eo_player::solids::SolidBox;
 use eo_render::Renderer;
-use eo_render::authored::{ArenaBase, AuthoredSet, MaterialTable, Uv0HeroLibrary, Uv0HeroStats};
-use eo_render::enterable::PlanPose;
-use eo_render::scene::{GpuObject, ObjectKind, Scene, Vertex};
+use eo_render::authored::{ArenaBase, AuthoredSet, F_ALPHA_MASK, MaterialTable, Uv0HeroLibrary, Uv0HeroStats};
+use eo_render::enterable::{KitEntry, PlanPose};
+use eo_render::kit::KitRuntime;
+use eo_render::rt_scene::{RtGeom, RtKey, model_geoms};
+use eo_render::scene::{BLEND_BIT, GpuObject, ObjectKind, Scene, Vertex};
 use eo_render::shop_lights::{GpuShopLight, INTERIOR_TUBE_Y_KIND, interior_practical};
 use eo_render::upload::{Data, Job, Target, UploadQueue, Write};
 use eo_render::wgpu;
 use glam::{DQuat, DVec3, Mat3, Vec3};
 
-use crate::cc0_runtime::GlbUv4kSpec;
+use crate::cc0_runtime::{GlbUv4kSpec, PackUv4kSpec, Uv4kSpec};
 use crate::house_furnishings::DynamicVertSpan;
 use crate::house_interact::HouseInteraction;
-use crate::kit_doors::KitDoors;
+use crate::kit_doors::{door_distance, inside};
 
 const ITEMS_DIR: &str = "public/assets/items";
 /// Houses whose items are drawn at once.
@@ -32,7 +36,15 @@ pub const HOUSES: usize = 2;
 const LOAD_M: f64 = 16.0;
 const DROP_M: f64 = 22.0;
 /// A house already held counts as this much nearer, so two at a like distance do not swap.
-const KEEP_M: f64 = 2.0;
+const KEEP_M: f64 = 4.0;
+/// A new house the eye faces counts as this much nearer (less than `KEEP_M`: turning the head
+/// swaps nothing).
+const FACED_M: f64 = 3.0;
+/// No new house is started moving faster than this other than on foot (a brisk run).
+const START_MPS: f64 = 6.0;
+/// Houses are planned within this of the eye (as `kit_doors`), and this far above or below.
+const PLAN_M: f64 = 24.0;
+const PLAN_RISE_M: f64 = 20.0;
 /// Upload tag, with the slot's number (no other stream uses bit 55).
 const TAG_ITEMS: u64 = 1 << 55;
 /// How far a moving part's room is widened for culling.
@@ -116,6 +128,8 @@ pub struct HouseMesh {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
     pub objects: Vec<GpuObject>,
+    /// Per object: a moving part's vertices are among its own.
+    pub movable: Vec<bool>,
     /// (part id, node, first vertex, vertices)
     pub parts: Vec<(String, usize, u32, u32)>,
 }
@@ -129,12 +143,7 @@ pub struct HouseItems {
     /// The plans in play.
     plans: BTreeSet<String>,
     pub capacity: Capacity,
-    pub uv4k_specs: Vec<GlbUv4kSpec>,
-}
-
-/// The plans that can be taken in this run and place items.
-pub fn in_play<'a>(plans: &'a [HousePlan], asked: Option<&str>) -> Vec<&'a HousePlan> {
-    plans.iter().filter(|p| p.fixed && !p.placements.is_empty() && (!p.opt_in || asked == Some(p.id.as_str()))).collect()
+    pub uv4k_specs: Vec<Uv4kSpec>,
 }
 
 fn asset_id(asset: &str) -> Option<&str> {
@@ -159,13 +168,26 @@ pub fn item_transform(state: &State, of: &Placement, pose: &PlanPose) -> (Mat3, 
     (linear, DVec3::from_array(pose.to_world(of.level, state.at)).as_vec3())
 }
 
-/// The houses to hold, nearest first: `near` is (building, metres from it).
-fn choose(held: &[u32], near: &[(u32, f64)]) -> Vec<u32> {
+/// A house near the eye: its distance, and whether the eye faces its door.
+#[derive(Clone, Copy)]
+struct Candidate {
+    building: u32,
+    metres: f64,
+    faced: bool,
+}
+
+/// The houses to hold, the best first. Without `may_start` only held ones stay. A house stood
+/// in (at 0 m) comes before all.
+fn choose(held: &[u32], near: &[Candidate], may_start: bool) -> Vec<u32> {
     let mut ranked: Vec<(f64, u32)> = near
         .iter()
-        .filter_map(|&(b, d)| {
-            let kept = held.contains(&b);
-            (d <= if kept { DROP_M } else { LOAD_M }).then_some((if kept { d - KEEP_M } else { d }, b))
+        .filter_map(|c| {
+            let kept = held.contains(&c.building);
+            if c.metres > if kept { DROP_M } else { LOAD_M } || !(kept || may_start) {
+                return None;
+            }
+            let bonus = if kept { KEEP_M } else if c.faced { FACED_M } else { 0.0 };
+            Some((if c.metres <= 0.0 { f64::MIN } else { c.metres - bonus }, c.building))
         })
         .collect();
     ranked.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
@@ -181,10 +203,10 @@ struct Draw<'a> {
 }
 
 impl HouseItems {
-    /// Reads the assets the plans in play place, and only those; None (and nothing read or
-    /// registered) without such a plan.
+    /// Reads the assets the `fixed` plans in play place, and only those; None (and nothing read
+    /// or registered) without such a plan.
     pub fn load(repo_root: &Path, plans: &[HousePlan], asked: Option<&str>, materials: &mut MaterialTable) -> Option<Self> {
-        let plans = in_play(plans, asked);
+        let plans = eo_kit::house_plans::fixed_in_play(plans, asked);
         if plans.is_empty() {
             return None;
         }
@@ -202,13 +224,21 @@ impl HouseItems {
         for asset in waiting {
             eprintln!("house items: '{asset}' is waiting; left out");
         }
+        let mut specs = vec![];
         for asset in assets {
-            items.load_asset(repo_root, asset, &plans, materials);
+            items.load_asset(repo_root, asset, &plans, materials, &mut specs);
         }
+        specs.sort_by(|a: &GlbUv4kSpec, b| a.material_key.cmp(&b.material_key));
+        specs.dedup_by(|a, b| a.material_key == b.material_key);
+        for pack in items.lib.pack_quarters(materials) {
+            let quarters = std::array::from_fn(|q| {
+                pack.rows.iter().filter(|r| r.0 == q).find_map(|r| specs.iter().find(|s| s.material_key == r.1).cloned())
+            });
+            specs.retain(|s| !pack.rows.iter().any(|r| r.1 == s.material_key));
+            items.uv4k_specs.push(Uv4kSpec::Pack(PackUv4kSpec { material_key: pack.name, quarters }));
+        }
+        items.uv4k_specs.extend(specs.into_iter().map(Uv4kSpec::Glb));
         items.lib.drop_images();
-        if items.lib.is_empty() {
-            return None;
-        }
         // the slot's size: the largest plan in play, as built
         for plan in &plans {
             let basis = eo_kit::frame::Basis { origin: [0.0; 2], u: [1.0, 0.0], n: [0.0, 1.0] };
@@ -223,7 +253,7 @@ impl HouseItems {
         Some(items)
     }
 
-    fn load_asset(&mut self, repo_root: &Path, asset: &str, plans: &[&HousePlan], materials: &mut MaterialTable) {
+    fn load_asset(&mut self, repo_root: &Path, asset: &str, plans: &[&HousePlan], materials: &mut MaterialTable, specs: &mut Vec<GlbUv4kSpec>) {
         let rel = format!("{ITEMS_DIR}/{asset}/{asset}.provenance.json");
         let json = |path: &str| std::fs::read(repo_root.join(path)).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
         let Some(prov) = json(&rel) else {
@@ -278,7 +308,7 @@ impl HouseItems {
             self.lib.share_materials(first, key);
         }
         // specs compare the source images: before `drop_images`
-        self.uv4k_specs.extend(crate::house_furnishings::hero_uv4k_specs(repo_root, &rel, "item", &self.lib, materials));
+        specs.extend(crate::house_furnishings::hero_uv4k_specs(repo_root, &rel, "item", &self.lib, materials));
         let point = |v: &serde_json::Value| serde_json::from_value::<[f64; 3]>(v.clone()).ok();
         let collision = json(&format!("{ITEMS_DIR}/{asset}/collision.json")).unwrap_or_default();
         // some makers write boxes in the model's own frame (z up, front -y), not the GLB's
@@ -346,6 +376,7 @@ impl HouseItems {
             indices: Vec<u32>,
             min: Vec3,
             max: Vec3,
+            movable: bool,
         }
         let mut scene = Scene { vertices: vec![], indices: vec![], objects: vec![], stats: Default::default(), world_min: [0.0; 3], world_max: [0.0; 3] };
         let mut stats = Uv0HeroStats::default();
@@ -364,7 +395,8 @@ impl HouseItems {
             let reach = Vec3::splat(if d.moving { PART_REACH_M } else { 0.0 });
             for o in &scene.objects[first_object..] {
                 let key = (d.placement.level, d.placement.room.as_str(), o.material, o.kind);
-                let g = groups.entry(key).or_insert_with(|| Group { indices: vec![], min: Vec3::MAX, max: Vec3::MIN });
+                let g = groups.entry(key).or_insert_with(|| Group { indices: vec![], min: Vec3::MAX, max: Vec3::MIN, movable: false });
+                g.movable |= d.part.is_some();
                 let range = o.first_index as usize..(o.first_index + o.index_count) as usize;
                 g.indices.extend(scene.indices[range].iter().map(|i| i + o.base_vertex as u32));
                 g.min = g.min.min(Vec3::from(o.min) - reach);
@@ -374,15 +406,16 @@ impl HouseItems {
                 parts.push((part.to_string(), node, first_vertex as u32, (scene.vertices.len() - first_vertex) as u32));
             }
         }
-        let (mut indices, mut objects) = (vec![], vec![]);
+        let (mut indices, mut objects, mut movable) = (vec![], vec![], vec![]);
         for ((_, _, material, kind), g) in groups {
             let mut o = GpuObject::new(ObjectKind::Model, g.min.to_array(), g.max.to_array(), indices.len() as u32, g.indices.len() as u32, 0);
             o.material = material;
             o.kind = kind;
             indices.extend(g.indices);
             objects.push(o);
+            movable.push(g.movable);
         }
-        HouseMesh { vertices: scene.vertices, indices, objects, parts }
+        HouseMesh { vertices: scene.vertices, indices, objects, movable, parts }
     }
 
     /// The boxes a body walks round: one per box of each item's JSON.
@@ -443,6 +476,16 @@ impl HouseItems {
     }
 }
 
+/// One object of a held house in the traced scene.
+struct Traced {
+    key: RtKey,
+    geoms: Vec<RtGeom>,
+    min: Vec3,
+    max: Vec3,
+    movable: bool,
+    added: bool,
+}
+
 struct Held {
     building: u32,
     id: String,
@@ -451,42 +494,75 @@ struct Held {
     /// The worker's mesh, until it arrives.
     mesh_rx: Option<Receiver<HouseMesh>>,
     parts: Vec<PartMesh>,
+    traced: Vec<Traced>,
     resident: bool,
     /// Something of it changed since its mesh was built.
     stale: bool,
-}
-
-struct Near {
-    building: u32,
-    id: String,
-    metres: f64,
-    plan: &'static HousePlan,
-    pose: PlanPose,
+    /// A part of it is moving its vertices.
+    moving: bool,
     /// The lamps' states worked by hand.
     lamps: BTreeMap<String, bool>,
+}
+
+/// Takes a house's objects into the traced scene or out of it, as it stands now. A moving
+/// part's objects stay out while it moves, and are built again where it stops.
+fn trace(renderer: &Renderer, h: &mut Held, held: bool) {
+    let Some(scene) = renderer.rt_scene() else { return };
+    for t in &mut h.traced {
+        let want = held && h.resident && !(t.movable && h.moving);
+        if want != t.added {
+            if want {
+                scene.add(t.key, t.geoms.clone(), t.min, t.max);
+            } else {
+                scene.remove(t.key);
+            }
+            t.added = want;
+        }
+    }
+}
+
+/// The player, where play knows one; a still has only its eye.
+#[derive(Clone, Copy)]
+struct Walker {
+    feet: DVec3,
+    forward: Vec3,
+    on_foot: bool,
+    at: Instant,
+    mps: f64,
 }
 
 /// The houses' items on the GPU.
 pub struct ItemStream {
     items: Arc<HouseItems>,
     base: ArenaBase,
-    near: Vec<Near>,
+    /// The houses planned round the eye so far.
+    planned: HashMap<u32, Option<Arc<KitEntry>>>,
+    /// Some house near the eye is not planned yet.
+    unplanned: bool,
+    walker: Option<Walker>,
+    /// The houses with a plan in play round the player (or a still's eye), with their distances.
+    round: Vec<(Arc<KitEntry>, f64)>,
     slots: [Option<Held>; HOUSES],
     lights: Vec<GpuShopLight>,
 }
 
 impl ItemStream {
     pub fn new(items: Arc<HouseItems>, base: ArenaBase) -> Self {
-        Self { items, base, near: vec![], slots: std::array::from_fn(|_| None), lights: vec![] }
+        Self { items, base, planned: HashMap::new(), unplanned: true, walker: None, round: vec![], slots: std::array::from_fn(|_| None), lights: vec![] }
     }
 
-    /// A house's mesh is still being built or uploaded.
+    /// Houses are still to plan, or a house's mesh to build or upload.
     pub fn busy(&self) -> bool {
-        self.slots.iter().flatten().any(|h| !h.resident || h.stale || h.mesh_rx.is_some())
+        self.unplanned || self.slots.iter().flatten().any(|h| !h.resident || h.stale || h.mesh_rx.is_some())
     }
 
     pub fn lights(&self) -> &[GpuShopLight] {
         &self.lights
+    }
+
+    /// The houses with a plan in play round the player as of the last pump, with their distances.
+    pub fn houses(&self) -> &[(Arc<KitEntry>, f64)] {
+        &self.round
     }
 
     /// Poses the house of building `building_id` again after one of its items changed: its
@@ -499,15 +575,57 @@ impl ItemStream {
         }
     }
 
-    fn object_offset(&self, slot: usize) -> u64 {
-        (self.base.object as usize + slot * self.items.capacity.objects as usize) as u64 * std::mem::size_of::<GpuObject>() as u64
+    /// The houses round `eye` that take a plan with items, planning at most one more a call.
+    fn near(&mut self, kit: &KitRuntime, eye: DVec3, forward: Vec3) -> Vec<Candidate> {
+        let (Some(kc), Some(sw)) = (kit.kit_city(), kit.set.streets.clone()) else { return vec![] };
+        let (tx, tz) = ((eye.x / eo_render::kit::KIT_TILE_M).floor() as i32, (eye.z / eo_render::kit::KIT_TILE_M).floor() as i32);
+        let look = DVec3::new(f64::from(forward.x), 0.0, f64::from(forward.z)).normalize_or_zero();
+        let (mut out, mut planned_now) = (vec![], false);
+        self.unplanned = false;
+        self.round.clear();
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                let Some(&t) = kit.set.tile_of_key.get(&(tx + dx, tz + dz)) else { continue };
+                for &b in &kit.set.tiles[t as usize].buildings {
+                    let poly = &kc.records[b as usize].polygon;
+                    let n = poly.len().max(1) as f64;
+                    let (cx, cz) = poly.iter().fold((0.0, 0.0), |a, p| (a.0 + p.x / n, a.1 + p.z / n));
+                    if (cx - eye.x).hypot(cz - eye.z) > PLAN_M {
+                        continue;
+                    }
+                    if !self.planned.contains_key(&b) {
+                        if planned_now {
+                            self.unplanned = true;
+                            continue;
+                        }
+                        planned_now = true;
+                        self.planned.insert(b, eo_render::enterable::kit_entry(&kc, &sw, b).map(Arc::new));
+                    }
+                    let Some(Some(e)) = self.planned.get(&b) else { continue };
+                    let takes = e.interior.plan_pose.is_some() && e.interior.template.is_some_and(|id| self.items.plans.contains(id));
+                    if !takes || (eye.y - e.sill).abs() > PLAN_RISE_M {
+                        continue;
+                    }
+                    let metres = if inside(&e.ring, eye.x, eye.z) { 0.0 } else { door_distance(e, eye) };
+                    let to_door = DVec3::new(e.mouth[0] - eye.x, 0.0, e.mouth[1] - eye.z).normalize_or_zero();
+                    self.round.push((e.clone(), metres));
+                    out.push(Candidate { building: b, metres, faced: to_door.dot(look) > 0.7 });
+                }
+            }
+        }
+        out
+    }
+
+    fn object_at(&self, slot: usize) -> usize {
+        self.base.object as usize + slot * self.items.capacity.objects as usize
     }
 
     /// Cancels a slot's upload and empties its objects.
     fn clear(&self, slot: usize, renderer: &Renderer, queue: &wgpu::Queue, uploads: &mut UploadQueue) {
         uploads.cancel(|tag| tag != TAG_ITEMS | slot as u64);
         let empty = vec![placeholder(); self.items.capacity.objects as usize];
-        renderer.write(queue, Target::Object, self.object_offset(slot), bytemuck::cast_slice(&empty));
+        let offset = (self.object_at(slot) * std::mem::size_of::<GpuObject>()) as u64;
+        renderer.write(queue, Target::Object, offset, bytemuck::cast_slice(&empty));
     }
 
     fn start(&self, h: &mut Held, authored: &Arc<AuthoredSet>) {
@@ -521,25 +639,56 @@ impl ItemStream {
         h.stale = false;
     }
 
-    /// Drops the houses left behind, starts the nearer ones and queues the meshes that
-    /// arrived. True when the lamps' lights changed.
-    pub fn pump(&mut self, renderer: &Renderer, queue: &wgpu::Queue, authored: &Arc<AuthoredSet>, uploads: &mut UploadQueue) -> bool {
+    /// Drops the houses left behind, starts the nearer ones, queues the meshes that arrived and
+    /// keeps the traced scene in step. True when the lamps' lights changed. `eye` and `forward`
+    /// stand in for the player in a still.
+    #[allow(clippy::too_many_arguments)]
+    pub fn pump(
+        &mut self,
+        renderer: &Renderer,
+        queue: &wgpu::Queue,
+        authored: &Arc<AuthoredSet>,
+        uploads: &mut UploadQueue,
+        kit: &KitRuntime,
+        eye: Vec3,
+        forward: Vec3,
+    ) -> bool {
+        let (at, look, may_start) = match self.walker {
+            Some(w) => (w.feet, w.forward, w.on_foot || w.mps <= START_MPS),
+            None => (eye.as_dvec3(), forward, true),
+        };
+        let near = self.near(kit, at, look);
         let held: Vec<u32> = self.slots.iter().flatten().map(|h| h.building).collect();
-        let near: Vec<(u32, f64)> = self.near.iter().map(|n| (n.building, n.metres)).collect();
-        let want = choose(&held, &near);
+        let want = choose(&held, &near, may_start);
         let cap = self.items.capacity;
         for k in 0..HOUSES {
             if self.slots[k].as_ref().is_some_and(|h| !want.contains(&h.building)) {
-                self.clear(k, renderer, queue, uploads);
-                self.slots[k] = None;
+                if let Some(mut h) = self.slots[k].take() {
+                    trace(renderer, &mut h, false);
+                    self.clear(k, renderer, queue, uploads);
+                }
             }
         }
         for &building in &want {
             if self.slots.iter().flatten().any(|h| h.building == building) {
                 continue;
             }
-            let (Some(k), Some(n)) = (self.slots.iter().position(Option::is_none), self.near.iter().find(|n| n.building == building)) else { continue };
-            let mut h = Held { building, id: n.id.clone(), plan: n.plan, pose: n.pose.clone(), mesh_rx: None, parts: vec![], resident: false, stale: false };
+            let Some(k) = self.slots.iter().position(Option::is_none) else { continue };
+            let Some(Some(e)) = self.planned.get(&building) else { continue };
+            let (Some(plan), Some(pose)) = (e.interior.template.and_then(|id| self.items.plan(id)), e.interior.plan_pose.clone()) else { continue };
+            let mut h = Held {
+                building,
+                id: e.id.clone(),
+                plan,
+                pose,
+                mesh_rx: None,
+                parts: vec![],
+                traced: vec![],
+                resident: false,
+                stale: false,
+                moving: false,
+                lamps: BTreeMap::new(),
+            };
             self.start(&mut h, authored);
             self.slots[k] = Some(h);
         }
@@ -551,40 +700,54 @@ impl ItemStream {
             if let Some(mut mesh) = h.mesh_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
                 h.mesh_rx = None;
                 // a re-posed house goes blank while its slot is written again
+                trace(renderer, &mut h, false);
                 self.clear(k, renderer, queue, uploads);
                 h.parts.clear();
+                h.traced.clear();
                 h.resident = false;
                 if mesh.vertices.len() > cap.vertices as usize || mesh.indices.len() > cap.indices as usize || mesh.objects.len() > cap.objects as usize {
                     eprintln!("house items: building {} does not fit its slot; not drawn", h.id);
                     h.resident = true;
+                } else if mesh.vertices.is_empty() {
+                    h.resident = true;
                 } else {
                     let vertex_at = self.base.vertex + k as u32 * cap.vertices;
                     let index_at = self.base.index + k as u32 * cap.indices;
-                    for o in &mut mesh.objects {
+                    for (i, (o, &movable)) in mesh.objects.iter_mut().zip(&mesh.movable).enumerate() {
                         o.first_index += index_at;
                         o.base_vertex = vertex_at as i32;
+                        let cut = authored.materials.gpu.get(o.material as usize).is_some_and(|m| m.flags & F_ALPHA_MASK != 0);
+                        if o.kind & BLEND_BIT != 0 || cut {
+                            continue;
+                        }
+                        let (geoms, min, max) = model_geoms(std::slice::from_ref(o), index_at, &mesh.indices);
+                        let key = RtKey::Model((self.object_at(k) + i) as u32);
+                        h.traced.push(Traced { key, geoms, min, max, movable, added: false });
                     }
                     mesh.objects.resize(cap.objects as usize, placeholder());
                     for (part, node, first, count) in mesh.parts {
                         let rest = mesh.vertices[first as usize..(first + count) as usize].to_vec();
                         h.parts.push(PartMesh { part, node, span: DynamicVertSpan { vertex_at: vertex_at + first, rest } });
                     }
+                    let bytes = mesh.vertices.len() * std::mem::size_of::<Vertex>() + mesh.indices.len() * 4 + mesh.objects.len() * std::mem::size_of::<GpuObject>();
+                    eprintln!("house items: building {} writes {:.1} MB", h.id, bytes as f64 / 1e6);
+                    let offset = (self.object_at(k) * std::mem::size_of::<GpuObject>()) as u64;
                     uploads.push(Job::new(
                         TAG_ITEMS | k as u64,
                         vec![
                             Write { target: Target::Vertex, offset: u64::from(vertex_at) * std::mem::size_of::<Vertex>() as u64, data: Data::Vertices(mesh.vertices) },
                             Write { target: Target::Index, offset: u64::from(index_at) * 4, data: Data::Words(mesh.indices) },
                         ],
-                        vec![Write { target: Target::Object, offset: self.object_offset(k), data: Data::Objects(mesh.objects) }],
+                        vec![Write { target: Target::Object, offset, data: Data::Objects(mesh.objects) }],
                     ));
                 }
             }
+            trace(renderer, &mut h, true);
             self.slots[k] = Some(h);
         }
         let mut lights = vec![];
         for h in self.slots.iter().flatten().filter(|h| h.resident) {
-            let worked = self.near.iter().find(|n| n.building == h.building).map(|n| &n.lamps);
-            lights.extend(self.items.lamp_lights(h.plan, &h.id, &h.pose, |id| worked.and_then(|w| w.get(id).copied())));
+            lights.extend(self.items.lamp_lights(h.plan, &h.id, &h.pose, |id| h.lamps.get(id).copied()));
         }
         let changed = lights != self.lights;
         self.lights = lights;
@@ -603,27 +766,26 @@ impl ItemStream {
     }
 }
 
-/// Before the models' pump: the houses round the player and their lamps.
-pub fn before_pump(stream: Option<&mut ItemStream>, doors: Option<&KitDoors>, hi: Option<&HouseInteraction>, feet: DVec3) {
+/// Before the models' pump in play: where the player is, and the held houses' lamps.
+pub fn before_pump(stream: Option<&mut ItemStream>, hi: Option<&HouseInteraction>, feet: DVec3, forward: Vec3, on_foot: bool) {
     let Some(stream) = stream else { return };
-    let houses = doors.map(|d| d.item_houses(feet)).unwrap_or_default();
-    stream.near = houses
-        .into_iter()
-        .filter_map(|(e, metres)| {
-            let plan = stream.items.plan(e.interior.template?)?;
-            let pose = e.interior.plan_pose.clone()?;
-            let lamps = plan.lamps.iter().filter_map(|l| Some((l.id.clone(), hi?.plan_lamp_on(e.building, &l.id)?))).collect();
-            Some(Near { building: e.building, id: e.id.clone(), metres, plan, pose, lamps })
-        })
-        .collect();
+    let at = Instant::now();
+    let mps = stream.walker.map_or(0.0, |w| w.feet.distance(feet) / at.duration_since(w.at).as_secs_f64().max(1e-3));
+    stream.walker = Some(Walker { feet, forward, on_foot, at, mps });
+    for h in stream.slots.iter_mut().flatten() {
+        h.lamps = h.plan.lamps.iter().filter_map(|l| Some((l.id.clone(), hi?.plan_lamp_on(h.building, &l.id)?))).collect();
+    }
 }
 
 /// After it: the moving parts of the houses now drawn.
-pub fn after_pump(stream: Option<&ItemStream>, hi: Option<&mut HouseInteraction>) {
+pub fn after_pump(stream: Option<&mut ItemStream>, hi: Option<&mut HouseInteraction>) {
     let (Some(stream), Some(hi)) = (stream, hi) else { return };
     let houses: Vec<(u32, &[PartMesh])> =
         stream.slots.iter().flatten().filter(|h| h.resident).map(|h| (h.building, h.parts.as_slice())).collect();
     hi.sync_item_meshes(&houses);
+    for h in stream.slots.iter_mut().flatten() {
+        h.moving = hi.items_moving(h.building);
+    }
 }
 
 #[cfg(test)]
@@ -726,28 +888,57 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_read_or_registered_without_a_plan_that_places_items() {
-        let mut bare = plan();
-        bare.parts.clear();
-        bare.placements.clear();
+    fn nothing_is_read_or_registered_without_a_fixed_plan_in_play() {
+        let mut stretched = plan();
+        stretched.fixed = false;
         let mut asked_only = plan();
         asked_only.opt_in = true;
         let mut materials = MaterialTable::new();
         let before = materials.gpu.len();
-        assert!(HouseItems::load(Path::new("/no/such/place"), &[bare, asked_only.clone()], None, &mut materials).is_none());
+        assert!(HouseItems::load(Path::new("/no/such/place"), &[stretched, asked_only], None, &mut materials).is_none());
         assert_eq!(materials.gpu.len(), before);
-        assert_eq!(in_play(std::slice::from_ref(&asked_only), Some("t")).len(), 1);
+    }
+
+    #[test]
+    fn four_small_sets_share_a_layer_and_a_tiling_one_keeps_its_own() {
+        use eo_assets::park_models::DecodedImage;
+        let mut materials = MaterialTable::new();
+        let mut lib = Uv0HeroLibrary::new("items/");
+        for (n, key) in ["a", "b", "c", "d", "tiled"].into_iter().enumerate() {
+            let mut m = mesh([1.0, 1.0, 1.0]);
+            m.materials[0].albedo = Some(DecodedImage { width: 2, height: 2, rgba: [n as u8 * 40, 0, 0, 255].repeat(4) });
+            m.uvs = vec![[0.0, 0.0], [1.0, 0.0], [1.0, if key == "tiled" { 3.0 } else { 1.0 }]];
+            lib.insert_mesh(key, m, false, &mut materials);
+        }
+        let packs = lib.pack_quarters(&mut materials);
+        assert_eq!((packs.len(), packs[0].rows.len(), lib.texture_layer_count()), (1, 4, 2));
+        let uv = lib.get("d").expect("d").mesh.uvs[2];
+        assert_eq!(uv, eo_render::authored::quarter_uv(3, [1.0, 1.0]));
+        assert!(uv[0] < 1.0 && uv[0] > 0.99, "{uv:?}");
+        assert_eq!(lib.get("tiled").expect("tiled").mesh.uvs[2], [1.0, 3.0]);
+        let row = &materials.names[lib.get("a").expect("a").materials[0] as usize];
+        assert!(row.starts_with("items/pack0|pack|items/a/"), "{row}");
+    }
+
+    fn at(building: u32, metres: f64) -> Candidate {
+        Candidate { building, metres, faced: false }
     }
 
     #[test]
     fn houses_load_near_drop_far_and_two_at_most() {
-        assert_eq!(choose(&[], &[(1, LOAD_M + 1.0)]), Vec::<u32>::new());
-        assert_eq!(choose(&[1], &[(1, LOAD_M + 1.0)]), vec![1]);
-        assert_eq!(choose(&[1], &[(1, DROP_M + 0.1)]), Vec::<u32>::new());
-        assert_eq!(choose(&[], &[(1, 9.0), (2, 3.0), (3, 6.0)]), vec![2, 3]);
+        let pick = |held: &[u32], near: &[Candidate]| choose(held, near, true);
+        assert_eq!(pick(&[], &[at(1, LOAD_M + 1.0)]), Vec::<u32>::new());
+        assert_eq!(pick(&[1], &[at(1, LOAD_M + 1.0)]), vec![1]);
+        assert_eq!(pick(&[1], &[at(1, DROP_M + 0.1)]), Vec::<u32>::new());
+        assert_eq!(pick(&[], &[at(1, 9.0), at(2, 3.0), at(3, 6.0)]), vec![2, 3]);
         // a held house is not swapped for one barely nearer, and is for a clearly nearer one
-        assert_eq!(choose(&[1, 2], &[(1, 3.0), (2, 8.0), (3, 7.0)]), vec![1, 2]);
-        assert_eq!(choose(&[1, 2], &[(1, 3.0), (2, 12.0), (3, 7.0)]), vec![1, 3]);
+        assert_eq!(pick(&[1, 2], &[at(1, 3.0), at(2, 9.0), at(3, 6.0)]), vec![1, 2]);
+        assert_eq!(pick(&[1, 2], &[at(1, 3.0), at(2, 12.0), at(3, 6.0)]), vec![1, 3]);
+        // faced before unfaced, stood in before all, nothing new at speed
+        let faced = Candidate { faced: true, ..at(3, 9.0) };
+        assert_eq!(pick(&[], &[at(1, 7.0), at(2, 8.0), faced]), vec![3, 1]);
+        assert_eq!(pick(&[1, 2], &[at(1, 3.0), at(2, 3.0), at(3, 0.0)]), vec![3, 1]);
+        assert_eq!(choose(&[1], &[at(1, 9.0), at(2, 1.0)], false), vec![1]);
     }
 
     #[test]

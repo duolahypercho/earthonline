@@ -72,12 +72,12 @@ fn angle(fraction: f64) -> f64 {
     fraction * fraction * (3.0 - 2.0 * fraction) * std::f64::consts::FRAC_PI_2
 }
 
-fn inside(ring: &[[f64; 2]], x: f64, z: f64) -> bool {
+pub(crate) fn inside(ring: &[[f64; 2]], x: f64, z: f64) -> bool {
     eo_player::world::point_in_ring(x, z, ring)
 }
 
 /// How far `feet` are from the house's nearest way in: the front mouth or an exit.
-fn door_distance(e: &KitEntry, feet: DVec3) -> f64 {
+pub(crate) fn door_distance(e: &KitEntry, feet: DVec3) -> f64 {
     let front = (e.mouth[0] - feet.x).hypot(e.mouth[1] - feet.z);
     e.interior.exits.iter().map(|x| (x.basis.origin[0] - feet.x).hypot(x.basis.origin[1] - feet.z)).fold(front, f64::min)
 }
@@ -122,14 +122,6 @@ impl KitDoors {
     /// Register additional solid barrier boxes (such as furnished interior pieces) for building `b`.
     pub fn set_extra_boxes(&mut self, building: u32, boxes: &[eo_player::solids::SolidBox]) {
         self.extra_barriers.insert(building, box_tris(boxes));
-    }
-
-    /// The houses planned so far whose plan places items, each with how far `feet` are from it.
-    pub fn item_houses(&self, feet: DVec3) -> Vec<(Arc<KitEntry>, f64)> {
-        let Some(items) = &self.items else { return vec![] };
-        let has = |e: &&Arc<KitEntry>| e.interior.plan_pose.is_some() && e.interior.template.is_some_and(|id| items.plan(id).is_some());
-        let dist = |e: &KitEntry| if inside(&e.ring, feet.x, feet.z) { 0.0 } else { door_distance(e, feet) };
-        self.entries.values().flatten().filter(has).map(|e| (e.clone(), dist(e))).collect()
     }
 }
 

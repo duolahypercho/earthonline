@@ -465,6 +465,8 @@ pub fn uv4k_base_layer() -> usize {
 
 /// Layer index of a registered 4K UV0 material key (`gas-station-uv/...`, `fillmore-geary-uv/...`), if any.
 pub fn uv4k_layer_of(name: &str) -> Option<u32> {
+    // rows that share a packed layer are named `<layer's key>|pack|<own name>`
+    let name = name.split_once("|pack|").map_or(name, |p| p.0);
     let list = UV4K_MATERIALS.read().ok()?;
     let idx = list.iter().position(|n| n == name)?;
     let base = uv4k_base_layer();

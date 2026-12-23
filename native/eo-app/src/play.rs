@@ -3914,9 +3914,9 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
                     d.upload(kit, renderer, &ctx.queue);
                 }
                 models.set_camera(cam.eye);
-                crate::house_items::before_pump(models.items.as_mut(), kit_doors.as_ref(), house_interact.as_ref(), pos);
+                crate::house_items::before_pump(models.items.as_mut(), house_interact.as_ref(), pos, cam.forward(), true);
                 models.pump(ctx, renderer, &world, &cam)?;
-                crate::house_items::after_pump(models.items.as_ref(), house_interact.as_mut());
+                crate::house_items::after_pump(models.items.as_mut(), house_interact.as_mut());
                 if let Some(hi) = house_interact.as_mut() {
                     hi.step(dt, &mut player, false, kit_doors.as_ref(), &mut cw);
                     visual.house_action = hi.player_action_pose();
@@ -6109,11 +6109,12 @@ mod window {
             }
             g.models.set_camera(cam.eye);
             let feet = self.player.position(&self.cw);
-            crate::house_items::before_pump(g.models.items.as_mut(), self.kit_doors.as_ref(), self.house_interact.as_ref(), feet);
+            let on_foot = self.player.mode == Mode::OnFoot;
+            crate::house_items::before_pump(g.models.items.as_mut(), self.house_interact.as_ref(), feet, cam.forward(), on_foot);
             if let Err(e) = g.models.pump(&g.ctx, &g.renderer, &self.world, &cam) {
                 eprintln!("model streaming: {e:#}");
             }
-            crate::house_items::after_pump(g.models.items.as_ref(), self.house_interact.as_mut());
+            crate::house_items::after_pump(g.models.items.as_mut(), self.house_interact.as_mut());
             self.last_cam_ray = Some((cam.eye.as_dvec3(), cam.forward().as_dvec3()));
             if let Some(hi) = &mut self.house_interact {
                 g.visual.house_action = hi.player_action_pose();

@@ -104,6 +104,8 @@ pub struct Bases {
     pub model_arena: Option<(u32, u32)>,
     /// The first house's item slot (None without items in play).
     pub items: Option<ArenaBase>,
+    /// The interior volumes, to which the near planned houses' are added (None without a plan in play).
+    pub house_volumes: Option<crate::house_light::HouseVolumes>,
     /// the near packs' own part of the kit arena (view detail on).
     pub kit_near: Option<(u32, u32, u32)>,
     /// The far layer's GPU side is attached. It needs multi-draw-indirect-count
@@ -1084,7 +1086,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         uv4k_keys.extend(sh.uv4k_specs().iter().map(|s| s.material_key.clone()));
     }
     if let Some(items) = &world.house_items {
-        uv4k_keys.extend(items.uv4k_specs.iter().map(|s| s.material_key.clone()));
+        uv4k_keys.extend(items.uv4k_specs.iter().map(|s| s.material_key().to_owned()));
     }
     eo_render::cc0::set_uv4k_materials(uv4k_keys);
     if eo_landmarks::fillmore_geary_detail::enabled() {
@@ -1547,6 +1549,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     // (`--interior-volumes`) Register multi-volume interior lighting descriptors (`lx_interiors`)
     // and parallax-corrected local reflection cubemap probe boxes across Bay Market, Embarcadero
     // Station, and upgraded landmarks (zero outdoor `medium` cost when `interior_volumes` is off).
+    let mut house_volumes = None;
     if args.look.interior_volumes {
         let mut vols = collect_interior_volumes(
             market, gas_shop, world.station.as_ref().and_then(|s| s.lights_spec()), world.landmarks.is_some(),
@@ -1572,6 +1575,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
             initial_interior_lights.len(),
             n_shadow,
         );
+        house_volumes = world.house_items.is_some().then(|| crate::house_light::HouseVolumes::new(vols));
     }
     // the street lamps the city is lit by at night. Until the props slice
     // delivers its per-lamp records, the JS fallback placement (eo-sky lights)
@@ -1696,7 +1700,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         world.supermarket.as_ref().map_or(0u32, |sm| supermarket_shop_lights(sm).len() as u32)
     });
     let shop_lights = ShopLightRegistration::new(features.source_lighting, initial_interior_lights);
-    Ok((r, Bases { models, kit, street, model_arena, kit_near, far_layer, structures, structures_placement, stucco_house_light_base, shop_lights, coverage, items: item_base }))
+    Ok((r, Bases { models, kit, street, model_arena, kit_near, far_layer, structures, structures_placement, stucco_house_light_base, shop_lights, coverage, items: item_base, house_volumes }))
 }
 
 #[derive(Clone, Debug, Default)]
@@ -2142,7 +2146,7 @@ impl ModelRuntime {
         });
         let stucco_house_light_base = bases.stucco_house_light_base;
         let model_gated = gated && streamer.is_some();
-        let items = world.house_items.clone().zip(bases.items).map(|(i, base)| crate::house_items::ItemStream::new(i, base));
+        let items = world.house_items.clone().filter(|_| kit.is_some()).zip(bases.items).map(|(i, base)| crate::house_items::ItemStream::new(i, base));
         Self {
             items,
             model_state: vec![ModelState::Absent; world.authored.buildings.len()],
@@ -2250,10 +2254,16 @@ impl ModelRuntime {
         }
         if self.kit_ready
             && let Some(items) = &mut self.items
-            && items.pump(renderer, &ctx.queue, &world.authored, &mut self.uploads)
+            && let Some(kit) = &self.kit
+            && items.pump(renderer, &ctx.queue, &world.authored, &mut self.uploads, kit, cam, view.map_or(Vec3::ZERO, |v| v.forward()))
         {
             self.bases.shop_lights.lamps = items.lights().to_vec();
             lights_changed = true;
+        }
+        if let (Some(items), Some(volumes)) = (&self.items, &mut self.bases.house_volumes)
+            && let Some(table) = volumes.update(items.houses(), cam, |_, _| false)
+        {
+            renderer.set_interior_volumes(&ctx.queue, &table);
         }
         if lights_changed {
             let all = self.bases.shop_lights.snapshot(|| {
@@ -2594,7 +2604,7 @@ impl ModelRuntime {
                 );
             }
             if let Some(items) = &world.house_items {
-                uv4k.extend(items.uv4k_specs.iter().cloned().map(crate::cc0_runtime::Uv4kSpec::Glb));
+                uv4k.extend(items.uv4k_specs.iter().cloned());
             }
             self.cc0 = Some(crate::cc0_runtime::Cc0Runtime::start(self.cc0_cache.clone(), self.started, uv4k,
                 self.ground_priority.filter(|_| renderer.cc0.options() & eo_render::cc0::RUN_GROUND != 0),

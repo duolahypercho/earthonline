@@ -26,6 +26,7 @@ mod house;
 mod house_furnishings; // (`--enterable-houses` + `--house-interior-detail`) realistic stucco-row furnishings & lighting
 mod house_interact; // (`--enterable-houses` + `--house-interior-detail`) interactive closed doors, garage wall button, switches, hearth & seats
 mod house_items; // (`--house-plans`) the items a walk-in house's plan places, streamed a house at a time
+mod house_light; // (`--house-plans`) daylight in a walk-in house: interior volumes with portals on its windows
 mod kit_doors; // (`--enterable-houses`, `--play`) walking into the kit's houses
 mod supermarket; // the walkable Bay Market (`--supermarket`)
 mod gas_station; // the hand-built fuel station on 19th Avenue (`--gas-station`)

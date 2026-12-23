@@ -1463,6 +1463,48 @@ pub struct Uv0HeroStats {
     pub texture_layers: usize,
 }
 
+/// The gutter round each quarter of a packed layer, as a share of its side (16 texels of 4096).
+pub const QUARTER_GUTTER: f32 = 16.0 / 4096.0;
+
+/// Where `uv` (0..1) of the image in quarter `q` of a packed layer lies in the layer.
+pub fn quarter_uv(q: usize, uv: [f32; 2]) -> [f32; 2] {
+    let corner = [(q % 2) as f32 * 0.5, (q / 2) as f32 * 0.5];
+    std::array::from_fn(|a| corner[a] + QUARTER_GUTTER + uv[a].clamp(0.0, 1.0) * (0.5 - 2.0 * QUARTER_GUTTER))
+}
+
+/// Draws the square RGBA8 `src` into quarter `q` of the `res` x `res` image `dst`, its edge
+/// texels repeated over the gutter so that no mip level takes in a neighbour.
+pub fn quarter_image(dst: &mut [u8], res: usize, q: usize, src: &[u8], src_res: usize) {
+    let half = res / 2;
+    let gutter = QUARTER_GUTTER * res as f32;
+    let content = half as f32 - 2.0 * gutter;
+    let at = |i: usize| {
+        let p = (((i as f32 + 0.5 - gutter) / content).clamp(0.0, 1.0) * src_res as f32 - 0.5).clamp(0.0, (src_res - 1) as f32);
+        (p as usize, (p as usize + 1).min(src_res - 1), p.fract())
+    };
+    for y in 0..half {
+        let (y0, y1, wy) = at(y);
+        for x in 0..half {
+            let (x0, x1, wx) = at(x);
+            let to = ((q / 2 * half + y) * res + q % 2 * half + x) * 4;
+            for c in 0..4 {
+                let p = |x: usize, y: usize| f32::from(src[(y * src_res + x) * 4 + c]);
+                let top = p(x0, y0) * (1.0 - wx) + p(x1, y0) * wx;
+                let bottom = p(x0, y1) * (1.0 - wx) + p(x1, y1) * wx;
+                dst[to + c] = (top * (1.0 - wy) + bottom * wy).round() as u8;
+            }
+        }
+    }
+}
+
+/// One layer holding up to four materials' textures.
+pub struct QuarterPack {
+    /// The key its layer is registered under.
+    pub name: String,
+    /// (quarter, the name a material in it had before)
+    pub rows: Vec<(usize, String)>,
+}
+
 /// Reusable loader, content-addressed 512x512 albedo/normal/ORM texture cooker, and
 /// `Scene` instancer for SHA-256-verified `F_UV0_MAPS` hero GLBs.
 pub struct Uv0HeroLibrary {
@@ -1728,6 +1770,91 @@ impl Uv0HeroLibrary {
                 *id = *shared;
             }
         }
+    }
+
+    /// Puts the texture sets of up to 2048 a side four to a layer, a quarter each, and moves
+    /// their UVs there. A set stays whole when it is larger, is cut or blended, carries height,
+    /// or its UVs leave 0..1. Before `take_texture_maps` and `drop_images`.
+    pub fn pack_quarters(&mut self, materials: &mut MaterialTable) -> Vec<QuarterPack> {
+        use std::collections::BTreeSet;
+        self.uv0_materials.sort_unstable();
+        self.uv0_materials.dedup();
+        let (mut used, mut whole) = (BTreeSet::new(), BTreeSet::new());
+        for (key, asset) in &self.assets {
+            for (i, mat) in asset.mesh.materials.iter().enumerate() {
+                let id = asset.materials[i];
+                let Some(&(_, layer)) = self.uv0_materials.iter().find(|m| m.0 == id) else { continue };
+                used.insert(layer);
+                let side = [&mat.albedo, &mat.normal, &mat.orm].into_iter().flatten().map(|m| m.width.max(m.height)).max().unwrap_or(0);
+                let tiles = asset.mesh.parts.iter().filter(|p| p.material as usize == i).any(|p| {
+                    let range = p.first_index as usize..(p.first_index + p.index_count) as usize;
+                    asset.mesh.indices[range].iter().any(|&v| asset.mesh.uvs[v as usize].iter().any(|c| !(-0.001..=1.001).contains(c)))
+                });
+                if tiles {
+                    eprintln!("uv0 hero ({}): '{key}' {} has UVs outside 0..1; its texture keeps a whole layer", self.prefix, mat.name);
+                }
+                if tiles || side > 2048 || mat.alpha_mode != AlphaMode::Opaque || eo_assets::material_tags::height_depth_m(&materials.names[id as usize]) > 0.0 {
+                    whole.insert(layer);
+                }
+            }
+        }
+        let share: Vec<usize> = used.difference(&whole).copied().collect();
+        let groups: Vec<&[usize]> = share.chunks(4).filter(|g| g.len() > 1).collect();
+        let old = std::mem::take(&mut self.texture_maps);
+        // each old layer's new one, and its quarter when packed
+        let mut to = vec![(0, None); old.len()];
+        for (layer, maps) in old.iter().enumerate() {
+            if !groups.iter().any(|g| g.contains(&layer)) {
+                to[layer] = (self.texture_maps.len(), None);
+                self.texture_maps.push(maps.clone());
+            }
+        }
+        let res = eo_assets::kit::HIGH_RES;
+        for group in &groups {
+            let mut maps = eo_assets::kit::BakedMaps {
+                res,
+                metres_per_tile: 1.0,
+                albedo: flat_rgba_u8([255, 255, 255, 255], res),
+                normal: flat_rgba_u8([128, 128, 255, 255], res),
+                orm: flat_rgba_u8([255, 128, 0, 255], res),
+            };
+            for (q, &layer) in group.iter().enumerate() {
+                quarter_image(&mut maps.albedo, res, q, &old[layer].albedo, res);
+                quarter_image(&mut maps.normal, res, q, &old[layer].normal, res);
+                quarter_image(&mut maps.orm, res, q, &old[layer].orm, res);
+                to[layer] = (self.texture_maps.len(), Some(q));
+            }
+            self.texture_maps.push(maps);
+        }
+        let mut packs: Vec<QuarterPack> = (0..groups.len()).map(|n| QuarterPack { name: format!("{}pack{n}", self.prefix), rows: vec![] }).collect();
+        let first_packed = self.texture_maps.len() - groups.len();
+        let mut quarter_of = HashMap::new();
+        for (id, layer) in &mut self.uv0_materials {
+            let (new, quarter) = to[*layer];
+            *layer = new;
+            materials.gpu[*id as usize].layer = new as i32;
+            if let Some(q) = quarter {
+                let pack = &mut packs[new - first_packed];
+                let name = &mut materials.names[*id as usize];
+                pack.rows.push((q, name.clone()));
+                *name = format!("{}|pack|{name}", pack.name);
+                quarter_of.insert(*id, q);
+            }
+        }
+        for asset in self.assets.values_mut() {
+            let mut moved = vec![false; asset.mesh.uvs.len()];
+            for part in &asset.mesh.parts {
+                let Some(&q) = quarter_of.get(&asset.materials[part.material as usize]) else { continue };
+                let range = part.first_index as usize..(part.first_index + part.index_count) as usize;
+                for &v in &asset.mesh.indices[range] {
+                    if !std::mem::replace(&mut moved[v as usize], true) {
+                        asset.mesh.uvs[v as usize] = quarter_uv(q, asset.mesh.uvs[v as usize]);
+                    }
+                }
+            }
+        }
+        self.layer_cache.clear();
+        packs
     }
 
     /// Frees the decoded source images, once nothing compares or cooks them again.

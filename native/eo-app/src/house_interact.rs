@@ -550,6 +550,12 @@ impl HouseInteraction {
         }
     }
 
+    /// Whether a part drawn from building `building`'s items is in motion, or about to be written.
+    pub fn items_moving(&self, building: u32) -> bool {
+        let moving = |p: &PlanPart| p.dirty || p.frac != if p.open { 1.0 } else { 0.0 };
+        self.parts.iter().any(|p| p.building == building && p.spec.placement.is_some() && p.meshes.iter().any(|m| !m.is_empty()) && moving(p))
+    }
+
     /// The item loader's hand-over: node `node` of part `id` is drawn by `spans`, built
     /// closed in world coordinates.
     pub fn set_part_mesh(&mut self, building: u32, id: &str, node: usize, spans: Vec<DynamicVertSpan>) {
