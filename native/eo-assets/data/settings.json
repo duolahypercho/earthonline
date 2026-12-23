@@ -13,6 +13,16 @@
       }
     },
     {
+      "id": "vegetation/canopy",
+      "master": "setting",
+      "source": "derived: eo-render far_canopy.rs, from the far trees' own list",
+      "note": "The tree-covered ground past the far plane (--far-canopy). Without the switch nothing reads these.",
+      "params": {
+        "shown": {"value": 1, "bounds": [0, 1], "unit": "0 or 1", "scopes": ["world"], "note": "1: the far terrain draws the mapped canopy. 0: its own guessed woods, as without the switch."},
+        "lift": {"value": 1.0, "bounds": [0, 1], "unit": "share", "scopes": ["world"], "note": "The share of the trees' mean height over the ground (heights averaged over open ground too) by which the far terrain's surface is raised. 1: as measured. 0: flat ground."}
+      }
+    },
+    {
       "id": "wall/weather",
       "master": "setting",
       "source": "derived: eo-kit appearance.rs, from the building's year, use, district and upkeep",

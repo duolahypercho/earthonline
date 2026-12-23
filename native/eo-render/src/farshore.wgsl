@@ -215,6 +215,11 @@ fn fs_vs(@location(0) g: vec2<u32>, @location(1) inst: vec4<f32>) -> FsOut {
     if (inside && !(own_water && h <= fu.frame.z)) {
         y = y - FS_TUCK;
     }
+// fc:on+
+    if (!own_water) {
+        y = y + fc_vertex_lift(pm, vec3<f32>(wp.x, y, wp.y)); // (`--far-canopy`)
+    }
+// fc:end
     let margin = 2.0 * fu.lod.x;
     var deep = all(pm > fu.grid.xy + vec2<f32>(margin)) && all(pm < fu.grid.zw - vec2<f32>(margin));
     if (SF_CINEMATIC && fu.rim.w > 0.5 && inside && d < fu.cam.w * 0.99) {
@@ -431,11 +436,27 @@ fn fs_cover(p: vec2<f32>, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, fp: f32, woo
     let town = vec3<f32>(0.092, 0.094, 0.088) * (0.75 + 0.55 * fs_fbm(p + vec2<f32>(3.0, 77.0), 200.0, 4, fp));
     let bg = mix(grass, town, urban);
     // the crowns' colours: oak and bay dark olive (darker on the north faces), brush grey-olive
+// fc:off+
     let oak = mix(vec3<f32>(0.040, 0.050, 0.028), vec3<f32>(0.026, 0.036, 0.023), clamp(north, 0.0, 1.0)) * (0.85 + 0.3 * clumps);
+// fc:end
+// fc:on+
+    var oak = mix(vec3<f32>(0.040, 0.050, 0.028), vec3<f32>(0.026, 0.036, 0.023), clamp(north, 0.0, 1.0)) * (0.85 + 0.3 * clumps);
+    if (fc_px.cover > 0.004) {
+        oak = fc_px.albedo; // the leaf colour of the trees that stand here
+    }
+// fc:end
     let scrub = vec3<f32>(0.062, 0.064, 0.042) * (0.9 + 0.2 * clumps);
     // cover fractions within each patch (a closed wood ~0.85 with gaps where it thins; brush ~0.7)
     let thin = fs_fbm(p + vec2<f32>(7.0, 29.0), 25.0, 3, fp);
+// fc:off+
     let f_oak = clamp(wood * (0.62 + 0.4 * thin), 0.0, 0.95);
+// fc:end
+// fc:on+
+    var f_oak = clamp(wood * (0.62 + 0.4 * thin), 0.0, 0.95);
+    if (fc_px.known > 0.5) {
+        f_oak = min(fc_px.cover, 0.98); // the mapped cover in place of the guess
+    }
+// fc:end
     let f_brush = clamp(brush * (0.5 + 0.35 * thin), 0.0, 0.9);
     let lam_t = -log(1.0 - f_oak);
     let lam_s = -log(1.0 - f_brush);
@@ -448,7 +469,16 @@ fn fs_cover(p: vec2<f32>, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, fp: f32, woo
     let vt = v - n * dot(n, v);
     let cos_phi = clamp(dot(lt, vt) / max(length(lt) * length(vt), 1e-4), -1.0, 1.0);
     let sin_phi = sqrt(max(1.0 - cos_phi * cos_phi, 0.0));
+// fc:off+
     let go_t = fs_go(lam_t, tan_i, tan_v, cos_phi, sin_phi, 4.0 / 4.5, 7.0 / 4.0);
+// fc:end
+// fc:on+
+    var crown_shape = vec2<f32>(4.0 / 4.5, 7.0 / 4.0);
+    if (fc_px.cover > 0.004) {
+        crown_shape = vec2<f32>(fc_px.br, FC_CENTRE_OVER_HALF);
+    }
+    let go_t = fs_go(lam_t, tan_i, tan_v, cos_phi, sin_phi, crown_shape.x, crown_shape.y);
+// fc:end
     let go_s = fs_go(lam_s, tan_i, tan_v, cos_phi, sin_phi, 0.9 / 1.2, 1.0 / 0.9);
     // the layers together: the grass seen (and lit) through both; the crowns seen in proportion
     let kg = go_t.x * go_s.x;
@@ -620,6 +650,9 @@ fn fs_fs(i: FsOut) -> @location(0) vec4<f32> {
     let n = fs_relief(p, normalize(vec3<f32>(-hx / (2.0 * e), 1.0, -hz / (2.0 * e))), fp, slope); // (`--hill-relief`)
 // sf:end
     var n_lit = n;
+// fc:on+
+    fc_load(p, fp); // (`--far-canopy`) the mapped trees at this pixel
+// fc:end
     let close = select(0.0, 1.0 - smoothstep(0.02, 0.35, fp), fu.season.y > 0.5 && fp < 0.35);
     var micro_tint = vec3<f32>(1.0);
     var micro_earth = vec3<f32>(0.15, 0.13, 0.09);
@@ -705,7 +738,12 @@ fn fs_fs(i: FsOut) -> @location(0) vec4<f32> {
         // the shore itself (the last metres above the sea: riprap, wet mud, piers'
         // shade) is a dark contact line, not a strip of sunlit dry grass
         alb = mix(alb, vec3<f32>(0.045, 0.046, 0.042), smoothstep(fu.frame.z + 4.0, fu.frame.z + 0.5, h) * (1.0 - lake));
+// fc:off+
         let nl = max(dot(n_lit, l), 0.0);
+// fc:end
+// fc:on+
+        let nl = max(dot(fc_normal(n_lit, p, fp), l), 0.0); // the sun by the canopy surface's own slope
+// fc:end
         var key = vec3<f32>(0.0);
         if (nl > 0.0) {
             key = look.key.xyz * nl * fs_self_shadow(world, l) * fs_cascade_shadow(world, n) * sky_cloud_transmittance(world);
