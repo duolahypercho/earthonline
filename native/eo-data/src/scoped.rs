@@ -108,6 +108,9 @@ impl<'a> Scope<'a> {
 
     /// Whether a setting that may be set at `scopes` may be set here.
     fn allowed(&self, scopes: &[Reach]) -> bool {
+        if self.of.is_none() && self.place.is_none() {
+            return scopes.contains(&Reach::World);
+        }
         self.of.is_none_or(|(kind, _)| scopes.contains(&kind)) && self.place.is_none_or(|(kind, _)| scopes.contains(&kind) || scopes.contains(&Reach::Place))
     }
 }
@@ -539,6 +542,7 @@ mod tests {
             (serde_json::json!({"world": {"wall/weather.height_m": 4}}), "holds everywhere"),
             (serde_json::json!({"building/b1": {"wall/weather.gravity": 1.6}}), "only at world"),
             (serde_json::json!({"building/b1": {"wall/weather.tint": [1, 1, 1]}}), "only at material, area, world"),
+            (serde_json::json!({"world": {"wall/weather.lit": true}}), "only at object, place"),
             (serde_json::json!({"material/wood/oak@building/b1": {"wall/weather.tint": [1, 1, 1]}}), "cannot be set"),
             (serde_json::json!({"area/a": {"wall/weather.wear": 0.5}}), "needs an outline"),
             (serde_json::json!({"material/wood/oak@area/a": {"wall/weather.wear": 0.5}}), "is not drawn"),
