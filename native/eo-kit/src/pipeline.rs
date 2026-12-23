@@ -1009,6 +1009,10 @@ pub(crate) fn emit_rung(
     if let Some(cp) = &clutter {
         crate::clutter::emit(cp, rung, &drawn, &mut out);
     }
+    // (`--wall-condition`) wear on the street walls, each mark with its cause on the plan.
+    if crate::condition::enabled() {
+        crate::wall_marks::emit(planned, rung, &drawn, &mut out);
+    }
     (out, aside)
 }
 

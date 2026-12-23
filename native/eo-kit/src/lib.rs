@@ -29,6 +29,7 @@ pub mod city;
 pub mod classify;
 pub mod doors; // a planned building's front door: leaf, hinge, recess, steps (`--enterable-houses`)
 pub mod clutter; // facade clutter (`--facade-clutter`): fire escapes, awnings, signs, services, roof clutter
+pub mod condition; // one building's condition record and its tunables (`--wall-condition`)
 pub mod elevation;
 pub mod far_facade; // the far box's facade from the archetype's own spec
 pub mod fillmore_geary_buildings; // Fillmore St Bridge & Geary Blvd R1-R7 real-world buildings (`--no-fillmore-geary-detail`)
@@ -54,6 +55,7 @@ pub mod tenancy;
 pub mod typology; // the window module and a tower's facade system per building
 pub mod garages; // (`--garage-structures`) the city's multi-storey garages as open-deck parking structures
 pub mod wall_paint; // the wall paint per building on a neutral primer
+mod wall_marks; // dirt, rust, patches and peel on street walls, from the plan (`--wall-condition`)
 
 /// The Grant Avenue exterior pass shares a switch with the gate and lanterns.
 pub fn chinatown_enabled() -> bool {
