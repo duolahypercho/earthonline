@@ -41,6 +41,7 @@ use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use wgpu::{BufferUsages as Usage, RenderPipeline, ShaderStages, TextureView};
 
 pub(crate) mod signature;
+pub(crate) mod traced_near; // (`--drop-replaced-light`)
 #[cfg(test)]
 pub(crate) mod gpu_tests;
 #[cfg(test)]

@@ -9,7 +9,7 @@ use crate::look::{ShaderFeatures, with_shader_features};
 
 /// The functions `entry` can call, by their calls in the text (a call behind a constant
 /// false still counts: what is missing here is missing from the compiled text).
-pub(in crate::agents) fn reached(src: &str, entry: &str) -> BTreeSet<String> {
+pub(crate) fn reached(src: &str, entry: &str) -> BTreeSet<String> {
     fn calls(block: &naga::Block, out: &mut Vec<naga::Handle<naga::Function>>) {
         for s in block {
             match s {
