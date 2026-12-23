@@ -161,6 +161,22 @@ fn pr_eye_model(inst: PrInstance, sphere: PrSphere) -> PrModel {
         m.lod.z = clamp(8.0 * coverage, 5.5, 18.0);
         m.lod.x = clamp(40.0 * coverage, 26.0, m.lod.y * 0.84);
     }
+// ts:on+
+    // (`--tree-screen-size`) a street tree's levels by its size on the screen
+    if (m.casts.z != 0u) {
+        let r = m.radius * max(max(inst.scale.x, inst.scale.y), inst.scale.z);
+        let far = min(tree_handover(pr.view_proj, r), m.lod.w);
+        let near = far / TS_MID_END_M;
+        if (PR_BOX_MODEL != PR_NONE && inst.model == PR_BOX_MODEL && m.casts.w == 2u) {
+            m.lod.x = min(m.lod.x, far * 0.84); // (the box tree's own near levels, as above)
+            m.lod.z = min(m.lod.z, m.lod.x * 0.84);
+        } else {
+            m.lod.x *= near;
+            m.lod.z *= near;
+        }
+        m.lod.y = far;
+    }
+// ts:end
     if (PR_NANITE_FOLIAGE && (m.casts.y & 0x80000000u) != 0u && inst.model != PR_BOX_MODEL) {
         // Preserve the artist's level edges at the reference camera. Use the
         // sphere's projected tangents to extend detail off axis and on zoom.

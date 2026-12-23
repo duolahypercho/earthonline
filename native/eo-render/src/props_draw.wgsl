@@ -103,6 +103,10 @@ struct PrOut {
 // fig:on+
     @location(13) fig_tangent: vec4f,
 // fig:end
+// ll:on+
+    // (`--leaf-light`) a survey tree's two light bytes (props_lib2/leaf_light.rs), 0 on all else.
+    @location(14) leaf_seen: vec2<f32>,
+// ll:end
 };
 
 @vertex
@@ -200,8 +204,16 @@ fn pr_vs_core(pos: vec3<f32>, normal: vec4<f32>, uv: vec2<f32>, color: vec4<f32>
     out.normal = nw;
     out.uv = uv;
     out.color = srgb_decode(color.rgb);
+// ll:on+
+    let by_leaf = pr_ll_tree(inst.model) && normal.w > 0.0;
+    out.leaf_seen = select(vec2<f32>(0.0), vec2<f32>(normal.w * 127.0, color.a * 255.0), by_leaf);
+// ll:end
 // po:on+
+// ll:on+
+    if (SF_LUMINAIRES && color.a < 0.9 && !is_leaf && !by_leaf) {
+// ll:off+
     if (SF_LUMINAIRES && color.a < 0.9 && !is_leaf) {
+// ll:end
         // (`--luminaires`) a district light's lit glass: its radiance (`pr_lamp_glass`) in the colour
         // (a leaf's alpha is its card id, not glass: eo-render props_lib2.rs `arbor_mesh`)
         out.color = pr_lamp_glass(color, inst, pos, normalize(look.cam_pos.xyz - world));
@@ -252,7 +264,11 @@ fn pr_vs_core(pos: vec3<f32>, normal: vec4<f32>, uv: vec2<f32>, color: vec4<f32>
     }
 // sf:end
 // sf:SMOOTH_UV_ALL+
+// ll:off+
     out.baked_curv = normal.w;
+// ll:on+
+    out.baked_curv = select(normal.w, 0.0, by_leaf);
+// ll:end
 // sf:end
     return out;
 }
@@ -3026,6 +3042,12 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
     let box_tree = PR_BOX_MODEL != PR_NONE && inst.model == PR_BOX_MODEL;
     let box_leaf = box_tree && (m.flags & PR_LEAF) != 0u;
     var leaf_through = 1.0;
+// ll:on+
+    let by_leaf = in.leaf_seen.x > 0.5;
+    if (by_leaf && (m.flags & PR_LEAF) != 0u) {
+        leaf_through = m.params.z; // (its kind's own; its shade is its place's, not its size's)
+    } else
+// ll:end
     if ((m.flags & (PR_BIG | PR_LEAF)) == (PR_BIG | PR_LEAF) && m.layer == 3) {
         // Layer 3 is the optional survey spray atlas. Scale is a size
         // proxy, not a surveyed age. Inner, older shoots are less translucent.
@@ -3086,6 +3108,15 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         s.rough = mix(0.88, 0.55, upper);
         s.albedo *= mix(vec3<f32>(0.88,0.76,0.68), vec3<f32>(1.36,1.09,1.01), upper);
     }
+// ll:on+
+    if (by_leaf) {
+        if ((m.flags & PR_LEAF) != 0u) {
+            return pr_leaf_lit(in, s, m, n, v, leaf_through, dpx, dpy);
+        }
+        // a limb inside the crown stands in its shade
+        s.ao = s.ao * ll_face(pr_ll_shares(in.leaf_seen), s.n.y);
+    }
+// ll:end
     var bot_trans = 0.0;
 // sf:PHYSICAL_MATERIALS+
     let mapped_finish = (m.flags & PR_GLB_MAPS) != 0u;

@@ -85,6 +85,10 @@ fn ti_shadow_fs(in: TsOut) {
     // centre, each read at its own projection of the point (the sun is far: no parallax)
     let q = in.frame_r * in.at.x + in.frame_u * in.at.y;
     var cover = 0.0;
+// far:FULL+
+    var pass_w = 0.0;
+    var all_w = 0.0;
+// far:end
     for (var k = 0u; k < 3u; k = k + 1u) {
         let w = in.weights[k];
         if (w <= 1e-4) {
@@ -97,12 +101,26 @@ fn ti_shadow_fs(in: TsOut) {
         let u = cross(f, r);
         let p = vec2<f32>(dot(q, r), dot(q, u));
         if (abs(p.x) <= 1.0 && abs(p.y) <= 1.0) {
+// far:FULL-
             cover = cover + w * textureSampleLevel(ti_albedo, ti_sampler, ti_view_uv(g, p, TI_SHADOW_LOD, TI_FRAME), i32(layer), TI_SHADOW_LOD).a;
+// far:FULL+
+            let a = textureSampleLevel(ti_albedo, ti_sampler, ti_view_uv(g, p, TI_SHADOW_LOD, TI_FRAME), i32(layer), TI_SHADOW_LOD).a;
+            pass_w += select(0.0, w, a >= 0.5);
+// far:end
         }
+// far:FULL+
+        all_w += w;
+// far:end
     }
+// far:FULL-
     if (cover < 0.5) {
         discard;
     }
+// far:FULL+
+    if (!ti_cover_pass(pass_w, all_w, in.clip.xy)) {
+        discard;
+    }
+// far:end
 }
 // sf:BOUNCE_COLOR+
 
@@ -115,6 +133,10 @@ fn ti_shadow_albedo_fs(in: TsOut) -> @location(0) vec4<f32> {
     let q = in.frame_r * in.at.x + in.frame_u * in.at.y;
     var cover = 0.0;
     var rgb = vec3<f32>(0.0);
+// far:FULL+
+    var pass_w = 0.0;
+    var all_w = 0.0;
+// far:end
     for (var k = 0u; k < 3u; k = k + 1u) {
         let w = in.weights[k];
         if (w <= 1e-4) {
@@ -130,11 +152,23 @@ fn ti_shadow_albedo_fs(in: TsOut) -> @location(0) vec4<f32> {
             let s = textureSampleLevel(ti_albedo, ti_sampler, ti_view_uv(g, p, TI_SHADOW_LOD, TI_FRAME), i32(layer), TI_SHADOW_LOD);
             cover = cover + w * s.a;
             rgb = rgb + w * s.a * s.rgb;
+// far:FULL+
+            pass_w += select(0.0, w, s.a >= 0.5);
+// far:end
         }
+// far:FULL+
+        all_w += w;
+// far:end
     }
+// far:FULL-
     if (cover < 0.5) {
         discard;
     }
+// far:FULL+
+    if (!ti_cover_pass(pass_w, all_w, in.clip.xy)) {
+        discard;
+    }
+// far:end
     return vec4<f32>(rgb / cover, 1.0);
 }
 // sf:end

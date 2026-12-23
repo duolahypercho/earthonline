@@ -125,6 +125,10 @@ fn append(
             None
         };
         let botanical = box_row == Some(model.row) && close_mesh.is_some();
+        // (`--leaf-light`) one light for all of the tree's levels, from its closest
+        let light = eo_props::crown_light::enabled()
+            .then(|| eo_props::crown_light::of_survey(model.row, close_mesh.as_ref().unwrap_or(&model.lods[0])))
+            .flatten();
         let mut ids = [NONE; LODS + 1];
         for (lod, mesh) in model.lods.iter().chain(close_mesh.iter()).enumerate() {
             let n = mesh.positions.len();
@@ -169,6 +173,9 @@ fn append(
                         };
                     }
                 }
+            }
+            if let Some(light) = &light {
+                super::leaf_light::pack(&mut out.b.v[start..], mesh, light);
             }
             ids[lod] = out.finish();
         }

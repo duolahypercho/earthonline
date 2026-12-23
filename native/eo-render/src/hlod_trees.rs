@@ -1153,7 +1153,7 @@ impl FarTrees {
             let drawn = on && t.ready();
             queue.write_buffer(f, 0, bytemuck::cast_slice(&[drawn as u32 as f32, 0.0, 0.0, 0.0]));
             if drawn {
-                cull_near = cull_near.min(crate::tree_impostors::street_band()[0]);
+                cull_near = cull_near.min(crate::tree_impostors::nearest_band());
                 cull_3d = true;
             }
         }

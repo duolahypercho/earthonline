@@ -1451,6 +1451,11 @@ impl PropLibrary {
             h.update(b"survey-trees");
             h.update(include_bytes!("props_lib2/survey_models.rs"));
             h.update(eo_props::survey_models::source_hash().as_bytes());
+            if eo_props::crown_light::enabled() {
+                h.update(b"leaf-light");
+                h.update(include_bytes!("props_lib2/leaf_light.rs"));
+                h.update(include_bytes!("../../eo-props/src/crown_light.rs"));
+            }
             if eo_props::survey_models::natural_leaves() {
                 h.update(survey_models::SPRAY_PROVENANCE.as_bytes());
             }

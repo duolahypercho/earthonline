@@ -39,6 +39,48 @@ struct TiParams {
 @group(2) @binding(2) var ti_albedo: texture_2d_array<f32>;
 @group(2) @binding(3) var ti_aux: texture_2d_array<f32>;
 @group(2) @binding(4) var<storage, read> ti_info: array<TiInfo>;
+// ll:on+
+// (`--leaf-light`) eo-props crown_light.rs `Table`: the sky (x) and ground (y) each part of the
+// crown sees, on 8^3 cells over the leaves' box. `lo.w` the leaves' optical depth a metre, `size.x`
+// 0 a form without one (lit as before).
+struct TiLight {
+    lo: vec4<f32>,
+    size: vec4<f32>,
+    cells: array<u32, 256>,
+};
+@group(2) @binding(6) var<storage, read> ti_light: array<TiLight>;
+
+fn ti_light_cell(layer: u32, i: u32) -> vec2<f32> {
+    return unpack4x8unorm(ti_light[layer].cells[i >> 1u] >> ((i & 1u) * 16u)).xy;
+}
+
+// `Table::seen`
+fn ti_seen(layer: u32, p: vec3<f32>) -> vec2<f32> {
+    let f = clamp((p - ti_light[layer].lo.xyz) / ti_light[layer].size.xyz * 8.0 - 0.5, vec3<f32>(0.0), vec3<f32>(7.0));
+    let b = min(vec3<u32>(f), vec3<u32>(6u));
+    let w = f - vec3<f32>(b);
+    var out = vec2<f32>(0.0);
+    for (var c = 0u; c < 4u; c = c + 1u) {
+        let up = vec2<u32>(c & 1u, c >> 1u);
+        let i = b.x + 8u * (b.y + up.x + 8u * (b.z + up.y));
+        let k = select(1.0 - w.y, w.y, up.x == 1u) * select(1.0 - w.z, w.z, up.y == 1u);
+        out = out + k * mix(ti_light_cell(layer, i), ti_light_cell(layer, i + 1u), w.x);
+    }
+    return out;
+}
+
+// How far (in lengths of `d`) from `p` along `d` to the edge of the crown's ellipsoid.
+fn ti_way_out(layer: u32, p: vec3<f32>, d: vec3<f32>) -> f32 {
+    let r = 0.5 * ti_light[layer].size.xyz;
+    let q = (p - ti_light[layer].lo.xyz - r) / r;
+    let e = d / r;
+    let a = dot(e, e);
+    let b = dot(q, e);
+    let c = dot(q, q) - 1.0;
+    let disc = b * b - a * c;
+    return max((sqrt(max(disc, 0.0)) - b) / a, 0.0) * step(0.0, disc);
+}
+// ll:end
 
 struct TiOut {
     @builtin(position) clip: vec4<f32>,
@@ -80,6 +122,9 @@ fn ti_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> Ti
         if ((info.flags & 2u) != 0u) {
             handoff *= box_range(box_projection(frame.view_proj, sc));
         }
+// ts:on+
+        handoff = ti.range.xy * (tree_handover(frame.view_proj, info.fade.w * smax) / ti.range.y);
+// ts:end
         if (d < handoff.x) {
             return out;
         }
@@ -248,6 +293,36 @@ fn ti_shade(in: TiOut) -> TiLit {
     // a pixel well outside the crown leaves before the views' reads: the heaviest view's coverage
     // where the ray meets its plane, two levels coarser (a texel there spans the parallax step's
     // reach), none at all
+// far:FULL+
+    // a pixel only a lighter view covers can pass the test below, so it leaves early only where
+    // all three views are empty
+    if (!TI_LATE_DISCARD) {
+        var any_cover = false;
+        for (var k0 = 0u; k0 < 3u; k0 = k0 + 1u) {
+            if (in.weights[k0] <= 1e-4) {
+                continue;
+            }
+            let v0 = in.views[k0];
+            let g0 = vec2<f32>(f32(v0 & 255u), f32((v0 >> 8u) & 255u));
+            let f0 = ti_frame_dir(g0);
+            let r0 = ti_right(f0);
+            let den0 = dot(d, f0);
+            if (abs(den0) <= 1e-5) {
+                any_cover = true;
+                continue;
+            }
+            let p0 = o + d * (-dot(o, f0) / den0);
+            let q0 = clamp(vec2<f32>(dot(p0, r0), dot(p0, cross(f0, r0))), vec2<f32>(-1.0), vec2<f32>(1.0));
+            let lc = min(lod + 2.0, f32(TI_LEVELS - 1u));
+            if (textureSampleLevel(ti_albedo, kit_sampler, ti_view_uv(g0, q0, lc, TI_FRAME), i32(layer), lc).a >= 0.004) {
+                any_cover = true;
+            }
+        }
+        if (!any_cover) {
+            discard;
+        }
+    }
+// far:FULL-
     if (!TI_LATE_DISCARD) {
         var kmax = 0u;
         if (in.weights.y > in.weights[kmax]) {
@@ -270,6 +345,7 @@ fn ti_shade(in: TiOut) -> TiLit {
             }
         }
     }
+// far:end
     var scale = 1.0;
     var aux_lod = max(lod - 1.0, 0.0);
     if ((flags & TI_FLAG_DETAIL) != 0u && footprint < 0.0) {
@@ -284,6 +360,10 @@ fn ti_shade(in: TiOut) -> TiLit {
     var n = vec3<f32>(0.0);
     var tt = 0.0;
     var code = 0.0;
+// far:FULL+
+    var pass_w = 0.0;
+    var all_w = 0.0;
+// far:end
     for (var k = 0u; k < 3u; k = k + 1u) {
         let w = in.weights[k];
         if (w <= 1e-4) {
@@ -291,6 +371,10 @@ fn ti_shade(in: TiOut) -> TiLit {
         }
         let s = ti_view(in.views[k], o, d, layer, lod, aux_lod, scale);
         let wa = w * s.albedo.a;
+// far:FULL+
+        all_w += w;
+        pass_w += select(0.0, w, s.albedo.a >= TI_COVER_TEST);
+// far:end
         col = col + w * s.albedo.rgb;
         cover = cover + wa;
         n = n + wa * s.n;
@@ -312,7 +396,11 @@ fn ti_shade(in: TiOut) -> TiLit {
         fade = smoothstep(0.3, 0.7, fade); // (as the props' pair, props_draw.wgsl `pr_fade_test`)
     }
 // sf:end
+// far:FULL-
     let cut = cover < TI_COVER_TEST || (fade < 0.999 && door >= fade);
+// far:FULL+
+    let cut = !ti_cover_pass(pass_w, all_w, in.clip.xy) || (fade < 0.999 && door >= fade);
+// far:end
     if (!TI_LATE_DISCARD && cut) {
         discard;
     }
@@ -329,6 +417,18 @@ fn ti_shade(in: TiOut) -> TiLit {
     let leaf = smoothstep(TI_BARK_CODE, 0.5, code);
     let kappa = clamp(mix(code / TI_BARK_CODE, (code - 0.5) * 2.0, leaf), 0.0, 1.0);
     var albedo = col * inv;
+// ll:on+
+    // where in the crown this leaf is, in the form's metres
+    let by_leaf = ti_light[layer].size.x > 0.0;
+    let form = (o + d * tt) * rr + info.center;
+    let measured = albedo;
+    var seen = vec2<f32>(1.0);
+    var passes = vec3<f32>(0.0);
+    if (by_leaf) {
+        seen = ti_seen(layer, form);
+        passes = min(ll_transmittance(measured) * info.transmission, vec3<f32>(1.0) - clamp(measured, vec3<f32>(0.0), vec3<f32>(1.0))) * leaf;
+    }
+// ll:end
     if ((flags & TI_FLAG_ARBOR) != 0u) {
         // the tree's own tint (props_leaf_pbr.wgsl `LP_TINT`)
         albedo = albedo * (1.0 + TI_TINT * in.misc.y * vec3<f32>(1.3, 1.0, 0.7) * leaf);
@@ -360,6 +460,12 @@ fn ti_shade(in: TiOut) -> TiLit {
 // sf:CLUMP_SWARD+
     s.ao = cs_ti_ao;
 // sf:end
+// ll:on+
+    if (by_leaf) {
+        s.albedo = measured;
+        s.ao = dot(ll_passed(ll_face(seen, nw.y * kappa), measured * leaf, passes), vec3<f32>(0.2126, 0.7152, 0.0722));
+    }
+// ll:end
     s.n = nw;
     s.alpha = 1.0;
     s.env = -1;
@@ -379,10 +485,31 @@ fn ti_shade(in: TiOut) -> TiLit {
         dif = mix(dif, 0.5 * (area + incidence), leaf);
         back = mix(back, 0.5 * (area - incidence), leaf);
     }
+// ll:off+
     let sh = lk_shadow(hit, nw) * sky_cloud_transmittance(hit);
+// ll:on+
+    var sh = sky_cloud_transmittance(hit);
+    if (by_leaf) {
+        // The sun through this tree's own leaves, then whatever else stands in its way: the far map
+        // is read where the ray leaves the crown, since there the tree is one flat outline.
+        let ld = ti_unrot(in.yaw, l) / in.scale;
+        let way = ti_way_out(layer, form, ld);
+        sh = sh * exp(-ti_light[layer].lo.w * way * length(ld)) * lk_shadow(hit + l * way, nw);
+        if (!moment) {
+            // leaves facing every way toward the eye: the share lit on their far side
+            back = mix(0.25 * (1.0 - dot(l, v)), max(-incidence, 0.0), kappa);
+        }
+    } else {
+        sh = sh * lk_shadow(hit, nw);
+    }
+// ll:end
     var through = vec3<f32>(0.0);
     if (leaf > 0.0) {
+// ll:off+
         let tr = albedo * TI_T_OVER_R * info.transmission * leaf;
+// ll:on+
+        let tr = select(albedo * TI_T_OVER_R * info.transmission * leaf, passes, by_leaf);
+// ll:end
         let b = -nw;
         let bl = back;
         var e = vec3<f32>(0.0);
@@ -391,7 +518,11 @@ fn ti_shade(in: TiOut) -> TiLit {
             let cs = dot(-v, l);
             let hg = (1.0 - g * g) / (4.0 * LK_PI * pow(max(1.0 + g * g - 2.0 * g * cs, 1e-4), 1.5));
             let phase = (1.0 - TI_FWD_SHARE) / LK_PI + TI_FWD_SHARE * hg;
+// ll:off+
             if (moment) {
+// ll:on+
+            if (moment || by_leaf) {
+// ll:end
                 // A single sun visibility sample covers this unresolved
                 // group of blades, including its transmitted component.
                 e = look.key.xyz * bl * sh * phase * LK_PI;
@@ -399,12 +530,24 @@ fn ti_shade(in: TiOut) -> TiLit {
                 e = look.key.xyz * bl * lk_shadow(hit, b) * sky_cloud_transmittance(hit) * phase * LK_PI;
             }
         }
+// ll:off+
         let env_i = look.ambient.w * look.env_class.x;
+// ll:on+
+        let env_i = select(look.ambient.w * look.env_class.x, sky_w2_env(mix(look.ambient.w * look.env_class.x, 1.0, lk_phys())), by_leaf);
+// ll:end
         let irr = mix(look.hemi_ground.xyz, look.hemi_sky.xyz, b.y * 0.5 + 0.5) + look.ambient.xyz + lk_sh(b) * env_i;
+// ll:off+
         through = tr * (e + irr) / LK_PI;
+// ll:on+
+        through = tr * (e + irr * select(vec3<f32>(1.0), ll_passed(ll_face(seen, -nw.y * kappa), measured, passes), by_leaf)) / LK_PI;
+// ll:end
     }
 // sf:CLUMP_SWARD+
+// ll:off+
     if (look.sun.y > 0.04) {
+// ll:on+
+    if (look.sun.y > 0.04 && !by_leaf) {
+// ll:end
         through = through * vec3<f32>(0.64, 0.60, 0.88);
     }
 // sf:end
@@ -429,7 +572,13 @@ fn ti_shade(in: TiOut) -> TiLit {
     let fog = select(lk_smooth(look.fog.x, look.fog.y, vd), lk_fog_out, SF_AAA_DETAIL);
     lit.color = vec4<f32>(lit.color.rgb + look.key.xyz * s.albedo * dif * sh / LK_PI * (1.0 - fog), lit.color.a);
 // sf:TREE_TONE+
+// ll:off+
     lit.color = tree_tone(lit.color, look.key.w, look.sun.y, fog);
+// ll:on+
+    if (!by_leaf) {
+        lit.color = tree_tone(lit.color, look.key.w, look.sun.y, fog);
+    }
+// ll:end
 // sf:end
     let clip = frame.view_proj * vec4<f32>(hit, 1.0);
     lit.depth = clamp(clip.z / clip.w, 0.0, 1.0);

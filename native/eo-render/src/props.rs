@@ -930,6 +930,43 @@ fn leaf_shapes_shader_validates_and_strips_out() {
     }
 }
 
+/// (`--leaf-light`) A survey tree's leaves lit by their place in the crown. Off, the draw module is
+/// the file's lines without the `ll:` blocks; on, it holds props_leaf_lit.wgsl, reads no texture the
+/// leaf did not read before, discards nothing of its own, and validates bare and in the play look.
+#[test]
+fn leaf_light_shader_validates_and_strips_out() {
+    use crate::look::ShaderFeatures;
+    let file = crate::wgsl!("props_draw.wgsl");
+    let base = crate::props_yards::draw_wgsl_with(false, true, true, false, None, true);
+    assert!(!base.contains("pr_ll_") && !base.contains("leaf_seen") && !base.contains("ll:"), "off: nothing of it");
+    let on = marker_select(&marker_select(file, "lsh", true), "op", true);
+    let off = crate::props_yards::leaf_light_select(&on, false);
+    let on = crate::props_yards::leaf_light_select(&on, true);
+    assert!(!on.contains("// ll:") && !off.contains("// ll:"), "no marker is left");
+    let gone: Vec<&str> = off.lines().filter(|l| !on.contains(*l)).collect();
+    assert_eq!(gone.len(), 2, "only two lines are replaced: {gone:?}");
+    let lit = crate::wgsl!("props_leaf_lit.wgsl");
+    assert!(!lit.contains("discard") && !lit.contains("atomic") && !lit.contains("textureSample"));
+    let types = pr_types_src();
+    let play = ShaderFeatures { cinematic: true, cinematic_shaders: true, game_cinematic: true, taa_polish: true, aaa_buildings: crate::look::AAA_ALL, nature: crate::look::NATURE_ALL, ..ShaderFeatures::ALL };
+    let on = {
+        // the whole module as `draw_wgsl_with` puts it together, its switches' blocks in or out
+        let whole = crate::props_leaf_vein::select(&on);
+        let whole = marker_select(&marker_select(&marker_select(&whole, "yd", false), "cr", false), "cl", false);
+        format!("{whole}\n{}", crate::props_yards::leaf_shapes_wgsl())
+    };
+    for (label, features) in [("bare", ShaderFeatures::NONE), ("play look", play)] {
+        let src = crate::look::with_shader_features(features, || {
+            format!("{}\n{}\n{}", crate::look::props_city_base_source(), types, signal_light_select(&crate::look::sf_select(&on)))
+        });
+        assert!(src.contains("return pr_leaf_lit(in, s, m, n, v, leaf_through, dpx, dpy);"));
+        let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(&src)));
+        wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(&src)));
+    }
+}
+
 /// (`--leaf-shapes`) The GPU's own compiler builds every prop pipeline with the drawn leaves in
 /// `prop-cutout`, which stands at Apple Metal's compiler limit, with the play look's cinematic
 /// and nature sets on top of the full set. Its own process: the survey switches are global.
@@ -1468,7 +1505,7 @@ fn tree_impostors_off_leaves_the_cull_as_it_was() {
                 _ => {}
             }
         }
-        let expect = marker_select(&(lines.join("\n") + "\n"), "lp", lp.is_some());
+        let expect = marker_select(&marker_select(&(lines.join("\n") + "\n"), "lp", lp.is_some()), "ts", false);
         assert!(off.ends_with(&expect), "the off cull is the file's off text (after the leaf routing's header)");
     }
 }
@@ -2013,6 +2050,7 @@ pub(crate) fn marker_select(src: &str, tag: &str, on: bool) -> String {
 /// props_lib2.rs `TREE_MID_END_M`) read only when on (the `ti:` blocks); off, the cull as before.
 pub(crate) fn cull_source(lp_first: Option<u32>, ti: bool) -> String {
     let body = marker_select(&marker_select(crate::wgsl!("props_cull.wgsl"), "ti", ti), "lp", lp_first.is_some());
+    let body = crate::tree_impostors::by_size_select(&body, ti && crate::tree_impostors::by_size());
     let (projection, _) = crate::wgsl!("cluster_geometry/nanite_pages/lod.wgsl")
         .split_once("fn evaluate_lod(").expect("shared projected sphere cut");
     let body = format!("{projection}\n{body}");
@@ -4969,6 +5007,20 @@ mod survey_offsets {
         assert_eq!(offsets_capacity(4096, true, 16384), None);
         assert_eq!(offsets_capacity(4096, true, 32768), Some(4096));
         assert_eq!(offsets_capacity(4097, true, 32768), None);
+    }
+
+    /// (`--tree-screen-size`) the cull with a street tree's levels by its size on the screen.
+    #[test]
+    fn the_size_rule_validates_in_the_cull() {
+        let body = marker_select(&marker_select(crate::wgsl!("props_cull.wgsl"), "ti", true), "lp", false);
+        let body = crate::tree_impostors::by_size_select(&body, true);
+        let (projection, _) = crate::wgsl!("cluster_geometry/nanite_pages/lod.wgsl").split_once("fn evaluate_lod(").unwrap();
+        let src = format!("{}\n{projection}\n{body}\nfn pr_occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {{ return false; }}\n", pr_types_src());
+        assert!(src.contains("m.lod.y = far;"));
+        let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+        wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
     }
 
     fn source(lp: Option<u32>, ti: bool, glass: bool, capacity: Option<u32>) -> String {
