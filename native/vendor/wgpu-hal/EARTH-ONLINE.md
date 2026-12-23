@@ -491,6 +491,15 @@ Test: `cargo test --release -p eo-render --lib icb_draws`; after a change to the
 path run `indirect_command_draws_tiny` alone first, with
 `MTL_DEBUG_LAYER=1 MTL_SHADER_VALIDATION=1`.
 
+## The residency set of the ray structures, kept
+Upstream makes a `MTLResidencySet` at every submit with rays and adds every structure of the top
+level one. `set_keep_residency_set(true)` (`--keep-residency-set`, off) keeps it while the list is
+the same (as a set of identities: order and repeats do not count); a changed list gets a new set, a committed one is never
+changed. A kept set retains its structures; the submission's first buffer holds it until wgpu-core
+lets the buffers go; one not asked for in 8 lookups is dropped, so a destroyed structure leaves.
+`src/metal/residency_kept.rs`; `set_acceleration_structure_dependencies` in `command.rs`.
+Tests: `cargo test --release -p eo-render --lib kept_residency`.
+
 ## Updating wgpu
 
 On a wgpu upgrade, copy the new `wgpu-hal` release here, apply the same changes

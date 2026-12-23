@@ -937,6 +937,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         Ok(super::CommandBuffer {
             raw,
             prelude,
+            kept: Default::default(),
             queue_shared: Arc::clone(&self.queue_shared),
             settled: self.state.settled.finish(),
             hazards: self.state.hazards.finish(),
@@ -2460,19 +2461,51 @@ impl crate::CommandEncoder for super::CommandEncoder {
         let Some(first) = command_buffers.iter().find_map(|b| b.raw.as_ref()) else {
             return;
         };
-        let desc = MTLResidencySetDescriptor::new();
-        desc.setLabel(first.label().as_deref());
-        let residency_set = first
-            .device()
-            .newResidencySetWithDescriptor_error(&desc)
-            .unwrap();
-        for raw in command_buffers.iter().filter_map(|b| b.raw.as_ref()) {
-            raw.useResidencySet(&residency_set);
+        let make = || {
+            super::RESIDENCY_SETS_MADE.fetch_add(1, atomic::Ordering::Relaxed);
+            let desc = MTLResidencySetDescriptor::new();
+            desc.setLabel(first.label().as_deref());
+            let residency_set = first
+                .device()
+                .newResidencySetWithDescriptor_error(&desc)
+                .unwrap();
+            for dependency in dependencies {
+                residency_set.addAllocation(ProtocolObject::from_ref(&*dependency.raw));
+            }
+            residency_set.commit();
+            residency_set
+        };
+        let buffers = || command_buffers.iter().filter_map(|b| b.raw.as_ref());
+        // Earth Online change (`set_keep_residency_set`): the set of the last time, while the
+        // list of structures is the same. A committed set is never changed: a changed list
+        // gets a new one.
+        let Some(holder) = command_buffers.iter().find(|b| b.raw.is_some()) else {
+            return;
+        };
+        let mut sets = holder.queue_shared.residency.lock();
+        if !super::keep_residency_set() {
+            sets.clear();
+            drop(sets);
+            let residency_set = make();
+            for raw in buffers() {
+                raw.useResidencySet(&residency_set);
+            }
+            return;
         }
-        for dependency in dependencies {
-            residency_set.addAllocation(ProtocolObject::from_ref(&*dependency.raw));
+        let kept = sets.get(
+            dependencies.iter().map(|d| Retained::as_ptr(&d.raw).cast::<u8>() as usize),
+            || super::KeptSet {
+                set: make(),
+                _structures: dependencies.iter().map(|d| d.raw.clone()).collect(),
+            },
+        );
+        drop(sets);
+        for raw in buffers() {
+            raw.useResidencySet(&kept.set);
         }
-        residency_set.commit();
+        // Held until wgpu-core lets this buffer go, which is after the GPU is done with the
+        // submission, however soon the list changes.
+        let _ = holder.kept.set(kept);
     }
 
     unsafe fn begin_ray_tracing_pass(&mut self, _desc: &crate::RayTracingPassDescriptor) {

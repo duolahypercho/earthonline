@@ -175,6 +175,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     status["shadow_draw_bounds"] = renderer.shadow_draw_bounds_status();
     // (apart: json! above is at its recursion limit)
     status["lazy_command_buffers"] = json!(eo_render::pipeline_threads::lazy_command_buffers());
+    status["keep_residency_set"] = json!(eo_render::pipeline_threads::keep_residency_set());
     status
 }
 
@@ -251,6 +252,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--strand-spread".into(), "--no-strand-spread".into()));
     registered.insert(("--virtual-texturing-cache".into(), "--no-virtual-texturing-cache".into()));
     registered.insert(("--lazy-command-buffers".into(), "--no-lazy-command-buffers".into()));
+    registered.insert(("--keep-residency-set".into(), "--no-keep-residency-set".into()));
     for [on, off] in [eo_render::icb_draws::SWITCHES, eo_render::icb_draws::RAY_SWITCHES] {
         registered.insert((on.into(), off.into()));
     }
