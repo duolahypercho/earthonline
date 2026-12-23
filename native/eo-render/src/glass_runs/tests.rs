@@ -342,7 +342,7 @@ fn a_long_pane_behind_a_bottle_is_drawn_before_it() {
     let back = solid(&mut v, &mut i, &[wall([-2.2, 1.6], [2.2, 1.6])]);
     let mut panes = built(&[door, bottle, back], &v, &i);
     assert_eq!(seen_from(&mut panes, [0.0, 1.0, 0.0]), [2, 1, 0]);
-    assert_eq!(panes.unsure, Default::default());
+    assert_eq!((panes.unsure.split, panes.unsure.crossed, panes.unsure.left), (0, 0, 0));
     // from behind, the long pane is the front one
     assert_eq!(*seen_from(&mut panes, [0.0, 1.0, 3.0]).last().unwrap(), 2);
 }

@@ -106,9 +106,9 @@ fn pc_cull(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     // cascade 0's lists are 2 (opaque) and 3 (cut)
-    let from = ((2u + part) * m + slot) * 5u;
-    let instances = pc_cmds[from + 1u];
-    let first = pc_cmds[from + 4u];
+    let cmd_at = ((2u + part) * m + slot) * 5u;
+    let instances = pc_cmds[cmd_at + 1u];
+    let first = pc_cmds[cmd_at + 4u];
     if (instances == 0u || first < pc.cap) {
         return;
     }
@@ -148,9 +148,9 @@ fn pc_cull(@builtin(global_invocation_id) id: vec3<u32>) {
     atomicAdd(&pc_counts[page * 2u], out);
     atomicAdd(&pc_counts[page * 2u + 1u], words - out);
     let to = ((page * 2u + part) * m + slot) * 5u;
-    pc_out_cmds[to] = pc_cmds[from];
+    pc_out_cmds[to] = pc_cmds[cmd_at];
     pc_out_cmds[to + 1u] = out * repeats;
-    pc_out_cmds[to + 2u] = pc_cmds[from + 2u];
-    pc_out_cmds[to + 3u] = pc_cmds[from + 3u];
+    pc_out_cmds[to + 2u] = pc_cmds[cmd_at + 2u];
+    pc_out_cmds[to + 3u] = pc_cmds[cmd_at + 3u];
     pc_out_cmds[to + 4u] = base * repeats;
 }
