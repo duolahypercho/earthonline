@@ -100,9 +100,9 @@
         "open_db": {"value": 12, "bounds": [0, 60], "unit": "dB", "scopes": ["world"], "source": "derived: EPA 550/9-74-004 table B-4, house, warm climate, windows open; an open door taken as the same (estimate)", "note": "The same with a way out wide open."},
         "yard_db": {"value": 5, "bounds": [0, 40], "unit": "dB", "scopes": ["world"], "source": "estimate: a house between the street and its back yard", "note": "Taken off street sound in the back yard."},
         "closed_cut_hz": {"value": 1000, "bounds": [100, 20000], "unit": "Hz", "scopes": ["world"], "source": "estimate: walls and glass pass low notes", "note": "The street's high cut indoors, ways out shut."},
-        "open_cut_hz": {"value": 6000, "bounds": [100, 20000], "unit": "Hz", "scopes": ["world"], "source": "estimate", "note": "The same with one open."},
-        "threshold_m": {"value": 1.0, "bounds": [0.1, 5], "unit": "m", "scopes": ["world"], "source": "estimate", "note": "How far past the front leaf a listener is fully indoors."},
-        "level": {"value": 1.0, "bounds": [0, 4], "unit": "ratio", "scopes": ["world"], "source": "estimate", "note": "Every sound of the house: doors, parts, items."}
+        "open_cut_hz": {"value": 6000, "bounds": [100, 20000], "unit": "Hz", "scopes": ["world"], "source": "estimate: an open door lets most of the treble in, the walls still take some", "note": "The same with one open."},
+        "threshold_m": {"value": 1.0, "bounds": [0.1, 5], "unit": "m", "scopes": ["world"], "source": "estimate: a pace or so past the leaf", "note": "How far past the front leaf a listener is fully indoors."},
+        "level": {"value": 1.0, "bounds": [0, 4], "unit": "ratio", "scopes": ["world"], "source": "estimate: 1 leaves each sound at the level the code gives it", "note": "Every sound of the house: doors, parts, items."}
       }
     },
     {
