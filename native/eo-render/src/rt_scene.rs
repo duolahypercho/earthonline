@@ -1474,6 +1474,7 @@ pub struct RtScene {
     /// (`--interior-volumes`) rt_scene.wgsl binding 18 (compute-only; `blend-rt` reads Group 1's `lx_interiors`).
     interior_volumes_buf: Option<wgpu::Buffer>,
     tlas: Mutex<wgpu::Tlas>,
+    tlas_refit: refit::Whole,
     /// (`--local-ray-structures`) the build transforms
     local: local::Rows,
     bgl: wgpu::BindGroupLayout,
@@ -2129,7 +2130,7 @@ impl RtScene {
         });
         let local = local::Rows::new(device);
         let local_bytes = local.bytes();
-        let tlas = device.create_tlas(&wgpu::CreateTlasDescriptor { label: Some("rt-tlas"), max_instances: MAX_INSTANCES, flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE, update_mode: wgpu::AccelerationStructureUpdateMode::Build });
+        let tlas = device.create_tlas(&wgpu::CreateTlasDescriptor { label: Some("rt-tlas"), max_instances: MAX_INSTANCES, flags: refit::Whole::flags(wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE), update_mode: wgpu::AccelerationStructureUpdateMode::Build });
         // (`--interior-pbr`) the market's enclosure and practicals: bindings 7 and 8, only with its code.
         let init_int = RtInteriorParams { light_scale: [0.0014, 0.0, 1.0, 0.0], ..Default::default() };
         let interior_bufs = (features.interior_pbr && features.supermarket).then(|| {
@@ -2299,6 +2300,7 @@ impl RtScene {
             interior_volumes_buf,
             surface_cache,
             tlas: Mutex::new(tlas),
+            tlas_refit: Default::default(),
             local,
             bgl,
             bg,
@@ -4239,6 +4241,7 @@ impl RtScene {
                 tlas[i] = None;
             }
             if total_inst > 0 {
+                self.tlas_refit.next(&mut tlas, total_inst, !static_changed);
                 enc.build_acceleration_structures(entries.iter(), std::iter::once(&*tlas));
                 st.stats.tlas_builds += 1;
             } else if n_builds > 0 {
