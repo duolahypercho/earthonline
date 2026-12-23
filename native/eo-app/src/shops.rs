@@ -29,7 +29,9 @@ pub fn ask() {
     let shops: Vec<&str> = records().iter().map(|r| r.0).collect();
     let mut ids: Vec<&str> = eo_kit::house_plans::asked_ids(&asked).filter(|id| !shops.contains(id)).collect();
     if on() {
-        ids.extend(shops);
+        // a plan that names no building would go into any it fits, homes too
+        let placed = |id: &&str| eo_kit::house_plans::all().iter().any(|p| p.id == *id && p.needs.as_ref().is_some_and(|n| !n.records.is_empty()));
+        ids.extend(shops.iter().copied().filter(placed));
     }
     let ids = ids.join(",");
     eo_kit::house_plans::set_asked_plan((!ids.is_empty()).then_some(&*ids));
