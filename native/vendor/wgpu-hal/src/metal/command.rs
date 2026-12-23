@@ -1449,9 +1449,9 @@ impl crate::CommandEncoder for super::CommandEncoder {
             if let Some(label) = desc.label {
                 encoder.setLabel(Some(&NSString::from_str(label)));
             }
+            self.state.hazards.render(desc, &encoder); // Earth Online change.
             self.state.render = Some(encoder);
         });
-        self.state.hazards.render(desc); // Earth Online change.
 
         Ok(())
     }

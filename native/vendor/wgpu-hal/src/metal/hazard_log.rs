@@ -9,8 +9,8 @@
 //! gets them. Without the variable nothing is kept.
 
 use super::{
-    MTLAccelerationStructure, MTLBuffer, MTLRenderStages, MTLResource, MTLResourceUsage,
-    MTLTexture, MTLTextureType, ProtocolObject, Retained,
+    MTLAccelerationStructure, MTLBuffer, MTLRenderCommandEncoder, MTLRenderStages, MTLResource,
+    MTLResourceUsage, MTLTexture, MTLTextureType, ProtocolObject, Retained,
 };
 use alloc::{
     collections::BTreeMap,
@@ -251,6 +251,8 @@ struct Pass {
     kind: &'static str,
     label: String,
     draws: u32,
+    /// A render pass's tile in pixels.
+    tile: [usize; 2],
     writes_depth: bool,
     uses: BTreeMap<(&'static str, usize, Access), Use>,
 }
@@ -305,6 +307,7 @@ impl Recorder {
                 kind,
                 label: label.unwrap_or_default().to_string(),
                 draws: 0,
+                tile: [0; 2],
                 writes_depth: false,
                 uses: BTreeMap::new(),
             });
@@ -543,11 +546,15 @@ impl Recorder {
     pub(super) fn render(
         &mut self,
         desc: &crate::RenderPassDescriptor<super::QuerySet, super::TextureView>,
+        encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
     ) {
         if !self.done.on {
             return;
         }
         self.open("render", desc.label);
+        if let Some(pass) = &mut self.open {
+            pass.tile = [encoder.tileWidth(), encoder.tileHeight()];
+        }
         let mut attach = |view: &super::TextureView,
                           ops: crate::AttachmentOps,
                           kept: &'static str,
@@ -715,8 +722,14 @@ pub(super) fn submitted<'a>(buffers: impl Iterator<Item = &'a Recorded>) {
                 .collect();
             text += &format!(
                 "{{\"submit\":{submit},\"buffer\":{at},\"of\":{:?},\"pass\":{i},\"kind\":{:?},\"label\":{:?},\
-                 \"draws\":{},\"writes_depth\":{},\"uses\":[{}]}}\n",
-                buffer.label, pass.kind, pass.label, pass.draws, pass.writes_depth, uses.join(",")
+                 \"draws\":{},\"tile\":{:?},\"writes_depth\":{},\"uses\":[{}]}}\n",
+                buffer.label,
+                pass.kind,
+                pass.label,
+                pass.draws,
+                pass.tile,
+                pass.writes_depth,
+                uses.join(",")
             );
         }
     }
