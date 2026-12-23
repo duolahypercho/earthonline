@@ -49,6 +49,8 @@ struct OpenHouse {
     blocked: bool,
     /// shut by hand: it stays shut until the player has stepped away from it
     held_shut: bool,
+    /// (`--walk-in-shops`) held open by name (`set_front_door_open`): a shop's closer leaves it
+    held_open: bool,
     /// the kit's door generation the leaf was last written for (None: never)
     written: Option<u64>,
     dirty: bool,
@@ -180,6 +182,7 @@ impl KitDoors {
         let Some(h) = self.open.get_mut(&building) else {
             return false;
         };
+        h.held_open = open;
         if h.opening == open {
             return false;
         }
@@ -196,6 +199,7 @@ impl KitDoors {
         let h = self.open.get_mut(&building)?;
         h.opening = !h.opening;
         h.held_shut = !h.opening;
+        h.held_open &= h.opening;
         h.dirty = true;
         if h.opening {
             self.started = true;
@@ -281,7 +285,7 @@ impl KitDoors {
                 }
                 cw.open_building(e.building, &e.ring, &e.walk, &barrier);
                 let leaf = MovableBox::new(cw, DVec3::from_array(e.leaf_half), DVec3::from_array(e.leaf_centre), e.leaf_yaw);
-                self.open.insert(e.building, OpenHouse { entry: e, leaf: Some(leaf), fraction: 0.0, opening: false, blocked: false, held_shut: false, written: None, dirty: false });
+                self.open.insert(e.building, OpenHouse { entry: e, leaf: Some(leaf), fraction: 0.0, opening: false, blocked: false, held_shut: false, held_open: false, written: None, dirty: false });
             }
         }
         // close the houses left behind (the player outside them)
@@ -324,7 +328,7 @@ impl KitDoors {
             if crate::shops::is_shop(e) {
                 // a shop's door has a closer: open while somebody is at it, then shut
                 let at = |p: &DVec3| (e.leaf_mid[0] - p.x).hypot(e.leaf_mid[1] - p.z) < TOUCH_M && (p.y - e.sill).abs() < TOUCH_RISE_M;
-                h.opening = !h.held_shut && (at(&feet) || self.walkers.iter().any(at));
+                h.opening = h.held_open || (!h.held_shut && (at(&feet) || self.walkers.iter().any(at)));
             }
             let by = if h.opening { dt } else { -dt } / SWING_S;
             let next = (h.fraction + by).clamp(0.0, 1.0);
