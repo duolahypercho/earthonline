@@ -58,6 +58,7 @@ pub mod surface_ranges; // (SU1) the surface validator: drawn pavement albedos a
 pub mod cc0; // the CC0 scanned sets
 pub mod virtual_texture;
 pub mod city_bins; // (`--city-bins`)
+pub mod city_clusters; // (`--city-clusters`)
 pub mod city_counts; // (`--city-counts`)
 pub mod glass_runs; // (`--glass-by-material`)
 pub mod city_solid; // (`--city-depth-first`)
@@ -2635,6 +2636,8 @@ impl Renderer {
                 counter_buf: &counter_buf,
                 index_buf: &index_buf,
                 vertex_buf: &vertex_buf,
+                cull_params: &cull_params_buf,
+                hzb_layout: &occlusion_gpu.late_bgl,
             })
         });
         let glass_runs = blend_rt.as_ref().zip(blend_rt_pipeline.as_ref()).filter(|_| glass_runs::on() && n == 1 && ctx.compaction()).and_then(|((layout, strip), general)| {
@@ -5210,6 +5213,16 @@ impl Renderer {
                 && self.cluster_draw.as_ref().is_none_or(|c| c.in_arena() && c.material_layout().is_some())
                 && lab::toggle_u32("city_skip", 0) == 0 && lab::toggle_bool("city_bins", true)
         }).and_then(|(b, bounds)| Some((b, bounds, b.begin(&self.queue, self.class_rt_pipelines.as_ref(), render_size)?)));
+        // (`--city-clusters`) the kit's walls by cluster in the faces pass
+        let clustered = bins.as_ref().zip(self.city_clusters()).filter(|_| lab::toggle_bool("city_clusters", true)).and_then(|((b, bounds, _), c)| {
+            let lists = |late| b.lists(late).map(|(_, region, word)| city_clusters::List {
+                base: region as u32 * self.object_count,
+                word: word as u32,
+                bound: bounds[city_list(4 * word)].min(self.object_count),
+            }).collect::<Vec<_>>();
+            let early = lists(false);
+            Some((c, c.begin(&self.queue, &early, &lists(true), render_size)?, early.len()))
+        });
         // (`--glass-by-material`) the traced glass by its panes' shaders; the cull's list while the
         // plain one is built, and where its pipeline is another.
         let glass_runs = self.glass_runs.as_ref().filter(|_| {
@@ -5734,10 +5747,26 @@ impl Renderer {
             }
             pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
             pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
-            for (cuts, region, word) in b.lists(late) {
+            let ownership = clustered.as_ref().and_then(|_| self.cluster_draw.as_ref()?.material_bindings());
+            // what the early lists' clusters left to the late pass, before the late lists
+            if late && let Some((c, f, early)) = &clustered {
+                for group in 0..*early {
+                    c.draw(&mut pass, f, true, group);
+                }
+                if let Some(visibility) = &ownership {
+                    pass.set_bind_group(2, visibility, &[]);
+                }
+            }
+            for (at, (cuts, region, word)) in b.lists(late).enumerate() {
                 let list = city_list(4 * word);
                 pass.set_pipeline(frame.faces(cuts));
                 draw_compacted(&mut pass, Some(bounds[list]), self.main_lists.as_ref(), list, &self.draw_buf, region * self.object_count as u64 * DRAW_ARGS_BYTES, &self.counter_buf, 4 * word, self.object_count);
+                if let Some((c, f, early)) = &clustered {
+                    c.draw(&mut pass, f, late, if late { early + at } else { at });
+                    if let Some(visibility) = &ownership {
+                        pass.set_bind_group(2, visibility, &[]);
+                    }
+                }
             }
         };
         // Previews can replay the same lists with different geometry.
@@ -5782,6 +5811,9 @@ impl Renderer {
                 }
             }
             if bins.is_some() {
+                if let Some((c, f, _)) = &clustered {
+                    c.early(enc, f);
+                }
                 city_faces(enc, false, ts.map(|(q, b)| (q, b + 2)));
             } else {
                 city_pass(enc, false, false, first, ts.map(|(q, b)| (q, b + 2)), None, None);
@@ -5830,6 +5862,9 @@ impl Renderer {
                     {
                         t.encode_cull(pass, Some(hzb_bg)); // stage 4, the tree blocks against it too
                     }
+                    if let Some((c, f, _)) = &clustered {
+                        c.late(pass, f, hzb_bg); // (`--city-clusters`) the kit's clusters against this frame's pyramid
+                    }
                 });
             }
             if let Some(c) = &self.cluster_draw {
@@ -5838,6 +5873,9 @@ impl Renderer {
             }
             if let Some((b, bounds, frame)) = &bins {
                 city_faces(enc, true, None);
+                if let Some((c, f, _)) = &clustered {
+                    c.restore(enc, f);
+                }
                 let most = [false, true].into_iter().flat_map(|late| b.lists(late)).map(|(_, _, word)| bounds[city_list(4 * word)]);
                 b.sort(enc, frame, most.max().unwrap_or(0));
             }

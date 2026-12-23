@@ -174,6 +174,9 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     if let Some(counts) = renderer.city_counts_status() {
         status["city_counts"] = counts;
     }
+    if let Some(clusters) = renderer.city_clusters_status() {
+        status["city_clusters"] = clusters;
+    }
     status
 }
 
@@ -226,6 +229,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--city-depth-first".into(), "--no-city-depth-first".into()));
     registered.insert(("--city-bins".into(), "--no-city-bins".into()));
     registered.insert(("--city-counts".into(), "--no-city-counts".into()));
+    registered.insert(("--city-clusters".into(), "--no-city-clusters".into()));
     registered.insert(("--glass-by-material".into(), "--no-glass-by-material".into()));
     registered.insert(("--local-ray-structures".into(), "--no-local-ray-structures".into()));
     registered.insert(("--refit-ray-bodies".into(), "--no-refit-ray-bodies".into()));

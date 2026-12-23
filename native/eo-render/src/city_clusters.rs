@@ -1,0 +1,578 @@
+//! `--city-clusters`: the kit's walls drawn by cluster in the faces pass of
+//! `--city-bins`, with exact triangles (no detail choice).
+//!
+//! The kit worker cuts each building's opaque draw into clusters of at most
+//! 128 triangles, in the draw's own order, and boxes them. A frame culls the
+//! clusters of the drawn objects (frustum and depth pyramid; `city_clusters.wgsl`),
+//! hides those objects' draw commands, and draws the clusters that are left, in
+//! the order of the commands, with vertices pulled from the city's buffers. It
+//! writes the same (object + 1, triangle of the draw) as the object path, so the
+//! bins and every later pass are unchanged.
+//!
+//! Left to the lists: objects without records (other kinds, glass, what the
+//! cluster route of `--nanite-city` rewrote), a material with holes, and every
+//! frame in which the bins do not run. A cluster with a door's vertex is never
+//! culled.
+use crate::city_counts::Ring;
+use crate::kit::{PackArrival, RangeAlloc};
+use crate::{GpuMaterial, GpuObject, Vertex};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use wgpu::{BufferUsages as Usage, ShaderStages};
+
+#[cfg(test)]
+mod gpu_tests;
+#[cfg(test)]
+mod tests;
+
+pub const SWITCHES: [&str; 2] = ["--city-clusters", "--no-city-clusters"];
+
+pub fn accepts(arg: &str) -> bool {
+    SWITCHES.contains(&arg)
+}
+
+fn cell() -> &'static AtomicBool {
+    static ON: OnceLock<AtomicBool> = OnceLock::new();
+    ON.get_or_init(|| {
+        AtomicBool::new(std::env::args().fold(false, |on, arg| match arg.as_str() {
+            "--city-clusters" => true,
+            "--no-city-clusters" => false,
+            _ => on,
+        }))
+    })
+}
+
+/// Whether renderers and kit packs made from now on have clusters.
+pub fn on() -> bool {
+    cell().load(Ordering::Relaxed)
+}
+
+/// Overrides the command line, for tests.
+pub fn set_on(on: bool) {
+    cell().store(on, Ordering::Relaxed);
+}
+
+/// Triangles in a cluster (`city_clusters.wgsl`; 384 corners a draw instance).
+pub(crate) const CHUNK: u32 = 128;
+/// Records, candidates and commands a frame at most (the shaders' `CAP`).
+pub(crate) const CAP: u32 = 1 << 17;
+/// Lists a phase, early and late together (`GROUPS`).
+const GROUPS: usize = 14;
+/// Words of a prefix-sum buffer: the data, the sums of 64, of 4096, the total.
+const SCAN_WORDS: u64 = CAP as u64 + CAP as u64 / 64 + CAP as u64 / 4096 + 1;
+/// Words of a phase's `args`: a draw for each group, then its counts.
+const ARGS_WORDS: u64 = GROUPS as u64 * 4 + 4;
+
+/// A cluster's box, in the metres of its vertices.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct Record {
+    pub lo: [f32; 3],
+    /// 1: the game moves some of its vertices (a door's leaf).
+    pub moves: u32,
+    pub hi: [f32; 3],
+    pub pad: u32,
+}
+
+/// One building's opaque draw, cut into clusters: indices `first .. first +
+/// count` of its pack, cluster `k` the triangles from `128 k`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Range {
+    pub first: u32,
+    pub count: u32,
+    /// A bit for each palette entry its vertices name.
+    pub palette: [u64; 4],
+    pub records: Vec<Record>,
+}
+
+/// Kit worker: the clusters of a pack as it will be uploaded.
+pub(crate) fn cook(a: &PackArrival) -> Vec<Range> {
+    let size = size_of::<Vertex>();
+    let vertex = |i: usize| -> Option<Vertex> {
+        a.vbytes.get(i * size..(i + 1) * size).map(bytemuck::pod_read_unaligned)
+    };
+    let index = |i: usize| -> Option<u32> { a.ibytes.get(4 * i..4 * i + 4).map(bytemuck::pod_read_unaligned) };
+    let mut out = Vec::with_capacity(a.pack.buildings.len());
+    'building: for (bi, b) in a.pack.buildings.iter().enumerate() {
+        // The object `KitRuntime::make_job` makes of the walls: without the
+        // see-through panes at the end, without the glass split off them. Should
+        // it make another, no object matches the range and the lists draw it.
+        let glass = a.opaque_glass_counts.get(bi).copied().unwrap_or(0);
+        let count = b.index_count.saturating_sub(b.tier_a_index_count).saturating_sub(glass);
+        if count < 3 || count % 3 != 0 {
+            continue;
+        }
+        let door = b.door_first..b.door_first + b.door_count;
+        let mut range = Range { first: b.index_start, count, ..Default::default() };
+        for chunk in (0..count / 3).step_by(CHUNK as usize) {
+            let mut record = Record { lo: [f32::INFINITY; 3], hi: [f32::NEG_INFINITY; 3], ..Default::default() };
+            for corner in 3 * chunk..(3 * (chunk + CHUNK)).min(count) {
+                let Some(local) = index((b.index_start + corner) as usize) else { continue 'building };
+                let Some(v) = vertex((b.vertex_start + local) as usize) else { continue 'building };
+                for k in 0..3 {
+                    record.lo[k] = record.lo[k].min(v.pos[k]);
+                    record.hi[k] = record.hi[k].max(v.pos[k]);
+                }
+                record.moves |= u32::from(door.contains(&local));
+                let entry = (v.color >> 24) as usize;
+                range.palette[entry / 64] |= 1 << (entry % 64);
+            }
+            range.records.push(record);
+        }
+        out.push(range);
+    }
+    out
+}
+
+/// A cooked range with the object that draws it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Placed {
+    pub object: u32,
+    /// The object's first index in the city's index buffer.
+    pub first_index: u32,
+    pub range: Range,
+}
+
+/// The ranges of a pack that one of its `objects` draws whole. `index_base` is
+/// the pack's place in the index buffer, `object_base` its first object.
+pub(crate) fn place(ranges: Vec<Range>, objects: &[GpuObject], index_base: u32, object_base: u32) -> Vec<Placed> {
+    let mut by: HashMap<(u32, u32), Range> = ranges.into_iter().map(|r| ((r.first, r.count), r)).collect();
+    objects
+        .iter()
+        .zip(object_base..)
+        .filter(|(o, _)| o.kind == crate::scene::ObjectKind::Kit as u32 && !crate::kit::is_glass_part(o))
+        .filter_map(|(o, object)| {
+            let range = by.remove(&(o.first_index.checked_sub(index_base)?, o.index_count))?;
+            Some(Placed { object, first_index: o.first_index, range })
+        })
+        .collect()
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Entry {
+    first_record: u32,
+    records: u32,
+    first_index: u32,
+    index_count: u32,
+}
+
+/// `Phase` of the shader.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Phase {
+    /// base, counter word, first command number, bound
+    groups: [[u32; 4]; GROUPS],
+    count: u32,
+    commands: u32,
+    late_first: u32,
+    records: u32,
+    screen: [f32; 2],
+    pad: [f32; 2],
+}
+
+/// One list of the faces pass: its region of the draw buffer (in slots), its
+/// word of the counters and the most commands it is drawn with.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct List {
+    pub base: u32,
+    pub word: u32,
+    pub bound: u32,
+}
+
+/// A phase's lists in order, numbered one after the other. `None` if their
+/// commands do not fit.
+fn phase(lists: &[List], late_first: usize, records: u32, screen: (u32, u32)) -> Option<Phase> {
+    if lists.len() > GROUPS {
+        return None;
+    }
+    let mut p = Phase { groups: [[0; 4]; GROUPS], count: lists.len() as u32, commands: 0, late_first: late_first as u32, records, screen: [screen.0 as f32, screen.1 as f32], pad: [0.0; 2] };
+    for (g, l) in p.groups.iter_mut().zip(lists) {
+        *g = [l.base, l.word, p.commands, l.bound];
+        p.commands = p.commands.checked_add(l.bound).filter(|&n| n <= CAP)?;
+    }
+    Some(p)
+}
+
+/// Where each object's records are.
+struct Table {
+    alloc: RangeAlloc,
+    of: BTreeMap<u32, (u32, u32)>,
+    /// Past the last record ever written.
+    high: u32,
+}
+
+struct Kernels {
+    sizes: wgpu::ComputePipeline,
+    restore: wgpu::ComputePipeline,
+    expand: wgpu::ComputePipeline,
+    test_early: wgpu::ComputePipeline,
+    test_late: wgpu::ComputePipeline,
+    emit: wgpu::ComputePipeline,
+    group_args: wgpu::ComputePipeline,
+    /// up0, up1, top, down1, down0
+    scan: [wgpu::ComputePipeline; 5],
+}
+
+/// One phase's uniforms, draws and groups.
+struct Side {
+    uniform: wgpu::Buffer,
+    args: wgpu::Buffer,
+    cull: wgpu::BindGroup,
+    /// the commands' count, the records' count
+    lengths: [wgpu::Buffer; 2],
+    /// the prefix sums over the commands (`places`) and the candidates (`ranks`)
+    scans: [wgpu::BindGroup; 2],
+}
+
+/// What the renderer hands over.
+pub(crate) struct Init<'a> {
+    /// The faces pass's shader (`city_bins::faces_source` of the general class).
+    pub faces: String,
+    pub draw_layout: &'a wgpu::BindGroupLayout,
+    pub look_layout: &'a wgpu::BindGroupLayout,
+    pub hzb_layout: &'a wgpu::BindGroupLayout,
+    /// the cull's uniform (`CullParams`)
+    pub cull_params: &'a wgpu::Buffer,
+    pub draws: &'a wgpu::Buffer,
+    pub counters: &'a wgpu::Buffer,
+    pub indices: &'a wgpu::Buffer,
+    pub vertices: &'a wgpu::Buffer,
+    pub objects: u32,
+    pub materials: &'a [GpuMaterial],
+}
+
+/// The lists of one frame.
+pub(crate) struct Frame {
+    /// commands and records, early and late
+    commands: [u32; 2],
+    records: u32,
+    pipeline: wgpu::RenderPipeline,
+}
+
+pub struct CityClusters {
+    kernels: Kernels,
+    render: Arc<OnceLock<wgpu::RenderPipeline>>,
+    entries: wgpu::Buffer,
+    records: wgpu::Buffer,
+    hidden: wgpu::Buffer,
+    sides: [Side; 2],
+    pull: wgpu::BindGroup,
+    /// The materials with holes, by place in the material table.
+    holes: Vec<bool>,
+    table: Mutex<Table>,
+    ring: Ring,
+    frames: AtomicU64,
+}
+
+fn has_holes(m: &GpuMaterial) -> bool {
+    // (`city_solid`'s `holes`: a cut-out, or a record whose own maps can cut)
+    m.flags & crate::authored::F_ALPHA_MASK != 0 || m.emissive[3] < 0.0
+}
+
+/// The cull's kernels and the five of the prefix sum, and the two module sources.
+pub(crate) fn cull_source() -> String {
+    format!("{}\n{}", crate::wgsl!("city_clusters.wgsl"), crate::occlusion::OCCLUSION_WGSL)
+}
+
+pub(crate) fn scan_source() -> &'static str {
+    crate::wgsl!("city_clusters/scan.wgsl")
+}
+
+/// The faces shader `faces` with the clusters' entry points.
+pub(crate) fn faces_source(faces: &str) -> String {
+    format!("{faces}\n{}", crate::wgsl!("city_clusters/faces.wgsl"))
+}
+
+fn buffer_entry(binding: u32, visibility: ShaderStages, ty: wgpu::BufferBindingType) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry { binding, visibility, ty: wgpu::BindingType::Buffer { ty, has_dynamic_offset: false, min_binding_size: None }, count: None }
+}
+
+fn bind(d: &wgpu::Device, layout: &wgpu::BindGroupLayout, at: &[(u32, &wgpu::Buffer)]) -> wgpu::BindGroup {
+    let entries: Vec<_> = at.iter().map(|&(binding, b)| wgpu::BindGroupEntry { binding, resource: b.as_entire_binding() }).collect();
+    d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("city-clusters"), layout, entries: &entries })
+}
+
+impl CityClusters {
+    pub(crate) fn new(d: &wgpu::Device, init: Init<'_>) -> Self {
+        let buffer = |label: &str, size: u64, usage| {
+            d.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false })
+        };
+        let storage = Usage::STORAGE | Usage::COPY_DST | Usage::COPY_SRC;
+        let entries = buffer("city-clusters-entries", u64::from(init.objects.max(1)) * 16, storage);
+        let records = buffer("city-clusters-records", u64::from(CAP) * 32, storage);
+        let hidden = buffer("city-clusters-hidden", u64::from(CAP) * 4, storage);
+        let places = buffer("city-clusters-places", SCAN_WORDS * 4, storage);
+        let ranks = buffer("city-clusters-ranks", SCAN_WORDS * 4, storage);
+        let candidates = buffer("city-clusters-candidates", u64::from(CAP) * 8, storage);
+        let visible = buffer("city-clusters-visible", u64::from(CAP) * 16, storage);
+
+        let uniform = wgpu::BufferBindingType::Uniform;
+        let rw = wgpu::BufferBindingType::Storage { read_only: false };
+        let ro = wgpu::BufferBindingType::Storage { read_only: true };
+        let layout = |label, entries: &[wgpu::BindGroupLayoutEntry]| d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(label), entries });
+        let kinds = [uniform, uniform, rw, ro, ro, ro, rw, rw, rw, rw, rw, rw];
+        let cull_entries: Vec<_> = kinds.iter().enumerate().map(|(k, &ty)| buffer_entry(k as u32, ShaderStages::COMPUTE, ty)).collect();
+        let cull_layout = layout("city-clusters-cull", &cull_entries);
+        let scan_layout = layout("city-clusters-scan", &[buffer_entry(0, ShaderStages::COMPUTE, rw), buffer_entry(1, ShaderStages::COMPUTE, uniform)]);
+        let pull_layout = layout("city-clusters-pull", &[20, 21, 22].map(|k| buffer_entry(k, ShaderStages::VERTEX, ro)));
+
+        let pipeline_layout = |groups: &[Option<&wgpu::BindGroupLayout>]| {
+            d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("city-clusters"), bind_group_layouts: groups, immediate_size: 0 })
+        };
+        let cull = crate::pipeline_threads::module(d, Some("city_clusters.wgsl"), &cull_source());
+        let scan = crate::pipeline_threads::module(d, Some("city_clusters/scan.wgsl"), scan_source());
+        let plain = pipeline_layout(&[Some(&cull_layout)]);
+        let with_hzb = pipeline_layout(&[Some(&cull_layout), Some(init.hzb_layout)]);
+        let scanned = pipeline_layout(&[Some(&scan_layout)]);
+        let kernel = |module: &wgpu::ShaderModule, layout: &wgpu::PipelineLayout, entry: &str| {
+            d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(&format!("city-clusters-{entry}")),
+                layout: Some(layout),
+                module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        let kernels = Kernels {
+            sizes: kernel(&cull, &plain, "sizes"),
+            restore: kernel(&cull, &plain, "restore"),
+            expand: kernel(&cull, &plain, "expand"),
+            test_early: kernel(&cull, &plain, "test_early"),
+            test_late: kernel(&cull, &with_hzb, "test_late"),
+            emit: kernel(&cull, &plain, "emit"),
+            group_args: kernel(&cull, &plain, "group_args"),
+            scan: ["up0", "up1", "top", "down1", "down0"].map(|e| kernel(&scan, &scanned, e)),
+        };
+        let sides = std::array::from_fn(|_| {
+            let phase = buffer("city-clusters-phase", size_of::<Phase>() as u64, Usage::UNIFORM | Usage::COPY_DST);
+            let args = buffer("city-clusters-args", ARGS_WORDS * 4, storage | Usage::INDIRECT);
+            let lengths = std::array::from_fn(|_| buffer("city-clusters-length", 16, Usage::UNIFORM | Usage::COPY_DST));
+            let [a, b]: &[wgpu::Buffer; 2] = &lengths;
+            let scans = [bind(d, &scan_layout, &[(0, &places), (1, a)]), bind(d, &scan_layout, &[(0, &ranks), (1, b)])];
+            let cull = bind(d, &cull_layout, &[
+                (0, &phase), (1, init.cull_params), (2, init.draws), (3, init.counters), (4, &entries), (5, &records),
+                (6, &places), (7, &ranks), (8, &candidates), (9, &visible), (10, &args), (11, &hidden),
+            ]);
+            Side { uniform: phase, args, cull, lengths, scans }
+        });
+        let pull = bind(d, &pull_layout, &[(20, &visible), (21, init.indices), (22, init.vertices)]);
+
+        // The faces pipeline holds the city's whole vertex shader: built aside,
+        // and until it is there the lists draw everything.
+        let render: Arc<OnceLock<wgpu::RenderPipeline>> = Arc::default();
+        let faces_layout = pipeline_layout(&[Some(init.draw_layout), Some(init.look_layout), Some(&pull_layout)]);
+        let source = faces_source(&init.faces);
+        let (device, out) = (d.clone(), render.clone());
+        std::thread::Builder::new()
+            .name("city-clusters".into())
+            .spawn(move || {
+                let built = crate::pipeline_threads::detach(|| {
+                    crate::pipeline_threads::checked(&device, || Ok(faces_pipeline(&device, &faces_layout, &source)))
+                })
+                .0;
+                match built {
+                    Ok(p) => drop(out.set(p)),
+                    Err(e) => eprintln!("city clusters: the faces shader did not build, the lists draw the kit: {e:#}"),
+                }
+            })
+            .expect("a thread for a shader");
+
+        Self {
+            kernels,
+            render,
+            entries,
+            records,
+            hidden,
+            sides,
+            pull,
+            holes: init.materials.iter().map(has_holes).collect(),
+            table: Mutex::new(Table { alloc: RangeAlloc::new(CAP), of: BTreeMap::new(), high: 0 }),
+            ring: Ring::new(d, 8),
+            frames: AtomicU64::new(0),
+        }
+    }
+
+    /// Forgets the records of objects `first .. first + n`: their draws go back
+    /// to the lists.
+    pub(crate) fn release(&self, queue: &wgpu::Queue, first: u32, n: u32) {
+        let mut t = self.table.lock().unwrap();
+        let gone: Vec<u32> = t.of.range(first..first.saturating_add(n)).map(|(&o, _)| o).collect();
+        for object in gone {
+            let (at, records) = t.of.remove(&object).expect("listed above");
+            t.alloc.free(at, records);
+            queue.write_buffer(&self.entries, u64::from(object) * 16, &[0; 16]);
+        }
+    }
+
+    /// The records of objects `first .. first + n` are now `placed`'s. An object
+    /// with holes in a material, or for whose records there is no room, has none.
+    pub(crate) fn set(&self, queue: &wgpu::Queue, first: u32, n: u32, palette_base: u32, placed: &[Placed]) {
+        self.release(queue, first, n);
+        let mut t = self.table.lock().unwrap();
+        for p in placed {
+            let holes = (0..256u32)
+                .filter(|&k| p.range.palette[k as usize / 64] & (1 << (k % 64)) != 0)
+                .any(|k| self.holes.get((palette_base + k) as usize).copied().unwrap_or(true));
+            let records = p.range.records.len() as u32;
+            if holes || records == 0 {
+                continue;
+            }
+            let Some(at) = t.alloc.alloc(records) else { continue };
+            t.of.insert(p.object, (at, records));
+            t.high = t.high.max(at + records);
+            queue.write_buffer(&self.records, u64::from(at) * 32, bytemuck::cast_slice(&p.range.records));
+            queue.write_buffer(&self.hidden, u64::from(at) * 4, &vec![0; records as usize * 4]);
+            let entry = Entry { first_record: at, records, first_index: p.first_index, index_count: p.range.count };
+            queue.write_buffer(&self.entries, u64::from(p.object) * 16, bytemuck::bytes_of(&entry));
+        }
+    }
+
+    /// This frame's lists, or nothing if the lists have to draw everything: the
+    /// shader is not built, nothing has records, or the commands do not fit.
+    pub(crate) fn begin(&self, queue: &wgpu::Queue, early: &[List], late: &[List], screen: (u32, u32)) -> Option<Frame> {
+        let pipeline = self.render.get()?.clone();
+        let records = self.table.lock().unwrap().high;
+        if records == 0 {
+            return None;
+        }
+        let both: Vec<List> = early.iter().chain(late).copied().collect();
+        let phases = [phase(early, early.len(), records, screen)?, phase(&both, early.len(), records, screen)?];
+        for (side, p) in self.sides.iter().zip(&phases) {
+            queue.write_buffer(&side.uniform, 0, bytemuck::bytes_of(p));
+            for (b, n) in side.lengths.iter().zip([p.commands, records]) {
+                queue.write_buffer(b, 0, bytemuck::cast_slice(&[n, 0, 0, 0]));
+            }
+        }
+        Some(Frame { commands: phases.map(|p| p.commands), records, pipeline })
+    }
+
+    fn scan(&self, pass: &mut wgpu::ComputePass<'_>, group: &wgpu::BindGroup, n: u32) {
+        let blocks = n.div_ceil(64);
+        let tops = blocks.div_ceil(64);
+        pass.set_bind_group(0, group, &[]);
+        for (pipeline, groups) in self.kernels.scan.iter().zip([blocks.div_ceil(64), tops.div_ceil(64), 1, tops.div_ceil(64), blocks.div_ceil(64)]) {
+            pass.set_pipeline(pipeline);
+            pass.dispatch_workgroups(groups, 1, 1);
+        }
+    }
+
+    fn cull(&self, pass: &mut wgpu::ComputePass<'_>, frame: &Frame, late: Option<&wgpu::BindGroup>) {
+        let k = usize::from(late.is_some());
+        let side = &self.sides[k];
+        let (commands, records) = (frame.commands[k], frame.records);
+        let run = |pass: &mut wgpu::ComputePass<'_>, pipeline, n: u32| {
+            pass.set_bind_group(0, &side.cull, &[]);
+            pass.set_pipeline(pipeline);
+            pass.dispatch_workgroups(n.div_ceil(64), 1, 1);
+        };
+        run(pass, &self.kernels.sizes, commands);
+        self.scan(pass, &side.scans[0], commands);
+        run(pass, &self.kernels.expand, commands);
+        match late {
+            Some(hzb) => {
+                pass.set_bind_group(1, hzb, &[]);
+                run(pass, &self.kernels.test_late, records);
+            }
+            None => run(pass, &self.kernels.test_early, records),
+        }
+        self.scan(pass, &side.scans[1], records);
+        run(pass, &self.kernels.emit, records);
+        run(pass, &self.kernels.group_args, 1);
+    }
+
+    /// Before the early faces pass, after the early cull: hides the clustered
+    /// commands and writes the early draws.
+    pub(crate) fn early(&self, enc: &mut wgpu::CommandEncoder, frame: &Frame) {
+        for side in &self.sides {
+            enc.clear_buffer(&side.args, 0, None);
+        }
+        let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("city-clusters-early"), timestamp_writes: None });
+        self.cull(&mut pass, frame, None);
+    }
+
+    /// In the late cull's pass, after it, with the pyramid's group.
+    pub(crate) fn late(&self, pass: &mut wgpu::ComputePass<'_>, frame: &Frame, hzb: &wgpu::BindGroup) {
+        self.cull(pass, frame, Some(hzb));
+    }
+
+    /// After the late faces pass: the hidden commands draw again (the lists that
+    /// follow are the classes' cut-outs), and the frame's counts are copied out.
+    pub(crate) fn restore(&self, enc: &mut wgpu::CommandEncoder, frame: &Frame) {
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("city-clusters-restore"), timestamp_writes: None });
+            pass.set_bind_group(0, &self.sides[1].cull, &[]);
+            pass.set_pipeline(&self.kernels.restore);
+            pass.dispatch_workgroups(frame.commands[1].div_ceil(64), 1, 1);
+        }
+        let stats = GROUPS as u64 * 16;
+        self.ring.record(enc, &[(&self.sides[0].args, stats, 16), (&self.sides[1].args, stats, 16)]);
+        self.frames.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// One list's clusters: group `group` of the early (`late` false) or late
+    /// phase. Leaves its own pipeline and group 2.
+    pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass<'_>, frame: &Frame, late: bool, group: usize) {
+        pass.set_pipeline(&frame.pipeline);
+        pass.set_bind_group(2, &self.pull, &[]);
+        pass.draw_indirect(&self.sides[usize::from(late)].args, 16 * group as u64);
+    }
+
+    fn status(&self) -> Value {
+        let (objects, records) = {
+            let t = self.table.lock().unwrap();
+            (t.of.len(), t.alloc.used)
+        };
+        let phase = |w: &[u32]| {
+            json!({ "candidates": w[0], "drawn": w[1], "triangles": w[2], "padding_corners": (w[1] as u64 * 384).saturating_sub(w[2] as u64 * 3) })
+        };
+        let mut status = json!({
+            "frames": self.frames.load(Ordering::Relaxed),
+            "ready": self.render.get().is_some(),
+            "table_objects": objects,
+            "table_records": records,
+        });
+        if let Some((age, w)) = self.ring.latest() {
+            status["age_frames"] = age.into();
+            status["early"] = phase(&w[..4]);
+            status["late"] = phase(&w[4..8]);
+        }
+        status
+    }
+}
+
+fn faces_pipeline(d: &wgpu::Device, layout: &wgpu::PipelineLayout, source: &str) -> wgpu::RenderPipeline {
+    let module = crate::pipeline_threads::module(d, Some("city-clusters-faces"), source);
+    d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("city-clusters-faces"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_cluster"), compilation_options: Default::default(), buffers: &[] },
+        // (as `city_bins::faces_pipeline`: both sides, the nearer depth wins, the first of equals stays)
+        primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: crate::DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Greater),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs_cluster"), compilation_options: Default::default(), targets: &[Some(crate::city_bins::IDS.into())] }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+impl crate::Renderer {
+    /// (`--city-clusters`) the table and the frame's counts; `None` without them.
+    pub fn city_clusters_status(&self) -> Option<Value> {
+        Some(self.city_clusters()?.status())
+    }
+
+    pub(crate) fn city_clusters(&self) -> Option<&CityClusters> {
+        self.city_bins.as_ref()?.clusters.as_ref()
+    }
+}

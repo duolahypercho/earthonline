@@ -79,7 +79,7 @@ pub fn set_on(on: bool) {
 /// Shaders at most, those of the lists among them (`city_bins.wgsl` `BINS`).
 const BINS: usize = 64;
 /// The face a pixel shows: object + 1, its triangle in the draw.
-const IDS: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Uint;
+pub(crate) const IDS: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Uint;
 
 /// One of the opaque city's lists: its class, whether no interior volume
 /// reaches its objects, and the early and late list's region of the draw buffer
@@ -158,6 +158,9 @@ pub(crate) struct Init<'a> {
     pub counter_buf: &'a wgpu::Buffer,
     pub index_buf: &'a wgpu::Buffer,
     pub vertex_buf: &'a wgpu::Buffer,
+    /// (`--city-clusters`) the cull's uniform and the pyramid test's layout
+    pub cull_params: &'a wgpu::Buffer,
+    pub hzb_layout: &'a wgpu::BindGroupLayout,
 }
 
 /// The targets and groups of one picture size.
@@ -231,6 +234,8 @@ pub(crate) struct CityBins {
     commands: wgpu::Buffer,
     targets: Mutex<Option<Arc<Targets>>>,
     looks: [Look; 3],
+    /// (`--city-clusters`) the kit's walls drawn by cluster in step 1
+    pub(crate) clusters: Option<crate::city_clusters::CityClusters>,
     choice: Mutex<Choice>,
     frames: AtomicU64,
 }
@@ -431,7 +436,21 @@ impl CityBins {
             }))
             .collect();
         let (sender, built) = mpsc::channel();
+        let clusters = crate::city_clusters::on().then(|| crate::city_clusters::CityClusters::new(d, crate::city_clusters::Init {
+            faces: faces.clone(),
+            draw_layout: init.draw_layout,
+            look_layout: init.look_layout,
+            hzb_layout: init.hzb_layout,
+            cull_params: init.cull_params,
+            draws: init.draw_buf,
+            counters: init.counter_buf,
+            indices: init.index_buf,
+            vertices: init.vertex_buf,
+            objects: init.objects.len() as u32,
+            materials: &materials,
+        }));
         let bins = Self {
+            clusters,
             device: d.clone(),
             general: init.classes.general.clone(),
             sources,
@@ -675,7 +694,8 @@ impl CityBins {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: IDS,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING
+                | if cfg!(test) { wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::empty() },
             view_formats: &[],
         });
         let ids = ids.create_view(&Default::default());
@@ -806,6 +826,12 @@ impl CityBins {
             pass.set_pipeline(pipeline);
             pass.draw_indirect(&self.commands, 16 * bin);
         }
+    }
+
+    /// The last frame's faces.
+    #[cfg(test)]
+    pub(crate) fn ids_texture(&self) -> wgpu::Texture {
+        self.targets.lock().unwrap().as_ref().expect("a frame by bins").ids.texture().clone()
     }
 
     fn status(&self) -> serde_json::Value {
