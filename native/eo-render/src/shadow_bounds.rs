@@ -258,13 +258,15 @@ pub struct ShadowBounds {
     held_from: Vec<u32>,
     /// command slots left out since start.
     pub saved: u64,
+    /// the bytes of the object table's staged copies not yet submitted, oldest first.
+    in_flight: Vec<(u64, Vec<u8>)>,
     keep: keep::Keep,
 }
 
 impl ShadowBounds {
     pub fn new(objects: &[GpuObject]) -> Self {
         let block = Block { dirty: true, written: 0, pending: 0, sun_box: Aabb::EMPTY, sun: [0; 3], far_box: Aabb::EMPTY, far_fixed: 0, far_held: Vec::new(), odd: false };
-        Self { objects: objects.to_vec(), blocks: vec![block; objects.len().div_ceil(BLOCK)], frame: VOLATILE_FRAMES + 1, hlod_map: vec![], hlod_flags: vec![], held_from: vec![], saved: 0, keep: Default::default() }
+        Self { objects: objects.to_vec(), blocks: vec![block; objects.len().div_ceil(BLOCK)], frame: VOLATILE_FRAMES + 1, hlod_map: vec![], hlod_flags: vec![], held_from: vec![], saved: 0, in_flight: Vec::new(), keep: Default::default() }
     }
 
     pub fn begin_frame(&mut self) {
@@ -296,16 +298,25 @@ impl ShadowBounds {
         self.keep.serial += 1;
     }
 
-    /// A staged copy of `len` bytes was recorded; its submit comes later.
-    pub fn staged(&mut self, offset: u64, len: usize) {
-        for b in self.blocks_of(offset, len) {
+    /// A staged copy of `data` was recorded; its submit comes later. The copy
+    /// takes the bytes now and again when they land: a direct write in between
+    /// reaches the card first, so the staged bytes are what stays there.
+    pub fn staged(&mut self, offset: u64, data: &[u8]) {
+        self.write(offset, data);
+        for b in self.blocks_of(offset, data.len()) {
             self.blocks[b].pending += 1;
         }
-        self.keep.serial += 1;
+        self.in_flight.push((offset, data.to_vec()));
     }
 
-    /// That copy was submitted (or dropped).
-    pub fn landed(&mut self, offset: u64, len: usize) {
+    /// That copy was submitted, or dropped (`void`).
+    pub fn landed(&mut self, offset: u64, len: usize, void: bool) {
+        if let Some(at) = self.in_flight.iter().position(|(o, d)| *o == offset && d.len() == len) {
+            let (_, data) = self.in_flight.remove(at);
+            if !void {
+                self.write(offset, &data);
+            }
+        }
         for b in self.blocks_of(offset, len) {
             self.blocks[b].pending = self.blocks[b].pending.saturating_sub(1);
             self.blocks[b].written = self.frame;
@@ -566,10 +577,20 @@ impl crate::Renderer {
         }
     }
 
-    /// A staged buffer copy was submitted (or dropped).
-    pub(crate) fn note_copy_landed(&self, buf: &wgpu::Buffer, offset: u64, len: u64) {
-        if let Some(b) = self.shadow_casters.as_ref().filter(|_| *buf == self.object_buf) {
-            b.lock().unwrap().landed(offset, len as usize);
+    /// A staged copy of the group table, submitted later.
+    pub(crate) fn note_staged_group_write(&self, offset: u64, data: &[u8]) {
+        if let Some(b) = &self.shadow_casters {
+            b.lock().unwrap().staged_groups(offset, data);
+        }
+    }
+
+    /// A staged buffer copy was submitted, or dropped (`void`).
+    pub(crate) fn note_copy_landed(&self, buf: &wgpu::Buffer, offset: u64, len: u64, void: bool) {
+        let Some(b) = &self.shadow_casters else { return };
+        if *buf == self.object_buf {
+            b.lock().unwrap().landed(offset, len as usize, void);
+        } else if *buf == self.group_buf {
+            b.lock().unwrap().landed_groups(offset, len as usize, void);
         }
     }
 }

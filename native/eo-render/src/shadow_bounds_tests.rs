@@ -246,15 +246,14 @@ fn no_cull_emits_more_than_its_bound() {
                 if step % 20 == 5 {
                     bounds.write(offset, data);
                 } else {
-                    bounds.write(offset, data);
-                    bounds.staged(offset, data.len());
+                    bounds.staged(offset, data);
                     settle(&mut bounds);
                 }
                 objects[at..at + fixed.len()].copy_from_slice(&fixed);
                 if step % 20 != 5 {
                     let planes = slab_box([0.0; 3], 1.0);
                     assert!(bounds.cascade(0, &planes) >= fixed.len().min(64) as u32, "a staged block is counted whole");
-                    bounds.landed(offset, data.len());
+                    bounds.landed(offset, data.len(), false);
                 }
             }
             if step % 17 == 3 {
@@ -300,6 +299,27 @@ fn the_switch_is_off_until_named() {
         assert_eq!(requested(line.iter()), want, "{line:?}");
     }
     assert!(SWITCHES.iter().all(|s| accepts(s)) && !accepts("--shadow-draw"));
+}
+
+/// A direct write over a queued piece reaches the card before the piece does.
+#[test]
+fn a_piece_that_lands_after_a_direct_write_is_what_the_card_holds() {
+    let o = GpuObject { min: [0.0; 3], max: [1.0; 3], index_count: 36, ..GpuObject::zeroed() };
+    let gone = vec![GpuObject::zeroed(); 100];
+    let mut bounds = ShadowBounds::new(&gone);
+    let staged = vec![o; 100];
+    let data: &[u8] = bytemuck::cast_slice(&staged);
+    bounds.staged(0, data);
+    bounds.write(0, bytemuck::cast_slice(&gone));
+    bounds.landed(0, data.len(), false);
+    settle(&mut bounds);
+    assert_eq!(bounds.cascade(0, &slab_box([0.0; 3], 10.0)), 100);
+    // a voided piece never reaches the card: the direct write stands
+    bounds.staged(0, data);
+    bounds.write(0, bytemuck::cast_slice(&gone));
+    bounds.landed(0, data.len(), true);
+    settle(&mut bounds);
+    assert_eq!(bounds.cascade(0, &slab_box([0.0; 3], 10.0)), 0);
 }
 
 #[test]
