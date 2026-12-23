@@ -1,4 +1,5 @@
 use super::*;
+use crate::scene::Vertex;
 use crate::look::{ShaderFeatures, with_shader_features};
 
 const PANE: u32 = 0;
@@ -19,6 +20,13 @@ fn object(kind: ObjectKind, blend: bool, material: u32, x: f32) -> GpuObject {
 
 fn pane(x: f32) -> GpuObject {
     object(ObjectKind::Model, true, PANE, x)
+}
+
+/// The runs with the places in the object table's order, by hand: what neighbours share is the
+/// same in any order.
+fn in_table_order(panes: &mut Panes, view: &[[f32; 4]]) -> Vec<Run> {
+    panes.by_hand = Some((0..1000).collect());
+    panes.runs(view, [0.0; 3]).0
 }
 
 /// Sees x > 0.
@@ -63,8 +71,8 @@ fn panes_are_drawn_in_the_tables_order_with_neighbours_in_one_call() {
     ];
     let mut panes = Panes::new(&objects, &materials(), 1);
     assert_eq!(panes.table(), [0, 1, u32::MAX, 2, 3, 4, 5, 6]);
-    assert_eq!(panes.runs(&VIEW), [(true, 0..3), (false, 3..5), (true, 5..6), (false, 6..7)]);
-    assert_eq!(panes.runs(&[[-1.0, 0.0, 0.0, 0.0]]), [(true, 1..2)]);
+    assert_eq!(in_table_order(&mut panes, &VIEW), [(true, 0..3), (false, 3..5), (true, 5..6), (false, 6..7)]);
+    assert_eq!(in_table_order(&mut panes, &[[-1.0, 0.0, 0.0, 0.0]]), [(true, 1..2)]);
     assert_eq!(Panes::new(&objects, &materials(), 1).places.len(), 7);
     // (a table whose see-through objects are all still to come)
     assert!(Panes::new(&objects, &materials(), 99).objects.is_empty());
@@ -76,7 +84,7 @@ fn far_neighbours_are_two_calls() {
         let mut objects = vec![pane(1.0)];
         objects.extend((0..between).map(|_| pane(-9.0)));
         objects.push(pane(1.0));
-        assert_eq!(Panes::new(&objects, &materials(), 0).runs(&VIEW).len(), calls);
+        assert_eq!(in_table_order(&mut Panes::new(&objects, &materials(), 0), &VIEW).len(), calls);
     }
 }
 
@@ -85,26 +93,26 @@ fn a_written_pane_is_drawn_by_the_general_shader_until_the_table_is_settled() {
     let empty = GpuObject { index_count: 0, ..object(ObjectKind::Building, false, 0, 0.0) };
     let mut panes = Panes::new(&[empty; 4], &materials(), 1);
     panes.moved = false;
-    assert_eq!(panes.runs(&VIEW), []);
+    assert_eq!(in_table_order(&mut panes, &VIEW), []);
     // two arrive, one of them out of view; the write starts before the panes' part of the table
     panes.write(0, bytemuck::cast_slice(&[pane(3.0), pane(1.0), pane(-9.0)]));
     assert!(panes.moved);
     assert_eq!(panes.table(), [0, 1, u32::MAX]);
     for _ in 0..VOLATILE_FRAMES {
-        assert_eq!(panes.runs(&VIEW), [(false, 0..2)]);
+        assert_eq!(in_table_order(&mut panes, &VIEW), [(false, 0..2)]);
     }
-    assert_eq!(panes.runs(&VIEW), [(true, 0..1)]);
+    assert_eq!(in_table_order(&mut panes, &VIEW), [(true, 0..1)]);
     // its material alone is written
     panes.moved = false;
     panes.write(SIZE + 44, bytemuck::bytes_of(&GLOW));
     assert_eq!(panes.objects[0].material, GLOW);
-    (0..=VOLATILE_FRAMES).for_each(|_| assert_eq!(panes.runs(&VIEW), [(false, 0..1)]));
+    (0..=VOLATILE_FRAMES).for_each(|_| assert_eq!(in_table_order(&mut panes, &VIEW), [(false, 0..1)]));
     assert!(!panes.moved, "no place changed");
     // it leaves: its place goes once no frame can hold the old record
     panes.write(SIZE, bytemuck::bytes_of(&empty));
-    (0..VOLATILE_FRAMES).for_each(|_| assert_eq!(panes.runs(&VIEW), [(false, 0..1)]));
+    (0..VOLATILE_FRAMES).for_each(|_| assert_eq!(in_table_order(&mut panes, &VIEW), [(false, 0..1)]));
     assert!(!panes.moved);
-    assert_eq!(panes.runs(&VIEW), []);
+    assert_eq!(in_table_order(&mut panes, &VIEW), []);
     assert!(panes.moved);
     assert_eq!(panes.table(), [u32::MAX, 0, u32::MAX]);
     // writes that touch no pane, or nothing at all
@@ -124,7 +132,7 @@ fn a_slot_with_a_staged_copy_keeps_the_general_shader() {
     panes.stage(SIZE, 2 * SIZE as usize);
     panes.write(SIZE, bytemuck::cast_slice(&[pane(-9.0), object(ObjectKind::Building, false, 0, 1.0)]));
     for _ in 0..3 * VOLATILE_FRAMES {
-        assert_eq!(panes.runs(&VIEW), [(true, 0..1), (false, 1..3)]);
+        assert_eq!(in_table_order(&mut panes, &VIEW), [(true, 0..1), (false, 1..3)]);
     }
 }
 
@@ -155,8 +163,14 @@ fn every_pane_the_cull_can_find_is_in_one_call_of_its_shader() {
             }
             panes.write(at as u64 * SIZE, bytemuck::cast_slice(&table[at..at + n]));
         }
-        let runs = panes.runs(&VIEW);
-        let places: Vec<usize> = panes.places.keys().map(|o| *o as usize).collect();
+        panes.by_hand = None;
+        let eye = [any(9) as f32 - 4.0, 0.5, any(9) as f32];
+        let runs = panes.runs(&VIEW, eye).0;
+        let places: Vec<usize> = panes.ranked.iter().map(|&(_, o)| o as usize).collect();
+        assert_eq!(places.len(), panes.places.len());
+        assert!(panes.ranked.windows(2).all(|w| w[0].0 > w[1].0 || (w[0].0 == w[1].0 && w[0].1 < w[1].1)), "frame {frame}: farthest first");
+        let numbers: Vec<u32> = panes.places.keys().copied().collect();
+        assert!((0..numbers.len()).all(|n| panes.ranked[panes.order[n] as usize].1 == numbers[n]), "frame {frame}: a pane's place");
         assert!(runs.windows(2).all(|w| w[0].1.end <= w[1].1.start), "in order and apart");
         let shader = |object: usize| {
             let place = places.iter().position(|p| *p == object)? as u32;
@@ -204,4 +218,115 @@ fn the_plain_shader_changes_what_it_reads_and_nothing_else() {
             assert!(own.contains(line), "{own}");
         }
     });
+}
+
+/// A box from `min` to `max` as a pane, and its corners and triangles added to the arrays.
+fn solid(v: &mut Vec<Vertex>, i: &mut Vec<u32>, quads: &[[[f32; 3]; 4]]) -> GpuObject {
+    let (base, first) = (v.len() as i32, i.len() as u32);
+    let (mut min, mut max) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+    for (q, corners) in (0..).zip(quads) {
+        for &pos in corners {
+            v.push(Vertex { pos, normal: 0, color: 0 });
+            (0..3).for_each(|k| (min[k], max[k]) = (min[k].min(pos[k]), max[k].max(pos[k])));
+        }
+        i.extend([0, 1, 2, 0, 2, 3].map(|c| c + 4 * q));
+    }
+    let mut o = GpuObject::new(ObjectKind::Model, min, max, first, 6 * quads.len() as u32, base);
+    o.kind |= BLEND_BIT;
+    o
+}
+
+/// An upright pane from `a` to `b` on the ground, 2 m high.
+fn wall(a: [f32; 2], b: [f32; 2]) -> [[f32; 3]; 4] {
+    [[a[0], 0.0, a[1]], [b[0], 0.0, b[1]], [b[0], 2.0, b[1]], [a[0], 2.0, a[1]]]
+}
+
+/// The objects farthest first, as the panes are placed for this eye.
+fn seen_from(panes: &mut Panes, eye: [f32; 3]) -> Vec<u32> {
+    panes.runs(&[], eye);
+    panes.ranked.iter().map(|&(_, o)| o).collect()
+}
+
+fn built(objects: &[GpuObject], v: &[Vertex], i: &[u32]) -> Panes {
+    let mut panes = Panes::new(objects, &materials(), 0);
+    panes.shape(v, i);
+    panes
+}
+
+#[test]
+fn a_pane_before_a_shelf_is_drawn_after_it_and_two_panes_swap_from_the_other_side() {
+    let (mut v, mut i) = (vec![], vec![]);
+    let pane = solid(&mut v, &mut i, &[wall([-1.0, -2.0], [1.0, -2.0])]);
+    let shelf = solid(&mut v, &mut i, &[wall([-0.1, -2.4], [0.1, -2.4]), wall([-0.1, -2.5], [0.1, -2.5])]);
+    let mut panes = built(&[pane, shelf], &v, &i);
+    assert_eq!(seen_from(&mut panes, [0.0, 1.0, 0.0]), [1, 0]);
+    assert_eq!(seen_from(&mut panes, [0.0, 1.0, -5.0]), [0, 1]);
+}
+
+/// A shop window at 45 degrees: its world box holds the lamp in front of it and the sign behind it.
+#[test]
+fn a_long_pane_at_an_angle_is_keyed_by_its_glass() {
+    let (mut v, mut i) = (vec![], vec![]);
+    let window = solid(&mut v, &mut i, &[wall([-10.0, 10.0], [10.0, -10.0])]);
+    let lamp = solid(&mut v, &mut i, &[wall([-1.2, -0.8], [-0.8, -1.2])]);
+    let behind = solid(&mut v, &mut i, &[wall([0.8, 1.2], [1.2, 0.8])]);
+    let mut panes = built(&[window, lamp, behind], &v, &i);
+    assert_eq!(seen_from(&mut panes, [-4.0, 1.0, -4.0]), [2, 0, 1]);
+    assert_eq!(seen_from(&mut panes, [4.0, 1.0, 4.0]), [1, 0, 2]);
+    // by world boxes alone the eye is inside the window's, which would go last
+    let mut boxes = built(&[window, lamp, behind], &[], &[]);
+    assert_eq!(seen_from(&mut boxes, [-4.0, 1.0, -4.0]), [2, 1, 0]);
+}
+
+/// All a hall's windows in one object: the eye is inside its box, and its panes are far.
+#[test]
+fn an_object_of_several_panes_is_as_near_as_its_nearest_one() {
+    let (mut v, mut i) = (vec![], vec![]);
+    let hall = solid(&mut v, &mut i, &[wall([-20.0, -20.0], [20.0, -20.0]), wall([-20.0, 20.0], [20.0, 20.0]), wall([-20.0, -19.0], [-20.0, 19.0]), wall([20.0, -19.0], [20.0, 19.0])]);
+    let door = solid(&mut v, &mut i, &[wall([-0.5, -2.0], [0.5, -2.0])]);
+    let mut panes = built(&[door, hall], &v, &i);
+    assert_eq!(seen_from(&mut panes, [0.0, 1.0, 0.0]), [1, 0]);
+    // a written slot has other geometry than its shape was made from: its world box counts
+    let moved = GpuObject { min: [-20.0, 0.0, -21.0], ..hall };
+    panes.write(SIZE, bytemuck::bytes_of(&moved));
+    assert_eq!(seen_from(&mut panes, [0.0, 1.0, 0.0]), [0, 1]);
+}
+
+#[test]
+fn equal_keys_keep_the_objects_order_and_a_still_eye_changes_nothing() {
+    let objects = vec![pane(3.0); 5];
+    let mut panes = Panes::new(&objects, &materials(), 0);
+    let eye = [0.0, 0.5, 0.0];
+    assert!(panes.runs(&[], eye).1, "the first order is written");
+    assert_eq!(panes.order, [0, 1, 2, 3, 4]);
+    panes.moved = false;
+    assert!(!panes.runs(&[], eye).1);
+    assert!(!panes.runs(&[], [0.1, 0.5, 0.0]).1);
+}
+
+/// Prints the processor's time a frame; run with `--release --nocapture`.
+#[test]
+fn the_order_of_thousands_of_panes_is_timed() {
+    for n in [2_000usize, 20_000] {
+        let objects: Vec<GpuObject> = (0..n).map(|k| {
+            let (x, z) = ((k * 7919 % 1009) as f32, (k * 104_729 % 997) as f32);
+            let mut o = GpuObject::new(ObjectKind::Model, [x, 0.0, z], [x + 1.0, 2.0, z + 0.1], 0, 36, 0);
+            o.kind |= BLEND_BIT;
+            o
+        }).collect();
+        let mut panes = Panes::new(&objects, &materials(), 0);
+        panes.runs(&VIEW, [0.0; 3]);
+        panes.moved = false;
+        let mut times = |step: f32| {
+            let mut all: Vec<f64> = (0..200).map(|f| {
+                let start = std::time::Instant::now();
+                panes.runs(&VIEW, [300.0 + f as f32 * step, 2.0, 300.0]);
+                start.elapsed().as_secs_f64() * 1000.0
+            }).collect();
+            all.sort_by(f64::total_cmp);
+            (all[100], all[190])
+        };
+        let (still, walking, driving) = (times(0.0), times(0.025), times(0.5));
+        println!("{n} panes, ms median / p95: still {:.4} / {:.4}, walking {:.4} / {:.4}, driving {:.4} / {:.4}", still.0, still.1, walking.0, walking.1, driving.0, driving.1);
+    }
 }
