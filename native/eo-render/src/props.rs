@@ -4471,6 +4471,10 @@ impl PropsGpu {
         self.draw_shadow_lists(pass, 0, view, look, Some(slot as u64));
     }
 
+    pub(crate) fn page_cull(&self) -> Option<&crate::props_page_cull::PageCull> {
+        self.page_cull.as_ref().map(|c| &c.0)
+    }
+
     /// Make the lists of the pages in `pages` (bits by slot), after this frame's
     /// cascade cull. False: not asked for, off, or nothing casts.
     pub(crate) fn encode_page_cull(&self, device: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, views: &wgpu::Buffer, pages: u32) -> bool {

@@ -199,9 +199,18 @@ pub(crate) struct PageCull {
     pub visible: wgpu::Buffer,
     /// the frame's wind, as the props' shadow uniform has it.
     pub wind: std::sync::Mutex<Params>,
-    /// set when this frame's lists were made.
-    pub made: AtomicBool,
+    counts: wgpu::Buffer,
+    status: std::sync::Mutex<Status>,
 }
+
+/// The counters' read-back: per page (instances kept, left out) of a past frame.
+struct Status {
+    feedback: crate::bounds::Feedback<u64>,
+    frame: u64,
+    last: (u64, [u32; 16]),
+}
+
+const COUNT_BYTES: u64 = 64;
 
 impl PageCull {
     pub fn new(device: &wgpu::Device, (bounds, repeats): (&[ModelBound], u32), meshes: u32, cap: u32) -> Self {
@@ -215,7 +224,9 @@ impl PageCull {
         let cmds = buffer("prop page commands", PAGES * 2 * u64::from(meshes) * crate::DRAW_ARGS_BYTES, U::STORAGE | U::INDIRECT | U::COPY_DST | U::COPY_SRC);
         let visible = buffer("prop page visible", PAGES * u64::from(cap) * 4, U::STORAGE);
         let wind = Params { meshes, cap, models: bounds.len() as u32, repeats, ..Default::default() };
-        Self { pipeline, params, models, cmds, visible, wind: std::sync::Mutex::new(wind), made: AtomicBool::new(false) }
+        let counts = buffer("prop page cull counts", COUNT_BYTES, U::STORAGE | U::COPY_SRC | U::COPY_DST);
+        let status = Status { feedback: crate::bounds::Feedback::new(device, COUNT_BYTES), frame: 0, last: (0, [0; 16]) };
+        Self { pipeline, params, models, cmds, visible, wind: std::sync::Mutex::new(wind), counts, status: std::sync::Mutex::new(status) }
     }
 
     /// Make the lists of the pages in `pages` (bits by slot) from cascade 0's.
@@ -224,15 +235,45 @@ impl PageCull {
         let mut p = *self.wind.lock().unwrap();
         p.pages = pages;
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&p));
-        let resources = [&self.params, instances, visible, cmds, &self.models, views, &self.cmds, &self.visible];
+        let resources = [&self.params, instances, visible, cmds, &self.models, views, &self.cmds, &self.visible, &self.counts];
         let entries: Vec<_> = resources.iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect();
         let bg = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("prop page cull"), layout: &self.pipeline.get_bind_group_layout(0), entries: &entries });
         enc.clear_buffer(&self.cmds, 0, None);
-        let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("prop page cull"), timestamp_writes: None });
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &bg, &[]);
-        pass.dispatch_workgroups((p.meshes * 16).div_ceil(64), 1, 1);
-        self.made.store(true, Ordering::Relaxed);
+        enc.clear_buffer(&self.counts, 0, None);
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("prop page cull"), timestamp_writes: None });
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &bg, &[]);
+            pass.dispatch_workgroups((p.meshes * 16).div_ceil(64), 1, 1);
+        }
+        let mut s = self.status.lock().unwrap();
+        let Status { feedback, frame, last } = &mut *s;
+        feedback.collect(|f| *f, |f, words| {
+            if let Ok(words) = words[..16].try_into() {
+                *last = (f, words);
+            }
+        });
+        *frame += 1;
+        feedback.stamp(queue, *frame);
+        feedback.record(enc, *frame, &[(&self.counts, COUNT_BYTES, 0)], *frame);
+    }
+
+    /// The last read-back's counts: per page slot, instances kept and left out.
+    pub fn pages(&self) -> Vec<serde_json::Value> {
+        let words = self.status.lock().unwrap().last.1;
+        words.chunks(2).map(|p| serde_json::json!({"kept": p[0], "left_out": p[1]})).collect()
+    }
+}
+
+impl crate::Renderer {
+    /// The lab's status row.
+    pub fn posed_page_cull_status(&self) -> serde_json::Value {
+        let cull = self.props.get().and_then(|p| p.page_cull());
+        serde_json::json!({
+            "asked": asked(),
+            "active": on() && cull.is_some(),
+            "pages": cull.map(PageCull::pages),
+        })
     }
 }
 
