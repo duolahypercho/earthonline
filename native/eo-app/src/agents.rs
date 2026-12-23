@@ -2717,6 +2717,48 @@ impl TrafficModels {
     }
 }
 
+impl AgentRuntime {
+    /// (`--solid-traffic`) The trains and cyclists near the player as bodies a car can hit,
+    /// once a frame before the physics (`dt`: the frame, s).
+    pub fn sync_moving_solids(&mut self, solids: &mut eo_player::moving_solids::MovingSolids, cw: &mut eo_player::CollisionWorld, near: glam::DVec3, dt: f64) {
+        if !eo_player::moving_solids::solid_traffic() { return; }
+        // the time the trains are drawn at
+        let clock = if self.interp_on() { self.interp.clock() } else { None };
+        let time = self.rail_view_time.or(clock).unwrap_or(self.sim_time);
+        solids.sync_trains(cw, self.trains.iter().flat_map(|t| t.solid_boxes(near, time)));
+        let bike = self.lib.as_deref().and_then(|l| l.meta.bicycle.as_ref()).filter(|_| self.opts.on && !self.reset_traffic && self.last.is_some());
+        let (Some(bike), Some(sim)) = (bike, self.sim.as_mut()) else {
+            return solids.sync_cyclists(cw, dt as f32, []);
+        };
+        let half_base = f64::from(bike.anchors.front_axle[2] - bike.anchors.rear_axle[2]) * 0.5;
+        let frame = sim.latest();
+        let (ground, structures) = (&self.ground, self.structures.as_deref());
+        let rides = |kind: u16, flags: u16| kind == eo_sim::output::KIND_BICYCLE && flags & eo_sim::output::FLAG_PARKED == 0;
+        let reach = |x: f64, z: f64| (x - near.x).hypot(z - near.z) < eo_player::world::STEP_RADIUS_M;
+        // ids, places and heights as `sync_traffic_bodies` gives the motor vehicles theirs
+        let regional = frame.regions.iter().enumerate().flat_map(|(ri, r)| r.vehicles.iter().filter_map(move |a| {
+            let (x, z) = (r.origin[0] + a.pos[0] as f64, r.origin[1] + a.pos[2] as f64);
+            if !rides(a.kind, a.flags) || !reach(x, z) { return None; }
+            let (s, c) = (a.heading as f64).sin_cos();
+            let (y, pitch) = eo_agents::feed::car_ground_on_route(ground, structures, eo_sim::output::level_of_flags(a.flags), x, z, [s, c], half_base, a.vehicle_surface_y());
+            Some(eo_player::moving_solids::CyclistTarget {
+                id: ((ri as u64) << 32) | u64::from(a.id), datum: Vec3::new(x as f32, y as f32, z as f32), yaw: a.heading, pitch, speed: a.speed,
+            })
+        }));
+        let corridors = frame.corridor.iter().filter(|a| rides(a.kind, a.flags) && reach(a.pos[0].into(), a.pos[2].into())).map(|a| eo_player::moving_solids::CyclistTarget {
+            id: (1 << 63) | u64::from(a.id), datum: Vec3::from(a.pos), yaw: a.heading, pitch: a.pitch, speed: a.speed,
+        });
+        solids.sync_cyclists(cw, dt as f32, regional.chain(corridors));
+    }
+
+    /// (`--solid-traffic`) Draw the cyclists that left their route where their bodies are.
+    /// After `publish_physical_poses`, which starts the list anew.
+    pub fn publish_cyclists(&mut self, solids: &eo_player::moving_solids::MovingSolids, cw: &eo_player::CollisionWorld) {
+        if self.reset_traffic { return; }
+        self.physical_traffic.extend(solids.cyclist_poses(&cw.physics).map(|(id, p, r, v)| (id, (p, r, v))));
+    }
+}
+
 /// Shared one-shot slot carrying cooked vehicle footprints from `eo-agents-load`
 /// to any concurrent or subsequent `eo-agents-sim-build` thread without races.
 #[derive(Default)]

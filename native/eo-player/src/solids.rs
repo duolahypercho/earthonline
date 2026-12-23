@@ -104,6 +104,8 @@ pub struct TileSolids {
     /// The source of each box (its index in `BuildingSet::solids`), filled by
     /// `BuildingSet::solids_in`: the box's collider names it (`solid_user_data`).
     pub box_source: Vec<u8>,
+    /// (`--breakaway-props`) The props among the boxes that can give way.
+    pub breakables: Vec<crate::breakaway::Breakable>,
     /// Prism spans by building index (`BuildingSet::buildings`): (drawn floor, drawn top).
     pub spans: Vec<(u32, f64, f64)>,
     /// A late input was not ready: the tile is cooked again once it is.
@@ -115,6 +117,11 @@ pub struct TileSolids {
 impl TileSolids {
     pub fn append(&mut self, mut other: TileSolids) {
         self.triangles.append(&mut other.triangles);
+        let first = self.boxes.len() as u32;
+        self.breakables.extend(other.breakables.drain(..).map(|mut b| {
+            b.boxes = b.boxes.start + first..b.boxes.end + first;
+            b
+        }));
         self.boxes.append(&mut other.boxes);
         self.box_source.append(&mut other.box_source);
         self.spans.append(&mut other.spans);
@@ -403,6 +410,12 @@ pub fn solid_source(user_data: u128) -> Option<usize> {
 /// rest WORLD | `VERTICAL_FACE`. Boxes thinner than `MIN_HALF_M` on an axis
 /// are thickened to it (a sheet has no inside to resolve against).
 pub fn box_colliders(boxes: &[SolidBox], sources: &[u8], centre: [f64; 2], friction: f32) -> Vec<Collider> {
+    placed_box_colliders(boxes, sources, centre, friction).0
+}
+
+/// `box_colliders`, and where each box went: its collider in the list and its part there.
+pub(crate) fn placed_box_colliders(boxes: &[SolidBox], sources: &[u8], centre: [f64; 2], friction: f32) -> (Vec<Collider>, Vec<Option<(u32, u32)>>) {
+    let mut placed = vec![None; boxes.len()];
     let centre = centre.map(|c| f64::from(c as f32));
     let source = |i: usize| sources.get(i).copied();
     let mut keys: Vec<Option<u8>> = (0..boxes.len()).map(source).collect();
@@ -414,7 +427,9 @@ pub fn box_colliders(boxes: &[SolidBox], sources: &[u8], centre: [f64; 2], frict
             .iter()
             .enumerate()
             .filter(|(i, b)| source(*i) == src && b.support == support && b.half.iter().all(|h| h.is_finite() && *h > 0.0))
-            .map(|(_, b)| {
+            .enumerate()
+            .map(|(part, (i, b))| {
+                placed[i] = Some((out.len() as u32, part as u32));
                 let pose = Pose::from_parts(
                     Vector::new((b.center[0] - centre[0]) as f32, b.center[1] as f32, (b.center[2] - centre[1]) as f32),
                     Rotation::from_rotation_y(b.yaw as f32),
@@ -436,7 +451,7 @@ pub fn box_colliders(boxes: &[SolidBox], sources: &[u8], centre: [f64; 2], frict
                 .build(),
         );
     }
-    out
+    (out, placed)
 }
 
 /// Solids are kept up to this height over the ground they stand on: a

@@ -13,6 +13,7 @@
 //! peak limiter at -0.9 dBFS.
 
 use crate::bank::{Bank, ClipId};
+use crate::crash::{self, Blow};
 use crate::spatial::{self, Falloff, Listener};
 use crate::stream::{self, Chunk, Request, SlotEnds};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -63,6 +64,10 @@ pub enum Source {
     /// dry aggregate contact grain, front/rear axle seam micro-thumps, ground-reflection comb
     /// sweep, and bubbly wet-road spray when `lowpass_hz` opens past dry asphalt (> 2.6 kHz).
     Noise { seed: u32 },
+    /// (`--crash-sound`) A car's crash, once, from its blow (crash.rs).
+    Crash(Blow),
+    /// (`--crash-sound`) A body scraping along until stopped; `pitch` follows its speed.
+    Scrape { seed: u32 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -246,6 +251,8 @@ pub struct Mixer {
     pub stats: Arc<Stats>,
     ems: Vec<Em>,
     comb_bufs: Vec<[f32; COMB_LEN]>,
+    /// The crash and scrape voices (an emitter of one holds its index in `lo`).
+    crashes: Vec<crash::Voice>,
     map: Vec<u16>,
     listener: Listener,
     bus_t: [f32; BUSES],
@@ -268,7 +275,7 @@ pub struct Mixer {
 }
 
 #[inline]
-fn xorshift_f32(s: &mut u32) -> f32 {
+pub(crate) fn xorshift_f32(s: &mut u32) -> f32 {
     let mut x = *s;
     x ^= x << 13;
     x ^= x >> 17;
@@ -278,7 +285,7 @@ fn xorshift_f32(s: &mut u32) -> f32 {
 }
 
 #[inline]
-fn svf_coeffs(fc: f32, q: f32, rate: f32) -> (f32, f32, f32, f32) {
+pub(crate) fn svf_coeffs(fc: f32, q: f32, rate: f32) -> (f32, f32, f32, f32) {
     let f = fc.clamp(30.0, rate * 0.4);
     let g = (std::f32::consts::PI * f / rate).tan();
     let k = 1.0 / q;
@@ -359,6 +366,7 @@ impl Mixer {
             stats,
             ems: vec![empty; MAX_EMITTERS],
             comb_bufs: vec![[0.0; COMB_LEN]; MAX_EMITTERS],
+            crashes: vec![Default::default(); crash::VOICES],
             map: vec![NO_SLOT; MAP],
             listener: Listener::default(),
             bus_t: [1.0; BUSES],
@@ -409,6 +417,9 @@ impl Mixer {
             self.stream_owner[s] = 0;
             self.stream_gen[s] = self.stream_gen[s].wrapping_add(1);
             let _ = self.streams[s].req.push(Request { generation: self.stream_gen[s], clip: stream::STOP_CLIP, start: 0, end: 0 });
+        }
+        if let Source::Crash(_) | Source::Scrape { .. } = self.ems[k].p.source {
+            self.crashes[self.ems[k].lo as usize].owner = 0;
         }
         self.ems[k].id = 0;
         self.ems[k].stream = NO_SLOT;
@@ -516,6 +527,20 @@ impl Mixer {
                 e.rng = s;
                 e.tire = TireState::seeded(s);
                 self.comb_bufs[k] = [0.0; COMB_LEN];
+            }
+            Source::Crash(_) | Source::Scrape { .. } => {
+                let Some(v) = self.crashes.iter().position(|v| v.owner == 0) else {
+                    self.stats.refused_plays.fetch_add(1, Ordering::Relaxed);
+                    return;
+                };
+                self.crashes[v] = match p.source {
+                    Source::Crash(blow) => crash::Voice::crash(id, blow, self.rate),
+                    Source::Scrape { seed } => crash::Voice::scrape(id, seed, self.rate),
+                    _ => unreachable!(),
+                };
+                e.lo = v as u32;
+                e.clip_rate = 1.0;
+                e.rate = p.pitch;
             }
         }
         self.ems[k] = e;
@@ -713,7 +738,7 @@ impl Mixer {
             let e = self.ems[i];
             let bank_gain = match e.p.source {
                 Source::Clip { clip, .. } => bank.clip(clip).map(|c| c.gain).unwrap_or(1.0),
-                Source::Noise { .. } => 1.0,
+                Source::Noise { .. } | Source::Crash(_) | Source::Scrape { .. } => 1.0,
             };
             let (l, r, rate, cut, dist) = self.terms(&self.ems[i], bank_gain);
             self.ems[i].est = (l * l + r * r).sqrt() * e.fade.max(0.05);
@@ -740,7 +765,7 @@ impl Mixer {
                         continue;
                     }
                 },
-                Source::Noise { .. } => None,
+                Source::Noise { .. } | Source::Crash(_) | Source::Scrape { .. } => None,
             };
             let [tl, tr, trate, cut, dist] = e.t;
             // Voice fade toward chosen / not chosen.
@@ -920,6 +945,18 @@ impl Mixer {
                         e.rng = s;
                         e.tire = t;
                     }
+                    (Source::Crash(_) | Source::Scrape { .. }, _) => {
+                        let mut buf = [0.0f32; STEP];
+                        ended = !self.crashes[e.lo as usize].render(&mut buf[..n], self.rate, trate);
+                        for (j, &x) in buf[..n].iter().enumerate() {
+                            z1 += a * (x - z1);
+                            acc[2 * j] += z1 * gl;
+                            acc[2 * j + 1] += z1 * gr;
+                            gl += dgl;
+                            gr += dgr;
+                            a += da;
+                        }
+                    }
                     (Source::Clip { .. }, Some(d)) => {
                         let (lo, hi) = (e.lo as i64, e.hi as i64);
                         let mut p = e.head;
@@ -1021,6 +1058,7 @@ impl Mixer {
                         self.comb_bufs[i] = [0.0; COMB_LEN];
                         e.started = false;
                     }
+                    Source::Crash(_) | Source::Scrape { .. } => ended = !self.crashes[e.lo as usize].skip(n as u32),
                     Source::Clip { .. } => {
                         if e.stream != NO_SLOT {
                             // Keep the stream in step (its data is dropped).
@@ -1134,6 +1172,7 @@ impl Mixer {
 pub fn mixer_bytes(cmd_ring: usize) -> usize {
     MAX_EMITTERS * (std::mem::size_of::<Em>() + std::mem::size_of::<[f32; COMB_LEN]>())
         + stream::MAX_STREAMS * (WIN + stream::CHUNK) * 4
+        + crash::VOICES * std::mem::size_of::<crash::Voice>()
         + cmd_ring * std::mem::size_of::<Cmd>()
         + MAP * 2
 }

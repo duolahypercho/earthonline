@@ -37,6 +37,13 @@ pub(crate) fn riders_enabled() -> bool {
     enabled() && *ON.get_or_init(|| switch("rail-riders"))
 }
 
+/// Half the width and the whole height over the rail of a car's drawn body, m, by `Line::tier`:
+/// the meshes' bounds in public/assets/trains/trains.provenance.json (BART, Muni, Caltrain).
+const BODY: [[f32; 2]; 3] = [[1.625, 3.918], [1.38, 4.298], [1.5255, 5.598]];
+/// A train this far over or under the player, m, is no body: a bore under the street, a deck
+/// over it. Estimate, more than a car can fall in the frames it takes to get one.
+const LEVEL_M: f64 = 10.;
+
 const TILE: f64 = 96.;
 type Cell = (i32, i32);
 fn cell(x: f64, z: f64) -> Cell {
@@ -895,6 +902,40 @@ impl Network {
         }
     }
 
+    /// (`--solid-traffic`) The cars within a step's reach of `focus` as boxes, each on the
+    /// chord it is drawn on at `time` and moving along it.
+    pub fn solid_boxes(&self, focus: DVec3, time: f64) -> impl Iterator<Item = eo_player::moving_solids::TrainBox> + '_ {
+        const REACH: f64 = eo_player::world::STEP_RADIUS_M;
+        self.lines.iter().enumerate().flat_map(move |(route, line)| {
+            let half_train = line.cars.iter().sum::<f64>() * 0.5;
+            let near = move |x: f64, z: f64, reach: f64| (x - focus.x).hypot(z - focus.z) < reach;
+            line.service.trips(time)
+                .filter(move |(_, s)| {
+                    let [x, z] = line.path.xz_at(s.distance);
+                    near(x, z, REACH + half_train)
+                })
+                .flat_map(move |(trip, s)| {
+                    (0..line.cars.len()).filter_map(move |i| {
+                        let car = line.car(s, i);
+                        let rail = Vec3::from(car.pos);
+                        if !near(rail.x.into(), rail.z.into(), REACH) || (f64::from(rail.y) - focus.y).abs() > LEVEL_M {
+                            return None;
+                        }
+                        let rotation = Quat::from_array(car.rot);
+                        let [half_width, height] = BODY[line.tier()];
+                        Some(eo_player::moving_solids::TrainBox {
+                            id: (route as u64) << 48 | (trip as u64 & 0xff_ffff_ffff) << 8 | i as u64,
+                            centre: rail + rotation * Vec3::Y * (height * 0.5),
+                            rotation,
+                            half: Vec3::new(half_width, height * 0.5, line.cars[i] as f32 * 0.5),
+                            // the rear cab is drawn turned about (`car`)
+                            velocity: rotation * Vec3::Z * (car.steer * car.speed),
+                        })
+                    })
+                })
+        })
+    }
+
     /// Use the ride camera's departure and the same truck chord as the
     /// rendered car, including the reversed cab at the rear. A clip cannot
     /// switch to the next departure as its train reaches the terminal.
@@ -985,6 +1026,54 @@ impl Network {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// (`--solid-traffic`) The boxes a car hits are where the cars are drawn, and move as they do.
+    #[test]
+    fn solid_boxes_follow_the_drawn_cars() {
+        let mut lib = Library::default();
+        let root = eo_data::DataPaths::discover().unwrap().repo_root;
+        let models = rail::install(&mut lib, &root, None, true).unwrap();
+        let b = eo_landmarks::subway_deck::build_on_terrain(
+            eo_landmarks::subway::station("Embarcadero").unwrap(),
+            eo_landmarks::subway::dimensions().unwrap(),
+            &|_, _| 0.,
+        )
+        .unwrap();
+        let rail = Network::from_routes(&mut lib, Ground::Flat, models, routes().unwrap(), &Datum::from_deck(&b), None, false).unwrap();
+        let (mut seen, mut moving) = ([0; 3], 0);
+        for line in rail.lines.iter() {
+            for time in [30., 95., 400.] {
+                let Some((_, s)) = line.service.trips(time).next() else { continue };
+                let car = line.car(s, 0);
+                let focus = Vec3::from(car.pos).as_dvec3();
+                let boxes: Vec<_> = rail.solid_boxes(focus, time).collect();
+                let lead = boxes.iter().find(|b| (b.centre - Vec3::from(car.pos)).length() < 3.).expect("the car at the focus");
+                let up = lead.rotation * Vec3::Y;
+                assert!((lead.centre - up * lead.half.y - Vec3::from(car.pos)).length() < 1e-3);
+                assert_eq!(lead.half.z * 2., line.cars[0] as f32);
+                assert!(boxes.iter().all(|b| (b.centre.as_dvec3() - focus).with_y(0.).length() < eo_player::world::STEP_RADIUS_M + 1.));
+                let mut ids: Vec<_> = boxes.iter().map(|b| b.id).collect();
+                ids.sort_unstable();
+                ids.dedup();
+                assert_eq!(ids.len(), boxes.len());
+                // a tenth of a second on, each is where its velocity says
+                for next in rail.solid_boxes(focus, time + 0.1) {
+                    let Some(b) = boxes.iter().find(|b| b.id == next.id) else { continue };
+                    let gap = (b.centre + b.velocity * 0.1 - next.centre).length();
+                    assert!(gap < 0.15, "{} {time}: {gap} m off at {} m/s", line.r.line, b.velocity.length());
+                    moving += usize::from(b.velocity.length() > 1.);
+                }
+                seen[line.tier()] += boxes.len();
+            }
+        }
+        let t = Instant::now();
+        let mut n = 0;
+        for k in 0..1000 {
+            n += rail.solid_boxes(DVec3::new(50000., 0., 50000.), k as f64).count();
+        }
+        println!("boxes by kind {seen:?}, {moving} moving; {:.2} us a frame with no train near", t.elapsed().as_secs_f64() * 1e3);
+        assert!(n == 0 && moving > 10 && seen.iter().all(|&n| n > 0));
+    }
 
     #[test]
     fn train_feed_follows_both_platforms_and_streams_between_stations() {

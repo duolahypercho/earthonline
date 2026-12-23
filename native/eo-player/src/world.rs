@@ -577,6 +577,8 @@ pub struct BuiltTile {
     /// A late solid source was not ready when it was cooked: cooked again and
     /// swapped in once it is (`CollisionWorld::pump`).
     pub incomplete: bool,
+    /// (`--breakaway-props`) the props among its boxes that can give way (breakaway.rs).
+    pub breakables: Arc<crate::breakaway::Cooked>,
 }
 
 fn v3(p: [f64; 3]) -> Vector {
@@ -946,7 +948,9 @@ pub fn cook_tile(key: TileKey, ground: &dyn GroundProvider, buildings: &Building
             c.user_data = crate::solids::solid_user_data(None);
         }
     }
-    colliders.extend(crate::solids::box_colliders(&solids.boxes, &solids.box_source, [cx, cz], tuning::world::BUILDING_FRICTION));
+    let (boxes, placed) = crate::solids::placed_box_colliders(&solids.boxes, &solids.box_source, [cx, cz], tuning::world::BUILDING_FRICTION);
+    let breakables = crate::breakaway::cook(&solids, &placed, colliders.len());
+    colliders.extend(boxes);
     BuiltTile {
         key,
         colliders,
@@ -959,6 +963,7 @@ pub fn cook_tile(key: TileKey, ground: &dyn GroundProvider, buildings: &Building
         solid_triangles: solids.triangles.len(),
         solid_source_ms: solids.source_ms.clone(),
         incomplete: solids.incomplete,
+        breakables,
     }
 }
 
@@ -1153,6 +1158,9 @@ pub struct CollisionWorld {
     /// (`--car-damage`; off in every world until its owner turns it on) the cars' crash
     /// record: what each step's car-to-car contacts cost (damage.rs).
     pub damage: crate::damage::CarDamage,
+    /// (`--breakaway-props`; off in every world until its owner turns it on) the props a car
+    /// can knock loose, and those that are (breakaway.rs).
+    pub breakaway: crate::breakaway::Breakaway,
 }
 
 /// A freestanding box whose pose can change without recooking its city tile.
@@ -1291,13 +1299,13 @@ impl CollisionWorld {
             })
             .expect("spawn tile graveyard");
         let multi_level = ground.multi_level();
-        Self { walking_bodies: Default::default(), dog_bodies: Default::default(), contact_traffic: Default::default(), physics, ground, buildings, cooker: Some(cooker), feed: None, resident: HashMap::new(), requested: HashSet::new(), pending: vec![], stats: StreamStats::default(), insert_per_pump: 1, lockstep: false, step_wait_ms_max: 0.0, step_waits: 0, graveyard: Some(graveyard), multi_level, harbour: None, water_motion: None, open: HashMap::new(), open_ground: Vec::new(), refreshing: HashSet::new(), refreshed: Vec::new(), damage: Default::default() }
+        Self { walking_bodies: Default::default(), dog_bodies: Default::default(), contact_traffic: Default::default(), physics, ground, buildings, cooker: Some(cooker), feed: None, resident: HashMap::new(), requested: HashSet::new(), pending: vec![], stats: StreamStats::default(), insert_per_pump: 1, lockstep: false, step_wait_ms_max: 0.0, step_waits: 0, graveyard: Some(graveyard), multi_level, harbour: None, water_motion: None, open: HashMap::new(), open_ground: Vec::new(), refreshing: HashSet::new(), refreshed: Vec::new(), damage: Default::default(), breakaway: Default::default() }
     }
 
     /// a world whose tiles come from a shared feed (no threads of its own).
     pub fn fed(ground: Arc<dyn GroundProvider>, buildings: Arc<BuildingSet>, feed: Arc<dyn TileFeed>) -> Self {
         let multi_level = ground.multi_level();
-        Self { walking_bodies: Default::default(), dog_bodies: Default::default(), contact_traffic: Default::default(), physics: new_physics(&buildings.decks), ground, buildings, cooker: None, feed: Some(feed), resident: HashMap::new(), requested: HashSet::new(), pending: vec![], stats: StreamStats::default(), insert_per_pump: 1, lockstep: false, step_wait_ms_max: 0.0, step_waits: 0, graveyard: None, multi_level, harbour: None, water_motion: None, open: HashMap::new(), open_ground: Vec::new(), refreshing: HashSet::new(), refreshed: Vec::new(), damage: Default::default() }
+        Self { walking_bodies: Default::default(), dog_bodies: Default::default(), contact_traffic: Default::default(), physics: new_physics(&buildings.decks), ground, buildings, cooker: None, feed: Some(feed), resident: HashMap::new(), requested: HashSet::new(), pending: vec![], stats: StreamStats::default(), insert_per_pump: 1, lockstep: false, step_wait_ms_max: 0.0, step_waits: 0, graveyard: None, multi_level, harbour: None, water_motion: None, open: HashMap::new(), open_ground: Vec::new(), refreshing: HashSet::new(), refreshed: Vec::new(), damage: Default::default(), breakaway: Default::default() }
     }
 
     /// (x, z, y) is where a deck runs under the ground (a subway station: `Decks::underground`).
@@ -1333,8 +1341,14 @@ impl CollisionWorld {
         if let Some(h) = self.harbour.as_mut() {
             h.apply_in_water(&mut self.physics, crate::tuning::FIXED_STEP_S, self.water_motion.as_ref().filter(|w| w.rigid), Some(self.ground.as_ref()));
         }
+        if !self.breakaway.is_idle() {
+            let mut props = std::mem::take(&mut self.breakaway);
+            props.before_step(self);
+            self.breakaway = props;
+        }
         if !self.damage.measuring() {
             self.physics.step();
+            self.breakaway.after_step(&mut self.physics);
             return;
         }
         // (`--car-damage`) the cars' state before the step, their contacts' cost after it.
@@ -1344,6 +1358,7 @@ impl CollisionWorld {
         self.damage.before_step(&self.physics);
         self.physics.step();
         self.damage.after_step(&self.physics);
+        self.breakaway.after_step(&mut self.physics);
     }
 
     /// Float the boats of `fleet` near the streaming centre on `sea`, the sea's clock at `time` (s).
@@ -1380,6 +1395,7 @@ impl CollisionWorld {
     /// requests and collects here, with one level or several: its tiles go
     /// in and out in `ensure_step_tiles`, on the body's step path.
     pub fn pump(&mut self, center: DVec3) -> f64 {
+        self.breakaway.stream(&mut self.physics, center);
         if self.multi_level {
             return self.pump_canonical(center);
         }
@@ -1605,6 +1621,7 @@ impl CollisionWorld {
     fn remove_tile(&mut self, k: TileKey) {
         let tr = Instant::now();
         if let Some(r) = self.resident.remove(&k) {
+            self.breakaway.tile_out(k);
             let mut gone = Vec::with_capacity(r.colliders.len());
             for h in r.colliders {
                 if let Some(c) = self.physics.remove_collider(h) {
@@ -1727,6 +1744,10 @@ impl CollisionWorld {
             if self.open.contains_key(id) {
                 self.physics.colliders[*h].set_enabled(false);
             }
+        }
+        // (`--breakaway-props`) never where another world must hold the same colliders
+        if self.breakaway.is_on() && !self.lockstep && self.feed.is_none() {
+            self.breakaway.tile_in(&mut self.physics, b.key, &b.breakables, &handles);
         }
         self.stats.tiles_inserted += 1;
         self.stats.triangles_resident += b.triangles;
