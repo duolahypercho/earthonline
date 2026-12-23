@@ -1,12 +1,12 @@
-//! CPU-only survey of the stucco rows' walk-in geometry, for sizing one shared interior:
-//! one JSON line per stucco-row record, from the game's own kit plan and `kit_entry`, with
-//! the play look's geometry switches. Draws nothing, needs no GPU.
+//! CPU-only survey of buildings' walk-in geometry, for sizing an interior that many share:
+//! one JSON line per building, from the game's own kit plan and `kit_entry`, with the play
+//! look's geometry switches. Draws nothing, needs no GPU.
 //!
-//! cargo run --release -p eo-render --example stucco_fit_probe -- \
-//!     [--at LAT,LON] [--half M] [--all] [--out FILE] [--threads N] [--variety] [--no-relief]
+//! cargo run --release -p eo-render --example house_fit_probe -- \
+//!     (--at LAT,LON [--half M] | --all) [--archetype NAME] [--out FILE] [--threads N] [--variety] [--no-relief]
 //!
-//! Without `--at`/`--all`: the middle of 37th Avenue's block (Outer Sunset, Noriega to
-//! Ortega), 120 m each way. Door basis: s along the entry wall, w out of it (the house lies
+//! `--at` takes the buildings within `--half` (120 m) each way; `--archetype` only that kind
+//! of building (`stucco-row`). Door basis: s along the entry wall, w out of it (the house lies
 //! at w < 0), y in world metres. `inner_box` and `storey_floors` are copies of the
 //! crate-private functions in `enterable_plans.rs` and `enterable.rs`.
 #![recursion_limit = "256"]
@@ -375,10 +375,12 @@ fn main() {
     let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).map(String::as_str);
     let has = |flag: &str| args.iter().any(|a| a == flag);
     let all = has("--all");
-    let (lat, lon) = value("--at").map_or((37.752461, -122.495712), |s| {
+    let kind = value("--archetype");
+    let at: Option<(f64, f64)> = value("--at").map(|s| {
         let (a, b) = s.split_once(',').expect("--at LAT,LON");
         (a.trim().parse().expect("latitude"), b.trim().parse().expect("longitude"))
     });
+    assert!(all || at.is_some(), "--at LAT,LON or --all");
     let half: f64 = value("--half").map_or(120.0, |s| s.parse().expect("--half metres"));
     let threads: usize = value("--threads").map_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()).min(6), |s| s.parse().expect("--threads N"));
 
@@ -406,17 +408,19 @@ fn main() {
     let rings: Vec<Vec<[f64; 2]>> = city.buildings.iter().map(|b| b.ring.iter().map(|p| [p[0] as f64, p[1] as f64]).collect()).collect();
     let sw = Arc::new(StreetWorld::build(o, eo_street::StreetCity::load().unwrap(), eo_street::Terrain { grid: Arc::new(elev), carpet_lift: lift }, eo_street::BuildingIndex::new(rings)));
     let pf = eo_data::roof_colours::PlanFrame::from_meta(&city.meta);
-    let (x, z) = pf.to_plan(lon, lat);
-    let [x, z] = eo_data::groundscale::plan([x, z]);
+    let [x, z] = at.map_or([0.0; 2], |(lat, lon)| {
+        let (x, z) = pf.to_plan(lon, lat);
+        eo_data::groundscale::plan([x, z])
+    });
 
     let picked: Vec<usize> = (0..kc.records.len())
         .filter(|&b| {
             let r = &kc.records[b];
             (all || (!r.polygon.is_empty() && r.polygon.iter().all(|p| (p.x - x).abs() < half && (p.z - z).abs() < half)))
-                && eo_kit::pipeline::classify_loaded(r).is_some_and(|c| c.archetype == "stucco-row")
+                && eo_kit::pipeline::classify_loaded(r).is_some_and(|c| kind.is_none_or(|k| c.archetype == k))
         })
         .collect();
-    eprintln!("{} stucco-row records, {threads} threads", picked.len());
+    eprintln!("{} buildings, {threads} threads", picked.len());
 
     let mut out: Box<dyn Write> = match value("--out") {
         Some(p) => Box::new(std::io::BufWriter::new(std::fs::File::create(p).expect("--out file"))),
