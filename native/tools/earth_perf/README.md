@@ -347,6 +347,11 @@ it came from. At an object with no value of its own it cannot tell the object's 
 material, and says so. `{"settings.save":{"worktree":"/absolute/path","file":"tmp/name.json"}}`
 writes every scoped edit as one file, and `--settings-layer <file>` starts a game with it.
 
+Window glass is a shared material, one record a kind: `material.glass/home`, `shop`, `market`,
+`office`, `office_tinted` and `office_mirror`, with `tv_a`, `tv_b`, `reflect_a`, `reflect_b`,
+`dirt` and `tint`. An edit shows in the next frame on every window of that kind, with
+`--real-windows`. It cannot be set for one building or place yet.
+
 A car's own paint is such a setting: `at.asset/vehicle/<body>` with `car/body.color`
 (`"#205087"`) and `car/body.finish` (metallic, gloss, pearl or satin) paints every car of
 that body, driven, parked or in traffic; `at.world` every car that is not in a livery

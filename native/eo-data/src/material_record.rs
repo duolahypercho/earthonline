@@ -724,14 +724,14 @@ mod tests {
         assert!(e.contains("a.params.g: not a list of 1 to 2 numbers"), "{e}");
     }
 
-    /// The table that ships, and the six glasses' numbers as glass-types.json had them.
+    /// The table that ships, and the six window glasses' numbers as the windows were made with.
     #[test]
     fn material_record_shared_table_loads_with_the_window_glasses() {
         let set = shared().unwrap();
         for (id, a, b, dirt, tint) in [
             ("glass/home", [0.89, 0.08], [0.78, 0.14], 1.0, [1.0, 1.0, 1.0]),
             ("glass/shop", [0.91, 0.08], [0.78, 0.14], 0.5, [1.0, 1.0, 1.0]),
-            ("glass/market", [0.91, 0.08], [0.91, 0.08], 0.5, [1.0, 1.0, 1.0]),
+            ("glass/market", [0.98, 0.01], [0.92, 0.02], 0.5, [1.0, 1.0, 1.0]),
             ("glass/office", [0.63, 0.15], [0.47, 0.32], 1.0, [0.97, 1.0, 1.0]),
             ("glass/office_tinted", [0.40, 0.07], [0.30, 0.07], 1.0, [1.0, 1.0, 1.0]),
             ("glass/office_mirror", [0.46, 0.36], [0.25, 0.36], 1.0, [1.0, 1.0, 1.0]),

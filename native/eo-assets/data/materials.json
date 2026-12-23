@@ -29,8 +29,8 @@
         "reflect_a": {"value": 0.08, "bounds": [0, 1], "source": "one 6 mm clear pane: Viracon 1/4 in clear, Tv 0.89; Fresnel for n 1.52"},
         "tv_b": {"value": 0.78, "bounds": [0, 1], "source": "clear double pane: Viracon 1 in insulating clear"},
         "reflect_b": {"value": 0.14, "bounds": [0, 1], "source": "clear double pane: Viracon 1 in insulating clear"},
-        "dirt": {"value": 1.0, "source": "estimate: the measured city film (rooms.rs RW_FILM) as it is; glass-types.json gave no source"},
-        "tint": {"value": [1.0, 1.0, 1.0], "bounds": [0, 1], "source": "estimate: taken as neutral; glass-types.json gave no source"}
+        "dirt": {"value": 1.0, "bounds": [0, 4], "source": "estimate: the measured city film (rooms.rs RW_FILM) used as it is"},
+        "tint": {"value": [1.0, 1.0, 1.0], "bounds": [0, 1], "source": "estimate: no tint assumed"}
       }
     },
     {
@@ -42,20 +42,20 @@
         "reflect_a": {"value": 0.08, "bounds": [0, 1], "source": "10 mm low-iron pane: Pilkington Optiwhite data sheet"},
         "tv_b": {"value": 0.78, "bounds": [0, 1], "source": "clear double pane: Viracon 1 in insulating clear"},
         "reflect_b": {"value": 0.14, "bounds": [0, 1], "source": "clear double pane: Viracon 1 in insulating clear"},
-        "dirt": {"value": 0.5, "source": "estimate: shop fronts are washed more often than upper windows"},
-        "tint": {"value": [1.0, 1.0, 1.0], "bounds": [0, 1], "source": "estimate: taken as neutral; glass-types.json gave no source"}
+        "dirt": {"value": 0.5, "bounds": [0, 4], "source": "estimate: shop fronts are washed more often than upper windows"},
+        "tint": {"value": [1.0, 1.0, 1.0], "bounds": [0, 1], "source": "estimate: no tint assumed"}
       }
     },
     {
       "id": "glass/market",
       "master": "glass",
       "params": {
-        "tv_a": {"value": 0.91, "bounds": [0, 1], "source": "10 mm low-iron pane: Pilkington Optiwhite data sheet"},
-        "reflect_a": {"value": 0.08, "bounds": [0, 1], "source": "10 mm low-iron pane: Pilkington Optiwhite data sheet"},
-        "tv_b": {"value": 0.91, "bounds": [0, 1], "source": "the same pane"},
-        "reflect_b": {"value": 0.08, "bounds": [0, 1], "source": "the same pane"},
-        "dirt": {"value": 0.5, "source": "estimate: the shop front's value; glass-types.json gave no source"},
-        "tint": {"value": [1.0, 1.0, 1.0], "bounds": [0, 1], "source": "estimate: taken as neutral; glass-types.json gave no source"}
+        "tv_a": {"value": 0.98, "bounds": [0, 1], "source": "anti-reflective shop glass: SCHOTT AMIRAN"},
+        "reflect_a": {"value": 0.01, "bounds": [0, 1], "source": "anti-reflective shop glass: SCHOTT AMIRAN"},
+        "tv_b": {"value": 0.92, "bounds": [0, 1], "source": "reflect: Pilkington OptiView, under 2 % (cooler doors: Groglass anti-reflective low-e, under 1 %); tv: Groglass, over 92 %"},
+        "reflect_b": {"value": 0.02, "bounds": [0, 1], "source": "reflect: Pilkington OptiView, under 2 % (cooler doors: Groglass anti-reflective low-e, under 1 %); tv: Groglass, over 92 %"},
+        "dirt": {"value": 0.5, "bounds": [0, 4], "source": "estimate: the shop front's value"},
+        "tint": {"value": [1.0, 1.0, 1.0], "bounds": [0, 1], "source": "estimate: no tint assumed"}
       }
     },
     {
@@ -67,8 +67,8 @@
         "reflect_a": {"value": 0.15, "bounds": [0, 1], "source": "Viracon VE1-2M (triple unit)"},
         "tv_b": {"value": 0.47, "bounds": [0, 1], "source": "Viracon VRE1-54, 1 in insulating"},
         "reflect_b": {"value": 0.32, "bounds": [0, 1], "source": "Viracon VRE1-54, 1 in insulating"},
-        "dirt": {"value": 1.0, "source": "estimate: the measured city film (rooms.rs RW_FILM) as it is; glass-types.json gave no source"},
-        "tint": {"value": [0.97, 1.0, 1.0], "bounds": [0, 1], "source": "estimate: glass-types.json calls it one and gives no reason"}
+        "dirt": {"value": 1.0, "bounds": [0, 4], "source": "estimate: the measured city film (rooms.rs RW_FILM) used as it is"},
+        "tint": {"value": [0.97, 1.0, 1.0], "bounds": [0, 1], "source": "estimate: a slight green, no source found"}
       }
     },
     {
@@ -79,8 +79,8 @@
         "reflect_a": {"value": 0.07, "bounds": [0, 1], "source": "Solargray over clear, Tv from Vitro; reflectance worked out from the two panes"},
         "tv_b": {"value": 0.30, "bounds": [0, 1], "source": "estimate: dark tint with a solar film"},
         "reflect_b": {"value": 0.07, "bounds": [0, 1], "source": "estimate: dark tint with a solar film"},
-        "dirt": {"value": 1.0, "source": "estimate: the measured city film (rooms.rs RW_FILM) as it is; glass-types.json gave no source"},
-        "tint": {"value": [1.0, 1.0, 1.0], "bounds": [0, 1], "source": "estimate: taken as neutral; glass-types.json gave no source"}
+        "dirt": {"value": 1.0, "bounds": [0, 4], "source": "estimate: the measured city film (rooms.rs RW_FILM) used as it is"},
+        "tint": {"value": [1.0, 1.0, 1.0], "bounds": [0, 1], "source": "estimate: no tint assumed"}
       }
     },
     {
@@ -91,8 +91,8 @@
         "reflect_a": {"value": 0.36, "bounds": [0, 1], "source": "Viracon VRE31-46, 1 in insulating"},
         "tv_b": {"value": 0.25, "bounds": [0, 1], "source": "estimate: 1970s-80s silver coating, Tv as rooms.rs pane_transmittance"},
         "reflect_b": {"value": 0.36, "bounds": [0, 1], "source": "estimate: 1970s-80s silver coating, Tv as rooms.rs pane_transmittance"},
-        "dirt": {"value": 1.0, "source": "estimate: the measured city film (rooms.rs RW_FILM) as it is; glass-types.json gave no source"},
-        "tint": {"value": [1.0, 1.0, 1.0], "bounds": [0, 1], "source": "estimate: taken as neutral; glass-types.json gave no source"}
+        "dirt": {"value": 1.0, "bounds": [0, 4], "source": "estimate: the measured city film (rooms.rs RW_FILM) used as it is"},
+        "tint": {"value": [1.0, 1.0, 1.0], "bounds": [0, 1], "source": "estimate: no tint assumed"}
       }
     },
     {
