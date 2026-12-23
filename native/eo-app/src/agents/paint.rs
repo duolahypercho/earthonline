@@ -114,6 +114,13 @@ impl PaintEditor {
             .map(|p| p.choice)
             .or_else(|| self.saved.get(i).copied().flatten())
     }
+    /// Paint car `i` for this run, with nothing written to the garage.
+    pub(crate) fn put(&mut self, i: usize, choice: PaintChoice) {
+        if self.saved.len() <= i {
+            self.saved.resize(i + 1, None);
+        }
+        self.saved[i] = Some(choice);
+    }
     fn begin(&mut self, i: usize, original: PaintChoice) {
         self.save_error = false;
         self.preview = Some(Preview {

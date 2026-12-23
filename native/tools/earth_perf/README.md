@@ -310,10 +310,17 @@ materials; the table is `native/eo-player/data/vehicles.json`. While driving,
 `earth_status` `player.driving` has the engine speed, the gear and each wheel's
 load and slip.
 
-Not reached by an edit: a car's body colour and coat type (each car's own; set
-`object.<id>.color`), the traced scene's copy of the vehicles' colour and
-roughness, and a garage car's profile until its paint is next chosen. Restart
-the game for those.
+A car's own paint is `paint.<body>`: every car of that body, driven, parked or in
+traffic, takes `{"color":"#205087","finish":"metallic"}`, either or both, and the
+other stays each car's own. `paint.all` does it to every car that is not in a
+livery (buses, taxis, police), and a body's own edit wins over it. The finishes
+are metallic, gloss, pearl and satin; `earth_features.paint` lists the bodies.
+One placed car takes `finish` beside `color` in its `object.<id>`. Null gives the
+cars their own paint back. The edit is on the drawn car, so its reflections
+follow and nothing is compiled. It lasts for the session.
+
+Not reached by an edit: the traced scene's copy of the vehicles' roughness, and a
+car painted in the garage, which keeps its paint. Restart the game for those.
 
 Inspect `earth_features.rendering` before a visual capture. It includes the
 configured renderer booleans, their live or launch controls, the selected
@@ -352,7 +359,8 @@ off / Toggle all).
 
 To place a model, set `object.my_id` to an object with the exact `asset`
 key and a `position` array in metres. Start with `placement_m` from status.
-Optional fields are `yaw` in degrees, `scale`, `hidden` and six-digit `color` in RGB.
+Optional fields are `yaw` in degrees, `scale`, `hidden` and six-digit `color` in RGB,
+and a vehicle's `finish`.
 People accept `clip` and a frozen `phase` from 0 to 1. Clear the phase
 to resume animation. Use `light.my_id` for point lights with a position,
 `candela`, `kelvin` and `range` in metres. The night gather shares space

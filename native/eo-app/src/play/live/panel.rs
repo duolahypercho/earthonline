@@ -32,6 +32,7 @@ pub(super) const PAGES: &[(&str, &[&str])] = &[
             "Yaw",
             "Scale",
             "Paint",
+            "Finish",
             "Hidden",
             "Duplicate",
             "Make drivable",
@@ -477,7 +478,7 @@ impl Session {
                     "paused".into(),
                     json!(!s.values["paused"].as_bool().unwrap()),
                 ),
-                "X" | "Y" | "Z" | "Yaw" | "Scale" | "Paint" | "Hidden" | "Clip" | "Phase"
+                "X" | "Y" | "Z" | "Yaw" | "Scale" | "Paint" | "Finish" | "Hidden" | "Clip" | "Phase"
                 | "Play clip" | "Duplicate" | "Remove" => {
                     let (id, obj) = self.selected().context("Create an object first")?;
                     let mut o = obj.clone();
@@ -507,6 +508,12 @@ impl Session {
                                 ["ffffff", "205087", "992f21", "ecc66a", "263443", "508666"];
                             let i = colors.iter().position(|c| *c == o.color).unwrap_or(0);
                             o.color = colors[cycle(i, colors.len(), diff)].into();
+                        }
+                        "Finish" => {
+                            ensure!(o.asset.starts_with("vehicle/"), "Only a vehicle has a finish");
+                            let names = paint::finish_names();
+                            let i = o.finish.as_ref().and_then(|f| names.iter().position(|n| n == f)).map_or(0, |i| i + 1);
+                            o.finish = cycle(i, names.len() + 1, diff).checked_sub(1).map(|i| names[i].clone());
                         }
                         "Duplicate" => {
                             id = format!("object.local-{}", s.version + 1);
@@ -639,7 +646,7 @@ impl Session {
                     Value::Bool(on) => if *on { "On".into() } else { "Off".into() },
                     _ => "Default".into(),
                 },
-                "Select" | "X" | "Y" | "Z" | "Yaw" | "Scale" | "Paint" | "Hidden" | "Clip"
+                "Select" | "X" | "Y" | "Z" | "Yaw" | "Scale" | "Paint" | "Finish" | "Hidden" | "Clip"
                 | "Phase" => match self.selected() {
                     None => "—".into(),
                     Some((id, obj)) => match f {
@@ -655,6 +662,7 @@ impl Session {
                         "Z" => format!("{:.2}", obj.position[2]),
                         "Yaw" => format!("{:.0}°", obj.yaw),
                         "Scale" => format!("{:.1}x", obj.scale),
+                        "Finish" => obj.finish.clone().unwrap_or_else(|| "As made".into()),
                         _ => format!("#{}", obj.color),
                     },
                 },

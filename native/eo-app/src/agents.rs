@@ -48,6 +48,7 @@ mod corridor;
 mod takeover;
 mod paint;
 mod garage;
+pub(crate) mod live_paint;
 mod dents;
 mod vehicle_ground_evidence;
 pub(crate) mod headlamps;
@@ -2957,6 +2958,8 @@ pub struct AgentRuntime {
     last_steps: u64,
     last_corridor_steps: u64,
     scratch: Vec<GpuAgent>,
+    /// (live editor) the paint edits, `paint.<body>`
+    live_paint: live_paint::LivePaint,
     /// Instances the caller adds this frame (the player and the player's car).
     pub extras: Vec<GpuAgent>,
     /// Extra scripted people pushed per frame (e.g. Embarcadero commuters from `SubwayLife`).
@@ -3819,6 +3822,7 @@ impl AgentRuntime {
             last_steps: 0,
             last_corridor_steps: 0,
             scratch: vec![],
+            live_paint: Default::default(),
             extras: vec![],
             extra_people: vec![],
             test_rows: vec![],
@@ -5332,6 +5336,7 @@ impl AgentRuntime {
                     }
                     &self.scratch
                 };
+                let list = self.lib.as_deref().and_then(|lib| self.live_paint.repaint(list, lib)).unwrap_or(list);
                 // (`--npc-hero`) with the heroes when the list keeps the feed's order (no person hidden).
                 let hero = self.last_hero.as_deref().filter(|h| city && ordered && !h.instances.is_empty());
                 st.uploaded = match hero {
@@ -8043,6 +8048,7 @@ mod tests {
             last_steps: 0,
             last_corridor_steps: 0,
             scratch: vec![],
+            live_paint: Default::default(),
             extras: vec![],
             extra_people: vec![],
             test_rows: vec![],

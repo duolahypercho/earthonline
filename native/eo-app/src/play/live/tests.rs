@@ -905,3 +905,42 @@ fn vehicle_fields_edit_undo_and_refuse_like_other_fields() {
     assert_eq!(vehicles::save(&host, &std::env::temp_dir(), &to, true).unwrap()["valid"], true);
     assert!(vehicles::save(&host, &host, &to, true).is_err(), "the engine's own checkout");
 }
+
+#[test]
+fn a_placed_car_takes_a_finish_and_its_undo() {
+    let mut s = scene();
+    let key = "object.car";
+    let car = |finish: Value| json!({"asset":"vehicle/test","position":[0,0,1],"color":"664422","finish":finish});
+    s.apply("a", &s.revision(), &set(key, car(Value::Null))).unwrap();
+    let plain = s.objects[key].instance(&s.catalog, 0.);
+    assert_eq!((plain.color, plain.clip >> 24), (0xff224466, 0), "as before with no finish");
+    s.apply("a", &s.revision(), &set(key, car(json!("satin")))).unwrap();
+    let satin = s.objects[key].instance(&s.catalog, 0.);
+    assert_eq!((satin.color, satin.clip >> 24), (0xff224466, 4));
+    s.revert("a", &s.revision(), false, None).unwrap();
+    assert_eq!(s.objects[key].instance(&s.catalog, 0.).clip >> 24, 0);
+    assert!(s.apply("a", &s.revision(), &set(key, car(json!("chrome")))).is_err());
+    s.catalog.models.insert("prop/test".into(), 3);
+    let prop = json!({"asset":"prop/test","position":[0,0,1],"finish":"satin"});
+    assert!(s.apply("a", &s.revision(), &set("object.prop", prop)).is_err());
+}
+
+#[test]
+fn paint_fields_merge_undo_and_refuse_like_other_fields() {
+    let mut s = scene();
+    let edit = |s: &mut Scene, key: &str, v: Value| s.apply("a", &s.revision(), &set(key, v));
+    edit(&mut s, "paint.test", json!({"finish":"metallic"})).unwrap();
+    edit(&mut s, "paint.test", json!({"color":"#205087"})).unwrap();
+    assert_eq!(s.values["paint.test"], json!({"color":"#205087","finish":"metallic"}));
+    edit(&mut s, "paint.all", json!({"finish":"pearl"})).unwrap();
+    for bad in [("paint.tractor", json!({"finish":"gloss"})), ("paint.test", json!({"finish":"chrome"})), ("paint.test", json!({"color":"red"})), ("paint.test", json!({"shine":1}))] {
+        assert!(edit(&mut s, bad.0, bad.1).is_err(), "{}", bad.0);
+    }
+    s.revert("a", &s.revision(), false, None).unwrap();
+    assert!(!s.values.contains_key("paint.all"));
+    edit(&mut s, "paint.test", json!({"color":null})).unwrap();
+    assert_eq!(s.values["paint.test"], json!({"finish":"metallic"}));
+    edit(&mut s, "paint.test", Value::Null).unwrap();
+    assert!(!s.values.contains_key("paint.test"));
+    assert_eq!(paint::features(&s.catalog)["bodies"], json!(["test"]));
+}

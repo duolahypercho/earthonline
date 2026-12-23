@@ -1,7 +1,7 @@
 //! A transaction targets fields, not the whole scene. Object transforms are
 //! indivisible. A stale revision may still change a different field.
 use super::*;
-use eo_agents::{CLASS_CREATURE, CLASS_PERSON, CLASS_VEHICLE, GpuAgent, library::Library};
+use eo_agents::{CLASS_CREATURE, CLASS_PERSON, CLASS_VEHICLE, GpuAgent, automotive::PaintChoice, library::Library};
 use serde::Serialize;
 use std::collections::{BTreeMap, VecDeque};
 
@@ -43,6 +43,9 @@ pub(super) struct Object {
     pub scale: f32,
     #[serde(default = "white")]
     pub color: String,
+    /// A vehicle's: metallic, gloss, pearl or satin; none, as the body is made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish: Option<String>,
     #[serde(default)]
     pub hidden: bool,
     #[serde(default)]
@@ -119,6 +122,10 @@ impl Object {
             self.color.len() == 6 && self.color.bytes().all(|b| b.is_ascii_hexdigit()),
             "color must be RRGGBB"
         );
+        if let Some(name) = &self.finish {
+            ensure!(self.asset.starts_with("vehicle/"), "finish is a vehicle's");
+            paint::finish(name)?;
+        }
         ensure!(
             (self.asset.starts_with("person/") || (self.clip.is_none() && self.phase.is_none()))
                 && self
@@ -129,6 +136,12 @@ impl Object {
             "person animation requires walk, idle, talk or phone and optional phase 0 to 1"
         );
         Ok(())
+    }
+
+    /// The colour and finish, where a finish is chosen.
+    pub fn paint(&self) -> Option<PaintChoice> {
+        let finish = paint::finish(self.finish.as_deref()?).ok()?;
+        Some(PaintChoice { finish, ..PaintChoice::parse(&self.color).ok()? })
     }
 
     pub fn instance(&self, catalog: &Catalog, time: f64) -> GpuAgent {
@@ -152,7 +165,7 @@ impl Object {
         } else {
             1.
         };
-        GpuAgent {
+        let mut a = GpuAgent {
             model: catalog.models[&self.asset],
             pos: self.position,
             rot: glam::Quat::from_rotation_y(self.yaw.to_radians()).to_array(),
@@ -167,7 +180,11 @@ impl Object {
             clip_phase: phase,
             anim: phase,
             ..Default::default()
+        };
+        if let Some(p) = self.paint() {
+            p.apply(&mut a);
         }
+        a
     }
 }
 
@@ -186,7 +203,7 @@ fn sky_fields(look: &LookGpu) -> Patch {
 
 /// A field that holds the edits of one record, merged value by value.
 fn is_record(key: &str) -> bool {
-    key.starts_with(materials::KEY) || key.starts_with(vehicles::KEY)
+    [materials::KEY, vehicles::KEY, paint::KEY].iter().any(|k| key.starts_with(k))
 }
 
 pub fn send(look: &mut LookGpu, patch: &Patch) {
@@ -201,6 +218,10 @@ pub fn send(look: &mut LookGpu, patch: &Patch) {
             }
             k if k.starts_with(vehicles::KEY) => {
                 vehicles::send(k, v);
+                continue;
+            }
+            k if k.starts_with(paint::KEY) => {
+                paint::send(k, v);
                 continue;
             }
             "hour" => {
@@ -369,6 +390,10 @@ impl Scene {
                 }
                 key if key.starts_with(vehicles::KEY) => {
                     vehicles::check(key, v)?;
+                    true
+                }
+                key if key.starts_with(paint::KEY) => {
+                    paint::check(key, v, &self.catalog)?;
                     true
                 }
                 key if key.starts_with("light.") => {
