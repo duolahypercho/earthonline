@@ -42,7 +42,7 @@ pub use residency_kept::{KeptSets, KEEP as KEPT_SET_LOOKUPS};
 pub use indirect_commands::{
     indirect_command_draws, set_indirect_command_draws, set_indirect_command_draws_active,
     set_indirect_command_ray_draws, set_indirect_command_colour_draws,
-    set_indirect_command_draws_level,
+    set_indirect_command_draws_level, probe_indirect_command_draws, indirect_command_pipelines,
 };
 // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): pipelines built on worker threads.
 mod pipeline_dump;

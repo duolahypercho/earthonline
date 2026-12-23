@@ -82,6 +82,53 @@ fn set(on: bool) {
     wgpu_hal::metal::set_indirect_command_draws_active(on);
 }
 
+/// Where `new` differs from the nearest loop picture, and by how much in half floats.
+fn differs(old: &[(Vec<u8>, Vec<u8>)], new: &[u8]) -> String {
+    let nearest = old.iter().min_by_key(|o| apart(new, &o.1)).unwrap();
+    let (mut min, mut max) = ([W, H], [0, 0]);
+    let (mut count, mut steps, mut first) = (0, 0u32, None);
+    for (at, (a, b)) in nearest.1.chunks(8).zip(new.chunks(8)).enumerate() {
+        if a == b {
+            continue;
+        }
+        let p = [at as u32 % W, at as u32 / W];
+        (min, max) = ([min[0].min(p[0]), min[1].min(p[1])], [max[0].max(p[0]), max[1].max(p[1])]);
+        count += 1;
+        let half = |x: &[u8], c: usize| u16::from_le_bytes([x[2 * c], x[2 * c + 1]]);
+        steps = steps.max((0..4).map(|c| u32::from(half(a, c).abs_diff(half(b, c)))).max().unwrap());
+        first.get_or_insert((p, [0, 1, 2, 3].map(|c| half(a, c)), [0, 1, 2, 3].map(|c| half(b, c))));
+    }
+    format!("{count} pixels in {min:?}..{max:?}, at most {steps} half-float steps; first (at, loop, new) {first:x?}")
+}
+
+/// (diagnostic) Each pipeline that took the path, alone: through command buffers, and its
+/// second build drawn by the loop.
+fn tell(ctx: &GpuContext, r: &Renderer, cam: &Camera, old: &[(Vec<u8>, Vec<u8>)], new: &(Vec<u8>, Vec<u8>)) {
+    println!("  all pipelines: {}", differs(old, &new.1));
+    let corner = |x: f32, y: f32| {
+        let p = cam.view_proj().project_point3(Vec3::new(x, y, -4.5));
+        [((p.x * 0.5 + 0.5) * W as f32) as i32, ((0.5 - p.y * 0.5) * H as f32) as i32]
+    };
+    println!("  the cut-out's face stands at {:?}..{:?}", corner(-1.6, 2.4), corner(-0.4, 0.6));
+    set(true);
+    wgpu_hal::metal::probe_indirect_command_draws(None, false);
+    wgpu_hal::metal::indirect_command_pipelines();
+    frame(ctx, r, cam);
+    for label in wgpu_hal::metal::indirect_command_pipelines() {
+        for by_loop in [false, true] {
+            wgpu_hal::metal::probe_indirect_command_draws(Some(&label), by_loop);
+            let pictures: Vec<_> = (0..2).map(|_| frame(ctx, r, cam)).collect();
+            let how = if by_loop { "second build, by the loop" } else { "through command buffers" };
+            match pictures.iter().find(|f| !old.contains(f)) {
+                Some(f) => println!("  {label:?} alone, {how}: NEW, {}", differs(old, &f.1)),
+                None => println!("  {label:?} alone, {how}: as the loop"),
+            }
+        }
+    }
+    wgpu_hal::metal::probe_indirect_command_draws(None, false);
+    set(false);
+}
+
 #[test]
 #[ignore = "requires a GPU adapter"]
 fn city_through_indirect_command_buffers_draws_the_same_bytes() {
@@ -201,6 +248,9 @@ fn city(rays: bool) {
             let nearest = new.iter().flat_map(|n| old.iter().map(|o| apart(&n.1, &o.1))).min().unwrap_or(0);
             let own = (0..old.len()).flat_map(|a| (0..a).map(move |b| (a, b))).map(|(a, b)| apart(&old[a].1, &old[b].1)).min().unwrap_or(0);
             println!("{name}: {} pictures by the loop, the nearest two {own} pixels apart; {} through command buffers are new, {nearest} pixels from the nearest", old.len(), new.len());
+            if let Some(picture) = new.first() {
+                tell(&ctx, &r, &cam, &old, picture);
+            }
             assert!(own == 0 || new.is_empty(), "{name}: the pictures never repeat, so nothing can be compared");
             assert!(new.is_empty(), "{name}: {} of 2 pictures were never drawn by the loop", new.len());
         }

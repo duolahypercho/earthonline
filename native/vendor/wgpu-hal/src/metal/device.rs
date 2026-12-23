@@ -644,6 +644,7 @@ impl super::Device {
         Some(super::indirect_commands::IndirectPipeline {
             raw,
             colour: desc.color_targets.iter().any(Option::is_some),
+            label: desc.label.unwrap_or_default().into(),
             vs: vs_args,
             fs: fs_args,
         })
