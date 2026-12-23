@@ -544,6 +544,8 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             s if eo_render::rt_match::SWITCHES.contains(&s) => {} // read by its crate (`--rt-scene-match`, set in `intercept`)
             "--pane-reflectance" | "--no-pane-reflectance" => {} // read by eo-render `rooms::RoomFixes`
             "--window-daylight" | "--no-window-daylight" => {} // read by eo-render `rooms::RoomFixes`
+            "--glass-detail" | "--no-glass-detail" => {} // read by eo-render `rt_reflect::glass_detail_from_args`
+            "--real-windows" | "--no-real-windows" => {} // read by eo-render `rooms::real_windows`
             "--adaptive-glass" | "--no-adaptive-glass" => {}
             "--glass-reproject" | "--no-glass-reproject" => {} // read by eo-render `rt_reflect::glass_reproject_from_args`
             // (`--car-rt-maps`, render-only) the near cars' traced maps (eo-render `agents::set_car_rt_maps`)

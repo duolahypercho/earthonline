@@ -876,7 +876,8 @@ fn hl_glass_sky(in: HlOut, n: vec3<f32>, v: vec3<f32>, cov: f32) -> vec3<f32> {
     if (cov <= 0.0 || abs(n.y) > 0.3) {
         return vec3<f32>(0.0);
     }
-    var f0 = vec3<f32>(0.04);
+    // (`--real-windows`) clear float glass reflects 8 % (both faces), as far_box.wgsl's panes do
+    var f0 = vec3<f32>(select(0.04, 0.08, RM_REAL_WIN));
     if (FL_TOWER && (in.flags & HL_TOWER) != 0u) {
         let h = st_hash(vec2<f32>(f32(in.group) * 0.618, 7.31));
         let h2 = st_hash(vec2<f32>(f32(in.group) * 1.37, 2.9));

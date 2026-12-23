@@ -1786,6 +1786,9 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--pane-reflectance" | "--no-pane-reflectance" => {}
             // (BU6, off by default, not in the play look) read by eo_render::rooms::RoomFixes
             "--window-daylight" | "--no-window-daylight" => {}
+            // (every window by day in real light units; off by default, not in the play look) read by eo_render::rooms::real_windows
+            "--glass-detail" | "--no-glass-detail" => {} // read by eo-render `rt_reflect::glass_detail_from_args`
+            "--real-windows" | "--no-real-windows" => {}
             // (`--traced-windows`; off by default, not in the play look) read by eo_render::rt_reflect::traced_windows_from_args
             "--traced-windows" | "--no-traced-windows" => {}
             // Opt-in glass tracing and history controls read by eo_render::rt_reflect.
@@ -8858,6 +8861,15 @@ mod play_defaults_tests {
             assert!(parse_full(&raw(line)).is_ok(), "{line:?}");
         }
         assert!(!play_look_switches().iter().any(|s| s.contains("window-daylight")), "opt-in, not part of the play look");
+    }
+
+    /// `--real-windows` (eo-render `rooms::real_windows`) parses with `--play`; opt-in, not in the play look.
+    #[test]
+    fn play_takes_the_real_windows_switch() {
+        for line in [&["--play", "--real-windows"][..], &["--play", "--real-windows", "--no-real-windows"], &["--play", "--bench", "--real-windows"]] {
+            assert!(parse_full(&raw(line)).is_ok(), "{line:?}");
+        }
+        assert!(!play_look_switches().iter().any(|s| s.contains("real-windows")), "opt-in, not part of the play look");
     }
 
     /// `--traced-windows` (eo-render `rt_reflect::traced_windows_from_args`) parses with `--play`.
