@@ -1,12 +1,13 @@
 // (`--light-field-link-history`; history.rs) The feed's link answers, kept from one frame to
-// the next. Per half-resolution pixel three words: the visible bits (3 cascades x 8 corners)
-// with the low byte of the key, the known bits with the key's ninth bit and the age, and the
-// view depth. history.rs splices the calls into the feed; nothing here is in the shader
+// the next. Per half-resolution pixel four words: the visible bits (3 cascades x 8 corners)
+// with the low byte of the key, the known bits with the key's ninth bit and the age, the view
+// depth, and where the point the answers were traced for lies from the pixel. history.rs splices the calls into the feed; nothing here is in the shader
 // without the switch.
 
 struct LfHistory {
-    // this frame's camera-relative position -> last frame's clip
+    // this frame's camera-relative position -> last frame's clip, and this frame's
     prev: mat4x4<f32>,
+    cur: mat4x4<f32>,
     // x frame count, y 1 with a usable last frame, z log2 of the rotation's tile, w spare
     info: vec4<u32>,
 };
@@ -24,6 +25,8 @@ var<private> lf_hist_key: u32;
 // frames since this answer's pixel last traced every corner
 var<private> lf_hist_age: u32;
 var<private> lf_hist_posed: bool;
+// full-resolution pixels from the receiver to the point the kept answers were traced for
+var<private> lf_hist_off: vec2<f32>;
 
 // One pixel in eight (by tiles) traces every corner again, each in turn.
 fn lf_hist_due(hp: vec2<u32>, frame: u32, shift: u32) -> bool {
@@ -35,33 +38,47 @@ fn lf_hist_screen(q: vec4<f32>, dims: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(q.x / q.w * 0.5 + 0.5, 0.5 - q.y / q.w * 0.5) * dims;
 }
 
-// The view depth last frame's camera saw at pixel position `at` on the receiver's plane
-// through `p` (1/w is affine over the screen on a plane). `q` is `p` in that clip space.
-fn lf_hist_plane_depth(p: vec3<f32>, n: vec3<f32>, q: vec4<f32>, at: vec2<f32>, dims: vec2<f32>) -> f32 {
-    let t1 = normalize(cross(n, select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(n.x) > 0.5)));
-    let t2 = cross(n, t1);
-    let q1 = lf_hist.prev * vec4<f32>(p + t1 * (0.05 * q.w), 1.0);
-    let q2 = lf_hist.prev * vec4<f32>(p + t2 * (0.05 * q.w), 1.0);
-    if (!(q1.w > 0.0 && q2.w > 0.0)) {
-        return q.w;
-    }
-    let s = lf_hist_screen(q, dims);
-    let a = lf_hist_screen(q1, dims) - s;
-    let b = lf_hist_screen(q2, dims) - s;
-    let d = at - s;
-    let det = a.x * b.y - a.y * b.x;
-    if (!(abs(det) > 1e-6)) {
-        return q.w;
-    }
-    let u = (d.x * b.y - d.y * b.x) / det;
-    let v = (a.x * d.y - a.y * d.x) / det;
-    let r = 1.0 / q.w;
-    let inv = r + u * (1.0 / q1.w - r) + v * (1.0 / q2.w - r);
-    // behind the eye: no stored depth is near a negative one
-    return select(-1.0, 1.0 / inv, inv > 0.0);
+// The receiver's plane through `p` as last frame's camera saw it (1/w is affine over the
+// screen on a plane): `p` on that screen, what one step along each tangent adds there, and 1/w.
+struct LfPlane {
+    t1: vec3<f32>,
+    t2: vec3<f32>,
+    s: vec2<f32>,
+    a: vec2<f32>,
+    b: vec2<f32>,
+    r: vec3<f32>,
+    ok: bool,
+};
+
+fn lf_hist_plane(p: vec3<f32>, n: vec3<f32>, q: vec4<f32>, dims: vec2<f32>) -> LfPlane {
+    var f: LfPlane;
+    let u = normalize(cross(n, select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(n.x) > 0.5)));
+    f.t1 = u * (0.05 * q.w);
+    f.t2 = cross(n, u) * (0.05 * q.w);
+    let q1 = lf_hist.prev * vec4<f32>(p + f.t1, 1.0);
+    let q2 = lf_hist.prev * vec4<f32>(p + f.t2, 1.0);
+    f.s = lf_hist_screen(q, dims);
+    f.a = lf_hist_screen(q1, dims) - f.s;
+    f.b = lf_hist_screen(q2, dims) - f.s;
+    f.r = 1.0 / vec3<f32>(q.w, q1.w, q2.w);
+    f.ok = q1.w > 0.0 && q2.w > 0.0 && abs(f.a.x * f.b.y - f.a.y * f.b.x) > 1e-6;
+    return f;
 }
 
-// Find last frame's record of the receiver at camera-relative `p`.
+// The plane at pixel position `at` of last frame: how far from `p` (xyz) and its 1/w there.
+fn lf_hist_on_plane(f: LfPlane, at: vec2<f32>) -> vec4<f32> {
+    let d = at - f.s;
+    let det = f.a.x * f.b.y - f.a.y * f.b.x;
+    let u = (d.x * f.b.y - d.y * f.b.x) / det;
+    let v = (f.a.x * d.y - f.a.y * d.x) / det;
+    let inv = f.r.x + u * (f.r.y - f.r.x) + v * (f.r.z - f.r.x);
+    return vec4<f32>((f.t1 * (u * f.r.y) + f.t2 * (v * f.r.z)) / inv, inv);
+}
+
+// Find last frame's record of the receiver at camera-relative `p`. An answer stays with the
+// point it was traced for: `lf_hist_off` is where that point lies on this frame's screen, from
+// the receiver, and a record is taken only if that is at most one full-resolution pixel (half
+// a pixel of this pass). Of the four old records round the receiver, the nearest such one.
 fn lf_hist_begin(hp: vec2<i32>, p: vec3<f32>, n: vec3<f32>) {
     lf_hist_old_vis = 0u;
     lf_hist_old_known = 0u;
@@ -71,35 +88,60 @@ fn lf_hist_begin(hp: vec2<i32>, p: vec3<f32>, n: vec3<f32>) {
     lf_hist_known = 0u;
     lf_hist_key = 0u;
     lf_hist_age = 0u;
+    lf_hist_off = vec2<f32>(0.0);
     if (lf_hist.info.y == 0u || lf_hist_due(vec2<u32>(hp), lf_hist.info.x, lf_hist.info.z)) {
         return;
     }
     let q = lf_hist.prev * vec4<f32>(p, 1.0);
-    if (!(q.w > 0.0)) {
+    let c = lf_hist.cur * vec4<f32>(p, 1.0);
+    if (!(q.w > 0.0 && c.w > 0.0)) {
         return;
     }
     let dims = vec2<f32>(lf.size.zw);
-    // half pixel h was made at full pixel centre 2h + 0.5: the nearest one
-    let h = floor((lf_hist_screen(q, dims) + 0.5) * 0.5);
-    if (!(all(h >= vec2<f32>(0.0)) && all(h < vec2<f32>(lf.size.xy)))) {
+    let plane = lf_hist_plane(p, n, q, dims);
+    if (!plane.ok) {
         return;
     }
-    let i = 3u * (u32(h.y) * lf.size.x + u32(h.x));
-    let w1 = lf_hist_prev[i + 1u];
-    let age = w1 >> 25u;
-    let depth = bitcast<f32>(lf_hist_prev[i + 2u]);
-    if (age >= 7u || !(depth > 0.0)) {
-        return;
+    let here = lf_hist_screen(c, dims);
+    // half pixel h was made at full pixel centre 2h + 0.5
+    let first = floor((plane.s - 0.5) * 0.5);
+    var best = 1.0;
+    for (var k = 0u; k < 4u; k++) {
+        let h = first + vec2<f32>(f32(k & 1u), f32(k >> 1u));
+        if (!(all(h >= vec2<f32>(0.0)) && all(h < vec2<f32>(lf.size.xy)))) {
+            continue;
+        }
+        let i = 4u * (u32(h.y) * lf.size.x + u32(h.x));
+        let w1 = lf_hist_prev[i + 1u];
+        let age = w1 >> 25u;
+        let depth = bitcast<f32>(lf_hist_prev[i + 2u]);
+        if ((w1 & 0xffffffu) == 0u || age >= 7u || !(depth > 0.0)) {
+            continue;
+        }
+        let centre = h * 2.0 + 0.5;
+        let at = lf_hist_on_plane(plane, centre);
+        if (!(at.w > 0.0 && abs(depth - 1.0 / at.w) <= 0.005 / at.w + 0.002)) {
+            continue;
+        }
+        // where that record's point was traced, then where this frame's camera sees it
+        let traced = lf_hist_on_plane(plane, centre + unpack2x16float(lf_hist_prev[i + 3u]));
+        let t = lf_hist.cur * vec4<f32>(p + traced.xyz, 1.0);
+        if (!(traced.w > 0.0 && t.w > 0.0)) {
+            continue;
+        }
+        let off = lf_hist_screen(t, dims) - here;
+        let far = length(off);
+        if (!(far <= best)) {
+            continue;
+        }
+        best = far;
+        let w0 = lf_hist_prev[i];
+        lf_hist_old_vis = w0 & 0xffffffu;
+        lf_hist_old_known = w1 & 0xffffffu;
+        lf_hist_old_key = (w0 >> 24u) | (((w1 >> 24u) & 1u) << 8u);
+        lf_hist_age = age + 1u;
+        lf_hist_off = select(off, vec2<f32>(0.0), far < 0.01);
     }
-    let want = lf_hist_plane_depth(p, n, q, h * 2.0 + 0.5, dims);
-    if (!(abs(depth - want) <= 0.005 * want + 0.002)) {
-        return;
-    }
-    let w0 = lf_hist_prev[i];
-    lf_hist_old_vis = w0 & 0xffffffu;
-    lf_hist_old_known = w1 & 0xffffffu;
-    lf_hist_old_key = (w0 >> 24u) | (((w1 >> 24u) & 1u) << 8u);
-    lf_hist_age = age + 1u;
 }
 
 // The base corner of cascade `c`, as a world cell (a grid scroll does not change it). Its
@@ -135,8 +177,9 @@ fn lf_hist_connected(c: u32, i: u32, origin: vec3<f32>, probe: vec3<f32>) -> boo
     }
     lf_hist_posed = false;
     let open = lrc_connected(origin, probe);
-    // an answer a posed body had a part in is not kept
-    if (!lf_hist_posed) {
+    // An answer a posed body had a part in is not kept. Nor is a new one beside answers
+    // traced elsewhere: the record holds one place, theirs.
+    if (!lf_hist_posed && all(lf_hist_off == vec2<f32>(0.0))) {
         lf_hist_known |= bit;
         lf_hist_vis |= select(0u, bit, open);
     }
@@ -144,16 +187,18 @@ fn lf_hist_connected(c: u32, i: u32, origin: vec3<f32>, probe: vec3<f32>) -> boo
 }
 
 fn lf_hist_store(hp: vec2<i32>, depth: f32) {
-    let i = 3u * (u32(hp.y) * lf.size.x + u32(hp.x));
+    let i = 4u * (u32(hp.y) * lf.size.x + u32(hp.x));
     lf_hist_next[i] = lf_hist_vis | ((lf_hist_key & 0xffu) << 24u);
     lf_hist_next[i + 1u] = lf_hist_known | (((lf_hist_key >> 8u) & 1u) << 24u) | (lf_hist_age << 25u);
     lf_hist_next[i + 2u] = bitcast<u32>(depth);
+    lf_hist_next[i + 3u] = pack2x16float(lf_hist_off);
 }
 
 // A pixel without a receiver keeps nothing (the buffer holds the frame before last's).
 fn lf_hist_empty(hp: vec2<i32>) {
-    let i = 3u * (u32(hp.y) * lf.size.x + u32(hp.x));
+    let i = 4u * (u32(hp.y) * lf.size.x + u32(hp.x));
     lf_hist_next[i] = 0u;
     lf_hist_next[i + 1u] = 0u;
     lf_hist_next[i + 2u] = 0u;
+    lf_hist_next[i + 3u] = 0u;
 }

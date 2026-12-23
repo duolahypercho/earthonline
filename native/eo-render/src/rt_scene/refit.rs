@@ -18,20 +18,27 @@
 //! (`--no-order-ray-structures`) nothing is refitted: rays that enter a
 //! structure during a refit can hang the GPU. With `--rays-in-turn` no two
 //! passes that trace run at a time: side by side they are far slower.
+//!
+//! `--parallel-ray-builds`: the bodies' structures of a frame are built or
+//! refitted side by side, each with scratch memory of its own.
 use std::ops::Deref;
 use std::sync::{Mutex, OnceLock};
 
 use wgpu::{AccelerationStructureFlags as Flags, Blas, BlasTriangleGeometrySizeDescriptor as Size};
 
-pub const SWITCHES: [&str; 6] = [
+pub const SWITCHES: [&str; 8] = [
     "--refit-ray-bodies",
     "--no-refit-ray-bodies",
     "--order-ray-structures",
     "--no-order-ray-structures",
     "--rays-in-turn",
     "--no-rays-in-turn",
+    "--parallel-ray-builds",
+    "--no-parallel-ray-builds",
 ];
 const FULL_EVERY: u64 = 64;
+/// Scratch buffers the builds of a frame take in turn.
+const WAYS: u32 = 16;
 
 pub fn accepts(arg: &str) -> bool {
     SWITCHES.contains(&arg)
@@ -100,12 +107,29 @@ fn in_turn() -> bool {
     crate::lab::toggle_bool("rays_in_turn", *ON.get_or_init(|| turns_requested(std::env::args())))
 }
 
+fn parallel_requested<S: AsRef<str>>(args: impl Iterator<Item = S>) -> bool {
+    args.fold(false, |on, arg| match arg.as_ref() {
+        "--parallel-ray-builds" => true,
+        "--no-parallel-ray-builds" => false,
+        _ => on,
+    })
+}
+
+/// How many structures may be built side by side, 0 for one after the other. The lab's `ray_builds`
+/// changes it between frames.
+fn side_by_side() -> u32 {
+    static ON: OnceLock<bool> = OnceLock::new();
+    let on = *ON.get_or_init(|| parallel_requested(std::env::args()));
+    crate::lab::toggle_u32("ray_builds", if on { WAYS } else { 0 })
+}
+
 /// Before a frame's first structure build.
 pub(crate) fn begin() {
     #[cfg(target_vendor = "apple")]
     {
         wgpu_hal::metal::order_acceleration_structures(ordered());
         wgpu_hal::metal::trace_in_turn(in_turn());
+        wgpu_hal::metal::build_side_by_side(side_by_side());
     }
 }
 
@@ -175,7 +199,7 @@ pub(crate) fn refits() -> u64 {
 }
 
 pub fn status() -> serde_json::Value {
-    serde_json::json!({ "requested": on(), "refits": refits(), "ordered": ordered(), "in_turn": ordered() && in_turn() })
+    serde_json::json!({ "requested": on(), "refits": refits(), "ordered": ordered(), "in_turn": ordered() && in_turn(), "side_by_side": if ordered() { side_by_side() } else { 0 } })
 }
 
 #[cfg(test)]
@@ -196,6 +220,9 @@ mod tests {
         assert!(order(&["--no-order-ray-structures", "--order-ray-structures"]));
         let turns = |args: &[&str]| turns_requested(args.iter());
         assert!(!turns(&[]) && turns(&["--rays-in-turn"]) && !turns(&["--rays-in-turn", "--no-rays-in-turn"]));
+        let parallel = |args: &[&str]| parallel_requested(args.iter());
+        assert!(!parallel(&[]) && parallel(&["--parallel-ray-builds"]));
+        assert!(!parallel(&["--parallel-ray-builds", "--no-parallel-ray-builds"]));
     }
 
     const PROBE: &str = r#"
@@ -300,8 +327,14 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
             enc.build_acceleration_structures(std::iter::once(&entry), std::iter::once(&tlas));
             q.submit([enc.finish()]);
         }
-        let rays = rays(poses.last().unwrap().0);
-        let rb = upload(bytemuck::cast_slice(&rays), U::STORAGE);
+        shoot(ctx, &tlas, &rays(poses.last().unwrap().0))
+    }
+
+    /// What each ray meets.
+    fn shoot(ctx: &crate::GpuContext, tlas: &wgpu::Tlas, rays: &[[f32; 8]]) -> Vec<[u32; 4]> {
+        let (d, q) = (&ctx.device, &ctx.queue);
+        let upload = |contents: &[u8], usage| d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents, usage });
+        let rb = upload(bytemuck::cast_slice(rays), U::STORAGE);
         let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(PROBE.into()) });
         let pipe = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: None, layout: None, module: &module, entry_point: None, compilation_options: Default::default(), cache: None,
@@ -362,6 +395,82 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
                 }
             });
         }
+    }
+
+    const CROWD: usize = 24;
+
+    /// `CROWD` bodies walk `steps` poses, all of a step in one call and submission. The hits on
+    /// every body after the last one, and the milliseconds from the first submission to the last's end.
+    fn crowd(ctx: &crate::GpuContext, ways: u32, steps: usize) -> (Vec<[u32; 4]>, f64) {
+        #[cfg(target_vendor = "apple")]
+        wgpu_hal::metal::build_side_by_side(ways);
+        let (d, q) = (&ctx.device, &ctx.queue);
+        let upload = |contents: &[u8], usage| d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents, usage });
+        let index = index();
+        let ib = upload(bytemuck::cast_slice(&index), U::BLAS_INPUT);
+        let size = Size {
+            vertex_format: wgpu::VertexFormat::Float32x3, vertex_count: (RINGS + 1) * TURNS,
+            index_format: Some(wgpu::IndexFormat::Uint32), index_count: Some(index.len() as u32),
+            flags: wgpu::AccelerationStructureGeometryFlags::OPAQUE,
+        };
+        // slot 0 is due for a full build when the turn is a multiple of 64
+        let slots: Vec<Moving> = (0..CROWD).map(|slot| Moving::new(d, "test body", slot, size.clone())).collect();
+        let mut tlas = d.create_tlas(&wgpu::CreateTlasDescriptor {
+            label: None, max_instances: CROWD as u32, flags: Flags::PREFER_FAST_BUILD, update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+        });
+        let at = |slot: usize, step: usize| Vec3::new((slot % 6) as f32 * 1.7 + 0.03 * step as f32, 0., (slot / 6) as f32 * 1.9 - 0.02 * step as f32);
+        let swing = |slot: usize, step: usize| 0.6 * (step as f32 * 0.35 + slot as f32).sin();
+        let rows = super::super::local::Rows::new(d);
+        let poses: Vec<Vec<wgpu::Buffer>> = (0..steps).map(|step| {
+            (0..CROWD).map(|slot| upload(bytemuck::cast_slice(&body(at(slot, step), swing(slot, step))), U::BLAS_INPUT)).collect()
+        }).collect();
+        q.submit([]);
+        d.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let start = std::time::Instant::now();
+        for (step, pose) in poses.iter().enumerate() {
+            let mut batch = rows.begin();
+            let places: Vec<_> = (0..CROWD).map(|slot| {
+                let origin = super::super::local::origin(at(slot, step));
+                tlas[slot] = Some(wgpu::TlasInstance::new(&slots[slot], super::super::local::moved(origin), slot as u32, 0xff));
+                batch.add(origin)
+            }).collect();
+            batch.upload(q);
+            let entries: Vec<_> = (0..CROWD).map(|slot| wgpu::BlasBuildEntry {
+                blas: slots[slot].next([size.vertex_count, index.len() as u32, 0, 0, 0, 0, 0, 0], 1 + step as u64),
+                geometry: wgpu::BlasGeometries::TriangleGeometries(vec![wgpu::BlasTriangleGeometry {
+                    size: &size, vertex_buffer: &pose[slot], first_vertex: 0, vertex_stride: 12, index_buffer: Some(&ib), first_index: Some(0),
+                    transform_buffer: places[slot].0, transform_buffer_offset: places[slot].1,
+                }]),
+            }).collect();
+            let mut enc = d.create_command_encoder(&Default::default());
+            enc.build_acceleration_structures(entries.iter(), std::iter::once(&tlas));
+            q.submit([enc.finish()]);
+        }
+        d.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let took = start.elapsed().as_secs_f64() * 1e3;
+        let rays: Vec<_> = (0..CROWD).flat_map(|slot| rays(at(slot, steps - 1))).collect();
+        (shoot(ctx, &tlas, &rays), took)
+    }
+
+    /// Bodies built side by side give the hits of bodies built one after the other, bit for bit.
+    #[test]
+    #[cfg(target_vendor = "apple")]
+    fn bodies_built_side_by_side_return_the_same_hits() {
+        let Some(ctx) = super::super::test_context() else { return };
+        let _turn = COUNTED.lock().unwrap_or_else(|e| e.into_inner());
+        with(true, || {
+            wgpu_hal::metal::order_acceleration_structures(true);
+            let (serial, _) = crowd(&ctx, 0, 30);
+            let hits = serial.iter().filter(|h| h[0] != u32::MAX).count();
+            assert!(hits > 2000 * CROWD && hits < serial.len(), "{hits} hits");
+            for ways in [2, 16, 32, 0] {
+                let (got, took) = crowd(&ctx, ways, 30);
+                let other = serial.iter().zip(&got).filter(|(a, b)| a != b).count();
+                println!("{ways} at a time: {other} of {} rays differ, {:.3} ms a step of {CROWD} bodies", serial.len(), took / 30.);
+                assert_eq!(other, 0, "{ways} at a time");
+            }
+            wgpu_hal::metal::build_side_by_side(0);
+        });
     }
 
     /// The first build, another mesh and the slot's own turn are full builds.

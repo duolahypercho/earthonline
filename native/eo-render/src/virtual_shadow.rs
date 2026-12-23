@@ -593,6 +593,8 @@ impl Renderer {
             occlusion_query_set: None,
             multiview_mask: None,
         });
+        // a page's list is compacted: no further than the cull can fill it
+        let commands = if redraws > 0 { self.page_cap(redraws as u32, COMMANDS) } else { 0 };
         for posed in [false, true] {
             for page in plan.pages.iter().filter(|p| posed || p.redraw) {
                 let view = 3 + page.slot;
@@ -621,16 +623,19 @@ impl Renderer {
                     self.look
                         .bind_casters(&mut pass, view, &self.vertex_buf, &self.index_buf);
                     let offset = page.slot as u64 * u64::from(COMMANDS) * crate::DRAW_ARGS_BYTES;
+                    if commands == 0 {
+                        continue;
+                    }
                     if maps.indirect_count {
                         pass.multi_draw_indexed_indirect_count(
                             &maps.draws,
                             offset,
                             &maps.bins,
                             page.slot as u64 * 4,
-                            COMMANDS,
+                            commands,
                         );
                     } else {
-                        pass.multi_draw_indexed_indirect(&maps.draws, offset, COMMANDS);
+                        pass.multi_draw_indexed_indirect(&maps.draws, offset, commands);
                     }
                 }
             }

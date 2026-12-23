@@ -310,6 +310,22 @@ side by side and 4.8 ms one after the other (8 rays a thread: 32.3 against
   `order_structures` before each draw and dispatch (`command.rs`), `traces` in
   `PipelineStageInfo` (`device.rs`), one field of `AdapterShared`.
 
+## Ray structures of bodies built side by side
+
+Metal runs builds and refits of one encoder side by side only when they use
+different scratch buffers. wgpu-core gives all builds of a call parts of one
+buffer, so they run one after the other. After `build_side_by_side(ways)`
+(`--parallel-ray-builds`, the lab's `ray_builds`, off by default) builds that
+need at most 16 MB take the next of `ways` buffers instead.
+
+The shared buffer also kept the build of the top level behind the builds of the
+structures it points to, which Metal does not track. After such builds the top
+level is built in an encoder of its own, which the write from
+`structure_order.rs` puts behind them. Without that order nothing changes.
+
+- `src/metal/parallel_builds.rs`; `build_acceleration_structures` and one flag of
+  `CommandState` (`command.rs`), one field of `AdapterShared`.
+
 ## Pipelines with their settled uniform values built in
 
 `set_settled_uniforms(threads)`, called before buffers and pipelines are made,
