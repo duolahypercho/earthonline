@@ -504,6 +504,11 @@ mod together {
                     check(&format!("traced {list} {what}"), &traced);
                     let maps = super::super::car_rt_maps_source(&src).unwrap_or_else(|| panic!("{list} {what}: a --car-rt-maps splice point is missing"));
                     check(&format!("traced maps {list} {what}"), &maps);
+                    if part == 2 {
+                        // (`--car-sharp-reflections`) the windows' own rays, from the glass list's module
+                        let rays = super::super::car_rt_glass_source(&src).unwrap_or_else(|| panic!("{what}: the windows' splice point is missing"));
+                        check(&format!("window rays {what}"), &rays);
+                    }
                     if part == 1 {
                         let (input, shade) = crate::car_wear::receiver_entry();
                         check(&format!("receiver {what}"), &super::super::opaque_receiver_source(&src, input, shade));

@@ -512,6 +512,33 @@ pub fn car_rt_maps_source(cars: &str) -> Option<String> {
     ))
 }
 
+/// Where the maps' variant reads a window's reflection, and the parts of the two traced files the
+/// window's own ray takes (agents_rt_glass.wgsl).
+const CAR_RT_PANE_AT: &str = "        let s = ag_rt_map_hi(slot, ag_rt_above(reflect(-v, ng), ng));\n";
+
+fn between<'a>(text: &'a str, from: &str, to: &str) -> &'a str {
+    let at = text.find(from).expect("a traced file's part");
+    &text[at..at + text[at..].find(to).expect("the end of a traced file's part")]
+}
+
+/// (`--car-sharp-reflections`) The glass list's module with the maps in (`car_rt_maps_source`),
+/// and a window's reflection from one ray a pixel in place of its map. The traced scene is at
+/// group 3. None when a splice point is not found: the windows then keep their maps.
+pub fn car_rt_glass_source(cars: &str) -> Option<String> {
+    let maps = car_rt_maps_source(cars)?;
+    if maps.matches(CAR_RT_PANE_AT).count() != 1 {
+        return None;
+    }
+    let maps = maps.replacen(CAR_RT_PANE_AT, "        let s = ag_rt_pane(in, g, ng, dist);\n", 1);
+    Some(format!(
+        "enable wgpu_ray_query;\n{maps}\nconst RT_PASS_GI: bool = false;\n{}\n{}\n{}\n{}",
+        crate::rt_scene::blend_trace_wgsl(3),
+        between(crate::wgsl!("agents_rt_common.wgsl"), "// The rays reach as far", "// The car's body box across"),
+        between(crate::wgsl!("agents_rt.wgsl"), "const AG_RT_FLANK_M: f32", "// Before look_light: the car's layer"),
+        crate::look::sf_select(crate::wgsl!("agents_rt_glass.wgsl"))
+    ))
+}
+
 // Libraries are immutable once installed. A library without rail meshes
 // cannot receive either rolling stock or riders. Let Metal eliminate the
 // station lighting and reflection paths before it inlines the city shader.
@@ -1634,6 +1661,8 @@ struct CarRtMaps {
 struct CarRtPipes {
     draw: [wgpu::RenderPipeline; 2],
     maps: Option<wgpu::ComputePipeline>,
+    /// (`--car-sharp-reflections`) the glass with a ray a pixel on the windows; it needs group 3.
+    glass_rays: Option<wgpu::RenderPipeline>,
 }
 
 /// Every pipeline the agents draw a frame with that their WGSL makes (the draw module and the
@@ -4374,7 +4403,37 @@ impl AgentsGpu {
         } else {
             eprintln!("car-rt: on (the near cars' lacquer, glass and bare metal traced; pipelines made in {:.0} ms)", t0.elapsed().as_secs_f64() * 1e3);
         }
-        Some(CarRtPipes { draw, maps })
+        let glass_rays = if maps.is_some() && crate::rt_reflect::mirror::enabled() { self.car_rt_glass_make(init, glass.unwrap_or(cars), rt_bgl) } else { None };
+        Some(CarRtPipes { draw, maps, glass_rays })
+    }
+
+    /// (`--car-sharp-reflections`) The glass pipeline with the windows' own rays, from the glass
+    /// list's source. None, with one line saying why, when the device refuses it.
+    fn car_rt_glass_make(&self, init: &CarRtInit, cars: &str, rt_bgl: &wgpu::BindGroupLayout) -> Option<wgpu::RenderPipeline> {
+        let t0 = std::time::Instant::now();
+        let Some(src) = car_rt_glass_source(cars) else {
+            eprintln!("car-sharp-reflections: the windows keep their maps: a splice point is missing from the glass list's shader");
+            return None;
+        };
+        let d = &self.pipes.device;
+        let (validation, internal) = (d.push_error_scope(wgpu::ErrorFilter::Validation), d.push_error_scope(wgpu::ErrorFilter::Internal));
+        let module = crate::pipeline_threads::module(d, Some(draw_module_label()), &src);
+        let [draw_bgl, look_bgl, data_bgl] = &init.layouts;
+        let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("agent-car-glass-rays-layout"),
+            bind_group_layouts: &[Some(draw_bgl), Some(look_bgl), Some(data_bgl), Some(rt_bgl)],
+            immediate_size: 0,
+        });
+        let fs = if self.pipes.debug_ids { "agent_fs_ids" } else { "agent_fs" };
+        let made = self.pipes.make_glass(&layout, &module, &src, "agent-glass-car-rays", fs);
+        let errors = [pollster::block_on(internal.pop()), pollster::block_on(validation.pop())];
+        if let Some(e) = errors.iter().flatten().next() {
+            eprintln!("car-sharp-reflections: the windows keep their maps: their pipeline could not be made: {e}");
+            return None;
+        }
+        crate::perf_log::log_shader("agent-glass-car-rays", &src, t0.elapsed().as_secs_f64() * 1e3);
+        eprintln!("car-sharp-reflections: the near cars' windows trace a ray a pixel (pipeline made in {:.0} ms)", t0.elapsed().as_secs_f64() * 1e3);
+        Some(made)
     }
 
     /// (the resident lab) Every pipeline the agents draw with, built again from the shader
@@ -4962,12 +5021,15 @@ impl AgentsGpu {
         }
         let (_, set_glass, set_people) = self.draw_set();
         let rt = self.car_rt_pipes(rt_bg);
+        // (`--car-sharp-reflections`) the windows' own rays; the lab's `car_glass_rays` 0: their maps
+        let rays = rt.and(self.car_rt.get()).and_then(|p| p.as_ref()?.glass_rays.as_ref())
+            .filter(|_| crate::rt_reflect::mirror::active() && crate::lab::toggle_bool("car_glass_rays", true));
         // (`--glass-early-tests`; the lab toggle picks the other form)
-        pass.set_pipeline(&self.pipes.glass_pairs.pick(rt.map_or(set_glass, |(p, _, _)| &p[1])));
+        pass.set_pipeline(&self.pipes.glass_pairs.pick(rays.unwrap_or(rt.map_or(set_glass, |(p, _, _)| &p[1]))));
         pass.set_bind_group(0, self.draw_bg_cc0.get().unwrap_or(&self.draw_bg), &[]);
         look.bind_main(pass);
         pass.set_bind_group(2, rt.map_or(&self.data_bg, |(_, data, _)| data), &[]);
-        if let Some((_, _, Some(bg))) = rt {
+        if let Some(bg) = rt.and_then(|(_, _, bg)| bg).or(rays.and(rt_bg)) {
             pass.set_bind_group(3, bg, &[]);
         }
         // (`--car-rt-maps`) the cars' group 2 differs from the agents' own: bound back after their draw
@@ -5719,6 +5781,11 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
                     .validate(&module)
                     .unwrap_or_else(|e| panic!("car-rt maps variant (refine {refine}): {e:?}"));
                 assert!(super::car_rt_maps_source(&cars.replacen(super::CAR_RT_COAT_AT, "", 1)).is_none(), "maps: a missing splice point leaves the cars as they were");
+                // (`--car-sharp-reflections`) the glass list's module with the windows' own rays
+                let rays = super::car_rt_glass_source(&cars).expect("every splice point found (windows)");
+                assert_eq!(rays.matches("ag_rt_pane(in, g, ng, dist)").count(), 1);
+                assert!(!rays.contains("// sf:RT_REFINE"));
+                crate::cache_visibility_test::validate(&rays);
                 let probe = super::car_rt_maps::probe_module_source();
                 let module = wgpu::naga::front::wgsl::parse_str(&probe).unwrap_or_else(|e| panic!("car-rt maps compute (refine {refine}): {}", e.emit_to_string(&probe)));
                 wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
