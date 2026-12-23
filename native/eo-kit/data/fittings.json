@@ -13,7 +13,7 @@
         "parts": ["door-rib", "door-panel", "door-lite", "garage-lites", "garage-handle", "garage-casing", "weatherstrip"]
       },
       "margin_m": 0.12,
-      "variants": ["garage_door"],
+      "variants": ["garage_door", "garage_door_plain", "garage_door_glazed"],
       "paints": ["#ffffff", "#d8cfbc", "#b9c4c2", "#a58f7a", "#8d949b"],
       "tilt_deg": 0.15,
       "drop_m": 0.004,
@@ -26,7 +26,7 @@
       "w": "wall",
       "replaces": { "parts": ["lamp", "lamp-plate", "lamp-arm", "lamp-cap"] },
       "margin_m": 0.2,
-      "variants": ["porch_light"],
+      "variants": ["porch_light", "porch_light_b"],
       "tilt_deg": 2.5,
       "drop_m": 0.006,
       "lod": 1,
@@ -55,7 +55,8 @@
         "parts": ["entry-gate", "entry-gate-crest", "entry-gate-scroll"]
       },
       "margin_m": 0.05,
-      "variants": ["entry_gate"],
+      "variants": ["entry_gate", "entry_gate_b"],
+      "paints": ["#ffffff", "#e6dcc6", "#c4cfca"],
       "tilt_deg": 0.3,
       "lod": 1
     }
