@@ -89,6 +89,50 @@ task order, file assignments and example tests are options unless the
 owner or an active project rule requires them. Keep explicit decisions,
 source policies, street standards, performance budgets and visual gates.
 
+## Engine first
+
+Owner rule, 2026-12-23. Everything we build except the map is the engine.
+It is reusable, easy to add to, and works outdoors, indoors, underground, on
+the water and anywhere on Earth. Places are data that features read. Do not
+tie code, a switch or a bake to one building, street or city.
+
+**Look before you build.** Follow this order for every task:
+
+1. **Read what we have.** Start with the earth-performance MCP:
+   `earth_status`, `earth_features` and `earth_assets`. They cover what the
+   running game exposes, not the whole engine, so also search the code,
+   [native/README.md](native/README.md) and
+   `native/tools/registry/switches.json`. If the game is offline or busy,
+   use those files. "Exists but off" counts as existing.
+2. **Adjust it.** Turn it on and tune it.
+3. **Extend it.** If tuning cannot reach the goal, improve that same system.
+4. **Create it** only when it is truly missing. Say where you looked and why
+   the existing system cannot do the job, then build it as a shared system.
+
+**Make settings live and scoped.** Expose each new tunable value through
+`earth_features` and `earth_apply` with its unit, range and default. If it
+needs a restart, say so there. Change the narrowest scope that solves the
+problem:
+
+| Scope | Use it for |
+| --- | --- |
+| One placed object | A single thing that looks wrong |
+| One asset or material | Every copy of that model or surface |
+| One place | A building, block, city or climate |
+| Global | The whole Earth |
+
+The narrowest scope wins, in the order of the table, and an unset value falls
+through to the next one. A local problem never justifies a global change.
+Before changing a global value, check it in several unlike places, such as a
+street, a room, a tunnel and the shore. Scopes are for looks and tuning.
+Physics, real sizes and the brightness of the sun stay the same everywhere.
+
+Not built yet: today `earth_apply` sets the hour, weather and on/off flags for
+the whole world, and edits placed objects and point lights. It has no
+per-material, per-asset or per-place settings. Until it does, never use a
+global change to fix a local problem. Report the gap, and do not build a
+private settings system for one feature.
+
 ## Choosing an approach
 
 Start with the outcome the owner wants. Treat a suggested technique as a
