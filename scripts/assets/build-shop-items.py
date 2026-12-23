@@ -16,6 +16,7 @@ import os
 import sys
 import time
 
+import bmesh
 import bpy
 import numpy as np
 from mathutils import Matrix, Vector
@@ -43,7 +44,7 @@ ALONE = {
     'cafe_chair': (lambda b, m: rooms.bentwood_chair(b, 'near', 0, 0, 0, m, m['cane']), 6000, 1024),
     'cafe_table_60': (lambda b, m: rooms.bistro_table(b, 'near', 0, 0, m, 0.30, 0.74), 3500, 1024),
     'cafe_table_68': (lambda b, m: rooms.bistro_table(b, 'near', 0, 0, m, 0.34, 0.74), 3500, 1024),
-    'cafe_stool': (lambda b, m: b.model('near', 'bar_chair_round_01', (0, 0, 0)), 5000, 1024),
+    'cafe_stool': (lambda b, m: b.model('near', 'bar_chair_round_01', (0, 0, 0)), 8000, 1024),
 }
 SOLID = {'cafe_back_bar', 'cafe_bar', 'cafe_bench', 'cafe_tree', *ALONE}
 
@@ -96,6 +97,20 @@ def tris(o):
     return len(o.data.loop_triangles)
 
 
+def weld(me):
+    """An imported mesh is split along its texture seams and sharp edges, and would open there as it is
+    collapsed. Its corners keep their own UVs; its shading is by angle again."""
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=2e-5)
+    bm.to_mesh(me)
+    bm.free()
+    if 'custom_normal' in me.attributes:
+        me.attributes.remove(me.attributes['custom_normal'])
+    me.shade_smooth()
+    me.set_sharp_from_angle(angle=math.radians(38))
+
+
 def thin_out(objs, most):
     """The heaviest meshes collapsed, each keeping a like share, until all have `most` triangles together."""
     count = {o: tris(o) for o in objs}
@@ -108,6 +123,7 @@ def thin_out(objs, most):
         lo, hi = (mid, hi) if sum(min(c, mid) for c in count.values()) <= most else (lo, mid - 1)
     for o, c in count.items():
         if c > lo:
+            weld(o.data)
             d = o.modifiers.new('d', 'DECIMATE')
             d.ratio = lo / c
             bpy.context.view_layer.objects.active = o
@@ -149,7 +165,7 @@ def bake_maps(o, name, side):
     bpy.ops.mesh.select_all(action='SELECT')
     bpy.ops.uv.smart_project(angle_limit=math.radians(66), island_margin=0.0, area_weight=0.0, correct_aspect=True, scale_to_bounds=False)
     bpy.ops.uv.average_islands_scale()
-    bpy.ops.uv.pack_islands(margin=3.0 / side, margin_method='FRACTION', rotate=True)
+    bpy.ops.uv.pack_islands(margin=3.0 / side, margin_method='SCALED', rotate=True, rotate_method='AXIS_ALIGNED', shape_method='AABB')  # boxes: the exact outlines take minutes
     bpy.ops.object.mode_set(mode='OBJECT')
     mats = [m for m in o.data.materials]
     made = {}
@@ -290,7 +306,8 @@ def main():
     sc.cycles.device, sc.cycles.samples, sc.cycles.use_denoising = 'CPU', 1, False
     sc.render.threads_mode, sc.render.threads = 'FIXED', int(arg('--threads', '3'))
     b = rooms.Room(seed=18, **rooms.SHOP)
-    rooms.cafe(b)
+    if want - set(ALONE) or '--list' in argv or '--plan' in argv:
+        rooms.cafe(b)
     bpy.context.view_layer.update()
     items = {}
     for g in b.groups.values():
@@ -325,6 +342,8 @@ def main():
             at, turn = first[name]
             objs = [o for o in items[name] if (o.matrix_world.translation - Vector(at)).length < 0.6][:4]
             origin, most, s = at, 6000, 1024
+        for o in sc.objects:  # a bake loads all that would be rendered
+            o.hide_render = True
         export(name, objs, origin, most, side(s), sources_of(objs))
 
 

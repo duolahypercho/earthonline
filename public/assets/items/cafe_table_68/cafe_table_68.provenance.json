@@ -1,0 +1,35 @@
+{
+ "version": "items-cafe_table_68-v1",
+ "title": "cafe table 68",
+ "author": "Earth Online, with Poly Haven models and surfaces",
+ "page": "https://polyhaven.com",
+ "licence": "CC0-1.0",
+ "changes": [
+  "built by scripts/assets/build-shop-items.py; its materials baked into one texture set",
+  "3308 triangles brought to 3308"
+ ],
+ "front": "+Z",
+ "bulb": null,
+ "assets": {
+  "cafe_table_68": {
+   "path": "external/household-items/cafe_table_68/cafe_table_68.glb",
+   "sha256": "271d47b9853049f582429d56b5032d50f6fd6cf3ef88ff2304c40e7fedf9ba1c",
+   "bytes": 1952824,
+   "triangles": 3308,
+   "dimensionsM": [
+    0.68,
+    0.737,
+    0.68
+   ],
+   "sourceSha256": "271d47b9853049f582429d56b5032d50f6fd6cf3ef88ff2304c40e7fedf9ba1c",
+   "sourceBytes": 1952824
+  }
+ },
+ "sources": [
+  {
+   "asset": "marble_01",
+   "page": "https://polyhaven.com/a/marble_01",
+   "licence": "CC0-1.0"
+  }
+ ]
+}

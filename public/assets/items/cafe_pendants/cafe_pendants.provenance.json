@@ -1,0 +1,35 @@
+{
+ "version": "items-cafe_pendants-v1",
+ "title": "cafe pendants",
+ "author": "Earth Online, with Poly Haven models and surfaces",
+ "page": "https://polyhaven.com",
+ "licence": "CC0-1.0",
+ "changes": [
+  "built by scripts/assets/build-shop-items.py; its materials baked into one texture set",
+  "29262 triangles brought to 13998"
+ ],
+ "front": "+Z",
+ "bulb": null,
+ "assets": {
+  "cafe_pendants": {
+   "path": "external/household-items/cafe_pendants/cafe_pendants.glb",
+   "sha256": "98c80e114dd69ca1fb23473939642464059377d98734bdc0778bd4a15a3e36d8",
+   "bytes": 12252988,
+   "triangles": 13998,
+   "dimensionsM": [
+    2.9672,
+    1.1519,
+    0.4672
+   ],
+   "sourceSha256": "98c80e114dd69ca1fb23473939642464059377d98734bdc0778bd4a15a3e36d8",
+   "sourceBytes": 12252988
+  }
+ },
+ "sources": [
+  {
+   "asset": "hanging_industrial_lamp",
+   "page": "https://polyhaven.com/a/hanging_industrial_lamp",
+   "licence": "CC0-1.0"
+  }
+ ]
+}

@@ -1,0 +1,64 @@
+{
+ "version": "items-cafe_back_bar-v1",
+ "title": "cafe back bar",
+ "author": "Earth Online, with Poly Haven models and surfaces",
+ "page": "https://polyhaven.com",
+ "licence": "CC0-1.0",
+ "changes": [
+  "built by scripts/assets/build-shop-items.py; its materials baked into one texture set",
+  "153920 triangles brought to 54337"
+ ],
+ "front": "+Z",
+ "bulb": null,
+ "assets": {
+  "cafe_back_bar": {
+   "path": "external/household-items/cafe_back_bar/cafe_back_bar.glb",
+   "sha256": "932c74f8c7d982825afa8559dee65c82ffa11c1a4f868eb7676af057ed6d7e7a",
+   "bytes": 14463804,
+   "triangles": 54337,
+   "dimensionsM": [
+    5.3,
+    2.17,
+    0.6533
+   ],
+   "sourceSha256": "932c74f8c7d982825afa8559dee65c82ffa11c1a4f868eb7676af057ed6d7e7a",
+   "sourceBytes": 14463804
+  }
+ },
+ "sources": [
+  {
+   "asset": "jug_01",
+   "page": "https://polyhaven.com/a/jug_01",
+   "licence": "CC0-1.0"
+  },
+  {
+   "asset": "long_white_tiles",
+   "page": "https://polyhaven.com/a/long_white_tiles",
+   "licence": "CC0-1.0"
+  },
+  {
+   "asset": "marble_01",
+   "page": "https://polyhaven.com/a/marble_01",
+   "licence": "CC0-1.0"
+  },
+  {
+   "asset": "oak_veneer_01",
+   "page": "https://polyhaven.com/a/oak_veneer_01",
+   "licence": "CC0-1.0"
+  },
+  {
+   "asset": "pot_enamel_01",
+   "page": "https://polyhaven.com/a/pot_enamel_01",
+   "licence": "CC0-1.0"
+  },
+  {
+   "asset": "wooden_bowl_01",
+   "page": "https://polyhaven.com/a/wooden_bowl_01",
+   "licence": "CC0-1.0"
+  },
+  {
+   "file": "labels.png",
+   "made": "image generator, for this project (external/cc0/rooms-generated/README.json)"
+  }
+ ]
+}

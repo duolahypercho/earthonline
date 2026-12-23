@@ -1,0 +1,64 @@
+{
+ "version": "items-cafe_bar-v1",
+ "title": "cafe bar",
+ "author": "Earth Online, with Poly Haven models and surfaces",
+ "page": "https://polyhaven.com",
+ "licence": "CC0-1.0",
+ "changes": [
+  "built by scripts/assets/build-shop-items.py; its materials baked into one texture set",
+  "83885 triangles brought to 44998"
+ ],
+ "front": "+Z",
+ "bulb": null,
+ "assets": {
+  "cafe_bar": {
+   "path": "external/household-items/cafe_bar/cafe_bar.glb",
+   "sha256": "2cc7b550464cb2e7f9ce1489a7e775b50dea54a3ed2f7f67f0dd098206e6ff17",
+   "bytes": 15464020,
+   "triangles": 44998,
+   "dimensionsM": [
+    3.97,
+    1.575,
+    0.75
+   ],
+   "sourceSha256": "2cc7b550464cb2e7f9ce1489a7e775b50dea54a3ed2f7f67f0dd098206e6ff17",
+   "sourceBytes": 15464020
+  }
+ },
+ "sources": [
+  {
+   "asset": "CashRegister_01",
+   "page": "https://polyhaven.com/a/CashRegister_01",
+   "licence": "CC0-1.0"
+  },
+  {
+   "asset": "carrot_cake",
+   "page": "https://polyhaven.com/a/carrot_cake",
+   "licence": "CC0-1.0"
+  },
+  {
+   "asset": "croissant",
+   "page": "https://polyhaven.com/a/croissant",
+   "licence": "CC0-1.0"
+  },
+  {
+   "asset": "marble_01",
+   "page": "https://polyhaven.com/a/marble_01",
+   "licence": "CC0-1.0"
+  },
+  {
+   "asset": "oak_veneer_01",
+   "page": "https://polyhaven.com/a/oak_veneer_01",
+   "licence": "CC0-1.0"
+  },
+  {
+   "asset": "wooden_cutting_board",
+   "page": "https://polyhaven.com/a/wooden_cutting_board",
+   "licence": "CC0-1.0"
+  },
+  {
+   "file": "labels.png",
+   "made": "image generator, for this project (external/cc0/rooms-generated/README.json)"
+  }
+ ]
+}
