@@ -28,16 +28,25 @@ pub(crate) fn static_mask(split: bool) -> u8 {
     if split { !MOVING } else { 0xff }
 }
 
-/// The statements of `lrc_revalidate` that trace a direction and code its depth
-/// as the blend stored it (radiance_visibility.wgsl).
-const FIRST: &str = "        let h=rt_hit_ex(origin,lrc_ray(i),0.,reach,false,reach+1.);\n";
+/// The calls `lrc_revalidate` may trace a direction with. `module_source` names
+/// the second wherever it holds the radiance cache (`scene::regional_queries`:
+/// the ray ends at the regional structure's horizon).
+const QUERIES: [&str; 2] = ["rt_secondary_hit_ex", "rt_hit_ex"];
+/// The last of the statements that trace a direction and code its depth as the
+/// blend stored it (radiance_visibility.wgsl).
 const LAST: &str = "        let now=select(65504.,unpack2x16float(pack2x16float(vec2f(depth,0.))).x,h.hit);\n";
 
-/// The part of `source` from the trace to the coded depth.
-pub(crate) fn traced(source: &str) -> &str {
-    let from = source.find(FIRST).expect("the guard's trace");
-    let to = from + source[from..].find(LAST).expect("the guard's depth") + LAST.len();
-    &source[from..to]
+/// The call the guard of `source` makes, and the part of it from the trace to
+/// the coded depth. None where the text is not the one this file knows.
+pub(crate) fn traced(source: &str) -> Option<(&'static str, &str)> {
+    QUERIES.into_iter().find_map(|query| {
+        let first = format!("        let h={query}(origin,lrc_ray(i),0.,reach,false,reach+1.);\n");
+        let mut calls = source.match_indices(&first);
+        let (from, _) = calls.next()?;
+        if calls.next().is_some() { return None; }
+        let to = from + source[from..].find(LAST)? + LAST.len();
+        Some((query, &source[from..to]))
+    })
 }
 
 /// What the guard sees of a direction through the moving instances alone,
@@ -45,6 +54,7 @@ pub(crate) fn traced(source: &str) -> &str {
 /// whole trace's verdict. A hit within 1/512 of the stored depth cannot be
 /// ordered against it from the depth's sixteen bits: that direction is traced
 /// whole. A moving hit farther than that lies behind the stored static one.
+/// QUERY is the call the guard makes.
 const SEEN: &str = "
 var<private> rt_query_mask: u32 = 127u;
 struct LrcSeen { hit: bool, lrc_dynamic: bool, now: f32 }
@@ -54,12 +64,12 @@ fn lrc_coded(h: RtHit, old: f32) -> f32 {
 }
 fn lrc_guard_seen(origin: vec3f, d: vec3f, old: f32, reach: f32) -> LrcSeen {
     rt_query_mask = 64u;
-    var h = rt_hit_ex(origin, d, 0., reach, false, reach + 1.);
+    var h = QUERY(origin, d, 0., reach, false, reach + 1.);
     rt_query_mask = 127u;
     let stored = abs(old);
     let slack = stored / 512. + 1e-4;
     if (h.hit && stored < 65504. && abs(h.t - stored) <= slack) {
-        h = rt_hit_ex(origin, d, 0., reach, false, reach + 1.);
+        h = QUERY(origin, d, 0., reach, false, reach + 1.);
         return LrcSeen(h.hit, h.lrc_dynamic, lrc_coded(h, old));
     }
     if (h.hit && h.t < stored) { return LrcSeen(true, h.lrc_dynamic, lrc_coded(h, old)); }
@@ -67,7 +77,8 @@ fn lrc_guard_seen(origin: vec3f, d: vec3f, old: f32, reach: f32) -> LrcSeen {
 }
 ";
 
-/// The radiance cache's module with the guard over the moving instances.
+/// The radiance cache's module with the guard over the moving instances, or
+/// unchanged, with a warning, where its text is not the one this file knows.
 pub(crate) fn source(native: &str) -> String {
     let mut queries = 0;
     let mut s: String = native.split_inclusive('\n').map(|line| {
@@ -78,11 +89,13 @@ pub(crate) fn source(native: &str) -> String {
             line.to_owned()
         }
     }).collect();
-    assert!(queries > 0, "the guard's queries take the mask");
-    let trace = traced(&s).to_owned();
-    crate::rt_waves::swap(&mut s, &trace,
-        "        let h=lrc_guard_seen(origin,lrc_ray(i),old,reach);\n        let now=h.now;\n");
-    s.push_str(SEEN);
+    let Some((query, trace)) = traced(&s).filter(|_| queries > 0) else {
+        eprintln!("radiance motion guard: its trace is not in this build of the shader; the whole guard stays");
+        return native.to_owned();
+    };
+    let trace = trace.to_owned();
+    s = s.replacen(&trace, "        let h=lrc_guard_seen(origin,lrc_ray(i),old,reach);\n        let now=h.now;\n", 1);
+    s.push_str(&SEEN.replace("QUERY", query));
     s
 }
 

@@ -45,15 +45,20 @@ fn radiance_motion_no_query_asks_for_the_moving_bit_alone() {
     assert_eq!(crate::rt_scene::RT_MASK_LEAF_CARDS as u8 & MOVING, 0);
 }
 
+/// Play's features: glass through rays, physical materials, settled reflections.
 fn features() -> ShaderFeatures {
-    ShaderFeatures { rt_gi: true, radiance_cache: true, rt_refine: true, surface_lighting: true,
-        dynamic_lighting: true, light_field: true, ..ShaderFeatures::NONE }
+    ShaderFeatures { glass_rt: true, physical_materials: true, stable_reflections: true,
+        ..crate::rt_gi::lumen::speed::gpu::waves::play_features() }
+}
+
+fn native_as<R>(features: ShaderFeatures, body: impl FnOnce(&str) -> R) -> R {
+    look::with_shader_features(features, || crate::radiance_cache::with_lumen_radiance_cache(true, || {
+        body(&crate::radiance_cache::shader_source())
+    }))
 }
 
 fn native<R>(body: impl FnOnce(&str) -> R) -> R {
-    look::with_shader_features(features(), || crate::radiance_cache::with_lumen_radiance_cache(true, || {
-        body(&crate::radiance_cache::shader_source())
-    }))
+    native_as(features(), body)
 }
 
 #[test]
@@ -61,14 +66,22 @@ fn radiance_motion_guard_source_validates_and_is_off_until_named() {
     use wgpu::naga;
     assert!(!crate::rt_gi::lumen::speed::Experiment::motion_guard().build() || crate::lab::enabled());
     assert_eq!(static_mask(false), 0xff);
-    native(|text| {
-        let moved = source(text);
-        assert!(!moved.contains(traced(text)) && moved.contains("lrc_guard_seen(origin,lrc_ray(i),old,reach)"));
-        let module = naga::front::wgsl::parse_str(&moved).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&moved)));
-        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
-            .validate(&module).unwrap_or_else(|e| panic!("{e:?}"));
-        assert!(module.entry_points.iter().any(|e| e.name == "lrc_revalidate"));
-    });
+    let plain = ShaderFeatures { rt_gi: true, radiance_cache: true, surface_lighting: true, ..ShaderFeatures::NONE };
+    for set in [plain, features(), ShaderFeatures { glass_detail: true, ..features() }] {
+        native_as(set, |text| {
+            let (query, _) = traced(text).expect("the guard's trace");
+            let moved = source(text);
+            assert!(traced(&moved).is_none() && moved.contains("lrc_guard_seen(origin,lrc_ray(i),old,reach)"));
+            assert!(moved.contains(&format!("var h = {query}(origin, d, 0., reach, false, reach + 1.);")));
+            let module = naga::front::wgsl::parse_str(&moved).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&moved)));
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                .validate(&module).unwrap_or_else(|e| panic!("{e:?}"));
+            assert!(module.entry_points.iter().any(|e| e.name == "lrc_revalidate"));
+            // A text it does not know stays as it is.
+            let unknown = text.replace("let h=rt_", "let other=rt_");
+            assert!(source(&unknown) == unknown);
+        });
+    }
 }
 
 /// Probes on a grid through the test's walls, 64 directions each.
@@ -79,7 +92,7 @@ const PROBES: u32 = 16 * 4 * 6;
 /// the whole trace's verdict (z) and the moving instances' (w).
 fn kernels(text: &str) -> String {
     let moved = source(text);
-    let whole = traced(text);
+    let (_, whole) = traced(text).expect("the guard's trace");
     format!("{moved}
 @group(2) @binding(41) var<storage, read_write> lg_rows: array<vec4f>;
 fn lg_origin(p: u32) -> vec3f {{
