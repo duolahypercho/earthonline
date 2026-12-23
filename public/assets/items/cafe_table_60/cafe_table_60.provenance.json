@@ -13,16 +13,16 @@
  "assets": {
   "cafe_table_60": {
    "path": "external/household-items/cafe_table_60/cafe_table_60.glb",
-   "sha256": "c6753856999872a84b05e0ed40918f65242ad7ef11db492838879e90474854cc",
-   "bytes": 2022076,
+   "sha256": "2cbfed7560b190ad2b16be9ffbdf3498f211ef8092ed0d94c009497bcfee28b0",
+   "bytes": 1524260,
    "triangles": 3308,
    "dimensionsM": [
     0.6,
     0.737,
     0.6
    ],
-   "sourceSha256": "c6753856999872a84b05e0ed40918f65242ad7ef11db492838879e90474854cc",
-   "sourceBytes": 2022076
+   "sourceSha256": "2cbfed7560b190ad2b16be9ffbdf3498f211ef8092ed0d94c009497bcfee28b0",
+   "sourceBytes": 1524260
   }
  },
  "sources": [

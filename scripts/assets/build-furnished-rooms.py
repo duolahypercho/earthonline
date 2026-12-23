@@ -224,6 +224,15 @@ class Room(v1.RoomSceneBuilder):
         me.from_pydata(verts, [], faces)
         me.polygons.foreach_set('use_smooth', [True] * len(me.polygons))
         me.set_sharp_from_angle(angle=math.radians(smooth))
+        # UVs in metres: a face that lies flat as seen from above, one that stands round and up
+        lay, girth, k = me.uv_layers.new(name='m'), v1.TAU * max(r for r, _ in profile), 0
+        for i, ((r0, z0), (r1, z1)) in enumerate(zip(profile, profile[1:])):
+            flat = abs(r1 - r0) > abs(z1 - z0)
+            for q in range(sides):
+                for ring, step in ((i, q), (i, q + 1), (i + 1, q + 1), (i + 1, q)):
+                    x, y, z = verts[ring * sides + step % sides]
+                    lay.data[k].uv = (x, y) if flat else (girth * step / sides, z)
+                    k += 1
         me.materials.append(mat)
         o = bpy.data.objects.new(me.name, me)
         o.location = at

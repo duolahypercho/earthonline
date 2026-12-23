@@ -288,6 +288,23 @@ def plan(greens):
     lamps = [dict(id=f'pendant-{i}', at=[px(x), py(BAR + 0.25), round(RH - 1.2, 2)], color=warm, candela=160.0, belongs_to='pendants') for i, x in enumerate((-1.45, -0.2, 1.05))]
     lamps += [dict(id=f'track-{i}', at=[px(x), py(y), round(RH - 0.2, 2)], color=warm, candela=420.0, belongs_to='tracks') for i, (x, y) in enumerate((x, y) for x in (-1.3, 1.3) for y in (1.1, 2.4, 3.7, 5.0))]
     lamps += [dict(id=f'wall-{i}', at=[px(HW - 0.18), py(y), 2.38], color=warm, candela=45.0, belongs_to='wall-lamps') for i, y in enumerate((1.75, 5.0))]
+    # strong enough together for the direct light EN 12464-1 asks for: 200 lx on the tables (a
+    # self-service restaurant), 300 lx along the counter (a buffet)
+    def lux(kind, x, y, up):
+        got = 0.0
+        for l in (l for l in lamps if l['id'].startswith(kind)):
+            d = [a - b for a, b in zip(l['at'], (px(x), py(y), up))]
+            r2 = sum(q * q for q in d)
+            got += l['candela'] * d[2] / r2 ** 1.5
+        return got
+    tables = [(x, y, h) for x, y, _, h in CAFE['tables']]
+    counter = [(x, BAR, 1.1) for x in (-1.5, -0.75, 0.0, 0.75, 1.5)]
+    mean = lambda kind, at: sum(lux(kind, *p) for p in at) / len(at)
+    k = (200.0 - mean('wall', tables) - mean('pendant', tables)) / mean('track', tables)
+    q = (300.0 - mean('wall', counter) - k * mean('track', counter)) / mean('pendant', counter)
+    for l in lamps:
+        l['candela'] = round(l['candela'] * (k if l['id'].startswith('track') else q if l['id'].startswith('pendant') else 1.0), 1)
+    print('[lamps]', {l['id']: l['candela'] for l in lamps}, f"tables {sum(mean(q, tables) for q in ('track', 'pendant', 'wall')):.0f} lx, counter {sum(mean(q, counter) for q in ('track', 'pendant', 'wall')):.0f} lx", flush=True)
     w, dp = round(2 * HW + 2 * wall, 3), round(D + 2 * wall, 3)
     return [dict(  # where people stand and sit stays in cafe-01.json, by the plan's id
         id='cafe-01', archetype='shop', storeys=1, front_width_m=w, depth_m=dp, exterior_wall_m=wall, opt_in=True, fixed=True,

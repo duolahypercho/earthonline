@@ -13,16 +13,16 @@
  "assets": {
   "cafe_back_bar": {
    "path": "external/household-items/cafe_back_bar/cafe_back_bar.glb",
-   "sha256": "932c74f8c7d982825afa8559dee65c82ffa11c1a4f868eb7676af057ed6d7e7a",
-   "bytes": 14463804,
+   "sha256": "ef766bc940c1406af78b582cb5e07d744b677d29114367fc1cbe0adf3b9d993d",
+   "bytes": 14283164,
    "triangles": 54337,
    "dimensionsM": [
     5.3,
     2.17,
     0.6533
    ],
-   "sourceSha256": "932c74f8c7d982825afa8559dee65c82ffa11c1a4f868eb7676af057ed6d7e7a",
-   "sourceBytes": 14463804
+   "sourceSha256": "ef766bc940c1406af78b582cb5e07d744b677d29114367fc1cbe0adf3b9d993d",
+   "sourceBytes": 14283164
   }
  },
  "sources": [

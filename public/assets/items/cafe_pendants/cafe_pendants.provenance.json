@@ -13,16 +13,16 @@
  "assets": {
   "cafe_pendants": {
    "path": "external/household-items/cafe_pendants/cafe_pendants.glb",
-   "sha256": "98c80e114dd69ca1fb23473939642464059377d98734bdc0778bd4a15a3e36d8",
-   "bytes": 12252988,
+   "sha256": "b8c7c51b801f8e64e38043b0b431177db6388e8b28fc5f3a7932cef0452679c9",
+   "bytes": 12231864,
    "triangles": 13998,
    "dimensionsM": [
     2.9672,
     1.1519,
     0.4672
    ],
-   "sourceSha256": "98c80e114dd69ca1fb23473939642464059377d98734bdc0778bd4a15a3e36d8",
-   "sourceBytes": 12252988
+   "sourceSha256": "b8c7c51b801f8e64e38043b0b431177db6388e8b28fc5f3a7932cef0452679c9",
+   "sourceBytes": 12231864
   }
  },
  "sources": [
