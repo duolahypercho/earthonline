@@ -1,6 +1,8 @@
 """One walk-in home for two-storey 1930s-40s stucco row houses: garage below, living floor above.
 
-A `fixed`, `opt_in` record for build-house-plans.py (which appends it to the drafted plans).
+Two `fixed`, `opt_in` records of one family for build-house-plans.py (which appends them to the
+drafted plans), one for each front the facade draws: open stairs up to a door set back 4.42 m,
+and a tunnel entry with the door 5.75 m back. Only the entry, bath and closet differ.
 Plan metres: x along the front from the left party wall seen from the street, y back from the
 front face, heights above the storey's floor. Every place is derived from the named sizes
 below. It is a typical layout, not a survey of any house.
@@ -21,17 +23,24 @@ DEPTH = 14.30         # plan depth; the back wall must land within EXIT_TOL of t
 LOT_WIDTH = 7.62      # [A] 25 ft lot: places the front window, which the facade draws
 
 # ---- the facade the game draws [KIT] -----------------------------------------------------
+FAMILY = 'walk-in-stucco-home'
 END_PIER = 0.14                   # DOELGER_END_PIER_M
-ENTRY_BAY = 1.94                  # min(1.94, 0.34 * (front - 2 * END_PIER))
-STAIR_OPENING = 1.52              # DOELGER_OPEN_STAIR_W_M
 CHEEK = 0.12                      # enterable_plans CHEEK_M
-DOOR_DEPTH = 14 * 0.255 + 0.85    # fit_doelger_stair: 14 treads and the landing
 SILL = 2.78                       # DOELGER_GROUND_STOREY_M: the porch rise
-FRONT_LEAF = 0.96                 # add_sunset_open_stair_alcove leaf width
+FRONT_LEAF = 0.96                 # the front door's leaf, both fronts
 GARAGE_DOOR = 2.70                # DOELGER_GARAGE_WIDTH_M
-BAY_DEPTH = 0.50                  # middle of the canted bay's 0.36-0.65 m
-BAY_PANE = 3.90                   # its centre pane, 3.70-4.16 m over those depths
-BAY_SILL, BAY_HEAD = 0.55, 2.55   # 0.52 / 2.58 and half of the 0.06 m sash
+BAY_DEPTH = 0.50                  # near the bay's panes at its shallowest and deepest
+BAY_SILL, BAY_HEAD = 0.55, 2.55   # 0.52 / 2.58 and half of the sash
+# fit_doelger_stair: 14 treads and the landing; the tunnel adds its flat vestibule
+OPEN_DOOR = 14 * 0.255 + 0.85
+TUNNEL_DOOR = 1.85 + 14 * 0.25 + 0.40
+# by door depth: record id, entry bay, stair opening, window pane, its position tolerance
+FRONTS = {
+    # ENTRY_BAY = min(1.94, 0.34 * front); DOELGER_OPEN_STAIR_W_M; canted bay centre pane 3.70-4.16
+    OPEN_DOOR: (FAMILY, 1.94, 1.52, 3.90, 0.25),
+    # min(2.06, 0.36 * front); DOELGER_TUNNEL_PORTAL_W_M; barrel bay, three front panes 4.12-4.40
+    TUNNEL_DOOR: (FAMILY + '-tunnel', 2.06, 1.65, 4.25, 0.30),
+}
 
 # ---- building sizes ----------------------------------------------------------------------
 EXT = 0.28                        # outer wall (the other plans and the kit shell)
@@ -49,30 +58,74 @@ LANDING = 1.00                    # [B] at least 0.914
 HALL_W = 1.04                     # [B] at least 0.914
 EXIT_TOL = 0.35                   # an exit's hole reaches 0.63 m in from the outline (add_plan_exits)
 
-# ---- derived places ----------------------------------------------------------------------
+# ---- derived places shared by both fronts --------------------------------------------------
 X0, X1 = EXT, WIDTH - EXT
 Y1 = DEPTH - EXT
-DOOR_X = END_PIER + ENTRY_BAY / 2
-PORCH_X1 = DOOR_X + STAIR_OPENING / 2 + CHEEK      # left column: porch, entry, bath, closet
-FRONT_X0 = PORCH_X1 + PART                         # living room and hall start here
-ENTRY_Y0 = DOOR_DEPTH + PART
-LIVING_Y1 = ENTRY_Y0 + 1.16
+
+
+def porch_x1(door_depth):
+    """The porch recess's far side (the recess reaches CHEEK past the stair opening)."""
+    _, bay, opening, _, _ = FRONTS[door_depth]
+    return END_PIER + bay / 2 + opening / 2 + CHEEK
+
+
+FRONT_X0 = max(map(porch_x1, FRONTS)) + PART       # living room, hall and all behind them
+COLUMN_X1 = FRONT_X0 - PART                        # left column: entry, bath, closet
+ENTRY_D = 1.16
+LIVING_Y1 = OPEN_DOOR + PART + ENTRY_D
 MID_Y0 = LIVING_Y1 + PART
 HALL_X1 = FRONT_X0 + HALL_W
+HALL_CX = FRONT_X0 + HALL_W / 2
 STAIR_X0 = X1 - STAIR_W
 FLIGHT_Y1 = MID_Y0 + (RISERS - 1) * TREAD
 CROSS_Y1 = FLIGHT_Y1 + LANDING + 0.08              # the hall's crosspiece behind the dining room
 BACK_Y0 = CROSS_Y1 + PART                          # kitchen and bedroom
 KITCHEN_X1 = X0 + 3.62
-BATH_Y1 = MID_Y0 + 2.40
-EXIT_X = X0 + 0.70                                 # both back doors
-BAY_X = END_PIER + ENTRY_BAY + (LOT_WIDTH - 2 * END_PIER - ENTRY_BAY) / 2
+EXIT_X = X0 + 0.68                                 # both back doors
+GARAGE_SPLIT = MID_Y0 - LANDING - PART             # the garage's front part ends before the stair's foot
+# the counter: two 1.219 m tops against the kitchen's partition corner
+COUNTER_L = 1.219
+RUN_X0 = KITCHEN_X1 - 2 * COUNTER_L
+SINK_X = KITCHEN_X1 - COUNTER_L / 2
 assert STAIR_X0 - PART - (HALL_X1 + PART) >= 2.4, 'too narrow for the dining room'
 assert Y1 - BACK_Y0 >= 3.0, 'too shallow for the kitchen'
+assert RUN_X0 >= EXIT_X + 0.5, 'the counter runs into the back door'
+
+
+class Front:
+    """What follows from the house's front door standing `door_depth` back."""
+
+    def __init__(self, door_depth):
+        self.id, bay, _, self.pane, self.pane_tol = FRONTS[door_depth]
+        self.door_depth = door_depth
+        self.door_x = END_PIER + bay / 2
+        self.porch_x1 = porch_x1(door_depth)
+        self.entry_y0 = door_depth + PART
+        self.entry_y1 = self.entry_y0 + ENTRY_D
+        self.bath_y0 = max(MID_Y0, self.entry_y1 + PART)
+        self.bath_y1 = self.bath_y0 + 2.40
+        self.closet_y0 = self.bath_y1 + PART
+        assert CROSS_Y1 - self.closet_y0 >= 0.6, 'no room left for the closet'
+        # the middle of the garage bay, where the facade draws the living room's window
+        self.bay_x = END_PIER + bay + (LOT_WIDTH - 2 * END_PIER - bay) / 2
 
 # ---- items: (x, y, height) from items/out and hard/out meta, floor-centre origin ----------
 SIZES = {
     'base_cabinet': (0.762, 0.639, 0.876),
+    'sink_base': (0.914, 0.639, 0.876),
+    'drawer_base': (0.457, 0.639, 0.876),
+    'wall_cabinet': (0.762, 0.334, 0.762),
+    'counter_run': (COUNTER_L, 0.635, 0.140),
+    'counter_sink': (COUNTER_L, 0.635, 0.140),
+    'couch_three_seat_worn': (2.130, 0.931, 0.840),
+    'sink': (0.838, 0.559, 0.410),             # drops into the top's cut; its tap with it
+    'range': (0.762, 0.680, 1.170),
+    'cabinet_low_long': (2.440, 0.520, 0.680),
+    'television_tube_small': (0.600, 0.471, 0.457),
+    'desk_lamp_jointed': (0.202, 0.614, 0.893),
+    'table_wood_plain': (1.134, 0.706, 0.800),
+    'ceiling_lamp_globe': (0.432, 0.432, 0.592),
+    'ceiling_socket_bulb_pull_chain': (0.110, 0.110, 0.165),
     'switch_plate': (0.070, 0.0173, 0.114),
     'table_low_wood': (0.916, 0.440, 0.533),
     'chair_wood_white': (0.432, 0.540, 0.957),
@@ -88,27 +141,75 @@ SIZES = {
     'watering_can_galvanised': (0.191, 0.452, 0.197),
     'dustpan_painted': (0.332, 0.368, 0.100),
 }
-CABINET_BACK = 0.305              # base_cabinet bounds: origin to its back
-# Not made yet: room kept for them. Range width, fridge depth: not found (nearest [K]/[L]).
+CABINET_BACK = 0.305              # floor cabinets and tops: origin to their back
+RANGE_BACK = 0.33
+WALL_CABINET_BACK = 0.1525
+# items whose origin is not their middle: (front y, back y, lowest z)
+BOUNDS = {
+    'base_cabinet': (-0.334, CABINET_BACK, 0.0), 'sink_base': (-0.334, CABINET_BACK, 0.0),
+    'drawer_base': (-0.334, CABINET_BACK, 0.0), 'wall_cabinet': (-0.182, WALL_CABINET_BACK, 0.0),
+    'counter_run': (-0.33, CABINET_BACK, 0.876), 'counter_sink': (-0.33, CABINET_BACK, 0.876),
+    'counter_short': (-0.33, CABINET_BACK, 0.876),
+    'sink': (-0.288, 0.272, 0.698), 'range': (-0.35, RANGE_BACK, 0.0),
+    'ceiling_lamp_globe': (-0.216, 0.216, -0.592), 'ceiling_socket_bulb_pull_chain': (-0.055, 0.055, -0.165),
+}
+COUNTER_TOP = 0.914               # [K]
+WALL_UNIT_Z = 1.371               # [K] 457 mm above the counter
+# Not made yet: room kept for them. Only the heights and widths with a letter are sourced.
 WAITING = {
-    'couch': (2.13, 0.86, 0.85),          # [O]
-    'tv_stand': (1.10, 0.45, 0.55),       # not found
-    'table_lamp': (0.30, 0.30, 0.55),     # not found
-    'ceiling_lamp': (0.30, 0.30, 0.15),   # not found
-    'dining_table': (1.20, 0.80, 0.74),   # height [O]; top not found
-    'fridge': (0.762, 0.635, 1.65),       # width [L]; depth [K] counter; height not found
-    'range': (0.762, 0.635, 0.914),       # height [K] counter
+    'table_lamp': (0.30, 0.30, 0.55),
+    'armchair': (0.80, 0.85, 0.90),
+    'fridge': (0.762, 0.635, 1.65),            # width [L]; depth [K] counter
+    'counter_short': (0.457, 0.635, 0.140),    # the top over one drawer base
+    'cabinet_filler': ((COUNTER_L - 0.914) / 2, 0.61, 0.876),
+    'dish_rack': (0.45, 0.33, 0.15),
+    'kettle': (0.22, 0.18, 0.24),
+    'books': (0.22, 0.16, 0.08),
+    'throw': (0.50, 0.45, 0.06),
+    'cushion': (0.42, 0.20, 0.40),
+    'rug': (2.40, 1.70, 0.012),
+    'curtain': (0.45, 0.12, 2.25),
+    'shoes': (0.30, 0.28, 0.10),
+    'mail': (0.24, 0.16, 0.006),
+    'coat': (0.45, 0.12, 1.00),
+    'furnace_grille': (0.40, 0.03, 0.80),
 }
 
-# hard/out/base_cabinet/parts.json: id, nodes, motion, handle, prompt, seconds
-CABINET_PARTS = [
-    ('door_L', {'type': 'hinge', 'pivot': [-0.357, -0.291, 0.117], 'axis': [0, 0, 1], 'open_deg': -95.0},
-     [-0.053, -0.335, 0.588], 'Open cupboard', 0.6),
-    ('door_R', {'type': 'hinge', 'pivot': [0.357, -0.291, 0.117], 'axis': [0, 0, 1], 'open_deg': 95.0},
-     [0.059, -0.335, 0.581], 'Open cupboard', 0.6),
-    ('drawer_L', {'type': 'slide', 'offset': [0, -0.38, 0]}, [-0.184, -0.335, 0.7745], 'Open drawer', 0.55),
-    ('drawer_R', {'type': 'slide', 'offset': [0, -0.38, 0]}, [0.184, -0.335, 0.7745], 'Open drawer', 0.55),
-]
+# hard/out/<unit>/parts.json: (node, motion, handle, prompt, seconds)
+def hinge(node, pivot, open_deg, handle):
+    motion = {'type': 'hinge', 'pivot': pivot, 'axis': [0, 0, 1], 'open_deg': open_deg}
+    return (node, motion, handle, 'Open cupboard', 0.6)
+
+
+def drawer(node, x, z):
+    return (node, {'type': 'slide', 'offset': [0, -0.38, 0]}, [x, -0.335, z], 'Open drawer', 0.55)
+
+
+def knob(node, x, effect):
+    motion = {'type': 'turn', 'pivot': [x, -0.296, 0.842], 'axis': [0, -1, 0], 'open_deg': 90.0}
+    return (node, motion, [x, -0.335, 0.842], 'Turn knob', 0.35, 'effect:' + effect)
+
+
+UNIT_PARTS = {
+    'range': [('oven_door', {'type': 'hinge', 'pivot': [0.0, -0.28, 0.235], 'axis': [1, 0, 0], 'open_deg': 90.0},
+               [0.0, -0.336, 0.752], 'Open oven', 0.9),
+              ('drawer', {'type': 'slide', 'offset': [0, -0.36, 0]}, [0.0, -0.322, 0.174], 'Open drawer', 0.6),
+              *[knob(f'knob_{i}', x, e) for i, (x, e) in enumerate(
+                  ((-0.3, 'burner_front_left'), (-0.215, 'burner_rear_left'), (0.0, 'oven'),
+                   (0.215, 'burner_front_right'), (0.3, 'burner_rear_right')))]],
+    'sink': [('lever', {'type': 'hinge', 'pivot': [0.0, 0.204, 1.074], 'axis': [0, 1, 0], 'open_deg': -24.0},
+              [0.09, 0.176, 1.104], 'Run tap', 0.3, 'effect:tap_water'),
+             ('spout', {'type': 'turn', 'pivot': [0.0, 0.204, 0.984], 'axis': [0, 0, 1], 'open_deg': 55.0},
+              [0.0, 0.014, 1.034], 'Swing spout', 0.5)],
+    'base_cabinet': [hinge('door_L', [-0.357, -0.291, 0.117], -95.0, [-0.053, -0.335, 0.588]),
+                     hinge('door_R', [0.357, -0.291, 0.117], 95.0, [0.059, -0.335, 0.581]),
+                     drawer('drawer_L', -0.184, 0.7745), drawer('drawer_R', 0.184, 0.7745)],
+    'sink_base': [hinge('door_L', [-0.433, -0.291, 0.117], -95.0, [-0.053, -0.335, 0.588]),
+                  hinge('door_R', [0.433, -0.291, 0.117], 95.0, [0.059, -0.335, 0.581])],
+    'drawer_base': [drawer(f'drawer_{i + 1}', 0.0, z) for i, z in enumerate((0.783, 0.6088, 0.4085, 0.2082))],
+    'wall_cabinet': [hinge('door_L', [-0.357, -0.1385, 0.028], -100.0, [-0.056, -0.1825, 0.123]),
+                     hinge('door_R', [0.357, -0.1385, 0.028], 100.0, [0.052, -0.1825, 0.116])],
+}
 # hard/out/switch_plate/parts.json
 TOGGLE = ({'type': 'hinge', 'pivot': [0, -0.0022, 0], 'axis': [1, 0, 0], 'open_deg': -48.0}, [0, -0.0155, -0.0075])
 
@@ -146,20 +247,20 @@ def window(id_, room_, wall, at, width, sill, head):
             'head_m': head, 'faces': 'outside'}
 
 
-def levels():
-    # no room stands in the porch recess (x < PORCH_X1, y < DOOR_DEPTH): it is outdoors, the facade's
+def levels(front):
+    # no room stands in the porch recess (x < porch_x1, y < door_depth): it is outdoors, the facade's
     flight = rect(STAIR_X0, MID_Y0, X1, FLIGHT_Y1)
     garage = {
         'height_m': SILL,
         'rooms': [
-            room('garage', 'garage', rect(FRONT_X0, X0, X1, ENTRY_Y0 + 0.16),
-                 rect(X0, ENTRY_Y0, FRONT_X0, Y1), rect(FRONT_X0, ENTRY_Y0 + 0.16, STAIR_X0 - PART, Y1),
+            room('garage', 'garage', rect(FRONT_X0, X0, X1, GARAGE_SPLIT),
+                 rect(X0, front.entry_y0, FRONT_X0, Y1), rect(FRONT_X0, GARAGE_SPLIT, STAIR_X0 - PART, Y1),
                  rect(STAIR_X0 - PART, FLIGHT_Y1 + PART, X1, Y1)),
             room('stair_bottom', 'landing', rect(STAIR_X0, MID_Y0 - LANDING, X1, MID_Y0)),
             room('stair', 'stair', flight),
         ],
         'doors': [
-            door('garage_door', 'outside', 'garage', (BAY_X, EXT / 2), GARAGE_DOOR, 'y', 0.0, 'vehicle'),
+            door('garage_door', 'outside', 'garage', (front.bay_x, EXT / 2), GARAGE_DOOR, 'y', 0.0, 'vehicle'),
             door('stair_door_below', 'garage', 'stair_bottom', (STAIR_X0 - PART / 2, MID_Y0 - LANDING / 2), DOOR_W, 'x',
                  STAIR_X0 - PART, into='garage'),
         ],
@@ -173,9 +274,9 @@ def levels():
         'height_m': LIVING_H,
         'rooms': [
             room('living', 'living', rect(FRONT_X0, X0, X1, LIVING_Y1)),
-            room('entry', 'entry', rect(X0, ENTRY_Y0, PORCH_X1, LIVING_Y1)),
-            room('bath', 'bath', rect(X0, MID_Y0, PORCH_X1, BATH_Y1)),
-            room('closet', 'storage', rect(X0, BATH_Y1 + PART, PORCH_X1, CROSS_Y1)),
+            room('entry', 'entry', rect(X0, front.entry_y0, COLUMN_X1, front.entry_y1)),
+            room('bath', 'bath', rect(X0, front.bath_y0, COLUMN_X1, front.bath_y1)),
+            room('closet', 'storage', rect(X0, front.closet_y0, COLUMN_X1, CROSS_Y1)),
             room('hall', 'hall', rect(FRONT_X0, MID_Y0, HALL_X1, CROSS_Y1),
                  rect(HALL_X1, FLIGHT_Y1, STAIR_X0 - PART, CROSS_Y1)),
             room('dining', 'dining', rect(HALL_X1 + PART, MID_Y0, STAIR_X0 - PART, FLIGHT_Y1 - PART)),
@@ -185,17 +286,20 @@ def levels():
             room('bedroom', 'bedroom', rect(KITCHEN_X1 + PART, BACK_Y0, X1, Y1)),
         ],
         'doors': [
-            door('front_door', 'outside', 'entry', (DOOR_X, DOOR_DEPTH), FRONT_LEAF, 'y', DOOR_DEPTH, 'entry'),
-            door('entry_living', 'entry', 'living', (FRONT_X0 - PART / 2, ENTRY_Y0 + 0.58), 1.0, 'x', PORCH_X1,
-                 'open_passage'),
-            door('living_hall', 'living', 'hall', (FRONT_X0 + HALL_W / 2, LIVING_Y1 + PART / 2), 0.92, 'y',
+            door('front_door', 'outside', 'entry', (front.door_x, front.door_depth), FRONT_LEAF, 'y', front.door_depth,
+                 'entry'),
+            # the entry opens to what stands beside it: the living room, or with the door far back the hall
+            door('entry_way', 'entry', 'living' if front.entry_y1 <= LIVING_Y1 else 'hall',
+                 (COLUMN_X1 + PART / 2, front.entry_y0 + ENTRY_D / 2), 1.0, 'x', COLUMN_X1, 'open_passage'),
+            door('living_hall', 'living', 'hall', (HALL_CX, LIVING_Y1 + PART / 2), 0.92, 'y',
                  LIVING_Y1, 'open_passage'),
             door('living_dining', 'living', 'dining', ((HALL_X1 + PART + STAIR_X0 - PART) / 2, LIVING_Y1 + PART / 2),
                  1.8, 'y', LIVING_Y1, 'open_passage'),
-            door('bath_door', 'hall', 'bath', (PORCH_X1 + PART / 2, MID_Y0 + 0.75), DOOR_W, 'x', PORCH_X1, into='bath'),
-            door('closet_door', 'hall', 'closet', (PORCH_X1 + PART / 2, BATH_Y1 + PART + 0.9), CLOSET_W, 'x',
-                 PORCH_X1, into='closet'),
-            door('kitchen_door', 'hall', 'kitchen', (FRONT_X0 + HALL_W / 2, CROSS_Y1 + PART / 2), DOOR_W, 'y',
+            door('bath_door', 'hall', 'bath', (COLUMN_X1 + PART / 2, front.bath_y0 + 0.75), DOOR_W, 'x', COLUMN_X1,
+                 into='bath'),
+            door('closet_door', 'hall', 'closet', (COLUMN_X1 + PART / 2, (front.closet_y0 + CROSS_Y1) / 2), CLOSET_W,
+                 'x', COLUMN_X1, into='closet'),
+            door('kitchen_door', 'hall', 'kitchen', (HALL_CX, CROSS_Y1 + PART / 2), DOOR_W, 'y',
                  CROSS_Y1, into='kitchen'),
             door('bedroom_door', 'hall', 'bedroom', (KITCHEN_X1 + PART + 0.62, CROSS_Y1 + PART / 2), DOOR_W, 'y',
                  CROSS_Y1, into='bedroom'),
@@ -204,16 +308,16 @@ def levels():
         ],
         'stairs': [],
         'windows': [
-            window('living_window', 'living', 'front', BAY_X, BAY_PANE, BAY_SILL, BAY_HEAD),
+            window('living_window', 'living', 'front', front.bay_x, front.pane, BAY_SILL, BAY_HEAD),
             # rear windows: the facade decides; sizes not found
-            window('kitchen_window', 'kitchen', 'back', KITCHEN_X1 - 1.10, 0.90, 1.07, 2.07),
+            window('kitchen_window', 'kitchen', 'back', SINK_X, 0.90, 1.12, 2.07),
             window('bedroom_window', 'bedroom', 'back', (KITCHEN_X1 + X1) / 2, 1.20, 0.90, 2.07),
         ],
     }
     return [garage, living]
 
 
-def furnish():
+def furnish(front):
     """Placements (a fixed list, set the way people leave things), lamps and moving parts."""
     placements, lamps, parts = [], [], []
 
@@ -226,34 +330,74 @@ def furnish():
         placements.append(q)
 
     # living room: seating on the right party wall, the way in along the left
-    sofa_x = X1 - WAITING['couch'][1] / 2 - 0.03
-    put('sofa', 'couch', 1, 'living', sofa_x, 2.75, yaw=-88.5)
+    sofa_x = X1 - SIZES['couch_three_seat_worn'][1] / 2 - 0.03
+    put('sofa', 'couch_three_seat_worn', 1, 'living', sofa_x, 2.75, yaw=-88.5)
+    put('sofa_cushion_a', 'cushion', 1, 'living', sofa_x + 0.17, 2.02, 0.45, -76.0)
+    put('sofa_cushion_b', 'cushion', 1, 'living', sofa_x + 0.14, 3.28, 0.45, -101.0)
+    put('sofa_throw', 'throw', 1, 'living', sofa_x - 0.05, 3.62, 0.62, -83.0)
+    put('rug', 'rug', 1, 'living', sofa_x - 1.25, 2.62, yaw=83.0)
     put('coffee_table', 'table_low_wood', 1, 'living', sofa_x - 1.02, 2.88, yaw=83.0)
     put('table_basket', 'basket_wicker_shallow', 1, 'living', sofa_x - 1.05, 3.08, 0.533, 61.0)
     put('lamp_table', 'nightstand_painted', 1, 'living', X1 - 0.29, 1.28, yaw=-84.0)
-    put('living_table_lamp', 'table_lamp', 1, 'living', X1 - 0.30, 1.30, 0.616)
+    put('living_table_lamp', 'table_lamp', 1, 'living', X1 - 0.22, 1.37, 0.616)
+    put('table_books', 'books', 1, 'living', X1 - 0.40, 1.10, 0.616, 17.0)
     put('wall_picture', 'picture_frame_white_wide', 1, 'living', X1 - 0.02, 2.66, 1.42, -90.0)
-    put('tv', 'tv_stand', 1, 'living', FRONT_X0 + 0.25, 2.55, yaw=93.0)
-    put('window_chair', 'chair_wood_white', 1, 'living', FRONT_X0 + 0.85, 1.05, yaw=148.0)
-    put('window_box', 'cardboard_box_taped', 1, 'living', FRONT_X0 + 0.27, 0.62, yaw=12.0)
+    stand_x = FRONT_X0 + SIZES['cabinet_low_long'][1] / 2 + 0.02
+    top = SIZES['cabinet_low_long'][2]
+    put('tv_cabinet', 'cabinet_low_long', 1, 'living', stand_x, 2.68, yaw=90.0)
+    put('tv', 'television_tube_small', 1, 'living', stand_x, 2.25, top, 93.0)
+    put('cabinet_lamp', 'desk_lamp_jointed', 1, 'living', stand_x, 3.42, top, 6.0)
+    put('armchair', 'armchair', 1, 'living', HALL_X1 + 0.62, 4.12, yaw=38.0)
+    put('window_chair', 'chair_wood_white', 1, 'living', FRONT_X0 + 1.02, 1.45, yaw=148.0)
+    put('window_box', 'cardboard_box_taped', 1, 'living', FRONT_X0 + 0.27, 0.82, yaw=12.0)
+    for id_, side in (('curtain_left', -1), ('curtain_right', 1)):
+        x = min(max(front.bay_x + side * front.pane / 2, FRONT_X0 + 0.25), X1 - 0.25)
+        put(id_, 'curtain', 1, 'living', x, X0 + 0.07, 0.40)
     # entry: the front door's swing takes most of it
-    put('entry_basket', 'basket_wicker_shallow', 1, 'entry', X0 + 0.16, LIVING_Y1 - 0.22, yaw=94.0)
+    put('entry_basket', 'basket_wicker_shallow', 1, 'entry', X0 + 0.16, front.entry_y1 - 0.22, yaw=94.0)
+    put('entry_shoes', 'shoes', 1, 'entry', X0 + 0.17, front.entry_y0 + 0.19, yaw=74.0)
+    put('entry_mail', 'mail', 1, 'entry', front.door_x + 0.12, front.entry_y0 + 0.24, yaw=27.0)
+    put('entry_coat', 'coat', 1, 'entry', X0 + 0.07, front.entry_y1 - 0.25, 0.75, 90.0)
+    # hall
+    put('hall_furnace', 'furnace_grille', 1, 'hall', HALL_X1 - 0.016, MID_Y0 + 2.45, 0.08, -90.0)
     # dining, seen from the living room
-    put('table', 'dining_table', 1, 'dining', HALL_X1 + PART + 1.35, MID_Y0 + 1.75, yaw=92.0)
-    put('dining_chair_a', 'chair_wood_ladderback_blue', 1, 'dining', HALL_X1 + PART + 0.53, MID_Y0 + 1.45, yaw=64.0)
-    put('dining_chair_b', 'chair_wood_white', 1, 'dining', HALL_X1 + PART + 2.10, MID_Y0 + 2.05, yaw=-101.0)
-    # kitchen: sink run and range on the back wall beside the back door
+    put('table', 'table_wood_plain', 1, 'dining', HALL_X1 + PART + 1.33, MID_Y0 + 1.75, yaw=92.0)
+    put('dining_chair_a', 'chair_wood_ladderback_blue', 1, 'dining', HALL_X1 + PART + 0.52, MID_Y0 + 1.45, yaw=64.0)
+    put('dining_chair_b', 'chair_wood_white', 1, 'dining', HALL_X1 + PART + 2.08, MID_Y0 + 2.05, yaw=-101.0)
+
+    # kitchen: the sink under the back window, one counter line to the partition corner
+    units = []
+
+    def unit(id_, asset, x, y, z=0.0, yaw=0.0):
+        put(id_, asset, 1, 'kitchen', x, y, z, yaw)
+        units.append((id_, asset))
+
+    width = lambda asset: SIZES[asset][0]
     back = Y1 - CABINET_BACK
-    cab_w = SIZES['base_cabinet'][0]
-    cab_a = EXIT_X + 0.60 + cab_w / 2
-    cabinets = [('cabinet_a', cab_a), ('cabinet_b', KITCHEN_X1 - cab_w / 2 - 0.01)]
-    for id_, x in cabinets:
-        put(id_, 'base_cabinet', 1, 'kitchen', x, back)
-    put('range', 'range', 1, 'kitchen', cab_a + cab_w + 0.006, Y1 - WAITING['range'][1] / 2)
-    put('pot', 'pot_enamel', 1, 'kitchen', cab_a + cab_w - 0.14, Y1 - 0.42, 0.914, 23.0)
-    put('board', 'cutting_board_wood', 1, 'kitchen', cab_a - 0.06, back - 0.08, 0.876, -7.0)
+    unit('drawers_a', 'drawer_base', RUN_X0 + width('drawer_base') / 2, back)
+    unit('cabinet_a', 'base_cabinet', RUN_X0 + width('drawer_base') + width('base_cabinet') / 2, back)
+    unit('sink_cabinet', 'sink_base', SINK_X, back)
+    filler = WAITING['cabinet_filler'][0]
+    put('filler_a', 'cabinet_filler', 1, 'kitchen', SINK_X - (width('sink_base') + filler) / 2, back)
+    put('filler_b', 'cabinet_filler', 1, 'kitchen', SINK_X + (width('sink_base') + filler) / 2, back)
+    put('counter_a', 'counter_run', 1, 'kitchen', RUN_X0 + COUNTER_L / 2, back)
+    put('counter_b', 'counter_sink', 1, 'kitchen', SINK_X, back)
+    unit('sink_bowls', 'sink', SINK_X, back)
+    unit('wall_unit_a', 'wall_cabinet', RUN_X0 + 0.61, Y1 - WALL_CABINET_BACK, WALL_UNIT_Z)
+    # the range on the partition wall, drawers and their top beside it
+    range_y = BACK_Y0 + 1.25
+    drawers_y = range_y + (width('range') + width('drawer_base')) / 2 + 0.006
+    unit('stove', 'range', KITCHEN_X1 - RANGE_BACK, range_y, yaw=-90.0)
+    unit('drawers_b', 'drawer_base', KITCHEN_X1 - CABINET_BACK, drawers_y, yaw=-90.0)
+    put('counter_c', 'counter_short', 1, 'kitchen', KITCHEN_X1 - CABINET_BACK, drawers_y, yaw=-90.0)
+    unit('wall_unit_b', 'wall_cabinet', KITCHEN_X1 - WALL_CABINET_BACK, drawers_y + 0.16, WALL_UNIT_Z, -90.0)
+    # what is used, where it is used
+    put('dish_rack', 'dish_rack', 1, 'kitchen', SINK_X - 0.84, back - 0.02, COUNTER_TOP, -4.0)
+    put('board', 'cutting_board_wood', 1, 'kitchen', RUN_X0 + 0.28, back - 0.07, COUNTER_TOP, -7.0)
+    put('kettle', 'kettle', 1, 'kitchen', KITCHEN_X1 - 0.45, range_y - 0.18, COUNTER_TOP, -118.0)
+    put('pot', 'pot_enamel', 1, 'kitchen', KITCHEN_X1 - 0.24, range_y + 0.17, COUNTER_TOP, 23.0)
     put('fridge', 'fridge', 1, 'kitchen', X0 + WAITING['fridge'][1] / 2 + 0.02, BACK_Y0 + 0.44, yaw=90.0)
-    put('kitchen_chair', 'chair_wood_ladderback_blue', 1, 'kitchen', KITCHEN_X1 - 0.42, BACK_Y0 + 1.05, yaw=-58.0)
+    put('kitchen_chair', 'chair_wood_ladderback_blue', 1, 'kitchen', KITCHEN_X1 - 0.38, BACK_Y0 + 0.40, yaw=-20.0)
     put('broom', 'broom_push_leaning', 1, 'kitchen', X0 + 0.30, BACK_Y0 + 1.45, yaw=90.0)
     put('can', 'watering_can_galvanised', 1, 'kitchen', X0 + 0.14, BACK_Y0 + 1.95, yaw=16.0)
     # bedroom and garage: only what already exists
@@ -263,25 +407,29 @@ def furnish():
     put('garage_box_b', 'cardboard_box_taped', 0, 'garage', X1 - 0.31, Y1 - 0.43, 0.342, -14.0)
     put('garage_dustpan', 'dustpan_painted', 0, 'garage', X1 - 0.90, Y1 - 0.30, yaw=31.0)
     # fixtures: switches and ceiling lamps
-    put('switch_entry', 'switch_plate', 1, 'entry', X0, ENTRY_Y0 + 0.55, SWITCH_H, 90.0)
-    put('switch_kitchen', 'switch_plate', 1, 'kitchen', FRONT_X0 + HALL_W / 2 - 0.62, BACK_Y0, SWITCH_H, 180.0)
+    put('switch_entry', 'switch_plate', 1, 'entry', X0, front.entry_y0 + 0.55, SWITCH_H, 90.0)
+    put('switch_kitchen', 'switch_plate', 1, 'kitchen', HALL_CX - 0.62, BACK_Y0, SWITCH_H, 180.0)
     put('switch_hall', 'switch_plate', 1, 'hall', FRONT_X0, MID_Y0 + 1.55, SWITCH_H, 90.0)
-    ceiling = LIVING_H - 0.22
-    put('hall_fixture', 'ceiling_lamp', 1, 'hall', FRONT_X0 + HALL_W / 2, MID_Y0 + 2.2, ceiling)
-    put('kitchen_fixture', 'ceiling_lamp', 1, 'kitchen', (X0 + KITCHEN_X1) / 2, (BACK_Y0 + Y1) / 2, ceiling)
+    # the top storey's ceiling stands at the plan's height; the fixtures hang from it
+    put('hall_fixture', 'ceiling_socket_bulb_pull_chain', 1, 'hall', HALL_CX, MID_Y0 + 2.2, LIVING_H)
+    put('kitchen_fixture', 'ceiling_lamp_globe', 1, 'kitchen', (X0 + KITCHEN_X1) / 2, (BACK_Y0 + Y1) / 2, LIVING_H)
 
     at = {p['id']: p['at'] for p in placements}
     candela = round(LUMENS / (4 * math.pi), 1)
-    for id_, owner, lift in (('living_light', 'living_table_lamp', 0.40), ('hall_light', 'hall_fixture', 0.0),
-                             ('kitchen_light', 'kitchen_fixture', 0.0)):
+    for id_, owner, lift in (('living_light', 'living_table_lamp', 0.40), ('hall_light', 'hall_fixture', -0.12),
+                             ('kitchen_light', 'kitchen_fixture', -0.44)):
         x, y, z = at[owner]
         lamps.append({'id': id_, 'level': 1, 'at': [x, y, r(z + lift)], 'color': WARM_2700K, 'candela': candela,
                       'radius_m': BULB_R, 'belongs_to': owner})
 
-    for id_, _ in cabinets:
-        for node, motion, handle, prompt, seconds in CABINET_PARTS:
-            parts.append({'id': f'{id_}_{node}', 'level': 1, 'placement': id_, 'nodes': [node], 'motion': motion,
-                          'handle': handle, 'prompt': prompt, 'seconds': seconds, 'collider': True})
+    for id_, asset in units:
+        for node, motion, handle, prompt, seconds, *drives in UNIT_PARTS[asset]:
+            part = {'id': f'{id_}_{node}', 'level': 1, 'placement': id_, 'nodes': [node], 'motion': motion,
+                    'handle': handle, 'prompt': prompt, 'seconds': seconds,
+                    'collider': motion['type'] != 'turn' and node != 'lever'}
+            if drives:
+                part['drives'] = drives
+            parts.append(part)
     for plate, lamp in (('switch_entry', 'living_light'), ('switch_hall', 'hall_light'),
                         ('switch_kitchen', 'kitchen_light')):
         parts.append({'id': f'{plate}_toggle', 'level': 1, 'placement': plate, 'nodes': ['toggle'],
@@ -296,15 +444,16 @@ def furnish():
     return placements, lamps, parts
 
 
-def needs():
+def needs(front):
     return {
         'clear_width_m': WIDTH,
         'clear_depth_m': r(DEPTH - EXT),
         'sill_m': [r(SILL - 0.08), r(SILL + 0.08)],
         'door_offset_m': [-0.05, 0.05],     # the plan stands against the party wall on the door's side
-        'door_depth_m': [-0.1, 0.1],
-        'openings': [{'id': 'living_bay', 'level': 1, 'at': [r(BAY_X), -BAY_DEPTH], 'width_m': BAY_PANE,
-                      'sill_m': BAY_SILL, 'head_m': BAY_HEAD, 'position_tolerance_m': 0.25, 'size_tolerance_m': 0.35}],
+        'door_depth_m': [-0.1, 0.1],     # about the plan's own front door
+        'openings': [{'id': 'living_bay', 'level': 1, 'at': [r(front.bay_x), -BAY_DEPTH], 'width_m': front.pane,
+                      'sill_m': BAY_SILL, 'head_m': BAY_HEAD, 'position_tolerance_m': front.pane_tol,
+                      'size_tolerance_m': 0.35}],
         'exits': [{'id': 'kitchen_exit', 'level': 1, 'at': [r(EXIT_X), DEPTH], 'position_tolerance_m': EXIT_TOL,
                    'part': 'back_door'},
                   {'id': 'yard_exit', 'level': 0, 'at': [r(EXIT_X), DEPTH], 'position_tolerance_m': EXIT_TOL,
@@ -324,12 +473,18 @@ def finishes():
     return [{'name': 'repainted, old floors', 'by_kind': by_kind}]
 
 
-def plans():
-    placements, lamps, parts = furnish()
-    return [{
-        'id': 'walk-in-stucco-home', 'name': 'Stucco row home over its garage', 'archetype': 'stucco-row',
+def home(door_depth):
+    """The record for a house whose front door stands `door_depth` back."""
+    front = Front(door_depth)
+    placements, lamps, parts = furnish(front)
+    return {
+        'id': front.id, 'family': FAMILY, 'name': 'Stucco row home over its garage', 'archetype': 'stucco-row',
         'era': '1930s-40s, altered', 'storeys': 2, 'front_width_m': WIDTH, 'depth_m': DEPTH,
         'exterior_wall_m': EXT, 'partition_m': PART, 'selection_weight': 0.0, 'opt_in': True, 'fixed': True,
-        'needs': needs(), 'levels': levels(), 'finishes': finishes(),
+        'needs': needs(front), 'levels': levels(front), 'finishes': finishes(),
         'placements': placements, 'lamps': lamps, 'parts': parts,
-    }]
+    }
+
+
+def plans():
+    return [home(d) for d in FRONTS]
