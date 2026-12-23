@@ -4332,6 +4332,8 @@ fn sf_select_receiver(
         "WINDOW_GLASS_ALL" => f.window_glass,
         // (`--traced-windows`) the windows the traced glass reflection meets (rt_reflect.wgsl)
         "TRACED_WINDOWS" => f.traced_windows,
+        // a pane's normal with three more bits (look_common.wgsl `lk_pane_pack`), in every shader that writes or traces glass
+        "PANE_BITS" => f.glass_detail,
         "GLASS_DETAIL" => f.glass_detail && f.rt_shadows && f.rt_leaf_shadows, // rt_scene.wgsl, rt_reflect.wgsl
         "ADAPTIVE_GLASS" => f.adaptive_glass,
         // (`--glass-reproject`, opt-in, with `--glass-rt`) the glass's history read where its reflection was (sky_resolve.wgsl)
@@ -5439,6 +5441,9 @@ const BLEND_GLASS_RT_HOOK: &str = r#"    // (`--glass-rt`) inline 3D hardware ra
             let b_wg_sg = min(glass_igu(b_wg_r1), 0.72);
             b_igu = mix(b_igu, min(b_igu, vec3<f32>(b_wg_sg)), wg_single);
 // sf:end
+// sf:WINDOW_GLASS+
+            if (RM_REAL_WIN && rw_pane_r > 0.0) { b_igu = vec3<f32>(rw_pane_r); }
+// sf:end
             if (RM_PANE_PHYS && lk_pane_clear) {
                 // (`--pane-reflectance`) a clear pane: the clear unit's reflectance from its glass (rooms.wgsl `rm_pane_igu`)
                 b_igu = vec3<f32>(rm_pane_igu(max(dot(n, v), 1e-3)));
@@ -5448,6 +5453,7 @@ const BLEND_GLASS_RT_HOOK: &str = r#"    // (`--glass-rt`) inline 3D hardware ra
             // lr:thin if (lr_sheet) { b_igu = vec3f(0.); }
             let b_fade = 1.0 - smoothstep(180.0, 220.0, b_vd);
             indirect_s = mix(indirect_s, b_rad * max(fss, b_igu) * glass_trace_occ(spec_occ), b_fade);
+            lk_spec_f = mix(lk_spec_f, lk_luma(max(fss, b_igu)), b_fade);
         }
     }"#;
 

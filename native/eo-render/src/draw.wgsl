@@ -5170,11 +5170,12 @@ fn shade(in: VOut) -> vec4<f32> {
                     lk_win_f0 = RM_PANE_IGU_F0;
                     lk_pane_clear = true;
                 }
-                let rw_g = rw_glass(rw_glass_kind(m.flags, room, in.aux.y < 0.0), objects[in.object].lod_group);
+                let rw_g = rw_glass_at(rw_glass_kind(m.flags, room, in.aux.y < 0.0), objects[in.object].lod_group, dot(n_light, v));
                 if (RM_REAL_WIN) {
                     // (`--real-windows`) what this kind of glass keeps, and mirrors (glass_types.rs)
                     pane_abs = clamp(1.0 - rw_g.inside + (1.0 - tb_frame_ao) * 0.28, 0.02, 0.90);
                     lk_win_f0 = rw_g.f0;
+                    rw_pane_r = rw_g.refl;
                     lk_pane_clear = false;
 // sf:HYBRID_ROOMS&WINDOW_GLASS+
                     wg_dirt = wg_dirt * rw_g.dirt;
@@ -5224,13 +5225,14 @@ fn shade(in: VOut) -> vec4<f32> {
                         s.albedo = mix(s.albedo, vec3<f32>(0.38, 0.37, 0.35), sash_w);
                         s.rough = mix(s.rough, 0.58, sash_w);
                         lk_win_f0 = mix(lk_win_f0, 0.04, sash_w);
+                        rw_pane_r = mix(rw_pane_r, 0.04, sash_w);
                         tier_b_rad = tier_b_rad * (1.0 - sash_w);
                     }
                     rm_sash_cov = 0.0;
                     if (SF_GLASS_RT) {
                         let nv_a = max(dot(n_light, v), 1e-4);
                         let fv_a = glass_schlick(lk_win_f0, nv_a, 4.0);
-                        let fv_igu = glass_igu(fv_a);
+                        let fv_igu = select(glass_igu(fv_a), rw_pane_r, RM_REAL_WIN);
                         let alpha_est = clamp(mix(s.alpha, 1.0, fv_igu), 0.08, 1.0);
                         rm_emit = tier_b_rad * (tb_w / alpha_est);
                     } else {
@@ -5349,10 +5351,11 @@ fn shade(in: VOut) -> vec4<f32> {
                 if (RM_REAL_WIN) {
                     // (`--real-windows`) the pane as its kind of glass is (glass_types.rs): lit through it,
                     // seen back through it, and mirroring what that glass mirrors
-                    let g = rw_glass(rw_glass_kind(m.flags, room, in.aux.y < 0.0), objects[in.object].lod_group);
+                    let g = rw_glass_at(rw_glass_kind(m.flags, room, in.aux.y < 0.0), objects[in.object].lod_group, dot(n_light, v));
                     rm_emit = ((r.night - rw_film_rad) * g.inside
                         + rm_ws_day_rad * (ws_scale * g.tv * g.inside / rw_tv_used)) * g.tint + rw_film_rad * g.dirt;
                     lk_win_f0 = g.f0;
+                    rw_pane_r = g.refl;
                     lk_pane_clear = false;
 // sf:WINDOW_SUNLIGHT&WINDOW_GLASS+
                     wg_dirt = wg_dirt * g.dirt;

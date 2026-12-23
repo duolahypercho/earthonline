@@ -168,6 +168,9 @@ const HOOK: &str = r#"    // (`--rt-gi`, `--rt-reflect`, `--rt-shadows`; rt_comp
         rtg_b = vec4<f32>(select(diffuse / LK_PI * diffuse_share * s.ao * rg_keep, vec3<f32>(0.0), rg_gl_skip), ao4.a);
 // sf:end
         rtg_n = vec4<f32>(normalize(lk_rt_n) * 0.5 + 0.5, select(0.67, 1.0, lk_rt_is_glass));
+// sf:PANE_BITS+
+        if (lk_rt_is_glass) { rtg_n = vec4<f32>(lk_pane_pack(normalize(lk_rt_n)), 1.0); }
+// sf:end
 // sf:PHYSICAL_MATERIALS+
         // D.rgb is the reflection response. A zero response keeps the existing
         // environment without altering the lobe width used by other passes.
