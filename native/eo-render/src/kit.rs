@@ -2047,6 +2047,10 @@ pub fn inputs_key_with(repo_root: &Path, palette: &[String], streets: bool, stre
             // the rooms from the templates: the fitter (bump with any change to enterable_plans.rs
             // that moves drawn geometry) and the data it reads
             h.update(b"house-plans-v2"); // v2: walls stop under the slab above
+            if let Some(id) = eo_kit::house_plans::asked_plan() {
+                h.update(b"house-plan-asked-v1");
+                h.update(id.as_bytes());
+            }
             if crate::enterable::house_interior_detail() {
                 h.update(b"house-interior-detail-v10");
                 if let Some(fb) = crate::enterable::furnished_building() {

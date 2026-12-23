@@ -3720,6 +3720,17 @@ and eo-app `kit_doors::tests` (a body walks from the walk up a stair porch and
 in through the door, 2.8 m up; with the house closed it stops at the wall).
 `--play --bench --segments house_walk_in --capture` walks it on camera.
 
+`--house-plans <id>` also asks for one template by id: it is tried first on every
+walk-in house with its storey count, and houses it is refused on keep their usual
+pick. A template marked `opt_in` is used no other way. One marked `fixed` is
+never stretched: it is shifted (mirrored if need be) until its front doorway
+meets the house's, at its drafted size, or refused with every rule it fails and
+the wanted and got values (`clear_width`, `clear_depth`, `sill_height`,
+`door_depth`, `storeys`, `storey_height`, `entry_door`, `outline`,
+`window_missing`, `window_position`, `window_width`, `window_sill`,
+`window_head`, `exit_missing`). eo-kit `house_plans` also reads a template's
+optional `needs`, `placements`, `lamps`, `parts` and `anchors`.
+
 `--skirt-normals` (off in every run, tier and `--play`; `--no-skirt-normals`
 keeps the skirts as before) gives each side of a foundation skirt (the kit's
 and the Blender-built buildings', eo-render `scene::skirt_quads_cut`) its
