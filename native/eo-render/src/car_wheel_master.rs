@@ -126,7 +126,13 @@ pub fn table(lib: &Library, list: &Treads, present: [bool; 3]) -> Result<Table> 
     let (mut bodies, mut tyres) = (0, 0);
     for (id, &m) in &lib.meta.vehicle_models {
         // a body registration refused is not drawn; one outside the tread sets has no row
-        let Some(b) = lib.meta.vehicle_lods.get(id).and_then(|lods| list.body(lods).ok().flatten()) else { continue };
+        let Some(lods) = lib.meta.vehicle_lods.get(id) else { continue };
+        // an imported car's own measurements (eo-agents `masks::kit`), else the fleet's list
+        let kit = lods.first().and_then(|l| treads::kit_tyres(&l.url).unwrap_or_else(|e| {
+            eprintln!("car wheels: {id} draws without its tyres' maps: {e:#}");
+            None
+        }));
+        let Some(b) = kit.as_ref().or_else(|| list.body(lods).ok().flatten()) else { continue };
         let k = TYPES.iter().position(|t| *t == b.kind).with_context(|| format!("{id}: tyre type {}", b.kind))?;
         let base = m as usize * MODEL_TEXELS;
         texels[base + 4] = [fixed(&b.brake), 0.0, 0.0, 0.0];

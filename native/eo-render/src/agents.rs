@@ -3470,8 +3470,8 @@ impl AgentsGpu {
         let draws = crate::pipeline_threads::checked(d, || match build_draws(compact, true) {
             Err(e) if !require_full && !compact && e.to_string().contains("XPC_ERROR_CONNECTION_INTERRUPTED") => {
                 compact = true;
-                compact_pipeline = Some("Metal interrupted full agent pipeline compilation");
-                eprintln!("gpu: Metal interrupted agent pipeline compilation, retrying with compact agent lighting");
+                compact_pipeline = Some("Metal interrupted full agent pipeline compilation; the shader features are off: car materials, and with them --car-paint-master, --car-glass-master and --car-wheel-master, and the lamps' measured lens areas");
+                eprintln!("gpu: Metal interrupted agent pipeline compilation, retrying with compact agent lighting: its shader features are off, so the cars draw without their own materials, and without --car-paint-master, --car-glass-master, --car-wheel-master and the lamps' measured lens areas where those were on");
                 build_draws(true, true)
             }
             result => result,

@@ -1225,9 +1225,7 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
             }
         }
 // sf:CAR_LAMP_MASTER+
-        if (lm_on && m.layer != -3 && m.layer != -4) {
-            em = lm_em;
-        }
+        em = select(em, lm_em, lm_on & (m.layer != -3) & (m.layer != -4));
         if ((m.flags & AG_M_HEAD) != 0u) {
             // (item 10) the light through the car's aged cover (its look is CM3's, `--car-wear`)
             em = em * ag_lm_cover(a);
@@ -1892,15 +1890,16 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     }
     // CAR_WEAR_SURFACE
 // sf:CAR_WHEEL_MASTER+
-    if (ag_cm7_bloom_guard) {
-        // (`--car-wheel-master`) the tyre's role back after CM3's age layer (above)
-        let role_bits = 15u << AG_ROLE_SHIFT;
-        g.m.flags = (g.m.flags & ~role_bits) | (AG_ROLE_TYRE << AG_ROLE_SHIFT);
-        ag_cm7_bloom_guard = false;
-    }
+    // (`--car-wheel-master`) the tyre's role back after CM3's age layer (above; a select, no
+    // branch: `ag_cp_settle`)
+    g.m.flags = select(g.m.flags, (g.m.flags & ~(15u << AG_ROLE_SHIFT)) | (AG_ROLE_TYRE << AG_ROLE_SHIFT), ag_cm7_bloom_guard);
+    ag_cm7_bloom_guard = false;
 // sf:end
     // CAR_DECALS_SURFACE
     // CAR_DAMAGE_SURFACE
+// sf:CAR_PAINT_DRAW+
+    ag_cp_settle(&g);
+// sf:end
     // (`--people-shading`) a person's skin, cloth and hair; compiled out without it.
     let is_person_model = ag_pipe_people() && ag_models[ag_agents[in.agent].model].model_class == AG_PERSON;
     let is_person = is_person_model && (g.m.flags & AG_M_ATLAS) != 0u; // (`AG_PIPE`)
@@ -2133,12 +2132,11 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
         }
     }
 // sf:CAR_GLASS+
-    if (car_on && car.cg != 1.0) {
-        // (`--car-glass-master`) a window's reflection with its second face's, or the
-        // cabin's light through the glass (`ag_cg_pane`), the fog as it was; a pane gone, nothing
-        let ff = look.fog_color.xyz * ag_car_fog(in.world, g.m);
-        c = select(vec4<f32>(ff + (c.rgb - ff) * car.cg, c.a), vec4<f32>(0.0), car.cg < 0.0);
-    }
+    // (`--car-glass-master`) a window's reflection with its second face's, or the
+    // cabin's light through the glass (`ag_cg_pane`), the fog as it was; a pane gone, nothing
+    // (a select, no branch: `ag_cp_settle`)
+    let cg_fog = look.fog_color.xyz * ag_car_fog(in.world, g.m);
+    c = select(c, select(vec4<f32>(cg_fog + (c.rgb - cg_fog) * car.cg, c.a), vec4<f32>(0.0), car.cg < 0.0), car_on & (car.cg != 1.0));
 // sf:end
     if (person) {
         c = vec4<f32>(c.rgb + pp_person(g, person_class), c.a);
@@ -3620,7 +3618,8 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             k.far_rough = ag_car_aa(sky_coat_rough, AG_CAR_FAR_AA * d.dn);
         }
 // sf:CAR_PAINT_DRAW+
-        // (`--car-paint-master`) the base coat as pigment and flakes (the fleet's metallic
+        // (`--car-paint-master`) the base coat as pigment and flakes, under the layers to come
+        // (`ag_cp_settle` ends it after them; the fleet's metallic
         // share is AG_CAR_FLAKE_METAL x its flakes; a custom, coupe or livery finish's is its coverage)
         ag_cp_paint(g, &k, a, local, nb, d, select((*g).s.metal / AG_CAR_FLAKE_METAL, (*g).s.metal, (custom_paint && !muni) || coupe_paint || role == AG_ROLE_LIVERY));
 // sf:end
@@ -3794,17 +3793,16 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             // its roughness; the sidewall's own-compound letters and ribs (B and A,
             // car/tyre/rubber lettering_same_compound) read a little darker and rougher (0.85,
             // the old lettering roughness) than the moulded surface
-            if (cm7.part == 1u) {
-                let void_m = saturate(max(cm7.ink, (1.0 - cm7.height) * 0.5));
-                c = mix(c, AG_CAR_RUBBER, void_m * 0.6);
-                ro = mix(ro, 0.9, void_m * 0.4);
-                c = mix(c, AG_CM7_RUBBER_NEW, cm7.rib * 0.5);
-                ro = mix(ro, AG_CM7_RUBBER_ROUGH, cm7.rib * 0.5);
-            } else if (cm7.part == 2u) {
-                let ink = max(cm7.ink, cm7.rib);
-                c = mix(c, AG_CAR_RUBBER, ink * 0.35);
-                ro = mix(ro, 0.85, ink * 0.5);
-            }
+            // (each by its own weight, 0 off its part: no branch, `ag_cp_settle`)
+            let void_m = select(0.0, saturate(max(cm7.ink, (1.0 - cm7.height) * 0.5)), cm7.part == 1u);
+            let bar_m = select(0.0, cm7.rib, cm7.part == 1u);
+            let ink_m = select(0.0, max(cm7.ink, cm7.rib), cm7.part == 2u);
+            c = mix(c, AG_CAR_RUBBER, void_m * 0.6);
+            ro = mix(ro, 0.9, void_m * 0.4);
+            c = mix(c, AG_CM7_RUBBER_NEW, bar_m * 0.5);
+            ro = mix(ro, AG_CM7_RUBBER_ROUGH, bar_m * 0.5);
+            c = mix(c, AG_CAR_RUBBER, ink_m * 0.35);
+            ro = mix(ro, 0.85, ink_m * 0.5);
             if (base.layer != -2) {
                 // (`--car-wheel-master`) CM3's age layer (car_age.wgsl) blooms every tyre
                 // surface toward AG_WEAR_TYRE_BLOOM; the wheels' records own the sidewall's
@@ -4613,17 +4611,21 @@ const AG_CP_GLINT_PX: f32 = 0.006;
 const AG_CP_GLINT_GAIN: f32 = 16.0;
 const AG_CP_PEEL_M: f32 = 0.004;
 const AG_CP_PEEL_SLOPE: f32 = 0.001;
+const AG_CP_BARE_F0: f32 = 0.04;
 
 // The paint's layers for look_light (`lk_cp_*`): `cov` the flakes' coverage of the
 // base coat (0 a solid colour, 1 a metallic), `local` the point in the body's frame,
 // `nb` its normal there. The sun's glints are the lobes' own (look_light), so
-// `ag_cf_light`'s are off (`fx.x`).
+// `ag_cf_light`'s are off (`fx.x`). The paint's metalness is spent on its flakes, so
+// `s.metal` holds the paint's share of the surface from here (1: all paint) until
+// `ag_cp_settle`: each layer over the paint (CM3's dirt and wear, CM9's stickers, CM11's
+// marks) already takes its own cover out of it.
 fn ag_cp_paint(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, a: AgAgent, local: vec3<f32>, nb: vec3<f32>, d: AgCarD, cov: f32) {
     let c = saturate(cov);
     let share = c * AG_CP_FLAKE_SHARE;
     lk_cp_on = true;
     lk_cp_flake = vec2<f32>(share / AG_CP_FLAKE_ALBEDO, 1.0 - share);
-    (*g).s.metal = 0.0;
+    (*g).s.metal = 1.0;
     (*g).s.rough = max((*g).s.rough, ag_car_aa(AG_CP_FLAKE_ROUGH, d.dn));
     lk_cp_spark = vec4<f32>(d.px, AG_CP_FLAKE_DENSITY * c, AG_CP_FLAKE_SLOPE, AG_CP_GLINT_PX);
     lk_cp_pos = local;
@@ -4634,15 +4636,35 @@ fn ag_cp_paint(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, a: AgAgent, lo
     // spans most of a wave (fading 35 % to 85 % of it), wider than the generic 2-3 px
     // pattern fade; past it the lacquer's wider lobe (ag_cf_paint) carries its mean.
     let keep = 1.0 - smoothstep(AG_CP_PEEL_M * 0.35, AG_CP_PEEL_M * 0.85, d.px);
-    if (keep > 0.0) {
-        // two value noises across the panel (st_noise's rms about its mean, 0.18 each)
-        let uv = select(local.xy, local.zy, abs(nb.x) > abs(nb.z));
-        let q = select(uv, local.xz, abs(nb.y) > max(abs(nb.x), abs(nb.z))) / AG_CP_PEEL_M;
-        let r = vec2<f32>(st_noise(q), st_noise(q + vec2<f32>(29.0, 6.0))) - 0.5;
-        let t = ag_rotate(a.rot, vec3<f32>(r.x, r.y, r.x - r.y));
-        lk_cp_peel = (t - (*g).n * dot(t, (*g).n)) * (AG_CP_PEEL_SLOPE / 0.25 * keep);
-    }
+    // two value noises across the panel (st_noise's rms about its mean, 0.18 each); no branch
+    // (`ag_cp_settle`)
+    let uv = select(local.xy, local.zy, abs(nb.x) > abs(nb.z));
+    let q = select(uv, local.xz, abs(nb.y) > max(abs(nb.x), abs(nb.z))) / AG_CP_PEEL_M;
+    let r = vec2<f32>(st_noise(q), st_noise(q + vec2<f32>(29.0, 6.0))) - 0.5;
+    let t = ag_rotate(a.rot, vec3<f32>(r.x, r.y, r.x - r.y));
+    lk_cp_peel = (t - (*g).n * dot(t, (*g).n)) * (AG_CP_PEEL_SLOPE / 0.25 * keep);
     (*k).fx.x = 0.0;
+}
+
+// After every layer over the paint, before the light: the flakes keep the paint's share
+// of the surface that is left, and what covers or replaces it (dust, film, vinyl, primer,
+// plastic, another car's paint) reflects off its own face, a dielectric's AG_CP_BARE_F0,
+// over its whole diffuse. A surface all paint is left as `ag_cp_paint` set it, to the bit.
+// Both sides are computed and selected: a branch few pixels take, deep in a shader this long,
+// loses values kept since its start (Apple's compiler; look_common.wgsl `lk_sky_sample_flat`).
+fn ag_cp_settle(g: ptr<function, AgSurf>) {
+    if (!(AG_FAM_PAINT || ag_fam_role(AG_ROLE_LIVERY))) {
+        return; // (`--car-split`: a constant)
+    }
+    let left = select(1.0, saturate((*g).s.metal), lk_cp_on);
+    let part = left < 1.0;
+    (*g).s.metal = select((*g).s.metal, 0.0, lk_cp_on);
+    lk_cp_flake = select(lk_cp_flake, vec2<f32>(lk_cp_flake.x * left, 1.0 - (1.0 - lk_cp_flake.y) * left), part);
+    lk_cp_spark.y = lk_cp_spark.y * left;
+    lk_cp_bare = AG_CP_BARE_F0 * (1.0 - left);
+    // the flakes' part of the base's F0: what the glints scale
+    let y = dot((*g).s.albedo, vec3<f32>(0.2126, 0.7152, 0.0722)) * lk_cp_flake.x;
+    lk_cp_part = y / max(y + lk_cp_bare, 1e-6);
 }
 // sf:end
 
@@ -4684,13 +4706,11 @@ fn ag_cg_frame(model: u32) -> vec4<f32> {
 // by its share (not on a bus), else clear. `hs`: the car's own numbers (`ag_car_prepare`).
 fn ag_cg_behind(fr: vec4<f32>, hs: vec2<f32>) -> f32 {
     let mpv = fr.y > AG_CG_MPV_TOP && fr.y <= AG_CG_BUS_TOP;
-    if (mpv && st_hash(hs + vec2<f32>(23.1, 7.9)) < AG_CG_PRIVACY_SHARE) {
-        return mix(AG_CG_T_PRIVACY.x, AG_CG_T_PRIVACY.y, st_hash(hs + vec2<f32>(17.3, 2.9)));
-    }
-    if (fr.y <= AG_CG_BUS_TOP && st_hash(hs + vec2<f32>(5.7, 31.3)) < AG_CG_FILM_SHARE) {
-        return AG_CG_T_FILM;
-    }
-    return AG_CG_T_REAR;
+    // (selects, no branch: `ag_cp_settle`)
+    let private_glass = mpv & (st_hash(hs + vec2<f32>(23.1, 7.9)) < AG_CG_PRIVACY_SHARE);
+    let filmed = (fr.y <= AG_CG_BUS_TOP) & (st_hash(hs + vec2<f32>(5.7, 31.3)) < AG_CG_FILM_SHARE);
+    let film = select(AG_CG_T_REAR, AG_CG_T_FILM, filmed);
+    return select(film, mix(AG_CG_T_PRIVACY.x, AG_CG_T_PRIVACY.y, st_hash(hs + vec2<f32>(17.3, 2.9))), private_glass);
 }
 
 // The light-through of the glass the cabin's light comes in by at `z` along the body: the
@@ -4724,13 +4744,11 @@ fn ag_cg_pane(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, in: AgOut, a: A
     let nout = select(-nraw, nraw, dot(nraw, local - vec3<f32>(0.0, md.center.y, md.center.z)) >= 0.0);
     var side = abs(nout.x) > AG_CG_SIDE_NX;
     var front = select(nout.z > 0.0, local.z >= fr.x, side);
-    if (in.glass_pane >= 1u && in.glass_pane <= 4u) {
-        // (`--car-glass-master`) the pane's class from the body's glass components: every
-        // fragment of a wrapped edge, quarter pane or stretched driver's window stays in it.
-        let pane = in.glass_pane - 1u;
-        side = pane == 1u || pane == 2u;
-        front = pane == 0u || pane == 1u;
-    }
+    // (`--car-glass-master`) the pane's class (1 to 4) from the body's glass components: every
+    // fragment of a wrapped edge, quarter pane or stretched driver's window stays in it.
+    let classed = (in.glass_pane >= 1u) & (in.glass_pane <= 4u);
+    side = select(side, (in.glass_pane == 2u) | (in.glass_pane == 3u), classed);
+    front = select(front, in.glass_pane <= 2u, classed);
     let screen = front && !side;
     let t0 = select(ag_cg_behind(fr, hs), select(AG_CG_T_FRONT, AG_CG_T_WINDSCREEN, screen), front);
     let nv = saturate(dot((*g).n, (*g).v));
@@ -4740,26 +4758,21 @@ fn ag_cg_pane(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, in: AgOut, a: A
     let ct = sqrt(max(1.0 - (1.0 - nv * nv) / (AG_CG_N * AG_CG_N), 1e-4));
     let tv = pow(ti, 1.0 / ct);
     let near = dot(in.normal, (*g).v) >= 0.0;
-    var absorb = 1.0 - (1.0 - fv) * tv;
-    var cg = 1.0 + (1.0 - fv) * tv * (1.0 - fv) * tv;
-    if (fr.z > 0.5) {
-        absorb = select(0.0, 1.0 - tv, near);
-        cg = select((1.0 - fv) * tv, 1.0, near);
-        (*k).fx.z = select(0.0, (*k).fx.z, near);
-    }
+    // (selects, no branch: `ag_cp_settle`)
+    let faces2 = fr.z > 0.5;
+    let absorb = select(1.0 - (1.0 - fv) * tv, select(0.0, 1.0 - tv, near), faces2);
+    let cg = select(1.0 + (1.0 - fv) * tv * (1.0 - fv) * tv, select((1.0 - fv) * tv, 1.0, near), faces2);
+    (*k).fx.z = select((*k).fx.z, 0.0, faces2 & !near);
     // the days since the wash (a plain per-car draw until CM3's wear layer gives each car its own)
     let days = -AG_CG_WASH_DAYS * log(max(1.0 - st_hash(hs + vec2<f32>(41.3, 13.7)), 1e-4));
-    if (fr.z < 0.5 || near) {
-        let film = AG_CG_FILM_ROUGH * (1.0 - exp(-days / AG_CG_FILM_DAYS));
-        sky_coat_rough = sqrt(sky_coat_rough * sky_coat_rough + film * film);
-        (*k).far_rough = sqrt((*k).far_rough * (*k).far_rough + film * film);
-        (*k).fx.z = (*k).fx.z + AG_CG_SPOT_HAZE * (1.0 - exp(-days / AG_CG_SPOT_DAYS));
-    }
+    let facing = (fr.z < 0.5) | near;
+    let film = AG_CG_FILM_ROUGH * (1.0 - exp(-days / AG_CG_FILM_DAYS));
+    sky_coat_rough = select(sky_coat_rough, sqrt(sky_coat_rough * sky_coat_rough + film * film), facing);
+    (*k).far_rough = select((*k).far_rough, sqrt((*k).far_rough * (*k).far_rough + film * film), facing);
+    (*k).fx.z = (*k).fx.z + select(0.0, AG_CG_SPOT_HAZE * (1.0 - exp(-days / AG_CG_SPOT_DAYS)), facing);
     let dmg = ag_cg_damage(a, local, screen);
-    if (dmg.x > 0.0) {
-        sky_coat_rough = max(sky_coat_rough, dmg.x);
-        (*g).s.rough = max((*g).s.rough, dmg.x);
-    }
+    sky_coat_rough = max(sky_coat_rough, dmg.x); // (0 whole: as it was)
+    (*g).s.rough = max((*g).s.rough, dmg.x);
     (*g).m.thin_absorption = absorb;
     (*k).cg = select(cg, -1.0, dmg.y > 0.5);
 }

@@ -25,6 +25,10 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
+/// An imported car's masks, cage, frames and tyres, by its GLB's SHA-256.
+#[path = "kit.rs"]
+pub mod kit;
+
 pub const VEHICLE_MASKS: &str = include_str!("../../data/vehicle-masks.json");
 
 /// The body folders whose bodies must carry masks (the plan's fleet-v4 and studio
@@ -268,7 +272,22 @@ fn corners(glb: &[u8]) -> Result<Vec<[f32; 3]>> {
     Ok(out)
 }
 
-fn check_corners(uv: &[u8], glb: &[u8], glb_sha256: &str, listed: u64) -> Result<()> {
+/// The masks' image itself: 4096 x 4096 RGBA at 8 bits.
+pub(crate) fn check_maps(png: &[u8]) -> Result<()> {
+    let reader = png::Decoder::new(std::io::Cursor::new(png)).read_info().map_err(|e| anyhow::anyhow!("the masks are not a PNG: {e}"))?;
+    let i = reader.info();
+    ensure!(
+        (i.width, i.height) == (MASK_SIZE, MASK_SIZE) && i.color_type == png::ColorType::Rgba && i.bit_depth == png::BitDepth::Eight,
+        "the masks are {}x{} {:?} {:?}, not {MASK_SIZE}x{MASK_SIZE} RGBA at 8 bits",
+        i.width,
+        i.height,
+        i.color_type,
+        i.bit_depth
+    );
+    Ok(())
+}
+
+pub(crate) fn check_corners(uv: &[u8], glb: &[u8], glb_sha256: &str, listed: u64) -> Result<()> {
     ensure!(uv.len() >= UV_HEADER && &uv[..8] == UV_MAGIC, "is not a mask coordinate file");
     let version = u32::from_le_bytes(uv[8..12].try_into()?);
     let count = u32::from_le_bytes(uv[12..16].try_into()?) as usize;

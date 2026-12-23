@@ -78,6 +78,9 @@ pub(super) fn group_vehicle_meshes(lib: &mut Library, old_len: usize) {
     let count = lib.meshes.len() - old_len;
     lib.meshes[first as usize..].rotate_right(count);
     lib.meta.mesh_triangles[first as usize..].rotate_right(count);
+    if let Some(d) = &mut lib.dents {
+        d.regroup(lib.meshes.len(), first as usize, count);
+    }
     for k in lib.models.iter_mut().flat_map(|m| &mut m.meshes) {
         if *k != crate::NO_MESH && *k >= first {
             *k = if (*k as usize) < old_len {
@@ -111,6 +114,7 @@ pub fn available() -> bool {
 /// Use the actual cook without the play fallback or any changes to active.json.
 pub fn validate_export(bytes: Vec<u8>, id: &str) -> Result<Vec<&'static str>> {
     let car = LocalCoupe {
+        sha256: eo_assets::glb::sha256_hex(&bytes),
         bytes,
         textures: true,
         optics: false,
@@ -170,6 +174,7 @@ pub(super) fn read(root: &Path) -> Result<LocalCoupe> {
     );
     Ok(LocalCoupe {
         bytes,
+        sha256: r.sha256.to_ascii_lowercase(),
         textures: true,
         optics: false,
         workshop: Some(r.id),

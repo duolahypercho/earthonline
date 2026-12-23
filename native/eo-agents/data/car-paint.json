@@ -15,6 +15,13 @@
           "source": "derived: fit to the EPFL RGL BRDF database (CC0), entry id 37 (a metallic paint swatch): flakes F0 0.35 at roughness 0.17 and a broad lobe F0 0.17 at 0.56 over a pigment albedo of 0.18; the flakes' share of the reflectance at n.v 0.7 (0.52 x 0.76 / (0.52 x 0.76 + 0.18)). MERL metallic paints fit 0.53 to 1.0 (offline target only)",
           "note": "the share of a metallic colour's reflectance its flakes carry"
         },
+        "bare_f0": {
+          "value": 0.04,
+          "bounds": [0.02, 0.08],
+          "wgsl": "AG_CP_BARE_F0",
+          "source": "derived: the Fresnel reflectance at normal incidence of a dielectric of index 1.5 in air, ((1.5 - 1) / (1.5 + 1))^2 = 0.04; the glTF 2.0 specification gives a dielectric's base the same index and value (appendix B)",
+          "note": "the F0 of what covers or replaces part of the paint: dust, road film, vinyl, primer, plastic, another car's paint. Lacquer over whole paint keeps none under it"
+        },
         "flake_albedo": {
           "value": 0.76,
           "bounds": [0.0, 1.0],

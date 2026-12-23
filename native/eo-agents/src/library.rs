@@ -446,17 +446,18 @@ struct Builder {
 }
 
 pub mod local_coupe;
+
+/// The dent weights of a car's three cooked levels, one set a vertex (`dent_stream`).
+type LevelWords = [Vec<[u32; 4]>; 3];
 pub mod metahuman;
 
 impl Builder {
-    fn vehicle(&mut self, id: &str, lods: &[Option<CookedBody>; 3], length: f32, wheel_radius: f32, opts: CookOptions, compact: bool) {
-        self.vehicle_caged(id, lods, length, wheel_radius, opts, compact, None);
-    }
-
-    /// `vehicle`, and with `cages` (`--car-damage`: the body's cage per level of detail) each
+    /// Append a vehicle's levels as one model. With `cages` (`--car-damage`: the body's cage per level of detail) each
     /// cooked level's dent weights and the model's cage in `Library::dents`.
+    /// `words`: each level's weights already made (an imported car's coarser levels have no
+    /// cage of their own); None makes each level's from its own cage.
     #[allow(clippy::too_many_arguments)]
-    fn vehicle_caged(&mut self, id: &str, lods: &[Option<CookedBody>; 3], length: f32, wheel_radius: f32, opts: CookOptions, compact: bool, cages: Option<&[crate::automotive::cages::Cage]>) {
+    fn vehicle_caged(&mut self, id: &str, lods: &[Option<CookedBody>; 3], length: f32, wheel_radius: f32, opts: CookOptions, compact: bool, cages: Option<&[crate::automotive::cages::Cage]>, words: Option<&LevelWords>) {
         // Bounds from the finest LOD present, else from the manifest length.
         let (min, max) = lods
             .iter()
@@ -489,7 +490,11 @@ impl Builder {
             };
             meshes[k] = mesh;
             if let (Some(cages), Some(c)) = (cages, &lods[k]) {
-                if let Err(e) = self.dent_weights(mesh, cages.get(k), c, remap.as_deref()) {
+                let words = match words {
+                    Some(w) => Ok(w[k].clone()),
+                    None => cages.get(k).context("no cage for this level").and_then(|cage| crate::automotive::dent_stream::body_words(cage, &c.prims, c.vertices.len())),
+                };
+                if let Err(e) = words.and_then(|w| self.dent_weights(mesh, w, remap.as_deref())) {
                     self.lib.meta.vehicle_notes.push(format!("{id}: drawn undented (level {k}: {e:#})"));
                     caged = false;
                 }
@@ -542,15 +547,14 @@ impl Builder {
         }
     }
 
-    /// (`--car-damage`) Library mesh `mesh`'s dent weights from `cage`, the cage of the cooked
-    /// level `body` it was made from (`remap`: the compaction's old-to-new vertex map, if any).
-    fn dent_weights(&mut self, mesh: u32, cage: Option<&crate::automotive::cages::Cage>, body: &CookedBody, remap: Option<&[u32]>) -> Result<()> {
-        use crate::automotive::dent_stream::{NO_STREAM, body_words};
-        let cage = cage.context("no cage for this level")?;
-        let mut words = body_words(cage, &body.prims, body.vertices.len())?;
+    /// (`--car-damage`) Library mesh `mesh`'s dent weights: `words`, one a vertex of the cooked
+    /// level it was made from (`remap`: the compaction's old-to-new vertex map, if any).
+    fn dent_weights(&mut self, mesh: u32, mut words: Vec<[u32; 4]>, remap: Option<&[u32]>) -> Result<()> {
+        use crate::automotive::dent_stream::NO_STREAM;
         let count = self.lib.vertices.len() - self.lib.meshes[mesh as usize].base_vertex as usize;
         if let Some(remap) = remap {
             let mut packed = vec![[0u32; 4]; count];
+            ensure!(words.len() == remap.len(), "{} weights for {} cooked vertices", words.len(), remap.len());
             for (old, &new) in remap.iter().enumerate() {
                 if new != u32::MAX {
                     packed[new as usize] = words[old];
@@ -2070,7 +2074,7 @@ fn cook_replacing(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motion
     for (id, lods) in &by_body {
         let body = &js.vehicles[id];
         let caged = body.lods.first().and_then(|l| dent_cages(&l.url));
-        b.vehicle_caged(id, lods, body.length_m as f32, body.wheel_radius_m as f32, opts, opts.studio_cars && id == "compactHatchSport", caged.as_deref());
+        b.vehicle_caged(id, lods, body.length_m as f32, body.wheel_radius_m as f32, opts, opts.studio_cars && id == "compactHatchSport", caged.as_deref(), None);
         // (`--car-wear`) a masked body's finest mesh: where its triangles' corners are in its masks
         if masked.contains(id)
             && let Some(lod0) = &lods[0]
@@ -3333,7 +3337,7 @@ pub(crate) mod tests_support {
     pub fn compact_vehicle(lods: &[CookedBody], cages: &[crate::automotive::cages::Cage]) -> Library {
         let mut b = Builder { lib: Library::default(), mat_ids: HashMap::new() };
         let levels = [lods.first().cloned(), lods.get(1).cloned(), lods.get(2).cloned()];
-        b.vehicle_caged("compacted", &levels, 4.0, 0.3, CookOptions::default(), true, Some(cages));
+        b.vehicle_caged("compacted", &levels, 4.0, 0.3, CookOptions::default(), true, Some(cages), None);
         b.lib
     }
 }
