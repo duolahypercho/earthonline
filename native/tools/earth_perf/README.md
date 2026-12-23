@@ -254,6 +254,131 @@ revision in this edit.
 {"revision":"launch-0","request":"evening-1","changes":{"hour":18.5,"weather":"clear","panel":"Lighting"}}
 ```
 
+**Change a material record.** A field `material.<record id>` holds the values
+to change in that record, for example the windscreen's roughness:
+
+```json
+{"revision":"launch-0","request":"glass-1","changes":{"material.car/finish/windscreen":{"roughness":0.05}}}
+```
+
+The game writes only the rows of the material buffer that use the finish and
+compiles nothing. The reply's `materials` gives the rows written and the
+pipelines built, and the game logs the same line. A field set to null, or the whole record set to
+null, goes back to the table's value. Revisions, `earth_undo` and `earth_redo`
+work as for other fields. `earth_assets` with `prefix` `material.` lists every
+record with its values, bounds, units and whether an edit shows in this run.
+A material that is the same on anything is recorded once, in
+`native/eo-assets/data/materials.json`: `metal/chrome`, `rubber/tyre`,
+`glass/clear`, `glass/home`. A record in another table names one with `"uses"`
+and has its values from there; fields it sets itself win. In `earth_assets`
+such a record shows `uses`, each value it has from there is marked `shared`,
+and the shared record lists `used_by`. An edit to `material.metal/chrome`
+changes every record that uses it. An edit to a shared value on
+`material.car/finish/chrome` makes that value the finish's own. A shared record
+that nothing draws live in this run is refused as `launch only`.
+The finishes (`car/finish/...`) are live in any run. The look records (coat,
+flakes, glass transmission, tyres, brakes) are live when the game was started
+with `--car-live-look`.
+
+To keep the edits, name the worktree that owns the tables, as the only change:
+`{"material.save":{"worktree":"/absolute/path/of/worktree"}}`. With the current
+revision, it writes the changed values of every session into that checkout's tables, each into the
+one that defines it (a shared record's into `materials.json`, a record's own
+into its table), and leaves the rest of each file as it is. A value that
+becomes a record's own is written with the shared one's bounds and source:
+correct the source by hand if the new value has another. A value changed there since the game read it
+stops the save. The engine's own managed checkout is refused.
+
+**Change how a car drives.** A field `vehicle.<name>` holds the driving settings
+to change on every such car, the player's and the traffic's:
+
+```json
+{"revision":"launch-0","request":"power-1","changes":{"vehicle.sedan":{"power_hp":300,"tyre_grip":1.1,"gears":[3.6,2.2,1.5,1.1,0.8]}}}
+```
+
+The cars take it at the next physics step, moving or not, and keep their pose,
+speed and gear; the game logs the settings' revision. Nothing is compiled or
+restarted. `earth_assets` with `prefix` `vehicle.` lists the cars: `vehicle.all`
+is what every car shares (sliding tyres, air density, grip on bare ground
+beside the paving, what a crash takes from the driving), and each car has its
+mass and balance, engine and torque curve, gearbox, steering, brakes, ABS and
+traction control, tyres, front and rear springs, dampers and anti-roll bars, drag
+and downforce, each with its bounds, unit, source and what it is. A list (`gears`,
+`torque_curve`, `steering_curve`) may change length within `count`. A taxi that uses the
+sedan's settings follows an edit of the sedan, except in the values of its own.
+Null, undo, redo and `{"vehicle.save":{"worktree":"..."}}` work as for
+materials; the table is `native/eo-player/data/vehicles.json`. While driving,
+`earth_status` `player.driving` has the engine speed, the gear and each wheel's
+load and slip.
+
+**Change what gives way to a car.** In a game started with `--breakaway-props`,
+`breakaway.<name>` holds the numbers of one kind of street furniture, anywhere:
+`{"breakaway.wasteBin":{"force_n":20000,"mass_kg":90}}`. `breakaway.all` is what every hit
+shares. `earth_assets` with prefix `breakaway.` lists each number with its bounds, unit
+and source, null goes back to the table, and `breakaway.save` writes the edits into
+`native/eo-player/data/breakaway.json`. The next hit uses them.
+
+**Change one thing, one asset, one place or the world.** `earth_features.settings`
+lists the settings that take a scope, each with its unit, range, default, the scopes it
+may be set at, and whether an edit shows at once or waits for a restart. A field
+`at.<scope>` holds the values set there:
+
+```json
+{"revision":"launch-0","request":"wear-1","changes":{"at.building/sf-building-w1":{"wall/weather.wear":0.9}}}
+```
+
+| Scope | Sets |
+| --- | --- |
+| `object/<id>` | one placed thing; the id may hold slashes, `object/<building>/<item>`, never an `@` |
+| `asset/<id>`, `material/<id>` | every use of it; an asset's id is its `earth_assets` key |
+| `material/<id>@building/<id>` | its use in that place only, with any place after the `@` |
+| `building/<id>`, `block/<lat>,<lon>`, `city/<id>`, `climate/<id>` | what stands there; a block is named by any point in it |
+| `area/<name>` | what stands in a drawn `outline`, `[[lat,lon],...]`; numbers ease in over `blend_m` metres inside its edge |
+| `world` | everything |
+
+The first that sets a value wins: the object; the asset or material in a place, the
+smallest place first; the asset; the material; the places, the smallest first; the world;
+the table. Each setting falls through on its own, and with none set each thing keeps its
+own value. Null for a value, or for the scope, clears it. Undo, redo, revisions and
+`earth_preview` work as for other fields.
+
+`earth_assets` with `prefix` `setting.<name>@<scope>` gives the value there and the scope
+it came from. At an object with no value of its own it cannot tell the object's place or
+material, and says so. `{"settings.save":{"worktree":"/absolute/path","file":"tmp/name.json"}}`
+writes every scoped edit as one file, and `--settings-layer <file>` starts a game with it.
+
+A building's walls take `wall/weather.wear` (dirt, run-off, chipping) and
+`wall/weather.paint_fade`, 0 to 1, at `building/<id>`, a block, an area, a city or the world.
+An id is `sf-building-` and the city data's own. Buildings built in Blender and the far
+layer, past 520 m, do not take them.
+
+Window glass is a shared material, one record a kind: `material.glass/home`, `shop`, `market`,
+`office`, `office_tinted` and `office_mirror`, with `tv_a`, `tv_b`, `reflect_a`, `reflect_b`,
+`dirt` and `tint`. An edit shows in the next frame on every window of that kind, with
+`--real-windows`. It cannot be set for one building or place yet.
+
+A car's own paint is such a setting: `at.asset/vehicle/<body>` with `car/body.color`
+(`"#205087"`) and `car/body.finish` (metallic, gloss, pearl or satin) paints every car of
+that body, driven, parked or in traffic; `at.world` every car that is not in a livery
+(buses, taxis, police). One placed car takes `finish` beside `color` in its `object.<id>`.
+The edit is on the drawn car, so its reflections follow and nothing is compiled.
+
+A material of the world can take its look from the shared table the cars use:
+`at.material/<name>` with `surface/shared.record` (`"metal/steel"`) draws every use of that
+material in the record's colour, roughness and metalness, and `material.metal/steel` then
+edits it together with the cars that use the record. `earth_assets` with `prefix` `surface.`
+lists the materials that can: named ones made of plain factors. A material with maps, or
+glass, takes none; one coloured in its vertices takes the finish alone. The street
+furniture's own table and the far city's baked boxes are not reached.
+
+To add a setting, put a parameter with `scopes` in `native/eo-assets/data/settings.json`
+(or your own record table), call `set_drawn` for its record where the thing is drawn, and
+read it with `LiveRecords::resolve` when a thing is placed or `scoped_revision` changes
+(eo-data `scoped.rs`).
+
+Not reached by an edit: the traced scene's copy of the vehicles' roughness, and a
+car painted in the garage, which keeps its paint. Restart the game for those.
+
 Inspect `earth_features.rendering` before a visual capture. It includes the
 configured renderer booleans, their live or launch controls, the selected
 shader specialization, the actually attached ray-traced passes and the
@@ -291,7 +416,8 @@ off / Toggle all).
 
 To place a model, set `object.my_id` to an object with the exact `asset`
 key and a `position` array in metres. Start with `placement_m` from status.
-Optional fields are `yaw` in degrees, `scale`, `hidden` and six-digit `color` in RGB.
+Optional fields are `yaw` in degrees, `scale`, `hidden` and six-digit `color` in RGB,
+and a vehicle's `finish`.
 People accept `clip` and a frozen `phase` from 0 to 1. Clear the phase
 to resume animation. Use `light.my_id` for point lights with a position,
 `candela`, `kelvin` and `range` in metres. The night gather shares space
@@ -314,7 +440,9 @@ position and simulation history.
 
 Use `earth_activate` for the same vehicle transfer. `earth_play` accepts
 an `input` object with `duration_ms` up to 1000, optional `forward` and
-`right` axes from -1 to 1, and `turn` in degrees per second. One session
+`right` axes from -1 to 1, and `turn` in degrees per second. `vehicle` true presses the
+key that enters or leaves the nearest car once, and `handbrake` true holds the handbrake.
+A car is driven by one pulse after another: `{"forward":1,"duration_ms":1000}`. One session
 controls the player at a time. Local input takes priority.
 
 For a stationary on-foot turn on an **offscreen edit host**, read the

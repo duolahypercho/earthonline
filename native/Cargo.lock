@@ -641,6 +641,7 @@ dependencies = [
  "eo-sim",
  "eo-sky",
  "eo-street",
+ "eo-streetscape",
  "eo-structures",
  "eo-ui",
  "eo-water",
@@ -688,7 +689,9 @@ dependencies = [
 name = "eo-builtin"
 version = "0.1.0"
 dependencies = [
+ "eo-agents",
  "eo-data",
+ "eo-player",
  "serde_json",
 ]
 

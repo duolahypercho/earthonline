@@ -2682,6 +2682,8 @@ pub struct KitRuntime {
     pub fit_light_generation: u64,
     /// the cook's context once the planner's city is there (`kit_city`).
     ctx_slot: Arc<Mutex<Option<Arc<CookContext>>>>,
+    /// The walls' rows an edit of `wall/weather` changes (wall_settings.rs).
+    walls: crate::wall_settings::WallRows,
 }
 
 // Hash iteration otherwise changes which equally ranked tile enters a
@@ -3382,6 +3384,7 @@ impl KitRuntime {
             fit_lights_pending: HashMap::new(),
             fit_light_generation: 0,
             ctx_slot: ctx_slot.clone(),
+            walls: Default::default(),
             wanted_scratch: HashSet::new(),
             gone_scratch: HashSet::new(),
             evict_zeros: vec![],
@@ -4002,6 +4005,7 @@ impl KitRuntime {
             for (b, g) in pack.buildings.iter().zip(&gs) {
                 ages[(g - g0) as usize] = b.age;
             }
+            self.walls.uploads(pack.tile, g0, &ages, gs.iter().copied().zip(pack.buildings.iter().map(|b| b.building)));
             finals.push(Write { target: Target::Age, offset: g0 as u64 * 16, data: Data::Bytes(bytemuck::cast_slice(&ages).to_vec()) });
         }
         Ok(Job::new(
@@ -4136,6 +4140,7 @@ impl KitRuntime {
     /// Mark the packs whose upload finished this frame resident (their
     /// objects were written by the job; their groups are written here).
     pub fn after_pump(&mut self, renderer: &crate::Renderer, queue: &wgpu::Queue, done: &[u64]) {
+        let mut landed = vec![];
         for &tag in done {
             if tag & TAG_KIT == 0 {
                 continue;
@@ -4178,7 +4183,11 @@ impl KitRuntime {
             self.write_groups(renderer, queue, key.0);
             self.account(a, true, key.1);
             self.stats.packs_uploaded += 1;
+            landed.push(key.0);
         }
+        let mut walls = std::mem::take(&mut self.walls);
+        walls.update(&landed, || self.kit_city(), |row, rows| renderer.write(queue, Target::Age, row as u64 * 16, bytemuck::cast_slice(rows)));
+        self.walls = walls;
     }
 
     /// Reset the per-frame group byte count (call before `update`).

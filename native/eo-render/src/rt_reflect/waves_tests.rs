@@ -37,8 +37,9 @@ fn lumen_reflect_wave_sources_validate() {
     let least = ShaderFeatures { rt_reflect: true, surface_lighting: true, ..ShaderFeatures::NONE };
     for f in [least, plain(), play(), ShaderFeatures { cinematic_reflections: true, ..play() }] {
         for on_screen in [false, true] {
-            launch(f, on_screen, || for hemisphere in [false, true] {
-                let source = source_with_hemisphere(hemisphere);
+            // (`--car-sharp-reflections`) the skip of a ray's own copy is in the text both read
+            launch(f, on_screen, || for (hemisphere, sharp) in [(false, false), (true, false), (false, true), (true, true)] {
+                let source = crate::rt_reflect::mirror::with_enabled(sharp, || source_with_hemisphere(hemisphere));
                 for (name, text) in [("rays", rays(&source)), ("hits", light(&source, false)),
                     ("misses", light(&source, true)), ("rest", rest(&source))] {
                     let module = naga::front::wgsl::parse_str(&text).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&text)));

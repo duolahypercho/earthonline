@@ -17,8 +17,12 @@
 //!   traffic, whose own bodies are the parked cars near the body
 //!   (`parked_car_boxes`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
+
+use eo_props::Model;
+use eo_render::props::GpuPropInstance;
+use eo_render::props_lib2 as lib2;
 
 use eo_player::solids::{KitPrism, LateSolids, MeshSolids, SOLID_REACH_M, SolidBox, SolidSource, TileSolids};
 use eo_player::world::{BuildingSet, TileKey};
@@ -71,10 +75,54 @@ pub fn tee_kit_city(
 /// props tile (`ready_for`), then cooks again with them.
 pub struct PropSolids {
     profiles: Vec<eo_player::solids::Profile>,
-    tiles: std::sync::Mutex<std::collections::HashMap<(i32, i32), Arc<Vec<SolidBox>>>>,
-    /// Boxes that no tile's cook places (the yard fences, eo-app yards.rs), by
-    /// the tile of their centre: each tile publishes its own with its props.
-    fixed: std::collections::HashMap<(i32, i32), Vec<SolidBox>>,
+    /// (`--breakaway-props`) each model's name in the breakaway table; empty with it off.
+    names: HashMap<u32, String>,
+    tiles: std::sync::Mutex<HashMap<(i32, i32), Arc<Published>>>,
+}
+
+/// A props tile's solids, and the drawn instances (by their place in the tile's) of each prop
+/// that can give way, by its number in `TileSolids::breakables`.
+#[derive(Default)]
+struct Published {
+    solids: TileSolids,
+    drawn: Vec<Vec<(u32, GpuPropInstance)>>,
+}
+
+/// Models past the catalogue's own that are of one of its kinds, by the kind's name in
+/// `eo-player/data/breakaway.json`. A model that is neither here nor in the catalogue holds.
+const DRAWN_AS: [(u32, &str); 8] = [
+    (Model::SignPost as u32, "signPole"),
+    (lib2::OH_CORNER_SIGN, "signPole"),
+    (lib2::OH_CABINET, "signalCabinet"),
+    (lib2::SIGNAL_POLE_BASE + eo_props::signal_poles::Part::Cabinet as u32, "signalCabinet"),
+    (lib2::RECOLOGY_CART_CLUSTER, "wasteCarts"),
+    (lib2::SF_GAMEWELL_BOX, "alarmBox"),
+    (lib2::SF_AWSS_HYDRANT, "highPressureHydrant"),
+    (lib2::SF_BIGBELLY_BIN, "compactorBin"),
+];
+
+/// The breakaway table's name for each of a library's `models` that it knows.
+fn kind_names(models: u32) -> HashMap<u32, String> {
+    let table = eo_player::breakaway::table();
+    let catalogue = table.kinds.iter().filter_map(|k| Some((Model::from_furniture_kind(&k.name)? as u32, k.name.clone())));
+    let trees = (lib2::TREE_BASE..lib2::TREE_BASE + lib2::MAX_TREE_SPECIES).chain(lib2::arbor_models::ARBOR_BASE..models);
+    let others = DRAWN_AS.iter().map(|&(m, name)| (m, name.to_owned()));
+    catalogue.chain(trees.map(|m| (m, "tree".to_owned()))).chain(others).collect()
+}
+
+/// A sign's plate is drawn apart from its post. It is the post's when it is this near to it (m on
+/// the plan): the plates stand at the post's face.
+const PLATE_REACH_M: f32 = 0.25;
+
+fn is_plate(model: u32) -> bool {
+    model == Model::SignPlate as u32 || (lib2::SIGN_MODEL_BASE..lib2::SIGNAL_POLE_BASE).contains(&model)
+}
+
+/// `to` as `from` sees it, both standing: its place and yaw in `from`'s own frame.
+fn seen_from(from: &GpuPropInstance, to: &GpuPropInstance) -> ([f64; 3], f64) {
+    let d = [0, 1, 2].map(|k| f64::from(to.pos[k]) - f64::from(from.pos[k]));
+    let (sin, cos) = f64::from(from.yaw).sin_cos();
+    ([d[0] * cos - d[2] * sin, d[1], d[0] * sin + d[2] * cos], f64::from(to.yaw) - f64::from(from.yaw))
 }
 
 /// The parked cars get boxes of their own only without the contact traffic
@@ -107,17 +155,8 @@ impl PropSolids {
                 eo_player::solids::Profile::of(tris)
             })
             .collect();
-        Self { profiles, tiles: Default::default(), fixed: Default::default() }
-    }
-
-    /// With boxes of fixed things, each published with the tile its centre is in
-    /// (before the props' workers publish).
-    pub fn with_fixed(mut self, boxes: Vec<SolidBox>) -> Self {
-        for b in boxes {
-            let key = TileKey::of(b.center[0], b.center[2]);
-            self.fixed.entry((key.x, key.z)).or_default().push(b);
-        }
-        self
+        let names = if eo_player::breakaway::breakaway_props() { kind_names(lib.models.len() as u32) } else { HashMap::new() };
+        Self { profiles, names, tiles: Default::default() }
     }
 
     /// Models with a profile (some solid level-0 triangles).
@@ -132,13 +171,39 @@ impl PropSolids {
     /// body. A prop drawn wholly over that reach (a signal's head, a sign on
     /// its pole) gives none.
     pub fn publish(&self, key: (i32, i32), instances: &[eo_render::props::GpuPropInstance], cars: impl Iterator<Item = ([f64; 3], f64, f64, [f64; 3])>, ground: impl Fn(f64, f64) -> f64) {
-        let mut boxes = vec![];
-        for i in instances {
-            let Some(profile) = self.profiles.get(i.model as usize).filter(|p| !p.boxes.is_empty()) else { continue };
+        let mut out = Published::default();
+        let plates = self.plates(instances);
+        let solid = |i: &GpuPropInstance| self.profiles.get(i.model as usize).filter(|p| !p.boxes.is_empty());
+        for (n, i) in instances.iter().enumerate() {
+            let Some(profile) = solid(i).filter(|_| !plates.values().flatten().any(|p| *p == n)) else { continue };
             let pos = i.pos.map(f64::from);
             let top = ground(pos[0], pos[2]) + SOLID_REACH_M;
-            eo_player::solids::profile_boxes(profile, pos, i.yaw as f64, i.scale, top, PROP_MIN_HEIGHT_M, &mut boxes);
+            let Some(name) = self.names.get(&i.model) else {
+                eo_player::solids::profile_boxes(profile, pos, i.yaw as f64, i.scale, top, PROP_MIN_HEIGHT_M, &mut out.solids.boxes);
+                continue;
+            };
+            // it and its plates, standing, and whole in its own frame
+            let parts: Vec<usize> = std::iter::once(n).chain(plates.get(&n).into_iter().flatten().copied()).collect();
+            let mut standing = vec![];
+            for p in parts.iter().map(|&p| &instances[p]) {
+                let Some(profile) = solid(p) else { continue };
+                eo_player::solids::profile_boxes(profile, p.pos.map(f64::from), p.yaw as f64, p.scale, top, PROP_MIN_HEIGHT_M, &mut standing);
+            }
+            let whole = || {
+                let mut whole = vec![];
+                for p in parts.iter().map(|&p| &instances[p]) {
+                    let (at, yaw) = seen_from(i, p);
+                    let Some(profile) = solid(p) else { continue };
+                    eo_player::solids::profile_boxes(profile, at, yaw, p.scale, f64::INFINITY, 0.0, &mut whole);
+                }
+                whole
+            };
+            out.solids.add_object(name, out.drawn.len() as u32, pos, i.yaw as f64, standing, whole);
+            if out.solids.breakables.len() > out.drawn.len() {
+                out.drawn.push(parts.iter().map(|&p| (p as u32, instances[p])).collect());
+            }
         }
+        let boxes = &mut out.solids.boxes;
         for (pos, y, yaw, [length, width, height]) in cars.filter(|_| parked_car_boxes()) {
             if !(length > 0.0 && width > 0.0 && height > 0.0) {
                 continue;
@@ -146,8 +211,33 @@ impl PropSolids {
             let top = (y + height).min(ground(pos[0], pos[2]) + SOLID_REACH_M);
             boxes.push(SolidBox { center: [pos[0], (y + top) * 0.5, pos[2]], half: [width * 0.5, (top - y) * 0.5, length * 0.5], yaw, support: false });
         }
-        boxes.extend_from_slice(self.fixed.get(&key).map_or(&[][..], Vec::as_slice));
-        self.tiles.lock().unwrap().insert(key, Arc::new(boxes));
+        self.tiles.lock().unwrap().insert(key, Arc::new(out));
+    }
+
+    /// The sign plates each post that can give way carries (their places in `instances`). A plate
+    /// on a post that holds stays its own.
+    fn plates(&self, instances: &[GpuPropInstance]) -> HashMap<usize, Vec<usize>> {
+        let mut out = HashMap::<usize, Vec<usize>>::new();
+        if self.names.is_empty() {
+            return out;
+        }
+        let table = eo_player::breakaway::table();
+        let posts: Vec<(usize, &GpuPropInstance)> = instances.iter().enumerate().filter(|(_, i)| self.names.contains_key(&i.model)).collect();
+        for (n, plate) in instances.iter().enumerate().filter(|(_, i)| is_plate(i.model)) {
+            let away = |p: &GpuPropInstance| (p.pos[0] - plate.pos[0]).hypot(p.pos[2] - plate.pos[2]);
+            let near = posts.iter().filter(|(_, p)| away(p) <= PLATE_REACH_M && p.pos[1] <= plate.pos[1]);
+            let Some((post, p)) = near.min_by(|a, b| away(a.1).total_cmp(&away(b.1))) else { continue };
+            if table.breakable(&self.names[&p.model]).is_some() && self.profiles.get(p.model as usize).is_some_and(|p| !p.boxes.is_empty()) {
+                out.entry(*post).or_default().push(n);
+            }
+        }
+        out
+    }
+
+    /// The drawn instances of prop `index` of tile `key` (eo-player `Loose::index`), as cooked,
+    /// each with its place among the tile's: the prop itself first, then what it carries.
+    pub fn drawn(&self, key: (i32, i32), index: u32) -> Option<Vec<(u32, GpuPropInstance)>> {
+        self.tiles.lock().unwrap().get(&key)?.drawn.get(index as usize).cloned()
     }
 
     /// The props tiles published (each kept: a few hundred boxes a tile).
@@ -159,7 +249,7 @@ impl PropSolids {
 impl SolidSource for PropSolids {
     fn tile(&self, key: TileKey, _buildings: &[u32]) -> TileSolids {
         match self.tiles.lock().unwrap().get(&(key.x, key.z)) {
-            Some(b) => TileSolids { boxes: b.as_ref().clone(), ..Default::default() },
+            Some(p) => p.solids.clone(),
             None => TileSolids { incomplete: true, ..Default::default() },
         }
     }
@@ -451,16 +541,71 @@ fn part_box(points: impl Iterator<Item = [f64; 3]>, basis: Option<&eo_kit::frame
 mod tests {
     use super::*;
 
+    /// A model of the library as one block of this size (width, height, depth) on its origin.
+    fn block([w, h, d]: [f32; 3], up: f32) -> eo_player::solids::Profile {
+        eo_player::solids::Profile { boxes: vec![([-w / 2.0, up, -d / 2.0], [w / 2.0, up + h, d / 2.0])] }
+    }
+
+    fn library(on: bool) -> PropSolids {
+        let mut profiles = vec![eo_player::solids::Profile::default(); lib2::RENDER_MODEL_COUNT];
+        profiles[Model::Hydrant as usize] = block([0.5, 0.8, 0.44], 0.0);
+        profiles[Model::SignPost as usize] = block([0.06, 1.0, 0.06], 0.0);
+        profiles[Model::SignPlate as usize] = block([1.0, 1.0, 0.01], -0.5);
+        profiles[Model::Bollard as usize] = block([0.2, 0.9, 0.2], 0.0);
+        PropSolids { profiles, names: if on { kind_names(lib2::RENDER_MODEL_COUNT as u32) } else { HashMap::new() }, tiles: Default::default() }
+    }
+
+    fn street() -> Vec<GpuPropInstance> {
+        let at = |model: Model, pos: [f32; 3], yaw: f32, scale: [f32; 3]| GpuPropInstance { pos, yaw, scale, model: model as u32, ..Default::default() };
+        vec![
+            at(Model::Bollard, [6.0, 0.0, 20.0], 0.0, [1.0; 3]),
+            at(Model::SignPost, [2.0, 0.0, 9.0], 0.5, [1.0, 3.0, 1.0]),
+            at(Model::Hydrant, [5.0, 0.0, 30.0], 0.0, [1.0; 3]),
+            at(Model::SignPlate, [2.0 + 0.05 * 0.5_f32.sin(), 1.6, 9.0 + 0.05 * 0.5_f32.cos()], 0.5, [0.3, 0.45, 1.0]),
+            at(Model::SignPlate, [6.05, 0.7, 20.0], 0.0, [0.3, 0.3, 1.0]),
+        ]
+    }
+
     #[test]
-    fn a_fixed_box_is_published_with_its_own_tile_only() {
-        let at = |x: f64| SolidBox { center: [x, 1.0, 5.0], half: [0.03, 1.0, 1.0], yaw: 0.0, support: false };
-        let s = PropSolids { profiles: vec![], tiles: Default::default(), fixed: Default::default() }.with_fixed(vec![at(5.0), at(-5.0)]);
-        let key = TileKey::of(5.0, 5.0);
-        assert!(!s.ready_for(key), "nothing before the tile's cook publishes");
-        s.publish((key.x, key.z), &[], std::iter::empty(), |_, _| 0.0);
-        let got = s.tile(key, &[]).boxes;
-        assert_eq!(got.len(), 1);
-        assert_eq!(got[0].center, [5.0, 1.0, 5.0]);
+    fn with_breakaway_off_a_tile_has_its_boxes_and_nothing_else() {
+        let ps = library(false);
+        ps.publish((0, 0), &street(), std::iter::empty(), |_, _| 0.0);
+        let mut boxes = vec![];
+        for i in street() {
+            eo_player::solids::profile_boxes(&ps.profiles[i.model as usize], i.pos.map(f64::from), i.yaw as f64, i.scale, SOLID_REACH_M, PROP_MIN_HEIGHT_M, &mut boxes);
+        }
+        let t = ps.tile(TileKey { x: 0, z: 0 }, &[]);
+        assert_eq!((t.boxes, t.breakables.len()), (boxes, 0));
+        assert!(ps.drawn((0, 0), 0).is_none());
+    }
+
+    #[test]
+    fn a_post_takes_its_plate_with_it_and_a_bollard_keeps_its_own() {
+        let ps = library(true);
+        ps.publish((0, 0), &street(), std::iter::empty(), |_, _| 0.0);
+        let t = ps.tile(TileKey { x: 0, z: 0 }, &[]);
+        assert_eq!(t.boxes.len(), 5, "every prop is as solid as before");
+        assert_eq!(t.breakables.len(), 2);
+        let (post, hydrant) = (&t.breakables[0], &t.breakables[1]);
+        assert_eq!((post.boxes.len(), post.whole.len(), hydrant.boxes.len()), (2, 2, 1));
+        // the plate in the post's own frame: 5 cm in front of it
+        let plate = &post.whole[1];
+        assert!(plate.center[0].abs() < 1e-6 && (plate.center[2] - 0.05).abs() < 1e-6 && plate.yaw.abs() < 1e-6, "{plate:?}");
+        assert!((post.whole[0].half[1] - 1.5).abs() < 1e-6, "all of the post, over a walker's height too");
+        let slots = |i: u32| ps.drawn((0, 0), i).unwrap().iter().map(|p| p.0).collect::<Vec<_>>();
+        assert_eq!((slots(post.index), slots(hydrant.index)), (vec![1, 3], vec![2]));
+    }
+
+    /// Every kind the table says gives way is one that some drawn model is.
+    #[test]
+    fn each_kind_that_gives_way_is_drawn_by_some_model() {
+        let names: HashSet<String> = kind_names(lib2::RENDER_MODEL_COUNT as u32 + 1).into_values().collect();
+        for k in eo_player::breakaway::table().kinds.iter().filter(|k| k.gives.is_some()) {
+            assert!(names.contains(&k.name), "no model is a {}", k.name);
+        }
+        for (_, name) in DRAWN_AS {
+            assert!(eo_player::breakaway::table().kinds.iter().any(|k| k.name == name), "{name} is not in the table");
+        }
     }
 
     #[test]

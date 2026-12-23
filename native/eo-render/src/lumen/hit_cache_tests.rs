@@ -289,6 +289,12 @@ mod adaptive;
 #[path = "wide_tests.rs"]
 mod wide_pictures;
 
+#[path = "list_once_tests.rs"]
+mod list_once;
+
+#[path = "probe_share_tests.rs"]
+mod probe_shared;
+
 /// A cell that no ray ends in is given up.
 #[test]
 #[ignore = "requires a hardware ray-query adapter"]

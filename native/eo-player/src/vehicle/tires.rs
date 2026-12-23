@@ -1,6 +1,6 @@
 //! Four contact patches. Positive forward is +z, and every force applied at
 //! the road has a moment arm about the actual loaded centre of mass.
-use super::{Controls, Vehicle};
+use super::{Controls, Vehicle, WheelTelemetry, slip};
 use crate::world::{CollisionWorld, layer};
 use crate::{WeatherPhysics, tuning};
 use rapier3d::control::Wheel;
@@ -9,27 +9,6 @@ use rapier3d::prelude::*;
 /// Minimum cosine between contact normal and chassis up before Rapier's
 /// `1 / cos` slope projection is treated as a grazing lip/kerb face.
 const GRAZING_MIN_COS: f32 = 0.60;
-/// Progressive hydraulic bump stop engages over the final 35% of travel.
-const BUMP_STOP_START_FRACTION: f32 = 0.65;
-const BUMP_STOP_SPRING_GAIN: f32 = 1.80;
-const BUMP_STOP_DAMP_GAIN: f32 = 4.00;
-const BUMP_STOP_MAX_DAMP_SHARE: f32 = 0.55;
-/// Stateless front/rear anti-roll bars (60/40 front bias for planted understeer
-/// while preserving diagonal articulation over steep angled driveway aprons).
-const ARB_STIFFNESS_RATIO: f32 = 0.65;
-const ARB_DAMPING_RATIO: f32 = 0.25;
-const ARB_FRONT_SHARE: f32 = 0.60;
-const ARB_MAX_UNLOAD_FRACTION: f32 = 0.85;
-/// Smooth progressive lateral slip curve stiffness per unit normal load (rad^-1).
-/// Higher rear stiffness gives calm straight-line and high-speed stability.
-const CORNERING_STIFFNESS_FRONT: f32 = 14.5;
-const CORNERING_STIFFNESS_REAR: f32 = 16.5;
-/// Maximum longitudinal service-brake modulation under full steering (ABS).
-const ABS_MAX_LONG_REDUCTION: f32 = 0.22;
-// Accelerator tuning for precise maneuvers in the reverse range.
-const REVERSE_ACCEL_MPS2: f64 = 2.3;
-const REVERSE_TAPER_START_MPS: f64 = 2.0;
-const REVERSE_POWER_CUTOFF_MPS: f64 = 6.0;
 
 #[derive(Clone, Copy)]
 struct BrakePatch {
@@ -137,7 +116,7 @@ impl Vehicle {
     ) {
         let dt = tuning::FIXED_STEP_S as f32;
         let s = &self.spec;
-        let drive = s.powertrain.expect("road vehicle has a powertrain");
+        let drive = s.settings.as_ref().expect("road vehicle has settings");
         let chassis = &mut world.physics.bodies[self.body];
         // The solver must integrate every commanded impulse, including a held
         // service brake. Letting the chassis go to sleep between those impulses
@@ -150,8 +129,20 @@ impl Vehicle {
         let wind = weather.effective_wind();
         let air = chassis.linvel() - Vector::new(wind[0] as f32, 0.0, wind[1] as f32);
         chassis.apply_impulse(-air * (air.length() * s.aero_factor as f32 * dt), false);
+        if drive.downforce_area_m2 != [0.0; 2] {
+            // Along the car, so a side wind or a slide does not press it down.
+            let rotation = *chassis.rotation();
+            let ahead = f64::from(air.dot(rotation * Vector::Z));
+            let pressure = 0.5 * drive.air_density * ahead * ahead;
+            for (area, z) in drive.downforce_area_m2.into_iter().zip([s.front_axle_z, s.rear_axle_z]) {
+                let at = chassis.translation() + rotation * Vector::new(0.0, 0.0, z as f32);
+                chassis.apply_impulse_at_point(rotation * Vector::NEG_Y * ((pressure * area) as f32 * dt), at, false);
+            }
+        }
 
-        let rack = c.steer * s.max_steer_rad;
+        // A crash bends the front end (wreck.rs); the lock still limits the wheels.
+        let crash = self.crash.crash;
+        let rack = (c.steer * s.max_steer_rad + crash.map_or(0.0, |c| c.pull_rad)).clamp(-s.max_steer_rad, s.max_steer_rad);
         for (i, w) in self.controller.wheels_mut().iter_mut().enumerate() {
             // The inside front wheel steers farther than the outside one.
             w.steering = if i < 2 && rack.abs() > 1e-6 {
@@ -180,9 +171,11 @@ impl Vehicle {
             f,
         );
         self.controller.update_vehicle(dt, queries);
-        let throttle = if c.handbrake { 0.0 } else { c.throttle };
+        let power = crash.map_or(1.0, |c| c.power);
+        let throttle = if c.handbrake || power <= 0.0 { 0.0 } else { c.throttle };
+        let driven_slip = self.driven_slip();
         let mut wheel_force = drive.step_force(
-            speed,
+            speed + driven_slip,
             s.wheel_radius,
             self.transmission.reverse_selected,
             throttle.abs(),
@@ -192,12 +185,11 @@ impl Vehicle {
             let forward = p.bodies[self.body].rotation() * Vector::Z;
             // Leave room for the force needed to back uphill.
             let uphill = f64::from(p.gravity.dot(forward)).max(0.0);
-            let taper = ((REVERSE_POWER_CUTOFF_MPS + speed)
-                / (REVERSE_POWER_CUTOFF_MPS - REVERSE_TAPER_START_MPS))
-                .clamp(0.0, 1.0);
-            wheel_force = wheel_force.min(s.mass_kg * (REVERSE_ACCEL_MPS2 + uphill)) * taper;
+            let [fade, gone] = drive.reverse_speed_mps;
+            let taper = ((gone + speed) / (gone - fade)).clamp(0.0, 1.0);
+            wheel_force = wheel_force.min(s.mass_kg * (drive.reverse_accel_mps2 + uphill)) * taper;
         }
-        let force = throttle * wheel_force;
+        let force = throttle * wheel_force * power;
         self.traction_w = force.abs() * speed.abs().max(2.);
 
         let chassis_mass = p.bodies[self.body].mass();
@@ -205,7 +197,9 @@ impl Vehicle {
         let mut grazing = [false; 4];
         let mut loads = [0.0_f32; 4];
         let mut others = [None; 4];
+        let mut footing = [[1.0_f64; 2]; 4];
 
+        let [stop_start, stop_spring, stop_damp, stop_share] = drive.bump_stop.map(|v| v as f32);
         // 1. Grazing-slope guard & progressive hydraulic bump stops.
         for (i, w) in self.controller.wheels_mut().iter_mut().enumerate() {
             let hit = *w.raycast_info();
@@ -215,6 +209,9 @@ impl Vehicle {
             grounded[i] = true;
             let other = p.colliders[collider].parent();
             others[i] = other;
+            if other.is_none() && !p.colliders[collider].collision_groups().memberships.contains(layer::STREET) {
+                footing[i] = drive.bare_ground;
+            }
             let at = hit.contact_point_ws;
             let n = hit.contact_normal_ws;
             let cos_tilt = n.dot(-w.suspension()).max(0.0);
@@ -237,16 +234,16 @@ impl Vehicle {
             }
             loads[i] = applied;
 
-            // Stateless progressive hydraulic bump stop in the final 32% of travel.
+            // Stateless progressive hydraulic bump stop at the end of the travel.
             let true_len = (at - hit.hard_point_ws).length() - w.radius;
             let true_comp = (w.suspension_rest_length - true_len).max(0.0);
-            let bump_start = BUMP_STOP_START_FRACTION * w.max_suspension_travel;
+            let bump_start = stop_start * w.max_suspension_travel;
             if true_comp > bump_start {
                 let bump_span = (w.max_suspension_travel - bump_start).max(1e-3);
                 let u = ((true_comp - bump_start) / bump_span).min(1.5);
                 let k_wheel = w.suspension_stiffness * chassis_mass;
                 let c_comp = w.damping_compression * chassis_mass;
-                let f_spring = BUMP_STOP_SPRING_GAIN * k_wheel * bump_span * u * u;
+                let f_spring = stop_spring * k_wheel * bump_span * u * u;
                 let ground_vel = other.map_or(Vector::ZERO, |h| p.bodies[h].velocity_at_point(at));
                 let v_rel_n = (p.bodies[self.body].velocity_at_point(at) - ground_vel).dot(n);
                 let v_compress = (-v_rel_n).max(0.0);
@@ -257,9 +254,9 @@ impl Vehicle {
                     n,
                 );
                 let max_damp_f =
-                    (BUMP_STOP_MAX_DAMP_SHARE * (0.25 * chassis_mass).min(m_eff_n) * v_compress)
+                    (stop_share * (0.25 * chassis_mass).min(m_eff_n) * v_compress)
                         / dt;
-                let f_damp = (BUMP_STOP_DAMP_GAIN * c_comp * u.min(1.0) * v_compress).min(max_damp_f);
+                let f_damp = (stop_damp * c_comp * u.min(1.0) * v_compress).min(max_damp_f);
                 let f_bump = (f_spring + f_damp).min(2.5 * w.max_suspension_force);
                 if f_bump > 0.0 {
                     p.bodies[self.body].apply_impulse_at_point(n * (f_bump * dt), at, false);
@@ -269,12 +266,14 @@ impl Vehicle {
         }
 
         // 2. Stateless front & rear anti-roll bars (zero effect when both axle wheels airborne).
-        let base_k_arb = (s.suspension_stiffness * s.curb_mass_kg) as f32 * ARB_STIFFNESS_RATIO;
+        // More at the front keeps a car planted, and lets the axles twist on steep driveways.
+        let [bar_stiffness, bar_damping, bar_front, bar_unload] = drive.anti_roll.map(|v| v as f32);
+        let base_k_arb = (s.suspension_stiffness * s.curb_mass_kg) as f32 * bar_stiffness;
         let base_c_arb = (0.5 * (s.suspension_compression + s.suspension_relaxation) * s.curb_mass_kg)
             as f32
-            * ARB_DAMPING_RATIO;
+            * bar_damping;
         let wheels = self.controller.wheels();
-        for (l, r, share) in [(0usize, 1usize, ARB_FRONT_SHARE), (2, 3, 1.0 - ARB_FRONT_SHARE)] {
+        for (l, r, share) in [(0usize, 1usize, bar_front), (2, 3, 1.0 - bar_front)] {
             let l_ok = grounded[l] && !grazing[l];
             let r_ok = grounded[r] && !grazing[r];
             if !l_ok && !r_ok {
@@ -297,8 +296,8 @@ impl Vehicle {
                 let vel_diff = wheel_vel_n(l, &p.bodies) - wheel_vel_n(r, &p.bodies);
                 let raw = k_arb * comp_diff - c_arb * vel_diff;
                 let f_arb = raw.clamp(
-                    -ARB_MAX_UNLOAD_FRACTION * loads[l],
-                    ARB_MAX_UNLOAD_FRACTION * loads[r],
+                    -bar_unload * loads[l],
+                    bar_unload * loads[r],
                 );
                 if f_arb.abs() > 1e-4 {
                     let hit_l = wheels[l].raycast_info();
@@ -358,10 +357,21 @@ impl Vehicle {
             w.forward_impulse = 0.0;
             w.side_impulse = 0.0;
             w.brake = 0.0;
+            let hit = *w.raycast_info();
+            let now = &mut self.wheels[i];
+            *now = WheelTelemetry {
+                on_ground: grounded[i],
+                load_n: loads[i].into(),
+                steer_rad: w.steering.into(),
+                slip_angle_rad: 0.0,
+                slip_mps: now.slip_mps,
+                spring_m: (w.suspension_rest_length - hit.suspension_length).max(0.0).into(),
+            };
             if !grounded[i] || loads[i] <= 0.0 {
+                // Nothing holds a wheel in the air: it is back at the road's speed soon after.
+                now.slip_mps *= 0.9;
                 continue;
             }
-            let hit = *w.raycast_info();
             let other = others[i];
             let at = hit.contact_point_ws;
             let n = hit.contact_normal_ws;
@@ -379,13 +389,20 @@ impl Vehicle {
             let depth = weather.puddle_depth_at(at.x.into(), at.z.into());
             let ((mu_x, mu_y), drag) = wet_contact(weather, depth, patch_vel, n);
             splash[i] = drag * dt;
-            let grip_x = (s.tyre_friction as f32 * load * mu_x as f32 * dt).max(1e-7);
-            let grip_y = (s.tyre_friction as f32 * load * mu_y as f32 * dt).max(1e-7);
+            let friction = if drive.tyre_slip {
+                s.tyre_friction * slip::load_factor(drive, load.into(), s.rest_load_n(i < 2))
+            } else {
+                s.tyre_friction
+            };
+            let [grip, rolling] = footing[i];
+            let friction = friction * grip;
+            let grip_x = (friction as f32 * load * mu_x as f32 * dt).max(1e-7);
+            let grip_y = (friction as f32 * load * mu_y as f32 * dt).max(1e-7);
             let supported_mass = load / tuning::GRAVITY_MPS2 as f32;
             let axle_share = if i < 2 { s.front_torque_share } else { 1.0 - s.front_torque_share };
             let wheel_share = 0.5 * axle_share;
             let mut retarding =
-                0.013 * load + c.brake as f32 * s.service_brake_decel_mps2 as f32 * supported_mass;
+                (drive.rolling_resistance * rolling) as f32 * load + c.brake as f32 * s.service_brake_decel_mps2 as f32 * supported_mass;
             // Smooth engine-braking ramp near zero throttle (avoids step jerk at lift-off).
             let coast = (1.0 - c.throttle.abs() / 0.08).clamp(0.0, 1.0);
             if coast > 0.0 {
@@ -401,38 +418,55 @@ impl Vehicle {
             if c.brake > 0.0 && !c.handbrake && c.steer.abs() > 1e-3 && speed.abs() > 1.5 {
                 let steer_frac = (c.steer.abs() as f32).clamp(0.0, 1.0);
                 let speed_blend = ((speed.abs() as f32 - 1.5) / 2.5).clamp(0.0, 1.0);
-                let abs_cap = grip_x * (1.0 - ABS_MAX_LONG_REDUCTION * steer_frac * speed_blend);
+                let abs_cap = grip_x * (1.0 - drive.abs_corner_share as f32 * steer_frac * speed_blend);
                 brake_imp = brake_imp.min(abs_cap);
             }
+            let mut parking = 0.0;
             if c.handbrake {
-                // The coupe's electronic parking brake also requests modest front
-                // braking while moving. Rear lock still allows a handbrake turn.
+                // An electronic parking brake also requests modest front braking
+                // while moving. Rear lock still allows a handbrake turn.
                 if i >= 2 {
-                    brake_imp += grip_x;
-                } else if s.config.model == super::VehicleModel::LocalCoupe {
-                    brake_imp = brake_imp.max(0.23 * grip_x);
+                    // Enough to hold the wheel, and to lock it where a wheel can lock.
+                    if drive.tyre_slip { parking = 1.5 * grip_x } else { brake_imp += grip_x }
+                } else {
+                    brake_imp = brake_imp.max(drive.handbrake_front_share as f32 * grip_x);
                 }
             }
             let drive_j = force as f32 * dt * wheel_share as f32;
-            let side_cap = if (c.brake > 0.0 || c.handbrake) && patch_vel.length_squared() < 1.0 {
+            let slip_angle = lateral.atan2(longitudinal.abs().max(0.1));
+            now.slip_angle_rad = slip_angle.into();
+            let mut side_cap = if (c.brake > 0.0 || c.handbrake) && patch_vel.length_squared() < 1.0 {
                 grip_y
             } else {
-                let slip_angle = lateral.atan2(longitudinal.abs().max(0.1));
-                let cornering_stiffness = if i < 2 {
-                    CORNERING_STIFFNESS_FRONT
-                } else {
-                    CORNERING_STIFFNESS_REAR
-                };
-                let mu_eff_y = (s.tyre_friction * mu_y).max(1e-4) as f32;
+                // The rear's is the higher: calm in a straight line and at speed.
+                let cornering_stiffness = drive.cornering_stiffness[i / 2] as f32;
+                let mu_eff_y = (friction * mu_y).max(1e-4) as f32;
                 grip_y * (cornering_stiffness * slip_angle.abs() / mu_eff_y).tanh()
             };
+            let (mut drive_j, mut grip) = (drive_j, [grip_x, grip_y]);
+            if drive.tyre_slip {
+                let share = if throttle == 0.0 { 0.0 } else { wheel_share };
+                let demand = slip::Demand {
+                    drive: drive_j,
+                    service: brake_imp,
+                    parking,
+                    grip,
+                    side: side_cap * slip::side_share(drive, slip_angle.into()) as f32,
+                    speed: [longitudinal, lateral],
+                    turning_kg: drive.turning_kg(s.wheel_radius, self.transmission, share) as f32,
+                };
+                let mut over = now.slip_mps as f32;
+                let answer = slip::step(&mut over, &demand, drive);
+                now.slip_mps = over.into();
+                (drive_j, brake_imp, side_cap, grip) = (answer.drive, answer.brake, answer.side, answer.grip);
+            }
             w.brake = brake_imp;
             patches[i] = Some(BrakePatch {
                 point: at,
                 ground: other,
                 forward,
                 side,
-                grip: [grip_x, grip_y],
+                grip,
                 drive_impulse: drive_j,
                 brake_limit: brake_imp,
                 side_limit: side_cap,

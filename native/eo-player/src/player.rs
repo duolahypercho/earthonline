@@ -990,6 +990,7 @@ impl Player {
                 }
             }
             Mode::Driving(i) => {
+                world.damage.follow_crashes(&mut self.vehicles);
                 let wx = self.weather;
                 for (k, v) in self.vehicles.iter_mut().enumerate() {
                     if k == i {

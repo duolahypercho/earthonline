@@ -184,6 +184,16 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     if let Some(clusters) = renderer.city_clusters_status() {
         status["city_clusters"] = clusters;
     }
+    if let Some(lods) = renderer.model_lods_status() {
+        status["model_lods"] = lods;
+    }
+    // (apart: json! above is at its recursion limit)
+    status["lazy_command_buffers"] = json!(eo_render::pipeline_threads::lazy_command_buffers());
+    status["keep_sun_pages"] = renderer.keep_sun_pages_status();
+    status["drop_replaced_light"] = renderer.drop_replaced_light_status();
+    status["posed_page_cull"] = renderer.posed_page_cull_status();
+    status["keep_residency_set"] = json!(eo_render::pipeline_threads::keep_residency_set());
+    status["merge_command_buffers"] = json!(eo_render::pipeline_threads::merge_command_buffers());
     status
 }
 
@@ -237,11 +247,15 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--city-bins".into(), "--no-city-bins".into()));
     registered.insert(("--city-counts".into(), "--no-city-counts".into()));
     registered.insert(("--city-clusters".into(), "--no-city-clusters".into()));
+    registered.insert(("--model-lods".into(), "--no-model-lods".into()));
     registered.insert(("--glass-by-material".into(), "--no-glass-by-material".into()));
+    registered.insert(("--drop-replaced-light".into(), "--no-drop-replaced-light".into()));
     registered.insert(("--agent-shaders-by-kind".into(), "--no-agent-shaders-by-kind".into()));
     registered.insert(("--receivers-first".into(), "--no-receivers-first".into()));
     registered.insert(("--agents-depth-first".into(), "--no-agents-depth-first".into()));
     registered.insert(("--shadow-draw-bounds".into(), "--no-shadow-draw-bounds".into()));
+    registered.insert(("--keep-sun-pages".into(), "--no-keep-sun-pages".into()));
+    registered.insert(("--posed-page-cull".into(), "--no-posed-page-cull".into()));
     registered.insert(("--light-field-link-history".into(), "--no-light-field-link-history".into()));
     registered.insert(("--local-ray-structures".into(), "--no-local-ray-structures".into()));
     registered.insert(("--refit-ray-bodies".into(), "--no-refit-ray-bodies".into()));
@@ -264,6 +278,12 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--strand-record-early".into(), "--no-strand-record-early".into()));
     registered.insert(("--strand-spread".into(), "--no-strand-spread".into()));
     registered.insert(("--virtual-texturing-cache".into(), "--no-virtual-texturing-cache".into()));
+    registered.insert(("--lazy-command-buffers".into(), "--no-lazy-command-buffers".into()));
+    registered.insert(("--keep-residency-set".into(), "--no-keep-residency-set".into()));
+    registered.insert(("--merge-command-buffers".into(), "--no-merge-command-buffers".into()));
+    for [on, off] in [eo_render::icb_draws::SWITCHES, eo_render::icb_draws::RAY_SWITCHES, eo_render::icb_draws::COLOUR_SWITCHES] {
+        registered.insert((on.into(), off.into()));
+    }
     registered.extend(lumen::pairs().map(|[on, off]| (on.to_owned(), off.to_owned())));
     let mut options = serde_json::Map::new();
     let booleans = LOOK_OPTIONS.iter().map(|(name, get)| (*name, get(&look), None));

@@ -184,6 +184,7 @@
     "climate_factor": {"value": 1.0, "source": "estimate, measured in CM3: San Francisco against the US mean; derived Florida-years per San Francisco year are 0.6-0.7, but the US mean is unknown"},
     "dark_below": {"value": 0.11, "unit": "linear luminance", "bounds": [0, 1], "source": "estimate, measured in CM3: a dark colour is one under L* 40 (Y = ((40 + 16) / 116)^3 = 0.11)"},
     "light_above": {"value": 0.3, "unit": "linear luminance", "bounds": [0, 1], "source": "estimate, measured in CM3: a light metallic is a metallic over L* 62 (Y 0.3), or a blue metallic"},
+    "metallic_from": {"value": 0.1, "bounds": [0, 1], "wgsl": "AG_WEAR_METALLIC_FROM", "source": "estimate, measured in CM3: the test car_age.wgsl has held since that step; it only parts a solid colour (metalness 0) from a fleet metallic (AG_CAR_FLAKE_METAL, 0.55)", "note": "read against the material's metalness, or with --car-paint-master against its flakes' share of the reflectance"},
     "spread_years": {"value": 3, "unit": "year", "source": "estimate, measured in CM3: dated photographs of one failing car"},
     "max_area": {"value": 0.6, "bounds": [0, 1], "source": "estimate, measured in CM3"}
    }

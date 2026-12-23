@@ -171,6 +171,7 @@ impl super::Device {
         naga_stage: naga::ShaderStage,
         pipeline_label: crate::Label<'_>, // Earth Online change: VT diagnostic identity.
         read_only_depth: bool, // Earth Online change: the pipeline writes no depth or stencil.
+        direct: Option<&mut super::indirect_commands::DirectArgs>, // Earth Online change.
     ) -> Result<CompiledShader, crate::PipelineError> {
         match *stage.module.source {
             ShaderModuleSource::Naga(ref naga_shader) => {
@@ -281,6 +282,12 @@ impl super::Device {
                     naga_stage,
                     &source
                 );
+                // Earth Online change: see `indirect_commands` (before the
+                // early-tests mark, which goes right before the function).
+                let source = match direct {
+                    Some(direct) => super::indirect_commands::rewrite(source, direct),
+                    None => source,
+                };
                 // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md):
                 // the fragment functions of a module marked
                 // EARLY_TESTS_LABEL_MARK test depth before they run.
@@ -538,6 +545,109 @@ impl super::Device {
                 })
             }
         }
+    }
+
+    /// Earth Online change: the build of a render pipeline that indirect
+    /// command buffers may run (`indirect_commands`), its textures and samplers
+    /// read from argument buffers; `None` (the loop draws) if Metal refuses it
+    /// or the layout leaves no buffer index for them.
+    fn indirect_pipeline(
+        &self,
+        desc: &crate::RenderPipelineDescriptor<
+            super::PipelineLayout,
+            super::ShaderModule,
+            super::PipelineCache,
+        >,
+        main: &MTLRenderPipelineDescriptor,
+        primitive_class: MTLPrimitiveTopologyClass,
+        mappings: &[naga::back::msl::VertexBufferMapping],
+    ) -> Option<super::indirect_commands::IndirectPipeline> {
+        use objc2_foundation::NSCopying as _;
+        let crate::VertexProcessor::Standard { vertex_buffers, ref vertex_stage } =
+            desc.vertex_processor
+        else {
+            return None;
+        };
+        // Index 22 is taken by a ninth vertex buffer.
+        if vertex_buffers.len() > 8 {
+            return None;
+        }
+        // An index past the layout's own buffers and below the vertex buffers'.
+        let free_index = |stage: naga::ShaderStage| {
+            let resources = &desc.layout.per_stage_map[stage];
+            let past = resources
+                .resources
+                .values()
+                .filter_map(|target| target.buffer.map(u32::from))
+                .chain(resources.sizes_buffer.map(u32::from))
+                .max()
+                .map_or(0, |highest| highest + 1);
+            let immediates = match stage {
+                naga::ShaderStage::Vertex => desc.layout.immediates_infos.vs,
+                _ => desc.layout.immediates_infos.fs,
+            };
+            let past = past.max(immediates.map_or(0, |i| i.buffer_index + 1));
+            (past <= 22).then_some(22)
+        };
+        let mut vs_args = super::indirect_commands::DirectArgs {
+            buffer: free_index(naga::ShaderStage::Vertex)?,
+            allow_rays: super::indirect_commands::rays(),
+            ..Default::default()
+        };
+        let mut fs_args = super::indirect_commands::DirectArgs {
+            buffer: free_index(naga::ShaderStage::Fragment)?,
+            allow_rays: super::indirect_commands::rays(),
+            ..Default::default()
+        };
+        let descriptor = main.copy();
+        let vs = self
+            .load_shader(
+                vertex_stage,
+                mappings,
+                desc.layout,
+                primitive_class,
+                naga::ShaderStage::Vertex,
+                desc.label,
+                false,
+                Some(&mut vs_args),
+            )
+            .ok()?;
+        descriptor.setVertexFunction(Some(&vs.function));
+        if let Some(ref stage) = desc.fragment_stage {
+            let fs = self
+                .load_shader(
+                    stage,
+                    &[],
+                    desc.layout,
+                    primitive_class,
+                    naga::ShaderStage::Fragment,
+                    desc.label,
+                    desc.depth_stencil
+                        .as_ref()
+                        .is_none_or(|ds| ds.is_read_only(desc.primitive.cull_mode)),
+                    Some(&mut fs_args),
+                )
+                .ok()?;
+            descriptor.setFragmentFunction(Some(&fs.function));
+        }
+        if vs_args.failed || fs_args.failed {
+            log::warn!("{:?}: textures not moved, no indirect build", desc.label);
+            return None;
+        }
+        descriptor.setSupportIndirectCommandBuffers(true);
+        let raw = self
+            .shared
+            .device
+            .newRenderPipelineStateWithDescriptor_error(&descriptor)
+            .map_err(|e| log::warn!("{:?}: no indirect build: {e}", desc.label))
+            .ok()?;
+        Some(super::indirect_commands::IndirectPipeline {
+            raw,
+            colour: desc.color_targets.iter().any(Option::is_some),
+            label: desc.label.unwrap_or_default().into(),
+            vs: vs_args,
+            fs: fs_args,
+        })
     }
 
     fn set_buffers_mutability(
@@ -898,7 +1008,10 @@ impl crate::Device for super::Device {
             if let Some(label) = desc.label {
                 descriptor.setLabel(Some(&NSString::from_str(label)));
             }
-            if self.features.contains(wgt::Features::TEXTURE_BINDING_ARRAY) {
+            // Earth Online change: also for `indirect_commands`.
+            if self.features.contains(wgt::Features::TEXTURE_BINDING_ARRAY)
+                || super::indirect_commands::creating()
+            {
                 descriptor.setSupportArgumentBuffers(true);
             }
             let raw = self
@@ -925,6 +1038,9 @@ impl crate::Device for super::Device {
             shared: Arc::clone(&self.shared),
             queue_shared: Arc::clone(&desc.queue.shared),
             raw_cmd_buf: None,
+            deferred: false,
+            deferred_label: None,
+            chain: Default::default(),
             state: super::CommandState::default(),
             temp: super::Temp::default(),
             counters: Arc::clone(&self.counters),
@@ -1668,6 +1784,7 @@ impl crate::Device for super::Device {
                             naga::ShaderStage::Vertex,
                             desc.label,
                             false,
+                            None,
                         )?;
 
                         descriptor.setVertexFunction(Some(&vs.function));
@@ -1772,6 +1889,7 @@ impl crate::Device for super::Device {
                             naga::ShaderStage::Task,
                             desc.label,
                             false,
+                            None,
                         )?;
                         unsafe { descriptor.setObjectFunction(Some(&ts.function)) };
                         if supports_mutability {
@@ -1804,6 +1922,7 @@ impl crate::Device for super::Device {
                             naga::ShaderStage::Mesh,
                             desc.label,
                             false,
+                            None,
                         )?;
                         unsafe { descriptor.setMeshFunction(Some(&ms.function)) };
                         if supports_mutability {
@@ -1851,6 +1970,7 @@ impl crate::Device for super::Device {
                         desc.depth_stencil
                             .as_ref()
                             .is_none_or(|ds| ds.is_read_only(desc.primitive.cull_mode)),
+                        None,
                     )?;
 
                     unsafe { descriptor.setFragmentFunction(Some(&fs.function)) };
@@ -2093,9 +2213,25 @@ impl crate::Device for super::Device {
 
             self.counters.render_pipelines.add(1);
 
+            // Earth Online change: see `indirect_commands`.
+            let indirect = match descriptor {
+                MetalGenericRenderPipelineDescriptor::Standard(ref main)
+                    if super::indirect_commands::creating()
+                        && (super::indirect_commands::colour()
+                            || desc.color_targets.iter().all(Option::is_none)) =>
+                {
+                    vs_info.as_ref().and_then(|vs| {
+                        self.indirect_pipeline(desc, main, primitive_class, &vs.vertex_buffer_mappings)
+                            .map(Arc::new)
+                    })
+                }
+                _ => None,
+            };
+
             Ok(super::BuiltRenderPipeline {
                 vertex_steps: vertex_steps.into(),
                 raw,
+                indirect,
                 vs_info,
                 fs_info,
                 ts_info,
@@ -2183,6 +2319,7 @@ impl crate::Device for super::Device {
                     naga::ShaderStage::Compute,
                     desc.label,
                     false,
+                    None,
                 )?
             };
 
@@ -2497,7 +2634,7 @@ impl crate::Device for super::Device {
                     .device
                     .newAccelerationStructureWithSize(descriptor.size as usize)
                     .ok_or(crate::DeviceError::OutOfMemory)?,
-                refit_next: core::sync::atomic::AtomicBool::new(false),
+                refit_next: Default::default(),
             })
         })
     }

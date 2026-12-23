@@ -392,6 +392,7 @@ pub fn read_player_state(data: &[u8]) -> Result<PlayerState, Truncated> {
             time_since_can_sleep: r.f32()?,
             steer_normalized: r.f64()?,
             controls: [r.f64()?, r.f64()?, r.f64()?],
+            wheel_slip: [0.0; 4],
         });
     }
     let lf = r.u8()?;

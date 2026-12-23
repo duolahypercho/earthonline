@@ -1526,6 +1526,9 @@ fn rr_leaf_hit(o: vec3f, d: vec3f, tmax: f32) -> vec4f {
 fn rr_glass_mirror(gn: vec4f, c: vec4f, gc: vec4f, gd: vec4f, vd: f32) -> vec4f {
     let v = normalize(-c.xyz);
     var n = normalize(gn.xyz * 2.0 - 1.0);
+// sf:PANE_BITS+
+    n = lk_pane_unpack(gn.xyz);
+// sf:end
     if (dot(n, v) < 0.0) {
         n = -n;
     }

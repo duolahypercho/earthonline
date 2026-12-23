@@ -85,6 +85,11 @@ fn off(a: &[u8], b: &[u8]) -> (usize, f32) {
     })
 }
 
+/// Each pane's place in the last order, by its object.
+fn places(g: &GlassRuns) -> std::collections::HashMap<u32, usize> {
+    g.panes.lock().unwrap().ranked.iter().enumerate().map(|(place, &(_, o))| (o, place)).collect()
+}
+
 #[test]
 #[ignore = "builds the glass's shaders on a ray-query GPU; run it alone"]
 fn the_glass_by_material_draws_the_lists_picture_gpu() {
@@ -139,18 +144,20 @@ fn the_glass_by_material_draws_the_lists_picture_gpu() {
                         let (list, own, lost) = commands(&ctx, &r);
                         assert_eq!(lost, 0, "{name}: panes without a place");
                         let mut wanted = vec![[0; 5]; own.len()];
-                        list.iter().for_each(|c| wanted[(c[4] - first) as usize] = *c);
+                        let places = places(g);
+                        list.iter().for_each(|c| wanted[places[&c[4]]] = *c);
                         assert_eq!(own, wanted, "{name}: a command is not in its object's place");
                     }
                     let list = commands(&ctx, &r).0;
                     assert!(list.len() >= 10, "{name}: {} panes in view", list.len());
-                    ordered &= list.windows(2).all(|w| w[0][4] < w[1][4]);
+                    let places = places(g);
+                    ordered &= list.windows(2).all(|w| places[&w[0][4]] < places[&w[1][4]]);
                 }
                 let s = r.glass_runs_status();
                 let [list, own] = &runs;
                 let repeats = [off(&list[0], &list[1]).0, off(&own[0], &own[1]).0];
                 let (n, most) = off(&list[0], &own[0]);
-                println!("{name}, {shader}: {n} values differ, by {most:.5} at most; between equal runs {repeats:?}; list in the table's order: {ordered}; {s}");
+                println!("{name}, {shader}: {n} values differ, by {most:.5} at most; between equal runs {repeats:?}; list back to front: {ordered}; {s}");
                 assert!(number(&r, "with_the_plain_shader") >= 10 && number(&r, "calls") > 3, "{s}");
                 // (the runs keep one order, whatever the list's was)
                 assert_eq!(repeats[1], 0, "{name}, {shader}: two frames by the runs differ");
@@ -170,6 +177,71 @@ fn the_glass_by_material_draws_the_lists_picture_gpu() {
             hold(&r, false);
         }
         assert!(compared >= 2, "the runs were compared with the list {compared} times");
+    }));
+    ASKED.set(None);
+    crate::lab::set_toggles(None);
+    crate::lab::keep_builders(false);
+}
+
+/// A glass door in front of a shelf of bottles, seen through the door and from behind the shelf:
+/// the frame's own order gives the picture of the order given by hand, and the other order
+/// another picture.
+#[test]
+#[ignore = "requires a ray-query GPU: builds the glass's shaders; run it alone"]
+fn the_pane_in_front_is_drawn_last_gpu() {
+    let Some(ctx) = crate::rt_scene::test_context() else { return };
+    let materials = materials();
+    let mut c = City::default();
+    c.add(ObjectKind::Terrain, COLOUR, &[([-200.0, -1.0, -200.0], [200.0, 0.0, 200.0], 0xff80_8080)]);
+    let first = c.objects.len() as u32;
+    // the door first in the table, so the table's order is wrong from the front
+    c.add(ObjectKind::Model, PANE, &[([-1.5, 0.2, -3.0], [1.5, 2.6, -2.98], 0xffd0_e0e0)]).kind |= BLEND_BIT;
+    for k in 0..7u32 {
+        let x = k as f32 * 0.35 - 1.1;
+        c.add(ObjectKind::Model, GLOW, &[([x, 0.9, -3.6], [x + 0.2, 1.8, -3.4], 0xff30_c060)]).kind |= BLEND_BIT;
+    }
+    crate::lab::keep_builders(true);
+    ASKED.set(Some(true));
+    let features = ShaderFeatures { glass_rt: true, rt_gi: true, rt_reflect: true, ..ShaderFeatures::NONE };
+    crate::rt_scene::with_test_ray_queries(|| look::with_shader_features(features, || {
+        let r = Renderer::from_init(&ctx, &RendererInit {
+            vertices: &c.vertices, indices: &c.indices, objects: &c.objects, extra_vertices: 0, extra_indices: 0,
+            materials: &materials, groups: &[], hlod_enter_m: 0.0, hlod_exit_m: 0.0, kit_layers: 1, kit_res: 1,
+            color_format: wgpu::TextureFormat::Rgba8UnormSrgb, sample_count: 1, multiplier: 1, debug_ids: false,
+            blend_first_object: first,
+        }).unwrap();
+        r.set_occlusion(true);
+        r.look.set_time_of_day(13.0);
+        let g = r.glass_runs.as_ref().expect("the renderer has no runs");
+        set(true);
+        let start = Instant::now();
+        while g.plain().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(300) && !matches!(*g.plain.lock().unwrap(), Shader::Failed), "{}", r.glass_runs_status());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let door = first;
+        let bottles: Vec<u32> = (first + 1..first + 8).collect();
+        let cam = |z: f32, yaw: f32| Camera::new(Vec3::new(0.1, 1.4, z), yaw, 0.0, SIZE.0 as f32 / SIZE.1 as f32);
+        for (name, cam, front) in [("through the door", cam(0.0, 0.0), true), ("from behind the shelf", cam(-7.0, std::f32::consts::PI), false)] {
+            let by_hand: Vec<u32> = if front { bottles.iter().copied().chain([door]).collect() } else { [door].into_iter().chain(bottles.iter().copied()).collect() };
+            let draw = |order: Option<Vec<u32>>| {
+                {
+                    let mut p = g.panes.lock().unwrap();
+                    p.by_hand = order;
+                    p.sorted_for = None;
+                }
+                frame(&ctx, &r, &cam, 8);
+                hold(&r, true);
+                let picture = frame(&ctx, &r, &cam, 8).swap_remove(1).0;
+                hold(&r, false);
+                picture
+            };
+            let own = draw(None);
+            let hand = draw(Some(by_hand.clone()));
+            let wrong = draw(Some(by_hand.iter().rev().copied().collect()));
+            assert_eq!(off(&own, &hand).0, 0, "{name}: the frame's order is not back to front");
+            assert!(off(&own, &wrong).0 > 100, "{name}: the order cannot be seen, {} values differ", off(&own, &wrong).0);
+        }
     }));
     ASKED.set(None);
     crate::lab::set_toggles(None);

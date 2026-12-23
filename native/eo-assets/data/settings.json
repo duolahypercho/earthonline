@@ -1,0 +1,82 @@
+{
+  "schema": "eo-material-records/1",
+  "set": "settings",
+  "about": "Live settings with scope (eo-data scoped.rs): each may be set in the running game for one thing, one asset or material, one place or the world, at the scopes it names. A record is one kind of thing anywhere on Earth. A null value leaves each thing its own. The code that draws a kind of thing reads its settings from here and marks its record drawn; nothing else needs editing to add one.",
+  "records": [
+    {
+      "id": "wall/weather",
+      "master": "setting",
+      "source": "derived: eo-kit appearance.rs, from the building's year, use, district and upkeep",
+      "note": "How weathered a building's walls look (eo-render wall_settings.rs). Buildings built in Blender, and the far layer past 520 m, do not take it.",
+      "params": {
+        "wear": {"value": null, "kind": "number", "bounds": [0, 1], "unit": "share", "scopes": ["place", "world"], "note": "Dirt, run-off and chipping. 0: as built."},
+        "paint_fade": {"value": null, "kind": "number", "bounds": [0, 1], "unit": "share", "scopes": ["place", "world"], "note": "Paint chalked and faded by the sun. 0: newly painted."}
+      }
+    },
+    {
+      "id": "car/body",
+      "master": "setting",
+      "source": "derived: eo-agents AGENTS_JS, the colours and finishes each body is made in",
+      "note": "The paint every car of a body is drawn in, driven, parked or in traffic. A car in a livery (bus, taxi, police) takes it only from its own asset, asset/vehicle/<body>. A car tuned in the garage keeps its own.",
+      "params": {
+        "color": {"value": null, "kind": "color", "scopes": ["asset", "city", "climate", "world"]},
+        "finish": {"value": null, "kind": "name", "choices": ["metallic", "gloss", "pearl", "satin"], "scopes": ["asset", "city", "climate", "world"]}
+      }
+    },
+    {
+      "id": "crash/sound",
+      "master": "setting",
+      "source": "estimate: set by measured level and brightness (eo-audio tests/crash.rs), not tuned by ear",
+      "note": "How a car's crash and scrape sound (--crash-sound, eo-audio crash.rs). An edit is heard from the next blow or scrape on; the levels, the grain and the powers also reach a scrape already sounding.",
+      "params": {
+        "level": {"value": 1.0, "bounds": [0, 4], "unit": "ratio", "scopes": ["world"], "note": "Every crash and scrape. The mix's limiter holds the peak at 0.9 whatever this is."},
+        "scrape_level": {"value": 1.0, "bounds": [0, 4], "unit": "ratio", "scopes": ["world"], "note": "The scrapes alone, over level. 1: about -24 dBFS at full_power_w, the level the sound bank's loops are at."},
+        "full_energy_j": {"value": 156800, "bounds": [1000, 100000000], "unit": "J", "scopes": ["world"], "source": "derived: 1.6 t x (14 m/s)^2 / 2, a mid-size car into a wall at 50 km/h", "note": "The blow at full level. The level goes with the square root of the energy; less here makes small blows louder."},
+        "full_power_w": {"value": 28000, "bounds": [100, 10000000], "unit": "W", "scopes": ["world"], "source": "estimate: 5 kN of press at 14 m/s with the car body's 0.4 friction", "note": "The scrape at full level."},
+        "crash_reach_m": {"value": 700, "bounds": [20, 5000], "unit": "m", "scopes": ["world"], "source": "estimate: a crash carries a few streets", "note": "No crash is heard from farther."},
+        "scrape_reach_m": {"value": 200, "bounds": [10, 2000], "unit": "m", "scopes": ["world"], "source": "estimate: a scrape carries along one street", "note": "No scrape is heard from farther."},
+        "glass_mps": {"value": 9.0, "bounds": [0, 100], "unit": "m/s", "scopes": ["world"], "source": "estimate: bumper tests up to 15 km/h leave the glass whole, 56 km/h barrier tests do not", "note": "Glass breaks in a blow that closes faster. All of it from 11 m/s over this."},
+        "fold_s": {"value": 0.045, "bounds": [0.005, 0.3], "unit": "s", "scopes": ["world"], "source": "estimate: down to a tenth in 0.1 s, about the length of a barrier test's pulse at any speed", "note": "The time constant of the crunch: how long the metal folds."},
+        "shell_loss": {"value": 0.1, "bounds": [0.005, 1], "unit": "share", "scopes": ["world"], "source": "estimate: seats, trim and tyres damp the shell", "note": "Energy the body shell's thump loses in a radian. A mode at f dies in 1 / (pi f loss) s; less rings longer."},
+        "panel_loss": {"value": 0.012, "bounds": [0.001, 1], "unit": "share", "scopes": ["world"], "source": "estimate: lined sheet steel, between bare steel (far under 0.01) and a damped floor (over 0.05)", "note": "The same for the door, bonnet and wing panels."},
+        "grain_m": {"value": 0.005, "bounds": [0.0005, 0.1], "unit": "m", "scopes": ["world"], "source": "estimate: concrete and stucco", "note": "The roughness a panel slides over. A scrape's pitch is its speed over this: 10 m/s over 5 mm is 2 kHz. It keeps between 100 Hz and 8 kHz."},
+        "shell_hz": {"value": [58, 87, 131, 196], "count": [4, 4], "bounds": [20, 1000], "unit": "Hz", "scopes": ["world"], "source": "estimate: a small car's body in white bends and twists from about 25 to 60, its cabin's air from about 70; the lowest are left out, no speaker plays them", "note": "The thump's modes."},
+        "panel_hz": {"value": [243, 317, 412, 541, 688, 903, 1187, 1561, 2069, 2740, 3590, 4730], "count": [12, 12], "bounds": [50, 16000], "unit": "Hz", "scopes": ["world"], "source": "estimate: a panel has a mode every few Hz, so these only spread over the band without sitting on a scale", "note": "The sheet metal's modes, struck and scraped."},
+        "glass_hz": {"value": [3350, 4210, 5240, 6480, 7900, 9600], "count": [6, 6], "bounds": [500, 18000], "unit": "Hz", "scopes": ["world"], "source": "estimate: small thick shards ring high", "note": "The falling glass's modes."}
+      }
+    },
+    {
+      "id": "crash/contacts",
+      "master": "setting",
+      "source": "estimate: chosen from the game's own contacts (eo-player tests/impacts.rs)",
+      "note": "What counts as a strike or a scrape for the crash sound (--crash-sound, eo-player impacts.rs). Read every frame. It changes what is heard, never how anything moves.",
+      "params": {
+        "hit_mps": {"value": 0.6537766666666667, "bounds": [0.33, 50], "unit": "m/s", "scopes": ["world"], "source": "derived: twice eo-player damage.rs PRESS_SPEED_MPS, what two pressing cars build in a step; 49 CFR 581.5 tests a bumper's corners at 1.5 mph (0.67 m/s) and asks for no mark", "note": "A contact closing slower is no strike. Under 0.33 a car leaning on a wall would knock."},
+        "rehit_mps": {"value": 1.3075533333333333, "bounds": [0.33, 50], "unit": "m/s", "scopes": ["world"], "source": "estimate: twice hit_mps, so a car rocking against a wall after the blow stays silent", "note": "The same for a second strike while the two are still together."},
+        "slide_mps": {"value": 0.5, "bounds": [0.05, 50], "unit": "m/s", "scopes": ["world"], "source": "estimate: a slow walk's half, under it a body creeps", "note": "A contact sliding slower makes no scrape."}
+      }
+    },
+    {
+      "id": "traffic/solid",
+      "master": "setting",
+      "source": "estimate: as the walkers' bodies (eo-player people_contact.rs)",
+      "note": "How a cyclist in traffic takes a blow (--solid-traffic, eo-player moving_solids.rs). An edit reaches every cyclist near the player at the next frame.",
+      "params": {
+        "rider_kg": {"value": 75, "bounds": [20, 250], "unit": "kg", "scopes": ["world"], "source": "derived: the player's own bicycle, 90 kg with its rider (eo-player bicycle.rs WEIGHT_KG), less 15 kg"},
+        "bicycle_kg": {"value": 15, "bounds": [5, 250], "unit": "kg", "scopes": ["world"], "source": "derived: the player's own equipped city bicycle (eo-player bicycle.rs WEIGHT_KG)", "note": "A racing bicycle is 7 to 9 kg, a loaded cargo bicycle over 100."},
+        "knock_mps": {"value": 1.5, "bounds": [0.8, 50], "unit": "m/s", "scopes": ["world"], "source": "estimate: the walkers fall at 1 m/s; the rider's own pull is up to 0.7 between two frames, so less would fall alone", "note": "A blow that changes the cyclist's speed by more knocks them down."},
+        "down_s": {"value": 1.5, "bounds": [0.1, 60], "unit": "s", "scopes": ["world"], "source": "estimate: the walkers' 90 steps", "note": "How long they lie before they get up. They first slide to a stop."},
+        "fall_friction": {"value": 0.6, "bounds": [0, 2], "unit": "ratio", "scopes": ["world"], "source": "estimate: clothing and a bicycle's metal on asphalt", "note": "Less slides farther."}
+      }
+    },
+    {
+      "id": "surface/shared",
+      "master": "setting",
+      "source": "derived: each model's own factors, as authored",
+      "note": "What a named material of the world is made of: a record of the shared table (eo-assets data/materials.json), the one the cars' trim is made from. Set for one material by its name, material/<name>; earth_assets with prefix surface. lists those that can take one. It gives the colour, roughness and metalness; a material coloured in its vertices takes no colour. An edit of the record then shows on every surface that uses it.",
+      "params": {
+        "record": {"value": null, "kind": "name", "choices": ["metal/chrome", "metal/steel", "metal/alloy", "metal/cast", "metal/bronze", "metal/brass", "metal/copper", "metal/brushed-aluminium", "rubber/epdm", "rubber/tyre", "paint/white-enamel"], "scopes": ["material"], "note": "Unset: its own."}
+      }
+    }
+  ]
+}

@@ -93,22 +93,11 @@ impl Vehicle {
             return;
         }
         let v = self.forward_speed(world);
-        let Some(engine) = self.spec.powertrain else {
-            return;
-        };
         if self.is_flooded() {
             self.instruments.step(0., v, 0.);
             return;
         }
-        let demand = if self.controls.handbrake {
-            0.
-        } else {
-            self.controls.throttle.abs()
-        };
-        let rpm = engine
-            .engaged_rpm(v, self.spec.wheel_radius, self.transmission)
-            .max(780. + 1020. * demand);
-        self.instruments.step(rpm, v, self.traction_w);
+        self.instruments.step(self.engine_rpm(v), v, self.traction_w);
     }
 }
 

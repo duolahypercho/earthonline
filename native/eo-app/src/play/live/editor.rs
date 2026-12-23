@@ -1,7 +1,7 @@
 //! A transaction targets fields, not the whole scene. Object transforms are
 //! indivisible. A stale revision may still change a different field.
 use super::*;
-use eo_agents::{CLASS_CREATURE, CLASS_PERSON, CLASS_VEHICLE, GpuAgent, library::Library};
+use eo_agents::{CLASS_CREATURE, CLASS_PERSON, CLASS_VEHICLE, GpuAgent, automotive::PaintChoice, library::Library};
 use serde::Serialize;
 use std::collections::{BTreeMap, VecDeque};
 
@@ -43,6 +43,9 @@ pub(super) struct Object {
     pub scale: f32,
     #[serde(default = "white")]
     pub color: String,
+    /// A vehicle's: metallic, gloss, pearl or satin; none, as the body is made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish: Option<String>,
     #[serde(default)]
     pub hidden: bool,
     #[serde(default)]
@@ -119,6 +122,10 @@ impl Object {
             self.color.len() == 6 && self.color.bytes().all(|b| b.is_ascii_hexdigit()),
             "color must be RRGGBB"
         );
+        if let Some(name) = &self.finish {
+            ensure!(self.asset.starts_with("vehicle/"), "finish is a vehicle's");
+            paint::finish(name)?;
+        }
         ensure!(
             (self.asset.starts_with("person/") || (self.clip.is_none() && self.phase.is_none()))
                 && self
@@ -129,6 +136,12 @@ impl Object {
             "person animation requires walk, idle, talk or phone and optional phase 0 to 1"
         );
         Ok(())
+    }
+
+    /// The colour and finish, where a finish is chosen.
+    pub fn paint(&self) -> Option<PaintChoice> {
+        let finish = paint::finish(self.finish.as_deref()?).ok()?;
+        Some(PaintChoice { finish, ..PaintChoice::parse(&self.color).ok()? })
     }
 
     pub fn instance(&self, catalog: &Catalog, time: f64) -> GpuAgent {
@@ -152,7 +165,7 @@ impl Object {
         } else {
             1.
         };
-        GpuAgent {
+        let mut a = GpuAgent {
             model: catalog.models[&self.asset],
             pos: self.position,
             rot: glam::Quat::from_rotation_y(self.yaw.to_radians()).to_array(),
@@ -167,7 +180,11 @@ impl Object {
             clip_phase: phase,
             anim: phase,
             ..Default::default()
+        };
+        if let Some(p) = self.paint() {
+            p.apply(&mut a);
         }
+        a
     }
 }
 
@@ -184,12 +201,30 @@ fn sky_fields(look: &LookGpu) -> Patch {
     fields
 }
 
+/// A field that holds the edits of one record, merged value by value.
+fn is_record(key: &str) -> bool {
+    [materials::KEY, vehicles::KEY, breakaway::KEY, settings::KEY].iter().any(|k| key.starts_with(k))
+}
+
 pub fn send(look: &mut LookGpu, patch: &Patch) {
     let mut options = look.options;
     options.sky = look.sky.options();
     let mut changed = false;
+    settings::send(patch);
     for (k, v) in patch {
         match k.as_str() {
+            k if k.starts_with(materials::KEY) => {
+                materials::send(k, v);
+                continue;
+            }
+            k if k.starts_with(vehicles::KEY) => {
+                vehicles::send(k, v);
+                continue;
+            }
+            k if k.starts_with(breakaway::KEY) => {
+                breakaway::send(k, v);
+                continue;
+            }
             "hour" => {
                 look.set_time_of_day(v.as_f64().unwrap());
                 continue;
@@ -273,6 +308,7 @@ impl Scene {
             let paused = std::mem::take(&mut self.startup_pause);
             self.values.insert("paused".into(), json!(paused));
             self.values.insert("panel".into(), Value::Null);
+            self.values.append(&mut settings::fields());
             return;
         }
         // Also account for the game's own weather keys and photo controls.
@@ -303,6 +339,10 @@ impl Scene {
                 }
                 self.lights
                     .insert(k.clone(), serde_json::from_value(v.clone()).unwrap());
+            }
+            if is_record(k) && v.is_null() {
+                self.values.remove(k);
+                continue;
             }
             if k.starts_with("object.") {
                 if v.is_null() {
@@ -346,6 +386,20 @@ impl Scene {
                 "master" | "music" => v.as_f64().is_some_and(|n| (0.0..=1.).contains(&n)),
                 "panel" => v.is_null() || PAGES.iter().any(|(name, _)| *name == v),
                 key if crate::flags::is_live(key) => v.is_boolean(),
+                key if key.starts_with(materials::KEY) => {
+                    materials::check(key, v)?;
+                    true
+                }
+                key if key.starts_with(vehicles::KEY) => {
+                    vehicles::check(key, v)?;
+                    true
+                }
+                key if key.starts_with(breakaway::KEY) => {
+                    breakaway::check(key, v)?;
+                    true
+                }
+                // together, below: one scope's edits may need another's outline
+                key if key.starts_with(settings::KEY) => v.is_null() || v.is_object(),
                 key if key.starts_with("light.") => {
                     let id = &key[6..];
                     ensure!(
@@ -401,6 +455,7 @@ impl Scene {
                 "unknown field or invalid value for {key}, see earth_features"
             );
         }
+        settings::check(&self.values, patch, &self.catalog)?;
         ensure!(count <= MAX_INSTANCES, "scene is full");
         ensure!(
             lights <= self.light_limit,
@@ -438,6 +493,10 @@ impl Scene {
                     crate::flags::SPECS[i].name.to_owned(),
                     json!(target),
                 );
+                continue;
+            }
+            if is_record(key) {
+                resolved.insert(key.clone(), materials::merge(&self.values, key, value)?);
                 continue;
             }
             resolved.insert(key.clone(), value.clone());

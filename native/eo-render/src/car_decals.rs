@@ -41,7 +41,17 @@ pub fn set_car_decals(on: bool) {
 /// The switch: the resident lab's toggle `car_decals` for the side being drawn (`earth_ab
 /// --toggle car_decals=1`), else the process's.
 pub fn car_decals() -> bool {
+    #[cfg(test)]
+    if let Some(on) = SCOPED_ON.with(|s| s.get()) {
+        return on;
+    }
     crate::lab::toggle_bool("car_decals", CAR_DECALS.load(Ordering::Relaxed))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// (tests) The switch on this thread alone.
+    pub(crate) static SCOPED_ON: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 /// Whether the atlas and table are made: with the switch, or in the resident lab (whose
@@ -320,7 +330,10 @@ pub fn table(lib: &eo_agents::library::Library) -> Result<(Vec<[u32; 4]>, u32, V
     let defs = slot_defs();
     let mut notes = vec![];
     for (id, &model) in &lib.meta.vehicle_models {
-        let body = match body_frames(lib, &frames, id, model) {
+        // an imported car's own (eo-agents `masks::kit`), else the fleet's list
+        let kit = lib.meta.vehicle_lods.get(id).and_then(|l| l.first()).and_then(|l| eo_agents::automotive::masks::kit::of_url(&l.url).transpose());
+        let kit = kit.and_then(|k| k.map_err(|e| notes.push(format!("{id}: its kit: {e:#}"))).ok()).and_then(|k| k.frames);
+        let body = match kit.as_ref().map_or_else(|| body_frames(lib, &frames, id, model), Ok) {
             Ok(b) => b,
             Err(why) => {
                 notes.push(format!("{id}: no frames: {why}; its plate's stickers alone"));

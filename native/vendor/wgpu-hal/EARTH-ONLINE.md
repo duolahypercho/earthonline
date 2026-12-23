@@ -277,7 +277,8 @@ keeps its triangles, `AccelerationStructure::refit_next_build(true)` (reached
 through `wgpu::Blas::as_hal`) makes the next build encoded for that structure a
 `refitAccelerationStructure` in place, with the same descriptor and scratch
 buffer. The structure needs `ALLOW_UPDATE`. The caller answers for the
-primitives being the ones of the last build. eo-render's `rt_scene/refit.rs`
+primitives being the ones of the last build. A mark set while the last one is
+unread (`RefitMark`) makes both builds full and returns true. eo-render's `rt_scene/refit.rs`
 (`--refit-ray-bodies`, off by default) is the only user. Test: `cargo test
 --release -p eo-render --lib rt_scene::refit`.
 
@@ -429,6 +430,93 @@ counters, without ray query state and without any check, and one line of
 outside the game and read what Apple's compiler reports for them. Nothing is
 written, and nothing is translated twice, without the variable.
 `eo-render/src/uniform_dump.rs` adds the frame's uniform blocks to the folder.
+
+## Command buffers made at their first command, on request
+wgpu-core makes a second command buffer for every pass, for the barriers that go
+before it. Metal has no barriers here, so that buffer is empty, yet upstream makes
+it, labels it and commits it. `set_lazy_command_buffers(true)` (eo-render
+`pipeline_threads`, `eo-app --lazy-command-buffers`, off by default) makes each
+Metal buffer at the first command that needs one.
+- `src/metal/mod.rs`: `LAZY_COMMAND_BUFFERS`, `set_lazy_command_buffers`;
+  `CommandEncoder` has `deferred` and `deferred_label`;
+  `CommandBuffer::raw` is an `Option`. `submit` commits the buffers that exist in the
+  order given, puts the fence's signal on the last of them, and makes its own signal
+  buffer when there is none. Frame timing sees only buffers that exist. No buffer is
+  enqueued before its commit, so the order Metal sees is the commit order.
+- `src/metal/command.rs`: `ensure_command_buffer` before every encoder, debug group
+  and `raw_command_buffer` (now `&mut self`); `end_encoding` returns the unmade one
+  and takes it out of the outstanding count; `discard_encoding`, `Drop` and the
+  residency sets pass over it.
+With the queue's strict event sync on, every buffer is made at `begin_encoding` as
+before. Test: `cargo test --release -p eo-render --lib lazy_command_buffers`.
+
+## Indirect command buffers for multi-draws (off unless asked for)
+
+Metal has no multi-draw: `draw_indexed_indirect` is a CPU loop of one draw per
+slot, empty slots included. With `set_indirect_command_draws(true)` (eo-render
+`--icb-draws`), an indexed multi-draw of 64 slots or more is instead encoded by a
+compute kernel into an indirect command buffer and run with one
+`executeCommandsInBuffer`, the range being the GPU's (the last slot that draws,
+plus one). Draws and order are the loop's.
+
+- `src/metal/indirect_commands.rs` (new): the kernel, the pool of command
+  buffers, the textures and samplers last set on a render encoder, and `rewrite`,
+  which moves an entry function's direct texture and sampler parameters in
+  naga's MSL into one argument buffer (Metal refuses
+  `supportIndirectCommandBuffers` for a function that takes them directly).
+- `src/metal/device.rs`: each render pipeline is built a second time, rewritten
+  (`indirect_pipeline`; buffer index 22 of each stage holds the argument buffer,
+  and a layout that uses it gets no second build); samplers are made usable in
+  argument buffers.
+- `src/metal/command.rs`: `draw_indexed_indirect` takes the path;
+  `update_bind_group_state` notes textures and samplers; `set_render_pipeline`,
+  `end_render_pass`, `discard_encoding` and `end_encoding` keep its state.
+- `src/metal/mod.rs`: the kernel runs in a command buffer of its own
+  (`CommandBuffer::prelude`), committed just before the pass's. This relies on
+  wgpu-core recording each render pass into a fresh command buffer; a second
+  pass in one buffer keeps the loop.
+- `Cargo.toml`: objc2-metal's `MTLIndirectCommandBuffer` and
+  `MTLIndirectCommandEncoder` features.
+
+Safety (a command that reads freed or rewritten memory resets the GPU for every
+program): the pass declares the index buffer, the textures, the commands and the
+range with `useResource`; the buffers the commands inherit are the ones bound on
+the pass; the commands return to the pool only when the pass's command buffer has
+completed; the kernel encodes or resets every slot below the range, which the CPU
+zeroes first, so a kernel that did not run draws nothing. A pipeline whose stage
+traces rays gets no second build (the commands are not made for ray tracing).
+
+Test: `cargo test --release -p eo-render --lib icb_draws`; after a change to the
+path run `indirect_command_draws_tiny` alone first, with
+`MTL_DEBUG_LAYER=1 MTL_SHADER_VALIDATION=1`.
+
+## The residency set of the ray structures, kept
+Upstream makes a `MTLResidencySet` at every submit with rays and adds every structure of the top
+level one. `set_keep_residency_set(true)` (`--keep-residency-set`, off) keeps it while the list is
+the same (as a set of identities: order and repeats do not count); a changed list gets a new set, a committed one is never
+changed. A kept set retains its structures; the submission's first buffer holds it until wgpu-core
+lets the buffers go; one not asked for in 8 lookups is dropped, so a destroyed structure leaves.
+In use there are two: a steady set of what every list of the last 64 lookups held, made
+again only when one of them goes or more than 8 have come to stay, and a set of the rest.
+Every member of a list is in one of them.
+`src/metal/residency_kept.rs`; `set_acceleration_structure_dependencies` in `command.rs`.
+Tests: `cargo test --release -p eo-render --lib kept_residency`.
+
+## Timestamp resolves after their samples
+Always on. Newer Apple GPUs can resolve counter samples before they are written (Dawn
+crbug.com/372698905). A buffer with a timestamp resolve waits for a shared event of its own,
+signalled by the processor when the last buffer committed before it that sampled any of the
+resolved queries has completed (`sample_ranges.rs`); at once if there is none. It costs a
+round trip through the completion handler only for a resolve of queries still being sampled.
+`src/metal/sample_gate.rs`; `gate_timestamp_resolve` in `command.rs`; one call in `submit`.
+
+## Encodings in one command buffer, on request
+`set_merge_command_buffers(level)` (`--merge-command-buffers`, off): an encoding goes on in the
+Metal command buffer of the one before it in the same recording when nothing can still be put
+between them (`src/metal/merge.rs`, `may_join`). 1: copy and build runs; 2: compute passes too,
+while the recording has discarded no attachment; 3: render passes too, without indirect
+validation and indirect command draws. A timestamp resolve never shares a buffer that may hold
+its samples. `ensure_command_buffer`, `end_encoding` in `command.rs`; `submit` in `mod.rs`.
 
 ## Updating wgpu
 

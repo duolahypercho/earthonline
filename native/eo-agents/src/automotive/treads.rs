@@ -181,6 +181,12 @@ pub struct Treads {
     pub bodies: BTreeMap<String, BodyTreads>,
 }
 
+/// An imported car's measured tyres, by the name its kit gives its body (`masks::kit`; None
+/// for a fleet body's URL, and for a kit without them).
+pub fn kit_tyres(url: &str) -> Result<Option<BodyTreads>> {
+    Ok(super::masks::kit::of_url(url)?.and_then(|k| k.tyres))
+}
+
 /// What registration found for a type's maps.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TreadState {

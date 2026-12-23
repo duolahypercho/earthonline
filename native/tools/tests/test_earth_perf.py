@@ -246,6 +246,7 @@ class Performance(unittest.TestCase):
                     {"planet": "walk", "duration_ms": 800},
                     {"planet": "look", "turn": -60, "pitch": 30, "duration_ms": 800},
                     {"look_frame": 42, "turn": 60, "duration_ms": 500},
+                    {"vehicle": True, "handbrake": True, "duration_ms": 100},
                 ]):
                     work = pool.submit(receive)
                     request = f"step-{index}"

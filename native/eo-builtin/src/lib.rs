@@ -8,7 +8,7 @@
 //! outside the folder it was built in, or with `--no-live-data`; inside it,
 //! it reads the files and says when one differs from its copy here.
 //!
-//! Every path `eo_data::tables::text` is called with in the workspace is
+//! Every path `eo_data::tables::text` or `parsed` is called with in the workspace is
 //! listed here (the test below reads the sources to check it).
 
 /// (path under `native/`, the file as it was when this crate was built).
@@ -17,6 +17,8 @@ pub const TABLES: &[(&str, &str)] = &[
     ("eo-agents/data/car-finishes.json", include_str!("../../eo-agents/data/car-finishes.json")),
     ("eo-agents/data/car-lamps.json", include_str!("../../eo-agents/data/car-lamps.json")),
     ("eo-agents/data/car-wheels.json", include_str!("../../eo-agents/data/car-wheels.json")),
+    ("eo-assets/data/materials.json", include_str!("../../eo-assets/data/materials.json")),
+    ("eo-assets/data/settings.json", include_str!("../../eo-assets/data/settings.json")),
     ("eo-landmarks/data/ferry-building.json", include_str!("../../eo-landmarks/data/ferry-building.json")),
     ("eo-landmarks/data/golden-gate-lamps.json", include_str!("../../eo-landmarks/data/golden-gate-lamps.json")),
     ("eo-landmarks/data/golden-gate-pylons.json", include_str!("../../eo-landmarks/data/golden-gate-pylons.json")),
@@ -28,6 +30,8 @@ pub const TABLES: &[(&str, &str)] = &[
     ("eo-landmarks/data/sf-terminal.json", include_str!("../../eo-landmarks/data/sf-terminal.json")),
     ("eo-landmarks/data/sf-subway.json", include_str!("../../eo-landmarks/data/sf-subway.json")),
     ("eo-landmarks/data/skyline-buildings.json", include_str!("../../eo-landmarks/data/skyline-buildings.json")),
+    ("eo-player/data/breakaway.json", include_str!("../../eo-player/data/breakaway.json")),
+    ("eo-player/data/vehicles.json", include_str!("../../eo-player/data/vehicles.json")),
 ];
 
 /// Hand the copies to `eo_data::tables` (first thing in `main`, before any table is read).
@@ -57,7 +61,7 @@ mod tests {
         }
     }
 
-    /// Every table read through `eo_data::tables::text("...")` in the workspace's sources
+    /// Every table read through `eo_data::tables::text("...")` or `parsed("...", ..)` in the workspace's sources
     /// (not this crate's, nor the reader's own tests in eo-data `tables.rs`).
     fn read_paths() -> Vec<(String, PathBuf)> {
         let mut files = vec![];
@@ -66,9 +70,11 @@ mod tests {
         let mut found = vec![];
         for f in files.into_iter().filter(|f| !skip.contains(f)) {
             let Ok(src) = std::fs::read_to_string(&f) else { continue };
-            for piece in src.split("tables::text(\"").skip(1) {
-                if let Some(end) = piece.find('"') {
-                    found.push((piece[..end].to_string(), f.clone()));
+            for call in ["tables::text(\"", "tables::parsed(\""] {
+                for piece in src.split(call).skip(1) {
+                    if let Some(end) = piece.find('"') {
+                        found.push((piece[..end].to_string(), f.clone()));
+                    }
                 }
             }
         }

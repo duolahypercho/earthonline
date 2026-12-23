@@ -785,3 +785,301 @@ fn keyboard_editor_leaves_play_and_photo_controls_available() {
     assert!(d.key(true, Escape, false));
     assert_eq!(d.keys, [F2, ArrowLeft, Escape]);
 }
+
+/// A material edit is a scene edit like the others: merged by field, undone to the state
+/// before, refused by the record's own checks and by another session's newer edit. The
+/// scene holds the values; the store takes them from `send`.
+#[test]
+fn material_fields_edit_undo_and_refuse_like_other_fields() {
+    let key = "material.car/finish/windscreen";
+    let mut s = scene();
+    let rev = s.revision();
+    s.apply("a", &rev, &set(key, json!({"roughness": 0.05}))).unwrap();
+    let second = s.apply("a", &s.revision(), &set(key, json!({"absorption": 0.4}))).unwrap();
+    assert_eq!(second[key], json!({"roughness": 0.05, "absorption": 0.4}), "merged by field");
+    assert!(s.apply("b", &rev, &set(key, json!({"roughness": 0.5}))).is_err(), "changed since that revision");
+    s.revert("a", &s.revision(), false, None).unwrap();
+    assert_eq!(s.values[key], json!({"roughness": 0.05}));
+    s.revert("a", &s.revision(), true, None).unwrap();
+    assert_eq!(s.values[key], json!({"roughness": 0.05, "absorption": 0.4}));
+    s.apply("a", &s.revision(), &set(key, json!({"roughness": null, "absorption": null}))).unwrap();
+    assert!(!s.values.contains_key(key), "back to the table's values");
+    s.revert("a", &s.revision(), false, None).unwrap();
+    assert_eq!(s.values[key]["absorption"], 0.4);
+
+    for (key, value, says) in [
+        ("material.car/finish/none", json!({"roughness": 0.1}), "no material record"),
+        ("material.car/finish/windscreen", json!({"gloss": 0.1}), "no field gloss"),
+        ("material.car/finish/windscreen", json!({"roughness": 1.5}), "roughness"),
+        ("material.car/finish/windscreen", json!(3), "object of fields"),
+        ("material.car/finish/metallic-ruby", json!({"color": "#102030"}), "object.<id>.color"),
+        ("material.car/paint/flake-layer", json!({"flake_share": 0.2}), "--car-live-look"),
+        ("material.car-glass/body/type", json!({"mpv_top": 1.51}), "launch only"),
+        ("material.glass/home", json!({"tv_a": 0.8}), "nothing this run draws live uses it"),
+        ("material.glass/home", json!({"tv_a": 0.95}), "add up to more than 1"),
+    ] {
+        let e = format!("{:#}", s.apply("a", &s.revision(), &set(key, value)).unwrap_err());
+        assert!(e.contains(says), "{key}: {e}");
+    }
+
+    // Every record is listed once, with what an edit needs to know.
+    let (mut at, mut n) = (0, 0);
+    loop {
+        let p = materials::page("material.", at).unwrap();
+        n += p["materials"].as_array().unwrap().len();
+        let Some(next) = p["next"].as_u64() else {
+            assert_eq!(p["total"], n);
+            break;
+        };
+        at = next as usize;
+    }
+    let p = materials::page("material.car/finish/windscreen", 0).unwrap();
+    assert_eq!(p["materials"][0]["values"]["roughness"]["live"], "live");
+    let p = materials::page("material.car/paint/flake-layer", 0).unwrap();
+    assert_eq!(p["materials"][0]["values"]["flake_share"]["bounds"], json!([0.0, 1.0]));
+    s.apply("a", &s.revision(), &set("material.metal/chrome", json!({"roughness": 0.2}))).unwrap();
+    let p = &materials::page("material.metal/chrome", 0).unwrap()["materials"][0];
+    assert_eq!((&p["used_by"], &p["values"]["roughness"]["live"]), (&json!(["car/finish/chrome"]), &json!("live")));
+    let p = &materials::page("material.car/finish/chrome", 0).unwrap()["materials"][0];
+    assert_eq!((&p["uses"], &p["values"]["roughness"]["shared"]), (&json!("metal/chrome"), &json!(true)));
+    let text = materials::features().to_string();
+    assert!(text.contains("car-calipers.json"), "{text}");
+    assert!(text.len() < 8192);
+}
+
+/// A save names its checkout: another folder and the engine's own checkout are refused.
+#[test]
+fn material_save_refuses_the_managed_checkout() {
+    let host = eo_data::DataPaths::discover().unwrap().repo_root;
+    let to = |p: &std::path::Path| set("material.save", json!({"worktree": p}));
+    let elsewhere = std::env::temp_dir();
+    let e = materials::save(&host, &elsewhere, &to(&host), true).unwrap();
+    assert_eq!(e["valid"], true);
+    let e = format!("{:#}", materials::save(&host, &host, &to(&host), true).unwrap_err());
+    assert!(e.contains("managed checkout"), "{e}");
+    assert!(materials::save(&host, &elsewhere, &to(&elsewhere), true).is_err(), "not a checkout of this game");
+    let mut two = to(&host);
+    two.insert("hour".into(), json!(3));
+    assert!(materials::save(&host, &elsewhere, &two, true).is_err());
+}
+
+/// A car's driving settings are edited like a material's: merged value by value, undone, and
+/// refused by the settings' own checks. The cars take them from `send`.
+#[test]
+fn vehicle_fields_edit_undo_and_refuse_like_other_fields() {
+    let key = "vehicle.sedan";
+    let mut s = scene();
+    s.apply("a", &s.revision(), &set(key, json!({"power_hp": 300}))).unwrap();
+    let second = s.apply("a", &s.revision(), &set(key, json!({"gears": [3.6, 2.0, 1.2]}))).unwrap();
+    assert_eq!(second[key], json!({"power_hp": 300, "gears": [3.6, 2.0, 1.2]}));
+    s.revert("a", &s.revision(), false, None).unwrap();
+    assert_eq!(s.values[key], json!({"power_hp": 300}));
+    s.apply("a", &s.revision(), &set(key, Value::Null)).unwrap();
+    assert!(!s.values.contains_key(key), "back to the table's values");
+    for (key, value, says) in [
+        ("vehicle.hovercraft", json!({"power_hp": 300}), "no material record"),
+        ("vehicle.sedan", json!({"wings": 2}), "no field wings"),
+        ("vehicle.sedan", json!({"curb_lb": 1}), "curb_lb"),
+        ("vehicle.sedan", json!({"gears": [1.0, 2.0]}), "gears fall"),
+        ("vehicle.sedan", json!(3), "object of fields"),
+    ] {
+        let e = format!("{:#}", s.apply("a", &s.revision(), &set(key, value)).unwrap_err());
+        assert!(e.contains(says), "{key}: {e}");
+    }
+    let (mut at, mut names) = (0, vec![]);
+    loop {
+        let p = vehicles::page("vehicle.", at).unwrap();
+        assert!(p.to_string().len() < 60_000);
+        names.extend(p["vehicles"].as_array().unwrap().iter().map(|v| v["field"].as_str().unwrap().to_owned()));
+        let Some(next) = p["next"].as_u64() else { break };
+        at = next as usize;
+    }
+    let features = vehicles::features();
+    assert_eq!(features["names"], json!(names));
+    assert!(names.len() == 19 && names.contains(&"vehicle.city_bus".to_owned()));
+    let taxi = &vehicles::page("vehicle.taxi", 0).unwrap()["vehicles"][0];
+    assert_eq!((&taxi["uses"], &taxi["values"]["gears"]["count"]), (&json!("vehicle.sedan"), &json!([1, 12])));
+
+    let host = eo_data::DataPaths::discover().unwrap().repo_root;
+    let to = set("vehicle.save", json!({"worktree": host}));
+    assert_eq!(vehicles::save(&host, &std::env::temp_dir(), &to, true).unwrap()["valid"], true);
+    assert!(vehicles::save(&host, &host, &to, true).is_err(), "the engine's own checkout");
+}
+
+#[test]
+fn breakaway_fields_edit_undo_and_refuse_like_other_fields() {
+    let mut s = scene();
+    s.apply("a", &s.revision(), &set("breakaway.wasteBin", json!({"force_n": 20000}))).unwrap();
+    let both = s.apply("a", &s.revision(), &set("breakaway.wasteBin", json!({"mass_kg": 90}))).unwrap();
+    assert_eq!(both["breakaway.wasteBin"], json!({"force_n": 20000, "mass_kg": 90}));
+    s.apply("a", &s.revision(), &set("breakaway.all", json!({"least_speed_mps": 3}))).unwrap();
+    for (key, value, says) in [
+        ("breakaway.airship", json!({"force_n": 300}), "no material record"),
+        ("breakaway.wasteBin", json!({"wings": 2}), "no field wings"),
+        ("breakaway.wasteBin", json!({"mass_kg": -1}), "mass_kg"),
+        ("breakaway.bollard", json!({"force_n": 300}), "no field force_n"),
+    ] {
+        let e = format!("{:#}", s.apply("a", &s.revision(), &set(key, value)).unwrap_err());
+        assert!(e.contains(says), "{key}: {e}");
+    }
+    let bin = &breakaway::page("breakaway.wasteBin", 0).unwrap()["props"][0];
+    assert_eq!((&bin["field"], &bin["values"]["mass_kg"]["unit"]), (&json!("breakaway.wasteBin"), &json!("kg")));
+    let features = breakaway::features();
+    let names = features["names"].as_array().unwrap();
+    assert!(names.contains(&json!("breakaway.all")) && names.contains(&json!("breakaway.hydrant")));
+    assert!(features["holds"].as_array().unwrap().contains(&json!("breakaway.bollard")));
+}
+
+#[test]
+fn a_placed_car_takes_a_finish_and_its_undo() {
+    let mut s = scene();
+    let key = "object.car";
+    let car = |finish: Value| json!({"asset":"vehicle/test","position":[0,0,1],"color":"664422","finish":finish});
+    s.apply("a", &s.revision(), &set(key, car(Value::Null))).unwrap();
+    let plain = s.objects[key].instance(&s.catalog, 0.);
+    assert_eq!((plain.color, plain.clip >> 24), (0xff224466, 0), "as before with no finish");
+    s.apply("a", &s.revision(), &set(key, car(json!("satin")))).unwrap();
+    let satin = s.objects[key].instance(&s.catalog, 0.);
+    assert_eq!((satin.color, satin.clip >> 24), (0xff224466, 4));
+    s.revert("a", &s.revision(), false, None).unwrap();
+    assert_eq!(s.objects[key].instance(&s.catalog, 0.).clip >> 24, 0);
+    assert!(s.apply("a", &s.revision(), &set(key, car(json!("chrome")))).is_err());
+    s.catalog.models.insert("prop/test".into(), 3);
+    let prop = json!({"asset":"prop/test","position":[0,0,1],"finish":"satin"});
+    assert!(s.apply("a", &s.revision(), &set("object.prop", prop)).is_err());
+}
+
+/// A body's paint is a setting with scope, set by the body's asset or for the world.
+#[test]
+fn a_bodys_paint_is_set_by_its_asset_and_refused_by_name() {
+    let mut s = scene();
+    crate::scoped_settings::store().unwrap().set_drawn("car/body");
+    let mut edit = |key: &str, v: Value| s.apply("a", &s.revision(), &set(key, v)).map_err(|e| format!("{e:#}"));
+    edit("at.asset/vehicle/test", json!({"car/body.finish": "metallic"})).unwrap();
+    let both = edit("at.asset/vehicle/test", json!({"car/body.color": "#205087"})).unwrap();
+    assert_eq!(both["at.asset/vehicle/test"], json!({"car/body.color": "#205087", "car/body.finish": "metallic"}));
+    edit("at.world", json!({"car/body.finish": "pearl"})).unwrap();
+    for (key, value, says) in [
+        ("at.asset/vehicle/tractor", json!({"car/body.finish": "gloss"}), "no such asset"),
+        ("at.asset/vehicle/test", json!({"car/body.finish": "chrome"}), "is not one of metallic, gloss, pearl, satin"),
+        ("at.asset/vehicle/test", json!({"car/body.color": "red"}), "car/body.color"),
+        ("at.block/37.7599,-122.4215", json!({"car/body.finish": "gloss"}), "only at asset, city, climate, world"),
+    ] {
+        let e = edit(key, value).unwrap_err();
+        assert!(e.contains(says), "{key}: {e}");
+    }
+}
+
+/// A material of the world is given a record of the shared table by its name, and only one made
+/// of plain factors can take it.
+#[test]
+fn a_worlds_material_takes_a_shared_record_by_name() {
+    use eo_render::authored::{F_GLASS, GpuMaterial};
+    let names = ["test-door-pull|[0.5]|0|0.7", "test-pane"].map(String::from);
+    let plain = GpuMaterial { flags: 0, ..GpuMaterial::vertex_colour() };
+    let rows = [plain, GpuMaterial { flags: F_GLASS, ..plain }];
+    assert_eq!(*live_surfaces::start(&names, &rows), rows, "unset, each is uploaded as it was");
+    let mut s = scene();
+    let mut edit = |key: &str, v: Value| s.apply("a", &s.revision(), &set(key, v)).map_err(|e| format!("{e:#}"));
+    let steel = json!({"surface/shared.record": "metal/steel"});
+    edit("at.material/test-door-pull", steel.clone()).unwrap();
+    for (key, value, says) in [
+        ("at.material/test-pane", steel.clone(), "no material of that name is made of plain factors"),
+        ("at.material/test-door-pull", json!({"surface/shared.record": "glass/clear"}), "is not one of metal/chrome"),
+        ("at.world", steel, "only at material"),
+    ] {
+        let e = edit(key, value).unwrap_err();
+        assert!(e.contains(says), "{key}: {e}");
+    }
+    let page = live_surfaces::page("surface.test-", 0).unwrap();
+    assert_eq!((&page["total"], &page["surfaces"][0]["field"]), (&json!(1), &json!("at.material/test-door-pull")));
+    assert_eq!(live_surfaces::features()["count"], 1);
+}
+
+/// Scoped settings are scene edits like the others: merged by value, taken together, undone, read
+/// back with the scope that gave them, and refused by the settings' own rules.
+#[test]
+fn scoped_settings_edit_undo_read_and_refuse_like_other_fields() {
+    let wear = "wall/weather.wear";
+    let mut s = scene();
+    let e = format!("{:#}", s.apply("a", &s.revision(), &set("at.world", json!({wear: 0.5}))).unwrap_err());
+    assert!(e.contains("nothing in this run reads wall/weather"), "{e}");
+    crate::scoped_settings::store().unwrap().set_drawn("wall/weather");
+
+    let edit = |s: &mut Scene, patch: &Patch| -> Result<Patch> {
+        let done = s.apply("a", &s.revision(), patch)?;
+        settings::send(&done);
+        Ok(done)
+    };
+    let read = |scope: &str| {
+        let v = settings::page(&format!("setting.{wear}@{scope}"), 0).unwrap();
+        (v["value"].clone(), v["from"].as_str().unwrap().to_owned())
+    };
+    let own = (Value::Null, "each thing's own".to_owned());
+    assert_eq!(read("building/b1"), own);
+    edit(&mut s, &set("at.world", json!({wear: 0.5}))).unwrap();
+    let square = json!([[37.0, -122.0], [37.0, -121.9], [37.1, -121.9], [37.1, -122.0]]);
+    let together = Patch::from([("at.building/b1".into(), json!({wear: 0.9})), ("at.area/yard".into(), json!({"outline": square, wear: 0.2}))]);
+    edit(&mut s, &together).unwrap();
+    assert_eq!(read("building/b1"), (json!(0.9), "building/b1".into()));
+    assert_eq!(read("area/yard"), (json!(0.2), "area/yard".into()));
+    assert_eq!(read("city/sf"), (json!(0.5), "world".into()));
+    assert_eq!(read("object/b1/sofa"), (json!(0.5), "world".into()));
+    let sofa = settings::page(&format!("setting.{wear}@object/b1/sofa"), 0).unwrap();
+    assert!(sofa["note"].as_str().unwrap().contains("place are not known here"), "its building's 0.9 is not hidden: {sofa}");
+    edit(&mut s, &set("at.building/b1", json!({"wall/weather.paint_fade": 0.1}))).unwrap();
+    assert_eq!(s.values["at.building/b1"], json!({wear: 0.9, "wall/weather.paint_fade": 0.1}), "merged by value");
+    edit(&mut s, &set("at.building/b1", json!({wear: null}))).unwrap();
+    assert_eq!(read("building/b1"), (json!(0.5), "world".into()), "falls to the next wider scope");
+    let back = s.revert("a", &s.revision(), false, None).unwrap();
+    settings::send(&back);
+    assert_eq!(read("building/b1"), (json!(0.9), "building/b1".into()));
+
+    let far = eo_assets::material_live::scoped_revision();
+    for (key, value, says) in [
+        ("at.building/b1", json!({wear: 1.5}), "outside its bounds"),
+        ("at.building/b1", json!({"wall/weather.shine": 1}), "no setting"),
+        ("at.building/b1", json!(3), "object of fields"),
+        ("at.material/brick", json!({wear: 0.5}), "only at place, world"),
+        ("at.moon/b1", json!({wear: 0.5}), "no kind of scope"),
+        ("at.climate/Csb", json!({wear: 0.5}), "does not know what climate"),
+        ("at.area/lawn", json!({wear: 0.5}), "needs an outline"),
+        ("at.block/10,10", json!({wear: 0.5}), "no block is known"),
+    ] {
+        let e = format!("{:#}", s.apply("a", &s.revision(), &set(key, value)).unwrap_err());
+        assert!(e.contains(says), "{key}: {e}");
+    }
+    assert_eq!(eo_assets::material_live::scoped_revision(), far, "a refused edit changes nothing");
+
+    let f = settings::features();
+    let one = f["list"].as_array().unwrap().iter().find(|v| v["name"] == wear).unwrap();
+    assert_eq!((&one["range"], &one["unit"], &one["scopes"], &one["apply"], &one["default"]), (&json!([0.0, 1.0]), &json!("share"), &json!(["place", "world"]), &json!("live"), &Value::Null));
+    assert_eq!(settings::page("setting.", 0).unwrap()["total"], f["list"].as_array().unwrap().len());
+
+    // Saved as one file, which gives the same edits back; anything else there is left alone.
+    let host = eo_data::DataPaths::discover().unwrap().repo_root;
+    let name = format!("tmp/settings-test-{}.json", std::process::id());
+    let to = |file: &str| set("settings.save", json!({"worktree": host, "file": file}));
+    let elsewhere = std::env::temp_dir();
+    std::fs::create_dir_all(host.join("tmp")).unwrap();
+    assert_eq!(settings::save(&host, &elsewhere, &to(&name), true).unwrap()["valid"], true);
+    assert!(!host.join(&name).exists(), "a preview writes nothing");
+    settings::save(&host, &elsewhere, &to(&name), false).unwrap();
+    let saved = eo_data::scoped::Layer::parse(&std::fs::read_to_string(host.join(&name)).unwrap()).unwrap();
+    assert_eq!(saved.at, eo_assets::material_live::store().layer().at);
+    std::fs::write(host.join(&name), "{}").unwrap();
+    assert!(settings::save(&host, &elsewhere, &to(&name), false).is_err(), "not a layer");
+    std::fs::remove_file(host.join(&name)).unwrap();
+    for bad in ["native/eo-assets/data/materials.json", "../up.json", "tmp/a.txt"] {
+        assert!(settings::save(&host, &elsewhere, &to(bad), true).is_err(), "{bad}");
+    }
+    assert!(settings::save(&host, &host, &to(&name), true).is_err(), "the engine's own checkout");
+
+    // A new scene, as after a restart, starts with what the store holds.
+    let mut again = Scene::new("next".into());
+    again.sync_fields(Patch::from([("hour".into(), json!(9.))]));
+    assert_eq!(again.values["at.world"], json!({wear: 0.5}));
+    let clear = Patch::from(["world", "building/b1", "area/yard"].map(|k| (format!("at.{k}"), Value::Null)));
+    edit(&mut s, &clear).unwrap();
+    assert_eq!((read("building/b1"), eo_assets::material_live::scoped_revision()), (own, 0));
+}

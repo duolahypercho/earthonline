@@ -1,5 +1,5 @@
 //! Contact between authoritative vehicles integrated in different streaming worlds.
-use super::{Vehicle, chassis_round_cuboid};
+use super::{Vehicle, body::parts, chassis_round_cuboid};
 use crate::CollisionWorld;
 use glam::{DQuat, DVec3};
 use rapier3d::{
@@ -13,7 +13,22 @@ fn inverse_mass_at(body: &RigidBody, at: Vector, axis: Vector) -> f32 {
     axis.dot(m.effective_inv_mass * axis) + arm.dot(m.effective_world_inv_inertia * arm)
 }
 
+/// Where two chassis meet: the normal from `a` to `b`, the centre of the points, the gap and the
+/// points' width. Of bodies with a cabin, the two parts nearest each other.
 fn contact(
+    pa: &Pose,
+    sa: &dyn Shape,
+    pb: &Pose,
+    sb: &dyn Shape,
+    reach: f32,
+) -> Option<(Vector, Vector, f32, f32)> {
+    let (a, b) = (parts(sa), parts(sb));
+    let at = |car: &Pose, part: Option<Pose>| part.map_or(*car, |p| *car * p);
+    let pairs = a.iter().flat_map(|a| b.iter().map(move |b| (a, b)));
+    pairs.filter_map(|(a, b)| part_contact(&at(pa, a.0), a.1, &at(pb, b.0), b.1, reach)).min_by(|x, y| x.2.total_cmp(&y.2))
+}
+
+fn part_contact(
     pa: &Pose,
     sa: &dyn Shape,
     pb: &Pose,

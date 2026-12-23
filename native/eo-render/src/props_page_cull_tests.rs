@@ -1,0 +1,170 @@
+//! The reach bound and the page test against the prop vertex stage itself, run
+//! on the processor (wgsl_cpu).
+
+use super::*;
+use crate::wgsl_cpu::{Shader, V};
+use wgpu::naga;
+
+struct Rng(u32);
+
+impl Rng {
+    fn f(&mut self, a: f32, b: f32) -> f32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 17;
+        self.0 ^= self.0 << 5;
+        a + (b - a) * (self.0 as f32 / u32::MAX as f32)
+    }
+}
+
+fn shader(source: &str) -> Shader {
+    Shader::new(naga::front::wgsl::parse_str(source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(source))))
+}
+
+fn put(s: &Shader, of: &str, v: V, name: &str, to: V) -> V {
+    let V::L(mut l) = v else { panic!("not a struct") };
+    l[s.member(of, name)] = to;
+    V::L(l)
+}
+
+/// Every heavy shadow caster of the whole library is bounded: a model whose
+/// heaviest level holds over 1 % of all models' such triangles.
+#[test]
+fn every_heavy_caster_of_the_library_is_bounded() {
+    let paths = eo_data::DataPaths::discover().expect("repo data");
+    let js = eo_props::JsProps::load().unwrap();
+    let ca = eo_data::CaStandards::load(&paths).unwrap();
+    let lens = ca.metric_key("signal-lens-size", "circularNewFaces").unwrap();
+    let ez = eo_props::eztree::cook_all(Some(&eo_assets::default_cache_dir())).unwrap();
+    let extras = crate::props_lib2::LibExtras { ez: Some(&ez), ..Default::default() };
+    let lib = PropLibrary::cook_full(&paths.repo_root, &js, lens, &extras, crate::props_lib2::dome_standards(&ca).unwrap()).unwrap();
+    let (bounds, _) = model_bounds(&lib).expect("one repeat count");
+    let heaviest: Vec<u64> = lib
+        .models
+        .iter()
+        .map(|m| {
+            if m.cast[0] == 0 && m.cast[1] & 3 != 1 {
+                return 0;
+            }
+            m.meshes.iter().filter_map(|&k| lib.meshes.get(k as usize)).map(|k| u64::from(k.count + k.cut_count) / 3).max().unwrap_or(0)
+        })
+        .collect();
+    let total: u64 = heaviest.iter().sum();
+    assert!(total > 0);
+    let left: Vec<(usize, u64)> = heaviest.iter().enumerate().filter(|&(id, &t)| t * 100 > total && bounds[id].flags & CULLABLE == 0).map(|(id, &t)| (id, t)).collect();
+    assert!(left.is_empty(), "heavy casters the page cull draws into every page (model, triangles of {total}): {left:?}");
+}
+
+#[test]
+fn the_kernel_validates() {
+    let source = source();
+    let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+    naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+        .validate(&module)
+        .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+}
+
+/// Over random trees, vertices, winds, storms and clock times: no vertex the
+/// vertex stage places lies farther from its pose than the bound, and no page it
+/// lies on leaves the tree out. The bound's WGSL and Rust agree.
+#[test]
+fn no_vertex_leaves_the_reach_bound_and_no_page_with_a_vertex_drops_it() {
+    let mut stage = shader(&format!("{}\n{}", crate::props::pr_types_src(), crate::wgsl!("props_shadow.wgsl")));
+    let kernel = shader(&source());
+    let mut rng = Rng(0x6c07_8965);
+    let arbor = crate::props_lib2::arbor_models::ARBOR_BASE;
+    use crate::props_lib2::vegetation_models as veg;
+    // street, palm, species, arbor; a coastal tree, a shrub, a meadow patch and a fork
+    let models = [eo_props::Model::Tree as u32, eo_props::Model::Palm as u32, crate::props_lib2::TREE_BASE + 3, arbor + 17, veg::VEG_BASE + 13, veg::V_SHRUB, veg::V_MEADOW + 6, veg::V_FORK + 1, eo_props::Model::UtilityBox as u32, eo_props::Model::LampBanner as u32];
+    let (mut worst_h, mut worst_v, mut on_page) = (0.0f32, 0.0f32, 0);
+    for round in 0..6000 {
+        let model = models[round % models.len()];
+        let palm = model == eo_props::Model::Palm as u32;
+        let weather = round % 3 != 0;
+        let mode = 2 | if weather { 32 } else { 0 };
+        let angle = rng.f(0.0, std::f32::consts::TAU);
+        let wind = [angle.cos(), angle.sin(), rng.f(0.0, 2.5), 0.0];
+        let (ws, rain) = (if round % 7 == 0 { 1.0 } else { rng.f(0.0, 1.0) }, if round % 5 == 0 { rng.f(0.0, 1.0) } else { 0.0 });
+        let time = rng.f(0.0, 4000.0);
+
+        let params = stage.zeros("PrParams");
+        let params = put(&stage, "PrParams", params, "mode", V::L(vec![V::U(0), V::U(0), V::U(mode), V::U(0)]));
+        let params = put(&stage, "PrParams", params, "wind", V::vec(&wind));
+        let params = put(&stage, "PrParams", params, "wire", V::vec(&[0.0, 0.0, 0.0, ws]));
+        let params = put(&stage, "PrParams", params, "lens", V::vec(&[0.0, 0.0, time, 0.0]));
+        let params = put(&stage, "PrParams", params, "extra", V::L(vec![V::U(0), V::U((rain * 1000.0) as u32), V::U(u32::MAX), V::U(0)]));
+        let rain = (rain * 1000.0) as u32 as f32 * 0.001;
+        stage.store(&stage.global("pr"), params);
+
+        let pos = [rng.f(-30.0, 30.0), rng.f(0.0, 5.0), rng.f(-30.0, 30.0)];
+        let scale = [rng.f(0.5, 9.0), rng.f(0.5, 9.0), rng.f(0.5, 9.0)];
+        let yaw = rng.f(-7.0, 7.0);
+        let instance = stage.zeros("PrInstance");
+        let instance = put(&stage, "PrInstance", instance, "pos", V::vec(&pos));
+        let instance = put(&stage, "PrInstance", instance, "yaw", V::F(yaw));
+        let instance = put(&stage, "PrInstance", instance, "scale", V::vec(&scale));
+        let instance = put(&stage, "PrInstance", instance, "model", V::U(model));
+        let (flags, grows) = super::pose(model, true);
+        let shaped = flags & SHAPE != 0 && round % 4 < 2;
+        let variant = (rng.f(0.0, 255.0) as u32) | if shaped { 0x4000_0000 } else { 0 };
+        let instance = put(&stage, "PrInstance", instance, "variant", V::U(variant));
+        // two snorm16 of value / 4: gradient, lean or crown
+        let word = [rng.f(-0.2, 0.2), rng.f(-0.2, 0.2)].map(|v| (v * 32767.0) as i16);
+        let pad = u32::from(word[0] as u16) | u32::from(word[1] as u16) << 16;
+        let instance = put(&stage, "PrInstance", instance, "pad", V::U(pad));
+        let g = word.map(|v| 4.0 * f32::from(v) / 32767.0);
+        // the thinning's scale, anywhere in its range (it reads the eye)
+        let thin = grows.map_or(1.0, |top| rng.f(0.0, top));
+        stage.stub("pr_veg_scale", V::F(thin));
+
+        // a vertex of a model whose box is [-1, 1] x [0, 1.4] x [-1, 1]
+        let (lo, hi) = ([-1.0, 0.0, -1.0], [1.0, 1.4, 1.0]);
+        let p: [f32; 3] = std::array::from_fn(|k| if round % 11 == 0 { [hi[k], lo[k]][round % 2] } else { rng.f(lo[k], hi[k]) });
+        let uv = [rng.f(0.0, 1.0), rng.f(0.0, 1.0)];
+        let wmax = if palm { 1.3 } else { 1.0 };
+        let leaf = round % 2 == 0;
+        // a plain weight, or a survey card's -1 - bend
+        let w = if leaf && round % 9 == 0 { -1.0 - rng.f(0.0, 1.0) } else if palm && weather { 0.0 } else { rng.f(0.0, 1.0) };
+        let world = stage.call("pr_world_leaf", vec![instance, V::vec(&p), V::vec(&uv), V::F(w), V::B(leaf)]).unwrap().floats();
+
+        let gain = if palm { 1.32 } else { 1.0 };
+        let [h, v] = reach(wmax, scale[1], gain, mode, wind, ws, rain);
+        let shader_reach = kernel.call("pr_caster_reach", vec![V::F(wmax), V::F(scale[1]), V::F(gain), V::U(mode), V::vec(&wind), V::F(ws), V::F(rain)]).unwrap().floats();
+        assert!((shader_reach[0] - h).abs() <= 1e-4 * h.max(1.0) && (shader_reach[1] - v).abs() <= 1e-4 * v.max(1.0), "{shader_reach:?} against {h} {v}");
+
+        let (s, c) = yaw.sin_cos();
+        // what the bound's pose covers: crown, scale and thinning, turn, then shear and lean
+        let shaped_p = if shaped { [p[0] * (1.0 - g[0].abs()) + p[1] * g[1] * g[0], p[1], p[2]] } else { p };
+        let local: [f32; 3] = std::array::from_fn(|k| shaped_p[k] * scale[k] * thin);
+        let r = [local[0] * c + local[2] * s, local[1], -local[0] * s + local[2] * c];
+        let shear = if flags & SHEAR != 0 { g } else { [0.0; 2] };
+        let lean = if flags & LEAN != 0 && !shaped { g } else { [0.0; 2] };
+        let posed = [pos[0] + r[0] + lean[0] * r[1], pos[1] + r[1] + shear[0] * r[0] + shear[1] * r[2], pos[2] + r[2] + lean[1] * r[1]];
+        let moved = [(world[0] - posed[0]).hypot(world[2] - posed[2]), (world[1] - posed[1]).abs()];
+        assert!(moved[0] <= h + 2e-3 && moved[1] <= v + 2e-3, "round {round} model {model} w {w} leaf {leaf}: moved {moved:?}, bound {h} {v}");
+        if h > 0.5 {
+            worst_h = worst_h.max(moved[0] / h);
+        }
+        if v > 0.2 {
+            worst_v = worst_v.max(moved[1] / v);
+        }
+
+        // a page square in x and z round a point near the vertex: it must keep the tree
+        let half = rng.f(3.0, 6.0);
+        let centre = [world[0] + rng.f(-0.99, 0.99) * half, world[2] + rng.f(-0.99, 0.99) * half];
+        let row_x = [1.0 / half, 0.0, 0.0, -centre[0] / half];
+        let row_y = [0.0, 0.0, 1.0 / half, -centre[1] / half];
+        on_page += 1;
+        let (lo, hi) = match grows {
+            Some(top) => (lo.map(|v: f32| (v * top).min(0.0)), hi.map(|v: f32| (v * top).max(0.0))),
+            None => (lo, hi),
+        };
+        let crown = if shaped { g } else { [0.0; 2] };
+        let keeps = kernel.call("pc_meets", vec![V::vec(&pos), V::F(yaw), V::vec(&scale), V::vec(&lo), V::vec(&hi), V::vec(&[h, v]), V::vec(&crown), V::vec(&shear), V::vec(&lean), V::vec(&row_x), V::vec(&row_y)]).unwrap();
+        assert_eq!(keeps, V::B(true), "round {round}: a page with a vertex dropped the tree");
+    }
+    // and a page far from a tree does drop it
+    let none = V::vec(&[0.0; 2]);
+    let far = kernel.call("pc_meets", vec![V::vec(&[0.0; 3]), V::F(0.3), V::vec(&[2.0; 3]), V::vec(&[-1.0, 0.0, -1.0]), V::vec(&[1.0, 1.4, 1.0]), V::vec(&[1.0, 0.2]), none.clone(), none.clone(), none, V::vec(&[0.25, 0.0, 0.0, -10.0]), V::vec(&[0.0, 0.0, 0.25, 0.0])]).unwrap();
+    assert_eq!(far, V::B(false));
+    eprintln!("largest share of the bound reached: {worst_h:.2} across, {worst_v:.2} up; {on_page} pages");
+}

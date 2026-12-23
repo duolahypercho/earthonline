@@ -39,6 +39,9 @@ pub mod roof_colours; // measured roof colours (aerial imagery)
 pub mod sf_surveys; // single-owner bundle of SF street, bikeway, parking, garage, lot, stop & turn surveys
 pub mod sim_source;
 pub mod standards;
+pub mod material_record; // one sourced record per material, or per car's driving settings: value, bounds, unit, source
+pub mod material_live; // the records a running game may change, and their save
+pub mod scoped; // a setting's value for one thing, one asset or material, one place or the world
 pub mod tables; // the crates' data/ tables read at run time, the binaries' built-in copies as fallback (--no-live-data)
 pub mod street_contract; // single-owner shared wire contract types (signs, signals, controls, multimodal)
 pub mod tree_sizes; // the street trees' trunk sizes (DataSF) and the Urban Tree Database allometry

@@ -157,8 +157,16 @@ impl Whole {
     /// Before `tlas` is recorded with `count` instances. `same`: the static ones are those of the last time.
     pub(crate) fn next(&self, tlas: &mut Tlas, count: usize, same: bool) {
         let refit = self.refits(count, same) && ordered() && crate::lab::toggle_bool("rt_refit_scene", Self::wanted());
-        if !refit { self.0.lock().unwrap().as_mut().unwrap().1 = 0; }
-        scene_refit_next(tlas, refit);
+        if !refit { self.restart(); }
+        // (a mark still unread: the hal builds both in full, and the turns count from here)
+        if scene_refit_next(tlas, refit) { self.restart(); }
+    }
+
+    /// The last build was, or will be, a full one.
+    fn restart(&self) {
+        if let Some((_, turn)) = self.0.lock().unwrap().as_mut() {
+            *turn = 0;
+        }
     }
 
     /// Whether the structure can take `count` instances by a refit; counts the refits since the last build.
@@ -173,16 +181,17 @@ impl Whole {
     }
 }
 
-fn scene_refit_next(tlas: &mut Tlas, refit: bool) {
+fn scene_refit_next(tlas: &mut Tlas, refit: bool) -> bool {
     #[cfg(target_vendor = "apple")]
     {
         // SAFETY: only sets the mark. The structure outlives the guard.
         if let Some(metal) = unsafe { tlas.as_hal::<wgpu_hal::api::Metal>() } {
-            metal.refit_next_build(refit);
+            return metal.refit_next_build(refit);
         }
     }
     #[cfg(not(target_vendor = "apple"))]
     let _ = (tlas, refit);
+    false
 }
 
 /// Before a frame's first structure build.
@@ -296,6 +305,32 @@ mod tests {
         assert_eq!(turns.iter().positions(|r| !r), [0, 8, 16]);
         assert!(whole.refits(5, true) && !whole.refits(6, true) && whole.refits(6, true));
         assert!(!whole.refits(6, false) && whole.refits(6, true));
+    }
+
+    /// Two updates in one encoder, or a dropped encoder: the mark is still unread
+    /// when the next is set.
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn a_mark_over_an_unread_one_builds_in_full_and_starts_the_turns_over() {
+        use wgpu_hal::metal::RefitMark;
+        let mark = RefitMark::default();
+        assert!(!mark.set(true));
+        assert!(mark.take() && !mark.take());
+        // two marks, then wgpu encodes both builds
+        assert!(!mark.set(true));
+        assert!(mark.set(true));
+        assert!(!mark.take() && !mark.take());
+        // a dropped encoder leaves its mark, whatever it was
+        for left in [false, true] {
+            assert!(!mark.set(left));
+            assert!(mark.set(true));
+            assert!(!mark.take());
+        }
+        let whole = Whole::default();
+        assert!(!whole.refits(5, true) && whole.refits(5, true) && whole.refits(5, true));
+        whole.restart();
+        let turns: Vec<bool> = (0..8).map(|_| whole.refits(5, true)).collect();
+        assert_eq!(turns.iter().positions(|r| !r), [7]);
     }
 
     trait Positions { fn positions(self, f: impl Fn(&bool) -> bool) -> Vec<usize>; }

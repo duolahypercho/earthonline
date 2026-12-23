@@ -10,4 +10,6 @@ publish = false
 eo-data = { path = "../eo-data" }
 
 [dev-dependencies]
+eo-agents = { path = "../eo-agents" } # tests/broken_tables.rs: the readers of the tables it breaks
+eo-player = { path = "../eo-player" }
 serde_json = "1.0.154"

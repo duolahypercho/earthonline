@@ -532,6 +532,7 @@ impl UploadQueue {
                 let arc = job.cur.get_or_insert_with(|| Arc::new(std::mem::replace(&mut job.bulk[job.next].data, Data::Bytes(Vec::new())))).clone();
                 let tw = std::time::Instant::now();
                 let src = matches!(target, Target::Object).then(|| arc.clone()); // the renderer's CPU copy of the table follows
+                let groups = (crate::shadow_bounds::keep::asked() && matches!(target, Target::Group)).then(|| arc.clone());
                 let props = (crate::shadow_bounds::asked() && matches!(target, Target::PropInstances)).then(|| arc.clone()); // and which prop models are present
                 let vis_added = match target {
                     Target::Object => (take / std::mem::size_of::<crate::scene::GpuObject>() as u64).max(1),
@@ -543,6 +544,9 @@ impl UploadQueue {
                 }
                 if let Some(src) = src {
                     renderer.note_object_write(offset + job.at as u64, &src.bytes()[job.at..job.at + take as usize]);
+                }
+                if let Some(src) = groups {
+                    renderer.note_staged_group_write(offset + job.at as u64, &src.bytes()[job.at..job.at + take as usize]);
                 }
                 if let Some(src) = props {
                     renderer.note_prop_instances(offset + job.at as u64, &src.bytes()[job.at..job.at + take as usize]);
@@ -832,10 +836,10 @@ impl Stager {
             }
         }
         crate::pace::submit(queue, [enc.finish()]); // counted (the driver's submission spike, `pace`)
-        if crate::shadow_bounds::asked() {
+        if crate::shadow_bounds::copies() {
             for p in ready.iter().flat_map(|(_, pieces)| pieces) {
                 if let Dst::Buffer { buf, off } = &p.dst {
-                    renderer.note_copy_landed(buf, *off, p.len);
+                    renderer.note_copy_landed(buf, *off, p.len, p.void);
                 }
             }
         }

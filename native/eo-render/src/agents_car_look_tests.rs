@@ -1,0 +1,348 @@
+//! `--car-day-glass` and `--car-fleet-finish` (agents_draw.wgsl): off, the shader's text without
+//! their blocks; on, every module the cars are drawn with; and what their functions give, run on
+//! the CPU from the assembled shader (wgsl_cpu.rs).
+
+use super::together::{ALL, GLASS, check, features, module, module_of, name, spread, with};
+use super::*;
+use crate::agents::with_car_look;
+use crate::look::with_shader_features;
+use crate::wgsl_cpu::{Shader, V};
+
+const DAY: &str = "ag_dg_";
+const FLEET: &str = "ag_fleet_";
+
+/// `raw` without the blocks the two switches add, and with what they leave out in their place.
+fn without(raw: &str) -> String {
+    let (mut out, mut dropping, mut open) = (String::new(), false, false);
+    for line in raw.split_inclusive('\n') {
+        let t = line.trim();
+        if t.starts_with("// sf:") {
+            dropping = false;
+            if t.starts_with("// sf:CAR_DAY_GLASS") || t.starts_with("// sf:CAR_FLEET_FINISH") {
+                // (a marker ends the block before it)
+                if std::mem::take(&mut open) {
+                    out.push_str("// sf:end\n");
+                }
+                dropping = t.ends_with('+');
+                continue;
+            }
+            // an end left with nothing to close goes too
+            if t == "// sf:end" && !std::mem::take(&mut open) {
+                continue;
+            }
+            open = t != "// sf:end";
+        }
+        if !dropping {
+            out.push_str(line);
+        }
+    }
+    out
+}
+
+/// Off (the default), the cars' and the mixed module are their text without the switches' blocks,
+/// with and without the glass master, whose pane law the day glass uses.
+#[test]
+fn the_car_look_switches_off_leave_the_text() {
+    let raw = crate::wgsl!("agents_draw.wgsl");
+    let bare = without(raw);
+    assert!(raw.contains(DAY) && raw.contains(FLEET) && !bare.contains(DAY) && !bare.contains(FLEET));
+    assert!(!crate::agents::car_day_glass() && !crate::agents::car_fleet_finish(), "off by default");
+    let jobs: Vec<(u32, bool, bool)> = [0, GLASS, ALL].into_iter().flat_map(|b| [(b, true, false), (b, false, false), (b, true, true)]).collect();
+    spread(&jobs, |&(bits, cars, traced)| {
+        let now = module(bits, cars, features(traced));
+        let then = module_of(&bare, bits, cars, features(traced));
+        let other = now.lines().zip(then.lines()).find(|(a, b)| a != b);
+        assert!(now == then, "{} cars {cars} traced {traced}: other text, first {other:?}", name(bits));
+        assert!(!now.contains(DAY) && !now.contains(FLEET), "{}", name(bits));
+        with(bits, || {
+            with_shader_features(features(true), || {
+                if let Some(rays) = traced.then(|| crate::agents::car_rt_glass_source(&now)).flatten() {
+                    assert!(!rays.contains(DAY), "{}: the windows' rays", name(bits));
+                }
+            });
+        });
+    });
+}
+
+/// The same against a commit's own files: `EO_CAR_BASE_REV` names the one before the switches.
+#[test]
+#[ignore = "compares with a commit's files"]
+fn the_car_look_switches_off_leave_the_base_text() {
+    let rev = std::env::var("EO_CAR_BASE_REV").unwrap_or_else(|_| "dee9ab45f".into());
+    let repo = eo_data::DataPaths::discover().unwrap().repo_root;
+    let show = std::process::Command::new("git").arg("-C").arg(&repo).args(["show", &format!("{rev}:native/eo-render/src/agents_draw.wgsl")]).output().unwrap();
+    assert!(show.status.success(), "{}", String::from_utf8_lossy(&show.stderr));
+    let base = String::from_utf8(show.stdout).unwrap();
+    for bits in [0, GLASS, ALL] {
+        for (cars, traced) in [(true, false), (false, false), (true, true), (false, true)] {
+            let now = module(bits, cars, features(traced));
+            assert!(now == module_of(&base, bits, cars, features(traced)), "{} cars {cars}, traced {traced}: not {rev}'s text", name(bits));
+        }
+    }
+}
+
+/// Each switch and both validate alone, with each of the seven and with all of them: the cars'
+/// and the mixed module, each list's own, the traced maps, the windows' rays and the receiver.
+fn every_module(what: &str) {
+    let mut jobs = vec![];
+    for look in [(true, false), (false, true), (true, true)] {
+        jobs.extend([(look, 0, 0), (look, ALL, 0), (look, 0, 1), (look, ALL, 1), (look, 0, 2), (look, ALL, 2)]);
+    }
+    jobs.extend((0..7).map(|i| ((true, true), 1 << i, 0)));
+    let role = |r: u32| 1u32 << (Kinds::ROLES + r);
+    let opaque = Kinds(Kinds::PAINT | Kinds::LAMP | Kinds::OPAQUE | role(0) | role(3) | role(4) | role(5) | role(7) | role(8) | role(9) | role(12));
+    let glass = Kinds(Kinds::GLASS | Kinds::THIN | Kinds::BLEND | role(1) | role(2) | role(6));
+    spread(&jobs, |&((day, fleet), bits, part)| {
+        with_car_look(day, fleet, || {
+            let what = format!("{what}: day {day}, fleet {fleet}, {}", name(bits));
+            if part == 0 {
+                for cars in [true, false] {
+                    let src = module(bits, cars, features(false));
+                    assert_eq!((src.contains("fn ag_dg_cabin("), src.contains("fn ag_fleet_flake(")), (day, fleet), "{what}");
+                    check(&format!("{what}, cars {cars}"), &src);
+                }
+                return;
+            }
+            let (list, kinds) = [("opaque", opaque), ("glass", glass)][part - 1];
+            let (src, _) = specialise(&module(bits, true, features(true)), kinds).unwrap_or_else(|| panic!("{what} {list}: not specialised"));
+            check(&format!("{what} {list}"), &src);
+            with(bits, || {
+                with_shader_features(features(true), || {
+                    let traced = crate::agents::car_rt_source(&src).expect("the --car-rt splice points");
+                    check(&format!("{what} traced {list}"), &traced);
+                    let maps = crate::agents::car_rt_maps_source(&src).expect("the --car-rt-maps splice points");
+                    check(&format!("{what} traced maps {list}"), &maps);
+                    if part == 1 {
+                        let (input, shade) = crate::car_wear::receiver_entry();
+                        check(&format!("{what} receiver"), &crate::agents::opaque_receiver_source(&src, input, shade));
+                    } else {
+                        let rays = crate::agents::car_rt_glass_source(&src).expect("the windows' splice point");
+                        assert_eq!(rays.contains("ag_dg_open = ag_dg_saw("), day, "{what}: the windows' rays");
+                        check(&format!("{what} window rays"), &rays);
+                    }
+                });
+            });
+        });
+    });
+}
+
+#[test]
+fn the_car_look_switches_compile_in_every_module() {
+    every_module("records");
+}
+
+/// With `--car-live-look`, whose switch is the process's: run alone,
+/// `-- --ignored --exact agents::car_split::look_tests::the_car_look_switches_take_live_records`.
+#[test]
+#[ignore = "sets the process's live look; run alone"]
+fn the_car_look_switches_take_live_records() {
+    crate::car_records::set_live_look(true);
+    with_car_look(true, true, || {
+        let src = module(0, true, features(false));
+        for read in ["ag_live_ag_cg_open_share()", "ag_live_ag_car_flake_cars()", "ag_live_ag_car_flake_light()", "ag_live_ag_car_flake_grey()", "ag_live_ag_car_flake_bound()", "ag_live_ag_car_chosen()", "ag_live_ag_car_flake_metal()"] {
+            assert!(src.matches(read).count() > 1, "{read} is not read from the live table");
+        }
+    });
+    every_module("live");
+    crate::car_records::set_live_look(false);
+}
+
+/// Every number the two switches brought can be edited while the game runs.
+#[test]
+fn the_car_look_records_are_live() {
+    for (id, field) in [
+        ("car-glass/cabin/light", "open_share"),
+        ("car/paint/fleet-flakes", "cars"),
+        ("car/paint/fleet-flakes", "light_from"),
+        ("car/paint/fleet-flakes", "grey_band"),
+        ("car/paint/fleet-flakes", "bound_cars"),
+        ("car/paint/fleet-flakes", "chosen"),
+        ("car/master/paint", "flake_metal"),
+    ] {
+        assert!(crate::car_records::can_be_live(id, field), "{id} {field}");
+    }
+}
+
+/// The cars' module with both switches, each constant of `set` given another value.
+fn shader(set: &[(&str, &str)]) -> Shader {
+    let mut src = with_car_look(true, true, || module(0, true, features(true)));
+    for (from, to) in set {
+        assert_eq!(src.matches(from).count(), 1, "{from}");
+        src = src.replace(from, to);
+    }
+    Shader::new(wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src))))
+}
+
+/// The share of the fleet with metallic flakes, at the record's 0, 0.5 (shipped) and 1: none at
+/// all, half of it and every mid grey as the shader had it, every car of any colour.
+#[test]
+fn the_fleets_flake_share_follows_its_record() {
+    const SHIPPED: &str = "const AG_CAR_FLAKE_CARS: f32 = 0.5;";
+    let grid = |s: &Shader, pl: f32, grey: bool| -> Vec<bool> {
+        (0..400).map(|k| s.call("ag_fleet_flake", vec![V::F((k as f32 + 0.5) / 400.0), V::F(pl), V::B(grey)]).unwrap().f() == 1.0).collect()
+    };
+    let share = |g: Vec<bool>| g.iter().filter(|f| **f).count() as f32 / g.len() as f32;
+    let shipped = shader(&[]);
+    for pl in [0.0, 0.05, 0.08, 0.081, 0.3, 0.5999, 0.6, 0.61, 0.9] {
+        for grey in [false, true] {
+            // the shader's own rule before the records
+            let before: Vec<bool> = (0..400).map(|k| {
+                let h = (k as f32 + 0.5) / 400.0;
+                if grey && pl > 0.08 && pl < 0.6 { true } else if pl >= 0.6 { false } else { h < 0.5 }
+            }).collect();
+            assert_eq!(grid(&shipped, pl, grey), before, "lightness {pl}, grey {grey}");
+        }
+    }
+    // (a dark colour, a mid grey, white)
+    let cars = [(0.1, false), (0.3, true), (0.85, true)];
+    let shares = |s: &Shader| cars.map(|(pl, grey)| share(grid(s, pl, grey)));
+    assert_eq!(shares(&shipped), [0.5, 1.0, 0.0]);
+    assert_eq!(shares(&shader(&[(SHIPPED, "const AG_CAR_FLAKE_CARS: f32 = 0.0;")])), [0.0; 3]);
+    assert_eq!(shares(&shader(&[(SHIPPED, "const AG_CAR_FLAKE_CARS: f32 = 1.0;")])), [1.0; 3]);
+    assert_eq!(shares(&shader(&[(SHIPPED, "const AG_CAR_FLAKE_CARS: f32 = 0.25;")])), [0.25, 1.0, 0.0]);
+}
+
+/// A white fleet car that carries a finish (1 metallic, 2 gloss, 3 pearl, 4 satin) is drawn with
+/// it; with none, or with a player's profile (8 on), its paint is as it was.
+#[test]
+fn a_white_fleet_car_keeps_its_own_finish() {
+    let s = shader(&[]);
+    let (params, flags, clip) = (s.member("Material", "params"), s.member("Material", "flags"), s.member("AgAgent", "clip"));
+    let run = |code: u32, bound: f32| {
+        let member = |of: V, k: usize, v: V| {
+            let V::L(mut l) = of else { unreachable!() };
+            l[k] = v;
+            V::L(l)
+        };
+        let agent = member(member(s.zeros("AgAgent"), clip, V::U(code << 24)), s.member("AgAgent", "color"), V::U(0x00ff_ffff));
+        let paint = member(member(s.zeros("Material"), flags, V::U(256)), params, V::vec(&[0.45, 0.0, 0.0, bound]));
+        s.store(&s.global("ag_selected"), paint);
+        s.store(&s.global("ag_paint_finish"), V::U(0));
+        let g = s.alloc(s.zeros("AgSurf"));
+        s.call("ag_fleet_choice", vec![g, agent]);
+        let selected = s.load(&s.global("ag_selected")).list()[params].floats();
+        (s.load(&s.global("ag_paint_finish")).u(), selected)
+    };
+    for code in 1..=4 {
+        // (params.w -1: `ag_car_prepare` takes the finish by its code; its metal and gloss: the record's)
+        assert_eq!(run(code, 0.0), (code, vec![0.39, 0.46, 0.0, -1.0]), "finish {code}");
+    }
+    for code in [0, 5, 8] {
+        assert_eq!(run(code, 0.0), (0, vec![0.45, 0.0, 0.0, 0.0]), "code {code}: as it was");
+    }
+    assert_eq!(run(3, -5.0), (0, vec![0.45, 0.0, 0.0, -5.0]), "a paint of another family: as it was");
+    // and the paint's own rule reads both, whatever the colour
+    let text = crate::wgsl!("agents_draw.wgsl");
+    assert!(text.contains("let custom_paint = (family == 1. && (base.flags & AG_M_PAINT) != 0u) || body_vinyl;") && text.contains("let finish = max(1u, ag_paint_finish);"));
+}
+
+/// A cabin behind glass that passes 0.73 and 0.2 of the light: its sky and lamps by the windows'
+/// share of its view and the glass, the sun (where its shadow lets it in) by the glass alone; the
+/// outside of the car as it was. The pane's own numbers are eo-agents' `glass::pane`.
+#[test]
+fn a_cabins_light_came_in_through_its_glass() {
+    let s = shader(&[]);
+    let light = |marked: bool, turned: f32, paint: bool, t: f32| s.call("ag_dg_cabin", vec![V::B(marked), V::F(turned), V::B(paint), V::F(t)]).unwrap().floats();
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-5;
+    let open = 0.23;
+    for t in [0.73, 0.2] {
+        let trim = light(true, 0.0, false, t);
+        assert!(near(trim[0], open * t) && near(trim[0] + trim[1], t), "{t}: {trim:?}");
+        for shell in [light(true, 0.0, true, t), light(true, 1.0, false, t), light(false, 1.0, true, t)] {
+            assert!(near(shell[0], open * t) && near(shell[1], 0.0), "{t}: {shell:?}");
+        }
+        assert_eq!(light(false, 0.0, true, t), [1.0, 0.0], "outside");
+    }
+    let index = f64::from(s.named("AG_CG_N").f());
+    let mut shown = vec![];
+    for t0 in [0.73, 0.2] {
+        for deg in [0.0f64, 45.0, 60.0, 75.0, 85.0] {
+            let nv = deg.to_radians().cos();
+            let o = s.call("ag_dg_optics", vec![V::F(t0 as f32), V::F(nv as f32)]).unwrap().floats();
+            let [reflects, passes] = eo_agents::automotive::glass::pane(t0, nv, index);
+            assert!((f64::from(o[0] + o[1]) - reflects).abs() < 1e-3 && (f64::from(o[2]) - passes).abs() < 1e-3, "{t0} at {deg}: {o:?}, {reflects} {passes}");
+            shown.push(format!("glass {t0} at {deg} degrees reflects {reflects:.3}, passes {passes:.3}"));
+        }
+    }
+    println!("{}", shown.join("\n"));
+}
+
+/// Where a window's ray met something, the daylight sky mix leaves its colour alone; the sky keeps
+/// what the ray did not resolve: the gaps of a crown, a miss, a ray past its range.
+#[test]
+fn a_traced_window_keeps_what_its_ray_saw() {
+    let src = with_car_look(true, false, || {
+        with(0, || {
+            with_shader_features(features(true), || crate::agents::car_rt_glass_source(&module(0, true, features(true))).unwrap())
+        })
+    });
+    let s = Shader::new(wgpu::naga::front::wgsl::parse_str(&src).unwrap());
+    let sky = |open: Option<f32>, day: f32| {
+        s.store(&s.global("ag_dg_open"), V::F(open.unwrap_or(1.0)));
+        s.call("ag_dg_sky", vec![V::F(day)]).unwrap().f()
+    };
+    let saw = |gap: f32, dist: f32| s.call("ag_dg_saw", vec![V::F(gap), V::F(dist)]).unwrap().f();
+    assert_eq!(s.load(&s.global("ag_dg_open")).f(), 1.0, "no ray: all of the mix");
+    for dist in [1.0, 10.0, 40.0] {
+        assert_eq!(sky(Some(saw(0.0, dist)), 1.0), 0.0, "a person {dist} m from the eye keeps their colour");
+        assert!((sky(Some(saw(0.4, dist)), 1.0) - 0.55 * 0.4).abs() < 1e-6, "a crown's gaps show sky");
+    }
+    assert!((sky(Some(saw(0.0, 60.0)), 1.0) - 0.55).abs() < 1e-6, "past the rays' range: the map's, as before");
+    assert!((sky(None, 1.0) - 0.55).abs() < 1e-6 && sky(None, 0.0) == 0.0, "a miss by day, and by night");
+    // a miss leaves it at one, and nothing in the ray's own code branches on the hit
+    let pane = &src[src.find("fn ag_rt_pane(").unwrap()..];
+    let pane = &pane[..pane.find("\n}").unwrap()];
+    assert!(pane.contains("ag_dg_open = select(1.0, ag_dg_saw(gap, dist), h.hit);"));
+    assert!(!pane.contains("if ") && pane.matches("return").count() == 1);
+    assert_eq!(src.matches("ag_dg_open = ").count(), 1);
+}
+
+/// In a tunnel (its own pipeline: lamps and the portal's daylight, no sky of ours) the cabin gets
+/// the same share of whatever light the bore has, a window the same glass as in the street, and
+/// the rest of the car, and a person outside one, all of it.
+#[test]
+fn a_cabin_in_a_tunnel_takes_the_tunnels_light() {
+    let mut s = shader(&[]);
+    s.stub("ag_car_on", V::B(true));
+    s.stub("ag_cg_frame", V::vec(&[0.0, 1.4, 0.0, 0.0]));
+    s.stub("ag_cg_behind", V::F(0.2));
+    s.stub("ag_cg_cabin", V::F(0.73));
+    let put = |of: V, k: usize, v: V| {
+        let V::L(mut l) = of else { unreachable!() };
+        l[k] = v;
+        V::L(l)
+    };
+    let bore = |s: &Shader, class: u32, clip: u32, role: u32, pane: u32, nv: f32| {
+        let model = put(s.zeros("AgModel"), s.member("AgModel", "model_class"), V::U(class));
+        let agent = put(s.zeros("AgAgent"), s.member("AgAgent", "clip"), V::U(clip));
+        s.store(&s.global("ag_models"), V::L(vec![model]));
+        s.store(&s.global("ag_agents"), V::L(vec![agent]));
+        let n = V::vec(&[0.0, (1.0 - nv * nv).sqrt(), nv]);
+        let material = put(s.zeros("Material"), s.member("Material", "flags"), V::U(role << 20));
+        let surface = put(s.zeros("Surface"), s.member("Surface", "albedo"), V::vec(&[0.5; 3]));
+        let surf = [("s", surface), ("m", material), ("v", V::vec(&[0.0, 0.0, 1.0])), ("n", n.clone())].into_iter().fold(s.zeros("AgSurf"), |g, (k, v)| put(g, s.member("AgSurf", k), v));
+        let input = put(put(s.zeros("AgOut"), s.member("AgOut", "normal"), n), s.member("AgOut", "glass_pane"), V::U(pane));
+        let g = s.alloc(surf);
+        let through = s.call("ag_dg_bore", vec![g.clone(), input]).unwrap().f();
+        let after = s.load(&g).list()[s.member("AgSurf", "s")].clone();
+        (through, after.list()[s.member("Surface", "alpha")].f())
+    };
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-4;
+    let (interior, trim, glass) = (7, 9, 1);
+    let index = f64::from(s.named("AG_CG_N").f());
+    assert!(near(bore(&s, 0, 0, interior, 0, 1.0).0, 0.23 * 0.73), "the cabin");
+    assert!(near(bore(&s, 0, 0, trim, 8, 1.0).0, 0.23 * 0.73), "trim inside it");
+    assert_eq!(bore(&s, 0, 0, trim, 0, 1.0).0, 1.0, "trim outside it");
+    assert!(near(bore(&s, 1, 259, 0, 0, 1.0).0, 0.23 * 0.75), "the driver");
+    assert_eq!(bore(&s, 1, 0, 0, 0, 1.0).0, 1.0, "a person on foot");
+    // the windscreen (0.73) and privacy glass (0.2): what each covers and mirrors
+    for (class, t0) in [(1, 0.73), (3, 0.2)] {
+        for nv in [1.0f32, 0.5] {
+            let [reflects, passes] = eo_agents::automotive::glass::pane(t0, f64::from(nv), index);
+            let (mirror, alpha) = bore(&s, 0, 0, glass, class, nv);
+            let schlick = 0.04 + 0.96 * (1.0 - nv).powi(5);
+            assert!(near(alpha, 1.0 - passes as f32), "{t0} at {nv}: covers {alpha}, passes {passes}");
+            assert!((mirror * alpha * schlick - reflects as f32).abs() < 1e-3, "{t0} at {nv}: {mirror} {alpha} {reflects}");
+        }
+    }
+}
