@@ -27,7 +27,7 @@ use crate::enterable::{
 };
 use eo_kit::doors::FrontDoor;
 use eo_kit::elevation::{Part, Shape};
-use eo_kit::house_plans::{HousePlan, Room};
+use eo_kit::house_plans::{EntryDoor, HousePlan, Room};
 
 /// The plan raster's cell (m): partitions are 0.12 m, so three cells across.
 const CELL_M: f64 = 0.04;
@@ -1272,7 +1272,15 @@ fn fit(planned: &eo_kit::pipeline::Planned, door: &FrontDoor, floor: f64, ring: 
     });
     tried.retain(|p| !asked.iter().any(|a| a.id == p.id));
     tried.splice(0..0, asked);
-    tried.retain(|p| p.goes_into(archetype, &planned.classified.record_id));
+    // each plan only at the street door it asks for
+    let this_door = |d: Option<FrontDoor>| d.map(|d| d.aperture == door.aperture && d.edge == door.edge);
+    let at_front = this_door(eo_kit::doors::front_door(&planned.plan)).unwrap_or(true);
+    let at_shop = this_door(crate::shopfront_door::shopfront_door(&planned.plan)).unwrap_or(false);
+    let way = |p: &HousePlan| match p.entry_door() {
+        EntryDoor::Front => at_front,
+        EntryDoor::Shop => at_shop,
+    };
+    tried.retain(|p| way(p) && p.goes_into(archetype, &planned.classified.record_id));
     if tried.is_empty() {
         return Err(format!("no {archetype} template of {} storeys", ys.len()));
     }

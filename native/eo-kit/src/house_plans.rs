@@ -99,6 +99,16 @@ impl Area {
     }
 }
 
+/// A building's street doors: its front door, or the door of the shop on its ground floor
+/// (a building with flats over a shop has both).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EntryDoor {
+    #[default]
+    Front,
+    Shop,
+}
+
 /// What a `fixed` plan asks of a house. Plan metres; an absent value takes its default.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -120,6 +130,8 @@ pub struct Needs {
     /// by source record id. Empty: any.
     pub archetypes: Vec<String>,
     pub records: Vec<String>,
+    /// Which street door it is entered by.
+    pub entry: EntryDoor,
     pub openings: Vec<NeedOpening>,
     pub exits: Vec<NeedExit>,
 }
@@ -613,6 +625,11 @@ impl HousePlan {
     /// Whether it may stand under storeys that are not its own (`needs.storeys_above`).
     pub fn leaves_storeys_above(&self) -> bool {
         self.fixed && self.needs.as_ref().is_some_and(|n| n.storeys_above)
+    }
+
+    /// The street door it is entered by (`needs.entry`).
+    pub fn entry_door(&self) -> EntryDoor {
+        self.needs.as_ref().map_or(EntryDoor::Front, |n| n.entry)
     }
 
     /// Whether it goes into a building of this kind and record (`needs.archetypes`, `needs.records`).
@@ -1186,6 +1203,9 @@ mod tests {
         assert!(p.goes_into("shop", "r1") && !p.goes_into("house", "r1"));
         p.needs = Some(Needs { records: vec!["r1".into(), "r2".into()], ..Needs::default() });
         assert!(p.goes_into("house", "r2") && !p.goes_into("house", "r3"));
+        assert_eq!(p.entry_door(), EntryDoor::Front);
+        p.needs = Some(serde_json::from_str(r#"{"entry": "shop"}"#).expect("needs"));
+        assert_eq!(p.entry_door(), EntryDoor::Shop);
     }
 
     #[test]
