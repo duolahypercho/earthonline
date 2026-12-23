@@ -64,6 +64,7 @@ fn car_sharp_reflections_off_leave_the_shaders_byte_identical() {
 
 #[test]
 fn car_sharp_reflections_on_validate_with_every_variant() {
+    let most = std::cell::Cell::new(0);
     each(|hemisphere| with_enabled(true, || {
         let half = composed(hemisphere, "");
         assert!(half.contains("o += l * rm_own_shell(world, n, o, l);") && !half.contains("rm_state"));
@@ -75,6 +76,14 @@ fn car_sharp_reflections_on_validate_with_every_variant() {
         for entry in ["rm_measure", "rm_reach", "rm_list", "rm_dispatch", "rm_trace"] {
             assert!(m.entry_points.iter().any(|e| e.name == entry), "{entry}");
         }
+        // One Metal stage holds 31 buffers: 29 bound, one for their sizes, one for immediates. The
+        // traced scene, the frame, the pass and the radiance cache are all bound to every kernel.
+        let buffers = m.global_variables.iter().filter(|(_, g)| {
+            matches!(g.space, naga::AddressSpace::Uniform | naga::AddressSpace::Storage { .. }) || matches!(m.types[g.ty].inner, naga::TypeInner::AccelerationStructure { .. })
+        });
+        let buffers = buffers.count();
+        assert!((8..=29).contains(&buffers), "{buffers} buffers a stage");
+        most.set(most.get().max(buffers));
         let members = |name: &str| {
             let (_, ty) = m.types.iter().find(|(_, t)| t.name.as_deref() == Some(name)).expect(name);
             let naga::TypeInner::Struct { members, span } = &ty.inner else { panic!() };
@@ -86,6 +95,7 @@ fn car_sharp_reflections_on_validate_with_every_variant() {
         assert_eq!([at("counts"), at("probe"), at("bins"), at("items")], [COUNTS_AT, PROBE_AT, HEAD, HEAD + BINS]);
         validate(&crate::rt_composite::shader_source());
     }));
+    eprintln!("the mirror kernels bind at most {} buffers a stage", most.get());
 }
 
 #[test]
