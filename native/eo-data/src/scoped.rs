@@ -5,7 +5,7 @@
 //!
 //! A scope is written as text, and holds values by setting name (`<record id>.<parameter>`):
 //!
-//! * `object/<id>`: one placed thing;
+//! * `object/<id>`: one placed thing. An id may hold slashes, `object/<building>/<item>`, never an `@`;
 //! * `asset/<id>`, `material/<id>`: every use of it. With `@<place>` after it, its use there only;
 //! * a place: `building/<id>`, `block/<lat>,<lon>` (the block that holds the point), `area/<name>`
 //!   (drawn: its edits hold the `outline`), `city/<id>`, `climate/<id>`;
@@ -427,14 +427,14 @@ mod tests {
     }
 
     fn everywhere() -> Here<'static> {
-        Here { object: Some("door-7"), asset: Some("door/oak"), material: Some("wood/oak"), building: Some("b1"), city: Some("lyon"), climate: Some("Cfb"), at: Some(off(LYON, 40.0, 40.0)) }
+        Here { object: Some("b1/door-7"), asset: Some("door/oak"), material: Some("wood/oak"), building: Some("b1"), city: Some("lyon"), climate: Some("Cfb"), at: Some(off(LYON, 40.0, 40.0)) }
     }
 
     #[test]
     fn the_narrowest_scope_wins_and_each_one_cleared_falls_to_the_next() {
         let block = format!("block/{},{}", LYON[0] + 0.0001, LYON[1] + 0.0001);
         let order = [
-            "object/door-7".to_owned(),
+            "object/b1/door-7".to_owned(),
             "asset/door/oak@building/b1".into(),
             "material/wood/oak@building/b1".into(),
             format!("asset/door/oak@{block}"),
@@ -474,7 +474,7 @@ mod tests {
     #[test]
     fn a_scope_reaches_nothing_else() {
         let s = scoped(serde_json::json!({
-            "object/door-7": {"wall/weather.wear": 0.9}, "building/b1": {"wall/weather.wear": 0.8}, "city/lyon": {"wall/weather.wear": 0.7},
+            "object/b1/door-7": {"wall/weather.wear": 0.9}, "building/b1": {"wall/weather.wear": 0.8}, "city/lyon": {"wall/weather.wear": 0.7},
             "material/wood/oak@building/b2": {"wall/weather.wear": 0.6}, "climate/Csb": {"wall/weather.wear": 0.5},
         }))
         .unwrap();

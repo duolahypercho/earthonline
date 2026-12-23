@@ -154,10 +154,14 @@ fn read(s: &Store, name: &str, text: &str) -> Result<Value> {
         here.city = Some(CITY);
     }
     let got = s.resolve(name, &here, &Held::Own)?;
-    Ok(json!({
+    let mut v = json!({
         "setting": name, "at": text, "value": got.value, "blended": got.blended,
         "from": got.from.as_deref().unwrap_or(if got.value == Held::Own { "each thing's own" } else { "table" }),
-    }))
+    });
+    if here.object.is_some() && got.from.as_deref() != Some(text) {
+        v["note"] = json!("Nothing is set on this object itself. Its asset, material and place are not known here, so an edit to one of those may give it another value: read the setting there too.");
+    }
+    Ok(v)
 }
 
 /// What `earth_features` says: every setting, how to set and read one, and what waits for a restart.

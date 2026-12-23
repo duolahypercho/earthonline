@@ -329,7 +329,7 @@ may be set at, and whether an edit shows at once or waits for a restart. A field
 
 | Scope | Sets |
 | --- | --- |
-| `object/<id>` | one placed thing |
+| `object/<id>` | one placed thing; the id may hold slashes, `object/<building>/<item>`, never an `@` |
 | `asset/<id>`, `material/<id>` | every use of it; an asset's id is its `earth_assets` key |
 | `material/<id>@building/<id>` | its use in that place only, with any place after the `@` |
 | `building/<id>`, `block/<lat>,<lon>`, `city/<id>`, `climate/<id>` | what stands there; a block is named by any point in it |
@@ -343,7 +343,8 @@ own value. Null for a value, or for the scope, clears it. Undo, redo, revisions 
 `earth_preview` work as for other fields.
 
 `earth_assets` with `prefix` `setting.<name>@<scope>` gives the value there and the scope
-it came from. `{"settings.save":{"worktree":"/absolute/path","file":"tmp/name.json"}}`
+it came from. At an object with no value of its own it cannot tell the object's place or
+material, and says so. `{"settings.save":{"worktree":"/absolute/path","file":"tmp/name.json"}}`
 writes every scoped edit as one file, and `--settings-layer <file>` starts a game with it.
 
 A car's own paint is such a setting: `at.asset/vehicle/<body>` with `car/body.color`

@@ -1024,6 +1024,9 @@ fn scoped_settings_edit_undo_read_and_refuse_like_other_fields() {
     assert_eq!(read("building/b1"), (json!(0.9), "building/b1".into()));
     assert_eq!(read("area/yard"), (json!(0.2), "area/yard".into()));
     assert_eq!(read("city/sf"), (json!(0.5), "world".into()));
+    assert_eq!(read("object/b1/sofa"), (json!(0.5), "world".into()));
+    let sofa = settings::page(&format!("setting.{wear}@object/b1/sofa"), 0).unwrap();
+    assert!(sofa["note"].as_str().unwrap().contains("place are not known here"), "its building's 0.9 is not hidden: {sofa}");
     edit(&mut s, &set("at.building/b1", json!({"wall/weather.paint_fade": 0.1}))).unwrap();
     assert_eq!(s.values["at.building/b1"], json!({wear: 0.9, "wall/weather.paint_fade": 0.1}), "merged by value");
     edit(&mut s, &set("at.building/b1", json!({wear: null}))).unwrap();
