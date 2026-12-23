@@ -953,6 +953,46 @@ material entries do not count toward coverage. The game repeats validation
 when loading actual mesh data and can fall back to the private coupe after
 a rejected manual import. Confirm the expected vehicle in the garage.
 
+`--check` also measures the shape of the outer panels and adds it to the JSON as
+`panel_quality`, with a short list on stderr. It reports and never edits. By
+default it does not change whether a car registers.
+
+```sh
+target/release/examples/vehicle_presets --panels body.glb                       # shape only, any GLB in metres
+target/release/examples/vehicle_presets --check ID body.glb --panel-quality off    # the old output
+target/release/examples/vehicle_presets --check ID body.glb --panel-quality strict # exit 2 on a fail, or a skin too coarse to tell
+```
+
+Each finding names the panel (node/material/index), a plain place such as `left
+front door, upper rear`, the position in metres, and the size:
+
+- **Surface ripple**: height in mm and slope in degrees against the smooth surface
+  through the neighbours. **Shading ripple**: the same for the normals alone.
+  0.25° warns and 0.5° fails, whatever the height. This limit is derived, not a
+  car standard: a mirror tilted by 0.25° moves its reflection 0.5°, the width of the
+  sun. Makers keep
+  [their own limits](https://compositesworld.com/articles/automotive-composites-taking-subjectivity-out-of-class-a-surface-evaluation).
+- **Wandering crease or edge**: sideways mm against a smooth curve. 0.58 mm warns
+  (one arcminute seen from 2 m, also derived) and 1.16 mm fails.
+- `power_per_m` is the roll wave number of
+  [ASTM C1651](https://store.astm.org/c1651-11.html), without a verdict.
+
+Paint, glass and any open panel of 0.05 m² or more, veneered doors included, come
+first and give the `verdict`. Small trim and parts seen through glass or gaps are
+listed after them with their own `other_verdict`.
+
+A finding is a `fail` only when differently built fits agree within a factor of two.
+Otherwise it is `check by eye` and shows both numbers (`second_look`). It does not
+stop a strict check.
+
+`too coarse` is not a pass: the triangles could hide a 60 mm bump, and
+`shortest_wave_mm` says what the panel can show. `not judged` means too small or too
+cut up. `judged` is the share of the panel that was fitted. Long smooth forms such as
+flares and smooth S-bends in a line are left out, so a dent as long and even as a drawn
+form is missed. Look at each place before repairing it. The Blender exporter shows the list as a warning, keeps it in the text
+`Earth Online panel shape` and beside the GLB as `<sha256>.panels.json`, and has a
+“Stop on bad panel shape” option.
+
 The workshop checker is for a local car. Fleet registration validates each
 source detail level during cooking, including factory liveries and dedicated
 plate, bus and cargo surfaces. Run

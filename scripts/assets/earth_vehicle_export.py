@@ -35,6 +35,7 @@ def preset_menu():
 # Keep strings alive for the lifetime of Blender's dynamic RNA enum.
 PRESETS = preset_menu()
 DEFAULT = [("DEFAULT", "Factory", "")]
+SHAPE_TEXT = "Earth Online panel shape"
 
 
 def choices(operator, context):
@@ -64,7 +65,8 @@ def workshop():
     return Path(override) if override else checkout() / "external" / "vehicle-workshop"
 
 
-def check_vehicle(glb, vehicle_id):
+def check_vehicle(glb, vehicle_id, strict=False):
+    """The material roles, and the shape of the outer panels (None from an older checker)."""
     # The game owns alias resolution, preset compatibility and the rig cook.
     root = checkout()
     native = root / "native"
@@ -72,16 +74,62 @@ def check_vehicle(glb, vehicle_id):
     if not checker.is_file():
         raise ValueError("In native/ run cargo build --release -p eo-agents --example vehicle_presets")
     result = subprocess.run(
-        [str(checker), "--check", vehicle_id, str(glb.resolve())],
+        [str(checker), "--check", vehicle_id, str(glb.resolve())]
+        + (["--panel-quality", "strict"] if strict else []),
         cwd=native, env={**os.environ, "EO_REPO_ROOT": str(root)},
         capture_output=True, text=True, check=False,
     )
     if result.returncode:
         raise ValueError(result.stderr.strip() or "Vehicle registration failed")
-    roles = json.loads(result.stdout)["materials"]
+    report = json.loads(result.stdout)
+    roles = report["materials"]
     if not roles or "VehiclePaint" not in roles:
         raise ValueError("Engine returned an incomplete vehicle report")
-    return roles
+    return roles, report.get("panel_quality")
+
+
+def shape_lines(shape):
+    """The panel shape as text for the artist: a headline, then every finding, worst first."""
+    if not shape:
+        return ["Panel shape not measured. Rebuild the checker."]
+    if "error" in shape:
+        return ["Panel shape not measured: " + shape["error"]]
+    lines = _group_lines(shape, "skin", "Panel shape", shape["verdict"])
+    if any(p["group"] == "other" for p in shape["panels"]):
+        lines += _group_lines(shape, "other", "Trim, wood and parts behind others", shape["other_verdict"])
+    return lines
+
+
+def _size(kind, row):
+    if kind == "shading ripple":
+        return "%.2f deg" % row["slope_deg"]
+    size = "%.2f mm" % row["amplitude_mm"]
+    return size + ", %.2f deg" % row["slope_deg"] if kind == "surface ripple" else size
+
+
+def _group_lines(shape, group, title, verdict):
+    panels = [p for p in shape["panels"] if p["group"] == group]
+    count = {}
+    for panel in panels:
+        count[panel["verdict"]] = count.get(panel["verdict"], 0) + 1
+    order = ("fail", "check by eye", "warn", "too coarse", "not judged", "pass")
+    lines = ["%s: %s (%s)" % (title, verdict, ", ".join("%d %s" % (count[k], k) for k in order if k in count))]
+    for f in shape["findings"]:
+        if f["group"] != group:
+            continue
+        size = _size(f["kind"], f)
+        if f["verdict"] == "check by eye":
+            again = f["second_look"]
+            size += " (second look %s)" % _size(f["kind"], again) if again else " (no second look)"
+        # glTF is Y up. Blender shows the same place as X, -Z, Y.
+        x, y, z = f["position_m"]
+        lines.append("%s %s: %s [%s] %s at Blender X %.3f, Y %.3f, Z %.3f" % (
+            f["verdict"], f["kind"], f["place"], f["panel"], size, x, -z, y))
+    for panel in panels:
+        if panel["verdict"] == "too coarse" and panel["area_m2"] >= 0.05:
+            lines.append("too coarse: %s [%s] cannot show a wave under %.0f mm" % (
+                panel["place"], panel["panel"], panel["shortest_wave_mm"]))
+    return lines
 
 
 def inspect_export(data):
@@ -102,7 +150,7 @@ def inspect_export(data):
         raise ValueError("Embed the vehicle textures in the GLB")
 
 
-def publish(context, vehicle_id, selection):
+def publish(context, vehicle_id, selection, strict=False):
     if not re.fullmatch(r"[a-zA-Z0-9_-]{1,72}", vehicle_id):
         raise ValueError("Use letters, digits, underscore or dash for the vehicle ID")
     root = workshop()
@@ -134,7 +182,7 @@ def publish(context, vehicle_id, selection):
                     obj.select_set(False)
         data = glb.read_bytes()
         inspect_export(data)
-        roles = check_vehicle(glb, vehicle_id)
+        roles, shape = check_vehicle(glb, vehicle_id, strict)
         sha = hashlib.sha256(data).hexdigest()
         receipt = {
             "version": 1, "id": vehicle_id, "sha256": sha, "bytes": len(data),
@@ -151,7 +199,9 @@ def publish(context, vehicle_id, selection):
         manifest = Path(temp) / "active.json"
         manifest.write_text(json.dumps(receipt, indent=2) + "\n")
         manifest.replace(root / "active.json")
-        return dst
+        if shape:
+            (root / (sha + ".panels.json")).write_text(json.dumps(shape, indent=1) + "\n")
+        return dst, shape
 
 
 class EO_OT_vehicle_export(bpy.types.Operator):
@@ -160,6 +210,10 @@ class EO_OT_vehicle_export(bpy.types.Operator):
     bl_description = "Use this rigged vehicle on the next local game launch"
     vehicle_id: StringProperty(name="Vehicle ID", description="Reuse this ID to keep the vehicle finishes on later exports")
     selection: BoolProperty(name="Selected hierarchies only", default=False)
+    strict: BoolProperty(
+        name="Stop on bad panel shape", default=False,
+        description="Do not export when a panel fails or the painted skin is too coarse to tell",
+    )
 
     def invoke(self, context, event):
         stem = Path(bpy.data.filepath).stem or "my-car"
@@ -170,16 +224,23 @@ class EO_OT_vehicle_export(bpy.types.Operator):
         layout = self.layout
         layout.prop(self, "vehicle_id")
         layout.prop(self, "selection")
+        layout.prop(self, "strict")
         layout.label(text="Use the same ID to keep this car’s finishes.")
         layout.label(text="Export in metres with +Z forward in glTF.")
         layout.label(text="The game reads the export on its next launch.")
 
     def execute(self, context):
         try:
-            publish(context, self.vehicle_id, self.selection)
+            _, shape = publish(context, self.vehicle_id, self.selection, self.strict)
         except (ValueError, RuntimeError, OSError, KeyError, struct.error) as err:
             self.report({"ERROR"}, str(err))
             return {"CANCELLED"}
+        lines = shape_lines(shape)
+        text = bpy.data.texts.get(SHAPE_TEXT) or bpy.data.texts.new(SHAPE_TEXT)
+        text.clear()
+        text.write("\n".join(lines) + "\n")
+        if not shape or shape.get("verdict") != "pass":
+            self.report({"WARNING"}, "\n".join(lines[:4] + ["Full list in the text “%s”" % SHAPE_TEXT]))
         self.report({"INFO"}, "Ready for local play · " + self.vehicle_id)
         return {"FINISHED"}
 

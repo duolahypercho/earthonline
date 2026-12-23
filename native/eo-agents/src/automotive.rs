@@ -41,6 +41,7 @@ pub mod decals;
 pub mod glass; // (CM5, `--car-glass-master`) the windows: light-through by position and body type
 pub mod dent_stream;
 pub mod masks;
+pub mod panel_quality; // ripple and wandering lines on outer panels, for the vehicle checker
 pub mod records;
 pub(crate) mod registration;
 mod surface;
