@@ -36,6 +36,28 @@ fn drop_replaced_light_shaders_validate() {
     });
 }
 
+/// What the rewritten composite takes for the old light, run from its own text: nothing of a
+/// near shader's A, whose green is positive where the composite's share is not the whole.
+#[test]
+fn drop_replaced_light_composite_reads_no_light_in_a_near_shaders_a() {
+    use crate::wgsl_cpu::{Shader, V};
+    let features = ShaderFeatures { rt_gi: true, radiance_cache: true, ..play() };
+    let src = with_shader_features(features, || composite_source(&crate::rt_composite::shader_source())).expect("a composite of known lines");
+    let reads: Vec<&str> = src.lines().map(str::trim).filter_map(|l| {
+        l.strip_prefix("var ga_rgb = ").or_else(|| l.strip_prefix("add = add + fade * (traced - ")?.strip_suffix(");"))
+            .map(|r| r.trim_end_matches(';')).filter(|r| r.contains("ga."))
+    }).collect();
+    assert_eq!(reads.len(), 2, "the diffuse light's read and the radiance cache's: {reads:?}");
+    for read in reads {
+        let module = wgpu::naga::front::wgsl::parse_str(&format!("fn diffuse_read(ga: vec4<f32>) -> vec3<f32> {{ return {read}; }}")).unwrap();
+        let shader = Shader::new(module);
+        let of = |a: [f32; 4]| shader.call("diffuse_read", vec![V::vec(&a)]).unwrap().floats();
+        assert_eq!(of([-0.7, 0.7, -0.7, 1.0]), [0.0; 3], "a part pixel: {read}");
+        assert_eq!(of([-0.7, -0.7, -0.7, 1.0]), [0.0; 3], "{read}");
+        assert_eq!(of([0.2, 0.3, 0.4, 1.0]), [0.2, 0.3, 0.4], "a whole shader's: {read}");
+    }
+}
+
 /// The composite with the cars' mirror block and with `kept`, alone and together in either order.
 #[test]
 fn drop_replaced_light_and_the_mirror_compose_in_either_order() {
@@ -166,7 +188,8 @@ fn half_at(picture: &(Vec<u8>, usize), pixel: usize, channel: usize) -> f32 {
 }
 
 /// `on` against `off`: the pictures are depth, colour, A, B, N, C, D, K.
-fn held(name: &str, off: &Picture, on: &Picture, wrong: &mut Vec<String>) {
+/// Returns how many near pixels have a share that is not the whole (A green positive).
+fn held(name: &str, off: &Picture, on: &Picture, wrong: &mut Vec<String>) -> usize {
     for (t, picture) in ["depth", "colour", "A", "B", "N", "C", "D", "K"].into_iter().enumerate() {
         if matches!(picture, "colour" | "A" | "C") {
             continue;
@@ -176,12 +199,13 @@ fn held(name: &str, off: &Picture, on: &Picture, wrong: &mut Vec<String>) {
             wrong.push(format!("{name}: {picture}: {pixels} pixels differ"));
         }
     }
-    let (mut alpha, mut farthest, mut marked) = (0, 0.0f32, 0);
+    let (mut alpha, mut farthest, mut marked, mut part_pixels) = (0, 0.0f32, 0, 0);
     for p in 0..(SIZE.0 * SIZE.1) as usize {
         for t in [2, 5] {
             alpha += usize::from(half_at(&off[t], p, 3).to_bits() != half_at(&on[t], p, 3).to_bits());
         }
         marked += usize::from(half_at(&on[2], p, 0) < 0.0);
+        part_pixels += usize::from(half_at(&on[2], p, 0) < 0.0 && half_at(&on[2], p, 1) > 0.0);
         for c in 0..3 {
             let (x, y) = (half_at(&off[1], p, c), half_at(&on[1], p, c));
             // a step of each part of the sum, and one of the sum
@@ -198,12 +222,13 @@ fn held(name: &str, off: &Picture, on: &Picture, wrong: &mut Vec<String>) {
     if alpha != 0 || farthest > 2.0 {
         wrong.push(format!("{name}: colour {farthest}, {alpha} alphas of A and C differ"));
     }
+    part_pixels
 }
 
 /// The same scene with and without the near shaders: with traced diffuse light, and without it,
 /// where every near pixel keeps all of its old diffuse light.
 #[test]
-#[ignore = "requires a ray-query GPU; builds the city's shaders twice; run it alone"]
+#[ignore = "requires a ray-query GPU; builds the city's shaders three times; run it alone"]
 fn drop_replaced_light_draws_the_same_picture_gpu() {
     let base = ShaderFeatures { rt_reflect: true, rt_shadows: true, park_aaa: true, uv0_maps: true, ..ShaderFeatures::NONE };
     let Some(ctx) = crate::rt_scene::test_context() else { return };
@@ -218,7 +243,12 @@ fn drop_replaced_light_draws_the_same_picture_gpu() {
     crate::city_solid::set_on(true);
     crate::city_bins::set_on(true);
     let mut wrong = vec![];
-    for features in [ShaderFeatures { rt_gi: true, ..base }, base] {
+    // a sealed room round the walls: its matt finishes are skipped by the traced reflection, so
+    // those pixels are ones whose share is not the whole
+    let room = InteriorVolume::from_basis([-8.0, -40.0], [1.0, 0.0], [0.0, 1.0], [16.0, 38.0], -0.6, 12.0, IV_SEAL_SUN | IV_SEAL_SKY).unwrap();
+    let finishes = ShaderFeatures { rt_gi: true, interior_volumes: true, physical_materials: true, ..base };
+    for features in [ShaderFeatures { rt_gi: true, ..base }, base, finishes] {
+        let sealed = features.interior_volumes;
         toggle(true);
         with_requested(true, || crate::rt_scene::with_test_ray_queries(|| with_shader_features(features, || CityClasses::with(true, || {
             let r = Renderer::from_init(&ctx, &RendererInit {
@@ -228,6 +258,9 @@ fn drop_replaced_light_draws_the_same_picture_gpu() {
                 blend_first_object: 0,
             }).unwrap();
             r.set_occlusion(true);
+            if sealed {
+                r.set_interior_volumes(&ctx.queue, &[room]);
+            }
             r.look.set_time_of_day(13.0);
             let maps = KitUpload { res: 1, layers: vec![[vec![vec![160, 140, 110, 255]], vec![vec![128, 128, 255, 255]], vec![vec![255, 170, 0, 255]]]] };
             r.upload_kit(&ctx.queue, &maps).unwrap();
@@ -252,7 +285,10 @@ fn drop_replaced_light_draws_the_same_picture_gpu() {
                 let (off, on) = (run(false), run(true));
                 hold(&r, false);
                 assert!(number(&r, "failed") == 0, "{name}: {}", r.city_bins_status());
-                held(name, &off, &on, &mut wrong);
+                let part = held(name, &off, &on, &mut wrong);
+                if sealed && name == "walls" && part == 0 {
+                    wrong.push(format!("{name}: no pixel's share was less than the whole"));
+                }
             }
         }))));
     }
@@ -265,6 +301,7 @@ fn drop_replaced_light_draws_the_same_picture_gpu() {
 
 use crate::authored::{F_BLEND, F_GLASS, GpuMaterial};
 use crate::camera::Camera;
+use crate::interior_volumes::{IV_SEAL_SKY, IV_SEAL_SUN, InteriorVolume};
 use crate::scene::ObjectKind;
 use crate::{CityClasses, KitUpload, Renderer, RendererInit};
 use glam::Vec3;

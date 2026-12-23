@@ -138,6 +138,10 @@ pub(crate) fn mirror_block(block: &str) -> Option<String> {
     (block.matches(from).count() == 1).then(|| block.replacen(from, to, 1))
 }
 
+/// A as the composite reads it. A near shader's A is its factor, red and blue negative and
+/// green's sign a flag (traced_near.rs): none of it is light, whatever green's sign.
+const READ_A: &str = "select(ga.rgb, vec3<f32>(0.0), ga.r < 0.0)";
+
 /// The composite's source with its `kept` output, a negative A or C (a near shader's factor)
 /// counted as 0. None where a line that reads A or C is not known.
 pub(crate) fn composite_source(src: &str) -> Option<String> {
@@ -159,7 +163,7 @@ pub(crate) fn composite_source(src: &str) -> Option<String> {
             let part = if code.contains("gc.rgb") { " * kept_part" } else { "" };
             let read = |v: &str| code.replace(v, &format!("max({v}, vec3<f32>(0.0))"));
             let out = match () {
-                () if code.contains("ga.rgb") => read("ga.rgb"),
+                () if code.contains("ga.rgb") => code.replace("ga.rgb", READ_A),
                 () if code.contains("gc.rgb") => read("gc.rgb"),
                 () if code.contains("env.rgb") => read("env.rgb"),
                 () => code.to_string(),
@@ -172,7 +176,7 @@ pub(crate) fn composite_source(src: &str) -> Option<String> {
             return None;
         }
         if code.starts_with("var ga_rgb = ga.rgb;") {
-            s.push_str(&format!("{indent}var ga_rgb = max(ga.rgb, vec3<f32>(0.0));\n"));
+            s.push_str(&format!("{indent}var ga_rgb = {READ_A};\n"));
             continue;
         }
         s.push_str(line);
