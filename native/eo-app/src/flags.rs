@@ -887,7 +887,7 @@ mod tests {
             assert!(keys.contains(&field), "missing renderer option {field}");
         }
         assert!(LEVEL_OPTIONS.iter().any(|(key, _)| *key == "lighting.probe_grid"));
-        assert!(is_live("rail_lighting") && is_live("rail_finish"));
+        assert!(is_live("rail_lighting") && is_live("rail_finish") && is_live("tree_shadow_detail"));
         assert!(!is_live("interior_volumes"));
         let pairs = crate::switch_census::play_switch_pairs();
         assert!(pairs.contains(&("--rt-gi".into(), "--no-rt-gi".into())));

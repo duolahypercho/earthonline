@@ -549,6 +549,9 @@ pub struct LookOptions {
     pub rail_lighting: bool,
     /// Layered glazing, exposed metal and scene reflections within rail lighting.
     pub rail_finish: bool,
+    /// (`--tree-shadow-detail`) A street tree's near sun shadow from its middle level
+    /// (props.rs `set_tree_shadow_detail`). Read every frame.
+    pub tree_shadow_detail: bool,
     /// Surface weathering that reads (`--grime 1|2`, stage W1; weathering.rs):
     /// 0 off (the frame as before), 1 high, 2 hyper. Carried to the shaders in
     /// the frame switches (`facade::grime_bits`).
@@ -1261,6 +1264,7 @@ impl Default for LookOptions {
             caliper_pbr: false,
             rail_lighting: false,
             rail_finish: true,
+            tree_shadow_detail: false,
             grime: 0,
             street_life: 0,
             photo_finish: 0,

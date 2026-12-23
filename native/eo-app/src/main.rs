@@ -542,6 +542,7 @@ fn apply_cove_look(args: &mut Args, raw: &[String]) {
 // Apply after the tier and play defaults so the opt-in works for a plain
 // capture too. The parent turf switch still disables the whole lawn pass.
 fn apply_natural_grass(args: &mut Args, raw: &[String]) {
+    args.look.tree_shadow_detail = args.props2.tree_shadow_detail;
     if args.look.natural_grass {
         if raw.iter().any(|s| s == "--no-turf" || s == "--no-foliage-light") {
             args.look.natural_grass = false;

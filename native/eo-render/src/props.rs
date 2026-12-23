@@ -100,7 +100,8 @@ static TREE_SHADOW: AtomicBool = AtomicBool::new(false);
 /// (`--tree-shadow-detail`, off by default, with `--tree-impostors`) Past 10 m every sun caster is
 /// its model's coarsest level: for a street tree a dozen cards up to 3.4 m across, in cascades whose
 /// texels are 2 and 5 cm. On, a street tree casts there from its middle level.
-/// Lab toggle `tree_shadow_detail`.
+/// Lab toggle `tree_shadow_detail`; `LookOptions::tree_shadow_detail` holds it, live, and each
+/// frame's props pass carries it here for the traced leaf shadows (rt_leaf.rs).
 pub fn set_tree_shadow_detail(on: bool) {
     TREE_SHADOW.store(on, Ordering::Relaxed);
 }
@@ -4238,6 +4239,7 @@ impl PropsGpu {
         if crate::pbr_pipeline::screen_cull() {
             feat |= F_SCREEN_CULL;
         }
+        set_tree_shadow_detail(look.options.tree_shadow_detail);
         if tree_shadow_detail() {
             feat |= F_TREE_SHADOW;
         }
