@@ -45,6 +45,18 @@ pub(crate) fn scene_by_sea(ctx: GpuContext, lights: &[[f32; 16]], look_uniform: 
     scene_of(ctx, lights, look_uniform, moved, sea, 0.)
 }
 
+thread_local! { static STATIC_MASK: std::cell::Cell<u8> = const { std::cell::Cell::new(0x7f) }; }
+
+/// Scenes made inside `body` give their walls this instance mask.
+pub(crate) fn with_static_mask<R>(mask: u8, body: impl FnOnce() -> R) -> R {
+    struct Restore(u8);
+    impl Drop for Restore {
+        fn drop(&mut self) { STATIC_MASK.with(|s| s.set(self.0)); }
+    }
+    let _restore = Restore(STATIC_MASK.with(|s| s.replace(mask)));
+    body()
+}
+
 /// `scene_by_sea` with walls of some metalness.
 pub(crate) fn scene_of(ctx: GpuContext, lights: &[[f32; 16]], look_uniform: &[f32], moved: bool, sea: bool, metal: f32) -> Scene {
     let (d, q) = (&ctx.device, &ctx.queue);
@@ -110,11 +122,12 @@ pub(crate) fn scene_of(ctx: GpuContext, lights: &[[f32; 16]], look_uniform: &[f3
         [c * sx, 0., s, t[0], 0., sy, 0., t[1], -s * sx, 0., c, t[2]]
     };
     let moves = [(4usize, turned(0.21, 1.3, 0.8, [-1.1, 0.4, 0.3])), (5, turned(-0.37, 0.7, 1.4, [2.6, -0.3, -0.2]))];
+    let still = STATIC_MASK.with(std::cell::Cell::get);
     let acc = tlas_at(&ctx, &[
-        mesh(&statics[0], true, 0, 0x7f),
-        mesh(&statics[1], false, 1, 0x7f),
-        mesh(&statics[2], false, 2, 0x7f),
-        mesh(&statics[3], true, 3, 0x7f),
+        mesh(&statics[0], true, 0, still),
+        mesh(&statics[1], false, 1, still),
+        mesh(&statics[2], false, 2, still),
+        mesh(&statics[3], true, 3, still),
         mesh(&foliage, false, RT_DYN_BIT, 0x7f),
         mesh(&figure, false, RT_DYN_BIT | 1, 0x7f),
         mesh(&wall(-12., 12., 0., 4., 3.), true, 0, 0x80),

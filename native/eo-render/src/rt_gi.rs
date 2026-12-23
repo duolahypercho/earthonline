@@ -42,6 +42,7 @@ pub use lumen::scene::{
 };
 pub use lumen::isolated::ISOLATED_SWITCHES;
 pub use lumen::adaptive::SWITCHES as ADAPTIVE_PROBES_SWITCHES;
+pub use lumen::motion_guard::SWITCHES as MOTION_GUARD_SWITCHES;
 pub use lumen::speed::{FALLBACK_LIST_SWITCHES, HIT_CACHE_SWITCHES, LIST_ONCE_SWITCHES, PROBE_CULL_SWITCHES,
     PROBE_SHARE_SWITCHES};
 pub use lumen::{
