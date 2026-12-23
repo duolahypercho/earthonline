@@ -1,5 +1,5 @@
 {
-  "note": "Front fittings: which box parts of a planned front a library item replaces. anchor: the parts that make its rectangle (kind, or meta part). fit_width/fit_height: that rectangle's range in metres (absent: any). at: the item's origin on it (bottom or centre of s,y). w: the wall plane, or the front or back face of the first anchor part. replaces: parts whose middle lies in the rectangle grown by margin_m. lod: the library's detail level drawn. A light's `at` is in the item's GLB frame (x, up, out), lit from open_h for hours.",
+  "note": "Front fittings: which box parts of a planned front a library item replaces. anchor: the parts that make its rectangle (kind, or meta part). fit_width/fit_height: that rectangle's range in metres (absent: any). at: the item's origin on it (bottom or centre of s,y). w: the wall plane, or the front or back face of the first anchor part. replaces: parts whose middle lies in the rectangle grown by margin_m. lod: the library's detail level drawn. A light's `at` is in the item's GLB frame (x, up, out), lit from open_h for hours. on: the anchor's edge must also carry one of these. run (piece: the repeating slice in the GLB, x, a pipe y): rail lays pieces along a handrail and shears them to its pitch; post stands one item under each anchor, top_m below its top; cap lays pieces along a coping whose wall is wall_m thick; pipe lays pieces up a downpipe. sink_m: origin below the planned line (per variant). A sink, wall or margin figure is read off the item or the planner, not a survey. digits.numbers: invented house numbers; the highest recorded in sf-city.json.gz addresses is 8101 (a lone 94105 is a ZIP), so nothing from 8500 to 9999 is anyone's address.",
   "rules": [
     {
       "id": "garage-door",
@@ -59,6 +59,92 @@
       "paints": ["#ffffff", "#e6dcc6", "#c4cfca"],
       "tilt_deg": 0.3,
       "lod": 1
+    },
+    {
+      "id": "stair-rail",
+      "anchor": { "parts": ["handrail"] },
+      "at": "bottom",
+      "w": "wall",
+      "replaces": { "parts": ["handrail"] },
+      "margin_m": 0.1,
+      "variants": ["rail_slope"],
+      "lod": 1,
+      "run": { "kind": "rail", "piece": [-0.524, 0.524], "model_slope": 0.713740458, "pitch_deg": [3.0, 45.0], "top_m": 0.9 }
+    },
+    {
+      "id": "level-rail",
+      "anchor": { "parts": ["handrail"] },
+      "at": "bottom",
+      "w": "wall",
+      "replaces": { "parts": ["handrail"] },
+      "margin_m": 0.1,
+      "variants": ["rail_level"],
+      "lod": 1,
+      "run": { "kind": "rail", "piece": [-0.5, 0.5], "pitch_deg": [0.0, 3.0], "top_m": 0.9 }
+    },
+    {
+      "id": "rail-post",
+      "anchor": { "parts": ["rail-post"] },
+      "at": "bottom",
+      "w": "wall",
+      "replaces": { "parts": ["rail-post"] },
+      "variants": ["rail_post"],
+      "tilt_deg": 0.8,
+      "lod": 1,
+      "run": { "kind": "post", "top_m": 0.9, "sink_m": [0.02] }
+    },
+    {
+      "id": "parapet-coping",
+      "anchor": { "kinds": ["coping"] },
+      "on": { "kinds": ["roller-door"], "parts": ["door-casing"] },
+      "at": "bottom",
+      "w": "wall",
+      "replaces": { "kinds": ["coping"], "parts": ["coping-cap"] },
+      "margin_m": 0.06,
+      "variants": ["coping_stucco", "coping_metal"],
+      "paints": ["#ffffff", "#e4dccb", "#c9c6bd"],
+      "lod": 2,
+      "run": { "kind": "cap", "piece": [-0.5, 0.5], "wall_m": [0.18, 0.235], "sink_m": [0.09, 0.066] }
+    },
+    {
+      "id": "downpipe",
+      "anchor": { "parts": ["downspout"] },
+      "at": "bottom",
+      "w": "wall",
+      "replaces": { "parts": ["downspout", "strap"] },
+      "margin_m": 0.1,
+      "variants": ["downpipe"],
+      "lod": 1,
+      "run": { "kind": "pipe", "piece": [-1.13, 0.985] }
+    },
+    {
+      "id": "gable-vent",
+      "anchor": { "parts": ["gable-vent"] },
+      "fit_width": [0.3, 0.34],
+      "fit_height": [0.3, 0.34],
+      "at": "centre",
+      "w": "back",
+      "replaces": { "parts": ["gable-vent", "vent-louvre"] },
+      "margin_m": 0.05,
+      "variants": ["vent_round", "vent_square"],
+      "paints": ["#ffffff", "#d8cfbc", "#a58f7a"],
+      "tilt_deg": 3.0,
+      "lod": 1
+    },
+    {
+      "id": "number-plate",
+      "anchor": { "parts": ["number-plate"] },
+      "fit_width": [0.18, 0.25],
+      "fit_height": [0.13, 0.15],
+      "at": "centre",
+      "w": "wall",
+      "replaces": { "parts": ["number-plate", "number-digit"] },
+      "margin_m": 0.05,
+      "variants": ["house_number_plate"],
+      "tilt_deg": 1.2,
+      "drop_m": 0.003,
+      "lod": 1,
+      "digits": { "centre": [0.0, -0.006, 0.0166], "width": 0.208, "height": 0.072, "cells": 4, "numbers": [8500, 9999] }
     }
   ]
 }
