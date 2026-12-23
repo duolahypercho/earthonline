@@ -5697,7 +5697,13 @@ mod window {
                 {
                     if self.player.mode == Mode::OnFoot {
                         let feet = self.player.position(&self.cw);
+                        if crate::shops::on() {
+                            doors.walkers = g.agents.nearby_npc_positions(feet, 40.0);
+                        }
                         doors.update(dt, feet, &mut self.cw, kit);
+                        for e in doors.take_shops() {
+                            g.agents.open_shop(&e);
+                        }
                         if doors.started {
                             g.visual.set_emote(eo_net::presence::Emote::OpenDoor);
                         }

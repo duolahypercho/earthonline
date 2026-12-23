@@ -32,6 +32,7 @@ mod house_items; // (`--house-plans`) the items a walk-in house's plan places, s
 mod house_settings; // (`--house-plans`) live settings for a walk-in house's items and doors
 mod house_sound; // (`--house-plans`) what a walk-in house sounds like
 mod house_light; // (`--house-plans`) daylight in a walk-in house: interior volumes with portals on its windows
+mod shops; // (`--walk-in-shops`) shops with staff and guests, from a plan and a record
 mod kit_doors; // (`--enterable-houses`, `--play`) walking into the kit's houses
 mod supermarket; // the walkable Bay Market (`--supermarket`)
 mod gas_station; // the hand-built fuel station on 19th Avenue (`--gas-station`)
@@ -1969,6 +1970,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --real-doors         Door leaves at least the standard 2.03 m; base plinths stop at doors, garages & shop fronts (on; --no-real-doors: as before)\n\
     --front-walk-floor   Kit floors raised to the walk beside their front; front yards paved to the facade; foundation slabs (on by default)\n\
     --enterable-houses   In --play, walk into the kit's houses: the front door swings open as you reach it; with it --house-plans [id,id...] lays the rooms out from floor-plan templates (off in all presets; --no-enterable-houses, --no-house-plans)\n\
+    --walk-in-shops      Cafes with staff and guests to walk into, where a shop's plan fits its building; with --enterable-houses --house-plans and --npc-life (off everywhere; --no-walk-in-shops)\n\
     --row-front-floor    Kit floors, clutter, shop lights and back yards find a stucco row's front by its own frame (on by default)\n\
     --front-yards        Front yards paved to the facade at the walk's level, dressed with driveways, entry paths, beds and lawns (on by default; needs --front-walk-floor)\n\
     --ground-level       Houses that meet their street: the frontage stops at the outline, front yards drawn from the house's planned front (the walk's concrete before doors, a lawn or bed elsewhere, nothing before shops), stucco storeys in a real band (off by default; yards need --front-walk-floor and --front-yards)\n\
@@ -2505,6 +2507,9 @@ pub(crate) fn house_plans_switch(flag: &str, next: Option<&str>) -> Option<usize
         }
     }
     eo_kit::house_plans::set_asked_plan(id);
+    if shops::on() {
+        shops::ask();
+    }
     Some(usize::from(id.is_some()))
 }
 
@@ -2545,6 +2550,7 @@ pub(crate) fn kit_look_switch(flag: &str) -> bool {
         "--pcg-opening-trim" | "--no-pcg-opening-trim" => eo_kit::pcg::set_pcg_opening_trim(flag == "--pcg-opening-trim"),
         "--street-dress" | "--no-street-dress" => eo_street::street_dress::set_street_dress(flag == "--street-dress"),
         "--enterable-houses" | "--no-enterable-houses" => eo_render::kit::set_enterable_houses(flag == "--enterable-houses"),
+        "--walk-in-shops" | "--no-walk-in-shops" => shops::set(flag == "--walk-in-shops"),
         "--front-fittings" | "--no-front-fittings" => eo_kit::fittings::set_enabled(flag == "--front-fittings"),
         "--house-plans" | "--no-house-plans" => eo_render::enterable::set_house_plans(flag == "--house-plans"),
         "--house-interior-detail" | "--no-house-interior-detail" => eo_render::enterable::set_house_interior_detail(flag == "--house-interior-detail"),

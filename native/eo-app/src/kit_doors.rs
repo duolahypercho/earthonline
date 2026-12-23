@@ -70,6 +70,10 @@ pub struct KitDoors {
     pub give_way: Option<DVec3>,
     /// The exit leaves' moves (building, part, its own frame, the move in it), from the part states.
     exit_moves: Vec<(u32, String, Moved, Moved)>,
+    /// (`--walk-in-shops`) Shops planned since they were last asked for (`take_shops`), and the
+    /// people round the player, for whom a shop's door opens too.
+    new_shops: Vec<Arc<KitEntry>>,
+    pub walkers: Vec<DVec3>,
     /// The plans' items, solid while their house is open.
     pub items: Option<Arc<crate::house_items::HouseItems>>,
 }
@@ -244,6 +248,7 @@ impl KitDoors {
                         continue;
                     }
                     if let Some(e) = self.items.as_ref().filter(|_| !self.entries.contains_key(&b)).and_then(|i| i.entry(b)) {
+                        self.new_shops.extend(e.iter().filter(|e| crate::shops::is_shop(e)).cloned());
                         self.entries.insert(b, e);
                     }
                     if !self.entries.contains_key(&b) {
@@ -251,7 +256,9 @@ impl KitDoors {
                             continue;
                         }
                         planned_now += 1;
-                        self.entries.insert(b, eo_render::enterable::kit_entry(&kc, &sw, b).map(Arc::new));
+                        let e = eo_render::enterable::kit_entry(&kc, &sw, b).map(Arc::new);
+                        self.new_shops.extend(e.iter().filter(|e| crate::shops::is_shop(e)).cloned());
+                        self.entries.insert(b, e);
                     }
                     if let Some(Some(e)) = self.entries.get(&b) {
                         near.push(e.clone());
@@ -314,6 +321,11 @@ impl KitDoors {
                     started = true;
                 }
             }
+            if crate::shops::is_shop(e) {
+                // a shop's door has a closer: open while somebody is at it, then shut
+                let at = |p: &DVec3| (e.leaf_mid[0] - p.x).hypot(e.leaf_mid[1] - p.z) < TOUCH_M && (p.y - e.sill).abs() < TOUCH_RISE_M;
+                h.opening = !h.held_shut && (at(&feet) || self.walkers.iter().any(at));
+            }
             let by = if h.opening { dt } else { -dt } / SWING_S;
             let next = (h.fraction + by).clamp(0.0, 1.0);
             let pose = |f: f64| {
@@ -336,6 +348,11 @@ impl KitDoors {
             }
         }
         self.started = started;
+    }
+
+    /// (`--walk-in-shops`) The shops planned since this was last asked.
+    pub fn take_shops(&mut self) -> Vec<Arc<KitEntry>> {
+        std::mem::take(&mut self.new_shops)
     }
 
     /// Whether `feet` stand in a room of an open house: inside its outline,

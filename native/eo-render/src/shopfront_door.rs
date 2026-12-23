@@ -6,6 +6,31 @@ use eo_kit::doors::{FrontDoor, front_door};
 use eo_kit::elevation::{Part, Plan};
 use eo_kit::shop_ground::{SHOP_DETAIL_KIND, SHOP_GLASS_SLOTS};
 
+/// The street door the kit opens: the shop's in a building a shop's plan goes into, else the
+/// building's front door as before.
+pub fn street_door(planned: &eo_kit::pipeline::Planned) -> Option<FrontDoor> {
+    let c = &planned.classified;
+    let shop = crate::enterable_plans::fixed_plans().iter().any(|p| p.needs.is_some() && p.levels[0].rooms.iter().any(|r| r.kind == "shop") && p.goes_into(&c.archetype, &c.record_id));
+    shop.then(|| shopfront_door(&planned.plan)).flatten().or_else(|| front_door(&planned.plan))
+}
+
+/// Hangs the street door from its other side, for a plan fitted mirrored.
+pub fn hang_from_other_side(planned: &mut eo_kit::pipeline::Planned) {
+    let Some(door) = street_door(planned) else { return };
+    if front_door(&planned.plan).is_some_and(|f| f.aperture == door.aperture && f.edge == door.edge) {
+        return eo_kit::doors::hang_from_other_side(&mut planned.plan);
+    }
+    let across = door.s0 + door.s1;
+    for p in planned.plan.parts.iter_mut().filter(|p| swings_with(&door, p)) {
+        (p.s0, p.s1) = (across - p.s1, across - p.s0);
+        if let Some(s) = p.meta.get_mut("hinge").and_then(|h| h.get_mut("s"))
+            && let Some(at) = s.as_f64()
+        {
+            *s = (across - at).into();
+        }
+    }
+}
+
 fn shop_leaf(p: &Part) -> bool {
     p.kind == "door-leaf" && SHOP_GLASS_SLOTS.contains(&p.slot.as_str()) && p.meta.get("hinge").is_some()
 }

@@ -1489,7 +1489,7 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
         let hybrid = crate::hybrid_rooms::enabled() && !is_claimed;
         let mut planned = planned;
         // (`--enterable-houses`) the front door the near pack draws apart
-        let mut door = if enterable_houses() && set.streets.is_some() { eo_kit::doors::front_door(&planned.plan) } else { None };
+        let mut door = if enterable_houses() && set.streets.is_some() { crate::shopfront_door::street_door(&planned) } else { None };
         let entry_gate = if enterable_houses() && set.streets.is_some() { eo_kit::doors::entry_gate(&planned.plan) } else { None };
         // (a `fixed` plan's exits) cut through both rungs' walls, so near and mid agree; its
         // lined panes are the near rung's clear glass
@@ -1510,8 +1510,8 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
             }
         }
         if exit_inner.as_ref().and_then(|i| i.plan_pose.as_ref()).is_some_and(|p| p.mirror) {
-            eo_kit::doors::hang_from_other_side(&mut planned.plan);
-            door = eo_kit::doors::front_door(&planned.plan);
+            crate::shopfront_door::hang_from_other_side(&mut planned);
+            door = crate::shopfront_door::street_door(&planned);
         }
         for (k, rung) in [if ft != 0 { 3u32 } else { 0 }, 2].into_iter().enumerate() {
             // (`--window-depth`) the near rung's ribbons behind piers and floor bands drawn as the openings they leave
@@ -1562,7 +1562,7 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                         planned.plan.parts = saved_parts
                             .iter()
                             .filter(|p| {
-                                d.is_door_part(p)
+                                crate::shopfront_door::swings_with(d, p)
                                     || (!is_hero_gate(p)
                                         && !matches!(
                                             p.kind.as_str(),
@@ -1585,13 +1585,13 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                             })
                             .cloned()
                             .collect();
-                        let (mut m, leaf) = eo_kit::pipeline::build_rung_split(&planned, rung, eo_kit::clutter::level(), &|p| d.is_door_part(p));
+                        let (mut m, leaf) = eo_kit::pipeline::build_rung_split(&planned, rung, eo_kit::clutter::level(), &|p| crate::shopfront_door::swings_with(d, p));
                         planned.plan.parts = saved_parts;
                         let first = m.groups.len();
                         m.groups.extend(leaf.groups);
                         (m, first)
                     } else {
-                        let (mut m, leaf) = eo_kit::pipeline::build_rung_split(&planned, rung, eo_kit::clutter::level(), &|p| d.is_door_part(p) || p.kind == "exit-leaf");
+                        let (mut m, leaf) = eo_kit::pipeline::build_rung_split(&planned, rung, eo_kit::clutter::level(), &|p| crate::shopfront_door::swings_with(d, p) || p.kind == "exit-leaf");
                         let first = m.groups.len();
                         m.groups.extend(leaf.groups);
                         (m, first)
