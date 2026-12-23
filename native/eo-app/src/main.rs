@@ -569,6 +569,7 @@ fn configure_survey_foliage(a: &Args) -> Result<()> {
     eo_render::tree_impostors::set_shadows(a.props2.tree_impostor_shadow);
     eo_render::tree_impostors::set_full_far(a.props2.full_far_crowns);
     eo_render::tree_impostors::set_by_size(a.props2.tree_screen_size);
+    eo_render::tree_impostors::plant_pictures::set_enabled(a.props && a.props2.tree_impostors && a.props2.plant_pictures);
     eo_render::props::set_tree_shadow_detail(a.props2.tree_shadow_detail);
     eo_props::crown_light::set_enabled(a.props && a.props2.eztree && a.props2.leaf_light);
     let surveyed = a.props && a.props2.eztree;
