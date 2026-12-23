@@ -13,7 +13,7 @@
 use std::collections::BTreeSet;
 
 use eo_agents::player_rig::{PlayerActionPose, ReachKind};
-use eo_kit::house_plans::{HousePlan, Motion, Moved, OpenedBy, PartSpec, l_track_point};
+use eo_kit::house_plans::{HousePlan, Motion, Moved, OpenedBy, PartSpec, Placement, l_track_point};
 use eo_render::enterable::PlanPose;
 use eo_player::world::{BoxPose, CollisionWorld, GIVE_WAY_MPS, MovableBox};
 use eo_player::Player;
@@ -22,7 +22,8 @@ use eo_render::shop_lights::GpuShopLight;
 use glam::{DQuat, DVec3, Quat, Vec3};
 
 use crate::house_furnishings::{DynamicGarageDoor, DynamicVertSpan, StuccoHouseDynamic};
-use crate::house_items::{PartMesh, Thing, resolve, thing_name};
+use crate::house_items::{PartMesh, State, Thing, resolve, thing_name};
+use crate::house_settings;
 use crate::kit_doors::KitDoors;
 
 const INTERIOR_DOOR_SWING_S: f64 = 0.48;
@@ -48,6 +49,17 @@ pub enum InteractTarget {
     StandUp,
     /// A part read from a `HousePlan`.
     Part(usize),
+    /// The front door of an open house with a plan.
+    PlanFrontDoor(u32),
+}
+
+/// The front leaf of an open house with a plan, where it now stands.
+struct FrontLeaf {
+    building: u32,
+    lo: DVec3,
+    hi: DVec3,
+    handle: DVec3,
+    open: bool,
 }
 
 /// A hinged leaf's box, `angle` radians from closed.
@@ -62,12 +74,22 @@ struct PlanPart {
     exit: bool,
     building: u32,
     spec: PartSpec,
+    /// The building's record id, and the item the part belongs to (none: the house's own door).
+    source: String,
+    item: Option<Placement>,
     pose: PlanPose,
     level: usize,
     /// The part's own frame to plan coordinates.
     placed: Moved,
     open: bool,
     frac: f64,
+    /// How far open `open` means: 1, or a live setting's share.
+    share: f64,
+    /// The open share a live setting last gave, and the plan's lock.
+    edit_open: Option<f64>,
+    plan_locked: bool,
+    /// Its item is hidden by a live setting.
+    hidden: bool,
     /// A press's standing state; other parts drive by `open`.
     latched: bool,
     near: bool,
@@ -80,7 +102,22 @@ struct PlanPart {
     colliders: Vec<MovableBox>,
 }
 
+/// An item's frame as a part's motion reads it.
+fn item_frame(state: &State, of: &Placement, mirror: bool) -> Moved {
+    let mut frame = state.frame(of);
+    // an item's mesh is never mirrored, so under a mirrored house its own x runs the
+    // other way in the plan
+    if mirror {
+        frame.rot.iter_mut().for_each(|row| row[0] = -row[0]);
+    }
+    frame
+}
+
 impl PlanPart {
+    fn goal(&self) -> f64 {
+        if self.open { self.share } else { 0.0 }
+    }
+
     fn world(&self, p: [f64; 3]) -> DVec3 {
         DVec3::from_array(self.pose.to_world(self.level, self.placed.apply(p)))
     }
@@ -219,6 +256,9 @@ pub struct HouseInteraction {
     effects: BTreeSet<(u32, String)>,
     /// The open houses whose plan has been read.
     plan_houses: BTreeSet<u32>,
+    front_leaves: Vec<FrontLeaf>,
+    /// The settings revision the parts were last read at.
+    edits_seen: u64,
     no_mesh_logged: bool,
     /// The gate was opened by hand, so the body steps back from it.
     gate_asked: bool,
@@ -370,7 +410,8 @@ fn set_light_candela(mut l: GpuShopLight, candela: f32) -> GpuShopLight {
 /// The controller play needs: over the furnished house's objects, or empty when only
 /// plan parts may turn up in houses as they open.
 pub fn for_world(dyn_data: Option<StuccoHouseDynamic>) -> Option<HouseInteraction> {
-    let plan_parts = || eo_kit::house_plans::all().iter().any(|p| p.fixed && !p.parts.is_empty());
+    use eo_kit::house_plans::{all, asked_plan, fixed_in_play};
+    let plan_parts = || fixed_in_play(all(), asked_plan().as_deref()).iter().any(|p| !p.parts.is_empty());
     dyn_data.or_else(|| plan_parts().then(StuccoHouseDynamic::default)).map(HouseInteraction::new)
 }
 
@@ -425,6 +466,8 @@ impl HouseInteraction {
             plan_lamps: vec![],
             effects: BTreeSet::new(),
             plan_houses: BTreeSet::new(),
+            front_leaves: vec![],
+            edits_seen: 0,
             no_mesh_logged: false,
             gate_asked: false,
         }
@@ -435,6 +478,11 @@ impl HouseInteraction {
         if !self.plan_houses.insert(building) {
             return;
         }
+        // the next step reads any edits for this house
+        self.edits_seen = 0;
+        if plan.parts.iter().any(|p| p.placement.is_none()) {
+            house_settings::drawn(house_settings::DOOR);
+        }
         for spec in &plan.parts {
             let placement = spec.placement.as_ref().and_then(|id| plan.placements.iter().find(|p| p.id == *id));
             let nodes = spec.transforms(0.0).len().max(spec.nodes.len()).max(1);
@@ -443,19 +491,17 @@ impl HouseInteraction {
                 exit: false,
                 building,
                 spec: spec.clone(),
+                source: source_id.to_string(),
+                item: placement.cloned(),
                 pose: pose.clone(),
                 level: placement.map_or(spec.level, |p| p.level),
-                placed: placement.map_or(Moved::REST, |p| {
-                    // an item's mesh is never mirrored, so under a mirrored house its
-                    // own x runs the other way in the plan
-                    let mut frame = resolve(&thing_name(source_id, &p.id), Thing::Item(p)).frame(p);
-                    if pose.mirror {
-                        frame.rot.iter_mut().for_each(|row| row[0] = -row[0]);
-                    }
-                    frame
-                }),
+                placed: placement.map_or(Moved::REST, |p| item_frame(&resolve(&thing_name(source_id, &p.id), Thing::Item(p)), p, pose.mirror)),
                 open,
                 frac: if open { 1.0 } else { 0.0 },
+                share: 1.0,
+                edit_open: None,
+                plan_locked: spec.locked,
+                hidden: false,
                 latched: false,
                 near: false,
                 by_approach: false,
@@ -467,7 +513,8 @@ impl HouseInteraction {
         }
         for lamp in &plan.lamps {
             let driven = plan.parts.iter().any(|p| p.drives.contains(&lamp.id));
-            let on = resolve(&thing_name(source_id, &lamp.id), Thing::Lamp(lamp, !driven)).on;
+            // the plan's state: a lamp edit holds in the items' light list, not here
+            let on = !driven;
             self.plan_lamps.push(PlanLampState { building, id: lamp.id.clone(), on });
         }
     }
@@ -518,6 +565,11 @@ impl HouseInteraction {
         part.exit = true;
     }
 
+    /// The exit doors that stand open (building, the part that moves the leaf).
+    pub fn open_exits(&self) -> Vec<(u32, String)> {
+        self.parts.iter().filter(|p| p.exit && p.frac > 0.0).map(|p| (p.building, p.spec.id.clone())).collect()
+    }
+
     /// Where the exit leaves stand now, for the pack that draws them (`KitDoors::set_exit_moves`).
     pub fn exit_moves(&self) -> Vec<(u32, String, Moved, Moved)> {
         let moved = |p: &PlanPart| p.moves(p.frac).first().map(|m| (p.building, p.spec.id.clone(), p.placed, *m));
@@ -535,8 +587,10 @@ impl HouseInteraction {
             let meshes = houses.iter().find(|h| h.0 == building).map_or(&[][..], |h| h.1);
             for node in 0..self.parts[i].meshes.len() {
                 let part = &mut self.parts[i];
+                // a house posed again may give the same place in the arena other vertices
+                let stamp = |s: &DynamicVertSpan| (s.vertex_at, s.rest.first().map(|v| v.pos), s.rest.last().map(|v| v.pos));
                 match meshes.iter().find(|m| m.part == part.spec.id && m.node == node) {
-                    Some(m) if part.meshes[node].first().map(|s| s.vertex_at) != Some(m.span.vertex_at) => {
+                    Some(m) if part.meshes[node].first().map(stamp) != Some(stamp(&m.span)) => {
                         let id = part.spec.id.clone();
                         self.set_part_mesh(building, &id, node, vec![m.span.clone()]);
                     }
@@ -552,7 +606,7 @@ impl HouseInteraction {
 
     /// Whether a part drawn from building `building`'s items is in motion, or about to be written.
     pub fn items_moving(&self, building: u32) -> bool {
-        let moving = |p: &PlanPart| p.dirty || p.frac != if p.open { 1.0 } else { 0.0 };
+        let moving = |p: &PlanPart| p.dirty || p.frac != p.goal();
         self.parts.iter().any(|p| p.building == building && p.spec.placement.is_some() && p.meshes.iter().any(|m| !m.is_empty()) && moving(p))
     }
 
@@ -601,6 +655,7 @@ impl HouseInteraction {
             open
         };
         part.open = open;
+        part.share = 1.0;
         let (building, drives) = (part.building, part.spec.drives.clone());
         for target in &drives {
             if let Some(name) = target.strip_prefix("effect:") {
@@ -620,6 +675,53 @@ impl HouseInteraction {
             {
                 self.set_part_open(j, state, depth + 1);
             }
+        }
+    }
+
+    /// Takes the live settings to the parts, after one of them changed. An open share moves a
+    /// part when it is set or changed, so a hand may move it after; clearing it closes the part,
+    /// as the plan has it.
+    fn apply_edits(&mut self, cw: &mut CollisionWorld) {
+        for i in 0..self.parts.len() {
+            let part = &self.parts[i];
+            let (want, locked, hidden, placed) = match &part.item {
+                None => {
+                    let e = house_settings::door(&part.source, &part.spec.id);
+                    (e.open, e.locked.unwrap_or(part.plan_locked), false, part.placed)
+                }
+                Some(p) => {
+                    let state = resolve(&thing_name(&part.source, &p.id), Thing::Item(p));
+                    let e = house_settings::item(&part.source, &[&part.spec.id, &p.id], Some(&p.asset));
+                    (e.open, part.plan_locked, !state.visible, item_frame(&state, p, part.pose.mirror))
+                }
+            };
+            if placed != part.placed || hidden != part.hidden {
+                let (building, id, meshes) = (part.building, part.spec.id.clone(), part.meshes.clone());
+                let part = &mut self.parts[i];
+                part.placed = placed;
+                part.hidden = hidden;
+                part.colliders.drain(..).for_each(|c| c.remove(cw));
+                for (node, spans) in meshes.into_iter().enumerate().filter(|(_, s)| !s.is_empty()) {
+                    self.set_part_mesh(building, &id, node, spans);
+                }
+            }
+            let part = &mut self.parts[i];
+            part.spec.locked = locked;
+            if want == part.edit_open || matches!(part.spec.motion, Motion::Press { .. }) {
+                continue;
+            }
+            part.edit_open = want;
+            let share = want.unwrap_or(0.0);
+            let open = share > 0.0;
+            if open != part.open {
+                // a setting moves a locked door too
+                part.spec.locked = false;
+                self.set_part_open(i, open, 0);
+            }
+            let part = &mut self.parts[i];
+            part.spec.locked = locked;
+            part.share = if open { share } else { 1.0 };
+            part.by_approach = false;
         }
     }
 
@@ -647,7 +749,8 @@ impl HouseInteraction {
             }
             let part = &mut self.parts[i];
             let by = dt / part.spec.seconds;
-            let next = if part.open { (part.frac + by).min(1.0) } else { (part.frac - by).max(0.0) };
+            let goal = part.goal();
+            let next = if part.frac < goal { (part.frac + by).min(goal) } else { (part.frac - by).max(goal) };
             if next != part.frac {
                 let now = part.boxes(part.frac);
                 let blocked = part
@@ -660,6 +763,7 @@ impl HouseInteraction {
                         back = Some(o.away(feet));
                     }
                 } else {
+                    crate::house_sound::part(part.building, &part.spec, part.frac, next, part.handle());
                     part.frac = next;
                     part.dirty = true;
                     // a box may change size as it tips, so it is made again
@@ -668,7 +772,7 @@ impl HouseInteraction {
                     }
                 }
             }
-            if part.spec.collider && part.colliders.is_empty() {
+            if part.spec.collider && !part.hidden && part.colliders.is_empty() {
                 part.colliders = part.boxes(part.frac).iter().map(|b| MovableBox::new(cw, b.half, b.centre, b.yaw)).collect();
             }
             if part.open && part.frac >= 1.0 && matches!(part.spec.motion, Motion::Press { .. }) {
@@ -901,6 +1005,10 @@ impl HouseInteraction {
             }
             InteractTarget::Seat(i) => format!("Sit on {}", self.dyn_data.seats[i].label),
             InteractTarget::StandUp => "Stand Up".into(),
+            InteractTarget::PlanFrontDoor(b) => {
+                let open = self.front_leaves.iter().any(|l| l.building == b && l.open);
+                if open { "Close Front Door".into() } else { "Open Front Door".into() }
+            }
             InteractTarget::Part(i) => {
                 let part = &self.parts[i];
                 let verb = match part.spec.motion {
@@ -968,8 +1076,11 @@ impl HouseInteraction {
                 consider_ray(InteractTarget::Seat(i), seat.pick_min, seat.pick_max, 0.0);
             }
         }
+        for l in &self.front_leaves {
+            consider_ray(InteractTarget::PlanFrontDoor(l.building), l.lo.to_array(), l.hi.to_array(), 0.08);
+        }
         for (i, part) in self.parts.iter().enumerate() {
-            if part.spec.opened_by != OpenedBy::Approach {
+            if part.spec.opened_by != OpenedBy::Approach && !part.hidden {
                 let (lo, hi) = part.pick_box();
                 consider_ray(InteractTarget::Part(i), lo.to_array(), hi.to_array(), 0.08);
             }
@@ -1037,8 +1148,11 @@ impl HouseInteraction {
         for (i, seat) in self.dyn_data.seats.iter().enumerate() {
             consider_prox(InteractTarget::Seat(i), seat.seat_feet, 1.45, 0.0);
         }
+        for l in &self.front_leaves {
+            consider_prox(InteractTarget::PlanFrontDoor(l.building), l.handle.to_array(), PROXIMITY_REACH_M, 0.25);
+        }
         for (i, part) in self.parts.iter().enumerate() {
-            if part.spec.opened_by != OpenedBy::Approach {
+            if part.spec.opened_by != OpenedBy::Approach && !part.hidden {
                 consider_prox(InteractTarget::Part(i), part.handle().to_array(), PROXIMITY_REACH_M, 0.25);
             }
         }
@@ -1096,6 +1210,14 @@ impl HouseInteraction {
                     return true;
                 }
                 false
+            }
+            InteractTarget::PlanFrontDoor(b) => {
+                let Some(at) = self.front_leaves.iter().find(|l| l.building == b).map(|l| l.handle.as_vec3()) else { return false };
+                if kit_doors.and_then(|kd| kd.toggle_front_door(b)).is_none() {
+                    return false;
+                }
+                self.start_reach(at, ReachKind::DoorHandle, 0.56);
+                true
             }
             InteractTarget::InteriorDoor(i) => {
                 let Some(st) = self.interior_doors.get_mut(i) else { return false };
@@ -1176,6 +1298,15 @@ impl HouseInteraction {
                 false
             }
         }
+    }
+
+    /// Opens or shuts the part `id` nearest `near` (a scripted walk's hand). False: no such part.
+    pub fn ask(&mut self, near: DVec3, id: &str, open: bool) -> bool {
+        let far = |p: &PlanPart| p.handle().distance(near);
+        let Some(part) = self.parts.iter_mut().filter(|p| p.spec.id == id).min_by(|a, b| far(a).total_cmp(&far(b))) else { return false };
+        part.open = open;
+        part.by_approach = false;
+        true
     }
 
     fn start_reach(&mut self, world_target: Vec3, kind: ReachKind, duration: f32) {
@@ -1302,7 +1433,19 @@ impl HouseInteraction {
 
         // Sync front door warm-white interior liner with `KitDoors`
         if let Some(kd) = kit_doors {
-            self.sync_plan_houses(&kd.open_entries(), cw);
+            crate::house_sound::doors(kd);
+            let open = kd.open_entries();
+            self.front_leaves = open
+                .iter()
+                .filter(|e| e.interior.plan_pose.is_some() && self.dyn_data.front_door.is_none())
+                .filter_map(|e| {
+                    let (p, handle, open) = kd.front_leaf(e.building)?;
+                    let (sin, cos) = (p.yaw.sin().abs(), p.yaw.cos().abs());
+                    let r = DVec3::new(p.half.x * cos + p.half.z * sin, p.half.y, p.half.x * sin + p.half.z * cos);
+                    Some(FrontLeaf { building: e.building, lo: p.centre - r, hi: p.centre + r, handle, open })
+                })
+                .collect();
+            self.sync_plan_houses(&open, cw);
             self.ensure_colliders(cw, kd.is_house_open(self.dyn_data.building));
             if let Some((angle_rad, target_open, _)) = kd.front_door_state(self.dyn_data.building) {
                 self.front_door_open = target_open;
@@ -1311,6 +1454,12 @@ impl HouseInteraction {
                     self.front_door_dirty = true;
                 }
             }
+        }
+
+        let revision = house_settings::revision();
+        if revision != self.edits_seen {
+            self.edits_seen = revision;
+            self.apply_edits(cw);
         }
 
         // no leaf, gate or panel moves into the body standing here; one it asked to open, it steps back from
@@ -2244,5 +2393,29 @@ mod tests {
                 assert!(hi.parts[0].boxes(1.0)[0].distance(feet).is_none_or(|d| d >= BODY_M - 0.02), "{feet:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_door_setting_moves_that_door_only_and_a_hand_still_works_after_it_is_cleared() {
+        let (mut hi, mut cw) = (plan_house(false), plan_world());
+        let mut player = Player::new(FAR, 0.0);
+        let mut other = plan_house(false);
+        other.parts[0].source = "sf-building-4".into();
+        let run = |hi: &mut HouseInteraction, player: &mut Player, cw: &mut CollisionWorld| {
+            for _ in 0..4 {
+                hi.step(0.5, player, false, None, cw);
+            }
+        };
+        house_settings::test_edit(r#"{"object/sf-building-3/door": {"interior/door.open": 0.5, "interior/door.locked": true}}"#);
+        run(&mut hi, &mut player, &mut cw);
+        run(&mut other, &mut player, &mut cw);
+        assert_eq!((hi.parts[0].frac, hi.parts[0].spec.locked, other.parts[0].frac), (0.5, true, 0.0));
+        assert!(hi.parts[1..].iter().all(|p| p.frac == 0.0));
+        house_settings::test_edit("{}");
+        run(&mut hi, &mut player, &mut cw);
+        assert_eq!((hi.parts[0].frac, hi.parts[0].spec.locked), (0.0, false));
+        assert!(hi.trigger(InteractTarget::Part(0), &mut player, None, &mut cw));
+        run(&mut hi, &mut player, &mut cw);
+        assert_eq!(hi.parts[0].frac, 1.0);
     }
 }

@@ -1,11 +1,12 @@
 //! Daylight in a house a `fixed` floor plan stands in: one interior volume per storey over the
-//! plan's own box, its portals on the windows the plan lined holes for and on open exits.
+//! plan's own box, its portals on the windows the plan lined holes for and on open doors.
+//! A house farther off than the player can walk in gets one volume for all its storeys.
 //! The panes themselves are the kit's near glass (eo-render kit.rs `lined_glass`).
 
 use std::sync::Arc;
 
 use eo_kit::house_plans::HousePlan;
-use eo_render::enterable::{Interior, KitEntry};
+use eo_render::enterable::{ExitWay, Interior, KitEntry};
 use eo_render::interior_volumes::{
     IV_MICRO_AO, IV_PARALLAX_PROBE, IV_PORTAL_BACK, IV_PORTAL_FRONT, IV_PORTAL_LEFT, IV_PORTAL_RIGHT, IV_SEAL_SKY,
     InteriorVolume, MAX_INTERIOR_VOLUMES,
@@ -19,8 +20,12 @@ const FLOOR_IRRADIANCE: f32 = 0.04;
 const FADE_M: f64 = 0.05;
 /// Panes closer than this along a wall are one window.
 const MULLION_M: f64 = 0.15;
-/// Nearest houses given volumes at once.
-const HOUSES: usize = 6;
+/// Nearest houses given volumes at once, as far as the table has room.
+const HOUSES: usize = 24;
+/// Past this way in (m) a house's storeys share one volume, so the table holds more houses.
+const NEAR_M: f64 = 24.0;
+/// A front door facing the street at least this squarely opens the front (cosine).
+const FACES_FRONT: f64 = 0.7;
 /// A volume of the world's table this far from the eye may make room for a near house's.
 const SPARE_M: f32 = 300.0;
 
@@ -41,6 +46,42 @@ impl Opening {
     }
 }
 
+/// A doorway that stands open: its storey, the middle of it in the world's plan, the way out,
+/// half its width, its threshold and its head.
+#[derive(Clone, Copy, Debug)]
+struct Way {
+    level: usize,
+    at: [f64; 2],
+    out: [f64; 2],
+    half_w: f64,
+    y0: f64,
+    y1: f64,
+}
+
+fn exit_way(x: &ExitWay) -> Way {
+    Way { level: x.level, at: x.basis.origin, out: x.basis.n, half_w: x.half_w, y0: x.y0, y1: x.y1 }
+}
+
+/// The front door's doorway. None for one turned away from the street (in the side of an entry
+/// recess): a side portal would open the house's whole side wall.
+fn front_way(e: &KitEntry) -> Option<Way> {
+    let pose = e.interior.plan_pose.as_ref()?;
+    if e.normal[0] * pose.basis.n[0] + e.normal[1] * pose.basis.n[1] < FACES_FRONT {
+        return None;
+    }
+    let off = |k: &usize| (pose.floors[*k] - e.sill).abs();
+    let level = (0..pose.floors.len()).min_by(|a, b| off(a).total_cmp(&off(b)))?;
+    Some(Way { level, at: e.leaf_mid, out: e.normal, half_w: e.leaf_half[0], y0: e.sill, y1: e.leaf_centre[1] + e.leaf_half[1] })
+}
+
+/// One volume's share of a house: its heights, its openings and how deep its daylight reaches.
+struct Storey {
+    floor: f64,
+    top: f64,
+    open: Vec<Opening>,
+    reach: f64,
+}
+
 /// Panes side by side in one wall, joined into windows.
 fn joined(mut open: Vec<Opening>) -> Vec<Opening> {
     open.sort_by(|p, q| p.side.cmp(&q.side).then(p.a.total_cmp(&q.a)));
@@ -54,10 +95,11 @@ fn joined(mut open: Vec<Opening>) -> Vec<Opening> {
     out
 }
 
-/// The volumes of one house, a storey each; none without a `fixed` plan. A volume holds one
-/// sized portal (on the front: the largest window there) and opens each other side with a
-/// window or an open exit whole, all to the depth of the tallest head above the floor.
-pub fn volumes(inner: &Interior, hp: &HousePlan, exit_open: impl Fn(usize) -> bool) -> Vec<InteriorVolume> {
+/// The volumes of one house, a storey each, or with `whole` one for all of them; none without a
+/// `fixed` plan. A volume holds one sized portal (on the front: the largest opening there) and
+/// opens each other side with a window or an open door whole, all to the depth of the tallest
+/// head above its storey's floor.
+fn volumes(inner: &Interior, hp: &HousePlan, ways: &[Way], whole: bool) -> Vec<InteriorVolume> {
     let Some(pose) = inner.plan_pose.as_ref().filter(|_| hp.fixed) else { return vec![] };
     let bs = pose.basis;
     // inside the wall, so the facade's frames and panes keep the light outdoors
@@ -73,8 +115,8 @@ pub fn volumes(inner: &Interior, hp: &HousePlan, exit_open: impl Fn(usize) -> bo
     let along = |side: u32, a: f64, b: f64| {
         if side & (IV_PORTAL_FRONT | IV_PORTAL_BACK) != 0 { (a - s0, b - s0) } else { (w1 - b, w1 - a) }
     };
-    (0..pose.floors.len())
-        .filter_map(|k| {
+    let mut storeys: Vec<Storey> = (0..pose.floors.len())
+        .map(|k| {
             let floor = pose.floors[k];
             let next = pose.floors.get(k + 1).copied();
             let ceil = inner.ceilings.get(k).map(|c| c.0).or(next.map(|n| n - 0.2)).unwrap_or(floor + 2.7);
@@ -93,10 +135,10 @@ pub fn volumes(inner: &Interior, hp: &HousePlan, exit_open: impl Fn(usize) -> bo
                     Opening { side, a, b, y0: p.y0, y1: p.y1 }
                 })
                 .collect();
-            for (_, x) in inner.exits.iter().enumerate().filter(|(i, x)| x.level == k && exit_open(*i)) {
-                let x_n = x.basis.n[0] * bs.n[0] + x.basis.n[1] * bs.n[1];
-                let x_u = x.basis.n[0] * bs.u[0] + x.basis.n[1] * bs.u[1];
-                let [s, w] = sw(x.basis.origin);
+            for x in ways.iter().filter(|x| x.level == k) {
+                let x_n = x.out[0] * bs.n[0] + x.out[1] * bs.n[1];
+                let x_u = x.out[0] * bs.u[0] + x.out[1] * bs.u[1];
+                let [s, w] = sw(x.at);
                 let (side, c) = if x_n.abs() >= x_u.abs() {
                     (if x_n > 0.0 { IV_PORTAL_FRONT } else { IV_PORTAL_BACK }, s)
                 } else {
@@ -106,10 +148,24 @@ pub fn volumes(inner: &Interior, hp: &HousePlan, exit_open: impl Fn(usize) -> bo
                 open.push(Opening { side, a, b, y0: x.y0, y1: x.y1 });
             }
             let open = joined(open);
+            let reach = open.iter().map(|o| o.y1 - floor).fold(0.0, f64::max);
+            Storey { floor, top, open, reach }
+        })
+        .collect();
+    if whole {
+        let all = storeys.into_iter().reduce(|mut a, b| {
+            (a.top, a.reach) = (b.top, a.reach.max(b.reach));
+            a.open.extend(b.open);
+            a
+        });
+        storeys = all.into_iter().collect();
+    }
+    storeys
+        .into_iter()
+        .filter_map(|Storey { floor, top, open, reach }| {
             let sides = open.iter().fold(0, |m, o| m | o.side);
             let front = open.iter().filter(|o| o.side == IV_PORTAL_FRONT).max_by(|a, b| a.area().total_cmp(&b.area()));
             let (u0, u1) = front.map_or((0.0, 0.0), |o| (o.a.max(0.0), o.b.min(s1 - s0)));
-            let reach = open.iter().map(|o| o.y1 - floor).fold(0.0, f64::max);
             let (ox, oz) = bs.at(s0, w1);
             let v = InteriorVolume::from_basis(
                 [ox, oz],
@@ -156,12 +212,21 @@ fn with_houses(base: &[InteriorVolume], houses: impl Iterator<Item = Vec<Interio
 pub struct HouseVolumes {
     base: Vec<InteriorVolume>,
     last: Vec<InteriorVolume>,
+    /// The exit doors that stand open (building, the plan part that moves the leaf).
+    exits: Vec<(u32, String)>,
+    /// The buildings whose front door stands open.
+    fronts: Vec<u32>,
 }
 
 impl HouseVolumes {
     /// `base` is the table uploaded at load.
     pub fn new(base: Vec<InteriorVolume>) -> Self {
-        Self { last: base.clone(), base }
+        Self { last: base.clone(), base, exits: vec![], fronts: vec![] }
+    }
+
+    /// The doors that stand open now; `update` lets light in through them.
+    pub fn set_open(&mut self, exits: Vec<(u32, String)>, fronts: Vec<u32>) {
+        (self.exits, self.fronts) = (exits, fronts);
     }
 
     /// The table to upload, when the near houses (with their distances) changed it.
@@ -169,9 +234,12 @@ impl HouseVolumes {
         let mut near: Vec<&(Arc<KitEntry>, f64)> = houses.iter().collect();
         near.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.building.cmp(&b.0.building)));
         let furnished = eo_render::enterable::furnished_building();
-        let houses = near.into_iter().filter(|(e, _)| Some(e.building) != furnished).take(HOUSES).filter_map(|(e, _)| {
+        let houses = near.into_iter().filter(|(e, _)| Some(e.building) != furnished).take(HOUSES).filter_map(|(e, d)| {
             let hp = eo_kit::house_plans::all().iter().find(|p| Some(p.id.as_str()) == e.interior.template)?;
-            Some(volumes(&e.interior, hp, |i| exit_open(e.building, i)))
+            let open = |i: usize, x: &ExitWay| exit_open(e.building, i) || self.exits.iter().any(|o| o.0 == e.building && o.1 == x.part);
+            let mut ways: Vec<Way> = e.interior.exits.iter().enumerate().filter(|(i, x)| open(*i, *x)).map(|(_, x)| exit_way(x)).collect();
+            ways.extend(front_way(e).filter(|_| self.fronts.contains(&e.building)));
+            Some(volumes(&e.interior, hp, &ways, *d > NEAR_M))
         });
         let table = with_houses(&self.base, houses, eye);
         (table != self.last).then(|| {
@@ -208,7 +276,7 @@ mod tests {
         // two panes of one front window, a smaller front window, one in the left side wall
         let panes = [[2.0, 2.6, -0.05, -0.03], [2.65, 3.3, -0.05, -0.03], [4.5, 5.0, -0.05, -0.03], [1.03, 1.05, -4.0, -3.0]];
         for mirror in [false, true] {
-            let v = volumes(&house(mirror, &panes), &plan(true), |_| false);
+            let v = volumes(&house(mirror, &panes), &plan(true), &[], false);
             assert_eq!(v.len(), 1);
             let [u0, u1, sides, reach] = v[0].portal_rect;
             // the volume starts 0.15 m in from the plan's side at s = 1
@@ -235,9 +303,26 @@ mod tests {
 
     #[test]
     fn a_wall_without_windows_gives_no_portal_and_no_fixed_plan_no_volume() {
-        let v = volumes(&house(false, &[]), &plan(true), |_| false);
+        let v = volumes(&house(false, &[]), &plan(true), &[], false);
         assert_eq!(v[0].portal_rect, [0.0; 4]);
-        assert!(volumes(&house(false, &[]), &plan(false), |_| false).is_empty());
-        assert!(volumes(&Interior::default(), &plan(true), |_| false).is_empty());
+        assert!(volumes(&house(false, &[]), &plan(false), &[], false).is_empty());
+        assert!(volumes(&Interior::default(), &plan(true), &[], false).is_empty());
+    }
+
+    #[test]
+    fn an_open_door_opens_its_side_and_a_far_house_takes_one_volume() {
+        // a back door 0.9 m wide in the middle of the back wall of the upper of two storeys
+        let mut inner = house(false, &[[2.0, 2.6, -0.05, -0.03]]);
+        inner.plan_pose.as_mut().expect("pose").floors = vec![3.0, 6.0];
+        let back = Way { level: 1, at: [14.0, 11.0], out: [0.0, -1.0], half_w: 0.45, y0: 6.0, y1: 8.1 };
+        let v = volumes(&inner, &plan(true), &[back], false);
+        assert_eq!(v.len(), 2);
+        assert_eq!((v[0].portal_rect[2] as u32, v[1].portal_rect[2] as u32), (IV_PORTAL_FRONT, IV_PORTAL_BACK));
+        let w = volumes(&inner, &plan(true), &[back], true);
+        assert_eq!(w.len(), 1);
+        assert_eq!(w[0].portal_rect[2] as u32, IV_PORTAL_FRONT | IV_PORTAL_BACK);
+        assert_eq!([w[0].y_bounds_flags[0], w[0].y_bounds_flags[1]], [v[0].y_bounds_flags[0], v[1].y_bounds_flags[1]]);
+        // the deeper of the two storeys' reaches
+        assert_eq!(w[0].portal_rect[3], v[0].portal_rect[3].max(v[1].portal_rect[3]));
     }
 }

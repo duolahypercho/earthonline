@@ -23,6 +23,10 @@
 //! warm-up). Without `weather` the clip is clear, as before. The eye and the target run
 //! through the keys on a Catmull-Rom spline (uniform in key index, timed by
 //! `t`), so the camera's speed is continuous through each key.
+//! `near` is the near plane (m), for a camera indoors. With `"walker": true`
+//! the eye is a person's on foot: walk-in houses open round them and the front
+//! door swings as they reach it, as in play. `"moves": [{"at_s": 40.8, "part":
+//! "back_door", "open": true}]` then opens or shuts the nearest part of that id.
 //! With `"train_car":{"line":"BART","direction":0,"car":0}`, both vectors
 //! are metres from that car's centre at rail height, +X to the right when
 //! looking toward its nose (+Z), +Y up. Cars count from the front at zero.
@@ -82,6 +86,83 @@ struct Clip {
     /// (`anchor`) Optional named camera preset (`conservatory_wing`, `conservatory_dome`, `rustic_bridge`, `north_bank`).
     /// When set, key `eye`/`look_at` and impulse `from`/`to` act as world-metre offsets from that camera's `(eye, eye + fwd * 12)`.
     anchor: Option<String>,
+    /// (`near`) The near plane (m).
+    near: Option<f32>,
+    /// (`walker`) The eye is a person's on foot, and what their hand opens or shuts on the way.
+    walker: bool,
+    moves: Vec<PartMove>,
+}
+
+#[derive(Deserialize)]
+struct PartMove {
+    at_s: f64,
+    part: String,
+    #[serde(default = "yes")]
+    open: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// No ground: the walker's height is the camera's.
+struct NoGround;
+
+impl eo_player::world::GroundProvider for NoGround {
+    fn ground_y(&self, _x: f64, _z: f64) -> f64 {
+        -1.0e4
+    }
+}
+
+/// (`walker`) The person whose eye the camera is: play's own doors and parts, with no body to stop.
+struct Walker {
+    cw: eo_player::CollisionWorld,
+    player: eo_player::Player,
+    doors: crate::kit_doors::KitDoors,
+    hands: Option<crate::house_interact::HouseInteraction>,
+    next: usize,
+}
+
+impl Walker {
+    fn new(world: &crate::World, feet: DVec3) -> Self {
+        let empty = std::sync::Arc::new(eo_player::BuildingSet::empty());
+        let mut doors = crate::kit_doors::KitDoors::default();
+        doors.items = world.house_items.clone();
+        Self {
+            cw: eo_player::CollisionWorld::new(std::sync::Arc::new(NoGround), empty, 1),
+            player: eo_player::Player::new(feet, 0.0),
+            doors,
+            hands: crate::house_interact::for_world(world.stucco_house_dynamic.clone()),
+            next: 0,
+        }
+    }
+
+    /// One frame before the models' pump: the feet under the eye, the doors round them.
+    fn before(&mut self, io: &mut Io, cam: &Camera, t: f64, moves: &[PartMove]) {
+        let feet = cam.eye.as_dvec3() - DVec3::Y * f64::from(crate::bench::EYE_HEIGHT_M);
+        self.player.character.teleport_feet(feet);
+        while let Some(m) = moves.get(self.next).filter(|m| m.at_s <= t) {
+            self.next += 1;
+            if !self.hands.as_mut().is_some_and(|h| h.ask(feet, &m.part, m.open)) {
+                eprintln!("clip: no part '{}' near the camera at {t:.1} s", m.part);
+            }
+        }
+        if let Some(kit) = io.models.kit.as_ref() {
+            self.doors.update(1.0 / 60.0, feet, &mut self.cw, kit);
+            self.doors.upload(kit, io.renderer, &io.ctx.queue);
+        }
+        crate::house_items::before_pump(io.models.items.as_mut(), self.hands.as_ref(), feet, cam.forward(), true);
+        io.models.set_open_doors(self.hands.as_ref(), Some(&self.doors));
+    }
+
+    fn after(&mut self, io: &mut Io) {
+        crate::house_items::after_pump(io.models.items.as_mut(), self.hands.as_mut());
+        if let Some(hi) = &mut self.hands {
+            hi.step(1.0 / 60.0, &mut self.player, false, Some(&self.doors), &mut self.cw);
+            self.doors.set_exit_moves(hi.exit_moves());
+            hi.upload(io.renderer, &io.ctx.queue, io.models.stucco_house_light_base, io.models.shop_lights_generation);
+        }
+    }
 }
 
 struct ScriptedImpulse {
@@ -235,10 +316,17 @@ fn parse(v: Value) -> Result<Vec<Clip>> {
             Some(Value::String(s)) if matches!(s.as_str(), "conservatory_wing" | "conservatory_dome" | "rustic_bridge" | "north_bank") => Some(s.clone()),
             Some(_) => bail!("clip {name}: anchor must be conservatory_wing, conservatory_dome, rustic_bridge, or north_bank"),
         };
+        let near = shots::near_m(c.as_object().ok_or_else(|| anyhow!("clip {name} is not an object"))?, &format!("clip {name}"))?;
+        let walker = c.get("walker").and_then(Value::as_bool).unwrap_or(false);
+        let mut moves: Vec<PartMove> = c.get("moves").map(Vec::deserialize).transpose().with_context(|| format!("clip {name}: moves"))?.unwrap_or_default();
+        if !moves.is_empty() && !walker {
+            bail!("clip {name}: moves need \"walker\": true");
+        }
+        moves.sort_by(|a, b| a.at_s.total_cmp(&b.at_s));
         if train_car.is_some() && (ride.is_some() || anchor.is_some() || track_creature.is_some()) {
             bail!("clip {name}: train_car cannot be combined with ride, anchor or track_creature");
         }
-        out.push(Clip { name, seconds: seconds.clamp(0.1, 600.0), fps: f("fps", 10.0).clamp(1.0, 60.0), hour: f("time_of_day", 13.0), fov: f("fov", eo_render::camera::GAME_FOV_Y_DEG as f64), day, sky, weather, world_time, rail_time, train_car, keys, ride, flush_at_s, track_creature, liquid_impulses, anchor });
+        out.push(Clip { name, seconds: seconds.clamp(0.1, 600.0), fps: f("fps", 10.0).clamp(1.0, 60.0), hour: f("time_of_day", 13.0), fov: f("fov", eo_render::camera::GAME_FOV_Y_DEG as f64), day, sky, weather, world_time, rail_time, train_car, keys, ride, flush_at_s, track_creature, liquid_impulses, anchor, near, walker, moves });
     }
     Ok(out)
 }
@@ -347,6 +435,9 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
                 }
             },
         };
+        if let Some(near) = c.near {
+            cam.near = near;
+        }
         crate::ocean_habitat::dive_lens(world, &mut cam);
         Ok(cam)
     };
@@ -416,6 +507,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         p.set_drs_active(drs_on);
         p
     });
+    let mut walker = c.walker.then(|| Walker::new(world, cam0.eye.as_dvec3()));
     for i in 0..=frames {
         let due = t0 + Duration::from_secs_f64(i as f64 / 60.0);
         let now = Instant::now();
@@ -511,7 +603,13 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         }
         io.renderer.observe_view(&cam, Some(view_t0 + i as f64 / 60.0));
         io.models.set_camera(cam.eye);
+        if let Some(w) = &mut walker {
+            w.before(io, &cam, clip_t, &c.moves);
+        }
         let pf = io.models.pump(io.ctx, io.renderer, io.world, &cam)?;
+        if let Some(w) = &mut walker {
+            w.after(io);
+        }
         if io.props.on {
             io.props.pump(io.ctx, io.renderer, &mut io.models.uploads, cam.eye, Some(io.agents.sim_time), 1.0 / 60.0);
             io.agents.parked = io.props.parked_agents(io.agents.lib.as_deref(), cam.eye).to_vec();
@@ -740,6 +838,20 @@ mod tests {
         for t in [json!(-1.), json!("morning"), json!(1e10)] {
             let v: Value = serde_json::from_str(&format!(r#"[{{"name":"bad","rail_time_s":{t},{KEYS}}}]"#)).unwrap();
             assert!(parse(v).is_err());
+        }
+    }
+
+    #[test]
+    fn a_walkers_clip_lists_what_it_opens_in_order_and_may_draw_nearer() {
+        let v: Value = serde_json::from_str(&format!(
+            r#"{{"name": "home", "near": 0.075, "walker": true, "moves": [{{"at_s": 40.8, "part": "back_door"}}, {{"at_s": 3, "part": "tap", "open": false}}], {KEYS}}}"#
+        )).unwrap();
+        let c = parse(v).unwrap().remove(0);
+        assert_eq!((c.near, c.walker), (Some(0.075), true));
+        assert_eq!(c.moves.iter().map(|m| (m.part.as_str(), m.open)).collect::<Vec<_>>(), [("tap", false), ("back_door", true)]);
+        for bad in [r#""near": 0"#, r#""near": 2"#, r#""moves": [{"at_s": 1, "part": "tap"}]"#, r#""walker": true, "moves": [{"part": "tap"}]"#] {
+            let v: Value = serde_json::from_str(&format!(r#"{{"name": "a", {bad}, {KEYS}}}"#)).unwrap();
+            assert!(parse(v).is_err(), "{bad}");
         }
     }
 

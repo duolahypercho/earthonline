@@ -9,7 +9,7 @@
 //! player has left far behind is closed again (its door shut, its prism back).
 
 use eo_kit::house_plans::Moved;
-use eo_player::world::{BoxPose, CollisionWorld, GIVE_WAY_MPS, MovableBox};
+use eo_player::world::{BoxPose, CollisionWorld, MovableBox};
 use eo_render::enterable::KitEntry;
 use eo_render::kit::KitRuntime;
 use eo_render::scene::Vertex;
@@ -29,6 +29,10 @@ const TOUCH_M: f64 = 1.0;
 /// From inside, where the leaf swings to, it starts this far off, clear of its sweep.
 const TOUCH_INSIDE_M: f64 = 1.35;
 const TOUCH_RISE_M: f64 = 0.9;
+/// This near a door of an open house the camera is as close to walls as indoors (m).
+const DOORWAY_M: f64 = 2.5;
+/// A leaf shut by hand opens by itself again once the player has been this far from it (m).
+const AWAY_M: f64 = 2.4;
 /// The swing's length (s), as the Beaver Street door's.
 const SWING_S: f64 = 0.45;
 /// The body is in a room once its feet are this far past the leaf's plane (m:
@@ -43,6 +47,8 @@ struct OpenHouse {
     opening: bool,
     /// the leaf waits for the body in its way
     blocked: bool,
+    /// shut by hand: it stays shut until the player has stepped away from it
+    held_shut: bool,
     /// the kit's door generation the leaf was last written for (None: never)
     written: Option<u64>,
     dirty: bool,
@@ -60,7 +66,7 @@ pub struct KitDoors {
     manual_only: std::collections::HashSet<u32>,
     /// The door clip to play this frame (a leaf started to swing).
     pub started: bool,
-    /// The velocity at which the player should step back from a front door it is waiting on.
+    /// The way (unit, level) the player should step back from a front door it is waiting on.
     pub give_way: Option<DVec3>,
     /// The exit leaves' moves (building, part, its own frame, the move in it), from the part states.
     exit_moves: Vec<(u32, String, Moved, Moved)>,
@@ -185,6 +191,7 @@ impl KitDoors {
     pub fn toggle_front_door(&mut self, building: u32) -> Option<bool> {
         let h = self.open.get_mut(&building)?;
         h.opening = !h.opening;
+        h.held_shut = !h.opening;
         h.dirty = true;
         if h.opening {
             self.started = true;
@@ -236,6 +243,9 @@ impl KitDoors {
                     if (cx - feet.x).hypot(cz - feet.z) > LOOK_M {
                         continue;
                     }
+                    if let Some(e) = self.items.as_ref().filter(|_| !self.entries.contains_key(&b)).and_then(|i| i.entry(b)) {
+                        self.entries.insert(b, e);
+                    }
                     if !self.entries.contains_key(&b) {
                         if planned_now >= ENTRIES_PER_FRAME {
                             continue;
@@ -257,13 +267,14 @@ impl KitDoors {
                     barrier.extend_from_slice(extra);
                 }
                 if let (Some(items), Some(id), Some(pose)) = (&self.items, e.interior.template, &e.interior.plan_pose)
+                    && eo_render::enterable::furnished_building() != Some(e.building)
                     && let Some(plan) = items.plan(id)
                 {
                     barrier.extend(box_tris(&items.colliders(plan, &e.id, pose)));
                 }
                 cw.open_building(e.building, &e.ring, &e.walk, &barrier);
                 let leaf = MovableBox::new(cw, DVec3::from_array(e.leaf_half), DVec3::from_array(e.leaf_centre), e.leaf_yaw);
-                self.open.insert(e.building, OpenHouse { entry: e, leaf: Some(leaf), fraction: 0.0, opening: false, blocked: false, written: None, dirty: false });
+                self.open.insert(e.building, OpenHouse { entry: e, leaf: Some(leaf), fraction: 0.0, opening: false, blocked: false, held_shut: false, written: None, dirty: false });
             }
         }
         // close the houses left behind (the player outside them)
@@ -294,7 +305,8 @@ impl KitDoors {
         self.give_way = None;
         for h in self.open.values_mut() {
             let e = &h.entry;
-            if !h.opening && !self.manual_only.contains(&e.building) {
+            h.held_shut &= (e.leaf_mid[0] - feet.x).hypot(e.leaf_mid[1] - feet.z) < AWAY_M;
+            if !h.opening && !h.held_shut && !self.manual_only.contains(&e.building) {
                 let reach = if depth_inside(e, feet) > 0.0 { TOUCH_INSIDE_M } else { TOUCH_M };
                 let touch = (e.leaf_mid[0] - feet.x).hypot(e.leaf_mid[1] - feet.z) < reach && (feet.y - e.sill).abs() < TOUCH_RISE_M;
                 if touch {
@@ -312,7 +324,7 @@ impl KitDoors {
             };
             h.blocked = next != h.fraction && pose(next).enters(&pose(h.fraction), feet);
             if h.blocked && h.opening {
-                self.give_way = Some(pose(h.fraction).away(feet) * GIVE_WAY_MPS);
+                self.give_way = Some(pose(h.fraction).away(feet));
             }
             if next != h.fraction && !h.blocked {
                 h.fraction = next;
@@ -340,9 +352,32 @@ impl KitDoors {
         })
     }
 
+    /// Whether `feet` stand in an open house or at one of its doors: the walls are close there.
+    pub fn close_quarters(&self, feet: DVec3) -> bool {
+        self.open.values().any(|h| inside(&h.entry.ring, feet.x, feet.z) || door_distance(&h.entry, feet) < DOORWAY_M)
+    }
+
     /// Whether a leaf is swinging now (the player waits for it, playing the door clip).
     pub fn swinging(&self) -> bool {
         self.open.values().any(|h| h.opening && !h.blocked && h.fraction < 1.0)
+    }
+
+    /// An open house's front leaf where it now stands, its handle, and whether it is open or opening.
+    pub fn front_leaf(&self, building: u32) -> Option<(BoxPose, DVec3, bool)> {
+        let h = self.open.get(&building)?;
+        let e = &h.entry;
+        let hinge = DVec3::from_array(e.hinge);
+        let turn = DQuat::from_rotation_y(angle(h.fraction) * e.swing);
+        let arm = turn * (DVec3::from_array(e.leaf_centre) - hinge);
+        let pose = BoxPose { centre: hinge + arm, half: DVec3::from_array(e.leaf_half), yaw: e.leaf_yaw + angle(h.fraction) * e.swing };
+        // by the free edge, a metre up
+        let free = hinge + DVec3::new(arm.x, 0.0, arm.z) * 1.85;
+        Some((pose, DVec3::new(free.x, e.sill + 1.0, free.z), h.opening))
+    }
+
+    /// The buildings whose front door stands open.
+    pub fn open_fronts(&self) -> Vec<u32> {
+        self.open.iter().filter(|(_, h)| h.fraction > 0.0).map(|(&b, _)| b).collect()
     }
 
     pub fn set_exit_moves(&mut self, moves: Vec<(u32, String, Moved, Moved)>) {

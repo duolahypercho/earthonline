@@ -27,6 +27,7 @@ use glam::{DQuat, DVec3, Mat3, Vec3};
 use crate::cc0_runtime::{GlbUv4kSpec, PackUv4kSpec, Uv4kSpec};
 use crate::house_furnishings::DynamicVertSpan;
 use crate::house_interact::HouseInteraction;
+use crate::house_settings;
 use crate::kit_doors::{door_distance, inside};
 
 const ITEMS_DIR: &str = "public/assets/items";
@@ -43,8 +44,9 @@ const KEEP_M: f64 = 4.0;
 const FACED_M: f64 = 3.0;
 /// No new house is started moving faster than this other than on foot (a brisk run).
 const START_MPS: f64 = 6.0;
-/// Houses are planned within this of the eye (as `kit_doors`), and this far above or below.
-const PLAN_M: f64 = 24.0;
+/// Houses are planned within this of the eye, a little past where their windows turn clear (56 m,
+/// so each such window has its room's light), and this far above or below.
+const PLAN_M: f64 = 60.0;
 const PLAN_RISE_M: f64 = 20.0;
 /// Upload tag, with the slot's number (no other stream uses bit 55).
 const TAG_ITEMS: u64 = 1 << 55;
@@ -52,6 +54,10 @@ const TAG_ITEMS: u64 = 1 << 55;
 const PART_REACH_M: f32 = 0.6;
 /// A lamp's reach: the plan gives none.
 const LAMP_REACH_M: f32 = 6.0;
+/// Items whose files are read at once at start-up.
+const READ_AT_ONCE: usize = 4;
+/// Neighbours with a corner this near the front door are kept off by a yard's items.
+const YARD_M: f64 = 60.0;
 /// No box for an item flatter than this, nor for one under `LOW_M` that stands on something.
 const FLAT_M: f64 = 0.05;
 const LOW_M: f64 = 0.25;
@@ -90,22 +96,55 @@ impl State {
     }
 }
 
-/// What the plan says of a thing; a lamp with whether it is on as worked in the house.
+/// What the plan says of a thing; a lamp with whether it is on as worked in the house, and the
+/// item it comes out of.
 pub enum Thing<'a> {
     Item(&'a Placement),
-    Lamp(&'a PlanLamp, bool),
+    Lamp(&'a PlanLamp, bool, Option<&'a Placement>),
     Part,
 }
 
-/// The one place a thing's pose and state are decided, and everything reads them here.
-/// Today the plan's own values; the shared live settings will answer by `name` first.
-pub fn resolve(_name: &str, thing: Thing) -> State {
+/// The one place a thing's pose and state are decided, and everything reads them here: the plan's
+/// own values, with the live settings over them (`house_settings`). `name` is `thing_name`'s.
+pub fn resolve(name: &str, thing: Thing) -> State {
     let base = State { visible: true, ..State::default() };
+    let (building, id) = name.rsplit_once('/').unwrap_or(("", name));
     match thing {
-        Thing::Item(p) => State { at: p.at, yaw_deg: p.yaw_deg, pitch_deg: p.pitch_deg, roll_deg: p.roll_deg, ..base },
-        Thing::Lamp(l, on) => State { at: l.at, on, candela: l.candela, color: l.color, ..base },
+        Thing::Item(p) => {
+            let e = house_settings::item(building, &[id], Some(&p.asset));
+            let mut s = State {
+                at: p.at,
+                yaw_deg: e.turn.unwrap_or(p.yaw_deg),
+                pitch_deg: e.pitch.unwrap_or(p.pitch_deg),
+                roll_deg: e.roll.unwrap_or(p.roll_deg),
+                visible: e.visible.unwrap_or(true),
+                ..base
+            };
+            e.place(&mut s.at);
+            s
+        }
+        Thing::Lamp(l, on, host) => {
+            let mut ids = vec![id, l.belongs_to.as_str()];
+            ids.extend(host.map(|p| p.id.as_str()));
+            ids.retain(|i| !i.is_empty());
+            ids.dedup();
+            let e = house_settings::item(building, &ids, host.map(|p| p.asset.as_str()));
+            State {
+                at: l.at,
+                on: e.lamp_on.unwrap_or(on),
+                candela: e.lamp_intensity.unwrap_or(l.candela),
+                color: e.lamp_kelvin.map_or(l.color, eo_render::rooms::kelvin_to_linear),
+                visible: e.visible.unwrap_or(true),
+                ..base
+            }
+        }
         Thing::Part => base,
     }
+}
+
+/// Every placement's state in one building, to see whether an edit changed any.
+fn states(plan: &HousePlan, building_id: &str) -> Vec<State> {
+    plan.placements.iter().map(|p| resolve(&thing_name(building_id, &p.id), Thing::Item(p))).collect()
 }
 
 /// What one house's slot holds, at most.
@@ -145,6 +184,9 @@ pub struct HouseItems {
     plans: BTreeSet<String>,
     pub capacity: Capacity,
     pub uv4k_specs: Vec<Uv4kSpec>,
+    /// The kit houses planned so far, near ones of any kind (None: no walk-in entry); `kit_doors`
+    /// takes them from here.
+    entries: Mutex<HashMap<u32, Option<Arc<KitEntry>>>>,
     /// Per building, where its outdoor items stand (plan `at` on the real ground); an item
     /// without one there is left out.
     yards: Mutex<BTreeMap<String, Yard>>,
@@ -255,8 +297,84 @@ struct Draw<'a> {
     moving: bool,
 }
 
+/// One file of an item, as its provenance lists it.
+struct ItemFile {
+    key: String,
+    path: std::path::PathBuf,
+    sha256: String,
+    bytes: u64,
+    thin: bool,
+}
+
+/// What an item's provenance and the plans say of it: the part nodes with a file of their own,
+/// and the files to load, the one the others share materials with first.
+struct ItemFiles {
+    asset: String,
+    /// The provenance file, under the repository's root.
+    rel: String,
+    nodes: Vec<String>,
+    files: Vec<ItemFile>,
+}
+
+/// The files of `asset` the plans in play draw: the whole model where no part moves it, the split
+/// ones where one does.
+fn item_files(repo_root: &Path, asset: &str, plans: &[&HousePlan]) -> Option<ItemFiles> {
+    let rel = format!("{ITEMS_DIR}/{asset}/{asset}.provenance.json");
+    let json = |path: &str| std::fs::read(repo_root.join(path)).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+    let Some(prov) = json(&rel) else {
+        eprintln!("house items: {rel} unreadable; '{asset}' is left out");
+        return None;
+    };
+    let entries = prov.get("assets").and_then(|v| v.as_object())?;
+    let prefix = format!("{asset}__");
+    let nodes: Vec<String> = entries.keys().filter_map(|k| k.strip_prefix(&prefix)).filter(|n| *n != "body").map(String::from).collect();
+    // a part node with no file of its own stays in the whole model, which then does not move there
+    let unsplit: BTreeSet<&str> = plans
+        .iter()
+        .flat_map(|plan| {
+            plan.parts.iter().filter(move |s| plan.placements.iter().any(|p| Some(&p.id) == s.placement.as_ref() && asset_id(&p.asset) == Some(asset)))
+        })
+        .flat_map(|s| &s.nodes)
+        .filter(|n| !nodes.contains(n))
+        .map(String::as_str)
+        .collect();
+    if !unsplit.is_empty() {
+        eprintln!("house items: '{asset}' has no file for {unsplit:?}; drawn whole there, not moving");
+    }
+    let mut keys = BTreeSet::new();
+    for plan in plans {
+        for p in plan.placements.iter().filter(|p| p.state != WAITING && asset_id(&p.asset) == Some(asset)) {
+            let moving = plan.parts.iter().any(|s| s.placement.as_deref() == Some(&p.id) && s.nodes.iter().any(|n| nodes.contains(n)));
+            if moving {
+                keys.insert(format!("{prefix}body"));
+                keys.extend(nodes.iter().map(|n| format!("{prefix}{n}")));
+            } else {
+                keys.insert(asset.to_string());
+            }
+        }
+    }
+    let first = |k: &String| (*k != asset, *k != format!("{prefix}body"), k.clone());
+    let mut keys: Vec<String> = keys.into_iter().collect();
+    keys.sort_by_key(first);
+    let files = keys
+        .into_iter()
+        .filter_map(|key| {
+            let entry = entries.get(&key)?;
+            let text = |k: &str| entry.get(k).and_then(|v| v.as_str());
+            Some(ItemFile {
+                path: repo_root.join(text("path")?),
+                sha256: text("sha256")?.to_string(),
+                bytes: entry.get("bytes")?.as_u64()?,
+                thin: entry.get("thinSheet").and_then(|v| v.as_bool()).unwrap_or(false),
+                key,
+            })
+        })
+        .collect();
+    Some(ItemFiles { asset: asset.to_string(), rel, nodes, files })
+}
+
 /// Packs the library's textures four to a layer and returns what to cook: one spec a packed
-/// layer, and one for every material that kept its own.
+/// layer, and one for every other texture set. Materials that draw one set share its layer.
 fn pack_specs(lib: &mut Uv0HeroLibrary, materials: &mut MaterialTable, mut specs: Vec<GlbUv4kSpec>) -> Vec<Uv4kSpec> {
     specs.sort_by(|a, b| a.material_key.cmp(&b.material_key));
     specs.dedup_by(|a, b| a.material_key == b.material_key);
@@ -267,6 +385,23 @@ fn pack_specs(lib: &mut Uv0HeroLibrary, materials: &mut MaterialTable, mut specs
         });
         specs.retain(|s| !pack.rows.iter().any(|r| r.1 == s.material_key));
         out.push(Uv4kSpec::Pack(PackUv4kSpec { material_key: pack.name, quarters }));
+    }
+    let mut first: BTreeMap<(usize, bool), String> = BTreeMap::new();
+    for (layer, id) in lib.layers() {
+        let name = materials.names[id as usize].clone();
+        let Some(at) = specs.iter().position(|s| s.material_key == name) else { continue };
+        if eo_assets::material_tags::height_depth_m(&name) > 0.0 {
+            continue; // cooked with its height
+        }
+        match first.entry((layer, specs[at].has_alpha)) {
+            std::collections::btree_map::Entry::Vacant(e) => {
+                e.insert(name);
+            }
+            std::collections::btree_map::Entry::Occupied(e) => {
+                materials.names[id as usize] = format!("{}|pack|{name}", e.get());
+                specs.remove(at);
+            }
+        }
     }
     out.extend(specs.into_iter().map(Uv4kSpec::Glb));
     out
@@ -318,6 +453,17 @@ pub fn load_fittings(repo_root: &Path, materials: &mut MaterialTable) -> Option<
 }
 
 impl HouseItems {
+    /// Building `b`'s entry, once planned.
+    pub fn entry(&self, b: u32) -> Option<Option<Arc<KitEntry>>> {
+        self.entries.lock().ok()?.get(&b).cloned()
+    }
+
+    fn learn(&self, b: u32, e: Option<Arc<KitEntry>>) {
+        if let Ok(mut all) = self.entries.lock() {
+            all.insert(b, e);
+        }
+    }
+
     /// Reads the assets the `fixed` plans in play place, and only those; None (and nothing read
     /// or registered) without such a plan.
     pub fn load(repo_root: &Path, plans: &[HousePlan], asked: Option<&str>, materials: &mut MaterialTable) -> Option<Self> {
@@ -325,6 +471,7 @@ impl HouseItems {
         if plans.is_empty() {
             return None;
         }
+        house_settings::drawn(house_settings::ITEM);
         let mut items = Self {
             lib: Uv0HeroLibrary::new("items/"),
             nodes: BTreeMap::new(),
@@ -332,6 +479,7 @@ impl HouseItems {
             plans: plans.iter().map(|p| p.id.clone()).collect(),
             capacity: Capacity::default(),
             uv4k_specs: vec![],
+            entries: Mutex::default(),
             yards: Mutex::default(),
         };
         let placed = || plans.iter().flat_map(|p| &p.placements);
@@ -341,8 +489,21 @@ impl HouseItems {
             eprintln!("house items: '{asset}' is waiting; left out");
         }
         let mut specs = vec![];
-        for asset in assets {
-            items.load_asset(repo_root, asset, &plans, materials, &mut specs);
+        let assets: Vec<ItemFiles> = assets.into_iter().filter_map(|a| item_files(repo_root, a, &plans)).collect();
+        // the files are read and decoded on threads, a few items at a time: a decoded 4096 set
+        // is 200 MB, so an item's pixels go before the next few are read
+        for some in assets.chunks(READ_AT_ONCE) {
+            let read: Vec<Vec<_>> = std::thread::scope(|s| {
+                let threads: Vec<Vec<_>> = some
+                    .iter()
+                    .map(|a| a.files.iter().map(|f| s.spawn(|| eo_assets::park_models::load_glb_verified(&f.path, f.bytes, &f.sha256))).collect())
+                    .collect();
+                let done = |t: std::thread::ScopedJoinHandle<'_, _>| t.join().unwrap_or_else(|_| Err(anyhow::anyhow!("the reader stopped")));
+                threads.into_iter().map(|t| t.into_iter().map(done).collect()).collect()
+            });
+            for (asset, meshes) in some.iter().zip(read) {
+                items.add_asset(repo_root, asset, meshes, materials, &mut specs);
+            }
         }
         items.uv4k_specs = pack_specs(&mut items.lib, materials, specs);
         items.lib.drop_images();
@@ -360,62 +521,35 @@ impl HouseItems {
         Some(items)
     }
 
-    fn load_asset(&mut self, repo_root: &Path, asset: &str, plans: &[&HousePlan], materials: &mut MaterialTable, specs: &mut Vec<GlbUv4kSpec>) {
-        let rel = format!("{ITEMS_DIR}/{asset}/{asset}.provenance.json");
-        let json = |path: &str| std::fs::read(repo_root.join(path)).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
-        let Some(prov) = json(&rel) else {
-            eprintln!("house items: {rel} unreadable; '{asset}' is left out");
-            return;
-        };
-        let Some(entries) = prov.get("assets").and_then(|v| v.as_object()) else { return };
-        let prefix = format!("{asset}__");
-        let nodes: Vec<String> = entries.keys().filter_map(|k| k.strip_prefix(&prefix)).filter(|n| *n != "body").map(String::from).collect();
-        // a part node with no file of its own stays in the whole model, which then does not move there
-        let unsplit: BTreeSet<&str> = plans
-            .iter()
-            .flat_map(|plan| {
-                plan.parts.iter().filter(move |s| plan.placements.iter().any(|p| Some(&p.id) == s.placement.as_ref() && asset_id(&p.asset) == Some(asset)))
-            })
-            .flat_map(|s| &s.nodes)
-            .filter(|n| !nodes.contains(n))
-            .map(String::as_str)
-            .collect();
-        if !unsplit.is_empty() {
-            eprintln!("house items: '{asset}' has no file for {unsplit:?}; drawn whole there, not moving");
-        }
-        // the whole model where no part moves it, the split ones where one does
-        let mut keys = BTreeSet::new();
-        for plan in plans {
-            for p in plan.placements.iter().filter(|p| p.state != WAITING && asset_id(&p.asset) == Some(asset)) {
-                let moving = plan.parts.iter().any(|s| s.placement.as_deref() == Some(&p.id) && s.nodes.iter().any(|n| nodes.contains(n)));
-                if moving {
-                    keys.insert(format!("{prefix}body"));
-                    keys.extend(nodes.iter().map(|n| format!("{prefix}{n}")));
-                } else {
-                    keys.insert(asset.to_string());
-                }
-            }
-        }
-        for key in &keys {
-            let Some(entry) = entries.get(key) else { continue };
-            let text = |k: &str| entry.get(k).and_then(|v| v.as_str());
-            let (Some(path), Some(sha), Some(len)) = (text("path"), text("sha256"), entry.get("bytes").and_then(|v| v.as_u64())) else { continue };
-            let thin = entry.get("thinSheet").and_then(|v| v.as_bool()).unwrap_or(false);
-            match eo_assets::park_models::load_glb_verified(&repo_root.join(path), len, sha) {
+    /// Takes in an item's decoded files: its materials and texture specs, its parts and boxes.
+    fn add_asset(&mut self, repo_root: &Path, item: &ItemFiles, meshes: Vec<anyhow::Result<eo_assets::park_models::ParkAssetMesh>>, materials: &mut MaterialTable, specs: &mut Vec<GlbUv4kSpec>) {
+        let ItemFiles { asset, rel, nodes, files } = item;
+        for (file, mesh) in files.iter().zip(meshes) {
+            let key = &file.key;
+            match mesh {
                 Ok(mesh) if !mesh.positions.is_empty() => {
-                    self.lib.insert_mesh(key.clone(), mesh, thin, materials);
+                    self.lib.insert_mesh(key.clone(), mesh, file.thin, materials);
                 }
                 Ok(_) => eprintln!("house items: '{key}' is empty; left out"),
                 Err(e) => eprintln!("house items: '{key}' left out ({e:#})"),
             }
         }
-        let loaded: Vec<&String> = keys.iter().filter(|k| self.lib.get(k).is_some()).collect();
-        let Some(&first) = loaded.first() else { return };
-        for key in &loaded[1..] {
-            self.lib.share_materials(first, key);
+        let loaded: Vec<&String> = files.iter().map(|f| &f.key).filter(|k| self.lib.get(k).is_some()).collect();
+        if loaded.is_empty() {
+            return;
         }
-        // specs compare the source images: before `drop_images`
-        specs.extend(crate::house_furnishings::hero_uv4k_specs(repo_root, &rel, "item", &self.lib, materials));
+        for (n, key) in loaded.iter().enumerate() {
+            // the first file with a material of that name gives it
+            for from in loaded[..n].iter().rev() {
+                self.lib.share_materials(from, key);
+            }
+        }
+        // specs compare the source images: before their pixels go
+        specs.extend(crate::house_furnishings::hero_uv4k_specs(repo_root, rel, "item", &self.lib, materials));
+        for key in &loaded {
+            self.lib.drop_pixels(key);
+        }
+        let json = |path: &str| std::fs::read(repo_root.join(path)).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
         let point = |v: &serde_json::Value| serde_json::from_value::<[f64; 3]>(v.clone()).ok();
         let collision = json(&format!("{ITEMS_DIR}/{asset}/collision.json")).unwrap_or_default();
         // some makers write boxes in the model's own frame (z up, front -y), not the GLB's
@@ -427,13 +561,14 @@ impl HouseItems {
             .flatten()
             .filter_map(|b| Some(glb_box(point(b.get("min")?)?, point(b.get("max")?)?, z_up)))
             .collect();
-        if boxes.is_empty() {
+        // (an item that lists none is walked through)
+        if boxes.is_empty() && collision.get("boxes").is_none() {
             let meshes = loaded.iter().filter_map(|k| self.lib.get(k)).map(|a| (a.mesh.min, a.mesh.max));
             let all = meshes.reduce(|a, b| (std::array::from_fn(|i| a.0[i].min(b.0[i])), std::array::from_fn(|i| a.1[i].max(b.1[i]))));
             boxes.extend(all.map(|(lo, hi)| [lo.map(f64::from), hi.map(f64::from)]));
         }
         self.boxes.insert(asset.to_string(), boxes);
-        self.nodes.insert(asset.to_string(), nodes);
+        self.nodes.insert(asset.to_string(), nodes.clone());
     }
 
     /// Whether this placement's item is there to draw.
@@ -456,7 +591,11 @@ impl HouseItems {
         if plan.areas.iter().any(|a| a.id == p.room) {
             let known = self.yards.lock().ok().and_then(|y| y.get(building_id).map(|y| y.get(&p.id).copied()));
             match known {
-                Some(at) => state.at = at?,
+                Some(at) => {
+                    state.at = at?;
+                    // an edited position holds over the yard's
+                    house_settings::item(building_id, &[&p.id], Some(&p.asset)).place(&mut state.at);
+                }
                 None if guess => {}
                 None => return None,
             }
@@ -593,13 +732,23 @@ impl HouseItems {
             .filter(|l| plan.placements.iter().find(|p| p.id == l.belongs_to).is_none_or(|p| self.present(p)))
             .filter_map(|l| {
                 let on = worked(&l.id).unwrap_or_else(|| !plan.parts.iter().any(|p| p.drives.contains(&l.id)));
-                let s = resolve(&thing_name(building_id, &l.id), Thing::Lamp(l, on));
+                // the item it comes out of, itself or by one of its parts
+                let held_by = plan.parts.iter().find(|p| p.id == l.belongs_to).and_then(|p| p.placement.as_ref()).unwrap_or(&l.belongs_to);
+                let host = plan.placements.iter().find(|p| p.id == *held_by);
+                let mut s = resolve(&thing_name(building_id, &l.id), Thing::Lamp(l, on, host));
+                if let Some(p) = host {
+                    // a lamp goes where its item is moved
+                    let now = resolve(&thing_name(building_id, &p.id), Thing::Item(p));
+                    s.visible &= now.visible;
+                    s.at = std::array::from_fn(|i| s.at[i] + (now.at[i] - p.at[i]));
+                }
                 if !(s.on && s.visible) {
                     return None;
                 }
                 let at = DVec3::from_array(pose.to_world(l.level, s.at)).as_vec3().to_array();
+                let aim = DVec3::from_array(pose.world_dir(l.aim)).normalize_or(DVec3::NEG_Y).as_vec3().to_array();
                 let colour = s.color.map(|c| c as f32);
-                Some(interior_practical(at, [0.0, -1.0, 0.0], colour, s.candela as f32, LAMP_REACH_M, l.radius_m as f32, INTERIOR_TUBE_Y_KIND, false))
+                Some(interior_practical(at, aim, colour, s.candela as f32, LAMP_REACH_M, l.radius_m as f32, INTERIOR_TUBE_Y_KIND, false))
             })
             .collect()
     }
@@ -627,6 +776,9 @@ struct Held {
     resident: bool,
     /// Something of it changed since its mesh was built.
     stale: bool,
+    /// The settings revision last looked at, and the placements' states then.
+    seen: u64,
+    states: Vec<State>,
     /// A part of it is moving its vertices.
     moving: bool,
     /// The lamps' states worked by hand.
@@ -664,8 +816,8 @@ struct Walker {
 pub struct ItemStream {
     items: Arc<HouseItems>,
     base: ArenaBase,
-    /// The houses planned round the eye so far.
-    planned: HashMap<u32, Option<Arc<KitEntry>>>,
+    /// The house a worker plans now.
+    planning: Option<(u32, Receiver<Option<KitEntry>>)>,
     /// Some house near the eye is not planned yet.
     unplanned: bool,
     walker: Option<Walker>,
@@ -677,7 +829,7 @@ pub struct ItemStream {
 
 impl ItemStream {
     pub fn new(items: Arc<HouseItems>, base: ArenaBase) -> Self {
-        Self { items, base, planned: HashMap::new(), unplanned: true, walker: None, round: vec![], slots: std::array::from_fn(|_| None), lights: vec![] }
+        Self { items, base, planning: None, unplanned: true, walker: None, round: vec![], slots: std::array::from_fn(|_| None), lights: vec![] }
     }
 
     /// Houses are still to plan, or a house's mesh to build or upload.
@@ -709,8 +861,19 @@ impl ItemStream {
         let (Some(kc), Some(sw)) = (kit.kit_city(), kit.set.streets.clone()) else { return vec![] };
         let (tx, tz) = ((eye.x / eo_render::kit::KIT_TILE_M).floor() as i32, (eye.z / eo_render::kit::KIT_TILE_M).floor() as i32);
         let look = DVec3::new(f64::from(forward.x), 0.0, f64::from(forward.z)).normalize_or_zero();
-        let (mut out, mut planned_now) = (vec![], false);
-        self.unplanned = false;
+        let mut out = vec![];
+        if let Some((b, rx)) = &self.planning {
+            match rx.try_recv() {
+                Ok(e) => self.items.learn(*b, e.map(Arc::new)),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(_) => self.items.learn(*b, None),
+            }
+            if self.items.entry(*b).is_some() {
+                self.planning = None;
+            }
+        }
+        // the nearest house not planned yet
+        let mut next: Option<(f64, u32)> = None;
         self.round.clear();
         for dz in -1..=1 {
             for dx in -1..=1 {
@@ -719,19 +882,18 @@ impl ItemStream {
                     let poly = &kc.records[b as usize].polygon;
                     let n = poly.len().max(1) as f64;
                     let (cx, cz) = poly.iter().fold((0.0, 0.0), |a, p| (a.0 + p.x / n, a.1 + p.z / n));
-                    if (cx - eye.x).hypot(cz - eye.z) > PLAN_M {
+                    let off = (cx - eye.x).hypot(cz - eye.z);
+                    if off > PLAN_M {
                         continue;
                     }
-                    if !self.planned.contains_key(&b) {
-                        if planned_now {
-                            self.unplanned = true;
-                            continue;
+                    let Some(known) = self.items.entry(b) else {
+                        if next.is_none_or(|n| off < n.0) {
+                            next = Some((off, b));
                         }
-                        planned_now = true;
-                        self.planned.insert(b, eo_render::enterable::kit_entry(&kc, &sw, b).map(Arc::new));
-                    }
-                    let Some(Some(e)) = self.planned.get(&b) else { continue };
-                    let takes = e.interior.plan_pose.is_some() && e.interior.template.is_some_and(|id| self.items.plans.contains(id));
+                        continue;
+                    };
+                    let Some(e) = &known else { continue };
+                    let takes = eo_render::enterable::furnished_building() != Some(b) && e.interior.plan_pose.is_some() && e.interior.template.is_some_and(|id| self.items.plans.contains(id));
                     if !takes || (eye.y - e.sill).abs() > PLAN_RISE_M {
                         continue;
                     }
@@ -742,12 +904,22 @@ impl ItemStream {
                 }
             }
         }
+        self.unplanned = next.is_some();
+        if let Some((_, b)) = next.filter(|_| self.planning.is_none()) {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (kc, sw) = (kc.clone(), sw.clone());
+            std::thread::spawn(move || {
+                eo_render::hitch::worker_started();
+                let _ = tx.send(eo_render::enterable::kit_entry(&kc, &sw, b));
+            });
+            self.planning = Some((b, rx));
+        }
         out
     }
 
     /// Reads the ground round a house for its outdoor items.
     fn read_yard(&self, kit: &KitRuntime, e: &KitEntry, plan: &HousePlan, pose: &PlanPose) {
-        if plan.areas.is_empty() {
+        if plan.areas.is_empty() || self.items.yards.lock().is_ok_and(|y| y.contains_key(&e.id)) {
             return;
         }
         let (Some(kc), Some(sw)) = (kit.kit_city(), kit.set.streets.clone()) else { return };
@@ -758,6 +930,7 @@ impl ItemStream {
             .filter_map(|key| kit.set.tile_of_key.get(&key))
             .flat_map(|&t| &kit.set.tiles[t as usize].buildings)
             .filter(|&&b| b != e.building)
+            .filter(|&&b| kc.records[b as usize].polygon.iter().any(|p| (p.x - e.mouth[0]).hypot(p.z - e.mouth[1]) < YARD_M))
             .map(|&b| kc.records[b as usize].polygon.iter().map(|p| [p.x, p.z]).collect())
             .collect();
         let open = |x: f64, z: f64| !others.iter().any(|r| eo_player::world::point_in_ring(x, z, r)) && !sw.in_right_of_way(x, z);
@@ -792,6 +965,8 @@ impl ItemStream {
 
     fn start(&self, h: &mut Held, authored: &Arc<AuthoredSet>) {
         let (tx, rx) = std::sync::mpsc::channel();
+        h.seen = house_settings::revision();
+        h.states = states(h.plan, &h.id);
         let (items, authored, plan, id, pose) = (self.items.clone(), authored.clone(), h.plan, h.id.clone(), h.pose.clone());
         std::thread::spawn(move || {
             eo_render::hitch::worker_started();
@@ -836,7 +1011,7 @@ impl ItemStream {
                 continue;
             }
             let Some(k) = self.slots.iter().position(Option::is_none) else { continue };
-            let Some(Some(e)) = self.planned.get(&building) else { continue };
+            let Some(Some(e)) = self.items.entry(building) else { continue };
             let (Some(plan), Some(pose)) = (e.interior.template.and_then(|id| self.items.plan(id)), e.interior.plan_pose.clone()) else { continue };
             let mut h = Held {
                 building,
@@ -848,15 +1023,22 @@ impl ItemStream {
                 traced: vec![],
                 resident: false,
                 stale: false,
+                seen: 0,
+                states: vec![],
                 moving: false,
                 lamps: BTreeMap::new(),
             };
-            self.read_yard(kit, e, h.plan, &h.pose);
+            self.read_yard(kit, &e, h.plan, &h.pose);
             self.start(&mut h, authored);
             self.slots[k] = Some(h);
         }
         for k in 0..HOUSES {
             let Some(mut h) = self.slots[k].take() else { continue };
+            let revision = house_settings::revision();
+            if revision != h.seen {
+                h.seen = revision;
+                h.stale |= states(h.plan, &h.id) != h.states;
+            }
             if h.stale {
                 self.start(&mut h, authored);
             }
@@ -935,6 +1117,7 @@ pub fn before_pump(stream: Option<&mut ItemStream>, hi: Option<&HouseInteraction
     let at = Instant::now();
     let mps = stream.walker.map_or(0.0, |w| w.feet.distance(feet) / at.duration_since(w.at).as_secs_f64().max(1e-3));
     stream.walker = Some(Walker { feet, forward, on_foot, at, mps });
+    crate::house_sound::scene(&stream.round, hi);
     for h in stream.slots.iter_mut().flatten() {
         h.lamps = h.plan.lamps.iter().filter_map(|l| Some((l.id.clone(), hi?.plan_lamp_on(h.building, &l.id)?))).collect();
     }
@@ -999,6 +1182,7 @@ mod tests {
             plans: BTreeSet::new(),
             capacity: Capacity::default(),
             uv4k_specs: vec![],
+            entries: Mutex::default(),
             yards: Mutex::default(),
         }
     }
@@ -1169,5 +1353,60 @@ mod tests {
         assert_eq!(items.build(&plan, "a", &pose(false), &materials).vertices.len(), 3);
         // unread ground: drawn at its plan place only to size the slot, and nothing to walk into
         assert!(items.colliders(&plan, "b", &pose(false)).is_empty());
+    }
+
+    #[test]
+    fn an_edit_moves_one_item_in_one_building_and_clearing_it_restores_the_plan() {
+        let mut materials = MaterialTable::new();
+        let items = items(&mut materials);
+        let plan = plan();
+        let made = |b: &str| items.build(&plan, b, &pose(false), &materials).vertices.iter().map(|v| v.pos).collect::<Vec<_>>();
+        let own = made("a");
+        house_settings::test_edit(r#"{"object/a/mug": {"interior/item.x": 3.0, "interior/item.turn": 90}}"#);
+        let mug = resolve("a/mug", Thing::Item(&plan.placements[1]));
+        assert_eq!((mug.at, mug.yaw_deg), ([3.0, 2.0, 0.9], 90.0));
+        assert_eq!(resolve("a/unit", Thing::Item(&plan.placements[0])), State { at: [1.0, 2.0, 0.0], yaw_deg: 30.0, visible: true, ..State::default() });
+        assert_ne!(made("a"), own);
+        assert_eq!(made("b"), own, "the same item in another building stays");
+        house_settings::test_edit(r#"{"object/a/mug": {"interior/item.visible": false}}"#);
+        assert_eq!(made("a").len(), own.len() - 3);
+        house_settings::test_edit("{}");
+        assert_eq!(made("a"), own);
+    }
+
+    #[test]
+    fn a_lamp_edit_reaches_the_lamp_list() {
+        let mut materials = MaterialTable::new();
+        let items = items(&mut materials);
+        let mut plan = plan();
+        let lamp = r#"{"id":"glow","at":[1,1,1],"color":[1,1,1],"candela":5,"belongs_to":"mug"}"#;
+        plan.lamps = vec![serde_json::from_str(lamp).expect("lamp")];
+        let lights = |b: &str| items.lamp_lights(&plan, b, &pose(false), |_| None);
+        let own = lights("a");
+        house_settings::test_edit(r#"{"object/a/mug": {"interior/item.lamp_intensity": 40, "interior/item.lamp_colour": 2000, "interior/item.z": 1.9}}"#);
+        let edited = lights("a");
+        assert_eq!(edited[0].candela, 40.0);
+        assert!(edited[0].colour[2] < edited[0].colour[0]);
+        assert!((edited[0].pos[1] - own[0].pos[1] - 1.0).abs() < 1e-5, "the lamp goes with its item");
+        assert_eq!(lights("b"), own);
+        house_settings::test_edit(r#"{"object/a/glow": {"interior/item.lamp_on": false}}"#);
+        assert!(lights("a").is_empty());
+        house_settings::test_edit("{}");
+        assert_eq!(lights("a"), own);
+    }
+
+    #[test]
+    fn an_id_the_plans_do_not_have_is_refused_with_a_reason() {
+        let mut plan = plan();
+        let lamp = r#"{"id":"glow","at":[1,1,1],"color":[1,1,1],"candela":5,"belongs_to":"mug"}"#;
+        plan.lamps = vec![serde_json::from_str(lamp).expect("lamp")];
+        let check = |scope: &str, name: &str| house_settings::check_in(std::slice::from_ref(&plan), scope, name);
+        for (scope, name) in [("object/a/mug", "interior/item.x"), ("object/a/leaf", "interior/item.open"), ("object/a/unit", "interior/item.open"), ("object/a/glow", "interior/item.lamp_on"), ("building/a", "interior/item.visible")] {
+            assert!(check(scope, name).is_ok(), "{scope} {name}");
+        }
+        for (scope, name) in [("object/a/nothing", "interior/item.x"), ("object/mug", "interior/item.x"), ("object/a/mug", "interior/item.open"), ("object/a/leaf", "interior/door.open"), ("asset/items/sofa", "interior/item.visible")] {
+            let e = check(scope, name).expect_err(scope);
+            assert!(e.to_string().contains(scope), "{e}");
+        }
     }
 }

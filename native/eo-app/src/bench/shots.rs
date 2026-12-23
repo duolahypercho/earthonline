@@ -25,7 +25,7 @@
 //! and the resident trees by kind (`props_stats`; one log line a shot).
 //!
 //! Shots are given in a JSON array; each has a `name` (it names the files),
-//! one pose, and optional `fov` (vertical, degrees), `far` (metres),
+//! one pose, and optional `fov` (vertical, degrees), `far` and `near` (metres),
 //! `time_of_day` (hours), `day_of_year` (1-365 of a common year: the sun is
 //! placed on that date; the game's 22 September, day 265, without it;
 //! `--no-photo-date` ignores it), `weather` (`clear`, `marine`, `overcast`, `fog`,
@@ -393,6 +393,8 @@ pub struct Spec {
     /// Vertical field of view, degrees.
     pub fov: f64,
     pub far: Option<f32>,
+    /// The near plane (m); the game's without it.
+    pub near: Option<f32>,
     pub hour: Option<f64>,
     /// The day of the year the sun is placed on (`day_of_year`).
     pub day: Option<f64>,
@@ -423,7 +425,7 @@ pub struct Spec {
     pub input: Value,
 }
 
-const SHOT_KEYS: &[&str] = &["name", "geo", "geo_eye", "lat", "lon", "alt", "range", "heading", "tilt", "fov", "eye", "yaw", "pitch", "look_at", "far", "time_of_day", "day_of_year", "sky", "sky_oktas", "game_day", "world_time_s", "calendar", "weather", "what", "note", "water_clock", "bay_wind_mps", "photo", "subject", "person", "vehicles", "frame", "agent_steps", "agent_sim_time_s", "lift_pose", "transport_only"];
+const SHOT_KEYS: &[&str] = &["name", "geo", "geo_eye", "lat", "lon", "alt", "range", "heading", "tilt", "fov", "eye", "yaw", "pitch", "look_at", "far", "near", "time_of_day", "day_of_year", "sky", "sky_oktas", "game_day", "world_time_s", "calendar", "weather", "what", "note", "water_clock", "bay_wind_mps", "photo", "subject", "person", "vehicles", "frame", "agent_steps", "agent_sim_time_s", "lift_pose", "transport_only"];
 
 // ---------------------------------------------------------------------------
 // Photo mode's shots.
@@ -789,6 +791,7 @@ pub fn parse_specs(v: &Value) -> Result<Vec<Spec>> {
         if far.is_some_and(|f| f <= GAME_NEAR_M * 2.0) {
             bail!("shot \"{name}\": far {far:?} is too near");
         }
+        let near = near_m(o, &format!("shot \"{name}\""))?;
         let what = o.get("what").and_then(Value::as_str).map(String::from);
         if let Some(speed) = num(o, "bay_wind_mps")? {
             if !(0.5..=17.0).contains(&speed) {
@@ -826,7 +829,7 @@ pub fn parse_specs(v: &Value) -> Result<Vec<Spec>> {
             Some(value) => value.as_str().and_then(eo_render::transport::Selection::only)
                 .ok_or_else(|| anyhow!("shot {name}: unknown transport_only option {value}"))?,
         };
-        out.push(Spec { name, agent_steps, pose, fov, far, hour, day, sky, game_day, sky_oktas, world_time, live_calendar, weather, what, water_clock, photo, subject, person, vehicles, transport, input: e.clone() });
+        out.push(Spec { name, agent_steps, pose, fov, far, near, hour, day, sky, game_day, sky_oktas, world_time, live_calendar, weather, what, water_clock, photo, subject, person, vehicles, transport, input: e.clone() });
     }
     if out.is_empty() {
         bail!("no shots");
@@ -863,6 +866,17 @@ pub fn aim(eye: DVec3, at: DVec3, fallback_yaw: f64) -> (f64, f64) {
     let yaw = if h > 1e-9 { d.x.atan2(-d.z) } else { fallback_yaw };
     let lim = MAX_PITCH_DEG.to_radians();
     (yaw, d.y.atan2(h).clamp(-lim, lim))
+}
+
+/// The `near` key: the near plane, 0.01 m to the game's own.
+pub fn near_m(o: &Map<String, Value>, whose: &str) -> Result<Option<f32>> {
+    match o.get("near") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => match v.as_f64().map(|n| n as f32) {
+            Some(n) if (0.01..=GAME_NEAR_M).contains(&n) => Ok(Some(n)),
+            _ => bail!("{whose}: near {v} is not 0.01 to {GAME_NEAR_M} m"),
+        },
+    }
 }
 
 pub fn camera(eye: DVec3, yaw: f64, pitch: f64, fov: f64, far: f32, aspect: f32) -> Camera {
@@ -983,6 +997,7 @@ pub fn resolve(spec: &Spec, world: &World, gf: &GeoFrame, args: &Args, aspect: f
         }
     };
     let mut cam = cam;
+    cam.near = spec.near.unwrap_or(cam.near);
     crate::ocean_habitat::dive_lens(world, &mut cam);
     let subject = spec.subject.as_ref().map(|s| {
         let (feet, yaw) = subject_place(world, s, cam.eye.as_dvec3());

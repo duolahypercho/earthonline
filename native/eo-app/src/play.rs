@@ -3423,7 +3423,7 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
         let mut max_door = [0.0f32; 2];
         let mut got_in = false;
         // (`house_walk_in`) the doors' controller and the frame the body first stood inside
-        let mut house_interact = (walk_in && eo_render::enterable::house_interior_detail())
+        let mut house_interact = walk_in
             .then(|| crate::house_interact::for_world(world.stucco_house_dynamic.clone()))
             .flatten();
         let mut kit_doors = walk_in.then(|| {
@@ -3938,7 +3938,13 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
                         ..Camera::new(Vec3::new(eye.x as f32, eye.y as f32, eye.z as f32), cyaw, cpitch, aspect)
                     }
                 } else if fixed_view { first.clone() } else { to_camera(&view, aspect, args.far) };
-                let cam = if cockpit { Camera { near: 0.035, ..cam } } else { cam };
+                let cam = if cockpit {
+                    Camera { near: 0.035, ..cam }
+                } else if walk_in && kit_doors.as_ref().is_some_and(|d| d.close_quarters(pos)) {
+                    Camera { near: eo_render::camera::INDOOR_NEAR_M, ..cam }
+                } else {
+                    cam
+                };
                 if walk_in && inside_at.is_some() && kit_doors.as_ref().is_some_and(|d| d.room_at(pos)) {
                     in_room_frames += 1;
                 }
@@ -3953,10 +3959,14 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
                 }
                 models.set_camera(cam.eye);
                 crate::house_items::before_pump(models.items.as_mut(), house_interact.as_ref(), pos, cam.forward(), true);
+                models.set_open_doors(house_interact.as_ref(), kit_doors.as_ref());
                 models.pump(ctx, renderer, &world, &cam)?;
                 crate::house_items::after_pump(models.items.as_mut(), house_interact.as_mut());
                 if let Some(hi) = house_interact.as_mut() {
                     hi.step(dt, &mut player, false, kit_doors.as_ref(), &mut cw);
+                    if let Some(doors) = &mut kit_doors {
+                        doors.set_exit_moves(hi.exit_moves());
+                    }
                     visual.house_action = hi.player_action_pose();
                     hi.upload(renderer, &ctx.queue, models.stucco_house_light_base, models.shop_lights_generation);
                 }
@@ -4695,7 +4705,7 @@ mod window {
         }
         let event_loop = event_loop.build()?;
         let swim_feed = swim_water::SwimWaterFeed::new(opts.swim, &world);
-        let house_interact = (eo_render::kit::enterable_houses() && eo_render::enterable::house_interior_detail())
+        let house_interact = eo_render::kit::enterable_houses()
             .then(|| crate::house_interact::for_world(world.stucco_house_dynamic.clone()))
             .flatten();
         let kit_doors = eo_render::kit::enterable_houses().then(|| {
@@ -6023,8 +6033,9 @@ mod window {
                 || self.player.in_lift_cab(&self.cw)
                 || self.cw.is_underground(pos.x, pos.z, pos.y)
                 || self.world.supermarket.as_ref().is_some_and(|sm| sm.contains_feet(pos))
+                || self.kit_doors.as_ref().is_some_and(|d| d.close_quarters(pos))
             {
-                cam.near = 0.075;
+                cam.near = eo_render::camera::INDOOR_NEAR_M;
             }
             if let (Some(ph), true) = (self.photo.as_mut(), photo_on) {
                 let mouse = [std::mem::take(&mut self.raw.mouse_dx), std::mem::take(&mut self.raw.mouse_dy)];
@@ -6168,6 +6179,7 @@ mod window {
             let feet = self.player.position(&self.cw);
             let on_foot = self.player.mode == Mode::OnFoot;
             crate::house_items::before_pump(g.models.items.as_mut(), self.house_interact.as_ref(), feet, cam.forward(), on_foot);
+            g.models.set_open_doors(self.house_interact.as_ref(), self.kit_doors.as_ref());
             if let Err(e) = g.models.pump(&g.ctx, &g.renderer, &self.world, &cam) {
                 eprintln!("model streaming: {e:#}");
             }

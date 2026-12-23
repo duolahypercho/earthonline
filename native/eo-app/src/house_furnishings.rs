@@ -359,7 +359,8 @@ pub fn hero_uv4k_specs(
         let mats = &asset.mesh.materials;
         for (idx, (mat, &mat_id)) in mats.iter().zip(&asset.materials).enumerate() {
             let Some(gpu) = materials.gpu.get(mat_id as usize) else { continue };
-            if gpu.flags & F_UV0_MAPS == 0 {
+            // (a part file may leave the pictures to the file it shares the material with)
+            if gpu.flags & F_UV0_MAPS == 0 || (mat.albedo.is_none() && mat.normal.is_none() && mat.orm.is_none()) {
                 continue;
             }
             let material_key = materials

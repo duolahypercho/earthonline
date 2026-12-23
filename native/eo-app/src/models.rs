@@ -695,10 +695,11 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     }
     let mut near_o = VD_KIT_NEAR.2 * near_mul;
     if eo_render::fittings::set().is_some() {
-        // (`--front-fittings`) the items in the near packs: room for their triangles and objects
-        near_v += 3_000_000;
-        near_i += 6_000_000;
-        near_o *= 8;
+        // (`--front-fittings`) the items in the near packs, up to 23 k vertices, 63 k indices and
+        // 25 objects a front (their models' own counts): room for some 260 fronts
+        near_v += 6_000_000;
+        near_i += 16_000_000;
+        near_o *= 10;
     }
     let kit_near = (sized && kit_default).then_some((near_v, near_i, near_o));
     let (kit_v, kit_i, kit_o) = match kit_near {
@@ -2210,6 +2211,13 @@ impl ModelRuntime {
     pub(crate) fn report_city_coverage(&self, world: &World, renderer: &Renderer, eye: Vec3, frame_id: u64) {
         if let Some(coverage) = &self.bases.coverage {
             coverage.frame(world, renderer, eye, frame_id);
+        }
+    }
+
+    /// The doors that stand open, which let daylight into their houses.
+    pub fn set_open_doors(&mut self, hi: Option<&crate::house_interact::HouseInteraction>, doors: Option<&crate::kit_doors::KitDoors>) {
+        if let Some(v) = &mut self.bases.house_volumes {
+            v.set_open(hi.map_or_else(Vec::new, |h| h.open_exits()), doors.map_or_else(Vec::new, |d| d.open_fronts()));
         }
     }
 
