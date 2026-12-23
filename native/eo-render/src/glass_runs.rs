@@ -1,0 +1,416 @@
+//! `--glass-by-material`: plain window glass runs a shader made for it.
+//!
+//! The city's see-through pass has one shader for all its panes, with everything any of them
+//! can have: glowing rails, signs, textured sheets, a kit's palette. Each fragment pays for all
+//! of it in memory traffic. Nearly every pane is plain glass (1,825 of San Francisco's 1,833),
+//! and a shader that knows this does the same sums in about half the time.
+//!
+//! Panes blend, so they cannot be sorted by shader. The cull's list has them in the order its
+//! threads came in. Here every pane has a place of its own instead, in the order of the object
+//! table (one of the orders the list could have had):
+//!
+//! 1. The CPU keeps the records of the objects that can be see-through and numbers the panes.
+//! 2. After the late cull a small kernel (`glass_runs.wgsl`) moves each command of the list to
+//!    its pane's place. The other places stay empty and draw nothing.
+//! 3. The pass goes through the places in order. Neighbours of one shader are one draw call.
+//!
+//! What the CPU cannot be sure of keeps the general shader: a record written in the last frames
+//! or by a staged copy, and a kit's panes, whose material hangs on the vertex. The list is
+//! drawn as before until the plain shader is built, and wherever its pipeline is not the one
+//! the game started with.
+use crate::authored::{F_BLEND, F_GLASS, F_THIN_GLASS, F_UV0_MAPS, F_VERTEX_COLOUR};
+use crate::draw_ranges::VOLATILE_FRAMES;
+use crate::live_game::CityRecipe;
+use crate::scene::{BLEND_BIT, ObjectKind};
+use crate::{DRAW_ARGS_BYTES, GpuMaterial, GpuObject, look, pipeline_threads};
+use std::collections::BTreeMap;
+use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use wgpu::{BufferUsages as Usage, RenderPipeline};
+
+#[cfg(test)]
+mod gpu_tests;
+#[cfg(test)]
+mod tests;
+
+pub const SWITCHES: [&str; 2] = ["--glass-by-material", "--no-glass-by-material"];
+
+pub fn accepts(arg: &str) -> bool {
+    SWITCHES.contains(&arg)
+}
+
+fn requested<S: AsRef<str>>(args: impl Iterator<Item = S>) -> bool {
+    args.filter(|a| accepts(a.as_ref())).last().is_some_and(|a| a.as_ref() == SWITCHES[0])
+}
+
+/// Whether the command line asks for it (off).
+pub fn on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    #[cfg(test)]
+    if let Some(asked) = ASKED.get() {
+        return asked;
+    }
+    *ON.get_or_init(|| requested(std::env::args()))
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static ASKED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// The kinds of object plain glass comes in.
+const KINDS: [ObjectKind; 3] = [ObjectKind::Model, ObjectKind::Landmark, ObjectKind::LandmarkNoShadow];
+/// What a plain pane's material says for sure, and what it may say or not.
+const HAS: u32 = F_BLEND | F_GLASS;
+const MAY: u32 = F_VERTEX_COLOUR | F_THIN_GLASS | F_UV0_MAPS;
+
+/// Whether the plain shader knows all of `m`: the fields it does not read have these values.
+fn plain(m: &GpuMaterial) -> bool {
+    m.flags & !MAY == HAS && m.emissive[..3] == [0.0; 3] && m.rough_flatten == 0.0
+}
+
+/// The see-through pass's shader `src` for plain panes alone. The vertex stage stays, so every
+/// position does.
+fn source(src: &str) -> String {
+    let [first, others @ ..] = KINDS.map(|k| k as u32 | BLEND_BIT);
+    let others: String = others.map(|k| format!("    if (o.kind == {k}u) {{ kind = {k}u; }}\n")).concat();
+    format!(
+        "{}\n// (`--glass-by-material`; glass_runs.rs) what every plain pane shares\n\
+         fn bin_object(i: u32) -> Object {{\n    var o = objects[i];\n    var kind = {first}u;\n{others}    o.kind = kind;\n    return o;\n}}\n\
+         fn bin_material(i: u32) -> Material {{\n    let m = materials[i];\n    \
+         return Material(m.base, vec4<f32>(0.0, 0.0, 0.0, m.emissive.w), m.params, m.layer, (m.flags & {MAY}u) | {HAS}u, 0.0, m.thin_absorption);\n}}\n",
+        crate::city_bins::signature::fragment_reads(src),
+    )
+}
+
+/// The see-through objects as the GPU's table has them.
+struct Panes {
+    /// The table's first object that can be see-through; `objects` starts there.
+    first: usize,
+    objects: Vec<GpuObject>,
+    /// By material record: whether its glass is plain.
+    plain: Vec<bool>,
+    /// The objects with a place, and the last frame in which the GPU may not have their record yet.
+    places: BTreeMap<u32, u32>,
+    /// `places` has other objects than the GPU knows.
+    moved: bool,
+    frame: u32,
+}
+
+/// Places drawn by one shader, in one call: whether it is the plain one.
+type Run = (bool, Range<u32>);
+
+/// Two runs of one shader are drawn as one across this many empty places at most.
+const BRIDGE: u32 = 8;
+
+fn is_pane(o: &GpuObject) -> bool {
+    o.kind & BLEND_BIT != 0 && o.index_count > 0
+}
+
+impl Panes {
+    fn new(objects: &[GpuObject], materials: &[GpuMaterial], first: usize) -> Self {
+        let objects = objects[first.min(objects.len())..].to_vec();
+        let places = objects.iter().enumerate().filter(|(_, o)| is_pane(o)).map(|(i, _)| ((first + i) as u32, 0)).collect();
+        Self { first, objects, plain: materials.iter().map(plain).collect(), places, moved: true, frame: 1 }
+    }
+
+    /// The objects a write of `bytes` at `offset` of the table touches, by their place in `objects`.
+    fn touched(&self, offset: u64, bytes: usize) -> Range<usize> {
+        let size = size_of::<GpuObject>();
+        let (start, end) = (offset as usize / size, (offset as usize + bytes).div_ceil(size));
+        let last = self.first + self.objects.len();
+        start.clamp(self.first, last) - self.first..end.clamp(self.first, last) - self.first
+    }
+
+    /// The table was written at `offset`, with all writes before the coming frame's draws.
+    fn write(&mut self, offset: u64, data: &[u8]) {
+        let base = self.first * size_of::<GpuObject>();
+        let touched = self.touched(offset, data.len());
+        if data.is_empty() || touched.is_empty() {
+            return;
+        }
+        let table: &mut [u8] = bytemuck::cast_slice_mut(&mut self.objects);
+        let from = (offset as usize).max(base);
+        let to = (offset as usize + data.len()).min(base + table.len());
+        table[from - base..to - base].copy_from_slice(&data[from - offset as usize..to - offset as usize]);
+        self.keep(touched, self.frame + VOLATILE_FRAMES);
+    }
+
+    /// A staged copy may write there: now, frames later or never, whatever is written meanwhile.
+    fn stage(&mut self, offset: u64, bytes: usize) {
+        if bytes > 0 {
+            let touched = self.touched(offset, bytes);
+            self.keep(touched, u32::MAX);
+        }
+    }
+
+    /// The touched panes, new and gone, are drawn by the general shader up to frame `until`.
+    fn keep(&mut self, touched: Range<usize>, until: u32) {
+        for i in touched {
+            let object = (self.first + i) as u32;
+            match self.places.get_mut(&object) {
+                Some(kept) => *kept = until.max(*kept),
+                None if until == u32::MAX || is_pane(&self.objects[i]) => {
+                    self.places.insert(object, until);
+                    self.moved = true;
+                }
+                None => {}
+            }
+        }
+    }
+
+    /// The coming frame's draws for a camera with these frustum planes.
+    fn runs(&mut self, planes: &[[f32; 4]]) -> Vec<Run> {
+        self.frame += 1;
+        let (frame, first, objects) = (self.frame, self.first, &self.objects);
+        let before = self.places.len();
+        self.places.retain(|&object, until| *until >= frame || is_pane(&objects[object as usize - first]));
+        self.moved |= self.places.len() != before;
+        let mut runs: Vec<Run> = vec![];
+        for (place, (&object, &until)) in (0..).zip(&self.places) {
+            let o = &objects[object as usize - first];
+            let sure = until < frame;
+            if sure && !crate::draw_ranges::meets(o, planes) {
+                continue;
+            }
+            let plain = sure && KINDS.iter().any(|&k| o.kind == k as u32 | BLEND_BIT) && self.plain.get(o.material as usize).is_some_and(|p| *p);
+            match runs.last_mut() {
+                Some((p, run)) if *p == plain && place - run.end <= BRIDGE => run.end = place + 1,
+                _ => runs.push((plain, place..place + 1)),
+            }
+        }
+        runs
+    }
+
+    /// For each object from `first` on its place, or `u32::MAX`.
+    fn table(&self) -> Vec<u32> {
+        let mut table = vec![u32::MAX; self.objects.len()];
+        for (place, &object) in (0..).zip(self.places.keys()) {
+            table[object as usize - self.first] = place;
+        }
+        table
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Params {
+    first: u32,
+    places: u32,
+    /// The list's first command in the draw buffer.
+    list: u32,
+    pad: u32,
+}
+
+/// What the renderer hands over.
+pub(crate) struct Init<'a> {
+    pub recipe: Arc<CityRecipe>,
+    pub features: look::ShaderFeatures,
+    /// The traced glass's layout, whether its shader goes without the park's bindings, and its pipeline.
+    pub layout: &'a wgpu::PipelineLayout,
+    pub strip: bool,
+    pub general: &'a RenderPipeline,
+    pub materials: &'a [GpuMaterial],
+    pub objects: &'a [GpuObject],
+    pub blend_first: u32,
+    pub draw_buf: &'a wgpu::Buffer,
+    pub counter_buf: &'a wgpu::Buffer,
+}
+
+enum Shader {
+    Building(mpsc::Receiver<anyhow::Result<RenderPipeline>>),
+    Built(RenderPipeline),
+    Failed,
+}
+
+/// One frame's see-through city.
+pub(crate) struct Frame {
+    plain: RenderPipeline,
+    places: u32,
+    runs: Vec<Run>,
+}
+
+impl Frame {
+    /// The commands it draws, empty ones too.
+    pub(crate) fn issued(&self) -> u32 {
+        self.runs.iter().map(|(_, run)| run.len() as u32).sum()
+    }
+}
+
+pub(crate) struct GlassRuns {
+    panes: Mutex<Panes>,
+    general: RenderPipeline,
+    plain: Mutex<Shader>,
+    params: wgpu::Buffer,
+    list: u32,
+    table: wgpu::Buffer,
+    /// How many commands of the list had no place, then a command for each place.
+    commands: wgpu::Buffer,
+    kernels: [wgpu::ComputePipeline; 2],
+    group: wgpu::BindGroup,
+    frames: AtomicU64,
+    /// The last frame's panes in view, those of them with the plain shader, and draw calls.
+    last: [AtomicU64; 3],
+}
+
+impl GlassRuns {
+    pub(crate) fn new(d: &wgpu::Device, init: &Init<'_>) -> Option<Self> {
+        let panes = Panes::new(init.objects, init.materials, init.blend_first as usize);
+        if panes.objects.is_empty() {
+            return None;
+        }
+        let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer { ty, has_dynamic_offset: false, min_binding_size: None },
+            count: None,
+        };
+        let storage = |read_only| wgpu::BufferBindingType::Storage { read_only };
+        let entries = [entry(0, wgpu::BufferBindingType::Uniform), entry(1, storage(true)), entry(2, storage(true)), entry(3, storage(true)), entry(4, storage(false))];
+        let group_layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("glass-runs"), entries: &entries });
+        let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("glass-runs"), bind_group_layouts: &[Some(&group_layout)], immediate_size: 0 });
+        let module = pipeline_threads::module(d, Some("glass_runs.wgsl"), crate::wgsl!("glass_runs.wgsl"));
+        let kernels = ["clear", "place"].map(|entry| {
+            d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(&format!("glass-runs-{entry}")),
+                layout: Some(&layout),
+                module: &module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        });
+        let buffer = |label, size, usage| d.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false });
+        let objects = panes.objects.len() as u64;
+        let params = buffer("glass-runs-params", size_of::<Params>() as u64, Usage::UNIFORM | Usage::COPY_DST);
+        let table = buffer("glass-runs-table", 4 * objects, Usage::STORAGE | Usage::COPY_DST);
+        let commands = buffer("glass-runs-commands", (objects + 1) * DRAW_ARGS_BYTES, Usage::STORAGE | Usage::INDIRECT | Usage::COPY_SRC);
+        let bound = [&params, init.draw_buf, init.counter_buf, &table, &commands];
+        let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("glass-runs"),
+            layout: &group_layout,
+            entries: &std::array::from_fn::<_, 5, _>(|i| wgpu::BindGroupEntry { binding: i as u32, resource: bound[i].as_entire_binding() }),
+        });
+        // Built on a thread of its own: the list is drawn as before meanwhile.
+        let (sender, built) = mpsc::channel();
+        let src = source(&CityRecipe::blend_rt_source(init.features, init.strip));
+        let (device, recipe, pipeline_layout) = (d.clone(), init.recipe.clone(), init.layout.clone());
+        let run = move || {
+            let build = || {
+                let label = crate::early_tests::label("draw-blend-rt-plain", crate::early_tests::glass_switch());
+                let module = pipeline_threads::module(&device, Some(&label), &src);
+                Ok(recipe.pipeline(&device, &pipeline_layout, &module, "draw-blend-rt-plain", true, false))
+            };
+            let _ = sender.send(pipeline_threads::detach(|| pipeline_threads::checked(&device, build)).0); // (the renderer may be gone)
+        };
+        std::thread::Builder::new().name("glass-runs".into()).spawn(run).expect("a thread for a shader");
+        Some(Self {
+            panes: Mutex::new(panes),
+            general: init.general.clone(),
+            plain: Mutex::new(Shader::Building(built)),
+            params,
+            list: init.objects.len() as u32,
+            table,
+            commands,
+            kernels,
+            group,
+            frames: AtomicU64::new(0),
+            last: Default::default(),
+        })
+    }
+
+    /// See [`Panes::write`].
+    pub(crate) fn write(&self, offset: u64, data: &[u8]) {
+        self.panes.lock().unwrap().write(offset, data);
+    }
+
+    /// See [`Panes::stage`].
+    pub(crate) fn stage(&self, offset: u64, bytes: usize) {
+        self.panes.lock().unwrap().stage(offset, bytes);
+    }
+
+    fn plain(&self) -> Option<RenderPipeline> {
+        let mut plain = self.plain.lock().unwrap();
+        if let Shader::Building(built) = &*plain {
+            match built.try_recv() {
+                Ok(Ok(pipeline)) => *plain = Shader::Built(pipeline),
+                Err(mpsc::TryRecvError::Empty) => {}
+                failed => {
+                    eprintln!("glass by material: the plain panes' shader did not build, they keep the general one: {failed:?}");
+                    *plain = Shader::Failed;
+                }
+            }
+        }
+        if let Shader::Built(p) = &*plain { Some(p.clone()) } else { None }
+    }
+
+    /// The frame about to be recorded, for a camera with these planes: nothing while the list has
+    /// to be drawn. `general`: the pipeline the list would be drawn with.
+    pub(crate) fn begin(&self, queue: &wgpu::Queue, general: Option<&RenderPipeline>, planes: &[[f32; 4]]) -> Option<Frame> {
+        if general != Some(&self.general) {
+            return None;
+        }
+        let plain = self.plain()?;
+        let mut panes = self.panes.lock().unwrap();
+        let runs = panes.runs(planes);
+        let places = panes.places.len() as u32;
+        if std::mem::take(&mut panes.moved) {
+            queue.write_buffer(&self.table, 0, bytemuck::cast_slice(&panes.table()));
+            queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&Params { first: panes.first as u32, places, list: self.list, pad: 0 }));
+        }
+        drop(panes);
+        let frame = Frame { plain, places, runs };
+        let own: u32 = frame.runs.iter().filter(|(plain, _)| *plain).map(|(_, run)| run.len() as u32).sum();
+        for (last, now) in self.last.iter().zip([frame.issued(), own, frame.runs.len() as u32]) {
+            last.store(u64::from(now), Ordering::Relaxed);
+        }
+        self.frames.fetch_add(1, Ordering::Relaxed);
+        Some(frame)
+    }
+
+    /// Moves the list's commands to their places, after the last cull that adds to it.
+    pub(crate) fn place(&self, pass: &mut wgpu::ComputePass<'_>, frame: &Frame) {
+        pass.set_bind_group(0, &self.group, &[]);
+        for kernel in &self.kernels {
+            pass.set_pipeline(kernel);
+            pass.dispatch_workgroups((frame.places + 1).div_ceil(64), 1, 1);
+        }
+    }
+
+    /// Draws the panes, with the see-through pass's groups and buffers bound. `general`: the
+    /// pipeline the list would be drawn with.
+    pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass<'_>, general: &RenderPipeline, frame: &Frame) {
+        let mut set = None;
+        for (plain, run) in &frame.runs {
+            if set.replace(*plain) != Some(*plain) {
+                pass.set_pipeline(if *plain { &frame.plain } else { general });
+            }
+            pass.multi_draw_indexed_indirect(&self.commands, u64::from(run.start + 1) * DRAW_ARGS_BYTES, run.len() as u32);
+        }
+    }
+
+    fn status(&self) -> serde_json::Value {
+        let shader = match &*self.plain.lock().unwrap() {
+            Shader::Building(_) => "building",
+            Shader::Built(_) => "built",
+            Shader::Failed => "failed",
+        };
+        let [drawn, plain, runs] = self.last.each_ref().map(|n| n.load(Ordering::Relaxed));
+        serde_json::json!({
+            "frames": self.frames.load(Ordering::Relaxed),
+            "shader": shader,
+            "panes": self.panes.lock().unwrap().places.len(),
+            "drawn": drawn,
+            "with_the_plain_shader": plain,
+            "calls": runs,
+        })
+    }
+}
+
+impl crate::Renderer {
+    /// (`--glass-by-material`) what the see-through pass's own shaders did last; `null` without them
+    pub fn glass_runs_status(&self) -> serde_json::Value {
+        self.glass_runs.as_ref().map_or(serde_json::Value::Null, GlassRuns::status)
+    }
+}

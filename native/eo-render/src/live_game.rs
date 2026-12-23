@@ -101,13 +101,18 @@ impl CityRecipe {
         Self { requests: self.requests.map(|_| false), solid: None, ..self.clone() }
     }
 
+    /// (`--glass-rt`) The traced glass's shader; `strip`: without the park's bindings.
+    pub(crate) fn blend_rt_source(features: look::ShaderFeatures, strip: bool) -> String {
+        let raw = look::with_shader_features(features, || look::city_shader_source_blend_rt(&crate::rt_scene::city_blend_trace_wgsl(2)));
+        if strip { crate::strip_park_bindings_for_blend_rt(raw) } else { raw }
+    }
+
     /// The glass's pipelines, (`--glass-rt`) the traced one first over `rt` (its layout, and
     /// whether the park's bindings are stripped from its source), then the plain blend.
     pub(crate) fn blend(&self, d: &wgpu::Device, features: look::ShaderFeatures, rt: Option<(&PipelineLayout, bool)>) -> (Option<RenderPipeline>, RenderPipeline) {
         let rt = rt.map(|(layout, strip)| {
             let t0 = std::time::Instant::now();
-            let raw = look::with_shader_features(features, || look::city_shader_source_blend_rt(&crate::rt_scene::city_blend_trace_wgsl(2)));
-            let src = if strip { crate::strip_park_bindings_for_blend_rt(raw) } else { raw };
+            let src = Self::blend_rt_source(features, strip);
             // (`--glass-early-tests`) the marked module: a hidden pane does not run
             let pipe = self.glass_pairs.build(|marked| {
                 let module = crate::pipeline_threads::module(&d, Some(&crate::early_tests::label("draw-blend-rt", marked)), &src);

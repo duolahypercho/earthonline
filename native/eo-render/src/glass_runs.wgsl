@@ -1,0 +1,57 @@
+// (`--glass-by-material`; glass_runs.rs) The cull's list of see-through objects, each command
+// moved to its object's place, so the draw can go through them in the object table's order.
+
+struct Params {
+    // the first object that can be see-through
+    first: u32,
+    places: u32,
+    // the list's first command
+    list: u32,
+    pad: u32,
+};
+
+@group(0) @binding(0) var<uniform> params: Params;
+@group(0) @binding(1) var<storage, read> draws: array<u32>;
+// (word 1: the list's length)
+@group(0) @binding(2) var<storage, read> counters: array<u32>;
+// by object from `first` on: its place, 0xffffffff without one
+@group(0) @binding(3) var<storage, read> places: array<u32>;
+// command 0 counts what had no place; command p + 1 is place p's
+@group(0) @binding(4) var<storage, read_write> commands: array<atomic<u32>>;
+
+const WORDS: u32 = 5u;
+
+@compute @workgroup_size(64)
+fn clear(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if (gid.x > params.places) {
+        return;
+    }
+    for (var w = 0u; w < WORDS; w = w + 1u) {
+        atomicStore(&commands[gid.x * WORDS + w], 0u);
+    }
+}
+
+@compute @workgroup_size(64)
+fn place(@builtin(global_invocation_id) gid: vec3<u32>) {
+    // (every object in the list has a place, so it is no longer than there are places)
+    if (gid.x >= counters[1]) {
+        return;
+    }
+    let command = (params.list + gid.x) * WORDS;
+    // a command: index count, instances, first index, base vertex, object
+    let object = draws[command + 4u];
+    let at = object - params.first;
+    var to = 0xffffffffu;
+    if (object >= params.first && at < arrayLength(&places)) {
+        to = places[at];
+    }
+    if (to >= params.places) {
+        if (draws[command] > 0u) {
+            atomicAdd(&commands[0], 1u);
+        }
+        return;
+    }
+    for (var w = 0u; w < WORDS; w = w + 1u) {
+        atomicStore(&commands[(to + 1u) * WORDS + w], draws[command + w]);
+    }
+}

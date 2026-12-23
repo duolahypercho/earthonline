@@ -93,6 +93,7 @@ fn people_receiver_generated_and_plain_permutations_validate() {
                 assert!(receiver.contains("fn fs_rtg(") && receiver.contains("fn ag_receiver_keep("));
                 assert_eq!(receiver.contains("var<private> ag_trace_diffuse: bool"), restir_di);
                 crate::cache_visibility_test::validate(&receiver);
+                agents::depth_first::check(&receiver);
             }
         }
     }

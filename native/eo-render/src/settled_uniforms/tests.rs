@@ -7,6 +7,11 @@ use std::time::{Duration, Instant};
 use wgpu::util::DeviceExt;
 use wgpu_hal::metal as hal;
 
+/// The vendored crate runs no tests here: those of its file of word lists run with these.
+#[path = "../../../vendor/wgpu-hal/src/metal/settled/memory.rs"]
+mod memory;
+type Slot = (u32, u32);
+
 static ALONE: Mutex<()> = Mutex::new(());
 
 /// The switch on, with waits short enough for a test. Pipelines and buffers made while this
@@ -30,6 +35,7 @@ impl Drop for On {
         hal::set_settled_uniforms(0);
         hal::use_settled_uniforms(true);
         hal::settle_uniforms_after(1500, 0, 24);
+        hal::remember_settled_uniforms(None, 0);
     }
 }
 
@@ -346,6 +352,55 @@ fn values_that_seldom_change_are_built_in_later() {
     assert_eq!((last.changes, last.uses_settled), (after.changes, after.uses_settled + 1), "it was built in");
     hal::use_settled_uniforms(false);
     assert_eq!(bits(&job.run(&bind)), bits(&moved));
+    drop(on);
+}
+
+/// What a pipeline of an earlier run had built in goes into the one of the next at once, without
+/// the waiting times, and is only used while the buffer holds it.
+#[test]
+fn words_of_an_earlier_run_are_built_in_at_once() {
+    let Some(ctx) = context() else { return };
+    let on = On::new();
+    let file = std::env::temp_dir().join(format!("eo-settled-{}.txt", std::process::id()));
+    let _ = std::fs::remove_file(&file);
+    hal::remember_settled_uniforms(Some(file.clone()), 3);
+    let job = Compute::new(&ctx, READS, &[]);
+    let bind = job.bind(&job.uniform(&contents()));
+    let general = job.run(&bind);
+    for _ in 0..4 {
+        assert_eq!(bits(&job.settle(&bind)), bits(&general));
+    }
+    let start = Instant::now();
+    while !file.exists() {
+        assert!(start.elapsed() < Duration::from_secs(20), "no file");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    // the next run, in which nothing settles by itself in time
+    hal::remember_settled_uniforms(Some(file.clone()), 3);
+    hal::settle_uniforms_after(600_000, 0, 2);
+    let mut words = contents();
+    words[MODE] = 4;
+    let job = Compute::new(&ctx, READS, &[]);
+    let uniform = job.uniform(&words);
+    let bind = job.bind(&uniform);
+    let before = hal::settled_uniforms();
+    for _ in 0..40 {
+        assert_eq!(job.run(&bind)[28], 2.0);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let after = hal::settled_uniforms();
+    assert_eq!((after.variants, after.uses_settled), (before.variants, before.uses_settled), "other words: nothing is built");
+    words[MODE] = 3;
+    ctx.queue.write_buffer(&uniform, 0, bytemuck::cast_slice(&words));
+    assert_eq!(bits(&job.settle(&bind)), bits(&general));
+    let last = hal::settled_uniforms();
+    assert_eq!((last.variants, last.remembered), (before.variants + 1, before.remembered + 1));
+    words[MODE] = 4;
+    ctx.queue.write_buffer(&uniform, 0, bytemuck::cast_slice(&words));
+    assert_eq!(job.run(&bind)[28], 2.0);
+    assert_eq!(hal::settled_uniforms().uses_settled, last.uses_settled);
+    std::fs::remove_file(&file).unwrap();
     drop(on);
 }
 

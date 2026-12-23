@@ -44,6 +44,8 @@ mod settled;
 mod indirect_check;
 // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): a library that watches Metal, on request.
 mod observer;
+// Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): bodies' ray structures built side by side.
+mod parallel_builds;
 mod structure_order;
 mod stuck;
 mod surface;
@@ -427,6 +429,8 @@ struct AdapterShared {
     kept: pipeline_reuse::Kept,
     /// Earth Online change: see `structure_order.rs`.
     structure_order: structure_order::Order,
+    /// Earth Online change: see `parallel_builds.rs`.
+    scratch_ring: parallel_builds::Ring,
 }
 
 #[cfg(send_sync)]
@@ -451,6 +455,7 @@ impl AdapterShared {
             presentation_timer: time::PresentationTimer::new(),
             kept: Default::default(),
             structure_order: Default::default(),
+            scratch_ring: Default::default(),
         }
     }
 
@@ -1282,9 +1287,10 @@ fn loop_guards_kept(mut checks: wgt::ShaderRuntimeChecks) -> wgt::ShaderRuntimeC
 }
 pub use pipeline_reuse::{pipeline_reuse, pipeline_reuse_kept, set_pipeline_reuse};
 pub use settled::{
-    set_settled_uniforms, settle_uniforms_after, settled_uniforms, use_settled_uniforms,
-    SettledUniforms,
+    remember_settled_uniforms, set_settled_uniforms, settle_uniforms_after, settle_uniforms_first,
+    settled_uniforms, use_settled_uniforms, SettledUniforms,
 };
+pub use parallel_builds::build_side_by_side;
 pub use structure_order::{order_acceleration_structures, trace_in_turn};
 pub use indirect_check::{indirect_check_counts, set_indirect_check, IndirectCounts};
 pub use pipeline_threads::{
@@ -1548,6 +1554,8 @@ struct CommandState {
     blit: Option<Retained<ProtocolObject<dyn MTLBlitCommandEncoder>>>,
     acceleration_structure_builder:
         Option<Retained<ProtocolObject<dyn MTLAccelerationStructureCommandEncoder>>>,
+    /// Earth Online change: this encoder holds builds that a build of instances must wait for.
+    builds_apart: bool,
     render: Option<Retained<ProtocolObject<dyn MTLRenderCommandEncoder>>>,
     compute: Option<Retained<ProtocolObject<dyn MTLComputeCommandEncoder>>>,
     raw_primitive_type: MTLPrimitiveType,

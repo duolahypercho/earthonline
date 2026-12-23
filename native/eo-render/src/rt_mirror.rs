@@ -99,14 +99,17 @@ fn parts() -> (&'static str, &'static str) {
 const ORIGIN: &str = "let o = world + bias_n * (";
 const QUERY: &str = "        let hit = rt_hit(o, l, 0.0, trace_reach);\n";
 
-/// rt_reflect.wgsl's opaque trace with the skip of the ray's own copy (`rr.prev_height.w` 1: on).
+/// Added to `rr.sky_flags.w`, whose readers ask only whether it is past a half (the glass pass).
+pub(super) const SKIP: f32 = 0.25;
+
+/// rt_reflect.wgsl's opaque trace with the skip of the ray's own copy (`SKIP` in `rr.sky_flags.w`).
 pub(super) fn guard(mut body: String) -> String {
     if !enabled() { return body; }
     assert_eq!(body.matches(ORIGIN).count(), 2, "the opaque trace's origins");
     assert_eq!(body.matches(QUERY).count(), 1, "the opaque trace's query");
     body = body.replace(ORIGIN, &ORIGIN.replacen("let", "var", 1));
     body = body.replace(QUERY, &format!(
-        "        if (rr.prev_height.w > 0.5 && rough < 0.3 && vd < 60.0 && gn.a > 0.5) {{ o += l * rm_own_shell(world, n, o, l); }}\n{QUERY}"
+        "        if (fract(rr.sky_flags.w) > 0.0 && rough < 0.3 && vd < 60.0 && gn.a > 0.5) {{ o += l * rm_own_shell(world, n, o, l); }}\n{QUERY}"
     ));
     body.push_str(parts().0);
     body

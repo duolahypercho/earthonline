@@ -7,15 +7,40 @@
 //! threads from the same shader, with the values that have held still written in, and takes it
 //! for a draw only while the bound buffers hold exactly those values. A setting that changes
 //! goes through the pipeline as it was made from the next frame on. Whole numbers go in after
-//! a second and a half, other values after 20 seconds if they seldom change. See
-//! `vendor/wgpu-hal/src/metal/settled.rs`.
+//! a second and a half, other values after 20 seconds if they seldom change.
+//!
+//! Each build takes Apple's compiler up to a minute and more, and there are some hundreds of
+//! them. So what the pipelines in use had built in is kept in the native cache ([`remember`]),
+//! and the next start builds those first, with code that the system's shader cache still has.
+//! See `vendor/wgpu-hal/src/metal/settled.rs`.
 
 /// The pair eo-app accepts. The last one given wins.
 pub const SWITCHES: [&str; 2] = ["--settled-uniforms", "--no-settled-uniforms"];
 
-/// Threads that build the second pipelines.
+/// Threads that build the second pipelines. (Apple's compiler ran out of memory with more than
+/// ten large shaders at once.)
 #[cfg(target_vendor = "apple")]
-const THREADS: u32 = 4;
+const THREADS: u32 = 8;
+
+/// Labels of the pipelines that take the most time, longest first: they get theirs first.
+#[cfg(target_vendor = "apple")]
+const FIRST: [&str; 11] = [
+    "city-bin-street",
+    "agent-car-receiver",
+    "agent-people-receiver",
+    "city-bin-general",
+    "city-bin",
+    "Lumen probe",
+    "rt-reflect",
+    "rt-gi",
+    "light-field",
+    "blend",
+    "prop",
+];
+
+/// Uses after which a pipeline is worth having again in the next run: some 10 to 30 seconds.
+#[cfg(target_vendor = "apple")]
+const WORTH: u32 = 600;
 
 static ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -26,6 +51,7 @@ pub fn accepts(arg: &str) -> bool {
     #[cfg(target_vendor = "apple")]
     {
         wgpu_hal::metal::settle_uniforms_after(1500, 20_000, 24);
+        wgpu_hal::metal::settle_uniforms_first(&FIRST);
         wgpu_hal::metal::set_settled_uniforms(if i == 0 { THREADS } else { 0 });
     }
     true
@@ -33,6 +59,19 @@ pub fn accepts(arg: &str) -> bool {
 
 fn on() -> bool {
     ON.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Keep what the pipelines in use had built in under `cache` (`None`: nowhere), and begin with
+/// what the last run kept there. The first call counts.
+pub fn remember(cache: Option<std::path::PathBuf>) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    #[cfg(target_vendor = "apple")]
+    if on() {
+        ONCE.call_once(|| {
+            let file = cache.map(|dir| dir.join("settled-uniforms.txt"));
+            wgpu_hal::metal::remember_settled_uniforms(file, WORTH);
+        });
+    }
 }
 
 /// Once a frame: the lab toggle `settled` (0: every draw takes the pipeline as it was made).
@@ -52,6 +91,7 @@ pub fn status() -> Option<Vec<(&'static str, u64)>> {
             ("buffers", s.buffers),
             ("pipelines", s.pipelines),
             ("variants", s.variants),
+            ("remembered", s.remembered),
             ("bare", s.bare),
             ("failed", s.failed),
             ("waiting", s.waiting),

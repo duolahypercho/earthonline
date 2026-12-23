@@ -59,6 +59,17 @@ pub(crate) fn kinds(objects: &[GpuObject]) -> Vec<u32> {
     kinds.into_iter().map(|(kind, _)| kind).collect()
 }
 
+/// `src` with its fragment stage reading its object and its material through `bin_object` and
+/// `bin_material`, which the caller adds.
+pub(crate) fn fragment_reads(src: &str) -> String {
+    let src = src
+        .replace("objects[in.object]", "bin_object(in.object)")
+        .replace("objects[object]", "bin_object(object)")
+        .replace("materials[in.material]", "bin_material(in.material)");
+    assert!(src.contains("= bin_material(in.material);"), "the city's fragment shader reads its material another way");
+    src
+}
+
 /// `src` (a bin's shader) for triangles of `known` alone. The object, the colour and
 /// the record's fractions are still read; the kind and the rest of the record are
 /// constants, so the compiler leaves out what they never reach.
@@ -67,12 +78,7 @@ pub(crate) fn source(src: &str, known: Known, materials: &[GpuMaterial]) -> Stri
     // Rust prints the shortest decimal that reads back as the same number.
     let number = |v: f32, read: &str| if built_in(v) { format!("{v:?}f") } else { format!("m.{read}") };
     let vec4 = |v: [f32; 4], of: &str| format!("vec4<f32>({})", [0, 1, 2, 3].map(|k| number(v[k], &format!("{of}.{}", ["x", "y", "z", "w"][k]))).join(", "));
-    let src = src
-        .replace("objects[in.object]", "bin_object(in.object)")
-        .replace("objects[object]", "bin_object(object)")
-        .replace("objects[inst]", "bin_object(inst)")
-        .replace("materials[in.material]", "bin_material(in.material)");
-    assert!(src.contains("= bin_material(in.material);"), "the city's fragment shader reads its material another way");
+    let src = fragment_reads(src).replace("objects[inst]", "bin_object(inst)");
     format!(
         "{src}\n// (`--city-bins`; city_bins/signature.rs) what every triangle of this bin shares\n\
          fn bin_object(i: u32) -> Object {{\n    var o = objects[i];\n    o.kind = {kind}u;\n    return o;\n}}\n\

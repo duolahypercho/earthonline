@@ -310,6 +310,22 @@ side by side and 4.8 ms one after the other (8 rays a thread: 32.3 against
   `order_structures` before each draw and dispatch (`command.rs`), `traces` in
   `PipelineStageInfo` (`device.rs`), one field of `AdapterShared`.
 
+## Ray structures of bodies built side by side
+
+Metal runs builds and refits of one encoder side by side only when they use
+different scratch buffers. wgpu-core gives all builds of a call parts of one
+buffer, so they run one after the other. After `build_side_by_side(ways)`
+(`--parallel-ray-builds`, the lab's `ray_builds`, off by default) builds that
+need at most 16 MB take the next of `ways` buffers instead.
+
+The shared buffer also kept the build of the top level behind the builds of the
+structures it points to, which Metal does not track. After such builds the top
+level is built in an encoder of its own, which the write from
+`structure_order.rs` puts behind them. Without that order nothing changes.
+
+- `src/metal/parallel_builds.rs`; `build_acceleration_structures` and one flag of
+  `CommandState` (`command.rs`), one field of `AdapterShared`.
+
 ## Pipelines with their settled uniform values built in
 
 `set_settled_uniforms(threads)`, called before buffers and pipelines are made,
@@ -330,10 +346,17 @@ encoder, not that one. A command buffer keeps what its pipelines rely on, so thi
 is seen at the submit: such a word is never built in again, a warning names it, and
 `SettledUniforms::late` counts the command buffer. It can happen once a word.
 
+`remember_settled_uniforms(file, uses)` keeps the word list of each such pipeline that
+was used `uses` times in a file, by label (four lists a label, the last used first). The
+next run has it built as soon as the bound buffers hold those words, before any other
+and without the waiting times; the code is that of the last run, so the system's shader
+cache has it. A list that never fits delays the usual way by 30 seconds and is never
+used. `settle_uniforms_first(labels)` names the pipelines that come first otherwise.
+
 eo-render's `settled_uniforms.rs` (`--settled-uniforms`, off by default) is the
 only user. Test: `cargo test --release -p eo-render --lib settled_uniforms`.
 
-- `src/metal/settled.rs`: all of it.
+- `src/metal/settled.rs`, `src/metal/settled/memory.rs`: all of it.
 - `src/metal/mod.rs`: `Buffer::settled` and `staging`, `BindGroup::uniforms`, the
   second field of `RenderPipeline` and `ComputePipeline`, `CommandState::settled`,
   `CommandBuffer::settled`, one call in `Queue::submit`.

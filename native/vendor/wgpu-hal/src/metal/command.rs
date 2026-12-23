@@ -17,6 +17,7 @@ use super::{
     adapter::{self, MAX_BUFFERS},
     conv,
     hazard_log::{self, Access},
+    parallel_builds,
     settled::Pick,
     TimestampQuerySupport,
 };
@@ -37,6 +38,7 @@ impl Default for super::CommandState {
         Self {
             blit: None,
             acceleration_structure_builder: None,
+            builds_apart: false,
             render: None,
             compute: None,
             raw_primitive_type: MTLPrimitiveType::Point,
@@ -376,6 +378,7 @@ impl super::CommandEncoder {
         if let Some(encoder) = self.state.acceleration_structure_builder.take() {
             encoder.endEncoding();
             self.state.hazards.close(); // Earth Online change.
+            self.state.builds_apart = false; // Earth Online change.
         }
     }
 
@@ -1421,7 +1424,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
             {
                 descriptor.setTileWidth(16);
                 descriptor.setTileHeight(16);
-                super::SMALL_TILE_PASSES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                super::SMALL_TILE_PASSES.fetch_add(1, atomic::Ordering::Relaxed);
             }
             let raw = self.raw_cmd_buf.as_ref().unwrap();
             let encoder = raw.renderCommandEncoderWithDescriptor(&descriptor).unwrap();
@@ -2192,9 +2195,40 @@ impl crate::CommandEncoder for super::CommandEncoder {
             >,
         >,
     {
+        // Earth Online change: small builds take scratch buffers in turn, so that Metal may run
+        // them side by side, and a build of instances waits for them (`parallel_builds.rs`).
+        let descriptors: SmallVec<[_; 32]> = descriptors.into_iter().collect();
+        let instances = descriptors
+            .iter()
+            .any(|d| matches!(d.entries, crate::AccelerationStructureEntries::Instances(_)));
+        if instances && self.state.builds_apart {
+            self.leave_acceleration_structure_builder();
+        }
+        let shared = Arc::clone(&self.shared);
+        let ways = parallel_builds::ways().filter(|_| {
+            !instances && descriptors.len() > 1 && shared.structure_order.keeps(&shared.device)
+        });
+        let ends: SmallVec<[u64; 32]> = descriptors
+            .iter()
+            .skip(1)
+            .map(|d| d.scratch_buffer_offset)
+            .chain(descriptors.last().map(|d| d.scratch_buffer.size))
+            .collect();
         let command_encoder = self.enter_acceleration_structure_builder();
-        for descriptor in descriptors {
-            self.state.hazards.build(&descriptor); // Earth Online change.
+        for (descriptor, end) in descriptors.into_iter().zip(ends) {
+            let own = ways.and_then(|ways| {
+                let size = end.checked_sub(descriptor.scratch_buffer_offset)?;
+                shared.scratch_ring.take(&shared.device, size, ways)
+            });
+            self.state.builds_apart |= own.is_some();
+            let (scratch, scratch_offset) = match &own {
+                Some(own) => (own, 0),
+                None => (
+                    &descriptor.scratch_buffer.raw,
+                    descriptor.scratch_buffer_offset as usize,
+                ),
+            };
+            self.state.hazards.build(&descriptor, scratch); // Earth Online change.
             let acceleration_structure_descriptor =
                 conv::map_acceleration_structure_descriptor(descriptor.entries, descriptor.flags);
             // Earth Online change: a build the caller marked is a refit in place.
@@ -2212,8 +2246,8 @@ impl crate::CommandEncoder for super::CommandEncoder {
                         &descriptor.destination_acceleration_structure.raw,
                         &acceleration_structure_descriptor,
                         None,
-                        Some(&descriptor.scratch_buffer.raw),
-                        descriptor.scratch_buffer_offset as usize,
+                        Some(scratch),
+                        scratch_offset,
                     );
                 },
                 crate::AccelerationStructureBuildMode::Build => {
@@ -2221,8 +2255,8 @@ impl crate::CommandEncoder for super::CommandEncoder {
                         .buildAccelerationStructure_descriptor_scratchBuffer_scratchBufferOffset(
                             &descriptor.destination_acceleration_structure.raw,
                             &acceleration_structure_descriptor,
-                            &descriptor.scratch_buffer.raw,
-                            descriptor.scratch_buffer_offset as usize,
+                            scratch,
+                            scratch_offset,
                         );
                 }
                 crate::AccelerationStructureBuildMode::Update => unsafe {
@@ -2230,8 +2264,8 @@ impl crate::CommandEncoder for super::CommandEncoder {
                         &descriptor.source_acceleration_structure.unwrap().raw,
                         &acceleration_structure_descriptor,
                         Some(&descriptor.destination_acceleration_structure.raw),
-                        Some(&descriptor.scratch_buffer.raw),
-                        descriptor.scratch_buffer_offset as usize,
+                        Some(scratch),
+                        scratch_offset,
                     );
                 },
             }

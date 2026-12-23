@@ -409,7 +409,7 @@ impl crate::Renderer {
             step(&rebuilt);
         }
         if had[4] {
-            let r = crate::rt_reflect::RtReflect::new_with_cache(&d, &q, scene, self.radiance_cache.as_ref());
+            let r = crate::rt_reflect::RtReflect::new_with_cache(&d, &q, scene, self.radiance_cache.as_ref(), self.rt_gi.as_ref().and_then(|gi| gi.hit_cells()));
             if f.glass_rt {
                 r.set_glass_rt(true);
             }
@@ -463,6 +463,7 @@ pub const NOT_REBUILT: &[(&str, &[&str])] = &[
     ("light_field.wgsl", &["the light field"]),
     ("light_field/support.wgsl", &["the compiled light field support recorder"]),
     ("light_field/posed.wgsl", &["the compiled light field receiver test"]),
+    ("light_field/history.wgsl", &["the light field's kept link answers (`--light-field-link-history`)"]),
     ("virtual_shadow.wgsl", &["the virtual shadow page cache"]),
     ("virtual_shadow_cull.wgsl", &["virtual shadow caster culling"]),
     ("rt_skin.wgsl", &["the scene's skinned acceleration structures"]),
@@ -537,6 +538,9 @@ pub const NOT_REBUILT: &[(&str, &[&str])] = &[
     ("cluster_draw/brick/raster.wgsl", &["Nanite brick traversal and surface resolve"]),
     ("cluster_draw/brick/trace.wgsl", &["posed fig ray geometry and surface inputs"]),
     ("cluster_draw.wgsl", &["the city and regional cluster draws"]),
+    ("city_bins.wgsl", &["the city drawn by material (`--city-bins`)"]),
+    ("city_bins/draw.wgsl", &["the city drawn by material (`--city-bins`)"]),
+    ("glass_runs.wgsl", &["the glass drawn by material (`--glass-by-material`)"]),
     ("cluster_draw/regional.wgsl", &["the regional cluster draw"]),
     ("cluster_draw/regional_runs.wgsl", &["the regional indexed draw spans"]),
     ("dof.wgsl", &["depth of field"]),
@@ -643,6 +647,7 @@ pub const REBUILT_ELSEWHERE: &[&str] = &[
     "rt_scene/waves.wgsl",
     "lumen/fallback_list.wgsl",
     "lumen/fallback_waves.wgsl",
+    "lumen/hit_cache.wgsl",
     "lumen/wave_rays.wgsl",
     "lumen/probe_waves.wgsl",
     "lumen/integrate.wgsl",
@@ -661,6 +666,8 @@ pub const REBUILT_ELSEWHERE: &[&str] = &[
     "lumen/reflection_math.wgsl",
     "lumen/reflection_weight.wgsl",
     "lumen/reflection_thin.wgsl",
+    "rt_reflect/hit_cache.wgsl",
+    "rt_reflect/waves.wgsl",
     "rt_shadow.wgsl",
     "rt_restir_di.wgsl",
     "restir_di.wgsl",

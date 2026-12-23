@@ -17,14 +17,14 @@ fn plain() -> ShaderFeatures {
 }
 
 /// As play launches.
-fn play() -> ShaderFeatures {
+pub(in crate::rt_reflect) fn play() -> ShaderFeatures {
     ShaderFeatures {
         rt_reflect: true, clear_water: true, wave_optics: true, stable_reflections: true, physical_materials: true,
         glass_rt: true, ..gather::play_features()
     }
 }
 
-fn launch<R>(f: ShaderFeatures, on_screen: bool, body: impl FnOnce() -> R) -> R {
+pub(in crate::rt_reflect) fn launch<R>(f: ShaderFeatures, on_screen: bool, body: impl FnOnce() -> R) -> R {
     look::with_shader_features(f, || with_lumen_reflections(true, || {
         rt_gi::with_lumen_screen_trace(on_screen, || speed::with_test_experiments(true, body))
     }))
@@ -37,8 +37,9 @@ fn lumen_reflect_wave_sources_validate() {
     let least = ShaderFeatures { rt_reflect: true, surface_lighting: true, ..ShaderFeatures::NONE };
     for f in [least, plain(), play(), ShaderFeatures { cinematic_reflections: true, ..play() }] {
         for on_screen in [false, true] {
-            launch(f, on_screen, || for hemisphere in [false, true] {
-                let source = source_with_hemisphere(hemisphere);
+            // (`--car-sharp-reflections`) the skip of a ray's own copy is in the text both read
+            launch(f, on_screen, || for (hemisphere, sharp) in [(false, false), (true, false), (false, true), (true, true)] {
+                let source = crate::rt_reflect::mirror::with_enabled(sharp, || source_with_hemisphere(hemisphere));
                 for (name, text) in [("rays", rays(&source)), ("hits", light(&source, false)),
                     ("misses", light(&source, true)), ("rest", rest(&source))] {
                     let module = naga::front::wgsl::parse_str(&text).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&text)));
@@ -55,18 +56,33 @@ const HALF: (u32, u32) = (SIZE.0 / 2, SIZE.1 / 2);
 
 fn half_float(v: f32) -> u16 { eo_water::field::to_half_three(v.into()) }
 
+/// Which kernels trace.
+#[derive(Clone, Copy)]
+pub(in crate::rt_reflect) enum How<'a> {
+    One,
+    Waves,
+    /// The waves with the hits lit from these.
+    Cells(&'a crate::rt_gi::lumen::hit_cache::Cells),
+}
+
+/// The receivers' roughness in blocks, negative on lakes.
+const ROUGH: [f32; 12] = [0., 0.0005, 0.02, 0.05, 0.12, 0.2, 0.35, 0.5, 0.58, 0.7, -0.05, -0.2];
+
+fn rough_at(x: u32, y: u32, seed: u32) -> f32 { ROUGH[(hash(x / 6 + 131 * (y / 6) + seed) % 12) as usize] }
+
 /// One G-buffer and what else the trace binds.
-struct View<'a> {
+pub(in crate::rt_reflect) struct View<'a> {
+    seed: u32,
     ctx: &'a crate::GpuContext,
     pass: &'a RtReflect,
     bg: &'a wgpu::BindGroup,
     frame: wgpu::BindGroup,
-    targets: crate::rt_reflect::Targets,
+    pub targets: crate::rt_reflect::Targets,
     vp: Mat4,
 }
 
 impl<'a> View<'a> {
-    fn new(ctx: &'a crate::GpuContext, pass: &'a RtReflect, bg: &'a wgpu::BindGroup, vp: Mat4, seed: u32) -> Self {
+    pub(in crate::rt_reflect) fn new(ctx: &'a crate::GpuContext, pass: &'a RtReflect, bg: &'a wgpu::BindGroup, vp: Mat4, seed: u32) -> Self {
         let (d, q) = (&ctx.device, &ctx.queue);
         let pixels = || (0..SIZE.1).flat_map(|y| (0..SIZE.0).map(move |x| (x, y)));
         let z = |dist: f32| vp.project_point3(Vec3::new(0., 0., -dist)).z;
@@ -80,12 +96,8 @@ impl<'a> View<'a> {
             let n = random_normal(x / 24 + 64 * (y / 24) + seed);
             encode_normal(n, [1, 2, 2, 2, 2, 2, 3, 0][(hash(x / 4 + 97 * (y / 4) + seed) % 8) as usize])
         }).collect();
-        // Roughness in the alpha, negative on lakes; the rest is the old reflection.
-        const ROUGH: [f32; 12] = [0., 0.0005, 0.02, 0.05, 0.12, 0.2, 0.35, 0.5, 0.58, 0.7, -0.05, -0.2];
-        let finish: Vec<u16> = pixels().flat_map(|(x, y)| {
-            let h = hash(x / 6 + 131 * (y / 6) + seed);
-            [0.1, 0.2, 0.3, ROUGH[(h % 12) as usize]].map(half_float)
-        }).collect();
+        // Roughness in the alpha; the rest is the old reflection.
+        let finish: Vec<u16> = pixels().flat_map(|(x, y)| [0.1, 0.2, 0.3, rough_at(x, y, seed)].map(half_float)).collect();
         let response: Vec<u32> = pixels().map(|(x, y)| hash(x / 8 + 53 * (y / 8) + seed).wrapping_mul(0x0101_0107)).collect();
         let distance: Vec<f32> = pixels().map(|(x, y)| z(1. + (hash(x / 20 + 97 * (y / 12) + seed) % 8) as f32 * 0.4)).collect();
         let gn = upload("normal", F::Rgb10a2Unorm, bytemuck::cast_slice(&normals));
@@ -115,11 +127,16 @@ impl<'a> View<'a> {
         }
         if pass.screen_fallback.is_some() { entries.extend(traced.entries(12)); }
         let frame = d.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &pass.bgl_frame, entries: &entries });
-        Self { ctx, pass, bg, frame, targets: pass.make_targets(HALF, SIZE, false), vp }
+        Self { seed, ctx, pass, bg, frame, targets: pass.make_targets(HALF, SIZE, false), vp }
     }
 
-    /// The sample, its geometry and its direction from the one kernel or the waves.
-    fn trace(&self, frame: u32, waves: bool) -> [Vec<u8>; 3] {
+    /// The roughness of every receiver traced.
+    pub(in crate::rt_reflect) fn roughness(&self) -> Vec<f32> {
+        (0..HALF.1).flat_map(|y| (0..HALF.0).map(move |x| (x, y))).map(|(x, y)| rough_at(2 * x, 2 * y, self.seed)).collect()
+    }
+
+    /// The sample, its geometry and its direction.
+    pub(in crate::rt_reflect) fn trace(&self, frame: u32, how: How<'_>) -> [Vec<u8>; 3] {
         let (c, eye) = (self.pass.config, gather::EYE);
         let u = RtRefl {
             cam: [eye.x, eye.y, eye.z, frame as f32],
@@ -127,7 +144,7 @@ impl<'a> View<'a> {
             prev_vp: (self.vp * Mat4::from_translation(-eye)).to_cols_array_2d(),
             prev_cam: [eye.x, eye.y, eye.z, 1.],
             prev_fwd: [0., 0., -1., 0.],
-            prev_height: [0.; 4],
+            prev_height: [0., 0., 0., frame as f32],
             params: [c.origin_m, c.origin_per_m, c.hit_sky, c.max_frames],
             limits: [c.fade_start_m, c.fade_end_m, c.max_rough, c.clamp],
             sky_flags: [1., 1., 1., 0.],
@@ -141,14 +158,15 @@ impl<'a> View<'a> {
         let kernels = self.pass.waves.as_ref().expect("the waves");
         let held = self.targets.waves.as_ref().expect("their buffers");
         let mut enc = self.ctx.device.create_command_encoder(&Default::default());
-        if waves { held.reset(&mut enc); }
+        if !matches!(how, How::One) { held.reset(&mut enc); }
+        if let How::Cells(cells) = how { cells.begin(&mut enc, frame); }
         {
             let mut pass = enc.begin_compute_pass(&Default::default());
             pass.set_bind_group(0, self.bg, &[]);
             pass.set_bind_group(1, &self.frame, &[]);
             if let Some(cache) = &self.pass.bounce_cache { pass.set_bind_group(3, cache, &[]); }
-            if waves {
-                kernels.dispatch(&mut pass, held, p, groups);
+            if !matches!(how, How::One) {
+                kernels.dispatch(&mut pass, held, p, groups, matches!(how, How::Cells(_)));
             } else {
                 pass.set_pipeline(&self.pass.trace);
                 pass.set_bind_group(2, &self.targets.trace[p], &[]);
@@ -193,17 +211,17 @@ fn lumen_reflect_waves_match_the_one_kernel_gpu() {
         launch(f, true, || {
             let Scene { ctx, scene, bg } = scene_lit(ctx, &[[0.; 16]], &gather::look_uniform(vp), true);
             let cache = f.radiance_cache.then(|| crate::radiance_cache::RadianceCache::new(&ctx.device, &scene));
-            let pass = RtReflect::new_with_cache(&ctx.device, &ctx.queue, &scene, cache.as_ref());
+            let pass = RtReflect::new_with_cache(&ctx.device, &ctx.queue, &scene, cache.as_ref(), None);
             let mut kinds = [0; 6];
             for seed in [1, 1001, 2001] {
                 let view = View::new(&ctx, &pass, &bg, vp, seed);
                 for frame in [2, 5, 8] {
-                    let was = view.trace(frame, false);
+                    let was = view.trace(frame, How::One);
                     // Another frame's result, so that a texel the waves leave
                     // out cannot pass.
-                    let other = view.trace(frame + 6, false);
+                    let other = view.trace(frame + 6, How::One);
                     assert!(was != other, "the frames' rays differ");
-                    let now = view.trace(frame, true);
+                    let now = view.trace(frame, How::Waves);
                     for ((a, b), what) in was.iter().zip(&now).zip(["radiance", "geometry", "direction"]) {
                         let texel = a.len() / (HALF.0 * HALF.1) as usize;
                         let differ: Vec<usize> = (0..a.len() / texel)
@@ -233,7 +251,7 @@ fn lumen_reflect_waves_play_pipelines_build_gpu() {
     launch(play(), true, || {
         let Scene { ctx, scene, .. } = scene_lit(ctx, &[[0.; 16]], &gather::look_uniform(vp), true);
         let cache = crate::radiance_cache::RadianceCache::new(&ctx.device, &scene);
-        let pass = RtReflect::new_with_cache(&ctx.device, &ctx.queue, &scene, Some(&cache));
+        let pass = RtReflect::new_with_cache(&ctx.device, &ctx.queue, &scene, Some(&cache), None);
         assert!(pass.waves.is_some());
     });
 }

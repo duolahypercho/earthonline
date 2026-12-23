@@ -19,10 +19,11 @@
 
 #[path = "lumen/reflection.rs"]
 mod reflection;
+mod hit_cache;
 mod waves;
 #[path = "rt_mirror.rs"]
 pub mod mirror;
-pub use crate::rt_gi::lumen::speed::REFLECT_WAVES_SWITCHES as WAVES_SWITCHES;
+pub use crate::rt_gi::lumen::speed::{REFLECT_HIT_CACHE_SWITCHES as HIT_CACHE_SWITCHES, REFLECT_WAVES_SWITCHES as WAVES_SWITCHES};
 pub use reflection::{HEMISPHERE_SWITCHES, lumen_reflections_enabled, set_lumen_reflections, with_lumen_reflections};
 pub const LUMEN_REFLECTION_SWITCH: &str = "--lumen-reflections";
 pub const NO_LUMEN_REFLECTION_SWITCH: &str = "--no-lumen-reflections";
@@ -123,6 +124,8 @@ pub struct RtReflectStats {
     pub lumen_screen_trace_frames: u64,
     /// (`--reflect-waves`) hits, misses and receivers left to the one kernel, of a recent frame.
     pub waves: Option<[u32; 3]>,
+    /// (`--reflect-hit-cache`) of those hits, the ones lit in full.
+    pub hits_lit: Option<u32>,
     pub encode_ms_sum: f64,
     pub encode_ms_max: f64,
 }
@@ -134,6 +137,7 @@ impl RtReflectStats {
             "lumen_reflection_frames":self.lumen_reflection_frames,
             "lumen_screen_trace_frames":self.lumen_screen_trace_frames,
             "waves": self.waves.map(|[hits, misses, rest]| serde_json::json!({"hits": hits, "misses": misses, "rest": rest})),
+            "hits_lit": self.hits_lit,
             "encode_cpu_ms_mean": if self.frames > 0 { self.encode_ms_sum / self.frames as f64 } else { 0.0 },
             "encode_cpu_ms_max": self.encode_ms_max,
         })
@@ -273,15 +277,30 @@ pub struct RtReflect {
 /// command line; the last of the two wins.
 pub fn traced_windows_from_args() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
+    let on = *ON.get_or_init(|| {
         let args: Vec<String> = std::env::args().collect();
-        traced_windows_in(&args)
-    })
+        // (`--real-windows` brings them; `--no-traced-windows` still leaves them out)
+        traced_windows_in(&args) || (crate::rooms::real_windows_in(&args) && !args.iter().any(|a| a == "--no-traced-windows"))
+    });
+    crate::lab::toggle_bool("traced_windows", on)
 }
 
 /// Whether `--traced-windows` is the last of it and `--no-traced-windows` in `args` (neither: off).
 pub fn traced_windows_in(args: &[String]) -> bool {
     args.iter().rev().find(|a| *a == "--traced-windows" || *a == "--no-traced-windows").is_some_and(|a| a == "--traced-windows")
+}
+
+/// `--glass-detail` (`--no-glass-detail`; off by default, `--real-windows` brings it): the traced
+/// glass reflection meets the trees' own alpha-tested leaves, not their closed stand-ins, and
+/// the walls' relief (rt_reflect.wgsl `rr_leaf_hit`, rt_scene.wgsl `rt_fine`).
+pub fn glass_detail_from_args() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let on = *ON.get_or_init(|| glass_detail_in(&std::env::args().collect::<Vec<_>>()));
+    crate::lab::toggle_bool("glass_detail", on)
+}
+
+pub fn glass_detail_in(args: &[String]) -> bool {
+    args.iter().rev().find(|a| *a == "--glass-detail" || *a == "--no-glass-detail").map_or_else(|| crate::rooms::real_windows_in(args), |a| a == "--glass-detail")
 }
 
 /// One invocation can shade a 2 x 2 region of a distant flat pane. No tier implies it.
@@ -402,10 +421,12 @@ impl RtReflect {
     }
 
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, scene: &RtScene) -> Self {
-        Self::new_with_cache(device, queue, scene, None)
+        Self::new_with_cache(device, queue, scene, None, None)
     }
 
-    pub fn new_with_cache(device: &wgpu::Device, queue: &wgpu::Queue, scene: &RtScene, cache: Option<&crate::radiance_cache::RadianceCache>) -> Self {
+    /// `cells` are the gather's, where the launch has them.
+    pub(crate) fn new_with_cache(device: &wgpu::Device, queue: &wgpu::Queue, scene: &RtScene, cache: Option<&crate::radiance_cache::RadianceCache>,
+        cells: Option<&std::sync::Arc<crate::rt_gi::lumen::hit_cache::Cells>>) -> Self {
         let f = crate::look::shader_features();
         let cache = cache.filter(|_| f.dynamic_lighting && f.radiance_cache);
         let config = RtReflectConfig::from_env();
@@ -487,7 +508,7 @@ impl RtReflect {
         };
         let pipe = |label: &str, bgl: &wgpu::BindGroupLayout| pipe_in(&module, label, bgl);
         let trace = pipe("rr_trace", &bgl_trace);
-        let shared = Shared { scene, frame: &bgl_frame, cache: cache.map(|c| c.sample_bind_group_layout()), cells: None };
+        let shared = Shared { scene, frame: &bgl_frame, cache: cache.map(|c| c.sample_bind_group_layout()), cells };
         let waves = waves::Waves::new(device, &shared, &trace_entries, &source);
         let lumen = resolve.map(|layout| {
             let pipeline = pipe("lr_resolve", &layout);
@@ -797,6 +818,11 @@ impl RtReflect {
         } else {
             [[0.0; 4]; 2]
         };
+        let any_hit = self.any_hit.as_ref().filter(|_| crate::rt_near::cache_active());
+        let waves = self.waves.as_ref().zip(st.targets.as_ref().unwrap().waves.as_ref()).filter(|_| any_hit.is_none());
+        let cells = waves.and_then(|(waves, held)| waves.cells(held));
+        let mut prev_height = prev.filter(|_| look.options.wave_optics).map(Cam::height_plane).unwrap_or_default();
+        prev_height[3] = cells.map_or(0., |frame| (frame % (1 << 23)) as f32);
         let mut u = RtRefl {
             cam: [eye.x, eye.y, eye.z, (st.frame % (1 << 23)) as f32],
             fwd: [fwd.x, fwd.y, fwd.z, cfg.reach_m],
@@ -808,7 +834,7 @@ impl RtReflect {
                     p.fwd.extend(packed).to_array()
                 })
                 .unwrap_or([0.0; 4]),
-            prev_height: prev.filter(|_| look.options.wave_optics).map(Cam::height_plane).unwrap_or_default(),
+            prev_height,
             params: [cfg.origin_m, cfg.origin_per_m, cfg.hit_sky, cfg.max_frames],
             limits: [cfg.fade_start_m, cfg.fade_end_m, cfg.max_rough, cfg.clamp],
             sky_flags: [clouds_on, phys_on, beam, if glass_on { 1.0 } else { 0.0 }],
@@ -816,13 +842,11 @@ impl RtReflect {
             sky_weather,
             size: [size.0, size.1, size_full.0, size_full.1],
         };
-        if mirror::skips() { u.prev_height[3] = 1.0; }
+        if mirror::skips() { u.sky_flags[3] += mirror::SKIP; }
         self.queue.write_buffer(&self.uni_buf, 0, bytemuck::bytes_of(&u));
         crate::uniform_dump::note("rt-reflect", bytemuck::bytes_of(&u));
         let p = (st.frame % 2) as usize;
         let t = st.targets.as_ref().unwrap();
-        let any_hit = self.any_hit.as_ref().filter(|_| crate::rt_near::cache_active());
-        let waves = self.waves.as_ref().zip(t.waves.as_ref()).filter(|_| any_hit.is_none());
         if let Some((_, held)) = waves { held.reset(enc); }
         let mirror = self.mirror.as_ref().zip(t.glass_view.as_ref()).filter(|(m, _)| m.begin(enc, &self.queue));
         {
@@ -833,7 +857,7 @@ impl RtReflect {
             pass.set_bind_group(1, &st.frame_bgs[frame_bg_idx].1, &[]);
             if let Some(cache) = &self.bounce_cache { pass.set_bind_group(3, cache, &[]); }
             if let Some((waves, held)) = waves {
-                waves.dispatch(&mut pass, held, p, groups);
+                waves.dispatch(&mut pass, held, p, groups, cells.is_some());
             } else {
                 pass.set_pipeline(any_hit.map_or(&self.trace, |a| &a[0]));
                 pass.set_bind_group(2, &t.trace[p], &[]);
@@ -893,6 +917,7 @@ impl RtReflect {
         let out = (t.out_view.clone(), t.z_view.clone());
         if let Some((mirror, _)) = mirror { mirror.observe(enc); }
         st.stats.waves = waves.and_then(|(_, held)| held.observe(enc));
+        st.stats.hits_lit = waves.filter(|_| cells.is_some()).and_then(|(waves, held)| waves.observe_lit(enc, held));
         st.made = Some(Cam { vp, eye, fwd, prev_half: st.active_size.map(|_| size) });
         st.glass_ready = t.glass_view.is_some();
         st.stats.traced_frames += 1;
@@ -1247,6 +1272,39 @@ fn furnace() {
                 assert!(!off.contains("wg_window_hit") && !off.contains("WG_HIT_NEAR"), "off: none of the switch's code");
                 let glass = crate::look::with_shader_features(crate::look::ShaderFeatures { window_glass: true, ..base }, shader_source);
                 assert!(!glass.contains("wg_window_hit") && !glass.contains("WG_SHELL_M"), "--window-glass alone: none of the switch's code");
+            }
+        }
+    }
+
+    #[test]
+    fn glass_detail_follows_real_windows_unless_told() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(!glass_detail_in(&a(&["--play", "--play-look", "--glass-rt"])), "off by default");
+        assert!(glass_detail_in(&a(&["--real-windows"])));
+        assert!(!glass_detail_in(&a(&["--no-glass-detail", "--real-windows"])));
+        assert!(glass_detail_in(&a(&["--glass-detail"])));
+    }
+
+    /// (`--glass-detail`) the leaves and the relief validate with each form of the solid trace, and
+    /// the leaf query is absent without the switch or without the leaves it reads.
+    #[test]
+    fn glass_detail_validates_and_is_absent_when_off() {
+        for (photoreal, trace_cutouts) in [(false, false), (true, false), (true, true)] {
+            for physical_materials in [false, true] {
+                let base = crate::look::ShaderFeatures {
+                    photoreal, trace_authored: trace_cutouts, physical_materials,
+                    rt_reflect: true, unified_reflect: true, glass_rt: true, traced_windows: true, rt_shadows: true, rt_leaf_shadows: true,
+                    ..crate::look::ShaderFeatures::NONE
+                };
+                let on = crate::look::with_shader_features(crate::look::ShaderFeatures { glass_detail: true, ..base }, shader_source);
+                assert!(on.contains("fn rr_leaf_hit(") && on.contains("const RT_GLASS_DETAIL: bool = true;"));
+                crate::cache_visibility_test::validate(&on);
+                let bare = crate::look::ShaderFeatures { glass_detail: true, rt_leaf_shadows: false, ..base };
+                for f in [base, bare] {
+                    let off = crate::look::with_shader_features(f, shader_source);
+                    assert!(!off.contains("fn rr_leaf_hit(") && off.contains("const RT_GLASS_DETAIL: bool = false;"));
+                    crate::cache_visibility_test::validate(&off);
+                }
             }
         }
     }
