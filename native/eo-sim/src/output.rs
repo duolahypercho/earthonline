@@ -253,6 +253,8 @@ pub enum NpcActivityHint {
     WalkDog = 16,
     RunPanic = 17,
     Study = 18,
+    /// Seated at a cafe table, the cup at the mouth.
+    SitDrink = 19,
 }
 
 /// Facial expression & speech viseme intent consumed by `eo-agents::FacialController`.
