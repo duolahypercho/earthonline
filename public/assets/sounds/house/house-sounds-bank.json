@@ -1,0 +1,92 @@
+{
+ "version": 1,
+ "stream_over_s": 8,
+ "clips": [
+  {
+   "id": "fsd-170505-foot_tile",
+   "path": "fsd50k/clips/dev/170505.wav",
+   "bytes": 1088322,
+   "sha256": "dd48a784d556fcef05b7e18efae523872c97ba79a4aa6205a9003ca5d1cf3485",
+   "role": "foot_tile",
+   "source": "FSD50K",
+   "freesound_id": 170505,
+   "uploader": "SpliceSound",
+   "licence": "CC0-1.0",
+   "title": "Footsteps, Tile, Male Sneakers, Fast Pace.wav",
+   "rate": 44100,
+   "channels": 1,
+   "frames": 544122,
+   "lufs": -41.45,
+   "peak_db": -6.51,
+   "gain_db": 0.51,
+   "stream": false,
+   "slices": [
+    [
+     4356,
+     7700
+    ],
+    [
+     20196,
+     7920
+    ],
+    [
+     59136,
+     10560
+    ],
+    [
+     69916,
+     7700
+    ],
+    [
+     93016,
+     11660
+    ],
+    [
+     104896,
+     7700
+    ],
+    [
+     120736,
+     7700
+    ],
+    [
+     144716,
+     15434
+    ],
+    [
+     162756,
+     12760
+    ],
+    [
+     175736,
+     7700
+    ],
+    [
+     192676,
+     7700
+    ],
+    [
+     214676,
+     15434
+    ],
+    [
+     231836,
+     15434
+    ],
+    [
+     261096,
+     7700
+    ],
+    [
+     278476,
+     7700
+    ],
+    [
+     296736,
+     7700
+    ]
+   ],
+   "decode_frames": 304452
+  }
+ ]
+}
