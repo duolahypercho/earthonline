@@ -8,7 +8,7 @@ use eo_render::camera::Camera;
 use eo_render::look::{LookOptions, ShaderFeatures, with_shader_features};
 use eo_render::props::GpuPropInstance;
 use eo_render::props_lib::PropLibrary;
-use eo_render::scene::{GpuObject, ObjectKind, Vertex};
+use eo_render::scene::{GpuObject, ObjectKind};
 use eo_render::upload::Target;
 use eo_render::{Renderer, Targets, wgpu};
 use glam::Vec3;
@@ -20,7 +20,8 @@ const H: u32 = 360;
 
 /// Per frame the four layers (hash, drawn texels), and the slots left out.
 fn run(ctx: &eo_render::GpuContext, props: &PropLibrary, bounded: bool) -> (Vec<Vec<(u64, usize)>>, u64) {
-    eo_render::lab::set_toggles(Some([("shadow_draw_bounds".to_string(), u32::from(bounded).to_string())].into()));
+    // count every list, however short: the scene is small
+    eo_render::lab::set_toggles(Some([("shadow_draw_bounds".to_string(), u32::from(bounded).to_string()), ("shadow_draw_bounds_min".to_string(), "0".to_string())].into()));
     let opts = LookOptions { virtual_shadow_maps: true, ao: false, shadow_map: SIDE, ..Default::default() };
     with_shader_features(ShaderFeatures::of(&opts, false, false, false), || {
         let (mut v, mut i, mut o) = (vec![], vec![], vec![]);

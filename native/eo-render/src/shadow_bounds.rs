@@ -23,16 +23,22 @@ use crate::scene::{BLEND_BIT, GpuObject, NO_GROUP};
 
 pub const BLOCK: usize = 64;
 pub const VOLATILE_FRAMES: u32 = 8;
-/// A list already bounded this low is not worth counting for.
-pub const MIN_CAP: u32 = 256;
+/// A count over the city costs about 0.1 ms of processor time (the test
+/// `the_cost_of_a_bound_over_the_city`), what some 2,000 empty slots cost: a list
+/// already bounded this low is not counted (lab `shadow_draw_bounds_min`).
+const MIN_CAP: u32 = 2048;
+/// A virtual page's list has 512 slots: cascade 0 is counted for the pages only
+/// when this many redraw.
+const MIN_PAGES: u32 = 4;
+
+fn min_cap() -> u32 {
+    crate::lab::toggle_u32("shadow_draw_bounds_min", MIN_CAP)
+}
 
 /// The lab toggle: on unless a lab sets `shadow_draw_bounds` to 0.
 pub fn on() -> bool {
     crate::lab::toggle_bool("shadow_draw_bounds", true)
 }
-
-/// Column-major view-projection, as a WGSL `mat4x4f`.
-pub type Mat = [[f32; 4]; 4];
 
 #[derive(Clone, Copy)]
 struct Aabb {
@@ -75,24 +81,6 @@ fn planes_meet(min: [f32; 3], max: [f32; 3], planes: &[[f32; 4]]) -> Meets {
             return Meets::No;
         }
         all &= near >= 0.0;
-    }
-    if all { Meets::All } else { Meets::Part }
-}
-
-/// `bin_pages`' page XY test, with slack.
-fn page_meets(min: [f32; 3], max: [f32; 3], vp: &Mat) -> Meets {
-    let c: [f32; 3] = std::array::from_fn(|k| (min[k] + max[k]) * 0.5);
-    let e: [f32; 3] = std::array::from_fn(|k| (max[k] - min[k]) * 0.5);
-    let mut all = true;
-    for a in 0..2 {
-        let p = vp[0][a] * c[0] + vp[1][a] * c[1] + vp[2][a] * c[2] + vp[3][a];
-        let r = vp[0][a].abs() * e[0] + vp[1][a].abs() * e[1] + vp[2][a].abs() * e[2];
-        let size = (vp[0][a] * c[0]).abs() + (vp[1][a] * c[1]).abs() + (vp[2][a] * c[2]).abs() + vp[3][a].abs() + r + 1.0;
-        let slack = 1e-3 + 4e-6 * size;
-        if p.abs() > 1.0 + r + slack && p.is_finite() && slack.is_finite() {
-            return Meets::No;
-        }
-        all &= p.abs() + r <= 1.0;
     }
     if all { Meets::All } else { Meets::Part }
 }
@@ -346,26 +334,6 @@ impl ShadowBounds {
         })
     }
 
-    /// The most commands a virtual page's list can hold: cascade 0's casters
-    /// (under its `planes`) that meet the page's XY.
-    pub fn page(&mut self, planes: &[[f32; 4]], vp: &Mat) -> u32 {
-        self.sum(|_, k, slots| {
-            if k.sun[0] == 0 {
-                return 0;
-            }
-            let (a, b) = (planes_meet(k.sun_box.min, k.sun_box.max, planes), page_meets(k.sun_box.min, k.sun_box.max, vp));
-            if a == Meets::No || b == Meets::No {
-                return 0;
-            }
-            if a == Meets::All && b == Meets::All {
-                return k.sun[0];
-            }
-            let mut t = Tally::new(0);
-            slots.iter().filter(|o| planes_meet(o.min, o.max, planes) != Meets::No && page_meets(o.min, o.max, vp) != Meets::No).for_each(|o| t.add(o));
-            t.total()
-        })
-    }
-
     /// The most object commands a far-shadow tile's list can hold.
     pub fn far(&mut self, planes: &[[f32; 4]]) -> u32 {
         self.sum(|s, k, slots| {
@@ -468,7 +436,7 @@ impl crate::Renderer {
             let (planes, mask) = self.look.shadow_cull_planes();
             let mut b = b.lock().unwrap();
             for (c, cap) in caps.iter_mut().enumerate().filter(|(c, _)| mask & (1 << c) != 0) {
-                let Some(bound) = self.look.shadow_list_bound(c).filter(|&n| n > MIN_CAP) else { continue };
+                let Some(bound) = self.look.shadow_list_bound(c).filter(|&n| n > min_cap()) else { continue };
                 *cap = b.cascade(c, &planes[c * 6..c * 6 + 6]);
                 b.saved += u64::from(bound.saturating_sub(*cap));
             }
@@ -476,20 +444,22 @@ impl crate::Renderer {
         self.look.set_shadow_caps(caps);
     }
 
-    /// The commands to draw of a virtual page's compacted list of `full` slots.
-    pub(crate) fn page_cap(&self, vp: &Mat, full: u32) -> u32 {
-        let Some(b) = self.shadow_casters.as_ref().filter(|_| on()) else { return full };
+    /// The commands to draw of each of `redraws` virtual pages' compacted lists of
+    /// `full` slots. A page takes its casters from cascade 0's list, so cascade
+    /// 0's count bounds it.
+    pub(crate) fn page_cap(&self, redraws: u32, full: u32) -> u32 {
+        let Some(b) = self.shadow_casters.as_ref().filter(|_| on() && (redraws >= MIN_PAGES || min_cap() == 0)) else { return full };
         let planes = self.look.shadow_cull_planes().0;
         let mut b = b.lock().unwrap();
-        let cap = b.page(&planes[..6], vp).min(full);
-        b.saved += u64::from(full - cap);
+        let cap = b.cascade(0, &planes[..6]).min(full);
+        b.saved += u64::from((full - cap) * redraws);
         cap
     }
 
     /// The `max` for a far-shadow tile's object list, drawn to `bound` of `full`.
     pub(crate) fn far_cap(&self, planes: &[[f32; 4]], bound: u32, full: u32) -> u32 {
         // fixed slots (no compaction) cannot be shortened by a count
-        let Some(b) = self.shadow_casters.as_ref().filter(|_| on() && self.compact && bound > MIN_CAP) else { return full };
+        let Some(b) = self.shadow_casters.as_ref().filter(|_| on() && self.compact && bound > min_cap()) else { return full };
         let mut b = b.lock().unwrap();
         let cap = b.far(planes).min(full);
         b.saved += u64::from(bound.saturating_sub(cap));

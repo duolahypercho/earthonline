@@ -172,6 +172,18 @@ fn far_cull(objects: &[GpuObject], map: &[u32], flags: &[u32], eye: [f32; 3], lo
         .count() as u32
 }
 
+/// Column-major view-projection, as a WGSL `mat4x4f`.
+type Mat = [[f32; 4]; 4];
+
+/// A page's orthographic view: x and z over a square of half side `h`, turned.
+fn page_view(rng: &mut Rng, h: f32) -> Mat {
+    let c = [rng.below(300) as f32 - 150.0, rng.below(300) as f32 - 150.0];
+    let (s, co) = if rng.below(2) == 0 { (0.0, 1.0) } else { (rng.f() * 6.3).sin_cos() };
+    let (ax, ay) = ([co / h, 0.0, s / h], [-s / h, 0.0, co / h]);
+    let t = [-(ax[0] * c[0] + ax[2] * c[1]), -(ay[0] * c[0] + ay[2] * c[1])];
+    [[ax[0], ay[0], 0.0, 0.0], [ax[1], ay[1], 0.001, 0.0], [ax[2], ay[2], 0.0, 0.0], [t[0], t[1], 0.5, 1.0]]
+}
+
 /// An axis-aligned box as six planes; whole metres, so faces lie on object faces.
 fn slab_box(c: [f32; 3], h: f32) -> [[f32; 4]; 6] {
     std::array::from_fn(|i| {
@@ -197,15 +209,6 @@ fn view(rng: &mut Rng) -> [[f32; 4]; 6] {
         }
     }
     planes
-}
-
-/// A page's orthographic view: x and z over a square of half side `h`, turned.
-fn page_view(rng: &mut Rng, h: f32) -> Mat {
-    let c = [rng.below(300) as f32 - 150.0, rng.below(300) as f32 - 150.0];
-    let (s, co) = if rng.below(2) == 0 { (0.0, 1.0) } else { (rng.f() * 6.3).sin_cos() };
-    let (ax, ay) = ([co / h, 0.0, s / h], [-s / h, 0.0, co / h]);
-    let t = [-(ax[0] * c[0] + ax[2] * c[1]), -(ay[0] * c[0] + ay[2] * c[1])];
-    [[ax[0], ay[0], 0.0, 0.0], [ax[1], ay[1], 0.001, 0.0], [ax[2], ay[2], 0.0, 0.0], [t[0], t[1], 0.5, 1.0]]
 }
 
 fn groups(rng: &mut Rng, n: usize) -> Vec<Group> {
@@ -272,7 +275,7 @@ fn no_cull_emits_more_than_its_bound() {
             for h in [6.0, 12.0, 90.0] {
                 let vp = page_view(&mut rng, h);
                 let got = bin_page(&objects, &c0, &vp);
-                let cap = bounds.page(&planes, &vp);
+                let cap = bounds.cascade(0, &planes);
                 assert!(got <= cap, "round {round} step {step} page {h}: {got} binned, bound {cap}");
             }
             let got = far_cull(&objects, &map, &flags, eye, 100.0, &planes);
@@ -295,10 +298,9 @@ fn an_object_on_the_edge_is_counted_and_more_than_a_page_holds() {
     let groups = [Group { ready: 0, detailed: 0, level: 0 }];
     assert_eq!(shadow_cull(&[o], &groups, [0.0; 3], 0, &edge).len(), 1);
     assert_eq!(bounds.cascade(0, &edge), 1500);
-    // the page's edge likewise: x in [-10, 10]
+    // and more than a page's 512 slots, on the page's edge: x in [-10, 10]
     let vp: Mat = [[0.1, 0.0, 0.0, 0.0], [0.0, 0.0, 0.001, 0.0], [0.0, 0.1, 0.0, 0.0], [0.0, 0.0, 0.5, 1.0]];
     assert_eq!(bin_page(&[o], &[0], &vp), 1);
-    assert_eq!(bounds.page(&slab_box([0.0; 3], 100.0), &vp), 1500);
     assert_eq!(bounds.cascade(0, &slab_box([0.0; 3], 5.0)), 0);
     assert_eq!(ShadowBounds::new(&[]).cascade(0, &edge), 0);
 }
