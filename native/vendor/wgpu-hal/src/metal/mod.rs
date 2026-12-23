@@ -36,6 +36,9 @@ mod layer_output;
 mod hazard_log;
 // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md).
 mod indirect_commands;
+// Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): the residency sets kept between submits.
+mod residency_kept;
+pub use residency_kept::{KeptSets, KEEP as KEPT_SET_LOOKUPS};
 pub use indirect_commands::{
     indirect_command_draws, set_indirect_command_draws, set_indirect_command_draws_active,
     set_indirect_command_ray_draws,
@@ -527,6 +530,7 @@ impl Queue {
                 pending_waits: Mutex::new(Vec::new()),
                 pending_signals: Mutex::new(Vec::new()),
                 relay: OnceLock::new(),
+                residency: Default::default(),
             }),
             timestamp_period,
         }
@@ -672,6 +676,26 @@ pub struct QueueShared {
     pending_waits: PendingEvents,
     pending_signals: PendingEvents,
     relay: OnceLock<Relay>,
+    /// Earth Online change: see `set_keep_residency_set`.
+    residency: Mutex<residency_kept::KeptSets<KeptSet>>,
+}
+
+/// Earth Online change: a committed residency set and what is in it.
+pub(super) struct KeptSet {
+    set: Retained<ProtocolObject<dyn objc2_metal::MTLResidencySet>>,
+    /// Held so that the set's members live as long as it does.
+    _structures: Vec<Retained<ProtocolObject<dyn MTLAccelerationStructure>>>,
+}
+
+// SAFETY: a committed Metal residency set is only used, never changed, and Metal's objects may
+// be retained and released from any thread.
+unsafe impl Send for KeptSet {}
+unsafe impl Sync for KeptSet {}
+
+impl fmt::Debug for KeptSet {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("KeptSet")
+    }
 }
 
 #[derive(Debug)]
@@ -1309,6 +1333,22 @@ static LAZY_COMMAND_BUFFERS: atomic::AtomicBool = atomic::AtomicBool::new(false)
 pub fn set_lazy_command_buffers(on: bool) {
     LAZY_COMMAND_BUFFERS.store(on, atomic::Ordering::Relaxed);
 }
+/// Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): whether the residency set of the
+/// ray structures is kept while their list is the same.
+static KEEP_RESIDENCY_SET: atomic::AtomicBool = atomic::AtomicBool::new(false);
+static RESIDENCY_SETS_MADE: atomic::AtomicU64 = atomic::AtomicU64::new(0);
+/// Keep (true) the residency set of the ray structures until their list changes, in place of a
+/// new one at every submit. Can change between any two submits.
+pub fn set_keep_residency_set(on: bool) {
+    KEEP_RESIDENCY_SET.store(on, atomic::Ordering::Relaxed);
+}
+fn keep_residency_set() -> bool {
+    KEEP_RESIDENCY_SET.load(atomic::Ordering::Relaxed)
+}
+/// The residency sets made for ray structures since the start.
+pub fn residency_sets_made() -> u64 {
+    RESIDENCY_SETS_MADE.load(atomic::Ordering::Relaxed)
+}
 fn lazy_command_buffers() -> bool {
     LAZY_COMMAND_BUFFERS.load(atomic::Ordering::Relaxed)
 }
@@ -1691,6 +1731,8 @@ pub struct CommandBuffer {
     raw: Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>>,
     /// Earth Online change: committed just before `raw` (`indirect_commands`).
     prelude: Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>>,
+    /// Earth Online change: the residency set this submission uses (`set_keep_residency_set`).
+    kept: OnceLock<Arc<KeptSet>>,
     queue_shared: Arc<QueueShared>,
     /// Earth Online change: for `settled::submitted`.
     settled: settled::Taken,

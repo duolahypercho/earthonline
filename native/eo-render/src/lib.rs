@@ -99,6 +99,8 @@ pub mod light_shadow; // the lamp and headlight shadow hook (lighting)
 pub mod lighting; // the lighting additions' timestamp set and slots
 #[cfg(all(test, target_vendor = "apple"))]
 mod lazy_command_buffers;
+#[cfg(all(test, target_vendor = "apple"))]
+mod kept_residency_tests;
 #[cfg(all(test, unix))]
 mod finish_cost;
 pub mod lab_smoke;
