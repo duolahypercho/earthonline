@@ -1431,6 +1431,10 @@ struct SceneState {
 /// The traced scene (made only with a tracing pass on a device with ray queries).
 pub struct RtScene {
     pub(crate) regional: bool,
+    /// (`--radiance-motion-moving-only`) statics lack the moving mask bit.
+    split_masks: bool,
+    /// Something static changed a hit since the guard last traced everything.
+    statics_dirty: std::sync::atomic::AtomicBool,
     history_bound: bool,
     surface_cache: Option<crate::rt_gi::lumen::scene::SurfaceCache>,
     pub config: RtSceneConfig,
@@ -2273,6 +2277,8 @@ impl RtScene {
             material_buf: init.material_buf.clone(),
             look_buf: init.look_buf.clone(),
             regional,
+            split_masks: crate::rt_gi::lumen::speed::Experiment::motion_guard().build(),
+            statics_dirty: std::sync::atomic::AtomicBool::new(true),
             history_bound: false,
             geo_buf,
             layer_mean_buf,
@@ -2830,6 +2836,7 @@ impl RtScene {
         st.water_params.update_sea(true, ready, sea_level_y, clock_s, wind_rough);
         let params = st.water_params;
         drop(st);
+        self.mark_statics_changed();
         self.queue.write_buffer(&self.water_buf, 0, bytemuck::bytes_of(&params));
     }
 
@@ -2842,6 +2849,8 @@ impl RtScene {
         let cut = st.water_params.update_sea(active, ready, sea_level_y, clock_s, wind_rough);
         let sea = st.water_params.sea;
         drop(st);
+        // the sea's height and presence; its clock and wind move no hit of the guard
+        if previous[..2] != sea[..2] { self.mark_statics_changed(); }
         if previous != sea {
             self.queue.write_buffer(
                 &self.water_buf,
@@ -3373,8 +3382,24 @@ impl RtScene {
         }
     }
 
+    /// Whether the statics are where the radiance cache's guard last saw them
+    /// all, and the structure splits the masks.
+    pub(crate) fn statics_checked(&self) -> bool {
+        self.split_masks && !self.statics_dirty.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The guard is about to trace every resident probe whole.
+    pub(crate) fn mark_statics_checked(&self) {
+        self.statics_dirty.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn mark_statics_changed(&self) {
+        self.statics_dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// The kit maps' layers landed: their mean albedo (the last mip, linear).
     pub fn set_layer_means(&self, first: usize, means: &[[f32; 4]]) {
+        self.mark_statics_changed();
         if !means.is_empty() {
             self.queue.write_buffer(&self.layer_mean_buf, first as u64 * 16, bytemuck::cast_slice(means));
         }
@@ -4201,7 +4226,8 @@ impl RtScene {
             let old_total = st.instances.len() + st.dyn_count + st.leaf.as_ref().map_or(0, |l| l.placed);
             for (i, k) in inst.iter().enumerate() {
                 let (b, at, origin) = blas_of(k);
-                tlas[i] = Some(wgpu::TlasInstance::new(b, local::moved(origin), at, 0xff));
+                let mask = crate::rt_gi::lumen::motion_guard::static_mask(self.split_masks);
+                tlas[i] = Some(wgpu::TlasInstance::new(b, local::moved(origin), at, mask));
             }
             if !placed.is_empty() || skin_n > 0 || fig.groups > 0 {
                 let mut gpu_insts: Vec<RtDynInstGpu> = Vec::with_capacity(placed.len() + skin_n + fig.groups);
