@@ -375,7 +375,7 @@ mod tests {
             assert!(status.success());
             return;
         }
-        use crate::survey_models::{configure, leaf_shapes, set_leaf_geometry, set_natural_leaves, slots_of, source_hash, stem};
+        use crate::survey_models::{configure, leaf_area, leaf_shapes, set_leaf_geometry, set_natural_leaves, slots_of, source_hash, stem};
         configure(true, true);
         set_natural_leaves(true);
         set_leaf_geometry(true);
@@ -395,8 +395,12 @@ mod tests {
         let slots = slots_of(plane);
         assert_eq!((slots.len(), slots[0]), (4, index(plane).unwrap()));
         assert!(slots[1..].iter().all(|&s| s >= manifest().unwrap().rows.len()));
+        // the crown light holds the measured leaf area: index 2.62 over the model's 6 m circle
+        apply(2);
+        let m2 = leaf_area(plane).unwrap();
+        assert!((m2 - 2.62 * 9.0 * std::f32::consts::PI).abs() < 1e-3, "{m2}");
         apply(0);
-        assert_eq!(slots_of(plane), [index(plane).unwrap()]);
+        assert_eq!((leaf_area(plane), slots_of(plane)), (None, vec![index(plane).unwrap()]));
         assert_eq!(source_hash(), keys[0]);
     }
 

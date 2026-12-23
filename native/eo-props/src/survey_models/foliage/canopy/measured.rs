@@ -143,13 +143,21 @@ pub(super) fn species(crown: &Crown, tree: &Growth) -> Result<Species> {
         row[1] as f32 * 0.001
     };
     let scale = (row[2] as f32 * 0.001).clamp(0.5, 2.5);
-    let lai = (row[3] as f32 * 0.01).clamp(LAI.0, LAI.1);
-    let circle = std::f32::consts::PI * (WIDTH * 0.5).powi(2);
     Ok(Species {
         group,
         blade: metres / scale,
-        area: lai * circle,
+        area: area(row),
     })
+}
+
+fn area(row: &[u16; 4]) -> f32 {
+    let lai = (row[3] as f32 * 0.01).clamp(LAI.0, LAI.1);
+    lai * std::f32::consts::PI * (WIDTH * 0.5).powi(2)
+}
+
+/// The leaf area a species-table row's crown holds, model square metres of one side.
+pub fn leaf_area(row: usize) -> Option<f32> {
+    TABLE.iter().find(|r| r[0] as usize == row).map(area)
 }
 
 fn oklab([r, g, b]: V) -> V {

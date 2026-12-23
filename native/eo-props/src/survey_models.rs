@@ -192,6 +192,13 @@ pub fn index(row: usize) -> Option<usize> {
     manifest().ok()?.rows.binary_search(&row).ok()
 }
 
+/// (`--measured-leaves`) The measured one-sided leaf area of a species' crown, in the model's square
+/// metres. None: the switch is off, or the tree is built from its own leaves (`--botanical-box`).
+pub fn leaf_area(row: usize) -> Option<f32> {
+    let own = botanical_box() && brisbane_box_row().ok() == Some(row);
+    (leaf_shapes::measured() && !own).then(|| foliage::canopy::measured::leaf_area(row)).flatten()
+}
+
 /// Every slot that holds a model of a species-table row: its shapes with `--tree-forms`, else its
 /// one model. Reads no mesh.
 pub fn slots_of(row: usize) -> Vec<usize> {

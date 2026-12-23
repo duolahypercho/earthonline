@@ -117,8 +117,12 @@ impl Table {
 }
 
 /// A survey tree's, from its closest level: the one all its levels and its distant picture read.
-pub fn of_survey(_row: usize, closest: &EzMesh) -> Option<CrownLight> {
-    CrownLight::new(closest, 1.0)
+/// It holds the species' measured leaf area where that is what is drawn (`--measured-leaves`).
+pub fn of_survey(row: usize, closest: &EzMesh) -> Option<CrownLight> {
+    match crate::survey_models::leaf_area(row) {
+        Some(m2) => CrownLight::of_area(closest, m2),
+        None => CrownLight::new(closest, 1.0),
+    }
 }
 
 /// The one-sided area of the mesh's leaf triangles, m^2.
