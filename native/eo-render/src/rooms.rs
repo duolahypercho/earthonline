@@ -372,7 +372,7 @@ pub fn wgsl_constants() -> String {
         LOGGED.call_once(|| eprintln!("window daylight: the rooms compiled with RM_WIN_DAYLIGHT on (--window-daylight): homes' coverings lit through the glass's Tv, no 0.55 day cut, near panes draw their covering"));
     }
     s.push_str(&format!(
-        "const RM_FRAMES: bool = {};\nconst RM_DAY_DEPTH: f32 = {:?};\nconst RM_DAY_THROUGH: f32 = {:?};\nconst RM_BLIND_RUNS: bool = {};\nconst RM_PANE_TV: bool = {};\nconst RM_PANE_TV_SHIFT: u32 = {}u;\nconst RM_PANE_TV_REFERENCE: f32 = {:?};\nconst RM_LIT_RUNS: bool = {};\nconst RM_RUN_LIT: f32 = {:?};\nconst RM_LIT_IN_RUN: f32 = {:?};\nconst RM_ATLAS: bool = {};\nconst RM_ATLAS_FORCE: bool = {};\nconst RM_ATLAS_ROOMS: u32 = {}u;\nconst RM_PANE_PHYS: bool = {};\nconst RM_PANE_F0: f32 = {:?};\nconst RM_PANE_TAU2: f32 = {:?};\nconst RM_PANE_IGU_F0: f32 = {:?};\nconst RM_PANE_CLEAR_TV: f32 = {:?};\nconst RM_WIN_DAYLIGHT: bool = {};\n",
+        "const RM_FRAMES: bool = {};\nconst RM_DAY_DEPTH: f32 = {:?};\nconst RM_DAY_THROUGH: f32 = {:?};\nconst RM_BLIND_RUNS: bool = {};\nconst RM_PANE_TV: bool = {};\nconst RM_PANE_TV_SHIFT: u32 = {}u;\nconst RM_PANE_TV_REFERENCE: f32 = {:?};\nconst RM_LIT_RUNS: bool = {};\nconst RM_RUN_LIT: f32 = {:?};\nconst RM_LIT_IN_RUN: f32 = {:?};\nconst RM_ATLAS: bool = {};\nconst RM_ATLAS_FORCE: bool = {};\nconst RM_ATLAS_ROOMS: u32 = {}u;\nconst RM_PANE_PHYS: bool = {};\nconst RM_PANE_F0: f32 = {:?};\nconst RM_PANE_TAU2: f32 = {:?};\nconst RM_PANE_IGU_F0: f32 = {:?};\nconst RM_PANE_CLEAR_TV: f32 = {:?};\nconst RM_WIN_DAYLIGHT: bool = {};\nconst RM_STEADY: bool = {};\n",
         f.frames,
         if f.dim { DAY_DEPTH } else { 1.0 },
         if f.dim { DAY_THROUGH } else { 1.0 },
@@ -391,7 +391,8 @@ pub fn wgsl_constants() -> String {
         pane_lite_tau2() as f32,
         pane_igu_reflectance(1.0) as f32,
         PANE_CLEAR_TV,
-        f.window_daylight
+        f.window_daylight,
+        f.steady
     ));
     s
 }
@@ -439,6 +440,17 @@ pub struct RoomFixes {
     /// shaded painted wall (Scott St, CC BY-SA 4.0), a bare pane 0.12-0.30 of a sunlit wall; the
     /// play look's panes were 0.05-0.20 of their walls.
     pub window_daylight: bool,
+    /// (`--steady-rooms`, off; `--no-steady-rooms`) the windows' random draws come from whole
+    /// numbers (rooms.wgsl `rm_draw`), so a window keeps its room, blinds and lamp in every
+    /// compiled form of its shader. The shares stay; which window gets which room changes.
+    pub steady: bool,
+}
+
+pub const STEADY_SWITCHES: [&str; 2] = ["--steady-rooms", "--no-steady-rooms"];
+
+/// Whether `args` turn `--steady-rooms` on (neither switch: off; the last of the two wins).
+fn steady_in(args: &[String]) -> bool {
+    args.iter().rev().find(|a| STEADY_SWITCHES.contains(&a.as_str())).is_some_and(|a| a == STEADY_SWITCHES[0])
 }
 
 /// Whether `args` leave `--pane-reflectance` on (neither switch: on; the last of the two wins).
@@ -471,6 +483,7 @@ impl RoomFixes {
             atlas_force: force_atlas && !no_atlas,
             pane_reflectance: pane_reflectance_in(&args),
             window_daylight: window_daylight_in(&args),
+            steady: steady_in(&args),
         }
     }
 

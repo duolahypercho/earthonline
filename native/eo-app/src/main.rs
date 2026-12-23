@@ -1368,6 +1368,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::rt_scene::refit::accepts(s) => {} // read by eo-render (rt_scene/refit.rs)
             s if eo_render::early_tests::accepts(s) => {} // read by eo-render (early_tests.rs)
             s if eo_render::small_tiles::accepts(s) => {} // read by eo-render (small_tiles.rs)
+            s if eo_render::rooms::STEADY_SWITCHES.contains(&s) => {} // read by eo-render (rooms.rs)
             s if eo_render::people_strands::accepts(s) => {} // read by eo-render (people_strands.rs)
             s if eo_render::pipeline_threads::loop_switch(s) => {}
             s if eo_render::pipeline_threads::ray_structure_switch(s) => {}
@@ -5556,6 +5557,7 @@ mod tests {
             .chain(&eo_render::rt_scene::local::SWITCHES)
             .chain(&eo_render::early_tests::SWITCHES)
             .chain(&eo_render::small_tiles::SWITCHES)
+            .chain(&eo_render::rooms::STEADY_SWITCHES)
             .chain(&eo_render::people_strands::CORE_SKIP_SWITCHES)
             .chain(&eo_render::people_strands::STACKS_SWITCHES)
             .chain(&eo_render::people_strands::RECORD_EARLY_SWITCHES)

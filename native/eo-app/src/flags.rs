@@ -229,6 +229,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--post-mrt".into(), "--no-post-mrt".into()));
     registered.insert(("--glass-early-tests".into(), "--no-glass-early-tests".into()));
     registered.insert(("--small-tiles".into(), "--no-small-tiles".into()));
+    registered.insert(("--steady-rooms".into(), "--no-steady-rooms".into()));
     registered.insert(("--cutout-early-tests".into(), "--no-cutout-early-tests".into()));
     registered.insert(("--strand-core-skip".into(), "--no-strand-core-skip".into()));
     registered.insert(("--strand-stacks".into(), "--no-strand-stacks".into()));

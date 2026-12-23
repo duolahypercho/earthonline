@@ -1124,6 +1124,7 @@ impl Flags {
                 s if eo_render::sky::POST_MRT_SWITCHES.contains(&s) => {} // read by eo-render (sky.rs)
                 s if eo_render::early_tests::accepts(s) => {} // read by eo-render (early_tests.rs)
                 s if eo_render::small_tiles::accepts(s) => {} // read by eo-render (small_tiles.rs)
+                s if eo_render::rooms::STEADY_SWITCHES.contains(&s) => {} // read by eo-render (rooms.rs)
                 s if eo_render::people_strands::accepts(s) => {} // read by eo-render (people_strands.rs)
                 s if eo_render::pipeline_threads::loop_switch(s) => {}
                 s if eo_render::pipeline_threads::ray_structure_switch(s) => {}

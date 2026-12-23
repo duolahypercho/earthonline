@@ -174,7 +174,63 @@ fn fg_lamp(kelvin: f32) -> vec3<f32> {
     return c / max(c.r, max(c.g, c.b));
 }
 
+// (`--steady-rooms`) A draw in [0, 1) from two whole numbers. The sine draws below turn over with the
+// last bit of their argument, and that bit depends on how a shader was compiled: a window showed one
+// room in the general shader and another in the same shader with its settings built in.
+fn rm_draw(a: i32, b: i32) -> f32 {
+    var h = (bitcast<u32>(a) * 0x9E3779B9u) ^ (bitcast<u32>(b) * 0x85EBCA6Bu);
+    h = (h ^ (h >> 16u)) * 0x7FEB352Du;
+    h = (h ^ (h >> 15u)) * 0x846CA68Bu;
+    h ^= h >> 16u;
+    return f32(h >> 8u) / 16777216.0;
+}
+
+// A draw's step of 4,096, to draw again from it.
+fn rm_step(draw: f32) -> i32 {
+    return i32(round(draw * 4096.0));
+}
+
+// The seed of the cell `c` (whole numbers).
+fn rm_cell_draw(c: vec3<f32>) -> f32 {
+    let i = vec3<i32>(c);
+    return rm_draw(i.x * 7919 + i.y, i.z);
+}
+
+// The seed of a window whose lower corner lies in the half-metre cell `c`.
+fn rm_pane_seed(c: vec3<f32>) -> f32 {
+    if (RM_STEADY) {
+        return rm_cell_draw(c);
+    }
+    return fract(sin(fract(c.x * 0.1031 + c.y * 0.11369 + c.z * 0.13787) * 311.7) * 43758.5453);
+}
+
+// A pane's own draw, from its cell's key.
+fn rm_pane_draw(key: vec3<f32>) -> f32 {
+    if (RM_STEADY) {
+        return rm_cell_draw(round(key * 100.0));
+    }
+    return fract(sin(dot(key, vec3<f32>(12.9898, 78.233, 37.719))) * 43758.5453);
+}
+
+// The tenant runs along floor `fl` of a facade plane: a run's room cells (3 to 7), and run `n`'s seed.
+fn rm_run_cells(plane_hash: f32, fl: f32) -> f32 {
+    if (RM_STEADY) {
+        return 3.0 + floor(5.0 * rm_draw(rm_step(plane_hash) * 1031 + i32(fl), 91));
+    }
+    return 3.0 + floor(5.0 * fract(sin(plane_hash * 91.7 + fl * 12.9898) * 43758.5453));
+}
+
+fn rm_run_draw(plane_hash: f32, fl: f32, n: f32) -> f32 {
+    if (RM_STEADY) {
+        return rm_draw(rm_step(plane_hash) * 1031 + i32(fl), 1000 + i32(n));
+    }
+    return fract(sin(plane_hash * 37.1 + fl * 78.233 + n * 4.719) * 43758.5453);
+}
+
 fn rm_h(seed: f32, salt: f32) -> f32 {
+    if (RM_STEADY) {
+        return rm_draw(rm_step(seed), i32(round(salt * 64.0)));
+    }
     return fract(sin(seed * 91.3458 + salt * 17.1373) * 43758.5453);
 }
 
@@ -2853,7 +2909,7 @@ fn rm_blender_pane_normal(pos: vec3<f32>, ng: vec3<f32>, group: u32) -> vec3<f32
     let a = dot(pos, t);
     let cell = vec2<f32>(floor(a / pw), floor(pos.y / ph));
     let q = vec2<f32>(fract(a / pw), fract(pos.y / ph)) * 2.0 - 1.0;
-    let seed = fract(sin(fract(f32(group) * 0.0731 + cell.x * 0.1031 + cell.y * 0.13787) * 311.7) * 43758.5453);
+    let seed = select(fract(sin(fract(f32(group) * 0.0731 + cell.x * 0.1031 + cell.y * 0.13787) * 311.7) * 43758.5453), rm_cell_draw(vec3<f32>(f32(group), cell)), RM_STEADY);
     let tx = (rm_h(seed, 53.0) - 0.5) * 2.0 * FG_TILT + q.x * FG_BOW;
     let ty = (rm_h(seed, 54.0) - 0.5) * 2.0 * FG_TILT + q.y * FG_BOW;
 // sf:WINDOW_GLASS+
@@ -2928,7 +2984,7 @@ fn rm_blender_pane(
     let view = normalize(pos - cam);
     let dir = vec3<f32>(dot(view, tangent), view.y, max(-dot(view, n), 0.04));
     let distance = length(pos - cam);
-    let seed = fract(sin(fract(b_seed * 13.7 + ix * 0.1031 + iy * 0.13787) * 311.7) * 43758.5453);
+    let seed = select(fract(sin(fract(b_seed * 13.7 + ix * 0.1031 + iy * 0.13787) * 311.7) * 43758.5453), rm_cell_draw(vec3<f32>(f32(rm_step(b_seed)), ix, iy)), RM_STEADY);
 
     // Occupancy & lighting hierarchy (residential homes, office tenant zones, warm retail/lobbies)
     let band = 0.08;
@@ -3058,7 +3114,7 @@ fn rm_kit_pane(pane: vec4<f32>, pos: vec3<f32>, ng: vec3<f32>, cam: vec3<f32>, k
     rm_run_seed = -1.0;
     let corner = pos - tangent * local.x - vec3<f32>(0.0, local.y, 0.0);
     let c = floor(corner * 2.0 + 0.5);
-    let seed = fract(sin(fract(c.x * 0.1031 + c.y * 0.11369 + c.z * 0.13787) * 311.7) * 43758.5453);
+    let seed = rm_pane_seed(c);
     let forced_shop = select(0.0, 1.0, kind == 2u);
     let shop = max(forced_shop, shop_code);
     let office = office_code * (1.0 - forced_shop);
@@ -3068,8 +3124,9 @@ fn rm_kit_pane(pane: vec4<f32>, pos: vec3<f32>, ng: vec3<f32>, cam: vec3<f32>, k
     let distance = length(pos - cam);
     let nw = normalize(vec3<f32>(n.x, 0.0, n.z) + vec3<f32>(1e-5, 0.0, 0.0));
     let plane_off = floor(dot(pos.xz, nw.xz) * 0.5 + 0.5);
-    let heading = floor(nw.x * 8.0 + 0.5) * 0.37 + floor(nw.z * 8.0 + 0.5) * 0.71;
-    let plane_hash = fract(sin(plane_off * 0.1031 + heading) * 43758.5453);
+    let facing = floor(nw.xz * 8.0 + 0.5);
+    let heading = facing.x * 0.37 + facing.y * 0.71;
+    let plane_hash = select(fract(sin(plane_off * 0.1031 + heading) * 43758.5453), rm_cell_draw(vec3<f32>(plane_off, facing)), RM_STEADY);
     let pane_bottom = pos.y - local.y;
     rm_pane_h = pane_bottom - fa_drivers(fa_ages[group]).base_y;
     // (`SF_AAA_DETAIL`) Residential wrought-iron porch sconce lanterns emitted inside recessed entry
@@ -3094,18 +3151,18 @@ fn rm_kit_pane(pane: vec4<f32>, pos: vec3<f32>, ng: vec3<f32>, cam: vec3<f32>, k
     if (RM_BLIND_RUNS && office > 0.5) {
         // the tenant run: 3-7 room cells of 3.6 m along this facade plane's floor.
         let fl = floor(pos.y / 3.6);
-        let run = 3.0 + floor(5.0 * fract(sin(plane_hash * 91.7 + fl * 12.9898) * 43758.5453));
+        let run = rm_run_cells(plane_hash, fl);
         let along = floor(floor(dot(pos, tangent) / 3.6) / run);
-        rm_run_seed = fract(sin(plane_hash * 37.1 + fl * 78.233 + along * 4.719) * 43758.5453);
+        rm_run_seed = rm_run_draw(plane_hash, fl, along);
     }
     rm_lit_seed = -1.0;
     if (RM_LIT_RUNS && office > 0.5) {
         // (`--room-lit-runs`) the same run, taken at the pane's centre: a pane is lit or dark whole.
         let mid = corner + tangent * (0.5 * size.x) + vec3<f32>(0.0, 0.5 * size.y, 0.0);
         let fl = floor(mid.y / 3.6);
-        let run = 3.0 + floor(5.0 * fract(sin(plane_hash * 91.7 + fl * 12.9898) * 43758.5453));
+        let run = rm_run_cells(plane_hash, fl);
         let along = floor(floor(dot(mid, tangent) / 3.6) / run);
-        rm_lit_seed = fract(sin(plane_hash * 37.1 + fl * 78.233 + along * 4.719) * 43758.5453);
+        rm_lit_seed = rm_run_draw(plane_hash, fl, along);
     }
     // A forced shop glass carries its building's switch class in the kind
     // signs and the size parity (not packed here: one class per window from
@@ -3226,7 +3283,7 @@ fn rm_pane_normal(pane: vec4<f32>, pos: vec3<f32>, ng: vec3<f32>) -> vec3<f32> {
     let q = clamp((local - (ci + 0.5) * cs) / (0.5 * cs), vec2<f32>(-1.0), vec2<f32>(1.0));
     let corner = pos - tangent * local.x - vec3<f32>(0.0, local.y, 0.0);
     let key = floor(corner * 2.0 + 0.5) + vec3<f32>(ci.x * 7.0, ci.y * 13.0, 0.0);
-    let h1 = fract(sin(dot(key, vec3<f32>(12.9898, 78.233, 37.719))) * 43758.5453);
+    let h1 = rm_pane_draw(key);
     let h2 = fract(h1 * 31.7 + 0.13);
     let h3 = fract(h1 * 57.3 + 0.71);
     let h4 = fract(h1 * 83.9 + 0.29);
@@ -3310,7 +3367,7 @@ fn rm_authored_glass(s: ptr<function, Surface>, m: ptr<function, Material>, worl
     let sub_v = step(sh * 0.52, ly);
     let u_cell = floor(along / 2.6);
     let pkey = vec3<f32>(u_cell + ang_bin * 19.0 + f32(ob.lod_group % 251u) * 0.37, fl * 3.0 + sub_v, ang_bin * 0.73 + 1.3);
-    let h1 = fract(sin(dot(pkey, vec3<f32>(12.9898, 78.233, 37.719))) * 43758.5453);
+    let h1 = rm_pane_draw(pkey);
     let h2 = fract(h1 * 31.7 + 0.13);
     let h3 = fract(h1 * 57.3 + 0.71);
     let h4 = fract(h1 * 83.9 + 0.29);
@@ -3353,7 +3410,7 @@ fn rm_authored_glass(s: ptr<function, Surface>, m: ptr<function, Material>, worl
     // room cell: stepping 1.4 m inward along -nf maps all facets of a curved bay to one apartment
     let inward = world.xz - origin - nf.xz * 1.4;
     let rcell = floor(inward / 3.8 + 0.5);
-    let rseed = fract(sin(dot(vec3<f32>(rcell.x, fl, rcell.y) + f32(ob.lod_group % 127u) * 0.17, vec3<f32>(12.9898, 78.233, 37.719))) * 43758.5453);
+    let rseed = rm_pane_draw(vec3<f32>(rcell.x, fl, rcell.y) + f32(ob.lod_group % 127u) * 0.17);
     let view_w = normalize(world - frame.cam_pos.xyz);
     let dir = vec3<f32>(dot(view_w, tf), view_w.y, max(-dot(view_w, nf), 0.04));
     let cam_d = length(world - frame.cam_pos.xyz);

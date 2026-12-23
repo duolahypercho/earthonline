@@ -999,7 +999,7 @@ fn wx_pane(pane: vec4<f32>, pos: vec3<f32>, ng: vec3<f32>, base_y: f32, room: u3
     }
     let corner = pos - tangent * p.local.x - vec3<f32>(0.0, p.local.y, 0.0);
     let c = floor(corner * 2.0 + 0.5);
-    p.seed = fract(sin(fract(c.x * 0.1031 + c.y * 0.11369 + c.z * 0.13787) * 311.7) * 43758.5453);
+    p.seed = rm_pane_seed(c);
     p.bottom = pos.y - p.local.y - base_y;
     return p;
 }
