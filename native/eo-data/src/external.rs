@@ -89,6 +89,13 @@ pub const CAR_DECALS: Set = Set { env: "EO_CAR_DECALS_ROOT", dir: "car-decals" }
 /// --fetch` does. Without them every tyre is drawn without tread maps.
 pub const VEHICLE_TREADS: Set = Set { env: "EO_VEHICLE_TREADS_ROOT", dir: "vehicle-treads" };
 
+/// The models a floor plan places and `--front-fittings` hangs (`native/assets/household-items.json`):
+/// built by `scripts/assets/household-items/` and kept in the asset store (`EO_ASSET_REMOTE`),
+/// not in the repository, so `scripts/setup-assets.py` does not fill this folder (not in [`ALL`]);
+/// `install.py --fetch` there does. Their records stay in `public/assets/items/`. Without the
+/// folder a walk-in house stands empty and a front keeps its boxes.
+pub const HOUSEHOLD_ITEMS: Set = Set { env: "EO_HOUSEHOLD_ITEMS_ROOT", dir: "household-items" };
+
 /// A privately cooked collection. Never fetched by setup-assets.py.
 pub const METAHUMAN_ACTOR: Set = Set { env: "EO_METAHUMAN_ACTOR", dir: "metahuman-actor" };
 
@@ -122,6 +129,14 @@ impl Set {
             Some(v) => Some(PathBuf::from(v)),
             None => repo_root.map(|r| r.join(DIR).join(self.dir)),
         }
+    }
+
+    /// Where a file that a record names by its repository path is read from: one under
+    /// `external/<dir>/` in this set's folder this run (None: nowhere), any other in the repository.
+    pub fn file(&self, repo_root: &Path, rel: &str) -> Option<PathBuf> {
+        let Ok(own) = Path::new(rel).strip_prefix(Path::new(DIR).join(self.dir)) else { return Some(repo_root.join(rel)) };
+        let root = self.resolve(std::env::var_os(self.env), default_enabled().then_some(repo_root))?;
+        Some(root.join(own))
     }
 
     /// Whether this run's folder comes from the variable (else the default folder).
@@ -159,6 +174,15 @@ mod tests {
             assert_eq!(set.resolve(None, Some(repo)), Some(want.clone()), "{}", set.env);
             assert_eq!(set.resolve(Some(OsString::new()), Some(repo)), Some(want), "{} empty", set.env);
         }
+    }
+
+    #[test]
+    fn a_record_names_a_sets_file_by_its_repository_path() {
+        let set = Set { env: "EO_TEST_NO_SUCH_SET_ROOT", dir: "household-items" };
+        let repo = Path::new("repo");
+        assert_eq!(set.file(repo, "external/household-items/fridge/fridge.glb"), Some(repo.join("external/household-items/fridge/fridge.glb")));
+        assert_eq!(set.file(repo, "public/assets/items/a.glb"), Some(repo.join("public/assets/items/a.glb")));
+        assert_eq!(set.file(repo, "external/household-items-2/a.glb"), Some(repo.join("external/household-items-2/a.glb")));
     }
 
     #[test]

@@ -423,6 +423,7 @@ impl<'a> FrameIn<'a> {
 pub struct AudioRuntime {
     pub engine: Engine,
     pub director: Director,
+    house: crate::house_sound::HouseSounds,
     place: Option<PlaceGrid>,
     place_rx: Option<Receiver<PlaceGrid>>,
     probe: Option<SurfaceProbe>,
@@ -662,7 +663,10 @@ impl AudioRuntime {
         }
         // (`--npc-life` dogs, `--pigeons`, `--crows`) their sounds, while they are drawn: the shipped clips join the bank.
         let animals_on = output != Output::Off && args.animal_sounds && (args.npc.dogs() || args.pigeons || args.crows);
-        let extra = if animals_on { animal_manifests(&world.paths.repo_root) } else { vec![] };
+        let mut extra = if animals_on { animal_manifests(&world.paths.repo_root) } else { vec![] };
+        if output != Output::Off {
+            extra.extend(crate::house_sound::sound_sets(&world.paths.repo_root));
+        }
         let engine = Engine::start_with_packs(output, root, audio_cues, extra, car_radio); // (`--audio-cues`) the procedural cues' clips
         let (tx, rx) = std::sync::mpsc::channel();
         if output != Output::Off {
@@ -696,6 +700,7 @@ impl AudioRuntime {
         AudioRuntime {
             engine,
             director,
+            house: Default::default(),
             place: None,
             place_rx: Some(rx),
             probe,
@@ -831,6 +836,10 @@ impl AudioRuntime {
             }
             _ => Surface::Concrete,
         };
+        let surface = match f.player {
+            Some((p, _)) => crate::house_sound::surface(p.character.feet(), surface),
+            None => surface,
+        };
         let (weather, hour) = match f.renderer {
             Some(r) => (weather_of(&r.look.sky.weather()), r.look.time_of_day() as f32),
             None => (Weather::default(), 12.0),
@@ -850,6 +859,7 @@ impl AudioRuntime {
             menu: f.menu,
             volume: self.volume,
         };
+        self.house.frame(&mut self.engine, &mut self.director, f.eye, f.dt as f32);
         let mut n = self.director.frame(&mut self.engine, &input);
         if let (Some(an), Some(bank)) = (&mut self.animals, self.engine.bank().cloned()) {
             let before = self.engine.pending();

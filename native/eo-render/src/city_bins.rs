@@ -41,6 +41,7 @@ use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use wgpu::{BufferUsages as Usage, RenderPipeline, ShaderStages, TextureView};
 
 pub(crate) mod signature;
+pub mod surfaces; // (`--city-surface-shaders`)
 pub(crate) mod traced_near; // (`--drop-replaced-light`)
 pub mod old_light; // (`--drop-replaced-light`)
 #[cfg(test)]
@@ -133,7 +134,9 @@ struct Params {
     words: u32,
     materials: u32,
     records: u32,
-    pad: [u32; 2],
+    /// (`--city-surface-shaders`) 1: this frame's triangles go by their surface too.
+    surfaces: u32,
+    pad: u32,
     kinds: [u32; KINDS],
     lists: [[u32; 4]; 2 * LISTS.len()],
     classes: [u32; 16],
@@ -426,7 +429,8 @@ impl CityBins {
             words: marks as u32,
             materials: one.len() as u32,
             records: materials.len() as u32,
-            pad: [0; 2],
+            surfaces: 0,
+            pad: 0,
             kinds: [0; KINDS],
             lists: [[0; 4]; 2 * LISTS.len()],
             classes: [0; 16],
@@ -668,6 +672,11 @@ impl CityBins {
         if targets.as_ref().is_none_or(|t| t.size != size) {
             *targets = Some(Arc::new(self.make_targets(size)));
             (c.params.width, c.params.height) = size;
+            queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&c.params));
+        }
+        let surfaces = u32::from(surfaces::on());
+        if c.params.surfaces != surfaces {
+            c.params.surfaces = surfaces;
             queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&c.params));
         }
         drop(c);
@@ -1036,6 +1045,8 @@ impl CityBins {
             "failed": c.failed.len(),
             "kinds": c.params.kinds.iter().filter(|k| **k != 0).count(),
             "kinds_without_a_class": u32::from(c.unnamed != 0),
+            "surfaces": c.params.surfaces,
+            "surface_classes": c.params.kinds.iter().filter(|k| **k != 0 && surfaces::split(**k - 1).1.is_some()).count(),
             "triangles_on_screen": c.triangles,
             "objects_without_marks": c.crowded,
             "materials_on_screen": c.weight.len(),

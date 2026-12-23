@@ -12,6 +12,9 @@
 const PR_FENCE_BOARD_M: f32 = 0.1397;
 // A framing piece (a post, a rail, the cap: eo-app yards.rs `timber`): plain timber, no boards.
 const PR_FENCE_TIMBER: u32 = 1073741824u;
+// (`--wall-condition`, eo-app yards.rs) boards of an aged span, and a board replaced in new wood.
+const PR_FENCE_OLD: u32 = 268435456u;
+const PR_FENCE_FRESH: u32 = 536870912u;
 // A weathered cedar fence's silver grey (sRGB about 125, 118, 108; INFERRED
 // from photographs of old unstained fences): the boards go to it board by board.
 const PR_FENCE_WEATHERED: vec3<f32> = vec3<f32>(0.205, 0.181, 0.150);
@@ -32,7 +35,7 @@ fn pr_fence(s: ptr<function, Surface>, inst: PrInstance, local: vec3<f32>, dlx: 
     // weathering (with the yards' plants, PR_FENCE_AGED): each board its own share of
     // the silver grey, more toward the sun-bleached top; framing a little less.
     var tone = (*s).albedo;
-    if (PR_FENCE_AGED) {
+    if (PR_FENCE_AGED && (inst.variant & PR_FENCE_FRESH) == 0u) {
         let bw = floor(s_line / PR_FENCE_BOARD_M);
         let grey = 0.35 + 0.45 * st_hash(vec2<f32>(bw, 7.0) + seed) + 0.25 * smoothstep(0.4, 1.0, q.y / max(inst.scale.y, 0.5));
         tone = mix(tone, PR_FENCE_WEATHERED, clamp(grey * select(1.0, 0.8, timber), 0.0, 0.95));
@@ -91,6 +94,10 @@ fn pr_fence(s: ptr<function, Surface>, inst: PrInstance, local: vec3<f32>, dlx: 
     // splash and damp at the foot (the foot is sunk; the ground meets it about 0.1 m up), grey weathering up the boards.
     let foot = smoothstep(0.1, 0.45, q.y);
     alb = alb * mix(0.62, 1.0, foot);
+    // an old board's foot stays wet longer: darker higher up (INFERRED).
+    if ((inst.variant & PR_FENCE_OLD) != 0u) {
+        alb = alb * mix(0.65, 1.0, smoothstep(0.15, 0.7, q.y));
+    }
     (*s).albedo = alb;
     (*s).rough = rough;
     (*s).n = n;

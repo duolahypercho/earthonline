@@ -1,0 +1,42 @@
+{
+  "id": "fixture-corner-shop",
+  "archetype": "fixture-shop",
+  "storeys": 1,
+  "front_width_m": 5.0,
+  "depth_m": 7.0,
+  "exterior_wall_m": 0.2,
+  "opt_in": true,
+  "fixed": true,
+  "needs": {
+    "sill_m": [0.0, 0.05],
+    "openings": [
+      { "id": "shopfront", "at": [1.4, 0.0], "width_m": 1.6, "sill_m": 0.4, "head_m": 2.4 }
+    ],
+    "exits": [{ "id": "back", "at": [1.5, 7.0], "part": "back-door" }]
+  },
+  "levels": [
+    {
+      "height_m": 3.0,
+      "rooms": [{ "id": "sales", "kind": "shop", "rect": [0.2, 0.2, 4.8, 6.8] }],
+      "doors": [{ "id": "front", "from": "outside", "to": "sales", "at": [3.6, 0.2], "width_m": 0.9, "type": "entry" }]
+    }
+  ],
+  "placements": [
+    { "id": "counter", "asset": "items/fixture_counter", "at": [1.2, 4.5, 0.0], "room": "sales" },
+    { "id": "till", "asset": "items/fixture_till", "at": [1.2, 4.5, 0.95], "yaw_deg": 180.0, "room": "sales" },
+    { "id": "pendant", "asset": "items/fixture_pendant", "at": [2.5, 3.0, 2.5], "room": "sales" }
+  ],
+  "lamps": [
+    { "id": "light", "at": [2.5, 3.0, 2.45], "color": [1.0, 0.9, 0.8], "candela": 40.0, "belongs_to": "pendant" }
+  ],
+  "parts": [
+    {
+      "id": "back-door",
+      "handle": [1.9, 7.0, 1.0],
+      "prompt": "back door",
+      "seconds": 1.0,
+      "collider": true,
+      "motion": { "type": "hinge", "pivot": [1.1, 7.0, 0.0], "open_deg": -90.0 }
+    }
+  ]
+}

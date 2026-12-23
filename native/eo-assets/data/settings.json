@@ -89,6 +89,50 @@
       "params": {
         "record": {"value": null, "kind": "name", "choices": ["metal/chrome", "metal/steel", "metal/alloy", "metal/cast", "metal/bronze", "metal/brass", "metal/copper", "metal/brushed-aluminium", "rubber/epdm", "rubber/tyre", "paint/white-enamel"], "scopes": ["material"], "note": "Unset: its own."}
       }
+    },
+    {
+      "id": "house/sound",
+      "master": "setting",
+      "source": "derived: EPA 550/9-74-004 table B-4 for closed_db and open_db (warm climate); the rest estimate",
+      "note": "How a walk-in house with a floor plan sounds (--house-plans, eo-audio house.rs). Read again after an edit.",
+      "params": {
+        "closed_db": {"value": 24, "bounds": [0, 60], "unit": "dB", "scopes": ["world"], "source": "derived: EPA 550/9-74-004 table B-4, house, warm climate, windows closed", "note": "Taken off outdoor sound with the ways out shut."},
+        "open_db": {"value": 12, "bounds": [0, 60], "unit": "dB", "scopes": ["world"], "source": "derived: EPA 550/9-74-004 table B-4, house, warm climate, windows open; an open door taken as the same (estimate)", "note": "The same with a way out wide open."},
+        "yard_db": {"value": 5, "bounds": [0, 40], "unit": "dB", "scopes": ["world"], "source": "estimate: a house between the street and its back yard", "note": "Taken off street sound in the back yard."},
+        "closed_cut_hz": {"value": 1000, "bounds": [100, 20000], "unit": "Hz", "scopes": ["world"], "source": "estimate: walls and glass pass low notes", "note": "The street's high cut indoors, ways out shut."},
+        "open_cut_hz": {"value": 6000, "bounds": [100, 20000], "unit": "Hz", "scopes": ["world"], "source": "estimate", "note": "The same with one open."},
+        "threshold_m": {"value": 1.0, "bounds": [0.1, 5], "unit": "m", "scopes": ["world"], "source": "estimate", "note": "How far past the front leaf a listener is fully indoors."},
+        "level": {"value": 1.0, "bounds": [0, 4], "unit": "ratio", "scopes": ["world"], "source": "estimate", "note": "Every sound of the house: doors, parts, items."}
+      }
+    },
+    {
+      "id": "interior/item",
+      "master": "setting",
+      "source": "estimate: ranges are limits of the control; unset is the plan's own value",
+      "note": "One item a walk-in house's plan places (--house-plans, eo-app house_settings.rs). The object id is <building record id>/<plan item id>; an asset's is items/<asset>. Null: as the plan has it.",
+      "params": {
+        "x": {"value": null, "kind": "number", "bounds": [-100, 100], "unit": "m", "scopes": ["object"], "note": "Where the item stands, along the building's front."},
+        "y": {"value": null, "kind": "number", "bounds": [-100, 100], "unit": "m", "scopes": ["object"], "note": "Where the item stands, back from the building's front."},
+        "z": {"value": null, "kind": "number", "bounds": [-20, 50], "unit": "m", "scopes": ["object"], "note": "Height over its floor."},
+        "turn": {"value": null, "kind": "number", "bounds": [-180, 180], "unit": "deg", "scopes": ["object"], "note": "Yaw."},
+        "pitch": {"value": null, "kind": "number", "bounds": [-180, 180], "unit": "deg", "scopes": ["object"]},
+        "roll": {"value": null, "kind": "number", "bounds": [-180, 180], "unit": "deg", "scopes": ["object"]},
+        "open": {"value": null, "kind": "number", "bounds": [0, 1], "unit": "share", "scopes": ["object", "asset", "building"], "note": "How far its moving parts stand open. On one part (object/<building>/<part id>) or on all of an item's."},
+        "visible": {"value": null, "kind": "flag", "scopes": ["object", "asset", "building", "city", "world"], "note": "Drawn or not. A hidden item's lamp gives no light; its collision boxes follow when the house next opens."},
+        "lamp_on": {"value": null, "kind": "flag", "scopes": ["object", "asset", "building", "city", "world"], "note": "Holds its lamp on or off, over the switches."},
+        "lamp_intensity": {"value": null, "kind": "number", "bounds": [0, 5000], "unit": "cd", "scopes": ["object", "asset", "building", "city", "world"]},
+        "lamp_colour": {"value": null, "kind": "number", "bounds": [1500, 6500], "unit": "K", "scopes": ["object", "asset", "building", "city", "world"], "note": "Colour temperature of its light."}
+      }
+    },
+    {
+      "id": "interior/door",
+      "master": "setting",
+      "source": "estimate: ranges are limits of the control; unset is the plan's own value",
+      "note": "One door of a walk-in house that is no item's part (--house-plans, eo-app house_interact.rs). The object id is <building record id>/<plan part id>. Null: as the plan has it.",
+      "params": {
+        "open": {"value": null, "kind": "number", "bounds": [0, 1], "unit": "share", "scopes": ["object", "building", "city", "world"], "note": "How far the door stands open. It moves there when set; a hand may move it after."},
+        "locked": {"value": null, "kind": "flag", "scopes": ["object", "building", "city", "world"], "note": "A locked door does not open by hand. Setting open still moves it."}
+      }
     }
   ]
 }

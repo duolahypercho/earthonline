@@ -558,6 +558,13 @@ The demo's `characters/SOURCE.md` records the asset origins.
 
 ## Sounds (shipped)
 
+- **House sounds** (`public/assets/sounds/house/`): 16 clips (doors, drawers,
+  a blind, switches, a tap, a flush, a fridge, a clock, steps on grass) cut,
+  filtered, faded and mixed to mono from 15 recordings by Joseph Sardin,
+  [BigSoundBank](https://bigsoundbank.com/), each under CC0 1.0. Pages and
+  digests of the originals: `house-sounds.provenance.json` there; the clips'
+  own: `house-sounds.json`. `house-sounds-bank.json` names clips the sound
+  bank already has.
 - **Animal sounds** (`public/assets/animals/sfx/`): the leashed bulldog's
   23 clips (barks, breathing, sniffs, run taps, shaking, peeing, pooping,
   straining), cut, filtered, faded and mixed to mono by
