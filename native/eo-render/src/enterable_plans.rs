@@ -1321,7 +1321,6 @@ pub fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned,
         }
         // the template mirrored so its entry column is on the door's side of the house
         let mirror = ((xc0 + xc1) / 2.0 > pw / 2.0) != ((rs0 + rs1) / 2.0 > (smin + smax) / 2.0);
-        let mx = |x: f64| if mirror { pw - x } else { x };
         let (c0, c1) = if mirror { (pw - xc1, pw - xc0) } else { (xc0, xc1) };
         // a column against a party wall: the template's outer wall band beside it goes where the
         // recess's own cheek stands, wherever the outline's inner box ends
