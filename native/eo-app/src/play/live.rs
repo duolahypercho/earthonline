@@ -176,6 +176,8 @@ pub(super) struct Session {
     vehicles: Vec<(eo_player::vehicle::VehicleModel, editor::Object)>,
     activated: usize,
     city_lights: Option<u32>,
+    /// (scene version, when) the placed plants were last handed to the props.
+    plants_synced: Option<(u64, Instant)>,
     seen: VecDeque<(String, String, String, Value)>,
     started: Option<Instant>,
     test_seconds: Option<u64>,
@@ -359,6 +361,7 @@ impl Session {
             vehicles: Vec::new(),
             activated: 0,
             city_lights: None,
+            plants_synced: None,
             seen: VecDeque::new(),
             started: None,
             test_seconds: std::env::var("EO_LIVE_TEST_SECONDS")
@@ -468,7 +471,9 @@ impl Session {
                 json!({"actor":actor,"offscreen":self.offscreen,"recent_sessions":self.actors.len(),"editable":self.enabled&&!frozen,
                     "frozen":frozen,"values":self.scene.values,"placement_m":position,"player":self.player,
                     "recording":recording,"restart_blocked":restart_blocked,
-                    "assets":self.scene.catalog.models.len(),"devlogs":eo_render::devlog::enabled()})
+                    "assets":self.scene.catalog.models.len() + self.scene.catalog.plants.len(),
+                    // (plants and planters listed; 0 while the props load, and with --no-props)
+                    "plants":self.scene.catalog.plants.len(),"devlogs":eo_render::devlog::enabled()})
             }
             Command::Assets {
                 actor,
@@ -476,16 +481,9 @@ impl Session {
                 offset,
             } => {
                 self.touch(actor)?;
-                let keys = self
-                    .scene
-                    .catalog
-                    .models
-                    .keys()
-                    .filter(|k| k.starts_with(prefix.as_deref().unwrap_or("")))
-                    .collect::<Vec<_>>();
-                let start = offset.unwrap_or_default().min(keys.len());
-                let end = (start + 128).min(keys.len());
-                json!({"assets":&keys[start..end],"total":keys.len(),"next":(end<keys.len()).then_some(end),"missing":self.scene.catalog.missing})
+                let mut page = self.scene.catalog.page(prefix.as_deref().unwrap_or(""), offset.unwrap_or_default());
+                page["missing"] = json!(self.scene.catalog.missing);
+                page
             }
             Command::Features {} => {
                 json!({"panels":PAGES,"boolean":crate::flags::names().collect::<Vec<_>>(),"hour":"0 <= hour < 24","fov":"25-110 degrees or null",
@@ -497,7 +495,11 @@ impl Session {
                 "model_options":{"hidden":"boolean","clip":"person only, walk/idle/talk/phone","phase":"person only, 0 to 1 freezes clip, null to play"},
                 "light.<id>":{"position":"[x,y,z] metres","candela":"0-100000","kelvin":"2000-12000","range":"0.5-100 metres","limit":self.scene.light_limit,
                     "kind":"point, existing night-light gather. Delete with null."},
-                "object.<id>":{"asset":"exact earth_assets key","position":"[x,y,z] metres, see placement_m","yaw":"optional degrees +/-360","scale":"optional 0.1 .. 10","color":"optional RRGGBB"},
+                "object.<id>":{"asset":"exact earth_assets key","position":"[x,y,z] metres, see placement_m","yaw":"optional degrees +/-360","scale":"optional 0.1 .. 10","color":"optional RRGGBB, not on plants"},
+                "plant_options":{"assets":"plant/<name> and planter/<name>, earth_assets gives each one's height_m and crown_m",
+                    "height_m":"metres, default the model's own; 0.1 .. 10 times it, instead of scale",
+                    "on":"object id of a planter/ object the plant stands in; position is then [x,0,z] metres from its soil centre, default [0,0,0]",
+                    "wind":"boolean, default: moves unless something solid is over it"},
                 "delete":"set object.<id> to null","instances":"visual, session only, up to 512","change_limit":128,
                 "activation":"earth_activate transfers one stock-size sedan, sedanLuxe, deliveryVan or compactHatch to gameplay for the rest of this run. Walk up and press F to drive.",
                 "play":"earth_play accepts forward and right inputs (-1..1), turn (degrees/s, positive left), duration_ms up to 1000. Local input takes priority. With --planet, a grounded on-foot player can send input.planet city with duration_ms 0 to open the SF fly camera. Wait for planet.view city before choosing a region. With the fly camera active, input.planet accepts land/fly/sf/player or a mounted region1 through region4 with duration_ms 0, walk for 1-1000 ms while walking, or look for 1-1000 ms while flying or walking with turn (left positive) and/or pitch (up positive), each +/-180 degrees/s.",
@@ -855,12 +857,36 @@ impl Session {
         self.scene.paused()
     }
 
+    /// The placed plants and planters to the props, and the props' plants to the
+    /// catalog. A plant with no `wind` of its own stands still under a roof: a ray
+    /// straight up from it meets the fixed world. It is asked again each second, as
+    /// the collision streams in.
+    pub(super) fn sync_plants(&mut self, props: &mut crate::props::PropsRuntime, cw: &eo_player::world::CollisionWorld) {
+        if self.scene.catalog.plants.is_empty()
+            && let Some(plants) = props.plants()
+        {
+            self.scene.catalog.load_plants(&plants);
+        }
+        let now = Instant::now();
+        let due = self.plants_synced.is_none_or(|(v, t)| v != self.scene.version || now.duration_since(t).as_secs() >= 1);
+        if !due || self.scene.catalog.plants.is_empty() {
+            return;
+        }
+        self.plants_synced = Some((self.scene.version, now));
+        let placements = self.scene.placements(|p| {
+            // (from 5 cm over its foot, clear of the floor it stands on; 10 km is past any roof)
+            let from = glam::DVec3::new(f64::from(p[0]), f64::from(p[1]) + 0.05, f64::from(p[2]));
+            cw.raycast(from, glam::DVec3::Y, 10_000.0, eo_player::world::layer::WORLD | eo_player::world::layer::STREET, None).is_some()
+        });
+        props.set_placed(&placements);
+    }
+
     pub(super) fn append(&self, out: &mut Vec<eo_agents::GpuAgent>, time: f64) {
         out.extend(
             self.scene
                 .objects
                 .values()
-                .filter(|obj| !obj.hidden)
+                .filter(|obj| !obj.hidden && !editor::is_prop(&obj.asset))
                 .map(|obj| obj.instance(&self.scene.catalog, time)),
         );
     }

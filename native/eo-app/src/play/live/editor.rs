@@ -1,6 +1,8 @@
 //! A transaction targets fields, not the whole scene. Object transforms are
 //! indivisible. A stale revision may still change a different field.
 use super::*;
+use crate::props::placed::Placement;
+use eo_render::veg_family::catalog::PlantModel;
 use eo_agents::{CLASS_CREATURE, CLASS_PERSON, CLASS_VEHICLE, GpuAgent, library::Library};
 use serde::Serialize;
 use std::collections::{BTreeMap, VecDeque};
@@ -36,6 +38,8 @@ const HISTORY: usize = 128;
 #[serde(deny_unknown_fields)]
 pub(super) struct Object {
     pub asset: String,
+    /// World metres; with `on`, the offset from that planter's soil centre in its frame.
+    #[serde(default)]
     pub position: [f32; 3],
     #[serde(default)]
     pub yaw: f32,
@@ -49,7 +53,21 @@ pub(super) struct Object {
     pub clip: Option<String>,
     #[serde(default)]
     pub phase: Option<f32>,
+    /// (plants and planters) the height to stand at (m); the scale follows from the model's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height_m: Option<f32>,
+    /// (plants) the object id of the planter it stands in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<String>,
+    /// (plants) whether the wind moves it; None: unless something solid is over it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wind: Option<bool>,
 }
+/// Plants and planters are prop instances (`props/placed.rs`), not agents.
+pub(super) fn is_prop(asset: &str) -> bool {
+    asset.starts_with("plant/") || asset.starts_with("planter/")
+}
+const SCALE: std::ops::RangeInclusive<f32> = 0.1..=10.;
 pub const CLIPS: &[&str] = &["walk", "idle", "talk", "phone"];
 fn unit() -> f32 {
     1.0
@@ -63,9 +81,43 @@ pub(super) struct Catalog {
     pub models: BTreeMap<String, u32>,
     pub missing: Vec<String>,
     pub duration: [f64; 4],
+    /// The plants and planters the props library holds, by asset; empty until it is loaded.
+    pub plants: BTreeMap<String, PlantModel>,
 }
 
 impl Catalog {
+    pub fn load_plants(&mut self, plants: &[PlantModel]) {
+        if self.plants.is_empty() {
+            self.plants = plants.iter().map(|p| (p.asset.clone(), p.clone())).collect();
+        }
+    }
+
+    /// A page of up to 128 asset names with `prefix`, and each plant's and planter's sizes.
+    pub fn page(&self, prefix: &str, offset: usize) -> Value {
+        let mut keys: Vec<&String> = self.models.keys().chain(self.plants.keys()).filter(|k| k.starts_with(prefix)).collect();
+        keys.sort_unstable();
+        let start = offset.min(keys.len());
+        let end = (start + 128).min(keys.len());
+        let mm = |v: f32| (f64::from(v) * 1000.).round() / 1000.;
+        let details: serde_json::Map<String, Value> = keys[start..end]
+            .iter()
+            .filter_map(|k| self.plants.get(*k))
+            .map(|p| {
+                let mut d = json!({"label":p.label,"height_m":mm(p.height_m),"crown_m":p.crown_m.map(mm),
+                    "far_picture":p.far_picture,"draw_distance_m":mm(p.draw_distance_m)});
+                if let Some(soil) = p.soil_m {
+                    d["soil_m"] = json!(mm(soil));
+                }
+                (p.asset.clone(), d)
+            })
+            .collect();
+        let mut page = json!({"assets":&keys[start..end],"total":keys.len(),"next":(end<keys.len()).then_some(end)});
+        if !details.is_empty() {
+            page["details"] = Value::Object(details);
+        }
+        page
+    }
+
     pub fn load(&mut self, lib: &Library) {
         if !self.models.is_empty() {
             return;
@@ -105,9 +157,16 @@ impl Catalog {
 
 impl Object {
     fn validate(&self, catalog: &Catalog) -> Result<()> {
+        if is_prop(&self.asset) {
+            return self.validate_prop(catalog);
+        }
         ensure!(
             catalog.models.contains_key(&self.asset),
             "asset unavailable, check earth_assets"
+        );
+        ensure!(
+            self.height_m.is_none() && self.on.is_none() && self.wind.is_none(),
+            "height_m, on and wind belong to plant/ and planter/ assets"
         );
         ensure!(
             self.position.iter().all(|n| n.abs() <= 100000.)
@@ -129,6 +188,47 @@ impl Object {
             "person animation requires walk, idle, talk or phone and optional phase 0 to 1"
         );
         Ok(())
+    }
+
+    fn validate_prop(&self, catalog: &Catalog) -> Result<()> {
+        ensure!(
+            !catalog.plants.is_empty(),
+            "plants are not loaded (the props are still loading, or --no-props): retry after earth_status lists them"
+        );
+        let Some(plant) = catalog.plants.get(&self.asset) else {
+            bail!("unknown plant asset {}, list them with earth_assets prefix plant/ or planter/", self.asset);
+        };
+        ensure!(
+            self.position.iter().all(|n| n.abs() <= 100000.) && self.yaw.abs() <= 360.,
+            "invalid position or yaw"
+        );
+        ensure!(
+            self.color.eq_ignore_ascii_case("ffffff") && self.clip.is_none() && self.phase.is_none(),
+            "a plant or planter has no color, clip or phase"
+        );
+        match self.height_m {
+            Some(h) => {
+                ensure!(self.scale == 1., "give height_m or scale, not both");
+                let (lo, hi) = (plant.height_m * SCALE.start(), plant.height_m * SCALE.end());
+                ensure!(
+                    (lo..=hi).contains(&h),
+                    "height_m for {} must be {lo:.3} to {hi:.3} metres (its model stands {:.3} m)",
+                    self.asset,
+                    plant.height_m
+                );
+            }
+            None => ensure!(SCALE.contains(&self.scale), "scale must be 0.1 to 10"),
+        }
+        ensure!(
+            self.on.is_none() || self.asset.starts_with("plant/"),
+            "only a plant/ asset can stand on a planter"
+        );
+        Ok(())
+    }
+
+    /// The model's scale: from `height_m` when it is given.
+    fn size(&self, plant: &PlantModel) -> f32 {
+        self.height_m.map_or(self.scale, |h| h / plant.height_m)
     }
 
     pub fn instance(&self, catalog: &Catalog, time: f64) -> GpuAgent {
@@ -385,6 +485,10 @@ impl Scene {
                     if !v.is_null() {
                         let obj: Object = serde_json::from_value(v.clone())?;
                         obj.validate(&self.catalog)?;
+                        ensure!(
+                            obj.on.is_some() || v.get("position").is_some(),
+                            "{key} needs a position (or a planter to stand on, with on)"
+                        );
                         if !self.objects.contains_key(key) {
                             count += 1;
                         }
@@ -401,12 +505,73 @@ impl Scene {
                 "unknown field or invalid value for {key}, see earth_features"
             );
         }
+        self.check_planters(patch)?;
         ensure!(count <= MAX_INSTANCES, "scene is full");
         ensure!(
             lights <= self.light_limit,
             "live point light capacity exceeded"
         );
         Ok(())
+    }
+
+    /// The `on` relations as the patch would leave them: each names a planter in the
+    /// scene, and the plant stands inside it.
+    fn check_planters(&self, patch: &Patch) -> Result<()> {
+        if !patch.keys().any(|k| k.starts_with("object.")) {
+            return Ok(());
+        }
+        let mut after = self.objects.clone();
+        for (key, v) in patch.iter().filter(|(k, _)| k.starts_with("object.")) {
+            if v.is_null() {
+                after.remove(key);
+            } else {
+                after.insert(key.clone(), serde_json::from_value(v.clone())?);
+            }
+        }
+        for (key, obj) in &after {
+            let Some(id) = &obj.on else { continue };
+            let Some(holder) = after.get(&format!("object.{id}")) else {
+                bail!("{key} stands on {id}, which is not in the scene (move or remove it in the same change)");
+            };
+            let Some(planter) = self.catalog.plants.get(&holder.asset).filter(|p| p.soil_m.is_some()) else {
+                bail!("{key} stands on {id}, which is not a planter/ object");
+            };
+            let k = holder.size(planter);
+            let [x, y, z] = obj.position;
+            ensure!(
+                y == 0. && x.abs() <= planter.half_m[0] * k && z.abs() <= planter.half_m[1] * k,
+                "{key}: on a planter, position is [x, 0, z] from its soil centre, within x {:.3} and z {:.3} m",
+                planter.half_m[0] * k,
+                planter.half_m[1] * k
+            );
+        }
+        Ok(())
+    }
+
+    /// The plants and planters to draw. `roofed` answers whether something solid is
+    /// over a point, for the objects whose `wind` is not set.
+    pub fn placements(&self, mut roofed: impl FnMut([f32; 3]) -> bool) -> Vec<Placement> {
+        let turn = |yaw: f32, v: [f32; 3]| (glam::Quat::from_rotation_y(yaw.to_radians()) * glam::Vec3::from(v)).to_array();
+        self.objects
+            .values()
+            .filter(|obj| !obj.hidden && is_prop(&obj.asset))
+            .filter_map(|obj| {
+                // (a saved asset this launch's library does not hold is left out, not drawn wrong)
+                let plant = self.catalog.plants.get(&obj.asset)?;
+                let pos = match &obj.on {
+                    None => obj.position,
+                    Some(id) => {
+                        let holder = self.objects.get(&format!("object.{id}")).filter(|h| !h.hidden)?;
+                        let planter = self.catalog.plants.get(&holder.asset)?;
+                        let soil = planter.soil_m? * holder.size(planter);
+                        let off = turn(holder.yaw, [obj.position[0], 0., obj.position[2]]);
+                        [holder.position[0] + off[0], holder.position[1] + soil, holder.position[2] + off[2]]
+                    }
+                };
+                let sheltered = !obj.wind.unwrap_or_else(|| !roofed(pos));
+                Some(Placement::of(plant, pos, obj.yaw.to_radians(), obj.size(plant), sheltered))
+            })
+            .collect()
     }
 
     pub fn transfer(&mut self, actor: &str, patch: &Patch) {

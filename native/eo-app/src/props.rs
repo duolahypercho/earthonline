@@ -20,6 +20,7 @@ pub(crate) mod ground_plants; // (`--basin-plants` .. `--wall-ivy`) the street's
 pub(crate) mod lidar_trees; // (`--no-lidar-trees`) the hill parks' trees from the USGS 3DEP lidar (eo-hills trees)
 pub(crate) mod grove_trees; // (`--grove-trees`) the Mount Sutro and Pioneer Park groves as the coastal tree models
 mod surveyed;
+pub(crate) mod placed; // plants and planters placed by hand (the live editor), in the same instance arena
 mod fig;
 mod inventory;
 pub(crate) mod canopy_feed; // (`--canopy-light`) the trees' crowns for the occlusion pass's map (eo-render canopy.rs)
@@ -736,6 +737,8 @@ struct LibFacts {
     /// resident props tiles when `source_lighting` is off (`--play-look`), without duplicating
     /// `lt_lamps` `LT_REGISTERED` when `source_lighting` is on.
     fillmore_geary_lights: HashMap<Key, Vec<GpuLampLight>>,
+    /// Every plant and planter the cooked library holds (placed by hand: `placed.rs`).
+    plants: Arc<Vec<eo_render::veg_family::catalog::PlantModel>>,
 }
 
 /// (`--tree-impostors`) what the tile workers make a far tree's impostor record from.
@@ -1249,6 +1252,8 @@ pub struct PropsRuntime {
     threads: Vec<std::thread::JoinHandle<()>>,
     slots: HashMap<Key, Slot>,
     alloc: eo_render::kit::RangeAlloc,
+    plants: Option<Arc<Vec<eo_render::veg_family::catalog::PlantModel>>>,
+    placed: placed::Placed,
     lamp_free: Vec<u32>,
     lamp_next: u32,
     lamp_src: HashMap<u32, LiveRef>,
@@ -1341,6 +1346,8 @@ impl PropsRuntime {
             threads: vec![],
             slots: HashMap::new(),
             alloc: eo_render::kit::RangeAlloc::new(INSTANCE_CAPACITY),
+            plants: None,
+            placed: Default::default(),
             lamp_free: vec![],
             lamp_next: 0,
             lamp_src: HashMap::new(),
@@ -1779,7 +1786,7 @@ impl PropsRuntime {
                         lib2::SF_BIGBELLY_BIN,
                     ]
                     .map(|slot| lib.models.get(slot as usize).is_some_and(|m| m.meshes[0] != eo_render::props_lib::NONE));
-                    let facts = LibFacts { fig: None, park_trees, park, species: lib.tree_species.len(), tree_dims: lib.tree_dims.clone(), sign_variants: overhead_js.as_ref().map(|o| o.sign_variants.len()).unwrap_or(0), veg, sockets, sign_faces, signal_poles, signal_pole_variants: p2.signal_pole_variants, name_signs, push_buttons: p2.push_buttons, pole_cut: p2.pole_cut, level_arm_diameter: p2.arm_diameter, cabinet_model, pull_boxes: p2.pull_boxes, sign_channels: p2.sign_channels, arbor: arbor_drawn.zip(ez.as_deref()).map(|(a, e)| ArborFacts::new(e, a, lib.tree_species.len())), ti: ti_facts, supermarket, gas_station_exclusions, wall_meter_recessed, embarcadero_models, vlog_models, russian_hill_plants, fillmore_geary_plants, fillmore_geary_lights };
+                    let facts = LibFacts { fig: None, park_trees, park, species: lib.tree_species.len(), tree_dims: lib.tree_dims.clone(), sign_variants: overhead_js.as_ref().map(|o| o.sign_variants.len()).unwrap_or(0), veg, sockets, sign_faces, signal_poles, signal_pole_variants: p2.signal_pole_variants, name_signs, push_buttons: p2.push_buttons, pole_cut: p2.pole_cut, level_arm_diameter: p2.arm_diameter, cabinet_model, pull_boxes: p2.pull_boxes, sign_channels: p2.sign_channels, arbor: arbor_drawn.zip(ez.as_deref()).map(|(a, e)| ArborFacts::new(e, a, lib.tree_species.len())), ti: ti_facts, supermarket, gas_station_exclusions, wall_meter_recessed, embarcadero_models, vlog_models, russian_hill_plants, fillmore_geary_plants, fillmore_geary_lights, plants: Default::default() };
                     // (`--tree-impostors`) the set baked (or read from the cache) and every list tree's far
                     // record estimated, each on a thread of its own
                     let ti = match (&facts.ti, &ez) {
@@ -2157,6 +2164,7 @@ impl PropsRuntime {
                                 if prop_options.fig_assembly {
                                     facts.fig = fig::admit(&world, &mut lib, prop_options, &init.device.limits(), fig_bricks);
                                 }
+                                facts.plants = Arc::new(eo_render::veg_family::catalog::list(&lib));
                                 let r = eo_render::pipeline_threads::defer(|| eo_render::props::PropsGpu::new(&init, &lib)).map_err(|e| format!("{e:#}"));
                                 let _ = tx.send(r.map(|mut g| {
                                     g.set_wire_look(wire_look);
@@ -2196,6 +2204,7 @@ impl PropsRuntime {
                             }
                         }
                         self.veg = facts.veg.clone();
+                        self.plants = Some(facts.plants.clone());
                         self.vehicle_rings = world
                             .js
                             .value("vehicleRings")
@@ -2288,6 +2297,7 @@ impl PropsRuntime {
                 }
             }
         }
+        self.pump_placed(ctx, renderer);
         eo_render::hitch::try_set(&self.camera, eye); // never wait for a worker's lock
         eo_render::hitch::try_set(&self.view, renderer.view_cone()); // request order only
         // Wanted tiles.
@@ -2535,6 +2545,9 @@ impl PropsRuntime {
         if self.yards.block.1 > 0 {
             end = end.max(self.yards.block.0 + self.yards.block.1);
         }
+        if self.placed.block.1 > 0 {
+            end = end.max(self.placed.block.0 + self.placed.block.1);
+        }
         // Snapshot the queue once, only while at least one tile is waiting.
         let mut wind_scanned = false;
         let mut fig_tiles = 0;
@@ -2577,9 +2590,14 @@ impl PropsRuntime {
         }
         gpu.set_high_water(end);
         gpu.set_wire_high_water(wend);
+        // (placed plants count in both classes: a yard model reaches farther than a street one)
+        let with_placed = |region: Option<eo_render::props::PropRegion>| match (region, self.placed.bounds) {
+            (Some(a), Some(b)) => Some(a.union(b)),
+            (a, b) => a.or(b),
+        };
         gpu.set_resident_bounds(eo_render::props::ResidentPropBounds {
-            street: street_bounds,
-            yards: self.yards_bounds,
+            street: with_placed(street_bounds),
+            yards: with_placed(self.yards_bounds),
             boats: self.boat_bounds.map(|bounds| self.boat_motion.as_ref().map_or(bounds, |boats| boats.bounds(bounds))),
             wires: wires_bounds,
         });
@@ -2688,6 +2706,16 @@ impl PropsRuntime {
                 }
                 if let Some((_, instance)) = owner {
                     self.rt_scratch.push(instance);
+                }
+                for (i, p) in self.placed.rt.iter().enumerate() {
+                    if (Vec3::from(p.pos) - eye).length_squared() <= r2 {
+                        // (the wind slots stay in step with the instances)
+                        if pose_wind {
+                            self.rt_wind_slots.resize(self.rt_scratch.len(), u32::MAX);
+                            self.rt_wind_slots.push(self.placed.rt_slots.get(i).copied().unwrap_or(u32::MAX));
+                        }
+                        self.rt_scratch.push(*p);
+                    }
                 }
                 if pose_wind {
                     // Boats, fences and the dedicated fig never borrow a wind slot.
