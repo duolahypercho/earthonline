@@ -173,6 +173,8 @@ pub(super) struct Cache {
     clock: u64,
     slots: [Option<(Key, u64)>; SLOTS],
     source: Option<(Frame, u64)>,
+    /// (`--keep-sun-pages`) slots outlive camera motion; the caller decides what to redraw.
+    pub keep: bool,
 }
 
 pub(super) struct Plan {
@@ -196,9 +198,10 @@ impl Cache {
         old_origin: [[i32; 2]; 2],
         counts: &[u32; CELLS],
     ) -> Plan {
-        if self.source != Some((frame, epoch)) {
+        let source = if self.keep { Frame { vp: [[0.; 4]; 4], eye: [0.; 3], forward: [0.; 3], ..frame } } else { frame };
+        if self.source != Some((source, epoch)) {
             self.slots.fill(None);
-            self.source = Some((frame, epoch));
+            self.source = Some((source, epoch));
         }
         self.clock += 1;
         let origin = frame.origin();
@@ -421,6 +424,20 @@ mod tests {
             assert_ne!(page.rect(768, false), page.rect(768, true));
             assert_eq!(address(&plan, 36), page.slot + 1);
         }
+    }
+
+    #[test]
+    fn keeping_pages_outlives_camera_motion_but_not_the_light_or_the_source() {
+        let mut cache = Cache { keep: true, ..Default::default() };
+        let mut f = frame();
+        let mut counts = [0; CELLS];
+        counts[36] = 9;
+        assert!(cache.plan(f, 1, 768, f.origin(), &counts).pages[0].redraw);
+        (f.vp[3][2], f.eye[0], f.forward[0]) = (0.6, 0.1, 0.2);
+        assert!(!cache.plan(f, 1, 768, f.origin(), &counts).pages[0].redraw);
+        assert!(cache.plan(f, 2, 768, f.origin(), &counts).pages[0].redraw);
+        f.axes[0] = [0., 0., 1.];
+        assert!(cache.plan(f, 2, 768, f.origin(), &counts).pages[0].redraw);
     }
 
     #[test]

@@ -2805,7 +2805,11 @@ impl Renderer {
             rt_restir_di,
             ranges: (!ctx.compaction() && n == 1 && pace::draw_ranges_on()).then(|| std::sync::Mutex::new(draw_ranges::DrawRanges::new(&objects, hlod::HlodOptions::from_env().on))),
             frame_ranges: std::sync::Mutex::new(None),
-            shadow_casters: (n == 1 && shadow_bounds::asked()).then(|| std::sync::Mutex::new(shadow_bounds::ShadowBounds::new(&objects))),
+            shadow_casters: (n == 1 && shadow_bounds::copies()).then(|| {
+                let mut b = shadow_bounds::ShadowBounds::new(&objects);
+                b.set_groups(&groups);
+                std::sync::Mutex::new(b)
+            }),
             last_frustum: std::sync::Mutex::new(None),
             photo_mode: photo_mode::PhotoModeGpu::new(&ctx.device, &ctx.queue), // photo mode
             keep_depth_readback: std::sync::atomic::AtomicBool::new(false),
@@ -3553,7 +3557,10 @@ impl Renderer {
         match target {
             Target::Vertex => queue.write_buffer(&self.vertex_buf, offset, data),
             Target::Index => queue.write_buffer(&self.index_buf, offset, data),
-            Target::Group => queue.write_buffer(&self.group_buf, offset, data),
+            Target::Group => {
+                queue.write_buffer(&self.group_buf, offset, data);
+                self.note_group_write(offset, data);
+            }
             Target::Age => queue.write_buffer(&self.facade.age_buf, offset, data), // facade
             Target::Object => {
                 if self.multiplier <= 1 {
@@ -3699,6 +3706,7 @@ impl Renderer {
         self.note_vis_write();
         let at = group as u64 * std::mem::size_of::<GpuLodGroup>() as u64 + 16;
         queue.write_buffer(&self.group_buf, at, bytemuck::bytes_of(&(ready as u32)));
+        self.note_group_write(at, bytemuck::bytes_of(&(ready as u32)));
     }
 
     /// Write the kit maps into the texture arrays (once, when the bake is done).
@@ -4332,6 +4340,17 @@ impl Renderer {
         };
         if let Some(b) = &self.shadow_casters {
             b.lock().unwrap().begin_frame();
+        }
+        // (`--keep-sun-pages`) what this frame's LOD pass decides with
+        if let Some(b) = self.shadow_casters.as_ref().filter(|_| shadow_bounds::keep::on()) {
+            let rules = &eo_landmarks::LandmarksJs::get().rules;
+            b.lock().unwrap().set_view(shadow_bounds::keep::View {
+                eye: [cam.eye.x, cam.eye.y, cam.eye.z],
+                kit: self.kit_radii,
+                street: self.street_radii,
+                hlod: [self.hlod_enter_m, self.hlod_exit_m],
+                landmark: [rules.near_m as f32, rules.hysteresis_m as f32],
+            });
         }
         // (no multi-draw-indirect-count) the blocks of slots this frame's cull can fill.
         *self.frame_ranges.lock().unwrap() = self.ranges.as_ref().map(|r| {

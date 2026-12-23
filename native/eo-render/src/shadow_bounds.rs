@@ -30,6 +30,16 @@ use crate::scene::{BLEND_BIT, GpuObject, NO_GROUP};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub mod keep; // (`--keep-sun-pages`)
+
+/// Column-major view-projection, as a WGSL `mat4x4f`.
+pub type Mat = [[f32; 4]; 4];
+
+/// Whether this launch keeps the copy of the tables.
+pub fn copies() -> bool {
+    asked() || keep::asked()
+}
+
 pub const BLOCK: usize = 64;
 pub const VOLATILE_FRAMES: u32 = 8;
 /// A count over the city costs about 0.1 ms of processor time (the test
@@ -118,6 +128,22 @@ fn planes_meet(min: [f32; 3], max: [f32; 3], planes: &[[f32; 4]]) -> Meets {
         all &= near >= 0.0;
     }
     if all { Meets::All } else { Meets::Part }
+}
+
+/// `bin_pages`' page XY test, with slack.
+fn page_meets(min: [f32; 3], max: [f32; 3], vp: &Mat) -> Meets {
+    let c: [f32; 3] = std::array::from_fn(|k| (min[k] + max[k]) * 0.5);
+    let e: [f32; 3] = std::array::from_fn(|k| (max[k] - min[k]) * 0.5);
+    for a in 0..2 {
+        let p = vp[0][a] * c[0] + vp[1][a] * c[1] + vp[2][a] * c[2] + vp[3][a];
+        let r = vp[0][a].abs() * e[0] + vp[1][a].abs() * e[1] + vp[2][a].abs() * e[2];
+        let size = (vp[0][a] * c[0]).abs() + (vp[1][a] * c[1]).abs() + (vp[2][a] * c[2]).abs() + vp[3][a].abs() + r + 1.0;
+        let slack = 1e-3 + 4e-6 * size;
+        if p.abs() > 1.0 + r + slack && p.is_finite() && slack.is_finite() {
+            return Meets::No;
+        }
+    }
+    Meets::Part
 }
 
 /// How the sun cull can emit an object: the cascades (bits), and for an LOD
@@ -232,12 +258,13 @@ pub struct ShadowBounds {
     held_from: Vec<u32>,
     /// command slots left out since start.
     pub saved: u64,
+    keep: keep::Keep,
 }
 
 impl ShadowBounds {
     pub fn new(objects: &[GpuObject]) -> Self {
         let block = Block { dirty: true, written: 0, pending: 0, sun_box: Aabb::EMPTY, sun: [0; 3], far_box: Aabb::EMPTY, far_fixed: 0, far_held: Vec::new(), odd: false };
-        Self { objects: objects.to_vec(), blocks: vec![block; objects.len().div_ceil(BLOCK)], frame: VOLATILE_FRAMES + 1, hlod_map: vec![], hlod_flags: vec![], held_from: vec![], saved: 0 }
+        Self { objects: objects.to_vec(), blocks: vec![block; objects.len().div_ceil(BLOCK)], frame: VOLATILE_FRAMES + 1, hlod_map: vec![], hlod_flags: vec![], held_from: vec![], saved: 0, keep: Default::default() }
     }
 
     pub fn begin_frame(&mut self) {
@@ -266,6 +293,7 @@ impl ShadowBounds {
             self.blocks[b].dirty = true;
             self.blocks[b].written = self.frame;
         }
+        self.keep.serial += 1;
     }
 
     /// A staged copy of `len` bytes was recorded; its submit comes later.
@@ -273,6 +301,7 @@ impl ShadowBounds {
         for b in self.blocks_of(offset, len) {
             self.blocks[b].pending += 1;
         }
+        self.keep.serial += 1;
     }
 
     /// That copy was submitted (or dropped).
@@ -281,11 +310,13 @@ impl ShadowBounds {
             self.blocks[b].pending = self.blocks[b].pending.saturating_sub(1);
             self.blocks[b].written = self.frame;
         }
+        self.keep.serial += 1;
     }
 
     pub fn set_hlod_map(&mut self, map: &[u32]) {
         if self.hlod_map != map {
             self.hlod_map = map.to_vec();
+            self.keep.serial += 1;
             self.held_from.iter_mut().for_each(|f| *f = self.frame);
         }
     }
@@ -298,6 +329,7 @@ impl ShadowBounds {
             }
         }
         self.hlod_flags = flags.to_vec();
+        self.keep.serial += 1;
     }
 
     /// The far layer has held group `g`'s building long enough for the GPU to know.
@@ -524,6 +556,13 @@ impl crate::Renderer {
     pub(crate) fn note_prop_instances(&self, offset: u64, data: &[u8]) {
         if let Some(p) = self.props.get() {
             p.note_instances(offset, data);
+        }
+    }
+
+    /// A write or staged copy of the group table (kept sun pages read its radii).
+    pub(crate) fn note_group_write(&self, offset: u64, data: &[u8]) {
+        if let Some(b) = &self.shadow_casters {
+            b.lock().unwrap().write_groups(offset, data);
         }
     }
 
