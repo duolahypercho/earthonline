@@ -50,7 +50,9 @@ fn the_car_look_switches_off_leave_the_text() {
     let jobs: Vec<(u32, bool, bool)> = [0, GLASS, ALL].into_iter().flat_map(|b| [(b, true, false), (b, false, false), (b, true, true)]).collect();
     spread(&jobs, |&(bits, cars, traced)| {
         let now = module(bits, cars, features(traced));
-        assert!(now == module_of(&bare, bits, cars, features(traced)), "{} cars {cars} traced {traced}: other text", name(bits));
+        let then = module_of(&bare, bits, cars, features(traced));
+        let other = now.lines().zip(then.lines()).find(|(a, b)| a != b);
+        assert!(now == then, "{} cars {cars} traced {traced}: other text, first {other:?}", name(bits));
         assert!(!now.contains(DAY) && !now.contains(FLEET), "{}", name(bits));
         with(bits, || {
             with_shader_features(features(true), || {

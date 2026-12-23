@@ -868,7 +868,17 @@ pub fn set_car_panels(on: bool) {
     CAR_PANELS.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+#[cfg(test)]
+thread_local! {
+    /// (tests) `--car-panels` on this thread alone: other tests compile the same text meanwhile.
+    static CAR_PANELS_SCOPED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
 pub fn car_panels() -> bool {
+    #[cfg(test)]
+    if let Some(on) = CAR_PANELS_SCOPED.get() {
+        return on;
+    }
     CAR_PANELS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
@@ -5574,7 +5584,7 @@ mod tests {
     #[test]
     fn the_car_panels_compile_in_and_out() {
         for on in [false, true] {
-            super::set_car_panels(on);
+            super::CAR_PANELS_SCOPED.set(Some(on));
             let konst = super::car_wgsl();
             let want = on && crate::look::shader_features().car_materials;
             assert!(konst.contains(&format!("const SF_CAR_PANELS: bool = {want};")), "{konst}");
@@ -5591,7 +5601,7 @@ mod tests {
             let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("panels {on}: {}", e.emit_to_string(&src)));
             wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all()).validate(&module).unwrap_or_else(|e| panic!("panels {on}: {e:?}"));
         }
-        super::set_car_panels(false);
+        super::CAR_PANELS_SCOPED.set(None);
         // a white card in the noon sun (90 klx) is ~2.9e4 cd/m^2; a running lamp's strip four times that
         let drl = crate::car_records::drl_cd_m2();
         let card = 90_000.0 / std::f64::consts::PI;
