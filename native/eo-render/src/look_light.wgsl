@@ -4615,7 +4615,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
             let down = normalize(vec3f(rc.x, 0.5 * (rc.y - span), rc.z));
             coat_sky = mix(lk_ground_field(down), lk_sky_upper(up), 0.5 + 0.5 * rc.y / span);
         } else {
-            coat_sky = lk_sky_sample(rc);
+            coat_sky = lk_sky_sample_flat(rc);
         }
         var rad_c = mix(lk_sh(rc) / LK_PI, coat_sky, 1.0 - lk_smooth(0.15, 0.5, ccr));
         var coat_closed = lk_closed_ground;

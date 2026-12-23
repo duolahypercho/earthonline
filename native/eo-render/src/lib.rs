@@ -49,6 +49,8 @@ mod virtual_shadow;
 pub mod shadow_merge; // (`--merge-caster-passes`) one pass per sun cascade
 pub mod settled_uniforms; // (`--settled-uniforms`) the shaders with the settings of the moment built in
 pub mod small_tiles; // (`--small-tiles`) passes whose work falls on few tiles
+#[cfg(test)]
+mod same_look_tests; // a surface looks the same however its shader was compiled
 pub mod indirect_calls; // (`--no-indirect-validation`) who checks the arguments of indirect draws
 pub mod ao_chain; // (`--ao-chain`) the occlusion target's passes without their copies
 pub mod micro_shadow; // (`--micro-shadow`) the material occlusion's shadow over the key light
