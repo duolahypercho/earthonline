@@ -288,6 +288,10 @@ pub(crate) struct Kernels {
     pipeline_layouts: [wgpu::PipelineLayout; 2],
     /// Each with its layout.
     pipelines: Vec<(usize, wgpu::ComputePipeline)>,
+    /// (tests) the mode these texts were built in, for `widened`, which
+    /// builds after that scope has ended.
+    #[cfg(test)]
+    mode: Option<TestMode>,
 }
 
 /// A set's own buffers.
@@ -325,20 +329,28 @@ impl Kernels {
                 (stage, waves::pipeline_of(d, &pipeline_layouts[stage], &format!("{name}-hit-{kernel}"), entry, &source))
             })
             .collect();
-        Self { name, cells: cells.clone(), layouts, pipeline_layouts, pipelines }
+        Self { name, cells: cells.clone(), layouts, pipeline_layouts, pipelines, #[cfg(test)] mode: test_mode() }
     }
 
     /// These kernels from `source`, `width` groups to a row (wide.rs). They run
     /// over the same buffers and bind groups.
     pub(crate) fn widened(&self, d: &wgpu::Device, rays: &Rays, source: &str, width: u32) -> Self {
-        let pipelines = rays.kernels(source).into_iter()
+        let texts = || rays.kernels(source);
+        #[cfg(not(test))]
+        let texts = texts();
+        #[cfg(test)]
+        let texts = match self.mode {
+            Some(mode) => with_test_mode(mode, texts),
+            None => texts(),
+        };
+        let pipelines = texts.into_iter()
             .map(|(kernel, stage, entry, text)| {
                 (stage, waves::pipeline_of(d, &self.pipeline_layouts[stage], &format!("{}-hit-{kernel}", self.name),
                     entry, &wide::source(&text, width)))
             })
             .collect();
         Self { name: self.name, cells: self.cells.clone(), layouts: self.layouts.clone(),
-            pipeline_layouts: self.pipeline_layouts.clone(), pipelines }
+            pipeline_layouts: self.pipeline_layouts.clone(), pipelines, #[cfg(test)] mode: self.mode }
     }
 
     /// One of the gather's two sets of rays.
