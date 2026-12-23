@@ -4309,6 +4309,7 @@ impl Renderer {
             self.facade_flags.load(std::sync::atomic::Ordering::Relaxed) | facade::grime_bits(self.look.options.grime)
                 | facade::street_life_bits(self.look.options.street_life) | facade::track_run_bits(),
             self.planet.is_some(),
+            self.planet_scene().is_some_and(|s| s.buildings.rooms) && rooms::real_windows(), // (`--real-windows`)
         );
         let frame = FrameUniform {
             view_proj: vp.to_cols_array_2d(),
