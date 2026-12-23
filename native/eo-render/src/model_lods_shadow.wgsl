@@ -11,12 +11,6 @@ fn ml_shadow(i: u32, c: u32, caster: bool, first: u32, count: u32) -> vec2<u32> 
         return vec2<u32>(first, count);
     }
     let out = ml_pick(row, allowed, first, count);
-    var level = 0u;
-    for (var k = 0u; k < 3u; k = k + 1u) {
-        if (ml_word(row + 5u + k) == out.y) {
-            level = k + 1u;
-        }
-    }
-    atomicAdd(&ml[12u + c * 4u + level], out.y / 3u);
+    atomicAdd(&ml[ML_SHADOW_TRIANGLES + c * (ML_LEVELS + 1u) + ml_level(row, out.y)], out.y / 3u);
     return out;
 }

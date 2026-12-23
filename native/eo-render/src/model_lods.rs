@@ -15,7 +15,7 @@
 use crate::city_counts::Ring;
 use crate::scene::{self, GpuObject, ObjectKind};
 use crate::{GpuMaterial, Vertex};
-use eo_props::model_lods::{Levels, Mesh};
+use eo_props::model_lods::{LEVELS, Levels, Mesh};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -58,9 +58,14 @@ pub fn set_cache_dir(dir: Option<PathBuf>) {
     *CACHE.lock().unwrap() = dir;
 }
 
-/// Words before the first object's row (model_lods.wgsl).
-const HEAD: usize = 24;
-const ROW: usize = 12;
+/// Where the counts are among the words before the first object's row
+/// (model_lods.wgsl): levels 0 (the full mesh) to `LEVELS`.
+const VIEW_TRIANGLES: usize = 4;
+const VIEW_OBJECTS: usize = VIEW_TRIANGLES + LEVELS + 1;
+const SHADOW_TRIANGLES: usize = VIEW_OBJECTS + LEVELS + 1;
+const HEAD: usize = (SHADOW_TRIANGLES + 3 * (LEVELS + 1)).next_multiple_of(4);
+/// The full range's first and count, then firsts, counts and errors.
+const ROW: usize = 2 + 3 * LEVELS;
 /// An object with fewer triangles keeps its own.
 const MIN_TRIANGLES: u32 = 64;
 const F_UV0_MAPS: u32 = crate::authored::F_UV0_MAPS;
@@ -79,6 +84,8 @@ pub(crate) struct Kept {
     pub with_levels: u32,
     /// Left out: a vertex names a UV pair by number, which cannot be weighed.
     pub uv_pairs: u32,
+    /// Meshes simplified (copies of one shape are one).
+    pub shapes: u32,
 }
 
 pub(crate) struct Plan {
@@ -96,7 +103,7 @@ enum Left {
 
 /// Object `o` as the simplifier takes it, with the object's own index of each
 /// local vertex; `Err` if it keeps its full mesh whatever the camera does.
-fn mesh(o: &GpuObject, vertices: &[Vertex], indices: &[u32], materials: &[GpuMaterial]) -> Result<(Mesh, Vec<u32>), Left> {
+fn mesh(o: &GpuObject, vertices: &[Vertex], indices: &[u32], materials: &[GpuMaterial], lock_borders: bool) -> Result<(Mesh, Vec<u32>), Left> {
     if o.kind != ObjectKind::Model as u32
         || o.lod_role != scene::LOD_ALWAYS
         || o.copy != 0
@@ -149,10 +156,14 @@ fn mesh(o: &GpuObject, vertices: &[Vertex], indices: &[u32], materials: &[GpuMat
     // A whole normal (or colour) of difference counts as a twentieth of the
     // object, a whole texture coordinate as a half.
     let (n, c) = (0.05 * size, if textured { 0.5 * size } else { 0.05 * size });
-    Ok((Mesh { positions, attrs, weights: vec![n, n, n, c, c, c], indices: local }, own))
+    Ok((Mesh { positions, attrs, weights: vec![n, n, n, c, c, c], indices: local, lock_borders }, own))
 }
 
 pub(crate) fn plan(objects: &[GpuObject], vertices: &[Vertex], indices: &[u32], materials: &[GpuMaterial], index_base: u32) -> Plan {
+    plan_with(objects, vertices, indices, materials, index_base, true)
+}
+
+fn plan_with(objects: &[GpuObject], vertices: &[Vertex], indices: &[u32], materials: &[GpuMaterial], index_base: u32, lock_borders: bool) -> Plan {
     let mut kept = Kept::default();
     let (mut meshes, mut owners) = (Vec::new(), Vec::new());
     // Instances that share their indices and vertices are one mesh.
@@ -165,7 +176,7 @@ pub(crate) fn plan(objects: &[GpuObject], vertices: &[Vertex], indices: &[u32], 
         let shared = (o.first_index, o.index_count, o.base_vertex, o.material);
         let at = match seen.get(&shared) {
             Some(&at) => at,
-            None => match mesh(o, vertices, indices, materials) {
+            None => match mesh(o, vertices, indices, materials, lock_borders) {
                 Ok((m, own)) => {
                     meshes.push(m);
                     owners.push(own);
@@ -182,10 +193,13 @@ pub(crate) fn plan(objects: &[GpuObject], vertices: &[Vertex], indices: &[u32], 
         rows.push((i, at));
     }
     let dir = CACHE.lock().unwrap().clone();
-    let levels: Vec<Levels> = eo_props::model_lods::all(&meshes, dir.as_deref());
+    let (levels, built): (Vec<Levels>, usize) = eo_props::model_lods::all(&meshes, dir.as_deref());
+    kept.shapes = built as u32;
 
     let mut out = Vec::new();
-    let mut placed: Vec<Option<[(u32, u32, f32); 3]>> = vec![None; meshes.len()];
+    // Copies of one shape have the same indices: each list is stored once.
+    let mut stored: HashMap<Vec<u32>, u32> = HashMap::new();
+    let mut placed: Vec<Option<[(u32, u32, f32); LEVELS]>> = vec![None; meshes.len()];
     let last = rows.iter().filter(|r| levels[r.1].iter().any(|l| !l.indices.is_empty())).map(|r| r.0 + 1).max().unwrap_or(0);
     let mut words = vec![0u32; HEAD + last * ROW];
     for &(i, at) in &rows {
@@ -197,9 +211,14 @@ pub(crate) fn plan(objects: &[GpuObject], vertices: &[Vertex], indices: &[u32], 
         let ranges = *placed[at].get_or_insert_with(|| {
             std::array::from_fn(|k| {
                 let l = &levels[at][k];
-                let first = index_base + out.len() as u32;
-                out.extend(l.indices.iter().map(|&v| owners[at][v as usize]));
-                (first, l.indices.len() as u32, l.error_m)
+                let own: Vec<u32> = l.indices.iter().map(|&v| owners[at][v as usize]).collect();
+                let count = own.len() as u32;
+                let first = *stored.entry(own).or_insert_with_key(|own| {
+                    let first = index_base + out.len() as u32;
+                    out.extend_from_slice(own);
+                    first
+                });
+                (first, count, l.error_m)
             })
         });
         let row = &mut words[HEAD + i * ROW..][..ROW];
@@ -207,8 +226,8 @@ pub(crate) fn plan(objects: &[GpuObject], vertices: &[Vertex], indices: &[u32], 
         row[1] = objects[i].index_count;
         for (k, (first, count, error)) in ranges.into_iter().enumerate() {
             row[2 + k] = first;
-            row[5 + k] = count;
-            row[8 + k] = error.to_bits();
+            row[2 + LEVELS + k] = count;
+            row[2 + 2 * LEVELS + k] = error.to_bits();
         }
     }
     Plan { words, indices: out, kept }
@@ -255,11 +274,11 @@ impl ModelLods {
     }
 
     pub(crate) fn clear_view(&self, enc: &mut wgpu::CommandEncoder) {
-        enc.clear_buffer(&self.buf, 16, Some(32));
+        enc.clear_buffer(&self.buf, VIEW_TRIANGLES as u64 * 4, Some((SHADOW_TRIANGLES - VIEW_TRIANGLES) as u64 * 4));
     }
 
     pub(crate) fn clear_shadows(&self, enc: &mut wgpu::CommandEncoder) {
-        enc.clear_buffer(&self.buf, 48, Some(48));
+        enc.clear_buffer(&self.buf, SHADOW_TRIANGLES as u64 * 4, Some((3 * (LEVELS + 1)) as u64 * 4));
     }
 
     pub(crate) fn record(&self, enc: &mut wgpu::CommandEncoder) {
@@ -270,14 +289,15 @@ impl ModelLods {
         let k = &self.kept;
         let mut out = json!({
             "quarters": self.quarters.load(Ordering::Relaxed),
-            "objects": k.objects, "with_levels": k.with_levels, "left_uv_pairs": k.uv_pairs,
+            "objects": k.objects, "with_levels": k.with_levels, "left_uv_pairs": k.uv_pairs, "shapes": k.shapes,
             "index_bytes": self.index_bytes,
         });
         if let Some((age, w)) = self.ring.latest() {
             out["age_frames"] = age.into();
-            out["view_triangles_by_level"] = json!(&w[4..8]);
-            out["view_objects_by_level"] = json!(&w[8..12]);
-            out["shadow_triangles_by_level"] = json!([&w[12..16], &w[16..20], &w[20..24]]);
+            out["view_triangles_by_level"] = json!(&w[VIEW_TRIANGLES..VIEW_OBJECTS]);
+            out["view_objects_by_level"] = json!(&w[VIEW_OBJECTS..SHADOW_TRIANGLES]);
+            let shadows = &w[SHADOW_TRIANGLES..SHADOW_TRIANGLES + 3 * (LEVELS + 1)];
+            out["shadow_triangles_by_level"] = json!(shadows.chunks(LEVELS + 1).collect::<Vec<_>>());
         }
         out
     }
@@ -289,7 +309,16 @@ fn swap(src: &mut String, at: &str, with: &str) {
 }
 
 fn shader(binding: u32) -> String {
-    crate::wgsl!("model_lods.wgsl").replace("ML_BINDING", &binding.to_string())
+    let mut src = crate::wgsl!("model_lods.wgsl").replace("ML_BINDING", &binding.to_string());
+    for (name, value) in words() {
+        src.push_str(&format!("const {name}: u32 = {value}u;\n"));
+    }
+    src
+}
+
+/// The table's layout, as the shaders name it.
+fn words() -> [(&'static str, usize); 6] {
+    [("ML_LEVELS", LEVELS), ("ML_ROW", ROW), ("ML_HEAD", HEAD), ("ML_VIEW_TRIANGLES", VIEW_TRIANGLES), ("ML_VIEW_OBJECTS", VIEW_OBJECTS), ("ML_SHADOW_TRIANGLES", SHADOW_TRIANGLES)]
 }
 
 /// The bindings in the two culls.

@@ -55,7 +55,7 @@ fn model_lods_rows_only_for_still_opaque_models_and_their_own_vertices() {
     let base = 1000 + c.indices.len() as u32;
     let p = plan(&c.objects, &c.vertices, &c.indices, &materials(), base);
     assert_eq!((c.objects.clone(), c.indices.clone()), before, "the city's own tables are not written");
-    assert_eq!(p.kept, Kept { objects: 2, with_levels: 2, uv_pairs: 0 });
+    assert_eq!(p.kept, Kept { objects: 2, with_levels: 2, uv_pairs: 0, shapes: 1 });
     assert_eq!(p.words.len(), HEAD + 7 * ROW);
     assert!(p.words[..HEAD].iter().all(|&w| w == 0), "no limit until a frame sets one");
     for i in 0..7 {
@@ -68,8 +68,8 @@ fn model_lods_rows_only_for_still_opaque_models_and_their_own_vertices() {
         assert_eq!(&row[..2], &[o.first_index, o.index_count]);
         let own: std::collections::HashSet<u32> = c.indices[o.first_index as usize..][..o.index_count as usize].iter().copied().collect();
         let mut kept = (o.index_count, 0.0f32);
-        for k in 0..3 {
-            let (first, count, error) = (row[2 + k], row[5 + k], f32::from_bits(row[8 + k]));
+        for k in 0..LEVELS {
+            let (first, count, error) = (row[2 + k], row[2 + LEVELS + k], f32::from_bits(row[2 + 2 * LEVELS + k]));
             if count == 0 {
                 continue;
             }
@@ -182,4 +182,95 @@ fn model_lods_texture_coordinates_are_read_as_halves() {
         let packed = crate::authored::pack_uv0_f16([v, v]);
         assert!((half_to_f32(packed & 0xffff) - v).abs() <= v.abs() * 0.001 + 1e-6, "{v}");
     }
+}
+
+/// Not a check: what the levels of a recorded city cost and give, on the
+/// processor. `EO_LOD_DUMP` is a folder of `pad/nanite/lod2_dump.py`.
+#[test]
+#[ignore = "requires EO_LOD_DUMP, a recorded city dumped by pad/nanite/lod2_dump.py"]
+fn model_lods_measure_a_recorded_city() {
+    let dir = std::path::PathBuf::from(std::env::var("EO_LOD_DUMP").unwrap());
+    let load = |name: &str| std::fs::read(dir.join(name)).unwrap();
+    let objects: Vec<GpuObject> = bytemuck::pod_collect_to_vec(&load("objects.bin"));
+    let vertices: Vec<Vertex> = bytemuck::pod_collect_to_vec(&load("vertices.bin"));
+    let indices: Vec<u32> = bytemuck::pod_collect_to_vec(&load("indices.bin"));
+    let materials: Vec<GpuMaterial> = bytemuck::pod_collect_to_vec(&load("materials.bin"));
+    let record: Value = serde_json::from_slice(&load("f1-market.json")).unwrap();
+    let floats = |v: &Value| v.as_array().unwrap().iter().map(|v| v.as_f64().unwrap() as f32).collect::<Vec<_>>();
+    let (vp, eye) = (Mat4::from_cols_slice(&floats(&record["vp"])), Vec3::from_slice(&floats(&record["eye"])));
+    let view: Vec<usize> = record["view"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as usize).collect();
+    let shadow: Vec<(usize, f32)> =
+        record["shadow"].as_array().unwrap().iter().map(|v| (v[0].as_u64().unwrap() as usize, v[1].as_f64().unwrap() as f32)).collect();
+    // pixels of one metre at one metre, at 1080 lines
+    let focal = Vec3::new(vp.x_axis.y, vp.y_axis.y, vp.z_axis.y).length() * 540.0;
+    println!("threads {}, focal {focal:.0} px", std::thread::available_parallelism().unwrap().get());
+    let cache = dir.join("cache");
+    let _ = std::fs::remove_dir_all(&cache);
+    for lock in [false, true] {
+        set_cache_dir(lock.then(|| cache.clone()));
+        let start = std::time::Instant::now();
+        let p = plan_with(&objects, &vertices, &indices, &materials, 0, lock);
+        let cold = start.elapsed().as_secs_f64();
+        let warm = lock.then(|| {
+            let start = std::time::Instant::now();
+            let again = plan_with(&objects, &vertices, &indices, &materials, 0, lock);
+            assert!(again.indices == p.indices && again.words == p.words, "the cache gives another table");
+            start.elapsed().as_secs_f64()
+        });
+        // an object's triangles and error when `allowed` metres may be taken
+        let pick = |i: usize, allowed: f32| -> (u32, f32) {
+            let mut out = (objects[i].index_count / 3, 0.0);
+            if let Some(row) = p.words.get(HEAD + i * ROW..HEAD + (i + 1) * ROW).filter(|r| r[1] == objects[i].index_count) {
+                for k in 0..LEVELS {
+                    let (count, error) = (row[2 + LEVELS + k], f32::from_bits(row[2 + 2 * LEVELS + k]));
+                    if count != 0 && error <= allowed {
+                        out = (count / 3, error);
+                    }
+                }
+            }
+            out
+        };
+        println!("\nborders {}: {:?}", if lock { "locked" } else { "free" }, p.kept);
+        println!("  build {cold:.2} s, from the cache {warm:?} s; indices {:.2} MB, table {:.2} MB", p.indices.len() as f64 * 4.0 / 1e6, p.words.len() as f64 * 4.0 / 1e6);
+        for q in [4u32, 2, 1] {
+            let k = view_word(q, 1080);
+            let total: u64 = view
+                .iter()
+                .map(|&i| {
+                    let o = &objects[i];
+                    let allowed = view_allowed(k, vp, eye, Vec3::from(o.min), Vec3::from(o.max));
+                    u64::from(allowed.map_or(o.index_count / 3, |a| pick(i, a).0))
+                })
+                .sum();
+            println!("  view at {} px: {total} triangles", q as f32 * 0.25);
+        }
+        for q in [4u32, 2, 1] {
+            let total: u64 = shadow.iter().map(|&(i, texel)| u64::from(pick(i, texel * q as f32 * 0.25).0)).sum();
+            println!("  shadows at {} texel: {total} triangles", q as f32 * 0.25);
+        }
+        println!(
+            "  today: view {}, shadows {}",
+            view.iter().map(|&i| u64::from(objects[i].index_count / 3)).sum::<u64>(),
+            shadow.iter().map(|&(i, _)| u64::from(objects[i].index_count / 3)).sum::<u64>()
+        );
+        if !lock {
+            continue;
+        }
+        // the coarse surface under a ray that starts on it and meets the full one
+        for d in [5.0f32, 15.0, 40.0] {
+            for q in [4u32, 2, 1] {
+                // on the view axis, where the camera allows the most
+                let allowed = q as f32 * 0.25 * d / focal;
+                let mut errors: Vec<f32> =
+                    (0..objects.len()).filter(|&i| objects[i].kind == ObjectKind::Model as u32).map(|i| pick(i, allowed).1).filter(|&e| e > 0.0).collect();
+                errors.sort_by(f32::total_cmp);
+                let at = |f: f64| errors.get(((errors.len() as f64 - 1.0) * f) as usize).map_or(0.0, |e| e * 1000.0);
+                println!(
+                    "  {d} m, {} px: allowed {:.1} mm, {} objects coarse, their error median {:.1} p99 {:.1} most {:.1} mm",
+                    q as f32 * 0.25, allowed * 1000.0, errors.len(), at(0.5), at(0.99), at(1.0)
+                );
+            }
+        }
+    }
+    set_cache_dir(None);
 }
