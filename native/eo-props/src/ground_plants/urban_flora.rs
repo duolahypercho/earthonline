@@ -9,6 +9,9 @@ pub struct Region {
     pub lat: [f64; 2],
     pub lon: [f64; 2],
     pub weeds: &'static [(&'static str, f64)],
+    /// The walks' scoring grid (eo-data's standards table), whose joints the weeds keep to.
+    /// `None`: no grid is known there, and the weeds stand where they fall.
+    pub scoring: Option<&'static str>,
 }
 
 /// The San Francisco Bay first. Weights: the records per species in Melander et al. 2009,
@@ -22,6 +25,7 @@ pub const REGIONS: &[Region] = &[Region {
     lat: [36.9, 38.9],
     lon: [-123.1, -121.2],
     weeds: &[("poa", 457.0), ("moss", 446.0), ("dandelion", 157.0), ("plantain", 36.0), ("sowthistle", 36.0)],
+    scoring: Some("sidewalk-scoring-grid-sf"),
 }];
 
 /// The region holding (lat, lon), if any.
