@@ -70,8 +70,8 @@ impl Reader {
         Self { pipe, out: buffer(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC), back: buffer(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST) }
     }
 
-    /// (a hash of the layer's bytes, how many texels something was drawn into)
-    pub(crate) fn layer(&self, ctx: &GpuContext, view: &wgpu::TextureView) -> (u64, usize) {
+    /// The layer's texels as `SIDE` rows of f32.
+    pub(crate) fn raw(&self, ctx: &GpuContext, view: &wgpu::TextureView) -> Vec<u8> {
         let d = &ctx.device;
         let bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
@@ -90,7 +90,12 @@ impl Reader {
         }
         enc.copy_buffer_to_buffer(&self.out, 0, &self.back, 0, self.out.size());
         ctx.queue.submit([enc.finish()]);
-        let raw = read_mapped(ctx, &self.back).unwrap();
+        read_mapped(ctx, &self.back).unwrap()
+    }
+
+    /// (a hash of the layer's bytes, how many texels something was drawn into)
+    pub(crate) fn layer(&self, ctx: &GpuContext, view: &wgpu::TextureView) -> (u64, usize) {
+        let raw = self.raw(ctx, view);
         let mut h = DefaultHasher::new();
         raw.hash(&mut h);
         let drawn = raw.chunks_exact(4).filter(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]) < 1.0).count();

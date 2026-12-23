@@ -59,7 +59,10 @@ fn lumen_adaptive_probes_hold_the_mean_gpu() {
             let ([refused, probes], left) = counts.expect("counts read back");
             if frame == 1 {
                 eprintln!("adaptive probes: {probes} probes for {refused} refused receivers, {left} left");
-                assert_eq!(refused, SIZE.0 / 2 * (SIZE.1 / 2), "no uniform probe serves anyone");
+                // `wall` takes the surface from the uniform probes' pixels. Those are even
+                // (lp_jitter), so each was a receiver too: one a tile is not shaded at all.
+                let tiles = SIZE.0.div_ceil(16) * SIZE.1.div_ceil(16);
+                assert_eq!(refused, SIZE.0 / 2 * (SIZE.1 / 2) - tiles, "no uniform probe serves anyone");
                 assert!(probes > 0 && probes <= SIZE.0.div_ceil(16) * SIZE.1.div_ceil(16));
                 assert!(left * 2 < refused, "the probes should serve most of a flat wall");
                 let (again, _) = run(p, &new, &inputs, frame);

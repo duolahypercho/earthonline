@@ -1307,7 +1307,9 @@ fn park_botanical_shader_flags_and_validation() {
 fn leaf_pbr_off_leaves_the_shaders_as_they_were() {
     let off = cull_source(None, false);
     assert!(!off.contains("PR_LP") && !off.contains("lp:") && !off.contains("pr_lp_view"));
-    let file = marker_select(crate::wgsl!("props_cull.wgsl"), "ti", false);
+    // the shared projection the cull begins with (`cull_source_with`), then the file
+    let (projection, _) = crate::wgsl!("cluster_geometry/nanite_pages/lod.wgsl").split_once("fn evaluate_lod(").unwrap();
+    let file = format!("{projection}\n{}", marker_select(crate::wgsl!("props_cull.wgsl"), "ti", false));
     let unmarked: String = file.lines().filter(|l| !l.contains("lp:")).map(|l| format!("{l}\n")).collect();
     // every line of the off text is the file's own, in order (the routed blocks only taken out)
     let mut it = unmarked.lines();
@@ -2426,6 +2428,8 @@ pub struct PropsGpu {
     grove: Option<grove::Runtime>,
     grove_transmission: bool,
     instances: wgpu::Buffer,
+    /// the visible words (the page cull reads them).
+    visible_words: wgpu::Buffer,
     lamps: wgpu::Buffer,
     fig_poses: Option<crate::rigid_vegetation::draw::Poses>,
     brick_raster: Option<crate::cluster_draw::brick::Raster>,
@@ -2439,6 +2443,8 @@ pub struct PropsGpu {
     counted: std::sync::OnceLock<crate::counted::CountedLists>,
     /// the meshes the cascade lists can name (shadow_bounds.rs).
     casters_seen: Option<std::sync::Mutex<crate::shadow_bounds::PropCasters>>,
+    /// (`--posed-page-cull`) the pages' lists, and the bind group their draws read them by.
+    page_cull: Option<(crate::props_page_cull::PageCull, wgpu::BindGroup)>,
     stats: wgpu::Buffer,
     cull_bg_s: wgpu::BindGroup,
     cull_bg_c: wgpu::BindGroup,
@@ -3042,10 +3048,11 @@ impl PropsGpu {
         // streamed plant pages rewrite their mesh records, so every mesh may then have both parts
         let casters_seen = crate::shadow_bounds::asked().then(|| {
             std::sync::Mutex::new(crate::shadow_bounds::PropCasters::new(
-                packed.as_ref().map_or(&lib.models, |p| &p.models).iter().map(|m| (m.meshes, m.cast[0], m.cast[1])),
+                packed.as_ref().map_or(&lib.models, |p| &p.models).iter().map(|m| (m.meshes, m.cast)),
                 if packed.is_some() { vec![[true; 2]; lib.meshes.len()] } else { lib.meshes.iter().map(|m| [m.count > 0, m.cut_count > 0]).collect() },
             ))
         });
+        let page_bounds = crate::props_page_cull::asked().then(|| crate::props_page_cull::model_bounds(lib)).flatten();
         let foliage = packed.map(|p| Population::new(d, p.stream));
         let material_rows = grove_arena.as_ref().map_or(&lib.materials, |g| &g.materials);
         let materials = init("prop-materials", bytemuck::cast_slice(material_rows), U::STORAGE);
@@ -3240,6 +3247,12 @@ impl PropsGpu {
             ],
         });
         let data_bg = bind_data(&instances, &visible);
+        // the same group with the pages' instance lists in the visible words' place
+        let page_cull = page_bounds.map(|bounds| {
+            let cull = crate::props_page_cull::PageCull::new(d, (&bounds.0, bounds.1), mesh_count, INSTANCE_CAPACITY);
+            let bg = bind_data(&instances, &cull.visible);
+            (cull, bg)
+        });
         let grove = grove_arena.map(|arena| arena.bind(d, bind_data, &prop_types, &params_s, &vbuf, &ibuf, &materials, &bv, &sampler));
         let table = InstanceTable::new(d, &empty("prop-probe-sh-stand-in", 160, U::STORAGE));
         let draw_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -3732,6 +3745,7 @@ impl PropsGpu {
             grove,
             grove_transmission: pr_facts.grove_rows[0] != u32::MAX,
             instances,
+            visible_words: visible.clone(),
             lamps,
             fig_poses,
             brick_raster,
@@ -3754,6 +3768,7 @@ impl PropsGpu {
             draw_parts,
             cc0_run: AtomicU32::new(0),
             data_bg,
+            page_cull,
             view_bg,
             opaque,
             cutout,
@@ -4270,6 +4285,10 @@ impl PropsGpu {
         let s = PrParams { mode: [run_s, run_s, feat, plant_h0], ..base };
         let c = PrParams { mode: [0b110001, 0b110001, feat, plant_h0], ..base };
         queue.write_buffer(&self.params_s, 0, bytemuck::bytes_of(&s));
+        if let Some((cull, _)) = &self.page_cull {
+            let mut p = cull.wind.lock().unwrap();
+            (p.wind, p.ws, p.rain, p.mode) = (s.wind, s.wire[3], s.extra[1] as f32 * 0.001, s.mode[2]);
+        }
         queue.write_buffer(&self.params_c, 0, bytemuck::bytes_of(&c));
         let prev = self.vel_state.lock().unwrap().step(
             cam.eye,
@@ -4443,6 +4462,31 @@ impl PropsGpu {
     }
 
     pub(crate) fn draw_shadow_view(&self, pass: &mut wgpu::RenderPass<'_>, c: usize, view: usize, look: &LookGpu) {
+        self.draw_shadow_lists(pass, c, view, look, None);
+    }
+
+    /// (`--posed-page-cull`) Page `slot`'s casters: cascade 0's, drawn from the
+    /// page's own lists. Only after `encode_page_cull` returned true.
+    pub(crate) fn draw_page_shadow(&self, pass: &mut wgpu::RenderPass<'_>, slot: usize, view: usize, look: &LookGpu) {
+        self.draw_shadow_lists(pass, 0, view, look, Some(slot as u64));
+    }
+
+    pub(crate) fn page_cull(&self) -> Option<&crate::props_page_cull::PageCull> {
+        self.page_cull.as_ref().map(|c| &c.0)
+    }
+
+    /// Make the lists of the pages in `pages` (bits by slot), after this frame's
+    /// cascade cull. False: not asked for, off, or nothing casts.
+    pub(crate) fn encode_page_cull(&self, device: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, views: &wgpu::Buffer, pages: u32) -> bool {
+        let Some((cull, _)) = self.page_cull.as_ref().filter(|_| crate::props_page_cull::on()) else { return false };
+        if !self.enabled() || self.high_water() == 0 || !self.shadow_in_range.load(Ordering::Relaxed) {
+            return false;
+        }
+        cull.encode(device, queue, enc, &self.instances, &self.visible_words, &self.cmds, views, pages);
+        true
+    }
+
+    fn draw_shadow_lists(&self, pass: &mut wgpu::RenderPass<'_>, c: usize, view: usize, look: &LookGpu, page: Option<u64>) {
         if !self.enabled() || self.high_water() == 0 || !self.shadow_in_range.load(Ordering::Relaxed) { return; }
         pass.set_bind_group(0, &self.view_bg, &[(view as u64 * 256) as u32]);
         pass.set_bind_group(2, &self.data_bg, &[]);
@@ -4456,6 +4500,28 @@ impl PropsGpu {
         }
         // Projected points are in the original cascade's clip coordinates.
         // Only the indexed casters can follow a virtual page's cropped view.
+        if let (Some(page), Some((cull, bg))) = (page, &self.page_cull) {
+            let m = u64::from(self.mesh_count);
+            // the page's commands keep the list's slots, so the list's own count bounds them
+            let own = |pass: &mut wgpu::RenderPass<'_>, part: u64| {
+                let list = v * 2 + part;
+                let Some(max) = self.list_max(list) else { return };
+                let at = (page * 2 + part) * m * DRAW_ARGS_BYTES;
+                if let Some(c) = self.counted.get() {
+                    crate::counted::draw_indexed(pass, Some(c), list as usize, &cull.cmds, at, &self.list_counts, list * 4, max);
+                } else if self.indirect_count {
+                    pass.multi_draw_indexed_indirect_count(&cull.cmds, at, &self.list_counts, list * 4, max);
+                } else {
+                    pass.multi_draw_indexed_indirect(&cull.cmds, at, max);
+                }
+            };
+            pass.set_bind_group(2, bg, &[]);
+            own(pass, 0);
+            pass.set_pipeline(if look.options.z_stabilize { &self.shadow_cut_sloped } else { &self.shadow_cut });
+            own(pass, 1);
+            pass.set_bind_group(2, &self.data_bg, &[]);
+            return;
+        }
         if view == c {
             self.draw_list(pass, v * 2);
         } else {
@@ -4481,8 +4547,8 @@ impl PropsGpu {
         self.draw_indexed_population(pass, list);
     }
 
-    fn draw_indexed_population(&self, pass: &mut wgpu::RenderPass<'_>, list: u64) {
-        let m = self.mesh_count as u64;
+    /// The most commands list `list` is drawn with (None: none of them).
+    fn list_max(&self, list: u64) -> Option<u32> {
         // (`--leaf-pbr`) a camera view's alpha-tested list ends where the routed meshes' slots begin
         let max = match &self.leaf_pbr {
             Some(lp) if Self::lp_list(list) => lp.first,
@@ -4499,9 +4565,12 @@ impl PropsGpu {
             }
             _ => max,
         };
-        if max == 0 {
-            return;
-        }
+        (max > 0).then_some(max)
+    }
+
+    fn draw_indexed_population(&self, pass: &mut wgpu::RenderPass<'_>, list: u64) {
+        let m = self.mesh_count as u64;
+        let Some(max) = self.list_max(list) else { return };
         if let Some(c) = self.counted.get() {
             crate::counted::draw_indexed(pass, Some(c), list as usize, &self.cmds, list * m * DRAW_ARGS_BYTES, &self.list_counts, list * 4, max);
         } else if self.indirect_count {

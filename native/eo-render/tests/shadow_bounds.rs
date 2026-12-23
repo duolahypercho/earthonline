@@ -2,6 +2,12 @@
 //! shadow's lists drawn no further than the processor's copy says the culls can
 //! fill them give the same depth bytes: every cascade and the virtual page atlas,
 //! over frames with camera cuts, a streamed building, props and a sun change.
+//!
+//! A page's list holds 512 casters. Which survive an overflow is the order of the
+//! cull's atomic adds, so an overflowed page's static half is not compared (the
+//! receivers never sample it); it is once enough casters have streamed away. Two
+//! runs without the bounds are compared first: what they disagree on, no run can
+//! be held to.
 
 use eo_props::Model;
 use eo_render::camera::Camera;
@@ -13,13 +19,14 @@ use eo_render::upload::Target;
 use eo_render::{Renderer, Targets, wgpu};
 use glam::Vec3;
 
+use crate::page_compare::{Frame, compare, record};
 use crate::shadow_passes::{Reader, SIDE, boxed, ctx};
 
 const W: u32 = 640;
 const H: u32 = 360;
 
-/// Per frame the four layers (hash, drawn texels), and the slots left out.
-fn run(ctx: &eo_render::GpuContext, props: &PropLibrary, bounded: bool) -> (Vec<Vec<(u64, usize)>>, u64) {
+/// Per frame the cascades and every page the table names, and the slots left out.
+fn run(ctx: &eo_render::GpuContext, props: &PropLibrary, bounded: bool) -> (Vec<Frame>, u64) {
     // count every list, however short: the scene is small
     eo_render::lab::set_toggles(Some([("shadow_draw_bounds".to_string(), u32::from(bounded).to_string()), ("shadow_draw_bounds_min".to_string(), "0".to_string())].into()));
     let opts = LookOptions { virtual_shadow_maps: true, ao: false, shadow_map: SIDE, ..Default::default() };
@@ -59,7 +66,14 @@ fn run(ctx: &eo_render::GpuContext, props: &PropLibrary, bounded: bool) -> (Vec<
         });
         let out = out.create_view(&Default::default());
         let mut maps = Vec::new();
-        for k in 0..36 {
+        // A frame's overflow mask is read a frame later, and a camera cut throws it
+        // away: the last frame before each cut, and of the run, is drawn twice and
+        // judged once.
+        let mut script: Vec<(u32, bool)> = (0..36).map(|k| (k, true)).collect();
+        for (at, k) in [(36, 35), (18, 17), (10, 9)] {
+            script.insert(at, (k, false));
+        }
+        for (k, judged) in script {
             // still, a cut, still, a cut back, then steps with the sun moved
             let x = match k { 0..10 => 0.0, 10..18 => 200.0, 18..26 => 0.0, _ => (k - 26) as f32 * 1.7 };
             r.look.set_time_of_day(if k < 30 { 10.0 } else { 15.5 });
@@ -69,13 +83,19 @@ fn run(ctx: &eo_render::GpuContext, props: &PropLibrary, bounded: bool) -> (Vec<
                 let new = GpuObject { min: [204.0, 0.0, -12.0], max: [208.0, 6.0, -8.0], ..moved };
                 r.write(&ctx.queue, Target::Object, 5 * std::mem::size_of::<GpuObject>() as u64, bytemuck::bytes_of(&new));
             }
+            // the heap shrinks under a page's capacity
+            if k == 22 {
+                let gone = vec![GpuObject { index_count: 0, ..moved }; 300];
+                let at = (1 + 1600 + 400) * std::mem::size_of::<GpuObject>();
+                r.write(&ctx.queue, Target::Object, at as u64, bytemuck::cast_slice(&gone));
+            }
             let cam = Camera::new(Vec3::new(x, 1.7, 0.0), 0.0, -0.3, W as f32 / H as f32);
             r.update(&ctx.queue, &cam);
             let mut enc = ctx.device.create_command_encoder(&Default::default());
             r.encode(&mut enc, &out, None, &targets.depth, None);
             ctx.queue.submit(r.finish_frame(enc));
             ctx.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-            maps.push(r.look.shadow_layer_views().iter().map(|view| reader.layer(ctx, view)).collect());
+            record(ctx, &r, &reader, &mut maps, judged);
         }
         (maps, r.shadow_slots_saved())
     })
@@ -92,16 +112,16 @@ fn bounded_shadow_draws_give_the_same_depth_bytes() {
     let lens = ca.metric_key("signal-lens-size", "circularNewFaces").unwrap();
     let props = PropLibrary::cook(&paths.repo_root, &js, lens).unwrap();
     let (full, none) = run(&ctx, &props, false);
+    let (control, _) = run(&ctx, &props, false);
     let (bounded, saved) = run(&ctx, &props, true);
     eo_render::lab::set_toggles(None);
     eo_render::shadow_bounds::set_asked(false);
     assert_eq!(none, 0);
-    assert_eq!(full[0].len(), 4, "three cascades and the page atlas");
     eprintln!("command slots left out over {} frames: {saved}", full.len());
     assert!(saved > 1000, "the bounds left out {saved} slots: the test did not reach them");
-    for (k, (a, b)) in full.iter().zip(&bounded).enumerate() {
-        eprintln!("frame {k}: drawn texels per layer {:?}", a.iter().map(|l| l.1).collect::<Vec<_>>());
-        assert_eq!(a, b, "frame {k}: (hash, drawn texels) per layer");
-    }
-    assert!(full.iter().any(|f| f[3].1 > 0), "no virtual page was drawn");
+    let same = compare("control", &full, &control);
+    let seen = compare("bounds", &full, &bounded);
+    assert_eq!(same.overflowed, seen.overflowed);
+    assert!(seen.overflowed > 0 && seen.recovered > 0, "{seen:?}: no page overflowed and then fitted");
+    assert!(seen.pages > 100, "{seen:?}: too few pages compared");
 }

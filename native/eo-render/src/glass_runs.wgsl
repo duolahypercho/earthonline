@@ -1,5 +1,5 @@
 // (`--glass-by-material`; glass_runs.rs) The cull's list of see-through objects, each command
-// moved to its object's place, so the draw can go through them in the object table's order.
+// moved to its object's place, so the draw can go through them back to front.
 
 struct Params {
     // the first object that can be see-through
@@ -14,10 +14,12 @@ struct Params {
 @group(0) @binding(1) var<storage, read> draws: array<u32>;
 // (word 1: the list's length)
 @group(0) @binding(2) var<storage, read> counters: array<u32>;
-// by object from `first` on: its place, 0xffffffff without one
-@group(0) @binding(3) var<storage, read> places: array<u32>;
+// by object from `first` on: its pane number, 0xffffffff without one
+@group(0) @binding(3) var<storage, read> panes: array<u32>;
 // command 0 counts what had no place; command p + 1 is place p's
 @group(0) @binding(4) var<storage, read_write> commands: array<atomic<u32>>;
+// by pane number: its place, written when the order changes
+@group(0) @binding(5) var<storage, read> order: array<u32>;
 
 const WORDS: u32 = 5u;
 
@@ -42,8 +44,11 @@ fn place(@builtin(global_invocation_id) gid: vec3<u32>) {
     let object = draws[command + 4u];
     let at = object - params.first;
     var to = 0xffffffffu;
-    if (object >= params.first && at < arrayLength(&places)) {
-        to = places[at];
+    if (object >= params.first && at < arrayLength(&panes)) {
+        let pane = panes[at];
+        if (pane < params.places) {
+            to = order[pane];
+        }
     }
     if (to >= params.places) {
         if (draws[command] > 0u) {

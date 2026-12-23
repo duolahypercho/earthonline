@@ -164,4 +164,4 @@ pub(super) fn cars(src: &str, f: Facts) -> Option<String> {
 }
 
 #[cfg(test)]
-pub(super) mod tests;
+pub(crate) mod tests;

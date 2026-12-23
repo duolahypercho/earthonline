@@ -82,6 +82,8 @@ struct Record {
 #[derive(Default)]
 pub struct Keep {
     groups: Vec<GpuLodGroup>,
+    /// the group table's staged copies not yet submitted, oldest first.
+    in_flight: Vec<(u64, Vec<u8>)>,
     /// bumped by everything that can change a table or that was not watched.
     pub(super) serial: u64,
     view: View,
@@ -184,6 +186,22 @@ impl ShadowBounds {
         self.keep.serial += 1;
     }
 
+    /// A staged copy of groups: taken now, and again when it lands (as objects are).
+    pub fn staged_groups(&mut self, offset: u64, data: &[u8]) {
+        self.write_groups(offset, data);
+        self.keep.in_flight.push((offset, data.to_vec()));
+    }
+
+    pub fn landed_groups(&mut self, offset: u64, len: usize, void: bool) {
+        if let Some(at) = self.keep.in_flight.iter().position(|(o, d)| *o == offset && d.len() == len) {
+            let (_, data) = self.keep.in_flight.remove(at);
+            if !void {
+                self.write_groups(offset, &data);
+            }
+        }
+        self.keep.serial += 1;
+    }
+
     /// The view of the coming frame's LOD pass. A view that no page check saw
     /// may have moved a group's hysteresis: then nothing is kept.
     pub fn set_view(&mut self, view: View) {
@@ -208,7 +226,7 @@ impl ShadowBounds {
         self.keep.checked = true;
         let m: Mat = std::array::from_fn(|c| std::array::from_fn(|r| f32::from_bits(view[4 * c + r])));
         let mut casters = Vec::new();
-        let mut sure = true;
+        let mut sure = self.keep.in_flight.is_empty();
         'blocks: for b in 0..self.blocks.len() {
             if self.blocks[b].dirty {
                 self.rebuild(b);

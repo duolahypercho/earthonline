@@ -546,7 +546,7 @@ impl UploadQueue {
                     renderer.note_object_write(offset + job.at as u64, &src.bytes()[job.at..job.at + take as usize]);
                 }
                 if let Some(src) = groups {
-                    renderer.note_group_write(offset + job.at as u64, &src.bytes()[job.at..job.at + take as usize]);
+                    renderer.note_staged_group_write(offset + job.at as u64, &src.bytes()[job.at..job.at + take as usize]);
                 }
                 if let Some(src) = props {
                     renderer.note_prop_instances(offset + job.at as u64, &src.bytes()[job.at..job.at + take as usize]);
@@ -839,7 +839,7 @@ impl Stager {
         if crate::shadow_bounds::copies() {
             for p in ready.iter().flat_map(|(_, pieces)| pieces) {
                 if let Dst::Buffer { buf, off } = &p.dst {
-                    renderer.note_copy_landed(buf, *off, p.len);
+                    renderer.note_copy_landed(buf, *off, p.len, p.void);
                 }
             }
         }

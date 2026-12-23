@@ -28,7 +28,7 @@
 //! to the pool when the pass's command buffer has completed, so nothing encodes
 //! them again while a frame in flight runs them.
 
-use alloc::{format, string::String, sync::Arc, vec::Vec};
+use alloc::{collections::BTreeSet, format, string::String, sync::Arc, vec::Vec};
 use core::{
     ffi::c_void,
     ptr::NonNull,
@@ -63,6 +63,24 @@ const MIN_DRAWS: u32 = 64;
 /// The most commands Metal allows in one indirect command buffer.
 const MAX_COMMANDS: u32 = 16384;
 const ARGS_BYTES: u64 = 20;
+
+/// (tests) Only the pipelines whose label is this use the path, and with `by_loop` their
+/// second build is drawn by the loop, with no command buffer: what differs then is the
+/// compiled shader, not the execution. `None`: all of them.
+static PROBING: AtomicBool = AtomicBool::new(false);
+static PROBE: Mutex<Option<(Option<String>, bool)>> = Mutex::new(None);
+/// The labels of the pipelines whose multi-draws took the path since the last probe.
+static RAN: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+pub fn probe_indirect_command_draws(only: Option<&str>, by_loop: bool) {
+    *PROBE.lock() = Some((only.map(String::from), by_loop));
+    PROBING.store(true, Ordering::Relaxed);
+}
+
+/// (tests) The labels of the pipelines that took the path since this was last asked.
+pub fn indirect_command_pipelines() -> Vec<String> {
+    core::mem::take(&mut *RAN.lock()).into_iter().collect()
+}
 
 /// Call before the device's pipelines are made. Without
 /// `set_indirect_command_colour_draws` only pipelines with no colour target get
@@ -143,6 +161,7 @@ pub(super) struct IndirectPipeline {
     pub(super) raw: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     /// It has a colour target.
     pub(super) colour: bool,
+    pub(super) label: String,
     pub(super) vs: DirectArgs,
     pub(super) fs: DirectArgs,
 }
@@ -220,6 +239,26 @@ fn try_rewrite(source: &str, out: &mut DirectArgs) -> Option<Option<String>> {
         &source[entry..open],
         &source[body..],
     )))
+}
+
+/// The argument buffers of the second build, set on the encoder.
+fn bind_tables(
+    render: &ProtocolObject<dyn objc2_metal::MTLRenderCommandEncoder>,
+    pipeline: &IndirectPipeline,
+    vs: &[objc2_metal::MTLResourceID],
+    fs: &[objc2_metal::MTLResourceID],
+) {
+    use objc2_metal::MTLRenderCommandEncoder as _;
+    if !vs.is_empty() {
+        let bytes = NonNull::new(vs.as_ptr().cast_mut().cast::<c_void>()).unwrap();
+        // SAFETY: Metal copies the bytes during the call.
+        unsafe { render.setVertexBytes_length_atIndex(bytes, size_of_val(vs), pipeline.vs.buffer as usize) };
+    }
+    if !fs.is_empty() {
+        let bytes = NonNull::new(fs.as_ptr().cast_mut().cast::<c_void>()).unwrap();
+        // SAFETY: as above.
+        unsafe { render.setFragmentBytes_length_atIndex(bytes, size_of_val(fs), pipeline.fs.buffer as usize) };
+    }
 }
 
 /// The textures and samplers last set on a render encoder, per stage (vertex,
@@ -468,11 +507,45 @@ impl Pass {
             return false;
         };
         let kernel = if draws.wide_indices { &kernels.index32 } else { &kernels.index16 };
+        let mut by_loop = false;
+        if PROBING.load(Ordering::Relaxed) {
+            if let Some((only, looped)) = &*PROBE.lock() {
+                if only.as_ref().is_some_and(|label| *label != pipeline.label) {
+                    return false;
+                }
+                by_loop = *looped;
+            }
+            RAN.lock().insert(pipeline.label.clone());
+        }
         let (Some(vs), Some(fs)) =
             (self.table(render, 0, &pipeline.vs), self.table(render, 1, &pipeline.fs))
         else {
             return false;
         };
+        if by_loop {
+            bind_tables(render, pipeline, &vs, &fs);
+            render.setRenderPipelineState(&pipeline.raw);
+            let kind = if draws.wide_indices {
+                objc2_metal::MTLIndexType::UInt32
+            } else {
+                objc2_metal::MTLIndexType::UInt16
+            };
+            for i in 0..u64::from(draws.count) {
+                // SAFETY: the loop's own call, with this pass's buffers.
+                unsafe {
+                    render.drawIndexedPrimitives_indexType_indexBuffer_indexBufferOffset_indirectBuffer_indirectBufferOffset(
+                        objc2_metal::MTLPrimitiveType::Triangle,
+                        kind,
+                        draws.indices,
+                        draws.index_offset as usize,
+                        draws.args,
+                        (draws.offset + i * ARGS_BYTES) as usize,
+                    )
+                };
+            }
+            render.setRenderPipelineState(direct);
+            return true;
+        }
 
         // Every command buffer is made before anything is encoded, so a
         // failure leaves the loop to draw all of it.
@@ -499,16 +572,7 @@ impl Pass {
         }
         let (_, compute) = self.prelude.as_ref().unwrap();
 
-        if !vs.is_empty() {
-            let bytes = NonNull::new(vs.as_ptr().cast_mut().cast::<c_void>()).unwrap();
-            // SAFETY: Metal copies the bytes during the call.
-            unsafe { render.setVertexBytes_length_atIndex(bytes, size_of_val(&vs[..]), pipeline.vs.buffer as usize) };
-        }
-        if !fs.is_empty() {
-            let bytes = NonNull::new(fs.as_ptr().cast_mut().cast::<c_void>()).unwrap();
-            // SAFETY: as above.
-            unsafe { render.setFragmentBytes_length_atIndex(bytes, size_of_val(&fs[..]), pipeline.fs.buffer as usize) };
-        }
+        bind_tables(render, pipeline, &vs, &fs);
         render.setRenderPipelineState(&pipeline.raw);
         render.useResource_usage_stages(
             ProtocolObject::from_ref(draws.indices),

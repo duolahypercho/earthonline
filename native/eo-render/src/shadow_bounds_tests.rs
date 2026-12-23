@@ -246,15 +246,14 @@ fn no_cull_emits_more_than_its_bound() {
                 if step % 20 == 5 {
                     bounds.write(offset, data);
                 } else {
-                    bounds.write(offset, data);
-                    bounds.staged(offset, data.len());
+                    bounds.staged(offset, data);
                     settle(&mut bounds);
                 }
                 objects[at..at + fixed.len()].copy_from_slice(&fixed);
                 if step % 20 != 5 {
                     let planes = slab_box([0.0; 3], 1.0);
                     assert!(bounds.cascade(0, &planes) >= fixed.len().min(64) as u32, "a staged block is counted whole");
-                    bounds.landed(offset, data.len());
+                    bounds.landed(offset, data.len(), false);
                 }
             }
             if step % 17 == 3 {
@@ -302,6 +301,27 @@ fn the_switch_is_off_until_named() {
     assert!(SWITCHES.iter().all(|s| accepts(s)) && !accepts("--shadow-draw"));
 }
 
+/// A direct write over a queued piece reaches the card before the piece does.
+#[test]
+fn a_piece_that_lands_after_a_direct_write_is_what_the_card_holds() {
+    let o = GpuObject { min: [0.0; 3], max: [1.0; 3], index_count: 36, ..GpuObject::zeroed() };
+    let gone = vec![GpuObject::zeroed(); 100];
+    let mut bounds = ShadowBounds::new(&gone);
+    let staged = vec![o; 100];
+    let data: &[u8] = bytemuck::cast_slice(&staged);
+    bounds.staged(0, data);
+    bounds.write(0, bytemuck::cast_slice(&gone));
+    bounds.landed(0, data.len(), false);
+    settle(&mut bounds);
+    assert_eq!(bounds.cascade(0, &slab_box([0.0; 3], 10.0)), 100);
+    // a voided piece never reaches the card: the direct write stands
+    bounds.staged(0, data);
+    bounds.write(0, bytemuck::cast_slice(&gone));
+    bounds.landed(0, data.len(), true);
+    settle(&mut bounds);
+    assert_eq!(bounds.cascade(0, &slab_box([0.0; 3], 10.0)), 0);
+}
+
 #[test]
 fn an_object_on_the_edge_is_counted_and_more_than_a_page_holds() {
     let o = GpuObject { min: [10.0, 0.0, 0.0], max: [11.0, 1.0, 1.0], index_count: 36, ..GpuObject::zeroed() };
@@ -339,7 +359,7 @@ fn an_lod_group_counts_its_fullest_level_and_non_finite_bounds_are_kept() {
 fn a_prop_list_names_no_mesh_outside_the_models_written() {
     let none = u32::MAX;
     // model 0: three levels and a close mesh; 1: one level, no caster beyond cascade 0; 2: a plant with casts 0
-    let models = [([0, 1, 2, 3], 3, 0), ([4, none, none, none], 1, 0), ([5, 6, none, none], 0, 1), ([7, 7, 7, none], 3, 0)];
+    let models = [([0, 1, 2, 3], [3, 0, 0, 0]), ([4, none, none, none], [1, 0, 0, 0]), ([5, 6, none, none], [0, 1, 0, 0]), ([7, 7, 7, none], [3, 0, 0, 0])];
     let parts = vec![[true, false], [true, false], [true, true], [false, true], [true, false], [true, true], [true, true], [true, true]];
     let mut p = PropCasters::new(models, parts);
     assert_eq!(p.caps(), [[0, 0]; 3]);
@@ -356,6 +376,29 @@ fn a_prop_list_names_no_mesh_outside_the_models_written() {
     assert_eq!(p.caps()[1], [1, 1]);
     p.write(0, &instance(3)[..30]);
     assert_eq!(p.caps()[1], [2, 2]);
+}
+
+/// (`--tree-shadow-detail`) a street tree casts into cascade 1 from level 1 or 2.
+#[test]
+fn a_street_trees_middle_level_is_covered_in_the_second_cascade() {
+    let mut p = PropCasters::new([([0, 1, 2, u32::MAX], [3, 0, 1, 0]), ([3, 4, 5, u32::MAX], [3, 0, 0, 0])], vec![[true, true]; 6]);
+    p.write(28, &0u32.to_le_bytes());
+    assert_eq!(p.caps(), [[3, 3], [2, 2], [1, 1]]);
+    p.write(76, &1u32.to_le_bytes());
+    assert_eq!(p.caps(), [[6, 6], [3, 3], [2, 2]]);
+}
+
+/// A new way of choosing a caster's level needs the bound to cover it.
+#[test]
+fn the_prop_cull_chooses_a_casters_level_as_the_bound_knows() {
+    let choice = "select(max(lod, min(c + 1u, 2u)), 2u, yard || c >= 1u || d > 10.0);";
+    let known = [format!("let shadow_lod = {choice}"), format!("var shadow_lod = {choice}"), "shadow_lod = min(shadow_lod, 1u);".to_string()];
+    let cull = crate::wgsl!("props_cull.wgsl");
+    let found: Vec<&str> = cull.lines().map(str::trim).filter(|l| l.contains("shadow_lod = ")).collect();
+    assert!(!found.is_empty());
+    for line in found {
+        assert!(known.iter().any(|k| k == line), "props_cull.wgsl changed: {line}");
+    }
 }
 
 #[test]

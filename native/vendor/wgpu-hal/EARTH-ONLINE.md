@@ -277,7 +277,8 @@ keeps its triangles, `AccelerationStructure::refit_next_build(true)` (reached
 through `wgpu::Blas::as_hal`) makes the next build encoded for that structure a
 `refitAccelerationStructure` in place, with the same descriptor and scratch
 buffer. The structure needs `ALLOW_UPDATE`. The caller answers for the
-primitives being the ones of the last build. eo-render's `rt_scene/refit.rs`
+primitives being the ones of the last build. A mark set while the last one is
+unread (`RefitMark`) makes both builds full and returns true. eo-render's `rt_scene/refit.rs`
 (`--refit-ray-bodies`, off by default) is the only user. Test: `cargo test
 --release -p eo-render --lib rt_scene::refit`.
 
@@ -437,7 +438,7 @@ it, labels it and commits it. `set_lazy_command_buffers(true)` (eo-render
 `pipeline_threads`, `eo-app --lazy-command-buffers`, off by default) makes each
 Metal buffer at the first command that needs one.
 - `src/metal/mod.rs`: `LAZY_COMMAND_BUFFERS`, `set_lazy_command_buffers`;
-  `CommandEncoder` has `deferred`, `deferred_label` and `resolve_events`;
+  `CommandEncoder` has `deferred` and `deferred_label`;
   `CommandBuffer::raw` is an `Option`. `submit` commits the buffers that exist in the
   order given, puts the fence's signal on the last of them, and makes its own signal
   buffer when there is none. Frame timing sees only buffers that exist. No buffer is
@@ -445,9 +446,7 @@ Metal buffer at the first command that needs one.
 - `src/metal/command.rs`: `ensure_command_buffer` before every encoder, debug group
   and `raw_command_buffer` (now `&mut self`); `end_encoding` returns the unmade one
   and takes it out of the outstanding count; `discard_encoding`, `Drop` and the
-  residency sets pass over it. `order_timestamp_resolve` signals and waits for a
-  Metal event before a timestamp resolve: newer Apple GPUs can resolve before the
-  samples are written (Dawn crbug.com/372698905), which the empty buffers had hidden.
+  residency sets pass over it.
 With the queue's strict event sync on, every buffer is made at `begin_encoding` as
 before. Test: `cargo test --release -p eo-render --lib lazy_command_buffers`.
 
@@ -497,8 +496,27 @@ level one. `set_keep_residency_set(true)` (`--keep-residency-set`, off) keeps it
 the same (as a set of identities: order and repeats do not count); a changed list gets a new set, a committed one is never
 changed. A kept set retains its structures; the submission's first buffer holds it until wgpu-core
 lets the buffers go; one not asked for in 8 lookups is dropped, so a destroyed structure leaves.
+In use there are two: a steady set of what every list of the last 64 lookups held, made
+again only when one of them goes or more than 8 have come to stay, and a set of the rest.
+Every member of a list is in one of them.
 `src/metal/residency_kept.rs`; `set_acceleration_structure_dependencies` in `command.rs`.
 Tests: `cargo test --release -p eo-render --lib kept_residency`.
+
+## Timestamp resolves after their samples
+Always on. Newer Apple GPUs can resolve counter samples before they are written (Dawn
+crbug.com/372698905). A buffer with a timestamp resolve waits for a shared event of its own,
+signalled by the processor when the last buffer committed before it that sampled any of the
+resolved queries has completed (`sample_ranges.rs`); at once if there is none. It costs a
+round trip through the completion handler only for a resolve of queries still being sampled.
+`src/metal/sample_gate.rs`; `gate_timestamp_resolve` in `command.rs`; one call in `submit`.
+
+## Encodings in one command buffer, on request
+`set_merge_command_buffers(level)` (`--merge-command-buffers`, off): an encoding goes on in the
+Metal command buffer of the one before it in the same recording when nothing can still be put
+between them (`src/metal/merge.rs`, `may_join`). 1: copy and build runs; 2: compute passes too,
+while the recording has discarded no attachment; 3: render passes too, without indirect
+validation and indirect command draws. A timestamp resolve never shares a buffer that may hold
+its samples. `ensure_command_buffer`, `end_encoding` in `command.rs`; `submit` in `mod.rs`.
 
 ## Updating wgpu
 

@@ -1,7 +1,8 @@
 //! (`--keep-sun-pages`, shadow_bounds/keep.rs) A camera walks, turns and stops
-//! among buildings while one streams in: every layer of the sun's depth, the
-//! virtual page atlas with it, is the same with the pages kept as with them
-//! always redrawn.
+//! among buildings while one streams in: every cascade, and every virtual page the
+//! table names, is the same with the pages kept as with them always redrawn. A
+//! page is found by its level and cell: a kept one stays in its slot of the
+//! atlas, a redrawn one takes the slot its vote's rank gives.
 
 use eo_render::camera::Camera;
 use eo_render::look::{LookOptions, ShaderFeatures, with_shader_features};
@@ -10,13 +11,14 @@ use eo_render::upload::Target;
 use eo_render::{Renderer, Targets, wgpu};
 use glam::Vec3;
 
+use crate::page_compare::{Frame, compare, record};
 use crate::shadow_passes::{Reader, SIDE, boxed, ctx};
 
 const W: u32 = 640;
 const H: u32 = 360;
 const FRAMES: usize = 160;
 
-fn run(ctx: &eo_render::GpuContext, keep: bool) -> (Vec<Vec<(u64, usize)>>, u64) {
+fn run(ctx: &eo_render::GpuContext, keep: bool) -> (Vec<Frame>, u64) {
     eo_render::lab::set_toggles(Some([("keep_sun_pages".to_string(), u32::from(keep).to_string())].into()));
     let opts = LookOptions { virtual_shadow_maps: true, ao: false, shadow_map: SIDE, ..Default::default() };
     with_shader_features(ShaderFeatures::of(&opts, false, false, false), || {
@@ -46,7 +48,8 @@ fn run(ctx: &eo_render::GpuContext, keep: bool) -> (Vec<Vec<(u64, usize)>>, u64)
         let out = out.create_view(&Default::default());
         let mut maps = Vec::new();
         let (mut at, mut yaw) = (Vec3::new(0.3, 1.7, 0.2), 0.0f32);
-        for k in 0..FRAMES {
+        // one frame more than is judged: a frame's overflow mask is read a frame later
+        for k in 0..FRAMES + 1 {
             // settle, walk, stop, turn, walk on; the sun moves near the end
             match k {
                 20..70 => at.z -= 0.023,
@@ -68,7 +71,7 @@ fn run(ctx: &eo_render::GpuContext, keep: bool) -> (Vec<Vec<(u64, usize)>>, u64)
             r.encode(&mut enc, &out, None, &targets.depth, None);
             ctx.queue.submit(r.finish_frame(enc));
             ctx.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-            maps.push(r.look.shadow_layer_views().iter().map(|view| reader.layer(ctx, view)).collect());
+            record(ctx, &r, &reader, &mut maps, k < FRAMES);
         }
         let kept = r.keep_sun_pages_status()["kept_total"].as_u64().unwrap();
         (maps, kept)
@@ -85,9 +88,8 @@ fn kept_sun_pages_give_the_same_depth_bytes() {
     eo_render::lab::set_toggles(None);
     eo_render::shadow_bounds::keep::set_asked(false);
     eprintln!("{pages_kept} static pages kept over {FRAMES} frames");
-    assert!(redrawn.iter().any(|f| f[3].1 > 0), "no virtual page was drawn");
     assert!(pages_kept > 100, "{pages_kept} pages kept: the walk did not reach the path under test");
-    for (k, (a, b)) in redrawn.iter().zip(&kept).enumerate() {
-        assert_eq!(a, b, "frame {k}: (hash, drawn texels) per layer");
-    }
+    let seen = compare("keep", &redrawn[..FRAMES], &kept[..FRAMES]);
+    assert!(seen.pages > 500 && seen.drawn > 0, "{seen:?}: too little compared");
+    assert_eq!(seen.overflowed, 0, "this scene fits its pages");
 }

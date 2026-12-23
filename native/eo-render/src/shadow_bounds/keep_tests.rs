@@ -201,7 +201,7 @@ fn writes_staged_copies_a_moved_sun_an_unwatched_view_and_borders_redraw() {
         frame(&mut b, VIEW);
         match write {
             0 => b.write(0, bytemuck::bytes_of(&o)),
-            1 => b.staged(0, 64),
+            1 => b.staged(0, bytemuck::bytes_of(&o)),
             2 => b.write_groups(16, &1u32.to_le_bytes()),
             _ => b.set_hlod_flags(&[1]),
         }
@@ -211,7 +211,7 @@ fn writes_staged_copies_a_moved_sun_an_unwatched_view_and_borders_redraw() {
             assert!(!b.page_unchanged(0, view, false, &planes), "a fresh or pending block is never kept");
         }
         if write == 1 {
-            b.landed(0, 64);
+            b.landed(0, 64, false);
         }
     }
     // a view with no check: a group may have flipped and flipped back
@@ -231,6 +231,25 @@ fn writes_staged_copies_a_moved_sun_an_unwatched_view_and_borders_redraw() {
     frame(&mut b, VIEW);
     assert!(!b.page_unchanged(0, view, false, &volume([0.0; 3], 1.00001)));
     assert!(!b.page_unchanged(0, view, false, &volume([0.0; 3], 0.5)));
+}
+
+#[test]
+fn a_group_piece_that_lands_after_a_direct_write_wins_and_nothing_is_kept_meanwhile() {
+    let group = |z: f32| GpuLodGroup { center: [0.0, 0.0, z], radius: 1.0, ready: 1, detailed: 1, kind: 1, level: 1 };
+    let o = GpuObject { min: [1.0; 3], max: [2.0; 3], index_count: 36, lod_role: 4, ..GpuObject::zeroed() };
+    let mut b = ShadowBounds::new(&[o]);
+    b.set_groups(&[group(0.0)]);
+    for _ in 0..=VOLATILE_FRAMES {
+        b.begin_frame();
+    }
+    b.set_view(VIEW);
+    let (planes, view) = (volume([0.0; 3], 50.0), page([0.0; 2], 12.0, 50.0));
+    b.staged_groups(0, bytemuck::bytes_of(&group(200.0)));
+    b.page_drawn(0, view, false, &planes);
+    assert!(!b.page_unchanged(0, view, false, &planes), "the card's groups are not yet the copy's");
+    b.write_groups(0, bytemuck::bytes_of(&group(100.0)));
+    b.landed_groups(0, 32, false);
+    assert_eq!(b.keep.groups[0].center[2], 200.0);
 }
 
 #[test]

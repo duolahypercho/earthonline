@@ -258,13 +258,15 @@ pub struct ShadowBounds {
     held_from: Vec<u32>,
     /// command slots left out since start.
     pub saved: u64,
+    /// the bytes of the object table's staged copies not yet submitted, oldest first.
+    in_flight: Vec<(u64, Vec<u8>)>,
     keep: keep::Keep,
 }
 
 impl ShadowBounds {
     pub fn new(objects: &[GpuObject]) -> Self {
         let block = Block { dirty: true, written: 0, pending: 0, sun_box: Aabb::EMPTY, sun: [0; 3], far_box: Aabb::EMPTY, far_fixed: 0, far_held: Vec::new(), odd: false };
-        Self { objects: objects.to_vec(), blocks: vec![block; objects.len().div_ceil(BLOCK)], frame: VOLATILE_FRAMES + 1, hlod_map: vec![], hlod_flags: vec![], held_from: vec![], saved: 0, keep: Default::default() }
+        Self { objects: objects.to_vec(), blocks: vec![block; objects.len().div_ceil(BLOCK)], frame: VOLATILE_FRAMES + 1, hlod_map: vec![], hlod_flags: vec![], held_from: vec![], saved: 0, in_flight: Vec::new(), keep: Default::default() }
     }
 
     pub fn begin_frame(&mut self) {
@@ -296,16 +298,25 @@ impl ShadowBounds {
         self.keep.serial += 1;
     }
 
-    /// A staged copy of `len` bytes was recorded; its submit comes later.
-    pub fn staged(&mut self, offset: u64, len: usize) {
-        for b in self.blocks_of(offset, len) {
+    /// A staged copy of `data` was recorded; its submit comes later. The copy
+    /// takes the bytes now and again when they land: a direct write in between
+    /// reaches the card first, so the staged bytes are what stays there.
+    pub fn staged(&mut self, offset: u64, data: &[u8]) {
+        self.write(offset, data);
+        for b in self.blocks_of(offset, data.len()) {
             self.blocks[b].pending += 1;
         }
-        self.keep.serial += 1;
+        self.in_flight.push((offset, data.to_vec()));
     }
 
-    /// That copy was submitted (or dropped).
-    pub fn landed(&mut self, offset: u64, len: usize) {
+    /// That copy was submitted, or dropped (`void`).
+    pub fn landed(&mut self, offset: u64, len: usize, void: bool) {
+        if let Some(at) = self.in_flight.iter().position(|(o, d)| *o == offset && d.len() == len) {
+            let (_, data) = self.in_flight.remove(at);
+            if !void {
+                self.write(offset, &data);
+            }
+        }
         for b in self.blocks_of(offset, len) {
             self.blocks[b].pending = self.blocks[b].pending.saturating_sub(1);
             self.blocks[b].written = self.frame;
@@ -418,8 +429,8 @@ impl ShadowBounds {
 
 /// The meshes a street-prop cascade list can name (module doc).
 pub struct PropCasters {
-    /// per model: meshes (the four of `GpuPropModel`), cascades, plant flag.
-    models: Vec<([u32; 4], u32, bool)>,
+    /// per model: meshes and cast words of `GpuPropModel`.
+    models: Vec<([u32; 4], [u32; 4])>,
     /// per mesh whether it has an opaque and a cut part (all true where records are rewritten).
     parts: Vec<[bool; 2]>,
     seen: Vec<bool>,
@@ -434,9 +445,9 @@ const INSTANCE_BYTES: u64 = 48;
 const MODEL_AT: u64 = 28;
 
 impl PropCasters {
-    /// `models`: (meshes, casts.x, casts.y); `parts`: per mesh (count > 0, cut_count > 0).
-    pub fn new(models: impl IntoIterator<Item = ([u32; 4], u32, u32)>, parts: Vec<[bool; 2]>) -> Self {
-        let models: Vec<_> = models.into_iter().map(|(m, x, y)| (m, x, y & 3 == 1)).collect();
+    /// `models`: (meshes, cast); `parts`: per mesh (count > 0, cut_count > 0).
+    pub fn new(models: impl IntoIterator<Item = ([u32; 4], [u32; 4])>, parts: Vec<[bool; 2]>) -> Self {
+        let models: Vec<_> = models.into_iter().collect();
         Self { seen: vec![false; models.len()], models, parts, any: false, caps: None, saved: 0 }
     }
 
@@ -472,8 +483,8 @@ impl PropCasters {
         let mut caps = [[0; 2]; 3];
         for (c, cap) in caps.iter_mut().enumerate() {
             let mut used = vec![false; self.parts.len()];
-            for (_, (meshes, casts, plant)) in self.models.iter().enumerate().filter(|(i, _)| self.any || self.seen[*i]) {
-                if !(c < *casts as usize || (c == 0 && *plant)) {
+            for (_, (meshes, cast)) in self.models.iter().enumerate().filter(|(i, _)| self.any || self.seen[*i]) {
+                if !(c < cast[0] as usize || (c == 0 && cast[1] & 3 == 1)) {
                     continue;
                 }
                 let mut mark = |m: u32| {
@@ -484,8 +495,15 @@ impl PropCasters {
                 if c == 0 {
                     meshes.iter().for_each(|&m| mark(m));
                 } else {
-                    // the outer cascades draw level 2, or the nearest one below it (`pr_mesh_at`).
-                    mark((0..3).rev().map(|l| meshes[l]).find(|&m| m != u32::MAX).unwrap_or(u32::MAX));
+                    // a level's mesh, or the nearest one below it (`pr_mesh_at`)
+                    let at = |level: usize| (0..=level).rev().map(|l| meshes[l]).find(|&m| m != u32::MAX).unwrap_or(u32::MAX);
+                    // the outer cascades draw level 2; a street tree (a camera
+                    // end, `cast.z`) may draw level 1 into the second
+                    // (`--tree-shadow-detail`), whether or not it is on
+                    mark(at(2));
+                    if c == 1 && cast[2] != 0 {
+                        mark(at(1));
+                    }
                 }
             }
             for (part, n) in cap.iter_mut().enumerate() {
@@ -566,10 +584,20 @@ impl crate::Renderer {
         }
     }
 
-    /// A staged buffer copy was submitted (or dropped).
-    pub(crate) fn note_copy_landed(&self, buf: &wgpu::Buffer, offset: u64, len: u64) {
-        if let Some(b) = self.shadow_casters.as_ref().filter(|_| *buf == self.object_buf) {
-            b.lock().unwrap().landed(offset, len as usize);
+    /// A staged copy of the group table, submitted later.
+    pub(crate) fn note_staged_group_write(&self, offset: u64, data: &[u8]) {
+        if let Some(b) = &self.shadow_casters {
+            b.lock().unwrap().staged_groups(offset, data);
+        }
+    }
+
+    /// A staged buffer copy was submitted, or dropped (`void`).
+    pub(crate) fn note_copy_landed(&self, buf: &wgpu::Buffer, offset: u64, len: u64, void: bool) {
+        let Some(b) = &self.shadow_casters else { return };
+        if *buf == self.object_buf {
+            b.lock().unwrap().landed(offset, len as usize, void);
+        } else if *buf == self.group_buf {
+            b.lock().unwrap().landed_groups(offset, len as usize, void);
         }
     }
 }

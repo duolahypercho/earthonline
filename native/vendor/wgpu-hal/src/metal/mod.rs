@@ -38,11 +38,58 @@ mod hazard_log;
 mod indirect_commands;
 // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): the residency sets kept between submits.
 mod residency_kept;
-pub use residency_kept::{KeptSets, KEEP as KEPT_SET_LOOKUPS};
+// Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): timestamp resolves after their samples.
+mod sample_gate;
+mod sample_ranges;
+pub use sample_ranges::{add as add_sample, Outstanding, Sampled};
+// Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): encodings in one command buffer.
+mod merge;
+pub use merge::{may_join, Before, Place, Refusal, Work};
+
+/// Earth Online change: where one recording's encodings stand (`merge.rs`).
+#[derive(Default)]
+struct Chain {
+    /// The last buffer made that is committed in the order encoded.
+    tail: Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>>,
+    discarded: bool,
+    /// Of the encoding in progress.
+    level: u8,
+    place: merge::Place,
+    joined: bool,
+    had_pass: bool,
+    transition_pending: bool,
+}
+
+static MERGE_COMMAND_BUFFERS: atomic::AtomicU8 = atomic::AtomicU8::new(0);
+static JOINED: atomic::AtomicU64 = atomic::AtomicU64::new(0);
+static REFUSED: [atomic::AtomicU64; 4] = [const { atomic::AtomicU64::new(0) }; 4];
+/// An instance drops the labels, or has wgpu-core check indirect arguments.
+static LABELS_DROPPED: atomic::AtomicBool = atomic::AtomicBool::new(false);
+static INDIRECT_CHECKED: atomic::AtomicBool = atomic::AtomicBool::new(false);
+/// Encode into as few command buffers as possible (`may_join`'s level; 0: off). It also
+/// makes each buffer at its first command. Read at `begin_encoding`.
+pub fn set_merge_command_buffers(level: u8) {
+    MERGE_COMMAND_BUFFERS.store(level, atomic::Ordering::Relaxed);
+}
+fn merge_command_buffers() -> u8 {
+    MERGE_COMMAND_BUFFERS.load(atomic::Ordering::Relaxed)
+}
+/// Since the start: the encodings that went into the buffer before them, and those the level
+/// asked for that did not, by `Refusal`.
+pub fn command_buffer_joins() -> (u64, [u64; 4]) {
+    (
+        JOINED.load(atomic::Ordering::Relaxed),
+        core::array::from_fn(|i| REFUSED[i].load(atomic::Ordering::Relaxed)),
+    )
+}
+pub use residency_kept::{
+    KeptSets, Parts, Steady, KEEP as KEPT_SET_LOOKUPS, SETTLE as STEADY_LOOKUPS,
+    WORTH as STEADY_WORTH,
+};
 pub use indirect_commands::{
     indirect_command_draws, set_indirect_command_draws, set_indirect_command_draws_active,
     set_indirect_command_ray_draws, set_indirect_command_colour_draws,
-    set_indirect_command_draws_level,
+    set_indirect_command_draws_level, probe_indirect_command_draws, indirect_command_pipelines,
 };
 // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): pipelines built on worker threads.
 mod pipeline_dump;
@@ -82,7 +129,7 @@ use objc2_metal::{
     MTLAccelerationStructure, MTLAccelerationStructureCommandEncoder, MTLArgumentBuffersTier,
     MTLBlitCommandEncoder, MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandQueue,
     MTLComputeCommandEncoder, MTLComputePipelineState, MTLCounterSampleBuffer, MTLCullMode,
-    MTLDepthClipMode, MTLDepthStencilState, MTLDevice, MTLDrawable, MTLEvent, MTLIndexType,
+    MTLDepthClipMode, MTLDepthStencilState, MTLDevice, MTLDrawable, MTLIndexType,
     MTLLanguageVersion, MTLLibrary, MTLPrimitiveType, MTLReadWriteTextureTier,
     MTLRenderCommandEncoder, MTLRenderPipelineState, MTLRenderStages, MTLResource,
     MTLResourceUsage, MTLSamplerState, MTLSharedEvent, MTLSize, MTLTexture, MTLTextureType,
@@ -187,6 +234,13 @@ impl crate::Instance for Instance {
         profiling::scope!("Init Metal Backend");
         // We do not enable metal validation based on the validation flags as it affects the entire
         // process. Instead, we enable the validation inside the test harness itself in tests/src/native.rs.
+        // Earth Online change (`merge.rs`).
+        if desc.flags.contains(wgt::InstanceFlags::DISCARD_HAL_LABELS) {
+            LABELS_DROPPED.store(true, atomic::Ordering::Relaxed);
+        }
+        if desc.flags.contains(wgt::InstanceFlags::VALIDATION_INDIRECT_CALL) {
+            INDIRECT_CHECKED.store(true, atomic::Ordering::Relaxed);
+        }
         observer::load(); // Earth Online change
         Ok(Instance { flags: desc.flags })
     }
@@ -532,6 +586,7 @@ impl Queue {
                 pending_signals: Mutex::new(Vec::new()),
                 relay: OnceLock::new(),
                 residency: Default::default(),
+                samples: Default::default(),
             }),
             timestamp_period,
         }
@@ -678,7 +733,17 @@ pub struct QueueShared {
     pending_signals: PendingEvents,
     relay: OnceLock<Relay>,
     /// Earth Online change: see `set_keep_residency_set`.
-    residency: Mutex<residency_kept::KeptSets<KeptSet>>,
+    residency: Mutex<Residency>,
+    /// Earth Online change: see `sample_gate.rs`.
+    samples: sample_gate::Samples,
+}
+
+/// Earth Online change: the kept sets of one queue: the steady one and those of the rest.
+#[derive(Debug, Default)]
+pub(super) struct Residency {
+    steady: residency_kept::Steady,
+    base: Option<Arc<KeptSet>>,
+    rest: residency_kept::KeptSets<KeptSet>,
 }
 
 /// Earth Online change: a committed residency set and what is in it.
@@ -859,11 +924,14 @@ impl crate::Queue for Queue {
 
             // Earth Online change: observe the buffers before commit.
             hazard_log::submitted(command_buffers.iter().map(|b| &b.hazards));
-            for cmd_buffer in command_buffers {
-                settled::submitted(&cmd_buffer.settled);
-                // Earth Online change: one left unmade was counted out in `end_encoding`.
+            // Earth Online change: one left unmade, or joined to the one before (`merge.rs`),
+            // was counted out in `end_encoding`. What it sampled belongs to the buffer that
+            // holds its commands, so each is committed when the next one's turn comes.
+            let commit = |cmd_buffer: &CommandBuffer,
+                          gates: Vec<&sample_gate::Gate>,
+                          sampled: Vec<sample_ranges::Sampled>| {
                 let Some(raw) = cmd_buffer.raw.as_ref() else {
-                    continue;
+                    return;
                 };
                 // Earth Online change: the pass's indirect commands are encoded first.
                 if let Some(prelude) = &cmd_buffer.prelude {
@@ -878,6 +946,8 @@ impl crate::Queue for Queue {
                 #[cfg(target_os = "macos")]
                 frame_timing::observe(raw, true);
                 stuck::watch(raw);
+                // Earth Online change (`sample_gate.rs`).
+                self.shared.samples.submit(raw, &gates, sampled);
                 raw.commit();
                 // One command buffer per Metal buffer made moves from the
                 // "created but not yet submitted" bucket into the submitted
@@ -887,6 +957,29 @@ impl crate::Queue for Queue {
                     .command_buffer_created_not_submitted
                     .fetch_sub(1, atomic::Ordering::AcqRel);
                 debug_assert!(previous > 0);
+            };
+            let mut held: Option<(&CommandBuffer, Vec<_>, Vec<_>)> = None;
+            for &cmd_buffer in command_buffers {
+                settled::submitted(&cmd_buffer.settled);
+                if cmd_buffer.raw.is_some() {
+                    let next = (
+                        cmd_buffer,
+                        cmd_buffer.gates.iter().collect(),
+                        cmd_buffer.sampled.clone(),
+                    );
+                    if let Some((owner, gates, sampled)) = held.replace(next) {
+                        commit(owner, gates, sampled);
+                    }
+                } else if let Some((_, gates, sampled)) = &mut held {
+                    gates.extend(cmd_buffer.gates.iter());
+                    for range in &cmd_buffer.sampled {
+                        sample_ranges::add(sampled, range.set, range.first);
+                        sample_ranges::add(sampled, range.set, range.last);
+                    }
+                }
+            }
+            if let Some((owner, gates, sampled)) = held {
+                commit(owner, gates, sampled);
             }
 
             if let Some(raw) = extra_command_buffer {
@@ -1338,6 +1431,13 @@ pub fn set_lazy_command_buffers(on: bool) {
 /// ray structures is kept while their list is the same.
 static KEEP_RESIDENCY_SET: atomic::AtomicBool = atomic::AtomicBool::new(false);
 static RESIDENCY_SETS_MADE: atomic::AtomicU64 = atomic::AtomicU64::new(0);
+/// Lookups, members added to sets, and the last lookup's steady and other members.
+static RESIDENCY_USE: [atomic::AtomicU64; 4] = [const { atomic::AtomicU64::new(0) }; 4];
+/// `[lookups, members added, steady members, other members]`: the first two since the
+/// start, the last two of the newest lookup.
+pub fn residency_use() -> [u64; 4] {
+    core::array::from_fn(|i| RESIDENCY_USE[i].load(atomic::Ordering::Relaxed))
+}
 /// Keep (true) the residency set of the ray structures until their list changes, in place of a
 /// new one at every submit. Can change between any two submits.
 pub fn set_keep_residency_set(on: bool) {
@@ -1696,6 +1796,10 @@ struct CommandState {
     /// Earth Online change: a settled variant is set in place of the pipeline
     /// `indirect_pipeline` belongs to.
     indirect_varied: bool,
+    /// Earth Online change: this command buffer samples counters (`sample_gate.rs`), and
+    /// what holds back its resolves.
+    sampled: Vec<sample_ranges::Sampled>,
+    gates: Vec<sample_gate::Gate>,
 }
 
 // Any state in this struct that may be dirty after an abandoned encoding must
@@ -1708,8 +1812,8 @@ pub struct CommandEncoder {
     /// (`set_lazy_command_buffers`), with the label to give it.
     deferred: bool,
     deferred_label: Option<String>,
-    /// Earth Online change: see `order_timestamp_resolve`.
-    resolve_events: Vec<Retained<ProtocolObject<dyn MTLEvent>>>,
+    /// Earth Online change: see `merge.rs`.
+    chain: Chain,
     state: CommandState,
     temp: Temp,
     counters: Arc<wgt::HalCounters>,
@@ -1733,7 +1837,10 @@ pub struct CommandBuffer {
     /// Earth Online change: committed just before `raw` (`indirect_commands`).
     prelude: Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>>,
     /// Earth Online change: the residency set this submission uses (`set_keep_residency_set`).
-    kept: OnceLock<Arc<KeptSet>>,
+    kept: OnceLock<[Option<Arc<KeptSet>>; 2]>,
+    /// Earth Online change: see `sample_gate.rs`.
+    sampled: Vec<sample_ranges::Sampled>,
+    gates: Vec<sample_gate::Gate>,
     queue_shared: Arc<QueueShared>,
     /// Earth Online change: for `settled::submitted`.
     settled: settled::Taken,
@@ -1755,7 +1862,34 @@ impl crate::DynPipelineCache for PipelineCache {}
 pub struct AccelerationStructure {
     raw: Retained<ProtocolObject<dyn MTLAccelerationStructure>>,
     /// Earth Online change: see `refit_next_build`.
-    refit_next: atomic::AtomicBool,
+    refit_next: RefitMark,
+}
+
+/// Earth Online change: what the next recorded build of a structure was asked to be.
+/// wgpu records the commands here only at `finish`, so a mark set over one that is
+/// still unread (two builds in one encoder, or an encoder that was dropped) cannot
+/// be matched to its build: it then stands for a full build, which is always right.
+#[derive(Debug, Default)]
+pub struct RefitMark(atomic::AtomicU8);
+
+impl RefitMark {
+    const NONE: u8 = 0;
+    const BUILD: u8 = 1;
+    const REFIT: u8 = 2;
+
+    /// True when the last mark was never read: this one then asks for a full build.
+    pub fn set(&self, refit: bool) -> bool {
+        let next = if refit { Self::REFIT } else { Self::BUILD };
+        let was = self.0.fetch_update(atomic::Ordering::AcqRel, atomic::Ordering::Acquire, |was| {
+            Some(if was == Self::NONE { next } else { Self::BUILD })
+        });
+        was != Ok(Self::NONE)
+    }
+
+    /// Whether the build being encoded is a refit; reads the mark away.
+    pub fn take(&self) -> bool {
+        self.0.swap(Self::NONE, atomic::Ordering::AcqRel) == Self::REFIT
+    }
 }
 
 /// Earth Online change: refits encoded since the start.
@@ -1768,9 +1902,10 @@ impl AccelerationStructure {
     /// Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): encode the next build of
     /// this structure as a refit in place (`on`) or as a build. wgpu-core only ever builds.
     /// It must have been made with `ALLOW_UPDATE` and built from the same primitives. Set it
-    /// before each build is recorded, with one encoder open at a time.
-    pub fn refit_next_build(&self, on: bool) {
-        self.refit_next.store(on, atomic::Ordering::Release);
+    /// before each build is recorded. True when the last mark was still unread: this
+    /// build and that one are then full (`RefitMark`).
+    pub fn refit_next_build(&self, on: bool) -> bool {
+        self.refit_next.set(on)
     }
     fn as_raw(&self) -> NonNull<ProtocolObject<dyn MTLAccelerationStructure>> {
         unsafe { NonNull::new_unchecked(Retained::as_ptr(&self.raw) as *mut _) }
