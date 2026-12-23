@@ -4,6 +4,15 @@
   "about": "Live settings with scope (eo-data scoped.rs): each may be set in the running game for one thing, one asset or material, one place or the world, at the scopes it names. A record is one kind of thing anywhere on Earth. A null value leaves each thing its own. The code that draws a kind of thing reads its settings from here and marks its record drawn; nothing else needs editing to add one.",
   "records": [
     {
+      "id": "grass/canopy",
+      "master": "setting",
+      "source": "published: FAO Irrigation and Drainage Paper 56 (Allen et al. 1998) Box 5, LAI = 24 h for clipped grass",
+      "note": "The mown sward's leaves over its ground, which set how much sun and sky reach down a blade (--sward-light with --turf-sward, eo-render lawn_blades_sward_light.rs). The mean light of the stand stays the lawn's; only its share between root and tip changes.",
+      "params": {
+        "lai_per_m": {"value": 24, "bounds": [0, 60], "unit": "1/m", "scopes": ["world"], "note": "Leaf area index per metre of mown height. 0: a blade is lit the same from root to tip."}
+      }
+    },
+    {
       "id": "wall/weather",
       "master": "setting",
       "source": "derived: eo-kit appearance.rs, from the building's year, use, district and upkeep",
