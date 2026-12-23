@@ -70,11 +70,14 @@ TOOLS = {t["name"]: t for t in (
     tool("earth_ab", "A/B in the shared running engine, no launch and no reload: GPU frame time, matched pictures and, if asked, clips or a --shots file, for two sides. "
          "Default: base is the engine as it runs, the view is the player's camera. Measures a worktree's .wgsl edits, its changed Rust functions (compiled and run on that side only), run-time toggles, CC0 textures and vehicle GLBs. What it cannot change while it runs (a type's fields, prop and tree models, data files) is named as NOT measured. "
          "The answer gives a verdict per view against the engine's own repeat noise, and paths of the PNG and MP4 files.",
-         ("name", "new", "base", "segments", "timing", "captures", "clip", "shots", "frames", "rounds", "capture_frames", "null_test", "keep_new", "wait_s"),
+         ("name", "new", "base", "segments", "timing", "captures", "clip", "shots", "frames", "rounds", "capture_frames", "null_test", "keep_new", "hour", "weather", "place_agents", "wait_s"),
          name={"type": "string", "maxLength": 64}, new=SIDE, base=SIDE,
          keep_new={"type": "boolean", "description": "after a job that went well, the engine keeps drawing the new side's vehicle files (until it restarts)"},
          segments={"type": "array", "maxItems": 8, "items": VIEW, "description": "\"here\" (the player's camera), a bench path (kit_street, sidewalk_walk, elevated_sweep, ...) or {name, eye, target, fov}"},
          timing={"type": "boolean", "description": "false: pictures only, the quickest answer"},
+         hour={"type": "number", "minimum": 0, "maximum": 24, "description": "Time and draw both sides at this hour; the game's own comes back after the job"},
+         weather={"type": "string", "maxLength": 32, "description": "The same for the weather: clear, rain, ..."},
+         place_agents={"type": "boolean", "description": "Build the traffic and people round each view before it is timed (always with hour)"},
          captures={"description": "false for none; default one picture set per view. Or a list of {segment, frame} / {eye, target, fov, aim_car}",
                    "anyOf": [{"type": "boolean"}, {"type": "array", "maxItems": 8, "items": {"type": "object"}}]},
          clip={"type": "object", "description": "{seconds, fps} along the first view, or {file}: a --clip file. Returns base, new and side-by-side MP4"},

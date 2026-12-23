@@ -2974,6 +2974,16 @@ impl SkyGpu {
         self.state.lock().unwrap().reflection_daylight
     }
 
+    /// When the present weather began, on the world clock: puddles grow from here (`surface_water`).
+    pub fn rain_started_s(&self) -> f64 {
+        self.state.lock().unwrap().rain_start_s
+    }
+
+    /// The present weather as if it began at `at` (a lab job's rain that has already wetted the ground).
+    pub fn set_rain_started_s(&self, at: f64) {
+        self.state.lock().unwrap().rain_start_s = at;
+    }
+
     pub fn options(&self) -> SkyOptions {
         self.state.lock().unwrap().opts
     }

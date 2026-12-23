@@ -2084,7 +2084,7 @@ fn rt_shot_json(io: &Io, before: [[u64; 3]; 4]) -> Value {
     v
 }
 
-fn weather_name(w: WeatherMode) -> String {
+pub(super) fn weather_name(w: WeatherMode) -> String {
     match w {
         WeatherMode::Preset(k) => k.name().to_string(),
         WeatherMode::Schedule => "schedule".to_string(),
