@@ -8,7 +8,7 @@
 
 /// The kernels over a list, as their modules name them. A module holds some of
 /// them.
-const KERNELS: [&str; 7] = ["rt_wave_rays", "rt_wave_shade_rays", "lh_find_rays", "lh_pick_rays", "lh_light_rays",
+const KERNELS: [&str; 8] = ["lo_prepare", "rt_wave_rays", "rt_wave_shade_rays", "lh_find_rays", "lh_pick_rays", "lh_light_rays",
     "la_place", "la_resolve"];
 
 /// The places that add a group: (the counter of x, of y, items to a group).

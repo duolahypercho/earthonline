@@ -42,7 +42,8 @@ pub use lumen::scene::{
 };
 pub use lumen::isolated::ISOLATED_SWITCHES;
 pub use lumen::adaptive::SWITCHES as ADAPTIVE_PROBES_SWITCHES;
-pub use lumen::speed::{FALLBACK_LIST_SWITCHES, HIT_CACHE_SWITCHES, PROBE_CULL_SWITCHES};
+pub use lumen::speed::{FALLBACK_LIST_SWITCHES, HIT_CACHE_SWITCHES, LIST_ONCE_SWITCHES, PROBE_CULL_SWITCHES,
+    PROBE_SHARE_SWITCHES};
 pub use lumen::{
     LUMEN_PROBE_VISIBILITY_SWITCHES, LUMEN_SCREEN_PROBE_SWITCHES, LUMEN_SCREEN_TRACE_SWITCHES,
     lumen_probe_visibility_enabled, lumen_screen_probes_enabled, lumen_screen_trace_enabled,
