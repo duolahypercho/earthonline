@@ -19,7 +19,7 @@ use super::{GroundPlant, Site, jitter};
 use crate::PropsWorld;
 use crate::roadway::{P2, Ring, seg_distance};
 use anyhow::{Context, Result, bail, ensure};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{OnceLock, RwLock};
 
 /// One planted (or kept bare) piece of ground, world metres.
@@ -73,6 +73,17 @@ pub fn revision() -> u32 {
     STORE.read().unwrap().revision
 }
 
+/// Whether `set` would take `plantings`; nothing changes.
+pub fn check(plantings: &[Planting]) -> Result<()> {
+    Store::default().set("check", plantings.to_vec())
+}
+
+/// Whether a planting that reaches into `cell` ([x0, z0, x1, z1]) was added, changed or removed
+/// after revision `since`. Past the changes kept, everything was.
+pub fn changed_since(since: u32, cell: [f64; 4]) -> bool {
+    STORE.read().unwrap().changed_since(since, cell)
+}
+
 /// Add the plantings' plants whose foot is in `cell` ([x0, z0, x1, z1]) to the street's.
 pub(crate) fn plant(w: &PropsWorld, cell: [f64; 4], out: &mut Vec<GroundPlant>) {
     let ground = |x: f64, z: f64, along: Option<P2>| {
@@ -82,7 +93,11 @@ pub(crate) fn plant(w: &PropsWorld, cell: [f64; 4], out: &mut Vec<GroundPlant>) 
     STORE.read().unwrap().plant(&ground, &w.ground_openings, cell, out);
 }
 
-static STORE: RwLock<Store> = RwLock::new(Store { sources: BTreeMap::new(), revision: 0 });
+static STORE: RwLock<Store> = RwLock::new(Store { sources: BTreeMap::new(), revision: 0, changes: VecDeque::new(), forgotten: 0 });
+
+/// The changed boxes kept, and how far a planting's plants reach past its box (m).
+const CHANGES: usize = 1024;
+const LEAN_M: f64 = 4.0;
 
 /// The squares a planting is sown by (m; divides the props' 32 m fine cell).
 const SQUARE_M: f64 = 0.5;
@@ -96,6 +111,10 @@ const GROW_MAX: f32 = 1.5;
 struct Store {
     sources: BTreeMap<String, Vec<Area>>,
     revision: u32,
+    /// (revision, box) of each planting that came, went or changed.
+    changes: VecDeque<(u32, [f64; 4])>,
+    /// The newest revision whose boxes are no longer kept.
+    forgotten: u32,
 }
 
 struct Area {
@@ -306,18 +325,28 @@ impl Store {
             ensure!(!id.is_empty() && seen.insert(id.clone()), "{source}: planting ids must be given and differ ({id:?})");
             areas.push(Area::new(p).with_context(|| format!("{source}: planting {id}"))?);
         }
-        if areas.is_empty() {
-            self.sources.remove(source);
-        } else {
+        let old = self.sources.remove(source).unwrap_or_default();
+        self.revision = self.revision.wrapping_add(1);
+        let only = |a: &[Area], b: &[Area]| a.iter().filter(|a| !b.iter().any(|b| b.spec == a.spec)).map(|a| a.bounds).collect::<Vec<_>>();
+        for bounds in only(&old, &areas).into_iter().chain(only(&areas, &old)) {
+            self.changes.push_back((self.revision, bounds));
+        }
+        while self.changes.len() > CHANGES {
+            self.forgotten = self.changes.pop_front().map_or(0, |c| c.0);
+        }
+        if !areas.is_empty() {
             self.sources.insert(source.to_owned(), areas);
         }
-        self.revision = self.revision.wrapping_add(1);
         Ok(())
+    }
+
+    fn changed_since(&self, since: u32, cell: [f64; 4]) -> bool {
+        since < self.forgotten || self.changes.iter().rev().take_while(|c| c.0 > since).any(|(_, b)| overlaps(*b, cell))
     }
 
     fn plant(&self, ground: &dyn Fn(f64, f64, Option<P2>) -> (f64, [f32; 2]), openings: &[Ring], cell: [f64; 4], out: &mut Vec<GroundPlant>) {
         // (the widest a plant leans into the cell from beside it)
-        let near = |a: &&Area| a.bounds[0] < cell[2] + 4.0 && a.bounds[2] > cell[0] - 4.0 && a.bounds[1] < cell[3] + 4.0 && a.bounds[3] > cell[1] - 4.0;
+        let near = |a: &&Area| overlaps(a.bounds, cell);
         let areas: Vec<&Area> = self.sources.values().flatten().filter(near).collect();
         if areas.is_empty() {
             return;
@@ -353,6 +382,11 @@ impl Store {
             });
         }
     }
+}
+
+/// Whether a planting's box can reach into `cell`.
+fn overlaps(b: [f64; 4], cell: [f64; 4]) -> bool {
+    b[0] < cell[2] + LEAN_M && b[2] > cell[0] - LEAN_M && b[1] < cell[3] + LEAN_M && b[3] > cell[1] - LEAN_M
 }
 
 /// How far a plant's leaves stand out from its foot (m).
@@ -540,6 +574,26 @@ mod tests {
             println!("{}: {n} plants stand on it", a.spec.id);
         }
         println!("{} plants in all", plants.len());
+    }
+
+    #[test]
+    fn planted_areas_added_changed_and_removed_name_only_the_cells_they_touch() {
+        let mut store = Store::default();
+        let (here, far) = ([0.0, 0.0, 32.0, 32.0], [96.0, 96.0, 128.0, 128.0]);
+        let changed = |s: &Store, since| (s.changed_since(since, here), s.changed_since(since, far));
+        store.set("editor", vec![square("a", 5.0, "poa", 0.3)]).unwrap();
+        assert_eq!(changed(&store, 0), (true, false), "added");
+        let mut away = square("b", 5.0, "poa", 0.3);
+        away.outline.iter_mut().for_each(|p| *p = [p[0] + 100.0, p[1] + 100.0]);
+        store.set("editor", vec![square("a", 5.0, "poa", 0.3), away.clone()]).unwrap();
+        assert_eq!(changed(&store, 1), (false, true), "another added: the first is as it was");
+        store.set("editor", vec![square("a", 5.0, "poa", 0.4), away.clone()]).unwrap();
+        assert_eq!(changed(&store, 2), (true, false), "changed");
+        store.set("editor", vec![away]).unwrap();
+        assert_eq!(changed(&store, 3), (true, false), "removed");
+        assert_eq!(changed(&store, 4), (false, false));
+        // a plant leans in from a neighbouring cell
+        assert!(store.changed_since(0, [8.0, 0.0, 40.0, 32.0]) && !store.changed_since(0, [-64.0, 0.0, -32.0, 32.0]));
     }
 
     #[test]

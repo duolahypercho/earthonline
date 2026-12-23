@@ -167,7 +167,7 @@ mod tests {
     use super::*;
 
     fn plant(model: u32) -> PlantModel {
-        PlantModel { asset: "plant/x".into(), label: "x".into(), model, height_m: 2.0, crown_m: [1.0, 1.0], far_picture: false, draw_distance_m: 300.0, soil_m: None, soil_shape: None, tint: [1.0; 3] }
+        PlantModel { asset: "plant/x".into(), label: "x".into(), model, height_m: 2.0, crown_m: [1.0, 1.0], far_picture: false, draw_distance_m: 300.0, soil_m: None, soil_shape: None, tint: [1.0; 3], species: None }
     }
 
     #[test]

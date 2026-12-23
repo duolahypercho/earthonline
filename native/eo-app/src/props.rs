@@ -1315,9 +1315,11 @@ pub struct PropsRuntime {
     /// the widened view the tile workers order by (tiles stay radial).
     view: Arc<Mutex<Option<eo_render::view_detail::ViewCone>>>,
     /// the cooked tiles, each with the vegetation epoch it was cooked on (`veg_epoch`).
-    tiles_rx: Option<Receiver<(TilePack, u32)>>,
+    tiles_rx: Option<Receiver<(TilePack, (u32, u32))>>,
     /// the vegetation epoch the resident fine cells were cooked on.
     veg_epoch: u32,
+    /// The planted areas' revision the resident fine cells are up to date with.
+    areas_seen: u32,
     stop: Arc<AtomicBool>,
     in_flight: Arc<AtomicUsize>,
     threads: Vec<std::thread::JoinHandle<()>>,
@@ -1544,6 +1546,7 @@ impl PropsRuntime {
             view: Arc::new(Mutex::new(None)),
             tiles_rx: None,
             veg_epoch: veg_epoch(),
+            areas_seen: eo_props::ground_plants::areas::revision(),
             stop: Arc::new(AtomicBool::new(false)),
             in_flight: Arc::new(AtomicUsize::new(0)),
             threads: vec![],
@@ -2117,7 +2120,7 @@ impl PropsRuntime {
 
     fn start_workers(&mut self, world: Arc<PropsWorld>, source: Arc<eo_sim::native::NativeSource>, facts: LibFacts,
         mut grove: Option<eo_render::rigid_vegetation::grove::Worker>) {
-        let (tx, rx): (Sender<(TilePack, u32)>, Receiver<(TilePack, u32)>) = std::sync::mpsc::channel();
+        let (tx, rx): (Sender<(TilePack, (u32, u32))>, Receiver<(TilePack, (u32, u32))>) = std::sync::mpsc::channel();
         let junctions: Arc<Mutex<HashMap<eo_sim::TileKey, Arc<Vec<Arc<SignalJunction>>>>>> = Arc::new(Mutex::new(HashMap::new()));
         let p2 = self.p2;
         for _ in 0..WORKERS {
@@ -2181,7 +2184,7 @@ impl PropsRuntime {
                         std::thread::sleep(std::time::Duration::from_millis(4));
                         continue;
                     };
-                    let epoch = veg_epoch();
+                    let epoch = (veg_epoch(), eo_props::ground_plants::areas::revision());
                     let pack = match ring {
                         RING_FINE => cook_fine(&world, facts.veg.as_deref(), key),
                         RING_MID => hill_rock::cook_mid(facts.veg.as_deref(), key),
@@ -2646,11 +2649,14 @@ impl PropsRuntime {
         let epoch = veg_epoch();
         let evict_fine = epoch != self.veg_epoch;
         self.veg_epoch = epoch;
-        self.pump_ring(RING_FINE, ctx, renderer, uploads, eye, evict_fine);
-        self.pump_ring(RING_MID, ctx, renderer, uploads, eye, false);
+        // planted areas given or taken: only the fine cells they touch are planted again
+        let areas = eo_props::ground_plants::areas::revision();
+        let since = std::mem::replace(&mut self.areas_seen, areas);
+        self.pump_ring(RING_FINE, ctx, renderer, uploads, eye, evict_fine, (since != areas).then_some(since));
+        self.pump_ring(RING_MID, ctx, renderer, uploads, eye, false, None);
         let posed_fig = renderer.rt_scene().and_then(|scene| scene.posed_fig_model());
         if let Some(rx) = &self.tiles_rx {
-            while let Ok((mut pack, epoch)) = rx.try_recv() {
+            while let Ok((mut pack, (epoch, drawn_from))) = rx.try_recv() {
                 eo_render::hitch::count(eo_render::hitch::Event::Arrival, 1);
                 // (`--tree-impostors`) the far trees the tile settles (the estimates leave them as they are)
                 if !pack.far.is_empty() {
@@ -2669,8 +2675,9 @@ impl PropsRuntime {
                 if !matches!(slots.get(&pack.key), Some(Slot::Requested)) {
                     continue;
                 }
-                // a fine cell cooked on another date: its re-request is queued.
-                if pack.ring == RING_FINE && epoch != self.veg_epoch {
+                // a fine cell cooked on another date, or before an area on it changed: its
+                // re-request is queued.
+                if pack.ring == RING_FINE && (epoch != self.veg_epoch || (drawn_from != areas && areas_changed(drawn_from, pack.key))) {
                     continue;
                 }
                 self.stats.overhead_ms_total += pack.overhead_ms;
@@ -2995,7 +3002,7 @@ impl PropsRuntime {
     /// `FINE_DROP_M`), the mid ring (128 m tiles of hill rock from the props
     /// tiles' reach out to `MID_LOAD_M`, dropped past `MID_DROP_M` or once well
     /// inside the props tiles, which plant the same rocks).
-    fn pump_ring(&mut self, ring: u8, ctx: &GpuContext, renderer: &Renderer, uploads: &mut UploadQueue, eye: Vec3, evict_all: bool) {
+    fn pump_ring(&mut self, ring: u8, ctx: &GpuContext, renderer: &Renderer, uploads: &mut UploadQueue, eye: Vec3, evict_all: bool, touched_since: Option<u32>) {
         let Some(veg) = self.veg.clone() else { return };
         let fine = ring == RING_FINE;
         if (fine && !veg.switches.ground_cover && !eo_props::ground_plants::any()) || (!fine && !hill_rock::props_rock_enabled(&veg)) {
@@ -3050,13 +3057,15 @@ impl PropsRuntime {
         }
         let tag_bit = if fine { TAG_FINE } else { TAG_MID };
         const RING_EVICTIONS_PER_FRAME: usize = 16;
-        let gone_all: Vec<Key> = r.slots.keys().filter(|k| evict_all || !r.wanted_scratch.contains(k)).copied().collect();
+        let touched = |k: &Key| touched_since.is_some_and(|since| areas_changed(since, *k));
+        let gone_all: Vec<Key> = r.slots.keys().filter(|k| evict_all || !r.wanted_scratch.contains(k) || touched(k)).copied().collect();
         if !gone_all.is_empty() {
             let mut resident_budget = if evict_all { usize::MAX } else { RING_EVICTIONS_PER_FRAME };
             let mut gone = Vec::with_capacity(gone_all.len().min(RING_EVICTIONS_PER_FRAME + 8));
             for k in gone_all {
+                // (a cell an area touches goes at once: it would stay as it was)
                 let is_res = matches!(r.slots.get(&k), Some(Slot::Resident { .. }));
-                if is_res {
+                if is_res && !touched(&k) {
                     if resident_budget == 0 {
                         self.evicting = true;
                         continue;
@@ -3501,7 +3510,15 @@ fn fine_distance(k: Key, eye: Vec3) -> f32 {
 /// cooked again when it changes (`PropsRuntime::pump`).
 fn veg_epoch() -> u32 {
     // (the ground plants' bloom follows the day; nothing with their switches off.)
-    veg_epoch_on(eo_look::sun::day_of_year(), eo_landmarks::vegetation::gg3()) ^ ground_plants::epoch()
+    // (the last term is 0 while no setting the cells are planted by is set)
+    veg_epoch_on(eo_look::sun::day_of_year(), eo_landmarks::vegetation::gg3()) ^ ground_plants::epoch() ^ eo_render::veg_family::catalog::plant_settings::planting_epoch()
+}
+
+/// Whether a planted area on fine cell `key` changed after the areas' revision `since`.
+fn areas_changed(since: u32, key: Key) -> bool {
+    let c = vegetation::FINE_CELL_M;
+    let (x, z) = (f64::from(key.0) * c, f64::from(key.1) * c);
+    eo_props::ground_plants::areas::changed_since(since, [x, z, x + c, z + c])
 }
 
 fn veg_epoch_on(day: f64, g3: eo_landmarks::vegetation::Gg3) -> u32 {
@@ -3571,6 +3588,8 @@ fn cook_fine(world: &PropsWorld, veg: Option<&vegetation::VegGround>, key: Key) 
         ground_plants::cell_instances(world, veg.and_then(|v| v.palace_width), x0, z0, x0 + c, z0 + c, day, &mut instances, &mut extra_counts);
         crate::filbert_foliage::cook_fine_cell(world, x0, z0, x0 + c, z0 + c, day, &mut instances, &mut extra_counts);
     }
+    // (`grass/stand.height_scale`; nothing with none set)
+    eo_render::veg_family::catalog::plant_settings::plant_cell(&mut instances);
     TilePack { key, ring: RING_FINE, instances, lives: vec![], parked: vec![], counts: HashMap::new(), ms: t0.elapsed().as_secs_f64() * 1e3, wires: vec![], lights: vec![], overhead_ms: 0.0, extra_counts, far: vec![], fall: vec![] }
 }
 

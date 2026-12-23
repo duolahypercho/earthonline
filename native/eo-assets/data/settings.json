@@ -96,6 +96,52 @@
       "params": {
         "record": {"value": null, "kind": "name", "choices": ["metal/chrome", "metal/steel", "metal/alloy", "metal/cast", "metal/bronze", "metal/brass", "metal/copper", "metal/brushed-aluminium", "rubber/epdm", "rubber/tyre", "paint/white-enamel"], "scopes": ["material"], "note": "Unset: its own."}
       }
+    },
+    {
+      "id": "plant/wind",
+      "master": "setting",
+      "source": "estimate: an artist's ratio over the weather's own wind (eo-render props.rs); no measurement of its own",
+      "note": "How far the wind moves every plant drawn as a prop: street trees, shrubs, the near ground's plants (eo-render plant_settings.rs). The mown lawn's blades have a wind of their own and do not take it. Live.",
+      "params": {
+        "sway": {"value": null, "kind": "number", "bounds": [0, 4], "unit": "ratio", "scopes": ["city", "world"], "note": "Times the sway the weather gives. 1: as the weather gives it. 0: still. The range is a choice, not a measurement."}
+      }
+    },
+    {
+      "id": "plant/placed",
+      "master": "setting",
+      "source": "derived: each placed object's own size and wind (earth_apply object.<id>)",
+      "note": "Plants placed by hand (object.<id> with a plant/ asset). The city's own planted trees do not take these: their tiles are planned once, from the city's data.",
+      "params": {
+        "height_scale": {"value": null, "kind": "number", "bounds": [0.1, 10], "unit": "ratio", "scopes": ["object", "asset", "place", "world"], "note": "Times the object's own size, width and height together. The object's size stays within 0.1 to 10 times its model's."},
+        "moves": {"value": null, "kind": "flag", "scopes": ["object", "asset", "place", "world"], "note": "Whether the wind moves it. An object's own wind field wins. Unset: still under a roof, else moving."}
+      }
+    },
+    {
+      "id": "grass/stand",
+      "master": "setting",
+      "source": "derived: each plant's own grown height (eo-landmarks vegetation.rs)",
+      "note": "The grass and turf plants the near ground is planted with (tufts, sward, fescue, wild and annual grass, cut and worn turf). Flowers, shrubs and yard lawn pieces keep their own. A change plants the near ground again.",
+      "params": {
+        "height_scale": {"value": null, "kind": "number", "bounds": [0.25, 2], "unit": "ratio", "scopes": ["place", "world"], "note": "Times each plant's own height. Less: mown or grazed; more: left to stand. The range is a choice, not a measurement."}
+      }
+    },
+    {
+      "id": "grass/wild",
+      "master": "setting",
+      "source": "derived: eo_look::season::current, the season's cured part; the two ends are eo-render farshore FAR_GRASS_GREEN and FAR_GRASS_GOLDEN",
+      "note": "How dry the unwatered grass is (wild grass and scrub ground inside the aerial image's box, and the yards' grass as they are built at launch). The far land past the near ground keeps the season's. A change plants the near ground again.",
+      "params": {
+        "cured": {"value": null, "kind": "number", "bounds": [0, 1], "unit": "share", "scopes": ["place", "world"], "note": "0: green, as in a wet month. 1: straw. Unset: the season's on the game's date."}
+      }
+    },
+    {
+      "id": "weeds/joints",
+      "master": "setting",
+      "source": "derived: each joint's own weeds (--crack-weeds, --caused-weeds, eo-props ground_plants)",
+      "note": "The weeds in the joints of paving and at kerbs' cracks. Planted beds, kerb strips, ivy and planted areas are not weeds and keep theirs. A change plants the near ground again.",
+      "params": {
+        "amount": {"value": null, "kind": "number", "bounds": [0, 1], "unit": "share", "scopes": ["place", "world"], "note": "The share of them kept. 1: all, as planted. 0: weeded clean. A smaller share keeps some of the same plants."}
+      }
     }
   ]
 }

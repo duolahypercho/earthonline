@@ -4285,6 +4285,8 @@ impl PropsGpu {
         } else {
             ([0.94f32, 0.34], 0.06, 0.0, 0)
         };
+        // (`plant/wind.sway`, a live setting; 1.0 unset, so the number is the one before)
+        let wind_amp = wind_amp * crate::veg_family::catalog::plant_settings::sway();
         let mut grove_draws = (false, false);
         if let Some(f) = &self.foliage {
             let left = f.update(queue, &self.ibuf, &self.casters.meshes, cam.eye.to_array(), look.encoded_shadow_mask());
