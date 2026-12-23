@@ -90,18 +90,22 @@ def surface(name, folder, metres, tint=(1, 1, 1), rough_add=0.0, turn=0.0, bump=
     mp.inputs['Rotation'].default_value = (0, 0, turn)
     L.new(uv.outputs[0], mp.inputs[0])
 
-    def tex(role, data):
-        d = os.path.join(CC0, 'polyhaven', folder)
-        f = next(x for x in sorted(os.listdir(d)) if x.endswith('2k.jpg') and role(x))
+    def tex(role, data, ambient):
+        if folder.startswith('ambientcg/'):
+            d = os.path.join(CC0, folder)
+            f = f'{os.path.basename(folder)}_2K-JPG_{ambient}.jpg'
+        else:
+            d = os.path.join(CC0, 'polyhaven', folder)
+            f = next(x for x in sorted(os.listdir(d)) if x.endswith('2k.jpg') and role(x))
         t = N.new('ShaderNodeTexImage')
         t.image = bpy.data.images.load(os.path.join(d, f), check_existing=True)
         if data:
             t.image.colorspace_settings.name = 'Non-Color'
         L.new(mp.outputs[0], t.inputs[0])
         return t
-    col = tex(lambda x: '_nor' not in x and '_arm' not in x and '_disp' not in x and '_rough' not in x, False)
-    arm = tex(lambda x: '_arm' in x, True)
-    nor = tex(lambda x: '_nor_gl' in x, True)
+    col = tex(lambda x: '_nor' not in x and '_arm' not in x and '_disp' not in x and '_rough' not in x, False, 'Color')
+    arm = tex(lambda x: '_arm' in x, True, 'Roughness')  # its green is all that is read
+    nor = tex(lambda x: '_nor_gl' in x, True, 'NormalGL')
     mul = N.new('ShaderNodeMix')
     mul.data_type, mul.blend_type = 'RGBA', 'MULTIPLY'
     mul.inputs[0].default_value = 1.0
@@ -420,11 +424,11 @@ def cafe_materials():
         white=surface('plaster', 'plastered_wall_04', 3.2, tint=(1.9, 1.84, 1.74)), ceil=surface('ceil', 'painted_plaster_wall', 2.0, tint=(1.25, 1.24, 1.2), bump=0.4),
         brick=surface('brick', 'brick_wall_006', 2.6), tile=surface('tile', 'long_white_tiles', 1.27), floor=surface('floor', 'laminate_floor_02', 1.7, turn=math.pi / 2),
         oak=surface('oak', 'oak_veneer_01', 1.83), oak_up=surface('oak_up', 'oak_veneer_01', 1.83, turn=math.pi / 2), walnut=surface('walnut', 'american_walnut_veneer', 1.0, turn=math.pi / 2),
-        marble=surface('marble', 'marble_01', 1.5, rough_add=-0.1), black=plain('black', (0.02, 0.02, 0.022), 0.42), steel=plain('steel', (0.62, 0.61, 0.59), 0.24, 1.0),
+        marble=surface('marble', 'ambientcg/Marble012', 1.3, tint=(1.45, 1.42, 1.33), rough_add=-0.1, bump=0.3), black=plain('black', (0.02, 0.02, 0.022), 0.42), steel=plain('steel', (0.62, 0.61, 0.59), 0.24, 1.0),
         galv=plain('galv', (0.52, 0.52, 0.5), 0.38, 0.6), enamel=plain('enamel', (0.05, 0.16, 0.15), 0.2), china=plain('china', (0.76, 0.74, 0.70), 0.22), china2=plain('china2', (0.10, 0.17, 0.22), 0.3),
         glass=plain('clear glass', (0.75, 0.8, 0.78), 0.05, glass=True), kraft=plain('kraft', (0.42, 0.29, 0.18), 0.8), beans=plain('beans', (0.055, 0.026, 0.013), 0.45),
         oats=plain('oats', (0.55, 0.42, 0.25), 0.8), tea=plain('tea', (0.11, 0.1, 0.04), 0.9), lamp=plain('lamp', (1.0, 0.93, 0.82), 0.5, glow=14.0), leather=surface('leather', 'brown_leather', 0.4, tint=(0.8, 0.72, 0.66)), linen=plain('linen', (0.55, 0.52, 0.46), 0.9),
-        marble_top=surface('marble_top', 'marble_01', 1.5, rough_add=-0.15), beech=surface('beech', 'american_walnut_veneer', 0.6, tint=(0.55, 0.42, 0.34), rough_add=-0.12), cane=surface('cane', 'oak_veneer_01', 0.5, tint=(1.0, 0.86, 0.62)),
+        marble_top=surface('marble_top', 'ambientcg/Marble012', 1.3, tint=(1.45, 1.42, 1.33), rough_add=-0.15, bump=0.3), beech=surface('beech', 'american_walnut_veneer', 0.6, tint=(0.55, 0.42, 0.34), rough_add=-0.12), cane=surface('cane', 'oak_veneer_01', 0.5, tint=(1.0, 0.86, 0.62)),
         menu=printed('menu', 'menu.png'), frame=plain('frame', (0.03, 0.028, 0.026), 0.4),
     )
     labels = [printed(f'label{i}', 'labels.png', (i % 4 / 4 + 0.004, i // 4 / 2 + 0.006, (i % 4 + 1) / 4 - 0.004, (i // 4 + 1) / 2 - 0.006)) for i in range(8)]

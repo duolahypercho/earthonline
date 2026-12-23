@@ -1,7 +1,7 @@
 {
  "version": "items-cafe_table_60-v1",
  "title": "cafe table 60",
- "author": "Earth Online, with Poly Haven models and surfaces",
+ "author": "Earth Online, with Poly Haven and ambientCG models and surfaces",
  "page": "https://polyhaven.com",
  "licence": "CC0-1.0",
  "changes": [
@@ -13,22 +13,22 @@
  "assets": {
   "cafe_table_60": {
    "path": "external/household-items/cafe_table_60/cafe_table_60.glb",
-   "sha256": "2cbfed7560b190ad2b16be9ffbdf3498f211ef8092ed0d94c009497bcfee28b0",
-   "bytes": 1524260,
+   "sha256": "8be9637f87cd1d4e6522c0f8ff360730560c3e8540641a5e5b1630712cc047be",
+   "bytes": 1246380,
    "triangles": 3308,
    "dimensionsM": [
     0.6,
     0.737,
     0.6
    ],
-   "sourceSha256": "2cbfed7560b190ad2b16be9ffbdf3498f211ef8092ed0d94c009497bcfee28b0",
-   "sourceBytes": 1524260
+   "sourceSha256": "8be9637f87cd1d4e6522c0f8ff360730560c3e8540641a5e5b1630712cc047be",
+   "sourceBytes": 1246380
   }
  },
  "sources": [
   {
-   "asset": "marble_01",
-   "page": "https://polyhaven.com/a/marble_01",
+   "asset": "Marble012",
+   "page": "https://ambientcg.com/view?id=Marble012",
    "licence": "CC0-1.0"
   }
  ]

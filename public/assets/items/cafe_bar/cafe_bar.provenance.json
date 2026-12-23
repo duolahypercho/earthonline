@@ -1,7 +1,7 @@
 {
  "version": "items-cafe_bar-v1",
  "title": "cafe bar",
- "author": "Earth Online, with Poly Haven models and surfaces",
+ "author": "Earth Online, with Poly Haven and ambientCG models and surfaces",
  "page": "https://polyhaven.com",
  "licence": "CC0-1.0",
  "changes": [
@@ -13,22 +13,27 @@
  "assets": {
   "cafe_bar": {
    "path": "external/household-items/cafe_bar/cafe_bar.glb",
-   "sha256": "2cc7b550464cb2e7f9ce1489a7e775b50dea54a3ed2f7f67f0dd098206e6ff17",
-   "bytes": 15464020,
+   "sha256": "ac5a2e8be095861d89c650ae8a552bf8527c3068f626a02f676b0465e9cddb19",
+   "bytes": 15223148,
    "triangles": 44998,
    "dimensionsM": [
     3.97,
     1.575,
     0.75
    ],
-   "sourceSha256": "2cc7b550464cb2e7f9ce1489a7e775b50dea54a3ed2f7f67f0dd098206e6ff17",
-   "sourceBytes": 15464020
+   "sourceSha256": "ac5a2e8be095861d89c650ae8a552bf8527c3068f626a02f676b0465e9cddb19",
+   "sourceBytes": 15223148
   }
  },
  "sources": [
   {
    "asset": "CashRegister_01",
    "page": "https://polyhaven.com/a/CashRegister_01",
+   "licence": "CC0-1.0"
+  },
+  {
+   "asset": "Marble012",
+   "page": "https://ambientcg.com/view?id=Marble012",
    "licence": "CC0-1.0"
   },
   {
@@ -39,11 +44,6 @@
   {
    "asset": "croissant",
    "page": "https://polyhaven.com/a/croissant",
-   "licence": "CC0-1.0"
-  },
-  {
-   "asset": "marble_01",
-   "page": "https://polyhaven.com/a/marble_01",
    "licence": "CC0-1.0"
   },
   {

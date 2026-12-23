@@ -1,7 +1,7 @@
 {
  "version": "items-cafe_back_bar-v1",
  "title": "cafe back bar",
- "author": "Earth Online, with Poly Haven models and surfaces",
+ "author": "Earth Online, with Poly Haven and ambientCG models and surfaces",
  "page": "https://polyhaven.com",
  "licence": "CC0-1.0",
  "changes": [
@@ -13,19 +13,24 @@
  "assets": {
   "cafe_back_bar": {
    "path": "external/household-items/cafe_back_bar/cafe_back_bar.glb",
-   "sha256": "ef766bc940c1406af78b582cb5e07d744b677d29114367fc1cbe0adf3b9d993d",
-   "bytes": 14283164,
+   "sha256": "a078582620aaaa37f69c6daf5deb49765879d9aab13be3818f9e6e7a5fc6ec52",
+   "bytes": 14153632,
    "triangles": 54337,
    "dimensionsM": [
     5.3,
     2.17,
     0.6533
    ],
-   "sourceSha256": "ef766bc940c1406af78b582cb5e07d744b677d29114367fc1cbe0adf3b9d993d",
-   "sourceBytes": 14283164
+   "sourceSha256": "a078582620aaaa37f69c6daf5deb49765879d9aab13be3818f9e6e7a5fc6ec52",
+   "sourceBytes": 14153632
   }
  },
  "sources": [
+  {
+   "asset": "Marble012",
+   "page": "https://ambientcg.com/view?id=Marble012",
+   "licence": "CC0-1.0"
+  },
   {
    "asset": "jug_01",
    "page": "https://polyhaven.com/a/jug_01",
@@ -34,11 +39,6 @@
   {
    "asset": "long_white_tiles",
    "page": "https://polyhaven.com/a/long_white_tiles",
-   "licence": "CC0-1.0"
-  },
-  {
-   "asset": "marble_01",
-   "page": "https://polyhaven.com/a/marble_01",
    "licence": "CC0-1.0"
   },
   {

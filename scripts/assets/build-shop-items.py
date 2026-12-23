@@ -251,7 +251,7 @@ def export(name, objs, origin, most, side, sources):
     json.dump(dict(item=name, front='+Z', boxes=[box] if name in SOLID else []), open(os.path.join(here, 'collision.json'), 'w'), indent=1)
     entry = dict(path=f'external/household-items/{name}/{name}.glb', sha256=hashlib.sha256(data).hexdigest(), bytes=len(data), triangles=n, dimensionsM=[round(float(v), 4) for v in (hi[0] - lo[0], hi[2] - lo[2], hi[1] - lo[1])])
     entry.update(sourceSha256=entry['sha256'], sourceBytes=entry['bytes'])
-    json.dump(dict(version=f'items-{name}-v1', title=name.replace('_', ' '), author='Earth Online, with Poly Haven models and surfaces', page='https://polyhaven.com', licence='CC0-1.0',
+    json.dump(dict(version=f'items-{name}-v1', title=name.replace('_', ' '), author='Earth Online, with Poly Haven and ambientCG models and surfaces', page='https://polyhaven.com', licence='CC0-1.0',
                    changes=['built by scripts/assets/build-shop-items.py; its materials baked into one texture set', f'{was} triangles brought to {n}'],
                    front='+Z', bulb=None, assets={name: entry}, sources=sources), open(os.path.join(here, f'{name}.provenance.json'), 'w'), indent=1)
     print(f'[item] {name}: {was} -> {n} triangles, {len(data) / 1e6:.1f} MB, {" ".join(f"{v:.2f}" for v in hi - lo)} m, {time.time() - t0:.0f} s', flush=True)
@@ -260,11 +260,14 @@ def export(name, objs, origin, most, side, sources):
 
 
 def sources_of(objs):
-    names = sorted({f.filepath.replace('\\', '/').split('polyhaven')[-1].strip('/-') for o in objs for m in o.data.materials if m for f in [n.image for n in m.node_tree.nodes if n.type == 'TEX_IMAGE' and n.image]})
+    names = sorted({f.filepath.replace('\\', '/').split('/cc0/')[-1].removeprefix('polyhaven').strip('/-') for o in objs for m in o.data.materials if m for f in [n.image for n in m.node_tree.nodes if n.type == 'TEX_IMAGE' and n.image]})
     out = []
     for n in names:
         if 'rooms-generated' in n:
             out.append(dict(file=n.split('/')[-1], made='image generator, for this project (external/cc0/rooms-generated/README.json)'))
+        elif n.startswith('ambientcg/'):
+            q = n.split('/')[1]
+            out.append(dict(asset=q, page=f'https://ambientcg.com/view?id={q}', licence='CC0-1.0'))
         else:
             q = n.replace('models/', '').split('/')[0]
             out.append(dict(asset=q, page=f'https://polyhaven.com/a/{q}', licence='CC0-1.0'))
@@ -308,7 +311,7 @@ def plan(greens):
     w, dp = round(2 * HW + 2 * wall, 3), round(D + 2 * wall, 3)
     return [dict(  # where people stand and sit stays in cafe-01.json, by the plan's id
         id='cafe-01', archetype='shop', storeys=1, front_width_m=w, depth_m=dp, exterior_wall_m=wall, opt_in=True, fixed=True,
-        needs=dict(clear_width_m=w, clear_depth_m=dp, sill_m=[-0.2, 0.2], storeys_above=True),
+        needs=dict(clear_width_m=w, clear_depth_m=dp, sill_m=[-0.2, 0.2], storeys_above=True, entry='shop'),
         levels=[dict(height_m=RH, rooms=[dict(id='shop', kind='shop', rect=[wall, wall, round(w - wall, 3), round(dp - wall, 3)])],
                      doors=[dict(id='front', **{'from': 'outside'}, to='shop', at=[px(CAFE['door'][0]), wall], width_m=1.0, type='entry')])],
         finishes=[dict(name='cafe', by_kind=dict(shop=dict(wall_color_srgb='#E8E4DA', floor='oak', ceiling_color_srgb='#E6E4DE', base_trim_color_srgb='#E8E4DA', base_trim_height_m=0.14)))],
