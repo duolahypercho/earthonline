@@ -286,6 +286,9 @@ fn cells_hold_the_mean(metal: f32, close: f64) {
 #[path = "adaptive_tests.rs"]
 mod adaptive;
 
+#[path = "wide_tests.rs"]
+mod wide_pictures;
+
 /// A cell that no ray ends in is given up.
 #[test]
 #[ignore = "requires a hardware ray-query adapter"]
