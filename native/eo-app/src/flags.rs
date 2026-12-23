@@ -186,6 +186,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     }
     // (apart: json! above is at its recursion limit)
     status["lazy_command_buffers"] = json!(eo_render::pipeline_threads::lazy_command_buffers());
+    status["keep_sun_pages"] = renderer.keep_sun_pages_status();
     status
 }
 
@@ -244,6 +245,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--receivers-first".into(), "--no-receivers-first".into()));
     registered.insert(("--agents-depth-first".into(), "--no-agents-depth-first".into()));
     registered.insert(("--shadow-draw-bounds".into(), "--no-shadow-draw-bounds".into()));
+    registered.insert(("--keep-sun-pages".into(), "--no-keep-sun-pages".into()));
     registered.insert(("--light-field-link-history".into(), "--no-light-field-link-history".into()));
     registered.insert(("--local-ray-structures".into(), "--no-local-ray-structures".into()));
     registered.insert(("--refit-ray-bodies".into(), "--no-refit-ray-bodies".into()));
