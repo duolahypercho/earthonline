@@ -144,7 +144,11 @@ SIZES = {
     'dish_rack': (0.448, 0.351, 0.287),
     'kettle': (0.232, 0.192, 0.233),
     'books_stack': (0.249, 0.176, 0.161),
-    'mail_pile': (0.398, 0.313, 0.015),
+    'mail_pile': (0.444, 0.331, 0.014),
+    'stool': (0.330, 0.330, 0.459),
+    'ladder': (0.533, 0.516, 1.865),            # folded, leaning back 12 degrees
+    'laundry_line': (3.101, 0.101, 1.962),
+    'area_drain': (0.159, 0.159, 0.008),
     'furnace_grille': (0.406, 0.035, 1.670),
     'chair_plastic_garden': (0.642, 0.628, 0.880),
     'hose_wall_reel': (0.467, 0.250, 0.557),
@@ -182,6 +186,7 @@ BOUNDS = {
     'fridge': (-0.438, FRIDGE_BACK, 0.0), 'mini_blind_122x107': (-0.045, 0.0, -0.537),
     'hose_wall_reel': (-0.250, 0.0, -0.279), 'throw_blanket_dark_fringed': (-0.388, 0.488, 0.093),
     'cabinet_filler': (-0.286, -0.198, 0.0), 'furnace_grille': (-0.035, 0.0, -0.835),
+    'ladder': (-0.062, 0.454, 0.0),
     'ceiling_lamp_globe': (-0.216, 0.216, -0.592), 'ceiling_socket_bulb_pull_chain': (-0.055, 0.055, -0.165),
 }
 ROD_Z = 2.585                     # the curtain rod's underside: just over BAY_HEAD, under the ceiling
@@ -191,11 +196,7 @@ WALL_UNIT_Z = 1.371               # [K] 457 mm above the counter
 WAITING = {
     'table_lamp': (0.30, 0.30, 0.55),
     'coat': (0.45, 0.12, 1.00),
-    'wooden_stool': (0.43, 0.44, 0.44),
-    'wooden_ladder': (0.96, 0.50, 1.33),
     'grill': (0.60, 0.60, 1.00),
-    'laundry_line': (3.00, 0.10, 1.90),
-    'area_drain': (0.20, 0.20, 0.005),
 }
 
 # ---- the yard: the things of the team's lot plan (yard/lot.json), INFERRED places -------------
@@ -203,7 +204,7 @@ WAITING = {
 YARD = [
     ('yard_chair_white', 'chair_plastic_garden', 4.55, 3.05, 0.0, 208.0),
     ('yard_chair_wood', 'chair_wood_white', 3.30, 3.60, 0.0, 71.0),
-    ('yard_stool', 'wooden_stool', 3.88, 3.12, 0.0, 14.0),
+    ('yard_stool', 'stool', 3.88, 3.12, 0.0, 14.0),
     ('yard_hose', 'hose_wall_reel', 6.55, 0.0, 0.40, 180.0),
     ('yard_can', 'watering_can_galvanised', 6.75, 0.55, 0.0, 118.0),
     ('yard_broom', 'broom_push_leaning', 7.10, 1.80, 0.0, -90.0),
@@ -214,7 +215,7 @@ YARD = [
     ('yard_pot_b', 'pot_clay_stained', 0.34, 3.22, 0.0, 190.0),
     ('yard_planter', 'planter_box_wood', 7.12, 8.10, 0.0, 93.0),
     ('yard_crate', 'crate_plastic', 0.25, 7.00, 0.0, 12.0),
-    ('yard_ladder', 'wooden_ladder', 0.30, 9.20, 0.0, 88.0),
+    ('yard_ladder', 'ladder', 0.48, 9.20, 0.0, 88.0),
     ('yard_pot_enamel', 'pot_enamel', 5.00, 14.30, 0.0, 40.0),
     ('yard_grill', 'grill', 6.55, 3.90, 0.0, -105.0),
     ('yard_laundry_line', 'laundry_line', 3.70, 9.70, 0.0, 0.0),
