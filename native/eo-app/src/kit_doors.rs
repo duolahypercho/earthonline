@@ -8,7 +8,7 @@
 //! (`KitRuntime::door_span`), and the player plays the door clip. A house the
 //! player has left far behind is closed again (its door shut, its prism back).
 
-use eo_player::world::{CollisionWorld, MovableBox};
+use eo_player::world::{BoxPose, CollisionWorld, MovableBox};
 use eo_render::enterable::KitEntry;
 use eo_render::kit::KitRuntime;
 use eo_render::scene::Vertex;
@@ -25,6 +25,8 @@ const LOOK_M: f64 = 24.0;
 /// The leaf starts to swing when the player's feet come this near its middle
 /// in plan (m: a capsule's radius and a step) and within this of its sill in height.
 const TOUCH_M: f64 = 1.0;
+/// From inside, where the leaf swings to, it starts this far off, clear of its sweep.
+const TOUCH_INSIDE_M: f64 = 1.35;
 const TOUCH_RISE_M: f64 = 0.9;
 /// The swing's length (s), as the Beaver Street door's.
 const SWING_S: f64 = 0.45;
@@ -38,6 +40,8 @@ struct OpenHouse {
     leaf: Option<MovableBox>,
     fraction: f64,
     opening: bool,
+    /// the leaf waits for the body in its way
+    blocked: bool,
     /// the kit's door generation the leaf was last written for (None: never)
     written: Option<u64>,
     dirty: bool,
@@ -236,7 +240,7 @@ impl KitDoors {
                     cw.open_building(e.building, &e.ring, &e.walk, &e.barrier);
                 }
                 let leaf = MovableBox::new(cw, DVec3::from_array(e.leaf_half), DVec3::from_array(e.leaf_centre), e.leaf_yaw);
-                self.open.insert(e.building, OpenHouse { entry: e, leaf: Some(leaf), fraction: 0.0, opening: false, written: None, dirty: false });
+                self.open.insert(e.building, OpenHouse { entry: e, leaf: Some(leaf), fraction: 0.0, opening: false, blocked: false, written: None, dirty: false });
             }
         }
         // close the houses left behind (the player outside them)
@@ -265,27 +269,27 @@ impl KitDoors {
         for h in self.open.values_mut() {
             let e = &h.entry;
             if !h.opening && !self.manual_only.contains(&e.building) {
-                let touch = (e.leaf_mid[0] - feet.x).hypot(e.leaf_mid[1] - feet.z) < TOUCH_M && (feet.y - e.sill).abs() < TOUCH_RISE_M;
+                let reach = if depth_inside(e, feet) > 0.0 { TOUCH_INSIDE_M } else { TOUCH_M };
+                let touch = (e.leaf_mid[0] - feet.x).hypot(e.leaf_mid[1] - feet.z) < reach && (feet.y - e.sill).abs() < TOUCH_RISE_M;
                 if touch {
                     h.opening = true;
                     started = true;
                 }
             }
-            let moved = if h.opening && h.fraction < 1.0 {
-                h.fraction = (h.fraction + dt / SWING_S).min(1.0);
-                true
-            } else if !h.opening && h.fraction > 0.0 {
-                h.fraction = (h.fraction - dt / SWING_S).max(0.0);
-                true
-            } else {
-                false
-            };
-            if moved {
-                let a = angle(h.fraction) * e.swing;
+            let by = if h.opening { dt } else { -dt } / SWING_S;
+            let next = (h.fraction + by).clamp(0.0, 1.0);
+            let pose = |f: f64| {
+                let a = angle(f) * e.swing;
                 let hinge = DVec3::from_array(e.hinge);
                 let centre = hinge + DQuat::from_rotation_y(a) * (DVec3::from_array(e.leaf_centre) - hinge);
+                BoxPose { centre, half: DVec3::from_array(e.leaf_half), yaw: e.leaf_yaw + a }
+            };
+            h.blocked = next != h.fraction && pose(next).enters(&pose(h.fraction), feet);
+            if next != h.fraction && !h.blocked {
+                h.fraction = next;
                 if let Some(leaf) = &h.leaf {
-                    leaf.move_to(cw, centre, e.leaf_yaw + a);
+                    let p = pose(next);
+                    leaf.move_to(cw, p.centre, p.yaw);
                 }
                 h.dirty = true;
             }
@@ -309,7 +313,7 @@ impl KitDoors {
 
     /// Whether a leaf is swinging now (the player waits for it, playing the door clip).
     pub fn swinging(&self) -> bool {
-        self.open.values().any(|h| h.opening && h.fraction < 1.0)
+        self.open.values().any(|h| h.opening && !h.blocked && h.fraction < 1.0)
     }
 
     /// Write the swung leaves' vertices (and a leaf again after its pack reloaded).

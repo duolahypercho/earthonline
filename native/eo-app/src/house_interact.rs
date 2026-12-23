@@ -15,7 +15,7 @@ use std::collections::BTreeSet;
 use eo_agents::player_rig::{PlayerActionPose, ReachKind};
 use eo_kit::house_plans::{HousePlan, Motion, Moved, OpenedBy, PartSpec, l_track_point};
 use eo_render::enterable::PlanPose;
-use eo_player::world::{CollisionWorld, MovableBox};
+use eo_player::world::{BoxPose, CollisionWorld, MovableBox};
 use eo_player::Player;
 use eo_render::scene::Vertex;
 use eo_render::shop_lights::GpuShopLight;
@@ -32,7 +32,6 @@ const RAY_REACH_M: f64 = 3.60;
 const PROXIMITY_REACH_M: f64 = 1.95;
 const APPROACH_LEAVE_M: f64 = 2.40;
 const BODY_M: f64 = eo_player::tuning::capsule::RADIUS_M;
-const BODY_HEIGHT_M: f64 = 2.0 * (eo_player::tuning::capsule::RADIUS_M + eo_player::tuning::capsule::HALF_HEIGHT_M);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InteractTarget {
@@ -50,30 +49,11 @@ pub enum InteractTarget {
     Part(usize),
 }
 
-/// A box in the world: centre, half extents, yaw.
-#[derive(Clone, Copy, Debug)]
-struct PartBox {
-    centre: DVec3,
-    half: DVec3,
-    yaw: f64,
-}
-
-impl PartBox {
-    /// Level distance from `p` to the box (negative inside), if a standing body there shares its height.
-    fn distance(&self, p: DVec3) -> Option<f64> {
-        if p.y >= self.centre.y + self.half.y - 0.02 || p.y + BODY_HEIGHT_M <= self.centre.y - self.half.y {
-            return None;
-        }
-        let d = DQuat::from_rotation_y(-self.yaw) * (p - self.centre);
-        let (x, z) = (d.x.abs() - self.half.x, d.z.abs() - self.half.z);
-        Some(if x > 0.0 || z > 0.0 { x.max(0.0).hypot(z.max(0.0)) } else { x.max(z) })
-    }
-
-    fn bounds(&self) -> (DVec3, DVec3) {
-        let (s, c) = self.yaw.sin_cos();
-        let e = DVec3::new(c.abs() * self.half.x + s.abs() * self.half.z, self.half.y, s.abs() * self.half.x + c.abs() * self.half.z);
-        (self.centre - e, self.centre + e)
-    }
+/// A hinged leaf's box, `angle` radians from closed.
+fn leaf_pose(hinge: [f64; 3], closed_centre: [f64; 3], half: [f64; 3], closed_yaw: f64, angle: f64) -> BoxPose {
+    let hinge = DVec3::from_array(hinge);
+    let centre = hinge + DQuat::from_rotation_y(angle) * (DVec3::from_array(closed_centre) - hinge);
+    BoxPose { centre, half: DVec3::from_array(half), yaw: closed_yaw + angle }
 }
 
 struct PlanPart {
@@ -114,7 +94,7 @@ impl PlanPart {
     }
 
     /// The nodes' boxes as they stand at `frac`.
-    fn boxes(&self, frac: f64) -> Vec<PartBox> {
+    fn boxes(&self, frac: f64) -> Vec<BoxPose> {
         let moves = self.moves(frac);
         let mut out = vec![];
         for (i, b) in self.bounds.iter().enumerate() {
@@ -126,7 +106,7 @@ impl PlanPart {
             let o = corner(0);
             let (x, y, up) = (corner(1) - o, corner(2) - o, corner(4) - o);
             out.push(if up.x.hypot(up.z) < 1e-6 {
-                PartBox {
+                BoxPose {
                     centre: o + (x + y + up) * 0.5,
                     half: DVec3::new(x.length(), up.length(), y.length()) * 0.5,
                     yaw: (-x.z).atan2(x.x),
@@ -134,7 +114,7 @@ impl PlanPart {
             } else {
                 // tipped out of level: the upright box around it
                 let (lo, hi) = (1..8).map(corner).fold((o, o), |(a, b), p| (a.min(p), b.max(p)));
-                PartBox { centre: (lo + hi) * 0.5, half: (hi - lo) * 0.5, yaw: 0.0 }
+                BoxPose { centre: (lo + hi) * 0.5, half: (hi - lo) * 0.5, yaw: 0.0 }
             });
         }
         out
@@ -143,7 +123,7 @@ impl PlanPart {
     fn pick_box(&self) -> (DVec3, DVec3) {
         let h = self.handle();
         let start = (h - DVec3::splat(0.12), h + DVec3::splat(0.12));
-        self.boxes(self.frac).iter().map(PartBox::bounds).fold(start, |(a, b), (c, d)| (a.min(c), b.max(d)))
+        self.boxes(self.frac).iter().map(BoxPose::bounds).fold(start, |(a, b), (c, d)| (a.min(c), b.max(d)))
     }
 
     /// A node's vertices as they stand now, moved as `m` says.
@@ -595,9 +575,7 @@ impl HouseInteraction {
             if next != part.frac {
                 let now = part.boxes(part.frac);
                 let blocked = part.spec.collider
-                    && part.boxes(next).iter().zip(&now).any(|(n, o)| {
-                        n.distance(feet).is_some_and(|d| d < BODY_M && d < o.distance(feet).unwrap_or(f64::INFINITY) - 1e-9)
-                    });
+                    && part.boxes(next).iter().zip(&now).any(|(n, o)| n.enters(o, feet));
                 if !blocked {
                     part.frac = next;
                     part.dirty = true;
@@ -1250,10 +1228,9 @@ impl HouseInteraction {
             }
         }
 
-        if !self.parts.is_empty() {
-            let feet = player.position(cw);
-            self.step_parts(dt, feet, cw);
-        }
+        // no leaf, gate or panel moves into the body standing here
+        let body = player.position(cw);
+        self.step_parts(dt, body, cw);
 
         // Advance street-facing wrought-iron tunnel entry gate (automatic gentle swing-open on
         // player approach when unlocked + smooth click/E toggle) and update its Rapier collider
@@ -1274,10 +1251,11 @@ impl HouseInteraction {
                 }
             }
             let prev = self.entry_gate_frac;
-            if self.entry_gate_open && self.entry_gate_frac < 1.0 {
-                self.entry_gate_frac = (self.entry_gate_frac + dt / ENTRY_GATE_SWING_S).min(1.0);
-            } else if !self.entry_gate_open && self.entry_gate_frac > 0.0 {
-                self.entry_gate_frac = (self.entry_gate_frac - dt / ENTRY_GATE_SWING_S).max(0.0);
+            let by = if self.entry_gate_open { dt } else { -dt } / ENTRY_GATE_SWING_S;
+            let next = (prev + by).clamp(0.0, 1.0);
+            let pose = |f: f64| leaf_pose(eg.hinge, eg.closed_centre, eg.half, eg.closed_yaw, smoothstep(f) * eg.swing_rad);
+            if next != prev && !pose(next).enters(&pose(prev), body) {
+                self.entry_gate_frac = next;
             }
             if (self.entry_gate_frac - prev).abs() > 1e-6 {
                 self.entry_gate_dirty = true;
@@ -1293,10 +1271,11 @@ impl HouseInteraction {
         // Advance interior room doors & update their Rapier colliders
         for (def, st) in self.dyn_data.interior_doors.iter().zip(self.interior_doors.iter_mut()) {
             let prev = st.frac;
-            if st.open && st.frac < 1.0 {
-                st.frac = (st.frac + dt / INTERIOR_DOOR_SWING_S).min(1.0);
-            } else if !st.open && st.frac > 0.0 {
-                st.frac = (st.frac - dt / INTERIOR_DOOR_SWING_S).max(0.0);
+            let by = if st.open { dt } else { -dt } / INTERIOR_DOOR_SWING_S;
+            let next = (prev + by).clamp(0.0, 1.0);
+            let pose = |f: f64| leaf_pose(def.hinge, def.closed_centre, def.half, def.closed_yaw, smoothstep(f) * def.swing_rad);
+            if next != prev && !pose(next).enters(&pose(prev), body) {
+                st.frac = next;
             }
             if (st.frac - prev).abs() > 1e-6 {
                 st.dirty = true;
@@ -1311,10 +1290,17 @@ impl HouseInteraction {
 
         // Advance articulated 4-panel sectional garage door & barrier collider
         let prev_g = self.garage_frac;
-        if self.garage_open && self.garage_frac < 1.0 {
-            self.garage_frac = (self.garage_frac + dt / GARAGE_DOOR_TRAVEL_S).min(1.0);
-        } else if !self.garage_open && self.garage_frac > 0.0 {
-            self.garage_frac = (self.garage_frac - dt / GARAGE_DOOR_TRAVEL_S).max(0.0);
+        let by = if self.garage_open { dt } else { -dt } / GARAGE_DOOR_TRAVEL_S;
+        let next = (prev_g + by).clamp(0.0, 1.0);
+        // the barrier comes back under 0.72: the door waits there while someone stands in it
+        let under = next < 0.72
+            && prev_g >= 0.72
+            && self.dyn_data.garage_door.as_ref().is_some_and(|g| {
+                let barrier = BoxPose { centre: DVec3::from_array(g.barrier_centre), half: DVec3::from_array(g.barrier_half), yaw: g.barrier_yaw };
+                barrier.distance(body).is_some_and(|d| d < BODY_M)
+            });
+        if !under {
+            self.garage_frac = next;
         }
         let garage_moving = (self.garage_frac - prev_g).abs() > 1e-6;
         if garage_moving {
