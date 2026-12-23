@@ -171,8 +171,9 @@ fn pr_eye_model(inst: PrInstance, sphere: PrSphere) -> PrModel {
         m.lod.x = clamp(40.0 * coverage, 26.0, m.lod.y * 0.84);
     }
 // ts:on+
-    // (`--tree-screen-size`) a street tree's levels by its size on the screen
-    if (m.casts.z != 0u) {
+    // (`--tree-screen-size`) a street tree's levels by its size on the screen; one placed by
+    // hand has no picture to hand over to, so it keeps its own
+    if (m.casts.z != 0u && (inst.variant & PR_WHOLE_BIT) == 0u) {
         let r = m.radius * max(max(inst.scale.x, inst.scale.y), inst.scale.z);
         let far = min(tree_handover(pr.view_proj, r), m.lod.w);
         let near = far / TS_MID_END_M;
