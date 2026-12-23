@@ -1330,6 +1330,10 @@ fn a_placed_plants_variant_bits_reach_the_shaders() {
         assert_eq!(file.matches("& PR_SHELTERED_BIT)").count(), n);
     }
     assert!(cull_source(None, true).contains("(inst.variant & PR_WHOLE_BIT) != 0u"));
+    // (nor does the vegetation's thinning grow it past its given size)
+    let scale = types.split("fn pr_veg_scale").nth(1).and_then(|t| t.split("fn pr_verge").next()).expect("pr_veg_scale");
+    let whole = scale.find("(i.variant & PR_WHOLE_BIT) != 0u").expect("a placed plant is not thinned");
+    assert!(whole < scale.find("pr_veg_thin(i.model)").expect("the thinning"));
     assert!(!cull_source(None, false).contains("PR_WHOLE_BIT"));
 }
 

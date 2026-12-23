@@ -168,6 +168,11 @@ fn pr_veg_scale(i: PrInstance) -> f32 {
     if (!pr_is_veg(i.model)) {
         return 1.0;
     }
+    // A plant placed by hand keeps its given size: it is not one of a thinned
+    // population, so it neither leaves it nor grows to cover for those that do.
+    if ((i.variant & PR_WHOLE_BIT) != 0u) {
+        return 1.0;
+    }
     let t = pr_veg_thin(i.model);
     if (t.x <= 0.0) {
         return 1.0;
