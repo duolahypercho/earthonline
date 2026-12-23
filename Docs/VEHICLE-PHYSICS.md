@@ -20,6 +20,12 @@ Engine torque reaches the driven wheels through the selected gear and final driv
 
 Occupants and cargo change the chassis mass, centre of mass, principal inertias and static axle loads. The springs retain their curb-mass stiffness as the load changes. A natural consequence is a lower ride height at the more heavily loaded axle. Under gravity two airborne cars of different masses have essentially the same vertical acceleration.
 
+## Settings and live edits
+
+Every number a car drives by is in [`vehicles.json`](../native/eo-player/data/vehicles.json), one record a car, each value with its bounds, unit and source. The estimates say so. A car that shares another's mechanical setup names it with `uses` and lists only what differs. `eo_player::vehicle::settings` reads the table; an edit there, from the live editor's `vehicle.<name>` field or from code, is checked against the bounds and reaches every such car at the next fixed step. The body's size, clearance and wheel positions are the drawn mesh's and are not settings. The stock table gives the same cars as the constants it replaced, bit for bit. [Settings tests](../native/eo-player/tests/vehicle_settings.rs) · [Editor fields](../native/tools/earth_perf/README.md)
+
+`--car-tyre-slip` (off by default) lets a tyre go past its grip. Peak friction falls with load above the wheel's load at rest, and the side force falls past the peak slip angle. A wheel asked for more than its grip locks under braking or spins under power unless the car has antilock brakes or traction control; its spin is integrated from the axle's inertia and geared engine inertia, its friction points against its sliding velocity, so a locked front wheel does not steer, and the engine follows the spinning wheels. In the regression a minivan stops from 25 m/s in 33.2 m with the tyre held at its peak, 33.7 m sliding tyres with antilock brakes and 42.2 m with the wheels locked. Compare that with the measured gain of antilock brakes on dry pavement before relying on it. [Slip model](../native/eo-player/src/vehicle/slip.rs)
+
 ## Mechanical references and estimates
 
 | Playable body | Reference configuration | Curb mass | Rated engine output | Peak torque |

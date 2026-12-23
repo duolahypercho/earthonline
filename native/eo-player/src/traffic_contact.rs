@@ -1,6 +1,7 @@
 //! Near the player, a traffic chassis can exchange momentum through Rapier.
 //! The traffic route supplies the driver's target. Only the solver moves the body.
 use crate::traffic::{TrafficBodies, TrafficChassis, TrafficPose};
+use crate::vehicle::settings::Car;
 use crate::vehicle::{Vehicle, VehicleConfig, VehicleModel, VehicleSpec};
 use crate::world::layer;
 use crate::{CollisionWorld, WeatherPhysics};
@@ -63,48 +64,43 @@ impl TrafficModel {
         }
     }
 
+    /// The settings it drives by.
+    pub fn car(self) -> Car {
+        match self {
+            Self::Road(model) => model.car().unwrap_or(Car::Sedan),
+            Self::Wagon => Car::Wagon,
+            Self::Coupe => Car::Coupe,
+            Self::MidEngineCoupe => Car::MidEngineCoupe,
+            Self::CompactSuv => Car::CompactSuv,
+            Self::FullSizeSuv => Car::FullSizeSuv,
+            Self::Minivan => Car::Minivan,
+            Self::Pickup => Car::Pickup,
+            Self::Taxi => Car::Taxi,
+            Self::PatrolSedan => Car::PatrolSedan,
+            Self::PatrolSuv => Car::PatrolSuv,
+            Self::BoxTruck => Car::BoxTruck,
+            Self::CityBus => Car::CityBus,
+        }
+    }
+
+    /// At the curb, on the body its mechanical setup was fitted on.
     pub fn reference(self) -> VehicleSpec {
-        let base = match self {
+        let model = match self {
             Self::Road(model) => model,
             Self::Pickup | Self::FullSizeSuv | Self::BoxTruck | Self::CityBus => VehicleModel::DeliveryVan,
             _ => VehicleModel::Sedan,
         };
-        let mut spec = VehicleConfig { model: base, ..Default::default() }.spec();
-        let (curb_lb, front_share, front_torque) = match self {
-            Self::Road(_) => return spec,
-            Self::Wagon => (3770., spec.curb_front_share, 0.5),
-            Self::Coupe => (2815., 0.53, 0.0),
-            Self::MidEngineCoupe => (3199., 0.44, 0.0),
-            Self::CompactSuv => (3542., spec.curb_front_share, 1.0),
-            Self::FullSizeSuv => (5534., spec.curb_front_share, 0.0),
-            Self::Minivan => (3457., spec.curb_front_share, 1.0),
-            Self::Pickup => (4465., 2588. / 4465., 0.0),
-            Self::Taxi => (3668., spec.curb_front_share, 1.0),
-            Self::PatrolSedan => (4371., spec.curb_front_share, 0.5),
-            Self::PatrolSuv => (4672., spec.curb_front_share, 0.5),
-            Self::BoxTruck => (8800., spec.curb_front_share, 0.0),
-            Self::CityBus => (27730., 8750. / 27730., 0.0),
-        };
-        let mass = curb_lb * 0.453_592_37;
-        let ratio = mass / spec.curb_mass_kg;
-        spec.rolling_resistance_n *= ratio;
-        spec.engine_brake_force_n *= ratio;
-        spec.max_suspension_force *= ratio;
-        spec.curb_mass_kg = mass;
-        spec.mass_kg = mass;
-        spec.curb_front_share = front_share;
-        spec.front_torque_share = front_torque;
-        spec
+        VehicleSpec::of(self.car(), VehicleConfig { model, ..Default::default() })
     }
 }
 
 impl TrafficTarget {
     fn spec(&self) -> VehicleSpec {
-        let mut spec = self.model.reference();
+        let reference = self.model.reference();
+        let mut spec = reference;
         let chassis = self.pose.chassis;
         let (offset, half) = chassis.road_box(&spec);
         let (length, width) = (half.z * 2.0, half.x * 2.0);
-        let mass = spec.mass_kg;
         let mut height = match self.model {
             TrafficModel::BoxTruck => 2.85,
             TrafficModel::CityBus => 3.15,
@@ -133,16 +129,13 @@ impl TrafficTarget {
                 spec.wheel_radius = f64::from(wheel_radius);
             }
         }
-        // The longitudinal centre belongs between the drawn axles, even when
-        // their midpoint differs from the drivetrain reference's midpoint.
-        spec.com_offset_z = spec.rear_axle_z + spec.wheelbase * spec.curb_front_share;
         spec.length = length;
         spec.width = width;
-        spec.com_offset_y *= height / spec.height;
         spec.height = height;
-        spec.pitch_inertia = mass * (length * length + height * height) / 12.0;
-        spec.yaw_inertia = mass * (length * length + width * width) / 12.0;
-        spec.roll_inertia = mass * (width * width + height * height) / 12.0;
+        spec.mass_follows_body = true;
+        let fitted = spec;
+        spec = reference;
+        spec.take_body(&fitted);
         spec
     }
 

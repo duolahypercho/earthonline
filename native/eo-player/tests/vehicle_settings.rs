@@ -1,0 +1,398 @@
+//! The driving settings read from `data/vehicles.json`: with the table as it ships, every car
+//! is what it was when its numbers were constants in the source, bit for bit.
+use eo_data::material_live::Fields;
+use eo_data::material_record::Value;
+use eo_player::traffic_contact::TrafficModel;
+use eo_player::vehicle::settings;
+use eo_player::vehicle::{Vehicle, VehicleConfig, VehicleModel, VehicleSpec};
+use eo_player::{BuildingSet, CollisionWorld, GroundProvider, Player, StepInput, WeatherPhysics};
+use glam::DVec3;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+/// The settings are the process's: a test that edits them, or reads what one edits, waits
+/// here, and leaves them as the table has them, also when it fails.
+struct Settings(#[allow(dead_code)] MutexGuard<'static, ()>);
+
+impl Drop for Settings {
+    fn drop(&mut self) {
+        while settings::undo().expect("undo").is_some() {}
+    }
+}
+
+fn settings_lock() -> Settings {
+    static LOCK: Mutex<()> = Mutex::new(());
+    Settings(LOCK.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// FNV-1a over the bits of a list of numbers.
+fn hash(values: impl IntoIterator<Item = f64>) -> u64 {
+    values.into_iter().fold(0xcbf2_9ce4_8422_2325, |h, v| {
+        v.to_bits().to_le_bytes().iter().fold(h, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
+    })
+}
+
+fn spec_values(s: &VehicleSpec) -> Vec<f64> {
+    let mut out = vec![
+        s.com_offset_z, s.length, s.width, s.height, s.wheelbase, s.track_front, s.track_rear, s.wheel_radius,
+        s.front_axle_z, s.rear_axle_z, s.sill_y, s.mass_kg, s.curb_mass_kg, s.com_offset_y, s.yaw_inertia,
+        s.pitch_inertia, s.roll_inertia, s.rolling_resistance_n, s.aero_factor, s.engine_brake_force_n,
+        s.engine_power_w, s.service_brake_decel_mps2, s.tyre_friction, s.suspension_stiffness,
+        s.suspension_compression, s.suspension_relaxation, s.max_suspension_force, s.max_suspension_travel,
+        s.max_steer_rad,
+    ];
+    for i in 0..60 {
+        let v = f64::from(i) * 0.9;
+        out.extend([s.tractive_force(v, false), s.tractive_force(v, true), s.resistance_force(v, 0.0)]);
+    }
+    out
+}
+
+const PLAYABLE: [VehicleModel; 7] = [
+    VehicleModel::CatalogueSedan,
+    VehicleModel::Sedan,
+    VehicleModel::Hatchback,
+    VehicleModel::DeliveryVan,
+    VehicleModel::EmeraldLuxe,
+    VehicleModel::MetroSport,
+    VehicleModel::LocalCoupe,
+];
+struct Grade;
+impl GroundProvider for Grade {
+    fn ground_y(&self, _: f64, z: f64) -> f64 {
+        0.03 * z
+    }
+}
+
+/// Twelve seconds that use the engine, the gearbox, the rack, the brakes, the parking brake,
+/// a wet road and the reverse range: the body's state after every step.
+fn drive(model: VehicleModel) -> Vec<f64> {
+    let mut world = CollisionWorld::new(Arc::new(Grade), Arc::new(BuildingSet::empty()), 1);
+    let start = DVec3::new(8.0, 0.03 * 120.0, 120.0);
+    world.load_blocking(start, 260.0);
+    let mut player = Player::new(start, 0.0);
+    player.spawn_config = VehicleConfig { model, occupants_kg: 0, cargo_kg: 0 };
+    let i = player.spawn_vehicle(&mut world, start.x, start.z, 0.0);
+    player.enter_vehicle(i);
+    let mut out = vec![];
+    for tick in 0..720 {
+        let mut input = StepInput::default();
+        match tick {
+            0..60 => input.handbrake = true,
+            60..260 => input.throttle = 1.0,
+            260..340 => {
+                input.throttle = 0.4;
+                input.steer = 1.0;
+            }
+            340..400 => {
+                input.brake = 0.8;
+                input.steer = -1.0;
+            }
+            400..430 => input.steer = -1.0,
+            430..470 => {
+                input.handbrake = true;
+                input.steer = 1.0;
+            }
+            470..600 => input.brake = 1.0,
+            _ => input.keyboard_reverse = true,
+        }
+        if tick == 300 {
+            player.weather = WeatherPhysics { wetness: 1.0, puddle_fill: 0.5, ..Default::default() };
+        }
+        player.fixed_step(&mut world, &input);
+        let s = player.vehicles[0].state(&world);
+        out.extend(s.translation.iter().chain(&s.rotation).chain(&s.linvel).chain(&s.angvel).map(|v| f64::from(*v)));
+        out.extend([f64::from(s.transmission.gear), f64::from(s.transmission.shift_left)]);
+    }
+    let v = player.vehicles[0].forward_speed(&world);
+    assert!((-12.0..-0.5).contains(&v), "{model:?} ends backing up, at {v} m/s");
+    out
+}
+
+#[test]
+fn stock_vehicle_settings_are_the_old_constants_bit_for_bit() {
+    let _lock = settings_lock();
+    let mut got = vec![];
+    for model in PLAYABLE {
+        for (occupants_kg, cargo_kg) in [(0, 0), (75, 80), (80, 300)] {
+            got.push(hash(spec_values(&VehicleConfig { model, occupants_kg, cargo_kg }.spec())));
+        }
+    }
+    assert_eq!(got, SPECS, "{got:#x?}");
+}
+
+#[test]
+fn stock_vehicles_drive_as_the_old_constants_did_bit_for_bit() {
+    let _lock = settings_lock();
+    let got = PLAYABLE.map(|m| hash(drive(m)));
+    assert_eq!(got, DRIVES, "{got:#x?}");
+}
+
+/// The traffic cars were the sedan or the van scaled to their own curb mass, which left them
+/// that car's mass centre and inertia (a bus turned like a van until its route gave it its own).
+#[test]
+fn stock_traffic_cars_have_the_old_masses_axles_and_drive() {
+    let _lock = settings_lock();
+    use TrafficModel::*;
+    let base = |model| VehicleConfig { model, ..Default::default() }.spec();
+    let (sedan, van) = (base(VehicleModel::Sedan), base(VehicleModel::DeliveryVan));
+    for (model, base, curb_lb, front_torque) in [
+        (Wagon, sedan, 3770., 0.5),
+        (Coupe, sedan, 2815., 0.0),
+        (MidEngineCoupe, sedan, 3199., 0.0),
+        (CompactSuv, sedan, 3542., 1.0),
+        (FullSizeSuv, van, 5534., 0.0),
+        (Minivan, sedan, 3457., 1.0),
+        (Pickup, van, 4465., 0.0),
+        (Taxi, sedan, 3668., 1.0),
+        (PatrolSedan, sedan, 4371., 0.5),
+        (PatrolSuv, sedan, 4672., 0.5),
+        (BoxTruck, van, 8800., 0.0),
+        (CityBus, van, 27730., 0.0),
+    ] {
+        let car = model.reference();
+        let set = settings::of(model.car());
+        let ratio = curb_lb * 0.453_592_37 / base.curb_mass_kg;
+        let mut old = base;
+        old.mass_kg *= ratio;
+        old.curb_mass_kg *= ratio;
+        old.rolling_resistance_n *= ratio;
+        old.engine_brake_force_n *= ratio;
+        old.max_suspension_force *= ratio;
+        old.com_offset_z = base.rear_axle_z + set.front_share * base.wheelbase;
+        old.pitch_inertia *= ratio;
+        old.yaw_inertia *= ratio;
+        old.roll_inertia *= ratio;
+        for (i, (a, b)) in spec_values(&car).into_iter().zip(spec_values(&old)).enumerate() {
+            assert!((a - b).abs() <= 1e-12 * b.abs().max(1.0), "{model:?} value {i}: {a}, was {b}");
+        }
+        assert_eq!(set.front_torque_share, front_torque, "{model:?}");
+    }
+    let share = |m: TrafficModel| settings::of(m.car()).front_share;
+    assert_eq!([share(Coupe), share(MidEngineCoupe)], [0.53, 0.44]);
+    assert!((share(Pickup) - 2588. / 4465.).abs() < 1e-12 && (share(CityBus) - 8750. / 27730.).abs() < 1e-12);
+}
+
+fn number(name: &str, v: f64) -> Fields {
+    Fields::from([(name.to_owned(), Value::Number(v))])
+}
+
+/// An edit reaches a car that is already moving: it keeps its place, speed and gear, and
+/// drives by the new numbers from the next step. Undone, it is the car it was.
+#[test]
+fn an_edit_changes_a_moving_car_and_undo_gives_it_back() {
+    let _lock = settings_lock();
+    let mut world = CollisionWorld::new(Arc::new(Grade), Arc::new(BuildingSet::empty()), 1);
+    let start = DVec3::new(8.0, 0.03 * 120.0, 120.0);
+    world.load_blocking(start, 260.0);
+    let stock = TrafficModel::Minivan.reference();
+    let mut car = Vehicle::spawn(&mut world, stock, start, 0.0);
+    let step = |car: &mut Vehicle, world: &mut CollisionWorld, throttle: f64| {
+        let before = car.forward_speed(world);
+        car.pre_step(world, 0.0, throttle, 0.0, false, true);
+        world.step_physics();
+        (car.forward_speed(world) - before) * 60.0
+    };
+    for _ in 0..240 {
+        step(&mut car, &mut world, 1.0);
+    }
+    let (before, gear) = (car.state(&world), car.state(&world).transmission.gear);
+    let slow = step(&mut car, &mut world, 1.0);
+
+    // Three times the engine, twice the mass and a stiffer spring.
+    let id = settings::Car::Minivan.record();
+    let mut fields = number("curb_lb", 2.0 * 3457.0);
+    fields.extend(number("torque_lb_ft", 3.0 * 2.0 * 175.0));
+    fields.extend(number("power_hp", 3.0 * 2.0 * 175.0));
+    fields.extend(number("spring", 60.0));
+    assert!(settings::edit(id, &fields).unwrap());
+    step(&mut car, &mut world, 1.0);
+    assert!((car.spec.curb_mass_kg - 2.0 * stock.curb_mass_kg).abs() < 1e-6);
+    assert!((f64::from(world.physics.bodies[car.body].mass()) - car.spec.mass_kg).abs() < 0.1, "the body has the new mass");
+    let spring = car.controller.wheels()[0].suspension_stiffness;
+    let after = car.state(&world);
+    assert!((after.linvel[2] - before.linvel[2]).abs() < 1.0 && after.transmission.gear == gear, "no jump");
+    // The new springs settle, then it pulls as hard as its front tyres hold.
+    for _ in 0..40 {
+        step(&mut car, &mut world, 0.0);
+    }
+    let quick = (0..20).map(|_| step(&mut car, &mut world, 1.0)).sum::<f64>() / 20.0;
+    assert!(quick > 1.3 * slow, "{slow} m/s2, then {quick}");
+
+    assert!(settings::undo().unwrap().is_some());
+    step(&mut car, &mut world, 1.0);
+    assert_eq!(hash(spec_values(&car.spec)), hash(spec_values(&stock)));
+    assert!(car.controller.wheels()[0].suspension_stiffness < 0.5 * spring);
+    assert!((f64::from(world.physics.bodies[car.body].mass()) - stock.mass_kg).abs() < 0.1);
+}
+
+/// What the table cannot hold is refused, and no car changes.
+#[test]
+fn a_bad_edit_is_refused_and_changes_nothing() {
+    let _lock = settings_lock();
+    let id = settings::Car::Minivan.record();
+    let (before, at) = (settings::of(settings::Car::Minivan), settings::revision());
+    let list = |name: &str, v: &[f64]| Fields::from([(name.to_owned(), Value::Vector(v.to_vec()))]);
+    for (edit, says) in [
+        (number("curb_lb", 5.0), "curb_lb"),
+        (number("wings", 2.0), "wings"),
+        (list("gears", &[1.0, 2.0]), "gears fall"),
+        (list("gears", &[]), "gears"),
+        (list("torque_curve", &[1000.0, 0.5, 900.0, 1.0]), "rises"),
+        (list("torque_curve", &[1000.0, 0.5, 2000.0]), "pairs"),
+        (number("automatic", 0.5), "0 or 1"),
+        (number("torque_rpm", 9000.0), "below rated_rpm"),
+    ] {
+        let e = format!("{:#}", settings::edit(id, &edit).unwrap_err());
+        assert!(e.contains(says), "{edit:?}: {e}");
+    }
+    assert!(settings::of(settings::Car::Minivan) == before && settings::revision() == at);
+}
+
+struct Flat;
+impl GroundProvider for Flat {
+    fn ground_y(&self, _: f64, _: f64) -> f64 {
+        0.0
+    }
+}
+
+/// A minivan on a flat road with `edits`, moving at `speed`.
+fn on_the_flat(edits: &[(&str, f64)], speed: f64) -> (CollisionWorld, Vehicle) {
+    let fields: Fields = edits.iter().map(|&(k, v)| (k.to_owned(), Value::Number(v))).collect();
+    settings::replace(settings::Car::Minivan.record(), &fields).unwrap();
+    let mut world = CollisionWorld::new(Arc::new(Flat), Arc::new(BuildingSet::empty()), 1);
+    let start = DVec3::new(8.0, 0.0, 120.0);
+    world.load_blocking(start, 260.0);
+    let mut car = Vehicle::spawn(&mut world, TrafficModel::Minivan.reference(), start, 0.0);
+    for _ in 0..60 {
+        car.pre_step(&mut world, 0.0, 0.0, 1.0, false, true);
+        world.step_physics();
+    }
+    world.physics.bodies[car.body].set_linvel([0.0, 0.0, speed as f32].into(), true);
+    (world, car)
+}
+
+/// Brake hard from 25 m/s with the rack at `steer`: metres to a stop, metres aside, and the
+/// furthest a front wheel got from rolling.
+fn stop(edits: &[(&str, f64)], steer: f64) -> (f64, f64, f64) {
+    let (mut world, mut car) = on_the_flat(edits, 25.0);
+    let from = car.datum(&world);
+    let mut slip: f64 = 0.0;
+    for _ in 0..600 {
+        car.pre_step(&mut world, steer, 0.0, 1.0, false, true);
+        world.step_physics();
+        slip = slip.min(car.telemetry(&world).wheels[0].slip_mps);
+        if car.forward_speed(&world).abs() < 0.1 {
+            break;
+        }
+    }
+    let to = car.datum(&world) - from;
+    (to.z, to.x.abs(), slip)
+}
+
+/// Antilock brakes hold the tyres at their peak, so the sliding tyre changes little with them.
+/// Without them the wheels lock, the car goes further, and it does not steer.
+#[test]
+fn locked_wheels_stop_longer_and_do_not_steer() {
+    let _lock = settings_lock();
+    let (off, _, none) = stop(&[], 0.0);
+    let (held, _, rolling) = stop(&[("tyre_slip", 1.0)], 0.0);
+    let locked_car = [("tyre_slip", 1.0), ("abs", 0.0), ("brake_mps2", 14.0)];
+    let (locked, _, slip) = stop(&locked_car, 0.0);
+    eprintln!("stop from 25 m/s: {off:.1} m, sliding tyre {held:.1} m, wheels locked {locked:.1} m");
+    assert_eq!((none, rolling), (0.0, 0.0));
+    assert!((held / off - 1.0).abs() < 0.1, "{held} m, was {off} m");
+    assert!(slip < -20.0 && locked > 1.1 * held, "{locked} m locked at {slip} m/s, {held} m held");
+    let ((_, steered, _), (_, straight, _)) = (stop(&[("tyre_slip", 1.0)], 0.25), stop(&locked_car, 0.25));
+    assert!(steered > 4.0 && straight < 0.35 * steered, "{steered} m aside, locked {straight} m");
+}
+
+/// Power past the tyres' grip spins the driven wheels and the engine with them, and gets the
+/// car away slower than traction control does. The parking brake locks the rear wheels.
+#[test]
+fn power_spins_the_driven_wheels_and_the_parking_brake_locks_the_rear() {
+    let _lock = settings_lock();
+    let launch = |edits: &[(&str, f64)]| {
+        let (mut world, mut car) = on_the_flat(edits, 0.0);
+        let (mut most, mut rpm): (f64, f64) = (0.0, 0.0);
+        for _ in 0..150 {
+            car.pre_step(&mut world, 0.0, 1.0, 0.0, false, true);
+            world.step_physics();
+            let t = car.telemetry(&world);
+            assert!(t.wheels[0].slip_mps == 0.0, "the front wheels are not driven");
+            most = most.max(t.wheels[2].slip_mps);
+            rpm = rpm.max(t.engine_rpm);
+        }
+        (car.forward_speed(&world), most, rpm)
+    };
+    let strong = [("tyre_slip", 1.0), ("power_hp", 600.0), ("torque_lb_ft", 600.0), ("front_torque_share", 0.0)];
+    let (held, rolling, _) = launch(&strong);
+    let (spun, slip, rpm) = launch(&[&strong[..], &[("traction_control", 0.0)]].concat());
+    eprintln!("2.5 s at full power: {held:.1} m/s with traction control, {spun:.1} m/s spinning {slip:.1} m/s at {rpm:.0} rpm");
+    assert_eq!(rolling, 0.0);
+    assert!(slip > 3.0 && spun < 0.95 * held && rpm > 4000.0);
+
+    let (mut world, mut car) = on_the_flat(&[("tyre_slip", 1.0)], 15.0);
+    for _ in 0..30 {
+        car.pre_step(&mut world, 0.0, 0.0, 0.0, true, true);
+        world.step_physics();
+    }
+    let t = car.telemetry(&world);
+    assert!((t.wheels[2].slip_mps + t.speed_mps).abs() < 0.5 && t.wheels[0].slip_mps == 0.0, "{t:?}");
+}
+
+/// The air presses the car on the road by its areas, and the wheels carry it.
+#[test]
+fn downforce_loads_the_wheels() {
+    let _lock = settings_lock();
+    let load = |areas: [f64; 2]| {
+        let (mut world, mut car) = on_the_flat(&[], 0.0);
+        settings::edit(settings::Car::Minivan.record(), &Fields::from([("downforce_area_m2".to_owned(), Value::Vector(areas.to_vec()))])).unwrap();
+        for _ in 0..90 {
+            let fall = world.physics.bodies[car.body].linvel().y;
+            world.physics.bodies[car.body].set_linvel([0.0, fall, 40.0].into(), true);
+            car.pre_step(&mut world, 0.0, 0.0, 0.0, false, true);
+            world.step_physics();
+        }
+        let w = car.telemetry(&world).wheels;
+        [w[0].load_n + w[1].load_n, w[2].load_n + w[3].load_n]
+    };
+    let (plain, pressed) = (load([0.0, 0.0]), load([1.0, 2.0]));
+    let one = 0.5 * 1.225 * 40.0 * 40.0;
+    for (i, want) in [one, 2.0 * one].into_iter().enumerate() {
+        let got = pressed[i] - plain[i];
+        assert!((got / want - 1.0).abs() < 0.12, "axle {i}: {got} N more, not {want}");
+    }
+}
+
+/// A gearbox and a torque curve of another length, and a rack that gives less at speed.
+#[test]
+fn a_new_gearbox_torque_curve_and_steering_curve_take_effect() {
+    let _lock = settings_lock();
+    let id = settings::Car::Wagon.record();
+    let list = |name: &str, v: &[f64]| Fields::from([(name.to_owned(), Value::Vector(v.to_vec()))]);
+    let mut fields = list("gears", &[4.0, 2.0]);
+    fields.extend(list("torque_curve", &[0.0, 0.5, 2000.0, 1.0, 5000.0, 1.0, 6000.0, 0.8]));
+    fields.extend(list("steering_curve", &[10.0, 1.0, 30.0, 0.25]));
+    settings::edit(id, &fields).unwrap();
+    let s = settings::of(settings::Car::Wagon);
+    settings::undo().unwrap();
+    let peak = 175.0 * 1.35581795;
+    for (rpm, share) in [(0.0, 0.5), (1000.0, 0.75), (3000.0, 1.0), (5500.0, 0.9), (6350.0, 0.0)] {
+        assert!((s.torque_nm(rpm) / peak - share).abs() < 1e-9, "{rpm} rpm: {}", s.torque_nm(rpm) / peak);
+    }
+    assert_eq!((s.gears.len(), s.steering_curve.at(5.0), s.steering_curve.at(20.0), s.steering_curve.at(50.0)), (2, 1.0, 0.625, 0.25));
+    assert_eq!(settings::of(settings::Car::Wagon).gears.len(), 6);
+}
+
+const SPECS: [u64; 21] = [
+    0xda5efe009e14a116, 0xda5efe009e14a116, 0xda5efe009e14a116, 0xb4ee2ac5d5ff2dc8,
+    0x237877ba1a7c63dd, 0x8a25b3139447169b, 0xd0250df6b6454da8, 0xa3472ba2f5e37cbd,
+    0x1ffc7e43ca03f75a, 0x50894629ce459c4d, 0x12dbec5d3b990962, 0x21c61a1b496b7076,
+    0xb4ee2ac5d5ff2dc8, 0x237877ba1a7c63dd, 0x8a25b3139447169b, 0xd0250df6b6454da8,
+    0xa3472ba2f5e37cbd, 0x1ffc7e43ca03f75a, 0xcaed4d32294b1900, 0x8be4bff0a946d88a,
+    0xd3ff527f9f53c9eb,
+];
+const DRIVES: [u64; 7] = [
+    0xb21e0e804b6a2b5c, 0x9c88157e263ee595, 0xe72118cf68f40f95, 0xbedc05675e9008a1,
+    0x9c88157e263ee595, 0xe72118cf68f40f95, 0xf73fd38f6772a49a,
+];

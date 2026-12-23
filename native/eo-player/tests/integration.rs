@@ -28,3 +28,4 @@ mod toll_plaza;
 mod tunnel_ground;
 mod tunnels;
 mod underground_access;
+mod vehicle_settings;

@@ -29,6 +29,7 @@ pub const TABLES: &[(&str, &str)] = &[
     ("eo-landmarks/data/sf-terminal.json", include_str!("../../eo-landmarks/data/sf-terminal.json")),
     ("eo-landmarks/data/sf-subway.json", include_str!("../../eo-landmarks/data/sf-subway.json")),
     ("eo-landmarks/data/skyline-buildings.json", include_str!("../../eo-landmarks/data/skyline-buildings.json")),
+    ("eo-player/data/vehicles.json", include_str!("../../eo-player/data/vehicles.json")),
 ];
 
 /// Hand the copies to `eo_data::tables` (first thing in `main`, before any table is read).
