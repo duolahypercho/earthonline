@@ -410,7 +410,7 @@ pub const SWITCHES: &[Switch] = &[
         .group("--no-ground-plants")
         .probe(|a, _| Some(a.props2.ground_plants & eo_props::ground_plants::IVY != 0)),
     // ---- the nature track (eo-render LookOptions::nature) ----
-    row("--caused-weeds", "--no-caused-weeds", C::Args, L::Query, false, false, "eo-props ground_plants (CAUSED)", "(opt-in) weeds only where the map gives a cause (kerb, wall, fence, tree well, slab joints, vacant land), in place of the random joint weeds")
+    row("--caused-weeds", "--no-caused-weeds", C::Args, L::Leaves, false, false, "eo-props ground_plants (CAUSED)", "(opt-in) weeds only where the map gives a cause (kerb, wall, fence, tree well, slab joints, vacant land), in place of the random joint weeds")
         .group("--no-ground-plants")
         .probe(|a, _| Some(a.props2.ground_plants & eo_props::ground_plants::CAUSED != 0)),
     row("--foliage-light", "--no-foliage-light", C::Args, L::Query, false, true, "eo-render look NATURE_FOLIAGE (props_draw.wgsl pr_foliage, hlod_trees.wgsl ft_foliage)", "leaves and palm fronds pass light through. Outside the play look main.rs takes either form for every nature bit at once (main.rs:1104-1111), and --lawn-pattern, --lawn-tone and --lawn-keep one bit each (main.rs:1113-1118): `--no-lawn-pattern --foliage-light` turns the pattern back on, so those kill switches depend on the order of the line (A2/A3). ui.rs takes it for NATURE_FOLIAGE alone (ui.rs:819-820)")
@@ -626,6 +626,7 @@ pub const SWITCHES: &[Switch] = &[
         .group("--no-plant-detail")
         .probe(|_, r| Some(eo_landmarks::vegetation::PlantDetail::from_args(r).shrub_leaves))
         .calls(&[".shrub_leaves"]),
+    row("--lawn-depth-first", "--no-lawn-depth-first", C::CommandLine, L::Leaves, false, false, "eo-render lawn_blades/depth_first.rs", "(opt-in) the lawn blades' depth before their colour"),
     row("--open-scrub", "", C::CommandLine, L::Leaves, false, false, "eo-render vegetation_models::open_scrub; PropLibrary::key_with", "(opt-in) the scrub's mid and far dark cores as loose leaves of the same cover")
         .calls(&["open_scrub("]),
     row("--plant-cast-rule", "--no-plant-cast-rule", C::CommandLine, L::Leaves, false, false, "eo-landmarks vegetation::plant_detail (plant_cast_rule); eo-render props.rs F_PLANT_CAST, props_lib2.rs plant_casters, props_cull.wgsl pr_plant_casts", "G2: every plant that casts into no cascade of its own casts into the near one once its drawn height reaches two of its texels over the receiver bias; plants in water never")
@@ -760,6 +761,10 @@ pub const SHARED: &[(&str, &str)] = &[
 
 /// The vegetation-like names the parsers accept that are not vegetation, each with why.
 pub const NOT_VEGETATION: &[(&str, &str)] = &[
+    ("--planet-turf", "the regional view's surveyed grass: a planet option only play.rs parses (flags.rs `planet` lists it)"),
+    ("--no-planet-turf", "as --planet-turf"),
+    ("--planet-cover", "the regional view's ground cover classes, as --planet-turf"),
+    ("--no-planet-cover", "as --planet-cover"),
     ("--no-chert-ground", "the flora pass's Marin chert soil and rubble (eo-landmarks flora.rs:36-41): ground"),
     ("--no-serpentinite", "the flora pass's Presidio serpentinite rock and boulders (flora.rs:42-46): ground"),
     ("--hill-relief", "the far hills' gullies and spurs (NATURE_HILL_RELIEF, farshore.wgsl fs_relief): terrain"),
@@ -1402,6 +1407,18 @@ mod tests {
         for row in SWITCHES {
             if let Some(g) = row.group {
                 assert!(registered(g) || listed(CROSS_FAMILY_GROUPS, g), "{row:?}'s group {g} is neither a row's form nor in CROSS_FAMILY_GROUPS");
+            }
+        }
+    }
+
+    /// `--caused-weeds` stays off in the play look until it is asked for, and goes with the roll-up.
+    #[test]
+    fn caused_weeds_are_kept_by_the_play_look_only_when_asked() {
+        let _kept = Globals::keep();
+        let caused = |a: Args| a.props2.ground_plants & eo_props::ground_plants::CAUSED != 0;
+        for (more, on) in [(&[][..], false), (&["--caused-weeds"], true), (&["--caused-weeds", "--no-caused-weeds"], false), (&["--caused-weeds", "--no-ground-plants"], false)] {
+            for (look, parse) in [("--play-look", main_parse as fn(&[String]) -> _), ("--play", play_parse)] {
+                assert_eq!(caused(parse(&raw(&[&[look], more].concat())).unwrap()), on, "{look} {more:?}");
             }
         }
     }

@@ -2299,15 +2299,12 @@ fn play_look_defaults_with(
     // `--no-ground-plants` all of them.
     let all = query("--ground-plants", "--no-ground-plants", None);
     a.props2.native_street_grass = query("--native-street-grass", "--no-native-street-grass", None);
-    a.props2.ground_plants = 0;
+    // (`--caused-weeds` is opt-in, outside the four parts: only its own bit is kept)
+    a.props2.ground_plants &= if all { eo_props::ground_plants::CAUSED } else { 0 };
     for (on, off, bit) in eo_props::ground_plants::PARTS {
         if query(on, off, None) && all {
             a.props2.ground_plants |= bit;
         }
-    }
-    // (`--caused-weeds`, opt-in, outside the four parts)
-    if query("--caused-weeds", "--no-caused-weeds", None) && all {
-        a.props2.ground_plants |= eo_props::ground_plants::CAUSED;
     }
     // 10. Camera model under cinematic look (tone, white balance, lens halation, flare, print)
     // The aperture shapes the existing defocus and metered flares. The extra
