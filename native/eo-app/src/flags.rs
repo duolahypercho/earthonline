@@ -102,6 +102,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
         "car_receiver_ready": agents.car_receiver_ready(),
         "people_receiver_ready": agents.people_receiver_ready(),
         "people_receiver_slots": agents.people_receiver_slots(),
+        "receivers_by_kind": agents.receivers_by_kind(),
         "player_trace_sample": (renderer.planet_scene().is_none() && agents.enabled() && renderer.trace_camera_supported())
             .then(|| agents.player_trace_sample()).flatten(),
         "metahuman_actor": portrait_status(renderer, agents)
@@ -173,6 +174,16 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     });
     // added here: one more row in the literal passes `json!`'s recursion limit
     status["shadow_draw_bounds"] = renderer.shadow_draw_bounds_status();
+    // added only when asked for (and one more key is past what `json!` expands)
+    if renderer.view_rt_scene().is_some() {
+        status["indoor_lamp_table"] = eo_render::rt_scene::lamp_table::status();
+    }
+    if let Some(counts) = renderer.city_counts_status() {
+        status["city_counts"] = counts;
+    }
+    if let Some(clusters) = renderer.city_clusters_status() {
+        status["city_clusters"] = clusters;
+    }
     status
 }
 
@@ -224,7 +235,10 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--rest-far-last".into(), "--no-rest-far-last".into()));
     registered.insert(("--city-depth-first".into(), "--no-city-depth-first".into()));
     registered.insert(("--city-bins".into(), "--no-city-bins".into()));
+    registered.insert(("--city-counts".into(), "--no-city-counts".into()));
+    registered.insert(("--city-clusters".into(), "--no-city-clusters".into()));
     registered.insert(("--glass-by-material".into(), "--no-glass-by-material".into()));
+    registered.insert(("--agent-shaders-by-kind".into(), "--no-agent-shaders-by-kind".into()));
     registered.insert(("--receivers-first".into(), "--no-receivers-first".into()));
     registered.insert(("--agents-depth-first".into(), "--no-agents-depth-first".into()));
     registered.insert(("--shadow-draw-bounds".into(), "--no-shadow-draw-bounds".into()));
@@ -234,6 +248,8 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--order-ray-structures".into(), "--no-order-ray-structures".into()));
     registered.insert(("--rays-in-turn".into(), "--no-rays-in-turn".into()));
     registered.insert(("--parallel-ray-builds".into(), "--no-parallel-ray-builds".into()));
+    registered.insert(("--refit-ray-scene".into(), "--no-refit-ray-scene".into()));
+    registered.insert(("--indoor-lamp-table".into(), "--no-indoor-lamp-table".into()));
     registered.insert(("--merge-caster-passes".into(), "--no-merge-caster-passes".into()));
     registered.insert(("--settled-uniforms".into(), "--no-settled-uniforms".into()));
     registered.insert(("--indirect-validation".into(), "--no-indirect-validation".into()));

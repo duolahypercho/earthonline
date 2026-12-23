@@ -178,14 +178,14 @@ impl FallbackList {
         if let Some((a, targets, form)) = self.adaptive(t) {
             let grid = (t.full.0.div_ceil(16), t.full.1.div_ceil(16));
             if let Some((waves, fallback)) = self.waves(t) {
-                waves.list(pass, &form.bind[parity][0], groups);
-                a.dispatch(pass, targets, form, parity, true, grid);
+                waves.list(pass, &form.bind[parity][0], fallback.wide(), groups);
+                a.dispatch(pass, targets, form, parity, true, fallback.wide(), grid);
                 waves.run(pass, fallback, parity);
             } else {
                 pass.set_pipeline(&self.pipelines[0]);
                 pass.set_bind_group(2, &form.bind[parity][0], &[]);
                 pass.dispatch_workgroups(groups.0, groups.1, 1);
-                a.dispatch(pass, targets, form, parity, false, grid);
+                a.dispatch(pass, targets, form, parity, false, false, grid);
                 pass.set_pipeline(&self.pipelines[1]);
                 pass.set_bind_group(2, &t.bind[parity][1], &[]);
                 pass.dispatch_workgroups_indirect(&t.groups, 0);

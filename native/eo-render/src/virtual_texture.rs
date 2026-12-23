@@ -829,6 +829,11 @@ impl Residency {
             slot.is_none_or(|old| !self.hot(old))
         }).count();
         self.wanted.sort_unstable_by_key(|&id| (self.weights[id], self.direct[id], id));
+        // Loads come from the end. With visible requests and too few slots,
+        // pages a pixel asks for go before pages that only stand in for them.
+        if let Some(memory) = &self.memory && self.wanted.len() > available {
+            self.wanted.sort_by_key(|&id| memory.holds_direct(id, self.epoch));
+        }
         if self.layout.sets() == SETS {
             let excess = self.wanted.len().saturating_sub(available);
             self.metrics.pressure += excess as u64;
@@ -836,9 +841,10 @@ impl Residency {
             return;
         }
 
-        let weakest = self.owners.iter().flatten()
-            .filter(|&&old| self.contested(old))
+        let weakest_of = |barred: bool| self.owners.iter().flatten()
+            .filter(|&&old| self.contested(old) && !(barred && self.asked(old)))
             .map(|&old| self.strength(old)).min();
+        let (weakest, weakest_stand_in) = (weakest_of(false), weakest_of(true));
         let mut free = available;
         let mut replacements = self.owners.len().saturating_sub(available).min(IN_FLIGHT);
         let mut selected = Vec::with_capacity(self.wanted.len().min(free + replacements));
@@ -849,7 +855,8 @@ impl Residency {
             if free > 0 {
                 free -= 1;
             } else if replacements > 0
-                && (weakest.is_some_and(|strength| self.dominates(id, strength))
+                && (if self.barred(id) { weakest_stand_in } else { weakest }
+                    .is_some_and(|strength| self.dominates(id, strength))
                     || self.own_fallback(id).is_some())
             {
                 replacements -= 1;
@@ -917,6 +924,20 @@ impl Residency {
         self.memory.as_ref().map_or(self.weights[id], |memory| memory.rate(id))
     }
 
+    /// (`--vt-visible-feedback`) a pixel asks for this page itself, not only for
+    /// a finer one that is missing.
+    fn asked(&self, id: usize) -> bool {
+        self.memory.as_ref().is_some_and(|memory| memory.holds_direct(id, self.epoch))
+    }
+
+    /// A page that only stands in, and has already given its slot to a finer
+    /// page of its own, takes no slot from a page a pixel asks for. Without
+    /// this the two trade it for ever: the finer page reclaims its parent's
+    /// slot, and the parent's history of that page's misses wins another back.
+    fn barred(&self, id: usize) -> bool {
+        self.memory.as_ref().is_some_and(|memory| memory.stood_down(id)) && !self.asked(id)
+    }
+
     fn dominates(&self, id: usize, old_strength: u64) -> bool {
         if self.layout.sets() == SETS || self.last[id] != self.epoch {
             return false;
@@ -966,6 +987,7 @@ impl Residency {
             self.metrics.stale += 1;
             return None;
         }
+        let mut stands_down = None;
         let slot = self.owners.iter().position(Option::is_none)
             .or_else(|| {
                 self.owners.iter().enumerate()
@@ -974,11 +996,12 @@ impl Residency {
                     .min_by_key(|&(_, old)| self.last[old])
                     .map(|(slot, _)| slot)
             })
-            .or_else(|| self.own_fallback(id))
+            .or_else(|| self.own_fallback(id).inspect(|&slot| stands_down = self.owners[slot]))
             .or_else(|| {
                 self.owners.iter().enumerate()
                     .filter_map(|(slot, &old)| old.map(|id| (slot, id)))
                     .filter(|&(_, old)| self.contested(old)
+                        && !(self.barred(id) && self.asked(old))
                         && self.dominates(id, self.strength(old)))
                     .min_by_key(|&(_, old)| self.strength(old))
                     .map(|(slot, _)| slot)
@@ -987,6 +1010,9 @@ impl Residency {
             self.metrics.pressure += 1;
             return None;
         };
+        if let (Some(memory), Some(parent)) = (&mut self.memory, stands_down) {
+            memory.stand_down(parent);
+        }
         if let Some(old) = self.owners[slot] {
             if self.hot(old) { self.metrics.replacements += 1; }
             self.table[old] = 0;
