@@ -1306,9 +1306,11 @@ fn a_planted_area_is_added_changed_and_removed_with_undo() {
     assert_eq!(s.values["planting.yard"], yard);
     s.apply("a", &s.revision(), &set("planting.yard", Value::Null)).unwrap();
     assert!(s.plantings().is_empty() && !s.values.contains_key("planting.yard"));
+    let removed: u64 = s.revision().rsplit_once('-').unwrap().1.parse().unwrap();
     s.plantings_dirty = false;
     s.revert("a", &s.revision(), false, None).unwrap();
     assert!(s.plantings_dirty && s.plantings().len() == 1);
-    s.revert("a", &s.revision(), true, None).unwrap();
+    // (by its number: else the redo takes the oldest change undone, the thicker cover)
+    s.revert("a", &s.revision(), true, Some(removed)).unwrap();
     assert!(s.plantings().is_empty());
 }

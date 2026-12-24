@@ -122,11 +122,16 @@ pub(crate) fn draw_wgsl_with(yd: bool, plants: bool, wood: bool, cr: bool, chain
 }
 
 fn draw_wgsl_with_ex(yd: bool, plants: bool, wood: bool, cr: bool, chain: Option<&eo_props::underpass::ChainLink>, lsh: bool, keep_opaque: bool) -> String {
+    draw_wgsl_lit(yd, plants, wood, cr, chain, lsh, keep_opaque, eo_props::crown_light::enabled())
+}
+
+/// `draw_wgsl_with_ex` with the leaves lit by their place in the crown or not (`--leaf-light`).
+fn draw_wgsl_lit(yd: bool, plants: bool, wood: bool, cr: bool, chain: Option<&eo_props::underpass::ChainLink>, lsh: bool, keep_opaque: bool, lit: bool) -> String {
     let base = select_tag(&select_tag(&select_tag(&select_tag(&select_tag(crate::shader_src::live_wgsl!("props_draw.wgsl"), "op", keep_opaque), "lsh", lsh), "yd", yd), "cr", cr), "cl", chain.is_some());
     // (`--no-leaf-venation`) the leaves' venation programs, or their blocks left out (props_leaf_vein.rs)
     let base = crate::props_leaf_vein::select(&base);
     let base = if lsh { format!("{base}\n{}", leaf_shapes_wgsl()) } else { base };
-    let base = leaf_light_select(&base, eo_props::crown_light::enabled());
+    let base = leaf_light_select(&base, lit);
     let base = room_light_select(&base, room_light_active());
     let chain = chain.map(crate::props_lib2::chain_link_models::wgsl).unwrap_or_default();
     // (the weathering and the framing's timber come with the yards' plants, `--no-yard-plants` off.)
@@ -431,11 +436,9 @@ mod room_light_tests {
             validate(label, &on);
         }
         // with `--leaf-light`'s leaf (props_leaf_lit.wgsl), its far face takes the room too
-        let file = crate::wgsl!("props_draw.wgsl");
-        let lit = leaf_light_select(&crate::props::marker_select(&crate::props::marker_select(file, "lsh", true), "op", true), true);
         ROOM_LIGHT_TEST.set(Some(true));
         let src = with_shader_features(play, || {
-            format!("{}\n{}\n{}", crate::look::props_city_base_source(), crate::props::pr_types_src(), crate::look::sf_select(&room_light_select(&lit, true)))
+            format!("{}\n{}\n{}", crate::look::props_city_base_source(), crate::props::pr_types_src(), crate::look::sf_select(&draw_wgsl_lit(false, true, true, false, None, true, true, true)))
         });
         ROOM_LIGHT_TEST.set(None);
         assert!(src.contains("irr = pr_room_irr(irr, b.y);") && src.contains("fn pr_leaf_lit("));
