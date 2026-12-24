@@ -288,7 +288,7 @@ fn load_manifest_with_digest(repo_root: &Path) -> Result<Option<(HybridRoomsMani
     Ok(Some((man, digest_arr, digest_hex)))
 }
 
-fn hex_lower(bytes: &[u8]) -> String {
+pub(crate) fn hex_lower(bytes: &[u8]) -> String {
     let mut s = String::with_capacity(bytes.len() * 2);
     for b in bytes {
         s.push_str(&format!("{b:02x}"));
@@ -802,7 +802,8 @@ fn decode_atlas_cache(
     })
 }
 
-fn collect_room_atlas_entries<'a>(man: &'a HybridRoomsManifest) -> Result<Vec<[&'a HybridAtlasFileEntry; 4]>> {
+fn collect_room_atlas_entries<'a>(man: &'a HybridRoomsManifest, layer_size: u32) -> Result<Vec<[&'a HybridAtlasFileEntry; 4]>> {
+    let quadrant_size = layer_size / 2;
     if man.version != 1 {
         bail!("hybrid rooms manifest: unsupported version {} (expected 1)", man.version);
     }
@@ -812,9 +813,9 @@ fn collect_room_atlas_entries<'a>(man: &'a HybridRoomsManifest) -> Result<Vec<[&
             man.atlas.rooms
         );
     }
-    if man.atlas.layer_size != HYBRID_ATLAS_RES || man.atlas.quadrant_size != HYBRID_ATLAS_QUAD {
+    if man.atlas.layer_size != layer_size || man.atlas.quadrant_size != quadrant_size {
         bail!(
-            "hybrid rooms manifest: atlas size {} / quadrant {} (expected {HYBRID_ATLAS_RES} / {HYBRID_ATLAS_QUAD})",
+            "hybrid rooms manifest: atlas size {} / quadrant {} (expected {layer_size} / {quadrant_size})",
             man.atlas.layer_size,
             man.atlas.quadrant_size
         );
@@ -915,17 +916,28 @@ pub fn load_atlas_cached(
     cache_dir: Option<&Path>,
     bc7: bool,
 ) -> Result<Option<HybridRoomAtlas>> {
-    let t = std::time::Instant::now();
     let Some((man, manifest_digest, manifest_sha256)) = load_manifest_with_digest(repo_root)? else {
         return Ok(None);
     };
-    let entries = collect_room_atlas_entries(&man)?;
-    let res = man.atlas.layer_size;
+    load_atlas_set(repo_root, &man, (manifest_digest, manifest_sha256), HYBRID_ATLAS_RES, cache_dir.map(|d| cache_file_path(d, bc7)), bc7).map(Some)
+}
+
+/// The rooms of a parsed manifest (`digest`: its SHA-256), `res` pixels a layer, their files under `repo_root`.
+pub(crate) fn load_atlas_set(
+    repo_root: &Path,
+    man: &HybridRoomsManifest,
+    digest: ([u8; 32], String),
+    res: u32,
+    cache_path: Option<PathBuf>,
+    bc7: bool,
+) -> Result<HybridRoomAtlas> {
+    let t = std::time::Instant::now();
+    let (manifest_digest, manifest_sha256) = digest;
+    let entries = collect_room_atlas_entries(man, res)?;
     let rooms = man.atlas.rooms;
-    let mips = HYBRID_ATLAS_MIPS;
+    let mips = res.ilog2() - 2; // down to 8 px, a block to each quadrant
     let card_depths = man.atlas.card_depths;
 
-    let cache_path = cache_dir.map(|d| cache_file_path(d, bc7));
     if let Some(cp) = &cache_path {
         if let Ok(raw) = std::fs::read(cp) {
             if let Some(mut cached) = decode_atlas_cache(
@@ -941,7 +953,7 @@ pub fn load_atlas_cached(
                 // Still verify every source PNG digest so drifted/corrupted shipped files are refused.
                 verify_all_atlas_files(repo_root, &entries)?;
                 cached.ms = t.elapsed().as_secs_f64() * 1e3;
-                return Ok(Some(cached));
+                return Ok(cached);
             }
         }
     }
@@ -1021,7 +1033,7 @@ pub fn load_atlas_cached(
     if let Some(cp) = &cache_path {
         write_cache_atomic(cp, &encode_atlas_cache(&atlas, &manifest_digest));
     }
-    Ok(Some(atlas))
+    Ok(atlas)
 }
 
 // ---------------------------------------------------------------------------
@@ -1685,6 +1697,6 @@ mod tests {
             .expect("atlas");
         assert_eq!(atlas.rooms, HYBRID_ATLAS_ROOMS);
         assert_eq!(atlas.layers, HYBRID_ATLAS_LAYERS);
-        assert_eq!(atlas.mips, HYBRID_ATLAS_MIPS);
+        assert_eq!([atlas.res, atlas.mips], [HYBRID_ATLAS_RES, HYBRID_ATLAS_MIPS]);
     }
 }

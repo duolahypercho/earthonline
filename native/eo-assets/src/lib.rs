@@ -11,6 +11,7 @@ pub mod glb;
 pub mod extension_atlas;
 pub mod material_extensions;
 pub use eo_data::{material_live, material_record}; // contract 6: one sourced record per material (SU1, SU5; the cars' first, CM2)
+pub mod furnished_rooms; // (`--furnished-rooms`) the lived-in rooms behind windows
 pub mod interiors;
 pub mod window_people; // (`--room-people`) the figures seen in the rooms behind windows
 pub mod jpeg;
