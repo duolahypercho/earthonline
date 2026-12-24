@@ -258,6 +258,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--city-clusters".into(), "--no-city-clusters".into()));
     registered.insert(("--model-lods".into(), "--no-model-lods".into()));
     registered.insert(("--glass-by-material".into(), "--no-glass-by-material".into()));
+    registered.insert(("--local-light-updates".into(), "--no-local-light-updates".into()));
     registered.insert(("--lamp-kinds".into(), "--no-lamp-kinds".into()));
     registered.insert(("--sealed-rooms".into(), "--no-sealed-rooms".into()));
     registered.insert(("--quiet-probe-faces".into(), "--no-quiet-probe-faces".into()));

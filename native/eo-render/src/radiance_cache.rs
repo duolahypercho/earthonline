@@ -31,6 +31,23 @@ use wgpu::util::DeviceExt;
 /// Number of nested toroidal clipmap cascades.
 pub const CASCADES: usize = 3;
 
+/// `--local-light-updates` (lab toggle `local_light_updates`): with the native cache, a changed
+/// static set keeps every probe's result; the motion guard revokes the probes whose rays now hit
+/// something else, and those near the change are traced first.
+pub const LOCAL_LIGHT_SWITCHES: [&str; 2] = ["--local-light-updates", "--no-local-light-updates"];
+
+pub fn accepts_local_light(arg: &str) -> bool {
+    LOCAL_LIGHT_SWITCHES.contains(&arg)
+}
+
+pub(crate) fn local_light_wanted() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let on = *ON.get_or_init(|| {
+        std::env::args().filter(|a| accepts_local_light(a)).last().is_some_and(|a| a == LOCAL_LIGHT_SWITCHES[0])
+    });
+    crate::lab::toggle_bool("local_light_updates", on)
+}
+
 pub const MOTION_REFRESH_SWITCHES: [&str; 2] =
     ["--lumen-motion-refresh", "--no-lumen-motion-refresh"];
 
@@ -1933,6 +1950,8 @@ impl RadianceCache {
         let (live, generation) = if self.lumen_radiance_cache_active() {
             rt_scene.lumen_generation()
         } else { (rt_scene.live(), (0, 0, 0)) };
+        let local = local_light_wanted();
+        let mut changed = if local { rt_scene.take_probe_changes() } else { Vec::new() };
         let mut st = self.state.lock().unwrap();
         st.stats.frames += 1;
 
@@ -1951,7 +1970,18 @@ impl RadianceCache {
             return;
         }
 
+        if let Some(grid) = &mut st.native {
+            grid.source.local = local;
+        }
+        let before = st.native.as_ref().map_or(0, |g| g.source.local_changes);
         let revalidate = st.observe_source(generation, lights, lighting);
+        if let Some(grid) = &mut st.native
+            && grid.source.local_changes > before
+        {
+            let (kept, first) = grid.refresh_first(camera_pos, &mut changed);
+            crate::cache_log::note("radiance_cache", "kept over a static change", kept as u64);
+            crate::cache_log::note("radiance_cache", "traced first after a static change", first as u64);
+        }
         let rays_per_probe = if st.native.is_some() {
             MAX_RAYS_PER_PROBE
         } else { self.config.rays_per_probe.clamp(8, MAX_RAYS_PER_PROBE) };
@@ -1980,8 +2010,10 @@ impl RadianceCache {
         } else {
             scheduler.step_with_c0_boost(camera_pos, budget, adaptive_step.c0_boost, scratch_resets, scratch_updates)
         };
-        if scrolled > 0 {
-            crate::cache_log::note("radiance_cache", "scrolled", scrolled as u64);
+        // (a restart drops every cell and is counted as that; here the grid's moves alone)
+        let moved = native.as_ref().map_or(scrolled, |grid| grid.scrolled);
+        if moved > 0 {
+            crate::cache_log::note("radiance_cache", "scrolled", moved as u64);
         }
         if scrolled > MAX_ACTIVE_PROBES {
             *converge_frames = 96;

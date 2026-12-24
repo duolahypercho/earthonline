@@ -707,6 +707,14 @@ impl StaticChanges {
     }
 }
 
+/// (`--local-light-updates`) Keeps a changed box for the radiance cache, up to a limit: with no
+/// reader the list must not grow.
+fn note_probe_change(boxes: &mut Vec<(Vec3, Vec3)>, min: Vec3, max: Vec3) {
+    if boxes.len() < 64 {
+        boxes.push((min, max));
+    }
+}
+
 /// Whether a vehicle snapshot changed enough (count, model, paint, lamp/parked flags, move or rotation) to warrant a TLAS refresh.
 pub fn agents_changed(prev: &[RtAgentInstance], next: &[RtAgentInstance]) -> bool {
     agents_changed_with(prev, next, DYN_AGENT_MOVE_M, DYN_AGENT_ROT_COS)
@@ -1441,6 +1449,9 @@ struct SceneState {
     /// Shore-masked Bay/Pacific water uniform state (binding 15).
     water_params: RtWaterParams,
     static_changes: Option<StaticChanges>,
+    /// (`--local-light-updates`) boxes where the static set changed since the radiance cache last
+    /// asked: they order its work, nothing is correct or wrong by them.
+    probe_changes: Vec<(Vec3, Vec3)>,
     water_shore_ready: bool,
     /// (`--interior-pbr`) the market's box's rows (None: none) and its practicals' scale and count.
     interior_box_gpu: Option<[[f32; 4]; 3]>,
@@ -2375,6 +2386,7 @@ impl RtScene {
                 stats: RtSceneStats::default(),
                 water_params: init_water,
                 static_changes: features.surface_lighting.then(StaticChanges::default),
+                probe_changes: Vec::new(),
                 moves: Default::default(),
                 water_shore_ready: false,
                 interior_box_gpu: None,
@@ -3436,6 +3448,9 @@ impl RtScene {
             owners.forget(key);
         }
         if let Some(b) = old.built {
+            if crate::radiance_cache::local_light_wanted() && st.instances.binary_search(&key).is_ok() {
+                note_probe_change(&mut st.probe_changes, old.min, old.max);
+            }
             // A material swap can reuse both the key and the bounds.
             if let Some(changes) = &mut st.static_changes {
                 changes.record(&st.instances, key, old.min, old.max);
@@ -3542,6 +3557,11 @@ impl RtScene {
 
     // Read scene state before acquiring any radiance-cache lock. The third
     // value covers skin updates that can move vertices without a new TLAS.
+    /// (`--local-light-updates`) The static set's changed boxes since the last call.
+    pub(crate) fn take_probe_changes(&self) -> Vec<(Vec3, Vec3)> {
+        std::mem::take(&mut self.state.lock().unwrap().probe_changes)
+    }
+
     pub(crate) fn lumen_generation(&self) -> (bool, (u64, u64, u64)) {
         let st = self.state.lock().unwrap();
         let live = st.tlas_live && (!st.instances.is_empty() || st.dyn_count > 0 || st.leaf.as_ref().is_some_and(|l| l.placed > 0));
@@ -4279,6 +4299,16 @@ impl RtScene {
             // dynamic-only TLAS rebuild invokes per-segment checks instead.
             if st.lumen_ownership.is_some() && (!st.tlas_live || grove_changed || inst != st.instances
                 || inst.iter().any(|key| built_keys.contains(key))) {
+                if crate::radiance_cache::local_light_wanted() {
+                    // what came, what was rebuilt, and what left (a removed one is noted in `retire`)
+                    let came = inst.iter().filter(|k| built_keys.contains(*k) || st.instances.binary_search(k).is_err());
+                    let left = st.instances.iter().filter(|k| inst.binary_search(k).is_err());
+                    for e in came.chain(left).filter_map(|k| st.entries.get(k)) {
+                        note_probe_change(&mut st.probe_changes, e.min, e.max);
+                    }
+                    // (the guard that looks at moving bodies alone has to look at every ray once)
+                    self.mark_statics_changed();
+                }
                 st.lumen_ownership = st.lumen_ownership.map(|v| v.wrapping_add(1));
             }
             let mut tlas = self.tlas.lock().unwrap();
