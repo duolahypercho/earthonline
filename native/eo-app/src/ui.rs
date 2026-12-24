@@ -1146,6 +1146,7 @@ impl Flags {
                 s if eo_render::city_bins::old_light::accepts(s) => {} // read by eo-render (city_bins/old_light.rs)
                 s if eo_render::city_bins::surfaces::accepts(s) => {} // read by eo-render (city_bins/surfaces.rs)
                 s if eo_render::hex_skip::accepts(s) => {} // read by eo-render (hex_skip.rs)
+                s if eo_render::one_joint::accepts(s) => {} // read by eo-render (one_joint.rs)
                 s if eo_render::city_bins::folds::accepts(s) => {} // read by eo-render (city_bins/folds.rs)
                 s if eo_render::agents::accepts_by_kind(s) => {} // read by eo-render (agents/by_kind.rs)
                 s if eo_render::receivers_first::accepts(s) => {} // read by eo-render (receivers_first.rs)

@@ -63,6 +63,7 @@ pub mod virtual_texture;
 pub mod city_bins; // (`--city-bins`)
 pub mod hex_skip; // (`--hex-weight-skip`)
 pub mod city_clusters; // (`--city-clusters`)
+pub mod one_joint; // (`--one-joint-pattern`)
 pub mod city_counts; // (`--city-counts`)
 pub mod light_by_cause; // (`--light-by-cause`)
 pub mod bounce_by_ray; // (`--bounce-by-ray`)

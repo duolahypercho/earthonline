@@ -295,6 +295,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--drop-replaced-light".into(), "--no-drop-replaced-light".into()));
     registered.insert(("--city-surface-shaders".into(), "--no-city-surface-shaders".into()));
     registered.insert(("--hex-weight-skip".into(), "--no-hex-weight-skip".into()));
+    registered.insert(("--one-joint-pattern".into(), "--no-one-joint-pattern".into()));
     registered.insert(("--city-bin-folds".into(), "--no-city-bin-folds".into()));
     registered.insert(("--agent-shaders-by-kind".into(), "--no-agent-shaders-by-kind".into()));
     registered.insert(("--receivers-first".into(), "--no-receivers-first".into()));
