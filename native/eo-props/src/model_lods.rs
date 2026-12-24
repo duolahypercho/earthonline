@@ -588,8 +588,8 @@ mod tests {
         }
         // walls a fiftieth of a millimetre apart leave nothing to simplify
         assert!(build(&shell(0.1, 0.000_02)).iter().all(|l| l.indices.is_empty()));
-        // and a single ball has no wall
-        assert_eq!(wall_m(&ball(0.1, 16, 24)), f32::INFINITY);
+        // a single ball's only "wall" is across it: more than its radius
+        assert!(wall_m(&ball(0.1, 16, 24)) > 0.1);
     }
 
     /// The edges only one triangle has, by the two corners' places.

@@ -4257,6 +4257,7 @@ impl Renderer {
     }
 
     fn update_with(&self, queue: &wgpu::Queue, cam: &Camera, occlusion: bool) {
+        icb_draws::frame(); // (`--icb-draws`) its lab toggle, for every view's next frame
         if let Some(vt) = self.cc0.active_vt() { vt.stamp(queue); }
         // (`--dynamic-res`) Publish this frame's quantized active sub-rect before any pass
         // reads `look.render_size()`, jitter, `LookUniform::drs_cur`, `skyu.drs`, or MIP bias.
