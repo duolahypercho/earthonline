@@ -81,6 +81,7 @@ pub mod sill_runs; // (`--runs-from-sills`) no run-off where nothing sheds water
 pub mod indoor_finish; // (`--indoor-finish`) no weather or street dirt in a room
 pub mod frontage_walk_tone; // (`--frontage-walk-tone`) one concrete from the kerb to the house
 pub mod lamp_kinds; // (`--lamp-kinds`)
+pub mod lamp_maps_rest; // (`--idle-lamp-maps-rest`)
 pub mod sealed_rooms; // (`--sealed-rooms`)
 pub mod quiet_probe_faces; // (`--quiet-probe-faces`)
 #[path = "lumen/probe_rest.rs"]

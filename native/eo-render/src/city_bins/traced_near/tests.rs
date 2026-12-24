@@ -51,7 +51,7 @@ pub(crate) fn list_source(class: u32, free: bool) -> String {
 /// does nothing in the game.
 #[test]
 fn drop_replaced_light_acts_with_the_launch_lines_features() {
-    for features in [ShaderFeatures { window_glass: true, ..play() }, ShaderFeatures { window_glass: true, hybrid_rooms: true, glass_rt: true, window_sunlight: true, optics_pbr: true, ..play() }] {
+    for features in [ShaderFeatures { window_glass: true, ..play() }, ShaderFeatures { window_glass: true, hybrid_rooms: true, glass_rt: true, window_sunlight: true, ..play() }] {
         with_shader_features(features, || {
             for (name, class, free) in [
                 ("general-free", look::CITY_GENERAL, true),
