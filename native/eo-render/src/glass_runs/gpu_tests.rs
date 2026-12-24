@@ -93,6 +93,7 @@ fn places(g: &GlassRuns) -> std::collections::HashMap<u32, usize> {
 #[test]
 #[ignore = "builds the glass's shaders on a ray-query GPU; run it alone"]
 fn the_glass_by_material_draws_the_lists_picture_gpu() {
+    let _toggles = crate::lab::test_toggles();
     let Some(ctx) = crate::rt_scene::test_context() else { return };
     let (c, first) = city();
     let materials = materials();
@@ -189,6 +190,7 @@ fn the_glass_by_material_draws_the_lists_picture_gpu() {
 #[test]
 #[ignore = "requires a ray-query GPU: builds the glass's shaders; run it alone"]
 fn the_pane_in_front_is_drawn_last_gpu() {
+    let _toggles = crate::lab::test_toggles();
     let Some(ctx) = crate::rt_scene::test_context() else { return };
     let materials = materials();
     let mut c = City::default();

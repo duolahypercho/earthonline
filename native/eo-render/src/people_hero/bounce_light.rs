@@ -9,7 +9,8 @@
 //! on it. It lacks what the gather's own rays have: the body's and the ground's occlusion at a
 //! contact, and anything finer than the probes' spacing.
 //!
-//! Lab toggle `hero_bounce_light` (live in a game launched with the switch).
+//! Lab toggle `hero_bounce_light`: in a game launched with the switch, 0 leaves the rig's
+//! light; without the switch it does nothing.
 
 use std::sync::{Arc, Mutex, OnceLock, atomic::{AtomicBool, Ordering}};
 
@@ -31,14 +32,30 @@ fn asked() -> bool {
     *ASKED.get_or_init(|| std::env::args().filter(|a| accepts(a)).last().is_some_and(|a| a == SWITCHES[0]))
 }
 
-/// The lab toggle `hero_bounce_light`, else the switch.
-pub(crate) fn on() -> bool {
-    crate::lab::toggle_bool("hero_bounce_light", asked())
+#[cfg(test)]
+thread_local! {
+    static TEST_BUILT: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Whether the hero shaders, their layout and the buffer carry the light: the switch, for the
+/// whole process. Never the toggle: the layout is made once, and a toggle set in a game launched
+/// without the switch must change nothing.
+pub(crate) fn built() -> bool {
+    #[cfg(test)]
+    if let Some(v) = TEST_BUILT.get() {
+        return v;
+    }
+    asked()
+}
+
+/// Whether the cache pass runs this frame where it is built: the lab toggle `hero_bounce_light`.
+fn running() -> bool {
+    crate::lab::toggle_bool("hero_bounce_light", true)
 }
 
 /// A hero shader with the switch on; as it was with it off.
 pub(crate) fn apply(source: String) -> String {
-    if !on() {
+    if !built() {
         return source;
     }
     let once = |source: String, old: &str, new: &str| {
@@ -154,16 +171,16 @@ impl BounceLight {
     /// `counts` and `instances` are the hero frame's own.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn encode(
-        &self, device: &wgpu::Device, enc: &mut wgpu::CommandEncoder, scene: &crate::rt_scene::RtScene,
+        &self, device: &wgpu::Device, enc: &mut wgpu::CommandEncoder, scene: (&wgpu::BindGroupLayout, &wgpu::BindGroup),
         cache_layout: &wgpu::BindGroupLayout, cache: &wgpu::BindGroup, counts: &wgpu::Buffer, instances: &wgpu::Buffer,
         people: u32,
     ) {
         self.collect();
-        if people == 0 || !on() {
+        if people == 0 || !running() {
             return;
         }
         let built = self.built.get_or_init(|| {
-            let (pipe, own) = Self::pipeline(device, scene.bind_group_layout(), cache_layout);
+            let (pipe, own) = Self::pipeline(device, scene.0, cache_layout);
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("hero-bounce-light"),
                 layout: &own,
@@ -178,7 +195,7 @@ impl BounceLight {
         {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("hero-bounce-light"), timestamp_writes: None });
             pass.set_pipeline(&built.pipe);
-            pass.set_bind_group(0, scene.bind_group(), &[]);
+            pass.set_bind_group(0, scene.1, &[]);
             pass.set_bind_group(1, cache, &[]);
             pass.set_bind_group(2, &built.group, &[]);
             pass.dispatch_workgroups((people * HEIGHTS as u32).div_ceil(16), 1, 1);

@@ -29,6 +29,7 @@ mod tests {
     /// Both forms of the hero shaders that take lamps parse and validate, and carry the asked one.
     #[test]
     fn hero_station_lamps_compile_in_and_out() {
+        let _toggles = crate::lab::test_toggles();
         let features = HeroPeopleFeatures::from_bits(u32::MAX);
         for on in [false, true] {
             crate::lab::set_toggles(Some([("hero_station_lamps".to_string(), u32::from(on).to_string())].into()));

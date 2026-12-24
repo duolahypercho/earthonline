@@ -496,6 +496,7 @@ fn indirect_command_draws_encoding_time() {
 /// the view and whether or not it has the emulated counts.
 #[test]
 fn the_toggle_is_the_next_frames_level() {
+    let _toggles = crate::lab::test_toggles();
     let set = |v: Option<&str>| crate::lab::set_toggles(v.map(|v| [("icb_draws".to_string(), v.to_string())].into()));
     for (toggle, colour, want) in [(Some("0"), true, 0), (Some("1"), true, 1), (Some("2"), false, 2), (None, false, 1), (None, true, 2)] {
         set(toggle);

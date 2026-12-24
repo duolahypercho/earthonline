@@ -45,6 +45,7 @@ fn triangles(status: &Value, key: &str) -> Vec<u64> {
 #[test]
 #[ignore = "builds the city shaders on a ray-query GPU; run it alone"]
 fn model_lods_full_at_zero_and_within_a_pixel_at_four_gpu() {
+    let _toggles = crate::lab::test_toggles();
     let Some(ctx) = crate::rt_scene::test_context() else { return };
     let _restore = Restore(on());
     // balls of goods' sizes at goods' distances, against the sky
