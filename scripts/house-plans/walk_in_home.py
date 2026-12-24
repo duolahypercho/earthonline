@@ -34,7 +34,8 @@ FRONT_LEAF = 0.96                 # the front door's leaf, both fronts
 GARAGE_DOOR = 2.70                # DOELGER_GARAGE_WIDTH_M
 BAY_DEPTH = 0.50                  # near the bay's panes at its shallowest and deepest
 BAY_SILL, BAY_HEAD = 0.55, 2.55   # 0.52 / 2.58 and half of the sash
-LEDGE_TOP = 0.552                 # eo-render level_bay_boards: the panes' sill (3.330 over the garage floor) and 2 mm
+# eo-render level_bay_boards: the panes' sill (0.52 and half of the sash, 60 mm canted, 52 mm barrel) and 2 mm
+LEDGE_TOP = {FAMILY: 0.552, FAMILY + '-tunnel': 0.548}
 BAY_STOOL = 0.046                 # add_doelger_bay_interior_jambs: how far its sill board stands into the room
 BLIND_TOP = 2.07                  # the bedroom window's head (the facade's rear windows: not found)
 # fit_doelger_stair: 14 treads and the landing; the tunnel adds its flat vestibule
@@ -667,7 +668,7 @@ def furnish(front):
     put('window_plant_tall', 'plant_leafy_tall', 1, 'living', FRONT_X0 + 0.39, 0.80, LAID_TOP, 25.0)
     put('window_plant', 'plant_broadleaf_small', 1, 'living', front.bay_x + 0.55, 0.78, LAID_TOP, 200.0)
     # its origin lies on the wall's inner face, everything behind it on the bay's board
-    put('ledge_things', 'things_window_ledge', 1, 'living', front.bay_x, EXT, LEDGE_TOP, 180.0)
+    put('ledge_things', 'things_window_ledge', 1, 'living', front.bay_x, EXT, LEDGE_TOP[front.id], 180.0)
     # one rod over the window, a curtain pushed to its left end and one left half drawn on the right
     rod = SIZES['curtain_rod_long']
     folds = max(SIZES[a][1] for a in ('curtain_faded_gathered', 'curtain_faded_drawn'))
