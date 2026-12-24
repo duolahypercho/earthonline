@@ -1138,6 +1138,7 @@ impl Flags {
                 s if eo_render::light_field::accepts_history(s) => {} // read by eo-render (light_field/history.rs)
                 s if eo_render::rt_scene::local::accepts(s) => {} // read by eo-render (rt_scene/local.rs)
                 s if eo_render::rt_scene::refit::accepts(s) => {} // read by eo-render (rt_scene/refit.rs)
+                s if eo_render::rt_scene::moved::accepts(s) => {} // read by eo-render (rt_scene/moved.rs)
                 s if eo_render::rt_scene::lamp_table::accepts(s) => {} // read by eo-render (rt_scene/lamp_table.rs)
                 s if eo_render::shadow_merge::SWITCHES.contains(&s) => {} // read by eo-render (shadow_merge.rs)
                 s if eo_render::ao_chain::SWITCHES.contains(&s) => {} // read by eo-render (ao_chain.rs)

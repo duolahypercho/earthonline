@@ -197,6 +197,9 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     status["merge_command_buffers"] = json!(eo_render::pipeline_threads::merge_command_buffers());
     // totals since the process began, by cache and cause, with the frames they cover
     status["cache_resets"] = eo_render::cache_log::status();
+    if let Some(scene) = renderer.view_rt_scene() {
+        status["moved_ray_structures"] = scene.moved_status();
+    }
     status
 }
 
@@ -264,6 +267,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--light-field-link-history".into(), "--no-light-field-link-history".into()));
     registered.insert(("--local-ray-structures".into(), "--no-local-ray-structures".into()));
     registered.insert(("--refit-ray-bodies".into(), "--no-refit-ray-bodies".into()));
+    registered.insert(("--refit-moved-ray-vertices".into(), "--no-refit-moved-ray-vertices".into()));
     registered.insert(("--order-ray-structures".into(), "--no-order-ray-structures".into()));
     registered.insert(("--rays-in-turn".into(), "--no-rays-in-turn".into()));
     registered.insert(("--parallel-ray-builds".into(), "--no-parallel-ray-builds".into()));

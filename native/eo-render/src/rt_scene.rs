@@ -48,6 +48,7 @@ pub(crate) mod wind;
 pub(crate) mod grove;
 pub mod local;
 pub mod refit;
+pub mod moved; // (`--refit-moved-ray-vertices`)
 pub mod lamp_table; // (`--indoor-lamp-table`)
 #[cfg(test)]
 pub(crate) mod exact_tests;
@@ -1125,6 +1126,8 @@ struct Built {
     table_len: u32,
     /// Where its own coordinates begin (local.rs).
     origin: Vec3,
+    /// Made with `ALLOW_UPDATE` (moved.rs).
+    updatable: bool,
 }
 
 struct Entry {
@@ -1147,6 +1150,21 @@ impl Entry {
     fn distance(&self, p: Vec3) -> f32 {
         (self.min - p).max(p - self.max).max(Vec3::ZERO).length()
     }
+}
+
+fn static_sizes(geoms: &[RtGeom]) -> Vec<wgpu::BlasTriangleGeometrySizeDescriptor> {
+    geoms
+        .iter()
+        .map(|g| wgpu::BlasTriangleGeometrySizeDescriptor {
+            vertex_format: wgpu::VertexFormat::Float32x3, vertex_count: g.vertex_count,
+            index_format: Some(wgpu::IndexFormat::Uint32), index_count: Some(g.index_count),
+            flags: if g.kind & UV0_CUTOUT != 0 {
+                wgpu::AccelerationStructureGeometryFlags::empty()
+            } else {
+                wgpu::AccelerationStructureGeometryFlags::OPAQUE
+            },
+        })
+        .collect()
 }
 
 /// What the pass did, for the bench JSON (`RtGi::stats`).
@@ -1367,6 +1385,8 @@ impl BuildBudget {
 }
 
 struct SceneState {
+    /// (moved.rs) which entry reads which vertices, and which of them moved.
+    moves: moved::Moves,
     history_owners: Option<Box<crate::rt_gi::lumen::history::Owners>>,
     entries: HashMap<RtKey, Entry>,
     spatial: SpatialGrid,
@@ -2355,6 +2375,7 @@ impl RtScene {
                 stats: RtSceneStats::default(),
                 water_params: init_water,
                 static_changes: features.surface_lighting.then(StaticChanges::default),
+                moves: Default::default(),
                 water_shore_ready: false,
                 interior_box_gpu: None,
                 interior_params: init_int,
@@ -3243,6 +3264,9 @@ impl RtScene {
     /// Writes to the same BLAS coalesce until its next build. A non-resident
     /// BLAS will pick up the latest positions when it is built.
     pub(crate) fn vertices_written(&self, first: u32, vertices: &[Vertex]) {
+        if moved::on() {
+            return self.vertices_moved(first, vertices);
+        }
         let Some(motion) = &self.authored_motion else { return };
         let mut changed = Vec::new();
         motion.lock().unwrap().edits(first, vertices, |key| changed.push(key));
@@ -3271,6 +3295,39 @@ impl RtScene {
             }
             b.moved = true;
         }
+    }
+
+    /// (`--refit-moved-ray-vertices`, moved.rs) every structure that holds a
+    /// changed position is marked for a refit, not for a build of its own.
+    fn vertices_moved(&self, first: u32, vertices: &[Vertex]) {
+        let mut guard = self.state.lock().unwrap();
+        let st = &mut *guard;
+        let entries = &st.entries;
+        let marked = st.moves.write(first, vertices, |k| entries.get(&k).map(|e| &e.geoms[..]));
+        for (key, min, max) in marked {
+            let built = st.entries.get(&key).and_then(|e| e.built.as_ref());
+            if let Some(owners) = &mut st.history_owners {
+                if let Some(b) = built {
+                    owners.release(key, b.table_at, b.table_len);
+                }
+                owners.forget(key);
+            }
+            // The authored chunks lose their card as they always did. Another
+            // entry (a kit tile) keeps it: its cards are captured every frame,
+            // and dropping them would unlight the whole tile for one door.
+            if matches!(key, RtKey::StaticModel(_) | RtKey::AuthoredDetail(_))
+                && let Some(cache) = &self.surface_cache
+            {
+                cache.register(&self.queue, key, None);
+            }
+            if built.is_some() && let Some(changes) = &mut st.static_changes {
+                changes.record(&st.instances, key, min, max);
+            }
+        }
+    }
+
+    pub fn moved_status(&self) -> serde_json::Value {
+        self.state.lock().unwrap().moves.status()
     }
 
     /// Register a BLAS source (replacing one of the same key).
@@ -3339,6 +3396,10 @@ impl RtScene {
         if let Some(old) = st.entries.insert(key, Entry { geoms, min, max, triangles, built: None }) {
             Self::retire(&mut st, key, old);
         }
+        if moved::indexed() {
+            let st = &mut *st;
+            st.moves.added(key, &st.entries[&key].geoms);
+        }
         if let Some(index) = owner_index {
             let state = &mut *st;
             if let Some(owners) = &mut state.history_owners {
@@ -3365,6 +3426,7 @@ impl RtScene {
     }
 
     fn retire(st: &mut SceneState, key: RtKey, old: Entry) {
+        st.moves.removed(key, &old.geoms);
         st.spatial.remove(key, old.min, old.max);
         st.built_set.remove(&key);
         if let Some(owners) = &mut st.history_owners {
@@ -3663,7 +3725,7 @@ impl RtScene {
         // A published regional TLAS is complete and static. A camera move
         // may reselect cards, and a history reset still needs a full sync.
         let cache_reentered = self.surface_cache.as_ref().is_some_and(|c| c.awaiting_sync());
-        if self.regional && st.tlas_live && !cache_reentered
+        if self.regional && st.tlas_live && !cache_reentered && !st.moves.pending()
             && st.instances.len() == st.entries.len() && st.built_set.len() == st.entries.len()
         {
             if let Some(cache) = &self.surface_cache {
@@ -3806,19 +3868,7 @@ impl RtScene {
             if (local::on() && new_blas.len() == local::STATIC_BUILDS) || !builds.take(e.triangles) {
                 break;
             }
-            let sizes: Vec<wgpu::BlasTriangleGeometrySizeDescriptor> = e
-                .geoms
-                .iter()
-                .map(|g| wgpu::BlasTriangleGeometrySizeDescriptor {
-                    vertex_format: wgpu::VertexFormat::Float32x3, vertex_count: g.vertex_count,
-                    index_format: Some(wgpu::IndexFormat::Uint32), index_count: Some(g.index_count),
-                    flags: if g.kind & UV0_CUTOUT != 0 {
-                        wgpu::AccelerationStructureGeometryFlags::empty()
-                    } else {
-                        wgpu::AccelerationStructureGeometryFlags::OPAQUE
-                    },
-                })
-                .collect();
+            let sizes = static_sizes(&e.geoms);
             // Positions can change without changing the topology, BLAS
             // capacity, hit table or primitive IDs. Keep those allocations.
             let blas = if let Some(b) = &e.built {
@@ -3866,6 +3916,34 @@ impl RtScene {
                 st.stats.blas_dropped += 1;
             }
         }
+        // (moved.rs) the structures whose vertices moved, after the drops above.
+        let mut moved_blas: Vec<(RtKey, wgpu::Blas, Vec<wgpu::BlasTriangleGeometrySizeDescriptor>)> = vec![];
+        if moved::on() {
+            let entries = &st.entries;
+            let steps = st.moves.plan(st.frame_seq, refit::ordered(), |k| {
+                let e = entries.get(&k)?;
+                let b = e.built.as_ref().filter(|b| !b.moved)?;
+                Some(moved::Resident { distance: e.distance(eye), triangles: e.triangles, updatable: b.updatable })
+            });
+            for (k, step) in steps {
+                let Some(e) = st.entries.get_mut(&k) else { continue };
+                let sizes = static_sizes(&e.geoms);
+                let Some(b) = &mut e.built else { continue };
+                if step == moved::Step::Build && !b.updatable {
+                    b.blas = self.device.create_blas(
+                        &wgpu::CreateBlasDescriptor { label: Some("rt-blas-moved"), flags: local::flags(wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE | wgpu::AccelerationStructureFlags::ALLOW_UPDATE), update_mode: wgpu::AccelerationStructureUpdateMode::Build },
+                        wgpu::BlasGeometrySizeDescriptors::Triangles { descriptors: sizes.clone() },
+                    );
+                    b.updatable = true;
+                }
+                refit::refit_next(&b.blas, step == moved::Step::Refit);
+                moved_blas.push((k, b.blas.clone(), sizes));
+            }
+            // the guard that traces only moving bodies has to look at every ray once
+            if !moved_blas.is_empty() {
+                self.mark_statics_changed();
+            }
+        }
         // (`--rt-scene-match`) the posed bodies' slots: built again or refitted every frame
         // they hold one, which also rebuilds the TLAS below (a BLAS never newer than it).
         let skin = self.skin.get().filter(|_| !st.skin_active.is_empty());
@@ -3877,7 +3955,10 @@ impl RtScene {
             .iter()
             .zip(&tables)
             .filter(|(_, t)| t.is_some())
-            .map(|((k, blas, sizes), _)| (blas, sizes, &st.entries[k], local.add(local::static_origin(st.entries[k].center()))))
+            .map(|(new, _)| new)
+            // (moved.rs) not new instances: they are built here but keep their identity
+            .chain(&moved_blas)
+            .map(|(k, blas, sizes)| (blas, sizes, &st.entries[k], local.add(local::static_origin(st.entries[k].center()))))
             .map(|(blas, sizes, e, (transform_buffer, transform_buffer_offset))| wgpu::BlasBuildEntry {
                 blas,
                 geometry: wgpu::BlasGeometries::TriangleGeometries(
@@ -4306,7 +4387,8 @@ impl RtScene {
                         changes.record(&inst, k, e.min, e.max);
                     }
                     let origin = local::static_origin(e.center());
-                    e.built = Some(Built { blas, moved: false, table_at: at, table_len: n, origin });
+                    e.built = Some(Built { blas, moved: false, table_at: at, table_len: n, origin, updatable: false });
+                    st.moves.built(k);
                     st.built_set.insert(k);
                 }
             }
