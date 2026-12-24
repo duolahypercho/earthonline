@@ -2037,8 +2037,13 @@ fn run_job(io: &mut Io, lab: &mut Lab, job: &Job, out: &Path, isolated: bool) ->
     #[cfg(feature = "engine")]
     for (tag, side) in [("base", &job.base), ("new", &job.new)] {
         if let (Some(c), Some(s)) = (side.code.as_deref(), &mut lab.swaps) {
-            let [called, built, not] = s.take_called(c);
-            code.insert(tag.to_string(), json!({ "called": called, "built_pipelines": built, "not_called": not }));
+            // (both sides from one folder: its marks hold both sides' calls and are taken once)
+            let taken = (tag == "new" && job.base.code == job.new.code).then(|| code.get("base").cloned()).flatten();
+            let taken = taken.unwrap_or_else(|| {
+                let [called, built, not] = s.take_called(c);
+                json!({ "called": called, "built_pipelines": built, "not_called": not })
+            });
+            code.insert(tag.to_string(), taken);
         }
     }
     #[cfg(eo_resident_host)]
