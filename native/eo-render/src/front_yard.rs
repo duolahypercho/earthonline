@@ -24,7 +24,8 @@
 //! `--plain-front-paths` (with `--frontage-paths`, off by default) lays a house's path as San
 //! Francisco's are: poured concrete level with the ground beside it, from the wall to one
 //! straight edge at the walk. No wall stone or block underfoot, no kerbs beside it; brick
-//! paths stay brick.
+//! paths stay brick. The driveway is the same concrete: without the switch both wear
+//! `deck-concrete`, which is a parking garage's floor (dark, with its stalls' oil and tyres).
 //!
 //! Only on private ground (never inside the street's right of way or inside a
 //! neighboring building). Default `medium` keeps `--frontage-paths` OFF (`0.000 ms`,
@@ -87,10 +88,11 @@ fn plain_paths_asked(args: &[String]) -> bool {
     args.iter().rev().find(|a| PLAIN_SWITCHES.contains(&a.as_str())).is_some_and(|a| a == PLAIN_SWITCHES[0])
 }
 
-/// Apply `--[no-]frontage-paths` and `--[no-]plain-front-paths` from command-line arguments
+/// Apply `--[no-]frontage-paths`, `--[no-]plain-front-paths` and `--[no-]fit-front-to-slope` from command-line arguments
 /// (each `false` when omitted).
 pub fn set_frontage_paths_from_args(args: &[String]) {
     set_plain_paths(plain_paths_asked(args));
+    crate::front_fit::set_from_args(args);
     set_frontage_paths(frontage_paths_last_given(args).unwrap_or(false));
 }
 
@@ -163,6 +165,8 @@ pub enum Finish {
     VestibuleTile,
     StoneKerb,
     GardenSoil,
+    /// (`--plain-front-paths`) a house's driveway and path: outdoor concrete in the walk's own tone
+    Poured,
 }
 
 impl Finish {
@@ -176,7 +180,7 @@ impl Finish {
             Finish::FlagstonePath => "limestone-ashlar",
             Finish::PaverPath => "painted-block",
             Finish::VestibuleTile => "terracotta",
-            Finish::StoneKerb => "cast-stone",
+            Finish::StoneKerb | Finish::Poured => "cast-stone",
             Finish::GardenSoil => "asphalt-roof",
         }
     }
@@ -197,6 +201,9 @@ impl Finish {
             Finish::VestibuleTile => 0xd4c6b6,
             Finish::StoneKerb => 0xd2cfc8,
             Finish::GardenSoil => 0x483b2f,
+            // the walk's albedo and hue (look.rs `CONCRETE_AGED_ALBEDO`) over the finish's own #c9bfae:
+            // in photographs of Sunset fronts driveway and walk are one tone (within a tenth in sun)
+            Finish::Poured => 0xbdc8dd,
         }
     }
 }
@@ -223,6 +230,8 @@ pub struct YardDressing {
     pub side_passages: usize,
     /// recessed commercial storefront entry vestibules dressed (`--frontage-paths`)
     pub vestibules: usize,
+    /// (`--fit-front-to-slope`) the most a driveway stands over the paving at its door (m)
+    pub apron_rise_m: f64,
     /// the front's length given a bed, and a lawn (m)
     pub bed_m: f64,
     pub lawn_m: f64,
@@ -230,10 +239,10 @@ pub struct YardDressing {
     pub yard_m: f64,
 }
 
-/// (`--plain-front-paths`) A house's path without the wall materials.
+/// (`--plain-front-paths`) A house's path or driveway without the wall materials and the garage floor.
 fn plain_finish(f: Finish) -> Finish {
     match f {
-        Finish::FlagstonePath | Finish::PaverPath => Finish::ConcretePath,
+        Finish::FlagstonePath | Finish::PaverPath | Finish::ConcretePath | Finish::RichDriveway => Finish::Poured,
         f => f,
     }
 }
@@ -406,13 +415,15 @@ pub fn plan(planned: &Planned, sw: &StreetWorld, b: u32) -> Option<YardDressing>
     let path_fin = if rich { path_finish_for(planned.classified.archetype, b, false) } else { Finish::Path };
     let path_fin = if plain { plain_finish(path_fin) } else { path_fin };
     let drive_fin = if rich { Finish::RichDriveway } else { Finish::Driveway };
-    let mut hard: Vec<(f64, f64, Finish)> = vec![];
+    let drive_fin = if plain { plain_finish(drive_fin) } else { drive_fin };
+    // (from, to, finish, and a driveway's garage door)
+    let mut hard: Vec<(f64, f64, Finish, Option<(f64, f64)>)> = vec![];
     if let Some(rec) = plan.edges.iter().find(|r| r.index == fi) {
         for op in rec.openings.iter().filter(|op| op.storey == 0) {
             match op.type_.as_str() {
                 "roller" if is_res => {
                     d.garages += 1;
-                    hard.push(((op.s0 - wing).max(0.0), (op.s1 + wing).min(len), drive_fin));
+                    hard.push(((op.s0 - wing).max(0.0), (op.s1 + wing).min(len), drive_fin, Some((op.s0, op.s1))));
                 }
                 "entrance" => {
                     d.entries += 1;
@@ -422,7 +433,7 @@ pub fn plan(planned: &Planned, sw: &StreetWorld, b: u32) -> Option<YardDressing>
                     } else {
                         path_fin
                     };
-                    hard.push(((op.s0 - pad).max(0.0), (op.s1 + pad).min(len), fin));
+                    hard.push(((op.s0 - pad).max(0.0), (op.s1 + pad).min(len), fin, None));
                 }
                 _ => {}
             }
@@ -432,7 +443,7 @@ pub fn plan(planned: &Planned, sw: &StreetWorld, b: u32) -> Option<YardDressing>
     // a driveway wins over a path where they meet
     for k in 1..hard.len() {
         if hard[k].0 < hard[k - 1].1 {
-            if matches!(hard[k - 1].2, Finish::Driveway | Finish::RichDriveway) {
+            if hard[k - 1].3.is_some() {
                 hard[k].0 = hard[k - 1].1;
             } else {
                 hard[k - 1].1 = hard[k].0;
@@ -476,10 +487,24 @@ pub fn plan(planned: &Planned, sw: &StreetWorld, b: u32) -> Option<YardDressing>
         drawn
     };
 
-    for &(s0, s1, f) in &hard {
-        let m = piece(&mut quads, s0, s1, 0.0, 0.0, PAVE_LIFT_M, f);
+    // How far out the yard runs at any station, between the two it lies between.
+    let depth_at = |s: f64| -> Option<f64> {
+        let k = ((s / len * stations as f64) as usize).min(stations - 1);
+        let (da, db) = (depth[k]?, depth[k + 1]?);
+        Some(da + (db - da) * ((s - ds[k]) / (ds[k + 1] - ds[k])).clamp(0.0, 1.0))
+    };
+    for &(s0, s1, f, door) in &hard {
+        // (`--fit-front-to-slope`) a driveway level at its door and warped down to the walk
+        let fitted = door.filter(|_| crate::front_fit::on()).and_then(|door| {
+            let leaf_w = crate::front_fit::leaf_face(planned, fi, door.0, door.1);
+            crate::front_fit::apron(&mut quads, &at, &paving, &depth_at, &crate::front_fit::Drive { span: (s0, s1), door, leaf_w, floor }, f)
+        });
+        if let Some((_, most)) = fitted {
+            d.apron_rise_m = d.apron_rise_m.max(most);
+        }
+        let m = if fitted.is_some() { s1 - s0 } else { piece(&mut quads, s0, s1, 0.0, 0.0, PAVE_LIFT_M, f) };
         if m > MIN_PIECE_M {
-            if matches!(f, Finish::Driveway | Finish::RichDriveway) {
+            if door.is_some() {
                 d.driveways += 1;
             } else if f == Finish::VestibuleTile {
                 d.vestibules += 1;
@@ -489,7 +514,7 @@ pub fn plan(planned: &Planned, sw: &StreetWorld, b: u32) -> Option<YardDressing>
             }
             // (`--frontage-paths`) Frame every entry path & storefront vestibule with grounded low beveled
             // stone border curbs on both flanks plus a threshold landing pad right at the door/stoop foot.
-            if rich && !plain && !matches!(f, Finish::Driveway | Finish::RichDriveway) {
+            if rich && !plain && door.is_none() {
                 let w_start = taken(s0, s1) + 0.02;
                 for k in 0..stations {
                     let (sa, sb) = (ds[k].max(s0), ds[k + 1].min(s1));
@@ -533,7 +558,7 @@ pub fn plan(planned: &Planned, sw: &StreetWorld, b: u32) -> Option<YardDressing>
     if is_res {
         let mut soft: Vec<(f64, f64)> = vec![];
         let mut s = 0.0;
-        for &(a, b_s, _) in &hard {
+        for &(a, b_s, ..) in &hard {
             if a - s > MIN_PIECE_M {
                 soft.push((s, a));
             }
@@ -830,10 +855,21 @@ mod tests {
             for b in 0..64 {
                 let was = path_finish_for(archetype, b, false);
                 let now = plain_finish(was);
-                assert!(matches!(now, Finish::ConcretePath | Finish::BrickPath | Finish::BrickBuffPath), "{archetype} {was:?} {now:?}");
-                assert!(was == now || matches!(was, Finish::FlagstonePath | Finish::PaverPath));
+                assert!(matches!(now, Finish::Poured | Finish::BrickPath | Finish::BrickBuffPath), "{archetype} {was:?} {now:?}");
+                assert_eq!(was == now, matches!(was, Finish::BrickPath | Finish::BrickBuffPath));
             }
         }
+    }
+
+    /// The poured concrete's albedo is the walk's, and it is not the finish a garage's floor is known by.
+    #[test]
+    fn poured_concrete_has_the_walks_albedo() {
+        let lin = |rgb: u32| [16, 8, 0].map(|k| eo_look::math::srgb_to_linear(f64::from((rgb >> k) & 255) / 255.0));
+        let own = eo_assets::kit::hex_to_linear("#c9bfae").unwrap();
+        let t = lin(Finish::Poured.tint());
+        let luma = 0.2126 * own[0] * t[0] + 0.7152 * own[1] * t[1] + 0.0722 * own[2] * t[2];
+        assert!((luma - crate::look::CONCRETE_AGED_ALBEDO).abs() < 0.01, "{luma}");
+        assert_ne!(Finish::Poured.material(), Finish::RichDriveway.material());
     }
 
     #[test]
@@ -853,6 +889,7 @@ mod tests {
             Finish::VestibuleTile,
             Finish::StoneKerb,
             Finish::GardenSoil,
+            Finish::Poured,
         ] {
             assert!(crate::cc0::kit_class(f.material()).is_some(), "{f:?} -> {} must map to a 4K CC0 class", f.material());
         }

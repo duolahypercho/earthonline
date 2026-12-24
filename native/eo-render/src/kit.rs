@@ -1511,6 +1511,11 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
         let base_y = if planned.plan.base_y.is_nan() { base_y } else { planned.plan.base_y };
         // (`--enterable-houses`) a house that takes a `fixed` plan has that plan's back windows
         let planned = if enterable_houses() && set.streets.is_some() { crate::enterable_plans::with_back_windows(kc, b, base_y, planned) } else { planned };
+        // (`--fit-front-to-slope`) the steps its stairs need down to a walk that slopes away
+        let planned = match &set.streets {
+            Some(sw) => crate::front_fit::with_foot_steps(planned, sw, b, base_y),
+            None => planned,
+        };
         st.buildings += 1;
         // (`--front-yards`) the front yard's driveways, paths, beds and lawn (none without it)
         let yard = set.streets.as_ref().and_then(|sw| crate::front_yard::plan(&planned, sw, b));
@@ -2314,8 +2319,11 @@ pub fn tile_cache_key(inputs_key: &str) -> String {
     if crate::front_yard::frontage_paths() {
         tag.push_str(":frontage-paths-v3"); // (`--frontage-paths`) 4K entry paths, vestibules & between-building passages
         if crate::front_yard::plain_paths() {
-            tag.push_str(":plain-front-paths-v1"); // (`--plain-front-paths`) the houses' paths in poured concrete
+            tag.push_str(":plain-front-paths-v2"); // (`--plain-front-paths`) the houses' paths and driveways in poured concrete
         }
+    }
+    if crate::front_fit::on() {
+        tag.push_str(":fit-front-to-slope-v1"); // (`--fit-front-to-slope`) foot steps and warped driveways
     }
     if let Some(fittings) = crate::fittings::set() {
         tag.push_str(&fittings.cache_tag); // (`--front-fittings`) near packs without the replaced boxes
