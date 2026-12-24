@@ -3302,6 +3302,10 @@ impl RtScene {
     fn vertices_moved(&self, first: u32, vertices: &[Vertex]) {
         let mut guard = self.state.lock().unwrap();
         let st = &mut *guard;
+        // the authored path's record of the poses stays true for when the switch goes off
+        if let Some(motion) = &self.authored_motion {
+            motion.lock().unwrap().edits(first, vertices, |_| {});
+        }
         let entries = &st.entries;
         let marked = st.moves.write(first, vertices, |k| entries.get(&k).map(|e| &e.geoms[..]));
         for (key, min, max) in marked {
@@ -3725,7 +3729,7 @@ impl RtScene {
         // A published regional TLAS is complete and static. A camera move
         // may reselect cards, and a history reset still needs a full sync.
         let cache_reentered = self.surface_cache.as_ref().is_some_and(|c| c.awaiting_sync());
-        if self.regional && st.tlas_live && !cache_reentered && !st.moves.pending()
+        if self.regional && st.tlas_live && !cache_reentered && !st.moves.owes(moved::on())
             && st.instances.len() == st.entries.len() && st.built_set.len() == st.entries.len()
         {
             if let Some(cache) = &self.surface_cache {
@@ -3918,18 +3922,21 @@ impl RtScene {
         }
         // (moved.rs) the structures whose vertices moved, after the drops above.
         let mut moved_blas: Vec<(RtKey, wgpu::Blas, Vec<wgpu::BlasTriangleGeometrySizeDescriptor>)> = vec![];
-        if moved::on() {
+        let on = moved::on();
+        if on || st.moves.owes(on) {
             let entries = &st.entries;
-            let steps = st.moves.plan(st.frame_seq, refit::ordered(), |k| {
-                let e = entries.get(&k)?;
+            let ordered = refit::ordered();
+            let resident = |k| {
+                let e: &Entry = entries.get(&k)?;
                 let b = e.built.as_ref().filter(|b| !b.moved)?;
                 Some(moved::Resident { distance: e.distance(eye), triangles: e.triangles, updatable: b.updatable })
-            });
+            };
+            let steps = if on { st.moves.plan(st.frame_seq, ordered, resident) } else { st.moves.release(resident) };
             for (k, step) in steps {
                 let Some(e) = st.entries.get_mut(&k) else { continue };
                 let sizes = static_sizes(&e.geoms);
                 let Some(b) = &mut e.built else { continue };
-                if step == moved::Step::Build && !b.updatable {
+                if moved::new_structure(step, b.updatable, ordered) {
                     b.blas = self.device.create_blas(
                         &wgpu::CreateBlasDescriptor { label: Some("rt-blas-moved"), flags: local::flags(wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE | wgpu::AccelerationStructureFlags::ALLOW_UPDATE), update_mode: wgpu::AccelerationStructureUpdateMode::Build },
                         wgpu::BlasGeometrySizeDescriptors::Triangles { descriptors: sizes.clone() },
