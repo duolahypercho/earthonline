@@ -204,7 +204,8 @@ pub fn leaf_face(planned: &Planned, fi: usize, s0: f64, s1: f64) -> f64 {
 
 /// The driveway's surface as quads: level along the door, falling to the walk at `depth(s)` and to
 /// the paving at the ends of its wings. Returns the level of the line at the door and the most it
-/// stands over the paving there; None where the paving or the yard's depth is not known.
+/// stands over the paving there; None where the paving or the yard's depth is not known, or no level
+/// line at the door can be reached within the steepest slope.
 pub fn apron(quads: &mut Vec<Quad>, at: &dyn Fn(f64, f64) -> [f64; 2], paving: &dyn Fn(f64, f64) -> Option<f64>, depth: &dyn Fn(f64) -> Option<f64>, d: &Drive, finish: Finish) -> Option<(f64, f64)> {
     let (s0, s1) = d.span;
     let (a, b) = ((d.door.0 - CASING_M).max(s0), (d.door.1 + CASING_M).min(s1));
@@ -220,7 +221,11 @@ pub fn apron(quads: &mut Vec<Quad>, at: &dyn Fn(f64, f64) -> [f64; 2], paving: &
     let foot: Vec<(f64, f64)> = cols.iter().map(|&s| Some((paving(s, 0.02)?, depth(s)?))).collect::<Option<_>>()?;
     let at_door = || cols.iter().zip(&foot).filter(|(s, _)| **s >= a - 1e-6 && **s <= b + 1e-6).map(|(_, f)| *f);
     let steepest = at_door().map(|(y, run)| y + APRON_MAX_SLOPE * run).fold(f64::MAX, f64::min);
-    let sill = at_door().map(|f| f.0).fold(d.floor, f64::max).min(steepest);
+    let highest = at_door().map(|f| f.0).fold(f64::MIN, f64::max);
+    if highest > steepest {
+        return None; // too steep across the door for a level line in so short a yard: the paving as it lies
+    }
+    let sill = highest.max(d.floor).min(steepest);
     let rise: Vec<f64> = cols
         .iter()
         .zip(&foot)
@@ -323,10 +328,13 @@ mod tests {
     #[test]
     fn an_apron_is_no_steeper_than_its_limit() {
         let at = |s: f64, w: f64| [s, w];
-        let paving = |s: f64, _: f64| Some(0.2 * s);
-        let d = Drive { span: (0.0, 3.0), door: (0.3, 2.7), leaf_w: 0.0, floor: 0.0 };
+        let d = Drive { span: (0.0, 3.0), door: (0.3, 2.7), leaf_w: -0.1, floor: 0.0 };
+        // a yard 0.8 m deep: a walk that climbs 7 % along the door is met, one of 20 % is not
         let mut quads = vec![];
-        let (_, most) = apron(&mut quads, &at, &paving, &|_| Some(0.8), &d, Finish::RichDriveway).unwrap();
+        let (sill, most) = apron(&mut quads, &at, &|s, _| Some(0.07 * s), &|_| Some(0.8), &d, Finish::RichDriveway).unwrap();
         assert!(most <= APRON_MAX_SLOPE * 0.8 + 1e-9, "{most}");
+        assert!(sill >= 0.07 * 2.8 - 1e-9, "{sill}: under no paving along the door");
+        quads.clear();
+        assert!(apron(&mut quads, &at, &|s, _| Some(0.2 * s), &|_| Some(0.8), &d, Finish::RichDriveway).is_none() && quads.is_empty());
     }
 }
