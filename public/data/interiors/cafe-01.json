@@ -1,6 +1,7 @@
 {
   "id": "cafe-01",
   "note": "One bay cafe behind a shopfront, metres: x right of the middle of the glass, z into the room, both as seen from the street. Headings in degrees, 0 into the room, 90 to the right. Sizes are those of scripts/assets/build-furnished-rooms.py, which builds the room from this file. busy: the share of the seats taken by the hour, a choice, not a measurement.",
+  "trade": { "recorded_as": ["cafe"], "sign": "CAFE" },
   "size": [5.3, 3.9, 6.7],
   "door": [0.4, 0.0],
   "till": [1.2, 4.1],

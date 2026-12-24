@@ -685,6 +685,14 @@ pub(crate) fn cut_exit_parts(plan: &mut eo_kit::elevation::Plan, exits: &[ExitWa
     }
 }
 
+/// Whether the `fixed` plan `hp` fits behind `door`, on the building's own floor and outline.
+pub(crate) fn fits_behind(hp: &HousePlan, planned: &eo_kit::pipeline::Planned, door: &FrontDoor) -> bool {
+    let floor = if planned.plan.base_y.is_finite() { planned.plan.base_y } else { 0.0 };
+    let outline = planned.frame.source_polygon.as_ref().unwrap_or(&planned.frame.polygon);
+    let ring: Vec<[f64; 2]> = outline.iter().map(|p| [p.x, p.z]).collect();
+    fixed_fit(hp, planned, door, floor, &ring).is_ok()
+}
+
 /// Where a `fixed` plan goes, or every rule the preferred attempt fails. The plan's
 /// entry is its entry level's doorway from "outside".
 fn fixed_fit(hp: &HousePlan, planned: &eo_kit::pipeline::Planned, door: &FrontDoor, floor: f64, ring: &[[f64; 2]]) -> Result<FixedFit, Vec<Miss>> {
@@ -1333,7 +1341,7 @@ fn fit(planned: &eo_kit::pipeline::Planned, door: &FrontDoor, floor: f64, ring: 
     // each plan only at the street door it asks for
     let this_door = |d: Option<FrontDoor>| d.map(|d| d.aperture == door.aperture && d.edge == door.edge);
     let at_front = this_door(eo_kit::doors::front_door(&planned.plan)).unwrap_or(true);
-    let at_shop = this_door(crate::shopfront_door::shopfront_door(&planned.plan)).unwrap_or(false);
+    let at_shop = this_door(crate::shopfront_door::walk_in_door(planned).or_else(|| crate::shopfront_door::shopfront_door(&planned.plan))).unwrap_or(false);
     let way = |p: &HousePlan| match p.entry_door() {
         EntryDoor::Front => at_front,
         EntryDoor::Shop => at_shop,

@@ -1517,6 +1517,8 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
             && set.groups.get((g - set.group_base) as usize).is_some_and(|gr| gr.kind == GROUP_KIND_CLAIMED);
         let hybrid = crate::hybrid_rooms::enabled() && !is_claimed;
         let mut planned = planned;
+        // (`--walk-in-shops`) the sign over a walk-in shop's door says what is inside
+        crate::shopfront_door::letter_sign(&mut planned);
         // (`--enterable-houses`) the front door the near pack draws apart
         let mut door = if enterable_houses() && set.streets.is_some() { crate::shopfront_door::street_door(&planned) } else { None };
         let entry_gate = if enterable_houses() && set.streets.is_some() { eo_kit::doors::entry_gate(&planned.plan) } else { None };
@@ -2168,6 +2170,10 @@ pub fn inputs_key_with(repo_root: &Path, palette: &[String], streets: bool, stre
             if !crate::enterable_plans::fixed_plans().is_empty() {
                 h.update(b"house-lined-glass-v1");
                 h.update(b"fixed-plan-own-lamps-v2");
+            }
+            // a walk-in shop's own door and sign, by its trade (bump with `shopfront_door`'s rule)
+            for t in crate::enterable_plans::fixed_plans().iter().filter_map(|p| crate::shopfront_door::trade(&p.id)) {
+                h.update(format!("walk-in-trade-v1 {t:?}").as_bytes());
             }
             if crate::enterable::house_interior_detail() {
                 h.update(b"house-interior-detail-v10");
