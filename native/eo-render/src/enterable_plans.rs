@@ -816,6 +816,12 @@ const SHELL_MIN_M: f64 = 0.02;
 /// edge stays behind the bay's face (m).
 const BAY_SOFFIT_M: f64 = 0.004;
 const BAY_SOFFIT_IN_M: f64 = 0.012;
+/// How far over a bay's inside board a piece of the front may end and still be what was left of
+/// the window the bay stands in for: the wall under it and its rain sill (m).
+const LEDGE_M: f64 = 0.12;
+/// The most the board goes up to the sill of the panes, and how far it laps over that (m).
+const BOARD_UP_M: f64 = 0.06;
+const BOARD_LAP_M: f64 = 0.002;
 /// The slot of the kit's plaster for the inside of a bay.
 const ROOM_PLASTER: &str = "interiorPlaster";
 
@@ -826,10 +832,11 @@ const ROOM_PLASTER: &str = "interiorPlaster";
 /// shell, the wall's back gives way. Its front stays one piece where it was, so the street sees
 /// the same face (a wall left under 0.22 m thick loses its 2 cm edge bevel, mesh.rs `emit_box`).
 /// A bay's head that hangs over a room gets the room's plaster under it, not the street's paint.
+/// Under a bay's window the front keeps no ledge of its own (`level_bay_boards`).
 /// Returns how many parts gave way; a building without a `fixed` plan is untouched.
 pub(crate) fn clear_rooms(plan: &mut eo_kit::elevation::Plan, inner: &Interior) -> usize {
     let Some(pose) = &inner.plan_pose else { return 0 };
-    let mut cleared = 0;
+    let mut cleared = level_bay_boards(plan, inner, &pose.basis);
     let soffits: Vec<_> = plan.parts.iter().filter(|_| plan.materials.contains_key(ROOM_PLASTER)).filter_map(|p| bay_soffit(p, inner)).collect();
     if !plan.parts.iter().any(|p| p.kind == "bay-soffit") {
         plan.parts.extend(soffits);
@@ -875,6 +882,86 @@ pub(crate) fn clear_rooms(plan: &mut eo_kit::elevation::Plan, inner: &Interior) 
                 (piece.id, piece.s0, piece.s1, piece.w0, piece.w1, piece.y0, piece.y1) = (format!("{}:back:{i}", part.id), s0, s1, w0, w1, y0, y1);
                 // on no edge, or the street's stains and sill marks would count it as one more wall
                 (piece.kind, piece.edge) = ("wall-back".into(), None);
+                plan.parts.push(piece);
+            }
+        }
+    }
+    cleared
+}
+
+/// A bay stands in for the window its front had, and that window's wall and rain sill stayed: they
+/// ended 6 cm over the bay's painted board, a ledge of street stucco and stone in the room. Under
+/// a board that reaches into a room they end at its underside, and the board goes up to the sill of
+/// its panes, where the lining of the window's hole lies (its apron follows). All of it is behind
+/// the bay, so the street sees none of it. Returns how many parts gave way.
+fn level_bay_boards(plan: &mut eo_kit::elevation::Plan, inner: &Interior, pose: &eo_kit::frame::Basis) -> usize {
+    use eo_kit::elevation::Shape;
+    let on = |bs: &eo_kit::frame::Basis, (x, z): (f64, f64)| {
+        let (dx, dz) = (x - bs.origin[0], z - bs.origin[1]);
+        [dx * bs.u[0] + dz * bs.u[1], dx * bs.n[0] + dz * bs.n[1]]
+    };
+    let boards: Vec<Part> = plan
+        .parts
+        .iter()
+        .filter(|p| p.kind == "bay-sill" && p.is_box())
+        .filter(|p| {
+            let [s, w] = on(pose, p.basis.at((p.s0 + p.s1) / 2.0, p.w0 + 1e-3));
+            inner.rooms.iter().any(|r| s > r.rect[0] && s < r.rect[1] && w > r.rect[2] && w < r.rect[3] && p.y0 > r.floor_y && p.y1 < r.ceiling_y)
+        })
+        .cloned()
+        .collect();
+    let mut cleared = 0;
+    for board in &boards {
+        let same = |p: &Part| (0..2).all(|i| (p.basis.origin[i] - board.basis.origin[i]).abs() < 1e-6 && (p.basis.u[i] - board.basis.u[i]).abs() < 1e-9);
+        let sill = plan
+            .parts
+            .iter()
+            .filter(|p| p.kind == "glass" && p.is_box() && p.y0 > board.y1 - 0.02 && p.y0 <= board.y1 + BOARD_UP_M)
+            .filter(|p| {
+                let [s, w] = on(&board.basis, p.basis.at((p.s0 + p.s1) / 2.0, p.w0));
+                s > board.s0 && s < board.s1 && w > board.w0 && w < MAX_REVEAL_M
+            })
+            .map(|p| p.y0)
+            .fold(f64::INFINITY, f64::min);
+        let up = if sill.is_finite() { (sill + BOARD_LAP_M - board.y1).max(0.0) } else { 0.0 };
+        let under = board.y0 + up;
+        for mut part in std::mem::take(&mut plan.parts) {
+            if part.id == board.id {
+                (part.y0, part.y1) = (part.y0 + up, part.y1 + up);
+                plan.parts.push(part);
+                continue;
+            }
+            let across = part.s0 < board.s1 && part.s1 > board.s0 && part.w0 < board.w1 && part.w1 > board.w0;
+            if !across || !same(&part) {
+                plan.parts.push(part);
+                continue;
+            }
+            // the apron nailed under the board
+            if part.kind == "trim" && part.is_box() && (part.y1 - board.y0).abs() < 1e-6 && part.s0 >= board.s0 && part.s1 <= board.s1 {
+                part.y1 = under;
+                plan.parts.push(part);
+                continue;
+            }
+            let ledge = part.y1 > board.y1 + 1e-6 && part.y1 <= board.y1 + LEDGE_M && part.w1 <= LEDGE_M && part.slot != "glass";
+            let pieces: Vec<[f64; 4]> = match part.shape {
+                Shape::Box if ledge => minus3([part.s0, part.s1, part.w0, part.w1, part.y0, part.y1], [board.s0, board.s1, f64::NEG_INFINITY, f64::INFINITY, under, f64::INFINITY])
+                    .into_iter()
+                    .map(|b| [b[0], b[1], b[4], b[5]])
+                    .collect(),
+                // a rain sill, drawn along the wall by its outline: only what is beside the board stays
+                Shape::Profile(_) if ledge && part.y0 > board.y0 - LEDGE_M => vec![[part.s0, board.s0, part.y0, part.y1], [board.s1, part.s1, part.y0, part.y1]],
+                _ => {
+                    plan.parts.push(part);
+                    continue;
+                }
+            };
+            cleared += 1;
+            for (i, [s0, s1, y0, y1]) in pieces.into_iter().filter(|p| p[1] - p[0] > 1e-3 && p[3] - p[2] > 1e-3).enumerate() {
+                let mut piece = part.clone();
+                if i > 0 {
+                    piece.id = format!("{}:beside:{i}", part.id);
+                }
+                (piece.s0, piece.s1, piece.y0, piece.y1) = (s0, s1, y0, y1);
                 plan.parts.push(piece);
             }
         }
@@ -3753,6 +3840,115 @@ mod tests {
         planned.plan.parts.retain(|p| p.kind != "bay-soffit");
         clear_rooms(&mut planned.plan, &open);
         assert!(soffits(&planned.plan).is_empty(), "a house without a fixed plan");
+    }
+
+    /// The wall and the rain sill of the window a bay took the place of end under the bay's board,
+    /// and the board lies at the sill of its panes. What is beside the board, below it or over it
+    /// stays, and so does every part of a house without a fixed plan.
+    #[test]
+    fn a_bays_board_has_no_ledge_of_the_front_over_it() {
+        use eo_kit::elevation::{PartArgs, Shape};
+        let hp = fixed_plan("t-board");
+        let (mut planned, door) = house(&LOT, 1.4, 0.0, Some(4.4));
+        let inner = fit_template(hp, &planned, &door, 10.0, &LOT, 1).expect("fits");
+        let bs = door.basis;
+        let ahead = eo_kit::frame::Basis { origin: [bs.origin[0] + 0.7 * bs.n[0], bs.origin[1] + 0.7 * bs.n[1]], ..bs };
+        let plan = &mut planned.plan;
+        plan.parts.clear();
+        // the board 5 cm into the room, its apron, a jamb; the pane of the bay 0.7 m before the wall
+        plan.add_box(&bs, PartArgs::new("bay-sill", "frame", 3.6, 5.4, 10.468, 10.524, -0.25, 0.024));
+        plan.add_box(&bs, PartArgs::new("trim", "frame", 3.65, 5.35, 10.388, 10.468, -0.23, -0.19));
+        plan.add_box(&bs, PartArgs::new("trim", "frame", 3.6, 3.7, 10.468, 12.4, -0.23, -0.19));
+        plan.add_box(&ahead, PartArgs::new("glass", "glass", 3.8, 5.2, 10.55, 12.3, -0.02, -0.01));
+        // the wall under the old window, its rain sill, a course along the whole front, the wall beside
+        plan.add_box(&bs, PartArgs::new("wall", "wall", 3.7, 5.3, 10.0, 10.589, -0.15, 0.0));
+        let sill = |s0, s1, y: f64| PartArgs::profile("jamb", "trim", s0, s1, vec![[-0.15, y], [0.05, y - 0.018], [0.05, y - 0.055], [-0.15, y - 0.04]]);
+        plan.add_profile(&bs, sill(3.65, 5.35, 10.589));
+        plan.add_profile(&bs, sill(0.5, 5.9, 10.6));
+        plan.add_box(&bs, PartArgs::new("wall", "wall", 5.3, 6.0, 10.0, 12.8, -0.15, 0.0));
+        let before = plan.parts.clone();
+        let same = |a: &[Part], b: &[Part]| format!("{a:?}") == format!("{b:?}");
+
+        let open = Interior { plan_pose: None, ..inner.clone() };
+        assert_eq!(clear_rooms(plan, &open), 0);
+        assert!(same(&before, &plan.parts), "a house without a fixed plan");
+
+        assert_eq!(level_bay_boards(plan, &inner, &inner.plan_pose.as_ref().expect("pose").basis), 3);
+        let of = |kind: &str| -> Vec<[f64; 4]> { plan.parts.iter().filter(|p| p.kind == kind).map(|p| [p.s0, p.s1, p.y0, p.y1]).collect() };
+        let near = |got: Vec<[f64; 4]>, want: &[[f64; 4]]| {
+            assert!(got.len() == want.len() && got.iter().flatten().zip(want.iter().flatten()).all(|(a, b)| (a - b).abs() < 1e-9), "{got:?} {want:?}");
+        };
+        near(of("bay-sill"), &[[3.6, 5.4, 10.496, 10.552]]);
+        near(of("trim"), &[[3.65, 5.35, 10.388, 10.496], [3.6, 3.7, 10.468, 12.4]]);
+        near(of("wall"), &[[3.7, 5.3, 10.0, 10.496], [5.3, 6.0, 10.0, 12.8]]);
+        near(of("jamb"), &[[0.5, 3.6, 10.545, 10.6], [5.4, 5.9, 10.545, 10.6]]);
+        assert!(plan.parts.iter().filter(|p| p.kind == "jamb").all(|p| matches!(p.shape, Shape::Profile(_))));
+        let ids: std::collections::BTreeSet<_> = plan.parts.iter().map(|p| p.id.clone()).collect();
+        assert_eq!(ids.len(), plan.parts.len());
+        // a second pass finds nothing left
+        let after = plan.parts.clone();
+        assert_eq!(level_bay_boards(plan, &inner, &inner.plan_pose.as_ref().expect("pose").basis), 0);
+        assert!(same(&after, &plan.parts));
+    }
+
+    /// The same on the city's own houses: in the walk-in home nothing of the front stands between
+    /// the board and its panes, and of the bays round it without a fixed plan every triangle stays.
+    #[test]
+    fn the_citys_bays_lose_their_ledge_in_a_fixed_plan_and_nothing_else() {
+        use eo_kit::mesh::{Clamp, Sink, emit_part};
+        let root = eo_kit::repo_root().expect("repo root");
+        let (city, kc) = eo_kit::city::KitCity::load(&root).expect("city");
+        let frame = eo_data::roof_colours::PlanFrame::from_meta(&city.meta);
+        let (cx, cz) = frame.to_plan(-122.495155, 37.741850);
+        let [cx, cz] = eo_data::groundscale::plan([cx, cz]);
+        let away = |i: usize| kc.records[i].polygon.iter().map(|p| (p.x - cx).hypot(p.z - cz)).fold(f64::MAX, f64::min);
+        let mut order: Vec<(f64, usize)> = (0..kc.records.len()).filter(|i| !kc.excluded.contains(i)).map(|i| (away(i), i)).filter(|a| a.0 < 250.0).collect();
+        order.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let hp = eo_kit::house_plans::all().iter().find(|p| p.id == "walk-in-stucco-home").expect("plan");
+        let ring = |i: usize| -> Vec<[f64; 2]> { eo_street::grounding::open_ring(&kc.records[i].polygon.iter().map(|p| [p.x, p.z]).collect::<Vec<_>>()) };
+        let bytes = |planned: &eo_kit::pipeline::Planned| {
+            let (mut clamp, mut mesh) = (Clamp::new(&planned.plan, &planned.frame), Sink::default());
+            for part in &planned.plan.parts {
+                emit_part(&mut mesh, part, &mut clamp);
+            }
+            format!("{:?} {:?}", mesh.positions, mesh.normals)
+        };
+        let mut home: Option<Interior> = None;
+        let mut others = 0;
+        for (_, i) in order {
+            let Some(mut planned) = eo_kit::pipeline::plan_building(&kc.records[i], &kc.world, i as u32, 0.0) else { continue };
+            let Some(board) = planned.plan.parts.iter().find(|p| p.kind == "bay-sill" && p.is_box()).cloned() else { continue };
+            let Some(door) = crate::shopfront_door::street_door(&planned) else { continue };
+            if home.is_none() {
+                let Ok(inner) = fit_template(hp, &planned, &door, 0.0, &ring(i), 1) else { continue };
+                let ledges = |plan: &eo_kit::elevation::Plan, top: f64| -> Vec<String> {
+                    plan.parts
+                        .iter()
+                        .filter(|p| p.basis.origin == board.basis.origin && p.basis.u == board.basis.u && p.y1 > top + 1e-6 && p.y1 < top + LEDGE_M)
+                        .filter(|p| p.s0 > board.s0 && p.s1 < board.s1 && p.w0 > -0.4 && p.w1 < 0.2)
+                        .map(|p| format!("{} {} s {:.3}..{:.3} y {:.3}..{:.3} w {:.3}..{:.3}", p.kind, p.slot, p.s0, p.s1, p.y0, p.y1, p.w0, p.w1))
+                        .collect()
+                };
+                println!("{}: board {:.3}..{:.3}, over it {:#?}", kc.records[i].key, board.y0, board.y1, ledges(&planned.plan, board.y1));
+                assert!(!ledges(&planned.plan, board.y1).is_empty(), "the ledge the test is about is gone from the kit");
+                clear_rooms(&mut planned.plan, &inner);
+                let now = planned.plan.parts.iter().find(|p| p.id == board.id).expect("board");
+                assert!(now.y1 > board.y1 + 0.01 && now.y1 <= board.y1 + BOARD_UP_M + BOARD_LAP_M, "{} {}", board.y1, now.y1);
+                assert!(ledges(&planned.plan, now.y1 - BOARD_LAP_M).is_empty(), "{:#?}", ledges(&planned.plan, now.y1 - BOARD_LAP_M));
+                home = Some(inner);
+                continue;
+            }
+            // the rooms of the home, but no fixed plan: as every other house
+            let open = Interior { plan_pose: None, ..home.clone().expect("home") };
+            let was = bytes(&planned);
+            assert_eq!(clear_rooms(&mut planned.plan, &open), 0);
+            assert!(was == bytes(&planned), "{}", kc.records[i].key);
+            others += 1;
+            if others == 40 {
+                break;
+            }
+        }
+        assert!(home.is_some() && others >= 10, "{others} other houses with such a bay");
     }
 
     #[test]

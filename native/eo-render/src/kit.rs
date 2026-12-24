@@ -2198,7 +2198,7 @@ pub fn inputs_key_with(repo_root: &Path, palette: &[String], streets: bool, stre
             if !crate::enterable_plans::fixed_plans().is_empty() {
                 h.update(b"house-lined-glass-v1");
                 h.update(b"fixed-plan-own-lamps-v2");
-                h.update(b"fixed-plan-clear-shell-v2");
+                h.update(b"fixed-plan-clear-shell-v3"); // v3: no ledge of the front over a bay's board
                 h.update(b"fixed-plan-panel-doors-v1");
             }
             // a walk-in shop's own door and sign, by its trade (bump with `shopfront_door`'s rule)
