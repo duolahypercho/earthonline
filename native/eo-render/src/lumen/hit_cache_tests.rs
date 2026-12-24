@@ -356,3 +356,7 @@ fn lumen_hit_cache_gives_up_idle_cells_gpu() {
         assert_eq!(left.last(), Some(&0), "and go after 64 idle frames and one sweep");
     });
 }
+
+/// (`--probe-aim-rays`; aim_tests.rs holds the plan's rules)
+#[path = "aim_card_tests.rs"]
+mod aim_card;
