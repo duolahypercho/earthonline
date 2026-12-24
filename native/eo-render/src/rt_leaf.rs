@@ -33,6 +33,8 @@
 
 use crate::props_lib::{GpuPropMesh, P_BIG, P_PARK_BOTANICAL, P_PLATE, PropLibrary};
 
+pub mod every_tree; // (`--leaves-for-every-tree`)
+
 /// The cascades' crown core (props_lib2.rs `P_CROWN`, props_shadow.wgsl `PR_S_CROWN`): a far
 /// tree's noise-dappled stand-in, cast only past the near ring; never a traced leaf.
 const P_CROWN: u32 = crate::props_lib2::P_CROWN;
@@ -142,6 +144,8 @@ pub struct RtLeafLibrary {
     /// The cascades' cutoff (`PropLibrary::alpha_test`, props_shadow.wgsl `pr.lens.y`): a texel
     /// whose filtered alpha is under it lets the sun through.
     pub alpha_test: f32,
+    /// (`--leaves-for-every-tree`) A mesh that finds no room is answered by the tree's next best.
+    pub every_tree: bool,
 }
 
 impl RtLeafLibrary {
@@ -288,14 +292,17 @@ pub fn build(lib: &PropLibrary) -> RtLeafLibrary {
     build_with_wind(lib, None)
 }
 
-pub(crate) fn build_with_wind(lib: &PropLibrary, mut wind: Option<&mut crate::rt_scene::wind::Catalog>) -> RtLeafLibrary {
+pub(crate) fn build_with_wind(lib: &PropLibrary, wind: Option<&mut crate::rt_scene::wind::Catalog>) -> RtLeafLibrary {
+    build_for(lib, wind, every_tree::on())
+}
+
+fn build_for(lib: &PropLibrary, mut wind: Option<&mut crate::rt_scene::wind::Catalog>, every: bool) -> RtLeafLibrary {
     use std::collections::HashMap;
     let cov = crate::props::coverage_layers(lib);
     let mut masks: Vec<RtLeafMask> = Vec::new();
     let mut mask_of: HashMap<MaskKey, u32> = HashMap::new();
     let mut models = Vec::new();
-    let mut picks = Vec::new();
-    let mut built: HashMap<u32, bool> = HashMap::new();
+    let mut asked = Vec::new();
     for model in 0..lib.models.len() as u32 {
         let Some(kind) = twin(model) else { continue };
         // Preserve the selected instance ID while tracing its rest-pose donor proxy.
@@ -303,26 +310,19 @@ pub(crate) fn build_with_wind(lib: &PropLibrary, mut wind: Option<&mut crate::rt
         if !casts_near(m) {
             continue;
         }
-        let close = if m.meshes[3] != crate::props_lib::NONE && m.lod[2] > 0.0 { m.meshes[3] } else { crate::props_lib::NONE };
-        let pick = RtLeafPick { model_id: model, near: mesh_at(m, 1), far: mesh_at(m, 2), close, close_m: m.lod[2], level1_m: level1_end(m), center: m.center, radius: m.radius };
-        let mut any = false;
-        for mesh in [pick.near, pick.far, pick.close] {
-            if mesh == crate::props_lib::NONE {
-                continue;
-            }
-            if let Some(&ok) = built.get(&mesh) {
-                any |= ok;
-                continue;
-            }
-            let ok = lib.meshes.get(mesh as usize).and_then(|gm| cut_model(lib, *gm, mesh, kind, &cov, &mut masks, &mut mask_of, wind.as_deref_mut())).map(|lm| models.push(lm)).is_some();
-            built.insert(mesh, ok);
-            any |= ok;
-        }
-        if any {
-            picks.push(pick);
-        }
+        asked.push((RtLeafPick { model_id: model, near: mesh_at(m, 1), far: mesh_at(m, 2), close: every_tree::close_mesh(m, every), close_m: m.lod[2], level1_m: level1_end(m), center: m.center, radius: m.radius }, kind));
     }
-    RtLeafLibrary { models, picks, masks, alpha_test: lib.alpha_test }
+    let mut built: HashMap<u32, bool> = HashMap::from([(crate::props_lib::NONE, false)]);
+    for (mesh, kind) in every_tree::order(&asked, every) {
+        if built.contains_key(&mesh) {
+            continue;
+        }
+        let cut = lib.meshes.get(mesh as usize).and_then(|gm| cut_model(lib, *gm, mesh, kind, &cov, &mut masks, &mut mask_of, wind.as_deref_mut()));
+        built.insert(mesh, cut.is_some());
+        models.extend(cut);
+    }
+    let picks = asked.into_iter().map(|(p, _)| p).filter(|p| [p.near, p.far, p.close].iter().any(|m| built[m])).collect();
+    RtLeafLibrary { models, picks, masks, alpha_test: lib.alpha_test, every_tree: every }
 }
 
 /// One mesh's shadow geometry: its cut-out cards by mask, and for a crown traced whole its
@@ -505,6 +505,7 @@ mod tests {
                     picks: vec![RtLeafPick { model_id: MODEL, near: 0, far: 0, close: none, close_m: 0.0, level1_m: 68.0, center: [0.0, 4.0, 0.0], radius: 2.0 }],
                     masks: vec![RtLeafMask { res: 4, alpha }],
                     alpha_test: 0.42,
+                    every_tree: false,
                 });
             }
             let eye = glam::Vec3::ZERO;

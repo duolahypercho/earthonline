@@ -2303,7 +2303,7 @@ impl PropLibrary {
         Ok(())
     }
 
-    fn read_cache(path: &Path) -> Result<Self> {
+    pub(crate) fn read_cache(path: &Path) -> Result<Self> {
         use sha2::Digest;
         let bytes = std::fs::read(path)?;
         if bytes.len() < 32 {
