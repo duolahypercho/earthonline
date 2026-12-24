@@ -61,6 +61,7 @@ pub mod surface_ranges; // (SU1) the surface validator: drawn pavement albedos a
 pub mod cc0; // the CC0 scanned sets
 pub mod virtual_texture;
 pub mod city_bins; // (`--city-bins`)
+pub mod hex_skip; // (`--hex-weight-skip`)
 pub mod city_clusters; // (`--city-clusters`)
 pub mod city_counts; // (`--city-counts`)
 pub mod light_by_cause; // (`--light-by-cause`)
@@ -4300,12 +4301,18 @@ impl Renderer {
     /// bins which records carry a tag now. `false`: the tables are not attached.
     pub fn cc0_write_tables(&self, queue: &wgpu::Queue, mats: &[u8], layers: &[u8]) -> bool {
         let Some((mats_buf, layers_buf)) = self.cc0.table_buffers() else { return false };
+        self.cc0.clear_height_max(queue); // (`--hex-weight-skip`) other scans now
         queue.write_buffer(mats_buf, 0, mats);
         queue.write_buffer(layers_buf, 0, layers);
         if let Some(b) = &self.city_bins {
             b.tags_written(queue, bytemuck::cast_slice(mats));
         }
         true
+    }
+
+    /// (`--hex-weight-skip`) The largest height of each loaded scan, by layer.
+    pub fn cc0_height_max(&self, queue: &wgpu::Queue, most: &[(u32, f32)]) {
+        self.cc0.write_height_max(queue, most);
     }
 
     /// every layer is written: the tables, the switch, and the arrays bound in group 0.
