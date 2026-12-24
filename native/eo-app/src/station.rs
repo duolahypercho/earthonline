@@ -363,6 +363,11 @@ impl StationLights {
                 if l.id.starts_with(ADDED) {
                     lamp.security = 0.75;
                 }
+                // (`--lamps-stay-on-their-storey`) `open`: where its light stops below
+                if eo_render::storey_lamps::launched() {
+                    let floors = self.volumes.iter().map(|v| v.floor_y as f32);
+                    lamp.open = eo_render::storey_lamps::cut_height(l.pos[1], floors);
+                }
                 lamp
             })
             .collect()

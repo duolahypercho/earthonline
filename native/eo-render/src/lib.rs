@@ -69,6 +69,7 @@ pub mod light_by_cause; // (`--light-by-cause`)
 pub mod bounce_by_ray; // (`--bounce-by-ray`)
 pub mod one_light_cache; // (`--one-light-cache`)
 pub mod lamps_once; // (`--listed-lamps-once`)
+pub mod storey_lamps; // (`--lamps-stay-on-their-storey`)
 pub mod model_lods; // (`--model-lods`)
 pub mod glass_runs; // (`--glass-by-material`)
 pub mod seamless_detail; // (`--seamless-detail`) no light grid where the close-range grain repeats

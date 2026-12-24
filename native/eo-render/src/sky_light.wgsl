@@ -807,6 +807,10 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
             continue;
         }
 // sf:end
+        // (`--lamps-stay-on-their-storey`)
+        if (li.pad < -500.0 && world.y < li.pad + 1000.0) {
+            continue;
+        }
         let d = li.pos - world;
         let d2_raw = dot(d, d);
 // sf:PHOTOREAL_CITY-
