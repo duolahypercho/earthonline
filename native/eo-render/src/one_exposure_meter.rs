@@ -7,8 +7,10 @@
 //! that lowered start, so a shaded front ends up to 1.5 EV darker than the reach was set for.
 //! With this switch the estimate is left out there, and the reach counts from the hour's exposure.
 //!
-//! Stations, tunnel bores, lift cars, a landmark deck's rooms and the photographed house keep their
-//! own rules, and at night the estimate was 1 already.
+//! Stations, tunnel bores, lift cars, a landmark deck's rooms and the photographed house (within its
+//! meters' 35 m) keep their own rules, and at night the estimate was 1 already.
+use crate::interior_meter::{ExteriorCamera, InteriorMeter};
+use glam::Vec3;
 use std::sync::OnceLock;
 
 pub const SWITCHES: [&str; 2] = ["--one-exposure-meter", "--no-one-exposure-meter"];
@@ -32,14 +34,24 @@ fn wanted() -> bool {
     crate::lab::toggle_bool("one_exposure_meter", on())
 }
 
-/// Whether the picture alone meters this frame: the camera's meter runs, and the eye is in no
-/// place with a rule of its own.
-pub(crate) fn picture_meters(camera_meter: bool, own_rule: bool) -> bool {
-    decide(wanted(), camera_meter, own_rule)
+/// How far a place with an exposure rule of its own holds the eye: 1 in a landmark deck's room and
+/// at the photographed house, falling to 0 over that house's approach. The house is in every city,
+/// so what counts is where the eye is, not whether its meters exist.
+pub(crate) fn own_rule(eye: Vec3, deck_room: bool, house: Option<&InteriorMeter>, site: Option<&ExteriorCamera>) -> f64 {
+    if deck_room {
+        return 1.0;
+    }
+    house.map_or(0.0, |m| m.reach(eye)).max(site.map_or(0.0, |c| c.reach(eye)))
 }
 
-fn decide(wanted: bool, camera_meter: bool, own_rule: bool) -> bool {
-    wanted && camera_meter && !own_rule
+/// The sky module's estimate of this view, as far as it still counts: whole without the switch,
+/// without the camera's meter and where a place's own rule holds; 1 where the picture alone meters.
+pub(crate) fn estimate(sky: f64, camera_meter: bool, own_rule: f64) -> f64 {
+    kept(wanted(), sky, camera_meter, own_rule)
+}
+
+fn kept(wanted: bool, sky: f64, camera_meter: bool, own_rule: f64) -> f64 {
+    if !wanted || !camera_meter || own_rule >= 1.0 { sky } else { sky.powf(own_rule) }
 }
 
 #[cfg(test)]
@@ -55,10 +67,43 @@ mod tests {
 
     #[test]
     fn the_estimate_stays_without_a_camera_meter_and_where_a_place_has_its_own_rule() {
-        for (camera, own) in [(false, false), (false, true), (true, false), (true, true)] {
-            assert!(!decide(false, camera, own), "off: today's estimate everywhere");
-            assert_eq!(decide(true, camera, own), camera && !own);
+        let sky = 0.357_f64;
+        for (camera, own) in [(false, 0.0), (false, 1.0), (true, 0.0), (true, 0.5), (true, 1.0)] {
+            assert_eq!(kept(false, sky, camera, own).to_bits(), sky.to_bits(), "off: today's estimate to the bit");
         }
+        assert_eq!(kept(true, sky, false, 0.0), sky);
+        assert_eq!(kept(true, sky, true, 1.0), sky);
+        assert_eq!(kept(true, sky, true, 0.0), 1.0);
+        assert!((kept(true, sky, true, 0.5) - sky.sqrt()).abs() < 1e-12, "half way in stops");
+    }
+
+    /// The photographed house stands in every city: its meters exist wherever the eye is, and hold
+    /// the estimate only near it, without a step on the way out.
+    #[test]
+    fn the_photographed_house_keeps_its_rule_only_where_it_reaches() {
+        use glam::Mat4;
+        let world = Mat4::from_translation(Vec3::new(900.0, 30.0, -400.0)) * Mat4::from_rotation_y(0.4);
+        let (low, high) = (Vec3::ZERO, Vec3::new(7.0, 9.0, 13.0));
+        let house = InteriorMeter::new(world, low, high, 3.0, std::iter::empty());
+        let mut site = ExteriorCamera::new(world, low, high, 0.65);
+        site.set_porch(Vec3::new(1e6, 0.0, 0.0), 2.0);
+        // `away` metres before the front, at eye height
+        let own = |away: f32, h: bool, s: bool| own_rule(world.transform_point3(Vec3::new(3.0, 1.6, -away)), false, h.then_some(&house), s.then_some(&site));
+        for (h, s) in [(true, false), (false, true), (true, true)] {
+            assert_eq!(own(200.0, h, s), 0.0, "200 m away the house has no say");
+            assert_eq!(kept(true, 0.357, true, own(200.0, h, s)), 1.0, "and the picture meters");
+            assert_eq!(own(-4.0, h, s), 1.0, "in its rooms");
+            assert_eq!(own(10.0, h, s), 1.0, "at its front");
+            let mut last = own(15.0, h, s);
+            for step in 1..=250 {
+                let now = own(15.0 + step as f32 * 0.1, h, s);
+                assert!(now <= last && last - now < 0.01, "a step at {} m", 15.0 + step as f32 * 0.1);
+                last = now;
+            }
+            assert_eq!(last, 0.0);
+        }
+        assert_eq!(own(5.0, false, false), 0.0, "no house, no rule");
+        assert_eq!(own_rule(Vec3::ZERO, true, None, None), 1.0, "a deck's room");
     }
 
     /// Deep in a bore, in a station and at night nothing depends on the estimate, so none of them
