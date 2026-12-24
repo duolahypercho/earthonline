@@ -216,11 +216,12 @@ fn back_windows(planned: &eo_kit::pipeline::Planned, inner: &Interior, base_y: f
         for w in lv.windows.iter().filter(|w| w.wall == "back") {
             let Some(&x) = w.at.first() else { continue };
             let q = pose.to_world(storey, [x, hp.depth_m, 0.0]);
-            // the wall there: as wide as the window, running the way the front does
+            // the wall there: as wide as the window, running the way the front does, on no street
             let edge = planned
                 .frame
                 .edges
                 .iter()
+                .filter(|e| e.role == "back")
                 .filter_map(|e| {
                     let b = e.basis;
                     let (dx, dz) = (q[0] - b.origin[0], q[2] - b.origin[1]);

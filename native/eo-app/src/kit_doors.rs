@@ -1455,12 +1455,14 @@ mod tests {
             for p in &panes {
                 assert!(own.iter().any(|w| in_window(p, w)), "{}: a pane at {p:?} that the plan has not", e.id);
             }
-            // the street side stays as it was
-            let front = |p: &eo_kit::pipeline::Planned| {
-                let edge = p.front.index;
-                format!("{:?}", p.plan.parts.iter().filter(|q| q.edge == Some(edge) && q.is_box()).map(|q| (&q.kind, q.s0, q.s1, q.y0, q.y1, q.w0, q.w1)).collect::<Vec<_>>())
+            // every wall but the back stays as it was, the street door's among them
+            let kept = |p: &eo_kit::pipeline::Planned| -> Vec<String> {
+                let stays = |i: usize| p.frame.edges.iter().any(|e| e.index == i && e.role != "back");
+                assert!(e.door.edge.is_some_and(stays), "{}: the street door's wall counts as a back wall", e.id);
+                p.plan.parts.iter().filter(|q| q.is_box() && q.edge.is_some_and(stays)).map(|q| format!("{:?}", (q.edge, &q.kind, q.s0, q.s1, q.y0, q.y1, q.w0, q.w1))).collect()
             };
-            assert_eq!(front(&before), front(&after), "{}", e.id);
+            let (old, new) = (kept(&before), kept(&after));
+            assert!(old.len() > 20 && old == new, "{}: {} and {} parts, first change {:?}", e.id, old.len(), new.len(), old.iter().zip(&new).find(|(a, b)| a != b));
         }
         eprintln!("back walls: {homes} homes, {others} other houses");
         assert!(homes >= 3 && others >= 30, "{homes} homes, {others} others");
