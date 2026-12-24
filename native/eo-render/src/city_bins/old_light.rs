@@ -60,7 +60,7 @@ pub struct Near {
     /// the porch lamp and its reach squared (look.rs `porch_light[0]`)
     pub porch: [f32; 4],
     /// x the last list whose triangles may be near
-    pub lists: [u32; 4],
+    pub top: [u32; 4],
 }
 
 impl crate::Renderer {
@@ -78,7 +78,7 @@ impl crate::Renderer {
             return None;
         }
         let (_, eye, _, _) = self.look.current_camera()?;
-        Some(Near { eye: [eye.x, eye.y, eye.z, LIMIT_M], porch: self.look.porch_lamp(), lists: [last_list(reach), 0, 0, 0] })
+        Some(Near { eye: [eye.x, eye.y, eye.z, LIMIT_M], porch: self.look.porch_lamp(), top: [last_list(reach), 0, 0, 0] })
     }
 
     /// After the composite of a frame with near triangles: the old light it kept.
@@ -106,7 +106,7 @@ pub(crate) fn kernel(on: bool) -> Option<String> {
     }
     let mut s = src.to_string();
     for (from, to) in [
-        ("    classes: array<vec4<u32>, 4>,\n};", "    classes: array<vec4<u32>, 4>,\n    near: vec4<f32>,\n    porch: vec4<f32>,\n    lists: vec4<u32>,\n};"),
+        ("    classes: array<vec4<u32>, 4>,\n};", "    classes: array<vec4<u32>, 4>,\n    near: vec4<f32>,\n    porch: vec4<f32>,\n    near_top: vec4<u32>,\n};"),
         // (bit 31: a material no near shader is made for)
         ("let class_ = material_class[min(material, p.records - 1u) * 4u + variant_of(object, slot, triangle)];",
             "let word = material_class[min(material, p.records - 1u) * 4u + variant_of(object, slot, triangle)];\n    let class_ = word & 0x7fffffffu;"),
