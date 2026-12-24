@@ -137,6 +137,12 @@ fn ti_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> Ti
             handoff = ti.range.xy;
         }
 // pp:end
+// cp:on+
+        // (`--park-tree-pictures`) a hill or park tree's mesh ends at its own draw distance
+        if ((info.flags & TI_FLAG_PARK) != 0u) {
+            handoff = TI_PARK_BAND;
+        }
+// cp:end
         if (d < handoff.x) {
             return out;
         }
@@ -501,9 +507,16 @@ fn ti_shade(in: TiOut) -> TiLit {
 // ll:on+
     if (by_leaf) {
         s.albedo = measured;
-        s.ao = dot(ll_passed(ll_face(seen, nw.y * kappa), measured * leaf, passes), vec3<f32>(0.2126, 0.7152, 0.0722));
+        s.ao = ll_beside(dot(ll_passed(ll_face(seen, nw.y * kappa), measured * leaf, passes), vec3<f32>(0.2126, 0.7152, 0.0722)), ao_fetch(hit).a);
     }
 // ll:end
+// cp:on+
+    // a hill or park tree keeps its mesh's colour (its species' tint is in the bake), at its own light
+    if ((flags & TI_FLAG_PARK) != 0u) {
+        albedo = col * inv * (1.0 + TI_PARK_LIGHT * in.misc.y * leaf);
+        s.albedo = albedo;
+    }
+// cp:end
     s.n = nw;
     s.alpha = 1.0;
     s.env = -1;

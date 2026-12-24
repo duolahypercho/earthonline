@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 /// (`--plant-pictures`) the far pictures of the library's other plants.
+pub mod park_pictures;
 pub mod plant_pictures;
 
 pub const WGSL: crate::shader_src::WgslSrc = crate::shader_src::WgslSrc(|| crate::wgsl!("tree_impostors.wgsl"));
@@ -160,6 +161,11 @@ fn source_with(fallback: bool, late_discard: bool, full: bool, leaf_light: bool,
 }
 
 fn source_for(fallback: bool, late_discard: bool, full: bool, leaf_light: bool, size: bool, plants: bool) -> String {
+    park_select(&source_raw(fallback, late_discard, full, leaf_light, size, plants), park_pictures::enabled())
+}
+
+/// `source_for` with its `cp:` blocks still marked.
+fn source_raw(fallback: bool, late_discard: bool, full: bool, leaf_light: bool, size: bool, plants: bool) -> String {
     let box_detail = crate::wgsl!("box_detail.wgsl");
     let index = if fallback {
         "@group(2) @binding(5) var<storage, read> ft_list: array<u32>;\nfn ft_index(ii: u32) -> u32 { return ft_list[ii]; }\n"
@@ -185,6 +191,16 @@ fn source_for(fallback: bool, late_discard: bool, full: bool, leaf_light: bool, 
     let src = by_size_select(&crate::props::marker_select(&full_far_select(&src, full), "ll", leaf_light), size);
     let src = crate::props::marker_select(&src, "pp", plants);
     if leaf_light { format!("{src}{}", crate::wgsl!("leaf_light.wgsl")) } else { src }
+}
+
+/// `src` with its `cp:` blocks and their constants (`--park-tree-pictures`); without the switch, as it was.
+fn park_select(src: &str, on: bool) -> String {
+    let src = crate::props::marker_select(src, "cp", on);
+    if !on {
+        return src;
+    }
+    let [a, b] = park_pictures::band();
+    format!("{src}const TI_FLAG_PARK: u32 = {}u;\nconst TI_PARK_BAND: vec2<f32> = vec2<f32>({a:?}, {b:?});\nconst TI_PARK_LIGHT: f32 = {:?};\n", park_pictures::FLAG_PARK, park_pictures::OWN_LIGHT)
 }
 
 /// The grid's and the tags' constants both modules read.
@@ -891,6 +907,25 @@ mod tests {
             assert_eq!(on.matches("discard;").count(), off.matches("discard;").count(), "no discard added");
             let module = naga::front::wgsl::parse_str(&on).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&on)));
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&on)));
+        }
+    }
+
+    #[test]
+    fn the_park_picture_blocks_validate_and_are_absent_without_the_switch() {
+        use wgpu::naga;
+        for (light, plants) in [(false, false), (true, true)] {
+            let src = |on| {
+                let base = source_raw(false, false, true, light, true, plants);
+                park_select(&base, on)
+            };
+            let (off, on) = (src(false), src(true));
+            assert!(!off.contains("TI_PARK") && !off.contains("TI_FLAG_PARK") && !off.contains("// cp:"));
+            assert!(on.contains("handoff = TI_PARK_BAND;") && !on.contains("// cp:"));
+            assert_eq!(on.matches("discard;").count(), off.matches("discard;").count(), "no discard added");
+            for text in [&off, &on] {
+                let module = naga::front::wgsl::parse_str(text).unwrap_or_else(|e| panic!("{}", e.emit_to_string(text)));
+                naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).unwrap_or_else(|e| panic!("{}", e.emit_to_string(text)));
+            }
         }
     }
 
