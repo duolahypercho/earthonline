@@ -46,7 +46,7 @@ pub(super) fn vertex_library<T: Clone, E>(
     source: &str,
     compile: impl Fn() -> Result<T, E>,
 ) -> Result<T, E> {
-    if QUEUED.with(|q| q.get()).is_none() {
+    if QUEUED.with(|q| q.get()).is_none() || fresh() {
         return compile();
     }
     // Pick a key before compiling. A different variant can immediately
@@ -391,6 +391,11 @@ mod pipeline_retry;
 /// See `pipeline_retry`.
 pub(super) fn for_size() -> bool {
     pipeline_retry::for_size()
+}
+
+/// See `pipeline_retry`.
+pub(super) fn fresh() -> bool {
+    pipeline_retry::fresh()
 }
 
 /// Run upstream's build of a pipeline and tell the observer how long it took.

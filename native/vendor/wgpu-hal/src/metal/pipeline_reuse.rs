@@ -83,6 +83,14 @@ impl<K, V> Store<K, V> {
 }
 
 impl<K: Eq + core::hash::Hash + Clone, V: Clone> Store<K, V> {
+    /// The next `get` of `key` builds it anew.
+    fn drop_kept(&self, key: &K, weigh: impl Fn(&K) -> usize) {
+        let gone = self.map.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
+        if gone.is_some() {
+            self.forget(weigh(key));
+        }
+    }
+
     /// The kept value for `key`, or `build`'s (kept when it succeeds). True when kept.
     fn get<E>(&self, key: K, weigh: impl Fn(&K) -> usize, build: impl FnOnce() -> Result<V, E>) -> Result<(V, bool), E> {
         let cap = pipeline_reuse();
@@ -227,8 +235,12 @@ impl Kept {
         let got = if pipeline_reuse() == 0 {
             compile().map(|l| (u64::MAX, l))
         } else {
+            let key = (relaxed_math, for_size, Arc::from(source));
+            if super::pipeline_threads::fresh() {
+                self.libraries.drop_kept(&key, |k| k.2.len());
+            }
             self.libraries
-                .get((relaxed_math, for_size, Arc::from(source)), |k| k.2.len(), || {
+                .get(key, |k| k.2.len(), || {
                     compile().map(|l| (self.next_library.fetch_add(1, Ordering::Relaxed), l))
                 })
                 .map(|(v, _)| v)

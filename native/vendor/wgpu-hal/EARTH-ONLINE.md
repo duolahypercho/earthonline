@@ -199,9 +199,13 @@ builds overlap and runs the second attempt with the others in this process kept
 out: a bystander is built as it is. A shader refused again is built with
 `MTLLibraryOptimizationLevel::Size` (fragment and compute stages alone, so that
 vertex positions stay equal between passes), says so on stderr, and later builds
-of its label start there. The store of kept libraries keys on the level too. The observer sees one result and the
-total time across all attempts. The last failure reaches the caller unchanged. The retry tests run with `cargo test --release -p eo-render --lib
-pipeline_threads`.
+of its label start there. The store of kept libraries keys on the level too.
+Metal keeps the failure with the function object and repeats it without
+compiling, so every attempt after the first compiles its libraries anew
+(`fresh`); otherwise each bystander would look refused. The observer sees one
+result and the total time across all attempts. The last failure reaches the
+caller unchanged. The retry tests run with `cargo test --release -p eo-render
+--lib pipeline_threads`.
 
 ## Unchanged pipelines kept (the resident lab)
 

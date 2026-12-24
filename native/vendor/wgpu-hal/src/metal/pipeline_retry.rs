@@ -8,6 +8,10 @@
 // not, the compiler refuses this very shader: it is built once more, optimised
 // for size, which takes another way through the same compiler. The pipeline's
 // label is remembered, so that later builds of it start there.
+//
+// Metal remembers the failure with the function object and answers the same
+// one again without compiling, so each further attempt needs libraries of its
+// own (`fresh`): a kept one would make every bystander look refused.
 use core::cell::Cell;
 use std::{
     collections::HashSet,
@@ -20,6 +24,7 @@ static REFUSED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 
 std::thread_local! {
     static FOR_SIZE: Cell<bool> = const { Cell::new(false) };
+    static FRESH: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Whether the build on this thread asks for small code (its fragment or
@@ -28,14 +33,20 @@ pub(super) fn for_size() -> bool {
     FOR_SIZE.get()
 }
 
-fn sized<T>(build: &mut impl FnMut() -> T) -> T {
-    struct Restore(bool);
+/// Whether the build on this thread follows an interrupted one: no library
+/// kept from before may serve it.
+pub(super) fn fresh() -> bool {
+    FRESH.get()
+}
+
+fn with<T>(flag: &'static std::thread::LocalKey<Cell<bool>>, build: impl FnOnce() -> T) -> T {
+    struct Restore(&'static std::thread::LocalKey<Cell<bool>>, bool);
     impl Drop for Restore {
         fn drop(&mut self) {
-            FOR_SIZE.set(self.0);
+            self.0.set(self.1);
         }
     }
-    let _restore = Restore(FOR_SIZE.replace(true));
+    let _restore = Restore(flag, flag.replace(true));
     build()
 }
 
@@ -57,7 +68,7 @@ pub(super) fn compile<T, E>(
     let first = {
         let _shared = BUILDS.read().unwrap_or_else(|err| err.into_inner());
         if small {
-            sized(&mut build)
+            with(&FOR_SIZE, &mut build)
         } else {
             build()
         }
@@ -68,12 +79,12 @@ pub(super) fn compile<T, E>(
 
     let _alone = BUILDS.write().unwrap_or_else(|err| err.into_inner());
     if !small {
-        let second = build();
+        let second = with(&FRESH, &mut build);
         if !interrupted(&second) {
             return second;
         }
     }
-    let last = sized(&mut build);
+    let last = with(&FRESH, || with(&FOR_SIZE, &mut build));
     if last.is_ok() && !small {
         std::eprintln!("shader {label:?}: Apple's compiler refuses it, built for size instead");
         let mut refused = REFUSED.lock().unwrap_or_else(|err| err.into_inner());
@@ -95,12 +106,13 @@ mod tests {
             label,
             || {
                 assert_eq!(BUILDS.try_read().is_err(), !sizes.is_empty(), "the first build shares, others are alone");
+                assert_eq!(fresh(), !sizes.is_empty(), "only the first build may use kept libraries");
                 sizes.push(for_size());
                 answers[sizes.len() - 1]
             },
             |e| Some(*e),
         );
-        assert!(!for_size());
+        assert!(!for_size() && !fresh());
         (result, sizes)
     }
 
