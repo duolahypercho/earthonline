@@ -2,7 +2,8 @@
 
 Each figure is one of the engine's own street people (external/people, Microsoft Rocketbox avatars, MIT) in one of
 the engine's own clips (external/people-motions, MIT; the walk from external/people-styles, The 100STYLE Dataset -
-Ian Mason, CC BY 4.0), seen level from every 30 degrees round. A cell holds what a room needs to light the figure
+Ian Mason, CC BY 4.0), on a scanned chair (external/cc0/polyhaven-models, CC0) or a plain office chair made here,
+seen level from every 30 degrees round. A cell holds what a room needs to light the figure
 itself: colour x contact shade and coverage in one picture; view normal, depth and a mask of the garment that may be
 dyed in the other. No light is baked in.
 
@@ -53,24 +54,25 @@ DEPTH_SPAN = 1.2  # metres the depth channel covers, the figure's axis in the mi
 
 # id, avatar, clip, moment of the clip (0..1), what it sits on, use
 CAST = [
-    ("stand_a", "female-adult-08", "f-idle-neutral-02", 0.35, "", "home"),
+    ("stand_a", "female-adult-07", "f-idle-neutral-02", 0.35, "", "home"),
     ("stand_b", "male-adult-12", "m-idle-neutral-04", 0.50, "", "home"),
     ("phone_text", "female-adult-17", "f-cell-phone-textmessage", 0.45, "", "home"),
     ("phone_call", "male-adult-10", "m-cell-phone-listen-01", 0.50, "", "home"),
     ("counter", "female-adult-14", "f-work-table", 0.45, "", "home"),
-    ("sofa_a", "female-adult-09", "f-sit-chair-idle-neutral-01", 0.40, "armchair", "home"),
-    ("sofa_b", "male-adult-20", "m-sit-chair-gestic-thoughtful", 0.45, "armchair", "home"),
-    ("table_a", "male-adult-02", "m-sit-table-breathe-01", 0.40, "chair", "home"),
+    ("sofa_a", "female-adult-09", "f-sit-chair-idle-neutral-01", 0.40, "modern_arm_chair_01", "home"),
+    ("sofa_b", "male-adult-20", "m-sit-chair-gestic-thoughtful", 0.45, "ArmChair_01", "home"),
+    ("table_a", "male-adult-02", "m-sit-table-breathe-01", 0.40, "dining_chair_02", "home"),
     ("desk_a", "business-female-01", "f-sit-table-idle-neutral-01", 0.45, "task", "office"),
     ("desk_b", "business-male-06", "m-sit-table-idle-relaxed-01", 0.45, "task", "office"),
     ("desk_c", "male-adult-08", "m-sit-table-idle-neutral-01", 0.45, "task", "office"),
-    ("desk_d", "female-adult-15", "f-sit-table-gestic-thoughtful", 0.45, "task", "office"),
+    ("desk_d", "female-adult-15", "f-sit-table-idle-neutral-02", 0.45, "task", "office"),
     ("talk", "business-male-07", "m-gestic-talk-neutral-02", 0.40, "", "office"),
     ("listen", "business-female-04", "f-gestic-listen-neutral-01", 0.50, "", "office"),
 ]
+PHONES = {"phone_text", "phone_call"}  # a telephone in the right hand
 WALKERS = [
     ("walk_a", "female-adult-05", "Neutral_FW", "both"),
-    ("walk_b", "male-adult-11", "ArmsBySide_FW", "both"),
+    ("walk_b", "male-adult-11", "Neutral_FW", "both"),
 ]
 
 
@@ -135,7 +137,7 @@ def plain_glb(path):
 
 def imported(path):
     before = set(bpy.data.objects)
-    bpy.ops.import_scene.gltf(filepath=str(plain_glb(path)))
+    bpy.ops.import_scene.gltf(filepath=str(plain_glb(path) if path.suffix == ".glb" else path))
     return [o for o in bpy.data.objects if o not in before]
 
 
@@ -254,6 +256,9 @@ class Walk:
         way = self.pose(self.b)[0]["Hips"] - self.pose(self.a)[0]["Hips"]
         self.stride = math.hypot(way.x, way.z)
         self.face = Quaternion((0, 1, 0), -math.atan2(way.x, way.z))  # the way walked to +Z
+        # the capture's head has its own zero: turned so that over the cycle it looks 8 degrees down. estimate
+        looks = [(self.face @ self.pose(self.a + (self.b - self.a) * k / 8)[1]["Head"]) @ Vector((0, 0, 1)) for k in range(8)]
+        self.nod = math.asin(sum(v.y for v in looks) / 8) + math.radians(8)
 
     def read(self, i):
         ac = self.j["accessors"][i]
@@ -311,6 +316,8 @@ class Walk:
             if name not in arm.pose.bones:
                 continue
             q = self.face @ rot[src]
+            if src == "Head":
+                q = Quaternion((1, 0, 0), self.nod) @ q
             turn = (up @ q.to_matrix() @ up.transposed()).to_4x4()
             lay = Matrix.Identity(4)
             if to and any(k in name for k in ALIGN):
@@ -361,34 +368,121 @@ def box(name, centre, size, mat, bevel=0.03):
     return o
 
 
-def seat(kind, hip, seat_z):
-    """A plain seat under the hips, the figure facing -Y. Sizes: usual furniture (seat 0.45 m wide and deep and more)."""
+def shell(name, at, half_w, rows, thick, mat):
+    """A curved back: `rows` of (height, half width share, how far back); its sides come forward round the sitter."""
+    nx = 9
+    v, f = [], []
+    for z, w, back in rows:
+        for i in range(nx):
+            u = 2 * i / (nx - 1) - 1
+            v.append((u * w * half_w, back - 0.045 * u * u, z))
+    for j in range(len(rows) - 1):
+        for i in range(nx - 1):
+            k = j * nx + i
+            f.append((k, k + 1, k + nx + 1, k + nx))
+    me = bpy.data.meshes.new(name)
+    me.from_pydata(v, [], f)
+    for q in me.polygons:
+        q.use_smooth = True
+    o = bpy.data.objects.new(name, me)
+    bpy.context.scene.collection.objects.link(o)
+    o.location = at
+    me.materials.append(mat)
+    s = o.modifiers.new("t", "SOLIDIFY")
+    s.thickness, s.offset = thick, 1.0
+    r = o.modifiers.new("r", "SUBSURF")
+    r.levels = r.render_levels = 2
+    o.pass_index = 1
+    return o
+
+
+def office_chair(hip, seat_z, body):
+    """A plain office chair under the hips, the figure facing -Y. estimate, usual sizes: seat 0.48 m wide, 0.46 deep, the
+    back 0.54 high, armrests 0.21 over the seat, a five-star foot 0.32 from its middle. `body` is the sitter's points: the chair's back stands clear of theirs."""
     x, y = hip.x, hip.y
-    out = []
-    if kind == "task":
-        dark, metal = paint("task", (0.045, 0.047, 0.05)), paint("task-metal", (0.10, 0.10, 0.105))
-        out += [box("s", (x, y - 0.10, seat_z - 0.04), (0.50, 0.48, 0.07), dark, 0.03)]
-        out += [box("b", (x, y + 0.19, seat_z + 0.36), (0.46, 0.05, 0.56), dark, 0.025)]
-        out += [box("p", (x, y - 0.06, seat_z / 2), (0.05, 0.05, seat_z - 0.10), metal, 0.0)]
-        for k in range(5):
-            a = 2 * math.pi * k / 5
-            leg = box("l", (x + 0.15 * math.sin(a), y - 0.06 + 0.15 * math.cos(a), 0.07), (0.04, 0.30, 0.03), metal, 0.0)
-            leg.rotation_euler = (0, 0, -a)
-            out.append(leg)
-    elif kind == "chair":
-        wood = paint("chair", (0.23, 0.13, 0.07))
-        out += [box("s", (x, y - 0.10, seat_z - 0.03), (0.42, 0.42, 0.035), wood, 0.012)]
-        for sx in (-0.18, 0.18):
-            out += [box("l", (x + sx, y - 0.29, seat_z / 2), (0.035, 0.035, seat_z), wood, 0.0)]
-            out += [box("l", (x + sx, y + 0.10, 0.45), (0.035, 0.035, 0.90), wood, 0.0)]
-        out += [box("b", (x, y + 0.10, 0.74), (0.38, 0.022, 0.30), wood, 0.01)]
-    elif kind == "armchair":
-        cloth = paint("armchair", (0.20, 0.21, 0.22))
-        out += [box("s", (x, y - 0.10, (seat_z + 0.05) / 2), (0.56, 0.62, seat_z - 0.05), cloth, 0.05)]
-        out += [box("b", (x, y + 0.27, (seat_z + 0.58) / 2), (0.80, 0.18, seat_z + 0.46), cloth, 0.06)]
-        for sx in (-0.34, 0.34):
-            out += [box("a", (x + sx, y - 0.06, (seat_z + 0.25) / 2), (0.14, 0.72, seat_z + 0.13), cloth, 0.05)]
+    near = body[(np.abs(body[:, 0] - x) < 0.20) & (body[:, 2] > seat_z + 0.12) & (body[:, 2] < seat_z + 0.50)]
+    rear = min(max(float(near[:, 1].max()) + 0.055, y + 0.15), y + 0.30)
+    cloth, plastic, steel = paint("task", (0.045, 0.047, 0.05)), paint("task-plastic", (0.03, 0.03, 0.032)), paint("task-metal", (0.30, 0.30, 0.31))
+    out = [box("s", (x, y - 0.10, seat_z - 0.04), (0.48, 0.46, 0.085), cloth, 0.04)]
+    rows = [(0.10, 0.62, 0.0), (0.16, 0.86, -0.012), (0.24, 0.97, -0.02), (0.34, 1.0, -0.008), (0.46, 0.96, 0.02), (0.57, 0.84, 0.055), (0.64, 0.62, 0.08)]
+    out.append(shell("b", (x, rear, seat_z), 0.235, rows, 0.03, cloth))
+    out.append(box("spine", (x, rear + 0.035, seat_z + 0.12), (0.07, 0.03, 0.40), plastic, 0.01))
+    out.append(box("arm", (x, (y + rear) / 2, seat_z - 0.075), (0.07, rear - y + 0.10, 0.03), plastic, 0.01))
+    for sx in (-0.27, 0.27):
+        out.append(box("post", (x + sx, y - 0.02, seat_z + 0.06), (0.03, 0.06, 0.28), plastic, 0.01))
+        out.append(box("pad", (x + sx, y - 0.07, seat_z + 0.20), (0.075, 0.25, 0.028), plastic, 0.012))
+    out.append(box("p", (x, y - 0.06, seat_z / 2), (0.05, 0.05, seat_z - 0.10), steel, 0.02))
+    for k in range(5):
+        a = 2 * math.pi * k / 5
+        leg = box("l", (x + 0.16 * math.sin(a), y - 0.06 + 0.16 * math.cos(a), 0.085), (0.045, 0.32, 0.03), plastic, 0.012)
+        leg.rotation_euler = (0, 0, -a)
+        out.append(leg)
+        out.append(box("wheel", (x + 0.31 * math.sin(a), y - 0.06 + 0.31 * math.cos(a), 0.032), (0.05, 0.055, 0.06), plastic, 0.02))
     return out
+
+
+SEATS = {}
+
+
+def scanned_chair(name, hip, seat_z, shin_y):
+    """A Poly Haven chair (CC0), its front to -Y, under the hips: its back at the sitter's own, its front edge behind
+    the shins, its height fitted to the seat by a few per cent."""
+    from mathutils.bvhtree import BVHTree
+    f = EXT / "cc0" / "polyhaven-models" / name / f"{name}.gltf"
+    SEATS[name] = dict(id=name, url=f"https://polyhaven.com/a/{name}", licence="CC0 1.0", sha256=hashlib.sha256(f.read_bytes()).hexdigest())
+    objs = imported(f)
+    bpy.context.view_layer.update()
+    parts = [o for o in objs if o.type == "MESH"]
+    v, tri = [], []
+    for o in parts:
+        mw = o.matrix_world.copy()
+        o.parent = None
+        o.matrix_world = mw
+        o.pass_index = 1
+        n = len(v)
+        v += [mw @ w.co for w in o.data.vertices]
+        tri += [[n + i for i in q.vertices] for q in o.data.polygons]
+    for o in objs:
+        if o not in parts:
+            bpy.data.objects.remove(o, do_unlink=True)
+    tree = BVHTree.FromPolygons(v, tri)
+    lo, hi = Vector([min(q[i] for q in v) for i in range(3)]), Vector([max(q[i] for q in v) for i in range(3)])
+    mid = (lo.x + hi.x) / 2
+    top = tree.ray_cast(Vector((mid, lo.y + 0.24, hi.z + 1)), Vector((0, 0, -1)))[0].z
+    back = tree.ray_cast(Vector((mid, lo.y + 0.10, top + 0.20)), Vector((0, 1, 0)))[0].y
+    front = min(q.y for q in v if abs(q.x - mid) < 0.18 and top - 0.12 < q.z < top + 0.02)
+    k = min(max((seat_z + 0.025 - lo.z) / (top - lo.z), 0.85), 1.15)  # (a cushion gives by 25 mm)
+    dy = max(hip.y + 0.13 - back, shin_y - front)
+    fit = Matrix.Translation((hip.x - mid, dy, -lo.z * k)) @ Matrix.Diagonal((1, 1, k, 1))
+    for o in parts:
+        o.matrix_world = fit @ o.matrix_world
+    print("SEAT", name, "seat %.2f to %.2f, scale %.3f, front %.2f behind shins at %.2f, back %.2f hips %.2f" % (top, seat_z, k, front + dy, shin_y, back + dy, hip.y), flush=True)
+    return parts
+
+
+def seat(kind, arm, meshes, low):
+    at = {n: joint(arm, f"Bip01 {n}") for n in ("Pelvis", "L Thigh", "R Thigh", "L Calf", "R Calf", "L Foot", "R Foot")}
+    seat_z = 0.5 * (at["L Thigh"].z + at["R Thigh"].z) - low - 0.085
+    if kind == "task":
+        return office_chair(at["Pelvis"], seat_z, bounds(meshes) - np.array([0, 0, low]))
+    return scanned_chair(kind, at["Pelvis"], seat_z, max(at[k].y for k in ("L Calf", "R Calf", "L Foot", "R Foot")) + 0.07)
+
+
+def telephone(arm):
+    """A telephone (147 x 71 x 8 mm) lying along the right hand, on its palm's side."""
+    hand, mid, first, last = (joint(arm, f"Bip01 R {n}") for n in ("Hand", "Finger2", "Finger1", "Finger4"))
+    along = (mid - hand).normalized()
+    across = (last - first)
+    across = (across - along * across.dot(along)).normalized()
+    palm = along.cross(across)  # out of a right hand's palm
+    o = box("phone", (0, 0, 0), (0.071, 0.147, 0.008), paint("phone", (0.02, 0.02, 0.022)), 0.003)
+    m = Matrix((across, along, palm)).transposed()
+    if m.determinant() < 0:
+        m = Matrix((-across, along, palm)).transposed()
+    m = m.to_4x4()
+    m.translation = hand + along * 0.10 + palm * 0.030
+    o.matrix_world = m
+    return [o]
 
 
 # ---- the picture ----
@@ -583,15 +677,12 @@ def figure(fid, avatar_name, clip, moment, sits, use):
     low = float(bounds(meshes)[:, 2].min())
     extra = []
     if sits:
-        hip = joint(arm, "Bip01 Pelvis")
-        thigh = 0.5 * (joint(arm, "Bip01 L Thigh") + joint(arm, "Bip01 R Thigh"))
-        extra = seat(sits, hip, thigh.z - low - 0.085)
-        for o in extra:
-            o.location.z += low
+        extra = seat(sits, arm, meshes, low)
         bpy.context.view_layer.update()
-        for o in extra:
-            o.location.z -= low
-    r, top = place(arm, meshes, extra)
+    held = telephone(arm) if fid in PHONES else []
+    for o in held:
+        o.location.z -= low  # (`place` lifts the figure alone)
+    r, top = place(arm, meshes, extra + held)
     frame_w = max(0.98, math.ceil(2.04 * r * 50) / 50)
     dye = (joint(arm, "Bip01 Pelvis").z - 0.02, joint(arm, "Bip01 Neck").z + 0.02)
     first = len(CELLS)
@@ -658,14 +749,14 @@ def pack():
         generator="scripts/assets/window-people/render.py",
         blender=bpy.app.version_string,
         made=time.strftime("%Y-%m-%d"),
-        licence="MIT (the people and their clips); CC BY 4.0 (the walk)",
+        licence="MIT (the people and their clips); CC BY 4.0 (the walk); CC0 1.0 (the scanned chairs)",
         credit=[
             "Microsoft Rocketbox Avatar Library (https://github.com/microsoft/Microsoft-Rocketbox), Copyright (c) 2020 Microsoft, MIT License.",
             "The 100STYLE Dataset - Ian Mason (https://www.ianxmason.com/100style/), CC BY 4.0.",
         ],
-        sources=["external/people (native/assets/people-manifest.json)", "external/people-motions (native/assets/rocketbox-motions-manifest.json)", "external/people-styles (native/assets/100style-manifest.json)"],
+        sources=["external/people (native/assets/people-manifest.json)", "external/people-motions (native/assets/rocketbox-motions-manifest.json)", "external/people-styles (native/assets/100style-manifest.json)", "external/cc0/polyhaven-models (the chairs, `seats`)"],
         cell=[CELL_W, CELL_H], layer=LAYER, layers=n, depth_span=DEPTH_SPAN,
-        figures=FIGURES, files=files,
+        seats=list(SEATS.values()), figures=FIGURES, files=files,
     )
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / "figures.json").write_text(json.dumps(man, indent=1) + "\n")
