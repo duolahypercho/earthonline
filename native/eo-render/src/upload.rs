@@ -843,6 +843,11 @@ impl Stager {
                 }
             }
         }
+        for p in ready.iter().flat_map(|(_, pieces)| pieces) {
+            if let Dst::Buffer { buf, off } = &p.dst {
+                renderer.note_city_copy(buf, *off, p.len);
+            }
+        }
         renderer.note_streamed_bytes(bytes - texture_bytes);
         renderer.note_streamed_texture_bytes(texture_bytes);
         renderer.note_vis_added(vis_added);
