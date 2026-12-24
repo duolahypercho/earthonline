@@ -1,0 +1,34 @@
+// (`--leaf-light`) What a leaf does with light, one rule for the near leaves and the distant
+// trees' pictures (props_draw.wgsl, tree_impostors.wgsl). No tint and no gain: the leaf's own
+// reflectance, what it passes, and how much of the sky and ground its place in the crown leaves it
+// (eo-props crown_light.rs).
+
+// Transmittance over reflectance in each display primary's band, fresh broadleaf leaves (LOPEX93).
+const LL_T_OVER_R: vec3<f32> = vec3<f32>(0.8, 0.95, 0.35);
+
+// A leaf cannot pass on more than it takes in: R + T <= 1 in every band.
+fn ll_transmittance(r: vec3<f32>) -> vec3<f32> {
+    let a = clamp(r, vec3<f32>(0.0), vec3<f32>(1.0));
+    return min(a * LL_T_OVER_R, vec3<f32>(1.0) - a);
+}
+
+// Light met by `seen` of the way through the crown, with what the leaves on the way pass on:
+// their absorptance's square root thins the depth (Goudriaan 1977). `r`, `t` the leaf's own.
+fn ll_passed(seen: f32, r: vec3<f32>, t: vec3<f32>) -> vec3<f32> {
+    let absorbed = clamp(vec3<f32>(1.0) - r - t, vec3<f32>(0.0), vec3<f32>(1.0));
+    return pow(vec3<f32>(max(seen, 1e-4)), sqrt(absorbed));
+}
+
+// The share a face sees: `seen` x of the sky, y of the ground, `up` its normal's height.
+fn ll_face(seen: vec2<f32>, up: f32) -> f32 {
+    return mix(seen.y, seen.x, clamp(up * 0.5 + 0.5, 0.0, 1.0));
+}
+
+// The light a leaf passes, by the angle between the way it goes on (to the eye) and the way it came
+// (`cs` its cosine), over an even spread's: mostly even, part of it on along the beam
+// (Henyey-Greenstein, g 0.5, a share of 0.3: the direct light through thin blades and edges).
+fn ll_forward(cs: f32) -> f32 {
+    let g = 0.5;
+    let hg = (1.0 - g * g) / (4.0 * LK_PI * pow(max(1.0 + g * g - 2.0 * g * cs, 1e-4), 1.5));
+    return 0.7 + 0.3 * hg * LK_PI;
+}

@@ -68,6 +68,7 @@ pub mod lamp_kinds; // (`--lamp-kinds`)
 pub mod receivers_first; // (`--receivers-first`)
 pub mod city_solid; // (`--city-depth-first`)
 pub mod rest_order; // (`--rest-far-last`)
+pub mod prop_kinds; // (measuring only) one kind of plant left out of the picture or of the shadow maps
 pub mod cc0_decals; // street wear decals
 pub mod devlog; // unified runtime DevLogs mode (`--devlogs` / `EO_DEVLOGS` / F9 / UI toggle)
 pub mod drs; // (`--dynamic-res`) zero-allocation closed-loop dynamic resolution controller
@@ -1236,6 +1237,8 @@ pub struct Renderer {
     /// the far terrain (farshore.rs), attached once its cooked heightfield is read.
     pub farshore: std::sync::OnceLock<farshore::FarShoreGpu>,
     planet: Option<planet::Draw>,
+    /// (`--planet-trees`) the regional view's own instances over the props library.
+    planet_plants: std::sync::OnceLock<Box<planet::PlantLibrary>>,
     pub mesh_decals: std::sync::OnceLock<mesh_decals::MeshDecalsGpu>,
     /// the bridges' wire members (landmarks.rs); their solids are static objects of the table.
     pub landmarks: std::sync::OnceLock<landmarks::LandmarksGpu>,
@@ -2813,6 +2816,7 @@ impl Renderer {
             surf: std::sync::OnceLock::new(), // surf
             farshore: std::sync::OnceLock::new(), // farshore
             planet: None,
+            planet_plants: std::sync::OnceLock::new(),
             mesh_decals: std::sync::OnceLock::new(), // (`--decals-by-cause`) reversed-Z mesh decal pass
             landmarks: std::sync::OnceLock::new(), // landmarks
             cc0: cc0_gpu, // cc0
@@ -4365,6 +4369,7 @@ impl Renderer {
         *self.last_eye.lock().unwrap() = cam.eye.to_array();
         if let Some(planet) = &self.planet {
             planet.update_clusters(queue, planes, cam.eye.to_array());
+            planet.update_plants(self, queue, &cameras); // (`--planet-trees`)
             planet.update_glass(queue);
         } else {
             self.facade.update_glass(queue, None);
@@ -5478,6 +5483,7 @@ impl Renderer {
                 if part == CityPart::Opaque {
                     if let Some(blades) = planet.blades() { blades.draw(&mut pass, &self.look); }
                 } else if !planet.space {
+                    if part == CityPart::Rest { planet.draw_plants_rest(self, &mut pass); } // (`--planet-trees`)
                     self.look.draw_sky(&mut pass);
                 }
                 return;
@@ -6036,6 +6042,7 @@ impl Renderer {
         if city_view && rest_meas & 2 == 0 && let Some(p) = self.props.get() {
             p.foliage_feedback(enc);
         }
+        if let Some(planet) = &self.planet { planet.plant_feedback(self, enc); } // (`--planet-trees`)
         self.request_virtual_pages(enc, active_depth, drs_active_size.unwrap_or(render_size), lts);
         self.cut_frame(enc, split_finish::at::OPAQUE);
         // (`--glass-reproject`) the RT G-buffer's normal and the glass's traced reflection for the resolve

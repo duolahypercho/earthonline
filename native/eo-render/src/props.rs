@@ -92,6 +92,33 @@ pub const F_SIGN_BACK_AGED: u32 = 256;
 pub const F_PLANT_CAST: u32 = 512;
 /// Priority 7 (`--screen-cull`): reject camera-view props projecting below ~1.5 px.
 pub const F_SCREEN_CULL: u32 = 1024;
+/// (`--tree-shadow-detail`) a street tree casts into the two nearer cascades from its middle level.
+pub const F_TREE_SHADOW: u32 = 2048;
+
+static TREE_SHADOW: AtomicBool = AtomicBool::new(false);
+
+/// (`--tree-shadow-detail`, off by default, with `--tree-impostors`) Past 10 m every sun caster is
+/// its model's coarsest level: for a street tree a dozen cards up to 3.4 m across, in cascades whose
+/// texels are 2 and 5 cm. On, a street tree casts there from its middle level.
+/// Lab toggle `tree_shadow_detail`; `LookOptions::tree_shadow_detail` holds it, live, and each
+/// frame's props pass carries it here for the traced leaf shadows (rt_leaf.rs).
+pub fn set_tree_shadow_detail(on: bool) {
+    TREE_SHADOW.store(on, Ordering::Relaxed);
+}
+
+pub fn tree_shadow_detail() -> bool {
+    crate::lab::toggle_bool("tree_shadow_detail", TREE_SHADOW.load(Ordering::Relaxed))
+}
+
+static TREE_SHADOW_TRACED: AtomicBool = AtomicBool::new(false);
+
+/// The props pass's last answer, for the traced leaves (rt_leaf.rs), which ask once per
+/// tree: `tree_shadow_detail` reads the environment. As the cascades' rule, only with
+/// `--tree-impostors`.
+pub(crate) fn tree_shadow_detail_traced() -> bool {
+    TREE_SHADOW_TRACED.load(Ordering::Relaxed)
+}
+
 pub const F_ALL: u32 = 31 | F_AFLOAT | F_RETRO_VIEWER | F_SIGN_BACK_AGED | F_PLANT_CAST;
 
 static LOOSE_PROPS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -107,6 +134,12 @@ pub(crate) fn loose_props() -> bool {
     LOOSE_PROPS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// An instance's `variant`, bit 31: it stands under a roof, so the wind does not move it
+/// (props_types.wgsl `PR_SHELTERED_BIT`; no model's own variant word uses it).
+pub const VARIANT_SHELTERED: u32 = 1 << 31;
+/// An instance's `variant`, bit 29: no baked far picture stands in for it (a plant placed
+/// by hand), so it keeps its mesh to its model's draw distance (`PR_WHOLE_BIT`).
+pub const VARIANT_WHOLE: u32 = 1 << 29;
 /// A slot no instance uses (its model is out of range).
 pub const EMPTY: GpuPropInstance = GpuPropInstance { pos: [0.0; 3], yaw: 0.0, scale: [0.0; 3], model: u32::MAX, variant: 0, lamp: 0, slope: 0.0, pad: 0 };
 
@@ -944,6 +977,43 @@ fn leaf_shapes_shader_validates_and_strips_out() {
     }
 }
 
+/// (`--leaf-light`) A survey tree's leaves lit by their place in the crown. Off, the draw module is
+/// the file's lines without the `ll:` blocks; on, it holds props_leaf_lit.wgsl, reads no texture the
+/// leaf did not read before, discards nothing of its own, and validates bare and in the play look.
+#[test]
+fn leaf_light_shader_validates_and_strips_out() {
+    use crate::look::ShaderFeatures;
+    let file = crate::wgsl!("props_draw.wgsl");
+    let base = crate::props_yards::draw_wgsl_with(false, true, true, false, None, true);
+    assert!(!base.contains("pr_ll_") && !base.contains("leaf_seen") && !base.contains("// ll:"), "off: nothing of it");
+    let on = marker_select(&marker_select(file, "lsh", true), "op", true);
+    let off = crate::props_yards::leaf_light_select(&on, false);
+    let on = crate::props_yards::leaf_light_select(&on, true);
+    assert!(!on.contains("// ll:") && !off.contains("// ll:"), "no marker is left");
+    let gone: Vec<&str> = off.lines().filter(|l| !on.contains(*l)).collect();
+    assert_eq!(gone.len(), 2, "only two lines are replaced: {gone:?}");
+    let lit = crate::wgsl!("props_leaf_lit.wgsl");
+    assert!(!lit.contains("discard") && !lit.contains("atomic") && !lit.contains("textureSample"));
+    let types = pr_types_src();
+    let play = ShaderFeatures { cinematic: true, cinematic_shaders: true, game_cinematic: true, taa_polish: true, aaa_buildings: crate::look::AAA_ALL, nature: crate::look::NATURE_ALL, ..ShaderFeatures::ALL };
+    let on = {
+        // the whole module as `draw_wgsl_with` puts it together, its switches' blocks in or out
+        let whole = crate::props_leaf_vein::select(&on);
+        let whole = marker_select(&marker_select(&marker_select(&whole, "yd", false), "cr", false), "cl", false);
+        format!("{whole}\n{}", crate::props_yards::leaf_shapes_wgsl())
+    };
+    for (label, features) in [("bare", ShaderFeatures::NONE), ("play look", play)] {
+        let src = crate::look::with_shader_features(features, || {
+            format!("{}\n{}\n{}", crate::look::props_city_base_source(), types, signal_light_select(&crate::look::sf_select(&on)))
+        });
+        assert!(src.contains("return pr_leaf_lit(in, s, m, n, v, leaf_through, dpx, dpy);"));
+        let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(&src)));
+        wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(&src)));
+    }
+}
+
 /// (`--leaf-shapes`) The GPU's own compiler builds every prop pipeline with the drawn leaves in
 /// `prop-cutout`, which stands at Apple Metal's compiler limit, with the play look's cinematic
 /// and nature sets on top of the full set. Its own process: the survey switches are global.
@@ -1301,6 +1371,24 @@ fn park_botanical_shader_flags_and_validation() {
     }
 }
 
+/// A placed plant's two `variant` bits are the shaders': the wind (colour, shadow and
+/// velocity) and the rain stop at a sheltered one, and the impostor's camera end at a whole one.
+#[test]
+fn a_placed_plants_variant_bits_reach_the_shaders() {
+    let types = crate::wgsl!("props_types.wgsl");
+    assert!(types.contains(&format!("const PR_SHELTERED_BIT: u32 = {VARIANT_SHELTERED:#x}u;")));
+    assert!(types.contains(&format!("const PR_WHOLE_BIT: u32 = {VARIANT_WHOLE:#x}u;")));
+    for (file, n) in [(types, 2), (crate::wgsl!("props_velocity.wgsl"), 2), (crate::wgsl!("props_draw.wgsl"), 3)] {
+        assert_eq!(file.matches("& PR_SHELTERED_BIT)").count(), n);
+    }
+    assert!(cull_source(None, true).contains("(inst.variant & PR_WHOLE_BIT) != 0u"));
+    // (nor does the vegetation's thinning grow it past its given size)
+    let scale = types.split("fn pr_veg_scale").nth(1).and_then(|t| t.split("fn pr_verge").next()).expect("pr_veg_scale");
+    let whole = scale.find("(i.variant & PR_WHOLE_BIT) != 0u").expect("a placed plant is not thinned");
+    assert!(whole < scale.find("pr_veg_thin(i.model)").expect("the thinning"));
+    assert!(!cull_source(None, false).contains("PR_WHOLE_BIT"));
+}
+
 /// (`--leaf-pbr` off) the cull's text is the file's with the routing's blocks left out, the
 /// markers dropped and nothing added; the colour module has no leaf pipeline in it.
 #[test]
@@ -1511,7 +1599,7 @@ fn tree_impostors_off_leaves_the_cull_as_it_was() {
                 _ => {}
             }
         }
-        let expect = marker_select(&marker_select(&(lines.join("\n") + "\n"), "lp", lp.is_some()), "lo", false);
+        let expect = marker_select(&marker_select(&marker_select(&(lines.join("\n") + "\n"), "lp", lp.is_some()), "ts", false), "lo", false);
         assert!(off.ends_with(&expect), "the off cull is the file's off text (after the leaf routing's header)");
     }
 }
@@ -2064,6 +2152,7 @@ pub(crate) fn cull_source(lp_first: Option<u32>, ti: bool) -> String {
 
 fn cull_source_with(lp_first: Option<u32>, ti: bool, loose: bool) -> String {
     let body = marker_select(&marker_select(&marker_select(crate::wgsl!("props_cull.wgsl"), "ti", ti), "lp", lp_first.is_some()), "lo", loose);
+    let body = crate::tree_impostors::by_size_select(&body, ti && crate::tree_impostors::by_size());
     let (projection, _) = crate::wgsl!("cluster_geometry/nanite_pages/lod.wgsl")
         .split_once("fn evaluate_lod(").expect("shared projected sphere cut");
     let body = format!("{projection}\n{body}");
@@ -2420,6 +2509,8 @@ pub struct PropsGpu {
     time_bits: AtomicU32,
     pub mesh_count: u32,
     pub model_count: u32,
+    models: wgpu::Buffer,
+    kinds: crate::prop_kinds::Kinds,
     indirect_count: bool,
     vbuf: wgpu::Buffer,
     ibuf: wgpu::Buffer,
@@ -2940,6 +3031,12 @@ fn offsets_source(lp_first: Option<u32>, ti: bool, glass: bool, capacity: Option
     marker_select(&body, "mg", glass)
 }
 
+/// (`--tree-impostors`) Whether the cull ends a model's camera draw where its impostor takes
+/// over. The regional view draws no impostors, so its models keep their own draw distance.
+pub(crate) fn camera_ends(models: &[crate::props_lib::GpuPropModel], regional: bool) -> bool {
+    !regional && models.iter().any(|m| m.cast[2] != 0)
+}
+
 pub(super) static SURVEY_LIMITS: std::sync::OnceLock<wgpu::Limits> = std::sync::OnceLock::new();
 
 /// First successful device's limits, for the props loader running off the render thread.
@@ -2981,6 +3078,16 @@ fn survey_buffers_respect_allocation_and_storage_limits() {
 impl PropsGpu {
     /// Build on any thread (pipelines, buffers, texture mips): `init` from `Renderer::props_init`.
     pub fn new(pi: &PropsInit, lib: &PropLibrary) -> Result<Self> {
+        Self::build(pi, lib, false)
+    }
+
+    /// (`--planet-trees`) The regional view's instances: nothing is cooked for the ray
+    /// scene, and no model leaves the camera for an impostor, which that view never draws.
+    pub(crate) fn new_regional(pi: &PropsInit, lib: &PropLibrary) -> Result<Self> {
+        Self::build(pi, lib, true)
+    }
+
+    fn build(pi: &PropsInit, lib: &PropLibrary, regional: bool) -> Result<Self> {
         let d = &pi.device;
         let q = &pi.queue;
         let (sample_count, debug_ids, late_bgl) = (pi.sample_count, pi.debug_ids, &pi.late_bgl);
@@ -3006,7 +3113,7 @@ impl PropsGpu {
         let empty = |label: &str, size: u64, usage: wgpu::BufferUsages| d.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: size.max(16).next_multiple_of(16), usage, mapped_at_creation: false });
         // (also read as storage by the lamp and headlight shadow maps' casters, light_shadow.rs,
         // and as BLAS input when hardware RT is enabled)
-        let rt_on = crate::rt_scene::wanted() && d.features().contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
+        let rt_on = !regional && crate::rt_scene::wanted() && d.features().contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
         let blas_input = if rt_on { U::BLAS_INPUT } else { U::empty() };
         use crate::rigid_vegetation::population::{Population, Prepared};
         let (packed, foliage_failure) = if crate::rigid_vegetation::foliage_enabled() {
@@ -3044,11 +3151,13 @@ impl PropsGpu {
             .then(crate::rt_scene::wind::Catalog::default);
         let rt_leaf = (rt_on && crate::rt_leaf::enabled()).then(|| crate::rt_leaf::build_with_wind(lib, wind.as_mut()));
         let meshes = init("prop-meshes", bytemuck::cast_slice(packed.as_ref().map_or(&lib.meshes, |p| &p.meshes)), U::STORAGE | dynamic);
-        let models = init("prop-models", bytemuck::cast_slice(packed.as_ref().map_or(&lib.models, |p| &p.models)), U::STORAGE);
+        let model_table = packed.as_ref().map_or(&lib.models, |p| &p.models);
+        let models = init("prop-models", bytemuck::cast_slice(model_table), U::STORAGE | U::COPY_DST);
+        let kinds = crate::prop_kinds::Kinds::new(model_table);
         // streamed plant pages rewrite their mesh records, so every mesh may then have both parts
         let casters_seen = crate::shadow_bounds::asked().then(|| {
             std::sync::Mutex::new(crate::shadow_bounds::PropCasters::new(
-                packed.as_ref().map_or(&lib.models, |p| &p.models).iter().map(|m| (m.meshes, m.cast)),
+                model_table.iter().map(|m| (m.meshes, m.cast)),
                 if packed.is_some() { vec![[true; 2]; lib.meshes.len()] } else { lib.meshes.iter().map(|m| [m.count > 0, m.cut_count > 0]).collect() },
             ))
         });
@@ -3176,7 +3285,7 @@ impl PropsGpu {
         // (`--leaf-pbr`) the arbor meshes' alpha-tested parts routed to the leaf pipeline
         let lp_first = lib.arbor.as_ref().filter(|_| lib.leaf_pbr).map(|a| a.first_mesh).filter(|&f| f < mesh_count);
         // (`--tree-impostors`) the street trees' camera end, where their models carry one
-        let ti = lib.models.iter().any(|m| m.cast[2] != 0);
+        let ti = camera_ends(&lib.models, regional);
         let capacity = offsets_capacity(mesh_count, eo_props::survey_models::natural_leaves(), d.limits().max_compute_workgroup_storage_size);
         let (offsets, offsets_groups) = if capacity.is_some() { ("offsets", PROP_CULL_VIEWS) } else { ("offsets_large", 1) };
         let mut pr_facts = pr_types_facts(Some(lib));
@@ -3737,6 +3846,8 @@ impl PropsGpu {
             time_bits: AtomicU32::new(0),
             mesh_count,
             model_count: lib.models.len() as u32,
+            models,
+            kinds,
             indirect_count,
             vbuf,
             ibuf,
@@ -4174,6 +4285,8 @@ impl PropsGpu {
         } else {
             ([0.94f32, 0.34], 0.06, 0.0, 0)
         };
+        // (`plant/wind.sway`, a live setting; 1.0 unset, so the number is the one before)
+        let wind_amp = wind_amp * crate::veg_family::catalog::plant_settings::sway();
         let mut grove_draws = (false, false);
         if let Some(f) = &self.foliage {
             let left = f.update(queue, &self.ibuf, &self.casters.meshes, cam.eye.to_array(), look.encoded_shadow_mask());
@@ -4263,6 +4376,12 @@ impl PropsGpu {
         if crate::pbr_pipeline::screen_cull() {
             feat |= F_SCREEN_CULL;
         }
+        set_tree_shadow_detail(look.options.tree_shadow_detail);
+        let detail = tree_shadow_detail();
+        if detail {
+            feat |= F_TREE_SHADOW;
+        }
+        TREE_SHADOW_TRACED.store(detail && crate::tree_impostors::enabled(), Ordering::Relaxed);
         let base = PrParams {
             planes,
             cam: [cam.eye.x, cam.eye.y, cam.eye.z, if self.foliage.is_some() {
@@ -4282,6 +4401,7 @@ impl PropsGpu {
         let cascade_bits = if shadow_in { (look.encoded_shadow_mask() & 0b111) << 1 } else { 0 };
         let cam_bits = if occlusion || !cam_in { 0 } else { 0b110001 };
         let run_s = cascade_bits | cam_bits;
+        self.kinds.update(queue, &self.models);
         let s = PrParams { mode: [run_s, run_s, feat, plant_h0], ..base };
         let c = PrParams { mode: [0b110001, 0b110001, feat, plant_h0], ..base };
         queue.write_buffer(&self.params_s, 0, bytemuck::bytes_of(&s));
@@ -5125,6 +5245,20 @@ mod survey_offsets {
         assert_eq!(offsets_capacity(4096, true, 16384), None);
         assert_eq!(offsets_capacity(4096, true, 32768), Some(4096));
         assert_eq!(offsets_capacity(4097, true, 32768), None);
+    }
+
+    /// (`--tree-screen-size`) the cull with a street tree's levels by its size on the screen.
+    #[test]
+    fn the_size_rule_validates_in_the_cull() {
+        let body = marker_select(&marker_select(crate::wgsl!("props_cull.wgsl"), "ti", true), "lp", false);
+        let body = crate::tree_impostors::by_size_select(&body, true);
+        let (projection, _) = crate::wgsl!("cluster_geometry/nanite_pages/lod.wgsl").split_once("fn evaluate_lod(").unwrap();
+        let src = format!("{}\n{projection}\n{body}\nfn pr_occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {{ return false; }}\n", pr_types_src());
+        assert!(src.contains("m.lod.y = far;"));
+        let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+        wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
     }
 
     fn source(lp: Option<u32>, ti: bool, glass: bool, capacity: Option<u32>) -> String {

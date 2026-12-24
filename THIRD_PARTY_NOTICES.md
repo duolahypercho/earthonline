@@ -286,6 +286,10 @@ Public Works street-tree data (PDDL 1.0) and the species table described in
 The accompanying shoot orientations and individual blade samples in
 `survey-foliage-v1.json.gz` come from the same procedural generator.
 `survey-foliage-v1.json.NOTICE.txt` records the exporter and input digests.
+`survey-forms-v1.json.gz` (`--tree-forms`) is output of the same generator, reshaped
+by `scripts/vegetation/build-survey-forms.py` with the same city data and the USDA
+Forest Service Urban Tree Database (RDS-2016-0005);
+`survey-forms-v1.json.NOTICE.txt` lists its inputs and digests.
 The original meshes use the game's existing vegetation atlas.
 The optional `public/assets/vegetation/survey-sprays-v1.png` is baked from
 these procedural records by `scripts/vegetation/bake-survey-sprays.py`.
@@ -406,6 +410,14 @@ carries its sources under `meta.sources`.
   Gen. Tech. Rep. PSW-GTR-253, https://doi.org/10.2737/PSW-GTR-253). U.S.
   Government work: "can be used without additional permissions or fees";
   the citation is requested. [Build record](public/data/sf/sf-tree-allometry.NOTICE.txt).
+- **World ecoregion and climate grid**
+  (`native/eo-props/data/biome-grid-v1.bin.gz`): Ecoregions 2017 (c) RESOLVE
+  (Dinerstein et al. 2017, doi:10.1093/biosci/bix014), CC BY 4.0; Koeppen-Geiger
+  maps (Beck et al. 2023, doi:10.1038/s41597-023-02549-6), CC BY 4.0 as the
+  text of https://www.gloh2o.org/koppen/ states. To confirm before a release:
+  the link under those words points at the CC BY-NC 4.0 deed and the figshare
+  record names no licence. Both rasterised to 0.25 degrees; see the
+  [build record](native/eo-props/data/biome-grid-v1.NOTICE.txt).
 - **SF Planning, San Francisco Land Use** (`c5ge-t6pj`): CC0 1.0, as
   recorded in `public/data/sf/building-metadata/*/index.json`.
 - **U.S. Geological Survey, 3D Elevation Program** (1 m DEM in

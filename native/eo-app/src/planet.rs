@@ -13,6 +13,7 @@ mod kit;
 pub(crate) mod live;
 mod model;
 mod osm;
+mod plants;
 #[cfg(test)]
 mod package;
 #[cfg(test)]
@@ -67,6 +68,8 @@ pub struct Options {
     pub parking: bool,
     pub turf: bool,
     pub furniture: bool,
+    /// (`--planet-trees`) the package's mapped trees.
+    pub trees: bool,
 }
 
 impl Options {
@@ -136,6 +139,8 @@ struct Cook {
     parking: bool,
     turf: bool,
     furniture: bool,
+    trees: bool,
+    plants: Option<plants::Plants>,
     stream: Stream,
     package: Option<Package>,
     route: Option<route::Route>,
@@ -147,6 +152,16 @@ struct Cook {
         Arc<eo_render::authored::AuthoredSet>,
     )>,
     cache: Option<PathBuf>,
+}
+
+/// Optional: a survey that cannot be read keeps the region without trees.
+fn read_plants(on: bool, file: &std::path::Path, source: &eo_assets::region::OsmSource) -> Option<plants::Plants> {
+    if !on {
+        return None;
+    }
+    plants::Plants::open(file, source)
+        .map_err(|e| eprintln!("planet: skipping trees of {}: {e:#}", file.display()))
+        .ok()
 }
 
 /// Only the on-grade part of the selected package can share terrain depth,
@@ -169,6 +184,7 @@ fn regional_path(w: &osm::Footway) -> Option<eo_render::planet::SurveyedPath<'_>
 
 impl Cook {
     fn new(options: &Options, shared: Option<Arc<Terrain>>) -> Result<Self> {
+        eo_render::planet::set_trees_wanted(options.trees);
         let paths = DataPaths::discover()?;
         let terrain = match shared {
             Some(t) => t,
@@ -205,6 +221,9 @@ impl Cook {
             parking: options.parking,
             turf: options.surveyed_turf(),
             furniture: options.furniture,
+            trees: options.trees,
+            plants: path.zip(package.as_ref().and_then(|p| p.osm.as_ref()))
+                .and_then(|(file, source)| read_plants(options.trees, file, source)),
             stream,
             package,
             route,
@@ -395,6 +414,14 @@ impl Cook {
             }
         } else {
             scene
+        };
+        let scene = match &self.plants {
+            // As benches: only with the package's buildings resident.
+            Some(plants) if focus.level() == DETAIL_LEVEL && !self.models.is_empty() => {
+                let (list, report) = plants.place(&self.stream, frame);
+                scene.with_plants(list, report)
+            }
+            _ => scene,
         };
         let required = self.models.len() - optional;
         let scene = if self.lumen && focus.level() == DETAIL_LEVEL {

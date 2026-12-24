@@ -769,6 +769,21 @@ pub fn tree_walk_room() -> bool {
     TREE_WALK_ROOM.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// `--steady-far-trees` (off by default): a list tree's drawn look (street form, scale, height
+/// scale, yaw) comes from the tree alone, not from where the walk seats it, so the distant
+/// estimate (`Furniture::tree_estimate`) and the planned tree are one and nothing swaps as its
+/// tile loads. Off, both as before.
+static STEADY_FAR_TREES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Set before the furniture world is built (eo-app, from `--steady-far-trees`).
+pub fn set_steady_far_trees(on: bool) {
+    STEADY_FAR_TREES.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn steady_far_trees() -> bool {
+    STEADY_FAR_TREES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// (`--tree-walk-room`) The step `Furniture::drawn_walk_behind` reads the drawn paving in, m
 /// (INFERRED: a third of the street options' `frontageStep`, 0.15 m, the step the frontage
 /// paving itself is laid out to a footprint in, so its end is found to within 5 cm).
@@ -811,6 +826,8 @@ pub struct Furniture {
     pub young_trees: bool,
     /// `--tree-walk-room` (`tree_walk_room()` when the world was built): see `set_tree_walk_room`.
     pub tree_walk_room: bool,
+    /// `--steady-far-trees` (`steady_far_trees()` when the world was built): see `set_steady_far_trees`.
+    pub steady_far_trees: bool,
     /// The list trees joined to the current DataSF records (with `--tree-sizes`, `--tree-species`
     /// or `--species-table`).
     pub tree_join: Option<crate::tree_survey::TreeJoin>,
@@ -983,6 +1000,7 @@ impl Furniture {
             allometry_fix: allometry_fix(),
             young_trees: young_trees(),
             tree_walk_room: tree_walk_room(),
+            steady_far_trees: steady_far_trees(),
             tree_join: None,
             arbor: crate::arbor::enabled(),
             arbor_variants: vec![],
@@ -1123,7 +1141,8 @@ impl Furniture {
     /// the distant impostors before any ribbon near it has been walked: at its surveyed point on
     /// the terrain and the footway's lift, its street form as `tree_spec` picks it (its survey form's at station 0
     /// where the species is not drawn), its scale and height scale by `seat`'s rules at the middle
-    /// of their random spans, its arbor tag (`--arbor`), a yaw from its index. None for a palm.
+    /// of their random spans, its arbor tag (`--arbor`), a yaw from its place. None for a palm.
+    /// (`--steady-far-trees`) instead `listed_look`, which the walk's tree wears too.
     /// The walk's own placement replaces it once a tile holding it is planned
     /// (`TilePlacement::trees`).
     pub fn tree_estimate(&self, w: &PropsWorld, id: u32) -> Option<crate::Prop> {
@@ -1134,34 +1153,82 @@ impl Furniture {
         if t.form == "palm" {
             return None;
         }
-        let variants = self.variant_count(self.k("tree"));
-        let species_variant = if self.tree_species {
-            let species = self.tree_join.as_ref().and_then(|j| j.species(t.id));
-            crate::eztree::species_tree_variant(&t.genus, species, variants, t.leaf.as_deref())
+        let (variant, scale, height_scale, yaw) = if self.steady_far_trees {
+            self.listed_look(&t, None)
         } else {
-            None
+            let variants = self.variant_count(self.k("tree"));
+            let species_variant = if self.tree_species {
+                let species = self.tree_join.as_ref().and_then(|j| j.species(t.id));
+                crate::eztree::species_tree_variant(&t.genus, species, variants, t.leaf.as_deref())
+            } else {
+                None
+            };
+            let variant = species_variant.or_else(|| crate::eztree::surveyed_tree_variant(&t.form, variants, 0.0, t.leaf.as_deref()).ok()).unwrap_or(0);
+            let (scale, height_scale) = self.middle_scales(&t, variant);
+            (variant, scale, height_scale, (crate::arbor::instance_hash(t.x, t.z) & 0xffff) as f64 / 65536.0 * std::f64::consts::TAU)
         };
-        let variant = species_variant.or_else(|| crate::eztree::surveyed_tree_variant(&t.form, variants, 0.0, t.leaf.as_deref()).ok()).unwrap_or(0);
-        let (scale, height_scale) = self.middle_scales(&t, variant);
         let mut tagged = variant as u16;
         if self.arbor
             && let Some(taxon) = crate::arbor::taxon_for_genus(&t.genus)
         {
             tagged = crate::arbor::tag_variant(tagged, taxon, self.arbor_variants.get(id as usize).copied().unwrap_or(0) as usize);
         }
-        let yaw = (crate::arbor::instance_hash(t.x, t.z) & 0xffff) as f64 / 65536.0 * std::f64::consts::TAU;
         // on the terrain plus the footway's lift, as the far list stands it (`PropsWorld::ground`, the
         // drawn street surface, takes tens of milliseconds a point: the walk's own place replaces this)
         let y = w.street.ground(t.x, t.z) + w.street.o.footway_lift;
         Some(crate::Prop { model: crate::Model::Tree, pos: [t.x, y, t.z], yaw, scale: [scale as f32, height_scale as f32, scale as f32], variant: tagged, live: crate::Live::None })
     }
 
+    /// (`--steady-far-trees`) List tree `t`'s street form, scale, height scale and yaw, from what
+    /// the estimate and the walk both know: `alley` (the walk's alley fit, a fact of its ribbon),
+    /// else the species table's form, else its species', else its survey form's; `seat`'s random
+    /// spans and the yaw drawn from its survey position.
+    fn listed_look(&self, t: &TreeRec, alley: Option<usize>) -> (usize, f64, f64, f64) {
+        let variants = self.variant_count(self.k("tree"));
+        let species = self.tree_join.as_ref().and_then(|j| j.species(t.id));
+        let chosen = alley.or_else(|| {
+            if self.species_table {
+                species.and_then(|s| crate::arbor::species::table_tree_variant(s, variants, t.leaf.as_deref()))
+            } else if self.tree_species {
+                crate::eztree::species_tree_variant(&t.genus, species, variants, t.leaf.as_deref())
+            } else {
+                None
+            }
+        });
+        // a "tall" tree alternates ash and oak by `round(station * 7)`: by its list index here
+        let variant = chosen.or_else(|| crate::eztree::surveyed_tree_variant(&t.form, variants, t.id as f64 / 7.0, t.leaf.as_deref()).ok()).unwrap_or(0);
+        let h = crate::arbor::instance_hash(t.x, t.z);
+        let unit = |shift: u32| ((h >> shift) & 0xffff) as f64 / 65536.0;
+        let (scale, height_scale) = self.scales_at(t, variant, Some([unit(16), unit(32)]));
+        (variant, scale, height_scale, unit(0) * std::f64::consts::TAU)
+    }
+
+    /// (`--steady-far-trees`) The walk's placed list tree dressed in `listed_look`, once its seat
+    /// has passed (`Walk::trees`). A leaning form keeps the walk's turn toward the road.
+    fn steady_item(&self, t: &TreeRec, alley: Option<usize>, item: &mut Item) {
+        if !self.steady_far_trees || t.form == "palm" {
+            return;
+        }
+        let (variant, scale, height_scale, yaw) = self.listed_look(t, alley);
+        let species = crate::eztree::street_tree_species().ok().and_then(|s| s.get(variant)).and_then(|id| crate::eztree::ez_species(id).ok());
+        if !species.and_then(|s| s.street_lean_m).is_some_and(|l| l > 0.0) {
+            item.rotation = yaw;
+        }
+        (item.variant, item.scale, item.height_scale) = (variant as u32, scale, height_scale);
+    }
+
     /// A list tree's scale and height scale as street form `variant` by `seat`'s rules, their
     /// random parts at the middle of their spans.
     fn middle_scales(&self, t: &TreeRec, variant: usize) -> (f64, f64) {
+        self.scales_at(t, variant, None)
+    }
+
+    /// `seat`'s scale and height scale for list tree `t` as `variant`, its two random draws
+    /// (0..1) `jitter`, or the middle of their spans.
+    fn scales_at(&self, t: &TreeRec, variant: usize, jitter: Option<[f64; 2]>) -> (f64, f64) {
         let species = crate::eztree::street_tree_species().ok().and_then(|s| s.get(variant)).and_then(|id| crate::eztree::ez_species(id).ok());
-        // `seat`'s scale, its random part at its middle
-        let mut scale = 0.82 + 0.25;
+        // `seat`'s scale and its random part
+        let mut scale = jitter.map_or(0.82 + 0.25, |r| 0.82 + r[0] * 0.5);
         if let Some(c) = t.crown_m.filter(|c| *c > 0.0) {
             let half = species.map(|s| s.max_half_crown_m).filter(|v| *v != 0.0 && v.is_finite()).unwrap_or(self.js.consts.street_tree_max_half_crown);
             let factor = species.and_then(|s| s.crown_factor).filter(|v| *v != 0.0).unwrap_or(1.0);
@@ -1170,7 +1237,7 @@ impl Furniture {
             let (lo, hi) = if t.sized { TREE_SIZED_SCALE } else { (0.82, 1.35) };
             scale = clamp(c * factor / width, lo, hi);
         }
-        let mut height_scale = scale * 1.02;
+        let mut height_scale = scale * jitter.map_or(1.02, |r| 0.92 + r[1] * 0.2);
         if let (Some(h), Some(sp)) = (t.height_m.filter(|h| *h > 0.0), species)
             && sp.height_m > 0.0
         {
@@ -1180,7 +1247,7 @@ impl Furniture {
             let max_h = sp.max_height_m.filter(|v| *v != 0.0).unwrap_or(f64::INFINITY);
             let ceiling = floor.max((1.4f64).min(max_h / sp.height_m));
             let hf = sp.height_factor.filter(|v| *v != 0.0).unwrap_or(1.0);
-            height_scale = clamp(h * hf / sp.height_m, floor, ceiling);
+            height_scale = clamp(h * hf / sp.height_m * jitter.map_or(1.0, |r| 0.95 + r[1] * 0.1), floor, ceiling);
         }
         (scale, height_scale)
     }
@@ -3443,6 +3510,8 @@ impl<'a> Walk<'a> {
                 self.tree_fates.push(TreeFate { id, why: self.last_rejection, at: [f64::NAN; 2], variant: 0, scale: [0.0; 2] });
                 continue;
             }
+            // (`--steady-far-trees`) the look the far estimate drew
+            f.steady_item(&t, fit.as_ref().map(|x| x.1), &mut self.items[placed.unwrap()]);
             let it = &self.items[placed.unwrap()];
             self.tree_fates.push(TreeFate { id, why: "placed", at: [it.x, it.z], variant: it.variant, scale: [it.scale as f32, it.height_scale as f32] });
             // (`--arbor`) a hero species' tree carries its arbor model (its genus class's

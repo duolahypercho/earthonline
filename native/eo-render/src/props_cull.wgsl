@@ -123,6 +123,10 @@ const PR_F_PLANT_CAST: u32 = 512u;
 // a model's `casts.y` bits (props_lib2.rs `CAST_PLANT`, `CAST_EMERGENT`)
 const PR_CAST_PLANT: u32 = 1u;
 const PR_CAST_EMERGENT: u32 = 2u;
+// ti:on+
+// (`--tree-shadow-detail`) a street tree casts into the two nearer cascades from its middle level
+const PR_F_TREE_SHADOW: u32 = 2048u;
+// ti:end
 
 // The cascades an instance casts into: its model's own (`casts.x`), or (G2) at least the near
 // one for a plant whose drawn height (`casts.w`, metres: the top of its levels, props_lib2.rs
@@ -166,6 +170,23 @@ fn pr_eye_model(inst: PrInstance, sphere: PrSphere) -> PrModel {
         m.lod.z = clamp(8.0 * coverage, 5.5, 18.0);
         m.lod.x = clamp(40.0 * coverage, 26.0, m.lod.y * 0.84);
     }
+// ts:on+
+    // (`--tree-screen-size`) a street tree's levels by its size on the screen; one placed by
+    // hand has no picture to hand over to, so it keeps its own
+    if (m.casts.z != 0u && (inst.variant & PR_WHOLE_BIT) == 0u) {
+        let r = m.radius * max(max(inst.scale.x, inst.scale.y), inst.scale.z);
+        let far = min(tree_handover(pr.view_proj, r), m.lod.w);
+        let near = far / TS_MID_END_M;
+        if (PR_BOX_MODEL != PR_NONE && inst.model == PR_BOX_MODEL && m.casts.w == 2u) {
+            m.lod.x = min(m.lod.x, far * 0.84); // (the box tree's own near levels, as above)
+            m.lod.z = min(m.lod.z, m.lod.x * 0.84);
+        } else if (!PR_NANITE_FOLIAGE || (m.casts.y & 0x80000000u) == 0u) {
+            m.lod.x *= near; // (Nanite plants size their near levels themselves, below)
+            m.lod.z *= near;
+        }
+        m.lod.y = far;
+    }
+// ts:end
     if (PR_NANITE_FOLIAGE && (m.casts.y & 0x80000000u) != 0u && inst.model != PR_BOX_MODEL) {
         // Preserve the artist's level edges at the reference camera. Use the
         // sphere's projected tangents to extend detail off axis and on zoom.
@@ -192,6 +213,12 @@ fn pr_eye_model(inst: PrInstance, sphere: PrSphere) -> PrModel {
             m.lod.z = min(m.lod.z * factor, m.lod.x * (1.0 - PR_FADE_BAND));
         }
     }
+// ti:on+
+    // (a plant placed by hand: no impostor stands in, so no camera end)
+    if ((inst.variant & PR_WHOLE_BIT) != 0u) {
+        m.casts.z = 0u;
+    }
+// ti:end
     return m;
 }
 fn pr_camera_lod_of(m: PrModel, d: f32) -> u32 {
@@ -370,7 +397,14 @@ fn classify(@builtin(global_invocation_id) gid: vec3<u32>) {
             || (c == 1u && (s.r < 2.2 || d > 98.0)) || (c == 2u && (s.r < 4.0 || d > 145.0)) || !pr_in_cascade(c, s)) {
             continue;
         }
+// ti:off+
         let shadow_lod = select(max(lod, min(c + 1u, 2u)), 2u, yard || c >= 1u || d > 10.0);
+// ti:on+
+        var shadow_lod = select(max(lod, min(c + 1u, 2u)), 2u, yard || c >= 1u || d > 10.0);
+        if ((pr.mode.z & PR_F_TREE_SHADOW) != 0u && pr_models[inst.model].casts.z != 0u && c < 2u) {
+            shadow_lod = min(shadow_lod, 1u);
+        }
+// ti:end
         let botanical = m.casts.w == 2u && inst.model == PR_BOX_MODEL;
         let fine_shadow = botanical && c == 0u && d < 18.0;
         let ordinary = pr_mesh_at(m, select(shadow_lod, 0u, fine_shadow));

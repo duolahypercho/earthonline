@@ -4,7 +4,7 @@ use super::*;
 use eo_ui::photo::{PhotoPanel, PhotoRow};
 use winit::keyboard::KeyCode;
 
-const GROUPS: &[&str] = &["vehicle/", "person/", "creature/", "prop/", ""];
+const GROUPS: &[&str] = &["vehicle/", "person/", "creature/", "prop/", "plant/", "planter/", ""];
 
 pub(super) const PAGES: &[(&str, &[&str])] = &[
     ("Create", &["Library", "Asset", "Distance", "Spawn"]),
@@ -132,6 +132,7 @@ impl Drawer {
             .catalog
             .models
             .keys()
+            .chain(scene.catalog.plants.keys())
             .filter(move |s| s.starts_with(prefix))
     }
     pub fn key(&mut self, visible: bool, key: KeyCode, repeat: bool) -> bool {
@@ -484,7 +485,7 @@ impl Session {
                     let mut o = obj.clone();
                     let mut id = id.clone();
                     match target {
-                        "X" => o.position[0] += diff as f32 * 0.25,
+                        "X" => o.nudge(0, diff as f32 * 0.25, s),
                         "Hidden" => o.hidden = !o.hidden,
                         "Clip" => {
                             let clips = editor::CLIPS;
@@ -499,10 +500,10 @@ impl Session {
                                 Some((o.phase.unwrap_or(0.) + diff as f32 * 0.05).clamp(0., 1.))
                         }
                         "Play clip" => o.phase = None,
-                        "Y" => o.position[1] += diff as f32 * 0.1,
-                        "Z" => o.position[2] += diff as f32 * 0.25,
+                        "Y" => o.nudge(1, diff as f32 * 0.1, s),
+                        "Z" => o.nudge(2, diff as f32 * 0.25, s),
                         "Yaw" => o.yaw = (o.yaw + diff as f32 * 5.).rem_euclid(360.),
-                        "Scale" => o.scale = (o.scale + diff as f32 * 0.1).clamp(0.1, 10.),
+                        "Scale" => o.grow(diff as f32 * 0.1, &s.catalog),
                         "Paint" => {
                             let colors =
                                 ["ffffff", "205087", "992f21", "ecc66a", "263443", "508666"];
@@ -517,7 +518,8 @@ impl Session {
                         }
                         "Duplicate" => {
                             id = format!("object.local-{}", s.version + 1);
-                            o.position[0] += 2.;
+                            // (a potted one 5 cm along, in the same pot)
+                            o.nudge(0, if o.on.is_some() { 0.25 } else { 2. }, s);
                         }
                         _ => {}
                     }
@@ -610,7 +612,7 @@ impl Session {
                 }
                 "Library" => format!(
                     "{} ({})",
-                    ["Vehicles", "People", "Creatures", "Props", "All"][d.category],
+                    ["Vehicles", "People", "Creatures", "Props", "Plants", "Planters", "All"][d.category],
                     d.assets(s).count()
                 ),
                 "Asset" => d

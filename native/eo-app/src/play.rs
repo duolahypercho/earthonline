@@ -1280,6 +1280,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--planet-turf" | "--no-planet-turf" => o.planet.turf = s == "--planet-turf",
             "--planet-footways" | "--no-planet-footways" => o.planet.footways = s == "--planet-footways",
             "--planet-furniture" | "--no-planet-furniture" => o.planet.furniture = s == "--planet-furniture",
+            "--planet-trees" | "--no-planet-trees" => o.planet.trees = s == "--planet-trees",
             "--no-planet" => o.planet.off = true,
             "--no-planet-cache" => o.planet.no_cache = true,
             "--planet-at" => o.planet.start = Some(crate::planet::parse_pos(&val()?)?),
@@ -1333,6 +1334,8 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if eo_landmarks::suspension::SWITCHES.contains(&s) => {} // eo_landmarks::suspension::features
             s if eo_landmarks::vegetation::GRASS2_SWITCHES.contains(&s) || eo_landmarks::vegetation::GRASS3_SWITCHES.contains(&s) => {} // read by its crate (the grass passes)
             s if eo_landmarks::vegetation::PLANT_DETAIL_SWITCHES.contains(&s) => {} // read by its crate (the near-plant detail pass)
+            "--open-scrub" => {} // read by eo-render (vegetation_models::open_scrub)
+            "--sward-light" | "--no-sward-light" => {} // read by eo-render (lawn_blades_sward_light.rs)
             s if eo_render::props_leaf_vein::SWITCHES.contains(&s) => {} // read by its crate (the leaves' venation programs)
             s if s == eo_landmarks::park_verge_life::NO_SWARD_PARK_MAP_SWITCH => {} // read by its crate (with --turf-sward, the park's open lawn in the sward's lawn map)
             // a timing switch of the free camera's bench (main.rs); never in play
@@ -1655,6 +1658,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             | "--streetscape-paint-over" | "--no-streetscape-paint-over" => {}
             "--facade-glass" | "--no-facade-glass" | "--far-facades" | "--no-far-facades" => {}
             "--far-city" | "--no-far-city" => {} // read by eo_render::facade::far_city_from_args (and the far plane below)
+            "--far-canopy" | "--no-far-canopy" => {} // read by eo_render::farshore::far_canopy
             "--night-light" | "--no-night-light" => {} // (the night-light track; off by default) read by eo_sky::night::night_light
             // (plan LI0, LI1; opt-in) read by eo_look::light_truth::light_truth
             "--real-sun" | "--no-real-sun" | "--true-dark" | "--no-true-dark" | "--luminance-view" | "--no-luminance-view" | "--one-lux-scale" | "--no-one-lux-scale" => {}
@@ -2338,7 +2342,8 @@ fn play_look_defaults_with(
     // `--no-ground-plants` all of them.
     let all = query("--ground-plants", "--no-ground-plants", None);
     a.props2.native_street_grass = query("--native-street-grass", "--no-native-street-grass", None);
-    a.props2.ground_plants = 0;
+    // (`--caused-weeds` and `--planted-areas` are opt-in, outside the four parts: only their own bits are kept)
+    a.props2.ground_plants &= if all { eo_props::ground_plants::OPT_IN } else { 0 };
     for (on, off, bit) in eo_props::ground_plants::PARTS {
         if query(on, off, None) && all {
             a.props2.ground_plants |= bit;
@@ -6159,6 +6164,7 @@ mod window {
                     self.planet.as_ref().zip(self.fly.as_ref()));
                 live.transfer(&mut self.player, &mut self.cw, &mut g.visual, &mut self.first_person);
                 live.upload(&g.renderer, &g.ctx.queue);
+                live.sync_plants(&mut g.props, &self.cw);
             }
             #[cfg(unix)]
             let editor_panel = self.live.as_ref().and_then(live::Session::panel);
@@ -9082,6 +9088,9 @@ mod play_defaults_tests {
         assert!(!read(&["--play","--planet","--planet-surface-detail","--no-planet-surface-detail"]).surface_detail);
         assert!(!live.furniture);
         assert!(read(&["--play","--planet","--no-planet-furniture","--planet-furniture"]).furniture);
+        assert!(!read(&["--play","--planet"]).trees, "--planet-trees is off by default");
+        assert!(read(&["--play","--planet","--no-planet-trees","--planet-trees"]).trees);
+        assert!(!read(&["--play","--planet","--planet-trees","--no-planet-trees"]).trees);
         assert!(!read(&["--play","--planet","--planet-furniture","--no-planet-furniture"]).furniture);
         assert!(!live.cover);
         assert!(read(&["--play","--planet","--no-planet-cover","--planet-cover"]).cover);

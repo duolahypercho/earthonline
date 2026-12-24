@@ -551,6 +551,7 @@ fn apply_cove_look(args: &mut Args, raw: &[String]) {
 // Apply after the tier and play defaults so the opt-in works for a plain
 // capture too. The parent turf switch still disables the whole lawn pass.
 fn apply_natural_grass(args: &mut Args, raw: &[String]) {
+    args.look.tree_shadow_detail = args.props2.tree_shadow_detail;
     if args.look.natural_grass {
         if raw.iter().any(|s| s == "--no-turf" || s == "--no-foliage-light") {
             args.look.natural_grass = false;
@@ -571,6 +572,12 @@ fn configure_survey_foliage(a: &Args) -> Result<()> {
     // (`--tree-impostors`) read by the far trees' list and the renderer from here on
     eo_render::tree_impostors::set_enabled(a.props2.tree_impostors);
     eo_render::tree_impostors::set_shadows(a.props2.tree_impostor_shadow);
+    eo_render::tree_impostors::set_full_far(a.props2.full_far_crowns);
+    eo_render::tree_impostors::set_by_size(a.props2.tree_screen_size);
+    eo_render::tree_impostors::plant_pictures::set_enabled(a.props && a.props2.tree_impostors && a.props2.plant_pictures);
+    eo_render::props::set_tree_shadow_detail(a.props2.tree_shadow_detail);
+    eo_props::crown_light::set_enabled(a.props && a.props2.eztree && a.props2.leaf_light);
+    eo_render::props_yards::set_room_light(a.props && a.props2.prop_room_light);
     let surveyed = a.props && a.props2.eztree;
     let far = surveyed && a.props2.tree_impostors && a.props2.photoreal_impostors;
     eo_props::survey_models::set_natural_leaves(a.props && a.props2.natural_leaves);
@@ -583,6 +590,11 @@ fn configure_survey_foliage(a: &Args) -> Result<()> {
     eo_props::survey_models::set_box_growth(a.props && a.props2.box_growth);
     // (`--leaf-shapes`) the close blade polygons draw their kind's leaves (with `--leaf-geometry`)
     eo_props::survey_models::leaf_shapes::set(a.props && a.props2.leaf_shapes);
+    // (`--tree-forms`, `--measured-leaves`, `--species-bark`) each species' own size and shapes,
+    // leaf area and stem
+    eo_props::survey_models::forms::set(a.props && a.props2.tree_forms);
+    eo_props::survey_models::leaf_shapes::set_measured(a.props && a.props2.measured_leaves);
+    eo_props::survey_models::stem::set_species_bark(a.props && a.props2.species_bark);
     if eo_props::survey_models::survey_required() {
         eo_props::survey_models::vacant_ids()?;
     }
@@ -1143,6 +1155,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             | "--facade-patina" | "--no-facade-patina" | "--window-depth" | "--no-window-depth" => {}
             "--drip-grime" | "--no-drip-grime" => {} // read by eo_render::facade::drip_grime_from_args
             "--far-city" | "--no-far-city" => {} // read by eo_render::facade::far_city_from_args
+            "--far-canopy" | "--no-far-canopy" => {} // read by eo_render::farshore::far_canopy
             "--no-agent-occlusion" => a.look.facade &= !eo_render::facade::RUN_AGENT_HZB, // agents not tested against the pyramid
             "--no-probe-defer" => a.look.facade &= !eo_render::facade::RUN_PROBE_DEFER, // a probe face on any frame
             // canonical group 1: soft & distant shadows (`--soft-shadows` / `--no-soft-shadows`)
@@ -1814,6 +1827,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_landmarks::vegetation::GRASS2_SWITCHES.contains(&s) => {} // read by its crate (the second grass pass)
             s if eo_landmarks::vegetation::GRASS3_SWITCHES.contains(&s) => {} // read by its crate (the third grass pass)
             s if eo_landmarks::vegetation::PLANT_DETAIL_SWITCHES.contains(&s) => {} // read by its crate (the near-plant detail pass)
+            "--open-scrub" => {} // read by eo-render (vegetation_models::open_scrub)
+            "--sward-light" | "--no-sward-light" => {} // read by eo-render (lawn_blades_sward_light.rs)
             s if eo_render::props_leaf_vein::SWITCHES.contains(&s) => {} // read by its crate (the leaves' venation programs)
             s if s == eo_landmarks::park_verge_life::NO_SWARD_PARK_MAP_SWITCH => {} // read by its crate (with --turf-sward, the park's open lawn in the sward's lawn map)
             s if eo_landmarks::flora::FLORA_SWITCHES.contains(&s) => {} // read by its crate (the flora pass)
@@ -2103,6 +2118,9 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --geometry-impostors | --no-geometry-impostors  Bake close models for placed trees with --leaf-geometry --photoreal-impostors --tree-impostors\n\
     --leaf-geometry | --no-leaf-geometry  Use close camera meshes with --photoreal-trees --natural-leaves (on in the play look, else off)\n\
     --leaf-shapes | --no-leaf-shapes  With --leaf-geometry, cut each species kind's own leaves out of the close polygons (on in the play look, else off)\n\
+    --tree-forms | --no-tree-forms  With --photoreal-trees --natural-leaves, give each surveyed street tree its species' own height, width and trunk, in one of several shapes (off)\n\
+    --measured-leaves | --no-measured-leaves  With --natural-leaves, give each surveyed species its measured leaf area and blade length at every distance (off)\n\
+    --species-bark | --no-species-bark  With --leaf-geometry, a welded near stem in the species' scanned bark (off)\n\
     --natural-leaves | --no-natural-leaves  Curve leaf clusters and grow individual blades on near survey trees (off by default)\n\
     --no-photoreal-trees-cache  Rebuild the prop library with generated forms\n\
     --yard-detail        Measured rear yards, fences, plantings & back stairs (requires EO_PARCELS_DIR)\n\
@@ -3816,6 +3834,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
         eo_kit::typology::set_detail(args.kit_detail);
     eo_street::options::set_urban_curb_edges(args.urban_curb_edges);
         eo_render::wall_settings::set_city(scoped_settings::in_city, eo_data::geo::GeoFrame::of_city(&city.meta));
+        eo_render::veg_family::catalog::plant_settings::set_city(scoped_settings::in_city, eo_data::geo::GeoFrame::of_city(&city.meta));
         kit_city_rx = Some(eo_render::kit::spawn_kit_city(city.clone(), paths.repo_root.clone(), set.palette.clone(), args.streets, street_tag));
         set.streets = street_world.clone();
         kit_set = Some(Arc::new(set));
@@ -4360,6 +4379,10 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
                     list.bake_black_point_canopy(&root, &js);
                 }
                 if let Some(root) = park_crown_root { list.bake_park_crowns(&root, &js, habitat); }
+                // (`--far-canopy`) the same trees as a map for the far terrain past the cards
+                if eo_render::farshore::far_canopy::requested() {
+                    eo_render::farshore::far_canopy::publish(&list.trees, [g.0 as f32, g.1 as f32, g.2 as f32, g.3 as f32]);
+                }
                 let _ = tx.send(list);
             });
             Some(rx)

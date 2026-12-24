@@ -45,6 +45,12 @@ fn known(catalog: &editor::Catalog, scope: &str) -> Result<()> {
     {
         ensure!(catalog.models.contains_key(id), "{scope}: no such asset, check earth_assets with prefix {kind}/");
     }
+    if let Some((Reach::Asset, id)) = Scope::parse(scope)?.of
+        && id.starts_with("plant/")
+        && !catalog.plants.is_empty()
+    {
+        ensure!(catalog.plants.contains_key(id), "{scope}: no such asset, check earth_assets with prefix plant/");
+    }
     Ok(())
 }
 

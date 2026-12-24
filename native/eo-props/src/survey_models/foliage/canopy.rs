@@ -5,6 +5,7 @@ use super::*;
 
 pub(super) mod box_tree;
 pub(in crate::survey_models) mod grove;
+pub(in crate::survey_models) mod measured; // (`--measured-leaves`)
 
 const SHOOTS: usize = 540;
 const BLADE_VERTS: usize = 7;
@@ -158,6 +159,9 @@ impl Crown {
         );
         if tree.key == box_tree::KEY && crate::survey_models::botanical_box() {
             return box_tree::grow(self, tree, mesh, nodes, bark);
+        }
+        if crate::survey_models::leaf_shapes::measured() {
+            return measured::close(self, tree, mesh, nodes, bark);
         }
         let supports = branches(nodes);
         // (`--leaf-shapes`) each polygon the canvas of its kind's leaves

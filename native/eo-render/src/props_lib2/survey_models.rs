@@ -3,9 +3,9 @@
 //! because only Arbor's last run of meshes uses the leaf-card PBR pipeline.
 
 use super::{LibExtras, Out, SURVEY_BASE, TREE_MID_END_M, TREE_NEAR_M, tree_mesh};
-use crate::props_lib::{BIG_RES, GpuPropModel, LODS, NONE, P_BIG, P_CUT, P_LEAF, P_TEX, PropMaterial, decode_png, dilate_colour};
+use crate::props_lib::{ALBEDO_RES, AUX_RES, BIG_RES, GpuPropModel, LODS, NONE, P_BIG, P_CUT, P_GLB_MAPS, P_LEAF, P_TEX, PropMaterial, decode_png, dilate_colour, push_mat};
 use anyhow::{Context, Result, ensure};
-use eo_props::{eztree::EzMesh, survey_models::SurveyModel};
+use eo_props::{eztree::{AtlasRect, EzMesh}, survey_models::{SurveyModel, stem}};
 use std::path::Path;
 
 pub(crate) const SPRAY_PROVENANCE: &str = include_str!("../../../../public/assets/vegetation/survey-sprays-v1.provenance.json");
@@ -48,6 +48,73 @@ fn append_sprays(big_layers: &mut Vec<Vec<u8>>, bytes: &[u8], mut leaf: PropMate
     Ok(leaf)
 }
 
+/// (`--species-bark`) Each survey model's wood material.
+struct Barks {
+    /// The vegetation atlas's bark cell, which carries the wood's coordinates.
+    cell: AtlasRect,
+    materials: Vec<u32>,
+}
+
+/// One bark class's maps as a kit layer, each file checked against its digest.
+fn bark_layer(repo: &Path, class: &stem::BarkClass) -> Result<[Vec<u8>; 3]> {
+    let read = |file: &str, sha: &str, res: u32| -> Result<Vec<u8>> {
+        let path = repo.join(stem::DIR).join(file);
+        let bytes = std::fs::read(&path).with_context(|| path.display().to_string())?;
+        ensure!(eo_assets::glb::sha256_hex(&bytes) == sha, "{file}: bark map SHA-256 mismatch");
+        let (w, h, rgba) = decode_png(&bytes)?;
+        ensure!(w == res as usize && h == res as usize, "{file}: expected {res} px, found {w} by {h}");
+        Ok(rgba)
+    };
+    let albedo = read(&class.albedo, &class.albedo_sha256, ALBEDO_RES)?;
+    let mut normal = read(&class.normal_rough, &class.normal_rough_sha256, AUX_RES)?;
+    // glTF's packing: occlusion, roughness, metalness; alpha marks a layer that has landed
+    let orm = normal.chunks_exact(4).flat_map(|p| [255, p[3], 0, 255]).collect();
+    normal.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+    Ok([albedo, normal, orm])
+}
+
+/// A layer for each scan in use, a material for each colour it is drawn in.
+fn bark_materials(out: &mut Out, repo: &Path, models: &[SurveyModel], cell: AtlasRect) -> Result<Barks> {
+    let mut layers = std::collections::HashMap::new();
+    let mut made = std::collections::HashMap::new();
+    let mut materials = Vec::with_capacity(models.len());
+    for model in models {
+        let bark = stem::for_row(model.row)?;
+        let class = &stem::classes()[bark.class];
+        let layer = match layers.get(&bark.class) {
+            Some(&layer) => layer,
+            None => {
+                out.layers.push(bark_layer(repo, class)?);
+                let layer = out.layers.len() as i32 - 1;
+                layers.insert(bark.class, layer);
+                layer
+            }
+        };
+        let key = (bark.class, bark.colour.map(f32::to_bits));
+        let material = *made.entry(key).or_insert_with(|| {
+            let m = push_mat(out.materials, [255; 3], 1.0, 1.0, P_TEX | P_GLB_MAPS, layer);
+            // the species' mean colour over the scan's own, both linear
+            out.materials[m as usize].base = std::array::from_fn(|k| if k < 3 { bark.colour[k] / class.mean_linear[k] } else { 1.0 });
+            m
+        });
+        materials.push(material);
+    }
+    out.sources.push(format!("survey bark: {} scans, {} materials", layers.len(), made.len()));
+    Ok(Barks { cell, materials })
+}
+
+/// Point a model's wood at its bark: its layer coordinates, and white so the
+/// material alone colours it.
+fn bark_wood(out: &mut Out, start: usize, mesh: &EzMesh, cell: AtlasRect, material: u32) {
+    for (k, v) in out.b.v[start..].iter_mut().enumerate() {
+        if mesh.part[k] == 0 {
+            v.material = material;
+            v.uv = stem::layer_uv(cell, mesh.uvs[k]).map(|t| (t * 65535.0).round() as u16);
+            v.color = [255, 255, 255, v.color[3]];
+        }
+    }
+}
+
 pub(crate) fn cook(out: &mut Out, extras: &LibExtras, m_bark: u32, m_leaf: u32, repo: &Path, big_layers: &mut Vec<Vec<u8>>) -> Result<()> {
     let models = eo_props::survey_models::models()?;
     // Use the same luminance-normalised atlas path as the flora meshes.
@@ -67,8 +134,13 @@ pub(crate) fn cook(out: &mut Out, extras: &LibExtras, m_bark: u32, m_leaf: u32, 
     } else {
         m_leaf
     };
+    let barks = if stem::species_bark() && eo_props::survey_models::natural_leaves() {
+        Some(bark_materials(out, repo, models, eo_props::eztree::EzData::get()?.bark)?)
+    } else {
+        None
+    };
     let close = eo_props::survey_models::leaf_geometry().then(eo_props::survey_models::close_meshes).transpose()?;
-    append(out, extras, m_bark, m_leaf, models, close)
+    append(out, extras, m_bark, m_leaf, barks.as_ref(), models, close)
 }
 
 pub(crate) const CLOSE_EDGE_M: f32 = 12.0;
@@ -102,7 +174,7 @@ pub(crate) fn complete_close_slots(models: &[GpuPropModel], count: usize, mesh_c
 }
 
 fn append(
-    out: &mut Out, extras: &LibExtras, m_bark: u32, m_leaf: u32, models: &[SurveyModel],
+    out: &mut Out, extras: &LibExtras, m_bark: u32, m_leaf: u32, barks: Option<&Barks>, models: &[SurveyModel],
     mut close: Option<impl Iterator<Item = Result<(usize, EzMesh)>>>,
 ) -> Result<()> {
     let base = SURVEY_BASE as usize;
@@ -125,6 +197,10 @@ fn append(
             None
         };
         let botanical = box_row == Some(model.row) && close_mesh.is_some();
+        // (`--leaf-light`) one light for all of the tree's levels, from its closest
+        let light = eo_props::crown_light::enabled()
+            .then(|| eo_props::crown_light::of_survey(model.row, close_mesh.as_ref().unwrap_or(&model.lods[0])))
+            .flatten();
         let mut ids = [NONE; LODS + 1];
         for (lod, mesh) in model.lods.iter().chain(close_mesh.iter()).enumerate() {
             let n = mesh.positions.len();
@@ -143,6 +219,9 @@ fn append(
             let start = out.b.v.len();
             let leaf = m_leaf + u32::from(model.transmission_class.saturating_sub(1));
             tree_mesh(&mut out.b, mesh, m_bark, leaf);
+            if let Some(barks) = barks {
+                bark_wood(out, start, mesh, barks.cell, barks.materials[i]);
+            }
             if model.transmission_class != 0 {
                 // Negative weights mark the new layout for all three wind passes.
                 // Match the wood bend at the same height and reserve flutter for tips.
@@ -169,6 +248,9 @@ fn append(
                         };
                     }
                 }
+            }
+            if let Some(light) = &light {
+                super::leaf_light::pack(&mut out.b.v[start..], mesh, light);
             }
             ids[lod] = out.finish();
         }
@@ -217,6 +299,54 @@ mod tests {
         assert!(source.iter().skip(3).step_by(4).eq(layers[3].iter().skip(3).step_by(4)));
         bytes[0] ^= 1;
         assert!(verify_sprays(&bytes).unwrap_err().to_string().contains("SHA-256 mismatch"));
+    }
+
+    #[test]
+    fn species_bark_wood_takes_its_scan_and_leaves_stay() -> Result<()> {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let cell = AtlasRect { u0: 0., u1: 1., v0: 0.004, v1: 0.246 };
+        let mesh = EzMesh {
+            positions: vec![[0., 0., 0.], [1., 0., 0.], [0., 2., 0.], [0., 6., 0.], [1., 6., 0.], [0., 10., 0.]],
+            normals: vec![[0., 0., 1.]; 6],
+            colors: vec![[0.5; 3]; 6],
+            uvs: vec![[0.25, 0.125]; 6],
+            part: vec![0, 0, 0, 1, 1, 1],
+            indices: vec![0, 1, 2, 3, 4, 5],
+            ..Default::default()
+        };
+        let rows = &eo_props::arbor::species::SpeciesTable::get()?.rows;
+        let row = |key: &str| rows.iter().position(|s| s.key == key).unwrap();
+        let models = [row("Platanus x hispanica"), row("Prunus serrulata"), row("Platanus racemosa"), row("Platanus occidentalis")]
+            .map(|row| SurveyModel { row, transmission_class: 0, lods: std::array::from_fn(|_| mesh.clone()) });
+        let mut out = Out {
+            b: Builder::default(),
+            v: &mut vec![],
+            i: &mut vec![],
+            meshes: &mut vec![],
+            models: &mut vec![],
+            materials: &mut vec![],
+            layers: &mut vec![],
+            sources: &mut vec![],
+            missing: &mut vec![],
+        };
+        let barks = bark_materials(&mut out, &repo, &models, cell)?;
+        // three planes share a scan and the last two its colour too; the London plane's colour was
+        // measured apart, and the cherry has a scan of its own
+        assert_eq!((out.layers.len(), out.materials.len()), (2, 3));
+        assert_eq!(barks.materials, [0, 1, 2, 2]);
+        assert_eq!(out.layers[0][0].len(), (ALBEDO_RES * ALBEDO_RES * 4) as usize);
+        assert_eq!(out.layers[0][1].len(), (AUX_RES * AUX_RES * 4) as usize);
+        assert_eq!(out.layers[0][2].len(), (AUX_RES * AUX_RES * 4) as usize);
+        append(&mut out, &LibExtras::default(), 4, 9, Some(&barks), &models, None::<std::iter::Empty<_>>)?;
+        let g = out.meshes[0];
+        let (wood, leaf) = (out.v[g.base_vertex as usize], out.v[g.base_vertex as usize + 5]);
+        assert_eq!((wood.material, leaf.material), (0, 9));
+        assert_eq!(wood.color, [255; 4]);
+        // 0.121 of 0.242 up the atlas cell is half way down the layer
+        assert_eq!(wood.uv[0], 16384);
+        assert!((i32::from(wood.uv[1]) - 32768).abs() < 4, "{}", wood.uv[1]);
+        assert_ne!(leaf.color, [255; 4]);
+        Ok(())
     }
 
     #[test]
@@ -313,7 +443,7 @@ mod tests {
             missing: &mut vec![],
         };
         let flags = LibExtras { tree_impostors: true, tree_crowns: true, ..Default::default() };
-        append(&mut out, &flags, 4, 9, &models, None::<std::iter::Empty<_>>).unwrap();
+        append(&mut out, &flags, 4, 9, None, &models, None::<std::iter::Empty<_>>).unwrap();
         assert_eq!(out.meshes.len(), 6);
         assert_eq!(out.models.len(), SURVEY_BASE as usize + 2);
         assert_eq!(out.models[SURVEY_BASE as usize - 1].meshes, [NONE; 4]);
@@ -338,7 +468,7 @@ mod tests {
         close.positions[4][0] = 12.;
         let stream = natural.iter().map(|m| Ok((m.row, close.clone())));
         out.models.clear();
-        append(&mut out, &flags, 4, 9, &natural, Some(stream)).unwrap();
+        append(&mut out, &flags, 4, 9, None, &natural, Some(stream)).unwrap();
         assert!(complete_close_slots(out.models, 2, out.meshes.len()));
         assert!(!complete_close_slots(out.models, 3, out.meshes.len()));
         assert!(!complete_close_slots(out.models, 2, out.meshes.len() - 1));
@@ -356,6 +486,6 @@ mod tests {
         assert_eq!((v[0].material, v[5].material), (4, 10));
         assert_eq!((f32::from_bits(v[0].pad), f32::from_bits(v[5].pad)), (0., -1.6));
         out.models.clear();
-        assert!(append(&mut out, &flags, 4, 9, &natural, Some(std::iter::once(Ok((390, close))))).is_err());
+        assert!(append(&mut out, &flags, 4, 9, None, &natural, Some(std::iter::once(Ok((390, close))))).is_err());
     }
 }
