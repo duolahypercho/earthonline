@@ -2705,9 +2705,9 @@ mod tests {
             assert!(wears(masonry, 4, 3.7), "{masonry}");
             assert!(!wears(masonry, 5, 3.6), "{masonry}: a kit part lower than a course");
         }
-        // a kit door or casing takes none; a building that is not of the kit keeps its trim
+        // a kit door or casing takes none; off the kit too while it is drawn from the painted stucco scan
         assert!(!wears("painted-white", 5, 12.0));
-        assert!(wears("painted-white", 4, 12.0));
+        assert!(!wears("painted-white", 4, 12.0));
     }
 
     #[test]
