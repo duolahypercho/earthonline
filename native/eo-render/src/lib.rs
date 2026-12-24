@@ -221,6 +221,7 @@ pub mod glass_settings; // `window/glass` set in the running game, by building, 
 pub mod rooms;
 pub mod window_openings; // (`--open-windows`, `--insect-screens`) windows that stand open, and their insect screens
 pub mod reflected_city; // (`--reflected-city`) the far city in a reflection
+pub mod pane_mirror; // (`--pane-ray-on-line`, `--pane-leaves`) what a see-through pane mirrors
 pub mod facade_sun; // (`--facade-sun`) sunlight thrown by glass facades
 pub mod tower_glass; // (`--tower-glass`) a tower's glass in its facade's own storeys and panes
 pub mod scene_light; // (`--scene-light-capture`, CA0) the scene's linear light beside each capture

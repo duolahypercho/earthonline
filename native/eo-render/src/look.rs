@@ -5561,7 +5561,7 @@ pub fn city_shader_source_blend_rt(rt_scene_group2_wgsl: &str) -> String {
         ],
     );
     assert!(base.contains(BLEND_GLASS_RT_MARKER), "look_light.wgsl lost its BLEND_GLASS_RT_HOOK marker");
-    let hook = sf_select(BLEND_GLASS_RT_HOOK);
+    let (hook, mirror) = crate::pane_mirror::hook(sf_select(BLEND_GLASS_RT_HOOK)); // (`--pane-ray-on-line`, `--pane-leaves`)
     let spliced = base.replacen(BLEND_GLASS_RT_MARKER, &hook, 1);
     // This entry exists only on a single-sample ray-query pipeline, without ID attachments.
     let spliced = if crate::rt_reflect::thin_sheet_unavailable(f, true, 1, false).is_none() {
@@ -5587,7 +5587,7 @@ pub fn city_shader_source_blend_rt(rt_scene_group2_wgsl: &str) -> String {
         (spliced, "")
     };
     let spliced = crate::pane_weather::with_cover_ray(spliced);
-    format!("enable wgpu_ray_query;\n{spliced}\nconst RT_PASS_GI: bool = false;\n{glass_hit}{rt_scene_group2_wgsl}")
+    format!("enable wgpu_ray_query;\n{spliced}\nconst RT_PASS_GI: bool = false;\n{glass_hit}{rt_scene_group2_wgsl}{mirror}")
 }
 
 /// The city shader with `ambient` of the ambient volume and `shadow` of the sun's shadow lookup compiled in.
