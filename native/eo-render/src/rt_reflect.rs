@@ -373,7 +373,7 @@ fn source_with_hemisphere(hemisphere: bool) -> String {
 /// The module's source, with a pass of its own (`mirror::pass`) after the reflection's code.
 pub(crate) fn composed(hemisphere: bool, own: &str) -> String {
     let features = crate::look::shader_features();
-    let mut body = mirror::guard(reflection::shader(crate::reflected_city::shader(String::from(crate::wgsl!("rt_reflect.wgsl"))), hemisphere));
+    let mut body = mirror::guard(reflection::shader(crate::rooms_reflect_rooms::reflection(crate::reflected_city::shader(String::from(crate::wgsl!("rt_reflect.wgsl")))), hemisphere));
     body.push_str(&crate::lamp_glow::mirrors_wgsl()); // rt_scene.wgsl `rt_own_light`: a mirror shows a lamp's face
     body.push_str(own);
     if features.dynamic_lighting && features.radiance_cache {

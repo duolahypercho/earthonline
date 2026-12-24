@@ -229,7 +229,7 @@ pub fn splice_look_light(src: &str, on: bool) -> String {
         return src.to_string();
     }
     assert!(src.contains(HOOK_MARKER), "look_light.wgsl lost its RT_GI_HOOK marker");
-    src.replace(HOOK_MARKER, HOOK)
+    src.replace(HOOK_MARKER, &crate::rooms_reflect_rooms::hook(HOOK))
 }
 
 /// The city shader's G-buffer values and `fs_rtg` writing those the options
@@ -277,7 +277,7 @@ pub(crate) fn receiver_source(src: &str, input: &str, shade: &str) -> String {
         water_waves: false,
         ..crate::look::shader_features()
     };
-    let hook = crate::look::with_shader_features(mask, || crate::look::sf_select(HOOK));
+    let hook = crate::look::with_shader_features(mask, || crate::look::sf_select(&crate::rooms_reflect_rooms::hook(HOOK)));
     assert!(src.contains(HOOK_MARKER), "receiver is missing the shared lighting hook");
     let mut src = src.replace(HOOK_MARKER, &hook).replacen(
         "const LK_RT_OPAQUE_REFL: bool = false;",
@@ -347,7 +347,7 @@ pub fn ensure_rt_gbuf_wgsl(src: String, gi: bool, refl: bool, shadows: bool) -> 
     if src.contains("fn fs_rtg") {
         return src;
     }
-    let hook_sel = crate::look::sf_select(HOOK);
+    let hook_sel = crate::look::sf_select(&crate::rooms_reflect_rooms::hook(HOOK));
     let hooked = if src.contains(HOOK_MARKER) {
         src.replace(HOOK_MARKER, &hook_sel)
     } else {
@@ -555,7 +555,7 @@ pub fn shader_source() -> String {
     if crate::one_light_cache::launched() && s.contains("/* lrc:visibility */ return false;") {
         crate::rt_waves::swap(&mut s, "((!rt_gi_applied && rc_view.misc.x <= 1.5", "((rc_view.restir.z < 0.5 && !rt_gi_applied && rc_view.misc.x <= 1.5");
     }
-    crate::rt_reflect::mirror::composite(s)
+    crate::rooms_reflect_rooms::composite(crate::rt_reflect::mirror::composite(s))
 }
 
 impl RtComposite {
@@ -1274,7 +1274,8 @@ impl RtComposite {
                 1.0,
                 // (`--one-light-cache` bit 1) no read of the world probes
                 if crate::one_light_cache::bits() & crate::one_light_cache::COMPOSITE != 0 { 1.0 } else { 0.0 },
-                0.0,
+                // (`--rooms-reflect-rooms`)
+                if crate::rooms_reflect_rooms::active() { 1.0 } else { 0.0 },
             ],
             int_origin_extent: interior.map_or([0.0; 4], |b| b[0]),
             int_inv_basis: interior.map_or([0.0; 4], |b| b[1]),

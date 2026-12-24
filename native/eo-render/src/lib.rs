@@ -197,6 +197,7 @@ pub mod shadow_local; // (`--local-shadow-updates`) a write drops only the sun p
 pub mod ray_guards; // (`--mirror-shell-late`, `--leaf-query-cards-only`) rays not worth tracing
 pub mod drawn_ground; // (`--drawn-ground-plane`) the ground here from the drawn street
 pub mod reflect_read_only; // (`--reflect-read-only`) no reflection ray the composite never reads
+pub mod rooms_reflect_rooms; // (`--rooms-reflect-rooms`) a rough face in a room with no probe slot reflects the room
 pub mod veg_family; // the vegetation families: every props render model's family, or not a plant (VEGETATION-PLAN V0)
 pub mod yards; // the rear yards' ground classes in the terrain's shader (`--yard-detail`)
 pub mod probe; // facade
