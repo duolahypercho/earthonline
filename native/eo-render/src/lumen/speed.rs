@@ -8,6 +8,8 @@ pub const FALLBACK_LIST_SWITCHES: [&str; 2] = ["--lumen-fallback-list", "--no-lu
 const FALLBACK_LIST_TOGGLE: &str = "lumen_fallback_list";
 pub const HIT_CACHE_SWITCHES: [&str; 2] = ["--lumen-hit-cache", "--no-lumen-hit-cache"];
 const HIT_CACHE_TOGGLE: &str = "lumen_hit_cache";
+pub const HIT_REGIONS_SWITCHES: [&str; 2] = ["--hit-cache-regions", "--no-hit-cache-regions"];
+const HIT_REGIONS_TOGGLE: &str = "hit_cache_regions";
 pub const LIST_ONCE_SWITCHES: [&str; 2] = ["--lumen-list-once", "--no-lumen-list-once"];
 const LIST_ONCE_TOGGLE: &str = "lumen_list_once";
 pub const PROBE_SHARE_SWITCHES: [&str; 2] = ["--lumen-probe-share", "--no-lumen-probe-share"];
@@ -33,6 +35,20 @@ pub(crate) fn with_test_experiments<R>(on: bool, body: impl FnOnce() -> R) -> R 
         fn drop(&mut self) { SCOPED.with(|s| s.set(self.0)); }
     }
     let _restore = Restore(SCOPED.with(|s| s.replace(Some(on))));
+    body()
+}
+
+#[cfg(test)]
+thread_local! { static HIT_REGIONS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
+/// (tests) Build and run `--hit-cache-regions` inside `body`.
+#[cfg(test)]
+pub(crate) fn with_hit_regions<R>(body: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) { HIT_REGIONS.with(|s| s.set(self.0)); }
+    }
+    let _restore = Restore(HIT_REGIONS.with(|s| s.replace(true)));
     body()
 }
 
@@ -96,6 +112,16 @@ impl Experiment {
         let mut it = Self::new(["--lumen-adaptive-probes", "--no-lumen-adaptive-probes"], super::adaptive::TOGGLE);
         #[cfg(test)]
         { it.launched = super::adaptive::test_on(); }
+        it
+    }
+
+    /// (`--hit-cache-regions`) a cube of the world tells its cells that the light changed.
+    pub(crate) fn hit_regions() -> Self {
+        #[allow(unused_mut)]
+        let mut it = Self::new(HIT_REGIONS_SWITCHES, HIT_REGIONS_TOGGLE);
+        // Tests name it on their own.
+        #[cfg(test)]
+        { it.launched = HIT_REGIONS.with(std::cell::Cell::get); }
         it
     }
 

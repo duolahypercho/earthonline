@@ -2550,6 +2550,21 @@ impl PropsRuntime {
                 None => self.errors.push("props: instance arena full (boats)".into()),
             }
         }
+        // (`--house-plans`) a plan's fences (yards.rs `set_plan_fences`) join the measured ones' block, written again.
+        if self.world.is_some() && self.yards.pending.is_empty()
+            && let Some(all) = crate::yards::plan_update(&mut self.yards.seen)
+        {
+            uploads.cancel(|tag| tag != YARD_FENCE_UPLOAD);
+            let (at, n) = std::mem::take(&mut self.yards.block);
+            if n > 0 {
+                renderer.write(&ctx.queue, Target::PropInstances, at as u64 * 48, bytemuck::cast_slice(&vec![EMPTY; n as usize]));
+                self.alloc.free(at, n);
+            }
+            self.yards_bounds = None;
+            self.rt_yards.clear();
+            self.rt_props_dirty = true;
+            self.yards.pending = all;
+        }
         // The measured rear-yard fences (`--yard-detail`): one block too, drawn past the tiles' reach.
         if !self.yards.pending.is_empty() {
             let fences = std::mem::take(&mut self.yards.pending);
@@ -3839,7 +3854,16 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
     if let Some(v) = veg {
         let t = eo_street::STREET_TILE_M;
         let (x0, z0) = (key.0 as f64 * t, key.1 as f64 * t);
+        let before = plants.len();
         eo_landmarks::vegetation::plant_coarse_with(x0, z0, x0 + t, z0 + t, &|x, z| v.site(x, z), v.switches, &v.extra(), &mut plants);
+        // (`--measured-canopy`) no stand's tree where a green's own trees were measured
+        if lidar_trees::canopy().is_some() {
+            let mut k = 0;
+            plants.retain(|p| {
+                k += 1;
+                k <= before || !matches!(p.kind, eo_landmarks::vegetation::Kind::Tree(_)) || !lidar_trees::canopy_covers(p.pos[0], p.pos[2])
+            });
+        }
         v.plant_palace(x0, z0, t, &props, &mut plants);
         if let Some(park) = facts.park.as_ref().filter(|p| p.has_survey()) {
             plants.retain(|p| !matches!(p.kind, eo_landmarks::vegetation::Kind::Tree(_)) || !park.contains(p.pos[0], p.pos[2]));

@@ -22,7 +22,8 @@
 //! default 48), `hour` (0 to 24) and `weather` (a `--weather` name): what both sides are timed and
 //! drawn under, the engine's own again after the job (default; not with `shots`, which bring their own),
 //! `place_agents` (true: before a view is timed, the traffic and people are built round it at the job's hour;
-//! always with `hour`), `exit_after` (true: the process ends after this job), `keep_new` (true: the
+//! always with `hour`), `moving` (true: the simulation runs while a view is timed, a frame's time a frame, and every
+//! run starts from the seed again: doors, gates, traffic and people cost what they cost in play), `exit_after` (true: the process ends after this job), `keep_new` (true: the
 //! new side's vehicle files stay the engine's own after the job, lab/library.rs).
 //! Result: `<dir>/out/<name>/result.json` beside the PNGs and PFMs; the job file
 //! moves to `<dir>/done` (or `<dir>/failed`). `<dir>/stop` ends the process
@@ -233,6 +234,8 @@ struct Job {
     weather: Option<eo_render::sky::WeatherMode>,
     /// The traffic and people are built round each view before it is timed.
     place_agents: bool,
+    /// The simulation runs while a view is timed; every run starts from the seed.
+    moving: bool,
 }
 
 impl Job {
@@ -320,6 +323,7 @@ impl Job {
             keep_new: v.get("keep_new").and_then(Value::as_bool).unwrap_or(false),
             hour: job_hour(v)?,
             place_agents: v.get("place_agents").and_then(Value::as_bool).unwrap_or(false) || v.get("hour").is_some(),
+            moving: v.get("moving").and_then(Value::as_bool).unwrap_or(false),
             weather: v.get("weather").map(|w| crate::ui::parse_weather_mode(w.as_str().context("weather is a name")?)).transpose()?,
         })
     }
@@ -1031,6 +1035,8 @@ fn serve(io: &mut Io, lab: &mut Lab, file: &Path, offscreen_paused: bool) -> Res
         Ok((job, loan)) => {
             lab.status("running", Some(&job.name));
             eprintln!("lab: job {} ({}) started", job.name, job.track);
+            // a job's views are where its cameras are, not where play left the player
+            crate::house_items::forget_walker(io.models.items.as_mut());
             let out = dir.join("out").join(&job.name);
             let _ = std::fs::remove_dir_all(&out);
             std::fs::create_dir_all(&out)?;
@@ -1253,6 +1259,8 @@ struct PathRun {
     frame: Vec<f64>,
     /// the main thread's work for a frame, its waits for the GPU left out
     cpu: Vec<f64>,
+    /// from one frame's start to the next, everything in it: what a player feels
+    wall: Vec<f64>,
     untimed: usize,
     /// The view was still loading when it was timed.
     late_loading: bool,
@@ -1282,7 +1290,7 @@ impl PathRun {
             names.iter().zip(v).filter(|(_, v)| v.iter().any(|x| *x > 0.0)).map(|(n, v)| (n.to_string(), json!(r(v)))).collect()
         };
         let serial: Vec<&str> = SERIAL.iter().map(|s| s.0).collect();
-        json!({ "side": side, "round": round, "frame_ms": r(&self.frame), "serial_ms": passes(&serial, &self.serial), "late_to_water_ms": passes(&LATE_TO_WATER, &self.late) })
+        json!({ "side": side, "round": round, "frame_ms": r(&self.frame), "cpu_ms": r(&self.cpu), "wall_ms": r(&self.wall), "serial_ms": passes(&serial, &self.serial), "late_to_water_ms": passes(&LATE_TO_WATER, &self.late) })
     }
 }
 
@@ -1294,6 +1302,10 @@ fn time_path(io: &mut Io, seg: &Segment, job: &Job) -> Result<PathRun> {
     let start_cam = (seg.camera)(0, path_frames);
     let limit = io.settle_s();
     let late = super::settle_p(ctx, io.renderer, io.world, io.models, Some(&mut *io.props), &start_cam, limit)? >= limit * 1e3; // (ms)
+    let step = if job.moving { FRAME_PERIOD_S } else { 0.0 };
+    if job.moving {
+        place_agents(io, AgentRuntime::focus_of(start_cam.eye, start_cam.forward()), &start_cam);
+    }
     let path_t0 = super::view_bench::clock();
     // every run starts at one frame of the passes' own rounds (dither, staggered updates).
     io.renderer.look.align_frame_phase(CAPTURE_PHASE_PERIOD);
@@ -1310,7 +1322,13 @@ fn time_path(io: &mut Io, seg: &Segment, job: &Job) -> Result<PathRun> {
     let (ts_target, li_target) = (target("lab-ts-resolve", ts_stride), target("lab-li-resolve", li_stride));
     let mut subs: Vec<wgpu::SubmissionIndex> = Vec::with_capacity(path_frames);
     let mut cpu = Vec::with_capacity(path_frames);
+    let mut wall = Vec::with_capacity(path_frames);
+    let mut began = Instant::now();
     for i in 0..path_frames {
+        if i > 0 {
+            wall.push(began.elapsed().as_secs_f64() * 1e3);
+            began = Instant::now();
+        }
         if i >= in_flight {
             ctx.device.poll(wgpu::PollType::Wait { submission_index: Some(subs[i - in_flight].clone()), timeout: None }).map_err(|e| anyhow!("{e}"))?;
         }
@@ -1322,15 +1340,18 @@ fn time_path(io: &mut Io, seg: &Segment, job: &Job) -> Result<PathRun> {
             io.models.pump(ctx, io.renderer, io.world, &cam)?;
         }
         if io.props.on {
-            io.props.pump(ctx, io.renderer, &mut io.models.uploads, cam.eye, Some(io.agents.sim_time), 0.0);
+            io.props.pump(ctx, io.renderer, &mut io.models.uploads, cam.eye, Some(io.agents.sim_time), step);
             if !seg.streams {
                 let _ = io.models.uploads.pump(io.renderer, &ctx.queue);
             }
             io.agents.parked = io.props.parked_agents(io.agents.lib.as_deref(), cam.eye).to_vec();
         }
         io.agents.driver_eye = Some(cam.eye);
-        // the simulation held (dt 0): both sides draw the same traffic and people.
-        io.agents.pump_for_view(ctx, io.renderer, AgentRuntime::focus_of(cam.eye, cam.forward()), 0.0, Some(&cam));
+        // the simulation held (dt 0), or stepped alike from one seed (`moving`): both sides draw the same traffic and people.
+        io.agents.pump_for_view(ctx, io.renderer, AgentRuntime::focus_of(cam.eye, cam.forward()), step, Some(&cam));
+        if job.moving {
+            sync_gates(io, Some(io.agents.sim_time));
+        }
         if let Some(w) = io.renderer.water.get() {
             w.set_time(i as f64 * FRAME_PERIOD_S);
         }
@@ -1352,6 +1373,9 @@ fn time_path(io: &mut Io, seg: &Segment, job: &Job) -> Result<PathRun> {
     }
     eo_render::pace::submit(&ctx.queue, [enc.finish()]);
     io.renderer.set_lighting_timestamps(None);
+    if job.moving {
+        sync_gates(io, None);
+    }
     // Commit the last simulated camera time, just as the standalone
     // segment runner does. The next settle must not rewind hysteresis.
     super::view_bench::set_clock(path_t0 + path_frames.saturating_sub(1) as f64 * FRAME_PERIOD_S);
@@ -1360,7 +1384,7 @@ fn time_path(io: &mut Io, seg: &Segment, job: &Job) -> Result<PathRun> {
     let li = super::read_resolved(ctx, &li_target, sets, lq, li_stride)?;
     let period = ctx.queue.get_timestamp_period() as f64;
     let ms = |a: u64, b: u64| b.wrapping_sub(a) as f64 * period / 1e6;
-    let mut run = PathRun { late_loading: late, cpu: cpu.split_off(warmup), serial: vec![vec![]; SERIAL.len()], late: vec![vec![]; LATE_TO_WATER.len()], spans: vec![vec![]; eo_render::lighting::PASSES.len()], ..Default::default() };
+    let mut run = PathRun { late_loading: late, cpu: cpu.split_off(warmup), wall: wall.split_off(warmup.min(path_frames - 1)), serial: vec![vec![]; SERIAL.len()], late: vec![vec![]; LATE_TO_WATER.len()], spans: vec![vec![]; eo_render::lighting::PASSES.len()], ..Default::default() };
     for i in warmup..path_frames {
         let b = i * QUERIES_PER_FRAME as usize;
         let l = i * lq as usize;
@@ -1388,6 +1412,13 @@ fn time_path(io: &mut Io, seg: &Segment, job: &Job) -> Result<PathRun> {
         }
     }
     Ok(run)
+}
+
+/// The station's fare gates as the simulation's people work them (None: shut).
+fn sync_gates(io: &Io, time: Option<f64>) {
+    crate::subway_life::sync_capture_faregates(
+        &io.ctx.queue, io.renderer, &io.world.hero_faregate_leaves, &io.world.hero_faregate_beacons, time, io.agents.daily_walkers(),
+    );
 }
 
 /// The two-sided t quantile for `dof` at the normal quantile `z` (Cornish-Fisher; within 2 % from 6 up).
@@ -1857,7 +1888,7 @@ fn run_job(io: &mut Io, lab: &mut Lab, job: &Job, out: &Path, isolated: bool) ->
         .collect();
     // (which of a side's changed functions the job calls, its pipelines' builders aside)
     #[cfg(feature = "engine")]
-    if let Some(s) = &lab.swaps {
+    if let Some(s) = &mut lab.swaps {
         [&job.new, &job.base].iter().filter_map(|s| s.code.as_deref()).for_each(|c| s.unmark(c));
     }
     let mem0 = memory();
@@ -2005,9 +2036,14 @@ fn run_job(io: &mut Io, lab: &mut Lab, job: &Job, out: &Path, isolated: bool) ->
     let mut code = serde_json::Map::new();
     #[cfg(feature = "engine")]
     for (tag, side) in [("base", &job.base), ("new", &job.new)] {
-        if let (Some(c), Some(s)) = (side.code.as_deref(), &lab.swaps) {
-            let (called, not) = s.called(c);
-            code.insert(tag.to_string(), json!({ "called": called, "not_called": not }));
+        if let (Some(c), Some(s)) = (side.code.as_deref(), &mut lab.swaps) {
+            // (both sides from one folder: its marks hold both sides' calls and are taken once)
+            let taken = (tag == "new" && job.base.code == job.new.code).then(|| code.get("base").cloned()).flatten();
+            let taken = taken.unwrap_or_else(|| {
+                let [called, built, not] = s.take_called(c);
+                json!({ "called": called, "built_pipelines": built, "not_called": not })
+            });
+            code.insert(tag.to_string(), taken);
         }
     }
     #[cfg(eo_resident_host)]
@@ -2021,7 +2057,7 @@ fn run_job(io: &mut Io, lab: &mut Lab, job: &Job, out: &Path, isolated: bool) ->
         "still_loading": lab.loading, "kit_room": lab.kit_room, "objects_dropped": lab.dropped, "objects_dropped_lists": lab.dropped_lists, "clips_and_shots": evidence,
         "base": job.base.json(), "new": job.new.json(),
         "order_per_segment_and_round": "one run not counted, then base new new base, the next round new base base new, and so on",
-        "rounds": job.rounds, "frames": job.frames, "warmup": job.warmup, "in_flight": job.in_flight, "place_agents": job.place_agents,
+        "rounds": job.rounds, "frames": job.frames, "warmup": job.warmup, "in_flight": job.in_flight, "place_agents": job.place_agents, "moving": job.moving,
         "hour": io.renderer.look.time_of_day(), "weather": super::shots::weather_name(io.renderer.look.sky.options().weather),
         "gpu_wait_ms": gpu_wait_ms, "untimed_frames": untimed,
         "rebuilt_traced_passes": rebuilds,
@@ -2063,7 +2099,7 @@ mod tests {
                 frames: 32, warmup: 10, rounds: 4, captures: vec![], capture_frames: 48,
                 exit_after: false, allow_ignored: false, in_flight: 2, held: vec![],
                 timing: false, clip: None, shots: Some("city.shots.json".into()), keep_new: false,
-                hour: None, weather: None, place_agents: false,
+                hour: None, weather: None, place_agents: false, moving: false,
             }
         }
         let mut j = job();

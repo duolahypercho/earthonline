@@ -28,6 +28,12 @@ pub fn on() -> bool {
     *ON.get_or_init(|| requested(std::env::args()))
 }
 
+/// What the faces drawn now use: the launch switch, or the lab's `quiet_probe_faces` over it
+/// (a lab builds both face shaders).
+pub fn active() -> bool {
+    crate::lab::toggle_bool("quiet_probe_faces", on())
+}
+
 /// The face's shader without its page requests; as it is if it has none.
 pub(crate) fn source(src: String) -> String {
     if src.contains(crate::virtual_texture::specialization::WRITES) { crate::virtual_texture::specialization::no_feedback(src) } else { src }

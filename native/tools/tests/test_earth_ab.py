@@ -201,6 +201,14 @@ class EarthAb(unittest.TestCase):
         out = ab.summary(Path("."), dict(name="x", status="ok", code=dict(new=dict(called=[], not_called=["a::load"]))))
         self.assertIn("NOT measured: none of the new side's changed Rust functions ran", out["warnings"][0])
 
+    def test_code_that_only_built_the_pipelines_is_not_called_missing(self):
+        code = dict(called=[], built_pipelines=["a::pipeline"], not_called=[])
+        say = lambda: ab.summary(Path("."), dict(name="x", status="ok", code=dict(new=code))).get("warnings") or []
+        self.assertEqual(say(), [])
+        code["not_called"].append("a::load")
+        self.assertEqual(len(say()), 1)
+        self.assertIn("did not run in this job: a::load", say()[0])
+
     def test_join_merges_builds_and_restarts(self):
         (self.shaders / "lib.rs").write_text("// rust, new\n")
         (self.engine / "eo-render/src/lib.rs").write_text("// rust\n")

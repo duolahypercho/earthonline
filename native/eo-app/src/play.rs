@@ -1371,6 +1371,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if eo_render::rt_match::SWITCHES.contains(&s) => {} // read by its crate (`--rt-scene-match`)
             "--no-tree-variety" => {} // read by props/lidar_trees.rs
             "--grove-trees" | "--no-grove-trees" => {} // read by props/grove_trees.rs
+            "--measured-canopy" | "--no-measured-canopy" => {} // read by props/lidar_trees.rs
             s if s == crate::props::lidar_trees::PARK_FAR_DEDUPE_SWITCH => {} // read by props/lidar_trees.rs (the lidar far cards in the surveyed park)
             "--no-city-relief" => {} // read by eo-render (terrain_detail.rs `cooked`)
             "--no-mountain-collision" => eo_render::farshore::set_close_detail_on(false), // also read by eo-player (world_ground.rs)
@@ -1388,6 +1389,10 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if eo_render::city_clusters::accepts(s) => {} // read by eo-render (city_clusters.rs)
             s if eo_render::model_lods::accepts(s) => {} // read by eo-render (model_lods.rs)
             s if eo_render::glass_runs::accepts(s) => {} // read by eo-render (glass_runs.rs)
+            s if eo_render::seamless_detail::accepts(s) => {} // read by eo-render (seamless_detail.rs)
+            s if eo_render::trim_on_masonry::accepts(s) => {} // read by eo-render (trim_on_masonry.rs)
+            s if eo_render::indoor_finish::accepts(s) => {} // read by eo-render (indoor_finish.rs)
+            s if eo_render::radiance_cache::accepts_local_light(s) => {} // read by eo-render (radiance_cache.rs)
             s if eo_render::lamp_kinds::accepts(s) => {} // read by eo-render (lamp_kinds.rs)
             s if eo_render::sealed_rooms::accepts(s) => {} // read by eo-render (sealed_rooms.rs)
             s if eo_render::quiet_probe_faces::accepts(s) => {} // read by eo-render (quiet_probe_faces.rs)
@@ -1399,6 +1404,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if eo_render::shadow_bounds::accepts(s) => {} // read by eo-render (shadow_bounds.rs)
             s if eo_render::shadow_bounds::keep::accepts(s) => {} // read by eo-render (shadow_bounds/keep.rs)
             s if eo_render::props_page_cull::accepts(s) => {} // read by eo-render (props_page_cull.rs)
+            s if eo_render::shadow_local::accepts(s) => {} // read by eo-render (shadow_local.rs)
             s if eo_render::light_field::accepts_history(s) => {} // read by eo-render (light_field/history.rs)
             s if eo_render::rt_scene::local::accepts(s) => {} // read by eo-render (rt_scene/local.rs)
             s if eo_render::rt_scene::refit::accepts(s) => {} // read by eo-render (rt_scene/refit.rs)
@@ -1775,7 +1781,8 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             // eo-render water.rs reads `--no-sea-ease` from the command line itself
             s if s == eo_render::water::SEA_EASE_SWITCH => {}
             // the camera track's opt-in switches; eo-render reads each from the command line itself
-            // (scene_light, one_camera, sensor_noise, camera_colour, camera_curve)
+            // (scene_light, one_camera, indoor_meter, sensor_noise, camera_colour, camera_curve)
+            s if eo_render::indoor_meter::SWITCHES.contains(&s) => {}
             "--scene-light-capture" | "--no-scene-light-capture" | "--one-camera" | "--no-one-camera" | "--sensor-noise" | "--no-sensor-noise" | "--camera-colour" | "--no-camera-colour" | "--camera-curve" | "--no-camera-curve" => {}
             // eo-data tables.rs reads `--no-live-data` (every data table from the binary's built-in copy)
             s if s == eo_data::tables::NO_LIVE_DATA_SWITCH => {}
@@ -7316,7 +7323,7 @@ mod house_tests {
     /// The camera track's opt-in switches parse in interactive play, each form.
     #[test]
     fn the_camera_switches_parse_in_play() {
-        for form in ["--scene-light-capture", "--no-scene-light-capture", "--one-camera", "--no-one-camera", "--sensor-noise", "--no-sensor-noise", eo_render::camera_colour::SWITCH, eo_render::camera_colour::SWITCH_OFF, eo_render::camera_curve::SWITCH, eo_render::camera_curve::SWITCH_OFF] {
+        for form in ["--scene-light-capture", "--no-scene-light-capture", "--indoor-meter", "--no-indoor-meter", "--one-camera", "--no-one-camera", "--sensor-noise", "--no-sensor-noise", eo_render::camera_colour::SWITCH, eo_render::camera_colour::SWITCH_OFF, eo_render::camera_curve::SWITCH, eo_render::camera_curve::SWITCH_OFF] {
             assert!(parse(&[form.to_string()]).is_ok(), "{form}");
         }
     }

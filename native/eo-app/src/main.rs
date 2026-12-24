@@ -1395,6 +1395,10 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::city_clusters::accepts(s) => {} // read by eo-render (city_clusters.rs)
             s if eo_render::model_lods::accepts(s) => {} // read by eo-render (model_lods.rs)
             s if eo_render::glass_runs::accepts(s) => {} // read by eo-render (glass_runs.rs)
+            s if eo_render::seamless_detail::accepts(s) => {} // read by eo-render (seamless_detail.rs)
+            s if eo_render::trim_on_masonry::accepts(s) => {} // read by eo-render (trim_on_masonry.rs)
+            s if eo_render::indoor_finish::accepts(s) => {} // read by eo-render (indoor_finish.rs)
+            s if eo_render::radiance_cache::accepts_local_light(s) => {} // read by eo-render (radiance_cache.rs)
             s if eo_render::lamp_kinds::accepts(s) => {} // read by eo-render (lamp_kinds.rs)
             s if eo_render::sealed_rooms::accepts(s) => {} // read by eo-render (sealed_rooms.rs)
             s if eo_render::quiet_probe_faces::accepts(s) => {} // read by eo-render (quiet_probe_faces.rs)
@@ -1406,6 +1410,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::shadow_bounds::accepts(s) => {} // read by eo-render (shadow_bounds.rs)
             s if eo_render::shadow_bounds::keep::accepts(s) => {} // read by eo-render (shadow_bounds/keep.rs)
             s if eo_render::props_page_cull::accepts(s) => {} // read by eo-render (props_page_cull.rs)
+            s if eo_render::shadow_local::accepts(s) => {} // read by eo-render (shadow_local.rs)
             s if eo_render::light_field::accepts_history(s) => {} // read by eo-render (light_field/history.rs)
             s if eo_render::rt_scene::local::accepts(s) => {} // read by eo-render (rt_scene/local.rs)
             s if eo_render::rt_scene::refit::accepts(s) => {} // read by eo-render (rt_scene/refit.rs)
@@ -1781,6 +1786,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--no-lidar-trees" => {} // read by props/lidar_trees.rs (the hill parks' trees from the lidar, not the greens' lattice)
             "--no-tree-variety" => {} // read by props/lidar_trees.rs (the lidar trees' species by height and crown alone, not each park's own mix)
             "--grove-trees" | "--no-grove-trees" => {} // read by props/grove_trees.rs (the groves' trees as the coastal tree models)
+            "--measured-canopy" | "--no-measured-canopy" => {} // read by props/lidar_trees.rs (opt-in: the greens' trees measured from the height map)
             s if s == crate::props::lidar_trees::PARK_FAR_DEDUPE_SWITCH => {} // read by props/lidar_trees.rs (the lidar far cards inside the surveyed park kept, as before)
             "--no-hill-outcrops" => {} // read by eo-landmarks (rocks/hills.rs: the hills' scanned rock faces, stones and cliffs)
             "--no-outcrop-cache" => {} // read by eo-landmarks (rocks/outcrop_cache.rs: the hills' rock placed on the ground read again, its cache written again)
@@ -1989,6 +1995,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --real-doors         Door leaves at least the standard 2.03 m; base plinths stop at doors, garages & shop fronts (on; --no-real-doors: as before)\n\
     --front-walk-floor   Kit floors raised to the walk beside their front; front yards paved to the facade; foundation slabs (on by default)\n\
     --enterable-houses   In --play, walk into the kit's houses: the front door swings open as you reach it; with it --house-plans [id,id...] lays the rooms out from floor-plan templates (off in all presets; --no-enterable-houses, --no-house-plans)\n\
+    --indoor-meter       One camera meter for every interior, shop, home, garage or station, at any hour (off everywhere; --no-indoor-meter)\n\
     --walk-in-shops      Cafes with staff and guests to walk into, where a shop's plan fits its building; with --enterable-houses --house-plans and --npc-life (off everywhere; --no-walk-in-shops)\n\
     --row-front-floor    Kit floors, clutter, shop lights and back yards find a stucco row's front by its own frame (on by default)\n\
     --front-yards        Front yards paved to the facade at the walk's level, dressed with driveways, entry paths, beds and lawns (on by default; needs --front-walk-floor)\n\
@@ -2336,6 +2343,7 @@ Display, world, capture, streaming & hardware:\n\
             "--scene-light-capture" | "--no-scene-light-capture" => {}
             // (`--one-camera`, CA1; off by default) read by eo_render::one_camera::enabled
             "--one-camera" | "--no-one-camera" => {}
+            "--indoor-meter" | "--no-indoor-meter" => {} // read by eo_render::indoor_meter::on
             // (`--sensor-noise`, CA1/CA2; off by default, acts with `--one-camera`) read by eo_render::sensor_noise::enabled
             "--sensor-noise" | "--no-sensor-noise" => {}
             // (`--camera-colour`, CA1/CA7; off by default) read by eo_render::camera_colour::enabled
@@ -4344,7 +4352,8 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
                     let groves = crate::props::grove_trees::placed_in(g.0, g.1, g.2, g.3, &ground, &blocked, false);
                     trees.extend(groves.iter().map(|p| crate::props::lidar_trees::far_tree(p, far_species)));
                     if cove_detail {
-                        eo_render::hlod_trees::fill_black_point(&mut trees, cover, &ground, &blocked);
+                        // (`--measured-canopy`: the Presidio's trees there are measured; none are filled in)
+                        eo_render::hlod_trees::fill_black_point(&mut trees, cover, &ground, &|x, z| blocked(x, z) || crate::props::lidar_trees::canopy_covers(x, z));
                     }
                 }
                 // `--yard-lidar-trees`: residential measured trees past the near props too, by
@@ -5755,6 +5764,7 @@ mod tests {
             .chain(&eo_render::shadow_bounds::SWITCHES)
             .chain(&["--keep-sun-pages", "--no-keep-sun-pages"])
             .chain(&["--posed-page-cull", "--no-posed-page-cull"])
+            .chain(&["--local-shadow-updates", "--no-local-shadow-updates"])
             .chain(&eo_render::light_field::HISTORY_SWITCHES)
             .chain(&eo_render::lawn_blades::depth_first::SWITCHES)
             .chain(&eo_render::rest_order::SWITCHES)

@@ -22,5 +22,6 @@
   "light": {"time_of_day": 16.5, "sky": "cloudless", "source": "chosen: clear late afternoon"},
   "clearance_m": 0.25,
   "max_step_m": 0.05,
-  "max_turn_deg": 2.0
+  "max_turn_deg": 2.0,
+  "still_one_surface_max": {"v": 0.35, "source": "chosen from this walk's own views: three that showed only a wall or a door measured 0.37 to 0.63, the others at most 0.29"}
 }

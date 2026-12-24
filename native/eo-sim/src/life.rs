@@ -399,7 +399,7 @@ pub struct LifeSim {
     registrations: crate::activities::Registrations,
     boarding: HashMap<u64, Option<CitizenId>>,
     former_drivers: HashMap<CitizenId,u64>,
-    after_exit: HashMap<CitizenId, (PlaceId, PlaceKind, P2)>,
+    pub(crate) after_exit: HashMap<CitizenId, (PlaceId, PlaceKind, P2)>,
     pub seed: u32,
     pub places: Arc<PlaceIndex>,
     pub stalls: StallRegistry,

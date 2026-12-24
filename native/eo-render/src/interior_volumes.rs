@@ -321,6 +321,22 @@ impl InteriorVolume {
             && world[1] <= self.y_bounds_flags[1]
     }
 
+    /// (`--indoor-meter`) How far the camera's meter takes the light in here for the street's: 0
+    /// outside, 1 from a step in from every open side.
+    pub fn meter_share(&self, eye: [f32; 3]) -> f32 {
+        if !self.contains(eye) {
+            return 0.0;
+        }
+        let [x, z] = self.world_to_local([eye[0], eye[2]]);
+        let [.., w, d] = self.origin_extent;
+        let open = self.portal_rect[2].max(0.0).round() as u32;
+        [(IV_PORTAL_FRONT, z), (IV_PORTAL_BACK, d - z), (IV_PORTAL_LEFT, x), (IV_PORTAL_RIGHT, w - x)]
+            .into_iter()
+            .filter(|(side, _)| open & side != 0)
+            .map(|(_, m)| eo_look::math::smoothstep(0.0, f64::from(crate::indoor_meter::STEP_M), f64::from(m)) as f32)
+            .fold(1.0, f32::min)
+    }
+
     /// CPU mirror of `look_common.wgsl::iv_box_weight`.
     pub fn eval_weight(&self, world: [f32; 3]) -> f32 {
         self.weight_for(world, crate::look::shader_features().enclosed_light)

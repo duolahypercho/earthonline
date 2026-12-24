@@ -207,6 +207,21 @@ impl LandUse {
         }
     }
 
+    /// A building nobody recorded a use for: the use of the kind of building the kit puts there.
+    pub fn from_archetype(archetype: &str, shop_below: bool) -> LandUse {
+        use eo_kit::classify as k;
+        match archetype {
+            _ if shop_below => LandUse::Retail,
+            k::STUCCO_ROW | k::COTTAGE_GARAGE | k::VICTORIAN_ROW => LandUse::House,
+            k::EDWARDIAN_FLATS | k::BAY_WINDOW_APARTMENT | k::MIDCENTURY_STUCCO => LandUse::Flats,
+            k::RETAIL_STRIP => LandUse::Retail,
+            k::SOMA_WAREHOUSE | k::INDUSTRIAL_SHED | k::PARKING_STRUCTURE => LandUse::Industrial,
+            k::DOWNTOWN_TOWER => LandUse::Office,
+            k::CIVIC_CONCRETE => LandUse::Civic,
+            _ => LandUse::Unknown,
+        }
+    }
+
     /// Graffiti (tags, throw-ups, pieces from 5) on the ground floor, 0..7.
     /// Industrial and vacant fronts and roll-up doors draw most (the Selby and
     /// Mariposa St notes: walls and piers covered), shopfronts several tags in

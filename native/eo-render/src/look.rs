@@ -4316,6 +4316,8 @@ fn sf_select_receiver(
         "LIFT_CAR" => f.lift_car && weather_fx_floor,
         // (`--far-city`) the far layer's canyons and lit storeys (hlod_draw.wgsl; the one key-light hook in look_light.wgsl)
         "FAR_CITY" => f.far_city,
+        // (`--indoor-finish`) no weather, street dirt or stone trim in a room: the city's near pipelines only
+        "INDOOR_FINISH" => crate::indoor_finish::wanted() && weather_fx_floor,
         "LIGHT_BALANCE" => f.light_balance,
         // (`--canopy-light`) the crowns over the ground at the occlusion pass's stores (canopy.rs)
         "CANOPY_LIGHT" => f.canopy_light,
@@ -4452,6 +4454,8 @@ fn sf_select_receiver(
         "SURFACE_RELIEF" => crate::pbr_pipeline::surface_relief() && weather_fx_floor,
         "DECALS_BY_CAUSE" => crate::pbr_pipeline::decals_by_cause() && weather_fx_floor,
         "TRIM_SHEETS" => crate::pbr_pipeline::trim_sheets() && weather_fx_floor,
+        // (`--trim-on-masonry`) stone trim off painted stucco: the city's near pipelines only
+        "TRIM_ON_MASONRY" => crate::trim_on_masonry::wanted() && weather_fx_floor,
         "PCG_OPENING_TRIM" => f.pcg_opening_trim && crate::pbr_pipeline::trim_sheets() && weather_fx_floor,
         "EDGE_ROUND" => crate::pbr_pipeline::edge_round() && weather_fx_floor,
         "EDGE_ROUND_ALL" => crate::pbr_pipeline::edge_round(),
@@ -5290,8 +5294,13 @@ pub fn city_shader_source_blend() -> String {
 /// compiler limit even for an isolated model. Preserve the same specialization
 /// when the live shader is rebuilt. No table means the ordinary full probe.
 pub(crate) fn city_material_probe(flags: Option<u32>) -> String {
+    city_material_probe_variant(flags, crate::quiet_probe_faces::on())
+}
+
+/// The face shader with or without its page requests (quiet_probe_faces.rs).
+pub(crate) fn city_material_probe_variant(flags: Option<u32>, quiet: bool) -> String {
     let src = city_shader_source_probe();
-    let src = if crate::quiet_probe_faces::on() { crate::quiet_probe_faces::source(src) } else { src };
+    let src = if quiet { crate::quiet_probe_faces::source(src) } else { src };
     match flags {
         Some(bits) => trim_city_surfaces(src, bits),
         None => src,
@@ -7485,6 +7494,12 @@ impl LookGpu {
         self.interior_volumes.lock().unwrap().iter().any(|v| v.contains(world))
     }
 
+    /// (`--indoor-meter`) How far inside an interior volume the camera stands (0 in none).
+    fn eye_in_volumes(&self, eye: [f32; 3]) -> f32 {
+        let share = self.interior_volumes.lock().unwrap().iter().map(|v| v.meter_share(eye)).fold(0.0, f32::max);
+        share.max(self.interior_enclosure.map_or(0.0, |e| e.to_interior_volume().meter_share(eye)))
+    }
+
     /// The porch lamp and its reach squared (w 0: none).
     pub(crate) fn porch_lamp(&self) -> [f32; 4] {
         self.porch_light[0]
@@ -9433,6 +9448,7 @@ impl LookGpu {
                 lift_car_w,
                 garage_indoor,
                 station_indoor,
+                (!regional && crate::indoor_meter::on()).then(|| self.eye_in_volumes(cam.eye.to_array())),
             );
         }
         let mut planes = [[0f32; 4]; 18];

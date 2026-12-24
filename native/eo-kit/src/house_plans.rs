@@ -87,6 +87,73 @@ pub struct Area {
     pub id: String,
     pub from: Face,
     pub rect: [f64; 4],
+    /// The fences on its edges (eo-app draws them as it draws measured yard fences).
+    #[serde(default)]
+    pub fences: Vec<PlanFence>,
+    /// Its planted and bare ground: eo-props `ground_plants::areas::Planting` with
+    /// the points in plan metres, (x, y) as a placement's.
+    #[serde(default)]
+    pub plantings: Vec<serde_json::Value>,
+}
+
+/// One straight span of board fence, in plan (x, y) as a placement's.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanFence {
+    pub id: String,
+    pub a: [f64; 2],
+    pub b: [f64; 2],
+    /// Over the ground.
+    pub height_m: f64,
+    /// The posts and rails face this yard (else the neighbour's, and the boards this one).
+    #[serde(default)]
+    pub rails_in: bool,
+    /// 0 sound .. 1 falling apart (`--wall-condition`); absent: drawn from the span's place.
+    #[serde(default)]
+    pub age: Option<f64>,
+}
+
+/// How far past its area's rect a fence or planting may reach (m): a lot line lies
+/// just outside the walls' own width.
+pub const AREA_REACH_M: f64 = 0.35;
+
+impl Area {
+    fn check_ground(&self, depth: f64) -> Result<(), (&str, &'static str)> {
+        let r = self.rect;
+        let on = |p: &[f64; 2]| {
+            let out = self.out(depth, p[1]);
+            p[0].is_finite()
+                && out.is_finite()
+                && p[0] >= r[0] - AREA_REACH_M
+                && p[0] <= r[2] + AREA_REACH_M
+                && out >= r[1] - AREA_REACH_M
+                && out <= r[3] + AREA_REACH_M
+        };
+        let mut ids = BTreeSet::new();
+        for f in &self.fences {
+            if f.id.is_empty() || !ids.insert(f.id.as_str()) {
+                return Err((&f.id, "ids must be non-empty and unique"));
+            }
+            if !(on(&f.a) && on(&f.b) && f.a != f.b) {
+                return Err((&f.id, "a fence runs between two places on its area"));
+            }
+            if !((0.3..=4.0).contains(&f.height_m) && f.age.is_none_or(|a| (0.0..=1.0).contains(&a))) {
+                return Err((&f.id, "a fence is 0.3-4 m high, its age 0-1"));
+            }
+        }
+        for p in &self.plantings {
+            let id = p.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            if id.is_empty() || !ids.insert(id) {
+                return Err((&self.id, "plantings need their own ids"));
+            }
+            let points: Vec<&serde_json::Value> = ["outline", "line"].iter().filter_map(|k| p.get(*k)?.as_array()).flatten().collect();
+            let placed = |v: &&serde_json::Value| serde_json::from_value::<[f64; 2]>((*v).clone()).is_ok_and(|q| on(&q));
+            if points.is_empty() || !points.iter().all(placed) {
+                return Err((id, "a planting's points lie on its area"));
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Area {
@@ -542,6 +609,9 @@ impl HousePlan {
             let r = a.rect;
             if !(finite(&r) && r[2] > r[0] && r[3] > r[1] && r[1] >= 0.0) {
                 return fail(&a.id, "a rect is x0, near, x1, far with near from 0");
+            }
+            if let Err((id, rule)) = a.check_ground(self.depth_m) {
+                return fail(id, rule);
             }
         }
         if self.placements.is_empty() && self.lamps.is_empty() && self.parts.is_empty() && self.anchors.is_empty() {
@@ -1011,11 +1081,12 @@ pub fn choose<'a>(plans: &'a [HousePlan], archetype: &str, storeys: usize, width
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::Mutex;
 
-    static FLAG_LOCK: Mutex<()> = Mutex::new(());
+    /// Held by every test that turns the global house switches.
+    pub(crate) static FLAG_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn plans_without_the_optional_fields_load_and_are_picked_as_before() {
@@ -1229,5 +1300,38 @@ mod tests {
         bad(|q| q.areas[0].id = "room".into(), "room");
         bad(|q| q.areas[0].rect[1] = -1.0, "yard");
         bad(|q| q.lamps[0].belongs_to = "can".into(), "can");
+    }
+
+    /// The walk-in home's yard: fenced on its three open edges with no gap, no fence over
+    /// the no-permit height the data was written to, and what leans reaches a fence.
+    #[test]
+    fn the_walk_in_yard_is_fenced_on_its_edges_and_leaning_items_touch() {
+        let plan = all().iter().find(|p| p.id == "walk-in-stucco-home").expect("plan");
+        let area = plan.areas.iter().find(|a| a.id == "yard").expect("yard");
+        let r = area.rect;
+        let (near, far) = (plan.depth_m + r[1], plan.depth_m + r[3]);
+        let edge = |p: [f64; 2]| {
+            [(p[0] - r[0]).abs(), (p[0] - r[2]).abs(), (p[1] - far).abs()].into_iter().fold(f64::MAX, f64::min)
+        };
+        for f in &area.fences {
+            let mid = [(f.a[0] + f.b[0]) / 2.0, (f.a[1] + f.b[1]) / 2.0];
+            assert!([f.a, mid, f.b].into_iter().all(|p| edge(p) <= AREA_REACH_M), "{}", f.id);
+            assert!(f.height_m <= 1.83, "{}", f.id);
+        }
+        // the spans join into one run from the house down one side, across and back
+        let ends: Vec<[f64; 2]> = area.fences.iter().flat_map(|f| [f.a, f.b]).collect();
+        let lone: Vec<[f64; 2]> = ends.iter().copied().filter(|p| ends.iter().filter(|q| *q == p).count() == 1).collect();
+        assert_eq!(lone.len(), 2, "{lone:?}");
+        assert!(lone.iter().all(|p| (p[1] - near).abs() < 1e-6), "{lone:?}");
+        // the folded ladder's top and the broom's side stand at a fence's boards
+        let line = |x: f64| {
+            area.fences.iter().filter(|f| f.a[0] == f.b[0]).map(|f| f.a[0]).min_by(|a, b| (a - x).abs().total_cmp(&(b - x).abs())).expect("sides")
+        };
+        for (id, own) in [("yard_ladder", [0.0, 0.423, 1.72]), ("yard_broom", [0.0, 0.283, 0.6])] {
+            let p = plan.placements.iter().find(|p| p.id == id).expect(id);
+            let q = p.frame().apply(own);
+            let gap = (q[0] - line(q[0])).abs();
+            assert!(gap < 0.1, "{id}: {gap:.2} m from the fence line");
+        }
     }
 }

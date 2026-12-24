@@ -34,6 +34,12 @@
 //! With [`VARIETY_SWITCH`] the trees are drawn as before the parks' own mixes
 //! ([`legacy`]): three coastal species and one street broadleaf picked by
 //! height and crown alone, upright, the species' card colours.
+//!
+//! (`--measured-canopy`, off by default) Every other mapped green's trees the
+//! same way, from the height-above-ground map (`native/tools/build-park-trees.py`,
+//! [`CANOPY_FILE`]), each area's species mix read from the file. The laser
+//! file above is finer and wins where both speak. These trees were seen where
+//! they stand, so the lattice's beach and slope rule is not asked of them.
 
 use eo_hills::trees::LidarTrees;
 use std::sync::OnceLock;
@@ -102,6 +108,76 @@ pub const ANISO_MAX: f64 = 1.4;
 /// How far a tree stands into the ground (m): the park lattice's root sink.
 pub const ROOT_SINK_M: f64 = 0.08;
 
+/// (`--measured-canopy`, off by default) The greens' trees measured from the
+/// height map stand in the lattice's place.
+pub const CANOPY_SWITCH: &str = "--measured-canopy";
+pub const CANOPY_OFF_SWITCH: &str = "--no-measured-canopy";
+/// The file they are read from, under the repository root.
+pub const CANOPY_FILE: &str = "public/data/sf/sf-park-trees.bin.gz";
+/// A file to read instead of [`CANOPY_FILE`].
+pub const CANOPY_ENV: &str = "EO_PARK_TREES";
+/// How clear of a footprint, the drawn street and water a trunk must stand (m):
+/// the measured crowns' own, half the lattice's cell for trees seen in place.
+pub const CANOPY_CLEAR_M: f64 = 1.0;
+const HILL_CLEAR_M: f64 = 2.0;
+
+/// The tree shapes by the names a species mix uses (`Kind::Tree` order).
+pub const SPECIES_NAMES: [&str; SPECIES] = ["cypress", "pine", "blue_gum", "stand_gum", "windshorn_cypress", "old_pine", "windbreak_cypress", "live_oak", "multi_stem_oak", "acacia", "willow"];
+
+/// Whether the command line asks for the measured canopy: the last of the two forms wins.
+pub fn canopy_asked<S: AsRef<str>>(args: impl IntoIterator<Item = S>) -> bool {
+    args.into_iter().fold(false, |on, a| match a.as_ref() {
+        CANOPY_SWITCH => true,
+        CANOPY_OFF_SWITCH => false,
+        _ => on,
+    })
+}
+
+/// The measured canopy's file, or what is wrong with it, in words for the log.
+pub fn read_canopy(path: &std::path::Path) -> Result<LidarTrees, String> {
+    if !path.is_file() {
+        return Err(format!("no file at {} (native/tools/build-park-trees.py)", path.display()));
+    }
+    let t = LidarTrees::open(path).map_err(|e| format!("{} is broken ({e:#})", path.display()))?;
+    for a in &t.header().areas {
+        if let Some(name) = a.mix.iter().flat_map(|m| m.keys()).find(|n| !SPECIES_NAMES.contains(&n.as_str())) {
+            return Err(format!("{} is broken (area {}: no tree shape named {name})", path.display(), a.name));
+        }
+    }
+    Ok(t)
+}
+
+/// The measured canopy, read once: None without [`CANOPY_SWITCH`], or when its file cannot be read.
+pub fn canopy() -> Option<&'static LidarTrees> {
+    static T: OnceLock<Option<LidarTrees>> = OnceLock::new();
+    T.get_or_init(|| {
+        if !canopy_asked(std::env::args()) {
+            return None;
+        }
+        let path = match std::env::var_os(CANOPY_ENV).filter(|v| !v.is_empty()) {
+            Some(p) => p.into(),
+            None => match eo_data::DataPaths::discover() {
+                Ok(d) => d.repo_root.join(CANOPY_FILE),
+                Err(e) => {
+                    eprintln!("measured canopy: NOT DRAWN: no data folder ({e:#}); the park-tree lattice stands");
+                    return None;
+                }
+            },
+        };
+        match read_canopy(&path) {
+            Ok(t) => {
+                eprintln!("measured canopy: {} trees measured from the height map ({})", t.header().trees, path.display());
+                Some(t)
+            }
+            Err(e) => {
+                eprintln!("measured canopy: NOT DRAWN: {e}; the park-tree lattice stands");
+                None
+            }
+        }
+    })
+    .as_ref()
+}
+
 /// The file, read once: None with [`SWITCH`] or without it.
 pub fn installed() -> Option<&'static LidarTrees> {
     static T: OnceLock<Option<LidarTrees>> = OnceLock::new();
@@ -129,13 +205,24 @@ pub fn installed() -> Option<&'static LidarTrees> {
     .as_ref()
 }
 
-/// Whether the lidar speaks for the trees at game (x, z): inside an area's
-/// rings, where the greens' lattice plants no park tree.
-pub fn covers(x: f64, z: f64) -> bool {
-    installed().is_some_and(|t| {
+/// Whether `t` speaks for the trees at game (x, z).
+fn speaks(t: Option<&LidarTrees>, x: f64, z: f64) -> bool {
+    t.is_some_and(|t| {
         let gs = eo_data::groundscale::scale();
         t.covers(x / gs, z / gs)
     })
+}
+
+/// Whether measured trees (the lidar's, or the measured canopy's) speak for
+/// game (x, z): inside an area's rings, where the greens' lattice plants no
+/// park tree.
+pub fn covers(x: f64, z: f64) -> bool {
+    speaks(installed(), x, z) || canopy_covers(x, z)
+}
+
+/// Whether the measured canopy speaks for game (x, z).
+pub fn canopy_covers(x: f64, z: f64) -> bool {
+    speaks(canopy(), x, z)
 }
 
 /// The hill parks' species mix (`Kind::Tree` order: cypress, pine, blue gum,
@@ -193,7 +280,16 @@ pub fn exposure(lon: f64) -> f64 {
 
 /// A measured tree's species (see the module notes): `draw` its own hash in [0, 1).
 pub fn species_of(area: &str, height_m: f64, crown_r_m: f64, x: f64, z: f64, lon: f64, draw: f64) -> u8 {
-    let mix = area_mix(area);
+    species_in(&area_mix(area), height_m, crown_r_m, x, z, lon, draw)
+}
+
+/// A file's species mix (names to weights) in `Kind::Tree` order.
+pub fn mix_of(mix: &std::collections::BTreeMap<String, f32>) -> [f64; SPECIES] {
+    SPECIES_NAMES.map(|n| mix.get(n).map_or(0.0, |w| f64::from(*w).max(0.0)))
+}
+
+/// [`species_of`] with the mix given.
+pub fn species_in(mix: &[f64; SPECIES], height_m: f64, crown_r_m: f64, x: f64, z: f64, lon: f64, draw: f64) -> u8 {
     let q = (height_m / crown_r_m.max(0.1)).ln();
     let e = exposure(lon);
     let mut w = [0.0f64; SPECIES];
@@ -309,10 +405,22 @@ impl Placed {
 /// distant cards are gathered while the scene loads, so they keep `ground`
 /// (at least 270 m off, the relief's metre or so does not show).
 pub fn placed_in(x0: f64, z0: f64, x1: f64, z1: f64, ground: &dyn Fn(f64, f64) -> f64, blocked: &dyn Fn(f64, f64) -> bool, relief: bool) -> Vec<Placed> {
-    let Some(lt) = installed() else { return vec![] };
+    let hill = installed();
+    let cliff = eo_landmarks::vegetation::gg3().cliff_rock_cover;
+    let mut out = hill.map_or_else(Vec::new, |t| placed_from(t, [x0, z0, x1, z1], ground, blocked, relief, HILL_CLEAR_M, cliff, &|_, _| false));
+    if let Some(t) = canopy() {
+        out.extend(placed_from(t, [x0, z0, x1, z1], ground, blocked, relief, CANOPY_CLEAR_M, false, &|x, z| speaks(hill, x, z)));
+    }
+    out
+}
+
+/// [`placed_in`] of one file: trunks `clear_m` from anything `blocked`, the
+/// ground cover's beach and slope rule with `cliff_rule`, none where `taken`.
+#[allow(clippy::too_many_arguments)]
+pub fn placed_from(lt: &LidarTrees, [x0, z0, x1, z1]: [f64; 4], ground: &dyn Fn(f64, f64) -> f64, blocked: &dyn Fn(f64, f64) -> bool, relief: bool, clear_m: f64, cliff_rule: bool, taken: &dyn Fn(f64, f64) -> bool) -> Vec<Placed> {
     let gs = eo_data::groundscale::scale();
     let cover = eo_landmarks::ground_cover::installed();
-    let cliff_rule = eo_landmarks::vegetation::gg3().cliff_rock_cover;
+    let mixes: Vec<Option<[f64; SPECIES]>> = lt.header().areas.iter().map(|a| a.mix.as_ref().map(mix_of).filter(|m| m.iter().sum::<f64>() > 0.0)).collect();
     let skip_dolores = eo_landmarks::vegetation::dolores_foliage();
     let mut out = vec![];
     for t in lt.in_box(x0 / gs, z0 / gs, x1 / gs, z1 / gs) {
@@ -324,7 +432,7 @@ pub fn placed_in(x0: f64, z0: f64, x1: f64, z1: f64, ground: &dyn Fn(f64, f64) -
         if skip_dolores && cover.is_some_and(|c| c.in_dolores_park(x, z)) {
             continue;
         }
-        if [-1.0, 0.0, 1.0].iter().any(|dz| [-1.0, 0.0, 1.0].iter().any(|dx| blocked(x + dx * 2.0, z + dz * 2.0))) {
+        if taken(x, z) || [-1.0, 0.0, 1.0].iter().any(|dz| [-1.0, 0.0, 1.0].iter().any(|dx| blocked(x + dx * clear_m, z + dz * clear_m))) {
             continue;
         }
         let y = if relief { eo_data::detail_ground::height(x, z).unwrap_or_else(|| ground(x, z)) } else { ground(x, z) };
@@ -340,7 +448,8 @@ pub fn placed_in(x0: f64, z0: f64, x1: f64, z1: f64, ground: &dyn Fn(f64, f64) -
         let (form, lean) = if variety_on() {
             let area = lt.header().areas.get(t.area as usize).map(|a| a.name.as_str()).unwrap_or("");
             let (lon, _) = eo_landmarks::rocks::place::lon_lat(x, z, gs);
-            let base = species_of(area, t.height_m as f64, t.crown_r_m as f64, t.x as f64, t.z as f64, lon, h(94));
+            let mix = mixes.get(t.area as usize).copied().flatten().unwrap_or_else(|| area_mix(area));
+            let base = species_in(&mix, t.height_m as f64, t.crown_r_m as f64, t.x as f64, t.z as f64, lon, h(94));
             // half the trees of the species with a second build draw it
             (Form::Coastal(eo_landmarks::vegetation::tree_model(base, h(97))), lean_of(base, lon, h(95), h(96)))
         } else {
@@ -748,6 +857,203 @@ mod tests {
         assert!(on.iter().all(|c| !park.contains(c.pos[0] as f64, c.pos[2] as f64)), "a lidar far card inside the surveyed park");
         assert_eq!(on.len() + left_out, old.len());
         assert_eq!(far_cards(&placed, fs, Some(&park), false), (old, 0), "--no-park-far-dedupe: the list as before");
+    }
+
+    #[test]
+    fn the_measured_canopy_is_opt_in_and_the_last_form_wins() {
+        assert!(!canopy_asked(["eo-app", "--play"]));
+        assert!(canopy_asked(["--measured-canopy"]));
+        assert!(!canopy_asked(["--measured-canopy", "--no-measured-canopy"]));
+        assert!(canopy_asked(["--no-measured-canopy", "--measured-canopy"]));
+    }
+
+    #[test]
+    fn a_missing_or_broken_canopy_file_is_said_plainly() {
+        let dir = std::env::temp_dir().join(format!("eo-canopy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("trees.bin.gz");
+        assert!(read_canopy(&file).err().unwrap().contains("no file at"));
+        std::fs::write(&file, b"not a tree file").unwrap();
+        assert!(read_canopy(&file).err().unwrap().contains("is broken"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A made-up town: its own names, its own mix, no code of its own.
+    #[test]
+    fn a_made_up_town_draws_its_own_species_list() {
+        use eo_hills::trees::{Area, Header, Tree};
+        let area = |name: &str, x: f64, species: &str| Area { name: name.into(), rings: vec![vec![[x, 0.0], [x + 100.0, 0.0], [x + 100.0, 100.0], [x, 100.0]]], mix: Some([(species.to_string(), 1.0)].into()), ..Default::default() };
+        let header = Header { format: eo_hills::trees::FORMAT.into(), record_bytes: eo_hills::trees::RECORD_BYTES as u32, generator: "test".into(), plan: "surveyed".into(), source: String::new(), source_url: String::new(), licence: String::new(), attribution: String::new(), params: Default::default(), city_files: Default::default(), areas: vec![area("Willow Green", 0.0, "willow"), area("Pine Hill", 200.0, "pine")], trees: 0 };
+        let trees = (0..40).map(|k| Tree { x: if k < 20 { 10.0 } else { 210.0 } + (k % 10) as f32 * 8.0, z: 30.0 + (k / 10) as f32 * 9.0, height_m: 8.0, crown_r_m: 3.0, ground_navd88_m: 0.0, area: (k >= 20) as u16, flags: 0 }).collect();
+        let town = eo_hills::trees::LidarTrees::new(header, trees);
+        let placed = placed_from(&town, [-10.0, -10.0, 400.0, 200.0], &|_, _| 2.0, &|_, _| false, false, CANOPY_CLEAR_M, false, &|_, _| false);
+        assert_eq!(placed.len(), 40);
+        for p in &placed {
+            let Form::Coastal(sp) = p.form else { panic!("{p:?}") };
+            let want = if p.x < 150.0 { "willow" } else { "pine" };
+            assert_eq!(SPECIES_NAMES[eo_landmarks::vegetation::TREE_BASE_OF[sp as usize] as usize], want, "{p:?}");
+        }
+        // a wall through the town: no trunk within the clearance of it.
+        let walled = placed_from(&town, [-10.0, -10.0, 400.0, 200.0], &|_, _| 2.0, &|x, _| (50.0..51.0).contains(&x), false, CANOPY_CLEAR_M, false, &|_, _| false);
+        assert!(walled.len() < 40 && walled.iter().all(|p| !(49.0..52.0).contains(&p.x)), "{}", walled.len());
+    }
+
+    /// The city the measured canopy is read against: the ground cover, the street world and the file.
+    fn city() -> (eo_landmarks::ground_cover::GroundCover, eo_props::PropsWorld, LidarTrees) {
+        let paths = eo_data::DataPaths::discover().unwrap();
+        let cover = eo_landmarks::ground_cover::GroundCover::load(&paths.repo_root).unwrap();
+        let world = eo_props::load_world(&paths).unwrap();
+        let canopy = read_canopy(&paths.repo_root.join(CANOPY_FILE)).unwrap();
+        (cover, world, canopy)
+    }
+
+    const CITY: [f64; 4] = [-8500.0, -6500.0, 8500.0, 8500.0];
+
+    /// The near tier's `blocked` (props.rs `cook`).
+    fn near_blocked(world: &eo_props::PropsWorld) -> impl Fn(f64, f64) -> bool + Sync + '_ {
+        |x, z| world.street.buildings.contains(x, z) || world.street.paved_at(x, z).is_some() || world.ground(x, z) < eo_water::SEA_LEVEL_Y + 0.3
+    }
+
+    fn measured(canopy: &LidarTrees, world: &eo_props::PropsWorld, bounds: [f64; 4]) -> Vec<Placed> {
+        placed_from(canopy, bounds, &|x, z| world.ground(x, z), &near_blocked(world), false, CANOPY_CLEAR_M, false, &|_, _| false)
+    }
+
+    fn lattice_height(t: &eo_landmarks::ground_cover::ParkTree) -> f64 {
+        let name = match t.species {
+            "park-oak" => "street-oak",
+            "park-ash" => "street-ash",
+            _ => "street-high",
+        };
+        t.scale * f64::from(eo_props::eztree::ez_species(name).unwrap().height_m)
+    }
+
+    #[test]
+    fn the_panhandle_gets_its_measured_trees_and_no_trunk_is_in_the_way() {
+        let (cover, world, canopy) = city();
+        // without the switch nothing speaks and nothing is placed.
+        assert!(super::canopy().is_none() && !canopy_covers(-2600.0, 700.0));
+        let area = canopy.header().areas.iter().find(|a| a.name == "panhandle").unwrap();
+        let ring = &area.rings[0];
+        let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+        for p in ring {
+            for k in 0..2 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
+        }
+        let inside = |x: f64, z: f64| {
+            let mut on = false;
+            for i in 0..ring.len() {
+                let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+                if (a[1] > z) != (b[1] > z) && x < a[0] + (z - a[1]) * (b[0] - a[0]) / (b[1] - a[1]) {
+                    on = !on;
+                }
+            }
+            on
+        };
+        let blocked = near_blocked(&world);
+        let lattice: Vec<_> = eo_render::hlod_trees::park_trees(&cover, lo[0], lo[1], hi[0], hi[1], &|x, z| world.ground(x, z), &blocked).into_iter().filter(|t| inside(t.pos[0] as f64, t.pos[2] as f64)).collect();
+        let mut off_h = vec![];
+        let t = eo_street::STREET_TILE_M;
+        for i in (lo[0] / t).floor() as i64..=(hi[0] / t).floor() as i64 {
+            for j in (lo[1] / t).floor() as i64..=(hi[1] / t).floor() as i64 {
+                let (x, z) = (i as f64 * t, j as f64 * t);
+                off_h.extend(cover.park_trees(x, z, x + t, z + t, &|x, z| world.ground(x, z), &blocked).iter().filter(|p| inside(p.x, p.z)).map(lattice_height));
+            }
+        }
+        let on = measured(&canopy, &world, [lo[0], lo[1], hi[0], hi[1]]);
+        let mut on_h: Vec<f32> = on.iter().filter(|p| inside(p.x, p.z)).map(|p| p.height_m as f32).collect();
+        let mut off_h: Vec<f32> = off_h.iter().map(|&h| h as f32).collect();
+        let (on_s, off_s) = (eo_hills::trees::Spread::of(&mut on_h), eo_hills::trees::Spread::of(&mut off_h));
+        eprintln!("panhandle off: {} trees (far {}) {off_s:?}", off_h.len(), lattice.len());
+        eprintln!("panhandle on: {} trees {on_s:?}", on_h.len());
+        assert!(off_h.len() < 120, "the lattice plants {}", off_h.len());
+        assert!(on_h.len() > 4 * off_h.len() && on_h.len() > 300, "measured {} against the lattice's {}", on_h.len(), off_h.len());
+        assert!(on_s.p90 > 30.0 && on_s.p90 - on_s.p10 > 20.0, "{on_s:?}");
+        // the lattice plants nothing where the file speaks
+        assert!(on.iter().filter(|p| inside(p.x, p.z)).all(|p| speaks(Some(&canopy), p.x, p.z)));
+
+        // the measured trunks of four parks' neighbourhoods (the whole city builds every street
+        // tile, over ten minutes): clear of footprints, the drawn street and water.
+        let boxes: Vec<[f64; 4]> = canopy.header().areas.iter().filter(|a| ["panhandle", "buena-vista", "alamo-square", "corona-heights"].contains(&a.name.as_str())).map(|a| {
+            a.rings.iter().flatten().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])])
+        }).collect();
+        assert_eq!(boxes.len(), 4);
+        let all: Vec<Placed> = boxes.iter().flat_map(|&b| measured(&canopy, &world, b)).collect();
+        let in_file: usize = boxes.iter().map(|b| canopy.in_box(b[0], b[1], b[2], b[3]).count()).sum();
+        for p in &all {
+            assert!(!world.street.buildings.contains(p.x, p.z), "in a building {p:?}");
+            assert!(world.street.paved_at(p.x, p.z).is_none(), "on the street {p:?}");
+            assert!(world.ground(p.x, p.z) >= eo_water::SEA_LEVEL_Y + 0.3 && cover.tone_name_at(p.x, p.z) != Some("water"), "in water {p:?}");
+        }
+        let bare = all.iter().filter(|p| !speaks(Some(&canopy), p.x, p.z)).count();
+        assert_eq!(bare, 0, "measured trees where the lattice would still plant");
+        eprintln!("four parks: {} of {in_file} measured trees placed", all.len());
+        assert!(all.len() * 10 > in_file * 7, "{} of {in_file} placed", all.len());
+
+        // the far tier (main.rs `hlod_trees`) places the same trees: its own ground and street surface.
+        let far_sw = world.street.far_surface_world();
+        let far_blocked = |x: f64, z: f64| world.street.buildings.contains(x, z) || far_sw.paved_at(x, z).is_some() || world.street.ground(x, z) < eo_water::SEA_LEVEL_Y + 0.3;
+        let far: Vec<Placed> = boxes.iter().flat_map(|&b| placed_from(&canopy, b, &|x, z| world.street.ground(x, z), &far_blocked, false, CANOPY_CLEAR_M, false, &|_, _| false)).collect();
+        let key = |p: &Placed| (p.x.to_bits(), p.z.to_bits());
+        let near: std::collections::HashMap<_, _> = all.iter().map(|p| (key(p), *p)).collect();
+        let mut shared = 0;
+        for f in &far {
+            if let Some(n) = near.get(&key(f)) {
+                shared += 1;
+                assert_eq!((n.form, n.height_m, n.crown_r_m, n.lean, n.yaw), (f.form, f.height_m, f.crown_r_m, f.lean, f.yaw));
+            }
+        }
+        eprintln!("near {} far {} in both {shared}", all.len(), far.len());
+        assert!(shared * 1000 >= all.len().max(far.len()) * 995, "near {} far {} both {shared}", all.len(), far.len());
+    }
+
+    /// The instance and card costs, printed (`--ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn measure_the_canopy_cost() {
+        let (cover, world, canopy) = city();
+        let blocked = near_blocked(&world);
+        let lattice: Vec<[f64; 2]> = eo_render::hlod_trees::park_trees(&cover, CITY[0], CITY[1], CITY[2], CITY[3], &|x, z| world.ground(x, z), &blocked)
+            .iter()
+            .map(|t| [t.pos[0] as f64, t.pos[2] as f64])
+            .filter(|p| crate::props::vegetation::park_tree_canopy_ok(p[0], p[1]))
+            .collect();
+        let street: Vec<[f64; 2]> = eo_render::hlod_trees::street_trees_with(&eo_props::JsProps::load().unwrap(), &|_, _| 0.0, false).iter().map(|t| [t.pos[0] as f64, t.pos[2] as f64]).collect();
+        let kept: Vec<[f64; 2]> = lattice.iter().copied().filter(|p| !speaks(Some(&canopy), p[0], p[1])).collect();
+        let placed: Vec<[f64; 2]> = measured(&canopy, &world, CITY).iter().map(|p| [p.x, p.z]).collect();
+        // (the positions, for pictures from above: `EO_CANOPY_DUMP=<folder>`)
+        if let Some(dir) = std::env::var_os("EO_CANOPY_DUMP").map(std::path::PathBuf::from) {
+            let rows = |set: &[[f64; 2]]| set.iter().map(|p| format!("{:.2},{:.2}\n", p[0], p[1])).collect::<String>();
+            std::fs::write(dir.join("lattice.csv"), rows(&lattice)).unwrap();
+            let measured: String = measured(&canopy, &world, CITY).iter().map(|p| format!("{:.2},{:.2},{:.2},{:.2}\n", p.x, p.z, p.height_m, p.crown_r_m)).collect();
+            std::fs::write(dir.join("measured.csv"), measured).unwrap();
+        }
+        let off: Vec<[f64; 2]> = lattice.clone();
+        let on: Vec<[f64; 2]> = kept.iter().chain(&placed).copied().collect();
+        eprintln!("park trees: lattice {} -> lattice {} + measured {}; far list with {} street trees: {} -> {} of {}", off.len(), kept.len(), placed.len(), street.len(), off.len() + street.len(), on.len() + street.len(), eo_render::hlod_trees::CAPACITY);
+        for (name, park) in [("off", &off), ("on", &on)] {
+            for (what, set) in [("park", park.clone()), ("park and street", park.iter().chain(&street).copied().collect::<Vec<_>>())] {
+                let mut tiles = std::collections::HashMap::<(i64, i64), usize>::new();
+                let mut cells = std::collections::HashMap::<(i64, i64), Vec<[f64; 2]>>::new();
+                for p in &set {
+                    *tiles.entry(((p[0] / 128.0).floor() as i64, (p[1] / 128.0).floor() as i64)).or_default() += 1;
+                    cells.entry(((p[0] / 64.0).floor() as i64, (p[1] / 64.0).floor() as i64)).or_default().push(*p);
+                }
+                let top = tiles.iter().max_by_key(|t| *t.1).unwrap();
+                let mut near = (0, [0.0; 2]);
+                for (c, _) in &cells {
+                    for k in 0..4 {
+                        let at = [(c.0 as f64 + 0.25 + 0.5 * (k % 2) as f64) * 64.0, (c.1 as f64 + 0.25 + 0.5 * (k / 2) as f64) * 64.0];
+                        let n = (-5..=5).flat_map(|i| (-5..=5).map(move |j| (c.0 + i, c.1 + j))).filter_map(|c| cells.get(&c)).flatten().filter(|p| (p[0] - at[0]).hypot(p[1] - at[1]) <= 270.0).count();
+                        if n > near.0 {
+                            near = (n, at);
+                        }
+                    }
+                }
+                eprintln!("{name} {what}: most in a 128 m tile {} at {:?}; most within 270 m {} at {:?}", top.1, [top.0.0 * 128, top.0.1 * 128], near.0, near.1);
+            }
+        }
     }
 
     #[test]

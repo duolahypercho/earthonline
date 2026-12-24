@@ -692,6 +692,7 @@ pub fn run(args: &[String]) -> Result<()> {
             provenance_sha256: prov_sha,
             files_sha256: files_sha,
             stats,
+            mix: None,
         });
     }
     let mut city_files = BTreeMap::new();

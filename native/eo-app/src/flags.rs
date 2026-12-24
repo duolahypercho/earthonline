@@ -86,6 +86,13 @@ fn portrait_status(renderer: &eo_render::Renderer, agents: &eo_render::agents::A
     }))
 }
 
+/// Shaders on screen and whether each has its settled build.
+fn settled_rows(rows: Option<Vec<eo_render::settled_uniforms::Bin>>) -> Option<Vec<serde_json::Value>> {
+    Some(rows?.into_iter().map(|b| serde_json::json!({
+        "bin":b.label,"pixels":b.pixels,"estimated":b.estimated,"settled":b.settled,"for_s":b.for_s,
+    })).collect())
+}
+
 /// Actual attached passes and agent pipeline, inexpensive enough for status.
 pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     use serde_json::json;
@@ -173,6 +180,9 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
         "nanite_pages":renderer.cluster_draw.as_ref().filter(|_| renderer.planet_scene().is_none())
             .map(|draw| crate::cluster_scene::page_status(&draw.stats()))
     });
+    // (the macro above is as long as it can be)
+    status["settled_bins"] = json!(settled_rows(eo_render::settled_uniforms::bins()));
+    status["settled_waiting"] = json!(settled_rows(eo_render::settled_uniforms::waiting()));
     // added here: one more row in the literal passes `json!`'s recursion limit
     status["shadow_draw_bounds"] = renderer.shadow_draw_bounds_status();
     // added only when asked for (and one more key is past what `json!` expands)
@@ -197,7 +207,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     // shaders Apple's compiler refuses as they are: a time measured on them is not an ordinary build's
     status["built_for_size"] = json!(eo_render::pipeline_threads::built_for_size());
     status["merge_command_buffers"] = json!(eo_render::pipeline_threads::merge_command_buffers());
-    status["quiet_probe_faces"] = json!(eo_render::quiet_probe_faces::on());
+    status["quiet_probe_faces"] = json!(eo_render::quiet_probe_faces::active());
     // totals since the process began, by cache and cause, with the frames they cover
     status["cache_resets"] = eo_render::cache_log::status();
     if let Some(scene) = renderer.view_rt_scene() {
@@ -258,6 +268,10 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--city-clusters".into(), "--no-city-clusters".into()));
     registered.insert(("--model-lods".into(), "--no-model-lods".into()));
     registered.insert(("--glass-by-material".into(), "--no-glass-by-material".into()));
+    registered.insert(("--seamless-detail".into(), "--no-seamless-detail".into()));
+    registered.insert(("--trim-on-masonry".into(), "--no-trim-on-masonry".into()));
+    registered.insert(("--indoor-finish".into(), "--no-indoor-finish".into()));
+    registered.insert(("--local-light-updates".into(), "--no-local-light-updates".into()));
     registered.insert(("--lamp-kinds".into(), "--no-lamp-kinds".into()));
     registered.insert(("--sealed-rooms".into(), "--no-sealed-rooms".into()));
     registered.insert(("--quiet-probe-faces".into(), "--no-quiet-probe-faces".into()));
@@ -269,6 +283,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--shadow-draw-bounds".into(), "--no-shadow-draw-bounds".into()));
     registered.insert(("--keep-sun-pages".into(), "--no-keep-sun-pages".into()));
     registered.insert(("--posed-page-cull".into(), "--no-posed-page-cull".into()));
+    registered.insert(("--local-shadow-updates".into(), "--no-local-shadow-updates".into()));
     registered.insert(("--light-field-link-history".into(), "--no-light-field-link-history".into()));
     registered.insert(("--local-ray-structures".into(), "--no-local-ray-structures".into()));
     registered.insert(("--refit-ray-bodies".into(), "--no-refit-ray-bodies".into()));

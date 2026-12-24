@@ -869,6 +869,12 @@ pub fn interior_practical(
     }
 }
 
+/// (`--walk-in-shops`) `l` in true candela on the daylight's own lux scale by day
+/// (sky_lights.wgsl `lt_interior_shop`: `security` above 1.5 takes `lt.interior.w`).
+pub fn in_true_lux(l: GpuShopLight) -> GpuShopLight {
+    GpuShopLight { security: 2.0, ..l }
+}
+
 /// Whether `l` is a shadow-casting hero interior practical (`INTERIOR_SHADOW_FLAG`).
 pub fn is_shadowed_interior(l: &GpuShopLight) -> bool {
     is_interior(l) && (l.kind & INTERIOR_SHADOW_FLAG) != 0

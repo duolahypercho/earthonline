@@ -2459,7 +2459,7 @@ fn shoot_held(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path,
         // The live player's eye can be kilometres away from this still.
         io.agents.driver_eye = Some(cam.eye);
     }
-    let agents = io.place_agents_after(shot.focus, &cam, steps, deadline);
+    let mut agents = io.place_agents_after(shot.focus, &cam, steps, deadline);
     if let Some(end) = deadline {
         anyhow::ensure!(agents["ready"] == true && Instant::now() < end,
             "shot_agents: failed to place agents in time: {agents}");
@@ -2509,7 +2509,12 @@ fn shoot_held(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path,
     }
     let settle = io.settle_until(&cam, timeout_s, deadline)?;
     if let Some((w, open)) = walker {
+        let shops = io.agents.shops_open();
         w.stand(io, &cam, open, timeout_s.min(120.0))?;
+        // (`--walk-in-shops`) the residents were placed before the shop round this eye was planned
+        if io.agents.shops_open() > shops {
+            agents = io.place_agents_after(shot.focus, &cam, steps, deadline);
+        }
         settle_p(io.ctx, io.renderer, io.world, io.models, Some(&mut *io.props), &cam, timeout_s)?;
     }
     if cold_camera_banks_requested() {

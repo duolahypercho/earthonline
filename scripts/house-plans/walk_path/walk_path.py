@@ -338,25 +338,28 @@ def script(world):
     lv = lambda x, y, h: (x, y, sill + h)
     foot, top = -0.3, dy - 0.73
     return [
-        dict(name='arrive', stand=3.0, at=(3.3, -6.6), looks=[(0.0, 1.0, (3.6, 0.0, 1.9)), (1.0, 2.2, (4.6, -0.3, 4.6)),
-                                                            (2.2, 3.0, (2.4, 0.0, 4.2))]),
+        dict(name='arrive', stand=3.0, at=(3.3, -6.6), looks=[(0.0, 1.0, (3.6, 0.0, 1.9)), (1.0, 2.3, (3.5, 0.0, 3.3)),
+                                                            (2.3, 3.0, (3.0, 0.0, 2.2))]),
         dict(name='sidewalk', walk=[(3.3, -6.6), (2.3, -5.7), (1.35, -4.7), (dx, -3.6), (dx, foot)], kind='out', pitch=-4,
-             looks=[(0.0, 2.4, (4.4, 0.0, 1.1))]),
-        dict(name='front_stairs', walk=[(dx, foot), (dx, top)], kind='front_stair', pitch=-13, looks=[(0.4, 1.9, (dx, 2.6, 1.6))]),
+             looks=[(0.0, 1.0, (4.4, 0.0, 1.1)), (1.0, 2.5, (2.9, 0.0, 1.35)), (2.9, 4.9, (dx, dy, 1.9))]),
+        dict(name='front_stairs', walk=[(dx, foot), (dx, top)], kind='front_stair', pitch=-13,
+             looks=[(0.4, 1.9, (dx, 2.6, 1.6)), (3.5, 5.4, (dx, dy, 3.45)), (6.0, 99.0, (dx + 0.15, dy, sill + 1.1))]),
         dict(name='front_door', stand=M['door_pause_s']['front'], at=(dx, top), door=('front_door', 0.6, SWING_S),
              looks=[(0.0, 0.8, (dx + 0.36, dy, sill + 1.0))]),
-        dict(name='entry', walk=[(dx, top), (dx + 0.05, dy + 0.35), (dx + 0.5, 5.12), (2.45, 5.12), (3.15, 5.05)], kind='in', pitch=-8, looks=[(0.45, 2.0, lv(3.4, 5.2, 0.9)), (2.0, 3.6, lv(4.9, 4.3, 0.8))]),
-        dict(name='living', stand=5.0, at=(3.15, 5.05), looks=[(0.0, 1.5, lv(4.9, 0.2, 1.35)), (1.5, 2.7, lv(6.6, 2.8, 0.55)),
-                                                              (2.7, 3.8, lv(2.5, 2.3, 0.85)), (3.8, 5.0, lv(6.0, 7.5, 0.75))]),
+        dict(name='entry', walk=[(dx, top), (dx + 0.05, dy + 0.35), (dx + 0.5, 5.12), (2.45, 5.12), (3.15, 5.05)], kind='in', pitch=-8,
+             looks=[(0.0, 2.9, lv(5.5, 2.9, 0.8)), (2.9, 9.0, lv(5.0, 1.0, 1.2))]),
+        dict(name='living', stand=5.0, at=(3.15, 5.05), looks=[(0.0, 1.3, lv(4.9, 0.2, 1.35)), (1.3, 2.3, lv(2.8, 2.0, 0.8)),
+                                                              (2.3, 3.9, lv(6.6, 3.0, 0.8)), (3.9, 5.0, lv(6.0, 7.5, 0.75))]),
         dict(name='to_hall', walk=[(3.15, 5.05), (2.85, 5.3), (2.755, 5.75), (2.755, 6.6)], kind='in', pitch=-10,
              looks=[(0.0, 2.6, lv(2.755, 10.7, 1.15))]),
         dict(name='hall', walk=[(2.755, 6.6), (2.755, 10.25), (2.73, 10.9), (2.45, 11.6), (2.2, 12.15)], kind='in', pitch=-10,
              looks=[], join=True),
-        dict(name='kitchen', stand=2.6, at=(2.2, 12.15), looks=[(0.0, 1.4, lv(3.0, 14.0, 1.05)), (1.4, 2.6, lv(3.6, 11.97, 0.8))]),
-        dict(name='to_back_door', walk=[(2.2, 12.15), (1.55, 12.7), (1.08, 13.08)], kind='in', pitch=-12, looks=[]),
-        dict(name='back_door', stand=M['door_pause_s']['back'] + 0.4, at=(1.08, 13.08), door=('back_door', 0.5, 0.9),
+        dict(name='kitchen', stand=2.6, at=(2.2, 12.15), looks=[(0.0, 1.5, lv(3.0, 14.0, 1.05)), (1.5, 2.6, lv(1.9, 14.0, 1.0))]),
+        dict(name='to_back_door', walk=[(2.2, 12.15), (1.55, 12.7), (1.09, 13.05)], kind='in', pitch=-12,
+             looks=[(0.0, 9.0, (1.3, back - 0.1, sill + 1.1))]),
+        dict(name='back_door', stand=M['door_pause_s']['back'] + 0.4, at=(1.09, 13.05), door=('back_door', 0.5, 0.9),
              looks=[(0.0, 1.2, (exit_x + 0.34, back - 0.3, sill + 0.93)), (1.2, 1.7, (exit_x, back + 2.0, sill + 0.9))]),
-        dict(name='out', walk=[(1.08, 13.08), (exit_x + 0.02, 13.55), (exit_x, back), (exit_x + 0.06, wy - 0.08), (world.x0 - K['TREAD_M'] / 2 - 0.01, wy)],
+        dict(name='out', walk=[(1.09, 13.05), (exit_x + 0.02, 13.55), (exit_x, back), (exit_x + 0.06, wy - 0.08), (world.x0 - K['TREAD_M'] / 2 - 0.01, wy)],
              kind='in', pitch=-13, looks=[]),
         dict(name='landing', stand=1.2, at=(world.x0 - K['TREAD_M'] / 2 - 0.01, wy), looks=[(0.0, 1.2, (3.6, 24.0, 0.6))]),
         dict(name='back_stairs', walk=[(world.x0 - K['TREAD_M'] / 2 - 0.01, wy), (world.x0 + world.back_treads * K['TREAD_M'] + 0.2, wy)],
@@ -369,17 +372,17 @@ def script(world):
 
 STILLS = [
     ('01_sidewalk_looking_up_at_the_house', 'arrive', 1.9),
-    ('02_passing_the_garage_door', 'sidewalk', 2.0),
-    ('03_front_steps_from_the_path', 'sidewalk', -0.15),
+    ('02_passing_the_garage_door', 'sidewalk', 2.3),
+    ('03_front_steps_from_the_path', 'sidewalk', -2.0),
     ('04_halfway_up_the_front_steps', 'front_stairs', 4.6),
-    ('05_hand_pause_at_the_front_door', 'front_door', 0.5),
-    ('06_entry_through_the_open_door', 'entry', 0.5),
+    ('05_front_door_from_the_last_steps', 'front_stairs', -2.4),
+    ('06_from_the_entry_into_the_living_room', 'entry', 2.3),
     ('07_living_room_window', 'living', 1.2),
-    ('08_living_room_sofa', 'living', 2.5),
-    ('09_living_room_tv_wall', 'living', 3.75),
-    ('10_hall_toward_the_kitchen', 'hall', 2.0),
+    ('08_living_room_sofa', 'living', 3.8),
+    ('09_living_room_tv_wall', 'living', 2.25),
+    ('10_hall_toward_the_kitchen', 'hall', 3.05),
     ('11_kitchen_counter_and_window', 'kitchen', 1.2),
-    ('12_back_door_before_opening', 'back_door', 0.4),
+    ('12_back_door_before_opening', 'to_back_door', 0.9),
     ('13_yard_from_the_back_landing', 'landing', 0.9),
     ('14_in_the_back_yard', 'end', 1.4),
 ]
@@ -673,6 +676,29 @@ def checks(world, frames, samples, falls, doors, lens_y):
     return out
 
 
+def one_surface(world, f, doors, lens_y, reach=2.0):
+    """The largest share of a view (7 x 5 rays) that ends on one and the same solid within `reach` m: near 1,
+    the picture is one wall or door."""
+    solids = [(hull(p), a, b) for _, p, a, b in solids_at(world, f['f'] / FPS, doors)]
+    near = [s for s in solids if distance(s[0], f['x'], f['y']) < reach]
+    yaw, pitch = math.radians(f['yaw']), math.radians(f['pitch'])
+    right = (math.cos(yaw), -math.sin(yaw), 0.0)
+    up = (-math.sin(yaw) * math.sin(pitch), -math.cos(yaw) * math.sin(pitch), math.cos(pitch))
+    half_y = math.tan(math.radians(lens_y) / 2)
+    hits = {}
+    for u in (-0.9, -0.6, -0.3, 0.0, 0.3, 0.6, 0.9):
+        for v in (-0.8, -0.4, 0.0, 0.4, 0.8):
+            ray = [d + u * half_y * 16 / 9 * r + v * half_y * w for d, r, w in zip(direction(f), right, up)]
+            size = math.hypot(*ray)
+            for i in range(1, round(reach / 0.04) + 1):
+                x, y, z = (e + 0.04 * i * r / size for e, r in zip((f['x'], f['y'], f['z']), ray))
+                hit = next((k for k, (p, a, b) in enumerate(near) if a < z < b and distance(p, x, y) == 0.0), None)
+                if hit is not None:
+                    hits[hit] = hits.get(hit, 0) + 1
+                    break
+    return round(max(hits.values(), default=0) / 35, 2)
+
+
 class Pose:
     """eo-render `enterable::PlanPose::to_world`, with z measured above level 0's floor."""
 
@@ -857,8 +883,6 @@ def main():
     result['indoor_speed_mps'] = round(indoor, 3)
     result['eye_height_m'] = round(EYE, 3)
     result['legs_s'] = {n: [round(v, 2) for v in s] for n, s in spans.items()}
-    (out / 'checks.json').write_text(json.dumps(result, indent=1) + '\n')
-
     door_rows = [dict(id=n, opens_s=round(s, 3), seconds=sec, opens_frame=round(s * FPS)) for n, (s, sec) in doors.items()]
     path = dict(plan=plan['id'], fps=FPS, frames=len(frames),
                 axes='plan metres: x along the front, y back from the front face, z above the ground at the front face; yaw degrees 0 faces +y, positive toward +x; pitch up positive; position is the eye',
@@ -883,12 +907,13 @@ def main():
     clip = dict(name='home_walk', seconds=FRAMES / FPS, fps=FPS, fov=fov, time_of_day=light['time_of_day'], sky=light['sky'],
                 near=NEAR_M, walker=round(EYE, 3), moves=moves, keys=keys)
     (out / f'clip{tag}.json').write_text(json.dumps(clip, separators=(',', ':')) + '\n')
-    stills = []
+    stills, filled = [], {}
     for name, leg, after in STILLS:
         a_, b_ = spans[leg]
         k = min(len(frames) - 1, round((a_ + after if after >= 0 else b_ + after) * FPS))
         f = frames[k]
         d = pose.turn(direction(f))
+        filled[name] = one_surface(world, f, doors, lens_y)
         indoors = leg not in ('arrive', 'sidewalk', 'front_stairs', 'landing', 'end')
         # the doors that stand open by then (shots.rs `walker`, `open`); out on the street it needs none
         at_house = dict(walker=round(EYE, 3), open=[n for n, (s, _) in doors.items() if s <= k / FPS]) if leg not in ('arrive', 'sidewalk') else {}
@@ -896,6 +921,9 @@ def main():
                            yaw=round(math.degrees(math.atan2(d[0], -d[2])), 3), pitch=round(math.degrees(math.asin(d[1])), 3), fov=fov,
                            time_of_day=light['time_of_day'], sky=light['sky'], what=f'frame {k} of the walk; {focal} mm lens', _frame=k))
     (out / f'stills{tag}.json').write_text(json.dumps(stills, indent=1) + '\n')
+    result['stills_share_on_one_surface'] = filled
+    result['stills_ok'] = max(filled.values()) <= M['still_one_surface_max']['v']
+    (out / 'checks.json').write_text(json.dumps(result, indent=1) + '\n')
     print(json.dumps({k: v for k, v in result.items() if k != 'items_without_boxes'}, indent=1))
     print('lens fov_y', fov, 'missing', world.missing)
     if args.draw:

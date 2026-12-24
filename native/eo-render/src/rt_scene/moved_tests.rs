@@ -224,3 +224,24 @@ fn a_moved_door_leaf_is_hit_at_its_new_place_and_passed_at_its_old() {
         assert_eq!(scene.moved_status()["since_start"]["refits"], 8);
     });
 }
+
+#[test]
+fn moving_parts_get_structures_apart_from_the_chunk_they_stand_in() {
+    use crate::rt_scene::{RtKey, static_cells_apart};
+    use crate::scene::{GpuObject, ObjectKind};
+    // three models a metre apart in one 8 m cell, six vertices each; the middle one moves
+    let indices: Vec<u32> = [0, 1, 2, 3, 4, 5].repeat(3);
+    let objects: Vec<GpuObject> = (0..3)
+        .map(|k| GpuObject::new(ObjectKind::Model, [k as f32, 0.0, 0.0], [k as f32 + 0.5, 1.0, 1.0], 6 * k, 6, 6 * k as i32))
+        .collect();
+    let cells = |moving: &[std::ops::Range<u32>]| static_cells_apart(&objects, &indices, 18, std::slice::from_ref(&(0..3)), false, false, moving);
+    let bases = |cells: &[(RtKey, Vec<super::super::RtGeom>, glam::Vec3, glam::Vec3)]| -> Vec<Vec<u32>> {
+        cells.iter().map(|c| c.1.iter().map(|g| g.base_vertex).collect()).collect()
+    };
+    assert_eq!(bases(&cells(&[])), [vec![0, 6, 12]]);
+    let apart = cells(&[7..9]);
+    assert_eq!(bases(&apart), [vec![0, 12], vec![6]]);
+    assert!(apart.iter().all(|c| matches!(c.0, RtKey::StaticModel(_))));
+    // a range that ends where an object's vertices begin does not reach it
+    assert_eq!(bases(&cells(&[0..0, 18..30])), [vec![0, 6, 12]]);
+}

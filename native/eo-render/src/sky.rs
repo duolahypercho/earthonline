@@ -4517,7 +4517,14 @@ impl SkyGpu {
             led: if s.led { led_params().0 } else { [0.0; 4] },
             led_key: if s.led { led_params().1 } else { [0.0; 4] },
             shops: [shop_n as f32, shop_k as f32, f.hour.rem_euclid(24.0) as f32, crate::shop_lights::reach_m(o.shop_light) as f32],
-            interior: [interior_k as f32, crate::shop_lights::reach_m(1) as f32, interior_night_k as f32, 0.0],
+            // (`--walk-in-shops`) w: a walk-in shop's lamps in the daylight's own lux while the sun is up
+            // (ledger row `lamp-night-scale`; the market's x is about 900 times that by day).
+            interior: [
+                interior_k as f32,
+                crate::shop_lights::reach_m(1) as f32,
+                interior_night_k as f32,
+                if gather_interior { eo_sky::night_photometry::emitter_units_per_lux(terms.lamp_units_per_lux, terms.lamps_on) as f32 } else { 0.0 },
+            ],
         };
         queue.write_buffer(&self.lt_params, 0, &bytemuck::bytes_of(&p)[..self.lt_params_len]);
         let tubes = crate::lamp_kinds::wanted() && crate::lamp_kinds::tubes_only(&crate::lamp_kinds::Sources {

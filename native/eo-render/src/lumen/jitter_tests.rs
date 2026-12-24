@@ -92,7 +92,7 @@ fn probe_direction_jitter_kernels_validate_in_every_form() {
                                 validate(&probes, "rt_trace");
                                 validate(&adaptive::probe_window(speed::culled_trace(probes)), "rt_trace");
                                 if features.light_field && features.radiance_cache && on {
-                                    for (_, _, entry, source) in hit_cache::PROBES.kernels(&trace) {
+                                    for (_, _, entry, source) in [false, true].into_iter().flat_map(|regions| hit_cache::PROBES.kernels(&trace, regions)) {
                                         validate(&source, entry);
                                     }
                                 }

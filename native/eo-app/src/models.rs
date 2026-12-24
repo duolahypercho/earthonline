@@ -856,6 +856,8 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         traced_models = merge_non_empty_ranges(traced_models);
     }
     eo_render::rt_scene::set_traced_model_ranges(traced_models);
+    // (`--refit-moved-ray-vertices`) what is rewritten in place gets ray structures apart.
+    eo_render::rt_scene::set_moving_vertices(moving_vertex_ranges(world));
     // other players' ground contact: in an online session that draws it (net.rs, `--no-player-contact`).
     let features = eo_render::look::ShaderFeatures { player_contact: args.player_contact, ..features };
     // photo mode's term in a shared pass (the cinematic look's bloom), unless `--no-photo-mode`.
@@ -2908,6 +2910,14 @@ impl ModelRuntime {
         self.uploads.pending() > 0 || self.stale() > 0 || self.hlod_trees == 2 || self.hlod.as_ref().is_some_and(|h| h.uploading())
     }
 
+    /// The furniture of the houses round the eye is in. `None` once it is known that no house
+    /// there has any.
+    pub fn furniture_in(&self) -> Option<bool> {
+        let items = self.items.as_ref()?;
+        let near = items.houses().iter().any(|(_, metres)| *metres <= crate::kit_doors::OPEN_M);
+        (items.busy() || near).then(|| !items.busy())
+    }
+
     /// Models, maps and every kit pack wanted around the camera resident.
     pub fn settled(&self) -> bool {
         self.done() && self.uploads.pending() == 0 && self.kit.as_ref().map(|k| k.settled()).unwrap_or(true) && self.street.as_ref().map(|s| s.settled()).unwrap_or(true)
@@ -3096,6 +3106,28 @@ fn merge_non_empty_ranges(mut raw: Vec<std::ops::Range<usize>>) -> Vec<std::ops:
         merged.push(r);
     }
     merged
+}
+
+/// The scene's vertices that are rewritten while the game runs: the lifts' cars and doors,
+/// the Ferry Building's hands, the station's gate leaves and beacons and the market's doors.
+fn moving_vertex_ranges(world: &crate::World) -> Vec<std::ops::Range<u32>> {
+    let mut out = Vec::new();
+    if let Some(lm) = &world.landmarks {
+        let spans = lm.lift_parts.iter().map(|(_, first, count)| (*first, *count)).chain(lm.ferry_clock_hands);
+        out.extend(spans.map(|(first, count)| first..first + count));
+    }
+    let leaves = world.hero_faregate_leaves.iter().map(|l| &l.verts);
+    for verts in leaves.chain(world.hero_faregate_beacons.iter().map(|b| &b.verts)) {
+        let (mut first, mut last) = (u32::MAX, 0);
+        for &(at, _) in verts {
+            (first, last) = (first.min(at), last.max(at + 1));
+        }
+        out.push(first.min(last)..last);
+    }
+    if let Some(h) = &world.supermarket_handles {
+        out.extend(h.door_vertex_ranges());
+    }
+    out
 }
 
 /// Landmark construction appends a contiguous vertex range per articulated

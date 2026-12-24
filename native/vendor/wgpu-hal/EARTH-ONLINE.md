@@ -359,20 +359,32 @@ is seen at the submit: such a word is never built in again, a warning names it, 
 was used `uses` times in a file, by label (four lists a label, the last used first). The
 next run has it built as soon as the bound buffers hold those words, before any other
 and without the waiting times; the code is that of the last run, so the system's shader
-cache has it. A list that never fits delays the usual way by 30 seconds and is never
-used. `settle_uniforms_first(labels)` names the pipelines that come first otherwise.
+cache has it. A list that never fits delays the usual way and is never used.
+
+What waits for a builder is weighed again each time one is free (`settled/order.rs`):
+first by the pixels it covers now times its size, then lists of an earlier run, the labels
+of `settle_uniforms_first`, and size. The pixels are those the renderer counted
+(`settled_uniforms_pixels`, the city bins' shaders), else an estimate from the draws and
+dispatches of the last frame (`settled_uniforms_frame` marks the frames and says the
+screen's size). Every eighth turn takes what has waited longest. A list of an earlier run
+that does not fit is waited for 30 seconds, 2.5 with much on screen. Only a variant that
+was followed by another within a minute counts against the 16 a pipeline gets. A build
+that fails waits a minute, then two, and is given up after the third.
+`settled_uniforms_rows` says of each pipeline on screen
+whether it is settled and since when.
 
 eo-render's `settled_uniforms.rs` (`--settled-uniforms`, off by default) is the
 only user. Test: `cargo test --release -p eo-render --lib settled_uniforms`.
 
-- `src/metal/settled.rs`, `src/metal/settled/memory.rs`: all of it.
+- `src/metal/settled.rs`, `src/metal/settled/memory.rs`, `settled/order.rs`: all of it.
 - `src/metal/mod.rs`: `Buffer::settled` and `staging`, `BindGroup::uniforms`, the
   second field of `RenderPipeline` and `ComputePipeline`, `CommandState::settled`,
   `CommandBuffer::settled`, one call in `Queue::submit`.
 - `src/metal/device.rs`: buffers get a block, bind groups a list, pipelines their
   twins; deferred builds run inside `settled::without`.
 - `src/metal/command.rs`: copies and clears are reported; `flush_render_sizes` and
-  `flush_compute_sizes` set the picked pipeline.
+  `flush_compute_sizes` set the picked pipeline; passes, scissors, draws and dispatches
+  say what they cover.
 - `src/metal/pipeline_threads.rs`: an owned descriptor can be built with another
   module for one stage.
 

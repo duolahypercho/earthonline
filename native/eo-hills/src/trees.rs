@@ -21,11 +21,15 @@
 //! radius of a circle of the crown's area), the ground under the trunk
 //! (NAVD88 m) as f32, then the area's index (u16) and flags (u16,
 //! [`FLAG_GRID_GROUND`]).
+//!
+//! The greens' measured trees (`--measured-canopy`,
+//! `native/tools/build-park-trees.py`) are the same file, gzipped, with an
+//! area's species mix in the header ([`Area::mix`]).
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 pub const MAGIC: &[u8; 4] = b"EOHT";
@@ -149,6 +153,7 @@ pub struct AreaStats {
 
 /// One area: the parks' rings and the files the trees came from.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
 pub struct Area {
     pub name: String,
     pub label: String,
@@ -164,6 +169,11 @@ pub struct Area {
     pub provenance_sha256: String,
     pub files_sha256: String,
     pub stats: AreaStats,
+    /// What grows here, species name to relative weight (the names are the
+    /// engine's tree shapes, eo-app props/lidar_trees.rs `SPECIES_NAMES`);
+    /// none: the engine's own mix for [`Area::name`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mix: Option<BTreeMap<String, f32>>,
 }
 
 /// The file's JSON header.
@@ -192,14 +202,17 @@ pub struct LidarTrees {
     trees: Vec<Tree>,
     /// 64 m cell to the run of `trees` in it (the trees are kept in cell order).
     index: HashMap<(i32, i32), (u32, u32)>,
-    cover: Vec<Coverage>,
+    cover: Coverage,
 }
 
-/// One area's rings as a raster of [`COVER_CELL_M`] cells.
+/// Every area's rings as [`COVER_CELL_M`] cells, kept only where a ring lies:
+/// a tile of `TILE` by `TILE` cells, one bit a cell.
+#[derive(Default)]
 struct Coverage {
-    grid: crate::raster::PlanGrid,
-    cells: Vec<bool>,
+    tiles: HashMap<(i32, i32), [u32; TILE as usize]>,
 }
+
+const TILE: i64 = 32;
 
 fn cell_of(x: f64, z: f64) -> (i32, i32) {
     ((x / INDEX_CELL_M).floor() as i32, (z / INDEX_CELL_M).floor() as i32)
@@ -221,12 +234,22 @@ impl LidarTrees {
             i = j;
         }
         header.trees = trees.len() as u32;
-        let cover = header.areas.iter().map(|a| Coverage::of(&a.rings)).collect();
+        let cover = Coverage::of(header.areas.iter().flat_map(|a| a.rings.iter()));
         LidarTrees { header, trees, index, cover }
     }
 
     pub fn open(path: &Path) -> Result<LidarTrees> {
         let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+        LidarTrees::from_bytes(path, bytes)
+    }
+
+    /// [`Self::open`] of bytes already read, gzipped or not; `path` names them in errors.
+    pub fn from_bytes(path: &Path, mut bytes: Vec<u8>) -> Result<LidarTrees> {
+        if bytes.starts_with(&[0x1f, 0x8b]) {
+            let mut plain = Vec::new();
+            flate2::read::GzDecoder::new(bytes.as_slice()).read_to_end(&mut plain).with_context(|| format!("{}: gzip", path.display()))?;
+            bytes = plain;
+        }
         if bytes.len() < 12 || &bytes[0..4] != MAGIC {
             bail!("{}: not a lidar tree file", path.display());
         }
@@ -284,7 +307,7 @@ impl LidarTrees {
 
     /// Whether the lidar speaks for the trees at surveyed plan (x, z): inside an area's rings.
     pub fn covers(&self, x: f64, z: f64) -> bool {
-        self.cover.iter().any(|c| c.grid.texel_of(x, z).is_some_and(|(i, j)| c.cells[j * c.grid.width + i]))
+        self.cover.at(x, z)
     }
 
     /// The trees whose top lies in [x0, x1) x [z0, z1) of the surveyed plan.
@@ -299,27 +322,31 @@ impl LidarTrees {
 }
 
 impl Coverage {
-    fn of(rings: &[Vec<[f64; 2]>]) -> Coverage {
-        let (mut x0, mut z0, mut x1, mut z1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
-        for p in rings.iter().flatten() {
-            x0 = x0.min(p[0]);
-            z0 = z0.min(p[1]);
-            x1 = x1.max(p[0]);
-            z1 = z1.max(p[1]);
-        }
-        if x0 > x1 {
-            let grid = crate::raster::PlanGrid { origin_x: 0.0, origin_z: 0.0, texel: COVER_CELL_M, width: 0, height: 0 };
-            return Coverage { grid, cells: vec![] };
-        }
+    /// Each ring on its own (greens may overlap: their union, not even-odd).
+    fn of<'a>(rings: impl Iterator<Item = &'a Vec<[f64; 2]>>) -> Coverage {
+        let mut cover = Coverage::default();
         let c = COVER_CELL_M;
-        let (ox, oz) = ((x0 / c).floor() * c, (z0 / c).floor() * c);
-        let grid = crate::raster::PlanGrid { origin_x: ox, origin_z: oz, texel: c, width: ((x1 - ox) / c).ceil() as usize + 1, height: ((z1 - oz) / c).ceil() as usize + 1 };
-        let mut cells = vec![false; grid.width * grid.height];
-        // each ring on its own (an area's greens may overlap: their union, not even-odd).
-        for r in rings.iter().filter(|r| r.len() >= 3) {
-            crate::raster::fill_rings(&grid, &[r.as_slice()], |i, j| cells[j * grid.width + i] = true);
+        for r in rings.filter(|r| r.len() >= 3) {
+            let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+            for p in r {
+                for k in 0..2 {
+                    lo[k] = lo[k].min(p[k]);
+                    hi[k] = hi[k].max(p[k]);
+                }
+            }
+            let (i0, j0) = ((lo[0] / c).floor() as i64, (lo[1] / c).floor() as i64);
+            let grid = crate::raster::PlanGrid { origin_x: i0 as f64 * c, origin_z: j0 as f64 * c, texel: c, width: ((hi[0] / c).floor() as i64 - i0) as usize + 1, height: ((hi[1] / c).floor() as i64 - j0) as usize + 1 };
+            crate::raster::fill_rings(&grid, &[r.as_slice()], |i, j| {
+                let (x, z) = (i0 + i as i64, j0 + j as i64);
+                cover.tiles.entry((x.div_euclid(TILE) as i32, z.div_euclid(TILE) as i32)).or_default()[z.rem_euclid(TILE) as usize] |= 1 << x.rem_euclid(TILE);
+            });
         }
-        Coverage { grid, cells }
+        cover
+    }
+
+    fn at(&self, x: f64, z: f64) -> bool {
+        let (i, j) = ((x / COVER_CELL_M).floor() as i64, (z / COVER_CELL_M).floor() as i64);
+        self.tiles.get(&(i.div_euclid(TILE) as i32, j.div_euclid(TILE) as i32)).is_some_and(|t| t[j.rem_euclid(TILE) as usize] & (1 << i.rem_euclid(TILE)) != 0)
     }
 }
 
@@ -373,6 +400,25 @@ mod tests {
         }
         assert!(back.covers(50.0, 50.0) && back.covers(150.0, 150.0) && back.covers(250.0, 250.0));
         assert!(!back.covers(250.0, 50.0) && !back.covers(-5.0, 50.0) && !back.covers(50.0, 250.0));
+    }
+
+    #[test]
+    fn a_gzipped_file_carries_its_mix_and_a_broken_one_is_refused() {
+        let mut h = header(vec![vec![[-70.0, -70.0], [10.0, -70.0], [10.0, 10.0], [-70.0, 10.0]]]);
+        h.areas[0].mix = Some([("pine".to_string(), 1.0)].into());
+        let trees = vec![Tree { x: -5.0, z: -5.0, height_m: 12.0, crown_r_m: 3.0, ground_navd88_m: 0.0, area: 0, flags: 0 }];
+        let dir = std::env::temp_dir().join(format!("eo-hills-trees-gz-{}", std::process::id()));
+        let path = file_path(&dir);
+        LidarTrees::new(h, trees).write(&path).unwrap();
+        let plain = std::fs::read(&path).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(&plain).unwrap();
+        let back = LidarTrees::from_bytes(&path, gz.finish().unwrap()).unwrap();
+        assert_eq!(back.header().areas[0].mix.as_ref().unwrap()["pine"], 1.0);
+        assert!(back.covers(-65.0, -65.0) && back.covers(9.0, 9.0) && !back.covers(11.0, 0.0) && !back.covers(-71.0, 0.0));
+        assert!(LidarTrees::from_bytes(&path, plain[..plain.len() - 5].to_vec()).is_err());
+        assert!(LidarTrees::from_bytes(&path, vec![0x1f, 0x8b, 0, 1]).is_err());
     }
 
     #[test]
