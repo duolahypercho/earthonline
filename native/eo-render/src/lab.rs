@@ -668,6 +668,7 @@ pub const REBUILT_ELSEWHERE: &[&str] = &[
     "props_leaf_shapes.wgsl",
     "props_leaf_relief.wgsl",
     "props_leaf_lit.wgsl",
+    "props_leaf_glint.wgsl",
     "props_room_light.wgsl",
     "leaf_light.wgsl",
     "tree_size.wgsl",

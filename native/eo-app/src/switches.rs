@@ -254,6 +254,9 @@ pub const SWITCHES: &[Switch] = &[
     row("--leaf-light", "--no-leaf-light", C::Args, L::Leaves, false, false, "eo-props crown_light::set_enabled (main.rs)", "(opt-in, with --natural-leaves) street, park, hill and yard trees' leaves lit by their place in the crown and a leaf's measured reflectance and transmittance, near and far")
         .probe(|a, _| Some(a.props2.leaf_light))
         .calls(&["crown_light::set_enabled("]),
+    row("--leaf-glint", "--no-leaf-glint", C::Args, L::Leaves, false, false, "eo-render props_leaf_glint::set_leaf_glint (main.rs)", "(opt-in, with --leaf-light) the sun's highlight on a printed leaf card as its many leaves give it (a planophile leaf angle distribution), not one mirror lying in the card")
+        .probe(|a, _| Some(a.props2.leaf_glint))
+        .calls(&["set_leaf_glint("]),
     row("--prop-room-light", "--no-prop-room-light", C::Args, L::Leaves, false, false, "eo-render props_yards::set_room_light (main.rs)", "(opt-in, with --interior-volumes) plants and other props take the registered rooms' light as walls do: sky and sun sealed by the room, open toward its portals, its bounce")
         .probe(|a, _| Some(a.props2.prop_room_light))
         .calls(&["set_room_light("]),
