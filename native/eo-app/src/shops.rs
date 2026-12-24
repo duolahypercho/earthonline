@@ -33,6 +33,22 @@ pub fn on() -> bool {
     ON.load(Ordering::Relaxed)
 }
 
+/// What a cafe's guests do besides queueing and drinking (eo-sim cafe_life.rs), and the form that
+/// takes it out again.
+pub const LIFE_SWITCHES: [&str; 2] = ["--cafe-life", "--no-cafe-life"];
+
+/// Whether `args` turn it on (neither switch: off; the last of the two wins).
+fn life_in(args: &[String]) -> bool {
+    args.iter().rev().find(|a| LIFE_SWITCHES.contains(&a.as_str())).is_some_and(|a| a == LIFE_SWITCHES[0])
+}
+
+/// `--cafe-life` (off by default), or a live A/B job's `cafe_life` (eo-render lab.rs).
+pub fn life() -> bool {
+    static LIFE: OnceLock<bool> = OnceLock::new();
+    let on = *LIFE.get_or_init(|| life_in(&std::env::args().collect::<Vec<_>>()));
+    eo_render::lab::toggle_bool("cafe_life", on)
+}
+
 /// Adds the shops' plans to those asked for, or takes them out again.
 pub fn ask() {
     let asked = eo_kit::house_plans::asked_plan().unwrap_or_default();
@@ -157,6 +173,12 @@ fn placing(plan: &HousePlan, pose: &PlanPose) -> Placing {
 mod tests {
     use super::*;
     use eo_sim::venues::SmartSlotKind;
+
+    #[test]
+    fn the_guests_life_is_opt_in_and_the_last_switch_wins() {
+        let a = |s: &[&str]| life_in(&s.iter().map(|x| x.to_string()).collect::<Vec<_>>());
+        assert!(!a(&[]) && a(&["--cafe-life"]) && !a(&["--cafe-life", "--no-cafe-life"]));
+    }
 
     /// A shop is shut once its staff have gone, and until they are back; one not come upon yet says nothing.
     #[test]

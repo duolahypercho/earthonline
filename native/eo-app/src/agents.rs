@@ -6327,6 +6327,7 @@ fn start_async(w: SimWorld, src: Arc<eo_sim::native::NativeSource>, life_shared:
                 }
                 crate::shops::follow_settings(&mut life.venues, &shops, &mut shop_edits);
                 crate::shops::report(&life.venues);
+                life.enable_cafe_life = crate::shops::life();
             }
             if ingest_props_stalls && !((f[0] - last_stalls[0]).hypot(f[1] - last_stalls[1]) < PROPS_STALL_RESTREAM_M) {
                 if let (Some(life), Some(pw)) = (r.life.as_mut(), crate::props::global_props_world()) {

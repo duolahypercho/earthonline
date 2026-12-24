@@ -2526,6 +2526,7 @@ impl Feeder {
         let mut crowd = CrowdFrame::default();
         // (`--npc-life`) the residents whose hands hold a prop: (agent index, prop, walker slot).
         let mut held: Vec<(usize, HeldPropKind, usize)> = vec![];
+        let mut set_down: Vec<GpuAgent> = vec![];
         // (`FeedLifeConfig::skinned_dogs`) the dogs, drawn once their owners are, and the owners by (region, citizen).
         let mut dogs: Vec<PendingDog> = vec![];
         let mut owners: HashMap<(usize, u32), (usize, u64)> = HashMap::new();
@@ -2986,6 +2987,13 @@ impl Feeder {
                             clip = slot as u32;
                             clip_phase = mo.clip_phase(slot, l, frame.time / mo.loop_seconds(slot, l).max(0.1) + w.offset as f64);
                         }
+                        // (`--cafe-life`) a motion played once: sitting down, rising, a sip from the table and back
+                        if let Some(nr) = rich.filter(|nr| nr.hint_progress.is_finite())
+                            && let Some(fam) = crate::motion::MotionMeta::rich_standing_family(nr)
+                            && let Some((slot, phase)) = mo.sample_transition(fam, &crate::motion::walker_key(a.id), f64::from(nr.hint_progress))
+                        {
+                            (clip, clip_phase) = (slot, phase);
+                        }
                         if mo.styled() {
                             // (`--npc-life`) an angry or rushed resident walks so, where the walk is cooked;
                             // residents carrying a non-phone prop avoid hands-in-pockets / arms-folded walks.
@@ -3181,6 +3189,7 @@ impl Feeder {
                 } else {
                     w.outfit
                 };
+                set_down.extend(rich.and_then(|nr| crate::props::set_down_cup(&lib, nr, [ox, oz], out_yaw, walker_color)));
                 if live && action.is_none() {
                     // (`--npc-hero`) keyed on its citizen (stable across walking, driving and venues).
                     let citizen_key = if lib.generator.is_some() {
@@ -3344,6 +3353,7 @@ impl Feeder {
         {
             self.pose_pool.interrupt_portrait();
         }
+        out.append(&mut set_down);
         // (`--npc-life`) the residents' handheld props, in the baked pose's hands
         // (`--npc-hero`: in the live pose's, after its IK, for a person posed live).
         if !held.is_empty() && !lib.meta.handheld_prop_models.is_empty() {
