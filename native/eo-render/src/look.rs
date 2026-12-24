@@ -6355,6 +6355,7 @@ fn city_shader_parts_ex(ambient: crate::ambient::ShaderLevels, shadow: ShadowLev
         + if f.pbr.has(crate::brdf::PbrFeatures::MAPS) { crate::wgsl!("gltf_maps.wgsl") } else { "" }
         + if f.pbr.has(crate::brdf::PbrFeatures::MAPS) && crate::pbr_pipeline::material_parallax() { crate::wgsl!("gltf_parallax.wgsl") } else { "" }
         + "\n" + &crate::rooms::wgsl_constants() + crate::shader_src::live_wgsl!("rooms.wgsl")
+        + "\n" + &crate::lamp_glow::wgsl() // (`--no-lamp-glow`)
         + "\n" + &crate::window_openings::wgsl_constants() + crate::shader_src::live_wgsl!("window_openings.wgsl") // (`--open-windows`, `--insect-screens`)
         + "\n" + crate::shader_src::live_wgsl!("sky_light_core.wgsl") + "\n" + &crate::sky_reflect::sky_light_source(single_probe && shadow == ShadowLevels::Full) // sky (the reflect track's switches' code out of the props', agents' and far-layer variants, sky_reflect.rs: none has LK_SHADOW_FAR)
         + "\n" + &LOOK_EXT_WGSL // group 1 bindings 12-25

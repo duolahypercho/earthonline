@@ -2013,6 +2013,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --indoor-white       The camera adapts to a room's warm lamps; needs --white-balance (off everywhere; --no-indoor-white)\n\
     --cafe-life          A cafe's guests meet, talk, look at a phone and look up (off everywhere; --no-cafe-life)\n\
     --window-view        Keep the street behind a window visible from a room by day (off everywhere; --no-window-view)\n\
+    --lamp-glow          A lamp's face glows at night and shows in mirrors (on everywhere; --no-lamp-glow)\n\
     --indoor-meter       One camera meter for every interior, shop, home, garage or station, at any hour (off everywhere; --no-indoor-meter)\n\
     --walk-in-shops      Cafes with staff and guests to walk into, where a shop's plan fits its building; with --enterable-houses --house-plans and --npc-life (off everywhere; --no-walk-in-shops)\n\
     --row-front-floor    Kit floors, clutter, shop lights and back yards find a stucco row's front by its own frame (on by default)\n\
@@ -2363,6 +2364,7 @@ Display, world, capture, streaming & hardware:\n\
             // (`--one-camera`, CA1; off by default) read by eo_render::one_camera::enabled
             "--one-camera" | "--no-one-camera" => {}
             "--indoor-meter" | "--no-indoor-meter" => {} // read by eo_render::indoor_meter::on
+            "--lamp-glow" | "--no-lamp-glow" => {} // read by eo_render::lamp_glow
             "--window-view" | "--no-window-view" => {} // read by eo_render::window_view::on
             "--cafe-life" | "--no-cafe-life" => {} // read by crate::shops::life
             "--indoor-white" | "--no-indoor-white" => {} // read by eo_render::indoor_white

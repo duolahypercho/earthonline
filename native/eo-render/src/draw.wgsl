@@ -4007,11 +4007,16 @@ fn ivf_look(world: vec3<f32>, n: vec3<f32>) -> bool {
 
 fn shade(in: VOut) -> vec4<f32> {
     var m = materials[in.material];
-    if ((m.flags & F_TRUE_NITS) != 0u) {
+    if (LAMP_GLOW && (m.flags & F_TRUE_NITS) != 0u) {
         // sky.rs `lamp_face_gain`: its lamp's light is in the lamps' units at night
         let night = clamp(max(skyu.night.x, skyu.night.z), 0.0, 1.0);
         m.emissive = vec4<f32>(m.emissive.rgb * pow(max(skyu.bloom_w2.z / GL_DAY_UNITS, 1.0), night), m.emissive.w);
     }
+// sf:GARAGE_LIGHTS+
+    if (!LAMP_GLOW && (m.flags & F_TRUE_NITS) != 0u) {
+        m.emissive = vec4<f32>(m.emissive.rgb * (gl_units() / GL_DAY_UNITS), m.emissive.w);
+    }
+// sf:end
     let ft_du = vec2<f32>(dpdx(in.ft.x), dpdy(in.ft.x));
     let ft_dv = vec2<f32>(dpdx(in.ft.y), dpdy(in.ft.y)); // a structure's formwork v (structures.wgsl)
     // Derivatives first, in uniform control flow.

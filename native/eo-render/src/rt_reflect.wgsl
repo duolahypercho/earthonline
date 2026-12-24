@@ -1013,7 +1013,6 @@ fn rr_hybrid_ssr(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, vd: f32, rough: f
 // (`--interior-pbr`) rt_scene.wgsl `rt_hit_light`: this pass is the reflections, not the diffuse light.
 const RT_PASS_GI: bool = false;
 // sf:end
-const RT_LAMP_FACES: bool = true; // rt_scene.wgsl `rt_own_light`: a mirror shows a lamp's face
 // ro:on // (`--reflect-read-only`) Whether no pixel of this ray's own 2x2 block reads it: all
 // ro:on // four are walls the composite gives the raster environment (rt_composite.wgsl
 // ro:on // `rc_skip_refl`), and the ray's receiver is well inside the sealed volume (the

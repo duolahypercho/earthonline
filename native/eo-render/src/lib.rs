@@ -203,6 +203,7 @@ pub mod window_joinery; // (`--window-joinery`) the frame round a pane, filtered
 #[cfg(test)]
 mod window_suite_tests; // every window switch at once
 pub mod pane_weather; // (`--pane-weather`) rain on window glass, and condensation inside it
+pub mod lamp_glow; // (`--no-lamp-glow`) a lamp's face at night and in mirrors
 pub mod indoor_white; // (`--indoor-white`) the camera's white in a room
 pub mod one_camera; // (`--one-camera`, CA1) one metered camera with a plain response
 pub mod sensor_noise; // (`--sensor-noise`, CA1/CA2) the one camera's sensor noise in place of the display grain
