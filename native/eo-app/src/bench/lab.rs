@@ -205,7 +205,12 @@ struct Cap {
     label: Option<String>,
 }
 
+#[path = "lab_response.rs"]
+mod response;
+
 struct Job {
+    /// (`response`) instead of a picture pair: how the light arrives after the toggles change.
+    response: Option<response::Response>,
     name: String,
     track: String,
     base: Side,
@@ -302,7 +307,9 @@ impl Job {
                 .collect::<Result<Vec<_>>>()?,
             _ => segments.iter().map(|&s| Cap { seg: s, frame: 0, eye: None, target: None, fov: None, place_agents: false, aim_car: None, label: None }).collect(),
         };
+        let response = response::Response::parse(v.get("response"))?;
         Ok(Self {
+            response,
             name,
             track: v.get("track").and_then(Value::as_str).unwrap_or("").to_string(),
             base: Side::parse(v.get("base"))?,
@@ -1763,6 +1770,57 @@ fn local_change(w: usize, h: usize, base: &[u8], base2: &[u8], new: &[u8]) -> Va
 }
 
 /// Matched frames: base, new, base again (the second base against the first is the null test).
+/// The frames after a change of toggles, with no cut and nothing dropped, and the way back.
+fn response_capture(io: &mut Io, lab: &mut Lab, job: &Job, r: &response::Response, cam: &Camera, place: Option<[f64; 3]>, stem: &str, out: &Path) -> Result<Value> {
+    anyhow::ensure!(eo_render::scene_light::enabled(), "response: the engine keeps no linear picture (start it with --scene-light-capture)");
+    anyhow::ensure!(job.base.dir == job.new.dir && job.base.code == job.new.code && job.base.cars == job.new.cars && job.base.assets == job.new.assets,
+        "response: the two sides may differ only in toggles");
+    let eye = cam.eye.to_array();
+    let lamp = |side: &Side| side.toggles.get("lab_lamp_off").is_some_and(|v| v == "1");
+    // settled, as a still is
+    let (_, before, _) = capture_side(io, lab, &job.base, cam, r.settle, &out.join(format!("{stem}-response-before.png")), place)?;
+    let mut before = before.context("response: no linear picture")?;
+    io.renderer.look.sky.lab_lamp_off(&io.ctx.queue, eye, lamp(&job.base));
+    let pose_s = super::view_bench::clock();
+    let mut draw_one = |io: &mut Io| {
+        let r: &Renderer = io.renderer;
+        if let Some(w) = r.water.get() {
+            w.set_time(0.0);
+        }
+        r.observe_view(cam, Some(pose_s));
+        super::draw(io.ctx, r, io.attach, io.resolve, &io.targets.depth, cam);
+    };
+    // the lamp's own write must have arrived before the first change is measured
+    for _ in 0..r.settle {
+        draw_one(io);
+    }
+    before = eo_render::scene_light::read(io.ctx, io.renderer)?;
+    let mut curves = serde_json::Map::new();
+    let mut lamp_at = None;
+    for (tag, side) in [("change", &job.new), ("back", &job.base)] {
+        lab.in_time()?;
+        let (_, rebuilt) = apply_side(io, lab, side, false)?;
+        let _ = eo_render::lab::toggle("lab_lamp_off"); // (read: the job names it)
+        anyhow::ensure!(rebuilt.is_empty(), "response: the toggles rebuild {rebuilt:?}, which drops what they keep: nothing to time");
+        lamp_at = io.renderer.look.sky.lab_lamp_off(&io.ctx.queue, eye, lamp(side)).or(lamp_at);
+        let mut shots = vec![(0usize, before.rgb.clone())];
+        let mut next = r.frames.iter().copied().peekable();
+        for frame in 1..=*r.frames.last().context("response: no frames")? {
+            draw_one(io);
+            if next.peek() == Some(&frame) {
+                next.next();
+                let picture = eo_render::scene_light::read(io.ctx, io.renderer)?;
+                picture.write_pfm(&out.join(format!("{stem}-response-{tag}-f{frame}.pfm")))?;
+                shots.push((frame, picture.rgb.clone()));
+                before = picture;
+            }
+        }
+        curves.insert(tag.to_string(), response::curve(&shots)?);
+    }
+    anyhow::ensure!(job.new.toggles.get("lab_lamp_off").is_none() || lamp_at.is_some(), "response: lab_lamp_off, but the game has written no lit lamp");
+    Ok(json!({ "stem": stem, "response": curves, "settle": r.settle, "lamp": lamp_at }))
+}
+
 fn capture(io: &mut Io, lab: &mut Lab, job: &Job, ci: usize, c: &Cap, out: &Path) -> Result<Value> {
     let segs = io.segs;
     lab.in_time()?;
@@ -1772,6 +1830,9 @@ fn capture(io: &mut Io, lab: &mut Lab, job: &Job, ci: usize, c: &Cap, out: &Path
     let (cam, place, placed) = capture_camera(io, job, c);
     let stem = c.label.clone().unwrap_or_else(|| if c.eye.is_some() || c.aim_car.is_some() { format!("cap{ci}") } else { format!("{seg_name}-f{f}") });
     lab.status("running", Some(&format!("{} capture {stem}", job.name)));
+    if let Some(r) = &job.response {
+        return response_capture(io, lab, job, r, &cam, place, &stem, out);
+    }
     // the first picture of a view is the odd one out (streaming and caches still filling): drawn twice, kept once.
     let first = out.join(format!("{stem}-base.png"));
     capture_side(io, lab, &job.base, &cam, job.capture_frames, &first, place)?;
@@ -2126,6 +2187,7 @@ mod tests {
     fn shot_agents_admits_matched_live_stills_only() {
         fn job() -> Job {
             Job {
+                response: None,
                 name: "agent-test".into(), track: String::new(),
                 base: Side::default(), new: Side::default(), segments: vec![0],
                 frames: 32, warmup: 10, rounds: 4, captures: vec![], capture_frames: 48,

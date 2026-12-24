@@ -512,12 +512,18 @@ def enqueue(home, status, source, name, args, before, after):
     new, new_notes, new_files = after
     if new == base and not args.get("null_test"):
         raise ValueError("Both sides are the same: nothing to compare. " + " ".join(new_notes + base_notes))
-    job = {k: args[k] for k in ("segments", "timing", "captures", "clip", "shots", "frames", "rounds", "warmup", "in_flight", "capture_frames", "keep_new", "hour", "weather", "place_agents", "moving")
+    job = {k: args[k] for k in ("segments", "timing", "captures", "clip", "shots", "frames", "rounds", "warmup", "in_flight", "capture_frames", "keep_new", "hour", "weather", "place_agents", "moving", "response")
            if args.get(k) is not None}
     if ("hour" in job or "weather" in job or "place_agents" in job) and "fn job_hour" not in (source / "eo-app/src/bench/lab.rs").read_text():
         raise ValueError("This game was built before a job could set the hour, the weather or the traffic: it would time its own. Start a newer build.")
     if "moving" in job and "fn sync_gates" not in (source / "eo-app/src/bench/lab.rs").read_text():
         raise ValueError("This game was built before a job could run the simulation while timing. Start a newer build.")
+    if "response" in job:
+        if "lab_response" not in (source / "eo-app/src/bench/lab.rs").read_text():
+            raise ValueError("This game was built before a job could time a response. Start a newer build.")
+        if job.get("captures") is False or job.get("shots"):
+            raise ValueError("A response is measured at a view: not with --no-pictures or --shots.")
+        job["timing"] = False
     if job.get("captures") is True:
         del job["captures"]
     if job.get("captures") is False:
