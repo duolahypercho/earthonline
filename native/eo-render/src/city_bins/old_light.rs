@@ -46,6 +46,10 @@ pub(crate) const NEAR_LISTS: usize = 5;
 pub(crate) const SPECIAL: usize = NEAR_LISTS;
 /// The lists an old-light shader is made for.
 pub(crate) const OLD_LISTS: usize = SPECIAL + 1;
+/// The list whose old-light shader ends Apple's compiler as asked and for size, alone in it too
+/// (macOS 27.2), and takes the shaders beside it down. It is not asked for: its triangles keep
+/// their whole light, as they did when its build had failed.
+pub(crate) const NEVER_BUILDS: &str = "landmark";
 
 pub(crate) fn dropped(free: bool) -> Dropped {
     if free { Dropped::Both } else { Dropped::Diffuse }
