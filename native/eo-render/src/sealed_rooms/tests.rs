@@ -157,6 +157,16 @@ fn the_sealed_glass_shader_is_valid() {
             check(name, &crate::glass_runs::source(&glass));
         });
     }
+    // `--one-brdf` writes the key's test into the text, and the rewrite takes it too
+    let features = ShaderFeatures { glass_rt: true, interior_volumes: true, ..play() };
+    crate::pbr_pipeline::with_mask(crate::pbr_pipeline::mask() | crate::pbr_pipeline::BIT_ONE_BRDF, || {
+        with_shader_features(features, || {
+            let glass = crate::glass_runs::source(&crate::live_game::CityRecipe::blend_rt_source(features, false));
+            assert!(glass.contains("if (any(key > vec3<f32>(0.0))) {"), "no key test in the text");
+            assert!(source(&glass).is_some_and(|s| s.contains("if (iv_sun_open && any(key > vec3<f32>(0.0))) {")));
+            check("one brdf", &glass);
+        });
+    });
     // without interior volumes there is nothing to seal, and no second shader
     let features = ShaderFeatures { glass_rt: true, interior_volumes: false, supermarket: false, ..play() };
     with_shader_features(features, || assert!(source(&crate::live_game::CityRecipe::blend_rt_source(features, false)).is_none()));
