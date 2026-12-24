@@ -1160,20 +1160,9 @@ impl ItemStream {
         for h in self.slots.iter().flatten().filter(|h| h.resident) {
             lights.extend(self.items.lamp_lights(h.plan, &h.id, &h.pose, |id| h.lamps.get(id).copied()));
         }
-        eo_render::garage_lights::set_eye_in_room(self.behind_shop_glass(eye));
         let changed = lights != self.lights;
         self.lights = lights;
         changed
-    }
-
-    /// Metres `eye` stands behind the front of the walk-in shop it is in.
-    fn behind_shop_glass(&self, eye: Vec3) -> Option<f64> {
-        self.slots.iter().flatten().filter(|h| h.resident && h.plan.archetype == SHOP).find_map(|h| {
-            let p = h.pose.to_plan(0, eye.as_dvec3().to_array());
-            let height = h.plan.levels.first().map_or(0.0, |l| l.height_m);
-            let within = (0.0..=h.plan.front_width_m).contains(&p[0]) && (0.0..=h.plan.depth_m).contains(&p[1]) && (0.0..=height).contains(&p[2]);
-            within.then(|| p[1] - h.plan.exterior_wall_m)
-        })
     }
 
     /// Uploads that finished.

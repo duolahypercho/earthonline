@@ -127,23 +127,6 @@ fn eye_indoor_share_in(boxes: &[GarageEnclosureBox], eye: [f32; 3]) -> f32 {
     best as f32
 }
 
-/// Metres behind a shop's glass over which the camera's meter opens to the room: a step.
-const ROOM_ADAPT_M: f64 = 0.75;
-
-/// (`--walk-in-shops`) How far inside a walk-in shop the camera eye stands, as f32 bits.
-static ROOM_SHARE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-
-/// (`--walk-in-shops`) The eye is `inward_m` behind a shop's glass; None outside every shop.
-pub fn set_eye_in_room(inward_m: Option<f64>) {
-    let share = inward_m.map_or(0.0, |m| eo_look::math::smoothstep(0.0, ROOM_ADAPT_M, m) as f32);
-    ROOM_SHARE.store(share.to_bits(), std::sync::atomic::Ordering::Relaxed);
-}
-
-/// The camera's share of a room lit in true lux (0 outdoors): its meter opens as in a garage.
-pub fn room_share() -> f32 {
-    f32::from_bits(ROOM_SHARE.load(std::sync::atomic::Ordering::Relaxed))
-}
-
 /// (`--garage-lights`, `--no-garage-enclosure` off) How far inside a covered garage storey the
 /// camera eye stands (`0.0` outside every garage or when enclosure / deck fill is off, rising
 /// smoothly to `1.0` over `INDOOR_ADAPT_M` inside a covered deck).
