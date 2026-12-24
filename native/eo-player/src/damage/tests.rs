@@ -729,3 +729,51 @@ fn crash_drive_a_wrecked_car_stops_in_the_road() {
     assert!(gone > 13.0 && none.is_empty());
     assert!(stopped < 7.0 && wrecks == [PARKED], "{stopped} {wrecks:?}");
 }
+
+/// A repair takes one car's record, its gathering dents and its half of an open contact; the car
+/// it hit keeps its own, and a wreck drives on.
+#[test]
+fn a_repaired_car_is_whole_and_drives_again() {
+    let mut world = CollisionWorld::new(Arc::new(LevelRoad), Arc::new(BuildingSet::empty()), 1);
+    world.load_blocking(DVec3::ZERO, 78.0);
+    let crushed = || DamageRecord { mass_kg: 1500.0, dents: vec![dent(SEDAN, [0.0, 0.5, 2.4], DVec3::NEG_Z, 0.7, 1.4)], rev: 1, ..Default::default() };
+    world.damage.book.put(PARKED, crushed());
+    world.damage.book.put(PARKED + 1, crushed());
+    let mut scripted = TrafficBodies::default();
+    let mut drive = |world: &mut CollisionWorld, steps: usize| {
+        for _ in 0..steps {
+            let ahead = world.contact_traffic.body(PARKED).map_or(0.0, |b| world.physics.bodies[b].translation().z);
+            let pose = TrafficPose { id: PARKED, datum: [0.0, 0.0, ahead], yaw: 0.0, pitch: 0.0, chassis: TrafficChassis::Class { length: 4.8, width: 1.85 } };
+            ContactTraffic::sync(world, &mut scripted, DVec3::Z * 6.0, 8.0, WeatherPhysics::default(), [TrafficTarget { model: SEDAN, speed: 8.0, parked: false, pose }]);
+            world.contact_traffic.set_crash_drive(true);
+            world.step_physics();
+        }
+        let car = world.contact_traffic.cars().next().expect("on the road").1;
+        (car.wrecked(), car.forward_speed(world))
+    };
+    let (wrecked, held) = drive(&mut world, 120);
+    assert!(wrecked && held.abs() < 0.3, "{held}");
+    assert_eq!(world.damage.book.repair(PARKED), Some(crushed()));
+    assert_eq!(world.damage.book.repair(PARKED), None, "nothing left to repair");
+    assert_eq!(world.damage.book.get(PARKED + 1), Some(&crushed()), "the other car keeps its dents");
+    let (wrecked, speed) = drive(&mut world, 180);
+    assert!(!wrecked && speed > 5.0, "{speed:.1} m/s after the repair");
+
+    // Repaired in the middle of a contact: the other car's half of it still counts.
+    let car = |key| CarRef { key, mass_kg: 1500.0, min: DVec3::new(-0.9, 0.0, -2.4), max: DVec3::new(0.9, 1.4, 2.4), crush: crush_for(SEDAN) };
+    let step = PairStep {
+        cars: [car(7), car(8)],
+        point: [DVec3::new(0.0, 0.5, 2.4), DVec3::new(0.0, 0.5, -2.4)],
+        inward: [DVec3::NEG_Z, DVec3::Z],
+        slide: [DVec3::ZERO; 2],
+        energy_j: 60_000.0,
+        closing_mps: 12.0,
+        width_m: 1.4,
+        impulse_ns: 9000.0,
+    };
+    let mut book = DamageBook::default();
+    book.feed(1, &step);
+    assert_eq!(book.repair(7), None, "no record yet");
+    book.settle(SETTLE_STEPS + 2);
+    assert!(book.get(7).is_none() && book.get(8).is_some_and(|r| !r.hits.is_empty() && !r.dents.is_empty()));
+}

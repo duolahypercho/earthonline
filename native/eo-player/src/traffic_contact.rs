@@ -424,6 +424,11 @@ impl ContactTraffic {
         self.drivers.iter().map(|(&id, d)| (id, &d.car, d.target.model))
     }
 
+    /// Each driven body: its id, its model and whether it is parked.
+    pub fn bodies(&self) -> impl Iterator<Item = (u64, &Vehicle, TrafficModel, bool)> {
+        self.drivers.iter().map(|(&id, d)| (id, &d.car, d.target.model, d.target.parked))
+    }
+
     #[cfg(test)]
     pub(crate) fn set_crash_drive(&mut self, on: bool) {
         for d in self.drivers.values_mut() {
