@@ -892,8 +892,10 @@ pub(crate) fn clear_rooms(plan: &mut eo_kit::elevation::Plan, inner: &Interior) 
 /// A bay stands in for the window its front had, and that window's wall and rain sill stayed: they
 /// ended 6 cm over the bay's painted board, a ledge of street stucco and stone in the room. Under
 /// a board that reaches into a room they end at its underside, and the board goes up to the sill of
-/// its panes, where the lining of the window's hole lies (its apron follows). All of it is behind
-/// the bay, so the street sees none of it. Returns how many parts gave way.
+/// its panes, where the lining of the window's hole lies (its apron follows). The same window's
+/// head hung as far under the lining of the bay's: over the hole its wall starts inside that lining
+/// and its bead and stone are gone. All of it is behind the bay, so the street sees none of it.
+/// Returns how many parts gave way.
 fn level_bay_boards(plan: &mut eo_kit::elevation::Plan, inner: &Interior, pose: &eo_kit::frame::Basis) -> usize {
     use eo_kit::elevation::Shape;
     let on = |bs: &eo_kit::frame::Basis, (x, z): (f64, f64)| {
@@ -910,6 +912,17 @@ fn level_bay_boards(plan: &mut eo_kit::elevation::Plan, inner: &Interior, pose: 
         })
         .cloned()
         .collect();
+    // what stays of a part, as [s0, s1, y0, y1]
+    let keep = |plan: &mut eo_kit::elevation::Plan, part: &Part, pieces: Vec<[f64; 4]>| {
+        for (i, [s0, s1, y0, y1]) in pieces.into_iter().filter(|p| p[1] - p[0] > 1e-3 && p[3] - p[2] > 1e-3).enumerate() {
+            let mut piece = part.clone();
+            if i > 0 {
+                piece.id = format!("{}:beside:{i}", part.id);
+            }
+            (piece.s0, piece.s1, piece.y0, piece.y1) = (s0, s1, y0, y1);
+            plan.parts.push(piece);
+        }
+    };
     let mut cleared = 0;
     for board in &boards {
         let same = |p: &Part| (0..2).all(|i| (p.basis.origin[i] - board.basis.origin[i]).abs() < 1e-6 && (p.basis.u[i] - board.basis.u[i]).abs() < 1e-9);
@@ -923,6 +936,12 @@ fn level_bay_boards(plan: &mut eo_kit::elevation::Plan, inner: &Interior, pose: 
             })
             .map(|p| p.y0)
             .fold(f64::INFINITY, f64::min);
+        // the lining under the hole's head: the one flat piece of it, over the board
+        let head = plan
+            .parts
+            .iter()
+            .find(|p| p.kind == "bay-liner" && p.is_box() && same(p) && p.y0 > board.y1 + 0.5 && p.y1 - p.y0 < BOARD_UP_M && p.s0 < board.s1 && p.s1 > board.s0 && p.s1 - p.s0 > 0.5)
+            .cloned();
         let up = if sill.is_finite() { (sill + BOARD_LAP_M - board.y1).max(0.0) } else { 0.0 };
         let under = board.y0 + up;
         for mut part in std::mem::take(&mut plan.parts) {
@@ -934,6 +953,16 @@ fn level_bay_boards(plan: &mut eo_kit::elevation::Plan, inner: &Interior, pose: 
             let across = part.s0 < board.s1 && part.s1 > board.s0 && part.w0 < board.w1 && part.w1 > board.w0;
             if !across || !same(&part) {
                 plan.parts.push(part);
+                continue;
+            }
+            if let Some(h) = head.as_ref().filter(|h| {
+                part.id != h.id && part.slot != "glass" && part.w1 <= LEDGE_M && part.y0 < h.y0 - 1e-6 && part.y0 >= h.y0 - LEDGE_M && part.s0 < h.s1 && part.s1 > h.s0
+            }) {
+                let start = if part.kind == "wall" && part.is_box() { (h.y0 + h.y1) / 2.0 } else { f64::INFINITY };
+                let over = [part.s0.max(h.s0), part.s1.min(h.s1), start, part.y1];
+                let beside = [[part.s0, h.s0, part.y0, part.y1], [h.s1, part.s1, part.y0, part.y1]];
+                cleared += 1;
+                keep(plan, &part, vec![over, beside[0], beside[1]]);
                 continue;
             }
             // the apron nailed under the board
@@ -956,14 +985,7 @@ fn level_bay_boards(plan: &mut eo_kit::elevation::Plan, inner: &Interior, pose: 
                 }
             };
             cleared += 1;
-            for (i, [s0, s1, y0, y1]) in pieces.into_iter().filter(|p| p[1] - p[0] > 1e-3 && p[3] - p[2] > 1e-3).enumerate() {
-                let mut piece = part.clone();
-                if i > 0 {
-                    piece.id = format!("{}:beside:{i}", part.id);
-                }
-                (piece.s0, piece.s1, piece.y0, piece.y1) = (s0, s1, y0, y1);
-                plan.parts.push(piece);
-            }
+            keep(plan, &part, pieces);
         }
     }
     cleared
@@ -3866,6 +3888,11 @@ mod tests {
         plan.add_profile(&bs, sill(3.65, 5.35, 10.589));
         plan.add_profile(&bs, sill(0.5, 5.9, 10.6));
         plan.add_box(&bs, PartArgs::new("wall", "wall", 5.3, 6.0, 10.0, 12.8, -0.15, 0.0));
+        // the head: its lining, the wall over the old window 5 cm under it, that window's bead and stone
+        plan.add_box(&bs, PartArgs::new("bay-liner", "interiorPlaster", 3.69, 5.31, 12.272, 12.306, -0.206, 0.015));
+        plan.add_box(&bs, PartArgs::new("wall", "wall", 3.7, 5.3, 12.22, 12.8, -0.15, 0.0));
+        plan.add_profile(&bs, PartArgs::profile("jamb", "wall", 3.7, 5.3, vec![[-0.045, 12.22], [0.006, 12.214], [0.0, 12.265]]));
+        plan.add_box(&bs, PartArgs::new("trim", "trim", 3.6, 5.4, 12.22, 12.31, 0.0, 0.06));
         let before = plan.parts.clone();
         let same = |a: &[Part], b: &[Part]| format!("{a:?}") == format!("{b:?}");
 
@@ -3873,14 +3900,15 @@ mod tests {
         assert_eq!(clear_rooms(plan, &open), 0);
         assert!(same(&before, &plan.parts), "a house without a fixed plan");
 
-        assert_eq!(level_bay_boards(plan, &inner, &inner.plan_pose.as_ref().expect("pose").basis), 3);
+        assert_eq!(level_bay_boards(plan, &inner, &inner.plan_pose.as_ref().expect("pose").basis), 6);
         let of = |kind: &str| -> Vec<[f64; 4]> { plan.parts.iter().filter(|p| p.kind == kind).map(|p| [p.s0, p.s1, p.y0, p.y1]).collect() };
         let near = |got: Vec<[f64; 4]>, want: &[[f64; 4]]| {
             assert!(got.len() == want.len() && got.iter().flatten().zip(want.iter().flatten()).all(|(a, b)| (a - b).abs() < 1e-9), "{got:?} {want:?}");
         };
         near(of("bay-sill"), &[[3.6, 5.4, 10.496, 10.552]]);
-        near(of("trim"), &[[3.65, 5.35, 10.388, 10.496], [3.6, 3.7, 10.468, 12.4]]);
-        near(of("wall"), &[[3.7, 5.3, 10.0, 10.496], [5.3, 6.0, 10.0, 12.8]]);
+        near(of("trim"), &[[3.65, 5.35, 10.388, 10.496], [3.6, 3.7, 10.468, 12.4], [3.6, 3.69, 12.22, 12.31], [5.31, 5.4, 12.22, 12.31]]);
+        near(of("wall"), &[[3.7, 5.3, 10.0, 10.496], [5.3, 6.0, 10.0, 12.8], [3.7, 5.3, 12.289, 12.8]]);
+        near(of("bay-liner"), &[[3.69, 5.31, 12.272, 12.306]]);
         near(of("jamb"), &[[0.5, 3.6, 10.545, 10.6], [5.4, 5.9, 10.545, 10.6]]);
         assert!(plan.parts.iter().filter(|p| p.kind == "jamb").all(|p| matches!(p.shape, Shape::Profile(_))));
         let ids: std::collections::BTreeSet<_> = plan.parts.iter().map(|p| p.id.clone()).collect();
@@ -3929,12 +3957,24 @@ mod tests {
                         .map(|p| format!("{} {} s {:.3}..{:.3} y {:.3}..{:.3} w {:.3}..{:.3}", p.kind, p.slot, p.s0, p.s1, p.y0, p.y1, p.w0, p.w1))
                         .collect()
                 };
+                let hung = |plan: &eo_kit::elevation::Plan| -> Vec<String> {
+                    let h = plan.parts.iter().find(|p| p.kind == "bay-liner" && p.is_box() && p.y0 > board.y1 + 0.5 && p.y1 - p.y0 < BOARD_UP_M).expect("the head's lining");
+                    plan.parts
+                        .iter()
+                        .filter(|p| p.basis.origin == board.basis.origin && p.basis.u == board.basis.u && p.slot != "glass" && p.y0 < h.y0 - 1e-6 && p.y0 > h.y0 - LEDGE_M)
+                        .filter(|p| p.s0 < h.s1 - 0.01 && p.s1 > h.s0 + 0.01 && p.w0 > -0.4 && p.w1 < LEDGE_M)
+                        .map(|p| format!("{} {} s {:.3}..{:.3} y {:.3}..{:.3} w {:.3}..{:.3}, lining {:.3}", p.kind, p.slot, p.s0, p.s1, p.y0, p.y1, p.w0, p.w1, h.y0))
+                        .collect()
+                };
+                println!("under its head {:#?}", hung(&planned.plan));
+                assert!(!hung(&planned.plan).is_empty(), "the head the test is about is gone from the kit");
                 println!("{}: board {:.3}..{:.3}, over it {:#?}", kc.records[i].key, board.y0, board.y1, ledges(&planned.plan, board.y1));
                 assert!(!ledges(&planned.plan, board.y1).is_empty(), "the ledge the test is about is gone from the kit");
                 clear_rooms(&mut planned.plan, &inner);
                 let now = planned.plan.parts.iter().find(|p| p.id == board.id).expect("board");
                 assert!(now.y1 > board.y1 + 0.01 && now.y1 <= board.y1 + BOARD_UP_M + BOARD_LAP_M, "{} {}", board.y1, now.y1);
                 assert!(ledges(&planned.plan, now.y1 - BOARD_LAP_M).is_empty(), "{:#?}", ledges(&planned.plan, now.y1 - BOARD_LAP_M));
+                assert!(hung(&planned.plan).is_empty(), "{:#?}", hung(&planned.plan));
                 home = Some(inner);
                 continue;
             }
