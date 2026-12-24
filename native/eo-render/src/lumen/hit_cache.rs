@@ -76,8 +76,8 @@ fn by_ray(s: &mut String) {
         &text[..text.find(to).expect("bounce cut")]
     };
     s.push_str(cut(part("place"), "fn lh_mix(", "// The cell of `key`, made"));
-    s.push_str(cut(part("find"), "// Whether the sea's plane", "struct LhFace"));
-    let mut face = cut(part("find"), "struct LhFace", "fn lh_wants(").to_string();
+    s.push_str(cut(part("place"), "// Whether the sea's plane", "struct LhFace"));
+    let mut face = cut(part("place"), "struct LhFace", "fn lh_wants(").to_string();
     swap(&mut face, "fn lh_face(at: u32) -> LhFace {\n    let id = lh_ids(at);", "fn br_face(id: vec4u, kept: RayIntersection) -> LhFace {");
     swap(&mut face, "let h = lh_kept(at);", "let h = kept;");
     s.push_str(&face);
