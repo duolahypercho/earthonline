@@ -9,12 +9,9 @@
 use eo_kit::city::KitCity;
 use eo_kit::pipeline::plan_building;
 
-/// The garage rule is a process-wide switch: the tests take turns with it.
-static RULE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 #[test]
 fn the_registry_garages_plan_as_open_deck_structures() {
-    let _rule = RULE.lock().unwrap_or_else(|e| e.into_inner());
+    let _rule = crate::facade_settings();
     let root = eo_kit::repo_root().expect("repo root");
     let (_, kc) = KitCity::load(&root).expect("city");
     let plan = |key: &str| {
@@ -79,7 +76,7 @@ fn the_registry_garages_plan_as_open_deck_structures() {
 /// headroom (the CBC's clearance under the next deck's slab): no apron, and the portal says so.
 #[test]
 fn ground_portals_get_aprons_down_or_up_to_the_street() {
-    let _rule = RULE.lock().unwrap_or_else(|e| e.into_inner());
+    let _rule = crate::facade_settings();
     use eo_kit::archetypes::parking_structure::{add_aprons, keep_clear, portals as plan_portals, PortalLevel};
     use eo_kit::elevation::Shape;
     let root = eo_kit::repo_root().expect("repo root");
@@ -157,7 +154,7 @@ fn ground_portals_get_aprons_down_or_up_to_the_street() {
 fn a_hill_site_opens_a_portal_on_an_upper_deck_and_walls_buried_bays() {
     use eo_kit::archetypes::parking_structure::{add_aprons, keep_clear, portals, PortalLevel};
     use eo_kit::garages::{with_site, Site};
-    let _rule = RULE.lock().unwrap_or_else(|e| e.into_inner());
+    let _rule = crate::facade_settings();
     let root = eo_kit::repo_root().expect("repo root");
     let (_, kc) = KitCity::load(&root).expect("city");
     eo_kit::garages::pin(true);
@@ -230,7 +227,7 @@ fn a_hill_site_opens_a_portal_on_an_upper_deck_and_walls_buried_bays() {
 #[test]
 fn the_luminaires_light_every_deck_to_the_egress_minimum() {
     use eo_kit::archetypes::parking_structure::{keep_clear, luminaires};
-    let _rule = RULE.lock().unwrap_or_else(|e| e.into_inner());
+    let _rule = crate::facade_settings();
     let root = eo_kit::repo_root().expect("repo root");
     let (_, kc) = KitCity::load(&root).expect("city");
     eo_kit::garages::pin(true);
@@ -323,7 +320,7 @@ fn the_luminaires_light_every_deck_to_the_egress_minimum() {
 #[test]
 fn the_deck_fills_hold_their_luminaires_inside_the_footprint_at_their_mean_light() {
     use eo_kit::archetypes::parking_structure::{deck_fills, luminaires};
-    let _rule = RULE.lock().unwrap_or_else(|e| e.into_inner());
+    let _rule = crate::facade_settings();
     let root = eo_kit::repo_root().expect("repo root");
     let (_, kc) = KitCity::load(&root).expect("city");
     eo_kit::garages::pin(true);
@@ -428,7 +425,7 @@ fn the_deck_fills_hold_their_luminaires_inside_the_footprint_at_their_mean_light
 /// the guess still; off, every guess as before.
 #[test]
 fn a_guessed_garage_takes_its_recorded_storeys() {
-    let _rule = RULE.lock().unwrap_or_else(|e| e.into_inner());
+    let _rule = crate::facade_settings();
     let root = eo_kit::repo_root().expect("repo root");
     let (_, kc) = KitCity::load(&root).expect("city");
     eo_kit::garages::pin(true);
@@ -472,7 +469,7 @@ fn a_guessed_garage_takes_its_recorded_storeys() {
 #[test]
 fn the_garage_gets_its_stair_and_lift_cores() {
     use eo_kit::archetypes::parking_structure::{keep_clear, Core, CORE_SPACING_M, DOOR_APRON_M};
-    let _rule = RULE.lock().unwrap_or_else(|e| e.into_inner());
+    let _rule = crate::facade_settings();
     let root = eo_kit::repo_root().expect("repo root");
     let (_, kc) = KitCity::load(&root).expect("city");
     eo_kit::garages::pin(true);

@@ -16,13 +16,16 @@ mod second_interior;
 mod storefront_clearance;
 mod stucco_storey_heights;
 mod stucco_variety;
+mod tower_blinds;
 mod victorian_basement;
 mod victorian_post_fix;
+
+static SETTINGS: std::sync::RwLock<()> = std::sync::RwLock::new(());
 
 // These tests share one binary. Leaking kit detail selects Sunset's regional
 // palette for both halves of the standard stucco palette comparison.
 struct FacadeSettings {
-    _guard: std::sync::MutexGuard<'static, ()>,
+    _guard: std::sync::RwLockWriteGuard<'static, ()>,
     detail: bool,
     clutter: u8,
     relief: bool,
@@ -30,10 +33,11 @@ struct FacadeSettings {
     palette_v2: bool,
 }
 
+// The kit's settings are the whole process's, and the tests of a process run side by side. A test that
+// turns one holds this alone; a test that only plans buildings holds `settings_still` with the others.
 fn facade_settings() -> FacadeSettings {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     FacadeSettings {
-        _guard: LOCK.lock().unwrap_or_else(|e| e.into_inner()),
+        _guard: SETTINGS.write().unwrap_or_else(|e| e.into_inner()),
         detail: eo_kit::typology::detail_enabled(),
         clutter: eo_kit::clutter::level(),
         relief: eo_kit::relief::enabled(),
@@ -50,4 +54,8 @@ impl Drop for FacadeSettings {
         eo_kit::archetypes::stucco_row::set_variety(self.variety);
         eo_kit::wall_paint::set_palette_v2(self.palette_v2);
     }
+}
+
+fn settings_still() -> std::sync::RwLockReadGuard<'static, ()> {
+    SETTINGS.read().unwrap_or_else(|e| e.into_inner())
 }

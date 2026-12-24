@@ -912,6 +912,7 @@ fn pcg_region_neighborhood_exposes_only_windows_above_a_shared_roof() {
 
 #[test]
 fn pcg_region_neighborhood_uses_full_bay_clearance() {
+    let _still = crate::settings_still();
     let f = region_feature("apartments");
     let record = pcg::record_with_neighborhood(f, pcg::BERLIN, None, None).unwrap();
     let world = KitWorld {
@@ -951,6 +952,7 @@ fn pcg_region_neighborhood_uses_full_bay_clearance() {
 
 #[test]
 fn pcg_region_neighborhood_clearance_uses_centered_rigid_bay() {
+    let _still = crate::settings_still();
     let mut f = region_feature("office");
     f.outer = vec![[0., 0.], [5.6, 0.], [5.6, 9.], [0., 9.]];
     let record = pcg::record_with_neighborhood(f, pcg::BERLIN, None, None).unwrap();
@@ -996,6 +998,7 @@ fn pcg_region_neighborhood_clearance_uses_centered_rigid_bay() {
 
 #[test]
 fn pcg_region_neighborhood_rejects_its_own_opposite_courtyard_wing() {
+    let _still = crate::settings_still();
     let mut f = region_feature("apartments");
     f.outer = vec![
         [0., 0.],
@@ -1040,6 +1043,7 @@ fn pcg_region_neighborhood_rejects_its_own_opposite_courtyard_wing() {
 
 #[test]
 fn pcg_region_neighborhood_canberra_uses_recorded_campus_programs() {
+    let _still = crate::settings_still();
     let raw = include_bytes!("../../eo-app/tests/osm-derived/v1/canberra.json");
     let features = eo_data::osm_buildings::read(raw, |lat, lon| {
         [(lon - 149.1186) * 90_800., (lat + 35.278) * 111_000.]

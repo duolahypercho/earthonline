@@ -727,7 +727,9 @@ fn collect_edge_opening_candidates(
                     claimed.push((er.index, op.id.clone()));
                 }
 
-                let (kind, archetype, explicit_shop_trade, target_depth, pad_target) = if storey_idx == 0 && is_tower && !classified.has_retail_ground {
+                // Tall flats have a lobby behind their door, and homes behind the plain windows beside it.
+                let lobby = is_office_bldg || group.iter().any(|op| op.type_ != "punched");
+                let (kind, archetype, explicit_shop_trade, target_depth, pad_target) = if storey_idx == 0 && is_tower && !classified.has_retail_ground && lobby {
                     (KIND_LOBBY, ARCHETYPE_TOWER_LOBBY, false, 5.8, 0.55)
                 } else if storey_idx == 0 && (first.type_ == "storefront" || classified.has_retail_ground) {
                     let (a, exp) = classify_shop_archetype(&classified.trade_tag, &classified.record_name, classified);
@@ -1402,6 +1404,32 @@ mod tests {
             "acute corner sliver must fall back to Tier B, got {:?}",
             res.openings
         );
+    }
+
+    /// A lobby stands behind the door of tall flats, homes behind the plain windows beside it, and a
+    /// tall office keeps its lobby behind every ground window.
+    #[test]
+    fn tall_flats_have_a_lobby_only_behind_their_door() {
+        let polygon: Vec<P2> = [(0.0, 0.0), (0.0, 14.0), (24.0, 14.0), (24.0, 0.0)].iter().map(|&(x, z)| P2 { x, z }).collect();
+        let frame = footprint_frame(&polygon, 0, &FrameOptions::default()).expect("frame");
+        let front = frame.edges.iter().position(|e| e.length > 20.0).expect("a long side");
+        let kinds = |archetype: &'static str| {
+            let mut plan = base_plan(&frame, 0.0, &[(0.0, 3.6), (3.6, 6.8)]);
+            for (id, type_, s0, s1, y0, y1) in [("w0", "punched", 2.0, 3.4, 0.9, 2.5), ("d", "ribbon", 9.0, 12.0, 0.1, 2.9), ("w1", "punched", 18.0, 19.4, 0.9, 2.5)] {
+                plan.edges[front].openings.push(OpeningRecord { id: id.into(), type_: type_.into(), storey: 0, bay: 0, s0, s1, y0, y1 });
+            }
+            let mut got: Vec<(i64, u8)> = plan_edges(&plan, &frame, &test_classified(archetype, false, 24.0, 1928.0)).iter().map(|c| (c.s0 as i64, c.kind)).collect();
+            got.sort();
+            got
+        };
+        assert_eq!(kinds("bay-window-apartment"), [(2, KIND_RESIDENTIAL), (9, KIND_LOBBY), (18, KIND_RESIDENTIAL)]);
+        assert_eq!(kinds("downtown-tower"), [(2, KIND_LOBBY), (9, KIND_LOBBY), (18, KIND_LOBBY)]);
+    }
+
+    fn plan_edges(plan: &Plan, frame: &Frame, classified: &Classified) -> Vec<Candidate> {
+        let mut out = Vec::new();
+        collect_edge_opening_candidates(plan, frame, classified, plan.base_y, &[], &mut Vec::new(), &mut out);
+        out
     }
 
     #[test]
