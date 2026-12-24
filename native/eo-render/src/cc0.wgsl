@@ -1457,7 +1457,10 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
     var garage_wet_puddle = 0.0;
     var garage_grate_m = 0.0;
     let blender_ext = kind == 4u && ob.lod_role == 1u && (!SF_HOUSE || (ob.kind & 0xfffffe00u) == 0u);
-    let bldg_ext = kind == 5u || blender_ext;
+    var bldg_ext = kind == 5u || blender_ext;
+// sf:INDOOR_FINISH&INTERIOR_VOLUMES+
+    bldg_ext = bldg_ext && !ivf_indoors; // (draw.wgsl) a room has no stucco joints, board laps or roof seams
+// sf:end
     var bldg_base_y = select(ob.min.y, kit_base_y, kind == 5u);
 // sf:CONTINUOUS_SURFACES+
     if (fa_curved) {
