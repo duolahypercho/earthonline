@@ -52,6 +52,29 @@ fn validate(text: &str, entry: &str) -> usize {
         .count()
 }
 
+/// Where the hits are lit, the tap is behind "this ray taught no cell"; the misses teach none.
+#[test]
+fn lumen_hit_cache_a_ray_that_teaches_does_not_ask_the_world_probes_tap() {
+    let (guarded, plain) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+    each(|kernel, entry, text, _| {
+        let calls = text.matches("directional = lrc_gather(world,o,d,h);").count();
+        if calls == 0 {
+            return;
+        }
+        validate(text, entry);
+        if text.contains("if (!lh_learned) { directional = lrc_gather(world,o,d,h); }") {
+            assert_eq!((kernel, calls), ("light", 1));
+            // the cell is taught before the tap, so what it holds does not hang on it
+            assert!(text.find("lh_learn(").unwrap() < text.rfind("directional = lrc_gather(").unwrap(), "{kernel}");
+            guarded.set(guarded.get() + 1);
+        } else {
+            assert_ne!(kernel, "light");
+            plain.set(plain.get() + 1);
+        }
+    });
+    assert!(guarded.get() > 0 && plain.get() > 0, "{} guarded, {} plain", guarded.get(), plain.get());
+}
+
 #[test]
 fn lumen_hit_regions_are_off_until_named() {
     assert!(!Experiment::hit_regions().build() || lab::enabled());

@@ -53,6 +53,11 @@ const HIT_LIT: &str = "            open = 0.0;\n        }";
 /// sends nothing. The cells hold the first with its coverage already in it, so
 /// they do without the second, which play's launch does not have either.
 const BOUNCE: &str = "let rc_mb = rc_sample_irradiance(rc_hit_p, h.n, -d);";
+/// The world probes' tap on a ray's own light (`radiance_host.rs` `RESOLVE_TAP`). A ray that
+/// taught its cell takes the cell's mean (`lh_keep`), taught before the tap: what the tap would
+/// give it is never read, so it is not asked for.
+const TAP: &str = "let directional = lrc_gather(world,o,d,h);";
+const TAP_UNTAUGHT: &str = "var directional = vec4f(0.);\n            if (!lh_learned) { directional = lrc_gather(world,o,d,h); }";
 const NO_SKY: &str = "let hit_sky_eff = 0.0;";
 
 /// A part of hit_cache.wgsl. The unnamed one is in every module.
@@ -196,6 +201,13 @@ fn lh_light_rays(@builtin(global_invocation_id) lh_item: vec3<u32>) {{
         } else {
             let note = if regions { format!("            lr_note({0}, o + lp_rays[{0}].dir.xyz * h.t, l);\n", self.at) } else { String::new() };
             swap(&mut s, HIT_LIT, &format!("{note}            lh_learn({}, h, l);\n{HIT_LIT}", self.at));
+            #[cfg(test)]
+            let skip = !TAP_ALWAYS.with(std::cell::Cell::get);
+            #[cfg(not(test))]
+            let skip = true;
+            if skip && s.contains(TAP) {
+                swap(&mut s, TAP, TAP_UNTAUGHT);
+            }
             if s.contains(NO_SKY) {
                 swap(&mut s, BOUNCE, &format!("let rc_mb = lh_bounce({}, rc_hit_p, h.n, -d);", self.at));
             }
@@ -567,6 +579,12 @@ pub(crate) enum TestMode {
 #[cfg(test)]
 thread_local! {
     static MODE: std::cell::Cell<Option<TestMode>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The text before: every lit ray asks the tap, for the test that compares the bits.
+    pub(crate) static TAP_ALWAYS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(test)]
