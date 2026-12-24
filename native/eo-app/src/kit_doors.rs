@@ -1370,6 +1370,102 @@ mod tests {
         assert!(held > 4 && climbed >= 1, "{held} floor points held, {climbed} flights climbed");
     }
 
+    /// The walk-in home's own back wall on the real houses that take it: its two windows stand
+    /// where the plan has them and nowhere else, and both back doors are cut. Every other house
+    /// of the block is drawn from the same vertices as with no such plan asked for.
+    #[test]
+    fn a_house_that_takes_the_home_has_its_back_doors_and_no_other_house_changes() {
+        use eo_kit::elevation::Part;
+        const HOME: &str = "walk-in-stucco-home";
+        struct Asked;
+        impl Drop for Asked {
+            fn drop(&mut self) {
+                eo_kit::house_plans::set_asked_plan(None);
+            }
+        }
+        let _flags = crate::house_furnishings::house_plan_guard();
+        let _asked = Asked;
+        // the play look's houses
+        eo_kit::archetypes::stucco_row::set_variety(false);
+        eo_kit::archetypes::stucco_row::set_storey_heights(true);
+        eo_kit::elevation::set_real_doors(true);
+        eo_street::grounding::set_front_walk_floor(true);
+        eo_street::grounding::set_front_yards(true);
+        eo_kit::pipeline::set_row_front_floor(true);
+        eo_render::enterable::set_house_plans(true);
+        eo_render::enterable::set_house_interior_detail(true);
+        eo_kit::house_plans::set_doelger_blueprint(true);
+        eo_render::kit::set_enterable_houses(true); // (turns the open bay windows on)
+        let paths = eo_data::DataPaths::discover().unwrap();
+        let city = Arc::new(eo_data::City::load(&paths).unwrap());
+        let elev = eo_data::ElevationGrid::load(&paths).unwrap();
+        let tenancy = eo_kit::tenancy::Tenancy::load(&paths.repo_root).unwrap();
+        let kc = eo_kit::city::KitCity::build(&city, &tenancy, &eo_kit::city::load_exclusions());
+        let o = eo_street::StreetOptions::load().unwrap();
+        let lift = o.open_ground_lift;
+        let rings: Vec<Vec<[f64; 2]>> = city.buildings.iter().map(|b| b.ring.iter().map(|p| [p[0] as f64, p[1] as f64]).collect()).collect();
+        let sw = eo_street::StreetWorld::build(o, eo_street::StreetCity::load().unwrap(), eo_street::Terrain { grid: Arc::new(elev), carpet_lift: lift }, eo_street::BuildingIndex::new(rings));
+        let pf = eo_data::roof_colours::PlanFrame::from_meta(&city.meta);
+        let (cx, cz) = pf.to_plan(-122.495712, 37.752461);
+        let [cx, cz] = eo_data::groundscale::plan([cx, cz]);
+        let vertices = |p: &eo_kit::pipeline::Planned| -> Vec<u8> {
+            [0, 2].into_iter().flat_map(|rung| format!("{:?}", eo_kit::pipeline::build_rung(p, rung).groups).into_bytes()).collect()
+        };
+        let plan = |b: usize, floor: f64| eo_kit::pipeline::plan_building(&kc.records[b], &kc.world, b as u32, floor);
+        let (mut homes, mut others) = (0, 0);
+        for b in 0..kc.records.len() {
+            if kc.excluded.contains(&b) || !kc.records[b].polygon.iter().all(|p| (p.x - cx).abs() < 120.0 && (p.z - cz).abs() < 120.0) {
+                continue;
+            }
+            eo_kit::house_plans::set_asked_plan(Some(HOME));
+            let Some(e) = eo_render::enterable::kit_entry(&kc, &sw, b as u32) else { continue };
+            let Some(before) = plan(b, e.floor) else { continue };
+            let after = eo_render::enterable::with_back_windows(&kc, b as u32, e.floor, plan(b, e.floor).unwrap());
+            if !e.interior.template.is_some_and(|id| id.starts_with(HOME)) {
+                assert!(vertices(&before) == vertices(&after), "{} changed", e.id);
+                others += 1;
+                continue;
+            }
+            homes += 1;
+            let hp = eo_kit::house_plans::all().iter().find(|p| Some(p.id.as_str()) == e.interior.template).unwrap();
+            let pose = e.interior.plan_pose.as_ref().unwrap();
+            let mut doors: Vec<&str> = e.interior.exits.iter().map(|x| x.part.as_str()).collect();
+            doors.sort_unstable();
+            assert_eq!(doors, ["back_door", "yard_door"], "{}", e.id);
+            // panes behind the house, as (level, x) of the plan
+            let panes: Vec<(usize, f64)> = after
+                .plan
+                .parts
+                .iter()
+                .filter(|p: &&Part| p.kind == "glass")
+                .filter_map(|p| {
+                    let (x, z) = p.basis.at((p.s0 + p.s1) / 2.0, (p.w0 + p.w1) / 2.0);
+                    let level = p.storey? as usize;
+                    let q = pose.to_plan(level, [x, p.y0, z]);
+                    (q[1] > hp.depth_m - 1.0).then_some((level, q[0]))
+                })
+                .collect();
+            let own: Vec<(usize, f64, f64)> =
+                hp.levels.iter().enumerate().flat_map(|(k, l)| l.windows.iter().filter(|w| w.wall == "back").map(move |w| (k, w.at[0], w.width_m))).collect();
+            assert!(!own.is_empty());
+            let in_window = |p: &(usize, f64), w: &(usize, f64, f64)| p.0 == w.0 && (p.1 - w.1).abs() < w.2 / 2.0;
+            for w in &own {
+                assert!(panes.iter().any(|p| in_window(p, w)), "{}: no pane at {w:?}, panes {panes:?}", e.id);
+            }
+            for p in &panes {
+                assert!(own.iter().any(|w| in_window(p, w)), "{}: a pane at {p:?} that the plan has not", e.id);
+            }
+            // the street side stays as it was
+            let front = |p: &eo_kit::pipeline::Planned| {
+                let edge = p.front.index;
+                format!("{:?}", p.plan.parts.iter().filter(|q| q.edge == Some(edge) && q.is_box()).map(|q| (&q.kind, q.s0, q.s1, q.y0, q.y1, q.w0, q.w1)).collect::<Vec<_>>())
+            };
+            assert_eq!(front(&before), front(&after), "{}", e.id);
+        }
+        eprintln!("back walls: {homes} homes, {others} other houses");
+        assert!(homes >= 3 && others >= 30, "{homes} homes, {others} others");
+    }
+
     /// (`--house-plans`) Every room of the walk-in houses on 37th Avenue that took a floor-plan
     /// template is walked to: a body starts just inside the front door and tours the
     /// template's doorways and flights, there and back, depth first, in the game's own

@@ -1500,6 +1500,8 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
         };
         // (a garage's decks may stand over the street-front floor: `plan_kit_building`)
         let base_y = if planned.plan.base_y.is_nan() { base_y } else { planned.plan.base_y };
+        // (`--enterable-houses`) a house that takes a `fixed` plan has that plan's back windows
+        let planned = if enterable_houses() && set.streets.is_some() { crate::enterable_plans::with_back_windows(kc, b, base_y, planned) } else { planned };
         st.buildings += 1;
         // (`--front-yards`) the front yard's driveways, paths, beds and lawn (none without it)
         let yard = set.streets.as_ref().and_then(|sw| crate::front_yard::plan(&planned, sw, b));
@@ -2154,7 +2156,8 @@ pub fn inputs_key_with(repo_root: &Path, palette: &[String], streets: bool, stre
         if crate::enterable::house_plans() {
             // the rooms from the templates: the fitter (bump with any change to enterable_plans.rs
             // that moves drawn geometry) and the data it reads
-            h.update(b"house-plans-v3"); // v2: walls stop under the slab above; v3: no open leaf parts a hall
+            // v2: walls stop under the slab above; v3: no open leaf parts a hall; v4: a fixed plan's own back windows
+            h.update(b"house-plans-v4");
             if crate::enterable_plans::exit_plans() {
                 h.update(b"house-exits-v1");
             }
