@@ -183,6 +183,7 @@ fn front_yards_are_paved_dressed_on_the_paving_and_off_restores_them() {
     eo_render::front_fit::set(true);
     assert_ne!(k_plain, eo_render::kit::tile_cache_key("deadbeef"), "fitted fronts have their own tiles");
     let (mut rises, mut with_steps, mut step_n, mut drives) = (vec![], 0usize, 0usize, 0usize);
+    let mut off_paving = vec![];
     for &b in &picks {
         let Some((floor, d, steps, id)) = plain_quads(b) else { continue };
         with_steps += usize::from(!steps.is_empty());
@@ -199,7 +200,7 @@ fn front_yards_are_paved_dressed_on_the_paving_and_off_restores_them() {
         if d.apron_rise_m > 0.0 {
             rises.push(d.apron_rise_m);
         }
-        for c in d.quads.iter().flat_map(|q| &q.corners) {
+        for (q, c) in d.quads.iter().flat_map(|q| q.corners.iter().map(move |c| (q, c))) {
             let (x, z) = (c[0], c[2]);
             assert!(sw.buildings.at(x, z).is_none_or(|k| k as usize == b), "{id}: a fitted piece in another building");
             assert!(!(0..4).all(|k| {
@@ -210,10 +211,15 @@ fn front_yards_are_paved_dressed_on_the_paving_and_off_restores_them() {
                 && let Some(top) = sw.paved_at(x, z)
             {
                 let tallest = TALLEST_M.max(d.apron_rise_m) + ON_PAVING_TOL_M;
-                assert!(c[1] >= top - ON_PAVING_TOL_M && c[1] <= top + tallest, "{id}: a fitted piece {:.3} over the paving", c[1] - top);
+                if c[1] < top - ON_PAVING_TOL_M || c[1] > top + tallest {
+                    // the paving 3 cm off this corner on its four sides
+                    let near: Vec<_> = (0..4).map(|k| k as f64 * std::f64::consts::FRAC_PI_2).map(|a| sw.paved_at(x + 0.03 * a.cos(), z + 0.03 * a.sin()).map(|y| (1e3 * (c[1] - y)).round())).collect();
+                    off_paving.push(format!("{id} {:?}: {:.3} over the paving, beside it (mm) {near:?}, rise {:.3}, floor {:.3} over it, corners {:.2?}", q.finish, c[1] - top, d.apron_rise_m, floor - top, q.corners));
+                }
             }
         }
     }
+    assert!(off_paving.is_empty(), "{} corners off the paving:\n{}", off_paving.len(), off_paving.join("\n"));
     rises.sort_by(f64::total_cmp);
     eprintln!("fit-front-to-slope: {drives} driveways, {} of them fitted, rise at the door median {:.3} m, most {:.3} m; {with_steps} stairs with {step_n} steps more", rises.len(), rises.get(rises.len() / 2).copied().unwrap_or(0.0), rises.last().copied().unwrap_or(0.0));
     assert!(rises.len() * 10 >= drives * 7, "{} of {drives} driveways fitted", rises.len());

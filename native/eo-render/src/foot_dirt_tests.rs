@@ -114,7 +114,8 @@ fn the_city_builds_with_one_foot_dirt_and_runs_from_sills() {
 
 /// With both switches the walls that carry no pavement line (Blender buildings and their skirts,
 /// landmarks, kerbs, the street's own walls) lose their contact shades and keep a third of the silt;
-/// either switch alone leaves all of that as it was.
+/// either switch alone leaves all of that as it was. The far city (the eighth text) keeps its own, as
+/// it does for the line itself.
 #[test]
 fn the_other_feet_follow_the_drawn_ground_only_with_both_switches() {
     const SHADES: [&str; 5] = [
@@ -129,11 +130,11 @@ fn the_other_feet_follow_the_drawn_ground_only_with_both_switches() {
         let built = texts(foot, ground);
         let both = foot && ground;
         for (name, src) in &built {
-            assert!(both || !src.contains("FOOT_GROUND_K"), "foot {foot}, ground {ground}, {name}");
+            assert!(both && *name != built[7].0 || !src.contains("FOOT_GROUND_K"), "foot {foot}, ground {ground}, {name}");
             module(&format!("foot {foot}, ground {ground}, {name}"), src);
         }
         for shade in SHADES {
-            let has: usize = built.iter().map(|(_, src)| src.matches(shade).count()).sum();
+            let has: usize = built[..7].iter().map(|(_, src)| src.matches(shade).count()).sum();
             assert_eq!(has == 0, both, "foot {foot}, ground {ground}: {shade} stands {has} times");
         }
         if both {
