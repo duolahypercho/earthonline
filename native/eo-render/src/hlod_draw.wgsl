@@ -1666,6 +1666,19 @@ fn hl_shade(in: HlOut) -> vec4<f32> {
             }
         }
     }
+    if (JN_ON && glass > 0.0 && !roofish) {
+        // (`--window-joinery`) the windows' frames, which the bake leaves in the glass, at their mean
+        let tower = (in.flags & HL_TOWER) != 0u;
+        let framed = glass * jn_far_share(tower);
+        let paint = jn_far_paint(tower);
+        if (district) {
+            aaa_wall_raw = (aaa_wall_raw * (1.0 - glass) + paint * framed) / max(1.0 - glass + framed, 1e-3);
+        } else {
+            aaa_wall_raw = aaa_wall_raw + (paint - aaa_room) * framed;
+        }
+        albedo = albedo + (paint - aaa_room) * framed;
+        glass = glass - framed;
+    }
     var ff_rough = -1.0;
     var ff_n = vec3<f32>(0.0);
     var fr_ao = 1.0; // (`--far-relief`) the stone front's sky under its projections
