@@ -5,7 +5,9 @@
 //! their kind and their height over the ground. None of it asks on which side of a wall a surface
 //! is, so a room got a granite base, rain streaks and a dark joint 0.36 m over its floor. A
 //! surface that faces the inside of an interior volume (interior_volumes.rs) sealed from the sky
-//! takes none of them: no rain falls there. The rule knows no building and no place. The volume
+//! takes none of them: no rain falls there. A finish that flattens its scan's relief there fills
+//! the scan's pits as much (cc0.wgsl `room_relief`): a room's smooth paint is drawn from the
+//! outdoor stucco's scan and kept its black pits. The rule knows no building and no place. The volume
 //! is looked up once a fragment (draw.wgsl `ivf_look`), and the bounds test in front of it ends
 //! the look-up out in the street.
 use std::sync::OnceLock;
@@ -80,6 +82,8 @@ mod tests {
             let uses = general.matches("ivf_indoors").count();
             assert!(if rooms { uses >= 7 } else { uses == 0 }, "rooms {rooms}: {uses} uses");
             assert_eq!(general.contains("bldg_ext = bldg_ext && !ivf_indoors"), rooms, "rooms {rooms}");
+            // a room's paint fills the scan's pits, over the key light too
+            assert_eq!(general.contains("micro_ao = mix(1.0, micro_ao, room_relief)"), rooms, "rooms {rooms}");
             assert_eq!(general.contains("stone_trim = stone_trim && !("), masonry, "masonry {masonry}");
             for (name, src) in &built {
                 let module = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{name}, rooms {rooms}, masonry {masonry}: {}", e.emit_to_string(src)));
