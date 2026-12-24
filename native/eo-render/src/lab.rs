@@ -110,9 +110,27 @@ pub(crate) fn leaves_out(part: u32) -> bool {
     toggle_u32("pass_skip", 0) & part != 0
 }
 
+#[cfg(test)]
+thread_local! { static TEST_LAB: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
+/// (tests) The resident lab for this thread alone, inside `body`.
+#[cfg(test)]
+pub(crate) fn with_lab<R>(body: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) { TEST_LAB.set(self.0); }
+    }
+    let _restore = Restore(TEST_LAB.replace(true));
+    body()
+}
+
 /// Whether this process is the resident lab (`EO_LAB_DIR`): the renderer then keeps what it
 /// needs to build its city pipelines again.
 pub fn enabled() -> bool {
+    #[cfg(test)]
+    if TEST_LAB.get() {
+        return true;
+    }
     KEEP_BUILDERS.load(std::sync::atomic::Ordering::Relaxed) || std::env::var_os("EO_LAB_DIR").is_some()
 }
 

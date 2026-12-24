@@ -76,7 +76,26 @@ thread_local! {
 }
 
 pub(crate) fn process_args() -> &'static [String] {
+    #[cfg(test)]
+    if let Some(args) = TEST_ARGS.get() {
+        return args;
+    }
     PROCESS_ARGS.get_or_init(|| std::env::args().collect())
+}
+
+#[cfg(test)]
+thread_local! { static TEST_ARGS: std::cell::Cell<Option<&'static [String]>> = const { std::cell::Cell::new(None) }; }
+
+/// (tests) `body` with `args` as this thread's command line, for what reads `process_args`.
+#[cfg(test)]
+pub(crate) fn with_process_args<R>(args: &[&str], body: impl FnOnce() -> R) -> R {
+    struct Restore(Option<&'static [String]>);
+    impl Drop for Restore {
+        fn drop(&mut self) { TEST_ARGS.set(self.0); }
+    }
+    let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+    let _restore = Restore(TEST_ARGS.replace(Some(args.leak())));
+    body()
 }
 
 /// Process-wide override for `--rt-screen-trace` / `--no-rt-screen-trace`.

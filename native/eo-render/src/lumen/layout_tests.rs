@@ -106,21 +106,51 @@ fn lumen_layouts_hold_with_the_probe_filter_as_r38_is_launched() {
 /// aimed ray kernel and the resolve are made and their groups encoded.
 #[test]
 fn lumen_layouts_hold_with_the_probe_rays_aimed() {
-    lumen::aim::with(true, || as_r38_is_launched(true));
+    as_r38_is_launched(true);
 }
+
+/// What launch-r32.sh and launch-r32.more name that the ray passes read. Keep it with them.
+const LAUNCHED: &[&str] = &[
+    "eo-app", "--play", "--play-look", "--quality", "high",
+    "--local-ray-structures", "--refit-ray-bodies", "--refit-moved-ray-vertices", "--lumen-probe-cull", "--lumen-fallback-list", "--ray-waves",
+    "--lumen-hit-cache", "--rays-in-turn", "--steady-rooms", "--sealed-rooms", "--light-field-link-history", "--refit-ray-scene",
+    "--indoor-lamp-table", "--lumen-probe-share", "--lumen-list-once", "--radiance-motion-moving-only", "--real-windows", "--glass-detail",
+    "--lamp-kinds", "--quiet-probe-faces", "--car-rt-maps-in-view", "--light-field", "--light-field-receivers", "--light-field-posed-receivers",
+    "--light-field-pose-coverage", "--hero-light-field-receivers", "--lf-phase-correct", "--rt-people-receivers",
+    "--lumen", "--rt-gi", "--rt-reflect", "--lumen-radiance-cache", "--lumen-radiosity", "--lumen-reflections", "--lumen-reflection-hemisphere",
+    "--rt-shadows", "--rt-leaf-shadows", "--rt-wind-leaf-shadows", "--rt-local-lights", "--rt-interior-emitters", "--source-lighting",
+    "--restir-final-visibility", "--restir-ordered-proposals", "--restir-split-direct", "--water-gi", "--rt-map-hold", "--rt-scene-match",
+    "--probe-direction-jitter", "--probe-share-rest", "--reflect-read-only", "--hero-station-lamps", "--hero-bounce-light",
+    "--light-by-cause", "--bounce-by-ray", "--probe-spatial-filter", "--probe-direction-r2", "--car-rt-maps-sealed", "--one-light-cache",
+    "--open-windows", "--window-glass", "--tower-glass", "--reflected-city", "--facade-sun", "--room-people", "--window-habits",
+    "--listed-lamps-once", "--wheel-blur", "--local-light-updates", "--smooth-doors", "--sea-near-fine",
+];
 
 fn as_r38_is_launched(aimed: bool) {
     let vp = crate::camera::Camera::new(EYE, 0., 0., 1.6).view_proj_rel();
+    let features = look::ShaderFeatures {
+        rt_reflect: true, rt_shadows: true, rt_leaf_shadows: true, restir_di: true, window_glass: true, glass_rt: true,
+        physical_materials: true, structures: true, tunnels: true, landmark_access: true, garage_lights: true, ..play_features()
+    };
     let launched = |body: &mut dyn FnMut()| {
-        look::with_shader_features(play_features(), || launch(|| with_list_once(|| with_probe_share(|| {
-            crate::rt_waves::with_test_waves(|| crate::one_light_cache::with_launched(|| crate::light_by_cause::with_launched(|| crate::probe_rest::with_built(true, || {
-                lumen::jitter::with(true, || lumen::probe_filter::with(true, || with_test_mode(TestMode::Cells, || {
-                    rt_gi::with_lumen_surface_cache(true, || rt_gi::with_lumen_radiosity(true, || {
-                        crate::radiance_cache::with_lumen_radiance_cache(true, &mut *body)
-                    }))
+        // the command line, the resident lab (it keeps the builders for its toggles) and the
+        // shaders' features; then the switches each module reads from the process's own line
+        let hooked = || {
+            crate::rt_waves::with_test_waves(|| crate::rt_scene::lamp_table::with(true, || crate::one_light_cache::with_launched(|| {
+                crate::light_by_cause::with_launched(|| crate::bounce_by_ray::with_launched(|| crate::reflect_read_only::with_asked(true, || {
+                    crate::probe_rest::with_built(true, || lumen::jitter::with(true, || lumen::probe_filter::with(true, || {
+                        lumen::aim::with(aimed, || with_test_mode(TestMode::Cells, || rt_gi::with_lumen_surface_cache(true, || {
+                            rt_gi::with_lumen_radiosity(true, || crate::radiance_cache::with_lumen_radiance_cache(true, || {
+                                crate::light_field::with_link_history(true, &mut *body)
+                            }))
+                        })))
+                    })))
                 })))
-            }))))
-        }))))
+            })))
+        };
+        rt_gi::with_process_args(LAUNCHED, || crate::lab::with_lab(|| look::with_shader_features(features, || {
+            launch(|| with_list_once(|| with_probe_share(hooked)))
+        })))
     };
     let mut card = Some(no_card());
     launched(&mut || {
@@ -134,6 +164,12 @@ fn as_r38_is_launched(aimed: bool) {
         if let Some(error) = pollster::block_on(scope.pop()) {
             panic!("pipelines: {error}");
         }
+        let _reflect = checked(&play.ctx.device, "the reflections", || {
+            crate::rt_reflect::RtReflect::new_with_cache(&play.ctx.device, &play.ctx.queue, &play.scene, Some(&play.cache), gi.hit_cells())
+        });
+        let _feed = checked(&play.ctx.device, "the light field's feed", || {
+            crate::light_field::LightField::new(&play.ctx.device, &play.ctx.queue, &play.scene, play.cache.sample_bind_group_layout())
+        });
         // The frames make and encode every bind group, the filter's among them.
         // This device without a card then refuses the submit for the harness's
         // own traced set (as the test above does on this branch's base); any
