@@ -322,6 +322,15 @@ impl CineUniform {
         }
     }
 
+    /// (`--window-view`) How far the eye is in a room by day: the display then holds the street behind
+    /// its windows (window_view.rs). `--hyper-tonemap`'s camera reads it in `cam7.y` over 1.
+    pub fn apply_window_view(&mut self, share: f32, sun_alt_deg: f64, hyper: bool) {
+        let w = share.clamp(0.0, 1.0) * day_share(sun_alt_deg) as f32;
+        if hyper && w > 0.0 {
+            self.cam7[1] = 1.0 + w;
+        }
+    }
+
     /// (`--garage-enclosure`) Adapt the camera meter for an eye standing inside a covered parking
     /// garage storey (`indoor` in `0.0..=1.0`, `0.0` outside every garage or when enclosure is off):
     /// opens daytime lift headroom from 2.5 EV up to `CAM_GARAGE_INDOOR_LIFT_EV`, releases the
@@ -2391,6 +2400,9 @@ fn later_wgsl() -> String {
     o += &crate::adapt_glare::wgsl(bits & CAM_BIT_ADAPT_GLARE != 0);
     // (`--hyper-tonemap`) unified sensitometric AgX + neutral-safe Oklab constants (empty when off)
     o += &crate::hyper_tonemap::wgsl(crate::look::shader_features().hyper_tonemap);
+    if crate::look::shader_features().hyper_tonemap {
+        o += &crate::window_view::wgsl();
+    }
     o
 }
 
@@ -3465,6 +3477,9 @@ impl CineGpu {
         }
         if let (true, Some(share)) = (camera, meter) {
             u.apply_indoor_meter(share, sun_alt_deg);
+            if crate::window_view::on() {
+                u.apply_window_view(share, sun_alt_deg, crate::look::shader_features().hyper_tonemap && !crate::one_camera::enabled());
+            }
         }
         if camera && eo_look::light_truth::light_truth().true_dark {
             true_dark_camera(&mut u);
