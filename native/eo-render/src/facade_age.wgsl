@@ -264,7 +264,7 @@ const FOOT_TRIM_FINISH: u32 = 5u; // cast-stone-trim, as the material flags coun
 const FOOT_LOSS: vec2<f32> = vec2<f32>(0.20, 0.50);        // the light lost at the pavement, from the least worn dirty wall to the most
 const FOOT_WEAR: vec2<f32> = vec2<f32>(0.525, 0.76);       // their wear (fa_drivers); a quarter of the walls lies under the first and is clean
 const FOOT_HALF_M: vec2<f32> = vec2<f32>(0.04, 0.17);      // the height at which half of it is left, from building to building
-const FOOT_DUST: f32 = 0.20; // the film's reflectance: it darkens a pale paint and lightens a very dark one, as the photographs show
+const FOOT_DUST: f32 = 0.10; // the film's reflectance: it darkens a pale paint and lightens a dark one (1.45 times on the photographed dark red)
 var<private> foot_own: bool = false; // (draw.wgsl) this wall's foot is drawn here
 var<private> foot_at: vec2<f32>;     // (draw.wgsl) metres over the pavement drawn before the building, and how far that counts here (0 to 1)
 
@@ -313,7 +313,7 @@ fn foot_dirt(color: ptr<function, vec3<f32>>, rough: ptr<function, f32>, along: 
     let light = max(dot(*color, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-3);
     // street dust, half of its hue the paint's own (the photographed feet keep the wall's hue)
     let dust = FOOT_DUST * mix(vec3<f32>(1.0), *color / light, 0.5);
-    let cover = clamp(loss / 0.6, 0.0, 0.92); // (0.6: what a full film of it takes from a paint of 0.5)
+    let cover = clamp(loss / 0.8, 0.0, 0.92); // (0.8: what a full film of it takes from a paint of 0.5)
     *color = mix(*color, dust, cover);
     *rough = *rough + cover * 0.1;
 }

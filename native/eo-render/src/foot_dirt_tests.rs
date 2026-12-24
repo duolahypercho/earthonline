@@ -66,6 +66,15 @@ fn one_foot_dirt_follows_the_last_switch() {
 fn the_city_builds_with_one_foot_dirt_and_runs_from_sills() {
     // the runs at the rhythm of the storeys, one text of each of the four places
     const STOREY_RUNS: [&str; 4] = ["if (drip_r > 0.18 && drip_band > 0.02) {", "sill_drop * wall_mask", "let sp_u = 3.25;", "exp(-below_s / 0.88)"];
+    // the condition of each effect that has to give way: the decals' plinth, the rising grime, the salt,
+    // the facade's splash zone, the street's seam
+    const GIVE_WAY: [&str; 5] = [
+        "dc_ly < 1.65",
+        "cls != FA_AGE_ROOF && cc0_wall_hit && upright > 0.5 && !fa_gl_indoor",
+        "(cls == FA_AGE_RENDER || cls == FA_AGE_MASONRY) && d.coastal > 0.5",
+        "ly < 3.0 && ly > -0.10",
+        "!fc_on && !sgn_on && abs(n.y) < 0.45 && frame.copy_step.z < 0.5",
+    ];
     for (f, foot, runs) in [(play(), false, false), (play(), true, false), (play(), false, true), (play(), true, true), (plain(), true, true)] {
         let built = city(f, foot, runs);
         let general = &built[0].1;
@@ -80,8 +89,15 @@ fn the_city_builds_with_one_foot_dirt_and_runs_from_sills() {
         assert!(!built[7].1.contains("foot_dirt("), "{case}: the far city keeps its own");
         if foot {
             assert_eq!((has("fn foot_dirt("), has("foot_dirt(&color"), has("foot_own = kit_object")), (1, 1, 1), "{case}");
-            // the four it stands in for give way, and a room's walls take none
-            assert!(has("!foot_own") + has("select(1.0, 0.0, foot_own)") >= if f.facade_patina { 7 } else { 5 }, "{case}");
+            // what it stands in for gives way, each wherever today's text has it, and a room's walls take none
+            let today = city(f, false, runs).swap_remove(0).1;
+            for effect in GIVE_WAY {
+                let (was, gives) = (today.matches(&format!("{effect}) {{")).count(), has(&format!("{effect} && !foot_own) {{")));
+                assert_eq!((gives, has(&format!("{effect}) {{"))), (was, 0), "{case}: {effect}");
+                assert!(was == 1 || !f.facade_patina, "{case}: {effect} stands {was} times in today's text");
+            }
+            assert_eq!(has("wall_mask * foot_here;"), 2, "{case}: the age model's splash and moss");
+            assert_eq!(has("w.flags = w.flags & ~24u;"), 1, "{case}: the weathering graph's soot and soil");
             assert_eq!(has("foot_at.y = select(foot_at.y, 0.0, ivf_indoors);"), 1, "{case}");
         }
         for text in STOREY_RUNS {
@@ -188,7 +204,7 @@ fn the_foot_of_dirt_is_the_photographed_one() {
     assert!((0.04..0.045).contains(&lo) && (0.165..=0.17).contains(&hi), "{lo} to {hi}");
     let dark = mean([0.09, 0.03, 0.025], 0.015);
     println!("on dark red: {dark:.2}");
-    assert!((1.15..=2.6).contains(&dark), "{dark}");
+    assert!((1.25..=1.75).contains(&dark), "{dark}");
 }
 
 /// The camera's cull selects a kit building's near rung with its own indices, whatever its
