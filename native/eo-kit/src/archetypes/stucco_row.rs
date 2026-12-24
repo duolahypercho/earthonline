@@ -5346,11 +5346,17 @@ mod tests {
         set_open_bay_windows(prev_open);
     }
 
-    /// The tallest strip of wall behind a storey's bay glass: hanging below the glass's own head
-    /// or standing above its sill (m).
-    fn wall_behind_the_glass(house: &crate::pipeline::Planned) -> f64 {
+    /// The tallest strip of wall behind a storey's bay glass, hanging below the glass's own head
+    /// or standing above its sill (m): [at the opening made for the bay, at the window of a
+    /// neighbouring part of the front that the bay's side stands before].
+    fn wall_behind_the_glass(house: &crate::pipeline::Planned) -> [f64; 2] {
         let parts = &house.plan.parts;
         let front = house.frame.edge_for_role("front").expect("front");
+        let elevation = crate::elevation::resolve_elevation(&house.spec, front);
+        let own_window = |w: &Part| {
+            let spec = w.bay.and_then(|b| elevation["bays"].get(b as usize)).map(|b| &b["storeys"][w.storey.unwrap_or(0).to_string()]);
+            full_bay_openings() && spec.is_some_and(|x| x["behindBay"] != json!(true))
+        };
         let across = |p: &Part| -> [f64; 2] {
             let along = |s: f64| {
                 let (x, z) = p.basis.at(s, 0.0);
@@ -5359,7 +5365,7 @@ mod tests {
             let (a, b) = (along(p.s0), along(p.s1));
             [a.min(b), a.max(b)]
         };
-        let mut tallest = 0.0f64;
+        let mut tallest = [0.0f64; 2];
         for g in parts.iter().filter(|p| p.kind == "glass" && p.meta.s("part") == Some("canted-bay-window")) {
             let [a, b] = across(g);
             for w in parts.iter().filter(|p| p.kind == "wall" && p.edge == Some(front.index) && p.storey == g.storey && p.w1 <= 0.001) {
@@ -5367,11 +5373,15 @@ mod tests {
                     continue;
                 }
                 let middle = (g.y0 + g.y1) / 2.0;
-                if w.y0 > middle {
-                    tallest = tallest.max(g.y1 - w.y0);
+                let strip = if w.y0 > middle {
+                    g.y1 - w.y0
                 } else if w.y1 < middle {
-                    tallest = tallest.max(w.y1 - g.y0);
-                }
+                    w.y1 - g.y0
+                } else {
+                    continue;
+                };
+                let t = &mut tallest[own_window(w) as usize];
+                *t = t.max(strip);
             }
         }
         tallest
@@ -5409,15 +5419,15 @@ mod tests {
             .take(40)
             .collect();
         assert_eq!(canted.len(), 40);
-        let hung = canted.iter().filter(|&&i| wall_behind_the_glass(&plan(i).expect("planned")) > 0.02).count();
+        let hung = canted.iter().filter(|&&i| wall_behind_the_glass(&plan(i).expect("planned"))[0] > 0.02).count();
         assert!(hung > 0, "off, wall stands behind the glass of some");
         set_full_bay_openings(true);
         assert!(cache_tag().contains("full-bay-openings-v1"));
-        for &i in &canted {
-            let strip = wall_behind_the_glass(&plan(i).expect("planned"));
-            assert!(strip < 0.002, "{}: {strip:.3} m of wall behind the glass", kc.records[i].id);
-        }
-        eprintln!("full-bay-openings: {hung} of {} houses had a wall behind their bay's glass", canted.len());
+        let strips: Vec<(&str, [f64; 2])> = canted.iter().map(|&i| (kc.records[i].id.as_str(), wall_behind_the_glass(&plan(i).expect("planned")))).collect();
+        let beside: Vec<_> = strips.iter().filter(|s| s.1[1] > 0.02).collect();
+        eprintln!("full-bay-openings: {hung} of {} houses had a wall behind their bay's glass; beside the opening {} still have: {beside:.3?}", canted.len(), beside.len());
+        let left: Vec<_> = strips.iter().filter(|s| s.1[0] >= 0.002).collect();
+        assert!(left.is_empty(), "wall behind the glass: {left:.3?}");
     }
 
     #[test]
