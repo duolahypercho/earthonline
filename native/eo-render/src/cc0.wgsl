@@ -38,6 +38,8 @@ const CC0_EXTRA_FAR: f32 = 140.0;
 // sheet's knotted-pine / plaster cells then stand down), and the street's
 // footway gradient of its across-the-walk coordinate (scoring joints).
 var<private> cc0_wall_hit: bool;
+// (`--room-finish`) the surface faces into a room (room_finish.wgsl): no facade dressing on it.
+var<private> cc0_indoors: bool = false;
 var<private> cc0_daux: vec2<f32>;
 var<private> cc0_drx: vec3<f32>;
 var<private> cc0_dry: vec3<f32>;
@@ -1419,7 +1421,7 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
     // plinth splash & real scanned leaking streaks (`CC0_D_LEAKING001` / `CC0_D_SURFACEIMPERFECTIONS008`).
     // Applies to urban buildings (kit, Blender, procedural & authored downtown towers `lm_kind == 7`),
     // cleanly excluding hero civic monuments/domes, bridges, and palm trunks.
-    let dc_urban_bldg = (kind == 0u || kind == 4u || kind == 5u || lm_kind(m.flags) == 7u) && abs(n.y) < 0.35;
+    let dc_urban_bldg = !cc0_indoors && (kind == 0u || kind == 4u || kind == 5u || lm_kind(m.flags) == 7u) && abs(n.y) < 0.35;
     if (dc_urban_bldg && dist < 110.0 && cc0_on(CC0_RUN_DECALS)) {
         let dc_u = dot(world, fr.t);
 // sf:DECALS_BY_CAUSE&KIT_WALL_DATUM+
@@ -1463,7 +1465,7 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
     var garage_wet_puddle = 0.0;
     var garage_grate_m = 0.0;
     let blender_ext = kind == 4u && ob.lod_role == 1u && (!SF_HOUSE || (ob.kind & 0xfffffe00u) == 0u);
-    let bldg_ext = kind == 5u || blender_ext;
+    let bldg_ext = (kind == 5u || blender_ext) && !cc0_indoors;
     var bldg_base_y = select(ob.min.y, kit_base_y, kind == 5u);
 // sf:CONTINUOUS_SURFACES+
     if (fa_curved) {
@@ -2849,7 +2851,7 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
     }
     let levels = vec2f(age_base_y);
 // sf:end
-    let is_urban_bldg = (kind == 0u || kind == 4u || kind == 5u || lm_kind(m.flags) == 7u);
+    let is_urban_bldg = !cc0_indoors && (kind == 0u || kind == 4u || kind == 5u || lm_kind(m.flags) == 7u);
 // sf:AGE_MODEL+
     if (is_urban_bldg) {
         age_apply(s, world, n, dpx, dpy, t.h, lx.z, levels, seed, mode == CC0_MODE_PAINTED);

@@ -233,9 +233,12 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     // 3. Daylight-anchored physical white balance (`cine.cam7.w` blends gentle AWB strictly at clear midday
     //    so golden-hour warmth and night tungsten/LED separation remain 100% intact).
     var wbg = vec3<f32>(1.0);
-    if (SF_CAM_WB && cam_state.wb_ok > 0.5 && cine.cam7.w > 0.001) {
-        let awb = clamp(vec3<f32>(cam_state.wb_r, cam_state.wb_g, cam_state.wb_b), vec3<f32>(0.85), vec3<f32>(1.18));
+    if (SF_CAM_WB && cam_state.wb_ok > 0.5 && (cine.cam7.w > 0.001 || cine.cam7.x > 1.0)) {
+        let est = vec3<f32>(cam_state.wb_r, cam_state.wb_g, cam_state.wb_b);
+        let awb = clamp(est, vec3<f32>(0.85), vec3<f32>(1.18));
         wbg = mix(vec3<f32>(1.0), awb, clamp(cine.cam7.w, 0.0, 0.35));
+        // (`--indoor-white`) in a room, the whole balance the camera took (cine_camera.wgsl holds it in its limit)
+        wbg = mix(wbg, clamp(est, vec3<f32>(0.5), vec3<f32>(2.0)), clamp(cine.cam7.x - 1.0, 0.0, 1.0));
         c = c * wbg;
     }
 

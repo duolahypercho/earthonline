@@ -6347,6 +6347,7 @@ fn city_shader_parts_ex(ambient: crate::ambient::ShaderLevels, shadow: ShadowLev
         + "\n" + crate::shader_src::live_wgsl!("sky_light_core.wgsl") + "\n" + &crate::sky_reflect::sky_light_source(single_probe && shadow == ShadowLevels::Full) // sky (the reflect track's switches' code out of the props', agents' and far-layer variants, sky_reflect.rs: none has LK_SHADOW_FAR)
         + "\n" + &LOOK_EXT_WGSL // group 1 bindings 12-25
         + &crate::interior_volumes::wgsl() // (`--interior-volumes`) multi-volume descriptors & evaluation (`// sf:INTERIOR_VOLUMES+`)
+        + &crate::room_finish::wgsl() // (`--room-finish`) whether a face looks into a room
         + "\n" + &crate::far_shadow::WGSL + &shadow_wgsl(shadow) // the far sun shadow map's lookup and the variant's shadow parts (lighting)
         + "\n" + &crate::ambient::wgsl(ambient) // the ambient volume's sampling (lighting)
         + "\n// sf:AAA_BUILDINGS|UNIFIED_REFLECT+\n" + crate::skyline_field::WGSL + "\n// sf:end\n" // citywide 2.5D skyline field (compiled out in medium / props / agents unless --unified-reflect)
@@ -9383,7 +9384,7 @@ impl LookGpu {
                 0
             };
             u.lx[20][3] = count as f32;
-            u.lx[21][3] = 1.0;
+            u.lx[21][3] = crate::room_finish::volumes_word(crate::room_finish::on());
         } else {
             u.lx[20][3] = 0.0;
             u.lx[21][3] = 0.0;
@@ -9453,6 +9454,7 @@ impl LookGpu {
                 garage_indoor,
                 station_indoor,
                 (!regional && crate::indoor_meter::on()).then(|| self.eye_in_volumes(cam.eye.to_array())),
+                if !regional && crate::indoor_white::on() { self.eye_in_volumes(cam.eye.to_array()) } else { 0.0 },
             );
         }
         let mut planes = [[0f32; 4]; 18];

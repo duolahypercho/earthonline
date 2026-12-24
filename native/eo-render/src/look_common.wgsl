@@ -131,7 +131,7 @@ struct Look {
     //   14     smooth time params
     //   15     skyline field params (`LX_SPARE`)
     //   16-23  precomputed per-frame ambient occluder/soffit/lobe constants (look.rs `populate_occluder_lx`);
-    //          lx[20].w = active InteriorVolume count (0..32), lx[21].w = interior_volumes runtime enable (1/0)
+    //          lx[20].w = active InteriorVolume count (0..32), lx[21].w = interior_volumes runtime enable (0 off, 1 on, 2 with `--room-finish`)
     //   24     liquid simulation window: origin_x, origin_z, inv_size_m, sea_level_y (`LX_LIQUID_0`)
     //   25     liquid simulation params: grid_cells, cell_m, coastal_mode, active (`LX_LIQUID_1`)
     //   26     material exposure field origin and span (metres)

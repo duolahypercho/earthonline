@@ -4013,6 +4013,7 @@ fn shade(in: VOut) -> vec4<f32> {
     cc0_dry = dpdy(in.rel); // cc0
     cc0_n_curv = length(dpdx(in.normal)) + length(dpdy(in.normal)); // cc0
     cc0_wall_hit = false; // cc0
+    cc0_indoors = false;
     cc0_reset_post(); // cc0
     let v = normalize(frame.cam_pos.xyz - in.world);
     gg3_sand_slope = select(0.0, in.aux.y * GG3_SAND_SLOPE_FULL, in.aux.y > 0.004);
@@ -4671,6 +4672,9 @@ fn shade(in: VOut) -> vec4<f32> {
     if (regional_kit_uv(objects[in.object])) {
         chart = kit_chart(in.ft, scan_dx, scan_dy, dpx, dpy, n);
     }
+// sf:INTERIOR_VOLUMES+
+    cc0_indoors = rf_on() && CITY_CLASS != CITY_STREET && rf_indoors(in.world, n); // (`--room-finish`)
+// sf:end
     let cc0_done = CITY_CLASS != CITY_GLASS && (m.flags & F_TEXTURED) != 0u && (m.flags & F_GLASS) == 0u && cc0_surface(&s, m, in.material, in.world, n, dpx, dpy, vcol, in.object, false, chart);
     if (cc0_done) {
 // sf:CONTINUOUS_SURFACES+
@@ -5050,6 +5054,7 @@ fn shade(in: VOut) -> vec4<f32> {
     // (kit, Blender, procedural & authored downtown towers `lm_kind == 7`), excluding hero monuments/palms.
     let pbr_kind = objects[in.object].kind & 255u;
     let pbr_bldg_wall = !cc0_wall_hit
+        && !cc0_indoors
         && !lm_road_or_marking
         && CITY_CLASS != CITY_STREET
         && CITY_CLASS != CITY_GLASS
@@ -7312,6 +7317,7 @@ fn shade(in: VOut) -> vec4<f32> {
     //   macro weathering, curvature edge wear, rust/verdigris/moss without overwriting the 4K CC0 micro-normal map.
     if (CITY_CLASS != CITY_STREET
         && CITY_CLASS != CITY_GLASS
+        && !cc0_indoors
         && (m.flags & (F_GLASS | F_BLEND | F_STREET)) == 0u
         && s.env != ENV_PARK_LAKE && s.env != ENV_INDOOR_WATER && s.env != ENV_WET_FILM) {
         var gp_stag_u = 0u;
@@ -7352,7 +7358,7 @@ fn shade(in: VOut) -> vec4<f32> {
     }
 // sf:end
 // sf:EDGE_ROUND|ORGANIC_WARP+
-    {
+    if (!cc0_indoors) {
         let gp_fw = max(length(dpx), length(dpy));
         let gp_dist = length(frame.cam_pos.xyz - in.world);
         let gp_ob = objects[in.object];
