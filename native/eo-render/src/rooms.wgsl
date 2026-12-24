@@ -1436,7 +1436,13 @@ fn rm_hybrid_room(
     let v_room = normalize(-vec3<f32>(along, up, into));
 
     // Room theme selection (0..8 office, 8..16 SF residential, 16..18 tower lobby, 18..24 retail)
+// sf:HYBRID_ROOMS&!ROOM_PEOPLE&!WINDOW_HABITS+
     let lobby = is_ground && (office > 0.5 || (shop > 0.5 && H >= 2.65 && rm_h(seed, 53.0) < 0.48)) && forced_room < 0;
+// sf:HYBRID_ROOMS&ROOM_PEOPLE|HYBRID_ROOMS&WINDOW_HABITS+
+    // (window_identity.wgsl) a window that has an identity is what that says
+    let lobby_own = is_ground && (office > 0.5 || (shop > 0.5 && H >= 2.65 && rm_h(seed, 53.0) < 0.48)) && forced_room < 0;
+    let lobby = select(lobby_own, wi.kind == 3u, wi.key != 0u);
+// sf:HYBRID_ROOMS+
     var room_i = forced_room;
     if (room_i < 0) {
         if (lobby) {
@@ -1517,7 +1523,7 @@ fn rm_hybrid_room(
     }
 // sf:HYBRID_ROOMS&WINDOW_HABITS+
     // (`--window-habits`, window_habits.wgsl) a home's covering, and the television on in it
-    let wh_id = bitcast<u32>(rm_step(rw_cell));
+    let wh_id = select(bitcast<u32>(rm_step(rw_cell)), wi.key, wi.key != 0u);
     let wh_size = vec3<f32>(RW, RH, depth);
     let wh_off = vec3<f32>(pad_x, -floor_y, 0.0);
     var wh_c: WhCover;
@@ -1528,7 +1534,11 @@ fn rm_hybrid_room(
         blind_drop = select(wh_c.drop, 0.0, wh_c.kind == 4u); // (a sheer lets the sun by)
         blind_venetian = wh_c.kind == 1u;
         curt_lr = wh_c.lr;
-        if (env.x > 0.0) { wh_s = wh_screen(wh_id, lit_in, wh_size); }
+        if (env.x > 0.0 && wi.key != 0u) {
+            wh_s = wh_screen(wi.lamp, wi.lit, vec3<f32>(RW, RH, WI_DEPTH[0]));
+        } else if (env.x > 0.0) {
+            wh_s = wh_screen(wh_id, lit_in, wh_size);
+        }
     }
 // sf:HYBRID_ROOMS+
     let has_sash = is_res_home && W >= 0.45 && H >= 0.55 && !rm_sash_off;
@@ -1581,18 +1591,31 @@ fn rm_hybrid_room(
 // sf:HYBRID_ROOMS&ROOM_PEOPLE+
     // (`--room-people`) whoever the eye's ray meets in the room, lit as its furniture is
     // (room_people.wgsl); nobody in a shop that is shut
-    let rp_shut = shop > 0.5 && (shop_lit == 0.0 || (rm_w5.x > 0.5 && rm_w5.z > 0.5));
-    let rp_strip_on = rp_strip.x > 0.5;
-    var rp_lit = clamp(lit_in, 0.0, 1.0);
+    let rp_at = vec3<f32>(local.x + pad_x, local.y - floor_y, 0.0);
+    let rp_dir = vec3<f32>(along, up, into);
+    let rp_size = vec3<f32>(RW, RH, depth);
+    var rp_off = vec3<f32>(0.0); // from this room's space to its people's
+    var rp_room: RpRoom;
+    if (wi.key != 0u) {
+        rp_room = rp_behind(wi, rp_dir, distance);
+        rp_off = rp_room.enter - rp_at;
+        rp_room.lo = rp_off;
+        rp_room.hi = rp_off + rp_size;
+    } else {
+        let rp_shut = shop > 0.5 && (shop_lit == 0.0 || (rm_w5.x > 0.5 && rm_w5.z > 0.5));
+        let rp_strip_on = rp_strip.x > 0.5;
+        rp_room = RpRoom(
+            rp_at, rp_dir, rp_size, vec2<f32>(pad_x, pad_x + W),
+            bitcast<u32>(rm_step(select(rw_cell, rp_strip.w, rp_strip_on))), select(select(select(0u, 2u, office > 0.5), 1u, shop > 0.5), 3u, lobby),
+            select(select(clamp(lit_in, 0.0, 1.0), 1.0, lobby || shop_lit > 0.5), 0.0, rp_shut), select(env.x, 1.0, rp_shut),
+            distance, select(vec4<f32>(0.0), vec4<f32>(rp_strip.yz, 8.0, 0.0), rp_strip_on), vec3<f32>(0.0), rp_size,
+        );
+    }
 // sf:HYBRID_ROOMS&ROOM_PEOPLE&WINDOW_HABITS+
-    if (wh_s.lm > 0.0) { rp_lit = 1.0; }
+    if (wh_s.lm > 0.0) { rp_room.lit = 1.0; }
 // sf:HYBRID_ROOMS&ROOM_PEOPLE+
-    var who = rp_meet(RpRoom(
-        vec3<f32>(local.x + pad_x, local.y - floor_y, 0.0), vec3<f32>(along, up, into), vec3<f32>(RW, RH, depth), vec2<f32>(pad_x, pad_x + W),
-        bitcast<u32>(rm_step(select(rw_cell, rp_strip.w, rp_strip_on))), select(select(select(0u, 2u, office > 0.5), 1u, shop > 0.5), 3u, lobby),
-        select(select(rp_lit, 1.0, lobby || shop_lit > 0.5), 0.0, rp_shut), select(env.x, 1.0, rp_shut),
-        distance, select(vec2<f32>(0.0), rp_strip.yz, rp_strip_on),
-    ));
+    var who = rp_meet(rp_room);
+    rp_shift(&who, -rp_off);
     if (who.a > 0.0) {
         let wp = who.p + vec3<f32>(-pad_x, floor_y, 0.0);
         who.day = rm_hyb_shade_point(wp, who.n, v_room, who.alb, 0.85, W, H, depth, blind_drop, blind_venetian, curt_lr, has_sash, tv_in);
@@ -1818,8 +1841,16 @@ fn rm_hybrid_room(
     }
 
     // Lighting state & Kelvin temperature (occupancy / office-zone / shop-light / lobby)
+// sf:HYBRID_ROOMS&!WINDOW_HABITS+
     let lamp_tint = rm_atlas_lamp_tint(seed, office, shop, lobby);
+// sf:HYBRID_ROOMS&WINDOW_HABITS+
+    var lamp_tint = rm_atlas_lamp_tint(seed, office, shop, lobby);
+    if (wi.key != 0u) { lamp_tint = mix(vec3<f32>(1.0), fg_lamp(wh_kelvin(wi.kind, wi.lamp)), 0.88); }
+// sf:HYBRID_ROOMS+
     var lit = lit_in;
+// sf:HYBRID_ROOMS&ROOM_PEOPLE|HYBRID_ROOMS&WINDOW_HABITS+
+    if (wi.key != 0u && (wi.kind == 0u || wi.kind == 2u)) { lit = wi.lit; }
+// sf:HYBRID_ROOMS+
     if (lobby) {
         lit = max(lit, select(0.88, 0.96, SF_AAA_DETAIL));
     }
@@ -1909,6 +1940,9 @@ fn rm_hybrid_room(
                 day_room = mix(day_room, mix(bcol * (0.28 + 0.08 * uy), day_room * 0.62, gap), covered);
                 day_self = day_self * (1.0 - covered * (1.0 - gap));
                 ws_rad = mix(ws_rad, mix((bcol / LK_PI) * ws_cov_e * 0.78, ws_rad * 0.72, gap), covered);
+// sf:HYBRID_ROOMS&WINDOW_HABITS+
+                rm_cov_share = covered; // (an office's blinds hang before its near room too)
+// sf:HYBRID_ROOMS+
             }
         } else if (style < 0.30) {
             let c_edge = max(1.0 - rm_ss(curt_lr.x - 0.02, curt_lr.x + 0.02, ux), rm_ss(1.0 - curt_lr.y - 0.02, 1.0 - curt_lr.y + 0.02, ux));
@@ -2054,7 +2088,12 @@ fn rm_hybrid_room(
     // ceiling light on (-1.6..+0.9 EV, its own roll), an office zone's from a dimmed run to a bright
     // one (-0.7..+0.6 EV, the zone's roll), so a street's windows spread over 2-3 stops (INFERRED
     // from night photographs of lit facades); the roll-off above keeps only a bright room's highlights.
+// sf:HYBRID_ROOMS&WINDOW_GLASS&!WINDOW_HABITS+
     let wg_ev = select(mix(-1.6, 0.9, rm_h(seed, 81.0)), mix(-0.7, 0.6, rm_h(seed, 81.0)), office > 0.5 || lobby);
+// sf:HYBRID_ROOMS&WINDOW_GLASS&WINDOW_HABITS+
+    let wg_roll = select(rm_h(seed, 81.0), bh_r(wi.lamp, 121u), wi.key != 0u);
+    let wg_ev = select(mix(-0.7, 0.6, wg_roll), mix(-1.6, 0.9, wg_roll), is_res_home); // (as the near rooms')
+// sf:HYBRID_ROOMS&WINDOW_GLASS+
     if (!use_shop_light) {
         radiance = radiance * exp2(wg_ev) * 1.35;
     }
@@ -2129,7 +2168,8 @@ fn rm_hybrid_room(
         let day_lit_prob = select(select(0.76, 0.88, shop > 0.5), 0.98, lobby);
 // sf:HYBRID_ROOMS&WINDOW_HABITS+
         let wh_h = wh_now(); // (`--window-habits`) offices' and shops' lamps by the hour
-        let day_lit_prob = select(select(wh_h.x, wh_h.y, shop > 0.5), 0.98, lobby);
+        let wh_prob = select(select(wh_h.x, wh_h.y, shop > 0.5), 0.98, lobby);
+        let day_lit_prob = select(wh_prob, select(-1.0, 2.0, wh_by_day(wi.kind, wi.lamp) && !wi.empty), wi.key != 0u);
 // sf:HYBRID_ROOMS+
         let day_on = select(0.0, 1.0, rm_h(seed, 57.0) < day_lit_prob) * select(1.0, 0.0, rm_w5.x > 0.5 && rm_w5.z > 0.5);
 // sf:HYBRID_ROOMS&!WINDOW_GLASS+
@@ -2151,7 +2191,11 @@ fn rm_hybrid_room(
     rw_tv_used = ws_tv_out * tv_in;
     rm_ws_day_rad = ws_rad * (frame_ao * top_head_ao * (1.0 - 0.85 * sash) * transmit * ws_tv_out * (1.0 - far));
     rm_ws_f0 = select(0.082, 0.14, office > 0.5 && !lobby);
+// sf:HYBRID_ROOMS&!WINDOW_HABITS+
     rm_ws_home = is_res_home;
+// sf:HYBRID_ROOMS&WINDOW_HABITS+
+    rm_ws_home = is_res_home || (office > 0.5 && rm_cov_share > 0.0);
+// sf:HYBRID_ROOMS+
     return o;
 }
 
@@ -3701,6 +3745,11 @@ fn rm_kit_pane(pane: vec4<f32>, pos: vec3<f32>, ng: vec3<f32>, cam: vec3<f32>, k
     // (`--office-floors`) the open-plan storey behind the whole facade, with its own
     // mullions and spandrels (so `--facade-glass`'s frame below is not laid over it again)
     let office_floor = SF_OFFICE_FLOORS && (skyu.flags.x & SKY_OFFICE_FLOORS) != 0u && office * (1.0 - shop) > 0.5 && !trade;
+// sf:HYBRID_ROOMS&ROOM_PEOPLE|HYBRID_ROOMS&WINDOW_HABITS+
+    // (`--room-people`, `--window-habits`) what this window is at every distance; the near room asks the same
+    let wi_light = select(0.0, sign(rm_shop_override.w), abs(rm_shop_override.w) < 1.5);
+    wi = wi_painted(pane, pos, ng, kind, group, fa_ages[group].z, front, vec4<f32>(rm_shop_override.rgb, wi_light));
+// sf:end
     if (office_floor) {
         let anchored = vec2<f32>(select(0.0, 1.0, RM_FRAMES && qw >= 127.0 && !tw.found), select(0.0, 1.0, RM_FRAMES && abs(nwq) >= 127.0 && !tw.found));
         r = rm_office_floor(pos, tangent, dir, local, size, anchored, plane_hash, distance, env, work);

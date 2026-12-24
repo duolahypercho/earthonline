@@ -4,7 +4,8 @@
 // (hybrid_rooms_draw.wgsl), which light what `rp_meet` finds as they light their furniture.
 //
 // Room space, metres: x along the room from the wall where the pane's x starts, y over the floor,
-// z into the room from the glass. The eye is outside, at z < 0.
+// z into the room from the glass. The eye is outside, at z < 0. A window's people stand in a room of
+// its own (`rp_behind`), the same wherever it is seen from; what is drawn round them only hides them.
 
 const RP_FAR_M: vec2<f32> = vec2<f32>(110.0, 160.0); // fades out: a figure is then under 12 px tall at 1080p
 const RP_VIEW: f32 = 0.52359878;                     // 30 degrees between two views
@@ -19,7 +20,11 @@ struct RpRoom {
     lit: f32,          // its lamps are on
     dusk: f32,         // 0 by day, 1 after dark
     reach: f32,        // metres from the eye to the glass along the ray
-    cell: vec2<f32>,   // on an open office floor: this 3 m cell's number and width (width 0: a room)
+    // a stretch of an open office floor or of a wide window: its number and width (0: one room), how
+    // many of them a walker crosses, and 1 where the last of those is the end of the room
+    cell: vec4<f32>,
+    lo: vec3<f32>,     // the walls, floor and ceiling as drawn
+    hi: vec3<f32>,
 };
 
 struct RpSeen {
@@ -59,22 +64,52 @@ fn rp_layer() -> i32 {
     return i32(textureNumLayers(rm_atlas)) - RP_LAYERS;
 }
 
+// the floor under a window's foot and the ceiling over its head, by kind (rooms.wgsl `rm_hybrid_room`)
+const RP_SILL = array<f32, 4>(0.75, 0.25, 0.75, 0.12);
+const RP_HEAD = array<f32, 4>(0.32, 0.65, 0.32, 0.95);
+
+// The room behind the window `w`, seen along `dir` from `reach` metres away: as the painted rooms are
+// built round their pane (rooms.wgsl `rm_hybrid_room`: the same sills and side walls), of one depth.
+fn rp_behind(w: WiWin, dir: vec3<f32>, reach: f32) -> RpRoom {
+    let sill = RP_SILL[w.kind];
+    var pad = clamp(w.size.x * 0.45, 0.45, 1.6);
+    if (w.kind == 1u) { pad = 0.55; }
+    if (w.kind == 3u) { pad = clamp(w.size.x * 0.55, 0.7, 2.0); }
+    var r: RpRoom;
+    r.enter = vec3<f32>(w.at.x + pad, w.at.y + sill, 0.0);
+    r.dir = dir;
+    r.size = vec3<f32>(max(w.size.x + 2.0 * pad, 2.2), max(w.size.y + sill + RP_HEAD[w.kind], 2.2), WI_DEPTH[w.kind]);
+    r.pane = vec2<f32>(pad, pad + w.size.x);
+    r.key = w.key;
+    r.kind = w.kind;
+    // nobody in a shop to let, or shut
+    r.lit = select(w.lit, 0.0, w.empty);
+    r.dusk = select(clamp(look.rooms_env.x, 0.0, 1.0), 1.0, w.empty);
+    r.reach = reach;
+    r.cell = select(vec4<f32>(0.0), vec4<f32>(w.cell.x, w.size.x, w.cell.y, 1.0), w.cell.y > 1.5);
+    r.lo = vec3<f32>(0.0);
+    r.hi = r.size;
+    return r;
+}
+
 // people to expect in the room at this hour
 fn rp_expect(r: RpRoom) -> f32 {
     let q = bh_hour();
     let h = mix(RP_HOURS[u32(q.x)], RP_HOURS[u32(q.y)], q.z);
-    var day = h.x;
-    var dark = RP_LIT_HOME;
+    // (a home's or a lobby's people are shared between the stretches of a wide window)
+    let whole = select(1.0, 1.0 / max(r.cell.z, 1.0), r.cell.w > 0.5);
+    var day = h.x * whole;
+    var dark = RP_LIT_HOME * whole;
     if (r.kind == 1u) {
-        day = h.z;
-        dark = h.z;
+        day = h.z * clamp((r.pane.y - r.pane.x) / 4.0, 0.4, 1.5);
+        dark = day;
     } else if (r.kind == 2u) {
         let wide = clamp((r.pane.y - r.pane.x) / 3.0, 0.4, 1.5);
         day = h.y * wide;
         dark = h.w * wide;
     } else if (r.kind == 3u) {
-        day = RP_LOBBY.x;
-        dark = RP_LOBBY.y;
+        day = RP_LOBBY.x * whole;
+        dark = RP_LOBBY.y * whole;
     }
     return mix(day, dark * r.lit, r.dusk);
 }
@@ -109,23 +144,23 @@ fn rp_body(r: RpRoom, room_key: u32, slot: u32, expect: f32, shift: f32) -> RpBo
     var z = select(z_mid, z_front, slot == 0u);
     var turn_to = side * (1.571 + lean);
     if (passing) {
-        // across the room, or along 8 cells of an open floor
+        // across the room, or along its cells
         let man = bh_r(who, 4u) < 0.5;
         let walk = RP_WALKS[select(0u, 1u, man)];
-        let track = select(r.size.x + 0.7, 8.0 * r.cell.y, floor_open);
+        let run = max(r.cell.z, 1.0);
+        let track = select(r.size.x + 0.7, run * r.cell.y, floor_open);
         let gone = s * walk.y;
         if (gone > track) {
             b.a = 0.0;
             return b;
         }
-        let x0 = select(-0.35, r.pane.x + (floor(r.cell.x / 8.0) * 8.0 - r.cell.x) * r.cell.y, floor_open);
+        let x0 = select(-0.35, r.pane.x + (floor(r.cell.x / run) * run - r.cell.x) * r.cell.y, floor_open);
         b.at = vec2<f32>(x0 + select(track - gone, gone, side > 0.0), mix(z_front, z_mid, 0.5 + 0.5 * lean) + 0.3);
         b.face = vec2<f32>(side, 0.0);
         b.fig = RP_WALK.x + select(0u, 1u, man);
         b.cycle = gone / walk.x;
-        if (floor_open) { // (no wall to come from: in and out of sight over a step)
-            b.a = b.a * clamp(min(gone, track - gone) * 1.5, 0.0, 1.0);
-        }
+        // in and out of sight over a step, where there is no wall to come from
+        b.a = b.a * clamp(min(gone, track - gone) * select(3.0, 1.5, floor_open), 0.0, 1.0);
         return b;
     }
     var fig = rp_one(RP_STAND, roll);
@@ -190,6 +225,8 @@ fn rp_body(r: RpRoom, room_key: u32, slot: u32, expect: f32, shift: f32) -> RpBo
         b.face = vec2<f32>(select(out, -out, still_to_go > 0.0), 0.0);
         b.fig = RP_WALK.x + man;
         b.cycle = select(gone, way - still_to_go, still_to_go > 0.0) / walk.x;
+        // (a near room may go on past the painted one's wall)
+        b.a = b.a * clamp(1.0 + 3.0 * min(b.at.x, r.size.x - b.at.x), 0.0, 1.0);
     }
     return b;
 }
@@ -255,7 +292,7 @@ fn rp_card(r: RpRoom, d: vec3<f32>, b: RpBody) -> RpSeen {
         h = r.enter + d * t;
         uv = vec2<f32>(0.5 + side * dot(h.xz - b.at, across) / w + lean, 1.0 - h.y / (2.0 * w));
     }
-    let inside = min(min(h.x, r.size.x - h.x), min(min(h.y, r.size.y - h.y), min(h.z - 0.1, r.size.z - h.z)));
+    let inside = min(min(h.x - r.lo.x, r.hi.x - h.x), min(min(h.y - r.lo.y, r.hi.y - h.y), min(h.z - max(r.lo.z, 0.1), r.hi.z - h.z)));
     if (inside < 0.0) {
         return o;
     }
@@ -310,15 +347,17 @@ fn rp_meet(r: RpRoom) -> RpSeen {
         if (r.cell.y > 0.0) {
             // an open floor's people belong to the cell they sit in, seen through any pane beside it
             let z = r.size.z * select(0.42, 0.14, slot == 0u) + 0.38;
-            let step_to = floor((r.enter.x + slope * (z - r.enter.z) - r.pane.x) / r.cell.y);
+            var step_to = floor((r.enter.x + slope * (z - r.enter.z) - r.pane.x) / r.cell.y);
+            if (r.cell.w > 0.5) { step_to = clamp(step_to, -r.cell.x, r.cell.z - 1.0 - r.cell.x); }
             let cell = r.cell.x + step_to;
             shift = step_to * r.cell.y;
-            key = bh_key(r.key, bitcast<u32>(i32(select(cell, floor(r.cell.x / 8.0), slot == 2u))));
+            key = bh_key(r.key, bitcast<u32>(i32(select(cell, floor(r.cell.x / max(r.cell.z, 1.0)), slot == 2u))));
         }
-        let b = rp_body(r, key, slot, expect, shift);
+        var b = rp_body(r, key, slot, expect, shift);
         if (b.a <= 0.0) {
             continue;
         }
+        b.at.y = min(b.at.y, r.hi.z - 0.6); // (the room drawn may be a shallow one)
         rp_feet[slot] = vec3<f32>(b.at, b.a);
         // most rays pass well clear of the figure
         if (abs(r.enter.x + slope * (b.at.y - r.enter.z) - b.at.x) > 0.75 + 0.7 * abs(slope)) {
@@ -330,6 +369,14 @@ fn rp_meet(r: RpRoom) -> RpSeen {
         }
     }
     return best;
+}
+
+// What `rp_meet` found, moved by `by` metres: into the space of the room drawn.
+fn rp_shift(who: ptr<function, RpSeen>, by: vec3<f32>) {
+    (*who).p = (*who).p + by;
+    for (var i = 0u; i < 3u; i = i + 1u) {
+        rp_feet[i] = rp_feet[i] + vec3<f32>(by.x, by.z, 0.0);
+    }
 }
 
 // The shade people stand in, on the floor at `q` (x, z): the light their feet and legs keep off it.

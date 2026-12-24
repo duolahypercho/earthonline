@@ -40,7 +40,25 @@ pub fn set_enabled(on: bool) {
 }
 
 pub fn enabled() -> bool {
+    #[cfg(test)]
+    if let Some(on) = SCOPED.get() {
+        return on;
+    }
     HYBRID_ROOMS.load(Ordering::Relaxed)
+}
+
+#[cfg(test)]
+thread_local! {
+    static SCOPED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// `f` with the rooms on or off on this thread only.
+#[cfg(test)]
+pub(crate) fn with<T>(on: bool, f: impl FnOnce() -> T) -> T {
+    let was = SCOPED.replace(Some(on));
+    let out = f();
+    SCOPED.set(was);
+    out
 }
 
 /// `--window-glass` (`--no-window-glass`; on in the play look since the blind
@@ -157,15 +175,20 @@ pub struct HybridRoomsStats {
 struct TileTable {
     alloc: RangeAlloc,
     tiles: HashMap<u32, (u32, u32, u32)>, // tile_id -> (slot_offset, instance_count, room_count)
+    /// (window_identity.rs) the rooms' glass, in slots after the rooms' own: tile_id -> (offset, count)
+    glass: RangeAlloc,
+    glass_of: HashMap<u32, (u32, u32)>,
     resident_rooms: u32,
     active_hi: u32,
 }
 
 impl TileTable {
-    fn new() -> Self {
+    fn new(glass: u32) -> Self {
         Self {
             alloc: RangeAlloc::new(MAX_INSTANCES),
             tiles: HashMap::new(),
+            glass: RangeAlloc::new(glass),
+            glass_of: HashMap::new(),
             resident_rooms: 0,
             active_hi: 0,
         }
@@ -241,8 +264,11 @@ pub fn draw_source() -> String {
     let people = crate::room_people::wgsl();
     let atlas = if people.is_empty() { "" } else { "// sf:HYBRID_ROOMS&ROOM_PEOPLE+\n@group(0) @binding(30) var rm_atlas: texture_2d_array<f32>;\n@group(0) @binding(37) var rm_atlas_nrd: texture_2d_array<f32>;\n// sf:end\n" };
     let habits = crate::window_habits::wgsl(); // (`--window-habits`)
-    let own = [atlas, crate::building_hours::wgsl(), &people, &habits, crate::wgsl!("hybrid_rooms_draw.wgsl")].concat();
-    format!("{}\n{}", crate::look::props_city_base_source(), crate::look::sf_select(&own))
+    let base = crate::look::props_city_base_source();
+    // the window seen through, for both
+    let window = crate::window_identity::wgsl() + &crate::window_identity::near_wgsl(&base);
+    let own = [atlas, crate::building_hours::wgsl(), &people, &habits, &window, crate::wgsl!("hybrid_rooms_draw.wgsl")].concat();
+    format!("{}\n{}", base, crate::look::sf_select(&own))
 }
 
 // ---------------------------------------------------------------------------
@@ -1070,7 +1096,9 @@ impl HybridRoomsGpu {
         });
         bytes += mesh_buf.size();
 
-        let inst_bytes = MAX_INSTANCES as u64 * std::mem::size_of::<HrInstance>() as u64;
+        // (window_identity.rs) with their glass behind them: a window or two to a room
+        let glass_slots = if crate::window_identity::kept() { 2 * MAX_INSTANCES } else { 0 };
+        let inst_bytes = (MAX_INSTANCES + glass_slots) as u64 * std::mem::size_of::<HrInstance>() as u64;
         let instance_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("hybrid-rooms-instances"),
             size: inst_bytes,
@@ -1322,7 +1350,7 @@ impl HybridRoomsGpu {
             data_bg,
             kit_bounds,
             kits_loaded,
-            table: Mutex::new(TileTable::new()),
+            table: Mutex::new(TileTable::new(glass_slots)),
             active_hi: AtomicU32::new(0),
             bytes,
         }
@@ -1339,14 +1367,23 @@ impl HybridRoomsGpu {
     }
 
     /// Register all Tier A rooms belonging to one resident 128 m `RUNG_NEAR` kit tile.
-    pub fn register_tile(&self, queue: &wgpu::Queue, tile_id: u32, rooms: &[PlannedRoom]) {
+    /// `glass`: each room's windows (window_identity.rs `room_glass`; empty without its switches).
+    pub fn register_tile(&self, queue: &wgpu::Queue, tile_id: u32, rooms: &[PlannedRoom], glass: &[Vec<HrInstance>]) {
         self.evict_tile(queue, tile_id);
         if rooms.is_empty() {
             return;
         }
         let mut packed = Vec::with_capacity(rooms.len() + rooms.len() / 4);
-        for r in rooms {
+        let mut panes: Vec<HrInstance> = vec![];
+        for (i, r) in rooms.iter().enumerate() {
+            let from = packed.len();
             pack_room_instances(r, &self.kit_bounds, &mut packed);
+            if crate::window_identity::kept() {
+                // where its windows are, and how many
+                let own = glass.get(i).map_or(&[][..], |g| &g[..g.len().min(crate::window_identity::MOST_PANES)]);
+                packed[from..].iter_mut().for_each(|p| p.meta[3] = (panes.len() as u32) << 8 | own.len() as u32);
+                panes.extend_from_slice(own);
+            }
         }
         if packed.is_empty() {
             return;
@@ -1357,6 +1394,18 @@ impl HybridRoomsGpu {
             return;
         };
         let stride = std::mem::size_of::<HrInstance>() as u64;
+        if !panes.is_empty() {
+            let len = panes.len() as u32;
+            let at = tbl.glass.alloc(len);
+            for p in &mut packed {
+                // (no slots left: the rooms keep their own draws)
+                p.meta[3] = at.map_or(0, |at| p.meta[3] + (at << 8));
+            }
+            if let Some(at) = at {
+                queue.write_buffer(&self.instance_buf, (MAX_INSTANCES + at) as u64 * stride, bytemuck::cast_slice(&panes));
+                tbl.glass_of.insert(tile_id, (at, len));
+            }
+        }
         queue.write_buffer(&self.instance_buf, offset as u64 * stride, bytemuck::cast_slice(&packed));
         tbl.tiles.insert(tile_id, (offset, count, rooms.len() as u32));
         tbl.resident_rooms = tbl.resident_rooms.saturating_add(rooms.len() as u32);
@@ -1374,6 +1423,9 @@ impl HybridRoomsGpu {
         let stride = std::mem::size_of::<HrInstance>() as u64;
         queue.write_buffer(&self.instance_buf, offset as u64 * stride, bytemuck::cast_slice(&zeros));
         tbl.alloc.free(offset, count);
+        if let Some((at, len)) = tbl.glass_of.remove(&tile_id) {
+            tbl.glass.free(at, len);
+        }
         tbl.resident_rooms = tbl.resident_rooms.saturating_sub(room_count);
         tbl.recompute_hi();
         self.active_hi.store(tbl.active_hi, Ordering::Relaxed);
@@ -1683,7 +1735,7 @@ mod tests {
                     kind: 3,
                 },
             ];
-            renderer.register_hybrid_rooms(&ctx.queue, 7, &rooms);
+            renderer.register_hybrid_rooms(&ctx.queue, 7, &rooms, &[]);
             let stats1 = renderer.hybrid_rooms_stats().expect("stats");
             assert_eq!(stats1.resident_tiles, 1);
             assert_eq!(stats1.resident_rooms, 2);

@@ -13,10 +13,34 @@ fn wh_home_kelvin(roll: f32, sub: f32) -> f32 {
     return mix(4700.0, 6300.0, sub);
 }
 
+// The lamps of a room by its kind (0 home, 1 shop, 2 office, 3 lobby) and their draw `key`: the
+// spreads of rooms.wgsl `rm_atlas_lamp_tint` (`--window-glass`), kelvin.
+fn wh_kelvin(kind: u32, key: u32) -> f32 {
+    let roll = bh_r(key, 122u);
+    let sub = bh_r(key, 123u);
+    if (kind == 1u) {
+        return select(select(mix(3800.0, 4100.0, sub), mix(3300.0, 3600.0, sub), roll < 0.85), mix(2900.0, 3100.0, sub), roll < 0.55);
+    }
+    if (kind == 2u) {
+        return select(select(mix(4000.0, 4300.0, sub), mix(2900.0, 3200.0, sub), roll < 0.90), mix(3500.0, 4000.0, sub), roll < 0.70);
+    }
+    if (kind == 3u) {
+        return select(mix(3500.0, 4000.0, sub), mix(2800.0, 3100.0, sub), roll < 0.6);
+    }
+    return wh_home_kelvin(roll, sub);
+}
+
 // this hour's row of WH_HOURS
 fn wh_now() -> vec3<f32> {
     let q = bh_hour();
     return mix(WH_HOURS[u32(q.x)], WH_HOURS[u32(q.y)], q.z);
+}
+
+// Whether lamps of the draw `key` are on by day: offices' and shops' by the hour, a lobby's all but
+// always, no home's.
+fn wh_by_day(kind: u32, key: u32) -> bool {
+    let h = wh_now();
+    return kind != 0u && bh_r(key, 131u) < select(select(h.x, h.y, kind == 1u), 0.98, kind == 3u);
 }
 
 // radiance units per cd/m2 this frame: the daylight's by day, the lamps' at night
