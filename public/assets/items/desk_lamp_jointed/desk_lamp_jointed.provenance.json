@@ -11,7 +11,8 @@
   "painted out a printed maker name in desk_lamp_arm_01 at (1140, 1668, 1230, 1760) of 2048 px, all three maps",
   "desk_lamp_arm_01: 42 of 42 pieces that lay on other texels moved to their own patch, texels copied unchanged",
   "desk_lamp_arm_01_light: albedo eased into 0.03-0.85 linear luminance (0.00% of used texels were below, 99.55% above)",
-  "desk_lamp_arm_01_light: source marks it emissive; written without emission, the engine lamp system should drive it"
+  "desk_lamp_arm_01_light: source marks it emissive; written without emission, the engine lamp system should drive it",
+  "two-wire flat cord added, 5.6 x 2.9 mm, 1.10 m: from the arm's foot over the back edge to the floor 0.586 m below the origin, 1.5-1.9 cm off the wall; laid for the lamp hung on its clamp at the end of the top; collision box is the lamp without the cord"
  ],
  "pivotAnchor": "floor mount; front +Z",
  "front": "+Z",
@@ -23,17 +24,17 @@
  ],
  "assets": {
   "desk_lamp_jointed": {
-   "path": "external/household-items/desk_lamp_jointed/desk_lamp_jointed.glb",
-   "sha256": "a10f2de1be8d1ce9afc1b4192086ed9090869909742edf75810d1fa874d33795",
-   "bytes": 11773032,
-   "triangles": 24102,
+   "path": "external/household-items/desk_lamp_jointed/desk_lamp_jointed-6c2d8634.glb",
+   "sha256": "6c2d8634944dc13ef72e59c7ab24d03d69f5f38f7d44e64bbfb7d64221f9452c",
+   "bytes": 11913076,
+   "triangles": 26982,
    "dimensionsM": [
-    0.2017,
-    0.8926,
+    0.3863,
+    1.4801,
     0.6139
    ],
-   "sourceSha256": "a10f2de1be8d1ce9afc1b4192086ed9090869909742edf75810d1fa874d33795",
-   "sourceBytes": 11773032
+   "sourceSha256": "6c2d8634944dc13ef72e59c7ab24d03d69f5f38f7d44e64bbfb7d64221f9452c",
+   "sourceBytes": 11913076
   }
  },
  "sourceFiles": [
@@ -66,13 +67,45 @@
    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/desk_lamp_arm_01/desk_lamp_arm_01_nor_gl_2k.jpg",
    "sha256": "289e2b9a9d0dcbc02dd8d8dbe612380c13dc48fb7c4484fb39c303f6cf822379",
    "bytes": 2491219
+  },
+  {
+   "file": "Plastic010_2K-JPG_Color.jpg",
+   "url": "https://ambientcg.com/get?file=Plastic010_2K-JPG.zip (zip sha256 81aebd803039a36f0c7b9c25d15f1a39a50758214d540df281eac0e13e3cd1a7)",
+   "page": "https://ambientcg.com/a/Plastic010",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "sha256": "9e966978debc85c05e1e4834e1ac8406d863f9267c396d1580ec2d94fdce9738",
+   "bytes": 638778,
+   "use": "cord surface"
+  },
+  {
+   "file": "Plastic010_2K-JPG_NormalGL.jpg",
+   "url": "https://ambientcg.com/get?file=Plastic010_2K-JPG.zip (zip sha256 81aebd803039a36f0c7b9c25d15f1a39a50758214d540df281eac0e13e3cd1a7)",
+   "page": "https://ambientcg.com/a/Plastic010",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "sha256": "70e36c645d2d6bc9ddc79b86d1275147c52947613fed8ed75dc6aec5d9282187",
+   "bytes": 3220864,
+   "use": "cord surface"
+  },
+  {
+   "file": "Plastic010_2K-JPG_Roughness.jpg",
+   "url": "https://ambientcg.com/get?file=Plastic010_2K-JPG.zip (zip sha256 81aebd803039a36f0c7b9c25d15f1a39a50758214d540df281eac0e13e3cd1a7)",
+   "page": "https://ambientcg.com/a/Plastic010",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "sha256": "44a1a3eb43252db6c242cd3e777a2e41819e872058e032e3cf8285cc578f35bb",
+   "bytes": 2011305,
+   "use": "cord surface"
   }
  ],
  "sourceFilesChecked": true,
  "generator": {
   "script": "items/src-scripts/build.py",
-  "scriptSha256": "90fdd31254af887d3c9dd282a304d2dd303031bfe163021199d5c5144f1482a9",
-  "blender": "4.5.3 LTS"
+  "scriptSha256": "5ded4132785cc1e160b2d27bbd3e01237ab156ad3693f82e381c0632b0c0d752",
+  "blender": "4.5.3 LTS",
+  "editScript": "items/work/c1/lamp.py",
+  "editScriptSha256": "71175cbac5251a9ca5b6eb654c68a2a20b38c5ad698798d9f2d3ed4ff8280da3"
  },
  "original": {
   "author": "Yann Kervran; Kuutti Siitonen",
@@ -108,6 +141,36 @@
     "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/desk_lamp_arm_01/desk_lamp_arm_01_nor_gl_2k.jpg",
     "sha256": "289e2b9a9d0dcbc02dd8d8dbe612380c13dc48fb7c4484fb39c303f6cf822379",
     "bytes": 2491219
+   },
+   {
+    "file": "Plastic010_2K-JPG_Color.jpg",
+    "url": "https://ambientcg.com/get?file=Plastic010_2K-JPG.zip (zip sha256 81aebd803039a36f0c7b9c25d15f1a39a50758214d540df281eac0e13e3cd1a7)",
+    "page": "https://ambientcg.com/a/Plastic010",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "sha256": "9e966978debc85c05e1e4834e1ac8406d863f9267c396d1580ec2d94fdce9738",
+    "bytes": 638778,
+    "use": "cord surface"
+   },
+   {
+    "file": "Plastic010_2K-JPG_NormalGL.jpg",
+    "url": "https://ambientcg.com/get?file=Plastic010_2K-JPG.zip (zip sha256 81aebd803039a36f0c7b9c25d15f1a39a50758214d540df281eac0e13e3cd1a7)",
+    "page": "https://ambientcg.com/a/Plastic010",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "sha256": "70e36c645d2d6bc9ddc79b86d1275147c52947613fed8ed75dc6aec5d9282187",
+    "bytes": 3220864,
+    "use": "cord surface"
+   },
+   {
+    "file": "Plastic010_2K-JPG_Roughness.jpg",
+    "url": "https://ambientcg.com/get?file=Plastic010_2K-JPG.zip (zip sha256 81aebd803039a36f0c7b9c25d15f1a39a50758214d540df281eac0e13e3cd1a7)",
+    "page": "https://ambientcg.com/a/Plastic010",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "sha256": "44a1a3eb43252db6c242cd3e777a2e41819e872058e032e3cf8285cc578f35bb",
+    "bytes": 2011305,
+    "use": "cord surface"
    }
   ]
  }

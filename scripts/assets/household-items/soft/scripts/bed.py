@@ -6,6 +6,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import *
 from tex import *
 import cloth, drape, softsim
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'c1'))
+import blanket as wool_blanket
 from mathutils.bvhtree import BVHTree
 RES = 4096
 rng = np.random.default_rng(8)
@@ -96,10 +98,10 @@ def frame():
         box((-0.675, y, 0.262), (0.675, y + 0.07, 0.296), 0.003)                        # slats
 
 # ---------- cloth with a thickness ----------
-def thicken(mid, nx, ny, step_x, step_y, t_of, top_atlas, bot_atlas, kind, under):
+def thicken(mid, nx, ny, step_x, step_y, t_of, top_atlas, bot_atlas, kind, under, rounded=False):
     """two faces and a turned edge from the settled middle sheet (row j, column i)."""
     P = mid.reshape(ny, nx, 3).copy()
-    for _ in range(3):
+    for _ in range(1 if rounded else 3):
         P[1:-1, 1:-1] += 0.3 * ((P[:-2, 1:-1] + P[2:, 1:-1] + P[1:-1, :-2] + P[1:-1, 2:]) / 4 - P[1:-1, 1:-1])
         for edge_ in (P[0], P[-1], P[:, 0], P[:, -1]): edge_[1:-1] += 0.3 * ((edge_[:-2] + edge_[2:]) / 2 - edge_[1:-1])
     du = np.gradient(P, axis=1); dv = np.gradient(P, axis=0)
@@ -120,14 +122,26 @@ def thicken(mid, nx, ny, step_x, step_y, t_of, top_atlas, bot_atlas, kind, under
     part(bot, [list(q[::-1]) for q in up], [c[::-1] for c in Cu], [1] * len(F), bot_atlas, under)
     loop = [(i, 0) for i in range(nx)] + [(nx - 1, j) for j in range(1, ny)] + [(i, ny - 1) for i in range(nx - 2, -1, -1)] + [(0, j) for j in range(ny - 2, 0, -1)]
     V = []; EF = []; EC = []; run = 0.0; ech = []
-    for i, j in loop: V.append(top[j * nx + i]); V.append(bot[j * nx + i])
+    n_ring = 3 if rounded else 2                 # a rounded edge has a middle ring standing half a thickness out
+    for i, j in loop:
+        V.append(top[j * nx + i])
+        if rounded:
+            out_ = P[j, i] - P[min(max(j, 1), ny - 2), min(max(i, 1), nx - 2)]
+            out_ /= max(np.linalg.norm(out_), 1e-9)
+            m_ = P[j, i] + out_ * T[j, i] * 0.55
+            m_[1] = np.clip(m_[1], -YLIM, HEAD_Y - 0.002); m_[2] = max(m_[2], 0.001)
+            V.append(m_)
+        V.append(bot[j * nx + i])
+    dv = 0.035 / (n_ring - 1)
     for k in range(len(loop)):
-        a, b = k, (k + 1) % len(loop); L = float(np.linalg.norm(V[2 * b] - V[2 * a]))
+        a, b = k, (k + 1) % len(loop); L = float(np.linalg.norm(V[n_ring * b] - V[n_ring * a]))
         L = max(L, 0.002)
-        seg = int(run // 0.9); u0 = run - seg * 0.9; ech.append(seg + 1)
-        q = [2 * a, 2 * a + 1, 2 * b + 1, 2 * b]; c = [(u0, 0.035), (u0, 0.0), (u0 + L, 0.0), (u0 + L, 0.035)]; run += L
-        if sign < 0: q = q[::-1]; c = c[::-1]
-        EF.append(q); EC.append(c)
+        seg = int(run // 0.9); u0 = run - seg * 0.9; run += L
+        for r_ in range(n_ring - 1):
+            q = [n_ring * a + r_, n_ring * a + r_ + 1, n_ring * b + r_ + 1, n_ring * b + r_]
+            c = [(u0, 0.035 - r_ * dv), (u0, 0.035 - (r_ + 1) * dv), (u0 + L, 0.035 - (r_ + 1) * dv), (u0 + L, 0.035 - r_ * dv)]
+            if sign < 0: q = q[::-1]; c = c[::-1]
+            EF.append(q); EC.append(c); ech.append(seg + 1)
     part(V, EF, EC, ech, top_atlas, kind + '_edge')
     return top
 
@@ -240,70 +254,14 @@ def cover_heights():
             if hit[0] is not None and hit[0].z > 0.40: h[i, j] = hit[0].z
     return h, tree
 
-def widen(h, r):
-    out = h.copy()
-    for di in range(-r, r + 1):
-        for dj in range(-r, r + 1):
-            out = np.maximum(out, np.roll(np.roll(h, di, 0), dj, 1))
-    return out
-
 def blanket():
-    raw, _ = cover_heights()
-    h = widen(raw, 2)
-    # where the cover ends on the -x side, row by row (not less than the mattress edge)
-    edge = np.full(GNY, -MW / 2)
-    for j in range(GNY):
-        idx = np.flatnonzero(h[:, j] > 0)
-        if len(idx): edge[j] = min(edge[j], GX0 + idx[0] * CELL)
-    for _ in range(6): edge[1:-1] = np.minimum(edge[1:-1], (edge[:-2] + edge[2:]) / 2)
-    def at(x, y):
-        i = np.clip(np.rint((x - GX0) / CELL).astype(int), 0, GNX - 1); j = np.clip(np.rint((y - GY0) / CELL).astype(int), 0, GNY - 1)
-        return h[i, j], edge[j]
-    W_, L_, st = 1.45, 0.60, 0.022
-    nx, ny = int(W_ / st) + 1, int(L_ / st) + 1
-    sx, sy = W_ / (nx - 1), L_ / (ny - 1)
-    rest = []; start = []; GAP = 0.014
-    for j in range(ny):
-        for i in range(nx):
-            u = i * sx; v = j * sy - L_ / 2
-            y = -0.63 + v - (u - W_ / 2) * 0.13                      # lies askew
-            path = W_ - u                                            # from the end that lies on the bed
-            x = 0.30 - path
-            hz, ex = at(np.array(x), np.array(y)); ex = float(ex)
-            ripple = 0.013 * max(0.0, math.sin(u * 13 + v * 9 + 2 * math.sin(v * 6))) ** 2 + 0.006 * max(0.0, math.sin(v * 27 - u * 5))
-            if x > ex - 0.02:
-                z = max(float(hz), MZ1) + GAP + ripple
-            else:                                                     # over the side and down, outside the quilt
-                over = ex - 0.02 - x
-                top = max(float(at(np.array(ex + 0.01), np.array(y))[0]), MZ1) + GAP
-                x = ex - 0.022 - 0.03 * (1 - math.exp(-over / 0.05)) - 0.016 * math.sin(v * 19 + over * 3) * min(1.0, over / 0.15)
-                z = max(top - over, 0.012)
-            rest.append((u, j * sy, 0)); start.append((x, y, z))
-    start = np.array(start); rest = np.array(rest, float)
-    def project(q, prev):
-        hz, ex = at(q[:, 0], q[:, 1])
-        hang = (q[:, 2] < MZ1 - 0.015) & (q[:, 0] > ex - 0.022)
-        q[hang, 0] = ex[hang] - 0.022
-        low = ~hang & (q[:, 0] > ex - 0.01) & (hz > 0) & (q[:, 2] < hz + GAP)
-        q[low, 2] = hz[low] + GAP
-        hit = low | hang
-        q[hit] -= (q[hit] - prev[hit]) * 0.75 * np.array((1, 1, 0.0))
-        q[:, 1] = np.clip(q[:, 1], -YLIM + 0.012, YLIM); q[:, 2] = np.maximum(q[:, 2], 0.008)
-    T = []
-    for j in range(ny - 1):
-        for i in range(nx - 1):
-            a_ = j * nx + i; T += [(a_, a_ + 1, a_ + nx + 1), (a_, a_ + nx + 1, a_ + nx)]
-    cons = softsim.constraints(rest, np.array(T), bend=0.10)
-    out = softsim.settle(start, cons, (), project, steps=500, iters=3, log=print)
-    for _ in range(2):
-        P = out.reshape(ny, nx, 3); P[1:-1, 1:-1] += 0.3 * ((P[:-2, 1:-1] + P[2:, 1:-1] + P[1:-1, :-2] + P[1:-1, 2:]) / 4 - P[1:-1, 1:-1])
-        project(out, out.copy())
-    first = len(parts)
-    thicken(out, nx, ny, sx, sy, lambda s, t: np.full_like(s, 0.009), 0, 0, 'blanket', 'blanket')
-    for k in range(first, len(parts)):                                # its own thickness and smoothing must not sink it
-        Vp = parts[k][0]; hz, ex = at(Vp[:, 0], Vp[:, 1])
-        on = (Vp[:, 0] > ex - 0.008) & (hz > 0) & (Vp[:, 2] > MZ1 - 0.03)
-        Vp[on, 2] = np.maximum(Vp[on, 2], hz[on] + 0.004 + (0.0006 if k % 2 else 0.0))
+    h, _ = cover_heights()
+    V = []; F = []
+    for Vp, Fp, C, ch, atlas, kind in parts:
+        if kind in ('quilt', 'quilt_under', 'quilt_edge', 'sheet', 'pillow'):
+            base = len(V); V += [tuple(p) for p in Vp.tolist()]; F += [[base + i for i in f] for f in Fp]
+    out, nx, ny, sx, sy = wool_blanket.settle((V, F), (h, GX0, GY0, CELL))
+    thicken(out, nx, ny, sx, sy, wool_blanket.thickness, 0, 0, 'blanket', 'blanket', rounded=True)
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
 sheet(); frame()
@@ -346,13 +304,14 @@ for atlas, cs in charts.items():
             offsets[(pi, f)] = [((p[0] - lows[n_][0] + pl[n_][0]) / S_, (p[1] - lows[n_][1] + pl[n_][1]) / S_) for p in parts[pi][2][f]]
 print('atlas metres', size)
 kinds = ['sheet', 'wood', 'quilt', 'quilt_under', 'quilt_edge', 'pillow', 'blanket', 'blanket_edge']
-allV = []; faces = []; uvs = []; mat = []; kind_ = []; local = []
+allV = []; faces = []; uvs = []; pats = []; mat = []; kind_ = []; local = []
 for pi, (V, F, C, ch, atlas, kind) in enumerate(parts):
     base = len(allV); allV.extend(V.tolist())
     for f, q in enumerate(F):
-        faces.append([base + i for i in q]); uvs.extend(offsets[(pi, f)]); mat.append(atlas); kind_.append(kinds.index(kind)); local.append(pi)
+        faces.append([base + i for i in q]); uvs.extend(offsets[(pi, f)]); pats.extend(C[f]); mat.append(atlas); kind_.append(kinds.index(kind)); local.append(pi)
 me = bpy.data.meshes.new('bed'); me.from_pydata(allV, [], faces); me.update()
 me.uv_layers.new(name='UVMap').data.foreach_set('uv', np.array(uvs, np.float32).ravel())
+me.uv_layers.new(name='pat').data.foreach_set('uv', np.array(pats, np.float32).ravel())
 me.polygons.foreach_set('use_smooth', np.ones(len(faces), bool))
 for n_ in ('a0', 'a1'): me.materials.append(bpy.data.materials.new(n_))
 me.polygons.foreach_set('material_index', np.array(mat, np.int32))
@@ -368,6 +327,7 @@ UV = np.empty(nf * 6, np.float32); me.uv_layers[0].data.foreach_get('uv', UV); U
 K = np.empty(nf, np.int32); me.attributes['kind'].data.foreach_get('value', K)
 PT = np.empty(nf, np.int32); me.attributes['part'].data.foreach_get('value', PT)
 MI = np.empty(nf, np.int32); me.polygons.foreach_get('material_index', MI)
+PAT = np.empty(nf * 6, np.float32); me.uv_layers['pat'].data.foreach_get('uv', PAT); PAT = PAT.reshape(nf, 3, 2)
 P = np.array([[me.vertices[v].co[:] for v in p.vertices] for p in me.polygons], np.float32)
 CN = np.array([v.vector[:] for v in me.corner_normals], np.float32).reshape(nf, 3, 3)
 for atlas, tag in ((0, 'bed_cloth'), (1, 'bed_base')):
@@ -405,17 +365,30 @@ for atlas, tag in ((0, 'bed_cloth'), (1, 'bed_base')):
     alb *= 1 - yellow[:, None] * np.array([0.04, 0.09, 0.2], np.float32)
     bl = is_('blanket', 'blanket_edge')
     if bl.any():
-        alb[bl] = np.array([0.145, 0.095, 0.058], np.float32) * weave(wool, bl, 1.3)
-        e = t[bl]
-        alb[bl] *= (1 + (noise(pos[bl], 0.12, 7) - 0.5) * 0.25)[:, None]
-        pill = sm(noise(Q[bl], 0.006, 8), 0.68, 0.82)
-        alb[bl] *= (1 + 0.35 * pill)[:, None]
-        sx_ = s[bl] - s[is_('blanket')].min();
-        band = bl.copy(); band[bl] = (np.abs((t[bl] - np.median(t[bl])) ) < 0)
-        xx = pos[:, 0]
-        for c0, c1, col in ((-0.74, -0.67, (0.34, 0.27, 0.16)), (-0.64, -0.625, (0.34, 0.27, 0.16))):
-            st = bl & (xx > c0) & (xx < c1) & (pos[:, 2] > 0.3)
-            alb[st] = np.array(col, np.float32) * np.clip(alb[st] @ LUMA / 0.12, 0.7, 1.3)[:, None]
+        wool_c = np.array([0.145, 0.095, 0.058], np.float32)
+        alb[bl] = wool_c * weave(wool, bl, 1.0)
+        alb[bl] *= (1 + (noise(pos[bl], 0.12, 7) - 0.5) * 0.22)[:, None]
+        pill = sm(noise(Q[bl], 0.005, 8), 0.74, 0.86)                     # light pilling
+        alb[bl] *= (1 + 0.14 * pill)[:, None]
+        pt = (PAT[f] * b[..., None]).sum(1)                                # metres on the blanket's own pattern
+        ps, pv = pt[:, 0], pt[:, 1]
+        body = is_('blanket')
+        edge_d = np.minimum(np.minimum(ps, wool_blanket.W_ - ps), np.minimum(pv, wool_blanket.L_ - pv))
+        for d0, hw in ((0.135, 0.020), (0.185, 0.005)):                    # two woven stripes near one end
+            st = body & (np.abs(wool_blanket.L_ - pv - d0) < hw)
+            alb[st] = np.array((0.32, 0.26, 0.17), np.float32) * np.clip(alb[st] @ LUMA / 0.11, 0.75, 1.25)[:, None]
+        bind = is_('blanket_edge') | (body & (edge_d < wool_blanket.BIND_W))
+        if bind.any():                                                     # satin binding, stitched on
+            det[bind] = (0, 0, 1)
+            alb[bind] = wool_c * 0.82 * weave(linen, bind, 0.25)
+            det[bind] *= (0.35, 0.35, 1)
+            rough[bind] = 0.55 + (n1[bind] - 0.5) * 0.12
+            run_ = np.where(np.minimum(ps, wool_blanket.W_ - ps) < np.minimum(pv, wool_blanket.L_ - pv), pv, ps)
+            row = body & (np.abs(edge_d - (wool_blanket.BIND_W - 0.004)) < 0.0013)
+            alb[row & ((run_ % 0.006) < 0.0042)] *= 1.45                   # stitches
+            lip = body & (np.abs(edge_d - wool_blanket.BIND_W) < 0.0016)   # the step down off the binding
+            alb[lip] *= 0.80
+            occ[lip] = 0.85
     wd_ = is_('wood')
     if wd_.any():
         g, dn = cloth.wood(s[wd_] + PT[f][wd_] * 0.377, t[wd_] + PT[f][wd_] * 0.0713)   # these charts run along u
@@ -428,7 +401,7 @@ for atlas, tag in ((0, 'bed_cloth'), (1, 'bed_base')):
         rough[wd_] = 0.5 + (n1[wd_] - 0.5) * 0.2
         dust = wd_ & (nrm[:, 2] > 0.8)
         alb[dust] += (np.array([0.2, 0.18, 0.15], np.float32) - alb[dust]) * 0.18
-    creased = is_('sheet', 'pillow', 'quilt', 'quilt_under')
+    creased = is_('sheet', 'pillow', 'quilt', 'quilt_under', 'blanket')
     if creased.any():
         def hgt(a_, b_):
             q_ = np.stack([a_ * 0.8 + b_ * 0.6, (b_ * 0.8 - a_ * 0.6) * 2.6, PT[f][creased] * 1.7], 1).astype(np.float32)
@@ -446,6 +419,7 @@ for atlas, tag in ((0, 'bed_cloth'), (1, 'bed_base')):
     orm = np.stack([np.clip(occ, 0, 1), np.clip(rough, 0.05, 0.97), np.zeros(n)], 1).astype(np.float32)
     cloth.write_maps(tag, mask, alb, det, orm, RES)
     print(tag, 'mm per texel', atlas_m * 1000)
+me.uv_layers.remove(me.uv_layers['pat']); me.uv_layers.active_index = 0
 bpy.ops.wm.save_as_mainfile(filepath=BL + '/bed.blend', compress=True)
 co = np.array([v.co[:] for v in me.vertices]); print('bed size', np.round(np.ptp(co, axis=0), 3), 'min', np.round(co.min(0), 3), 'max', np.round(co.max(0), 3), 'tris', len(me.polygons))
 

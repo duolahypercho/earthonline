@@ -2,7 +2,7 @@
 
 Written by `licences.py` from each item's provenance record.
 
-## items: 77 items
+## items: 78 items
 
 | item | from | author | licence | source |
 |---|---|---|---|---|
@@ -79,10 +79,17 @@ Written by `licences.py` from each item's provenance record.
 | toolbox_metal | metal_toolbox | Mateusz Sadek | CC0-1.0 | [page](https://polyhaven.com/a/metal_toolbox) |
 | trash_bag_full | trashbag | Benny Weimer | CC0-1.0 | [page](https://polyhaven.com/a/trashbag) |
 | trash_can_metal | metal_trash_can | GurJas Studios | CC0-1.0 | [page](https://polyhaven.com/a/metal_trash_can) |
+| trash_can_metal_dented | metal_trash_can | GurJas Studios | CC0-1.0 | [page](https://polyhaven.com/a/metal_trash_can) |
 | trash_can_metal_rusty | metal_trash_can | GurJas Studios | CC0-1.0 | [page](https://polyhaven.com/a/metal_trash_can) |
 | trowel_used | trowel_01 | Satyaki Mandal | CC0-1.0 | [page](https://polyhaven.com/a/trowel_01) |
 | wall_clock_steel | wall_clock | PierreB3D | CC0-1.0 | [page](https://polyhaven.com/a/wall_clock) |
 | watering_can_galvanised | watering_can_metal_01 | Charles Nderitu | CC0-1.0 | [page](https://polyhaven.com/a/watering_can_metal_01) |
+
+Scanned surfaces and fonts used in this set:
+
+- https://ambientcg.com/a/Paper001: Lennart Demes (ambientCG), CC0-1.0
+- https://ambientcg.com/a/Plastic010: Lennart Demes (ambientCG), CC0-1.0
+- https://polyhaven.com/a/rustig_koppie: Greg Zaal, CC0-1.0
 
 ## hard: 34 items
 
@@ -138,8 +145,10 @@ Scanned surfaces and fonts used in this set:
 - https://ambientcg.com/a/Rubber004: Lennart Demes (ambientCG), CC0-1.0
 - https://ambientcg.com/a/Rust004: Lennart Demes (ambientCG), CC0-1.0
 - https://polyhaven.com/a/fine_grained_wood: Rob Tuytel, CC0-1.0
+- https://polyhaven.com/a/knitted_fleece: colormass (photography); Rico Cilliers (processing), CC0-1.0
 - https://polyhaven.com/a/oak_veneer_01: Jenelle van Heerden, CC0-1.0
 - https://polyhaven.com/a/oak_veneer_05: Jenelle van Heerden, CC0-1.0
+- https://polyhaven.com/a/rough_linen: colormass (photography); Rico Cilliers (processing), CC0-1.0
 
 ## soft: 11 items
 
@@ -159,6 +168,7 @@ Scanned surfaces and fonts used in this set:
 
 Scanned surfaces and fonts used in this set:
 
+- https://polyhaven.com/a/american_walnut_veneer: Jenelle van Heerden, CC0-1.0
 - https://polyhaven.com/a/brown_leather: Rob Tuytel, CC0-1.0
 - https://polyhaven.com/a/dirty_carpet: Rohit Seervi, CC0-1.0
 - https://polyhaven.com/a/hessian_380: colormass and Rico Cilliers, CC0-1.0
@@ -296,12 +306,15 @@ Scanned surfaces and fonts used in this set:
 Scanned surfaces and fonts used in this set:
 
 - https://ambientcg.com/a/Fabric030: Lennart Demes (ambientCG), CC0-1.0
+- https://ambientcg.com/a/Fingerprints002: Lennart Demes (ambientCG), CC0-1.0
 - https://ambientcg.com/a/Ground054: Lennart Demes (ambientCG), CC0-1.0
+- https://ambientcg.com/a/Metal009: Lennart Demes (ambientCG), CC0-1.0
 - https://ambientcg.com/a/Metal032: Lennart Demes (ambientCG), CC0-1.0
 - https://ambientcg.com/a/Paper001: Lennart Demes (ambientCG), CC0-1.0
 - https://ambientcg.com/a/Plastic010: Lennart Demes (ambientCG), CC0-1.0
 - https://ambientcg.com/a/Plastic013B: Lennart Demes (ambientCG), CC0-1.0
 - https://ambientcg.com/a/Porcelain002: Lennart Demes (ambientCG), CC0-1.0
+- https://ambientcg.com/a/SurfaceImperfections002: Lennart Demes (ambientCG), CC0-1.0
 - https://polyhaven.com/a/fine_grained_wood: Rob Tuytel, CC0-1.0
 - https://polyhaven.com/a/lilienstein: Andreas Mischok, CC0-1.0
 - https://polyhaven.com/a/long_life_food: Mia Pecina Zorko, CC0-1.0
@@ -329,4 +342,4 @@ Scanned surfaces and fonts used in this set:
 - https://polyhaven.com/a/rough_linen: colormass and Rico Cilliers, CC0-1.0
 - https://polyhaven.com/a/wool_boucle: colormass and Rico Cilliers, CC0-1.0
 
-Licences of the items: CC0-1.0 175, project generation; fabric and wood scans CC0-1.0 1
+Licences of the items: CC0-1.0 176, project generation; fabric and wood scans CC0-1.0 1

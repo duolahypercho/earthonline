@@ -63,9 +63,10 @@ def chair_boxes(lo, hi):
             ((lo[0], 0.45, -0.22), (-w + 0.07, 0.62, hi[2])), ((w - 0.07, 0.45, -0.22), (w, 0.62, hi[2]))]
 ITEMS['armchair_wood_leather_worn'] = dict(blend='armchair_wood_leather.blend', object='armchair_wood_leather', tag='armchair_wood_leather', res=4096, loader='prop', boxes=chair_boxes,
     materials={'cloth': 'armchair_worn:wood:interior'}, lods=[5000, 2000], title='worn wooden armchair with leather cushions', author='Vibrant Nordic (scan); wear by script',
-    licence='CC0-1.0', source='https://polyhaven.com/a/modern_arm_chair_01', models=['modern_arm_chair_01'], fabrics=['brown_leather'], front_is='the side people sit on',
+    licence='CC0-1.0', source='https://polyhaven.com/a/modern_arm_chair_01', models=['modern_arm_chair_01'], fabrics=['brown_leather'], extern=['american_walnut_veneer'], front_is='the side people sit on',
     scripts=['chair.py', 'cloth.py', 'tex.py', 'export.py', 'glbw.py', 'items_cfg.py'],
-    changes=['both scan materials packed into one atlas', 'leather browned and paled where sat on; grain and cracking from a scanned CC0 leather at true size, strongest at the seat front and arm sides; wood rubbed; dust and lint'])
+    changes=['both scan materials packed into one atlas', 'leather browned and paled where sat on; grain and cracking from a scanned CC0 leather at true size, strongest at the seat front and arm sides; wood rubbed; dust and lint',
+             'back board: straight-grained CC0 walnut veneer scan at its real size, grain level, finish worn at the top edge and corners'])
 
 def coat_boxes(lo, hi): return [((lo[0], lo[1], 0.0), (hi[0], hi[1], hi[2]))]
 ITEMS['coat_on_hook'] = dict(blend='coat.blend', object='coat', tag='coat', res=4096, loader='prop', boxes=coat_boxes, double=False,
@@ -85,6 +86,7 @@ ITEMS['bed_double_slept_in'] = dict(blend='bed.blend', object='bed', tag='bed_cl
     lods=[18000, 7000], title='slept-in full size bed with a wooden headboard', front_is='the foot end',
     author='made by script; fabric scans by colormass and Rico Cilliers, wood scan by Dimitrios Savva and Rico Cilliers', licence='CC0-1.0',
     source='https://www.sleepfoundation.org/mattress-sizes/full-size-bed', fabrics=['rough_linen', 'poly_wool_herringbone'], surfaces=['weathered_brown_planks_diff', 'weathered_brown_planks_nor_gl'],
-    scripts=['bed.py', 'drape.py', 'cloth.py', 'tex.py', 'export.py', 'glbw.py', 'items_cfg.py'],
+    scripts=['bed.py', 'c1/blanket.py', 'drape.py', 'softsim.py', 'cloth.py', 'tex.py', 'export.py', 'glbw.py', 'items_cfg.py'],
     changes=['54 x 75 in mattress; frame and plank headboard made by script', 'quilt with a thrown-back corner and wool blanket settled by the cloth solver',
-             'two unequal pillows, one with a head dent', 'scanned CC0 cloth and wood at true size'])
+             'two unequal pillows, one with a head dent', 'scanned CC0 cloth and wood at true size',
+             '1.52 x 1.27 m wool blanket, 6 mm, with a stitched binding, thrown back over the foot corner'])

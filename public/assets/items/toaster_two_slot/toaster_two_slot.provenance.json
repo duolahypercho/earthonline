@@ -6,22 +6,22 @@
  "licence": "CC0-1.0",
  "front": "+Z",
  "changes": [
-  "two-slot brushed steel toaster modelled by script: slots with guard wires, black base, lever, browning knob, cord and plug, crumbs; fingerprints, grease and scorch painted"
+  "two-slot brushed steel toaster modelled by script: slots with guard wires, black base, lever, browning knob, cord and plug, crumbs; brush grain, fingerprints and smears from CC0 scans as roughness, browning at the slots painted"
  ],
  "pivotAnchor": "middle of the footprint on the surface it stands on; front +Z",
  "assets": {
   "toaster_two_slot": {
-   "path": "external/household-items/toaster_two_slot/toaster_two_slot.glb",
-   "sha256": "c6fc4a98d4793fa702a9c2a7d94ea17d324485a6bc32b9930a36170eda2b77ae",
-   "bytes": 1292064,
-   "triangles": 2650,
+   "path": "external/household-items/toaster_two_slot/toaster_two_slot-6032da36.glb",
+   "sha256": "6032da367431822833a4669bec6ec7e43170b792da99a925c0166c6d40d094fb",
+   "bytes": 1211036,
+   "triangles": 2722,
    "dimensionsM": [
-    0.2551,
+    0.2555,
     0.2147,
-    0.2399
+    0.2397
    ],
-   "sourceSha256": "c6fc4a98d4793fa702a9c2a7d94ea17d324485a6bc32b9930a36170eda2b77ae",
-   "sourceBytes": 1292064
+   "sourceSha256": "6032da367431822833a4669bec6ec7e43170b792da99a925c0166c6d40d094fb",
+   "sourceBytes": 1211036
   }
  },
  "sourceFiles": [
@@ -114,6 +114,34 @@
    "url": "https://ambientcg.com/get?file=Metal032_2K-JPG.zip (zip sha256 4b8884843c490963d5734be036c35639d064e7a817eb61145322f69c6c19895a)",
    "sha256": "b65d6b9091747bd81ee58adedcb6209d8ee21b2bde9298d7216989ada85ef622",
    "bytes": 16545
+  },
+  {
+   "file": "Metal009_4K-JPG_Roughness.jpg",
+   "page": "https://ambientcg.com/a/Metal009",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Metal009_4K-JPG.zip",
+   "sha256": "2abdd853150082b153fddca838cc91b0460ebe02f2abbcca744d15e1f748f389",
+   "bytes": 7257558,
+   "use": "brush grain"
+  },
+  {
+   "file": "Fingerprints002_1K-PNG_Opacity.png",
+   "page": "https://ambientcg.com/a/Fingerprints002",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "sha256": "306363d9b66afa52ed2dec8ea56db9f9ee3c95c78c3b293dda1d7f09b8b88328",
+   "bytes": 631256,
+   "use": "roughness mask"
+  },
+  {
+   "file": "SurfaceImperfections002_1K-JPG_Opacity.jpg",
+   "page": "https://ambientcg.com/a/SurfaceImperfections002",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "sha256": "79bb74885fc47d54689aea9889fe65bdae964243bcaede8ec12775a31132cc75",
+   "bytes": 604770,
+   "use": "roughness mask"
   }
  ],
  "sourceFilesChecked": true,
@@ -135,7 +163,7 @@
    "lib.py": "dd7cb8519bb15b4b25c082eb79baa1ac71a15f6bf750329a6c57caa1061c489f",
    "klib.py": "18a02f8512148dacc7daa3a0739cc7704e2e9fb3853737ba5ec152d40dd471f8",
    "common.py": "1870759dee6a18be56b96858d2306b99f36b331b6762abd5ef0303b226c70e5a",
-   "it_toaster_two_slot.py": "4ddb9e61ef046845ae8665fbf5878e9bd12dbbc68bfec8bbdf43d95127abe174"
+   "it_toaster_two_slot.py": "0ad4e7650ba88bcd4290f2fa943e7af99088b3fa038b51765e608caec29bd002"
   }
  },
  "original": {
@@ -232,6 +260,34 @@
     "url": "https://ambientcg.com/get?file=Metal032_2K-JPG.zip (zip sha256 4b8884843c490963d5734be036c35639d064e7a817eb61145322f69c6c19895a)",
     "sha256": "b65d6b9091747bd81ee58adedcb6209d8ee21b2bde9298d7216989ada85ef622",
     "bytes": 16545
+   },
+   {
+    "file": "Metal009_4K-JPG_Roughness.jpg",
+    "page": "https://ambientcg.com/a/Metal009",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Metal009_4K-JPG.zip",
+    "sha256": "2abdd853150082b153fddca838cc91b0460ebe02f2abbcca744d15e1f748f389",
+    "bytes": 7257558,
+    "use": "brush grain"
+   },
+   {
+    "file": "Fingerprints002_1K-PNG_Opacity.png",
+    "page": "https://ambientcg.com/a/Fingerprints002",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "sha256": "306363d9b66afa52ed2dec8ea56db9f9ee3c95c78c3b293dda1d7f09b8b88328",
+    "bytes": 631256,
+    "use": "roughness mask"
+   },
+   {
+    "file": "SurfaceImperfections002_1K-JPG_Opacity.jpg",
+    "page": "https://ambientcg.com/a/SurfaceImperfections002",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "sha256": "79bb74885fc47d54689aea9889fe65bdae964243bcaede8ec12775a31132cc75",
+    "bytes": 604770,
+    "use": "roughness mask"
    }
   ]
  }

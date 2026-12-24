@@ -56,6 +56,7 @@ CLOSET_W = 0.711                  # [C] 28 in (validate.py takes no door under 0
 DOOR_H = 2.03                     # [C] 80 in
 BASEBOARD = 0.083                 # [I]
 SWITCH_H = 1.22                   # [J] 48 in
+OUTLET_Z = 0.319                  # the living outlet's height; the corded outlet's run was made for it
 STAIR_W = 0.95                    # [B] at least 0.914
 RISERS = 15                       # [B] riser at most 0.197: 15 for SILL
 TREAD = 0.264                     # [B] at least 0.254
@@ -127,7 +128,7 @@ SIZES = {
     'range': (0.762, 0.680, 1.170),
     'cabinet_low_long': (2.440, 0.520, 0.680),
     'television_tube_small': (0.600, 0.471, 0.457),
-    'desk_lamp_jointed': (0.202, 0.614, 0.893),
+    'desk_lamp_jointed': (0.386, 0.614, 1.480),   # with the cord, which hangs to the floor
     'table_wood_plain': (1.134, 0.706, 0.800),
     'ceiling_lamp_globe': (0.432, 0.432, 0.592),
     'ceiling_socket_bulb_pull_chain': (0.110, 0.110, 0.165),
@@ -149,10 +150,10 @@ SIZES = {
     'mail_pile': (0.444, 0.331, 0.014),
     'stool': (0.330, 0.330, 0.459),
     'ladder': (0.533, 0.516, 1.865),            # folded, leaning back 12 degrees
-    'laundry_line': (3.101, 0.101, 1.962),
+    'laundry_line': (3.060, 0.875, 1.946),
     'area_drain': (0.159, 0.159, 0.008),
     'grill': (0.533, 0.514, 0.914),
-    'bed_double_slept_in': (1.659, 1.950, 1.050),
+    'bed_double_slept_in': (1.636, 1.965, 1.050),
     'coat_on_hook': (0.549, 0.124, 0.880),
     'table_lamp_cloth_shade': (0.380, 0.382, 0.641),
     'cord_lamp_to_socket': (0.075, 0.159, 0.448),  # shares the lamp's origin
@@ -169,6 +170,7 @@ SIZES = {
     'chair_plastic_garden': (0.642, 0.628, 0.880),
     'hose_wall_reel': (0.467, 0.250, 0.557),
     'trash_can_metal': (0.651, 0.558, 0.994),
+    'trash_can_metal_dented': (0.645, 0.552, 1.017),
     'pot_clay_stained': (0.266, 0.264, 0.222),
     'planter_box_wood': (0.913, 0.414, 0.425),
     'crate_plastic': (0.408, 0.298, 0.264),
@@ -207,7 +209,7 @@ SIZES = {
     'things_coffee_table': (0.675, 0.391, 0.163),
     'bookcase_low_filled': (0.934, 0.300, 1.141),
     'frames_wall_mixed': (1.174, 0.028, 0.696),
-    'things_cabinet_top': (0.628, 0.338, 0.190),
+    'things_cabinet_top': (0.630, 0.338, 0.191),
     'cord_extension_floor': (1.733, 0.136, 0.029),
     'slippers_cloth_pair': (0.326, 0.298, 0.062),
     'things_counter_back': (0.433, 0.192, 0.287),
@@ -223,9 +225,14 @@ SIZES = {
     'plant_leafy_tall': (0.585, 0.702, 1.347),
     'jacket_over_chair': (0.532, 0.356, 0.738),   # shares the white chair's origin
     'bag_cloth_slumped': (0.434, 0.406, 0.485),
-    'laundry_basket_full': (0.667, 0.543, 0.404),
+    'laundry_basket_full': (0.663, 0.495, 0.398),
     'towel_dish_on_hook': (0.299, 0.127, 0.711),
     'towel_hand_crumpled': (0.289, 0.233, 0.048),
+    'outlet_plate_with_plug_cord': (0.636, 0.054, 0.373),
+    'ceiling_light_dining': (0.330, 0.330, 0.158),
+    'wall_calendar_paper': (0.279, 0.013, 0.432),
+    'papers_table_pile': (0.503, 0.375, 0.095),
+    'picture_frame_thin_print': (0.435, 0.016, 0.564),
 }
 CABINET_BACK = 0.305              # floor cabinets and tops: origin to their back
 RANGE_BACK = 0.33
@@ -241,7 +248,8 @@ BOUNDS = {
     'fridge': (-0.438, FRIDGE_BACK, 0.0), 'mini_blind_122x107': (-0.045, 0.0, -0.537),
     'hose_wall_reel': (-0.250, 0.0, -0.279), 'throw_blanket_dark_fringed': (-0.388, 0.488, 0.093),
     'cabinet_filler': (-0.286, -0.198, 0.0), 'furnace_grille': (-0.035, 0.0, -0.835),
-    'bed_double_slept_in': (-0.965, 0.985, 0.0), 'coat_on_hook': (-0.124, 0.0, -0.857),
+    'bed_double_slept_in': (-0.980, 0.985, 0.0), 'laundry_line': (-0.448, 0.427, 0.0),
+    'laundry_basket_full': (-0.261, 0.234, 0.0), 'coat_on_hook': (-0.124, 0.0, -0.857),
     'ladder': (-0.062, 0.454, 0.0), 'grill': (-0.278, 0.236, 0.0),
     'cord_lamp_to_socket': (0.055, 0.214, -0.432), 'outlet_plate': (-0.0074, 0.0, -0.057),
     'shower_rail_curtain': (-0.266, -0.171, 0.066), 'toilet_two_piece': (-0.350, 0.359, 0.0),
@@ -255,6 +263,11 @@ BOUNDS = {
     'papers_magnets_panel': (-0.012, -0.001, -0.388), 'wall_clock_steel': (-0.047, 0.0, -0.160),
     'jacket_over_chair': (0.018, 0.374, 0.262), 'towel_dish_on_hook': (-0.127, 0.0, -0.688),
     'bag_cloth_slumped': (-0.115, 0.291, 0.0),
+    'outlet_plate_with_plug_cord': (-0.0545, -0.0000, -0.3164),
+    'ceiling_light_dining': (-0.1650, 0.1650, -0.1580),
+    'wall_calendar_paper': (-0.0134, 0.0001, -0.2160),
+    'papers_table_pile': (-0.2038, 0.1715, -0.0000), 'desk_lamp_jointed': (-0.3085, 0.3054, -0.5875),
+    'picture_frame_thin_print': (-0.0157, -0.0000, -0.2819),
     'plant_broadleaf_small': (-0.278, 0.445, 0.0), 'plant_leafy_tall': (-0.328, 0.374, 0.0),
 }
 LAID_Z = 0.003                    # a laid floor's underside: the game's plain floor face lies this high
@@ -275,7 +288,7 @@ YARD = [
     ('yard_broom', 'broom_push_leaning', 7.19, 1.80, 0.0, -90.0),
     ('yard_dustpan', 'dustpan_painted', 7.08, 2.30, 0.0, -63.0),
     ('yard_trash_a', 'trash_can_metal', 6.55, 5.45, 0.0, -82.0),
-    ('yard_trash_b', 'trash_can_metal', 6.62, 6.17, 0.0, -97.0),
+    ('yard_trash_b', 'trash_can_metal_dented', 6.62, 6.17, 0.0, -108.0),
     ('yard_pot_a', 'pot_clay_stained', 0.22, 2.80, 0.0, 33.0),
     ('yard_pot_b', 'pot_clay_stained', 0.34, 3.22, 0.0, 190.0),
     ('yard_planter', 'planter_box_wood', 7.12, 8.10, 0.0, 93.0),
@@ -306,9 +319,17 @@ def yard_area():
     def grown(id_, shape, points, plants, cover, patch, **more):
         return dict({'id': id_, shape: points, 'plants': plants, 'cover': cover, 'patch_m': patch}, **more)
 
+    # A lawn nobody waters: short worn grass, two mats of clover and one of oxalis that close over
+    # the soil, taller tufts only where no mower goes, dead leaves where the wind leaves them.
+    lawn = [[1.45, 19.2], [6.3, 19.2], [6.1, 26.0], [1.75, 26.4]]
     plantings = [
-        grown('lawn', 'outline', [[1.45, 19.2], [6.3, 19.2], [6.1, 26.0], [1.75, 26.4]],
-              [['poa', 8], ['oxalis', 2], ['dandelion', 1], ['plantain', 1]], 0.5, 1.1),
+        grown('lawn', 'outline', lawn, [['poa', 9], ['dandelion', 1], ['plantain', 1]], 0.4, 1.7, height_m=[0.05, 0.11]),
+        grown('clover_near', 'outline', [[4.1, 19.4], [5.7, 19.3], [6.2, 20.4], [5.9, 21.0], [4.9, 20.7], [4.0, 20.9], [3.7, 20.1]],
+              [['white-clover', 5], ['poa', 2]], 0.66, 0.9, height_m=[0.09, 0.15]),
+        grown('clover_far', 'outline', [[2.9, 24.6], [3.8, 24.0], [4.0, 25.0], [4.6, 25.6], [4.4, 26.2], [3.1, 26.0], [2.4, 25.6]],
+              [['white-clover', 4], ['plantain', 1], ['poa', 1]], 0.62, 0.8, height_m=[0.08, 0.14]),
+        grown('oxalis_mat', 'outline', [[5.3, 22.5], [6.1, 22.2], [6.35, 23.4], [6.2, 24.6], [5.5, 24.2], [5.1, 23.3]],
+              [['oxalis', 5], ['poa', 1]], 0.62, 0.8, height_m=[0.09, 0.18]),
         {'id': 'worn_path', 'outline': [[1.4, 19.2], [2.6, 19.3], [3.3, 23.9], [2.2, 24.2]], 'bare': True},
         grown('rough_back', 'outline', [[0.45, 26.4], [7.2, 26.0], [7.2, 30.4], [0.45, 30.4]],
               [['poa', 3], ['california-oatgrass', 2], ['plantain', 1], ['dandelion', 1]], 0.25, 1.4),
@@ -321,6 +342,10 @@ def yard_area():
               [['california-oatgrass', 2], ['sowthistle', 1.5], ['poa', 1]], 0.65, 1.0),
         grown('old_bed', 'outline', [[4.65, 28.25], [6.85, 28.25], [6.85, 29.35], [4.65, 29.35]],
               [['sowthistle', 2], ['poa', 2], ['oxalis', 1]], 0.5, 0.7),
+        grown('fence_foot_right', 'outline', [[7.12, 19.0], [right, 19.0], [right, 30.4], [7.2, 30.4], [6.95, 26.0], [7.2, 22.5]],
+              [['poa', 3], ['california-oatgrass', 1.5], ['oxalis', 1.5], ['sowthistle', 0.7]], 0.55, 1.2),
+        grown('leaves_left', 'outline', [[left, 19.1], [0.5, 19.2], [0.35, 23.8], [left, 24.0]], [['litter', 1]], 0.35, 1.0),
+        grown('leaves_corner', 'outline', [[6.3, 29.2], [right, 28.6], [right, back], [5.6, back]], [['litter', 1]], 0.4, 1.1),
     ]
     # What the ground is, a later shape over an earlier one: soil to the fences, a worn lawn
     # with bare patches, an old slab at the house and a broken path beside the lawn.
@@ -622,12 +647,17 @@ def furnish(front):
     put('living_outlet', 'outlet_plate', 1, 'living', X1, 1.37, 0.319, -90.0)
     put('table_books', 'books_stack', 1, 'living', X1 - 0.40, 1.145, 0.616, 17.0)
     put('wall_picture', 'picture_frame_white_wide', 1, 'living', X1 - 0.02, 2.66, 1.42, -90.0)
+    # the television's socket: the cord runs 0.60 and its last 0.05 goes under the cabinet's end
+    put('living_tv_cord', 'outlet_plate_with_plug_cord', 1, 'living', FRONT_X0,
+        2.68 - SIZES['cabinet_low_long'][0] / 2 - 0.55, OUTLET_Z, 90.0)
+    put('living_outlet_b', 'outlet_plate', 1, 'living', X1, 4.10, OUTLET_Z, -90.0)
     stand_x = FRONT_X0 + SIZES['cabinet_low_long'][1] / 2 + 0.02
     top = SIZES['cabinet_low_long'][2]
     put('tv_cabinet', 'cabinet_low_long', 1, 'living', stand_x, 2.68, yaw=90.0)
     put('tv', 'television_tube_small', 1, 'living', stand_x, 2.25, top, 93.0)
     put('cabinet_things', 'things_cabinet_top', 1, 'living', stand_x, 2.90, top, 90.0)
-    put('cabinet_lamp', 'desk_lamp_jointed', 1, 'living', stand_x, 3.55, top, 6.0)
+    # clamped on the cabinet's far end: the jaw's underside, 0.089 over the lamp's origin, lies on the top
+    put('cabinet_lamp', 'desk_lamp_jointed', 1, 'living', stand_x, 2.68 + SIZES['cabinet_low_long'][0] / 2 - 0.006, top - 0.089)
     put('armchair', 'armchair_wood_leather_worn', 1, 'living', HALL_X1 + 0.62, 4.12, yaw=38.0)
     put('window_chair', 'chair_wood_white', 1, 'living', FRONT_X0 + 1.02, 1.45, yaw=148.0)
     put('window_jacket', 'jacket_over_chair', 1, 'living', FRONT_X0 + 1.02, 1.45, yaw=148.0)
@@ -664,9 +694,19 @@ def furnish(front):
     # dining, seen from the living room
     put('table', 'table_wood_plain', 1, 'dining', HALL_X1 + PART + 1.33, MID_Y0 + 1.75, yaw=92.0)
     put('table_bag', 'bag_cloth_slumped', 1, 'dining', HALL_X1 + PART + 1.29, MID_Y0 + 1.96, SIZES['table_wood_plain'][2], 24.0)
-    put('dining_chair_a', 'chair_wood_ladderback_blue', 1, 'dining', HALL_X1 + PART + 0.52, MID_Y0 + 1.45, yaw=64.0)
-    put('dining_chair_b', 'chair_wood_white', 1, 'dining', HALL_X1 + PART + 2.08, MID_Y0 + 2.05, yaw=-101.0)
-    put('dining_box', 'cardboard_box_taped', 1, 'dining', STAIR_X0 - PART - 0.28, FLIGHT_Y1 - PART - 0.35, yaw=102.0)
+    put('dining_chair_a', 'chair_wood_ladderback_blue', 1, 'dining', HALL_X1 + PART + 0.50, MID_Y0 + 1.30, yaw=38.0)
+    put('dining_chair_b', 'chair_wood_white', 1, 'dining', HALL_X1 + PART + 2.16, MID_Y0 + 1.98, yaw=-128.0)
+    dine_w, dine_e, dine_n = HALL_X1 + PART, STAIR_X0 - PART, FLIGHT_Y1 - PART
+    # flat on the floor, square to the wall behind it, clear of the baseboard
+    put('dining_box', 'cardboard_box_taped', 1, 'dining', dine_w + SIZES['cardboard_box_taped'][0] / 2 + 0.02,
+        dine_n - SIZES['cardboard_box_taped'][1] / 2 - 0.016, LAID_TOP)
+    put('table_papers', 'papers_table_pile', 1, 'dining', dining_x, MID_Y0 + 1.38, SIZES['table_wood_plain'][2], 88.0)
+    put('dining_calendar', 'wall_calendar_paper', 1, 'dining', dining_x - 0.55, dine_n, 1.50)
+    put('dining_outlet', 'outlet_plate', 1, 'dining', dine_e - 0.45, dine_n, OUTLET_Z)
+    put('dining_print', 'picture_frame_thin_print', 1, 'dining', dine_e, MID_Y0 + 1.95, 1.50, -90.0)
+    # on the stub of wall beside the wide opening from the living room
+    put('switch_dining', 'switch_plate', 1, 'dining', dining_x - 1.8 / 2 - 0.12, MID_Y0, SWITCH_H, 180.0)
+    put('dining_fixture', 'ceiling_light_dining', 1, 'dining', dining_x, MID_Y0 + 1.75, LIVING_H)
 
     # kitchen: the sink under the back window, one counter line to the partition corner
     width = lambda asset: SIZES[asset][0]
@@ -720,6 +760,9 @@ def furnish(front):
     put('bedroom_blind', 'mini_blind_122x107', 1, 'bedroom', window_x, Y1, BLIND_TOP + BOUNDS['mini_blind_122x107'][2])
     put('nightstand', 'nightstand_painted', 1, 'bedroom', X1 - 0.30, Y1 - 0.29, yaw=-4.0)
     put('clock', 'alarm_clock_twin_bell', 1, 'bedroom', X1 - 0.34, Y1 - 0.30, 0.616, -27.0)
+    # the cord's end, 0.60 along, goes in behind the nightstand
+    put('bedroom_cord', 'outlet_plate_with_plug_cord', 1, 'bedroom', X1 - 0.30 - 0.60, Y1, OUTLET_Z)
+    put('bedroom_outlet', 'outlet_plate', 1, 'bedroom', window_x - 0.50, Y1, OUTLET_Z)
     put('garage_box_a', 'cardboard_box_taped', 0, 'garage', X1 - 0.34, Y1 - 0.40, yaw=98.0)
     put('garage_box_b', 'cardboard_box_taped', 0, 'garage', X1 - 0.31, Y1 - 0.43, 0.342, 76.0)
     put('garage_dustpan', 'dustpan_painted', 0, 'garage', X1 - 0.90, Y1 - 0.30, yaw=31.0)
@@ -745,7 +788,8 @@ def furnish(front):
     candela = round(LUMENS / (4 * math.pi), 1)
     for id_, owner, lift in (('living_light', 'living_table_lamp', 0.455), ('hall_light', 'hall_fixture', -0.12),
                              ('kitchen_light', 'kitchen_fixture', -0.44), ('bath_light', 'bath_fixture', -0.44),
-                             ('bedroom_light', 'bedroom_fixture', -0.44), ('garage_light', 'garage_fixture', -0.12)):
+                             ('bedroom_light', 'bedroom_fixture', -0.44), ('garage_light', 'garage_fixture', -0.12),
+                             ('dining_light', 'dining_fixture', -0.08)):
         x, y, z = at[owner]
         lamps.append({'id': id_, 'level': level[owner], 'at': [x, y, r(z + lift)], 'color': WARM_2700K, 'candela': candela,
                       'radius_m': BULB_R, 'belongs_to': owner})
@@ -770,7 +814,8 @@ def furnish(front):
     # the wall switch and the lamp's own work each other, so either one turns it off
     for plate, *works in (('switch_entry', 'living_light', 'living_table_lamp_switch'), ('switch_hall', 'hall_light'),
                           ('switch_kitchen', 'kitchen_light'), ('switch_bath', 'bath_light'),
-                          ('switch_bedroom', 'bedroom_light'), ('switch_garage', 'garage_light')):
+                          ('switch_bedroom', 'bedroom_light'), ('switch_garage', 'garage_light'),
+                          ('switch_dining', 'dining_light')):
         parts.append({'id': f'{plate}_toggle', 'level': level[plate], 'placement': plate, 'nodes': ['toggle'],
                       'motion': TOGGLE[0], 'handle': TOGGLE[1], 'prompt': 'Flip switch', 'seconds': 0.12,
                       'drives': works})

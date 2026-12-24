@@ -7,9 +7,9 @@
  "changes": [
   "origin at the middle of the back, on the wall plane (offset [0.0003, -0.0286, 0.002] m)",
   "front faces +Z, +Y up; node rotations baked into the vertices",
-  "hanging_picture_frame_02_artwork: albedo eased into 0.03-0.85 linear luminance (24.33% of used texels were below, 20.70% above)",
+  "the scan's print (a named building, signed) replaced: a flat view of the CC0 panorama rustig_koppie (yaw 0.0, pitch -2.0, 64.0 degrees wide), faded, in a cream card border; matte, roughness 0.8 (chosen)",
   "hanging_picture_frame_02: albedo eased into 0.03-0.85 linear luminance (3.26% of used texels were below, 16.09% above)",
-  "hanging_picture_frame_02_glass: scan glass had no alpha map (drew opaque black); now a flat blend pane, colour and alpha [1.0, 1.0, 1.0, 0.08], roughness 0.06 (chosen)"
+  "glass sheet removed (the frame has lost its glass): the game showed the window mirrored in it as a hard pale rectangle"
  ],
  "pivotAnchor": "wall mount; front +Z",
  "front": "+Z",
@@ -17,17 +17,17 @@
  "bulb": null,
  "assets": {
   "picture_frame_white_wide": {
-   "path": "external/household-items/picture_frame_white_wide/picture_frame_white_wide.glb",
-   "sha256": "1c8bc8928ddfc628f38a57460b052bf295fcd1d366ae85e7fc6a3822d8b732e4",
-   "bytes": 2871344,
-   "triangles": 3678,
+   "path": "external/household-items/picture_frame_white_wide/picture_frame_white_wide-8e834c42.glb",
+   "sha256": "8e834c422f6cf99c48e0be26c9fa4301d39db58aa2d0f0e5e7e8464fa9b7ad8c",
+   "bytes": 4581788,
+   "triangles": 3676,
    "dimensionsM": [
     0.7518,
     0.5,
     0.0331
    ],
-   "sourceSha256": "1c8bc8928ddfc628f38a57460b052bf295fcd1d366ae85e7fc6a3822d8b732e4",
-   "sourceBytes": 2871344
+   "sourceSha256": "8e834c422f6cf99c48e0be26c9fa4301d39db58aa2d0f0e5e7e8464fa9b7ad8c",
+   "sourceBytes": 4581788
   }
  },
  "sourceFiles": [
@@ -50,24 +50,6 @@
    "bytes": 419233
   },
   {
-   "file": "textures/hanging_picture_frame_02_artwork_diff_2k.jpg",
-   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/hanging_picture_frame_02/hanging_picture_frame_02_artwork_diff_2k.jpg",
-   "sha256": "92a822e480473a92a481327de111cd00bae94eebb28228567a4c88569e36c918",
-   "bytes": 432108
-  },
-  {
-   "file": "textures/hanging_picture_frame_02_artwork_nor_gl_2k.jpg",
-   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/hanging_picture_frame_02/hanging_picture_frame_02_artwork_nor_gl_2k.jpg",
-   "sha256": "d877cbc16df0f21b9f25027321ddf2d02d451824eafe2d5bf1d03f42d9bc90eb",
-   "bytes": 214002
-  },
-  {
-   "file": "textures/hanging_picture_frame_02_artwork_roughness_2k.jpg",
-   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/hanging_picture_frame_02/hanging_picture_frame_02_artwork_roughness_2k.jpg",
-   "sha256": "0551342319b57b44db8ca68408bd70555c065c2a4c29910bcad4e99c5233f5bb",
-   "bytes": 222104
-  },
-  {
    "file": "textures/hanging_picture_frame_02_diff_2k.jpg",
    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/hanging_picture_frame_02/hanging_picture_frame_02_diff_2k.jpg",
    "sha256": "3007b7b902b60df23a182e97f960abe3c577f4063e45c270688cc5cc7613ba2b",
@@ -78,13 +60,55 @@
    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/hanging_picture_frame_02/hanging_picture_frame_02_nor_gl_2k.jpg",
    "sha256": "07d7e14ee2cb81f78feb3a16a581795ffa352bf57bcef029e5edace01d039d0b",
    "bytes": 245446
+  },
+  {
+   "file": "things/living/downloads/prints/rustig_koppie.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/HDRIs/extra/Tonemapped%20JPG/rustig_koppie.jpg",
+   "page": "https://polyhaven.com/a/rustig_koppie",
+   "author": "Greg Zaal",
+   "licence": "CC0-1.0",
+   "sha256": "10684edfdce5a2621f86bbd175e78b7c72b77319f04d1ebce532912585dc015c",
+   "bytes": 5278261,
+   "use": "the print"
+  },
+  {
+   "file": "Paper001_1K-JPG_Color.jpg",
+   "url": "https://ambientcg.com/get?file=Paper001_1K-JPG.zip (zip sha256 5be094ffad8a6343ed96ec728e6eda3d84ae542cd2b16c32bc2ad67bb57a0013)",
+   "page": "https://ambientcg.com/a/Paper001",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "sha256": "e8db6f5b91f7882f4711ab5b2dc5c2e91f822d4f80a7d0081991532cf5cd9b9a",
+   "bytes": 398173,
+   "use": "paper grain"
+  },
+  {
+   "file": "Paper001_1K-JPG_NormalGL.jpg",
+   "url": "https://ambientcg.com/get?file=Paper001_1K-JPG.zip (zip sha256 5be094ffad8a6343ed96ec728e6eda3d84ae542cd2b16c32bc2ad67bb57a0013)",
+   "page": "https://ambientcg.com/a/Paper001",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "sha256": "ae083d9d11e13f686d1de0b5ba30518c3ecac6ec5ec06c2016462c9eb197c0dd",
+   "bytes": 1194449,
+   "use": "paper grain"
+  },
+  {
+   "file": "Paper001_1K-JPG_Roughness.jpg",
+   "url": "https://ambientcg.com/get?file=Paper001_1K-JPG.zip (zip sha256 5be094ffad8a6343ed96ec728e6eda3d84ae542cd2b16c32bc2ad67bb57a0013)",
+   "page": "https://ambientcg.com/a/Paper001",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "sha256": "28bcbbc7648ff0f99a47417b272bf98ae130126f74e8e5de640b7c2defd4e855",
+   "bytes": 437667,
+   "use": "paper grain"
   }
  ],
  "sourceFilesChecked": true,
  "generator": {
   "script": "items/src-scripts/build.py",
-  "scriptSha256": "90fdd31254af887d3c9dd282a304d2dd303031bfe163021199d5c5144f1482a9",
-  "blender": "4.5.3 LTS"
+  "scriptSha256": "5ded4132785cc1e160b2d27bbd3e01237ab156ad3693f82e381c0632b0c0d752",
+  "blender": "4.5.3 LTS",
+  "editScript": "items/work/c1/picture.py",
+  "editScriptSha256": "8dff9c037aea80486f74192d5aec257a620e942a8948d0a0438d3e6fae4e1446"
  },
  "original": {
   "author": "James Ray Cock",
@@ -110,24 +134,6 @@
     "bytes": 419233
    },
    {
-    "file": "textures/hanging_picture_frame_02_artwork_diff_2k.jpg",
-    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/hanging_picture_frame_02/hanging_picture_frame_02_artwork_diff_2k.jpg",
-    "sha256": "92a822e480473a92a481327de111cd00bae94eebb28228567a4c88569e36c918",
-    "bytes": 432108
-   },
-   {
-    "file": "textures/hanging_picture_frame_02_artwork_nor_gl_2k.jpg",
-    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/hanging_picture_frame_02/hanging_picture_frame_02_artwork_nor_gl_2k.jpg",
-    "sha256": "d877cbc16df0f21b9f25027321ddf2d02d451824eafe2d5bf1d03f42d9bc90eb",
-    "bytes": 214002
-   },
-   {
-    "file": "textures/hanging_picture_frame_02_artwork_roughness_2k.jpg",
-    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/hanging_picture_frame_02/hanging_picture_frame_02_artwork_roughness_2k.jpg",
-    "sha256": "0551342319b57b44db8ca68408bd70555c065c2a4c29910bcad4e99c5233f5bb",
-    "bytes": 222104
-   },
-   {
     "file": "textures/hanging_picture_frame_02_diff_2k.jpg",
     "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/hanging_picture_frame_02/hanging_picture_frame_02_diff_2k.jpg",
     "sha256": "3007b7b902b60df23a182e97f960abe3c577f4063e45c270688cc5cc7613ba2b",
@@ -138,6 +144,46 @@
     "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/hanging_picture_frame_02/hanging_picture_frame_02_nor_gl_2k.jpg",
     "sha256": "07d7e14ee2cb81f78feb3a16a581795ffa352bf57bcef029e5edace01d039d0b",
     "bytes": 245446
+   },
+   {
+    "file": "things/living/downloads/prints/rustig_koppie.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/HDRIs/extra/Tonemapped%20JPG/rustig_koppie.jpg",
+    "page": "https://polyhaven.com/a/rustig_koppie",
+    "author": "Greg Zaal",
+    "licence": "CC0-1.0",
+    "sha256": "10684edfdce5a2621f86bbd175e78b7c72b77319f04d1ebce532912585dc015c",
+    "bytes": 5278261,
+    "use": "the print"
+   },
+   {
+    "file": "Paper001_1K-JPG_Color.jpg",
+    "url": "https://ambientcg.com/get?file=Paper001_1K-JPG.zip (zip sha256 5be094ffad8a6343ed96ec728e6eda3d84ae542cd2b16c32bc2ad67bb57a0013)",
+    "page": "https://ambientcg.com/a/Paper001",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "sha256": "e8db6f5b91f7882f4711ab5b2dc5c2e91f822d4f80a7d0081991532cf5cd9b9a",
+    "bytes": 398173,
+    "use": "paper grain"
+   },
+   {
+    "file": "Paper001_1K-JPG_NormalGL.jpg",
+    "url": "https://ambientcg.com/get?file=Paper001_1K-JPG.zip (zip sha256 5be094ffad8a6343ed96ec728e6eda3d84ae542cd2b16c32bc2ad67bb57a0013)",
+    "page": "https://ambientcg.com/a/Paper001",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "sha256": "ae083d9d11e13f686d1de0b5ba30518c3ecac6ec5ec06c2016462c9eb197c0dd",
+    "bytes": 1194449,
+    "use": "paper grain"
+   },
+   {
+    "file": "Paper001_1K-JPG_Roughness.jpg",
+    "url": "https://ambientcg.com/get?file=Paper001_1K-JPG.zip (zip sha256 5be094ffad8a6343ed96ec728e6eda3d84ae542cd2b16c32bc2ad67bb57a0013)",
+    "page": "https://ambientcg.com/a/Paper001",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "sha256": "28bcbbc7648ff0f99a47417b272bf98ae130126f74e8e5de640b7c2defd4e855",
+    "bytes": 437667,
+    "use": "paper grain"
    }
   ]
  }

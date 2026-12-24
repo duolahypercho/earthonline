@@ -230,49 +230,85 @@ with T.group('letters'):
             (0.162, 0.114, (192, 196, 198), 'hand', 11, -0.022, 0.006, (0, 0.003, 0, 0.002)), (0.241, 0.105, (200, 192, 172), 'window', -2, 0.004, -0.008, (0.004, 0.001, 0.007, 0.0)))):
         sheet(T, f'let{k}', w, d, 0.0019, -0.158 + dx, -0.118 + dy, rot, 'paper', top=letter(col, kind, 60 + k), side=paper_side, curl=curl, nx=9, ny=5, seed=30 + k, stiff=8)
 
-# ---------------------------------------------------------------- candle burnt down, on a saucer
-def saucer(c):
-    rad = np.hypot(c.local[..., 0], c.local[..., 1])
-    c.alb[:] = lin((196, 190, 176)); c.rough[:] = 0.18
-    c.fill(((rad > 0.058) & (rad < 0.061)).astype(np.float32), lin((60, 80, 110)))
-    c.fill((c.local[..., 2] < 0.003).astype(np.float32), lin((150, 130, 110)), 0.7)
-    c.mix((rad < 0.052) * sstep(0.55, 0.62, fbm(c.local, 0.012, 29)) * 0.8, lin((176, 150, 112)), 0.45)   # spilt wax
+# ---------------------------------------------------------------- a side plate left after eating: crumbs and a fork
+def side_plate(c):
+    x, y, z = c.local[..., 0], c.local[..., 1], c.local[..., 2]
+    rad = np.hypot(x, y)
+    c.alb[:] = lin((208, 204, 192)) * (1 + (fbm(c.local, 0.03, 27) - 0.5) * 0.07)[..., None]; c.rough[:] = 0.16
+    c.fill(((rad > 0.069) & (rad < 0.0712)).astype(np.float32), lin((62, 80, 108)))
+    c.fill(((rad > 0.0728) & (rad < 0.0736)).astype(np.float32), lin((62, 80, 108)))
+    c.fill((z < 0.0025).astype(np.float32), lin((168, 154, 136)), 0.7)               # the unglazed foot
+    top = (c.nlocal[..., 2] > 0.5) & (rad < 0.056)
+    # butter and jam dragged by the fork: a few short curved strokes, and the grease they leave
+    for k, (cx, cy, r, a0, a1) in enumerate(((0.030, -0.004, 0.030, 2.4, 3.9), (0.024, 0.008, 0.033, 2.9, 4.1), (-0.010, -0.006, 0.020, -0.4, 0.9))):
+        d = np.abs(np.hypot(x - cx, y - cy) - r)
+        a = np.arctan2(y - cy, x - cx) % (2 * math.pi) if a0 > 0 else np.arctan2(y - cy, x - cx)
+        arc = top & (a > a0) & (a < a1)
+        m = arc * (1 - sstep(0.0006, 0.0028, d + (fbm(c.local, 0.004, 61 + k) - 0.5) * 0.004))
+        m = m * sstep(0.32, 0.6, fbm(c.local, 0.0025, 71 + k))
+        c.mix(m * 0.75, lin((150, 92, 44)), 0.3)
+    grease = top * sstep(0.45, 0.7, fbm(c.local, 0.018, 81))
+    c.rough[:] += 0.12 * grease
+    c.mix(top * (vnoise(c.local / 0.0009, 83) > 0.93) * sstep(0.4, 0.65, fbm(c.local, 0.02, 85)) * 0.8, lin((138, 98, 54)), 0.7)
 
-def wax(c):
-    z = c.local[..., 2]
-    rad = np.hypot(c.local[..., 0], c.local[..., 1])
-    c.alb[:] = lin((196, 174, 130)) * (1 + (fbm(c.local, 0.012, 4) - 0.5) * 0.16)[..., None]
-    c.rough[:] = 0.42 + (fbm(c.local, 0.006, 5) - 0.5) * 0.3
-    c.h += (fbm(c.local, 0.006, 15) - 0.5) * 0.0007
-    pool = (rad < 0.024) & (c.nlocal[..., 2] > 0.6)
-    c.rough[pool] = 0.3
-    c.mix(pool * np.exp(-((rad) / 0.009) ** 2) * 0.85, lin((50, 40, 30)), 0.5)
-    c.mix(sstep(0.6, 0.75, fbm(c.local, 0.004, 25)) * (rad < 0.028) * (z > 0.03) * 0.5, lin((80, 64, 44)))
-    c.dust(0.3)
+def crumb(c):
+    c.alb[:] = lin((164, 118, 68)) * (0.6 + 0.8 * fbm(c.local, 0.0016, 33))[..., None]; c.rough[:] = 0.85
+    c.h += (fbm(c.local, 0.0012, 35) - 0.5) * 0.0005
 
-with T.group('candle') as g:
-    T.paint(T.lathe('saucer', (0, 0, 0), (0, 0, 1), [(0.036, 0.0004), (0.042, 0.004), (0.064, 0.012), (0.063, 0.0138), (0.052, 0.0095), (0.036, 0.007), (0.0, 0.0068)], 'glaze', segs=24, smooth=55.0), saucer)
-    n = 22
-    ang = np.linspace(0, 2 * math.pi, n, endpoint=False)
-    lip = 0.052 + 0.012 * np.sin(ang * 1 + 0.6) + 0.004 * np.sin(ang * 3 + 2) + 0.002 * np.sin(ang * 7)
-    drip = np.exp(-((ang - 4.2) / 0.3) ** 2)
-    def ring(r, z):
-        return [(r[k] * math.cos(ang[k]), r[k] * math.sin(ang[k]), z[k]) for k in range(n)]
-    one = np.ones(n)
-    G = np.array([ring((0.042 + 0.010 * drip) * one, 0.0072 * one), ring((0.0355 + 0.007 * drip) * one, 0.012 * one), ring((0.0342 + 0.004 * drip) * one, 0.030 * one), ring(0.0346 + 0.0045 * drip, lip - 0.005),
-                  ring(0.0335 * one + 0.004 * drip, lip), ring(0.029 * one, lip + 0.0006), ring(0.023 * one, lip * 0.35 + 0.024), ring(0.012 * one, 0.034 * one), ring(0.0015 * one, 0.0335 * one)])
-    s = T._solid('wax', 'glaze', 'body', 0); T._grid(s, 'side', G, flip=False, wrap=True, smooth=60.0); T.paint(T._done(s), wax)
-    T.paint(T.tube('wick', [(0, 0, 0.033), (0.0005, 0, 0.040), (0.003, 0.001, 0.0455), (0.0065, 0.0012, 0.0465)], 0.0011, 'plastic', segs=5), lambda c: (c.alb.__setitem__(slice(None), lin((34, 30, 28))), c.rough.__setitem__(slice(None), 0.9)))
-    g.place(0.245, -0.092, 30.0)
+def fork_steel(c):
+    c.alb[:] = lin((168, 165, 158)) * (0.92 + 0.16 * fbm(c.local, 0.012, 18))[..., None]
+    c.rough[:] = 0.27 + (fbm(c.local, 0.009, 13) - 0.5) * 0.2
+    c.metal[:] = 1.0
+    used = (c.local[..., 0] < -0.022) * sstep(0.45, 0.68, fbm(c.local, 0.004, 41))     # food dried on the tines
+    c.mix(used * 0.8, lin((136, 90, 48)), 0.6, 0.0)
+
+FY = 0.012                                  # the fork lies a little beside the middle
+def flat_bar(name, stations, seg=8):
+    """stations: (x, y, z, half width, half thickness) along the fork."""
+    rings = [[(x, y + w * math.cos(2 * math.pi * k / seg), z + t * math.sin(2 * math.pi * k / seg)) for k in range(seg)] for x, y, z, w, t in stations]
+    T.loft(name, rings, 'metal', smooth=55.0)
+    s = T.solids[-1]
+    T._cap(s, 'a', rings[0], (-1.0, 0.0, 0.0)); T._cap(s, 'b', rings[-1], (1.0, 0.0, 0.0))
+    T._done(s); s.surf = 'metal'
+    T.paint(s, fork_steel)
+
+with T.group('plate') as g:
+    T.paint(T.lathe('sideplate', (0, 0, 0), (0, 0, 1), [(0.047, 0.0004), (0.052, 0.0035), (0.0772, 0.0142), (0.0765, 0.0160), (0.064, 0.0105), (0.055, 0.0072), (0.0, 0.0070)], 'glaze', segs=28, smooth=55.0), side_plate)
+    flat_bar('forkhandle', [(-0.0135, FY, 0.0086, 0.0098, 0.0009), (-0.006, FY, 0.0090, 0.0075, 0.0011), (0.004, FY, 0.0100, 0.0033, 0.0014), (0.020, FY, 0.0118, 0.0028, 0.0013),
+                            (0.045, FY, 0.0143, 0.0036, 0.0012), (0.075, FY, 0.0173, 0.0050, 0.0012), (0.104, FY, 0.0199, 0.0068, 0.0012), (0.117, FY, 0.0209, 0.0062, 0.0011), (0.121, FY, 0.0211, 0.0032, 0.0008)])
+    for k, ty in enumerate((-0.0081, -0.0027, 0.0027, 0.0081)):
+        flat_bar(f'tine{k}', [(-0.0505, FY + ty * 0.93, 0.0081, 0.0004, 0.0003), (-0.040, FY + ty, 0.0079, 0.0011, 0.0006), (-0.027, FY + ty, 0.0079, 0.0013, 0.0008),
+                              (-0.0125, FY + ty, 0.0086, 0.0015, 0.0009)], seg=6)
+    cr = np.random.default_rng(7)
+    spots = [(cr.normal(-0.012, 0.016), cr.normal(-0.020, 0.010)) for _ in range(11)] + [(cr.normal(0.028, 0.008), cr.normal(-0.008, 0.012)) for _ in range(6)] \
+          + [(cr.uniform(-0.045, 0.045), cr.uniform(-0.045, -0.015)) for _ in range(5)]
+    for k, (cx, cy) in enumerate(spots):
+        if math.hypot(cx, cy) > 0.049: cx, cy = cx * 0.049 / math.hypot(cx, cy), cy * 0.049 / math.hypot(cx, cy)
+        r = float(cr.uniform(0.0011, 0.0026)) * (1.9 if k in (2, 13) else 1.0)
+        a0, stretch = cr.uniform(0, 6.28), cr.uniform(0.7, 1.5)
+        def loop(f, z):
+            out = []
+            for i in range(5):
+                q = a0 + 2 * math.pi * i / 5
+                rr = r * f * cr.uniform(0.7, 1.3)
+                out.append((cx + rr * math.cos(q) * stretch, cy + rr * math.sin(q), z))
+            return out
+        base, mid, top_ = loop(0.85, 0.0069), loop(1.0, 0.0069 + r * 0.45), loop(0.35, 0.0069 + r * cr.uniform(0.7, 1.0))
+        T.loft(f'crumb{k}', [base, mid, top_], 'cardboard', smooth=20.0)
+        s = T.solids[-1]
+        T._cap(s, 'under', base, (0.0, 0.0, -1.0)); T._cap(s, 'over', top_, (0.0, 0.0, 1.0))
+        T._done(s); s.surf = 'cardboard'
+        T.paint(s, crumb)
+    g.place(0.230, -0.092, -55.0)
 
 P = np.concatenate([np.array(s.tri).reshape(-1, 3) for s in T.solids])
 lo, hi = P.min(0), P.max(0)
-off = V(-(lo[0] + hi[0]) / 2, -(lo[1] + hi[1]) / 2, 0)
+off = V(0.004696920804390575, 0.021113241123657034, 0.0)     # the first version's centre, kept so the origin does not move
 print('footprint', hi - lo)
 T.move(T.solids, T=off)
 
 export(T, 'things on top of a low cabinet',
-       ['video cassettes and disc cases, a small radio, a dish with keys and coins, a stack of letters, a burnt-down candle on a saucer: all modelled by script; invented titles, names and maker'],
+       ['video cassettes and disc cases, a small radio, a dish with keys and coins, a stack of letters, a used side plate with crumbs and a fork: all modelled by script; invented titles, names and maker'],
        ['refs/photos/f_living/l6544359.jpg (cases and small equipment beside and on a television)', 'refs/photos/f_living/c2349519.jpg (radio clock, papers, small things)'],
        dict(cassette='187 x 103 x 25 mm (VHS cassette, recalled standard)', disc='190 x 135 x 14 mm (keep case, recalled standard)', others='guessed'),
        limit=6000, fonts=FONTS)

@@ -118,7 +118,9 @@ if __name__ == '__main__':
             if r['blender_import_tris'] != r['triangles']: fails.append(f'{fn}: import triangle count differs')
         if meta.get('front') != '+Z' or not meta.get('front_is'): fails.append('front not recorded')
         base = f'{d}/{n}__body.glb' if os.path.exists(f'{d}/{n}__body.glb') else f'{d}/{n}.glb'
-        blo, bhi = build.bounds(read_glb(base)[0]['P']); lo_, hi_ = build.bounds(read_glb(f'{d}/{n}.glb')[0]['P'])
+        # a cord hangs from the thing and lies where it likes: it says nothing about where the thing stands
+        solid = lambda g: g['P'][np.char.find(g['M'].astype(str), '_cord:') < 0]
+        blo, bhi = build.bounds(solid(read_glb(base)[0])); lo_, hi_ = build.bounds(solid(read_glb(f'{d}/{n}.glb')[0]))
         mid = (blo + bhi) / 2
         off = {'floor': (lo_[1], mid[0], mid[2]), 'wall': (lo_[2], (lo_[0] + hi_[0]) / 2, (lo_[1] + hi_[1]) / 2), 'ceiling': (hi_[1],)}[meta['mount']]
         if max(abs(v) for v in off) > 0.002: fails.append(f'origin does not fit a {meta["mount"]} mount: {[round(float(v), 4) for v in off]}')

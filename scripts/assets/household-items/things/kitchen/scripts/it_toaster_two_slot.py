@@ -1,7 +1,7 @@
 """a brushed steel two-slot toaster, used: scorched top, fingered sides, crumbs, its cord up to the wall behind.
 Follows refs/photos/g_kitchen/l141614110 (steel body, black base, knobs on a counter against the wall) and
 work/refs/toaster_1.jpg (two-slot proportions, lever at one end)."""
-import math
+import math, os
 import numpy as np
 import klib, lib, common
 from lib import V, sstep, fbm, spline
@@ -12,7 +12,7 @@ CX = -0.012       # body centre: the lever and knob stick out on the right
 TOP = 0.181
 SLOTS = (-0.030, 0.030)
 SURFS = dict(common.SURFS,
-             brushed=Surf('Metal032', 0.3, lin(0.46, 0.45, 0.42), contrast=0.35, rough=0.34, metal=1.0, bump=0.12),
+             brushed=Surf('Metal032', 0.3, lin(0.56, 0.55, 0.52), contrast=0.0, rough=0.33, rough_var=0.0, metal=1.0, bump=0.0),
              inner=Surf('Metal032', 0.2, lin(0.09, 0.07, 0.05), contrast=1.0, rough=0.55, metal=1.0, bump=0.4),
              crumb=Surf('Paper001', 0.03, lin(0.36, 0.21, 0.08), contrast=2.0, rough=0.85, bump=1.6))
 
@@ -60,6 +60,8 @@ def make(m):
     rng = np.random.default_rng(5)
     spots = [(rng.uniform(-0.12, 0.10), -0.079 - abs(rng.normal(0, 0.011))) for _ in range(16)] + [(rng.normal(-0.11, 0.008), rng.normal(-0.075, 0.008)) for _ in range(9)]
     spots += [(CX + rng.uniform(-0.085, 0.07), rng.choice((-1, 1)) * rng.uniform(0.0, 0.006)) for _ in range(9)]
+    spots += [(CX + rng.uniform(-0.11, 0.115), -0.076 - abs(rng.normal(0.004, 0.006))) for _ in range(18)]
+    spots += [(rng.normal(0.104, 0.006), rng.uniform(-0.085, -0.02)) for _ in range(6)]
     for i, (x, y) in enumerate(spots):
         z0 = TOP if abs(y) < 0.02 else 0.0
         r = float(rng.uniform(0.0010, 0.0026)) * (1.5 if i % 7 == 0 else 1.0)
@@ -92,6 +94,23 @@ def _tet(m, name, base, apex):
 
 
 _cv = {}
+TEAM = klib.TEAM
+EXT = os.path.join(klib.KIT, 'refs_c1', 'surfaces')     # copies of CC0 scans, logged in refs_c1/sources.tsv
+# file, metres the picture covers (Metal009: front/surfaces/manifest.csv; the two masks: chosen, a print is about 18 mm wide)
+SCAN = dict(grain=(os.path.join(TEAM, 'front', 'surfaces', 'Metal009', 'Metal009_4K-JPG_Roughness.jpg'), 0.5),
+            finger=(os.path.join(EXT, 'Fingerprints002_1K-PNG_Opacity.png'), 0.20),
+            smear=(os.path.join(EXT, 'SurfaceImperfections002_1K-JPG_Opacity.jpg'), 0.30))
+_img = {}
+
+
+def take(key, s, t, off=(0.0, 0.0)):
+    """the scan's grey at metres (s along the picture's rows, t up), wrapping."""
+    path, size = SCAN[key]
+    if key not in _img:
+        a = klib.build.load_px(path)[..., 0]
+        k = max(1, a.shape[0] // 2048)
+        _img[key] = a.reshape(a.shape[0] // k, k, a.shape[1] // k, k).mean((1, 3))[..., None]
+    return lib.bilinear(_img[key], s / size + off[0], t / size + off[1])[..., 0]
 
 
 def paint(c):
@@ -103,37 +122,36 @@ def paint(c):
                 items.append(('Oswald.ttf', str(k + 1), 0.070 + 0.0245 * math.sin(math.radians(a)), 0.030 - 0.003 + 0.0245 * math.cos(math.radians(a)), 0.0098, 0.015))
             _cv['front'] = klib.canvas(0.100, 0.058, items, 8000)
         ink = klib.stamp(_cv['front'], x - (CX + 0.050 - 0.070), z - 0.028) * (c.N[..., 1] < -0.9)
-        brush = fbm(c.P, 0.0022, 3, 3, (0.04, 1.0, 1.0))                    # long horizontal grain
-        c.rough += ((brush - 0.5) * 0.14).astype(np.float32)
-        c.h += ((brush - 0.5) * 0.000015).astype(np.float32)
-        finger = np.zeros(z.shape, np.float32)
-        rng = np.random.default_rng(12)
-        pts = [(rng.uniform(0.02, 0.1), -0.077, rng.uniform(0.07, 0.15)) for _ in range(9)] + [(0.102, rng.uniform(-0.05, 0.05), rng.uniform(0.09, 0.165)) for _ in range(6)] \
-              + [(rng.uniform(-0.09, 0.06), -0.077, rng.uniform(0.04, 0.16)) for _ in range(5)]
-        for p in pts:
-            d = np.linalg.norm((c.P - np.float32(p)) * np.float32((1.25, 1, 0.8)), axis=-1)
-            ridge = 0.6 + 0.4 * np.sin((c.P[..., 2] * 0.7 + c.P[..., 0]) * 3600 + fbm(c.P, 0.006, 8, 2) * 9)
-            finger = np.maximum(finger, (sstep(0.010, 0.0065, d) * ridge).astype(np.float32))
-        c.rough += 0.34 * finger
-        c.alb *= (1 - 0.2 * finger)[..., None]
-        # grease film low on the sides, drips
-        grease = sstep(0.42, 0.72, fbm(c.P, 0.03, 21, 4)) * sstep(0.09, 0.02, z)
-        c.mix(grease.astype(np.float32) * 0.55, lin(0.21, 0.13, 0.045), 0.42, 0.2)
-        drip = sstep(0.69, 0.76, fbm(c.P, 0.006, 23, 3, (1, 1, 0.16))) * sstep(0.17, 0.09, z)
-        c.mix(drip.astype(np.float32) * 0.3, lin(0.17, 0.11, 0.045), 0.3, 0.3)
-        speck = sstep(0.74, 0.8, fbm(c.P, 0.0019, 24, 2))
-        c.mix(speck.astype(np.float32) * 0.5, lin(0.1, 0.065, 0.03), 0.6, 0.0)
-        # the scorched lid: straw to brown round the slots, hot side first
-        if c.name.startswith('lid') or True:
-            d = np.full(z.shape, 1.0, np.float32)
-            for sy in SLOTS:
-                q = np.maximum(np.abs(x - (CX - 0.004)) - 0.062, 0)
-                d = np.minimum(d, np.sqrt(q * q + (np.abs(y - sy) - 0.0) ** 2))
-            heat = sstep(0.043, 0.016, d + (fbm(c.P, 0.02, 31, 4) - 0.5) * 0.028) * sstep(TOP - 0.012, TOP - 0.001, z)
-            c.mix((heat * 0.62).astype(np.float32), lin(0.23, 0.12, 0.030), 0.45, 0.7)
-            burnt = sstep(0.026, 0.017, d + (fbm(c.P, 0.008, 32, 3) - 0.5) * 0.016) * sstep(TOP - 0.004, TOP, z) * sstep(-0.02, 0.06, x)
-            c.mix((burnt * 0.8).astype(np.float32), lin(0.055, 0.032, 0.018), 0.62, 0.2)
-        klib.dust(c, 0.6, 0.17)
+        # straight brush grain, along s (round the body and along the lid): the scan's own lines
+        g = take('grain', c.s, c.t) - 0.0
+        g = g - float(_img['grain'].mean())
+        c.rough += np.clip(g * 0.85, -0.09, 0.09).astype(np.float32)
+        c.alb *= (1.0 + np.clip(g * 0.22, -0.035, 0.035))[..., None]
+        c.h += np.clip(g * 0.00004, -0.000006, 0.000006).astype(np.float32)
+        # fingerprints where a hand goes (lever end, knob, top front edge, the long sides): roughness only
+        near = np.zeros(z.shape, np.float32)
+        for p, r in (((0.102, -0.02, 0.135), 0.055), ((0.060, -0.077, 0.095), 0.045), ((0.01, -0.077, 0.150), 0.040),
+                     ((-0.080, -0.077, 0.100), 0.040), ((-0.112, 0.0, 0.110), 0.045), ((0.02, 0.077, 0.130), 0.050)):
+            d = np.linalg.norm(c.P - np.float32(p), axis=-1)
+            near = np.maximum(near, sstep(r, r * 0.35, d).astype(np.float32))
+        fp = sstep(0.16, 0.62, take('finger', c.s, c.t, (0.13, 0.41)))
+        c.rough += (0.20 * fp * near * (1.0 - 0.6 * sstep(0.165, 0.178, z))).astype(np.float32)
+        # wiped smears and splashes over everything, lower sides more: roughness only
+        sm = take('smear', c.s, c.t, (0.37, 0.11))
+        c.rough += (np.clip(sm * 1.3, 0, 1) * (0.07 + 0.06 * sstep(0.09, 0.02, z))).astype(np.float32)
+        grease = sstep(0.42, 0.72, fbm(c.P, 0.03, 21, 4)) * sstep(0.07, 0.02, z)
+        c.rough += (0.10 * grease).astype(np.float32)
+        c.mix((grease * 0.14).astype(np.float32), lin(0.21, 0.13, 0.045), None, 0.6)
+        # browned round the slots: thin straw film, darker only at the hot ends of the openings
+        d = np.full(z.shape, 1.0, np.float32)
+        for sy in SLOTS:
+            q = np.maximum(np.abs(x - (CX - 0.004)) - 0.062, 0)
+            d = np.minimum(d, np.sqrt(q * q + (y - sy) ** 2))
+        heat = sstep(0.040, 0.016, d + (fbm(c.P, 0.016, 31, 4) - 0.5) * 0.022) * sstep(TOP - 0.010, TOP - 0.001, z)
+        c.mix((heat * 0.62).astype(np.float32), lin(0.30, 0.16, 0.045), 0.40, 0.8)
+        burnt = sstep(0.023, 0.017, d + (fbm(c.P, 0.006, 32, 3) - 0.5) * 0.012) * sstep(TOP - 0.003, TOP, z) * sstep(-0.05, 0.05, x)
+        c.mix((burnt * 0.75).astype(np.float32), lin(0.085, 0.047, 0.022), 0.55, 0.5)
+        klib.dust(c, 0.2, 0.17)
         c.mix((ink * 0.85).astype(np.float32), lin(0.05, 0.045, 0.04), 0.5, 0.0)
         seam = sstep(0.0011, 0.0004, np.abs(z - 0.160)) * (c.N[..., 2] < 0.6)
         c.h -= (seam * 0.0004).astype(np.float32)
@@ -164,5 +182,5 @@ def paint(c):
 
 
 SPEC = dict(make=make, surfs=SURFS, paint=paint, res=2048, limit=4000, box=(0.26, None, None), seed=21, fonts=('oswald',),
-            notes='two-slot brushed steel toaster modelled by script: slots with guard wires, black base, lever, browning knob, cord and plug, crumbs; fingerprints, grease and scorch painted',
+            notes='two-slot brushed steel toaster modelled by script: slots with guard wires, black base, lever, browning knob, cord and plug, crumbs; brush grain, fingerprints and smears from CC0 scans as roughness, browning at the slots painted',
             sizes='body 0.229 x 0.153 x 0.181 m, chosen to fit the 0.26 x 0.18 x 0.20 limit (usual two-slot size, not measured); cord ends 0.14 behind the middle, 0.20 above the counter as the brief asks')
