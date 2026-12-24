@@ -89,6 +89,20 @@ pub(crate) mod part {
     pub const AO: u32 = 1 << 16;
     /// The light of the reflection rays, with the rays traced (`--reflect-waves`).
     pub const REFLECT_LIGHT: u32 = 1 << 17;
+    /// (a near person) the hair's compute skinning and sway; its draw order; its deep opacity
+    /// map; the close-up scalp's coverage and shading; the near people's key shadow; their
+    /// subsurface passes.
+    pub const HAIR_SIM: u32 = 1 << 18;
+    pub const HAIR_ORDER: u32 = 1 << 19;
+    pub const HAIR_DOM: u32 = 1 << 20;
+    pub const HAIR_SCALP: u32 = 1 << 21;
+    pub const HERO_INSET: u32 = 1 << 22;
+    pub const HERO_SSS: u32 = 1 << 23;
+    /// Every bit above, for the test that no two share one.
+    #[cfg(test)]
+    pub const ALL: [u32; 24] = [SURFACE_CACHE, RADIANCE_CACHE, LAMPS, PROBE_TRACE, PROBE_LIGHT, INTEGRATE, LIST, LIST_LIGHT, GI_FILTER,
+        REFLECTIONS, SUN_SHADOW, LIGHT_FIELD, CONTACT, AGENT_CONTACT, CAR_PROBES, SKY_PYRAMID, AO, REFLECT_LIGHT, HAIR_SIM, HAIR_ORDER,
+        HAIR_DOM, HAIR_SCALP, HERO_INSET, HERO_SSS];
 }
 
 /// Whether this side leaves `part` out.
@@ -732,4 +746,20 @@ pub const NEVER_IN_FRAME: &[&str] = &[];
 /// "look_light.wgsl") and are not built again by `lab_city_build` or `lab_rebuild_traced`.
 pub fn not_rebuilt(file: &str) -> Vec<&'static str> {
     NOT_REBUILT.iter().filter(|(f, _)| *f == file).flat_map(|(_, parts)| parts.iter().copied()).collect()
+}
+
+#[cfg(test)]
+mod part_tests {
+    /// Each part a job can leave out has a bit of its own, so a job's `pass_skip` names what it
+    /// left out and no more.
+    #[test]
+    fn pass_skip_parts_share_no_bit() {
+        let mut seen = 0u32;
+        for bit in super::part::ALL {
+            assert_eq!(bit.count_ones(), 1);
+            assert_eq!(seen & bit, 0, "{bit}");
+            seen |= bit;
+        }
+        assert_eq!(seen, (1 << super::part::ALL.len()) - 1);
+    }
 }

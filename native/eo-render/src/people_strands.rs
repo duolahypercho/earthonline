@@ -1263,17 +1263,18 @@ impl PeopleStrandsGpu {
         let Some((total_strands, dom_active, draws)) = self.state.lock().unwrap().begin_dispatch() else {
             return;
         };
-        {
+        use crate::lab::{leaves_out, part};
+        if !leaves_out(part::HAIR_SIM) {
             let cat = self.catalog.lock().unwrap();
             let mut cpass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("hero-strands-sim"), timestamp_writes: None });
             cpass.set_pipeline(&self.sim_pipe);
             cpass.set_bind_group(0, &cat.sim_bg, &[]);
             cpass.dispatch_workgroups(total_strands.div_ceil(64), 1, 1);
         }
-        if let Some((order, _)) = &self.ordered && let Some(draw) = draws.iter().find(|d| d.ordered) {
+        if let Some((order, _)) = &self.ordered && let Some(draw) = draws.iter().find(|d| d.ordered) && !leaves_out(part::HAIR_ORDER) {
             order.encode(enc, draw.active_strands);
         }
-        if dom_active {
+        if dom_active && !leaves_out(part::HAIR_DOM) {
             self.encode_dom(enc, &draws);
         }
     }
