@@ -242,6 +242,31 @@ pub fn set_traced_model_ranges(ranges: Vec<std::ops::Range<usize>>) {
     *TRACED_MODELS.lock().unwrap() = ranges.into_iter().filter(|r| !r.is_empty()).collect();
 }
 
+/// (`--refit-moved-ray-vertices`) The vertex ranges the host will rewrite (lift cars and
+/// their doors, gate leaves, sliding doors, clock hands): an object that reads in one gets a
+/// structure apart from the parts that stand still, so a moving part refits and releases
+/// only itself. Set before the renderer is made.
+static MOVING_VERTICES: Mutex<Vec<std::ops::Range<u32>>> = Mutex::new(Vec::new());
+
+pub fn set_moving_vertices(mut ranges: Vec<std::ops::Range<u32>>) {
+    ranges.retain(|r| !r.is_empty());
+    ranges.sort_unstable_by_key(|r| r.start);
+    ranges.dedup_by(|next, kept| {
+        let touches = next.start <= kept.end;
+        if touches {
+            kept.end = kept.end.max(next.end);
+        }
+        touches
+    });
+    *MOVING_VERTICES.lock().unwrap() = ranges;
+}
+
+/// Whether `lo..hi` meets one of `ranges` (sorted, apart).
+fn meets(ranges: &[std::ops::Range<u32>], lo: u32, hi: u32) -> bool {
+    let at = ranges.partition_point(|r| r.end <= lo);
+    ranges.get(at).is_some_and(|r| r.start < hi)
+}
+
 pub fn traced_models() -> std::ops::Range<usize> {
     TRACED_MODELS.lock().unwrap().first().cloned().unwrap_or(0..0)
 }
@@ -1758,6 +1783,16 @@ pub fn static_cells_ranges(objects: &[GpuObject], indices: &[u32], vertex_capaci
 }
 
 fn static_cells_ranges_opt(objects: &[GpuObject], indices: &[u32], vertex_capacity: u32, models: &[std::ops::Range<usize>], split_street_far: bool, structures_apart: bool) -> Vec<(RtKey, Vec<RtGeom>, Vec3, Vec3)> {
+    // (launch switch, not the lab's toggle: the structures are made once)
+    let moving = if moved::asked() { MOVING_VERTICES.lock().unwrap().clone() } else { Vec::new() };
+    static_cells_apart(objects, indices, vertex_capacity, models, split_street_far, structures_apart, &moving)
+}
+
+/// The cells with the objects that read in `moving` (sorted, apart) in `RtKey::StaticModel`
+/// chunks of their own, one set per 8 m cell; none, as before.
+#[allow(clippy::too_many_arguments)]
+fn static_cells_apart(objects: &[GpuObject], indices: &[u32], vertex_capacity: u32, models: &[std::ops::Range<usize>], split_street_far: bool, structures_apart: bool, moving: &[std::ops::Range<u32>]) -> Vec<(RtKey, Vec<RtGeom>, Vec3, Vec3)> {
+    let mut movers: BTreeMap<(bool, i32, i32), Vec<(RtGeom, Vec3, Vec3)>> = BTreeMap::new();
     let mut cells: HashMap<(i32, i32), (Vec<RtGeom>, Vec3, Vec3)> = HashMap::new();
     let mut groves = Vec::new();
     let mut street_far: HashMap<u32, (Vec<RtGeom>, Vec3, Vec3)> = HashMap::new();
@@ -1784,6 +1819,17 @@ fn static_cells_ranges_opt(objects: &[GpuObject], indices: &[u32], vertex_capaci
             continue;
         }
         let g = RtGeom { base_vertex: base, vertex_count, first_index: o.first_index, index_count: count as u32, material: o.material, kind: o.kind & 255 };
+        // by the vertices it reads, not the range from its base
+        let moves = !moving.is_empty() && indices.get(first..first + count)
+            .and_then(|ix| ix.iter().copied().min())
+            .is_some_and(|low| meets(moving, base + low, base + vertex_count));
+        if moves {
+            let (mn, mx) = (Vec3::from(o.min), Vec3::from(o.max));
+            let c = (mn + mx) * 0.5;
+            let key = (detail, (c.x / STATIC_MODEL_CELL_M).floor() as i32, (c.z / STATIC_MODEL_CELL_M).floor() as i32);
+            movers.entry(key).or_default().push((g, mn, mx));
+            continue;
+        }
         if model {
             let (mn, mx) = (Vec3::from(o.min), Vec3::from(o.max));
             // Keep detail local even on large surfaces. Only the full index
@@ -1823,7 +1869,8 @@ fn static_cells_ranges_opt(objects: &[GpuObject], indices: &[u32], vertex_capaci
     out.extend(street_far.into_iter().map(|(grp, (g, mn, mx))| (RtKey::StreetFar(grp), g, mn, mx)));
     out.extend(structure_far.into_iter().map(|(grp, (g, mn, mx))| (RtKey::StructureFar(grp), g, mn, mx)));
     let mut chunk = 0u32;
-    for ((detail, ..), items) in model_buckets {
+    let still = model_buckets.into_iter().map(|((detail, ..), items)| (detail, items));
+    for (detail, items) in still.chain(movers.into_iter().map(|((detail, ..), items)| (detail, items))) {
         let key = |id| if detail { RtKey::AuthoredDetail(id) } else { RtKey::StaticModel(id) };
         let (mut geoms, mut mn, mut mx, mut tris) = (Vec::new(), Vec3::splat(f32::MAX), Vec3::splat(f32::MIN), 0u64);
         for (g, g_min, g_max) in items {
@@ -3316,14 +3363,9 @@ impl RtScene {
                 }
                 owners.forget(key);
             }
-            // The authored chunks lose their card as they always did. Another
-            // entry (a kit tile) keeps it: its cards are captured every frame,
-            // and dropping them would unlight the whole tile for one door.
-            if matches!(key, RtKey::StaticModel(_) | RtKey::AuthoredDetail(_))
-                && let Some(cache) = &self.surface_cache
-            {
-                cache.register(&self.queue, key, None);
-            }
+            // The card is kept: every page is captured again each frame against the
+            // structure as it is. Dropped, it would not come back, and the drop
+            // would empty the whole cache with every write.
             if built.is_some() && let Some(changes) = &mut st.static_changes {
                 changes.record(&st.instances, key, min, max);
             }

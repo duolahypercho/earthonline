@@ -197,7 +197,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     // shaders Apple's compiler refuses as they are: a time measured on them is not an ordinary build's
     status["built_for_size"] = json!(eo_render::pipeline_threads::built_for_size());
     status["merge_command_buffers"] = json!(eo_render::pipeline_threads::merge_command_buffers());
-    status["quiet_probe_faces"] = json!(eo_render::quiet_probe_faces::on());
+    status["quiet_probe_faces"] = json!(eo_render::quiet_probe_faces::active());
     // totals since the process began, by cache and cause, with the frames they cover
     status["cache_resets"] = eo_render::cache_log::status();
     if let Some(scene) = renderer.view_rt_scene() {

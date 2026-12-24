@@ -2352,22 +2352,25 @@ impl Renderer {
         let probe_draw_src = look::with_shader_features(city_features, || look::city_material_probe(probe_flags));
         let probe_draw_module = pipeline_threads::module(d, Some("draw-probe.wgsl"), &probe_draw_src);
         let lab_probe_face: Option<probe::LabFace> = lab::enabled().then(|| (city_features, draw_layout.clone(), std::mem::size_of::<Vertex>() as u64, attrs.to_vec(), probe_flags));
-        let probe_gpu = probe::ProbeGpu::new(
-            d,
-            &probe::ProbeInit {
-                object_buf: &object_buf,
-                group_buf: &group_buf,
-                object_count,
-                look_buf: look_gpu.look_buffer(),
-                draw_module: &probe_draw_module,
-                draw_layout: &draw_layout,
-                vertex_stride: std::mem::size_of::<Vertex>() as u64,
-                attrs: &attrs,
-                hdr_format: look::HDR_FORMAT,
-                depth_format: DEPTH_FORMAT,
-                bounded: ctx.bounded_draws,
-            },
-        );
+        let probe_init = probe::ProbeInit {
+            object_buf: &object_buf,
+            group_buf: &group_buf,
+            object_count,
+            look_buf: look_gpu.look_buffer(),
+            draw_module: &probe_draw_module,
+            draw_layout: &draw_layout,
+            vertex_stride: std::mem::size_of::<Vertex>() as u64,
+            attrs: &attrs,
+            hdr_format: look::HDR_FORMAT,
+            depth_format: DEPTH_FORMAT,
+            bounded: ctx.bounded_draws,
+        };
+        let mut probe_gpu = probe::ProbeGpu::new(d, &probe_init);
+        // (a lab) the other face shader too, for `quiet_probe_faces` to pick
+        if lab::enabled() {
+            let src = look::with_shader_features(city_features, || look::city_material_probe_variant(probe_flags, !quiet_probe_faces::on()));
+            probe_gpu.set_other_face(d, &probe_init, &pipeline_threads::module(d, Some("draw-probe.wgsl"), &src));
+        }
         perf_log::log_shader("probe-draw", &probe_draw_src, probe_t0.elapsed().as_secs_f64() * 1e3);
         // (the bounded draws: the single probe's faces take their bounds from its
         // count pass; the probe grid, which draws its faces through this list and
