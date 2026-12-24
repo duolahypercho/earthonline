@@ -1888,7 +1888,7 @@ fn run_job(io: &mut Io, lab: &mut Lab, job: &Job, out: &Path, isolated: bool) ->
         .collect();
     // (which of a side's changed functions the job calls, its pipelines' builders aside)
     #[cfg(feature = "engine")]
-    if let Some(s) = &lab.swaps {
+    if let Some(s) = &mut lab.swaps {
         [&job.new, &job.base].iter().filter_map(|s| s.code.as_deref()).for_each(|c| s.unmark(c));
     }
     let mem0 = memory();
@@ -2037,8 +2037,10 @@ fn run_job(io: &mut Io, lab: &mut Lab, job: &Job, out: &Path, isolated: bool) ->
     #[cfg(feature = "engine")]
     for (tag, side) in [("base", &job.base), ("new", &job.new)] {
         if let (Some(c), Some(s)) = (side.code.as_deref(), &lab.swaps) {
-            let (called, not) = s.called(c);
-            code.insert(tag.to_string(), json!({ "called": called, "not_called": not }));
+            let (called, mut not) = s.called(c);
+            let built = s.earlier(c);
+            not.retain(|f| !built.contains(f));
+            code.insert(tag.to_string(), json!({ "called": called, "built_pipelines": built, "not_called": not }));
         }
     }
     #[cfg(eo_resident_host)]

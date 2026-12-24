@@ -631,9 +631,11 @@ def summary(folder, r):
     for tag, c in (r.get("code") or {}).items():
         # A library-only side has no patched branches to count. Its replay
         # measures the hooks. Keep coverage warnings for mixed jobs.
-        if not (c["called"] or c["not_called"]) and (r.get("resident_replay") or {}).get(tag):
+        # what ran only while the pipelines were built is in both sides' pictures: no function left out
+        built = c.get("built_pipelines") or []
+        if not (c["called"] or built or c["not_called"]) and (r.get("resident_replay") or {}).get(tag):
             continue
-        if not c["called"]:
+        if not (c["called"] or built):
             warnings.append(f"NOT measured: none of the {tag} side's changed Rust functions ran in this job ({', '.join(c['not_called'][:6])}). "
                             "They run at start-up, in another view or in the simulation, which a job holds still")
         elif c["not_called"]:

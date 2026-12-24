@@ -96,6 +96,8 @@ struct Code {
     entries: Vec<(usize, u32)>,
     marks: usize,
     functions: Vec<String>,
+    /// those called before the last [`Loader::unmark`]: what built the side's pipelines
+    earlier: std::collections::BTreeSet<String>,
 }
 
 impl Code {
@@ -233,9 +235,11 @@ impl Loader {
         put(&code.entries)
     }
 
-    /// Forget which of a side's functions were called.
-    pub fn unmark(&self, side: &Path) {
-        if let Some(c) = self.sides.get(side) {
+    /// Start counting a side's calls anew; those until now stay in [`Loader::earlier`].
+    pub fn unmark(&mut self, side: &Path) {
+        if let Some(c) = self.sides.get_mut(side) {
+            let until_now = c.called().0;
+            c.earlier.extend(until_now);
             // SAFETY: the side's own marks, one byte a function.
             unsafe { std::ptr::write_bytes(c.marks as *mut u8, 1, c.functions.len()) };
         }
@@ -244,6 +248,12 @@ impl Loader {
     /// A side's functions: those called since [`Loader::unmark`], and those not.
     pub fn called(&self, side: &Path) -> (Vec<String>, Vec<String>) {
         self.sides.get(side).map(Code::called).unwrap_or_default()
+    }
+
+    /// A side's functions that ran before [`Loader::unmark`] and not since: they built its pipelines.
+    pub fn earlier(&self, side: &Path) -> Vec<String> {
+        let Some(c) = self.sides.get(side) else { return vec![] };
+        c.called().1.into_iter().filter(|f| c.earlier.contains(f)).collect()
     }
 
     /// Tell the tool (`<dir>/applied.json`). `loaded`: whether the new code is in, also when something after it failed.
@@ -306,7 +316,7 @@ impl Loader {
         let f = &v["frames"];
         if f.is_null() {
             // (only shader texts changed: nothing to load)
-            return Ok((Code { entries: vec![], marks: 0, functions: vec![] }, Done { functions: 0, bytes: 0, what: v["what"].as_str().unwrap_or("").to_string() }, false));
+            return Ok((Code { entries: vec![], marks: 0, functions: vec![], earlier: Default::default() }, Done { functions: 0, bytes: 0, what: v["what"].as_str().unwrap_or("").to_string() }, false));
         }
         FRAMES.lock().unwrap().push((num(&f[0])? as usize, num(&f[1])? as usize, num(&f[2])? as usize, num(&f[3])? as usize));
 
@@ -343,7 +353,7 @@ impl Loader {
         write_code(&far)?;
         let functions: Vec<String> = list("functions").iter().filter_map(|n| n.as_str().map(str::to_string)).collect();
         let done = Done { functions: functions.len(), bytes: total, what: v["what"].as_str().unwrap_or("").to_string() };
-        Ok((Code { entries, marks: num(&v["marks"])? as usize, functions }, done, v["reuse_pipelines"] == true))
+        Ok((Code { entries, marks: num(&v["marks"])? as usize, functions, earlier: Default::default() }, done, v["reuse_pipelines"] == true))
     }
 }
 
