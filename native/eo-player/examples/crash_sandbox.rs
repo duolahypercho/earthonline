@@ -7,7 +7,8 @@
 //! `set` edits the cars' settings (data/vehicles.json) for this run. A scene: `hit` (wall, house,
 //! pole, kerb, car, side, rear, person, none; a house is a wall of triangles, as the city's are), `kmh`, and as wanted `off` (m to the left), `turned`
 //! (degrees: the thing hit), `brake`, `throttle`, `steer`, `after` (the pedals only count after
-//! the hit), `other_kmh` (the other car's), `seconds`, `wait` (s at rest first: the same hit at
+//! the hit), `thick` (m: a wall's), `behind` (m: a wall behind the person; `mesh`: of triangles),
+//! `other_kmh` (the other car's), `seconds`, `nose` (m: how high the bonnet's front edge is), `wait` (s at rest first: the same hit at
 //! another moment folds another way).
 //! OUT.js gets the way of every body and what is measured, for crash_sandbox.html beside it.
 //! `--watch` runs again whenever SCENES.json is saved: a setting shows at once, nothing is compiled.
@@ -31,9 +32,10 @@ impl GroundProvider for Flat {
     }
 }
 
-/// A drawn sedan's body and cabin, m from its road datum (damage/tests.rs, people_contact.rs).
+/// The fleet's sedan, m from its road datum: its body, and its cabin and bonnet as measured
+/// (eo-agents cabin.rs).
 const BODY: [[f32; 3]; 2] = [[-0.92, 0.2, -2.42], [0.92, 1.45, 2.43]];
-const CABIN: Cabin = Cabin { foot_y: 0.95, roof_y: 1.45, foot: [-1.9, 1.0, 0.86], roof: [-1.0, 0.2, 0.6] };
+const CABIN: Cabin = Cabin { foot_y: 1.0, roof_y: 1.44, foot: [-2.1, 0.95, 0.815], roof: [-1.0, 0.44, 0.625], nose_y: 0.72 };
 /// From the car's nose to what it hits.
 const GAP_M: f64 = 3.0;
 const HZ: f64 = 60.0;
@@ -57,32 +59,50 @@ fn run(scene: &Value) -> Value {
         let i = player.spawn_vehicle_with_config(world, sedan, at, yaw);
         let car = &mut player.vehicles[i];
         assert!(car.fit_chassis_bounds(world, BODY[0].into(), BODY[1].into()));
-        assert!(car.fit_cabin(world, CABIN), "the cabin fits the sedan");
+        let cabin = Cabin { nose_y: number("nose", f64::from(CABIN.nose_y)) as f32, ..CABIN };
+        assert!(car.fit_cabin(world, cabin), "the cabin fits the sedan");
         i
     };
     place(&mut player, &mut world, DVec3::ZERO, 0.0);
     let mut solid = None;
+    // A wall, solid or of triangles, its near face at `z` on the car's line.
+    let wall = |world: &mut CollisionWorld, mesh: bool, half: [f64; 3], pose: Pose| {
+        let half = half.map(|v| v as f32);
+        let shape = if mesh {
+            let (points, faces) = Cuboid::new(Vector::from_array(half)).to_trimesh();
+            ColliderBuilder::trimesh(points, faces).expect("a box has faces")
+        } else {
+            ColliderBuilder::cuboid(half[0], half[1], half[2])
+        };
+        world.physics.insert_collider(shape.position(pose).friction(0.6).collision_groups(wall_groups()), None);
+    };
     match hit {
         "wall" | "house" | "pole" | "kerb" => {
             let (shape, half) = match hit {
-                "house" => {
-                    let (points, faces) = Cuboid::new(Vector::new(6.0, 1.5, 3.0)).to_trimesh();
-                    (ColliderBuilder::trimesh(points, faces).expect("a box has faces"), [6.0, 1.5, 3.0])
-                }
-                "wall" => (ColliderBuilder::cuboid(6.0, 1.5, 0.5), [6.0, 1.5, 0.5]),
-                "pole" => (ColliderBuilder::cylinder(3.0, 0.15), [0.15, 3.0, 0.15]),
-                _ => (ColliderBuilder::cuboid(6.0, 0.075, 3.0), [6.0, 0.075, 3.0]),
+                "house" => (None, [6.0, 1.5, number("thick", 6.0) / 2.0]),
+                "wall" => (None, [6.0, 1.5, number("thick", 1.0) / 2.0]),
+                "pole" => (Some(ColliderBuilder::cylinder(3.0, 0.15)), [0.15, 3.0, 0.15]),
+                _ => (None, [6.0, 0.075, 3.0]),
             };
             // Its face crosses the car's line at `face`, or as far on as its near side needs.
             let on = if hit == "pole" { 0.0 } else { 0.92 * turned.tan().abs() };
-            let deep = f64::from(half[2]);
-            let at = [off + deep * turned.sin(), f64::from(half[1]), face + on + deep * turned.cos()];
+            let deep = half[2];
+            let at = [off + deep * turned.sin(), half[1], face + on + deep * turned.cos()];
             let pose = Pose::from_parts(Vector::from_array(at.map(|v| v as f32)), Rotation::from_rotation_y(turned as f32));
-            world.physics.insert_collider(shape.position(pose).friction(0.6).collision_groups(wall_groups()), None);
+            match shape {
+                Some(shape) => { world.physics.insert_collider(shape.position(pose).friction(0.6).collision_groups(wall_groups()), None); }
+                None => wall(&mut world, hit == "house", half, pose),
+            }
             solid = Some(json!({"half": half, "at": at, "turned": turned, "round": hit == "pole"}));
         }
         "car" => { place(&mut player, &mut world, DVec3::new(off, 0.0, face + nose), std::f64::consts::PI + turned); }
         "side" => { place(&mut player, &mut world, DVec3::new(0.0, 0.0, face + 0.92 ), std::f64::consts::FRAC_PI_2 + turned); }
+        "person" if scene.get("behind").is_some() => {
+            // The person has a thin wall `behind` them, of triangles with `mesh`.
+            let (deep, z) = (number("thick", 0.1) / 2.0, face + number("behind", 2.0));
+            wall(&mut world, scene["mesh"].as_bool().unwrap_or(false), [6.0, 1.5, deep], Pose::from_translation(Vector::new(0.0, 1.5, (z + deep) as f32)));
+            solid = Some(json!({"half": [6.0, 1.5, deep], "at": [0.0, 1.5, z + deep], "turned": 0.0, "round": false}));
+        }
         "rear" => { place(&mut player, &mut world, DVec3::new(off, 0.0, face - f64::from(BODY[0][2])), turned); }
         _ => {}
     }
@@ -121,7 +141,7 @@ fn run(scene: &Value) -> Value {
         player.fixed_step(&mut world, &input);
         let change = (vel(&world, bodies[0]) - was).length() * HZ / 9.81;
         hardest = hardest.max(change);
-        if touched.is_none() && change > 1.5 {
+        if touched.is_none() && (change > 1.5 || world.walking_bodies.vehicle_impacts > 0) {
             touched = Some(step);
         }
         for (k, v) in player.vehicles.iter().enumerate() {
@@ -141,10 +161,10 @@ fn run(scene: &Value) -> Value {
             track[k].push(row(p, q));
         }
         if let Some((_, pose)) = world.walking_bodies.poses(&world.physics).next() {
-            let at = DVec3::from(pose.feet.map(f64::from));
-            person_top = person_top.max(at.y);
+            let (at, turn) = (DVec3::from(pose.feet.map(f64::from)), DQuat::from_array(pose.rotation.map(f64::from)));
+            person_top = person_top.max((at + turn * DVec3::Y * eo_player::tuning::capsule::CENTER_FROM_FEET_M).y);
             person_far = person_far.max(at.z - f64::from(walker[2]));
-            track[bodies.len()].push(json!([at.x, at.y, at.z]));
+            track[bodies.len()].push(row(at, turn));
         }
     }
     let far: Vec<f64> = player.vehicles.iter().zip(&start).map(|(v, s)| (v.datum(&world) - *s).length()).collect();
@@ -159,6 +179,7 @@ fn run(scene: &Value) -> Value {
     });
     json!({
         "scene": scene, "solid": solid, "cars": bodies.len(), "track": track, "dented": dented, "height": player.vehicles[0].spec.height,
+        "cabin": {"foot_y": CABIN.foot_y, "roof_y": CABIN.roof_y, "foot": CABIN.foot, "roof": CABIN.roof, "nose_y": number("nose", f64::from(CABIN.nose_y))},
         "measured": {"hit": bounce, "hardest_step_g": hardest, "rise_m": rise, "lean_deg": lean, "nose_past_the_wall_m": into, "went_m": far, "faces_deg": turned_by,
             "dents": (0..bodies.len()).map(|k| dents(&world, k)).collect::<Vec<_>>(), "person_top_m": person_top, "person_thrown_m": person_far},
     })
@@ -217,7 +238,7 @@ fn all(path: &str, out: &str) -> anyhow::Result<()> {
         let r = run(scene);
         let m = &r["measured"];
         let f = |v: &Value| v.as_f64().map_or("-".into(), |v| format!("{v:.2}"));
-        println!("{:28} hit at {:>6} km/h, gives back {:>5}, hardest {:>6} g, rises {:>5} m, leans {:>6} deg, past the wall {:>5} m, went {:>6} m, dents {}, person up {} thrown {}",
+        println!("{:28} hit at {:>6} km/h, gives back {:>5}, hardest {:>6} g, rises {:>5} m, leans {:>6} deg, past the wall {:>5} m, went {:>6} m, dents {}, person's middle up to {} thrown {}",
             scene["name"].as_str().unwrap_or("?"), f(&m["hit"]["closing_kmh"]), f(&m["hit"]["given_back"]), f(&m["hardest_step_g"]), f(&m["rise_m"]), f(&m["lean_deg"]), f(&m["nose_past_the_wall_m"]), f(&m["went_m"][0]),
             m["dents"][0].as_array().into_iter().flatten().map(|d| f(&d["depth_m"])).collect::<Vec<_>>().join("+"), f(&m["person_top_m"]), f(&m["person_thrown_m"]));
         done.push(r);

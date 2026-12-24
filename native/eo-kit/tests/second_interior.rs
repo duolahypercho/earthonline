@@ -9,6 +9,7 @@ fn shop() -> HousePlan {
 
 #[test]
 fn a_second_interior_parses_and_validates_from_data_alone() {
+    let _still = crate::settings_still();
     let plan = shop();
     plan.check().expect("valid");
     assert_eq!((plan.storeys, plan.levels.len(), plan.fixed), (1, 1, true));
@@ -19,6 +20,7 @@ fn a_second_interior_parses_and_validates_from_data_alone() {
 
 #[test]
 fn a_test_fixture_is_never_offered_in_the_game() {
+    let _still = crate::settings_still();
     let plan = shop();
     assert!(all().iter().all(|p| p.id != plan.id));
     let plans = [plan];
@@ -30,6 +32,7 @@ fn a_test_fixture_is_never_offered_in_the_game() {
 
 #[test]
 fn its_hinged_door_moves_by_the_shared_motion() {
+    let _still = crate::settings_still();
     let plan = shop();
     let part = &plan.parts[0];
     // the leaf's free end swings from along the back wall to 0.8 m into the room

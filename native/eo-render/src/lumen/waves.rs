@@ -470,11 +470,12 @@ impl ProbeWaves {
         Self { layouts, rays, culled, shade, hits }
     }
 
-    /// The ray kernel again, its module rewritten by `change` (`--probe-aim-rays`).
+    /// The ray kernel again, its module rewritten by `change` (`--probe-aim-rays`). `outputs` may
+    /// hold more than the other kernels' do: Metal has no buffer left for the lighting ones.
     pub(super) fn rewrite_rays(&mut self, d: &wgpu::Device, shared: &Shared<'_>, outputs: &[wgpu::BindGroupLayoutEntry],
         source: &str, change: fn(String) -> String) {
-        let layout = layout(d, outputs, &[RAYS, MATRICES, PROBES, PROBE_GROUPS]);
-        self.rays = shared.pipeline(d, &layout, "lumen-probe-rays-aimed", "rt_trace", &change(probe_rays(source, false)));
+        self.layouts[0] = layout(d, outputs, &[RAYS, MATRICES, PROBES, PROBE_GROUPS]);
+        self.rays = shared.pipeline(d, &self.layouts[0], "lumen-probe-rays-aimed", "rt_trace", &change(probe_rays(source, false)));
     }
 
     /// Room for all 64 directions of every probe of `grid`. None where the
@@ -486,7 +487,16 @@ impl ProbeWaves {
     /// `targets` for a source that also binds `extra` buffers.
     pub(crate) fn targets_with(&self, d: &wgpu::Device, atlas: &wgpu::TextureView, grid: (u32, u32),
         extra: &[(u32, &wgpu::Buffer)]) -> Option<ProbeTargets> {
-        let extras = || extra.iter().map(|&(binding, b)| wgpu::BindGroupEntry { binding, resource: b.as_entire_binding() });
+        self.targets_of(d, atlas, grid, extra, &[])
+    }
+
+    /// `targets_with`, and `of_rays` for the ray kernel alone (`rewrite_rays`).
+    pub(super) fn targets_of(&self, d: &wgpu::Device, atlas: &wgpu::TextureView, grid: (u32, u32),
+        extra: &[(u32, &wgpu::Buffer)], of_rays: &[(u32, &wgpu::Buffer)]) -> Option<ProbeTargets> {
+        fn bound<'a>(list: &[(u32, &'a wgpu::Buffer)]) -> Vec<wgpu::BindGroupEntry<'a>> {
+            list.iter().map(|&(binding, b)| wgpu::BindGroupEntry { binding, resource: b.as_entire_binding() }).collect()
+        }
+        let extras = || bound(extra);
         let probes = u64::from(grid.0) * u64::from(grid.1);
         if probes > u64::from(d.limits().max_compute_workgroups_per_dimension) { return None; }
         let (rays, matrices) = ray_buffers(d, 64 * probes)?;
@@ -502,6 +512,7 @@ impl ProbeWaves {
             ];
             if stage == 0 {
                 entries.push(wgpu::BindGroupEntry { binding: PROBE_GROUPS, resource: groups.as_entire_binding() });
+                entries.extend(bound(of_rays));
             }
             entries.extend(extras());
             d.create_bind_group(&wgpu::BindGroupDescriptor {

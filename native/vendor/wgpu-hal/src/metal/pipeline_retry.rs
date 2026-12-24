@@ -1,44 +1,151 @@
-// Earth Online change. Apple's compiler runs in a process of its own. It aborts
-// on some large fragment shaders (macOS 27.2: a fatal error while it writes the
-// machine code; which ones hangs on chance, most of them discard), and then
-// every other build in flight fails with the same "interrupted connection".
+// Earth Online change. Apple's compiler runs in a process of its own, one for this
+// process. It goes away in two cases: it runs out of memory with several large texts in
+// it ("Failed to allocate segment from range group - out of space"), or it aborts on a
+// large fragment shader (macOS 27.2: a fatal error while it writes the machine code;
+// which ones hangs on chance, most of them discard). Either way every build in flight
+// fails with the same "interrupted connection": the words do not say which it was.
 //
-// Ordinary builds overlap. One that was interrupted is built again with the
-// other builds in this process kept out: it was a bystander if that works. If
-// not, the compiler refuses this very shader: it is built once more, optimised
-// for size, which takes another way through the same compiler. The pipeline's
-// label is remembered, so that later builds of it start there.
+// So (`Care`):
+// - large texts share a budget of bytes, so that the compiler is less likely to run out;
+//   small ones build beside them.
+// - a build that was interrupted is built again, a few at a time (`AGAIN_AT_ONCE`).
+// - one that is interrupted again is built with every other build kept out, up to twice.
+//   The second of those meets a compiler that started after the first went away, with
+//   nothing else in it. Only when that one goes away too is it this shader the compiler
+//   refuses: it is then built optimised for size, which takes another way through the
+//   same compiler, and its label is remembered. A memory failure never gets there.
+//
+// `EO_COMPILER_CARE=0` goes back to what was here before (no budget, one retry alone
+// and then for size), `EO_COMPILE_BUDGET_MB` sets the budget (0: no budget).
 //
 // Metal remembers the failure with the function object and answers the same
 // one again without compiling, so each further attempt needs libraries of its
 // own (`fresh`): a kept one would make every bystander look refused.
-use core::cell::Cell;
+use core::cell::{Cell, RefCell};
 use std::{
     collections::HashSet,
+    format,
     string::{String, ToString as _},
-    sync::{Mutex, RwLock},
+    sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError, RwLock},
+    vec::Vec,
 };
 
-static BUILDS: RwLock<()> = RwLock::new(());
-static REFUSED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+/// Metal text from this many bytes on counts against the budget.
+const LARGE: usize = 1 << 20;
+/// Bytes of large Metal text that compile at once, by default: six of the city's largest
+/// draw shaders (4.5 MB). One text larger than the budget compiles with no other large one.
+const BUDGET: usize = 27 << 20;
+/// Interrupted builds that are built again at once.
+const AGAIN_AT_ONCE: usize = 3;
+
+/// A count shared between threads: taken up to a limit, and given back.
+struct Gate {
+    held: Mutex<usize>,
+    freed: Condvar,
+    limit: usize,
+}
+
+impl Gate {
+    fn new(limit: usize) -> Self {
+        Self { held: Mutex::new(0), freed: Condvar::new(), limit }
+    }
+
+    /// Wait until `n` more fits, or nothing is held, and take it.
+    fn take(&self, n: usize) {
+        let mut held = lock(&self.held);
+        while *held > 0 && *held + n > self.limit {
+            held = self.freed.wait(held).unwrap_or_else(PoisonError::into_inner);
+        }
+        *held += n;
+    }
+
+    /// Take `n` whatever is held.
+    fn add(&self, n: usize) {
+        *lock(&self.held) += n;
+    }
+
+    fn give(&self, n: usize) {
+        *lock(&self.held) -= n;
+        self.freed.notify_all();
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// One attempt that runs: its number, label and bytes of large text.
+struct Flight {
+    id: u64,
+    label: String,
+    bytes: usize,
+}
+
+struct Care {
+    /// `false`: as before `Care`.
+    on: bool,
+    builds: RwLock<()>,
+    again: Gate,
+    /// `None`: no budget.
+    large: Option<Gate>,
+    refused: Mutex<Option<HashSet<String>>>,
+    flights: Mutex<(u64, Vec<Flight>)>,
+}
+
+/// The attempt on this thread; drops with it and gives its bytes back.
+struct Attempt {
+    care: &'static Care,
+    id: u64,
+    before: Option<(&'static Care, u64, usize)>,
+}
 
 std::thread_local! {
     static FOR_SIZE: Cell<bool> = const { Cell::new(false) };
     static FRESH: Cell<bool> = const { Cell::new(false) };
+    /// The attempt that runs here: its `Care`, its number and the bytes it holds.
+    static HERE: RefCell<Option<(&'static Care, u64, usize)>> = const { RefCell::new(None) };
+}
+
+impl Drop for Attempt {
+    fn drop(&mut self) {
+        let here = HERE.with(|h| h.replace(self.before));
+        if let (Some((_, _, bytes)), Some(large)) = (here, &self.care.large) {
+            if bytes > 0 {
+                large.give(bytes);
+            }
+        }
+        lock(&self.care.flights).1.retain(|f| f.id != self.id);
+    }
+}
+
+/// The build on this thread has a Metal text of `bytes` to compile. Waits while the large
+/// texts in flight fill the budget; a build that already holds one never waits (so no two
+/// builds wait for each other).
+pub(super) fn text(bytes: usize) {
+    if bytes < LARGE {
+        return;
+    }
+    let Some((care, id, held)) = HERE.with(|h| *h.borrow()) else {
+        return;
+    };
+    let Some(large) = &care.large else {
+        return;
+    };
+    if held == 0 {
+        large.take(bytes);
+    } else {
+        large.add(bytes);
+    }
+    HERE.with(|h| *h.borrow_mut() = Some((care, id, held + bytes)));
+    if let Some(flight) = lock(&care.flights).1.iter_mut().find(|f| f.id == id) {
+        flight.bytes += bytes;
+    }
 }
 
 /// Whether the build on this thread asks for small code (its fragment or
 /// compute stage; vertex stages stay as they are, for equal positions).
 pub(super) fn for_size() -> bool {
     FOR_SIZE.get()
-}
-
-/// The labels built for size because the compiler refused them, in order.
-pub fn built_for_size() -> std::vec::Vec<String> {
-    let refused = REFUSED.lock().unwrap_or_else(|err| err.into_inner());
-    let mut labels: std::vec::Vec<_> = refused.iter().flatten().cloned().collect();
-    labels.sort();
-    labels
 }
 
 /// Whether the build on this thread follows an interrupted one: no library
@@ -58,104 +165,249 @@ fn with<T>(flag: &'static std::thread::LocalKey<Cell<bool>>, build: impl FnOnce(
     build()
 }
 
-pub(super) fn compile<T, E>(
-    label: &str,
-    mut build: impl FnMut() -> Result<T, E>,
-    message: impl Fn(&E) -> Option<&str>,
-) -> Result<T, E> {
-    let interrupted = |result: &Result<T, E>| {
-        result.as_ref().err().and_then(&message).is_some_and(|s| {
-            s.contains("XPC_ERROR_CONNECTION_INTERRUPTED") || s.contains("interrupted connection")
-        })
-    };
-    let known = || {
-        let refused = REFUSED.lock().unwrap_or_else(|err| err.into_inner());
-        !label.is_empty() && refused.as_ref().is_some_and(|r| r.contains(label))
-    };
-    let small = known();
-    let first = {
-        let _shared = BUILDS.read().unwrap_or_else(|err| err.into_inner());
-        if small {
-            with(&FOR_SIZE, &mut build)
-        } else {
-            build()
+impl Care {
+    fn new(on: bool, budget: usize) -> Self {
+        Self {
+            on,
+            builds: RwLock::new(()),
+            again: Gate::new(AGAIN_AT_ONCE),
+            large: (on && budget > 0).then(|| Gate::new(budget)),
+            refused: Mutex::new(None),
+            flights: Mutex::new((0, Vec::new())),
         }
-    };
-    if !interrupted(&first) {
-        return first;
     }
 
-    let _alone = BUILDS.write().unwrap_or_else(|err| err.into_inner());
-    if !small {
-        let second = with(&FRESH, &mut build);
-        if !interrupted(&second) {
-            return second;
+    fn from_launch() -> Self {
+        let on = std::env::var("EO_COMPILER_CARE").map_or(true, |v| v.trim() != "0");
+        let budget = std::env::var("EO_COMPILE_BUDGET_MB").ok().and_then(|v| v.trim().parse::<usize>().ok());
+        Self::new(on, budget.map_or(BUDGET, |mb| mb << 20))
+    }
+
+    fn attempt<R>(&'static self, label: &str, build: impl FnOnce() -> R) -> R {
+        let id = {
+            let mut flights = lock(&self.flights);
+            flights.0 += 1;
+            let id = flights.0;
+            flights.1.push(Flight { id, label: label.to_string(), bytes: 0 });
+            id
+        };
+        let before = HERE.with(|h| h.replace(Some((self, id, 0))));
+        let _attempt = Attempt { care: self, id, before };
+        build()
+    }
+
+    /// The large texts in flight, largest first, for the log.
+    fn in_flight(&self) -> String {
+        let flights = lock(&self.flights);
+        let mut large: Vec<_> = flights.1.iter().filter(|f| f.bytes > 0).collect();
+        large.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+        let total: usize = large.iter().map(|f| f.bytes).sum();
+        let names: Vec<_> = large.iter().map(|f| format!("{:?} {:.1}", f.label, f.bytes as f64 / 1e6)).collect();
+        format!("{} builds, {} with large text ({:.1} MB): {}", flights.1.len(), large.len(), total as f64 / 1e6, names.join(", "))
+    }
+
+    fn compile<T, E>(
+        &'static self,
+        label: &str,
+        mut build: impl FnMut() -> Result<T, E>,
+        message: impl Fn(&E) -> Option<&str>,
+    ) -> Result<T, E> {
+        let interrupted = |result: &Result<T, E>| {
+            result.as_ref().err().and_then(&message).is_some_and(|s| {
+                s.contains("XPC_ERROR_CONNECTION_INTERRUPTED") || s.contains("interrupted connection")
+            })
+        };
+        let small = !label.is_empty() && lock(&self.refused).as_ref().is_some_and(|r| r.contains(label));
+        let mut run = |care: &'static Care, again: bool, size: bool| {
+            care.attempt(label, || match (again, size) {
+                (false, false) => build(),
+                (false, true) => with(&FOR_SIZE, &mut build),
+                (true, false) => with(&FRESH, &mut build),
+                (true, true) => with(&FRESH, || with(&FOR_SIZE, &mut build)),
+            })
+        };
+        // (the list of what was in flight is read before this attempt leaves it)
+        let mut seen = String::new();
+        let first = {
+            let _shared = self.builds.read().unwrap_or_else(PoisonError::into_inner);
+            let first = run(self, false, small);
+            if interrupted(&first) {
+                seen = self.in_flight();
+            }
+            first
+        };
+        if !interrupted(&first) {
+            return first;
         }
+        if self.on {
+            std::eprintln!("shader {label:?}: the compiler went away while it was built; then in flight: {seen}");
+            self.again.take(1);
+            let second = {
+                let _shared = self.builds.read().unwrap_or_else(PoisonError::into_inner);
+                run(self, true, small)
+            };
+            self.again.give(1);
+            if !interrupted(&second) {
+                std::eprintln!("shader {label:?}: a bystander, built as asked on the second try");
+                return second;
+            }
+        }
+
+        let _alone = self.builds.write().unwrap_or_else(PoisonError::into_inner);
+        // As before `Care`: once alone. With it: twice in a row, the second in a fresh compiler.
+        let tries = if self.on { 2 } else { usize::from(!small) };
+        for _ in 0..tries {
+            let result = run(self, true, small);
+            if !interrupted(&result) {
+                if self.on {
+                    std::eprintln!("shader {label:?}: a bystander, built as asked once alone");
+                }
+                return result;
+            }
+        }
+        let last = run(self, true, true);
+        if last.is_ok() && !small {
+            if self.on {
+                std::eprintln!("shader {label:?}: Apple's compiler refuses it (gone twice in a row with this one alone in it), built for size instead");
+            } else {
+                std::eprintln!("shader {label:?}: Apple's compiler refuses it, built for size instead");
+            }
+            if !label.is_empty() {
+                lock(&self.refused).get_or_insert_default().insert(label.to_string());
+            }
+        }
+        last
     }
-    let last = with(&FRESH, || with(&FOR_SIZE, &mut build));
-    if last.is_ok() && !small {
-        std::eprintln!("shader {label:?}: Apple's compiler refuses it, built for size instead");
-        let mut refused = REFUSED.lock().unwrap_or_else(|err| err.into_inner());
-        refused.get_or_insert_default().insert(label.to_string());
-    }
-    last
+}
+
+fn care() -> &'static Care {
+    static CARE: OnceLock<Care> = OnceLock::new();
+    CARE.get_or_init(Care::from_launch)
+}
+
+/// The labels built for size because the compiler refused them, in order.
+pub fn built_for_size() -> Vec<String> {
+    let refused = lock(&care().refused);
+    let mut labels: Vec<_> = refused.iter().flatten().cloned().collect();
+    labels.sort();
+    labels
+}
+
+pub(super) fn compile<T, E>(
+    label: &str,
+    build: impl FnMut() -> Result<T, E>,
+    message: impl Fn(&E) -> Option<&str>,
+) -> Result<T, E> {
+    care().compile(label, build, message)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{sync::mpsc, time::Duration, vec};
 
-    const GONE: &str = "XPC_ERROR_CONNECTION_INTERRUPTED";
+    const GONE: &str = "Metal: Error Domain=MTLLibraryErrorDomain Code=3 \"Compiler encountered XPC_ERROR_CONNECTION_INTERRUPTED\"";
+    const GONE_TOO: &str = "Metal: Compilation failed due to an interrupted connection: XPC_ERROR_CONNECTION_INTERRUPTED";
+    const BAD: &str = "Metal: program_source:12:7: error: use of undeclared identifier";
 
-    /// What a build that answers `answers` in turn ends with, and how each attempt was made.
-    fn run(label: &str, answers: &[Result<i32, &'static str>]) -> (Result<i32, &'static str>, Vec<bool>) {
-        let mut sizes = vec![];
-        let result = compile(
+    fn care(on: bool, budget: usize) -> &'static Care {
+        std::boxed::Box::leak(std::boxed::Box::new(Care::new(on, budget)))
+    }
+
+    /// What a build that answers `answers` in turn ends with, and how each attempt was made:
+    /// (for size, alone).
+    fn run(care: &'static Care, label: &str, answers: &[Result<i32, &'static str>]) -> (Result<i32, &'static str>, Vec<(bool, bool)>) {
+        let mut made = vec![];
+        let result = care.compile(
             label,
             || {
-                assert_eq!(BUILDS.try_read().is_err(), !sizes.is_empty(), "the first build shares, others are alone");
-                assert_eq!(fresh(), !sizes.is_empty(), "only the first build may use kept libraries");
-                sizes.push(for_size());
-                answers[sizes.len() - 1]
+                assert_eq!(fresh(), !made.is_empty(), "only the first build may use kept libraries");
+                made.push((for_size(), care.builds.try_read().is_err()));
+                answers[made.len() - 1]
             },
             |e| Some(*e),
         );
         assert!(!for_size() && !fresh());
-        (result, sizes)
+        assert!(lock(&care.flights).1.is_empty(), "no attempt stays listed");
+        (result, made)
     }
 
-    #[test]
-    fn a_bystander_is_built_again_as_it_is() {
-        assert_eq!(run("bystander", &[Err(GONE), Ok(1)]), (Ok(1), vec![false, false]));
-        assert_eq!(run("bystander", &[Ok(2)]), (Ok(2), vec![false]));
-    }
+    const AS_ASKED: (bool, bool) = (false, false);
+    const ALONE: (bool, bool) = (false, true);
+    const SIZE: (bool, bool) = (true, true);
 
     #[test]
-    fn a_refused_shader_is_built_for_size_and_starts_there_the_next_time() {
-        assert_eq!(run("refused", &[Err(GONE), Err(GONE), Ok(1)]), (Ok(1), vec![false, false, true]));
-        assert_eq!(run("refused", &[Ok(2)]), (Ok(2), vec![true]));
-        // (then a bystander itself: again for size, alone)
-        assert_eq!(run("refused", &[Err(GONE), Ok(3)]), (Ok(3), vec![true, true]));
-        assert_eq!(run("another", &[Ok(4)]), (Ok(4), vec![false]));
-        let listed = built_for_size();
-        assert!(listed.contains(&"refused".to_string()) && !listed.contains(&"another".to_string()));
-    }
-
-    #[test]
-    fn refused_every_way_is_the_last_error_and_not_remembered() {
-        let all = [Err(GONE), Err(GONE), Err("interrupted connection, for size")];
-        assert_eq!(run("hopeless", &all), (all[2], vec![false, false, true]));
-        assert_eq!(run("hopeless", &[Ok(1)]), (Ok(1), vec![false]));
-        // no label: nothing to remember it by
-        assert_eq!(run("", &[Err(GONE), Err(GONE), Ok(1)]).1, vec![false, false, true]);
-        assert_eq!(run("", &[Ok(1)]).1, vec![false]);
-    }
-
-    #[test]
-    fn ordinary_errors_and_successes_are_final() {
-        for answer in [Ok(42), Err("invalid texture binding")] {
-            assert_eq!(run("ordinary", &[answer]), (answer, vec![false]));
+    fn a_compiler_that_ran_out_never_makes_a_shader_small() {
+        let c = care(true, BUDGET);
+        for (answers, made) in [
+            (&[Ok(1)][..], vec![AS_ASKED]),
+            (&[Err(GONE), Ok(1)][..], vec![AS_ASKED, AS_ASKED]),
+            (&[Err(GONE), Err(GONE_TOO), Ok(1)][..], vec![AS_ASKED, AS_ASKED, ALONE]),
+            (&[Err(GONE), Err(GONE), Err(GONE), Ok(1)][..], vec![AS_ASKED, AS_ASKED, ALONE, ALONE]),
+        ] {
+            assert_eq!(run(c, "bystander", answers), (Ok(1), made));
         }
-        assert_eq!(run("ordinary", &[Err(GONE), Err("invalid")]), (Err("invalid"), vec![false, false]));
+        assert!(lock(&c.refused).is_none(), "nothing was marked");
+    }
+
+    #[test]
+    fn a_shader_the_compiler_refuses_alone_twice_is_built_for_size_from_then_on() {
+        let c = care(true, BUDGET);
+        let gone = [Err(GONE), Err(GONE), Err(GONE), Err(GONE), Ok(1)];
+        assert_eq!(run(c, "refused", &gone), (Ok(1), vec![AS_ASKED, AS_ASKED, ALONE, ALONE, SIZE]));
+        assert_eq!(run(c, "refused", &[Ok(2)]), (Ok(2), vec![(true, false)]));
+        assert_eq!(run(c, "another", &[Ok(3)]), (Ok(3), vec![AS_ASKED]));
+        let marked: Vec<_> = lock(&c.refused).iter().flatten().cloned().collect();
+        assert_eq!(marked, ["refused"]);
+    }
+
+    #[test]
+    fn other_errors_are_final_and_mark_nothing() {
+        let c = care(true, BUDGET);
+        assert_eq!(run(c, "wrong", &[Err(BAD)]), (Err(BAD), vec![AS_ASKED]));
+        assert_eq!(run(c, "wrong", &[Err(GONE), Err(BAD)]), (Err(BAD), vec![AS_ASKED, AS_ASKED]));
+        let never = [Err(GONE); 5];
+        assert_eq!(run(c, "hopeless", &never).0, Err(GONE));
+        assert!(lock(&c.refused).is_none());
+    }
+
+    #[test]
+    fn switched_off_it_is_as_before() {
+        let c = care(false, BUDGET);
+        assert!(c.large.is_none());
+        assert_eq!(run(c, "old", &[Err(GONE), Err(GONE), Ok(1)]), (Ok(1), vec![AS_ASKED, ALONE, SIZE]));
+        assert_eq!(run(c, "old", &[Err(GONE), Ok(2)]), (Ok(2), vec![(true, false), SIZE]));
+    }
+
+    /// Whether a build with texts of `sizes` gets them all within a moment, on a thread of its own.
+    fn builds(c: &'static Care, sizes: &'static [usize]) -> mpsc::Receiver<()> {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            c.attempt("other", || {
+                sizes.iter().for_each(|&n| text(n));
+                let _ = tx.send(());
+            })
+        });
+        rx
+    }
+
+    #[test]
+    fn large_texts_share_the_budget_and_small_ones_go_past() {
+        let c = care(true, 10 * LARGE);
+        let soon = Duration::from_millis(100);
+        let later = Duration::from_secs(20);
+        let waiting = c.attempt("holder", || {
+            text(4 * LARGE);
+            // a second stage never waits, though it takes the total past the budget
+            text(8 * LARGE);
+            builds(c, &[LARGE - 1, 100]).recv_timeout(later).expect("small texts do not wait");
+            let waiting = builds(c, &[2 * LARGE]);
+            assert!(waiting.recv_timeout(soon).is_err(), "the budget is full");
+            assert!(c.in_flight().contains("\"holder\" 12.6"), "{}", c.in_flight());
+            waiting
+        });
+        waiting.recv_timeout(later).expect("room once the first has ended");
+        // one text larger than the whole budget still builds, with no other large one
+        builds(c, &[40 * LARGE]).recv_timeout(later).expect("alone it goes");
     }
 }

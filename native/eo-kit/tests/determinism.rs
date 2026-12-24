@@ -31,6 +31,7 @@ fn mesh_bytes(kc: &KitCity, i: usize) -> Vec<u8> {
 
 #[test]
 fn same_record_gives_the_same_bytes_on_every_thread_and_order() {
+    let _still = crate::settings_still();
     let root = eo_kit::repo_root().expect("repo root");
     let (_city, kc) = KitCity::load(&root).expect("city");
     // Every 997th non-excluded building: all archetypes appear.

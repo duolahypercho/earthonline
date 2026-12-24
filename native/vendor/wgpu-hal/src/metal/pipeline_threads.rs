@@ -399,6 +399,11 @@ pub(super) fn fresh() -> bool {
     pipeline_retry::fresh()
 }
 
+/// See `pipeline_retry`: called with each Metal text before it compiles.
+pub(super) fn large_text(bytes: usize) {
+    pipeline_retry::text(bytes)
+}
+
 /// Run upstream's build of a pipeline and tell the observer how long it took.
 pub(super) fn timed<T>(
     label: Option<&str>,
@@ -414,6 +419,7 @@ pub(super) fn timed<T>(
         label.unwrap_or_default(),
         || {
             super::pipeline_reuse::begin();
+            super::own_archive::begin();
             let result = build();
             let (kept, timings) = super::pipeline_reuse::end();
             reused = kept;

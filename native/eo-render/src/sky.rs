@@ -4548,7 +4548,10 @@ impl SkyGpu {
         } else {
             day_k.powf(1.0 - night_t) * veh_night_k.powf(night_t)
         };
-        let props_flags = (tiles_any as u32) | ((o.neon_lights as u32) << 1) | (((o.shop_light >= 2) as u32) << 2) | ((o.vehicle_signal_lights as u32) << 3) | self.far_lamps_flag();
+        let props_flags = (tiles_any as u32) | ((o.neon_lights as u32) << 1) | (((o.shop_light >= 2) as u32) << 2) | ((o.vehicle_signal_lights as u32) << 3) | self.far_lamps_flag()
+            // (`--listed-lamps-once`) 32: the lamps made from faces are lit; 64: every interior
+            // lamp underground is in the list, so no dark face is without its lamp
+            | ((u32::from(crate::lamps_once::value() == 2)) << 5) | ((u32::from(crate::lamps_once::value() >= 1)) << 6);
         let tail_streak_k = if o.lamp_streaks {
             let night_tail = lamp_k * veh * lamps_on;
             // (`--photoreal` / `--streetscape-look`) In daytime overcast/drizzle/rain (`u.wet[0] > 0.12`,

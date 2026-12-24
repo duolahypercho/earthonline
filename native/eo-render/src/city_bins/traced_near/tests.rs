@@ -45,6 +45,32 @@ pub(crate) fn list_source(class: u32, free: bool) -> String {
     crate::city_bins::source(crate::rt_composite::ensure_rt_gbuf_wgsl(src, true, true, true))
 }
 
+/// With the play look's glass (`--real-windows` brings `--window-glass`) and with every
+/// feature at once, each list's shader still gives its near and its old form: a line of
+/// `look_light` that the rewrite does not know keeps every shader whole, and the switch then
+/// does nothing in the game.
+#[test]
+fn drop_replaced_light_acts_with_the_launch_lines_features() {
+    for features in [ShaderFeatures { window_glass: true, ..play() }, ShaderFeatures { window_glass: true, hybrid_rooms: true, glass_rt: true, window_sunlight: true, optics_pbr: true, ..play() }] {
+        with_shader_features(features, || {
+            for (name, class, free) in [
+                ("general-free", look::CITY_GENERAL, true),
+                ("general", look::CITY_GENERAL, false),
+                ("street-free", look::CITY_STREET, true),
+                ("street", look::CITY_STREET, false),
+                ("landmark", look::CITY_LANDMARK, false),
+            ] {
+                let list = list_source(class, free);
+                let dropped = if free { Dropped::Both } else { Dropped::Diffuse };
+                for (form, result) in [("near", try_source(&list, dropped)), ("old", try_old(&list, dropped))] {
+                    let src = result.unwrap_or_else(|e| panic!("{name}, {form}: kept whole by {e}"));
+                    crate::cache_visibility_test::validate(&src);
+                }
+            }
+        });
+    }
+}
+
 #[test]
 fn drop_replaced_light_takes_the_old_light_out_of_the_near_shaders() {
     with_shader_features(play(), || {
@@ -59,7 +85,7 @@ fn drop_replaced_light_takes_the_old_light_out_of_the_near_shaders() {
             let list = list_source(class, free);
             let dropped = if free { Dropped::Both } else { Dropped::Diffuse };
             for record in 0..2 {
-                let whole = signature::source(&list, Known { kind, record, folds: 0 }, &materials());
+                let whole = signature::source(&list, Known { kind, record }, &materials());
                 let near = try_source(&whole, dropped).unwrap_or_else(|e| panic!("{name}: kept whole by {e}"));
                 crate::cache_visibility_test::validate(&near);
                 // (the Metal texts, to compile on the processor and count what is left)

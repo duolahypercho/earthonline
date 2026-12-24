@@ -111,10 +111,6 @@ impl crate::Renderer {
     /// Put rows of the world's materials on the GPU, where every pass that draws or traces the
     /// world reads them. A row keeps its flags and its layer: they chose its shader at launch.
     pub fn write_materials(&self, queue: &wgpu::Queue, rows: &[(u32, crate::authored::GpuMaterial)]) {
-        // the bins' shaders have a record's whole numbers built in
-        if let Some(b) = &self.city_bins {
-            b.materials_edited(queue, rows);
-        }
         for (row, m) in rows {
             queue.write_buffer(&self._material_buf, u64::from(*row) * std::mem::size_of_val(m) as u64, bytemuck::bytes_of(m));
         }

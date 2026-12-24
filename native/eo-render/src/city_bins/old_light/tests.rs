@@ -17,8 +17,8 @@ fn drop_replaced_light_takes_the_special_list_at_two_alone() {
     assert_eq!([last_list(1), last_list(2)], [4, 5]);
     assert_eq!((SPECIAL, OLD_LISTS, dropped(false)), (5, 6, traced_near::Dropped::Diffuse));
     let kernels = kernel(true).expect("the sort's kernels");
-    assert!(kernels.contains("list > p.lists.x ||") && kernels.contains("    lists: vec4<u32>,\n};"));
-    assert_eq!(std::mem::size_of::<Near>(), 48, "eye, porch, lists");
+    assert!(kernels.contains("list > p.near_top.x ||") && kernels.contains("    near_top: vec4<u32>,\n};"));
+    assert_eq!(std::mem::size_of::<Near>(), 48, "eye, porch, the last near list");
     let features = ShaderFeatures { station: true, house: true, ..play() };
     for features in [play(), features, ShaderFeatures { park_aaa: true, ..features }] {
         with_shader_features(features, || {
@@ -117,7 +117,7 @@ fn drop_replaced_light_follows_the_materials_own_shaders() {
         for (class, free, kind) in [(look::CITY_GENERAL, true, 5), (look::CITY_STREET, false, 6), (look::CITY_LANDMARK, false, 4), (look::CITY_SPECIAL, false, 4)] {
             let list = crate::city_bins::traced_near::tests::list_source(class, free);
             for record in 0..materials.len() {
-                let src = signature::source(&list, Known { kind, record, folds: 0 }, &materials);
+                let src = signature::source(&list, Known { kind, record }, &materials);
                 assert!(near_source(&src, free).is_some(), "{class} {record}");
             }
         }

@@ -63,6 +63,7 @@ pub mod virtual_texture;
 pub mod city_bins; // (`--city-bins`)
 pub mod hex_skip; // (`--hex-weight-skip`)
 pub mod city_clusters; // (`--city-clusters`)
+pub mod one_joint; // (`--one-joint-pattern`)
 pub mod city_counts; // (`--city-counts`)
 pub mod light_by_cause; // (`--light-by-cause`)
 pub mod bounce_by_ray; // (`--bounce-by-ray`)
@@ -113,6 +114,7 @@ pub mod park_pbr4k;
 pub mod park_tree_mesh;
 pub mod hlod_trees; // hlod
 pub mod kit;
+pub mod kit_weld; // (`--weld-kit-vertices`)
 pub mod shopfront_door; // (`--enterable-houses`) a shop's street door
 pub mod enterable; // (`--enterable-houses`) a kit house's door and walk-in shell
 pub mod enterable_plans; // (`--house-plans`) a walk-in house's rooms from a floor-plan template
@@ -144,6 +146,7 @@ pub mod materials_live; // material records edited while the game runs, on the a
 pub mod car_wear; // (`--car-wear`, CM8) the fleet bodies' baked masks in the car shader
 pub mod car_age; // (`--car-wear`, CM3) each car's age and dirt in the car shader
 pub mod car_lamp_master; // (CM6, `--car-lamp-master`) the cars' lamps from their records (eo-agents data/car-lamps.json)
+mod own_switch; // (tests) a switch a test sets for its own thread
 pub mod car_wheel_master; // (CM7, `--car-wheel-master`) the wheels from their records and the tyres' maps
 pub mod car_decals; // (`--car-decals`, CM9) the cars' stickers and liveries in the car shader
 #[cfg(test)]
@@ -186,10 +189,12 @@ pub mod props; // props
 pub mod props_lib; // props
 pub mod props_lib2;
 pub mod props_leaf_vein; // (`--leaf-venation`, opt-in) the leaves' venation programs by their rows' leaf types
+pub mod props_leaf_glint;
 pub mod props_yards; // the rear-yard fence's model (`--yard-detail`)
 pub mod props_page_cull; // (`--posed-page-cull`) the sun pages' own prop lists
 pub mod shadow_local; // (`--local-shadow-updates`) a write drops only the sun pages it can change
 pub mod ray_guards; // (`--mirror-shell-late`, `--leaf-query-cards-only`) rays not worth tracing
+pub mod drawn_ground; // (`--drawn-ground-plane`) the ground here from the drawn street
 pub mod reflect_read_only; // (`--reflect-read-only`) no reflection ray the composite never reads
 pub mod veg_family; // the vegetation families: every props render model's family, or not a plant (VEGETATION-PLAN V0)
 pub mod yards; // the rear yards' ground classes in the terrain's shader (`--yard-detail`)
@@ -4323,16 +4328,13 @@ impl Renderer {
         b
     }
 
-    /// Writes the CC0 tables again while the game runs (the lab's A/B of a set), and tells the
-    /// bins which records carry a tag now. `false`: the tables are not attached.
+    /// Writes the CC0 tables again while the game runs (the lab's A/B of a set). `false`: the
+    /// tables are not attached.
     pub fn cc0_write_tables(&self, queue: &wgpu::Queue, mats: &[u8], layers: &[u8]) -> bool {
         let Some((mats_buf, layers_buf)) = self.cc0.table_buffers() else { return false };
         self.cc0.clear_height_max(queue); // (`--hex-weight-skip`) other scans now
         queue.write_buffer(mats_buf, 0, mats);
         queue.write_buffer(layers_buf, 0, layers);
-        if let Some(b) = &self.city_bins {
-            b.tags_written(queue, bytemuck::cast_slice(mats));
-        }
         true
     }
 
@@ -4344,9 +4346,6 @@ impl Renderer {
     /// every layer is written: the tables, the switch, and the arrays bound in group 0.
     pub fn cc0_finish(&self, queue: &wgpu::Queue, mats: &[[f32; 4]], layers: &[[f32; 4]]) {
         self.cc0.finish(queue, mats, layers);
-        if let Some(b) = &self.city_bins {
-            b.tags_written(queue, mats); // (`--city-bin-folds`)
-        }
         self.rebuild_draw_bgs(&self.look.device);
         self.bind_instance_cc0();
     }
@@ -5517,7 +5516,7 @@ impl Renderer {
                 && self.city_probe.is_none() && drs_active_size.is_none() && scaled_depth.is_none() && !self.debug_ids
                 && self.cluster_draw.as_ref().is_none_or(|c| c.in_arena() && c.material_layout().is_some())
                 && lab::toggle_u32("city_skip", 0) == 0 && lab::toggle_bool("city_bins", true)
-        }).and_then(|(b, bounds)| Some((b, bounds, b.begin(&self.queue, self.class_rt_pipelines.as_ref(), render_size, tube_lamps, &self.look.seal_boxes())?)));
+        }).and_then(|(b, bounds)| Some((b, bounds, b.begin(&self.queue, self.class_rt_pipelines.as_ref(), render_size, tube_lamps)?)));
         // (`--drop-replaced-light`) and then the composite says what it kept
         if let Some((_, c, _)) = &rt { c.set_kept(bins.as_ref().filter(|(_, _, f)| f.near).map(|_| render_size)); }
         // (`--city-clusters`) the kit's walls by cluster in the faces pass

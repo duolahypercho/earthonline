@@ -183,8 +183,8 @@ pub const SET_A_SETS: [(u32, ac::SetDef); 6] = [
 ];
 
 static SET_A_ON: AtomicU32 = AtomicU32::new(0);
-static GARAGE_FLOOR: AtomicBool = AtomicBool::new(true);
-static GARAGE_PATINA: AtomicBool = AtomicBool::new(true);
+static GARAGE_FLOOR: crate::own_switch::Switch = crate::own_switch::Switch::new(true);
+static GARAGE_PATINA: crate::own_switch::Switch = crate::own_switch::Switch::new(true);
 
 /// (`--no-garage-floor`) Off: restores the earlier `deck-concrete` finish (`concrete_floor_worn_001`,
 /// `MODE_NATURAL`, `#8f8b84`, flat-roof seams included). Set before `material_table` runs.
@@ -208,7 +208,7 @@ pub fn garage_patina() -> bool {
     GARAGE_PATINA.load(Ordering::Relaxed)
 }
 
-static SKIRT_PANELS: AtomicBool = AtomicBool::new(false);
+static SKIRT_PANELS: crate::own_switch::Switch = crate::own_switch::Switch::new(false);
 
 /// `--skirt-panels` (off in every run, tier and the play look; `--no-skirt-panels` keeps the
 /// skirts as before): the kit foundation skirts' bays (cc0.wgsl `kit_skirt`, `SF_AAA_DETAIL`)
@@ -254,7 +254,7 @@ fn set_a_loaded() -> impl Iterator<Item = &'static ac::SetDef> {
 /// is also used on its own by City Hall with `--dome-cladding`.
 pub use ac::STATION_SETS;
 
-static STATION_ON: AtomicBool = AtomicBool::new(false);
+static STATION_ON: crate::own_switch::Switch = crate::own_switch::Switch::new(false);
 
 /// The stations' sets on: set before the city's shaders and arrays are made.
 pub fn set_station_sets(on: bool) {
@@ -314,14 +314,14 @@ pub const GAS_STATION_SETS: [ac::SetDef; 5] = [
     ac::SetDef { id: "Fabric030", kind: ac::SetKind::Material, scale: ac::Scale::Metres([0.35, 0.35]), rough_default: 0.88 },
 ];
 
-static GAS_STATION_ON: AtomicBool = AtomicBool::new(false);
+static GAS_STATION_ON: crate::own_switch::Switch = crate::own_switch::Switch::new(false);
 
 /// The gas station's 4K machinery sets on: set before the city's shaders and arrays are made.
 /// (`--kit-scan-gaps`, SU2) kit finishes that drew only their 512 px kit bake take the scan
 /// class of the kit finish of the same kind and use: `signal-red` (kind `flat`, `facade-painted`,
 /// painted trim, fascia, doors and bulkheads) draws as `painted-white` does (same kind, same
 /// envClass in kit-material-specs.json). Off: the table as before.
-static KIT_SCAN_GAPS: AtomicBool = AtomicBool::new(false);
+static KIT_SCAN_GAPS: crate::own_switch::Switch = crate::own_switch::Switch::new(false);
 
 pub fn set_kit_scan_gaps(on: bool) {
     KIT_SCAN_GAPS.store(on, Ordering::Relaxed);
@@ -2277,7 +2277,7 @@ impl Cc0Gpu {
     /// The switches the frame uniform carries: the options, plus `RUN_ON` once ready.
     pub fn run_bits(&self) -> u32 {
         let o = self.options.load(Ordering::Relaxed);
-        if self.on.load(Ordering::Relaxed) && o != 0 { o | RUN_ON | crate::hex_skip::run_bit() } else { 0 }
+        if self.on.load(Ordering::Relaxed) && o != 0 { o | RUN_ON | crate::hex_skip::run_bit() | crate::one_joint::run_bit() } else { 0 }
     }
 
     pub fn set_options(&self, bits: u32) {

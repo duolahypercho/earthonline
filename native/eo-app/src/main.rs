@@ -580,6 +580,7 @@ fn configure_survey_foliage(a: &Args) -> Result<()> {
     eo_render::props::set_tree_shadow_detail(a.props2.tree_shadow_detail);
     eo_props::crown_light::set_enabled(a.props && a.props2.eztree && a.props2.leaf_light);
     eo_render::props_yards::set_room_light(a.props && a.props2.prop_room_light);
+    eo_render::props_leaf_glint::set_leaf_glint(a.props && a.props2.leaf_glint);
     let surveyed = a.props && a.props2.eztree;
     let far = surveyed && a.props2.tree_impostors && a.props2.photoreal_impostors;
     eo_props::survey_models::set_natural_leaves(a.props && a.props2.natural_leaves);
@@ -1423,7 +1424,9 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::city_bins::old_light::accepts(s) => {} // read by eo-render (city_bins/old_light.rs)
             s if eo_render::city_bins::surfaces::accepts(s) => {} // read by eo-render (city_bins/surfaces.rs)
             s if eo_render::hex_skip::accepts(s) => {} // read by eo-render (hex_skip.rs)
-            s if eo_render::city_bins::folds::accepts(s) => {} // read by eo-render (city_bins/folds.rs)
+            s if eo_render::one_joint::accepts(s) => {} // read by eo-render (one_joint.rs)
+            s if eo_render::kit::accepts_shared_room(s) => {} // read by eo-render (kit.rs)
+            s if eo_render::kit_weld::accepts(s) => {} // read by eo-render (kit_weld.rs)
             s if eo_render::agents::accepts_by_kind(s) => {} // read by eo-render (agents/by_kind.rs)
             s if eo_render::receivers_first::accepts(s) => {} // read by eo-render (receivers_first.rs)
             s if eo_render::agents::depth_first::accepts(s) => {} // read by eo-render (agents/depth_first.rs)
@@ -1432,6 +1435,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::props_page_cull::accepts(s) => {} // read by eo-render (props_page_cull.rs)
             s if eo_render::shadow_local::accepts(s) => {} // read by eo-render (shadow_local.rs)
             s if eo_render::reflect_read_only::accepts(s) => {} // read by eo-render (reflect_read_only.rs)
+            s if eo_render::drawn_ground::accepts(s) => {} // read by eo-render (drawn_ground.rs)
             s if crate::startup::TILE_RELEASE_SWITCHES.contains(&s) => {} // read by startup.rs
             s if eo_render::ray_guards::accepts(s) => {} // read by eo-render (ray_guards.rs)
             s if eo_render::water::near_fine::accepts(s) => {} // read by eo-render (water/near_fine.rs)
@@ -1449,6 +1453,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::pipeline_threads::loop_switch(s) => {}
             s if eo_render::pipeline_threads::ray_structure_switch(s) => {}
             s if eo_render::settled_uniforms::accepts(s) => {}
+            s if eo_render::pipeline_threads::archive_switch(s) => {}
             s if eo_render::pipeline_threads::command_buffer_switch(s) => {}
             "--start-underwater" => a.start_underwater = true,
             "--dive-site" => {
@@ -1699,6 +1704,9 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             // `--car-damage`) a hard crash takes power and bends the front end, and a wrecked
             // traffic car stays in the road with its hazards on (eo-player vehicle/wreck.rs).
             "--crash-drive" | "--no-crash-drive" => eo_player::vehicle::settings::set_crash_drive(s == "--crash-drive"),
+            // (`--struck-people`; on) a person whom a car hits slides over the ground and is thrown as
+            // far as measured, not metres up (eo-player people_contact.rs, world.rs `ground_edges`).
+            "--struck-people" | "--no-struck-people" => eo_player::people_contact::set_struck_people(s == "--struck-people"),
             // (`--crash-crumple`; off by default, in every tier and the play look; needs
             // `--car-damage`) a car folds up against what it hits (eo-player crumple.rs).
             "--crash-crumple" | "--no-crash-crumple" => eo_player::vehicle::settings::set_crash_crumple(s == "--crash-crumple"),
@@ -2334,6 +2342,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --car-damage         Each car's crash record: hits over the 49 CFR 581 bumper speeds and their dents, kept by the authoritative side and sent to every player; nothing drawn yet (opt-in; --no-car-damage: nothing measured)\n\
     --car-body-shape     Cars collide as their lower body and cabin, measured on the drawn body: nothing solid over a bonnet or a pickup's bed (opt-in, local play; with --car-materials; --no-car-body-shape: a box to the roof, as before)\n\
     --crash-drive        A hard crash takes engine power and bends the front end, and a wrecked traffic car stays in the road with its hazards on (opt-in, local play; with --car-damage; --no-crash-drive: a crash changes nothing in the driving, as before)\n\
+    --no-struck-people   A person whom a car hits can catch on the ground's inner edges and fly metres up, as before 2026-12-24 (default on: they slide, and are thrown as far as measured)\n\
     --crash-crumple      A car folds up against what it hits, as deep as its dent, and springs back by the speed it hit with; the dent shows as it folds (opt-in, local play; with --car-damage; --no-crash-crumple: it stops in one step, as a box, as before)\n\
     --crash-sound        The cars' crashes and scrapes, made from the blow itself, and tyres that squeal by their own slip (opt-in, local play; --no-crash-sound: a crash is silent, as before)\n\
     --breakaway-props    Sign posts, bins, hydrants and other street furniture give way to a car that hits them hard enough, by a table of published strengths (opt-in, local play; --no-breakaway-props: every one stops a car dead, as before)\n\
@@ -3404,6 +3413,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     let _build_guard = WORLD_BUILD.lock().unwrap_or_else(|error| error.into_inner());
     eo_render::configure_gltf_map_cache(if args.no_pbr_maps_cache { None } else { cache_dir(args) });
     eo_render::settled_uniforms::remember(cache_dir(args));
+    eo_render::pipeline_threads::keep_archives(cache_dir(args));
     // street props v2 (`--no-street-props-v2`): before anything reads the props manifest.
     eo_props::props_v2::set_street_props_v2(args.props && args.props2.street_v2);
     // wall-mounted electric utility meters (`--no-wall-meter-model`): before prop library & furniture build.
@@ -5851,7 +5861,9 @@ mod tests {
             .chain(&eo_render::city_bins::old_light::SWITCHES)
             .chain(&eo_render::city_bins::surfaces::SWITCHES)
             .chain(&eo_render::hex_skip::SWITCHES)
-            .chain(&eo_render::city_bins::folds::SWITCHES)
+            .chain(&eo_render::one_joint::SWITCHES)
+            .chain(&eo_render::kit::SHARED_ROOM_SWITCHES)
+            .chain(&eo_render::kit_weld::SWITCHES)
             .chain(&eo_render::agents::BY_KIND_SWITCHES)
             .chain(&eo_render::receivers_first::SWITCHES)
             .chain(&eo_render::agents::depth_first::SWITCHES)
@@ -5860,6 +5872,7 @@ mod tests {
             .chain(&["--posed-page-cull", "--no-posed-page-cull"])
             .chain(&["--local-shadow-updates", "--no-local-shadow-updates"])
             .chain(&["--reflect-read-only", "--no-reflect-read-only"])
+            .chain(&eo_render::drawn_ground::SWITCHES)
             .chain(&crate::startup::TILE_RELEASE_SWITCHES)
             .chain(&eo_render::ray_guards::SWITCHES)
             .chain(&eo_render::water::near_fine::SWITCHES)
@@ -5869,6 +5882,7 @@ mod tests {
             .chain(&eo_render::pipeline_threads::LOOP_SWITCHES)
             .chain(&eo_render::pipeline_threads::RAY_STRUCTURE_SWITCHES)
             .chain(&eo_render::settled_uniforms::SWITCHES)
+            .chain(&eo_render::pipeline_threads::ARCHIVE_SWITCHES)
             .chain(&eo_render::indirect_calls::SWITCHES)
             .chain(&eo_render::shadow_merge::SWITCHES)
             .chain(&eo_render::rt_scene::refit::SWITCHES)

@@ -40,6 +40,7 @@ fn letters_bytes(m: &RungMesh) -> Vec<u8> {
 /// would paint for a trade (no name, no brand, no mark), the cells in a byte.
 #[test]
 fn only_generic_phrases_and_their_cells() {
+    let _still = crate::settings_still();
     // every word any phrase is made of: shop categories and service descriptions.
     const WORDS: &[&str] = &[
         "CAFE", "COFFEE", "ESPRESSO", "SHOP", "RESTAURANT", "DINER", "NOODLES", "NOODLE", "HOUSE", "DIM", "SUM", "TAQUERIA", "TACOS", "PIZZA", "PIZZERIA", "SUSHI", "BURGERS", "DELI",
@@ -80,6 +81,7 @@ fn only_generic_phrases_and_their_cells() {
 /// Off: no lettering. On: the same words on every thread, in any order.
 #[test]
 fn the_same_words_for_a_tenancy_every_time() {
+    let _settings = crate::facade_settings(); // (another test's detail would change the plans between the two passes)
     let kc = city();
     let picks: Vec<usize> = (0..kc.records.len()).step_by(211).filter(|i| !kc.excluded.contains(i)).collect();
     for &i in picks.iter().take(40) {
@@ -110,6 +112,7 @@ fn the_same_words_for_a_tenancy_every_time() {
 /// in all four faces.
 #[test]
 fn every_lettered_vertex_names_a_cell_of_the_list() {
+    let _still = crate::settings_still();
     let kc = city();
     let cells = clutter::letter_cells();
     let mut modes = [0usize; 4];

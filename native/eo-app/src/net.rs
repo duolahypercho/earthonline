@@ -737,7 +737,9 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             s if eo_render::city_bins::old_light::accepts(s) => {} // read by eo-render (city_bins/old_light.rs)
             s if eo_render::city_bins::surfaces::accepts(s) => {} // read by eo-render (city_bins/surfaces.rs)
             s if eo_render::hex_skip::accepts(s) => {} // read by eo-render (hex_skip.rs)
-            s if eo_render::city_bins::folds::accepts(s) => {} // read by eo-render (city_bins/folds.rs)
+            s if eo_render::one_joint::accepts(s) => {} // read by eo-render (one_joint.rs)
+            s if eo_render::kit::accepts_shared_room(s) => {} // read by eo-render (kit.rs)
+            s if eo_render::kit_weld::accepts(s) => {} // read by eo-render (kit_weld.rs)
             s if eo_render::agents::accepts_by_kind(s) => {} // read by eo-render (agents/by_kind.rs)
             s if eo_render::receivers_first::accepts(s) => {} // read by eo-render (receivers_first.rs)
             s if eo_render::agents::depth_first::accepts(s) => {} // read by eo-render (agents/depth_first.rs)
@@ -746,6 +748,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             s if eo_render::props_page_cull::accepts(s) => {} // read by eo-render (props_page_cull.rs)
             s if eo_render::shadow_local::accepts(s) => {} // read by eo-render (shadow_local.rs)
             s if eo_render::reflect_read_only::accepts(s) => {} // read by eo-render (reflect_read_only.rs)
+            s if eo_render::drawn_ground::accepts(s) => {} // read by eo-render (drawn_ground.rs)
             s if crate::startup::TILE_RELEASE_SWITCHES.contains(&s) => {} // read by startup.rs
             s if eo_render::ray_guards::accepts(s) => {} // read by eo-render (ray_guards.rs)
             s if eo_render::water::near_fine::accepts(s) => {} // read by eo-render (water/near_fine.rs)
@@ -766,6 +769,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             s if eo_render::pipeline_threads::loop_switch(s) => {}
             s if eo_render::pipeline_threads::ray_structure_switch(s) => {}
             s if eo_render::settled_uniforms::accepts(s) => {}
+            s if eo_render::pipeline_threads::archive_switch(s) => {}
             "--indirect-validation" | "--no-indirect-validation" => a.indirect_validation = s == "--indirect-validation",
             s if eo_render::pipeline_threads::command_buffer_switch(s) => {}
             s if eo_render::icb_draws::SWITCHES.contains(&s) || eo_render::icb_draws::RAY_SWITCHES.contains(&s) || eo_render::icb_draws::COLOUR_SWITCHES.contains(&s) => {} // read by eo-render (icb_draws.rs)

@@ -351,6 +351,18 @@ pub(crate) fn prop_draw_source() -> String {
     prop_draw_source_with(&pr_types_src())
 }
 
+/// The prop modules that carry the lit leaf, as play builds them with `--leaf-light`.
+#[cfg(test)]
+pub(crate) fn leaf_glint_modules() -> Vec<(&'static str, String)> {
+    let types = pr_types_src();
+    let module = |relief| {
+        let raw = crate::props_yards::draw_wgsl_lit(false, true, true, false, None, true, true, true, relief);
+        let draw = marker_select(&marker_select(&marker_select(&raw, "po", false), "pc", true), "sl", false);
+        prop_module(&types, &draw, false)
+    };
+    vec![("prop-cutout", module(false)), ("prop-cutout with --leaf-relief", module(true))]
+}
+
 #[cfg(test)]
 fn prop_draw_source_with(prop_types: &str) -> String {
     let draw = marker_select(&marker_select(&crate::props_yards::draw_wgsl(), "po", true), "pc", true);
@@ -361,6 +373,7 @@ fn prop_module(types: &str, draw: &str, signals: bool) -> String {
     let body = marker_select(draw, "fig", types.contains("const PR_FIG: bool = true;"));
     let (header, body) = crate::look::prop_draw_sources(&body);
     let body = if signals { signal_light_select(&body) } else { body };
+    let (header, body) = crate::props_leaf_glint::apply(header, body); // (`--leaf-glint`)
     format!("{header}\n{types}\n{body}")
 }
 

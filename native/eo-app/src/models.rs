@@ -2145,7 +2145,12 @@ impl ModelRuntime {
         };
         // the near packs' own part of the kit arena.
         if let (Some(k), Some(n)) = (kit.as_mut(), bases.kit_near) {
-            k.split_near(n.0, n.1, n.2);
+            // (`--shared-kit-room`) the same room, not cut in two
+            if eo_render::kit::shared_room_asked() {
+                k.share_room();
+            } else {
+                k.split_near(n.0, n.1, n.2);
+            }
         }
         let street_tile_keys: std::collections::HashSet<(i32, i32)> = world
             .street

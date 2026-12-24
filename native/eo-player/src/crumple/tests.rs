@@ -136,6 +136,64 @@ fn a_dent_is_where_the_car_was_hit_and_as_wide() {
     assert!(pole.depth_m > left.depth_m && left.depth_m > whole.depth_m, "{} {} {}", pole.depth_m, left.depth_m, whole.depth_m);
 }
 
+/// A car folds up to 0.7 m into what it hits, and a thrown person has no contacts foreseen
+/// (people_contact.rs `off_feet`): neither comes out behind a wall thinner than that.
+#[test]
+fn nothing_goes_through_a_thin_wall() {
+    use crate::people_contact::{WalkerTarget, WalkingBodies};
+    let mut through = vec![];
+    for mesh in [false, true] {
+        for thick in [0.02, 0.1] {
+            let wall = |s: &mut Scene| {
+                let half = Vector::new(8.0, 1.5, (thick / 2.0) as f32);
+                let shape = if mesh {
+                    let (points, faces) = Cuboid::new(half).to_trimesh();
+                    ColliderBuilder::trimesh(points, faces).unwrap()
+                } else {
+                    ColliderBuilder::cuboid(half.x, half.y, half.z)
+                };
+                let at = Vector::new(0.0, 1.5, (WALL_Z + thick / 2.0) as f32);
+                s.world.physics.insert_collider(shape.translation(at).friction(0.6).collision_groups(InteractionGroups::new(layer::WORLD, Group::ALL, InteractionTestMode::And)), None);
+            };
+            for kmh in [50.0, 100.0, 200.0] {
+                for folds in [false, true] {
+                    let mut scene = Scene::new(Some(folds));
+                    wall(&mut scene);
+                    scene.go(0, kmh);
+                    let mut deepest = f64::NEG_INFINITY;
+                    scene.run(120, |_, s| deepest = deepest.max(s.past()));
+                    let case = format!("mesh {mesh} {thick} m, car at {kmh} km/h, folds {folds}: {deepest:.2} m past its face, then {:.2} m", scene.past());
+                    println!("{case}");
+                    if deepest > 0.9 || scene.past() > 0.1 {
+                        through.push(case);
+                    }
+                }
+                // Someone 1.2 m before the wall.
+                let mut scene = Scene::new(Some(true));
+                wall(&mut scene);
+                scene.go(0, kmh);
+                let feet = [0.0, 0.0, WALL_Z as f32 - 1.2];
+                let target = WalkerTarget { id: 7, model: 1, feet, drawn: feet, scale: 1.0, heading: 1.57, phase: 0.0, stride_m: 1.2, speed: 0.0 };
+                let mut far = f64::NEG_INFINITY;
+                for _ in 0..180 {
+                    WalkingBodies::sync(&mut scene.world, [target]);
+                    scene.player.fixed_step(&mut scene.world, &StepInput { brake: 1.0, ..Default::default() });
+                    // They have a body once the car is near.
+                    let Some(body) = scene.world.walking_bodies.body_handle(7) else { continue };
+                    far = far.max(f64::from(scene.world.physics.bodies[body].translation().z) - WALL_Z);
+                }
+                assert!(far > -1.1, "nobody was struck: {far:.2} m");
+                let case = format!("mesh {mesh} {thick} m, a person struck at {kmh} km/h: their middle {far:.2} m past its face");
+                println!("{case}");
+                if far > 0.0 {
+                    through.push(case);
+                }
+            }
+        }
+    }
+    assert!(through.is_empty(), "{through:#?}");
+}
+
 #[test]
 fn two_cars_meeting_half_over_half_turn_and_stay_down() {
     let mut scene = Scene::new(Some(true));

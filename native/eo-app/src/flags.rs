@@ -211,6 +211,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     status["keep_residency_set"] = json!(eo_render::pipeline_threads::keep_residency_set());
     // shaders Apple's compiler refuses as they are: a time measured on them is not an ordinary build's
     status["built_for_size"] = json!(eo_render::pipeline_threads::built_for_size());
+    status["own_shader_archives"] = eo_render::pipeline_threads::own_archives_status();
     status["merge_command_buffers"] = json!(eo_render::pipeline_threads::merge_command_buffers());
     status["quiet_probe_faces"] = json!(eo_render::quiet_probe_faces::active());
     status["probe_share_rest"] = json!(eo_render::probe_rest::mode());
@@ -298,7 +299,9 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--drop-replaced-light".into(), "--no-drop-replaced-light".into()));
     registered.insert(("--city-surface-shaders".into(), "--no-city-surface-shaders".into()));
     registered.insert(("--hex-weight-skip".into(), "--no-hex-weight-skip".into()));
-    registered.insert(("--city-bin-folds".into(), "--no-city-bin-folds".into()));
+    registered.insert(("--one-joint-pattern".into(), "--no-one-joint-pattern".into()));
+    registered.insert(("--shared-kit-room".into(), "--no-shared-kit-room".into()));
+    registered.insert(("--weld-kit-vertices".into(), "--no-weld-kit-vertices".into()));
     registered.insert(("--agent-shaders-by-kind".into(), "--no-agent-shaders-by-kind".into()));
     registered.insert(("--receivers-first".into(), "--no-receivers-first".into()));
     registered.insert(("--agents-depth-first".into(), "--no-agents-depth-first".into()));
@@ -307,6 +310,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--posed-page-cull".into(), "--no-posed-page-cull".into()));
     registered.insert(("--local-shadow-updates".into(), "--no-local-shadow-updates".into()));
     registered.insert(("--reflect-read-only".into(), "--no-reflect-read-only".into()));
+    registered.insert(("--drawn-ground-plane".into(), "--no-drawn-ground-plane".into()));
     registered.insert(("--tile-release-steps".into(), "--no-tile-release-steps".into()));
     registered.insert(("--mirror-shell-late".into(), "--no-mirror-shell-late".into()));
     registered.insert(("--leaf-query-cards-only".into(), "--no-leaf-query-cards-only".into()));
@@ -322,6 +326,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--indoor-lamp-table".into(), "--no-indoor-lamp-table".into()));
     registered.insert(("--merge-caster-passes".into(), "--no-merge-caster-passes".into()));
     registered.insert(("--settled-uniforms".into(), "--no-settled-uniforms".into()));
+    registered.insert(("--own-shader-archives".into(), "--no-own-shader-archives".into()));
     registered.insert(("--indirect-validation".into(), "--no-indirect-validation".into()));
     registered.insert(("--ao-chain".into(), "--no-ao-chain".into()));
     registered.insert(("--post-mrt".into(), "--no-post-mrt".into()));

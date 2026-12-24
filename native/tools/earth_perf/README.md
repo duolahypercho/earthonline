@@ -341,7 +341,10 @@ and downforce, each with its bounds, unit, source and what it is. A list (`gears
 `torque_curve`, `steering_curve`) may change length within `count`. A taxi that uses the
 sedan's settings follows an edit of the sedan, except in the values of its own.
 Null, undo, redo and `{"vehicle.save":{"worktree":"..."}}` work as for
-materials; the table is `native/eo-player/data/vehicles.json`. While driving,
+materials; the table is `native/eo-player/data/vehicles.json`. The switches the game
+was started with (`--car-tyre-slip`, `--car-own-drive`, `--crash-drive`,
+`--crash-crumple`) stay in `vehicle.all` under your values, and null goes back to
+them; send `"own_drive":0` to turn one off. While driving,
 `earth_status` `player.driving` has the engine speed, the gear and each wheel's
 load and slip. In a game started with `--car-own-drive` each car has its own power,
 gears, drag and speed limiter (`governed_mph`, 0 for none); without it a car that

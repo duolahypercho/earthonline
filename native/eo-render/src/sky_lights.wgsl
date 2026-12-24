@@ -154,6 +154,10 @@ const LT_FLAG_TILES_ANY: u32 = 1u;
 const LT_FLAG_NEON_ON: u32 = 2u;
 const LT_FLAG_NEON_FAR: u32 = 4u;
 const LT_FLAG_VEH_SIGNALS: u32 = 8u;
+// (`--listed-lamps-once`; lamps_once.rs) a lamp made from a face (`security` 0.75) is lit,
+// and interior lamps underground are not culled by the eye
+const LT_FLAG_ADDED_LAMPS: u32 = 32u;
+const LT_FLAG_ALL_INDOORS: u32 = 64u;
 
 fn lt_props_flags() -> u32 {
     return u32(max(lt.props.y, 0.0) + 0.5);
@@ -836,16 +840,21 @@ fn lt_interior_shop(p: ShopLamp) {
         return;
     }
     let underground = p.pos.y < 1.5;
+    // (`--listed-lamps-once`)
+    if (p.security == 0.75 && (lt_props_flags() & LT_FLAG_ADDED_LAMPS) == 0u) { return; }
+    // only for an eye that is down there itself: the list is the whole frame's, and a street's
+    // lamps and headlamps need its places
+    let all = underground && skyu.eye.y < 1.5 && (lt_props_flags() & LT_FLAG_ALL_INDOORS) != 0u;
     // Underground multi-level stations (e.g. Embarcadero -1/-2/-3, 242 tubes): cull lights more than
     // one storey away vertically (10.5 m keeps Concourse + Muni atrium together while separating BART)
     // and past 48 m horizontally, and tighten standard ceiling bay range to 8.2 m so each Concourse
     // cluster holds ~4-8 nearby tubes instead of saturating all 32 slots. Above-ground interiors
     // (Bay Market, Toll Plaza, y >= 1.5 m) keep their exact full range.
-    if (underground && abs(p.pos.y - skyu.eye.y) > 10.5) {
+    if (underground && !all && abs(p.pos.y - skyu.eye.y) > 10.5) {
         return;
     }
     let gather_r = select(lt.interior.y, min(lt.interior.y, 48.0), underground);
-    if (distance(p.pos, skyu.eye.xyz) > gather_r) {
+    if (!all && distance(p.pos, skyu.eye.xyz) > gather_r) {
         return;
     }
     var l: SkyLight;
@@ -869,7 +878,7 @@ fn lt_interior_shop(p: ShopLamp) {
     l.kind = select(SHOP_KIND, INTERIOR_SHADOW_LIGHT_KIND, shadowed);
     l.size = p.area;
     l.pad = 0.0;
-    if (lt_visible(l.pos, l.range)) {
+    if (all || lt_visible(l.pos, l.range)) {
         lt_push(l);
     }
 }

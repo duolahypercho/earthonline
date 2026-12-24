@@ -93,8 +93,8 @@ fn lumen_layouts_of_every_ray_pass_hold_with_every_switch() {
     });
 }
 
-/// The gather as the resident game is launched (r38): probe share, rest and
-/// list once, hit cells with the bounce by ray, ray waves, the moving
+/// The gather as the resident game is launched (r38, r39w): probe share, rest and
+/// list once, hit cells as the one light cache, lit by cause, ray waves, the moving
 /// directions and the spatial filter. The adaptive probes are off there, and
 /// with them on the filter is not made, so the test above never builds it.
 #[test]
@@ -113,13 +113,13 @@ fn as_r38_is_launched(aimed: bool) {
     let vp = crate::camera::Camera::new(EYE, 0., 0., 1.6).view_proj_rel();
     let launched = |body: &mut dyn FnMut()| {
         look::with_shader_features(play_features(), || launch(|| with_list_once(|| with_probe_share(|| {
-            crate::rt_waves::with_test_waves(|| crate::bounce_by_ray::with_launched(|| crate::probe_rest::with_built(true, || {
+            crate::rt_waves::with_test_waves(|| crate::one_light_cache::with_launched(|| crate::light_by_cause::with_launched(|| crate::probe_rest::with_built(true, || {
                 lumen::jitter::with(true, || lumen::probe_filter::with(true, || with_test_mode(TestMode::Cells, || {
                     rt_gi::with_lumen_surface_cache(true, || rt_gi::with_lumen_radiosity(true, || {
                         crate::radiance_cache::with_lumen_radiance_cache(true, &mut *body)
                     }))
                 })))
-            })))
+            }))))
         }))))
     };
     let mut card = Some(no_card());

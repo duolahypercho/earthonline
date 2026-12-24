@@ -439,6 +439,47 @@ pub(crate) fn observe_builds() {
     });
 }
 
+/// The pair eo-app accepts for the archives of our own (`--own-shader-archives`, off).
+pub const ARCHIVE_SWITCHES: [&str; 2] = ["--own-shader-archives", "--no-own-shader-archives"];
+
+static OWN_ARCHIVES: AtomicBool = AtomicBool::new(false);
+
+/// Takes one of [`ARCHIVE_SWITCHES`]; false for any other argument.
+pub fn archive_switch(arg: &str) -> bool {
+    let Some(i) = ARCHIVE_SWITCHES.iter().position(|s| *s == arg) else { return false };
+    OWN_ARCHIVES.store(i == 0, Ordering::Relaxed);
+    true
+}
+
+/// With `--own-shader-archives`: keep compiled pipelines under `cache` (`None`: nowhere).
+/// Before the renderer is made.
+pub fn keep_archives(cache: Option<std::path::PathBuf>) {
+    #[cfg(target_vendor = "apple")]
+    if let Some(dir) = cache.filter(|_| OWN_ARCHIVES.load(Ordering::Relaxed)) {
+        wgpu_hal::metal::set_own_archives(dir.join("shader-archives"));
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    let _ = cache;
+}
+
+/// The status row of `--own-shader-archives`.
+pub fn own_archives_status() -> serde_json::Value {
+    #[cfg(target_vendor = "apple")]
+    {
+        let a = wgpu_hal::metal::own_archives();
+        serde_json::json!({
+            "on": a.on, "hits": a.hits, "misses": a.misses, "stored": a.stored, "failed": a.failed,
+            "seconds_saved": a.saved_ms as f64 / 1e3, "mb": a.bytes >> 20,
+        })
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    serde_json::json!({ "on": false })
+}
+
+#[cfg(test)]
+#[path = "../../vendor/wgpu-hal/src/metal/own_archive_files.rs"]
+mod own_archive_files;
+
 // The vendored HAL is outside the workspace. Exercise its retry policy
 // without requiring a GPU or interrupting another test's compiler.
 #[cfg(test)]

@@ -36,6 +36,7 @@ fn plan_of(kc: &KitCity, i: usize) -> Option<Row> {
 
 #[test]
 fn ground_level_storeys_stay_in_the_band_keyed_and_off_by_default() {
+    let _settings = crate::facade_settings();
     assert!(!stucco_row::ground_level_storeys(), "off by default");
     assert!(!eo_kit::rules_cache_tag().contains("ground-level-storeys"));
     let root = eo_kit::repo_root().expect("repo root");

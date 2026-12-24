@@ -983,6 +983,8 @@ pub struct StreetPack {
     pub decals: Option<crate::cc0_decals::TileDecals>,
     /// optional per-vertex layout semantics bytes (`--streetscape-look`, `eo-streetscape`).
     pub sem_bytes: Option<Vec<u8>>,
+    /// (`--drawn-ground-plane`) the drawn ground at the plane's cells in the tile.
+    pub(crate) drawn: Option<Box<[f32; crate::drawn_ground::CELLS * crate::drawn_ground::CELLS]>>,
     /// (`--city-clusters`) the street part's clusters.
     pub(crate) city: Option<crate::city_clusters::Range>,
 }
@@ -1087,6 +1089,8 @@ pub struct StreetRuntime {
     /// (`--city-clusters`) an uploading pack's records, given to the table when
     /// the pack turns resident.
     city_pending: HashMap<u32, crate::city_clusters::Placed>,
+    /// (`--drawn-ground-plane`) a pack's drawn ground, until its tile is shown.
+    drawn_pending: HashMap<u32, Box<[f32; crate::drawn_ground::CELLS * crate::drawn_ground::CELLS]>>,
     /// tiles drawn this run with their near pack requested inside the near zone
     /// whatever the view (`--no-street-near-zone` off), for the bench and the log.
     pub near_zone_requests: u64,
@@ -1250,7 +1254,9 @@ pub fn cook_pack(set: &StreetSet, tile: u32) -> StreetPack {
         .then(|| crate::cc0_decals::pack(key, eo_street::STREET_TILE_M as f32, crate::cc0_decals::place(&set.world, key)));
     let sem_bytes = sem.map(|s| bytemuck::cast_slice(&s).to_vec());
     let city = crate::city_clusters::on().then(|| crate::city_clusters::cook_draw(ObjectKind::Street as u32, &verts, &tex)).flatten();
+    let drawn = crate::drawn_ground::on().then(|| crate::drawn_ground::heights(key, |x, z| set.world.ground(x, z).max(eo_data::SEA_LEVEL_Y), |x, z| set.world.paved_heights(x, z), |x, z| set.world.open_ground_at(x, z)));
     StreetPack {
+        drawn,
         city,
         decals,
         sem_bytes,
@@ -1347,6 +1353,7 @@ impl StreetRuntime {
             gone_scratch: HashSet::new(),
             rt_pending: HashMap::new(),
             city_pending: HashMap::new(),
+            drawn_pending: HashMap::new(),
             near_zone_requests: 0,
         }
     }
@@ -1570,6 +1577,9 @@ impl StreetRuntime {
                 self.rt_pending.insert(p.tile, entry);
             }
         }
+        if let Some(cells) = p.drawn.take() {
+            self.drawn_pending.insert(p.tile, cells);
+        }
         // (`--city-clusters`) the street part is the pack's first object and index range.
         if let Some(range) = p.city.take() {
             let placed = crate::city_clusters::Placed { object: ar.object_base + o, first_index: ar.index_base + i, range, step: 2 };
@@ -1692,6 +1702,10 @@ impl StreetRuntime {
                 c.set(queue, self.arena.object_base + a.object, a.objects, material, placed.as_slice());
             }
             crate::hitch::mark(crate::hitch::Mark::StreetTileResident, 1);
+            // (`--drawn-ground-plane`) as the tile is shown
+            if let Some(cells) = self.drawn_pending.remove(&tile) {
+                renderer.ambient.drawn_ground(self.set.tiles[tile as usize].key, cells);
+            }
             if let Some((g, mn, mx)) = self.rt_pending.remove(&tile) {
                 // (`--rt-near-streets`) traced from the next encode, in place of the tile's far strips
                 renderer.rt_add(crate::rt_scene::RtKey::Street(self.set.group_base + tile), g, mn, mx);
@@ -1767,6 +1781,7 @@ mod tests {
 
     fn cooked_tile(tile: u32) -> StreetPack {
         StreetPack {
+            drawn: None,
             tile, vbytes: vec![], tex: vec![], plain: vec![], ground: vec![], nv: 0,
             min: [0.; 3], max: [0.; 3], ms: 1., triangles: 0, walk_triangles: 0,
             brick_triangles: 0, decals: None, sem_bytes: None, city: None,

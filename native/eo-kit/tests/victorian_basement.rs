@@ -24,6 +24,7 @@ fn street_edges(p: &eo_kit::pipeline::Planned) -> Vec<usize> {
 
 #[test]
 fn victorian_clad_basement_is_on_keyed_and_off_restores_the_plans() {
+    let _settings = crate::facade_settings();
     use eo_kit::archetypes::victorian_row as vr;
     assert!(vr::clad_basement(), "on by default");
     assert!(eo_kit::rules_cache_tag().contains("victorian-clad-basement-v1"));

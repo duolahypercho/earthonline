@@ -74,7 +74,7 @@ pub(super) fn features() -> Value {
     let records = || s.sets().flat_map(|(_, set)| &set.records);
     let edited: serde_json::Map<String, Value> = records().filter(|r| !s.edits(&r.id).is_empty()).map(|r| (key(&r.id), json!(s.edits(&r.id)))).collect();
     json!({
-        "vehicle.<name>": "object of driving settings to change, e.g. vehicle.sedan {\"power_hp\":300,\"tyre_grip\":1.1,\"gears\":[3.6,2.2,1.5,1.1,0.8]}. A null setting, or null for the car, goes back to the table's value. Every such car on the road changes at the next physics step, moving or not.",
+        "vehicle.<name>": "object of driving settings to change, e.g. vehicle.sedan {\"power_hp\":300,\"tyre_grip\":1.1,\"gears\":[3.6,2.2,1.5,1.1,0.8]}. A null setting, or null for the car, goes back to the table's value (in vehicle.all, to the launch line's switches). Every such car on the road changes at the next physics step, moving or not.",
         "names": records().map(|r| key(&r.id)).collect::<Vec<_>>(),
         "list": "earth_assets with prefix vehicle.sedan gives that car's settings: value, bounds, unit and what each is",
         "shared": "a car that uses another follows its edits, except in the values that are its own",

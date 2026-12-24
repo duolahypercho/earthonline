@@ -73,6 +73,8 @@ const KNOWN: &[(&str, Line)] = &[
     ("let refl_add = min((indirect_s + direct_s + lk_cc_ind) * refl_gain, ", Line::Never),
     ("lit = lit + refl_add;", Line::Never),
     ("lit = select(indirect_s + direct_s, ", Line::Never),
+    // (`--real-windows`: a thin pane's own mirror share)
+    ("indirect_s = indirect_s * (whole / max(lk_spec_f, 1e-3));", Line::Never),
     ("let spec_tot = indirect_s + direct_s + loc_iv;", Line::Never),
     ("lit = spec_tot / max(alpha, 0.04) + edge_tint + m.emissive.rgb;", Line::Never),
     ("let glass_result = pbr_glass(", Line::Never),
@@ -265,10 +267,22 @@ fn fs_old(in: VOut) -> @location(0) vec4<f32> {{
     Ok(out)
 }
 
+/// What first kept a shader whole, for `--drop-replaced-light`'s status: the switch does
+/// nothing then, and the line on the game's standard error is easily missed.
+static KEPT_WHOLE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+pub(crate) fn kept_whole() -> Option<&'static str> {
+    KEPT_WHOLE.get().map(String::as_str)
+}
+
 /// `try_source` or `try_old`, saying once a process what kept a shader whole.
 pub(crate) fn said(result: Result<String, String>) -> Option<String> {
-    static SAID: std::sync::Once = std::sync::Once::new();
-    result.map_err(|why| SAID.call_once(|| eprintln!("--drop-replaced-light: a shader stays whole: {why}"))).ok()
+    result.map_err(|why| {
+        KEPT_WHOLE.get_or_init(|| {
+            eprintln!("--drop-replaced-light: a shader stays whole: {why}");
+            why
+        });
+    }).ok()
 }
 
 #[cfg(test)]
