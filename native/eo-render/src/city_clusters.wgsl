@@ -31,7 +31,8 @@ struct Phase {
     screen: vec2<f32>,
     // the lab's `city_clusters`: an object counts from its own step on
     step: u32,
-    pad: u32,
+    // candidates a phase at most: what a table that grows has room for
+    limit: u32,
 };
 
 // The head of the cull's uniform (lib.rs `CullParams`).
@@ -74,6 +75,10 @@ const CAP: u32 = 131072u;
 const LIMIT: u32 = 131072u;
 // a candidate of such a command
 const NONE: u32 = 0xffffffffu;
+
+fn limit() -> u32 {
+    return min(LIMIT, phase.limit);
+}
 const L1: u32 = CAP;
 const L2: u32 = L1 + CAP / 64u;
 const TOTAL: u32 = L2 + CAP / 4096u;
@@ -93,7 +98,7 @@ const STATS: u32 = GROUPS * 4u;
 @group(0) @binding(7) var<storage, read_write> ranks: array<u32>;
 // object, record
 @group(0) @binding(8) var<storage, read_write> candidates: array<vec2<u32>>;
-// object, its first triangle in the draw, its triangles
+// object, its first triangle in the draw, its triangles, its record
 @group(0) @binding(9) var<storage, read_write> visible: array<vec4<u32>>;
 @group(0) @binding(10) var<storage, read_write> args: array<atomic<u32>>;
 // per record: the last late pass found it behind what was drawn
@@ -152,12 +157,12 @@ fn sizes(@builtin(global_invocation_id) id: vec3<u32>) {
 
 // Whether the clusters draw command `at`: known once the sizes are summed.
 fn taken(at: u32, e: Entry) -> bool {
-    return e.records != 0u && places[at] < LIMIT && e.records <= LIMIT - places[at];
+    return e.records != 0u && places[at] < limit() && e.records <= limit() - places[at];
 }
 
 // The candidates the tests look at.
 fn candidates_in_all() -> u32 {
-    return min(places[TOTAL], LIMIT);
+    return min(places[TOTAL], limit());
 }
 
 // Hides the commands the clusters draw, and counts those left to the lists for
@@ -195,7 +200,7 @@ fn expand(@builtin(global_invocation_id) id: vec3<u32>) {
     let object = draws[slot * 5u + 4u];
     if (e.records == 0u) { return; }
     let whole = taken(id.x, e);
-    for (var k = 0u; k < e.records && at + k < LIMIT; k++) {
+    for (var k = 0u; k < e.records && at + k < limit(); k++) {
         candidates[at + k] = vec2<u32>(object, select(NONE, e.first_record + k, whole));
     }
 }
@@ -276,7 +281,8 @@ fn emit(@builtin(global_invocation_id) id: vec3<u32>) {
     let object = candidates[at].x;
     let r = records[candidates[at].y];
     let count = cl_count(r);
-    visible[ranks[at]] = vec4<u32>(object, cl_first(r), count, 0u);
+    // (the record: read by the indices of a cluster with a vertex list, indexed.wgsl)
+    visible[ranks[at]] = vec4<u32>(object, cl_first(r), count, candidates[at].y);
     atomicAdd(&args[STATS + 2u], count);
 }
 
@@ -296,6 +302,7 @@ fn group_args() {
         atomicStore(&args[g * 4u + 2u], 0u);
         atomicStore(&args[g * 4u + 3u], start);
     }
-    atomicStore(&args[STATS], candidates_in_all());
+    // (all that were wanted, also past the limit: a table that grows reads it)
+    atomicStore(&args[STATS], places[TOTAL]);
     atomicStore(&args[STATS + 1u], ranks[TOTAL]);
 }

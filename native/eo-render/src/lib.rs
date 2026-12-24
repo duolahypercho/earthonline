@@ -3633,6 +3633,10 @@ impl Renderer {
     /// Vertices rewritten in place: the pages under their old and new places are
     /// dropped (`--local-shadow-updates`, shadow_local.rs); else every page.
     fn vertices_placed(&self, vertex_at: u32, vertices: &[Vertex]) {
+        // (`--city-clusters`) a box over a rewritten vertex may not hold
+        if let Some(c) = self.city_clusters() {
+            c.touched(vertex_at..vertex_at + vertices.len() as u32);
+        }
         let change = if shadow_local::on() && self.multiplier <= 1 {
             self.placed.lock().unwrap().write(vertex_at, vertices)
         } else {
@@ -3655,6 +3659,9 @@ impl Renderer {
         let size = std::mem::size_of::<Vertex>() as u64;
         let first = offset / size;
         self.placed.lock().unwrap().forget(first as u32, ((offset + len).div_ceil(size) - first) as u32);
+        if let Some(c) = self.city_clusters() {
+            c.touched(first as u32..(offset + len).div_ceil(size) as u32);
+        }
     }
 
     /// A staged copy landed in `buf` (the upload stager).

@@ -17,6 +17,9 @@
 //! what the cluster route of `--nanite-city` rewrote), a material with holes, and every
 //! frame in which the bins do not run. A cluster with a door's vertex is never
 //! culled.
+//!
+//! `--cluster-models` adds a second table for the scene's model objects, whose
+//! clusters have vertex lists of their own (`indexed.rs`).
 use crate::city_counts::Ring;
 use crate::kit::{PackArrival, RangeAlloc};
 use crate::{GpuMaterial, GpuObject, Vertex};
@@ -26,12 +29,16 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use wgpu::{BufferUsages as Usage, ShaderStages};
 
+pub(crate) mod indexed;
+
 #[cfg(test)]
 mod gpu_tests;
 #[cfg(test)]
+mod indexed_tests;
+#[cfg(test)]
 mod tests;
 
-pub const SWITCHES: [&str; 2] = ["--city-clusters", "--no-city-clusters"];
+pub const SWITCHES: [&str; 4] = ["--city-clusters", "--no-city-clusters", "--cluster-models", "--no-cluster-models"];
 
 pub fn accepts(arg: &str) -> bool {
     SWITCHES.contains(&arg)
@@ -43,6 +50,24 @@ fn cell() -> &'static AtomicBool {
         let args: Vec<String> = std::env::args().collect();
         AtomicBool::new(crate::facade::last_switch(&args, "--city-clusters", "--no-city-clusters"))
     })
+}
+
+fn models_cell() -> &'static AtomicBool {
+    static ON: OnceLock<AtomicBool> = OnceLock::new();
+    ON.get_or_init(|| {
+        let args: Vec<String> = std::env::args().collect();
+        AtomicBool::new(crate::facade::last_switch(&args, "--cluster-models", "--no-cluster-models"))
+    })
+}
+
+/// Whether renderers made from now on have the models' clusters.
+pub fn models_on() -> bool {
+    models_cell().load(Ordering::Relaxed)
+}
+
+/// Overrides the command line, for tests.
+pub fn set_models_on(on: bool) {
+    models_cell().store(on, Ordering::Relaxed);
 }
 
 /// Candidates a phase at most (the shader's `LIMIT`): `CAP`, or what a test set.
@@ -67,8 +92,9 @@ pub fn set_on(on: bool) {
 pub(crate) const CHUNK: u32 = 128;
 /// Candidates and commands a frame at most (the shaders' `CAP`).
 pub(crate) const CAP: u32 = 1 << 17;
-/// Records the table holds: every resident clustered draw's.
-pub(crate) const TABLE: u32 = 1 << 19;
+/// Records a table holds: every resident clustered draw's. A draw past them
+/// keeps to its list, and the status counts it (`table_full_objects`).
+pub(crate) const TABLE: u32 = 1 << 20;
 /// `Entry::records`' top two bits: the step the object is clustered from, less one.
 const STEP_SHIFT: u32 = 30;
 /// The last step of the lab's `city_clusters`.
@@ -241,7 +267,8 @@ struct Phase {
     screen: [f32; 2],
     /// the lab's `city_clusters`
     step: u32,
-    pad: u32,
+    /// candidates a phase at most
+    limit: u32,
 }
 
 /// One list of the faces pass: its region of the draw buffer (in slots), its
@@ -255,11 +282,11 @@ pub(crate) struct List {
 
 /// A phase's lists in order, numbered one after the other. `None` if their
 /// commands do not fit.
-fn phase(lists: &[List], late_first: usize, records: u32, screen: (u32, u32), step: u32) -> Option<Phase> {
+fn phase(lists: &[List], late_first: usize, records: u32, screen: (u32, u32), step: u32, limit: u32) -> Option<Phase> {
     if lists.len() > GROUPS {
         return None;
     }
-    let mut p = Phase { groups: [[0; 4]; GROUPS], count: lists.len() as u32, commands: 0, late_first: late_first as u32, records, screen: [screen.0 as f32, screen.1 as f32], step, pad: 0 };
+    let mut p = Phase { groups: [[0; 4]; GROUPS], count: lists.len() as u32, commands: 0, late_first: late_first as u32, records, screen: [screen.0 as f32, screen.1 as f32], step, limit };
     for (g, l) in p.groups.iter_mut().zip(lists) {
         *g = [l.base, l.word, p.commands, l.bound];
         p.commands = p.commands.checked_add(l.bound).filter(|&n| n <= CAP)?;
@@ -274,6 +301,10 @@ struct Table {
     of: BTreeMap<u32, (u32, u32, u32)>,
     /// the records of each step's objects; their sum is `alloc.used`
     held: [u32; STEPS],
+    /// per object the vertices its records' boxes hold, where they can be rewritten
+    spans: BTreeMap<u32, std::ops::Range<u32>>,
+    /// per object there was no room for, its records
+    full: BTreeMap<u32, u32>,
 }
 
 impl Table {
@@ -325,12 +356,32 @@ pub(crate) struct Init<'a> {
     pub materials: &'a [GpuMaterial],
 }
 
+/// What the models' table is made from, when the scene's geometry is known.
+struct Kept {
+    faces: Option<String>,
+    draw_layout: wgpu::BindGroupLayout,
+    look_layout: wgpu::BindGroupLayout,
+    hzb_layout: wgpu::BindGroupLayout,
+    cull_params: wgpu::Buffer,
+    draws: wgpu::Buffer,
+    counters: wgpu::Buffer,
+}
+
+/// The size of a table: its records, their stride, and the candidates a phase.
+struct Shape {
+    records: u32,
+    stride: u64,
+    limit: u32,
+}
+
 /// The lists of one frame.
 pub(crate) struct Frame {
     /// commands and records, early and late
     commands: [u32; 2],
+    /// 0: this table takes no part
     records: u32,
     pipeline: Option<wgpu::RenderPipeline>,
+    models: Option<Box<Frame>>,
 }
 
 pub struct CityClusters {
@@ -340,7 +391,9 @@ pub struct CityClusters {
     records: wgpu::Buffer,
     hidden: wgpu::Buffer,
     sides: [Side; 2],
-    pull: wgpu::BindGroup,
+    /// the pulled clusters' vertex buffers; the models' is with their indices
+    pull: Option<wgpu::BindGroup>,
+    device: wgpu::Device,
     /// the drawn list, for the kernels' test to read
     #[cfg(test)]
     sides_visible: wgpu::Buffer,
@@ -349,6 +402,20 @@ pub struct CityClusters {
     table: Mutex<Table>,
     ring: Ring,
     frames: AtomicU64,
+    /// bytes a record
+    stride: u64,
+    /// vertex ranges rewritten since the last frame
+    touched: Mutex<Vec<std::ops::Range<u32>>>,
+    /// the city's indices, put back after the models' draw
+    city_indices: wgpu::Buffer,
+    vertices: wgpu::Buffer,
+    /// the models' table only: writes its indices
+    indexed: Option<indexed::Indexed>,
+    /// the pulled table only: what makes the models', and it (`--cluster-models`)
+    kept: Option<Kept>,
+    models: OnceLock<Box<CityClusters>>,
+    /// what the models' load stored and took
+    loaded: Value,
 }
 
 fn has_holes(m: &GpuMaterial) -> bool {
@@ -357,12 +424,24 @@ fn has_holes(m: &GpuMaterial) -> bool {
 }
 
 /// The cull's kernels and the five of the prefix sum, and the two module sources.
+#[cfg(test)]
 pub(crate) fn cull_source() -> String {
+    cull_source_for(false)
+}
+
+/// `indexed`: of the longer records.
+fn cull_source_for(indexed: bool) -> String {
     let at = format!("const LIMIT: u32 = {CAP}u;");
     let src = crate::wgsl!("city_clusters.wgsl");
     assert!(src.contains(&at), "no {at}");
     let limit = LIMIT.load(Ordering::Relaxed).min(CAP);
-    format!("{}\n{}", src.replace(&at, &format!("const LIMIT: u32 = {limit}u;")), crate::occlusion::OCCLUSION_WGSL)
+    let mut src = src.replace(&at, &format!("const LIMIT: u32 = {limit}u;"));
+    if indexed {
+        let end = "    span: u32,\n};";
+        assert!(src.contains(end), "no {end}");
+        src = src.replacen(end, "    span: u32,\n    vertex_at: u32,\n    triangle_at: u32,\n    vertex_base: u32,\n    cone: u32,\n};", 1);
+    }
+    format!("{src}\n{}", crate::occlusion::OCCLUSION_WGSL)
 }
 
 pub(crate) fn scan_source() -> &'static str {
@@ -385,13 +464,30 @@ fn bind(d: &wgpu::Device, layout: &wgpu::BindGroupLayout, at: &[(u32, &wgpu::Buf
 
 impl CityClusters {
     pub(crate) fn new(d: &wgpu::Device, init: Init<'_>) -> Self {
+        let kept = models_on().then(|| Kept {
+            faces: init.faces.clone(),
+            draw_layout: init.draw_layout.clone(),
+            look_layout: init.look_layout.clone(),
+            hzb_layout: init.hzb_layout.clone(),
+            cull_params: init.cull_params.clone(),
+            draws: init.draws.clone(),
+            counters: init.counters.clone(),
+        });
+        let mut made = Self::table(d, init, Shape { records: TABLE, stride: size_of::<Record>() as u64, limit: CAP }, None);
+        made.kept = kept;
+        made
+    }
+
+    /// One table with its cull and its draw; `blocks`: the models', drawn from
+    /// vertex lists.
+    fn table(d: &wgpu::Device, init: Init<'_>, shape: Shape, blocks: Option<&indexed::Blocks>) -> Self {
         let buffer = |label: &str, size: u64, usage| {
             d.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false })
         };
         let storage = Usage::STORAGE | Usage::COPY_DST | Usage::COPY_SRC;
         let entries = buffer("city-clusters-entries", u64::from(init.objects.max(1)) * 16, storage);
-        let records = buffer("city-clusters-records", u64::from(TABLE) * 32, storage);
-        let hidden = buffer("city-clusters-hidden", u64::from(TABLE) * 4, storage);
+        let records = buffer("city-clusters-records", u64::from(shape.records) * shape.stride, storage);
+        let hidden = buffer("city-clusters-hidden", u64::from(shape.records) * 4, storage);
         let places = buffer("city-clusters-places", SCAN_WORDS * 4, storage);
         let ranks = buffer("city-clusters-ranks", SCAN_WORDS * 4, storage);
         let candidates = buffer("city-clusters-candidates", u64::from(CAP) * 8, storage);
@@ -410,7 +506,7 @@ impl CityClusters {
         let pipeline_layout = |groups: &[Option<&wgpu::BindGroupLayout>]| {
             d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("city-clusters"), bind_group_layouts: groups, immediate_size: 0 })
         };
-        let cull = crate::pipeline_threads::module(d, Some("city_clusters.wgsl"), &cull_source());
+        let cull = crate::pipeline_threads::module(d, Some("city_clusters.wgsl"), &cull_source_for(blocks.is_some()));
         let scan = crate::pipeline_threads::module(d, Some("city_clusters/scan.wgsl"), scan_source());
         let plain = pipeline_layout(&[Some(&cull_layout)]);
         let with_hzb = pipeline_layout(&[Some(&cull_layout), Some(init.hzb_layout)]);
@@ -448,19 +544,34 @@ impl CityClusters {
             ]);
             Side { uniform: phase, args, cull, lengths, scans }
         });
-        let pull = bind(d, &pull_layout, &[(20, &visible), (21, init.indices), (22, init.vertices)]);
+        // (the models' table: its indices' kernels, and what its vertex shader reads)
+        let (indexed, pull_layout, pull) = match blocks {
+            None => {
+                let pull = bind(d, &pull_layout, &[(20, &visible), (21, init.indices), (22, init.vertices)]);
+                (None, pull_layout, Some(pull))
+            }
+            Some(blocks) => {
+                let most = LIMIT.load(Ordering::Relaxed).min(shape.limit);
+                let [a, b]: &[Side; 2] = &sides;
+                let indexed = indexed::Indexed::new(d, most, &visible, &records, [&a.args, &b.args], init.vertices, blocks);
+                let layout = indexed.pull_layout.clone();
+                (Some(indexed), layout, None)
+            }
+        };
 
         // The faces pipeline holds the city's whole vertex shader: built aside,
         // and until it is there the lists draw everything.
         let render: Arc<OnceLock<wgpu::RenderPipeline>> = Arc::default();
-        if let Some(source) = init.faces.as_deref().map(faces_source) {
+        let entries_of = if blocks.is_some() { ["vs_indexed", "fs_indexed"] } else { ["vs_cluster", "fs_cluster"] };
+        let source = init.faces.as_deref().map(if blocks.is_some() { indexed::faces_source } else { faces_source });
+        if let Some(source) = source {
             let faces_layout = pipeline_layout(&[Some(init.draw_layout), Some(init.look_layout), Some(&pull_layout)]);
             let (device, out) = (d.clone(), render.clone());
             std::thread::Builder::new()
                 .name("city-clusters".into())
                 .spawn(move || {
                     let built = crate::pipeline_threads::detach(|| {
-                        crate::pipeline_threads::checked(&device, || Ok(faces_pipeline(&device, &faces_layout, &source)))
+                        crate::pipeline_threads::checked(&device, || Ok(faces_pipeline(&device, &faces_layout, &source, entries_of)))
                     })
                     .0;
                     match built {
@@ -481,10 +592,19 @@ impl CityClusters {
             hidden,
             sides,
             pull,
+            device: d.clone(),
             holes: init.materials.iter().map(has_holes).collect(),
-            table: Mutex::new(Table { alloc: RangeAlloc::new(TABLE), of: BTreeMap::new(), held: [0; STEPS] }),
+            table: Mutex::new(Table { alloc: RangeAlloc::new(shape.records), of: BTreeMap::new(), held: [0; STEPS], spans: BTreeMap::new(), full: BTreeMap::new() }),
             ring: Ring::new(d, 8),
             frames: AtomicU64::new(0),
+            stride: shape.stride,
+            touched: Mutex::new(vec![]),
+            city_indices: init.indices.clone(),
+            vertices: init.vertices.clone(),
+            indexed,
+            kept: None,
+            models: OnceLock::new(),
+            loaded: Value::Null,
         }
     }
 
@@ -493,7 +613,15 @@ impl CityClusters {
     pub(crate) fn release(&self, queue: &wgpu::Queue, first: u32, n: u32) {
         let mut t = self.table.lock().unwrap();
         let gone: Vec<u32> = t.of.range(first..first.saturating_add(n)).map(|(&o, _)| o).collect();
+        if let Some(m) = self.models.get() {
+            m.release(queue, first, n);
+        }
+        let full: Vec<u32> = t.full.range(first..first.saturating_add(n)).map(|(&o, _)| o).collect();
+        for object in full {
+            t.full.remove(&object);
+        }
         for object in gone {
+            t.spans.remove(&object);
             let (at, records, step) = t.of.remove(&object).expect("listed above");
             t.alloc.free(at, records);
             t.held[step as usize - 1] -= records;
@@ -514,7 +642,10 @@ impl CityClusters {
             if holes || records == 0 {
                 continue;
             }
-            let Some(at) = t.alloc.alloc(records) else { continue };
+            let Some(at) = t.alloc.alloc(records) else {
+                t.full.insert(p.object, records);
+                continue;
+            };
             t.of.insert(p.object, (at, records, p.step));
             t.held[p.step as usize - 1] += records;
             queue.write_buffer(&self.records, u64::from(at) * 32, bytemuck::cast_slice(&p.range.records));
@@ -532,35 +663,133 @@ impl CityClusters {
             let range = indices.get(o.first_index as usize..(o.first_index + o.index_count) as usize);
             let base = usize::try_from(o.base_vertex).ok().and_then(|b| vertices.get(b..));
             let Some(range) = range.zip(base).and_then(|(i, v)| cook_draw(o.object_kind(), v, i)) else { continue };
+            let span = indices[o.first_index as usize..(o.first_index + o.index_count) as usize].iter().fold(u32::MAX..0, |s, &i| {
+                let at = o.base_vertex as u32 + i;
+                s.start.min(at)..s.end.max(at + 1)
+            });
             self.set(queue, object, 1, o.material, &[Placed { object, first_index: o.first_index, range, step }]);
+            let mut t = self.table.lock().unwrap();
+            if t.of.contains_key(&object) {
+                t.spans.insert(object, span);
+            }
+        }
+        self.load_models(queue, objects, vertices, indices);
+    }
+
+    /// (`--cluster-models`) the models' table, made once from the scene's geometry.
+    fn load_models(&self, queue: &wgpu::Queue, objects: &[GpuObject], vertices: &[Vertex], indices: &[u32]) {
+        let Some(kept) = &self.kept else { return };
+        // (the fragment stage reads the triangle's number, as the car wear does)
+        if !self.device.features().contains(wgpu::Features::PRIMITIVE_INDEX) {
+            return;
+        }
+        let start = std::time::Instant::now();
+        let models = indexed::models(objects, vertices, indices, &self.holes);
+        if models.records == 0 {
+            return;
+        }
+        let cooked_ms = start.elapsed().as_secs_f64() * 1e3;
+        let shape = Shape { records: models.records, stride: size_of::<indexed::Record>() as u64, limit: models.records.min(CAP) };
+        let init = Init {
+            faces: kept.faces.clone(),
+            draw_layout: &kept.draw_layout,
+            look_layout: &kept.look_layout,
+            hzb_layout: &kept.hzb_layout,
+            cull_params: &kept.cull_params,
+            draws: &kept.draws,
+            counters: &kept.counters,
+            indices: &self.city_indices,
+            vertices: &self.vertices,
+            objects: objects.len() as u32,
+            materials: &[],
+        };
+        let mut made = Self::table(&self.device, init, shape, Some(&models.blocks));
+        made.fill(queue, &models);
+        let blocks = &models.blocks;
+        made.loaded = json!({
+            "records": models.records,
+            "record_bytes": u64::from(models.records) * made.stride,
+            "vertex_list_bytes": blocks.refs.len() * 4,
+            "corner_bytes": blocks.corners.len(),
+            "stored_triangles": blocks.corners.len() / 3,
+            "cut_and_box_ms": cooked_ms,
+            "load_ms": start.elapsed().as_secs_f64() * 1e3,
+        });
+        let _ = self.models.set(Box::new(made));
+    }
+
+    /// Vertices `range` were rewritten: the clusters whose boxes hold one are
+    /// never culled again. Taken up at the next frame.
+    pub(crate) fn touched(&self, range: std::ops::Range<u32>) {
+        self.touched.lock().unwrap().push(range.clone());
+        if let Some(m) = self.models.get() {
+            m.touched(range);
+        }
+    }
+
+    fn apply_touched(&self, queue: &wgpu::Queue) {
+        let ranges = std::mem::take(&mut *self.touched.lock().unwrap());
+        if ranges.is_empty() {
+            return;
+        }
+        let t = self.table.lock().unwrap();
+        for (object, span) in &t.spans {
+            if ranges.iter().any(|r| r.start < span.end && span.start < r.end)
+                && let Some(&(at, records, _)) = t.of.get(object)
+            {
+                for k in 0..records {
+                    // (`Record::moves`, the fourth word of either record)
+                    queue.write_buffer(&self.records, u64::from(at + k) * self.stride + 12, bytemuck::bytes_of(&1u32));
+                }
+            }
         }
     }
 
     /// This frame's lists, or nothing if the lists have to draw everything: the
     /// shader is not built, nothing has records, or the commands do not fit.
     pub(crate) fn begin(&self, queue: &wgpu::Queue, early: &[List], late: &[List], screen: (u32, u32), step: u32) -> Option<Frame> {
-        let pipeline = self.render.get()?.clone();
-        let mut frame = self.prepare(queue, early, late, screen, step)?;
-        frame.pipeline = Some(pipeline);
-        Some(frame)
+        let own = self.render.get().cloned().and_then(|pipeline| {
+            let mut frame = self.prepare(queue, early, late, screen, step)?;
+            frame.pipeline = Some(pipeline);
+            Some(frame)
+        });
+        let models = self.models.get().filter(|_| crate::lab::toggle_u32("cluster_models", 1) != 0)
+            .and_then(|m| m.begin(queue, early, late, screen, step))
+            .map(Box::new);
+        match (own, models) {
+            (Some(mut frame), models) => {
+                frame.models = models;
+                Some(frame)
+            }
+            (None, Some(models)) => Some(Frame { commands: [0; 2], records: 0, pipeline: None, models: Some(models) }),
+            (None, None) => None,
+        }
     }
 
     /// `begin` without the faces pipeline: what the kernels need.
     fn prepare(&self, queue: &wgpu::Queue, early: &[List], late: &[List], screen: (u32, u32), step: u32) -> Option<Frame> {
+        self.apply_touched(queue);
+        // (the models': more room for indices, if a frame before wanted more)
+        if let Some(indexed) = &self.indexed
+            && let Some((_, w)) = self.ring.latest()
+        {
+            indexed.grow(&self.device, w[0].max(w[4]));
+        }
+        let limit = self.indexed.as_ref().map_or(CAP, |i| i.sized.lock().unwrap().slots);
         // A phase has no more candidates than the records it may take.
         let records = self.table.lock().unwrap().upto(step).min(CAP);
         if records == 0 {
             return None;
         }
         let both: Vec<List> = early.iter().chain(late).copied().collect();
-        let phases = [phase(early, early.len(), records, screen, step)?, phase(&both, early.len(), records, screen, step)?];
+        let phases = [phase(early, early.len(), records, screen, step, limit)?, phase(&both, early.len(), records, screen, step, limit)?];
         for (side, p) in self.sides.iter().zip(&phases) {
             queue.write_buffer(&side.uniform, 0, bytemuck::bytes_of(p));
             for (b, n) in side.lengths.iter().zip([p.commands, records]) {
                 queue.write_buffer(b, 0, bytemuck::cast_slice(&[n, 0, 0, 0]));
             }
         }
-        Some(Frame { commands: phases.map(|p| p.commands), records, pipeline: None })
+        Some(Frame { commands: phases.map(|p| p.commands), records, pipeline: None, models: None })
     }
 
     fn scan(&self, pass: &mut wgpu::ComputePass<'_>, group: &wgpu::BindGroup, n: u32) {
@@ -596,11 +825,20 @@ impl CityClusters {
         self.scan(pass, &side.scans[1], records);
         run(pass, &self.kernels.emit, records);
         run(pass, &self.kernels.group_args, 1);
+        if let Some(indexed) = &self.indexed {
+            indexed.encode(pass, k == 1);
+        }
     }
 
     /// Before the early faces pass, after the early cull: hides the clustered
     /// commands and writes the early draws.
     pub(crate) fn early(&self, enc: &mut wgpu::CommandEncoder, frame: &Frame) {
+        if let Some((m, f)) = self.models.get().zip(frame.models.as_deref()) {
+            m.early(enc, f);
+        }
+        if frame.records == 0 {
+            return;
+        }
         for side in &self.sides {
             enc.clear_buffer(&side.args, 0, None);
         }
@@ -610,12 +848,23 @@ impl CityClusters {
 
     /// In the late cull's pass, after it, with the pyramid's group.
     pub(crate) fn late(&self, pass: &mut wgpu::ComputePass<'_>, frame: &Frame, hzb: &wgpu::BindGroup) {
-        self.cull(pass, frame, Some(hzb));
+        if frame.records != 0 {
+            self.cull(pass, frame, Some(hzb));
+        }
+        if let Some((m, f)) = self.models.get().zip(frame.models.as_deref()) {
+            m.late(pass, f, hzb);
+        }
     }
 
     /// After the late faces pass: the hidden commands draw again (the lists that
     /// follow are the classes' cut-outs), and the frame's counts are copied out.
     pub(crate) fn restore(&self, enc: &mut wgpu::CommandEncoder, frame: &Frame) {
+        if let Some((m, f)) = self.models.get().zip(frame.models.as_deref()) {
+            m.restore(enc, f);
+        }
+        if frame.records == 0 {
+            return;
+        }
         {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("city-clusters-restore"), timestamp_writes: None });
             pass.set_bind_group(0, &self.sides[1].cull, &[]);
@@ -630,9 +879,25 @@ impl CityClusters {
     /// One list's clusters: group `group` of the early (`late` false) or late
     /// phase. Leaves its own pipeline and group 2.
     pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass<'_>, frame: &Frame, late: bool, group: usize) {
-        pass.set_pipeline(frame.pipeline.as_ref().expect("a frame from `begin`"));
-        pass.set_bind_group(2, &self.pull, &[]);
-        pass.draw_indirect(&self.sides[usize::from(late)].args, 16 * group as u64);
+        if frame.records != 0 {
+            pass.set_pipeline(frame.pipeline.as_ref().expect("a frame from `begin`"));
+            match &self.indexed {
+                None => {
+                    pass.set_bind_group(2, self.pull.as_ref().expect("the pulled table's"), &[]);
+                    pass.draw_indirect(&self.sides[usize::from(late)].args, 16 * group as u64);
+                }
+                Some(indexed) => {
+                    let sized = indexed.sized.lock().unwrap();
+                    pass.set_bind_group(2, &sized.pull, &[]);
+                    pass.set_index_buffer(sized.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed_indirect(indexed.draws(late), 20 * group as u64);
+                    pass.set_index_buffer(self.city_indices.slice(..), wgpu::IndexFormat::Uint32);
+                }
+            }
+        }
+        if let Some((m, f)) = self.models.get().zip(frame.models.as_deref()) {
+            m.draw(pass, f, late, group);
+        }
     }
 
     /// What the last encoded frame's kernels counted, early and late
@@ -640,46 +905,67 @@ impl CityClusters {
     /// read from the GPU now. The status's counts are of an earlier frame.
     #[cfg(test)]
     pub(crate) fn last_counts(&self, ctx: &crate::GpuContext) -> [[u32; 4]; 2] {
-        self.sides.each_ref().map(|side| {
+        let own = self.sides.each_ref().map(|side| {
             let out = ctx.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 16, usage: Usage::MAP_READ | Usage::COPY_DST, mapped_at_creation: false });
             let mut enc = ctx.device.create_command_encoder(&Default::default());
             enc.copy_buffer_to_buffer(&side.args, GROUPS as u64 * 16, &out, 0, 16);
             ctx.queue.submit([enc.finish()]);
             let words: Vec<u32> = bytemuck::pod_collect_to_vec(&crate::read_mapped(ctx, &out).expect("the counts"));
             std::array::from_fn(|k| words[k])
-        })
+        });
+        // (the models' too, while they take part)
+        match self.models.get().filter(|_| crate::lab::toggle_u32("cluster_models", 1) != 0) {
+            None => own,
+            Some(m) => {
+                let more = m.last_counts(ctx);
+                std::array::from_fn(|p| std::array::from_fn(|k| own[p][k] + more[p][k]))
+            }
+        }
     }
 
     fn status(&self) -> Value {
-        let (objects, records, held) = {
+        let (objects, records, held, full) = {
             let t = self.table.lock().unwrap();
-            (t.of.len(), t.alloc.used, t.held)
+            (t.of.len(), t.alloc.used, t.held, [t.full.len() as u64, t.full.values().map(|&n| u64::from(n)).sum()])
         };
         let phase = |w: &[u32]| {
             json!({ "candidates": w[0], "drawn": w[1], "triangles": w[2], "padding_corners": (w[1] as u64 * 384).saturating_sub(w[2] as u64 * 3), "commands_left_to_lists": w[3] })
         };
         let mut status = json!({
             "frames": self.frames.load(Ordering::Relaxed),
-            "ready": self.render.get().is_some(),
+            "ready": self.render.get().is_some() && self.models.get().is_none_or(|m| m.render.get().is_some()),
             "table_objects": objects,
             "table_records": records,
             "table_records_by_step": held,
+            // no room in the table: drawn by their lists
+            "table_full_objects": full[0],
+            "table_full_records": full[1],
         });
         if let Some((age, w)) = self.ring.latest() {
             status["age_frames"] = age.into();
             status["early"] = phase(&w[..4]);
             status["late"] = phase(&w[4..8]);
         }
+        if let Some(m) = self.models.get() {
+            let mut models = m.status();
+            models["load"] = m.loaded.clone();
+            if let Some(i) = &m.indexed {
+                models["index_slots"] = i.sized.lock().unwrap().slots.into();
+                models["index_grown"] = i.grown.load(Ordering::Relaxed).into();
+                models["gpu_bytes_with_pools"] = i.bytes().into();
+            }
+            status["models"] = models;
+        }
         status
     }
 }
 
-fn faces_pipeline(d: &wgpu::Device, layout: &wgpu::PipelineLayout, source: &str) -> wgpu::RenderPipeline {
+fn faces_pipeline(d: &wgpu::Device, layout: &wgpu::PipelineLayout, source: &str, [vertex, fragment]: [&str; 2]) -> wgpu::RenderPipeline {
     let module = crate::pipeline_threads::module(d, Some("city-clusters-faces"), source);
     d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("city-clusters-faces"),
         layout: Some(layout),
-        vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_cluster"), compilation_options: Default::default(), buffers: &[] },
+        vertex: wgpu::VertexState { module: &module, entry_point: Some(vertex), compilation_options: Default::default(), buffers: &[] },
         // (as `city_bins::faces_pipeline`: both sides, the nearer depth wins, the first of equals stays)
         primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
         depth_stencil: Some(wgpu::DepthStencilState {
@@ -690,7 +976,7 @@ fn faces_pipeline(d: &wgpu::Device, layout: &wgpu::PipelineLayout, source: &str)
             bias: Default::default(),
         }),
         multisample: Default::default(),
-        fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs_cluster"), compilation_options: Default::default(), targets: &[Some(crate::city_bins::IDS.into())] }),
+        fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some(fragment), compilation_options: Default::default(), targets: &[Some(crate::city_bins::IDS.into())] }),
         multiview_mask: None,
         cache: None,
     })

@@ -62,6 +62,7 @@ fn city_bins_shade_every_class_and_write_no_buffer() {
                 let faces = faces_source(traced(look::CITY_GENERAL, true), owned);
                 validate(&faces);
                 validate(&crate::city_clusters::faces_source(&faces));
+                validate(&crate::city_clusters::indexed::faces_source(&faces));
                 assert_eq!(faces.matches("fn nanite_owns_fragment(").count(), usize::from(owned));
             }
         })));
