@@ -6525,6 +6525,17 @@ impl PlayerVisual {
         }
     }
 
+    /// The player's car `idx` is gone (`Player::remove_last_vehicle`): its body and paint go too.
+    pub fn forget_vehicle(&mut self, idx: usize) {
+        self.paint.reset(idx);
+        if let Some(v) = self.vehicle_overrides.get_mut(idx) {
+            *v = None;
+        }
+        if let Some(v) = self.fitted_chassis.get_mut(idx) {
+            *v = None;
+        }
+    }
+
     pub fn vehicle_body<'a>(&'a self, idx: usize, car: &'a eo_player::vehicle::Vehicle) -> &'a str {
         self.vehicle_overrides
             .get(idx)
