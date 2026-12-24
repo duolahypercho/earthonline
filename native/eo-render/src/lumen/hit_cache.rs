@@ -230,7 +230,13 @@ fn lh_light_rays(@builtin(global_invocation_id) lh_item: vec3<u32>) {{
         let (mut s, tail) = (self.stored)(source, &header);
         let end = block_end(&s, once(&s, LIT));
         s.truncate(end);
+        // (`--one-light-cache`) the misses' kernel may keep its rays from the world probes
+        let mut ol_misses = false;
         if misses {
+            if crate::one_light_cache::launched() && s.contains(NO_SKY) && s.contains(TAP) {
+                swap(&mut s, TAP, "var directional = vec4f(0.);\n            if (ol_asks()) { directional = lrc_gather(world,o,d,h); ol_count(l, directional); }");
+                ol_misses = true;
+            }
             const QUERY: &str = "let h = rt_hit_shade(";
             let from = once(&s, QUERY);
             let to = from + s[from..].find(";\n").expect("query end");
@@ -266,6 +272,9 @@ fn lh_light_rays(@builtin(global_invocation_id) lh_item: vec3<u32>) {{
             if by_ray_named {
                 by_ray(&mut s);
             }
+            if ol_misses {
+                s.push_str(crate::wgsl!("one_light_cache.wgsl"));
+            }
             return s;
         }
         let mut s = self.module(s, &tail, &["", "gather", "light", "regions"]);
@@ -273,6 +282,9 @@ fn lh_light_rays(@builtin(global_invocation_id) lh_item: vec3<u32>) {{
         swap(&mut s, KEEP, &format!("lr_keep({KEEP})"));
         if by_ray_named {
             by_ray(&mut s);
+        }
+        if ol_misses {
+            s.push_str(crate::wgsl!("one_light_cache.wgsl"));
         }
         s
     }

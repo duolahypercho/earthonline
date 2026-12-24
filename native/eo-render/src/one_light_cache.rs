@@ -1,0 +1,90 @@
+//! `--one-light-cache` (lab toggle `one_light_cache`, a sum of bits; with `--bounce-by-ray`):
+//! the readers of the old light caches that the hit cells can do without.
+//!
+//! 1: the composite does not ask the world probes; it has no traced scene, so the answer it
+//! gets is zero (rt_composite.wgsl). 2: a gather ray that missed everything does not ask them
+//! either: it has the sky itself (lumen/one_light_cache.wgsl). Counted in the lab's
+//! `rendering.one_light_cache` (rays of the listed misses, how many the probes would answer,
+//! and the light with and without their answer, while bit 2 is off).
+use std::sync::OnceLock;
+
+pub const SWITCHES: [&str; 2] = ["--one-light-cache", "--no-one-light-cache"];
+pub(crate) const COMPOSITE: u32 = 1;
+pub(crate) const MISS: u32 = 2;
+const ALL: u32 = COMPOSITE | MISS;
+
+pub fn accepts(arg: &str) -> bool {
+    SWITCHES.contains(&arg)
+}
+
+fn requested<S: AsRef<str>>(args: impl Iterator<Item = S>) -> bool {
+    args.filter(|a| accepts(a.as_ref())).last().is_some_and(|a| a.as_ref() == SWITCHES[0])
+}
+
+/// The launch names it, and `--bounce-by-ray` with it.
+pub(crate) fn launched() -> bool {
+    #[cfg(test)]
+    if FORCED.with(std::cell::Cell::get) {
+        return true;
+    }
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| requested(std::env::args())) && crate::bounce_by_ray::launched()
+}
+
+#[cfg(test)]
+thread_local! { static FORCED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
+/// (tests) Build with this switch and `--bounce-by-ray` inside `body`.
+#[cfg(test)]
+pub(crate) fn with_launched<R>(body: impl FnOnce() -> R) -> R {
+    FORCED.with(|f| f.set(true));
+    let out = crate::bounce_by_ray::with_launched(body);
+    FORCED.with(|f| f.set(false));
+    out
+}
+
+/// The bits in force; none without the switch.
+pub(crate) fn bits() -> u32 {
+    if !launched() {
+        return 0;
+    }
+    crate::lab::toggle_u32("one_light_cache", ALL) & ALL
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_light_cache_is_off_until_named() {
+        let [on, off] = SWITCHES;
+        assert!(!requested(["--lumen"].iter()));
+        assert!(requested([off, on].iter()));
+        assert!(!requested([on, off].iter()));
+        assert_eq!(bits(), 0);
+    }
+
+    /// The composite's read of the world probes is behind `restir.z`, and only where that
+    /// read is zero anyway: its visibility test is the `false` that no traced scene filled.
+    #[test]
+    fn one_light_cache_composite_read_is_zero_and_skipped() {
+        let read = "((rc_view.restir.z < 0.5 && !rt_gi_applied";
+        let zero = "/* lrc:visibility */ return false;";
+        crate::radiance_cache::with_lumen_radiance_cache(true, || {
+            let look = crate::look::ShaderFeatures {
+                rt_gi: true, light_field: true, radiance_cache: true, ..crate::look::ShaderFeatures::NONE
+            };
+            crate::look::with_shader_features(look, || {
+                assert!(!crate::rt_composite::shader_source().contains(read));
+                with_launched(|| {
+                    let on = crate::rt_composite::shader_source();
+                    assert!(on.contains(read) && on.contains(zero));
+                    let module = wgpu::naga::front::wgsl::parse_str(&on).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&on)));
+                    wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
+                        .validate(&module)
+                        .unwrap();
+                });
+            });
+        });
+    }
+}
