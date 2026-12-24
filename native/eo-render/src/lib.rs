@@ -134,6 +134,8 @@ mod metal_energy_tests;
 #[cfg(test)]
 mod wgsl_cpu; // a function of an assembled shader, run on the CPU
 #[cfg(test)]
+mod props_leaf_relief_tests;
+#[cfg(test)]
 mod car_material_tests; // (CM1) the cars' material harness: paint furnace, glints, lamp chromaticity
 pub mod car_records; // (CM2) the car shader's look constants from the car records (eo-agents data/car-finishes.json)
 pub mod materials_live; // material records edited while the game runs, on the agents' buffer
@@ -221,6 +223,7 @@ pub mod furnished_rooms; // (`--furnished-rooms`) the lived-in rooms behind the 
 pub mod room_people; // (`--room-people`) the people in the rooms behind the windows
 pub mod window_identity; // (both) one window is one window at every distance
 pub mod one_camera; // (`--one-camera`, CA1) one metered camera with a plain response
+pub mod one_lawn; // (`--one-lawn`) the clump lawn and its ground as one canopy
 pub mod sensor_noise; // (`--sensor-noise`, CA1/CA2) the one camera's sensor noise in place of the display grain
 pub mod camera_colour; // (`--camera-colour`, CA1/CA7) the camera's colour rendering, fitted to the colour match
 pub mod camera_curve; // (`--camera-curve`, CA7) one display tone curve on the lightness, fitted to the colour match

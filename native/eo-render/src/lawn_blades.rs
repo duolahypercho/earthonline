@@ -111,18 +111,18 @@ struct LbBendU {
 }
 
 // Dual-ring world-snapped candidate grids around the camera.
-const RING0_PITCH_M: f32 = 0.105;
+pub(crate) const RING0_PITCH_M: f32 = 0.105;
 const RING0_HALF_CELLS: i32 = 176; // 352 x 352 = 123,904 candidates (covers +/- 18.48 m)
 const RING0_SIDE: u32 = (RING0_HALF_CELLS * 2) as u32;
 
-const RING1_PITCH_M: f32 = 0.26;
+pub(crate) const RING1_PITCH_M: f32 = 0.26;
 const RING1_HALF_CELLS: i32 = 170; // 340 x 340 = 115,600 candidates (covers +/- 44.20 m)
 const RING1_SIDE: u32 = (RING1_HALF_CELLS * 2) as u32;
 
 const TOTAL_CANDIDATES: u32 = RING0_SIDE * RING0_SIDE + RING1_SIDE * RING1_SIDE;
 
-const R0_FADE_START_M: f32 = 14.5;
-const R0_MAX_M: f32 = 18.2;
+pub(crate) const R0_FADE_START_M: f32 = 14.5;
+pub(crate) const R0_MAX_M: f32 = 18.2;
 const R1_FADE_START_M: f32 = 30.0;
 const R1_MAX_M: f32 = 44.0;
 
@@ -2348,16 +2348,21 @@ fn cull_feature_consts() -> String {
     format!("const LB_LAWN_PHOTOREAL: bool = {photoreal};\nconst LB_CORRIDOR_GRASS: bool = {corridor_grass};\n{grass}{shared}")
 }
 
+/// (`--one-lawn`) The clump cull's source with the switch.
+fn one_lawn_cull(src: String) -> String {
+    if clump_sward_enabled() && crate::one_lawn::on() { crate::one_lawn::cull(&src) } else { src }
+}
+
 pub fn cull_plain_wgsl() -> String {
-    format!(
+    one_lawn_cull(format!(
         "{}{}\nfn lb_hzb_blocked(root: vec3<f32>, dist: f32) -> bool {{ return false; }}\n",
         cull_feature_consts(),
         crate::look::sf_select(crate::wgsl!("lawn_blades_cull.wgsl"))
-    )
+    ))
 }
 
 pub fn cull_hzb_wgsl() -> String {
-    format!(
+    one_lawn_cull(format!(
         "{}{}\n\
 struct HzbInfo {{ screen: vec4<f32> }};\n\
 @group(1) @binding(0) var hzb: texture_2d<f32>;\n\
@@ -2379,7 +2384,7 @@ fn lb_hzb_blocked(root: vec3<f32>, dist: f32) -> bool {{\n\
 }}\n",
         cull_feature_consts(),
         crate::look::sf_select(crate::wgsl!("lawn_blades_cull.wgsl"))
-    )
+    ))
 }
 
 /// Both blade materials feed the same world position and terrain normal
@@ -2415,12 +2420,14 @@ fn draw_for(regional: bool) -> String {
     let lighting = blade_lighting(sf, regional);
     let corridor_grass = !regional && corridor_grass_blades();
     if clump {
-        format!(
+        let src = format!(
             "{lighting}\nconst LB_CORRIDOR_GRASS: bool = {corridor_grass};\n{}\n{}{}",
             crate::wgsl!("clump_sward.wgsl"),
             crate::look::sf_select(crate::wgsl!("lawn_blades_shared.wgsl")),
             crate::look::sf_select(crate::wgsl!("lawn_blades_clump_draw.wgsl")),
-        )
+        );
+        // (the surveyed cut's lawn keeps its own ground, so its blades stay as they are)
+        if !regional && crate::one_lawn::on() { crate::one_lawn::blades(&src) } else { src }
     } else {
         format!(
             "{lighting}\nconst LB_CORRIDOR_GRASS: bool = {corridor_grass};\n{}{}",
@@ -2950,6 +2957,9 @@ impl LawnBladesGpu {
         let params = empty("lb-params", std::mem::size_of::<LbParams>() as u64, U::UNIFORM | U::COPY_DST);
         let frame = empty("lb-frame", std::mem::size_of::<LbFrame>() as u64, U::UNIFORM | U::COPY_DST);
         let clump_sward = clump_sward_enabled();
+        if clump_sward && crate::one_lawn::on() {
+            crate::one_lawn::declare();
+        }
         let bend_init = LbBendU { meta: [0.0, 0.068, 0.0, 0.0], impulses: [[0.0; 4]; MAX_BEND_IMPULSES] };
         let bend_buf = init("lb-bend", bytemuck::bytes_of(&bend_init), U::UNIFORM | U::COPY_DST);
 
@@ -3276,13 +3286,17 @@ impl LawnBladesGpu {
         } else {
             [-1, -1, -1, 0]
         };
+        // (`--one-lawn`) the lawn's height and cover, as set
+        let lane = if self.clump_sward && crate::one_lawn::on() { crate::one_lawn::live(cam.eye.x as f64, cam.eye.z as f64).cull_lane() } else { 0.0 };
+        // (`--one-lawn`: the blades cast into no map, so no caster needs keeping out of view)
+        let casters = self.pages.is_some() && look.sun_shadow_active() && !(self.clump_sward && crate::one_lawn::on());
         let p = LbParams {
-            planes: if self.pages.is_some() && look.sun_shadow_active() {
+            planes: if casters {
                 pages::caster_planes(cam, look.shadow_refresh().2, 0.36)
             } else {
                 frustum_planes(vp).map(|v| v.to_array())
             },
-            cam: [cam.eye.x, cam.eye.y, cam.eye.z, 0.0],
+            cam: [cam.eye.x, cam.eye.y, cam.eye.z, lane],
             view_proj: vp.to_cols_array_2d(),
             grid_origin: [self.raster.origin_x, self.raster.origin_z, self.raster.chunk_m, self.raster.step_m],
             grid_dims: [self.raster.grid_w, self.raster.grid_h, MAX_VISIBLE, TOTAL_CANDIDATES],
@@ -3340,6 +3354,10 @@ impl LawnBladesGpu {
     }
 
     pub(crate) fn draw_shadow(&self, pass: &mut wgpu::RenderPass<'_>, cascade: usize, view: usize, look: &LookGpu, page: Option<usize>) {
+        // (`--one-lawn`) the canopy model holds the lawn's own shade: the blades cast into no map
+        if self.clump_sward && crate::one_lawn::on() {
+            return;
+        }
         if cascade == 0 && self.active.load(Ordering::Relaxed) && let Some(pages) = &self.pages {
             pages.shadow(pass, view, look, &self.draw_bg, &self.data_bg, page);
         }
@@ -3348,7 +3366,9 @@ impl LawnBladesGpu {
     /// (`--posed-page-cull`) Before the sun pages are drawn: each page's own
     /// tufts. False when the pages draw the whole selection.
     pub(crate) fn encode_page_cull(&self, device: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, look: &LookGpu, pages: u32) -> bool {
-        let Some(grass) = self.pages.as_ref().filter(|_| crate::props_page_cull::on() && self.active.load(Ordering::Relaxed)) else { return false };
+        // (`--one-lawn`: the blades cast into no page)
+        let casts = !(self.clump_sward && crate::one_lawn::on());
+        let Some(grass) = self.pages.as_ref().filter(|_| casts && crate::props_page_cull::on() && self.active.load(Ordering::Relaxed)) else { return false };
         let at = pages::ReachInputs { frame: &self.frame, sky: &look.sky.uniform, tufts: &self.tufts_buf, bend: &self.bend_buf, views: look.shadow_view_buffer() };
         grass.encode_page_cull(device, queue, enc, &at, pages)
     }

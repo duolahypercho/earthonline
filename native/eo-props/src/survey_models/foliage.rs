@@ -348,12 +348,13 @@ impl Crown {
         mesh: &mut EzMesh,
         level: usize,
         nodes: &[[i16; 5]],
+        net: Option<&canopy::ramify::Net>,
     ) -> Result<()> {
         if crate::survey_models::botanical_box() && tree.key == canopy::box_tree::KEY {
             return box_lods::grow(self, tree, mesh, level, nodes);
         }
         if leaf_shapes::measured() {
-            return canopy::measured::reduced(self, tree, mesh, level, nodes);
+            return canopy::measured::reduced(self, tree, mesh, level, nodes, net);
         }
         let group = family(&tree.key, &self.kind);
         let cell = tile(group);
