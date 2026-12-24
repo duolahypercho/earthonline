@@ -696,7 +696,7 @@ def home(door_depth):
     return {
         'id': front.id, 'family': FAMILY, 'name': 'Stucco row home over its garage', 'archetype': 'stucco-row',
         'era': '1930s-40s, altered', 'storeys': 2, 'front_width_m': WIDTH, 'depth_m': DEPTH,
-        'exterior_wall_m': EXT, 'partition_m': PART, 'selection_weight': 0.0, 'opt_in': True, 'fixed': True,
+        'exterior_wall_m': EXT, 'partition_m': PART, 'selection_weight': 0.0, 'opt_in': True, 'fixed': True, 'true_lux': True,
         'needs': needs(front), 'levels': levels(front), 'finishes': finishes(),
         'areas': [yard_area()],
         'placements': placements, 'lamps': lamps, 'parts': parts,

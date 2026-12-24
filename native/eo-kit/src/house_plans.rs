@@ -52,6 +52,10 @@ pub struct HousePlan {
     /// Never stretched: it fits at its drafted size or is refused.
     #[serde(default)]
     pub fixed: bool,
+    /// Its lamps' candela are on the daylight's own lux scale by day, not raised to be seen
+    /// beside the daylight as a drawn room's are.
+    #[serde(default)]
+    pub true_lux: bool,
     /// Plans that are offered together when any one of them is asked for.
     #[serde(default)]
     pub family: Option<String>,
@@ -1112,6 +1116,18 @@ pub(crate) mod tests {
         let (a, s) = (first.archetype.clone(), first.storeys);
         assert!(!candidates(&raw, &a, s, 8.0, 16.0, 1).is_empty());
         assert!(candidates(&asked_only, &a, s, 8.0, 16.0, 1).is_empty());
+    }
+
+    #[test]
+    fn a_furnished_plan_says_that_its_lamps_are_in_true_lux() {
+        assert!(!extended().true_lux, "a plan that says nothing keeps the raised lamps");
+        let read = |path| serde_json::from_slice::<Vec<HousePlan>>(&std::fs::read(path).expect("file")).expect("parse");
+        let shipped: Vec<HousePlan> = files().into_iter().flat_map(read).collect();
+        // the fixed plans are the ones that bring lamps of measured candela
+        assert!(shipped.iter().filter(|p| p.fixed).count() >= 3);
+        for p in &shipped {
+            assert_eq!(p.true_lux, p.fixed, "{}", p.id);
+        }
     }
 
     fn extended() -> HousePlan {
