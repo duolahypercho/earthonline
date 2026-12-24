@@ -70,6 +70,8 @@ pub const F_NO_ROOF_CLAMP: u32 = 1 << 23;
 pub const F_TRUE_NITS: u32 = 1 << 25;
 /// (`--listed-lamps-once`, lamps_once.rs) A glowing face on which a lamp of the list lies.
 pub const F_LISTED_LAMP: u32 = 1 << 31;
+/// (`--listed-lamps-once` 2) A lamp face of which the list's lamp is made at load.
+pub const F_ADDED_LAMP: u32 = 1 << 26;
 /// Playable house material routed to `CITY_SPECIAL` (`cull.wgsl::city_class`) so
 /// `CITY_GENERAL` can compile out `SF_HOUSE` and `HOUSE_VARYINGS` for all other buildings.
 pub const F_HOUSE_SPECIAL: u32 = 1 << 24;

@@ -19,15 +19,30 @@ fn requested<S: AsRef<str>>(args: impl Iterator<Item = S>) -> bool {
     args.filter(|a| accepts(a.as_ref())).last().is_some_and(|a| a.as_ref() == SWITCHES[0])
 }
 
+/// A glowing face of at least this radiance (scene units) is a lamp's: the station's tubes
+/// are 28 to 32, the brightest sign, LED or glow that is no lamp is under 6.
+pub const LAMP_RADIANCE: f32 = 10.0;
+/// The longest straight run that one lamp stands for (the list's longest tube).
+pub const RUN_M: f32 = 4.1;
+/// The solid angle of a tube lamp's cone (sr): what turns a fixture's flux into intensity.
+pub const TUBE_SR: f32 = 5.6;
+/// A fixture's reach by its power: a lamp of the list's mean flux reaches this far.
+pub const MEAN_REACH_M: f32 = 7.5;
+
 /// The launch names it: loaders mark their listed faces.
 pub fn launched() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| requested(std::env::args()))
 }
 
-/// Marked faces are dark to gathering rays this frame.
-pub(crate) fn active() -> bool {
-    launched() && crate::lab::toggle_bool("listed_lamps_once", true)
+/// What is in force this frame: 0 as without; 1 the faces under a lamp of the list are dark
+/// to gathering rays; 2 (the switch's own value) the faces that no lamp stands for are
+/// lamps of the list too, and dark as well.
+pub(crate) fn value() -> u32 {
+    if !launched() {
+        return 0;
+    }
+    crate::lab::toggle_u32("listed_lamps_once", 2).min(2)
 }
 
 /// A lamp of the list as a tube: its middle, the unit axis it lies along and half its length.
@@ -65,6 +80,185 @@ pub fn listed_first(indices: &mut [u32], position: impl Fn(u32) -> Vec3, lamps: 
     n
 }
 
+/// A run of glowing faces that becomes a lamp of the list.
+#[derive(Clone, Copy, Debug)]
+pub struct Fixture {
+    pub middle: Vec3,
+    /// 0 along `across`, 1 upright, 2 along `back`.
+    pub along: usize,
+    pub half_len: f32,
+    /// Where its faces look, by their light.
+    pub dir: Vec3,
+    /// Radiance x area x pi over its open faces.
+    pub flux: f32,
+}
+
+impl Fixture {
+    /// The reach of a fixture by its power, `mean` the flux of the list's mean lamp.
+    pub fn reach(&self, mean: f32) -> f32 {
+        (MEAN_REACH_M * (self.flux / mean.max(1e-3)).sqrt()).clamp(1.5, MEAN_REACH_M)
+    }
+}
+
+const CELL_M: f32 = 0.5;
+
+/// Every triangle of a scene in cells, for the short rays of `open`.
+pub struct Surfaces {
+    tris: Vec<[Vec3; 3]>,
+    cells: std::collections::HashMap<[i32; 3], Vec<u32>>,
+}
+
+impl Surfaces {
+    pub fn new(tris: impl Iterator<Item = [Vec3; 3]>) -> Self {
+        let tris: Vec<_> = tris.collect();
+        let mut cells = std::collections::HashMap::<[i32; 3], Vec<u32>>::new();
+        for (i, t) in tris.iter().enumerate() {
+            let lo = (t[0].min(t[1]).min(t[2]) / CELL_M).floor().as_ivec3();
+            let hi = (t[0].max(t[1]).max(t[2]) / CELL_M).floor().as_ivec3();
+            for x in lo.x..=hi.x {
+                for y in lo.y..=hi.y {
+                    for z in lo.z..=hi.z {
+                        cells.entry([x, y, z]).or_default().push(i as u32);
+                    }
+                }
+            }
+        }
+        Self { tris, cells }
+    }
+
+    fn blocked(&self, o: Vec3, d: Vec3, far: f32) -> bool {
+        let lo = (o.min(o + d * far) / CELL_M).floor().as_ivec3();
+        let hi = (o.max(o + d * far) / CELL_M).floor().as_ivec3();
+        for x in lo.x..=hi.x {
+            for y in lo.y..=hi.y {
+                for z in lo.z..=hi.z {
+                    for &i in self.cells.get(&[x, y, z]).map_or(&[][..], Vec::as_slice) {
+                        if hit(o, d, &self.tris[i as usize], far) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Whether light can leave the front of the face: one of five rays of 0.3 m is clear.
+    /// A hidden top or a face inside a closed housing fails it.
+    pub fn open(&self, t: &[Vec3; 3]) -> bool {
+        let n = (t[1] - t[0]).cross(t[2] - t[0]).normalize_or_zero();
+        let a = (t[1] - t[0]).normalize_or_zero();
+        let b = n.cross(a);
+        let o = (t[0] + t[1] + t[2]) / 3.0 + n * 0.004;
+        [n, n + a, n - a, n + b, n - b].iter().any(|d| !self.blocked(o, d.normalize_or_zero(), 0.3))
+    }
+}
+
+fn hit(o: Vec3, d: Vec3, t: &[Vec3; 3], far: f32) -> bool {
+    let (e1, e2) = (t[1] - t[0], t[2] - t[0]);
+    let p = d.cross(e2);
+    let det = e1.dot(p);
+    if det.abs() < 1e-12 {
+        return false;
+    }
+    let s = o - t[0];
+    let u = s.dot(p) / det;
+    let q = s.cross(e1);
+    let v = d.dot(q) / det;
+    let at = e2.dot(q) / det;
+    (-1e-6..=1.0 + 1e-6).contains(&u) && v >= -1e-6 && u + v <= 1.0 + 1e-6 && at > 1e-4 && at < far
+}
+
+/// The fixtures of a scene's lamp faces that no lamp of the list stands for. `faces`: each
+/// open one with its radiance. `across` and `back` are the scene's own level axes. Faces that
+/// share a corner are one piece; pieces in a straight line are one run up to `RUN_M`, and a
+/// longer piece is cut into runs.
+pub fn fixtures(faces: &[([Vec3; 3], f32)], across: Vec3, back: Vec3) -> Vec<Fixture> {
+    let local = |p: Vec3| [p.dot(across), p.y, p.dot(back)];
+    let mut parent: Vec<usize> = (0..faces.len()).collect();
+    fn root(p: &mut [usize], mut i: usize) -> usize {
+        while p[i] != i {
+            p[i] = p[p[i]];
+            i = p[i];
+        }
+        i
+    }
+    let mut corner = std::collections::HashMap::<[i32; 3], usize>::new();
+    for (i, (t, _)) in faces.iter().enumerate() {
+        for v in t {
+            let j = *corner.entry((*v / 0.005).round().as_ivec3().to_array()).or_insert(i);
+            let (a, b) = (root(&mut parent, i), root(&mut parent, j));
+            parent[a] = b;
+        }
+    }
+    #[derive(Clone, Copy)]
+    struct Piece {
+        lo: [f32; 3],
+        hi: [f32; 3],
+        flux: f32,
+        dir: Vec3,
+    }
+    let merge = |a: &Piece, b: &Piece| Piece {
+        lo: std::array::from_fn(|k| a.lo[k].min(b.lo[k])),
+        hi: std::array::from_fn(|k| a.hi[k].max(b.hi[k])),
+        flux: a.flux + b.flux,
+        dir: a.dir + b.dir,
+    };
+    let mut pieces = std::collections::BTreeMap::<usize, Piece>::new();
+    for (i, (t, radiance)) in faces.iter().enumerate() {
+        let n = (t[1] - t[0]).cross(t[2] - t[0]);
+        let flux = radiance * 0.5 * n.length() * std::f32::consts::PI;
+        let mut one = Piece { lo: local(t[0]), hi: local(t[0]), flux, dir: n.normalize_or_zero() * flux };
+        for v in &t[1..] {
+            let q = local(*v);
+            for k in 0..3 {
+                one.lo[k] = one.lo[k].min(q[k]);
+                one.hi[k] = one.hi[k].max(q[k]);
+            }
+        }
+        let r = root(&mut parent, i);
+        pieces.entry(r).and_modify(|p| *p = merge(p, &one)).or_insert(one);
+    }
+    let long = |p: &Piece| {
+        let size: [f32; 3] = std::array::from_fn(|k| p.hi[k] - p.lo[k]);
+        if size[1] >= size[0] && size[1] >= size[2] { 1 } else if size[2] >= size[0] { 2 } else { 0 }
+    };
+    let mut rows = std::collections::BTreeMap::<(usize, i32, i32), Vec<Piece>>::new();
+    for p in pieces.values() {
+        let axis = long(p);
+        let [a, b] = [[1, 2], [0, 2], [0, 1]][axis];
+        let at = |k: usize| (0.5 * (p.lo[k] + p.hi[k]) / 0.25).round() as i32;
+        rows.entry((axis, at(a), at(b))).or_default().push(*p);
+    }
+    let mut out = Vec::new();
+    for ((axis, ..), mut row) in rows {
+        row.sort_by(|a, b| a.lo[axis].total_cmp(&b.lo[axis]));
+        let mut runs: Vec<Piece> = Vec::new();
+        for p in row {
+            match runs.last_mut() {
+                Some(cur) if p.lo[axis] - cur.hi[axis] <= 0.35 && p.hi[axis] - cur.lo[axis] <= RUN_M => *cur = merge(cur, &p),
+                _ => runs.push(p),
+            }
+        }
+        for run in runs {
+            let len = run.hi[axis] - run.lo[axis];
+            let n = ((len / RUN_M - 1e-6).ceil() as usize).max(1);
+            for j in 0..n {
+                let mut c: [f32; 3] = std::array::from_fn(|k| 0.5 * (run.lo[k] + run.hi[k]));
+                c[axis] = run.lo[axis] + len * (j as f32 + 0.5) / n as f32;
+                out.push(Fixture {
+                    middle: across * c[0] + Vec3::Y * c[1] + back * c[2],
+                    along: axis,
+                    half_len: 0.5 * len / n as f32,
+                    dir: run.dir.normalize_or(Vec3::NEG_Y),
+                    flux: run.flux / n as f32,
+                });
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -92,6 +286,39 @@ mod tests {
         assert!(!on_a_lamp(Vec3::new(3., 3., 0.), &tube), "past the tube's end");
     }
 
+    fn quad(x0: f32, x1: f32, y: f32, radiance: f32) -> [([Vec3; 3], f32); 2] {
+        // a face looking down, 0.2 m wide
+        let [a, b, c, d] = [[x0, -0.1], [x1, -0.1], [x1, 0.1], [x0, 0.1]].map(|[x, z]| Vec3::new(x, y, z));
+        [([a, b, c], radiance), ([a, c, d], radiance)]
+    }
+
+    /// Two short faces in a line are one lamp, a long one is cut into lengths a lamp of the
+    /// list has, and the lamps carry the faces' light.
+    #[test]
+    fn listed_lamps_once_completes_a_row_with_the_faces_power() {
+        let faces: Vec<_> = [quad(0., 1., 3., 30.), quad(1.2, 2., 3., 30.), quad(10., 19., 3., 30.)].concat();
+        let got = fixtures(&faces, Vec3::X, Vec3::Z);
+        assert_eq!(got.len(), 4, "one run and three lengths: {got:?}");
+        let flux: f32 = got.iter().map(|f| f.flux).sum();
+        let want = 30.0 * (1.0 + 0.8 + 9.0) * 0.2 * std::f32::consts::PI;
+        assert!((flux - want).abs() < 1e-2 * want, "{flux} against {want}");
+        assert!(got.iter().all(|f| f.along == 0 && f.half_len <= RUN_M / 2.0 && f.dir.y.abs() > 0.99));
+        assert!(got[0].reach(142.0) < MEAN_REACH_M && got[0].reach(1.0) == MEAN_REACH_M);
+    }
+
+    /// A face under a lid 5 cm off is not open, the same face alone is.
+    #[test]
+    fn listed_lamps_once_takes_no_light_from_a_hidden_face() {
+        let face = quad(0., 1., 3., 30.)[0].0;
+        let down = (face[1] - face[0]).cross(face[2] - face[0]).normalize();
+        let lid: Vec<[Vec3; 3]> = quad(-2., 3., 3. + down.y * 0.05, 0.)
+            .iter()
+            .map(|(t, _)| t.map(|v| Vec3::new(v.x, v.y, v.z * 20.)))
+            .collect();
+        assert!(Surfaces::new([face].into_iter()).open(&face));
+        assert!(!Surfaces::new(lid.into_iter().chain([face])).open(&face));
+    }
+
     /// What a gathering ray gets from a face: nothing from a listed one with the switch, so
     /// what reaches a point is its lamp's light alone; a sign keeps its light; a mirror sees
     /// both.
@@ -104,6 +331,7 @@ mod tests {
             let probe = format!(
                 "const RT_F_TRUE_NITS: u32 = 33554432u;
 const RT_F_LISTED_LAMP: u32 = 2147483648u;
+const RT_F_ADDED_LAMP: u32 = 67108864u;
 const RT_LAMP_FACES: bool = {mirror};
 struct RtMat {{ emissive: vec4f, flags: u32 }}
 struct Water {{ lamps: vec4f }}
@@ -113,18 +341,21 @@ var<private> rt_water: Water;
 @compute @workgroup_size(1)
 fn furnace(@builtin(global_invocation_id) id: vec3u) {{
     rt_water.lamps = vec4f(1., f32(id.y), 0., 0.);
-    let m = RtMat(vec4f(32.), select(0u, RT_F_LISTED_LAMP, id.x == 1u));
+    var flags = select(0u, RT_F_LISTED_LAMP, id.x == 1u);
+    if (id.x == 2u) {{ flags = RT_F_ADDED_LAMP; }}
+    let m = RtMat(vec4f(32.), flags);
     let i = (id.y * 4u + id.x) * 2u;
     results[i] = vec4f(rt_own_light(m), 1.);
     results[i + 1u] = vec4f(0.);
 }}
 "
             );
-            let Some(rows) = crate::metal_energy_tests::read_grid(probe, 4, 2) else { return };
+            let Some(rows) = crate::metal_energy_tests::read_grid(probe, 4, 3) else { return };
             for (i, row) in rows.iter().enumerate() {
-                let (listed, once) = (i % 4 == 1, i / 4 == 1);
-                let want = if listed && once && !mirror { 0.0 } else { 32.0 };
-                assert_eq!(row[0], want, "mirror={mirror} listed={listed} once={once}");
+                let (face, once) = (i % 4, i / 4);
+                let dark = !mirror && ((face == 1 && once >= 1) || (face == 2 && once >= 2));
+                let want = if dark { 0.0 } else { 32.0 };
+                assert_eq!(row[0], want, "mirror={mirror} face={face} once={once}");
             }
         }
     }
