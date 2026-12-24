@@ -1,0 +1,34 @@
+{
+ "version": "items-cafe_menu-v1",
+ "title": "cafe menu",
+ "author": "Earth Online, with Poly Haven models and surfaces",
+ "page": "https://polyhaven.com",
+ "licence": "CC0-1.0",
+ "changes": [
+  "built by scripts/assets/build-shop-items.py; its materials baked into one texture set",
+  "120 triangles brought to 120"
+ ],
+ "front": "+Z",
+ "bulb": null,
+ "assets": {
+  "cafe_menu": {
+   "path": "external/household-items/cafe_menu/cafe_menu.glb",
+   "sha256": "5179beed3632d862eded770637879a2c6632716110da0ae805585c14ceede635",
+   "bytes": 389564,
+   "triangles": 120,
+   "dimensionsM": [
+    3.1,
+    1.16,
+    0.04
+   ],
+   "sourceSha256": "5179beed3632d862eded770637879a2c6632716110da0ae805585c14ceede635",
+   "sourceBytes": 389564
+  }
+ },
+ "sources": [
+  {
+   "file": "menu.png",
+   "made": "image generator, for this project (external/cc0/rooms-generated/README.json)"
+  }
+ ]
+}

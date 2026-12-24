@@ -53,6 +53,7 @@ fn every_wall_triangle_is_in_exactly_one_cluster_in_order() {
         for (k, record) in r.records.iter().enumerate() {
             let first = k as u32 * CHUNK;
             let last = (first + CHUNK).min(triangles) - 1;
+            assert_eq!((record.span >> 7, (record.span & 127) + 1), (first, last - first + 1));
             assert_eq!(record.lo[0], first as f32);
             assert_eq!(record.hi[0], last as f32 + 0.5);
         }
@@ -80,11 +81,11 @@ fn records_go_to_the_object_that_draws_the_whole_range() {
 #[test]
 fn a_phase_numbers_its_lists_one_after_the_other() {
     let list = |base, bound| List { base, word: base + 1, bound };
-    let p = phase(&[list(0, 5), list(100, 0), list(200, 70)], 2, 9, (640, 360)).unwrap();
+    let p = phase(&[list(0, 5), list(100, 0), list(200, 70)], 2, 9, (640, 360), 1).unwrap();
     assert_eq!((p.count, p.commands, p.late_first, p.records), (3, 75, 2, 9));
     assert_eq!(&p.groups[..3], &[[0, 1, 0, 5], [100, 101, 5, 0], [200, 201, 5, 70]]);
-    assert!(phase(&[list(0, CAP), list(1, 1)], 2, 9, (1, 1)).is_none(), "too many commands");
-    assert!(phase(&[list(0, 0); GROUPS + 1], 0, 9, (1, 1)).is_none());
+    assert!(phase(&[list(0, CAP), list(1, 1)], 2, 9, (1, 1), 1).is_none(), "too many commands");
+    assert!(phase(&[list(0, 0); GROUPS + 1], 0, 9, (1, 1), 1).is_none());
 }
 
 /// The kernels of `scan.wgsl` step by step, over the same buffer layout.
@@ -158,4 +159,51 @@ fn the_cull_and_scan_shaders_validate_and_share_their_sizes() {
     let faces = crate::wgsl!("faces.wgsl");
     let fragment = &faces[faces.find("@fragment").unwrap()..];
     assert!(!fragment.contains("atomic") && !fragment.contains("discard"));
+}
+
+#[test]
+fn a_static_kind_is_clustered_from_its_own_step() {
+    let step = |kind: ObjectKind, bits: u32| {
+        let mut o = GpuObject::new(kind, [0.; 3], [1.; 3], 0, 3, 0);
+        o.kind |= bits;
+        static_step(&o)
+    };
+    assert_eq!(step(ObjectKind::Street, 0), Some(2));
+    for kind in [ObjectKind::Landmark, ObjectKind::LandmarkNoShadow, ObjectKind::StructureDeck, ObjectKind::Structure, ObjectKind::Skirt] {
+        assert_eq!(step(kind, 0), Some(3));
+        assert_eq!(step(kind, crate::scene::BLEND_BIT), None, "glass stays in its own list");
+    }
+    // a kit wall's records come from its worker; terrain, water and paint stay in the lists
+    for kind in [ObjectKind::Kit, ObjectKind::Terrain, ObjectKind::Sea, ObjectKind::Seabed, ObjectKind::StreetPaint, ObjectKind::Building] {
+        assert_eq!(step(kind, 0), None);
+    }
+    let table = Table { alloc: RangeAlloc::new(TABLE), of: BTreeMap::new(), held: [5, 70, 900] };
+    assert_eq!([0, 1, 2, 3, 4].map(|s| table.upto(s)), [0, 5, 75, 975, 975]);
+    // the shader keeps a record count apart from the step above it
+    assert!(TABLE < 1 << STEP_SHIFT && TABLE >= CAP && STEPS as u32 <= 1 << (32 - STEP_SHIFT));
+    let of_step = format!("(e.records >> {STEP_SHIFT}u) < phase.step");
+    assert!(cull_source().contains(&of_step) && cull_source().contains(&format!("e.records & 0x{:x}u", (1u32 << STEP_SHIFT) - 1)));
+}
+
+#[test]
+fn a_static_draw_is_cut_in_order_and_a_moved_vertex_keeps_its_cluster() {
+    let vertices: Vec<Vertex> = (0..900u32)
+        .map(|k| Vertex { pos: [(k / 3) as f32, (k % 3) as f32, 0.0], normal: if k == 500 { 26 << 24 } else { 0 }, color: 0 })
+        .collect();
+    let indices: Vec<u32> = (0..900).collect();
+    let street = cook_draw(ObjectKind::Street as u32, &vertices, &indices).unwrap();
+    assert_eq!(street.records.iter().map(|r| (r.span >> 7, (r.span & 127) + 1)).collect::<Vec<_>>(), [(0, 128), (128, 128), (256, 44)]);
+    assert!(street.records.iter().all(|r| r.moves == 0), "a street's vertices stand still");
+    assert_eq!(street.records[1].lo, [128.0, 0.0, 0.0]);
+    // (the tag that moves a Model's escalator step)
+    let model = cook_draw(ObjectKind::Model as u32, &vertices, &indices).unwrap();
+    assert_eq!(model.records.iter().map(|r| r.moves).collect::<Vec<_>>(), [0, 1, 0]);
+    assert!(cook_draw(ObjectKind::Street as u32, &vertices, &indices[..2]).is_none());
+    assert!(cook_draw(ObjectKind::Street as u32, &vertices[..10], &indices).is_none(), "a corner outside");
+    // an escalator's steps, in the landmark that casts and in the one that does not
+    let steps: Vec<Vertex> = vertices.iter().map(|v| Vertex { normal: if v.normal != 0 { (crate::escalators::ESC_TAG_BYTE as u8 as u32) << 24 } else { 0 }, ..*v }).collect();
+    for kind in [ObjectKind::Landmark, ObjectKind::LandmarkNoShadow] {
+        let landmark = cook_draw(kind as u32, &steps, &indices).unwrap();
+        assert_eq!(landmark.records.iter().map(|r| r.moves).collect::<Vec<_>>(), [0, 1, 0]);
+    }
 }

@@ -1,0 +1,106 @@
+{
+ "version": "items-hose_wall_reel-v1",
+ "title": "garden_hose_wall_mounted_01",
+ "author": "Kuutti Siitonen",
+ "page": "https://polyhaven.com/a/garden_hose_wall_mounted_01",
+ "licence": "CC0-1.0",
+ "changes": [
+  "origin at the middle of the back, on the wall plane (offset [-0.001, -0.0232, -0.0058] m)",
+  "front faces +Z, +Y up; node rotations baked into the vertices",
+  "garden_hose_wall_mounted_01: albedo eased into 0.03-0.85 linear luminance (42.68% of used texels were below, 0.00% above)"
+ ],
+ "pivotAnchor": "wall mount; front +Z",
+ "front": "+Z",
+ "front_is": "coil",
+ "bulb": null,
+ "assets": {
+  "hose_wall_reel": {
+   "path": "external/household-items/hose_wall_reel/hose_wall_reel.glb",
+   "sha256": "c4673b8409064c1a1b09b74c6b34cfbaf41e2403618be2f563f2fc92a276c571",
+   "bytes": 8219648,
+   "triangles": 11684,
+   "dimensionsM": [
+    0.4667,
+    0.557,
+    0.2503
+   ],
+   "sourceSha256": "c4673b8409064c1a1b09b74c6b34cfbaf41e2403618be2f563f2fc92a276c571",
+   "sourceBytes": 8219648
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "garden_hose_wall_mounted_01.bin",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/garden_hose_wall_mounted_01/garden_hose_wall_mounted_01.bin",
+   "sha256": "f55d43656b3be5a968eaa4ac6b833e11e466c8f7fb32615861c432d527a70296",
+   "bytes": 301688
+  },
+  {
+   "file": "garden_hose_wall_mounted_01_2k.gltf",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/garden_hose_wall_mounted_01/garden_hose_wall_mounted_01_2k.gltf",
+   "sha256": "92ded49d5e47a84059f5d67a290e628c7132ef7b9a2e6ee3a11f700e36876e65",
+   "bytes": 4432
+  },
+  {
+   "file": "textures/garden_hose_wall_mounted_01_arm_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/garden_hose_wall_mounted_01/garden_hose_wall_mounted_01_arm_2k.jpg",
+   "sha256": "c01b6fe7098a58c993dec4913678ebf2e364024a1ad971ad99802ec660fc9aab",
+   "bytes": 3328146
+  },
+  {
+   "file": "textures/garden_hose_wall_mounted_01_diff_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/garden_hose_wall_mounted_01/garden_hose_wall_mounted_01_diff_2k.jpg",
+   "sha256": "e7de0ee433b3b9e639531cdf07571c464f75dec6718f0352c2d05a9393eec048",
+   "bytes": 3154493
+  },
+  {
+   "file": "textures/garden_hose_wall_mounted_01_nor_gl_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/garden_hose_wall_mounted_01/garden_hose_wall_mounted_01_nor_gl_2k.jpg",
+   "sha256": "d81d308fbca57bde51d36a4bba75dd1e9c71527ce3c071674fee1c5e7ab63f0c",
+   "bytes": 2793706
+  }
+ ],
+ "sourceFilesChecked": true,
+ "generator": {
+  "script": "items/src-scripts/build.py",
+  "scriptSha256": "b6957f25a2977d5c3841475b354be7f01b8116f63e57aded922176ad81fe6ae0",
+  "blender": "4.5.3 LTS"
+ },
+ "original": {
+  "author": "Kuutti Siitonen",
+  "link": "https://polyhaven.com/a/garden_hose_wall_mounted_01",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "garden_hose_wall_mounted_01.bin",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/garden_hose_wall_mounted_01/garden_hose_wall_mounted_01.bin",
+    "sha256": "f55d43656b3be5a968eaa4ac6b833e11e466c8f7fb32615861c432d527a70296",
+    "bytes": 301688
+   },
+   {
+    "file": "garden_hose_wall_mounted_01_2k.gltf",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/garden_hose_wall_mounted_01/garden_hose_wall_mounted_01_2k.gltf",
+    "sha256": "92ded49d5e47a84059f5d67a290e628c7132ef7b9a2e6ee3a11f700e36876e65",
+    "bytes": 4432
+   },
+   {
+    "file": "textures/garden_hose_wall_mounted_01_arm_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/garden_hose_wall_mounted_01/garden_hose_wall_mounted_01_arm_2k.jpg",
+    "sha256": "c01b6fe7098a58c993dec4913678ebf2e364024a1ad971ad99802ec660fc9aab",
+    "bytes": 3328146
+   },
+   {
+    "file": "textures/garden_hose_wall_mounted_01_diff_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/garden_hose_wall_mounted_01/garden_hose_wall_mounted_01_diff_2k.jpg",
+    "sha256": "e7de0ee433b3b9e639531cdf07571c464f75dec6718f0352c2d05a9393eec048",
+    "bytes": 3154493
+   },
+   {
+    "file": "textures/garden_hose_wall_mounted_01_nor_gl_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/garden_hose_wall_mounted_01/garden_hose_wall_mounted_01_nor_gl_2k.jpg",
+    "sha256": "d81d308fbca57bde51d36a4bba75dd1e9c71527ce3c071674fee1c5e7ab63f0c",
+    "bytes": 2793706
+   }
+  ]
+ }
+}

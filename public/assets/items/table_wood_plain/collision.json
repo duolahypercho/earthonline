@@ -1,0 +1,19 @@
+{
+ "item": "table_wood_plain",
+ "front": "+Z",
+ "front_is": "long-side",
+ "boxes": [
+  {
+   "min": [
+    -0.5672,
+    0.0,
+    -0.353
+   ],
+   "max": [
+    0.5672,
+    0.7995,
+    0.353
+   ]
+  }
+ ]
+}

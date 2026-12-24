@@ -1,0 +1,19 @@
+{
+ "item": "vent_square",
+ "front": "+Z",
+ "frame": "GLB axes: +Y up, +Z front, same origin",
+ "boxes": [
+  {
+   "min": [
+    -0.105,
+    -0.105,
+    -0.0
+   ],
+   "max": [
+    0.105,
+    0.105,
+    0.014
+   ]
+  }
+ ]
+}

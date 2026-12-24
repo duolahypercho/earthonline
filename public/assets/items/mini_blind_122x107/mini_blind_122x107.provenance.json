@@ -1,0 +1,1286 @@
+{
+ "version": "hard-mini_blind_122x107-v1",
+ "title": "mini_blind_122x107",
+ "author": "this project",
+ "page": "not published: original model",
+ "licence": "CC0-1.0",
+ "front": "+Z",
+ "changes": [
+  "mini-blind modelled from scratch after refs/photos/g_kitchen and f_living; separate crowned slats, ladder strings, lift cords, wand, one kinked slat; painted yellowing, dust, finger marks"
+ ],
+ "pivotAnchor": "middle of the back, on the mounting plane; front +Z in the GLB",
+ "assets": {
+  "mini_blind_122x107__body": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__body.glb",
+   "sha256": "2871ea0dfd2bd0914f024ddc9fe66b9668ccce4f0966b235bde0b4fb5c49dd31",
+   "bytes": 86080,
+   "triangles": 180,
+   "sourceSha256": "2871ea0dfd2bd0914f024ddc9fe66b9668ccce4f0966b235bde0b4fb5c49dd31",
+   "sourceBytes": 86080
+  },
+  "mini_blind_122x107__bottom_rail": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__bottom_rail.glb",
+   "sha256": "14e8aded0fd1e2b350f3eacb6942d7d84e6677659131d795cfaa4a8a99e1ea85",
+   "bytes": 9980,
+   "triangles": 170,
+   "sourceSha256": "b74cdbf17fb95c79eb63a7ef45b93240d84c8347f644eb64aaf84a9c74250210",
+   "sourceBytes": 85036,
+   "sharedPictures": [
+    "rail:painted-metal:interior",
+    "wand:plastic:interior"
+   ]
+  },
+  "mini_blind_122x107__ladder_00": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__ladder_00.glb",
+   "sha256": "976fac4de2018432537de4adc41fa09364bcd68a20430805f5f72a874a21bb81",
+   "bytes": 79868,
+   "triangles": 48,
+   "sourceSha256": "976fac4de2018432537de4adc41fa09364bcd68a20430805f5f72a874a21bb81",
+   "sourceBytes": 79868
+  },
+  "mini_blind_122x107__ladder_01": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__ladder_01.glb",
+   "sha256": "81c02b5afb4afefa4b2caf3828b201fa49f33f7361f6bb78d0efc19ebb95d011",
+   "bytes": 4940,
+   "triangles": 48,
+   "sourceSha256": "8743acc4bc0c01b2e3d22991999f77d74947d8a15560fb3f42b6810de8452891",
+   "sourceBytes": 79864,
+   "sharedPictures": [
+    "cord:fabric:interior"
+   ]
+  },
+  "mini_blind_122x107__ladder_02": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__ladder_02.glb",
+   "sha256": "82480397ac37fa1f4a3c6542975e35ca8a27b6a18df5062910a6e24ead2351ac",
+   "bytes": 4952,
+   "triangles": 48,
+   "sourceSha256": "682ea38cf8f912468badfd1d09649b33281ec36410cfee0dac0419c9dc91abce",
+   "sourceBytes": 79876,
+   "sharedPictures": [
+    "cord:fabric:interior"
+   ]
+  },
+  "mini_blind_122x107__ladder_03": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__ladder_03.glb",
+   "sha256": "8dab306a51e978649f646ce870e688a81d185ce151ddc0a23f2cc226687f2fc5",
+   "bytes": 4940,
+   "triangles": 48,
+   "sourceSha256": "028aa50bdca572a61303eacb638b02ccc6a246dbe6d24a2faa2093577e7c5509",
+   "sourceBytes": 79864,
+   "sharedPictures": [
+    "cord:fabric:interior"
+   ]
+  },
+  "mini_blind_122x107__ladder_04": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__ladder_04.glb",
+   "sha256": "39c7fbd79147a09ec1bfcc9d25fd9c4b8888730ea9454e979e214404cc28f03c",
+   "bytes": 4952,
+   "triangles": 48,
+   "sourceSha256": "bd53211be06bb7a936c30c3620e3a916583df0516ab1366c63e1afb153aa1c79",
+   "sourceBytes": 79876,
+   "sharedPictures": [
+    "cord:fabric:interior"
+   ]
+  },
+  "mini_blind_122x107__ladder_05": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__ladder_05.glb",
+   "sha256": "46a5214cc967eb565fb6ac7ae953b63641d06ac1a5b2b20d7e5510f2e8ffa540",
+   "bytes": 4952,
+   "triangles": 48,
+   "sourceSha256": "b219c2b9a73315d8aa8e8bfaf0107ea30949ee024e7ef5929e6bc41cd7d9a981",
+   "sourceBytes": 79876,
+   "sharedPictures": [
+    "cord:fabric:interior"
+   ]
+  },
+  "mini_blind_122x107__ladder_06": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__ladder_06.glb",
+   "sha256": "6b8c4b94f0636574db1bfd7e68728bb2b31471ae2fc59f83f4df917016ca5c30",
+   "bytes": 4952,
+   "triangles": 48,
+   "sourceSha256": "632267b6bff0d8f5705d3e835ccba1c16132ad93d9fdd97e9cfab8436e54b55b",
+   "sourceBytes": 79876,
+   "sharedPictures": [
+    "cord:fabric:interior"
+   ]
+  },
+  "mini_blind_122x107__ladder_07": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__ladder_07.glb",
+   "sha256": "426574d34887ad2a38c84ecae2bd137ed7c6937bb8cf214cd1b12802e10f0294",
+   "bytes": 4952,
+   "triangles": 48,
+   "sourceSha256": "b2e630480f7697aafc64b98af31adacd5d6459e3bd6b26111296cc684ed7f1b4",
+   "sourceBytes": 79876,
+   "sharedPictures": [
+    "cord:fabric:interior"
+   ]
+  },
+  "mini_blind_122x107__ladder_08": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__ladder_08.glb",
+   "sha256": "e2603144ebbbf90011d59ff3dffb82d3faf1f42822554f4c53317e7e5ed32a54",
+   "bytes": 4952,
+   "triangles": 48,
+   "sourceSha256": "28fa8d739f695e23a67c378483d3db1e1ebaa2894486fd155aefc9c7e0eb3b0c",
+   "sourceBytes": 79876,
+   "sharedPictures": [
+    "cord:fabric:interior"
+   ]
+  },
+  "mini_blind_122x107__ladder_09": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__ladder_09.glb",
+   "sha256": "aac38cc9af81f44324a9f77cc2f831334b8cfa3e14486ed02f4a24dc57c9b4fd",
+   "bytes": 4952,
+   "triangles": 48,
+   "sourceSha256": "c8837b6d22d4edccc60206865ed7b4578689e6e716245fa97e94d9223f71be9a",
+   "sourceBytes": 79876,
+   "sharedPictures": [
+    "cord:fabric:interior"
+   ]
+  },
+  "mini_blind_122x107__ladder_10": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__ladder_10.glb",
+   "sha256": "9093a71cc25515447c9d1a4269d1c7220b704252ce9e0abb6c991f230acfa250",
+   "bytes": 4952,
+   "triangles": 48,
+   "sourceSha256": "2c7fcb4113b0f10880dad7995c48ee77958ad40fa04c23da76f29f38effd938d",
+   "sourceBytes": 79876,
+   "sharedPictures": [
+    "cord:fabric:interior"
+   ]
+  },
+  "mini_blind_122x107__ladder_11": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__ladder_11.glb",
+   "sha256": "c04ee6eda7f68479f2c74ea78134015d278e45145678ffbaa9bed9db1950a3bc",
+   "bytes": 4952,
+   "triangles": 48,
+   "sourceSha256": "f0402a7e90eaa7f84241155a051dd0a07609e10445420fa533ab1cb1a9d98631",
+   "sourceBytes": 79876,
+   "sharedPictures": [
+    "cord:fabric:interior"
+   ]
+  },
+  "mini_blind_122x107__ladder_12": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__ladder_12.glb",
+   "sha256": "b676f2c05a5994d8a970f1d5f965e1b3f1401522122f400708a614be1d4a3de9",
+   "bytes": 4952,
+   "triangles": 48,
+   "sourceSha256": "aff3865279a7e1225589bc52af0b4ebea09786a7828b571ee2f5a15a099d74a6",
+   "sourceBytes": 79876,
+   "sharedPictures": [
+    "cord:fabric:interior"
+   ]
+  },
+  "mini_blind_122x107__ladder_13": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__ladder_13.glb",
+   "sha256": "96cc1319bf3357fd4d89588b76309fd08bedf52cc309a73b125b6a976f06532c",
+   "bytes": 4952,
+   "triangles": 48,
+   "sourceSha256": "a2a7b30710da5223c5a02c0128e9181f8b0e3f8ce88c1db0ec88c57f4732524e",
+   "sourceBytes": 79876,
+   "sharedPictures": [
+    "cord:fabric:interior"
+   ]
+  },
+  "mini_blind_122x107__ladder_14": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__ladder_14.glb",
+   "sha256": "86ac0868c2f0272b73cf9b93f6ae7978af0abc7c9390d4e889b38f0cc1a980b6",
+   "bytes": 4952,
+   "triangles": 48,
+   "sourceSha256": "186fa28af1703749bad18348912bcbbebdd74bdd253598db174546a6015cda64",
+   "sourceBytes": 79876,
+   "sharedPictures": [
+    "cord:fabric:interior"
+   ]
+  },
+  "mini_blind_122x107__ladder_15": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__ladder_15.glb",
+   "sha256": "32d74cf3206a68a5bc614999a6d0e9d0e4dba53f2e5ca41531157cf0985adb33",
+   "bytes": 4952,
+   "triangles": 48,
+   "sourceSha256": "a8552bb382512d6220ae4d6299778aae7884c5c818aff6c2614b5bd550f96546",
+   "sourceBytes": 79876,
+   "sharedPictures": [
+    "cord:fabric:interior"
+   ]
+  },
+  "mini_blind_122x107__ladder_16": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__ladder_16.glb",
+   "sha256": "544b0f14fe6dc434ec0270a44745c3948772956f7cf1b5bc8252e98bf81b0b17",
+   "bytes": 4952,
+   "triangles": 48,
+   "sourceSha256": "8898333a9dd22b34f361f66cf00009b1a797541a5da3eaf58874c89b50335b44",
+   "sourceBytes": 79876,
+   "sharedPictures": [
+    "cord:fabric:interior"
+   ]
+  },
+  "mini_blind_122x107__ladder_17": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__ladder_17.glb",
+   "sha256": "77bfa930d14d357d2eb8ba780ff02872e19815654447205389c26af03ea0b8f6",
+   "bytes": 4952,
+   "triangles": 48,
+   "sourceSha256": "f718968eb0ece8882b6715ae39bbddcf11140f721e1ba3f1a127b8c6af0d4f32",
+   "sourceBytes": 79876,
+   "sharedPictures": [
+    "cord:fabric:interior"
+   ]
+  },
+  "mini_blind_122x107__ladder_18": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__ladder_18.glb",
+   "sha256": "f9263040e11fdbb6208ab3c132ca47f9494e6214c9c23f7ab32ffc9d89a05b70",
+   "bytes": 4952,
+   "triangles": 48,
+   "sourceSha256": "6f4bb2823cb636ca3d65c0607ec2e65ef016edfcc74a81a71c9cd3eefbe40d49",
+   "sourceBytes": 79876,
+   "sharedPictures": [
+    "cord:fabric:interior"
+   ]
+  },
+  "mini_blind_122x107__ladder_19": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__ladder_19.glb",
+   "sha256": "3889f8c4f1dde089421f41e3e825c2fa11ee58537c6a11be47ef37bf3771de02",
+   "bytes": 4952,
+   "triangles": 48,
+   "sourceSha256": "8aac6e2d2f40a0109b6c71ebabb5440171f30a0d9d37984ec257f0369fb4b54a",
+   "sourceBytes": 79876,
+   "sharedPictures": [
+    "cord:fabric:interior"
+   ]
+  },
+  "mini_blind_122x107__ladder_20": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__ladder_20.glb",
+   "sha256": "e9a44bcc027841e88819c4b0f10e618bcfb00aaad0da7c0d0098beb1a8d05c8d",
+   "bytes": 4952,
+   "triangles": 48,
+   "sourceSha256": "e7dc318461b106c8a0a642331ae4e3504c8760386af4d3efecd6451f94b1a34c",
+   "sourceBytes": 79876,
+   "sharedPictures": [
+    "cord:fabric:interior"
+   ]
+  },
+  "mini_blind_122x107__ladder_21": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__ladder_21.glb",
+   "sha256": "9e53ccd03ef426ee63ba71ca8c224d8180e8651746e52a770fcba59ed25080d8",
+   "bytes": 4952,
+   "triangles": 48,
+   "sourceSha256": "303b49004b73ea29eb7a2f1ce583d44b1409851732664b33bd30fa55c0838e5b",
+   "sourceBytes": 79876,
+   "sharedPictures": [
+    "cord:fabric:interior"
+   ]
+  },
+  "mini_blind_122x107__ladder_22": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__ladder_22.glb",
+   "sha256": "c47edecece2966397782647e0e5b868d3f5e8fa1920ca4e9b68cfa8a6a905cc0",
+   "bytes": 4952,
+   "triangles": 48,
+   "sourceSha256": "478a4c5e85da694c87b2c9c287037c3d2f5e1e280e4d8c7df19c1fd4cc147cf7",
+   "sourceBytes": 79880,
+   "sharedPictures": [
+    "cord:fabric:interior"
+   ]
+  },
+  "mini_blind_122x107__ladder_23": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__ladder_23.glb",
+   "sha256": "37b6a0d1b871094bab1fe9c352476683a93f8d6984e4066fd1ed1a7aadf8b147",
+   "bytes": 4952,
+   "triangles": 48,
+   "sourceSha256": "3be309969bdcb5b6f79b3ef1c37d206f41994c37be1a0fd23058315a383e06b0",
+   "sourceBytes": 79880,
+   "sharedPictures": [
+    "cord:fabric:interior"
+   ]
+  },
+  "mini_blind_122x107__ladder_24": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__ladder_24.glb",
+   "sha256": "b15866dfd180cb0457d870c1c80cd09a71039d5deb2f8e9d2d05e786cb47568a",
+   "bytes": 4952,
+   "triangles": 48,
+   "sourceSha256": "e06874643339c5f143255526fb2e794279d30968140eadf8d6f23e12821d4e19",
+   "sourceBytes": 79880,
+   "sharedPictures": [
+    "cord:fabric:interior"
+   ]
+  },
+  "mini_blind_122x107__ladder_25": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__ladder_25.glb",
+   "sha256": "ccec3f240c88bb5fc1819b86e56fea8e1e909c8aeb451d9a2606a306e1a508ce",
+   "bytes": 4952,
+   "triangles": 48,
+   "sourceSha256": "e98b8235709e2168faf6c07f4528604bd32948887bfc490fb73f605b0bd1aa0e",
+   "sourceBytes": 79880,
+   "sharedPictures": [
+    "cord:fabric:interior"
+   ]
+  },
+  "mini_blind_122x107__ladder_26": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__ladder_26.glb",
+   "sha256": "cca867dafe4e4904e46f8835945bdd39342d085d8aa357faa082a820d5ff8340",
+   "bytes": 4952,
+   "triangles": 48,
+   "sourceSha256": "99254bdd621740f21894515b48fc64ea657e6b3722164b65772382fa5ecd18a9",
+   "sourceBytes": 79880,
+   "sharedPictures": [
+    "cord:fabric:interior"
+   ]
+  },
+  "mini_blind_122x107__ladder_27": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__ladder_27.glb",
+   "sha256": "31dda80e296dfa8fb3ae5699f11b5e328e239c2e5a08166d6d53b200fc9c05bb",
+   "bytes": 4952,
+   "triangles": 48,
+   "sourceSha256": "a1ec2910840b4cf2d9593428c839b86a095c6b27a48c0bd313a8d72afd4ecb8e",
+   "sourceBytes": 79880,
+   "sharedPictures": [
+    "cord:fabric:interior"
+   ]
+  },
+  "mini_blind_122x107__ladder_28": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__ladder_28.glb",
+   "sha256": "dc120e084e79e6f12b9940131dedaa5869b5c26df66ef46609a1f7b1acede59d",
+   "bytes": 4952,
+   "triangles": 48,
+   "sourceSha256": "e408942b4010f16a95e30522ebe2ddf2e5720fe57562f35a20a52ff8ed12321f",
+   "sourceBytes": 79876,
+   "sharedPictures": [
+    "cord:fabric:interior"
+   ]
+  },
+  "mini_blind_122x107__ladder_29": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__ladder_29.glb",
+   "sha256": "4a67827d59a92d2e041e16953d014b520422f5960cc56380a3dd9e8a1247b4ca",
+   "bytes": 4952,
+   "triangles": 48,
+   "sourceSha256": "3d79725cd2657d991fb441ea20b99779a60edc5ceecbf8db6916fc75846aa462",
+   "sourceBytes": 79880,
+   "sharedPictures": [
+    "cord:fabric:interior"
+   ]
+  },
+  "mini_blind_122x107__ladder_30": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__ladder_30.glb",
+   "sha256": "57ebe15ce7c159304e063e136b12c307f24baf4553afcd3a4f1e3beadb19b344",
+   "bytes": 4952,
+   "triangles": 48,
+   "sourceSha256": "f0210c1210db42099ae97c83a68b2eee5344dce14b09c94fdffc86cb3037b073",
+   "sourceBytes": 79880,
+   "sharedPictures": [
+    "cord:fabric:interior"
+   ]
+  },
+  "mini_blind_122x107__ladder_31": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__ladder_31.glb",
+   "sha256": "79b5d7703af81d4678ae1360a7d91e86d04f020462f3294aaac5a8fef190b4ae",
+   "bytes": 4952,
+   "triangles": 48,
+   "sourceSha256": "e59f4fb8e70dbf24762b3a45d298464b5865367a3cd1534986189fa162e00e94",
+   "sourceBytes": 79876,
+   "sharedPictures": [
+    "cord:fabric:interior"
+   ]
+  },
+  "mini_blind_122x107__ladder_32": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__ladder_32.glb",
+   "sha256": "f358e2ff9870cae82daad7418b72cecaed806aa8b70915f4f4738e2a2f419918",
+   "bytes": 4952,
+   "triangles": 48,
+   "sourceSha256": "5075133c4f7af8c48021bed2c3f1815cefac98f582691da3fb81ac4b729a972b",
+   "sourceBytes": 79880,
+   "sharedPictures": [
+    "cord:fabric:interior"
+   ]
+  },
+  "mini_blind_122x107__ladder_33": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__ladder_33.glb",
+   "sha256": "f97fe541b71c7b5cfa262cf1e0b14d97f602b78105470fb344eb8a92aed0fd74",
+   "bytes": 4952,
+   "triangles": 48,
+   "sourceSha256": "b49ac956a1d30761e75c2d21e437d68d8732dd97a08674a3da1119200d02804a",
+   "sourceBytes": 79880,
+   "sharedPictures": [
+    "cord:fabric:interior"
+   ]
+  },
+  "mini_blind_122x107__ladder_34": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__ladder_34.glb",
+   "sha256": "f0bf9ec79377a28820f57c726dbbe29b623999e66d6e9cedc203f26a1d8c380a",
+   "bytes": 4952,
+   "triangles": 48,
+   "sourceSha256": "b065ab4436ee0281b3cec933fcc01968798cee8fae447cfe9514e979c023c4b3",
+   "sourceBytes": 79876,
+   "sharedPictures": [
+    "cord:fabric:interior"
+   ]
+  },
+  "mini_blind_122x107__ladder_35": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__ladder_35.glb",
+   "sha256": "c14b0c2468149aad37bae9dd233bc1c3888b492677185cea6f7fa15e8f8034ab",
+   "bytes": 4940,
+   "triangles": 48,
+   "sourceSha256": "81b4fee537605f20d680e369c815c65145975084c99c197b39c0013712417d27",
+   "sourceBytes": 79868,
+   "sharedPictures": [
+    "cord:fabric:interior"
+   ]
+  },
+  "mini_blind_122x107__ladder_36": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__ladder_36.glb",
+   "sha256": "58805ec64e3f63c392dae485479c98f557029954777263ce6623958971737669",
+   "bytes": 4952,
+   "triangles": 48,
+   "sourceSha256": "eb75ee238f209c4fca5fe2377cc82df60e109bd70d7fe4863c9283f96d63fa4d",
+   "sourceBytes": 79880,
+   "sharedPictures": [
+    "cord:fabric:interior"
+   ]
+  },
+  "mini_blind_122x107__ladder_37": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__ladder_37.glb",
+   "sha256": "61f24faac7d53fed3acd8719df1373ba86ad0c532179d13d1431aee1a8754606",
+   "bytes": 4952,
+   "triangles": 48,
+   "sourceSha256": "3a8ee9ad87a76c7a035da7757f44983c020c2efab505bb3f7fdfaf637698ce16",
+   "sourceBytes": 79876,
+   "sharedPictures": [
+    "cord:fabric:interior"
+   ]
+  },
+  "mini_blind_122x107__ladder_38": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__ladder_38.glb",
+   "sha256": "75499cbee62698bfa50ee6f238ca663a002f641ddc94e8544a5e3baed94f1dc4",
+   "bytes": 4940,
+   "triangles": 48,
+   "sourceSha256": "253f967a757223272575ca82d4f53c931cca3084826f0879aa3abff50a2810d7",
+   "sourceBytes": 79868,
+   "sharedPictures": [
+    "cord:fabric:interior"
+   ]
+  },
+  "mini_blind_122x107__ladder_39": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__ladder_39.glb",
+   "sha256": "14dc4d378f2fba92587db82e9e00a3cda4aa56ff50980a7225cfcd4c17b357e5",
+   "bytes": 4952,
+   "triangles": 48,
+   "sourceSha256": "03848213d4abe1b0d42a50574cc339253c1e3fcd34e3fa6c9ec66b4a584a86b9",
+   "sourceBytes": 79880,
+   "sharedPictures": [
+    "cord:fabric:interior"
+   ]
+  },
+  "mini_blind_122x107__ladder_40": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__ladder_40.glb",
+   "sha256": "6eeafccbdc01b3dddc252052aa5d1512abcb5a3f6bcced70c1377fe335cf759e",
+   "bytes": 4952,
+   "triangles": 48,
+   "sourceSha256": "b47e3a660a282b2aa2e5647c8f98278bd061125377ca6f12eaf79ca7379b2f1e",
+   "sourceBytes": 79876,
+   "sharedPictures": [
+    "cord:fabric:interior"
+   ]
+  },
+  "mini_blind_122x107__ladder_41": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__ladder_41.glb",
+   "sha256": "a16c8e59cbea10fdc10403f7bb1a52478ba154654ead5acc693b7df935a1a71b",
+   "bytes": 4952,
+   "triangles": 48,
+   "sourceSha256": "aed5c14e2be4248160fb49e9b94511aecaae36e6e12bb6189195236c6798d50c",
+   "sourceBytes": 79880,
+   "sharedPictures": [
+    "cord:fabric:interior"
+   ]
+  },
+  "mini_blind_122x107__ladder_42": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__ladder_42.glb",
+   "sha256": "934f0dd205315d2108b3c14142ff6d68b33a2a29a6094534f898fa63912acb36",
+   "bytes": 4952,
+   "triangles": 48,
+   "sourceSha256": "d8c49fb6ff8ae269fb880846be753f638cbfa8753ae137159136afd240d62140",
+   "sourceBytes": 79880,
+   "sharedPictures": [
+    "cord:fabric:interior"
+   ]
+  },
+  "mini_blind_122x107__ladder_43": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__ladder_43.glb",
+   "sha256": "954285eef212c4730a9d81c188a07a7a0a7a1de8ee00d106f3d4fbca11b1d0c6",
+   "bytes": 4952,
+   "triangles": 48,
+   "sourceSha256": "6a62bbcf8508c852d76b333f3b9612b46550fe9d3173836d4b2559c1e99bab20",
+   "sourceBytes": 79876,
+   "sharedPictures": [
+    "cord:fabric:interior"
+   ]
+  },
+  "mini_blind_122x107__ladder_44": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__ladder_44.glb",
+   "sha256": "104ba6171f4944c90f2cc651d07db1fc86d831477c3891a9466dbbd5f188a8e8",
+   "bytes": 4952,
+   "triangles": 48,
+   "sourceSha256": "818cfc3c436cb8fa7f06d52606cab9bad8e79b9f811a606ff125a21637f7b71d",
+   "sourceBytes": 79880,
+   "sharedPictures": [
+    "cord:fabric:interior"
+   ]
+  },
+  "mini_blind_122x107__ladder_45": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__ladder_45.glb",
+   "sha256": "7ee3d40b411ee40aadbda68eb91d38324a895952d211e1cda7365ce2c848c54c",
+   "bytes": 4952,
+   "triangles": 48,
+   "sourceSha256": "af85d7c90c03f0a4eb37ba5015d23f0551fa1b8b776400277ddfb4c133a08f98",
+   "sourceBytes": 79880,
+   "sharedPictures": [
+    "cord:fabric:interior"
+   ]
+  },
+  "mini_blind_122x107__ladder_46": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__ladder_46.glb",
+   "sha256": "5f686d97bbafa46eb07604f9494522aef908b4e32a19809b06246b6c16727f89",
+   "bytes": 4952,
+   "triangles": 48,
+   "sourceSha256": "6c81abe259ede0e6e03781c0fbde3f40be212d1a82b132b8ffee9f5c0a60bf98",
+   "sourceBytes": 79876,
+   "sharedPictures": [
+    "cord:fabric:interior"
+   ]
+  },
+  "mini_blind_122x107__ladder_47": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__ladder_47.glb",
+   "sha256": "bcd8bd8386d07efc8ada7f1bba892c119733f89fc9563234211df6c8fd24e0a3",
+   "bytes": 4940,
+   "triangles": 48,
+   "sourceSha256": "0099c4fad7009aebdb3aaabcf2a4d4383f70aa626a11b152d8c0ef413845392f",
+   "sourceBytes": 79868,
+   "sharedPictures": [
+    "cord:fabric:interior"
+   ]
+  },
+  "mini_blind_122x107__pull": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__pull.glb",
+   "sha256": "80c6f54f8854352d1a9c58f9cc511324b32a878f4e94a94574ba53d6fed697b9",
+   "bytes": 14808,
+   "triangles": 276,
+   "sourceSha256": "8ac9e63cf2566c0c35a8267e2d3505e697aaa585b79c19900883aef85c5e6579",
+   "sourceBytes": 89864,
+   "sharedPictures": [
+    "cord:fabric:interior",
+    "wand:plastic:interior"
+   ]
+  },
+  "mini_blind_122x107__slat_00": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__slat_00.glb",
+   "sha256": "9a2b7e937f4a376d539be5ddc036f90132573fa9a34f0497732f5da8d4260f28",
+   "bytes": 77728,
+   "triangles": 28,
+   "sourceSha256": "9a2b7e937f4a376d539be5ddc036f90132573fa9a34f0497732f5da8d4260f28",
+   "sourceBytes": 77728
+  },
+  "mini_blind_122x107__slat_01": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__slat_01.glb",
+   "sha256": "d7f6dc5a29861ffa1d1f3b9df99ee2cde29a66351147ecb07bf09824653effd5",
+   "bytes": 2804,
+   "triangles": 28,
+   "sourceSha256": "7c9e661cbba4f4d4f0b6e2304b702d8fe0bd506cd88c94dcb4ab12ae40cb3b95",
+   "sourceBytes": 77728,
+   "sharedPictures": [
+    "slat:painted-metal:interior"
+   ]
+  },
+  "mini_blind_122x107__slat_02": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__slat_02.glb",
+   "sha256": "303183cac493a1e1cb20ced62e229708a7c60a1b4fe29b3063333c39578da3e0",
+   "bytes": 2816,
+   "triangles": 28,
+   "sourceSha256": "2b55c739c0d097aa28d2c628cd6aa38e73ea74f65c8eeb249437d7fde5362fe9",
+   "sourceBytes": 77740,
+   "sharedPictures": [
+    "slat:painted-metal:interior"
+   ]
+  },
+  "mini_blind_122x107__slat_03": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__slat_03.glb",
+   "sha256": "aa68011494e5786a7a4cbdae5ec38f94f09f44bb95a4ea264e3cd83438e4c1e3",
+   "bytes": 2804,
+   "triangles": 28,
+   "sourceSha256": "9012a258c9f83afb1e2434a668e742578d7752a4865d151c84d81109646e00b8",
+   "sourceBytes": 77728,
+   "sharedPictures": [
+    "slat:painted-metal:interior"
+   ]
+  },
+  "mini_blind_122x107__slat_04": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__slat_04.glb",
+   "sha256": "76e63bc3517105f78a384cb535389371ec5345b6c1f6281b1683a3f83dd43d1d",
+   "bytes": 2816,
+   "triangles": 28,
+   "sourceSha256": "99c01725fb08cd0c245c62cd4fa2efc808d54815da50fb989da05d5033a019ec",
+   "sourceBytes": 77740,
+   "sharedPictures": [
+    "slat:painted-metal:interior"
+   ]
+  },
+  "mini_blind_122x107__slat_05": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__slat_05.glb",
+   "sha256": "bf00724fbed510e3c02ea8d6f561225844550a99fb831bdd98171d0e6c1c0d20",
+   "bytes": 2816,
+   "triangles": 28,
+   "sourceSha256": "175205efb11bd48f5349d8f55e539ad4c1451dd7aa9490c6e6be0a959275900c",
+   "sourceBytes": 77740,
+   "sharedPictures": [
+    "slat:painted-metal:interior"
+   ]
+  },
+  "mini_blind_122x107__slat_06": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__slat_06.glb",
+   "sha256": "db080afdd3ac4deaf259a21afe88bd92a7b17307c5bface3990250352abfa6e2",
+   "bytes": 2812,
+   "triangles": 28,
+   "sourceSha256": "a5ef2305b8c8eee2e482fc337962d6664aa33d0887cc424dc621bd1bc36eeae8",
+   "sourceBytes": 77740,
+   "sharedPictures": [
+    "slat:painted-metal:interior"
+   ]
+  },
+  "mini_blind_122x107__slat_07": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__slat_07.glb",
+   "sha256": "3011d517d5ae821b997aea4e08bd04a16b4cc8ad5d967174595ddf9af6590157",
+   "bytes": 2816,
+   "triangles": 28,
+   "sourceSha256": "adf474991a0d2df00bd9aa31f0fab8c8245cd4ab5ee74b26a63fabef83d00ec7",
+   "sourceBytes": 77740,
+   "sharedPictures": [
+    "slat:painted-metal:interior"
+   ]
+  },
+  "mini_blind_122x107__slat_08": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__slat_08.glb",
+   "sha256": "0ad63540464aca861591fdcac98184835e32be0f6a0b13723f12e5611db6b32d",
+   "bytes": 2816,
+   "triangles": 28,
+   "sourceSha256": "03304d4a3821f94e0c376d3fdbe3b4d899fc78143146a96fda2b6acb9fbeb2e4",
+   "sourceBytes": 77740,
+   "sharedPictures": [
+    "slat:painted-metal:interior"
+   ]
+  },
+  "mini_blind_122x107__slat_09": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__slat_09.glb",
+   "sha256": "013eb801eae88a2579729acafa74aa11443e8e9c699f2344e4d86afe183e87c0",
+   "bytes": 2812,
+   "triangles": 28,
+   "sourceSha256": "f7465bbe0b2ea60213792f74189baf08f92f9871a6803efc73c8ee5b3c876449",
+   "sourceBytes": 77740,
+   "sharedPictures": [
+    "slat:painted-metal:interior"
+   ]
+  },
+  "mini_blind_122x107__slat_10": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__slat_10.glb",
+   "sha256": "d1f59897ca73386955b56a5b03eeeca96e1a1161fec6f28346618f3f70c01ddf",
+   "bytes": 2816,
+   "triangles": 28,
+   "sourceSha256": "66e5f98bfc433227c7268122d64789e11d686ab5e33cf0f4894d707186a3e38d",
+   "sourceBytes": 77740,
+   "sharedPictures": [
+    "slat:painted-metal:interior"
+   ]
+  },
+  "mini_blind_122x107__slat_11": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__slat_11.glb",
+   "sha256": "ea65c9366aff1e46779ab77c424ea78d60ed7be044315ae017257c2bf953e39a",
+   "bytes": 2816,
+   "triangles": 28,
+   "sourceSha256": "50ae5ff20f7dfadadda5878d41d407546f813818f6b7ed3cadb0b040c897fc25",
+   "sourceBytes": 77740,
+   "sharedPictures": [
+    "slat:painted-metal:interior"
+   ]
+  },
+  "mini_blind_122x107__slat_12": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__slat_12.glb",
+   "sha256": "b2467bf6302d28f4652b98621188e6e93dd7b3d68abcb17b98f49a44268f7e61",
+   "bytes": 2816,
+   "triangles": 28,
+   "sourceSha256": "77f6d0275b72e94dae798c2ccf61aa521695e556adb7945b84482f6592de799b",
+   "sourceBytes": 77740,
+   "sharedPictures": [
+    "slat:painted-metal:interior"
+   ]
+  },
+  "mini_blind_122x107__slat_13": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__slat_13.glb",
+   "sha256": "ab8d1e73b353ce80b054feea972b8898deeb8e91b920b92ae89704452a17538f",
+   "bytes": 2816,
+   "triangles": 28,
+   "sourceSha256": "8baeb2c85e00b9905d286fc6da712dc858c50e47d5953a854625082909667bc0",
+   "sourceBytes": 77740,
+   "sharedPictures": [
+    "slat:painted-metal:interior"
+   ]
+  },
+  "mini_blind_122x107__slat_14": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__slat_14.glb",
+   "sha256": "a486feb85081710a3fbebe002741601e9541f5158e09ab5545732832198bb340",
+   "bytes": 2816,
+   "triangles": 28,
+   "sourceSha256": "c41e0e0e30558d46d8fb360f766da74d089adfea7d0b8248dbb192d1929ce4bc",
+   "sourceBytes": 77740,
+   "sharedPictures": [
+    "slat:painted-metal:interior"
+   ]
+  },
+  "mini_blind_122x107__slat_15": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__slat_15.glb",
+   "sha256": "33576afb017a1502bca685b90f2c81ee8d83be111e017e4707110f458c297606",
+   "bytes": 2816,
+   "triangles": 28,
+   "sourceSha256": "8d53b71f635bf30b66ccfb9ce553506c03a20dfc20cb6d6b45504eed415779d1",
+   "sourceBytes": 77740,
+   "sharedPictures": [
+    "slat:painted-metal:interior"
+   ]
+  },
+  "mini_blind_122x107__slat_16": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__slat_16.glb",
+   "sha256": "8a5bfa29c3bb33d958a94541b2d23aec8a44a103ffc1b79a021e4b46be5d71f7",
+   "bytes": 2816,
+   "triangles": 28,
+   "sourceSha256": "0a656dc69d431091aab93d31d60eb691938bff5330e2202269866eda56ccf604",
+   "sourceBytes": 77740,
+   "sharedPictures": [
+    "slat:painted-metal:interior"
+   ]
+  },
+  "mini_blind_122x107__slat_17": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__slat_17.glb",
+   "sha256": "c681bc25db4df5942c2dd47a8756c9338dc8d27b8423d4f2dc22a6c2be42b631",
+   "bytes": 2816,
+   "triangles": 28,
+   "sourceSha256": "d0dd943914dd3c88d3901518c77adbd05003bee5a08b6fdd9b9d6969ff149432",
+   "sourceBytes": 77740,
+   "sharedPictures": [
+    "slat:painted-metal:interior"
+   ]
+  },
+  "mini_blind_122x107__slat_18": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__slat_18.glb",
+   "sha256": "ec39af0e86a6bccc23b3498dad9c912d98636597aa00e4a890b40350a8070a65",
+   "bytes": 2816,
+   "triangles": 28,
+   "sourceSha256": "99299c9ec2cb22eb09b191add1563be8e315828456b0d09f9974db08934ffa59",
+   "sourceBytes": 77740,
+   "sharedPictures": [
+    "slat:painted-metal:interior"
+   ]
+  },
+  "mini_blind_122x107__slat_19": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__slat_19.glb",
+   "sha256": "9df139a51e94fff7e620c4ec2b8c6855305db1ae1692f603440fa062a4201253",
+   "bytes": 2816,
+   "triangles": 28,
+   "sourceSha256": "8dcbb1091ab64c980031f6e956252a25bcc11abcfd6a3e44efc55cfeae07160e",
+   "sourceBytes": 77740,
+   "sharedPictures": [
+    "slat:painted-metal:interior"
+   ]
+  },
+  "mini_blind_122x107__slat_20": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__slat_20.glb",
+   "sha256": "08011ad5fb089c25c0a2c883d26665b8b416d72fa486108639364a3f4a85d4e4",
+   "bytes": 2816,
+   "triangles": 28,
+   "sourceSha256": "a9847878e8848b728d598e44219a125ac022f78fe5d54fdbd94de4668bd679e2",
+   "sourceBytes": 77740,
+   "sharedPictures": [
+    "slat:painted-metal:interior"
+   ]
+  },
+  "mini_blind_122x107__slat_21": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__slat_21.glb",
+   "sha256": "c5a1e661ba8a4051435c2c422c1d05fe3d9e65d684d58e137812e8ec2e98f49f",
+   "bytes": 2816,
+   "triangles": 28,
+   "sourceSha256": "0800b89341303b43d914d92bea63368ad2ce9611d6cd6c78bb271494444d9f11",
+   "sourceBytes": 77740,
+   "sharedPictures": [
+    "slat:painted-metal:interior"
+   ]
+  },
+  "mini_blind_122x107__slat_22": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__slat_22.glb",
+   "sha256": "babf2245532a036138bb312d09b756bfa7eb2f142397e727243899a8695cbb0f",
+   "bytes": 2816,
+   "triangles": 28,
+   "sourceSha256": "67045cfc63e7e021c1f8098fc332f7f38f9a03883fb1481575a2cd341de28c76",
+   "sourceBytes": 77740,
+   "sharedPictures": [
+    "slat:painted-metal:interior"
+   ]
+  },
+  "mini_blind_122x107__slat_23": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__slat_23.glb",
+   "sha256": "b2ddb695b1895c369b17316d37978dbf052c5c85a92fc4ed7d99f0c34cba894c",
+   "bytes": 2816,
+   "triangles": 28,
+   "sourceSha256": "61ca643702ead97d06885b6b3cb9e07e6d83f03188d337bab9b2ec8568f43526",
+   "sourceBytes": 77740,
+   "sharedPictures": [
+    "slat:painted-metal:interior"
+   ]
+  },
+  "mini_blind_122x107__slat_24": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__slat_24.glb",
+   "sha256": "8658670ad682ba472c11d953efea28441b895e1c818f8d806e1393c8a02ee2a8",
+   "bytes": 2816,
+   "triangles": 28,
+   "sourceSha256": "23990e97f9c11aca92815a112b36685bd7c9717b4d7fb5ac8abd0427021ef111",
+   "sourceBytes": 77744,
+   "sharedPictures": [
+    "slat:painted-metal:interior"
+   ]
+  },
+  "mini_blind_122x107__slat_25": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__slat_25.glb",
+   "sha256": "a3bb92986a42678ade73fab4b974a4c6745e9ed63220d94ad9bb1e47338f35b3",
+   "bytes": 2816,
+   "triangles": 28,
+   "sourceSha256": "006a1772fa3b3071e30e03893786e26258a09d72b630fc748448c7bf8e46480d",
+   "sourceBytes": 77744,
+   "sharedPictures": [
+    "slat:painted-metal:interior"
+   ]
+  },
+  "mini_blind_122x107__slat_26": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__slat_26.glb",
+   "sha256": "e240695f7bc891a6fa8510134945f85fec9e11419a02b6ff6a9bf900050590b3",
+   "bytes": 2816,
+   "triangles": 28,
+   "sourceSha256": "d2d4acd088b02c654b227eee7e1ef0b5990b7b7d1d5b3da8488dec349568ef2b",
+   "sourceBytes": 77740,
+   "sharedPictures": [
+    "slat:painted-metal:interior"
+   ]
+  },
+  "mini_blind_122x107__slat_27": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__slat_27.glb",
+   "sha256": "7adfd429b57c0832f16b23c02a5769b35839d25e47ecd5ba38f23b71aa830fd6",
+   "bytes": 2816,
+   "triangles": 28,
+   "sourceSha256": "d4982a83df99661e8d2f92c5003c2f456327e222adb8f4fd5ad8c0b98cb00340",
+   "sourceBytes": 77740,
+   "sharedPictures": [
+    "slat:painted-metal:interior"
+   ]
+  },
+  "mini_blind_122x107__slat_28": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__slat_28.glb",
+   "sha256": "8035a791caae69017c824cb755eecb4140ec757db5daef0246ad000de40b757d",
+   "bytes": 2816,
+   "triangles": 28,
+   "sourceSha256": "5f4905a45fbaaf346e7b815aabf55fe31c36a08f07baec2bbd34cc45a661b287",
+   "sourceBytes": 77740,
+   "sharedPictures": [
+    "slat:painted-metal:interior"
+   ]
+  },
+  "mini_blind_122x107__slat_29": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__slat_29.glb",
+   "sha256": "51fdc7f075d3935cdb85fa37ad7b9dc6997ca91b8e6f373a8104730b6d5f7272",
+   "bytes": 2816,
+   "triangles": 28,
+   "sourceSha256": "a938110010639ddd39da1ea98f4033c948f18432f18e8a07e134a6af1109e3d7",
+   "sourceBytes": 77740,
+   "sharedPictures": [
+    "slat:painted-metal:interior"
+   ]
+  },
+  "mini_blind_122x107__slat_30": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__slat_30.glb",
+   "sha256": "a1b34e685a77687e86a72cab6e0ee9ed572d734b4e0bbfa3d674b018f77dc745",
+   "bytes": 7384,
+   "triangles": 168,
+   "sourceSha256": "b207e751578fd785516cfa0e1bbbe9eac3dc32de57b29f95237013911adbee59",
+   "sourceBytes": 82312,
+   "sharedPictures": [
+    "slat:painted-metal:interior"
+   ]
+  },
+  "mini_blind_122x107__slat_31": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__slat_31.glb",
+   "sha256": "308e127474296ce261ab069062100f3c8dfbcc17b6abf1daeda704d6765ace5c",
+   "bytes": 2816,
+   "triangles": 28,
+   "sourceSha256": "1f1179a155a523137175e64de65895cc49b2fcc2c03ea68035a0dd3dcb8283d0",
+   "sourceBytes": 77740,
+   "sharedPictures": [
+    "slat:painted-metal:interior"
+   ]
+  },
+  "mini_blind_122x107__slat_32": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__slat_32.glb",
+   "sha256": "3b9c3ab38f11ec6a9c1f2bf45503d4d066b8ee591b6d161c42adc623bce4670f",
+   "bytes": 2816,
+   "triangles": 28,
+   "sourceSha256": "fb6d97a4c24b4339d6025a56117148bee52f4ed8314c821460f9dc6d20bdd30f",
+   "sourceBytes": 77740,
+   "sharedPictures": [
+    "slat:painted-metal:interior"
+   ]
+  },
+  "mini_blind_122x107__slat_33": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__slat_33.glb",
+   "sha256": "2850c8e07f1badfe2d9b605134ab058c74c0c9cee6e4127653bf05d79a8664c1",
+   "bytes": 2816,
+   "triangles": 28,
+   "sourceSha256": "db46c5b3ee0fad10858bc4970231b65f187019fa3ef69befcedf2d955008b393",
+   "sourceBytes": 77740,
+   "sharedPictures": [
+    "slat:painted-metal:interior"
+   ]
+  },
+  "mini_blind_122x107__slat_34": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__slat_34.glb",
+   "sha256": "a1221497433fca8d6fa0ba30eb806742b09231bc6bc04d108dcce537877f9460",
+   "bytes": 2816,
+   "triangles": 28,
+   "sourceSha256": "624bcf9ec4057ecf6a8280a0a06d76ba6a7cf1a79a36274b40ed61e0a9fec9ff",
+   "sourceBytes": 77740,
+   "sharedPictures": [
+    "slat:painted-metal:interior"
+   ]
+  },
+  "mini_blind_122x107__slat_35": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__slat_35.glb",
+   "sha256": "800da3c92238f71249753afed6b30218cc9f2a2b5d7c80097f0470f78346a740",
+   "bytes": 2804,
+   "triangles": 28,
+   "sourceSha256": "faae2ddb3de71df83fbd334bd15f1a7b8ef456421993eaca068f993854c928fb",
+   "sourceBytes": 77728,
+   "sharedPictures": [
+    "slat:painted-metal:interior"
+   ]
+  },
+  "mini_blind_122x107__slat_36": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__slat_36.glb",
+   "sha256": "53736e0a01128c5bbcb5bdb3a4b5d1dd8509ea191e4d759384611302367dca7d",
+   "bytes": 2816,
+   "triangles": 28,
+   "sourceSha256": "0e5af32e1fea32a84b01d19c5e5612f81fb955afd61fe42e293d82b6009912a9",
+   "sourceBytes": 77740,
+   "sharedPictures": [
+    "slat:painted-metal:interior"
+   ]
+  },
+  "mini_blind_122x107__slat_37": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__slat_37.glb",
+   "sha256": "319d0f67083f25fbe3a6a966c1155de568e6a531f99890decaf0665a262f47fc",
+   "bytes": 2816,
+   "triangles": 28,
+   "sourceSha256": "fecbb3b3f6d329062783e33834a7c5f97327e892242465b437ded778d7246099",
+   "sourceBytes": 77740,
+   "sharedPictures": [
+    "slat:painted-metal:interior"
+   ]
+  },
+  "mini_blind_122x107__slat_38": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__slat_38.glb",
+   "sha256": "93c910987bdebb86e59c90f21ebad81f1881dbc85be3caf1e2fdcb13e0c55376",
+   "bytes": 2804,
+   "triangles": 28,
+   "sourceSha256": "a22b8d5c9c92a21cfc93a5bed62c61021a3d6aa40a69d1b01ed9e4a3df6305df",
+   "sourceBytes": 77728,
+   "sharedPictures": [
+    "slat:painted-metal:interior"
+   ]
+  },
+  "mini_blind_122x107__slat_39": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__slat_39.glb",
+   "sha256": "846d081c68ebb84df4612fa0a5246f37fed702eba527b123a9d18885f4b61f05",
+   "bytes": 2816,
+   "triangles": 28,
+   "sourceSha256": "1c5ee3271a6ac7dcb23597c8f483989bc344e82928eb411bc8d8b7ebb7da81a9",
+   "sourceBytes": 77740,
+   "sharedPictures": [
+    "slat:painted-metal:interior"
+   ]
+  },
+  "mini_blind_122x107__slat_40": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__slat_40.glb",
+   "sha256": "3cef75f80988f46405acd908e07089310ec3bb817ae8cd3414b0bab3b45e9ec7",
+   "bytes": 2816,
+   "triangles": 28,
+   "sourceSha256": "ef7e96eb3eb5a1f8158eebc94759ecfad711c5a64d5d59f9e245071a3bf331cb",
+   "sourceBytes": 77740,
+   "sharedPictures": [
+    "slat:painted-metal:interior"
+   ]
+  },
+  "mini_blind_122x107__slat_41": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__slat_41.glb",
+   "sha256": "f43a554185aeecfc1e39264efa00456655a95e658d3e221f3615647da7664e56",
+   "bytes": 2816,
+   "triangles": 28,
+   "sourceSha256": "595a49e367aa345ad6551ea99eaa7e23fee3ddf8cb0bdf0b2ff63e33bda0dd1d",
+   "sourceBytes": 77740,
+   "sharedPictures": [
+    "slat:painted-metal:interior"
+   ]
+  },
+  "mini_blind_122x107__slat_42": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__slat_42.glb",
+   "sha256": "3291bcda3aa1f416a65a179846e3bfa375a83b35f10ceb300c66d9844b5de25c",
+   "bytes": 2816,
+   "triangles": 28,
+   "sourceSha256": "8a66a1c989b251a40961cc91481f685e84e7319eddb652979916da91413fce8c",
+   "sourceBytes": 77740,
+   "sharedPictures": [
+    "slat:painted-metal:interior"
+   ]
+  },
+  "mini_blind_122x107__slat_43": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__slat_43.glb",
+   "sha256": "299365a00f68a4f83ac0cef19db6a07cf3c298426c836e40d18eeefd47f335c0",
+   "bytes": 2816,
+   "triangles": 28,
+   "sourceSha256": "b3b973cb6ca70e7093c56126367a72fee649c1cc955e89d0612d24277f2a2d51",
+   "sourceBytes": 77740,
+   "sharedPictures": [
+    "slat:painted-metal:interior"
+   ]
+  },
+  "mini_blind_122x107__slat_44": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__slat_44.glb",
+   "sha256": "e3782f4ec889a2021794c34ad5eaa448861cc899d2265db03d1c0aa0902b98b2",
+   "bytes": 2816,
+   "triangles": 28,
+   "sourceSha256": "fae7d6afc08609c1e30747dad23d79881d98aeaa5af07384c71a969655021c0f",
+   "sourceBytes": 77740,
+   "sharedPictures": [
+    "slat:painted-metal:interior"
+   ]
+  },
+  "mini_blind_122x107__slat_45": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__slat_45.glb",
+   "sha256": "4eaa6c9d406762a82829c7769b4b05599ae7178483901b2ef34512a5f02783d3",
+   "bytes": 2816,
+   "triangles": 28,
+   "sourceSha256": "a0d82fd6cf94063bd79fc607c87e602093a5daea48729ec2b9470e0fc8ad009c",
+   "sourceBytes": 77740,
+   "sharedPictures": [
+    "slat:painted-metal:interior"
+   ]
+  },
+  "mini_blind_122x107__slat_46": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__slat_46.glb",
+   "sha256": "7e4630df1162f0c37aa23f78f82315a35905dc0dad324aa4d25eea9b7294d536",
+   "bytes": 2816,
+   "triangles": 28,
+   "sourceSha256": "d532a82dd14603e87b0cd93f525a3de00c1b5506e81db3e38be3864545a42e1c",
+   "sourceBytes": 77740,
+   "sharedPictures": [
+    "slat:painted-metal:interior"
+   ]
+  },
+  "mini_blind_122x107__slat_47": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__slat_47.glb",
+   "sha256": "c0f1798dfadbecb8e38f801b6bd76c1fdbf2f5a9281c33cb82a1bf1d970861bf",
+   "bytes": 2804,
+   "triangles": 28,
+   "sourceSha256": "3c38132f543fa57ffb6a7ae0a299f08b5e8f44cd6f458d696cb563e04262adf7",
+   "sourceBytes": 77728,
+   "sharedPictures": [
+    "slat:painted-metal:interior"
+   ]
+  },
+  "mini_blind_122x107__wand": {
+   "path": "external/household-items/mini_blind_122x107/mini_blind_122x107__wand.glb",
+   "sha256": "bcd12fde660dd3770b7ee186649e39ab0421ded3f316cf90fdc10b95cdb99b87",
+   "bytes": 5564,
+   "triangles": 84,
+   "sourceSha256": "be5efd2055ac936295d12eca6b7555006fdcf5761ff6551c57f89ce8223aa691",
+   "sourceBytes": 80492,
+   "sharedPictures": [
+    "wand:plastic:interior"
+   ]
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "Plastic010_2K-JPG_Color.jpg",
+   "page": "https://ambientcg.com/a/Plastic010",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Plastic010_2K-JPG.zip (zip sha256 81aebd803039a36f0c7b9c25d15f1a39a50758214d540df281eac0e13e3cd1a7)",
+   "sha256": "9e966978debc85c05e1e4834e1ac8406d863f9267c396d1580ec2d94fdce9738",
+   "bytes": 638778
+  },
+  {
+   "file": "Plastic010_2K-JPG_NormalGL.jpg",
+   "page": "https://ambientcg.com/a/Plastic010",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Plastic010_2K-JPG.zip (zip sha256 81aebd803039a36f0c7b9c25d15f1a39a50758214d540df281eac0e13e3cd1a7)",
+   "sha256": "70e36c645d2d6bc9ddc79b86d1275147c52947613fed8ed75dc6aec5d9282187",
+   "bytes": 3220864
+  },
+  {
+   "file": "Plastic010_2K-JPG_Roughness.jpg",
+   "page": "https://ambientcg.com/a/Plastic010",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Plastic010_2K-JPG.zip (zip sha256 81aebd803039a36f0c7b9c25d15f1a39a50758214d540df281eac0e13e3cd1a7)",
+   "sha256": "44a1a3eb43252db6c242cd3e777a2e41819e872058e032e3cf8285cc578f35bb",
+   "bytes": 2011305
+  },
+  {
+   "file": "Paper001_1K-JPG_Color.jpg",
+   "page": "https://ambientcg.com/a/Paper001",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Paper001_1K-JPG.zip (zip sha256 5be094ffad8a6343ed96ec728e6eda3d84ae542cd2b16c32bc2ad67bb57a0013)",
+   "sha256": "e8db6f5b91f7882f4711ab5b2dc5c2e91f822d4f80a7d0081991532cf5cd9b9a",
+   "bytes": 398173
+  },
+  {
+   "file": "Paper001_1K-JPG_NormalGL.jpg",
+   "page": "https://ambientcg.com/a/Paper001",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Paper001_1K-JPG.zip (zip sha256 5be094ffad8a6343ed96ec728e6eda3d84ae542cd2b16c32bc2ad67bb57a0013)",
+   "sha256": "ae083d9d11e13f686d1de0b5ba30518c3ecac6ec5ec06c2016462c9eb197c0dd",
+   "bytes": 1194449
+  },
+  {
+   "file": "Paper001_1K-JPG_Roughness.jpg",
+   "page": "https://ambientcg.com/a/Paper001",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Paper001_1K-JPG.zip (zip sha256 5be094ffad8a6343ed96ec728e6eda3d84ae542cd2b16c32bc2ad67bb57a0013)",
+   "sha256": "28bcbbc7648ff0f99a47417b272bf98ae130126f74e8e5de640b7c2defd4e855",
+   "bytes": 437667
+  },
+  {
+   "file": "Plastic013B_2K-JPG_Color.jpg",
+   "page": "https://ambientcg.com/a/Plastic013B",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Plastic013B_2K-JPG.zip (zip sha256 7c0b384e7118035883b27f23839381a851323d3b26e75696966330a61ed04bce)",
+   "sha256": "22b43d53fac0484014fd865ec0580da241196a641a32599ad806fde4b875c94d",
+   "bytes": 1937651
+  },
+  {
+   "file": "Plastic013B_2K-JPG_NormalGL.jpg",
+   "page": "https://ambientcg.com/a/Plastic013B",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Plastic013B_2K-JPG.zip (zip sha256 7c0b384e7118035883b27f23839381a851323d3b26e75696966330a61ed04bce)",
+   "sha256": "0828ad4885505f38d5ef7e3170c3d95df0739335b2408a57556a1a4925a02d00",
+   "bytes": 8430620
+  },
+  {
+   "file": "Plastic013B_2K-JPG_Roughness.jpg",
+   "page": "https://ambientcg.com/a/Plastic013B",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Plastic013B_2K-JPG.zip (zip sha256 7c0b384e7118035883b27f23839381a851323d3b26e75696966330a61ed04bce)",
+   "sha256": "d8056ac9181b49c609b5ea04cc43a32550f43738b4a6ffac4246b8bb907e7646",
+   "bytes": 2682428
+  }
+ ],
+ "sourceFilesChecked": true,
+ "fonts": [],
+ "generator": {
+  "scripts": {
+   "lib.py": "81f4e3cfeb83b1f8599ab31b57bea6579f5dd8a36ef8122a10717d64ba8c1634",
+   "blind.py": "7cd0b0cb8e10c35673680ec8e15297c632df5ed5fe1d82ae67b164d371a15c57"
+  }
+ },
+ "original": {
+  "author": "this project",
+  "link": "not published: original model",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "Plastic010_2K-JPG_Color.jpg",
+    "page": "https://ambientcg.com/a/Plastic010",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Plastic010_2K-JPG.zip (zip sha256 81aebd803039a36f0c7b9c25d15f1a39a50758214d540df281eac0e13e3cd1a7)",
+    "sha256": "9e966978debc85c05e1e4834e1ac8406d863f9267c396d1580ec2d94fdce9738",
+    "bytes": 638778
+   },
+   {
+    "file": "Plastic010_2K-JPG_NormalGL.jpg",
+    "page": "https://ambientcg.com/a/Plastic010",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Plastic010_2K-JPG.zip (zip sha256 81aebd803039a36f0c7b9c25d15f1a39a50758214d540df281eac0e13e3cd1a7)",
+    "sha256": "70e36c645d2d6bc9ddc79b86d1275147c52947613fed8ed75dc6aec5d9282187",
+    "bytes": 3220864
+   },
+   {
+    "file": "Plastic010_2K-JPG_Roughness.jpg",
+    "page": "https://ambientcg.com/a/Plastic010",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Plastic010_2K-JPG.zip (zip sha256 81aebd803039a36f0c7b9c25d15f1a39a50758214d540df281eac0e13e3cd1a7)",
+    "sha256": "44a1a3eb43252db6c242cd3e777a2e41819e872058e032e3cf8285cc578f35bb",
+    "bytes": 2011305
+   },
+   {
+    "file": "Paper001_1K-JPG_Color.jpg",
+    "page": "https://ambientcg.com/a/Paper001",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Paper001_1K-JPG.zip (zip sha256 5be094ffad8a6343ed96ec728e6eda3d84ae542cd2b16c32bc2ad67bb57a0013)",
+    "sha256": "e8db6f5b91f7882f4711ab5b2dc5c2e91f822d4f80a7d0081991532cf5cd9b9a",
+    "bytes": 398173
+   },
+   {
+    "file": "Paper001_1K-JPG_NormalGL.jpg",
+    "page": "https://ambientcg.com/a/Paper001",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Paper001_1K-JPG.zip (zip sha256 5be094ffad8a6343ed96ec728e6eda3d84ae542cd2b16c32bc2ad67bb57a0013)",
+    "sha256": "ae083d9d11e13f686d1de0b5ba30518c3ecac6ec5ec06c2016462c9eb197c0dd",
+    "bytes": 1194449
+   },
+   {
+    "file": "Paper001_1K-JPG_Roughness.jpg",
+    "page": "https://ambientcg.com/a/Paper001",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Paper001_1K-JPG.zip (zip sha256 5be094ffad8a6343ed96ec728e6eda3d84ae542cd2b16c32bc2ad67bb57a0013)",
+    "sha256": "28bcbbc7648ff0f99a47417b272bf98ae130126f74e8e5de640b7c2defd4e855",
+    "bytes": 437667
+   },
+   {
+    "file": "Plastic013B_2K-JPG_Color.jpg",
+    "page": "https://ambientcg.com/a/Plastic013B",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Plastic013B_2K-JPG.zip (zip sha256 7c0b384e7118035883b27f23839381a851323d3b26e75696966330a61ed04bce)",
+    "sha256": "22b43d53fac0484014fd865ec0580da241196a641a32599ad806fde4b875c94d",
+    "bytes": 1937651
+   },
+   {
+    "file": "Plastic013B_2K-JPG_NormalGL.jpg",
+    "page": "https://ambientcg.com/a/Plastic013B",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Plastic013B_2K-JPG.zip (zip sha256 7c0b384e7118035883b27f23839381a851323d3b26e75696966330a61ed04bce)",
+    "sha256": "0828ad4885505f38d5ef7e3170c3d95df0739335b2408a57556a1a4925a02d00",
+    "bytes": 8430620
+   },
+   {
+    "file": "Plastic013B_2K-JPG_Roughness.jpg",
+    "page": "https://ambientcg.com/a/Plastic013B",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Plastic013B_2K-JPG.zip (zip sha256 7c0b384e7118035883b27f23839381a851323d3b26e75696966330a61ed04bce)",
+    "sha256": "d8056ac9181b49c609b5ea04cc43a32550f43738b4a6ffac4246b8bb907e7646",
+    "bytes": 2682428
+   }
+  ]
+ }
+}

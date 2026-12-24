@@ -48,6 +48,25 @@ pub fn set(on: bool) {
     ON.store(on, Ordering::Relaxed);
 }
 
+// (`--measured-leaves`) the species' blade length and measured leaf area at
+// every level (foliage/canopy/measured.rs).
+static MEASURED: AtomicBool = AtomicBool::new(false);
+
+/// Set once during argument processing, before any geometry or library jobs.
+pub fn set_measured(on: bool) {
+    MEASURED.store(on, Ordering::Relaxed);
+}
+
+/// Needs the natural leaves (`--natural-leaves`): there is no sprig frame without them.
+pub fn measured() -> bool {
+    MEASURED.load(Ordering::Relaxed) && super::natural_leaves()
+}
+
+/// This thread cooks the impostors' plain polygons (`close_meshes_plain`).
+pub(super) fn baking() -> bool {
+    PLAIN.get()
+}
+
 thread_local! {
     static PLAIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }

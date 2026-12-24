@@ -20,6 +20,7 @@ pub(crate) mod ground_plants; // (`--basin-plants` .. `--wall-ivy`) the street's
 pub(crate) mod lidar_trees; // (`--no-lidar-trees`) the hill parks' trees from the USGS 3DEP lidar (eo-hills trees)
 pub(crate) mod grove_trees; // (`--grove-trees`) the Mount Sutro and Pioneer Park groves as the coastal tree models
 mod surveyed;
+pub(crate) mod placed; // plants and planters placed by hand (the live editor), in the same instance arena
 mod fig;
 mod inventory;
 pub(crate) mod canopy_feed; // (`--canopy-light`) the trees' crowns for the occlusion pass's map (eo-render canopy.rs)
@@ -257,6 +258,9 @@ pub struct Props2Args {
     /// draws behind the band, to the first building footprint (eo-props
     /// `furniture::set_tree_walk_room`); the Valencia Street row the survey parking narrows is placed.
     pub tree_walk_room: bool,
+    /// `--steady-far-trees` (off by default; eo-props `furniture::set_steady_far_trees`): a far list
+    /// tree is drawn as the tree its tile plans.
+    pub steady_far_trees: bool,
     /// `--arbor` (on in the play look, off elsewhere; `--no-arbor`): a list tree of a hero species (London plane,
     /// water gum, NZ Christmas tree, Indian laurel fig, Brisbane box, southern magnolia, by its
     /// genus class) draws as that species' arbor tree (eo-props `arbor`; eo-render
@@ -286,6 +290,9 @@ pub struct Props2Args {
     /// form as before (eo-render `props_lib2/arbor_models.rs`). Off: no hero level, the library and
     /// the frame as before.
     pub grown_trees: bool,
+    /// (`--plane-look`, with `--grown-trees`; off by default) the hero plane's leaves, knuckles and bark
+    /// from measured photos (eo-props `arbor::grow3::PlaneLook`).
+    pub plane_look: bool,
     /// `--palm-leaf-albedo` (off by default and in the play look until captures and a blind
     /// review; `--no-palm-leaf-albedo`): the corridor's date palm leaflets (eo-landmarks palms.rs)
     /// at a measured leaf's reflectance (LOPEX93's fresh-leaf luminance, the chroma measured on
@@ -313,6 +320,26 @@ pub struct Props2Args {
     /// (with `--tree-impostors`; `--no-tree-impostor-shadow` turns it off) the impostors cast into
     /// the far sun map (eo-render `tree_impostors::set_shadows`).
     pub tree_impostor_shadow: bool,
+    /// (`--full-far-crowns`, with `--tree-impostors`; off by default) the impostors' outline keeps
+    /// the mean coverage of the three views it blends.
+    pub full_far_crowns: bool,
+    /// (`--plant-pictures`, with `--tree-impostors`; off by default) a far picture for every
+    /// library plant that has none and still covers more than a few pixels where its mesh ends
+    /// (eo-render `tree_impostors::plant_pictures`); plants placed by hand hand over to it.
+    pub plant_pictures: bool,
+    /// (`--leaf-light`, with `--natural-leaves`; off by default) a street tree's leaves are lit by
+    /// their place in the crown and by what a leaf reflects and passes, the same near and far, in
+    /// place of the leaf tints and gains (eo-props `crown_light`).
+    pub leaf_light: bool,
+    /// (`--prop-room-light`, with `--interior-volumes`; off by default) the props' shaders hold the
+    /// registered rooms' light: a plant or a chair in a room is lit as its walls are.
+    pub prop_room_light: bool,
+    /// (`--tree-screen-size`, with `--tree-impostors`; off by default) a street tree changes level, and
+    /// hands over to its picture, by its size on the screen (eo-render tree_size.wgsl).
+    pub tree_screen_size: bool,
+    /// (`--tree-shadow-detail`, with `--tree-impostors`; off by default) a street tree casts into the
+    /// two nearer sun cascades from its middle level (eo-render props_cull.wgsl).
+    pub tree_shadow_detail: bool,
     /// Generated forms for positively identified, placed street trees only.
     pub photoreal_trees: bool,
     pub photoreal_trees_cache: bool,
@@ -330,6 +357,15 @@ pub struct Props2Args {
     pub tree_tone: bool,
     /// (`--leaf-shapes`) The close blade polygons draw their kind's leaves (needs `--leaf-geometry`).
     pub leaf_shapes: bool,
+    /// (`--tree-forms`) A surveyed street tree has its species' own height, width and trunk, and
+    /// one of several shapes (needs `--photoreal-trees --natural-leaves`).
+    pub tree_forms: bool,
+    /// (`--measured-leaves`) It holds its species' measured leaf area and blade length at every
+    /// level (needs `--natural-leaves`).
+    pub measured_leaves: bool,
+    /// (`--species-bark`) Its near stem is one welded surface in its species' scanned bark (needs
+    /// `--leaf-geometry`).
+    pub species_bark: bool,
     pub plane_crowns: bool,
     /// Use only the stored impostors whose species is known at the placement.
     pub photoreal_impostors: bool,
@@ -464,7 +500,7 @@ impl VegSwitches {
 
 impl Default for Props2Args {
     fn default() -> Self {
-        Self { furniture: true, eztree: true, overhead: true, wires: true, features: eo_render::props::F_ALL, capture: false, stand_ins: false, surveyed_furniture: false, tree_basins: false, ground_plants: 0, native_street_grass: false, boats: true, street_v2: true, luminaires: false, shared_poles: true, joint_dedupe: true, poster_hoardings: false, wall_meter_model: true, sign_models: true, sign_post_merge: true, sign_variants: true, signal_models: true, signal_poles: true, signal_pole_variants: true, arm_rise: true, arm_name_signs: true, push_buttons: true, arm_rise_routes: true, arm_lower: true, ramp_level: true, rise_clearance: true, arm_diameter: true, arm_far: true, pole_cut: true, signal_luminaires: true, name_sign_matte: true, signal_light: true, one_cabinet: true, cabinet_model: true, pull_boxes: true, sign_channels: true, tree_keep: false, tree_sizes: false, tree_species: false, species_table: false, allometry_fix: false, young_trees: false, inventory_trees: false, fig_assembly: false, fig_visible_normals: false, fig_trace: false, tree_walk_room: false, arbor: false, arbor2: false, arbor_fit: false, grown_trees: false, palm_leaf_albedo: false, leaf_fall: false, leaf_pbr: false, veg: VegSwitches::default(), tree_impostors: false, tree_impostor_shadow: true, photoreal_trees: false, photoreal_trees_cache: true, natural_leaves: false, leaf_geometry: false, botanical_box: false, box_growth: false, tree_nursery: false, tree_collection: false, street_tree_pack: false, tree_tone: false, leaf_shapes: false, plane_crowns: false, photoreal_impostors: false, geometry_impostors: false }
+        Self { furniture: true, eztree: true, overhead: true, wires: true, features: eo_render::props::F_ALL, capture: false, stand_ins: false, surveyed_furniture: false, tree_basins: false, ground_plants: 0, native_street_grass: false, boats: true, street_v2: true, luminaires: false, shared_poles: true, joint_dedupe: true, poster_hoardings: false, wall_meter_model: true, sign_models: true, sign_post_merge: true, sign_variants: true, signal_models: true, signal_poles: true, signal_pole_variants: true, arm_rise: true, arm_name_signs: true, push_buttons: true, arm_rise_routes: true, arm_lower: true, ramp_level: true, rise_clearance: true, arm_diameter: true, arm_far: true, pole_cut: true, signal_luminaires: true, name_sign_matte: true, signal_light: true, one_cabinet: true, cabinet_model: true, pull_boxes: true, sign_channels: true, tree_keep: false, tree_sizes: false, tree_species: false, species_table: false, allometry_fix: false, young_trees: false, inventory_trees: false, fig_assembly: false, fig_visible_normals: false, fig_trace: false, tree_walk_room: false, steady_far_trees: false, arbor: false, arbor2: false, arbor_fit: false, grown_trees: false, plane_look: false, palm_leaf_albedo: false, leaf_fall: false, leaf_pbr: false, veg: VegSwitches::default(), tree_impostors: false, tree_impostor_shadow: true, full_far_crowns: false, leaf_light: false, tree_screen_size: false, tree_shadow_detail: false, photoreal_trees: false, photoreal_trees_cache: true, natural_leaves: false, leaf_geometry: false, botanical_box: false, box_growth: false, tree_nursery: false, tree_collection: false, street_tree_pack: false, tree_tone: false, leaf_shapes: false, tree_forms: false, measured_leaves: false, species_bark: false, plane_crowns: false, photoreal_impostors: false, geometry_impostors: false, prop_room_light: false, plant_pictures: false }
     }
 }
 
@@ -516,7 +552,7 @@ impl Props2Args {
     pub fn parse_flag(&mut self, s: &str) -> bool {
         match s {
             "--no-props2" => {
-                *self = Self { furniture: false, eztree: false, overhead: false, wires: false, features: 0, capture: self.capture, stand_ins: self.stand_ins, surveyed_furniture: self.surveyed_furniture, tree_basins: self.tree_basins, ground_plants: self.ground_plants, native_street_grass: self.native_street_grass, boats: false, street_v2: false, luminaires: self.luminaires, shared_poles: self.shared_poles, joint_dedupe: self.joint_dedupe, poster_hoardings: self.poster_hoardings, wall_meter_model: false, sign_models: false, sign_post_merge: self.sign_post_merge, sign_variants: self.sign_variants, signal_models: false, signal_poles: false, signal_pole_variants: self.signal_pole_variants, arm_rise: self.arm_rise, arm_name_signs: self.arm_name_signs, push_buttons: self.push_buttons, arm_rise_routes: self.arm_rise_routes, arm_lower: self.arm_lower, ramp_level: self.ramp_level, rise_clearance: self.rise_clearance, arm_diameter: self.arm_diameter, arm_far: self.arm_far, pole_cut: self.pole_cut, signal_luminaires: self.signal_luminaires, name_sign_matte: self.name_sign_matte, signal_light: false, one_cabinet: self.one_cabinet, cabinet_model: self.cabinet_model, pull_boxes: self.pull_boxes, sign_channels: self.sign_channels, tree_keep: self.tree_keep, tree_sizes: self.tree_sizes, tree_species: self.tree_species, species_table: self.species_table, allometry_fix: self.allometry_fix, young_trees: self.young_trees, inventory_trees: self.inventory_trees, fig_assembly: self.fig_assembly, fig_visible_normals: self.fig_visible_normals, fig_trace: self.fig_trace, tree_walk_room: self.tree_walk_room, arbor: self.arbor, arbor2: self.arbor2, arbor_fit: self.arbor_fit, grown_trees: self.grown_trees, palm_leaf_albedo: self.palm_leaf_albedo, leaf_fall: self.leaf_fall, leaf_pbr: self.leaf_pbr, veg: self.veg, tree_impostors: self.tree_impostors, tree_impostor_shadow: self.tree_impostor_shadow, photoreal_trees: self.photoreal_trees, photoreal_trees_cache: self.photoreal_trees_cache, natural_leaves: self.natural_leaves, leaf_geometry: self.leaf_geometry, botanical_box: self.botanical_box, box_growth: self.box_growth, tree_nursery: false, tree_collection: false, street_tree_pack: false, tree_tone: false, leaf_shapes: self.leaf_shapes, plane_crowns: self.plane_crowns, photoreal_impostors: self.photoreal_impostors, geometry_impostors: self.geometry_impostors };
+                *self = Self { furniture: false, eztree: false, overhead: false, wires: false, features: 0, capture: self.capture, stand_ins: self.stand_ins, surveyed_furniture: self.surveyed_furniture, tree_basins: self.tree_basins, ground_plants: self.ground_plants, native_street_grass: self.native_street_grass, boats: false, street_v2: false, luminaires: self.luminaires, shared_poles: self.shared_poles, joint_dedupe: self.joint_dedupe, poster_hoardings: self.poster_hoardings, wall_meter_model: false, sign_models: false, sign_post_merge: self.sign_post_merge, sign_variants: self.sign_variants, signal_models: false, signal_poles: false, signal_pole_variants: self.signal_pole_variants, arm_rise: self.arm_rise, arm_name_signs: self.arm_name_signs, push_buttons: self.push_buttons, arm_rise_routes: self.arm_rise_routes, arm_lower: self.arm_lower, ramp_level: self.ramp_level, rise_clearance: self.rise_clearance, arm_diameter: self.arm_diameter, arm_far: self.arm_far, pole_cut: self.pole_cut, signal_luminaires: self.signal_luminaires, name_sign_matte: self.name_sign_matte, signal_light: false, one_cabinet: self.one_cabinet, cabinet_model: self.cabinet_model, pull_boxes: self.pull_boxes, sign_channels: self.sign_channels, tree_keep: self.tree_keep, tree_sizes: self.tree_sizes, tree_species: self.tree_species, species_table: self.species_table, allometry_fix: self.allometry_fix, young_trees: self.young_trees, inventory_trees: self.inventory_trees, fig_assembly: self.fig_assembly, fig_visible_normals: self.fig_visible_normals, fig_trace: self.fig_trace, tree_walk_room: self.tree_walk_room, steady_far_trees: self.steady_far_trees, arbor: self.arbor, arbor2: self.arbor2, arbor_fit: self.arbor_fit, grown_trees: self.grown_trees, plane_look: self.plane_look, palm_leaf_albedo: self.palm_leaf_albedo, leaf_fall: self.leaf_fall, leaf_pbr: self.leaf_pbr, veg: self.veg, tree_impostors: self.tree_impostors, tree_impostor_shadow: self.tree_impostor_shadow, full_far_crowns: self.full_far_crowns, leaf_light: self.leaf_light, tree_screen_size: self.tree_screen_size, tree_shadow_detail: self.tree_shadow_detail, photoreal_trees: self.photoreal_trees, photoreal_trees_cache: self.photoreal_trees_cache, natural_leaves: self.natural_leaves, leaf_geometry: self.leaf_geometry, botanical_box: self.botanical_box, box_growth: self.box_growth, tree_nursery: false, tree_collection: false, street_tree_pack: false, tree_tone: false, leaf_shapes: self.leaf_shapes, tree_forms: self.tree_forms, measured_leaves: self.measured_leaves, species_bark: self.species_bark, plane_crowns: self.plane_crowns, photoreal_impostors: self.photoreal_impostors, geometry_impostors: self.geometry_impostors, prop_room_light: self.prop_room_light, plant_pictures: self.plant_pictures };
             }
             "--signals" => self.set_signals(true),
             "--no-signals" => self.set_signals(false),
@@ -575,6 +611,7 @@ impl Props2Args {
             "--no-inventory-trees" => self.inventory_trees = false,
             "--tree-walk-room" => self.tree_walk_room = true,
             "--no-tree-walk-room" => self.tree_walk_room = false,
+            "--steady-far-trees" | "--no-steady-far-trees" => self.steady_far_trees = s == "--steady-far-trees",
             "--arbor" => self.arbor = true,
             "--no-arbor" => self.arbor = false,
             "--arbor2" => self.arbor2 = true,
@@ -583,6 +620,7 @@ impl Props2Args {
             "--no-arbor-fit" => self.arbor_fit = false,
             "--grown-trees" => self.grown_trees = true,
             "--no-grown-trees" => self.grown_trees = false,
+            "--plane-look" | "--no-plane-look" => self.plane_look = s == "--plane-look",
             "--palm-leaf-albedo" => self.palm_leaf_albedo = true,
             "--no-palm-leaf-albedo" => self.palm_leaf_albedo = false,
             "--leaf-fall" => self.leaf_fall = true,
@@ -595,6 +633,12 @@ impl Props2Args {
             "--tree-impostors" => self.tree_impostors = true,
             "--no-tree-impostors" => self.tree_impostors = false,
             "--no-tree-impostor-shadow" => self.tree_impostor_shadow = false,
+            "--full-far-crowns" | "--no-full-far-crowns" => self.full_far_crowns = s == "--full-far-crowns",
+            "--plant-pictures" | "--no-plant-pictures" => self.plant_pictures = s == "--plant-pictures",
+            "--leaf-light" | "--no-leaf-light" => self.leaf_light = s == "--leaf-light",
+            "--prop-room-light" | "--no-prop-room-light" => self.prop_room_light = s == "--prop-room-light",
+            "--tree-screen-size" | "--no-tree-screen-size" => self.tree_screen_size = s == "--tree-screen-size",
+            "--tree-shadow-detail" | "--no-tree-shadow-detail" => self.tree_shadow_detail = s == "--tree-shadow-detail",
             "--photoreal-trees" | "--no-photoreal-trees" => {
                 self.photoreal_trees = s == "--photoreal-trees";
                 self.photoreal_impostors = self.photoreal_trees;
@@ -608,6 +652,9 @@ impl Props2Args {
             "--tree-nursery" | "--no-tree-nursery" => self.tree_nursery = s == "--tree-nursery",
             "--box-growth" | "--no-box-growth" => self.box_growth = s == "--box-growth",
             "--leaf-shapes" | "--no-leaf-shapes" => self.leaf_shapes = s == "--leaf-shapes",
+            "--tree-forms" | "--no-tree-forms" => self.tree_forms = s == "--tree-forms",
+            "--measured-leaves" | "--no-measured-leaves" => self.measured_leaves = s == "--measured-leaves",
+            "--species-bark" | "--no-species-bark" => self.species_bark = s == "--species-bark",
             "--botanical-box" | "--no-botanical-box" => self.botanical_box = s == "--botanical-box",
             "--leaf-geometry" | "--no-leaf-geometry" => self.leaf_geometry = s == "--leaf-geometry",
             "--no-photoreal-trees-cache" => self.photoreal_trees_cache = false,
@@ -711,6 +758,8 @@ struct LibFacts {
     /// resident props tiles when `source_lighting` is off (`--play-look`), without duplicating
     /// `lt_lamps` `LT_REGISTERED` when `source_lighting` is on.
     fillmore_geary_lights: HashMap<Key, Vec<GpuLampLight>>,
+    /// Every plant and planter the cooked library holds (placed by hand: `placed.rs`).
+    plants: Arc<Vec<eo_render::veg_family::catalog::PlantModel>>,
 }
 
 /// (`--tree-impostors`) what the tile workers make a far tree's impostor record from.
@@ -755,8 +804,13 @@ fn tree_model(facts: &LibFacts, p: &eo_props::Prop) -> Option<(u32, [f32; 3], f3
 /// tint jitter (eo-render `hlod_trees::FarTree::impostor`), `tint` the card's.
 fn far_impostor(facts: &LibFacts, p: &eo_props::Prop, tint: u32, row: Option<usize>) -> Option<eo_render::hlod_trees::FarTree> {
     let ti = facts.ti.as_ref()?;
-    if let Some(layer) = row.and_then(|r| eo_render::impostor_bake::photoreal_layer(&ti.layout, r)) {
-        if let Some([width, height, depth]) = surveyed::size(facts, p) {
+    if let Some(row) = row
+        && let Some((shape, [width, height, depth])) = surveyed::sized(facts, p, row)
+    {
+        // (`--tree-forms`) the shape's own layer; where the impostors have none, its species'
+        let layer = eo_render::impostor_bake::photoreal_layer(&ti.layout, shape)
+            .or_else(|| eo_render::impostor_bake::photoreal_layer(&ti.layout, row));
+        if let Some(layer) = layer {
             let [top, reach] = *ti.dims.get(layer as usize)?;
             let scale = [width / (2. * reach), height / top, depth / (2. * reach)];
             return Some(eo_render::hlod_trees::FarTree::impostor(p.pos.map(|x| x as f32), p.yaw as f32, scale, layer, [top, reach], 0., tint));
@@ -984,6 +1038,34 @@ struct TilePack {
     fall: Vec<eo_render::props::FallTree>,
 }
 
+/// Planned packs an arena had no room for. They keep their place (`Slot::Requested`) and their
+/// plan, and are tried again when an arena's use has changed: asked for anew, each would be
+/// planned again every frame and fail every frame.
+#[derive(Default)]
+struct Held {
+    packs: Vec<(TilePack, (u32, u32))>,
+    /// What the arenas (instances, wires, lights) had in use when the last pack found no room.
+    used: [u32; 3],
+    /// Said once a run.
+    said: bool,
+}
+
+impl Held {
+    /// Keep a pack that found no room; the line for the log, the first time.
+    fn hold(&mut self, pack: TilePack, stamp: (u32, u32), used: [u32; 3], arena: &str) -> Option<String> {
+        // (a cell given up and asked for again: its newer plan)
+        self.packs.retain(|(p, _)| (p.ring, p.key) != (pack.ring, pack.key));
+        self.packs.push((pack, stamp));
+        self.used = used;
+        (!std::mem::replace(&mut self.said, true)).then(|| format!("props: {arena} arena full, tiles wait for room"))
+    }
+
+    /// The packs to try again: all of them once the arenas' use has changed, else none.
+    fn again(&mut self, used: [u32; 3]) -> Vec<(TilePack, (u32, u32))> {
+        if used == self.used { vec![] } else { std::mem::take(&mut self.packs) }
+    }
+}
+
 type RtFigOwner = (u32, eo_render::rt_scene::RtPropInstance);
 
 /// The site's close tile owns this address. Removing the tile (including cancellation)
@@ -1191,10 +1273,62 @@ struct TiLoad {
     drawn: bool,
     /// The far trees a tile settled before the estimates came (they keep the tile's).
     exact: HashSet<eo_render::hlod_trees::PatchKey>,
+    /// The project's cache (None: off).
+    cache: Option<std::path::PathBuf>,
+}
+
+/// A thing a worker builds only once it is first needed.
+struct OnDemand<T> {
+    /// Some until asked; dropped unasked, the worker ends.
+    ask: Option<std::sync::mpsc::Sender<()>>,
+    built: Receiver<T>,
+}
+
+impl<T> OnDemand<T> {
+    /// With the worker's ends: it waits for the ask, then sends what it built.
+    fn new() -> (Self, Receiver<()>, std::sync::mpsc::Sender<T>) {
+        let (ask, asked) = std::sync::mpsc::channel();
+        let (send, built) = std::sync::mpsc::channel();
+        (Self { ask: Some(ask), built }, asked, send)
+    }
+
+    /// Once a frame. The outer Some is the end: what was built, or None if the worker could not.
+    fn poll(&mut self, needed: bool) -> Option<Option<T>> {
+        if needed && let Some(ask) = self.ask.take() {
+            let _ = ask.send(());
+        }
+        if self.ask.is_some() {
+            return None;
+        }
+        match self.built.try_recv() {
+            Ok(built) => Some(Some(built)),
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(None),
+        }
+    }
+
+    fn building(&self) -> bool {
+        self.ask.is_none()
+    }
+}
+
+#[test]
+fn planet_trees_instances_are_built_only_once_a_cut_has_trees() {
+    let (mut plants, asked, send) = OnDemand::<u32>::new();
+    assert_eq!(plants.poll(false), None);
+    assert!(asked.try_recv().is_err() && !plants.building(), "nothing is asked of the worker");
+    assert_eq!(plants.poll(true), None);
+    assert!(asked.try_recv().is_ok() && plants.building());
+    send.send(7).unwrap();
+    assert_eq!(plants.poll(false), Some(Some(7)));
+    drop(send);
+    assert_eq!(plants.poll(false), Some(None));
 }
 
 pub struct PropsRuntime {
     pub on: bool,
+    /// (`--planet-trees`) the regional view's instances, after the city's.
+    planet_plants: Option<OnDemand<eo_render::planet::PlantLibrary>>,
     rx: Option<Receiver<Result<Loaded, String>>>,
     #[allow(clippy::type_complexity)]
     gpu_rx: Option<Receiver<Result<(eo_render::props::PropsGpu, Arc<PropsWorld>, Arc<eo_sim::native::NativeSource>, LibFacts), String>>>,
@@ -1203,6 +1337,8 @@ pub struct PropsRuntime {
     wire_alloc: eo_render::kit::RangeAlloc,
     light_alloc: eo_render::kit::RangeAlloc,
     light_count_written: Option<u32>,
+    /// (`--lamp-kinds`) the light ranges, by their first slot, that hold a tunnel bore's lamp.
+    bore_lights: std::collections::BTreeSet<u32>,
     /// (`--leaf-fall`) the trees last listed to the falling leaves (`fall_trees`).
     fall_written: Vec<eo_render::props::FallTree>,
     world: Option<Arc<PropsWorld>>,
@@ -1216,14 +1352,19 @@ pub struct PropsRuntime {
     /// the widened view the tile workers order by (tiles stay radial).
     view: Arc<Mutex<Option<eo_render::view_detail::ViewCone>>>,
     /// the cooked tiles, each with the vegetation epoch it was cooked on (`veg_epoch`).
-    tiles_rx: Option<Receiver<(TilePack, u32)>>,
+    tiles_rx: Option<Receiver<(TilePack, (u32, u32))>>,
+    held: Held,
     /// the vegetation epoch the resident fine cells were cooked on.
     veg_epoch: u32,
+    /// The planted areas' revision the resident fine cells are up to date with.
+    areas_seen: u32,
     stop: Arc<AtomicBool>,
     in_flight: Arc<AtomicUsize>,
     threads: Vec<std::thread::JoinHandle<()>>,
     slots: HashMap<Key, Slot>,
     alloc: eo_render::kit::RangeAlloc,
+    plants: Option<Arc<Vec<eo_render::veg_family::catalog::PlantModel>>>,
+    placed: placed::Placed,
     lamp_free: Vec<u32>,
     lamp_next: u32,
     lamp_src: HashMap<u32, LiveRef>,
@@ -1426,11 +1567,13 @@ impl PropsRuntime {
             on: args.props,
             rx: None,
             gpu_rx: None,
+            planet_plants: None,
             p2: args.props2,
             fig_bricks: fig::requested(args, crate::last_switch),
             wire_alloc: eo_render::kit::RangeAlloc::new(WIRE_CAPACITY),
             light_alloc: eo_render::kit::RangeAlloc::new(LIGHT_CAPACITY),
             light_count_written: None,
+            bore_lights: Default::default(),
             fall_written: vec![],
             world: None,
             source: None,
@@ -1441,12 +1584,16 @@ impl PropsRuntime {
             camera: Arc::new(Mutex::new(Vec3::ZERO)),
             view: Arc::new(Mutex::new(None)),
             tiles_rx: None,
+            held: Held::default(),
             veg_epoch: veg_epoch(),
+            areas_seen: eo_props::ground_plants::areas::revision(),
             stop: Arc::new(AtomicBool::new(false)),
             in_flight: Arc::new(AtomicUsize::new(0)),
             threads: vec![],
             slots: HashMap::new(),
             alloc: eo_render::kit::RangeAlloc::new(INSTANCE_CAPACITY),
+            plants: None,
+            placed: Default::default(),
             lamp_free: vec![],
             lamp_next: 0,
             lamp_src: HashMap::new(),
@@ -1722,7 +1869,7 @@ impl PropsRuntime {
                     let heroes = (p2.grown_trees && p2.arbor2 && arbor.is_some())
                         .then(|| {
                             let t = std::time::Instant::now();
-                            let h = eo_props::arbor::hero3::cook_heroes(Some(&cache_root), eo_props::arbor::grow3::Season::May);
+                            let h = eo_props::arbor::hero3::cook_heroes_with(Some(&cache_root), eo_props::arbor::grow3::Season::May, eo_props::arbor::grow3::PlaneLook { on: p2.plane_look });
                             match &h {
                                 Ok(f) => eprintln!("props2: grown trees: {} pollarded plane hero levels ({} leaves) in {:.0} ms", f.len(), f.iter().map(|x| x.leaves.len()).sum::<usize>(), t.elapsed().as_secs_f64() * 1e3),
                                 Err(e) => eprintln!("props2: grown trees not drawn ({e:#})"),
@@ -1886,7 +2033,7 @@ impl PropsRuntime {
                         lib2::SF_BIGBELLY_BIN,
                     ]
                     .map(|slot| lib.models.get(slot as usize).is_some_and(|m| m.meshes[0] != eo_render::props_lib::NONE));
-                    let facts = LibFacts { fig: None, park_trees, park, species: lib.tree_species.len(), tree_dims: lib.tree_dims.clone(), sign_variants: overhead_js.as_ref().map(|o| o.sign_variants.len()).unwrap_or(0), veg, sockets, sign_faces, signal_poles, signal_pole_variants: p2.signal_pole_variants, name_signs, push_buttons: p2.push_buttons, pole_cut: p2.pole_cut, level_arm_diameter: p2.arm_diameter, cabinet_model, pull_boxes: p2.pull_boxes, sign_channels: p2.sign_channels, arbor: arbor_drawn.zip(ez.as_deref()).map(|(a, e)| ArborFacts::new(e, a, lib.tree_species.len())), ti: ti_facts, supermarket, gas_station_exclusions, wall_meter_recessed, embarcadero_models, vlog_models, russian_hill_plants, fillmore_geary_plants, fillmore_geary_lights };
+                    let facts = LibFacts { fig: None, park_trees, park, species: lib.tree_species.len(), tree_dims: lib.tree_dims.clone(), sign_variants: overhead_js.as_ref().map(|o| o.sign_variants.len()).unwrap_or(0), veg, sockets, sign_faces, signal_poles, signal_pole_variants: p2.signal_pole_variants, name_signs, push_buttons: p2.push_buttons, pole_cut: p2.pole_cut, level_arm_diameter: p2.arm_diameter, cabinet_model, pull_boxes: p2.pull_boxes, sign_channels: p2.sign_channels, arbor: arbor_drawn.zip(ez.as_deref()).map(|(a, e)| ArborFacts::new(e, a, lib.tree_species.len())), ti: ti_facts, supermarket, gas_station_exclusions, wall_meter_recessed, embarcadero_models, vlog_models, russian_hill_plants, fillmore_geary_plants, fillmore_geary_lights, plants: Default::default() };
                     // (`--tree-impostors`) the set baked (or read from the cache) and every list tree's far
                     // record estimated, each on a thread of its own
                     let ti = match (&facts.ti, &ez) {
@@ -1920,7 +2067,9 @@ impl PropsRuntime {
                                                     (k * chunk..((k + 1) * chunk).min(n))
                                                         .filter_map(|id| {
                                                             let p = fu.tree_estimate(w, id)?;
-                                                            far_impostor(f, &p, eo_render::hlod_trees::street_tree_tint(id as usize, false).0, None).map(|t| (eo_render::hlod_trees::PatchKey::Street(id), t))
+                                                            // (`--steady-far-trees`) the survey model's impostor where the tile will draw one
+                                                            let row = fu.steady_far_trees.then(|| surveyed::listed_row(w, id)).flatten();
+                                                            far_impostor(f, &p, eo_render::hlod_trees::street_tree_tint(id as usize, false).0, row).map(|t| (eo_render::hlod_trees::PatchKey::Street(id), t))
                                                         })
                                                         .collect::<Vec<_>>()
                                                 })
@@ -1932,7 +2081,7 @@ impl PropsRuntime {
                                     let _ = etx.send(out);
                                 })
                                 .expect("spawn impostor estimate");
-                            Some(TiLoad { set_rx, fades, estimate_rx, supplied: false, estimated: false, drawn: false, exact: HashSet::new() })
+                            Some(TiLoad { set_rx, fades, estimate_rx, supplied: false, estimated: false, drawn: false, exact: HashSet::new(), cache: cache.clone() })
                         }
                         _ => None,
                     };
@@ -2011,7 +2160,7 @@ impl PropsRuntime {
 
     fn start_workers(&mut self, world: Arc<PropsWorld>, source: Arc<eo_sim::native::NativeSource>, facts: LibFacts,
         mut grove: Option<eo_render::rigid_vegetation::grove::Worker>) {
-        let (tx, rx): (Sender<(TilePack, u32)>, Receiver<(TilePack, u32)>) = std::sync::mpsc::channel();
+        let (tx, rx): (Sender<(TilePack, (u32, u32))>, Receiver<(TilePack, (u32, u32))>) = std::sync::mpsc::channel();
         let junctions: Arc<Mutex<HashMap<eo_sim::TileKey, Arc<Vec<Arc<SignalJunction>>>>>> = Arc::new(Mutex::new(HashMap::new()));
         let p2 = self.p2;
         for _ in 0..WORKERS {
@@ -2075,7 +2224,7 @@ impl PropsRuntime {
                         std::thread::sleep(std::time::Duration::from_millis(4));
                         continue;
                     };
-                    let epoch = veg_epoch();
+                    let epoch = (veg_epoch(), eo_props::ground_plants::areas::revision());
                     let pack = match ring {
                         RING_FINE => cook_fine(&world, facts.veg.as_deref(), key),
                         RING_MID => hill_rock::cook_mid(facts.veg.as_deref(), key),
@@ -2119,6 +2268,8 @@ impl PropsRuntime {
                 && self.veg_epoch == veg_epoch()
                 && self.slots.values().all(|s| matches!(s, Slot::Resident { .. }))
                 && self.rings.iter().all(|r| r.outbox.is_empty() && r.pending.lock().unwrap().is_empty() && r.slots.values().all(|s| matches!(s, Slot::Resident { .. })))
+                // (`--planet-trees`) a regional library that was asked for has arrived
+                && self.planet_plants.as_ref().is_none_or(|p| !p.building())
                 // (`--tree-impostors`) the far trees' impostors up and their estimates and patches written
                 && self.ti.as_ref().is_none_or(|t| t.supplied && t.estimated && t.drawn)
                 && self.ti_waiting.is_empty()
@@ -2149,6 +2300,9 @@ impl PropsRuntime {
         }
         if self.evicting {
             open.push("evicting".into());
+        }
+        if !self.held.packs.is_empty() {
+            open.push(format!("{} packs wait for room in an arena", self.held.packs.len()));
         }
         if self.veg_epoch != veg_epoch() {
             open.push(format!("veg epoch {} of {}", self.veg_epoch, veg_epoch()));
@@ -2232,6 +2386,14 @@ impl PropsRuntime {
         if !self.on {
             return;
         }
+        if let Some(wait) = &mut self.planet_plants
+            && let Some(built) = wait.poll(renderer.planet_scene().is_some_and(|s| !s.plants().is_empty()))
+        {
+            self.planet_plants = None;
+            if let Some(plants) = built {
+                renderer.attach_planet_plants(plants);
+            }
+        }
         if let Some(rx) = &self.rx {
             if let Some(r) = Self::load_result(rx, "props loader") {
                 self.rx = None;
@@ -2240,11 +2402,24 @@ impl PropsRuntime {
                         // The props renderer (pipelines, buffers, texture mips) is
                         // built on a thread of its own, never on this one.
                         let init = renderer.props_init(ctx);
+                        // (`--planet-trees`) the regional view's instances over this same library.
+                        let plant_build = eo_render::planet::trees_wanted().then(|| {
+                            let (wait, asked, send) = OnDemand::new();
+                            self.planet_plants = Some(wait);
+                            (renderer.props_init(ctx), asked, send)
+                        });
                         let (tx, rx) = std::sync::mpsc::channel();
                         let Loaded { world, mut lib, source, mut facts, wire_look, boats, fences, ti } = l;
                         let prop_options = self.p2;
                         let fig_bricks = self.fig_bricks;
                         self.ti = ti;
+                        // (`--plant-pictures`) baked on the library's build thread, after the props
+                        let picture_bake = facts.ti.as_ref().filter(|_| eo_render::tree_impostors::plant_pictures::enabled()).map(|t| {
+                            let (send, set) = std::sync::mpsc::channel();
+                            self.placed.pictures = Some(placed::Pictures::new(set, t.layout, t.dims.clone()));
+                            (send, t.layout)
+                        });
+                        let cache = self.ti.as_ref().and_then(|t| t.cache.clone());
                         self.boats_pending = boats;
                         self.yards.pending = fences;
                         let features = self.p2.features;
@@ -2262,6 +2437,7 @@ impl PropsRuntime {
                                 if prop_options.fig_assembly {
                                     facts.fig = fig::admit(&world, &mut lib, prop_options, &init.device.limits(), fig_bricks);
                                 }
+                                facts.plants = Arc::new(eo_render::veg_family::catalog::list(&lib));
                                 let r = eo_render::pipeline_threads::defer(|| eo_render::props::PropsGpu::new(&init, &lib)).map_err(|e| format!("{e:#}"));
                                 let _ = tx.send(r.map(|mut g| {
                                     g.set_wire_look(wire_look);
@@ -2269,6 +2445,24 @@ impl PropsRuntime {
                                     g.set_grade_model(grade);
                                     (g, world, source, facts)
                                 }));
+                                if let Some((send, layout)) = picture_bake {
+                                    use eo_render::tree_impostors::plant_pictures as pp;
+                                    let cooked = pp::Cooked::from(&lib);
+                                    let take = pp::select(&cooked, |id| pp::tree_form(&layout, id).is_some());
+                                    let _ = send.send(pp::load_or_bake(pp::plants(&cooked, &take), lib.alpha_test, cache.as_deref()));
+                                }
+                                // the city's props are on their way; wait for a cut with trees.
+                                if let Some((init, asked, send)) = plant_build
+                                    && asked.recv().is_ok()
+                                {
+                                    match eo_render::pipeline_threads::defer(|| eo_render::planet::PlantLibrary::new(&init, &lib)) {
+                                        Ok(plants) => {
+                                            plants.set_features(features);
+                                            let _ = send.send(plants);
+                                        }
+                                        Err(e) => eprintln!("planet trees: no regional instances ({e:#})"),
+                                    }
+                                }
                             })
                             .expect("spawn props gpu builder");
                         self.gpu_rx = Some(rx);
@@ -2301,6 +2495,7 @@ impl PropsRuntime {
                             }
                         }
                         self.veg = facts.veg.clone();
+                        self.plants = Some(facts.plants.clone());
                         self.vehicle_rings = world
                             .js
                             .value("vehicleRings")
@@ -2393,6 +2588,7 @@ impl PropsRuntime {
                 }
             }
         }
+        self.pump_placed(ctx, renderer);
         eo_render::hitch::try_set(&self.camera, eye); // never wait for a worker's lock
         eo_render::hitch::try_set(&self.view, renderer.view_cone()); // request order only
         // Wanted tiles.
@@ -2481,6 +2677,7 @@ impl PropsRuntime {
                         }
                         renderer.write(&ctx.queue, Target::PropLights, light_at as u64 * 64, bytemuck::cast_slice(&self.empty_lights[..light_n as usize]));
                         self.light_alloc.free(light_at, light_n);
+                        self.bore_lights.remove(&light_at);
                     }
                     if renderer.look.sky.source_lighting() {
                         renderer.look.sky.set_district_lights(&ctx.queue, k, None);
@@ -2509,49 +2706,61 @@ impl PropsRuntime {
         let epoch = veg_epoch();
         let evict_fine = epoch != self.veg_epoch;
         self.veg_epoch = epoch;
-        self.pump_ring(RING_FINE, ctx, renderer, uploads, eye, evict_fine);
-        self.pump_ring(RING_MID, ctx, renderer, uploads, eye, false);
+        // planted areas given or taken: only the fine cells they touch are planted again
+        let areas = eo_props::ground_plants::areas::revision();
+        let since = std::mem::replace(&mut self.areas_seen, areas);
+        self.pump_ring(RING_FINE, ctx, renderer, uploads, eye, evict_fine, (since != areas).then_some(since));
+        self.pump_ring(RING_MID, ctx, renderer, uploads, eye, false, None);
         let posed_fig = renderer.rt_scene().and_then(|scene| scene.posed_fig_model());
         if let Some(rx) = &self.tiles_rx {
-            while let Ok((mut pack, epoch)) = rx.try_recv() {
-                eo_render::hitch::count(eo_render::hitch::Event::Arrival, 1);
-                // (`--tree-impostors`) the far trees the tile settles (the estimates leave them as they are)
-                if !pack.far.is_empty() {
-                    if let Some(t) = self.ti.as_mut().filter(|t| !t.estimated) {
-                        t.exact.extend(pack.far.iter().map(|p| p.0));
+            let mut again = self.held.again([self.alloc.used, self.wire_alloc.used, self.light_alloc.used]).into_iter();
+            while let Some(((mut pack, (epoch, drawn_from)), new)) = again.next().map(|p| (p, false)).or_else(|| rx.try_recv().ok().map(|p| (p, true))) {
+                if new {
+                    eo_render::hitch::count(eo_render::hitch::Event::Arrival, 1);
+                    // (`--tree-impostors`) the far trees the tile settles (the estimates leave them as they are)
+                    if !pack.far.is_empty() {
+                        if let Some(t) = self.ti.as_mut().filter(|t| !t.estimated) {
+                            t.exact.extend(pack.far.iter().map(|p| p.0));
+                        }
+                        match renderer.hlod_trees.get() {
+                            Some(ft) => ft.patch(&ctx.queue, &pack.far),
+                            None => self.ti_waiting.append(&mut pack.far),
+                        }
                     }
-                    match renderer.hlod_trees.get() {
-                        Some(ft) => ft.patch(&ctx.queue, &pack.far),
-                        None => self.ti_waiting.append(&mut pack.far),
-                    }
+                    self.stats.tiles_planned += 1;
+                    self.stats.plan_ms_total += pack.ms;
+                    self.stats.plan_ms_max = self.stats.plan_ms_max.max(pack.ms);
                 }
-                self.stats.tiles_planned += 1;
-                self.stats.plan_ms_total += pack.ms;
-                self.stats.plan_ms_max = self.stats.plan_ms_max.max(pack.ms);
                 let slots = if pack.ring > 0 { &mut self.rings[pack.ring as usize - 1].slots } else { &mut self.slots };
                 if !matches!(slots.get(&pack.key), Some(Slot::Requested)) {
                     continue;
                 }
-                // a fine cell cooked on another date: its re-request is queued.
-                if pack.ring == RING_FINE && epoch != self.veg_epoch {
+                // a fine cell cooked on another date, or before an area on it changed: its
+                // re-request is queued.
+                if pack.ring == RING_FINE && (epoch != self.veg_epoch || (drawn_from != areas && areas_changed(drawn_from, pack.key))) {
                     continue;
                 }
-                self.stats.overhead_ms_total += pack.overhead_ms;
-                self.stats.overhead_ms_max = self.stats.overhead_ms_max.max(pack.overhead_ms);
+                if new {
+                    self.stats.overhead_ms_total += pack.overhead_ms;
+                    self.stats.overhead_ms_max = self.stats.overhead_ms_max.max(pack.overhead_ms);
+                }
+                let used = [self.alloc.used, self.wire_alloc.used, self.light_alloc.used];
                 let n = pack.instances.len() as u32;
                 let at = if n == 0 { Some(0) } else { self.alloc.alloc(n) };
                 let Some(at) = at else {
-                    self.errors.push("props: instance arena full".into());
-                    if pack.ring > 0 { &mut self.rings[pack.ring as usize - 1].slots } else { &mut self.slots }.remove(&pack.key);
+                    self.errors.extend(self.held.hold(pack, (epoch, drawn_from), used, "instance"));
                     continue;
                 };
                 // wire segments and lamp lights, ranges of their own arenas.
                 let wn = pack.wires.len() as u32;
                 let ln = pack.lights.len() as u32;
-                let (Some(wat), Some(lat)) = (self.wire_alloc.alloc(wn), self.light_alloc.alloc(ln)) else {
-                    self.errors.push("props2: wire or light arena full".into());
+                let (wat, lat) = (self.wire_alloc.alloc(wn), self.light_alloc.alloc(ln));
+                let (Some(wat), Some(lat)) = (wat, lat) else {
                     self.alloc.free(at, n);
-                    self.slots.remove(&pack.key);
+                    // (the one that did fit too)
+                    self.wire_alloc.free(wat.unwrap_or(0), if wat.is_some() { wn } else { 0 });
+                    self.light_alloc.free(lat.unwrap_or(0), if lat.is_some() { ln } else { 0 });
+                    self.errors.extend(self.held.hold(pack, (epoch, drawn_from), used, "wire or light"));
                     continue;
                 };
                 let mut lamps = vec![];
@@ -2585,6 +2794,10 @@ impl PropsRuntime {
                 queue_prop_instances(&pack.instances, at, rt_fig.as_deref(), &mut writes, &mut finish);
                 if wn > 0 {
                     writes.push(Write { target: Target::PropWires, offset: wat as u64 * 32, data: Data::Bytes(bytemuck::cast_slice(&pack.wires).to_vec()) });
+                }
+                // (marked as the writes are queued, so never later than the GPU has them)
+                if pack.lights.iter().any(|l| l.pad[0] == eo_render::structures::TUNNEL_LAMP_FLAG && l.intensity > 0.0) {
+                    self.bore_lights.insert(lat);
                 }
                 if pack.ring == 0 && renderer.look.sky.source_lighting() {
                     // Even a tile with no fixtures replaces the road fallback.
@@ -2640,6 +2853,9 @@ impl PropsRuntime {
         if self.yards.block.1 > 0 {
             end = end.max(self.yards.block.0 + self.yards.block.1);
         }
+        if self.placed.block.1 > 0 {
+            end = end.max(self.placed.block.0 + self.placed.block.1);
+        }
         // Snapshot the queue once, only while at least one tile is waiting.
         let mut wind_scanned = false;
         let mut fig_tiles = 0;
@@ -2682,9 +2898,14 @@ impl PropsRuntime {
         }
         gpu.set_high_water(end);
         gpu.set_wire_high_water(wend);
+        // (placed plants count in both classes: a yard model reaches farther than a street one)
+        let with_placed = |region: Option<eo_render::props::PropRegion>| match (region, self.placed.bounds) {
+            (Some(a), Some(b)) => Some(a.union(b)),
+            (a, b) => a.or(b),
+        };
         gpu.set_resident_bounds(eo_render::props::ResidentPropBounds {
-            street: street_bounds,
-            yards: self.yards_bounds,
+            street: with_placed(street_bounds),
+            yards: with_placed(self.yards_bounds),
             boats: self.boat_bounds.map(|bounds| self.boat_motion.as_ref().map_or(bounds, |boats| boats.bounds(bounds))),
             wires: wires_bounds,
         });
@@ -2696,6 +2917,7 @@ impl PropsRuntime {
             self.tiles_dirty = false;
         }
         canopy_feed::pump(ctx, &renderer.look, eye); // (`--canopy-light`) the crowns' map round the eye
+        renderer.look.sky.set_tunnel_prop_lamps(!self.bore_lights.is_empty());
         if self.light_count_written != Some(lend) {
             gpu.set_light_count(&ctx.queue, lend);
             self.light_count_written = Some(lend);
@@ -2794,6 +3016,16 @@ impl PropsRuntime {
                 if let Some((_, instance)) = owner {
                     self.rt_scratch.push(instance);
                 }
+                for (i, p) in self.placed.rt.iter().enumerate() {
+                    if (Vec3::from(p.pos) - eye).length_squared() <= r2 {
+                        // (the wind slots stay in step with the instances)
+                        if pose_wind {
+                            self.rt_wind_slots.resize(self.rt_scratch.len(), u32::MAX);
+                            self.rt_wind_slots.push(self.placed.rt_slots.get(i).copied().unwrap_or(u32::MAX));
+                        }
+                        self.rt_scratch.push(*p);
+                    }
+                }
                 if pose_wind {
                     // Boats, fences and the dedicated fig never borrow a wind slot.
                     self.rt_wind_slots.resize(self.rt_scratch.len(), u32::MAX);
@@ -2840,7 +3072,7 @@ impl PropsRuntime {
     /// `FINE_DROP_M`), the mid ring (128 m tiles of hill rock from the props
     /// tiles' reach out to `MID_LOAD_M`, dropped past `MID_DROP_M` or once well
     /// inside the props tiles, which plant the same rocks).
-    fn pump_ring(&mut self, ring: u8, ctx: &GpuContext, renderer: &Renderer, uploads: &mut UploadQueue, eye: Vec3, evict_all: bool) {
+    fn pump_ring(&mut self, ring: u8, ctx: &GpuContext, renderer: &Renderer, uploads: &mut UploadQueue, eye: Vec3, evict_all: bool, touched_since: Option<u32>) {
         let Some(veg) = self.veg.clone() else { return };
         let fine = ring == RING_FINE;
         if (fine && !veg.switches.ground_cover && !eo_props::ground_plants::any()) || (!fine && !hill_rock::props_rock_enabled(&veg)) {
@@ -2895,13 +3127,15 @@ impl PropsRuntime {
         }
         let tag_bit = if fine { TAG_FINE } else { TAG_MID };
         const RING_EVICTIONS_PER_FRAME: usize = 16;
-        let gone_all: Vec<Key> = r.slots.keys().filter(|k| evict_all || !r.wanted_scratch.contains(k)).copied().collect();
+        let touched = |k: &Key| touched_since.is_some_and(|since| areas_changed(since, *k));
+        let gone_all: Vec<Key> = r.slots.keys().filter(|k| evict_all || !r.wanted_scratch.contains(k) || touched(k)).copied().collect();
         if !gone_all.is_empty() {
             let mut resident_budget = if evict_all { usize::MAX } else { RING_EVICTIONS_PER_FRAME };
             let mut gone = Vec::with_capacity(gone_all.len().min(RING_EVICTIONS_PER_FRAME + 8));
             for k in gone_all {
+                // (a cell an area touches goes at once: it would stay as it was)
                 let is_res = matches!(r.slots.get(&k), Some(Slot::Resident { .. }));
-                if is_res {
+                if is_res && !touched(&k) {
                     if resident_budget == 0 {
                         self.evicting = true;
                         continue;
@@ -3155,6 +3389,7 @@ pub(crate) fn configure_parking_placement(p2: Props2Args) {
     eo_props::furniture::set_young_trees(p2.young_trees);
     // (`--tree-walk-room`) a list tree's through route over the drawn footway behind the band.
     eo_props::furniture::set_tree_walk_room(p2.tree_walk_room);
+    eo_props::furniture::set_steady_far_trees(p2.steady_far_trees);
 }
 
 /// Front axle z (`> 0`), rear axle z (`< 0`), and half track width (`> 0`) in world
@@ -3345,7 +3580,15 @@ fn fine_distance(k: Key, eye: Vec3) -> f32 {
 /// cooked again when it changes (`PropsRuntime::pump`).
 fn veg_epoch() -> u32 {
     // (the ground plants' bloom follows the day; nothing with their switches off.)
-    veg_epoch_on(eo_look::sun::day_of_year(), eo_landmarks::vegetation::gg3()) ^ ground_plants::epoch()
+    // (the last term is 0 while no setting the cells are planted by is set)
+    veg_epoch_on(eo_look::sun::day_of_year(), eo_landmarks::vegetation::gg3()) ^ ground_plants::epoch() ^ eo_render::veg_family::catalog::plant_settings::planting_epoch()
+}
+
+/// Whether a planted area on fine cell `key` changed after the areas' revision `since`.
+fn areas_changed(since: u32, key: Key) -> bool {
+    let c = vegetation::FINE_CELL_M;
+    let (x, z) = (f64::from(key.0) * c, f64::from(key.1) * c);
+    eo_props::ground_plants::areas::changed_since(since, [x, z, x + c, z + c])
 }
 
 fn veg_epoch_on(day: f64, g3: eo_landmarks::vegetation::Gg3) -> u32 {
@@ -3415,6 +3658,8 @@ fn cook_fine(world: &PropsWorld, veg: Option<&vegetation::VegGround>, key: Key) 
         ground_plants::cell_instances(world, veg.and_then(|v| v.palace_width), x0, z0, x0 + c, z0 + c, day, &mut instances, &mut extra_counts);
         crate::filbert_foliage::cook_fine_cell(world, x0, z0, x0 + c, z0 + c, day, &mut instances, &mut extra_counts);
     }
+    // (`grass/stand.height_scale`; nothing with none set)
+    eo_render::veg_family::catalog::plant_settings::plant_cell(&mut instances);
     TilePack { key, ring: RING_FINE, instances, lives: vec![], parked: vec![], counts: HashMap::new(), ms: t0.elapsed().as_secs_f64() * 1e3, wires: vec![], lights: vec![], overhead_ms: 0.0, extra_counts, far: vec![], fall: vec![] }
 }
 
@@ -4291,6 +4536,7 @@ impl PropsRuntime {
             "overhead_plan_ms_mean": if s.tiles_planned > 0 { s.overhead_ms_total / s.tiles_planned as f64 } else { 0.0 },
             "overhead_plan_ms_max": s.overhead_ms_max,
             "wire_slots_peak": s.peak_wire_slots,
+            "packs_waiting_for_room": self.held.packs.len(),
             "lamp_light_slots_peak": s.peak_light_slots,
         })
     }
@@ -4792,6 +5038,34 @@ mod tests {
         let mut fine = WindUpload { pending: Some(TAG_PROPS | TAG_FINE | tag_of(key)), slots: vec![93] };
         assert!(!fine.settle(&tags));
         assert_eq!(fine.slot(0), u32::MAX);
+    }
+
+    /// A full arena keeps a planned tile and tries it again only once its use has changed.
+    #[test]
+    fn props_wait_for_room_in_a_full_arena() {
+        let pack = |ring, key, n| TilePack {
+            key, ring, instances: vec![EMPTY; n], lives: vec![], parked: vec![], counts: HashMap::new(), ms: 0.0, wires: vec![], lights: vec![],
+            overhead_ms: 0.0, extra_counts: HashMap::new(), far: vec![], fall: vec![],
+        };
+        let mut arena = eo_render::kit::RangeAlloc::new(100);
+        let taken = arena.alloc(80).unwrap();
+        let mut held = Held::default();
+        // no room: the first is said, the second is not; a cell's newer plan takes its older one's place
+        assert_eq!(arena.alloc(40), None);
+        assert!(held.hold(pack(0, (1, 1), 40), (7, 0), [arena.used, 0, 0], "instance").unwrap().contains("instance arena full"));
+        assert!(held.hold(pack(RING_FINE, (1, 1), 30), (7, 0), [arena.used, 0, 0], "instance").is_none());
+        assert!(held.hold(pack(RING_FINE, (1, 1), 35), (8, 0), [arena.used, 0, 0], "instance").is_none());
+        // nothing given back: not tried, however many frames pass
+        for _ in 0..3 {
+            assert!(held.again([arena.used, 0, 0]).is_empty());
+        }
+        assert_eq!(held.packs.len(), 2);
+        // room given back: both once, whole, in the order they came
+        arena.free(taken, 80);
+        let again = held.again([arena.used, 0, 0]);
+        assert_eq!(again.iter().map(|(p, stamp)| (p.ring, p.instances.len(), *stamp)).collect::<Vec<_>>(), [(0, 40, (7, 0)), (RING_FINE, 35, (8, 0))]);
+        assert!(again.iter().all(|(p, _)| arena.alloc(p.instances.len() as u32).is_some()));
+        assert!(held.again([arena.used, 0, 0]).is_empty());
     }
 
     #[test]

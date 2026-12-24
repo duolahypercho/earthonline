@@ -8,8 +8,9 @@
 //! it to the house's outline and front door.
 
 use serde::Deserialize;
-use std::sync::OnceLock;
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{OnceLock, RwLock};
 
 /// (`--doelger-blueprint` / `--no-doelger-blueprint`, default `true`) 1940s Outer Sunset
 /// Henry Doelger master floor-plan & architectural blueprint (gated with `open_bay_windows()`
@@ -45,6 +46,633 @@ pub struct HousePlan {
     pub levels: Vec<Level>,
     #[serde(default)]
     pub finishes: Vec<Finish>,
+    /// Never picked unless asked for by id (`set_asked_plan`).
+    #[serde(default)]
+    pub opt_in: bool,
+    /// Never stretched: it fits at its drafted size or is refused.
+    #[serde(default)]
+    pub fixed: bool,
+    /// Plans that are offered together when any one of them is asked for.
+    #[serde(default)]
+    pub family: Option<String>,
+    #[serde(default)]
+    pub needs: Option<Needs>,
+    #[serde(default)]
+    pub placements: Vec<Placement>,
+    #[serde(default)]
+    pub lamps: Vec<PlanLamp>,
+    #[serde(default)]
+    pub parts: Vec<PartSpec>,
+    #[serde(default)]
+    pub anchors: Vec<Anchor>,
+    /// Ground outside the house that a `fixed` plan places items on.
+    #[serde(default)]
+    pub areas: Vec<Area>,
+}
+
+/// The face of the house an outdoor area is measured from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Face {
+    Front,
+    Back,
+}
+
+/// Open ground with no walls, ceiling or volume. `rect` is x0, near, x1, far: plan x, and how
+/// far out from the face. A placement in it keeps plan coordinates (behind is y over `depth_m`,
+/// in front is y below 0) and stands `at[2]` above the real ground there.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Area {
+    pub id: String,
+    pub from: Face,
+    pub rect: [f64; 4],
+}
+
+impl Area {
+    /// How far out from the face plan `y` is, on a plan `depth` deep.
+    pub fn out(&self, depth: f64, y: f64) -> f64 {
+        match self.from {
+            Face::Front => -y,
+            Face::Back => y - depth,
+        }
+    }
+}
+
+/// A building's street doors: its front door, or the door of the shop on its ground floor
+/// (a building with flats over a shop has both).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EntryDoor {
+    #[default]
+    Front,
+    Shop,
+}
+
+/// What a `fixed` plan asks of a house. Plan metres; an absent value takes its default.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Needs {
+    /// Narrowest and shallowest outline taken (default: the plan's own size).
+    pub clear_width_m: Option<f64>,
+    pub clear_depth_m: Option<f64>,
+    /// The entry sill above the house's street floor, lowest and highest (default: any).
+    pub sill_m: Option<[f64; 2]>,
+    /// How far the house's door may sit along +x of the plan's (default +-0.05).
+    pub door_offset_m: Option<[f64; 2]>,
+    /// How much deeper than the plan's the house's door may sit (default +-0.3).
+    pub door_depth_m: Option<[f64; 2]>,
+    /// Whether the plan may be mirrored (default yes).
+    pub mirror: Option<bool>,
+    /// The building may have more storeys over the plan's own (default no).
+    pub storeys_above: bool,
+    /// The kinds of building it goes into (`classify`'s archetypes), and the single buildings
+    /// by source record id. Empty: any.
+    pub archetypes: Vec<String>,
+    pub records: Vec<String>,
+    /// Which street door it is entered by.
+    pub entry: EntryDoor,
+    pub openings: Vec<NeedOpening>,
+    pub exits: Vec<NeedExit>,
+}
+
+fn default_position_tolerance() -> f64 {
+    0.25
+}
+
+fn default_size_tolerance() -> f64 {
+    0.2
+}
+
+/// A plain door's opening: 1.0 m with its frame, 2.03 m (6 ft 8 in) high.
+fn default_exit_width() -> f64 {
+    1.0
+}
+
+fn default_exit_head() -> f64 {
+    2.03
+}
+
+/// A window the house must have.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NeedOpening {
+    pub id: String,
+    #[serde(default)]
+    pub level: usize,
+    pub at: [f64; 2],
+    pub width_m: f64,
+    /// Sill and head above the level's floor.
+    pub sill_m: f64,
+    pub head_m: f64,
+    #[serde(default = "default_position_tolerance")]
+    pub position_tolerance_m: f64,
+    #[serde(default = "default_size_tolerance")]
+    pub size_tolerance_m: f64,
+}
+
+/// A place a second door may be cut: it must lie on the house's outline.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NeedExit {
+    pub id: String,
+    #[serde(default)]
+    pub level: usize,
+    pub at: [f64; 2],
+    #[serde(default = "default_position_tolerance")]
+    pub position_tolerance_m: f64,
+    /// The opening's width with its frame, and its head over the threshold.
+    #[serde(default = "default_exit_width")]
+    pub width_m: f64,
+    #[serde(default = "default_exit_head")]
+    pub head_m: f64,
+    /// The plan part that is its leaf (hinge or slide); without one the wall stays whole.
+    #[serde(default)]
+    pub part: Option<String>,
+    /// A stair down from it turns at the door and runs along the wall. A preference: whichever
+    /// kind is asked for, the other is built where only that one fits.
+    #[serde(default)]
+    pub along_wall: bool,
+}
+
+/// An item from the shared library. `at` is plan x, plan y and height above its level's floor.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Placement {
+    pub id: String,
+    pub asset: String,
+    #[serde(default)]
+    pub level: usize,
+    pub at: [f64; 3],
+    #[serde(default)]
+    pub yaw_deg: f64,
+    #[serde(default)]
+    pub pitch_deg: f64,
+    #[serde(default)]
+    pub roll_deg: f64,
+    pub room: String,
+    #[serde(default)]
+    pub state: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanLamp {
+    pub id: String,
+    #[serde(default)]
+    pub level: usize,
+    pub at: [f64; 3],
+    /// Linear RGB.
+    pub color: [f64; 3],
+    pub candela: f64,
+    #[serde(default)]
+    pub radius_m: f64,
+    /// Which way it shines, in (plan x, plan y, up) (default down).
+    #[serde(default = "down_axis")]
+    pub aim: [f64; 3],
+    /// The placement or part the light comes out of.
+    #[serde(default)]
+    pub belongs_to: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Anchor {
+    pub id: String,
+    pub kind: String,
+    #[serde(default)]
+    pub level: usize,
+    pub at: [f64; 3],
+    #[serde(default)]
+    pub yaw_deg: f64,
+}
+
+fn up_axis() -> [f64; 3] {
+    [0.0, 0.0, 1.0]
+}
+
+fn down_axis() -> [f64; 3] {
+    [0.0, 0.0, -1.0]
+}
+
+fn full_turn() -> f64 {
+    360.0
+}
+
+/// How a part moves, in (plan x, plan y, up), or in its placement's own frame of the
+/// same kind when it names one: right-handed, so positive angles
+/// turn counter-clockwise seen from above. A mirrored fit is applied by mapping
+/// the moved points, not by changing these.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
+pub enum Motion {
+    Hinge {
+        pivot: [f64; 3],
+        #[serde(default = "up_axis")]
+        axis: [f64; 3],
+        open_deg: f64,
+    },
+    Turn {
+        pivot: [f64; 3],
+        #[serde(default = "up_axis")]
+        axis: [f64; 3],
+        #[serde(default = "full_turn")]
+        open_deg: f64,
+    },
+    Slide { offset: [f64; 3] },
+    Press { offset: [f64; 3] },
+    /// Sectional panels standing from `bottom`, running up and then `inward`.
+    Track {
+        bottom: [f64; 3],
+        inward: [f64; 2],
+        track_up_m: f64,
+        radius_m: f64,
+        travel_m: f64,
+        panels: u32,
+        panel_m: f64,
+    },
+    /// Slats hanging `height_m` down, gathered at the top into `stack_m` each.
+    Raise { folds: u32, height_m: f64, stack_m: f64 },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OpenedBy {
+    #[default]
+    Hand,
+    Approach,
+    Both,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PartSpec {
+    pub id: String,
+    pub motion: Motion,
+    #[serde(default)]
+    pub level: usize,
+    /// The placement whose asset holds `nodes`.
+    #[serde(default)]
+    pub placement: Option<String>,
+    #[serde(default)]
+    pub nodes: Vec<String>,
+    /// Where the hand goes, closed.
+    pub handle: [f64; 3],
+    pub prompt: String,
+    pub seconds: f64,
+    #[serde(default)]
+    pub collider: bool,
+    /// Lamp ids, part ids, or "effect:<name>".
+    #[serde(default)]
+    pub drives: Vec<String>,
+    #[serde(default)]
+    pub opened_by: OpenedBy,
+    #[serde(default)]
+    pub locked: bool,
+}
+
+/// A rigid move from the closed position.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Moved {
+    pub rot: [[f64; 3]; 3],
+    pub shift: [f64; 3],
+}
+
+impl Moved {
+    pub const REST: Moved = Moved { rot: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], shift: [0.0; 3] };
+
+    pub fn apply(&self, p: [f64; 3]) -> [f64; 3] {
+        std::array::from_fn(|i| self.rot[i][0] * p[0] + self.rot[i][1] * p[1] + self.rot[i][2] * p[2] + self.shift[i])
+    }
+
+    /// The point this move carried to `p`.
+    pub fn undo(&self, p: [f64; 3]) -> [f64; 3] {
+        let q: [f64; 3] = std::array::from_fn(|i| p[i] - self.shift[i]);
+        std::array::from_fn(|i| self.rot[0][i] * q[0] + self.rot[1][i] * q[1] + self.rot[2][i] * q[2])
+    }
+
+    fn by(shift: [f64; 3]) -> Moved {
+        Moved { shift, ..Moved::REST }
+    }
+
+    /// Turned about the line through `pivot` along `axis`, the pivot then carried to `to`.
+    fn about(pivot: [f64; 3], axis: [f64; 3], angle: f64, to: [f64; 3]) -> Moved {
+        let len = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
+        if len < 1e-9 {
+            return Moved::by(std::array::from_fn(|i| to[i] - pivot[i]));
+        }
+        let [x, y, z] = axis.map(|v| v / len);
+        let (s, c) = angle.sin_cos();
+        let t = 1.0 - c;
+        let rot = [
+            [t * x * x + c, t * x * y - s * z, t * x * z + s * y],
+            [t * x * y + s * z, t * y * y + c, t * y * z - s * x],
+            [t * x * z - s * y, t * y * z + s * x, t * z * z + c],
+        ];
+        let turned = Moved { rot, shift: [0.0; 3] }.apply(pivot);
+        Moved { rot, shift: std::array::from_fn(|i| to[i] - turned[i]) }
+    }
+}
+
+impl Placement {
+    /// The item's own frame to plan (x, y, up): roll about its y, pitch about its x,
+    /// yaw about up, then carried to `at`.
+    pub fn frame(&self) -> Moved {
+        let turn = |p: [f64; 3], axis: [f64; 3], deg: f64| Moved::about([0.0; 3], axis, deg.to_radians(), [0.0; 3]).apply(p);
+        let column = |i: usize| -> [f64; 3] {
+            let e = std::array::from_fn(|j| if i == j { 1.0 } else { 0.0 });
+            turn(turn(turn(e, [0.0, 1.0, 0.0], self.roll_deg), [1.0, 0.0, 0.0], self.pitch_deg), [0.0, 0.0, 1.0], self.yaw_deg)
+        };
+        let c: [[f64; 3]; 3] = std::array::from_fn(column);
+        Moved { rot: std::array::from_fn(|r| std::array::from_fn(|i| c[i][r])), shift: self.at }
+    }
+}
+
+/// (height, run inward) of the point `d` metres along a track that rises, bends on
+/// `radius` and runs level at `track_up` (eo-app `house_interact::garage_track_point`,
+/// measured from the door's bottom).
+pub fn l_track_point(track_up: f64, radius: f64, d: f64) -> (f64, f64) {
+    let y_curve = track_up - radius;
+    let d_vert = y_curve.max(0.2);
+    let d_arc = std::f64::consts::FRAC_PI_2 * radius;
+    if d <= d_vert {
+        (d, 0.0)
+    } else if d <= d_vert + d_arc {
+        let theta = (d - d_vert) / radius;
+        (y_curve + radius * theta.sin(), radius * (1.0 - theta.cos()))
+    } else {
+        (track_up, radius + (d - d_vert - d_arc))
+    }
+}
+
+/// The most panels or folds one part may have.
+const MAX_PANELS: u32 = 256;
+
+impl PartSpec {
+    /// The move at `amount` (0 closed, 1 open; ease it before calling): one, or one
+    /// per panel for a track (bottom first) and a raise (top first).
+    pub fn transforms(&self, amount: f64) -> Vec<Moved> {
+        let t = if amount.is_finite() { amount.clamp(0.0, 1.0) } else { 0.0 };
+        match self.motion {
+            Motion::Hinge { pivot, axis, open_deg } | Motion::Turn { pivot, axis, open_deg } => {
+                vec![Moved::about(pivot, axis, (open_deg * t).to_radians(), pivot)]
+            }
+            Motion::Slide { offset } | Motion::Press { offset } => vec![Moved::by(offset.map(|v| v * t))],
+            Motion::Track { bottom, inward, track_up_m, radius_m, travel_m, panels, panel_m } => {
+                let len = inward[0].hypot(inward[1]).max(1e-9);
+                let (ix, iy) = (inward[0] / len, inward[1] / len);
+                (0..panels.min(MAX_PANELS))
+                    .map(|i| {
+                        let low = f64::from(i) * panel_m + t * travel_m;
+                        let (y0, r0) = l_track_point(track_up_m, radius_m, low);
+                        let (y1, r1) = l_track_point(track_up_m, radius_m, low + panel_m);
+                        let (up, run) = (0.5 * (y0 + y1), 0.5 * (r0 + r1));
+                        let rest = [bottom[0], bottom[1], bottom[2] + (f64::from(i) + 0.5) * panel_m];
+                        let now = [bottom[0] + ix * run, bottom[1] + iy * run, bottom[2] + up];
+                        Moved::about(rest, [-iy, ix, 0.0], (r1 - r0).atan2(y1 - y0), now)
+                    })
+                    .collect()
+            }
+            Motion::Raise { folds, height_m, stack_m } => {
+                let n = folds.min(MAX_PANELS);
+                let pitch = height_m / f64::from(n.max(1));
+                let low = height_m - t * (height_m - f64::from(n) * stack_m);
+                (0..n)
+                    .map(|i| {
+                        // depths below the top
+                        let rest = (f64::from(i) + 0.5) * pitch;
+                        let gathered = low - (f64::from(n - i) - 0.5) * stack_m;
+                        Moved::by([0.0, 0.0, rest - rest.min(gathered)])
+                    })
+                    .collect()
+            }
+        }
+    }
+
+    fn fault(&self) -> Option<&'static str> {
+        let finite = |v: &[f64]| v.iter().all(|x| x.is_finite());
+        let length = |v: [f64; 3]| v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+        if !finite(&self.handle) || !(self.seconds.is_finite() && self.seconds > 0.0) {
+            return Some("needs a finite handle and positive seconds");
+        }
+        let ok = match self.motion {
+            Motion::Hinge { pivot, axis, open_deg } | Motion::Turn { pivot, axis, open_deg } => {
+                finite(&pivot) && finite(&axis) && open_deg.is_finite() && length(axis) > 1e-12
+            }
+            Motion::Slide { offset } | Motion::Press { offset } => finite(&offset),
+            Motion::Track { bottom, inward, track_up_m, radius_m, travel_m, panels, panel_m } => {
+                finite(&bottom)
+                    && finite(&inward)
+                    && finite(&[track_up_m, radius_m, travel_m, panel_m])
+                    && inward[0].hypot(inward[1]) > 1e-6
+                    && radius_m > 0.0
+                    && panel_m > 0.0
+                    && travel_m >= 0.0
+                    && (1..=MAX_PANELS).contains(&panels)
+            }
+            Motion::Raise { folds, height_m, stack_m } => {
+                finite(&[height_m, stack_m])
+                    && (1..=MAX_PANELS).contains(&folds)
+                    && height_m > 0.0
+                    && stack_m >= 0.0
+                    && stack_m * f64::from(folds) <= height_m
+            }
+        };
+        (!ok).then_some("motion values are out of range")
+    }
+}
+
+impl HousePlan {
+    /// Checks the optional fields (a plan without them passes); the error names the id and rule.
+    pub fn check(&self) -> Result<(), String> {
+        let plan = &self.id;
+        let fail = |id: &str, rule: &str| Err(format!("{plan}: '{id}': {rule}"));
+        let finite = |v: &[f64]| v.iter().all(|x| x.is_finite());
+        let levels = self.levels.len();
+        if let Some(n) = &self.needs {
+            for v in [n.clear_width_m, n.clear_depth_m].into_iter().flatten() {
+                if !(v.is_finite() && v > 0.0) {
+                    return fail("needs", "a clear size must be positive");
+                }
+            }
+            for r in [n.sill_m, n.door_offset_m, n.door_depth_m].into_iter().flatten() {
+                if !(finite(&r) && r[0] <= r[1]) {
+                    return fail("needs", "a range is lowest then highest");
+                }
+            }
+            let mut ids = BTreeSet::new();
+            for o in &n.openings {
+                if !ids.insert(o.id.as_str()) {
+                    return fail(&o.id, "ids must be unique");
+                }
+                if o.level >= levels {
+                    return fail(&o.id, "level does not exist");
+                }
+                let v = [o.at[0], o.at[1], o.width_m, o.sill_m, o.head_m, o.position_tolerance_m, o.size_tolerance_m];
+                if !(finite(&v) && o.width_m > 0.0 && o.head_m > o.sill_m && o.position_tolerance_m >= 0.0 && o.size_tolerance_m >= 0.0) {
+                    return fail(&o.id, "opening values are out of range");
+                }
+            }
+            for x in &n.exits {
+                if !ids.insert(x.id.as_str()) {
+                    return fail(&x.id, "ids must be unique");
+                }
+                if x.level >= levels {
+                    return fail(&x.id, "level does not exist");
+                }
+                if !(finite(&x.at) && x.position_tolerance_m.is_finite() && x.position_tolerance_m >= 0.0) {
+                    return fail(&x.id, "exit values are out of range");
+                }
+                if !((0.6..=6.0).contains(&x.width_m) && (1.5..=6.0).contains(&x.head_m)) {
+                    return fail(&x.id, "an exit is 0.6-6 m wide and 1.5-6 m high");
+                }
+                if x.part.as_ref().is_some_and(|id| !self.parts.iter().any(|p| p.id == *id)) {
+                    return fail(&x.id, "its leaf part does not exist");
+                }
+            }
+        }
+        let mut area_ids = BTreeSet::new();
+        for a in &self.areas {
+            if !self.fixed {
+                return fail(&a.id, "outdoor areas need a fixed plan");
+            }
+            if a.id.is_empty() || !area_ids.insert(a.id.as_str()) || self.levels.iter().any(|l| l.rooms.iter().any(|r| r.id == a.id)) {
+                return fail(&a.id, "ids must be non-empty and unique");
+            }
+            let r = a.rect;
+            if !(finite(&r) && r[2] > r[0] && r[3] > r[1] && r[1] >= 0.0) {
+                return fail(&a.id, "a rect is x0, near, x1, far with near from 0");
+            }
+        }
+        if self.placements.is_empty() && self.lamps.is_empty() && self.parts.is_empty() && self.anchors.is_empty() {
+            return Ok(());
+        }
+        let mut ids: BTreeSet<&str> = self.levels.iter().flat_map(|l| l.rooms.iter().map(|r| r.id.as_str())).collect();
+        let new_ids = self
+            .placements
+            .iter()
+            .map(|p| (&p.id, p.level))
+            .chain(self.lamps.iter().map(|l| (&l.id, l.level)))
+            .chain(self.parts.iter().map(|p| (&p.id, p.level)))
+            .chain(self.anchors.iter().map(|a| (&a.id, a.level)));
+        for (id, level) in new_ids {
+            if id.is_empty() || !ids.insert(id.as_str()) {
+                return fail(id, "ids must be non-empty and unique");
+            }
+            if level >= levels {
+                return fail(id, "level does not exist");
+            }
+        }
+        for p in &self.placements {
+            if !(finite(&p.at) && finite(&[p.yaw_deg, p.pitch_deg, p.roll_deg])) || p.asset.is_empty() {
+                return fail(&p.id, "needs an asset and finite numbers");
+            }
+            if let Some(area) = self.areas.iter().find(|a| a.id == p.room) {
+                let (r, out) = (area.rect, area.out(self.depth_m, p.at[1]));
+                if p.level != 0 || p.at[0] < r[0] - 0.01 || p.at[0] > r[2] + 0.01 || out < r[1] - 0.01 || out > r[3] + 0.01 {
+                    return fail(&p.id, "lies outside its area (level 0)");
+                }
+                // nothing yet moves or lights a thing that stands on the ground
+                if self.parts.iter().any(|q| q.placement.as_deref() == Some(&p.id)) || self.lamps.iter().any(|l| l.belongs_to == p.id) {
+                    return fail(&p.id, "an outdoor item has no parts or lamps");
+                }
+                continue;
+            }
+            let Some(room) = self.levels[p.level].rooms.iter().find(|r| r.id == p.room) else {
+                return fail(&p.id, "the room is not on its level");
+            };
+            let inside = room.all_rects().any(|r| {
+                p.at[0] >= r[0] - 0.01 && p.at[0] <= r[2] + 0.01 && p.at[1] >= r[1] - 0.01 && p.at[1] <= r[3] + 0.01
+            });
+            if !inside {
+                return fail(&p.id, "lies outside its room");
+            }
+        }
+        for p in &self.parts {
+            if let Some(rule) = p.fault() {
+                return fail(&p.id, rule);
+            }
+            if p.placement.as_ref().is_some_and(|o| !self.placements.iter().any(|q| q.id == *o)) {
+                return fail(&p.id, "its placement does not exist");
+            }
+            let known = |t: &String| {
+                t.starts_with("effect:") || self.lamps.iter().any(|l| l.id == *t) || self.parts.iter().any(|q| q.id == *t && q.id != p.id)
+            };
+            if !p.drives.iter().all(known) {
+                return fail(&p.id, "drives something that does not exist");
+            }
+        }
+        for l in &self.lamps {
+            if !(finite(&l.at) && finite(&l.color) && finite(&[l.candela, l.radius_m]))
+                || l.candela < 0.0
+                || l.radius_m < 0.0
+                || l.color.iter().any(|c| *c < 0.0)
+            {
+                return fail(&l.id, "light values are out of range");
+            }
+            if !self.placements.iter().any(|p| p.id == l.belongs_to) && !self.parts.iter().any(|p| p.id == l.belongs_to) {
+                return fail(&l.id, "a lamp names the placement or part it belongs to");
+            }
+        }
+        for a in &self.anchors {
+            if !(finite(&a.at) && a.yaw_deg.is_finite()) {
+                return fail(&a.id, "numbers must be finite");
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether it may stand under storeys that are not its own (`needs.storeys_above`).
+    pub fn leaves_storeys_above(&self) -> bool {
+        self.fixed && self.needs.as_ref().is_some_and(|n| n.storeys_above)
+    }
+
+    /// The street door it is entered by (`needs.entry`).
+    pub fn entry_door(&self) -> EntryDoor {
+        self.needs.as_ref().map_or(EntryDoor::Front, |n| n.entry)
+    }
+
+    /// Whether it goes into a building of this kind and record (`needs.archetypes`, `needs.records`).
+    pub fn goes_into(&self, archetype: &str, record: &str) -> bool {
+        let named = |list: &[String], v: &str| list.is_empty() || list.iter().any(|x| x == v);
+        self.needs.as_ref().is_none_or(|n| named(&n.archetypes, archetype) && named(&n.records, record))
+    }
+}
+
+/// What asking for `ids` (one, or several with commas) offers a house of `storeys` storeys: those
+/// plans and every plan of their families, in file order. A `fixed` plan that says so may leave storeys above it.
+pub fn asked_plans<'a>(plans: &'a [HousePlan], ids: &str, storeys: usize) -> Vec<&'a HousePlan> {
+    plans.iter().filter(|p| offers(plans, ids, p) && p.levels.len() == p.storeys && (p.storeys == storeys || (p.storeys < storeys && p.leaves_storeys_above()))).collect()
+}
+
+/// The plan ids in what was asked for.
+pub fn asked_ids(asked: &str) -> impl Iterator<Item = &str> {
+    asked.split(',').map(str::trim).filter(|id| !id.is_empty())
+}
+
+/// Whether asking for `ids` offers `p`: it is one of those plans, or of one's family.
+fn offers(plans: &[HousePlan], ids: &str, p: &HousePlan) -> bool {
+    asked_ids(ids).any(|id| p.id == id || (p.family.is_some() && plans.iter().any(|q| q.id == id && q.family == p.family)))
+}
+
+/// The `fixed` plans a run that asked for `asked` can take: an `opt_in` one only when it, or
+/// a plan of its family, is asked for.
+pub fn fixed_in_play<'a>(plans: &'a [HousePlan], asked: Option<&str>) -> Vec<&'a HousePlan> {
+    plans.iter().filter(|p| p.fixed && (!p.opt_in || asked.is_some_and(|id| offers(plans, id, p)))).collect()
+}
+
+static ASKED_PLAN: RwLock<Option<String>> = RwLock::new(None);
+
+/// The one setter for the plan asked for by id (`--house-plans <id>`), tried first on
+/// houses of its storey count; None asks for nothing.
+pub fn set_asked_plan(id: Option<&str>) {
+    if let Ok(mut asked) = ASKED_PLAN.write() {
+        *asked = id.map(str::to_string);
+    }
+}
+
+pub fn asked_plan() -> Option<String> {
+    ASKED_PLAN.read().ok().and_then(|a| a.clone())
 }
 
 fn default_exterior_wall() -> f64 {
@@ -250,19 +878,40 @@ pub struct KindFinish {
     pub base_trim_height_m: Option<f64>,
 }
 
-/// The templates, read once (empty if the file is missing or unreadable: houses keep the open plan).
+/// Every place's plan file (`public/data/<place>/house-plans.json`), by path.
+pub fn files() -> Vec<std::path::PathBuf> {
+    let Some(places) = crate::repo_root().and_then(|root| std::fs::read_dir(root.join("public/data")).ok()) else { return vec![] };
+    let mut files: Vec<_> = places.flatten().map(|d| d.path().join("house-plans.json")).filter(|p| p.is_file()).collect();
+    files.sort();
+    files
+}
+
+/// The templates of every place, read once (none if a file is unreadable: houses keep the open
+/// plan). An id met twice keeps its first plan.
 pub fn all() -> &'static [HousePlan] {
     static PLANS: OnceLock<Vec<HousePlan>> = OnceLock::new();
     PLANS.get_or_init(|| {
-        let Some(root) = crate::repo_root() else { return vec![] };
-        let path = root.join("public/data/sf/house-plans.json");
-        match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| serde_json::from_slice::<Vec<HousePlan>>(&b).map_err(|e| e.to_string())) {
-            Ok(plans) => plans,
-            Err(e) => {
-                eprintln!("house plans: {} unreadable ({e}); walk-in houses keep the open plan", path.display());
-                vec![]
+        let mut out: Vec<HousePlan> = vec![];
+        for path in files() {
+            match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| serde_json::from_slice::<Vec<HousePlan>>(&b).map_err(|e| e.to_string())) {
+                Ok(plans) => {
+                    for p in plans {
+                        if let Err(e) = p.check() {
+                            eprintln!("house plans: {e}; left out");
+                        } else if out.iter().any(|q| q.id == p.id) {
+                            eprintln!("house plans: {} again in {}; left out", p.id, path.display());
+                        } else {
+                            out.push(p);
+                        }
+                    }
+                }
+                Err(e) => eprintln!("house plans: {} unreadable ({e}); walk-in houses keep the open plan", path.display()),
             }
         }
+        if out.is_empty() {
+            eprintln!("house plans: none; walk-in houses keep the open plan");
+        }
+        out
     })
 }
 
@@ -342,6 +991,7 @@ pub fn candidates_for<'a>(
         .iter()
         .filter(|p| p.archetype == archetype && p.storeys == storeys && p.levels.len() == storeys)
         .filter(|p| allow_doelger || !is_doelger_plan(&p.id))
+        .filter(|p| !p.opt_in)
         .map(|p| {
             let fits = within(p.fits.width_m, width) && within(p.fits.depth_m, depth);
             (p, fits, tier(p), off(p.fits.width_m, width) + off(p.fits.depth_m, depth), key(p))
@@ -366,6 +1016,97 @@ mod tests {
     use std::sync::Mutex;
 
     static FLAG_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn plans_without_the_optional_fields_load_and_are_picked_as_before() {
+        let _guard = FLAG_LOCK.lock().unwrap();
+        let read = |path| serde_json::from_slice::<Vec<HousePlan>>(&std::fs::read(path).expect("file")).expect("parse");
+        let raw: Vec<HousePlan> = files().into_iter().flat_map(read).collect();
+        assert_eq!(raw.len(), all().len());
+        for p in &raw {
+            p.check().expect("valid");
+            // only a plan that must be asked for may use the optional fields
+            if !p.opt_in {
+                assert!(!p.fixed && p.needs.is_none(), "{}", p.id);
+                assert!(p.placements.is_empty() && p.lamps.is_empty() && p.parts.is_empty() && p.anchors.is_empty(), "{}", p.id);
+            }
+        }
+        assert!(raw.iter().filter(|p| !p.opt_in).count() >= 15);
+        let mut asked_only = raw.clone();
+        for p in &mut asked_only {
+            p.opt_in = true;
+        }
+        let (a, s) = (raw[0].archetype.clone(), raw[0].storeys);
+        assert!(!candidates(&raw, &a, s, 8.0, 16.0, 1).is_empty());
+        assert!(candidates(&asked_only, &a, s, 8.0, 16.0, 1).is_empty());
+    }
+
+    fn extended() -> HousePlan {
+        serde_json::from_str(
+            r#"{"id":"t","archetype":"x","storeys":1,"front_width_m":6,"depth_m":9,"opt_in":true,"fixed":true,
+                "levels":[{"height_m":2.7,"rooms":[{"id":"room","kind":"living","rect":[0.2,0.2,5.8,8.8]}]}],
+                "needs":{"sill_m":[0,0.2]},
+                "placements":[{"id":"unit","asset":"items/unit","at":[1,1,0],"room":"room"}],
+                "parts":[{"id":"leaf","placement":"unit","handle":[1,1,1],"prompt":"open","seconds":1,"drives":["glow"],
+                          "motion":{"type":"hinge","pivot":[0,0,0],"open_deg":90}}],
+                "lamps":[{"id":"glow","at":[1,1,1],"color":[1,1,1],"candela":5,"belongs_to":"unit"}],
+                "anchors":[{"id":"spot","kind":"stand","at":[2,2,0]}]}"#,
+        )
+        .expect("plan")
+    }
+
+    #[test]
+    fn a_check_names_the_bad_id_and_rule() {
+        extended().check().expect("valid");
+        let bad = |change: fn(&mut HousePlan), id: &str| {
+            let mut p = extended();
+            change(&mut p);
+            let e = p.check().expect_err(id);
+            assert!(e.contains(&format!("'{id}'")), "{e}");
+        };
+        bad(|p| p.lamps[0].belongs_to.clear(), "glow");
+        bad(|p| p.placements[0].at[0] = 40.0, "unit");
+        bad(|p| p.parts[0].drives = vec!["ghost".into()], "leaf");
+        bad(|p| p.parts[0].seconds = 0.0, "leaf");
+        bad(|p| p.anchors[0].id = "unit".into(), "unit");
+        bad(|p| p.needs = Some(Needs { sill_m: Some([1.0, 0.0]), ..Default::default() }), "needs");
+    }
+
+    fn near(a: [f64; 3], b: [f64; 3]) {
+        assert!((0..3).all(|i| (a[i] - b[i]).abs() < 1e-9), "{a:?} != {b:?}");
+    }
+
+    #[test]
+    fn every_motion_at_closed_half_and_open() {
+        let mut p = extended().parts.remove(0);
+        let c = std::f64::consts::FRAC_1_SQRT_2;
+        for (t, want) in [(0.0, [1.0, 0.0, 0.0]), (0.5, [c, c, 0.0]), (1.0, [0.0, 1.0, 0.0])] {
+            near(p.transforms(t)[0].apply([1.0, 0.0, 0.0]), want);
+        }
+        p.motion = Motion::Turn { pivot: [0.0; 3], axis: up_axis(), open_deg: 360.0 };
+        near(p.transforms(0.5)[0].apply([1.0, 0.0, 0.0]), [-1.0, 0.0, 0.0]);
+        for motion in [Motion::Slide { offset: [0.0, -0.4, 0.0] }, Motion::Press { offset: [0.0, -0.4, 0.0] }] {
+            p.motion = motion;
+            for t in [0.0, 0.5, 1.0] {
+                near(p.transforms(t)[0].apply([0.0; 3]), [0.0, -0.4 * t, 0.0]);
+            }
+        }
+        // two 1 m panels, a track 2.3 m up with a 0.3 m bend
+        p.motion = Motion::Track { bottom: [0.0; 3], inward: [0.0, 1.0], track_up_m: 2.3, radius_m: 0.3, travel_m: 2.5, panels: 2, panel_m: 1.0 };
+        near(p.transforms(0.0)[1].apply([0.0, 0.0, 1.5]), [0.0, 0.0, 1.5]);
+        let open = p.transforms(1.0);
+        let top = 2.0 + std::f64::consts::FRAC_PI_2 * 0.3;
+        near(open[0].apply([0.0, 0.0, 0.5]), [0.0, 0.3 + (3.0 - top), 2.3]);
+        near(open[0].apply([0.0, 0.0, 1.0]), [0.0, 0.3 + (3.5 - top), 2.3]);
+        assert_eq!(p.transforms(0.5).len(), 2);
+        p.motion = Motion::Raise { folds: 4, height_m: 2.0, stack_m: 0.05 };
+        let lift = |t: f64, i: usize| p.transforms(t)[i].apply([0.0; 3])[2];
+        for i in 0..4 {
+            near([lift(0.0, i), 0.0, 0.0], [0.0; 3]);
+            near([lift(1.0, i), 0.0, 0.0], [(i as f64 + 0.5) * 0.45, 0.0, 0.0]);
+        }
+        assert!(lift(0.5, 0).abs() < 1e-9 && lift(0.5, 3) > 0.5);
+    }
 
     #[test]
     fn the_templates_load_and_every_stucco_row_size_has_one() {
@@ -434,5 +1175,57 @@ mod tests {
 
         set_doelger_blueprint(prev_bp);
         crate::archetypes::stucco_row::set_open_bay_windows(prev_bay);
+    }
+
+    #[test]
+    fn asking_for_one_plan_offers_its_family_in_file_order() {
+        let mut plans = vec![extended(), extended(), extended(), extended()];
+        for (p, (id, family)) in plans.iter_mut().zip([("a", Some("f")), ("other", None), ("b", Some("f")), ("alone", None)]) {
+            (p.id, p.family) = (id.into(), family.map(Into::into));
+        }
+        let ids = |asked: &str| asked_plans(&plans, asked, 1).iter().map(|p| p.id.as_str()).collect::<Vec<_>>();
+        assert_eq!(ids("b"), ["a", "b"]);
+        assert_eq!(ids("alone"), ["alone"]);
+        assert_eq!(ids("alone, b"), ["a", "b", "alone"]);
+        assert!(ids("nothing").is_empty() && asked_plans(&plans, "a", 2).is_empty());
+        plans.iter_mut().for_each(|p| (p.fixed, p.opt_in) = (true, p.id != "alone"));
+        let fixed = |asked: Option<&str>| fixed_in_play(&plans, asked).iter().map(|p| p.id.as_str()).collect::<Vec<_>>();
+        assert_eq!(fixed(None), ["alone"]);
+        assert_eq!(fixed(Some("a")), ["a", "b", "alone"]);
+    }
+
+    #[test]
+    fn a_plan_goes_only_into_the_buildings_it_names() {
+        let mut p = extended();
+        p.needs = None;
+        assert!(p.goes_into("any", "r1"));
+        p.needs = Some(Needs { archetypes: vec!["shop".into()], ..Needs::default() });
+        assert!(p.goes_into("shop", "r1") && !p.goes_into("house", "r1"));
+        p.needs = Some(Needs { records: vec!["r1".into(), "r2".into()], ..Needs::default() });
+        assert!(p.goes_into("house", "r2") && !p.goes_into("house", "r3"));
+        assert_eq!(p.entry_door(), EntryDoor::Front);
+        p.needs = Some(serde_json::from_str(r#"{"entry": "shop"}"#).expect("needs"));
+        assert_eq!(p.entry_door(), EntryDoor::Shop);
+    }
+
+    #[test]
+    fn a_placement_may_stand_in_an_outdoor_area() {
+        let mut p = extended();
+        p.areas = vec![serde_json::from_str(r#"{"id":"yard","from":"back","rect":[0,0,6,8]}"#).expect("area")];
+        let item = r#"{"id":"can","asset":"items/can","at":[5,12,0],"room":"yard"}"#;
+        p.placements.push(serde_json::from_str(item).expect("item"));
+        p.check().expect("3 m behind a 9 m plan");
+        let bad = |change: fn(&mut HousePlan), id: &str| {
+            let mut q = p.clone();
+            change(&mut q);
+            let e = q.check().expect_err(id);
+            assert!(e.contains(&format!("'{id}'")), "{e}");
+        };
+        bad(|q| q.placements[1].at[1] = 8.0, "can");
+        bad(|q| q.areas[0].from = Face::Front, "can");
+        bad(|q| q.fixed = false, "yard");
+        bad(|q| q.areas[0].id = "room".into(), "room");
+        bad(|q| q.areas[0].rect[1] = -1.0, "yard");
+        bad(|q| q.lamps[0].belongs_to = "can".into(), "can");
     }
 }

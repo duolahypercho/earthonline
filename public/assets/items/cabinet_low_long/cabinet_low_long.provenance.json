@@ -1,0 +1,110 @@
+{
+ "version": "items-cabinet_low_long-v1",
+ "title": "modern_wooden_cabinet",
+ "author": "Patrik Pangerl",
+ "page": "https://polyhaven.com/a/modern_wooden_cabinet",
+ "licence": "CC0-1.0",
+ "changes": [
+  "origin on the floor at the centre of the body footprint (offset [0.0, 0.0, -0.01] m)",
+  "front faces +Z, +Y up; node rotations baked into the vertices",
+  "4 edges shared by more than two faces separated by 0.1 mm",
+  "19 triangles with collapsed UVs moved to their own cells, same texel colour",
+  "modern_wooden_cabinet: 755 of 789 pieces that lay on other texels moved to their own patch, texels copied unchanged",
+  "modern_wooden_cabinet: albedo eased into 0.03-0.85 linear luminance (85.09% of used texels were below, 0.00% above)",
+  "modern_wooden_cabinet: restrained use-wear painted into albedo and roughness {'seed': 495371231, 'grime_mean': 0.1231, 'dust_mean': 0.0171, 'seat_fade': False, 'scuffs': 1}"
+ ],
+ "pivotAnchor": "floor mount; front +Z",
+ "front": "+Z",
+ "front_is": "doors",
+ "bulb": null,
+ "assets": {
+  "cabinet_low_long": {
+   "path": "external/household-items/cabinet_low_long/cabinet_low_long.glb",
+   "sha256": "0ae4e4dc5e759c388e2b31c142115e0d2ded3ada03aad9f102b41cbe660293ca",
+   "bytes": 4443316,
+   "triangles": 24976,
+   "dimensionsM": [
+    2.44,
+    0.6801,
+    0.52
+   ],
+   "sourceSha256": "0ae4e4dc5e759c388e2b31c142115e0d2ded3ada03aad9f102b41cbe660293ca",
+   "sourceBytes": 4443316
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "modern_wooden_cabinet.bin",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/modern_wooden_cabinet/modern_wooden_cabinet.bin",
+   "sha256": "04e664a95f52c48d0caa8c3148ab7e4ad4a0554b37a2a5c0e39dc6ed6c46cafe",
+   "bytes": 1170136
+  },
+  {
+   "file": "modern_wooden_cabinet_2k.gltf",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/modern_wooden_cabinet/modern_wooden_cabinet_2k.gltf",
+   "sha256": "7ecfeb5162c669c937f9b3e85534fc5237bce6ba5e8e3ed4e1666fa721e2e91b",
+   "bytes": 10960
+  },
+  {
+   "file": "textures/modern_wooden_cabinet_arm_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/modern_wooden_cabinet/modern_wooden_cabinet_arm_2k.jpg",
+   "sha256": "a47934495149aa079eaaa3cef18f751e4d9e4a4931461bd8e67c181609acbf32",
+   "bytes": 2250188
+  },
+  {
+   "file": "textures/modern_wooden_cabinet_diff_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/modern_wooden_cabinet/modern_wooden_cabinet_diff_2k.jpg",
+   "sha256": "27fbd19573bdb8ab8587c63eddd9d350824f28a2f847796d63bd5f4813d45f0c",
+   "bytes": 2750362
+  },
+  {
+   "file": "textures/modern_wooden_cabinet_nor_gl_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/modern_wooden_cabinet/modern_wooden_cabinet_nor_gl_2k.jpg",
+   "sha256": "f6d328f1fe3dd8e0ca89d7b107edc7b3ed779f5e0c6f566a87685af7a910ccdd",
+   "bytes": 2038931
+  }
+ ],
+ "sourceFilesChecked": true,
+ "generator": {
+  "script": "items/src-scripts/build.py",
+  "scriptSha256": "b6957f25a2977d5c3841475b354be7f01b8116f63e57aded922176ad81fe6ae0",
+  "blender": "4.5.3 LTS"
+ },
+ "original": {
+  "author": "Patrik Pangerl",
+  "link": "https://polyhaven.com/a/modern_wooden_cabinet",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "modern_wooden_cabinet.bin",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/modern_wooden_cabinet/modern_wooden_cabinet.bin",
+    "sha256": "04e664a95f52c48d0caa8c3148ab7e4ad4a0554b37a2a5c0e39dc6ed6c46cafe",
+    "bytes": 1170136
+   },
+   {
+    "file": "modern_wooden_cabinet_2k.gltf",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/modern_wooden_cabinet/modern_wooden_cabinet_2k.gltf",
+    "sha256": "7ecfeb5162c669c937f9b3e85534fc5237bce6ba5e8e3ed4e1666fa721e2e91b",
+    "bytes": 10960
+   },
+   {
+    "file": "textures/modern_wooden_cabinet_arm_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/modern_wooden_cabinet/modern_wooden_cabinet_arm_2k.jpg",
+    "sha256": "a47934495149aa079eaaa3cef18f751e4d9e4a4931461bd8e67c181609acbf32",
+    "bytes": 2250188
+   },
+   {
+    "file": "textures/modern_wooden_cabinet_diff_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/modern_wooden_cabinet/modern_wooden_cabinet_diff_2k.jpg",
+    "sha256": "27fbd19573bdb8ab8587c63eddd9d350824f28a2f847796d63bd5f4813d45f0c",
+    "bytes": 2750362
+   },
+   {
+    "file": "textures/modern_wooden_cabinet_nor_gl_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/modern_wooden_cabinet/modern_wooden_cabinet_nor_gl_2k.jpg",
+    "sha256": "f6d328f1fe3dd8e0ca89d7b107edc7b3ed779f5e0c6f566a87685af7a910ccdd",
+    "bytes": 2038931
+   }
+  ]
+ }
+}

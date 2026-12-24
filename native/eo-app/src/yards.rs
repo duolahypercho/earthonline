@@ -13,12 +13,19 @@
 use eo_player::solids::{LateSolids, SolidBox, SolidSource, TileSolids};
 use eo_player::world::TileKey;
 use eo_props::PropsWorld;
+use eo_props::yards::{BoardRun, SpanWear, board_runs, solid_boxes};
 use eo_render::props::GpuPropInstance;
 use eo_render::props_lib2 as lib2;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
-/// (`--solid-traffic`) The slot the fences' boxes go into once they are cut for drawing, for
+/// Whether the measured fences stop a body: with `--solid-traffic`, or once a house plan is
+/// asked for by id (`--house-plans <id>`), whose yard can be walked in.
+pub fn fences_are_solid() -> bool {
+    eo_player::moving_solids::solid_traffic() || eo_kit::house_plans::asked_plan().is_some()
+}
+
+/// (`fences_are_solid`) The slot the fences' boxes go into once they are cut for drawing, for
 /// the collision tiles (`play.rs` `collision_world`), which cook again with them.
 pub fn fence_slot() -> &'static LateSolids {
     static SLOT: OnceLock<LateSolids> = OnceLock::new();
@@ -30,16 +37,11 @@ pub fn fence_slot() -> &'static LateSolids {
 struct FenceSolids(HashMap<TileKey, Vec<SolidBox>>);
 
 impl FenceSolids {
-    /// A piece as its boards stand: level, so on a grade it reaches from the lower end's foot
-    /// to the higher end's top.
-    fn push(&mut self, p: &eo_props::yards::FencePiece) {
-        let rise = 0.5 * p.slope.abs() * p.length;
-        self.0.entry(TileKey::of(p.pos[0], p.pos[2])).or_default().push(SolidBox {
-            center: [p.pos[0], p.pos[1] + 0.5 * p.height, p.pos[2]],
-            half: [0.5 * eo_props::yards::THICKNESS_M, 0.5 * p.height + rise, 0.5 * p.length],
-            yaw: p.yaw,
-            support: false,
-        });
+    /// A piece as its boards stand, open where one is gone: each box is level, so on a grade it
+    /// reaches from the lower end's foot to the higher end's top.
+    fn push(&mut self, p: &eo_props::yards::FencePiece, runs: &[BoardRun], lean: f64) {
+        let boxes = solid_boxes(p, runs, lean).into_iter().map(|b| SolidBox { center: b.center, half: b.half, yaw: b.yaw, support: false });
+        self.0.entry(TileKey::of(p.pos[0], p.pos[2])).or_default().extend(boxes);
     }
 }
 
@@ -58,8 +60,10 @@ mod backs; // the houses' backs: back stairs, doors, downspouts (`--no-yard-stai
 /// The measured fences' pieces and the yards' shrubs and bed plants as prop
 /// instances (none without the switch or the survey).
 pub fn fence_instances(world: &PropsWorld) -> Vec<GpuPropInstance> {
+    // (`--wall-condition`: the fences have aged; off, the pieces as measured)
+    let old = eo_kit::condition::enabled();
     let fences = eo_props::yards::fences();
-    let mut solid = eo_player::moving_solids::solid_traffic().then(FenceSolids::default);
+    let mut solid = fences_are_solid().then(FenceSolids::default);
     if fences.is_empty() && eo_props::yards::plants().is_empty() {
         // (the tiles wait for the slot: fill it with none)
         if let Some(solid) = solid {
@@ -77,25 +81,38 @@ pub fn fence_instances(world: &PropsWorld) -> Vec<GpuPropInstance> {
         // the framing's side (the posts and rails face one neighbour; the other sees the boards).
         let side = if (i as u32).wrapping_mul(0x9e37_79b9) >> 31 == 0 { 1.0 } else { -1.0 };
         let pieces = eo_props::yards::pieces(f, &ground, &blocked);
+        let wear = old.then(|| SpanWear::of(f));
         for (k, p) in pieces.iter().enumerate() {
             drawn += p.length;
+            let lean = lean_of(wear.as_ref());
+            let runs = board_runs(p, wear.as_ref());
             if let Some(solid) = &mut solid {
-                solid.push(p);
+                solid.push(p, &runs, lean);
             }
-            out.push(GpuPropInstance {
-                pos: [p.pos[0] as f32, p.pos[1] as f32, p.pos[2] as f32],
-                yaw: p.yaw as f32,
-                scale: [eo_props::yards::THICKNESS_M as f32, p.height as f32, p.length as f32],
-                model: lib2::YARD_FENCE,
-                variant: i as u32,
-                lamp: 0,
-                slope: p.slope as f32,
-                pad: 0,
-            });
+            let (s, c) = p.yaw.sin_cos();
+            for r in runs {
+                let mut variant = i as u32;
+                if wear.is_some() {
+                    variant |= OLD_BIT;
+                }
+                if r.fresh {
+                    variant |= FRESH_BIT;
+                }
+                out.push(GpuPropInstance {
+                    pos: [(p.pos[0] + s * r.dz) as f32, (p.pos[1] + p.slope * r.dz - r.drop) as f32, (p.pos[2] + c * r.dz) as f32],
+                    yaw: p.yaw as f32,
+                    scale: [eo_props::yards::THICKNESS_M as f32, (p.height - r.top_cut) as f32, r.length as f32],
+                    model: lib2::YARD_FENCE,
+                    variant,
+                    lamp: 0,
+                    slope: p.slope as f32,
+                    pad: pack_lean(lean),
+                });
+            }
             if eo_props::yards::plants_enabled() {
                 // the posts at each piece's ends, the rails and the cap (`timber`).
                 let last = k + 1 == pieces.len() || (pieces[k + 1].pos[0] - p.pos[0]).hypot(pieces[k + 1].pos[2] - p.pos[2]) > 0.5 * (p.length + pieces[k + 1].length) + 0.05;
-                timber(&mut out, p, i as u32, side, last);
+                timber(&mut out, p, i as u32, side, last, lean, wear.is_none_or(|w| !w.bad()));
             }
         }
     }
@@ -118,6 +135,16 @@ pub fn fence_instances(world: &PropsWorld) -> Vec<GpuPropInstance> {
     }
     out.append(&mut backs);
     out
+}
+
+/// How far a span's fence leans as drawn (sideways run per metre of height).
+fn lean_of(wear: Option<&SpanWear>) -> f64 {
+    wear.filter(|_| eo_props::yards::LEAN_DRAWN).map_or(0.0, |w| w.lean)
+}
+
+/// The lean in the instance's `pad` word (snorm16 x 4, as a tree's; 0 plumb).
+fn pack_lean(lean: f64) -> u32 {
+    ((lean / 4.0).clamp(-1.0, 1.0) * 32767.0).round() as i16 as u16 as u32
 }
 
 /// The yards' objects (eo-props `yards::items`; `--no-yard-objects` none) as the
@@ -447,7 +474,8 @@ pub fn plant_instances(world: &PropsWorld, clear: &[backs::Clear], out: &mut Vec
 /// over the ground and 0.3 m under the top, following the grade; a 2x6 cap
 /// laid flat on top (dressed sizes: American Softwood Lumber Standard, NIST
 /// PS 20; the layout is a common board-on-rail privacy fence, INFERRED).
-fn timber(out: &mut Vec<GpuPropInstance>, p: &eo_props::yards::FencePiece, line: u32, side: f64, last: bool) {
+#[allow(clippy::too_many_arguments)]
+fn timber(out: &mut Vec<GpuPropInstance>, p: &eo_props::yards::FencePiece, line: u32, side: f64, last: bool, lean: f64, capped: bool) {
     const IN: f64 = 0.0254;
     let t = eo_props::yards::THICKNESS_M;
     let (sy, cy) = p.yaw.sin_cos();
@@ -456,7 +484,7 @@ fn timber(out: &mut Vec<GpuPropInstance>, p: &eo_props::yards::FencePiece, line:
     let foot = p.pos[1];
     let top = foot + p.height;
     let at = |s: f64, x: f64| [p.pos[0] + along[0] * s + across[0] * x, p.pos[2] + along[1] * s + across[1] * x];
-    let mut push = |c: [f64; 2], y: f64, scale: [f64; 3], slope: f64| {
+    let mut push = |c: [f64; 2], y: f64, scale: [f64; 3], slope: f64, pad: u32| {
         out.push(GpuPropInstance {
             pos: [c[0] as f32, y as f32, c[1] as f32],
             yaw: p.yaw as f32,
@@ -465,7 +493,7 @@ fn timber(out: &mut Vec<GpuPropInstance>, p: &eo_props::yards::FencePiece, line:
             variant: line | TIMBER_BIT,
             lamp: 0,
             slope: slope as f32,
-            pad: 0,
+            pad,
         });
     };
     let post = 3.5 * IN;
@@ -475,18 +503,27 @@ fn timber(out: &mut Vec<GpuPropInstance>, p: &eo_props::yards::FencePiece, line:
     for (s, here) in [(-half, true), (half, last)] {
         if here {
             let y = foot + p.slope * s;
-            push(at(s, off), y, [post, top - foot + 0.06, post], 0.0);
+            // (a post shears with its boards)
+            push(at(s, off), y, [post, top - foot + 0.06, post], 0.0, pack_lean(lean));
         }
     }
     let roff = side * (0.5 * t + 0.5 * rail.0);
     for h in [0.35 + eo_props::yards::SINK_M, p.height - 0.3] {
-        push(at(0.0, roff), foot + h - 0.5 * rail.1, [rail.0, rail.1, p.length], p.slope);
+        // (a level framing piece is only moved over by the lean at its height)
+        push(at(0.0, roff + lean * h), foot + h - 0.5 * rail.1, [rail.0, rail.1, p.length], p.slope, 0);
     }
-    push(at(0.0, side * 0.5 * (post - t).max(0.0) * 0.5), top, [5.5 * IN, 1.5 * IN, p.length], p.slope);
+    if capped {
+        push(at(0.0, side * 0.5 * (post - t).max(0.0) * 0.5 + lean * p.height), top, [5.5 * IN, 1.5 * IN, p.length], p.slope, 0);
+    }
 }
 
 /// The fence pieces' `variant` bit for its framing (posts, rails, the cap): plain timber.
 pub const TIMBER_BIT: u32 = 1 << 30;
+
+/// (`--wall-condition`) An aged span's boards (a darker foot), and a board
+/// replaced in fresher wood (props_yards.wgsl `PR_FENCE_OLD`, `PR_FENCE_FRESH`).
+pub const OLD_BIT: u32 = 1 << 28;
+pub const FRESH_BIT: u32 = 1 << 29;
 
 /// The fences' block of the arena: waiting for the props renderer, then (at, n).
 #[derive(Default)]
@@ -516,7 +553,7 @@ mod tests {
         let fence = eo_props::yards::Fence { a: [-9.0, 11.0], b: [9.0, 13.0], height_m: 1.8 };
         let mut solids = FenceSolids::default();
         for p in eo_props::yards::pieces(&fence, &|_, _| 0.0, &|_, _| false) {
-            solids.push(&p);
+            solids.push(&p, &board_runs(&p, None), 0.0);
         }
         assert!(solids.0.len() == 2 && solids.0.values().map(Vec::len).sum::<usize>() >= 9);
         let solids = Arc::new(solids);

@@ -1386,9 +1386,14 @@ impl RcRuntimeState {
     // Report the latest explicit cause, even when a restart is already pending.
     fn restart(&mut self, reason: &'static str) {
         self.motion.cells = 0;
+        // causes before the next update share one restart: count it once, under the first
+        let mut fresh = true;
         if let Some(grid) = &mut self.native {
-            grid.invalidate();
+            fresh = grid.invalidate();
             grid.source.reset(reason, grid.frames + 1);
+        }
+        if fresh {
+            crate::cache_log::note("radiance_cache", reason, TOTAL_PROBES as u64);
         }
         self.scheduler.reset();
         self.adaptive.reset();
@@ -1975,6 +1980,9 @@ impl RadianceCache {
         } else {
             scheduler.step_with_c0_boost(camera_pos, budget, adaptive_step.c0_boost, scratch_resets, scratch_updates)
         };
+        if scrolled > 0 {
+            crate::cache_log::note("radiance_cache", "scrolled", scrolled as u64);
+        }
         if scrolled > MAX_ACTIVE_PROBES {
             *converge_frames = 96;
         } else if scrolled > 0 {

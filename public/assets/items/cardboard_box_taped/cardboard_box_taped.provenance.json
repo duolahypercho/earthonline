@@ -1,0 +1,108 @@
+{
+ "version": "items-cardboard_box_taped-v1",
+ "title": "cardboard_box_01",
+ "author": "Rahul Chaudhary",
+ "page": "https://polyhaven.com/a/cardboard_box_01",
+ "licence": "CC0-1.0",
+ "changes": [
+  "turned 90 degrees about +Y so the long-side faces +Z",
+  "origin on the floor at the centre of the body footprint (offset [0.0329, -0.0068, -0.001] m)",
+  "front faces +Z, +Y up; node rotations baked into the vertices",
+  "cardboard_box_01: albedo eased into 0.03-0.85 linear luminance (0.65% of used texels were below, 0.00% above)",
+  "cardboard_box_01: roughness limited to 0.04-0.98 (0.56% of used texels)"
+ ],
+ "pivotAnchor": "floor mount; front +Z",
+ "front": "+Z",
+ "front_is": "long-side",
+ "bulb": null,
+ "assets": {
+  "cardboard_box_taped": {
+   "path": "external/household-items/cardboard_box_taped/cardboard_box_taped.glb",
+   "sha256": "8ccd66a6870826fac88df076b2e7c4c856ba8d4cc82f3a2e2e159f88f094a1b8",
+   "bytes": 5062848,
+   "triangles": 16952,
+   "dimensionsM": [
+    0.5159,
+    0.3418,
+    0.387
+   ],
+   "sourceSha256": "8ccd66a6870826fac88df076b2e7c4c856ba8d4cc82f3a2e2e159f88f094a1b8",
+   "sourceBytes": 5062848
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "cardboard_box_01.bin",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/cardboard_box_01/cardboard_box_01.bin",
+   "sha256": "7212d43b4cb56459e46d31ab34dc7c310fcfbe170f4a588416dea07ae5628a4b",
+   "bytes": 381936
+  },
+  {
+   "file": "cardboard_box_01_2k.gltf",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/cardboard_box_01/cardboard_box_01_2k.gltf",
+   "sha256": "feb1b53fa2edaae3708dc7d4f9f014d13a63e811b8bba334c36d86e75f61a002",
+   "bytes": 2903
+  },
+  {
+   "file": "textures/cardboard_box_01_arm_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/cardboard_box_01/cardboard_box_01_arm_2k.jpg",
+   "sha256": "fefb333764dbf17a6679ecd0e04fbe45ae5eb312813796bdb373cb12eb1ffcdd",
+   "bytes": 1309578
+  },
+  {
+   "file": "textures/cardboard_box_01_diff_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/cardboard_box_01/cardboard_box_01_diff_2k.jpg",
+   "sha256": "5cdf1f747ba3f2fe656ed3258c2b74086f5ad727cbce58a821f34d0940c08053",
+   "bytes": 1987615
+  },
+  {
+   "file": "textures/cardboard_box_01_nor_gl_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/cardboard_box_01/cardboard_box_01_nor_gl_2k.jpg",
+   "sha256": "b3d77c012e93be72547b9476ef83341b8f617e2c9b5ea9c82c9e8ea1132ea8a2",
+   "bytes": 3005768
+  }
+ ],
+ "sourceFilesChecked": true,
+ "generator": {
+  "script": "items/src-scripts/build.py",
+  "scriptSha256": "b6957f25a2977d5c3841475b354be7f01b8116f63e57aded922176ad81fe6ae0",
+  "blender": "4.5.3 LTS"
+ },
+ "original": {
+  "author": "Rahul Chaudhary",
+  "link": "https://polyhaven.com/a/cardboard_box_01",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "cardboard_box_01.bin",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/cardboard_box_01/cardboard_box_01.bin",
+    "sha256": "7212d43b4cb56459e46d31ab34dc7c310fcfbe170f4a588416dea07ae5628a4b",
+    "bytes": 381936
+   },
+   {
+    "file": "cardboard_box_01_2k.gltf",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/cardboard_box_01/cardboard_box_01_2k.gltf",
+    "sha256": "feb1b53fa2edaae3708dc7d4f9f014d13a63e811b8bba334c36d86e75f61a002",
+    "bytes": 2903
+   },
+   {
+    "file": "textures/cardboard_box_01_arm_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/cardboard_box_01/cardboard_box_01_arm_2k.jpg",
+    "sha256": "fefb333764dbf17a6679ecd0e04fbe45ae5eb312813796bdb373cb12eb1ffcdd",
+    "bytes": 1309578
+   },
+   {
+    "file": "textures/cardboard_box_01_diff_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/cardboard_box_01/cardboard_box_01_diff_2k.jpg",
+    "sha256": "5cdf1f747ba3f2fe656ed3258c2b74086f5ad727cbce58a821f34d0940c08053",
+    "bytes": 1987615
+   },
+   {
+    "file": "textures/cardboard_box_01_nor_gl_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/cardboard_box_01/cardboard_box_01_nor_gl_2k.jpg",
+    "sha256": "b3d77c012e93be72547b9476ef83341b8f617e2c9b5ea9c82c9e8ea1132ea8a2",
+    "bytes": 3005768
+   }
+  ]
+ }
+}

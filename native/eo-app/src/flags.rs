@@ -137,7 +137,8 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
             "objects":scene.objects.len(), "triangles":scene.triangles(), "geometry_bytes":scene.bytes(),
             "lighting":renderer.planet_lighting_status(),
             "clusters":renderer.planet_cluster_status(),
-            "surface":renderer.planet_surface_status()
+            "surface":renderer.planet_surface_status(),
+            "trees":renderer.planet_plant_status()
         })),
         "gpu_passes": {
             "ray_queries":renderer.gpu_device().features().contains(eo_render::wgpu::Features::EXPERIMENTAL_RAY_QUERY),
@@ -194,6 +195,8 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     status["posed_page_cull"] = renderer.posed_page_cull_status();
     status["keep_residency_set"] = json!(eo_render::pipeline_threads::keep_residency_set());
     status["merge_command_buffers"] = json!(eo_render::pipeline_threads::merge_command_buffers());
+    // totals since the process began, by cache and cause, with the frames they cover
+    status["cache_resets"] = eo_render::cache_log::status();
     status
 }
 
@@ -249,7 +252,9 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--city-clusters".into(), "--no-city-clusters".into()));
     registered.insert(("--model-lods".into(), "--no-model-lods".into()));
     registered.insert(("--glass-by-material".into(), "--no-glass-by-material".into()));
+    registered.insert(("--lamp-kinds".into(), "--no-lamp-kinds".into()));
     registered.insert(("--drop-replaced-light".into(), "--no-drop-replaced-light".into()));
+    registered.insert(("--city-surface-shaders".into(), "--no-city-surface-shaders".into()));
     registered.insert(("--agent-shaders-by-kind".into(), "--no-agent-shaders-by-kind".into()));
     registered.insert(("--receivers-first".into(), "--no-receivers-first".into()));
     registered.insert(("--agents-depth-first".into(), "--no-agents-depth-first".into()));
@@ -502,6 +507,27 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
         "requires":["--planet-surface-detail","CC0 ground","resident soil and gravel scans"],
         "active":renderer.planet_surface_status().is_some_and(|s| s["ground_ready"]==true
             && s["ground_albedo"]["last_update_measured"]==true && s["submissions"].as_u64().unwrap_or(0)>0)
+    });
+    status["launch_switches"]["plant-pictures"] = json!({
+        "control":"launch", "switches":["--plant-pictures","--no-plant-pictures"],
+        "requested":crate::last_switch_in(&args, "plant-pictures").unwrap_or(false),
+        "default":false,
+        "requires":["--tree-impostors","the far tree list","the props library"],
+        "selects":{"name":"drawn size where the mesh ends","unit":"px at 1080 lines","above":eo_render::tree_impostors::plant_pictures::MIN_PIXELS},
+        "live_toggle":{"name":"plant_pictures_draw","unit":"on/off","range":[0,1],"default":1},
+        "pictures_for":["plants placed by hand"],
+        "active":renderer.hlod_trees.get().and_then(|t| t.impostors()).is_some_and(|i| i.plants_ready()),
+        "bytes":renderer.hlod_trees.get().and_then(|t| t.impostors()).map_or(0, |i| i.plant_bytes())
+    });
+    status["launch_switches"]["planet-trees"] = json!({
+        "control":"launch", "switches":["--planet-trees","--no-planet-trees"],
+        "requested":crate::last_switch_in(&args, "planet-trees").unwrap_or(false),
+        "default":false,
+        "requires":["--planet","surface-level cut","resident regional buildings","mapped trees in the package","the props library"],
+        "live_toggle":{"name":"planet_trees_draw","unit":"on/off","range":[0,1],"default":1},
+        "active":status["planet"]["trees"]["drawn_by_survey_model"].as_u64().unwrap_or(0)
+            + status["planet"]["trees"]["drawn_by_street_form"].as_u64().unwrap_or(0)
+            + status["planet"]["trees"]["drawn_by_palm"].as_u64().unwrap_or(0) > 0
     });
     status["launch_switches"]["planet-footways"] = json!({
         "control":"launch", "switches":["--planet-footways","--no-planet-footways"],
@@ -929,7 +955,7 @@ mod tests {
             assert!(keys.contains(&field), "missing renderer option {field}");
         }
         assert!(LEVEL_OPTIONS.iter().any(|(key, _)| *key == "lighting.probe_grid"));
-        assert!(is_live("rail_lighting") && is_live("rail_finish"));
+        assert!(is_live("rail_lighting") && is_live("rail_finish") && is_live("tree_shadow_detail"));
         assert!(!is_live("interior_volumes"));
         let pairs = crate::switch_census::play_switch_pairs();
         assert!(pairs.contains(&("--rt-gi".into(), "--no-rt-gi".into())));

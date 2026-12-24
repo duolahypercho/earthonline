@@ -25,6 +25,40 @@ and expected preview buffer bytes. It cannot validate geometry or
 measure GPU time. For a live measurement see
 [Benchmark a worktree preview](#benchmark-a-worktree-preview).
 
+### Placing plants
+
+The same object fields place any plant the props library holds, live, outdoors
+or in a room. `earth_assets` with prefix `plant/` or `planter/` lists them with
+`height_m` and `crown_m` (along x and z) measured from the model at scale 1,
+`far_picture`, `draw_distance_m` and, for a planter, `soil_m` (the soil's
+height) and its shape, `soil_radius_m` or `soil_half_m` [x, z].
+
+`earth_apply` with `object.<id>`:
+
+| Field | Unit and range | Default |
+| --- | --- | --- |
+| `asset` | a `plant/` or `planter/` name | required |
+| `position` | `[x,y,z]` metres, the foot | required without `on` |
+| `yaw` | degrees, -360 to 360 | 0 |
+| `scale` | 0.1 to 10 | 1 |
+| `height_m` | metres, 0.1 to 10 times the model's height; instead of `scale` | the model's |
+| `hidden` | boolean | false |
+| `on` | object id of a `planter/` object (plants only) | none |
+| `wind` | boolean | moves unless something solid is over it |
+
+With `on`, the plant's foot is on that planter's soil and `position` is
+`[x,0,z]` metres from the soil's centre, turning with the planter; the foot
+must be on the soil (at the planter's scale). A planter
+that holds a plant cannot be removed unless the plant moves or goes in the same
+change. A placed plant is a prop instance like the city's own, with the same
+model. It takes no baked far picture: it keeps its mesh to
+`draw_distance_m`. Props are not drawn in the regional planet view. Plants are
+listed once the props have loaded (`earth_status.plants` is then above 0).
+
+No model in the library is a house plant: all were built as outdoor plants.
+The card tree of `--no-eztree` and the bare trunk that stands in for a missing
+palm GLB are not listed, as neither has a size of its own.
+
 ### Automatic worktree sync
 
 From `native/` on the shared Mac, start the engine once. Subsequent
@@ -375,6 +409,16 @@ To add a setting, put a parameter with `scopes` in `native/eo-assets/data/settin
 (or your own record table), call `set_drawn` for its record where the thing is drawn, and
 read it with `LiveRecords::resolve` when a thing is placed or `scoped_revision` changes
 (eo-data `scoped.rs`).
+
+A walk-in house's items take `interior/item.x`, `.y`, `.z` (m, the building's frame), `.turn`,
+`.pitch`, `.roll` (deg), `.open` (0 to 1), `.visible`, `.lamp_on`, `.lamp_intensity` (cd) and
+`.lamp_colour` (K), and its own doors `interior/door.open` (0 to 1) and `.locked`. The object is
+`object/<building id>/<plan item id>`, e.g. `at.object/sf-building-1234/fridge`; one moving part
+or lamp may be named by its own plan id. Position and angles are set on one object only. Block and
+drawn-area scopes are not offered, and the front door does not take them. How the house sounds is
+`house/sound.*` (dB, Hz, m), for the world.
+A walk-in shop (`--walk-in-shops`) takes `interior/shop.busy` (times its usual guests), `.sit_minutes`
+and `.open`, by building, city or world.
 
 Not reached by an edit: the traced scene's copy of the vehicles' roughness, and a
 car painted in the garage, which keeps its paint. Restart the game for those.

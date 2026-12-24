@@ -1,0 +1,142 @@
+{
+ "version": "items-curtain_faded_drawn-v1",
+ "title": "faded curtain panel, drawn further across, pulled toward one side",
+ "author": "made by script; fabric scan by colormass and Rico Cilliers",
+ "page": "https://polyhaven.com/a/rough_linen",
+ "licence": "CC0-1.0",
+ "aiGenerated": false,
+ "front": "+Z",
+ "changes": [
+  "2.25 m panel on wooden rings, drawn further across, pulled toward one side",
+  "hung from uneven gathers and settled by a cloth solve, hem crooked",
+  "scanned CC0 linen at true size, sun faded at the free edge and glass-side folds"
+ ],
+ "pivotAnchor": "bottom centre of the panel; front +Z is the room side",
+ "assets": {
+  "curtain_faded_drawn": {
+   "path": "external/household-items/curtain_faded_drawn/curtain_faded_drawn.glb",
+   "sha256": "befbfa0ee5fffb794e8a49cd931d1904966aa12dca251b6465aa899b48d6ca66",
+   "bytes": 1955716,
+   "triangles": 17966,
+   "dimensionsM": [
+    0.9913,
+    2.2778,
+    0.1053
+   ],
+   "thinSheet": true,
+   "sourceSha256": "9653b6d0a5030678f6bfc95dbc4f0779c40707ccdb04b7c24825b00ac3645365",
+   "sourceBytes": 7251360
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "rough_linen_diff_4k.jpg",
+   "author": "colormass and Rico Cilliers",
+   "page": "https://polyhaven.com/a/rough_linen",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/rough_linen/rough_linen_diff_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "dca61aacd6cf3194681070cede3c16a3b61a32cb3eef5bf4c52db698b2286d3d",
+   "bytes": 13064750
+  },
+  {
+   "file": "rough_linen_nor_gl_4k.jpg",
+   "author": "colormass and Rico Cilliers",
+   "page": "https://polyhaven.com/a/rough_linen",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/rough_linen/rough_linen_nor_gl_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "1a591b2acd7e61f3511e483a731c5f18847cce36ec501d669b853b30c203d422",
+   "bytes": 13435511
+  },
+  {
+   "file": "rough_linen_rough_4k.jpg",
+   "author": "colormass and Rico Cilliers",
+   "page": "https://polyhaven.com/a/rough_linen",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/rough_linen/rough_linen_rough_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "f94c35b6ddf1560783d3cd450810ebe4452a49028d562ce140b3e253b2bbf0b3",
+   "bytes": 18101601
+  },
+  {
+   "file": "rough_linen_ao_4k.jpg",
+   "author": "colormass and Rico Cilliers",
+   "page": "https://polyhaven.com/a/rough_linen",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/rough_linen/rough_linen_ao_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "4254ccb4c4e97b990a4ba3555c1c1ed4dd9432f347ed93a74da030c48d9799bd",
+   "bytes": 12325760
+  }
+ ],
+ "generator": {
+  "scripts": {
+   "flat.py": "e529d7cf8b5148f403ccf5005c9313d92f90c27aec396daab588c24e26fac4c0",
+   "drape.py": "11af56e44664b784a249c7b09f6792ca511d830654be5c3e4191d884fdb5524d",
+   "cloth.py": "fb84dfb71eb5a6b0241f17f6ef1c79bd105b4a2f3e96fae1186c973e250a707d",
+   "tex.py": "6239e3da4df3fe5bff6e5a054830a00593a4e91beb9dac1d2d76ac23e8fc2c76",
+   "export.py": "d6bfe43922a8b16cb04926da998ed185e9e3ec066c7be34f58bb4a2a28591b0e",
+   "glbw.py": "6570b459647820bfce210e7991b88d78efeee787abbd5e35f070d63094aea0b7",
+   "items_cfg.py": "b1af6f988c01c636c9ac73ed15d740253871f9c885da7a591945c497277a5ed5"
+  },
+  "blender": "5.3.0",
+  "date": "2026-12-23"
+ },
+ "original": {
+  "author": "made by script; fabric scan by colormass and Rico Cilliers",
+  "link": "https://polyhaven.com/a/rough_linen",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "rough_linen_diff_4k.jpg",
+    "author": "colormass and Rico Cilliers",
+    "page": "https://polyhaven.com/a/rough_linen",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/rough_linen/rough_linen_diff_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "dca61aacd6cf3194681070cede3c16a3b61a32cb3eef5bf4c52db698b2286d3d",
+    "bytes": 13064750
+   },
+   {
+    "file": "rough_linen_nor_gl_4k.jpg",
+    "author": "colormass and Rico Cilliers",
+    "page": "https://polyhaven.com/a/rough_linen",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/rough_linen/rough_linen_nor_gl_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "1a591b2acd7e61f3511e483a731c5f18847cce36ec501d669b853b30c203d422",
+    "bytes": 13435511
+   },
+   {
+    "file": "rough_linen_rough_4k.jpg",
+    "author": "colormass and Rico Cilliers",
+    "page": "https://polyhaven.com/a/rough_linen",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/rough_linen/rough_linen_rough_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "f94c35b6ddf1560783d3cd450810ebe4452a49028d562ce140b3e253b2bbf0b3",
+    "bytes": 18101601
+   },
+   {
+    "file": "rough_linen_ao_4k.jpg",
+    "author": "colormass and Rico Cilliers",
+    "page": "https://polyhaven.com/a/rough_linen",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/rough_linen/rough_linen_ao_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "4254ccb4c4e97b990a4ba3555c1c1ed4dd9432f347ed93a74da030c48d9799bd",
+    "bytes": 12325760
+   }
+  ]
+ },
+ "halvedPictures": [
+  {
+   "sourceSha256": "628c57dab54132a1f853b9a843a97aa5cbf5a02b9e77be11c8516503cc97b48f",
+   "sha256": "fa368ec6cbe52d4414dfe0df6a0d9ec66ce0503cdbc2a939cf38fbca20f7c8cd",
+   "medianTexelsPerMetreBefore": 1743
+  },
+  {
+   "sourceSha256": "c905128005c354624f387e9a63dc81053e17bff1a7adde1d0ba53017bbbd4c9c",
+   "sha256": "c5176c0a58edbdbfe5efa9a987eeb03929305fbc6460e94901cb83cdcd7fc879",
+   "medianTexelsPerMetreBefore": 1743
+  },
+  {
+   "sourceSha256": "d3f912eeaaf8569357fe23900b33efc443aa1bbb5a1b858f43310f948e063687",
+   "sha256": "1e4c43b58aecc9f7e649699120dd430701cc60b018cce52f7a89654a7a1eb6e4",
+   "medianTexelsPerMetreBefore": 1743
+  }
+ ]
+}

@@ -2865,11 +2865,13 @@ struct LifeShared {
     parked_start: Option<std::sync::Weak<eo_sim::stalls::ParkedStart>>,
     rain_bits: std::sync::atomic::AtomicU32,
     player_pos: std::sync::Mutex<Option<[f64; 3]>>,
+    /// (`--walk-in-shops`) every shop planned so far; a simulation built anew reads them again.
+    shops: std::sync::Mutex<Vec<eo_sim::venues::VenueLayout>>,
 }
 
 impl Default for LifeShared {
     fn default() -> Self {
-        Self { parked_start: None, rain_bits: std::sync::atomic::AtomicU32::new(0.0f32.to_bits()), player_pos: std::sync::Mutex::new(None) }
+        Self { parked_start: None, rain_bits: std::sync::atomic::AtomicU32::new(0.0f32.to_bits()), player_pos: std::sync::Mutex::new(None), shops: Default::default() }
     }
 }
 
@@ -4112,6 +4114,16 @@ impl AgentRuntime {
     }
 
     /// (`--npc-life`) The legal kerb stalls residents' cars hold now (empty without it).
+    /// (`--walk-in-shops`) A shop the kit has just fitted, for the residents to run.
+    pub fn open_shop(&self, e: &eo_render::enterable::KitEntry) {
+        if let (Some(v), Ok(mut shops)) = (crate::shops::venue(e), self.life_shared.shops.lock())
+            && !shops.iter().any(|s| s.building_id == v.building_id)
+        {
+            println!("walk-in shop: {} in {} at {:.1?}", v.name, v.building_id, v.entrance_outside);
+            shops.push(v);
+        }
+    }
+
     /// (`--supermarket`) The walkers within `radius_m` (on the ground plan) of `center` this frame:
     /// the market's sliding doors open for them as for the player.
     pub fn nearby_npc_positions(&self, center: glam::DVec3, radius_m: f64) -> Vec<glam::DVec3> {
@@ -6282,6 +6294,7 @@ fn start_async(w: SimWorld, src: Arc<eo_sim::native::NativeSource>, life_shared:
         .first()
         .filter(|r| r.life.as_ref().is_some_and(|l| l.stalls.has_ingested_stalls()))
         .map_or([f64::NAN; 2], |r| [r.focus.x, r.focus.z]);
+    let mut shop_edits = 0; // the revision of the live settings the shops last read (0: none)
     AsyncSim::start_with(w, move |w| {
         let f = w.regions.first().map(|r| [r.focus.x, r.focus.z]).unwrap_or([0.0; 2]);
         if !((f[0] - last[0]).hypot(f[1] - last[1]) < RESTREAM_M) {
@@ -6300,6 +6313,13 @@ fn start_async(w: SimWorld, src: Arc<eo_sim::native::NativeSource>, life_shared:
         if let Some(r) = regions.first_mut() {
             r.set_rain_intensity(rain);
             r.set_player_pos(player_pos);
+            if let (Some(life), Ok(shops)) = (r.life.as_mut(), life_shared.shops.lock()) {
+                for s in shops.iter().filter(|s| !life.venues.all().iter().any(|v| v.building_id == s.building_id)).cloned().collect::<Vec<_>>() {
+                    life.venues.register(s);
+                    shop_edits = 0;
+                }
+                crate::shops::follow_settings(&mut life.venues, &shops, &mut shop_edits);
+            }
             if ingest_props_stalls && !((f[0] - last_stalls[0]).hypot(f[1] - last_stalls[1]) < PROPS_STALL_RESTREAM_M) {
                 if let (Some(life), Some(pw)) = (r.life.as_mut(), crate::props::global_props_world()) {
                     let inputs = props_stall_inputs(&pw, f, PROPS_STALL_RADIUS_M, life.stalls.dims.curb_width_m);

@@ -549,6 +549,9 @@ pub struct LookOptions {
     pub rail_lighting: bool,
     /// Layered glazing, exposed metal and scene reflections within rail lighting.
     pub rail_finish: bool,
+    /// (`--tree-shadow-detail`) A street tree's near sun shadow from its middle level
+    /// (props.rs `set_tree_shadow_detail`). Read every frame.
+    pub tree_shadow_detail: bool,
     /// Surface weathering that reads (`--grime 1|2`, stage W1; weathering.rs):
     /// 0 off (the frame as before), 1 high, 2 hyper. Carried to the shaders in
     /// the frame switches (`facade::grime_bits`).
@@ -1261,6 +1264,7 @@ impl Default for LookOptions {
             caliper_pbr: false,
             rail_lighting: false,
             rail_finish: true,
+            tree_shadow_detail: false,
             grime: 0,
             street_life: 0,
             photo_finish: 0,
@@ -5597,6 +5601,8 @@ pub fn props_city_source(src: String) -> String {
     let s = src
         .replace("const SKY_LEAF_ON: bool = false;", "const SKY_LEAF_ON: bool = true;")
         .replace("const LK_GLASS_COAT: bool = true;", "const LK_GLASS_COAT: bool = false;");
+    // (`--prop-room-light`) the room code stays live: its two flags are not folded
+    let rooms = crate::props_yards::room_light_active();
     fold_const_false(
         s,
         &[
@@ -5687,7 +5693,7 @@ pub fn props_city_source(src: String) -> String {
             "SF_BLOOM_KARIS",
             "SF_MOTION_VECTORS",
             "SF_TSR",
-            "SF_INTERIOR_VOLUMES",
+            if rooms { "" } else { "SF_INTERIOR_VOLUMES" },
             "SF_OPTICS_PBR",
             "SF_ONE_BRDF",
             "SF_SCAN_COLOUR",
@@ -5714,7 +5720,7 @@ pub fn props_city_source(src: String) -> String {
             "SF_HYBRID_REFLECT",
             "SF_RADIANCE_CACHE",
             "SF_RESTIR_DI",
-            "SF_ENCLOSED_LIGHT",
+            if rooms { "" } else { "SF_ENCLOSED_LIGHT" },
             "SF_GARAGE_CINEMATIC",
             "SF_GARAGE_GRIME",
             "SF_FAR_CITY",
@@ -6039,9 +6045,15 @@ fn props_base(virtual_textures: bool) -> String {
     // Keep CSM there unless the one-level specialization is requested.
     let mut features = shader_features();
     features.virtual_shadow_maps &= !cfg!(target_os = "macos") || features.vsm_compact_receivers;
+    // (`--prop-room-light`) the registered rooms' light, as the walls take it (look_light's
+    // `iv` code and interior_volumes.wgsl); off, neither is in the props' modules.
+    let rooms = crate::props_yards::room_light_active();
+    let raw = if rooms { raw + &crate::interior_volumes::wgsl() } else { raw };
     let mut props = with_shader_features(features, || {
         let src = if virtual_textures {
-            sf_select_full(&raw, false, false, true, false, false, 0, true, false)
+            sf_select_full(&raw, false, false, true, rooms, false, 0, true, false)
+        } else if rooms {
+            sf_select_full(&raw, false, false, true, true, false, 0, false, false)
         } else {
             sf_select_with(&raw, false, false)
         };
@@ -8865,6 +8877,10 @@ impl LookGpu {
         let smooth = self.options.lighting.smooth_time;
         let turned = smooth && st.cascade_dirs.iter().any(|d| d.is_none_or(|d| crate::smooth_time::angle_deg(d, f.key_dir) > crate::smooth_time::REFIT_DEG));
         let mask = refresh_mask(st.force_all, jumped, turned, self.options.stable_car_shadows, st.rotation, one_cascade());
+        if st.force_all || jumped || turned {
+            let cause = if st.force_all { "forced" } else if jumped { "camera jump" } else { "sun turned" };
+            crate::cache_log::note("sun_cascades", cause, CASCADES as u64);
+        }
         let mask = if self.compiled.stable_shadows && shadows_on && one_cascade().is_none() {
             shadow_coverage_mask(mask, &cc, &st.last_cascades, &fitted, self.options.lighting.cascade_blend, self.options.soft_shadows)
         } else {
@@ -9354,7 +9370,7 @@ impl LookGpu {
         // A missing page pass (including a cold frame) must see only cascades.
         u.lx[LX_VSM..].fill([0.; 4]);
         if crate::rooms::real_windows() {
-            u.lx[LX_GLASS..].copy_from_slice(&crate::glass_types::rows());
+            u.lx[LX_GLASS..].copy_from_slice(&crate::glass_types::rows(regional));
         }
         if let Some(maps) = self.virtual_maps.as_ref().filter(|_| !regional) {
             maps.update(cascades[0].view_proj, f.key_dir, cam.eye.to_array(), fwd.to_array(), copy_step,

@@ -5133,7 +5133,12 @@ fn shade(in: VOut) -> vec4<f32> {
                     return vec4<f32>(0.0);
                 }
                 let cam_dist = length(in.world - frame.cam_pos.xyz);
-                let tier_b_blend = smoothstep(44.0, 56.0, cam_dist);
+                // (`--house-plans`) before a plan's room: not the distance but how much of that room is
+                // there (kit.rs `PLAN_PANE_MARK`: 2, and 0 to 255 in the next byte), and no painted
+                // curtain over it
+                let plan_mark = objects[in.object].far_index_count;
+                let plan_pane = (plan_mark & 255u) == 2u;
+                let tier_b_blend = select(smoothstep(44.0, 56.0, cam_dist), 1.0 - f32((plan_mark >> 8u) & 255u) / 255.0, plan_pane);
                 n_light = rm_pane_normal(vec4<f32>(in.color, in.aux.y), in.world, ng_out);
                 if (dot(n_light, v) < 0.0) {
                     n_light = -n_light;
@@ -5186,7 +5191,7 @@ fn shade(in: VOut) -> vec4<f32> {
                 // (`--window-daylight`) a near home's pane also reads its Tier B window for the curtain,
                 // blind or sheer there (`rm_cov_share`), drawn over the real room; no Tier B sash bars
                 // while the near room is all there is (the kit's frames are the window's)
-                if (tier_b_blend > 0.001 || RM_WIN_DAYLIGHT) {
+                if (tier_b_blend > 0.001 || (RM_WIN_DAYLIGHT && !plan_pane)) {
                     rm_sash_off = RM_WIN_DAYLIGHT && tier_b_blend <= 0.001;
                     rm_ws_active = true;
                     rm_ws_day_rad = vec3<f32>(0.0);
@@ -5201,7 +5206,7 @@ fn shade(in: VOut) -> vec4<f32> {
                     rm_ws_active = false;
                     rm_sash_off = false;
                     // the Tier B window's weight: the far blend, and near, a home's covering over the room
-                    let tb_w = select(tier_b_blend, tier_b_blend + rm_cov_share * (1.0 - tier_b_blend), RM_WIN_DAYLIGHT && rm_ws_home);
+                    let tb_w = select(tier_b_blend, tier_b_blend + rm_cov_share * (1.0 - tier_b_blend), RM_WIN_DAYLIGHT && rm_ws_home && !plan_pane);
                     s.alpha = mix(pane_abs, 1.0, tb_w);
                     var through = 1.0;
                     if (RM_PANE_TV && !RM_REAL_WIN) {

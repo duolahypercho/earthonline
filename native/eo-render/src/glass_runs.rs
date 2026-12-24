@@ -77,7 +77,7 @@ fn plain(m: &GpuMaterial) -> bool {
 
 /// The see-through pass's shader `src` for plain panes alone. The vertex stage stays, so every
 /// position does.
-fn source(src: &str) -> String {
+pub(crate) fn source(src: &str) -> String {
     let [first, others @ ..] = KINDS.map(|k| k as u32 | BLEND_BIT);
     let others: String = others.map(|k| format!("    if (o.kind == {k}u) {{ kind = {k}u; }}\n")).concat();
     format!(
@@ -349,10 +349,40 @@ impl Frame {
     }
 }
 
+/// What builds a plain panes' shader.
+struct Second {
+    device: wgpu::Device,
+    recipe: Arc<CityRecipe>,
+    layout: wgpu::PipelineLayout,
+    src: Arc<str>,
+}
+
+impl Second {
+    /// Builds `src` on a thread of its own.
+    fn build(&self, name: &'static str, src: Arc<str>) -> Shader {
+        let (sender, built) = mpsc::channel();
+        let (device, recipe, pipeline_layout) = (self.device.clone(), self.recipe.clone(), self.layout.clone());
+        let run = move || {
+            let build = || {
+                let label = crate::early_tests::label(name, crate::early_tests::glass_switch());
+                let module = pipeline_threads::module(&device, Some(&label), &src);
+                Ok(recipe.pipeline(&device, &pipeline_layout, &module, name, true, false))
+            };
+            let _ = sender.send(pipeline_threads::detach(|| pipeline_threads::checked(&device, build)).0); // (the renderer may be gone)
+        };
+        std::thread::Builder::new().name("glass-runs".into()).spawn(run).expect("a thread for a shader");
+        Shader::Building(built)
+    }
+}
+
 pub(crate) struct GlassRuns {
     panes: Mutex<Panes>,
     general: RenderPipeline,
     plain: Mutex<Shader>,
+    /// What the plain shader was made of, and (`--lamp-kinds`) the one with the lamp loop of
+    /// interior tubes, asked for by the first frame that could use it.
+    second: Second,
+    lamps: Mutex<Option<Shader>>,
     params: wgpu::Buffer,
     list: u32,
     table: wgpu::Buffer,
@@ -408,22 +438,14 @@ impl GlassRuns {
             entries: &std::array::from_fn::<_, 6, _>(|i| wgpu::BindGroupEntry { binding: i as u32, resource: bound[i].as_entire_binding() }),
         });
         // Built on a thread of its own: the list is drawn as before meanwhile.
-        let (sender, built) = mpsc::channel();
-        let src = source(&CityRecipe::blend_rt_source(init.features, init.strip));
-        let (device, recipe, pipeline_layout) = (d.clone(), init.recipe.clone(), init.layout.clone());
-        let run = move || {
-            let build = || {
-                let label = crate::early_tests::label("draw-blend-rt-plain", crate::early_tests::glass_switch());
-                let module = pipeline_threads::module(&device, Some(&label), &src);
-                Ok(recipe.pipeline(&device, &pipeline_layout, &module, "draw-blend-rt-plain", true, false))
-            };
-            let _ = sender.send(pipeline_threads::detach(|| pipeline_threads::checked(&device, build)).0); // (the renderer may be gone)
-        };
-        std::thread::Builder::new().name("glass-runs".into()).spawn(run).expect("a thread for a shader");
+        let second = Second { device: d.clone(), recipe: init.recipe.clone(), layout: init.layout.clone(), src: source(&CityRecipe::blend_rt_source(init.features, init.strip)).into() };
+        let plain = second.build("draw-blend-rt-plain", second.src.clone());
         Some(Self {
             panes: Mutex::new(panes),
             general: init.general.clone(),
-            plain: Mutex::new(Shader::Building(built)),
+            plain: Mutex::new(plain),
+            second,
+            lamps: Mutex::new(None),
             params,
             list: init.objects.len() as u32,
             table,
@@ -447,7 +469,19 @@ impl GlassRuns {
     }
 
     fn plain(&self) -> Option<RenderPipeline> {
-        let mut plain = self.plain.lock().unwrap();
+        Self::ready(&mut self.plain.lock().unwrap())
+    }
+
+    /// (`--lamp-kinds`) The plain shader with the lamp loop of interior tubes, asked for by the
+    /// first call.
+    fn lamp_plain(&self) -> Option<RenderPipeline> {
+        let mut lamps = self.lamps.lock().unwrap();
+        Self::ready(lamps.get_or_insert_with(|| {
+            crate::lamp_kinds::source(&self.second.src).map_or(Shader::Failed, |src| self.second.build("draw-blend-rt-plain-lamps", src.into()))
+        }))
+    }
+
+    fn ready(plain: &mut Shader) -> Option<RenderPipeline> {
         if let Shader::Building(built) = &*plain {
             match built.try_recv() {
                 Ok(Ok(pipeline)) => *plain = Shader::Built(pipeline),
@@ -458,16 +492,20 @@ impl GlassRuns {
                 }
             }
         }
-        if let Shader::Built(p) = &*plain { Some(p.clone()) } else { None }
+        if let Shader::Built(p) = plain { Some(p.clone()) } else { None }
     }
 
     /// The frame about to be recorded, for a camera with these planes and this eye: nothing while
     /// the list has to be drawn. `general`: the pipeline the list would be drawn with.
-    pub(crate) fn begin(&self, queue: &wgpu::Queue, general: Option<&RenderPipeline>, planes: &[[f32; 4]], eye: [f32; 3]) -> Option<Frame> {
+    /// `tubes`: (`--lamp-kinds`) the light list holds interior tubes alone.
+    pub(crate) fn begin(&self, queue: &wgpu::Queue, general: Option<&RenderPipeline>, planes: &[[f32; 4]], eye: [f32; 3], tubes: bool) -> Option<Frame> {
         if general != Some(&self.general) {
             return None;
         }
-        let plain = self.plain()?;
+        let mut plain = self.plain()?;
+        if tubes && let Some(own) = self.lamp_plain() {
+            plain = own;
+        }
         let mut panes = self.panes.lock().unwrap();
         let (runs, reordered) = panes.runs(planes, eye);
         if reordered {
@@ -519,6 +557,7 @@ impl GlassRuns {
         serde_json::json!({
             "frames": self.frames.load(Ordering::Relaxed),
             "shader": shader,
+            "lamp_shader": matches!(*self.lamps.lock().unwrap(), Some(Shader::Built(_))),
             "panes": self.panes.lock().unwrap().places.len(),
             "drawn": drawn,
             "with_the_plain_shader": plain,
