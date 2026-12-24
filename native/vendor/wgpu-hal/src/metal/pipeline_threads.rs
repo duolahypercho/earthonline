@@ -399,6 +399,16 @@ pub(super) fn fresh() -> bool {
     pipeline_retry::fresh()
 }
 
+/// See `pipeline_retry::held`.
+pub(super) fn large_held() -> usize {
+    pipeline_retry::held()
+}
+
+/// See `pipeline_retry::aside`.
+pub(super) fn aside<R>(bytes: usize, work: impl FnOnce() -> R) -> R {
+    pipeline_retry::aside(bytes, work)
+}
+
 /// See `pipeline_retry`: called with each Metal text before it compiles.
 pub(super) fn large_text(bytes: usize) {
     pipeline_retry::text(bytes)

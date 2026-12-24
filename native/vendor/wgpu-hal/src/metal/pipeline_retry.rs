@@ -21,7 +21,10 @@
 // Metal remembers the failure with the function object and answers the same
 // one again without compiling, so each further attempt needs libraries of its
 // own (`fresh`): a kept one would make every bystander look refused.
-use core::cell::{Cell, RefCell};
+use core::{
+    cell::{Cell, RefCell},
+    sync::atomic::Ordering,
+};
 use std::{
     collections::HashSet,
     format,
@@ -41,19 +44,33 @@ const AGAIN_AT_ONCE: usize = 3;
 /// A count shared between threads: taken up to a limit, and given back.
 struct Gate {
     held: Mutex<usize>,
+    /// Builds that wait in `take`: `take_last` lets them all go first.
+    waiting: core::sync::atomic::AtomicUsize,
     freed: Condvar,
     limit: usize,
 }
 
 impl Gate {
     fn new(limit: usize) -> Self {
-        Self { held: Mutex::new(0), freed: Condvar::new(), limit }
+        Self { held: Mutex::new(0), waiting: Default::default(), freed: Condvar::new(), limit }
     }
 
     /// Wait until `n` more fits, or nothing is held, and take it.
     fn take(&self, n: usize) {
         let mut held = lock(&self.held);
+        self.waiting.fetch_add(1, Ordering::Relaxed);
         while *held > 0 && *held + n > self.limit {
+            held = self.freed.wait(held).unwrap_or_else(PoisonError::into_inner);
+        }
+        self.waiting.fetch_sub(1, Ordering::Relaxed);
+        *held += n;
+        self.freed.notify_all();
+    }
+
+    /// `take` of the lowest rank: after every build that waits for room.
+    fn take_last(&self, n: usize) {
+        let mut held = lock(&self.held);
+        while self.waiting.load(Ordering::Relaxed) > 0 || (*held > 0 && *held + n > self.limit) {
             held = self.freed.wait(held).unwrap_or_else(PoisonError::into_inner);
         }
         *held += n;
@@ -196,6 +213,20 @@ impl Care {
         build()
     }
 
+    fn aside<R>(&self, bytes: usize, work: impl FnOnce() -> R) -> R {
+        // (the order of a build, so that no two wait for each other)
+        let _shared = self.builds.read().unwrap_or_else(PoisonError::into_inner);
+        let large = self.large.as_ref().filter(|_| bytes >= LARGE);
+        if let Some(large) = large {
+            large.take_last(bytes);
+        }
+        let done = work();
+        if let Some(large) = large {
+            large.give(bytes);
+        }
+        done
+    }
+
     /// The large texts in flight, largest first, for the log.
     fn in_flight(&self) -> String {
         let flights = lock(&self.flights);
@@ -278,6 +309,17 @@ impl Care {
         }
         last
     }
+}
+
+/// The bytes of large text the build on this thread holds.
+pub(super) fn held() -> usize {
+    HERE.with(|h| h.borrow().map_or(0, |(_, _, bytes)| bytes))
+}
+
+/// Work that may call the compiler and nothing waits for (the archives' writer): never beside
+/// a build that runs alone, and its `bytes` of large text within the budget, behind every build.
+pub(super) fn aside<R>(bytes: usize, work: impl FnOnce() -> R) -> R {
+    care().aside(bytes, work)
 }
 
 fn care() -> &'static Care {
@@ -389,6 +431,28 @@ mod tests {
             })
         });
         rx
+    }
+
+    #[test]
+    fn work_nothing_waits_for_goes_behind_every_build_and_stays_in_the_budget() {
+        let c = care(true, 10 * LARGE);
+        let (soon, later) = (Duration::from_millis(100), Duration::from_secs(20));
+        let (tx, rx) = mpsc::channel();
+        let (build, aside) = c.attempt("holder", || {
+            text(8 * LARGE);
+            let build = builds(c, &[4 * LARGE]);
+            assert!(build.recv_timeout(soon).is_err(), "no room yet");
+            let tx = tx.clone();
+            let aside = std::thread::spawn(move || c.aside(2 * LARGE, || tx.send(()).unwrap()));
+            // it fits, but a build waits
+            assert!(rx.recv_timeout(soon).is_err(), "behind the build that waits");
+            (build, aside)
+        });
+        build.recv_timeout(later).expect("the build first");
+        rx.recv_timeout(later).expect("then the other");
+        aside.join().unwrap();
+        assert_eq!(c.aside(1, || 7), 7);
+        assert_eq!(*lock(&c.large.as_ref().unwrap().held), 0);
     }
 
     #[test]

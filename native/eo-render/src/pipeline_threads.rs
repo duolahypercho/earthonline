@@ -468,7 +468,7 @@ pub fn own_archives_status() -> serde_json::Value {
     {
         let a = wgpu_hal::metal::own_archives();
         serde_json::json!({
-            "on": a.on, "hits": a.hits, "misses": a.misses, "stored": a.stored, "failed": a.failed,
+            "on": a.on, "hits": a.hits, "misses": a.misses, "stored": a.stored, "skipped": a.skipped, "failed": a.failed,
             "seconds_saved": a.saved_ms as f64 / 1e3, "mb": a.bytes >> 20,
         })
     }
