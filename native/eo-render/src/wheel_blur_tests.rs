@@ -185,7 +185,10 @@ fn wheel_blur_measures_the_tyres_on_the_mesh() {
 #[test]
 fn wheel_blur_smears_spokes_into_a_ring() {
     let opts = crate::GpuOptions::default();
-    let Ok(ctx) = crate::GpuContext::new(crate::GpuContext::create_instance(&opts), None, opts) else { return };
+    let Ok(ctx) = crate::GpuContext::new(crate::GpuContext::create_instance(&opts), None, opts) else {
+        eprintln!("skipped: no graphics card");
+        return;
+    };
     let (w, h) = (256u32, 256u32);
     let mut cam = Camera::new(glam::Vec3::ZERO, 0.0, 0.0, 1.0);
     cam.near = 0.05;
