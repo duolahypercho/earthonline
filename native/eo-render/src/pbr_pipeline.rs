@@ -119,7 +119,7 @@ pub const PLAY_DEFAULT_MASK: u32 = BIT_ONE_BRDF
     | BIT_TAG_MATERIALS;
 
 /// Flat switch list accepted by `eo-app` parsers (`main.rs`, `play.rs`, `ui.rs`, `net.rs`).
-pub const SWITCHES: [&str; 64] = [
+pub const SWITCHES: [&str; 66] = [
     "--kit-wall-datum", "--no-kit-wall-datum",
     "--rt-wardrobe", "--no-rt-wardrobe",
     "--vt-expanded-sources", "--no-vt-expanded-sources",
@@ -152,6 +152,7 @@ pub const SWITCHES: [&str; 64] = [
     "--organic-warp", "--no-organic-warp",
     "--smooth-uv", "--no-smooth-uv",
     "--tag-materials", "--no-tag-materials",
+    "--wall-condition", "--no-wall-condition", // no mask bit: eo-kit condition.rs reads it
 ];
 
 /// Value switch for the `--texture-stream` 4K pool VRAM budget in megabytes.

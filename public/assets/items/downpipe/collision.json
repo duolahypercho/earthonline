@@ -1,0 +1,19 @@
+{
+ "item": "downpipe",
+ "front": "+Z",
+ "frame": "GLB axes: +Y up, +Z front, same origin",
+ "boxes": [
+  {
+   "min": [
+    -0.05,
+    -1.3,
+    -0.0
+   ],
+   "max": [
+    0.05,
+    1.3,
+    0.171
+   ]
+  }
+ ]
+}

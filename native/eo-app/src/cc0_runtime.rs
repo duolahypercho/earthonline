@@ -405,12 +405,41 @@ pub(crate) fn sward_inputs(root: &Path, surveyed: bool) -> impl Iterator<Item = 
     })
 }
 
+/// Up to four GLB texture sets cooked as one layer, a quarter each (`authored::quarter_uv`).
+#[derive(Clone, Debug)]
+pub struct PackUv4kSpec {
+    pub material_key: String,
+    pub quarters: [Option<GlbUv4kSpec>; 4],
+}
+
+impl PackUv4kSpec {
+    fn digest(&self) -> String {
+        let quarter = |q: &Option<GlbUv4kSpec>| q.as_ref().map_or("-".into(), |s| format!("{}#{}", s.content_digest, s.material_index));
+        format!("pack-v1|{}", self.quarters.each_ref().map(quarter).join("|"))
+    }
+}
+
+fn decode_pack_uv4k_rgba(spec: &PackUv4kSpec) -> anyhow::Result<(usize, Vec<u8>, Vec<u8>, Vec<u8>)> {
+    const SIDE: usize = 4096;
+    let flat = |texel: [u8; 4]| texel.repeat(SIDE * SIDE);
+    let (mut albedo, mut normal, mut orm) = (flat([255; 4]), flat([128, 128, 255, 255]), flat([255, 128, 0, 255]));
+    for (q, set) in spec.quarters.iter().enumerate() {
+        let Some(set) = set else { continue };
+        let (side, a, n, o) = decode_glb_uv4k_rgba(set)?;
+        eo_render::authored::quarter_image(&mut albedo, SIDE, q, &a, side);
+        eo_render::authored::quarter_image(&mut normal, SIDE, q, &n, side);
+        eo_render::authored::quarter_image(&mut orm, SIDE, q, &o, side);
+    }
+    Ok((SIDE, albedo, normal, orm))
+}
+
 /// Source descriptor for an opt-in 4K BC7/BC5 UV0 layer uploaded into `cc0_albedo/normal/rhm`.
 #[derive(Clone, Debug)]
 pub enum Uv4kSpec {
     Asset(crate::gas_station::GasUv4kSpec),
     Surveyed(SurveyPlate),
     Glb(GlbUv4kSpec),
+    Pack(PackUv4kSpec),
 }
 
 impl Uv4kSpec {
@@ -418,6 +447,7 @@ impl Uv4kSpec {
         match self {
             Self::Asset(s) | Self::Surveyed(SurveyPlate(s)) => &s.material_key,
             Self::Glb(s) => &s.material_key,
+            Self::Pack(s) => &s.material_key,
         }
     }
 }
@@ -529,6 +559,7 @@ impl Cc0Runtime {
                 layers: Vec<u32>,
                 spec: GlbUv4kSpec,
             },
+            Uv4kPack(u32, PackUv4kSpec),
         }
         let mut sets = rc::all_sets();
         // The same jobs and worker limit. Hand the first two results directly
@@ -564,6 +595,10 @@ impl Cc0Runtime {
             match spec {
                 Uv4kSpec::Asset(s) | Uv4kSpec::Surveyed(SurveyPlate(s)) => {
                     items.push(CookItem::Uv4kAsset(layer, s, surveyed));
+                    total += 1;
+                }
+                Uv4kSpec::Pack(s) => {
+                    items.push(CookItem::Uv4kPack(layer, s));
                     total += 1;
                 }
                 Uv4kSpec::Glb(s) => {
@@ -717,6 +752,14 @@ impl Cc0Runtime {
                                 } else {
                                     ordinary()
                                 }.map_err(|e| format!("{}: {e:#}", spec.material_key));
+                                if tx.send((ac::SetKind::Material, *layer, res)).is_err() {
+                                    break;
+                                }
+                            }
+                            CookItem::Uv4kPack(layer, spec) => {
+                                let res = ac::cook_uv4k_cached(&spec.material_key, &spec.digest(), false, false, cache.as_deref(), || decode_pack_uv4k_rgba(spec))
+                                    .map(Payload::Full)
+                                    .map_err(|e| format!("{}: {e:#}", spec.material_key));
                                 if tx.send((ac::SetKind::Material, *layer, res)).is_err() {
                                     break;
                                 }

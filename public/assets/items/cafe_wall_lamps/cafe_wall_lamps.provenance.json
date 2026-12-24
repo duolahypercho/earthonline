@@ -1,0 +1,29 @@
+{
+ "version": "items-cafe_wall_lamps-v1",
+ "title": "cafe wall lamps",
+ "author": "Earth Online, with Poly Haven models and surfaces",
+ "page": "https://polyhaven.com",
+ "licence": "CC0-1.0",
+ "changes": [
+  "built by scripts/assets/build-shop-items.py; its materials baked into one texture set",
+  "1992 triangles brought to 1992"
+ ],
+ "front": "+Z",
+ "bulb": null,
+ "assets": {
+  "cafe_wall_lamps": {
+   "path": "external/household-items/cafe_wall_lamps/cafe_wall_lamps.glb",
+   "sha256": "fc43198fd88bae05f75af8de972addc248da614128ee99f7dee8194706698a0e",
+   "bytes": 137732,
+   "triangles": 1992,
+   "dimensionsM": [
+    0.1683,
+    0.2196,
+    3.4
+   ],
+   "sourceSha256": "fc43198fd88bae05f75af8de972addc248da614128ee99f7dee8194706698a0e",
+   "sourceBytes": 137732
+  }
+ },
+ "sources": []
+}

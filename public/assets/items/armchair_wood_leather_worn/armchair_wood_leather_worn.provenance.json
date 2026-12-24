@@ -1,0 +1,283 @@
+{
+ "version": "items-armchair_wood_leather_worn-v1",
+ "title": "worn wooden armchair with leather cushions",
+ "author": "Vibrant Nordic (scan); wear by script",
+ "page": "https://polyhaven.com/a/modern_arm_chair_01",
+ "licence": "CC0-1.0",
+ "aiGenerated": false,
+ "front": "+Z",
+ "changes": [
+  "both scan materials packed into one atlas",
+  "leather browned and paled where sat on; grain and cracking from a scanned CC0 leather at true size, strongest at the seat front and arm sides; wood rubbed; dust and lint"
+ ],
+ "pivotAnchor": "floor centre of footprint; front +Z",
+ "assets": {
+  "armchair_wood_leather_worn": {
+   "path": "external/household-items/armchair_wood_leather_worn/armchair_wood_leather_worn.glb",
+   "sha256": "100728e00f77f411ae190140e1d1f8ceb2319c5543eca4a6158f5f7fa2402d23",
+   "bytes": 4110528,
+   "triangles": 8916,
+   "dimensionsM": [
+    0.8203,
+    1.0229,
+    0.9866
+   ],
+   "sourceSha256": "1c20591e2d479c7f8b8a91f62ab4ae54174f70a7946e52b3cecc84c53f513796",
+   "sourceBytes": 11441312
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "brown_leather_albedo_4k.jpg",
+   "author": "Rob Tuytel",
+   "page": "https://polyhaven.com/a/brown_leather",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/brown_leather/brown_leather_albedo_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "0f126e18988acac12ec9489faa300507bf4d274dbde3c3447296d210b7561b4a",
+   "bytes": 7725981
+  },
+  {
+   "file": "brown_leather_nor_gl_4k.jpg",
+   "author": "Rob Tuytel",
+   "page": "https://polyhaven.com/a/brown_leather",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/brown_leather/brown_leather_nor_gl_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "d006853ae07c4a5e1edb2369bb35205f9a297cff785a5ff8117a5fe631668a12",
+   "bytes": 8761207
+  },
+  {
+   "file": "brown_leather_rough_4k.jpg",
+   "author": "Rob Tuytel",
+   "page": "https://polyhaven.com/a/brown_leather",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/brown_leather/brown_leather_rough_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "b8c97b6f150ff3ef36b66bfbb9859618a5fd385b1c23b9821233a838b4e8d126",
+   "bytes": 10471713
+  },
+  {
+   "file": "brown_leather_ao_4k.jpg",
+   "author": "Rob Tuytel",
+   "page": "https://polyhaven.com/a/brown_leather",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/brown_leather/brown_leather_ao_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "2457a4683c456bb28102c42c08d74251b65fa39f33f1ee98bb1c3e9afe35609c",
+   "bytes": 4854818
+  },
+  {
+   "file": "modern_arm_chair_01.bin",
+   "author": "Vibrant Nordic",
+   "page": "https://polyhaven.com/a/modern_arm_chair_01",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/modern_arm_chair_01/modern_arm_chair_01.bin",
+   "licence": "CC0-1.0",
+   "sha256": "8755f2f498c0bb165660379d1b045465751c16bbeaf553c8dd76bb14c16d1ff6",
+   "bytes": 240728
+  },
+  {
+   "file": "modern_arm_chair_01_4k.gltf",
+   "author": "Vibrant Nordic",
+   "page": "https://polyhaven.com/a/modern_arm_chair_01",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/modern_arm_chair_01/modern_arm_chair_01_4k.gltf",
+   "licence": "CC0-1.0",
+   "sha256": "cace1c8674fd19eee23b96e578cadec788e95f271913d3137a67a3b818c2e5be",
+   "bytes": 5121
+  },
+  {
+   "file": "textures/modern_arm_chair_01_legs_arm_4k.jpg",
+   "author": "Vibrant Nordic",
+   "page": "https://polyhaven.com/a/modern_arm_chair_01",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/modern_arm_chair_01/modern_arm_chair_01_legs_arm_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "53f211b883e4f2cd62b5a55ab2136c112090b0632afefbe5919c3dbe2d3f6e09",
+   "bytes": 7577101
+  },
+  {
+   "file": "textures/modern_arm_chair_01_legs_diff_4k.jpg",
+   "author": "Vibrant Nordic",
+   "page": "https://polyhaven.com/a/modern_arm_chair_01",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/modern_arm_chair_01/modern_arm_chair_01_legs_diff_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "1eff182edef4951fa4cb64b3a0426deef1428b17ec2964e702ec6e56699b914c",
+   "bytes": 6243534
+  },
+  {
+   "file": "textures/modern_arm_chair_01_legs_nor_gl_4k.jpg",
+   "author": "Vibrant Nordic",
+   "page": "https://polyhaven.com/a/modern_arm_chair_01",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/modern_arm_chair_01/modern_arm_chair_01_legs_nor_gl_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "0c862d6abf9043153f546fee89168e297cdbc9c7a06b7650f4b56231d5fb5f1f",
+   "bytes": 7563102
+  },
+  {
+   "file": "textures/modern_arm_chair_01_pillow_arm_4k.jpg",
+   "author": "Vibrant Nordic",
+   "page": "https://polyhaven.com/a/modern_arm_chair_01",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/modern_arm_chair_01/modern_arm_chair_01_pillow_arm_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "f7ee38427812efca31c968faff99d8f485b7dac81914ce4b1d3162456d455708",
+   "bytes": 4372384
+  },
+  {
+   "file": "textures/modern_arm_chair_01_pillow_diff_4k.jpg",
+   "author": "Vibrant Nordic",
+   "page": "https://polyhaven.com/a/modern_arm_chair_01",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/modern_arm_chair_01/modern_arm_chair_01_pillow_diff_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "9b0ff09a2a9b16693e30b66345abd00ccf0890b3df11e8d96f9f52c92ec10336",
+   "bytes": 2891837
+  },
+  {
+   "file": "textures/modern_arm_chair_01_pillow_nor_gl_4k.jpg",
+   "author": "Vibrant Nordic",
+   "page": "https://polyhaven.com/a/modern_arm_chair_01",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/modern_arm_chair_01/modern_arm_chair_01_pillow_nor_gl_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "c31c3a55c004db55ca6767b801150b5108ad4a4a2896af0564c764f5659c5871",
+   "bytes": 3975872
+  }
+ ],
+ "generator": {
+  "scripts": {
+   "chair.py": "1b12f707f63de52233b4f41799b110a4222f7da8813b96d5dfb731c0207ab0f4",
+   "cloth.py": "fb84dfb71eb5a6b0241f17f6ef1c79bd105b4a2f3e96fae1186c973e250a707d",
+   "tex.py": "6239e3da4df3fe5bff6e5a054830a00593a4e91beb9dac1d2d76ac23e8fc2c76",
+   "export.py": "e8626d1163ce7e3d895a0bd8c567121f52561bbef647512433172f5e2b25c431",
+   "glbw.py": "6570b459647820bfce210e7991b88d78efeee787abbd5e35f070d63094aea0b7",
+   "items_cfg.py": "55a7fb68b4024b2ed1578c9922b4f76468978d5a3ba71733a9ed1e537bfc6353"
+  },
+  "blender": "5.3.0",
+  "date": "2026-12-23"
+ },
+ "original": {
+  "author": "Vibrant Nordic (scan); wear by script",
+  "link": "https://polyhaven.com/a/modern_arm_chair_01",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "brown_leather_albedo_4k.jpg",
+    "author": "Rob Tuytel",
+    "page": "https://polyhaven.com/a/brown_leather",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/brown_leather/brown_leather_albedo_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "0f126e18988acac12ec9489faa300507bf4d274dbde3c3447296d210b7561b4a",
+    "bytes": 7725981
+   },
+   {
+    "file": "brown_leather_nor_gl_4k.jpg",
+    "author": "Rob Tuytel",
+    "page": "https://polyhaven.com/a/brown_leather",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/brown_leather/brown_leather_nor_gl_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "d006853ae07c4a5e1edb2369bb35205f9a297cff785a5ff8117a5fe631668a12",
+    "bytes": 8761207
+   },
+   {
+    "file": "brown_leather_rough_4k.jpg",
+    "author": "Rob Tuytel",
+    "page": "https://polyhaven.com/a/brown_leather",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/brown_leather/brown_leather_rough_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "b8c97b6f150ff3ef36b66bfbb9859618a5fd385b1c23b9821233a838b4e8d126",
+    "bytes": 10471713
+   },
+   {
+    "file": "brown_leather_ao_4k.jpg",
+    "author": "Rob Tuytel",
+    "page": "https://polyhaven.com/a/brown_leather",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/brown_leather/brown_leather_ao_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "2457a4683c456bb28102c42c08d74251b65fa39f33f1ee98bb1c3e9afe35609c",
+    "bytes": 4854818
+   },
+   {
+    "file": "modern_arm_chair_01.bin",
+    "author": "Vibrant Nordic",
+    "page": "https://polyhaven.com/a/modern_arm_chair_01",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/modern_arm_chair_01/modern_arm_chair_01.bin",
+    "licence": "CC0-1.0",
+    "sha256": "8755f2f498c0bb165660379d1b045465751c16bbeaf553c8dd76bb14c16d1ff6",
+    "bytes": 240728
+   },
+   {
+    "file": "modern_arm_chair_01_4k.gltf",
+    "author": "Vibrant Nordic",
+    "page": "https://polyhaven.com/a/modern_arm_chair_01",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/modern_arm_chair_01/modern_arm_chair_01_4k.gltf",
+    "licence": "CC0-1.0",
+    "sha256": "cace1c8674fd19eee23b96e578cadec788e95f271913d3137a67a3b818c2e5be",
+    "bytes": 5121
+   },
+   {
+    "file": "textures/modern_arm_chair_01_legs_arm_4k.jpg",
+    "author": "Vibrant Nordic",
+    "page": "https://polyhaven.com/a/modern_arm_chair_01",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/modern_arm_chair_01/modern_arm_chair_01_legs_arm_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "53f211b883e4f2cd62b5a55ab2136c112090b0632afefbe5919c3dbe2d3f6e09",
+    "bytes": 7577101
+   },
+   {
+    "file": "textures/modern_arm_chair_01_legs_diff_4k.jpg",
+    "author": "Vibrant Nordic",
+    "page": "https://polyhaven.com/a/modern_arm_chair_01",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/modern_arm_chair_01/modern_arm_chair_01_legs_diff_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "1eff182edef4951fa4cb64b3a0426deef1428b17ec2964e702ec6e56699b914c",
+    "bytes": 6243534
+   },
+   {
+    "file": "textures/modern_arm_chair_01_legs_nor_gl_4k.jpg",
+    "author": "Vibrant Nordic",
+    "page": "https://polyhaven.com/a/modern_arm_chair_01",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/modern_arm_chair_01/modern_arm_chair_01_legs_nor_gl_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "0c862d6abf9043153f546fee89168e297cdbc9c7a06b7650f4b56231d5fb5f1f",
+    "bytes": 7563102
+   },
+   {
+    "file": "textures/modern_arm_chair_01_pillow_arm_4k.jpg",
+    "author": "Vibrant Nordic",
+    "page": "https://polyhaven.com/a/modern_arm_chair_01",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/modern_arm_chair_01/modern_arm_chair_01_pillow_arm_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "f7ee38427812efca31c968faff99d8f485b7dac81914ce4b1d3162456d455708",
+    "bytes": 4372384
+   },
+   {
+    "file": "textures/modern_arm_chair_01_pillow_diff_4k.jpg",
+    "author": "Vibrant Nordic",
+    "page": "https://polyhaven.com/a/modern_arm_chair_01",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/modern_arm_chair_01/modern_arm_chair_01_pillow_diff_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "9b0ff09a2a9b16693e30b66345abd00ccf0890b3df11e8d96f9f52c92ec10336",
+    "bytes": 2891837
+   },
+   {
+    "file": "textures/modern_arm_chair_01_pillow_nor_gl_4k.jpg",
+    "author": "Vibrant Nordic",
+    "page": "https://polyhaven.com/a/modern_arm_chair_01",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/modern_arm_chair_01/modern_arm_chair_01_pillow_nor_gl_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "c31c3a55c004db55ca6767b801150b5108ad4a4a2896af0564c764f5659c5871",
+    "bytes": 3975872
+   }
+  ]
+ },
+ "halvedPictures": [
+  {
+   "sourceSha256": "5c07e6fa65a87915765dde86d6407deba716e82fc0982fbca602aadb707097fc",
+   "sha256": "f15b6e6ad38e7025aa2cade2dbc5c5e6e37267b2936c587ace1bf85b50d76886",
+   "medianTexelsPerMetreBefore": 1375
+  },
+  {
+   "sourceSha256": "796eb81e707c7727447a5b97c5347a31dd167d7e95520609abe9685c96a385b7",
+   "sha256": "d7636e8a25a5260ccb157490f3b918af7d9809187d0fef36d05a608562147ba8",
+   "medianTexelsPerMetreBefore": 1375
+  },
+  {
+   "sourceSha256": "9ad924d48df2baab44b0ce3b0a213944e18d5a9bbd96ebaa96cc1dfbc2bcd4ed",
+   "sha256": "c83ca4d52926fc00c08bc1d320a93e036f29149cdb5d37b0c00383932310b4ef",
+   "medianTexelsPerMetreBefore": 1375
+  }
+ ]
+}

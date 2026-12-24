@@ -1,0 +1,6 @@
+{
+ "item": "stool",
+ "front": "+Z",
+ "units": "m; plan axes x right, y back (away from the front), up; same origin as the GLB, where plan (x, y, up) is GLB (x, up, -y)",
+ "parts": []
+}

@@ -968,6 +968,189 @@ pub fn pieces(f: &Fence, ground: &dyn Fn(f64, f64) -> f64, blocked: &dyn Fn(f64,
     out
 }
 
+/// An old fence's amounts (`--wall-condition`; the caller asks for them). Every
+/// one is INFERRED from photographs of weathered board fences (team refs, back
+/// yards, none of them San Francisco); none is measured.
+pub mod wear {
+    /// A span's age is a uniform draw to this power: most near 0, a few near 1.
+    pub const AGE_SKEW: i32 = 3;
+    /// Older than this a span is in a bad way: no cap, its tops uneven.
+    pub const BAD_AGE: f64 = 0.55;
+    /// Lean from plumb (degrees): at least, and the most added with age.
+    pub const LEAN_MIN_DEG: f64 = 0.3;
+    pub const LEAN_AGE_DEG: f64 = 5.0;
+    /// Boards gone at age 1 (share), and the age under which none are.
+    pub const MISSING_SHARE: f64 = 0.06;
+    pub const MISSING_FROM_AGE: f64 = 0.15;
+    /// Boards slipped down at age 1 (share), and how far (m).
+    pub const SLIP_SHARE: f64 = 0.08;
+    pub const SLIP_M: (f64, f64) = (0.02, 0.10);
+    /// The chance a span has had boards replaced (then one or two).
+    pub const REPLACED_CHANCE: f64 = 0.45;
+    /// A bad span's tops: cut this far under the line at most (m).
+    pub const TOP_DROP_M: f64 = 0.06;
+}
+
+/// Whether the drawn fence can lean: its vertices need one line in the props'
+/// `pr_local` (props_instance.wgsl). Until it has it, nothing leans, so the
+/// solids never stand off the drawn boards.
+pub const LEAN_DRAWN: bool = false;
+
+/// One board's width (m): a nominal 6 in board dressed to 5-1/2 in (NIST PS 20),
+/// the grid props_yards.wgsl draws (`PR_FENCE_BOARD_M`).
+pub const BOARD_M: f64 = 5.5 * 0.0254;
+
+/// One fence span's condition, the same every time for the same ends.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpanWear {
+    pub seed: u32,
+    /// 0 sound .. 1 falling apart.
+    pub age: f64,
+    /// Sideways run per metre of height (toward the piece's local +X).
+    pub lean: f64,
+    /// Boards replaced in fresher wood, by board number (`board_runs`).
+    pub replaced: [Option<i64>; 2],
+}
+
+impl SpanWear {
+    pub fn of(f: &Fence) -> SpanWear {
+        let cm = |v: f64| (v * 100.0).round() as i64;
+        let seed = hash2(cm(f.a[0]), cm(f.a[1]), hash2(cm(f.b[0]), cm(f.b[1]), 61));
+        let u = |salt: u32| unit(hash2(seed as i64, 0, salt));
+        let age = u(1).powi(wear::AGE_SKEW);
+        let side = if u(2) < 0.5 { -1.0 } else { 1.0 };
+        let lean = side * (wear::LEAN_MIN_DEG + wear::LEAN_AGE_DEG * age).to_radians().tan();
+        // the span's boards: its ends measured along it, as `board_runs` does.
+        let (dx, dz) = (f.b[0] - f.a[0], f.b[1] - f.a[1]);
+        let len = dx.hypot(dz).max(1e-6);
+        let s0 = (f.a[0] * dx + f.a[1] * dz) / len;
+        let (k0, k1) = ((s0 / BOARD_M).ceil() as i64, ((s0 + len) / BOARD_M).floor() as i64);
+        let n = (k1 - k0).max(1);
+        let pick = |salt: u32| k0 + (u(salt) * n as f64) as i64;
+        let mut replaced = [None; 2];
+        if u(3) < wear::REPLACED_CHANCE {
+            replaced[0] = Some(pick(4));
+            if u(5) < 0.5 {
+                replaced[1] = Some(pick(6));
+            }
+        }
+        SpanWear { seed, age, lean, replaced }
+    }
+
+    /// No cap, uneven tops.
+    pub fn bad(&self) -> bool {
+        self.age > wear::BAD_AGE
+    }
+
+    /// Board `k`: None where it is gone, else (slipped down m, top cut m, replaced).
+    fn board(&self, k: i64) -> Option<(f64, f64, bool)> {
+        let u = |k: i64, salt: u32| unit(hash2(k, self.seed as i64, salt));
+        if self.replaced.contains(&Some(k)) {
+            return Some((0.0, 0.0, true));
+        }
+        if self.age > wear::MISSING_FROM_AGE && u(k, 71) < wear::MISSING_SHARE * self.age {
+            return None;
+        }
+        let slip = if u(k, 72) < wear::SLIP_SHARE * self.age { wear::SLIP_M.0 + (wear::SLIP_M.1 - wear::SLIP_M.0) * u(k, 73) } else { 0.0 };
+        let mut top = 0.0;
+        if self.bad() {
+            // (boards in twos to fours share a cut: the run starts at the last board that drew a start)
+            let start = (0..4).map(|d| k - d).find(|&j| u(j, 74) < 0.4 || j.rem_euclid(4) == 0).unwrap_or(k);
+            top = wear::TOP_DROP_M * u(start, 75);
+        }
+        Some((slip, top, false))
+    }
+}
+
+/// A run of a piece's boards drawn as one box: its centre along the piece from
+/// the piece's centre, its length, how far it has slipped down and how much its
+/// top is cut (m), and whether it is new wood.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BoardRun {
+    pub dz: f64,
+    pub length: f64,
+    pub drop: f64,
+    pub top_cut: f64,
+    pub fresh: bool,
+}
+
+/// A piece's boards as runs. Without wear one run, the whole piece. Board
+/// numbers count along the fence's whole line from the plan's origin, as the
+/// shader draws them, so a run's ends fall on drawn board edges and a board cut
+/// by a piece's end is the same in both pieces. A gone board is in no run.
+pub fn board_runs(p: &FencePiece, w: Option<&SpanWear>) -> Vec<BoardRun> {
+    let Some(w) = w else {
+        return vec![BoardRun { dz: 0.0, length: p.length, drop: 0.0, top_cut: 0.0, fresh: false }];
+    };
+    // (the position as the instance holds it, f32: the shader's board grid)
+    let mid = (p.pos[0] as f32) as f64 * p.yaw.sin() + (p.pos[2] as f32) as f64 * p.yaw.cos();
+    let (lo, hi) = (mid - 0.5 * p.length, mid + 0.5 * p.length);
+    let mut out: Vec<BoardRun> = vec![];
+    let mut joins = false;
+    for k in (lo / BOARD_M).floor() as i64..(hi / BOARD_M).ceil() as i64 {
+        let (a, b) = ((k as f64 * BOARD_M).max(lo), ((k + 1) as f64 * BOARD_M).min(hi));
+        if b - a < 1e-4 {
+            continue;
+        }
+        let Some((drop, top_cut, fresh)) = w.board(k) else {
+            joins = false;
+            continue;
+        };
+        match out.last_mut() {
+            Some(r) if joins && (r.drop, r.top_cut, r.fresh) == (drop, top_cut, fresh) => {
+                r.length += b - a;
+                r.dz += 0.5 * (b - a);
+            }
+            _ => out.push(BoardRun { dz: 0.5 * (a + b) - mid, length: b - a, drop, top_cut, fresh }),
+        }
+        joins = true;
+    }
+    out
+}
+
+/// One solid box of a fence: x across, y up, z along, turned by `yaw` (three.js).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FenceBox {
+    pub center: [f64; 3],
+    pub half: [f64; 3],
+    pub yaw: f64,
+}
+
+/// A piece's body as boxes: one over each unbroken stretch of boards (a gone
+/// board stays open), at the measured height (slipped and cut tops not
+/// followed). A leaning piece takes up to four tiers, each as wide as its own
+/// share of the lean, so none stands further into a yard than the boards do by
+/// more than one tier's run.
+pub fn solid_boxes(p: &FencePiece, runs: &[BoardRun], lean: f64) -> Vec<FenceBox> {
+    let mut stretches: Vec<(f64, f64)> = vec![];
+    for r in runs {
+        let (a, b) = (r.dz - 0.5 * r.length, r.dz + 0.5 * r.length);
+        match stretches.last_mut() {
+            Some(s) if a - s.1 < 1e-3 => s.1 = b,
+            _ => stretches.push((a, b)),
+        }
+    }
+    let tiers = ((lean.abs() * p.height / THICKNESS_M).ceil() as usize).clamp(1, 4);
+    let tier = p.height / tiers as f64;
+    let (s, c) = p.yaw.sin_cos();
+    let mut out = vec![];
+    for (a, b) in stretches {
+        let z = 0.5 * (a + b);
+        // the grade's rise over the stretch, taken into the box's height
+        let rise = (p.slope * (b - a)).abs();
+        for t in 0..tiers {
+            let y = (t as f64 + 0.5) * tier;
+            let x = lean * y;
+            out.push(FenceBox {
+                center: [p.pos[0] + x * c + z * s, p.pos[1] + p.slope * z + y, p.pos[2] - x * s + z * c],
+                half: [0.5 * (THICKNESS_M + lean.abs() * tier), 0.5 * (tier + rise), 0.5 * (b - a)],
+                yaw: p.yaw,
+            });
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -987,6 +1170,54 @@ mod tests {
             assert!((p.height - (1.8 + SINK_M)).abs() < 1e-9, "the top stays at the measured height");
             assert!((p.yaw - 0.0).abs() < 1e-9, "local +Z along +z");
             assert!(!(4.0..6.0).contains(&p.pos[2]));
+        }
+    }
+
+    fn piece() -> FencePiece {
+        FencePiece { pos: [0.0, 0.0, 1.0], yaw: 0.0, length: 2.0, height: 1.9, slope: 0.0 }
+    }
+
+    #[test]
+    fn a_sound_piece_is_one_run_and_one_box_and_a_gone_board_stays_open() {
+        let p = piece();
+        let whole = board_runs(&p, None);
+        assert_eq!(whole, vec![BoardRun { dz: 0.0, length: 2.0, drop: 0.0, top_cut: 0.0, fresh: false }]);
+        let b = solid_boxes(&p, &whole, 0.0);
+        assert_eq!(b.len(), 1);
+        assert!((b[0].half[0] - 0.5 * THICKNESS_M).abs() < 1e-9 && (b[0].half[2] - 1.0).abs() < 1e-9);
+        let gap = [BoardRun { dz: -0.6, length: 0.8, ..whole[0] }, BoardRun { dz: 0.5, length: 1.0, ..whole[0] }];
+        let b = solid_boxes(&p, &gap, 0.0);
+        assert_eq!(b.len(), 2);
+        let at = |z: f64| b.iter().any(|q| (z - q.center[2]).abs() <= q.half[2]);
+        assert!(at(0.4) && at(1.5) && !at(0.9), "{b:?}");
+    }
+
+    #[test]
+    fn a_leaning_piece_is_covered_tier_by_tier() {
+        let p = piece();
+        let lean = 0.1;
+        let b = solid_boxes(&p, &board_runs(&p, None), lean);
+        assert!(b.len() > 1 && b.len() <= 4, "{}", b.len());
+        for i in 0..=20 {
+            let y = p.height * i as f64 / 20.0;
+            assert!(b.iter().any(|q| (y - q.center[1]).abs() <= q.half[1] + 1e-9 && (lean * y - q.center[0]).abs() <= q.half[0] + 1e-9), "open at {y}");
+        }
+        assert!(b.iter().all(|q| 2.0 * q.half[0] < 0.6 * lean * p.height), "a tier is far narrower than one box over the whole lean: {b:?}");
+    }
+
+    #[test]
+    fn spans_age_the_same_every_time_and_mostly_a_little() {
+        let fences: Vec<Fence> = (0..400).map(|i| Fence { a: [i as f64 * 7.3, 0.0], b: [i as f64 * 7.3, 7.6], height_m: 1.8 }).collect();
+        let worn: Vec<SpanWear> = fences.iter().map(SpanWear::of).collect();
+        assert_eq!(worn, fences.iter().map(SpanWear::of).collect::<Vec<_>>());
+        let bad = worn.iter().filter(|w| w.bad()).count();
+        assert!(bad > 30 && bad < 130, "{bad} bad spans of 400");
+        let p = piece();
+        for w in &worn {
+            let runs = board_runs(&p, Some(w));
+            let total: f64 = runs.iter().map(|r| r.length).sum();
+            assert!(total <= p.length + 1e-9 && total > 0.5 * p.length, "{total}");
+            assert!(runs.iter().all(|r| r.dz.abs() + 0.5 * r.length <= 0.5 * p.length + 1e-9), "{runs:?}");
         }
     }
 

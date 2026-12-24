@@ -1,0 +1,31 @@
+{
+ "item": "table_lamp_cloth_shade",
+ "front": "+Z",
+ "frame": "GLB axes: +Y up, +Z front, same origin",
+ "boxes": [
+  {
+   "min": [
+    -0.1,
+    0.0,
+    -0.1
+   ],
+   "max": [
+    0.1,
+    0.36,
+    0.1
+   ]
+  },
+  {
+   "min": [
+    -0.1905,
+    0.373,
+    -0.1905
+   ],
+   "max": [
+    0.1905,
+    0.635,
+    0.1905
+   ]
+  }
+ ]
+}

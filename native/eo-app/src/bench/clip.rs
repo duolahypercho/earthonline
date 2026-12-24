@@ -23,6 +23,11 @@
 //! warm-up). Without `weather` the clip is clear, as before. The eye and the target run
 //! through the keys on a Catmull-Rom spline (uniform in key index, timed by
 //! `t`), so the camera's speed is continuous through each key.
+//! `near` is the near plane (m), for a camera indoors. With `"walker": true`
+//! the eye is a person's on foot (or the eye's height in metres, 1.7 without one): walk-in houses open round them and the front
+//! door swings as they reach it, as in play. `"moves": [{"at_s": 40.8, "part":
+//! "back_door", "open": true}]` then opens or shuts the nearest part of that id;
+//! a move of `front_door` makes that door wait for its times.
 //! With `"train_car":{"line":"BART","direction":0,"car":0}`, both vectors
 //! are metres from that car's centre at rail height, +X to the right when
 //! looking toward its nose (+Z), +Y up. Cars count from the front at zero.
@@ -82,6 +87,166 @@ struct Clip {
     /// (`anchor`) Optional named camera preset (`conservatory_wing`, `conservatory_dome`, `rustic_bridge`, `north_bank`).
     /// When set, key `eye`/`look_at` and impulse `from`/`to` act as world-metre offsets from that camera's `(eye, eye + fwd * 12)`.
     anchor: Option<String>,
+    /// (`near`) The near plane (m).
+    near: Option<f32>,
+    /// (`walker`) The eye is a person's on foot, and what their hand opens or shuts on the way.
+    walker: Option<f64>,
+    moves: Vec<PartMove>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct PartMove {
+    at_s: f64,
+    part: String,
+    #[serde(default = "yes")]
+    open: bool,
+}
+
+/// A move of this name is the walk-in house's own front door: named once, it waits for its
+/// times instead of swinging as it is reached.
+const FRONT_DOOR: &str = "front_door";
+
+fn yes() -> bool {
+    true
+}
+
+/// `walker`: true for the bench's eye height, or a height in metres.
+fn walker_eye(v: Option<&Value>) -> Result<Option<f64>> {
+    match v {
+        None | Some(Value::Null | Value::Bool(false)) => Ok(None),
+        Some(Value::Bool(true)) => Ok(Some(f64::from(crate::bench::EYE_HEIGHT_M))),
+        Some(v) => v.as_f64().filter(|h| (0.3..=2.5).contains(h)).map(Some).ok_or_else(|| anyhow!("walker is true or an eye height of 0.3 to 2.5 m")),
+    }
+}
+
+/// A still's `walker` (eye height) and `open` (what stands open), or None without a walker.
+pub(super) fn still_walker(shot: &serde_json::Map<String, Value>) -> Result<Option<(f64, Vec<PartMove>)>> {
+    let open: Vec<String> = shot.get("open").map(Vec::deserialize).transpose().context("open is a list of part ids")?.unwrap_or_default();
+    let eye = walker_eye(shot.get("walker"))?;
+    if eye.is_none() && !open.is_empty() {
+        bail!("open needs \"walker\"");
+    }
+    Ok(eye.map(|h| (h, open.into_iter().map(|part| PartMove { at_s: 0.0, part, open: true }).collect())))
+}
+
+/// No ground: the walker's height is the camera's.
+struct NoGround;
+
+impl eo_player::world::GroundProvider for NoGround {
+    fn ground_y(&self, _x: f64, _z: f64) -> f64 {
+        -1.0e4
+    }
+}
+
+/// (`walker`) The person whose eye the camera is: play's own doors and parts, with no body to stop.
+pub(super) struct Walker {
+    cw: eo_player::CollisionWorld,
+    player: eo_player::Player,
+    doors: crate::kit_doors::KitDoors,
+    hands: Option<crate::house_interact::HouseInteraction>,
+    next: usize,
+    eye_m: f64,
+}
+
+impl Walker {
+    pub(super) fn new(world: &crate::World, eye: DVec3, eye_m: f64) -> Self {
+        let empty = std::sync::Arc::new(eo_player::BuildingSet::empty());
+        let mut doors = crate::kit_doors::KitDoors::default();
+        doors.items = world.house_items.clone();
+        Self {
+            cw: eo_player::CollisionWorld::new(std::sync::Arc::new(NoGround), empty, 1),
+            player: eo_player::Player::new(eye - DVec3::Y * eye_m, 0.0),
+            doors,
+            hands: crate::house_interact::for_world(world.stucco_house_dynamic.clone()),
+            next: 0,
+            eye_m,
+        }
+    }
+
+    /// One frame before the models' pump: the feet under the eye, the doors round them.
+    fn before(&mut self, io: &mut Io, cam: &Camera, t: f64, moves: &[PartMove]) {
+        let feet = cam.eye.as_dvec3() - DVec3::Y * self.eye_m;
+        self.player.character.teleport_feet(feet);
+        if moves.iter().any(|m| m.part == FRONT_DOOR) {
+            for e in self.doors.open_entries() {
+                self.doors.set_manual_only(e.building, true);
+            }
+        }
+        while let Some(m) = moves.get(self.next).filter(|m| m.at_s <= t) {
+            self.next += 1;
+            if !self.hands.as_mut().is_some_and(|h| h.ask(feet, &m.part, m.open)) && !(m.part == FRONT_DOOR && self.front_door(feet, m.open)) {
+                eprintln!("clip: no part '{}' near the camera at {t:.1} s", m.part);
+            }
+        }
+        if let Some(kit) = io.models.kit.as_ref() {
+            self.doors.update(1.0 / 60.0, feet, &mut self.cw, kit);
+            self.doors.upload(kit, io.renderer, &io.ctx.queue);
+        }
+        crate::house_items::before_pump(io.models.items.as_mut(), self.hands.as_ref(), feet, cam.forward(), true);
+        io.models.set_open_doors(self.hands.as_ref(), Some(&self.doors));
+    }
+
+    /// (A still) What `moves` names stands open and everything else shut, once the items of the
+    /// houses round the eye are in.
+    pub(super) fn stand(&mut self, io: &mut Io, cam: &Camera, moves: &[PartMove], timeout_s: f64) -> Result<()> {
+        self.run(io, cam, moves, timeout_s, true)
+    }
+
+    /// Shuts what `moves` and the walk opened, for the next clip or still.
+    pub(super) fn leave(&mut self, io: &mut Io, cam: &Camera, moves: &[PartMove]) -> Result<()> {
+        let shut: Vec<PartMove> = moves.iter().map(|m| PartMove { at_s: 0.0, part: m.part.clone(), open: false }).collect();
+        self.next = 0;
+        for e in self.doors.open_entries() {
+            self.doors.set_front_door_open(e.building, false);
+        }
+        let done = self.run(io, cam, &shut, 10.0, false);
+        io.models.set_open_doors(None, None);
+        crate::house_items::forget_walker(io.models.items.as_mut());
+        done
+    }
+
+    /// Steps the doors with the eye standing still until all are at rest.
+    fn run(&mut self, io: &mut Io, cam: &Camera, moves: &[PartMove], timeout_s: f64, wait_for_items: bool) -> Result<()> {
+        let end = Instant::now() + Duration::from_secs_f64(timeout_s);
+        let mut at_rest = 0;
+        while at_rest < 30 {
+            for e in self.doors.open_entries() {
+                self.doors.set_manual_only(e.building, true);
+            }
+            let arrived = !wait_for_items || (!self.doors.open_entries().is_empty() && io.models.settled());
+            self.before(io, cam, if arrived { 0.0 } else { -1.0 }, moves);
+            io.models.pump(io.ctx, io.renderer, io.world, cam)?;
+            self.after(io);
+            io.renderer.update(&io.ctx.queue, cam);
+            eo_render::pace::submit_tick(&io.ctx.device, &io.ctx.queue);
+            let _ = io.ctx.device.poll(eo_render::wgpu::PollType::Poll);
+            let moving = self.doors.moving() || self.hands.as_ref().is_some_and(|h| h.parts_moving());
+            at_rest = if arrived && !moving { at_rest + 1 } else { 0 };
+            if Instant::now() > end {
+                eprintln!("walker: doors not at rest after {timeout_s:.0} s (houses open: {}, items in: {})", self.doors.open_entries().len(), io.models.settled());
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        Ok(())
+    }
+
+    /// Opens or shuts the front door nearest `feet`. False: no open house here.
+    fn front_door(&mut self, feet: DVec3, open: bool) -> bool {
+        let far = |e: &eo_render::enterable::KitEntry| crate::kit_doors::door_distance(e, feet);
+        let Some(e) = self.doors.open_entries().into_iter().min_by(|a, b| far(a).total_cmp(&far(b))) else { return false };
+        self.doors.set_front_door_open(e.building, open);
+        true
+    }
+
+    fn after(&mut self, io: &mut Io) {
+        crate::house_items::after_pump(io.models.items.as_mut(), self.hands.as_mut());
+        if let Some(hi) = &mut self.hands {
+            hi.step(1.0 / 60.0, &mut self.player, false, Some(&self.doors), &mut self.cw);
+            self.doors.set_exit_moves(hi.exit_moves());
+            hi.upload(io.renderer, &io.ctx.queue, io.models.stucco_house_light_base, io.models.shop_lights_generation);
+        }
+    }
 }
 
 struct ScriptedImpulse {
@@ -235,10 +400,17 @@ fn parse(v: Value) -> Result<Vec<Clip>> {
             Some(Value::String(s)) if matches!(s.as_str(), "conservatory_wing" | "conservatory_dome" | "rustic_bridge" | "north_bank") => Some(s.clone()),
             Some(_) => bail!("clip {name}: anchor must be conservatory_wing, conservatory_dome, rustic_bridge, or north_bank"),
         };
+        let near = shots::near_m(c.as_object().ok_or_else(|| anyhow!("clip {name} is not an object"))?, &format!("clip {name}"))?;
+        let walker = walker_eye(c.get("walker")).with_context(|| format!("clip {name}"))?;
+        let mut moves: Vec<PartMove> = c.get("moves").map(Vec::deserialize).transpose().with_context(|| format!("clip {name}: moves"))?.unwrap_or_default();
+        if !moves.is_empty() && walker.is_none() {
+            bail!("clip {name}: moves need \"walker\": true");
+        }
+        moves.sort_by(|a, b| a.at_s.total_cmp(&b.at_s));
         if train_car.is_some() && (ride.is_some() || anchor.is_some() || track_creature.is_some()) {
             bail!("clip {name}: train_car cannot be combined with ride, anchor or track_creature");
         }
-        out.push(Clip { name, seconds: seconds.clamp(0.1, 600.0), fps: f("fps", 10.0).clamp(1.0, 60.0), hour: f("time_of_day", 13.0), fov: f("fov", eo_render::camera::GAME_FOV_Y_DEG as f64), day, sky, weather, world_time, rail_time, train_car, keys, ride, flush_at_s, track_creature, liquid_impulses, anchor });
+        out.push(Clip { name, seconds: seconds.clamp(0.1, 600.0), fps: f("fps", 10.0).clamp(1.0, 60.0), hour: f("time_of_day", 13.0), fov: f("fov", eo_render::camera::GAME_FOV_Y_DEG as f64), day, sky, weather, world_time, rail_time, train_car, keys, ride, flush_at_s, track_creature, liquid_impulses, anchor, near, walker, moves });
     }
     Ok(out)
 }
@@ -347,6 +519,9 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
                 }
             },
         };
+        if let Some(near) = c.near {
+            cam.near = near;
+        }
         crate::ocean_habitat::dive_lens(world, &mut cam);
         Ok(cam)
     };
@@ -416,6 +591,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         p.set_drs_active(drs_on);
         p
     });
+    let mut walker = c.walker.map(|eye_m| Walker::new(world, cam0.eye.as_dvec3(), eye_m));
     for i in 0..=frames {
         let due = t0 + Duration::from_secs_f64(i as f64 / 60.0);
         let now = Instant::now();
@@ -511,7 +687,13 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         }
         io.renderer.observe_view(&cam, Some(view_t0 + i as f64 / 60.0));
         io.models.set_camera(cam.eye);
+        if let Some(w) = &mut walker {
+            w.before(io, &cam, clip_t, &c.moves);
+        }
         let pf = io.models.pump(io.ctx, io.renderer, io.world, &cam)?;
+        if let Some(w) = &mut walker {
+            w.after(io);
+        }
         if io.props.on {
             io.props.pump(io.ctx, io.renderer, &mut io.models.uploads, cam.eye, Some(io.agents.sim_time), 1.0 / 60.0);
             io.agents.parked = io.props.parked_agents(io.agents.lib.as_deref(), cam.eye).to_vec();
@@ -642,6 +824,11 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         w.set_always(true);
     }
     let achieved_fps = frames as f64 / t0.elapsed().as_secs_f64().max(1e-9);
+    // the next clip or still finds the doors shut and its own houses
+    if let Some(w) = &mut walker {
+        let last = cam_at(frames, io.agents.trains.as_ref())?;
+        w.leave(io, &last, &c.moves)?;
+    }
     let mut m = shots::common_json(io, "clip");
     m.insert("name".into(), json!(c.name));
     m.insert(
@@ -740,6 +927,20 @@ mod tests {
         for t in [json!(-1.), json!("morning"), json!(1e10)] {
             let v: Value = serde_json::from_str(&format!(r#"[{{"name":"bad","rail_time_s":{t},{KEYS}}}]"#)).unwrap();
             assert!(parse(v).is_err());
+        }
+    }
+
+    #[test]
+    fn a_walkers_clip_lists_what_it_opens_in_order_and_may_draw_nearer() {
+        let v: Value = serde_json::from_str(&format!(
+            r#"{{"name": "home", "near": 0.075, "walker": 1.59, "moves": [{{"at_s": 40.8, "part": "back_door"}}, {{"at_s": 3, "part": "tap", "open": false}}], {KEYS}}}"#
+        )).unwrap();
+        let c = parse(v).unwrap().remove(0);
+        assert_eq!((c.near, c.walker), (Some(0.075), Some(1.59)));
+        assert_eq!(c.moves.iter().map(|m| (m.part.as_str(), m.open)).collect::<Vec<_>>(), [("tap", false), ("back_door", true)]);
+        for bad in [r#""near": 0"#, r#""near": 2"#, r#""walker": 9"#, r#""moves": [{"at_s": 1, "part": "tap"}]"#, r#""walker": true, "moves": [{"part": "tap"}]"#] {
+            let v: Value = serde_json::from_str(&format!(r#"{{"name": "a", {bad}, {KEYS}}}"#)).unwrap();
+            assert!(parse(v).is_err(), "{bad}");
         }
     }
 

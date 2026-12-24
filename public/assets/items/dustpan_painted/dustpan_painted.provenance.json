@@ -1,0 +1,105 @@
+{
+ "version": "items-dustpan_painted-v1",
+ "title": "dustpan",
+ "author": "Balen",
+ "page": "https://polyhaven.com/a/dustpan",
+ "licence": "CC0-1.0",
+ "changes": [
+  "origin on the floor at the centre of the body footprint (offset [0.0, -0.0008, -0.0083] m)",
+  "front faces +Z, +Y up; node rotations baked into the vertices"
+ ],
+ "pivotAnchor": "floor mount; front +Z",
+ "front": "+Z",
+ "front_is": "mouth",
+ "bulb": null,
+ "assets": {
+  "dustpan_painted": {
+   "path": "external/household-items/dustpan_painted/dustpan_painted.glb",
+   "sha256": "c14ef2e79e163a2ce0e97d76edcd6be94e6992f3a16b449eccaa662438c6a73c",
+   "bytes": 8640808,
+   "triangles": 4332,
+   "dimensionsM": [
+    0.3321,
+    0.1003,
+    0.368
+   ],
+   "sourceSha256": "c14ef2e79e163a2ce0e97d76edcd6be94e6992f3a16b449eccaa662438c6a73c",
+   "sourceBytes": 8640808
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "dustpan.bin",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/dustpan/dustpan.bin",
+   "sha256": "14d316b081ed949f8897fcc26bdc7abb8775c630ad4fe69712f9eacf2e027c30",
+   "bytes": 108296
+  },
+  {
+   "file": "dustpan_2k.gltf",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/dustpan/dustpan_2k.gltf",
+   "sha256": "faca6028d5aa00ca8125f08c7aef3ca28679d2f2071c78348b1dfaa4804428e1",
+   "bytes": 2711
+  },
+  {
+   "file": "textures/dustpan_arm_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/dustpan/dustpan_arm_2k.jpg",
+   "sha256": "eacfc4e878eca0c0ab2712386ad773773e70f7e9b2cd1185d18848f39e3d2a20",
+   "bytes": 2749016
+  },
+  {
+   "file": "textures/dustpan_diff_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/dustpan/dustpan_diff_2k.jpg",
+   "sha256": "8918a21745d7c763c8d50cc323081875fba606d5dc5ecc997ca8d43ba797993e",
+   "bytes": 2521936
+  },
+  {
+   "file": "textures/dustpan_nor_gl_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/dustpan/dustpan_nor_gl_2k.jpg",
+   "sha256": "466baab5414d3a71559f3027813a7e12c65dbcff8b989c31cf57d3f56bfd04fc",
+   "bytes": 3233015
+  }
+ ],
+ "sourceFilesChecked": true,
+ "generator": {
+  "script": "items/src-scripts/build.py",
+  "scriptSha256": "b6957f25a2977d5c3841475b354be7f01b8116f63e57aded922176ad81fe6ae0",
+  "blender": "4.5.3 LTS"
+ },
+ "original": {
+  "author": "Balen",
+  "link": "https://polyhaven.com/a/dustpan",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "dustpan.bin",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/dustpan/dustpan.bin",
+    "sha256": "14d316b081ed949f8897fcc26bdc7abb8775c630ad4fe69712f9eacf2e027c30",
+    "bytes": 108296
+   },
+   {
+    "file": "dustpan_2k.gltf",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/dustpan/dustpan_2k.gltf",
+    "sha256": "faca6028d5aa00ca8125f08c7aef3ca28679d2f2071c78348b1dfaa4804428e1",
+    "bytes": 2711
+   },
+   {
+    "file": "textures/dustpan_arm_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/dustpan/dustpan_arm_2k.jpg",
+    "sha256": "eacfc4e878eca0c0ab2712386ad773773e70f7e9b2cd1185d18848f39e3d2a20",
+    "bytes": 2749016
+   },
+   {
+    "file": "textures/dustpan_diff_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/dustpan/dustpan_diff_2k.jpg",
+    "sha256": "8918a21745d7c763c8d50cc323081875fba606d5dc5ecc997ca8d43ba797993e",
+    "bytes": 2521936
+   },
+   {
+    "file": "textures/dustpan_nor_gl_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/dustpan/dustpan_nor_gl_2k.jpg",
+    "sha256": "466baab5414d3a71559f3027813a7e12c65dbcff8b989c31cf57d3f56bfd04fc",
+    "bytes": 3233015
+   }
+  ]
+ }
+}

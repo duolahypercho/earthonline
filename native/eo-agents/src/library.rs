@@ -1006,6 +1006,10 @@ fn motion_key(h: &mut Sha256, motions: &MotionRoots, opts: CookOptions) {
             h.update(format!("{}|{}|{}|{}|{}|{}|{}|{}|{:?}", r.name, r.slot, r.female, r.male, r.start_s, r.start_m, r.seconds, r.fps, r.family).as_bytes());
         }
     }
+    // (`--walk-in-shops`) the seated sip; nothing added without it.
+    if opts.lounge_motions && crate::motion::walk_in_shops() && motions.any() {
+        h.update(b"shop-motions-v1");
+    }
     // (`--people-gait`) symmetric facing, foot-grounded multi-gait bake; nothing added without it.
     if opts.realistic_gait && motions.any() {
         h.update(b"realistic-gait");

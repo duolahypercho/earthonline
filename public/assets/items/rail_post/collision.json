@@ -1,0 +1,19 @@
+{
+ "item": "rail_post",
+ "front": "+Z",
+ "frame": "GLB axes: +Y up, +Z front, same origin",
+ "boxes": [
+  {
+   "min": [
+    -0.047,
+    0.0,
+    -0.047
+   ],
+   "max": [
+    0.047,
+    1.035,
+    0.047
+   ]
+  }
+ ]
+}

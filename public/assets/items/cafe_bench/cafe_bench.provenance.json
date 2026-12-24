@@ -1,0 +1,40 @@
+{
+ "version": "items-cafe_bench-v1",
+ "title": "cafe bench",
+ "author": "Earth Online, with Poly Haven models and surfaces",
+ "page": "https://polyhaven.com",
+ "licence": "CC0-1.0",
+ "changes": [
+  "built by scripts/assets/build-shop-items.py; its materials baked into one texture set",
+  "1296 triangles brought to 1296"
+ ],
+ "front": "+Z",
+ "bulb": null,
+ "assets": {
+  "cafe_bench": {
+   "path": "external/household-items/cafe_bench/cafe_bench.glb",
+   "sha256": "ea3ece0246465473fdedb963470f86cd7ab3f668440beab7579dc0ad114dd99c",
+   "bytes": 19612136,
+   "triangles": 1296,
+   "dimensionsM": [
+    0.47,
+    0.98,
+    2.7
+   ],
+   "sourceSha256": "ea3ece0246465473fdedb963470f86cd7ab3f668440beab7579dc0ad114dd99c",
+   "sourceBytes": 19612136
+  }
+ },
+ "sources": [
+  {
+   "asset": "brown_leather",
+   "page": "https://polyhaven.com/a/brown_leather",
+   "licence": "CC0-1.0"
+  },
+  {
+   "asset": "oak_veneer_01",
+   "page": "https://polyhaven.com/a/oak_veneer_01",
+   "licence": "CC0-1.0"
+  }
+ ]
+}

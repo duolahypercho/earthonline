@@ -1,0 +1,19 @@
+{
+ "item": "rail_level",
+ "front": "+Z",
+ "frame": "GLB axes: +Y up, +Z front, same origin",
+ "boxes": [
+  {
+   "min": [
+    -0.5,
+    0.0,
+    -0.025
+   ],
+   "max": [
+    0.5,
+    0.9,
+    0.025
+   ]
+  }
+ ]
+}

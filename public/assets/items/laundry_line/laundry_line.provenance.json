@@ -1,0 +1,242 @@
+{
+ "version": "hard-laundry_line-v1",
+ "title": "laundry_line",
+ "author": "this project",
+ "page": "not published: original model",
+ "licence": "CC0-1.0",
+ "front": "+Z",
+ "changes": [
+  "two timber posts, eye screws, a sagging cord with a knot and tail, five wooden pegs, modelled from scratch; no clothes"
+ ],
+ "pivotAnchor": "floor centre of footprint; front -Y in model frame, +Z in glTF",
+ "assets": {
+  "laundry_line": {
+   "path": "external/household-items/laundry_line/laundry_line.glb",
+   "sha256": "d30c022adb262016352b82158bdfc3b324075201e2c8b62249ee8afa5e890d2a",
+   "bytes": 1168904,
+   "triangles": 4638,
+   "dimensionsM": [
+    3.1009,
+    1.962,
+    0.1009
+   ],
+   "sourceSha256": "d30c022adb262016352b82158bdfc3b324075201e2c8b62249ee8afa5e890d2a",
+   "sourceBytes": 1168904
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "Fabric030_1K-JPG_Color.jpg",
+   "page": "https://ambientcg.com/a/Fabric030",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Fabric030_1K-JPG.zip (zip sha256 82d4d00ccf901cf4707c5489005945ab8574933fc60437e26c6737f0436699e0)",
+   "sha256": "6388762708722de48cdbdfb4878b9ae6d8012de5948d564006067b629f0b84ef",
+   "bytes": 1681447
+  },
+  {
+   "file": "Fabric030_1K-JPG_NormalGL.jpg",
+   "page": "https://ambientcg.com/a/Fabric030",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Fabric030_1K-JPG.zip (zip sha256 82d4d00ccf901cf4707c5489005945ab8574933fc60437e26c6737f0436699e0)",
+   "sha256": "c9a8f4ff15527af0b226b8a8840405f944c45a32c2e4462864d3b0136827e6e2",
+   "bytes": 2682952
+  },
+  {
+   "file": "Fabric030_1K-JPG_Roughness.jpg",
+   "page": "https://ambientcg.com/a/Fabric030",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Fabric030_1K-JPG.zip (zip sha256 82d4d00ccf901cf4707c5489005945ab8574933fc60437e26c6737f0436699e0)",
+   "sha256": "221bf708cb614b01ae83b856376fa79fff22dc249d8a397ab0f89dd3b7fe6da6",
+   "bytes": 866950
+  },
+  {
+   "file": "Fabric030_1K-JPG_AmbientOcclusion.jpg",
+   "page": "https://ambientcg.com/a/Fabric030",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Fabric030_1K-JPG.zip (zip sha256 82d4d00ccf901cf4707c5489005945ab8574933fc60437e26c6737f0436699e0)",
+   "sha256": "c0f6be3cc6141868a44204dac5dc4a4f890ea585c0938bf9c06b7bf7ef99f802",
+   "bytes": 835879
+  },
+  {
+   "file": "fine_grained_wood_col_2k.jpg",
+   "page": "https://polyhaven.com/a/fine_grained_wood",
+   "author": "Rob Tuytel",
+   "licence": "CC0-1.0",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/fine_grained_wood/fine_grained_wood_col_2k.jpg",
+   "sha256": "d97b1ab2c5206ac43bc0c42f21878da14f4d02497fd21396399406c03f3755a9",
+   "bytes": 1327517
+  },
+  {
+   "file": "fine_grained_wood_nor_gl_2k.jpg",
+   "page": "https://polyhaven.com/a/fine_grained_wood",
+   "author": "Rob Tuytel",
+   "licence": "CC0-1.0",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/fine_grained_wood/fine_grained_wood_nor_gl_2k.jpg",
+   "sha256": "c76fcd29434978227db5a35b5b0238da1bee0fb5fa8cdfc6819a76c7ef723f3c",
+   "bytes": 855682
+  },
+  {
+   "file": "fine_grained_wood_arm_2k.jpg",
+   "page": "https://polyhaven.com/a/fine_grained_wood",
+   "author": "Rob Tuytel",
+   "licence": "CC0-1.0",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/fine_grained_wood/fine_grained_wood_arm_2k.jpg",
+   "sha256": "69fa4899a24fe3383bd8573c3068b107b387a576ab44adcc6b3bda2bac1dd43f",
+   "bytes": 1073682
+  },
+  {
+   "file": "Rust004_1K-JPG_Color.jpg",
+   "page": "https://ambientcg.com/a/Rust004",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Rust004_1K-JPG.zip (zip sha256 ffb700094aa35ad150da75b94db8b7f014c61b66932461c7777fdc9e566053e3)",
+   "sha256": "0ba114773b4be1e6e35e175425910b127b7ad17ee582c648650a2dfdb0157ee7",
+   "bytes": 1263482
+  },
+  {
+   "file": "Rust004_1K-JPG_NormalGL.jpg",
+   "page": "https://ambientcg.com/a/Rust004",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Rust004_1K-JPG.zip (zip sha256 ffb700094aa35ad150da75b94db8b7f014c61b66932461c7777fdc9e566053e3)",
+   "sha256": "6542ef7dc19eb0d0bf98d817c7e84911a0de93e6158cf3e8144b6d4d10fece7d",
+   "bytes": 1975974
+  },
+  {
+   "file": "Rust004_1K-JPG_Roughness.jpg",
+   "page": "https://ambientcg.com/a/Rust004",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Rust004_1K-JPG.zip (zip sha256 ffb700094aa35ad150da75b94db8b7f014c61b66932461c7777fdc9e566053e3)",
+   "sha256": "ebdd6e9c8b2de634d33c570128a42fa9d2dfca82fd9adac13a641bbc1a5129cb",
+   "bytes": 548414
+  },
+  {
+   "file": "Rust004_1K-JPG_Metalness.jpg",
+   "page": "https://ambientcg.com/a/Rust004",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Rust004_1K-JPG.zip (zip sha256 ffb700094aa35ad150da75b94db8b7f014c61b66932461c7777fdc9e566053e3)",
+   "sha256": "e59be31d5483ddcdc05f174b0fe373fb9f05b0cc02f897a164bf39bd10da9117",
+   "bytes": 319067
+  }
+ ],
+ "sourceFilesChecked": true,
+ "fonts": [],
+ "generator": {
+  "scripts": {
+   "lib.py": "81f4e3cfeb83b1f8599ab31b57bea6579f5dd8a36ef8122a10717d64ba8c1634",
+   "more.py": "c84a12ccc7b5659b96adfa59f11b2c988aaf0be3c33cb328515f0d4c69fd1a14"
+  }
+ },
+ "original": {
+  "author": "this project",
+  "link": "not published: original model",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "Fabric030_1K-JPG_Color.jpg",
+    "page": "https://ambientcg.com/a/Fabric030",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Fabric030_1K-JPG.zip (zip sha256 82d4d00ccf901cf4707c5489005945ab8574933fc60437e26c6737f0436699e0)",
+    "sha256": "6388762708722de48cdbdfb4878b9ae6d8012de5948d564006067b629f0b84ef",
+    "bytes": 1681447
+   },
+   {
+    "file": "Fabric030_1K-JPG_NormalGL.jpg",
+    "page": "https://ambientcg.com/a/Fabric030",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Fabric030_1K-JPG.zip (zip sha256 82d4d00ccf901cf4707c5489005945ab8574933fc60437e26c6737f0436699e0)",
+    "sha256": "c9a8f4ff15527af0b226b8a8840405f944c45a32c2e4462864d3b0136827e6e2",
+    "bytes": 2682952
+   },
+   {
+    "file": "Fabric030_1K-JPG_Roughness.jpg",
+    "page": "https://ambientcg.com/a/Fabric030",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Fabric030_1K-JPG.zip (zip sha256 82d4d00ccf901cf4707c5489005945ab8574933fc60437e26c6737f0436699e0)",
+    "sha256": "221bf708cb614b01ae83b856376fa79fff22dc249d8a397ab0f89dd3b7fe6da6",
+    "bytes": 866950
+   },
+   {
+    "file": "Fabric030_1K-JPG_AmbientOcclusion.jpg",
+    "page": "https://ambientcg.com/a/Fabric030",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Fabric030_1K-JPG.zip (zip sha256 82d4d00ccf901cf4707c5489005945ab8574933fc60437e26c6737f0436699e0)",
+    "sha256": "c0f6be3cc6141868a44204dac5dc4a4f890ea585c0938bf9c06b7bf7ef99f802",
+    "bytes": 835879
+   },
+   {
+    "file": "fine_grained_wood_col_2k.jpg",
+    "page": "https://polyhaven.com/a/fine_grained_wood",
+    "author": "Rob Tuytel",
+    "licence": "CC0-1.0",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/fine_grained_wood/fine_grained_wood_col_2k.jpg",
+    "sha256": "d97b1ab2c5206ac43bc0c42f21878da14f4d02497fd21396399406c03f3755a9",
+    "bytes": 1327517
+   },
+   {
+    "file": "fine_grained_wood_nor_gl_2k.jpg",
+    "page": "https://polyhaven.com/a/fine_grained_wood",
+    "author": "Rob Tuytel",
+    "licence": "CC0-1.0",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/fine_grained_wood/fine_grained_wood_nor_gl_2k.jpg",
+    "sha256": "c76fcd29434978227db5a35b5b0238da1bee0fb5fa8cdfc6819a76c7ef723f3c",
+    "bytes": 855682
+   },
+   {
+    "file": "fine_grained_wood_arm_2k.jpg",
+    "page": "https://polyhaven.com/a/fine_grained_wood",
+    "author": "Rob Tuytel",
+    "licence": "CC0-1.0",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/fine_grained_wood/fine_grained_wood_arm_2k.jpg",
+    "sha256": "69fa4899a24fe3383bd8573c3068b107b387a576ab44adcc6b3bda2bac1dd43f",
+    "bytes": 1073682
+   },
+   {
+    "file": "Rust004_1K-JPG_Color.jpg",
+    "page": "https://ambientcg.com/a/Rust004",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Rust004_1K-JPG.zip (zip sha256 ffb700094aa35ad150da75b94db8b7f014c61b66932461c7777fdc9e566053e3)",
+    "sha256": "0ba114773b4be1e6e35e175425910b127b7ad17ee582c648650a2dfdb0157ee7",
+    "bytes": 1263482
+   },
+   {
+    "file": "Rust004_1K-JPG_NormalGL.jpg",
+    "page": "https://ambientcg.com/a/Rust004",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Rust004_1K-JPG.zip (zip sha256 ffb700094aa35ad150da75b94db8b7f014c61b66932461c7777fdc9e566053e3)",
+    "sha256": "6542ef7dc19eb0d0bf98d817c7e84911a0de93e6158cf3e8144b6d4d10fece7d",
+    "bytes": 1975974
+   },
+   {
+    "file": "Rust004_1K-JPG_Roughness.jpg",
+    "page": "https://ambientcg.com/a/Rust004",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Rust004_1K-JPG.zip (zip sha256 ffb700094aa35ad150da75b94db8b7f014c61b66932461c7777fdc9e566053e3)",
+    "sha256": "ebdd6e9c8b2de634d33c570128a42fa9d2dfca82fd9adac13a641bbc1a5129cb",
+    "bytes": 548414
+   },
+   {
+    "file": "Rust004_1K-JPG_Metalness.jpg",
+    "page": "https://ambientcg.com/a/Rust004",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Rust004_1K-JPG.zip (zip sha256 ffb700094aa35ad150da75b94db8b7f014c61b66932461c7777fdc9e566053e3)",
+    "sha256": "e59be31d5483ddcdc05f174b0fe373fb9f05b0cc02f897a164bf39bd10da9117",
+    "bytes": 319067
+   }
+  ]
+ }
+}

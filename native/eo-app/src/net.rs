@@ -354,6 +354,10 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
     let mut tier = crate::quality::Switches::default(); // `--quality` and the lighting switches
     let mut it = raw.iter();
     while let Some(s) = it.next() {
+        if let Some(n) = crate::house_plans_switch(s, it.as_slice().first().map(String::as_str)) {
+            it.by_ref().take(n).for_each(drop); // the plan id, if one was given
+            continue;
+        }
         if let Some(n) = tier.take(s, it.as_slice().first().map(String::as_str))? {
             it.by_ref().take(n).for_each(drop); // the value it took, if any
             continue;

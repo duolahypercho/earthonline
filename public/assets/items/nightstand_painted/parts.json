@@ -1,0 +1,36 @@
+{
+ "item": "nightstand_painted",
+ "units": "m, +Y up, +Z front, item origin",
+ "front": "+Z",
+ "front_is": "drawer",
+ "bulb": null,
+ "parts": [
+  {
+   "name": "drawer",
+   "node": "drawer",
+   "asset": "nightstand_painted__drawer",
+   "loaded_at": "item origin",
+   "motion": "slide",
+   "axis": [
+    0,
+    0,
+    1
+   ],
+   "travel_m": [
+    0,
+    0.297
+   ],
+   "handle_point": [
+    0.0003,
+    0.5142,
+    0.2561
+   ],
+   "note": "drawer box depth 0.387 m measured; travel keeps 0.09 m inside the case (chosen)",
+   "pivot": [
+    0.0022,
+    0.4675,
+    0.2198
+   ]
+  }
+ ]
+}

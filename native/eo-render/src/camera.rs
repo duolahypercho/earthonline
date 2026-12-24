@@ -6,6 +6,8 @@ use glam::{Mat4, Vec3, Vec4};
 /// (`new THREE.PerspectiveCamera(52, 1, 0.5, 4200)` in src/citygen/renderer.js).
 pub const GAME_FOV_Y_DEG: f32 = 52.0;
 pub const GAME_NEAR_M: f32 = 0.5;
+/// The near plane in a room or a doorway, where a wall can be an arm's length off.
+pub const INDOOR_NEAR_M: f32 = 0.075;
 pub const GAME_FAR_M: f32 = 4200.0;
 /// (`--far-city`) the play camera's far plane: across the Bay to the East Bay
 /// shore and its hills (about 12-15 km from the city's hills; reverse-Z

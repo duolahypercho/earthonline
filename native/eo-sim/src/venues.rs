@@ -27,7 +27,10 @@ pub enum SmartSlotKind {
     CheckoutQueueSlot,
     CheckoutRegisterCashier,
     CheckoutRegisterShopper,
+    /// Where the barista does one thing (`cafe::Work`, by `group`).
     CafeCounter,
+    /// Where a cup is handed over (`group` 0) and where guests wait for theirs (1).
+    CafePickup,
     CafeSeat,
     OfficeDesk,
     HomeDoor,
@@ -90,6 +93,8 @@ pub struct VenueLayout {
     pub nav_nodes: Vec<InteriorNavNode>,
     /// Undirected walkable edges `(node_a, node_b)` between `nav_nodes`.
     pub nav_edges: Vec<(usize, usize)>,
+    /// The record of a cafe with staff and guests (`cafe.rs`).
+    pub cafe: Option<std::sync::Arc<crate::cafe::CafeRecord>>,
 }
 
 /// Runtime Smart-Object slot state.
@@ -210,6 +215,9 @@ pub struct Venue {
     pub nav_nodes: Vec<InteriorNavNode>,
     nav_adj: Vec<Vec<(usize, f64)>>,
     pub checkout_lanes: Vec<CheckoutLane>,
+    /// A cafe's orders and its barista, for a layout with places to work (`cafe.rs`).
+    pub counter: Option<crate::cafe::Counter>,
+    pub cafe: Option<std::sync::Arc<crate::cafe::CafeRecord>>,
     /// Sliding entrance door open fraction `[0, 1]`.
     pub door_open: f32,
     door_was_open: bool,
@@ -286,8 +294,11 @@ impl Venue {
             }
         }
 
+        let counter = slots.iter().any(|s| s.kind == SmartSlotKind::CafeCounter).then(Default::default);
         Self {
             id,
+            counter,
+            cafe: layout.cafe,
             building_id: layout.building_id,
             name: layout.name,
             kind: layout.kind,
@@ -391,6 +402,13 @@ impl Venue {
         let chosen = free[prefer_index % free.len()];
         self.slots[chosen as usize].occupant = citizen_id;
         Some(chosen)
+    }
+
+    /// Claim the first free slot of `kind` in `group`.
+    pub fn claim_in_group(&mut self, kind: SmartSlotKind, group: u16, citizen_id: u32) -> Option<SlotId> {
+        let s = self.slots.iter_mut().find(|s| s.kind == kind && s.group == group && s.is_free())?;
+        s.occupant = citizen_id;
+        Some(s.id)
     }
 
     /// Release a slot owned by `citizen_id`.
@@ -548,7 +566,8 @@ impl Venue {
         // 2. Checkout register scanning & FIFO queue advancement.
         let venue_id = self.id;
         for lane in &mut self.checkout_lanes {
-            if lane.active_shopper_id != ID_NONE {
+            // a cafe's guest is asked by the barista (`cafe::Counter`), nothing is scanned
+            if lane.active_shopper_id != ID_NONE && self.counter.is_none() {
                 lane.scan_timer_s -= dt;
                 if lane.scan_timer_s <= 0.0 {
                     let pos = self.slots[lane.shopper_slot as usize].pos;
@@ -899,6 +918,7 @@ pub fn bay_market_layout(ground_scale: f64, floor_y: f64) -> VenueLayout {
         slots,
         nav_nodes,
         nav_edges,
+        cafe: None,
     }
 }
 
@@ -944,6 +964,7 @@ pub fn house_layout(building_id: &str, name: &str, door_pos: P2, door_normal: P2
         slots,
         nav_nodes,
         nav_edges,
+        cafe: None,
     }
 }
 

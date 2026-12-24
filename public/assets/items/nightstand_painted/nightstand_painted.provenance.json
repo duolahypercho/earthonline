@@ -1,0 +1,108 @@
+{
+ "version": "items-nightstand_painted-v1",
+ "title": "painted_wooden_nightstand",
+ "author": "Kirill Sannikov",
+ "page": "https://polyhaven.com/a/painted_wooden_nightstand",
+ "licence": "CC0-1.0",
+ "changes": [
+  "origin on the floor at the centre of the body footprint (offset [-0.0011, -0.0, 0.0023] m)",
+  "front faces +Z, +Y up; node rotations baked into the vertices",
+  "flipped 1 inside-out shells",
+  "painted_wooden_nightstand: albedo eased into 0.03-0.85 linear luminance (15.47% of used texels were below, 0.00% above)",
+  "painted_wooden_nightstand: roughness limited to 0.04-0.98 (0.75% of used texels)"
+ ],
+ "pivotAnchor": "floor mount; front +Z",
+ "front": "+Z",
+ "front_is": "drawer",
+ "bulb": null,
+ "assets": {
+  "nightstand_painted": {
+   "path": "external/household-items/nightstand_painted/nightstand_painted.glb",
+   "sha256": "1e64cf05dcfbc8fe85f1b6ec199aba77f048f2f30a76a9fe27350b84af7a11e1",
+   "bytes": 5489152,
+   "triangles": 470,
+   "dimensionsM": [
+    0.5046,
+    0.6155,
+    0.5087
+   ],
+   "sourceSha256": "1e64cf05dcfbc8fe85f1b6ec199aba77f048f2f30a76a9fe27350b84af7a11e1",
+   "sourceBytes": 5489152
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "painted_wooden_nightstand.bin",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/painted_wooden_nightstand/painted_wooden_nightstand.bin",
+   "sha256": "67b0834c6d0337bd144a1f72045bfe4de029618766b344fa9ffc4c3fc3ee8865",
+   "bytes": 18916
+  },
+  {
+   "file": "painted_wooden_nightstand_2k.gltf",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/painted_wooden_nightstand/painted_wooden_nightstand_2k.gltf",
+   "sha256": "3e233db12511d58d688467ee90ff1b61f011a754cd1fa1c38ffc57e3627cccea",
+   "bytes": 4427
+  },
+  {
+   "file": "textures/painted_wooden_nightstand_arm_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/painted_wooden_nightstand/painted_wooden_nightstand_arm_2k.jpg",
+   "sha256": "ac922769053b13eb729a7f03ec4e9baf3aa499d3b02eb6e1c7987af67a5bed93",
+   "bytes": 2821002
+  },
+  {
+   "file": "textures/painted_wooden_nightstand_diff_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/painted_wooden_nightstand/painted_wooden_nightstand_diff_2k.jpg",
+   "sha256": "928da4a6ce20bc618edf3f2357c18e3a0af8fda00ae8dda8c2c5ea742e795aa3",
+   "bytes": 2270076
+  },
+  {
+   "file": "textures/painted_wooden_nightstand_nor_gl_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/painted_wooden_nightstand/painted_wooden_nightstand_nor_gl_2k.jpg",
+   "sha256": "1dcc8640f7f5e29d4dd1bc292740ea5d6bec9c2c0983eb9b1f5a01afd844adc9",
+   "bytes": 3102456
+  }
+ ],
+ "sourceFilesChecked": true,
+ "generator": {
+  "script": "items/src-scripts/build.py",
+  "scriptSha256": "b6957f25a2977d5c3841475b354be7f01b8116f63e57aded922176ad81fe6ae0",
+  "blender": "4.5.3 LTS"
+ },
+ "original": {
+  "author": "Kirill Sannikov",
+  "link": "https://polyhaven.com/a/painted_wooden_nightstand",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "painted_wooden_nightstand.bin",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/painted_wooden_nightstand/painted_wooden_nightstand.bin",
+    "sha256": "67b0834c6d0337bd144a1f72045bfe4de029618766b344fa9ffc4c3fc3ee8865",
+    "bytes": 18916
+   },
+   {
+    "file": "painted_wooden_nightstand_2k.gltf",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/painted_wooden_nightstand/painted_wooden_nightstand_2k.gltf",
+    "sha256": "3e233db12511d58d688467ee90ff1b61f011a754cd1fa1c38ffc57e3627cccea",
+    "bytes": 4427
+   },
+   {
+    "file": "textures/painted_wooden_nightstand_arm_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/painted_wooden_nightstand/painted_wooden_nightstand_arm_2k.jpg",
+    "sha256": "ac922769053b13eb729a7f03ec4e9baf3aa499d3b02eb6e1c7987af67a5bed93",
+    "bytes": 2821002
+   },
+   {
+    "file": "textures/painted_wooden_nightstand_diff_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/painted_wooden_nightstand/painted_wooden_nightstand_diff_2k.jpg",
+    "sha256": "928da4a6ce20bc618edf3f2357c18e3a0af8fda00ae8dda8c2c5ea742e795aa3",
+    "bytes": 2270076
+   },
+   {
+    "file": "textures/painted_wooden_nightstand_nor_gl_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/painted_wooden_nightstand/painted_wooden_nightstand_nor_gl_2k.jpg",
+    "sha256": "1dcc8640f7f5e29d4dd1bc292740ea5d6bec9c2c0983eb9b1f5a01afd844adc9",
+    "bytes": 3102456
+   }
+  ]
+ }
+}

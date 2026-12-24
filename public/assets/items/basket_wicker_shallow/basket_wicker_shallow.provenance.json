@@ -1,0 +1,106 @@
+{
+ "version": "items-basket_wicker_shallow-v1",
+ "title": "wicker_basket_01",
+ "author": "Kuutti Siitonen",
+ "page": "https://polyhaven.com/a/wicker_basket_01",
+ "licence": "CC0-1.0",
+ "changes": [
+  "origin on the floor at the centre of the body footprint (offset [-0.0003, -0.0009, -0.0004] m)",
+  "front faces +Z, +Y up; node rotations baked into the vertices",
+  "wicker_basket_01: albedo eased into 0.03-0.85 linear luminance (11.93% of used texels were below, 0.00% above)"
+ ],
+ "pivotAnchor": "floor mount; front +Z",
+ "front": "+Z",
+ "front_is": "long-side",
+ "bulb": null,
+ "assets": {
+  "basket_wicker_shallow": {
+   "path": "external/household-items/basket_wicker_shallow/basket_wicker_shallow.glb",
+   "sha256": "1887807a15fb0bb1d21b41d994e9dc3bbf043a9b4f50189920c4d41f4a4e8227",
+   "bytes": 7183668,
+   "triangles": 22276,
+   "dimensionsM": [
+    0.3832,
+    0.1174,
+    0.295
+   ],
+   "sourceSha256": "1887807a15fb0bb1d21b41d994e9dc3bbf043a9b4f50189920c4d41f4a4e8227",
+   "sourceBytes": 7183668
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "textures/wicker_basket_01_arm_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/wicker_basket_01/wicker_basket_01_arm_2k.jpg",
+   "sha256": "b1932ee1cd909fde89d4cd73b69b33d9c62b9bebf10063a37133461164f9e672",
+   "bytes": 2893672
+  },
+  {
+   "file": "textures/wicker_basket_01_diff_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/wicker_basket_01/wicker_basket_01_diff_2k.jpg",
+   "sha256": "ffc48a6f829f36d6baf7461cbe8d0b71971893315840d93c0e50f3c8b95a9dce",
+   "bytes": 2606521
+  },
+  {
+   "file": "textures/wicker_basket_01_nor_gl_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/wicker_basket_01/wicker_basket_01_nor_gl_2k.jpg",
+   "sha256": "74eb1bd455ff66f6dd00abe26fa5ad9669a5b67217f394be981d9b04d3e9e774",
+   "bytes": 2229761
+  },
+  {
+   "file": "wicker_basket_01.bin",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/wicker_basket_01/wicker_basket_01.bin",
+   "sha256": "8e96025ffcdc64a7e75d1aa980f2491b1219912a4554272cd1e192a966c399f8",
+   "bytes": 624920
+  },
+  {
+   "file": "wicker_basket_01_2k.gltf",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/wicker_basket_01/wicker_basket_01_2k.gltf",
+   "sha256": "bd02a364acb48039355642f69349f63d0fe9c635a33b4a57c44e6e24d672cb35",
+   "bytes": 2792
+  }
+ ],
+ "sourceFilesChecked": true,
+ "generator": {
+  "script": "items/src-scripts/build.py",
+  "scriptSha256": "b6957f25a2977d5c3841475b354be7f01b8116f63e57aded922176ad81fe6ae0",
+  "blender": "4.5.3 LTS"
+ },
+ "original": {
+  "author": "Kuutti Siitonen",
+  "link": "https://polyhaven.com/a/wicker_basket_01",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "textures/wicker_basket_01_arm_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/wicker_basket_01/wicker_basket_01_arm_2k.jpg",
+    "sha256": "b1932ee1cd909fde89d4cd73b69b33d9c62b9bebf10063a37133461164f9e672",
+    "bytes": 2893672
+   },
+   {
+    "file": "textures/wicker_basket_01_diff_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/wicker_basket_01/wicker_basket_01_diff_2k.jpg",
+    "sha256": "ffc48a6f829f36d6baf7461cbe8d0b71971893315840d93c0e50f3c8b95a9dce",
+    "bytes": 2606521
+   },
+   {
+    "file": "textures/wicker_basket_01_nor_gl_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/wicker_basket_01/wicker_basket_01_nor_gl_2k.jpg",
+    "sha256": "74eb1bd455ff66f6dd00abe26fa5ad9669a5b67217f394be981d9b04d3e9e774",
+    "bytes": 2229761
+   },
+   {
+    "file": "wicker_basket_01.bin",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/wicker_basket_01/wicker_basket_01.bin",
+    "sha256": "8e96025ffcdc64a7e75d1aa980f2491b1219912a4554272cd1e192a966c399f8",
+    "bytes": 624920
+   },
+   {
+    "file": "wicker_basket_01_2k.gltf",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/wicker_basket_01/wicker_basket_01_2k.gltf",
+    "sha256": "bd02a364acb48039355642f69349f63d0fe9c635a33b4a57c44e6e24d672cb35",
+    "bytes": 2792
+   }
+  ]
+ }
+}

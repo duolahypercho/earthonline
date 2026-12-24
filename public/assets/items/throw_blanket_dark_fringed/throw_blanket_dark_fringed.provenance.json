@@ -1,0 +1,142 @@
+{
+ "version": "items-throw_blanket_dark_fringed-v1",
+ "title": "thin dark fringed throw with a woven border",
+ "author": "made by script; fabric scan by colormass and Rico Cilliers",
+ "page": "https://polyhaven.com/a/poly_wool_herringbone",
+ "licence": "CC0-1.0",
+ "aiGenerated": false,
+ "front": "+Z",
+ "changes": [
+  "1.27 x 1.52 m sheet (50 x 60 in) settled on the couch by a position-based cloth solve, held within 3 cm of the back plane",
+  "fringe as single-sided ribbons, drawn double sided",
+  "scanned CC0 weave at true size, dyed dark, border stripes, lint"
+ ],
+ "pivotAnchor": "same origin and facing as couch_three_seat_worn: place both with one transform",
+ "assets": {
+  "throw_blanket_dark_fringed": {
+   "path": "external/household-items/throw_blanket_dark_fringed/throw_blanket_dark_fringed.glb",
+   "sha256": "13c4c45bda8e82b2b736f43e81d37792c27c66e8b10f2062ce9fdf07fca32c6f",
+   "bytes": 5089152,
+   "triangles": 17394,
+   "dimensionsM": [
+    1.2467,
+    0.7515,
+    0.8757
+   ],
+   "thinSheet": true,
+   "sourceSha256": "cd0de8d4843517712ecb545d99763b50e37fc2ed25729d7b9dfc27159128b834",
+   "sourceBytes": 18144196
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "poly_wool_herringbone_diff_4k.jpg",
+   "author": "colormass and Rico Cilliers",
+   "page": "https://polyhaven.com/a/poly_wool_herringbone",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/poly_wool_herringbone/poly_wool_herringbone_diff_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "a72582be1337c11e2e59a03e01ef0270f2c0f455a410c5cc667df9682e2c76ce",
+   "bytes": 13605843
+  },
+  {
+   "file": "poly_wool_herringbone_nor_gl_4k.jpg",
+   "author": "colormass and Rico Cilliers",
+   "page": "https://polyhaven.com/a/poly_wool_herringbone",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/poly_wool_herringbone/poly_wool_herringbone_nor_gl_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "d58370b656d08316b9aca02c3f627e0ffcf2dd22873c4cbeb343321ccd044620",
+   "bytes": 14307275
+  },
+  {
+   "file": "poly_wool_herringbone_rough_4k.jpg",
+   "author": "colormass and Rico Cilliers",
+   "page": "https://polyhaven.com/a/poly_wool_herringbone",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/poly_wool_herringbone/poly_wool_herringbone_rough_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "04ba7ce77111a715fd689aa420a6e880b3d166a11e2e9068ae52c0235f2c3329",
+   "bytes": 15049055
+  },
+  {
+   "file": "poly_wool_herringbone_ao_4k.jpg",
+   "author": "colormass and Rico Cilliers",
+   "page": "https://polyhaven.com/a/poly_wool_herringbone",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/poly_wool_herringbone/poly_wool_herringbone_ao_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "13df404fcc3f75050656c43de276e21673e0cd5f3ee28823766c9cb41c4346eb",
+   "bytes": 10187675
+  }
+ ],
+ "generator": {
+  "scripts": {
+   "throw.py": "da67c36d67a1ce39adf98ae29c2a04d052fdd161207ecfd746f2d839439bd17b",
+   "drape.py": "d67addf75c070788593fc957732274473d052da90074187702a98aeee05a1fa5",
+   "cloth.py": "fb84dfb71eb5a6b0241f17f6ef1c79bd105b4a2f3e96fae1186c973e250a707d",
+   "tex.py": "6239e3da4df3fe5bff6e5a054830a00593a4e91beb9dac1d2d76ac23e8fc2c76",
+   "export.py": "e8626d1163ce7e3d895a0bd8c567121f52561bbef647512433172f5e2b25c431",
+   "glbw.py": "6570b459647820bfce210e7991b88d78efeee787abbd5e35f070d63094aea0b7",
+   "items_cfg.py": "55a7fb68b4024b2ed1578c9922b4f76468978d5a3ba71733a9ed1e537bfc6353"
+  },
+  "blender": "5.3.0",
+  "date": "2026-12-23"
+ },
+ "original": {
+  "author": "made by script; fabric scan by colormass and Rico Cilliers",
+  "link": "https://polyhaven.com/a/poly_wool_herringbone",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "poly_wool_herringbone_diff_4k.jpg",
+    "author": "colormass and Rico Cilliers",
+    "page": "https://polyhaven.com/a/poly_wool_herringbone",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/poly_wool_herringbone/poly_wool_herringbone_diff_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "a72582be1337c11e2e59a03e01ef0270f2c0f455a410c5cc667df9682e2c76ce",
+    "bytes": 13605843
+   },
+   {
+    "file": "poly_wool_herringbone_nor_gl_4k.jpg",
+    "author": "colormass and Rico Cilliers",
+    "page": "https://polyhaven.com/a/poly_wool_herringbone",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/poly_wool_herringbone/poly_wool_herringbone_nor_gl_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "d58370b656d08316b9aca02c3f627e0ffcf2dd22873c4cbeb343321ccd044620",
+    "bytes": 14307275
+   },
+   {
+    "file": "poly_wool_herringbone_rough_4k.jpg",
+    "author": "colormass and Rico Cilliers",
+    "page": "https://polyhaven.com/a/poly_wool_herringbone",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/poly_wool_herringbone/poly_wool_herringbone_rough_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "04ba7ce77111a715fd689aa420a6e880b3d166a11e2e9068ae52c0235f2c3329",
+    "bytes": 15049055
+   },
+   {
+    "file": "poly_wool_herringbone_ao_4k.jpg",
+    "author": "colormass and Rico Cilliers",
+    "page": "https://polyhaven.com/a/poly_wool_herringbone",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/poly_wool_herringbone/poly_wool_herringbone_ao_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "13df404fcc3f75050656c43de276e21673e0cd5f3ee28823766c9cb41c4346eb",
+    "bytes": 10187675
+   }
+  ]
+ },
+ "halvedPictures": [
+  {
+   "sourceSha256": "2ad10da6003e8f48e96395108a68fdbd07bf913d993fb5cdac82b7cb83aabb05",
+   "sha256": "1270f1bfe460998d494973ae746331c8918f25e2a56eb1ac5c9c3730bbcef01a",
+   "medianTexelsPerMetreBefore": 2460
+  },
+  {
+   "sourceSha256": "66e1e0534407cc042c99b2392e0bf8e98177ae66dd8fd25699609b5d8ec32c3e",
+   "sha256": "5593c6fd53245789849a0accd1ee07f46713f015d763fc6e9e00c16002910078",
+   "medianTexelsPerMetreBefore": 2460
+  },
+  {
+   "sourceSha256": "e23f623a8c4f99ee8d31551c3a18cbb47af36ad3f8e676bd271a31400f517ee0",
+   "sha256": "c2ccb5dee9850a32e066f880402fee77ac1f7ce7f33b47ece02cf13cb10a3f49",
+   "medianTexelsPerMetreBefore": 2460
+  }
+ ]
+}

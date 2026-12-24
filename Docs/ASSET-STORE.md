@@ -160,3 +160,16 @@ and kept in the same store by SHA-256:
 `python3 scripts/assets/enhance-vehicles/build_treads.py --push` uploads them and
 `--fetch` downloads and checks them. They are not owner-only. Without them the
 tyres are drawn without tread maps.
+
+## Household items
+
+The things in and around a home (88 items, 223 GLBs, 307 MB), which a floor plan
+places by name (`--house-plans`) and `--front-fittings` hangs, are built by
+`scripts/assets/household-items/` into `external/household-items/<item>/` (or
+`EO_HOUSEHOLD_ITEMS_ROOT`), pinned by `native/assets/household-items.json`, and kept
+in the same store by SHA-256: `install.py ... --store DIR` in
+`scripts/assets/household-items/items/src-scripts/` copies them there and
+`install.py --fetch` downloads and checks them; `check_installed.py` checks the
+folder against the records. Each item's provenance, collision boxes and parts are
+text and stay in Git, in `public/assets/items/<item>/`. They are not owner-only.
+Without them a walk-in house stands empty and a front keeps its boxes.

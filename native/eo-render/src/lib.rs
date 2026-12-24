@@ -93,6 +93,7 @@ pub mod park_pbr4k;
 pub mod park_tree_mesh;
 pub mod hlod_trees; // hlod
 pub mod kit;
+pub mod shopfront_door; // (`--enterable-houses`) a shop's street door
 pub mod enterable; // (`--enterable-houses`) a kit house's door and walk-in shell
 pub mod enterable_plans; // (`--house-plans`) a walk-in house's rooms from a floor-plan template
 pub mod landmarks; // landmarks
@@ -169,12 +170,14 @@ pub mod yards; // the rear yards' ground classes in the terrain's shader (`--yar
 pub mod probe; // facade
 pub mod probe_grid; // the reflection probes on the streets round the camera (lighting)
 pub mod front_daylight; // the playable house's measured garden daylight (`--house-front-daylight`)
+pub mod fittings; // (`--front-fittings`) library items in the box parts' place in the near kit packs
 pub mod front_yard; // (`--front-yards`) the houses' front yards dressed: driveways, entry paths, beds, lawns
 pub mod ground_level; // (`--ground-level`) houses that meet their street: the planned fronts the yards are drawn from
 pub mod low_frontage; // (`--low-frontage-floor`) a building on two streets at different levels stands on the lower one it opens onto
 pub mod wall_settings; // `wall/weather` set in the running game, by building, place or world
 pub mod window_optics; // the playable house's traced window optics (`--house-window-optics`)
 pub mod glass_types;
+pub mod glass_settings; // `window/glass` set in the running game, by building, place or world
 pub mod rooms;
 pub mod scene_light; // (`--scene-light-capture`, CA0) the scene's linear light beside each capture
 pub mod one_camera; // (`--one-camera`, CA1) one metered camera with a plain response
@@ -4362,6 +4365,9 @@ impl Renderer {
         *self.last_eye.lock().unwrap() = cam.eye.to_array();
         if let Some(planet) = &self.planet {
             planet.update_clusters(queue, planes, cam.eye.to_array());
+            planet.update_glass(queue);
+        } else {
+            self.facade.update_glass(queue, None);
         }
         if let Some(m) = &self.model_lods && m.frame(queue, self.look.out_size().1) {
             self.invalidate_shadow_sources();

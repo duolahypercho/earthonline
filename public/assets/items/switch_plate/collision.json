@@ -1,0 +1,19 @@
+{
+ "item": "switch_plate",
+ "front": "+Z",
+ "frame": "GLB axes: +Y up, +Z front, same origin",
+ "boxes": [
+  {
+   "min": [
+    -0.035,
+    -0.057,
+    -0.0
+   ],
+   "max": [
+    0.035,
+    0.057,
+    0.006
+   ]
+  }
+ ]
+}

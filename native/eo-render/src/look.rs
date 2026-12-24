@@ -9354,7 +9354,7 @@ impl LookGpu {
         // A missing page pass (including a cold frame) must see only cascades.
         u.lx[LX_VSM..].fill([0.; 4]);
         if crate::rooms::real_windows() {
-            u.lx[LX_GLASS..].copy_from_slice(&crate::glass_types::rows());
+            u.lx[LX_GLASS..].copy_from_slice(&crate::glass_types::rows(regional));
         }
         if let Some(maps) = self.virtual_maps.as_ref().filter(|_| !regional) {
             maps.update(cascades[0].view_proj, f.key_dir, cam.eye.to_array(), fwd.to_array(), copy_step,

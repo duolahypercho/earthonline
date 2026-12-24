@@ -1,0 +1,36 @@
+{
+ "item": "trash_can_metal",
+ "units": "m, +Y up, +Z front, item origin",
+ "front": "+Z",
+ "front_is": "side",
+ "bulb": null,
+ "parts": [
+  {
+   "name": "lid",
+   "node": "lid",
+   "asset": "trash_can_metal__lid",
+   "loaded_at": "item origin",
+   "motion": "slide",
+   "axis": [
+    0,
+    1,
+    0
+   ],
+   "travel_m": [
+    0,
+    0.1
+   ],
+   "handle_point": [
+    0.0056,
+    0.9929,
+    -0.0057
+   ],
+   "note": "lifts off; travel chosen to clear the body",
+   "pivot": [
+    0.0082,
+    0.8708,
+    -0.004
+   ]
+  }
+ ]
+}

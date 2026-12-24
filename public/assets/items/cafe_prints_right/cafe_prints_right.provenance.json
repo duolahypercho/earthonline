@@ -1,0 +1,39 @@
+{
+ "version": "items-cafe_prints_right-v1",
+ "title": "cafe prints right",
+ "author": "Earth Online, with Poly Haven models and surfaces",
+ "page": "https://polyhaven.com",
+ "licence": "CC0-1.0",
+ "changes": [
+  "built by scripts/assets/build-shop-items.py; its materials baked into one texture set",
+  "480 triangles brought to 480"
+ ],
+ "front": "+Z",
+ "bulb": null,
+ "assets": {
+  "cafe_prints_right": {
+   "path": "external/household-items/cafe_prints_right/cafe_prints_right.glb",
+   "sha256": "afa4d073fb31a7f53fa6d224ac54a62be2333fbf20be738f75de94f1d3ffdd8c",
+   "bytes": 2421624,
+   "triangles": 480,
+   "dimensionsM": [
+    0.031,
+    1.45,
+    4.04
+   ],
+   "sourceSha256": "afa4d073fb31a7f53fa6d224ac54a62be2333fbf20be738f75de94f1d3ffdd8c",
+   "sourceBytes": 2421624
+  }
+ },
+ "sources": [
+  {
+   "asset": "oak_veneer_01",
+   "page": "https://polyhaven.com/a/oak_veneer_01",
+   "licence": "CC0-1.0"
+  },
+  {
+   "file": "art.png",
+   "made": "image generator, for this project (external/cc0/rooms-generated/README.json)"
+  }
+ ]
+}
