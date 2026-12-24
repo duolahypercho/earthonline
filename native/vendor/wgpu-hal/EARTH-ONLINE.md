@@ -425,7 +425,8 @@ one of its passes, again without the game. Nothing is loaded without the variabl
 
 ## Pipelines written to disk (diagnostic)
 
-With `EO_PIPELINE_DUMP=<folder>`, `src/metal/pipeline_dump.rs` writes each
+With `EO_PIPELINE_DUMP=<folder>` (and `EO_PIPELINE_DUMP_LABELS=<a,b>` for the
+pipelines whose label has one of these in it alone), `src/metal/pipeline_dump.rs` writes each
 pipeline's MSL as Metal gets it, the same stage translated without loop
 counters, without ray query state and without any check, and one line of
 `index.jsonl` with the fixed state. A tool can then build the same pipelines

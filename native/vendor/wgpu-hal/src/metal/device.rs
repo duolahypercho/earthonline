@@ -270,7 +270,7 @@ impl super::Device {
                 )
                 .map_err(|e| crate::PipelineError::Linkage(stage_bit, format!("MSL: {e:?}")))?;
                 // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md).
-                let dump_variants = if super::pipeline_dump::on() {
+                let dump_variants = if super::pipeline_dump::on(pipeline_label) {
                     super::pipeline_dump::variants(&module, &module_info, &options, &pipeline_options)
                 } else {
                     Vec::new()
@@ -501,7 +501,7 @@ impl super::Device {
 
                 // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md).
                 super::pipeline_reuse::note_stage(translated_ep_name, immutable_buffer_mask);
-                if super::pipeline_dump::on() {
+                if super::pipeline_dump::on(pipeline_label) {
                     super::pipeline_dump::stage(
                         pipeline_label.unwrap_or_default(),
                         stage.entry_point,
