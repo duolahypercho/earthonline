@@ -646,7 +646,7 @@ def furnish(front):
     put('living_lamp_cord', 'cord_lamp_to_socket', 1, 'living', X1 - 0.22, 1.37, 0.616, -90.0)
     put('living_outlet', 'outlet_plate', 1, 'living', X1, 1.37, 0.319, -90.0)
     put('table_books', 'books_stack', 1, 'living', X1 - 0.40, 1.145, 0.616, 17.0)
-    put('wall_picture', 'picture_frame_white_wide', 1, 'living', X1 - 0.02, 2.66, 1.42, -90.0)
+    put('wall_picture', 'picture_frame_white_wide', 1, 'living', X1, 2.66, 1.42, -90.0)
     # the television's socket: the cord runs 0.60 and its last 0.05 goes under the cabinet's end
     put('living_tv_cord', 'outlet_plate_with_plug_cord', 1, 'living', FRONT_X0,
         2.68 - SIZES['cabinet_low_long'][0] / 2 - 0.55, OUTLET_Z, 90.0)

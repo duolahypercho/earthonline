@@ -24,7 +24,8 @@
 //! `--plain-front-paths` (with `--frontage-paths`, off by default) lays a house's path as San
 //! Francisco's are: poured concrete level with the ground beside it, from the wall to one
 //! straight edge at the walk. No wall stone or block underfoot, no kerbs beside it; brick
-//! paths stay brick. The driveway is the same concrete: without the switch both wear
+//! paths stay brick. The concrete is the sidewalk's own scan in the sidewalk's own colour
+//! ([`POURED`]). The driveway is the same concrete: without the switch both wear
 //! `deck-concrete`, which is a parking garage's floor (dark, with its stalls' oil and tyres).
 //!
 //! Only on private ground (never inside the street's right of way or inside a
@@ -82,6 +83,25 @@ pub fn plain_paths() -> bool {
 /// Before any kit tile is cooked.
 pub fn set_plain_paths(on: bool) {
     PLAIN_PATHS.store(on, Ordering::Relaxed);
+}
+
+/// The kit finish of a house's poured concrete: a slot of its own behind the kit's palette
+/// (authored.rs), there only with `--plain-front-paths`, so that every other finish keeps its number.
+pub const POURED: &str = "poured-concrete";
+
+/// Whether the kit's palette and the city's shader hold [`POURED`].
+pub(crate) fn poured() -> bool {
+    #[cfg(test)]
+    if let Some(forced) = POURED_FORCED.with(|f| f.get()) {
+        return forced;
+    }
+    plain_paths()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// (tests) The finish for the palettes and shaders this thread builds.
+    pub(crate) static POURED_FORCED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 fn plain_paths_asked(args: &[String]) -> bool {
@@ -180,7 +200,8 @@ impl Finish {
             Finish::FlagstonePath => "limestone-ashlar",
             Finish::PaverPath => "painted-block",
             Finish::VestibuleTile => "terracotta",
-            Finish::StoneKerb | Finish::Poured => "cast-stone",
+            Finish::StoneKerb => "cast-stone",
+            Finish::Poured => POURED,
             Finish::GardenSoil => "asphalt-roof",
         }
     }
@@ -201,9 +222,10 @@ impl Finish {
             Finish::VestibuleTile => 0xd4c6b6,
             Finish::StoneKerb => 0xd2cfc8,
             Finish::GardenSoil => 0x483b2f,
-            // the walk's albedo and hue (look.rs `CONCRETE_AGED_ALBEDO`) over the finish's own #c9bfae:
-            // in photographs of Sunset fronts driveway and walk are one tone (within a tenth in sun)
-            Finish::Poured => 0xbdc8dd,
+            // the walk as it is drawn on a clear day (look.rs `CONCRETE_AGED_ALBEDO` under weathering.rs
+            // `WALK_TINT_CLEAR`) over the finish's own #9a968f: in photographs of Sunset fronts
+            // driveway and walk are one tone (within a tenth in sun)
+            Finish::Poured => 0xfff8e5,
         }
     }
 }
@@ -861,15 +883,93 @@ mod tests {
         }
     }
 
-    /// The poured concrete's albedo is the walk's, and it is not the finish a garage's floor is known by.
+    /// The poured concrete has the walk's scan and, channel by channel, the walk's clear-day colour, and
+    /// it is not the finish a garage's floor is known by.
     #[test]
     fn poured_concrete_has_the_walks_albedo() {
         let lin = |rgb: u32| [16, 8, 0].map(|k| eo_look::math::srgb_to_linear(f64::from((rgb >> k) & 255) / 255.0));
-        let own = eo_assets::kit::hex_to_linear("#c9bfae").unwrap();
+        let specs = eo_assets::kit::KitLibrary::load().unwrap().specs;
+        let own = eo_assets::kit::hex_to_linear(specs["deck-concrete"].p["color"].as_str().unwrap()).unwrap();
         let t = lin(Finish::Poured.tint());
-        let luma = 0.2126 * own[0] * t[0] + 0.7152 * own[1] * t[1] + 0.0722 * own[2] * t[2];
-        assert!((luma - crate::look::CONCRETE_AGED_ALBEDO).abs() < 0.01, "{luma}");
+        for k in 0..3 {
+            let (path, walk) = (own[k] * t[k], crate::look::CONCRETE_AGED_ALBEDO * crate::weathering::WALK_TINT_CLEAR[k]);
+            assert!((path / walk - 1.0).abs() < 0.02, "channel {k}: path {path:.4}, walk {walk:.4}");
+        }
+        let c = crate::cc0::kit_class(POURED).unwrap();
+        assert_eq!((c.a, c.mode), ("dirty_concrete", crate::cc0::MODE_NATURAL));
         assert_ne!(Finish::Poured.material(), Finish::RichDriveway.material());
+    }
+
+    /// The five places where cc0.wgsl knows a garage's floor by its scan leave the poured finish out,
+    /// and every other finish on that scan in: of the kit's materials the poured one alone is drawn in
+    /// the scan's own colours. Without the switch no module's text knows of it.
+    #[test]
+    fn a_garages_floor_stays_one_and_a_poured_path_is_none() {
+        let _switches = crate::garage_lights::SWITCHES.lock().unwrap_or_else(|e| e.into_inner());
+        use crate::look::{self, ShaderFeatures};
+        let forced = |on: bool, f: &dyn Fn() -> String| {
+            POURED_FORCED.with(|s| s.set(Some(on)));
+            let src = f();
+            POURED_FORCED.with(|s| s.set(None));
+            src
+        };
+        let full = ShaderFeatures { aaa_buildings: look::AAA_DETAIL, supermarket: true, physical_materials: true, weather_fx: true, ..ShaderFeatures::NONE };
+        for class in [look::CITY_GENERAL] {
+            let city = || look::with_shader_features(full, || look::city_shader_source_class(class));
+            let (on, off) = (forced(true, &city), forced(false, &city));
+            assert!(!off.contains("poured_path"));
+            assert_eq!(on.matches("!poured_path").count(), 5);
+            let plain: Vec<&str> = on.lines().filter(|l| !l.contains("let poured_path =") && !l.contains("(front_yard.rs `POURED`)")).collect();
+            let back = plain.join("\n").replace("(layer == CC0_L_DIRTY_CONCRETE && !poured_path)", "layer == CC0_L_DIRTY_CONCRETE").replace(" && !poured_path", "");
+            assert_eq!(back.trim_end(), off.lines().collect::<Vec<_>>().join("\n").trim_end(), "nothing else differs");
+            for (label, src) in [("on", &on), ("off", &off)] {
+                let module = wgpu::naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
+                let info = wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all()).validate(&module).unwrap_or_else(|e| panic!("{label}: {e:?}"));
+                #[cfg(target_os = "macos")]
+                {
+                    use wgpu::naga::back::msl;
+                    let opts = msl::Options { lang_version: (2, 4), ..Default::default() };
+                    msl::write_string(&module, &info, &opts, &msl::PipelineOptions::default()).unwrap_or_else(|e| panic!("{label} (msl): {e:?}"));
+                }
+                #[cfg(not(target_os = "macos"))]
+                let _ = info;
+            }
+        }
+        // cars, people and props carry cc0.wgsl too: their text is the same with the switch
+        let agents = || look::with_shader_features(full, || look::agent_shader_source(crate::ambient::ShaderLevels::Plane, look::ShadowLevels::Near, false));
+        for (label, src) in [("props", &crate::props::prop_draw_source as &dyn Fn() -> String), ("cars and people", &agents), ("the far city", &look::city_shader_source_far)] {
+            let (on, off) = (forced(true, src), forced(false, src));
+            assert!(on == off && !on.contains("poured_path"), "{label}");
+        }
+        // the kit's materials on this scan: garages under paint, the poured finish alone in its own colours
+        let lib = eo_assets::kit::KitLibrary::load().unwrap();
+        let mut names: Vec<&str> = lib.specs.keys().map(String::as_str).collect();
+        names.push(POURED);
+        let own: Vec<(&str, bool)> = names.into_iter().filter_map(|n| crate::cc0::kit_class(n).filter(|c| c.a == "dirty_concrete" || c.b == Some("dirty_concrete")).map(|c| (n, c.mode == crate::cc0::MODE_NATURAL))).collect();
+        assert!(own.contains(&("deck-concrete", false)) && own.contains(&(POURED, true)), "{own:?}");
+        assert!(own.iter().all(|(n, natural)| *natural == (*n == POURED)), "{own:?}");
+    }
+
+    /// The finish is one more slot at the palette's end, on the deck's kit maps, and only with the switch.
+    #[test]
+    fn the_poured_finish_moves_no_other() {
+        let lib = eo_assets::kit::KitLibrary::load().unwrap();
+        let palette = |on: bool| {
+            POURED_FORCED.with(|f| f.set(Some(on)));
+            let mut mt = crate::authored::MaterialTable::new();
+            let (base, names) = mt.register_kit_palette(&lib);
+            POURED_FORCED.with(|f| f.set(None));
+            (mt, base as usize, names)
+        };
+        let ((off, _, was), (on, base, now)) = (palette(false), palette(true));
+        assert!(!was.iter().any(|n| n == POURED));
+        assert_eq!(now[..was.len()], was[..]);
+        assert_eq!(now[was.len()..], [POURED]);
+        assert_eq!(on.layers.len(), off.layers.len(), "no kit map of its own");
+        assert_eq!(bytemuck::cast_slice::<_, u8>(&on.gpu[..off.gpu.len()]), bytemuck::cast_slice::<_, u8>(&off.gpu));
+        let deck = now.iter().position(|n| n == "deck-concrete").unwrap();
+        assert_eq!(bytemuck::bytes_of(&on.gpu[base + was.len()]), bytemuck::bytes_of(&on.gpu[base + deck]));
+        assert_eq!(on.by_name(POURED), Some((base + was.len()) as u32));
     }
 
     #[test]

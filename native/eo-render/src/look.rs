@@ -4330,6 +4330,8 @@ fn sf_select_receiver(
         "INDOOR_FINISH" => crate::indoor_finish::wanted() && weather_fx_floor,
         // (`--frontage-walk-tone`) the walk's tone on slabs without a kerb line: the city's near pipelines only
         "FRONTAGE_WALK_TONE" => crate::frontage_walk_tone::wanted() && weather_fx_floor,
+        // (`--plain-front-paths`) a house's path on the sidewalk's scan is no garage's floor: the city's near pipelines only
+        "POURED_PATHS" => crate::front_yard::poured() && weather_fx_floor,
         "LIGHT_BALANCE" => f.light_balance,
         // (`--canopy-light`) the crowns over the ground at the occlusion pass's stores (canopy.rs)
         "CANOPY_LIGHT" => f.canopy_light,

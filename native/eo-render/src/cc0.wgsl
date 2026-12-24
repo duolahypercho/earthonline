@@ -1228,10 +1228,18 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
             inv = cc0_linv(layer) * scale_ratio;
         }
     }
+// sf:POURED_PATHS+
+    // (front_yard.rs `POURED`) a house's path is the same scan in its own colours: no garage's floor
+    let poured_path = layer == CC0_L_DIRTY_CONCRETE && mode == CC0_MODE_NATURAL && kind == 5u && !vertex_colour;
+// sf:end
     var fr = fa_frame(n);
     var g_grid = vec3<f32>(1.0, 0.0, 0.0);
     if (!chart.supplied && (SF_GARAGE_CINEMATIC || SF_GARAGE_GRIME) && !vertex_colour && kind == 5u && abs(n.y) > 0.65
+// sf:POURED_PATHS-
         && (layer == CC0_L_DIRTY_CONCRETE || (CC0_GARAGE_PATINA && layer == CC0_L_CONCRETE_WALL_008 && mode == CC0_MODE_PAINTED)))
+// sf:POURED_PATHS+
+        && ((layer == CC0_L_DIRTY_CONCRETE && !poured_path) || (CC0_GARAGE_PATINA && layer == CC0_L_CONCRETE_WALL_008 && mode == CC0_MODE_PAINTED)))
+// sf:end
     {
         g_grid = cc0_garage_grid_ax(world);
         if (g_grid.z > 0.5) {
@@ -1338,7 +1346,11 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
         uv = cc0_pom(uv, gx, gy, layer, vt, e3.x, inv, fade);
     }
 // sf:end
+// sf:POURED_PATHS-
     let gl_floor_swap = SF_REF_LOOKDEV && !vertex_colour && kind == 5u && n.y > 0.65 && layer == CC0_L_DIRTY_CONCRETE;
+// sf:POURED_PATHS+
+    let gl_floor_swap = SF_REF_LOOKDEV && !vertex_colour && kind == 5u && n.y > 0.65 && layer == CC0_L_DIRTY_CONCRETE && !poured_path;
+// sf:end
     let tap_layer = select(layer, CC0_L_CONCRETE_FLOOR_WORN_001, gl_floor_swap);
     let tap_uv = select(uv, uv * 0.78, gl_floor_swap);
     let tap_gx = select(gx, gx * 0.78, gl_floor_swap);
@@ -2201,7 +2213,11 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
     // kit finish on the dirty concrete scan, cc0.rs): the slab's cure and trowel mottle, plus
     // (`--garage-floor-decals`) directional aisle tyre tracks and centered stall oil drips from
     // the garage stall layout (or, when `--no-garage-floor-decals`, the earlier cell-grid oil pools).
+// sf:POURED_PATHS-
     if (!vertex_colour && kind == 5u && n.y > 0.65 && layer == CC0_L_DIRTY_CONCRETE) {
+// sf:POURED_PATHS+
+    if (!vertex_colour && kind == 5u && n.y > 0.65 && layer == CC0_L_DIRTY_CONCRETE && !poured_path) {
+// sf:end
         let fw = max(length(dpx), length(dpy));
         let near = 1.0 - smoothstep(0.3, 1.6, fw);
         let mott = st_noise(world.xz / 6.3 + seed * 2.3) * 0.6 + st_noise(world.xz / 1.7 + seed * 7.1) * 0.4;
@@ -2630,7 +2646,11 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
         if (!no_roof_clamp && (kind == 5u || (kind == 4u && (*s).env <= 0 && (!SF_HOUSE || (ob.kind & 0xfffffe00u) == 0u))) && n.y > 0.65) {
 // sf:end
             let garage_rough_min = select(select(0.42, 0.18, SF_GARAGE_CINEMATIC), 0.10, SF_GARAGE_GRIME);
+// sf:POURED_PATHS-
             let rough_floor = select(0.78, garage_rough_min, layer == CC0_L_DIRTY_CONCRETE && CC0_GARAGE_FLOOR_DECALS);
+// sf:POURED_PATHS+
+            let rough_floor = select(0.78, garage_rough_min, layer == CC0_L_DIRTY_CONCRETE && !poured_path && CC0_GARAGE_FLOOR_DECALS);
+// sf:end
 // sf:PHYSICAL_MATERIALS&SURFACE_LIGHTING+
             out_rough = finish_roof_roughness(out_rough, m.params.y, rough_floor);
 // sf:PHYSICAL_MATERIALS&SURFACE_LIGHTING-
@@ -2718,7 +2738,11 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
             micro_tn = micro_tn * (1.48 + 0.35 * near_c);
         }
 // sf:end
+// sf:POURED_PATHS-
         if (SF_REF_LOOKDEV && kind == 5u && n.y > 0.65 && layer == CC0_L_DIRTY_CONCRETE && CC0_GARAGE_FLOOR_DECALS) {
+// sf:POURED_PATHS+
+        if (SF_REF_LOOKDEV && kind == 5u && n.y > 0.65 && layer == CC0_L_DIRTY_CONCRETE && !poured_path && CC0_GARAGE_FLOOR_DECALS) {
+// sf:end
             // (`--ref-lookdev`, Docs/GAME-REF-AUDIT.md) Authentic sealed power-troweled parking-garage
             // concrete floor (`concrete_floor_worn_001`): satin-gloss burnished concrete sealer
             // (`0.15..0.34`, never wet-water mirror) driven by the 4K scan roughness & pitted height

@@ -531,6 +531,13 @@ impl MaterialTable {
                 names.push("interior-smooth-plaster".to_string());
             }
         }
+        // (`--plain-front-paths`) a house's poured path and driveway, at the end like the plaster and
+        // on the deck's kit maps; its scan and mode are `cc0::kit_class`'s.
+        if let Some(deck) = names.iter().position(|n| n == "deck-concrete").filter(|_| crate::front_yard::poured() && names.len() < 255) {
+            let g = self.gpu[base as usize + deck];
+            self.push(crate::front_yard::POURED.to_string(), g);
+            names.push(crate::front_yard::POURED.to_string());
+        }
         (base, names)
     }
 

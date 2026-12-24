@@ -1363,18 +1363,39 @@ fn partitions_cached(hp: &HousePlan, level: usize) -> std::sync::Arc<Vec<[f64; 4
     v
 }
 
+/// The lines between which a level's walls are laid out on one axis (0 across, 1 back), and the
+/// middles between them. A stretched template's are `CELL_M` apart. A `fixed` plan's walls stand where
+/// its rooms end, to the millimetre: what hangs on a wall is a centimetre deep, and half a cell buried
+/// it or let it float. `fine` adds the cells to them, for a wall that also follows the house's outline.
+fn wall_lines(hp: &HousePlan, k: usize, cuts: &[[f64; 4]], axis: usize, fine: bool) -> (Vec<f64>, Vec<f64>) {
+    let size = [hp.front_width_m, hp.depth_m][axis];
+    let n = (size / CELL_M).ceil() as usize;
+    if !hp.fixed {
+        return ((0..=n).map(|i| i as f64 * CELL_M).collect(), (0..n).map(|i| (i as f64 + 0.5) * CELL_M).collect());
+    }
+    let ext = hp.exterior_wall_m;
+    let mut at: Vec<f64> = hp.levels[k].rooms.iter().flat_map(|r| r.all_rects()).chain(cuts.iter().copied()).flat_map(|r| [r[axis], r[axis + 2]]).collect();
+    at.extend([0.0, ext, size - ext, size]);
+    at.extend((0..if fine { n } else { 0 }).map(|i| i as f64 * CELL_M));
+    at.retain(|v| (0.0..=size).contains(v));
+    at.sort_by(f64::total_cmp);
+    at.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+    let mid = at.windows(2).map(|p| (p[0] + p[1]) / 2.0).collect();
+    (at, mid)
+}
+
 /// The partitions of one level: the cells inside the outer walls that no room covers (and,
 /// with `cut_doors`, no doorway), merged into rectangles (plan metres).
 fn partitions(hp: &HousePlan, level: usize, cut_doors: bool) -> Vec<[f64; 4]> {
     let lv = &hp.levels[level];
     let (w, d, ext) = (hp.front_width_m, hp.depth_m, hp.exterior_wall_m);
-    let nx = (w / CELL_M).ceil() as usize;
-    let ny = (d / CELL_M).ceil() as usize;
     let cuts: Vec<[f64; 4]> = if cut_doors { lv.doors.iter().map(door_cut).collect() } else { vec![] };
+    let ((xs, mid_x), (ys, mid_y)) = (wall_lines(hp, level, &cuts, 0, false), wall_lines(hp, level, &cuts, 1, false));
+    let (nx, ny) = (mid_x.len(), mid_y.len());
     let mut wall = vec![false; nx * ny];
     for j in 0..ny {
         for i in 0..nx {
-            let (x, y) = ((i as f64 + 0.5) * CELL_M, (j as f64 + 0.5) * CELL_M);
+            let (x, y) = (mid_x[i], mid_y[j]);
             if x < ext || x > w - ext || y < ext || y > d - ext {
                 continue; // the outer walls: the house's own shell
             }
@@ -1384,14 +1405,15 @@ fn partitions(hp: &HousePlan, level: usize, cut_doors: bool) -> Vec<[f64; 4]> {
             wall[j * nx + i] = true;
         }
     }
-    let mut out = merge_cells(&wall, nx, ny);
+    let mut out = merge_cells(&wall, &xs, &ys);
     // a sliver of a cell or two (a rounding at a corner) is no wall
     out.retain(|r| (r[2] - r[0]).min(r[3] - r[1]) >= 0.06 || (r[2] - r[0]).max(r[3] - r[1]) >= 0.3);
     out
 }
 
-/// Wall cells merged into (x0, y0, x1, y1) rectangles.
-fn merge_cells(wall: &[bool], nx: usize, ny: usize) -> Vec<[f64; 4]> {
+/// Wall cells between the lines `xs` and `ys` merged into (x0, y0, x1, y1) rectangles.
+fn merge_cells(wall: &[bool], xs: &[f64], ys: &[f64]) -> Vec<[f64; 4]> {
+    let (nx, ny) = (xs.len() - 1, ys.len() - 1);
     // greedy rectangles: along a row, then down while the whole run is wall
     let mut used = vec![false; nx * ny];
     let mut out = vec![];
@@ -1413,7 +1435,7 @@ fn merge_cells(wall: &[bool], nx: usize, ny: usize) -> Vec<[f64; 4]> {
                     used[jj * nx + q] = true;
                 }
             }
-            out.push([i as f64 * CELL_M, j as f64 * CELL_M, (i1 + 1) as f64 * CELL_M, (j1 + 1) as f64 * CELL_M]);
+            out.push([xs[i], ys[j], xs[i1 + 1], ys[j1 + 1]]);
         }
     }
     out
@@ -1486,8 +1508,8 @@ fn outer_walls(
 ) -> Vec<[f64; 6]> {
     let (pw, pd, ext, shift) = (hp.front_width_m, hp.depth_m, hp.exterior_wall_m, fit.shift);
     let mx = |x: f64| if fit.mirror { pw - x } else { x };
-    let nx = (pw / CELL_M).ceil() as usize;
-    let ny = (pd / CELL_M).ceil() as usize;
+    let ((xs, mid_x), (ys, mid_y)) = (wall_lines(hp, k, &[], 0, true), wall_lines(hp, k, &[], 1, true));
+    let (nx, ny) = (mid_x.len(), mid_y.len());
     let lv = &hp.levels[k];
     let clear_of = |p: [f64; 2], outline: &[[f64; 2]]| {
         (0..outline.len()).all(|i| {
@@ -1500,7 +1522,7 @@ fn outer_walls(
     let mut wall = vec![false; nx * ny];
     for j in 0..ny {
         for i in 0..nx {
-            let (x, y) = ((i as f64 + 0.5) * CELL_M, (j as f64 + 0.5) * CELL_M);
+            let (x, y) = (mid_x[i], mid_y[j]);
             if !(x < ext || x > pw - ext || y < ext || y > pd - ext)
                 || lv.rooms.iter().any(|r| r.all_rects().any(|rc| rect_contains(rc, x, y)))
             {
@@ -1513,7 +1535,7 @@ fn outer_walls(
             wall[j * nx + i] = outlines.iter().all(|o| eo_player_free_point_in_ring(at, o) && (lining || clear_of(at, o)));
         }
     }
-    let mut boxes: Vec<[f64; 6]> = merge_cells(&wall, nx, ny)
+    let mut boxes: Vec<[f64; 6]> = merge_cells(&wall, &xs, &ys)
         .into_iter()
         .map(|r| {
             let (a, b) = (mx(r[0]) + shift, mx(r[2]) + shift);
@@ -3428,6 +3450,37 @@ mod tests {
         assert!(!l0_walls.iter().any(|w| rect_contains(*w, 2.0, 7.40)), "tandem_garage internal seam walled");
         let l1_walls = partitions(dm, 1, true);
         assert!(!l1_walls.iter().any(|w| rect_contains(*w, 5.88, 1.20)), "living tunnel-overhang internal seam walled");
+    }
+
+    /// A fixed plan's inner walls stand where its rooms end: none reaches into a room, and right
+    /// behind a room's edge there is a wall or another room.
+    #[test]
+    fn a_fixed_plans_walls_stand_where_its_rooms_end() {
+        let plans = eo_kit::house_plans::all();
+        let fixed: Vec<_> = plans.iter().filter(|p| p.fixed).collect();
+        assert!(fixed.len() >= 2, "the walk-in homes");
+        for hp in fixed {
+            for (k, lv) in hp.levels.iter().enumerate() {
+                let walls = partitions(hp, k, false);
+                let rooms: Vec<[f64; 4]> = lv.rooms.iter().flat_map(|r| r.all_rects()).collect();
+                for w in &walls {
+                    assert!((w[2] - w[0]).min(w[3] - w[1]) > 0.05, "{} L{k}: a sliver {w:?}", hp.id);
+                    for r in &rooms {
+                        let (dx, dy) = (w[2].min(r[2]) - w[0].max(r[0]), w[3].min(r[3]) - w[1].max(r[1]));
+                        assert!(dx.min(dy) < 1e-6, "{} L{k}: wall {w:?} stands in room {r:?}", hp.id);
+                    }
+                }
+                let (e, w, d) = (hp.exterior_wall_m, hp.front_width_m, hp.depth_m);
+                let inside = |p: [f64; 2]| p[0] > e && p[0] < w - e && p[1] > e && p[1] < d - e;
+                for r in &rooms {
+                    let (mx, my) = ((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0);
+                    for p in [[r[0] - 0.001, my], [r[2] + 0.001, my], [mx, r[1] - 0.001], [mx, r[3] + 0.001]] {
+                        let held = walls.iter().chain(&rooms).any(|q| rect_contains(*q, p[0], p[1]));
+                        assert!(held || !inside(p), "{} L{k}: nothing right behind room {r:?} at {p:?}", hp.id);
+                    }
+                }
+            }
+        }
     }
 
     #[test]
