@@ -7489,6 +7489,12 @@ impl LookGpu {
         self.interior_volumes.lock().unwrap().iter().any(|v| v.contains(world))
     }
 
+    /// (`--indoor-meter`) How far inside an interior volume the camera stands (0 in none).
+    fn eye_in_volumes(&self, eye: [f32; 3]) -> f32 {
+        let share = self.interior_volumes.lock().unwrap().iter().map(|v| v.meter_share(eye)).fold(0.0, f32::max);
+        share.max(self.interior_enclosure.map_or(0.0, |e| e.to_interior_volume().meter_share(eye)))
+    }
+
     /// The porch lamp and its reach squared (w 0: none).
     pub(crate) fn porch_lamp(&self) -> [f32; 4] {
         self.porch_light[0]
@@ -9437,6 +9443,7 @@ impl LookGpu {
                 lift_car_w,
                 garage_indoor,
                 station_indoor,
+                (!regional && crate::indoor_meter::on()).then(|| self.eye_in_volumes(cam.eye.to_array())),
             );
         }
         let mut planes = [[0f32; 4]; 18];

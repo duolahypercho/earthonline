@@ -21,7 +21,7 @@ use eo_render::enterable::{KitEntry, PlanPose};
 use eo_render::kit::KitRuntime;
 use eo_render::rt_scene::{RtGeom, RtKey, model_geoms};
 use eo_render::scene::{BLEND_BIT, GpuObject, ObjectKind, Scene, Vertex};
-use eo_render::shop_lights::{GpuShopLight, INTERIOR_TUBE_Y_KIND, interior_practical};
+use eo_render::shop_lights::{GpuShopLight, INTERIOR_TUBE_Y_KIND, in_true_lux, interior_practical};
 use eo_render::upload::{Data, Job, Target, UploadQueue, Write};
 use eo_render::wgpu;
 use glam::{DQuat, DVec3, Mat3, Vec3};
@@ -57,6 +57,8 @@ const TAG_ITEMS: u64 = 1 << 55;
 const REVEAL_S: f32 = 0.5;
 /// How far a moving part's room is widened for culling.
 const PART_REACH_M: f32 = 0.6;
+/// The archetype of a plan people walk into from the street: its lamps are in true candela.
+const SHOP: &str = "shop";
 /// A lamp's reach: the plan gives none.
 const LAMP_REACH_M: f32 = 6.0;
 /// Items whose files are read at once at start-up.
@@ -810,7 +812,8 @@ impl HouseItems {
                 let at = DVec3::from_array(pose.to_world(l.level, s.at)).as_vec3().to_array();
                 let aim = DVec3::from_array(pose.world_dir(l.aim)).normalize_or(DVec3::NEG_Y).as_vec3().to_array();
                 let colour = s.color.map(|c| c as f32);
-                Some(interior_practical(at, aim, colour, s.candela as f32, LAMP_REACH_M, l.radius_m as f32, INTERIOR_TUBE_Y_KIND, false))
+                let light = interior_practical(at, aim, colour, s.candela as f32, LAMP_REACH_M, l.radius_m as f32, INTERIOR_TUBE_Y_KIND, false);
+                Some(if plan.archetype == SHOP { in_true_lux(light) } else { light })
             })
             .collect()
     }

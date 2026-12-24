@@ -6,23 +6,24 @@
  "licence": "CC0-1.0",
  "changes": [
   "built by scripts/assets/build-shop-items.py; its materials baked into one texture set",
-  "1992 triangles brought to 1992"
+  "1992 triangles brought to 1992",
+  "its lamps' faces in true luminance, no other part giving light (scripts/assets/lamp_faces.py)"
  ],
  "front": "+Z",
  "bulb": null,
  "assets": {
   "cafe_wall_lamps": {
-   "path": "external/household-items/cafe_wall_lamps/cafe_wall_lamps.glb",
-   "sha256": "fc43198fd88bae05f75af8de972addc248da614128ee99f7dee8194706698a0e",
-   "bytes": 137732,
+   "path": "external/household-items/cafe_wall_lamps/cafe_wall_lamps-2fc10c85.glb",
+   "sha256": "2fc10c855ef6788b8fc8c508490fd355fbd7c04b137850020957eb2ae4384ad5",
+   "bytes": 137740,
    "triangles": 1992,
    "dimensionsM": [
     0.1683,
     0.2196,
     3.4
    ],
-   "sourceSha256": "fc43198fd88bae05f75af8de972addc248da614128ee99f7dee8194706698a0e",
-   "sourceBytes": 137732
+   "sourceSha256": "2fc10c855ef6788b8fc8c508490fd355fbd7c04b137850020957eb2ae4384ad5",
+   "sourceBytes": 137740
   }
  },
  "sources": []

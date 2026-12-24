@@ -64,6 +64,10 @@ pub const F_WET_SURFACE: u32 = 1 << 22;
 /// (`--gas-station`) Horizontal glossy machinery/metal/solar tops (`brushed-stainless`, `diamond-plate`,
 /// `enamel-metal`, `solar-panel`): bypasses the dry tar-roof roughness clamp (`// sf:SUPERMARKET+`).
 pub const F_NO_ROOF_CLAMP: u32 = 1 << 23;
+/// A lamp's own glowing face, its emission a true luminance (a material named `...:nits`, its
+/// glTF emissive strength in cd/m2): the draw shader brings it onto the lamps' scale at night, and
+/// no traced ray counts it, as the lamp's light comes from its own `GpuShopLight`.
+pub const F_TRUE_NITS: u32 = 1 << 25;
 /// Playable house material routed to `CITY_SPECIAL` (`cull.wgsl::city_class`) so
 /// `CITY_GENERAL` can compile out `SF_HOUSE` and `HOUSE_VARYINGS` for all other buildings.
 pub const F_HOUSE_SPECIAL: u32 = 1 << 24;
@@ -1626,7 +1630,9 @@ impl Uv0HeroLibrary {
         table: &mut MaterialTable,
     ) -> u32 {
         let has_any_map = mat.albedo.is_some() || mat.normal.is_some() || mat.orm.is_some();
-        let s = mat.emissive_strength;
+        let nits = semantic_material_tag(&mat.name) == Some("nits");
+        let lit = if nits { F_TRUE_NITS } else { 0 };
+        let s = if nits { mat.emissive_strength / eo_look::phys::lux_per_unit() as f32 } else { mat.emissive_strength };
         let emissive = [mat.emissive[0] * s, mat.emissive[1] * s, mat.emissive[2] * s, 0.0];
         let glass_like = is_glass_material_name(&mat.name, mat.alpha_mode);
         let metallic = if mat.orm.is_none() && is_bare_metallic_tag(&mat.name) && mat.metallic < 0.5 {
@@ -1637,7 +1643,7 @@ impl Uv0HeroLibrary {
 
         if !has_any_map {
             let blend = mat.alpha_mode == AlphaMode::Blend;
-            let mut flags = if blend { F_BLEND } else { 0 };
+            let mut flags = lit | if blend { F_BLEND } else { 0 };
             if glass_like {
                 flags |= F_GLASS;
             }
@@ -1723,7 +1729,7 @@ impl Uv0HeroLibrary {
                 1.0,
             ],
             layer: rel_layer as i32,
-            flags: uv0_sign_flags(flags, &mat.name),
+            flags: lit | uv0_sign_flags(flags, &mat.name),
             rough_flatten: 0.0,
             thin_absorption: if glass_like && mat.alpha_mode == AlphaMode::Blend { 0.06 } else { 0.0 },
         };
@@ -2147,9 +2153,18 @@ mod kit_repeat_tests {
         lib.insert_mesh("bench_a", make_mesh(AlphaMode::Opaque, "steel"), false, &mut table);
         lib.insert_mesh("bench_b", make_mesh(AlphaMode::Opaque, "steel"), false, &mut table);
         lib.insert_mesh("globe", make_mesh(AlphaMode::Blend, "frosted_glass"), false, &mut table);
+        // a lamp's face is given in cd/m2 and drawn at that luminance; any other glow stays as authored
+        for (name, flag, strength) in [("lamp:nits", F_TRUE_NITS, 1.0 / eo_look::phys::lux_per_unit() as f32), ("lamp", 0, 1.0)] {
+            let mut lamp = make_mesh(AlphaMode::Opaque, name);
+            (lamp.materials[0].emissive, lamp.materials[0].emissive_strength) = ([1.0, 0.5, 0.25], 14150.0);
+            lib.insert_mesh(name, lamp, false, &mut table);
+            let got = table.gpu[lib.get(name).unwrap().materials[0] as usize];
+            assert_eq!(got.flags & F_TRUE_NITS, flag, "{name}");
+            assert!((got.emissive[0] - 14150.0 * strength).abs() < 1e-3 * 14150.0 * strength, "{name}: {:?}", got.emissive);
+        }
         assert!(table.has_uv0_maps());
         assert!(!table.has_alpha_mask());
-        assert_eq!(lib.len(), 3);
+        assert_eq!(lib.len(), 5);
         assert_eq!(lib.texture_layer_count(), 1, "identical 512px PBR maps deduplicate to 1 layer");
 
         lib.bind_texture_layers(&mut table, 25);

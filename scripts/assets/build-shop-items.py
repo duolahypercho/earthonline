@@ -22,6 +22,8 @@ import numpy as np
 from mathutils import Matrix, Vector
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from lamp_faces import set_faces
 ROOT = os.path.abspath(os.path.join(HERE, '..', '..'))
 spec = importlib.util.spec_from_file_location('rooms', os.path.join(HERE, 'build-furnished-rooms.py'))
 rooms = importlib.util.module_from_spec(spec)
@@ -30,6 +32,12 @@ spec.loader.exec_module(rooms)
 CAFE = rooms.CAFE
 HW, D, RH = CAFE['size'][0] / 2, CAFE['size'][2], CAFE['size'][1]
 BAR = D * 0.68
+# the room is under a floor: its ceiling hangs this far below the storey's height (eo-render enterable_plans.rs `UNDER_SLAB_M`)
+SLAB = 0.21
+# the lamps' faces, cd/m2: each lamp's candela in the plan over the area its face shows from below
+# (pendant bulb 0.0105 m2, track disc 0.00283 m2, wall globe 0.0176 m2). The pastry case's strip:
+# estimate: 450 lm a metre, a common display-case strip, so 143 cd over 0.0152 m2.
+FACES = {'cafe_pendants': 11700.0, 'cafe_tracks': 120000.0, 'cafe_wall_lamps': 2560.0, 'cafe_bar': 9450.0}
 
 # item: (where its origin stands in the room (x, into it, up), triangles at most, textures' side)
 FIXED = {
@@ -251,6 +259,9 @@ def export(name, objs, origin, most, side, sources):
     co = np.concatenate([np.array([v.co[:] for v in o.data.vertices]) for o in out])
     lo, hi = co.min(0), co.max(0)
     data = open(glb, 'rb').read()
+    if name in FACES:
+        data = set_faces(data, FACES[name])
+        open(glb, 'wb').write(data)
     here = os.path.join(ROOT, 'public', 'assets', 'items', name)
     os.makedirs(here, exist_ok=True)
     box = dict(min=[round(float(v), 4) for v in (lo[0], lo[2], -hi[1])], max=[round(float(v), 4) for v in (hi[0], hi[2], -lo[1])])
@@ -285,7 +296,7 @@ def plan(greens):
     wall = 0.2
     px, py = lambda x: round(x + HW + wall, 3), lambda y: round(y + wall, 3)
     place = lambda i, asset, x, y, up=0.0, yaw=0.0: dict(id=i, asset=f'items/{asset}', at=[px(x), py(y), round(up, 3)], yaw_deg=round(yaw, 1), room='shop')
-    put = [place(k[5:].replace('_', '-'), k, *at) for k, (at, _, _) in FIXED.items()]
+    put = [place(k[5:].replace('_', '-'), k, at[0], at[1], at[2] - (SLAB if at[2] == RH else 0)) for k, (at, _, _) in FIXED.items()]
     for i, (x, y, r, _) in enumerate(CAFE['tables']):
         put.append(place(f'table-{i}', 'cafe_table_68' if r > 0.32 else 'cafe_table_60', x, y))
     for i, (x, y, h, high, _) in enumerate(CAFE['seats']):
@@ -294,8 +305,8 @@ def plan(greens):
     for i, (item, (x, y, z), turn, _) in enumerate(greens):
         put.append(place(f'plant-{i}', item, x, y, z, math.degrees(turn) % 360))
     warm = [1.0, 0.76, 0.5]  # 3000 K, linear, as the engine's other lamps
-    lamps = [dict(id=f'pendant-{i}', at=[px(x), py(BAR + 0.25), round(RH - 1.2, 2)], color=warm, candela=160.0, belongs_to='pendants') for i, x in enumerate((-1.45, -0.2, 1.05))]
-    lamps += [dict(id=f'track-{i}', at=[px(x), py(y), round(RH - 0.2, 2)], color=warm, candela=420.0, belongs_to='tracks') for i, (x, y) in enumerate((x, y) for x in (-1.3, 1.3) for y in (1.1, 2.4, 3.7, 5.0))]
+    lamps = [dict(id=f'pendant-{i}', at=[px(x), py(BAR + 0.25), round(RH - SLAB - 1.2, 2)], color=warm, candela=160.0, belongs_to='pendants') for i, x in enumerate((-1.45, -0.2, 1.05))]
+    lamps += [dict(id=f'track-{i}', at=[px(x), py(y), round(RH - SLAB - 0.2, 2)], color=warm, candela=420.0, belongs_to='tracks') for i, (x, y) in enumerate((x, y) for x in (-1.3, 1.3) for y in (1.1, 2.4, 3.7, 5.0))]
     lamps += [dict(id=f'wall-{i}', at=[px(HW - 0.18), py(y), 2.38], color=warm, candela=45.0, belongs_to='wall-lamps') for i, y in enumerate((1.75, 5.0))]
     # strong enough together for the direct light EN 12464-1 asks for: 200 lx on the tables (a
     # self-service restaurant), 300 lx along the counter (a buffet)
@@ -317,7 +328,7 @@ def plan(greens):
     w, dp = round(2 * HW + 2 * wall, 3), round(D + 2 * wall, 3)
     return [dict(  # where people stand and sit stays in cafe-01.json, by the plan's id
         id='cafe-01', archetype='shop', storeys=1, front_width_m=w, depth_m=dp, exterior_wall_m=wall, opt_in=True, fixed=True,
-        needs=dict(clear_width_m=w, clear_depth_m=dp, sill_m=[-0.2, 0.2], storeys_above=True, entry='shop', records=[f'sf-building-{k}' for k in BUILDINGS]),
+        needs=dict(mirror=False, clear_width_m=w, clear_depth_m=dp, sill_m=[-0.2, 0.2], storeys_above=True, entry='shop', records=[f'sf-building-{k}' for k in BUILDINGS]),
         levels=[dict(height_m=RH, rooms=[dict(id='shop', kind='shop', rect=[wall, wall, round(w - wall, 3), round(dp - wall, 3)])],
                      doors=[dict(id='front', **{'from': 'outside'}, to='shop', at=[px(CAFE['door'][0]), wall], width_m=1.0, type='entry')])],
         finishes=[dict(name='cafe', by_kind=dict(shop=dict(wall_color_srgb='#E8E4DA', floor='oak', ceiling_color_srgb='#E6E4DE', base_trim_color_srgb='#E8E4DA', base_trim_height_m=0.14)))],

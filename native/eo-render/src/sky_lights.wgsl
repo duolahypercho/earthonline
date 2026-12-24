@@ -830,7 +830,8 @@ const INTERIOR_SHADOW_LIGHT_KIND: u32 = 11u;
 /// `p.kind`, emits `INTERIOR_SHADOW_LIGHT_KIND` (11) so `light_shadow.wgsl::ls_is_lamp` allocates
 /// a cached shadow tile in `lx_light_shadow_atlas`.
 fn lt_interior_shop(p: ShopLamp) {
-    let scale = select(lt.interior.z, lt.interior.x, p.security > 0.5);
+    // (`--walk-in-shops`) above 1.5: a lamp in true candela on the daylight's lux scale (`interior.w`)
+    let scale = select(select(lt.interior.z, lt.interior.x, p.security > 0.5), lt.interior.w, p.security > 1.5);
     if (scale <= 0.0) {
         return;
     }

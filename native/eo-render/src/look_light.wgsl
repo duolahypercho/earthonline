@@ -2221,7 +2221,9 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
                 direct_s = direct_s + key * brdf_sheen(n, v, l, sheen_col, 0.48) * sheen_w;
             }
         }
-        if (glass && !is_water) {
+        if (glass && !is_water && RM_REAL_WIN && rw_pane_r > 0.0) {
+            // (`--real-windows`) as below for the reflection: the sun's own glint keeps its colour
+        } else if (glass && !is_water) {
             // Physical low-E coated architectural glazing interference at grazing incidence.
             let opd_glass = 340.0 + 180.0 * sin(world.x * 0.09 + world.z * 0.08 + world.y * 0.05);
             let f_tf = brdf_thin_film_fresnel(brdf_vh, f0, opd_glass, 1.54);
@@ -3472,7 +3474,9 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     // Environment-reflection spectral thin-film (coated low-E architectural glazing & damp/wet road oil slicks)
     // placed AFTER BLEND_GLASS_RT_HOOK so `--glass-rt` reflections receive physical interference shifts,
     // plus brushed-metal multi-scatter energy recovery on sky/canyon IBL reflections.
-    if (glass && !is_water) {
+    if (glass && !is_water && RM_REAL_WIN && rw_pane_r > 0.0) {
+        // (`--real-windows`) this glass has its own measured reflectance; no film of a guessed thickness over it
+    } else if (glass && !is_water) {
         let opd_eg = 360.0 + 190.0 * sin(world.x * 0.08 + world.z * 0.07 + world.y * 0.04);
         let f_eg = brdf_thin_film_fresnel(nv, f0, opd_eg, 1.54);
         let eg_ratio = clamp(f_eg / max(brdf_f_schlick(nv, f0), vec3<f32>(0.02)), vec3<f32>(0.42), vec3<f32>(2.45));

@@ -56,6 +56,7 @@ const F_TEXTURED: u32 = 2u;
 const F_BLEND: u32 = 4u;
 const F_GLASS: u32 = 8u;
 const F_THIN_GLASS: u32 = 16u;
+const F_TRUE_NITS: u32 = 33554432u; // authored.rs: a lamp's face, in true luminance by day
 // the street surface material (street classes in the vertex alpha).
 const F_STREET: u32 = 32u;
 const F_FRONT_DAYLIGHT: u32 = 64u;
@@ -3994,6 +3995,11 @@ fn ivf_look(world: vec3<f32>, n: vec3<f32>) -> bool {
 
 fn shade(in: VOut) -> vec4<f32> {
     var m = materials[in.material];
+// sf:GARAGE_LIGHTS+
+    if ((m.flags & F_TRUE_NITS) != 0u) {
+        m.emissive = vec4<f32>(m.emissive.rgb * (gl_units() / GL_DAY_UNITS), m.emissive.w);
+    }
+// sf:end
     let ft_du = vec2<f32>(dpdx(in.ft.x), dpdy(in.ft.x));
     let ft_dv = vec2<f32>(dpdx(in.ft.y), dpdy(in.ft.y)); // a structure's formwork v (structures.wgsl)
     // Derivatives first, in uniform control flow.
@@ -5169,16 +5175,20 @@ fn shade(in: VOut) -> vec4<f32> {
                 //           (automatically picking up Stage 1 `draw-blend-rt` inline `ray_query` when `--glass-rt` is on);
                 //   44..56 m: smooth crossfade into matched Tier B `rm_hybrid_room`, raising alpha to 1.0
                 //           so culling the 3D Tier A room at 56 m is invisible with zero pop.
-                if (dot(ng_out, v) <= 0.0) {
-                    return vec4<f32>(0.0);
-                }
-                let cam_dist = length(in.world - frame.cam_pos.xyz);
                 // (`--house-plans`) before a plan's room: not the distance but how much of that room is
                 // there (kit.rs `PLAN_PANE_MARK`: 2, and 0 to 255 in the next byte), and no painted
                 // curtain over it
                 let plan_mark = objects[in.object].far_index_count;
                 let plan_pane = (plan_mark & 255u) == 2u;
-                let tier_b_blend = select(smoothstep(44.0, 56.0, cam_dist), 1.0 - f32((plan_mark >> 8u) & 255u) / 255.0, plan_pane);
+                // seen from the room: a room one can stand in has the pane's other side too, which keeps
+                // and mirrors the same share, of the room now; no painted room lies behind that side
+                let from_room = dot(ng_out, v) <= 0.0;
+                if (from_room && !(RM_REAL_WIN && plan_pane)) {
+                    return vec4<f32>(0.0);
+                }
+                let cam_dist = length(in.world - frame.cam_pos.xyz);
+                let far_or_unshown = select(smoothstep(44.0, 56.0, cam_dist), 1.0 - f32((plan_mark >> 8u) & 255u) / 255.0, plan_pane);
+                let tier_b_blend = select(far_or_unshown, 0.0, from_room);
                 n_light = rm_pane_normal(vec4<f32>(in.color, in.aux.y), in.world, ng_out);
                 if (dot(n_light, v) < 0.0) {
                     n_light = -n_light;
@@ -5285,7 +5295,7 @@ fn shade(in: VOut) -> vec4<f32> {
                     }
                 }
                 glass_canyon = true;
-                glass_ng = ng_out;
+                glass_ng = select(ng_out, -ng_out, from_room);
                 hybrid_tier_a_glass = true;
             } else
 // sf:end

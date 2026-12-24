@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 /// A house opens when its entry's mouth is this near the player (m)...
-const OPEN_M: f64 = 9.0;
+pub(crate) const OPEN_M: f64 = 9.0;
 /// ...and closes when it is this far and the player is not inside it (m).
 const CLOSE_M: f64 = 18.0;
 /// Houses whose outline's middle is this near are looked at (m).
@@ -92,6 +92,13 @@ pub(crate) fn inside(ring: &[[f64; 2]], x: f64, z: f64) -> bool {
 pub(crate) fn door_distance(e: &KitEntry, feet: DVec3) -> f64 {
     let front = (e.mouth[0] - feet.x).hypot(e.mouth[1] - feet.z);
     e.interior.exits.iter().map(|x| (x.basis.origin[0] - feet.x).hypot(x.basis.origin[1] - feet.z)).fold(front, f64::min)
+}
+
+/// Metres from `feet` to the wall from `a` to `b`, across the ground.
+fn off_edge(a: [f64; 2], b: [f64; 2], feet: DVec3) -> f64 {
+    let (d, q) = ([b[0] - a[0], b[1] - a[1]], [feet.x - a[0], feet.z - a[1]]);
+    let t = ((q[0] * d[0] + q[1] * d[1]) / (d[0] * d[0] + d[1] * d[1]).max(1e-9)).clamp(0.0, 1.0);
+    (q[0] - d[0] * t).hypot(q[1] - d[1] * t)
 }
 
 /// New house entries planned in one `KitDoors::update` at most.
@@ -248,7 +255,9 @@ impl KitDoors {
                     }
                     let n = poly.len() as f64;
                     let (cx, cz) = poly.iter().fold((0.0, 0.0), |a, p| (a.0 + p.x / n, a.1 + p.z / n));
-                    if (cx - feet.x).hypot(cz - feet.z) > LOOK_M {
+                    // a deep building's middle can be far from the door the player stands at
+                    let by_wall = || poly.iter().zip(poly.iter().cycle().skip(1)).any(|(a, b)| off_edge([a.x, a.z], [b.x, b.z], feet) <= OPEN_M);
+                    if (cx - feet.x).hypot(cz - feet.z) > LOOK_M && !by_wall() {
                         continue;
                     }
                     if let Some(e) = self.items.as_ref().filter(|_| !self.entries.contains_key(&b)).and_then(|i| i.entry(b)) {

@@ -4113,7 +4113,6 @@ impl AgentRuntime {
         self.last_hour = hour;
     }
 
-    /// (`--npc-life`) The legal kerb stalls residents' cars hold now (empty without it).
     /// (`--walk-in-shops`) A shop the kit has just fitted, for the residents to run.
     pub fn open_shop(&self, e: &eo_render::enterable::KitEntry) {
         if let (Some(v), Ok(mut shops)) = (crate::shops::venue(e), self.life_shared.shops.lock())
@@ -4122,6 +4121,11 @@ impl AgentRuntime {
             println!("walk-in shop: {} in {} at {:.1?}", v.name, v.building_id, v.entrance_outside);
             shops.push(v);
         }
+    }
+
+    /// (`--walk-in-shops`) The shops the residents have been told of.
+    pub fn shops_open(&self) -> usize {
+        self.life_shared.shops.lock().map_or(0, |s| s.len())
     }
 
     /// (`--supermarket`) The walkers within `radius_m` (on the ground plan) of `center` this frame:
@@ -4136,6 +4140,7 @@ impl AgentRuntime {
             .collect()
     }
 
+    /// (`--npc-life`) The legal kerb stalls residents' cars hold now (empty without it).
     pub fn occupied_stalls(&self) -> &std::collections::HashSet<u64> {
         &self.occupied_stalls
     }
