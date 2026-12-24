@@ -223,7 +223,7 @@ fn wheel_blur_smears_spokes_into_a_ring() {
     let still = run(0.0);
     // one spoke (72 degrees) while the shutter is open
     let turned = run(std::f32::consts::TAU / 5.0 / (0.5 * dt) * R);
-    let (mut lo, mut hi) = (f32::MAX, 0.0f32);
+    let (mut lo, mut hi, mut sharp) = (f32::MAX, 0.0f32, Vec::new());
     for y in 0..h {
         for x in 0..w {
             let (i, (r, _)) = ((y * w + x) as usize, polar(x, y));
@@ -231,9 +231,14 @@ fn wheel_blur_smears_spokes_into_a_ring() {
             assert!((0..4).all(|c| (still[i][c] - want[c]).abs() < 1e-3), "standing still, ({x},{y}): {:?}", still[i]);
             assert!((turned[i][3] - want[3]).abs() < 0.01, "alpha at ({x},{y})");
             if bar(x) || r > 1.05 { assert!((0..3).all(|c| (turned[i][c] - want[c]).abs() < 0.02), "beside the wheel ({x},{y}): {:?}", turned[i]); }
-            if (0.45..0.6).contains(&r) && !bar(x) { lo = lo.min(turned[i][0]); hi = hi.max(turned[i][0]); }
+            if (0.45..0.6).contains(&r) && !bar(x) {
+                lo = lo.min(turned[i][0]);
+                hi = hi.max(turned[i][0]);
+                if !(0.3..0.8).contains(&turned[i][0]) { sharp.push((x, y, r, turned[i][0])); }
+            }
         }
     }
     println!("the ring at half the radius: {lo:.3} to {hi:.3}, the spokes were 0.1 and 1.0");
+    println!("still sharp (x, y, share of the radius, value): {} pixels, {:.2?}", sharp.len(), &sharp[..sharp.len().min(12)]);
     assert!(lo > 0.3 && hi < 0.8, "{lo} {hi}");
 }
