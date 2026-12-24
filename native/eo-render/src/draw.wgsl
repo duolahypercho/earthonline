@@ -5129,16 +5129,20 @@ fn shade(in: VOut) -> vec4<f32> {
                 //           (automatically picking up Stage 1 `draw-blend-rt` inline `ray_query` when `--glass-rt` is on);
                 //   44..56 m: smooth crossfade into matched Tier B `rm_hybrid_room`, raising alpha to 1.0
                 //           so culling the 3D Tier A room at 56 m is invisible with zero pop.
-                if (dot(ng_out, v) <= 0.0) {
-                    return vec4<f32>(0.0);
-                }
-                let cam_dist = length(in.world - frame.cam_pos.xyz);
                 // (`--house-plans`) before a plan's room: not the distance but how much of that room is
                 // there (kit.rs `PLAN_PANE_MARK`: 2, and 0 to 255 in the next byte), and no painted
                 // curtain over it
                 let plan_mark = objects[in.object].far_index_count;
                 let plan_pane = (plan_mark & 255u) == 2u;
-                let tier_b_blend = select(smoothstep(44.0, 56.0, cam_dist), 1.0 - f32((plan_mark >> 8u) & 255u) / 255.0, plan_pane);
+                // seen from the room: a room one can stand in has the pane's other side too, which keeps
+                // and mirrors the same share, of the room now; no painted room lies behind that side
+                let from_room = dot(ng_out, v) <= 0.0;
+                if (from_room && !(RM_REAL_WIN && plan_pane)) {
+                    return vec4<f32>(0.0);
+                }
+                let cam_dist = length(in.world - frame.cam_pos.xyz);
+                let far_or_unshown = select(smoothstep(44.0, 56.0, cam_dist), 1.0 - f32((plan_mark >> 8u) & 255u) / 255.0, plan_pane);
+                let tier_b_blend = select(far_or_unshown, 0.0, from_room);
                 n_light = rm_pane_normal(vec4<f32>(in.color, in.aux.y), in.world, ng_out);
                 if (dot(n_light, v) < 0.0) {
                     n_light = -n_light;
@@ -5245,7 +5249,7 @@ fn shade(in: VOut) -> vec4<f32> {
                     }
                 }
                 glass_canyon = true;
-                glass_ng = ng_out;
+                glass_ng = select(ng_out, -ng_out, from_room);
                 hybrid_tier_a_glass = true;
             } else
 // sf:end
