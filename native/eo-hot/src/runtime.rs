@@ -96,7 +96,7 @@ struct Code {
     entries: Vec<(usize, u32)>,
     marks: usize,
     functions: Vec<String>,
-    /// those called before the last [`Loader::unmark`]: what built the side's pipelines
+    /// those called ahead of a job ([`Loader::unmark`]): what built the side's pipelines
     earlier: std::collections::BTreeSet<String>,
 }
 
@@ -107,6 +107,11 @@ impl Code {
         let mark = |k: usize| unsafe { ((self.marks + k) as *const u8).read_volatile() };
         let (a, b): (Vec<_>, Vec<_>) = self.functions.iter().enumerate().partition(|(k, _)| mark(*k) == 0);
         (a.into_iter().map(|x| x.1.clone()).collect(), b.into_iter().map(|x| x.1.clone()).collect())
+    }
+
+    fn unmark(&mut self) {
+        // SAFETY: the code's own marks, one byte a function.
+        unsafe { std::ptr::write_bytes(self.marks as *mut u8, 1, self.functions.len()) };
     }
 }
 
@@ -235,25 +240,23 @@ impl Loader {
         put(&code.entries)
     }
 
-    /// Start counting a side's calls anew; those until now stay in [`Loader::earlier`].
+    /// Start counting a side's calls for a job; those since the last job ended built its pipelines.
     pub fn unmark(&mut self, side: &Path) {
         if let Some(c) = self.sides.get_mut(side) {
-            let until_now = c.called().0;
-            c.earlier.extend(until_now);
-            // SAFETY: the side's own marks, one byte a function.
-            unsafe { std::ptr::write_bytes(c.marks as *mut u8, 1, c.functions.len()) };
+            let ahead = c.called().0;
+            c.earlier.extend(ahead);
+            c.unmark();
         }
     }
 
-    /// A side's functions: those called since [`Loader::unmark`], and those not.
-    pub fn called(&self, side: &Path) -> (Vec<String>, Vec<String>) {
-        self.sides.get(side).map(Code::called).unwrap_or_default()
-    }
-
-    /// A side's functions that ran before [`Loader::unmark`] and not since: they built its pipelines.
-    pub fn earlier(&self, side: &Path) -> Vec<String> {
-        let Some(c) = self.sides.get(side) else { return vec![] };
-        c.called().1.into_iter().filter(|f| c.earlier.contains(f)).collect()
+    /// A side's functions at the end of a job: those called since [`Loader::unmark`], those that
+    /// only built its pipelines, and those that never ran. The next job counts from here.
+    pub fn take_called(&mut self, side: &Path) -> [Vec<String>; 3] {
+        let Some(c) = self.sides.get_mut(side) else { return Default::default() };
+        let (called, not) = c.called();
+        let (built, never) = not.into_iter().partition(|f| c.earlier.contains(f));
+        c.unmark();
+        [called, built, never]
     }
 
     /// Tell the tool (`<dir>/applied.json`). `loaded`: whether the new code is in, also when something after it failed.

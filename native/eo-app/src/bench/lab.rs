@@ -2036,10 +2036,8 @@ fn run_job(io: &mut Io, lab: &mut Lab, job: &Job, out: &Path, isolated: bool) ->
     let mut code = serde_json::Map::new();
     #[cfg(feature = "engine")]
     for (tag, side) in [("base", &job.base), ("new", &job.new)] {
-        if let (Some(c), Some(s)) = (side.code.as_deref(), &lab.swaps) {
-            let (called, mut not) = s.called(c);
-            let built = s.earlier(c);
-            not.retain(|f| !built.contains(f));
+        if let (Some(c), Some(s)) = (side.code.as_deref(), &mut lab.swaps) {
+            let [called, built, not] = s.take_called(c);
             code.insert(tag.to_string(), json!({ "called": called, "built_pipelines": built, "not_called": not }));
         }
     }
