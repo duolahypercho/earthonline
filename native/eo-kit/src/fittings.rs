@@ -441,6 +441,9 @@ mod tests {
             ("roller-guide", s1 - 0.08, s1, 3.0, None),
             ("trim", s0 - 0.1, s0, 3.0, Some("garage-casing")),
             ("course", s0 + 0.2, s0 + 0.6, 3.5, Some("door-panel")),
+            // the box door's row of lites
+            ("frame", s0 + 0.2, s0 + 0.7, 4.7, None),
+            ("glass", s0 + 0.25, s0 + 0.65, 4.7, Some("garage-lites")),
             // the entry door's panel, further along
             ("course", s1 + 0.8, s1 + 1.2, 3.5, Some("door-panel")),
         ] {
@@ -455,12 +458,15 @@ mod tests {
         let (items, gone) = fit(&table(), &|_| true, "stucco-row", "sf-building-1", &garage(2.55));
         assert_eq!(items.len(), 1);
         assert!((items[0].s - 2.275).abs() < 1e-9 && (items[0].y - 3.0).abs() < 1e-9 && (items[0].w + 0.08).abs() < 1e-9);
-        assert_eq!(gone, [true, true, true, true, true, false]);
+        assert_eq!(gone, [true, true, true, true, true, true, true, false]);
+        // a Doelger front's opening, the item's trim still inside its reveals
+        let (wide, _) = fit(&table(), &|_| true, "stucco-row", "sf-building-1", &garage(2.7));
+        assert_eq!(wide.len(), 1);
     }
 
     #[test]
     fn an_opening_out_of_range_or_an_item_not_loaded_keeps_the_boxes() {
-        for (width, loaded) in [(2.7, true), (2.3, true), (2.55, false)] {
+        for (width, loaded) in [(2.8, true), (2.3, true), (2.55, false)] {
             let (items, gone) = fit(&table(), &|_| loaded, "stucco-row", "sf-building-1", &garage(width));
             assert!(items.is_empty() && gone.iter().all(|g| !g), "{width} {loaded}");
         }
