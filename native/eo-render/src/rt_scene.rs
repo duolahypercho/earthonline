@@ -49,6 +49,7 @@ pub(crate) mod wind;
 pub(crate) mod grove;
 pub mod local;
 pub mod refit;
+pub mod room; // (`--whole-traced-props`)
 pub mod moved; // (`--refit-moved-ray-vertices`)
 pub mod lamp_table; // (`--indoor-lamp-table`)
 #[cfg(test)]
@@ -1224,6 +1225,15 @@ pub struct RtSceneStats {
     pub dyn_indices_used: u32,
     pub dyn_geos_used: u32,
     pub dyn_dropped_models: u64,
+    /// Models the libraries offered and models with a traced copy, and the caps in force.
+    pub dyn_models_asked: u64,
+    pub dyn_models_in: usize,
+    pub dyn_vert_cap: usize,
+    pub dyn_idx_cap: usize,
+    /// Props within the traced radius (the nearest `MAX_RT_PROPS` are kept), and the instances
+    /// the last TLAS was asked for, against `DYN_INST_CAP`.
+    pub props_in_reach: usize,
+    pub dyn_instances_asked: usize,
     /// (`--rt-near-streets`) the last TLAS's near street packs, their triangles, and the
     /// street tiles' far strips traced (`RtKey::StreetFar` not hidden by a built pack).
     pub street_instances: usize,
@@ -1249,6 +1259,29 @@ pub struct RtSceneStats {
 }
 
 impl RtSceneStats {
+    /// The traced copies' room, for the running game's status: the models that found none (they
+    /// are missing from every ray) and what each pool holds of its size.
+    pub fn room(&self) -> serde_json::Value {
+        let of = |used: u32, cap: usize| serde_json::json!([used, cap]);
+        serde_json::json!({
+            "dropped_models": self.dyn_dropped_models,
+            "models_asked": self.dyn_models_asked,
+            "models_in": self.dyn_models_in,
+            "props_in_reach": of(self.props_in_reach as u32, MAX_RT_PROPS),
+            "instances_asked": of(self.dyn_instances_asked as u32, DYN_INST_CAP),
+            "instance_cap_reached": self.dyn_instances_asked > DYN_INST_CAP,
+            "dropped_leaf_models": self.leaf_dropped_models,
+            "room": {
+                "parts": of(self.dyn_geos_used, DYN_GEO_CAP),
+                "vertices": of(self.dyn_verts_used, self.dyn_vert_cap),
+                "indices": of(self.dyn_indices_used, self.dyn_idx_cap),
+                "leaf_vertices": of(self.leaf_verts_used, LEAF_VERT_CAP),
+                "leaf_indices": of(self.leaf_indices_used, LEAF_IDX_CAP),
+                "leaf_mask_words": of(self.leaf_mask_words, LEAF_MASK_CAP),
+            },
+        })
+    }
+
     pub fn json(&self) -> serde_json::Value {
         let mut v = self.json_base();
         if let Some(wind) = self.wind.json() { v["wind_leaf_shadows"] = wind; }
@@ -1447,6 +1480,8 @@ struct SceneState {
     dyn_geo_next: u32,
     dyn_vert_next: u32,
     dyn_idx_next: u32,
+    /// (`--whole-traced-props`) shared index lists and the second stretch.
+    room: room::Room,
     /// (`--rt-shadows`) the leaf card twins (rt_leaf.rs); None without the region.
     leaf: Option<LeafState>,
     wind_witness: wind::Witness,
@@ -2205,6 +2240,21 @@ impl RtScene {
             && posed_bytes <= device.limits().max_buffer_size
             && posed_bytes <= u64::from(device.limits().max_storage_buffer_binding_size);
         let dyn_buf_bytes = if regional { 64 } else if posed_on { posed::TOTAL_WORDS } else if skin_on { crate::rt_match::SKIN_TOTAL_WORDS } else if leaf_on { LEAF_TOTAL_WORDS } else { DYN_TOTAL_WORDS } as u64 * 4;
+        // (`--whole-traced-props`) the second stretch past all of them, where the device can bind it.
+        let mut stretch = None;
+        let dyn_buf_bytes = if regional || !room::on() {
+            dyn_buf_bytes
+        } else {
+            let (at, end) = room::Stretch::after(dyn_buf_bytes / 4);
+            let limits = device.limits();
+            if end * 4 <= limits.max_buffer_size.min(u64::from(limits.max_storage_buffer_binding_size)) {
+                stretch = Some(at);
+                end * 4
+            } else {
+                eprintln!("rt-scene: warning: --whole-traced-props: {} MiB of pool is past the device's binding limit", end >> 18);
+                dyn_buf_bytes
+            }
+        };
         // Keep prefix capacity checks independent of the optional grove tail.
         let dyn_prefix = dyn_buf_bytes;
         let grove_layout = groves.then(|| {
@@ -2420,6 +2470,7 @@ impl RtScene {
                 dyn_geo_next: 0,
                 dyn_vert_next: 0,
                 dyn_idx_next: 0,
+                room: room::Room::new(room::on(), stretch),
                 leaf: leaf_on.then(|| LeafState { mask_next: LEAF_MASK_HEADER_W as u32, ..Default::default() }),
                 wind_witness: Default::default(),
                 dyn_geo_cap: if skin_on { crate::rt_match::SKIN_GEO_FIRST } else { DYN_GEO_CAP },
@@ -3007,13 +3058,18 @@ impl RtScene {
                 continue;
             }
             let nv = m.vertices.len() as u32;
-            let ni: u32 = valid_parts.iter().map(|(ix, _)| (ix.len() / 3 * 3) as u32).sum();
             let ng = valid_parts.len() as u32;
-            if (st.dyn_geo_next + ng) as usize > st.dyn_geo_cap || (st.dyn_vert_next + nv) as usize > DYN_VERT_CAP || (st.dyn_idx_next + ni) as usize > DYN_IDX_CAP {
+            st.stats.dyn_models_asked += 1;
+            let lists: Vec<&[u32]> = valid_parts.iter().map(|(ix, _)| &ix[..ix.len() / 3 * 3]).collect();
+            let st: &mut SceneState = &mut st;
+            let placed = ((st.dyn_geo_next + ng) as usize <= st.dyn_geo_cap)
+                .then(|| st.room.place(&mut st.dyn_vert_next, &mut st.dyn_idx_next, nv, &lists))
+                .flatten();
+            let Some(placed) = placed else {
                 dropped += 1;
                 continue;
-            }
-            let v_rel = st.dyn_vert_next;
+            };
+            let v_rel = placed.v_rel;
             let g_base = st.dyn_geo_next;
             let v_abs = DYN_VERT_FIRST + v_rel;
             let v_byte = (DYN_VERT_BASE_W as u64 + v_rel as u64 * 5) * 4;
@@ -3021,30 +3077,28 @@ impl RtScene {
             let mut parts_meta = Vec::with_capacity(valid_parts.len());
             let mut geo_words: Vec<[u32; 4]> = Vec::with_capacity(valid_parts.len());
             let mut tris = 0u64;
-            let mut i_cursor = st.dyn_idx_next;
-            for (ix, part_flags) in valid_parts {
-                let count = (ix.len() / 3 * 3) as u32;
-                let i_abs = DYN_IDX_BASE_W as u32 + i_cursor;
-                let i_byte = i_abs as u64 * 4;
-                self.queue.write_buffer(&self.dyn_buf, i_byte, bytemuck::cast_slice(&ix[..count as usize]));
+            for ((list, &(i_rel, write)), (_, part_flags)) in lists.iter().zip(&placed.parts).zip(&valid_parts) {
+                let count = list.len() as u32;
+                let i_abs = DYN_IDX_BASE_W as u32 + i_rel;
+                if write {
+                    self.queue.write_buffer(&self.dyn_buf, i_abs as u64 * 4, bytemuck::cast_slice(list));
+                }
                 parts_meta.push((v_abs, nv, i_abs, count, *part_flags));
-                geo_words.push([v_rel, i_cursor, *part_flags, 0]);
-                i_cursor += count;
+                geo_words.push([v_rel, i_rel, *part_flags, 0]);
                 tris += (count / 3) as u64;
             }
             let g_byte = (DYN_GEO_BASE_W as u64 + g_base as u64 * DYN_GEO_WORDS as u64) * 4;
             self.queue.write_buffer(&self.dyn_buf, g_byte, bytemuck::cast_slice(&geo_words));
-            st.dyn_vert_next += nv;
-            st.dyn_idx_next = i_cursor;
             st.dyn_geo_next += ng;
             st.dyn_models.insert((kind, m.model_id), DynModelEntry { geo_base: g_base, parts: parts_meta, triangles: tris, radius: m.radius.max(0.5), blas: None });
             added += 1;
         }
         if dropped > 0 {
             st.stats.dyn_dropped_models += dropped;
+            let (vert_cap, idx_cap) = st.room.caps();
             eprintln!(
-                "rt-scene: warning: dynamic pool saturated (kind={kind}, dropped={dropped}; used geo={}/{DYN_GEO_CAP}, verts={}/{DYN_VERT_CAP}, idx={}/{DYN_IDX_CAP})",
-                st.dyn_geo_next, st.dyn_vert_next, st.dyn_idx_next
+                "rt-scene: warning: dynamic pool saturated (kind={kind}, dropped={dropped}; used geo={}/{DYN_GEO_CAP}, verts={}/{vert_cap}, idx={}/{idx_cap})",
+                st.dyn_geo_next, st.dyn_vert_next + st.room.more_verts, st.dyn_idx_next + st.room.more_idx
             );
         }
         if added > 0 {
@@ -3107,6 +3161,7 @@ impl RtScene {
                 (d2 <= r2).then_some((d2, i))
             })
             .collect();
+        let in_reach = ranked.len();
         if ranked.len() > MAX_RT_PROPS {
             ranked.select_nth_unstable_by(MAX_RT_PROPS, |a, b| a.0.total_cmp(&b.0));
             ranked.truncate(MAX_RT_PROPS);
@@ -3114,6 +3169,7 @@ impl RtScene {
         ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
         let next: Vec<RtPropInstance> = ranked.iter().map(|&(_, i)| instances[i]).collect();
         let mut st = self.state.lock().unwrap();
+        st.stats.props_in_reach = in_reach;
         let ownership_changed = st.posed.as_mut().is_some_and(|p| p.sync(owner, &next));
         let mut changed = ownership_changed || props_changed(&st.props, &next);
         if st.leaf.as_ref().is_some_and(|l| l.wind_owner.is_some()) {
@@ -3708,8 +3764,10 @@ impl RtScene {
         s.blas_built = st.built_set.len();
         s.blas_triangles = st.built_set.iter().filter_map(|k| st.entries.get(k)).map(|e| e.triangles).sum();
         s.dyn_people = st.people.len();
-        s.dyn_verts_used = st.dyn_vert_next;
-        s.dyn_indices_used = st.dyn_idx_next;
+        s.dyn_verts_used = st.dyn_vert_next + st.room.more_verts;
+        s.dyn_indices_used = st.dyn_idx_next + st.room.more_idx;
+        s.dyn_models_in = st.dyn_models.len();
+        (s.dyn_vert_cap, s.dyn_idx_cap) = st.room.caps();
         s.dyn_geos_used = st.dyn_geo_next;
         s
     }
@@ -4662,6 +4720,7 @@ impl RtScene {
             st.far_city.shown = far_inst;
             st.instances = inst;
             st.dyn_count = placed.len() + skin_n + fig.groups + grove_n;
+            st.stats.dyn_instances_asked = st.props.len() + st.agents.len() + st.people.len() + skin_n + fig.groups + grove_n;
             groves.publish(true);
             st.grove_owners = groves.owners;
         } else {
@@ -5859,5 +5918,21 @@ const RT_PASS_GI: bool = false;
                 }
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod room_tests {
+    use super::*;
+
+    #[test]
+    fn a_full_pool_shows_in_the_status() {
+        let stats = RtSceneStats { dyn_dropped_models: 266, leaf_dropped_models: 957, dyn_indices_used: 4_194_258, dyn_idx_cap: DYN_IDX_CAP, dyn_instances_asked: 3000, leaf_indices_used: 3_145_707, ..Default::default() };
+        let room = stats.room();
+        assert_eq!(room["dropped_models"], 266);
+        assert_eq!(room["dropped_leaf_models"], 957);
+        assert_eq!(room["instance_cap_reached"], true);
+        assert_eq!(room["room"]["indices"], serde_json::json!([4_194_258, DYN_IDX_CAP]));
+        assert_eq!(room["room"]["leaf_indices"], serde_json::json!([3_145_707, LEAF_IDX_CAP]));
     }
 }
