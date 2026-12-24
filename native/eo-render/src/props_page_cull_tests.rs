@@ -63,6 +63,63 @@ fn the_kernel_validates() {
         .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
 }
 
+/// A surveyed species as the library cooks it: its id, its box and sway as the
+/// cull reads them, and every vertex (position, uv, wind word, leaf).
+struct Surveyed {
+    id: u32,
+    lo: [f32; 3],
+    hi: [f32; 3],
+    wmax: f32,
+    vertices: Vec<([f32; 3], [f32; 2], f32, bool)>,
+}
+
+/// Three species of the surveyed library, their own meshes through the library's
+/// own packing: one with the plain sway weights, two with the -1 - bend of a
+/// species with a transmission class.
+fn surveyed() -> Vec<Surveyed> {
+    use crate::props_lib2::{LibExtras, Out, SURVEY_BASE, survey_models};
+    use eo_props::survey_models::SurveyModel;
+    const BARK: u32 = 4;
+    let real = eo_props::survey_models::models().expect("surveyed models");
+    let three = [0, real.len() / 2, real.len() - 1].map(|k| {
+        let m = &real[k];
+        let class = if k == 0 { 0 } else { m.transmission_class.max(1) };
+        SurveyModel { row: m.row, transmission_class: class, lods: m.lods.clone() }
+    });
+    let (mut v, mut i, mut meshes, mut models) = (vec![], vec![], vec![], vec![]);
+    let mut out = Out {
+        b: crate::props_lib::Builder::default(),
+        v: &mut v,
+        i: &mut i,
+        meshes: &mut meshes,
+        models: &mut models,
+        materials: &mut vec![],
+        layers: &mut vec![],
+        sources: &mut vec![],
+        missing: &mut vec![],
+    };
+    survey_models::append(&mut out, &LibExtras::default(), BARK, BARK + 1, None, &three, None::<std::iter::Empty<_>>).expect("cooked");
+    drop(out);
+    (0..3u32)
+        .map(|k| {
+            let id = SURVEY_BASE + k;
+            let model = &models[id as usize];
+            let (lo, hi, wmax) = vertex_box(model, &meshes, &i, &v).expect("no bud words");
+            let vertices = model
+                .meshes
+                .iter()
+                .filter_map(|&m| meshes.get(m as usize))
+                .flat_map(|m| [(m.first, m.count), (m.cut_first, m.cut_count)].into_iter().flat_map(|(first, count)| i[first as usize..(first + count) as usize].iter().map(|&n| (i64::from(n) + i64::from(m.base_vertex)) as usize)))
+                .map(|n| {
+                    let p = &v[n];
+                    (p.pos, p.uv.map(|u| f32::from(u) / 65535.0), f32::from_bits(p.pad), p.material != BARK)
+                })
+                .collect();
+            Surveyed { id, lo, hi, wmax, vertices }
+        })
+        .collect()
+}
+
 /// Over random trees, vertices, winds, storms and clock times: no vertex the
 /// vertex stage places lies farther from its pose than the bound, and no page it
 /// lies on leaves the tree out. The bound's WGSL and Rust agree.
@@ -77,16 +134,22 @@ fn no_vertex_leaves_the_reach_bound_and_no_page_with_a_vertex_drops_it() {
     let arbor = crate::props_lib2::arbor_models::ARBOR_BASE;
     use crate::props_lib2::vegetation_models as veg;
     // street, palm, species, arbor; a coastal tree, a shrub, a meadow patch and a fork
-    let models = [eo_props::Model::Tree as u32, eo_props::Model::Palm as u32, crate::props_lib2::TREE_BASE + 3, arbor + 17, veg::VEG_BASE + 13, veg::V_SHRUB, veg::V_MEADOW + 6, veg::V_FORK + 1, eo_props::Model::UtilityBox as u32, eo_props::Model::LampBanner as u32];
+    let models = [eo_props::Model::Tree as u32, eo_props::Model::Palm as u32, crate::props_lib2::TREE_BASE + 3, arbor + 17, veg::VEG_BASE + 13, veg::V_SHRUB, veg::V_MEADOW + 6, veg::V_FORK + 1, eo_props::Model::UtilityBox as u32, eo_props::Model::LampBanner as u32,
+        crate::props_lib2::SURVEY_BASE, crate::props_lib2::SURVEY_BASE + 1, crate::props_lib2::SURVEY_BASE + 2];
+    let trees = surveyed();
+    assert!(trees.iter().any(|t| t.vertices.iter().any(|v| v.3 && v.2 <= -1.0)), "a bend of -1 - w is among them");
     let (mut worst_h, mut worst_v, mut on_page) = (0.0f32, 0.0f32, 0);
     for round in 0..6000 {
         let model = models[round % models.len()];
         let palm = model == eo_props::Model::Palm as u32;
-        let weather = round % 3 != 0;
+        // a surveyed species: always the worst storm, at the largest scale
+        let tree = trees.iter().find(|t| t.id == model);
+        let weather = round % 3 != 0 || tree.is_some();
         let mode = 2 | if weather { 32 } else { 0 };
         let angle = rng.f(0.0, std::f32::consts::TAU);
-        let wind = [angle.cos(), angle.sin(), rng.f(0.0, 2.5), 0.0];
+        let wind = [angle.cos(), angle.sin(), if tree.is_some() { 2.5 } else { rng.f(0.0, 2.5) }, 0.0];
         let (ws, rain) = (if round % 7 == 0 { 1.0 } else { rng.f(0.0, 1.0) }, if round % 5 == 0 { rng.f(0.0, 1.0) } else { 0.0 });
+        let (ws, rain) = if tree.is_some() { (1.0, 1.0) } else { (ws, rain) };
         let time = rng.f(0.0, 4000.0);
 
         let params = stage.zeros("PrParams");
@@ -100,6 +163,7 @@ fn no_vertex_leaves_the_reach_bound_and_no_page_with_a_vertex_drops_it() {
 
         let pos = [rng.f(-30.0, 30.0), rng.f(0.0, 5.0), rng.f(-30.0, 30.0)];
         let scale = [rng.f(0.5, 9.0), rng.f(0.5, 9.0), rng.f(0.5, 9.0)];
+        let scale = if tree.is_some() { [9.0; 3] } else { scale };
         let yaw = rng.f(-7.0, 7.0);
         let instance = stage.zeros("PrInstance");
         let instance = put(&stage, "PrInstance", instance, "pos", V::vec(&pos));
@@ -120,13 +184,21 @@ fn no_vertex_leaves_the_reach_bound_and_no_page_with_a_vertex_drops_it() {
         stage.stub("pr_veg_scale", V::F(thin));
 
         // a vertex of a model whose box is [-1, 1] x [0, 1.4] x [-1, 1]
-        let (lo, hi) = ([-1.0, 0.0, -1.0], [1.0, 1.4, 1.0]);
+        let (lo, hi) = tree.map_or(([-1.0, 0.0, -1.0], [1.0, 1.4, 1.0]), |t| (t.lo, t.hi));
         let p: [f32; 3] = std::array::from_fn(|k| if round % 11 == 0 { [hi[k], lo[k]][round % 2] } else { rng.f(lo[k], hi[k]) });
         let uv = [rng.f(0.0, 1.0), rng.f(0.0, 1.0)];
         let wmax = if palm { 1.3 } else { 1.0 };
         let leaf = round % 2 == 0;
         // a plain weight, or a survey card's -1 - bend
         let w = if leaf && round % 9 == 0 { -1.0 - rng.f(0.0, 1.0) } else if palm && weather { 0.0 } else { rng.f(0.0, 1.0) };
+        // a surveyed tree gives its own vertex, its uv and its word
+        let (p, uv, wmax, leaf, w) = match tree {
+            Some(t) => {
+                let v = t.vertices[(rng.f(0.0, 0.999) * t.vertices.len() as f32) as usize];
+                (v.0, v.1, t.wmax, v.3, v.2)
+            }
+            None => (p, uv, wmax, leaf, w),
+        };
         let world = stage.call("pr_world_leaf", vec![instance, V::vec(&p), V::vec(&uv), V::F(w), V::B(leaf)]).unwrap().floats();
 
         let gain = if palm { 1.32 } else { 1.0 };

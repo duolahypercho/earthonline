@@ -3,8 +3,8 @@
 //! (props_page_cull.wgsl). The picture is the same: one left out has no vertex
 //! on the page, by its pose (crown shape, ground shear, lean, thinning) and
 //! `pr_caster_reach` (props_caster_bound.wgsl). Every other prop is drawn into
-//! every page as before: only the street, palm, species, arbor, vegetation and
-//! street furniture models are bounded, and the fig's rigged meshes are not.
+//! every page as before: only the street, palm, species, arbor, vegetation,
+//! surveyed and street furniture models are bounded, and the fig's rigged meshes are not.
 //!
 //! Without the switch nothing is made. Lab toggle `posed_page_cull`, in a launch
 //! with the switch.
@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use bytemuck::{Pod, Zeroable};
 
-use crate::props_lib::PropLibrary;
+use crate::props_lib::{GpuPropMesh, GpuPropModel, PropLibrary, PropVertex};
 
 /// Virtual page slots (virtual_shadow `SLOTS`).
 const PAGES: u64 = 8;
@@ -172,7 +172,10 @@ fn bounded_model(id: u32) -> bool {
     // scale and yaw, and `pr_wind` for any vertex with sway. No kind in it leans,
     // shears or floats (the sign post and the tactile pad lie outside it).
     let furniture = (eo_props::Model::Hydrant as u32..=eo_props::Model::SignalCabinet as u32).contains(&id);
-    furniture || id == eo_props::Model::Tree as u32 || id == eo_props::Model::Palm as u32 || (lib2::TREE_BASE..lib2::OH_BASE).contains(&id) || arbor.contains(&id) || veg.contains(&id)
+    // The surveyed species are the library's last models: scale, yaw and wind (a
+    // Brisbane box with botanical blades holds bud words, so `vertex_box` leaves it).
+    let surveyed = id >= lib2::SURVEY_BASE;
+    surveyed || furniture || id == eo_props::Model::Tree as u32 || id == eo_props::Model::Palm as u32 || (lib2::TREE_BASE..lib2::OH_BASE).contains(&id) || arbor.contains(&id) || veg.contains(&id)
 }
 
 /// What the instance may do to a model's points, and the largest factor its
@@ -197,6 +200,29 @@ fn pose(id: u32, shaped_crowns: bool) -> (u32, Option<f32>) {
     (flags, (from > 0.0).then_some(grows.max(1.0)))
 }
 
+/// The box and the largest sway over every vertex any of a model's levels draws.
+/// None where a vertex is posed by something else than `pr_caster_reach` (a bud
+/// word, a fig tag) or a number is not finite.
+pub(crate) fn vertex_box(model: &GpuPropModel, meshes: &[GpuPropMesh], indices: &[u32], vertices: &[PropVertex]) -> Option<([f32; 3], [f32; 3], f32)> {
+    let (mut lo, mut hi, mut wmax, mut known) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3], 0.0f32, true);
+    for mesh in model.meshes.iter().filter_map(|&m| meshes.get(m as usize)) {
+        for (first, count) in [(mesh.first, mesh.count), (mesh.cut_first, mesh.cut_count)] {
+            for &i in &indices[first as usize..(first + count) as usize] {
+                let v = &vertices[(i as i64 + i64::from(mesh.base_vertex)) as usize];
+                for k in 0..3 {
+                    lo[k] = lo[k].min(v.pos[k]);
+                    hi[k] = hi[k].max(v.pos[k]);
+                }
+                // the sway attribute; -1 - w is a survey card's bend, under -2 a bud word
+                let w = f32::from_bits(v.pad);
+                known &= w >= -2.0 && !FIG_TAGS.contains(&(v.pad & 0xff00_0000));
+                wmax = wmax.max(if w > -1.0 { w } else { -1.0 - w });
+            }
+        }
+    }
+    (known && lo.iter().chain(&hi).chain([&wmax]).all(|v| v.is_finite())).then_some((lo, hi, wmax))
+}
+
 /// Each model's box and sway over every vertex any of its levels draws, and
 /// the repeats of the repeated streams. None where streams repeat by different
 /// counts, which the kernel could not tell apart.
@@ -216,25 +242,9 @@ pub(crate) fn model_bounds(lib: &PropLibrary) -> Option<(Vec<ModelBound>, u32)> 
                     return ModelBound::default();
                 }
                 let palm = id as u32 == eo_props::Model::Palm as u32;
-                let (mut lo, mut hi, mut wmax, mut known) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3], 0.0f32, true);
-                for mesh in model.meshes.iter().filter_map(|&m| lib.meshes.get(m as usize)) {
-                    for (first, count) in [(mesh.first, mesh.count), (mesh.cut_first, mesh.cut_count)] {
-                        for &i in &lib.indices[first as usize..(first + count) as usize] {
-                            let v = &lib.vertices[(i as i64 + i64::from(mesh.base_vertex)) as usize];
-                            for k in 0..3 {
-                                lo[k] = lo[k].min(v.pos[k]);
-                                hi[k] = hi[k].max(v.pos[k]);
-                            }
-                            // the sway attribute; -1 - w is a survey card's bend, under -2 a bud word
-                            let w = f32::from_bits(v.pad);
-                            known &= w >= -2.0 && !FIG_TAGS.contains(&(v.pad & 0xff00_0000));
-                            wmax = wmax.max(if w > -1.0 { w } else { -1.0 - w });
-                        }
-                    }
-                }
-                if !known || !lo.iter().chain(&hi).chain([&wmax]).all(|v| v.is_finite()) {
+                let Some((mut lo, mut hi, wmax)) = vertex_box(model, &lib.meshes, &lib.indices, &lib.vertices) else {
                     return ModelBound::default();
-                }
+                };
                 // a palm's fronds sway by their place under weather wind (`pr_wind`)
                 let wmax = if palm { wmax.max(1.3) } else { wmax };
                 // thinning scales the whole instance by 0..=grows about its root
