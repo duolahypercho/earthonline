@@ -6,8 +6,8 @@ use eo_kit::clutter::sign_family;
 use eo_kit::doors::FrontDoor;
 use eo_kit::elevation::{PartArgs, Plan};
 use eo_kit::frame::Basis;
-use eo_render::enterable_plans::fit_template;
-use eo_render::shopfront_door::{door_for, letter, nearest_to, shopfront_door, swings_with, trade};
+use eo_render::enterable_plans::{fit_template, fits_behind};
+use eo_render::shopfront_door::{door_for, letter, nearest_to, shop_doors, shopfront_door, swings_with, trade};
 use serde_json::json;
 
 /// The cafes the places name whose building has a shop door: what the door is, and whether the
@@ -35,6 +35,10 @@ fn the_citys_cafes_have_a_shop_door_to_open() {
         assert!(hung.contains(&"door-leaf") && hung.contains(&"shop-detail"), "{id}: {hung:?}");
         beside_flats += usize::from(eo_kit::doors::front_door(&p.plan).is_some_and(|f| f.aperture != d.aperture));
         let ring: Vec<[f64; 2]> = eo_street::grounding::open_ring(&kc.records[i].polygon.iter().map(|p| [p.x, p.z]).collect::<Vec<_>>());
+        // the door is chosen by the kit's own outline and the plan is cooked in the recorded one
+        for d in shop_doors(&p.plan) {
+            assert_eq!(fits_behind(cafe, &p, &d), fit_template(cafe, &p, &d, 0.0, &ring, 1).is_ok(), "{id}: door {}", d.aperture);
+        }
         match fit_template(cafe, &p, &d, 0.0, &ring, 1) {
             Ok(inner) => fits.push(format!("{} | {} | {} | {} panes, mirrored {}, {} storeys, at {:.0} {:.0}", place.name, id, p.classified.archetype, inner.panes.len(), inner.plan_pose.is_some_and(|q| q.mirror), p.plan.storeys.len(), place.door.pos[0], place.door.pos[1])),
             Err(e) => {
