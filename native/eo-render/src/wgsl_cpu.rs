@@ -383,6 +383,7 @@ impl Shader {
                 (ScalarKind::Uint, true, V::I(x)) => V::U(*x as u32),
                 (ScalarKind::Uint, true, V::B(x)) => V::U(*x as u32),
                 (ScalarKind::Uint, _, V::U(x)) => V::U(*x),
+                (ScalarKind::Uint, false, V::I(x)) => V::U(*x as u32),
                 (ScalarKind::Sint, true, V::F(x)) => V::I(*x as i32),
                 (ScalarKind::Sint, true, V::U(x)) => V::I(*x as i32),
                 (ScalarKind::Bool, true, V::U(x)) => V::B(*x != 0),
@@ -470,6 +471,7 @@ impl Shader {
                 return V::vec(&[a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]);
             }
             Math::Unpack4x8snorm => return V::vec(&[0, 8, 16, 24].map(|k| (((of[0].u() >> k) as u8 as i8) as f32 / 127.0).max(-1.0))),
+            Math::Unpack2x16unorm => return V::vec(&[0, 16].map(|k| ((of[0].u() >> k) as u16) as f32 / 65535.0)),
             Math::Unpack2x16snorm => return V::vec(&[0, 16].map(|k| (((of[0].u() >> k) as u16 as i16) as f32 / 32767.0).max(-1.0))),
             Math::Unpack4x8unorm => return V::vec(&[0, 8, 16, 24].map(|k| f32::from((of[0].u() >> k) as u8) / 255.0)),
             Math::Unpack2x16unorm => return V::vec(&[0, 16].map(|k| f32::from((of[0].u() >> k) as u16) / 65535.0)),

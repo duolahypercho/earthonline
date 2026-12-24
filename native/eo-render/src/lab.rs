@@ -482,6 +482,7 @@ pub const NOT_REBUILT: &[(&str, &[&str])] = &[
     ("lawn_blades_clump_draw.wgsl", PAGED_LAWN),
     ("lawn_blades_sward_draw.wgsl", PAGED_LAWN),
     ("clump_sward.wgsl", PAGED_LAWN),
+    ("one_lawn.wgsl", PAGED_LAWN),
     ("grass_field.wgsl", PAGED_LAWN),
     ("occlusion.wgsl", &["the paged lawn LOD selector"]),
     ("look_shadow_draw.wgsl", &["virtual shadow caster culling"]),

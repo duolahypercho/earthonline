@@ -194,6 +194,17 @@
       }
     },
     {
+      "id": "grass/lawn",
+      "master": "setting",
+      "source": "published: UC IPM, Mowing cool-season grasses (height); eo-render data/lawn-care.json (the park row's height and cured share)",
+      "note": "The mown lawn's blades and the ground under them (--one-lawn with --clump-sward, eo-render one_lawn.rs), read where the eye is. Unset: the lawn's own row of data/lawn-care.json.",
+      "params": {
+        "height_m": {"value": null, "kind": "number", "bounds": [0.02, 0.12], "unit": "m", "scopes": ["place", "world"], "note": "Mown height. Unset: 0.051 (2 in)."},
+        "cover": {"value": null, "kind": "number", "bounds": [0.2, 1], "unit": "share", "scopes": ["place", "world"], "note": "The share of the lawn that is grown turf where nothing has worn it; less opens more soil. Unset: 1."},
+        "dryness": {"value": null, "kind": "number", "bounds": [0, 1], "unit": "share", "scopes": ["place", "world"], "note": "The share of straw leaves. 0: green; 1: straw. Unset: 0.14, a watered park lawn."}
+      }
+    },
+    {
       "id": "grass/stand",
       "master": "setting",
       "source": "derived: each plant's own grown height (eo-landmarks vegetation.rs)",
