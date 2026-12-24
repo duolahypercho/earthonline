@@ -464,11 +464,11 @@ pub fn shader_source() -> String {
 }
 
 pub(crate) fn lumen_source(trace: bool, inspect: bool) -> String {
-    lumen::probe_filter::specialize(lumen::jitter::specialize(assemble(
+    crate::even_classes::specialize(lumen::probe_filter::specialize(lumen::jitter::specialize(assemble(
         &lumen::shader(crate::wgsl!("rt_gi.wgsl"), trace, inspect),
         !trace,
         lumen_probe_visibility_enabled().then_some(inspect),
-    )))
+    ))))
 }
 
 fn assemble(raw: &str, receiver: bool, guarded: Option<bool>) -> String {
@@ -1121,6 +1121,7 @@ impl RtGi {
                 j[2] = crate::probe_rest::code();
                 // (whole numbers on top of the point: its `fract` drops them exactly)
                 j[0] += 2.0 * lumen::probe_filter::code();
+                j[1] += crate::even_classes::code();
                 j
             },
         };
