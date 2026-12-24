@@ -647,6 +647,7 @@ impl Session {
         if let Some(pose) = self.resume.take() {
             pose.place(player, cw, first_person);
         }
+        self.cars.carry_out(cw);
         for (model, obj) in self.vehicles.drain(..) {
             let pos = glam::Vec3::from(obj.position).as_dvec3();
             let y = cw.surface_below(pos.x, pos.z, pos.y + 0.5);

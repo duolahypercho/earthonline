@@ -345,6 +345,21 @@ materials; the table is `native/eo-player/data/vehicles.json`. While driving,
 `earth_status` `player.driving` has the engine speed, the gear and each wheel's
 load and slip.
 
+**Repair a car, or make one dirty.** `earth_status` `player.cars` lists the cars near
+the player, the player's own first: its id, what it is, whether it is parked, its
+distance, and its damage (scuffs, dents, power left, pull). `car.repair` puts one
+back as it was before its crashes, or all of them, and is the only change of its call:
+
+```json
+{"revision":"launch-0","request":"fix-1","changes":{"car.repair":"player"}}
+{"revision":"launch-0","request":"dirt-1","changes":{"at.object/car/player":{"car/wear.dirt":3,"car/wear.age":0}}}
+```
+
+Repair needs the crash record (`--car-damage`), and online the server keeps it, so it
+is refused there. Undo does not bring the damage back. Dirt and age of one car need
+`--car-wear`; they undo and save like the other `at.` fields. A parked car keeps its id
+from run to run, a moving one does not.
+
 **Change what gives way to a car.** In a game started with `--breakaway-props`,
 `breakaway.<name>` holds the numbers of one kind of street furniture, anywhere:
 `{"breakaway.wasteBin":{"force_n":20000,"mass_kg":90}}`. `breakaway.all` is what every hit

@@ -75,6 +75,8 @@ pub(super) fn features() -> Value {
         "names": records().map(|r| key(&r.id)).collect::<Vec<_>>(),
         "list": "earth_assets with prefix vehicle.sedan gives that car's settings: value, bounds, unit and what each is",
         "shared": "a car that uses another follows its edits, except in the values that are its own",
+        "cars": "earth_status player.cars lists the cars near the player, each with its id and what crashes did to it",
+        super::cars::REPAIR: "\"player\", \"all\" or a car's id: takes its dents, scuffs, broken glass and lamps, lost power and pull away; a wreck drives on. The only change in an earth_apply, and undo does not bring the damage back",
         "driving": "while driving, earth_status player.driving has the car's name, speed, engine speed, gear, and each wheel's load and slip",
         "save": {SAVE: {"worktree": "absolute path of a registered checkout"}, "how": "the only change in an earth_apply; writes each edited value into native/eo-player/data/vehicles.json of that checkout"},
         "revision": settings::revision(), "edited": edited, "unsaved": s.unsaved(),
