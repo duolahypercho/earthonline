@@ -64,6 +64,7 @@ pub mod city_bins; // (`--city-bins`)
 pub mod city_clusters; // (`--city-clusters`)
 pub mod city_counts; // (`--city-counts`)
 pub mod light_by_cause; // (`--light-by-cause`)
+pub mod bounce_by_ray; // (`--bounce-by-ray`)
 pub mod model_lods; // (`--model-lods`)
 pub mod glass_runs; // (`--glass-by-material`)
 pub mod seamless_detail; // (`--seamless-detail`) no light grid where the close-range grain repeats

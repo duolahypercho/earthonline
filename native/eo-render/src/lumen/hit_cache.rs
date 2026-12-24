@@ -68,6 +68,32 @@ fn by_cause(s: &mut String) {
     s.push_str(part("cause"));
 }
 
+/// (`--bounce-by-ray`) What the light kernel of the hits takes: the cells' names and a hit's
+/// face, cut from the parts that make the cells, and bounce_by_ray.wgsl.
+fn by_ray(s: &mut String) {
+    let cut = |text: &'static str, from: &str, to: &str| {
+        let text = &text[text.find(from).expect("bounce cut")..];
+        &text[..text.find(to).expect("bounce cut")]
+    };
+    s.push_str(cut(part("place"), "fn lh_mix(", "// The cell of `key`, made"));
+    s.push_str(cut(part("find"), "// Whether the sea's plane", "struct LhFace"));
+    let mut face = cut(part("find"), "struct LhFace", "fn lh_wants(").to_string();
+    swap(&mut face, "fn lh_face(at: u32) -> LhFace {\n    let id = lh_ids(at);", "fn br_face(id: vec4u, kept: RayIntersection) -> LhFace {");
+    swap(&mut face, "let h = lh_kept(at);", "let h = kept;");
+    s.push_str(&face);
+    // A ray that leaves a room finds it as the gather's own rays do (`rt_escape`).
+    let sky = if s.contains("fn rt_escape(") {
+        "let escape = rt_escape(o);\n    return escape.rgb + rt_sky_radiance(d) * escape.a;"
+    } else {
+        "return rt_sky_radiance(d);"
+    };
+    s.push_str(&format!("fn br_sky(o: vec3f, d: vec3f) -> vec3f {{\n    {sky}\n}}\n"));
+    s.push_str(crate::wgsl!("bounce_by_ray.wgsl"));
+}
+
+/// The bounce's share of a lit hit, as the gather's own text adds it.
+const BOUNCE_ADD: &str = "l = l + rc_mb.rgb * (rc_albedo / LK_PI) * (0.85 * rc_w);\n            }";
+
 /// A part of hit_cache.wgsl. The unnamed one is in every module.
 pub(crate) fn part(name: &str) -> &'static str {
     let text = crate::wgsl!("hit_cache.wgsl");
@@ -220,16 +246,34 @@ fn lh_light_rays(@builtin(global_invocation_id) lh_item: vec3<u32>) {{
                 swap(&mut s, TAP, TAP_UNTAUGHT);
             }
             if s.contains(NO_SKY) {
-                swap(&mut s, BOUNCE, &format!("let rc_mb = lh_bounce({}, rc_hit_p, h.n, -d);", self.at));
+                if crate::bounce_by_ray::launched() {
+                    swap(&mut s, BOUNCE, &format!("let br_how = br_mode();
+            var rc_mb = vec4f(0.);
+            if (br_how != 1u) {{ rc_mb = lh_bounce({}, rc_hit_p + h.n * select(0., .02, br_how == 2u), h.n, -d); }}", self.at));
+                    swap(&mut s, BOUNCE_ADD, &format!("{BOUNCE_ADD}
+            if (br_how == 1u && (h.flags & RT_HF_WATER) == 0u) {{
+                l = l + clamp(h.albedo, vec3f(0.), vec3f(.92)) * br_incoming({}, rc_hit_p, h.n, h.t);
+            }}", self.at));
+                } else {
+                    swap(&mut s, BOUNCE, &format!("let rc_mb = lh_bounce({}, rc_hit_p, h.n, -d);", self.at));
+                }
             }
         }
         s.push_str(&format!("    lh_keep({}, l, open, lf_hit);\n{}}}\n", self.at, self.close));
+        let by_ray_named = s.contains("br_incoming(");
         if !regions {
-            return self.module(s, &tail, &["", "gather", "light"]);
+            let mut s = self.module(s, &tail, &["", "gather", "light"]);
+            if by_ray_named {
+                by_ray(&mut s);
+            }
+            return s;
         }
         let mut s = self.module(s, &tail, &["", "gather", "light", "regions"]);
         const KEEP: &str = "select(LH_KEEP, LH_KEEP_METAL, toward)";
         swap(&mut s, KEEP, &format!("lr_keep({KEEP})"));
+        if by_ray_named {
+            by_ray(&mut s);
+        }
         s
     }
 
@@ -309,7 +353,9 @@ impl Cells {
         };
         Some(Arc::new(Self {
             experiment,
-            tags: words("Lumen hit cell tags", 4),
+            // (`--bounce-by-ray`) its mode and counts lie behind the tags
+            tags: buffer(d, "Lumen hit cell tags", 4 * crate::bounce_by_ray::words(CELL_COUNT),
+                wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC),
             claims: words("Lumen hit cell claims", 4),
             // (`--light-by-cause`) its cubes, masks and counts lie behind the use frames
             used: if crate::light_by_cause::launched() {
@@ -327,6 +373,13 @@ impl Cells {
 
     pub(crate) fn active(&self) -> bool { self.experiment.active() }
 
+    /// (`--bounce-by-ray`) After `begin`: the mode, and the counts of the last frame.
+    pub(crate) fn bounce(&self, d: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder) {
+        if crate::bounce_by_ray::launched() {
+            crate::bounce_by_ray::frame(d, queue, enc, &self.tags, CELL_COUNT);
+        }
+    }
+
     /// (`--light-by-cause`) After `begin`: this frame's stamps, and the counts of the last.
     pub(crate) fn causes(&self, d: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, sun: glam::Vec3) {
         if crate::light_by_cause::launched() && self.regions.is_none() {
@@ -340,7 +393,7 @@ impl Cells {
         enc.clear_buffer(&self.claims, 0, None);
         let emptied = self.last.swap(frame, Ordering::Relaxed).wrapping_add(1) != frame || frame == 1;
         if emptied {
-            enc.clear_buffer(&self.tags, 0, None);
+            enc.clear_buffer(&self.tags, 0, Some(4 * u64::from(CELL_COUNT)));
             enc.clear_buffer(&self.cells, 0, None);
             crate::cache_log::note("hit_cells", if frame == 1 { "first frame" } else { "frame gap" }, u64::from(CELL_COUNT));
         }
@@ -429,6 +482,8 @@ pub(crate) struct Kernels {
     pipelines: Vec<(usize, wgpu::ComputePipeline)>,
     /// Whether these kernels bind the cubes' table.
     regions: bool,
+    /// (`--bounce-by-ray`) the stage that lights and finishes binds the tags.
+    lit_tags: bool,
     /// (tests) the mode these texts were built in, for `widened`, which
     /// builds after that scope has ended.
     #[cfg(test)]
@@ -464,7 +519,10 @@ impl Kernels {
         outputs: &[wgpu::BindGroupLayoutEntry], own: &[u32], kernels: Vec<Kernel>) -> Self {
         // Only texts that name the table bind it: the stages have few places.
         let regions: &[u32] = if kernels.iter().any(|k| k.3.contains("lr_regions")) { &[REGIONS] } else { &[] };
-        let layouts = [&[SLOTS, LIST, GROUPS, CELLS, TAGS, CLAIMS, USED][..], &[SLOTS, LIST, CELLS]]
+        // (`--bounce-by-ray`) the hits' kernel also reads the tags
+        let lit_tags = kernels.iter().any(|k| k.1 == SHADE && k.3.contains("br_incoming("));
+        let lit: &[u32] = if lit_tags { &[SLOTS, LIST, CELLS, TAGS] } else { &[SLOTS, LIST, CELLS] };
+        let layouts = [&[SLOTS, LIST, GROUPS, CELLS, TAGS, CLAIMS, USED][..], lit]
             .map(|more| layout(d, outputs, &[own, more, regions].concat()));
         let pipeline_layouts = std::array::from_fn(|i| shared.pipeline_layout(d, &layouts[i], name));
         let pipelines = kernels.into_iter()
@@ -473,7 +531,7 @@ impl Kernels {
             })
             .collect();
         let regions = !regions.is_empty();
-        Self { name, cells: cells.clone(), layouts, pipeline_layouts, pipelines, regions, #[cfg(test)] mode: test_mode() }
+        Self { name, cells: cells.clone(), layouts, pipeline_layouts, pipelines, regions, lit_tags, #[cfg(test)] mode: test_mode() }
     }
 
     /// These kernels from `source`, `width` groups to a row (wide.rs). They run
@@ -494,7 +552,7 @@ impl Kernels {
             })
             .collect();
         Self { name: self.name, cells: self.cells.clone(), layouts: self.layouts.clone(),
-            pipeline_layouts: self.pipeline_layouts.clone(), pipelines, regions: self.regions, #[cfg(test)] mode: self.mode }
+            pipeline_layouts: self.pipeline_layouts.clone(), pipelines, regions: self.regions, lit_tags: self.lit_tags, #[cfg(test)] mode: self.mode }
     }
 
     /// One of the gather's two sets of rays.
@@ -525,8 +583,9 @@ impl Kernels {
         let bind = own.iter().map(|own| {
             [0, 1].map(|stage: usize| {
                 let mut entries = own.clone();
-                entries.extend(light.iter().chain(place.iter().filter(|_| stage == 0)).map(|(binding, buffer)| {
-                    wgpu::BindGroupEntry { binding: *binding, resource: buffer.as_entire_binding() }
+                let tags = Some((TAGS, &c.tags)).filter(|_| stage != 0 && self.lit_tags);
+                entries.extend(light.iter().chain(place.iter().filter(|_| stage == 0)).copied().chain(tags).map(|(binding, buffer)| {
+                    wgpu::BindGroupEntry { binding, resource: buffer.as_entire_binding() }
                 }));
                 if let Some(r) = c.regions.as_ref().filter(|_| self.regions) {
                     entries.push(wgpu::BindGroupEntry { binding: REGIONS, resource: r.table.as_entire_binding() });

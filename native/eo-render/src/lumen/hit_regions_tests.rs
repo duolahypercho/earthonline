@@ -103,6 +103,27 @@ fn light_by_cause_kernels_validate_and_add_no_buffer() {
     assert_eq!(count(true), count(false), "no buffer more");
 }
 
+/// With `--bounce-by-ray` the kernel that lights the hits validates, with and without the
+/// regions and with the wide targets, fits the stage and holds the ray; without it, and in
+/// every other kernel, not one word of it.
+#[test]
+fn bounce_by_ray_kernels_validate_and_fit_the_stage() {
+    let seen = std::cell::Cell::new(0);
+    crate::bounce_by_ray::with_launched(|| each(|kernel, entry, text, _| {
+        if kernel == "light" && text.contains("br_incoming(") {
+            let buffers = validate(text, entry);
+            assert!(buffers <= BUFFERS, "{kernel} {entry}: {buffers} buffers");
+            validate(&wide::source(text, 65_535), entry);
+            assert!(text.contains("@binding(32)") && text.contains("if (br_how != 1u) { rc_mb = lh_bounce("));
+            seen.set(seen.get() + 1);
+        } else {
+            assert!(!text.contains("br_"), "{kernel}");
+        }
+    }));
+    assert!(seen.get() >= 6, "{}", seen.get());
+    each(|kernel, _, text, _| assert!(!text.contains("br_"), "{kernel}"));
+}
+
 #[test]
 fn lumen_hit_regions_are_off_until_named() {
     assert!(!Experiment::hit_regions().build() || lab::enabled());
