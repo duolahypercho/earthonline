@@ -1678,6 +1678,9 @@ struct State {
     /// Whether any local light is lit this frame (street lamps, vehicle lamps or
     /// a bore's lamps, with the lights on): the lit fog has nothing to scatter otherwise.
     lights_live: bool,
+    /// (`--idle-lamp-maps-rest`) this frame's gather numbers, and the shop records that get maps.
+    map_sources: Option<crate::lamp_maps_rest::Sources>,
+    practicals: Vec<crate::lamp_maps_rest::Practical>,
     /// Whether any luminaire sprite emitter is active (street lamps or bore lamps).
     sprites_live: bool,
     /// Street lamps only, using the values uploaded for this frame.
@@ -2771,6 +2774,8 @@ impl SkyGpu {
                 cpu_meter_read: false,
                 dive: false,
                 lights_live: false,
+                map_sources: None,
+                practicals: Vec::new(),
                 sprites_live: false,
                 far_lamps_live: false,
                 shops_live: false,
@@ -2848,6 +2853,12 @@ impl SkyGpu {
     /// bounded by the counter that the gather clears every frame, can be read.
     pub(crate) fn shadow_order(&self) -> Option<&wgpu::Buffer> {
         self.source_lighting.then_some(&self.light_order)
+    }
+
+    /// (`--idle-lamp-maps-rest`) whether [a lamp, a headlight] can get a map this frame.
+    pub(crate) fn lamp_maps_possible(&self) -> [bool; 2] {
+        let s = self.state.lock().unwrap();
+        s.map_sources.map_or([true; 2], |m| crate::lamp_maps_rest::maps_possible(&m, s.tunnel_prop_lamps, &s.practicals))
     }
 
     /// The shadow pass also serves nearby, individually mapped practicals
@@ -3571,6 +3582,7 @@ impl SkyGpu {
     fn write_shop_lights(&self, queue: &wgpu::Queue, lights: &[crate::shop_lights::GpuShopLight]) {
         let mut s = self.state.lock().unwrap();
         s.has_interior_shops = lights.iter().any(|l| crate::shop_lights::gathers_interior(l, self.source_lighting));
+        s.practicals = crate::lamp_maps_rest::practicals(lights);
         // (`--light-by-cause`) a whole new list: anything can have changed
         crate::light_by_cause::everywhere(crate::light_by_cause::LAMP);
         if s.lamp_records.replace(lights, self.source_lighting) {
@@ -4594,6 +4606,16 @@ impl SkyGpu {
             ],
         };
         queue.write_buffer(&self.lt_params, 0, &bytemuck::bytes_of(&p)[..self.lt_params_len]);
+        s.map_sources = Some(crate::lamp_maps_rest::Sources {
+            lamps: p.scale[0],
+            headlights: p.scale[1],
+            agents: p.counts[3] != 0,
+            props: p.props[0],
+            bores: p.props[3],
+            eye: cam.eye.to_array(),
+            interior: [p.interior[0], p.interior[2], p.interior[3]],
+            interior_reach: p.interior[1],
+        });
         let tubes = crate::lamp_kinds::wanted() && crate::lamp_kinds::tubes_only(&crate::lamp_kinds::Sources {
             lamps: (p.counts[0], p.scale[0]),
             agents: (p.counts[3] != 0, p.counts[1], p.scale[1]),

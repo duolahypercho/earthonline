@@ -297,6 +297,8 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--city-surface-shaders".into(), "--no-city-surface-shaders".into()));
     registered.insert(("--hex-weight-skip".into(), "--no-hex-weight-skip".into()));
     registered.insert(("--one-joint-pattern".into(), "--no-one-joint-pattern".into()));
+    registered.insert(("--shared-kit-room".into(), "--no-shared-kit-room".into()));
+    registered.insert(("--weld-kit-vertices".into(), "--no-weld-kit-vertices".into()));
     registered.insert(("--agent-shaders-by-kind".into(), "--no-agent-shaders-by-kind".into()));
     registered.insert(("--receivers-first".into(), "--no-receivers-first".into()));
     registered.insert(("--agents-depth-first".into(), "--no-agents-depth-first".into()));
@@ -305,6 +307,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--posed-page-cull".into(), "--no-posed-page-cull".into()));
     registered.insert(("--local-shadow-updates".into(), "--no-local-shadow-updates".into()));
     registered.insert(("--reflect-read-only".into(), "--no-reflect-read-only".into()));
+    registered.insert(("--drawn-ground-plane".into(), "--no-drawn-ground-plane".into()));
     registered.insert(("--tile-release-steps".into(), "--no-tile-release-steps".into()));
     registered.insert(("--mirror-shell-late".into(), "--no-mirror-shell-late".into()));
     registered.insert(("--leaf-query-cards-only".into(), "--no-leaf-query-cards-only".into()));

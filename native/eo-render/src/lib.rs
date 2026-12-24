@@ -79,6 +79,7 @@ pub mod trim_on_masonry; // (`--trim-on-masonry`) no stone trim on painted stucc
 pub mod indoor_finish; // (`--indoor-finish`) no weather or street dirt in a room
 pub mod frontage_walk_tone; // (`--frontage-walk-tone`) one concrete from the kerb to the house
 pub mod lamp_kinds; // (`--lamp-kinds`)
+pub mod lamp_maps_rest; // (`--idle-lamp-maps-rest`)
 pub mod sealed_rooms; // (`--sealed-rooms`)
 pub mod quiet_probe_faces; // (`--quiet-probe-faces`)
 #[path = "lumen/probe_rest.rs"]
@@ -112,6 +113,7 @@ pub mod park_pbr4k;
 pub mod park_tree_mesh;
 pub mod hlod_trees; // hlod
 pub mod kit;
+pub mod kit_weld; // (`--weld-kit-vertices`)
 pub mod shopfront_door; // (`--enterable-houses`) a shop's street door
 pub mod enterable; // (`--enterable-houses`) a kit house's door and walk-in shell
 pub mod enterable_plans; // (`--house-plans`) a walk-in house's rooms from a floor-plan template
@@ -191,6 +193,7 @@ pub mod props_yards; // the rear-yard fence's model (`--yard-detail`)
 pub mod props_page_cull; // (`--posed-page-cull`) the sun pages' own prop lists
 pub mod shadow_local; // (`--local-shadow-updates`) a write drops only the sun pages it can change
 pub mod ray_guards; // (`--mirror-shell-late`, `--leaf-query-cards-only`) rays not worth tracing
+pub mod drawn_ground; // (`--drawn-ground-plane`) the ground here from the drawn street
 pub mod reflect_read_only; // (`--reflect-read-only`) no reflection ray the composite never reads
 pub mod veg_family; // the vegetation families: every props render model's family, or not a plant (VEGETATION-PLAN V0)
 pub mod yards; // the rear yards' ground classes in the terrain's shader (`--yard-detail`)
