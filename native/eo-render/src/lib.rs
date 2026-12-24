@@ -189,6 +189,7 @@ pub mod facade_sun; // (`--facade-sun`) sunlight thrown by glass facades
 pub mod tower_glass; // (`--tower-glass`) a tower's glass in its facade's own storeys and panes
 pub mod scene_light; // (`--scene-light-capture`, CA0) the scene's linear light beside each capture
 pub mod indoor_meter; // (`--indoor-meter`) one camera meter for every interior
+pub mod window_view; // (`--window-view`) the street through a window, seen from a room by day
 pub mod window_joinery; // (`--window-joinery`) the frame round a pane, filtered to the pixel
 #[cfg(test)]
 mod window_suite_tests; // every window switch at once
