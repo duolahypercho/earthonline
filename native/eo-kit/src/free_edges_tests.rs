@@ -200,8 +200,8 @@ fn grooves(house: &Planned, mesh: &RungMesh) -> f64 {
     cells as f64 * CELL * CELL
 }
 
-/// Real fronts of three streets: the grooves between a wall's boxes go, no triangle is added, and with
-/// the switch off nothing changes.
+/// Real fronts of three streets: the grooves between a wall's boxes go (a front also has slits of its
+/// own, seen with no edge cut at all), no triangle is added, and with the switch off nothing changes.
 #[test]
 fn real_fronts_keep_no_groove_where_two_boxes_meet() {
     let _flags = crate::house_plans::tests::FLAG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -218,7 +218,6 @@ fn real_fronts_keep_no_groove_where_two_boxes_meet() {
     let root = crate::repo_root().expect("repo root");
     let (city, kc) = KitCity::load(&root).expect("city");
     let frame = eo_data::roof_colours::PlanFrame::from_meta(&city.meta);
-    let mut all = [0.0f64; 2];
     for (place, lon, lat) in [("the Sunset, 37th Avenue", -122.495155, 37.741850), ("SoMa, 7th and Harrison", -122.4056, 37.7753), ("the Castro", -122.4350, 37.7609)] {
         let (cx, cz) = frame.to_plan(lon, lat);
         let [cx, cz] = eo_data::groundscale::plan([cx, cz]);
@@ -228,7 +227,11 @@ fn real_fronts_keep_no_groove_where_two_boxes_meet() {
         let houses: Vec<Planned> = near.iter().filter_map(|&i| plan_building(&kc.records[i], &kc.world, i as u32, 0.0)).take(12).collect();
         assert_eq!(houses.len(), 12, "{place}");
         let (mut slits, mut triangles, mut seconds) = ([0.0f64; 2], [0usize; 2], [0.0f64; 2]);
+        let mut own = 0.0f64;
         for house in &houses {
+            set_edge_bevel(false);
+            own += grooves(house, &build_rung_with(house, 0, 0));
+            set_edge_bevel(true);
             for on in [false, true] {
                 set(on);
                 let start = std::time::Instant::now();
@@ -240,14 +243,11 @@ fn real_fronts_keep_no_groove_where_two_boxes_meet() {
             set(false);
         }
         println!(
-            "free edges, {place}: grooves {:.0} -> {:.0} cm2 a front, triangles {} -> {}, {:.1} -> {:.1} ms a building",
-            slits[0] / 12.0 * 1e4, slits[1] / 12.0 * 1e4, triangles[0], triangles[1], seconds[0] / 12.0 * 1e3, seconds[1] / 12.0 * 1e3
+            "free edges, {place}: grooves {:.0} -> {:.0} cm2 a front ({:.0} with no edge cut), triangles {} -> {}, {:.1} -> {:.1} ms a building",
+            slits[0] / 12.0 * 1e4, slits[1] / 12.0 * 1e4, own / 12.0 * 1e4, triangles[0], triangles[1], seconds[0] / 12.0 * 1e3, seconds[1] / 12.0 * 1e3
         );
         assert!(triangles[1] <= triangles[0], "{place}");
-        for k in 0..2 {
-            all[k] += slits[k];
-        }
+        assert!(slits[0] > own, "{place}: today's walls show grooves");
+        assert!(slits[1] - own < (slits[0] - own) * 0.2, "{place}: grooves left {slits:?} m2, {own} of its own");
     }
-    assert!(all[0] > 0.0, "today's walls show grooves");
-    assert!(all[1] < all[0] * 0.2, "grooves left: {all:?} m2");
 }
