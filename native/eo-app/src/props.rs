@@ -1038,6 +1038,34 @@ struct TilePack {
     fall: Vec<eo_render::props::FallTree>,
 }
 
+/// Planned packs an arena had no room for. They keep their place (`Slot::Requested`) and their
+/// plan, and are tried again when an arena's use has changed: asked for anew, each would be
+/// planned again every frame and fail every frame.
+#[derive(Default)]
+struct Held {
+    packs: Vec<(TilePack, (u32, u32))>,
+    /// What the arenas (instances, wires, lights) had in use when the last pack found no room.
+    used: [u32; 3],
+    /// Said once a run.
+    said: bool,
+}
+
+impl Held {
+    /// Keep a pack that found no room; the line for the log, the first time.
+    fn hold(&mut self, pack: TilePack, stamp: (u32, u32), used: [u32; 3], arena: &str) -> Option<String> {
+        // (a cell given up and asked for again: its newer plan)
+        self.packs.retain(|(p, _)| (p.ring, p.key) != (pack.ring, pack.key));
+        self.packs.push((pack, stamp));
+        self.used = used;
+        (!std::mem::replace(&mut self.said, true)).then(|| format!("props: {arena} arena full, tiles wait for room"))
+    }
+
+    /// The packs to try again: all of them once the arenas' use has changed, else none.
+    fn again(&mut self, used: [u32; 3]) -> Vec<(TilePack, (u32, u32))> {
+        if used == self.used { vec![] } else { std::mem::take(&mut self.packs) }
+    }
+}
+
 type RtFigOwner = (u32, eo_render::rt_scene::RtPropInstance);
 
 /// The site's close tile owns this address. Removing the tile (including cancellation)
@@ -1325,6 +1353,7 @@ pub struct PropsRuntime {
     view: Arc<Mutex<Option<eo_render::view_detail::ViewCone>>>,
     /// the cooked tiles, each with the vegetation epoch it was cooked on (`veg_epoch`).
     tiles_rx: Option<Receiver<(TilePack, (u32, u32))>>,
+    held: Held,
     /// the vegetation epoch the resident fine cells were cooked on.
     veg_epoch: u32,
     /// The planted areas' revision the resident fine cells are up to date with.
@@ -1555,6 +1584,7 @@ impl PropsRuntime {
             camera: Arc::new(Mutex::new(Vec3::ZERO)),
             view: Arc::new(Mutex::new(None)),
             tiles_rx: None,
+            held: Held::default(),
             veg_epoch: veg_epoch(),
             areas_seen: eo_props::ground_plants::areas::revision(),
             stop: Arc::new(AtomicBool::new(false)),
@@ -2271,6 +2301,9 @@ impl PropsRuntime {
         if self.evicting {
             open.push("evicting".into());
         }
+        if !self.held.packs.is_empty() {
+            open.push(format!("{} packs wait for room in an arena", self.held.packs.len()));
+        }
         if self.veg_epoch != veg_epoch() {
             open.push(format!("veg epoch {} of {}", self.veg_epoch, veg_epoch()));
         }
@@ -2680,21 +2713,24 @@ impl PropsRuntime {
         self.pump_ring(RING_MID, ctx, renderer, uploads, eye, false, None);
         let posed_fig = renderer.rt_scene().and_then(|scene| scene.posed_fig_model());
         if let Some(rx) = &self.tiles_rx {
-            while let Ok((mut pack, (epoch, drawn_from))) = rx.try_recv() {
-                eo_render::hitch::count(eo_render::hitch::Event::Arrival, 1);
-                // (`--tree-impostors`) the far trees the tile settles (the estimates leave them as they are)
-                if !pack.far.is_empty() {
-                    if let Some(t) = self.ti.as_mut().filter(|t| !t.estimated) {
-                        t.exact.extend(pack.far.iter().map(|p| p.0));
+            let mut again = self.held.again([self.alloc.used, self.wire_alloc.used, self.light_alloc.used]).into_iter();
+            while let Some(((mut pack, (epoch, drawn_from)), new)) = again.next().map(|p| (p, false)).or_else(|| rx.try_recv().ok().map(|p| (p, true))) {
+                if new {
+                    eo_render::hitch::count(eo_render::hitch::Event::Arrival, 1);
+                    // (`--tree-impostors`) the far trees the tile settles (the estimates leave them as they are)
+                    if !pack.far.is_empty() {
+                        if let Some(t) = self.ti.as_mut().filter(|t| !t.estimated) {
+                            t.exact.extend(pack.far.iter().map(|p| p.0));
+                        }
+                        match renderer.hlod_trees.get() {
+                            Some(ft) => ft.patch(&ctx.queue, &pack.far),
+                            None => self.ti_waiting.append(&mut pack.far),
+                        }
                     }
-                    match renderer.hlod_trees.get() {
-                        Some(ft) => ft.patch(&ctx.queue, &pack.far),
-                        None => self.ti_waiting.append(&mut pack.far),
-                    }
+                    self.stats.tiles_planned += 1;
+                    self.stats.plan_ms_total += pack.ms;
+                    self.stats.plan_ms_max = self.stats.plan_ms_max.max(pack.ms);
                 }
-                self.stats.tiles_planned += 1;
-                self.stats.plan_ms_total += pack.ms;
-                self.stats.plan_ms_max = self.stats.plan_ms_max.max(pack.ms);
                 let slots = if pack.ring > 0 { &mut self.rings[pack.ring as usize - 1].slots } else { &mut self.slots };
                 if !matches!(slots.get(&pack.key), Some(Slot::Requested)) {
                     continue;
@@ -2704,22 +2740,27 @@ impl PropsRuntime {
                 if pack.ring == RING_FINE && (epoch != self.veg_epoch || (drawn_from != areas && areas_changed(drawn_from, pack.key))) {
                     continue;
                 }
-                self.stats.overhead_ms_total += pack.overhead_ms;
-                self.stats.overhead_ms_max = self.stats.overhead_ms_max.max(pack.overhead_ms);
+                if new {
+                    self.stats.overhead_ms_total += pack.overhead_ms;
+                    self.stats.overhead_ms_max = self.stats.overhead_ms_max.max(pack.overhead_ms);
+                }
+                let used = [self.alloc.used, self.wire_alloc.used, self.light_alloc.used];
                 let n = pack.instances.len() as u32;
                 let at = if n == 0 { Some(0) } else { self.alloc.alloc(n) };
                 let Some(at) = at else {
-                    self.errors.push("props: instance arena full".into());
-                    if pack.ring > 0 { &mut self.rings[pack.ring as usize - 1].slots } else { &mut self.slots }.remove(&pack.key);
+                    self.errors.extend(self.held.hold(pack, (epoch, drawn_from), used, "instance"));
                     continue;
                 };
                 // wire segments and lamp lights, ranges of their own arenas.
                 let wn = pack.wires.len() as u32;
                 let ln = pack.lights.len() as u32;
-                let (Some(wat), Some(lat)) = (self.wire_alloc.alloc(wn), self.light_alloc.alloc(ln)) else {
-                    self.errors.push("props2: wire or light arena full".into());
+                let (wat, lat) = (self.wire_alloc.alloc(wn), self.light_alloc.alloc(ln));
+                let (Some(wat), Some(lat)) = (wat, lat) else {
                     self.alloc.free(at, n);
-                    self.slots.remove(&pack.key);
+                    // (the one that did fit too)
+                    self.wire_alloc.free(wat.unwrap_or(0), if wat.is_some() { wn } else { 0 });
+                    self.light_alloc.free(lat.unwrap_or(0), if lat.is_some() { ln } else { 0 });
+                    self.errors.extend(self.held.hold(pack, (epoch, drawn_from), used, "wire or light"));
                     continue;
                 };
                 let mut lamps = vec![];
@@ -4495,6 +4536,7 @@ impl PropsRuntime {
             "overhead_plan_ms_mean": if s.tiles_planned > 0 { s.overhead_ms_total / s.tiles_planned as f64 } else { 0.0 },
             "overhead_plan_ms_max": s.overhead_ms_max,
             "wire_slots_peak": s.peak_wire_slots,
+            "packs_waiting_for_room": self.held.packs.len(),
             "lamp_light_slots_peak": s.peak_light_slots,
         })
     }
@@ -4996,6 +5038,34 @@ mod tests {
         let mut fine = WindUpload { pending: Some(TAG_PROPS | TAG_FINE | tag_of(key)), slots: vec![93] };
         assert!(!fine.settle(&tags));
         assert_eq!(fine.slot(0), u32::MAX);
+    }
+
+    /// A full arena keeps a planned tile and tries it again only once its use has changed.
+    #[test]
+    fn props_wait_for_room_in_a_full_arena() {
+        let pack = |ring, key, n| TilePack {
+            key, ring, instances: vec![EMPTY; n], lives: vec![], parked: vec![], counts: HashMap::new(), ms: 0.0, wires: vec![], lights: vec![],
+            overhead_ms: 0.0, extra_counts: HashMap::new(), far: vec![], fall: vec![],
+        };
+        let mut arena = eo_render::kit::RangeAlloc::new(100);
+        let taken = arena.alloc(80).unwrap();
+        let mut held = Held::default();
+        // no room: the first is said, the second is not; a cell's newer plan takes its older one's place
+        assert_eq!(arena.alloc(40), None);
+        assert!(held.hold(pack(0, (1, 1), 40), (7, 0), [arena.used, 0, 0], "instance").unwrap().contains("instance arena full"));
+        assert!(held.hold(pack(RING_FINE, (1, 1), 30), (7, 0), [arena.used, 0, 0], "instance").is_none());
+        assert!(held.hold(pack(RING_FINE, (1, 1), 35), (8, 0), [arena.used, 0, 0], "instance").is_none());
+        // nothing given back: not tried, however many frames pass
+        for _ in 0..3 {
+            assert!(held.again([arena.used, 0, 0]).is_empty());
+        }
+        assert_eq!(held.packs.len(), 2);
+        // room given back: both once, whole, in the order they came
+        arena.free(taken, 80);
+        let again = held.again([arena.used, 0, 0]);
+        assert_eq!(again.iter().map(|(p, stamp)| (p.ring, p.instances.len(), *stamp)).collect::<Vec<_>>(), [(0, 40, (7, 0)), (RING_FINE, 35, (8, 0))]);
+        assert!(again.iter().all(|(p, _)| arena.alloc(p.instances.len() as u32).is_some()));
+        assert!(held.again([arena.used, 0, 0]).is_empty());
     }
 
     #[test]

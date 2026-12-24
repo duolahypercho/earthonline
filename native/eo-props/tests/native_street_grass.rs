@@ -54,4 +54,20 @@ fn native_street_grass_stays_on_soil_and_agrees_across_cells() {
     }
     assert_eq!(kinds, ["Danthonia californica", "Festuca rubra"].into());
     eprintln!("checked {count} clumps");
+
+    // (`--caused-weeds`) what the weeds with a cause take of the props' instances (eo-render
+    // `INSTANCE_CAPACITY`, 131,072 for the whole view) where the near ground is planted, 120 m
+    // round the eye: they stand in the random joint weeds' place and add at most an eighth.
+    let gs = eo_data::groundscale::scale();
+    for (at, lat, lon) in [("downtown", 37.7846, -122.4079), ("golden gate park", 37.7715, -122.4602)] {
+        // (as `place` in ground_plants_city.rs)
+        let (x, z) = ((lon + 122.4194) * 87986.24747640654 * gs, (37.778 - lat) * 110574.0 * gs);
+        let plants = |bits| {
+            gp::set_switches(bits);
+            world.ground_plants_in(x - 120., z - 120., x + 120., z + 120.).len()
+        };
+        let (random, caused) = (plants(gp::ALL), plants(gp::ALL | gp::CAUSED));
+        eprintln!("{at}: {random} ground plants, {caused} with --caused-weeds");
+        assert!(random > 0 && caused <= random + 131_072 / 8, "{at}: {random} ground plants, {caused} with --caused-weeds");
+    }
 }
