@@ -1,28 +1,30 @@
 {
  "version": "items-curtain_rod_long-v1",
- "title": "long wooden curtain rod with end knobs",
+ "title": "long wooden curtain rod with end knobs and brackets",
  "author": "made by script; wood scan by Dimitrios Savva and Rico Cilliers",
  "page": "https://polyhaven.com/a/weathered_brown_planks",
  "licence": "CC0-1.0",
  "aiGenerated": false,
  "front": "+Z",
  "changes": [
-  "4.10 m rod, 22 mm, end knobs, dust on top"
+  "4.10 m rod, 22 mm, end knobs, dust on top",
+  "three wall brackets, the wall 0.1165 m behind the centre",
+  "grain along the rod"
  ],
  "pivotAnchor": "underside centre of the rod",
  "assets": {
   "curtain_rod_long": {
-   "path": "external/household-items/curtain_rod_long/curtain_rod_long.glb",
-   "sha256": "d00c073e800e649862014d12099ffc541e19a95f0c30d4563ed67b02836e8dbb",
-   "bytes": 1027932,
-   "triangles": 808,
+   "path": "external/household-items/curtain_rod_long/curtain_rod_long-e4c37ebf.glb",
+   "sha256": "e4c37ebfcffe1eb95de20128f6ecfef54eb9b607337b91cf02f029e912285cf0",
+   "bytes": 1226704,
+   "triangles": 1816,
    "dimensionsM": [
     4.19,
     0.0429,
-    0.044
+    0.1425
    ],
-   "sourceSha256": "6c33278275c8dd05cc64276d3a323a086c331e384af500f9a6ac90cf386fa31a",
-   "sourceBytes": 2438520
+   "sourceSha256": "a0f16f7bf1c0c5e51a13f35b7be9cdfdb982f3acbe230e5acea0b8ca37880b6b",
+   "sourceBytes": 2818012
   }
  },
  "sourceFiles": [
@@ -47,15 +49,15 @@
  ],
  "generator": {
   "scripts": {
-   "flat.py": "3508178bcc08932b19f95b4ffc04a0403da1f4ac97bd2fe31b0d6f190607afc7",
-   "cloth.py": "2902e33e79bce74380952b7b43f37af29780d79df2cb7d03f6265a277b8e60fa",
+   "flat.py": "2e9746c1a7eedd1e0148f2478098b7d81c2ab0b0c9df934524ff90f43c590587",
+   "cloth.py": "d6d3cfaa19fb36194d2593df10eb2703218941af338761aa17d0353fcab97c60",
    "tex.py": "6239e3da4df3fe5bff6e5a054830a00593a4e91beb9dac1d2d76ac23e8fc2c76",
-   "export.py": "e8626d1163ce7e3d895a0bd8c567121f52561bbef647512433172f5e2b25c431",
+   "export.py": "b8ef1ac5a877af0931ab3e690a036ece9f679258bcde1d2cc1ee5c600fadd1b3",
    "glbw.py": "6570b459647820bfce210e7991b88d78efeee787abbd5e35f070d63094aea0b7",
-   "items_cfg.py": "ab63fe4a0f849686b11de1105e9cb0524793e3a9cc151275e854ad3724b736ba"
+   "items_cfg.py": "daa8819d0a0ba542dfd337bfb132052a93600d287aec2e9f88915f47665d065d"
   },
   "blender": "5.3.0",
-  "date": "2026-12-23"
+  "date": "2026-12-24"
  },
  "original": {
   "author": "made by script; wood scan by Dimitrios Savva and Rico Cilliers",
@@ -84,18 +86,18 @@
  },
  "halvedPictures": [
   {
-   "sourceSha256": "0e196d539a673c7c21bfb1c76244768bcabda9e117654800112758c4c7be237d",
-   "sha256": "436d32659993d20cf9c0040d448f20d6e8edb3f120d53a3e561d449b6ce324df",
+   "sourceSha256": "421156b5cdde060c819c4d376659f26699f1b1785aac57b1e7f1c26515e60fce",
+   "sha256": "5110719369aab4be3b861eb48b08497575fcf59b78e99b60b52b7b03ec2cbd76",
    "medianTexelsPerMetreBefore": 3401
   },
   {
-   "sourceSha256": "85c35501ea4b34ae5c71ca00ea0c7a3b71f7ff7eb0733bd9be14125ac8f40b56",
-   "sha256": "c7707b0132b1a56b47fbfa19787254b25b50444c98b0692504e3b72d3fc4ffc1",
+   "sourceSha256": "78ffe6d9296e95b48381281ff003a3496f601ebe15aa09954ee1b3ced1813b8f",
+   "sha256": "d15c95495a11cb40db96adb3860eb23d81c397971418b4e23a92cab4679f88bf",
    "medianTexelsPerMetreBefore": 3401
   },
   {
-   "sourceSha256": "e5d52426c2c31ea1c479c4740f96dc09f84eff8ccd6346893a7901f2cbec6957",
-   "sha256": "69e9c71772dacb548c271d0df508a6ddc5c7325432f81b8fe59b94467e666279",
+   "sourceSha256": "b9a2b37e6ef1666b273ac8d45d0af2b688ecab82c1157a2cbce4f1b5f2fc9dc3",
+   "sha256": "6ae6ed2ec11aa8e5b803c70ac6b0cc77ed91e03d50cb446822e52e571a4cf3af",
    "medianTexelsPerMetreBefore": 3401
   }
  ]

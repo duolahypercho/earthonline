@@ -14,6 +14,7 @@ Pictures: `render.py`, `setview.py`, `flatview.py`, `single.py`.
 - Couch, cushions, curtains, rug, chair: own origin (bottom centre).
 - Throw: the couch's origin and facing; place both with one transform.
 - Curtain rod: underside centre; put it 2.236 m above the curtains' origin, same depth (in each curtain's meta, `rod`).
+  Its three brackets reach a wall 0.1165 m behind the rod's centre.
   Curtains are 2.276 m, one 0.46 wide, one 0.99 wide. Rod is 4.19 m, so centres must be within x -1.86 / +1.59
   of the window middle (used in pictures: -1.82 gathered, +1.555 drawn).
 - Rug: walking line runs along its long (X) axis, on the +Z side; turn the rug so that side faces the route.

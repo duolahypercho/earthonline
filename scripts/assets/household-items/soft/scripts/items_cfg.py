@@ -48,9 +48,9 @@ for name, extra in (('curtain_faded_gathered', 'pushed well back'), ('curtain_fa
         changes=['2.25 m panel on wooden rings, ' + extra, 'hung from uneven gathers and settled by a cloth solve, hem crooked', 'scanned CC0 linen at true size, sun faded at the free edge and glass-side folds'],
         rod=dict(centre_above_origin_m=2.258, rod_item='curtain_rod_long', rod_origin_above_origin_m=2.236))
 ITEMS['curtain_rod_long'] = dict(blend='curtain_rod_long.blend', object='curtain_rod_long', tag='curtain_rod_long', res=4096, loader='prop', boxes=thin_box,
-    materials={'wood': 'curtain_rod:wood:interior'}, lods=[500, 250], title='long wooden curtain rod with end knobs', author='made by script; wood scan by Dimitrios Savva and Rico Cilliers',
+    materials={'wood': 'curtain_rod:wood:interior'}, lods=[900, 450], title='long wooden curtain rod with end knobs and brackets', author='made by script; wood scan by Dimitrios Savva and Rico Cilliers',
     licence='CC0-1.0', source='https://polyhaven.com/a/weathered_brown_planks', surfaces=['weathered_brown_planks_diff', 'weathered_brown_planks_nor_gl'],
-    scripts=['flat.py', 'cloth.py', 'tex.py', 'export.py', 'glbw.py', 'items_cfg.py'], pivot='underside centre of the rod', changes=['4.10 m rod, 22 mm, end knobs, dust on top'])
+    scripts=['flat.py', 'cloth.py', 'tex.py', 'export.py', 'glbw.py', 'items_cfg.py'], pivot='underside centre of the rod', changes=['4.10 m rod, 22 mm, end knobs, dust on top', 'three wall brackets, the wall 0.1165 m behind the centre', 'grain along the rod'])
 ITEMS['rug_worn_bordered'] = dict(blend='rug_worn_bordered.blend', object='rug_worn_bordered', tag='rug_worn_bordered', res=4096, loader='prop', boxes=thin_box,
     materials={'cloth': 'rug_worn:fabric:interior'}, lods=[3500, 900], title='worn bordered rug', author='made by script; carpet scan from Poly Haven',
     licence='CC0-1.0', source='https://polyhaven.com/a/dirty_carpet', fabrics=['dirty_carpet'],
