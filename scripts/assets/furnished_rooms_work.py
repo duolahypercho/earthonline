@@ -120,10 +120,10 @@ def screen(i, name='screens.png', shine=SCREEN):
 
 # reflectances after EN 12464-1 (ceiling 0.7 to 0.9, walls 0.5 to 0.8, floor 0.1 to 0.6) and paint makers' light values
 MAKE = {
-    'tile_a': lambda: tone('ceiling tile', 'painted_plaster_wall', 1.2, (0.80, 0.80, 0.78), 0.85, bump=0.15),
-    'tile_b': lambda: tone('ceiling tile, older', 'painted_plaster_wall', 1.2, (0.755, 0.75, 0.725), 0.85, bump=0.15),
-    'tile_c': lambda: tone('ceiling tile, newer', 'painted_plaster_wall', 1.2, (0.84, 0.84, 0.825), 0.85, bump=0.15),
-    'tile_d': lambda: tone('ceiling tile, stained', 'painted_plaster_wall', 1.2, (0.70, 0.67, 0.60), 0.85, bump=0.15),
+    'tile_a': lambda: tone('ceiling tile', 'painted_plaster_wall', 1.2, (0.79, 0.79, 0.775), 0.85, bump=0.15),
+    'tile_b': lambda: tone('ceiling tile, older', 'painted_plaster_wall', 1.2, (0.77, 0.767, 0.748), 0.85, bump=0.15),
+    'tile_c': lambda: tone('ceiling tile, newer', 'painted_plaster_wall', 1.2, (0.81, 0.81, 0.797), 0.85, bump=0.15),
+    'tile_d': lambda: tone('ceiling tile, stained', 'painted_plaster_wall', 1.2, (0.74, 0.725, 0.685), 0.85, bump=0.15),
     'board': lambda: tone('ceiling board', 'painted_plaster_wall', 2.0, (0.80, 0.79, 0.77), 0.7, bump=0.15),
     'wall': lambda: tone('wall', 'painted_plaster_wall', 2.0, (0.70, 0.69, 0.66), 0.7, bump=0.15),
     'wall_warm': lambda: tone('wall, warm', 'painted_plaster_wall', 2.0, (0.70, 0.65, 0.57), 0.7, bump=0.15),
@@ -146,7 +146,8 @@ MAKE = {
     'mahogany': lambda: tone('mahogany', 'american_walnut_veneer', 1.0, (0.085, 0.030, 0.016), rough_add=-0.15, turn=math.pi / 2),
     'white_top': lambda: c.plain('white laminate', (0.74, 0.74, 0.73), 0.35),
     'white': lambda: c.plain('white enamel', (0.76, 0.76, 0.75), 0.4),
-    'tee': lambda: c.plain('tee', (0.78, 0.78, 0.77), 0.45),
+    'tee': lambda: c.plain('tee', (0.82, 0.82, 0.81), 0.45),
+    'reveal': lambda: c.plain('reveal', (0.36, 0.36, 0.35), 0.8),  # estimate: the shaded step of a tegular tile's edge
     'grey': lambda: c.plain('grey plastic', (0.30, 0.31, 0.32), 0.5),
     'steel_grey': lambda: c.plain('grey enamel', (0.42, 0.43, 0.43), 0.42),
     'black': lambda: c.plain('black', BLACK, 0.42),
@@ -462,11 +463,11 @@ class Grid:
         for i in range(-ni + 1, ni):  # a tee stops where a lamp or a grille spans two cells
             for j in range(nj):
                 if not inside(i - 1, j, 1, 0):
-                    b.box('ceil', (i * G - 0.012, i * G + 0.012), (y0 + j * G, min(y0 + (j + 1) * G, d)), (z - 0.010, z - 0.002), m[tee], bevel=0)
+                    for w, t, mat in ((0.012, 0.010, tee), (0.018, 0.003, 'reveal')): b.box('ceil', (i * G - w, i * G + w), (y0 + j * G, min(y0 + (j + 1) * G, d)), (z - t, z - 0.001), m[mat], bevel=0)
         for j in range(1, nj):
             for i in range(-ni, ni):
                 if not inside(i, j - 1, 0, 1):
-                    b.box('ceil', (max(i * G, -hw), min((i + 1) * G, hw)), (y0 + j * G - 0.012, y0 + j * G + 0.012), (z - 0.010, z - 0.002), m[tee], bevel=0)
+                    for w, t, mat in ((0.012, 0.0098, tee), (0.018, 0.0028, 'reveal')): b.box('ceil', (max(i * G, -hw), min((i + 1) * G, hw)), (y0 + j * G - w, y0 + j * G + w), (z - t, z - 0.001), m[mat], bevel=0)
         for x, y in (((-hw, -hw + 0.022), (y0, d)), ((hw - 0.022, hw), (y0, d)), ((-hw, hw), (d - 0.022, d)), ((-hw, hw), (y0 - 0.004, y0 + 0.022))):
             b.box('ceil', x, y, (z - 0.010, z - 0.001), m[tee], bevel=0)
 
@@ -1025,11 +1026,11 @@ def open_plan(b):
 
     # by the glass: a tall plant, a low cabinet with what gathers on a sill
     y = d * NEAR
-    h = lateral_file(b, 'card0', 1.75, y + 0.2, m, 2, top='white_top')
-    leafy(b, 'card0', 1.45, y, h, m, 0.5)
-    books_flat(b, 'card0', 1.8, y, h, 5)
-    b.model('card0', 'cardboard_box_01', (2.12, y, h), turn=-0.2, scale=0.75)
-    coat_stand(b, 'card0', 2.50, y - 0.05, m, ('c_grey', 'c_navy'))
+    h = lateral_file(b, 'card0', 1.30, y + 0.2, m, 2, top='white_top')
+    leafy(b, 'card0', 1.0, y, h, m, 0.5)
+    books_flat(b, 'card0', 1.35, y, h, 5)
+    b.model('card0', 'cardboard_box_01', (1.60, y, h), turn=-0.2, scale=0.75)
+    coat_stand(b, 'card0', 2.30, y - 0.05, m, ('c_grey', 'c_navy'))
     # two benches, chairs drawn out, a coat on one
     bench(b, 'card1', d * MID, m, (-1.36, 0.20, 1.76), ((0, 2), (1, 5), (4, 6), (3, 8)), coats=(None, 'seat', None))
     bench(b, 'card2', d * FAR, m, (-1.55, 0.01, 1.57), ((9, 1), (7, 4), (2, 0), (5, 3)), coats=('cloth_grey', None, None))
@@ -2567,11 +2568,11 @@ def trading_floor(b):
     row('card1', d * MID - 0.46, (-2.10, -0.68, 0.74, 2.16), False); row('card1', d * MID + 0.46, (-2.10, -0.68, 0.74, 2.16), True)
     row('card2', d * FAR - 0.46, (-2.10, -0.68, 0.74, 2.16), False); row('card2', d * FAR + 0.46, (-2.10, -0.68, 0.74, 2.16), True)
     y = d * NEAR
-    h = lateral_file(b, 'card0', -1.9, y + 0.2, m, 2, top='grey'); h = lateral_file(b, 'card0', -0.98, y + 0.2, m, 2, top='grey')
-    b.model('card0', 'cardboard_box_01', (-2.0, y, h), turn=0.2, scale=0.75); books_flat(b, 'card0', -1.2, y, h, 5); leafy(b, 'card0', -0.75, y, h, m, 0.45)
+    h = lateral_file(b, 'card0', -1.4, y + 0.2, m, 2, top='grey'); h = lateral_file(b, 'card0', -0.48, y + 0.2, m, 2, top='grey')
+    b.model('card0', 'cardboard_box_01', (-1.5, y, h), turn=0.2, scale=0.75); books_flat(b, 'card0', -0.7, y, h, 5); leafy(b, 'card0', -0.25, y, h, m, 0.45)
     copier(b, 'card0', 2.35, y + 0.3, m)
     screen_cart(b, 'card0', 1.25, y, m, m['screen14'])
-    coat_stand(b, 'card0', -2.55, y - 0.2, m, ('c_black', 'c_navy'))
+    coat_stand(b, 'card0', -2.3, y - 0.2, m, ('c_black', 'c_navy'))
 
 
 def rooms(ctx):
