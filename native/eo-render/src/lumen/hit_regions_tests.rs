@@ -14,7 +14,7 @@ const BUFFERS: usize = 30;
 /// Every kernel of every ray set of the gather, with and without the regions.
 fn each(body: impl Fn(&str, &str, &str, bool)) {
     let play = play_features();
-    let plain = ShaderFeatures { rt_gi: true, surface_lighting: true, light_field: true, ..ShaderFeatures::NONE };
+    let plain = ShaderFeatures { rt_gi: true, surface_lighting: true, light_field: true, radiance_cache: true, ..ShaderFeatures::NONE };
     for f in [plain, play, ShaderFeatures { enclosed_light: true, ..play }] {
         look::with_shader_features(f, || rt_gi::with_lumen_screen_probes(true, || {
             rt_gi::with_lumen_probe_visibility(true, || rt_gi::with_rt_screen_trace(true, || {

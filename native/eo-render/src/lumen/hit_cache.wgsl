@@ -386,16 +386,6 @@ fn lr_ahead(until: u32) -> bool {
 }
 fn lr_awake(at: u32) -> bool { return lr_ahead(lr_get(at + 5u)) || lr_ahead(lr_get(LR_ALL_UNTIL)); }
 
-// `lh_wants` with the cube's say: every frame where it is awake, a long rest where it is calm.
-fn lr_wants(state: u32, p: vec3f) -> bool {
-    let seen = state & 255u;
-    if (lr_get(LR_OFF) != 0u) { return lh_wants(state); }
-    if (seen == 0u) { return true; }
-    let age = (lh_frame() - (state >> 8u)) & LH_FRAMES;
-    if (seen < LH_QUICK || lr_awake(lr_at(lr_cube(p)))) { return age >= 1u; }
-    return age >= lr_get(LR_RESTING);
-}
-
 // A value in [-1, 1] as a whole number, rounded by chance so that sums are right
 // however small the values are.
 fn lr_fixed(v: f32, scale: f32, seed: u32) -> u32 {
@@ -427,6 +417,16 @@ fn lr_note(at: u32, p: vec3f, light: vec3f) {
 
 fn lr_keep(keep: u32) -> u32 { return select(keep, LR_KEEP, lr_is_awake); }
 // hit:resolve
+// `lh_wants` with the cube's say: every frame where it is awake, a long rest where it is calm.
+fn lr_wants(state: u32, p: vec3f) -> bool {
+    let seen = state & 255u;
+    if (lr_get(LR_OFF) != 0u) { return lh_wants(state); }
+    if (seen == 0u) { return true; }
+    let age = (lh_frame() - (state >> 8u)) & LH_FRAMES;
+    if (seen < LH_QUICK || lr_awake(lr_at(lr_cube(p)))) { return age >= 1u; }
+    return age >= lr_get(LR_RESTING);
+}
+
 // Once a frame, before the rays: the frame's number, the sun and the requests.
 @compute @workgroup_size(1)
 fn lr_begin() {
