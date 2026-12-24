@@ -3896,7 +3896,8 @@ the wanted and got values (`clear_width`, `clear_depth`, `sill_height`,
 `window_head`, `exit_missing`). eo-kit `house_plans` also reads a template's
 optional `needs`, `placements`, `lamps`, `parts` and `anchors`. With
 `needs.storeys_above` a `fixed` template may stand under storeys that are not
-its own (a shop under flats); an exit has its own width and head; a lamp may
+its own (a shop under flats); an exit has its own width and head, a five-panel
+leaf with a knob at its part's handle, and painted wood stairs; a lamp may
 aim any way. A `fixed` template brings its own light fittings: none is added.
 Plans are read from every `public/data/<place>/house-plans.json`, and the
 furnished house keeps its own furniture. Its front door also opens and shuts by
