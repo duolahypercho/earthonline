@@ -94,6 +94,8 @@ pub use indirect_commands::{
 // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): pipelines built on worker threads.
 mod pipeline_dump;
 mod pipeline_reuse;
+mod own_archive;
+pub use own_archive::{own_archives, set_own_archives, OwnArchives};
 mod pipeline_threads;
 // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): settled uniform values built into pipelines.
 mod settled;

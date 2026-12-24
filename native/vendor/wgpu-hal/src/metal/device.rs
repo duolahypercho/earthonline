@@ -343,6 +343,13 @@ impl super::Device {
                             crate::PipelineError::Linkage(stage_bit, format!("Metal: {err}"))
                         })
                 };
+                super::own_archive::text(
+                    naga_stage,
+                    self.shared.private_caps.msl_version.0 as u64,
+                    stage.module.relaxed_math,
+                    for_size,
+                    &source,
+                );
                 // Earth Online change: see `pipeline_retry` (before anything that waits
                 // for another build of the same text).
                 super::pipeline_threads::large_text(source.len());
@@ -511,6 +518,7 @@ impl super::Device {
 
                 // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md).
                 super::pipeline_reuse::note_stage(translated_ep_name, immutable_buffer_mask);
+                super::own_archive::entry_point(translated_ep_name, immutable_buffer_mask);
                 if super::pipeline_dump::on(pipeline_label) {
                     super::pipeline_dump::stage(
                         pipeline_label.unwrap_or_default(),
@@ -536,6 +544,7 @@ impl super::Device {
             ShaderModuleSource::Passthrough(ref shader) => {
                 // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): not reused.
                 super::pipeline_reuse::opaque();
+                super::own_archive::not_kept("passthrough Metal");
                 let size = shader.num_workgroups[stage.entry_point];
                 Ok(CompiledShader {
                     library: shader.library.clone(),
@@ -645,10 +654,10 @@ impl super::Device {
             return None;
         }
         descriptor.setSupportIndirectCommandBuffers(true);
-        let raw = self
-            .shared
-            .device
-            .newRenderPipelineStateWithDescriptor_error(&descriptor)
+        let kept_as = format!("indirect {:?} {:?} {:?}", desc.label, desc.color_targets, desc.depth_stencil);
+        let raw = super::own_archive::render(&self.shared.device, &descriptor, &kept_as, || {
+            self.shared.device.newRenderPipelineStateWithDescriptor_error(&descriptor)
+        })
             .map_err(|e| log::warn!("{:?}: no indirect build: {e}", desc.label))
             .ok()?;
         Some(super::indirect_commands::IndirectPipeline {
@@ -2180,7 +2189,9 @@ impl crate::Device for super::Device {
             // Earth Online change: for the log, Metal says which slots the shaders use.
             let log = super::hazard_log::on();
             let mut reflection = None;
-            let raw = self.shared.kept.render(state, || match descriptor {
+            let state_text = state();
+            let kept_text = state_text.clone();
+            let raw = self.shared.kept.render(move || kept_text, || match descriptor {
                 MetalGenericRenderPipelineDescriptor::Standard(ref d) if log => self
                     .shared
                     .device
@@ -2189,18 +2200,22 @@ impl crate::Device for super::Device {
                         MTLPipelineOption::BindingInfo,
                         Some(&mut reflection),
                     ),
-                MetalGenericRenderPipelineDescriptor::Standard(ref d) => self
-                    .shared
-                    .device
-                    .newRenderPipelineStateWithDescriptor_error(d),
-                MetalGenericRenderPipelineDescriptor::Mesh(ref d) => self
-                    .shared
+                // Earth Online change: see `own_archive`.
+                MetalGenericRenderPipelineDescriptor::Standard(ref d) => {
+                    super::own_archive::render(&self.shared.device, d, &state_text, || {
+                        self.shared.device.newRenderPipelineStateWithDescriptor_error(d)
+                    })
+                }
+                MetalGenericRenderPipelineDescriptor::Mesh(ref d) => {
+                    super::own_archive::not_kept("mesh");
+                    self.shared
                     .device
                     .newRenderPipelineStateWithMeshDescriptor_options_reflection_error(
                         d,
                         MTLPipelineOption::empty(),
                         None,
-                    ),
+                    )
+                }
             }
             .map_err(|e| {
                 crate::PipelineError::Linkage(
@@ -2303,6 +2318,7 @@ impl crate::Device for super::Device {
             let cs = if let ShaderModuleSource::Passthrough(passthrough_desc) = &*module.source {
                 // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): not reused.
                 super::pipeline_reuse::opaque();
+                super::own_archive::not_kept("passthrough Metal");
                 let size = passthrough_desc.num_workgroups[desc.stage.entry_point];
                 CompiledShader {
                     library: passthrough_desc.library.clone(),
@@ -2369,15 +2385,24 @@ impl crate::Device for super::Device {
                 MTLPipelineOption::empty()
             };
             let mut reflection = None;
+            let state_text = state();
+            let kept_text = state_text.clone();
             let raw: Retained<ProtocolObject<dyn MTLComputePipelineState>> =
-                self.shared.kept.compute(state, || {
-                    self.shared
+                self.shared.kept.compute(move || kept_text, || {
+                    let mut make = || self.shared
                         .device
                         .newComputePipelineStateWithDescriptor_options_reflection_error(
                             &descriptor,
                             options,
                             log.then_some(&mut reflection),
-                        )
+                        );
+                    // Earth Online change: see `own_archive` (not with the log's reflection).
+                    let made = if log {
+                        make()
+                    } else {
+                        super::own_archive::compute(&self.shared.device, &descriptor, &state_text, make)
+                    };
+                    made
                         .map_err(|e: Retained<NSError>| {
                             crate::PipelineError::Linkage(
                                 wgt::ShaderStages::COMPUTE,

@@ -1446,6 +1446,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::pipeline_threads::loop_switch(s) => {}
             s if eo_render::pipeline_threads::ray_structure_switch(s) => {}
             s if eo_render::settled_uniforms::accepts(s) => {}
+            s if eo_render::pipeline_threads::archive_switch(s) => {}
             s if eo_render::pipeline_threads::command_buffer_switch(s) => {}
             "--start-underwater" => a.start_underwater = true,
             "--dive-site" => {
@@ -3399,6 +3400,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     let _build_guard = WORLD_BUILD.lock().unwrap_or_else(|error| error.into_inner());
     eo_render::configure_gltf_map_cache(if args.no_pbr_maps_cache { None } else { cache_dir(args) });
     eo_render::settled_uniforms::remember(cache_dir(args));
+    eo_render::pipeline_threads::keep_archives(cache_dir(args));
     // street props v2 (`--no-street-props-v2`): before anything reads the props manifest.
     eo_props::props_v2::set_street_props_v2(args.props && args.props2.street_v2);
     // wall-mounted electric utility meters (`--no-wall-meter-model`): before prop library & furniture build.
@@ -5864,6 +5866,7 @@ mod tests {
             .chain(&eo_render::pipeline_threads::LOOP_SWITCHES)
             .chain(&eo_render::pipeline_threads::RAY_STRUCTURE_SWITCHES)
             .chain(&eo_render::settled_uniforms::SWITCHES)
+            .chain(&eo_render::pipeline_threads::ARCHIVE_SWITCHES)
             .chain(&eo_render::indirect_calls::SWITCHES)
             .chain(&eo_render::shadow_merge::SWITCHES)
             .chain(&eo_render::rt_scene::refit::SWITCHES)
