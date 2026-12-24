@@ -4056,7 +4056,7 @@ fn draw_boarding(m: &mut Mesher, e: &Eb, bd: &Boarding, near: bool) {
     let mut k = 0u32;
     while s < bd.s1 - 0.05 {
         let b = (s + 1.219).min(bd.s1);
-        let tone = shade(PLYWOOD, 0.88 + 0.14 * ((k * 2654435761) % 1000) as f64 / 1000.0);
+        let tone = shade(PLYWOOD, 0.88 + 0.14 * (k.wrapping_mul(2654435761) % 1000) as f64 / 1000.0);
         let sk = m.col(M_PANEL, tone, 0);
         let gap = if near { 0.006 } else { 0.0 };
         ebox(sk, e, s + gap, b - gap, bd.y0, bd.y1, bd.w0, bd.w0 + 0.019, F_NO_BACK);
