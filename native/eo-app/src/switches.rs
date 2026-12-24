@@ -232,6 +232,8 @@ pub const SWITCHES: &[Switch] = &[
         .calls(&["set_steady_far_trees("]),
     row("--leaves-for-every-tree", "--no-leaves-for-every-tree", C::Args, L::Leaves, false, false, "eo-render rt_leaf::every_tree (read at launch, as the traced leaf store is filled)", "(opt-in until its captures) every tree has leaves in the traced scene: near meshes first, no tree answered by its stand-in")
         .probe(|_, raw| Some(eo_render::rt_leaf::every_tree::requested(raw.iter()))),
+    row("--pane-leaves", "--no-pane-leaves", C::Args, L::Leaves, false, false, "eo-render pane_mirror (the see-through panes' trace)", "(opt-in until its captures) a see-through pane mirrors the trees' own leaves, with --glass-detail and the traced leaf shadows")
+        .probe(|_, raw| Some(eo_render::pane_mirror::leaves_requested(raw))),
     row("--species-table", "--no-species-table", C::Args, L::Query, false, true, "eo-props furniture::set_species_table (arbor::species)", "a list tree drawn as its row's street form in the SF species table")
         .probe(|a, _| Some(a.props2.species_table)),
     row("--allometry-fix", "--no-allometry-fix", C::Args, L::Query, false, true, "eo-props furniture::set_allometry_fix", "(with --tree-sizes) the cited allometry overrides and the archetype crown/height range")

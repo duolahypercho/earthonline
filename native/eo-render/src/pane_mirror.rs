@@ -23,6 +23,11 @@ fn asked<S: AsRef<str>>(args: &[S]) -> [bool; 2] {
     [0, 2].map(|k| args.iter().rev().find_map(|a| SWITCHES[k..k + 2].iter().position(|s| *s == a.as_ref())) == Some(0))
 }
 
+/// Whether a command line asks for the trees' own leaves.
+pub fn leaves_requested<S: AsRef<str>>(args: &[S]) -> bool {
+    asked(args)[1]
+}
+
 fn at_start() -> [bool; 2] {
     static ON: std::sync::OnceLock<[bool; 2]> = std::sync::OnceLock::new();
     *ON.get_or_init(|| asked(&std::env::args().collect::<Vec<_>>()))
