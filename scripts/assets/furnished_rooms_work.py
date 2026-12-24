@@ -24,6 +24,8 @@ c = None  # build-furnished-rooms.py itself: `rooms` sets it
 # (`rm_office_floor`), a 4.2 x 3.0 m ground floor pane of a lobby
 OFFICE = dict(rw=5.7, rh=2.97, depth=8.1)
 LOBBY = dict(rw=8.2, rh=4.07, depth=9.5)
+# the panes those rooms are seen through, by the room's width: sill, middle to side, head (`rm_office_floor`, `rm_hybrid_room`)
+PANES = {5.7: (0.75, 1.5, 2.65), 8.2: (0.12, 2.1, 3.12), 5.3: (0.25, 2.1, 3.25)}
 NEAR, MID, FAR = 0.14, 0.42, 0.72  # the three cards, over the depth
 FOOT = 0.3048
 G = 2 * FOOT  # a ceiling's or a carpet's tile
@@ -159,6 +161,7 @@ MAKE = {
     'china': lambda: c.plain('china', (0.76, 0.74, 0.70), 0.22),
     'china_blue': lambda: c.plain('china, blue', (0.10, 0.17, 0.22), 0.3),
     'glass': lambda: c.plain('clear glass', (0.75, 0.80, 0.78), 0.05, glass=True),
+    'pane': lambda: c.plain('inside of the panes', (0.14, 0.145, 0.14), 0.5),
     'frost': lambda: c.plain('frosted band', (0.80, 0.83, 0.82), 0.6),
     'mesh': lambda: tone('chair mesh', 'ambientcg/Fabric061', 0.12, (0.035, 0.036, 0.04)),
     'mesh_grey': lambda: tone('chair mesh, grey', 'ambientcg/Fabric061', 0.12, (0.17, 0.18, 0.19)),
@@ -411,6 +414,16 @@ def walls(b, back, left, right, base=None, high=0.1):
     if base is not None:
         for g, x, y in (('back', (-hw, hw), (d - 0.012, d)), ('left', (-hw, -hw + 0.012), (0, d)), ('right', (hw - 0.012, hw), (0, d))):
             b.box(g, x, y, (0, high), base, bevel=0.003)
+
+
+def street_wall(b, paint, pane):
+    """The wall the window is in. No camera sees it, but it throws the room's light back on all that faces the
+    street, which without it stood before open night: its paint, and clear double glazing, which returns 14 % of
+    the light (visible reflectance, ASHRAE Handbook of Fundamentals, 6 mm clear pair)."""
+    hw, rh, (z0, w, z1) = b.rw / 2, b.rh, PANES[b.rw]
+    b.groups.setdefault('front', [])
+    for x0, x1, a, e, mat in ((-hw, hw, 0, z0, paint), (-hw, hw, z1, rh, paint), (-hw, -w, z0, z1, paint), (w, hw, z0, z1, paint), (-w, w, z0, z1, pane)):
+        b.wall('front', [(x1, -0.03, a), (x0, -0.03, a), (x0, -0.03, e), (x1, -0.03, e)], mat).visible_camera = False
 
 
 def floor(b, mat):
@@ -843,6 +856,15 @@ def tall_plant(b, g, x, y, m, which='b', scale=1.15, colour='white', turn=1.0):
     b.plant(g, 'pachira_aquatica_01', which, (x, y, 0.33), turn, scale)
 
 
+def plant_stand(b, g, x, y, m, high=1.1, scale=0.9, wood='oak', colour='china'):
+    """A fern on a turned stand."""
+    for i in (-1, 1):
+        for j in (-1, 1): b.tube(g, [(x + i * 0.10, y + j * 0.10, high), (x + i * 0.12, y + j * 0.12, high * 0.5), (x + i * 0.17, y + j * 0.17, 0)], 0.013, m[wood])
+    for z, r in ((high, 0.18), (high * 0.35, 0.15)): b.lathe(g, (x, y, z), [(0, 0), (r, 0), (r + 0.004, 0.01), (r, 0.02), (0, 0.02)], m[wood], sides=36)
+    pot(b, g, x, y, high + 0.02, 0.13, 0.20, m[colour])
+    b.model(g, 'fern_02', (x, y, high + 0.19), turn=0.7, scale=scale, only='_b')
+
+
 def leafy(b, g, x, y, z, m, scale=0.34, colour='china'):
     """A small potted calathea."""
     pot(b, g, x, y, z, 0.066 * scale / 0.34, 0.1 * scale / 0.34, m[colour])
@@ -935,6 +957,15 @@ def screen_cart(b, g, x, y, m, mat):
     b.tube(g, [(x + 0.1, y - 0.06, 1.30), (x + 0.16, y - 0.10, 0.8), (x + 0.05, y - 0.08, 0.10)], 0.007, m['black'])
 
 
+def drawing_rolls(b, g, x, y, m):
+    """A bin of rolled drawings, up to 1.4 m tall."""
+    b.lathe(g, (x, y, 0), [(0, 0), (0.20, 0), (0.21, 0.50), (0.20, 0.50), (0.19, 0.02), (0, 0.02)], m['galv'], sides=40)
+    for k in range(11):
+        a, q = k * 2.4, 0.05 + 0.10 * math.sqrt(k / 11)
+        top = b.rng.uniform(0.85, 1.4)
+        b.tube(g, [(x + q * math.cos(a), y + q * math.sin(a), 0.03), (x + 1.6 * q * math.cos(a), y + 1.6 * q * math.sin(a), top)], b.rng.uniform(0.018, 0.034), m[('paper', 'paper', 'kraft', 'white')[k % 4]])
+
+
 def copier(b, g, x, y, m):
     """A floor copier, 0.6 x 0.65 x 1.15 m: paper drawers, a feeder on top, a lit panel."""
     b.box(g, (x - 0.30, x + 0.30), (y - 0.64, y), (0.03, 0.86), m['white'], bevel=0.012)
@@ -952,6 +983,7 @@ def open_plan(b):
     """Benches of sit-stand desks under a lay-in ceiling; a whiteboard wall, the core's door and files at the back."""
     b.lamps = []
     m, hw, d, rh, R = Paint(), b.rw / 2, b.depth, b.rh, b.rng
+    street_wall(b, m['wall'], m['pane'])
     walls(b, m['wall_blue'], m['wall'], m['wall'], m['rubber'])
     carpet(b, [m['carpet_a'], m['carpet_b']], (3, 2))
     window_head(b, m)
@@ -993,7 +1025,6 @@ def open_plan(b):
 
     # by the glass: a tall plant, a low cabinet with what gathers on a sill
     y = d * NEAR
-    tall_plant(b, 'card0', -2.35, y, m, 'd', 1.0, 'white', 0.4)
     h = lateral_file(b, 'card0', 1.75, y + 0.2, m, 2, top='white_top')
     leafy(b, 'card0', 1.45, y, h, m, 0.5)
     books_flat(b, 'card0', 1.8, y, h, 5)
@@ -1003,7 +1034,7 @@ def open_plan(b):
     bench(b, 'card1', d * MID, m, (-1.36, 0.20, 1.76), ((0, 2), (1, 5), (4, 6), (3, 8)), coats=(None, 'seat', None))
     bench(b, 'card2', d * FAR, m, (-1.55, 0.01, 1.57), ((9, 1), (7, 4), (2, 0), (5, 3)), coats=('cloth_grey', None, None))
     backpack(b, 'card1', -0.45, d * MID - 0.75, m, 0.4)
-    tall_plant(b, 'card2', 2.6, d * FAR - 0.1, m, 'a', 1.1, 'black', 2.0)
+    b.model('card2', 'potted_plant_01', (2.5, d * FAR - 0.1, 0), turn=2.0)
 
 
 # ---- 2: a conference room
@@ -1016,6 +1047,7 @@ def conference(b):
     """Twelve at a walnut table under a lowered middle and a line of light; the wall display is on."""
     b.lamps = []
     m, hw, d, rh, R = Paint(), b.rw / 2, b.depth, b.rh, b.rng
+    street_wall(b, m['wall'], m['pane'])
     walls(b, m['wall'], m['wall_warm'], m['wall'], m['walnut'], 0.12)
     carpet(b, [m['carpet_c'], m['carpet_d']], (3, 2))
     window_head(b, m, 0.55)
@@ -1083,7 +1115,7 @@ def conference(b):
     b.model('card0', 'plastic_thermos', (1.25, y, cab), turn=0.6)
     b.lathe('card0', (1.75, y, cab), [(0, 0), (0.20, 0), (0.205, 0.012), (0, 0.012)], m['steel'], sides=40)
     for k in range(6): glass_of_water(b, 'card0', 1.66 + 0.09 * (k % 3), y - 0.05 + 0.1 * (k // 3), cab + 0.012, m)
-    tall_plant(b, 'card0', -2.2, y, m, 'd', 0.95, 'black', 0.9)
+    tall_plant(b, 'card0', -2.0, y, m, 'd', 0.95, 'black', 0.9)
     y = d * FAR
     for x, t in ((-2.35, 0.5), (2.0, -0.4)):
         with placed(b, (x, y, 0), t): padded_chair(b, 'card2', m)
@@ -1114,6 +1146,7 @@ def glass_partition(b):
     """A manager's office: the desk, a round table to talk at, and through the glass the corridor behind."""
     b.lamps = []
     m, hw, d, rh, R = Paint(), b.rw / 2, b.depth, b.rh, b.rng
+    street_wall(b, m['wall_green'], m['pane'])
     walls(b, m['wall'], m['wall'], m['wall_green'], m['rubber'])
     carpet(b, [m['carpet_a'], m['carpet_b']], (1, 5))
     window_head(b, m)
@@ -1178,8 +1211,7 @@ def glass_partition(b):
     h = lateral_file(b, 'card0', -1.7, y + 0.2, m, 2, top='oak')
     b.model('card0', 'chess_set', (-1.75, y, h), turn=0.2, scale=0.8)
     leafy(b, 'card0', -1.35, y, h, m, 0.45)
-    tall_plant(b, 'card0', 2.2, y, m, 'c', 1.6, 'white', 0.2)
-    coat_stand(b, 'card0', -2.5, y + 0.1, m, ('c_navy', 'c_camel'))
+    plant_stand(b, 'card0', 1.55, y, m)
 
 
 # ---- what shops are full of
@@ -1480,6 +1512,7 @@ def boutique(b):
     """White walls, an oak floor, rails of clothes, a table of folded ones; the fitting room's curtain at the back."""
     b.lamps = []
     m, hw, d, rh, R = Paint(), b.rw / 2, b.depth, b.rh, b.rng
+    street_wall(b, m['wall_rose'], m['pane'])
     walls(b, m['wall_white'], m['wall_white'], m['wall_rose'], m['white'], 0.12)
     floor(b, m['boards'])
     b.wall('ceil', [(-hw, 0, rh), (-hw, d, rh), (hw, d, rh), (hw, 0, rh)], m['board'])
@@ -1536,7 +1569,6 @@ def boutique(b):
     b.box('card0', (0.75, 1.75), (y - 0.25, y + 0.25), (0, 0.42), m['oak_up'], bevel=0.004)
     shoe(b, 'card0', m, (1.0, y - 0.05, 0.42), 'leather_tan', 0.5, True)
     handbag(b, 'card0', m, (1.42, y, 0.42), 'black', -0.2, 0.30)
-    tall_plant(b, 'card0', 2.25, y, m, 'c', 0.9, 'china', 0.5)
     # the table, and a round rail beside it
     y = d * MID
     b.box('card1', (-1.35, 0.55), (y - 0.45, y + 0.45), (0.78, 0.82), m['oak'], bevel=0.005)
@@ -1596,6 +1628,7 @@ def bar_room(b):
     """An old corner bar: a mahogany back bar with mirrors and lit bottles, stools, a pressed tin ceiling."""
     b.lamps = []
     m, hw, d, rh, R = Paint(), b.rw / 2, b.depth, b.rh, b.rng
+    street_wall(b, m['wall_ochre'], m['pane'])
     walls(b, m['wall_ochre'], m['brick'], m['wall_ochre'])
     floor(b, m['plank_floor'])
     tin_ceiling(b, m, 'tin')
@@ -1677,6 +1710,7 @@ def bakery(b):
     """Loaves on racks behind the counter, cakes and cold meats in the chilled cases, the prices in chalk."""
     b.lamps = []
     m, hw, d, rh, R = Paint(), b.rw / 2, b.depth, b.rh, b.rng
+    street_wall(b, m['wall_ochre'], m['pane'])
     walls(b, m['wall_white'], m['wall_white'], m['wall_ochre'], m['rubber'])
     floor(b, m['terrazzo'])
     grid = plain_grid(b, m)
@@ -1848,10 +1882,25 @@ def pile(b, g, m, x, y, z, n, turn=0.0):
         b.box(g, (x - 0.076, x + 0.076), (y - 0.1125, y - 0.1115), (z + t * k + 0.001, z + t * (k + 1) - 0.001), spine(b), bevel=0)
 
 
+def spinner(b, g, m, x, y):
+    """A turning rack of paperbacks, 1.75 m."""
+    b.lathe(g, (x, y, 0), [(0, 0), (0.26, 0), (0.26, 0.012), (0.03, 0.03), (0.016, 0.05), (0.016, 1.72), (0.03, 1.74), (0, 1.76)], m['black'], sides=36)
+    cs = covers(b)
+    for k in range(4):
+        with placed(b, (x, y, 0), 0.35 + k * math.pi / 2):
+            for j in range(6):
+                z = 0.28 + 0.24 * j
+                b.box(g, (-0.135, 0.135), (-0.185, -0.130), (z - 0.006, z), m['black'], bevel=0)
+                b.box(g, (-0.135, 0.135), (-0.187, -0.184), (z, z + 0.03), m['black'], bevel=0)
+                for q in (-0.066, 0.066):
+                    if b.rng.random() < 0.92: b.box(g, (q - 0.057, q + 0.057), (-0.180, -0.180 + b.rng.uniform(0.012, 0.045)), (z, z + 0.178), m['paper'], bevel=0.001, front=b.rng.choice(cs)[0])
+
+
 def bookshop(b):
     """Cases to the ceiling on three walls, tables of new books, a lamp and a chair by the free-standing case."""
     b.lamps = []
     m, hw, d, rh, R = Paint(), b.rw / 2, b.depth, b.rh, b.rng
+    street_wall(b, m['wall_green'], m['pane'])
     walls(b, m['wall_green'], m['wall_green'], m['wall_green'], m['oak_up'])
     floor(b, m['plank_floor'])
     b.wall('ceil', [(-hw, 0, rh), (-hw, d, rh), (hw, d, rh), (hw, 0, rh)], m['board'])
@@ -1894,7 +1943,7 @@ def bookshop(b):
             rest(o, (-1.76 + k * 0.226, y - 0.08 + 0.22 * row, 0.63 + 0.27 * row), R.uniform(-0.08, 0.08), -0.22)
         b.box('card0', (-1.88, 0.58), (y - 0.17 + 0.22 * row, y + 0.30), (0.50 + 0.26 * row - 0.02 * (row == 0), 0.51 + 0.26 * row), m['oak'], bevel=0.002)
     b.box('card0', (-1.88, 0.58), (y + 0.08, y + 0.30), (0.50, 0.76), m['oak_up'], bevel=0.003)
-    tall_plant(b, 'card0', 1.75, y, m, 'b', 0.85, 'china_blue', 0.3)
+    spinner(b, 'card0', m, 1.70, y)
     globe(b, 'card0', -0.65, y, 2.72, m, 650, 0.13)
     # the tables
     y = d * MID
@@ -1940,6 +1989,7 @@ def wine_bar(b):
     """A narrow wine bar: bottles laid in a rack from floor to ceiling, a marble bar, barrels to stand at, low lamps."""
     b.lamps = []
     m, hw, d, rh, R = Paint(), b.rw / 2, b.depth, b.rh, b.rng
+    street_wall(b, m['brick'], m['pane'])
     walls(b, m['wall_wine'], m['wall_wine'], m['brick'], m['mahogany'])
     floor(b, m['concrete'])
     # dark joists, boards over them, a round duct between
@@ -2053,8 +2103,10 @@ def speed_gate(b, g, m, x, y, n):
 
 
 def big_planter(b, g, m, x, y, colour, which='b', scale=1.5, r=0.34, h=0.62, turn=0.0):
+    """A floor pot with a money tree in ferns, or with one great fern."""
     pot(b, g, x, y, 0, r, h, m[colour])
     b.lathe(g, (x, y, h * 0.86), [(0, 0.02), (r * 0.88, 0.0)], m['beans'], sides=30)
+    if not which: return b.model(g, 'fern_02', (x, y, h * 0.86), turn=turn, scale=scale, only='_b')
     b.plant(g, 'pachira_aquatica_01', which, (x, y, h * 0.86), turn, scale)
     for k in range(5): b.model(g, 'fern_02', (x + r * 0.55 * math.cos(k * 1.26), y + r * 0.45 * math.sin(k * 1.26), h * 0.88), turn=k * 2.0, scale=0.32, only='_' + 'abcd'[k % 4])
 
@@ -2063,6 +2115,7 @@ def lobby(b):
     """Travertine and terrazzo, a slatted oak ceiling over the desk, gates to the lifts."""
     b.lamps = []
     m, hw, d, rh, R = Paint(), b.rw / 2, b.depth, b.rh, b.rng
+    street_wall(b, m['oak_up'], m['pane'])
     walls(b, m['travertine'], m['travertine'], m['oak_up'], m['steel'], 0.10)
     floor(b, m['terrazzo_dark'])
     for x in (-2.05, 0.0, 2.05): b.box('floor', (x - 0.004, x + 0.004), (0, d), (0, 0.0015), m['brass'], bevel=0)
@@ -2124,7 +2177,7 @@ def lobby(b):
     # by the glass
     y = d * NEAR
     big_planter(b, 'card0', m, -3.35, y, 'black', 'b', 1.45, turn=0.8)
-    big_planter(b, 'card0', m, 3.35, y, 'black', 'a', 1.45, turn=2.2)
+    big_planter(b, 'card0', m, 3.2, y, 'black', None, 1.2, 0.42, 0.42, 2.2)
     lux(b, 'lobby', 0.05)
 
 
@@ -2132,6 +2185,7 @@ def old_lobby(b):
     """The lobby of a tower of the twenties: dark marble, brass lift doors, a coffered ceiling, a chandelier."""
     b.lamps = []
     m, hw, d, rh, R = Paint(), b.rw / 2, b.depth, b.rh, b.rng
+    street_wall(b, m['stone_cream'], m['pane'])
     walls(b, m['stone_cream'], m['stone_cream'], m['stone_cream'], m['stone_dark'], 0.22)
     # a floor of white and black squares with a border
     n = 14
@@ -2189,7 +2243,7 @@ def old_lobby(b):
     b.model('card1', 'side_table_01', (2.35, y - 0.1, 0)); b.model('card1', 'brass_vase_03', (2.35, y - 0.1, 0.55), scale=0.6)
     # a bust and tall plants by the doors
     y = d * NEAR
-    for x in (-3.35, 3.35): big_planter(b, 'card0', m, x, y, 'stone_green', 'c' if x < 0 else 'd', 1.35, 0.32, 0.6, x)
+    for x in (-3.35, 3.35): big_planter(b, 'card0', m, x, y, 'stone_green', None, 1.25, 0.30, 0.95, x)
     b.box('card0', (-2.35, -1.95), (y - 0.2, y + 0.2), (0, 1.05), m['stone_dark'], bevel=0.008)
     b.model('card0', 'marble_bust_01', (-2.15, y, 1.05), turn=0.3, scale=1.0)
     lux(b, 'old lobby', 0.05)
@@ -2201,6 +2255,7 @@ def executive(b):
     """Walnut to the ceiling behind, a wide desk, two chairs before it; a plaster ceiling with a lit cove and downlights."""
     b.lamps = []
     m, hw, d, rh, R = Paint(), b.rw / 2, b.depth, b.rh, b.rng
+    street_wall(b, m['wall_warm'], m['pane'])
     walls(b, m['walnut_up'], m['wall_warm'], m['wall_warm'], m['walnut'], 0.12)
     carpet(b, [m['carpet_c'], m['carpet_d']], (1, 1))
     window_head(b, m, 0.40)
@@ -2248,7 +2303,8 @@ def executive(b):
     b.box('card0', (0.6, 2.4), (y - 0.22, y + 0.22), (0.08, 0.64), m['walnut'], bevel=0.005)
     for q in range(3): b.box('card0', (0.61 + q * 0.6, 1.19 + q * 0.6), (y - 0.235, y - 0.22), (0.10, 0.62), m['walnut_up'], bevel=0.003)
     b.model('card0', 'ceramic_vase_01', (0.95, y, 0.64)); books_flat(b, 'card0', 1.55, y, 0.64, 4); leafy(b, 'card0', 2.1, y, 0.64, m, 0.5)
-    tall_plant(b, 'card0', -2.3, y, m, 'd', 1.05, 'black', 1.4)
+    b.box('card0', (-1.86, -1.54), (y - 0.16, y + 0.16), (0, 0.80), m['black'], bevel=0.004)
+    b.model('card0', 'anthurium_botany_01', (-1.7, y, 0.78), turn=0.4, scale=1.1, only='01_a')
     y = d * FAR
     sofa(b, 'card2', m, -1.55, y + 0.1, 1.95, 'leather', 0.0)
     b.model('card2', 'modern_coffee_table_01', (-1.55, y - 0.6, 0), scale=0.85)
@@ -2288,6 +2344,7 @@ def studio(b):
     """Architects at work under a bare slab: models on the tables, drawings on the wall, lines of light on wires."""
     b.lamps = []
     m, hw, d, rh, R = Paint(), b.rw / 2, b.depth, b.rh, b.rng
+    street_wall(b, m['wall_white'], m['pane'])
     walls(b, m['wall_white'], m['wall_white'], m['wall_white'], m['steel_grey'], 0.08)
     floor(b, m['concrete'])
     bare_ceiling(b, m, 'slab')
@@ -2337,7 +2394,7 @@ def studio(b):
     stool(b, 'card0', m, -0.1, y + 0.3, 'oak', 0.62)
     b.box('card0', (-1.62, -1.46), (y - 0.08, y + 0.08), (0.77, 1.72), m['white_top'], bevel=0.002)  # a tower's model
     b.box('card0', (-1.45, -1.33), (y - 0.06, y + 0.06), (0.77, 1.38), m['white_top'], bevel=0.002)
-    tall_plant(b, 'card0', 2.1, y, m, 'c', 1.7, 'china', 0.4)
+    drawing_rolls(b, 'card0', 1.75, y, m)
     bench(b, 'card1', d * MID, m, (-1.36, 0.20, 1.76), ((7, 7), (9, 7), (7, 5)), top='ply', leg='black', screen_cloth='felt_ochre')
     bench(b, 'card2', d * FAR, m, (-1.36, 0.20, 1.76), ((7, 2), (7, 0), (4, 7)), top='ply', leg='black', screen_cloth='felt_ochre', coats=(None, 'c_camel', None))
 
@@ -2362,6 +2419,7 @@ def law_library(b):
     """A firm's library: cases of reports, a long table with green lamps, louvred lights over it."""
     b.lamps = []
     m, hw, d, rh, R = Paint(), b.rw / 2, b.depth, b.rh, b.rng
+    street_wall(b, m['wall_warm'], m['pane'])
     walls(b, m['wall_warm'], m['wall_warm'], m['wall_warm'], m['mahogany'], 0.14)
     carpet(b, [m['rug_red']], (1,))
     window_head(b, m)
@@ -2408,8 +2466,8 @@ def law_library(b):
         zs, clear = shelf_case(b, 'card0', 2.3, 1.02, 0.32, 3, m, 'mahogany')
         for z in zs: law_sets(b, 'card0', m, -1.12, 1.12, -0.27, z, clear)
         b.box('card0', (-1.18, 1.18), (-0.35, 0.02), (1.02, 1.05), m['mahogany_flat'], bevel=0.008)
-        b.model('card0', 'brass_vase_01', (0.8, -0.16, 1.05), scale=0.7); books_flat(b, 'card0', -0.7, -0.16, 1.05, 4)
-    tall_plant(b, 'card0', 2.05, y, m, 'a', 1.9, 'stone_dark', 0.6)
+        b.model('card0', 'brass_vase_01', (0.8, -0.16, 1.05), scale=0.7); books_flat(b, 'card0', 0.2, -0.16, 1.05, 4)
+    b.model('card0', 'potted_plant_02', (-1.75, y, 1.05), turn=0.5, scale=0.75)
 
 
 # ---- 6: an office in a loft
@@ -2418,6 +2476,7 @@ def loft(b):
     """A young firm in an old warehouse: brick, timber joists, a spiral duct, spun lamps over oak desks."""
     b.lamps = []
     m, hw, d, rh, R = Paint(), b.rw / 2, b.depth, b.rh, b.rng
+    street_wall(b, m['brick'], m['pane'])
     walls(b, m['brick'], m['brick_white'], m['brick'], None)
     floor(b, m['boards'])
     b.wall('ceil', [(-hw, 0, rh + 0.02), (-hw, d, rh + 0.02), (hw, d, rh + 0.02), (hw, 0, rh + 0.02)], m['plank'])
@@ -2455,7 +2514,7 @@ def loft(b):
     y = d * NEAR
     sofa(b, 'card0', m, -1.25, y, 1.9, 'felt_ochre', math.pi)
     b.model('card0', 'industrial_coffee_table', (0.55, y, 0), scale=0.8); books_flat(b, 'card0', 0.55, y, 0.36, 3)
-    tall_plant(b, 'card0', 2.0, y, m, 'd', 1.0, 'kraft', 1.0)
+    tall_plant(b, 'card0', 1.75, y, m, 'c', 1.6, 'kraft', 1.0)
     bench(b, 'card1', d * MID, m, (-1.40, 0.16, 1.72), ((5, 1), (1, 2), (3, 6)), top='oak', leg='black', screen_cloth='c_rust', coats=(None, None, 'c_denim'))
     backpack(b, 'card1', 1.0, d * MID - 0.8, m, 0.3, 'c_olive')
     bench(b, 'card2', d * FAR, m, (-1.40, 0.16, 1.72), ((1, 5), (2, 9), (1, 0)), top='oak', leg='black', screen_cloth='c_rust')
@@ -2467,6 +2526,7 @@ def trading_floor(b):
     """Rows of desks two screens high, a wall of prices, clocks of four cities, light turned down for the screens."""
     b.lamps = []
     m, hw, d, rh, R = Paint(), b.rw / 2, b.depth, b.rh, b.rng
+    street_wall(b, m['wall'], m['pane'])
     walls(b, m['wall_dark'], m['wall'], m['wall'], m['rubber'])
     carpet(b, [m['carpet_a'], m['carpet_b']], (5, 1))
     window_head(b, m)
