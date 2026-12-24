@@ -253,7 +253,7 @@ pub(super) fn shader(earth: &str, trace: bool, inspect: bool) -> String {
         let mut integration = crate::wgsl!("integrate.wgsl").to_owned();
         if lumen_probe_visibility_enabled() {
             let bias = between(earth, "// lp:receiver", "    var l = vec3<f32>(0.0);");
-            let guard = crate::wgsl!("probe_visibility.wgsl").replace("// lp:earth-bias", bias);
+            let mut guard = crate::wgsl!("probe_visibility.wgsl").replace("// lp:earth-bias", bias);
             let key = "let stencil = lp_select(vec2u(pixel), c, n, depth);";
             assert_eq!(integration.matches(key).count(), 1);
             integration = integration.replace(
@@ -262,6 +262,7 @@ pub(super) fn shader(earth: &str, trace: bool, inspect: bool) -> String {
     if (stencil.reason <= 2u && !lp_supported(stencil, pixel, c, n, depth)) { stencil.reason = 5u; }
     lp_save(stencil, hp, lp_owners(hp, pixel, c, n, depth));",
             );
+            crate::probe_rest::apply(&mut guard, &mut integration);
             integration.push_str(crate::wgsl!("support.wgsl"));
             integration.push_str(&guard);
             stage = guarded_filter(stage);
