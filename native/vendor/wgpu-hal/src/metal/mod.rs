@@ -95,7 +95,7 @@ pub use indirect_commands::{
 mod pipeline_dump;
 mod pipeline_reuse;
 mod own_archive;
-pub use own_archive::{own_archives, set_own_archives, OwnArchives};
+pub use own_archive::{own_archives, set_own_archives, set_refused_texts, OwnArchives};
 mod pipeline_threads;
 // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): settled uniform values built into pipelines.
 mod settled;

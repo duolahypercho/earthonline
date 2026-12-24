@@ -343,6 +343,9 @@ impl super::Device {
                             crate::PipelineError::Linkage(stage_bit, format!("Metal: {err}"))
                         })
                 };
+                if for_size {
+                    super::own_archive::keep_refused(pipeline_label, naga_stage, &source);
+                }
                 super::own_archive::text(
                     naga_stage,
                     self.shared.private_caps.msl_version.0 as u64,

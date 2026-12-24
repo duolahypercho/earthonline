@@ -57,6 +57,29 @@ std::thread_local! {
     static KEY: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
+static REFUSED_TEXTS: OnceLock<PathBuf> = OnceLock::new();
+
+/// Keep the Metal text of each pipeline that is built for size under `folder`.
+pub fn set_refused_texts(folder: PathBuf) {
+    let _ = REFUSED_TEXTS.set(folder);
+}
+
+/// `source` is compiled for size: its text is worth keeping (once a start a label and stage).
+pub(super) fn keep_refused(label: Option<&str>, stage: naga::ShaderStage, source: &str) {
+    static SEEN: Mutex<Option<std::collections::HashSet<String>>> = Mutex::new(None);
+    let Some(folder) = REFUSED_TEXTS.get() else { return };
+    let plain: String = label
+        .unwrap_or("unnamed")
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' })
+        .collect();
+    let name = format!("{plain}-{stage:?}.metal");
+    let new = SEEN.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_default().insert(name.clone());
+    if new && std::fs::create_dir_all(folder).and_then(|()| std::fs::write(folder.join(&name), source)).is_err() {
+        std::eprintln!("shader {label:?}: its text could not be kept");
+    }
+}
+
 /// Keep compiled pipelines under `folder`. The first call counts.
 pub fn set_own_archives(folder: PathBuf) {
     let gb = std::env::var("EO_SHADER_ARCHIVES_GB").ok().and_then(|v| v.trim().parse().ok());

@@ -399,6 +399,19 @@ pub(super) fn fresh() -> bool {
     pipeline_retry::fresh()
 }
 
+/// See `pipeline_retry`: the three calls of `settled.rs`'s one more try.
+pub(super) fn built_small() -> bool {
+    pipeline_retry::built_small()
+}
+
+pub(super) fn quiet(long: core::time::Duration) -> bool {
+    pipeline_retry::quiet(long)
+}
+
+pub(super) fn forgive(label: &str) {
+    pipeline_retry::forgive(label)
+}
+
 /// See `pipeline_retry::held`.
 pub(super) fn large_held() -> usize {
     pipeline_retry::held()

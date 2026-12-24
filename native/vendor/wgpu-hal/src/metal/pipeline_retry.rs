@@ -112,6 +112,8 @@ struct Care {
     large: Option<Gate>,
     refused: Mutex<Option<HashSet<String>>>,
     flights: Mutex<(u64, Vec<Flight>)>,
+    /// When the last attempt ended.
+    ended: Mutex<Instant>,
 }
 
 /// The attempt on this thread; drops with it and gives its bytes back.
@@ -124,6 +126,8 @@ struct Attempt {
 std::thread_local! {
     static FOR_SIZE: Cell<bool> = const { Cell::new(false) };
     static FRESH: Cell<bool> = const { Cell::new(false) };
+    /// Whether the last pipeline built on this thread was built for size.
+    static BUILT_SMALL: Cell<bool> = const { Cell::new(false) };
     /// The attempt that runs here: its `Care`, its number and the bytes it holds.
     static HERE: RefCell<Option<(&'static Care, u64, usize)>> = const { RefCell::new(None) };
 }
@@ -137,6 +141,7 @@ impl Drop for Attempt {
             }
         }
         lock(&self.care.flights).1.retain(|f| f.id != self.id);
+        *lock(&self.care.ended) = Instant::now();
     }
 }
 
@@ -197,6 +202,7 @@ impl Care {
             large: (on && budget > 0).then(|| Gate::new(budget)),
             refused: Mutex::new(None),
             flights: Mutex::new((0, Vec::new())),
+            ended: Mutex::new(Instant::now()),
         }
     }
 
@@ -243,6 +249,18 @@ impl Care {
         format!("{} builds, {} with large text ({:.1} MB): {}", flights.1.len(), large.len(), total as f64 / 1e6, names.join(", "))
     }
 
+    /// Whether nothing has been in flight for `long`.
+    fn quiet(&self, long: Duration) -> bool {
+        lock(&self.flights).1.is_empty() && lock(&self.ended).elapsed() >= long
+    }
+
+    /// The next build of `label` is made as asked again.
+    fn forgive(&self, label: &str) {
+        if let Some(refused) = lock(&self.refused).as_mut() {
+            refused.remove(label);
+        }
+    }
+
     fn compile<T, E>(
         &'static self,
         label: &str,
@@ -255,6 +273,7 @@ impl Care {
             })
         };
         let small = !label.is_empty() && lock(&self.refused).as_ref().is_some_and(|r| r.contains(label));
+        BUILT_SMALL.set(small);
         let mut run = |care: &'static Care, again: bool, size: bool| {
             care.attempt(label, || match (again, size) {
                 (false, false) => build(),
@@ -311,6 +330,7 @@ impl Care {
             }
         }
         let last = run(self, true, true);
+        BUILT_SMALL.set(last.is_ok());
         if last.is_ok() && !small {
             if self.on {
                 std::eprintln!("shader {label:?}: Apple's compiler refuses it (gone twice in a row with this one alone in it), built for size instead");
@@ -323,6 +343,21 @@ impl Care {
         }
         last
     }
+}
+
+/// Whether the last pipeline built on this thread was built for size.
+pub(super) fn built_small() -> bool {
+    BUILT_SMALL.get()
+}
+
+/// Whether nothing has been in the compiler for `long`.
+pub(super) fn quiet(long: Duration) -> bool {
+    care().quiet(long)
+}
+
+/// Build `label` as asked again the next time (`settled.rs`, its one more try).
+pub(super) fn forgive(label: &str) {
+    care().forgive(label)
 }
 
 /// The bytes of large text the build on this thread holds.
@@ -427,6 +462,19 @@ mod tests {
         let never = [Err(GONE); 5];
         assert_eq!(run(c, "hopeless", &never).0, Err(GONE));
         assert!(lock(&c.refused).is_none());
+    }
+
+    #[test]
+    fn a_shader_built_for_size_can_be_tried_as_asked_once_more_when_it_is_quiet() {
+        let c = care(true, BUDGET);
+        let gone = [Err(GONE), Err(GONE), Err(GONE), Err(GONE), Ok(1)];
+        assert_eq!(run(c, "later", &gone).0, Ok(1));
+        assert!(built_small());
+        c.attempt("busy", || assert!(!c.quiet(Duration::ZERO), "one is in flight"));
+        assert!(!c.quiet(Duration::from_secs(60)) && c.quiet(Duration::ZERO));
+        c.forgive("later");
+        assert_eq!(run(c, "later", &[Ok(2)]), (Ok(2), vec![AS_ASKED]));
+        assert!(!built_small());
     }
 
     #[test]
