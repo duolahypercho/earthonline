@@ -3,12 +3,13 @@
 
 const NONE: u32 = 0xffffffffu;
 
-// `list`: 0 general-free .. 4 landmark; the special class and the glass stay as they are.
+// `list`: 0 general-free .. 4 landmark, 5 special only while `p.lists.x` says so; the glass
+// stays as it is.
 // Terrain, sea and seabed hold the lakes and water, which stay too.
 fn near_ok(object: u32, triangle: u32, kind: u32, list: u32) -> bool {
     let k = kind & 255u;
     // (an object without marks may be listed twice, and the small pass adds)
-    if (p.near.w <= 0.0 || list > 4u || k == 1u || k == 3u || k == 13u || records[object].y == NO_MARKS) {
+    if (p.near.w <= 0.0 || list > p.lists.x || k == 1u || k == 3u || k == 13u || records[object].y == NO_MARKS) {
         return false;
     }
     let slot = records[object].x;
