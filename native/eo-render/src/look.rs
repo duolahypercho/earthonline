@@ -5290,8 +5290,13 @@ pub fn city_shader_source_blend() -> String {
 /// compiler limit even for an isolated model. Preserve the same specialization
 /// when the live shader is rebuilt. No table means the ordinary full probe.
 pub(crate) fn city_material_probe(flags: Option<u32>) -> String {
+    city_material_probe_variant(flags, crate::quiet_probe_faces::on())
+}
+
+/// The face shader with or without its page requests (quiet_probe_faces.rs).
+pub(crate) fn city_material_probe_variant(flags: Option<u32>, quiet: bool) -> String {
     let src = city_shader_source_probe();
-    let src = if crate::quiet_probe_faces::on() { crate::quiet_probe_faces::source(src) } else { src };
+    let src = if quiet { crate::quiet_probe_faces::source(src) } else { src };
     match flags {
         Some(bits) => trim_city_surfaces(src, bits),
         None => src,
