@@ -5153,6 +5153,10 @@ fn shade(in: VOut) -> vec4<f32> {
                 if (dot(n_light, v) < 0.0) {
                     n_light = -n_light;
                 }
+                if (WO_ON) { // (`--open-windows`, `--insect-screens`) window_openings.wgsl
+                    wo_begin(vec4<f32>(in.color, in.aux.y), in.world, ng_out, v, m.flags, room, objects[in.object].lod_group);
+                    n_light = wo_normal(n_light, v, ng_out);
+                }
                 s.n = n_light;
                 let tint = mix(vec3<f32>(1.0), m.base.rgb / max(max(m.base.r, max(m.base.g, m.base.b)), 1e-3), FG_GLASS_TINT) * (vec3<f32>(1.0) + vec3<f32>(-0.04, 0.015, 0.045) * fg_pane_var.y);
                 let tb_b = u32(round(in.color.z * 255.0));
@@ -5185,10 +5189,11 @@ fn shade(in: VOut) -> vec4<f32> {
                     lk_win_f0 = RM_PANE_IGU_F0;
                     lk_pane_clear = true;
                 }
-                let rw_g = rw_glass_at(rw_glass_kind(m.flags, room, in.aux.y < 0.0), objects[in.object].lod_group, dot(n_light, v));
+                var rw_g = rw_glass_at(rw_glass_kind(m.flags, room, in.aux.y < 0.0), objects[in.object].lod_group, dot(n_light, v));
+                if (WO_ON) { rw_g = wo_glass(rw_g, abs(dot(ng_out, v))); }
                 if (RM_REAL_WIN) {
                     // (`--real-windows`) what this kind of glass keeps, and mirrors (glass_types.rs)
-                    pane_abs = clamp(1.0 - rw_g.inside + (1.0 - tb_frame_ao) * 0.28, 0.02, 0.90);
+                    pane_abs = clamp(1.0 - rw_g.inside + (1.0 - tb_frame_ao) * 0.28 * (1.0 - wo_pane.air), 0.02, 0.90);
                     lk_win_f0 = rw_g.f0;
                     rw_pane_r = rw_g.refl;
                     lk_pane_clear = false;
@@ -5254,6 +5259,10 @@ fn shade(in: VOut) -> vec4<f32> {
                         rm_emit = tier_b_rad * tb_w;
                     }
                 }
+                if (WO_ON) {
+                    if (wo_nothing(s.alpha)) { return vec4<f32>(0.0); }
+                    wo_finish(&s, select(ng_out, -ng_out, from_room));
+                }
                 glass_canyon = true;
                 glass_ng = select(ng_out, -ng_out, from_room);
                 hybrid_tier_a_glass = true;
@@ -5312,6 +5321,10 @@ fn shade(in: VOut) -> vec4<f32> {
                 if (dot(n_light, v) < 0.0) {
                     n_light = -n_light;
                 }
+                if (WO_ON) { // (`--open-windows`, `--insect-screens`) window_openings.wgsl
+                    wo_begin(vec4<f32>(in.color, in.aux.y), in.world, ng_out, v, m.flags, room, objects[in.object].lod_group);
+                    n_light = wo_normal(n_light, v, ng_out);
+                }
                 let tint = mix(vec3<f32>(1.0), m.base.rgb / max(max(m.base.r, max(m.base.g, m.base.b)), 1e-3), FG_GLASS_TINT) * (vec3<f32>(1.0) + vec3<f32>(-0.04, 0.015, 0.045) * fg_pane_var.y);
                 s.albedo = r.day.xyz * r.day.w * tint;
                 s.metal = 0.0;
@@ -5366,7 +5379,8 @@ fn shade(in: VOut) -> vec4<f32> {
                 if (RM_REAL_WIN) {
                     // (`--real-windows`) the pane as its kind of glass is (glass_types.rs): lit through it,
                     // seen back through it, and mirroring what that glass mirrors
-                    let g = rw_glass_at(rw_glass_kind(m.flags, room, in.aux.y < 0.0), objects[in.object].lod_group, dot(n_light, v));
+                    var g = rw_glass_at(rw_glass_kind(m.flags, room, in.aux.y < 0.0), objects[in.object].lod_group, dot(n_light, v));
+                    if (WO_ON) { g = wo_glass(g, abs(dot(ng_out, v))); }
                     rm_emit = ((r.night - rw_film_rad) * g.inside
                         + rm_ws_day_rad * (ws_scale * g.tv * g.inside / rw_tv_used)) * g.tint + rw_film_rad * g.dirt;
                     lk_win_f0 = g.f0;
@@ -5411,6 +5425,7 @@ fn shade(in: VOut) -> vec4<f32> {
 // sf:end
                 }
                 rm_sash_cov = 0.0;
+                if (WO_ON) { wo_finish(&s, ng_out); }
             } else if (SF_AAA_DETAIL && fg_on()) {
                 // Prevent weathered dust film from turning residential windows into opaque matte chalk squares
                 // (`09_residential_rowhouses`), and shade divided-light wood sash bars as crisp painted trim.

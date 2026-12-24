@@ -183,6 +183,7 @@ pub mod window_optics; // the playable house's traced window optics (`--house-wi
 pub mod glass_types;
 pub mod glass_settings; // `window/glass` set in the running game, by building, place or world
 pub mod rooms;
+pub mod window_openings; // (`--open-windows`, `--insect-screens`) windows that stand open, and their insect screens
 pub mod scene_light; // (`--scene-light-capture`, CA0) the scene's linear light beside each capture
 pub mod indoor_meter; // (`--indoor-meter`) one camera meter for every interior
 pub mod one_camera; // (`--one-camera`, CA1) one metered camera with a plain response
@@ -4584,6 +4585,7 @@ impl Renderer {
             );
             self.look.set_lighting_params(look::LX_LIQUID_0, &lq_rows);
         }
+        window_openings::stand_at(self.planet_scene().map(|s| &s.frame));
         self.look.update_in_region(queue, cam, frame.copy_step[0], self.planet.is_some());
         // photo mode (nothing without a photo set), after the look: this frame's exposure and bloom.
         let out_size = self.look.out_size();
