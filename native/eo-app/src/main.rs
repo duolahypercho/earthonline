@@ -2025,6 +2025,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --row-front-floor    Kit floors, clutter, shop lights and back yards find a stucco row's front by its own frame (on by default)\n\
     --front-yards        Front yards paved to the facade at the walk's level, dressed with driveways, entry paths, beds and lawns (on by default; needs --front-walk-floor)\n\
     --ground-level       Houses that meet their street: the frontage stops at the outline, front yards drawn from the house's planned front (the walk's concrete before doors, a lawn or bed elsewhere, nothing before shops), stucco storeys in a real band (off by default; yards need --front-walk-floor and --front-yards)\n\
+    --plan-yard-ground   A house plan's yard is drawn with the ground the plan gives it: lawn, soil, paving, deck; with --house-plans and --yard-detail (off by default; --no-plan-yard-ground: the open ground)\n\
     --smooth-doors Doors whose finish is a siding's scan are drawn in smooth paint of the same colour (off by default; --no-smooth-doors: as before)\n\
     --low-frontage-floor A building that also fronts a street a storey or more below its chosen front, where its address or the lidar ground puts it on that street, stands on the lower street: front, floor and shop ground there (off by default; --no-low-frontage-floor: as before)\n\
     --street-dress       A kerb cut and driveway apron at every kit garage or loading door facing a street; parked cars keep off them (off in all presets)\n\
@@ -2607,6 +2608,7 @@ pub(crate) fn kit_look_switch(flag: &str) -> bool {
         "--wall-palette-v2" | "--no-wall-palette-v2" => eo_kit::wall_paint::set_palette_v2(flag == "--wall-palette-v2"),
         "--stucco-storey-heights" | "--no-stucco-storey-heights" => eo_kit::archetypes::stucco_row::set_storey_heights(flag == "--stucco-storey-heights"),
         "--real-doors" | "--no-real-doors" => eo_kit::elevation::set_real_doors(flag == "--real-doors"),
+        "--plan-yard-ground" | "--no-plan-yard-ground" => eo_props::yards::set_plan_ground(flag == "--plan-yard-ground"),
         "--smooth-doors" | "--no-smooth-doors" => eo_kit::elevation::set_smooth_doors(flag == "--smooth-doors"),
         "--front-walk-floor" | "--no-front-walk-floor" => eo_street::grounding::set_front_walk_floor(flag == "--front-walk-floor"),
         "--row-front-floor" | "--no-row-front-floor" => eo_kit::pipeline::set_row_front_floor(flag == "--row-front-floor"),
@@ -3952,6 +3954,8 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
             }
         }
     }
+    // (`--model-lods`) the levels are kept beside the cluster cache.
+    eo_render::model_lods::set_cache_dir(cache_dir(args).map(|d| d.join("geometry")));
     // (`--house-plans`) the items the plans in play place: nothing is read without such a plan.
     let mut house_items = (uv0_maps_enabled() && kit_lib.is_some() && eo_render::kit::enterable_houses() && eo_render::enterable::house_plans())
         .then(|| house_items::HouseItems::load(&paths.repo_root, eo_kit::house_plans::all(), eo_kit::house_plans::asked_plan().as_deref(), &mut authored.materials))

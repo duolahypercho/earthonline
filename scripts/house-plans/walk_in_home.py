@@ -262,7 +262,7 @@ YARD_DEPTH = 17.26                # the lot behind this plan: 36.53 m lot, 4.97 
 def yard_area():
     """The back yard: its old board fence on the lot lines and its ground, from the team's
     lot plan (yard/lot.json, yard/plantings.json). INFERRED layout: no real back yard was
-    measured or copied. Heights at or under 1.83 m, San Francisco's no-permit limit; the
+    measured or copied (the grounds' tones, factors on the engine's own, too). Heights at or under 1.83 m, San Francisco's no-permit limit; the
     ages (0 sound, 1 falling apart) and every outline, species and cover are chosen."""
     left = round((WIDTH - LOT_WIDTH) / 2, 2)
     right = round(left + LOT_WIDTH, 2)
@@ -292,7 +292,32 @@ def yard_area():
         grown('old_bed', 'outline', [[4.65, 28.25], [6.85, 28.25], [6.85, 29.35], [4.65, 29.35]],
               [['sowthistle', 2], ['poa', 2], ['oxalis', 1]], 0.5, 0.7),
     ]
-    return {'id': 'yard', 'from': 'back', 'rect': [0.0, 0.0, WIDTH, YARD_DEPTH],
+    # What the ground is, a later shape over an earlier one: soil to the fences, a worn lawn
+    # with bare patches, an old slab at the house and a broken path beside the lawn.
+    def bare(id_, *outline, tone=(1.0, 1.0, 1.0)):
+        return {'id': id_, 'kind': 'soil', 'outline': [list(p) for p in outline], 'tone': list(tone)}
+
+    def paved(id_, tone, *outline):
+        return {'id': id_, 'kind': 'paving', 'outline': [list(p) for p in outline], 'tone': [tone] * 3}
+
+    ground = [
+        bare('earth', (left, DEPTH), (right, DEPTH), (right, back), (left, back)),
+        {'id': 'lawn', 'kind': 'lawn', 'tone': [1.12, 1.0, 0.86],
+         'outline': [[1.62, 19.0], [6.25, 19.0], [6.42, 20.9], [6.18, 22.6], [6.33, 24.3], [5.9, 25.9],
+                     [4.7, 26.5], [3.3, 26.2], [2.1, 26.6], [1.7, 25.2], [1.85, 23.0], [1.58, 21.2]]},
+        {'id': 'rough_grass', 'kind': 'lawn', 'tone': [1.3, 1.12, 0.8],
+         'outline': [[0.6, 27.2], [2.4, 26.9], [3.9, 27.5], [3.7, 28.9], [2.2, 29.8], [0.8, 29.3]]},
+        bare('worn_way', (1.7, 19.0), (2.75, 19.0), (3.05, 20.6), (3.5, 22.3), (3.35, 23.9), (2.7, 24.1), (2.45, 22.4), (2.05, 20.7)),
+        bare('bare_patch_a', (4.55, 21.1), (5.2, 20.95), (5.5, 21.5), (5.15, 22.05), (4.6, 21.8)),
+        bare('bare_patch_b', (4.1, 24.6), (4.75, 24.45), (5.0, 24.95), (4.5, 25.35), (3.95, 25.1)),
+        paved('slab', 0.86, (left, DEPTH), (right, DEPTH), (right, 18.88), (6.32, 18.95), (6.3, 19.2),
+              (1.62, 19.22), (1.6, 19.05), (left, 19.1)),
+        paved('path_a', 0.78, (0.58, 19.22), (1.44, 19.26), (1.5, 21.3), (0.66, 21.34)),
+        paved('path_b', 0.84, (0.68, 21.42), (1.52, 21.4), (1.6, 23.2), (1.2, 23.46), (0.76, 23.38)),
+        paved('path_c', 0.74, (0.82, 23.58), (1.3, 23.6), (1.66, 23.36), (1.72, 25.5), (0.9, 25.6)),
+        bare('old_bed', (4.6, 28.2), (6.9, 28.2), (6.9, 29.4), (4.6, 29.4), tone=(0.7, 0.68, 0.66)),
+    ]
+    return {'id': 'yard', 'from': 'back', 'rect': [0.0, 0.0, WIDTH, YARD_DEPTH], 'ground': ground,
             'fences': [{'id': i, 'a': a, 'b': b, 'height_m': h, 'age': age} for i, a, b, h, age in spans],
             'plantings': plantings}
 

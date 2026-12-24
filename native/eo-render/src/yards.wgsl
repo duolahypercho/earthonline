@@ -39,7 +39,8 @@ fn yd_at(p: vec2<f32>, nudge: f32) -> YdAt {
     r.h = 0.0;
     r.own = 1.0;
     let maps = yd_map[0];
-    for (var m = 0u; m < maps; m = m + 1u) {
+    // (the first map in use: a house plan's near by, else the first surveyed one)
+    for (var m = yd_map[1]; m < maps; m = m + 1u) {
         let h = YD_HEAD + m * YD_MAP;
         let o = vec2<f32>(bitcast<f32>(yd_map[h]), bitcast<f32>(yd_map[h + 1u]));
         let q = (p - o) * bitcast<f32>(yd_map[h + 2u]) - vec2<f32>(0.5);
