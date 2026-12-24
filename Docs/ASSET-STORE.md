@@ -170,6 +170,8 @@ places by name (`--house-plans`) and `--front-fittings` hangs, are built by
 in the same store by SHA-256: `install.py ... --store DIR` in
 `scripts/assets/household-items/items/src-scripts/` copies them there and
 `install.py --fetch` downloads and checks them; `check_installed.py` checks the
-folder against the records. Each item's provenance, collision boxes and parts are
+folder against the records. Builds of several trees read the one folder: a file that
+changed is installed beside the old one as `<file>-<first 8 of its SHA-256>.glb`, and
+the item's provenance names the one its tree reads. Each item's provenance, collision boxes and parts are
 text and stay in Git, in `public/assets/items/<item>/`. They are not owner-only.
 Without them a walk-in house stands empty and a front keeps its boxes.
