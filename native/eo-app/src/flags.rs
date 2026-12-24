@@ -174,6 +174,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
             "reflection_probes":renderer.planet_scene().is_none() && renderer.probe_grid.active(&renderer.look),
             "registered_interior_volumes":renderer.look.interior_volume_count()
         },
+        "furnished_rooms":eo_render::furnished_rooms::status(),
         "agents":agents,
         "glass_by_material":renderer.glass_runs_status(),
         "light_by_cause":eo_render::light_by_cause::status(),
@@ -203,12 +204,14 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     status["lazy_command_buffers"] = json!(eo_render::pipeline_threads::lazy_command_buffers());
     status["keep_sun_pages"] = renderer.keep_sun_pages_status();
     status["bounce_by_ray"] = eo_render::bounce_by_ray::status();
+    status["probe_aim"] = eo_render::rt_gi::probe_aim_status();
     status["one_light_cache"] = eo_render::one_light_cache::status();
     status["drop_replaced_light"] = renderer.drop_replaced_light_status();
     status["posed_page_cull"] = renderer.posed_page_cull_status();
     status["keep_residency_set"] = json!(eo_render::pipeline_threads::keep_residency_set());
     // shaders Apple's compiler refuses as they are: a time measured on them is not an ordinary build's
     status["built_for_size"] = json!(eo_render::pipeline_threads::built_for_size());
+    status["own_shader_archives"] = eo_render::pipeline_threads::own_archives_status();
     status["merge_command_buffers"] = json!(eo_render::pipeline_threads::merge_command_buffers());
     status["quiet_probe_faces"] = json!(eo_render::quiet_probe_faces::active());
     status["probe_share_rest"] = json!(eo_render::probe_rest::mode());
@@ -270,12 +273,17 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--city-bins".into(), "--no-city-bins".into()));
     registered.insert(("--city-counts".into(), "--no-city-counts".into()));
     registered.insert(("--city-clusters".into(), "--no-city-clusters".into()));
+    registered.insert(("--cluster-models".into(), "--no-cluster-models".into()));
     registered.insert(("--model-lods".into(), "--no-model-lods".into()));
     registered.insert(("--glass-by-material".into(), "--no-glass-by-material".into()));
     registered.insert(("--light-by-cause".into(), "--no-light-by-cause".into()));
     registered.insert(("--bounce-by-ray".into(), "--no-bounce-by-ray".into()));
     registered.insert(("--one-light-cache".into(), "--no-one-light-cache".into()));
+    registered.insert(("--listed-lamps-once".into(), "--no-listed-lamps-once".into()));
     registered.insert(("--seamless-detail".into(), "--no-seamless-detail".into()));
+    registered.insert(("--own-detail".into(), "--no-own-detail".into()));
+    registered.insert(("--probe-handover".into(), "--no-probe-handover".into()));
+    registered.insert(("--one-exposure-meter".into(), "--no-one-exposure-meter".into()));
     registered.insert(("--trim-on-masonry".into(), "--no-trim-on-masonry".into()));
     registered.insert(("--plain-front-paths".into(), "--no-plain-front-paths".into()));
     registered.insert(("--frontage-walk-tone".into(), "--no-frontage-walk-tone".into()));
@@ -288,7 +296,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--drop-replaced-light".into(), "--no-drop-replaced-light".into()));
     registered.insert(("--city-surface-shaders".into(), "--no-city-surface-shaders".into()));
     registered.insert(("--hex-weight-skip".into(), "--no-hex-weight-skip".into()));
-    registered.insert(("--city-bin-folds".into(), "--no-city-bin-folds".into()));
+    registered.insert(("--one-joint-pattern".into(), "--no-one-joint-pattern".into()));
     registered.insert(("--agent-shaders-by-kind".into(), "--no-agent-shaders-by-kind".into()));
     registered.insert(("--receivers-first".into(), "--no-receivers-first".into()));
     registered.insert(("--agents-depth-first".into(), "--no-agents-depth-first".into()));
@@ -312,6 +320,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--indoor-lamp-table".into(), "--no-indoor-lamp-table".into()));
     registered.insert(("--merge-caster-passes".into(), "--no-merge-caster-passes".into()));
     registered.insert(("--settled-uniforms".into(), "--no-settled-uniforms".into()));
+    registered.insert(("--own-shader-archives".into(), "--no-own-shader-archives".into()));
     registered.insert(("--indirect-validation".into(), "--no-indirect-validation".into()));
     registered.insert(("--ao-chain".into(), "--no-ao-chain".into()));
     registered.insert(("--post-mrt".into(), "--no-post-mrt".into()));

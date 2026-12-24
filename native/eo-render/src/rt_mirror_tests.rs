@@ -43,6 +43,7 @@ fn car_sharp_reflections_off_leave_the_shaders_byte_identical() {
     each(|hemisphere| {
         let f = crate::look::shader_features();
         let mut body = reflection::shader(String::from(crate::wgsl!("rt_reflect.wgsl")), hemisphere);
+        body.push_str(&crate::lamp_glow::mirrors_wgsl()); // on without being asked: part of the text beside this file
         if f.dynamic_lighting && f.radiance_cache {
             body = format!("{}\n{}", crate::radiance_cache::sample_wgsl_at(3), body);
         }

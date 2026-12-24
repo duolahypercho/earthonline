@@ -1020,6 +1020,12 @@ mod tests {
             super::waves::tests::launch(super::waves::tests::play(), false, || crate::one_light_cache::with_launched(|| {
                 let s = super::reads_cells(&super::source_with_hemisphere(false));
                 assert!(s.contains("br_hit(o + h.t * d, d, h.t)"), "no probe bounce to replace");
+                // a hit without a cell is counted, leaves the bounce uncovered and so keeps the
+                // sky term and its direct light: never nothing
+                assert!(s.contains("br_tally(select(9u, 8u, br_slot != LH_NONE));"));
+                assert!(s.contains("var bounce = vec4f(0.);"));
+                assert!(s.contains("fallback = (1.0 - coverage) * rr.params.z * rt_sun_visible(p, sky_dir, rr.fwd.w);"));
+                assert!(s.contains("let direct = rt_hit_light_ex(h, o, d, fallback,"));
                 let module = naga::front::wgsl::parse_str(&s).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&s)));
                 let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
                     .validate(&module)

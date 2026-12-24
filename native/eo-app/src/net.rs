@@ -717,7 +717,11 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             s if eo_render::light_by_cause::accepts(s) => {} // read by eo-render (light_by_cause.rs)
             s if eo_render::bounce_by_ray::accepts(s) => {} // read by eo-render (bounce_by_ray.rs)
             s if eo_render::one_light_cache::accepts(s) => {} // read by eo-render (one_light_cache.rs)
+            s if eo_render::lamps_once::accepts(s) => {} // read by eo-render (lamps_once.rs)
             s if eo_render::seamless_detail::accepts(s) => {} // read by eo-render (seamless_detail.rs)
+            s if eo_render::own_detail::accepts(s) => {} // read by eo-render (own_detail.rs)
+            s if eo_render::probe_handover::accepts(s) => {} // read by eo-render (probe_handover.rs)
+            s if eo_render::one_exposure_meter::accepts(s) => {} // read by eo-render (one_exposure_meter.rs)
             s if eo_render::trim_on_masonry::accepts(s) => {} // read by eo-render (trim_on_masonry.rs)
             s if eo_render::front_yard::PLAIN_SWITCHES.contains(&s) => {} // read by eo-render (front_yard.rs)
             s if eo_render::indoor_finish::accepts(s) => {} // read by eo-render (indoor_finish.rs)
@@ -730,7 +734,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             s if eo_render::city_bins::old_light::accepts(s) => {} // read by eo-render (city_bins/old_light.rs)
             s if eo_render::city_bins::surfaces::accepts(s) => {} // read by eo-render (city_bins/surfaces.rs)
             s if eo_render::hex_skip::accepts(s) => {} // read by eo-render (hex_skip.rs)
-            s if eo_render::city_bins::folds::accepts(s) => {} // read by eo-render (city_bins/folds.rs)
+            s if eo_render::one_joint::accepts(s) => {} // read by eo-render (one_joint.rs)
             s if eo_render::agents::accepts_by_kind(s) => {} // read by eo-render (agents/by_kind.rs)
             s if eo_render::receivers_first::accepts(s) => {} // read by eo-render (receivers_first.rs)
             s if eo_render::agents::depth_first::accepts(s) => {} // read by eo-render (agents/depth_first.rs)
@@ -759,6 +763,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             s if eo_render::pipeline_threads::loop_switch(s) => {}
             s if eo_render::pipeline_threads::ray_structure_switch(s) => {}
             s if eo_render::settled_uniforms::accepts(s) => {}
+            s if eo_render::pipeline_threads::archive_switch(s) => {}
             "--indirect-validation" | "--no-indirect-validation" => a.indirect_validation = s == "--indirect-validation",
             s if eo_render::pipeline_threads::command_buffer_switch(s) => {}
             s if eo_render::icb_draws::SWITCHES.contains(&s) || eo_render::icb_draws::RAY_SWITCHES.contains(&s) || eo_render::icb_draws::COLOUR_SWITCHES.contains(&s) => {} // read by eo-render (icb_draws.rs)

@@ -79,7 +79,7 @@ pub(crate) fn tlas_at(ctx: &GpuContext, meshes: &[Mesh], moved: &[(usize, [f32; 
             (vb, size, blas)
         })
         .collect();
-    let mut tlas = d.create_tlas(&wgpu::CreateTlasDescriptor { label: None, max_instances: meshes.len() as u32, flags, update_mode });
+    let mut tlas = d.create_tlas(&wgpu::CreateTlasDescriptor { label: Some("test-tlas"), max_instances: meshes.len() as u32, flags, update_mode });
     for (i, (m, (_, _, blas))) in meshes.iter().zip(&built).enumerate() {
         let at = moved.iter().find(|(j, _)| *j == i).map_or(UNMOVED, |(_, t)| *t);
         tlas[i] = Some(wgpu::TlasInstance::new(blas, at, m.custom, m.mask));
@@ -103,6 +103,14 @@ pub(crate) fn tlas_at(ctx: &GpuContext, meshes: &[Mesh], moved: &[(usize, [f32; 
     let mut enc = d.create_command_encoder(&Default::default());
     enc.build_acceleration_structures(entries.iter(), std::iter::once(&tlas));
     ctx.queue.submit([enc.finish()]);
+    // A device with no card behind it asks for no memory to build in, so wgpu records no
+    // build and refuses the pass that traces the structure: say it is built.
+    if ctx.info.backend == wgpu::Backend::Noop {
+        let enc = d.create_command_encoder(&Default::default());
+        // SAFETY: nothing traces on this device; the encoder records nothing else.
+        unsafe { enc.mark_acceleration_structures_built([], [&tlas]) };
+        ctx.queue.submit([enc.finish()]);
+    }
     tlas
 }
 

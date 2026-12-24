@@ -254,12 +254,18 @@ pub const SWITCHES: &[Switch] = &[
     row("--leaf-light", "--no-leaf-light", C::Args, L::Leaves, false, false, "eo-props crown_light::set_enabled (main.rs)", "(opt-in, with --natural-leaves) street, park, hill and yard trees' leaves lit by their place in the crown and a leaf's measured reflectance and transmittance, near and far")
         .probe(|a, _| Some(a.props2.leaf_light))
         .calls(&["crown_light::set_enabled("]),
+    row("--leaf-glint", "--no-leaf-glint", C::Args, L::Leaves, false, false, "eo-render props_leaf_glint::set_leaf_glint (main.rs)", "(opt-in, with --leaf-light) the sun's highlight on a printed leaf card as its many leaves give it (a planophile leaf angle distribution), not one mirror lying in the card")
+        .probe(|a, _| Some(a.props2.leaf_glint))
+        .calls(&["set_leaf_glint("]),
     row("--prop-room-light", "--no-prop-room-light", C::Args, L::Leaves, false, false, "eo-render props_yards::set_room_light (main.rs)", "(opt-in, with --interior-volumes) plants and other props take the registered rooms' light as walls do: sky and sun sealed by the room, open toward its portals, its bounce")
         .probe(|a, _| Some(a.props2.prop_room_light))
         .calls(&["set_room_light("]),
     row("--tree-screen-size", "--no-tree-screen-size", C::Args, L::Leaves, false, false, "eo-render tree_impostors::set_by_size (main.rs)", "(opt-in, with --tree-impostors) a street tree changes level, and hands over to its picture, by its size on the screen")
         .probe(|a, _| Some(a.props2.tree_screen_size))
         .calls(&["tree_impostors::set_by_size("]),
+    row("--grown-palms", "--no-grown-palms", C::Args, L::Leaves, false, false, "eo-props palm_kinds::set_enabled (main.rs); eo-render vegetation_models::grown_palm, eo-app props/grown_palms.rs", "(opt-in) every palm grown by the record of its kind (fronds, leaflets, trunk, skirt, fruit), four or more variants a kind, three levels, at today's places and heights")
+        .probe(|a, _| Some(a.props2.grown_palms))
+        .calls(&["palm_kinds::set_enabled(", "palm_kinds::enabled("]),
     row("--plant-pictures", "--no-plant-pictures", C::Args, L::Leaves, false, false, "eo-render tree_impostors::plant_pictures::set_enabled (main.rs); eo-app props.rs `picture_bake`", "(opt-in, with --tree-impostors) a far picture for every library plant with none, by its size; plants placed by hand hand over to it")
         .probe(|a, _| Some(a.props2.plant_pictures))
         .calls(&["plant_pictures::set_enabled(", "plant_pictures::enabled("]),
@@ -295,12 +301,18 @@ pub const SWITCHES: &[Switch] = &[
     row("--leaf-shapes", "--no-leaf-shapes", C::Args, L::Query, false, true, "eo-props survey_models::leaf_shapes::set (main.rs configure_survey_foliage; eo-render props_leaf_shapes.wgsl)", "(with --leaf-geometry) cut each species kind's own leaves out of the close blade polygons")
         .probe(|a, _| Some(a.props2.leaf_shapes))
         .calls(&["leaf_shapes::set(", "leaf_shapes::enabled("]),
+    row("--leaf-relief", "--no-leaf-relief", C::Args, L::Leaves, false, false, "eo-props survey_models::leaf_relief::set (main.rs configure_survey_foliage; eo-render props_leaf_relief.wgsl)", "(opt-in, with --leaf-shapes) near drawn leaves: veins, cup and wave as relief, gloss by kind from measured leaf optics, each leaf its own age, yellowing and insect marks")
+        .probe(|a, _| Some(a.props2.leaf_relief))
+        .calls(&["leaf_relief::set(", "leaf_relief::enabled("]),
     row("--tree-forms", "--no-tree-forms", C::Args, L::Leaves, false, false, "eo-props survey_models::forms::set (main.rs configure_survey_foliage)", "(with --photoreal-trees --natural-leaves) each surveyed species' own height, width and trunk, in one of several shapes")
         .probe(|a, _| Some(a.props2.tree_forms))
         .calls(&["forms::set(", "forms::active("]),
     row("--measured-leaves", "--no-measured-leaves", C::Args, L::Leaves, false, false, "eo-props survey_models::leaf_shapes::set_measured (main.rs configure_survey_foliage)", "(with --natural-leaves) each surveyed species' measured leaf area and blade length at every distance")
         .probe(|a, _| Some(a.props2.measured_leaves))
         .calls(&["leaf_shapes::set_measured(", "leaf_shapes::measured("]),
+    row("--full-crowns", "--no-full-crowns", C::Args, L::Leaves, false, false, "eo-props survey_models::leaf_shapes::set_full (main.rs configure_survey_foliage)", "(with --measured-leaves) twigs that hang on each other, limbs as thick as what they carry, and crowns as full as measured city trees'")
+        .probe(|a, _| Some(a.props2.full_crowns))
+        .calls(&["leaf_shapes::set_full(", "leaf_shapes::full("]),
     row("--species-bark", "--no-species-bark", C::Args, L::Leaves, false, false, "eo-props survey_models::stem::set_species_bark (main.rs configure_survey_foliage)", "(with --leaf-geometry) a welded near stem in the species' scanned bark")
         .probe(|a, _| Some(a.props2.species_bark))
         .calls(&["set_species_bark(", "species_bark("]),
@@ -651,6 +663,8 @@ pub const SWITCHES: &[Switch] = &[
     row("--lawn-depth-first", "--no-lawn-depth-first", C::CommandLine, L::Leaves, false, false, "eo-render lawn_blades/depth_first.rs", "(opt-in) the lawn blades' depth before their colour"),
     row("--sward-light", "--no-sward-light", C::CommandLine, L::Leaves, false, false, "eo-render lawn_blades::sward::light", "(opt-in, with --turf-sward) the mown sward's sun and sky down each blade by canopy extinction, the ground between blades and past them at the stand's mean")
         .calls(&["light::on("]),
+    row("--one-lawn", "--no-one-lawn", C::CommandLine, L::Leaves, false, false, "eo-render one_lawn", "(opt-in, with --clump-sward) the clump lawn and its ground as one canopy: one measured turf colour and one canopy light model from the feet to the horizon, mown height, no ring")
+        .calls(&["one_lawn::on("]),
     row("--open-scrub", "", C::CommandLine, L::Leaves, false, false, "eo-render vegetation_models::open_scrub; PropLibrary::key_with", "(opt-in) the scrub's mid and far dark cores as loose leaves of the same cover")
         .calls(&["open_scrub("]),
     row("--plant-cast-rule", "--no-plant-cast-rule", C::CommandLine, L::Leaves, false, false, "eo-landmarks vegetation::plant_detail (plant_cast_rule); eo-render props.rs F_PLANT_CAST, props_lib2.rs plant_casters, props_cull.wgsl pr_plant_casts", "G2: every plant that casts into no cascade of its own casts into the near one once its drawn height reaches two of its texels over the receiver bias; plants in water never")
@@ -807,6 +821,10 @@ pub const NOT_VEGETATION: &[(&str, &str)] = &[
     ("--no-tower-crowns", "a tall tower's crown floodlit at night (eo-render hlod.rs tower_crowns): buildings"),
     ("--front-yards", "the front yard paved to the facade at the walk's level (eo-street grounding, main.rs kit_look_switch): street and kit ground"),
     ("--no-front-yards", "as --front-yards"),
+    ("--plan-yard-ground", "a house plan yard surfaces (lawn, soil, paving, deck) drawn as a surveyed yard ground is (eo-render yards.wgsl): ground, as --front-yards"),
+    ("--no-plan-yard-ground", "as --plan-yard-ground"),
+    ("--leaf-query-cards-only", "which ray structures the window glass second ray may meet (eo-render rt_scene.rs masks): rays, no plant is drawn otherwise"),
+    ("--no-leaf-query-cards-only", "as --leaf-query-cards-only"),
     ("--canopy-shade", "the trees' and the corridor palms' crowns shading the ground with measured crown optics (eo-look light_truth canopy_shade, LI5.4): light"),
     ("--no-canopy-shade", "as --canopy-shade"),
     ("--rt-canopy", "lightweight tree-crown canopy proxy hulls in RtScene for DDGI radiance-cache occlusion and bounce (eo-render rt_scene.rs): light"),
@@ -874,11 +892,11 @@ pub const UI_REFUSES: &[&str] = &[
     "--no-park-aaa-assets", "--no-park-aerial-ground", "--no-park-bank-flowers", "--no-park-bed-edges", "--no-park-canopy", "--no-park-conservatory",
     "--no-park-crown-views", "--no-park-cycle-verge", "--no-park-flower-detail", "--no-park-ground-cover", "--no-park-habitat", "--no-park-margins",
     "--no-park-materials", "--no-park-polo-hedge", "--no-park-trees", "--no-park-turf-fibres", "--no-park-verge-life", "--no-plant-cast-rule", "--no-plant-detail", "--no-scrub-bloom",
-    "--no-scrub-mounds", "--no-scrub-species", "--no-sward-park-map", "--no-temporal-lod-fade", "--no-tunnel-plant-clearance", "--no-turf", "--no-turf-sward", "--no-sward-light",
+    "--no-scrub-mounds", "--no-scrub-species", "--no-sward-park-map", "--no-temporal-lod-fade", "--no-tunnel-plant-clearance", "--no-turf", "--no-turf-sward", "--no-sward-light", "--no-one-lawn",
     "--no-veg-scans", "--no-verge-bark", "--no-wet-foliage", "--palm-detail", "--palm-leaflets", "--palm-variety", "--park-aaa-assets", "--park-aerial-ground",
     "--park-bank-flowers", "--park-bed-edges", "--park-canopy", "--park-conservatory", "--park-crown-views", "--park-cycle-verge", "--park-flower-detail",
     "--park-ground-cover", "--park-habitat", "--park-margins", "--park-materials", "--park-polo-hedge", "--park-trees", "--park-turf-fibres",
-    "--park-verge-life", "--plant-bark", "--plant-cast-rule", "--shrub-leaves", "--open-scrub", "--sward-light", "--temporal-lod-fade", "--turf", "--turf-sward", "--verge-bark", "--wet-foliage",
+    "--park-verge-life", "--plant-bark", "--plant-cast-rule", "--shrub-leaves", "--one-lawn", "--open-scrub", "--sward-light", "--temporal-lod-fade", "--turf", "--turf-sward", "--verge-bark", "--wet-foliage",
 ];
 
 /// Registered names the `--ui` window's parser takes and drops: the parse does not set the
@@ -1015,7 +1033,7 @@ mod tests {
         frontage_paths: bool,
         real_switchbacks: bool,
         tree_impostors: [bool; 6],
-        survey_models: [bool; 10],
+        survey_models: [bool; 12],
         impostor_bake: [bool; 3],
         render: [bool; 8],
         pbr_pipeline: (u32, u32),
@@ -1038,7 +1056,7 @@ mod tests {
                 frontage_paths: eo_render::front_yard::frontage_paths(),
                 real_switchbacks: eo_street::options::real_switchbacks(),
                 tree_impostors: [ti::requested(), ti::shadows(), ti::full_far(), eo_props::crown_light::enabled(), ti::by_size(), eo_render::props::tree_shadow_detail()],
-                survey_models: [sm::natural_leaves(), sm::enabled(), sm::survey_required(), sm::leaf_geometry(), sm::botanical_box(), sm::box_growth(), sm::leaf_shapes::enabled(), sm::forms::active(), sm::leaf_shapes::measured(), sm::stem::species_bark()],
+                survey_models: [sm::natural_leaves(), sm::enabled(), sm::survey_required(), sm::leaf_geometry(), sm::botanical_box(), sm::box_growth(), sm::leaf_shapes::enabled(), sm::forms::active(), sm::leaf_shapes::measured(), sm::stem::species_bark(), sm::leaf_relief::enabled(), sm::leaf_shapes::full()],
                 impostor_bake: [ib::photoreal(), ib::geometry_impostors(), ib::plane_crowns()],
                 render: [
                     eo_render::rt_scene::wanted(),
@@ -1086,7 +1104,9 @@ mod tests {
             sm::leaf_shapes::set(self.survey_models[6]);
             sm::forms::set(self.survey_models[7]);
             sm::leaf_shapes::set_measured(self.survey_models[8]);
+            sm::leaf_relief::set(self.survey_models[10]);
             sm::stem::set_species_bark(self.survey_models[9]);
+            sm::leaf_shapes::set_full(self.survey_models[11]);
             ib::set_photoreal(self.impostor_bake[0]);
             ib::set_geometry_impostors(self.impostor_bake[1]);
             ib::set_plane_crowns(self.impostor_bake[2]);

@@ -1150,7 +1150,7 @@ pub(crate) mod tests {
 
     #[test]
     fn plans_without_the_optional_fields_load_and_are_picked_as_before() {
-        let _guard = FLAG_LOCK.lock().unwrap();
+        let _guard = FLAG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let read = |path| serde_json::from_slice::<Vec<HousePlan>>(&std::fs::read(path).expect("file")).expect("parse");
         let raw: Vec<HousePlan> = files().into_iter().flat_map(read).collect();
         assert_eq!(raw.len(), all().len());
@@ -1255,7 +1255,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_templates_load_and_every_stucco_row_size_has_one() {
-        let _guard = FLAG_LOCK.lock().unwrap();
+        let _guard = FLAG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let plans = all();
         assert!(plans.len() >= 15, "{} templates", plans.len());
         for p in plans {
@@ -1282,7 +1282,7 @@ pub(crate) mod tests {
 
     #[test]
     fn doelger_master_and_terrazzo_open_load_and_respect_kill_switch() {
-        let _guard = FLAG_LOCK.lock().unwrap();
+        let _guard = FLAG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let prev_bp = doelger_blueprint();
         let prev_bay = crate::archetypes::stucco_row::open_bay_windows();
         let plans = all();

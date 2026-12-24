@@ -13,6 +13,7 @@
 
 use anyhow::{Context, Result, ensure};
 use eo_assets::{AssetRef, CookedModel};
+use glam::Vec3;
 use eo_render::authored::{F_BLEND, F_GLASS, F_THIN_GLASS, GpuMaterial, MaterialTable};
 use eo_render::scene::{BLEND_BIT, GpuObject, ObjectKind, Scene, Vertex};
 use serde::Deserialize;
@@ -356,7 +357,13 @@ impl StationLights {
                     "tube_y" => INTERIOR_TUBE_Y_KIND,
                     _ => INTERIOR_TUBE_Z_KIND,
                 };
-                interior_practical(l.pos, l.dir, l.color_rgb, l.candela, l.range_m, l.half_len_m, tube_kind, l.shadow)
+                let mut lamp = interior_practical(l.pos, l.dir, l.color_rgb, l.candela, l.range_m, l.half_len_m, tube_kind, l.shadow);
+                // (`--listed-lamps-once`) a lamp made from a face: lit only at value 2
+                // (sky_lights.wgsl reads the mark; the indoor scale is the list's)
+                if l.id.starts_with(ADDED) {
+                    lamp.security = 0.75;
+                }
+                lamp
             })
             .collect()
     }
@@ -687,6 +694,162 @@ fn station_material(m: &eo_assets::glb::CookedMaterial, transmission: f32) -> Gp
     }
 }
 
+/// The name a lamp made from a face begins with.
+const ADDED: &str = "added:";
+/// The list's candela to scene units underground (sky.rs `st_k`).
+const UNITS_PER_CD: f32 = 0.028;
+
+/// (`--listed-lamps-once`, eo-render `lamps_once`) Splits each glowing material's triangles
+/// by whether a lamp of the list lies on them: those that do go to a copy of the material
+/// with `F_LISTED_LAMP`, so gathering rays see them dark. Signs, posters and glows with no
+/// lamp on them keep their material. Says what it found.
+fn mark_listed_faces(model: &mut CookedModel, resolved: &mut Vec<u32>, ls: &mut StationLights, materials: &mut MaterialTable) {
+    use eo_render::lamps_once::{Tube, listed_first};
+    // the tubes lie on their level's own axes (interior_volumes.wgsl `iv_tube_axis`)
+    let tubes: Vec<Tube> = ls
+        .lights
+        .iter()
+        .map(|l| {
+            let volume = ls.volumes.iter().find(|v| v.level == l.level).or(ls.volumes.first());
+            let flat = |a: Option<[f64; 2]>, or: Vec3| a.map_or(or, |a| Vec3::new(a[0] as f32, 0.0, a[1] as f32).normalize_or(or));
+            let axis = match l.tube_kind.as_str() {
+                "tube_x" => flat(volume.map(|v| v.across_xz), Vec3::X),
+                "tube_y" => Vec3::Y,
+                _ => flat(volume.map(|v| v.back_xz), Vec3::Z),
+            };
+            Tube { middle: Vec3::from(l.pos), axis, half_len: l.half_len_m }
+        })
+        .collect();
+    use eo_render::authored::{F_ADDED_LAMP, F_LISTED_LAMP};
+    use eo_render::lamps_once::LAMP_RADIANCE;
+    let mut copy_of: BTreeMap<(u32, u32), u32> = BTreeMap::new();
+    let mut lamp_faces: Vec<([Vec3; 3], f32, bool)> = Vec::new();
+    let (mut chroma, mut chromas) = (Vec3::ZERO, 0.0f32);
+    let mut area: BTreeMap<String, [f32; 2]> = BTreeMap::new();
+    let mut parts = Vec::with_capacity(model.parts.len());
+    for part in model.parts.clone() {
+        let m = &model.materials[part.material as usize];
+        let glows = m.emissive_strength > 0.0 && m.emissive.iter().any(|&c| c > 0.0);
+        if !glows {
+            parts.push(part);
+            continue;
+        }
+        let name = m.name.clone();
+        let range = part.first_index as usize..(part.first_index + part.index_count) as usize;
+        let positions = &model.positions;
+        let listed = listed_first(&mut model.indices[range.clone()], |i| Vec3::from(positions[i as usize]), &tubes) as u32;
+        let of = |ix: &[u32]| {
+            ix.chunks_exact(3)
+                .map(|t| {
+                    let [a, b, c] = [0, 1, 2].map(|k| Vec3::from(positions[t[k] as usize]));
+                    0.5 * (b - a).cross(c - a).length()
+                })
+                .sum::<f32>()
+        };
+        let sum = area.entry(name.clone()).or_default();
+        sum[0] += of(&model.indices[range.start..range.start + listed as usize]);
+        sum[1] += of(&model.indices[range.start + listed as usize..range.end]);
+        // a lamp's face by its radiance: what no lamp stands for gets one (value 2)
+        let m = &model.materials[part.material as usize];
+        let radiance = (0.2126 * m.emissive[0] + 0.7152 * m.emissive[1] + 0.0722 * m.emissive[2]) * m.emissive_strength;
+        let lamp_face = radiance >= LAMP_RADIANCE;
+        let emissive = Vec3::from(m.emissive);
+        let mut give = |flag: u32, suffix: &str, first: u32, count: u32, parts: &mut Vec<eo_assets::glb::CookedPart>| {
+            if count == 0 {
+                return;
+            }
+            let mut piece = part;
+            (piece.first_index, piece.index_count) = (first, count);
+            if flag != 0 {
+                piece.material = *copy_of.entry((part.material, flag)).or_insert_with(|| {
+                    let m = model.materials[part.material as usize].clone();
+                    let mut mat = materials.gpu[resolved[part.material as usize] as usize];
+                    mat.flags |= flag;
+                    resolved.push(materials.gltf(&format!("subway-station/{}#{suffix}", m.name), mat, &m));
+                    model.materials.push(m);
+                    (model.materials.len() - 1) as u32
+                });
+            }
+            parts.push(piece);
+        };
+        give(F_LISTED_LAMP, "listed", part.first_index, listed, &mut parts);
+        let rest = part.index_count - listed;
+        give(if lamp_face { F_ADDED_LAMP } else { 0 }, "added", part.first_index + listed, rest, &mut parts);
+        if lamp_face {
+            for (first, count, on_list) in [(part.first_index, listed, true), (part.first_index + listed, rest, false)] {
+                for t in model.indices[first as usize..(first + count) as usize].chunks_exact(3) {
+                    let at = [0, 1, 2].map(|k| Vec3::from(model.positions[t[k] as usize]));
+                    lamp_faces.push((at, radiance, on_list));
+                }
+            }
+            let e = emissive;
+            chroma += e / (0.2126 * e.x + 0.7152 * e.y + 0.0722 * e.z).max(1e-6);
+            chromas += 1.0;
+        }
+    }
+    model.parts = parts;
+    add_lamps(model, &lamp_faces, chroma / f32::max(chromas, 1.0), ls);
+    for (name, [listed, other]) in area {
+        eprintln!("listed-lamps-once: station {name}: {listed:.1} m2 on a lamp of the list, {other:.1} m2 without one (value 2 makes their lamps)");
+    }
+}
+
+/// (`--listed-lamps-once` 2) The lamps of the faces that the list has none for, added to it
+/// from the faces themselves, and the station's light printed before and after.
+fn add_lamps(model: &CookedModel, faces: &[([Vec3; 3], f32, bool)], chroma: Vec3, ls: &mut StationLights) {
+    use eo_render::lamps_once::{Surfaces, TUBE_SR, fixtures};
+    let all = model.indices.chunks_exact(3).map(|t| [0, 1, 2].map(|k| Vec3::from(model.positions[t[k] as usize])));
+    let surfaces = Surfaces::new(all);
+    let flux_of = |t: &[Vec3; 3], radiance: f32| radiance * 0.5 * (t[1] - t[0]).cross(t[2] - t[0]).length() * std::f32::consts::PI;
+    let (mut open, mut counted_twice) = (Vec::new(), 0.0f32);
+    for (t, radiance, on_list) in faces {
+        if surfaces.open(t) {
+            if *on_list {
+                counted_twice += flux_of(t, *radiance);
+            } else {
+                open.push((*t, *radiance));
+            }
+        }
+    }
+    let Some(volume) = ls.volumes.first() else { return };
+    let flat = |a: [f64; 2]| Vec3::new(a[0] as f32, 0.0, a[1] as f32).normalize_or_zero();
+    let (across, back) = (flat(volume.across_xz), flat(volume.back_xz));
+    let listed: f32 = ls.lights.iter().map(|l| l.candela * UNITS_PER_CD * TUBE_SR).sum();
+    let mean = listed / ls.lights.len().max(1) as f32;
+    let found = fixtures(&open, across, back);
+    let added: f32 = found.iter().map(|f| f.flux).sum();
+    for (n, f) in found.iter().enumerate() {
+        let level = ls
+            .volumes
+            .iter()
+            .find(|v| (v.floor_y - 0.5..v.ceil_y + 0.5).contains(&f64::from(f.middle.y)))
+            .map_or(-1, |v| v.level);
+        // (the beam stays a downward one, as the list's: a sideways face leans it)
+        let dir = Vec3::new(f.dir.x, f.dir.y.min(-0.6), f.dir.z).normalize();
+        ls.lights.push(StationPracticalSpec {
+            id: format!("{ADDED}{n}"),
+            level,
+            pos: (f.middle + f.dir * 0.05).to_array(),
+            dir: dir.to_array(),
+            tube_kind: ["tube_x", "tube_y", "tube_z"][f.along].to_owned(),
+            half_len_m: f.half_len,
+            range_m: f.reach(mean),
+            color_rgb: chroma.to_array(),
+            candela: f.flux / (TUBE_SR * UNITS_PER_CD),
+            shadow: false,
+        });
+    }
+    let glow = added + counted_twice;
+    eprintln!(
+        "listed-lamps-once: station light emitted (scene units): as before {:.0} (list {listed:.0} + faces {glow:.0}), \
+         value 1 {:.0}, value 2 {:.0} (list {listed:.0} + {} lamps of faces {added:.0}); counted twice before {counted_twice:.0}",
+        listed + glow,
+        listed + added,
+        listed + added,
+        found.len()
+    );
+}
+
 /// One encoded light channel as its byte (E in 0..1).
 fn e_byte(e: f32) -> u32 {
     (e.clamp(0.0, 1.0) * 255.0).round() as u32
@@ -936,6 +1099,14 @@ impl Station {
         } else {
             None
         };
+        let mut resolved = resolved;
+        let mut lights_spec = lights_spec;
+        // (`--listed-lamps-once`) the faces the lamps lie on get materials of their own
+        if eo_render::lamps_once::launched() {
+            if let Some(ls) = &mut lights_spec {
+                mark_listed_faces(&mut model, &mut resolved, ls, materials);
+            }
+        }
         Ok(Self {
             model,
             light,
@@ -1163,6 +1334,51 @@ mod tests {
     /// The installed art: verified, every vertex baked, materials the station's own,
     /// lit where people stand (the marble floor's median about the look-dev's), and
     /// built on the layout this build's deck makes on the city's ground.
+    /// (`--listed-lamps-once`) On the installed station: every triangle stays, the lamp tubes'
+    /// faces under a lamp go to marked copies, and no sign, poster or shaft glow does.
+    #[test]
+    fn listed_lamps_once_marks_the_installed_stations_tubes_and_nothing_else() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        if !root.join(DIR).join(PROVENANCE_FILE).exists() {
+            eprintln!("skip: no station art at {DIR}");
+            return;
+        }
+        let paths = eo_data::DataPaths::discover().expect("data paths");
+        let elevation = eo_data::ElevationGrid::load(&paths).expect("elevation");
+        let mut table = MaterialTable::default();
+        let mut st = Station::load(&root, &|x, z| elevation.sample(x, z).unwrap_or(0.0), &mut table).expect("the station loads");
+        let ls = st.lights_spec.clone().expect("the lamp list");
+        let triangles = st.triangles();
+        let mut before: Vec<[u32; 3]> = st.model.indices.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
+        let mut ls = ls;
+        let listed_lamps = ls.lights.len();
+        mark_listed_faces(&mut st.model, &mut st.materials, &mut ls, &mut table);
+        let made = &ls.lights[listed_lamps..];
+        assert!((300..700).contains(&made.len()), "{} lamps made", made.len());
+        assert!(made.iter().all(|l| l.id.starts_with(ADDED) && l.half_len_m <= 2.06 && l.range_m <= 7.5 && l.dir[1] < -0.5 && l.candela > 0.0));
+        let gpu = ls.shop_lights();
+        assert!(gpu[..listed_lamps].iter().all(|l| l.security == 1.0) && gpu[listed_lamps..].iter().all(|l| l.security == 0.75));
+        let mut after: Vec<[u32; 3]> = st.model.indices.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
+        before.sort_unstable();
+        after.sort_unstable();
+        assert_eq!(before, after, "the same triangles");
+        assert_eq!(st.triangles(), triangles);
+        assert_eq!(st.model.materials.len(), st.materials.len());
+        let both = eo_render::authored::F_LISTED_LAMP | eo_render::authored::F_ADDED_LAMP;
+        let mut marked: Vec<&str> = st
+            .model
+            .parts
+            .iter()
+            .filter(|p| table.gpu[st.materials[p.material as usize] as usize].flags & both != 0)
+            .map(|p| st.model.materials[p.material as usize].name.as_str())
+            .collect();
+        marked.sort_unstable();
+        marked.dedup();
+        assert_eq!(marked, ["tube0", "tube1"]);
+        let covered: u32 = st.model.parts.iter().map(|p| p.index_count).sum();
+        assert_eq!(covered as usize, st.model.indices.len(), "every index in one part");
+    }
+
     #[test]
     fn the_installed_station_loads_on_its_layout() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");

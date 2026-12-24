@@ -40,6 +40,12 @@ pub(crate) const LIMIT_M: f32 = 275.0;
 pub(crate) const KEPT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
 /// The lists with near shaders: general-free .. landmark (city_bins.rs `LISTS`).
 pub(crate) const NEAR_LISTS: usize = 5;
+/// The special list, near too while the lab's `drop_replaced_light` is 2: the station, the
+/// house, structures, tunnels, the seabed and cut-out leaves. It can lie in a sealed interior,
+/// so it drops the diffuse alone.
+pub(crate) const SPECIAL: usize = NEAR_LISTS;
+/// The lists an old-light shader is made for.
+pub(crate) const OLD_LISTS: usize = SPECIAL + 1;
 
 pub(crate) fn dropped(free: bool) -> Dropped {
     if free { Dropped::Both } else { Dropped::Diffuse }
@@ -53,22 +59,26 @@ pub struct Near {
     pub eye: [f32; 4],
     /// the porch lamp and its reach squared (look.rs `porch_light[0]`)
     pub porch: [f32; 4],
+    /// x the last list whose triangles may be near
+    pub top: [u32; 4],
 }
 
 impl crate::Renderer {
     /// What the near triangles of this frame are, or None where every triangle keeps the old
     /// light: no composite that says what it kept (or one drawing a debug view), wet weather,
-    /// a probe view, or the lab's `drop_replaced_light` at 0.
+    /// a probe view, or the lab's `drop_replaced_light` at 0. That toggle is 1 as launched and
+    /// 2 takes the special list too.
     pub(crate) fn old_light_near(&self, traced: bool) -> Option<Near> {
         self.rt_composite.as_ref().filter(|c| traced && c.says_kept() && !c.replacing())?;
         let weather = self.look.sky.weather();
-        if !crate::lab::toggle_bool("drop_replaced_light", true) || weather.wetness > 0.0 || weather.rain_mm_h > 0.0
+        let reach = crate::lab::toggle_u32("drop_replaced_light", 1);
+        if reach == 0 || weather.wetness > 0.0 || weather.rain_mm_h > 0.0
             || crate::look::probe_channel() != 0.0
         {
             return None;
         }
         let (_, eye, _, _) = self.look.current_camera()?;
-        Some(Near { eye: [eye.x, eye.y, eye.z, LIMIT_M], porch: self.look.porch_lamp() })
+        Some(Near { eye: [eye.x, eye.y, eye.z, LIMIT_M], porch: self.look.porch_lamp(), top: [last_list(reach), 0, 0, 0] })
     }
 
     /// After the composite of a frame with near triangles: the old light it kept.
@@ -83,6 +93,11 @@ impl crate::Renderer {
     }
 }
 
+/// The last list that may be near under the toggle's value `reach` (1 or more).
+pub(crate) fn last_list(reach: u32) -> u32 {
+    if reach >= 2 { SPECIAL as u32 } else { NEAR_LISTS as u32 - 1 }
+}
+
 /// The sort's kernels: city_bins.wgsl; with the switch, with the near key and `mark_old`.
 pub(crate) fn kernel(on: bool) -> Option<String> {
     let src = crate::wgsl!("../city_bins.wgsl");
@@ -91,10 +106,10 @@ pub(crate) fn kernel(on: bool) -> Option<String> {
     }
     let mut s = src.to_string();
     for (from, to) in [
-        ("    classes: array<vec4<u32>, 4>,\n};", "    classes: array<vec4<u32>, 4>,\n    near: vec4<f32>,\n    porch: vec4<f32>,\n};"),
+        ("    classes: array<vec4<u32>, 4>,\n};", "    classes: array<vec4<u32>, 4>,\n    near: vec4<f32>,\n    porch: vec4<f32>,\n    near_top: vec4<u32>,\n};"),
         // (bit 31: a material no near shader is made for)
-        ("let class_ = material_class[min(material, p.records - 1u) * 4u + variant_of(object, slot, triangle)];",
-            "let word = material_class[min(material, p.records - 1u) * 4u + variant_of(object, slot, triangle)];\n    let class_ = word & 0x7fffffffu;"),
+        ("let class_ = material_class[min(material, p.records - 1u)];",
+            "let word = material_class[min(material, p.records - 1u)];\n    let class_ = word & 0x7fffffffu;"),
         ("return (list * KINDS + known) * p.materials + class_;",
             "var key = (list * KINDS + known) * p.materials + class_;\n    \
              if ((word >> 31u) == 0u && near_ok(object, triangle, kind, list)) { key += 7u * KINDS * p.materials; }\n    \

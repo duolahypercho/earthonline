@@ -3,6 +3,7 @@ use crate::{CollisionWorld, tuning::capsule, world::layer};
 use rapier3d::parry::query::ShapeCastOptions;
 use rapier3d::prelude::*;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Default)]
 pub struct PeopleBodies {
@@ -53,6 +54,18 @@ impl PeopleBodies {
     }
 }
 
+static STRUCK_PEOPLE: AtomicBool = AtomicBool::new(true);
+
+/// (`--struck-people`, on) Set before the world is made. Off: a person whom a car hits can catch
+/// on the ground's inner edges and fly metres up, as before.
+pub fn set_struck_people(on: bool) {
+    STRUCK_PEOPLE.store(on, Ordering::Relaxed);
+}
+
+pub fn struck_people() -> bool {
+    STRUCK_PEOPLE.load(Ordering::Relaxed)
+}
+
 /// The unadjusted route identifies the walker across frames. The feed's
 /// supported foot position is the walking target at handoff and afterwards.
 #[derive(Clone, Copy)]
@@ -99,6 +112,8 @@ struct WalkingBody {
     /// (`--npc-interact`) steps before another player bump of this walker is reported.
     player_bump_cooldown: u16,
     struck: bool,
+    /// Steps until this person counts as walking again: a car touched them or they are not upright.
+    off_feet: u16,
     phase: f32,
     walking_speed: f32,
 }
@@ -132,6 +147,7 @@ impl WalkingBody {
     fn step(&mut self, world: &mut CollisionWorld) {
         let physics = &world.physics;
         let mut ground_normal = Vector::ZERO;
+        let mut touched = false;
         self.struck = false;
         self.player_bump_cooldown = self.player_bump_cooldown.saturating_sub(1);
         let mass = physics.bodies[self.handle].mass();
@@ -149,6 +165,7 @@ impl WalkingBody {
             // the next one: skip it, as traffic_contact does.
             let Some(other) = physics.colliders.get(other) else { continue };
             let groups = other.collision_groups().memberships;
+            touched |= groups.contains(layer::VEHICLE);
             if groups.contains(layer::VEHICLE) && pair.total_impulse_magnitude() > mass {
                 // A contact impulse changing speed by over 1 m/s interrupts the gait.
                 self.struck |= self.unbalanced == 0;
@@ -164,6 +181,16 @@ impl WalkingBody {
                 }
             }
         }
+        // Contacts foreseen under a person whom a car throws or pushes along spring them metres up
+        // off the road, so they are for those who walk.
+        let body = &mut world.physics.bodies[self.handle];
+        let upright = (*body.rotation() * Vector::Y).y >= 0.85;
+        self.off_feet = if touched || self.unbalanced > 0 || !upright { 60 } else { self.off_feet.saturating_sub(1) };
+        let foreseen = if self.off_feet > 0 && struck_people() { 0.0 } else { capsule::RADIUS_M as f32 * self.target.scale };
+        if body.soft_ccd_prediction() != foreseen {
+            body.set_soft_ccd_prediction(foreseen);
+        }
+        let physics = &world.physics;
         self.walking_speed = 0.0;
         if self.unbalanced > 0 {
             self.unbalanced -= 1;
@@ -530,6 +557,7 @@ impl WalkingBodies {
                     unbalanced: 0,
                     player_bump_cooldown: 0,
                     struck: false,
+                    off_feet: 0,
                     phase: target.phase,
                     walking_speed: target.travel().length(),
                 },
@@ -557,6 +585,76 @@ mod tests {
         fn ground_y(&self, _: f64, _: f64) -> f64 {
             0.0
         }
+    }
+
+    /// A person who stands in the road is struck by a sedan. How high their middle gets, how far
+    /// they are thrown, how deep they ever dip into the road, m, and for how many steps they are
+    /// more than 4 cm in it.
+    fn struck(kmh: f32, off_middle: f32, brakes: bool, cabin: bool) -> ([f32; 3], u32) {
+        use std::sync::Arc;
+        let mut world = CollisionWorld::new(Arc::new(Flat), Arc::new(BuildingSet::empty()), 1);
+        world.load_blocking(DVec3::ZERO, 90.0);
+        let mut player = Player::new(DVec3::ZERO, 0.0);
+        let car = player.spawn_vehicle(&mut world, 0.0, 0.0, 0.0);
+        player.enter_vehicle(car);
+        if cabin {
+            let sedan = crate::vehicle::Cabin { foot_y: 0.95, roof_y: 1.45, foot: [-1.9, 1.0, 0.86], roof: [-1.0, 0.2, 0.6] };
+            assert!(player.vehicles[car].fit_cabin(&mut world, sedan));
+        }
+        for _ in 0..60 {
+            player.fixed_step(&mut world, &StepInput::default());
+        }
+        let body = player.vehicles[car].body;
+        world.physics.bodies.get_mut(body).unwrap().set_linvel(Vector::new(0.0, 0.0, kmh / 3.6), true);
+        let at = [off_middle, 0.0, 6.0];
+        let target = WalkerTarget { id: 7, model: 1, feet: at, drawn: at, scale: 1.0, heading: 1.57, phase: 0.0, stride_m: 1.2, speed: 0.0 };
+        let [mut top, mut far, mut deep, mut fastest] = [0f32; 4];
+        let mut sunk = 0;
+        for _ in 0..360 {
+            WalkingBodies::sync(&mut world, [target]);
+            let (brake, throttle) = if brakes { (f64::from(u8::from(fastest > 1.0)), 0.0) } else { (0.0, 1.0) };
+            player.fixed_step(&mut world, &StepInput { brake, throttle, ..Default::default() });
+            let Some(walker) = world.walking_bodies.bodies.get(&7) else { continue };
+            let b = &world.physics.bodies[walker.handle];
+            let (p, lean) = (b.translation(), (*b.rotation() * Vector::Y).y.abs());
+            let half = (capsule::HALF_HEIGHT_M as f32) * lean + capsule::RADIUS_M as f32;
+            (top, far, deep) = (top.max(p.y), far.max(p.z - at[2]), deep.max(half - p.y));
+            sunk += u32::from(half - p.y > 0.04);
+            fastest = fastest.max(b.linvel().z);
+        }
+        ([top, far, deep], sunk)
+    }
+
+    /// Without the ground's edges ([`crate::world`]) and with contacts foreseen (soft CCD), a person
+    /// went up to 16 m into the air. The throws are Toor and Araszewski's for wrap throws, 15th to
+    /// 85th percentile (Docs/VEHICLE-PHYSICS.md).
+    #[test]
+    fn a_struck_person_is_thrown_as_far_as_published_and_stays_low() {
+        let published = |kmh: f32| match kmh as u32 {
+            20 => Some([1.9, 5.4]),
+            30 => Some([4.8, 9.6]),
+            40 => Some([8.9, 14.9]),
+            50 => Some([14.0, 21.0]),
+            _ => None,
+        };
+        let mut wrong = Vec::new();
+        for cabin in [false, true] {
+            for (brakes, off) in [(true, 0.0), (true, 0.6), (false, 0.0), (false, 0.6)] {
+                for kmh in [15.0, 20.0, 25.0, 30.0, 40.0, 50.0, 60.0] {
+                    let ([top, far, deep], sunk) = struck(kmh, off, brakes, cabin);
+                    let case = format!("cabin {cabin} brakes {brakes} off {off} {kmh} km/h: up to {top:.2} m, thrown {far:.1} m, {deep:.3} m in the road, {sunk} steps over 4 cm");
+                    println!("{case}");
+                    // Over the roof (1.45 m) they still lie on it. A shoulder or a hip that comes down
+                    // hard dips in for a moment.
+                    let low = top < if brakes { 1.6 } else { 2.4 } && deep < 0.1 && sunk <= 3;
+                    let as_published = !brakes || published(kmh).is_none_or(|[least, most]| (least..=most).contains(&far));
+                    if !(low && as_published) {
+                        wrong.push(case);
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     /// (`--npc-interact`) Near the on-foot player a walker gets a dynamic body, and

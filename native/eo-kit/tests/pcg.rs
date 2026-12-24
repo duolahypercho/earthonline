@@ -11,6 +11,7 @@ use eo_kit::{
 
 #[test]
 fn pcg_expansion_reserves_minima_competes_in_rounds_and_only_scales_flexible_symbols() {
+    let _still = crate::settings_still();
     let modules = [
         Module {
             symbol: "A",
@@ -60,6 +61,7 @@ fn pcg_expansion_reserves_minima_competes_in_rounds_and_only_scales_flexible_sym
 
 #[test]
 fn pcg_weighted_stream_is_stable_and_fit_aware() {
+    let _still = crate::settings_still();
     let modules = ["A", "B"].map(|symbol| Module {
         symbol,
         size: 1.,
@@ -103,6 +105,7 @@ fn plan(f: Footprint, ground: f64, survey: Option<BuildingMassing>) -> pipeline:
 
 #[test]
 fn pcg_keeps_local_trade_and_distinguishes_an_unsupported_roof_from_a_mapped_flat() {
+    let _still = crate::settings_still();
     let mut f = courtyard();
     f.source = "osm/way".into();
     f.holes.clear();
@@ -149,6 +152,7 @@ fn pcg_keeps_local_trade_and_distinguishes_an_unsupported_roof_from_a_mapped_fla
 
 #[test]
 fn pcg_courtyard_roof_respects_area_height_normals_ranges_and_glass() {
+    let _still = crate::settings_still();
     let p = plan(courtyard(), 107., None);
     assert_eq!(p.plan.storeys.len(), 3);
     assert_eq!(p.plan.material("wall"), Some("brick-running-bond"));
@@ -209,6 +213,7 @@ fn pcg_courtyard_roof_respects_area_height_normals_ranges_and_glass() {
 
 #[test]
 fn pcg_survey_overrides_tags_and_raised_parts_keep_the_ground_datum() {
+    let _still = crate::settings_still();
     let mut f = courtyard();
     f.tags.insert("min_height".into(), "3".into());
     f.tags.insert("building:min_level".into(), "1".into());

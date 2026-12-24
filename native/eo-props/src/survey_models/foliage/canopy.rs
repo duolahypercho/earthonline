@@ -6,6 +6,7 @@ use super::*;
 pub(super) mod box_tree;
 pub(in crate::survey_models) mod grove;
 pub(in crate::survey_models) mod measured; // (`--measured-leaves`)
+pub(in crate::survey_models) mod ramify; // (`--full-crowns`)
 
 const SHOOTS: usize = 540;
 const BLADE_VERTS: usize = 7;
@@ -151,6 +152,7 @@ impl Crown {
         mesh: &mut EzMesh,
         nodes: &[[i16; 5]],
         bark: AtlasRect,
+        net: Option<&ramify::Net>,
     ) -> Result<()> {
         ensure!(
             self.row == tree.row && tree.leaves.len() == self.sprigs.len(),
@@ -161,7 +163,7 @@ impl Crown {
             return box_tree::grow(self, tree, mesh, nodes, bark);
         }
         if crate::survey_models::leaf_shapes::measured() {
-            return measured::close(self, tree, mesh, nodes, bark);
+            return measured::close(self, tree, mesh, nodes, bark, net);
         }
         let supports = branches(nodes);
         // (`--leaf-shapes`) each polygon the canvas of its kind's leaves

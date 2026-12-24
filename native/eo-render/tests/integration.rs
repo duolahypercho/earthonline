@@ -46,6 +46,7 @@ mod front_walk_floor;
 mod front_yards;
 mod game_cinematic_shaders;
 mod grounding;
+mod grown_palms_library; // (`--grown-palms`)
 mod hlod;
 mod keep_sun_pages;
 mod page_compare;

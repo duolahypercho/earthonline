@@ -47,6 +47,7 @@
 //! height, as `Vehicle::datum` and the drawn pose are; `model_point`).
 
 use crate::crash_marks::{self, Contact, CrashMarks, Crush, Dent};
+use crate::crumple::Crumple;
 use crate::traffic_contact::TrafficModel;
 use crate::tuning::FIXED_STEP_S;
 use crate::vehicle::Vehicle;
@@ -332,9 +333,13 @@ impl CarRef {
 /// poles, `MovableBox`es; and the landmark decks), not a car, a person, a dog or a boat (those
 /// are bodies: car against car is measured as a pair, the rest is left out).
 pub fn is_fixed_world(physics: &PhysicsWorld, collider: &Collider) -> bool {
+    is_fixed(&physics.bodies, collider)
+}
+
+pub(crate) fn is_fixed(bodies: &RigidBodySet, collider: &Collider) -> bool {
     use crate::world::layer;
     let groups = collider.collision_groups().memberships;
-    let fixed = collider.parent().is_none_or(|b| physics.bodies.get(b).is_none_or(|b| b.is_fixed()));
+    let fixed = collider.parent().is_none_or(|b| bodies.get(b).is_none_or(|b| b.is_fixed()));
     fixed
         && groups.intersects(layer::WORLD | layer::STREET)
         && !groups.intersects(layer::VEHICLE | layer::CHARACTER | layer::PEDESTRIAN | layer::BOAT | layer::BOAT_HULL)
@@ -392,6 +397,10 @@ pub struct DamageBook {
     /// The dents gathering, and each car's mass.
     marks: BTreeMap<u64, (CrashMarks, f64)>,
     open: BTreeMap<(u64, u64), Episode>,
+    /// (`--crash-crumple`) Show a dent while the metal folds, not when its hit has settled.
+    pub(crate) as_it_folds: bool,
+    /// How many of a car's newest dents are still folding.
+    folding: BTreeMap<u64, usize>,
 }
 
 impl DamageBook {
@@ -440,6 +449,10 @@ impl DamageBook {
         if let Some(m) = self.marks.remove(&from) {
             self.marks.insert(to, m);
         }
+        match self.folding.remove(&from) {
+            Some(n) => self.folding.insert(to, n),
+            None => self.folding.remove(&to),
+        };
         let moved: Vec<(u64, u64)> = self.open.keys().copied().filter(|&(a, b)| a == from || b == from).collect();
         for pair in moved {
             let mut e = self.open.remove(&pair).unwrap();
@@ -464,6 +477,7 @@ impl DamageBook {
     pub fn retire_vehicles(&mut self, retired: impl Fn(u64) -> bool) {
         self.cars.retain(|&key, _| !retired(key));
         self.marks.retain(|&key, _| !retired(key));
+        self.folding.retain(|&key, _| !retired(key));
         let pairs: Vec<_> = self.open.keys().copied()
             .filter(|&(a, b)| retired(a) || retired(b))
             .collect();
@@ -485,11 +499,13 @@ impl DamageBook {
             self.close(&episode, |k| k != key);
         }
         self.marks.remove(&key);
+        self.folding.remove(&key);
         self.cars.remove(&key)
     }
 
     /// Everything kept, emptied (a server takes a world's book).
     pub fn take(&mut self) -> BTreeMap<u64, DamageRecord> {
+        self.folding.clear();
         std::mem::take(&mut self.cars)
     }
 
@@ -530,7 +546,6 @@ impl DamageBook {
         if !(step.energy_j > 0.0) {
             return;
         }
-        let time_s = f64::from(tick) * FIXED_STEP_S;
         for k in 0..2 {
             let (me, other) = (step.cars[k], step.cars[1 - k]);
             let Some(crush) = me.crush else { continue };
@@ -542,8 +557,11 @@ impl DamageBook {
                 let other_crush = other.crush.unwrap_or(crush);
                 crash_marks::energy_shares(step.energy_j, &crush, step.width_m, &other_crush, step.width_m)[0]
             };
+            // A dent folds by its time (`crash_marks::Folds`): one of two cars notes its own a step
+            // later, so that they do not come out as twins.
+            let later = self.as_it_folds && other.key != WORLD_KEY && me.key > other.key;
             self.marks.entry(me.key).or_insert_with(|| (CrashMarks::new(crush), me.mass_kg)).0.contact(&Contact {
-                time_s,
+                time_s: f64::from(tick + u32::from(later)) * FIXED_STEP_S,
                 point: step.point[k],
                 inward: step.inward[k],
                 energy_j: share,
@@ -570,20 +588,37 @@ impl DamageBook {
         let now_s = f64::from(tick) * FIXED_STEP_S;
         let keys: Vec<u64> = self.marks.keys().copied().collect();
         for key in keys {
+            let was: Vec<Dent> = match (self.folding.remove(&key), self.cars.get_mut(&key)) {
+                (Some(n), Some(r)) => r.dents.split_off(r.dents.len().saturating_sub(n)),
+                _ => vec![],
+            };
             let (marks, mass) = self.marks.get_mut(&key).unwrap();
             let (crush, mass) = (*marks.crush(), *mass);
             let new = marks.settle(now_s).to_vec();
+            let growing: Vec<Dent> = if self.as_it_folds { marks.growing().collect() } else { vec![] };
             if !marks.gathering() {
                 // Its dents are copied out below: nothing is left to keep.
                 self.marks.remove(&key);
             }
-            if new.is_empty() {
+            if new.is_empty() && growing.is_empty() && was.is_empty() {
                 continue;
             }
             let r = self.record(key, mass, tick);
+            let settled = !new.is_empty();
             for d in new {
                 r.add_dent(d, &crush);
             }
+            // A car with no room for another dent shows this one when it has settled.
+            let room = growing.len().min(MAX_DENTS_PER_CAR.saturating_sub(r.dents.len()));
+            r.dents.extend(&growing[..room]);
+            let same = !settled && r.dents[r.dents.len() - room..] == was[..];
+            if room > 0 {
+                self.folding.insert(key, room);
+            }
+            if same {
+                continue;
+            }
+            let r = self.record(key, mass, tick);
             r.rev = r.rev.wrapping_add(1);
             r.touched = tick;
         }
@@ -649,6 +684,7 @@ impl DamageBook {
             let Some(k) = pick(false).or_else(|| pick(true)) else { return };
             self.cars.remove(&k);
             self.marks.remove(&k);
+            self.folding.remove(&k);
         }
     }
 }
@@ -704,6 +740,8 @@ pub struct CarDamage {
     adopted: BTreeMap<u64, TrafficModel>,
     /// The player's key of each traffic car it took (`adopt`), by the car's id in traffic.
     pub taken: BTreeMap<u64, u64>,
+    /// (`--crash-crumple`) How the cars fold.
+    pub crumple: Crumple,
 }
 
 impl Default for CarDamage {
@@ -718,6 +756,7 @@ impl Default for CarDamage {
             crush_of: crush_for,
             adopted: BTreeMap::new(),
             taken: BTreeMap::new(),
+            crumple: Crumple::default(),
         }
     }
 }
@@ -799,7 +838,11 @@ impl CarDamage {
     }
 
     /// Take each named car's state before the step.
-    pub(crate) fn before_step(&mut self, physics: &PhysicsWorld) {
+    pub(crate) fn before_step(&mut self, physics: &mut PhysicsWorld) {
+        // A dent still folding is the crash's own.
+        let dents = |key| self.book.get(key).map_or(vec![], |r| r.dents[..r.dents.len().saturating_sub(self.book.folding.get(&key).copied().unwrap_or(0))].to_vec());
+        self.crumple.begin(physics, self.named.iter().filter_map(|(key, n)| Some((n.collider, n.car.crush?, n.half_height, dents(*key)))));
+        self.book.as_it_folds = self.crumple.on();
         for n in self.named.values_mut() {
             n.before = physics.bodies.get(n.body).filter(|b| b.is_enabled()).map(|b| Before {
                 linvel: b.linvel(),
@@ -822,7 +865,7 @@ impl CarDamage {
                 let Some(&other_key) = self.by_collider.get(&other) else {
                     // Not a named car: the fixed world, or a body the record leaves out.
                     if physics.colliders.get(other).is_some_and(|c| is_fixed_world(physics, c))
-                        && let Some(step) = measure_world(physics, pair, (n, b1), first)
+                        && let Some(step) = measure_world(physics, pair, (n, b1), first, self.crumple.met(pair.collider1, pair.collider2))
                     {
                         self.steps.push(step);
                     }
@@ -836,7 +879,7 @@ impl CarDamage {
                 let Some(b2) = &m.before else { continue };
                 // Rapier's first collider pushes along -normal: order the pair as it does.
                 let (n1, s1, n2, s2) = if pair.collider1 == n.collider { (n, b1, m, b2) } else { (m, b2, n, b1) };
-                if let Some(step) = measure(physics, pair, (n1, s1), (n2, s2)) {
+                if let Some(step) = measure(physics, pair, (n1, s1), (n2, s2), self.crumple.met(pair.collider1, pair.collider2)) {
                     self.steps.push(step);
                 }
             }
@@ -858,8 +901,10 @@ impl CarDamage {
     }
 }
 
-/// One contact pair's step, from Rapier's impulses after it and the bodies before it.
-fn measure(physics: &PhysicsWorld, pair: &ContactPair, (n1, s1): (&Named, &Before), (n2, s2): (&Named, &Before)) -> Option<PairStep> {
+/// One contact pair's step, from Rapier's impulses after it and the bodies before it. `met`:
+/// where and how wide, when a crumple zone knows (crumple.rs). The solver may load one of four
+/// even points for all, and a wide flat hit would then dent off to a side.
+fn measure(physics: &PhysicsWorld, pair: &ContactPair, (n1, s1): (&Named, &Before), (n2, s2): (&Named, &Before), met: Option<(DVec3, f64)>) -> Option<PairStep> {
     let c1 = physics.colliders.get(pair.collider1)?;
     let mut impulse = 0.0_f32;
     let mut at = Vector::ZERO;
@@ -900,8 +945,7 @@ fn measure(physics: &PhysicsWorld, pair: &ContactPair, (n1, s1): (&Named, &Befor
         let s = q.dot(across);
         (lo.min(s), hi.max(s))
     });
-    let width = f64::from((hi - lo).max(0.0));
-    let at = DVec3::from(at.to_array().map(f64::from));
+    let (at, width) = met.unwrap_or((DVec3::from(at.to_array().map(f64::from)), f64::from((hi - lo).max(0.0))));
     let normal = DVec3::from(normal.to_array().map(f64::from));
     // the other surface's slide across each car this step (world frame): their relative
     // velocity at the contact, the part along the push taken out
@@ -932,7 +976,7 @@ fn measure(physics: &PhysicsWorld, pair: &ContactPair, (n1, s1): (&Named, &Befor
 /// collider), from Rapier's impulses after it and the car before it. Only the manifolds that
 /// push the car across, not up (`CARRY_COS`), count. The world is immovable: the pair's
 /// inverse mass is the car's alone.
-fn measure_world(physics: &PhysicsWorld, pair: &ContactPair, (n, s): (&Named, &Before), first: bool) -> Option<PairStep> {
+fn measure_world(physics: &PhysicsWorld, pair: &ContactPair, (n, s): (&Named, &Before), first: bool, met: Option<(DVec3, f64)>) -> Option<PairStep> {
     let c1 = physics.colliders.get(pair.collider1)?;
     let (mut impulse, mut at, mut push) = (0.0_f32, Vector::ZERO, Vector::ZERO);
     let mut points: Vec<Vector> = Vec::new();
@@ -976,13 +1020,13 @@ fn measure_world(physics: &PhysicsWorld, pair: &ContactPair, (n, s): (&Named, &B
     let b = physics.bodies.get(n.body)?;
     let t = DVec3::from(b.translation().to_array().map(f64::from));
     let r = DQuat::from_array(b.rotation().to_array().map(f64::from)).inverse();
-    let at = DVec3::from(at.to_array().map(f64::from));
+    let (at, width) = met.unwrap_or((DVec3::from(at.to_array().map(f64::from)), f64::from((hi - lo).max(0.0))));
     let push = DVec3::from(push.to_array().map(f64::from));
     Some(PairStep {
         cars: [n.car, CarRef::world()],
         point: [model_point(r * (at - t), n.half_height), DVec3::ZERO],
         inward: [r * push, DVec3::ZERO],
-        width_m: f64::from((hi - lo).max(0.0)),
+        width_m: width,
         impulse_ns: p,
         closing_mps: u,
         energy_j: energy,

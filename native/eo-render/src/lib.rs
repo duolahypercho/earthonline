@@ -63,13 +63,18 @@ pub mod virtual_texture;
 pub mod city_bins; // (`--city-bins`)
 pub mod hex_skip; // (`--hex-weight-skip`)
 pub mod city_clusters; // (`--city-clusters`)
+pub mod one_joint; // (`--one-joint-pattern`)
 pub mod city_counts; // (`--city-counts`)
 pub mod light_by_cause; // (`--light-by-cause`)
 pub mod bounce_by_ray; // (`--bounce-by-ray`)
 pub mod one_light_cache; // (`--one-light-cache`)
+pub mod lamps_once; // (`--listed-lamps-once`)
 pub mod model_lods; // (`--model-lods`)
 pub mod glass_runs; // (`--glass-by-material`)
 pub mod seamless_detail; // (`--seamless-detail`) no light grid where the close-range grain repeats
+pub mod probe_handover; // (`--probe-handover`) no step between the scene probe and the sky at roughness 0.5
+pub mod own_detail; // (`--own-detail`) no made-up detail over a material's own normal map
+pub mod one_exposure_meter; // (`--one-exposure-meter`) no sky estimate under the camera's own meter
 pub mod trim_on_masonry; // (`--trim-on-masonry`) no stone trim on painted stucco
 pub mod indoor_finish; // (`--indoor-finish`) no weather or street dirt in a room
 pub mod frontage_walk_tone; // (`--frontage-walk-tone`) one concrete from the kerb to the house
@@ -130,6 +135,8 @@ mod metal_energy_tests;
 #[cfg(test)]
 mod wgsl_cpu; // a function of an assembled shader, run on the CPU
 #[cfg(test)]
+mod props_leaf_relief_tests;
+#[cfg(test)]
 mod car_material_tests; // (CM1) the cars' material harness: paint furnace, glints, lamp chromaticity
 pub mod car_records; // (CM2) the car shader's look constants from the car records (eo-agents data/car-finishes.json)
 pub mod materials_live; // material records edited while the game runs, on the agents' buffer
@@ -179,6 +186,7 @@ pub mod props; // props
 pub mod props_lib; // props
 pub mod props_lib2;
 pub mod props_leaf_vein; // (`--leaf-venation`, opt-in) the leaves' venation programs by their rows' leaf types
+pub mod props_leaf_glint;
 pub mod props_yards; // the rear-yard fence's model (`--yard-detail`)
 pub mod props_page_cull; // (`--posed-page-cull`) the sun pages' own prop lists
 pub mod shadow_local; // (`--local-shadow-updates`) a write drops only the sun pages it can change
@@ -218,6 +226,7 @@ pub mod furnished_rooms; // (`--furnished-rooms`) the lived-in rooms behind the 
 pub mod room_people; // (`--room-people`) the people in the rooms behind the windows
 pub mod window_identity; // (both) one window is one window at every distance
 pub mod one_camera; // (`--one-camera`, CA1) one metered camera with a plain response
+pub mod one_lawn; // (`--one-lawn`) the clump lawn and its ground as one canopy
 pub mod sensor_noise; // (`--sensor-noise`, CA1/CA2) the one camera's sensor noise in place of the display grain
 pub mod camera_colour; // (`--camera-colour`, CA1/CA7) the camera's colour rendering, fitted to the colour match
 pub mod camera_curve; // (`--camera-curve`, CA7) one display tone curve on the lightness, fitted to the colour match
@@ -1770,6 +1779,7 @@ impl Renderer {
         let limits = d.limits();
         let n = init.multiplier.max(1);
         let rt_features = look::shader_features();
+        furnished_rooms::load(ctx.device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC)); // before any shader asks
         let uv_pairs = gltf_maps.map_or(&[][..], |atlas| atlas.uv_pairs.as_slice());
         let (mut city_features, gltf_maps) = prepare_gltf_materials(ctx, init.materials, gltf_maps)?;
         // Prop and agent libraries have independent materials and shader features.
@@ -4313,16 +4323,13 @@ impl Renderer {
         b
     }
 
-    /// Writes the CC0 tables again while the game runs (the lab's A/B of a set), and tells the
-    /// bins which records carry a tag now. `false`: the tables are not attached.
+    /// Writes the CC0 tables again while the game runs (the lab's A/B of a set). `false`: the
+    /// tables are not attached.
     pub fn cc0_write_tables(&self, queue: &wgpu::Queue, mats: &[u8], layers: &[u8]) -> bool {
         let Some((mats_buf, layers_buf)) = self.cc0.table_buffers() else { return false };
         self.cc0.clear_height_max(queue); // (`--hex-weight-skip`) other scans now
         queue.write_buffer(mats_buf, 0, mats);
         queue.write_buffer(layers_buf, 0, layers);
-        if let Some(b) = &self.city_bins {
-            b.tags_written(queue, bytemuck::cast_slice(mats));
-        }
         true
     }
 
@@ -4334,9 +4341,6 @@ impl Renderer {
     /// every layer is written: the tables, the switch, and the arrays bound in group 0.
     pub fn cc0_finish(&self, queue: &wgpu::Queue, mats: &[[f32; 4]], layers: &[[f32; 4]]) {
         self.cc0.finish(queue, mats, layers);
-        if let Some(b) = &self.city_bins {
-            b.tags_written(queue, mats); // (`--city-bin-folds`)
-        }
         self.rebuild_draw_bgs(&self.look.device);
         self.bind_instance_cc0();
     }
@@ -5507,7 +5511,7 @@ impl Renderer {
                 && self.city_probe.is_none() && drs_active_size.is_none() && scaled_depth.is_none() && !self.debug_ids
                 && self.cluster_draw.as_ref().is_none_or(|c| c.in_arena() && c.material_layout().is_some())
                 && lab::toggle_u32("city_skip", 0) == 0 && lab::toggle_bool("city_bins", true)
-        }).and_then(|(b, bounds)| Some((b, bounds, b.begin(&self.queue, self.class_rt_pipelines.as_ref(), render_size, tube_lamps, &self.look.seal_boxes())?)));
+        }).and_then(|(b, bounds)| Some((b, bounds, b.begin(&self.queue, self.class_rt_pipelines.as_ref(), render_size, tube_lamps)?)));
         // (`--drop-replaced-light`) and then the composite says what it kept
         if let Some((_, c, _)) = &rt { c.set_kept(bins.as_ref().filter(|(_, _, f)| f.near).map(|_| render_size)); }
         // (`--city-clusters`) the kit's walls by cluster in the faces pass
@@ -6228,7 +6232,8 @@ impl Renderer {
             if let (Some(rc), Some((_, eye, _, _))) = (&self.radiance_cache, self.look.current_camera()) {
                 let frame_idx = self.rc_frame.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 // (`--one-light-cache` bit 16) nobody reads the probes or cards in this frame
-                let idle = one_light_cache::set_idle(!ug.below_street && water.is_some_and(|w| w.wants_probes(eye)));
+                let choice = one_light_cache::frame_choice(!ug.below_street && water.is_some_and(|w| w.wants_probes(eye)));
+                let idle = choice.idle;
                 if idle || lab::leaves_out(lab::part::SURFACE_CACHE) {
                     lighting::empty_span(enc, probe_ts, lighting::Q_LUMEN_CARDS, "Lumen surface cache (left out)");
                     lighting::empty_span(enc, probe_ts, lighting::Q_LUMEN_RADIOSITY, "Lumen radiosity (left out)");
@@ -6242,7 +6247,12 @@ impl Renderer {
                     rc.encode_observed_with_look(&self.queue, enc, eye, scene, &self.look, ug.below_street, frame_idx, probe_ts);
                 }
                 if let Some(w) = water {
-                    w.resolve_water_gi(enc, scene, rc, eye, frame_idx);
+                    // (`--one-light-cache`) probes that have not filled since a stop are not read
+                    if choice.water_reads {
+                        w.resolve_water_gi(enc, scene, rc, eye, frame_idx);
+                    } else {
+                        w.invalidate_water_gi();
+                    }
                 }
                 // (`--hero-bounce-light`) the near people are drawn after the composite
                 if let Some(h) = self.agents.get().and_then(|a| a.hero()) {

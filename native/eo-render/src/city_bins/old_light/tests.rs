@@ -11,6 +11,28 @@ fn drop_replaced_light_follows_the_last_switch() {
     assert!(!crate::facade::last_switch(&["--play".to_string()], on, off));
 }
 
+/// The toggle's 1 is the lists as before; 2 adds the special one, which keeps C.
+#[test]
+fn drop_replaced_light_takes_the_special_list_at_two_alone() {
+    assert_eq!([last_list(1), last_list(2)], [4, 5]);
+    assert_eq!((SPECIAL, OLD_LISTS, dropped(false)), (5, 6, traced_near::Dropped::Diffuse));
+    let kernels = kernel(true).expect("the sort's kernels");
+    assert!(kernels.contains("list > p.near_top.x ||") && kernels.contains("    near_top: vec4<u32>,\n};"));
+    assert_eq!(std::mem::size_of::<Near>(), 48, "eye, porch, the last near list");
+    let features = ShaderFeatures { station: true, house: true, ..play() };
+    for features in [play(), features, ShaderFeatures { park_aaa: true, ..features }] {
+        with_shader_features(features, || {
+            let list = crate::city_bins::traced_near::tests::list_source(look::CITY_SPECIAL, false);
+            let near = near_source(&list, false).expect("the special list has no line the near shader does not know");
+            let old = old_source(&list, false).expect("nor the old-light one");
+            assert!(near.contains("    indirect_d = vec3<f32>(0.0);\n    bounce = vec3<f32>(0.0);\n"));
+            assert!(!near.contains("    indirect_s = vec3<f32>(0.0);\n    var lit"), "C stays: a reflection ray reads it");
+            crate::cache_visibility_test::validate(&near);
+            crate::cache_visibility_test::validate(&old);
+        });
+    }
+}
+
 #[test]
 fn drop_replaced_light_off_leaves_every_text_as_it_was() {
     with_requested(false, || {
@@ -92,10 +114,10 @@ fn drop_replaced_light_follows_the_materials_own_shaders() {
     use crate::city_bins::signature::{self, Known};
     let materials = materials();
     with_shader_features(play(), || {
-        for (class, free, kind) in [(look::CITY_GENERAL, true, 5), (look::CITY_STREET, false, 6), (look::CITY_LANDMARK, false, 4)] {
+        for (class, free, kind) in [(look::CITY_GENERAL, true, 5), (look::CITY_STREET, false, 6), (look::CITY_LANDMARK, false, 4), (look::CITY_SPECIAL, false, 4)] {
             let list = crate::city_bins::traced_near::tests::list_source(class, free);
             for record in 0..materials.len() {
-                let src = signature::source(&list, Known { kind, record, folds: 0 }, &materials);
+                let src = signature::source(&list, Known { kind, record }, &materials);
                 assert!(near_source(&src, free).is_some(), "{class} {record}");
             }
         }
@@ -178,7 +200,7 @@ fn drop_replaced_light_adds_up_to_the_old_order() {
 type Picture = Vec<(Vec<u8>, usize)>;
 
 fn toggle(near: bool) {
-    let all = [("city_solid", 1), ("city_bins", 1), ("drop_replaced_light", u32::from(near))];
+    let all = [("city_solid", 1), ("city_bins", 1), ("drop_replaced_light", 2 * u32::from(near))];
     crate::lab::set_toggles(Some(all.map(|(k, v)| (k.to_string(), v.to_string())).into()));
 }
 

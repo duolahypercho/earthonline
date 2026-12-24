@@ -351,6 +351,18 @@ pub(crate) fn prop_draw_source() -> String {
     prop_draw_source_with(&pr_types_src())
 }
 
+/// The prop modules that carry the lit leaf, as play builds them with `--leaf-light`.
+#[cfg(test)]
+pub(crate) fn leaf_glint_modules() -> Vec<(&'static str, String)> {
+    let types = pr_types_src();
+    let module = |relief| {
+        let raw = crate::props_yards::draw_wgsl_lit(false, true, true, false, None, true, true, true, relief);
+        let draw = marker_select(&marker_select(&marker_select(&raw, "po", false), "pc", true), "sl", false);
+        prop_module(&types, &draw, false)
+    };
+    vec![("prop-cutout", module(false)), ("prop-cutout with --leaf-relief", module(true))]
+}
+
 #[cfg(test)]
 fn prop_draw_source_with(prop_types: &str) -> String {
     let draw = marker_select(&marker_select(&crate::props_yards::draw_wgsl(), "po", true), "pc", true);
@@ -361,6 +373,7 @@ fn prop_module(types: &str, draw: &str, signals: bool) -> String {
     let body = marker_select(draw, "fig", types.contains("const PR_FIG: bool = true;"));
     let (header, body) = crate::look::prop_draw_sources(&body);
     let body = if signals { signal_light_select(&body) } else { body };
+    let (header, body) = crate::props_leaf_glint::apply(header, body); // (`--leaf-glint`)
     format!("{header}\n{types}\n{body}")
 }
 
@@ -1092,14 +1105,17 @@ fn leaf_shapes_prop_pipelines_build_on_the_gpu() {
         ms_ggx: true,
         ..play
     };
-    for (label, features, on, aged) in [
-        ("leaf-on-aged-on", play_aged, true, true),
-        ("leaf-on", play, true, false),
-        ("leaf-off", play, false, false),
+    for (label, features, on, aged, relief) in [
+        ("leaf-on-aged-on", play_aged, true, true, false),
+        ("leaf-relief-aged-on", play_aged, true, true, true),
+        ("leaf-on", play, true, false, false),
+        ("leaf-off", play, false, false, false),
     ] {
         crate::look::set_shader_features(features);
         set_aged_signs(aged);
         eo_props::survey_models::leaf_shapes::set(on);
+        eo_props::survey_models::leaf_relief::set(relief);
+        assert_eq!(prop_draw_source().contains("fn pr_lr_surface("), relief);
         assert_eq!(eo_props::survey_models::leaf_shapes::enabled(), on);
         assert_eq!(prop_draw_source().contains("fn pr_lsh_draw("), on);
         let internal = ctx.device.push_error_scope(wgpu::ErrorFilter::Internal);
@@ -3828,6 +3844,12 @@ impl PropsGpu {
             if is_boat {
                 max_boat_reach_m = max_boat_reach_m.max(m.lod[3]);
                 max_boat_extent_m = max_boat_extent_m.max(extent);
+            } else if crate::props_lib2::grown_palm_at(id).is_some() {
+                // (`--grown-palms`) in tiles (street) and in the resident block (yards)
+                max_street_reach_m = max_street_reach_m.max(m.lod[3]);
+                max_street_extent_m = max_street_extent_m.max(extent);
+                max_yard_reach_m = max_yard_reach_m.max(m.lod[3]);
+                max_yard_extent_m = max_yard_extent_m.max(extent);
             } else if is_yard {
                 max_yard_reach_m = max_yard_reach_m.max(m.lod[3]);
                 max_yard_extent_m = max_yard_extent_m.max(extent);

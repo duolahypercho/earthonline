@@ -55,6 +55,7 @@ fn district(p: &Planned) -> String {
 
 #[test]
 fn off_draws_what_was_drawn_before() {
+    let _still = crate::settings_still();
     assert_eq!(clutter::level(), 0, "the game's level is off unless eo-app sets it");
     assert!(clutter::cache_tag().is_empty() && clutter::tag_for(0).is_empty(), "off: the kit tile cache key is today's");
     assert!(!clutter::tag_for(1).is_empty() && clutter::tag_for(1) != clutter::tag_for(2));
@@ -77,6 +78,7 @@ fn off_draws_what_was_drawn_before() {
 
 #[test]
 fn the_same_clutter_on_every_thread_and_in_any_order() {
+    let _still = crate::settings_still();
     let kc = city();
     let picks: Vec<usize> = (0..kc.records.len()).step_by(613).filter(|i| !kc.excluded.contains(i)).collect();
     let mesh = |i: usize, level: u8| -> Vec<u8> {
@@ -100,6 +102,7 @@ fn the_same_clutter_on_every_thread_and_in_any_order() {
 
 #[test]
 fn nothing_through_another_nor_past_the_sidewalk() {
+    let _still = crate::settings_still();
     let kc = city();
     let l = clutter::limits();
     assert!(l.read, "the street standards table is read");
@@ -155,6 +158,7 @@ fn nothing_through_another_nor_past_the_sidewalk() {
 
 #[test]
 fn only_sign_faces_glow() {
+    let _still = crate::settings_still();
     let kc = city();
     let mut lit = 0;
     for i in (0..kc.records.len()).step_by(97) {
@@ -179,6 +183,7 @@ fn only_sign_faces_glow() {
 
 #[test]
 fn fire_escapes_where_the_city_has_them() {
+    let _still = crate::settings_still();
     let kc = city();
     // (escapes, qualifying older multi-unit blocks of 4 to 9 storeys) by district.
     let mut by: BTreeMap<String, (usize, usize)> = BTreeMap::new();
@@ -206,6 +211,7 @@ fn fire_escapes_where_the_city_has_them() {
 
 #[test]
 fn the_box_test_is_strict() {
+    let _still = crate::settings_still();
     let a = Bx::new(0.0, 1.0, 0.0, 1.0, 0.0, 1.0);
     assert!(a.hits(&Bx::new(0.5, 1.5, 0.5, 1.5, 0.5, 1.5), 0.004));
     assert!(!a.hits(&Bx::new(1.0, 2.0, 0.0, 1.0, 0.0, 1.0), 0.004), "touching is not through");
@@ -213,6 +219,7 @@ fn the_box_test_is_strict() {
 
 #[test]
 fn meters_stay_off_sidewalks_and_at_most_one_per_building() {
+    let _still = crate::settings_still();
     let kc = city();
     let mut side_meters = 0usize;
     let mut back_meters = 0usize;

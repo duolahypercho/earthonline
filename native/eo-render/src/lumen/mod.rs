@@ -1,5 +1,6 @@
 //! Earth launch controls and GPU resources for the Lumen final gather pilot.
 pub(crate) mod adaptive;
+pub(crate) mod aim;
 pub(crate) mod fallback_list;
 pub(crate) mod history;
 pub(crate) mod hit_cache;
@@ -102,6 +103,8 @@ pub(super) struct Targets {
     pub full: (u32, u32),
     /// (`--ray-waves`) made on the first frame that traces in waves.
     pub waves: std::sync::OnceLock<Option<waves::ProbeTargets>>,
+    /// (`--probe-aim-rays`) made on the first frame that aims.
+    pub aim: std::sync::OnceLock<Option<aim::Targets>>,
 }
 
 // These boundaries live in Earth's production gather. Reuse the exact
@@ -309,6 +312,8 @@ pub(super) struct Pass {
     pub waves: Option<waves::ProbeWaves>,
     /// (`--probe-spatial-filter`) after the trace, before the gather.
     pub filter: Option<probe_filter::Filter>,
+    /// (`--probe-aim-rays`) the ray waves with each probe's rays aimed (aim.rs).
+    pub aim: Option<aim::Aim>,
     layout: wgpu::BindGroupLayout,
 }
 
@@ -326,6 +331,10 @@ impl Pass {
         let mut pass = Self::build(d, scene, frame, &[output], cache, cells, &source, &hit_cache::PROBES,
             |culled| culled);
         pass.filter = filter;
+        pass.aim = (aim::build() && pass.waves.is_some()).then(|| {
+            let shared = waves::Shared { scene, frame, cache, cells };
+            aim::Aim::new(d, &shared, output, &source)
+        });
         pass
     }
 
@@ -384,6 +393,7 @@ impl Pass {
             cull,
             waves,
             filter: None,
+            aim: None,
             layout,
         }
     }
@@ -436,6 +446,7 @@ impl Pass {
             trace: ordinary,
             full: size,
             waves: Default::default(),
+            aim: Default::default(),
         }
     }
 }

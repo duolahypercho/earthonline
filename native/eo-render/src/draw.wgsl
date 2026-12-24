@@ -5013,7 +5013,13 @@ fn shade(in: VOut) -> vec4<f32> {
         // (`--house-cycles-pbr`) Close-up world-space triplanar micro-detail normals & roughness
         // on 4K UV0-mapped interior furniture (smoothly faded out by 9 m so distant surfaces never
         // shimmer): boucle/linen weave, walnut/oak wood pores, and handmade glazed ceramic/zellige.
+// sf:UV0_MAPS&HOUSE_CYCLES_PBR&!OWN_DETAIL+
         if (hc_uv4k && (m.flags & F_GLASS) == 0u) {
+// sf:UV0_MAPS&HOUSE_CYCLES_PBR&OWN_DETAIL+
+        // (`--own-detail`) not where the material brings its own normal map (params.z): these lie
+        // along the world's axes, across the grain of a scanned door that stands upright.
+        if (hc_uv4k && (m.flags & F_GLASS) == 0u && m.params.z <= 0.0) {
+// sf:UV0_MAPS&HOUSE_CYCLES_PBR+
             let hc_dist = length(in.world - look.cam_pos.xyz);
             if (hc_dist < 9.0) {
                 let hc_fade = 1.0 - smoothstep(3.5, 9.0, hc_dist);
@@ -5134,14 +5140,22 @@ fn shade(in: VOut) -> vec4<f32> {
         let pbr_h = st_noise(vec2<f32>(dot(in.world, pbr_fr.t) * 6.5, in.world.y * 6.5));
         age_apply(&s, in.world, n, dpx, dpy, pbr_h, 0.5, levels, pbr_seed, true);
 // sf:end
+// sf:TRIM_SHEETS+
+        var pbr_trim = s.metal < 0.35;
+// sf:TRIM_SHEETS&TRIM_ON_MASONRY+
+        // (trim_on_masonry.rs) as cc0_surface's walls. A table not resident names no finish.
+        let tom_known = cc0_on(CC0_RUN_WALLS);
+        let tom_code = select(0u, u32(cc0_mats[in.material * 4u + 1u].w), tom_known);
+        let tom_layer = select(-1, i32(cc0_mats[in.material * 4u].x), tom_known);
+        pbr_trim = pbr_trim && trim_wears(pbr_kind, tom_code, (tom_code & 15u) == CC0_MODE_PAINTED, tom_layer, pbr_ob.max.y - levels.x);
 // sf:PCG_OPENING_TRIM+
-        if (s.metal < 0.35) {
+        if (pbr_trim) {
             let trim_age = trim_kit_age(pbr_kind, pbr_ob.lod_role, pbr_ob.lod_group, m.flags, pbr_dist);
             trim_sheet_apply_wall(&s, in.world, n, pbr_fr, dpx, dpy, levels.x, pbr_ob.max.y, pbr_dist, trim_age, levels.y);
         }
 // sf:end
 // sf:TRIM_SHEETS&!PCG_OPENING_TRIM+
-        if (s.metal < 0.35) {
+        if (pbr_trim) {
             trim_sheet_apply_wall(&s, in.world, n, pbr_fr, dpx, dpy, levels.x, pbr_ob.max.y, pbr_dist);
         }
 // sf:end

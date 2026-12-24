@@ -150,6 +150,22 @@ fn one_light_cache_miss_kernels_validate_and_fit_the_stage() {
     each(|kernel, _, text, _| assert!(!text.contains("ol_asks"), "{kernel}"));
 }
 
+/// With `--bounce-by-ray` alone the lookup counts and tries nothing of `--one-light-cache`.
+#[test]
+fn one_light_cache_off_leaves_the_bounce_lookup_without_its_tally() {
+    for (one_light, want) in [(false, "const BR_ONE_LIGHT: bool = false;"), (true, "const BR_ONE_LIGHT: bool = true;")] {
+        let seen = std::cell::Cell::new(0);
+        let run = || each(|_, _, text, _| {
+            if text.contains("fn br_cell(") {
+                assert!(text.contains(want) && text.contains("if (BR_ONE_LIGHT) { br_tally(10u + k); }"));
+                seen.set(seen.get() + 1);
+            }
+        });
+        if one_light { crate::one_light_cache::with_launched(run) } else { crate::bounce_by_ray::with_launched(run) }
+        assert!(seen.get() > 0, "{one_light}");
+    }
+}
+
 #[test]
 fn lumen_hit_regions_are_off_until_named() {
     assert!(!Experiment::hit_regions().build() || lab::enabled());

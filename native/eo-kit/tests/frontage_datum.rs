@@ -30,6 +30,7 @@ fn roof(p: &Planned) -> f64 {
 
 #[test]
 fn frontage_fit_moves_the_roof_only_by_the_datum() {
+    let _still = crate::settings_still();
     let tol = t_lvl();
     let root = eo_kit::repo_root().expect("repo root");
     let (_city, kc) = KitCity::load(&root).expect("city");
@@ -74,6 +75,7 @@ fn frontage_fit_moves_the_roof_only_by_the_datum() {
 
 #[test]
 fn frontage_fit_suppresses_the_kit_stoops_it_draws() {
+    let _still = crate::settings_still();
     let root = eo_kit::repo_root().expect("repo root");
     let (_city, kc) = KitCity::load(&root).expect("city");
     let stoop_kinds = ["stoop", "stoop-step", "stoop-cheek", "stoop-tread", "stoop-rail"];

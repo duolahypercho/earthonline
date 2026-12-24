@@ -10,7 +10,7 @@
 //! `rendering.one_light_cache` (rays of the listed misses, how many the probes would answer,
 //! and the light with and without their answer, while bit 2 is off).
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 pub const SWITCHES: [&str; 2] = ["--one-light-cache", "--no-one-light-cache"];
 pub(crate) const COMPOSITE: u32 = 1;
@@ -20,7 +20,7 @@ pub(crate) const HERO: u32 = 8;
 pub(crate) const STOP: u32 = 16;
 pub(crate) const FEED: u32 = 64;
 /// What has to be moved off the probes and cards before they may stop.
-const STOP_NEEDS: u32 = STOP | MISS | REFLECTION | HERO | FEED;
+const STOP_NEEDS: u32 = STOP | COMPOSITE | MISS | REFLECTION | HERO | FEED;
 /// cell_lookup.wgsl `BR_SIZES`.
 pub(crate) const SIZES: u32 = 32;
 const ALL: u32 = COMPOSITE | MISS | REFLECTION | HERO | STOP | SIZES | FEED;
@@ -63,40 +63,103 @@ pub(crate) fn bits() -> u32 {
     crate::lab::toggle_u32("one_light_cache", ALL) & ALL
 }
 
-/// Whether this frame's probes, cards and radiosity are stopped (`set_idle`).
+/// Frames the probes need to fill again after a stop: 16128 of them, 1024 a frame.
+pub(crate) const WARM_FRAMES: u32 = 16;
+
+/// Whether every reader that can be moved off the probes and cards is: the bits, and the
+/// bounce by one ray itself (`bounce_by_ray` 1; its other values ask the probes).
+fn moved(bits: u32, bounce_mode: u32) -> bool {
+    bits & STOP_NEEDS == STOP_NEEDS && bounce_mode == 1
+}
+
+/// The bits the kernels read. `STOP` keeps the gather off the cards and the probes wherever
+/// its readers are moved, near the sea as inland, so the land's light does not depend on
+/// whether the probes run.
+fn card_bits_of(bits: u32, bounce_mode: u32) -> u32 {
+    if moved(bits, bounce_mode) { bits } else { bits & !STOP }
+}
+
+/// What a frame does with the probes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Choice {
+    /// The probes, cards and radiosity are not updated.
+    pub idle: bool,
+    /// The water may read the probes: not while they are stopped, nor before they have
+    /// filled again.
+    pub water_reads: bool,
+}
+
+/// `sea`: the water's irradiance may be needed soon (water/irradiance.rs `wants_probes`),
+/// the one reader left. `awake`: frames the probes have run since they last stopped, and
+/// what it is after this frame.
+fn choose(moved: bool, sea: bool, awake: u32) -> (Choice, u32) {
+    let idle = moved && !sea;
+    let choice = Choice { idle, water_reads: !idle && awake >= WARM_FRAMES };
+    (choice, if idle { 0 } else { awake.saturating_add(1) })
+}
+
+static AWAKE: AtomicU32 = AtomicU32::new(u32::MAX);
 static IDLE: AtomicBool = AtomicBool::new(false);
 static IDLE_FRAMES: AtomicU64 = AtomicU64::new(0);
 
-/// Once a frame, before the probes' update: whether nobody reads them or the cards in it.
-/// `sea` is true where the water's irradiance may be needed soon (water/irradiance.rs
-/// `wants_probes`), its one reader left.
-pub(crate) fn set_idle(sea: bool) -> bool {
-    let idle = bits() & STOP_NEEDS == STOP_NEEDS && !sea;
-    IDLE.store(idle, Ordering::Relaxed);
-    if idle {
+/// Once a frame, before the probes' update.
+pub(crate) fn frame_choice(sea: bool) -> Choice {
+    let (choice, awake) = choose(moved(bits(), crate::bounce_by_ray::mode()), sea, AWAKE.load(Ordering::Relaxed));
+    AWAKE.store(awake, Ordering::Relaxed);
+    IDLE.store(choice.idle, Ordering::Relaxed);
+    if choice.idle {
         IDLE_FRAMES.fetch_add(1, Ordering::Relaxed);
     }
-    idle
+    choice
 }
 
-/// The bits the kernels read: `STOP` only in a frame in which the probes and cards do stop,
-/// so a kernel reads them whenever they run.
 pub(crate) fn card_bits() -> u32 {
-    let bits = bits();
-    if IDLE.load(Ordering::Relaxed) { bits } else { bits & !STOP }
+    card_bits_of(bits(), crate::bounce_by_ray::mode())
 }
 
-/// Frames the probes and cards were stopped since the game started; `null` without the switch.
+/// Whether the probes are stopped now and for how many frames they were; `null` without the
+/// switch.
 pub fn status() -> serde_json::Value {
     if !launched() {
         return serde_json::Value::Null;
     }
-    serde_json::json!({ "bits": bits(), "idle": IDLE.load(Ordering::Relaxed), "idle_frames": IDLE_FRAMES.load(Ordering::Relaxed) })
+    serde_json::json!({ "bits": bits(), "readers_moved": moved(bits(), crate::bounce_by_ray::mode()), "idle": IDLE.load(Ordering::Relaxed), "idle_frames": IDLE_FRAMES.load(Ordering::Relaxed) })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_light_cache_stops_only_with_every_reader_moved() {
+        assert!(moved(ALL, 1));
+        // the composite, the misses, the reflections, the floor, the feed: each one left holds them
+        for bit in [STOP, COMPOSITE, MISS, REFLECTION, HERO, FEED] {
+            assert!(!moved(ALL & !bit, 1), "bit {bit}");
+            assert_eq!(card_bits_of(ALL & !bit, 1) & STOP, 0, "bit {bit}");
+        }
+        assert!(moved(ALL & !SIZES, 1));
+        // the bounce asking the probes holds them too
+        assert!(!moved(ALL, 0) && !moved(ALL, 2));
+    }
+
+    /// Inland: stopped. The sea near: running, the gather still off the cards and probes, the
+    /// water without them until they have filled.
+    #[test]
+    fn one_light_cache_a_cut_to_the_shore_waits_for_the_probes() {
+        let (inland, mut awake) = choose(true, false, u32::MAX);
+        assert_eq!(inland, Choice { idle: true, water_reads: false });
+        for frame in 0..WARM_FRAMES + 2 {
+            let (now, next) = choose(true, true, awake);
+            assert!(!now.idle, "frame {frame}");
+            assert_eq!(now.water_reads, frame >= WARM_FRAMES, "frame {frame}");
+            awake = next;
+        }
+        // the land's source is the same inland and at the shore
+        assert_ne!(card_bits_of(ALL, 1) & STOP, 0);
+        // nothing moved: as before from the first frame
+        assert_eq!(choose(false, false, u32::MAX).0, Choice { idle: false, water_reads: true });
+    }
 
     #[test]
     fn one_light_cache_is_off_until_named() {
