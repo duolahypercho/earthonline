@@ -161,7 +161,7 @@ class World:
     def furnish(self, team):
         for p in self.plan['placements']:
             asset = p['asset'].removeprefix('items/')
-            found = [f for part in ('items', 'hard', 'soft', 'front') if (f := team / part / 'out' / asset / 'collision.json').exists()]
+            found = [f for part in ('items', 'hard', 'soft', 'front', 'things/living', 'things/kitchen', 'things/soft') if (f := team / part / 'out' / asset / 'collision.json').exists()]
             if not found or p.get('state') == 'waiting':
                 self.missing.append(p['id'])
                 continue
