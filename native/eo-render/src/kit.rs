@@ -2610,6 +2610,14 @@ enum Slot {
     Rejected,
 }
 
+/// What `KitRuntime::trade` did for a waiting pack.
+enum Trade {
+    Room(Alloc),
+    /// Mid packs were put out and more have to be, next frame.
+    Gathering,
+    No,
+}
+
 /// the near packs' part of the kit arena (`split_near`): ranges
 /// relative to `base` (vertices, indices, objects from the arena's start).
 struct NearPool {
@@ -2620,6 +2628,20 @@ struct NearPool {
 }
 
 pub const TAG_KIT: u64 = 1 << 62;
+
+/// `--shared-kit-room` (off by default; read at start): near and mid kit packs
+/// in one room (`KitRuntime::share_room`) instead of a part each. No more
+/// memory than the two parts together.
+pub const SHARED_ROOM_SWITCHES: [&str; 2] = ["--shared-kit-room", "--no-shared-kit-room"];
+
+pub fn accepts_shared_room(arg: &str) -> bool {
+    SHARED_ROOM_SWITCHES.contains(&arg)
+}
+
+pub fn shared_room_asked() -> bool {
+    let args: Vec<String> = std::env::args().collect();
+    crate::facade::last_switch(&args, "--shared-kit-room", "--no-shared-kit-room")
+}
 
 fn tag_of(tile: u32, rung: u8) -> u64 {
     TAG_KIT | ((tile as u64) << 8) | rung as u64
@@ -2736,6 +2758,9 @@ pub struct KitRuntime {
     /// both rungs, as before). Reconsider blocked packs after a release or
     /// a new deferral in that part (near, mid).
     near_pool: Option<NearPool>,
+    /// (`--shared-kit-room`) near and mid in one list: a waiting pack may put
+    /// out mid packs farther than it and ranked below it (`trade`).
+    shared: bool,
     refill: [bool; 2],
     retry_scratch: RetryScratch,
     /// (`--rt-gi`) each uploading pack's buildings as acceleration-structure
@@ -3292,6 +3317,53 @@ mod pressure_tests {
     }
 
     #[test]
+    fn one_room_lets_a_near_pack_in_over_farther_mids_and_never_over_a_nearer_one() {
+        // tiles ahead, at growing distance
+        let (mut rt, cone) = fixture(&[-20., -100., -200., -300., -400.]);
+        rt.share_room();
+        for t in [1, 2, 3, 4] {
+            let a = rt.alloc_ranges(false, [3; 3]).unwrap();
+            rt.slots.insert((t, RUNG_MID), Slot::Resident(a));
+        }
+        // the room is full; the nearest tile's near pack needs two of the four
+        rt.slots.insert((0, RUNG_NEAR), Slot::Deferred([6; 3]));
+        let mut put_out = vec![];
+        rt.retry_deferred(Vec3::ZERO, Some(&cone), [false, true], true, |kit, key, a| {
+            put_out.push(key);
+            kit.free(a);
+        });
+        assert_eq!(put_out, [(4, RUNG_MID), (3, RUNG_MID)], "the lowest ranked first, only as many as needed");
+        assert!(matches!(rt.slots[&(0, RUNG_NEAR)], Slot::Reserved(_)));
+        assert_eq!(rt.stats.packs_evicted, 2);
+        // the put out ones wait, and can put out nobody nearer than themselves
+        rt.retry_deferred(Vec3::ZERO, Some(&cone), [false, true], true, |_, _, _| unreachable!());
+        assert!(matches!(rt.slots[&(3, RUNG_MID)], Slot::Deferred(_)));
+        // nothing is put out when the farther mids together could not hold the pack
+        rt.slots.insert((4, RUNG_NEAR), Slot::Deferred([12; 3]));
+        rt.retry_deferred(Vec3::ZERO, Some(&cone), [false, true], true, |_, _, _| unreachable!());
+    }
+
+    #[test]
+    fn one_room_gathers_over_frames_for_a_pack_that_needs_more_than_a_frames_evictions() {
+        let (mut rt, cone) = fixture(&[-20., -100., -150., -200., -250., -300., -400.]);
+        rt.share_room();
+        for t in 1..7 {
+            let a = rt.alloc_ranges(false, [2; 3]).unwrap();
+            rt.slots.insert((t, RUNG_MID), Slot::Resident(a));
+        }
+        rt.slots.insert((0, RUNG_NEAR), Slot::Deferred([10; 3]));
+        rt.retry_deferred(Vec3::ZERO, Some(&cone), [false, true], true, |kit, _, a| kit.free(a));
+        assert_eq!(rt.stats.packs_evicted, EVICTIONS_PER_FRAME);
+        assert!(matches!(rt.slots[&(0, RUNG_NEAR)], Slot::Deferred(_)));
+        // the farthest of the put out did not take the room back
+        assert!((3..7).all(|t| matches!(rt.slots[&(t, RUNG_MID)], Slot::Deferred(_))));
+        rt.retry_deferred(Vec3::ZERO, Some(&cone), [false, true], true, |kit, _, a| kit.free(a));
+        assert!(matches!(rt.slots[&(0, RUNG_NEAR)], Slot::Reserved(_)));
+        assert_eq!(rt.stats.packs_evicted, 5);
+        assert!(matches!(rt.slots[&(1, RUNG_MID)], Slot::Resident(_)), "the nearest mid stays");
+    }
+
+    #[test]
     fn reclaim_respects_the_eviction_limit_near_fallback_and_view() {
         let (mut rt, cone) = fixture(&[80., -450., 400., -100., -120.]);
         rt.split_near(6, 6, 6);
@@ -3325,6 +3397,61 @@ impl KitRuntime {
     /// Hysteresis timestamps belong to the camera clock that observed them.
     pub fn exchange_view_hold(&mut self, other: &mut crate::view_detail::ViewHold<u32>) {
         std::mem::swap(&mut self.hold, other);
+    }
+
+    /// (`--shared-kit-room`) instead of `split_near`: one list for both rungs.
+    pub fn share_room(&mut self) {
+        assert!(self.near_pool.is_none(), "one list or two, not both");
+        self.shared = true;
+    }
+
+    /// (`--shared-kit-room`) Room for a waiting pack of `size` by putting out
+    /// resident mid packs that are farther from the eye than it and ranked
+    /// below it, the lowest ranked first. Near packs are never put out, and
+    /// nothing is unless the free space and all such mids together can hold it.
+    /// `victims`: (rank, distance, tile, ranges), lowest ranked first; a taken
+    /// one leaves the list. At most `left` are taken a frame: a pack that needs
+    /// more waits for the next, and `Trade::Gathering` keeps the freed room for it.
+    fn trade(
+        &mut self,
+        rank: f32,
+        distance: f32,
+        size: [u32; 3],
+        victims: &mut Vec<(f32, f32, u32, Alloc)>,
+        left: &mut usize,
+        evict: &mut impl FnMut(&mut Self, (u32, u8), Alloc),
+    ) -> Trade {
+        let may = |v: &(f32, f32, u32, Alloc)| v.0 > rank && v.1 > distance;
+        let free = [self.vtx.capacity - self.vtx.used, self.idx.capacity - self.idx.used, self.obj.capacity - self.obj.used];
+        let mut could = free.map(u64::from);
+        for v in victims.iter().filter(|v| may(v)) {
+            for (sum, have) in could.iter_mut().zip(v.3.size()) {
+                *sum += u64::from(have);
+            }
+        }
+        if could.iter().zip(size).any(|(&have, need)| have < u64::from(need)) {
+            return Trade::No;
+        }
+        let mut at = 0;
+        while at < victims.len() {
+            if !may(&victims[at]) {
+                at += 1;
+                continue;
+            }
+            if *left == 0 {
+                return Trade::Gathering;
+            }
+            let (_, _, tile, a) = victims.remove(at);
+            self.slots.insert((tile, RUNG_MID), Slot::Deferred(a.size()));
+            evict(self, (tile, RUNG_MID), a);
+            self.stats.packs_evicted += 1;
+            *left -= 1;
+            // (free ranges have to lie together)
+            if let Some(ranges) = self.alloc_ranges(false, size) {
+                return Trade::Room(ranges);
+            }
+        }
+        Trade::No
     }
 
     /// give the near packs (rung 0) their own part of the arena,
@@ -3510,6 +3637,7 @@ impl KitRuntime {
             near_out_of_view: 0,
             stale_resident: 0,
             near_pool: None,
+            shared: false,
             refill: [false; 2],
             retry_scratch: RetryScratch::default(),
             rt_pending: HashMap::new(),
@@ -3749,7 +3877,7 @@ impl KitRuntime {
         // the load radius. Revisit those cases every eight frames.
         if !locked || !self.capture_wave(cam, cone.as_ref(), self.threads.len()) {
             let mut refill = std::mem::take(&mut self.refill);
-            if split && cone.is_some() && self.updates.is_multiple_of(8) {
+            if (split || self.shared) && cone.is_some() && self.updates.is_multiple_of(8) {
                 refill[1] = true;
             }
             if (pressure[0] && refill[0]) || (pressure[1] && refill[1]) {
@@ -3850,6 +3978,9 @@ impl KitRuntime {
         let split = self.near_pool.is_some();
         let mut scratch = std::mem::take(&mut self.retry_scratch);
         let view = cone.filter(|_| split && refill[1] && can_evict);
+        let shared = self.shared;
+        let mut victims: Vec<(f32, f32, u32, Alloc)> = Vec::new();
+        let mut trades = if shared && can_evict { EVICTIONS_PER_FRAME } else { 0 };
         // Test each resident against the widened view once per refill, never
         // once per waiting tile. Keep the near zone's fallback in every direction.
         for (&key, slot) in &self.slots {
@@ -3864,12 +3995,15 @@ impl KitRuntime {
                 if d > self.radii.near_drop && !c.sees_box(mn, mx) {
                     scratch.offscreen.push((d, tile, *a));
                 }
+            } else if let (true, RUNG_MID, Slot::Resident(a)) = (trades > 0, rung, slot) {
+                victims.push((self.set.pack_rank(key, cam, cone, &self.tile_y), self.set.tile_distance(tile as usize, cam), tile, *a));
             }
         }
         scratch.waiting.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         scratch.offscreen.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        victims.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.2.cmp(&b.2)));
         let mut permits = if self.capture_order.load(Ordering::Acquire) == LOCK_ADMISSION { self.threads.len() } else { usize::MAX };
-        for (_, key, size) in scratch.waiting.drain(..) {
+        for (rank, key, size) in scratch.waiting.drain(..) {
             if permits == 0 {
                 self.refill = [true; 2];
                 break;
@@ -3891,6 +4025,18 @@ impl KitRuntime {
                     self.stats.packs_evicted += 1;
                     scratch.offscreen.clear();
                     alloc = self.alloc_ranges(false, size);
+                }
+            }
+            if alloc.is_none() && trades > 0 {
+                let distance = self.set.tile_distance(key.0 as usize, cam);
+                match self.trade(rank, distance, size, &mut victims, &mut trades, &mut evict) {
+                    Trade::Room(ranges) => alloc = Some(ranges),
+                    // no pack ranked below it may take what it is gathering
+                    Trade::Gathering => {
+                        self.refill = [true; 2];
+                        break;
+                    }
+                    Trade::No => {}
                 }
             }
             if let Some(ranges) = alloc {
