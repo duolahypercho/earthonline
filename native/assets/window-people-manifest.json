@@ -1,0 +1,26 @@
+{
+ "schema": "earthonline-window-people-v1",
+ "what": "Figures seen in the rooms behind windows, for native/eo-render/src/room_people.rs",
+ "generator": "scripts/assets/window-people/render.py",
+ "blender": "4.5.3 LTS",
+ "made": "2026-12-24",
+ "licence": "MIT (the people and their clips); CC BY 4.0 (the walk)",
+ "credit": [
+  "Microsoft Rocketbox Avatar Library (https://github.com/microsoft/Microsoft-Rocketbox), Copyright (c) 2020 Microsoft, MIT License.",
+  "The 100STYLE Dataset - Ian Mason (https://www.ianxmason.com/100style/), CC BY 4.0."
+ ],
+ "sources": [
+  "external/people (native/assets/people-manifest.json)",
+  "external/people-motions (native/assets/rocketbox-motions-manifest.json)",
+  "external/people-styles (native/assets/100style-manifest.json)"
+ ],
+ "cell": [
+  256,
+  512
+ ],
+ "layer": 1024,
+ "layers": 0,
+ "depth_span": 1.2,
+ "figures": [],
+ "files": []
+}

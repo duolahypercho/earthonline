@@ -343,7 +343,7 @@ fn read_verified_file(repo_root: &Path, rel: &str, expected_bytes: u64, expected
 // Image decoding (PNG RGBA8 + baseline JPEG)
 // ---------------------------------------------------------------------------
 
-fn decode_png_rgba(bytes: &[u8]) -> Result<(usize, usize, Vec<u8>)> {
+pub(crate) fn decode_png_rgba(bytes: &[u8]) -> Result<(usize, usize, Vec<u8>)> {
     let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
     dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = dec.read_info().context("png: header decode")?;
@@ -447,7 +447,7 @@ fn blit_quadrant(dst: &mut [u8], dst_res: usize, qx: usize, qy: usize, quad: &[u
 /// child alpha (`sum(rgb_lin * a) / sum(a)` when `sum(a) > 1e-4`, falling back to unweighted dilated
 /// RGB when all 4 children are transparent). This eliminates dark fringe halos around thin furniture
 /// and curtain silhouettes while keeping straight (unpremultiplied) RGB for GPU bilinear filtering.
-fn build_color_quad_mips(quad_rgba: &[u8], q: usize, mips: usize, alpha_weighted: bool) -> (Vec<Vec<u8>>, Vec<Vec<f32>>) {
+pub(crate) fn build_color_quad_mips(quad_rgba: &[u8], q: usize, mips: usize, alpha_weighted: bool) -> (Vec<Vec<u8>>, Vec<Vec<f32>>) {
     let lut = srgb_to_linear_lut();
     let mut rgba_chain = Vec::with_capacity(mips);
     let mut alpha_chain = Vec::with_capacity(mips);
@@ -526,7 +526,7 @@ fn normalize_tangent_normal(nx: f32, ny: f32, nz: f32) -> [f32; 3] {
 /// Reconstructs 3D unit normals `(nx, ny, nz)` before averaging and renormalizing at each mip.
 /// For card quadrants (`card_alpha_chain = Some(...)`), weights normal, roughness, and card emission
 /// by the corresponding `c1` card alpha so transparent border pixels never corrupt silhouette shading.
-fn build_nrd_quad_mips(quad_rgba: &[u8], q: usize, mips: usize, card_alpha_chain: Option<&[Vec<f32>]>) -> Vec<Vec<u8>> {
+pub(crate) fn build_nrd_quad_mips(quad_rgba: &[u8], q: usize, mips: usize, card_alpha_chain: Option<&[Vec<f32>]>) -> Vec<Vec<u8>> {
     let mut rgba_chain = Vec::with_capacity(mips);
     rgba_chain.push(quad_rgba.to_vec());
 
@@ -683,7 +683,7 @@ pub fn cook_room_layers(
 // Binary atlas cache (`native/cache/rooms/hybrid-atlas-v1.bin`)
 // ---------------------------------------------------------------------------
 
-fn expected_mip_bytes(res: u32, mip: u32, bc7: bool) -> usize {
+pub(crate) fn expected_mip_bytes(res: u32, mip: u32, bc7: bool) -> usize {
     let r = res >> mip;
     if bc7 {
         crate::bc::bc7_bytes(r, r)
@@ -884,7 +884,7 @@ fn cache_file_path(cache_dir: &Path, bc7: bool) -> PathBuf {
     cache_dir.join("rooms").join(name)
 }
 
-fn write_cache_atomic(path: &Path, bytes: &[u8]) {
+pub(crate) fn write_cache_atomic(path: &Path, bytes: &[u8]) {
     let Some(parent) = path.parent() else { return };
     if std::fs::create_dir_all(parent).is_err() {
         return;
