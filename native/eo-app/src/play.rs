@@ -9140,6 +9140,16 @@ mod play_defaults_tests {
         }
     }
 
+    /// The switches a launch script will pass, in `EO_LAUNCH_LINE`: an unknown one ends the game after its whole build.
+    #[test]
+    #[ignore = "needs EO_LAUNCH_LINE"]
+    fn the_launch_line_is_read_to_its_end() {
+        let line = std::env::var("EO_LAUNCH_LINE").expect("EO_LAUNCH_LINE");
+        let words: Vec<String> = line.split_whitespace().filter(|w| !w.starts_with("EO_")).map(String::from).collect();
+        parse_full(&words).unwrap_or_else(|e| panic!("{} words: {e:#}", words.len()));
+        println!("{} words read", words.len());
+    }
+
     #[test]
     fn ride_bicycle_is_opt_in_and_uses_the_selected_frame_paint() {
         let (args, _) = parse(&raw(&["--play"])).unwrap();
