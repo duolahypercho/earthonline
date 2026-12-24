@@ -1698,7 +1698,7 @@ pub fn city_blend_trace_wgsl(group: u32) -> String {
 fn blend_trace_wgsl_ex(group: u32, share_city_materials: bool) -> String {
     let selected = selected_scene();
     let mut out = String::with_capacity(selected.len());
-    out.push_str("const RT_LAMP_FACES: bool = true;\n"); // panes and paint mirror a lamp's face
+    out.push_str(&crate::lamp_glow::mirrors_wgsl()); // panes and paint mirror a lamp's face
     for line in selected.split_inclusive('\n') {
         let trimmed = line.trim_start();
         if trimmed.starts_with("@group(0) @binding(0) var<uniform> look:")
