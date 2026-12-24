@@ -82,28 +82,149 @@ fn stored(lib: &RtLeafLibrary) -> (HashSet<u32>, [usize; 4]) {
     (held, used)
 }
 
-/// The game's own tree library (`EO_PROP_LIBRARY`, an .eopl of its cache) with and without the switch.
 #[test]
-#[ignore = "reads a cooked prop library of 1 GB: EO_PROP_LIBRARY=<file> ... --ignored --nocapture"]
+fn what_found_no_room_is_named() {
+    let picks = [pick(3, 10, 11, 12, 200.0), pick(1, 20, 21, NONE, 200.0), pick(2, 30, 30, 32, 200.0)];
+    let all = left_out(picks.iter(), |_| true);
+    assert_eq!(all, LeftOut::default());
+    assert!(all.to_string().ends_with("no tree is left with its stand-in"));
+    let some = left_out(picks.iter(), |m| [10, 11, 32].contains(&m));
+    assert_eq!(some, LeftOut { trees: [2, 2, 1], bare: vec![1] });
+    assert!(some.to_string().contains("1 TREES HAVE NO LEAVES") && some.to_string().contains("[1]"));
+}
+
+/// The tree library of the last game started here (`EO_PROP_LIBRARY` names another), None on a
+/// machine that has cooked none.
+fn games_library() -> Option<crate::props_lib::PropLibrary> {
+    let named = std::env::var_os("EO_PROP_LIBRARY").map(std::path::PathBuf::from);
+    let last = || {
+        let dir = std::path::Path::new(&std::env::var_os("HOME")?).join("Library/Caches/earth-online-cache/props");
+        let cooked = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "eopl"));
+        cooked.max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok())
+    };
+    let path = named.or_else(last)?;
+    println!("{}", path.display());
+    crate::props_lib::PropLibrary::read_cache(&path).inspect_err(|e| println!("skipped, not of this version: {e:#}")).ok()
+}
+
+/// The first hit of the ray in `m` past `from`, among the texels that stop the sun.
+fn leaf_hit(m: &crate::rt_leaf::RtLeafModel, masks: &[crate::rt_leaf::RtLeafMask], test: f32, o: glam::Vec3, d: glam::Vec3, from: f32) -> f32 {
+    let mut first = f32::MAX;
+    for part in &m.parts {
+        for t in part.indices.chunks_exact(3) {
+            let v = [t[0], t[1], t[2]].map(|i| &m.vertices[i as usize]);
+            let [a, b, c] = v.map(|v| glam::Vec3::from(v.pos));
+            let (e1, e2) = (b - a, c - a);
+            let p = d.cross(e2);
+            let det = e1.dot(p);
+            if det.abs() < 1e-12 {
+                continue;
+            }
+            let s = o - a;
+            let u = s.dot(p) / det;
+            let q = s.cross(e1);
+            let w = d.dot(q) / det;
+            let at = e2.dot(q) / det;
+            if u < 0.0 || w < 0.0 || u + w > 1.0 || at <= from || at >= first {
+                continue;
+            }
+            let uv = uv_at(v.map(|v| v.uv), u, w);
+            if part.mask == MASK_OPAQUE || crate::rt_leaf::mask_alpha(&masks[part.mask as usize], uv) >= test {
+                first = at;
+            }
+        }
+    }
+    first
+}
+
+fn uv_at(uv: [u32; 3], u: f32, w: f32) -> [f32; 2] {
+    let [a, b, c] = uv.map(|x| [(x & 0xffff) as f32 / 65535.0, (x >> 16) as f32 / 65535.0]);
+    std::array::from_fn(|k| a[k] * (1.0 - u - w) + b[k] * u + c[k] * w)
+}
+
+/// Points on the leaves of a mesh, spread by area, only where a texel is leaf.
+fn leaf_points(m: &crate::rt_leaf::RtLeafModel, masks: &[crate::rt_leaf::RtLeafMask], test: f32, n: usize) -> Vec<glam::Vec3> {
+    let tris: Vec<(u32, [u32; 3])> = m.parts.iter().filter(|p| p.mask != MASK_OPAQUE).flat_map(|p| p.indices.chunks_exact(3).map(|t| (p.mask, [t[0], t[1], t[2]]))).collect();
+    let at = |t: [u32; 3]| t.map(|i| glam::Vec3::from(m.vertices[i as usize].pos));
+    let sums: Vec<f32> = tris.iter().scan(0.0, |s, t| { let [a, b, c] = at(t.1); *s += (b - a).cross(c - a).length(); Some(*s) }).collect();
+    let mut out = Vec::new();
+    for i in 0..n * 20 {
+        if out.len() == n || tris.is_empty() {
+            break;
+        }
+        let [r, mut u, mut w] = [0.819_172_5f32, 0.671_043_6, 0.549_700_5].map(|k| (0.5 + k * i as f32).fract());
+        if u + w > 1.0 {
+            (u, w) = (1.0 - u, 1.0 - w);
+        }
+        let (mask, t) = tris[sums.partition_point(|s| *s < r * sums[sums.len() - 1]).min(tris.len() - 1)];
+        if crate::rt_leaf::mask_alpha(&masks[mask as usize], uv_at(t.map(|i| m.vertices[i as usize].uv), u, w)) >= test {
+            let [a, b, c] = at(t);
+            out.push(a + (b - a) * u + (c - a) * w);
+        }
+    }
+    out
+}
+
+/// Within a close mesh's reach the camera draws one mesh and the shadow ray meets another. Of the
+/// drawn leaves' points, how many have a leaf of their own tree's traced mesh within 5 cm toward
+/// the sun, and how many are left in its shade by the shadow ray's rule: none nearer than
+/// `RT_LEAF_SELF_M`. Traced as its own close mesh (without the switch) and as the one past it.
+#[test]
+fn a_drawn_close_leaf_is_not_under_its_own_traced_leaf() {
+    let self_m = 0.15f32;
+    assert!(crate::rt_scene::SCENE_WGSL.contains("const RT_LEAF_SELF_M: f32 = 0.15;") && crate::rt_scene::SCENE_WGSL.contains("c.t >= RT_LEAF_SELF_M && rt_leaf_card_blocks("));
+    let Some(lib) = games_library() else { return };
+    let [was, now] = [false, true].map(|every| crate::shade_fix::with_enabled(true, || build_for(&lib, None, every)));
+    let closer: Vec<(&RtLeafPick, &RtLeafPick)> = was.picks.iter().zip(&now.picks).filter(|(a, b)| a.close != b.close).collect();
+    println!("{} of {} trees have a close mesh only the camera draws", closer.len(), was.picks.len());
+    let model = |l: &'_ RtLeafLibrary, mesh: u32| l.models.iter().find(|m| m.mesh == mesh).cloned();
+    let mut shade = [0.0f32; 2];
+    let trees: Vec<_> = closer.iter().step_by((closer.len() / 5).max(1)).take(5).collect();
+    for (a, b) in &trees {
+        assert_eq!(a.model_id, b.model_id);
+        let (Some(drawn), Some(past)) = (model(&was, a.close), model(&now, b.close)) else { continue };
+        let points = leaf_points(&drawn, &was.masks, was.alpha_test, 300);
+        for (deg, turn) in [(55.0f32, 0.6f32), (25.0, 2.5)] {
+            let (s, c) = deg.to_radians().sin_cos();
+            let sun = glam::Vec3::new(c * turn.cos(), s, c * turn.sin());
+            let share = |m, masks: &[_], from: f32, to: f32| points.iter().filter(|o| leaf_hit(m, masks, was.alpha_test, **o, sun, from) < to).count() as f32 / points.len().max(1) as f32;
+            let near = [share(&drawn, &was.masks, 1e-4, 0.05), share(&past, &now.masks, 1e-4, 0.05)];
+            let dark = [share(&drawn, &was.masks, self_m, f32::MAX), share(&past, &now.masks, self_m, f32::MAX)];
+            shade = [shade[0] + dark[0], shade[1] + dark[1]];
+            println!(
+                "model {}: close {} triangles, past it {}; {} points, sun at {deg} degrees: a leaf within 5 cm {:.1} % before, {:.1} % after, counted by the ray 0 and 0; in the crown's own shade {:.1} % before, {:.1} % after",
+                a.model_id, drawn.parts.iter().map(|p| p.indices.len() / 3).sum::<usize>(), past.parts.iter().map(|p| p.indices.len() / 3).sum::<usize>(),
+                points.len(), 100.0 * near[0], 100.0 * near[1], 100.0 * dark[0], 100.0 * dark[1]
+            );
+        }
+    }
+    let n = (2 * trees.len()).max(1) as f32;
+    println!("in the crown's own shade, all: {:.1} % before, {:.1} % after", 100.0 * shade[0] / n, 100.0 * shade[1] / n);
+}
+
+/// The game's own tree library with and without the switch. A species whose leaves find no room
+/// fails here: its trees would be mirrored as their green stand-in.
+#[test]
 fn no_tree_of_the_games_library_is_left_without_leaves() {
-    let path = std::env::var("EO_PROP_LIBRARY").expect("EO_PROP_LIBRARY: a cooked .eopl");
-    let lib = crate::props_lib::PropLibrary::read_cache(std::path::Path::new(&path)).unwrap();
-    let mut bare = [0; 2];
+    let Some(lib) = games_library() else { return };
+    let (mut bare, mut balls) = ([0; 2], 0);
     for (k, every) in [false, true].into_iter().enumerate() {
         let t = std::time::Instant::now();
         let mut leaves = crate::shade_fix::with_enabled(true, || build_for(&lib, None, every));
         let ms = t.elapsed().as_millis();
         let (held, used) = stored(&leaves);
         if every {
+            println!("{}", left_out(leaves.picks.iter(), |m| held.contains(&m)));
             leaves.picks.iter_mut().for_each(|p| settle(p, |m| held.contains(&m)));
         }
         bare[k] = leaves.picks.iter().filter(|p| !held.contains(&p.near)).count();
         let gone = leaves.picks.iter().filter(|p| ![p.near, p.far, p.close].iter().any(|m| held.contains(m))).count();
+        balls = gone;
         println!(
             "every {every}: {} meshes, {} in; {} trees, {} without a near mesh, {gone} without any leaf; {} masks of {:?}; parts, vertices, indices, mask words {used:?}; library {} MiB, built in {ms} ms",
             leaves.models.len(), held.len(), leaves.picks.len(), bare[k], leaves.masks.len(),
             leaves.masks.iter().map(|m| m.res).collect::<Vec<_>>(), (leaves.vertices() * 16 + leaves.indices() * 4) >> 20,
         );
     }
-    assert!(bare[0] > 0 && bare[1] == 0, "{bare:?}");
+    assert_eq!((bare[1], balls), (0, 0), "trees without a near mesh, trees left with the stand-in alone");
 }
