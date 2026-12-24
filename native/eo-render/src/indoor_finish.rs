@@ -123,10 +123,12 @@ mod tests {
         shader.store(&shader.global("objects"), V::L(vec![with("Object", &[("max", V::vec(&[8.0, 7.2, 0.0])), ("kind", V::U(5))])]));
         shader.store(&shader.global("fa_ages"), V::L(vec![V::vec(&[3.6, 0.0, 0.0, 0.0])]));
         let material = with("Material", &[("flags", V::U(crate::facade::material_flags("interior-smooth-plaster", false, false)))]);
+        // before the mark, or the first `forget` takes it along
+        let is_indoors = shader.global("ivf_indoors");
         let start = shader.mark();
         // the paint's green left at `h` over the street, a mean along the wall
         let left = |indoors: bool, h: f32| {
-            shader.store(&shader.global("ivf_indoors"), V::B(indoors));
+            shader.store(&is_indoors, V::B(indoors));
             let of = |along: f32| {
                 let s = shader.alloc(with("Surface", &[("albedo", V::vec(&PAINT)), ("rough", V::F(0.8)), ("ao", V::F(1.0))]));
                 let (world, n, d) = (V::vec(&[along, h, 0.0]), V::vec(&[0.0, 0.0, 1.0]), V::vec(&[0.002, 0.0, 0.0]));
