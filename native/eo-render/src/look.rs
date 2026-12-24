@@ -4068,7 +4068,7 @@ impl ShaderFeatures {
             .iter()
             .map(|(name, on)| format!("const {name}: bool = {on};\n"))
             .collect::<String>(),
-            penumbra_wgsl() + &occluder_wgsl() + &crate::brdf::wgsl() + "\n" + &sf_select(crate::geom_polish::wgsl()) + "\n" + &crate::micro_shadow::wgsl(self.micro_shadow) + &crate::sky::lamp_units_wgsl_with(self.lamp_units), // (`--ms-ggx`) brdf.rs; (`--edge-round`/`--organic-warp`) geom_polish.rs; (`--micro-shadow`) micro_shadow.rs, nothing without it; (`--lamp-units`) the units' functions (LU_ON its compile flag)
+            penumbra_wgsl() + &occluder_wgsl() + &crate::brdf::wgsl() + "\n" + &sf_select(crate::geom_polish::wgsl()) + "\n" + &crate::micro_shadow::wgsl(self.micro_shadow) + &crate::room_glass::wgsl() + &crate::sky::lamp_units_wgsl_with(self.lamp_units), // (`--ms-ggx`) brdf.rs; (`--edge-round`/`--organic-warp`) geom_polish.rs; (`--micro-shadow`) micro_shadow.rs, nothing without it; (`--lamp-units`) the units' functions (LU_ON its compile flag)
             crate::agents::rear_lamp_look_wgsl() // (`--car-lamps`) the rear lamps' kind and field, read only behind SF_CAR_LAMPS
         )
     }
@@ -5397,7 +5397,7 @@ const BLEND_GLASS_RT_HOOK: &str = r#"    // (`--glass-rt`) inline 3D hardware ra
             // if the ray immediately hits its own static 3D recess/pier/soffit (< 0.90 m), step the origin
             // outward along `ng` past the recess plane and trace out into the real 3D street canyon.
             let b_dyn_mask = RT_HF_PERSON | RT_HF_FOLIAGE | RT_HF_CAR_PAINT | RT_HF_HEADLIGHT | RT_HF_TAILLIGHT | RT_HF_LAMP_GLOW | RT_HF_WATER;
-            if (b_vd < 60.0 && b_hit.hit && b_hit.t < 0.90 && (b_hit.flags & b_dyn_mask) == 0u) {
+            if (b_vd < 60.0 && b_hit.hit && b_hit.t < 0.90 && !lk_room_glass && (b_hit.flags & b_dyn_mask) == 0u) {
                 b_orig = world + ng * 0.68;
                 b_hit = rt_hit(b_orig, b_dir, 0.04, 380.0);
             }
@@ -5446,7 +5446,7 @@ const BLEND_GLASS_RT_HOOK: &str = r#"    // (`--glass-rt`) inline 3D hardware ra
                 }
 // sf:end
 // sf:INTERIOR_VOLUMES+
-                if (iv.seal_sky > 0.05) {
+                if (iv.seal_sky > 0.05 && !lk_room_glass) { // (from a room's glass the ray left by a window)
                     b_rad = rad_e;
                 }
 // sf:end
