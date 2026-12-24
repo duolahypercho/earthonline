@@ -47,6 +47,12 @@ ALONE = {
     'cafe_table_68': (lambda b, m: rooms.bistro_table(b, 'near', 0, 0, m, 0.34, 0.74), 3500, 1024),
     'cafe_stool': (lambda b, m: b.model('near', 'bar_chair_round_01', (0, 0, 0)), 8000, 1024),
 }
+# the buildings it goes into: each has a coffee shop on OpenStreetMap (ODbL, the 2026-11-29 extract), its
+# shop door within 17 m of that, and room for the plan (eo-render tests/shopfront_door.rs lists those)
+BUILDINGS = {
+    '124890326': '599 3rd Street', '148325253': '242 Townsend Street', '237613735': '1392 9th Avenue', '243595702': '1410 Lombard Street', '260345840': '2121 Mission Street',
+    '261105865': '3153 17th Street', '272691787': '2268 Chestnut Street', '164665521': '4201 Geary Boulevard', '259939099': '1008 Bush Street',
+}
 SOLID = {'cafe_back_bar', 'cafe_bar', 'cafe_bench', 'cafe_tree', *ALONE}
 
 
@@ -311,7 +317,7 @@ def plan(greens):
     w, dp = round(2 * HW + 2 * wall, 3), round(D + 2 * wall, 3)
     return [dict(  # where people stand and sit stays in cafe-01.json, by the plan's id
         id='cafe-01', archetype='shop', storeys=1, front_width_m=w, depth_m=dp, exterior_wall_m=wall, opt_in=True, fixed=True,
-        needs=dict(clear_width_m=w, clear_depth_m=dp, sill_m=[-0.2, 0.2], storeys_above=True, entry='shop'),
+        needs=dict(clear_width_m=w, clear_depth_m=dp, sill_m=[-0.2, 0.2], storeys_above=True, entry='shop', records=[f'sf-building-{k}' for k in BUILDINGS]),
         levels=[dict(height_m=RH, rooms=[dict(id='shop', kind='shop', rect=[wall, wall, round(w - wall, 3), round(dp - wall, 3)])],
                      doors=[dict(id='front', **{'from': 'outside'}, to='shop', at=[px(CAFE['door'][0]), wall], width_m=1.0, type='entry')])],
         finishes=[dict(name='cafe', by_kind=dict(shop=dict(wall_color_srgb='#E8E4DA', floor='oak', ceiling_color_srgb='#E6E4DE', base_trim_color_srgb='#E8E4DA', base_trim_height_m=0.14)))],
