@@ -112,6 +112,37 @@ fn the_city_builds_with_one_foot_dirt_and_runs_from_sills() {
     }
 }
 
+/// With both switches the walls that carry no pavement line (Blender buildings and their skirts,
+/// landmarks, kerbs, the street's own walls) lose their contact shades and keep a third of the silt;
+/// either switch alone leaves all of that as it was.
+#[test]
+fn the_other_feet_follow_the_drawn_ground_only_with_both_switches() {
+    const SHADES: [&str; 5] = [
+        "let contact_s = 1.0 - smoothstep(0.0, 0.45, h_w);",
+        "let foot_tight = ",
+        "let foot_ao = ",
+        "let crevice_b = ",
+        "s.ao = s.ao * (1.0 - 0.46 * tight_ao - 0.18 * splash);",
+    ];
+    let texts = |foot: bool, ground: bool| crate::drawn_ground::with_on(ground, || city(play(), foot, false));
+    for (foot, ground) in [(false, false), (true, false), (false, true), (true, true)] {
+        let built = texts(foot, ground);
+        let both = foot && ground;
+        for (name, src) in &built {
+            assert!(both || !src.contains("FOOT_GROUND_K"), "foot {foot}, ground {ground}, {name}");
+            module(&format!("foot {foot}, ground {ground}, {name}"), src);
+        }
+        for shade in SHADES {
+            let has: usize = built.iter().map(|(_, src)| src.matches(shade).count()).sum();
+            assert_eq!(has == 0, both, "foot {foot}, ground {ground}: {shade} stands {has} times");
+        }
+        if both {
+            let uses: usize = built[0].1.matches("FOOT_GROUND_K").count();
+            assert!(uses >= 6, "{uses}");
+        }
+    }
+}
+
 /// The finishes that were measured, by the numbers the material table gives them.
 #[test]
 fn only_measured_finishes_take_the_one_foot_of_dirt() {

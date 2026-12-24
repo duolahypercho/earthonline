@@ -1104,11 +1104,16 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
         // Exact sloped-sidewalk contact crevice AO & rising damp via ambient ground plane
         if (amb_on()) {
             let h_w = max(world.y - amb_plane(world.xz + fr_s.n.xz * 0.6).z, 0.0);
+// sf:FOOT_ON_GROUND-
             let contact_s = 1.0 - smoothstep(0.0, 0.45, h_w);
             let tight_s = 1.0 - smoothstep(0.0, 0.14, h_w);
             let damp_s = 1.0 - smoothstep(0.0, 0.72 + 0.25 * st_noise(vec2<f32>(wu_s * 0.6, 3.1)), h_w);
             alb_s = alb_s * (1.0 - 0.24 * damp_s - 0.22 * tight_s);
             ao_s = ao_s * (1.0 - 0.48 * contact_s) * (1.0 - 0.30 * tight_s);
+// sf:FOOT_ON_GROUND+
+            let damp_s = 1.0 - smoothstep(0.0, 0.72 + 0.25 * st_noise(vec2<f32>(wu_s * 0.6, 3.1)), h_w);
+            alb_s = alb_s * (1.0 - 0.24 * FOOT_GROUND_K * damp_s);
+// sf:end
         }
         (*s).albedo = mix((*s).albedo, alb_s, vfade_s);
         (*s).rough = clamp(mix(0.86, t_s.rough / max(lx_s.x, 0.05) * 0.88, 0.75 * vfade_s), 0.62, 0.98);
@@ -5057,10 +5062,15 @@ fn cc0_verge_bank(s: ptr<function, Surface>, world: vec3<f32>, n: vec3<f32>, dpx
                 let h_foot = max(world.y - amb_plane(world.xz + n.xz * 0.25).z, 0.0);
                 let foot_reach = 0.12 + 0.06 * m0;
                 let foot_damp = (1.0 - smoothstep(0.0, foot_reach, h_foot)) * smoothstep(0.14, 0.38, slope) * fade;
+// sf:FOOT_ON_GROUND-
                 let foot_tight = (1.0 - smoothstep(0.0, 0.065, h_foot)) * smoothstep(0.14, 0.38, slope) * fade;
                 alb = mix(alb, alb * vec3<f32>(0.45, 0.45, 0.42), foot_damp * 0.85);
                 ao = ao * (1.0 - 0.42 * foot_damp - 0.32 * foot_tight);
                 rough = clamp(rough + 0.10 * foot_damp, 0.78, 0.98);
+// sf:FOOT_ON_GROUND+
+                alb = mix(alb, alb * vec3<f32>(0.45, 0.45, 0.42), foot_damp * 0.85 * FOOT_GROUND_K);
+                rough = clamp(rough + 0.10 * FOOT_GROUND_K * foot_damp, 0.78, 0.98);
+// sf:end
             }
         } else {
             // Steep hillside / curb verge: weathered soil-grit strata, damp crevice shade & subtle moss

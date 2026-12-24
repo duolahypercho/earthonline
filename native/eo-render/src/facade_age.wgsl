@@ -321,6 +321,13 @@ fn foot_dirt(color: ptr<function, vec3<f32>>, rough: ptr<function, f32>, along: 
     *rough = *rough + cover * 0.1;
 }
 
+// sf:FOOT_ON_GROUND+
+// (`--one-foot-dirt` with `--drawn-ground-plane`) What stays of the silt and damp at the foot of walls that
+// carry no pavement line: Blender buildings and their skirts, landmarks, kerbs, the street's own walls. Their
+// bands were drawn for a ground 0.4 to 0.9 m too low, so most of each lay under the pavement; on the drawn
+// pavement they would halve a wall's light, which photographs do not show. Their contact shades go: the
+// traced light and the photographs have what real shade there is. A third is a judgement, not a measurement.
+const FOOT_GROUND_K: f32 = 0.3333;
 // sf:end
 // A Blender building's literal scalars (facade.rs `weather_record`).
 fn fa_authored(rec: u32) -> FaW {
@@ -826,11 +833,16 @@ fn fa_apply(s: ptr<function, Surface>, m: Material, world: vec3<f32>, ng: vec3<f
             if (amb_on()) {
                 h_walk_b = max(world.y - amb_plane(world.xz + ng.xz * 0.6).z, 0.0);
             }
+// sf:FOOT_ON_GROUND-
             let contact_b = 1.0 - smoothstep(0.0, 0.44, h_walk_b);
             let crevice_b = 1.0 - smoothstep(0.0, 0.12, h_walk_b);
             let damp_b = 1.0 - smoothstep(0.0, 0.65 + 0.30 * fa_noise(vec2<f32>(along_b / 1.4, w.patch_seed), 83.0), h_walk_b);
             dirt_b = dirt_b + crevice_b * 0.22 + damp_b * 0.18;
             (*s).ao = clamp((*s).ao * (1.0 - 0.42 * contact_b) * (1.0 - 0.24 * crevice_b), 0.14, 1.0);
+// sf:FOOT_ON_GROUND+
+            let damp_b = FOOT_GROUND_K * (1.0 - smoothstep(0.0, 0.65 + 0.30 * fa_noise(vec2<f32>(along_b / 1.4, w.patch_seed), 83.0), h_walk_b));
+            dirt_b = dirt_b + damp_b * 0.18;
+// sf:end
             let kd_b = clamp(dirt_b, 0.0, 0.72);
             (*s).albedo = mix((*s).albedo, (*s).albedo * FW_DIRT, kd_b);
             (*s).rough = clamp((*s).rough + kd_b * 0.06 - damp_b * 0.08, min_r, 1.0);

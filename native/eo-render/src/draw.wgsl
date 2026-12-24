@@ -6252,10 +6252,19 @@ fn shade(in: VOut) -> vec4<f32> {
                 let shade_side = clamp(0.55 - 0.45 * dot(n.xz, vec2<f32>(-0.42, 0.90)), 0.15, 1.0);
                 let moss_k = (1.0 - smoothstep(0.0, 0.16, h_pos)) * smoothstep(0.58, 0.88, moss_n) * shade_side * keep_sm;
                 // Keep brick/stone/stucco texture detail sharp; modulate contact AO & fine splash silt.
+// sf:STREETSCAPE_SEAMS&!FOOT_ON_GROUND+
                 s.albedo = s.albedo
                     * mix(vec3<f32>(1.0), vec3<f32>(0.72, 0.70, 0.65), splash * 0.36)
                     * mix(vec3<f32>(1.0), vec3<f32>(0.50, 0.60, 0.42), moss_k * 0.34);
                 s.ao = s.ao * (1.0 - 0.46 * tight_ao - 0.18 * splash);
+// sf:STREETSCAPE_SEAMS&FOOT_ON_GROUND+
+                // (facade_age.wgsl `FOOT_GROUND_K`; cut stone, tile and metal of kit buildings keep theirs)
+                let foot_k = select(FOOT_GROUND_K, 1.0, kit_object);
+                s.albedo = s.albedo
+                    * mix(vec3<f32>(1.0), vec3<f32>(0.72, 0.70, 0.65), splash * 0.36 * foot_k)
+                    * mix(vec3<f32>(1.0), vec3<f32>(0.50, 0.60, 0.42), moss_k * 0.34 * foot_k);
+                s.ao = s.ao * select(1.0, 1.0 - 0.46 * tight_ao - 0.18 * splash, kit_object);
+// sf:STREETSCAPE_SEAMS+
                 s.rough = clamp(s.rough + 0.08 * splash + 0.06 * moss_k, 0.22, 0.98);
                 // 26 mm subtle plinth base micro-bevel catching sky/ground transition light.
                 let bev_k = (1.0 - smoothstep(0.0, 0.026 + 0.5 * fw_sm, h_pos)) * keep_sm;
