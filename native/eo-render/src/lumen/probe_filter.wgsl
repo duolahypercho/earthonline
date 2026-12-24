@@ -1,6 +1,9 @@
 // (`--probe-spatial-filter`; probe_filter.rs) Screen probes share their radiance
 // before the gather: each cell of a probe's 8 x 8 map becomes the mean of that
-// cell in the probe and in the four probes beside it. A neighbour's cell is
+// cell in the probe and in its neighbours: the four beside it (mode 1), or the
+// eight round it weighted 1-2-1 by 1-2-1 (mode 2), which gives each of the four
+// classes of probe directions the same share, so their 2 x 2 pattern cancels.
+// A neighbour's cell is
 // taken only if it saw what this probe would see in that direction: the
 // neighbour is on this probe's plane, and its hit, seen from here, lies within
 // LPF_ANGLE of the way it was traced. A hit farther than this probe's own is
@@ -17,10 +20,10 @@ const LPF_ANGLE_COS: f32 = 0.9848; // 10 degrees
 const LPF_PLANE: f32 = 10000.;     // as lp_resolve's weights
 const LPF_UNTRACED: f32 = -60000.;
 
-// the group's probe and its four neighbours: position (w: usable), normal
-var<workgroup> lpf_at: array<vec4f, 5>;
-var<workgroup> lpf_n: array<vec3f, 5>;
-const LPF_STEPS = array<vec2i, 5>(vec2i(0, 0), vec2i(-1, 0), vec2i(1, 0), vec2i(0, -1), vec2i(0, 1));
+// the group's probe and its neighbours: position (w: usable), normal
+var<workgroup> lpf_at: array<vec4f, 9>;
+var<workgroup> lpf_n: array<vec3f, 9>;
+LPF_TABLES
 
 @compute @workgroup_size(8, 8)
 fn rt_probe_filter(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
@@ -28,11 +31,14 @@ fn rt_probe_filter(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local
     let grid = lp_grid(rt.size.zw);
     if (any(tile >= grid)) { return; }
     let own = textureLoad(lpf_in, vec2i(gid.xy), 0);
-    if (!(rt.jitter.x >= 1.)) {
+    // rt.jitter.x is the frame's point, under 1, plus twice the mode
+    let mode = u32(rt.jitter.x) / 2u;
+    if (mode == 0u) {
         textureStore(rt_out_a, vec2i(gid.xy), own);
         return;
     }
-    if (lane < 5u) {
+    let taps = select(5u, 9u, mode == 2u);
+    if (lane < 9u) {
         var steps = LPF_STEPS;
         let t = vec2i(tile) + steps[lane];
         var at = vec4f(0.);
@@ -62,10 +68,11 @@ fn rt_probe_filter(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local
     // of the cell, and a plain mean of them dims what the gather weights by cosine.
     var steps = LPF_STEPS;
     let t0 = vec2u(vec2i(tile) + steps[0]);
-    let mine = max(0., dot(LPF_OWN, lpf_n[0]));
+    let mine = max(0., dot(LPF_OWN, lpf_n[0])) * select(1., LPF_BINOMIAL[0], mode == 2u);
     var sum = vec4f(own.rgb, max(own.a, 0.)) * mine;
     var total = mine;
-    for (var k = 1u; k < 5u; k++) {
+    var binomial = LPF_BINOMIAL;
+    for (var k = 1u; k < taps; k++) {
         let at = lpf_at[k];
         if (!(at.w > 0.)) { continue; }
         let off = dot(at.xyz - centre.xyz, lpf_n[0]) / centre.w;
@@ -80,7 +87,7 @@ fn rt_probe_filter(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local
             let seen = at.xyz + d * far - centre.xyz;
             if (dot(seen, d) < LPF_ANGLE_COS * length(seen)) { continue; }
         }
-        let weight = max(0., dot(d, lpf_n[0]));
+        let weight = max(0., dot(d, lpf_n[0])) * select(1., binomial[k], mode == 2u);
         sum += vec4f(s.rgb, max(s.a, 0.)) * weight;
         total += weight;
     }

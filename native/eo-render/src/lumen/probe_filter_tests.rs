@@ -24,15 +24,38 @@ fn probe_spatial_filter_is_built_in_a_lab_process_and_its_passes_read_the_toggle
     let set = |pairs: &[(&str, &str)]| {
         crate::lab::set_toggles(Some(pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<HashMap<_, _>>()));
     };
-    set(&[(TOGGLE, "1")]);
+    set(&[(TOGGLE, "2")]);
     crate::lab::take_asked();
-    assert_eq!(code(), 1.0);
+    assert_eq!(code(), 2.0);
     assert!(crate::lab::take_asked().contains(TOGGLE));
+    set(&[(TOGGLE, "1")]);
+    assert_eq!(code(), 1.0);
     set(&[(TOGGLE, "0")]);
     assert_eq!(code(), 0.0);
     // with the adaptive probes on, the filter yields
     set(&[(TOGGLE, "1"), (super::super::adaptive::TOGGLE, "1")]);
     assert_eq!(code(), 0.0);
+}
+
+/// The corners count: with 1-2-1 weights every class of probe (its tile's
+/// parity) has the same share round any probe, the cross leaves one out.
+#[test]
+fn probe_spatial_filter_3x3_gives_every_class_the_same_share() {
+    let shares = |taps: usize, weight: &dyn Fn(usize) -> f32| {
+        let mut shares = [0.0f32; 4];
+        for k in 0..taps {
+            let [x, y] = STEPS[k];
+            shares[(x & 1) as usize + 2 * (y & 1) as usize] += weight(k);
+        }
+        let total: f32 = shares.iter().sum();
+        shares.map(|s| s / total)
+    };
+    assert_eq!(shares(9, &|k| BINOMIAL[k]), [0.25; 4]);
+    assert_eq!(shares(5, &|_| 1.0), [0.2, 0.4, 0.4, 0.0]);
+    let mut steps = STEPS.to_vec();
+    steps.sort_unstable();
+    steps.dedup();
+    assert_eq!(steps.len(), 9);
 }
 
 #[test]
