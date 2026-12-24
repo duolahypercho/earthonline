@@ -2027,6 +2027,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --window-habits      Lamps, blinds and screens behind windows by the hour (off everywhere; --no-window-habits)\n\
     --furnished-rooms    the lived-in rooms behind windows: homes at their own size, lit by their own lamps, at twice the detail (off everywhere; --no-furnished-rooms)\n\
     --room-glass         small glass in a room with windows mirrors the room by a ray, not the open sky (off everywhere; --no-room-glass)\n\
+    --room-pixels        the rooms behind glass are filtered for this frame's pixels and lens, not for 1080 rows (off everywhere; --no-room-pixels)\n\
     --indoor-meter       One camera meter for every interior, shop, home, garage or station, at any hour (off everywhere; --no-indoor-meter)\n\
     --walk-in-shops      Cafes with staff and guests to walk into, where a shop's plan fits its building; with --enterable-houses --house-plans and --npc-life (off everywhere; --no-walk-in-shops)\n\
     --row-front-floor    Kit floors, clutter, shop lights and back yards find a stucco row's front by its own frame (on by default)\n\
@@ -2380,6 +2381,7 @@ Display, world, capture, streaming & hardware:\n\
             "--one-camera" | "--no-one-camera" => {}
             "--indoor-meter" | "--no-indoor-meter" => {} // read by eo_render::indoor_meter::on
             "--room-glass" | "--no-room-glass" => {} // read by eo_render::room_glass
+            "--room-pixels" | "--no-room-pixels" => {} // read by eo_render::room_pixels
             "--furnished-rooms" | "--no-furnished-rooms" => {} // read by eo_render::furnished_rooms
             "--window-habits" | "--no-window-habits" => {} // read by eo_render::window_habits
             "--room-people" | "--no-room-people" => {} // read by eo_render::room_people
