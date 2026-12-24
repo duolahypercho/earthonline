@@ -13,6 +13,13 @@ costs one draw and a quarter of a texture layer. The two plants share one atlas 
 - `soft/`: `plant_broadleaf_small`, `plant_leafy_tall`, `jacket_over_chair`, `bag_cloth_slumped`, `towel_dish_on_hook`,
   `laundry_basket_full`, `towel_hand_crumpled`
 
+## Made again, 12-24 evening
+A set named in `install.py` REMADE takes the place of the item of the same name in an older set; the old work stays on disk.
+- `rack/`: `dish_rack`. The old plates were round but stood across the rack, 0.5 to 4 degrees off edge-on to the counter's camera
+  (fitted to a game picture, `fit_camera.py`), so two judges saw white blades. Now two dinner plates, a small plate, a bowl, a
+  mug and a beaker of cutlery face the room over a closed tray flat on the counter. Same outer size and origin. Plates, bowl
+  and cutlery sizes from shop listings; mug, beaker and wire chosen. Glazes and tray are still very even.
+
 ## Running
 From `<set>/`: `sh ../../floor2/scripts/bl.sh scripts/<item>.py` in headless Blender, on the processor. Living: one script
 an item, then `render.py`, `contact.py` and `python3 -I scripts/verify.py`. Kitchen: `scripts/mk.py <item>` runs

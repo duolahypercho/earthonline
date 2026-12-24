@@ -35,7 +35,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import config
 
 SETS = ('items', 'hard', 'soft', 'front', 'floor', 'floor2', 'things/living', 'things/kitchen', 'things/soft',
-        'things/rooms')
+        'things/rooms', 'things/ledge')
+# items made again: found here, one takes the place of the item of its name in SETS
+REMADE = ('front2', 'things/rack', 'things/cloth2', 'things/dining2')
 THIN = 'things/thin/out'
 MANIFEST = 'native/assets/household-items.json'
 QUIET = os.environ.get('ITEMS_QUIET') or os.path.join(config.ROOT, '..', 'engine10', 'quiet')
@@ -53,11 +55,14 @@ def read(path):
         return f.read()
 
 def made(name):
-    """the folder a made item lies in: items/, hard/, soft/ or front/ under the working root."""
-    found = [d for d in (os.path.join(config.ROOT, s, 'out', name) for s in SETS) if os.path.isdir(d)]
-    if len(found) != 1:
-        sys.exit(f'{name}: made in {len(found)} sets, need exactly one')
-    return found[0]
+    """the folder a made item lies in: under the working root, in a set of REMADE, else in one of SETS."""
+    for sets in (REMADE, SETS):
+        found = [d for d in (os.path.join(config.ROOT, s, 'out', name) for s in sets) if os.path.isdir(d)]
+        if len(found) == 1:
+            return found[0]
+        if found:
+            sys.exit(f'{name}: made in {len(found)} sets, need exactly one')
+    sys.exit(f'{name}: made in no set')
 
 def library(repo):
     """check_installed: what the loaders read, the folder, and the size of a picture."""
