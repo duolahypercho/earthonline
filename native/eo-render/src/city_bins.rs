@@ -909,7 +909,7 @@ impl CityBins {
         };
         // (without the special list's old-light shader its triangles keep their whole one)
         let near = near.filter(|_| ready).map(|mut n| {
-            if !special { n.lists[0] = old_light::last_list(1); }
+            if !special { n.top[0] = old_light::last_list(1); }
             n
         });
         self.near.store(near.is_some(), Ordering::Relaxed);

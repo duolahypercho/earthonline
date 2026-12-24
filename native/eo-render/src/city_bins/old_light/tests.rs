@@ -17,8 +17,8 @@ fn drop_replaced_light_takes_the_special_list_at_two_alone() {
     assert_eq!([last_list(1), last_list(2)], [4, 5]);
     assert_eq!((SPECIAL, OLD_LISTS, dropped(false)), (5, 6, traced_near::Dropped::Diffuse));
     let kernels = kernel(true).expect("the sort's kernels");
-    assert!(kernels.contains("list > p.lists.x ||") && kernels.contains("    lists: vec4<u32>,\n};"));
-    assert_eq!(std::mem::size_of::<Near>(), 48, "eye, porch, lists");
+    assert!(kernels.contains("list > p.near_top.x ||") && kernels.contains("    near_top: vec4<u32>,\n};"));
+    assert_eq!(std::mem::size_of::<Near>(), 48, "eye, porch, the last near list");
     let features = ShaderFeatures { station: true, house: true, ..play() };
     for features in [play(), features, ShaderFeatures { park_aaa: true, ..features }] {
         with_shader_features(features, || {
