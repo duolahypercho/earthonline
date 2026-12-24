@@ -8877,6 +8877,10 @@ impl LookGpu {
         let smooth = self.options.lighting.smooth_time;
         let turned = smooth && st.cascade_dirs.iter().any(|d| d.is_none_or(|d| crate::smooth_time::angle_deg(d, f.key_dir) > crate::smooth_time::REFIT_DEG));
         let mask = refresh_mask(st.force_all, jumped, turned, self.options.stable_car_shadows, st.rotation, one_cascade());
+        if st.force_all || jumped || turned {
+            let cause = if st.force_all { "forced" } else if jumped { "camera jump" } else { "sun turned" };
+            crate::cache_log::note("sun_cascades", cause, CASCADES as u64);
+        }
         let mask = if self.compiled.stable_shadows && shadows_on && one_cascade().is_none() {
             shadow_coverage_mask(mask, &cc, &st.last_cascades, &fitted, self.options.lighting.cascade_blend, self.options.soft_shadows)
         } else {

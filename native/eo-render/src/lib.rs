@@ -39,6 +39,7 @@ pub mod camera;
 pub mod interior_meter;
 pub mod interior_volumes;
 pub mod clouds; // the cloud noise, blue noise and cloud-shadow map
+pub mod cache_log; // how often what is kept over frames is thrown away
 mod city_draws;
 mod city_probe;
 pub use city_probe::ShotCoverage;
@@ -3048,6 +3049,8 @@ impl Renderer {
         // is off. Never lend that screen image, but retain GI between
         // valid draws. Region loss also takes the explicit path above.
         if rt_eligible && !lamps_changed && !self.look.sky.options().any_post() { return; }
+        let cause = if !rt_eligible { "region lost" } else if lamps_changed { "lamp switch" } else { "camera cut" };
+        cache_log::note("lumen_cut", cause, 1);
         if let Some(gi) = &self.rt_gi { gi.invalidate_lumen_history(); }
         if let Some(r) = &self.rt_reflect { r.invalidate_lumen_history(); }
         // A camera-only shot boundary retains world-space cards.
@@ -5233,6 +5236,7 @@ impl Renderer {
             self.invalidate_lumen_region();
         }
         // (`EO_LIVE_GAME=1`) the installed real-frame reload, read once for the whole frame.
+        cache_log::frame();
         let live_game = self.live_game.as_ref().and_then(live_game::LiveGame::current);
         let live_city = live_game.as_ref().and_then(|g| g.city.as_ref());
         let opaque_city: &wgpu::RenderPipeline = match (&rt, &self.opaque_rt_pipeline, &self.class_rt_pipelines) {
