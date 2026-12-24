@@ -17,6 +17,7 @@ pub mod collection;
 mod foliage;
 pub mod forms; // (`--tree-forms`) each species' own proportions and shapes
 pub use foliage::canopy::grove::{Attachment, GroveCook, GroveFit, GroveKind};
+pub mod leaf_relief; // (`--leaf-relief`) its drawn leaves' relief and optics
 pub mod leaf_shapes; // (`--leaf-shapes`) what a close blade polygon draws
 pub mod stem; // (`--species-bark`) swept close wood and each species' bark
 

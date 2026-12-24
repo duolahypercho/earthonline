@@ -110,6 +110,16 @@ impl Shader {
         self.zero(h)
     }
 
+    /// The memory held now: `forget` it back to this after calls whose locals are done with.
+    pub fn mark(&self) -> usize {
+        self.memory.borrow().len()
+    }
+
+    pub fn forget(&self, mark: usize) {
+        self.memory.borrow_mut().truncate(mark);
+        self.globals.borrow_mut().retain(|_, slot| *slot < mark);
+    }
+
     /// New memory holding `v`: a pointer to give a function, or to read after it.
     pub fn alloc(&self, v: V) -> V {
         self.memory.borrow_mut().push(v);
@@ -406,6 +416,9 @@ impl Shader {
             (Bin::Subtract, V::F(a), V::F(b)) => V::F(a - b),
             (Bin::Multiply, V::F(a), V::F(b)) => V::F(a * b),
             (Bin::Divide, V::F(a), V::F(b)) => V::F(a / b),
+            (Bin::Add, V::I(a), V::I(b)) => V::I(a.wrapping_add(*b)),
+            (Bin::Subtract, V::I(a), V::I(b)) => V::I(a.wrapping_sub(*b)),
+            (Bin::Multiply, V::I(a), V::I(b)) => V::I(a.wrapping_mul(*b)),
             (Bin::Add, V::U(a), V::U(b)) => V::U(a.wrapping_add(*b)),
             (Bin::Subtract, V::U(a), V::U(b)) => V::U(a.wrapping_sub(*b)),
             (Bin::Multiply, V::U(a), V::U(b)) => V::U(a.wrapping_mul(*b)),
@@ -481,6 +494,7 @@ impl Shader {
                 Math::Log => x[0].ln(),
                 Math::Pow => x[0].powf(x[1]),
                 Math::Sqrt => x[0].sqrt(),
+                Math::InverseSqrt => 1.0 / x[0].sqrt(),
                 Math::Sin => x[0].sin(),
                 Math::Cos => x[0].cos(),
                 Math::Sign => if x[0] == 0.0 { 0.0 } else { x[0].signum() },
