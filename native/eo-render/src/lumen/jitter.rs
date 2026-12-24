@@ -74,7 +74,6 @@ fn swap(source: &mut String, old: &str, new: &str) {
     crate::rt_waves::swap(source, old, new);
 }
 
-const FIELD: &str = "    size: vec4<u32>,\n};";
 const DIRECTION: &str = "fn lp_direction(coord: vec2u) -> vec3f {\n    let uv = (vec2f(coord) + .5) * .25 - 1.;\n";
 const DIRECTIONS: &str = "// lp_cls: the class of the probe this lane traces (by its tile's parity).
 var<private> lp_cls: u32;
@@ -165,7 +164,6 @@ pub(crate) fn specialize(mut s: String) -> String {
     if !build() {
         return s;
     }
-    swap(&mut s, FIELD, "    size: vec4<u32>,\n    // xy the frame's point in a direction's cell, w 1 while it moves\n    jitter: vec4<f32>,\n};");
     swap(&mut s, DIRECTION, DIRECTIONS);
     if s.contains(TRACED) {
         swap(&mut s, PIXEL, &format!("{PIXEL}    lp_cls = lp_class(tile);\n"));

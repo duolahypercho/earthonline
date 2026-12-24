@@ -49,8 +49,8 @@ struct RtRefl {
     sky_weather: vec4f,
     // half-resolution size (xy), full-resolution size (zw)
     size: vec4<u32>,
-    // ro:on // x (`--reflect-read-only`) 2: skip the rays the composite never reads
-    // ro:on gates: vec4<u32>,
+    // x (`--reflect-read-only`) 2: skip the rays the composite never reads
+    gates: vec4<u32>,
 };
 
 @group(1) @binding(0) var<uniform> rr: RtRefl;

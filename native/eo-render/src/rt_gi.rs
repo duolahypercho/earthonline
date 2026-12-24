@@ -234,7 +234,7 @@ struct RtTrace {
     params: [f32; 4],
     fade: [f32; 4],
     size: [u32; 4],
-    /// (lumen/jitter.rs) read only by the shaders that have the field.
+    /// lumen/jitter.rs and lumen/probe_rest.rs.
     jitter: [f32; 4],
 }
 
@@ -441,11 +441,11 @@ pub fn shader_source() -> String {
 }
 
 pub(crate) fn lumen_source(trace: bool, inspect: bool) -> String {
-    crate::probe_rest::field(lumen::jitter::specialize(assemble(
+    lumen::jitter::specialize(assemble(
         &lumen::shader(crate::wgsl!("rt_gi.wgsl"), trace, inspect),
         !trace,
         lumen_probe_visibility_enabled().then_some(inspect),
-    )))
+    ))
 }
 
 fn assemble(raw: &str, receiver: bool, guarded: Option<bool>) -> String {
