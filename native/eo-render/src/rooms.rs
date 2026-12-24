@@ -779,12 +779,7 @@ fn load_hybrid_atlas_cached(
         }
     }
     let cache = eo_assets::default_cache_dir();
-    let loaded = if crate::furnished_rooms::on() {
-        eo_assets::furnished_rooms::load_cached(Some(&cache), bc7)?
-    } else {
-        eo_assets::interiors::load_atlas_cached(repo_root, Some(&cache), bc7)?
-    };
-    let Some(atlas) = loaded else {
+    let Some(atlas) = eo_assets::interiors::load_atlas_cached(repo_root, Some(&cache), bc7)? else {
         return Ok(None);
     };
     let arc = std::sync::Arc::new(atlas);
@@ -859,8 +854,10 @@ impl RoomsGpu {
                 .or_else(eo_kit::repo_root)
                 .or_else(|| eo_data::DataPaths::discover().ok().map(|p| p.repo_root));
             let bc7 = device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
-            if let Some(root) = root {
-                match load_hybrid_atlas_cached(&root, bc7) {
+            // (`--furnished-rooms`) loaded before the shaders, which were built for them or for the first set
+            let furnished = crate::furnished_rooms::atlas().map(|a| Ok(Some(a)));
+            if let Some(loaded) = furnished.or_else(|| root.map(|root| load_hybrid_atlas_cached(&root, bc7))) {
+                match loaded {
                     Ok(Some(a)) => {
                         eprintln!(
                             "rooms hybrid atlas: {} rooms ({} layers x {} px, {} mips, {}, {:.1} MB) {} in {:.0} ms",
