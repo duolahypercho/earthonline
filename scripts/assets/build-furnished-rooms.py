@@ -41,6 +41,10 @@ spec.loader.exec_module(v1)
 CAFE = json.load(open(os.path.join(ROOT, 'public', 'data', 'interiors', 'cafe-01.json')))  # where people walk, sit and work
 
 SHOP = dict(rw=5.3, rh=3.9, depth=6.7)  # a 4.2 m bay under a 3 m head, as rooms.wgsl frames it
+# the panes a room is seen through, by the room's width: sill, middle to side, head (offices, lobbies and shops as
+# `rm_office_floor` and `rm_hybrid_room` frame them. estimate: a home's, the kit's usual home window, 1.1 x 1.6 m
+# (window_joinery.rs `FAR_HOME_M`), in the middle of a wall along which the game sets each home's own window)
+PANES = {5.7: (0.75, 1.5, 2.65), 8.2: (0.12, 2.1, 3.12), 5.3: (0.25, 2.1, 3.25), 3.4: (0.75, 0.55, 2.35)}
 
 
 def aov(mat, colour, rough, glow=0.0):
@@ -152,10 +156,13 @@ def printed(name, file, cell=(0, 0, 1, 1), rough=0.75):
 
 
 def model_files(name):
-    """A library model's file; else the parts of one of the household items (external/household-items)."""
+    """A library model's file; else the parts of one of the household items (external/household-items), as their list
+    names them: a newer version of a part lies in the same folder, and both at once would shadow each other black."""
     f = os.path.join(CC0, 'polyhaven-models', name, f'{name}.gltf')
-    d = os.path.join(ROOT, 'external', 'household-items', name)
-    return [f] if os.path.exists(f) else [os.path.join(d, x) for x in sorted(os.listdir(d)) if x.endswith('.glb')]
+    if os.path.exists(f):
+        return [f]
+    listed = json.load(open(os.path.join(ROOT, 'native', 'assets', 'household-items.json')))['files']
+    return [os.path.join(ROOT, 'external', 'household-items', q) for q in sorted(q['path'] for q in listed) if q.startswith(name + '/')]
 
 
 class Room(v1.RoomSceneBuilder):
@@ -434,6 +441,16 @@ def bistro_table(b, group, x, y, m, r=0.34, h=0.74):
     return h
 
 
+def street_wall(b, paint, pane):
+    """The wall the window is in. No camera sees it, but it throws the room's light back on all that faces the
+    street, which without it stood before open night: its paint, and clear double glazing, which returns 14 % of
+    the light (visible reflectance, ASHRAE Handbook of Fundamentals, 6 mm clear pair)."""
+    hw, rh, (z0, w, z1) = b.rw / 2, b.rh, PANES[b.rw]
+    b.groups.setdefault('front', [])
+    for x0, x1, a, e, mat in ((-hw, hw, 0, z0, paint), (-hw, hw, z1, rh, paint), (-hw, -w, z0, z1, paint), (w, hw, z0, z1, paint), (-w, w, z0, z1, pane)):
+        b.wall('front', [(x1, -0.03, a), (x0, -0.03, a), (x0, -0.03, e), (x1, -0.03, e)], mat).visible_camera = False
+
+
 def cafe_materials():
     m = dict(
         white=surface('plaster', 'plastered_wall_04', 3.2, tint=(1.9, 1.84, 1.74)), ceil=surface('ceil', 'painted_plaster_wall', 2.0, tint=(1.25, 1.24, 1.2), bump=0.4),
@@ -444,7 +461,7 @@ def cafe_materials():
         glass=plain('clear glass', (0.75, 0.8, 0.78), 0.05, glass=True), kraft=plain('kraft', (0.42, 0.29, 0.18), 0.8), beans=plain('beans', (0.055, 0.026, 0.013), 0.45),
         oats=plain('oats', (0.55, 0.42, 0.25), 0.8), tea=plain('tea', (0.11, 0.1, 0.04), 0.9), lamp=plain('lamp', (1.0, 0.93, 0.82), 0.5, glow=14.0), leather=surface('leather', 'brown_leather', 0.4, tint=(0.8, 0.72, 0.66)), linen=plain('linen', (0.55, 0.52, 0.46), 0.9),
         marble_top=surface('marble_top', 'ambientcg/Marble012', 1.3, tint=(1.45, 1.42, 1.33), rough_add=-0.15, bump=0.3), beech=surface('beech', 'american_walnut_veneer', 0.6, tint=(0.55, 0.42, 0.34), rough_add=-0.12), cane=surface('cane', 'oak_veneer_01', 0.5, tint=(1.0, 0.86, 0.62)),
-        menu=printed('menu', 'menu.png'), frame=plain('frame', (0.03, 0.028, 0.026), 0.4),
+        menu=printed('menu', 'menu.png'), frame=plain('frame', (0.03, 0.028, 0.026), 0.4), pane=plain('inside of the panes', (0.14, 0.145, 0.14), 0.5),
     )
     labels = [printed(f'label{i}', 'labels.png', (i % 4 / 4 + 0.004, i // 4 / 2 + 0.006, (i % 4 + 1) / 4 - 0.004, (i // 4 + 1) / 2 - 0.006)) for i in range(8)]
     art = [printed(f'art{i}', 'art.png', (i / 3 + 0.004, 0.008, (i + 1) / 3 - 0.004, 0.992), rough=0.35) for i in range(3)]
@@ -467,6 +484,8 @@ def cafe(b):
     b.wall('floor', [(-hw, 0, 0), (hw, 0, 0), (hw, d, 0), (-hw, d, 0)], m['floor'])
     for g, r in (('back', ((-hw, hw), (d - 0.018, d))), ('right', ((hw - 0.018, hw), (0, d)))):
         b.box(g, *r, (0, 0.14), m['white'], bevel=0.005)
+    b.item = 'street_wall'
+    street_wall(b, m['white'], m['pane'])
     b.item = 'cafe_back_bar'
     # the back bar: tiles, a run of cupboards under a counter, shelves
     b.box('back', (-hw, hw), (d - 0.012, d), (0.92, 2.25), m['tile'], bevel=0)

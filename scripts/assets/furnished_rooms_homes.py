@@ -53,8 +53,10 @@ class Stuff(dict):
     PLAIN = dict(
         trim=((0.70, 0.67, 0.60), 0.42), gloss=((0.76, 0.75, 0.71), 0.4), black=((0.02, 0.02, 0.022), 0.42), iron=((0.025, 0.024, 0.023), 0.6), screen=((0.006, 0.006, 0.007), 0.12), brass=((0.55, 0.36, 0.13), 0.32, 1.0), steel=((0.58, 0.57, 0.55), 0.3, 1.0), china=((0.72, 0.70, 0.65), 0.25), celadon=((0.30, 0.42, 0.36), 0.25),
         blue_glaze=((0.05, 0.12, 0.24), 0.22), terracotta=((0.42, 0.18, 0.09), 0.85), paper=((0.72, 0.70, 0.64), 0.85), mat=((0.74, 0.72, 0.67), 0.9), gilt=((0.42, 0.27, 0.09), 0.45, 0.7), wicker=((0.36, 0.22, 0.10), 0.8), soot=((0.012, 0.011, 0.01), 0.95),
-        curtain=((0.42, 0.38, 0.31), 0.95), fridge=((0.70, 0.70, 0.67), 0.35), plastic=((0.55, 0.53, 0.48), 0.4), mirror=((0.80, 0.80, 0.79), 0.04, 1.0), ember=((0.10, 0.06, 0.04), 0.95), jute=((0.38, 0.29, 0.17), 0.95), soil=((0.03, 0.02, 0.014), 0.95),
+        pane=((0.14, 0.145, 0.14), 0.5), fridge=((0.70, 0.70, 0.67), 0.35), plastic=((0.55, 0.53, 0.48), 0.4), mirror=((0.80, 0.80, 0.79), 0.04, 1.0), ember=((0.10, 0.06, 0.04), 0.95), jute=((0.38, 0.29, 0.17), 0.95), soil=((0.03, 0.02, 0.014), 0.95),
     )
+    # what of its photograph is the rug and not the grey wall it hung on (left, foot, right, head), measured on the pictures
+    RUG = dict(rug_kilim=(0.022, 0.016, 0.981, 0.963), rug_plain=(0.0155, 0.0075, 0.988, 0.995), rug_turkish=(0.0225, 0, 0.982, 1))
     BOOK = [(0.17, 0.035, 0.03), (0.035, 0.05, 0.09), (0.04, 0.075, 0.05), (0.30, 0.21, 0.10), (0.52, 0.48, 0.40), (0.64, 0.62, 0.58), (0.03, 0.03, 0.032), (0.12, 0.07, 0.045), (0.33, 0.13, 0.055),
             (0.09, 0.15, 0.17), (0.36, 0.31, 0.13), (0.20, 0.20, 0.21), (0.22, 0.06, 0.08), (0.13, 0.16, 0.23), (0.58, 0.55, 0.47), (0.07, 0.07, 0.075), (0.42, 0.38, 0.32), (0.66, 0.64, 0.61)]
 
@@ -74,7 +76,7 @@ class Stuff(dict):
         elif k.startswith('book'):
             m = c.plain(k, self.BOOK[int(k[4:]) % len(self.BOOK)], 0.6)
         elif k.startswith(('rug_', 'print_', 'poster_')):
-            m = c.printed(k, f'../home-art-2026-12-24/{k}.jpg', rough=0.95 if k.startswith('rug') else 0.6)
+            m = c.printed(k, f'../home-art-2026-12-24/{k}.jpg', self.RUG.get(k, (0, 0, 1, 1)), rough=0.95 if k.startswith('rug') else 0.6)
         else:
             raise KeyError(k)
         self[k] = m
@@ -258,12 +260,7 @@ def shell(b, S, wall, floor, ceil='ceil', trim='trim', crown=CORNICE, rail=None,
             s.moulding(crown, (-s.half, s.half), rh, S.shadowless(trim), ceiling=True)
         if above and rail:  # the wall over the rail in the ceiling's paint, as it was often done
             s.box((-s.half, s.half), (0.0, 0.002), (rail + 0.03, rh), S[above], bevel=0)
-    # the wall the street looks through, its curtain drawn: no picture shows it, but light and mirrors find it there
-    front = Side(b, 'back')
-    front.M = Matrix.Rotation(math.pi, 4, 'Z')
-    front.plane([], S['curtain'])
-    o = b.groups['back'].pop()
-    o.visible_camera = False
+    S.ctx.street_wall(b, S[wall if isinstance(wall, str) else wall['back']], S['pane'])
     c = bpy.context.scene.cycles
     c.max_bounces, c.diffuse_bounces, c.transparent_max_bounces = 8, 6, 8
     return sides
