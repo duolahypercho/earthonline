@@ -343,7 +343,9 @@ sedan's settings follows an edit of the sedan, except in the values of its own.
 Null, undo, redo and `{"vehicle.save":{"worktree":"..."}}` work as for
 materials; the table is `native/eo-player/data/vehicles.json`. While driving,
 `earth_status` `player.driving` has the engine speed, the gear and each wheel's
-load and slip.
+load and slip. In a game started with `--car-own-drive` each car has its own power,
+gears, drag and speed limiter (`governed_mph`, 0 for none); without it a car that
+uses another's settings has that one's.
 
 **Repair a car, or make one dirty.** `earth_status` `player.cars` lists the cars near
 the player, the player's own first: its id, what it is, whether it is parked, its

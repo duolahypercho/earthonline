@@ -42,6 +42,9 @@ fn describe(r: &Record, edits: &eo_assets::material_live::Fields, key: fn(&str) 
     let mut out = json!({"field": key(&r.id), "values": fields});
     if let Some(used) = &r.uses {
         out["uses"] = json!(key(used));
+        if r.id.starts_with("vehicle/") && r.id != settings::ALL {
+            out["engine"] = json!(format!("its own while vehicle.all own_drive is 1; else {}'s, but for edits", key(used)));
+        }
     }
     if let Some(note) = &r.note {
         out["is"] = json!(note);

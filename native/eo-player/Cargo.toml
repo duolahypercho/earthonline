@@ -30,3 +30,8 @@ eo-props = { path = "../eo-props" } # examples/collision_census: the prop placem
 [[test]]
 name = "integration"
 path = "tests/integration.rs"
+
+# A program of its own: it edits every car's settings, which the driving tests read.
+[[test]]
+name = "vehicle_settings"
+path = "tests/vehicle_settings.rs"

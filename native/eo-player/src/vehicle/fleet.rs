@@ -247,7 +247,13 @@ impl Settings {
     pub fn wheel_force(&self, speed: f64, radius: f64, reverse: bool) -> f64 {
         let rpm = self.axle_rpm(speed, radius);
         let gear = self.select_gear(rpm, 0, self.rated_rpm, self.rated_rpm * self.downshift_share[0]);
-        self.force_in_gear(rpm, radius, gear, reverse)
+        self.force_in_gear(rpm, radius, gear, reverse) * self.governor(speed, reverse)
+    }
+
+    /// The share of the engine's pull the speed limiter leaves: it falls to none over the last
+    /// mile an hour before `governed_mph`.
+    fn governor(&self, speed: f64, reverse: bool) -> f64 {
+        if reverse || self.governed_mph <= 0.0 { 1.0 } else { (self.governed_mph - speed.abs() / 0.44704).clamp(0.0, 1.0) }
     }
 
     /// The engine's speed with the clutch or converter locked.
@@ -322,7 +328,7 @@ impl Settings {
                 ((progress - 0.65) / 0.35).clamp(0.0, 1.0)
             }
         };
-        engagement * self.force_in_gear(rpm, radius, gear, reverse)
+        engagement * self.force_in_gear(rpm, radius, gear, reverse) * self.governor(speed, reverse)
     }
 
     /// Full-throttle torque at the crank, N m: the car's curve where it has one, else
