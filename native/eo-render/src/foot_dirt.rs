@@ -4,12 +4,15 @@
 //! soot and base soil, the age model's splash and moss, the decals' plinth and the facade's splash
 //! zone. Together they made 74 to 99 % of the darkening there, a black, flame-shaped band up to a
 //! metre high. On 25 photographed walls (20 photographs, 23 walls in San Francisco; 8 of painted
-//! stucco) the dirt is a thin film: about a third of the light gone at the pavement, half of that at
-//! 10 cm (4 to 17 cm from wall to wall), next to nothing at 40 cm, and a quarter of the walls clean.
+//! stucco, 3 of painted boards, 6 of brick, 6 of concrete, 2 of one stone building) the dirt is a
+//! thin film: about a third of the light gone at the pavement, half of that at 10 cm (4 to 17 cm from
+//! wall to wall), next to nothing at 40 cm, and a quarter of the walls clean. Stucco, boards, brick and
+//! concrete agree within what such a reading holds (0.15), so they share one film.
 //!
 //! With the switch the finishes that were measured take that one film (facade_age.wgsl `foot_dirt`)
-//! and none of the others: render, and the painted trim of the same houses (`foot_measured`; the
-//! trim is a judgement, no photograph of its own stands behind it). Every other finish keeps the four.
+//! and none of the others: render, painted boards, trim and doors, brick, concrete (`foot_measured`;
+//! of the trim and the bare concrete hardly a photograph of their own stands behind it). Cut stone,
+//! glazed tile and metal keep the four.
 //! It names no building and no place.
 //!
 //! A band a hand high needs the pavement's own height. The ambient plane's ground is the survey's

@@ -26,7 +26,11 @@ fn most_fronts_have_a_pavement_line_and_steps_have_none() {
     let sw = StreetWorld::build(o, StreetCity::load().unwrap(), Terrain { grid: Arc::new(elev.clone()), carpet_lift: lift }, BuildingIndex::new(rings));
     let pf = eo_data::roof_colours::PlanFrame::from_meta(&city.meta);
     // (the measured finishes: facade_age.wgsl `foot_measured`)
-    let measured = |finish: &str| eo_render::facade::age_class(finish) == eo_render::facade::AGE_RENDER || finish == "cast-stone-trim";
+    let measured = |finish: &str| match eo_render::facade::age_class(finish) {
+        eo_render::facade::AGE_RENDER | eo_render::facade::AGE_PAINTED => true,
+        eo_render::facade::AGE_MASONRY => finish != "limestone-ashlar" && finish != "glazed-tile",
+        _ => false,
+    };
     for (place, lon, lat) in [("Sunset, 37th Avenue", -122.495155, 37.741850), ("SoMa, 7th and Harrison", -122.4072, 37.7755), ("Castro", -122.4350, 37.7609)] {
         let (cx, cz) = pf.to_plan(lon, lat);
         let [cx, cz] = eo_data::groundscale::plan([cx, cz]);
@@ -78,7 +82,8 @@ fn most_fronts_have_a_pavement_line_and_steps_have_none() {
                 between.push(gap.abs());
             }
             if off.0.abs() > 0.05 {
-                println!("  {} leaves its line by {:.0} cm at {:.1} of {:.1} m", rec.id, off.0 * 100.0, off.1, front.length);
+                let q = [0, 1].map(|k| front.start[k] + front.u[k] * off.1);
+                println!("  {} leaves its line by {:.0} cm at {:.1} of {:.1} m, x {:.1} z {:.1}", rec.id, off.0 * 100.0, off.1, front.length, q[0], q[1]);
             }
             if of_ours {
                 reached += 1;

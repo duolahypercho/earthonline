@@ -13,6 +13,7 @@ fn city(f: ShaderFeatures, foot: bool, runs: bool) -> Vec<(String, String)> {
     use crate::pbr_pipeline as p;
     FORCED.with(|s| s.set(Some(foot)));
     sill_runs::FORCED.with(|s| s.set(Some(runs)));
+    crate::indoor_finish::FORCED.with(|s| s.set(Some(true))); // as in play: a room's walls take no foot of dirt
     let built = p::with_mask(p::BIT_AGE_MODEL | p::BIT_DECALS_BY_CAUSE | p::BIT_TRIM_SHEETS, || {
         look::with_shader_features(f, || {
             let mut all: Vec<(String, String)> = [look::CITY_GENERAL, look::CITY_STREET, look::CITY_LANDMARK, look::CITY_SPECIAL, look::CITY_GLASS]
@@ -27,6 +28,7 @@ fn city(f: ShaderFeatures, foot: bool, runs: bool) -> Vec<(String, String)> {
     });
     FORCED.with(|s| s.set(None));
     sill_runs::FORCED.with(|s| s.set(None));
+    crate::indoor_finish::FORCED.with(|s| s.set(None));
     built
 }
 
@@ -121,7 +123,13 @@ fn only_measured_finishes_take_the_one_foot_of_dirt() {
         .filter(|name| s.call("foot_measured", vec![V::U(crate::facade::material_flags(name, false, false))]) == Some(V::B(true)))
         .collect();
     took.sort();
-    assert_eq!(took, ["cast-stone-trim", "float-finish-stucco", "painted-stucco", "scanned-painted-plaster"]);
+    let kept = ["limestone-ashlar", "painted-steel", "painted-steel-light", "painted-steel-mid"];
+    let all: Vec<String> = crate::facade::detail_finishes().into_iter().map(|(name, _)| name).collect();
+    assert!(kept.iter().all(|k| all.iter().any(|n| n == k)), "{all:?}");
+    assert_eq!(took, all.into_iter().filter(|n| !kept.contains(&n.as_str())).collect::<Vec<_>>());
+    for other in ["glazed-tile", "corrugated-metal", "clay-barrel-tile"] {
+        assert_eq!(s.call("foot_measured", vec![V::U(crate::facade::material_flags(other, false, false))]), Some(V::B(false)), "{other}");
+    }
 }
 
 /// The word a tile's worker writes, read by the shader's own `foot_over`, on fronts that look
@@ -195,6 +203,17 @@ fn the_foot_of_dirt_is_the_photographed_one() {
         let drawn = mean([0.52, 0.49, 0.44], h);
         println!("{:>4.1} cm: photographed {photo:.2}, drawn {drawn:.2}", h * 100.0);
         assert!((drawn - photo).abs() < 0.08, "at {h} m: {drawn} for {photo}");
+    }
+    // brick and concrete: with the clean quarter of the walls counted in, the middle half of the
+    // photographed ones holds it (FINDINGS: 25th to 75th percentile of six walls each)
+    const BRICK: [(f32, f32, f32); 4] = [(0.015, 0.64, 1.11), (0.05, 0.79, 1.13), (0.10, 0.83, 1.00), (0.20, 0.85, 1.07)];
+    const CONCRETE: [(f32, f32, f32); 4] = [(0.015, 0.65, 1.05), (0.05, 0.64, 1.11), (0.10, 0.71, 1.01), (0.20, 0.79, 0.98)];
+    for (name, paint, rows) in [("brick", [0.27, 0.14, 0.09], BRICK), ("concrete", [0.36, 0.35, 0.32], CONCRETE)] {
+        for (h, lo, hi) in rows {
+            let drawn = 0.25 + 0.75 * mean(paint, h);
+            println!("{name} {:>4.1} cm: photographed {lo:.2} to {hi:.2}, drawn {drawn:.2}", h * 100.0);
+            assert!((lo..=hi).contains(&drawn), "{name} at {h} m: {drawn}");
+        }
     }
     // one wall in four is clean, the halfway height goes from 4 to 17 cm, and dust shows light on
     // a dark paint (1.45 on the photographed dark red wall)

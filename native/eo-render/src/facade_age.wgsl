@@ -260,7 +260,7 @@ fn fa_weather(w: FaW, p: vec3<f32>, n: vec3<f32>) -> FaOut {
 const FOOT_RISE_M: f32 = 0.004; // the word's height step, zero at 511 (foot_dirt.rs `RISE_M`)
 const FOOT_SLOPE: f32 = 0.001;  // and its slope step, zero at 127 (`SLOPE`)
 const FOOT_BEHIND_M: vec2<f32> = vec2<f32>(3.0, 5.0); // walls this far behind the front lose their dirt: other ground
-const FOOT_TRIM_FINISH: u32 = 5u; // cast-stone-trim, as the material flags count it (facade.rs `material_flags`)
+const FOOT_STONE_FINISH: u32 = 10u; // limestone-ashlar, as the material flags count it (facade.rs `material_flags`)
 const FOOT_LOSS: vec2<f32> = vec2<f32>(0.20, 0.50);        // the light lost at the pavement, from the least worn dirty wall to the most
 const FOOT_WEAR: vec2<f32> = vec2<f32>(0.525, 0.76);       // their wear (fa_drivers); a quarter of the walls lies under the first and is clean
 const FOOT_HALF_M: vec2<f32> = vec2<f32>(0.04, 0.17);      // the height at which half of it is left, from building to building
@@ -268,9 +268,12 @@ const FOOT_DUST: f32 = 0.10; // the film's reflectance: it darkens a pale paint 
 var<private> foot_own: bool = false; // (draw.wgsl) this wall's foot is drawn here
 var<private> foot_at: vec2<f32>;     // (draw.wgsl) metres over the pavement drawn before the building, and how far that counts here (0 to 1)
 
-// The finishes that were measured: render, and the painted trim of the same houses (cast-stone-trim).
+// The finishes that were measured: render, painted boards and trim, brick, concrete. Not cut stone (one
+// building photographed, twice as dark at its foot), glazed tile, metal or roofs.
 fn foot_measured(flags: u32) -> bool {
-    return ((flags >> 8u) & 7u) == FA_AGE_RENDER || ((flags >> 11u) & 31u) == FOOT_TRIM_FINISH;
+    let cls = (flags >> 8u) & 7u;
+    let finish = (flags >> 11u) & 31u;
+    return cls == FA_AGE_RENDER || cls == FA_AGE_PAINTED || (cls == FA_AGE_MASONRY && finish != 0u && finish != FOOT_STONE_FINISH);
 }
 
 // Metres over the pavement line an object carries (`PavementLine::word`), and whether it counts: 1 at
