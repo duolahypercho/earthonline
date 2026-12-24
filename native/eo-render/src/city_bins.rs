@@ -709,7 +709,7 @@ impl CityBins {
             bins.ask(&mut c, i, i, None, false);
         }
         if let Some(old) = &bins.old {
-            for i in (0..old_light::OLD_LISTS).filter(|&i| bins.sources[i].is_some() && LISTS[i].name != old_light::NEVER_BUILDS) {
+            for i in (0..old_light::OLD_LISTS).filter(|&i| bins.sources[i].is_some()) {
                 let src = bins.sources[i].as_deref().expect("a list the city has");
                 let Some(src) = old_light::old_source(src, LISTS[i].free) else { continue };
                 let (layout, name) = (old.layout.clone(), LISTS[i].name);
