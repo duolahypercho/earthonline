@@ -189,7 +189,7 @@ pub(crate) fn culled_trace(mut source: String) -> String {
     swap(&mut source, "    let d = lp_direction(gid.xy % 8u);\n",
         "    if (!lp_cull_read(lp_lane)) { textureStore(rt_out_a, hp, vec4f(0.)); return; }\n    let d = lp_direction(gid.xy % 8u);\n");
     source.push_str(crate::wgsl!("probe_cull.wgsl"));
-    source
+    super::jitter::appended(source)
 }
 
 const RECEIVER: &str = "    if (vd > 0. && lp_receiver(px, hp, c.xyz, n, vd)) { return; }\n";

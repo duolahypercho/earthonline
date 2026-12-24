@@ -86,7 +86,7 @@ pub(crate) fn source(listing: &str) -> String {
     swap(&mut s, TEXEL, TEXEL_SHARED);
     swap(&mut s, PREPARE, "    lg_prepare(gid.xy);\n");
     s.push_str(SHARED);
-    s
+    crate::rt_gi::lumen::jitter::appended(s)
 }
 
 pub(crate) fn pipeline(d: &wgpu::Device, layout: &wgpu::PipelineLayout, source: &str) -> wgpu::ComputePipeline {
