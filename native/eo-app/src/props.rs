@@ -2550,6 +2550,21 @@ impl PropsRuntime {
                 None => self.errors.push("props: instance arena full (boats)".into()),
             }
         }
+        // (`--house-plans`) a plan's fences (yards.rs `set_plan_fences`) join the measured ones' block, written again.
+        if self.world.is_some() && self.yards.pending.is_empty()
+            && let Some(all) = crate::yards::plan_update(&mut self.yards.seen)
+        {
+            uploads.cancel(|tag| tag != YARD_FENCE_UPLOAD);
+            let (at, n) = std::mem::take(&mut self.yards.block);
+            if n > 0 {
+                renderer.write(&ctx.queue, Target::PropInstances, at as u64 * 48, bytemuck::cast_slice(&vec![EMPTY; n as usize]));
+                self.alloc.free(at, n);
+            }
+            self.yards_bounds = None;
+            self.rt_yards.clear();
+            self.rt_props_dirty = true;
+            self.yards.pending = all;
+        }
         // The measured rear-yard fences (`--yard-detail`): one block too, drawn past the tiles' reach.
         if !self.yards.pending.is_empty() {
             let fences = std::mem::take(&mut self.yards.pending);
