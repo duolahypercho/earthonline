@@ -2250,6 +2250,17 @@ affect the numbers.
   `--no-vt-split-feedback` (default) restores the original VT path.
   The live `vt_split_feedback` counters distinguish a request from actual
   split submissions.
+* `--lamp-pick-fresh`, `--lamp-shadow-history`, `--lamp-tube-shadows` (all off;
+  each has a `--no-` form and a lab toggle of its name with underscores) work on
+  the lamp shadows of `--restir-di --restir-split-direct`. The first takes each
+  pixel's second lamp from blue noise stepped each frame and reuses no pick from
+  neighbours or the last frame. The second (with the first) keeps a history of
+  the share shadowed / unshadowed light, at most 16 frames, only the current one
+  where a ray stops at a moving person or vehicle. The third steps the shadow
+  ray along a tube lamp's length, for soft edges. Without them the pass's shaders
+  are unchanged. Known gap: doors and gates move and are lit by these lamps, but
+  only people, vehicles and posed figures shorten the history, so a swinging
+  door's shadow trails.
 * `--vt-visible-feedback` takes page requests from visible pixels only. With
   `--virtual-texturing` and a traced G-buffer, each opaque pixel writes one of
   its page lookups to an extra attachment and a compute pass adds them to the
