@@ -179,6 +179,19 @@ fn sky_visibility_kernel_validates() {
     });
 }
 
+/// A thread casts one ray: no loop over the rays stands round the trace.
+#[test]
+fn sky_visibility_casts_one_ray_a_thread() {
+    let text = crate::wgsl!("../sky_visibility.wgsl");
+    let fill = text.split_once("// sv:fill\n").unwrap().1.split_once("// sv:read\n").unwrap().0;
+    assert!(fill.contains(&format!("const SV_RAYS: u32 = {RAYS}u;")));
+    assert!(fill.contains(&format!("@workgroup_size({RAYS})")));
+    let body = fill.split_once("fn sv_fill(").unwrap().1;
+    let (traced, summed) = body.split_once("workgroupBarrier();").unwrap();
+    assert!(traced.contains("rt_hit_ex(") && !traced.contains("i < SV_RAYS"));
+    assert!(summed.contains("i < SV_RAYS") && !summed.contains("rt_hit_ex("));
+}
+
 /// (card) The kernel's own fit over its own directions, for scenes with a known answer: open
 /// sky, a ceiling over everything, a wall to the east that hides half the sky.
 #[test]

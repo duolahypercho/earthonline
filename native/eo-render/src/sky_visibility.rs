@@ -129,7 +129,7 @@ impl Grid {
     /// whichever way it looks, then ahead, then behind.
     fn take(&mut self, level: u32, ahead: Vec3, budget: usize, out: &mut Vec<Ask>, touched: &mut usize) {
         let l = LEVELS[level as usize];
-        let mut cast = |k: u32, held: &mut [Option<IVec3>], out: &mut Vec<Ask>| {
+        let cast = |k: u32, held: &mut [Option<IVec3>], out: &mut Vec<Ask>| {
             let c = self.origin + self.order[k as usize];
             held[slot(&l, c)] = Some(c);
             out.push(Ask { level, cell: c });
@@ -392,6 +392,7 @@ impl SkyVisibility {
         pass.set_pipeline(&self.fill);
         pass.set_bind_group(0, scene, &[]);
         pass.set_bind_group(1, &self.fill_bind, &[]);
-        pass.dispatch_workgroups((asks.len() as u32).div_ceil(16), 1, 1);
+        // one group a cell, a thread a ray
+        pass.dispatch_workgroups(asks.len() as u32, 1, 1);
     }
 }

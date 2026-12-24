@@ -42,40 +42,55 @@ const SV_REACH: f32 = 60.;
 const SV_CROWN: f32 = .15;
 const SV_STEPS: u32 = 6u;
 
-@compute @workgroup_size(16)
-fn sv_fill(@builtin(global_invocation_id) gid: vec3<u32>) {
-    if (gid.x >= u32(sv.origin[0].w)) { return; }
-    let ask = sv_asks[gid.x];
+// What each ray met: x the sky's share, y 1 where it began inside something.
+var<workgroup> sv_ray: array<vec2f, SV_RAYS>;
+
+fn sv_dir(i: u32) -> vec3f {
+    // even over the upper hemisphere
+    let y = (f32(i) + .5) / f32(SV_RAYS);
+    let r = sqrt(max(1. - y * y, 0.));
+    let phi = f32(i) * 2.3999632;
+    return vec3f(r * cos(phi), y, r * sin(phi));
+}
+
+// One group a cell, one thread a ray: rays traced one after another in one thread are a
+// long chain of waits that all later work of the frame stands behind.
+@compute @workgroup_size(48)
+fn sv_fill(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    let ask = sv_asks[group.x];
     let level = u32(ask.w);
     let p = (vec3f(ask.xyz) + .5) * SV_CELL[level];
+    let d = sv_dir(lane);
+    var sky = 1.;
+    var back = 0.;
+    var start = 1e-3;
+    for (var k = 0u; k < SV_STEPS; k++) {
+        let h = rt_hit_ex(p, d, start, SV_REACH, false, 0.);
+        if (!h.hit) { break; }
+        // people, cars and panes of glass are passed: the screen's term has the movers,
+        // and the sky comes in at a window
+        if ((h.flags & (RT_HF_PERSON | RT_HF_CAR_PAINT | RT_F_GLASS)) != 0u) {
+            start = h.t + .05;
+            continue;
+        }
+        if ((h.flags & RT_HF_BACKFACE) != 0u && k == 0u) { back = 1.; }
+        sky = select(0., SV_CROWN, (h.flags & RT_HF_FOLIAGE) != 0u);
+        break;
+    }
+    sv_ray[lane] = vec2f(sky, back);
+    workgroupBarrier();
+    if (lane != 0u) { return; }
     var up = 0.; var px = 0.; var nx = 0.; var pz = 0.; var nz = 0.;
     var backs = 0u;
     for (var i = 0u; i < SV_RAYS; i++) {
-        // even over the upper hemisphere
-        let y = (f32(i) + .5) / f32(SV_RAYS);
-        let r = sqrt(max(1. - y * y, 0.));
-        let phi = f32(i) * 2.3999632;
-        let d = vec3f(r * cos(phi), y, r * sin(phi));
-        var sky = 1.;
-        var start = 1e-3;
-        for (var k = 0u; k < SV_STEPS; k++) {
-            let h = rt_hit_ex(p, d, start, SV_REACH, false, 0.);
-            if (!h.hit) { break; }
-            // people, cars and panes of glass are passed: the screen's term has the movers,
-            // and the sky comes in at a window
-            if ((h.flags & (RT_HF_PERSON | RT_HF_CAR_PAINT | RT_F_GLASS)) != 0u) {
-                start = h.t + .05;
-                continue;
-            }
-            if ((h.flags & RT_HF_BACKFACE) != 0u && k == 0u) { backs += 1u; }
-            sky = select(0., SV_CROWN, (h.flags & RT_HF_FOLIAGE) != 0u);
-            break;
-        }
-        up += sky * d.y;
-        px += sky * max(d.x, 0.);
-        nx += sky * max(-d.x, 0.);
-        pz += sky * max(d.z, 0.);
-        nz += sky * max(-d.z, 0.);
+        let r = sv_dir(i);
+        let got = sv_ray[i];
+        up += got.x * r.y;
+        px += got.x * max(r.x, 0.);
+        nx += got.x * max(-r.x, 0.);
+        pz += got.x * max(r.z, 0.);
+        nz += got.x * max(-r.z, 0.);
+        backs += u32(got.y);
     }
     let w = 2. / f32(SV_RAYS);
     // a point inside something solid is no neighbour for a point outside it
