@@ -5,6 +5,8 @@
 //! rooms are textures, and their sizes constants of the shaders.
 
 use eo_assets::furnished_rooms::{self as set, Room};
+use eo_assets::interiors::HybridRoomAtlas;
+use std::sync::{Arc, OnceLock};
 
 /// The switch, and the form that takes it out again.
 pub const SWITCHES: [&str; 2] = ["--furnished-rooms", "--no-furnished-rooms"];
@@ -14,22 +16,59 @@ fn asked(args: &[String]) -> bool {
     args.iter().rev().find(|a| SWITCHES.contains(&a.as_str())).is_some_and(|a| a == SWITCHES[0])
 }
 
-/// Asked for, and their pictures are there.
-pub fn on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        let asked = asked(&std::env::args().collect::<Vec<_>>());
-        let there = asked && set::folder().is_some();
-        if asked && !there {
-            eprintln!("furnished rooms: not baked, or not in {}; the rooms stay as they were", set::SET.looked_in());
+/// The rooms' pictures, or why they are not drawn. One answer for the shaders, the atlas and the 3D
+/// rooms, given before the first of them asks: the shaders are built before the atlas is uploaded, so
+/// pictures that fail to load later would leave the shaders reading the first set as furnished.
+type Set<A> = Result<Arc<A>, String>;
+static SET: OnceLock<Set<HybridRoomAtlas>> = OnceLock::new();
+
+/// Loads them if they are asked for. The renderer calls it before it builds a shader; `bc7` is whether
+/// its device reads block-compressed textures.
+pub(crate) fn load(bc7: bool) -> &'static Set<HybridRoomAtlas> {
+    SET.get_or_init(|| {
+        let set = decide(asked(&std::env::args().collect::<Vec<_>>()), crate::look::shader_features().hybrid_rooms, || {
+            let atlas = set::load_cached(Some(&eo_assets::default_cache_dir()), bc7).map_err(|e| format!("{e:#}"))?;
+            atlas.ok_or_else(|| format!("not baked, or not in {}", set::SET.looked_in()))
+        });
+        if let Err(why) = &set && why != OFF {
+            eprintln!("furnished rooms: {why}; the rooms stay as they were, in the shaders too");
         }
-        there
+        set
     })
+}
+
+const OFF: &str = "off";
+
+fn decide<A>(asked: bool, hybrid: bool, pictures: impl FnOnce() -> Result<A, String>) -> Set<A> {
+    match (asked, hybrid) {
+        (false, _) => Err(OFF.into()),
+        (true, false) => Err("asked for without --hybrid-rooms, whose windows they are drawn in".into()),
+        (true, true) => pictures().map(Arc::new).map_err(|why| format!("asked for, not drawn: {why}")),
+    }
+}
+
+/// Their pictures for the atlas. None: the first set's.
+pub(crate) fn atlas() -> Option<Arc<HybridRoomAtlas>> {
+    load(true).as_ref().ok().cloned()
+}
+
+/// Asked for, and their pictures are loaded.
+pub fn on() -> bool {
+    load(true).is_ok()
+}
+
+/// For the status of a run or of the live game: "on", "off", or why they are not drawn though asked for.
+pub fn status() -> &'static str {
+    load(true).as_ref().map_or_else(|why| why.as_str(), |_| "on")
 }
 
 /// What rooms.wgsl reads them with.
 pub(crate) fn wgsl() -> String {
-    text(on().then(|| set::manifest().rooms.as_slice()))
+    text(rooms_of(load(true)))
+}
+
+fn rooms_of<A>(set: &Set<A>) -> Option<&'static [Room]> {
+    set.is_ok().then(|| set::manifest().rooms.as_slice())
 }
 
 /// How bright `room` is beside the others of its kind (offices, homes, lobbies, shops), as its own
@@ -70,6 +109,25 @@ mod tests {
     fn they_are_off_and_the_last_switch_wins() {
         let a = |s: &[&str]| asked(&s.iter().map(|x| x.to_string()).collect::<Vec<_>>());
         assert!(!a(&[]) && a(&["--furnished-rooms"]) && !a(&["--furnished-rooms", "--no-furnished-rooms"]) && a(&["--no-furnished-rooms", "--furnished-rooms"]));
+    }
+
+    /// The shaders and the atlas follow one answer: pictures that do not load leave both with the first
+    /// set, and the status says why. Only pictures that loaded make both furnished.
+    #[test]
+    fn pictures_that_fail_to_load_furnish_nothing() {
+        let broken = || Err::<u8, _>("furnished/08-c.png: sha256 differs".to_string());
+        for (set, says) in [
+            (decide(true, true, broken), "sha256 differs"),
+            (decide(true, false, || Ok(1u8)), "--hybrid-rooms"),
+            (decide(false, true, || -> Result<u8, String> { panic!("loaded though not asked for") }), OFF),
+        ] {
+            assert_eq!(text(rooms_of(&set)), text(None), "the first set's shaders");
+            assert!(set.as_ref().is_err_and(|why| why.contains(says)), "{set:?}");
+        }
+        let set = decide(true, true, || Ok(7u8));
+        assert_eq!(set.as_deref(), Ok(&7));
+        assert!(text(rooms_of(&set)).contains("RM_FURNISHED: bool = true;") && text(None).contains("RM_FURNISHED: bool = false;"));
+        assert!(!on() && atlas().is_none() && status() == OFF, "a test run asks for none");
     }
 
     /// Twenty-four rooms as the packing script lists them.

@@ -2761,6 +2761,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
         "enabled": args.look.hybrid_rooms,
         "live": renderer.hybrid_rooms_live(),
         "atlas_hybrid": renderer.rooms.is_hybrid,
+        "furnished": eo_render::furnished_rooms::status(),
         "stats": renderer.hybrid_rooms_stats().map(|s| serde_json::json!({
             "resident_tiles": s.resident_tiles,
             "resident_rooms": s.resident_rooms,

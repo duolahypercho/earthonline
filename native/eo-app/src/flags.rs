@@ -174,6 +174,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
             "reflection_probes":renderer.planet_scene().is_none() && renderer.probe_grid.active(&renderer.look),
             "registered_interior_volumes":renderer.look.interior_volume_count()
         },
+        "furnished_rooms":eo_render::furnished_rooms::status(),
         "agents":agents,
         "glass_by_material":renderer.glass_runs_status(),
         "light_by_cause":eo_render::light_by_cause::status(),

@@ -5,7 +5,7 @@
 //! seal took the ray away, and the open sky stood in for the unsealed share, whichever way the glass
 //! faced: a clock 35 cm from the window wall mirrored the sky at 24,000 cd/m2 and showed a white
 //! disc in a room of 100. Rooms that seal the sun too (stations) keep their captured reflections.
-//! Read at start-up: it is a constant of the shaders.
+//! It is a constant of the shaders, so a live A/B job can flip it.
 
 /// The switch, and the form that takes it out again.
 pub const SWITCHES: [&str; 2] = ["--room-glass", "--no-room-glass"];
@@ -17,7 +17,8 @@ fn asked(args: &[String]) -> bool {
 
 pub fn on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| asked(&std::env::args().collect::<Vec<_>>()))
+    let on = *ON.get_or_init(|| asked(&std::env::args().collect::<Vec<_>>()));
+    crate::lab::toggle_bool("room_glass", on) // a live A/B job's side (lab.rs)
 }
 
 /// look_light.wgsl's constant.
