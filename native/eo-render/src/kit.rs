@@ -2154,7 +2154,7 @@ pub fn inputs_key_with(repo_root: &Path, palette: &[String], streets: bool, stre
         if crate::enterable::house_plans() {
             // the rooms from the templates: the fitter (bump with any change to enterable_plans.rs
             // that moves drawn geometry) and the data it reads
-            h.update(b"house-plans-v2"); // v2: walls stop under the slab above
+            h.update(b"house-plans-v3"); // v2: walls stop under the slab above; v3: no open leaf parts a hall
             if crate::enterable_plans::exit_plans() {
                 h.update(b"house-exits-v1");
             }
