@@ -42,9 +42,9 @@ CAFE = json.load(open(os.path.join(ROOT, 'public', 'data', 'interiors', 'cafe-01
 
 SHOP = dict(rw=5.3, rh=3.9, depth=6.7)  # a 4.2 m bay under a 3 m head, as rooms.wgsl frames it
 # the panes a room is seen through, by the room's width: sill, middle to side, head (offices, lobbies and shops as
-# `rm_office_floor` and `rm_hybrid_room` frame them; a home's window is 1.8 x 1.75 m over the usual sill. estimate: its
-# size, the middle of what the city's homes have; the game sets each home's own window anywhere along this wall)
-PANES = {5.7: (0.75, 1.5, 2.65), 8.2: (0.12, 2.1, 3.12), 5.3: (0.25, 2.1, 3.25), 3.4: (0.75, 0.9, 2.5)}
+# `rm_office_floor` and `rm_hybrid_room` frame them. estimate: a home's, the kit's usual home window, 1.1 x 1.6 m
+# (window_joinery.rs `FAR_HOME_M`), in the middle of a wall along which the game sets each home's own window)
+PANES = {5.7: (0.75, 1.5, 2.65), 8.2: (0.12, 2.1, 3.12), 5.3: (0.25, 2.1, 3.25), 3.4: (0.75, 0.55, 2.35)}
 
 
 def aov(mat, colour, rough, glow=0.0):
