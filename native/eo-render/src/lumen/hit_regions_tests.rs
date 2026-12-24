@@ -25,7 +25,7 @@ fn each(body: impl Fn(&str, &str, &str, bool)) {
                             let integrate = rt_gi::lumen_source(false, false);
                             h::with_test_mode(h::TestMode::Cells, || {
                                 for regions in [false, true] {
-                                    for (rays, source) in [(&h::PROBES, &trace), (&h::ADAPTIVE_PROBES, &trace), (&h::RECEIVERS, &integrate)] {
+                                    for (rays, source) in [(&h::PROBES, &trace), (&h::RECEIVERS, &integrate)] {
                                         for (kernel, _, entry, text) in rays.kernels(source, regions) {
                                             body(kernel, entry, &text, regions);
                                         }

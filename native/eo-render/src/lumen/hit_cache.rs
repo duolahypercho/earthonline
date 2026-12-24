@@ -86,6 +86,8 @@ pub(crate) struct Rays {
     pick: &'static str,
     /// Whether this set, the first of a frame, also sweeps the cells.
     sweeps: bool,
+    /// Whether `--hit-cache-regions` may speak for these rays.
+    regions: bool,
 }
 
 pub(crate) static PROBES: Rays = Rays {
@@ -107,11 +109,13 @@ fn lh_find_rays(@builtin(workgroup_id) lp_group: vec3<u32>, @builtin(local_invoc
     declarations: waves::probe_declarations,
     pick: "probe-pick",
     sweeps: true,
+    regions: true,
 };
 
 /// (`--lumen-adaptive-probes`) the probes' kernels again, under their own name.
 /// The uniform probes already swept the cells this frame.
-pub(crate) static ADAPTIVE_PROBES: Rays = Rays { name: "lumen-adaptive", sweeps: false, ..PROBES };
+/// Their stage has no place left for the regions' table: these rays ask as without it.
+pub(crate) static ADAPTIVE_PROBES: Rays = Rays { name: "lumen-adaptive", sweeps: false, regions: false, ..PROBES };
 
 pub(crate) static RECEIVERS: Rays = Rays {
     name: "lumen-list",
@@ -133,6 +137,7 @@ fn lh_find_rays(@builtin(global_invocation_id) item: vec3<u32>) {
     declarations: || "",
     pick: "list-pick",
     sweeps: false,
+    regions: true,
 };
 
 impl Rays {
@@ -329,9 +334,9 @@ struct Regions {
     /// A word of 0 and a word of 1, to copy into the header.
     words: wgpu::Buffer,
     wake: AtomicBool,
-    /// Awake cubes, samples judged, wakes by samples, by geometry, of all.
-    seen: Counts<5>,
-    last: std::sync::Mutex<[u32; 5]>,
+    /// The header's counters (`LR_AWAKE_COUNT` to `LR_UNJUDGED`).
+    seen: Counts<13>,
+    last: std::sync::Mutex<[u32; 13]>,
 }
 
 impl Regions {
@@ -360,7 +365,9 @@ impl Regions {
         // the lab's status shows them with the other caches' events
         if let Some(now) = self.seen.read(enc, &self.table, |_| {}) {
             let mut last = self.last.lock().unwrap();
-            for (i, name) in ["awake now", "samples judged", "woken by samples", "woken by geometry", "all woken"].into_iter().enumerate() {
+            const COUNTERS: [(usize, &str); 6] = [(0, "awake now"), (1, "samples judged"), (2, "woken by samples"),
+                (3, "woken by geometry"), (4, "all woken"), (12, "samples unjudged")];
+            for (i, name) in COUNTERS {
                 let new = if i == 0 { now[0] } else { now[i].saturating_sub(last[i]) };
                 if new > 0 {
                     crate::cache_log::note("hit_regions", name, u64::from(new));
@@ -453,7 +460,7 @@ impl Kernels {
     /// One of the gather's two sets of rays.
     pub(crate) fn of(d: &wgpu::Device, shared: &Shared<'_>, cells: &Arc<Cells>, rays: &Rays,
         outputs: &[wgpu::BindGroupLayoutEntry], own: &[u32], source: &str) -> Self {
-        Self::new(d, shared, cells, rays.name, outputs, own, rays.kernels(source, cells.regions()))
+        Self::new(d, shared, cells, rays.name, outputs, own, rays.kernels(source, cells.regions() && rays.regions))
     }
 
     pub(crate) fn active(&self) -> bool { self.cells.active() }
