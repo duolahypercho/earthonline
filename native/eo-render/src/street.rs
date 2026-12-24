@@ -1254,7 +1254,7 @@ pub fn cook_pack(set: &StreetSet, tile: u32) -> StreetPack {
         .then(|| crate::cc0_decals::pack(key, eo_street::STREET_TILE_M as f32, crate::cc0_decals::place(&set.world, key)));
     let sem_bytes = sem.map(|s| bytemuck::cast_slice(&s).to_vec());
     let city = crate::city_clusters::on().then(|| crate::city_clusters::cook_draw(ObjectKind::Street as u32, &verts, &tex)).flatten();
-    let drawn = crate::drawn_ground::on().then(|| crate::drawn_ground::heights(&mesh, key, |x, z| set.world.ground(x, z).max(eo_data::SEA_LEVEL_Y)));
+    let drawn = crate::drawn_ground::on().then(|| crate::drawn_ground::heights(key, |x, z| set.world.ground(x, z).max(eo_data::SEA_LEVEL_Y), |x, z| set.world.paved_heights(x, z), |x, z| set.world.open_ground_at(x, z)));
     StreetPack {
         drawn,
         city,

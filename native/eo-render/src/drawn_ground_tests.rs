@@ -76,17 +76,15 @@ fn drawn_ground_boxes_land_on_the_tile_and_hold_the_difference() {
 
 #[test]
 fn drawn_ground_takes_the_highest_paving_and_fills_from_next_door() {
-    let quad = |x0: f32, x1: f32, y: f32| [[x0, y, 0.0], [x1, y, 0.0], [x1, y, 128.0], [x0, y, 128.0]];
-    let mut mesh = TileMesh::default();
-    for q in [quad(0.0, 40.0, 0.5), quad(0.0, 16.0, 0.65), quad(0.0, 40.0, 30.0)] {
-        let base = mesh.positions.len() as u32;
-        mesh.positions.extend(q);
-        mesh.indices.extend([0, 1, 2, 0, 2, 3].map(|i| base + i));
-    }
-    let got = heights(&mesh, (0, 0), |_, _| 0.0);
+    // paving west of x = 40, a kerb higher west of x = 16, a deck 30 m up
+    let paved = |x: f64, _z: f64| if x < 16.0 { vec![0.5, 0.65, 30.0] } else if x < 40.0 { vec![0.5, 30.0] } else { vec![] };
+    let got = heights((0, 0), |_, _| 0.0, paved, |_, _| -0.25);
     assert_eq!((got[0], got[2], got[4]), (0.65, 0.5, 0.5), "the highest ground, the deck at 30 m left out");
     assert_eq!(got[6], 0.5, "two cells past the paving: the nearest's");
-    assert!(got[7].is_nan(), "farther: none");
+    assert_eq!(got[7], -0.25, "farther: the open ground");
+    // on a slope the filled cells keep their own survey under them
+    let slope = heights((0, 0), |x, _| 0.1 * x, |x, z| if x < 40.0 { vec![0.1 * x + 0.5] } else { let _ = z; vec![] }, |x, _| 0.1 * x);
+    assert!((slope[6] - (0.1 * 52.0 + 0.5)).abs() < 1e-4, "{}", slope[6]);
 }
 
 /// Wall feet in saved frames: x, z and the drawn pavement's height there (read from the depth).
@@ -124,11 +122,12 @@ fn drawn_ground_plane_meets_the_pavement_at_wall_feet() {
     let mut texel = |i: i64, j: i64| {
         let n = CELLS as i64;
         let key = (i.div_euclid(n) as i32, j.div_euclid(n) as i32);
-        let got = tiles.entry(key).or_insert_with(|| heights(&world.drawn_mesh(key), key, survey));
+        let got = tiles.entry(key).or_insert_with(|| heights(key, survey, |x, z| world.paved_heights(x, z), |x, z| world.open_ground_at(x, z)));
         let ground = f16_value(f16_bits(survey((i as f64 + 0.5) * cell, (j as f64 + 0.5) * cell) as f32));
         let h = got[(j.rem_euclid(n) * n + i.rem_euclid(n)) as usize];
         (ground, if h.is_finite() { f16_value(f16_bits(h - ground)) } else { 0.0 })
     };
+    let (mut wrong, mut report) = (vec![], vec![]);
     for place in ["market", "castro", "sunset"] {
         let (mut before, mut after) = (vec![], vec![]);
         for &(_, x, z, y) in FEET.iter().filter(|f| f.0 == place) {
@@ -150,8 +149,13 @@ fn drawn_ground_plane_meets_the_pavement_at_wall_feet() {
         };
         let (b, a) = (shares(&mut before), shares(&mut after));
         println!("{place}: {} wall feet, |pavement - ground here| median / 95 %: survey {:.3} / {:.3} m, drawn {:.3} / {:.3} m", before.len(), b.0, b.1, a.0, a.1);
-        assert!(b.0 > 0.3, "{place}: the survey is off today");
         // (a stepped street keeps what 8 m cells cannot hold)
-        assert!(a.0 < if place == "castro" { 0.6 } else { 0.2 }, "{place}: {:.3} m", a.0);
+        report.push(format!("{place}: survey {:.3} / {:.3} m, drawn {:.3} / {:.3} m", b.0, b.1, a.0, a.1));
+        if !(b.0 > 0.3 && a.0 < if place == "castro" { 0.6 } else { 0.2 }) {
+            wrong.push(format!("{place}: survey {:.3} / {:.3} m, drawn {:.3} / {:.3} m (median / 95 %)", b.0, b.1, a.0, a.1));
+        }
     }
+    // (the numbers go to the file cargo_agent keeps when this is set; else they show on failure)
+    let _ = std::fs::write(std::env::temp_dir().join("eo-drawn-ground-feet.txt"), report.join("\n"));
+    assert!(wrong.is_empty(), "{wrong:?} of {report:?}");
 }

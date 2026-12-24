@@ -7,7 +7,7 @@
 //! (`amb_ground_here`, one fetch as before). The difference is small, so a half float holds it to a
 //! millimetre.
 //!
-//! A street tile's worker finds the drawn height at its cells' centres (`heights`); the values go
+//! A street tile's worker finds the paving at its cells' centres (`heights`); the values go
 //! up when the tile is first shown and stay when it leaves: they belong to the city, not to what is
 //! resident, so nothing pops back. Far cells never loaded keep the survey. A stepped street keeps
 //! an error that 8 m cells cannot hold.
@@ -15,7 +15,6 @@
 //! Lab toggle `drawn_ground_plane` (0: every difference written as 0, the survey; needs the launch
 //! switch, which builds the texture and the shaders).
 
-use eo_street::mesh::TileMesh;
 use std::borrow::Cow;
 use std::sync::LazyLock;
 
@@ -69,66 +68,33 @@ pub(crate) fn drawn() -> bool {
     on() && crate::lab::toggle_bool(TOGGLE, true)
 }
 
-/// The drawn ground at the centre of each of a street tile's cells (rows along z), NaN where
-/// neither the cell nor one near it has any: the highest near-level triangle of the tile's mesh
-/// round the survey height `survey`.
-pub fn heights(mesh: &TileMesh, key: (i32, i32), survey: impl Fn(f64, f64) -> f64) -> Box<[f32; CELLS * CELLS]> {
+/// The drawn ground at the centre of each of a street tile's cells (rows along z): the highest
+/// paving there round the survey height `survey`; where the centre has none (under a building),
+/// the nearest cell's within `NEAREST`, as far over its own survey; past that the open ground.
+/// `paved` gives every walkable street surface over a point (`StreetWorld::paved_heights`, which
+/// also has what a neighbouring tile's mesh draws there), `open` the open ground.
+pub fn heights(key: (i32, i32), survey: impl Fn(f64, f64) -> f64, paved: impl Fn(f64, f64) -> Vec<f64>, open: impl Fn(f64, f64) -> f64) -> Box<[f32; CELLS * CELLS]> {
     let cell = crate::ambient_bake::PLANE_CELL_M;
     let origin = [key.0 as f64 * eo_street::STREET_TILE_M, key.1 as f64 * eo_street::STREET_TILE_M];
-    let centre = |i: usize, j: usize| [origin[0] + (i as f64 + 0.5) * cell, origin[1] + (j as f64 + 0.5) * cell];
-    let ground: Vec<f64> = (0..CELLS * CELLS).map(|k| { let c = centre(k % CELLS, k / CELLS); survey(c[0], c[1]) }).collect();
-    let mut found = [f32::NAN; CELLS * CELLS];
-    for tri in mesh.indices.chunks_exact(3) {
-        let [a, b, c] = [0, 1, 2].map(|k| mesh.positions[tri[k] as usize].map(f64::from));
-        let (u, v) = ([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c[0] - a[0], c[1] - a[1], c[2] - a[2]]);
-        let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
-        // walls and kerb faces are not ground
-        if n[1] * n[1] < 0.49 * (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]) {
-            continue;
-        }
-        let det = u[0] * v[2] - v[0] * u[2];
-        if det.abs() < 1e-12 {
-            continue;
-        }
-        let span = |axis: usize, from: f64| {
-            let lo = a[axis].min(b[axis]).min(c[axis]);
-            let hi = a[axis].max(b[axis]).max(c[axis]);
-            (((lo - from) / cell - 0.5).ceil().max(0.0) as usize)..(((hi - from) / cell - 0.5).floor() as isize + 1).clamp(0, CELLS as isize) as usize
-        };
-        for j in span(2, origin[1]) {
-            for i in span(0, origin[0]) {
-                let p = centre(i, j);
-                let (dx, dz) = (p[0] - a[0], p[1] - a[2]);
-                let (s, t) = ((dx * v[2] - v[0] * dz) / det, (u[0] * dz - dx * u[2]) / det);
-                if s < -1e-6 || t < -1e-6 || s + t > 1.0 + 1e-6 {
-                    continue;
-                }
-                let h = a[1] + s * u[1] + t * v[1];
-                let k = j * CELLS + i;
-                if h >= ground[k] - UNDER_M && h <= ground[k] + OVER_M && !(found[k] as f64 >= h) {
-                    found[k] = h as f32;
-                }
-            }
-        }
-    }
-    // the cells without one take the nearest's, as far over their own survey
-    let mut out = Box::new(found);
-    for k in 0..CELLS * CELLS {
-        if !found[k].is_nan() {
-            continue;
-        }
-        let (i, j) = ((k % CELLS) as i32, (k / CELLS) as i32);
+    const SIDE: i32 = CELLS as i32 + 2 * NEAREST;
+    let centre = |i: i32, j: i32| [origin[0] + (f64::from(i - NEAREST) + 0.5) * cell, origin[1] + (f64::from(j - NEAREST) + 0.5) * cell];
+    // the paving over the survey at each centre of the tile and `NEAREST` cells round it
+    let over: Vec<Option<f64>> = (0..SIDE * SIDE).map(|k| {
+        let [x, z] = centre(k % SIDE, k / SIDE);
+        let ground = survey(x, z);
+        paved(x, z).into_iter().filter(|h| *h >= ground - UNDER_M && *h <= ground + OVER_M).max_by(f64::total_cmp).map(|h| h - ground)
+    }).collect();
+    let mut out = Box::new([f32::NAN; CELLS * CELLS]);
+    for (k, value) in out.iter_mut().enumerate() {
+        let (i, j) = ((k % CELLS) as i32 + NEAREST, (k / CELLS) as i32 + NEAREST);
         let near = (-NEAREST..=NEAREST).flat_map(|dj| (-NEAREST..=NEAREST).map(move |di| (di, dj)))
-            .filter_map(|(di, dj)| {
-                let (x, y) = (i + di, j + dj);
-                let at = (0..CELLS as i32).contains(&x) && (0..CELLS as i32).contains(&y);
-                let m = at.then(|| y as usize * CELLS + x as usize)?;
-                (!found[m].is_nan()).then(|| (di * di + dj * dj, found[m] as f64 - ground[m]))
-            })
+            .filter_map(|(di, dj)| over[((j + dj) * SIDE + i + di) as usize].map(|o| (di * di + dj * dj, o)))
             .min_by_key(|(d, _)| *d);
-        if let Some((_, over)) = near {
-            out[k] = (ground[k] + over) as f32;
-        }
+        let [x, z] = centre(i, j);
+        *value = match near {
+            Some((_, o)) => (survey(x, z) + o) as f32,
+            None => open(x, z) as f32,
+        };
     }
     out
 }
