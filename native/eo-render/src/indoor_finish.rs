@@ -5,7 +5,8 @@
 //! their kind and their height over the ground. None of it asks on which side of a wall a surface
 //! is, so a room got a granite base, rain streaks and a dark joint 0.36 m over its floor. A
 //! surface that faces the inside of an interior volume (interior_volumes.rs) sealed from the sky
-//! takes none of them: no rain falls there. A finish that flattens its scan's relief there fills
+//! takes none of them, nor the run-off and soot of the wall it stands in (facade_age.wgsl
+//! `fw_apply`): no rain falls there. A finish that flattens its scan's relief there fills
 //! the scan's pits as much (cc0.wgsl `room_relief`): a room's smooth paint is drawn from the
 //! outdoor stucco's scan and kept its black pits. The volume ends just behind the walls' faces, so
 //! an upright face that looks into it from inside the wall (a door leaf, a sash, a casing) counts
@@ -93,6 +94,55 @@ mod tests {
         assert!(!indoors([2.0, 1.2, -0.40], into), "a fence or a wall beyond the house's own");
         assert!(!indoors([2.0, 3.2, -0.10], into), "the storey over the room");
         assert!(!indoors([-0.10, 1.2, -3.0], into), "the street");
+    }
+
+    /// The run-off drawn under an unmarked wall's storey lines (facade_age.wgsl `fw_apply`: every
+    /// 3.25 m from 0.85 m over the street) ends in an edge, which stood 1.3 m over the floor of a
+    /// room one storey up. A street wall keeps it; a room's wall keeps its own paint, whatever its
+    /// height and wear.
+    #[test]
+    fn no_rain_runs_down_a_rooms_wall() {
+        use crate::look::{self, AAA_DETAIL, ShaderFeatures};
+        use crate::wgsl_cpu::{Shader, V};
+        use wgpu::naga;
+        FORCED.with(|s| s.set(Some(true)));
+        let f = ShaderFeatures { interior_volumes: true, facade_patina: true, aaa_buildings: AAA_DETAIL, ..ShaderFeatures::NONE };
+        let src = look::with_shader_features(f, || look::city_shader_source_class(look::CITY_GENERAL));
+        FORCED.with(|s| s.set(None));
+        let mut shader = Shader::new(naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src))));
+        shader.stub("amb_on", V::B(false));
+        let with = |of: &str, fields: &[(&str, V)]| {
+            let mut v = shader.zeros(of);
+            let V::L(l) = &mut v else { unreachable!() };
+            for (name, value) in fields {
+                l[shader.member(of, name)] = value.clone();
+            }
+            v
+        };
+        const PAINT: [f32; 3] = [0.62, 0.60, 0.55];
+        shader.store(&shader.global("objects"), V::L(vec![with("Object", &[("max", V::vec(&[8.0, 7.2, 0.0])), ("kind", V::U(5))])]));
+        shader.store(&shader.global("fa_ages"), V::L(vec![V::vec(&[3.6, 0.0, 0.0, 0.0])]));
+        let material = with("Material", &[("flags", V::U(crate::facade::material_flags("interior-smooth-plaster", false, false)))]);
+        let start = shader.mark();
+        // the paint's green left at `h` over the street, a mean along the wall
+        let left = |indoors: bool, h: f32| {
+            shader.store(&shader.global("ivf_indoors"), V::B(indoors));
+            let of = |along: f32| {
+                let s = shader.alloc(with("Surface", &[("albedo", V::vec(&PAINT)), ("rough", V::F(0.8)), ("ao", V::F(1.0))]));
+                let (world, n, d) = (V::vec(&[along, h, 0.0]), V::vec(&[0.0, 0.0, 1.0]), V::vec(&[0.002, 0.0, 0.0]));
+                shader.call("fw_apply", vec![s.clone(), material.clone(), world, n, V::U(0), V::F(-1.0), V::vec(&[0.0, 0.0]), V::F(0.0), d, V::vec(&[0.0, 0.002, 0.0])]);
+                let out = shader.load(&s).list()[shader.member("Surface", "albedo")].floats()[1] / PAINT[1];
+                shader.forget(start);
+                out
+            };
+            (0..40).map(|k| of(0.13 * k as f32)).sum::<f32>() / 40.0
+        };
+        let (under, over) = (left(false, 4.06), left(false, 4.14));
+        println!("a street wall under and over the line at 4.10 m: {under:.3} and {over:.3}");
+        assert!(under < over - 0.02, "the line this keeps out of rooms: {under} and {over}");
+        for h in [0.02, 0.3, 1.0, 2.9, 4.06, 4.14, 5.4, 6.9] {
+            assert_eq!(left(true, h), 1.0, "{h} m up");
+        }
     }
 
     /// A mistake in the shader's own text shows only when it is built, and both switches are off

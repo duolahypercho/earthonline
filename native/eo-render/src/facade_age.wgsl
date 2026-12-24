@@ -1292,6 +1292,11 @@ fn fw_streak(x: f32, depth: f32, xc: f32, key: vec3<i32>, salt: u32, wear: f32, 
 }
 
 fn fw_apply(s: ptr<function, Surface>, m: Material, world: vec3<f32>, ng: vec3<f32>, object: u32, code: f32, dcode: vec2<f32>, depth: f32, dpx: vec3<f32>, dpy: vec3<f32>) {
+// sf:INDOOR_FINISH&INTERIOR_VOLUMES+
+    if (ivf_indoors) { // (draw.wgsl) no rain runs down a room's wall, and no parapet stands over it
+        return;
+    }
+// sf:end
     let cls = (m.flags >> 8u) & 7u;
     if (cls == FA_AGE_ROOF || cls == FA_AGE_METAL) {
         return;

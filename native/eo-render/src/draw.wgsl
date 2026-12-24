@@ -6242,6 +6242,9 @@ fn shade(in: VOut) -> vec4<f32> {
             if (amb_on()) {
                 base_y = amb_plane(in.world.xz + n.xz * 0.45).z;
             }
+// sf:STREETSCAPE_SEAMS&INDOOR_FINISH&INTERIOR_VOLUMES+
+            base_y = select(base_y, -1e6, ivf_indoors); // a room's wall meets no pavement
+// sf:STREETSCAPE_SEAMS+
             let h_seam = in.world.y - base_y;
             if (h_seam > -0.18 && h_seam < 0.58) {
                 let h_pos = max(h_seam, 0.0);
