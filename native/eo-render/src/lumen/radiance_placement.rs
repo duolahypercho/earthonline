@@ -55,6 +55,10 @@ pub(super) struct Clipmaps {
     /// Cells the last step gave a new place because the grid moved (a restart's cells are not
     /// counted: they are counted as the restart).
     pub scrolled: usize,
+    /// (`--local-light-updates`) room left in the update list for revoked probes.
+    pub holes: super::holes::Window,
+    /// The last step's room and the frame's number for its count.
+    pub room: (u32, usize),
     pub pending: usize,
     pub max_age: u64,
     pub levels: [u32; CASCADES],
@@ -70,6 +74,8 @@ impl Default for Clipmaps {
             frames: 0,
             resets: 0,
             scrolled: 0,
+            holes: Default::default(),
+            room: (0, 0),
             pending: 0,
             max_age: 0,
             levels: [0; CASCADES],
@@ -83,6 +89,7 @@ impl Clipmaps {
         if fresh {
             self.resets += 1;
             self.restart = true;
+            self.holes.close();
         }
         fresh
     }
@@ -175,6 +182,11 @@ impl Clipmaps {
                 }
             }
         }
+        // (a restart refills everything: no room is left beside it)
+        let (number, spare) = self.holes.next(budget);
+        let spare = if self.restart { 0 } else { spare };
+        self.room = (number, spare);
+        let budget = budget - spare;
         self.restart = false;
         for bucket in &mut self.buckets {
             if updates.len() >= budget {
@@ -195,6 +207,21 @@ impl Clipmaps {
                 self.levels[t.entry[0] as usize] += 1;
                 updates.push(t.entry);
             }
+        }
+        // The room for revoked probes (`radiance_holes.rs`): the next in turn, not counted as
+        // traced, so those the kernel writes over lose nothing.
+        let want = updates.len() + spare;
+        let (slots, frames) = (&self.slots, self.frames);
+        for bucket in &mut self.buckets {
+            if updates.len() >= want {
+                break;
+            }
+            bucket.retain(|t| slots[t.slot].traced != frames);
+            let n = bucket.len().min(want - updates.len());
+            if n < bucket.len() {
+                bucket.select_nth_unstable_by_key(n, |v| (slots[v.slot].traced, v.distance, v.slot));
+            }
+            updates.extend(bucket[..n].iter().map(|t| t.entry));
         }
         (reset.len(), updates.len())
     }
@@ -275,6 +302,20 @@ mod tests {
         cache.invalidate();
         cache.step(Vec3::X * spacing(0), 0, &mut reset, &mut work);
         assert_eq!((cache.scrolled, reset.len()), (0, TOTAL_PROBES));
+    }
+    #[test]
+    fn lumen_radiance_cache_room_for_revoked_probes_marks_only_the_rest_traced() {
+        let mut cache = Clipmaps::default();
+        let (mut reset, mut work) = (vec![], vec![]);
+        cache.step(Vec3::ZERO, TOTAL_PROBES, &mut reset, &mut work);
+        cache.holes.changed();
+        cache.step(Vec3::ZERO, 1024, &mut reset, &mut work);
+        assert_eq!((work.len(), cache.room.1), (1024, 256), "the list keeps its length");
+        assert_eq!(cache.slots.iter().filter(|s| s.traced == cache.frames).count(), 1024 - 256);
+        let mut all = work.clone();
+        all.sort_unstable();
+        all.dedup();
+        assert_eq!(all.len(), 1024, "no probe twice");
     }
     #[test]
     fn lumen_radiance_cache_priority_selects_untraced_then_older_and_finer() {
