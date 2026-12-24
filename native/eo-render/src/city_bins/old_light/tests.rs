@@ -209,10 +209,11 @@ fn half_at(picture: &(Vec<u8>, usize), pixel: usize, channel: usize) -> f32 {
     f16_value(u16::from_le_bytes([picture.0[k], picture.0[k + 1]]))
 }
 
-/// `on` against `off`: the pictures are depth, colour, A, B, N, C, D, K.
+/// `on` against `off`: the pictures are depth, colour, A, B, N, C and, with traced diffuse light, D, K.
 /// Returns how many near pixels have a share that is not the whole (A green positive).
 fn held(name: &str, off: &Picture, on: &Picture, wrong: &mut Vec<String>) -> usize {
-    for (t, picture) in ["depth", "colour", "A", "B", "N", "C", "D", "K"].into_iter().enumerate() {
+    assert_eq!(off.len(), on.len(), "{name}: another G-buffer");
+    for (t, picture) in ["depth", "colour", "A", "B", "N", "C", "D", "K"].into_iter().enumerate().take(off.len()) {
         if matches!(picture, "colour" | "A" | "C") {
             continue;
         }
@@ -231,7 +232,7 @@ fn held(name: &str, off: &Picture, on: &Picture, wrong: &mut Vec<String>) -> usi
         for c in 0..3 {
             let (x, y) = (half_at(&off[1], p, c), half_at(&on[1], p, c));
             // a step of each part of the sum, and one of the sum
-            let parts = [2, 5, 7].map(|k| half_at(&off[k], p, c).abs());
+            let parts = [2, 5, 7].map(|k| off.get(k).map_or(0.0, |o| half_at(o, p, c).abs()));
             let room = parts.map(step).iter().sum::<f32>() + step(parts.iter().sum::<f32>() + x.abs().max(y.abs()));
             let part = (x - y).abs() / room;
             farthest = if part.is_nan() { f32::INFINITY } else { farthest.max(part) };
@@ -269,7 +270,7 @@ fn drop_replaced_light_draws_the_same_picture_gpu() {
     // those pixels are ones whose share is not the whole
     let room = InteriorVolume::from_basis([-8.0, -40.0], [1.0, 0.0], [0.0, 1.0], [16.0, 38.0], -0.6, 12.0, IV_SEAL_SUN | IV_SEAL_SKY).unwrap();
     let finishes = ShaderFeatures { rt_gi: true, interior_volumes: true, physical_materials: true, ..base };
-    for features in [ShaderFeatures { rt_gi: true, ..base }, base, finishes] {
+    for (features, pictures) in [(ShaderFeatures { rt_gi: true, ..base }, 8), (base, 6), (finishes, 8)] {
         let sealed = features.interior_volumes;
         toggle(true);
         with_requested(true, || crate::rt_scene::with_test_ray_queries(|| with_shader_features(features, || CityClasses::with(true, || {
@@ -306,6 +307,7 @@ fn drop_replaced_light_draws_the_same_picture_gpu() {
                 };
                 let (off, on) = (run(false), run(true));
                 hold(&r, false);
+                assert_eq!(off.len(), pictures, "{name}: another G-buffer");
                 assert!(number(&r, "failed") == 0, "{name}: {}", r.city_bins_status());
                 let part = held(name, &off, &on, &mut wrong);
                 if sealed && name == "walls" && part == 0 {
