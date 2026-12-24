@@ -250,7 +250,9 @@ impl Classes {
         let words = signature::words(&self.live[record]);
         let same = if words == signature::words(&self.made[record]) { Some(self.base[record]) } else { self.by_words.get(&words).copied() };
         let Some(base) = same else { return self.never().unwrap_or(self.base[record]) };
-        let own = bits & MATERIAL != 0 && self.cases.contains(&record) && !self.demoted.contains(&record);
+        // (a record of its own is built with its numbers as made: not once they were written)
+        let as_made = words == signature::words(&self.made[record]);
+        let own = as_made && bits & MATERIAL != 0 && self.cases.contains(&record) && !self.demoted.contains(&record);
         let mut folds = if own { MATERIAL } else { 0 };
         if bits & TAG != 0 && self.untagged[record] {
             folds |= TAG;
@@ -273,7 +275,9 @@ impl Classes {
             Some(&n) => n,
             None if next < self.one.len() => {
                 self.given.insert(key, next as u32);
-                self.one[next] = record;
+                // the constants are read off this record as it was made: one of the class's own,
+                // never one that was written into it since
+                self.one[next] = if own { record } else { self.one[base as usize] };
                 self.folds[next] = folds;
                 next as u32
             }
