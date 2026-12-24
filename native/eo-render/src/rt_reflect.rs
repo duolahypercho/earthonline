@@ -507,10 +507,12 @@ impl RtReflect {
         });
         let hemisphere = reflection::hemisphere_active();
         let source = source_with_hemisphere(hemisphere);
+        // (`--one-light-cache` bit 4) every kernel cut from it reads the cells at its hits
+        let source = if read_cells.is_some() { reads_cells(&source) } else { source };
         let any_hit_source = crate::rt_near::build_cache().then(|| crate::rt_near::cache_any_hit(&source)).flatten();
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rt_reflect.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(if read_cells.is_some() { reads_cells(&source).into() } else { source.as_str().into() }),
+            source: wgpu::ShaderSource::Wgsl(source.as_str().into()),
         });
         let pipe_in = |module: &wgpu::ShaderModule, label: &str, bgl: &wgpu::BindGroupLayout| {
             let mut groups = vec![Some(scene.bind_group_layout()), Some(&bgl_frame), Some(bgl)];
@@ -523,13 +525,16 @@ impl RtReflect {
         let pipe = |label: &str, bgl: &wgpu::BindGroupLayout| pipe_in(&module, label, bgl);
         let trace = pipe("rr_trace", &bgl_trace);
         let shared = Shared { scene, frame: &bgl_frame, cache: cache.map(|c| c.sample_bind_group_layout()), cells };
-        let waves = waves::Waves::new(device, &shared, &trace_entries, &source);
+        let waves = waves::Waves::new(device, &shared, &with_cells(trace_entries.clone()), &source);
         let lumen = resolve.map(|layout| {
             let pipeline = pipe("lr_resolve", &layout);
             (layout, pipeline)
         });
         let trace_glass = pipe("rr_trace_glass", &bgl_glass);
-        let mirror = mirror::Mirror::new(device, scene, &bgl_frame, cache.map(|c| c.sample_bind_group_layout()), || composed(hemisphere, &mirror::pass()));
+        let mirror = mirror::Mirror::new(device, scene, &bgl_frame, cache.map(|c| c.sample_bind_group_layout()), read_cells.clone(), || {
+            let source = composed(hemisphere, &mirror::pass());
+            if read_cells.is_some() { reads_cells(&source) } else { source }
+        });
         let temporal = pipe("rr_temporal", &bgl_temporal);
         let atrous = pipe("rr_atrous", &bgl_atrous);
         let any_hit = any_hit_source.map(|code| {
@@ -1022,6 +1027,13 @@ mod tests {
                 let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
                     .validate(&module)
                     .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&s)));
+                for (name, text) in waves::kernel_texts(&s).into_iter().chain([("mirror", super::reads_cells(&super::composed(false, &super::mirror::pass())))]) {
+                    assert!(text.contains("br_hit("), "{name}");
+                    let module = naga::front::wgsl::parse_str(&text).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&text)));
+                    naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                        .validate(&module)
+                        .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&text)));
+                }
                 for entry in ["rr_trace", "rr_trace_glass"] {
                     let at = module.entry_points.iter().position(|e| e.name == entry).unwrap();
                     let used = info.get_entry_point(at);

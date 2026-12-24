@@ -286,6 +286,17 @@ fn lh_light_rays(@builtin(global_invocation_id) lh_item: vec3<u32>) {{
                     swap(&mut s, BOUNCE, &format!("let br_how = br_mode();
             var rc_mb = vec4f(0.);
             if (br_how != 1u) {{ rc_mb = lh_bounce({}, rc_hit_p + h.n * select(0., .02, br_how == 2u), h.n, -d); }}", self.at));
+                    // (`--one-light-cache` bit 16) with the probes and cards stopped, the
+                    // hits ask neither
+                    if crate::one_light_cache::launched() {
+                        const CARD: &str = "let lr_sample = lc_surface(h,o+d*h.t,0.,2.*rt.fwd.w);";
+                        if s.contains(CARD) {
+                            swap(&mut s, CARD, "var lr_sample = vec4f(0.);\n            if ((br_bits() & 16u) == 0u) { lr_sample = lc_surface(h,o+d*h.t,0.,2.*rt.fwd.w); }");
+                        }
+                        if s.contains(TAP_UNTAUGHT) {
+                            swap(&mut s, TAP_UNTAUGHT, "var directional = vec4f(0.);\n            if (!lh_learned && (br_bits() & 16u) == 0u) { directional = lrc_gather(world,o,d,h); }");
+                        }
+                    }
                     swap(&mut s, BOUNCE_ADD, &format!("{BOUNCE_ADD}
             if (br_how == 1u && (h.flags & RT_HF_WATER) == 0u) {{
                 l = l + clamp(h.albedo, vec3f(0.), vec3f(.92)) * br_incoming({}, rc_hit_p, h.n, h.t);

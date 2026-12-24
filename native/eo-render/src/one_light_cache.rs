@@ -10,15 +10,20 @@
 //! `rendering.one_light_cache` (rays of the listed misses, how many the probes would answer,
 //! and the light with and without their answer, while bit 2 is off).
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 pub const SWITCHES: [&str; 2] = ["--one-light-cache", "--no-one-light-cache"];
 pub(crate) const COMPOSITE: u32 = 1;
 pub(crate) const MISS: u32 = 2;
 pub(crate) const REFLECTION: u32 = 4;
 pub(crate) const HERO: u32 = 8;
+pub(crate) const STOP: u32 = 16;
+pub(crate) const FEED: u32 = 64;
+/// What has to be moved off the probes and cards before they may stop.
+const STOP_NEEDS: u32 = STOP | MISS | REFLECTION | HERO | FEED;
 /// cell_lookup.wgsl `BR_SIZES`.
 pub(crate) const SIZES: u32 = 32;
-const ALL: u32 = COMPOSITE | MISS | REFLECTION | HERO | SIZES;
+const ALL: u32 = COMPOSITE | MISS | REFLECTION | HERO | STOP | SIZES | FEED;
 
 pub fn accepts(arg: &str) -> bool {
     SWITCHES.contains(&arg)
@@ -56,6 +61,37 @@ pub(crate) fn bits() -> u32 {
         return 0;
     }
     crate::lab::toggle_u32("one_light_cache", ALL) & ALL
+}
+
+/// Whether this frame's probes, cards and radiosity are stopped (`set_idle`).
+static IDLE: AtomicBool = AtomicBool::new(false);
+static IDLE_FRAMES: AtomicU64 = AtomicU64::new(0);
+
+/// Once a frame, before the probes' update: whether nobody reads them or the cards in it.
+/// `sea` is true where the water's irradiance may be needed soon (water/irradiance.rs
+/// `wants_probes`), its one reader left.
+pub(crate) fn set_idle(sea: bool) -> bool {
+    let idle = bits() & STOP_NEEDS == STOP_NEEDS && !sea;
+    IDLE.store(idle, Ordering::Relaxed);
+    if idle {
+        IDLE_FRAMES.fetch_add(1, Ordering::Relaxed);
+    }
+    idle
+}
+
+/// The bits the kernels read: `STOP` only in a frame in which the probes and cards do stop,
+/// so a kernel reads them whenever they run.
+pub(crate) fn card_bits() -> u32 {
+    let bits = bits();
+    if IDLE.load(Ordering::Relaxed) { bits } else { bits & !STOP }
+}
+
+/// Frames the probes and cards were stopped since the game started; `null` without the switch.
+pub fn status() -> serde_json::Value {
+    if !launched() {
+        return serde_json::Value::Null;
+    }
+    serde_json::json!({ "bits": bits(), "idle": IDLE.load(Ordering::Relaxed), "idle_frames": IDLE_FRAMES.load(Ordering::Relaxed) })
 }
 
 #[cfg(test)]

@@ -6205,13 +6205,15 @@ impl Renderer {
             // `rt_gi`, `rt_reflect`, and `rt_composite` sample it this frame.
             if let (Some(rc), Some((_, eye, _, _))) = (&self.radiance_cache, self.look.current_camera()) {
                 let frame_idx = self.rc_frame.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                if lab::leaves_out(lab::part::SURFACE_CACHE) {
+                // (`--one-light-cache` bit 16) nobody reads the probes or cards in this frame
+                let idle = one_light_cache::set_idle(!ug.below_street && water.is_some_and(|w| w.wants_probes(eye)));
+                if idle || lab::leaves_out(lab::part::SURFACE_CACHE) {
                     lighting::empty_span(enc, probe_ts, lighting::Q_LUMEN_CARDS, "Lumen surface cache (left out)");
                     lighting::empty_span(enc, probe_ts, lighting::Q_LUMEN_RADIOSITY, "Lumen radiosity (left out)");
                 } else if rc.lumen_radiance_cache_active() {
                     scene.refresh_lumen_surface_cache(enc, probe_ts);
                 }
-                if lab::leaves_out(lab::part::RADIANCE_CACHE) {
+                if idle || lab::leaves_out(lab::part::RADIANCE_CACHE) {
                     lighting::empty_span(enc, probe_ts, lighting::Q_LUMEN_RADIANCE, "radiance cache (left out)");
                     lighting::empty_span(enc, probe_ts, lighting::Q_LUMEN_REVALIDATE, "radiance cache check (left out)");
                 } else {
@@ -6564,7 +6566,9 @@ impl Renderer {
             self.look.encode_ao_observed(enc, active_depth, &hdr, ts, samples.is_some())
         };
         let ao_layers = samples.and_then(|m| m.begin_ao(enc, self, ao_source?));
-        if let (Some(f), Some(rc), Some((scene, _, _)), false) = (&self.light_field, &self.radiance_cache, &rt, lab::leaves_out(lab::part::LIGHT_FIELD)) {
+        // (`--one-light-cache` bit 64) no feed: the occlusion target keeps the screen's own
+        let no_feed = lab::leaves_out(lab::part::LIGHT_FIELD) || one_light_cache::bits() & one_light_cache::FEED != 0;
+        if let (Some(f), Some(rc), Some((scene, _, _)), false) = (&self.light_field, &self.radiance_cache, &rt, no_feed) {
             f.encode_active(enc, scene, rc.sample_bind_group(), &self.look, active_depth, drs_active_size, lts); // (`--light-field`) the cache into the occlusion target
         } else {
             if let Some(f) = &self.light_field {

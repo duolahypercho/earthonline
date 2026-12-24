@@ -79,7 +79,7 @@ static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
 /// last frame's counts come back and start at zero again. `tags`: `words(cells)` long.
 pub(crate) fn frame(device: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, tags: &wgpu::Buffer, cells: u32) {
     let head = 4 * u64::from(cells);
-    queue.write_buffer(tags, head, bytemuck::cast_slice(&[mode(), crate::one_light_cache::bits()]));
+    queue.write_buffer(tags, head, bytemuck::cast_slice(&[mode(), crate::one_light_cache::card_bits()]));
     let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     let seen = seen.get_or_insert_with(Seen::default);
     let ring = seen.ring.get_or_insert_with(|| Ring::new(device, COUNTS));
