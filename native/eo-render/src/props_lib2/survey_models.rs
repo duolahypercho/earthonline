@@ -49,7 +49,7 @@ fn append_sprays(big_layers: &mut Vec<Vec<u8>>, bytes: &[u8], mut leaf: PropMate
 }
 
 /// (`--species-bark`) Each survey model's wood material.
-struct Barks {
+pub(crate) struct Barks {
     /// The vegetation atlas's bark cell, which carries the wood's coordinates.
     cell: AtlasRect,
     materials: Vec<u32>,
@@ -173,7 +173,7 @@ pub(crate) fn complete_close_slots(models: &[GpuPropModel], count: usize, mesh_c
     }))
 }
 
-fn append(
+pub(crate) fn append(
     out: &mut Out, extras: &LibExtras, m_bark: u32, m_leaf: u32, barks: Option<&Barks>, models: &[SurveyModel],
     mut close: Option<impl Iterator<Item = Result<(usize, EzMesh)>>>,
 ) -> Result<()> {
