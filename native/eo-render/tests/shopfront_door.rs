@@ -11,14 +11,14 @@ fn the_citys_cafes_have_a_shop_door_to_open() {
     let root = eo_kit::repo_root().expect("repo root");
     let (_, kc) = eo_kit::city::KitCity::load(&root).expect("city");
     let places = PlaceIndex::load_from_paths(&eo_data::DataPaths::discover().unwrap()).unwrap();
-    let at: std::collections::HashMap<&str, usize> = kc.records.iter().enumerate().map(|(i, r)| (r.id.as_str(), i)).collect();
+    let at: std::collections::HashMap<&str, usize> = kc.records.iter().enumerate().map(|(i, r)| (r.key.as_str(), i)).collect();
     let (mut seen, mut planned, mut doors, mut beside_flats) = (0, 0, 0, 0);
     let (mut fits, mut refusals, mut refused) = (vec![], vec![], std::collections::BTreeMap::<String, usize>::new());
     let cafe = eo_kit::house_plans::all().iter().find(|p| p.id == "cafe-01").expect("the cafe's plan");
     for place in places.places_of_kind(PlaceKind::Cafe).iter().filter_map(|&p| places.get(p)) {
         seen += 1;
-        let id = &place.building_id;
-        let Some(&i) = at.get(id.as_str()) else { continue };
+        let Some(&i) = at.get(place.building_id.trim_start_matches("sf-building-")) else { continue };
+        let id = &kc.records[i].id; // as a plan's `needs.records` names it
         let Some(p) = eo_kit::pipeline::plan_building(&kc.records[i], &kc.world, i as u32, 0.0) else { continue };
         planned += 1;
         let Some(d) = shopfront_door(&p.plan) else { continue };
