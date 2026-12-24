@@ -1176,6 +1176,7 @@ impl Flags {
                 s if eo_render::pipeline_threads::ray_structure_switch(s) => {}
                 s if eo_render::settled_uniforms::accepts(s) => {}
                 "--indirect-validation" | "--no-indirect-validation" => args.indirect_validation = s == "--indirect-validation",
+                s if eo_render::pipeline_threads::archive_switch(s) => {}
                 s if eo_render::pipeline_threads::command_buffer_switch(s) => {}
                 s if eo_render::icb_draws::SWITCHES.contains(&s) || eo_render::icb_draws::RAY_SWITCHES.contains(&s) || eo_render::icb_draws::COLOUR_SWITCHES.contains(&s) => {} // read by eo-render (icb_draws.rs)
                 "--cc0-4k" | "--no-cc0-4k" | "--rough-mips" | "--no-rough-mips" => {} // main's `cc0_res_flags`

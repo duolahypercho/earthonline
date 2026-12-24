@@ -842,7 +842,9 @@ fn lt_interior_shop(p: ShopLamp) {
     let underground = p.pos.y < 1.5;
     // (`--listed-lamps-once`)
     if (p.security == 0.75 && (lt_props_flags() & LT_FLAG_ADDED_LAMPS) == 0u) { return; }
-    let all = underground && (lt_props_flags() & LT_FLAG_ALL_INDOORS) != 0u;
+    // only for an eye that is down there itself: the list is the whole frame's, and a street's
+    // lamps and headlamps need its places
+    let all = underground && skyu.eye.y < 1.5 && (lt_props_flags() & LT_FLAG_ALL_INDOORS) != 0u;
     // Underground multi-level stations (e.g. Embarcadero -1/-2/-3, 242 tubes): cull lights more than
     // one storey away vertically (10.5 m keeps Concourse + Muni atrium together while separating BART)
     // and past 48 m horizontally, and tighten standard ceiling bay range to 8.2 m so each Concourse
