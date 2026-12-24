@@ -1,0 +1,120 @@
+//! `--hit-cache-regions` on the processor: off until named and then compiled
+//! out, every ray set's kernels valid with it and within the stage's buffers,
+//! and the table's shape the same in the shader and the launch.
+use super::*;
+use crate::lab;
+use wgpu::naga;
+
+use lumen::speed::{Experiment, with_hit_regions};
+use lumen::{hit_cache as h, wide};
+
+/// Metal's buffers a stage; the last is the runtime's table of array sizes.
+const BUFFERS: usize = 30;
+
+/// Every kernel of every ray set of the gather, with and without the regions.
+fn each(body: impl Fn(&str, &str, &str, bool)) {
+    let play = play_features();
+    let plain = ShaderFeatures { rt_gi: true, surface_lighting: true, light_field: true, ..ShaderFeatures::NONE };
+    for f in [plain, play, ShaderFeatures { enclosed_light: true, ..play }] {
+        look::with_shader_features(f, || rt_gi::with_lumen_screen_probes(true, || {
+            rt_gi::with_lumen_probe_visibility(true, || rt_gi::with_rt_screen_trace(true, || {
+                rt_gi::with_lumen_screen_trace(true, || rt_gi::with_lumen_surface_cache(true, || {
+                    crate::radiance_cache::with_lumen_radiance_cache(true, || {
+                        lumen::isolated::with_test_samples(true, || {
+                            let trace = rt_gi::lumen_source(true, false);
+                            let integrate = rt_gi::lumen_source(false, false);
+                            h::with_test_mode(h::TestMode::Cells, || {
+                                for regions in [false, true] {
+                                    for (rays, source) in [(&h::PROBES, &trace), (&h::ADAPTIVE_PROBES, &trace), (&h::RECEIVERS, &integrate)] {
+                                        for (kernel, _, entry, text) in rays.kernels(source, regions) {
+                                            body(kernel, entry, &text, regions);
+                                        }
+                                    }
+                                }
+                            })
+                        })
+                    })
+                }))
+            }))
+        }));
+    }
+}
+
+/// The module and the buffers its entry uses.
+fn validate(text: &str, entry: &str) -> usize {
+    let module = naga::front::wgsl::parse_str(text).unwrap_or_else(|e| panic!("{entry}: {}", e.emit_to_string(text)));
+    let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+        .validate(&module).unwrap_or_else(|e| panic!("{entry}: {e:?}"));
+    let at = module.entry_points.iter().position(|e| e.name == entry).unwrap_or_else(|| panic!("no {entry}"));
+    let used = info.get_entry_point(at);
+    module.global_variables.iter()
+        .filter(|(h, v)| matches!(v.space, naga::AddressSpace::Storage { .. } | naga::AddressSpace::Uniform) && !used[*h].is_empty())
+        .count()
+}
+
+#[test]
+fn lumen_hit_regions_are_off_until_named() {
+    assert!(!Experiment::hit_regions().build() || lab::enabled());
+    with_hit_regions(|| assert!(Experiment::hit_regions().build() && Experiment::hit_regions().active()));
+    let [on, off] = lumen::speed::HIT_REGIONS_SWITCHES;
+    assert_eq!((on, off), ("--hit-cache-regions", "--no-hit-cache-regions"));
+}
+
+#[test]
+fn lumen_hit_regions_sources_validate_and_fit_the_stage() {
+    let most = std::cell::Cell::new([0usize; 2]);
+    let seen = std::cell::Cell::new(0);
+    each(|kernel, entry, text, regions| {
+        let buffers = validate(text, entry);
+        assert!(buffers <= BUFFERS, "{kernel} {entry}: {buffers} buffers");
+        let mut m = most.get();
+        m[regions as usize] = m[regions as usize].max(buffers);
+        most.set(m);
+        // Off: not one word of the regions in any text.
+        if !regions { return assert!(!text.contains("lr_"), "{kernel}"); }
+        let has = |what: &str| text.contains(what);
+        match kernel {
+            "find" | "pick" | "sweep" => assert!(has("if (lr_wants(state, p)) {"), "{kernel}"),
+            "light" => {
+                assert!(has("lr_note(") && has("lr_keep(select(LH_KEEP, LH_KEEP_METAL, toward))"), "{kernel}");
+                seen.set(seen.get() + 1);
+            }
+            "regions-begin" => assert_eq!(entry, "lr_begin"),
+            "regions" => assert_eq!(entry, "lr_resolve"),
+            _ => {}
+        }
+        // The wide targets' texts too.
+        validate(&wide::source(text, 65_535), entry);
+    });
+    assert!(seen.get() >= 6, "{}", seen.get());
+    let [without, with] = most.get();
+    eprintln!("hit regions: most buffers a kernel {without} without, {with} with (of {BUFFERS})");
+    assert!(with <= without + 1);
+}
+
+/// Only the first set of a frame judges the cubes.
+#[test]
+fn lumen_hit_regions_are_judged_once_a_frame() {
+    let n = std::cell::Cell::new([0; 2]);
+    each(|kernel, _, _, regions| {
+        if kernel.starts_with("regions") || kernel == "sweep" {
+            let mut m = n.get();
+            m[usize::from(kernel != "sweep")] += 1;
+            assert!(regions || kernel == "sweep");
+            n.set(m);
+        }
+    });
+    // three feature sets: one sweep with and without, and two kernels with
+    assert_eq!(n.get(), [6, 6]);
+}
+
+/// The regions run beside the cache: cells still fill.
+#[test]
+#[ignore = "requires a hardware ray-query adapter"]
+fn lumen_hit_regions_run_gpu() {
+    with_hit_regions(|| play(true, 0., |p| {
+        let gi = p.gather(Some(h::TestMode::Cells));
+        for frame in 1..=40 { p.frame(&gi, Surface::Noise, frame); }
+        assert!(table(&p.ctx, gi.hit_cells.as_ref().unwrap()).0.iter().any(|&t| t != 0));
+    }));
+}

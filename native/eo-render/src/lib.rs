@@ -3055,6 +3055,8 @@ impl Renderer {
         if !self.lumen_history_active() { return; }
         let lamps_changed = rt_eligible && self.lumen_lamps.changed(self.look.sky.options().lights);
         if rt_eligible && !lamps_changed && !self.look.sky.is_reset_frame() { return; }
+        // (`--hit-cache-regions`) the hit cells' light may be out of date
+        if let Some(cells) = self.rt_gi.as_ref().and_then(|g| g.hit_cells()) { cells.wake(); }
         if let Some(depths) = &self.lumen_depths { depths.invalidate(); }
         // Sky history is permanently unavailable when post processing
         // is off. Never lend that screen image, but retain GI between

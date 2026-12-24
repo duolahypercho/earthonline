@@ -35,6 +35,7 @@ pub(super) fn pairs() -> impl Iterator<Item = [&'static str; 2]> {
         rt_gi::FALLBACK_LIST_SWITCHES,
         rt_gi::ADAPTIVE_PROBES_SWITCHES,
         rt_gi::HIT_CACHE_SWITCHES,
+        rt_gi::HIT_REGIONS_SWITCHES,
         rt_gi::MOTION_GUARD_SWITCHES,
         rt_gi::LIST_ONCE_SWITCHES,
         rt_gi::PROBE_SHARE_SWITCHES,
