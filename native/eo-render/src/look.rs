@@ -10378,7 +10378,7 @@ fn clump_sward_ground_is_opt_in_and_valid_across_combinations() {
                     .unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(&source)));
                 if label == "terrain" && source.contains(crate::yards::YD_STUB_WGSL) {
                     let yards_live = format!(
-                        "\nconst YD_ON: bool = true;\nconst YD_CANOPY: bool = true;\nconst YD_TONES: array<vec3<f32>, 4> = array<vec3<f32>, 4>(vec3<f32>(0.1), vec3<f32>(0.1), vec3<f32>(0.3), vec3<f32>(0.2));\nconst YD_LITTER: vec3<f32> = vec3<f32>(0.06);\nconst YD_RATIO_MAX: f32 = 2.0;\nconst YD_PLANTS_M: vec2<f32> = vec2<f32>(35.0, 65.0);\n{}\n",
+                        "\nconst YD_ON: bool = true;\nconst YD_CANOPY: bool = true;\nconst YD_TONES: array<vec3<f32>, 4> = array<vec3<f32>, 4>(vec3<f32>(0.1), vec3<f32>(0.1), vec3<f32>(0.3), vec3<f32>(0.2));\nconst YD_LITTER: vec3<f32> = vec3<f32>(0.06);\nconst YD_RATIO_MAX: f32 = 2.0;\nconst YD_PLANTS_M: vec2<f32> = vec2<f32>(35.0, 65.0);\nconst YD_PLANS: u32 = 2u;\n{}\n",
                         crate::wgsl!("yards.wgsl"),
                     );
                     let with_yards = source.replacen(crate::yards::YD_STUB_WGSL, &yards_live, 1);
