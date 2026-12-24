@@ -858,6 +858,54 @@ mod tests {
         std::fs::write(format!("{dir}/../memory.txt"), format!("off: {off}\non: {}\n", sum(&trees, &crowns))).unwrap();
     }
 
+    /// The records as written, for what the meshes do not show.
+    #[derive(Deserialize)]
+    struct Written {
+        tree: Growth,
+        crown: Sprigs,
+    }
+
+    #[derive(Deserialize)]
+    struct Sprigs {
+        sprigs: Vec<[i16; 12]>,
+    }
+
+    /// Every shoot of every record starts on its near wood, and no joint of any
+    /// level is thicker than the one it grows from, as cooked and as loaded.
+    #[test]
+    fn tree_forms_leaves_stand_on_wood_that_never_thickens() {
+        let written: Vec<Written> = serde_json::from_reader(flate2::read::GzDecoder::new(DATA)).unwrap();
+        let (loaded, ..) = records(false).unwrap();
+        for tree in written.iter().map(|w| &w.tree).chain(&loaded) {
+            for nodes in &tree.wood {
+                for (i, n) in nodes.iter().enumerate().skip(1) {
+                    let parent = n[0] as usize;
+                    assert!(parent < i && n[4] <= nodes[parent][4], "{}: joint {i} thickens outward", tree.key);
+                }
+            }
+        }
+        let mm = |v: &[i16]| -> V { std::array::from_fn(|k| f32::from(v[k])) };
+        for w in &written {
+            let nodes = &w.tree.wood[0];
+            assert_eq!(w.crown.sprigs.len(), w.tree.leaves.len());
+            for s in &w.crown.sprigs {
+                let p = mm(&s[..3]);
+                let off = nodes
+                    .iter()
+                    .skip(1)
+                    .map(|n| {
+                        let a = mm(&nodes[n[0] as usize][1..4]);
+                        let ab = sub(mm(&n[1..4]), a);
+                        let t = (dot(sub(p, a), ab) / dot(ab, ab).max(1e-6)).clamp(0., 1.);
+                        let d = sub(p, add(a, mul(ab, t)));
+                        dot(d, d).sqrt()
+                    })
+                    .fold(f32::MAX, f32::min);
+                assert!(off <= 3., "{}: a shoot {off} mm off its wood", w.tree.key);
+            }
+        }
+    }
+
     /// Writes near meshes for a preview when EO_FORMS_DUMP names a folder.
     #[test]
     fn tree_forms_dump_for_preview() {
