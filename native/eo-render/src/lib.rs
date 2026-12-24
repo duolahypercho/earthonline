@@ -120,6 +120,8 @@ mod metal_energy_tests;
 #[cfg(test)]
 mod wgsl_cpu; // a function of an assembled shader, run on the CPU
 #[cfg(test)]
+mod props_leaf_relief_tests;
+#[cfg(test)]
 mod car_material_tests; // (CM1) the cars' material harness: paint furnace, glints, lamp chromaticity
 pub mod car_records; // (CM2) the car shader's look constants from the car records (eo-agents data/car-finishes.json)
 pub mod materials_live; // material records edited while the game runs, on the agents' buffer

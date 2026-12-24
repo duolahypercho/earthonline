@@ -3067,6 +3067,11 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
 // lsh:on+
     if (allow_cut && pr_lsh.x > 0.0) {
         // (`--leaf-shapes`) the drawn leaf's faces, veins and tilt (props_leaf_shapes.wgsl)
+// lr:on+
+        // (`--leaf-relief`) a number of the tree's own for its leaves' colours
+        pr_lr_tree = fract(f32(inst.variant & 1023u) * 0.618034);
+        pr_lr_far = distance(frame.cam_pos.xyz, in.world);
+// lr:end
         pr_lsh_surface(&s, &leaf_through, n, dot(in.normal, v) < 0.0, dpx, dpy, duvx, duvy);
     } else
 // lsh:end
@@ -4922,6 +4927,13 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         } else {
             s.rough = max(s.rough, mix(0.90, 0.98, back_glare) * dry_w * leaf);
         }
+// lr:on+
+        // (`--leaf-relief`) a near drawn leaf has its kind's gloss, not the cards' floor; the
+        // backlit glare stays held down
+        if (pr_lr_out.y > 0.0) {
+            s.rough = pr_lr_gloss(s.rough, back_glare, dry_w);
+        }
+// lr:end
 // sf:end
 // sf:FOLIAGE&FOLIAGE_PHOTOREAL+
         // (`--foliage-photoreal`) Organic botanical cluster & frond vitality variation, fine

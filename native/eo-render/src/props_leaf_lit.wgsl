@@ -50,6 +50,14 @@ fn pr_leaf_lit(in: PrOut, s0: Surface, m0: Material, n: vec3<f32>, v: vec3<f32>,
     }
     if (pr_ll_printed) {
         s.rough = max(s.rough, ll_spread(min(s0.rough, m.params.x), LL_CARD_SPREAD));
+// lr:on+
+        // (`--leaf-relief`) a near drawn leaf has its kind's gloss, not the material's; a low sun
+        // behind it does not glare at grazing (as props_draw.wgsl's `back_glare`)
+        if (pr_lr_out.y > 0.0) {
+            let glare = smoothstep(0.15, 0.85, dot(-v, look.key_dir.xyz)) * (1.0 - smoothstep(0.18, 0.62, dot(s.n, v)));
+            s.rough = pr_lr_gloss(s.rough, glare, 1.0);
+        }
+// lr:end
     }
     let nv = dot(s.n, v);
     if (nv < PR_LL_NV_MIN) {

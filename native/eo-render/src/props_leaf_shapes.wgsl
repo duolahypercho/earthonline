@@ -184,6 +184,13 @@ fn pr_lsh_draw(p: vec2<f32>, px: f32, k: PrLshKind, seed: f32) {
             }
             pr_lsh = vec4<f32>(1.0, r.w, r.z, h);
             pr_lsh_g = vec4<f32>(g, r.y, 0.0);
+// lr:on+
+            // (`--leaf-relief`) where on this leaf the fragment is (props_leaf_relief.wgsl)
+            pr_lr_foot = vec2<f32>(l * stalk, k.c.w);
+            pr_lr_at = vec4<f32>(loc.x - pr_lr_foot.x, loc.y, max(l - pr_lr_foot.x, 1e-4), l * 0.5 / k.a.z);
+            pr_lr_frame = vec4<f32>(d, flip, k.d.y);
+            pr_lr_palm = select(0.0, 1.0, palm);
+// lr:end
         }
     }
     // A polygon stands for some two shoots one behind the other: a tree carries several
@@ -212,6 +219,9 @@ fn pr_lsh_cut(uv: vec2<f32>, duvx: vec2<f32>, duvy: vec2<f32>, frag: vec2<f32>, 
     let c = fract(uv * 4.0) * 16.0;
     let cell = floor(c);
     let k = pr_lsh_kind(u32(cell.y));
+// lr:on+
+    pr_lr_kind_id = u32(cell.y);
+// lr:end
     let sx = 64.0 / 0.92;
     let sy = -64.0 / 0.46 * k.d.z;
     let p = vec2<f32>((c.x - cell.x - 0.04) / 0.92, (0.5 - (c.y - cell.y)) / 0.46 * k.d.z);
@@ -255,4 +265,7 @@ fn pr_lsh_surface(s: ptr<function, Surface>, through: ptr<function, f32>, n: vec
     let g = pr_lsh_g.xy * seen * select(1.0, -1.0, under);
     (*s).n = pr_uv_bump(n, dpx, dpy, duvx, duvy, -g.x, g.y);
     (*s).rough = select(pr_lsh_g.w, pr_lsh_g.w + 0.2, lower) +0.06 * vein + 0.22 * (1.0 - seen);
+// lr:on+
+    pr_lr_surface(s, n, under, dpx, dpy, duvx, duvy);
+// lr:end
 }

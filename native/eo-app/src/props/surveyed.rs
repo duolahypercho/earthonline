@@ -212,6 +212,11 @@ mod tests {
         assert!(!a.leaf_geometry_enabled() && !a.botanical_box && !a.box_growth && !a.natural_leaves);
         assert!(a.parse_flag("--no-props2") && a.leaf_shapes, "the props2 reset keeps the choice");
         assert!(a.parse_flag("--no-leaf-shapes") && !a.leaf_shapes);
+        // (`--leaf-relief`) off by default, reversible, and kept by the props2 reset
+        assert!(!a.leaf_relief);
+        assert!(a.parse_flag("--leaf-relief") && a.leaf_relief);
+        assert!(a.parse_flag("--no-props2") && a.leaf_relief);
+        assert!(a.parse_flag("--no-leaf-relief") && !a.leaf_relief);
     }
 
     #[test]
