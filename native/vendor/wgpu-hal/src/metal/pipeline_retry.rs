@@ -46,17 +46,13 @@ const LARGE: usize = 1 << 20;
 const BUDGET: usize = 27 << 20;
 /// Interrupted builds that are built again at once.
 const AGAIN_AT_ONCE: usize = 3;
-/// Shaders that end the compiler every time they are built as asked, each compiled by itself
-/// outside the game (macOS 27.2; "Failed to encode."), and that build for size. Asked for as
-/// they are they cost every build beside them an interruption, and bystanders end up marked
-/// as refused. `EO_COMPILER_KNOWN=0` asks for them as they are again (a later macOS).
-const KNOWN: [&str; 1] = ["prop-receiver-fade"];
 /// Shaders the compiler takes once these functions of theirs are not inlined (label and
 /// functions, the smallest set found): the same code, at the price of a call. For the
 /// fragment stage of these labels and no other. `EO_COMPILER_NOINLINE=0` leaves their text
 /// as naga wrote it.
-const NOINLINE: [(&str, &[&str]); 2] = [
+const NOINLINE: [(&str, &[&str]); 3] = [
     ("agent-people-receiver", &["lk_shadow"]),
+    ("prop-receiver-fade", &["look_light"]),
     ("city-old-light-landmark", &["look_light"]),
 ];
 /// The label a variant was made from: the text of a settled, near or lamps build of a shader
@@ -64,8 +60,11 @@ const NOINLINE: [(&str, &[&str]); 2] = [
 fn base(label: &str) -> &str {
     [" settled", "-lamps", "-near"].iter().fold(label, |label, end| label.strip_suffix(end).unwrap_or(label))
 }
-/// `KNOWN` with `NOINLINE` switched off: the people's receiver dies as written.
-const KNOWN_AS_WRITTEN: [&str; 2] = ["agent-people-receiver", "prop-receiver-fade"];
+/// Shaders that end the compiler every time as naga wrote them ("Failed to encode.", macOS
+/// 27.2; each compiled by itself outside the game) and build for size: with `NOINLINE`
+/// switched off they are built for size from the first try, so that they take no build down
+/// with them. `EO_COMPILER_KNOWN=0` asks for them as written then (a later macOS).
+const KNOWN: [&str; 2] = ["agent-people-receiver", "prop-receiver-fade"];
 /// Waited before each build that runs alone, so that the compiler is up again and Metal's own
 /// repeats of what failed before are over (it repeats a request: deaths 0.4 to 2.4 s apart).
 const SETTLE: Duration = Duration::from_secs(3);
@@ -276,11 +275,7 @@ impl Care {
         let on = std::env::var("EO_COMPILER_CARE").map_or(true, |v| v.trim() != "0");
         let budget = std::env::var("EO_COMPILE_BUDGET_MB").ok().and_then(|v| v.trim().parse::<usize>().ok());
         let known = on && std::env::var("EO_COMPILER_KNOWN").map_or(true, |v| v.trim() != "0");
-        let known: &[&str] = match (known, noinline_on()) {
-            (false, _) => &[],
-            (true, true) => &KNOWN,
-            (true, false) => &KNOWN_AS_WRITTEN,
-        };
+        let known: &[&str] = if known && !noinline_on() { &KNOWN } else { &[] };
         Self { known, ..Self::new(on, budget.map_or(BUDGET, |mb| mb << 20)) }
     }
 
@@ -553,8 +548,8 @@ mod tests {
             assert_eq!(base(label), "a", "{label}");
         }
         assert_eq!(base("a-nearer"), "a-nearer");
-        for (label, _) in NOINLINE {
-            assert!(!KNOWN.contains(&label), "{label} is built as asked, not for size");
+        for label in KNOWN {
+            assert!(NOINLINE.iter().any(|(l, _)| *l == label), "{label} has a rule");
         }
     }
 
