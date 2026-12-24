@@ -425,15 +425,14 @@ def counter(item, length, sink=False, chip=True):
             if c.face == '-y':
                 c.mix((1 - sstep(0.0004, 0.0011, np.abs(z - (z1 - 0.0028)))) * 0.85, srgb8(92, 80, 62), rough=0.6)
                 c.mix(sstep(z0 + 0.012, z0, z) * 0.45, srgb8(130, 112, 80))
-            # corner where the strip has broken off and the board shows
-            jag = (c.noise(0.008, 17) - 0.5) * 0.016 + (c.noise(0.002, 18) - 0.5) * 0.004
-            gone = sstep(-0.0005, 0.0005, xx - (x - 0.066) + jag)
-            gone = gone * (1.0 if c.face in ('-y', '+x') else 1 - sstep(0.001, 0.003, y - y0))
-            if c.face == '+x':
-                gone = gone * (1 - sstep(0.004, 0.014, y - y0 + jag))
+            # the lower corner, knocked off: the board shows, grey with old dirt at its rim
+            jag = (c.noise(0.008, 17) - 0.5) * 0.012 + (c.noise(0.002, 18) - 0.5) * 0.004
+            along = (y - y0) * 1.6 if c.face == '+x' else (x - xx) * 0.8
+            away = np.hypot(along, z - z0) + jag
+            gone = (1 - sstep(0.0185, 0.0195, away)) * (1.0 if chip and c.face in ('-y', '+x') else 0.0)
             col, _, _, _, mean, _ = lib.scan('Chipboard004')
-            sub = lib.bilinear(col, (xx + y) / 0.35, z / 0.35) / mean * srgb8(160, 126, 86)
-            gone = gone * (1.0 if chip else 0.0)
+            sub = lib.bilinear(col, (xx + y) / 0.35, z / 0.35) / mean * srgb8(138, 112, 82)
+            sub = sub * (1 - 0.45 * sstep(0.012, 0.019, away))[..., None]
             c.alb += (sub - c.alb) * gone[..., None]
             c.rough += (0.85 - c.rough) * gone
             c.h -= (gone * 0.0009).astype(np.float32)
@@ -449,7 +448,7 @@ def counter(item, length, sink=False, chip=True):
     if sink:
         hx, ha, hb = hole
         boxes = [((-x, y0, z0), (x, ha, z1)), ((-x, hb, z0), (x, y1, z1)), ((-x, ha, z0), (-hx, hb, z1)), ((hx, ha, z0), (x, hb, z1)), boxes[1]]
-    note = 'square-edge laminate counter with low splash, modelled from scratch; flecks, scratches, stains, seam dirt, one corner broken to the chipboard'
+    note = 'square-edge laminate counter with low splash, modelled from scratch; flecks, scratches, stains, seam dirt' + (', one corner chipped to the board' if chip else '')
     lib.export(item, make, SURFS, paint, 4096, [], boxes, note, sizes, 'cabinets.py')
 
 
@@ -460,7 +459,7 @@ if __name__ == '__main__':
         if item in MODULES:
             build_module(item)
         elif item == 'counter_run':
-            counter('counter_run', 1.219)
+            counter('counter_run', 1.219, chip=False)
         elif item == 'counter_short':
             counter('counter_short', 0.457, chip=False)
         elif item == 'counter_sink':

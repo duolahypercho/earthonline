@@ -260,7 +260,7 @@ mats = {MAT: dict(name=MAT, metal=0.0, rough=1.0, albedo='floor_albedo', normal=
 sources = [dict(file=r['file'], author=r['author'], page=r['link'], url=r['download_url'], licence=r['licence'], sha256=r['sha256'], bytes=int(r['bytes']))
            for r in csv.DictReader(open(f'{DL}/manifest.csv'))]
 CHANGES = ['single boards of straight and cathedral oak grain cut from two scanned CC0 strip floors at their joints, 57 mm wide at true grain scale',
-           'joined by 8 cm crossfades into 3.48 m strips; one hue and chroma set in Oklab, lightness and grain range from a reference photo; wear by distance from the walls, dirt-filled gaps and fine scratches by script',
+           'joined by 8 cm crossfades into 3.48 m strips; one hue, chroma and lightness, the mean of the scanned boards, set in Oklab; differences between and inside boards from a reference photo, less the display contrast; wear by distance from the walls, dirt-filled gaps and fine scratches by script',
            'every board its own geometry: cupped top (by its normals), micro bevel, skirt; height within 0.15 mm, roll within 0.12 degrees']
 SCRIPTS = ['layout.py', 'scans.py', 'measure.py', 'atlas.py', 'pieces.py', 'spec.py', 'common.py', 'glbw.py', 'uvlib.py']
 
@@ -284,7 +284,7 @@ def emit(item):
     json.dump(dict(item=item, front='+Z', boxes=[]), open(f'{odir}/collision.json', 'w'), indent=1)
     json.dump(dict(item=item, boards=boards), open(f'{odir}/boards.json', 'w'))
     title = 'oak strip floor, 57 mm, ' + item[len('floor_oak_'):].replace('_', ' ')
-    prov = dict(version=f'items-{item}-v2', title=title, author='Charlotte Baglioni, Dario Barresi and Jenelle van Heerden (scans); boards and wear by script',
+    prov = dict(version=f'items-{item}-v3', title=title, author='Charlotte Baglioni, Dario Barresi and Jenelle van Heerden (scans); boards and wear by script',
                 page='https://polyhaven.com/a/old_wooden_floor_01', licence='CC0-1.0', aiGenerated=False, front='+Z', changes=CHANGES,
                 pivotAnchor='centre of the main floor rectangle at floor level; top surface 2 mm above',
                 assets={item: dict(path=f'public/assets/items/{item}/{item}.glb', sha256=files[f'{item}.glb']['sha256'], bytes=len(b), triangles=len(P), dimensionsM=meta['size_m'])},
