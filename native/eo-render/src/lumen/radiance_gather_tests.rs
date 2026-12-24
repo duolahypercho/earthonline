@@ -105,7 +105,8 @@ fn lumen_radiance_cache_gather_gives_the_same_bits_gpu() {
     let Some(rows) = crate::metal_energy_tests::read_grid(program(), 64, 64) else { return };
     let mut lit = 0;
     for (i, row) in rows.iter().enumerate() {
-        assert_eq!(row[..4].map(f32::to_bits), row[4..].map(f32::to_bits), "case {i}: {row:?}");
+        let bits = |half: &[f32]| half.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        assert_eq!(bits(&row[..4]), bits(&row[4..]), "case {i}: {row:?}");
         lit += usize::from(row[3] > 0.);
     }
     // both ways out were taken: the whole gather and a veto
