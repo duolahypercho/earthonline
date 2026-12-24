@@ -944,6 +944,10 @@ fn hero_local_light_e(li: HeroSkyLight, l: vec3<f32>, dist: f32) -> f32 {
         return 0.0;
     }
     let r_max = max(li.range, 0.1);
+    // (`--lamps-stay-on-their-storey`) the point lies `dist` back along `l` from the lamp
+    if (li.pad < -500.0 && li.pos.y - l.y * dist < li.pad + 1000.0) {
+        return 0.0;
+    }
     if (dist >= r_max) {
         return 0.0;
     }

@@ -1489,6 +1489,10 @@ fn pl_person(g: AgSurf, world: vec3<f32>, cls: u32) -> vec3<f32> {
         if (li.kind == PL_GL_DECK_KIND) {
             continue;
         }
+        // (`--lamps-stay-on-their-storey`)
+        if (li.pad < -500.0 && world.y < li.pad + 1000.0) {
+            continue;
+        }
         let d_raw = li.pos - world;
         let r_max = max(li.range, 1e-4);
         let d2_center = dot(d_raw, d_raw);

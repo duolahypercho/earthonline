@@ -1130,6 +1130,7 @@ impl Flags {
                 s if eo_render::bounce_by_ray::accepts(s) => {} // read by eo-render (bounce_by_ray.rs)
                 s if eo_render::one_light_cache::accepts(s) => {} // read by eo-render (one_light_cache.rs)
                 s if eo_render::lamps_once::accepts(s) => {} // read by eo-render (lamps_once.rs)
+                s if eo_render::storey_lamps::accepts(s) => {} // read by eo-render (storey_lamps.rs)
                 s if eo_render::seamless_detail::accepts(s) => {} // read by eo-render (seamless_detail.rs)
                 s if eo_render::own_detail::accepts(s) => {} // read by eo-render (own_detail.rs)
                 s if eo_render::probe_handover::accepts(s) => {} // read by eo-render (probe_handover.rs)

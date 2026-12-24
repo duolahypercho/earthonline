@@ -280,6 +280,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--bounce-by-ray".into(), "--no-bounce-by-ray".into()));
     registered.insert(("--one-light-cache".into(), "--no-one-light-cache".into()));
     registered.insert(("--listed-lamps-once".into(), "--no-listed-lamps-once".into()));
+    registered.insert(("--lamps-stay-on-their-storey".into(), "--no-lamps-stay-on-their-storey".into()));
     registered.insert(("--seamless-detail".into(), "--no-seamless-detail".into()));
     registered.insert(("--own-detail".into(), "--no-own-detail".into()));
     registered.insert(("--probe-handover".into(), "--no-probe-handover".into()));

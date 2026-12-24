@@ -158,6 +158,8 @@ const LT_FLAG_VEH_SIGNALS: u32 = 8u;
 // and interior lamps underground are not culled by the eye
 const LT_FLAG_ADDED_LAMPS: u32 = 32u;
 const LT_FLAG_ALL_INDOORS: u32 = 64u;
+// (`--lamps-stay-on-their-storey`; storey_lamps.rs)
+const LT_FLAG_STOREYS: u32 = 128u;
 
 fn lt_props_flags() -> u32 {
     return u32(max(lt.props.y, 0.0) + 0.5);
@@ -878,6 +880,11 @@ fn lt_interior_shop(p: ShopLamp) {
     l.kind = select(SHOP_KIND, INTERIOR_SHADOW_LIGHT_KIND, shadowed);
     l.size = p.area;
     l.pad = 0.0;
+    // (`--lamps-stay-on-their-storey`) `open` holds the height below which it gives nothing;
+    // a stair shaft's upright tube is never cut
+    if (p.open < 0.0 && base_kind != SHOP_INT_TUBE_Y && (lt_props_flags() & LT_FLAG_STOREYS) != 0u) {
+        l.pad = p.open - 1000.0;
+    }
     if (all || lt_visible(l.pos, l.range)) {
         lt_push(l);
     }
@@ -1218,6 +1225,11 @@ fn lt_fit_share(l: SkyLight, d2: f32, lo: vec3<f32>, hi: vec3<f32>) -> f32 {
 /// overlap ~3-4x while covering the full luminaire lobe.
 fn lt_cluster_hit(l: SkyLight, lo: vec3<f32>, hi: vec3<f32>) -> bool {
     let is_head = l.kind == 1u;
+    // (`--lamps-stay-on-their-storey`) no cell that lies wholly under the lamp's floor
+    if (l.pad < -500.0) {
+        let up = vec3f(skyu.cam_right.y, skyu.cam_up.y, skyu.cam_fwd.y);
+        if (skyu.eye.y + dot(up, select(lo, hi, up >= vec3f(0.))) < l.pad + 1000.0) { return false; }
+    }
 // sf:SOURCE_LIGHTING+
     // Keep every point that can see a practical. The old displaced
     // sphere both clipped the sides of a tube's lobe and admitted cells

@@ -427,6 +427,10 @@ fn lf_sun_scatter(p: vec3<f32>, vd: f32, dir: vec3<f32>, sigma: f32, marine_sig:
 /// spare word carries its shadow map's tile + 1 (0 with the options off, -1
 /// for a light without a map: visible). `index` is the light's frame-list slot.
 fn lf_light_visibility(index: u32, li: LfLight, p: vec3<f32>) -> f32 {
+    // (`--lamps-stay-on-their-storey`)
+    if (li.pad < -500.0 && p.y < li.pad + 1000.0) {
+        return 0.0;
+    }
     if (li.pad >= 1.0) {
         return ls_light_visibility(u32(li.pad) - 1u, p, vec3<f32>(0.0));
     }
