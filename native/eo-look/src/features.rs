@@ -88,6 +88,26 @@ pub fn sky_fit() -> bool {
     *SKY_FIT.get_or_init(|| sky_fit_from_args(&std::env::args().collect::<Vec<_>>()))
 }
 
+/// (`--overcast-sky-light`, off by default; `--no-overcast-sky-light` the frame before) Under
+/// cloud by day the physical daylight gives way to the browser rig's hemisphere, ambient and
+/// rim lights, whose colours are not the sky's (the hemisphere's sky colour has blue over
+/// green 3). With the switch they keep their brightness and take the colour of the sky the
+/// frame draws (eo-sky `frame::apply_overcast_sky_light`). The last of the two on the
+/// command line wins.
+pub const OVERCAST_SKY_LIGHT_SWITCHES: &[&str] = &["--overcast-sky-light", "--no-overcast-sky-light"];
+
+/// `--overcast-sky-light` from a command line (off unless asked; the last of the pair wins).
+pub fn overcast_sky_light_from_args(args: &[String]) -> bool {
+    args.iter().rev().find(|a| OVERCAST_SKY_LIGHT_SWITCHES.contains(&a.as_str())).is_some_and(|a| a == "--overcast-sky-light")
+}
+
+static OVERCAST_SKY_LIGHT: OnceLock<bool> = OnceLock::new();
+
+/// The process's `--overcast-sky-light` (from `std::env::args` on first use).
+pub fn overcast_sky_light() -> bool {
+    *OVERCAST_SKY_LIGHT.get_or_init(|| overcast_sky_light_from_args(&std::env::args().collect::<Vec<_>>()))
+}
+
 /// (`--overcast-measured`, off by default; `--no-overcast-measured` the frame before) A dry
 /// daytime overcast sky is drawn at the luminance the deck and the meter give it, without
 /// the photographic look's display lift of the sky pixels (sky_resolve.wgsl `rs_photo_sky`:
