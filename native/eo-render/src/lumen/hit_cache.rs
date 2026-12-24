@@ -329,9 +329,9 @@ struct Regions {
     /// A word of 0 and a word of 1, to copy into the header.
     words: wgpu::Buffer,
     wake: AtomicBool,
-    /// Awake cubes, samples judged, wakes by samples, by geometry, of all.
-    seen: Counts<5>,
-    last: std::sync::Mutex<[u32; 5]>,
+    /// The header's counters (`LR_AWAKE_COUNT` to `LR_UNJUDGED`).
+    seen: Counts<13>,
+    last: std::sync::Mutex<[u32; 13]>,
 }
 
 impl Regions {
@@ -360,7 +360,9 @@ impl Regions {
         // the lab's status shows them with the other caches' events
         if let Some(now) = self.seen.read(enc, &self.table, |_| {}) {
             let mut last = self.last.lock().unwrap();
-            for (i, name) in ["awake now", "samples judged", "woken by samples", "woken by geometry", "all woken"].into_iter().enumerate() {
+            const COUNTERS: [(usize, &str); 6] = [(0, "awake now"), (1, "samples judged"), (2, "woken by samples"),
+                (3, "woken by geometry"), (4, "all woken"), (12, "samples unjudged")];
+            for (i, name) in COUNTERS {
                 let new = if i == 0 { now[0] } else { now[i].saturating_sub(last[i]) };
                 if new > 0 {
                     crate::cache_log::note("hit_regions", name, u64::from(new));

@@ -343,12 +343,16 @@ fn lh_answer(at: u32) -> LhAnswer {
 // cell that is lit again adds how far its new sample is from its mean to its
 // cube; cells are lit on frames of their own, so some of a cube's are in every
 // frame. A cube whose differences do not cancel is awake: its cells are lit
-// every frame and keep few samples. A calm one rests its cells longer.
+// every frame and keep few samples. A calm one rests its cells longer, but only
+// where it had samples enough to be judged: elsewhere a change would be seen by
+// its cells alone, one at a time.
 const LR_SIZE: f32 = 4.;
 const LR_COUNT: u32 = 32768u;
 const LR_HEAD: u32 = 16u;        // words before the records
-const LR_WORDS: u32 = 8u;        // e, e2, m, n, cube, awake until, window's start, spare
-const LR_REST: u32 = 32u;        // frames a calm cube's cells rest
+const LR_WORDS: u32 = 8u;        // e, e2, m, n, cube, awake until, window's start, judged
+const LR_NAME: u32 = 0x7fffffffu; // the cube's word: its name...
+const LR_SHARED: u32 = 0x80000000u; // ...and whether another cube has written here too
+const LR_REST: u32 = 32u;        // frames a calm, judged cube's cells rest
 const LR_AWAKE: u32 = 24u;       // frames a cube stays awake
 const LR_KEEP: u32 = 3u;         // samples an awake cube's mean holds
 const LR_ENOUGH: u32 = 24u;      // samples before a verdict
@@ -369,6 +373,7 @@ const LR_ALL_UNTIL: u32 = 6u;
 const LR_RESTING: u32 = 7u;      // this frame's rest
 const LR_SUN: u32 = 8u;          // 3 words: the sun of the last frame
 const LR_OFF: u32 = 11u;         // (lab) 1: as without the regions
+const LR_UNJUDGED: u32 = 12u;    // samples of cubes that could not be judged: they rest as without
 @group(2) @binding(35) var<storage, read_write> lr_regions: array<atomic<u32>>;
 var<private> lr_is_awake: bool;
 
@@ -408,7 +413,13 @@ fn lr_note(at: u32, p: vec3f, light: vec3f) {
     let was = clamp(lk_luma(lh_cells[slot].light) / bound, 0., 1.);
     let e = now - was;
     let seed = at ^ (lh_frame() * 0x9e3779b9u);
-    atomicStore(&lr_regions[r + 4u], lr_name(c));
+    let name = lr_name(c);
+    let held = lr_get(r + 4u);
+    if (held == 0u) {
+        atomicStore(&lr_regions[r + 4u], name);
+    } else if ((held & LR_NAME) != name) {
+        atomicOr(&lr_regions[r + 4u], LR_SHARED);
+    }
     atomicAdd(&lr_regions[r], lr_fixed(e, 4096., seed));
     atomicAdd(&lr_regions[r + 1u], lr_fixed(e * e, 65536., seed ^ 0x2545f491u));
     atomicAdd(&lr_regions[r + 2u], lr_fixed(was, 4096., seed ^ 0x7f4a7c15u));
@@ -423,8 +434,12 @@ fn lr_wants(state: u32, p: vec3f) -> bool {
     if (lr_get(LR_OFF) != 0u) { return lh_wants(state); }
     if (seen == 0u) { return true; }
     let age = (lh_frame() - (state >> 8u)) & LH_FRAMES;
-    if (seen < LH_QUICK || lr_awake(lr_at(lr_cube(p)))) { return age >= 1u; }
-    return age >= lr_get(LR_RESTING);
+    let c = lr_cube(p);
+    let r = lr_at(c);
+    if (seen < LH_QUICK || lr_awake(r)) { return age >= 1u; }
+    // the long rest: the record is this cube's alone and judged its last window
+    let judged = lr_get(r + 4u) == lr_name(c) && lr_get(r + 7u) != 0u;
+    return age >= select(LH_REST, lr_get(LR_RESTING), judged);
 }
 
 // Once a frame, before the rays: the frame's number, the sun and the requests.
@@ -452,8 +467,10 @@ fn lr_wake(at: u32) { atomicStore(&lr_regions[at + 5u], (lh_frame() + LR_AWAKE) 
 @compute @workgroup_size(64)
 fn lr_resolve(@builtin(global_invocation_id) item: vec3<u32>) {
     let r = LR_HEAD + LR_WORDS * item.x;
-    let name = lr_get(r + 4u);
-    if (name == 0u) { return; }
+    let held = lr_get(r + 4u);
+    if (held == 0u) { return; }
+    let name = held & LR_NAME;
+    let shared_record = (held & LR_SHARED) != 0u;
     // the cube of that name nearest the eye
     let w = vec3i(vec3u((name - 1u) & 1023u, ((name - 1u) >> 10u) & 1023u, ((name - 1u) >> 20u) & 1023u));
     let eye = lr_cube(rt.cam.xyz);
@@ -461,7 +478,8 @@ fn lr_resolve(@builtin(global_invocation_id) item: vec3<u32>) {
     let lo = vec3f(c) * LR_SIZE - vec3f(LR_REACH);
     let hi = vec3f(c + vec3i(1)) * LR_SIZE + vec3f(LR_REACH);
     for (var i = 0u; i < min(u32(rt_water.lights.w), 4u); i++) {
-        if (all(rt_water.changes[i][0].xyz <= hi) && all(rt_water.changes[i][1].xyz >= lo)) {
+        // (a shared record does not know where its other cubes are)
+        if (shared_record || (all(rt_water.changes[i][0].xyz <= hi) && all(rt_water.changes[i][1].xyz >= lo))) {
             if (!lr_awake(r)) { atomicAdd(&lr_regions[LR_WAKE_BOX], 1u); }
             lr_wake(r);
         }
@@ -483,7 +501,9 @@ fn lr_resolve(@builtin(global_invocation_id) item: vec3<u32>) {
     }
     let age = (lh_frame() - lr_get(r + 6u)) & LH_FRAMES;
     if (moved || n >= LR_FULL || age >= LR_WINDOW) {
-        atomicAdd(&lr_regions[LR_REFRESHES], n);
+        let judged = n >= LR_ENOUGH && !shared_record;
+        atomicStore(&lr_regions[r + 7u], u32(judged));
+        atomicAdd(&lr_regions[select(LR_UNJUDGED, LR_REFRESHES, judged)], n);
         for (var k = 0u; k < 4u; k++) { atomicStore(&lr_regions[r + k], 0u); }
         atomicStore(&lr_regions[r + 6u], lh_frame());
     }
