@@ -32,12 +32,12 @@ fn hb_connected(origin: vec3f, probe: vec3f) -> bool {
     let span = length(delta);
     if (span <= 1e-5) { return true; }
     let d = delta / span;
-    var from = 1e-5;
+    var start = 1e-5;
     for (var k = 0u; k < HB_PERSON_STEPS; k++) {
-        let h = rt_hit_ex(origin, d, from, span, false, 0.);
+        let h = rt_hit_ex(origin, d, start, span, false, 0.);
         if (!h.hit) { return true; }
         if ((h.flags & RT_HF_PERSON) == 0u) { return false; }
-        from = h.t + 0.02;
+        start = h.t + 0.02;
     }
     return false;
 }

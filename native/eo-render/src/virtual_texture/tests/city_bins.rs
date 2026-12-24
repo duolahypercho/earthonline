@@ -39,13 +39,24 @@ fn city_bins_shade_every_class_and_write_no_buffer() {
                 let whole = source(traced(class, free));
                 check(&whole, &["fs_rtg"], true);
                 for &(kind, record) in kinds {
-                    let own = signature::source(&whole, signature::Known { kind, record }, &materials);
+                    let own = signature::source(&whole, signature::Known { kind, record, folds: 0 }, &materials);
                     check(&own, &["fs_rtg"], true);
                     // The kind and the record come from the constants alone.
                     assert_eq!(own.matches("objects[").count(), 1, "class {class}, kind {kind}");
                     let entry = &own[own.find("fn shade(").unwrap()..];
                     assert!(!entry[..entry.find("\n}").unwrap()].contains("materials[in.material]"), "class {class}, kind {kind}");
                 }
+            }
+            // (`--city-bin-folds`) every set of folds is a shader of its own, and the sealed and
+            // baked ones change the source they are for
+            let special = source(traced(look::CITY_SPECIAL, false));
+            let known = signature::Known { kind: 4, record: 2, folds: 0 };
+            let plain_special = signature::source(&special, known, &materials);
+            for folds in 1..16 {
+                let own = signature::source(&special, signature::Known { folds, ..known }, &materials);
+                check(&own, &["fs_rtg"], true);
+                assert_eq!(own.contains("in.material = 2u;"), folds & 1 != 0);
+                assert_eq!(own.contains("iv.seal_sun = 1.0;"), folds & 4 != 0 && plain_special.contains("let iv = iv_eval(world);"));
             }
             for owned in [false, true] {
                 let faces = faces_source(traced(look::CITY_GENERAL, true), owned);

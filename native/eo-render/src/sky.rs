@@ -3535,6 +3535,8 @@ impl SkyGpu {
     pub fn set_shop_lights(&self, queue: &wgpu::Queue, lights: &[crate::shop_lights::GpuShopLight]) {
         let mut s = self.state.lock().unwrap();
         s.has_interior_shops = lights.iter().any(|l| crate::shop_lights::gathers_interior(l, self.source_lighting));
+        // (`--light-by-cause`) a whole new list: anything can have changed
+        crate::light_by_cause::everywhere(crate::light_by_cause::LAMP);
         if s.lamp_records.replace(lights, self.source_lighting) {
             s.tube_frames = 0;
         }
@@ -3586,6 +3588,10 @@ impl SkyGpu {
         }
         if let Some((buf, count)) = &s.shops {
             if end <= *count {
+                for l in lights {
+                    let (at, reach) = (glam::Vec3::from_array(l.pos), glam::Vec3::splat(l.range.max(0.0)));
+                    crate::light_by_cause::note(crate::light_by_cause::LAMP, at - reach, at + reach);
+                }
                 let offset = u64::from(first) * std::mem::size_of::<crate::shop_lights::GpuShopLight>() as u64;
                 queue.write_buffer(buf, offset, bytemuck::cast_slice(lights));
             }
