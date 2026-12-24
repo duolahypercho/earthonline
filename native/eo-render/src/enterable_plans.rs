@@ -2706,6 +2706,14 @@ pub fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned,
     } else {
         ring.to_vec()
     };
+    // nor past the walls the kit draws (`drawn_front`)
+    let base_poly = match crate::enterable::drawn_front(ring, &planned.frame.polygon, &w_of2) {
+        Some(limit) => {
+            let cut = clip(&base_poly, &|p| limit - w_of(p));
+            if cut.len() >= 3 && area(&cut) > 4.0 { cut } else { base_poly }
+        }
+        None => base_poly,
+    };
     for (k, y) in ys.iter().enumerate() {
         let mut polys = vec![base_poly.clone()];
         if *y < head {

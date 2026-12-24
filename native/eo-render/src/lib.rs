@@ -65,6 +65,8 @@ pub mod city_clusters; // (`--city-clusters`)
 pub mod city_counts; // (`--city-counts`)
 pub mod model_lods; // (`--model-lods`)
 pub mod glass_runs; // (`--glass-by-material`)
+pub mod trim_on_masonry; // (`--trim-on-masonry`) no stone trim on painted stucco
+pub mod indoor_finish; // (`--indoor-finish`) no weather or street dirt in a room
 pub mod lamp_kinds; // (`--lamp-kinds`)
 pub mod sealed_rooms; // (`--sealed-rooms`)
 pub mod quiet_probe_faces; // (`--quiet-probe-faces`)

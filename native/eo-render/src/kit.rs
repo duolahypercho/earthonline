@@ -2152,7 +2152,7 @@ pub fn inputs_key_with(repo_root: &Path, palette: &[String], streets: bool, stre
     }
     // (`--enterable-houses`) the near packs carry each front door's own vertex range (off: unchanged).
     if enterable_houses() {
-        h.update(b"enterable-houses-v5"); // v5: door_vertex_end before interior geometry
+        h.update(b"enterable-houses-v6"); // v6: floors and ceilings stop at the drawn front wall
         if crate::enterable::house_plans() {
             // the rooms from the templates: the fitter (bump with any change to enterable_plans.rs
             // that moves drawn geometry) and the data it reads

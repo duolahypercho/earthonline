@@ -222,7 +222,7 @@ YARD = [
     ('yard_stool', 'stool', 3.88, 3.12, 0.0, 14.0),
     ('yard_hose', 'hose_wall_reel', 6.55, 0.0, 0.40, 180.0),
     ('yard_can', 'watering_can_galvanised', 6.75, 0.55, 0.0, 118.0),
-    ('yard_broom', 'broom_push_leaning', 7.10, 1.80, 0.0, -90.0),
+    ('yard_broom', 'broom_push_leaning', 7.19, 1.80, 0.0, -90.0),
     ('yard_dustpan', 'dustpan_painted', 7.08, 2.30, 0.0, -63.0),
     ('yard_trash_a', 'trash_can_metal', 6.55, 5.45, 0.0, -82.0),
     ('yard_trash_b', 'trash_can_metal', 6.62, 6.17, 0.0, -97.0),
@@ -230,13 +230,51 @@ YARD = [
     ('yard_pot_b', 'pot_clay_stained', 0.34, 3.22, 0.0, 190.0),
     ('yard_planter', 'planter_box_wood', 7.12, 8.10, 0.0, 93.0),
     ('yard_crate', 'crate_plastic', 0.25, 7.00, 0.0, 12.0),
-    ('yard_ladder', 'ladder', 0.48, 9.20, 0.0, 88.0),
+    ('yard_ladder', 'ladder', 0.35, 9.20, 0.0, 88.0),
     ('yard_pot_enamel', 'pot_enamel', 5.00, 14.30, 0.0, 40.0),
     ('yard_grill', 'grill', 6.55, 3.90, 0.0, -105.0),
     ('yard_laundry_line', 'laundry_line', 3.70, 9.70, 0.0, 0.0),
     ('yard_drain', 'area_drain', 1.80, 1.30, 0.0, 7.0),
 ]
 YARD_DEPTH = 17.26                # the lot behind this plan: 36.53 m lot, 4.97 m in front
+
+
+def yard_area():
+    """The back yard: its old board fence on the lot lines and its ground, from the team's
+    lot plan (yard/lot.json, yard/plantings.json). INFERRED layout: no real back yard was
+    measured or copied. Heights at or under 1.83 m, San Francisco's no-permit limit; the
+    ages (0 sound, 1 falling apart) and every outline, species and cover are chosen."""
+    left = round((WIDTH - LOT_WIDTH) / 2, 2)
+    right = round(left + LOT_WIDTH, 2)
+    back = round(DEPTH + YARD_DEPTH, 2)
+    spans = [('left_near', [left, DEPTH], [left, 21.6], 1.83, 0.3),
+             ('left_far', [left, 21.6], [left, back], 1.72, 0.7),
+             ('right_near', [right, DEPTH], [right, 23.9], 1.78, 0.15),
+             ('right_far', [right, 23.9], [right, back], 1.70, 0.6),
+             ('back', [left, back], [right, back], 1.80, 0.5)]
+
+    def grown(id_, shape, points, plants, cover, patch, **more):
+        return dict({'id': id_, shape: points, 'plants': plants, 'cover': cover, 'patch_m': patch}, **more)
+
+    plantings = [
+        grown('lawn', 'outline', [[1.45, 19.2], [6.3, 19.2], [6.1, 26.0], [1.75, 26.4]],
+              [['poa', 8], ['oxalis', 2], ['dandelion', 1], ['plantain', 1]], 0.5, 1.1),
+        {'id': 'worn_path', 'outline': [[1.4, 19.2], [2.6, 19.3], [3.3, 23.9], [2.2, 24.2]], 'bare': True},
+        grown('rough_back', 'outline', [[0.45, 26.4], [7.2, 26.0], [7.2, 30.4], [0.45, 30.4]],
+              [['poa', 3], ['california-oatgrass', 2], ['plantain', 1], ['dandelion', 1]], 0.25, 1.4),
+        grown('slab_crack', 'line', [[2.45, 15.4], [3.1, 16.4], [2.9, 18.0], [3.8, 19.2]],
+              [['poa', 3], ['plantain', 1], ['dandelion', 1]], 0.35, 0.5, width_m=0.05),
+        grown('slab_edge_moss', 'line', [[left, 15.3], [left, 24.0]], [['moss', 1]], 0.5, 0.6, width_m=0.15),
+        grown('fence_foot_left', 'outline', [[left, 24.0], [0.45, 24.0], [0.45, 31.5], [left, 31.5]],
+              [['california-oatgrass', 2], ['sowthistle', 1], ['oxalis', 1]], 0.6, 0.9),
+        grown('fence_foot_back', 'outline', [[left, 30.4], [right, 30.4], [right, back], [left, back]],
+              [['california-oatgrass', 2], ['sowthistle', 1.5], ['poa', 1]], 0.65, 1.0),
+        grown('old_bed', 'outline', [[4.65, 28.25], [6.85, 28.25], [6.85, 29.35], [4.65, 29.35]],
+              [['sowthistle', 2], ['poa', 2], ['oxalis', 1]], 0.5, 0.7),
+    ]
+    return {'id': 'yard', 'from': 'back', 'rect': [0.0, 0.0, WIDTH, YARD_DEPTH],
+            'fences': [{'id': i, 'a': a, 'b': b, 'height_m': h, 'age': age} for i, a, b, h, age in spans],
+            'plantings': plantings}
 
 # hard/out/<unit>/parts.json: (node, motion, handle, prompt, seconds)
 def hinge(node, pivot, open_deg, handle):
@@ -660,7 +698,7 @@ def home(door_depth):
         'era': '1930s-40s, altered', 'storeys': 2, 'front_width_m': WIDTH, 'depth_m': DEPTH,
         'exterior_wall_m': EXT, 'partition_m': PART, 'selection_weight': 0.0, 'opt_in': True, 'fixed': True,
         'needs': needs(front), 'levels': levels(front), 'finishes': finishes(),
-        'areas': [{'id': 'yard', 'from': 'back', 'rect': [0.0, 0.0, WIDTH, YARD_DEPTH]}],
+        'areas': [yard_area()],
         'placements': placements, 'lamps': lamps, 'parts': parts,
     }
 

@@ -1410,7 +1410,10 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
     // plinth splash & real scanned leaking streaks (`CC0_D_LEAKING001` / `CC0_D_SURFACEIMPERFECTIONS008`).
     // Applies to urban buildings (kit, Blender, procedural & authored downtown towers `lm_kind == 7`),
     // cleanly excluding hero civic monuments/domes, bridges, and palm trunks.
-    let dc_urban_bldg = (kind == 0u || kind == 4u || kind == 5u || lm_kind(m.flags) == 7u) && abs(n.y) < 0.35;
+    var dc_urban_bldg = (kind == 0u || kind == 4u || kind == 5u || lm_kind(m.flags) == 7u) && abs(n.y) < 0.35;
+// sf:DECALS_BY_CAUSE&INDOOR_FINISH&INTERIOR_VOLUMES+
+    dc_urban_bldg = dc_urban_bldg && !ivf_indoors; // (draw.wgsl)
+// sf:DECALS_BY_CAUSE+
     if (dc_urban_bldg && dist < 110.0 && cc0_on(CC0_RUN_DECALS)) {
         let dc_u = dot(world, fr.t);
 // sf:DECALS_BY_CAUSE&KIT_WALL_DATUM+
@@ -2840,20 +2843,28 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
     }
     let levels = vec2f(age_base_y);
 // sf:end
-    let is_urban_bldg = (kind == 0u || kind == 4u || kind == 5u || lm_kind(m.flags) == 7u);
+    var is_urban_bldg = (kind == 0u || kind == 4u || kind == 5u || lm_kind(m.flags) == 7u);
+// sf:INDOOR_FINISH&INTERIOR_VOLUMES+
+    is_urban_bldg = is_urban_bldg && !ivf_indoors; // (draw.wgsl)
+// sf:end
 // sf:AGE_MODEL+
     if (is_urban_bldg) {
         age_apply(s, world, n, dpx, dpy, t.h, lx.z, levels, seed, mode == CC0_MODE_PAINTED);
     }
 // sf:end
+// sf:TRIM_SHEETS+
+    var stone_trim = is_urban_bldg && (*s).metal < 0.35 && abs(n.y) < 0.55;
+// sf:TRIM_SHEETS&TRIM_ON_MASONRY+
+    stone_trim = stone_trim && !(mode == CC0_MODE_PAINTED && layer == CC0_L_WHITE_STUCCO);
+// sf:end
 // sf:PCG_OPENING_TRIM+
-    if (is_urban_bldg && (*s).metal < 0.35 && abs(n.y) < 0.55) {
+    if (stone_trim) {
         let trim_age = trim_kit_age(kind, ob.lod_role, ob.lod_group, m.flags, dist);
         trim_sheet_apply_wall(s, world, n, fr, dpx, dpy, levels.x, ob.max.y, dist, trim_age, levels.y);
     }
 // sf:end
 // sf:TRIM_SHEETS&!PCG_OPENING_TRIM+
-    if (is_urban_bldg && (*s).metal < 0.35 && abs(n.y) < 0.55) {
+    if (stone_trim) {
         trim_sheet_apply_wall(s, world, n, fr, dpx, dpy, levels.x, ob.max.y, dist);
     }
 // sf:end

@@ -3961,6 +3961,37 @@ fn kit_chart(uv: vec2f, dx: vec2f, dy: vec2f, px: vec3f, py: vec3f, n: vec3f) ->
     return KitChart(true, uv, dx, dy, basis);
 }
 
+// sf:INDOOR_FINISH&INTERIOR_VOLUMES+
+// Whether this fragment's surface faces a room and not the weather (`shade` asks once).
+var<private> ivf_indoors: bool = false;
+
+// A point 5 cm off the face, along its normal, lies in a volume sealed from the sky. (An outer
+// wall's street face looks away from the volume behind it.) `iv_eval`'s weight falls off toward
+// the windows and open doors, for the light: rain does not come in there, so this asks for the
+// box alone.
+fn ivf_look(world: vec3<f32>, n: vec3<f32>) -> bool {
+    let p = world + n * 0.05;
+    let count = iv_count();
+    if (count == 0u || !iv_possible(p, look.lx[53], look.lx[54], look.lx[55], look.lx[56], look.lx[57], look.lx[58])) {
+        return false;
+    }
+    let nu = iv_nu(p.y);
+    for (var i = 0u; i < count; i = i + 1u) {
+        let yb = lx_interiors[i + nu].y_bounds_flags;
+        if (p.y < yb.x - 0.05 || p.y > yb.y + 0.05 || (u32(max(yb.z, 0.0) + 0.5) & IV_SEAL_SKY) == 0u) {
+            continue;
+        }
+        let oe = lx_interiors[i + nu].origin_extent;
+        let ib = lx_interiors[i + nu].inv_basis;
+        let l = vec2<f32>(dot(p.xz - oe.xy, ib.xy), dot(p.xz - oe.xy, ib.zw));
+        if (all(l > vec2<f32>(0.0)) && all(l < oe.zw)) {
+            return true;
+        }
+    }
+    return false;
+}
+// sf:end
+
 fn shade(in: VOut) -> vec4<f32> {
     var m = materials[in.material];
     let ft_du = vec2<f32>(dpdx(in.ft.x), dpdy(in.ft.x));
@@ -4532,6 +4563,11 @@ fn shade(in: VOut) -> vec4<f32> {
         lm_beach_swash_wet(&s, in.world, in.aux.x / 1.5 - 64.0);
 // sf:end
     }
+// sf:INDOOR_FINISH&INTERIOR_VOLUMES+
+    if ((m.flags & (F_GLASS | F_BLEND | F_STREET)) == 0u) {
+        ivf_indoors = ivf_look(in.world, n);
+    }
+// sf:end
     // Bridges, landmarks, open spaces, and tagged structures: 4K CC0 PBR detail around their vertex/surface colour.
     var fg_opt = -1;
     if ((m.flags & F_VERTEX_COLOUR) != 0u && (objects[in.object].kind & 255u) != 1u && !lm_road_or_marking
@@ -5047,7 +5083,11 @@ fn shade(in: VOut) -> vec4<f32> {
         && (m.flags & (F_GLASS | F_BLEND | F_STREET)) == 0u
         && abs(n.y) < 0.65
         && (pbr_kind == 0u || pbr_kind == 4u || pbr_kind == 5u || lm_kind(m.flags) == 7u);
-    if (pbr_bldg_wall) {
+    if (pbr_bldg_wall
+// sf:INDOOR_FINISH&INTERIOR_VOLUMES+
+        && !ivf_indoors
+// sf:end
+    ) {
         let pbr_ob = objects[in.object];
         let pbr_fr = fa_frame(n);
         let pbr_dist = length(frame.cam_pos.xyz - in.world);
