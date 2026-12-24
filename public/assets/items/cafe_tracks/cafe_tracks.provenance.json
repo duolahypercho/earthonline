@@ -6,23 +6,24 @@
  "licence": "CC0-1.0",
  "changes": [
   "built by scripts/assets/build-shop-items.py; its materials baked into one texture set",
-  "2136 triangles brought to 2136"
+  "2136 triangles brought to 2136",
+  "its lamps' faces in true luminance, no other part giving light (scripts/assets/lamp_faces.py)"
  ],
  "front": "+Z",
  "bulb": null,
  "assets": {
   "cafe_tracks": {
-   "path": "external/household-items/cafe_tracks/cafe_tracks.glb",
-   "sha256": "ad242a777deb07e88092c1848a8f2faa3178a603ef1d5e89993cbafb8e355668",
-   "bytes": 116908,
+   "path": "external/household-items/cafe_tracks/cafe_tracks-bd6f1c2a.glb",
+   "sha256": "bd6f1c2ada8ba68caa5621fb5463cab54ea682e2293bf50c302b406f0fa0de47",
+   "bytes": 116920,
    "triangles": 2136,
    "dimensionsM": [
     2.672,
     0.17,
     5.5
    ],
-   "sourceSha256": "ad242a777deb07e88092c1848a8f2faa3178a603ef1d5e89993cbafb8e355668",
-   "sourceBytes": 116908
+   "sourceSha256": "bd6f1c2ada8ba68caa5621fb5463cab54ea682e2293bf50c302b406f0fa0de47",
+   "sourceBytes": 116920
   }
  },
  "sources": []
