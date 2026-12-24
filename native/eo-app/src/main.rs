@@ -1989,6 +1989,8 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --real-doors         Door leaves at least the standard 2.03 m; base plinths stop at doors, garages & shop fronts (on; --no-real-doors: as before)\n\
     --front-walk-floor   Kit floors raised to the walk beside their front; front yards paved to the facade; foundation slabs (on by default)\n\
     --enterable-houses   In --play, walk into the kit's houses: the front door swings open as you reach it; with it --house-plans [id,id...] lays the rooms out from floor-plan templates (off in all presets; --no-enterable-houses, --no-house-plans)\n\
+    --open-windows       Some windows stand open, by weather, hour and use; needs --real-windows (off everywhere; --no-open-windows)\n\
+    --insect-screens     Insect screens over many homes' windows; needs --real-windows (off everywhere; --no-insect-screens)\n\
     --indoor-meter       One camera meter for every interior, shop, home, garage or station, at any hour (off everywhere; --no-indoor-meter)\n\
     --walk-in-shops      Cafes with staff and guests to walk into, where a shop's plan fits its building; with --enterable-houses --house-plans and --npc-life (off everywhere; --no-walk-in-shops)\n\
     --row-front-floor    Kit floors, clutter, shop lights and back yards find a stucco row's front by its own frame (on by default)\n\
@@ -2338,6 +2340,8 @@ Display, world, capture, streaming & hardware:\n\
             // (`--one-camera`, CA1; off by default) read by eo_render::one_camera::enabled
             "--one-camera" | "--no-one-camera" => {}
             "--indoor-meter" | "--no-indoor-meter" => {} // read by eo_render::indoor_meter::on
+            "--insect-screens" | "--no-insect-screens" => {} // read by eo_render::window_openings
+            "--open-windows" | "--no-open-windows" => {} // read by eo_render::window_openings
             // (`--sensor-noise`, CA1/CA2; off by default, acts with `--one-camera`) read by eo_render::sensor_noise::enabled
             "--sensor-noise" | "--no-sensor-noise" => {}
             // (`--camera-colour`, CA1/CA7; off by default) read by eo_render::camera_colour::enabled
