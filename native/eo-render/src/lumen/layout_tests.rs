@@ -89,6 +89,17 @@ fn lumen_layouts_of_every_ray_pass_hold_with_every_switch() {
 /// with them on the filter is not made, so the test above never builds it.
 #[test]
 fn lumen_layouts_hold_with_the_probe_filter_as_r38_is_launched() {
+    as_r38_is_launched(false);
+}
+
+/// (`--probe-aim-rays`) the same launch with the rays aimed: the plan, the
+/// aimed ray kernel and the resolve are made and their groups encoded.
+#[test]
+fn lumen_layouts_hold_with_the_probe_rays_aimed() {
+    lumen::aim::with(true, || as_r38_is_launched(true));
+}
+
+fn as_r38_is_launched(aimed: bool) {
     let vp = crate::camera::Camera::new(EYE, 0., 0., 1.6).view_proj_rel();
     let launched = |body: &mut dyn FnMut()| {
         look::with_shader_features(play_features(), || launch(|| with_list_once(|| with_probe_share(|| {
@@ -109,6 +120,7 @@ fn lumen_layouts_hold_with_the_probe_filter_as_r38_is_launched() {
         let play = Play { ctx, scene, bg, cache, vp };
         let gi = play.gather(Some(TestMode::Cells));
         assert!(gi.probe_filter_built(), "the filter's pass is not in the gather");
+        assert_eq!(gi.probe_aim_built(), aimed, "the aimed rays' pass");
         if let Some(error) = pollster::block_on(scope.pop()) {
             panic!("pipelines: {error}");
         }

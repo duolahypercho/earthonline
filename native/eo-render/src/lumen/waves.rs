@@ -440,6 +440,12 @@ pub(crate) struct ProbeWaves {
     hits: Option<hit_cache::Kernels>,
 }
 
+impl ProbeTargets {
+    /// The traced probes, and the group count of one a probe.
+    pub(super) fn list(&self) -> &wgpu::Buffer { &self.list }
+    pub(super) fn groups(&self) -> &wgpu::Buffer { &self.groups }
+}
+
 pub(crate) struct ProbeTargets {
     list: wgpu::Buffer,
     groups: wgpu::Buffer,
@@ -462,6 +468,13 @@ impl ProbeWaves {
             hit_cache::Kernels::of(d, shared, cells, stored, outputs, &[RAYS, MATRICES, PROBES], source)
         });
         Self { layouts, rays, culled, shade, hits }
+    }
+
+    /// The ray kernel again, its module rewritten by `change` (`--probe-aim-rays`).
+    pub(super) fn rewrite_rays(&mut self, d: &wgpu::Device, shared: &Shared<'_>, outputs: &[wgpu::BindGroupLayoutEntry],
+        source: &str, change: fn(String) -> String) {
+        let layout = layout(d, outputs, &[RAYS, MATRICES, PROBES, PROBE_GROUPS]);
+        self.rays = shared.pipeline(d, &layout, "lumen-probe-rays-aimed", "rt_trace", &change(probe_rays(source, false)));
     }
 
     /// Room for all 64 directions of every probe of `grid`. None where the
