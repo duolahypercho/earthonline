@@ -84,7 +84,7 @@ impl Cache {
     /// without the world cache.
     pub(super) fn new(d: &wgpu::Device, shared: &Shared<'_>, outputs: &[wgpu::BindGroupLayoutEntry], source: &str) -> Option<Self> {
         let experiment = Experiment::reflect_hit_cache();
-        let cells = shared.cells.filter(|_| experiment.build() && source.contains(LIT))?;
+        let cells = shared.cells.filter(|_| experiment.build() && source.contains(LIT) && source.contains(BOUNCE))?;
         let kernels = Kernels::new(d, shared, cells, "rt-reflect", outputs, &[LIST, RAYS, MATRICES], kernels(source));
         Some(Self { experiment, kernels })
     }
