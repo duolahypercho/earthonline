@@ -192,11 +192,12 @@ is made, as upstream.
 ## Metal compiler interruptions
 
 For both direct and deferred render and compute pipelines, `pipeline_threads::timed`
-runs the original build again once if Metal reports an interrupted compiler
-connection. `src/metal/pipeline_retry.rs` lets normal builds overlap and runs
+runs the original build again if Metal reports an interrupted compiler
+connection: at once, then after 2, 5 and 15 s while it still reports that (a
+cold start's hundreds of large shaders can take the compiler process down for
+seconds). `src/metal/pipeline_retry.rs` lets normal builds overlap and runs
 each retry alone within this process. The observer sees one result and the
-total build time across both attempts. A second failure reaches the caller
-unchanged. The retry tests run with `cargo test --release -p eo-render --lib
+total time across all attempts. The last failure reaches the caller unchanged. The retry tests run with `cargo test --release -p eo-render --lib
 pipeline_threads`.
 
 ## Unchanged pipelines kept (the resident lab)
