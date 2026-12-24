@@ -23,6 +23,7 @@ import random
 import sys
 import tempfile
 import time
+import types
 
 import bmesh
 import bpy
@@ -658,7 +659,20 @@ def cafe(b):
     b.add_area_light((0.0, d * 0.5, rh - 0.3), 4.2, 5.6, 420.0)
 
 
+def load_rooms(name):
+    """The rooms of a file beside this one: its `rooms(ctx)` is given this file's own helpers. None if the file is not there."""
+    path = os.path.join(HERE, f'{name}.py')
+    if not os.path.exists(path):
+        return {}
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.rooms(types.SimpleNamespace(**globals()))
+
+
 ROOMS = {18: (cafe, SHOP)}
+for name in ('furnished_rooms_homes', 'furnished_rooms_work'):
+    ROOMS.update(load_rooms(name))
 
 
 def bake_shading(sc, folder, card):
