@@ -117,7 +117,7 @@ pub(crate) fn composite(source: String) -> String {
     let skipped = if f.physical_materials { "textureLoad(rc_gb_d, p, 0).a == 0.0" } else { "rc_skip_refl" };
     const READ: &str = "        var s = rc_value(vec4<f32>(0.0), 0.0);\n        var read_trace = fade > 0.0 && !rc_skip_refl;\n";
     swap(&mut s, READ, &format!(
-        "        var rrr_w = 0.0;\n        if (rc_view.restir.w > 0.5 && !is_glass && !is_person && in_iv > 0.0 && n_up.y < 0.70) {{\n            let rrr_rough = textureLoad(rc_gb_c, p, 0).a;\n            let rrr_iv = iv_eval(rel + look.cam_pos.xyz);\n            if (rrr_rough >= {limit} && iv_probe_min_of(rrr_iv, rel.y + look.cam_pos.y).w < 0.0\n                && (in_iv <= 0.5 || {skipped})) {{\n                rrr_w = rrr_weight(in_iv);\n            }}\n        }}\n        if (rrr_w >= 1.0) {{\n            rc_skip_refl = true;\n        }}\n{READ}"));
+        "        var rrr_w = 0.0;\n        if (fract(rc_view.restir.w * 0.5) > 0.25 && !is_glass && !is_person && in_iv > 0.0 && n_up.y < 0.70) {{\n            let rrr_rough = textureLoad(rc_gb_c, p, 0).a;\n            let rrr_iv = iv_eval(rel + look.cam_pos.xyz);\n            if (rrr_rough >= {limit} && iv_probe_min_of(rrr_iv, rel.y + look.cam_pos.y).w < 0.0\n                && (in_iv <= 0.5 || {skipped})) {{\n                rrr_w = rrr_weight(in_iv);\n            }}\n        }}\n        if (rrr_w >= 1.0) {{\n            rc_skip_refl = true;\n        }}\n{READ}"));
     const BROAD: &str = "        if (!is_glass && !rc_skip_refl && fade > 0. && broad.a > 0.) {
             let env = textureLoad(rc_gb_c, p, 0);
             let limit = rc_view.misc.y - 1.;

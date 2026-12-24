@@ -501,6 +501,7 @@ impl Shader {
             (Bin::Subtract, V::I(a), V::I(b)) => V::I(a.wrapping_sub(*b)),
             (Bin::Multiply, V::I(a), V::I(b)) => V::I(a.wrapping_mul(*b)),
             (Bin::Divide, V::I(a), V::I(b)) => V::I(a / b),
+            (Bin::Modulo, V::I(a), V::I(b)) => V::I(a % b),
             (Bin::And, V::I(a), V::I(b)) => V::I(a & b),
             (Bin::Add, V::U(a), V::U(b)) => V::U(a.wrapping_add(*b)),
             (Bin::Subtract, V::U(a), V::U(b)) => V::U(a.wrapping_sub(*b)),
