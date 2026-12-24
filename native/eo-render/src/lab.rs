@@ -551,6 +551,7 @@ pub const NOT_REBUILT: &[(&str, &[&str])] = &[
     ("cluster_draw/regional_runs.wgsl", &["the regional indexed draw spans"]),
     ("dof.wgsl", &["depth of field"]),
     ("motion_blur.wgsl", &["motion blur"]),
+    ("wheel_blur.wgsl", &["motion blur"]),
     ("cmaa2.wgsl", &["CMAA2 anti-aliasing"]),
     ("metalfx_prep.wgsl", &["the MetalFX prep"]),
     ("lit_fog.wgsl", &["the lit fog"]),
