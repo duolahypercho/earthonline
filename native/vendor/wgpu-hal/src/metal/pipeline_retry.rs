@@ -30,6 +30,7 @@ use std::{
     format,
     string::{String, ToString as _},
     sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError, RwLock},
+    time::{Duration, Instant},
     vec::Vec,
 };
 
@@ -40,6 +41,9 @@ const LARGE: usize = 1 << 20;
 const BUDGET: usize = 27 << 20;
 /// Interrupted builds that are built again at once.
 const AGAIN_AT_ONCE: usize = 3;
+/// Waited before each build that runs alone, so that the compiler is up again and Metal's own
+/// repeats of what failed before are over (it repeats a request: deaths 0.4 to 2.4 s apart).
+const SETTLE: Duration = Duration::from_secs(3);
 
 /// A count shared between threads: taken up to a limit, and given back.
 struct Gate {
@@ -101,6 +105,7 @@ struct Flight {
 struct Care {
     /// `false`: as before `Care`.
     on: bool,
+    settle: Duration,
     builds: RwLock<()>,
     again: Gate,
     /// `None`: no budget.
@@ -186,6 +191,7 @@ impl Care {
     fn new(on: bool, budget: usize) -> Self {
         Self {
             on,
+            settle: SETTLE,
             builds: RwLock::new(()),
             again: Gate::new(AGAIN_AT_ONCE),
             large: (on && budget > 0).then(|| Gate::new(budget)),
@@ -287,8 +293,16 @@ impl Care {
         let _alone = self.builds.write().unwrap_or_else(PoisonError::into_inner);
         // As before `Care`: once alone. With it: twice in a row, the second in a fresh compiler.
         let tries = if self.on { 2 } else { usize::from(!small) };
-        for _ in 0..tries {
+        for n in 1..=tries {
+            if self.on {
+                std::thread::sleep(self.settle);
+            }
+            let begun = Instant::now();
             let result = run(self, true, small);
+            if self.on && interrupted(&result) {
+                // (a try that fails at once did not compile this text)
+                std::eprintln!("shader {label:?}: alone, try {n}: the compiler went away after {:.1} s", begun.elapsed().as_secs_f64());
+            }
             if !interrupted(&result) {
                 if self.on {
                     std::eprintln!("shader {label:?}: a bystander, built as asked once alone");
@@ -346,14 +360,16 @@ pub(super) fn compile<T, E>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{sync::mpsc, time::Duration, vec};
+    use std::{sync::mpsc, vec};
 
     const GONE: &str = "Metal: Error Domain=MTLLibraryErrorDomain Code=3 \"Compiler encountered XPC_ERROR_CONNECTION_INTERRUPTED\"";
     const GONE_TOO: &str = "Metal: Compilation failed due to an interrupted connection: XPC_ERROR_CONNECTION_INTERRUPTED";
     const BAD: &str = "Metal: program_source:12:7: error: use of undeclared identifier";
 
     fn care(on: bool, budget: usize) -> &'static Care {
-        std::boxed::Box::leak(std::boxed::Box::new(Care::new(on, budget)))
+        let mut care = Care::new(on, budget);
+        care.settle = Duration::ZERO;
+        std::boxed::Box::leak(std::boxed::Box::new(care))
     }
 
     /// What a build that answers `answers` in turn ends with, and how each attempt was made:
