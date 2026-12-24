@@ -195,6 +195,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     status["posed_page_cull"] = renderer.posed_page_cull_status();
     status["keep_residency_set"] = json!(eo_render::pipeline_threads::keep_residency_set());
     status["merge_command_buffers"] = json!(eo_render::pipeline_threads::merge_command_buffers());
+    status["quiet_probe_faces"] = json!(eo_render::quiet_probe_faces::on());
     // totals since the process began, by cache and cause, with the frames they cover
     status["cache_resets"] = eo_render::cache_log::status();
     status
@@ -253,6 +254,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--model-lods".into(), "--no-model-lods".into()));
     registered.insert(("--glass-by-material".into(), "--no-glass-by-material".into()));
     registered.insert(("--lamp-kinds".into(), "--no-lamp-kinds".into()));
+    registered.insert(("--quiet-probe-faces".into(), "--no-quiet-probe-faces".into()));
     registered.insert(("--drop-replaced-light".into(), "--no-drop-replaced-light".into()));
     registered.insert(("--city-surface-shaders".into(), "--no-city-surface-shaders".into()));
     registered.insert(("--agent-shaders-by-kind".into(), "--no-agent-shaders-by-kind".into()));

@@ -5291,6 +5291,7 @@ pub fn city_shader_source_blend() -> String {
 /// when the live shader is rebuilt. No table means the ordinary full probe.
 pub(crate) fn city_material_probe(flags: Option<u32>) -> String {
     let src = city_shader_source_probe();
+    let src = if crate::quiet_probe_faces::on() { crate::quiet_probe_faces::source(src) } else { src };
     match flags {
         Some(bits) => trim_city_surfaces(src, bits),
         None => src,
@@ -11367,6 +11368,7 @@ mod rt_shadows_tests {
                 for flags in [0, F_STREET, F_TEXTURED, F_GLASS, landmark] {
                     let m = crate::authored::GpuMaterial { flags, ..crate::authored::GpuMaterial::vertex_colour() };
                     validate("mapped reflection probe", &city_material_probe(Some(flags)));
+                    validate("quiet reflection probe", &crate::quiet_probe_faces::source(city_material_probe(Some(flags))));
                     validate("mapped opaque draw", &city_material_source(&[m], 0, false));
                 }
             });
