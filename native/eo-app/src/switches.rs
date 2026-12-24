@@ -784,6 +784,8 @@ pub const SHARED: &[(&str, &str)] = &[
 pub const NOT_VEGETATION: &[(&str, &str)] = &[
     ("--planet-turf", "the regional view's surveyed grass: a planet option only play.rs parses (flags.rs `planet` lists it)"),
     ("--no-planet-turf", "as --planet-turf"),
+    ("--planet-trees", "the regional view's trees from the city's own library: a planet option only play.rs parses, as --planet-turf"),
+    ("--no-planet-trees", "as --planet-trees"),
     ("--planet-cover", "the regional view's ground cover classes, as --planet-turf"),
     ("--no-planet-cover", "as --planet-cover"),
     ("--no-chert-ground", "the flora pass's Marin chert soil and rubble (eo-landmarks flora.rs:36-41): ground"),
