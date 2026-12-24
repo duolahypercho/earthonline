@@ -505,7 +505,7 @@ impl Reshape {
         let leaf_vertices: usize = elements.iter().map(|e| e.vertices.len()).sum();
         let wood = mesh.positions.len() - leaf_vertices;
         let wood_indices = mesh.user.wood_triangles as usize * 3;
-        let cap = CAPS.into_iter().find(|&c| c >= mesh.triangles()).unwrap_or(mesh.triangles());
+        let cap = CAPS.into_iter().find(|&c| c >= mesh.triangles()).unwrap_or(CAPS[3]);
         let room = cap.saturating_sub(mesh.user.wood_triangles as usize);
         let (number, grown) = share_out(mesh, m, elements, room, longest_card(cap));
         let copies = |share: f32, i: usize| ((i + 1) as f32 * share) as usize - (i as f32 * share) as usize;
@@ -798,9 +798,15 @@ mod tests {
             set(k & 1 != 0);
             leaf_shapes::set_measured(k & 2 != 0);
             stem::set_species_bark(k & 4 != 0);
+            leaf_shapes::set_full(k & 8 != 0);
         };
-        let keys: Vec<_> = (0..8).map(|k| { apply(k); source_hash() }).collect();
-        for a in 0..8 {
+        // (`--full-crowns` alone, without the measured leaves, changes nothing)
+        apply(8);
+        let alone = source_hash();
+        let kinds = [0, 1, 2, 3, 4, 5, 6, 7, 10, 11, 14, 15];
+        let keys: Vec<_> = kinds.map(|k| { apply(k); source_hash() }).into();
+        assert_eq!(alone, keys[0]);
+        for a in 0..keys.len() {
             assert!((0..a).all(|b| keys[a] != keys[b]), "a warm library of one setting would be drawn for another");
         }
         // a species' slots: one with its own size, then its further shapes
@@ -824,12 +830,23 @@ mod tests {
     /// Writes each record's close, near and middle mesh as the game builds them with
     /// `--tree-forms` and `--measured-leaves`, `<row>-<shape>.bin`, in
     /// measured_tests.rs's layout, and its sizes beside it. Without the two it does nothing.
+    /// `EO_FORMS_FULL=250,300`: with `--full-crowns` too, once for each least leaf area index
+    /// (x100; 0: without the switch), into a folder of `EO_FORMS_OUT` named after it. The file
+    /// may be several, as a path list; `EO_FORMS_ONLY`: these species alone.
     #[test]
     fn a_trial_file_of_shapes_is_cooked_for_preview() -> Result<()> {
         let (Some(file), Some(out)) = (std::env::var_os("EO_FORMS_TRIAL"), std::env::var_os("EO_FORMS_OUT")) else {
             println!("SKIP: no EO_FORMS_TRIAL and EO_FORMS_OUT");
             return Ok(());
         };
+        // it sets the process's switches
+        const CHILD: &str = "EO_TEST_FORMS_TRIAL";
+        if std::env::var_os(CHILD).is_none() {
+            let me = std::thread::current();
+            let status = std::process::Command::new(std::env::current_exe()?).env(CHILD, "1").args(["--exact", me.name().unwrap_or_default(), "--nocapture"]).status()?;
+            anyhow::ensure!(status.success());
+            return Ok(());
+        }
         use crate::survey_models::{configure, set_leaf_geometry, set_natural_leaves};
         configure(true, true);
         set_natural_leaves(true);
@@ -837,32 +854,50 @@ mod tests {
         leaf_shapes::set(true);
         leaf_shapes::set_measured(true);
         set(true);
-        let out = std::path::PathBuf::from(out);
+        let root = std::path::PathBuf::from(out);
         let bark = EzData::get()?.bark;
-        let records: Vec<Record> = serde_json::from_reader(flate2::read::GzDecoder::new(std::fs::File::open(file)?))?;
-        for r in records {
-            let shape = r.shape;
-            let (tree, crown, base) = r.fitted()?;
-            let near = leaf_shapes::plain(|| tree.mesh(0, bark, bark, Some(&crown)))?;
-            let reshape = Reshape::of(&near, base)?;
-            let (mut bytes, mut triangles) = (Vec::new(), Vec::new());
-            for level in [3, 0, 1] {
-                let mut m = tree.mesh_with_detail(level % 3, bark, bark, Some(&crown), level == 3)?;
-                reshape.apply(&mut m);
-                triangles.push(m.triangles());
-                for n in [m.positions.len() as u32, m.indices.len() as u32, m.user.wood_triangles] {
-                    bytes.extend(n.to_le_bytes());
+        let only: Vec<String> = std::env::var("EO_FORMS_ONLY").map(|v| v.split(',').map(str::to_owned).collect()).unwrap_or_default();
+        let full = std::env::var("EO_FORMS_FULL").ok();
+        for (k, file) in std::env::split_paths(&file).enumerate() {
+            for least in full.as_deref().unwrap_or("0").split(',') {
+                let index: u32 = least.parse()?;
+                leaf_shapes::set_full(index > 0);
+                super::foliage::canopy::measured::TRIAL_LAI.store(index, Ordering::Relaxed);
+                let out = if full.is_some() { root.join(format!("{k}-{least}")) } else { root.clone() };
+                std::fs::create_dir_all(&out)?;
+                let started = std::time::Instant::now();
+                let records: Vec<Record> = serde_json::from_reader(flate2::read::GzDecoder::new(std::fs::File::open(&file)?))?;
+                for r in records {
+                    if !only.is_empty() && !only.contains(&r.tree.key) {
+                        continue;
+                    }
+                    let shape = r.shape;
+                    let (tree, crown, base) = r.fitted()?;
+                    let near = leaf_shapes::plain(|| tree.mesh(0, bark, bark, Some(&crown)))?;
+                    let reshape = Reshape::of(&near, base)?;
+                    let (mut bytes, mut triangles) = (Vec::new(), Vec::new());
+                    for level in [3, 0, 1] {
+                        let mut m = tree.mesh_with_detail(level % 3, bark, bark, Some(&crown), level == 3)?;
+                        reshape.apply(&mut m);
+                        triangles.push(m.triangles());
+                        for n in [m.positions.len() as u32, m.indices.len() as u32, m.user.wood_triangles] {
+                            bytes.extend(n.to_le_bytes());
+                        }
+                        for ((p, c), uv) in m.positions.iter().zip(&m.colors).zip(&m.uvs) {
+                            bytes.extend(p.iter().chain(c).chain(uv).flat_map(|v| v.to_le_bytes()));
+                        }
+                        bytes.extend(m.indices.iter().flat_map(|i| i.to_le_bytes()));
+                    }
+                    let name = format!("{}-{shape}", base.row);
+                    std::fs::write(out.join(format!("{name}.bin")), bytes)?;
+                    let about = serde_json::json!({"key": tree.key, "size": base.size, "triangles": triangles});
+                    std::fs::write(out.join(format!("{name}.json")), about.to_string())?;
                 }
-                for ((p, c), uv) in m.positions.iter().zip(&m.colors).zip(&m.uvs) {
-                    bytes.extend(p.iter().chain(c).chain(uv).flat_map(|v| v.to_le_bytes()));
-                }
-                bytes.extend(m.indices.iter().flat_map(|i| i.to_le_bytes()));
+                println!("{file:?} at least index {least}: {:?}", started.elapsed());
             }
-            let name = format!("{}-{shape}", base.row);
-            std::fs::write(out.join(format!("{name}.bin")), bytes)?;
-            let about = serde_json::json!({"key": tree.key, "size": base.size, "triangles": triangles});
-            std::fs::write(out.join(format!("{name}.json")), about.to_string())?;
         }
+        leaf_shapes::set_full(false);
+        super::foliage::canopy::measured::TRIAL_LAI.store(0, Ordering::Relaxed);
         Ok(())
     }
 
@@ -889,74 +924,84 @@ mod tests {
         leaf_shapes::set_measured(true);
         set(true);
         let ez = EzData::get().unwrap();
-        let (trees, crowns, bases) = records(false).unwrap();
-        assert!(manifest().unwrap().rows.iter().all(|&r| scale(r).is_some()), "rows of the measured table");
-        // one-sided leaf area (the polygons' leaf share) and mean blade length, cards and blades apart
-        let measure = |m: &EzMesh, sx: f32, sy: f32| {
-            let (mut area, mut blade) = ([0f32; 2], (0f32, 0usize));
-            let all = elements(m);
-            let group = kind_of(m, &all);
-            for e in all {
-                let is_blade = e.blade;
-                let at = |v: usize| {
-                    let p = m.positions[v];
-                    [p[0] * sx, p[1] * sy, p[2] * sx]
-                };
-                area[is_blade as usize] += leaf_area(m, &e, group, [sx, sy]);
-                if is_blade && e.vertices.len() == 7 {
-                    let axis = sub(at(e.vertices[3]), at(e.vertices[0]));
-                    blade = (blade.0 + dot(axis, axis).sqrt(), blade.1 + 1);
-                }
-            }
-            (area, blade.0 / blade.1.max(1) as f32)
-        };
-        let mut wrong = Vec::new();
-        let mut held = [(f32::MAX, 0f32); 4];
-        let mut long = (f32::MAX, 0f32);
-        let mut peak = [0usize; 4];
-        let mut dumped = 0;
-        for ((tree, crown), base) in trees.iter().zip(&crowns).zip(bases) {
-            let base = base.unwrap();
-            let [height, width, ..] = base.size.map(|x| x as f32 * 0.01);
-            let near = leaf_shapes::plain(|| tree.mesh(0, ez.bark, ez.bark, Some(crown))).unwrap();
-            let reshape = Reshape::of(&near, base).unwrap();
-            let s = scale(base.row).unwrap();
-            let share = reshape.measured.unwrap().share;
-            for level in 0..4 {
-                let mut m = tree.mesh_with_detail(level % 3, ez.bark, ez.bark, Some(crown), level == 3).unwrap();
-                let (cooked, cooked_blade) = measure(&m, s, s);
-                reshape.apply(&mut m);
-                peak[level] = peak[level].max(m.triangles());
-                assert!(m.triangles() <= [2500, 420, 80, 38000][level], "{} level {level}: {}", tree.key, m.triangles());
-                assert!(m.indices.iter().all(|&i| (i as usize) < m.positions.len()));
-                for (p, part) in m.positions.iter().zip(&m.part) {
-                    assert!(p[0].hypot(p[2]) <= WIDTH * 0.5 + 0.001 && p[1] <= HEIGHT + 0.001, "{}", tree.key);
-                    assert!(*part == 0 || p[1] >= reshape.base - 0.001, "leaf under the crown of {}", tree.key);
-                }
-                let (placed, blade) = measure(&m, width / WIDTH, height / HEIGHT);
-                let got = (placed[0] + placed[1]) / ((cooked[0] + cooked[1]) * share);
-                held[level] = (held[level].0.min(got), held[level].1.max(got));
-                let low = [0.75, 0.6, 0.3, 0.75][level];
-                if !(low..1.3).contains(&got) {
-                    wrong.push(format!("{} level {level} holds {got} of its area", tree.key));
-                }
-                if level == 3 && cooked_blade > 0. {
-                    let ratio = blade / cooked_blade;
-                    long = (long.0.min(ratio), long.1.max(ratio));
-                    if !(0.8..1.15).contains(&ratio) {
-                        wrong.push(format!("{}: close blade {ratio} of the species'", tree.key));
+        // without and with `--full-crowns`
+        for full in [false, true] {
+            leaf_shapes::set_full(full);
+            let started = std::time::Instant::now();
+            let mut triangles = [0usize; 4];
+            let mut bytes = 0usize;
+            let (trees, crowns, bases) = records(false).unwrap();
+            assert!(manifest().unwrap().rows.iter().all(|&r| scale(r).is_some()), "rows of the measured table");
+            // one-sided leaf area (the polygons' leaf share) and mean blade length, cards and blades apart
+            let measure = |m: &EzMesh, sx: f32, sy: f32| {
+                let (mut area, mut blade) = ([0f32; 2], (0f32, 0usize));
+                let all = elements(m);
+                let group = kind_of(m, &all);
+                for e in all {
+                    let is_blade = e.blade;
+                    let at = |v: usize| {
+                        let p = m.positions[v];
+                        [p[0] * sx, p[1] * sy, p[2] * sx]
+                    };
+                    area[is_blade as usize] += leaf_area(m, &e, group, [sx, sy]);
+                    if is_blade && e.vertices.len() == 7 {
+                        let axis = sub(at(e.vertices[3]), at(e.vertices[0]));
+                        blade = (blade.0 + dot(axis, axis).sqrt(), blade.1 + 1);
                     }
                 }
-                if level == 0 && let Ok(dir) = std::env::var("EO_FORMS_DUMP") && WANTED.contains(&tree.key.as_str()) {
-                    let meta = serde_json::json!({"key": tree.key, "size": base.size});
-                    let json = serde_json::json!({"meta": meta, "p": m.positions, "c": m.colors, "part": m.part, "uv": m.uvs, "i": m.indices});
-                    std::fs::write(format!("{dir}/measured-{}-{dumped}.json", base.row), json.to_string()).unwrap();
-                    dumped += 1;
+                (area, blade.0 / blade.1.max(1) as f32)
+            };
+            let mut wrong = Vec::new();
+            let mut held = [(f32::MAX, 0f32); 4];
+            let mut long = (f32::MAX, 0f32);
+            let mut peak = [0usize; 4];
+            let mut dumped = 0;
+            for ((tree, crown), base) in trees.iter().zip(&crowns).zip(bases) {
+                let base = base.unwrap();
+                let [height, width, ..] = base.size.map(|x| x as f32 * 0.01);
+                let near = leaf_shapes::plain(|| tree.mesh(0, ez.bark, ez.bark, Some(crown))).unwrap();
+                let reshape = Reshape::of(&near, base).unwrap();
+                let s = scale(base.row).unwrap();
+                let share = reshape.measured.unwrap().share;
+                for level in 0..4 {
+                    let mut m = tree.mesh_with_detail(level % 3, ez.bark, ez.bark, Some(crown), level == 3).unwrap();
+                    let (cooked, cooked_blade) = measure(&m, s, s);
+                    reshape.apply(&mut m);
+                    peak[level] = peak[level].max(m.triangles());
+                    triangles[level] += m.triangles();
+                    bytes += m.positions.len() * 32 + m.indices.len() * 4;
+                    assert!(m.triangles() <= [2500, 420, 80, 38000][level], "{} level {level}: {}", tree.key, m.triangles());
+                    assert!(m.indices.iter().all(|&i| (i as usize) < m.positions.len()));
+                    for (p, part) in m.positions.iter().zip(&m.part) {
+                        assert!(p[0].hypot(p[2]) <= WIDTH * 0.5 + 0.001 && p[1] <= HEIGHT + 0.001, "{}", tree.key);
+                        assert!(*part == 0 || p[1] >= reshape.base - 0.001, "leaf under the crown of {}", tree.key);
+                    }
+                    let (placed, blade) = measure(&m, width / WIDTH, height / HEIGHT);
+                    let got = (placed[0] + placed[1]) / ((cooked[0] + cooked[1]) * share);
+                    held[level] = (held[level].0.min(got), held[level].1.max(got));
+                    let low = [0.75, 0.6, 0.3, 0.75][level];
+                    if !(low..1.3).contains(&got) {
+                        wrong.push(format!("{} level {level} holds {got} of its area", tree.key));
+                    }
+                    if level == 3 && cooked_blade > 0. {
+                        let ratio = blade / cooked_blade;
+                        long = (long.0.min(ratio), long.1.max(ratio));
+                        if !(0.8..1.15).contains(&ratio) {
+                            wrong.push(format!("{}: close blade {ratio} of the species'", tree.key));
+                        }
+                    }
+                    if level == 0 && let Ok(dir) = std::env::var("EO_FORMS_DUMP") && WANTED.contains(&tree.key.as_str()) {
+                        let meta = serde_json::json!({"key": tree.key, "size": base.size});
+                        let json = serde_json::json!({"meta": meta, "p": m.positions, "c": m.colors, "part": m.part, "uv": m.uvs, "i": m.indices});
+                        std::fs::write(format!("{dir}/measured-{}-{dumped}.json", base.row), json.to_string()).unwrap();
+                        dumped += 1;
+                    }
                 }
             }
+            println!("tree-forms, full crowns {full}: {:?}, triangles near mid far close {triangles:?}, {} MB", started.elapsed(), bytes >> 20);
+            println!("tree-forms with measured leaves: area held near mid far close {held:.2?}, close blade {long:.2?}, peak triangles {peak:?}");
+            assert!(wrong.is_empty(), "{} wrong: {:#?}", wrong.len(), &wrong[..wrong.len().min(20)]);
         }
-        println!("tree-forms with measured leaves: area held near mid far close {held:.2?}, close blade {long:.2?}, peak triangles {peak:?}");
-        assert!(wrong.is_empty(), "{} wrong: {:#?}", wrong.len(), &wrong[..wrong.len().min(20)]);
     }
 
     /// GPU bytes (32 a vertex, 4 an index) and triangles of all four levels,

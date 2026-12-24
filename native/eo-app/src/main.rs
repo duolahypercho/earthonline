@@ -593,10 +593,11 @@ fn configure_survey_foliage(a: &Args) -> Result<()> {
     eo_props::survey_models::leaf_shapes::set(a.props && a.props2.leaf_shapes);
     // (`--leaf-relief`) the drawn leaves' relief, gloss by kind and difference from leaf to leaf
     eo_props::survey_models::leaf_relief::set(a.props && a.props2.leaf_relief);
-    // (`--tree-forms`, `--measured-leaves`, `--species-bark`) each species' own size and shapes,
-    // leaf area and stem
+    // (`--tree-forms`, `--measured-leaves`, `--full-crowns`, `--species-bark`) each species' own
+    // size and shapes, leaf area, branching and stem
     eo_props::survey_models::forms::set(a.props && a.props2.tree_forms);
     eo_props::survey_models::leaf_shapes::set_measured(a.props && a.props2.measured_leaves);
+    eo_props::survey_models::leaf_shapes::set_full(a.props && a.props2.full_crowns);
     eo_props::survey_models::stem::set_species_bark(a.props && a.props2.species_bark);
     if eo_props::survey_models::survey_required() {
         eo_props::survey_models::vacant_ids()?;
@@ -2129,6 +2130,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --tree-forms | --no-tree-forms  With --photoreal-trees --natural-leaves, give each surveyed street tree its species' own height, width and trunk, in one of several shapes (off)\n\
     --leaf-relief | --no-leaf-relief  With --leaf-shapes, give a near drawn leaf its veins and cup as relief, gloss by kind and its own age (off)\n\
     --measured-leaves | --no-measured-leaves  With --natural-leaves, give each surveyed species its measured leaf area and blade length at every distance (off)\n\
+    --full-crowns | --no-full-crowns  With --measured-leaves, hang twigs on each other, make limbs as thick as what they carry and crowns as full as measured city trees' (off)\n\
     --species-bark | --no-species-bark  With --leaf-geometry, a welded near stem in the species' scanned bark (off)\n\
     --natural-leaves | --no-natural-leaves  Curve leaf clusters and grow individual blades on near survey trees (off by default)\n\
     --no-photoreal-trees-cache  Rebuild the prop library with generated forms\n\
