@@ -1104,11 +1104,16 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
         // Exact sloped-sidewalk contact crevice AO & rising damp via ambient ground plane
         if (amb_on()) {
             let h_w = max(world.y - amb_plane(world.xz + fr_s.n.xz * 0.6).z, 0.0);
+// sf:FOOT_ON_GROUND-
             let contact_s = 1.0 - smoothstep(0.0, 0.45, h_w);
             let tight_s = 1.0 - smoothstep(0.0, 0.14, h_w);
             let damp_s = 1.0 - smoothstep(0.0, 0.72 + 0.25 * st_noise(vec2<f32>(wu_s * 0.6, 3.1)), h_w);
             alb_s = alb_s * (1.0 - 0.24 * damp_s - 0.22 * tight_s);
             ao_s = ao_s * (1.0 - 0.48 * contact_s) * (1.0 - 0.30 * tight_s);
+// sf:FOOT_ON_GROUND+
+            let damp_s = 1.0 - smoothstep(0.0, 0.72 + 0.25 * st_noise(vec2<f32>(wu_s * 0.6, 3.1)), h_w);
+            alb_s = alb_s * (1.0 - 0.24 * FOOT_GROUND_K * damp_s);
+// sf:end
         }
         (*s).albedo = mix((*s).albedo, alb_s, vfade_s);
         (*s).rough = clamp(mix(0.86, t_s.rough / max(lx_s.x, 0.05) * 0.88, 0.75 * vfade_s), 0.62, 0.98);
@@ -1190,7 +1195,11 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
         wear = d.wear;
         seed = d.seed;
         kit_base_y = d.base_y;
+// sf:ONE_FOOT_DIRT-
         kit_skirt = !vertex_colour && abs(n.y) < 0.35 && world.y < d.base_y - 0.02;
+// sf:ONE_FOOT_DIRT+
+        kit_skirt = !vertex_colour && abs(n.y) < 0.35 && world.y < d.base_y - select(0.02, 1.0, foot_own);
+// sf:end
     }
     let code = u32(e1.w + 0.5);
     var mode = code & 15u;
@@ -1500,13 +1509,18 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
         let drip_band = 1.0 - smoothstep(0.0, 1.85, fract((dc_ly + 0.35) / 3.65) * 3.65);
         let drip_opacity = drip_band;
 // sf:DECALS_BY_CAUSE+
+// sf:DECALS_BY_CAUSE&!RUNS_FROM_SILLS+
         if (drip_r > 0.18 && drip_band > 0.02) {
             let duv = vec2<f32>(fract(dc_u / 1.35 + drip_r), clamp(1.0 - drip_band, 0.02, 0.98));
             let dl = cc0_dtap(duv, vec2<f32>(0.002, 0.0), vec2<f32>(0.0, 0.002), CC0_D_LEAKING001);
             let st_w = dl.alb.a * drip_opacity * smoothstep(0.18, 0.65, drip_r) * 0.85 * dc_fade;
             alb = alb * mix(vec3<f32>(1.0), vec3<f32>(0.34, 0.31, 0.28), st_w);
         }
+// sf:DECALS_BY_CAUSE&!ONE_FOOT_DIRT+
         if (dc_ly < 1.65) {
+// sf:DECALS_BY_CAUSE&ONE_FOOT_DIRT+
+        if (dc_ly < 1.65 && !foot_own) {
+// sf:DECALS_BY_CAUSE+
             let base_w = (1.0 - smoothstep(0.04, 1.65, dc_ly)) * dc_fade;
             let suv = vec2<f32>(dc_u / 1.4, dc_ly / 1.4);
             let si = cc0_dtap(suv, vec2<f32>(0.002, 0.0), vec2<f32>(0.0, 0.002), CC0_D_SURFACEIMPERFECTIONS008);
@@ -5048,10 +5062,15 @@ fn cc0_verge_bank(s: ptr<function, Surface>, world: vec3<f32>, n: vec3<f32>, dpx
                 let h_foot = max(world.y - amb_plane(world.xz + n.xz * 0.25).z, 0.0);
                 let foot_reach = 0.12 + 0.06 * m0;
                 let foot_damp = (1.0 - smoothstep(0.0, foot_reach, h_foot)) * smoothstep(0.14, 0.38, slope) * fade;
+// sf:FOOT_ON_GROUND-
                 let foot_tight = (1.0 - smoothstep(0.0, 0.065, h_foot)) * smoothstep(0.14, 0.38, slope) * fade;
                 alb = mix(alb, alb * vec3<f32>(0.45, 0.45, 0.42), foot_damp * 0.85);
                 ao = ao * (1.0 - 0.42 * foot_damp - 0.32 * foot_tight);
                 rough = clamp(rough + 0.10 * foot_damp, 0.78, 0.98);
+// sf:FOOT_ON_GROUND+
+                alb = mix(alb, alb * vec3<f32>(0.45, 0.45, 0.42), foot_damp * 0.85 * FOOT_GROUND_K);
+                rough = clamp(rough + 0.10 * FOOT_GROUND_K * foot_damp, 0.78, 0.98);
+// sf:end
             }
         } else {
             // Steep hillside / curb verge: weathered soil-grit strata, damp crevice shade & subtle moss

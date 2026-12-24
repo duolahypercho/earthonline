@@ -8,7 +8,7 @@ use crate::elevation::{Fenestration, Part, Plan, plan_elevation, resolve_elevati
 use crate::frame::{Frame, FrameOptions, P2, footprint_frame};
 use crate::js::*;
 use crate::lod::{FENESTRATED_WALL_SLOT, reduce_plan_to_lod};
-use crate::mesh::{Clamp, Sink, emit_part};
+use crate::mesh::{Clamp, Sink, emit_part_among};
 use crate::rng::{hash_seed, js_num};
 use crate::street::{FrontChoice, MIN_STREET_RETURN_M, OcclusionIndex, StreetIndex, choose_archetype_front_edge, mark_lot_line_walls, promote_street_returns, wall_hidden_by_neighbours};
 use std::collections::BTreeMap;
@@ -1063,6 +1063,9 @@ pub(crate) fn emit_rung(
     let mut out = RungMesh::default();
     let mut aside = RungMesh::default();
     let wall = drawn.materials.get("wall").cloned().unwrap_or_else(|| "brick-running-bond".into());
+    // (a part that moves, `apart`, touches nothing for good)
+    let others = (crate::mesh::edge_bevel_enabled() && crate::free_edges::enabled())
+        .then(|| crate::free_edges::Neighbours::new(parts.iter().filter(|p| !apart(p))));
     for part in &parts {
         let name = drawn.materials.get(&part.slot).cloned().filter(|s| !s.is_empty()).unwrap_or_else(|| wall.clone());
         let mesh = if apart(part) { &mut aside } else { &mut out };
@@ -1076,7 +1079,7 @@ pub(crate) fn emit_rung(
         };
         let sink = &mut mesh.groups[k].2;
         let start = sink.indices.len();
-        emit_part(sink, part, &mut clamp);
+        emit_part_among(sink, part, &mut clamp, others.as_ref());
         record(part, k, start..sink.indices.len());
     }
     out.clamped_vertices = clamp.clamped;

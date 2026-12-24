@@ -4841,11 +4841,18 @@ fn ssl_retaining_wall(
             if (amb_on()) {
                 h_foot = max(world.y - amb_plane(world.xz + n_geom.xz * 0.35).z, 0.0);
             }
+// sf:STREETSCAPE_LOOK&!FOOT_ON_GROUND+
             let foot_ao = 1.0 - smoothstep(0.0, 0.12, h_foot);
             let foot_silt = (1.0 - smoothstep(0.0, 0.26, h_foot)) * (0.50 + 0.50 * st_noise(vec2<f32>(wall_uv.x * 1.8, wall_uv.y * 4.5 + 2.3)));
+// sf:STREETSCAPE_LOOK&FOOT_ON_GROUND+
+            let foot_silt = FOOT_GROUND_K * (1.0 - smoothstep(0.0, 0.26, h_foot)) * (0.50 + 0.50 * st_noise(vec2<f32>(wall_uv.x * 1.8, wall_uv.y * 4.5 + 2.3)));
+// sf:STREETSCAPE_LOOK+
             let moss_s = smoothstep(0.52, 0.84, st_noise(vec2<f32>(wall_uv.x * 1.4 + 5.7, wall_uv.y * 2.8))) * (foot_silt * 0.65 + smoothstep(0.0, 0.14, d_cop_s) * (1.0 - smoothstep(0.14, 0.38, d_cop_s)) * 0.25);
             (*s).albedo = (*s).albedo * mix(vec3<f32>(1.0), vec3<f32>(0.78, 0.76, 0.72), foot_silt * 0.26) * mix(vec3<f32>(1.0), vec3<f32>(0.62, 0.70, 0.56), moss_s * (0.20 + 0.14 * wet_s));
+// sf:STREETSCAPE_LOOK&!FOOT_ON_GROUND+
             (*s).ao = (*s).ao * (1.0 - 0.28 * foot_ao - 0.08 * foot_silt);
+// sf:STREETSCAPE_LOOK&FOOT_ON_GROUND+
+// sf:STREETSCAPE_LOOK+
             (*s).rough = clamp((*s).rough + 0.07 * foot_silt + 0.05 * moss_s, 0.56, 0.96);
         } else {
             let cap_edge_s = 1.0 - smoothstep(0.0, 0.024 + 0.5 * fw, min(wall_uv.y, max(0.22 - wall_uv.y, 0.0)));

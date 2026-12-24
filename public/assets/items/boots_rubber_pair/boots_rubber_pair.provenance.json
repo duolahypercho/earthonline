@@ -13,7 +13,8 @@
   "rubber_boots: 61 of 61 pieces that lay on other texels moved to their own patch, texels copied unchanged",
   "rubber_boots: albedo eased into 0.03-0.85 linear luminance (62.71% of used texels were below, 0.00% above)",
   "rubber_boots: roughness limited to 0.04-0.98 (100.00% of used texels)",
-  "rubber_boots: restrained use-wear painted into albedo and roughness {'seed': 779439667, 'grime_mean': 0.0437, 'dust_mean': 0.0018, 'seat_fade': False, 'scuffs': 1}"
+  "rubber_boots: restrained use-wear painted into albedo and roughness {'seed': 779439667, 'grime_mean': 0.0437, 'dust_mean': 0.0018, 'seat_fade': False, 'scuffs': 1}",
+  "boots_rubber_pair: triangles 28064 to 7096 by an error-bounded edge collapse: 99.9% of the surface within 0.48 mm, all within 0.61 mm, both ways; nodes, materials and pictures unchanged (things/thin/THIN.md)"
  ],
  "pivotAnchor": "floor mount; front +Z",
  "front": "+Z",
@@ -21,17 +22,22 @@
  "bulb": null,
  "assets": {
   "boots_rubber_pair": {
-   "path": "external/household-items/boots_rubber_pair/boots_rubber_pair.glb",
-   "sha256": "ac22955c941ae663680f2af31d1c917fb40a9f8b589859791efd87a31788f96b",
-   "bytes": 1721984,
-   "triangles": 28064,
+   "path": "external/household-items/boots_rubber_pair/boots_rubber_pair-69ab41c2.glb",
+   "sha256": "69ab41c2599153198ec79f1274b77cf98dc626652fe1ea29b4f408e02fd4f45b",
+   "bytes": 1133416,
+   "triangles": 7096,
    "dimensionsM": [
     0.2107,
     0.3728,
     0.2662
    ],
    "sourceSha256": "ac22955c941ae663680f2af31d1c917fb40a9f8b589859791efd87a31788f96b",
-   "sourceBytes": 1721984
+   "sourceBytes": 1721984,
+   "thinnedFrom": {
+    "sha256": "ac22955c941ae663680f2af31d1c917fb40a9f8b589859791efd87a31788f96b",
+    "bytes": 1721984,
+    "triangles": 28064
+   }
   }
  },
  "sourceFiles": [

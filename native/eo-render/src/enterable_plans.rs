@@ -1325,14 +1325,17 @@ fn pane_wall(hp: &HousePlan, fit: &FixedFit, p: [f64; 6]) -> Option<(bool, [f64;
 
 /// A `fixed` plan's own outer walls on level `k`, as (s0, s1, w0, w1, y0, y1): the band of
 /// `exterior_wall_m`, kept out of the facade's thickness but for a lining, holed where the
-/// house's panes, doors (`doorways`, boxes as the panes) and front door stand, each hole lined out to them. `outline` is (s, w).
+/// house's panes, doors (`doorways`, boxes as the panes) and front door stand, each hole lined out to them.
+/// `outlines`, in (s, w): the surveyed footprint and the one the kit's walls stand on. A row front is
+/// rebuilt flat where the survey has a bay, so a wall kept clear of the survey alone fills the
+/// facade there and lies in the plane of its paint.
 #[allow(clippy::too_many_arguments)]
 fn outer_walls(
     hp: &HousePlan,
     k: usize,
     fit: &FixedFit,
     doorways: &[[f64; 6]],
-    outline: &[[f64; 2]],
+    outlines: [&[[f64; 2]]; 2],
     facade_m: f64,
     door: &FrontDoor,
     y0: f64,
@@ -1344,7 +1347,7 @@ fn outer_walls(
     let nx = (pw / CELL_M).ceil() as usize;
     let ny = (pd / CELL_M).ceil() as usize;
     let lv = &hp.levels[k];
-    let clear_of_outline = |p: [f64; 2]| {
+    let clear_of = |p: [f64; 2], outline: &[[f64; 2]]| {
         (0..outline.len()).all(|i| {
             let (a, b) = (outline[i], outline[(i + 1) % outline.len()]);
             let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
@@ -1365,7 +1368,7 @@ fn outer_walls(
                 r.all_rects().any(|rc| (x - x.clamp(rc[0], rc[2])).hypot(y - y.clamp(rc[1], rc[3])) <= LINER_M)
             });
             let at = [mx(x) + shift, -y];
-            wall[j * nx + i] = eo_player_free_point_in_ring(at, outline) && (lining || clear_of_outline(at));
+            wall[j * nx + i] = outlines.iter().all(|o| eo_player_free_point_in_ring(at, o) && (lining || clear_of(at, o)));
         }
     }
     let mut boxes: Vec<[f64; 6]> = merge_cells(&wall, nx, ny)
@@ -1890,6 +1893,8 @@ pub fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned,
         }
     };
     let outline_sw: Vec<[f64; 2]> = ring.iter().map(|p| [s_of(*p), w_of(*p)]).collect();
+    let drawn_sw: Vec<[f64; 2]> = planned.frame.polygon.iter().map(|p| [p.x, p.z]).map(|p| [s_of(p), w_of(p)]).collect();
+    let outlines = [&outline_sw[..], if drawn_sw.len() < 3 { &outline_sw[..] } else { &drawn_sw[..] }];
     out.plan_pose = fixed.as_ref().map(|f| crate::enterable::PlanPose { basis: bs, shift: f.shift, mirror, width: pw, floors: ys.clone() });
     out.panes = fixed.as_ref().map_or_else(Vec::new, |f| {
         let lined = f.panes.iter().filter(|p| p[5] > ys[0] && pane_wall(hp, f, **p).is_some());
@@ -1986,7 +1991,7 @@ pub fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned,
             }
         }
         if let Some(fit) = &fixed {
-            for b in outer_walls(hp, k, fit, &doorways, &outline_sw, plan.envelope.wall_thickness, door, y - 0.02, top, ceiling_at(k)) {
+            for b in outer_walls(hp, k, fit, &doorways, outlines, plan.envelope.wall_thickness, door, y - 0.02, top, ceiling_at(k)) {
                 out.walls.push(boxed([b[0], b[1], b[2], b[3]], b[4], b[5]));
             }
         }
@@ -3653,6 +3658,31 @@ mod tests {
         let open = Interior { plan_pose: None, ..inner.clone() };
         assert_eq!(clear_rooms(&mut planned.plan, &open), 0);
         assert_eq!(format!("{:?}", planned.plan.parts), format!("{before:?}"));
+    }
+
+    /// The survey has a bay where the kit draws a flat front: the plan's own wall stays behind the
+    /// facade there as beside it, and out of the plane of its paint.
+    #[test]
+    fn a_fixed_plans_wall_stays_behind_a_front_drawn_flat_before_a_surveyed_bay() {
+        let hp = fixed_plan("t-flat");
+        let jogged = [[0.0, 0.0], [3.2, 0.0], [3.6, 0.7], [6.0, 0.7], [6.4, 0.0], [6.4, -10.0], [0.0, -10.0]];
+        for thick in [0.2, 0.28] {
+            let (mut planned, door) = house(&LOT, 1.4, 0.0, Some(4.4));
+            planned.plan.envelope.wall_thickness = thick;
+            for ring in [&LOT[..], &jogged[..]] {
+                let inner = fit_template(hp, &planned, &door, 10.0, ring, 1).expect("fits");
+                // but for the lining of a window's hole, which runs out to its pane
+                let proud: Vec<_> = inner
+                    .walls
+                    .iter()
+                    .filter(|b| b.w1 > -0.2 + LINER_M + 1e-6 && b.s1 - b.s0 > REVEAL_M + 1e-6 && b.y1 - b.y0 > REVEAL_M + 1e-6)
+                    .map(|b| [b.s0, b.s1, b.y0, b.y1, b.w0, b.w1])
+                    .collect();
+                assert!(proud.is_empty(), "{} corners, facade {thick} m: {proud:?}", ring.len());
+                // and the lining still closes the room beside the window
+                assert!(inner.walls.iter().any(|b| b.w1 > -0.2 && b.s0 < 5.4 && b.s1 > 5.4 && b.y0 < 11.0 && b.y1 > 12.0));
+            }
+        }
     }
 
     #[test]

@@ -42,6 +42,7 @@ mod facade;
 mod facade_weather;
 mod far_shadow;
 mod far_weathering;
+mod foot_dirt; // (`--one-foot-dirt`)
 mod front_walk_floor;
 mod front_yards;
 mod game_cinematic_shaders;

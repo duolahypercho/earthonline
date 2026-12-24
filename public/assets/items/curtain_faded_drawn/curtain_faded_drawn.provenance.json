@@ -9,15 +9,16 @@
  "changes": [
   "2.25 m panel on wooden rings, drawn further across, pulled toward one side",
   "hung from uneven gathers and settled by a cloth solve, hem crooked",
-  "scanned CC0 linen at true size, sun faded at the free edge and glass-side folds"
+  "scanned CC0 linen at true size, sun faded at the free edge and glass-side folds",
+  "curtain_faded_drawn: triangles 17966 to 3568 by an error-bounded edge collapse: 99.9% of the surface within 0.47 mm, all within 0.55 mm, both ways; nodes, materials and pictures unchanged (things/thin/THIN.md)"
  ],
  "pivotAnchor": "bottom centre of the panel; front +Z is the room side",
  "assets": {
   "curtain_faded_drawn": {
-   "path": "external/household-items/curtain_faded_drawn/curtain_faded_drawn.glb",
-   "sha256": "befbfa0ee5fffb794e8a49cd931d1904966aa12dca251b6465aa899b48d6ca66",
-   "bytes": 1955716,
-   "triangles": 17966,
+   "path": "external/household-items/curtain_faded_drawn/curtain_faded_drawn-d2877c7c.glb",
+   "sha256": "d2877c7c429943b2db62773738985bf03d1404d695e349f1ac00a9e0e2b2f01a",
+   "bytes": 1549204,
+   "triangles": 3568,
    "dimensionsM": [
     0.9913,
     2.2778,
@@ -25,7 +26,12 @@
    ],
    "thinSheet": true,
    "sourceSha256": "9653b6d0a5030678f6bfc95dbc4f0779c40707ccdb04b7c24825b00ac3645365",
-   "sourceBytes": 7251360
+   "sourceBytes": 7251360,
+   "thinnedFrom": {
+    "sha256": "befbfa0ee5fffb794e8a49cd931d1904966aa12dca251b6465aa899b48d6ca66",
+    "bytes": 1955716,
+    "triangles": 17966
+   }
   }
  },
  "sourceFiles": [

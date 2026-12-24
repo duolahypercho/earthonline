@@ -3981,9 +3981,13 @@ var<private> ivf_indoors: bool = false;
 // A point 5 cm off the face, along its normal, lies in a volume sealed from the sky. (An outer
 // wall's street face looks away from the volume behind it.) `iv_eval`'s weight falls off toward
 // the windows and open doors, for the light: rain does not come in there, so this asks for the
-// box alone.
+// box alone. The box ends just behind the wall's face, and a door leaf, a sash or a casing stands
+// deeper in the wall: an upright face that looks into the room from up to IVF_REVEAL_M behind the
+// box is the room's too.
+const IVF_REVEAL_M: f32 = 0.35;
 fn ivf_look(world: vec3<f32>, n: vec3<f32>) -> bool {
     let p = world + n * 0.05;
+    let deep = select(p.xz, world.xz + n.xz * IVF_REVEAL_M, abs(n.y) < 0.5);
     let count = iv_count();
     if (count == 0u || !iv_possible(p, look.lx[53], look.lx[54], look.lx[55], look.lx[56], look.lx[57], look.lx[58])) {
         return false;
@@ -3997,7 +4001,8 @@ fn ivf_look(world: vec3<f32>, n: vec3<f32>) -> bool {
         let oe = lx_interiors[i + nu].origin_extent;
         let ib = lx_interiors[i + nu].inv_basis;
         let l = vec2<f32>(dot(p.xz - oe.xy, ib.xy), dot(p.xz - oe.xy, ib.zw));
-        if (all(l > vec2<f32>(0.0)) && all(l < oe.zw)) {
+        let r = vec2<f32>(dot(deep - oe.xy, ib.xy), dot(deep - oe.xy, ib.zw));
+        if ((all(l > vec2<f32>(0.0)) && all(l < oe.zw)) || (all(r > vec2<f32>(0.0)) && all(r < oe.zw))) {
             return true;
         }
     }
@@ -4590,6 +4595,15 @@ fn shade(in: VOut) -> vec4<f32> {
     if ((m.flags & (F_GLASS | F_BLEND | F_STREET)) == 0u) {
         ivf_indoors = ivf_look(in.world, n);
     }
+// sf:ONE_FOOT_DIRT+
+    // (facade_age.wgsl `foot_dirt`) one test here for the four effects it stands in for
+    foot_own = kit_object && foot_measured(m.flags);
+    if (foot_own) {
+        let foot_ob = objects[in.object];
+        foot_at = foot_over(foot_ob.far_first_index, foot_ob.min, foot_ob.max, fa_ages[foot_ob.lod_group].z, in.world);
+    }
+// sf:ONE_FOOT_DIRT&INDOOR_FINISH&INTERIOR_VOLUMES+
+    foot_at.y = select(foot_at.y, 0.0, ivf_indoors);
 // sf:end
     // Bridges, landmarks, open spaces, and tagged structures: 4K CC0 PBR detail around their vertex/surface colour.
     var fg_opt = -1;
@@ -6216,7 +6230,11 @@ fn shade(in: VOut) -> vec4<f32> {
     // and exterior landmark walls (`SF_STREETSCAPE_SEAMS`): tight ground-contact crevice AO, fine
     // edge grit/silt/moss transition, and 26 mm base-plinth micro-bevel breaking 0 mm CAD knife-edges
     // without smoothing away brick/stone/stucco micro-grain. Compiled out completely when off.
+// sf:STREETSCAPE_SEAMS&!ONE_FOOT_DIRT+
     if (SF_STREETSCAPE_SEAMS && (m.flags & F_GLASS) == 0u && !fc_on && !sgn_on && abs(n.y) < 0.45 && frame.copy_step.z < 0.5) {
+// sf:STREETSCAPE_SEAMS&ONE_FOOT_DIRT+
+    if (SF_STREETSCAPE_SEAMS && (m.flags & F_GLASS) == 0u && !fc_on && !sgn_on && abs(n.y) < 0.45 && frame.copy_step.z < 0.5 && !foot_own) {
+// sf:STREETSCAPE_SEAMS+
         let skind = objects[in.object].kind & 255u;
         if (kit_object || skind == 4u || skind == 9u || skind == 10u) {
             let ob_s = objects[in.object];
@@ -6224,6 +6242,9 @@ fn shade(in: VOut) -> vec4<f32> {
             if (amb_on()) {
                 base_y = amb_plane(in.world.xz + n.xz * 0.45).z;
             }
+// sf:STREETSCAPE_SEAMS&INDOOR_FINISH&INTERIOR_VOLUMES+
+            base_y = select(base_y, -1e6, ivf_indoors); // a room's wall meets no pavement
+// sf:STREETSCAPE_SEAMS+
             let h_seam = in.world.y - base_y;
             if (h_seam > -0.18 && h_seam < 0.58) {
                 let h_pos = max(h_seam, 0.0);
@@ -6239,10 +6260,19 @@ fn shade(in: VOut) -> vec4<f32> {
                 let shade_side = clamp(0.55 - 0.45 * dot(n.xz, vec2<f32>(-0.42, 0.90)), 0.15, 1.0);
                 let moss_k = (1.0 - smoothstep(0.0, 0.16, h_pos)) * smoothstep(0.58, 0.88, moss_n) * shade_side * keep_sm;
                 // Keep brick/stone/stucco texture detail sharp; modulate contact AO & fine splash silt.
+// sf:STREETSCAPE_SEAMS&!FOOT_ON_GROUND+
                 s.albedo = s.albedo
                     * mix(vec3<f32>(1.0), vec3<f32>(0.72, 0.70, 0.65), splash * 0.36)
                     * mix(vec3<f32>(1.0), vec3<f32>(0.50, 0.60, 0.42), moss_k * 0.34);
                 s.ao = s.ao * (1.0 - 0.46 * tight_ao - 0.18 * splash);
+// sf:STREETSCAPE_SEAMS&FOOT_ON_GROUND+
+                // (facade_age.wgsl `FOOT_GROUND_K`; cut stone, tile and metal of kit buildings keep theirs)
+                let foot_k = select(FOOT_GROUND_K, 1.0, kit_object);
+                s.albedo = s.albedo
+                    * mix(vec3<f32>(1.0), vec3<f32>(0.72, 0.70, 0.65), splash * 0.36 * foot_k)
+                    * mix(vec3<f32>(1.0), vec3<f32>(0.50, 0.60, 0.42), moss_k * 0.34 * foot_k);
+                s.ao = s.ao * select(1.0, 1.0 - 0.46 * tight_ao - 0.18 * splash, kit_object);
+// sf:STREETSCAPE_SEAMS+
                 s.rough = clamp(s.rough + 0.08 * splash + 0.06 * moss_k, 0.22, 0.98);
                 // 26 mm subtle plinth base micro-bevel catching sky/ground transition light.
                 let bev_k = (1.0 - smoothstep(0.0, 0.026 + 0.5 * fw_sm, h_pos)) * keep_sm;

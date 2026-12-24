@@ -78,6 +78,8 @@ pub mod probe_handover; // (`--probe-handover`) no step between the scene probe 
 pub mod own_detail; // (`--own-detail`) no made-up detail over a material's own normal map
 pub mod one_exposure_meter; // (`--one-exposure-meter`) no sky estimate under the camera's own meter
 pub mod trim_on_masonry; // (`--trim-on-masonry`) no stone trim on painted stucco
+pub mod foot_dirt; // (`--one-foot-dirt`) one film of dirt at a wall's foot, on the pavement's own line
+pub mod sill_runs; // (`--runs-from-sills`) no run-off where nothing sheds water
 pub mod indoor_finish; // (`--indoor-finish`) no weather or street dirt in a room
 pub mod frontage_walk_tone; // (`--frontage-walk-tone`) one concrete from the kerb to the house
 pub mod lamp_kinds; // (`--lamp-kinds`)
@@ -204,6 +206,7 @@ pub mod probe; // facade
 pub mod probe_grid; // the reflection probes on the streets round the camera (lighting)
 pub mod front_daylight; // the playable house's measured garden daylight (`--house-front-daylight`)
 pub mod fittings; // (`--front-fittings`) library items in the box parts' place in the near kit packs
+pub mod front_fit; // (`--fit-front-to-slope`) foot steps and level garage aprons where the walk slopes along a front
 pub mod front_yard; // (`--front-yards`) the houses' front yards dressed: driveways, entry paths, beds, lawns
 pub mod ground_level; // (`--ground-level`) houses that meet their street: the planned fronts the yards are drawn from
 pub mod low_frontage; // (`--low-frontage-floor`) a building on two streets at different levels stands on the lower one it opens onto

@@ -601,6 +601,7 @@ impl Shader {
                 Math::Round => x[0].round_ties_even(),
                 Math::Fract => x[0] - x[0].floor(),
                 Math::Exp => x[0].exp(),
+                Math::Exp2 => x[0].exp2(),
                 Math::Log => x[0].ln(),
                 Math::Pow => x[0].powf(x[1]),
                 Math::Sqrt => x[0].sqrt(),

@@ -167,6 +167,63 @@ fn front_yards_are_paved_dressed_on_the_paving_and_off_restores_them() {
     }
     eprintln!("plain-front-paths: {plain_n} paths, {kerbs} houses without beds that keep a kerb");
     assert!(plain_n > 20 && kerbs == 0, "{plain_n} paths, {kerbs} kerbs");
+
+    // `--fit-front-to-slope`: driveways level at their doors, and a step more where the walk falls
+    // away from a stair's foot; on the house's own ground, and off as before.
+    let k_plain = eo_render::kit::tile_cache_key("deadbeef");
+    let plain_quads = |b: usize| {
+        let (floor, _, _) = kit_floor(&kc, &sw, b as u32);
+        let p = eo_kit::pipeline::plan_building(&kc.records[b], &kc.world, b as u32, floor.y)?;
+        let n = p.plan.parts.len();
+        let p = eo_render::front_fit::with_foot_steps(p, &sw, b as u32, floor.y);
+        let steps: Vec<_> = p.plan.parts[n..].to_vec();
+        Some((floor.y, eo_render::front_yard::plan(&p, &sw, b as u32), steps, kc.records[b].id.clone()))
+    };
+    assert!(picks.iter().filter_map(|&b| plain_quads(b)).all(|(_, d, steps, _)| steps.is_empty() && d.is_none_or(|d| d.apron_rise_m == 0.0)), "off, nothing is fitted");
+    eo_render::front_fit::set(true);
+    assert_ne!(k_plain, eo_render::kit::tile_cache_key("deadbeef"), "fitted fronts have their own tiles");
+    let (mut rises, mut with_steps, mut step_n, mut drives) = (vec![], 0usize, 0usize, 0usize);
+    let mut off_paving = vec![];
+    for &b in &picks {
+        let Some((floor, d, steps, id)) = plain_quads(b) else { continue };
+        with_steps += usize::from(!steps.is_empty());
+        step_n += steps.len();
+        for s in &steps {
+            assert!(s.y1 < floor + 0.25 && s.y0 < s.y1 && s.w1 > 0.1, "{id}: a foot step from {:.2} to {:.2} over the floor", s.y0 - floor, s.y1 - floor);
+            for at in [s.s0 + 0.03, s.s1 - 0.03] {
+                let (x, z) = s.basis.at(at, s.w1 - 0.01);
+                assert!(!sw.in_right_of_way(x, z), "{id}: a foot step in the street's right of way");
+            }
+        }
+        let Some(d) = d else { continue };
+        drives += d.driveways;
+        if d.apron_rise_m > 0.0 {
+            rises.push(d.apron_rise_m);
+        }
+        for (q, c) in d.quads.iter().flat_map(|q| q.corners.iter().map(move |c| (q, c))) {
+            let (x, z) = (c[0], c[2]);
+            assert!(sw.buildings.at(x, z).is_none_or(|k| k as usize == b), "{id}: a fitted piece in another building");
+            assert!(!(0..4).all(|k| {
+                let a = k as f64 * std::f64::consts::FRAC_PI_2;
+                sw.in_right_of_way(x + 0.025 * a.cos(), z + 0.025 * a.sin())
+            }), "{id}: a fitted piece in the public right of way");
+            if sw.buildings.at(x, z).is_none()
+                && let Some(top) = sw.paved_at(x, z)
+            {
+                let tallest = TALLEST_M.max(d.apron_rise_m) + ON_PAVING_TOL_M;
+                if c[1] < top - ON_PAVING_TOL_M || c[1] > top + tallest {
+                    // the paving 3 cm off this corner on its four sides
+                    let near: Vec<_> = (0..4).map(|k| k as f64 * std::f64::consts::FRAC_PI_2).map(|a| sw.paved_at(x + 0.03 * a.cos(), z + 0.03 * a.sin()).map(|y| (1e3 * (c[1] - y)).round())).collect();
+                    off_paving.push(format!("{id} {:?}: {:.3} over the paving, beside it (mm) {near:?}, rise {:.3}, floor {:.3} over it, corners {:.2?}", q.finish, c[1] - top, d.apron_rise_m, floor - top, q.corners));
+                }
+            }
+        }
+    }
+    assert!(off_paving.is_empty(), "{} corners off the paving:\n{}", off_paving.len(), off_paving.join("\n"));
+    rises.sort_by(f64::total_cmp);
+    eprintln!("fit-front-to-slope: {drives} driveways, {} of them fitted, rise at the door median {:.3} m, most {:.3} m; {with_steps} stairs with {step_n} steps more", rises.len(), rises.get(rises.len() / 2).copied().unwrap_or(0.0), rises.last().copied().unwrap_or(0.0));
+    assert!(rises.len() * 10 >= drives * 7, "{} of {drives} driveways fitted", rises.len());
+    eo_render::front_fit::set(false);
     eo_render::front_yard::set_plain_paths(false);
     eo_render::front_yard::set_frontage_paths(false);
 }

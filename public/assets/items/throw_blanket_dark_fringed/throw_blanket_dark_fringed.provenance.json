@@ -9,15 +9,16 @@
  "changes": [
   "1.27 x 1.52 m sheet (50 x 60 in) settled on the couch by a position-based cloth solve, held within 3 cm of the back plane",
   "fringe as single-sided ribbons, drawn double sided",
-  "scanned CC0 weave at true size, dyed dark, border stripes, lint"
+  "scanned CC0 weave at true size, dyed dark, border stripes, lint",
+  "throw_blanket_dark_fringed: triangles 17394 to 11297 by an error-bounded edge collapse: 99.9% of the surface within 0.46 mm, all within 0.55 mm, both ways; nodes, materials and pictures unchanged (things/thin/THIN.md)"
  ],
  "pivotAnchor": "same origin and facing as couch_three_seat_worn: place both with one transform",
  "assets": {
   "throw_blanket_dark_fringed": {
-   "path": "external/household-items/throw_blanket_dark_fringed/throw_blanket_dark_fringed.glb",
-   "sha256": "13c4c45bda8e82b2b736f43e81d37792c27c66e8b10f2062ce9fdf07fca32c6f",
-   "bytes": 5089152,
-   "triangles": 17394,
+   "path": "external/household-items/throw_blanket_dark_fringed/throw_blanket_dark_fringed-a5544d7c.glb",
+   "sha256": "a5544d7c2d17ea9ed880e69d310fd9bf9ff996d167d936b1da3b0f5b6f481e25",
+   "bytes": 4911084,
+   "triangles": 11297,
    "dimensionsM": [
     1.2467,
     0.7515,
@@ -25,7 +26,12 @@
    ],
    "thinSheet": true,
    "sourceSha256": "cd0de8d4843517712ecb545d99763b50e37fc2ed25729d7b9dfc27159128b834",
-   "sourceBytes": 18144196
+   "sourceBytes": 18144196,
+   "thinnedFrom": {
+    "sha256": "13c4c45bda8e82b2b736f43e81d37792c27c66e8b10f2062ce9fdf07fca32c6f",
+    "bytes": 5089152,
+    "triangles": 17394
+   }
   }
  },
  "sourceFiles": [

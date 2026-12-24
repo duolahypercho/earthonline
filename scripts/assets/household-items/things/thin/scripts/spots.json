@@ -1,0 +1,8 @@
+{
+ "throw_blanket_dark_fringed": {"fringe": ["fringe", -20, 30], "cloth": ["front", 20, 30]},
+ "boots_rubber_pair": {"tops": [[0.05, 0.37, 0.05], 25, 35], "toes": [[0.05, 0.05, 0.13], -30, 25]},
+ "coat_on_hook": {"collar": [[0.0, -0.1, 0.12], -25, 15], "sleeve": [[0.2, -0.55, 0.1], 35, 5]},
+ "curtain_faded_gathered": {"folds": [[0.1, 1.3, 0.055], 30, 5], "hem": [[0.0, 0.05, 0.055], -25, 25]},
+ "curtain_faded_drawn": {"folds": [[0.2, 1.3, 0.055], 30, 5], "hem": [[-0.2, 0.05, 0.055], -25, 25]},
+ "bed_double_slept_in": {"pillow": [[-0.4, 0.7, -0.7], -20, 40], "corner": [[0.8, 0.45, 0.9], 40, 25]}
+}

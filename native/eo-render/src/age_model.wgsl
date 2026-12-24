@@ -104,18 +104,35 @@ fn age_apply(
     let streak_ch = st_a * 0.45 + st_b * 0.35 + st_c * 0.20;
     // Soft exponential gravity falloff downward from each storey cornice (`storey_v` near 1.0 -> 0.0)
     let sill_drop = exp(-max(1.0 - storey_v, 0.0) * 2.8) * (1.0 - smoothstep(0.95, 1.0, storey_v));
+// sf:AGE_MODEL&!RUNS_FROM_SILLS+
     let rain_streak = smoothstep(0.38, 0.86, streak_ch) * sill_drop * wall_mask * (0.55 + 0.45 * broad_var);
+// sf:AGE_MODEL&RUNS_FROM_SILLS+
+    let rain_streak = 0.0; // (sill_runs.rs) no storey line sheds water: the runs hang from the sills (`fw_apply`)
+// sf:AGE_MODEL+
     // Smooth sidewalk rising-damp & street splash gradient (strongest 0..1.2 m, tapering smoothly to 2.6 m)
+// sf:AGE_MODEL&!ONE_FOOT_DIRT+
     let splash = exp(-local_y * 0.88) * (0.72 + 0.28 * st_b) * wall_mask;
+// sf:AGE_MODEL&ONE_FOOT_DIRT+
+    let foot_here = select(1.0, 0.0, foot_own); // (facade_age.wgsl `foot_dirt`)
+    let splash = exp(-local_y * 0.88) * (0.72 + 0.28 * st_b) * wall_mask * foot_here;
+// sf:AGE_MODEL+
     // Lower-storey street pollution patina gradient (subtle overall warmth/aging near street level)
     let street_patina = exp(-local_y * 0.14) * wall_mask * (0.65 + 0.35 * broad_var);
     // Authentic SF coastal moss strictly at damp shaded sidewalk base (< 0.85 m) & upward ledges
+// sf:AGE_MODEL&!ONE_FOOT_DIRT+
     let base_moss = age_moss_falloff(local_y) * smoothstep(0.36, 0.82, st_b * 0.55 + st_c * 0.45) * (0.40 + 0.60 * shade_damp) * wall_mask;
+// sf:AGE_MODEL&ONE_FOOT_DIRT+
+    let base_moss = age_moss_falloff(local_y) * smoothstep(0.36, 0.82, st_b * 0.55 + st_c * 0.45) * (0.40 + 0.60 * shade_damp) * wall_mask * foot_here;
+// sf:AGE_MODEL+
     let ledge_moss = up_mask * smoothstep(0.35, 0.82, broad_var * 0.55 + st_b * 0.45) * (0.40 + 0.60 * shade_damp);
 
     // 4. Smooth height-modulated 3-layer material blend (substrate <-> sun-weathered coat <-> runoff/splash/moss).
     //    `h` gently biases blend at relief transitions without creating standalone mid-wall patches.
+// sf:AGE_MODEL&!ONE_FOOT_DIRT+
     let w_substrate = clamp((edge_wear_raw * select(0.55, 0.78, is_painted) + (1.0 - smoothstep(0.0, 0.55, local_y)) * 0.18 * st_b) * keep, 0.0, 0.75);
+// sf:AGE_MODEL&ONE_FOOT_DIRT+
+    let w_substrate = clamp((edge_wear_raw * select(0.55, 0.78, is_painted) + (1.0 - smoothstep(0.0, 0.55, local_y)) * 0.18 * st_b * foot_here) * keep, 0.0, 0.75);
+// sf:AGE_MODEL+
     let w_age = clamp((rain_streak * 0.78 + splash * 0.88 + street_patina * 0.32 + (base_moss + ledge_moss) * 0.85) * keep, 0.0, 0.92);
     let w_coat = max(1.0 - w_substrate * 0.55 - w_age * 0.65, 0.18);
 

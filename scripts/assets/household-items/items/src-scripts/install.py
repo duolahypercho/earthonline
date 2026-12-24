@@ -19,7 +19,9 @@ What an installed file differs in from the made one (the made files stay as they
  - a 4096 atlas with a median of 1200 texels/m or more is halved: box filter, albedo in linear light, normals
    renormalised, JPEG quality 95, PNG stays PNG;
  - a generated item's files carry the AI label in asset.extras.
-Vertex data is byte-equal. The provenance keeps the made file's hash as sourceSha256.
+ - an item with a record in things/thin/out/<item>/thin.json gets the file with fewer triangles that was made from
+   the one the steps above give (things/thin/THIN.md); its nodes, materials and pictures are the same bytes.
+Else vertex data is byte-equal. The provenance keeps the made file's hash as sourceSha256.
 
 Several builds of the game read the one folder, each by the hashes its own tree lists. So a file that changed is written
 beside the old one as <file>-<first 8 of its sha256>.glb, and nothing is taken out of the folder.
@@ -33,6 +35,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import config
 
 SETS = ('items', 'hard', 'soft', 'front', 'floor', 'floor2', 'things/living', 'things/kitchen', 'things/soft')
+THIN = 'things/thin/out'
 MANIFEST = 'native/assets/household-items.json'
 QUIET = os.environ.get('ITEMS_QUIET') or os.path.join(config.ROOT, '..', 'engine10', 'quiet')
 HALVE_SIDE = 4096
@@ -221,6 +224,21 @@ def write_glb(glb, strip, small, label):
     head = struct.pack('<4sII', b'glTF', 2, 12 + 8 + len(text) + 8 + len(blob))
     return head + struct.pack('<I4s', len(text), b'JSON') + text + struct.pack('<I4s', len(blob), b'BIN\0') + bytes(blob)
 
+def thinned(c, name, key, data):
+    """(the file with fewer triangles made from `data`, its record), or (data, None) where none was made."""
+    folder = os.path.join(config.ROOT, THIN, name)
+    path = os.path.join(folder, 'thin.json')
+    record = json.load(open(path)).get(key) if os.path.exists(path) else None
+    if record is None:
+        return data, None
+    thin = read(os.path.join(folder, key + '.glb'))
+    if sha(data) != record['fromSha256'] or sha(thin) != record['sha256']:
+        sys.exit(f'{key}: the thin file was made from another file, or changed since; thin it again')
+    a, b = c.Glb(data), c.Glb(thin)
+    if any(a.doc.get(k) != b.doc.get(k) for k in ('nodes', 'materials', 'textures', 'samplers')) or a.images() != b.images():
+        sys.exit(f'{key}: the thin file differs in more than its triangles')
+    return thin, record
+
 def file_name(repo, folder, name, key, data):
     """the plain name for a file's first version; its hash is added when the tree lists, or the folder holds, another one."""
     path = os.path.join(repo, MANIFEST)
@@ -295,7 +313,7 @@ def install(c, repo, root, name, use, halvings):
     text = os.path.join(repo, c.TEXT_DIR, name)
     os.makedirs(dst, exist_ok=True)
     os.makedirs(text, exist_ok=True)
-    assets = {}
+    assets, changes = {}, []
     label = bool(prov.get('aiGenerated'))
     for k in keys:
         glb = glbs[k]
@@ -306,6 +324,8 @@ def install(c, repo, root, name, use, halvings):
         before, after = glb.doc.get('accessors', []), out.doc.get('accessors', [])
         if len(before) != len(after) or any(glb.view(a['bufferView']) != out.view(b['bufferView']) for a, b in zip(before, after)):
             sys.exit(f'{k}: vertex data changed')
+        thick = len(data)
+        data, thin = thinned(c, name, k, data)
         file = file_name(repo, dst, name, k, data)
         with open(os.path.join(dst, file + '.partial'), 'wb') as f:
             f.write(data)
@@ -314,8 +334,14 @@ def install(c, repo, root, name, use, halvings):
                      sourceSha256=prov['assets'][k]['sha256'], sourceBytes=prov['assets'][k]['bytes'])
         if stripped:
             entry['sharedPictures'] = sorted(stripped)
+        if thin:
+            entry['thinnedFrom'] = dict(sha256=thin['fromSha256'], bytes=thick, triangles=entry['triangles'])
+            entry['triangles'] = thin['triangles']
+            changes.append(f'{k}: {thin["change"]}')
         assets[k] = entry
     out = dict(prov, assets=assets)
+    if changes:
+        out['changes'] = prov['changes'] + changes
     out['original'] = dict(author=prov['author'], link=prov['page'], licence=prov['licence'], files=prov['sourceFiles'])
     if due:
         out['halvedPictures'] = [dict(sourceSha256=h, sha256=sha(small[h]), medianTexelsPerMetreBefore=round(density[h]))

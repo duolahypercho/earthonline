@@ -597,9 +597,17 @@ pub struct CookContext {
 /// Where a kit building's floor stands and how far its skirt goes down
 /// (eo-street grounding: the street-front floor and the archetype foundation).
 pub fn kit_floor(kc: &KitCity, streets: &eo_street::StreetWorld, b: u32) -> (eo_street::grounding::Floor, eo_street::grounding::Foundation, Option<eo_street::grounding::FrontEdge>) {
+    let ring: Vec<[f64; 2]> = kc.records[b as usize].polygon.iter().map(|p| [p.x, p.z]).collect();
+    let front = kit_front(kc, b);
+    let floor = streets.street_front_floor(&ring, front.as_ref());
+    let foundation = streets.foundation(&ring, floor.y, streets.o.archetype_foundation_skirt_m);
+    (floor, foundation, front)
+}
+
+/// The edge of a kit building that faces its street; None: it has none.
+pub fn kit_front(kc: &KitCity, b: u32) -> Option<eo_street::grounding::FrontEdge> {
     let rec = &kc.records[b as usize];
-    let ring: Vec<[f64; 2]> = rec.polygon.iter().map(|p| [p.x, p.z]).collect();
-    let front = eo_kit::pipeline::classify_loaded(rec)
+    eo_kit::pipeline::classify_loaded(rec)
         .and_then(|c| eo_kit::pipeline::resolve_frame(rec, &c, &kc.world, b))
         .and_then(|(frame, front, _)| {
             if front.source != "street" && front.source != "service" {
@@ -615,10 +623,7 @@ pub fn kit_floor(kc: &KitCity, streets: &eo_street::StreetWorld, b: u32) -> (eo_
                 n: [e.n.x, e.n.z],
                 length: e.length,
             })
-        });
-    let floor = streets.street_front_floor(&ring, front.as_ref());
-    let foundation = streets.foundation(&ring, floor.y, streets.o.archetype_foundation_skirt_m);
-    (floor, foundation, front)
+        })
 }
 
 /// The smallest slab drawn (m²).
@@ -1371,6 +1376,8 @@ pub struct CookStats {
     pub lights: Vec<crate::shop_lights::GpuShopLight>,
     /// (window_identity.rs, near rung) the windows of each of the pack's rooms.
     pub glass: Vec<Vec<crate::hybrid_rooms::HrInstance>>,
+    /// (`--one-foot-dirt`, near rung) the pavement line of each of the pack's buildings (foot_dirt.rs), 0: none.
+    pub foot: Vec<u32>,
 }
 
 /// Extend solid concrete/stone retaining plinths down to the drawn hillside
@@ -1504,6 +1511,11 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
         let base_y = if planned.plan.base_y.is_nan() { base_y } else { planned.plan.base_y };
         // (`--enterable-houses`) a house that takes a `fixed` plan has that plan's back windows
         let planned = if enterable_houses() && set.streets.is_some() { crate::enterable_plans::with_back_windows(kc, b, base_y, planned) } else { planned };
+        // (`--fit-front-to-slope`) the steps its stairs need down to a walk that slopes away
+        let planned = match &set.streets {
+            Some(sw) => crate::front_fit::with_foot_steps(planned, sw, b, base_y),
+            None => planned,
+        };
         st.buildings += 1;
         // (`--front-yards`) the front yard's driveways, paths, beds and lawn (none without it)
         let yard = set.streets.as_ref().and_then(|sw| crate::front_yard::plan(&planned, sw, b));
@@ -2310,8 +2322,11 @@ pub fn tile_cache_key(inputs_key: &str) -> String {
     if crate::front_yard::frontage_paths() {
         tag.push_str(":frontage-paths-v3"); // (`--frontage-paths`) 4K entry paths, vestibules & between-building passages
         if crate::front_yard::plain_paths() {
-            tag.push_str(":plain-front-paths-v1"); // (`--plain-front-paths`) the houses' paths in poured concrete
+            tag.push_str(":plain-front-paths-v2"); // (`--plain-front-paths`) the houses' paths and driveways in poured concrete
         }
+    }
+    if crate::front_fit::on() {
+        tag.push_str(":fit-front-to-slope-v1"); // (`--fit-front-to-slope`) foot steps and warped driveways
     }
     if let Some(fittings) = crate::fittings::set() {
         tag.push_str(&fittings.cache_tag); // (`--front-fittings`) near packs without the replaced boxes
@@ -2477,6 +2492,9 @@ pub fn load_pack(ctx: &CookContext, tile: u32, rung: u8) -> PackArrival {
     let mut arrival = load_boxes(ctx, tile, rung);
     if rung == RUNG_NEAR && let Some(f) = crate::fittings::set() {
         (arrival.stats.fits, arrival.stats.lights) = f.append(ctx, &mut arrival.pack);
+    }
+    if rung == RUNG_NEAR && crate::foot_dirt::lines_wanted() {
+        arrival.stats.foot = crate::foot_dirt::words(ctx, &arrival.pack);
     }
     arrival
 }
@@ -4158,10 +4176,14 @@ impl KitRuntime {
             let before = objects.len();
             let group = self.set.building_group[b.building as usize];
             let base_vertex = (ar.vertex_base + v + b.vertex_start) as i32;
+            let foot = a.stats.foot.get(bi).copied().unwrap_or(0);
             let mk = |first: u32, count: u32, mn: [f32; 3], mx: [f32; 3], blend: bool, glass: bool| {
                 let mut ob = GpuObject::new(ObjectKind::Kit, mn, mx, ar.index_base + i + first, count, base_vertex);
                 if blend {
                     ob.kind |= crate::scene::BLEND_BIT;
+                } else {
+                    debug_assert!(foot == 0 || role == LOD_KIT_NEAR);
+                    ob.far_first_index = foot; // (`--one-foot-dirt`) the word is for the shader: no cull draws from it on this role
                 }
                 if glass {
                     // Routed to `CITY_GLASS` by `cull.wgsl::city_class` when `params.occ.w & 4 != 0`.

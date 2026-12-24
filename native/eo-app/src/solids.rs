@@ -419,6 +419,7 @@ impl KitSolids {
             let (floor, foundation, _) = eo_render::kit::kit_floor(kc, &self.streets, b);
             let Some(planned) = eo_render::kit::plan_kit_building(kc, Some(&self.streets), b, floor.y) else { continue };
             let base_y = if planned.plan.base_y.is_nan() { floor.y } else { planned.plan.base_y };
+            let planned = eo_render::front_fit::with_foot_steps(planned, &self.streets, b, base_y);
             if self.prisms {
                 // from the foundation's bottom (where the street falls away under it) to the top of the
                 // storeys' roof (`envelope.roof_top`, where the emitter's clamp stops the drawn roof)

@@ -109,7 +109,8 @@ pub const SET_A_LEAF_LITTER: u32 = 8;
 pub const SET_A_TRAIL_GROUND: u32 = 16;
 /// `--room-plaster`: walls and ceilings of walk-in rooms as a scanned painted wall.
 pub const SET_A_ROOM_PLASTER: u32 = 32;
-/// `--smooth-trim`: painted doors, casings, sashes and rails (`painted-white`) as the same scanned paint.
+/// `--smooth-trim`: painted doors, casings, sashes and rails (`painted-white`), ledges, heads and caps
+/// (`cast-stone-trim`) as the same scanned paint.
 pub const SET_A_SMOOTH_TRIM: u32 = 64;
 // (`aerial_asphalt_01` and `rocky_terrain_02` were fetched for far streets and far hillsides
 // and are not drawn: at the distances they would draw, their tone varies 4-6 % (measured on
@@ -796,7 +797,9 @@ pub fn kit_class(name: &str) -> Option<ClassUse> {
         // (`--smooth-trim`) painted wood and metal is smooth, its dirt in the creases, as photographs of
         // painted windows and doors show it. The stucco set brought its pits, and with its layer a wall's
         // floor joints, tooth and cracks (cc0.wgsl). Relief 0.25 of the scan's: chosen, not measured.
-        "painted-white" if set_a & SET_A_SMOOTH_TRIM != 0 => cu("beige_wall_001", None, MODE_PAINTED, DRIVE_NONE, 0.25, 0.0, 0.16, 1.0),
+        // `cast-stone-trim` is the ledges, garage heads, caps and window heads of houses: moulded and
+        // painted, not cast in a form. Its scan is a site wall's, with that wall's scratches and pits.
+        "painted-white" | "cast-stone-trim" if set_a & SET_A_SMOOTH_TRIM != 0 => cu("beige_wall_001", None, MODE_PAINTED, DRIVE_NONE, 0.25, 0.0, 0.16, 1.0),
         "painted-white" => cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 0.50, 0.002, 0.16, 0.62),
         // (`--kit-scan-gaps`) the same paint over the same scan as `painted-white`
         "signal-red" if kit_scan_gaps_on() => return kit_class("painted-white"),
