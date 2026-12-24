@@ -4108,9 +4108,11 @@ impl AgentRuntime {
         self.life_hour = hour;
     }
 
-    /// Set the drawn hour used to seed newly rebuilt corridor/fauna layers.
+    /// The drawn hour the next build starts at: the corridor and fauna layers, and with `--crowd`
+    /// the simulation's own clock, which kept the launch's hour (a cafe drawn at 20:30 ran as at 10:32).
     pub fn set_start_hour(&mut self, hour: f64) {
         self.last_hour = hour;
+        self.start_hour = hour;
     }
 
     /// (`--walk-in-shops`) A shop the kit has just fitted, for the residents to run.
@@ -6324,6 +6326,7 @@ fn start_async(w: SimWorld, src: Arc<eo_sim::native::NativeSource>, life_shared:
                     shop_edits = 0;
                 }
                 crate::shops::follow_settings(&mut life.venues, &shops, &mut shop_edits);
+                crate::shops::report(&life.venues);
             }
             if ingest_props_stalls && !((f[0] - last_stalls[0]).hypot(f[1] - last_stalls[1]) < PROPS_STALL_RESTREAM_M) {
                 if let (Some(life), Some(pw)) = (r.life.as_mut(), crate::props::global_props_world()) {

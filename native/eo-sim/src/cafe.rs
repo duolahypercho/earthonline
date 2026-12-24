@@ -2,7 +2,8 @@
 //! and lines (`venues.rs`): guests queue, order at the till, wait for their cup, sit and drink it or
 //! take it along; a barista takes each order, grinds, brews, steams the milk and hands it over, in
 //! that order and one cup at a time, and wipes and fills up between guests. Guests and barista are
-//! residents (`life.rs`) with a home they come from and go back to.
+//! residents (`life.rs`) with a home they come from and go back to. At closing nobody new is let in,
+//! the guests finish and go, and the barista cleans up, leaves and locks (`Day`).
 //!
 //! A cafe is a data record (`public/data/interiors/`), good for any building on any map: `Placing`
 //! puts it behind a shopfront. With no cafe registered nothing here runs.
@@ -111,6 +112,10 @@ impl CafeRecord {
         Ok(r)
     }
 
+    pub fn open_at(&self, hour: f64) -> bool {
+        PlaceKind::is_open_hours([self.hours[0] as f32, self.hours[1] as f32], hour)
+    }
+
     /// The venue residents walk into, standing at `at` in `building_id`.
     pub fn layout(&self, building_id: &str, name: &str, at: &Placing) -> VenueLayout {
         let mut slots = Vec::new();
@@ -185,6 +190,19 @@ pub struct Cup {
     pub milk: bool,
 }
 
+/// Where a cafe is in its day. Its lamps are on and its door is unlocked unless it is `Shut`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Day {
+    /// Not come upon yet: the hour says what goes on inside.
+    #[default]
+    Unseen,
+    Open,
+    /// Past its hours: nobody new is let in. With the last guest gone the barista cleans for so many
+    /// seconds more, then goes home.
+    Closing(f64),
+    Shut,
+}
+
 /// The counter of one cafe: what is ordered, what is being made, what stands ready, and what the
 /// barista is at.
 #[derive(Clone, Debug)]
@@ -197,6 +215,7 @@ pub struct Counter {
     pub making: Option<Cup>,
     pub ready: Vec<Cup>,
     pub served: u64,
+    pub day: Day,
     /// The guest standing at the till, not yet asked.
     at_till: Option<u32>,
     turn: u32,
@@ -212,6 +231,7 @@ impl Default for Counter {
             making: None,
             ready: Vec::new(),
             served: 0,
+            day: Day::Unseen,
             at_till: None,
             turn: 0,
         }
@@ -304,6 +324,18 @@ const ARRIVAL_S: f64 = 12.0;
 /// A seated guest drinks for so long, so often.
 const SIP_S: f64 = 5.0;
 const SIP_EVERY_S: f64 = 38.0;
+/// The staff come in this long before the first guest.
+/// estimate: enough to walk in, switch on and fill up; a real opening shift starts 30 to 60 minutes ahead.
+const SET_UP_H: f64 = 0.25;
+/// Guests still sitting at closing time drink up and go within this, each at a moment of their own.
+/// estimate: the ten minutes a cafe usually gives its last guests.
+const DRINK_UP_S: f64 = 600.0;
+/// The barista's cleaning after the last guest.
+/// estimate: a small cafe's closing list takes one person 20 to 40 minutes.
+const CLEAN_S: f64 = 1200.0;
+/// From here a guest reads that the cafe is shut and turns round.
+/// estimate: the hours are lettered some 2 cm high on the door.
+const READS_SIGN_M: f64 = 3.0;
 
 impl LifeSim {
     /// Keep the walk-in cafes near `focus` staffed while they are open, and send residents who are at
@@ -315,23 +347,40 @@ impl LifeSim {
             let v = self.venues.get(vid).unwrap();
             let (Some(counter), Some(day)) = (&v.counter, v.cafe.clone()) else { continue };
             let at = [v.door_center[0], v.door_center[2]];
-            if geom::hypot(at[0] - focus[0], at[1] - focus[1]) > TEND_M {
+            let near = geom::hypot(at[0] - focus[0], at[1] - focus[1]) <= TEND_M;
+            let (barista, now) = (counter.barista, counter.day);
+            let Some(&place) = self.places.by_building(&v.building_id).first() else { continue };
+            let open = day.open_at(hour);
+            if !(open || day.open_at(hour + SET_UP_H)) {
+                self.close_cafe(net, vid, place, at, (hour - day.hours[1]).rem_euclid(24.0) * 3600.0, dt);
                 continue;
             }
-            let Some(&place) = self.places.by_building(&v.building_id).first() else { continue };
-            let open = eo_data::places::PlaceKind::is_open_hours([day.hours[0] as f32, day.hours[1] as f32], hour);
-            let barista = counter.barista;
-            let on_shift = self.citizens.iter().position(|c| c.id == barista && in_venue(c, vid));
-            if !open {
-                if let Some(i) = on_shift {
-                    self.venues.get_mut(vid).unwrap().counter.as_mut().unwrap().barista = ID_NONE;
-                    self.go_home(net, i);
+            if !near {
+                if now == Day::Shut {
+                    // it opens with nobody there to see it
+                    self.counter_mut(vid).day = Day::Unseen;
                 }
                 continue;
             }
-            let first = on_shift.is_none();
+            let first = now == Day::Unseen;
             if first {
                 self.open_shift(vid, place, at);
+            } else if !self.citizens.iter().any(|c| c.id == barista && in_venue(c, vid)) {
+                // the barista comes in to work, and nobody before them
+                self.turn_round(net, place, at, barista);
+                match self.citizens.iter().position(|c| c.id == barista) {
+                    Some(i) if matches!(self.citizens[i].leg, CitizenLeg::InsidePortal { macro_dest: None, .. }) => {
+                        self.set_out(net, i, place, at);
+                    }
+                    Some(_) => {}
+                    None => self.open_shift(vid, place, at),
+                }
+                continue;
+            } else if now != Day::Open {
+                self.counter_mut(vid).day = Day::Open;
+            }
+            if !open {
+                continue;
             }
             let inside = self.citizens.iter().filter(|c| c.id != barista && (in_venue(c, vid) || bound_for(c, place))).count();
             let seats = day.seats.len() as f64;
@@ -371,18 +420,85 @@ impl LifeSim {
                     self.seat_guest(vid, place, i, draw);
                     continue;
                 }
-                let v = self.venues.get(vid).unwrap();
-                let come_in = if n == sitting { v.entrance_inside } else { v.entrance_outside };
-                let c = &mut self.citizens[i];
-                (c.pos, c.y, c.materialized) = (door, f64::NAN, true);
                 if first {
-                    (c.pos, c.speed) = ([come_in[0], come_in[2]], 0.0);
+                    let v = self.venues.get(vid).unwrap();
+                    let come_in = if n == sitting { v.entrance_inside } else { v.entrance_outside };
+                    let c = &mut self.citizens[i];
+                    (c.pos, c.y, c.materialized, c.speed) = ([come_in[0], come_in[2]], f64::NAN, true, 0.0);
                     c.leg = in_cafe(vid, place, VenueStage::CafeEnter, None, 0.0);
                 } else {
-                    self.begin_trip_to(net, i, place, PlaceKind::Cafe, at);
+                    self.set_out(net, i, place, at);
                 }
             }
         }
+    }
+
+    /// A cafe `since_s` seconds past its hours: the guests inside are served and finish, then the
+    /// barista cleans, goes home and locks. One nobody has looked at is as the hour has it.
+    fn close_cafe(&mut self, net: &Network, vid: VenueId, place: u32, at: P2, since_s: f64, dt: f64) {
+        let counter = self.counter_mut(vid);
+        let barista = counter.barista;
+        match counter.day {
+            Day::Shut => {}
+            Day::Unseen if since_s >= CLEAN_S => counter.day = Day::Shut,
+            Day::Unseen => {
+                self.open_shift(vid, place, at);
+                self.counter_mut(vid).day = Day::Closing(CLEAN_S - since_s);
+            }
+            Day::Open => {
+                counter.day = Day::Closing(CLEAN_S);
+                for c in &mut self.citizens {
+                    if let CitizenLeg::InVenue { venue_id, stage: VenueStage::CafeSeated, dwell_s, .. } = &mut c.leg
+                        && *venue_id == vid
+                    {
+                        *dwell_s = dwell_s.min(DRINK_UP_S * Key::new().int(c.id as u64).str("-cafe-last-").draw());
+                    }
+                }
+            }
+            Day::Closing(left) => {
+                let on_shift = self.citizens.iter().position(|c| c.id == barista && in_venue(c, vid));
+                if self.citizens.iter().any(|c| c.id != barista && in_venue(c, vid)) {
+                    // the last guests
+                } else if let Some(i) = on_shift {
+                    self.counter_mut(vid).day = Day::Closing((left - dt).max(0.0));
+                    if left <= 0.0 && matches!(self.citizens[i].leg, CitizenLeg::InVenue { stage: VenueStage::CafeWork, .. }) {
+                        self.go_home(net, i);
+                    }
+                } else {
+                    self.counter_mut(vid).day = Day::Shut;
+                }
+            }
+        }
+        self.turn_round(net, place, at, barista);
+    }
+
+    /// Whoever comes to the door of a cafe that is not open goes back to where they came from.
+    fn turn_round(&mut self, net: &Network, place: u32, at: P2, barista: u32) {
+        for i in 0..self.citizens.len() {
+            let c = &self.citizens[i];
+            if c.id == barista || !bound_for(c, place) || geom::hypot(c.pos[0] - at[0], c.pos[1] - at[1]) > READS_SIGN_M {
+                continue;
+            }
+            match self.after_exit.remove(&self.citizens[i].id) {
+                Some((back, kind, pos)) => self.begin_trip_to(net, i, back, kind, pos),
+                None => self.go_home(net, i),
+            }
+        }
+    }
+
+    fn counter_mut(&mut self, vid: VenueId) -> &mut Counter {
+        self.venues.get_mut(vid).unwrap().counter.as_mut().unwrap()
+    }
+
+    /// Resident `i`, indoors, leaves by that door for the cafe.
+    fn set_out(&mut self, net: &Network, i: usize, place: u32, at: P2) {
+        let door = match self.citizens[i].leg {
+            CitizenLeg::InsidePortal { place_id, .. } => self.places.get(place_id).map(|p| p.door.pos),
+            _ => None,
+        };
+        let c = &mut self.citizens[i];
+        (c.pos, c.y, c.materialized) = (door.unwrap_or(c.pos), f64::NAN, true);
+        self.begin_trip_to(net, i, place, PlaceKind::Cafe, at);
     }
 
     fn go_home(&mut self, net: &Network, i: usize) {
@@ -396,7 +512,7 @@ impl LifeSim {
         let id = self.citizens.len() as u32;
         let v = self.venues.get_mut(vid).unwrap();
         let counter = v.counter.as_mut().unwrap();
-        *counter = Counter { barista: id, served: counter.served, ..Default::default() };
+        *counter = Counter { barista: id, served: counter.served, day: Day::Open, ..Default::default() };
         let Some(s) = v.slots.iter().find(|s| s.kind == SmartSlotKind::CafeCounter && s.group == Work::Wipe as u16) else { return };
         let (pos, y, yaw) = ([s.pos[0], s.pos[2]], s.pos[1], s.heading);
         for lane in 0..v.checkout_lanes.len() {
@@ -463,10 +579,18 @@ impl LifeSim {
         let v = self.venues.get_mut(vid).unwrap();
         let from = [c.pos[0], v.floor_y, c.pos[1]];
         let served = v.counter.as_ref().map_or(0, |c| c.served);
+        let open = v.counter.as_ref().is_some_and(|c| c.day == Day::Open);
         let draw = |salt: &str| Key::new().int(id as u64).str("-cafe-").str(salt).sep().int(served).draw();
         // the place next gone to: `None` is the door
         let mut go: Option<Option<SlotId>> = None;
         match *stage {
+            VenueStage::CafeEnter if v.counter.as_ref().is_some_and(|c| c.barista == id) => {
+                // in for the day
+                *v.counter.as_mut().unwrap() = Counter { barista: id, served, day: Day::Open, ..Default::default() };
+                let wipe = v.slots.iter().find(|s| s.kind == SmartSlotKind::CafeCounter && s.group == Work::Wipe as u16);
+                (*stage, go) = (VenueStage::CafeWork, wipe.map(|s| Some(s.id)));
+            }
+            VenueStage::CafeEnter if !open => (*stage, go) = (VenueStage::ExitVenue, Some(None)),
             VenueStage::CafeEnter => match v.join_checkout_queue(id, 1, 40.0 + 80.0 * c.personality.patience as f64) {
                 Some((lane, q)) => {
                     (*stage, *checkout_lane, go) = (VenueStage::CheckoutQueue, Some(lane), Some(Some(q)));
@@ -502,7 +626,7 @@ impl LifeSim {
                         v.release_slot(old, id);
                     }
                     let day = v.cafe.clone().unwrap();
-                    let stay = draw("stay") >= day.to_go;
+                    let stay = open && draw("stay") >= day.to_go;
                     let (n, minutes) = ((draw("seat") * 997.0) as usize, day.sit_minutes[0] + draw("long") * (day.sit_minutes[1] - day.sit_minutes[0]));
                     match stay.then(|| v.claim_free_slot(SmartSlotKind::CafeSeat, id, n)).flatten() {
                         Some(seat) => (*stage, *dwell_s, go) = (VenueStage::CafeSeated, minutes * 60.0, Some(Some(seat))),
@@ -650,10 +774,8 @@ mod tests {
         assert!(c.take(9) && !c.take(9));
     }
 
-    /// Two hours of a cafe with forty neighbours: people come, order, get their own cup, sit apart,
-    /// and leave; nobody jumps, and the barista is at the till for every order.
-    #[test]
-    fn a_morning_in_the_cafe() {
+    /// The cafe with forty neighbours and an office across the street, as its door faces it.
+    fn town(hour: f64) -> (Network, LifeSim, VenueId, Placing) {
         let paths = eo_data::DataPaths::discover().unwrap();
         let mut net = Network::new(SignalTiming::from_standards(&Standards::load(&paths).unwrap()).unwrap());
         net.walk_map = Some(Arc::new(WalkMap::default()));
@@ -680,7 +802,15 @@ mod tests {
         let mut life = LifeSim::new(5, Arc::new(PlaceIndex::from_places(places)), stalls, venues);
         life.enable_vehicles = false;
         life.enable_social = false;
-        life.populate_near(&net, [0.0, 0.0], 300.0, 40, 9.0);
+        life.populate_near(&net, [0.0, 0.0], 300.0, 40, hour);
+        (net, life, vid, at)
+    }
+
+    /// Two hours of a cafe with forty neighbours: people come, order, get their own cup, sit apart,
+    /// and leave; nobody jumps, and the barista is at the till for every order.
+    #[test]
+    fn a_morning_in_the_cafe() {
+        let (net, mut life, vid, at) = town(9.0);
         let fleet = Fleet::default();
         let (mut ordered, mut cups, mut sips, mut left) = (HashMap::new(), 0, 0, 0);
         let mut from_work = 0;
@@ -729,5 +859,85 @@ mod tests {
         assert!(from_work > 0, "nobody came over from work");
         assert!(ordered.len() >= 10 && cups >= 10 && sips > 100 && left >= 8);
         assert_eq!(works.len(), Work::ALL.len(), "the barista never got to all of it: {works:?}");
+    }
+
+    /// From two minutes before closing: nobody new comes in, the last guests finish and go, the
+    /// barista cleans and goes last, and the door is locked and the lamps are off until the barista
+    /// is back in the morning, before the first guest.
+    #[test]
+    fn a_cafe_closes_after_its_last_guest_and_its_barista() {
+        let (net, mut life, vid, _) = town(16.96);
+        let fleet = Fleet::default();
+        let dt = 0.1;
+        let shut_at = record().hours[1];
+        let inside = |life: &LifeSim| -> (Vec<u32>, bool) {
+            let barista = life.venues.get(vid).unwrap().counter.as_ref().unwrap().barista;
+            let all: Vec<u32> = life.citizens.iter().filter(|c| in_venue(c, vid)).map(|c| c.id).collect();
+            (all.iter().copied().filter(|&c| c != barista).collect(), all.contains(&barista))
+        };
+        let day = |life: &LifeSim| life.venues.get(vid).unwrap().counter.as_ref().unwrap().day;
+        let mut at_closing: Option<Vec<u32>> = None;
+        let (mut last_guest, mut barista_out) = (0.0, 0.0);
+        for i in 0..36_000 {
+            let time = i as f64 * dt;
+            let hour = 16.96 + time / 3600.0;
+            life.step(&net, &fleet, [0.0, 0.0], hour, time, dt, &[]);
+            let (guests, barista) = inside(&life);
+            if hour < shut_at {
+                assert!(barista && day(&life) == Day::Open);
+                continue;
+            }
+            let known = at_closing.get_or_insert_with(|| guests.clone());
+            for g in &guests {
+                let turned_away = life.citizens.iter().any(|c| c.id == *g && matches!(c.leg, CitizenLeg::InVenue { stage: VenueStage::CafeEnter | VenueStage::ExitVenue, .. }));
+                assert!(known.contains(g) || turned_away, "{g} was let in after closing");
+            }
+            if !guests.is_empty() {
+                assert!(barista, "the barista left a guest behind");
+                last_guest = time;
+            }
+            if barista {
+                assert_ne!(day(&life), Day::Shut);
+                barista_out = time;
+            } else if day(&life) == Day::Shut {
+                break;
+            }
+        }
+        assert!(at_closing.is_some_and(|g| !g.is_empty()), "nobody was in at closing time");
+        assert_eq!(day(&life), Day::Shut, "still not shut an hour later");
+        println!("the last guest left {:.0} s and the barista {:.0} s after closing", last_guest - 144.0, barista_out - 144.0);
+        assert!(barista_out - last_guest > CLEAN_S * 0.9, "the barista hardly cleaned");
+        // a day later
+        let mut back = None;
+        for i in 0..15_000 {
+            let time = 40_000.0 + i as f64 * dt;
+            let hour = 6.2 + i as f64 * dt / 3600.0;
+            life.step(&net, &fleet, [0.0, 0.0], hour, time, dt, &[]);
+            let (guests, barista) = inside(&life);
+            assert!(back.is_some() || guests.is_empty(), "a guest was in before the barista");
+            if barista && back.is_none() {
+                back = Some(hour);
+            }
+        }
+        assert!(back.is_some_and(|h| h > 6.25 && h < 6.5), "the barista came in at {back:?}");
+        assert_eq!(day(&life), Day::Open);
+        assert!(!inside(&life).0.is_empty(), "nobody came for breakfast");
+    }
+
+    /// Come upon at night it is dark and empty; come upon as it closes, the barista is at it.
+    #[test]
+    fn a_cafe_come_upon_after_hours_is_shut() {
+        for (hour, day, people) in [(20.5, Day::Shut, 0..=0), (17.1, Day::Closing(CLEAN_S - 360.0), 1..=1), (9.0, Day::Open, 2..=11)] {
+            let (net, mut life, vid, _) = town(hour);
+            life.step(&net, &Fleet::default(), [0.0, 0.0], hour, 0.0, 0.1, &[]);
+            let got = life.venues.get(vid).unwrap().counter.as_ref().unwrap().day;
+            let same = match (got, day) {
+                (Day::Closing(a), Day::Closing(b)) => (a - b).abs() < 1.0,
+                (a, b) => a == b,
+            };
+            assert!(same, "at {hour}: {got:?}, not {day:?}");
+            let inside = life.citizens.iter().filter(|c| in_venue(c, vid)).count();
+            assert!(people.contains(&inside), "{inside} people inside at {hour}");
+        }
     }
 }
