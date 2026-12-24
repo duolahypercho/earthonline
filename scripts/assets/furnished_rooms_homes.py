@@ -37,24 +37,25 @@ class Stuff(dict):
     """The materials, each made the first time it is asked for."""
 
     # a paint is the plaster's grain at the paint's own reflectance (linear); the maps' means are measured
-    PAINT = dict(white=(0.74, 0.72, 0.67), trim=(0.70, 0.67, 0.60), ceil=(0.76, 0.75, 0.71), cream=(0.66, 0.58, 0.43), sage=(0.36, 0.40, 0.29), ochre=(0.56, 0.42, 0.20), blue=(0.27, 0.35, 0.40),
+    PAINT = dict(white=(0.74, 0.72, 0.67), ceil=(0.76, 0.75, 0.71), cream=(0.66, 0.58, 0.43), sage=(0.36, 0.40, 0.29), ochre=(0.56, 0.42, 0.20), blue=(0.27, 0.35, 0.40),
                  beige=(0.60, 0.54, 0.45), clay=(0.50, 0.27, 0.18), green=(0.16, 0.24, 0.19), old_white=(0.62, 0.58, 0.49), grey=(0.42, 0.42, 0.41), teal=(0.10, 0.22, 0.23))
     # folder, metres, mean of its colour, the colour wanted, turn
     MAP = dict(
-        oak_floor=('wood_floor', 1.7, None, (1.25, 1.2, 1.15), 0), worn_floor=('wood_floor_worn', 2.0, None, (0.9, 1.05, 1.3), 0), pine_floor=('laminate_floor_02', 1.7, None, (0.95, 0.9, 0.85), math.pi / 2), parquet=('rectangular_parquet', 2.25, None, (1.35, 1.3, 1.5), 0),
+        oak_floor=('wood_floor', 1.7, None, (1.25, 1.2, 1.15), 0), worn_floor=('wood_floor_worn', 2.0, None, (0.9, 1.05, 1.3), math.pi / 2), pine_floor=('laminate_floor_02', 1.7, None, (0.95, 0.9, 0.85), math.pi / 2), parquet=('rectangular_parquet', 2.25, None, (1.35, 1.3, 1.5), 0),
         carpet=('knitted_fleece', 0.5, (0.091, 0.072, 0.049), (0.40, 0.34, 0.26), 0), lino=('interior_tiles', 1.9, None, (1.1, 1.15, 1.2), 0),
-        oak=('oak_veneer_01', 1.83, None, (0.95, 0.88, 0.8), 0), oak_up=('oak_veneer_01', 1.83, None, (0.95, 0.88, 0.8), math.pi / 2), fir=('oak_veneer_01', 1.4, None, (0.62, 0.42, 0.28), 0), fir_up=('oak_veneer_01', 1.4, None, (0.62, 0.42, 0.28), math.pi / 2),
+        oak=('oak_veneer_01', 1.83, None, (0.95, 0.88, 0.8), math.pi / 2), oak_up=('oak_veneer_01', 1.83, None, (0.95, 0.88, 0.8), 0), fir=('oak_veneer_01', 1.4, None, (0.68, 0.48, 0.33), math.pi / 2), fir_up=('oak_veneer_01', 1.4, None, (0.68, 0.48, 0.33), 0),
         walnut=('american_walnut_veneer', 1.0, None, (0.62, 0.42, 0.3), 0), walnut_up=('american_walnut_veneer', 1.0, None, (0.62, 0.42, 0.3), math.pi / 2),
-        tile=('long_white_tiles', 1.27, None, (1.1, 1.12, 1.2), 0), hearth=('square_tiles_03', 0.9, None, (0.75, 1.0, 0.95), 0), brick=('brick_wall_006', 2.6, None, (0.95, 1.0, 1.05), 0), firebrick=('brick_wall_006', 1.4, None, (0.16, 0.2, 0.24), 0),
+        tile=('long_white_tiles', 1.27, None, (1.1, 1.12, 1.2), 0), hearth=('square_tiles_03', 0.9, None, (0.75, 1.0, 0.95), 0), brick=('brick_wall_006', 2.6, None, (0.62, 0.86, 1.05), 0), firebrick=('brick_wall_006', 1.4, None, (0.16, 0.2, 0.24), 0),
         linen=('rough_linen', 0.27, (0.284, 0.408, 0.613), None, 0), wool=('poly_wool_herringbone', 0.27, (0.191, 0.179, 0.165), None, 0), boucle=('wool_boucle', 0.31, (0.203, 0.17, 0.135), None, 0), cord=('ribbed_corduroy', 0.27, (0.266, 0.293, 0.218), None, 0),
         check=('gingham_check', 0.28, None, (1.0, 0.9, 0.85), 0), leather=('brown_leather', 0.4, None, (0.9, 0.85, 0.9), 0),
     )
     PLAIN = dict(
-        black=((0.02, 0.02, 0.022), 0.42), iron=((0.025, 0.024, 0.023), 0.6), screen=((0.006, 0.006, 0.007), 0.12), brass=((0.55, 0.36, 0.13), 0.32, 1.0), steel=((0.58, 0.57, 0.55), 0.3, 1.0), china=((0.72, 0.70, 0.65), 0.25), celadon=((0.30, 0.42, 0.36), 0.25),
+        trim=((0.70, 0.67, 0.60), 0.42), gloss=((0.76, 0.75, 0.71), 0.4), black=((0.02, 0.02, 0.022), 0.42), iron=((0.025, 0.024, 0.023), 0.6), screen=((0.006, 0.006, 0.007), 0.12), brass=((0.55, 0.36, 0.13), 0.32, 1.0), steel=((0.58, 0.57, 0.55), 0.3, 1.0), china=((0.72, 0.70, 0.65), 0.25), celadon=((0.30, 0.42, 0.36), 0.25),
         blue_glaze=((0.05, 0.12, 0.24), 0.22), terracotta=((0.42, 0.18, 0.09), 0.85), paper=((0.72, 0.70, 0.64), 0.85), mat=((0.74, 0.72, 0.67), 0.9), gilt=((0.42, 0.27, 0.09), 0.45, 0.7), wicker=((0.36, 0.22, 0.10), 0.8), soot=((0.012, 0.011, 0.01), 0.95),
         curtain=((0.42, 0.38, 0.31), 0.95), fridge=((0.70, 0.70, 0.67), 0.35), plastic=((0.55, 0.53, 0.48), 0.4), mirror=((0.80, 0.80, 0.79), 0.04, 1.0), ember=((0.10, 0.06, 0.04), 0.95), jute=((0.38, 0.29, 0.17), 0.95), soil=((0.03, 0.02, 0.014), 0.95),
     )
-    BOOK = [(0.24, 0.03, 0.03), (0.03, 0.06, 0.13), (0.03, 0.09, 0.05), (0.38, 0.24, 0.08), (0.58, 0.53, 0.42), (0.68, 0.66, 0.62), (0.03, 0.03, 0.032), (0.14, 0.07, 0.04), (0.44, 0.14, 0.04), (0.08, 0.20, 0.24), (0.50, 0.42, 0.10), (0.20, 0.20, 0.21), (0.32, 0.06, 0.10), (0.12, 0.17, 0.30)]
+    BOOK = [(0.17, 0.035, 0.03), (0.035, 0.05, 0.09), (0.04, 0.075, 0.05), (0.30, 0.21, 0.10), (0.52, 0.48, 0.40), (0.64, 0.62, 0.58), (0.03, 0.03, 0.032), (0.12, 0.07, 0.045), (0.33, 0.13, 0.055),
+            (0.09, 0.15, 0.17), (0.36, 0.31, 0.13), (0.20, 0.20, 0.21), (0.22, 0.06, 0.08), (0.13, 0.16, 0.23), (0.58, 0.55, 0.47), (0.07, 0.07, 0.075), (0.42, 0.38, 0.32), (0.66, 0.64, 0.61)]
 
     def __init__(self, ctx):
         super().__init__()
@@ -83,6 +84,23 @@ class Stuff(dict):
         name = name or k
         if name not in self:
             self[name] = self.ctx.surface(name, folder, metres, tint=[a / b for a, b in zip(rgb, mean or (1, 1, 1))], turn=turn)
+        return self[name]
+
+    def shadowless(self, k):
+        """The paint `k` for a moulding that stands in two pictures at once, a wall's and the ceiling's: its two copies let light by, or each would lie in the other's shadow."""
+        name = f'{k}, shadowless'
+        if name not in self:
+            m = self[name] = self[k].copy()
+            N, L = m.node_tree.nodes, m.node_tree.links
+            out = next(n for n in N if n.type == 'OUTPUT_MATERIAL')
+            path, either, mix = N.new('ShaderNodeLightPath'), N.new('ShaderNodeMath'), N.new('ShaderNodeMixShader')
+            either.operation = 'MAXIMUM'
+            L.new(path.outputs['Is Shadow Ray'], either.inputs[0])
+            L.new(path.outputs['Is Diffuse Ray'], either.inputs[1])
+            L.new(either.outputs[0], mix.inputs[0])
+            L.new(out.inputs['Surface'].links[0].from_socket, mix.inputs[1])
+            L.new(N.new('ShaderNodeBsdfTransparent').outputs[0], mix.inputs[2])
+            L.new(mix.outputs[0], out.inputs['Surface'])
         return self[name]
 
     def lit(self, rgb, flux, area):
@@ -129,6 +147,8 @@ class Side:
         return self.put(self.b.box(self.group, u, (-v[1], -v[0]), z, mat, bevel=bevel, front=front), tilt)
 
     def model(self, name, u, v, z, turn=0.0, **k):
+        if name.startswith('standing_picture_frame'):  # the two whose files face +x, not -y
+            turn -= math.pi / 2
         self.b.model(self.group, name, self.p(u, v, z), turn=self.turn + turn, **k)
 
     def lathe(self, u, v, z, profile, mat, **k):
@@ -186,7 +206,7 @@ def shell(b, S, wall, floor, ceil='ceil', trim='trim', crown=CORNICE, rail=None,
                 if rail:
                     s.moulding(PICTURE_RAIL, (u0, u1), rail, S[trim])
         if crown:
-            s.moulding(crown, (-s.half, s.half), rh, S[trim], ceiling=True)
+            s.moulding(crown, (-s.half, s.half), rh, S.shadowless(trim), ceiling=True)
         if above and rail:  # the wall over the rail in the ceiling's paint, as it was often done
             s.box((-s.half, s.half), (0.0, 0.002), (rail + 0.03, rh), S[above], bevel=0)
     # the wall the street looks through, its curtain drawn: no picture shows it, but light and mirrors find it there
@@ -196,7 +216,7 @@ def shell(b, S, wall, floor, ceil='ceil', trim='trim', crown=CORNICE, rail=None,
     o = b.groups['back'].pop()
     o.visible_camera = False
     c = bpy.context.scene.cycles
-    c.max_bounces, c.diffuse_bounces = 8, 6
+    c.max_bounces, c.diffuse_bounces, c.transparent_max_bounces = 8, 6, 8
     return sides
 
 
@@ -279,19 +299,19 @@ def books(b, S, s, u, v, z, tall, full=1.0):
                 zz += t
             x += w + 0.02
         else:
-            set_of = R.random() < 0.2  # one work in several volumes
+            set_of = R.random() < 0.08  # one work in several volumes
             h0, c0, t0 = R.uniform(0.17, 0.27), R.choice(kin), R.uniform(0.014, 0.034)
             for _ in range(R.randint(4, 15)):
                 h, t = (h0, t0) if set_of else (min(R.gauss(0.215, 0.032), tall - 0.015), R.uniform(0.010, 0.040))
                 h = max(min(h, tall - 0.015), 0.12)
                 if x + t > end:
                     return
-                c = c0 if set_of else R.choice(kin) if R.random() < 0.6 else R.randrange(len(S.BOOK))
+                c = c0 if set_of else R.choice(kin) if R.random() < 0.35 else R.randrange(len(S.BOOK))
                 out = v + (0 if set_of else R.uniform(-0.02, 0.012))
                 s.box((x, x + t - 0.001), (0.03, out), (z, z + h), S[f'book{c}'], bevel=0.0022, tilt=0.0)
-                if R.random() < 0.55 or set_of:  # a label or band on the spine
+                if R.random() < 0.4 or set_of:  # a label or band on the spine
                     k = z + h * (0.68 if set_of else R.uniform(0.45, 0.8))
-                    s.box((x + 0.002, x + t - 0.003), (out - 0.003, out + 0.0008), (k, k + h * R.uniform(0.05, 0.16)), S['gilt' if R.random() < 0.3 else f'book{R.choice((4, 5, 6))}'], bevel=0)
+                    s.box((x + 0.002, x + t - 0.003), (out - 0.003, out + 0.0008), (k, k + h * R.uniform(0.02, 0.11)), S['gilt' if R.random() < 0.3 else f'book{R.choice((4, 5, 6))}'], bevel=0)
                 x += t
             if R.random() < 0.5 and x < end - 0.12:  # the last one leans
                 a, h, t = R.uniform(0.16, 0.34), R.uniform(0.18, 0.23), R.uniform(0.012, 0.026)
@@ -405,7 +425,7 @@ def sofa(b, S, group, x, y, turn, cloth, w=2.0, d=0.88, seats=2, legs='walnut', 
 
 def throw(b, group, M, across, path, mat, seed=0):
     """A blanket `across` metres wide lying over `path` ((y, z) points, in `M`), hanging in folds at its ends."""
-    n, m = 26, 40
+    n, m = 60, 90
     pts, tot = [Vector(p) for p in path], 0.0
     run = [0.0]
     for a, c in zip(pts, pts[1:]):
@@ -421,9 +441,10 @@ def throw(b, group, M, across, path, mat, seed=0):
         out = Vector((t.y, -t.x))
         for i in range(n + 1):
             x = (i / n - 0.5) * across
-            fold = 0.013 * math.sin(x * 21 + seed + s * 2) + 0.02 * noise.noise(Vector((x * 5 + seed, s * 5, 0)))
-            q = p + out * (0.014 + fold)
-            verts.append((x + 0.03 * noise.noise(Vector((s * 3, seed, x))), q.x, q.y))
+            q = Vector((x * 6 + seed, s * 4, 0))
+            fold = 0.009 * math.sin(x * 21 + seed + s * 2) + 0.02 * noise.noise(q) + 0.022 * max(0.0, 0.55 - 3.2 * abs(noise.noise(q * 0.9 + Vector((7, 3, 0))))) + 0.006 * noise.noise(q * 3.3)
+            w = p + out * (0.014 + fold)
+            verts.append((x + 0.03 * noise.noise(Vector((s * 3, seed, x))), w.x, w.y))
     for j in range(m):
         for i in range(n):
             a = j * (n + 1) + i
@@ -455,7 +476,7 @@ def tablecloth(b, group, x, y, z, drop, mat, seed=0):
         s = drop * j / 8
         for i, (px, py, nx, ny) in enumerate(fine):
             corner = min(abs(px - x0), abs(px - x1)) + min(abs(py - y0), abs(py - y1)) < 0.16
-            f = (0.03 if corner else 0.011) * math.sin(i * 0.43 + seed + 1.4 * noise.noise(Vector((i * 0.05, seed, 0)))) * (s / drop) ** 1.3 + 0.03 * s
+            f = (0.034 if corner else 0.018) * math.sin(i * 0.36 + seed + 1.4 * noise.noise(Vector((i * 0.05, seed, 0)))) * (s / drop) ** 1.3 + 0.03 * s
             verts.append((px + nx * f, py + ny * f, z + 0.004 - s * (1.0 + 0.09 * corner) - (0.004 if j else 0)))
     for j in range(8):
         faces += [(j * n + (i + 1) % n, j * n + i, (j + 1) * n + i, (j + 1) * n + (i + 1) % n) for i in range(n)]
@@ -586,12 +607,13 @@ def paper(b, S, group, at, n=3, w=0.21, h=0.297):
         o.matrix_basis = Matrix.Translation(Vector(at) + Vector((b.rng.uniform(-0.05, 0.05), b.rng.uniform(-0.05, 0.05), i * 0.0014))) @ Matrix.Rotation(b.rng.uniform(-0.5, 0.5), 4, 'Z') @ o.matrix_basis
 
 
-def hanging_plant(b, S, group, x, y, z, plant='potted_plant_04', scale=1.5, only=None):
-    """A pot in a knotted cotton hanger from the ceiling, `z` its rim."""
+def hanging_plant(b, S, group, x, y, z, plant=None, scale=1.0):
+    """A pot in a knotted cotton hanger from the ceiling, `z` its rim: the library's `plant` in its own pot, or one of clay."""
     r = 0.105
-    b.lathe(group, (x, y, z - 0.16), [(0, 0), (r * 0.7, 0), (r * 0.95, 0.08), (r, 0.16), (r - 0.008, 0.16), (r - 0.012, 0.13), (0, 0.13)], S['terracotta'], sides=36)
     if plant:
-        b.model(group, plant, (x, y, z - 0.05), scale=scale, only=only)
+        b.model(group, plant, (x, y, z - 0.16), scale=scale)
+    else:
+        b.lathe(group, (x, y, z - 0.16), [(0, 0), (r * 0.7, 0), (r * 0.95, 0.08), (r, 0.16), (r - 0.008, 0.16), (r - 0.012, 0.13), (0, 0.13)], S['terracotta'], sides=36)
     for i in range(4):
         a = math.tau * i / 4 + 0.6
         c, s = math.cos(a), math.sin(a)
@@ -622,11 +644,24 @@ def trailing(b, S, group, at, n=7, long=0.7, leaf='green_leaf', spread=0.13):
     mesh(b, group, verts, faces, S[leaf], smooth=60)
 
 
-def clothes(b, S, group, at, mats, turn=0.0):
-    """A few garments dropped on a chair."""
-    for i, m in enumerate(mats):
-        M = Matrix.Translation(Vector(at) + Vector((b.rng.uniform(-0.05, 0.05), b.rng.uniform(-0.04, 0.04), i * 0.045))) @ Matrix.Rotation(turn + b.rng.uniform(-0.7, 0.7), 4, 'Z')
-        soft(b, group, M, (0.40, 0.32, 0.07), m, r=0.034, puff=0.02, crease=0.022, cuts=13, seed=i + at[0] * 7)
+def clothes(b, S, group, at, mats, r=0.24, h=0.10):
+    """Garments dropped in a heap: each a crumpled mound of cloth, ragged at its edge, partly over the last."""
+    R, n, m = b.rng, 72, 26
+    for q, mat in enumerate(mats):
+        ox, oy, s = at[0] * 9 + q * 4.7, at[1] * 9 + q * 2.3, 1.0 - 0.13 * q
+        c = Vector(at) + Vector((R.uniform(-0.07, 0.07), R.uniform(-0.05, 0.05), q * h * 0.42))
+        verts, faces = [], []
+        for j in range(m + 1):
+            for i in range(n):
+                a, t = math.tau * i / n, j / m
+                edge = r * s * (1 + 0.42 * noise.noise(Vector((math.cos(a) * 1.3 + ox, math.sin(a) * 1.3 + oy, 0))))
+                x, y = math.cos(a) * edge * t, math.sin(a) * edge * t * 0.8
+                f = Vector((x * 9 + ox, y * 9 + oy, q))
+                fold = (1 - abs(noise.noise(f)) * 2.2) * 0.026 + (1 - abs(noise.noise(f * 2.3)) * 2.2) * 0.012
+                verts.append(c + Vector((x, y, max(h * (1 - t * t) ** 0.7 * (0.75 + 0.5 * noise.noise(f * 0.5)) + fold * (1 - t ** 6), 0.004) - (0.05 * max(t - 0.85, 0) / 0.15 if q else 0))))
+        for j in range(m):
+            faces += [(j * n + i, (j + 1) * n + i, (j + 1) * n + (i + 1) % n, j * n + (i + 1) % n) for i in range(n)]
+        mesh(b, group, verts, faces, mat, uv=lambda v, _: (v.x, v.y), smooth=180)
 
 
 # ---- the rooms
@@ -702,7 +737,7 @@ def parlour(b, S):
     c.mug(b, 'card1', (0.9, 1.76, 0.305), S['celadon'], turn=1.0)
     ceiling_rose(b, S, 0.0, 1.9)
     b.model('card1', 'Chandelier_01', (0.0, 1.9, b.rh - 0.035), scale=0.9, stand=False)
-    light_up(b, 'Chandelier_01', 6 * 200.0, 0.9)  # six 25-watt candle bulbs. estimate: 200 lm each, as sold
+    light_up(b, 'Chandelier_01', 6 * BULB[40], 0.9)
     # at the window
     b.model('card0', 'side_table_tall_01', (-1.22, CARD[0] + 0.02, 0.0), scale=0.95)
     b.model('card0', 'potted_plant_01', (-1.22, CARD[0] + 0.02, 0.72), scale=0.42)
@@ -711,22 +746,22 @@ def parlour(b, S):
 def bay_living(b, S):
     """9. The living room of a house or flat people have been in for years: a big soft sofa, shelves, a television, a dining room through the opening."""
     c, d = S.ctx, b.depth
-    back, left, right = shell(b, S, 'cream', 'oak_floor', trim='white', holes=[('back', 0.62, 1.55, 0.0, 2.12)])
-    casing(back, S, 0.62, 1.55, 2.12, trim='white')
-    y1 = beyond(b, S, 0.62, 1.55, 2.12, wall='blue', deep=2.2, lm=BULB[75], wide=0.9)
+    back, left, right = shell(b, S, 'cream', 'oak_floor', trim='gloss', holes=[('back', 0.78, 1.58, 0.0, 2.12)])
+    casing(back, S, 0.78, 1.58, 2.12, trim='gloss')
+    y1 = beyond(b, S, 0.78, 1.58, 2.12, wall='blue', deep=2.2, lm=BULB[75], wide=0.9)
     b.model('back', 'painted_wooden_cabinet', (1.0, y1 - 0.34, 0.0))
     b.box('back', (0.74, 1.26), (y1 - 0.03, y1 - 0.004), (1.42, 1.80), S['walnut'], bevel=0.005, front=S['print_cliffs'])
     b.model('back', 'painted_wooden_chair_01', (0.86, y1 - 1.05, 0.0), turn=0.5)
     paper_globe(b, S, 'back', 1.14, d + 1.0, 2.02, 0.2, BULB[60])
 
     picture(back, S, 'print_lake', -0.62, 1.72, 1.02, 0.68, 'oak', wide=0.03, margin=0.07)
-    picture(back, S, 'print_tree', 0.24, 1.92, 0.30, 0.38, 'black', margin=0.03)
-    picture(back, S, 'print_chrysanthemum', 0.24, 1.47, 0.30, 0.38, 'black', margin=0.03)
-    fittings(back, 0.40, (-1.45,))
+    picture(back, S, 'print_tree', 0.20, 1.92, 0.30, 0.38, 'black', margin=0.03)
+    picture(back, S, 'print_chrysanthemum', 0.20, 1.47, 0.30, 0.38, 'black', margin=0.03)
+    fittings(back, 0.55, (-1.45,))
 
     a = left.at
-    bookcase(b, S, left, (a(1.45), a(2.4)), (0.0, 2.08), rows=6, wood='white', deep=0.29, full=0.94, things=[(4, 0.82, 'ceramic_vase_03', 0.6), (2, 0.85, 'Camera_01', 0.9)])
-    bookcase(b, S, left, (a(2.41), a(3.36)), (0.0, 2.08), rows=6, wood='white', deep=0.29, full=0.9, things=[(5, 0.8, 'boombox', 0.42), (3, 0.82, 'standing_picture_frame_02', 1.0)])
+    bookcase(b, S, left, (a(1.45), a(2.4)), (0.0, 2.08), rows=6, wood='gloss', deep=0.29, full=0.94, things=[(4, 0.82, 'ceramic_vase_03', 0.6), (2, 0.85, 'Camera_01', 0.9)])
+    bookcase(b, S, left, (a(2.41), a(3.36)), (0.0, 2.08), rows=6, wood='gloss', deep=0.29, full=0.9, things=[(5, 0.8, 'boombox', 0.42), (3, 0.82, 'standing_picture_frame_02', 1.0)])
     left.model('wicker_basket_02', a(1.8), 0.16, 2.08)
     left.model('cardboard_box_01', a(2.75), 0.16, 2.08, turn=math.pi / 2, scale=0.75)
     left.model('potted_plant_04', a(3.15), 0.16, 2.08, scale=1.1)
@@ -749,7 +784,7 @@ def bay_living(b, S):
     pillow(b, 'card2', (-0.02, 3.08, 0.47), S.cloth('linen', (0.60, 0.56, 0.48), 'cream linen'), turn=-0.12, lean=-1.2, roll=0.08)
     pillow(b, 'card2', (0.16, 3.0, 0.47), S.cloth('cord', (0.34, 0.12, 0.07), 'rust cord'), turn=-0.35, lean=-1.05, w=0.42)
     throw(b, 'card2', Matrix.Translation((-0.72, 3.18, 0)), 0.72, [(0.40, 0.45), (0.38, 0.80), (0.26, 0.87), (0.10, 0.70), (-0.05, 0.50), (-0.38, 0.49), (-0.45, 0.42), (-0.47, 0.18)], S.cloth('wool', (0.46, 0.42, 0.35), 'oat wool'), seed=5)
-    shaded_lamp(b, S, 'card2', (0.66, 3.25, 0.0), BULB[75], h=1.56, r=0.21, tall=True, foot='brass')
+    shaded_lamp(b, S, 'card2', (0.60, 3.62, 0.0), BULB[75], h=1.56, r=0.21, tall=True, foot='brass')
     b.model('card2', 'side_table_01', (-1.48, 3.3, 0.0), scale=0.7)
     # the low table and the good chair
     b.model('card1', 'CoffeeTable_01', (-0.35, 1.78, 0.0), scale=0.82)
@@ -833,7 +868,7 @@ def dining(b, S):
     for x, q, t, name in ((-0.58, ty1 + 0.2, 0.08, 'dining_chair_02'), (0.24, ty1 + 0.26, -0.12, 'dining_chair_02'), (-1.28, y + 0.05, math.pi / 2 - 0.15, 'chair_wood_ladderback_blue'), (0.05, ty0 - 0.2, math.pi + 0.1, 'dining_chair_02')):
         b.model('card1', name, (x, q, 0.0), turn=t)
     b.model('card1', 'Chandelier_02', (-0.15, y, b.rh - 0.005), scale=1.0, stand=False)
-    light_up(b, 'Chandelier_02', 6 * 200.0)  # estimate: as the parlour's
+    light_up(b, 'Chandelier_02', 6 * BULB[40])
     # by the far wall
     b.model('card2', 'potted_plant_02', (-1.38, 3.05, 0.0), scale=1.0)
     b.model('card2', 'chair_wood_ladderback_blue', (0.42, 3.1, 0.0), turn=-0.35)
@@ -844,14 +879,15 @@ def dining(b, S):
 def study(b, S):
     """11. A room of books: shelves over a whole wall and part of another, a desk in use, a worn leather chair."""
     c, d = S.ctx, b.depth
-    back, left, right = shell(b, S, 'green', 'worn_floor', trim='white', holes=[])
+    back, left, right = shell(b, S, 'green', 'worn_floor', trim='gloss', holes=[])
     w = 3.36 / 3
     for i in range(3):
         u = -1.68 + i * w
         bookcase(b, S, back, (u, u + w), (0.0, 2.42), rows=7, wood='oak', deep=0.31, back='oak', things=[[(4, 0.8, 'ceramic_vase_02', 0.7)], [(5, 0.84, 'marble_bust_01', 0.5), (3, 0.82, 'mantel_clock_01', 0.55)], [(2, 0.8, 'brass_vase_02', 0.45), (6, 0.8, 'standing_picture_frame_01', 0.9)]][i])
     back.box((-1.7, 1.7), (0, 0.345), (2.42, 2.46), S['oak'], bevel=0.01)
     back.model('cardboard_box_01', -1.2, 0.17, 2.46, turn=math.pi / 2, scale=0.7)
-    back.model('vintage_suitcase', -0.1, 0.15, 2.46, scale=0.42)
+    back.model('wicker_basket_02', -0.35, 0.17, 2.46)
+    back.model('books_stack', 0.12, 0.16, 2.46, turn=0.4)
     back.model('books_stack', 1.2, 0.16, 2.46)
     # its ladder
     for q in (0, 0.42):
@@ -865,8 +901,8 @@ def study(b, S):
     left.model('industrial_wall_sconce', a(2.18), 0.125, 1.70)
     light_up(b, 'industrial_wall_sconce', BULB[40])
     a = right.at
-    casing(right, S, a(3.55), a(2.78), 2.05, trim='white')
-    door(right, S, a(3.55), a(2.78), 2.05, mat='white', v=0.012)
+    casing(right, S, a(3.55), a(2.78), 2.05, trim='gloss')
+    door(right, S, a(3.55), a(2.78), 2.05, mat='gloss', v=0.012)
     right.model('coat_on_hook', a(3.16), 0.03, 1.78, stand=False)
     picture(right, S, 'print_passion', a(1.98), 1.66, 0.42, 0.55, 'black')
     picture(right, S, 'print_lily', a(1.42), 1.80, 0.40, 0.33, 'walnut', margin=0.03)
@@ -903,7 +939,7 @@ def study(b, S):
 def bedroom(b, S):
     """12. A bedroom nobody has tidied for you: the bed slept in, clothes on the chair, a dresser with everything on it."""
     c, d = S.ctx, b.depth
-    back, left, right = shell(b, S, 'blue', 'oak_floor', trim='white')
+    back, left, right = shell(b, S, 'blue', 'oak_floor', trim='gloss')
     bx = -0.12
     picture(back, S, 'print_golden', bx, 1.68, 0.92, 0.66, 'oak', wide=0.03, margin=0.06)
     picture(back, S, 'print_chrysanthemum', 1.32, 1.62, 0.34, 0.46, 'black', margin=0.04)
@@ -920,13 +956,12 @@ def bedroom(b, S):
     poster(left, S, 'poster_gallery', a(1.25), 1.62, 0.48, 0.66)
     # the closet: two doors, one never quite shut; coats behind the room's own door
     a = right.at
-    casing(right, S, a(3.72), a(2.42), 2.05, trim='white')
+    casing(right, S, a(3.72), a(2.42), 2.05, trim='gloss')
     for k, (u0, u1) in enumerate(((a(3.72), a(3.07)), (a(3.07), a(2.42)))):
-        door(right, S, u0 + 0.003, u1 - 0.003, 2.05, mat='white', v=0.012, cols=1, knob='brass')
-    casing(right, S, a(1.92), a(1.14), 2.05, trim='white')
-    door(right, S, a(1.92), a(1.14), 2.05, mat='white', v=0.012)
+        door(right, S, u0 + 0.003, u1 - 0.003, 2.05, mat='gloss', v=0.012, cols=1, knob='brass')
+    casing(right, S, a(1.92), a(1.14), 2.05, trim='gloss')
+    door(right, S, a(1.92), a(1.14), 2.05, mat='gloss', v=0.012)
     right.model('coat_on_hook', a(1.50), 0.03, 1.80, stand=False)
-    right.box((a(3.4), a(2.7)), (0.0, 0.34), (2.26, 2.56), S['plastic'], bevel=0.02)
     fittings(right, a(2.12), ())
 
     rug(b, S, 'rug_plain', -0.1, 2.0, 2.3, 1.6, turn=0.0, plain=S.cloth('boucle', (0.52, 0.46, 0.37), 'wool rug'))
@@ -938,10 +973,10 @@ def bedroom(b, S):
     b.model('card2', 'books_stack', (0.94, 3.62, 0.62), turn=0.5, scale=0.8)
     # a chair of clothes at the foot of it
     b.model('card1', 'painted_wooden_chair_01', (1.05, 1.80, 0.0), turn=-0.5)
-    clothes(b, S, 'card1', (1.05, 1.78, 0.46), [S.cloth('cord', (0.05, 0.08, 0.15), 'denim'), S.cloth('linen', (0.60, 0.57, 0.52), 'shirt linen'), S.cloth('wool', (0.28, 0.10, 0.08), 'red wool')])
+    clothes(b, S, 'card1', (1.05, 1.78, 0.455), [S.cloth('cord', (0.05, 0.08, 0.15), 'denim'), S.cloth('linen', (0.60, 0.57, 0.52), 'shirt linen'), S.cloth('wool', (0.28, 0.10, 0.08), 'red wool')])
     throw(b, 'card1', Matrix.Translation((1.05, 1.80, 0)) @ Matrix.Rotation(-0.5, 4, 'Z'), 0.36, [(0.30, 0.45), (0.26, 0.93), (0.21, 0.98), (0.17, 0.92), (0.13, 0.58)], S.cloth('wool', (0.20, 0.20, 0.21), 'grey wool'), seed=8)
     b.model('card1', 'wicker_basket_02', (-1.12, 1.72, 0.0), scale=1.3)
-    clothes(b, S, 'card1', (-1.12, 1.72, 0.2), [S.cloth('linen', (0.62, 0.60, 0.56), 'sheet linen'), S.cloth('cord', (0.12, 0.16, 0.22), 'navy cord')])
+    clothes(b, S, 'card1', (-1.12, 1.72, 0.2), [S.cloth('linen', (0.62, 0.60, 0.56), 'sheet linen'), S.cloth('cord', (0.12, 0.16, 0.22), 'navy cord')], r=0.2)
     b.model('floor', 'boots_rubber_pair', (0.55, 1.35, 0.0), turn=0.7)
     b.model('card0', 'stool', (-1.25, CARD[0], 0.0))
     b.model('card0', 'potted_plant_04', (-1.25, CARD[0], 0.46), scale=1.2)
@@ -951,7 +986,7 @@ def bedroom(b, S):
 def kitchen(b, S):
     """13. A kitchen of the last century still in use: painted cupboards, a white range, a refrigerator with papers on it, a table to sit at."""
     c, d = S.ctx, b.depth
-    back, left, right = shell(b, S, 'old_white', 'lino', trim='white', crown=PLAIN_CROWN)
+    back, left, right = shell(b, S, 'old_white', 'lino', trim='gloss', crown=PLAIN_CROWN)
     # along the back: range, drawers, sink run; cupboards over; tiles between
     back.box((-1.7, 1.7), (0, 0.010), (0.92, 1.45), S['tile'], bevel=0)
     B = lambda name, u, v=0.32, z=0.0, **k: back.model(name, u, v, z, **k)
@@ -1001,8 +1036,8 @@ def kitchen(b, S):
     left.box((a(1.3), a(1.62)), (0.002, 0.006), (1.02, 1.32), S['paper'], bevel=0)
     fittings(left, a(0.75), (a(2.0),))
     a = right.at
-    casing(right, S, a(3.25), a(2.47), 2.05, trim='white')
-    door(right, S, a(3.25), a(2.47), 2.05, mat='white', v=0.012)
+    casing(right, S, a(3.25), a(2.47), 2.05, trim='gloss')
+    door(right, S, a(3.25), a(2.47), 2.05, mat='gloss', v=0.012)
     right.model('coat_on_hook', a(2.05), 0.02, 1.7, stand=False)
     for k, z in enumerate((1.45, 1.80)):
         right.box((a(1.75), a(0.95)), (0, 0.17), (z, z + 0.02), S['oak'], bevel=0.003)
@@ -1039,7 +1074,7 @@ def kitchen(b, S):
 def boho(b, S):
     """14. One big room of things found: brick, a kilim on the wall, cushions on a low bed, plants on every edge."""
     c, d = S.ctx, b.depth
-    back, left, right = shell(b, S, dict(back='white', left='brick', right='white'), 'pine_floor', trim='white', crown=None)
+    back, left, right = shell(b, S, dict(back='white', left='brick', right='white'), 'pine_floor', trim='gloss', crown=None)
     # the kilim, hung from a pole
     o = back.box((-0.92, 0.12), (0.012, 0.022), (0.92, 2.36), S['jute'], bevel=0, front=S['rug_kilim'])
     back.tube([(-1.02, 0.03, 2.37), (-0.4, 0.03, 2.375), (0.22, 0.03, 2.37)], 0.012, S['fir'])
@@ -1078,11 +1113,11 @@ def boho(b, S):
     right.model('books_stack', a(2.45), 0.22, 0.51)
     picture(right, S, 'print_waves', a(2.1), 1.70, 0.44, 0.62, 'oak')
     picture(right, S, 'print_bridge', a(2.75), 1.70, 0.44, 0.62, 'oak')
-    casing(right, S, a(3.95), a(3.2), 2.05, trim='white')
-    door(right, S, a(3.95), a(3.2), 2.05, mat='white', v=0.012, rows=((0.2, 1.72),), cols=2)
+    casing(right, S, a(3.95), a(3.2), 2.05, trim='gloss')
+    door(right, S, a(3.95), a(3.2), 2.05, mat='gloss', v=0.012, rows=((0.2, 1.72),), cols=2)
     fittings(right, a(3.0), ())
 
-    rug(b, S, 'rug_kilim', 0.2, 1.9, 1.65, 2.35, turn=0.12)
+    b.model('floor', 'rug_worn_bordered', (0.1, 1.9, 0.0), turn=0.12)
     # the low bed for sitting: a mattress on boards under a spread
     y = CARD[2] + 0.12
     b.box('card2', (-1.38, 0.52), (y - 0.44, y + 0.46), (0.05, 0.17), S['fir'], bevel=0.006)
@@ -1100,11 +1135,11 @@ def boho(b, S):
     b.model('card1', 'tea_set_01', (-0.18, CARD[1], 0.434), scale=0.62)
     b.model('card1', 'Rockingchair_01', (0.98, CARD[1] + 0.05, 0.0), turn=-0.65)
     pillow(b, 'card1', (0.95, CARD[1] + 0.06, 0.44), S.cloth('linen', (0.36, 0.40, 0.33), 'sage linen'), w=0.40, thick=0.13, turn=-0.65, lean=-1.15)
-    paper_globe(b, S, 'card1', 0.0, 1.9, 2.18, 0.26, BULB[75])
-    hanging_plant(b, S, 'card1', -1.12, CARD[1], 2.02, scale=1.25)
+    paper_globe(b, S, 'card1', 0.0, 1.9, 2.24, 0.225, BULB[75])
+    hanging_plant(b, S, 'card1', -1.12, CARD[1], 2.02, 'potted_plant_04', scale=1.15)
     trailing(b, S, 'card1', (-1.12, CARD[1], 2.02), n=8, long=0.75)
     # and at the window
-    hanging_plant(b, S, 'card0', 1.18, CARD[0], 2.1, plant=None)
+    hanging_plant(b, S, 'card0', 1.18, CARD[0], 2.1)
     trailing(b, S, 'card0', (1.18, CARD[0], 2.1), n=12, long=0.7)
     b.lathe('card0', (-1.25, CARD[0], 0.0), [(0, 0), (0.13, 0), (0.17, 0.28), (0.18, 0.31), (0.165, 0.31), (0.15, 0.28), (0, 0.28)], S['terracotta'])
     b.plant('card0', 'pachira_aquatica_01', 'c', (-1.25, CARD[0], 0.27), 2.0, 0.8)
@@ -1113,16 +1148,16 @@ def boho(b, S):
 def flat(b, S):
     """15. A rented flat, a year in: white walls, a carpet, a television, a box still not unpacked."""
     c, d = S.ctx, b.depth
-    back, left, right = shell(b, S, 'beige', 'carpet', trim='white', crown=None, holes=[('back', 0.86, 1.58, 0.0, 2.03)])
-    casing(back, S, 0.86, 1.58, 2.03, trim='white', w=0.06, head=0.0)
-    y1 = beyond(b, S, 0.86, 1.58, 2.03, wall='beige', floor='carpet', deep=1.1, lm=BULB[60])
+    back, left, right = shell(b, S, 'beige', 'carpet', trim='gloss', crown=None, holes=[('back', 0.92, 1.62, 0.0, 2.03)])
+    casing(back, S, 0.92, 1.62, 2.03, trim='gloss', w=0.06, head=0.0)
+    y1 = beyond(b, S, 0.92, 1.62, 2.03, wall='beige', floor='carpet', deep=1.1, lm=BULB[60])
     door_far = Side(b, 'back')
     door_far.M = Matrix.Translation((0, y1, 0))
-    casing(door_far, S, 0.92, 1.66, 2.03, trim='white', w=0.06, head=0.0)
-    door(door_far, S, 0.92, 1.66, 2.03, mat='white', v=0.012, knob='steel')
+    casing(door_far, S, 0.90, 1.64, 2.03, trim='gloss', w=0.06, head=0.0)
+    door(door_far, S, 0.90, 1.64, 2.03, mat='gloss', v=0.012, knob='steel')
     poster(back, S, 'poster_cafe', -1.02, 1.66, 0.56, 0.76)
     poster(back, S, 'print_fuji_dark', -0.18, 1.72, 0.72, 0.50)
-    fittings(back, 0.70, (-1.5,))
+    fittings(back, 0.78, (-1.5,))
     a = left.at
     television(b, S, left, a(2.45), 0.18, 0.50, w=1.10)
     left.model('cabinet_low_long', a(2.45), 0.27, 0.0, scale=0.74)
@@ -1151,11 +1186,11 @@ def flat(b, S):
     pillow(b, 'card2', (0.18, y - 0.08, 0.47), S.cloth('cord', (0.07, 0.17, 0.18), 'teal cord'), turn=-0.25, lean=-1.15)
     throw(b, 'card2', Matrix.Translation((-0.28, y, 0)), 0.95, [(0.30, 0.84), (0.16, 0.78), (0.02, 0.50), (-0.36, 0.49), (-0.44, 0.40), (-0.46, 0.14)], S.cloth('boucle', (0.12, 0.13, 0.16), 'dark blanket'), seed=7)
     # a torchiere: its light goes to the ceiling
-    x = 0.78
+    x = 0.66
     b.lathe('card2', (x, y + 0.12, 0.0), [(0, 0), (0.13, 0), (0.13, 0.02), (0.012, 0.035), (0.011, 1.70), (0.05, 1.71), (0.15, 1.80), (0.155, 1.80), (0.05, 1.70), (0, 1.69)], S['black'], sides=36)
     b.add_point_light((x, y + 0.12, 1.79), watts(BULB[100]), 0.05)
     # the low table and its week
-    b.model('card1', 'modern_coffee_table_01', (-0.35, CARD[1], 0.0))
+    b.model('card1', 'modern_coffee_table_01', (-0.35, CARD[1], 0.0), turn=math.pi / 2)
     z = 0.39
     laptop(b, S, 'card1', (-0.45, CARD[1] + 0.02, z), turn=math.pi - 0.2)
     c.mug(b, 'card1', (-0.08, CARD[1] - 0.08, z), S['china'], turn=0.6)
