@@ -147,6 +147,28 @@ struct Params {
 const HEAD: usize = 5;
 const LOOSE: usize = 16;
 const STATE: usize = HEAD + 3 * BINS + 2 * LOOSE;
+/// The bytes of `State` cleared every frame: all but the frame's number and the last two lists.
+const FRAME_CLEAR: std::ops::Range<u64> = 4..4 * (HEAD + 3 * BINS) as u64;
+/// The bytes cleared when a look has copied them, as `seen` is: those lists add up over the
+/// same frames as `seen`, so the two can be weighed against each other.
+const LOOK_CLEAR: std::ops::Range<u64> = FRAME_CLEAR.end..4 * STATE as u64;
+
+/// A look's counts (`words`: `State`, then `seen`) into the pixels kept by place in `table` and
+/// by kind without a class; half of each look's count stays for the next.
+fn tally(words: &[u32], weight: &mut HashMap<u32, f32>, loose: &mut HashMap<u32, f32>) {
+    let (state, seen) = words.split_at(STATE);
+    for kept in [&mut *weight, &mut *loose] {
+        kept.values_mut().for_each(|w| *w *= 0.5);
+        kept.retain(|_, w| *w > 0.01);
+    }
+    for (key, &n) in seen.iter().enumerate().filter(|(_, n)| **n > 0) {
+        *weight.entry(key as u32).or_default() += n as f32;
+    }
+    let (kinds, pixels) = state[HEAD + 3 * BINS..].split_at(LOOSE);
+    for (&kind, &n) in kinds.iter().zip(pixels).filter(|(_, n)| **n > 0) {
+        *loose.entry(kind).or_default() += n as f32;
+    }
+}
 /// `commands`: a draw for each bin, then the dispatch of `scatter`.
 const DISPATCH: u64 = 16 * BINS as u64;
 
@@ -868,7 +890,7 @@ impl CityBins {
                 .map(|(i, v)| wgpu::BindGroupEntry { binding: i as u32, resource: wgpu::BindingResource::TextureView(v) })
                 .collect::<Vec<_>>(),
         });
-        enc.clear_buffer(&self.state, 4, None);
+        enc.clear_buffer(&self.state, FRAME_CLEAR.start, Some(FRAME_CLEAR.end - FRAME_CLEAR.start));
         enc.clear_buffer(&self.marks, 0, None);
         {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("city-bins-old"), timestamp_writes: None });
@@ -1074,17 +1096,7 @@ impl CityBins {
         c.held.iter_mut().for_each(|h| *h = h.saturating_add(1));
         self.meet(c, queue, state[4]);
         c.counts.copy_from_slice(&state[HEAD..HEAD + BINS]);
-        c.weight.values_mut().for_each(|w| *w *= 0.5);
-        c.weight.retain(|_, w| *w > 0.01);
-        for (key, &n) in seen.iter().enumerate().filter(|(_, n)| **n > 0) {
-            *c.weight.entry(key as u32).or_default() += n as f32;
-        }
-        c.loose.values_mut().for_each(|w| *w *= 0.5);
-        c.loose.retain(|_, w| *w > 0.01);
-        let (kinds, pixels) = state[HEAD + 3 * BINS..].split_at(LOOSE);
-        for (&kind, &n) in kinds.iter().zip(pixels).filter(|(_, n)| **n > 0) {
-            *c.loose.entry(kind).or_default() += n as f32;
-        }
+        tally(words, &mut c.weight, &mut c.loose);
         // (a class that changed just now: these counts are of before)
         if c.stale == 0 {
             let mut cover = [0.0f32; KINDS];
@@ -1228,7 +1240,7 @@ impl CityBins {
     /// Between the two steps. `most`: the most commands any of the lists was drawn with.
     pub(crate) fn sort(&self, enc: &mut wgpu::CommandEncoder, frame: &Frame, most: u32) {
         let t = &frame.targets;
-        enc.clear_buffer(&self.state, 4, None); // (all but the frame's number)
+        enc.clear_buffer(&self.state, FRAME_CLEAR.start, Some(FRAME_CLEAR.end - FRAME_CLEAR.start));
         enc.clear_buffer(&self.marks, 0, None);
         {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("city-bins"), timestamp_writes: None });
@@ -1254,6 +1266,7 @@ impl CityBins {
             enc.copy_buffer_to_buffer(&self.state, 0, &look.buf, 0, self.state.size());
             enc.copy_buffer_to_buffer(&self.seen, 0, &look.buf, self.state.size(), self.seen.size());
             enc.clear_buffer(&self.seen, 0, None);
+            enc.clear_buffer(&self.state, LOOK_CLEAR.start, Some(LOOK_CLEAR.end - LOOK_CLEAR.start));
             look.stage.store(COPIED, Ordering::Release);
         }
     }

@@ -135,3 +135,61 @@ fn a_kind_covering_far_more_takes_the_class_of_the_least_and_keeps_it() {
         assert_eq!(claim.look(&kinds_at_start, &cover, &held, loose, 1000.0, 0, wait), None);
     }
 }
+
+/// The sort's counts as the shader delivers them: `frames` frames of it into one buffer, cleared
+/// between them as the renderer clears it, then a look. `samples`: the pixels a frame samples,
+/// as (place in `seen`, kind word + 1 of a kind without a class or 0, pixels).
+fn counted(words: &mut [u32], frames: u64, samples: &[(usize, u32, u32)]) {
+    for _ in 0..frames {
+        words[FRAME_CLEAR.start as usize / 4..FRAME_CLEAR.end as usize / 4].fill(0);
+        let (state, seen) = words.split_at_mut(STATE);
+        for &(key, kind, n) in samples {
+            seen[key] += n;
+            if kind != 0 {
+                let slot = HEAD + 3 * BINS + kind as usize % LOOSE;
+                state[slot] = kind;
+                state[slot + LOOSE] += n;
+            }
+        }
+    }
+}
+
+/// Twice as many pixels as the least class, and a fiftieth of the city's, are enough: both counts
+/// must add up over the same frames, or a kind without a class would need about thirty times.
+#[test]
+fn a_waiting_kind_and_the_classes_are_counted_over_the_same_frames() {
+    let kinds: [u32; KINDS] = std::array::from_fn(|k| if k == 0 { 0 } else { 100 + k as u32 });
+    let waiting = 7u32;
+    // whether a kind without a class, `pixels` a frame, takes class 1 (`least` pixels a
+    // frame) beside thirty classes of 1000
+    let takes = |pixels: u32, least: u32| {
+        // (one material: a place in `table` is its kind class)
+        let mut samples = vec![(0, waiting, pixels)];
+        samples.extend((1..=kind_classes()).map(|k| (k, 0, if k == 1 { least } else { 1000 })));
+        let (mut weight, mut loose) = (HashMap::new(), HashMap::new());
+        let mut words = vec![0u32; STATE + KINDS];
+        let (mut claim, wait) = (Claim::default(), claim_wait());
+        (0..2 * wait).find_map(|_| {
+            counted(&mut words, LOOK_EVERY, &samples);
+            tally(&words, &mut weight, &mut loose);
+            // the look has its copy: `seen` and what adds up beside it start again
+            words[LOOK_CLEAR.start as usize / 4..LOOK_CLEAR.end as usize / 4].fill(0);
+            words[STATE..].fill(0);
+            let mut cover = [0.0f32; KINDS];
+            weight.iter().for_each(|(&key, &w)| cover[key as usize % KINDS] += w);
+            let waiter = loose.iter().map(|(&k, &w)| (k, w)).next();
+            claim.look(&kinds, &cover, &[wait; KINDS], waiter, cover.iter().sum(), 0, wait)
+        })
+    };
+    // 3.2 % of the city and five times the least class
+    assert_eq!(takes(1000, 200), Some(1));
+    // 2.6 times as many, but not a fiftieth of the city
+    assert_eq!(takes(520, 200), None);
+    // 3.5 % of the city, but not twice as many
+    assert_eq!(takes(1100, 600), None);
+    // the renderer clears by these two ranges, and no other way
+    let src = include_str!("../city_bins.rs");
+    assert_eq!(src.matches("clear_buffer(&self.state,").count(), 3);
+    assert_eq!(src.matches("clear_buffer(&self.state, FRAME_CLEAR.start,").count(), 2);
+    assert_eq!(src.matches("clear_buffer(&self.state, LOOK_CLEAR.start,").count(), 1);
+}
