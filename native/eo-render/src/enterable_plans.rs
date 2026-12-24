@@ -791,6 +791,8 @@ fn bay_soffit(part: &eo_kit::elevation::Part, inner: &Interior) -> Option<eo_kit
     // on no edge, or the street's stains and sill marks would count it as part of the wall
     (out.edge, out.top_cap, out.fenestration) = (None, false, None);
     Some(out)
+}
+
 /// Whether the `fixed` plan `hp` fits behind `door`, on the building's own floor and outline.
 pub(crate) fn fits_behind(hp: &HousePlan, planned: &eo_kit::pipeline::Planned, door: &FrontDoor) -> bool {
     let floor = if planned.plan.base_y.is_finite() { planned.plan.base_y } else { 0.0 };
