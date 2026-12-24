@@ -1459,6 +1459,8 @@ impl crate::CommandEncoder for super::CommandEncoder {
         assert!(self.state.blit.is_none());
         assert!(self.state.compute.is_none());
         assert!(self.state.render.is_none());
+        // Earth Online change (`settled/order.rs`).
+        self.state.settled.target(u64::from(desc.extent.width) * u64::from(desc.extent.height));
         self.ensure_command_buffer(Work::Render); // Earth Online change.
         self.chain.had_pass = true;
         // Earth Online change (`merge.rs`): a discarded attachment may be cleared again by a
@@ -2022,6 +2024,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
             depth_range.end
         };
         let encoder = self.state.render.as_ref().unwrap();
+        self.state.settled.viewport((rect.w * rect.h).abs() as u64); // Earth Online change.
         encoder.setViewport(MTLViewport {
             originX: rect.x as _,
             originY: rect.y as _,
@@ -2041,6 +2044,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         };
         let encoder = self.state.render.as_ref().unwrap();
         encoder.setScissorRect(scissor);
+        self.state.settled.scissor(u64::from(rect.w) * u64::from(rect.h)); // Earth Online change.
     }
     unsafe fn set_stencil_reference(&mut self, value: u32) {
         let encoder = self.state.render.as_ref().unwrap();
@@ -2059,6 +2063,9 @@ impl crate::CommandEncoder for super::CommandEncoder {
         instance_count: u32,
     ) {
         self.flush_render_sizes();
+        // Earth Online change (`settled/order.rs`).
+        let buffers = !self.state.stage_infos.vs.vertex_buffer_mappings.is_empty();
+        self.state.settled.drew_direct(vertex_count, instance_count, buffers);
         let encoder = self.state.render.as_ref().unwrap();
         if first_instance != 0 {
             unsafe {
@@ -2099,6 +2106,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         instance_count: u32,
     ) {
         self.flush_render_sizes();
+        self.state.settled.drew(1, false); // Earth Online change.
         let encoder = self.state.render.as_ref().unwrap();
         let index = self.state.index.as_ref().unwrap();
         self.state.hazards.index(index); // Earth Online change.
@@ -2147,6 +2155,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         group_count_z: u32,
     ) {
         self.flush_render_sizes();
+        self.state.settled.drew(1, false); // Earth Online change.
         let encoder = self.state.render.as_ref().unwrap();
         let size = MTLSize {
             width: group_count_x as usize,
@@ -2168,6 +2177,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
     ) {
         self.watch_draw(&buffer.raw, offset, draw_count, false);
         self.flush_render_sizes();
+        self.state.settled.drew(draw_count, false); // Earth Online change.
         self.state.hazards.bytes(
             hazard_log::VERTEX,
             &buffer.raw,
@@ -2197,6 +2207,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
     ) {
         self.watch_draw(&buffer.raw, offset, draw_count, true);
         self.flush_render_sizes();
+        self.state.settled.drew(draw_count, false); // Earth Online change.
         let encoder = self.state.render.as_ref().unwrap();
         let index = self.state.index.as_ref().unwrap();
         self.state.hazards.index(index); // Earth Online change.
@@ -2262,6 +2273,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         draw_count: u32,
     ) {
         self.flush_render_sizes();
+        self.state.settled.drew(draw_count, false); // Earth Online change.
         let encoder = self.state.render.as_ref().unwrap();
         for _ in 0..draw_count {
             unsafe {
@@ -2408,6 +2420,11 @@ impl crate::CommandEncoder for super::CommandEncoder {
     unsafe fn dispatch_workgroups(&mut self, count: [u32; 3]) {
         self.flush_compute_sizes();
         if count[0] > 0 && count[1] > 0 && count[2] > 0 {
+            // Earth Online change (`settled/order.rs`): what the pipeline is worth.
+            let group = self.state.stage_infos.cs.raw_wg_size;
+            let threads = count.iter().map(|&n| u64::from(n)).product::<u64>()
+                * (group.width * group.height * group.depth) as u64;
+            self.state.settled.dispatched(Some(threads));
             let encoder = self.state.compute.as_ref().unwrap();
             let raw_count = MTLSize {
                 width: count[0] as usize,
@@ -2435,6 +2452,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
             );
         }
         self.flush_compute_sizes();
+        self.state.settled.dispatched(None); // Earth Online change.
         self.state.hazards.bytes(
             hazard_log::COMPUTE,
             &buffer.raw,

@@ -4320,7 +4320,7 @@ impl Renderer {
     /// Upload this frame's camera (two small uniform writes; the only
     /// per-frame CPU data).
     pub fn update(&self, queue: &wgpu::Queue, cam: &Camera) {
-        settled_uniforms::frame();
+        settled_uniforms::frame(self.look.render_size());
         indirect_calls::frame();
         self.update_with(queue, cam, self.occlusion_on()); // occlusion
     }

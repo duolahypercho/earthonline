@@ -76,11 +76,67 @@ pub fn remember(cache: Option<std::path::PathBuf>) {
 }
 
 /// Once a frame: the lab toggle `settled` (0: every draw takes the pipeline as it was made).
-pub(crate) fn frame() {
+pub(crate) fn frame((width, height): (u32, u32)) {
+    #[cfg(not(target_vendor = "apple"))]
+    let _ = (width, height);
     #[cfg(target_vendor = "apple")]
     if on() {
+        wgpu_hal::metal::settled_uniforms_frame(u64::from(width) * u64::from(height));
         wgpu_hal::metal::use_settled_uniforms(crate::lab::toggle_bool("settled", true));
     }
+}
+
+/// The pixels the pipelines with these labels draw now, for the order of the builds.
+pub(crate) fn pixels(pixels: Vec<(String, u64)>) {
+    #[cfg(target_vendor = "apple")]
+    if on() {
+        wgpu_hal::metal::settled_uniforms_pixels(pixels);
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    let _ = pixels;
+}
+
+/// A city bin's shader on screen, as the status shows it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Bin {
+    pub label: String,
+    /// Pixels on screen now; `estimated` unless the bins' look counted them.
+    pub pixels: u64,
+    pub estimated: bool,
+    /// `yes`, `no`, `waiting` or `failed`.
+    pub settled: &'static str,
+    pub for_s: u64,
+}
+
+/// The city bins' shaders on screen while the switch is on, the one with the most first.
+pub fn bins() -> Option<Vec<Bin>> {
+    #[cfg(target_vendor = "apple")]
+    if on() {
+        let mut bins: Vec<Bin> = wgpu_hal::metal::settled_uniforms_rows()
+            .into_iter()
+            .filter(|r| r.label.starts_with("city-bin-"))
+            .map(|r| Bin { label: r.label, pixels: r.pixels, estimated: r.estimated, settled: r.settled, for_s: u64::from(r.for_ms / 1000) })
+            .collect();
+        // (a pipeline made again leaves the one before for a few frames)
+        bins.sort_by(|a, b| a.label.cmp(&b.label).then(a.for_s.cmp(&b.for_s)));
+        bins.dedup_by(|a, b| a.label == b.label);
+        bins.sort_by(|a, b| b.pixels.cmp(&a.pixels).then(a.label.cmp(&b.label)));
+        return Some(bins);
+    }
+    None
+}
+
+/// The ten shaders of any kind with the most on screen that are not settled.
+pub fn waiting() -> Option<Vec<Bin>> {
+    #[cfg(target_vendor = "apple")]
+    if on() {
+        let mut rows = wgpu_hal::metal::settled_uniforms_rows();
+        rows.retain(|r| r.settled != "yes");
+        rows.sort_by(|a, b| b.pixels.cmp(&a.pixels).then_with(|| a.label.cmp(&b.label)));
+        rows.truncate(10);
+        return Some(rows.into_iter().map(|r| Bin { label: r.label, pixels: r.pixels, estimated: r.estimated, settled: r.settled, for_s: u64::from(r.for_ms / 1000) }).collect());
+    }
+    None
 }
 
 /// What the status shows while it is on: counts since the start, by name.
