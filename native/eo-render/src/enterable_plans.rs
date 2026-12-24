@@ -3445,6 +3445,7 @@ mod tests {
 
     #[test]
     fn ds91422_doelger_blueprint_fits_master_plan_with_daylight_craft_and_vestibule_door() {
+        let _held = crate::lab::test_toggles(); // one test at a time sets the row houses' switches
         let prev_bp = eo_kit::house_plans::doelger_blueprint();
         let prev_ent = crate::kit::enterable_houses();
         let prev_detail = crate::enterable::house_interior_detail();
@@ -3923,7 +3924,23 @@ mod tests {
     /// the board and its panes, and of the bays round it without a fixed plan every triangle stays.
     #[test]
     fn the_citys_bays_lose_their_ledge_in_a_fixed_plan_and_nothing_else() {
+        use eo_kit::archetypes::stucco_row::{open_bay_windows, set_open_bay_windows, set_storey_heights, storey_heights};
+        use eo_kit::house_plans::{doelger_blueprint, set_doelger_blueprint};
         use eo_kit::mesh::{Clamp, Sink, emit_part};
+        // the row houses as the play look plans them; the switches go back when the test ends
+        struct Back(bool, bool, bool);
+        impl Drop for Back {
+            fn drop(&mut self) {
+                set_open_bay_windows(self.0);
+                set_storey_heights(self.1);
+                set_doelger_blueprint(self.2);
+            }
+        }
+        let _held = crate::lab::test_toggles();
+        let _back = Back(open_bay_windows(), storey_heights(), doelger_blueprint());
+        set_open_bay_windows(true);
+        set_storey_heights(true);
+        set_doelger_blueprint(true);
         let root = eo_kit::repo_root().expect("repo root");
         let (city, kc) = eo_kit::city::KitCity::load(&root).expect("city");
         let frame = eo_data::roof_colours::PlanFrame::from_meta(&city.meta);
@@ -3942,13 +3959,19 @@ mod tests {
             format!("{:?} {:?}", mesh.positions, mesh.normals)
         };
         let mut home: Option<Interior> = None;
-        let mut others = 0;
+        let (mut others, mut refused) = (0, vec![format!("{} houses near", order.len())]);
         for (_, i) in order {
             let Some(mut planned) = eo_kit::pipeline::plan_building(&kc.records[i], &kc.world, i as u32, 0.0) else { continue };
             let Some(board) = planned.plan.parts.iter().find(|p| p.kind == "bay-sill" && p.is_box()).cloned() else { continue };
             let Some(door) = crate::shopfront_door::street_door(&planned) else { continue };
             if home.is_none() {
-                let Ok(inner) = fit_template(hp, &planned, &door, 0.0, &ring(i), 1) else { continue };
+                let inner = match fit_template(hp, &planned, &door, 0.0, &ring(i), 1) {
+                    Ok(inner) => inner,
+                    Err(why) => {
+                        refused.push(format!("{}: {why}", kc.records[i].key));
+                        continue;
+                    }
+                };
                 let ledges = |plan: &eo_kit::elevation::Plan, top: f64| -> Vec<String> {
                     plan.parts
                         .iter()
@@ -3988,7 +4011,8 @@ mod tests {
                 break;
             }
         }
-        assert!(home.is_some() && others >= 10, "{others} other houses with such a bay");
+        assert!(home.is_some(), "no house here takes the home: {refused:#?}");
+        assert!(others >= 10, "{others} other houses with such a bay");
     }
 
     #[test]
