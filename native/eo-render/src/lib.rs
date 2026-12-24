@@ -3612,6 +3612,16 @@ impl Renderer {
         }
     }
 
+    /// Rewrite vertices that moved, from `vertex_at`: `write`, and with
+    /// `--refit-moved-ray-vertices` the ray structures that hold them are
+    /// refitted (rt_scene/moved.rs). Off, it is `write` alone.
+    pub fn write_moved(&self, queue: &wgpu::Queue, vertex_at: u32, vertices: &[Vertex]) {
+        self.write(queue, upload::Target::Vertex, u64::from(vertex_at) * std::mem::size_of::<Vertex>() as u64, bytemuck::cast_slice(vertices));
+        if rt_scene::moved::on() && let Some(scene) = &self.rt_scene {
+            scene.vertices_written(vertex_at, vertices);
+        }
+    }
+
     fn write_untimed(&self, queue: &wgpu::Queue, target: upload::Target, offset: u64, data: &[u8]) {
         match target {
             upload::Target::Vertex | upload::Target::Index => self.invalidate_shadow_sources(),
