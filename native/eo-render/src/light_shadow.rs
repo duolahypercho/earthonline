@@ -282,6 +282,9 @@ pub struct LightShadowStats {
     pub skipped: u64,
     /// (`--idle-lamp-maps-rest`) frames in which a depth pass with its option on was left out.
     pub rested: u64,
+    /// The last frame's word for [the lamps' pass, the headlights']: "rest", or why it was not
+    /// (`lamp_maps_rest::why`; "switch-off", "no-lights": no pass ran at all).
+    pub rest_why: [&'static str; 2],
 }
 
 /// One frame's selection as the GPU left it (`LightShadowGpu::readback`).
@@ -615,7 +618,10 @@ impl LightShadowGpu {
         };
         if !r.look.sky.shadow_lights_on(lamps_on) {
             // No active sources need maps. The gather's records keep their 0.
-            self.stats.lock().unwrap().skipped += 1;
+            let mut stats = self.stats.lock().unwrap();
+            stats.skipped += 1;
+            stats.rest_why = ["no-lights"; 2];
+            drop(stats);
             off(enc, "no lights");
             return;
         }
@@ -626,10 +632,12 @@ impl LightShadowGpu {
         let l = gpu.layout;
         // (`--idle-lamp-maps-rest`) a group no light can be in this frame draws nothing: its
         // depth pass is left out. The compute pass runs as always.
-        let possible = if crate::lamp_maps_rest::wanted() { r.look.sky.lamp_maps_possible() } else { [true; 2] };
-        let drawn = [lamps_on && possible[0], heads_on && possible[1]];
-        if drawn != [lamps_on, heads_on] {
-            self.stats.lock().unwrap().rested += 1;
+        let why = if crate::lamp_maps_rest::wanted() { r.look.sky.lamp_maps_why() } else { ["switch-off"; 2] };
+        let drawn = [lamps_on && why[0] != crate::lamp_maps_rest::REST, heads_on && why[1] != crate::lamp_maps_rest::REST];
+        {
+            let mut stats = self.stats.lock().unwrap();
+            stats.rest_why = [if lamps_on { why[0] } else { "option-off" }, if heads_on { why[1] } else { "option-off" }];
+            stats.rested += u64::from(drawn != [lamps_on, heads_on]);
         }
         enc.clear_buffer(&gpu.lists, 0, None);
         // the selection and the culls: the lamps' slot (the headlights' when only they are on).
@@ -1687,6 +1695,9 @@ mod tests {
                 let opts = LookOptions { sky, lighting, interior_volumes: true, ..r.look.options };
                 r.look.set_options(&ctx.device, opts);
                 r.look.set_time_of_day(13.);
+                // the city by day as it is in the game: tunnels drawn, so the bores' pool keeps the
+                // passes running, with no bore's lamp resident (without it they never run at all)
+                r.look.sky.set_bore(None, true);
                 r.look.sky.set_shop_lights(&ctx.queue, &[interior_practical([0., -6., -4.], [0., -1., 0.], [1.; 3], 200., 4., 0.4, INTERIOR_TUBE_X_KIND, true)]);
                 let mut seen = Vec::new();
                 for height in [30., 30., -7., -7., 30., -7.] {

@@ -2856,9 +2856,9 @@ impl SkyGpu {
     }
 
     /// (`--idle-lamp-maps-rest`) whether [a lamp, a headlight] can get a map this frame.
-    pub(crate) fn lamp_maps_possible(&self) -> [bool; 2] {
+    pub(crate) fn lamp_maps_why(&self) -> [&'static str; 2] {
         let s = self.state.lock().unwrap();
-        s.map_sources.map_or([true; 2], |m| crate::lamp_maps_rest::maps_possible(&m, s.tunnel_prop_lamps, &s.practicals))
+        s.map_sources.map_or(["no-gather"; 2], |m| crate::lamp_maps_rest::why(&m, s.tunnel_prop_lamps, &s.practicals))
     }
 
     /// The shadow pass also serves nearby, individually mapped practicals

@@ -52,3 +52,11 @@ fn walking_down_into_the_station_draws() {
     let near = |d: f32| maps_possible(&Sources { eye: [1800.0 + d, 4.0, -900.0], ..day() }, false, &[market])[0];
     assert!(near(159.0) && !near(162.0));
 }
+
+#[test]
+fn a_refused_rest_names_its_source() {
+    assert_eq!(why(&day(), false, &[PLATFORM]), [REST, REST]);
+    assert_eq!(why(&day(), true, &[]), ["bore-lamps", REST]);
+    assert_eq!(why(&Sources { lamps: 1.0, headlights: 1.0, ..day() }, false, &[]), ["street-lamps", "headlights"]);
+    assert_eq!(why(&Sources { eye: [1967.0, -5.0, -1629.0], ..day() }, false, &[PLATFORM]), ["practical", REST]);
+}
