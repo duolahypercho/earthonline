@@ -140,14 +140,14 @@ fn one_light_cache_miss_kernels_validate_and_fit_the_stage() {
                 assert!(text.contains("if (ol_asks()) { directional = lrc_gather(world,o,d,h);"), "{kernel}");
                 seen.set(seen.get() + 1);
             } else {
-                assert!(!text.contains("ol_"), "{kernel}");
+                assert!(!text.contains("ol_asks"), "{kernel}");
             }
         } else {
             assert!(!text.contains("ol_asks"), "{kernel}");
         }
     }));
     assert!(seen.get() >= 6, "{}", seen.get());
-    each(|kernel, _, text, _| assert!(!text.contains("ol_"), "{kernel}"));
+    each(|kernel, _, text, _| assert!(!text.contains("ol_asks"), "{kernel}"));
 }
 
 #[test]

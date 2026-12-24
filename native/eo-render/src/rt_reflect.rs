@@ -1016,11 +1016,7 @@ mod tests {
     fn one_light_cache_reflections_read_the_cells() {
         use wgpu::naga;
         crate::radiance_cache::with_lumen_radiance_cache(true, || {
-            let look = crate::look::ShaderFeatures {
-                rt_gi: true, light_field: true, radiance_cache: true, dynamic_lighting: true, surface_lighting: true,
-                ..crate::look::ShaderFeatures::NONE
-            };
-            crate::look::with_shader_features(look, || crate::one_light_cache::with_launched(|| {
+            super::waves::tests::launch(super::waves::tests::play(), false, || crate::one_light_cache::with_launched(|| {
                 let s = super::reads_cells(&super::source_with_hemisphere(false));
                 assert!(s.contains("br_hit(o + h.t * d, d, h.t)"), "no probe bounce to replace");
                 let module = naga::front::wgsl::parse_str(&s).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&s)));
