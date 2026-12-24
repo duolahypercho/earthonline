@@ -71,6 +71,20 @@ at a floor's light. Below, the photograph's 16 boards as shown, and the albedo o
 Gaps, computed from the painted edges and bevels: 0.33 mm (2nd percentile), 0.72 median, 1.28 (98th).
 End joints: 0.7 to 1.5 mm. Roughness 0.49 to 0.75, median 0.62.
 
+### Colour strength, 12-24 evening
+Two critic rounds called the floor very orange. The scanned floor used here (old_wooden_floor_01) is an unusually red one:
+chroma over lightness 0.162 against 0.111 of oak_veneer_01. `CHROMA_L` now lies half way (0.138 over all boards); hue, lightness,
+boards, grain and wear are the same. The figure was chosen by sending it through the game's camera, fitted on a picture and its raw light:
+
+| in the picture | chroma, living room |
+|---|---|
+| photographed floor c8267168 (one photo) | 29 to 31 |
+| before | 37 to 44 |
+| now, predicted | 28 to 33 |
+| all the way to 0.111, predicted | 16 to 19 |
+
+Not yet seen in the game.
+
 ## Checks (`scripts/check.py`; all six pass)
 The measure and Blender import of `items/src-scripts/check.py`, plus: outline on the rectangles within 0.1 mm,
 outline symmetric in plan x (0.000 mm), top height, upward faces cover 99.95 % or more, board lengths at most
