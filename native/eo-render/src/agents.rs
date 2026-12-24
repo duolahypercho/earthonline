@@ -433,7 +433,16 @@ fn car_lamps_first(src: &str, garage: bool) -> Option<String> {
 /// specialize the opaque receiver. A blocked lamp returns zero DI, so
 /// ownership depends on coverage, never on the irradiance sample.
 pub(crate) fn opaque_receiver_source(cars: &str, input: &str, shade: &str) -> String {
-    let mut src = crate::rt_reflect::mirror::coat(crate::rt_composite::receiver_source(cars, input, shade));
+    dress_receiver(crate::rt_reflect::mirror::coat(crate::rt_composite::receiver_source(cars, input, shade)))
+}
+
+/// `opaque_receiver_source` for the people's own module: no vehicle is drawn with it, so the
+/// cars' sharp reflections (`rt_mirror::coat`, their lacquer's) leave its text alone.
+pub(crate) fn people_opaque_receiver_source(people: &str, input: &str, shade: &str) -> String {
+    dress_receiver(crate::rt_composite::receiver_source(people, input, shade))
+}
+
+fn dress_receiver(mut src: String) -> String {
     let f = crate::look::shader_features();
     if f.restir_di && !f.pt_restir_di {
         let coverage = crate::look::sf_select(CAR_DI_COVERAGE);
