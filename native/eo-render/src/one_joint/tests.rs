@@ -114,4 +114,6 @@ fn the_slab_window_holds_no_joint_of_the_scan() {
     let (pitch, nudge, scan_slab, joint_half) = (0.9144_f32, 0.08_f32, 4.8 / 4.0, 0.03);
     assert!(pitch / 2.0 + nudge <= scan_slab / 2.0 - joint_half);
     assert!(SLAB.contains("- 0.5) * 0.16;") && SLAB.contains("pitch > 1.0"));
+    // u (the scan's broom lines) across the walk in both turns, and the filter held to the margin
+    assert!(SLAB.contains("let cu = vec2<f32>(0.0, turn);") && SLAB.contains("let most = 0.06 * inv_s;"));
 }

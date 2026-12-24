@@ -69,8 +69,10 @@ const SCAN_ONCE: &str = "let ts = cc0_walk_slab(world, rel, kd, dpx, dpy, ls);";
 
 /// The scan's concrete without its joints. The scan is 4.8 m of 4 x 4 slabs of 1.2 m. Each poured
 /// slab of the street (the cell `sp_slabs` lays) reads a window of its own size, 0.91 m, inside one
-/// of the sixteen, picked and turned by quarter turns by that cell: the same texels per metre, the
-/// joints 0.06 m or more outside the window, and the cell's edges under the street's own joints.
+/// of the sixteen, picked by that cell and turned by a half turn or not: the same texels per metre,
+/// the joints 0.06 m or more outside the window, and the cell's edges under the street's own joints.
+/// The scan's broom lines run along its u, so u is laid across the walk. Far off, the gradients are
+/// held to 0.06 m so that the filter does not reach the joints.
 /// One read of a cell, without the hex tiling (which would turn the joints back in). A surface
 /// with no kerb coordinate has no such cell and reads the scan as before.
 const SLAB: &str = "
@@ -88,18 +90,21 @@ fn cc0_walk_slab(world: vec3<f32>, rel: vec3<f32>, kd: f32, dpx: vec3<f32>, dpy:
     let e_u = vec2<f32>(nrm.y, -nrm.x);
     let cell = floor(vec2<f32>(r.along, kd) / pitch) + vec2<f32>(r.k, 0.0);
     let pick = u32(st_hash(cell + vec2<f32>(19.3, 7.9)) * 16.0) & 15u;
-    let turn = u32(st_hash(cell + vec2<f32>(5.7, 33.1)) * 4.0) & 3u;
+    // a half turn or none: u (the broom lines) stays across the walk
+    let turn = select(-1.0, 1.0, st_hash(cell + vec2<f32>(5.7, 33.1)) < 0.5);
     let nudge = (vec2<f32>(st_hash(cell + vec2<f32>(61.9, 2.3)), st_hash(cell + vec2<f32>(3.1, 77.7))) - 0.5) * 0.16;
     // the slab's own frame in metres from its middle (along grows against e_u)
     let l = vec2<f32>(0.5 - fract(r.along / pitch), fract(kd / pitch) - 0.5) * pitch;
-    var axes = array<vec2<f32>, 4>(vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0), vec2<f32>(-1.0, 0.0), vec2<f32>(0.0, -1.0));
-    let cu = axes[turn];
+    let cu = vec2<f32>(0.0, turn);
     let cv = vec2<f32>(-cu.y, cu.x);
     let middle = (vec2<f32>(f32(pick & 3u), f32(pick >> 2u)) + 0.5) * 0.25;
     let uv = middle + (cu * l.x + cv * l.y + nudge) * inv_s;
     let lx = vec2<f32>(dot(dpx.xz, e_u), dot(dpx.xz, nrm));
     let ly = vec2<f32>(dot(dpy.xz, e_u), dot(dpy.xz, nrm));
-    var t = cc0_chart(uv, (cu * lx.x + cv * lx.y) * inv_s, (cu * ly.x + cv * ly.y) * inv_s, ls, Cc0View());
+    let gx = (cu * lx.x + cv * lx.y) * inv_s;
+    let gy = (cu * ly.x + cv * ly.y) * inv_s;
+    let most = 0.06 * inv_s;
+    var t = cc0_chart(uv, gx * min(1.0, most / max(length(gx), 1e-9)), gy * min(1.0, most / max(length(gy), 1e-9)), ls, Cc0View());
     // the normal back on the map: sp_street leans by (n.x, -n.y)
     let d = vec2<f32>(t.n.x, -t.n.y);
     let lean = e_u * dot(cu, d) + nrm * dot(cv, d);
