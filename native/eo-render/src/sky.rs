@@ -3823,7 +3823,12 @@ impl SkyGpu {
                 crate::deck_rooms::classify([e.x as f64, e.y as f64, e.z as f64], &dirs.iter().map(|d| d.0).collect::<Vec<_>>())
             };
             let room_dirs = room.map(|k| dirs.iter().zip(k).map(|(d, k)| (d.0, d.1, k)).collect::<Vec<_>>());
+            // (`--one-exposure-meter`) the camera's meter reads the drawn picture: no estimate under it
+            // outdoors (a deck's room and the photographed house keep their own).
+            let photographed = !regional && (s.interior_meter.is_some() || s.exterior_camera.is_some());
+            let picture_meters = crate::one_exposure_meter::picture_meters(camera_on(&o), room_dirs.is_some() || photographed);
             let sky_meter = match daylight.filter(|d| d.weight > 0.0) {
+                _ if picture_meters => 1.0,
                 // the physical daylight's sky and card where it lights the frame (by its weight)
                 Some(d) => {
                     let wt = d.weight;
