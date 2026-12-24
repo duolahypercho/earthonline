@@ -6222,7 +6222,7 @@ impl Renderer {
                 }
                 // (`--hero-bounce-light`) the near people are drawn after the composite
                 if let Some(h) = self.agents.get().and_then(|a| a.hero()) {
-                    h.encode_bounce_light(enc, scene, rc);
+                    h.encode_bounce_light(enc, scene, rc, self.rt_gi.as_ref().and_then(|g| g.hit_cells()).map(|c| c.lookup()));
                 }
             }
             let rc_bg = self.radiance_cache.as_ref().map(|rc| rc.sample_bind_group());

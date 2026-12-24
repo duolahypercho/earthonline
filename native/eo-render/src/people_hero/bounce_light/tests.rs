@@ -242,3 +242,13 @@ fn hero_bounce_light_furnace_gives_the_crowds_irradiance_gpu() {
         }
     });
 }
+
+/// (`--one-light-cache` bit 8) the pass with the cells' reading validates.
+#[test]
+fn one_light_cache_hero_floor_reads_the_cells() {
+    with_cache(|| crate::one_light_cache::with_launched(|| {
+        let s = compute_source();
+        assert!(s.contains("hb_cells(hb_p") && s.contains("if ((br_bits() & 8u) != 0u)"));
+        module("hero-bounce-light with cells", &s);
+    }));
+}

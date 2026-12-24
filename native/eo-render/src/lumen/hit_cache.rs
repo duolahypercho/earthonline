@@ -68,19 +68,44 @@ fn by_cause(s: &mut String) {
     s.push_str(part("cause"));
 }
 
-/// (`--bounce-by-ray`) What the light kernel of the hits takes: the cells' names and a hit's
-/// face, cut from the parts that make the cells, and bounce_by_ray.wgsl.
-fn by_ray(s: &mut String) {
-    let cut = |text: &'static str, from: &str, to: &str| {
-        let text = &text[text.find(from).expect("bounce cut")..];
-        &text[..text.find(to).expect("bounce cut")]
-    };
+/// A part of the cells' text from `from` up to `to`.
+fn cut(text: &'static str, from: &str, to: &str) -> &'static str {
+    let text = &text[text.find(from).expect("cell cut")..];
+    &text[..text.find(to).expect("cell cut")]
+}
+
+/// The cells' names, a hit's face and the read-only lookup (cell_lookup.wgsl), with `eye` for
+/// the eye's place. The module has the cells and `LH_` constants already (`cell_tables`).
+fn cell_lookup(s: &mut String, eye: &str) {
     s.push_str(cut(part("place"), "fn lh_mix(", "// The cell of `key`, made"));
-    s.push_str(cut(part("place"), "// Whether the sea's plane", "struct LhFace"));
     let mut face = cut(part("place"), "struct LhFace", "fn lh_wants(").to_string();
     swap(&mut face, "fn lh_face(at: u32) -> LhFace {\n    let id = lh_ids(at);", "fn br_face(id: vec4u, kept: RayIntersection) -> LhFace {");
     swap(&mut face, "let h = lh_kept(at);", "let h = kept;");
     s.push_str(&face);
+    s.push_str(&crate::wgsl!("cell_lookup.wgsl").replace("BR_EYE)", &format!("{eye})")));
+}
+
+/// The cells and their constants for a module outside the gather's kernels.
+fn cell_tables(s: &mut String) {
+    s.push_str(cut(part(""), "struct LhCell", "// The rays to light in full"));
+    s.push_str(cut(part(""), "const LH_CELLS", "@group(2) @binding(28)"));
+    s.push_str("@group(2) @binding(31) var<storage, read_write> lh_cells: array<LhCell>;\n");
+}
+
+/// A module that traces with `rt_hit_ex`: each hit keeps which triangle it was, and the
+/// lookup of its cell (cell_hit.wgsl `br_hit`) is added.
+pub(crate) fn hits_read_cells(s: &mut String, eye: &str) {
+    swap(s, "    // lc:owner", "    br_ids = vec4u(h.instance_custom_data, h.instance_index, h.geometry_index, h.primitive_index);\n    br_o2w = h.object_to_world;\n    br_w2o = h.world_to_object;\n    // lc:owner");
+    cell_tables(s);
+    cell_lookup(s, eye);
+    s.push_str(crate::wgsl!("cell_hit.wgsl"));
+}
+
+/// (`--bounce-by-ray`) What the light kernel of the hits takes: the lookup, the sea's plane
+/// and bounce_by_ray.wgsl.
+fn by_ray(s: &mut String) {
+    s.push_str(cut(part("place"), "// Whether the sea's plane", "struct LhFace"));
+    cell_lookup(s, "rt.cam.xyz");
     // A ray that leaves a room finds it as the gather's own rays do (`rt_escape`).
     let sky = if s.contains("fn rt_escape(") {
         "let escape = rt_escape(o);\n    return escape.rgb + rt_sky_radiance(d) * escape.a;"
@@ -103,6 +128,11 @@ pub(crate) fn part(name: &str) -> &'static str {
         text.split_once(&format!("// hit:{name}\n")).expect("hit cache part").1
     };
     from.split_once("// hit:").map_or(from, |(part, _)| part)
+}
+
+/// A read-write storage entry of the cells' buffers, for a layout outside the gather.
+pub(crate) fn lookup_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    waves::storage(binding)
 }
 
 /// A set of stored rays, as its kernels name them.
@@ -384,6 +414,9 @@ impl Cells {
     }
 
     pub(crate) fn active(&self) -> bool { self.experiment.active() }
+
+    /// The cells and their tags, for who reads them outside the gather.
+    pub(crate) fn lookup(&self) -> (&wgpu::Buffer, &wgpu::Buffer) { (&self.cells, &self.tags) }
 
     /// (`--bounce-by-ray`) After `begin`: the mode, and the counts of the last frame.
     pub(crate) fn bounce(&self, d: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder) {

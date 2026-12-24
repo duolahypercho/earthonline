@@ -53,9 +53,11 @@ fn mode() -> u32 {
 
 /// Words behind the tags: the mode, the bits of `--one-light-cache`, and the counts.
 const HEAD: u64 = 2;
-const COUNTS: usize = 8;
+const COUNTS: usize = 16;
 const NAMES: [&str; COUNTS] = ["rays", "from_a_cell", "no_cell", "sky",
-    "missed_rays", "probes_answered", "sky_light_64", "probe_light_64"];
+    "missed_rays", "probes_answered", "sky_light_64", "probe_light_64",
+    "reflections_from_a_cell", "reflections_no_cell",
+    "found_at_own_size", "found_at_2x", "found_at_half", "found_at_4x", "found_at_quarter", "found_at_8x"];
 
 /// Words the hit cache's tags take for `cells` cells.
 pub(crate) fn words(cells: u32) -> u64 {

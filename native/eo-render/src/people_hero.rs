@@ -3953,10 +3953,11 @@ impl PeopleHeroGpu {
     /// own update, before they are drawn.
     pub(crate) fn encode_bounce_light(
         &self, enc: &mut wgpu::CommandEncoder, scene: &crate::rt_scene::RtScene, cache: &crate::radiance_cache::RadianceCache,
+        lookup: Option<(&wgpu::Buffer, &wgpu::Buffer)>,
     ) {
         if let Some(light) = self.bounce.as_ref().filter(|_| cache.lumen_radiance_cache_active()) {
             let people = self.active_heroes.load(Ordering::Relaxed);
-            light.encode(&self.device, enc, (scene.bind_group_layout(), scene.bind_group()), cache.sample_bind_group_layout(), cache.sample_bind_group(), &self.dispatch_buf, &self.instances_buf, people);
+            light.encode(&self.device, enc, (scene.bind_group_layout(), scene.bind_group()), cache.sample_bind_group_layout(), cache.sample_bind_group(), &self.dispatch_buf, &self.instances_buf, people, lookup);
         }
     }
 

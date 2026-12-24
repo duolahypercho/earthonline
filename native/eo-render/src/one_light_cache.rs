@@ -3,7 +3,10 @@
 //!
 //! 1: the composite does not ask the world probes; it has no traced scene, so the answer it
 //! gets is zero (rt_composite.wgsl). 2: a gather ray that missed everything does not ask them
-//! either: it has the sky itself (lumen/one_light_cache.wgsl). Counted in the lab's
+//! either: it has the sky itself (lumen/one_light_cache.wgsl). 4: the reflections' hits read
+//! the gather's cell there (rt_reflect.rs `reads_cells`). 8: the floor bounce on close people
+//! reads cells along fixed directions (people_hero_bounce_light_cells.wgsl). 32: the lookup
+//! tries two more sizes and refuses coarse cells past a metre (lumen/cell_lookup.wgsl). Counted in the lab's
 //! `rendering.one_light_cache` (rays of the listed misses, how many the probes would answer,
 //! and the light with and without their answer, while bit 2 is off).
 use std::sync::OnceLock;
@@ -11,7 +14,11 @@ use std::sync::OnceLock;
 pub const SWITCHES: [&str; 2] = ["--one-light-cache", "--no-one-light-cache"];
 pub(crate) const COMPOSITE: u32 = 1;
 pub(crate) const MISS: u32 = 2;
-const ALL: u32 = COMPOSITE | MISS;
+pub(crate) const REFLECTION: u32 = 4;
+pub(crate) const HERO: u32 = 8;
+/// cell_lookup.wgsl `BR_SIZES`.
+pub(crate) const SIZES: u32 = 32;
+const ALL: u32 = COMPOSITE | MISS | REFLECTION | HERO | SIZES;
 
 pub fn accepts(arg: &str) -> bool {
     SWITCHES.contains(&arg)
