@@ -49,6 +49,8 @@ struct RtRefl {
     sky_weather: vec4f,
     // half-resolution size (xy), full-resolution size (zw)
     size: vec4<u32>,
+    // (`--reflected-city`) on, where the far city starts and ends round the eye (m)
+    far_city: vec4<f32>,
 };
 
 @group(1) @binding(0) var<uniform> rr: RtRefl;

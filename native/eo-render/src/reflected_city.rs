@@ -77,7 +77,6 @@ fn compiled(mut body: String, measured: bool) -> String {
         assert_eq!(body.matches(at).count(), 1, "the reflection's text: {at}");
         body = body.replace(at, to);
     };
-    swap("(xy), full-resolution size (zw)\n    size: vec4<u32>,\n", "(xy), full-resolution size (zw)\n    size: vec4<u32>,\n    far_city: vec4f,\n");
     swap("        far = rr_skyline_far_hit(world, l, rr.fwd.w * 0.78);\n",
         "        city = fc_city(world, o, l, rough, env_i);\n        far = fc_beyond(world, l, rough, city.a);\n");
     swap("    var far = vec3f(0.);\n", "    var city = vec4f(0., 0., 0., -1.);\n    var far = vec3f(0.);\n");
