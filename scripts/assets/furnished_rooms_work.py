@@ -24,8 +24,6 @@ c = None  # build-furnished-rooms.py itself: `rooms` sets it
 # (`rm_office_floor`), a 4.2 x 3.0 m ground floor pane of a lobby
 OFFICE = dict(rw=5.7, rh=2.97, depth=8.1)
 LOBBY = dict(rw=8.2, rh=4.07, depth=9.5)
-# the panes those rooms are seen through, by the room's width: sill, middle to side, head (`rm_office_floor`, `rm_hybrid_room`)
-PANES = {5.7: (0.75, 1.5, 2.65), 8.2: (0.12, 2.1, 3.12), 5.3: (0.25, 2.1, 3.25)}
 NEAR, MID, FAR = 0.14, 0.42, 0.72  # the three cards, over the depth
 FOOT = 0.3048
 G = 2 * FOOT  # a ceiling's or a carpet's tile
@@ -415,16 +413,6 @@ def walls(b, back, left, right, base=None, high=0.1):
     if base is not None:
         for g, x, y in (('back', (-hw, hw), (d - 0.012, d)), ('left', (-hw, -hw + 0.012), (0, d)), ('right', (hw - 0.012, hw), (0, d))):
             b.box(g, x, y, (0, high), base, bevel=0.003)
-
-
-def street_wall(b, paint, pane):
-    """The wall the window is in. No camera sees it, but it throws the room's light back on all that faces the
-    street, which without it stood before open night: its paint, and clear double glazing, which returns 14 % of
-    the light (visible reflectance, ASHRAE Handbook of Fundamentals, 6 mm clear pair)."""
-    hw, rh, (z0, w, z1) = b.rw / 2, b.rh, PANES[b.rw]
-    b.groups.setdefault('front', [])
-    for x0, x1, a, e, mat in ((-hw, hw, 0, z0, paint), (-hw, hw, z1, rh, paint), (-hw, -w, z0, z1, paint), (w, hw, z0, z1, paint), (-w, w, z0, z1, pane)):
-        b.wall('front', [(x1, -0.03, a), (x0, -0.03, a), (x0, -0.03, e), (x1, -0.03, e)], mat).visible_camera = False
 
 
 def floor(b, mat):
@@ -2577,8 +2565,8 @@ def trading_floor(b):
 
 
 def rooms(ctx):
-    global c
-    c = ctx
+    global c, street_wall
+    c, street_wall = ctx, ctx.street_wall
     return {0: (executive, OFFICE), 1: (open_plan, OFFICE), 2: (conference, OFFICE), 3: (glass_partition, OFFICE), 4: (studio, OFFICE),
             5: (law_library, OFFICE), 6: (loft, OFFICE), 7: (trading_floor, OFFICE), 16: (lobby, LOBBY), 17: (old_lobby, LOBBY),
             19: (boutique, c.SHOP), 20: (bar_room, c.SHOP), 21: (bakery, c.SHOP), 22: (bookshop, c.SHOP), 23: (wine_bar, c.SHOP)}
