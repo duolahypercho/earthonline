@@ -1768,6 +1768,7 @@ impl Renderer {
         let limits = d.limits();
         let n = init.multiplier.max(1);
         let rt_features = look::shader_features();
+        furnished_rooms::load(ctx.device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC)); // before any shader asks
         let uv_pairs = gltf_maps.map_or(&[][..], |atlas| atlas.uv_pairs.as_slice());
         let (mut city_features, gltf_maps) = prepare_gltf_materials(ctx, init.materials, gltf_maps)?;
         // Prop and agent libraries have independent materials and shader features.
