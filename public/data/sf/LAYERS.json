@@ -857,14 +857,15 @@
    {
     "layer": "sf-park-trees.bin.gz",
     "files": 1,
-    "bytes": 1077829,
-    "sha256": "76f06602934bfecb8b0676155b00ba33303a7269d92fc6dc5288a7d1a5c28981",
+    "bytes": 1057345,
+    "sha256": "5580658cb8a5f9ff8c5b00d7b7370657f22f5b67c87831162094c2ac48b3db59",
     "notice": "public/data/sf/sf-park-trees.NOTICE.txt",
     "licences": [
      "ODbL-1.0",
-     "CC-BY-4.0"
+     "CC-BY-4.0",
+     "public-domain"
     ],
-    "recorded_output_sha256": "76f06602934bfecb8b0676155b00ba33303a7269d92fc6dc5288a7d1a5c28981",
+    "recorded_output_sha256": "5580658cb8a5f9ff8c5b00d7b7370657f22f5b67c87831162094c2ac48b3db59",
     "digest_matches_notice": true,
     "retrieved": [
      "2026-11-22"

@@ -30,6 +30,30 @@ def polygon(outer, holes=()):
     }
 
 
+def faulted_patches(heights, floor, cap, cells):
+    """Where the height map cannot be trusted: the connected patches over `floor`
+    that hold `cells` or more cells over `cap`, a height nothing grows to (a
+    mast or a bird is a few cells; a wrong ground under a ravine is many).
+    """
+    from scipy import ndimage
+
+    labels, count = ndimage.label(heights > floor, structure=np.ones((3, 3)))
+    bad = np.bincount(labels[heights > cap], minlength=count + 1) >= cells
+    bad[0] = False
+    return bad[labels]
+
+
+def ground_roughness(ground):
+    """How broken the bare ground is (m): the rms, over five cells, of its height
+    less its own five-cell mean. An even slope reads 0; a rock face, whose edges
+    stand in a height-above-ground map as crowns do, does not.
+    """
+    from scipy import ndimage
+
+    left = ground - ndimage.uniform_filter(ground, 5)
+    return np.sqrt(np.maximum(ndimage.uniform_filter(left * left, 5), 0))
+
+
 def find_crowns(heights, eligible, cell, rules):
     """Every crown of `heights` (metres over ground, square cells of `cell` m)
     within `eligible`. A top is the highest smoothed cell within a window that
@@ -127,3 +151,8 @@ RULES = {
     "mast_area_m2": 8.0,
     "mast_height_m": 12.0,
 }
+
+# A top this low on ground this rough is rock (`ground_roughness`; only where a
+# ground model is given). Against the laser clouds of eight parks it takes out
+# about half the tops with no vegetation under them and 2 % of those with.
+ROUGH = {"rough_ground_m": 0.6, "rough_max_height_m": 15.0}

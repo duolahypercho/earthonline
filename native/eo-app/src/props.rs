@@ -3849,13 +3849,7 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
         let before = plants.len();
         eo_landmarks::vegetation::plant_coarse_with(x0, z0, x0 + t, z0 + t, &|x, z| v.site(x, z), v.switches, &v.extra(), &mut plants);
         // (`--measured-canopy`) no stand's tree where a green's own trees were measured
-        if lidar_trees::canopy().is_some() {
-            let mut k = 0;
-            plants.retain(|p| {
-                k += 1;
-                k <= before || !matches!(p.kind, eo_landmarks::vegetation::Kind::Tree(_)) || !lidar_trees::canopy_covers(p.pos[0], p.pos[2])
-            });
-        }
+        lidar_trees::drop_where_measured(&mut plants, before, lidar_trees::canopy());
         v.plant_palace(x0, z0, t, &props, &mut plants);
         if let Some(park) = facts.park.as_ref().filter(|p| p.has_survey()) {
             plants.retain(|p| !matches!(p.kind, eo_landmarks::vegetation::Kind::Tree(_)) || !park.contains(p.pos[0], p.pos[2]));

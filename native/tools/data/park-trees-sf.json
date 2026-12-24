@@ -46,9 +46,23 @@
   "pitch",
   "bare_rock"
  ],
+ "surveyed_elsewhere_comment": "Greens whose trees another record draws whole: w158602261 Golden Gate Park (its crown survey), w23871270 Mission Dolores Park (eo-landmarks DOLORES_PARK_PLANTS), and the four grass strips of the Dolores Street median the same record plants (w1061951150, w1061951153 to w1061951155).",
  "surveyed_elsewhere": [
-  "w158602261"
+  "w158602261",
+  "w23871270",
+  "w1061951150",
+  "w1061951153",
+  "w1061951154",
+  "w1061951155"
  ],
+ "surveyed_trees": [
+  {
+   "source": "eo-app props/vegetation/palace.rs TREES, the Palace of Fine Arts lagoon (x, z, crown radius)",
+   "trees": [[-2573.7,-2839.0,3.2],[-2576.4,-2826.2,4.6],[-2587.6,-2806.5,4.8],[-2590.0,-2797.9,5.4],[-2592.9,-2787.7,4.2],[-2595.0,-2771.0,3.7],[-2590.5,-2733.2,5.1],[-2587.2,-2724.0,5.8],[-2582.7,-2714.3,4.4],[-2574.1,-2703.8,4.6],[-2559.8,-2687.2,4.4],[-2541.4,-2677.7,4.9],[-2534.0,-2672.0,3.5],[-2483.7,-2873.6,6.6],[-2490.4,-2864.6,6.9],[-2477.9,-2855.9,7.5],[-2483.9,-2841.8,7.6],[-2485.6,-2833.4,4.7],[-2525.1,-2832.2,3.8],[-2523.4,-2883.6,4.2],[-2514.7,-2875.1,4.0],[-2444.3,-2832.8,8.2],[-2439.0,-2839.5,6.8],[-2433.5,-2787.8,5.7],[-2429.7,-2733.8,4.2],[-2435.9,-2663.6,5.4],[-2418.7,-2658.2,6.8],[-2474.6,-2642.3,4.1],[-2511.6,-2772.9,4.0],[-2524.8,-2727.5,4.4]]
+  }
+ ],
+ "ground": ["external/dem/1m/USGS_1M_10_x54y418_CA_SanFrancisco_B23.tif", "external/dem/1m/USGS_1M_10_x54y419_CA_SanFrancisco_B23.tif", "external/dem/1m/USGS_1M_10_x55y418_CA_SanFrancisco_B23.tif", "external/dem/1m/USGS_1M_10_x55y419_CA_SanFrancisco_B23.tif", "external/dem/1m/USGS_1M_10_x54y418_CA_CaliforniaGaps_B23.tif", "external/dem/1m/USGS_1M_10_x55y418_CA_CaliforniaGaps_B23.tif"],
+ "ground_credit": "Bare ground: U.S. Geological Survey, 3D Elevation Program, 1 m DEM (projects CA_SanFrancisco_B23 and CA_CaliforniaGaps_B23), public domain.",
  "street_trees": [
   "public/data/sf/sf-tree-sizes.json.gz",
   "native/eo-props/data/props-js.json.gz"
@@ -99,8 +113,8 @@
    "sources": [
     "engine-area-mix"
    ],
-   "inferred": false,
-   "note": "the engine's hill-park mix"
+   "inferred": true,
+   "note": "INFERRED shares: the engine's hill-park mix, weights set by judgement from the plan's forest types (mixed exotic split, gum shapes split); no per-park shares are published"
   },
   {
    "name": "glen-canyon",
@@ -120,8 +134,8 @@
    "sources": [
     "engine-area-mix"
    ],
-   "inferred": false,
-   "note": "the engine's hill-park mix"
+   "inferred": true,
+   "note": "INFERRED shares: the engine's hill-park mix, weights set by judgement from the plan's forest types (mixed exotic split, gum shapes split); no per-park shares are published"
   },
   {
    "name": "mclaren",
@@ -143,8 +157,8 @@
    "sources": [
     "engine-area-mix"
    ],
-   "inferred": false,
-   "note": "the engine's hill-park mix; the split of 'mixed exotic' is INFERRED"
+   "inferred": true,
+   "note": "INFERRED shares: the engine's hill-park mix, weights set by judgement from the plan's forest types (mixed exotic split, gum shapes split); no per-park shares are published"
   },
   {
    "name": "lands-end",
@@ -165,8 +179,8 @@
    "sources": [
     "engine-area-mix"
    ],
-   "inferred": false,
-   "note": "the engine's hill-park mix"
+   "inferred": true,
+   "note": "INFERRED shares: the engine's hill-park mix, weights set by judgement from the plan's forest types (mixed exotic split, gum shapes split); no per-park shares are published"
   },
   {
    "name": "bayview-hill",
@@ -186,8 +200,8 @@
    "sources": [
     "engine-area-mix"
    ],
-   "inferred": false,
-   "note": "the engine's hill-park mix"
+   "inferred": true,
+   "note": "INFERRED shares: the engine's hill-park mix, weights set by judgement from the plan's forest types (mixed exotic split, gum shapes split); no per-park shares are published"
   },
   {
    "name": "twin-peaks",
@@ -210,8 +224,8 @@
    "sources": [
     "engine-area-mix"
    ],
-   "inferred": false,
-   "note": "the engine's hill-park mix; partly INFERRED"
+   "inferred": true,
+   "note": "INFERRED shares: the engine's hill-park mix, weights set by judgement from the plan's forest types (mixed exotic split, gum shapes split); no per-park shares are published"
   },
   {
    "name": "bernal",
@@ -234,8 +248,8 @@
    "sources": [
     "engine-area-mix"
    ],
-   "inferred": false,
-   "note": "the engine's hill-park mix; partly INFERRED"
+   "inferred": true,
+   "note": "INFERRED shares: the engine's hill-park mix, weights set by judgement from the plan's forest types (mixed exotic split, gum shapes split); no per-park shares are published"
   },
   {
    "name": "corona-heights",
@@ -258,8 +272,8 @@
    "sources": [
     "engine-area-mix"
    ],
-   "inferred": false,
-   "note": "the engine's hill-park mix"
+   "inferred": true,
+   "note": "INFERRED shares: the engine's hill-park mix, weights set by judgement from the plan's forest types (mixed exotic split, gum shapes split); no per-park shares are published"
   },
   {
    "name": "panhandle",
@@ -510,8 +524,8 @@
    "sources": [
     "snramp-6.25"
    ],
-   "inferred": false,
-   "note": "Blue gum dominates; the two gum shapes' split INFERRED"
+   "inferred": true,
+   "note": "INFERRED shares: blue gum dominates (published); all of it taken as gum, the two gum shapes' split chosen"
   },
   {
    "name": "fairmount",
@@ -605,5 +619,5 @@
    "says": "The hill parks' mixes the engine already holds (area_mix), from SNRAMP forest acres by type; copied unchanged so a machine without the hill cook draws the same parks alike."
   }
  },
- "measured_against_laser": "0.7-0.9 of the crowns a 1 m grid of the cloud holds (Mount Davidson 0.92, Corona Heights 0.89, McLaren 0.76, Glen Canyon and Lands End 0.72, Alamo Square 0.69); tree heights 0.3-0.8 m over the cloud's (crowns under 2.5 m radius 0.5-1.4 m), crown radii 1.1-1.9 times the cloud's"
+ "measured_against_laser": "0.6-0.9 as many crowns as a 1 m grid of the cloud holds (Mount Davidson 0.92, Lands End 0.62), but only 0.57 of the cloud's crowns are matched by a map crown within 3 m or the crown's radius (0.48-0.70 by park; 0.29-0.39 of crowns under 2.5 m radius); matched heights read 0.3-0.8 m over the cloud's (crowns under 2.5 m radius 0.5-1.4 m), median crown radius 1.1-1.9 times the cloud's"
 }
