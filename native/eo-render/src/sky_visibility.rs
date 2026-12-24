@@ -39,6 +39,9 @@ const BURST_CELLS: i32 = 4;
 const CHANGE_REACH: [f32; 2] = [16.0, 48.0];
 /// An estimate of one ray's time (ns), for the status; not measured.
 const RAY_NS: f32 = 12.0;
+/// More changed boxes than this in a frame are joined by the square of this side (m).
+const JOIN_OVER: usize = 32;
+const JOIN_M: f32 = 64.0;
 /// Bytes of the cells' buffer: two words a cell.
 pub(crate) fn cell_bytes() -> u64 {
     LEVELS.iter().map(|l| (l.dims.x * l.dims.y * l.dims.z) as u64 * 8).sum()
@@ -52,18 +55,30 @@ pub(crate) struct Ask {
 }
 
 struct Grid {
-    /// The cell each slot holds, or none.
+    /// The cell each slot holds, or none; after a plan, only cells of the window.
     held: Vec<Option<IVec3>>,
     origin: IVec3,
     /// Offsets from the window's origin, nearest to the eye's cell first.
     order: Vec<IVec3>,
+    /// Each offset's place in `order`, by the offset's linear index.
+    rank: Vec<u32>,
+    /// The cells not yet cast, as places in `order`, rising: those round the eye, and the rest.
+    near: Vec<u32>,
+    far: Vec<u32>,
+    /// `near` and `far` are those of `origin`.
+    listed: bool,
 }
 
 /// Which cells are filled, and which next.
 pub(crate) struct Schedule {
     grids: [Grid; 2],
-    /// Cells of the windows not yet cast after the last plan.
+    /// The leading cells of the coarse order that are round the eye: one of them missing
+    /// asks for a burst.
+    burst_prefix: u32,
+    /// Cells of the windows not yet cast.
     pub waiting: usize,
+    /// Cells looked at so far (for the tests: a frame at rest looks at none).
+    pub touched: usize,
 }
 
 fn slot(l: &Level, c: IVec3) -> usize {
@@ -71,17 +86,122 @@ fn slot(l: &Level, c: IVec3) -> usize {
     ((w.y * l.dims.z + w.z) * l.dims.x + w.x) as usize
 }
 
+fn centre(l: &Level) -> IVec3 {
+    IVec3::new(l.dims.x / 2, l.below, l.dims.z / 2)
+}
+
+fn round_the_eye(l: &Level, o: IVec3) -> bool {
+    (o - centre(l)).abs().max_element() <= BURST_CELLS
+}
+
+impl Grid {
+    fn new(l: &Level) -> Self {
+        let centre = centre(l);
+        let mut order: Vec<IVec3> = (0..l.dims.y)
+            .flat_map(|y| (0..l.dims.z).flat_map(move |z| (0..l.dims.x).map(move |x| IVec3::new(x, y, z))))
+            .collect();
+        order.sort_by_key(|&o| (o - centre).length_squared());
+        let mut rank = vec![0; order.len()];
+        for (k, o) in order.iter().enumerate() {
+            rank[((o.y * l.dims.z + o.z) * l.dims.x + o.x) as usize] = k as u32;
+        }
+        Grid { held: vec![None; order.len()], origin: IVec3::ZERO, order, rank, near: Vec::new(), far: Vec::new(), listed: false }
+    }
+
+    /// The missing cells of the window at `origin`, after it moved. A slot that held a cell
+    /// now outside is emptied: a change out there would not be seen.
+    fn list(&mut self, l: &Level) {
+        self.near.clear();
+        self.far.clear();
+        for (k, &o) in self.order.iter().enumerate() {
+            let c = self.origin + o;
+            let s = slot(l, c);
+            if self.held[s] == Some(c) {
+                continue;
+            }
+            self.held[s] = None;
+            if round_the_eye(l, o) { &mut self.near } else { &mut self.far }.push(k as u32);
+        }
+        self.listed = true;
+    }
+
+    /// Casts the missing cells in turn, at most up to `budget` in `out`: round the eye first
+    /// whichever way it looks, then ahead, then behind.
+    fn take(&mut self, level: u32, ahead: Vec3, budget: usize, out: &mut Vec<Ask>, touched: &mut usize) {
+        let l = LEVELS[level as usize];
+        let mut cast = |k: u32, held: &mut [Option<IVec3>], out: &mut Vec<Ask>| {
+            let c = self.origin + self.order[k as usize];
+            held[slot(&l, c)] = Some(c);
+            out.push(Ask { level, cell: c });
+        };
+        let n = self.near.len().min(budget - out.len());
+        *touched += n;
+        for k in self.near.drain(..n) {
+            cast(k, &mut self.held, out);
+        }
+        // those ahead; `kept` of the first `seen` stay, the ones behind
+        let (mut kept, mut seen) = (0, 0);
+        while seen < self.far.len() && out.len() < budget {
+            let k = self.far[seen];
+            seen += 1;
+            let d = (self.order[k as usize] - centre(&l)).as_vec3();
+            let flat = Vec3::new(d.x, 0.0, d.z);
+            if flat.dot(ahead) >= -0.3 * flat.length() {
+                cast(k, &mut self.held, out);
+            } else {
+                self.far[kept] = k;
+                kept += 1;
+            }
+        }
+        *touched += seen;
+        self.far.drain(kept..seen);
+        // all that is left now lies behind
+        let n = self.far.len().min(budget - out.len());
+        *touched += n;
+        for k in self.far.drain(..n) {
+            cast(k, &mut self.held, out);
+        }
+    }
+
+    /// Empties the window's cells in `lo..=hi`.
+    fn forget(&mut self, l: &Level, lo: IVec3, hi: IVec3, touched: &mut usize) {
+        // a window that has moved since it was listed is listed anew by the next plan
+        let lo = lo.max(self.origin);
+        let hi = hi.min(self.origin + l.dims - IVec3::ONE);
+        if !self.listed || lo.cmpgt(hi).any() {
+            return;
+        }
+        let (near, far) = (self.near.len(), self.far.len());
+        for y in lo.y..=hi.y {
+            for z in lo.z..=hi.z {
+                for x in lo.x..=hi.x {
+                    let c = IVec3::new(x, y, z);
+                    let s = slot(l, c);
+                    *touched += 1;
+                    if self.held[s] != Some(c) {
+                        continue;
+                    }
+                    self.held[s] = None;
+                    let o = c - self.origin;
+                    let k = self.rank[((o.y * l.dims.z + o.z) * l.dims.x + o.x) as usize];
+                    if round_the_eye(l, o) { &mut self.near } else { &mut self.far }.push(k);
+                }
+            }
+        }
+        if self.near.len() > near {
+            self.near.sort_unstable();
+        }
+        if self.far.len() > far {
+            self.far.sort_unstable();
+        }
+    }
+}
+
 impl Schedule {
     pub fn new() -> Self {
-        let grid = |l: &Level| {
-            let centre = IVec3::new(l.dims.x / 2, l.below, l.dims.z / 2);
-            let mut order: Vec<IVec3> = (0..l.dims.y)
-                .flat_map(|y| (0..l.dims.z).flat_map(move |z| (0..l.dims.x).map(move |x| IVec3::new(x, y, z))))
-                .collect();
-            order.sort_by_key(|&o| (o - centre).length_squared());
-            Grid { held: vec![None; order.len()], origin: IVec3::ZERO, order }
-        };
-        Self { grids: LEVELS.map(|l| grid(&l)), waiting: 0 }
+        let grids = LEVELS.map(|l| Grid::new(&l));
+        let burst_prefix = grids[1].order.iter().take_while(|&&o| round_the_eye(&LEVELS[1], o)).count() as u32;
+        Self { grids, burst_prefix, waiting: 0, touched: 0 }
     }
 
     /// The windows' origins in cells.
@@ -92,75 +212,59 @@ impl Schedule {
     /// The cells to cast this frame with the eye at `eye` looking along `forward`.
     pub fn plan(&mut self, eye: Vec3, forward: Vec3) -> Vec<Ask> {
         for (g, l) in self.grids.iter_mut().zip(LEVELS) {
-            g.origin = (eye / l.cell).floor().as_ivec3() - IVec3::new(l.dims.x / 2, l.below, l.dims.z / 2);
+            let origin = (eye / l.cell).floor().as_ivec3() - centre(&l);
+            if g.listed && g.origin == origin {
+                continue;
+            }
+            g.origin = origin;
+            g.list(&l);
+            self.touched += g.order.len();
+        }
+        self.waiting = self.grids.iter().map(|g| g.near.len() + g.far.len()).sum();
+        if self.waiting == 0 {
+            return Vec::new();
         }
         // a launch or a jump: the coarse cells round the eye at once
-        let near = {
-            let (g, l) = (&self.grids[1], LEVELS[1]);
-            let centre = IVec3::new(l.dims.x / 2, l.below, l.dims.z / 2);
-            g.order.iter().take_while(|&&o| (o - centre).abs().max_element() <= BURST_CELLS)
-                .any(|&o| g.held[slot(&l, g.origin + o)] != Some(g.origin + o))
-        };
+        let near = self.grids[1].near.first().is_some_and(|&k| k < self.burst_prefix);
         let budget = if near { BURST } else { BUDGET };
         let ahead = Vec3::new(forward.x, 0.0, forward.z).normalize_or_zero();
-        let mut out = Vec::with_capacity(budget);
-        let mut waiting = 0;
+        let mut out = Vec::with_capacity(budget.min(self.waiting));
         for level in [1usize, 0] {
-            let l = LEVELS[level];
-            let g = &mut self.grids[level];
-            let centre = IVec3::new(l.dims.x / 2, l.below, l.dims.z / 2);
-            // round the eye first whichever way it looks, then ahead, then behind
-            for tier in 0..3 {
-                for k in 0..g.order.len() {
-                    let o = g.order[k];
-                    let d = (o - centre).as_vec3();
-                    let flat = Vec3::new(d.x, 0.0, d.z);
-                    let of = if (o - centre).abs().max_element() <= BURST_CELLS {
-                        0
-                    } else if flat.dot(ahead) >= -0.3 * flat.length() {
-                        1
-                    } else {
-                        2
-                    };
-                    if of != tier {
-                        continue;
-                    }
-                    let c = g.origin + o;
-                    let s = slot(&l, c);
-                    if g.held[s] == Some(c) {
-                        continue;
-                    }
-                    if out.len() < budget {
-                        g.held[s] = Some(c);
-                        out.push(Ask { level: level as u32, cell: c });
-                    } else {
-                        waiting += 1;
-                    }
-                }
-            }
+            self.grids[level].take(level as u32, ahead, budget, &mut out, &mut self.touched);
         }
-        self.waiting = waiting;
+        self.waiting -= out.len();
         out
     }
 
-    /// The geometry in `min..=max` changed: the cells within reach of it are cast again.
-    pub fn changed(&mut self, min: Vec3, max: Vec3) {
-        if !(min.is_finite() && max.is_finite() && min.cmple(max).all()) {
-            return;
-        }
+    /// The geometry in these boxes changed: the cells within reach of them are cast again.
+    /// Many boxes (a district streaming in) are first joined by the `JOIN_M` square their
+    /// middle lies in, so no cell is walked once for every box.
+    pub fn changed(&mut self, boxes: &[(Vec3, Vec3)]) {
+        let sound = boxes.iter().copied().filter(|(min, max)| min.is_finite() && max.is_finite() && min.cmple(*max).all());
+        let boxes: Vec<(Vec3, Vec3)> = if boxes.len() <= JOIN_OVER {
+            sound.collect()
+        } else {
+            let mut squares = std::collections::HashMap::<(i32, i32), (Vec3, Vec3)>::new();
+            for (min, max) in sound {
+                let m = (min + max) * 0.5 / JOIN_M;
+                let held = squares.entry((m.x.floor() as i32, m.z.floor() as i32)).or_insert((min, max));
+                *held = (held.0.min(min), held.1.max(max));
+            }
+            squares.into_values().collect()
+        };
         for (level, (g, l)) in self.grids.iter_mut().zip(LEVELS).enumerate() {
-            let lo = ((min - CHANGE_REACH[level]) / l.cell).floor().as_ivec3();
-            let hi = ((max + CHANGE_REACH[level]) / l.cell).floor().as_ivec3();
-            for held in g.held.iter_mut() {
-                if held.is_some_and(|c| c.cmpge(lo).all() && c.cmple(hi).all()) {
-                    *held = None;
-                }
+            for &(min, max) in &boxes {
+                let lo = ((min - CHANGE_REACH[level]) / l.cell).floor().as_ivec3();
+                let hi = ((max + CHANGE_REACH[level]) / l.cell).floor().as_ivec3();
+                g.forget(&l, lo, hi, &mut self.touched);
             }
         }
+        self.waiting = self.grids.iter().map(|g| g.near.len() + g.far.len()).sum();
     }
 
     pub fn filled(&self) -> usize {
-        self.grids.iter().map(|g| g.held.iter().filter(|h| h.is_some()).count()).sum()
+        let cells: usize = self.grids.iter().map(|g| if g.listed { g.order.len() } else { 0 }).sum();
+        cells - self.grids.iter().map(|g| g.near.len() + g.far.len()).sum::<usize>()
     }
 }
 
@@ -176,6 +280,9 @@ pub(crate) fn changed(min: Vec3, max: Vec3) {
         let mut c = CHANGES.lock().unwrap_or_else(|e| e.into_inner());
         if c.len() < 4096 {
             c.push((min, max));
+        } else if let Some(last) = c.last_mut() {
+            // full: the last box grows rather than a change be lost
+            *last = (last.0.min(min), last.1.max(max));
         }
     }
 }
@@ -265,8 +372,9 @@ impl SkyVisibility {
     /// Casts this frame's cells. Encode before the pass that reads them.
     pub fn encode(&self, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, scene: &wgpu::BindGroup, eye: Vec3, forward: Vec3) {
         let mut schedule = self.schedule.lock().unwrap_or_else(|e| e.into_inner());
-        for (min, max) in std::mem::take(&mut *CHANGES.lock().unwrap_or_else(|e| e.into_inner())) {
-            schedule.changed(min, max);
+        let changes = std::mem::take(&mut *CHANGES.lock().unwrap_or_else(|e| e.into_inner()));
+        if !changes.is_empty() {
+            schedule.changed(&changes);
         }
         let asks = schedule.plan(eye, forward);
         let [a, b] = schedule.origins();

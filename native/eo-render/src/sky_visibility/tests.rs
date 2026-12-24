@@ -61,11 +61,105 @@ fn sky_visibility_refills_where_geometry_changed() {
     let mut s = Schedule::new();
     filled_all(&mut s, Vec3::ZERO, Vec3::X);
     let all = s.filled();
-    s.changed(Vec3::new(2.0, 0.0, 2.0), Vec3::new(4.0, 3.0, 4.0));
+    s.changed(&[(Vec3::new(2.0, 0.0, 2.0), Vec3::new(4.0, 3.0, 4.0))]);
     let lost = all - s.filled();
     assert!(lost > 100 && lost < all / 4, "{lost} of {all}");
     filled_all(&mut s, Vec3::ZERO, Vec3::X);
     assert_eq!(s.filled(), all);
+}
+
+/// The cells of a window within reach of a box.
+fn reached(level: usize, origin: IVec3, min: Vec3, max: Vec3) -> usize {
+    let l = LEVELS[level];
+    let lo = ((min - CHANGE_REACH[level]) / l.cell).floor().as_ivec3().max(origin);
+    let hi = ((max + CHANGE_REACH[level]) / l.cell).floor().as_ivec3().min(origin + l.dims - IVec3::ONE);
+    let n = (hi - lo + IVec3::ONE).max(IVec3::ZERO);
+    (n.x * n.y * n.z) as usize
+}
+
+/// A frame at rest looks at no cell; a tile's box looks at its own cells and the frames
+/// after at no more than are missing; far boxes look at none; a flood of boxes is joined.
+#[test]
+fn sky_visibility_cells_touched_are_only_those_concerned() {
+    let mut s = Schedule::new();
+    filled_all(&mut s, Vec3::ZERO, Vec3::X);
+    let t = s.touched;
+    for k in 0..10 {
+        assert!(s.plan(Vec3::new(0.1 * k as f32, 0.1, 0.1), Vec3::Z).is_empty());
+    }
+    assert_eq!(s.touched, t, "at rest");
+    let (min, max) = (Vec3::new(20.0, 0.0, 20.0), Vec3::new(30.0, 5.0, 30.0));
+    let own = reached(0, s.origins()[0], min, max) + reached(1, s.origins()[1], min, max);
+    s.changed(&[(min, max)]);
+    assert!(own > 0 && s.touched - t <= own, "{} against {own}", s.touched - t);
+    let missing = s.waiting;
+    let t = s.touched;
+    filled_all(&mut s, Vec3::ZERO, Vec3::X);
+    // the cells behind are passed over once more in the frame that reaches them
+    assert!(s.touched - t <= 2 * missing, "{} for {missing}", s.touched - t);
+    let t = s.touched;
+    s.changed(&[(Vec3::splat(5000.0), Vec3::splat(5001.0))]);
+    assert_eq!(s.touched, t, "far away");
+    let flood: Vec<_> = (0..4096).map(|k| {
+        let p = Vec3::new((k % 64) as f32, 0.0, (k / 64) as f32);
+        (p, p + Vec3::ONE)
+    }).collect();
+    s.changed(&flood);
+    assert!(s.touched - t <= (cell_bytes() / 8) as usize, "{}", s.touched - t);
+}
+
+/// The order of the cells cast is that of a walk over every cell each frame (coarse before
+/// fine; round the eye, ahead, behind; nearest first), through turns, steps and changes.
+#[test]
+fn sky_visibility_order_is_that_of_a_full_walk() {
+    let mut s = Schedule::new();
+    let mut held = [std::collections::HashSet::new(), std::collections::HashSet::new()];
+    let orders: [Vec<IVec3>; 2] = LEVELS.map(|l| {
+        let mut o: Vec<IVec3> = (0..l.dims.y)
+            .flat_map(|y| (0..l.dims.z).flat_map(move |z| (0..l.dims.x).map(move |x| IVec3::new(x, y, z))))
+            .collect();
+        o.sort_by_key(|&o| (o - centre(&l)).length_squared());
+        o
+    });
+    let frames = [(0.0, Vec3::X); 3].into_iter().chain([(0.0, Vec3::NEG_X); 3]).chain([(5.0, Vec3::Z); 4]).chain([(5.0, Vec3::X); 500]);
+    for (frame, (x, forward)) in frames.enumerate() {
+        let eye = Vec3::new(x, 1.0, 1.0);
+        let boxed = (Vec3::new(-6.0, 0.0, -6.0), Vec3::new(-4.0, 2.0, -4.0));
+        if frame == 8 || frame == 460 {
+            s.changed(&[boxed]);
+            for (level, l) in LEVELS.iter().enumerate() {
+                let lo = ((boxed.0 - CHANGE_REACH[level]) / l.cell).floor().as_ivec3();
+                let hi = ((boxed.1 + CHANGE_REACH[level]) / l.cell).floor().as_ivec3();
+                held[level].retain(|c: &IVec3| !(c.cmpge(lo).all() && c.cmple(hi).all()));
+            }
+        }
+        let got = s.plan(eye, forward);
+        let mut burst = false;
+        let mut want = Vec::new();
+        for level in [1usize, 0] {
+            let l = LEVELS[level];
+            let origin = (eye / l.cell).floor().as_ivec3() - centre(&l);
+            let window = |c: &IVec3| c.cmpge(origin).all() && c.cmplt(origin + l.dims).all();
+            held[level].retain(window);
+            if level == 1 {
+                burst = orders[1].iter().take_while(|&&o| round_the_eye(&l, o)).any(|&o| !held[1].contains(&(origin + o)));
+            }
+            let tier = |o: IVec3| {
+                let d = (o - centre(&l)).as_vec3();
+                let flat = Vec3::new(d.x, 0.0, d.z);
+                if round_the_eye(&l, o) { 0 } else if flat.dot(forward) >= -0.3 * flat.length() { 1 } else { 2 }
+            };
+            let mut missing: Vec<IVec3> = orders[level].iter().copied().filter(|&o| !held[level].contains(&(origin + o))).collect();
+            missing.sort_by_key(|&o| tier(o));
+            for o in missing {
+                if want.len() < if burst { BURST } else { BUDGET } {
+                    want.push(Ask { level: level as u32, cell: origin + o });
+                    held[level].insert(origin + o);
+                }
+            }
+        }
+        assert_eq!(got, want, "frame {frame}");
+    }
 }
 
 fn validate(text: &str) {
