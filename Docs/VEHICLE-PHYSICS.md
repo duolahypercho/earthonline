@@ -72,6 +72,23 @@ From a standstill on the flat with 75 kg in the cabin and `--car-own-drive`. A s
 
 The sporty cars start more slowly than the real ones. No published grip was found for their tyres, so they keep the sedan's or the hatchback's. The patrol cars and the pickup start faster, and why has not been measured. The bus runs empty here, while its published 27 s to 40 mph was with 2.5 t of riders.
 
+## What a crash should do
+
+Published figures that the collision tests are checked against. Speeds are the car's at the hit. A person is an adult, struck by the front of a braking sedan.
+
+| Speed | Thrown | Middle of the body rises to |
+| --- | --- | --- |
+| 20 km/h | 3.5 m (1.9 to 5.4) | 1.0 to 1.1 m |
+| 30 km/h | 7.1 m (4.8 to 9.6) | 1.05 to 1.5 m |
+| 40 km/h | 11.7 m (8.9 to 14.9) | 1.2 to 1.9 m |
+| 50 km/h | 17.3 m (14.0 to 21.0) | 1.5 to 2.2 m |
+
+The throw is Toor and Araszewski's fit for wrap throws with its 15th to 85th percentile band of 5.8 km/h. The heights are the spread between simulations. Eight apogees measured with dummies at 35 to 60 km/h average 1.20 m. The person leaves a sedan at 0.6 to 0.8 of its speed, and a flat front at 0.8 to 0.95. Clothing slides on dry asphalt at a friction of about 0.6 to 0.7. A 1,500 kg car loses at most 5% of its speed to a 75 kg person. [Throw fits](https://www.nathanarose.com/blog/analyzing-sideswipe-and-narrow-overlap-pedestrian-collisions-a-critique-of-sae-2021-01-0881) · [Simulated heights and speeds](https://www.ircobi.org/wordpress/downloads/irc12/pdf_files/78.pdf) · [Vehicle shape and speed](https://www.ircobi.org/wordpress/downloads/irc0111/2002/Session4/4.1.pdf) · [Friction](https://www.brachengineering.com/content/publications/SAE-2001-01-0898-Brach-Engineering.pdf)
+
+In the game a struck person is one stiff capsule. `a_struck_person_is_thrown_as_far_as_published_and_stays_low` (people_contact.rs) holds the throws of a braking sedan at 20 to 50 km/h inside the bands above. The capsule does not wrap over the bonnet, so its middle stays near 0.9 m where the table says 1.0 to 2.2 m. If the driver keeps the throttle down, the car pushes the person along.
+
+Cars hitting a standing car with their bumpers in line give back 0.31 ± 0.07 of the closing speed at 9 to 21 km/h, and about 0.15 against a rigid barrier at 48 to 56 km/h. The game's chassis gives back 0.05 at every speed, or this with `--crash-crumple`. A mid-size sedan crushes 0.27 m on average into a flat barrier at 40 km/h, 0.37 m at 48 and 0.47 m at 56 (149 tests in NHTSA's database). [Bumper restitution](https://www.ircobi.org/wordpress/downloads/irc23/pdf-files/2340.pdf) · [Barrier restitution](https://www.jhscientific.com/downloads/CrushAndRestitution.pdf)
+
 ## Mechanical references and estimates
 
 | Playable body | Reference configuration | Curb mass | Rated engine output | Peak torque |

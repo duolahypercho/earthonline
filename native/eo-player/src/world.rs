@@ -662,6 +662,11 @@ pub fn relief_spacing_m() -> f64 {
     2.0 * eo_data::groundscale::scale()
 }
 
+/// Two triangles of the ground share an edge that is not there to feel. Without this a body that
+/// slides over it is struck from the side or below, and one a car pushes along springs metres up.
+/// The street has the same ([`surface_collider`]).
+const GROUND_EDGES: rapier3d::parry::shape::HeightFieldFlags = rapier3d::parry::shape::HeightFieldFlags::FIX_INTERNAL_EDGES;
+
 /// Cook one tile: heightfield, building prisms, provider surface. Pure; runs on any thread.
 pub fn cook_tile(key: TileKey, ground: &dyn GroundProvider, buildings: &BuildingSet) -> BuiltTile {
     let t = Instant::now();
@@ -794,10 +799,10 @@ pub fn cook_tile(key: TileKey, ground: &dyn GroundProvider, buildings: &Building
     }
     let shape = Vector::new(span as f32, 1.0, span as f32);
     let hf = if cut.is_empty() {
-        ColliderBuilder::heightfield(Array2::new(n, n, data), shape) // span
+        ColliderBuilder::heightfield_with_flags(Array2::new(n, n, data), shape, GROUND_EDGES) // span
     } else {
         // parry's cells: row i along z, column j along x.
-        let mut field = HeightField::new(Array2::new(n, n, data), shape);
+        let mut field = HeightField::with_flags(Array2::new(n, n, data), shape, GROUND_EDGES);
         for iz in 0..cells {
             for ix in 0..cells {
                 if removed[iz * cells + ix] {

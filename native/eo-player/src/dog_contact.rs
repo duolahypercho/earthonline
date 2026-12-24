@@ -830,4 +830,34 @@ mod tests {
         let up = glam::Quat::from_array(pose.rotation) * glam::Vec3::Y;
         assert!(!pose.unbalanced && up.y > 0.85, "dog should recover upright after knockdown, unbalanced={} up={up:?}", pose.unbalanced);
     }
+
+    /// A car that keeps its throttle down pushes the dog along: it must not spring off the road
+    /// from edge to edge of the ground's triangles ([`crate::world`]).
+    #[test]
+    fn a_struck_dog_stays_low() {
+        for off in [0.0, 0.5] {
+            for kmh in [15.0, 30.0, 50.0] {
+                let mut world = CollisionWorld::new(Arc::new(Flat), Arc::new(BuildingSet::empty()), 1);
+                world.load_blocking(DVec3::ZERO, 90.0);
+                let mut player = Player::new(DVec3::ZERO, 0.0);
+                let car = player.spawn_vehicle(&mut world, 0.0, 0.0, 0.0);
+                player.enter_vehicle(car);
+                for _ in 0..60 {
+                    player.fixed_step(&mut world, &StepInput::default());
+                }
+                let body = player.vehicles[car].body;
+                world.physics.bodies.get_mut(body).unwrap().set_linvel(Vector::new(0.0, 0.0, kmh / 3.6), true);
+                let target = dog_target(9, [off, 0.0, 6.0], 1.0);
+                let mut top = 0f32;
+                for _ in 0..360 {
+                    DogBodies::sync_with_focus(&mut world, [target], None);
+                    player.fixed_step(&mut world, &StepInput { throttle: 1.0, ..Default::default() });
+                    let Some(dog) = world.dog_bodies.bodies.get(&9) else { continue };
+                    top = top.max(world.physics.bodies[dog.handle].translation().y);
+                }
+                println!("dog, off {off}, {kmh} km/h: up to {top:.2} m");
+                assert!(top < 0.5, "{kmh} km/h, {off} m off the middle: the dog's middle went {top:.2} m up");
+            }
+        }
+    }
 }
