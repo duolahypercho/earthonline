@@ -5,6 +5,7 @@ mod bridge_shore_to_shore;
 mod bridge_survey_drive;
 mod camera_feel;
 mod car_shape;
+mod city_pieces;
 mod citywide_approach_drives;
 mod collision;
 mod crest;

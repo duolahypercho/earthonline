@@ -7,7 +7,8 @@
 //! `set` edits the cars' settings (data/vehicles.json) for this run. A scene: `hit` (wall, house,
 //! pole, kerb, car, side, rear, person, none; a house is a wall of triangles, as the city's are), `kmh`, and as wanted `off` (m to the left), `turned`
 //! (degrees: the thing hit), `brake`, `throttle`, `steer`, `after` (the pedals only count after
-//! the hit), `other_kmh` (the other car's), `seconds`, `wait` (s at rest first: the same hit at
+//! the hit), `thick` (m: a wall's), `behind` (m: a wall behind the person; `mesh`: of triangles),
+//! `other_kmh` (the other car's), `seconds`, `wait` (s at rest first: the same hit at
 //! another moment folds another way).
 //! OUT.js gets the way of every body and what is measured, for crash_sandbox.html beside it.
 //! `--watch` runs again whenever SCENES.json is saved: a setting shows at once, nothing is compiled.
@@ -62,27 +63,44 @@ fn run(scene: &Value) -> Value {
     };
     place(&mut player, &mut world, DVec3::ZERO, 0.0);
     let mut solid = None;
+    // A wall, solid or of triangles, its near face at `z` on the car's line.
+    let wall = |world: &mut CollisionWorld, mesh: bool, half: [f64; 3], pose: Pose| {
+        let half = half.map(|v| v as f32);
+        let shape = if mesh {
+            let (points, faces) = Cuboid::new(Vector::from_array(half)).to_trimesh();
+            ColliderBuilder::trimesh(points, faces).expect("a box has faces")
+        } else {
+            ColliderBuilder::cuboid(half[0], half[1], half[2])
+        };
+        world.physics.insert_collider(shape.position(pose).friction(0.6).collision_groups(wall_groups()), None);
+    };
     match hit {
         "wall" | "house" | "pole" | "kerb" => {
             let (shape, half) = match hit {
-                "house" => {
-                    let (points, faces) = Cuboid::new(Vector::new(6.0, 1.5, 3.0)).to_trimesh();
-                    (ColliderBuilder::trimesh(points, faces).expect("a box has faces"), [6.0, 1.5, 3.0])
-                }
-                "wall" => (ColliderBuilder::cuboid(6.0, 1.5, 0.5), [6.0, 1.5, 0.5]),
-                "pole" => (ColliderBuilder::cylinder(3.0, 0.15), [0.15, 3.0, 0.15]),
-                _ => (ColliderBuilder::cuboid(6.0, 0.075, 3.0), [6.0, 0.075, 3.0]),
+                "house" => (None, [6.0, 1.5, number("thick", 6.0) / 2.0]),
+                "wall" => (None, [6.0, 1.5, number("thick", 1.0) / 2.0]),
+                "pole" => (Some(ColliderBuilder::cylinder(3.0, 0.15)), [0.15, 3.0, 0.15]),
+                _ => (None, [6.0, 0.075, 3.0]),
             };
             // Its face crosses the car's line at `face`, or as far on as its near side needs.
             let on = if hit == "pole" { 0.0 } else { 0.92 * turned.tan().abs() };
-            let deep = f64::from(half[2]);
-            let at = [off + deep * turned.sin(), f64::from(half[1]), face + on + deep * turned.cos()];
+            let deep = half[2];
+            let at = [off + deep * turned.sin(), half[1], face + on + deep * turned.cos()];
             let pose = Pose::from_parts(Vector::from_array(at.map(|v| v as f32)), Rotation::from_rotation_y(turned as f32));
-            world.physics.insert_collider(shape.position(pose).friction(0.6).collision_groups(wall_groups()), None);
+            match shape {
+                Some(shape) => { world.physics.insert_collider(shape.position(pose).friction(0.6).collision_groups(wall_groups()), None); }
+                None => wall(&mut world, hit == "house", half, pose),
+            }
             solid = Some(json!({"half": half, "at": at, "turned": turned, "round": hit == "pole"}));
         }
         "car" => { place(&mut player, &mut world, DVec3::new(off, 0.0, face + nose), std::f64::consts::PI + turned); }
         "side" => { place(&mut player, &mut world, DVec3::new(0.0, 0.0, face + 0.92 ), std::f64::consts::FRAC_PI_2 + turned); }
+        "person" if scene.get("behind").is_some() => {
+            // The person has a thin wall `behind` them, of triangles with `mesh`.
+            let (deep, z) = (number("thick", 0.1) / 2.0, face + number("behind", 2.0));
+            wall(&mut world, scene["mesh"].as_bool().unwrap_or(false), [6.0, 1.5, deep], Pose::from_translation(Vector::new(0.0, 1.5, (z + deep) as f32)));
+            solid = Some(json!({"half": [6.0, 1.5, deep], "at": [0.0, 1.5, z + deep], "turned": 0.0, "round": false}));
+        }
         "rear" => { place(&mut player, &mut world, DVec3::new(off, 0.0, face - f64::from(BODY[0][2])), turned); }
         _ => {}
     }

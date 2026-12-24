@@ -3,6 +3,7 @@ use crate::{CollisionWorld, tuning::capsule, world::layer};
 use rapier3d::parry::query::ShapeCastOptions;
 use rapier3d::prelude::*;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Default)]
 pub struct PeopleBodies {
@@ -51,6 +52,18 @@ impl PeopleBodies {
             false
         });
     }
+}
+
+static STRUCK_PEOPLE: AtomicBool = AtomicBool::new(true);
+
+/// (`--struck-people`, on) Set before the world is made. Off: a person whom a car hits can catch
+/// on the ground's inner edges and fly metres up, as before.
+pub fn set_struck_people(on: bool) {
+    STRUCK_PEOPLE.store(on, Ordering::Relaxed);
+}
+
+pub fn struck_people() -> bool {
+    STRUCK_PEOPLE.load(Ordering::Relaxed)
 }
 
 /// The unadjusted route identifies the walker across frames. The feed's
@@ -173,7 +186,7 @@ impl WalkingBody {
         let body = &mut world.physics.bodies[self.handle];
         let upright = (*body.rotation() * Vector::Y).y >= 0.85;
         self.off_feet = if touched || self.unbalanced > 0 || !upright { 60 } else { self.off_feet.saturating_sub(1) };
-        let foreseen = if self.off_feet > 0 { 0.0 } else { capsule::RADIUS_M as f32 * self.target.scale };
+        let foreseen = if self.off_feet > 0 && struck_people() { 0.0 } else { capsule::RADIUS_M as f32 * self.target.scale };
         if body.soft_ccd_prediction() != foreseen {
             body.set_soft_ccd_prediction(foreseen);
         }

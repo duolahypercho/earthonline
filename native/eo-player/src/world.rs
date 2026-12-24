@@ -664,8 +664,10 @@ pub fn relief_spacing_m() -> f64 {
 
 /// Two triangles of the ground share an edge that is not there to feel. Without this a body that
 /// slides over it is struck from the side or below, and one a car pushes along springs metres up.
-/// The street has the same ([`surface_collider`]).
-const GROUND_EDGES: rapier3d::parry::shape::HeightFieldFlags = rapier3d::parry::shape::HeightFieldFlags::FIX_INTERNAL_EDGES;
+/// The street has the same ([`surface_collider`]). Part of `--struck-people`.
+fn ground_edges(smooth: bool) -> rapier3d::parry::shape::HeightFieldFlags {
+    if smooth { rapier3d::parry::shape::HeightFieldFlags::FIX_INTERNAL_EDGES } else { rapier3d::parry::shape::HeightFieldFlags::empty() }
+}
 
 /// Cook one tile: heightfield, building prisms, provider surface. Pure; runs on any thread.
 pub fn cook_tile(key: TileKey, ground: &dyn GroundProvider, buildings: &BuildingSet) -> BuiltTile {
@@ -799,10 +801,10 @@ pub fn cook_tile(key: TileKey, ground: &dyn GroundProvider, buildings: &Building
     }
     let shape = Vector::new(span as f32, 1.0, span as f32);
     let hf = if cut.is_empty() {
-        ColliderBuilder::heightfield_with_flags(Array2::new(n, n, data), shape, GROUND_EDGES) // span
+        ColliderBuilder::heightfield_with_flags(Array2::new(n, n, data), shape, ground_edges(crate::people_contact::struck_people())) // span
     } else {
         // parry's cells: row i along z, column j along x.
-        let mut field = HeightField::with_flags(Array2::new(n, n, data), shape, GROUND_EDGES);
+        let mut field = HeightField::with_flags(Array2::new(n, n, data), shape, ground_edges(crate::people_contact::struck_people()));
         for iz in 0..cells {
             for ix in 0..cells {
                 if removed[iz * cells + ix] {
@@ -2459,5 +2461,72 @@ mod movable_tests {
         }
         let z = player.position(&cw).z;
         assert!(z > 1.5, "stopped at {z}");
+    }
+
+    /// Hills of up to 30%, their ridges at every angle to the way.
+    struct Hills;
+
+    impl GroundProvider for Hills {
+        fn ground_y(&self, x: f64, z: f64) -> f64 {
+            6.0 * (x * 0.031 + 0.4).sin() * (z * 0.047).cos() + 0.35 * (x * 0.31 + z * 0.23).sin()
+        }
+    }
+
+    /// [`ground_edges`] is for a body that slides on the ground. Feet and wheels do as before,
+    /// up to where the car's own body scrapes the ground; there it is jolted no harder.
+    #[test]
+    fn smooth_ground_edges_change_nothing_for_wheels_and_feet() {
+        /// Where it was each step, its speed, and the steps in which the car's body was on the ground.
+        type Way = (Vec<DVec3>, Vec<DVec3>, Vec<usize>);
+        let way = |smooth: bool, drives: Option<f64>| -> Way {
+            let mut cw = CollisionWorld::new(Arc::new(Hills), Arc::new(BuildingSet::empty()), 1);
+            cw.load_blocking(DVec3::ZERO, 150.0);
+            let mut player = Player::new(DVec3::new(-3.0, Hills.ground_y(-3.0, 0.0), 0.0), 0.4);
+            let car = drives.map(|_| {
+                let car = player.spawn_vehicle(&mut cw, 0.0, 0.0, 0.4);
+                player.enter_vehicle(car);
+                player.vehicles[car].body
+            });
+            let (mut at, mut speed, mut scraped) = (vec![], vec![], vec![]);
+            for k in 0..900usize {
+                for (_, c) in cw.physics.colliders.iter_mut() {
+                    if let Some(field) = c.shape_mut().as_heightfield_mut() {
+                        field.set_flags(ground_edges(smooth));
+                    }
+                }
+                let steer = 0.3 * (k as f64 * 0.02).sin();
+                let slow = k > 700;
+                player.fixed_step(&mut cw, &match drives {
+                    Some(throttle) => StepInput { throttle: if slow { 0.0 } else { throttle }, brake: f64::from(u8::from(slow)), steer, analog_steer: true, ..Default::default() },
+                    None => StepInput { move_y: 1.0, move_x: steer, sprint: k > 300, jump: k % 200 == 150, ..Default::default() },
+                });
+                at.push(player.position(&cw));
+                if let Some(car) = car {
+                    let body = &cw.physics.bodies[car];
+                    speed.push(DVec3::from(body.linvel().to_array().map(f64::from)));
+                    let on_ground = |c: &ColliderHandle| {
+                        cw.physics.narrow_phase.contact_pairs_with(*c).any(|p| {
+                            let other = if p.collider1 == *c { p.collider2 } else { p.collider1 };
+                            cw.physics.colliders[other].shape().as_heightfield().is_some() && p.has_any_active_contact()
+                        })
+                    };
+                    if body.colliders().iter().any(on_ground) {
+                        scraped.push(k);
+                    }
+                }
+            }
+            (at, speed, scraped)
+        };
+        for (what, drives) in [("on foot", None), ("driving slowly", Some(0.25)), ("driving", Some(0.4)), ("flat out", Some(1.0))] {
+            let [sharp, smooth] = [false, true].map(|s| way(s, drives));
+            let first = sharp.0.iter().zip(&smooth.0).position(|(a, b)| a != b);
+            let jolt = |w: &Way| w.1.windows(2).map(|v| v[0].distance(v[1])).fold(0.0, f64::max);
+            let end = |w: &Way| w.0[899].distance(w.0[0]);
+            println!("{what}: {:.0} m and {:.0} m far, apart from step {first:?}; the body on the ground {} and {} steps, first {:?}, hardest jolt {:.2} and {:.2} m/s", end(&sharp), end(&smooth), sharp.2.len(), smooth.2.len(), sharp.2.first(), jolt(&sharp), jolt(&smooth));
+            if let Some(first) = first {
+                assert!(sharp.2.first().is_some_and(|k| *k <= first), "{what}: apart from step {first} with only its wheels on the ground");
+                assert!(jolt(&smooth) < 1.1 * jolt(&sharp), "{what}: jolted harder");
+            }
+        }
     }
 }
