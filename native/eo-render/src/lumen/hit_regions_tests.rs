@@ -75,6 +75,34 @@ fn lumen_hit_cache_a_ray_that_teaches_does_not_ask_the_world_probes_tap() {
     assert!(guarded.get() > 0 && plain.get() > 0, "{} guarded, {} plain", guarded.get(), plain.get());
 }
 
+/// With `--light-by-cause` the find and pick kernels validate, fit the stage with no new buffer
+/// and hold the count; without it, not one word of it.
+#[test]
+fn light_by_cause_kernels_validate_and_add_no_buffer() {
+    let count = |on: bool| {
+        let most = std::cell::Cell::new(0);
+        let seen = std::cell::Cell::new(0);
+        let run = || {
+            each(|kernel, entry, text, regions| {
+                if regions {
+                    return;
+                }
+                let buffers = validate(text, entry);
+                most.set(most.get().max(buffers));
+                assert!(buffers <= BUFFERS, "{kernel} {entry}: {buffers} buffers");
+                if text.contains("lb_wants(slot, p, state)") {
+                    assert!(on && text.contains("lb_count(slot & LH_SLOT);"), "{kernel}");
+                    seen.set(seen.get() + 1);
+                }
+            })
+        };
+        if on { crate::light_by_cause::with_launched(run) } else { run() }
+        assert_eq!(seen.get() > 0, on);
+        most.get()
+    };
+    assert_eq!(count(true), count(false), "no buffer more");
+}
+
 #[test]
 fn lumen_hit_regions_are_off_until_named() {
     assert!(!Experiment::hit_regions().build() || lab::enabled());

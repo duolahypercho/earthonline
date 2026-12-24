@@ -3400,6 +3400,8 @@ impl RtScene {
             // The card is kept: every page is captured again each frame against the
             // structure as it is. Dropped, it would not come back, and the drop
             // would empty the whole cache with every write.
+            // (a door, a lift: a moving structure)
+            crate::light_by_cause::note(crate::light_by_cause::MOVER, min, max);
             if built.is_some() && let Some(changes) = &mut st.static_changes {
                 changes.record(&st.instances, key, min, max);
             }
@@ -3518,6 +3520,9 @@ impl RtScene {
         if let Some(b) = old.built {
             if crate::radiance_cache::local_light_wanted() && st.instances.binary_search(&key).is_ok() {
                 note_probe_change(&mut st.probe_changes, old.min, old.max);
+            }
+            if st.instances.binary_search(&key).is_ok() {
+                crate::light_by_cause::note(crate::light_by_cause::STATIC, old.min, old.max);
             }
             // A material swap can reuse both the key and the bounds.
             if let Some(changes) = &mut st.static_changes {
@@ -4275,6 +4280,10 @@ impl RtScene {
                 }
                 let rgb = unpack_srgb_rgb(a.color);
                 let parked = (a.flags & crate::agents::FLAG_PARKED) != 0;
+                if !parked {
+                    let (at, s) = (Vec3::from_array(a.pos), a.scale.abs().max(0.5));
+                    crate::light_by_cause::note(crate::light_by_cause::MOVER, at - Vec3::new(3.0, 0.2, 3.0) * s, at + Vec3::new(3.0, 2.2, 3.0) * s);
+                }
                 let braking = !parked && (a.flags & crate::agents::FLAG_BRAKING) != 0;
                 let headlamps = !parked && (a.flags & crate::agents::FLAG_HEADLAMPS) != 0;
                 let in_bore = (a.flags & eo_agents::AGENT_IN_BORE) != 0;
@@ -4294,6 +4303,10 @@ impl RtScene {
             for pe in &st.people {
                 if placed.len() >= dyn_cap {
                     break;
+                }
+                {
+                    let at = Vec3::from_array(pe.pos);
+                    crate::light_by_cause::note(crate::light_by_cause::MOVER, at - Vec3::new(0.6, 0.1, 0.6), at + Vec3::new(0.6, 2.0, 0.6));
                 }
                 if skin_n > 0 && st.skin_active.iter().any(|s| s.agent == pe.agent) {
                     continue; // (`--rt-scene-match`) posed by the skin pass
@@ -4400,6 +4413,14 @@ impl RtScene {
             // dynamic-only TLAS rebuild invokes per-segment checks instead.
             if st.lumen_ownership.is_some() && (!st.tlas_live || grove_changed || inst != st.instances
                 || inst.iter().any(|key| built_keys.contains(key))) {
+                // (`--light-by-cause`) what came and what left (a removed one is noted in `retire`)
+                if crate::light_by_cause::mode() != 0 && st.tlas_live {
+                    let came = inst.iter().filter(|k| built_keys.contains(*k) || st.instances.binary_search(k).is_err());
+                    let left = st.instances.iter().filter(|k| inst.binary_search(k).is_err());
+                    for e in came.chain(left).filter_map(|k| st.entries.get(k)) {
+                        crate::light_by_cause::note(crate::light_by_cause::STATIC, e.min, e.max);
+                    }
+                }
                 if crate::radiance_cache::local_light_wanted() {
                     // what came, what was rebuilt, and what left (a removed one is noted in `retire`)
                     let came = inst.iter().filter(|k| built_keys.contains(*k) || st.instances.binary_search(k).is_err());
