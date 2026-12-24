@@ -444,10 +444,10 @@ class Grid:
     of the room's middle, next to `y0`; `take` keeps cells for a lamp or a grille and gives their middle."""
 
     def __init__(self, b, m, y0=0.30):
-        self.b, self.m, self.y0, self.taken = b, m, y0, set()
+        self.b, self.m, self.y0, self.taken = b, m, y0, {}  # each cell a lamp or a grille holds, and the first cell of that one
 
     def take(self, i, j, ni=1, nj=1):
-        self.taken |= {(i + p, j + q) for p in range(ni) for q in range(nj)}
+        self.taken.update({(i + p, j + q): (i, j) for p in range(ni) for q in range(nj)})
         return (i + ni / 2) * G, self.y0 + (j + nj / 2) * G
 
     def middle(self, i, j):
@@ -459,7 +459,7 @@ class Grid:
         ni, nj = math.ceil(hw / G), math.ceil((d - y0) / G)
         cells = [(max(i * G, -hw), min((i + 1) * G, hw), y0 + j * G, min(y0 + (j + 1) * G, d)) for i in range(-ni, ni) for j in range(nj) if (i, j) not in self.taken]
         slabs(b, 'ceil', cells, z, [m[k] for k in tiles], weights, up=False)
-        inside = lambda i, j, di, dj: (i, j) in self.taken and (i + di, j + dj) in self.taken
+        inside = lambda i, j, di, dj: (i, j) in self.taken and self.taken[i, j] == self.taken.get((i + di, j + dj))
         for i in range(-ni + 1, ni):  # a tee stops where a lamp or a grille spans two cells
             for j in range(nj):
                 if not inside(i - 1, j, 1, 0):
