@@ -117,10 +117,13 @@ fn every_module(what: &str) {
                         check(&format!("{what} receiver"), &crate::agents::opaque_receiver_source(&src, input, shade));
                     } else {
                         let rays = crate::agents::car_rt_glass_source(&src).expect("the windows' splice point");
-                        assert_eq!(rays.contains("ag_dg_open = ag_dg_saw("), day, "{what}: the windows' rays");
+                        assert_eq!(rays.contains("ag_dg_open = select(1.0, ag_dg_saw("), day, "{what}: the windows' rays");
                         check(&format!("{what} window rays"), &rays);
                         // play's city has a market, whose lamps light what a window mirrors
-                        let market = ShaderFeatures { supermarket: true, interior_pbr: true, interior_volumes: true, ..features(true) };
+                        let market = ShaderFeatures {
+                            supermarket: true, interior_pbr: true, interior_volumes: true, source_lighting: true, rt_interior_emitters: true, ..features(true)
+                        };
+                        assert!(market.rt_interior_emitters_active());
                         let rays = with_shader_features(market, || crate::agents::car_rt_glass_source(&src)).expect("the windows' splice point");
                         assert!(rays.contains("= lk_interior_diffuser_d2("), "{what}: the market's lamps");
                         check(&format!("{what} window rays by the market"), &rays);
