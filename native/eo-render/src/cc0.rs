@@ -2277,7 +2277,7 @@ impl Cc0Gpu {
     /// The switches the frame uniform carries: the options, plus `RUN_ON` once ready.
     pub fn run_bits(&self) -> u32 {
         let o = self.options.load(Ordering::Relaxed);
-        if self.on.load(Ordering::Relaxed) && o != 0 { o | RUN_ON | crate::hex_skip::run_bit() } else { 0 }
+        if self.on.load(Ordering::Relaxed) && o != 0 { o | RUN_ON | crate::hex_skip::run_bit() | crate::one_joint::run_bit() } else { 0 }
     }
 
     pub fn set_options(&self, bits: u32) {
