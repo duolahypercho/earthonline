@@ -183,6 +183,7 @@ pub mod window_optics; // the playable house's traced window optics (`--house-wi
 pub mod glass_types;
 pub mod glass_settings; // `window/glass` set in the running game, by building, place or world
 pub mod rooms;
+pub mod reflected_city; // (`--reflected-city`) the far city in a reflection
 pub mod tower_glass; // (`--tower-glass`) a tower's glass in its facade's own storeys and panes
 pub mod scene_light; // (`--scene-light-capture`, CA0) the scene's linear light beside each capture
 pub mod indoor_meter; // (`--indoor-meter`) one camera meter for every interior

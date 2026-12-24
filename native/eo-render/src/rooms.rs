@@ -401,6 +401,7 @@ pub fn wgsl_constants() -> String {
         1.0 / eo_look::phys::lux_per_unit(),
     ));
     s.push_str(&crate::tower_glass::wgsl_constants());
+    s.push_str(&crate::reflected_city::wgsl_constants());
     s
 }
 

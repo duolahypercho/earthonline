@@ -622,7 +622,7 @@ impl Plan<'_> {
             let custom = RT_DYN_BIT | (item.job[6] / DYN_INST_WORDS as u32);
             debug_assert_eq!(custom & RT_LEAF_BIT, 0);
             tlas[first + i] = Some(wgpu::TlasInstance::new(
-                &item.blas, super::local::moved(item.origin), custom, RT_MASK_SCENE as u8,
+                &item.blas, super::local::moved(item.origin), custom, crate::reflected_city::detailed(RT_MASK_SCENE as u8),
             ));
         }
     }
