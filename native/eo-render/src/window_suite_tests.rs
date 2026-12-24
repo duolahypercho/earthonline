@@ -5,10 +5,13 @@ use crate::look::{self, ShaderFeatures};
 use wgpu::naga;
 
 /// The shader constants of each window switch, with `--real-windows` under them all.
-const SWITCHES: [(&str, &[&str]); 3] = [
+const SWITCHES: [(&str, &[&str]); 6] = [
     ("open windows", &["WO_ON", "WO_OPEN"]),
     ("insect screens", &["WO_ON", "WO_SCREENS"]),
     ("window joinery", &["JN_ON"]),
+    ("tower glass", &["TW_GRID", "TW_THROUGH"]),
+    ("facade sun", &["TW_GRID", "TW_THROUGH", "FSUN_ON"]),
+    ("reflected city", &["FB_MEASURED"]),
 ];
 const REAL: [&str; 2] = ["RM_WIN_DAYLIGHT", "RM_REAL_WIN"];
 
@@ -22,16 +25,19 @@ fn validate(name: &str, src: &str) {
 /// `src` with those constants set, and what a switch adds beside its constant.
 fn with(src: &str, consts: &[&str]) -> String {
     let mut s = src.to_string();
+    let mut swap = |off: &str, on: &str| {
+        assert!(s.contains(off) || s.contains(on), "in the shader and off by default: {off}");
+        s = s.replacen(off, on, 1);
+    };
     for c in consts {
-        let off = format!("const {c}: bool = false;");
-        let set = format!("const {c}: bool = true;");
-        assert!(s.contains(&off) || s.contains(&set), "{c} is in the shader and off by default");
-        s = s.replacen(&off, &set, 1);
-    }
-    if consts.contains(&"JN_ON") {
-        let (off, on) = (crate::window_joinery::corner_wgsl(false), crate::window_joinery::corner_wgsl(true));
-        assert!(s.contains(&off));
-        s = s.replacen(&off, &on, 1);
+        if *c == "FSUN_ON" {
+            swap(&crate::facade_sun::text(false), &crate::facade_sun::text(true));
+        } else {
+            swap(&format!("const {c}: bool = false;"), &format!("const {c}: bool = true;"));
+        }
+        if *c == "JN_ON" {
+            swap(&crate::window_joinery::corner_wgsl(false), &crate::window_joinery::corner_wgsl(true));
+        }
     }
     s
 }
@@ -41,9 +47,8 @@ fn each_shader(f: ShaderFeatures, name: &str, source: fn() -> String) {
     let mut all = REAL.to_vec();
     for (switch, consts) in SWITCHES {
         validate(&format!("{name}, {switch}"), &with(&base, &[&REAL[..], consts].concat()));
-        all.extend(consts.iter().filter(|c| **c != "WO_ON"));
+        all.extend(consts.iter().copied());
     }
-    all.push("WO_ON");
     validate(&format!("{name}, every switch"), &with(&base, &all));
     // (`--pane-weather`) the rain comes in as text, not as a constant
     let wet = crate::pane_weather::with(true, || look::with_shader_features(f, source));

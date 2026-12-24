@@ -151,6 +151,7 @@ impl<'a> View<'a> {
             atmo_gain: [0.5, 0.6, 0.7, 0.8],
             sky_weather: [0., 0.2, 1., 1.],
             size: [HALF.0, HALF.1, SIZE.0, SIZE.1],
+            far_city: [0.; 4],
         };
         self.ctx.queue.write_buffer(&self.pass.uni_buf, 0, bytemuck::bytes_of(&u));
         let p = (frame % 2) as usize;

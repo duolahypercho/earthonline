@@ -1993,6 +1993,9 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --insect-screens     Insect screens over many homes' windows; needs --real-windows (off everywhere; --no-insect-screens)\n\
     --window-joinery     Window frames, putty and mullions filtered to the pixel at any distance (off everywhere; --no-window-joinery)\n\
     --pane-weather       Rain on window glass, and condensation inside it (off everywhere; --no-pane-weather)\n\
+    --tower-glass        A tower's glass in its own facade's storeys, panes and rooms (off everywhere; --no-tower-glass)\n\
+    --reflected-city     Mirrors show the far city's own buildings, from 400 m to 1.5 km (off everywhere; --no-reflected-city)\n\
+    --facade-sun         Sunlight that towers' glass throws on the street; needs --tower-glass and --real-windows (off everywhere; --no-facade-sun)\n\
     --indoor-meter       One camera meter for every interior, shop, home, garage or station, at any hour (off everywhere; --no-indoor-meter)\n\
     --walk-in-shops      Cafes with staff and guests to walk into, where a shop's plan fits its building; with --enterable-houses --house-plans and --npc-life (off everywhere; --no-walk-in-shops)\n\
     --row-front-floor    Kit floors, clutter, shop lights and back yards find a stucco row's front by its own frame (on by default)\n\
@@ -2342,6 +2345,9 @@ Display, world, capture, streaming & hardware:\n\
             // (`--one-camera`, CA1; off by default) read by eo_render::one_camera::enabled
             "--one-camera" | "--no-one-camera" => {}
             "--indoor-meter" | "--no-indoor-meter" => {} // read by eo_render::indoor_meter::on
+            "--facade-sun" | "--no-facade-sun" => {} // read by eo_render::facade_sun
+            "--reflected-city" | "--no-reflected-city" => {} // read by eo_render::reflected_city
+            "--tower-glass" | "--no-tower-glass" => {} // read by eo_render::tower_glass
             "--pane-weather" | "--no-pane-weather" => {} // read by eo_render::pane_weather
             "--window-joinery" | "--no-window-joinery" => {} // read by eo_render::window_joinery
             "--insect-screens" | "--no-insect-screens" => {} // read by eo_render::window_openings

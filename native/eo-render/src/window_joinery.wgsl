@@ -30,8 +30,8 @@ var<private> jn_n: vec3<f32> = vec3<f32>(0.0, 0.0, 1.0);
 // an authored home's pane (rooms.wgsl `rm_blender_pane`): where the pixel is on it, and its size
 var<private> jn_authored_at: vec4<f32> = vec4<f32>(0.0);
 // a tower's pane, for a glass sheet whose facade grid is known: the pixel's place in it (along from the
-// middle of its mullion, up from the floor band under it) and its size; zero where it is not. Nothing
-// sets it yet: a tower's sheet has the world's modules until its own grid is measured
+// middle of its mullion, up from the floor band under it) and its size (`--tower-glass`, rooms.wgsl
+// `tw_find`); zero where it is not
 var<private> jn_sheet: vec4<f32> = vec4<f32>(0.0);
 
 // Metres of the bars below `x`.

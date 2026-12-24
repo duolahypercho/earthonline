@@ -184,6 +184,9 @@ pub mod glass_types;
 pub mod glass_settings; // `window/glass` set in the running game, by building, place or world
 pub mod rooms;
 pub mod window_openings; // (`--open-windows`, `--insect-screens`) windows that stand open, and their insect screens
+pub mod reflected_city; // (`--reflected-city`) the far city in a reflection
+pub mod facade_sun; // (`--facade-sun`) sunlight thrown by glass facades
+pub mod tower_glass; // (`--tower-glass`) a tower's glass in its facade's own storeys and panes
 pub mod scene_light; // (`--scene-light-capture`, CA0) the scene's linear light beside each capture
 pub mod indoor_meter; // (`--indoor-meter`) one camera meter for every interior
 pub mod window_joinery; // (`--window-joinery`) the frame round a pane, filtered to the pixel
@@ -4393,9 +4396,9 @@ impl Renderer {
         if let Some(planet) = &self.planet {
             planet.update_clusters(queue, planes, cam.eye.to_array());
             planet.update_plants(self, queue, &cameras); // (`--planet-trees`)
-            planet.update_glass(queue);
+            planet.update_glass(queue, cam.eye, self.look.decal_light().0);
         } else {
-            self.facade.update_glass(queue, None);
+            self.facade.update_glass(queue, None, cam.eye, self.look.decal_light().0);
         }
         if let Some(m) = &self.model_lods && m.frame(queue, self.look.out_size().1) {
             self.invalidate_shadow_sources();

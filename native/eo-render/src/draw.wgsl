@@ -7414,6 +7414,7 @@ fn shade(in: VOut) -> vec4<f32> {
         }
     }
 // sf:end
+    if (FSUN_ON && (m.flags & F_GLASS) == 0u) { facade_sun = facade_sun_at(in.world, s.n, v); }
     let lit = look_light(s, m, v, in.world, n_light, in.object);
 // sf:HYBRID_ROOMS+
     if (SF_HYBRID_ROOMS && hybrid_tier_a_glass && !SF_GLASS_RT) {

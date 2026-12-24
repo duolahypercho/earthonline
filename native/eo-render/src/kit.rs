@@ -3404,8 +3404,9 @@ impl KitRuntime {
                     } else {
                         cluster_view
                     };
-                    let mut arrival = load_pack(&ctx, tile, rung)
-                        .into_upload_for_glass(worker_split_glass.then_some(ctx.set.palette_glass.as_slice()));
+                    let mut arrival = load_pack(&ctx, tile, rung);
+                    crate::tower_glass::stamp_pack(&mut arrival.pack, &ctx.set);
+                    let mut arrival = arrival.into_upload_for_glass(worker_split_glass.then_some(ctx.set.palette_glass.as_slice()));
                     let source_vertices = arrival.nv;
                     let clusters = crate::cluster_draw::kit::Upload::build(
                         &mut arrival, cluster_config.get().filter(|_| !split_materials), cluster_view.as_ref(), &ctx.set,
