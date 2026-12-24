@@ -291,6 +291,8 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--posed-page-cull".into(), "--no-posed-page-cull".into()));
     registered.insert(("--local-shadow-updates".into(), "--no-local-shadow-updates".into()));
     registered.insert(("--reflect-read-only".into(), "--no-reflect-read-only".into()));
+    registered.insert(("--mirror-shell-late".into(), "--no-mirror-shell-late".into()));
+    registered.insert(("--leaf-query-cards-only".into(), "--no-leaf-query-cards-only".into()));
     registered.insert(("--light-field-link-history".into(), "--no-light-field-link-history".into()));
     registered.insert(("--local-ray-structures".into(), "--no-local-ray-structures".into()));
     registered.insert(("--refit-ray-bodies".into(), "--no-refit-ray-bodies".into()));
