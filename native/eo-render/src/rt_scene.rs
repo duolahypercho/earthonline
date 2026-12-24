@@ -3614,6 +3614,9 @@ impl RtScene {
             owners.forget(key);
         }
         if let Some(b) = old.built {
+            if st.instances.binary_search(&key).is_ok() {
+                crate::sky_visibility::changed(old.min, old.max);
+            }
             if crate::radiance_cache::local_light_wanted() && st.instances.binary_search(&key).is_ok() {
                 note_probe_change(&mut st.probe_changes, old.min, old.max);
             }
@@ -4511,6 +4514,14 @@ impl RtScene {
             // dynamic-only TLAS rebuild invokes per-segment checks instead.
             if st.lumen_ownership.is_some() && (!st.tlas_live || grove_changed || inst != st.instances
                 || inst.iter().any(|key| built_keys.contains(key))) {
+                // (`--one-light-cache` bit 128) the sky's cells round what came and left
+                if st.tlas_live && crate::one_light_cache::launched() {
+                    let came = inst.iter().filter(|k| built_keys.contains(*k) || st.instances.binary_search(k).is_err());
+                    let left = st.instances.iter().filter(|k| inst.binary_search(k).is_err());
+                    for e in came.chain(left).filter_map(|k| st.entries.get(k)) {
+                        crate::sky_visibility::changed(e.min, e.max);
+                    }
+                }
                 // (`--light-by-cause`) what came and what left (a removed one is noted in `retire`)
                 if crate::light_by_cause::mode() != 0 && st.tlas_live {
                     let came = inst.iter().filter(|k| built_keys.contains(*k) || st.instances.binary_search(k).is_err());

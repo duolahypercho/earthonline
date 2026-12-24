@@ -96,6 +96,34 @@ pub fn shader_source() -> String {
     if posed::coverage_active(true, args) { posed::with_coverage(src) } else { src }
 }
 
+/// (`--one-light-cache` bit 128) the feed without the world probes: the same pixels and
+/// helpers, the sky's share from the visibility grids (sky_visibility.wgsl). The bounce is
+/// left as the screen has it.
+pub(crate) fn sky_source() -> String {
+    let text = crate::wgsl!("light_field.wgsl");
+    let from = text.find("struct LfFeed").expect("light field bindings");
+    let to = text.find("@compute @workgroup_size(8, 8, 1)\nfn lf_feed(").expect("the feed");
+    let pass = format!("{}\n{}\n@compute @workgroup_size(8, 8, 1)
+fn lf_feed_sky(@builtin(global_invocation_id) gid: vec3<u32>) {{
+    if (gid.x >= lf.size.x || gid.y >= lf.size.y) {{ return; }}
+    let hp = vec2<i32>(gid.xy);
+    let src = textureLoad(lf_ao_in, hp, 0);
+    let px = min(hp * 2, vec2<i32>(lf.size.zw) - 1);
+    let c = lf_pos(px);
+    if (c.w <= 0.0 || lf.params.x <= 0.0) {{
+        textureStore(lf_ao_out, hp, src);
+        return;
+    }}
+    let sky = sv_sky(c.xyz + lf.cam.xyz, lf_normal(px, c.xyz));
+    let w = sky.y * lf.params.x;
+    textureStore(lf_ao_out, hp, vec4<f32>(src.rgb, mix(src.a, src.a * sky.x, w)));
+}}
+", &text[from..to], crate::sky_visibility::read_source());
+    // the helpers' record lines belong to the probe feed alone
+    let pass: String = pass.lines().filter(|l| !l.trim_start().starts_with("// lf-proof:")).map(|l| format!("{l}\n")).collect();
+    crate::rt_scene::module_source(&pass)
+}
+
 fn compose(guard: bool) -> String {
     let mut cache = crate::radiance_cache::sample_wgsl_at(2);
     if guard {
@@ -143,6 +171,8 @@ pub struct LightField {
     support_unavailable: Option<&'static str>,
     /// (`--light-field-link-history`) the feed that keeps its link answers
     history: Option<history::Pipeline>,
+    /// (`--one-light-cache` bit 128) the sky visibility grids and the feed that reads them.
+    sky: Option<(crate::sky_visibility::SkyVisibility, wgpu::ComputePipeline)>,
     state: Mutex<State>,
 }
 
@@ -226,7 +256,21 @@ impl LightField {
             compilation_options: Default::default(),
             cache: None,
         });
+        let sky = crate::one_light_cache::launched().then(|| {
+            let volume = crate::sky_visibility::SkyVisibility::new(device, scene.bind_group_layout());
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("light_field.wgsl, sky visibility"), source: wgpu::ShaderSource::Wgsl(sky_source().into()) });
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("light-field-sky"),
+                bind_group_layouts: &[Some(scene.bind_group_layout()), Some(&bgl_frame), Some(&volume.read_layout)],
+                immediate_size: 0,
+            });
+            let feed = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("lf_feed_sky"), layout: Some(&layout), module: &module, entry_point: Some("lf_feed_sky"), compilation_options: Default::default(), cache: None,
+            });
+            (volume, feed)
+        });
         Self {
+            sky,
             device: device.clone(),
             queue: queue.clone(),
             uni_buf,
@@ -382,8 +426,14 @@ impl LightField {
         if chained.is_none() {
             enc.copy_texture_to_texture(at.as_image_copy(), src.texture().as_image_copy(), wgpu::Extent3d { width: u.size[0], height: u.size[1], depth_or_array_layers: 1 });
         }
+        // (`--one-light-cache` bit 128) the grids in place of the probes, filled first
+        let sky = self.sky.as_ref().filter(|_| crate::sky_visibility::active());
+        if let Some((volume, _)) = sky {
+            let forward = vp.row(3).truncate().normalize_or_zero();
+            volume.encode(&self.queue, enc, scene.bind_group(), eye, forward);
+        }
         // The lab can time the two feeds in one process; neither appears without the switch.
-        let history = self.history.as_ref().filter(|_| crate::lab::toggle_bool("lf_link_history", true));
+        let history = self.history.as_ref().filter(|_| sky.is_none() && crate::lab::toggle_bool("lf_link_history", true));
         let kept = match history {
             Some(pipeline) => {
                 let base = [
@@ -401,10 +451,10 @@ impl LightField {
         };
         {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("light-field-feed"), timestamp_writes: crate::lighting::compute_writes(lts, crate::lighting::Q_LIGHT_FIELD) });
-            pass.set_pipeline(kept.as_ref().map_or(&self.feed, |(p, _)| &p.feed));
+            pass.set_pipeline(sky.map_or_else(|| kept.as_ref().map_or(&self.feed, |(p, _)| &p.feed), |(_, feed)| feed));
             pass.set_bind_group(0, scene.bind_group(), &[]);
             pass.set_bind_group(1, kept.as_ref().map_or(&st.frame_bg.as_ref().unwrap().1, |(_, bg)| bg), &[]);
-            pass.set_bind_group(2, rc_bg, &[]);
+            pass.set_bind_group(2, sky.map_or(rc_bg, |(volume, _)| &volume.read_bind), &[]);
             pass.dispatch_workgroups(u.size[0].div_ceil(8), u.size[1].div_ceil(8), 1);
         }
         if to_src {

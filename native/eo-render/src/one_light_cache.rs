@@ -19,11 +19,13 @@ pub(crate) const REFLECTION: u32 = 4;
 pub(crate) const HERO: u32 = 8;
 pub(crate) const STOP: u32 = 16;
 pub(crate) const FEED: u32 = 64;
+/// The feed reads the sky visibility grids (sky_visibility.rs) instead of not running.
+pub(crate) const SKY: u32 = 128;
 /// What has to be moved off the probes and cards before they may stop.
 const STOP_NEEDS: u32 = STOP | COMPOSITE | MISS | REFLECTION | HERO | FEED;
 /// cell_lookup.wgsl `BR_SIZES`.
 pub(crate) const SIZES: u32 = 32;
-const ALL: u32 = COMPOSITE | MISS | REFLECTION | HERO | STOP | SIZES | FEED;
+const ALL: u32 = COMPOSITE | MISS | REFLECTION | HERO | STOP | SIZES | FEED | SKY;
 
 pub fn accepts(arg: &str) -> bool {
     SWITCHES.contains(&arg)

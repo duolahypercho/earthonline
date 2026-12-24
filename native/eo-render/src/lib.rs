@@ -69,6 +69,7 @@ pub mod city_counts; // (`--city-counts`)
 pub mod light_by_cause; // (`--light-by-cause`)
 pub mod bounce_by_ray; // (`--bounce-by-ray`)
 pub mod one_light_cache; // (`--one-light-cache`)
+pub mod sky_visibility; // (`--one-light-cache` bit 128)
 pub mod lamps_once; // (`--listed-lamps-once`)
 pub mod storey_lamps; // (`--lamps-stay-on-their-storey`)
 pub mod model_lods; // (`--model-lods`)
@@ -6608,7 +6609,7 @@ impl Renderer {
         };
         let ao_layers = samples.and_then(|m| m.begin_ao(enc, self, ao_source?));
         // (`--one-light-cache` bit 64) no feed: the occlusion target keeps the screen's own
-        let no_feed = lab::leaves_out(lab::part::LIGHT_FIELD) || one_light_cache::bits() & one_light_cache::FEED != 0;
+        let no_feed = lab::leaves_out(lab::part::LIGHT_FIELD) || (one_light_cache::bits() & one_light_cache::FEED != 0 && !sky_visibility::active());
         if let (Some(f), Some(rc), Some((scene, _, _)), false) = (&self.light_field, &self.radiance_cache, &rt, no_feed) {
             f.encode_active(enc, scene, rc.sample_bind_group(), &self.look, active_depth, drs_active_size, lts); // (`--light-field`) the cache into the occlusion target
         } else {
