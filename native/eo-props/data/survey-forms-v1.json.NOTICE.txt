@@ -1,5 +1,5 @@
 {
-  "source": "Photoreal Trees (GPL-3.0 generator), procedural output for Earth Online",
+  "source": "Wood and shoot placement: Earth Online's own grower (eo-props arbor/shape.rs). Leaf kinds, blade shapes and colours: Photoreal Trees (GPL-3.0 generator), procedural output.",
   "attribution": "San Francisco Public Works, DataSF Street Tree List (PDDL 1.0). See sf-tree-species-v1.NOTICE.txt for botanical inputs and licences.",
   "generator": {
     "__init__.py": "74a8d71df14acda4c23956c8738ad7042fee923d929caadfc53e2ef9487303a5",
@@ -376,12 +376,19 @@
     420
   ],
   "growth": "d4bd21cdbc1ebf91c7a0bbca89949941ae643e5c116486f641f8ab5eb2e82515",
-  "builder": "4268966595c78896ccc5a92fada04f02455f06bb6efa14c4c1329cb272426af9",
-  "sha256": "3c7002b64ffcbe539bb830d0113945dfc3f669d2f2e991d7cf9b61716b6c497c",
+  "builder": "34727aad88c0c83e5cc4288290b2282a0f2625dc44af0e5418c27ceb8cf2bd73",
+  "sha256": "03c26bce73d9f6d929f06258752cffd18023156b949efdb679fc340573234b76",
+  "grower": {
+    "native/eo-props/src/arbor/shape.rs": "8d4b6a10259d67d24c76e370300f6e1fdda77d57e4a04f8ee68682e920f010ca",
+    "native/eo-props/src/arbor/grow2.rs": "3805929339d887cc65ed1d2a83f618ca432f03b9295ca7001dd0cc7c206f90b8",
+    "native/eo-props/examples/grow_forms.rs": "e28047c3acdbccf59c33672ca3a22cfadd03771ba616ab8010028dd89001f4c6"
+  },
   "inventory": "f8de05d781b775e91f1e1f50819132e7cfea290b13fd32b546bb9ba49684b5e0",
   "allometry": "0d349c457acda96ce75b3f79d9b6f23970003f36d62434e732b19d461795a0fa",
-  "habits": "fb585a687bf4a3595bf6771b58a65bd5aa087ba3d2fa0160972c9b3438b01992",
+  "habits": "cb9e868ac0ac22611b38a03aaa8376acbe66f79b8827e724ab8390b33e2ffe90",
   "sizes": "DataSF Street Tree List DBH (PDDL 1.0); USDA Forest Service Urban Tree Database (RDS-2016-0005, McPherson, van Doorn, Peper 2016)",
   "clearance": "City and County of San Francisco, Pruning Standards for Trees, 2006-06-27: 14 ft over curbing, 8 ft over sidewalks. https://sfpublicworks.org/sites/default/files/234-SF_Pruning_Stds_6.27approved.pdf",
+  "flare": "Raile 1982, Estimating stump volume, USDA Forest Service Research Paper NC-224, equation 2 and table 1",
+  "habits_sources": "Each habit's own sources and the fields set by eye: survey-forms-v1.habits.json",
   "format": "Every manifest row's shape 0 in manifest order, then further shapes by row. size is [height cm, crown width cm, lowest leaf cm, DBH mm]."
 }
