@@ -4,15 +4,15 @@
  "rule": 2,
  "note": "Generated from committed code; no line numbers are stored. added = author date of the oldest non-test line naming the switch when the row was first written, kept after (git blame moves it later whenever a line is edited). stream_by name/crate is a keyword rule, not an owner's assignment. play_look_default comes from eo-app's play_look_defaults; tiers set fields, not names, and are not listed yet. documented: names a README gives that no code names.",
  "counts": {
-  "features": 1526,
-  "names": 2577,
+  "features": 1522,
+  "names": 2569,
   "kill_only": 319,
   "opt_in_only": 156,
-  "both_forms": 1051,
+  "both_forms": 1047,
   "play_look_on": 272,
-  "refused": 37,
+  "refused": 31,
   "other_program": 20,
-  "accepted_unread": 45,
+  "accepted_unread": 25,
   "read_by_index": 0,
   "documented_refused": 24
  },
@@ -23,18 +23,18 @@
   "CH": 52,
   "DA": 2,
   "EN": 6,
-  "GA": 433,
+  "GA": 434,
   "LF": 20,
   "LI": 199,
   "ON": 8,
   "PF": 65,
   "PH": 2,
-  "PR": 6,
+  "PR": 1,
   "SK": 56,
-  "ST": 69,
+  "ST": 68,
   "SU": 24,
   "TE": 51,
-  "VG": 129,
+  "VG": 130,
   "VH": 70,
   "WA": 79
  },
@@ -48,7 +48,6 @@
    "distant-road-surfaces",
    "east-span-optics",
    "east-span-shoulders",
-   "faces",
    "furniture",
    "golden-gate-deck-seals",
    "golden-gate-distant-lamps",
@@ -65,45 +64,23 @@
    "highway-rock-clearance",
    "joined-road-decks",
    "pane-transmittance",
-   "ped-digits",
-   "ped-symbols",
-   "printed",
-   "prop-sheet",
    "room-blind-runs",
    "room-dim",
    "room-frames",
    "room-lit-runs",
    "shared-ramp-joints",
    "stacked-portal-cover",
-   "street-names",
    "structure-edge-lines"
   ],
   "accepted_unread": [
    "aged-aggregate",
-   "bank-grade",
-   "bluff-soil",
-   "cafe-life",
    "camera-style",
-   "facade-sun",
    "ground-contact",
    "ground-green",
    "ground-hills",
-   "ground-steps",
    "haze-visibility",
-   "hit-cache-regions",
-   "indoor-meter",
-   "indoor-white",
-   "insect-screens",
-   "lumen-list-once",
-   "lumen-probe-share",
    "matte-wheel-paths",
-   "open-windows",
-   "pane-weather",
    "plaza-setts",
-   "ppr-dash",
-   "probe-direction-jitter",
-   "radiance-motion-moving-only",
-   "reflected-city",
    "roof-colours",
    "roof-contrast",
    "roof-parapet",
@@ -116,9 +93,6 @@
    "veg-scans",
    "walk-relief",
    "wall-paint",
-   "wheel-blur",
-   "window-joinery",
-   "window-view",
    "yard-lidar-trees",
    "yard-objects",
    "yard-plants",
@@ -1697,8 +1671,8 @@
    "files": [
     "native/eo-landmarks/src/features.rs"
    ],
-   "read": false,
-   "read_by": null,
+   "read": true,
+   "read_by": "module",
    "play_look_default": null,
    "added": "2026-11-19",
    "added_commit": "e3abbee5",
@@ -1711,9 +1685,7 @@
      "ui": "unknown"
     }
    },
-   "status": [
-    "accepted_unread"
-   ]
+   "status": []
   },
   {
    "feature": "bare-ground",
@@ -2789,8 +2761,8 @@
    "files": [
     "native/eo-landmarks/src/features.rs"
    ],
-   "read": false,
-   "read_by": null,
+   "read": true,
+   "read_by": "module",
    "play_look_default": null,
    "added": "2026-11-19",
    "added_commit": "e3abbee5",
@@ -2803,9 +2775,7 @@
      "ui": "unknown"
     }
    },
-   "status": [
-    "accepted_unread"
-   ]
+   "status": []
   },
   {
    "feature": "boat-interiors",
@@ -4280,8 +4250,8 @@
     "native/eo-app/src/main.rs",
     "native/eo-app/src/shops.rs"
    ],
-   "read": false,
-   "read_by": null,
+   "read": true,
+   "read_by": "module",
    "play_look_default": null,
    "added": "2026-12-24",
    "added_commit": "e4260e1a",
@@ -4301,9 +4271,7 @@
      "ui": "unknown"
     }
    },
-   "status": [
-    "accepted_unread"
-   ]
+   "status": []
   },
   {
    "feature": "caliper-pbr",
@@ -12097,8 +12065,8 @@
     "native/eo-app/src/main.rs",
     "native/eo-render/src/facade_sun.rs"
    ],
-   "read": false,
-   "read_by": null,
+   "read": true,
+   "read_by": "module",
    "play_look_default": null,
    "added": "2026-12-24",
    "added_commit": "c39426ff",
@@ -12118,9 +12086,7 @@
      "ui": "unknown"
     }
    },
-   "status": [
-    "accepted_unread"
-   ]
+   "status": []
   },
   {
    "feature": "facade-weather",
@@ -12160,44 +12126,6 @@
     }
    },
    "status": []
-  },
-  {
-   "feature": "faces",
-   "on": "--faces",
-   "off": "--no-faces",
-   "form": "both",
-   "stream": "PR",
-   "stream_by": "crate",
-   "crates": [
-    "eo-props"
-   ],
-   "files": [
-    "native/eo-props/src/sign_atlas.rs"
-   ],
-   "read": true,
-   "read_by": "direct",
-   "play_look_default": null,
-   "added": "2026-11-18",
-   "added_commit": "0e2aaaa9",
-   "parser": {
-    "--faces": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
-     "net": "unknown",
-     "ui": "unknown"
-    },
-    "--no-faces": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
-     "net": "unknown",
-     "ui": "unknown"
-    }
-   },
-   "status": [
-    "refused"
-   ]
   },
   {
    "feature": "facet-normal-fix",
@@ -17532,8 +17460,8 @@
     "native/eo-app/src/main.rs",
     "native/eo-landmarks/src/features.rs"
    ],
-   "read": false,
-   "read_by": null,
+   "read": true,
+   "read_by": "module",
    "play_look_default": null,
    "added": "2026-11-18",
    "added_commit": "013c9a76",
@@ -17553,9 +17481,7 @@
      "ui": "unknown"
     }
    },
-   "status": [
-    "accepted_unread"
-   ]
+   "status": []
   },
   {
    "feature": "ground-transport",
@@ -18496,8 +18422,8 @@
    "files": [
     "native/eo-render/src/lumen/speed.rs"
    ],
-   "read": false,
-   "read_by": null,
+   "read": true,
+   "read_by": "module",
    "play_look_default": null,
    "added": "2026-12-24",
    "added_commit": "0a97f468",
@@ -18517,9 +18443,7 @@
      "ui": "accepted"
     }
    },
-   "status": [
-    "accepted_unread"
-   ]
+   "status": []
   },
   {
    "feature": "hlod",
@@ -20669,8 +20593,8 @@
     "native/eo-app/src/main.rs",
     "native/eo-render/src/indoor_meter.rs"
    ],
-   "read": false,
-   "read_by": null,
+   "read": true,
+   "read_by": "module",
    "play_look_default": null,
    "added": "2026-12-24",
    "added_commit": "bbdb49a2",
@@ -20690,9 +20614,7 @@
      "ui": "unknown"
     }
    },
-   "status": [
-    "accepted_unread"
-   ]
+   "status": []
   },
   {
    "feature": "indoor-white",
@@ -20709,8 +20631,8 @@
     "native/eo-app/src/main.rs",
     "native/eo-render/src/indoor_white.rs"
    ],
-   "read": false,
-   "read_by": null,
+   "read": true,
+   "read_by": "module",
    "play_look_default": null,
    "added": "2026-12-24",
    "added_commit": "b43a9653",
@@ -20730,9 +20652,7 @@
      "ui": "unknown"
     }
    },
-   "status": [
-    "accepted_unread"
-   ]
+   "status": []
   },
   {
    "feature": "injury-fx",
@@ -20816,8 +20736,8 @@
     "native/eo-app/src/main.rs",
     "native/eo-render/src/window_openings.rs"
    ],
-   "read": false,
-   "read_by": null,
+   "read": true,
+   "read_by": "module",
    "play_look_default": null,
    "added": "2026-12-24",
    "added_commit": "c2d2b332",
@@ -20837,9 +20757,7 @@
      "ui": "unknown"
     }
    },
-   "status": [
-    "accepted_unread"
-   ]
+   "status": []
   },
   {
    "feature": "interior-lighting",
@@ -23273,6 +23191,32 @@
    "status": []
   },
   {
+   "feature": "leaf-query-cards-only",
+   "on": "--leaf-query-cards-only",
+   "off": "--no-leaf-query-cards-only",
+   "form": "both",
+   "stream": "VG",
+   "stream_by": "name",
+   "crates": [
+    "eo-app",
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-app/src/flags.rs",
+    "native/eo-render/src/ray_guards.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-24",
+   "added_commit": "84964ea1",
+   "parser": {
+    "--leaf-query-cards-only": null,
+    "--no-leaf-query-cards-only": null
+   },
+   "status": []
+  },
+  {
    "feature": "leaf-shade",
    "on": "--leaf-shade",
    "off": "--no-leaf-shade",
@@ -25123,8 +25067,8 @@
    "files": [
     "native/eo-render/src/lumen/speed.rs"
    ],
-   "read": false,
-   "read_by": null,
+   "read": true,
+   "read_by": "module",
    "play_look_default": null,
    "added": "2026-12-23",
    "added_commit": "2b20633b",
@@ -25144,9 +25088,7 @@
      "ui": "accepted"
     }
    },
-   "status": [
-    "accepted_unread"
-   ]
+   "status": []
   },
   {
    "feature": "lumen-motion-refresh",
@@ -25233,8 +25175,8 @@
    "files": [
     "native/eo-render/src/lumen/speed.rs"
    ],
-   "read": false,
-   "read_by": null,
+   "read": true,
+   "read_by": "module",
    "play_look_default": null,
    "added": "2026-12-23",
    "added_commit": "b9867492",
@@ -25254,9 +25196,7 @@
      "ui": "accepted"
     }
    },
-   "status": [
-    "accepted_unread"
-   ]
+   "status": []
   },
   {
    "feature": "lumen-probe-visibility",
@@ -27016,6 +26956,32 @@
      "net": "accepted",
      "ui": "unknown"
     }
+   },
+   "status": []
+  },
+  {
+   "feature": "mirror-shell-late",
+   "on": "--mirror-shell-late",
+   "off": "--no-mirror-shell-late",
+   "form": "both",
+   "stream": "GA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-app",
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-app/src/flags.rs",
+    "native/eo-render/src/ray_guards.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-24",
+   "added_commit": "84964ea1",
+   "parser": {
+    "--mirror-shell-late": null,
+    "--no-mirror-shell-late": null
    },
    "status": []
   },
@@ -29236,8 +29202,8 @@
     "native/eo-app/src/main.rs",
     "native/eo-render/src/window_openings.rs"
    ],
-   "read": false,
-   "read_by": null,
+   "read": true,
+   "read_by": "module",
    "play_look_default": null,
    "added": "2026-12-24",
    "added_commit": "c2d2b332",
@@ -29257,9 +29223,7 @@
      "ui": "unknown"
     }
    },
-   "status": [
-    "accepted_unread"
-   ]
+   "status": []
   },
   {
    "feature": "optics-pbr",
@@ -30312,8 +30276,8 @@
     "native/eo-app/src/main.rs",
     "native/eo-render/src/pane_weather.rs"
    ],
-   "read": false,
-   "read_by": null,
+   "read": true,
+   "read_by": "module",
    "play_look_default": null,
    "added": "2026-12-24",
    "added_commit": "5744a2d8",
@@ -30333,9 +30297,7 @@
      "ui": "unknown"
     }
    },
-   "status": [
-    "accepted_unread"
-   ]
+   "status": []
   },
   {
    "feature": "parallel-ray-builds",
@@ -31683,44 +31645,6 @@
    "status": []
   },
   {
-   "feature": "ped-digits",
-   "on": "--ped-digits",
-   "off": "--no-ped-digits",
-   "form": "both",
-   "stream": "PR",
-   "stream_by": "crate",
-   "crates": [
-    "eo-props"
-   ],
-   "files": [
-    "native/eo-props/src/sign_atlas.rs"
-   ],
-   "read": true,
-   "read_by": "direct",
-   "play_look_default": null,
-   "added": "2026-11-18",
-   "added_commit": "0e2aaaa9",
-   "parser": {
-    "--ped-digits": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
-     "net": "unknown",
-     "ui": "unknown"
-    },
-    "--no-ped-digits": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
-     "net": "unknown",
-     "ui": "unknown"
-    }
-   },
-   "status": [
-    "refused"
-   ]
-  },
-  {
    "feature": "ped-posts-from-signals",
    "on": "--ped-posts-from-signals",
    "off": "--no-ped-posts-from-signals",
@@ -31756,44 +31680,6 @@
     }
    },
    "status": []
-  },
-  {
-   "feature": "ped-symbols",
-   "on": "--ped-symbols",
-   "off": "--no-ped-symbols",
-   "form": "both",
-   "stream": "PR",
-   "stream_by": "crate",
-   "crates": [
-    "eo-props"
-   ],
-   "files": [
-    "native/eo-props/src/sign_atlas.rs"
-   ],
-   "read": true,
-   "read_by": "direct",
-   "play_look_default": null,
-   "added": "2026-11-18",
-   "added_commit": "0e2aaaa9",
-   "parser": {
-    "--ped-symbols": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
-     "net": "unknown",
-     "ui": "unknown"
-    },
-    "--no-ped-symbols": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
-     "net": "unknown",
-     "ui": "unknown"
-    }
-   },
-   "status": [
-    "refused"
-   ]
   },
   {
    "feature": "pedestrian-physics",
@@ -35151,8 +35037,8 @@
    "files": [
     "native/eo-water/src/switches.rs"
    ],
-   "read": false,
-   "read_by": null,
+   "read": true,
+   "read_by": "module",
    "play_look_default": null,
    "added": "2026-11-19",
    "added_commit": "122ef55c",
@@ -35165,9 +35051,7 @@
      "ui": "unknown"
     }
    },
-   "status": [
-    "accepted_unread"
-   ]
+   "status": []
   },
   {
    "feature": "presidio-rule",
@@ -35272,44 +35156,6 @@
    ]
   },
   {
-   "feature": "printed",
-   "on": "--printed",
-   "off": "--no-printed",
-   "form": "both",
-   "stream": "PR",
-   "stream_by": "crate",
-   "crates": [
-    "eo-props"
-   ],
-   "files": [
-    "native/eo-props/src/sign_atlas.rs"
-   ],
-   "read": true,
-   "read_by": "direct",
-   "play_look_default": null,
-   "added": "2026-11-18",
-   "added_commit": "0e2aaaa9",
-   "parser": {
-    "--printed": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
-     "net": "unknown",
-     "ui": "unknown"
-    },
-    "--no-printed": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
-     "net": "unknown",
-     "ui": "unknown"
-    }
-   },
-   "status": [
-    "refused"
-   ]
-  },
-  {
    "feature": "probe",
    "on": null,
    "off": "--no-probe",
@@ -35380,8 +35226,8 @@
    "files": [
     "native/eo-render/src/lumen/jitter.rs"
    ],
-   "read": false,
-   "read_by": null,
+   "read": true,
+   "read_by": "module",
    "play_look_default": null,
    "added": "2026-12-24",
    "added_commit": "292f28d4",
@@ -35401,9 +35247,7 @@
      "ui": "accepted"
     }
    },
-   "status": [
-    "accepted_unread"
-   ]
+   "status": []
   },
   {
    "feature": "probe-face-counts",
@@ -35789,44 +35633,6 @@
    "status": []
   },
   {
-   "feature": "prop-sheet",
-   "on": "--prop-sheet",
-   "off": "--no-prop-sheet",
-   "form": "both",
-   "stream": "PR",
-   "stream_by": "crate",
-   "crates": [
-    "eo-props"
-   ],
-   "files": [
-    "native/eo-props/src/sign_atlas.rs"
-   ],
-   "read": true,
-   "read_by": "direct",
-   "play_look_default": null,
-   "added": "2026-11-18",
-   "added_commit": "0e2aaaa9",
-   "parser": {
-    "--prop-sheet": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
-     "net": "unknown",
-     "ui": "unknown"
-    },
-    "--no-prop-sheet": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
-     "net": "unknown",
-     "ui": "unknown"
-    }
-   },
-   "status": [
-    "refused"
-   ]
-  },
-  {
    "feature": "props",
    "on": null,
    "off": "--no-props",
@@ -36154,8 +35960,8 @@
    "files": [
     "native/eo-render/src/lumen/motion_guard.rs"
    ],
-   "read": false,
-   "read_by": null,
+   "read": true,
+   "read_by": "module",
    "play_look_default": null,
    "added": "2026-12-23",
    "added_commit": "6a4e4f41",
@@ -36175,9 +35981,7 @@
      "ui": "accepted"
     }
    },
-   "status": [
-    "accepted_unread"
-   ]
+   "status": []
   },
   {
    "feature": "rail-cabin",
@@ -37673,8 +37477,8 @@
     "native/eo-app/src/main.rs",
     "native/eo-render/src/reflected_city.rs"
    ],
-   "read": false,
-   "read_by": null,
+   "read": true,
+   "read_by": "module",
    "play_look_default": null,
    "added": "2026-12-24",
    "added_commit": "17280d24",
@@ -37694,9 +37498,7 @@
      "ui": "unknown"
     }
    },
-   "status": [
-    "accepted_unread"
-   ]
+   "status": []
   },
   {
    "feature": "release",
@@ -44785,44 +44587,6 @@
     }
    },
    "status": []
-  },
-  {
-   "feature": "street-names",
-   "on": "--street-names",
-   "off": "--no-street-names",
-   "form": "both",
-   "stream": "ST",
-   "stream_by": "name",
-   "crates": [
-    "eo-props"
-   ],
-   "files": [
-    "native/eo-props/src/sign_atlas.rs"
-   ],
-   "read": true,
-   "read_by": "direct",
-   "play_look_default": null,
-   "added": "2026-11-18",
-   "added_commit": "0e2aaaa9",
-   "parser": {
-    "--street-names": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
-     "net": "unknown",
-     "ui": "unknown"
-    },
-    "--no-street-names": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
-     "net": "unknown",
-     "ui": "unknown"
-    }
-   },
-   "status": [
-    "refused"
-   ]
   },
   {
    "feature": "street-near-ring",
@@ -53299,8 +53063,8 @@
    "files": [
     "native/eo-render/src/wheel_blur.rs"
    ],
-   "read": false,
-   "read_by": null,
+   "read": true,
+   "read_by": "module",
    "play_look_default": null,
    "added": "2026-12-24",
    "added_commit": "79394f29",
@@ -53320,9 +53084,7 @@
      "ui": "accepted"
     }
    },
-   "status": [
-    "accepted_unread"
-   ]
+   "status": []
   },
   {
    "feature": "wheel-finish",
@@ -53629,8 +53391,8 @@
     "native/eo-app/src/main.rs",
     "native/eo-render/src/window_joinery.rs"
    ],
-   "read": false,
-   "read_by": null,
+   "read": true,
+   "read_by": "module",
    "play_look_default": null,
    "added": "2026-12-24",
    "added_commit": "645e1eb2",
@@ -53650,9 +53412,7 @@
      "ui": "unknown"
     }
    },
-   "status": [
-    "accepted_unread"
-   ]
+   "status": []
   },
   {
    "feature": "window-sunlight",
@@ -53705,8 +53465,8 @@
     "native/eo-app/src/main.rs",
     "native/eo-render/src/window_view.rs"
    ],
-   "read": false,
-   "read_by": null,
+   "read": true,
+   "read_by": "module",
    "play_look_default": null,
    "added": "2026-12-24",
    "added_commit": "5319be37",
@@ -53726,9 +53486,7 @@
      "ui": "unknown"
     }
    },
-   "status": [
-    "accepted_unread"
-   ]
+   "status": []
   },
   {
    "feature": "wire-gauge",
