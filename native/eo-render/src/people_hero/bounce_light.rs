@@ -90,12 +90,12 @@ pub(crate) fn compute_source() -> String {
     let body = format!("{}\n{}", crate::radiance_cache::sample_wgsl_at(1), crate::wgsl!("../people_hero_bounce_light.wgsl"));
     let mut s = crate::rt_scene::module_source(&body);
     if cells() {
-        crate::rt_waves::swap(&mut s, "    hb_point(feet.xyz + vec3f(0., up, 0.), (slot * 3u + height) * 6u);\n", "    let hb_p = feet.xyz + vec3f(0., up, 0.);
-    if ((br_bits() & 8u) != 0u) {
-        hb_cells(hb_p, (slot * 3u + height) * 6u);
-    } else {
-        hb_point(hb_p, (slot * 3u + height) * 6u);
-    }
+        crate::rt_waves::swap(&mut s, "hb_lane[lane] = hb_point_ray(p, lane);", "if ((br_bits() & 8u) != 0u) { hb_lane[lane] = hb_cells_ray(p, lane); } else { hb_lane[lane] = hb_point_ray(p, lane); }");
+        crate::rt_waves::swap(&mut s, "        hb_point(p, (slot * 3u + height) * 6u);\n", "        if ((br_bits() & 8u) != 0u) {
+            hb_cells((slot * 3u + height) * 6u);
+        } else {
+            hb_point(p, (slot * 3u + height) * 6u);
+        }
 ");
         crate::rt_gi::lumen::hit_cache::hits_read_cells(&mut s, "rc.frame_rot.xyz");
         s.push_str(crate::wgsl!("../people_hero_bounce_light_cells.wgsl"));
@@ -225,7 +225,7 @@ impl BounceLight {
             pass.set_bind_group(0, scene.1, &[]);
             pass.set_bind_group(1, cache, &[]);
             pass.set_bind_group(2, &built.group, &[]);
-            pass.dispatch_workgroups((people * HEIGHTS as u32).div_ceil(16), 1, 1);
+            pass.dispatch_workgroups(people * HEIGHTS as u32, 1, 1); // a workgroup a height, a thread a ray
         }
         let mut count = self.count.lock().unwrap();
         if matches!(count.0, Count::Idle(0)) {

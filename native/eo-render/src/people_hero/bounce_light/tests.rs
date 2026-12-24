@@ -248,7 +248,27 @@ fn hero_bounce_light_furnace_gives_the_crowds_irradiance_gpu() {
 fn one_light_cache_hero_floor_reads_the_cells() {
     with_cache(|| crate::one_light_cache::with_launched(|| {
         let s = compute_source();
-        assert!(s.contains("hb_cells(hb_p") && s.contains("if ((br_bits() & 8u) != 0u)"));
+        assert!(s.contains("hb_lane[lane] = hb_cells_ray(p, lane);") && s.contains("            hb_cells((slot"));
+        assert_eq!(s.matches("if ((br_bits() & 8u) != 0u)").count(), 2, "the rays and their sum choose alike");
         module("hero-bounce-light with cells", &s);
     }));
+}
+
+/// Each thread traces its own ray: what adds the rays up traces none, both ways of reading.
+#[test]
+fn hero_bounce_light_sums_trace_no_rays() {
+    let body = |text: &str, name: &str| {
+        let from = text.find(&format!("fn {name}(")).unwrap_or_else(|| panic!("{name}"));
+        text[from..].split_once("\n}\n").unwrap().0.to_string()
+    };
+    let cells = crate::wgsl!("../../people_hero_bounce_light_cells.wgsl");
+    let probes = crate::wgsl!("../../people_hero_bounce_light.wgsl");
+    for sum in [body(cells, "hb_cells"), body(probes, "hb_point")] {
+        for trace in ["rt_hit_ex", "hb_connected", "hb_sun", "br_hit", "_ray("] {
+            assert!(!sum.contains(trace), "{trace} in {sum}");
+        }
+    }
+    let entry = body(probes, "hero_bounce_cs");
+    assert_eq!(entry.matches("hb_point_ray(").count(), 1);
+    assert!(probes.contains("@workgroup_size(64)") && probes.contains("const HB_LANES: u32 = 64u;"));
 }
