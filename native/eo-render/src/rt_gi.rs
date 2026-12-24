@@ -1114,6 +1114,7 @@ impl RtGi {
         if !self.native_cache || cache.is_none() { scene.refresh_lumen_surface_cache(enc, probe_ts); }
         if let Some(cells) = self.hit_cells.as_ref().filter(|c| c.active()) {
             cells.begin(enc, st.frame);
+            cells.bounce(&self.device, &self.queue, enc);
             if crate::light_by_cause::launched() {
                 let sun = crate::radiance_cache::LightingSnapshot::from_look(look, Vec3::ZERO, false).sun_dir;
                 cells.causes(&self.device, &self.queue, enc, sun);
