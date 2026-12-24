@@ -207,7 +207,10 @@ Metal keeps the failure with the function object and repeats it without
 compiling, so every attempt after the first compiles its libraries anew
 (`fresh`). From the same text a new library gives the same function object, so
 such an attempt also adds a comment of its own to the text it hands the compiler;
-otherwise each bystander would look refused. The observer sees one
+otherwise each bystander would look refused. A few labels the compiler cannot
+encode as written get named functions marked never to be inlined (`NOINLINE`,
+`EO_COMPILER_NOINLINE=0`), or are built for size at once (`KNOWN`,
+`EO_COMPILER_KNOWN=0`). The observer sees one
 result and the total time across all attempts. The last failure reaches the
 caller unchanged. The retry tests run with `cargo test --release -p eo-render
 --lib pipeline_threads`.

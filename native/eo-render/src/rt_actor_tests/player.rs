@@ -994,3 +994,34 @@ fn agent_receivers_by_kind_gpu_draw_the_same_bytes_for_a_person_and_a_car() {
         assert_eq!(differ, 0, "{name}");
     }
 }
+
+/// A person's receiver targets, written under `EO_PICTURE_OUT`. The HAL reads its compiler
+/// rules once a process, so run it twice: as it is (`NOINLINE`), and with
+/// `EO_COMPILER_NOINLINE=0` (`agent-people-receiver` built for size), then compare the two.
+#[test]
+#[ignore = "requires a GPU with ray queries, run alone; writes under EO_PICTURE_OUT"]
+fn agent_people_receiver_gpu_pictures_for_a_compiler_rule() {
+    let out = std::path::PathBuf::from(std::env::var("EO_PICTURE_OUT").expect("EO_PICTURE_OUT: a folder"));
+    std::fs::create_dir_all(&out).unwrap();
+    let _toggles = crate::lab::test_toggles();
+    let ctx = crate::rt_scene::test_context().expect("a GPU with ray queries");
+    let opts = LookOptions {
+        physical_materials: true,
+        lighting: crate::look::LightingOptions { rt_gi: true, rt_reflect: true, ..crate::look::LightingOptions::OFF },
+        rt_shadows: true, restir_di: true, ao: false, ..Default::default()
+    };
+    let pictures = with_shader_features(ShaderFeatures::of(&opts, false, false, false), || {
+        with_hero_features(HeroPeopleFeatures::NONE, || {
+            rt_match::with_enabled(true, || crate::rt_scene::with_test_ray_queries(|| {
+                rt_match::player::with_player("--no-rt-player-lod", || {
+                    crate::agents::people_receiver::with_setting(true, || {
+                        crate::agents::by_kind::with_setting(true, || receivers_frame(&ctx, opts, false))
+                    })
+                })
+            }))
+        })
+    });
+    for (name, bytes) in pictures {
+        std::fs::write(out.join(format!("{name}.bin")), bytes).unwrap();
+    }
+}

@@ -399,6 +399,11 @@ pub(super) fn fresh() -> bool {
     pipeline_retry::fresh()
 }
 
+/// See `pipeline_retry::noinline`.
+pub(super) fn noinline(label: Option<&str>, source: String) -> String {
+    pipeline_retry::noinline(label, source)
+}
+
 /// See `pipeline_retry::as_compiled`.
 pub(super) fn as_compiled(source: &str) -> std::borrow::Cow<'_, str> {
     pipeline_retry::as_compiled(source)

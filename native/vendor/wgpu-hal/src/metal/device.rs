@@ -302,6 +302,12 @@ impl super::Device {
                 } else {
                     source
                 };
+                // Earth Online change: see `pipeline_retry` (before any key is taken of the text).
+                let source = if naga_stage == naga::ShaderStage::Fragment {
+                    super::pipeline_threads::noinline(pipeline_label, source)
+                } else {
+                    source
+                };
                 super::pipeline_reuse::phase(0, msl_start);
 
                 let options = MTLCompileOptions::new();

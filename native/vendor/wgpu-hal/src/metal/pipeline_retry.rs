@@ -50,7 +50,22 @@ const AGAIN_AT_ONCE: usize = 3;
 /// outside the game (macOS 27.2; "Failed to encode."), and that build for size. Asked for as
 /// they are they cost every build beside them an interruption, and bystanders end up marked
 /// as refused. `EO_COMPILER_KNOWN=0` asks for them as they are again (a later macOS).
-const KNOWN: [&str; 2] = ["agent-people-receiver", "prop-receiver-fade"];
+const KNOWN: [&str; 1] = ["prop-receiver-fade"];
+/// Shaders the compiler takes once these functions of theirs are not inlined (label and
+/// functions, the smallest set found): the same code, at the price of a call. For the
+/// fragment stage of these labels and no other. `EO_COMPILER_NOINLINE=0` leaves their text
+/// as naga wrote it.
+const NOINLINE: [(&str, &[&str]); 2] = [
+    ("agent-people-receiver", &["lk_shadow"]),
+    ("city-old-light-landmark", &["look_light"]),
+];
+/// The label a variant was made from: the text of a settled, near or lamps build of a shader
+/// takes the shader's `NOINLINE` rule.
+fn base(label: &str) -> &str {
+    [" settled", "-lamps", "-near"].iter().fold(label, |label, end| label.strip_suffix(end).unwrap_or(label))
+}
+/// `KNOWN` with `NOINLINE` switched off: the people's receiver dies as written.
+const KNOWN_AS_WRITTEN: [&str; 2] = ["agent-people-receiver", "prop-receiver-fade"];
 /// Waited before each build that runs alone, so that the compiler is up again and Metal's own
 /// repeats of what failed before are over (it repeats a request: deaths 0.4 to 2.4 s apart).
 const SETTLE: Duration = Duration::from_secs(3);
@@ -203,6 +218,34 @@ pub(super) fn as_compiled(source: &str) -> Cow<'_, str> {
     Cow::Owned(format!("{source}\n// again {}\n", AGAIN.fetch_add(1, Ordering::Relaxed)))
 }
 
+fn noinline_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("EO_COMPILER_NOINLINE").map_or(true, |v| v.trim() != "0"))
+}
+
+/// The fragment stage's Metal text of `label` with `NOINLINE` applied.
+pub(super) fn noinline(label: Option<&str>, source: String) -> String {
+    let rule = NOINLINE.iter().find(|(l, _)| label.map(base) == Some(*l) && noinline_on());
+    match rule {
+        Some((label, names)) => keep_out(label, source, names),
+        None => source,
+    }
+}
+
+/// `source` with the definition of each of `names` marked never to be inlined. naga writes a
+/// definition's first line unindented and ending in the name and `(`.
+fn keep_out(label: &str, mut source: String, names: &[&str]) -> String {
+    for name in names {
+        let head = format!(" {name}(\n");
+        let at = source.match_indices(&head).map(|(i, _)| source[..i].rfind('\n').map_or(0, |n| n + 1)).find(|&start| !source[start..].starts_with(' '));
+        match at {
+            Some(start) => source.insert_str(start, "__attribute__((noinline)) "),
+            None => std::eprintln!("shader {label:?}: no function {name} to keep out of line"),
+        }
+    }
+    source
+}
+
 fn with<T>(flag: &'static std::thread::LocalKey<Cell<bool>>, build: impl FnOnce() -> T) -> T {
     struct Restore(&'static std::thread::LocalKey<Cell<bool>>, bool);
     impl Drop for Restore {
@@ -233,7 +276,12 @@ impl Care {
         let on = std::env::var("EO_COMPILER_CARE").map_or(true, |v| v.trim() != "0");
         let budget = std::env::var("EO_COMPILE_BUDGET_MB").ok().and_then(|v| v.trim().parse::<usize>().ok());
         let known = on && std::env::var("EO_COMPILER_KNOWN").map_or(true, |v| v.trim() != "0");
-        Self { known: if known { &KNOWN } else { &[] }, ..Self::new(on, budget.map_or(BUDGET, |mb| mb << 20)) }
+        let known: &[&str] = match (known, noinline_on()) {
+            (false, _) => &[],
+            (true, true) => &KNOWN,
+            (true, false) => &KNOWN_AS_WRITTEN,
+        };
+        Self { known, ..Self::new(on, budget.map_or(BUDGET, |mb| mb << 20)) }
     }
 
     fn attempt<R>(&'static self, label: &str, build: impl FnOnce() -> R) -> R {
@@ -493,6 +541,21 @@ mod tests {
         c.forgive("known");
         assert_eq!(run(c, "known", &[Ok(2)]), (Ok(2), first_for_size));
         assert_eq!(run(c, "another", &[Ok(3)]), (Ok(3), vec![AS_ASKED]));
+    }
+
+    #[test]
+    fn a_definition_is_kept_out_of_line_and_nothing_else_is() {
+        let text = "float f_ex(\n) {\n    return 1.0;\n}\nfloat f(\n) {\n    float a = f(\n    );\n}\n";
+        let marked = keep_out("t", text.to_string(), &["f", "absent"]);
+        assert_eq!(marked, text.replace("\nfloat f(\n", "\n__attribute__((noinline)) float f(\n"));
+        assert_eq!(noinline(Some("another"), text.to_string()), text);
+        for label in ["a", "a settled", "a-near", "a-near-lamps", "a-near settled"] {
+            assert_eq!(base(label), "a", "{label}");
+        }
+        assert_eq!(base("a-nearer"), "a-nearer");
+        for (label, _) in NOINLINE {
+            assert!(!KNOWN.contains(&label), "{label} is built as asked, not for size");
+        }
     }
 
     #[test]
