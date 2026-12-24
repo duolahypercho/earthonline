@@ -3981,9 +3981,13 @@ var<private> ivf_indoors: bool = false;
 // A point 5 cm off the face, along its normal, lies in a volume sealed from the sky. (An outer
 // wall's street face looks away from the volume behind it.) `iv_eval`'s weight falls off toward
 // the windows and open doors, for the light: rain does not come in there, so this asks for the
-// box alone.
+// box alone. The box ends just behind the wall's face, and a door leaf, a sash or a casing stands
+// deeper in the wall: an upright face that looks into the room from up to IVF_REVEAL_M behind the
+// box is the room's too.
+const IVF_REVEAL_M: f32 = 0.35;
 fn ivf_look(world: vec3<f32>, n: vec3<f32>) -> bool {
     let p = world + n * 0.05;
+    let deep = select(p.xz, world.xz + n.xz * IVF_REVEAL_M, abs(n.y) < 0.5);
     let count = iv_count();
     if (count == 0u || !iv_possible(p, look.lx[53], look.lx[54], look.lx[55], look.lx[56], look.lx[57], look.lx[58])) {
         return false;
@@ -3997,7 +4001,8 @@ fn ivf_look(world: vec3<f32>, n: vec3<f32>) -> bool {
         let oe = lx_interiors[i + nu].origin_extent;
         let ib = lx_interiors[i + nu].inv_basis;
         let l = vec2<f32>(dot(p.xz - oe.xy, ib.xy), dot(p.xz - oe.xy, ib.zw));
-        if (all(l > vec2<f32>(0.0)) && all(l < oe.zw)) {
+        let r = vec2<f32>(dot(deep - oe.xy, ib.xy), dot(deep - oe.xy, ib.zw));
+        if ((all(l > vec2<f32>(0.0)) && all(l < oe.zw)) || (all(r > vec2<f32>(0.0)) && all(r < oe.zw))) {
             return true;
         }
     }
