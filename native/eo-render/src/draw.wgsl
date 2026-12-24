@@ -1520,6 +1520,15 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx_raw: vec3<f32>, dpy_raw: vec3
         }
     }
 // sf:end
+// sf:FRONTAGE_WALK_TONE+
+    wx_poured = cls == SC_FOOTWAY && !slab_plaza && cc0_p_plaza.w < 0.05;
+// sf:end
+// sf:FRONTAGE_WALK_TONE&STREETSCAPE_LOOK+
+    if (ssl_no_slabs && (SF_REAL_PAVING || SF_REAL_SWITCHBACKS)) {
+        let wx_mid = (vo_ss_meta(in).x >> 8u) & 255u;
+        wx_poured = wx_poured && ((wx_mid & RP_PACKED_BIT) == 0u || rp_is_scored_concrete(wx_mid & 15u));
+    }
+// sf:end
     if (in.aux.y >= 0.0 && near_scan && cc0_street) {
         // The kerb-line coordinate's world-xz gradient (the walk's or the gutter's across direction), from its screen derivatives.
         let rx = cc0_drx;

@@ -1129,6 +1129,7 @@ impl Flags {
                 s if eo_render::seamless_detail::accepts(s) => {} // read by eo-render (seamless_detail.rs)
                 s if eo_render::trim_on_masonry::accepts(s) => {} // read by eo-render (trim_on_masonry.rs)
                 s if eo_render::indoor_finish::accepts(s) => {} // read by eo-render (indoor_finish.rs)
+                s if eo_render::frontage_walk_tone::accepts(s) => {} // read by eo-render (frontage_walk_tone.rs)
                 s if eo_render::lamp_kinds::accepts(s) => {} // read by eo-render (lamp_kinds.rs)
                 s if eo_render::sealed_rooms::accepts(s) => {} // read by eo-render (sealed_rooms.rs)
                 s if eo_render::quiet_probe_faces::accepts(s) => {} // read by eo-render (quiet_probe_faces.rs)

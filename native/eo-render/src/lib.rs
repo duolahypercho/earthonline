@@ -68,6 +68,7 @@ pub mod glass_runs; // (`--glass-by-material`)
 pub mod seamless_detail; // (`--seamless-detail`) no light grid where the close-range grain repeats
 pub mod trim_on_masonry; // (`--trim-on-masonry`) no stone trim on painted stucco
 pub mod indoor_finish; // (`--indoor-finish`) no weather or street dirt in a room
+pub mod frontage_walk_tone; // (`--frontage-walk-tone`) one concrete from the kerb to the house
 pub mod lamp_kinds; // (`--lamp-kinds`)
 pub mod sealed_rooms; // (`--sealed-rooms`)
 pub mod quiet_probe_faces; // (`--quiet-probe-faces`)
