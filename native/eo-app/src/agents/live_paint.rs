@@ -4,7 +4,7 @@
 //! the list as it goes to the renderer, so the raster, the reflections and the shadows agree
 //! and a car has its own paint back when the edit is undone. Without an edit nothing is copied.
 
-use crate::scoped_settings::{CITY, store};
+use crate::scoped_settings::{in_city, store};
 use eo_agents::GpuAgent;
 use eo_agents::automotive::{FINISHES, PROFILE_START, PaintChoice};
 use eo_agents::catalog::AgentsJs;
@@ -79,9 +79,10 @@ impl LivePaint {
 fn by_model(s: &LiveRecords, models: &BTreeMap<String, u32>, n: usize) -> anyhow::Result<Vec<Option<Paint>>> {
     let liveries = AgentsJs::load().map(|js| js.specs).unwrap_or_default();
     let mut out = vec![None; n];
+    let city = in_city(s);
     for (body, &model) in models {
         let asset = format!("{ASSET}{body}");
-        let here = Here { asset: Some(&asset), city: Some(CITY), ..Default::default() };
+        let here = Here { asset: Some(&asset), ..city };
         let livery = liveries.get(body).is_some_and(|s| s.paint_set == "livery");
         let set = |field: &str| -> anyhow::Result<Option<String>> {
             let got = s.resolve(&format!("{RECORD}.{field}"), &here, &Value::Own)?;

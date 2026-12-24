@@ -2,7 +2,7 @@
 //! values set there: one thing, an asset or a material, a place, or the world. Whoever draws a
 //! thing reads its settings through the same store; nothing here knows what they are for.
 use super::*;
-use crate::scoped_settings::{self, CITY, store};
+use crate::scoped_settings::{self, CITY, in_city, is_climate, store};
 use eo_assets::material_live::{self, Store};
 use eo_assets::material_record::{Apply, Param, Reach, Value as Held};
 use eo_data::scoped::{self, Edits, Here, Layer, Scope};
@@ -70,7 +70,9 @@ pub(super) fn check(values: &Patch, patch: &Patch, catalog: &editor::Catalog) ->
     let s = store()?;
     for (scope, edits) in next.at.iter().filter(|(scope, _)| patch.contains_key(&format!("{KEY}{scope}"))) {
         known(catalog, scope)?;
-        ensure!(!matches!(Scope::parse(scope)?.place, Some((Reach::Climate, _))) || edits.values.is_empty(), "{scope}: this run does not know what climate a place has, so nothing would change");
+        if let Some((Reach::Climate, class)) = Scope::parse(scope)?.place {
+            ensure!(is_climate(class), "{scope}: no such climate: give a Koeppen-Geiger class, such as climate/Csb");
+        }
         for name in edits.values.keys() {
             crate::house_settings::check(scope, name)?;
             crate::agents::one_car::check(scope, name)?;
@@ -159,8 +161,9 @@ fn read(s: &Store, name: &str, text: &str) -> Result<Value> {
             Reach::Place | Reach::World => {}
         }
     }
-    if matches!(scope.place, Some((Reach::Building | Reach::Block, _))) {
-        here.city = Some(CITY);
+    if matches!(scope.place, Some((Reach::Building | Reach::Block, _) | (Reach::City, CITY))) {
+        let city = in_city(s);
+        (here.city, here.climate) = (city.city, city.climate);
     }
     let got = s.resolve(name, &here, &Held::Own)?;
     let mut v = json!({
@@ -191,6 +194,7 @@ pub(super) fn features() -> Value {
         "read": "earth_assets with prefix setting.<name>@<scope> gives the value there and the scope it came from; prefix setting. lists the settings",
         "save": {SAVE: {"worktree": "absolute path of a registered checkout", "file": "tmp/<name>.json"}, "how": "the only change in an earth_apply; writes every scoped edit as one file, which --settings-layer <file> starts a game with"},
         "city": format!("city/{CITY}"),
+        "climate": "climate/<class>: a Koeppen-Geiger class, read once for a whole city. A class is broad: climate/Csb is San Francisco and Seattle, so an edit there reaches every city of its class. For one city use city/<id>.",
         "scopes_set": s.layer().at.len(),
         "waiting_restart": waiting(&s),
     })
