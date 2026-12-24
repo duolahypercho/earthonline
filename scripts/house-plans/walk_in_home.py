@@ -194,6 +194,15 @@ SIZES = {
     'floor_oak_hall_cross': (2.775, 1.080, 0.002),
     'floor_oak_entry': (1.835, 1.160, 0.002),
     'floor_oak_threshold_100': (1.000, 0.120, 0.002),
+    # the other rooms' floors, and the oak boards across a doorway of that width
+    'floor_vinyl_kitchen': (3.620, 3.304, 0.002),
+    'floor_tile_bath': (1.835, 2.400, 0.002),
+    'floor_fir_bedroom': (3.100, 3.304, 0.002),
+    'floor_fir_closet': (1.835, 2.256, 0.002),
+    'floor_fir_closet_tunnel': (1.835, 0.926, 0.002),
+    'floor_fir_landing': (0.950, 1.080, 0.002),
+    'floor_threshold_oak_081': (0.813, 0.120, 0.002),
+    'floor_threshold_oak_071': (0.711, 0.120, 0.002),
 }
 CABINET_BACK = 0.305              # floor cabinets and tops: origin to their back
 RANGE_BACK = 0.33
@@ -218,8 +227,8 @@ BOUNDS = {
     'ceiling_lamp_globe': (-0.216, 0.216, -0.592), 'ceiling_socket_bulb_pull_chain': (-0.055, 0.055, -0.165),
     'floor_oak_dining': (-1.908, 1.788, 0.0), 'floor_oak_hall_long': (-2.508, 2.388, 0.0),
 }
-OAK_Z = 0.003                     # the oak strips' underside: the game's plain floor face lies this high
-OAK_TOP = OAK_Z + 0.002           # thin things lie on it
+LAID_Z = 0.003                    # a laid floor's underside: the game's plain floor face lies this high
+LAID_TOP = LAID_Z + 0.002         # thin things lie on it
 ROD_Z = 2.585                     # the curtain rod's underside: just over BAY_HEAD, under the ceiling
 COUNTER_TOP = 0.914               # [K]
 WALL_UNIT_Z = 1.371               # [K] 457 mm above the counter
@@ -511,12 +520,23 @@ def furnish(front):
 
     # the oak floors (`finishes`), board by board over the plain ones; symmetric left and right, for mirrored houses
     dining_x = (HALL_X1 + PART + STAIR_X0 - PART) / 2
-    put('floor_living', 'floor_oak_living', 1, 'living', (FRONT_X0 + X1) / 2, (X0 + LIVING_Y1) / 2, OAK_Z)
-    put('floor_dining', 'floor_oak_dining', 1, 'dining', dining_x, (MID_Y0 + FLIGHT_Y1 - PART) / 2, OAK_Z)
-    put('floor_hall', 'floor_oak_hall_long', 1, 'hall', HALL_CX, (MID_Y0 + CROSS_Y1) / 2, OAK_Z)
-    put('floor_hall_back', 'floor_oak_hall_cross', 1, 'hall', (HALL_X1 + STAIR_X0 - PART) / 2, (FLIGHT_Y1 + CROSS_Y1) / 2, OAK_Z)
-    put('floor_entry', 'floor_oak_entry', 1, 'entry', (X0 + COLUMN_X1) / 2, front.entry_y0 + ENTRY_D / 2, OAK_Z)
-    put('floor_entry_way', 'floor_oak_threshold_100', 1, 'entry', COLUMN_X1 + PART / 2, front.entry_y0 + ENTRY_D / 2, OAK_Z, 90.0)
+    put('floor_living', 'floor_oak_living', 1, 'living', (FRONT_X0 + X1) / 2, (X0 + LIVING_Y1) / 2, LAID_Z)
+    put('floor_dining', 'floor_oak_dining', 1, 'dining', dining_x, (MID_Y0 + FLIGHT_Y1 - PART) / 2, LAID_Z)
+    put('floor_hall', 'floor_oak_hall_long', 1, 'hall', HALL_CX, (MID_Y0 + CROSS_Y1) / 2, LAID_Z)
+    put('floor_hall_back', 'floor_oak_hall_cross', 1, 'hall', (HALL_X1 + STAIR_X0 - PART) / 2, (FLIGHT_Y1 + CROSS_Y1) / 2, LAID_Z)
+    put('floor_entry', 'floor_oak_entry', 1, 'entry', (X0 + COLUMN_X1) / 2, front.entry_y0 + ENTRY_D / 2, LAID_Z)
+    put('floor_entry_way', 'floor_oak_threshold_100', 1, 'entry', COLUMN_X1 + PART / 2, front.entry_y0 + ENTRY_D / 2, LAID_Z, 90.0)
+    # the other rooms' floors, each made for its room's rectangle, and oak boards in the doorways between
+    plan = levels(front)[1]
+    for room_, *made in (('kitchen', 'floor_vinyl_kitchen'), ('bath', 'floor_tile_bath'), ('bedroom', 'floor_fir_bedroom'),
+                         ('closet', 'floor_fir_closet', 'floor_fir_closet_tunnel'), ('stair_top', 'floor_fir_landing')):
+        x0, y0, x1, y1 = next(q['rect'] for q in plan['rooms'] if q['id'] == room_)
+        asset = next(a for a in made if max(abs(SIZES[a][0] - x1 + x0), abs(SIZES[a][1] - y1 + y0)) < 0.001)
+        put('floor_' + room_, asset, 1, room_, (x0 + x1) / 2, (y0 + y1) / 2, LAID_Z)
+    for d in plan['doors']:
+        if d['type'] == 'interior':
+            asset = next(a for a in ('floor_threshold_oak_081', 'floor_threshold_oak_071') if SIZES[a][0] == d['width_m'])
+            put('floor_' + d['id'], asset, 1, d['to'], *d['at'], LAID_Z, 90.0 if d['axis'] == 'x' else 0.0)
     # living room: seating on the right party wall, the way in along the left
     sofa_x = X1 - SIZES['couch_three_seat_worn'][1] / 2 - 0.03
     put('sofa', 'couch_three_seat_worn', 1, 'living', sofa_x, 2.75, yaw=-88.5)
@@ -532,7 +552,7 @@ def furnish(front):
     on_couch('sofa_cushion_a', 'cushion_loose_faded_print', -0.63, -0.04, 0.46, 9.0, -16.0)
     on_couch('sofa_cushion_b', 'cushion_loose_green', 0.57, -0.01, 0.45, -17.0, -11.0)
     put('sofa_throw', 'throw_blanket_dark_fringed', 1, 'living', sofa_x, 2.75, yaw=-88.5)
-    put('rug', 'rug_worn_bordered', 1, 'living', sofa_x - 1.25, 2.62, OAK_TOP, -97.0)   # the walked side toward the hall
+    put('rug', 'rug_worn_bordered', 1, 'living', sofa_x - 1.25, 2.62, LAID_TOP, -97.0)   # the walked side toward the hall
     put('coffee_table', 'table_low_wood', 1, 'living', sofa_x - 1.02, 2.88, yaw=83.0)
     put('table_basket', 'basket_wicker_shallow', 1, 'living', sofa_x - 1.05, 3.08, 0.533, 61.0)
     put('lamp_table', 'nightstand_painted', 1, 'living', X1 - 0.29, 1.28, yaw=-84.0)
@@ -562,7 +582,7 @@ def furnish(front):
     # entry: the front door's swing takes most of it
     put('entry_basket', 'basket_wicker_shallow', 1, 'entry', X0 + 0.16, front.entry_y1 - 0.22, yaw=94.0)
     put('entry_boots', 'boots_rubber_pair', 1, 'entry', X0 + 0.17, front.entry_y0 + 0.19, yaw=74.0)
-    put('entry_mail', 'mail_pile', 1, 'entry', front.door_x + 0.12, front.entry_y0 + 0.24, OAK_TOP, 27.0)
+    put('entry_mail', 'mail_pile', 1, 'entry', front.door_x + 0.12, front.entry_y0 + 0.24, LAID_TOP, 27.0)
     put('entry_coat', 'coat_on_hook', 1, 'entry', X0, front.entry_y1 - 0.29, 1.65, 90.0)
     # hall
     put('hall_furnace', 'furnace_grille', 1, 'hall', HALL_X1, MID_Y0 + 2.45, BASEBOARD - BOUNDS['furnace_grille'][2], -90.0)
@@ -576,7 +596,7 @@ def furnish(front):
     unit('mirror_cabinet', 'medicine_cabinet', X0, b0 + 0.46, 1.56, 90.0, 'bath')
     put('towel', 'towel_on_bar', 1, 'bath', X0 + 0.82, b0, 1.22, 180.0)
     put('toilet_roll', 'toilet_roll_holder', 1, 'bath', X0, b0 + 0.868, 0.66, 90.0)
-    put('bath_mat', 'bath_mat', 1, 'bath', X0 + 1.10, b0 + 1.40, yaw=3.0)
+    put('bath_mat', 'bath_mat', 1, 'bath', X0 + 1.10, b0 + 1.40, LAID_TOP, 3.0)
     # dining, seen from the living room
     put('table', 'table_wood_plain', 1, 'dining', HALL_X1 + PART + 1.33, MID_Y0 + 1.75, yaw=92.0)
     put('dining_chair_a', 'chair_wood_ladderback_blue', 1, 'dining', HALL_X1 + PART + 0.52, MID_Y0 + 1.45, yaw=64.0)
@@ -698,10 +718,10 @@ def needs(front):
 
 
 def finishes():
-    # floors by use, wood and coloured tile as built [S]; wall paint sampled (uncalibrated) from a lit painted wall in the reference set
+    # floors by use, wood as built [S], the bath's mosaic and the kitchen's later vinyl chosen; wall paint sampled (uncalibrated) from a lit painted wall in the reference set
     floors = {'living': 'oak strip, 57 mm', 'dining': 'oak strip, 57 mm', 'hall': 'oak strip, 57 mm',
               'bedroom': 'fir plank, 76 mm', 'entry': 'oak strip, 57 mm', 'landing': 'fir plank, 76 mm',
-              'stair': 'fir plank, 76 mm', 'kitchen': 'coloured ceramic tile', 'bath': 'coloured ceramic tile',
+              'stair': 'fir plank, 76 mm', 'kitchen': 'sheet vinyl', 'bath': 'white hexagonal tile, 25 mm',
               'storage': 'fir plank, 76 mm', 'garage': 'sealed concrete'}
     by_kind = {k: {'floor': v, 'wall_color_srgb': '#C2C0BC',
                    'base_trim_height_m': 0.0 if k in ('garage', 'stair') else BASEBOARD}
