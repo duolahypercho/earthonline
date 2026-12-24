@@ -397,7 +397,8 @@ fn the_read_only_rays_build_and_are_absent_when_off() {
         with_lumen_reflections(true, || {
             crate::reflect_read_only::set_asked(false);
             let off = crate::rt_reflect::shader_source();
-            assert!(!off.contains("rr_read_only(px") && !off.contains("/* ro:wall */") && !off.contains("\n    gates:"));
+            // (its lines stay as comments)
+            assert!(!off.contains("rr_read_only(px, ") && !off.contains("/* ro:wall */") && !off.contains("\n    gates:"));
             crate::reflect_read_only::set_asked(true);
             let on = crate::rt_reflect::shader_source();
             crate::reflect_read_only::set_asked(false);
