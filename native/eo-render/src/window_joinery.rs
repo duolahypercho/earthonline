@@ -96,7 +96,7 @@ pub static VERTEX_READS: std::sync::atomic::AtomicBool = std::sync::atomic::Atom
 /// The vertex shader's own part (draw.wgsl `vs`): which corner of its pane a glass vertex is. A shader
 /// that so much as names the materials there needs the layout to allow it, so they are named only
 /// where it does; without them a pane's size stays the one its bytes round to.
-fn corner_wgsl(reads: bool) -> String {
+pub(crate) fn corner_wgsl(reads: bool) -> String {
     let body = if reads { "select(ft, step(vec2<f32>(0.5), at), (materials[material].flags & F_GLASS) != 0u)" } else { "ft" };
     format!("fn jn_corner(material: u32, ft: vec2<f32>, at: vec2<f32>) -> vec2<f32> {{\n    return {body};\n}}\n")
 }
