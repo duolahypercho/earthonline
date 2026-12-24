@@ -1058,10 +1058,10 @@ def conference(b):
     diffuser(b, *grid.take(1, 9), m)
     grille(b, *grid.take(-2, 9), m)
     for j in (1, 4, 7, 10):
-        troffer(b, grid, -4, j, m, True, 'louvre', 3600)
-        troffer(b, grid, 3, j, m, True, 'louvre', 3600)
+        troffer(b, grid, -3, j, m, True, 'louvre', 3600)
+        troffer(b, grid, 2, j, m, True, 'louvre', 3600)
     grid.lay()
-    ceiling_things(b, grid, m, [(-3, 0), (2, 0), (-3, 6), (2, 6), (-1, 11)], [((0, 1), 0.055), ((-1, 6), 0.10), ((0, 9), 0.10)], [(0, 6)])
+    ceiling_things(b, grid, m, [(-4, 0), (3, 0), (-4, 6), (3, 6), (-1, 11)], [((0, 1), 0.055), ((-1, 6), 0.10), ((0, 9), 0.10)], [(0, 6)])
     for y in (d * MID - 0.32, d * MID + 0.32):
         linear(b, 'card1', -1.85, 1.85, y, 2.28, m, 5200)
     lux(b, 'conference room')
