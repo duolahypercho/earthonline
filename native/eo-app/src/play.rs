@@ -1413,6 +1413,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if eo_render::props_page_cull::accepts(s) => {} // read by eo-render (props_page_cull.rs)
             s if eo_render::shadow_local::accepts(s) => {} // read by eo-render (shadow_local.rs)
             s if eo_render::reflect_read_only::accepts(s) => {} // read by eo-render (reflect_read_only.rs)
+            s if crate::startup::TILE_RELEASE_SWITCHES.contains(&s) => {} // read by startup.rs
             s if eo_render::ray_guards::accepts(s) => {} // read by eo-render (ray_guards.rs)
             s if eo_render::water::near_fine::accepts(s) => {} // read by eo-render (water/near_fine.rs)
             s if eo_render::light_field::accepts_history(s) => {} // read by eo-render (light_field/history.rs)

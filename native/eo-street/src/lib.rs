@@ -3166,6 +3166,16 @@ impl StreetWorld {
         self.paving_cache.set_loading(on);
     }
 
+    /// `set_tile_caches_loading(false)`, one cache after the other and a few
+    /// tiles at a time (`TileCache::release_loading`), for a thread of its own.
+    pub fn release_tile_caches_in_steps(&self) {
+        const BATCH: usize = 64;
+        const PAUSE: std::time::Duration = std::time::Duration::from_millis(2);
+        self.mesh_cache.release_loading(BATCH, PAUSE);
+        self.surface_cache.release_loading(BATCH, PAUSE);
+        self.paving_cache.release_loading(BATCH, PAUSE);
+    }
+
     /// The near meshes and walking surfaces held now (`warm_tiles`).
     pub fn tile_cache_keys(&self) -> WarmTiles {
         WarmTiles { meshes: self.mesh_cache.keys(), surfaces: self.surface_cache.keys() }
