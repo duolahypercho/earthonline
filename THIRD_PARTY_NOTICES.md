@@ -713,6 +713,13 @@ read from the folder `EO_SURVEY_ROOT` names.
   International (CC BY 4.0). Walking and running styles for the street people
   and player, read from a GLB repackaging. Manifest:
   `native/assets/100style-manifest.json`.
+- **Figures in the rooms behind windows** (`--room-people`;
+  `external/window-people/`, never committed): pictures of the Rocketbox
+  avatars above in their own clips (MIT), walking with one cycle of 100STYLE's
+  Neutral walk retargeted to them, the head raised (CC BY 4.0), and seated on
+  Poly Haven's Modern Arm Chair 01, Arm Chair 01 and Dining Chair 02 (CC0 1.0).
+  Made by `scripts/assets/window-people/render.py`. Manifest:
+  `native/assets/window-people-manifest.json`.
 - **HOLD: Humanoid Omniskill Loco-manipulation Dataset** (`--hero-locomotion`;
   `external/hero-motions/hold/`): RAI Institute and Boston Dynamics
   (https://github.com/rai-opensource/hold), licensed under Creative Commons

@@ -53,6 +53,15 @@ fn each_shader(f: ShaderFeatures, name: &str, source: fn() -> String) {
     // (`--pane-weather`) the rain comes in as text, not as a constant
     let wet = crate::pane_weather::with(true, || look::with_shader_features(f, source));
     validate(&format!("{name}, every switch in the rain"), &look::with_shader_features(f, || with(&wet, &all)));
+    // (`--room-people`, `--window-habits`) so do the people behind the glass and their lamps
+    let lived_in = |people, habits| {
+        crate::room_people::with(people, || crate::window_habits::with(habits, || crate::pane_weather::with(true, || look::with_shader_features(f, source))))
+    };
+    for (people, habits) in [(true, false), (false, true), (true, true)] {
+        let src = lived_in(people, habits);
+        validate(&format!("{name}, every switch with people {people} and habits {habits}"), &look::with_shader_features(f, || with(&src, &all)));
+    }
+    assert!(!f.hybrid_rooms || lived_in(true, true) != wet, "{name}: they are in the shader");
 }
 
 /// As play draws them, with the traced panes.
