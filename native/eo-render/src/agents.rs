@@ -432,7 +432,7 @@ fn car_lamps_first(src: &str, garage: bool) -> Option<String> {
 /// specialize the opaque receiver. A blocked lamp returns zero DI, so
 /// ownership depends on coverage, never on the irradiance sample.
 pub(crate) fn opaque_receiver_source(cars: &str, input: &str, shade: &str) -> String {
-    let mut src = crate::rt_composite::receiver_source(cars, input, shade);
+    let mut src = crate::rt_reflect::mirror::coat(crate::rt_composite::receiver_source(cars, input, shade));
     let f = crate::look::shader_features();
     if f.restir_di && !f.pt_restir_di {
         let coverage = crate::look::sf_select(CAR_DI_COVERAGE);
@@ -2050,6 +2050,8 @@ pub struct AgentsGpu {
     compact_pipeline: Option<&'static str>,
     portrait: Option<Box<PortraitRegistration>>,
     has_rail: bool,
+    /// (`--wheel-blur`) the wheels that turn, for the motion blur.
+    pub(crate) turning: Option<crate::wheel_blur::Turning>,
     rt_lib: Option<crate::rt_scene::RtDynLibrary>,
     rt_vehicle_models: Vec<bool>,
     rt_rail_doors: Vec<Option<[Option<u32>; 4]>>,
@@ -3971,6 +3973,7 @@ impl AgentsGpu {
                 }))
             }),
             has_rail,
+            turning: crate::wheel_blur::enabled().then(|| crate::wheel_blur::Turning::new(lib)),
             rt_lib,
             rt_vehicle_models,
             rt_rail_doors,
@@ -4323,6 +4326,9 @@ impl AgentsGpu {
             m.probes.assign(queue, &agents[..n]); // (`--car-rt-maps`) which cars trace a map this frame
         }
         self.wear.see(&agents[..n]); // (`--car-wear`) where the masked bodies' cars are
+        if let Some(t) = &self.turning {
+            t.see(&agents[..n]); // (`--wheel-blur`)
+        }
         self.bore_live.store(bored && self.bore.get().is_some(), Ordering::Relaxed);
         if let Some(prev_buf) = &self.vel_prev_buf {
             let (hero_valid, test_valid) = {

@@ -163,6 +163,7 @@ pub mod mesh_decals; // (`--decals-by-cause`, Priority 6) reversed-Z depth-biase
 pub mod trim_sheet; // (`--trim-sheets`, Priority 8) shared 4K architectural trim sheet shader
 pub mod dof; // subtle real-time gameplay depth of field (`--dof`, Pillar 5)
 pub mod motion_blur; // per-pixel camera & object motion blur (`--motion-blur`, Pillar 5)
+pub mod wheel_blur; // turning wheels smear along their own path in that blur (`--wheel-blur`)
 pub use look::cmaa2; // pure-WGSL compute CMAA2 spatial anti-aliasing (`--cmaa2`)
 pub mod metalfx; // native Apple MetalFX Temporal Scaler (`--metalfx`)
 pub mod props; // props
@@ -4621,6 +4622,9 @@ impl Renderer {
                 motion_blur::TAPS_HIGH
             };
             mb.update(queue, cam, out_size, motion_blur::MotionBlurParams { enabled, taps, ..Default::default() });
+            if let Some(t) = self.agents.get().and_then(|a| a.turning.as_ref()).filter(|_| enabled) {
+                mb.set_wheels(queue, &t.wheels(cam, out_size));
+            }
         }
         if let Some(r) = &self.ranges {
             // each cascade's list in the blocks its cull can fill (look.rs `encode_shadows_with`).
