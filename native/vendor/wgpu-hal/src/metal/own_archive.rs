@@ -45,6 +45,7 @@ struct Home {
 static HOME: OnceLock<Home> = OnceLock::new();
 static HITS: AtomicU64 = AtomicU64::new(0);
 static MISSES: AtomicU64 = AtomicU64::new(0);
+static SKIPPED: AtomicU64 = AtomicU64::new(0);
 static STORED: AtomicU64 = AtomicU64::new(0);
 static FAILED: AtomicU64 = AtomicU64::new(0);
 static SAVED_MS: AtomicU64 = AtomicU64::new(0);
@@ -54,6 +55,29 @@ static SAID_NOT_KEPT: AtomicBool = AtomicBool::new(false);
 std::thread_local! {
     /// What the pipeline being built on this thread is made from (`None`: it cannot be kept).
     static KEY: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+static REFUSED_TEXTS: OnceLock<PathBuf> = OnceLock::new();
+
+/// Keep the Metal text of each pipeline that is built for size under `folder`.
+pub fn set_refused_texts(folder: PathBuf) {
+    let _ = REFUSED_TEXTS.set(folder);
+}
+
+/// `source` is compiled for size: its text is worth keeping (once a start a label and stage).
+pub(super) fn keep_refused(label: Option<&str>, stage: naga::ShaderStage, source: &str) {
+    static SEEN: Mutex<Option<std::collections::HashSet<String>>> = Mutex::new(None);
+    let Some(folder) = REFUSED_TEXTS.get() else { return };
+    let plain: String = label
+        .unwrap_or("unnamed")
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' })
+        .collect();
+    let name = format!("{plain}-{stage:?}.metal");
+    let new = SEEN.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_default().insert(name.clone());
+    if new && std::fs::create_dir_all(folder).and_then(|()| std::fs::write(folder.join(&name), source)).is_err() {
+        std::eprintln!("shader {label:?}: its text could not be kept");
+    }
 }
 
 /// Keep compiled pipelines under `folder`. The first call counts.
@@ -76,6 +100,8 @@ pub struct OwnArchives {
     pub hits: u64,
     pub misses: u64,
     pub stored: u64,
+    /// Compiled but not written: the writer's queue was full.
+    pub skipped: u64,
     pub failed: u64,
     pub saved_ms: u64,
     pub bytes: u64,
@@ -88,6 +114,7 @@ pub fn own_archives() -> OwnArchives {
         hits: get(&HITS),
         misses: get(&MISSES),
         stored: get(&STORED),
+        skipped: get(&SKIPPED),
         failed: get(&FAILED),
         saved_ms: get(&SAVED_MS),
         bytes: get(&BYTES),
@@ -183,8 +210,8 @@ pub(super) fn render<E>(
                 return Ok(found);
             }
         }
-        // damaged, another program's, or not this pipeline after all
-        files::remove(&path);
+        // Damaged, or the compiler failed this once: the file stays until a compile has made
+        // the pipeline, and is then written over.
     }
     let made = make()?;
     MISSES.fetch_add(1, Ordering::Relaxed);
@@ -193,6 +220,7 @@ pub(super) fn render<E>(
         pipeline: Pipeline::Render(descriptor.copy()),
         path,
         ms: start.elapsed().as_secs_f64() * 1e3,
+        large: super::pipeline_threads::large_held(),
     });
     Ok(made)
 }
@@ -222,7 +250,6 @@ pub(super) fn compute<E>(
                 return Ok(found);
             }
         }
-        files::remove(&path);
     }
     let made = make()?;
     MISSES.fetch_add(1, Ordering::Relaxed);
@@ -231,6 +258,7 @@ pub(super) fn compute<E>(
         pipeline: Pipeline::Compute(descriptor.copy()),
         path,
         ms: start.elapsed().as_secs_f64() * 1e3,
+        large: super::pipeline_threads::large_held(),
     });
     Ok(made)
 }
@@ -245,16 +273,21 @@ struct Job {
     pipeline: Pipeline,
     path: PathBuf,
     ms: f64,
+    /// Bytes of large Metal text the pipeline has (`pipeline_retry`).
+    large: usize,
 }
+
+/// Pipelines that may wait for the writer. One past that is not written this time.
+const QUEUE: usize = 512;
 
 // SAFETY: the descriptor is a copy nothing else holds, and Metal's device may be used from
 // any thread.
 unsafe impl Send for Job {}
 
 fn store(job: Job) {
-    static WRITER: OnceLock<Mutex<mpsc::Sender<Job>>> = OnceLock::new();
+    static WRITER: OnceLock<Mutex<mpsc::SyncSender<Job>>> = OnceLock::new();
     let writer = WRITER.get_or_init(|| {
-        let (tx, rx) = mpsc::channel::<Job>();
+        let (tx, rx) = mpsc::sync_channel::<Job>(QUEUE);
         let _ = std::thread::Builder::new().name("mtl-archive".into()).spawn(move || {
             unsafe extern "C" {
                 fn pthread_set_qos_class_self_np(class: u32, relative: i32) -> i32;
@@ -266,7 +299,9 @@ fn store(job: Job) {
             let mut written = 0u64;
             while let Ok(job) = rx.recv() {
                 written += 1;
-                objc2::rc::autoreleasepool(|_| write(job, written));
+                super::pipeline_threads::aside(job.large, || {
+                    objc2::rc::autoreleasepool(|_| write(job, written))
+                });
                 if let (0, Some(home)) = (written % 256, HOME.get()) {
                     BYTES.store(files::prune(&home.base, home.limit), Ordering::Relaxed);
                 }
@@ -274,7 +309,9 @@ fn store(job: Job) {
         });
         Mutex::new(tx)
     });
-    let _ = writer.lock().unwrap_or_else(PoisonError::into_inner).send(job);
+    if writer.lock().unwrap_or_else(PoisonError::into_inner).try_send(job).is_err() {
+        SKIPPED.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 fn write(job: Job, n: u64) {

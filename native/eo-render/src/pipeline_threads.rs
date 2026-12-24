@@ -455,8 +455,12 @@ pub fn archive_switch(arg: &str) -> bool {
 /// Before the renderer is made.
 pub fn keep_archives(cache: Option<std::path::PathBuf>) {
     #[cfg(target_vendor = "apple")]
-    if let Some(dir) = cache.filter(|_| OWN_ARCHIVES.load(Ordering::Relaxed)) {
-        wgpu_hal::metal::set_own_archives(dir.join("shader-archives"));
+    if let Some(dir) = cache {
+        // (with or without the switch: a text the compiler refuses is kept to be looked at)
+        wgpu_hal::metal::set_refused_texts(dir.join("refused-texts"));
+        if OWN_ARCHIVES.load(Ordering::Relaxed) {
+            wgpu_hal::metal::set_own_archives(dir.join("shader-archives"));
+        }
     }
     #[cfg(not(target_vendor = "apple"))]
     let _ = cache;
@@ -468,7 +472,7 @@ pub fn own_archives_status() -> serde_json::Value {
     {
         let a = wgpu_hal::metal::own_archives();
         serde_json::json!({
-            "on": a.on, "hits": a.hits, "misses": a.misses, "stored": a.stored, "failed": a.failed,
+            "on": a.on, "hits": a.hits, "misses": a.misses, "stored": a.stored, "skipped": a.skipped, "failed": a.failed,
             "seconds_saved": a.saved_ms as f64 / 1e3, "mb": a.bytes >> 20,
         })
     }

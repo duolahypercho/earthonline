@@ -343,6 +343,9 @@ impl super::Device {
                             crate::PipelineError::Linkage(stage_bit, format!("Metal: {err}"))
                         })
                 };
+                if for_size {
+                    super::own_archive::keep_refused(pipeline_label, naga_stage, &source);
+                }
                 super::own_archive::text(
                     naga_stage,
                     self.shared.private_caps.msl_version.0 as u64,
@@ -580,6 +583,7 @@ impl super::Device {
         main: &MTLRenderPipelineDescriptor,
         primitive_class: MTLPrimitiveTopologyClass,
         mappings: &[naga::back::msl::VertexBufferMapping],
+        state_text: &str,
     ) -> Option<super::indirect_commands::IndirectPipeline> {
         use objc2_foundation::NSCopying as _;
         let crate::VertexProcessor::Standard { vertex_buffers, ref vertex_stage } =
@@ -654,7 +658,8 @@ impl super::Device {
             return None;
         }
         descriptor.setSupportIndirectCommandBuffers(true);
-        let kept_as = format!("indirect {:?} {:?} {:?}", desc.label, desc.color_targets, desc.depth_stencil);
+        // (the twin differs from the main pipeline only in what it is built for)
+        let kept_as = format!("indirect {state_text}");
         let raw = super::own_archive::render(&self.shared.device, &descriptor, &kept_as, || {
             self.shared.device.newRenderPipelineStateWithDescriptor_error(&descriptor)
         })
@@ -2246,7 +2251,7 @@ impl crate::Device for super::Device {
                             || desc.color_targets.iter().all(Option::is_none)) =>
                 {
                     vs_info.as_ref().and_then(|vs| {
-                        self.indirect_pipeline(desc, main, primitive_class, &vs.vertex_buffer_mappings)
+                        self.indirect_pipeline(desc, main, primitive_class, &vs.vertex_buffer_mappings, &state_text)
                             .map(Arc::new)
                     })
                 }

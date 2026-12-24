@@ -224,6 +224,12 @@ afterwards by one thread of utility priority, under a temporary name. 8 GB at mo
 modules are not kept. `cargo test --release -p eo-render --lib own_archive` tests the
 files; `cargo run -p eo-render --release --example own_archive_probe` compiles (no drawing).
 
+A settled variant that had to be built for size gets one more try as asked, on a thread
+of its own, once nothing has been in the compiler for 60 s, and takes the small one's
+place if it builds (`settled.rs`, `look_again`); a pipeline without variants stays as it
+is until the next start. The Metal text of every build for size is written to
+`<native cache>/refused-texts/`.
+
 ## Unchanged pipelines kept (the resident lab)
 
 For the resident lab only: when a shader file is edited, the engine builds its

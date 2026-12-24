@@ -896,10 +896,10 @@ impl<K: Kind> Twins<K> {
     }
 
     /// Build a variant for the blocks bound so far, if there is something settled to build in.
-    fn build(&self) {
+    fn build(self: &Arc<Self>) {
         let start = Instant::now();
         let from = self.inner.lock().next.take();
-        let next = match self.make(from.as_deref()) {
+        let next = match self.make(from.as_deref(), false) {
             Ok(Some((variant, more))) => {
                 add(&count::remembered, from.is_some().into());
                 let mut inner = self.inner.lock();
@@ -917,7 +917,11 @@ impl<K: Kind> Twins<K> {
                         words.join(", "), start.elapsed().as_millis(), now_ms()
                     );
                 }
-                inner.variants.insert(0, Arc::new(variant));
+                let variant = Arc::new(variant);
+                if super::pipeline_threads::built_small() {
+                    self.look_again(&variant);
+                }
+                inner.variants.insert(0, variant);
                 inner.built += 1;
                 let short = inner.churn.built(now_ms());
                 inner.bare = 0;
@@ -956,10 +960,40 @@ impl<K: Kind> Twins<K> {
         self.state.store(if next.is_some() { FRESH } else { DONE }, Ordering::Relaxed);
     }
 
+    /// `small` was built for size because the compiler went away with it alone: once more, when
+    /// nothing has been in the compiler for a while, as it was asked, and in its place if that
+    /// builds. Once a pipeline.
+    fn look_again(self: &Arc<Self>, small: &Arc<Variant<K::Built>>) {
+        static SEEN: StdMutex<Option<std::collections::HashSet<String>>> = StdMutex::new(None);
+        let label = alloc::format!("{} settled", self.from.label());
+        if !SEEN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().insert(label.clone()) {
+            return;
+        }
+        let words: Words = small.relies.iter().map(|r| (r.slot, r.words.clone())).collect();
+        let (twins, small) = (Arc::downgrade(self), Arc::downgrade(small));
+        later(alloc::boxed::Box::new(move || {
+            let (Some(twins), Some(small)) = (twins.upgrade(), small.upgrade()) else { return };
+            super::pipeline_threads::forgive(&label);
+            match twins.make(Some(&words), true) {
+                Ok(Some((variant, _))) if !super::pipeline_threads::built_small() => {
+                    let mut inner = twins.inner.lock();
+                    if let Some(at) = inner.variants.iter().position(|v| Arc::ptr_eq(v, &small)) {
+                        let old = inner.variants.remove(at);
+                        inner.left.push((now_ms(), old));
+                    }
+                    inner.variants.insert(0, Arc::new(variant));
+                    drop(inner);
+                    std::eprintln!("shader {label:?}: built as asked at the second look, in the small one's place");
+                }
+                _ => std::eprintln!("shader {label:?}: the second look did not give it, it stays as it is"),
+            }
+        }));
+    }
+
     /// A variant of what is settled now, or of the words `known`, and when one with more values
     /// can be built.
     #[expect(clippy::type_complexity)]
-    fn make(&self, known: Option<&Words>) -> Result<Option<(Variant<K::Built>, Option<u32>)>, String> {
+    fn make(&self, known: Option<&Words>, replace: bool) -> Result<Option<(Variant<K::Built>, Option<u32>)>, String> {
         let Some((stage, s)) = self.from.stage() else { return Ok(None) };
         let super::ShaderModuleSource::Naga(shader) = &*s.module.source else { return Ok(None) };
         let bound: HashMap<Slot, Arc<Block>> = {
@@ -998,7 +1032,7 @@ impl<K: Kind> Twins<K> {
                     bound.get(&r.slot).is_some_and(|b| Arc::ptr_eq(b, &r.block)) && r.holds()
                 })
         });
-        if there {
+        if there && !replace {
             return Ok(None);
         }
         let module = s.module.with_code(crate::NagaShader {
@@ -1101,6 +1135,33 @@ impl Job {
             }
         };
     }
+}
+
+/// Nothing in the compiler for this long before a second look.
+const QUIET: core::time::Duration = core::time::Duration::from_secs(60);
+
+type Later = alloc::boxed::Box<dyn FnOnce() + Send>;
+
+/// Run `job` on a thread of its own when the compiler has been quiet ([`Twins::look_again`]).
+fn later(job: Later) {
+    static WRITER: OnceLock<StdMutex<std::sync::mpsc::Sender<Later>>> = OnceLock::new();
+    let tx = WRITER.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<Later>();
+        let _ = std::thread::Builder::new()
+            .name("mtl-settled-again".into())
+            .stack_size(16 << 20)
+            .spawn(move || {
+                while let Ok(job) = rx.recv() {
+                    while !super::pipeline_threads::quiet(QUIET) {
+                        std::thread::sleep(core::time::Duration::from_secs(5));
+                    }
+                    let run = core::panic::AssertUnwindSafe(|| objc2::rc::autoreleasepool(|_| job()));
+                    let _ = std::panic::catch_unwind(run);
+                }
+            });
+        StdMutex::new(tx)
+    });
+    let _ = tx.lock().unwrap_or_else(|e| e.into_inner()).send(job);
 }
 
 /// A builder writes the lists, or will.
