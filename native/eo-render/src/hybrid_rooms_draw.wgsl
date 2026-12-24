@@ -358,8 +358,60 @@ fn hr_shell_material(
     return m;
 }
 
+// sf:HYBRID_ROOMS&ROOM_PEOPLE+
+// (`--room-people`) Whoever stands between the eye and the point `lp` of the room, or nobody
+// (room_people.wgsl): the room's lamps as its lamp block below switches them.
+fn hr_who(inst: HrInstance, lp: vec3<f32>) -> RpSeen {
+    let rel = frame.cam_pos.xyz - inst.origin_rw.xyz;
+    let half_w = 0.5 * inst.origin_rw.w;
+    let eye = vec3<f32>(dot(rel, inst.right_rh.xyz) + half_w, rel.y, dot(rel, inst.into_dsafe.xyz));
+    let dir = vec3<f32>(lp.x + half_w, lp.y, -lp.z) - eye;
+    if (eye.z > -0.05 || dir.z < 0.01) {
+        var nobody: RpSeen;
+        return nobody;
+    }
+    let t = -eye.z / dir.z;
+    let seed = inst.furn_off_seed.w;
+    let kind = inst.tags.z;
+    let size = vec3<f32>(inst.origin_rw.w, inst.right_rh.w, inst.into_dsafe.w);
+    var lit = hr_lamps_on(kind, fract(seed * 7.3183 + 0.137));
+// sf:HYBRID_ROOMS&ROOM_PEOPLE&WINDOW_HABITS+
+    if (kind == HR_KIND_RES && wh_screen(bitcast<u32>(seed), lit, size).lm > 0.0) { lit = 1.0; }
+// sf:HYBRID_ROOMS&ROOM_PEOPLE+
+    return rp_meet(RpRoom(
+        eye + dir * t, dir, size, vec2<f32>(0.4, inst.origin_rw.w - 0.4),
+        bitcast<u32>(seed), kind, lit, clamp(look.rooms_env.x, 0.0, 1.0), length(dir) * t, vec2<f32>(0.0),
+    ));
+}
+// sf:HYBRID_ROOMS&ROOM_PEOPLE|HYBRID_ROOMS&WINDOW_HABITS+
+
+// Whether a room's lamps are on after dark, by its own roll.
+fn hr_lamps_on(kind: u32, roll: f32) -> f32 {
+    var share = look.rooms_env.y;
+    var least = 0.46; // (the lamp block's own floors)
+    if (kind == HR_KIND_SHOP) {
+        share = look.rooms_env.z;
+        least = 0.72;
+    } else if (kind == HR_KIND_OFFICE) {
+        share = look.rooms_work.x;
+        least = 0.36;
+    }
+// sf:HYBRID_ROOMS&WINDOW_HABITS+
+    // (`--window-habits`) as many as the painted rooms light, and a twentieth of the offices all night
+    least = select(0.0, 0.05, kind == HR_KIND_OFFICE);
+    share = share + least;
+// sf:HYBRID_ROOMS&ROOM_PEOPLE|HYBRID_ROOMS&WINDOW_HABITS+
+    return select(0.0, 1.0, roll < max(share, least) || kind == HR_KIND_LOBBY);
+}
+
+// sf:end
 @fragment
+// sf:HYBRID_ROOMS&ROOM_PEOPLE+
+fn hr_fs(hr_in: HrOut) -> @location(0) vec4<f32> {
+    var in = hr_in;
+// sf:!HYBRID_ROOMS|!ROOM_PEOPLE+
 fn hr_fs(in: HrOut) -> @location(0) vec4<f32> {
+// sf:end
     // Compute derivatives in uniform control flow before any discard or branch.
     let dp1 = dpdx(in.world);
     let dp2 = dpdy(in.world);
@@ -373,7 +425,11 @@ fn hr_fs(in: HrOut) -> @location(0) vec4<f32> {
     let rw = inst.origin_rw.w;
     let rh = inst.right_rh.w;
     let d_safe = inst.into_dsafe.w;
+// sf:HYBRID_ROOMS&ROOM_PEOPLE+
+    var is_furn = in.aux.w > 0.5;
+// sf:!HYBRID_ROOMS|!ROOM_PEOPLE+
     let is_furn = in.aux.w > 0.5;
+// sf:end
 
     // Strict safe-box clip on furniture fragments: guarantees zero furniture mesh
     // can ever clip past room walls, ceiling, floor, or exterior window glazing.
@@ -388,7 +444,11 @@ fn hr_fs(in: HrOut) -> @location(0) vec4<f32> {
         }
     }
 
+// sf:HYBRID_ROOMS&ROOM_PEOPLE+
+    var ng = normalize(in.world_n);
+// sf:!HYBRID_ROOMS|!ROOM_PEOPLE+
     let ng = normalize(in.world_n);
+// sf:end
     var mat: HrMat;
     if (!is_furn) {
         let part_id = u32(round(in.aux.y));
@@ -408,6 +468,24 @@ fn hr_fs(in: HrOut) -> @location(0) vec4<f32> {
         mat.n = hr_perturb_normal(ng, dp1, dp2, duv1, duv2, nmap);
     }
 
+// sf:HYBRID_ROOMS&ROOM_PEOPLE+
+    let who = hr_who(inst, in.local_pos);
+    if (who.a >= 0.5 && who.p.z < -in.local_pos.z) {
+        // the person's surface takes this one's place, and all the room's light below with it
+        in.local_pos = vec3<f32>(who.p.x - 0.5 * rw, who.p.y, -who.p.z);
+        in.world = inst.origin_rw.xyz + inst.right_rh.xyz * in.local_pos.x + vec3<f32>(0.0, who.p.y, 0.0) + inst.into_dsafe.xyz * who.p.z;
+        ng = normalize(inst.right_rh.xyz * who.n.x + vec3<f32>(0.0, who.n.y, 0.0) + inst.into_dsafe.xyz * who.n.z);
+        is_furn = true;
+        mat.albedo = who.alb;
+        mat.rough = 0.85;
+        mat.metal = 0.0;
+        mat.ao = 1.0; // (the pictures hold their own)
+        mat.emissive = vec3<f32>(0.0);
+        mat.n = ng;
+    } else if (in.local_pos.y < 0.03) {
+        mat.ao = mat.ao * rp_floor(vec2<f32>(in.local_pos.x + 0.5 * rw, -in.local_pos.z));
+    }
+// sf:end
     let n = mat.n;
     let v = normalize(frame.cam_pos.xyz - in.world);
     let nv = max(dot(n, v), 1e-4);
@@ -482,6 +560,59 @@ fn hr_fs(in: HrOut) -> @location(0) vec4<f32> {
     // 4. Exterior clustered local lights (`sky_local_lights_ao`: street lamps & car headlights spilling in).
     let local_ext = sky_local_lights_ao(in.world, n, v, diffuse_albedo, f0, mat.rough, ao_vis) * window_vf;
 
+// sf:HYBRID_ROOMS&WINDOW_HABITS+
+    // 5. (`--window-habits`) The room's own lamps in lux and cd/m2 (window_habits.rs `WH_LUX`): a
+    //    home's one opal fitting under its ceiling, the rows of them over a shop, an office or a lobby.
+    let kind = inst.tags.z;
+    let seed = inst.furn_off_seed.w;
+    let wh_id = bitcast<u32>(seed);
+    let wh_roll = fract(seed * 7.3183 + 0.137);
+    let home = kind == HR_KIND_RES;
+    let dusk = clamp(look.rooms_env.x, 0.0, 1.0);
+    // by day a home's are off and the others' go by the hour; after dark, the rooms' own share
+    let wh_h = wh_now();
+    let by_day = select(select(0.0, 1.0, !home && wh_roll < select(wh_h.x, wh_h.y, kind == HR_KIND_SHOP)), 1.0, kind == HR_KIND_LOBBY);
+    let lamp_on = mix(by_day, hr_lamps_on(kind, wh_roll), dusk);
+    // (as rooms.wgsl `wg_ev`: a home from one dim lamp to every light on, the others closer)
+    let wh_ev = select(mix(-0.7, 0.6, bh_r(wh_id, 121u)), mix(-1.6, 0.9, bh_r(wh_id, 121u)), home);
+    let lux = lamp_on * WH_LUX[kind] * exp2(wh_ev);
+    let nit = wh_units();
+    let kelvin = select(inst.wall_kelvin.w, wh_home_kelvin(bh_r(wh_id, 122u), bh_r(wh_id, 123u)), home);
+    let lamp_col = hr_lamp_color(kelvin);
+    let ld = origin + vec3<f32>(0.0, rh - 0.18, 0.0) + into * min(d_safe * 0.46, 1.45) - in.world;
+    let d2 = max(dot(ld, ld), 0.06);
+    let l_dir = ld * inverseSqrt(d2);
+    // a room's surfaces, half of whose light goes on (rooms.rs `RW_ROOM_R`): `lux` over all of them
+    // takes this many lumens
+    let wh_area = 2.0 * (rw * rh + rh * d_safe + d_safe * rw);
+    let wh_lm = lux * wh_area * 0.5;
+    // the fitting: Lambert, downward; the rows: full on what faces up, a fifth on the ceiling. estimate
+    let spot = wh_lm * max(l_dir.y, 0.0) * max(dot(n, l_dir), 0.0) / (LK_PI * d2);
+    let e_direct = select(0.0, spot, home);
+    let e_spread = lux * select(mix(0.2, 1.0, 0.5 + 0.5 * n.y), 0.5, home);
+    let per_lux = lamp_col * (nit / LK_PI);
+    let lamp_direct = per_lux * e_direct * (diffuse_albedo + LK_PI * lk_ggx(n, v, l_dir, f0, mat.rough));
+    var lamp_fill = per_lux * e_spread * ao_mb * diffuse_albedo;
+    let lamp_spec_fill = per_lux * e_spread * (f0 * dfg.x + vec3<f32>(dfg.y)) * ao_vis;
+    if (home && dusk > 0.0) {
+        let size = vec3<f32>(rw, rh, d_safe);
+        let tv = wh_screen(wh_id, lamp_on, size);
+        if (tv.lm > 0.0) {
+            let e_tv = wh_screen_e(tv, size, vec3<f32>(in.local_pos.x + 0.5 * rw, in.local_pos.y, -in.local_pos.z), vec3<f32>(dot(n, right), n.y, dot(n, into)));
+            lamp_fill = lamp_fill + hr_lamp_color(tv.kelvin) * (e_tv * dusk * nit / LK_PI) * ao_mb * diffuse_albedo;
+        }
+    }
+    var self_emit = vec3<f32>(0.0);
+    if (!is_furn) {
+        if (u32(round(in.aux.y)) == 4u) {
+            // the ceiling disc: a home's gives off the whole of its light (0.42 m square), a row's is its lens
+            self_emit = lamp_col * (nit * select(WH_LENS_CD * lamp_on, wh_lm / (LK_PI * 0.1764), home));
+        }
+    } else if (dot(mat.emissive, vec3<f32>(1.0)) > 1e-4) {
+        // screens, small shades and lit cases. estimate: 150 cd/m2, a tenth of them on in a dark room
+        self_emit = mat.emissive * mix(vec3<f32>(1.0), lamp_col, 0.35) * (150.0 * nit * max(lamp_on, 0.1));
+    }
+// sf:!HYBRID_ROOMS|!WINDOW_HABITS+
     // 5. Practical per-room interior ceiling lamp (matched to `look.rooms_env`, `look.rooms_work`,
     //    `kelvin`, and `lk_practical_gain()` so day, dusk, and night read cohesively with Tier B).
     let dusk = clamp(look.rooms_env.x, 0.0, 1.0);
@@ -550,6 +681,7 @@ fn hr_fs(in: HrOut) -> @location(0) vec4<f32> {
         let furn_emit_scale = mix(0.55, 1.35 * p_gain, dusk) * max(lamp_on, 0.20);
         self_emit = mat.emissive * mix(vec3<f32>(1.0), lamp_col, 0.35) * furn_emit_scale;
     }
+// sf:end
 
     var lit = direct_d + direct_s + indirect_d + indirect_s + bounce_d + local_ext
             + lamp_direct + lamp_fill + lamp_spec_fill + self_emit;

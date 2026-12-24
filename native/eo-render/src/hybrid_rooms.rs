@@ -237,7 +237,12 @@ fn hr_occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {{\n\
 }
 
 pub fn draw_source() -> String {
-    format!("{}\n{}", crate::look::props_city_base_source(), crate::look::sf_select(crate::wgsl!("hybrid_rooms_draw.wgsl")))
+    // (`--room-people`) the figures lie in the city's room atlas, whose bindings this pass has and leaves unread without it
+    let people = crate::room_people::wgsl();
+    let atlas = if people.is_empty() { "" } else { "// sf:HYBRID_ROOMS&ROOM_PEOPLE+\n@group(0) @binding(30) var rm_atlas: texture_2d_array<f32>;\n@group(0) @binding(37) var rm_atlas_nrd: texture_2d_array<f32>;\n// sf:end\n" };
+    let habits = crate::window_habits::wgsl(); // (`--window-habits`)
+    let own = [atlas, crate::building_hours::wgsl(), &people, &habits, crate::wgsl!("hybrid_rooms_draw.wgsl")].concat();
+    format!("{}\n{}", crate::look::props_city_base_source(), crate::look::sf_select(&own))
 }
 
 // ---------------------------------------------------------------------------

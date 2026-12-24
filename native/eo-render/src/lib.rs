@@ -185,6 +185,9 @@ pub mod glass_settings; // `window/glass` set in the running game, by building, 
 pub mod rooms;
 pub mod scene_light; // (`--scene-light-capture`, CA0) the scene's linear light beside each capture
 pub mod indoor_meter; // (`--indoor-meter`) one camera meter for every interior
+pub mod building_hours; // who is where and which lamps are on by the hour, from published schedules
+pub mod window_habits; // (`--window-habits`) lamps, coverings and televisions as people keep them
+pub mod room_people; // (`--room-people`) the people in the rooms behind the windows
 pub mod one_camera; // (`--one-camera`, CA1) one metered camera with a plain response
 pub mod sensor_noise; // (`--sensor-noise`, CA1/CA2) the one camera's sensor noise in place of the display grain
 pub mod camera_colour; // (`--camera-colour`, CA1/CA7) the camera's colour rendering, fitted to the colour match

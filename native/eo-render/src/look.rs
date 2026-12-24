@@ -4265,6 +4265,10 @@ fn sf_select_receiver(
         "GLASS_RT_ALL" => f.glass_rt,
         // (`--hybrid-rooms`) Stage 2 Hybrid Interiors (city near/blend pipelines only)
         "HYBRID_ROOMS" => f.hybrid_rooms && weather_fx_floor,
+        // (`--room-people`) the people in those rooms, painted and 3D (room_people.wgsl)
+        "ROOM_PEOPLE" => crate::room_people::on(),
+        // (`--window-habits`) their lamps, coverings and televisions (window_habits.wgsl)
+        "WINDOW_HABITS" => crate::window_habits::on(),
         // (`--rt-shadows`) Primary hardware RT sun shadows (GSlot::K export in city near pipelines; full pass in rt_shadow/rt_composite)
         "RT_SHADOWS" => f.rt_shadows && (weather_fx_floor || regional_lawn),
         "RT_SHADOWS_ALL" => f.rt_shadows,
