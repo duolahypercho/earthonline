@@ -3859,12 +3859,7 @@ impl SkyGpu {
                 crate::deck_rooms::classify([e.x as f64, e.y as f64, e.z as f64], &dirs.iter().map(|d| d.0).collect::<Vec<_>>())
             };
             let room_dirs = room.map(|k| dirs.iter().zip(k).map(|(d, k)| (d.0, d.1, k)).collect::<Vec<_>>());
-            // (`--one-exposure-meter`) the camera's meter reads the drawn picture: no estimate under it
-            // outdoors (a deck's room and the photographed house keep their own).
-            let photographed = !regional && (s.interior_meter.is_some() || s.exterior_camera.is_some());
-            let picture_meters = crate::one_exposure_meter::picture_meters(camera_on(&o), room_dirs.is_some() || photographed);
             let sky_meter = match daylight.filter(|d| d.weight > 0.0) {
-                _ if picture_meters => 1.0,
                 // the physical daylight's sky and card where it lights the frame (by its weight)
                 Some(d) => {
                     let wt = d.weight;
@@ -3892,6 +3887,13 @@ impl SkyGpu {
                     Some(rd) => eo_sky::night::meter_room(f, &terms.weather, rd),
                     None => eo_sky::night::meter(f, &terms.weather, &dirs),
                 },
+            };
+            // (`--one-exposure-meter`) the camera's meter reads the drawn picture: no estimate under it
+            // outdoors (a deck's room and the photographed house keep theirs).
+            let sky_meter = {
+                use crate::one_exposure_meter as one;
+                let own = one::own_rule(cam.eye, room_dirs.is_some(), s.interior_meter.as_ref().filter(|_| !regional), s.exterior_camera.as_ref().filter(|_| !regional));
+                one::estimate(sky_meter, camera_on(&o), own)
             };
             // the playable house's interior meter (eo-app `--house-photo`): the light the
             // view takes in through the house's glazing, while the eye is inside it.

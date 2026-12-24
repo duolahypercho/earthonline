@@ -4468,6 +4468,8 @@ fn sf_select_receiver(
         "SURFACE_RELIEF" => crate::pbr_pipeline::surface_relief() && weather_fx_floor,
         "DECALS_BY_CAUSE" => crate::pbr_pipeline::decals_by_cause() && weather_fx_floor,
         "TRIM_SHEETS" => crate::pbr_pipeline::trim_sheets() && weather_fx_floor,
+        // (`--probe-handover`) only where the blend by gloss after the probe is compiled out
+        "PROBE_HANDOVER" => crate::probe_handover::wanted() && (f.unified_reflect || f.glass_rt) && weather_fx_floor,
         // (`--own-detail`) no made-up weave, glaze or pores over a material's own normal map
         "OWN_DETAIL" => crate::own_detail::wanted(),
         // (`--trim-on-masonry`) stone trim off painted stucco: the city's near pipelines only

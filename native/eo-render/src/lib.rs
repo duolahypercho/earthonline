@@ -71,6 +71,7 @@ pub mod lamps_once; // (`--listed-lamps-once`)
 pub mod model_lods; // (`--model-lods`)
 pub mod glass_runs; // (`--glass-by-material`)
 pub mod seamless_detail; // (`--seamless-detail`) no light grid where the close-range grain repeats
+pub mod probe_handover; // (`--probe-handover`) no step between the scene probe and the sky at roughness 0.5
 pub mod own_detail; // (`--own-detail`) no made-up detail over a material's own normal map
 pub mod one_exposure_meter; // (`--one-exposure-meter`) no sky estimate under the camera's own meter
 pub mod trim_on_masonry; // (`--trim-on-masonry`) no stone trim on painted stucco
