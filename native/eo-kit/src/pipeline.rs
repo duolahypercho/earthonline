@@ -213,6 +213,9 @@ pub struct Planned {
     /// The spec the archetype module wrote (before the factory's passes).
     pub spec: J,
     pub plan: Plan,
+    /// Parts taken out of `plan` for a cook, because an item stands in for them. What they
+    /// cause on the wall (`--wall-condition`) stays.
+    pub stripped: Vec<Part>,
 }
 
 static ROW_FRONT_FLOOR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
@@ -669,17 +672,88 @@ pub fn fenestrate_blind_walls(plan: &mut Plan, frame: &Frame, occ: &OcclusionInd
 
 /// `planArchetypeBuilding(building, { baseY, streets, neighbours })`.
 pub fn plan_building(rec: &LoadedRecord, world: &KitWorld, self_id: u32, base_y: f64) -> Option<Planned> {
+    plan_building_with(rec, world, self_id, base_y, &BTreeMap::new())
+}
+
+/// A window a wall is asked to have: its middle `s` along the frame's edge, its width, and its
+/// sill and head over the storey's floor (m).
+#[derive(Clone, Debug, PartialEq)]
+pub struct WallWindow {
+    pub storey: usize,
+    pub s: f64,
+    pub width: f64,
+    pub sill: f64,
+    pub head: f64,
+}
+
+/// A window at least this wide has a middle bar, as the archetypes' own back windows do (m).
+const MIDDLE_BAR_M: f64 = 1.15;
+/// Wall kept beside a window at the end of a wall (m).
+const WINDOW_END_M: f64 = 0.1;
+
+/// The bays that put `windows`, and nothing else, on a wall `length` long: one bay for all that
+/// stand over each other. None if two of a storey overlap or one passes the wall's end.
+fn window_bays(length: f64, storeys: usize, windows: &[WallWindow]) -> Option<Vec<J>> {
+    let mut sorted: Vec<&WallWindow> = windows.iter().filter(|w| w.storey < storeys).collect();
+    sorted.sort_by(|a, b| (a.s - a.width / 2.0).total_cmp(&(b.s - b.width / 2.0)));
+    let mut groups: Vec<(f64, f64, Vec<&WallWindow>)> = vec![];
+    for w in sorted {
+        let (a, b) = (w.s - w.width / 2.0, w.s + w.width / 2.0);
+        if a < WINDOW_END_M || b > length - WINDOW_END_M {
+            return None;
+        }
+        match groups.last_mut().filter(|g| a <= g.1) {
+            Some(g) if g.2.iter().any(|o| o.storey == w.storey) => return None,
+            Some(g) => {
+                g.1 = g.1.max(b);
+                g.2.push(w);
+            }
+            None => groups.push((a, b, vec![w])),
+        }
+    }
+    let mut start = 0.0;
+    let mut bays = vec![];
+    for (i, (_, end, own)) in groups.iter().enumerate() {
+        let stop = groups.get(i + 1).map_or(length, |next| (end + next.0) / 2.0);
+        let mut per = Map::new();
+        for k in 0..storeys {
+            let spec = own.iter().find(|w| w.storey == k).map_or(json!("blind"), |w| {
+                json!({
+                    "window": "punched", "offset": w.s - (start + stop) / 2.0, "openingWidth": w.width, "sillHeight": w.sill, "head": w.head,
+                    "mullions": if w.width >= MIDDLE_BAR_M { 1 } else { 0 }, "transoms": 0,
+                })
+            });
+            per.insert(k.to_string(), spec);
+        }
+        bays.push(json!({ "width": stop - start, "storeys": J::Object(per) }));
+        start = stop;
+    }
+    (!bays.is_empty()).then_some(bays)
+}
+
+/// `plan_building`, but each wall in `walls` (by the frame's edge) has the windows listed for it
+/// in place of its archetype's. A wall whose list does not fit it stays as it was.
+pub fn plan_building_with(rec: &LoadedRecord, world: &KitWorld, self_id: u32, base_y: f64, walls: &BTreeMap<usize, Vec<WallWindow>>) -> Option<Planned> {
     let c = classify_loaded(rec)?;
     let (mut frame, front, street_returns) = resolve_frame(rec, &c, world, self_id)?;
     mark_lot_line_walls(&mut frame, Some(&world.occlusion), self_id, c.height);
     if let Some(site) = &rec.pcg {
         let (spec, plan) = site.elevation(&c, &frame, base_y, &world.occlusion, self_id)?;
-        return Some(Planned { classified: c, frame, front, street_returns, spec, plan });
+        return Some(Planned { classified: c, frame, front, street_returns, spec, plan, stripped: vec![] });
     }
     // planArchetypeWithLotLines
-    let spec0 = archetypes::spec_for(c.archetype, &c, &frame);
+    let mut spec0 = archetypes::spec_for(c.archetype, &c, &frame);
     if spec0.is_null() {
         return None;
+    }
+    for edge in &frame.edges {
+        let storeys = spec0.arr("storeys").map_or(0, |s| s.len());
+        let Some(bays) = walls.get(&edge.index).and_then(|w| window_bays(edge.length, storeys, w)) else { continue };
+        let mut elevation = resolve_elevation(&spec0, edge);
+        for (key, value) in [("bays", J::Array(bays)), ("endPier", json!(0.0)), ("pierMin", json!(0.0))] {
+            set(&mut elevation, key, value);
+        }
+        by_edge_mut(&mut spec0).as_object_mut()?.insert(edge.index.to_string(), elevation);
     }
     let mut spec = spec0.clone();
     let opened = open_lot_line_walls(&mut spec, &frame, &world.occlusion, self_id);
@@ -735,7 +809,7 @@ pub fn plan_building(rec: &LoadedRecord, world: &KitWorld, self_id: u32, base_y:
     if let Some(infill) = city_infill {
         infill.record(&mut plan);
     }
-    Some(Planned { classified: c, frame, front, street_returns, spec: spec0, plan })
+    Some(Planned { classified: c, frame, front, street_returns, spec: spec0, plan, stripped: vec![] })
 }
 
 // ---------------------------------------------------------------------------
@@ -1009,12 +1083,51 @@ pub(crate) fn emit_rung(
     if let Some(cp) = &clutter {
         crate::clutter::emit(cp, rung, &drawn, &mut out);
     }
+    // (`--wall-condition`) wear on the street walls, each mark with its cause on the plan.
+    if crate::condition::enabled() {
+        crate::wall_marks::emit(planned, rung, &drawn, &mut out);
+    }
     (out, aside)
 }
 
 /// Resolve the street-return elevation helper for tests.
 pub fn elevation_for_edge(spec: &J, frame: &Frame, edge: usize) -> J {
     resolve_elevation(spec, &frame.edges[edge])
+}
+
+#[cfg(test)]
+mod wall_window_tests {
+    use super::*;
+
+    /// Each window lands where it was asked to be, on its own storey; one that does not fit is refused.
+    #[test]
+    fn windows_asked_for_stand_where_they_were_asked() {
+        let w = |storey, s, width| WallWindow { storey, s, width, sill: 1.0, head: 2.0 };
+        let asked = [w(1, 5.5, 1.2), w(1, 3.3, 0.9), w(0, 3.0, 1.0)];
+        let bays = window_bays(7.4, 2, &asked).expect("bays");
+        assert_eq!(bays.len(), 2, "the two that stand over each other share a bay");
+        let elevation = json!({ "window": "punched", "endPier": 0.0, "pierMin": 0.0, "bays": bays });
+        let layout = crate::elevation::layout_bays(7.4, &elevation, &json!({ "endPier": 0.6, "bayWidth": 3.0 }));
+        assert!((layout.scale - 1.0).abs() < 1e-9);
+        let mut found = vec![];
+        for bay in &layout.bays {
+            for k in 0..2 {
+                if crate::elevation::window_type_for(&elevation, bay, k).as_deref() == Some("punched") {
+                    let own = &bay.spec["storeys"][k.to_string()];
+                    let width = own.num("openingWidth");
+                    assert!(width <= bay.width + 1e-9);
+                    found.push((k, (bay.s0 + bay.s1) / 2.0 + own.num("offset"), width));
+                }
+            }
+        }
+        for a in &asked {
+            assert!(found.iter().any(|f| f.0 == a.storey && (f.1 - a.s).abs() < 1e-9 && (f.2 - a.width).abs() < 1e-9), "{a:?} in {found:?}");
+        }
+        assert_eq!(found.len(), asked.len());
+        assert!(window_bays(7.4, 2, &[w(1, 0.4, 0.9)]).is_none(), "past the wall's end");
+        assert!(window_bays(7.4, 2, &[w(1, 3.0, 1.0), w(1, 3.5, 1.0)]).is_none(), "one over the other");
+        assert!(window_bays(7.4, 2, &[]).is_none(), "nothing asked for");
+    }
 }
 
 #[cfg(test)]

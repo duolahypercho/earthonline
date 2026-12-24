@@ -1438,15 +1438,19 @@ pub(super) fn projected_area(m: &super::PlantMesh) -> f64 {
 struct Flora {
     mix: Vec<(usize, f64)>,
     mean_m2: f64,
+    /// The walk's scoring pitch (m), the grid the sidewalk shader draws.
+    pitch: Option<f64>,
 }
 
 fn flora_at(x: f64, z: f64) -> Option<Flora> {
     let s = eo_data::groundscale::scale();
     let (lat, lon) = eo_data::Frame::sf().unproject(x / s, z / s);
-    let mix = ids(urban_flora::at(lat, lon)?.weeds);
+    let region = urban_flora::at(lat, lon)?;
+    let mix = ids(region.weeds);
     let total: f64 = mix.iter().map(|m| m.1).sum();
     let mean_m2 = mix.iter().map(|m| m.1 * cover_m2(m.0)).sum::<f64>() / total.max(1e-9);
-    (mean_m2 > 0.0).then_some(Flora { mix, mean_m2 })
+    let pitch = region.scoring.and_then(scoring_pitch);
+    (mean_m2 > 0.0).then_some(Flora { mix, mean_m2, pitch })
 }
 
 /// The vacant and brownfield parcels (drawn plan), read once.
@@ -1468,10 +1472,14 @@ fn in_vacant(areas: &[eo_landmarks::plaza::Area], x: f64, z: f64) -> bool {
     areas.iter().any(|a| crate::roadway::point_in_ring(&a.polygon, x, z) && !a.holes.iter().any(|h| crate::roadway::point_in_ring(h, x, z)))
 }
 
-/// The SF walk's scoring pitch (m), the grid the sidewalk shader draws.
-fn scoring_pitch() -> Option<f64> {
-    static P: OnceLock<Option<f64>> = OnceLock::new();
-    *P.get_or_init(|| eo_data::CaStandards::bundled().and_then(|s| s.metric("sidewalk-scoring-grid-sf")).ok())
+/// A region's scoring pitch (m), each looked up once.
+fn scoring_pitch(key: &str) -> Option<f64> {
+    static P: OnceLock<std::collections::HashMap<&'static str, f64>> = OnceLock::new();
+    let all = P.get_or_init(|| match eo_data::CaStandards::bundled() {
+        Ok(s) => urban_flora::REGIONS.iter().filter_map(|r| r.scoring).filter_map(|k| Some((k, s.metric(k).ok()?))).collect(),
+        Err(_) => Default::default(),
+    });
+    all.get(key).copied()
 }
 
 /// The point moved onto the nearest joint of the walk's drawn scoring grid: along the
@@ -1536,7 +1544,6 @@ impl Out<'_> {
 fn caused(w: &PropsWorld, e: &Entry, basins: &[&Prop], o: &mut Out) {
     let Some(flora) = flora_at(e.points[0][0], e.points[0][1]) else { return };
     let per_m = |cover: f64| cover * BAND_M / flora.mean_m2;
-    let Some(pitch) = scoring_pitch() else { return };
     let curb = w.street.o.curb_top_width;
     let mut budget = std::collections::HashMap::new();
     let excluded = |x: f64, z: f64| {
@@ -1589,7 +1596,7 @@ fn caused(w: &PropsWorld, e: &Entry, basins: &[&Prop], o: &mut Out) {
                 }
                 let kd = BAND_M + middle * f64::from(unit(r.rotate_left(3)));
                 let (x0, z0, f) = at(e, s, side * (e.half + kd));
-                let (x, z) = onto_joint(x0, z0, [f.nx * side, f.nz * side], kd, pitch, r & 1 == 0);
+                let (x, z) = flora.pitch.map_or((x0, z0), |pitch| onto_joint(x0, z0, [f.nx * side, f.nz * side], kd, pitch, r & 1 == 0));
                 if joint_ok(x, z) && w.street.paved_layer_at(x, z) == Some(eo_street::Layer::Sidewalk) {
                     o.weed(&flora, r, x, w.ground(x, z), z, [f.tx, f.tz], crack_grad_at(w, x, z, f.tx, f.tz), &mut budget);
                 }
@@ -1797,6 +1804,13 @@ mod tests {
     fn poor_pavement_grows_more_weeds() {
         assert!(pci_density(Some(100)) < pci_density(Some(60)) && pci_density(Some(60)) < pci_density(Some(15)));
         assert!((pci_density(Some(100)) - 0.6).abs() < 1e-9);
+    }
+
+    #[test]
+    fn every_regions_scoring_grid_is_in_the_standards() {
+        for key in urban_flora::REGIONS.iter().filter_map(|r| r.scoring) {
+            assert!(scoring_pitch(key).is_some_and(|p| p > 0.1), "{key}");
+        }
     }
 
     #[test]

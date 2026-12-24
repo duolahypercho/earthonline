@@ -19,7 +19,7 @@ use super::{GroundPlant, Site, jitter};
 use crate::PropsWorld;
 use crate::roadway::{P2, Ring, seg_distance};
 use anyhow::{Context, Result, bail, ensure};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{OnceLock, RwLock};
 
 /// One planted (or kept bare) piece of ground, world metres.
@@ -73,6 +73,17 @@ pub fn revision() -> u32 {
     STORE.read().unwrap().revision
 }
 
+/// Whether `set` would take `plantings`; nothing changes.
+pub fn check(plantings: &[Planting]) -> Result<()> {
+    Store::default().set("check", plantings.to_vec())
+}
+
+/// Whether a planting that reaches into `cell` ([x0, z0, x1, z1]) was added, changed or removed
+/// after revision `since`. Past the changes kept, everything was.
+pub fn changed_since(since: u32, cell: [f64; 4]) -> bool {
+    STORE.read().unwrap().changed_since(since, cell)
+}
+
 /// Add the plantings' plants whose foot is in `cell` ([x0, z0, x1, z1]) to the street's.
 pub(crate) fn plant(w: &PropsWorld, cell: [f64; 4], out: &mut Vec<GroundPlant>) {
     let ground = |x: f64, z: f64, along: Option<P2>| {
@@ -82,7 +93,11 @@ pub(crate) fn plant(w: &PropsWorld, cell: [f64; 4], out: &mut Vec<GroundPlant>) 
     STORE.read().unwrap().plant(&ground, &w.ground_openings, cell, out);
 }
 
-static STORE: RwLock<Store> = RwLock::new(Store { sources: BTreeMap::new(), revision: 0 });
+static STORE: RwLock<Store> = RwLock::new(Store { sources: BTreeMap::new(), revision: 0, changes: VecDeque::new(), forgotten: 0 });
+
+/// The changed boxes kept, and how far a planting's plants reach past its box (m).
+const CHANGES: usize = 1024;
+const LEAN_M: f64 = 4.0;
 
 /// The squares a planting is sown by (m; divides the props' 32 m fine cell).
 const SQUARE_M: f64 = 0.5;
@@ -96,6 +111,10 @@ const GROW_MAX: f32 = 1.5;
 struct Store {
     sources: BTreeMap<String, Vec<Area>>,
     revision: u32,
+    /// (revision, box) of each planting that came, went or changed.
+    changes: VecDeque<(u32, [f64; 4])>,
+    /// The newest revision whose boxes are no longer kept.
+    forgotten: u32,
 }
 
 struct Area {
@@ -297,6 +316,25 @@ impl Area {
     }
 }
 
+/// The height kept clear over bare ground (m): 80 inches, the least headroom over a walk
+/// (2010 ADA Standards for Accessible Design, 307.4).
+const HEADROOM_M: f64 = 2.032;
+
+impl Area {
+    /// Whether a plant with its foot in this planting's outline meets the planting, whose
+    /// surface is at `y`: it reaches up to the surface, and its foot is no higher than what
+    /// grows there (over bare ground, than the headroom).
+    fn meets(&self, p: &GroundPlant, y: f64) -> bool {
+        let tall = match self.spec.height_m {
+            _ if self.spec.bare => HEADROOM_M,
+            Some(h) => f64::from(h[1]),
+            None => self.sown.iter().map(|s| f64::from(table()[s.0].height_m[1])).fold(0.0, f64::max),
+        };
+        let top = p.pos[1] + f64::from(table()[p.species as usize].height_m[1] * p.scale[1]);
+        top >= y && p.pos[1] <= y + tall
+    }
+}
+
 impl Store {
     fn set(&mut self, source: &str, plantings: Vec<Planting>) -> Result<()> {
         let mut seen = std::collections::BTreeSet::new();
@@ -306,25 +344,36 @@ impl Store {
             ensure!(!id.is_empty() && seen.insert(id.clone()), "{source}: planting ids must be given and differ ({id:?})");
             areas.push(Area::new(p).with_context(|| format!("{source}: planting {id}"))?);
         }
-        if areas.is_empty() {
-            self.sources.remove(source);
-        } else {
+        let old = self.sources.remove(source).unwrap_or_default();
+        self.revision = self.revision.wrapping_add(1);
+        let only = |a: &[Area], b: &[Area]| a.iter().filter(|a| !b.iter().any(|b| b.spec == a.spec)).map(|a| a.bounds).collect::<Vec<_>>();
+        for bounds in only(&old, &areas).into_iter().chain(only(&areas, &old)) {
+            self.changes.push_back((self.revision, bounds));
+        }
+        while self.changes.len() > CHANGES {
+            self.forgotten = self.changes.pop_front().map_or(0, |c| c.0);
+        }
+        if !areas.is_empty() {
             self.sources.insert(source.to_owned(), areas);
         }
-        self.revision = self.revision.wrapping_add(1);
         Ok(())
+    }
+
+    fn changed_since(&self, since: u32, cell: [f64; 4]) -> bool {
+        since < self.forgotten || self.changes.iter().rev().take_while(|c| c.0 > since).any(|(_, b)| overlaps(*b, cell))
     }
 
     fn plant(&self, ground: &dyn Fn(f64, f64, Option<P2>) -> (f64, [f32; 2]), openings: &[Ring], cell: [f64; 4], out: &mut Vec<GroundPlant>) {
         // (the widest a plant leans into the cell from beside it)
-        let near = |a: &&Area| a.bounds[0] < cell[2] + 4.0 && a.bounds[2] > cell[0] - 4.0 && a.bounds[1] < cell[3] + 4.0 && a.bounds[3] > cell[1] - 4.0;
+        let near = |a: &&Area| overlaps(a.bounds, cell);
         let areas: Vec<&Area> = self.sources.values().flatten().filter(near).collect();
         if areas.is_empty() {
             return;
         }
+        // (the street's plants stand on the ground, as a planting with no level does)
         out.retain(|p| {
             let [x, _, z] = p.pos;
-            !areas.iter().any(|a| a.touches(x, z, if a.spec.bare { reach(p) } else { 0.0 }))
+            !areas.iter().any(|a| a.touches(x, z, if a.spec.bare { reach(p) } else { 0.0 }) && a.spec.level_m.is_none_or(|y| a.meets(p, y)))
         });
         for a in &areas {
             a.feet(cell, &mut |id, x, z, line| {
@@ -341,18 +390,27 @@ impl Store {
                     seed: d.seed,
                 };
                 let r = reach(&p);
-                if areas.iter().any(|b| b.spec.bare && b.touches(x, z, r)) {
-                    return;
-                }
                 match a.spec.level_m {
                     Some(y) => p.pos[1] = y,
                     None if openings.iter().any(|o| o.touches(x, z, r)) => return,
                     None => (p.pos[1], p.grad) = ground(x, z, line),
                 }
+                let over = |b: &Area| match (a.spec.level_m, b.spec.level_m) {
+                    (None, None) => true,
+                    (_, level) => b.meets(&p, level.unwrap_or_else(|| ground(x, z, None).0)),
+                };
+                if areas.iter().any(|b| b.spec.bare && b.touches(x, z, r) && over(b)) {
+                    return;
+                }
                 out.push(p);
             });
         }
     }
+}
+
+/// Whether a planting's box can reach into `cell`.
+fn overlaps(b: [f64; 4], cell: [f64; 4]) -> bool {
+    b[0] < cell[2] + LEAN_M && b[2] > cell[0] - LEAN_M && b[1] < cell[3] + LEAN_M && b[3] > cell[1] - LEAN_M
 }
 
 /// How far a plant's leaves stand out from its foot (m).
@@ -506,6 +564,30 @@ mod tests {
         }
     }
 
+    /// A bed on a roof leaves the street under it alone, and a bed on the roof's own level or
+    /// just over the ground takes the place of what stands in it.
+    #[test]
+    fn planted_areas_at_a_level_leave_the_plants_of_other_storeys() {
+        let weed = |y: f64| GroundPlant { species: index("dandelion").unwrap() as u16, site: Site::Crack, pos: [2.0, y, 2.0], yaw: 0.0, scale: [1.0; 3], lean: 0.0, tint: [1.0; 3], grad: [0.0; 2], seed: 1 };
+        let left = |p: Planting, y: f64| {
+            let mut store = Store::default();
+            store.set("roof", vec![p]).unwrap();
+            let mut out = vec![weed(y)];
+            store.plant(&flat, &[], CELL, &mut out);
+            out.iter().any(|p| p.site == Site::Crack)
+        };
+        let bed = |level: Option<f64>| Planting { level_m: level, ..square("bed", 5.0, "poa", 0.3) };
+        assert!(left(bed(Some(9.0)), 2.0), "the street under a roof bed");
+        assert!(left(bed(Some(2.0)), 9.0), "a deck over a bed");
+        assert!(!left(bed(Some(2.02)), 2.0) && !left(bed(None), 2.0), "the ground it stands on");
+        let path = |level: Option<f64>| Planting { bare: true, plants: vec![], cover: 0.0, ..bed(level) };
+        assert!(left(path(Some(9.0)), 2.0) && !left(path(Some(2.0)), 2.0));
+        // a path on the ground clears the ground's bed and not the roof's
+        for (level, kept) in [(None, false), (Some(2.1), false), (Some(9.0), true)] {
+            assert_eq!(!planted(vec![bed(level), Planting { id: "path".into(), ..path(None) }], CELL).is_empty(), kept, "{level:?}");
+        }
+    }
+
     #[test]
     fn planted_areas_keep_the_height_they_ask_for() {
         let mut p = square("a", 5.0, "sowthistle", 0.5);
@@ -540,6 +622,26 @@ mod tests {
             println!("{}: {n} plants stand on it", a.spec.id);
         }
         println!("{} plants in all", plants.len());
+    }
+
+    #[test]
+    fn planted_areas_added_changed_and_removed_name_only_the_cells_they_touch() {
+        let mut store = Store::default();
+        let (here, far) = ([0.0, 0.0, 32.0, 32.0], [96.0, 96.0, 128.0, 128.0]);
+        let changed = |s: &Store, since| (s.changed_since(since, here), s.changed_since(since, far));
+        store.set("editor", vec![square("a", 5.0, "poa", 0.3)]).unwrap();
+        assert_eq!(changed(&store, 0), (true, false), "added");
+        let mut away = square("b", 5.0, "poa", 0.3);
+        away.outline.iter_mut().for_each(|p| *p = [p[0] + 100.0, p[1] + 100.0]);
+        store.set("editor", vec![square("a", 5.0, "poa", 0.3), away.clone()]).unwrap();
+        assert_eq!(changed(&store, 1), (false, true), "another added: the first is as it was");
+        store.set("editor", vec![square("a", 5.0, "poa", 0.4), away.clone()]).unwrap();
+        assert_eq!(changed(&store, 2), (true, false), "changed");
+        store.set("editor", vec![away]).unwrap();
+        assert_eq!(changed(&store, 3), (true, false), "removed");
+        assert_eq!(changed(&store, 4), (false, false));
+        // a plant leans in from a neighbouring cell
+        assert!(store.changed_since(0, [8.0, 0.0, 40.0, 32.0]) && !store.changed_since(0, [-64.0, 0.0, -32.0, 32.0]));
     }
 
     #[test]

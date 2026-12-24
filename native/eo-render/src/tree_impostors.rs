@@ -19,6 +19,10 @@ use crate::impostor_bake::{self, ImpostorInfo, ImpostorSet, Layout};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
+/// (`--plant-pictures`) the far pictures of the library's other plants.
+pub mod park_pictures;
+pub mod plant_pictures;
+
 pub const WGSL: crate::shader_src::WgslSrc = crate::shader_src::WgslSrc(|| crate::wgsl!("tree_impostors.wgsl"));
 /// What the draw and the far shadow casters share.
 pub const COMMON_WGSL: crate::shader_src::WgslSrc = crate::shader_src::WgslSrc(|| crate::wgsl!("tree_impostors_common.wgsl"));
@@ -153,6 +157,15 @@ pub fn shader_source(fallback: bool, late_discard: bool) -> String {
 }
 
 fn source_with(fallback: bool, late_discard: bool, full: bool, leaf_light: bool, size: bool) -> String {
+    source_for(fallback, late_discard, full, leaf_light, size, plant_pictures::enabled())
+}
+
+fn source_for(fallback: bool, late_discard: bool, full: bool, leaf_light: bool, size: bool, plants: bool) -> String {
+    park_select(&source_raw(fallback, late_discard, full, leaf_light, size, plants), park_pictures::enabled())
+}
+
+/// `source_for` with its `cp:` blocks still marked.
+fn source_raw(fallback: bool, late_discard: bool, full: bool, leaf_light: bool, size: bool, plants: bool) -> String {
     let box_detail = crate::wgsl!("box_detail.wgsl");
     let index = if fallback {
         "@group(2) @binding(5) var<storage, read> ft_list: array<u32>;\nfn ft_index(ii: u32) -> u32 { return ft_list[ii]; }\n"
@@ -176,7 +189,18 @@ fn source_with(fallback: bool, late_discard: bool, full: bool, leaf_light: bool,
         impostor_bake::COVER_TEST,
     ));
     let src = by_size_select(&crate::props::marker_select(&full_far_select(&src, full), "ll", leaf_light), size);
+    let src = crate::props::marker_select(&src, "pp", plants);
     if leaf_light { format!("{src}{}", crate::wgsl!("leaf_light.wgsl")) } else { src }
+}
+
+/// `src` with its `cp:` blocks and their constants (`--park-tree-pictures`); without the switch, as it was.
+fn park_select(src: &str, on: bool) -> String {
+    let src = crate::props::marker_select(src, "cp", on);
+    if !on {
+        return src;
+    }
+    let [a, b] = park_pictures::band();
+    format!("{src}const TI_FLAG_PARK: u32 = {}u;\nconst TI_PARK_BAND: vec2<f32> = vec2<f32>({a:?}, {b:?});\nconst TI_PARK_LIGHT: f32 = {:?};\n", park_pictures::FLAG_PARK, park_pictures::OWN_LIGHT)
 }
 
 /// The grid's and the tags' constants both modules read.
@@ -213,9 +237,45 @@ struct Atlas {
     albedo: wgpu::Texture,
     aux: wgpu::Texture,
     albedo_view: wgpu::TextureView,
+    aux_view: wgpu::TextureView,
     table: wgpu::Buffer,
+    /// (`--leaf-light`) the crowns' tables, a layer each.
+    light: Option<wgpu::Buffer>,
     bg: wgpu::BindGroup,
     bytes: u64,
+}
+
+/// (`--plant-pictures`) A tree or plant that is not in the far list (one placed by hand),
+/// drawn as its picture.
+#[derive(Clone, Copy, Debug)]
+pub struct Pictured {
+    /// `hlod_trees::FarTree::impostor`; its `tint` the props' lamp word for a plant.
+    pub tree: crate::hlod_trees::FarTree,
+    /// Its layer is in the plants' set (else in the trees').
+    pub plant: bool,
+    /// Where its mesh fades out (m); None: the street trees' band.
+    pub band: Option<[f32; 2]>,
+}
+
+/// Those of one set and band: one draw.
+struct Group {
+    plant: bool,
+    band: Option<[f32; 2]>,
+    params: wgpu::Buffer,
+    bg: wgpu::BindGroup,
+    count: u32,
+}
+
+/// `list` as its draws: by set and band, in the order first met.
+fn grouped(list: &[Pictured]) -> Vec<(bool, Option<[f32; 2]>, Vec<crate::hlod_trees::FarTree>)> {
+    let mut out: Vec<(bool, Option<[f32; 2]>, Vec<crate::hlod_trees::FarTree>)> = vec![];
+    for p in list {
+        match out.iter_mut().find(|g| g.0 == p.plant && g.1 == p.band) {
+            Some(g) => g.2.push(p.tree),
+            None => out.push((p.plant, p.band, vec![p.tree])),
+        }
+    }
+    out
 }
 
 /// The far shadow casters' pipeline and (once the set and the far map are both there) group.
@@ -269,6 +329,11 @@ pub struct TreeImpostors {
     layout: OnceLock<Layout>,
     shadow: Shadow,
     pub bytes: u64,
+    /// (`--plant-pictures`) the plants' layers, their upload, and the pictured objects.
+    plants: OnceLock<Atlas>,
+    plant_pending: Mutex<std::collections::VecDeque<Upload>>,
+    plants_up: AtomicBool,
+    groups: Mutex<Vec<Group>>,
 }
 
 pub struct TreeImpostorsInit<'a> {
@@ -383,7 +448,7 @@ impl TreeImpostors {
         let LabImpostors { draw: pipeline, shadow: spipe, albedo: albedo_pipeline } = pipes;
         let sampler = d.create_sampler(&wgpu::SamplerDescriptor { label: Some("tree-impostor-shadow-sampler"), mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, mipmap_filter: wgpu::MipmapFilterMode::Linear, ..Default::default() });
         let shadow = Shadow { pipeline: spipe, albedo_pipeline, bgl: sbgl, sampler, bg: OnceLock::new() };
-        Some(Self { pipeline, lab, bgl, params, fallback: i.fallback, atlas: OnceLock::new(), pending: Default::default(), ready: AtomicBool::new(false), layout: OnceLock::new(), shadow, bytes: std::mem::size_of::<Params>() as u64 })
+        Some(Self { pipeline, lab, bgl, params, fallback: i.fallback, atlas: OnceLock::new(), pending: Default::default(), ready: AtomicBool::new(false), layout: OnceLock::new(), shadow, bytes: std::mem::size_of::<Params>() as u64, plants: OnceLock::new(), plant_pending: Default::default(), plants_up: AtomicBool::new(false), groups: Default::default() })
     }
 
     /// The baked set (once; a later one is ignored): its layers' textures and the forms'
@@ -393,8 +458,39 @@ impl TreeImpostors {
         if self.atlas.get().is_some() || set.forms.is_empty() {
             return 0;
         }
+        let layout = set.layout;
+        let mut p = self.pending.lock().unwrap();
+        let (a, bytes) = self.layers(device, trees, list, set.forms, fades, &mut p);
+        drop(p);
+        let _ = self.layout.set(layout);
+        let _ = self.atlas.set(a);
+        bytes
+    }
+
+    /// The bind group drawing `trees` with the layers of `a`.
+    #[allow(clippy::too_many_arguments)]
+    fn bind(&self, device: &wgpu::Device, trees: &wgpu::Buffer, params: &wgpu::Buffer, list: Option<&wgpu::Buffer>, views: [&wgpu::TextureView; 2], table: &wgpu::Buffer, light: Option<&wgpu::Buffer>) -> wgpu::BindGroup {
+        let mut entries = vec![
+            wgpu::BindGroupEntry { binding: 0, resource: trees.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: params.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(views[0]) },
+            wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(views[1]) },
+            wgpu::BindGroupEntry { binding: 4, resource: table.as_entire_binding() },
+        ];
+        if let (true, Some(l)) = (self.fallback, list) {
+            entries.push(wgpu::BindGroupEntry { binding: 5, resource: l.as_entire_binding() });
+        }
+        if let Some(l) = light {
+            entries.push(wgpu::BindGroupEntry { binding: 6, resource: l.as_entire_binding() });
+        }
+        device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("tree-impostors-bg"), layout: &self.bgl, entries: &entries })
+    }
+
+    /// A set's textures and table, its levels queued on `p`; its bytes.
+    #[allow(clippy::too_many_arguments)]
+    fn layers(&self, device: &wgpu::Device, trees: &wgpu::Buffer, list: Option<&wgpu::Buffer>, forms: Vec<impostor_bake::Baked>, fades: &[[f32; 4]], p: &mut std::collections::VecDeque<Upload>) -> (Atlas, u64) {
         use wgpu::util::DeviceExt;
-        let n = set.forms.len() as u32;
+        let n = forms.len() as u32;
         let texture = |label: &str, side: u32, levels: u32, format| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
@@ -409,36 +505,22 @@ impl TreeImpostors {
         };
         let albedo = texture("tree-impostor-albedo", impostor_bake::SIDE, impostor_bake::LEVELS, wgpu::TextureFormat::Bc7RgbaUnormSrgb);
         let aux = texture("tree-impostor-aux", impostor_bake::AUX_SIDE, impostor_bake::AUX_LEVELS, wgpu::TextureFormat::Bc7RgbaUnorm);
-        let mut info: Vec<ImpostorInfo> = set.forms.iter().map(|f| f.info).collect();
+        let mut info: Vec<ImpostorInfo> = forms.iter().map(|f| f.info).collect();
         for (k, i) in info.iter_mut().enumerate() {
             i.fade = fades.get(k).copied().unwrap_or([0.0; 4]);
         }
         let table = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("tree-impostor-forms"), contents: bytemuck::cast_slice(&info), usage: wgpu::BufferUsages::STORAGE });
         let view = |t: &wgpu::Texture| t.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
         let (va, vx) = (view(&albedo), view(&aux));
-        let mut entries = vec![
-            wgpu::BindGroupEntry { binding: 0, resource: trees.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 1, resource: self.params.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&va) },
-            wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&vx) },
-            wgpu::BindGroupEntry { binding: 4, resource: table.as_entire_binding() },
-        ];
-        if let (true, Some(l)) = (self.fallback, list) {
-            entries.push(wgpu::BindGroupEntry { binding: 5, resource: l.as_entire_binding() });
-        }
         // (`--leaf-light`) how much sky and ground each form's crown sees, a table a layer
         let light = eo_props::crown_light::enabled().then(|| {
             use eo_props::crown_light::Table;
-            let b: Vec<u8> = set.forms.iter().flat_map(|f| f.light.as_deref().unwrap_or(&Table::NONE).to_bytes()).collect();
+            let b: Vec<u8> = forms.iter().flat_map(|f| f.light.as_deref().unwrap_or(&Table::NONE).to_bytes()).collect();
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("tree-impostor-light"), contents: &b, usage: wgpu::BufferUsages::STORAGE })
         });
-        if let Some(l) = &light {
-            entries.push(wgpu::BindGroupEntry { binding: 6, resource: l.as_entire_binding() });
-        }
-        let bg = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("tree-impostors-bg"), layout: &self.bgl, entries: &entries });
-        let bytes = set.bytes() + (info.len() * std::mem::size_of::<ImpostorInfo>()) as u64 + light.as_ref().map_or(0, |l| l.size());
-        let mut p = self.pending.lock().unwrap();
-        for (layer, f) in set.forms.into_iter().enumerate() {
+        let bg = self.bind(device, trees, &self.params, list, [&va, &vx], &table, light.as_ref());
+        let bytes = forms.iter().flat_map(|f| f.albedo.iter().chain(&f.aux)).map(|l| l.len() as u64).sum::<u64>() + (info.len() * std::mem::size_of::<ImpostorInfo>()) as u64 + light.as_ref().map_or(0, |l| l.size());
+        for (layer, f) in forms.into_iter().enumerate() {
             for (level, b) in f.albedo.into_iter().enumerate() {
                 p.push_back(Upload { aux: false, layer: layer as u32, level: level as u32, bytes: b });
             }
@@ -446,10 +528,73 @@ impl TreeImpostors {
                 p.push_back(Upload { aux: true, layer: layer as u32, level: level as u32, bytes: b });
             }
         }
+        (Atlas { albedo, aux, albedo_view: va, aux_view: vx, table, light, bg, bytes }, bytes)
+    }
+
+    /// (`--plant-pictures`) The plants' set (once), after the trees'; written by `pump`. Returns
+    /// the bytes allocated (0: nothing taken). A set larger than the device's layers is cut.
+    pub fn supply_plants(&self, device: &wgpu::Device, set: plant_pictures::PlantSet) -> u64 {
+        if self.plants.get().is_some() || self.atlas.get().is_none() {
+            return 0;
+        }
+        // (the trees' buffer of this group is never drawn: every pictured group binds its own)
+        let none = device.create_buffer(&wgpu::BufferDescriptor { label: Some("plant-pictures-none"), size: std::mem::size_of::<crate::hlod_trees::FarTree>() as u64, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false });
+        let mut forms = set.forms;
+        let most = device.limits().max_texture_array_layers.min(0x1000) as usize;
+        if forms.len() > most {
+            eprintln!("plant pictures: {} of {} fit the device's texture layers", most, forms.len());
+            forms.truncate(most);
+        }
+        if forms.is_empty() {
+            return 0;
+        }
+        let fades: Vec<[f32; 4]> = set.candidates.iter().map(|c| c.sphere).collect();
+        let mut p = self.plant_pending.lock().unwrap();
+        let (a, bytes) = self.layers(device, &none, Some(&none), forms, &fades, &mut p);
         drop(p);
-        let _ = self.layout.set(set.layout);
-        let _ = self.atlas.set(Atlas { albedo, aux, albedo_view: va, table, bg, bytes });
+        let _ = self.plants.set(a);
         bytes
+    }
+
+    /// (`--plant-pictures`) Every level of the plants' set written.
+    pub fn plants_ready(&self) -> bool {
+        self.plants_up.load(Ordering::Relaxed)
+    }
+
+    /// (`--plant-pictures`) The objects drawn as pictures outside the far list: the whole set each
+    /// time. Those of a set not supplied are left out.
+    pub fn set_pictured(&self, device: &wgpu::Device, queue: &wgpu::Queue, list: &[Pictured]) {
+        let mut groups = vec![];
+        for (plant, band, trees) in grouped(list) {
+            let Some(a) = (if plant { self.plants.get() } else { self.atlas.get() }) else { continue };
+            let buffer = |label: &str, bytes: &[u8], usage| {
+                let b = device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: bytes.len() as u64, usage: usage | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+                queue.write_buffer(&b, 0, bytes);
+                b
+            };
+            let own = buffer("pictured-trees", bytemuck::cast_slice(&trees), wgpu::BufferUsages::STORAGE);
+            let identity: Option<Vec<u32>> = self.fallback.then(|| (0..trees.len() as u32).collect());
+            let identity = identity.map(|v| buffer("pictured-list", bytemuck::cast_slice(&v), wgpu::BufferUsages::STORAGE));
+            let params = buffer("pictured-params", bytemuck::bytes_of(&Params { range: [0.0; 4], misc: [0.0; 4] }), wgpu::BufferUsages::UNIFORM);
+            let bg = self.bind(device, &own, &params, identity.as_ref(), [&a.albedo_view, &a.aux_view], &a.table, a.light.as_ref());
+            groups.push(Group { plant, band, params, bg, count: trees.len() as u32 });
+        }
+        *self.groups.lock().unwrap() = groups;
+    }
+
+    /// One frame of the plants' upload, once the trees' is done (from `update`: the far
+    /// layer stops calling `pump` then).
+    fn pump_plants(&self, queue: &wgpu::Queue) -> u64 {
+        let Some(a) = self.plants.get() else { return 0 };
+        if self.plants_up.load(Ordering::Relaxed) {
+            return 0;
+        }
+        let mut p = self.plant_pending.lock().unwrap();
+        let written = write_uploads(queue, a, &mut p);
+        if p.is_empty() {
+            self.plants_up.store(true, Ordering::Relaxed);
+        }
+        written
     }
 
     /// One frame of the layers' upload (at most `hlod_trees::WRITE_BYTES_PER_FRAME`); the
@@ -460,25 +605,11 @@ impl TreeImpostors {
             return 0;
         }
         let mut p = self.pending.lock().unwrap();
-        let mut written = 0usize;
-        while let Some(u) = p.front() {
-            if written > 0 && written + u.bytes.len() > crate::hlod_trees::WRITE_BYTES_PER_FRAME {
-                break;
-            }
-            let u = p.pop_front().unwrap();
-            let side = if u.aux { impostor_bake::AUX_SIDE } else { impostor_bake::SIDE } >> u.level;
-            queue.write_texture(
-                wgpu::TexelCopyTextureInfo { texture: if u.aux { &a.aux } else { &a.albedo }, mip_level: u.level, origin: wgpu::Origin3d { x: 0, y: 0, z: u.layer }, aspect: wgpu::TextureAspect::All },
-                &u.bytes,
-                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(side / 4 * 16), rows_per_image: Some(side / 4) },
-                wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 },
-            );
-            written += u.bytes.len();
-        }
+        let written = write_uploads(queue, a, &mut p);
         if p.is_empty() {
             self.ready.store(true, Ordering::Relaxed);
         }
-        written as u64
+        written
     }
 
     /// Every layer written: the tagged trees draw here, not as cards.
@@ -495,11 +626,27 @@ impl TreeImpostors {
         self.atlas.get().map_or(0, |a| a.bytes)
     }
 
+    /// (`--plant-pictures`) The plants' layers' bytes once supplied.
+    pub fn plant_bytes(&self) -> u64 {
+        self.plants.get().map_or(0, |a| a.bytes)
+    }
+
     /// The frame's hand-over ranges (`park`: the far cards' near and full, m).
     pub fn update(&self, queue: &wgpu::Queue, on: bool, park: [f32; 2]) {
         let [a, b] = street_band();
         let p = Params { range: [a, b, park[0], park[1]], misc: [(on && self.ready()) as u32 as f32, 0.0, 0.0, 0.0] };
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&p));
+        if self.ready() {
+            self.pump_plants(queue);
+        }
+        for g in self.groups.lock().unwrap().iter() {
+            let [a, b] = g.band.unwrap_or(street_band());
+            let up = self.ready() && (!g.plant || self.plants_ready());
+            // (the plants' pictures can be put away in the running game; their meshes then end as before)
+            let shown = !g.plant || crate::lab::toggle_bool("plant_pictures_draw", true);
+            let p = Params { range: [a, b, park[0], park[1]], misc: [(on && up && shown) as u32 as f32, 0.0, 0.0, 0.0] };
+            queue.write_buffer(&g.params, 0, bytemuck::bytes_of(&p));
+        }
     }
 
     /// (far_shadow.rs, in a ring tile's depth pass) The `count` far trees of `trees` as the far
@@ -534,7 +681,31 @@ impl TreeImpostors {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(2, &a.bg, &[]);
         draws(pass);
+        for g in self.groups.lock().unwrap().iter() {
+            pass.set_bind_group(2, &g.bg, &[]);
+            pass.draw(0..6, 0..g.count);
+        }
     }
+}
+
+/// The next levels of `p` into `a`'s textures (at most `hlod_trees::WRITE_BYTES_PER_FRAME`).
+fn write_uploads(queue: &wgpu::Queue, a: &Atlas, p: &mut std::collections::VecDeque<Upload>) -> u64 {
+    let mut written = 0usize;
+    while let Some(u) = p.front() {
+        if written > 0 && written + u.bytes.len() > crate::hlod_trees::WRITE_BYTES_PER_FRAME {
+            break;
+        }
+        let u = p.pop_front().unwrap();
+        let side = if u.aux { impostor_bake::AUX_SIDE } else { impostor_bake::SIDE } >> u.level;
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: if u.aux { &a.aux } else { &a.albedo }, mip_level: u.level, origin: wgpu::Origin3d { x: 0, y: 0, z: u.layer }, aspect: wgpu::TextureAspect::All },
+            &u.bytes,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(side / 4 * 16), rows_per_image: Some(side / 4) },
+            wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 },
+        );
+        written += u.bytes.len();
+    }
+    written as u64
 }
 
 #[cfg(test)]
@@ -716,6 +887,56 @@ mod tests {
         assert!((at(7.0) - 204.6).abs() < 0.5, "{}", at(7.0));
         assert!(at(3.0) < 90.0 && at(12.0) == SIZE_BAND_M[1]);
         assert_eq!(nearest_band(), street_band()[0], "the far trees' blocks as before without the switch");
+    }
+
+    /// (`--plant-pictures`) off, the draw has no line of it; on, both paths validate, plain and
+    /// with the other optional blocks.
+    #[test]
+    fn the_plant_picture_blocks_validate_and_are_absent_without_the_switch() {
+        use wgpu::naga;
+        use crate::look::{AAA_DETAIL, NATURE_CROWN, NATURE_FOLIAGE, NATURE_LOD_FADE, NATURE_TURF, ShaderFeatures};
+        let all = ShaderFeatures { nature: NATURE_CROWN | NATURE_LOD_FADE | NATURE_FOLIAGE | NATURE_TURF, aaa_buildings: AAA_DETAIL, clump_sward: true, tree_tone: true, ..ShaderFeatures::NONE };
+        for (fallback, late, full, light, size, f) in [(false, false, false, false, false, ShaderFeatures::NONE), (true, true, true, true, true, all)] {
+            let [off, on] = [false, true].map(|p| crate::look::with_shader_features(f, || source_for(fallback, late, full, light, size, p)));
+            for word in ["// pp:", "TI_FLAG_PLANT", "out.leaf_tint", "in.leaf_tint", "pp_plant", "pp_cut"] {
+                assert!(!off.contains(word), "{word}");
+            }
+            assert!(off.contains("if (!TI_LATE_DISCARD && cut) {") && off.contains("if (TI_LATE_DISCARD && cut) {"));
+            assert!(!on.contains("// pp:") && on.contains("if (!TI_LATE_DISCARD && pp_cut) {") && on.contains("if (TI_LATE_DISCARD && pp_cut) {"));
+            assert!(on.contains(&format!("const TI_FLAG_PLANT: u32 = {}u;", plant_pictures::FLAG_PLANT)));
+            assert_eq!(on.matches("discard;").count(), off.matches("discard;").count(), "no discard added");
+            let module = naga::front::wgsl::parse_str(&on).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&on)));
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&on)));
+        }
+    }
+
+    #[test]
+    fn the_park_picture_blocks_validate_and_are_absent_without_the_switch() {
+        use wgpu::naga;
+        for (light, plants) in [(false, false), (true, true)] {
+            let src = |on| {
+                let base = source_raw(false, false, true, light, true, plants);
+                park_select(&base, on)
+            };
+            let (off, on) = (src(false), src(true));
+            assert!(!off.contains("TI_PARK") && !off.contains("TI_FLAG_PARK") && !off.contains("// cp:"));
+            assert!(on.contains("handoff = TI_PARK_BAND;") && !on.contains("// cp:"));
+            assert_eq!(on.matches("discard;").count(), off.matches("discard;").count(), "no discard added");
+            for text in [&off, &on] {
+                let module = naga::front::wgsl::parse_str(text).unwrap_or_else(|e| panic!("{}", e.emit_to_string(text)));
+                naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).unwrap_or_else(|e| panic!("{}", e.emit_to_string(text)));
+            }
+        }
+    }
+
+    #[test]
+    fn pictured_objects_draw_once_a_set_and_band() {
+        let tree = |x: f32| crate::hlod_trees::FarTree::impostor([x, 0.0, 0.0], 0.0, [1.0; 3], 0, [1.0, 1.0], 0.0, 0);
+        let p = |x, plant, band| Pictured { tree: tree(x), plant, band };
+        let got = grouped(&[p(0.0, true, Some([52.8, 60.0])), p(1.0, false, None), p(2.0, true, Some([52.8, 60.0])), p(3.0, true, Some([88.0, 100.0]))]);
+        let shape: Vec<_> = got.iter().map(|g| (g.0, g.1, g.2.iter().map(|t| t.pos[0]).collect::<Vec<_>>())).collect();
+        assert_eq!(shape, [(true, Some([52.8, 60.0]), vec![0.0, 2.0]), (false, None, vec![1.0]), (true, Some([88.0, 100.0]), vec![3.0])]);
+        assert!(grouped(&[]).is_empty());
     }
 
     #[test]

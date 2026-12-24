@@ -206,6 +206,7 @@ impl State {
         if self.frozen {
             return;
         }
+        let was = self.stats;
         let ring = &mut self.rings[k];
         if ring.retry {
             // The first tile clears the back layer. Leave the sampled front
@@ -229,6 +230,21 @@ impl State {
         ring.retry = false;
         ring.trees_dirty = false;
         self.stats.redraws_started += 1;
+        let s = &self.stats;
+        let cause = if s.for_overflow > was.for_overflow {
+            "list overflow"
+        } else if s.for_first > was.for_first {
+            "first map"
+        } else if s.for_trees > was.for_trees {
+            "tree casters"
+        } else if s.for_sun > was.for_sun {
+            "sun turned"
+        } else if s.for_camera > was.for_camera {
+            "camera moved"
+        } else {
+            "restarted under way"
+        };
+        crate::cache_log::note("far_sun_maps", cause, u64::from(TILES * TILES));
     }
 }
 

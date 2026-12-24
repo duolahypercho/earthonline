@@ -1,0 +1,40 @@
+{
+ "item": "table_lamp_cloth_shade",
+ "front": "+Z",
+ "units": "m; plan axes x right, y back (away from the front), up; same origin as the GLB, where plan (x, y, up) is GLB (x, up, -y)",
+ "parts": [
+  {
+   "id": "switch",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.02,
+     0,
+     0.372
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 90.0
+   },
+   "nodes": [
+    "switch"
+   ],
+   "handle": [
+    0.046,
+    0.0,
+    0.372
+   ],
+   "prompt": "Turn lamp on",
+   "seconds": 0.3,
+   "collider": false,
+   "drives": [
+    "table_lamp_bulb"
+   ],
+   "opened_by": "hand",
+   "locked": false
+  }
+ ]
+}

@@ -1,0 +1,19 @@
+{
+ "item": "picture_frame_white_wide",
+ "front": "+Z",
+ "front_is": "image",
+ "boxes": [
+  {
+   "min": [
+    -0.3759,
+    -0.25,
+    0.0
+   ],
+   "max": [
+    0.3759,
+    0.25,
+    0.0331
+   ]
+  }
+ ]
+}

@@ -410,6 +410,16 @@ To add a setting, put a parameter with `scopes` in `native/eo-assets/data/settin
 read it with `LiveRecords::resolve` when a thing is placed or `scoped_revision` changes
 (eo-data `scoped.rs`).
 
+A walk-in house's items take `interior/item.x`, `.y`, `.z` (m, the building's frame), `.turn`,
+`.pitch`, `.roll` (deg), `.open` (0 to 1), `.visible`, `.lamp_on`, `.lamp_intensity` (cd) and
+`.lamp_colour` (K), and its own doors `interior/door.open` (0 to 1) and `.locked`. The object is
+`object/<building id>/<plan item id>`, e.g. `at.object/sf-building-1234/fridge`; one moving part
+or lamp may be named by its own plan id. Position and angles are set on one object only. Block and
+drawn-area scopes are not offered, and the front door does not take them. How the house sounds is
+`house/sound.*` (dB, Hz, m), for the world.
+A walk-in shop (`--walk-in-shops`) takes `interior/shop.busy` (times its usual guests), `.sit_minutes`
+and `.open`, by building, city or world.
+
 Not reached by an edit: the traced scene's copy of the vehicles' roughness, and a
 car painted in the garage, which keeps its paint. Restart the game for those.
 
@@ -894,6 +904,14 @@ with `performance_history` using `next` as `after`. Restart on a new
 session or a cursor gap. `performance_compare` takes two sample IDs of
 the same kind. Live timings describe the running game. They cannot
 attribute a change to another worktree.
+
+**Slow places.** A game started with `--slow-spots` writes one record for a
+place that stays over 10 ms (`--slow-spots-ms`). It also turns on and off while
+the game runs: `earth_apply` with `"slow_spots": true`, a limit in ms, or
+`false`. `performance_live` returns
+the newest as `slow`, `performance_history` pages them, and
+`python3 native/tools/slow_spots.py` lists them worst first with the
+`earth_ab.py` line that goes back to each.
 
 **Queue a controlled comparison.** The owner registers prebuilt release
 checkouts. For a switch comparison both roots can be the same. For two

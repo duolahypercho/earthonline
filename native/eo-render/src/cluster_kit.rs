@@ -178,7 +178,7 @@ fn prepare_filtered(
                 offsets.insert(rank, key);
             }
         }
-        object += u32::from(count > 0) + u32::from(glass > 0) + u32::from(b.tier_a_index_count > 0);
+        object += u32::from(count > 0) + u32::from(glass > 0) + b.clear_objects();
     }
     offsets
         .into_iter()
@@ -1357,9 +1357,7 @@ fn check_dense_blocks(virtual_geometry: bool) {
                 if g > 0 {
                     owner += 1;
                 }
-                if b.tier_a_index_count > 0 {
-                    owner += 1;
-                }
+                owner += b.clear_objects();
             }
             let cold_start = std::time::Instant::now();
             let cold = prepare(&a, &config, None);

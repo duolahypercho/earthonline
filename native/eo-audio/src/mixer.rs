@@ -111,6 +111,8 @@ pub enum Cmd {
     Stop { id: u32, fade_s: f32 },
     Listener(Listener),
     Bus { bus: Bus, gain: f32 },
+    /// A bus's high cut, Hz, over its sources' own (infinite: none).
+    BusCut { bus: Bus, hz: f32 },
     Master(f32),
     StopAll { fade_s: f32 },
     StopAllExcept { bus: Bus, fade_s: f32 },
@@ -260,6 +262,7 @@ pub struct Mixer {
     listener: Listener,
     bus_t: [f32; BUSES],
     bus_g: [f32; BUSES],
+    bus_cut: [f32; BUSES],
     master_t: f32,
     master_g: f32,
     lim_g: f32,
@@ -375,6 +378,7 @@ impl Mixer {
             listener: Listener::default(),
             bus_t: [1.0; BUSES],
             bus_g: [1.0; BUSES],
+            bus_cut: [f32::INFINITY; BUSES],
             master_t: 1.0,
             master_g: 1.0,
             lim_g: 1.0,
@@ -589,6 +593,7 @@ impl Mixer {
             }
             Cmd::Listener(l) => self.listener = l,
             Cmd::Bus { bus, gain } => self.bus_t[bus as usize] = gain.max(0.0),
+            Cmd::BusCut { bus, hz } => self.bus_cut[bus as usize] = hz.max(10.0),
             Cmd::Master(g) => self.master_t = g.max(0.0),
             Cmd::StopAll { fade_s } => self.stop_voices(fade_s, None),
             Cmd::StopAllExcept { bus, fade_s } => self.stop_voices(fade_s, Some(bus)),
@@ -626,13 +631,13 @@ impl Mixer {
                 let g = spatial::attenuation(d, &s.falloff) * e.gain_t * bus * bank_gain;
                 let (l, r) = spatial::pan_gains(x);
                 let dop = if s.doppler > 0.0 { spatial::doppler(&self.listener, e.pos, e.vel, s.doppler) } else { 1.0 };
-                let cut = spatial::air_cutoff_hz(d, z).min(e.lp_t);
+                let cut = spatial::air_cutoff_hz(d, z).min(e.lp_t).min(self.bus_cut[e.p.bus as usize]);
                 (g * l, g * r, rate_scale * dop, cut, d)
             }
             None => {
                 let g = e.gain_t * bus * bank_gain;
                 let (l, r) = spatial::pan_gains(e.pan_t);
-                (g * l, g * r, rate_scale, e.lp_t, 0.0)
+                (g * l, g * r, rate_scale, e.lp_t.min(self.bus_cut[e.p.bus as usize]), 0.0)
             }
         }
     }

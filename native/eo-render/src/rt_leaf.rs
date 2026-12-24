@@ -99,11 +99,18 @@ pub struct RtLeafPick {
     /// The close-interaction mesh (`crate::props_lib::NONE` without one) and its reach.
     pub close: u32,
     pub close_m: f32,
-    /// Level 1 ends here (`GpuPropModel::lod[1]`).
+    /// Level 1 ends here (`GpuPropModel::lod[1]`; for a plant without a picture of its own
+    /// at `SHADOW_NEAR_M`, `level1_end`).
     pub level1_m: f32,
     /// The model's bounding sphere (`GpuPropModel::center`, `radius`), model space.
     pub center: [f32; 3],
     pub radius: f32,
+}
+
+/// (`--tree-shadow-detail`) The end of a model's level 1 as a sun caster: a street tree's own
+/// (`casts.z`, a tree with a picture), any other plant's where the near cascade ends it.
+fn level1_end(m: &crate::props_lib::GpuPropModel) -> f32 {
+    if m.cast[2] != 0 { m.lod[1] } else { m.lod[1].min(SHADOW_NEAR_M.next_up()) }
 }
 
 impl RtLeafPick {
@@ -112,7 +119,7 @@ impl RtLeafPick {
     /// [`SHADOW_NEAR_M`]: with plant pages the near cascade draws the camera's own level there,
     /// so the coarsest one would shade less truly than the map it replaces.
     pub fn mesh_at(&self, d: f32) -> u32 {
-        self.mesh_with(d, crate::props::tree_shadow_detail())
+        self.mesh_with(d, crate::props::tree_shadow_detail_traced())
     }
 
     fn mesh_with(&self, d: f32, detail: bool) -> u32 {
@@ -297,7 +304,7 @@ pub(crate) fn build_with_wind(lib: &PropLibrary, mut wind: Option<&mut crate::rt
             continue;
         }
         let close = if m.meshes[3] != crate::props_lib::NONE && m.lod[2] > 0.0 { m.meshes[3] } else { crate::props_lib::NONE };
-        let pick = RtLeafPick { model_id: model, near: mesh_at(m, 1), far: mesh_at(m, 2), close, close_m: m.lod[2], level1_m: m.lod[1], center: m.center, radius: m.radius };
+        let pick = RtLeafPick { model_id: model, near: mesh_at(m, 1), far: mesh_at(m, 2), close, close_m: m.lod[2], level1_m: level1_end(m), center: m.center, radius: m.radius };
         let mut any = false;
         for mesh in [pick.near, pick.far, pick.close] {
             if mesh == crate::props_lib::NONE {
@@ -419,6 +426,15 @@ mod tests {
         let at = |detail| [2.0, 8.0, 30.0, 199.0, 200.0].map(|d| pick.mesh_with(d, detail));
         assert_eq!(at(false), [3, 1, 2, 2, 2]);
         assert_eq!(at(true), [3, 1, 1, 1, 2]);
+        // a shrub has no picture: the switch leaves it as the cascades draw it
+        let mut m: crate::props_lib::GpuPropModel = bytemuck::Zeroable::zeroed();
+        m.lod[1] = 200.0;
+        let shrub = RtLeafPick { level1_m: level1_end(&m), ..pick };
+        let at = |detail| [2.0, 8.0, 10.0, 10.1, 30.0, 199.0, 200.0].map(|d| shrub.mesh_with(d, detail));
+        assert_eq!(at(true), at(false));
+        assert_eq!(at(false), [3, 1, 1, 2, 2, 2, 2]);
+        m.cast[2] = 1;
+        assert_eq!(level1_end(&m), 200.0);
     }
 
     #[test]

@@ -1,0 +1,19 @@
+{
+ "item": "cardboard_box_taped",
+ "front": "+Z",
+ "front_is": "long-side",
+ "boxes": [
+  {
+   "min": [
+    -0.2579,
+    0.0,
+    -0.1935
+   ],
+   "max": [
+    0.2579,
+    0.3418,
+    0.1935
+   ]
+  }
+ ]
+}

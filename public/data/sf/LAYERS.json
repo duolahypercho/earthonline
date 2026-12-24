@@ -2,7 +2,7 @@
  "generated_by": "scripts/world-data/layer_manifest.py build",
  "note": "Every field is read from the files, their notices and the crates' sources; null means the notice does not state it. tier, coverage and known_errors are not recorded anywhere yet. crate_tables: the data the crates hold under native/<crate>/data and native/assets. Every open provenance gap is listed by name in scripts/world-data/layer-gaps.json, a list that only shrinks.",
  "counts": {
-  "layers": 40,
+  "layers": 41,
   "no_notice": 0,
   "no_licence": 1,
   "no_recorded_digest": 4,
@@ -850,6 +850,30 @@
     "builder": "native/eo-kit/examples/frontage_survey.rs",
     "builder_in_repo": true,
     "readers": null,
+    "tier": null,
+    "coverage": null,
+    "known_errors": null
+   },
+   {
+    "layer": "sf-park-trees.bin.gz",
+    "files": 1,
+    "bytes": 1077829,
+    "sha256": "76f06602934bfecb8b0676155b00ba33303a7269d92fc6dc5288a7d1a5c28981",
+    "notice": "public/data/sf/sf-park-trees.NOTICE.txt",
+    "licences": [
+     "ODbL-1.0",
+     "CC-BY-4.0"
+    ],
+    "recorded_output_sha256": "76f06602934bfecb8b0676155b00ba33303a7269d92fc6dc5288a7d1a5c28981",
+    "digest_matches_notice": true,
+    "retrieved": [
+     "2026-11-22"
+    ],
+    "builder": "native/tools/build-park-trees.py",
+    "builder_in_repo": true,
+    "readers": [
+     "eo-app"
+    ],
     "tier": null,
     "coverage": null,
     "known_errors": null

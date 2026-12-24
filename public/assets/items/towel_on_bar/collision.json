@@ -1,0 +1,19 @@
+{
+ "item": "towel_on_bar",
+ "front": "+Z",
+ "frame": "GLB axes: +Y up, +Z front, same origin",
+ "boxes": [
+  {
+   "min": [
+    -0.3398,
+    -0.2213,
+    -0.0
+   ],
+   "max": [
+    0.3398,
+    0.2213,
+    0.1079
+   ]
+  }
+ ]
+}

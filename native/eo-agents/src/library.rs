@@ -1006,6 +1006,10 @@ fn motion_key(h: &mut Sha256, motions: &MotionRoots, opts: CookOptions) {
             h.update(format!("{}|{}|{}|{}|{}|{}|{}|{}|{:?}", r.name, r.slot, r.female, r.male, r.start_s, r.start_m, r.seconds, r.fps, r.family).as_bytes());
         }
     }
+    // (`--walk-in-shops`) the seated sip; nothing added without it.
+    if opts.lounge_motions && crate::motion::walk_in_shops() && motions.any() {
+        h.update(b"shop-motions-v1");
+    }
     // (`--people-gait`) symmetric facing, foot-grounded multi-gait bake; nothing added without it.
     if opts.realistic_gait && motions.any() {
         h.update(b"realistic-gait");
@@ -1098,16 +1102,15 @@ impl Library {
         use glam::Vec3;
 
         anyhow::ensure!(self.test_player.is_none() && self.meshes.len() < MAX_MESHES, "no free agent mesh for the test player");
-        let body = crate::test_characters::cook(selection)?;
+        let mut body = crate::test_characters::cook(selection)?;
+        // (before anything else changes, so a refusal leaves the library as it was)
+        let layer = self.join_atlas(std::mem::take(&mut body.atlas))?;
         let preview = selection.preview.as_deref().map(|name| body.rig.clip(name).expect("verified preview name"));
         let mut bind = Pose::default();
         bind.sample(&body.rig, preview.unwrap_or_else(|| body.rig.idle()), 0.0, preview.is_some(), 1.0);
         let palette = (self.bones.len() / 3) as u32;
         let joints = (bind.rows.len() / 3) as u32;
         self.bones.extend(bind.rows);
-        let layer = self.atlases.len() as i32;
-        self.meta.atlas_res = body.atlas.res;
-        self.atlases.push(body.atlas);
 
         let model = self.models.len() as u32;
         let min = Vec3::from(body.tier.min);
@@ -1587,18 +1590,29 @@ impl Library {
         }
     }
 
+    /// Append one more body's atlas; returns its layer. The atlases are one
+    /// texture array, so it takes the library's size and format: the generated
+    /// cast's are plain RGBA8, and a compressed body joins them at its own mip
+    /// of their size. One that cannot is refused and nothing changes.
+    pub(crate) fn join_atlas(&mut self, mut atlas: Atlas) -> Result<i32> {
+        if self.atlases.first().is_some_and(|a| a.bc_levels == 0) {
+            atlas = plain_atlas(atlas, self.meta.atlas_res);
+        }
+        if let Some(a) = self.atlases.first() {
+            anyhow::ensure!(atlas.res == self.meta.atlas_res && atlas.bc_levels == a.bc_levels, "its atlas ({} px, {} levels) is not the library's ({} px, {} levels)", atlas.res, atlas.bc_levels, self.meta.atlas_res, a.bc_levels);
+        } else {
+            self.meta.atlas_res = atlas.res;
+        }
+        self.atlases.push(atlas);
+        Ok(self.atlases.len() as i32 - 1)
+    }
+
     /// Append one cooked creature: its bake to the joint buffer, its atlas, its
     /// four levels of detail and its model; returns the model.
     fn append_creature(&mut self, c: crate::creatures::Cooked) -> Result<u32> {
-        if let Some(a) = self.atlases.first() {
-            anyhow::ensure!(c.atlas.res == self.meta.atlas_res && c.atlas.bc_levels == a.bc_levels, "its atlas ({} px, {} levels) is not the library's ({} px, {} levels)", c.atlas.res, c.atlas.bc_levels, self.meta.atlas_res, a.bc_levels);
-        } else {
-            self.meta.atlas_res = c.atlas.res;
-        }
+        let layer = self.join_atlas(c.atlas)?;
         let skeleton = (self.bones.len() / 3) as u32;
         self.bones.extend_from_slice(&c.bones);
-        let layer = self.atlases.len() as i32;
-        self.atlases.push(c.atlas);
         let mut builder = Builder { lib: std::mem::take(self), mat_ids: HashMap::new() };
         let material = builder.material(&AgentMaterial { base: [1.0; 4], params: [1.0, 0.0, c.normal_strength, 0.0], layer, flags: M_ATLAS, ..Default::default() });
         let meshes: [u32; LODS] = std::array::from_fn(|i| builder.tier(&c.tiers[i], material, skeleton, c.joints));
@@ -2190,6 +2204,18 @@ fn cook_replacing(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motion
         return Err(anyhow!("agent library is empty"));
     }
     Ok(b.lib)
+}
+
+/// A block-compressed atlas as plain RGBA8 of `res` px: the level of its own
+/// chain of that size, decoded. As it came when the chain has no such level.
+fn plain_atlas(atlas: Atlas, res: u32) -> Atlas {
+    let level = (0..atlas.bc_levels).find(|&m| atlas.res >> m == res);
+    let Some(level) = level else { return atlas };
+    let maps = std::array::from_fn(|k| {
+        let at: usize = (0..level).map(|m| crate::rocketbox::bc_level_bytes(k, atlas.res >> m)).sum();
+        crate::rocketbox::bc_level_rgba(k, &atlas.bc[k][at..at + crate::rocketbox::bc_level_bytes(k, res)], res)
+    });
+    Atlas { res, maps, ..Atlas::default() }
 }
 
 /// the most meshes the agent cull addresses (its record keeps the mesh in 9 bits).

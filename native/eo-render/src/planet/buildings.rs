@@ -24,6 +24,8 @@ pub struct Buildings {
     pub producer_revisions: Vec<[u8; 32]>,
     /// One local facade row per placement. Never index city appearance data.
     pub appearances: Vec<[f32; 4]>,
+    /// Whose windows each row is, `<source>/<key>`, for the live glass settings (glass_settings.rs).
+    pub owners: Vec<crate::glass_settings::Owner>,
     /// (`--real-windows`) The glass carries its windows' frames (`window_frames`), so its panes
     /// draw rooms. Without them their bytes are paint and the rooms stay off (`surface_flags`).
     pub rooms: bool,
@@ -95,6 +97,11 @@ impl Buildings {
             eo_kit::appearance::APPEARANCE_FIRST_SILL.0,
             eo_kit::appearance::APPEARANCE_PITCH.0,
         ));
+        self.owners.push(crate::glass_settings::Owner {
+            group,
+            id: format!("{}/{}", placement.object.source, placement.object.key).into(),
+            at: [placement.anchor.lat(), placement.anchor.lon()],
+        });
         // A site fit changes the triangles but never the building's paint seed.
         let revision = if exterior.geometry_revision() == placement.resource.revision {
             revision
@@ -215,6 +222,7 @@ impl Buildings {
             + std::mem::size_of_val(&self.indices[..])
             + std::mem::size_of_val(&self.objects[..])
             + std::mem::size_of_val(&self.appearances[..])
+            + std::mem::size_of_val(&self.owners[..])
     }
 }
 

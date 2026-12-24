@@ -1106,6 +1106,7 @@ fn pr_leaf_irradiance(b: vec3f, world: vec3f, env_i: f32) -> vec3f {
     ao = ao * pr_crown_sky; // (`--crown-light`) the sky through the leaves above
 // sf:end
 // sf:FOLIAGE+
+    // rl= return pr_room_irr(irr, b.y) * ao;
     return irr * ao;
 }
 
@@ -2866,6 +2867,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
     lk_far_vertex = in.far_sun; // (`--prop-far-shadow`)
 // sf:end
     var m = materials[in.material];
+    // rl+ pr_room_at(in.world);
     // Every flag used by an opaque triangle is in the library's union.
     // Give the compiler that fact before it inlines the material branches.
     if (!allow_cut) {
@@ -3111,6 +3113,13 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
 // ll:on+
     if (by_leaf) {
         if ((m.flags & PR_LEAF) != 0u) {
+            if (pr_is_veg(inst.model) && inst.lamp != 0u) {
+                // a hill, park or yard tree's species colour and its own light: sRGB x 4 in the lamp word
+                s.albedo = s.albedo * srgb_decode(unpack4x8unorm(inst.lamp).rgb) * 4.0;
+            }
+// lsh:on+
+            pr_ll_printed = pr_lsh.x <= 0.0; // (`--leaf-shapes`) a drawn leaf has a tilt of its own
+// lsh:end
             return pr_leaf_lit(in, s, m, n, v, leaf_through, dpx, dpy);
         }
         // a limb inside the crown stands in its shade
@@ -4830,6 +4839,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
     var lamp_gain = 1.;
     if (leaf > 0.0 && (dot(-n, look.key_dir.xyz) > select(-0.28, 0., grove_blade) || (is_palm_pr && look.sun.y > -0.02))) {
         let sh_n_lf = select(-n, select(-n, n, n.y > 0.0), is_palm_pr);
+        // rl= leaf_sh = lk_shadow(in.world, sh_n_lf) * pr_room_sun;
         leaf_sh = lk_shadow(in.world, sh_n_lf);
     }
     if (grove_blade) {
@@ -4986,6 +4996,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
             // strictly 0 at night card6 and suppressed in wet overcast card5).
             let palm_day_k = smoothstep(0.08, 0.25, look.sun.y) * dry_w * dry_w * (1.0 - leaf_sh * 0.80);
             if (palm_day_k > 0.01) {
+                // rl= let sky_canyon = (look.hemi_sky.xyz * vec3<f32>(0.95, 1.14, 0.80) + look.ambient.xyz * vec3<f32>(1.02, 1.18, 0.76)) * pr_room_sky;
                 let sky_canyon = look.hemi_sky.xyz * vec3<f32>(0.95, 1.14, 0.80) + look.ambient.xyz * vec3<f32>(1.02, 1.18, 0.76);
                 let palm_t_ind = s.albedo * vec3<f32>(0.94, 1.28, 0.44);
                 let palm_crown_open = smoothstep(0.24, 0.86, s.ao) * smoothstep(-2.4, 0.9, in.local.y - 7.4);
@@ -5003,6 +5014,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
                 let crown_w = select(crown_h, 0.45 + 0.55 * crown_h, (m.flags & PR_LEAF) != 0u);
                 if (crown_w > 0.001) {
                     let ndl_f = dot(n, look.key_dir.xyz);
+                    // rl= let sun_vis = select(leaf_sh, max(leaf_sh, lk_shadow(in.world, n) * pr_room_sun), ndl_f > -0.15)
                     let sun_vis = select(leaf_sh, max(leaf_sh, lk_shadow(in.world, n)), ndl_f > -0.15)
                         * sky_cloud_transmittance(in.world);
                     if (sun_vis > 0.001) {
@@ -5061,6 +5073,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         let fp_fres = 0.035 + 0.965 * pow(1.0 - clamp(dot(s.n, v), 0.0, 1.0), 5.0);
         let fp_sky_c = (look.hemi_sky.xyz * 0.76 + look.ambient.xyz * 0.42) * vec3<f32>(0.88, 0.95, 1.08);
         let fp_sheen = fp_sky_c * (0.32 * fp_fres * fp_up * smoothstep(0.22, 0.88, s.ao) * (1.0 - 0.48 * s.rough) * fp_day / LK_PI);
+        // rl= m.emissive = vec4<f32>(m.emissive.rgb + (fp_sss + (fp_gnd + fp_mb + fp_sky_wrap + fp_sheen) * pr_room_sky) * leaf_g, m.emissive.w);
         m.emissive = vec4<f32>(m.emissive.rgb + (fp_sss + fp_gnd + fp_mb + fp_sky_wrap + fp_sheen) * leaf_g, m.emissive.w);
         }
 // sf:end
@@ -5212,6 +5225,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         let l = look.key_dir.xyz;
         let through = max(dot(-n, l), 0.0);
         let lobe = pow(max(dot(-v, l), 0.0), 6.0);
+        // rl= let sh = lk_shadow(in.world, n) * select(1.0, sky_cloud_transmittance(in.world), SF_VOL_CLOUDS && sky_vol_clouds_on(skyu.cirrus)) * pr_room_sun;
         let sh = lk_shadow(in.world, n) * select(1.0, sky_cloud_transmittance(in.world), SF_VOL_CLOUDS && sky_vol_clouds_on(skyu.cirrus));
         let vd = dot(in.world - look.cam_pos.xyz, look.cam_fwd.xyz);
         let fog = select(lk_smooth(look.fog.x, look.fog.y, vd), lk_fog_out, SF_AAA_DETAIL);
@@ -5231,6 +5245,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
             let sky_dome = look.hemi_sky.xyz * 0.52 + look.ambient.xyz;
             let wrap_k = select(0.20, 0.07, SF_PHOTOREAL);
             let sky_wrap = sky_dome * (s.albedo * vec3<f32>(0.86, 0.96, 0.72)) * (wrap_k * s.ao * s.ao / LK_PI) * day_f;
+            // rl= c = vec4<f32>(c.rgb + sky_wrap * (pr_room_sky * (1.0 - lk_fog_out)), c.a);
             c = vec4<f32>(c.rgb + sky_wrap * (1.0 - lk_fog_out), c.a);
         }
     }
@@ -5246,6 +5261,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         let wrap_front = max((dot(sh_n, l) + 0.20) / 1.20, 0.0);
         let fres = pow(1.0 - clamp(dot(sh_n, v), 0.0, 1.0), 3.2);
         let sh_bias_n = select(n, select(sh_n, -sh_n, dot(sh_n, l) < 0.0), SF_GAME_CINEMATIC);
+        // rl= let sh = lk_shadow(in.world, sh_bias_n) * sky_cloud_transmittance(in.world) * pr_room_sun;
         let sh = lk_shadow(in.world, sh_bias_n) * sky_cloud_transmittance(in.world);
         let vd = dot(in.world - look.cam_pos.xyz, look.cam_fwd.xyz);
         let fog = lk_smooth(look.fog.x, look.fog.y, vd);
@@ -5274,6 +5290,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
             sky_trans = max(sky_trans, fp_sky_t);
         }
 // sf:end
+        // rl= let trans = look.key.xyz * (blade_t * sss_term + s.albedo * velvet_rim) * sh * blade_day / LK_PI + sky_trans * pr_room_sky;
         let trans = look.key.xyz * (blade_t * sss_term + s.albedo * velvet_rim) * sh * blade_day / LK_PI + sky_trans;
         c = vec4<f32>(c.rgb + trans * (1.0 - fog), c.a);
     }

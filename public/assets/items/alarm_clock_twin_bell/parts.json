@@ -1,0 +1,81 @@
+{
+ "item": "alarm_clock_twin_bell",
+ "units": "m, +Y up, +Z front, item origin",
+ "front": "+Z",
+ "front_is": "face",
+ "bulb": null,
+ "parts": [
+  {
+   "name": "hour_hand",
+   "node": "hour_hand",
+   "asset": "alarm_clock_twin_bell__hour_hand",
+   "loaded_at": "item origin",
+   "motion": "turn",
+   "axis": [
+    0,
+    0,
+    -1
+   ],
+   "range_deg": "free",
+   "handle_point": [
+    0.0158,
+    0.0255,
+    0.0164
+   ],
+   "note": "turns about the axis through the pivot",
+   "pivot": [
+    0.0,
+    0.0658,
+    0.0161
+   ]
+  },
+  {
+   "name": "minute_hand",
+   "node": "minute_hand",
+   "asset": "alarm_clock_twin_bell__minute_hand",
+   "loaded_at": "item origin",
+   "motion": "turn",
+   "axis": [
+    0,
+    0,
+    -1
+   ],
+   "range_deg": "free",
+   "handle_point": [
+    -0.0466,
+    0.0918,
+    0.0152
+   ],
+   "note": "turns about the axis through the pivot",
+   "pivot": [
+    0.0,
+    0.0658,
+    0.0155
+   ]
+  },
+  {
+   "name": "second_hand",
+   "node": "second_hand",
+   "asset": "alarm_clock_twin_bell__second_hand",
+   "loaded_at": "item origin",
+   "motion": "turn",
+   "axis": [
+    0,
+    0,
+    -1
+   ],
+   "range_deg": "free",
+   "handle_point": [
+    0.0209,
+    0.1146,
+    0.0149
+   ],
+   "note": "turns about the axis through the pivot",
+   "pivot": [
+    0.0,
+    0.0658,
+    0.015
+   ]
+  }
+ ]
+}

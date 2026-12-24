@@ -49,7 +49,7 @@ fn append_sprays(big_layers: &mut Vec<Vec<u8>>, bytes: &[u8], mut leaf: PropMate
 }
 
 /// (`--species-bark`) Each survey model's wood material.
-struct Barks {
+pub(crate) struct Barks {
     /// The vegetation atlas's bark cell, which carries the wood's coordinates.
     cell: AtlasRect,
     materials: Vec<u32>,
@@ -154,7 +154,7 @@ const CAMERA_ONLY: u32 = 1; // props_cull.wgsl, PrModel.casts.w
 // The model transform still applies to every branch and attachment point.
 const BOX_CAST: u32 = 2;
 const BOX_SCALE: [f32; 4] = [0.002, 0.003, 0.005, 0.001];
-fn pack_bud(delta: [f32; 3], level: usize) -> Result<u32> {
+pub(crate) fn pack_bud(delta: [f32; 3], level: usize) -> Result<u32> {
     let mut packed = 0xc0000000u32 | ((level as u32) << 27);
     for (axis, value) in delta.into_iter().enumerate() {
         let q = (value / BOX_SCALE[level]).round();
@@ -173,7 +173,7 @@ pub(crate) fn complete_close_slots(models: &[GpuPropModel], count: usize, mesh_c
     }))
 }
 
-fn append(
+pub(crate) fn append(
     out: &mut Out, extras: &LibExtras, m_bark: u32, m_leaf: u32, barks: Option<&Barks>, models: &[SurveyModel],
     mut close: Option<impl Iterator<Item = Result<(usize, EzMesh)>>>,
 ) -> Result<()> {
@@ -316,7 +316,7 @@ mod tests {
         };
         let rows = &eo_props::arbor::species::SpeciesTable::get()?.rows;
         let row = |key: &str| rows.iter().position(|s| s.key == key).unwrap();
-        let models = [row("Platanus x hispanica"), row("Prunus serrulata"), row("Platanus racemosa")]
+        let models = [row("Platanus x hispanica"), row("Prunus serrulata"), row("Platanus racemosa"), row("Platanus occidentalis")]
             .map(|row| SurveyModel { row, transmission_class: 0, lods: std::array::from_fn(|_| mesh.clone()) });
         let mut out = Out {
             b: Builder::default(),
@@ -330,9 +330,10 @@ mod tests {
             missing: &mut vec![],
         };
         let barks = bark_materials(&mut out, &repo, &models, cell)?;
-        // two planes share a scan and a colour; the cherry has its own
-        assert_eq!((out.layers.len(), out.materials.len()), (2, 2));
-        assert_eq!(barks.materials, [0, 1, 0]);
+        // three planes share a scan and the last two its colour too; the London plane's colour was
+        // measured apart, and the cherry has a scan of its own
+        assert_eq!((out.layers.len(), out.materials.len()), (2, 3));
+        assert_eq!(barks.materials, [0, 1, 2, 2]);
         assert_eq!(out.layers[0][0].len(), (ALBEDO_RES * ALBEDO_RES * 4) as usize);
         assert_eq!(out.layers[0][1].len(), (AUX_RES * AUX_RES * 4) as usize);
         assert_eq!(out.layers[0][2].len(), (AUX_RES * AUX_RES * 4) as usize);

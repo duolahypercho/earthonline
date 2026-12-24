@@ -1,0 +1,110 @@
+{
+ "version": "items-broom_push_leaning-v1",
+ "title": "plastic_broom",
+ "author": "L",
+ "page": "https://polyhaven.com/a/plastic_broom",
+ "licence": "CC0-1.0",
+ "changes": [
+  "origin on the floor at the centre of the body footprint (offset [0.0, -0.0001, -0.2447] m)",
+  "front faces +Z, +Y up; node rotations baked into the vertices",
+  "painted out a printed maker name in plastic_broom at (1466, 1650, 1552, 1852) of 2048 px, all three maps",
+  "plastic_broom: albedo eased into 0.03-0.85 linear luminance (6.87% of used texels were below, 25.98% above)",
+  "plastic_broom: roughness limited to 0.04-0.98 (3.50% of used texels)",
+  "plastic_broom_bristles: albedo eased into 0.03-0.85 linear luminance (38.65% of used texels were below, 0.00% above)"
+ ],
+ "pivotAnchor": "floor mount; front +Z",
+ "front": "+Z",
+ "front_is": "room-side",
+ "bulb": null,
+ "assets": {
+  "broom_push_leaning": {
+   "path": "external/household-items/broom_push_leaning/broom_push_leaning.glb",
+   "sha256": "51d63fb8098b174893339ab2c12e7c56612c9cb66fc4f1904e10cf0355a5b575",
+   "bytes": 4840216,
+   "triangles": 18736,
+   "dimensionsM": [
+    0.4164,
+    1.1975,
+    0.5666
+   ],
+   "thinSheet": true,
+   "sourceSha256": "51d63fb8098b174893339ab2c12e7c56612c9cb66fc4f1904e10cf0355a5b575",
+   "sourceBytes": 4840216
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "plastic_broom.bin",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/plastic_broom/plastic_broom.bin",
+   "sha256": "236ced2fe52ffb6b890ca2e2aa8c1e3e2df538689fcbc77e9757f8e87819ff6c",
+   "bytes": 590400
+  },
+  {
+   "file": "plastic_broom_2k.gltf",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/plastic_broom/plastic_broom_2k.gltf",
+   "sha256": "14bdacb14fa3130182f94f40bb601f8a166e7d5f492f1d4f0c9e45f9e8f163d6",
+   "bytes": 4696
+  },
+  {
+   "file": "textures/plastic_broom_arm_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/plastic_broom/plastic_broom_arm_2k.jpg",
+   "sha256": "c4b3af9fd762d37321bbdd9c0f1d205faecebab5a1cb69f19f94de5e9bb40e0f",
+   "bytes": 1844552
+  },
+  {
+   "file": "textures/plastic_broom_diff_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/plastic_broom/plastic_broom_diff_2k.jpg",
+   "sha256": "151899083c03c1c5e8e0512e735753397387eb7b0a2d9b8ca9885917775eb820",
+   "bytes": 900392
+  },
+  {
+   "file": "textures/plastic_broom_nor_gl_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/plastic_broom/plastic_broom_nor_gl_2k.jpg",
+   "sha256": "95645d843dba6cc9c9cc6ebdc121954a5ffc59dbfb87c69ead4d4dff5d5ba669",
+   "bytes": 420853
+  }
+ ],
+ "sourceFilesChecked": true,
+ "generator": {
+  "script": "items/src-scripts/build.py",
+  "scriptSha256": "b6957f25a2977d5c3841475b354be7f01b8116f63e57aded922176ad81fe6ae0",
+  "blender": "4.5.3 LTS"
+ },
+ "original": {
+  "author": "L",
+  "link": "https://polyhaven.com/a/plastic_broom",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "plastic_broom.bin",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/plastic_broom/plastic_broom.bin",
+    "sha256": "236ced2fe52ffb6b890ca2e2aa8c1e3e2df538689fcbc77e9757f8e87819ff6c",
+    "bytes": 590400
+   },
+   {
+    "file": "plastic_broom_2k.gltf",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/plastic_broom/plastic_broom_2k.gltf",
+    "sha256": "14bdacb14fa3130182f94f40bb601f8a166e7d5f492f1d4f0c9e45f9e8f163d6",
+    "bytes": 4696
+   },
+   {
+    "file": "textures/plastic_broom_arm_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/plastic_broom/plastic_broom_arm_2k.jpg",
+    "sha256": "c4b3af9fd762d37321bbdd9c0f1d205faecebab5a1cb69f19f94de5e9bb40e0f",
+    "bytes": 1844552
+   },
+   {
+    "file": "textures/plastic_broom_diff_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/plastic_broom/plastic_broom_diff_2k.jpg",
+    "sha256": "151899083c03c1c5e8e0512e735753397387eb7b0a2d9b8ca9885917775eb820",
+    "bytes": 900392
+   },
+   {
+    "file": "textures/plastic_broom_nor_gl_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/plastic_broom/plastic_broom_nor_gl_2k.jpg",
+    "sha256": "95645d843dba6cc9c9cc6ebdc121954a5ffc59dbfb87c69ead4d4dff5d5ba669",
+    "bytes": 420853
+   }
+  ]
+ }
+}

@@ -10,7 +10,7 @@ use glam::Vec3;
 use wgpu::{BufferUsages as U, util::DeviceExt};
 
 fn pair(slot: usize) -> Pair {
-    Pair { slot, generation: 7, indices: 6, vertices: 6, wood_vertices: 3 }
+    Pair { slot, generation: 7, indices: 6, vertices: 6, wood_vertices: 3, reach: None }
 }
 
 fn original(row: u32) -> GpuObject {

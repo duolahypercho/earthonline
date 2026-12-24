@@ -33,7 +33,8 @@ pub(crate) fn in_city(_: &LiveRecords) -> Here<'static> {
     Here { city: Some(CITY), ..Default::default() }
 }
 
-fn block(id: &str) -> Option<Vec<[f64; 2]>> {
+/// The outline of the block the point `id` is in.
+pub(crate) fn block(id: &str) -> Option<Vec<[f64; 2]>> {
     let plan = PLAN.get_or_init(|| {
         let city = eo_data::DataPaths::discover().and_then(|p| eo_data::City::load(&p)).inspect_err(|e| eprintln!("live settings: no blocks: {e:#}")).ok()?;
         Some(Plan { streets: Streets::new(&city.roads), frame: GeoFrame::of_city(&city.meta) })

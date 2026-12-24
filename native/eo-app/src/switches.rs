@@ -251,12 +251,21 @@ pub const SWITCHES: &[Switch] = &[
     row("--full-far-crowns", "--no-full-far-crowns", C::Args, L::Leaves, false, false, "eo-render tree_impostors::set_full_far (main.rs)", "(opt-in, with --tree-impostors) the impostor outline keeps the three views' mean coverage, camera and far shadow")
         .probe(|a, _| Some(a.props2.full_far_crowns))
         .calls(&["tree_impostors::set_full_far("]),
-    row("--leaf-light", "--no-leaf-light", C::Args, L::Leaves, false, false, "eo-props crown_light::set_enabled (main.rs)", "(opt-in, with --natural-leaves) street trees' leaves lit by their place in the crown and a leaf's measured reflectance and transmittance, near and far")
+    row("--leaf-light", "--no-leaf-light", C::Args, L::Leaves, false, false, "eo-props crown_light::set_enabled (main.rs)", "(opt-in, with --natural-leaves) street, park, hill and yard trees' leaves lit by their place in the crown and a leaf's measured reflectance and transmittance, near and far")
         .probe(|a, _| Some(a.props2.leaf_light))
         .calls(&["crown_light::set_enabled("]),
+    row("--prop-room-light", "--no-prop-room-light", C::Args, L::Leaves, false, false, "eo-render props_yards::set_room_light (main.rs)", "(opt-in, with --interior-volumes) plants and other props take the registered rooms' light as walls do: sky and sun sealed by the room, open toward its portals, its bounce")
+        .probe(|a, _| Some(a.props2.prop_room_light))
+        .calls(&["set_room_light("]),
     row("--tree-screen-size", "--no-tree-screen-size", C::Args, L::Leaves, false, false, "eo-render tree_impostors::set_by_size (main.rs)", "(opt-in, with --tree-impostors) a street tree changes level, and hands over to its picture, by its size on the screen")
         .probe(|a, _| Some(a.props2.tree_screen_size))
         .calls(&["tree_impostors::set_by_size("]),
+    row("--plant-pictures", "--no-plant-pictures", C::Args, L::Leaves, false, false, "eo-render tree_impostors::plant_pictures::set_enabled (main.rs); eo-app props.rs `picture_bake`", "(opt-in, with --tree-impostors) a far picture for every library plant with none, by its size; plants placed by hand hand over to it")
+        .probe(|a, _| Some(a.props2.plant_pictures))
+        .calls(&["plant_pictures::set_enabled(", "plant_pictures::enabled("]),
+    row("--park-tree-pictures", "--no-park-tree-pictures", C::Args, L::Leaves, false, false, "eo-render tree_impostors::park_pictures::set_enabled (main.rs)", "(opt-in, with --tree-impostors) a far hill, park or woodland tree draws as a picture of its own model, not a drawn card")
+        .probe(|a, _| Some(a.props2.park_tree_pictures))
+        .calls(&["park_pictures::set_enabled("]),
     row("--tree-shadow-detail", "--no-tree-shadow-detail", C::Args, L::Leaves, false, false, "eo-render props::set_tree_shadow_detail (main.rs)", "(opt-in, with --tree-impostors) a street tree casts into the two nearer sun cascades from its middle level")
         .probe(|a, _| Some(a.props2.tree_shadow_detail))
         .calls(&["props::set_tree_shadow_detail("]),
@@ -502,6 +511,7 @@ pub const SWITCHES: &[Switch] = &[
         .probe(|a, _| Some(a.look.clump_sward)),
     row("", "--no-sward-park-map", C::CommandLine, L::Leaves, true, true, "eo-landmarks park_verge_life::sward_park_map (with --turf-sward; ground_cover.rs sward_lawn_at, eo-render lawn_blades.rs tufts_beside_sward, groundcover.rs init_lawn)", "with --turf-sward, Golden Gate Park's surveyed open lawn on the sward (in place of the park's lawn mats) and today's tufts on the grass the sward leaves")
         .calls(&["set_turf_sward(", "sward_park_map(", "sward_lawn_at(", "tufts_beside_sward("]),
+    row("--far-canopy", "--no-far-canopy", C::CommandLine, L::Leaves, false, false, "eo-render farshore.rs far_canopy (farshore.wgsl, the fc: blocks)", "(with --hill-cover) the far trees' canopy on the far terrain past the far plane"),
     row("--canopy-light", "--no-canopy-light", C::Args, L::Leaves, false, false, "eo-render canopy.rs (ShaderFeatures::canopy_light)", "the trees' crowns over the ground in the occlusion pass (opt-in in every mode)")
         .probe(|a, _| Some(a.look.canopy_light)),
     row("--leaf-litter", "--no-leaf-litter", C::CommandLine, L::Crate, false, true, "eo-render cc0::set_a_from_args (SET_A_LEAF_LITTER)", "the ground under trees and scrub as the CC0 fallen-leaves scan")
@@ -639,6 +649,8 @@ pub const SWITCHES: &[Switch] = &[
         .probe(|_, r| Some(eo_landmarks::vegetation::PlantDetail::from_args(r).shrub_leaves))
         .calls(&[".shrub_leaves"]),
     row("--lawn-depth-first", "--no-lawn-depth-first", C::CommandLine, L::Leaves, false, false, "eo-render lawn_blades/depth_first.rs", "(opt-in) the lawn blades' depth before their colour"),
+    row("--sward-light", "--no-sward-light", C::CommandLine, L::Leaves, false, false, "eo-render lawn_blades::sward::light", "(opt-in, with --turf-sward) the mown sward's sun and sky down each blade by canopy extinction, the ground between blades and past them at the stand's mean")
+        .calls(&["light::on("]),
     row("--open-scrub", "", C::CommandLine, L::Leaves, false, false, "eo-render vegetation_models::open_scrub; PropLibrary::key_with", "(opt-in) the scrub's mid and far dark cores as loose leaves of the same cover")
         .calls(&["open_scrub("]),
     row("--plant-cast-rule", "--no-plant-cast-rule", C::CommandLine, L::Leaves, false, false, "eo-landmarks vegetation::plant_detail (plant_cast_rule); eo-render props.rs F_PLANT_CAST, props_lib2.rs plant_casters, props_cull.wgsl pr_plant_casts", "G2: every plant that casts into no cascade of its own casts into the near one once its drawn height reaches two of its texels over the receiver bias; plants in water never")
@@ -670,6 +682,8 @@ pub const SWITCHES: &[Switch] = &[
     // ---- the city's hill parks (eo-app props/vegetation.rs, props/lidar_trees.rs) ----
     row("", "--no-lidar-trees", C::CommandLine, L::Leaves, true, true, "eo-app props/lidar_trees.rs", "the hill parks' trees as the USGS 3DEP lidar measured them, not the greens' 14 m lattice")
         .calls(&["lidar_trees::placed_in("]),
+    row("--measured-canopy", "--no-measured-canopy", C::CommandLine, L::Leaves, false, false, "eo-app props/lidar_trees.rs canopy", "(opt-in) every other green's trees measured from the height map (public/data/sf/sf-park-trees.bin.gz), in the lattice's place in both tiers")
+        .calls(&["canopy_asked(", "canopy_covers("]),
     row("", "--no-tree-variety", C::CommandLine, L::Leaves, true, true, "eo-app props/lidar_trees.rs variety_on", "the lidar parks' own species mixes, lean, hue and card shade. The same name is the inert wave-1 switch (--tree-variety above)")
         .calls(&["variety_on("]),
     row("--grove-trees", "--no-grove-trees", C::CommandLine, L::Query, false, true, "eo-app props/grove_trees.rs; eo-landmarks grove.rs grove_trees_on", "the Mount Sutro and Pioneer Park groves' cypress, pine and blue gum as the hill parks' coastal tree models in both tiers (near models, far cards), not the grove landmark's plain icosphere lumps")
@@ -775,6 +789,8 @@ pub const SHARED: &[(&str, &str)] = &[
 pub const NOT_VEGETATION: &[(&str, &str)] = &[
     ("--planet-turf", "the regional view's surveyed grass: a planet option only play.rs parses (flags.rs `planet` lists it)"),
     ("--no-planet-turf", "as --planet-turf"),
+    ("--planet-trees", "the regional view's trees from the city's own library: a planet option only play.rs parses, as --planet-turf"),
+    ("--no-planet-trees", "as --planet-trees"),
     ("--planet-cover", "the regional view's ground cover classes, as --planet-turf"),
     ("--no-planet-cover", "as --planet-cover"),
     ("--no-chert-ground", "the flora pass's Marin chert soil and rubble (eo-landmarks flora.rs:36-41): ground"),
@@ -846,23 +862,23 @@ pub const UI_ONLY: &[&str] = &["--yard-lidar-trees", "--no-yard-lidar-trees", "-
 /// Grass2, Grass3, plant detail and flora tables, the park's layers, the far layer's. The
 /// census keeps this list exact; the window's parsing is A2's (`--ui` is not the play look).
 pub const UI_REFUSES: &[&str] = &[
-    "--bank-casters", "--bare-ground", "--canopy-light", "--crown-light", "--far-palms", "--fern-pinnae", "--ground-cover", "--hill-cover", "--house-street-garden", "--ivy-albedo", "--lawn-albedo",
-    "--lawn-keep", "--lawn-mask-threads", "--lawn-pattern", "--lawn-tone", "--leaf-diag", "--leaf-shade", "--leaf-venation", "--mown-grass", "--natural-grass", "--natural-ground",
+    "--bank-casters", "--bare-ground", "--canopy-light", "--crown-light", "--far-canopy", "--far-palms", "--fern-pinnae", "--ground-cover", "--hill-cover", "--house-street-garden", "--ivy-albedo", "--lawn-albedo",
+    "--lawn-keep", "--lawn-mask-threads", "--lawn-pattern", "--lawn-tone", "--leaf-diag", "--leaf-shade", "--leaf-venation", "--measured-canopy", "--mown-grass", "--natural-grass", "--natural-ground",
     "--no-bank-casters", "--no-bare-ground", "--no-blade-shading", "--no-bloom-date", "--no-bluff-scrub", "--no-canopy-light", "--no-city-canopy-trees",
-    "--no-city-grass", "--no-city-planting", "--no-cliff-rock-cover", "--no-coastal-trees", "--no-crown-light", "--no-far-palms", "--no-far-species",
+    "--no-city-grass", "--no-city-planting", "--no-cliff-rock-cover", "--no-coastal-trees", "--no-crown-light", "--no-far-canopy", "--no-far-palms", "--no-far-species",
     "--no-far-tree-density", "--no-far-tree-light", "--no-fern-pinnae", "--no-flora", "--no-flora-flowers", "--no-gg2-far", "--no-gg2-vegetation", "--no-gg3",
     "--no-gg3-vegetation", "--no-golden-gate-park-all", "--no-grass-color-variety", "--no-grass-ramp", "--no-grass2", "--no-grass3", "--no-ground-cover",
     "--no-hill-cover", "--no-hlod-trees", "--no-house-street-garden", "--no-ivy-albedo", "--no-lawn-albedo", "--no-lawn-keep", "--no-lawn-mask-threads",
-    "--no-lawn-pattern", "--no-lawn-tone", "--no-leaf-shade", "--no-leaf-venation", "--no-lidar-trees", "--no-mat-free-meadow", "--no-meadow-breakup", "--no-meadow-cover",
+    "--no-lawn-pattern", "--no-lawn-tone", "--no-leaf-shade", "--no-leaf-venation", "--no-lidar-trees", "--no-mat-free-meadow", "--no-measured-canopy", "--no-meadow-breakup", "--no-meadow-cover",
     "--no-meadow-types", "--no-mown-grass", "--no-naip-planting", "--no-natural-grass", "--no-natural-ground", "--no-palm-detail", "--no-palm-leaflets", "--no-palm-variety",
     "--no-park-aaa-assets", "--no-park-aerial-ground", "--no-park-bank-flowers", "--no-park-bed-edges", "--no-park-canopy", "--no-park-conservatory",
     "--no-park-crown-views", "--no-park-cycle-verge", "--no-park-flower-detail", "--no-park-ground-cover", "--no-park-habitat", "--no-park-margins",
     "--no-park-materials", "--no-park-polo-hedge", "--no-park-trees", "--no-park-turf-fibres", "--no-park-verge-life", "--no-plant-cast-rule", "--no-plant-detail", "--no-scrub-bloom",
-    "--no-scrub-mounds", "--no-scrub-species", "--no-sward-park-map", "--no-temporal-lod-fade", "--no-tunnel-plant-clearance", "--no-turf", "--no-turf-sward",
+    "--no-scrub-mounds", "--no-scrub-species", "--no-sward-park-map", "--no-temporal-lod-fade", "--no-tunnel-plant-clearance", "--no-turf", "--no-turf-sward", "--no-sward-light",
     "--no-veg-scans", "--no-verge-bark", "--no-wet-foliage", "--palm-detail", "--palm-leaflets", "--palm-variety", "--park-aaa-assets", "--park-aerial-ground",
     "--park-bank-flowers", "--park-bed-edges", "--park-canopy", "--park-conservatory", "--park-crown-views", "--park-cycle-verge", "--park-flower-detail",
     "--park-ground-cover", "--park-habitat", "--park-margins", "--park-materials", "--park-polo-hedge", "--park-trees", "--park-turf-fibres",
-    "--park-verge-life", "--plant-bark", "--plant-cast-rule", "--shrub-leaves", "--open-scrub", "--temporal-lod-fade", "--turf", "--turf-sward", "--verge-bark", "--wet-foliage",
+    "--park-verge-life", "--plant-bark", "--plant-cast-rule", "--shrub-leaves", "--open-scrub", "--sward-light", "--temporal-lod-fade", "--turf", "--turf-sward", "--verge-bark", "--wet-foliage",
 ];
 
 /// Registered names the `--ui` window's parser takes and drops: the parse does not set the

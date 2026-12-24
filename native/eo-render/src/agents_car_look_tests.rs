@@ -5,7 +5,7 @@
 use super::together::{ALL, GLASS, check, features, module, module_of, name, spread, with};
 use super::*;
 use crate::agents::with_car_look;
-use crate::look::with_shader_features;
+use crate::look::{ShaderFeatures, with_shader_features};
 use crate::wgsl_cpu::{Shader, V};
 
 const DAY: &str = "ag_dg_";
@@ -117,8 +117,16 @@ fn every_module(what: &str) {
                         check(&format!("{what} receiver"), &crate::agents::opaque_receiver_source(&src, input, shade));
                     } else {
                         let rays = crate::agents::car_rt_glass_source(&src).expect("the windows' splice point");
-                        assert_eq!(rays.contains("ag_dg_open = ag_dg_saw("), day, "{what}: the windows' rays");
+                        assert_eq!(rays.contains("ag_dg_open = select(1.0, ag_dg_saw("), day, "{what}: the windows' rays");
                         check(&format!("{what} window rays"), &rays);
+                        // play's city has a market, whose lamps light what a window mirrors
+                        let market = ShaderFeatures {
+                            supermarket: true, interior_pbr: true, interior_volumes: true, source_lighting: true, rt_interior_emitters: true, ..features(true)
+                        };
+                        assert!(market.rt_interior_emitters_active());
+                        let rays = with_shader_features(market, || crate::agents::car_rt_glass_source(&src)).expect("the windows' splice point");
+                        assert!(rays.contains("= lk_interior_diffuser_d2("), "{what}: the market's lamps");
+                        check(&format!("{what} window rays by the market"), &rays);
                     }
                 });
             });
@@ -265,6 +273,60 @@ fn a_cabins_light_came_in_through_its_glass() {
         }
     }
     println!("{}", shown.join("\n"));
+}
+
+/// The traced passes take a surface's own indirect light out of its colour and put theirs in
+/// (rt_composite.rs): from a cabin or a driver, whose light is scaled to what the glass lets in,
+/// they take the scaled share, so no channel goes under zero. Off, the receivers' text is as it was.
+#[test]
+fn a_cabins_receiver_is_scaled_as_its_colour() {
+    let people = |day: bool| with_car_look(day, false, || {
+        with(GLASS, || with_shader_features(features(true), || crate::agents::opaque_receiver_source(&module(GLASS, false, features(true)), "AgOut", "ag_shade(in)")))
+    });
+    let cars = |bits: u32, day: bool| with_car_look(day, false, || {
+        with(bits, || {
+            let (input, shade) = crate::car_wear::receiver_entry();
+            with_shader_features(features(true), || crate::agents::opaque_receiver_source(&module(bits, true, features(true)), input, shade))
+        })
+    });
+    assert!(!cars(0, false).contains("ag_receiver_scale"), "off");
+    let calls = |src: &str| (src.matches("ag_receiver_scale(max(car.cg, 0.0)").count(), src.matches("ag_receiver_scale(vec3<f32>(seat.x)").count(), src.matches("fn ag_receiver_scale(").count());
+    assert_eq!(calls(&cars(GLASS, false)), (1, 0, 1), "the glass master alone");
+    let src = cars(ALL, true);
+    assert_eq!((calls(&src).0, calls(&src).2), (1, 1), "every switch");
+    let drivers = people(true);
+    assert_eq!((calls(&drivers).1, calls(&drivers).2), (1, 1), "drivers");
+    // (`--receivers-first`) the cars before the city are drawn with the same shaders
+    crate::receivers_first::set_on(true);
+    let first = (cars(ALL, true), people(true));
+    crate::receivers_first::set_on(false);
+    assert!(first == (src.clone(), drivers), "--receivers-first");
+    // after the colour's own scale, before anything is added to it
+    let scale = src.find("(c.rgb - cg_fog) * car.cg").unwrap();
+    let keep = src.find("ag_receiver_scale(max(car.cg").unwrap();
+    assert!(scale < keep && keep < src[scale..].find("cg_direct * ag_dg_sun").unwrap() + scale);
+
+    // a shaded seat under a blue sky: a cabin's traced light is a tenth of the map's
+    let s = Shader::new(wgpu::naga::front::wgsl::parse_str(&src).unwrap());
+    let (sky, seat_fog) = ([0.10f32, 0.16, 0.30], 0.0);
+    let left = |kept: f32| -> Vec<f32> {
+        for (g, v) in [("rtg_a", sky), ("rtg_b", [0.1; 3]), ("rtg_c", [0.01, 0.02, 0.04]), ("rtg_d", [0.04; 3]), ("rtg_k", [0.5; 3])] {
+            s.store(&s.global(g), V::vec(&[v[0], v[1], v[2], 0.7]));
+        }
+        s.call("ag_receiver_scale", vec![V::vec(&[kept; 3]), V::vec(&[kept * 2.0; 3])]);
+        let of = |g: &str| s.load(&s.global(g)).floats();
+        let (a, b, c, d, k) = (of("rtg_a"), of("rtg_b"), of("rtg_c"), of("rtg_d"), of("rtg_k"));
+        assert!([&a, &b, &c, &d, &k].iter().all(|v| v[3] == 0.7), "roughness, visibility and class stay");
+        assert!((k[0] - kept).abs() < 1e-6, "the sun by its own share");
+        (0..3).map(|i| {
+            let colour = seat_fog + (sky[i] + [0.01, 0.02, 0.04][i]) * 0.17; // as `ag_shade_all` leaves it
+            colour + (b[i] * sky[i] - a[i]) + (d[i] * sky[i] - c[i])
+        }).collect()
+    };
+    assert!(left(1.0).iter().all(|c| *c < 0.0), "taken out whole: {:?}", left(1.0));
+    let shaded = left(0.17);
+    assert!(shaded.iter().all(|c| *c > 0.0), "{shaded:?}");
+    assert!((shaded[2] / shaded[0] - sky[2] / sky[0]).abs() < 0.2, "the sky's own hue: {shaded:?}");
 }
 
 /// Where a window's ray met something, the daylight sky mix leaves its colour alone; the sky keeps

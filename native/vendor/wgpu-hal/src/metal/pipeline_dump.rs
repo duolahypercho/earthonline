@@ -7,6 +7,8 @@
 //! the same function without naga's loop counters (`.loops`), also without its
 //! ray query state (`.rays`), and with no run-time check at all (`.none`).
 //! `index.jsonl` has one line per pipeline.
+//!
+//! `EO_PIPELINE_DUMP_LABELS=<a,b>` keeps to the pipelines whose label has one of these in it.
 
 use alloc::{
     format,
@@ -41,8 +43,14 @@ fn dir() -> Option<&'static PathBuf> {
     .as_ref()
 }
 
-pub(super) fn on() -> bool {
+/// Whether the pipeline of this label is written.
+pub(super) fn on(label: Option<&str>) -> bool {
+    static LABELS: OnceLock<Option<String>> = OnceLock::new();
     dir().is_some()
+        && LABELS
+            .get_or_init(|| std::env::var("EO_PIPELINE_DUMP_LABELS").ok())
+            .as_ref()
+            .is_none_or(|l| l.split(',').any(|l| label.unwrap_or_default().contains(l)))
 }
 
 /// The same entry point with fewer of naga's run-time checks.
@@ -108,7 +116,9 @@ pub(super) fn stage(
 
 /// The pipeline this thread built, from its stages and `state` (JSON fields).
 pub(super) fn pipeline(kind: &str, label: Option<&str>, state: impl FnOnce() -> String) {
-    let Some(dir) = dir() else { return };
+    let Some(dir) = dir().filter(|_| on(label)) else {
+        return;
+    };
     let stages = STAGES.with(|s| core::mem::take(&mut *s.borrow_mut())).join(",");
     let state = state();
     let comma = if state.is_empty() { "" } else { "," };

@@ -1,0 +1,145 @@
+{
+ "version": "items-trash_can_metal-v1",
+ "title": "metal_trash_can",
+ "author": "GurJas Studios",
+ "page": "https://polyhaven.com/a/metal_trash_can",
+ "licence": "CC0-1.0",
+ "changes": [
+  "lid taken from beside the can, turned dome up, and rested on the rim, 1.7 degrees crooked and 9 mm off centre (chosen)",
+  "origin on the floor at the centre of the body footprint (offset [0.4998, 0.0001, 0.0] m)",
+  "front faces +Z, +Y up; node rotations baked into the vertices",
+  "metal_trash_can: 416 of 416 pieces that lay on other texels moved to their own patch, texels copied unchanged",
+  "metal_trash_can: albedo eased into 0.03-0.85 linear luminance (1.87% of used texels were below, 0.00% above)",
+  "metal_trash_can: roughness limited to 0.04-0.98 (13.94% of used texels)"
+ ],
+ "pivotAnchor": "floor mount; front +Z",
+ "front": "+Z",
+ "front_is": "side",
+ "bulb": null,
+ "assets": {
+  "trash_can_metal": {
+   "path": "external/household-items/trash_can_metal/trash_can_metal.glb",
+   "sha256": "c631f82a4a4e4cfbe725d55b2ab1adb5b938b621a546ea6d4befd45a05cf0e69",
+   "bytes": 4294060,
+   "triangles": 6428,
+   "dimensionsM": [
+    0.651,
+    0.9939,
+    0.5583
+   ],
+   "sourceSha256": "c631f82a4a4e4cfbe725d55b2ab1adb5b938b621a546ea6d4befd45a05cf0e69",
+   "sourceBytes": 4294060
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "metal_trash_can.bin",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/metal_trash_can/metal_trash_can.bin",
+   "sha256": "a9b9f526b655bef865933335f2cfc8c8f0bd1a35fda05b290a93e3061f2b6c8a",
+   "bytes": 378288
+  },
+  {
+   "file": "metal_trash_can_2k.gltf",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/metal_trash_can/metal_trash_can_2k.gltf",
+   "sha256": "6d1ebfbbd1fc4bfa59f5c9ab9138981200e67d9dcf30a405045f6e415153b633",
+   "bytes": 15481
+  },
+  {
+   "file": "textures/metal_trash_can_arm_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/metal_trash_can/metal_trash_can_arm_2k.jpg",
+   "sha256": "168c3143575152a64c4d5b205a53e0748d76eeb6ea8376e14914b41c9f6fd6a2",
+   "bytes": 2756651
+  },
+  {
+   "file": "textures/metal_trash_can_diff_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/metal_trash_can/metal_trash_can_diff_2k.jpg",
+   "sha256": "2f2cec31a3d8cd2117eb0358e253e53f78181310975441b9e6e45b580d0079e7",
+   "bytes": 2073937
+  },
+  {
+   "file": "textures/metal_trash_can_nor_gl_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/metal_trash_can/metal_trash_can_nor_gl_2k.jpg",
+   "sha256": "7bb12839b501bdb605be02a8ba86c3f283197ec35bbcb5be5a85e8cdfdb7f953",
+   "bytes": 3034809
+  },
+  {
+   "file": "textures/metal_trash_can_rust_arm_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/metal_trash_can/metal_trash_can_rust_arm_2k.jpg",
+   "sha256": "410d2508ed6ef2525f2126979f5a55f0f3d273bcb4ab5231f1a624c47f300488",
+   "bytes": 2270609
+  },
+  {
+   "file": "textures/metal_trash_can_rust_diff_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/metal_trash_can/metal_trash_can_rust_diff_2k.jpg",
+   "sha256": "b927a4eeb7be65eb8f0bb1fd8d4ae19647bf7a86759c09c0de43cdc8256a45d6",
+   "bytes": 2716140
+  },
+  {
+   "file": "textures/metal_trash_can_rust_nor_gl_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/metal_trash_can/metal_trash_can_rust_nor_gl_2k.jpg",
+   "sha256": "48c901b6acd1fa161fc9d0de0f4b6945629315133819f2d5ad5957a67686722c",
+   "bytes": 4229931
+  }
+ ],
+ "sourceFilesChecked": true,
+ "generator": {
+  "script": "items/src-scripts/build.py",
+  "scriptSha256": "5ded4132785cc1e160b2d27bbd3e01237ab156ad3693f82e381c0632b0c0d752",
+  "blender": "4.5.3 LTS"
+ },
+ "original": {
+  "author": "GurJas Studios",
+  "link": "https://polyhaven.com/a/metal_trash_can",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "metal_trash_can.bin",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/metal_trash_can/metal_trash_can.bin",
+    "sha256": "a9b9f526b655bef865933335f2cfc8c8f0bd1a35fda05b290a93e3061f2b6c8a",
+    "bytes": 378288
+   },
+   {
+    "file": "metal_trash_can_2k.gltf",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/metal_trash_can/metal_trash_can_2k.gltf",
+    "sha256": "6d1ebfbbd1fc4bfa59f5c9ab9138981200e67d9dcf30a405045f6e415153b633",
+    "bytes": 15481
+   },
+   {
+    "file": "textures/metal_trash_can_arm_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/metal_trash_can/metal_trash_can_arm_2k.jpg",
+    "sha256": "168c3143575152a64c4d5b205a53e0748d76eeb6ea8376e14914b41c9f6fd6a2",
+    "bytes": 2756651
+   },
+   {
+    "file": "textures/metal_trash_can_diff_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/metal_trash_can/metal_trash_can_diff_2k.jpg",
+    "sha256": "2f2cec31a3d8cd2117eb0358e253e53f78181310975441b9e6e45b580d0079e7",
+    "bytes": 2073937
+   },
+   {
+    "file": "textures/metal_trash_can_nor_gl_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/metal_trash_can/metal_trash_can_nor_gl_2k.jpg",
+    "sha256": "7bb12839b501bdb605be02a8ba86c3f283197ec35bbcb5be5a85e8cdfdb7f953",
+    "bytes": 3034809
+   },
+   {
+    "file": "textures/metal_trash_can_rust_arm_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/metal_trash_can/metal_trash_can_rust_arm_2k.jpg",
+    "sha256": "410d2508ed6ef2525f2126979f5a55f0f3d273bcb4ab5231f1a624c47f300488",
+    "bytes": 2270609
+   },
+   {
+    "file": "textures/metal_trash_can_rust_diff_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/metal_trash_can/metal_trash_can_rust_diff_2k.jpg",
+    "sha256": "b927a4eeb7be65eb8f0bb1fd8d4ae19647bf7a86759c09c0de43cdc8256a45d6",
+    "bytes": 2716140
+   },
+   {
+    "file": "textures/metal_trash_can_rust_nor_gl_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/metal_trash_can/metal_trash_can_rust_nor_gl_2k.jpg",
+    "sha256": "48c901b6acd1fa161fc9d0de0f4b6945629315133819f2d5ad5957a67686722c",
+    "bytes": 4229931
+   }
+  ]
+ }
+}

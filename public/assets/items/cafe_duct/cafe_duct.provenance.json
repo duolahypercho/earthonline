@@ -1,0 +1,29 @@
+{
+ "version": "items-cafe_duct-v1",
+ "title": "cafe duct",
+ "author": "Earth Online, with Poly Haven models and surfaces",
+ "page": "https://polyhaven.com",
+ "licence": "CC0-1.0",
+ "changes": [
+  "built by scripts/assets/build-shop-items.py; its materials baked into one texture set",
+  "3188 triangles brought to 3188"
+ ],
+ "front": "+Z",
+ "bulb": null,
+ "assets": {
+  "cafe_duct": {
+   "path": "external/household-items/cafe_duct/cafe_duct.glb",
+   "sha256": "59af69bdcb5461774ec9ba32e075c809fb88d757f9c16d0aac49af555b687a08",
+   "bytes": 223800,
+   "triangles": 3188,
+   "dimensionsM": [
+    0.364,
+    0.364,
+    6.7
+   ],
+   "sourceSha256": "59af69bdcb5461774ec9ba32e075c809fb88d757f9c16d0aac49af555b687a08",
+   "sourceBytes": 223800
+  }
+ },
+ "sources": []
+}

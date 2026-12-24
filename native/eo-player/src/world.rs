@@ -1163,6 +1163,55 @@ pub struct CollisionWorld {
     pub breakaway: crate::breakaway::Breakaway,
 }
 
+/// The `user_data` of a `MovableBox`'s collider: it moves, so a body inside an open
+/// building meets it (`meets_inside`). Clear of the drawn solids' mark and source bits.
+const MOVABLE_USER_DATA: u128 = 0x4d4f_5645; // "MOVE"
+
+/// The pace at which a body steps out of the way of a leaf it asked for (m/s).
+pub const GIVE_WAY_MPS: f64 = 0.8;
+
+/// Where a box stands: centre, half extents, yaw. For leaves that must not swing into a body.
+#[derive(Clone, Copy, Debug)]
+pub struct BoxPose {
+    pub centre: DVec3,
+    pub half: DVec3,
+    pub yaw: f64,
+}
+
+impl BoxPose {
+    /// Level distance from a standing body's feet to the box (negative inside), if they share its height.
+    pub fn distance(&self, feet: DVec3) -> Option<f64> {
+        let body = 2.0 * (tuning::capsule::RADIUS_M + tuning::capsule::HALF_HEIGHT_M);
+        if feet.y >= self.centre.y + self.half.y - 0.02 || feet.y + body <= self.centre.y - self.half.y {
+            return None;
+        }
+        let d = glam::DQuat::from_rotation_y(-self.yaw) * (feet - self.centre);
+        let (x, z) = (d.x.abs() - self.half.x, d.z.abs() - self.half.z);
+        Some(if x > 0.0 || z > 0.0 { x.max(0.0).hypot(z.max(0.0)) } else { x.max(z) })
+    }
+
+    /// Whether moving here from `from` brings the box further into the body at `feet`.
+    pub fn enters(&self, from: &BoxPose, feet: DVec3) -> bool {
+        self.distance(feet)
+            .is_some_and(|d| d < tuning::capsule::RADIUS_M && d < from.distance(feet).unwrap_or(f64::INFINITY) - 1e-9)
+    }
+
+    /// The level way from the box to a body at `feet`: the way to step back from a leaf.
+    pub fn away(&self, feet: DVec3) -> DVec3 {
+        let turn = glam::DQuat::from_rotation_y(self.yaw);
+        let d = turn.inverse() * (feet - self.centre);
+        let out = turn * DVec3::new(d.x - d.x.clamp(-self.half.x, self.half.x), 0.0, d.z - d.z.clamp(-self.half.z, self.half.z));
+        out.try_normalize().unwrap_or_else(|| turn * DVec3::Z * d.z.signum())
+    }
+
+    /// The upright, axis-aligned box round it.
+    pub fn bounds(&self) -> (DVec3, DVec3) {
+        let (s, c) = self.yaw.sin_cos();
+        let e = DVec3::new(c.abs() * self.half.x + s.abs() * self.half.z, self.half.y, s.abs() * self.half.x + c.abs() * self.half.z);
+        (self.centre - e, self.centre + e)
+    }
+}
+
 /// A freestanding box whose pose can change without recooking its city tile.
 /// Its dimensions and transform are expressed in world metres and radians.
 pub struct MovableBox(ColliderHandle);
@@ -1176,6 +1225,7 @@ impl MovableBox {
                 Group::ALL,
                 InteractionTestMode::And,
             ))
+            .user_data(MOVABLE_USER_DATA)
             .build();
         Self(world.physics.insert_collider(shape, None))
     }
@@ -2134,7 +2184,7 @@ impl CollisionWorld {
     /// moves (its door leaf, people, cars); not the fixed world under and round it (the terrain,
     /// a yard's paving and its edge faces run on into the outline): the house owns its inside.
     pub fn meets_inside(&self, b: u32, h: ColliderHandle, c: &Collider) -> bool {
-        c.parent().is_some() || self.open.get(&b).is_some_and(|shell| shell.contains(&h))
+        c.parent().is_some() || c.user_data == MOVABLE_USER_DATA || self.open.get(&b).is_some_and(|shell| shell.contains(&h))
     }
 
     /// Building `b` closed again: its shell removed and its prism back.
@@ -2353,4 +2403,51 @@ pub fn distance_to_ring(x: f64, z: f64, ring: &[[f64; 2]]) -> f64 {
         best = best.min((x - px).hypot(z - pz));
     }
     best
+}
+
+#[cfg(test)]
+mod movable_tests {
+    use super::*;
+    use crate::{Player, StepInput};
+
+    struct Flat;
+    impl GroundProvider for Flat {
+        fn ground_y(&self, _: f64, _: f64) -> f64 {
+            0.0
+        }
+    }
+
+    #[test]
+    fn a_body_in_an_open_building_meets_a_movable_box_but_not_the_fixed_world() {
+        let mut cw = CollisionWorld::new(Arc::new(Flat), Arc::new(BuildingSet::empty()), 1);
+        cw.load_blocking(DVec3::ZERO, 78.0);
+        let ring = [[-3.0, -3.0], [3.0, -3.0], [3.0, 3.0], [-3.0, 3.0]];
+        let floor = [
+            [[-3.0, 0.0, -3.0], [-3.0, 0.0, 3.0], [3.0, 0.0, 3.0]],
+            [[-3.0, 0.0, -3.0], [3.0, 0.0, 3.0], [3.0, 0.0, -3.0]],
+        ];
+        cw.open_building(1, &ring, &floor, &[]);
+        let door = MovableBox::new(&mut cw, DVec3::new(3.0, 1.0, 0.05), DVec3::new(0.0, 1.0, 0.0), 0.0);
+        // a fixed collider of the world's own, inside the outline and not of the shell
+        let fixed = ColliderBuilder::cuboid(3.0, 1.0, 0.05)
+            .translation(Vector::new(0.0, 1.0, 1.0))
+            .collision_groups(InteractionGroups::new(layer::WORLD, Group::ALL, InteractionTestMode::And))
+            .build();
+        cw.physics.insert_collider(fixed, None);
+        cw.step_physics();
+        let mut player = Player::new(DVec3::new(0.0, 0.0, -2.0), 0.0);
+        let forward = StepInput { move_y: 1.0, ..Default::default() };
+        for _ in 0..600 {
+            player.fixed_step(&mut cw, &forward);
+        }
+        let z = player.position(&cw).z;
+        assert!(z < -0.3, "walked through the door to {z}");
+        door.move_to(&mut cw, DVec3::new(0.0, 20.0, 0.0), 0.0);
+        cw.step_physics();
+        for _ in 0..600 {
+            player.fixed_step(&mut cw, &forward);
+        }
+        let z = player.position(&cw).z;
+        assert!(z > 1.5, "stopped at {z}");
+    }
 }

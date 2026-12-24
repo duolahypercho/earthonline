@@ -6,10 +6,11 @@
 //! the running game shows in the next frame (eo-assets `material_live`). For an A/B,
 //! `glass_types` (lab.rs: a job's toggle, else `EO_LAB_GLASS_TYPES`) names a copy of the
 //! shared table, read again whenever it is saved. Values that cannot be drawn are reported
-//! once and the last good ones stay.
+//! once and the last good ones stay. One building or place has glass of its own by the live
+//! settings `window/glass` (glass_settings.rs).
 
 use anyhow::{Context, Result, ensure};
-use eo_assets::material_live::store;
+use eo_assets::material_live::{LiveRecords, store};
 use eo_assets::material_record::{Record, RecordSet, shared};
 use std::sync::Mutex;
 use std::time::SystemTime;
@@ -51,14 +52,21 @@ fn recorded() -> Rows {
     *R.get_or_init(|| shared().and_then(|set| rows_of(|id| set.get(id))).unwrap_or_else(|e| panic!("window glass: {e:#}")))
 }
 
-/// The shared records' rows as they are now.
-fn edited() -> Rows {
+/// The shared records' rows as `s` has them now.
+pub(crate) fn of(s: &LiveRecords) -> Rows {
+    rows_of(|id| s.get(id)).unwrap_or_else(|_| recorded())
+}
+
+/// The shared records' rows as they are now, with what is set for all of the city over them
+/// (`regional`: of the world).
+fn edited(regional: bool) -> Rows {
     static LIVE: Mutex<Option<(u64, Rows)>> = Mutex::new(None);
     let mut live = LIVE.lock().unwrap();
     let mut s = store();
     if live.is_none() {
         s.add_shared().unwrap_or_else(|e| panic!("window glass: {e:#}"));
         TYPES.iter().for_each(|name| s.set_drawn(&format!("glass/{name}")));
+        s.set_drawn(crate::glass_settings::RECORD);
     }
     let last = live.map_or_else(recorded, |(_, rows)| rows);
     if live.is_none_or(|(revision, _)| revision != s.revision()) {
@@ -68,13 +76,13 @@ fn edited() -> Rows {
         });
         *live = Some((s.revision(), rows));
     }
-    live.as_ref().unwrap().1
+    crate::glass_settings::everywhere(&mut s, regional, &live.as_ref().unwrap().1)
 }
 
 /// This frame's rows.
-pub fn rows() -> Rows {
+pub fn rows(regional: bool) -> Rows {
     static FILE: Mutex<Option<(String, Option<SystemTime>, Rows)>> = Mutex::new(None);
-    let Some(path) = crate::lab::toggle("glass_types") else { return edited() };
+    let Some(path) = crate::lab::toggle("glass_types") else { return edited(regional) };
     let saved = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
     let mut live = FILE.lock().unwrap();
     if live.as_ref().is_none_or(|(p, s, _)| *p != path || *s != saved) {
@@ -154,19 +162,19 @@ mod tests {
     /// An edit in the running game is in the next frame's rows, and taken back leaves the first ones.
     #[test]
     fn an_edit_to_a_shared_glass_is_in_the_next_rows() {
-        let first = edited();
+        let first = edited(false);
         assert_eq!(first, recorded());
         store().set("glass/shop", &Fields::from([("tv_b".to_owned(), Value::Number(0.7))])).unwrap();
         let mut want = first;
         want[2][1] = 0.7;
-        assert_eq!(edited(), want);
+        assert_eq!(edited(false), want);
         // dirt past what is drawn, and a pane that would give more light than it gets
         for (field, value) in [("dirt", 9.0), ("tv_b", 0.99)] {
             assert!(store().set("glass/shop", &Fields::from([(field.to_owned(), Value::Number(value))])).is_err(), "{field}");
         }
-        assert_eq!(edited(), want, "a refused edit changes nothing");
+        assert_eq!(edited(false), want, "a refused edit changes nothing");
         store().undo().unwrap();
-        assert_eq!(edited(), first);
+        assert_eq!(edited(false), first);
         assert!(store().is_drawn("glass/home"));
     }
 }

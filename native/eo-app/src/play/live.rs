@@ -187,6 +187,7 @@ pub(super) struct Session {
     city_lights: Option<u32>,
     /// (scene version, when) the placed plants were last handed to the props.
     plants_synced: Option<(u64, Instant)>,
+    roofs: editor::Roofs,
     seen: VecDeque<(String, String, String, Value)>,
     started: Option<Instant>,
     test_seconds: Option<u64>,
@@ -373,6 +374,7 @@ impl Session {
             activated: 0,
             city_lights: None,
             plants_synced: None,
+            roofs: editor::Roofs::default(),
             seen: VecDeque::new(),
             started: None,
             test_seconds: std::env::var("EO_LIVE_TEST_SECONDS")
@@ -512,7 +514,7 @@ impl Session {
                 page
             }
             Command::Features {} => {
-                json!({"panels":PAGES,"boolean":crate::flags::names().collect::<Vec<_>>(),"hour":"0 <= hour < 24","fov":"25-110 degrees or null",
+                let mut features = json!({"panels":PAGES,"boolean":crate::flags::names().collect::<Vec<_>>(),"hour":"0 <= hour < 24","fov":"25-110 degrees or null",
                 "weather":WEATHER_CYCLE.map(weather_label),"panel":"page name or null to close",
                 "flags":{"actions":["on","off","toggle"],"prefix":"optional name prefix matching live fields or CLI parameters, e.g. cloud, lamp, wet; empty, all or * selects every flag",
                     "controller":"set flags to on, off or toggle, or {action, prefix}; expands to the live boolean fields in one undoable change",
@@ -550,7 +552,11 @@ impl Session {
                         "passes":["city classes (with the traced G-buffer twins)","sky","post (not cinematic or photo finish)"],
                         "preview_only":["agents","props","preview models"],
                         "flow":"Start with EO_LIVE=edit EO_LIVE_GAME=1. earth_watch with target game swaps the play frame's own pipelines at a frame boundary once compiled; earth_frame shows it with RT, water and history. Errors keep the last good version; earth_unwatch restores the host."}},
-                "rebuild":"Rust, new pipeline layouts and modules outside hot_reload.shaders require a build or reload."})
+                "rebuild":"Rust, new pipeline layouts and modules outside hot_reload.shaders require a build or reload."});
+                // (apart: one more entry is past the macro's recursion limit)
+                features["planting.<id>"] = editor::planting_features();
+                features["slow_spots"] = json!("false off; true or a number of ms (0.1-1000, true is 10): write a record where 30 frames in a row take longer (slow_spots.py)");
+                features
             }
             Command::Reload {
                 actor,
@@ -918,9 +924,16 @@ impl Session {
 
     /// The placed plants and planters to the props, and the props' plants to the
     /// catalog. A plant with no `wind` of its own stands still under a roof: a ray
-    /// straight up from it meets the fixed world. It is asked again each second, as
-    /// the collision streams in.
+    /// straight up from it meets the fixed world. A few are asked again each second
+    /// (`Roofs`), as the collision streams in.
     pub(super) fn sync_plants(&mut self, props: &mut crate::props::PropsRuntime, cw: &eo_player::world::CollisionWorld) {
+        use eo_props::ground_plants as ground;
+        self.scene.catalog.planted_areas = ground::on(ground::AREAS);
+        if std::mem::take(&mut self.scene.plantings_dirty)
+            && let Err(e) = ground::areas::set(editor::SOURCE, self.scene.plantings())
+        {
+            eprintln!("live editor: {e:#}");
+        }
         if self.scene.catalog.plants.is_empty()
             && let Some(plants) = props.plants()
         {
@@ -932,10 +945,14 @@ impl Session {
             return;
         }
         self.plants_synced = Some((self.scene.version, now));
+        self.roofs.turn();
+        let roofs = &mut self.roofs;
         let placements = self.scene.placements(|p| {
-            // (from 5 cm over its foot, clear of the floor it stands on; 10 km is past any roof)
-            let from = glam::DVec3::new(f64::from(p[0]), f64::from(p[1]) + 0.05, f64::from(p[2]));
-            cw.raycast(from, glam::DVec3::Y, 10_000.0, eo_player::world::layer::WORLD | eo_player::world::layer::STREET, None).is_some()
+            roofs.over(p, |p| {
+                // (from 5 cm over its foot, clear of the floor it stands on; 10 km is past any roof)
+                let from = glam::DVec3::new(f64::from(p[0]), f64::from(p[1]) + 0.05, f64::from(p[2]));
+                cw.raycast(from, glam::DVec3::Y, 10_000.0, eo_player::world::layer::WORLD | eo_player::world::layer::STREET, None).is_some()
+            })
         });
         props.set_placed(&placements);
     }

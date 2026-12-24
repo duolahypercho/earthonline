@@ -1,0 +1,35 @@
+{
+ "version": "items-cafe_brick-v1",
+ "title": "cafe brick",
+ "author": "Earth Online, with Poly Haven models and surfaces",
+ "page": "https://polyhaven.com",
+ "licence": "CC0-1.0",
+ "changes": [
+  "built by scripts/assets/build-shop-items.py; its materials baked into one texture set",
+  "2 triangles brought to 2"
+ ],
+ "front": "+Z",
+ "bulb": null,
+ "assets": {
+  "cafe_brick": {
+   "path": "external/household-items/cafe_brick/cafe_brick.glb",
+   "sha256": "42f35882c0da303b0e6f002f6abe5454aaeac7c56f26bc250e1b1b3fde7055fc",
+   "bytes": 13163216,
+   "triangles": 2,
+   "dimensionsM": [
+    0.0,
+    3.9,
+    6.7
+   ],
+   "sourceSha256": "42f35882c0da303b0e6f002f6abe5454aaeac7c56f26bc250e1b1b3fde7055fc",
+   "sourceBytes": 13163216
+  }
+ },
+ "sources": [
+  {
+   "asset": "brick_wall_006",
+   "page": "https://polyhaven.com/a/brick_wall_006",
+   "licence": "CC0-1.0"
+  }
+ ]
+}

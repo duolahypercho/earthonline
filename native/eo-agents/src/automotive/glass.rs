@@ -237,9 +237,13 @@ pub fn tag_vertices(vertices: &mut [AgentVertex], lib: &Library, rules: FrameRul
     }
 }
 
-fn tag_mesh_glass(vertices: &mut [AgentVertex], mesh: &GpuMesh, split: f32, center: [f32; 3], indices: &[u32], materials: &[AgentMaterial]) {
+/// One mesh's glass triangles with the pane each belongs to, the panes, and the z range of the
+/// driver's door glass: the connected components [`tag_vertices`] classes.
+type Panes = (Vec<(PaneTri, usize)>, Vec<PaneComp>, Option<(f32, f32)>);
+
+fn panes(vertices: &[AgentVertex], mesh: &GpuMesh, center: [f32; 3], indices: &[u32], materials: &[AgentMaterial]) -> Panes {
     let first = mesh.glass_first as usize;
-    let Some(tris) = indices.get(first..first + mesh.glass_count as usize) else { return };
+    let Some(tris) = indices.get(first..first + mesh.glass_count as usize) else { return Default::default() };
     let glass = |v: &AgentVertex| materials.get((v.tag & 0xffff) as usize).is_some_and(|mat| matches!(role_of_flags(mat.flags), ROLE_GLASS | ROLE_GLASS_TINT));
     let (cy, cz) = (center[1], center[2]);
     // The cooked index list keeps each glTF primitive's triangles together, its vertices in
@@ -322,11 +326,9 @@ fn tag_mesh_glass(vertices: &mut [AgentVertex], mesh: &GpuMesh, split: f32, cent
         let zmax = p[0].z.max(p[1].z).max(p[2].z);
         out.push(PaneTri { corners, weld: ids[0], area, normal, centroid, zmin, zmax });
     }
-    if out.is_empty() {
-        return;
-    }
     let mut roots: HashMap<usize, usize> = HashMap::new();
     let mut comps: Vec<PaneComp> = Vec::new();
+    let mut of = Vec::with_capacity(out.len());
     for tri in &out {
         let root = find(&mut parent, tri.weld);
         let ci = *roots.entry(root).or_insert_with(|| {
@@ -334,6 +336,7 @@ fn tag_mesh_glass(vertices: &mut [AgentVertex], mesh: &GpuMesh, split: f32, cent
             comps.push(PaneComp { normal: glam::Vec3::ZERO, area: 0.0, centroid: glam::Vec3::ZERO, zmin: f32::INFINITY, zmax: f32::NEG_INFINITY });
             ci
         });
+        of.push(ci);
         let c = &mut comps[ci];
         c.normal += tri.normal;
         c.area += tri.area;
@@ -341,32 +344,141 @@ fn tag_mesh_glass(vertices: &mut [AgentVertex], mesh: &GpuMesh, split: f32, cent
         c.zmin = c.zmin.min(tri.zmin);
         c.zmax = c.zmax.max(tri.zmax);
     }
-    let mut classes: HashMap<usize, u32> = HashMap::new();
-    for (&root, &ci) in &roots {
-        let c = &comps[ci];
+    (out.into_iter().zip(of).collect(), comps, door)
+}
+
+fn tag_mesh_glass(vertices: &mut [AgentVertex], mesh: &GpuMesh, split: f32, center: [f32; 3], indices: &[u32], materials: &[AgentMaterial]) {
+    let (tris, comps, door) = panes(vertices, mesh, center, indices, materials);
+    let class = |c: &PaneComp| {
         if c.normal.length_squared() == 0.0 {
-            continue;
+            return None;
         }
         let n = c.normal.normalize();
         let centroid = c.centroid / c.area as f32;
-        let side = n.x.abs() > n.z.abs();
-        let cls = if side {
+        Some(if n.x.abs() > n.z.abs() {
             let front = centroid.z >= split || door.is_some_and(|(lo, hi)| c.zmin <= lo && c.zmax >= hi);
             if front { 1 } else { 2 }
         } else if n.z > 0.0 {
             0
         } else {
             3
-        };
-        classes.insert(root, cls);
-    }
-    for tri in &out {
-        let root = find(&mut parent, tri.weld);
-        let Some(&cls) = classes.get(&root) else { continue };
-        let code = (cls + 1) << PANE_SHIFT;
+        })
+    };
+    let classes: Vec<Option<u32>> = comps.iter().map(class).collect();
+    for (tri, pane) in &tris {
+        let Some(cls) = classes[*pane] else { continue };
         for &i in &tri.corners {
             if let Some(v) = vertices.get_mut(i) {
-                v.tag = (v.tag & !PANE_MASK) | code;
+                v.tag = (v.tag & !PANE_MASK) | (cls + 1) << PANE_SHIFT;
+            }
+        }
+    }
+}
+
+/// How [`smooth_sheets`] reads a pane, from the records.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SheetRules {
+    /// The sheet is a surface of the lowest order (two to four) this near the pane, m (rms).
+    pub order_rms_m: f64,
+    /// A vertex this near the sheet takes its normal; at twice as far it keeps the mesh's, m.
+    pub follow_m: f64,
+}
+
+impl SheetRules {
+    pub fn from_records() -> Result<Self> {
+        let set = records()?;
+        let get = |name| number(&set, "car-glass/sheet", name);
+        Ok(Self { order_rms_m: get("order_rms_m")?, follow_m: get("follow_m")? })
+    }
+}
+
+/// A surface's height over a plane, up to the fourth order in `x` and `y`.
+#[derive(Clone, Copy)]
+struct Sheet([f64; 15]);
+
+impl Sheet {
+    const POWERS: [(i32, i32); 15] = [(0, 0), (1, 0), (0, 1), (2, 0), (1, 1), (0, 2), (3, 0), (2, 1), (1, 2), (0, 3), (4, 0), (3, 1), (2, 2), (1, 3), (0, 4)];
+
+    /// The nearest surface with `N` terms to the points (x, y, height, weight).
+    fn of<const N: usize>(points: &[[f64; 4]]) -> Option<Self> {
+        let rows: Vec<_> = points.iter().map(|&[x, y, h, w]| (std::array::from_fn(|i| x.powi(Self::POWERS[i].0) * y.powi(Self::POWERS[i].1)), h, w)).collect();
+        fit::<N>(&rows).map(|k| Self(std::array::from_fn(|i| k.get(i).copied().unwrap_or(0.0))))
+    }
+
+    fn height(&self, x: f64, y: f64) -> f64 {
+        self.0.iter().zip(Self::POWERS).map(|(k, (i, j))| k * x.powi(i) * y.powi(j)).sum()
+    }
+
+    fn slope(&self, x: f64, y: f64) -> [f64; 2] {
+        self.0.iter().zip(Self::POWERS).fold([0.0; 2], |[a, b], (k, (i, j))| {
+            let dx = if i > 0 { k * f64::from(i) * x.powi(i - 1) * y.powi(j) } else { 0.0 };
+            let dy = if j > 0 { k * f64::from(j) * x.powi(i) * y.powi(j - 1) } else { 0.0 };
+            [a + dx, b + dy]
+        })
+    }
+
+    fn rms(&self, points: &[[f64; 4]]) -> f64 {
+        let (e, w) = points.iter().fold((0.0, 0.0), |(e, a), &[x, y, h, w]| (e + w * (self.height(x, y) - h).powi(2), a + w));
+        (e / w).sqrt()
+    }
+}
+
+/// (`--car-sharp-reflections`) Give each window pane the normals of one smooth sheet. A car's
+/// window is a single sheet of glass bent once, and mirrors the street without a ripple. A
+/// body's mesh follows that sheet to a few millimetres, but its normals stray from it by up to
+/// 14 degrees (rms), and a mirror doubles that: a straight wall came back as waves. The sheet is
+/// fitted to the pane's own vertices, each face and each level by itself; no vertex moves, and a
+/// wrapped edge the sheet does not follow keeps the mesh's normal. `vertices` is the draw's copy.
+pub fn smooth_sheets(vertices: &mut [AgentVertex], lib: &Library, rules: SheetRules) {
+    let mut seen = std::collections::HashSet::new();
+    for m in lib.models.iter().filter(|m| m.class == CLASS_VEHICLE && m.skeleton == 0) {
+        for &mi in m.meshes.iter().filter(|&&mi| mi != NO_MESH) {
+            let Some(mesh) = lib.meshes.get(mi as usize).filter(|_| seen.insert(mi)) else { continue };
+            smooth_mesh_glass(vertices, mesh, m.center, lib, rules);
+        }
+    }
+}
+
+fn smooth_mesh_glass(vertices: &mut [AgentVertex], mesh: &GpuMesh, center: [f32; 3], lib: &Library, rules: SheetRules) {
+    let (tris, comps, _) = panes(&lib.vertices, mesh, center, &lib.indices, &lib.materials);
+    let mut weights: Vec<std::collections::BTreeMap<usize, f64>> = vec![Default::default(); comps.len()];
+    for (tri, pane) in &tris {
+        for i in tri.corners {
+            *weights[*pane].entry(i).or_default() += tri.area / 3.0;
+        }
+    }
+    for (c, weights) in comps.iter().zip(&weights) {
+        let n = c.normal.normalize_or_zero();
+        if n == glam::Vec3::ZERO {
+            continue;
+        }
+        let (u, w) = n.any_orthonormal_pair();
+        let mid = c.centroid / c.area as f32;
+        // the outer face's vertices, then the inner face's; an edge's between them stay as they are
+        for sign in [1.0f32, -1.0] {
+            let face: Vec<(usize, [f64; 4])> = weights
+                .iter()
+                .filter(|(i, _)| unpack_normal_fine(lib.vertices[**i].normal).dot(n) * sign > 0.5)
+                .map(|(&i, &area)| {
+                    let d = glam::Vec3::from(lib.vertices[i].pos) - mid;
+                    (i, [f64::from(d.dot(u)), f64::from(d.dot(w)), f64::from(d.dot(n)), area])
+                })
+                .collect();
+            let points: Vec<[f64; 4]> = face.iter().map(|f| f.1).collect();
+            if points.len() < 6 {
+                continue;
+            }
+            let orders = [Sheet::of::<6>(&points), if points.len() >= 20 { Sheet::of::<10>(&points) } else { None }, if points.len() >= 30 { Sheet::of::<15>(&points) } else { None }];
+            let near = |s: &&Sheet| s.rms(&points) <= rules.order_rms_m;
+            let Some(sheet) = orders.iter().flatten().find(near).or_else(|| orders.iter().flatten().last()) else { continue };
+            for (i, [x, y, h, _]) in face {
+                let kept = (((sheet.height(x, y) - h).abs() / rules.follow_m) - 1.0).clamp(0.0, 1.0) as f32;
+                let [dx, dy] = sheet.slope(x, y);
+                let smooth = (n - u * dx as f32 - w * dy as f32).normalize() * sign;
+                let own = unpack_normal_fine(lib.vertices[i].normal);
+                if let Some(v) = vertices.get_mut(i) {
+                    v.normal = crate::vehicles::pack_normal_fine(smooth.lerp(own, kept));
+                }
             }
         }
     }
@@ -1037,5 +1149,95 @@ mod tests {
         assert!(shows(0) >= 14 && shows(2) >= 4, "{found:?}");
         let upright: Vec<_> = found.iter().filter(|(_, (lean, _))| lean.abs() < 8.0).collect();
         assert!(!upright.is_empty() && upright.iter().all(|(_, (_, r))| r.iter().flatten().all(|s| *s > 0.005)), "upright windows: {upright:?}");
+    }
+
+    /// What a pane shows of a level line opposite: along 40 rows of points over the pane, how
+    /// often the mirrored direction turns back on itself (a straight wall seen as waves).
+    fn folds(tris: &[&PaneTri], vertices: &[AgentVertex], n: Vec3, eye: Vec3) -> usize {
+        let along = Vec3::Y.cross(n).normalize();
+        let up = n.cross(along);
+        let corner = |t: &PaneTri| t.corners.map(|i| Vec3::from(vertices[i].pos));
+        let all: Vec<Vec3> = tris.iter().flat_map(|t| corner(t)).collect();
+        let span = |a: Vec3| all.iter().map(|p| p.dot(a)).fold((f32::MAX, f32::MIN), |(l, h), v| (l.min(v), h.max(v)));
+        let ((x0, x1), (y0, y1)) = (span(along), span(up));
+        let mut turns = 0;
+        for row in 0..40 {
+            let y = y0 + (y1 - y0) * (row as f32 + 0.5) / 40.0;
+            let mut last: Option<(f32, f32)> = None;
+            for col in 0..160 {
+                let x = x0 + (x1 - x0) * (col as f32 + 0.5) / 160.0;
+                let found = tris.iter().find_map(|t| {
+                    let p = corner(t).map(|p| (p.dot(along) - x, p.dot(up) - y));
+                    let cross = |a: (f32, f32), b: (f32, f32)| a.0 * b.1 - a.1 * b.0;
+                    let k = [cross(p[1], p[2]), cross(p[2], p[0]), cross(p[0], p[1])];
+                    let sum = k[0] + k[1] + k[2];
+                    let k = k.map(|k| k / sum);
+                    (sum.abs() > 1e-9 && k.iter().all(|k| *k >= 0.0)).then(|| {
+                        let normal: Vec3 = (0..3).map(|i| unpack_normal_fine(vertices[t.corners[i]].normal) * k[i]).sum();
+                        ((0..3).map(|i| corner(t)[i] * k[i]).sum::<Vec3>(), normal.normalize())
+                    })
+                });
+                let Some((p, normal)) = found else { continue };
+                let d = (p - eye).normalize();
+                let r = d - normal * 2.0 * d.dot(normal);
+                let at = r.dot(along).atan2(r.dot(n));
+                if let Some((before, way)) = last {
+                    let step = at - before;
+                    if step.abs() < 1e-3 {
+                        continue;
+                    }
+                    turns += usize::from(way != 0.0 && step.signum() != way);
+                    last = Some((at, step.signum()));
+                } else {
+                    last = Some((at, 0.0));
+                }
+            }
+        }
+        turns
+    }
+
+    /// (`--car-sharp-reflections`) Every window mirrors a straight line as a line, on every body
+    /// and level, and only window glass is touched.
+    #[test]
+    fn car_glass_panes_mirror_as_one_sheet() {
+        let (lib, tagged) = fleet();
+        let rules = SheetRules::from_records().unwrap();
+        let mut smooth = tagged.clone();
+        let start = std::time::Instant::now();
+        smooth_sheets(&mut smooth, &lib, rules);
+        println!("smoothed in {} ms", start.elapsed().as_millis());
+        let glass = |v: &AgentVertex| matches!(role_of_flags(lib.materials[(v.tag & 0xffff) as usize].flags), ROLE_GLASS | ROLE_GLASS_TINT);
+        for (a, b) in tagged.iter().zip(&smooth) {
+            assert_eq!(AgentVertex { normal: a.normal, ..*b }, *a, "only the normal changes");
+            assert!(a.normal == b.normal || glass(a), "only window glass changes");
+        }
+        let found = each_body(&lib, |m| {
+            [0, 1].map(|level| {
+                let mi = m.meshes[level];
+                if mi == NO_MESH {
+                    return [0; 3];
+                }
+                let (tris, comps, _) = panes(&lib.vertices, &lib.meshes[mi as usize], m.center, &lib.indices, &lib.materials);
+                let mut sum = [0usize; 3];
+                for (ci, c) in comps.iter().enumerate().filter(|(_, c)| c.area > 0.1) {
+                    let n = c.normal.normalize();
+                    // the face toward the eye
+                    let face: Vec<&PaneTri> = tris.iter().filter(|(t, p)| *p == ci && t.corners.iter().all(|&i| unpack_normal_fine(lib.vertices[i].normal).dot(n) > 0.5)).map(|t| &t.0).collect();
+                    let eye = c.centroid / c.area as f32 + n * 3.0;
+                    let (before, after) = (folds(&face, &lib.vertices, n, eye), folds(&face, &smooth, n, eye));
+                    sum = [sum[0] + before, sum[1] + after, sum[2] + 40];
+                }
+                sum
+            })
+        });
+        let mut total = [0usize; 3];
+        for (name, levels) in &found {
+            println!("{name}: a level line turns back {} times of its rows before, {} after", levels.map(|l| format!("{:.1}", l[0] as f64 / l[2].max(1) as f64)).join(" / "), levels.map(|l| format!("{:.2}", l[1] as f64 / l[2].max(1) as f64)).join(" / "));
+            for l in levels {
+                total = std::array::from_fn(|i| total[i] + l[i]);
+            }
+        }
+        println!("all: {total:?}");
+        assert!(total[0] > 10 * total[1], "the sheets take the waves out: {total:?}");
     }
 }

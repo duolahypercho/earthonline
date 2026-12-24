@@ -16,6 +16,10 @@ use crate::props_lib2::vegetation_models as vm;
 use crate::props_lib2::{BEDDING_BASE, CUT_TURF, MONKEYFLOWER_BASE, OH_BASE, SURVEY_BASE, SWITCHBACK_PLANT_BASE, TEA_TREE_BASE, TREE_BASE, VERGE_LIFE_BASE, WORN_TURF_BASE, YARD_ITEM_BASE, yard_items};
 use eo_landmarks::vegetation as veg;
 
+/// Live plant settings. Declared here: the crate's root is the engine session's file.
+#[path = "../plant_settings.rs"]
+pub mod plant_settings;
+
 /// A placeable model.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlantModel {
@@ -25,6 +29,9 @@ pub struct PlantModel {
     pub label: String,
     /// The props render model.
     pub model: u32,
+    /// The instance scale its scale 1 is drawn at. Not 1 for the surveyed trees of
+    /// `--tree-forms`, whose meshes share one box: this gives each its own tree's size.
+    pub unit: [f32; 3],
     /// Its top over its origin at scale 1 (m).
     pub height_m: f32,
     /// Its width along x and along z at scale 1 (m).
@@ -39,6 +46,8 @@ pub struct PlantModel {
     pub soil_shape: Option<SoilShape>,
     /// The linear leaf tint its species is planted with (1: the model's own colour).
     pub tint: [f32; 3],
+    /// A surveyed tree's species, as the city's list names it (each of its shapes is one asset).
+    pub species: Option<String>,
 }
 
 /// Where a foot can stand on a planter's soil, about its middle.
@@ -168,6 +177,34 @@ struct Cooked<'a> {
     meshes: &'a [GpuPropMesh],
     models: &'a [GpuPropModel],
     trees: &'a [String],
+    /// The surveyed trees: model -> (species, which of its shapes, from 0).
+    surveyed: &'a std::collections::BTreeMap<u32, (String, usize)>,
+}
+
+/// Each surveyed tree model the library's switches build, by the species table's own names. A
+/// species' first shape is the one it has with `--tree-forms` off, so its name holds either way.
+fn surveyed_species() -> std::collections::BTreeMap<u32, (String, usize)> {
+    let mut out = std::collections::BTreeMap::new();
+    let table = match eo_props::arbor::species::SpeciesTable::get() {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("plant list: surveyed trees keep their numbers: {e:#}");
+            return out;
+        }
+    };
+    for (row, r) in table.rows.iter().enumerate() {
+        for (shape, slot) in eo_props::survey_models::slots_of(row).into_iter().enumerate() {
+            out.insert(SURVEY_BASE + slot as u32, (r.key.clone(), shape));
+        }
+    }
+    out
+}
+
+/// `PlantModel::unit` of a model.
+fn unit(model: u32) -> [f32; 3] {
+    use eo_props::survey_models::{HEIGHT, WIDTH, forms};
+    let own = model.checked_sub(SURVEY_BASE).and_then(|slot| forms::own_size(slot as usize));
+    own.map_or([1.0; 3], |[height, width]| [width / WIDTH, height / HEIGHT, width / WIDTH])
 }
 
 /// The box of a model's finest level that holds triangles, in its own frame.
@@ -193,13 +230,13 @@ fn extent(lib: &Cooked, m: &GpuPropModel) -> Option<([f32; 3], [f32; 3])> {
 
 /// Every plant and planter `lib` holds a drawable model of, by asset name.
 pub fn list(lib: &PropLibrary) -> Vec<PlantModel> {
-    list_cooked(&Cooked { vertices: &lib.vertices, indices: &lib.indices, meshes: &lib.meshes, models: &lib.models, trees: &lib.tree_species })
+    list_cooked(&Cooked { vertices: &lib.vertices, indices: &lib.indices, meshes: &lib.meshes, models: &lib.models, trees: &lib.tree_species, surveyed: &surveyed_species() })
 }
 
 fn list_cooked(lib: &Cooked) -> Vec<PlantModel> {
     let mut out: Vec<PlantModel> = vec![];
     let mut seen = std::collections::BTreeSet::new();
-    let mut add = |asset: String, label: String, model: u32, soil: Option<(f32, SoilShape)>, tint: [f32; 3]| {
+    let mut add = |asset: String, label: String, model: u32, soil: Option<(f32, SoilShape)>, tint: [f32; 3], species: Option<String>| {
         let Some(m) = lib.models.get(model as usize).filter(|m| m.lod[3] > 0.0) else { return };
         // The card tree is a unit mesh the city stretches to each species' size, and
         // without the palm's GLB its slot holds a bare 1 m trunk (one mesh at every
@@ -213,17 +250,20 @@ fn list_cooked(lib: &Cooked) -> Vec<PlantModel> {
         }
         let asset = if seen.contains(&asset) { format!("{asset}-m{model}") } else { asset };
         seen.insert(asset.clone());
+        let unit = unit(model);
         out.push(PlantModel {
             asset,
             label,
             model,
-            height_m: hi[1],
-            crown_m: [hi[0] - lo[0], hi[2] - lo[2]],
+            unit,
+            height_m: hi[1] * unit[1],
+            crown_m: [(hi[0] - lo[0]) * unit[0], (hi[2] - lo[2]) * unit[2]],
             far_picture: m.cast[2] != 0,
             draw_distance_m: m.lod[3],
             soil_m: soil.map(|s| s.0),
             soil_shape: soil.map(|s| s.1),
             tint,
+            species,
         });
     };
     for model in 0..lib.models.len() as u32 {
@@ -231,11 +271,20 @@ fn list_cooked(lib: &Cooked) -> Vec<PlantModel> {
         if model < MODEL_END && family_of(model).is_none() {
             continue;
         }
+        if let Some((species, shape)) = lib.surveyed.get(&model) {
+            let name = slug(species);
+            let asset = match shape {
+                0 => format!("plant/{name}"),
+                k => format!("plant/{name}-{}", k + 1),
+            };
+            add(asset, species.clone(), model, None, [1.0; 3], Some(species.clone()));
+            continue;
+        }
         let (name, tint) = name_of(model, lib.trees);
-        add(format!("plant/{name}"), name.replace('-', " "), model, None, tint);
+        add(format!("plant/{name}"), name.replace('-', " "), model, None, tint, None);
     }
     for (asset, label, item, soil) in PLANTERS {
-        add(asset.to_owned(), label.to_owned(), YARD_ITEM_BASE + item, Some((yard_items::SOIL_TOP_M[soil], SOIL_SHAPE[soil])), [1.0; 3]);
+        add(asset.to_owned(), label.to_owned(), YARD_ITEM_BASE + item, Some((yard_items::SOIL_TOP_M[soil], SOIL_SHAPE[soil])), [1.0; 3], None);
     }
     out.sort_by(|a, b| a.asset.cmp(&b.asset));
     out
@@ -259,7 +308,7 @@ mod tests {
         models[TREE_BASE as usize] = drawn;
         models[eo_props::Model::Hydrant as usize] = drawn; // not a plant
         models[(YARD_ITEM_BASE + yard_items::POT_GLAZED) as usize] = drawn;
-        let got = list_cooked(&Cooked { vertices: &vertices, indices: &[0, 1, 2], meshes: &meshes, models: &models, trees: &trees });
+        let got = list_cooked(&Cooked { vertices: &vertices, indices: &[0, 1, 2], meshes: &meshes, models: &models, trees: &trees, surveyed: &Default::default() });
         assert_eq!(got.iter().map(|p| p.asset.as_str()).collect::<Vec<_>>(), ["plant/street-oak", "planter/glazed-pot"]);
         let oak = &got[0];
         assert_eq!((oak.model, oak.height_m, oak.crown_m, oak.soil_shape), (TREE_BASE, 8.0, [5.0, 2.5], None));
@@ -292,7 +341,7 @@ mod tests {
         models[eo_props::Model::Tree as usize] = drawn; // the card tree
         models[palm] = GpuPropModel { meshes: [0, 0, 0, u32::MAX], ..drawn }; // the trunk proxy
         let listed = |models: &[GpuPropModel]| {
-            list_cooked(&Cooked { vertices: &vertices, indices: &[0, 1, 2], meshes: &meshes, models, trees: &[] })
+            list_cooked(&Cooked { vertices: &vertices, indices: &[0, 1, 2], meshes: &meshes, models, trees: &[], surveyed: &Default::default() })
                 .into_iter()
                 .map(|p| p.asset)
                 .collect::<Vec<_>>()
@@ -300,6 +349,31 @@ mod tests {
         assert!(listed(&models).is_empty());
         models[palm] = drawn; // the installed GLB, with its own far mesh
         assert_eq!(listed(&models), ["plant/street-palm"]);
+    }
+
+    #[test]
+    fn a_surveyed_tree_is_listed_by_its_species_name_and_each_shape() {
+        let vertices = [[-2.0, 0.0, -1.0], [3.0, 8.0, 1.0], [0.0, 4.0, 1.5]].map(vertex);
+        let meshes = [GpuPropMesh { first: 0, count: 3, ..Default::default() }];
+        let drawn = GpuPropModel { meshes: [0, 0, 0, u32::MAX], lod: [10.0, 20.0, 0.0, 300.0], ..Default::default() };
+        let mut models = vec![GpuPropModel::default(); SURVEY_BASE as usize + 3];
+        models[SURVEY_BASE as usize..].fill(drawn);
+        let surveyed = [(0, ("Arbutus 'Marina'", 0)), (1, ("Olea europaea", 0)), (2, ("Arbutus 'Marina'", 1))]
+            .map(|(k, (n, s))| (SURVEY_BASE + k, (n.to_owned(), s)))
+            .into();
+        let got = list_cooked(&Cooked { vertices: &vertices, indices: &[0, 1, 2], meshes: &meshes, models: &models, trees: &[], surveyed: &surveyed });
+        let named: Vec<_> = got.iter().map(|p| (p.asset.as_str(), p.species.as_deref())).collect();
+        assert_eq!(named, [("plant/arbutus-marina", Some("Arbutus 'Marina'")), ("plant/arbutus-marina-2", Some("Arbutus 'Marina'")), ("plant/olea-europaea", Some("Olea europaea"))]);
+    }
+
+    #[test]
+    fn the_species_table_names_every_surveyed_slot_once() {
+        let surveyed = surveyed_species();
+        assert!(!surveyed.is_empty());
+        let mut seen = std::collections::BTreeSet::new();
+        for (species, shape) in surveyed.values() {
+            assert!(seen.insert((slug(species), *shape)), "{species} shape {shape} twice");
+        }
     }
 
     #[test]

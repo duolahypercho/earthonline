@@ -194,8 +194,95 @@ pub(crate) fn hold(r: &Renderer, on: bool) {
     r.far_shadow.set_frozen(on);
 }
 
-fn set(on: bool) {
-    crate::lab::set_toggles(Some([("city_solid", 1), ("city_bins", u32::from(on))].map(|(k, v)| (k.to_string(), v.to_string())).into()));
+/// Classes for so few kinds that a street's worth of them has to take turns.
+const FEW: [(&str, u32); 2] = [("city_kind_classes", 4), ("city_class_rest", 2)];
+
+/// The way back from a street with other kinds: one kind's class goes to another and back, and the
+/// picture stays the city's drawn by class.
+#[test]
+#[ignore = "builds two dozen city shaders on a ray-query GPU; run it alone"]
+fn a_kind_that_gave_up_its_class_draws_the_same_and_has_its_shaders_when_it_returns_gpu() {
+    let Some(ctx) = crate::rt_scene::test_context() else { return };
+    let mut c = city();
+    // behind the first camera: kinds with few triangles in front of it, and none of its walls
+    c.add(ObjectKind::Road, 0, &[([-9.0, 0.0, 8.0], [-3.0, 5.0, 9.0], 0xff38_5838)]);
+    c.add(ObjectKind::Skirt, 0, &[([-3.0, 0.0, 8.0], [3.0, 5.0, 9.0], 0xff50_5a90)]);
+    c.add(ObjectKind::Landmark, 0, &[([3.0, 0.0, 8.0], [9.0, 5.0, 9.0], 0xff30_70c0)]);
+    let materials = materials();
+    let few = |on: bool| {
+        let toggles = [("city_solid", 1), ("city_bins", u32::from(on)), FEW[0], FEW[1]];
+        crate::lab::set_toggles(Some(toggles.map(|(k, v)| (k.to_string(), v.to_string())).into()));
+    };
+    // (put back however the test ends: kept builders are keyed by the device, and the next
+    // test's device compares equal)
+    let _restore = Restore;
+    crate::lab::keep_builders(true);
+    crate::city_solid::set_on(true);
+    set_on(true);
+    few(true);
+    let mut wrong = vec![];
+    let features = ShaderFeatures { rt_gi: true, rt_reflect: true, rt_shadows: true, park_aaa: true, uv0_maps: true, ..ShaderFeatures::NONE };
+    crate::rt_scene::with_test_ray_queries(|| look::with_shader_features(features, || CityClasses::with(true, || {
+        let r = Renderer::from_init(&ctx, &RendererInit {
+            vertices: &c.vertices, indices: &c.indices, objects: &c.objects, extra_vertices: 0, extra_indices: 0,
+            materials: &materials, groups: &[], hlod_enter_m: 0.0, hlod_exit_m: 0.0, kit_layers: 1, kit_res: 1,
+            color_format: wgpu::TextureFormat::Rgba8UnormSrgb, sample_count: 1, multiplier: 1, debug_ids: false,
+            blend_first_object: 0,
+        }).unwrap();
+        r.set_occlusion(true);
+        r.look.set_time_of_day(13.0);
+        let maps = KitUpload { res: 1, layers: vec![[vec![vec![160, 140, 110, 255]], vec![vec![128, 128, 255, 255]], vec![vec![255, 170, 0, 255]]]] };
+        r.upload_kit(&ctx.queue, &maps).unwrap();
+        for (turn, yaw) in [0.0, std::f32::consts::PI, 0.0, std::f32::consts::PI].into_iter().enumerate() {
+            let cam = Camera::new(Vec3::new(0.3, 1.6, 0.0), yaw, 0.0, SIZE.0 as f32 / SIZE.1 as f32);
+            few(true);
+            let (before, start) = (number(&r, "kinds_replaced"), Instant::now());
+            while turn > 0 && number(&r, "kinds_replaced") == before {
+                frame(&ctx, &r, &cam, 8);
+                assert!(start.elapsed() < Duration::from_secs(120), "turn {turn}: no class changed its kind: {}", r.city_bins_status());
+            }
+            settle(&ctx, &r, &cam);
+            settle(&ctx, &r, &cam);
+            assert!(number(&r, "kinds") <= u64::from(FEW[0].1), "{}", r.city_bins_status());
+            hold(&r, true);
+            frame(&ctx, &r, &cam, 8);
+            let runs = [false, true].map(|on| {
+                few(on);
+                frame(&ctx, &r, &cam, 8)
+            });
+            hold(&r, false);
+            println!("turn {turn}\n  {}", r.city_bins_status());
+            // What covers most of the screen has a class and its own shader, also on the way
+            // back, when every class belongs to a kind still in view.
+            let own = r.city_bins_status()["pixels_with_their_materials_shader"].as_f64().unwrap();
+            assert!(own > 0.5, "turn {turn}: the large kinds are on the lists' shaders: {}", r.city_bins_status());
+            for (t, picture) in ["depth", "colour", "A", "B", "N", "C", "D", "K"].into_iter().enumerate() {
+                let (pixels, farthest) = off(&runs[0], &runs[1], t);
+                println!("  {picture}: {pixels} pixels differ, by {farthest:.2} of what rounding can do");
+                if farthest > 1.0 || pixels > if t == 0 { 0 } else { (SIZE.0 * SIZE.1) as usize / 1000 } {
+                    wrong.push(format!("turn {turn}: {picture}: {pixels} pixels, {farthest}"));
+                }
+            }
+        }
+        assert!(number(&r, "kinds_replaced") >= 3 && number(&r, "failed") == 0, "{}", r.city_bins_status());
+    })));
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+struct Restore;
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        set_on(false);
+        crate::city_solid::set_on(false);
+        crate::lab::set_toggles(None);
+        crate::lab::keep_builders(false);
+    }
+}
+
+fn set(on: bool, surfaces: bool) {
+    let toggles = [("city_solid", 1), ("city_bins", u32::from(on)), ("city_surfaces", u32::from(surfaces))];
+    crate::lab::set_toggles(Some(toggles.map(|(k, v)| (k.to_string(), v.to_string())).into()));
 }
 
 pub(crate) fn number(r: &Renderer, key: &str) -> u64 {
@@ -256,24 +343,41 @@ fn off(a: &Picture, b: &Picture, t: usize) -> (usize, f32) {
 #[test]
 #[ignore = "builds a dozen city shaders on a ray-query GPU; run it alone"]
 fn city_bins_draw_the_same_colour_gpu() {
-    compare(ShaderFeatures { car_rt: true, park_aaa: true, uv0_maps: true, ..ShaderFeatures::NONE }, 0);
+    compare(ShaderFeatures { car_rt: true, park_aaa: true, uv0_maps: true, ..ShaderFeatures::NONE }, 0, false);
 }
 
 /// Every attachment, with traced light, reflections and shadows.
 #[test]
 #[ignore = "builds a dozen city shaders on a ray-query GPU; run it alone"]
 fn city_bins_draw_the_same_gbuffer_gpu() {
-    compare(ShaderFeatures { rt_gi: true, rt_reflect: true, rt_shadows: true, park_aaa: true, uv0_maps: true, ..ShaderFeatures::NONE }, 6);
+    compare(ShaderFeatures { rt_gi: true, rt_reflect: true, rt_shadows: true, park_aaa: true, uv0_maps: true, ..ShaderFeatures::NONE }, 6, false);
 }
 
-fn compare(features: ShaderFeatures, attachments: usize) {
+/// (`--city-surface-shaders`) The same with a street's and the ground's triangles by surface.
+#[test]
+#[ignore = "builds two dozen city shaders on a ray-query GPU; run it alone"]
+fn city_surface_shaders_draw_the_same_gbuffer_gpu() {
+    compare(ShaderFeatures { rt_gi: true, rt_reflect: true, rt_shadows: true, park_aaa: true, uv0_maps: true, ..ShaderFeatures::NONE }, 6, true);
+}
+
+fn compare(features: ShaderFeatures, attachments: usize, surfaces: bool) {
     let Some(ctx) = crate::rt_scene::test_context() else { return };
-    let c = city();
+    let mut c = city();
+    if surfaces {
+        // a street's classes (draw.wgsl `SC_*`) in one object: asphalt, gutter, kerb, footway, verge
+        c.add(ObjectKind::Street, STREET, &[
+            ([-1.8, -0.5, -3.9], [-0.9, 0.12, 1.0], 0x0060_6060),
+            ([-0.9, -0.5, -3.9], [-0.6, 0.10, 1.0], 0x0170_7070),
+            ([-0.6, -0.5, -3.9], [-0.4, 0.22, 1.0], 0x0490_9090),
+            ([-0.4, -0.5, -3.9], [0.6, 0.20, 1.0], 0x05a0_a0a0),
+            ([0.6, -0.5, -3.9], [0.9, 0.18, 1.0], 0x0840_7040),
+        ]);
+    }
     let materials = materials();
     crate::lab::keep_builders(true);
     crate::city_solid::set_on(true);
     set_on(true);
-    set(true);
+    set(true, surfaces);
     let mut wrong = vec![];
     crate::rt_scene::with_test_ray_queries(|| look::with_shader_features(features, || CityClasses::with(true, || {
         let r = Renderer::from_init(&ctx, &RendererInit {
@@ -298,13 +402,13 @@ fn compare(features: ShaderFeatures, attachments: usize) {
             let maps = KitUpload { res: 1, layers: vec![[vec![vec![160, 140, 110, alpha]], vec![vec![128, 128, 255, 255]], vec![vec![255, 170, 0, 255]]]] };
             r.upload_kit(&ctx.queue, &maps).unwrap();
             let cam = Camera::new(eye, yaw, pitch, SIZE.0 as f32 / SIZE.1 as f32);
-            set(true);
+            set(true, surfaces);
             settle(&ctx, &r, &cam);
             hold(&r, true);
             frame(&ctx, &r, &cam, after);
             let mut runs = [vec![], vec![]];
             for on in [false, true, true, false] {
-                set(on);
+                set(on, surfaces);
                 let before = number(&r, "frames");
                 runs[usize::from(on)].push(frame(&ctx, &r, &cam, after));
                 assert_eq!(number(&r, "frames") > before, on, "{name}: the bins drew the city, or did not, against the toggle");
@@ -317,6 +421,7 @@ fn compare(features: ShaderFeatures, attachments: usize) {
             println!("{name}\n  {s}");
             assert!(number(&r, "shaders") > lists, "{name}: no material has a shader of its own: {s}");
             assert_eq!(number(&r, "failed"), 0, "{name}: {s}");
+            assert_eq!(number(&r, "surface_classes") > 0, surfaces, "{name}: {s}");
             assert!(s["pixels_with_their_materials_shader"].as_f64().unwrap() > 0.5, "{name}: {s}");
             for (t, picture) in ["depth", "colour", "A", "B", "N", "C", "D", "K"].into_iter().enumerate().take(2 + attachments) {
                 let repeats = [by_class, by_bins].map(|runs| off(&runs[0], &runs[1], t).0);

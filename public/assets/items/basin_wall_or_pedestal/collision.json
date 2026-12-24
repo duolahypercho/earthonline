@@ -1,0 +1,31 @@
+{
+ "item": "basin_wall_or_pedestal",
+ "front": "+Z",
+ "frame": "GLB axes: +Y up, +Z front, same origin",
+ "boxes": [
+  {
+   "min": [
+    -0.2794,
+    0.75,
+    -0.2223
+   ],
+   "max": [
+    0.2794,
+    0.87,
+    0.2223
+   ]
+  },
+  {
+   "min": [
+    -0.115,
+    0.0,
+    -0.172
+   ],
+   "max": [
+    0.115,
+    0.75,
+    0.028
+   ]
+  }
+ ]
+}

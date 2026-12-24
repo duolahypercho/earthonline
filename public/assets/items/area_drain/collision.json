@@ -1,0 +1,19 @@
+{
+ "item": "area_drain",
+ "front": "+Z",
+ "frame": "GLB axes: +Y up, +Z front, same origin",
+ "boxes": [
+  {
+   "min": [
+    -0.0794,
+    0.0,
+    -0.0794
+   ],
+   "max": [
+    0.0794,
+    0.0063,
+    0.0794
+   ]
+  }
+ ]
+}

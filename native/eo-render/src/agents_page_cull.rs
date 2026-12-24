@@ -1,0 +1,200 @@
+//! (`--posed-page-cull`) Each virtual sun page draws only the people that can
+//! reach it (agents_page_cull.wgsl). The picture is the same: the vertex stage
+//! skins a person's vertex by a weighted sum of its joints' rows, each a blend
+//! of baked frames with weights that sum to one, so no vertex can leave the ball
+//! made here over every joint and every frame. Vehicles, trains, creatures and
+//! any model with a live palette are not bounded.
+//!
+//! The pages' lists lie past the cull's own in `agent-visible`, so the draws
+//! keep their bind group and shader; only the commands differ. Without the
+//! switch the buffer has its old size and nothing here is made.
+
+use std::sync::Mutex;
+
+use eo_agents::{AgentVertex, GpuMesh, GpuModel, NO_MESH};
+use wgpu::util::DeviceExt;
+
+/// Virtual page slots.
+const PAGES: u64 = 8;
+/// The height of the balls' centres in a model's frame (about a person's middle).
+const MIDDLE: f32 = 0.9;
+/// eo-agents `CLASS_PERSON` (agents_types.wgsl `AG_PERSON`).
+const PERSON: u32 = 1;
+
+/// What the balls are read from: the arrays the vertex stage skins with.
+pub(crate) struct Skins<'a> {
+    pub models: &'a [GpuModel],
+    pub meshes: &'a [GpuMesh],
+    pub indices: &'a [u32],
+    pub vertices: &'a [AgentVertex],
+    pub bones: &'a [[f32; 4]],
+    pub clip_base: [u32; 4],
+    pub clip_frames: [u32; 4],
+}
+
+impl Skins<'_> {
+    /// Per model the ball (centre's height, radius) that holds every skinned
+    /// vertex, at scale 1. Radius 0: not bounded.
+    pub fn balls(&self) -> Vec<[f32; 2]> {
+        let mut made = std::collections::HashMap::new();
+        self.models
+            .iter()
+            .map(|model| {
+                if model.class != PERSON {
+                    return [MIDDLE, 0.0];
+                }
+                let mut radius = Some(0.0f32);
+                for &k in model.meshes.iter().filter(|&&k| k != NO_MESH) {
+                    let of = *made.entry(k).or_insert_with(|| self.meshes.get(k as usize).and_then(|m| self.mesh(m)));
+                    radius = radius.zip(of).map(|(a, b)| a.max(b));
+                }
+                [MIDDLE, radius.unwrap_or(0.0)]
+            })
+            .collect()
+    }
+
+    /// The radius about (0, `MIDDLE`, 0) of one mesh over every frame, or None.
+    fn mesh(&self, mesh: &GpuMesh) -> Option<f32> {
+        let [skeleton, joints, live] = mesh.pad;
+        if live != 0 || joints == 0 || joints > 256 {
+            return None;
+        }
+        let frames = (0..4).map(|c| self.clip_base[c] + self.clip_frames[c].max(1)).max()?;
+        // each joint's vertices: a box in the bind pose
+        let mut boxes = vec![([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]); joints as usize];
+        let (mut most, mut off) = (0.0f32, 0.0f32);
+        for (first, count) in [(mesh.first_index, mesh.index_count), (mesh.glass_first, mesh.glass_count)] {
+            for &i in self.indices.get(first as usize..(first + count) as usize)? {
+                let v = self.vertices.get(usize::try_from(i64::from(i) + i64::from(mesh.base_vertex)).ok()?)?;
+                let mut sum = 0.0;
+                for (&j, &w) in v.joints.iter().zip(&v.weights) {
+                    if w == 0 {
+                        continue;
+                    }
+                    let (lo, hi) = boxes.get_mut(j as usize)?;
+                    for k in 0..3 {
+                        lo[k] = lo[k].min(v.pos[k]);
+                        hi[k] = hi[k].max(v.pos[k]);
+                    }
+                    sum += f32::from(w) / 255.0;
+                }
+                most = most.max(sum);
+                off = off.max((1.0 - sum).abs());
+            }
+        }
+        let mut reach = 0.0f32;
+        for (j, (lo, hi)) in boxes.iter().enumerate().filter(|(_, b)| b.0[0] <= b.1[0]) {
+            let center: [f32; 3] = std::array::from_fn(|k| (lo[k] + hi[k]) * 0.5);
+            let half = (0..3).map(|k| ((hi[k] - lo[k]) * 0.5).powi(2)).sum::<f32>().sqrt();
+            for frame in 0..frames {
+                let at = (skeleton as usize + frame as usize * joints as usize + j) * 3;
+                let rows = self.bones.get(at..at + 3)?;
+                let gap = (0..3)
+                    .map(|k| {
+                        let r = rows[k];
+                        let p = r[0] * center[0] + r[1] * center[1] + r[2] * center[2] + r[3];
+                        (p - if k == 1 { MIDDLE } else { 0.0 }).powi(2)
+                    })
+                    .sum::<f32>()
+                    .sqrt();
+                // the most the rows can stretch a vector: the root of the largest
+                // absolute row sum of (rows' 3x3)^T (rows' 3x3), one for a rotation
+                let stretch = (0..3)
+                    .map(|a| (0..3).map(|b| (0..3).map(|k| rows[k][a] * rows[k][b]).sum::<f32>().abs()).sum::<f32>())
+                    .fold(0.0f32, f32::max)
+                    .sqrt();
+                reach = reach.max(gap + stretch * half);
+            }
+        }
+        // weights that do not sum to one scale the point, the centre with it
+        let radius = reach * most + off * MIDDLE;
+        radius.is_finite().then(|| radius.max(MIDDLE))
+    }
+}
+
+pub(crate) struct PeopleCull {
+    pipeline: wgpu::ComputePipeline,
+    group: wgpu::BindGroup,
+    params: wgpu::Buffer,
+    cmds: wgpu::Buffer,
+    counts: wgpu::Buffer,
+    meshes: u32,
+    words: u32,
+    status: Mutex<Status>,
+}
+
+/// The read-back of a past frame: per page (kept, left out).
+struct Status {
+    feedback: crate::bounds::Feedback<u64>,
+    frame: u64,
+    last: [u32; 16],
+}
+
+const COUNT_BYTES: u64 = 64;
+
+/// The size of `agent-visible` in words: the cull's lists, and with the switch
+/// the pages' after them.
+pub(crate) fn visible_words(words: u64) -> u64 {
+    if crate::props_page_cull::asked() { words * (1 + PAGES) } else { words }
+}
+
+pub(crate) fn source() -> &'static str {
+    crate::wgsl!("agents_page_cull.wgsl")
+}
+
+impl PeopleCull {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(device: &wgpu::Device, skins: &Skins<'_>, agents: &wgpu::Buffer, cull_cmds: &wgpu::Buffer, visible: &wgpu::Buffer, views: &wgpu::Buffer, meshes: u32, words: u32) -> Self {
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("agents_page_cull.wgsl"), source: wgpu::ShaderSource::Wgsl(source().into()) });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("people page cull"), layout: None, module: &module, entry_point: Some("pa_cull"), compilation_options: Default::default(), cache: None });
+        let buffer = |label, size, usage| device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false });
+        use wgpu::BufferUsages as U;
+        let params = buffer("people page cull params", 16, U::UNIFORM | U::COPY_DST);
+        let balls = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("people page cull balls"), contents: bytemuck::cast_slice(&skins.balls()), usage: U::STORAGE });
+        let cmds = buffer("people page commands", PAGES * u64::from(meshes) * crate::DRAW_ARGS_BYTES, U::STORAGE | U::INDIRECT | U::COPY_DST | U::COPY_SRC);
+        let counts = buffer("people page cull counts", COUNT_BYTES, U::STORAGE | U::COPY_SRC | U::COPY_DST);
+        let resources = [&params, agents, &balls, cull_cmds, visible, views, &cmds, &counts];
+        let entries: Vec<_> = resources.iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect();
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("people page cull"), layout: &pipeline.get_bind_group_layout(0), entries: &entries });
+        let status = Mutex::new(Status { feedback: crate::bounds::Feedback::new(device, COUNT_BYTES), frame: 0, last: [0; 16] });
+        Self { pipeline, group, params, cmds, counts, meshes, words, status }
+    }
+
+    /// Make the lists of the pages in `pages` (bits by slot) from cascade 0's.
+    pub fn encode(&self, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, pages: u32) {
+        queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&[pages, self.meshes, self.words, 0]));
+        enc.clear_buffer(&self.cmds, 0, None);
+        enc.clear_buffer(&self.counts, 0, None);
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("people page cull"), timestamp_writes: None });
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &self.group, &[]);
+            pass.dispatch_workgroups((self.meshes * PAGES as u32).div_ceil(64), 1, 1);
+        }
+        let mut s = self.status.lock().unwrap();
+        let Status { feedback, frame, last } = &mut *s;
+        feedback.collect(|f| *f, |_, words| {
+            if let Some(Ok(words)) = words.get(..16).map(TryInto::try_into) {
+                *last = words;
+            }
+        });
+        *frame += 1;
+        feedback.stamp(queue, *frame);
+        feedback.record(enc, *frame, &[(&self.counts, COUNT_BYTES, 0)], *frame);
+    }
+
+    /// The page's draws of its own lists; the caster's pipeline, groups and
+    /// buffers are set.
+    pub fn issue(&self, pass: &mut wgpu::RenderPass<'_>, slot: usize) {
+        pass.multi_draw_indexed_indirect(&self.cmds, slot as u64 * u64::from(self.meshes) * crate::DRAW_ARGS_BYTES, self.meshes);
+    }
+
+    /// The last read-back's counts: per page slot, instances kept and left out.
+    pub fn pages(&self) -> Vec<serde_json::Value> {
+        self.status.lock().unwrap().last.chunks(2).map(|p| serde_json::json!({"kept": p[0], "left_out": p[1]})).collect()
+    }
+}
+
+#[cfg(test)]
+#[path = "agents_page_cull_tests.rs"]
+mod tests;

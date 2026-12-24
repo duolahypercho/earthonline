@@ -1,0 +1,44 @@
+{
+ "version": "items-cafe_shelves-v1",
+ "title": "cafe shelves",
+ "author": "Earth Online, with Poly Haven models and surfaces",
+ "page": "https://polyhaven.com",
+ "licence": "CC0-1.0",
+ "changes": [
+  "built by scripts/assets/build-shop-items.py; its materials baked into one texture set",
+  "44380 triangles brought to 16000"
+ ],
+ "front": "+Z",
+ "bulb": null,
+ "assets": {
+  "cafe_shelves": {
+   "path": "external/household-items/cafe_shelves/cafe_shelves.glb",
+   "sha256": "f8844670ea6ec783b2e3384cb7ddfb47bedfa560228dc46042773e9beaaed838",
+   "bytes": 7293144,
+   "triangles": 16000,
+   "dimensionsM": [
+    0.24,
+    0.7968,
+    3.6
+   ],
+   "sourceSha256": "f8844670ea6ec783b2e3384cb7ddfb47bedfa560228dc46042773e9beaaed838",
+   "sourceBytes": 7293144
+  }
+ },
+ "sources": [
+  {
+   "asset": "ceramic_vase_03",
+   "page": "https://polyhaven.com/a/ceramic_vase_03",
+   "licence": "CC0-1.0"
+  },
+  {
+   "asset": "oak_veneer_01",
+   "page": "https://polyhaven.com/a/oak_veneer_01",
+   "licence": "CC0-1.0"
+  },
+  {
+   "file": "labels.png",
+   "made": "image generator, for this project (external/cc0/rooms-generated/README.json)"
+  }
+ ]
+}

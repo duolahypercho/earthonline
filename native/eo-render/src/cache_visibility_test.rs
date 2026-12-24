@@ -20,6 +20,39 @@ pub(crate) fn validate(src: &str) {
         naga::back::msl::write_string(&m, &info, &opts, &Default::default()).unwrap();
     }
     let _ = info;
+    let looped = queries_set_again(&m);
+    assert!(looped.is_empty(), "a ray query declared in a loop, which Metal refuses (declare it before the loop): {looped:?}");
+}
+
+/// The functions that set a ray query variable to a value. A `var rq: ray_query;` inside a loop
+/// does it on every turn; the module validates, and Metal then refuses the pipeline ("no viable
+/// overloaded '='"), which stops the program.
+pub(crate) fn queries_set_again(m: &naga::Module) -> Vec<String> {
+    use naga::{Block, Expression, Statement};
+    fn sets(m: &naga::Module, f: &naga::Function, block: &Block) -> bool {
+        block.iter().any(|s| match s {
+            Statement::Store { pointer, .. } => matches!(f.expressions[*pointer], Expression::LocalVariable(v) if matches!(m.types[f.local_variables[v].ty].inner, naga::TypeInner::RayQuery { .. })),
+            Statement::Block(b) => sets(m, f, b),
+            Statement::If { accept, reject, .. } => sets(m, f, accept) || sets(m, f, reject),
+            Statement::Switch { cases, .. } => cases.iter().any(|c| sets(m, f, &c.body)),
+            Statement::Loop { body, continuing, .. } => sets(m, f, body) || sets(m, f, continuing),
+            _ => false,
+        })
+    }
+    let functions = m.functions.iter().map(|(_, f)| (f.name.as_deref().unwrap_or("?"), f));
+    functions.chain(m.entry_points.iter().map(|e| (e.name.as_str(), &e.function))).filter(|(_, f)| sets(m, f, &f.body)).map(|(name, _)| name.to_owned()).collect()
+}
+
+#[test]
+fn ray_queries_declared_in_a_loop_are_found() {
+    let source = |before: &str, inside: &str| {
+        format!(
+            "enable wgpu_ray_query;\n@group(0) @binding(0) var acc: acceleration_structure;\nfn trace(o: vec3f) -> f32 {{\n    var past = 0.0;\n    {before}\n    for (var i = 0u; i < 3u; i++) {{\n        {inside}\n        rayQueryInitialize(&rq, acc, RayDesc(0u, 0xffu, past, 1.0, o, vec3f(0.0, 1.0, 0.0)));\n        while (rayQueryProceed(&rq)) {{}}\n        past = rayQueryGetCommittedIntersection(&rq).t;\n    }}\n    return past;\n}}\n@compute @workgroup_size(1) fn main() {{ _ = trace(vec3f(0.0)); }}"
+        )
+    };
+    let query = "var rq: ray_query;";
+    assert_eq!(queries_set_again(&naga::front::wgsl::parse_str(&source("", query)).unwrap()), ["trace"]);
+    validate(&source(query, ""));
 }
 
 #[test]

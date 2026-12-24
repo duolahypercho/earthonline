@@ -222,6 +222,16 @@ pub enum VenueStage {
     LeisureSeat,
     HomeRest,
     ExitVenue,
+    /// (`cafe.rs`) in at a cafe's door, the line next
+    CafeEnter,
+    /// ordered, waiting for the cup
+    CafeWait,
+    /// at the counter for it
+    CafePickup,
+    /// at a table with it, `dwell_s` left
+    CafeSeated,
+    /// the barista's shift
+    CafeWork,
 }
 
 /// Active micro-simulation state of a citizen.
@@ -1333,6 +1343,11 @@ impl LifeSim {
             }
         }
 
+        // (`cafe.rs`) staff and guests of the walk-in cafes near the focus.
+        if self.venues.all().iter().any(|v| v.counter.is_some()) {
+            self.tend_cafes(net, focus, hour, time, dt);
+        }
+
         // 2. Step walkable Tier-1 venues (sliding doors, checkout queues, scanning beeps).
         let mut venue_events = Vec::new();
         if !self.venues.is_empty() {
@@ -1619,7 +1634,7 @@ impl LifeSim {
     }
 
     /// Initiate a trip for citizen `idx` toward `dest_place` (car or walk).
-    fn begin_trip_to(&mut self, net: &Network, idx: usize, dest_place: PlaceId, dest_kind: PlaceKind, dest_pos: P2) {
+    pub(crate) fn begin_trip_to(&mut self, net: &Network, idx: usize, dest_place: PlaceId, dest_kind: PlaceKind, dest_pos: P2) {
         let cid = self.citizens[idx].id;
 
         // Cleanly release any interior venue slot/checkout queue before leaving.
@@ -1629,6 +1644,9 @@ impl LifeSim {
                     v.release_slot(sid, cid);
                 }
                 v.leave_checkout(cid);
+                if let Some(c) = &mut v.counter {
+                    c.forget(cid);
+                }
                 if net.walk_map.is_some() {
                     // The schedule changed while shopping. Walk to the door before
                     // planning the outside trip, even when the next stop is urgent.
@@ -2638,6 +2656,7 @@ impl LifeSim {
                     let stage = match vkind {
                         VenueKind::Supermarket => VenueStage::EnterVestibule,
                         VenueKind::House => VenueStage::HomeRest,
+                        VenueKind::Cafe if self.venues.get(vid).is_some_and(|v| v.counter.is_some()) => VenueStage::CafeEnter,
                         VenueKind::Cafe | VenueKind::Office => VenueStage::LeisureSeat,
                     };
                     let shelves = 2 + (Key::new().int(self.seed as u64).str("-sh-").int(cid as u64).draw() * 2.0) as u8;
@@ -3323,6 +3342,12 @@ impl LifeSim {
             VenueStage::CashierDuty | VenueStage::HomeRest | VenueStage::LeisureSeat => {
                 // Stay at register / seat / bed until next daily schedule block triggers departure.
             }
+            VenueStage::CafeEnter | VenueStage::CafeWait | VenueStage::CafePickup | VenueStage::CafeSeated | VenueStage::CafeWork => {
+                self.step_cafe(idx, dt, venue_id, &mut stage, &mut nav_path, &mut nav_idx, &mut slot_id, &mut dwell_s, &mut checkout_lane);
+            }
+            VenueStage::CheckoutRegister if self.venues.get(venue_id).is_some_and(|v| v.counter.is_some()) => {
+                self.step_cafe(idx, dt, venue_id, &mut stage, &mut nav_path, &mut nav_idx, &mut slot_id, &mut dwell_s, &mut checkout_lane);
+            }
             VenueStage::CheckoutQueue | VenueStage::CheckoutRegister => {
                 // Handled by `Venue::step` -> emits `ShopperCheckoutComplete` transitioning to `ExitVenue`.
             }
@@ -3666,6 +3691,10 @@ impl LifeSim {
                 VenueStage::CheckoutRegister => NpcActivityHint::ShopCheckout,
                 VenueStage::CashierDuty => NpcActivityHint::CashierScan,
                 VenueStage::LeisureSeat => NpcActivityHint::SitCafe,
+                VenueStage::CafeSeated if c.held_prop == HeldPropKind::CoffeeCup => NpcActivityHint::SitDrink,
+                VenueStage::CafeSeated => NpcActivityHint::SitCafe,
+                VenueStage::CafeEnter | VenueStage::CafeWait | VenueStage::CafePickup => NpcActivityHint::ShopQueueWait,
+                VenueStage::CafeWork => NpcActivityHint::CashierScan,
                 VenueStage::HomeRest => NpcActivityHint::Idle,
                 VenueStage::ExitVenue => NpcActivityHint::CarryBagWalk,
             };

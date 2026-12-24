@@ -1,0 +1,29 @@
+{
+ "version": "items-cafe_tracks-v1",
+ "title": "cafe tracks",
+ "author": "Earth Online, with Poly Haven models and surfaces",
+ "page": "https://polyhaven.com",
+ "licence": "CC0-1.0",
+ "changes": [
+  "built by scripts/assets/build-shop-items.py; its materials baked into one texture set",
+  "2136 triangles brought to 2136"
+ ],
+ "front": "+Z",
+ "bulb": null,
+ "assets": {
+  "cafe_tracks": {
+   "path": "external/household-items/cafe_tracks/cafe_tracks.glb",
+   "sha256": "ad242a777deb07e88092c1848a8f2faa3178a603ef1d5e89993cbafb8e355668",
+   "bytes": 116908,
+   "triangles": 2136,
+   "dimensionsM": [
+    2.672,
+    0.17,
+    5.5
+   ],
+   "sourceSha256": "ad242a777deb07e88092c1848a8f2faa3178a603ef1d5e89993cbafb8e355668",
+   "sourceBytes": 116908
+  }
+ },
+ "sources": []
+}

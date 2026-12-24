@@ -88,12 +88,20 @@ pub(super) fn species(crown: &Crown, tree: &Growth) -> Result<Species> {
     } else {
         row[1] as f32 * 0.001
     };
-    let scale = (row[2] as f32 * 0.001).clamp(0.5, 2.5);
     Ok(Species {
         group,
-        blade: metres / scale,
+        blade: metres / scale_of(row),
         area: area(row),
     })
+}
+
+fn scale_of(row: &[u16; 4]) -> f32 {
+    (row[2] as f32 * 0.001).clamp(0.5, 2.5)
+}
+
+/// The instance scale a species' blades and leaf area are sized for.
+pub(in crate::survey_models) fn scale(row: usize) -> Option<f32> {
+    TABLE.iter().find(|r| r[0] as usize == row).map(scale_of)
 }
 
 fn area(row: &[u16; 4]) -> f32 {
@@ -152,9 +160,19 @@ fn shoot_color(tree: &Growth, seed: u64) -> V {
     vary(albedo(tree), [a, b, c], 0.055, 0.2, 3.)
 }
 
+/// How far each half of a folded card leans back from its face (radians; 60 degrees
+/// between the halves), and how far a card turns about its stem either way. A real
+/// spray holds its leaves all round the shoot, so it has depth from every side; a flat
+/// card seen from its edge is a line, and a crown of them showed spikes and shelves
+/// (blind review, 2026-12-23: every critic named them). JUDGED, on four species: flat
+/// cards show 22-35 % of their leaf nearly edge-on to a level view, these 4-11 %.
+const FOLD: f32 = std::f32::consts::FRAC_PI_6;
+const TURN: f32 = 1.2;
+
 /// A spray card: a square of the kind's spray tile, its stem at `base`.
-/// `bend`: two panels (4 triangles), else one (2).
-fn card(mesh: &mut EzMesh, group: u8, base: V, dir: V, normal: V, out: V, side_len: f32, color: V, bend: bool) {
+/// `fold`: two halves folded back along the stem (4 triangles), the stem's foot the
+/// first vertex, as the arbor's near cards (arbor/card_geo.rs); else one flat panel (2).
+fn card(mesh: &mut EzMesh, group: u8, base: V, dir: V, normal: V, out: V, side_len: f32, color: V, fold: bool) {
     let cell = tile(group);
     let right = side(normal, dir);
     let mut n = unit(cross(dir, right));
@@ -163,19 +181,20 @@ fn card(mesh: &mut EzMesh, group: u8, base: V, dir: V, normal: V, out: V, side_l
     }
     let lit = unit(add(mul(out, 0.71), mul(n, 0.29)));
     let first = mesh.positions.len() as u32;
-    let rows: &[f32] = if bend { &[0., 0.5, 1.] } else { &[0., 1.] };
-    for &v in rows {
-        let sag = 0.12 * side_len * (v - v * v);
-        let p = add(add(base, mul(dir, side_len * v)), mul(n, sag));
-        for way in [-1., 1.] {
-            let q = fit(add(p, mul(right, way * side_len * 0.5)));
+    let (lean, ways): (f32, &[f32]) = if fold { (FOLD, &[0., -1., 1.]) } else { (0., &[-1., 1.]) };
+    for v in [0., 1.] {
+        let p = add(base, mul(dir, side_len * v));
+        for &way in ways {
+            let half = add(mul(right, way * lean.cos()), mul(n, -way.abs() * lean.sin()));
+            let q = fit(add(p, mul(half, side_len * 0.5)));
             let normal = unit(add(lit, mul(right, way * 0.15)));
             vertex(mesh, q, normal, color, 1, cell, 0.5 + 0.5 * way, v);
         }
     }
-    for i in 0..rows.len() as u32 - 1 {
-        let k = first + 2 * i;
-        mesh.indices.extend([k, k + 2, k + 1, k + 1, k + 2, k + 3]);
+    let row = ways.len() as u32;
+    let panels: &[[u32; 2]] = if fold { &[[1, 0], [0, 2]] } else { &[[0, 1]] };
+    for [l, r] in panels.iter().map(|p| p.map(|k| first + k)) {
+        mesh.indices.extend([l, l + row, r, r, l + row, r + row]);
     }
 }
 
@@ -199,6 +218,16 @@ fn surface(positions: &[V], indices: &[u32]) -> f32 {
             0.5 * dot(n, n).sqrt()
         })
         .sum()
+}
+
+/// The leaf share of a card's or a single blade's polygon, by kind.
+pub(in crate::survey_models) fn cover(group: usize, blade: bool) -> f32 {
+    if blade { CANVAS_COVER[group.min(14)] } else { SPRAY_COVER[group.min(14)] }
+}
+
+/// The longest side a card may have in a mesh of at most `cap` triangles.
+pub(in crate::survey_models) fn longest_card(cap: usize) -> f32 {
+    CAP.iter().position(|&c| c == cap).map_or(CLOSE_CARD_FULL_M, |level| CARD_FULL_M[level])
 }
 
 /// Cards' count and side for `area` square metres of leaf: the species' true
@@ -295,12 +324,17 @@ pub(in crate::survey_models) fn reduced(
             tree.key
         );
         twig_to(mesh, root, base, s.normal, bark);
-        cards.push((s, base, dir, crate::arbor::instance_hash(crown.row as f64, i as f64)));
+        let seed = crate::arbor::instance_hash(crown.row as f64, i as f64);
+        let turn = (2. * variation(seed, 100)[0] - 1.) * TURN;
+        let across = side(s.normal, dir);
+        let turned = add(mul(across, turn.sin()), mul(cross(dir, across), turn.cos()));
+        let face = if level < 2 { turned } else { s.normal };
+        cards.push((s, base, dir, face, seed));
     }
     mesh.user.wood_vertex_count = mesh.positions.len() as u32;
     mesh.user.wood_triangles = mesh.triangles() as u32;
-    for (s, base, dir, seed) in cards {
-        card(mesh, sp.group, base, dir, s.normal, s.out, len, shoot_color(tree, seed), level < 2);
+    for (s, base, dir, face, seed) in cards {
+        card(mesh, sp.group, base, dir, face, s.out, len, shoot_color(tree, seed), level < 2);
     }
     Ok(())
 }

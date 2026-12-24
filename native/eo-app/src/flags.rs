@@ -194,7 +194,15 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     status["drop_replaced_light"] = renderer.drop_replaced_light_status();
     status["posed_page_cull"] = renderer.posed_page_cull_status();
     status["keep_residency_set"] = json!(eo_render::pipeline_threads::keep_residency_set());
+    // shaders Apple's compiler refuses as they are: a time measured on them is not an ordinary build's
+    status["built_for_size"] = json!(eo_render::pipeline_threads::built_for_size());
     status["merge_command_buffers"] = json!(eo_render::pipeline_threads::merge_command_buffers());
+    status["quiet_probe_faces"] = json!(eo_render::quiet_probe_faces::on());
+    // totals since the process began, by cache and cause, with the frames they cover
+    status["cache_resets"] = eo_render::cache_log::status();
+    if let Some(scene) = renderer.view_rt_scene() {
+        status["moved_ray_structures"] = scene.moved_status();
+    }
     status
 }
 
@@ -250,7 +258,11 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--city-clusters".into(), "--no-city-clusters".into()));
     registered.insert(("--model-lods".into(), "--no-model-lods".into()));
     registered.insert(("--glass-by-material".into(), "--no-glass-by-material".into()));
+    registered.insert(("--lamp-kinds".into(), "--no-lamp-kinds".into()));
+    registered.insert(("--sealed-rooms".into(), "--no-sealed-rooms".into()));
+    registered.insert(("--quiet-probe-faces".into(), "--no-quiet-probe-faces".into()));
     registered.insert(("--drop-replaced-light".into(), "--no-drop-replaced-light".into()));
+    registered.insert(("--city-surface-shaders".into(), "--no-city-surface-shaders".into()));
     registered.insert(("--agent-shaders-by-kind".into(), "--no-agent-shaders-by-kind".into()));
     registered.insert(("--receivers-first".into(), "--no-receivers-first".into()));
     registered.insert(("--agents-depth-first".into(), "--no-agents-depth-first".into()));
@@ -260,6 +272,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--light-field-link-history".into(), "--no-light-field-link-history".into()));
     registered.insert(("--local-ray-structures".into(), "--no-local-ray-structures".into()));
     registered.insert(("--refit-ray-bodies".into(), "--no-refit-ray-bodies".into()));
+    registered.insert(("--refit-moved-ray-vertices".into(), "--no-refit-moved-ray-vertices".into()));
     registered.insert(("--order-ray-structures".into(), "--no-order-ray-structures".into()));
     registered.insert(("--rays-in-turn".into(), "--no-rays-in-turn".into()));
     registered.insert(("--parallel-ray-builds".into(), "--no-parallel-ray-builds".into()));
@@ -503,6 +516,26 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
         "requires":["--planet-surface-detail","CC0 ground","resident soil and gravel scans"],
         "active":renderer.planet_surface_status().is_some_and(|s| s["ground_ready"]==true
             && s["ground_albedo"]["last_update_measured"]==true && s["submissions"].as_u64().unwrap_or(0)>0)
+    });
+    status["launch_switches"]["plant-pictures"] = json!({
+        "control":"launch", "switches":["--plant-pictures","--no-plant-pictures"],
+        "requested":crate::last_switch_in(&args, "plant-pictures").unwrap_or(false),
+        "default":false,
+        "requires":["--tree-impostors","the far tree list","the props library"],
+        "selects":{"name":"drawn size where the mesh ends","unit":"px at 1080 lines","above":eo_render::tree_impostors::plant_pictures::MIN_PIXELS},
+        "live_toggle":{"name":"plant_pictures_draw","unit":"on/off","range":[0,1],"default":1},
+        "pictures_for":["plants placed by hand"],
+        "active":renderer.hlod_trees.get().and_then(|t| t.impostors()).is_some_and(|i| i.plants_ready()),
+        "bytes":renderer.hlod_trees.get().and_then(|t| t.impostors()).map_or(0, |i| i.plant_bytes())
+    });
+    status["launch_switches"]["park-tree-pictures"] = json!({
+        "control":"launch", "switches":["--park-tree-pictures","--no-park-tree-pictures"],
+        "requested":crate::last_switch_in(&args, "park-tree-pictures").unwrap_or(false),
+        "default":false,
+        "requires":["--tree-impostors","the far tree list","the props library"],
+        "hand_over":{"name":"distance over which the mesh fades out and its picture in","unit":"m","band":eo_render::tree_impostors::park_pictures::band()},
+        "own_light":{"name":"a tree's leaf light either way from its species'","unit":"share","value":eo_render::tree_impostors::park_pictures::OWN_LIGHT},
+        "active":eo_render::tree_impostors::park_pictures::enabled() && renderer.hlod_trees.get().and_then(|t| t.impostors()).is_some_and(|i| i.ready())
     });
     status["launch_switches"]["planet-trees"] = json!({
         "control":"launch", "switches":["--planet-trees","--no-planet-trees"],

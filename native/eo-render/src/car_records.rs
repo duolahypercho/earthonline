@@ -271,7 +271,8 @@ pub(crate) fn apply(src: String) -> String {
     if live_look() { live_source(src, &watched_sets()) } else { src }
 }
 
-fn apply_records(src: String) -> String {
+/// [`apply`] without the live values: the constants as the records give them at the launch.
+pub(crate) fn apply_records(src: String) -> String {
     let others = other_sets();
     with_records(|finishes| {
         // (`--car-lamp-master`) the lamp colours worked out from the lamp records (item 3)

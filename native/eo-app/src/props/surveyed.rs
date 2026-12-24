@@ -255,7 +255,7 @@ mod tests {
         use eo_render::props_lib::GpuPropModel;
 
         let mut tf = TiFacts {
-            layout: eo_render::impostor_bake::Layout { street: 1, arbor: 1, photoreal: true, geometry: 0 },
+            layout: eo_render::impostor_bake::Layout { street: 1, coastal: 0, arbor: 1, photoreal: true, geometry: 0 },
             dims: vec![[8., 3.]; 6],
         };
         let mut models = vec![GpuPropModel::default(); lib2::SURVEY_BASE as usize + 2];

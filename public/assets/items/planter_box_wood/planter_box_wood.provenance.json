@@ -1,0 +1,107 @@
+{
+ "version": "items-planter_box_wood-v1",
+ "title": "planter_box_01",
+ "author": "James Ray Cock",
+ "page": "https://polyhaven.com/a/planter_box_01",
+ "licence": "CC0-1.0",
+ "changes": [
+  "origin on the floor at the centre of the body footprint (offset [-0.0004, 0.0, -0.0003] m)",
+  "front faces +Z, +Y up; node rotations baked into the vertices",
+  "planter_box_01: albedo eased into 0.03-0.85 linear luminance (53.09% of used texels were below, 0.00% above)",
+  "planter_box_01: roughness limited to 0.04-0.98 (14.23% of used texels)"
+ ],
+ "pivotAnchor": "floor mount; front +Z",
+ "front": "+Z",
+ "front_is": "long-side",
+ "bulb": null,
+ "assets": {
+  "planter_box_wood": {
+   "path": "external/household-items/planter_box_wood/planter_box_wood.glb",
+   "sha256": "3c66375e66ef2f7c76cd5f2ceea4dfcd2107417b2a2e95f02f47eca49057dedd",
+   "bytes": 5264232,
+   "triangles": 8094,
+   "dimensionsM": [
+    0.9126,
+    0.425,
+    0.4137
+   ],
+   "sourceSha256": "3c66375e66ef2f7c76cd5f2ceea4dfcd2107417b2a2e95f02f47eca49057dedd",
+   "sourceBytes": 5264232
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "planter_box_01.bin",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/planter_box_01/planter_box_01.bin",
+   "sha256": "cc97bc9ee05a90c78e27ca575a83eba86955e863dea8a12826f6ff02c2c11db3",
+   "bytes": 250580
+  },
+  {
+   "file": "planter_box_01_2k.gltf",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/planter_box_01/planter_box_01_2k.gltf",
+   "sha256": "949c6988e3a69f002f714c2055ecdd80c4103daff745cda3242ca0e43db06e76",
+   "bytes": 2787
+  },
+  {
+   "file": "textures/planter_box_01_arm_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/planter_box_01/planter_box_01_arm_2k.jpg",
+   "sha256": "58763cec7101451530347be30113574c64f5044b695da9e6bacb6318150bba00",
+   "bytes": 2612579
+  },
+  {
+   "file": "textures/planter_box_01_diff_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/planter_box_01/planter_box_01_diff_2k.jpg",
+   "sha256": "2b3e15dc8759344a6ab8757e0ef72bc3dbad4c6273d090b006c0caa00f0400d9",
+   "bytes": 2351123
+  },
+  {
+   "file": "textures/planter_box_01_nor_gl_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/planter_box_01/planter_box_01_nor_gl_2k.jpg",
+   "sha256": "b70b7c4a7c125239819e987becda1659db4a20207d3120746817a2ca897184bf",
+   "bytes": 2773444
+  }
+ ],
+ "sourceFilesChecked": true,
+ "generator": {
+  "script": "items/src-scripts/build.py",
+  "scriptSha256": "b6957f25a2977d5c3841475b354be7f01b8116f63e57aded922176ad81fe6ae0",
+  "blender": "4.5.3 LTS"
+ },
+ "original": {
+  "author": "James Ray Cock",
+  "link": "https://polyhaven.com/a/planter_box_01",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "planter_box_01.bin",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/planter_box_01/planter_box_01.bin",
+    "sha256": "cc97bc9ee05a90c78e27ca575a83eba86955e863dea8a12826f6ff02c2c11db3",
+    "bytes": 250580
+   },
+   {
+    "file": "planter_box_01_2k.gltf",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/planter_box_01/planter_box_01_2k.gltf",
+    "sha256": "949c6988e3a69f002f714c2055ecdd80c4103daff745cda3242ca0e43db06e76",
+    "bytes": 2787
+   },
+   {
+    "file": "textures/planter_box_01_arm_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/planter_box_01/planter_box_01_arm_2k.jpg",
+    "sha256": "58763cec7101451530347be30113574c64f5044b695da9e6bacb6318150bba00",
+    "bytes": 2612579
+   },
+   {
+    "file": "textures/planter_box_01_diff_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/planter_box_01/planter_box_01_diff_2k.jpg",
+    "sha256": "2b3e15dc8759344a6ab8757e0ef72bc3dbad4c6273d090b006c0caa00f0400d9",
+    "bytes": 2351123
+   },
+   {
+    "file": "textures/planter_box_01_nor_gl_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/planter_box_01/planter_box_01_nor_gl_2k.jpg",
+    "sha256": "b70b7c4a7c125239819e987becda1659db4a20207d3120746817a2ca897184bf",
+    "bytes": 2773444
+   }
+  ]
+ }
+}

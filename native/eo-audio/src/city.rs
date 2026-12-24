@@ -43,6 +43,8 @@ pub enum Surface {
     Wood,
     Metal,
     Gravel,
+    Tile,
+    Grass,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -352,7 +354,7 @@ pub mod role {
     pub const CABLE_SLOT: &str = "cable_slot";
     pub const STREETCAR: &str = "streetcar";
     pub const SUBWAY: &str = "subway";
-    pub const FOOT: [&str; 5] = ["foot_concrete", "foot_asphalt", "foot_wood", "foot_metal", "foot_gravel"];
+    pub const FOOT: [&str; 7] = ["foot_concrete", "foot_asphalt", "foot_wood", "foot_metal", "foot_gravel", "foot_tile", "foot_grass"];
     pub const FOOT_GENERIC: &str = "foot_generic";
     pub const FOOT_WET: &str = "foot_wet";
     pub const UI: [(u32, &str); 7] = [
@@ -476,6 +478,11 @@ pub struct Director {
     /// How often the unseen pigeons call, of the usual (1). `--pigeons` lowers it:
     /// the flocks on the ground coo where they are (animals.rs).
     pub pigeon_calls: f32,
+    /// (house.rs) The street heard from inside or behind a house; the default changes nothing.
+    pub street: crate::house::Street,
+    /// (house.rs) The listener is indoors: no wet steps there.
+    pub indoors: bool,
+    cut_sent: f32,
 }
 
 impl Director {
@@ -513,6 +520,9 @@ impl Director {
             stats: DirectorStats::default(),
             cues: None,
             pigeon_calls: 1.0,
+            street: Default::default(),
+            indoors: false,
+            cut_sent: f32::INFINITY,
         };
         d.siren_t = d.rng.wait(90.0);
         d.streetcar_t = d.rng.wait(40.0);
@@ -585,11 +595,19 @@ impl Director {
             Menu::Title => 0.0,
         };
         for bus in CITY_BUSES {
-            let gain = if bus == Bus::Ui { self.sfx_gain } else { world };
+            let gain = match bus {
+                Bus::Ui => self.sfx_gain,
+                Bus::Ambience | Bus::Traffic => world * self.street.gain,
+                _ => world,
+            };
             let sent = &mut self.bus_sent[bus as usize];
             if *sent != gain && e.send(crate::Cmd::Bus { bus, gain }) {
                 *sent = gain;
             }
+        }
+        let cut = self.street.cut_hz;
+        if self.cut_sent != cut && [Bus::Ambience, Bus::Traffic].iter().all(|&bus| e.send(crate::Cmd::BusCut { bus, hz: cut })) {
+            self.cut_sent = cut;
         }
         let master = inp.volume.clamp(0.0, 1.0).max(0.0);
         if self.master_sent != master && e.send(crate::Cmd::Master(master)) {
@@ -784,7 +802,7 @@ impl Director {
             let pos = [f.feet[0] + right[0] * off, f.feet[1] + 0.05, f.feet[2] + right[2] * off];
             let pitch = self.rng.range(0.95, 1.05) * if running { 1.03 } else { 1.0 };
             self.slice(e, bank, pool, gain, pitch, pos, k as f32 * 0.0);
-            if inp.weather.wetness > 0.25 && !bank.role(role::FOOT_WET).is_empty() {
+            if inp.weather.wetness > 0.25 && !self.indoors && !bank.role(role::FOOT_WET).is_empty() {
                 self.slice(e, bank, role::FOOT_WET, gain * inp.weather.wetness * 0.7, pitch, pos, 0.0);
             }
             self.stats.steps += 1;

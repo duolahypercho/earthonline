@@ -2,6 +2,10 @@
 //! indivisible. A stale revision may still change a different field.
 use super::*;
 use crate::props::placed::Placement;
+use eo_assets::material_live::LiveRecords;
+use eo_data::scoped::Here;
+use eo_props::ground_plants::{self as ground, areas::Planting};
+use eo_render::veg_family::catalog::plant_settings;
 use eo_render::veg_family::catalog::{PlantModel, SoilShape};
 use eo_agents::{CLASS_CREATURE, CLASS_PERSON, CLASS_VEHICLE, GpuAgent, automotive::PaintChoice, library::Library};
 use serde::Serialize;
@@ -33,6 +37,27 @@ impl Light {
 }
 const MAX_INSTANCES: usize = 512;
 const HISTORY: usize = 128;
+/// The fields that hold a planted area (`ground_plants::areas::Planting`), and how many there may be.
+pub(super) const PLANTING: &str = "planting.";
+const MAX_PLANTINGS: usize = 256;
+/// The source the editor's plantings are given under.
+pub(super) const SOURCE: &str = "editor";
+
+fn planting(key: &str, v: &Value) -> Result<Planting> {
+    let mut v = v.clone();
+    let fields = v.as_object_mut().with_context(|| format!("{key}: give an object, see earth_features"))?;
+    let id = &key[PLANTING.len()..];
+    ensure!(fields.get("id").is_none_or(|given| given == id), "{key}: its id is the key's");
+    fields.insert("id".into(), json!(id));
+    serde_json::from_value(v).with_context(|| key.to_owned())
+}
+
+/// What `earth_features` says of a planted area's field.
+pub(super) fn planting_features() -> Value {
+    json!({"outline":"[[x,z],...] metres, or line with width_m","plants":"[[ground plant species id, part],...]","cover":"over 0 to 0.95, the part of the ground under leaves",
+        "bare":"boolean, instead of plants and cover: nothing grows","height_m":"optional [least, most] metres","patch_m":"optional size of thick and thin patches, metres",
+        "level_m":"optional height it stands at, a roof or a floor","needs":"--planted-areas","delete":"set planting.<id> to null"})
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -86,6 +111,8 @@ pub(super) struct Catalog {
     pub duration: [f64; 4],
     /// The plants and planters the props library holds, by asset; empty until it is loaded.
     pub plants: BTreeMap<String, PlantModel>,
+    /// Whether this run draws planted areas (`--planted-areas`).
+    pub planted_areas: bool,
 }
 
 impl Catalog {
@@ -115,6 +142,18 @@ impl Catalog {
                     Some(SoilShape::Round(r)) => d["soil_radius_m"] = json!(mm(r)),
                     Some(SoilShape::Rect(half)) => d["soil_half_m"] = json!(half.map(mm)),
                     None => {}
+                }
+                if let Some(species) = &p.species {
+                    // the species' shapes, and the range they span at scale 1
+                    let shapes: Vec<&PlantModel> = self.plants.values().filter(|s| s.species.as_ref() == Some(species)).collect();
+                    let span = |of: &dyn Fn(&PlantModel) -> f32| {
+                        let (lo, hi) = shapes.iter().fold((f32::INFINITY, 0f32), |(lo, hi), s| (lo.min(of(s)), hi.max(of(s))));
+                        [mm(lo), mm(hi)]
+                    };
+                    d["species"] = json!(species);
+                    d["shapes"] = json!(shapes.iter().map(|s| &s.asset).collect::<Vec<_>>());
+                    d["height_range_m"] = json!(span(&|s| s.height_m));
+                    d["crown_range_m"] = json!(span(&|s| s.crown_m[0].max(s.crown_m[1])));
                 }
                 (p.asset.clone(), d)
             })
@@ -163,7 +202,84 @@ impl Catalog {
     }
 }
 
+/// Whether something solid is over each placed plant: a new place is asked at once, and the
+/// known ones are asked again `Roofs::AGAIN` a turn, in the order they were last asked.
+#[derive(Default)]
+pub struct Roofs {
+    /// By place: the answer, and the turn it was given or last wanted in.
+    known: BTreeMap<[u32; 3], (bool, u64)>,
+    order: VecDeque<[u32; 3]>,
+    turn: u64,
+    left: usize,
+}
+
+impl Roofs {
+    const AGAIN: usize = 64;
+
+    /// A new set of questions; places nothing asked about in the last turn are forgotten.
+    pub fn turn(&mut self) {
+        let last = self.turn;
+        self.known.retain(|_, k| k.1 == last);
+        self.order.retain(|p| self.known.contains_key(p));
+        self.turn += 1;
+        self.left = Self::AGAIN.min(self.order.len());
+    }
+
+    pub fn over(&mut self, p: [f32; 3], ask: impl Fn([f32; 3]) -> bool) -> bool {
+        let key = p.map(f32::to_bits);
+        // (the ones due are asked here, whichever place was wanted)
+        while self.left > 0 {
+            self.left -= 1;
+            let Some(due) = self.order.pop_front() else { break };
+            if let Some(k) = self.known.get_mut(&due) {
+                k.0 = ask(due.map(f32::from_bits));
+            }
+            self.order.push_back(due);
+        }
+        let turn = self.turn;
+        let order = &mut self.order;
+        let k = self.known.entry(key).or_insert_with(|| {
+            order.push_back(key);
+            (ask(p), turn)
+        });
+        k.1 = turn;
+        k.0
+    }
+}
+
 impl Object {
+    /// The panel's Scale: of the model, or of the height it was given.
+    pub fn grow(&mut self, by: f32, catalog: &Catalog) {
+        let model = catalog.plants.get(&self.asset).map(|p| p.height_m);
+        match (&mut self.height_m, model) {
+            (Some(h), Some(m)) => *h = (*h + by * m).clamp(m * SCALE.start(), m * SCALE.end()),
+            _ => self.scale = (self.scale + by).clamp(*SCALE.start(), *SCALE.end()),
+        }
+    }
+
+    /// The panel's step along an axis: on a planter a fifth of the usual, and never off its soil.
+    pub fn nudge(&mut self, axis: usize, by: f32, scene: &Scene) {
+        let Some(id) = &self.on else {
+            self.position[axis] += by;
+            return;
+        };
+        let holder = scene.objects.get(&format!("object.{id}"));
+        let soil = holder.and_then(|h| Some((h, scene.catalog.plants.get(&h.asset)?)));
+        let Some((shape, k)) = soil.and_then(|(h, p)| Some((p.soil_shape?, h.size(p)))) else { return };
+        self.position[axis] += by * 0.2;
+        self.position[1] = 0.;
+        // (a hair inside, so the sum the check makes of it is not over the edge)
+        const INSIDE: f32 = 0.999;
+        let [x, _, z] = &mut self.position;
+        match shape {
+            SoilShape::Round(r) => {
+                let fit = (r * k * INSIDE / x.hypot(*z).max(f32::MIN_POSITIVE)).min(1.);
+                (*x, *z) = (*x * fit, *z * fit);
+            }
+            SoilShape::Rect([a, b]) => (*x, *z) = (x.clamp(-a * k * INSIDE, a * k * INSIDE), z.clamp(-b * k * INSIDE, b * k * INSIDE)),
+        }
+    }
+
     fn validate(&self, catalog: &Catalog) -> Result<()> {
         if is_prop(&self.asset) {
             return self.validate_prop(catalog);
@@ -318,6 +434,12 @@ pub fn send(look: &mut LookGpu, patch: &Patch) {
     settings::send(patch);
     for (k, v) in patch {
         match k.as_str() {
+            "slow_spots" => {
+                if let Some(limit) = crate::perf_log::slow_value(v) {
+                    crate::perf_log::set_slow(limit);
+                }
+                continue;
+            }
             k if k.starts_with(materials::KEY) => {
                 materials::send(k, v);
                 continue;
@@ -371,6 +493,8 @@ pub(super) struct Scene {
     pub values: Patch,
     // The game can tick before the first editor request initializes values.
     pub(super) startup_pause: bool,
+    /// A planted area came, went or changed: the ground plants are to be told.
+    pub plantings_dirty: bool,
     pub objects: BTreeMap<String, Object>,
     pub lights: BTreeMap<String, Light>,
     pub light_limit: usize,
@@ -413,6 +537,7 @@ impl Scene {
             let paused = std::mem::take(&mut self.startup_pause);
             self.values.insert("paused".into(), json!(paused));
             self.values.insert("panel".into(), Value::Null);
+            self.values.insert("slow_spots".into(), crate::perf_log::slow_ms().map_or(json!(false), |ms| json!(ms)));
             self.values.append(&mut settings::fields());
             return;
         }
@@ -445,7 +570,10 @@ impl Scene {
                 self.lights
                     .insert(k.clone(), serde_json::from_value(v.clone()).unwrap());
             }
-            if is_record(k) && v.is_null() {
+            if k.starts_with(PLANTING) {
+                self.plantings_dirty = true;
+            }
+            if (is_record(k) || k.starts_with(PLANTING)) && v.is_null() {
                 self.values.remove(k);
                 continue;
             }
@@ -488,6 +616,7 @@ impl Scene {
                 "weather" => WEATHER_CYCLE.iter().any(|w| weather_label(*w) == v),
                 "fov" => v.is_null() || v.as_f64().is_some_and(|n| (25.0..=110.).contains(&n)),
                 "paused" => v.is_boolean(),
+                "slow_spots" => crate::perf_log::slow_value(v).is_some(),
                 "master" | "music" => v.as_f64().is_some_and(|n| (0.0..=1.).contains(&n)),
                 "panel" => v.is_null() || PAGES.iter().any(|(name, _)| *name == v),
                 key if crate::flags::is_live(key) => v.is_boolean(),
@@ -532,6 +661,20 @@ impl Scene {
                     }
                     true
                 }
+                key if key.starts_with(PLANTING) => {
+                    let id = &key[PLANTING.len()..];
+                    ensure!(
+                        (1..=48).contains(&id.len()) && id.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c)),
+                        "invalid planting id"
+                    );
+                    if v.is_null() {
+                        ensure!(self.values.contains_key(key), "unknown planting");
+                    } else {
+                        ensure!(self.catalog.planted_areas, "{key}: this run draws no planted areas, start it with --planted-areas");
+                        ground::areas::check(std::slice::from_ref(&planting(key, v)?))?;
+                    }
+                    true
+                }
                 key if key.starts_with("object.") => {
                     let id = &key[7..];
                     ensure!(
@@ -565,6 +708,8 @@ impl Scene {
             );
         }
         settings::check(&self.values, patch, &self.catalog)?;
+        let plantings: std::collections::BTreeSet<&String> = self.values.keys().chain(patch.keys()).filter(|k| k.starts_with(PLANTING) && patch.get(*k).is_none_or(|v| !v.is_null())).collect();
+        ensure!(plantings.len() <= MAX_PLANTINGS, "at most {MAX_PLANTINGS} planted areas");
         self.check_planters(patch)?;
         ensure!(count <= MAX_INSTANCES, "scene is full");
         ensure!(
@@ -608,14 +753,32 @@ impl Scene {
         Ok(())
     }
 
-    /// The plants and planters to draw. `roofed` answers whether something solid is
-    /// over a point, for the objects whose `wind` is not set.
-    pub fn placements(&self, mut roofed: impl FnMut([f32; 3]) -> bool) -> Vec<Placement> {
+    /// The planted areas as they stand.
+    pub fn plantings(&self) -> Vec<Planting> {
+        self.values
+            .iter()
+            .filter(|(k, _)| k.starts_with(PLANTING))
+            .filter_map(|(k, v)| planting(k, v).inspect_err(|e| eprintln!("live editor: {e:#}")).ok())
+            .collect()
+    }
+
+    /// The plants and planters to draw, under the plant settings now set.
+    pub fn placements(&self, roofed: impl FnMut([f32; 3]) -> bool) -> Vec<Placement> {
+        // (with nothing set no lock is taken and every plant is its own)
+        if eo_assets::material_live::scoped_revision() == 0 {
+            return self.placements_under(None, roofed);
+        }
+        plant_settings::with_settings(|s| self.placements_under(Some(s), roofed)).unwrap_or_default()
+    }
+
+    /// [`placements`](Self::placements) under `settings`. `roofed` answers whether something solid
+    /// is over a point, for the objects whose `wind` nothing sets.
+    pub(super) fn placements_under(&self, settings: Option<&LiveRecords>, mut roofed: impl FnMut([f32; 3]) -> bool) -> Vec<Placement> {
         let turn = |yaw: f32, v: [f32; 3]| (glam::Quat::from_rotation_y(yaw.to_radians()) * glam::Vec3::from(v)).to_array();
         self.objects
-            .values()
-            .filter(|obj| !obj.hidden && is_prop(&obj.asset))
-            .filter_map(|obj| {
+            .iter()
+            .filter(|(_, obj)| !obj.hidden && is_prop(&obj.asset))
+            .filter_map(|(key, obj)| {
                 // (a saved asset this launch's library does not hold is left out, not drawn wrong)
                 let plant = self.catalog.plants.get(&obj.asset)?;
                 let pos = match &obj.on {
@@ -628,8 +791,23 @@ impl Scene {
                         [holder.position[0] + off[0], holder.position[1] + soil, holder.position[2] + off[2]]
                     }
                 };
-                let sheltered = !obj.wind.unwrap_or_else(|| !roofed(pos));
-                Some(Placement::of(plant, pos, obj.yaw.to_radians(), obj.size(plant), sheltered))
+                let mut size = obj.size(plant);
+                let mut moves = obj.wind;
+                // (`plant/placed.*`: plants only, a planter keeps its size)
+                if let Some(s) = settings.filter(|_| obj.asset.starts_with("plant/")) {
+                    let here = Here {
+                        object: key.strip_prefix("object."),
+                        asset: Some(&obj.asset),
+                        ..plant_settings::ground(s, f64::from(pos[0]), f64::from(pos[2]))
+                    };
+                    let (scale, set) = plant_settings::placed(s, &here);
+                    if scale != 1.0 {
+                        size = (size * scale).clamp(*SCALE.start(), *SCALE.end());
+                    }
+                    moves = moves.or(set);
+                }
+                let sheltered = !moves.unwrap_or_else(|| !roofed(pos));
+                Some(Placement::of(plant, pos, obj.yaw.to_radians(), size, sheltered))
             })
             .collect()
     }

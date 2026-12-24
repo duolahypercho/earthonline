@@ -1,0 +1,102 @@
+{
+ "version": "items-curtain_rod_long-v1",
+ "title": "long wooden curtain rod with end knobs",
+ "author": "made by script; wood scan by Dimitrios Savva and Rico Cilliers",
+ "page": "https://polyhaven.com/a/weathered_brown_planks",
+ "licence": "CC0-1.0",
+ "aiGenerated": false,
+ "front": "+Z",
+ "changes": [
+  "4.10 m rod, 22 mm, end knobs, dust on top"
+ ],
+ "pivotAnchor": "underside centre of the rod",
+ "assets": {
+  "curtain_rod_long": {
+   "path": "external/household-items/curtain_rod_long/curtain_rod_long.glb",
+   "sha256": "d00c073e800e649862014d12099ffc541e19a95f0c30d4563ed67b02836e8dbb",
+   "bytes": 1027932,
+   "triangles": 808,
+   "dimensionsM": [
+    4.19,
+    0.0429,
+    0.044
+   ],
+   "sourceSha256": "6c33278275c8dd05cc64276d3a323a086c331e384af500f9a6ac90cf386fa31a",
+   "sourceBytes": 2438520
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "weathered_brown_planks_diff_4k.jpg",
+   "author": "Dimitrios Savva; Rico Cilliers",
+   "page": "https://polyhaven.com/a/weathered_brown_planks",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/weathered_brown_planks/weathered_brown_planks_diff_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "d7e5d7f7ed0f81614f997466c293f6ffb73951d0edbf713a1ebaf1431871e612",
+   "bytes": 3640250
+  },
+  {
+   "file": "weathered_brown_planks_nor_gl_4k.jpg",
+   "author": "Dimitrios Savva; Rico Cilliers",
+   "page": "https://polyhaven.com/a/weathered_brown_planks",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/weathered_brown_planks/weathered_brown_planks_nor_gl_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "0bc551ce1202c68a9d564b280c7e81ef75cff84aa8c8032a6609e1b30c814b38",
+   "bytes": 4088011
+  }
+ ],
+ "generator": {
+  "scripts": {
+   "flat.py": "3508178bcc08932b19f95b4ffc04a0403da1f4ac97bd2fe31b0d6f190607afc7",
+   "cloth.py": "2902e33e79bce74380952b7b43f37af29780d79df2cb7d03f6265a277b8e60fa",
+   "tex.py": "6239e3da4df3fe5bff6e5a054830a00593a4e91beb9dac1d2d76ac23e8fc2c76",
+   "export.py": "e8626d1163ce7e3d895a0bd8c567121f52561bbef647512433172f5e2b25c431",
+   "glbw.py": "6570b459647820bfce210e7991b88d78efeee787abbd5e35f070d63094aea0b7",
+   "items_cfg.py": "ab63fe4a0f849686b11de1105e9cb0524793e3a9cc151275e854ad3724b736ba"
+  },
+  "blender": "5.3.0",
+  "date": "2026-12-23"
+ },
+ "original": {
+  "author": "made by script; wood scan by Dimitrios Savva and Rico Cilliers",
+  "link": "https://polyhaven.com/a/weathered_brown_planks",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "weathered_brown_planks_diff_4k.jpg",
+    "author": "Dimitrios Savva; Rico Cilliers",
+    "page": "https://polyhaven.com/a/weathered_brown_planks",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/weathered_brown_planks/weathered_brown_planks_diff_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "d7e5d7f7ed0f81614f997466c293f6ffb73951d0edbf713a1ebaf1431871e612",
+    "bytes": 3640250
+   },
+   {
+    "file": "weathered_brown_planks_nor_gl_4k.jpg",
+    "author": "Dimitrios Savva; Rico Cilliers",
+    "page": "https://polyhaven.com/a/weathered_brown_planks",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/weathered_brown_planks/weathered_brown_planks_nor_gl_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "0bc551ce1202c68a9d564b280c7e81ef75cff84aa8c8032a6609e1b30c814b38",
+    "bytes": 4088011
+   }
+  ]
+ },
+ "halvedPictures": [
+  {
+   "sourceSha256": "0e196d539a673c7c21bfb1c76244768bcabda9e117654800112758c4c7be237d",
+   "sha256": "436d32659993d20cf9c0040d448f20d6e8edb3f120d53a3e561d449b6ce324df",
+   "medianTexelsPerMetreBefore": 3401
+  },
+  {
+   "sourceSha256": "85c35501ea4b34ae5c71ca00ea0c7a3b71f7ff7eb0733bd9be14125ac8f40b56",
+   "sha256": "c7707b0132b1a56b47fbfa19787254b25b50444c98b0692504e3b72d3fc4ffc1",
+   "medianTexelsPerMetreBefore": 3401
+  },
+  {
+   "sourceSha256": "e5d52426c2c31ea1c479c4740f96dc09f84eff8ccd6346893a7901f2cbec6957",
+   "sha256": "69e9c71772dacb548c271d0df508a6ddc5c7325432f81b8fe59b94467e666279",
+   "medianTexelsPerMetreBefore": 3401
+  }
+ ]
+}

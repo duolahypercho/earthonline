@@ -22,8 +22,12 @@
 //! or by a staged copy, and a kit's panes, whose material hangs on the vertex. The list is
 //! drawn as before until the plain shader is built, and wherever its pipeline is not the one
 //! the game started with.
+//!
+//! (`--sealed-rooms`, `sealed_rooms.rs`) A plain pane of a `Model` object whose box lies wholly
+//! in a room that seals sun and sky takes a third shader.
 use crate::authored::{F_BLEND, F_GLASS, F_THIN_GLASS, F_UV0_MAPS, F_VERTEX_COLOUR};
 use crate::draw_ranges::VOLATILE_FRAMES;
+use crate::interior_volumes::InteriorVolume;
 use crate::live_game::CityRecipe;
 use crate::scene::{BLEND_BIT, ObjectKind, Vertex};
 use crate::{DRAW_ARGS_BYTES, GpuMaterial, GpuObject, look, pipeline_threads};
@@ -77,7 +81,7 @@ fn plain(m: &GpuMaterial) -> bool {
 
 /// The see-through pass's shader `src` for plain panes alone. The vertex stage stays, so every
 /// position does.
-fn source(src: &str) -> String {
+pub(crate) fn source(src: &str) -> String {
     let [first, others @ ..] = KINDS.map(|k| k as u32 | BLEND_BIT);
     let others: String = others.map(|k| format!("    if (o.kind == {k}u) {{ kind = {k}u; }}\n")).concat();
     format!(
@@ -119,13 +123,34 @@ struct Panes {
     painted: Vec<u32>,
     /// By pane (its number in the object table's order): its place.
     order: Vec<u32>,
+    /// (`--sealed-rooms`) what the coming runs prove their panes against; no volumes: none sealed.
+    rooms: Rooms,
+    /// The panes the last runs found sealed.
+    sealed: u32,
     /// The order a test gives by hand, farthest first.
     #[cfg(test)]
     by_hand: Option<Vec<u32>>,
 }
 
-/// Places drawn by one shader, in one call: whether it is the plain one.
-type Run = (bool, Range<u32>);
+/// Which shader a pane takes.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Class {
+    General,
+    Plain,
+    /// (`--sealed-rooms`) plain, and its box is proven sealed this frame
+    Sealed,
+}
+
+/// Places drawn by one shader, in one call.
+type Run = (Class, Range<u32>);
+
+/// (`--sealed-rooms`) The frame's interior volumes, as the GPU has them.
+#[derive(Default)]
+pub(crate) struct Rooms {
+    pub volumes: Vec<InteriorVolume>,
+    /// The shaders were built with `--enclosed-light`.
+    pub enclosed: bool,
+}
 
 /// Two runs of one shader are drawn as one across this many empty places at most.
 const BRIDGE: u32 = 8;
@@ -154,6 +179,8 @@ impl Panes {
             sorted_for: None,
             painted: vec![],
             order: vec![],
+            rooms: Rooms::default(),
+            sealed: 0,
             #[cfg(test)]
             by_hand: None,
         }
@@ -276,6 +303,7 @@ impl Panes {
         let reordered = self.sort(eye, planes);
         let objects = &self.objects;
         let mut runs: Vec<Run> = vec![];
+        let mut sealed = 0;
         for (place, &(_, object)) in (0..).zip(&self.ranked) {
             let o = &objects[object as usize - first];
             let sure = self.until[object as usize - first] < frame;
@@ -283,11 +311,21 @@ impl Panes {
                 continue;
             }
             let plain = sure && KINDS.iter().any(|&k| o.kind == k as u32 | BLEND_BIT) && self.plain.get(o.material as usize).is_some_and(|p| *p);
+            // (a `Model` alone: a landmark's deck can see its own sky, which the proof does not ask about)
+            let class = if !plain {
+                Class::General
+            } else if o.kind == ObjectKind::Model as u32 | BLEND_BIT && crate::sealed_rooms::sealed(&self.rooms.volumes, self.rooms.enclosed, o.min, o.max) {
+                sealed += 1;
+                Class::Sealed
+            } else {
+                Class::Plain
+            };
             match runs.last_mut() {
-                Some((p, run)) if *p == plain && place - run.end <= BRIDGE => run.end = place + 1,
-                _ => runs.push((plain, place..place + 1)),
+                Some((c, run)) if *c == class && place - run.end <= BRIDGE => run.end = place + 1,
+                _ => runs.push((class, place..place + 1)),
             }
         }
+        self.sealed = sealed;
         (runs, reordered)
     }
 
@@ -338,6 +376,7 @@ enum Shader {
 /// One frame's see-through city.
 pub(crate) struct Frame {
     plain: RenderPipeline,
+    sealed: Option<RenderPipeline>,
     places: u32,
     runs: Vec<Run>,
 }
@@ -349,10 +388,42 @@ impl Frame {
     }
 }
 
+/// What builds a plain panes' shader.
+struct Second {
+    device: wgpu::Device,
+    recipe: Arc<CityRecipe>,
+    layout: wgpu::PipelineLayout,
+    src: Arc<str>,
+}
+
+impl Second {
+    /// Builds `src` on a thread of its own.
+    fn build(&self, name: &'static str, src: Arc<str>) -> Shader {
+        let (sender, built) = mpsc::channel();
+        let (device, recipe, pipeline_layout) = (self.device.clone(), self.recipe.clone(), self.layout.clone());
+        let run = move || {
+            let build = || {
+                let label = crate::early_tests::label(name, crate::early_tests::glass_switch());
+                let module = pipeline_threads::module(&device, Some(&label), &src);
+                Ok(recipe.pipeline(&device, &pipeline_layout, &module, name, true, false))
+            };
+            let _ = sender.send(pipeline_threads::detach(|| pipeline_threads::checked(&device, build)).0); // (the renderer may be gone)
+        };
+        std::thread::Builder::new().name("glass-runs".into()).spawn(run).expect("a thread for a shader");
+        Shader::Building(built)
+    }
+}
+
 pub(crate) struct GlassRuns {
     panes: Mutex<Panes>,
     general: RenderPipeline,
     plain: Mutex<Shader>,
+    /// What the plain shader was made of, and (`--lamp-kinds`) the one with the lamp loop of
+    /// interior tubes, asked for by the first frame that could use it.
+    second: Second,
+    lamps: Mutex<Option<Shader>>,
+    /// (`--sealed-rooms`) the plain shader for sealed panes, without and with the tube loop.
+    sealed: [Mutex<Option<Shader>>; 2],
     params: wgpu::Buffer,
     list: u32,
     table: wgpu::Buffer,
@@ -363,8 +434,9 @@ pub(crate) struct GlassRuns {
     kernels: [wgpu::ComputePipeline; 2],
     group: wgpu::BindGroup,
     frames: AtomicU64,
-    /// The last frame's panes in view, those of them with the plain shader, and draw calls.
-    last: [AtomicU64; 3],
+    /// The last frame's panes in view, those of them with the plain shader, draw calls, panes
+    /// proven sealed and places drawn with the sealed shader.
+    last: [AtomicU64; 5],
 }
 
 impl GlassRuns {
@@ -408,22 +480,15 @@ impl GlassRuns {
             entries: &std::array::from_fn::<_, 6, _>(|i| wgpu::BindGroupEntry { binding: i as u32, resource: bound[i].as_entire_binding() }),
         });
         // Built on a thread of its own: the list is drawn as before meanwhile.
-        let (sender, built) = mpsc::channel();
-        let src = source(&CityRecipe::blend_rt_source(init.features, init.strip));
-        let (device, recipe, pipeline_layout) = (d.clone(), init.recipe.clone(), init.layout.clone());
-        let run = move || {
-            let build = || {
-                let label = crate::early_tests::label("draw-blend-rt-plain", crate::early_tests::glass_switch());
-                let module = pipeline_threads::module(&device, Some(&label), &src);
-                Ok(recipe.pipeline(&device, &pipeline_layout, &module, "draw-blend-rt-plain", true, false))
-            };
-            let _ = sender.send(pipeline_threads::detach(|| pipeline_threads::checked(&device, build)).0); // (the renderer may be gone)
-        };
-        std::thread::Builder::new().name("glass-runs".into()).spawn(run).expect("a thread for a shader");
+        let second = Second { device: d.clone(), recipe: init.recipe.clone(), layout: init.layout.clone(), src: source(&CityRecipe::blend_rt_source(init.features, init.strip)).into() };
+        let plain = second.build("draw-blend-rt-plain", second.src.clone());
         Some(Self {
             panes: Mutex::new(panes),
             general: init.general.clone(),
-            plain: Mutex::new(Shader::Building(built)),
+            plain: Mutex::new(plain),
+            second,
+            lamps: Mutex::new(None),
+            sealed: Default::default(),
             params,
             list: init.objects.len() as u32,
             table,
@@ -447,7 +512,34 @@ impl GlassRuns {
     }
 
     fn plain(&self) -> Option<RenderPipeline> {
-        let mut plain = self.plain.lock().unwrap();
+        Self::ready(&mut self.plain.lock().unwrap())
+    }
+
+    /// (`--lamp-kinds`) The plain shader with the lamp loop of interior tubes, asked for by the
+    /// first call.
+    fn lamp_plain(&self) -> Option<RenderPipeline> {
+        let mut lamps = self.lamps.lock().unwrap();
+        Self::ready(lamps.get_or_insert_with(|| {
+            crate::lamp_kinds::source(&self.second.src).map_or(Shader::Failed, |src| self.second.build("draw-blend-rt-plain-lamps", src.into()))
+        }))
+    }
+
+    /// (`--sealed-rooms`) The plain shader for sealed panes, with the tube loop or without,
+    /// asked for by the first call.
+    fn sealed_plain(&self, tubes: bool) -> Option<RenderPipeline> {
+        let mut sealed = self.sealed[usize::from(tubes)].lock().unwrap();
+        Self::ready(sealed.get_or_insert_with(|| {
+            let src = crate::sealed_rooms::source(&self.second.src);
+            let (name, src) = if tubes {
+                ("draw-blend-rt-plain-sealed-lamps", src.and_then(|s| crate::lamp_kinds::source(&s)))
+            } else {
+                ("draw-blend-rt-plain-sealed", src)
+            };
+            src.map_or(Shader::Failed, |src| self.second.build(name, src.into()))
+        }))
+    }
+
+    fn ready(plain: &mut Shader) -> Option<RenderPipeline> {
         if let Shader::Building(built) = &*plain {
             match built.try_recv() {
                 Ok(Ok(pipeline)) => *plain = Shader::Built(pipeline),
@@ -458,17 +550,26 @@ impl GlassRuns {
                 }
             }
         }
-        if let Shader::Built(p) = &*plain { Some(p.clone()) } else { None }
+        if let Shader::Built(p) = plain { Some(p.clone()) } else { None }
     }
 
     /// The frame about to be recorded, for a camera with these planes and this eye: nothing while
     /// the list has to be drawn. `general`: the pipeline the list would be drawn with.
-    pub(crate) fn begin(&self, queue: &wgpu::Queue, general: Option<&RenderPipeline>, planes: &[[f32; 4]], eye: [f32; 3]) -> Option<Frame> {
+    /// `tubes`: (`--lamp-kinds`) the light list holds interior tubes alone.
+    /// `rooms`: (`--sealed-rooms`) this frame's interior volumes; none without the switch.
+    pub(crate) fn begin(&self, queue: &wgpu::Queue, general: Option<&RenderPipeline>, planes: &[[f32; 4]], eye: [f32; 3], tubes: bool, rooms: Rooms) -> Option<Frame> {
         if general != Some(&self.general) {
             return None;
         }
-        let plain = self.plain()?;
+        let mut plain = self.plain()?;
+        let mut lamps = false;
+        if tubes && let Some(own) = self.lamp_plain() {
+            (plain, lamps) = (own, true);
+        }
+        // (the sealed shader of the same lamp loop, or none: every pane stays with the plain one)
+        let sealed = (!rooms.volumes.is_empty()).then(|| self.sealed_plain(lamps)).flatten();
         let mut panes = self.panes.lock().unwrap();
+        panes.rooms = if sealed.is_some() { rooms } else { Rooms::default() };
         let (runs, reordered) = panes.runs(planes, eye);
         if reordered {
             queue.write_buffer(&self.order, 0, bytemuck::cast_slice(&panes.order));
@@ -478,10 +579,12 @@ impl GlassRuns {
             queue.write_buffer(&self.table, 0, bytemuck::cast_slice(&panes.table()));
             queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&Params { first: panes.first as u32, places, list: self.list, pad: 0 }));
         }
+        let proven = panes.sealed;
         drop(panes);
-        let frame = Frame { plain, places, runs };
-        let own: u32 = frame.runs.iter().filter(|(plain, _)| *plain).map(|(_, run)| run.len() as u32).sum();
-        for (last, now) in self.last.iter().zip([frame.issued(), own, frame.runs.len() as u32]) {
+        let frame = Frame { plain, sealed, places, runs };
+        let of = |class| frame.runs.iter().filter(|(c, _)| *c == class).map(|(_, run)| run.len() as u32).sum();
+        let (own, shut): (u32, u32) = (of(Class::Plain), of(Class::Sealed));
+        for (last, now) in self.last.iter().zip([frame.issued(), own, frame.runs.len() as u32, proven, shut]) {
             last.store(u64::from(now), Ordering::Relaxed);
         }
         self.frames.fetch_add(1, Ordering::Relaxed);
@@ -501,9 +604,13 @@ impl GlassRuns {
     /// pipeline the list would be drawn with.
     pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass<'_>, general: &RenderPipeline, frame: &Frame) {
         let mut set = None;
-        for (plain, run) in &frame.runs {
-            if set.replace(*plain) != Some(*plain) {
-                pass.set_pipeline(if *plain { &frame.plain } else { general });
+        for (class, run) in &frame.runs {
+            if set.replace(*class) != Some(*class) {
+                pass.set_pipeline(match class {
+                    Class::General => general,
+                    Class::Plain => &frame.plain,
+                    Class::Sealed => frame.sealed.as_ref().unwrap_or(&frame.plain),
+                });
             }
             pass.multi_draw_indexed_indirect(&self.commands, u64::from(run.start + 1) * DRAW_ARGS_BYTES, run.len() as u32);
         }
@@ -515,13 +622,17 @@ impl GlassRuns {
             Shader::Built(_) => "built",
             Shader::Failed => "failed",
         };
-        let [drawn, plain, runs] = self.last.each_ref().map(|n| n.load(Ordering::Relaxed));
+        let [drawn, plain, runs, sealed, shut] = self.last.each_ref().map(|n| n.load(Ordering::Relaxed));
         serde_json::json!({
             "frames": self.frames.load(Ordering::Relaxed),
             "shader": shader,
+            "lamp_shader": matches!(*self.lamps.lock().unwrap(), Some(Shader::Built(_))),
             "panes": self.panes.lock().unwrap().places.len(),
             "drawn": drawn,
             "with_the_plain_shader": plain,
+            "sealed_shader": self.sealed.iter().any(|s| matches!(*s.lock().unwrap(), Some(Shader::Built(_)))),
+            "sealed_objects": sealed,
+            "with_the_sealed_shader": shut,
             "calls": runs,
             "split": self.panes.lock().unwrap().unsure.split,
             "crossed": self.panes.lock().unwrap().unsure.crossed,
