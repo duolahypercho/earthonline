@@ -184,6 +184,7 @@ pub fn source_hash() -> &'static str {
         if full {
             sha.update(b"full-crowns-v1");
             sha.update(include_bytes!("survey_models/foliage/canopy/ramify.rs"));
+            sha.update(forms::FORKS);
         }
         stem::hash(&mut sha);
         sha.update(include_bytes!("survey_models.rs"));
