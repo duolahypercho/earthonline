@@ -451,6 +451,12 @@ fn cc0_apply_detail(t: ptr<function, Cc0Tap>, uv: vec2<f32>, gx: vec2<f32>, gy: 
     if (CC0_DETAIL_BASE < 0) {
         return;
     }
+// sf:DETAIL_LAYER&ROOM_PLASTER+
+    // (`--room-plaster`) the scan holds the paint's own stipple; stucco or concrete pits do not lie on it
+    if (layer == CC0_L_BEIGE_WALL_001) {
+        return;
+    }
+// sf:DETAIL_LAYER+
     let fp = max(length(gx), length(gy));
     let w = 1.0 - smoothstep(0.0020, 0.024, fp);
     if (w <= 0.005) {

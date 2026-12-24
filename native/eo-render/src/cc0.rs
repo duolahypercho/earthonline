@@ -105,21 +105,24 @@ pub const SET_A_ASPHALT_CRACKS: u32 = 4;
 pub const SET_A_LEAF_LITTER: u32 = 8;
 /// `--trail-ground`: bare earth's second state as the stony trail scan.
 pub const SET_A_TRAIL_GROUND: u32 = 16;
+/// `--room-plaster`: walls and ceilings of walk-in rooms as a scanned painted wall.
+pub const SET_A_ROOM_PLASTER: u32 = 32;
 // (`aerial_asphalt_01` and `rocky_terrain_02` were fetched for far streets and far hillsides
 // and are not drawn: at the distances they would draw, their tone varies 4-6 % (measured on
 // their 2k maps at 0.5-5 m a texel), under what a frame shows.)
 /// Each use's switch name (eo-app parses `--<name>` and `--no-<name>`).
-pub const SET_A_SWITCHES: [(&str, u32); 5] = [
+pub const SET_A_SWITCHES: [(&str, u32); 6] = [
     ("roof-bitumen", SET_A_ROOF_BITUMEN),
     ("stucco-wear", SET_A_STUCCO_WEAR),
     ("asphalt-cracks", SET_A_ASPHALT_CRACKS),
     ("leaf-litter", SET_A_LEAF_LITTER),
     ("trail-ground", SET_A_TRAIL_GROUND),
+    ("room-plaster", SET_A_ROOM_PLASTER),
 ];
 /// Every set A switch on a command line: `SET_A_SWITCHES`' `--<name>` and `--no-<name>`, and
 /// eo-landmarks `rocks::scan`'s `--rock-variety` (the four more rock scans). eo-app's parsers
 /// accept them in every mode; none is in a tier, and only `SET_A_PLAY_LOOK`'s are in the play look.
-pub const SET_A_FLAGS: [&str; 12] = [
+pub const SET_A_FLAGS: [&str; 14] = [
     "--roof-bitumen",
     "--no-roof-bitumen",
     "--stucco-wear",
@@ -130,6 +133,8 @@ pub const SET_A_FLAGS: [&str; 12] = [
     "--no-leaf-litter",
     "--trail-ground",
     "--no-trail-ground",
+    "--room-plaster",
+    "--no-room-plaster",
     "--rock-variety",
     "--no-rock-variety",
 ];
@@ -161,12 +166,13 @@ const fn set_a(id: &'static str) -> ac::SetDef {
     ac::SetDef { id, kind: ac::SetKind::Material, scale: ac::Scale::Site, rough_default: 0.8 }
 }
 /// Set A's sets in layer order, each with the use that loads it.
-pub const SET_A_SETS: [(u32, ac::SetDef); 5] = [
+pub const SET_A_SETS: [(u32, ac::SetDef); 6] = [
     (SET_A_ROOF_BITUMEN, set_a("bitumen")),
     (SET_A_STUCCO_WEAR, set_a("plastered_wall_02")),
     (SET_A_ASPHALT_CRACKS, set_a("asphalt_04")),
     (SET_A_LEAF_LITTER, set_a("forest_leaves_04")),
     (SET_A_TRAIL_GROUND, set_a("rocky_trail")),
+    (SET_A_ROOM_PLASTER, set_a("beige_wall_001")),
 ];
 
 static SET_A_ON: AtomicU32 = AtomicU32::new(0);
@@ -763,6 +769,9 @@ pub fn kit_class(name: &str) -> Option<ClassUse> {
         "composition-shingle" => cu("WoodSiding011", None, MODE_PAINTED, DRIVE_NONE, 1.08, 0.009, 0.35, 0.88),
         // (The worn plaster scan's peeled patches read as camouflage under the paint: one stucco set.)
         "painted-stucco" | "float-finish-stucco" | "scanned-painted-plaster" => cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 1.15, 0.005, 0.36, 1.00),
+        // (`--room-plaster`) a roller-painted plaster wall's own stipple under the room's paint: relief 0.40
+        // beside photographs of painted walls (0.3 to 0.6 fits; the scan at full strength is too rough)
+        "interior-smooth-plaster" if set_a & SET_A_ROOM_PLASTER != 0 => cu("beige_wall_001", None, MODE_PAINTED, DRIVE_NONE, 0.40, 0.0, 0.0, 1.0),
         // (`--house-cycles-pbr`) Silky matte Venetian/painted architectural interior plaster:
         // ultra-low micro-normal, negligible grime & contrast so room walls, ceilings, coves,
         // and arches have zero exterior stucco grain or vertical panel seams.
@@ -2714,7 +2723,7 @@ fn check() {
 
     /// The set A switches: off in plain runs unless its own `--<name>` comes last; the play look
     /// (`--play`, `--play-look`) draws `SET_A_PLAY_LOOK`'s unless their `--no-` form comes last;
-    /// the flag list is the five uses' and the rock scans' (eo-landmarks reads `--rock-variety`).
+    /// the flag list is the six uses' and the rock scans' (eo-landmarks reads `--rock-variety`).
     #[test]
     fn set_a_switches_are_off_unless_asked() {
         let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();

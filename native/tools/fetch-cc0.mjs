@@ -84,6 +84,7 @@ const POLYHAVEN = [
   ['black_painted_planks', 'worn paint on wood siding (fetched; not drawn: its boards run vertically, the kit clapboard horizontally)'],
   ['forest_leaves_04', 'leaf litter under trees and scrub (--leaf-litter)'],
   ['rocky_trail', 'bare earth, stony trails (--trail-ground)'],
+  ['beige_wall_001', 'painted plaster walls and ceilings of rooms (--room-plaster)'],
   ['rocky_terrain_02', 'far hillsides, 90 m macro tone (fetched; not drawn: its tone varies 4-6 % at the 1.4-5.6 m a texel far hills read it, under what a frame shows)'],
 ];
 // [id, resolution, use]
