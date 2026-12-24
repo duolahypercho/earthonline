@@ -1391,6 +1391,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if eo_render::glass_runs::accepts(s) => {} // read by eo-render (glass_runs.rs)
             s if eo_render::light_by_cause::accepts(s) => {} // read by eo-render (light_by_cause.rs)
             s if eo_render::seamless_detail::accepts(s) => {} // read by eo-render (seamless_detail.rs)
+            s if eo_render::own_detail::accepts(s) => {} // read by eo-render (own_detail.rs)
             s if eo_render::trim_on_masonry::accepts(s) => {} // read by eo-render (trim_on_masonry.rs)
             s if eo_render::front_yard::PLAIN_SWITCHES.contains(&s) => {} // read by eo-render (front_yard.rs)
             s if eo_render::indoor_finish::accepts(s) => {} // read by eo-render (indoor_finish.rs)

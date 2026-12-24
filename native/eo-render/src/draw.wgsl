@@ -5008,7 +5008,13 @@ fn shade(in: VOut) -> vec4<f32> {
         // (`--house-cycles-pbr`) Close-up world-space triplanar micro-detail normals & roughness
         // on 4K UV0-mapped interior furniture (smoothly faded out by 9 m so distant surfaces never
         // shimmer): boucle/linen weave, walnut/oak wood pores, and handmade glazed ceramic/zellige.
+// sf:UV0_MAPS&HOUSE_CYCLES_PBR&!OWN_DETAIL+
         if (hc_uv4k && (m.flags & F_GLASS) == 0u) {
+// sf:UV0_MAPS&HOUSE_CYCLES_PBR&OWN_DETAIL+
+        // (`--own-detail`) not where the material brings its own normal map (params.z): these lie
+        // along the world's axes, across the grain of a scanned door that stands upright.
+        if (hc_uv4k && (m.flags & F_GLASS) == 0u && m.params.z <= 0.0) {
+// sf:UV0_MAPS&HOUSE_CYCLES_PBR+
             let hc_dist = length(in.world - look.cam_pos.xyz);
             if (hc_dist < 9.0) {
                 let hc_fade = 1.0 - smoothstep(3.5, 9.0, hc_dist);
