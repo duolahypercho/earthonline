@@ -271,6 +271,12 @@ class Room(v1.RoomSceneBuilder):
             bpy.context.view_layer.update()
             new = [o for o in bpy.data.objects if o not in before]
             self.models[name] = [(o.name, o.data, o.matrix_world.copy()) for o in new if o.type == 'MESH']
+            # a household item in several files carries its pictures in one of them: the others' materials take them by name
+            drawn = {m.name.split('.')[0]: m for _, d, _ in self.models[name] for m in d.materials if principled(m).inputs['Base Color'].is_linked}
+            for _, d, _ in self.models[name]:
+                for i, m in enumerate(d.materials):
+                    if not principled(m).inputs['Base Color'].is_linked:
+                        d.materials[i] = drawn.get(m.name.split('.')[0], m)
             for m in {m for _, d, _ in self.models[name] for m in d.materials}:
                 p = principled(m)
                 src = [p.inputs[k].links[0].from_socket if p.inputs[k].is_linked else p.inputs[k].default_value for k in ('Base Color', 'Roughness')]
