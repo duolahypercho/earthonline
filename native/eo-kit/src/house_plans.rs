@@ -98,6 +98,39 @@ pub struct Area {
     /// the points in plan metres, (x, y) as a placement's.
     #[serde(default)]
     pub plantings: Vec<serde_json::Value>,
+    /// What its ground is made of, a later shape over an earlier one (`--plan-yard-ground`
+    /// draws it as a surveyed yard's); where no shape lies, the terrain as it is.
+    #[serde(default)]
+    pub ground: Vec<PlanGround>,
+}
+
+/// A yard ground (eo-props `yards.rs`' classes; soil is planting with nothing on it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GroundKind {
+    Lawn,
+    Soil,
+    Paving,
+    Deck,
+}
+
+/// One shape of an area's ground, its outline in plan (x, y) as a placement's.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanGround {
+    pub id: String,
+    pub kind: GroundKind,
+    pub outline: Vec<[f64; 2]>,
+    /// A factor on the kind's own colour, per linear channel, `GROUND_TONE`.
+    #[serde(default = "own_tone")]
+    pub tone: [f32; 3],
+}
+
+/// The least and most a ground's tone may be.
+pub const GROUND_TONE: [f32; 2] = [0.4, 2.0];
+
+fn own_tone() -> [f32; 3] {
+    [1.0; 3]
 }
 
 /// One straight span of board fence, in plan (x, y) as a placement's.
@@ -154,6 +187,18 @@ impl Area {
             let placed = |v: &&serde_json::Value| serde_json::from_value::<[f64; 2]>((*v).clone()).is_ok_and(|q| on(&q));
             if points.is_empty() || !points.iter().all(placed) {
                 return Err((id, "a planting's points lie on its area"));
+            }
+        }
+        let mut ids = BTreeSet::new();
+        for g in &self.ground {
+            if g.id.is_empty() || !ids.insert(g.id.as_str()) {
+                return Err((&g.id, "ids must be non-empty and unique"));
+            }
+            if g.outline.len() < 3 || !g.outline.iter().all(on) {
+                return Err((&g.id, "a ground's outline has three points or more, all on its area"));
+            }
+            if !g.tone.iter().all(|t| (GROUND_TONE[0]..=GROUND_TONE[1]).contains(t)) {
+                return Err((&g.id, "a ground's tone is 0.4-2"));
             }
         }
         Ok(())

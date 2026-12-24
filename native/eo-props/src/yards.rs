@@ -20,15 +20,17 @@
 //! `props_yards.rs`), the ground classes by the terrain's shader (eo-render
 //! `yards.rs`).
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 static YARD_DETAIL: AtomicBool = AtomicBool::new(false);
 static YARD_PLANTS: AtomicBool = AtomicBool::new(true);
 static YARD_ITEMS: AtomicBool = AtomicBool::new(true);
 static YARD_BACKS: AtomicBool = AtomicBool::new(true);
 static YARD_WOOD: AtomicBool = AtomicBool::new(true);
+static PLAN_GROUND: AtomicBool = AtomicBool::new(false);
 
 pub fn set_enabled(on: bool) {
     YARD_DETAIL.store(on, Ordering::Relaxed);
@@ -77,6 +79,16 @@ pub fn set_wood_enabled(on: bool) {
 /// `pr_yard_item`: the grain, paint worn through to grey wood).
 pub fn wood_enabled() -> bool {
     plants_enabled() && YARD_WOOD.load(Ordering::Relaxed)
+}
+
+pub fn set_plan_ground(on: bool) {
+    PLAN_GROUND.store(on, Ordering::Relaxed);
+}
+
+/// Under `--yard-detail`, the ground a house plan gives its yard (`--plan-yard-ground`, off by
+/// default; `PlanMap`).
+pub fn plan_ground() -> bool {
+    enabled() && PLAN_GROUND.load(Ordering::Relaxed)
 }
 
 /// The ground classes of `yard-ground.bin.gz` (0: not a yard).
@@ -157,7 +169,7 @@ pub struct Fence {
 
 /// One area's ground classes, on the drawn plan: cell (i, j) covers
 /// [x0 + i cell, x0 + (i + 1) cell) x [z0 + j cell, ...).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct GroundMap {
     pub x0: f64,
     pub z0: f64,
@@ -234,6 +246,97 @@ impl GroundMap {
         }
         a
     }
+}
+
+/// One shape of a house plan's ground (`--house-plans`), on the drawn plan (x, z).
+#[derive(Clone, Debug)]
+pub struct PlanShape {
+    pub class: u8,
+    pub outline: Vec<[f64; 2]>,
+    /// A factor on the class's tone, per linear channel.
+    pub tone: [f32; 3],
+    /// Nothing grows on it: litter and soil, not the planting's green.
+    pub bare: bool,
+}
+
+/// A house plan's ground as cells: the classes, and for each cell its shape's tone and
+/// whether it is bare.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlanMap {
+    pub map: GroundMap,
+    pub tone: Vec<[f32; 3]>,
+    pub bare: Vec<bool>,
+}
+
+/// A plan map's cell (m), and the most cells it may have (a larger ground takes larger cells).
+pub const PLAN_CELL_M: f64 = 0.125;
+pub const PLAN_CELLS: usize = 32_768;
+
+impl PlanMap {
+    /// The shapes drawn into cells, the last one that holds a cell's middle winning.
+    pub fn of(shapes: &[PlanShape]) -> Option<PlanMap> {
+        let points = || shapes.iter().flat_map(|s| s.outline.iter().copied());
+        let low = |k: usize| points().map(|p| p[k]).fold(f64::INFINITY, f64::min);
+        let high = |k: usize| points().map(|p| p[k]).fold(f64::NEG_INFINITY, f64::max);
+        let ([x0, z0], [x1, z1]) = ([low(0), low(1)], [high(0), high(1)]);
+        if !(x1 > x0 && z1 > z0) {
+            return None;
+        }
+        let count = |cell: f64| (((x1 - x0) / cell).ceil() as usize, ((z1 - z0) / cell).ceil() as usize);
+        let mut cell = PLAN_CELL_M;
+        while count(cell).0 * count(cell).1 > PLAN_CELLS {
+            cell *= 1.25;
+        }
+        let (nx, nz) = count(cell);
+        let mut out = PlanMap {
+            map: GroundMap { x0, z0, cell, nx: nx as u32, nz: nz as u32, classes: vec![0; nx * nz], canopy: vec![] },
+            tone: vec![[1.0; 3]; nx * nz],
+            bare: vec![false; nx * nz],
+        };
+        for k in 0..nx * nz {
+            let (x, z) = (x0 + ((k % nx) as f64 + 0.5) * cell, z0 + ((k / nx) as f64 + 0.5) * cell);
+            if let Some(s) = shapes.iter().rev().find(|s| crate::roadway::point_in_ring(&s.outline, x, z)) {
+                (out.map.classes[k], out.tone[k], out.bare[k]) = (s.class, s.tone, s.bare);
+            }
+        }
+        Some(out)
+    }
+
+    fn off(&self, [x, z]: [f64; 2]) -> f64 {
+        let m = &self.map;
+        (m.x0 + 0.5 * m.cell * f64::from(m.nx) - x).hypot(m.z0 + 0.5 * m.cell * f64::from(m.nz) - z)
+    }
+}
+
+static PLANS: Mutex<BTreeMap<String, PlanMap>> = Mutex::new(BTreeMap::new());
+static PLANS_SEEN: AtomicU32 = AtomicU32::new(0);
+
+/// Give (or replace) one house's plan ground.
+pub fn set_plan_map(building: &str, map: PlanMap) {
+    if let Ok(mut plans) = PLANS.lock() {
+        plans.insert(building.to_owned(), map);
+        PLANS_SEEN.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Goes up when a plan ground comes or changes.
+pub fn plan_maps_revision() -> u32 {
+    PLANS_SEEN.load(Ordering::Relaxed)
+}
+
+/// The names of the `most` plan grounds nearest to `at`, in name order.
+pub fn plan_maps_near(at: [f64; 2], most: usize) -> Vec<String> {
+    let Ok(plans) = PLANS.lock() else { return vec![] };
+    let mut near: Vec<(f64, &String)> = plans.iter().map(|(id, m)| (m.off(at), id)).collect();
+    near.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut ids: Vec<String> = near.into_iter().take(most).map(|(_, id)| id.clone()).collect();
+    ids.sort();
+    ids
+}
+
+/// The plan grounds of these buildings.
+pub fn plan_maps(buildings: &[String]) -> Vec<PlanMap> {
+    PLANS.lock().map_or(vec![], |plans| buildings.iter().filter_map(|b| plans.get(b).cloned()).collect())
 }
 
 struct Installed {

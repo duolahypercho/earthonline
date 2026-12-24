@@ -12,9 +12,10 @@ use std::time::Instant;
 
 use eo_data::external::HOUSEHOLD_ITEMS;
 use eo_kit::fittings::Table;
-use eo_kit::house_plans::{Face, HousePlan, Moved, PlanLamp, Placement};
+use eo_kit::house_plans::{Face, GroundKind, HousePlan, Moved, PlanLamp, Placement};
 use eo_player::solids::SolidBox;
 use eo_props::ground_plants::{self, areas::Planting};
+use eo_props::yards::{PlanMap, PlanShape};
 use eo_render::Renderer;
 use eo_render::authored::{ArenaBase, AuthoredSet, F_ALPHA_MASK, MaterialTable, Uv0HeroLibrary, Uv0HeroStats};
 use eo_render::enterable::{KitEntry, PlanPose};
@@ -214,12 +215,12 @@ fn house_depth(pose: &PlanPose, ring: &[[f64; 2]]) -> f64 {
     ring.iter().map(|p| -((p[0] - b.origin[0]) * b.n[0] + (p[1] - b.origin[1]) * b.n[1])).fold(0.0, f64::max)
 }
 
-/// The plan's fences and plantings round this house, in world (x, z): as for an item, a
-/// point behind is measured from the house's own back wall. A planting's id takes the
-/// building's, so no two houses' are alike.
-fn yard_ground(plan: &HousePlan, building_id: &str, pose: &PlanPose, ring: &[[f64; 2]]) -> (Vec<PlanLine>, Vec<Planting>) {
+/// The plan's fences, plantings and kinds of ground round this house, in world (x, z): as for
+/// an item, a point behind is measured from the house's own back wall. A planting's id takes
+/// the building's, so no two houses' are alike.
+fn yard_ground(plan: &HousePlan, building_id: &str, pose: &PlanPose, ring: &[[f64; 2]]) -> (Vec<PlanLine>, Vec<Planting>, Vec<PlanShape>) {
     let depth = house_depth(pose, ring);
-    let (mut fences, mut planted) = (vec![], vec![]);
+    let (mut fences, mut planted, mut shapes) = (vec![], vec![], vec![]);
     for area in &plan.areas {
         let world = |[x, y]: [f64; 2]| {
             let y = match area.from {
@@ -253,8 +254,19 @@ fn yard_ground(plan: &HousePlan, building_id: &str, pose: &PlanPose, ring: &[[f6
                 Err(e) => eprintln!("house items: plan {}: a planting is not read ({e})", plan.id),
             }
         }
+        shapes.extend(area.ground.iter().map(|g| PlanShape {
+            class: match g.kind {
+                GroundKind::Lawn => eo_props::yards::LAWN,
+                GroundKind::Soil => eo_props::yards::PLANTING,
+                GroundKind::Paving => eo_props::yards::PAVING,
+                GroundKind::Deck => eo_props::yards::DECK,
+            },
+            outline: g.outline.iter().map(|&p| world(p)).collect(),
+            tone: g.tone,
+            bare: g.kind == GroundKind::Soil,
+        }));
     }
-    (fences, planted)
+    (fences, planted, shapes)
 }
 
 /// Where each outdoor item stands behind or before this house. `ring` is the house's outline;
@@ -1063,10 +1075,16 @@ impl ItemStream {
             !others.iter().any(|r| eo_player::world::point_in_ring(x, z, r)) && !sw.in_right_of_way(x, z) && !on_stair(x, z)
         };
         let ground = |x: f64, z: f64| sw.ground(x, z);
-        let (fences, planted) = yard_ground(plan, &e.id, pose, &e.ring);
+        let (fences, planted, shapes) = yard_ground(plan, &e.id, pose, &e.ring);
         // (`--yard-detail`) the fences, as the measured yards' are drawn and solid
         if eo_props::yards::enabled() && !fences.is_empty() {
             crate::yards::set_plan_fences(&e.id, &fences, &ground, &|x, z| !open(x, z));
+        }
+        // (`--plan-yard-ground`) its lawn, soil and paving, as the surveyed yards' are drawn
+        if eo_props::yards::plan_ground()
+            && let Some(map) = PlanMap::of(&shapes)
+        {
+            eo_props::yards::set_plan_map(&e.id, map);
         }
         // (`--planted-areas`) the ground plants
         if ground_plants::on(ground_plants::AREAS)
@@ -1234,6 +1252,7 @@ impl ItemStream {
             self.slots[k] = Some(h);
         }
         self.turn_panes(&want);
+        renderer.yards.update_plans(queue, [at.x, at.z]);
         let mut lights = vec![];
         let first = std::array::from_fn::<_, HOUSES, _>(|k| self.object_at(k));
         for (h, first) in self.slots.iter_mut().zip(first).filter_map(|(h, first)| Some((h.as_mut()?, first))).filter(|h| h.0.resident) {
@@ -1566,25 +1585,30 @@ mod tests {
         plan.areas = vec![serde_json::from_str(
             r#"{"id":"yard","from":"back","rect":[0,0,6,20],
                 "fences":[{"id":"left","a":[0,9],"b":[0,29],"height_m":1.8}],
-                "plantings":[{"id":"grass","outline":[[1,10],[2,10],[2,11]],"plants":[["poa",1]],"cover":0.4}]}"#,
+                "plantings":[{"id":"grass","outline":[[1,10],[2,10],[2,11]],"plants":[["poa",1]],"cover":0.4}],
+                "ground":[{"id":"slab","kind":"paving","outline":[[0,9],[6,9],[6,12]]},{"id":"bed","kind":"soil","outline":[[0,12],[6,12],[6,13]]}]}"#,
         )
         .expect("area")];
         // a house 11 m deep, 2 m deeper than the 9 m plan
         let ring = [[10.0, 20.0], [16.0, 20.0], [16.0, 9.0], [10.0, 9.0]];
-        let (fences, planted) = yard_ground(&plan, "a", &pose(false), &ring);
+        let (fences, planted, shapes) = yard_ground(&plan, "a", &pose(false), &ring);
         let near = |p: [f64; 2], x: f64, z: f64| assert!((p[0] - x).abs() < 1e-9 && (p[1] - z).abs() < 1e-9, "{p:?}");
         near(fences[0].fence.a, 10.2, 9.0);
         near(fences[0].fence.b, 10.2, -11.0);
         assert_eq!(planted[0].id, "a/grass");
         near(planted[0].outline[0], 11.2, 8.0);
+        near(shapes[0].outline[2], 16.2, 6.0);
+        assert_eq!(shapes.iter().map(|s| (s.class, s.bare)).collect::<Vec<_>>(), [(eo_props::yards::PAVING, false), (eo_props::yards::PLANTING, true)]);
     }
 
     #[test]
     fn the_walk_in_yards_plantings_are_ones_the_ground_plants_take() {
         let plan = eo_kit::house_plans::all().iter().find(|p| p.id == "walk-in-stucco-home").expect("plan");
         let ring = [[10.0, 20.0], [17.4, 20.0], [17.4, 5.7], [10.0, 5.7]];
-        let (fences, planted) = yard_ground(plan, "a", &pose(false), &ring);
+        let (fences, planted, shapes) = yard_ground(plan, "a", &pose(false), &ring);
         assert_eq!((fences.len(), planted.len()), (5, 8));
+        let ground = PlanMap::of(&shapes).expect("ground").map.areas();
+        assert!([1, 2, 3].iter().all(|&c| ground[c] > 10.0), "lawn, soil and paving: {ground:?}");
         ground_plants::areas::check(&planted).expect("plantings");
     }
 
