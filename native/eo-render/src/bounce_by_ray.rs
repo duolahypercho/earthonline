@@ -47,7 +47,7 @@ pub(crate) fn with_launched<R>(body: impl FnOnce() -> R) -> R {
 }
 
 /// 0 the probes as before, 1 one ray, 2 the probes from before the face.
-fn mode() -> u32 {
+pub(crate) fn mode() -> u32 {
     crate::lab::toggle_u32("bounce_by_ray", 1).min(2)
 }
 

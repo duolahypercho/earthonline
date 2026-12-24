@@ -8,6 +8,9 @@
 @group(2) @binding(32) var<storage, read_write> lh_tags: array<atomic<u32>>;
 const BR_WORDS: u32 = LH_CELLS + 2u;
 const BR_SIZES: u32 = 32u;
+// `--one-light-cache` is launched (hit_cache.rs sets it): without it no size is tried or
+// counted that `--bounce-by-ray` alone does not need.
+const BR_ONE_LIGHT: bool = BR_LAUNCHED;
 
 fn br_bits() -> u32 { return atomicLoad(&lh_tags[LH_CELLS + 1u]); }
 fn br_tally(name: u32) { atomicAdd(&lh_tags[BR_WORDS + name], 1u); }
@@ -27,7 +30,7 @@ fn br_place(key: vec2u) -> u32 {
 // a wall, and only its size keeps a cell to its side of it.
 fn br_cell(p: vec3f, n: vec3f, d: vec3f, t: f32, what: u32) -> u32 {
     let size = max(max(t * LH_RAY, distance(p, BR_EYE) * LH_EYE), LH_RAY_LEAST);
-    let more = (br_bits() & BR_SIZES) != 0u;
+    let more = BR_ONE_LIGHT && (br_bits() & BR_SIZES) != 0u;
     let tries = select(4u, 6u, more);
     for (var k = 0u; k < tries; k++) {
         var wide = 1.;
@@ -47,7 +50,7 @@ fn br_cell(p: vec3f, n: vec3f, d: vec3f, t: f32, what: u32) -> u32 {
             seen = lh_cells[slot].state & 255u;
         }
         if (seen != 0u && seen < LH_WATER) {
-            br_tally(10u + k);
+            if (BR_ONE_LIGHT) { br_tally(10u + k); }
             return slot;
         }
     }

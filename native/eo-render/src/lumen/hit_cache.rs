@@ -82,7 +82,8 @@ fn cell_lookup(s: &mut String, eye: &str) {
     swap(&mut face, "fn lh_face(at: u32) -> LhFace {\n    let id = lh_ids(at);", "fn br_face(id: vec4u, kept: RayIntersection) -> LhFace {");
     swap(&mut face, "let h = lh_kept(at);", "let h = kept;");
     s.push_str(&face);
-    s.push_str(&crate::wgsl!("cell_lookup.wgsl").replace("BR_EYE)", &format!("{eye})")));
+    let one_light = if crate::one_light_cache::launched() { "true" } else { "false" };
+    s.push_str(&crate::wgsl!("cell_lookup.wgsl").replace("BR_EYE)", &format!("{eye})")).replace("BR_LAUNCHED;", &format!("{one_light};")));
 }
 
 /// The cells and their constants for a module outside the gather's kernels.

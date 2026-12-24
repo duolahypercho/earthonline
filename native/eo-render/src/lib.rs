@@ -6227,7 +6227,8 @@ impl Renderer {
             if let (Some(rc), Some((_, eye, _, _))) = (&self.radiance_cache, self.look.current_camera()) {
                 let frame_idx = self.rc_frame.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 // (`--one-light-cache` bit 16) nobody reads the probes or cards in this frame
-                let idle = one_light_cache::set_idle(!ug.below_street && water.is_some_and(|w| w.wants_probes(eye)));
+                let choice = one_light_cache::frame_choice(!ug.below_street && water.is_some_and(|w| w.wants_probes(eye)));
+                let idle = choice.idle;
                 if idle || lab::leaves_out(lab::part::SURFACE_CACHE) {
                     lighting::empty_span(enc, probe_ts, lighting::Q_LUMEN_CARDS, "Lumen surface cache (left out)");
                     lighting::empty_span(enc, probe_ts, lighting::Q_LUMEN_RADIOSITY, "Lumen radiosity (left out)");
@@ -6241,7 +6242,12 @@ impl Renderer {
                     rc.encode_observed_with_look(&self.queue, enc, eye, scene, &self.look, ug.below_street, frame_idx, probe_ts);
                 }
                 if let Some(w) = water {
-                    w.resolve_water_gi(enc, scene, rc, eye, frame_idx);
+                    // (`--one-light-cache`) probes that have not filled since a stop are not read
+                    if choice.water_reads {
+                        w.resolve_water_gi(enc, scene, rc, eye, frame_idx);
+                    } else {
+                        w.invalidate_water_gi();
+                    }
                 }
                 // (`--hero-bounce-light`) the near people are drawn after the composite
                 if let Some(h) = self.agents.get().and_then(|a| a.hero()) {
