@@ -53,6 +53,8 @@ pub const MAT_VEC4: usize = 4;
 /// Opt-in regional membrane finish. The material code's mode/drive
 /// (bits 0..7) and shared substrate/wear tags (bits 8..13) remain distinct.
 pub const MEMBRANE_ROOF_BIT: u32 = 1 << 14;
+/// The finish is one a masonry wall is built of (`stone_wall`), read with `--trim-on-masonry`.
+pub const STONE_WALL_BIT: u32 = 1 << 15;
 pub const PLANET_ROOF_LAP_SWITCHES: &[&str] = &["--planet-roof-laps", "--no-planet-roof-laps"];
 pub const LAYER_VEC4: usize = 3;
 /// Toroidal street-tile slots of the decal grid (8 x 8 tiles of 128 m: wider
@@ -745,6 +747,16 @@ pub struct ClassUse {
 
 const fn cu(a: &'static str, b: Option<&'static str>, mode: u32, drive: u32, normal: f32, pom_m: f32, grime: f32, contrast: f32) -> ClassUse {
     ClassUse { a, b, mode, drive, normal, pom_m, grime, contrast }
+}
+
+/// Whether a kit finish is one a wall of brick, block, stone, tile or concrete is built of. A door,
+/// a painted casing, a metal frame and a cast trim are not.
+fn stone_wall(finish: &str) -> bool {
+    matches!(
+        finish,
+        "brick-running-bond" | "brick-common-bond" | "brick-buff" | "painted-block" | "cast-stone" | "limestone-ashlar"
+            | "concrete-precast" | "painted-concrete" | "terracotta" | "glazed-tile"
+    )
 }
 
 /// The kit finishes the sets replace (kit-material-specs.json names, as the
@@ -1491,7 +1503,8 @@ pub fn material_table(mt: &MaterialTable, kit_means: &[[f32; 3]], layers: &[Laye
         } else {
             0
         };
-        v[i * MAT_VEC4 + 1] = [ma[0], ma[1], ma[2], ((c.mode | c.drive << 4) | tag_bits | roof_bit) as f32];
+        let stone_bit = if textured_kit && stone_wall(base) { STONE_WALL_BIT } else { 0 };
+        v[i * MAT_VEC4 + 1] = [ma[0], ma[1], ma[2], ((c.mode | c.drive << 4) | tag_bits | roof_bit | stone_bit) as f32];
         // (A scaled finish is dressed stone at a larger course, not a larger rough
         // block: its relief keeps the scan's height, so its slopes ease by the scale.)
         // Under `--ferry-architecture`, the Ferry Building's scaled Colusa sandstone
@@ -1668,6 +1681,9 @@ pub fn wgsl_constants(scoring_m: f32) -> String {
     }
     if crate::look::shader_features().planet_roof_laps {
         s.push_str(&format!("const CC0_MEMBRANE_ROOF_BIT: u32 = {MEMBRANE_ROOF_BIT}u;\n"));
+    }
+    if crate::trim_on_masonry::wanted() {
+        s.push_str(&format!("const CC0_STONE_WALL_BIT: u32 = {STONE_WALL_BIT}u;\n"));
     }
     let count = material_layers();
     for (i, d) in ac::MATERIAL_SETS.iter().enumerate() {
@@ -2543,6 +2559,27 @@ mod tests {
                 expected[3] = ((old[3] as u32) | MEMBRANE_ROOF_BIT) as f32;
             }
             assert_eq!(*new, expected, "material table row {i}");
+        }
+    }
+
+    #[test]
+    fn stone_trim_is_for_the_finishes_of_masonry_walls() {
+        let lib = eo_assets::kit::KitLibrary::load().expect("kit specs");
+        let mut mt = MaterialTable::new();
+        mt.register_kit_palette(&lib);
+        let km = vec![[0.5; 3]; mt.layers.len()];
+        let infos = vec![LayerInfo { mean_rgb: [0.5; 3], mean_rough: 0.8, mean_ao: 0.9,
+            mean_height: 0.5, size_m: [2.; 2] }; material_layers()];
+        let (table, _) = material_table(&mt, &km, &infos);
+        let marked = |name: &str| {
+            let id = mt.by_name(name).unwrap_or_else(|| panic!("no finish {name}")) as usize;
+            table[id * MAT_VEC4 + 1][3] as u32 & STONE_WALL_BIT != 0
+        };
+        for wall in ["brick-running-bond", "limestone-ashlar", "cast-stone", "concrete-precast"] {
+            assert!(marked(wall), "{wall}");
+        }
+        for other in ["wood-siding", "painted-steel", "painted-white", "cast-stone-trim", "scanned-painted-plaster", "sectional-garage-door"] {
+            assert!(!marked(other), "{other}");
         }
     }
 

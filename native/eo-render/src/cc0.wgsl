@@ -2880,7 +2880,10 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
 // sf:TRIM_SHEETS+
     var stone_trim = is_urban_bldg && (*s).metal < 0.35 && abs(n.y) < 0.55;
 // sf:TRIM_SHEETS&TRIM_ON_MASONRY+
-    stone_trim = stone_trim && !(mode == CC0_MODE_PAINTED && layer == CC0_L_WHITE_STUCCO);
+    // Of the kit's parts only a masonry wall at least a course (3.65 m) high wears it: not a door,
+    // a casing, a garage hood or a house's concrete steps.
+    stone_trim = stone_trim && !(mode == CC0_MODE_PAINTED && layer == CC0_L_WHITE_STUCCO)
+        && (kind != 5u || ((code & CC0_STONE_WALL_BIT) != 0u && ob.max.y - levels.x > 3.65));
 // sf:end
 // sf:PCG_OPENING_TRIM+
     if (stone_trim) {

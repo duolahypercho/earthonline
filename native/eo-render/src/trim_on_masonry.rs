@@ -3,7 +3,9 @@
 //! The trim sheets (`--trim-sheets`, trim_sheet.wgsl) put a granite base, a limestone course
 //! every 3.65 m and a cast coping on every city wall, whatever it is made of. A house of painted
 //! stucco has none of them. With this switch the wall's own finish decides (cc0.wgsl): painted
-//! stucco and plaster keep their plain face, masonry keeps its trim.
+//! stucco and plaster keep their plain face, masonry keeps its trim. Of a kit building only a wall
+//! of brick, block, stone or concrete (`cc0::stone_wall`) at least one course high wears it: not
+//! its doors, casings, garage hood or concrete steps.
 use std::sync::OnceLock;
 
 pub const SWITCHES: [&str; 2] = ["--trim-on-masonry", "--no-trim-on-masonry"];
