@@ -1859,6 +1859,7 @@ mod tests {
                 y1: threshold + 2.03,
                 wall_m: 0.3,
                 leaf: boxed(-0.45, 0.45, threshold, threshold + 2.0, -0.17, -0.13),
+                knob: [0.39, threshold + 0.914],
                 steps,
                 guards: vec![],
             };

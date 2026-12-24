@@ -110,6 +110,8 @@ pub struct ExitWay {
     pub y1: f64,
     pub wall_m: f64,
     pub leaf: BasisBox,
+    /// The knob's middle (s, y), on both faces of the leaf: where the plan's part has its handle.
+    pub knob: [f64; 2],
     /// The landing and steps outside (yard lower), each solid down below the ground.
     pub steps: Vec<BasisBox>,
     /// The sides of a stair more than a guard's drop above the ground.
@@ -117,13 +119,14 @@ pub struct ExitWay {
 }
 
 impl ExitWay {
-    /// Whether a point of the door's vertex range is this exit's plain leaf.
+    /// Whether a point of the door's vertex range is this exit's leaf, or a knob on it.
     pub fn holds_leaf(&self, p: [f64; 3]) -> bool {
         let (dx, dz) = (p[0] - self.basis.origin[0], p[2] - self.basis.origin[1]);
         let (s, w) = (dx * self.basis.u[0] + dz * self.basis.u[1], dx * self.basis.n[0] + dz * self.basis.n[1]);
         let b = &self.leaf;
         let within = |v: f64, lo: f64, hi: f64| v >= lo - 0.005 && v <= hi + 0.005;
-        within(s, b.s0, b.s1) && within(w, b.w0, b.w1) && within(p[1], b.y0, b.y1)
+        let out = crate::enterable_plans::KNOB_OUT_M;
+        within(s, b.s0, b.s1) && within(w, b.w0 - out, b.w1 + out) && within(p[1], b.y0, b.y1)
     }
 }
 
