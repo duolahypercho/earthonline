@@ -263,6 +263,9 @@ pub const SWITCHES: &[Switch] = &[
     row("--plant-pictures", "--no-plant-pictures", C::Args, L::Leaves, false, false, "eo-render tree_impostors::plant_pictures::set_enabled (main.rs); eo-app props.rs `picture_bake`", "(opt-in, with --tree-impostors) a far picture for every library plant with none, by its size; plants placed by hand hand over to it")
         .probe(|a, _| Some(a.props2.plant_pictures))
         .calls(&["plant_pictures::set_enabled(", "plant_pictures::enabled("]),
+    row("--park-tree-pictures", "--no-park-tree-pictures", C::Args, L::Leaves, false, false, "eo-render tree_impostors::park_pictures::set_enabled (main.rs)", "(opt-in, with --tree-impostors) a far hill, park or woodland tree draws as a picture of its own model, not a drawn card")
+        .probe(|a, _| Some(a.props2.park_tree_pictures))
+        .calls(&["park_pictures::set_enabled("]),
     row("--tree-shadow-detail", "--no-tree-shadow-detail", C::Args, L::Leaves, false, false, "eo-render props::set_tree_shadow_detail (main.rs)", "(opt-in, with --tree-impostors) a street tree casts into the two nearer sun cascades from its middle level")
         .probe(|a, _| Some(a.props2.tree_shadow_detail))
         .calls(&["props::set_tree_shadow_detail("]),

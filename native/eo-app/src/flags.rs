@@ -528,6 +528,15 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
         "active":renderer.hlod_trees.get().and_then(|t| t.impostors()).is_some_and(|i| i.plants_ready()),
         "bytes":renderer.hlod_trees.get().and_then(|t| t.impostors()).map_or(0, |i| i.plant_bytes())
     });
+    status["launch_switches"]["park-tree-pictures"] = json!({
+        "control":"launch", "switches":["--park-tree-pictures","--no-park-tree-pictures"],
+        "requested":crate::last_switch_in(&args, "park-tree-pictures").unwrap_or(false),
+        "default":false,
+        "requires":["--tree-impostors","the far tree list","the props library"],
+        "hand_over":{"name":"distance over which the mesh fades out and its picture in","unit":"m","band":eo_render::tree_impostors::park_pictures::band()},
+        "own_light":{"name":"a tree's leaf light either way from its species'","unit":"share","value":eo_render::tree_impostors::park_pictures::OWN_LIGHT},
+        "active":eo_render::tree_impostors::park_pictures::enabled() && renderer.hlod_trees.get().and_then(|t| t.impostors()).is_some_and(|i| i.ready())
+    });
     status["launch_switches"]["planet-trees"] = json!({
         "control":"launch", "switches":["--planet-trees","--no-planet-trees"],
         "requested":crate::last_switch_in(&args, "planet-trees").unwrap_or(false),

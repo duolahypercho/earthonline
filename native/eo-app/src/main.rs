@@ -575,6 +575,7 @@ fn configure_survey_foliage(a: &Args) -> Result<()> {
     eo_render::tree_impostors::set_full_far(a.props2.full_far_crowns);
     eo_render::tree_impostors::set_by_size(a.props2.tree_screen_size);
     eo_render::tree_impostors::plant_pictures::set_enabled(a.props && a.props2.tree_impostors && a.props2.plant_pictures);
+    eo_render::tree_impostors::park_pictures::set_enabled(a.props && a.props2.eztree && a.props2.tree_impostors && a.props2.park_tree_pictures);
     eo_render::props::set_tree_shadow_detail(a.props2.tree_shadow_detail);
     eo_props::crown_light::set_enabled(a.props && a.props2.eztree && a.props2.leaf_light);
     eo_render::props_yards::set_room_light(a.props && a.props2.prop_room_light);
@@ -4370,7 +4371,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
                 let impostors = eo_render::tree_impostors::requested();
                 if impostors {
                     let n_street = eo_props::eztree::street_tree_species().map(|s| s.len()).unwrap_or(0).min(eo_render::props_lib2::MAX_TREE_SPECIES as usize) as u32;
-                    let layout = eo_render::impostor_bake::Layout { street: n_street, arbor: 0, photoreal: false, geometry: 0 };
+                    let layout = eo_render::impostor_bake::Layout { street: n_street, coastal: 0, arbor: 0, photoreal: false, geometry: 0 };
                     for t in &mut trees[street_n..] {
                         if let Some(i) = t.park_impostor(layout) {
                             *t = i;
