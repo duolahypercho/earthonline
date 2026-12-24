@@ -1084,7 +1084,7 @@ impl RtGi {
             size: [size.0, size.1, size_full.0, size_full.1],
             // (z: `--probe-share-rest`'s rule; 0 as it was)
             jitter: {
-                let mut j = lumen::jitter::uniform(st.frame as u64);
+                let mut j = lumen::jitter::uniform();
                 j[2] = crate::probe_rest::code();
                 j
             },
