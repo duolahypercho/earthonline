@@ -452,6 +452,13 @@ impl Shader {
                 let d: Vec<f32> = of[0].floats().iter().zip(of[1].floats()).map(|(a, b)| a - b).collect();
                 return V::F(d.iter().map(|d| d * d).sum::<f32>().sqrt());
             }
+            Math::Refract => {
+                let (i, n, eta) = (of[0].floats(), of[1].floats(), of[2].f());
+                let d = dot(&of[0], &of[1]);
+                let k = 1.0 - eta * eta * (1.0 - d * d);
+                let bent = |(i, n): (&f32, &f32)| if k < 0.0 { 0.0 } else { eta * i - (eta * d + k.sqrt()) * n };
+                return V::vec(&i.iter().zip(&n).map(bent).collect::<Vec<_>>());
+            }
             Math::Cross => {
                 let (a, b) = (of[0].floats(), of[1].floats());
                 return V::vec(&[a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]);
@@ -478,6 +485,7 @@ impl Shader {
                 Math::Clamp => x[0].max(x[1]).min(x[2]),
                 Math::Saturate => x[0].clamp(0.0, 1.0),
                 Math::Floor => x[0].floor(),
+                Math::Round => x[0].round_ties_even(),
                 Math::Fract => x[0] - x[0].floor(),
                 Math::Exp => x[0].exp(),
                 Math::Log => x[0].ln(),

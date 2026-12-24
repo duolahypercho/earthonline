@@ -93,8 +93,8 @@ pub(crate) fn kernel(on: bool) -> Option<String> {
     for (from, to) in [
         ("    classes: array<vec4<u32>, 4>,\n};", "    classes: array<vec4<u32>, 4>,\n    near: vec4<f32>,\n    porch: vec4<f32>,\n};"),
         // (bit 31: a material no near shader is made for)
-        ("let class_ = material_class[min(material, p.records - 1u)];",
-            "let word = material_class[min(material, p.records - 1u)];\n    let class_ = word & 0x7fffffffu;"),
+        ("let class_ = material_class[min(material, p.records - 1u) * 4u + variant_of(object, slot, triangle)];",
+            "let word = material_class[min(material, p.records - 1u) * 4u + variant_of(object, slot, triangle)];\n    let class_ = word & 0x7fffffffu;"),
         ("return (list * KINDS + known) * p.materials + class_;",
             "var key = (list * KINDS + known) * p.materials + class_;\n    \
              if ((word >> 31u) == 0u && near_ok(object, triangle, kind, list)) { key += 7u * KINDS * p.materials; }\n    \

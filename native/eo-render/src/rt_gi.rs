@@ -234,7 +234,7 @@ struct RtTrace {
     params: [f32; 4],
     fade: [f32; 4],
     size: [u32; 4],
-    /// (lumen/jitter.rs) read only by the shaders that have the field.
+    /// lumen/jitter.rs and lumen/probe_rest.rs.
     jitter: [f32; 4],
 }
 
@@ -441,11 +441,11 @@ pub fn shader_source() -> String {
 }
 
 pub(crate) fn lumen_source(trace: bool, inspect: bool) -> String {
-    crate::probe_rest::field(lumen::jitter::specialize(assemble(
+    lumen::jitter::specialize(assemble(
         &lumen::shader(crate::wgsl!("rt_gi.wgsl"), trace, inspect),
         !trace,
         lumen_probe_visibility_enabled().then_some(inspect),
-    )))
+    ))
 }
 
 fn assemble(raw: &str, receiver: bool, guarded: Option<bool>) -> String {
@@ -1114,6 +1114,10 @@ impl RtGi {
         if !self.native_cache || cache.is_none() { scene.refresh_lumen_surface_cache(enc, probe_ts); }
         if let Some(cells) = self.hit_cells.as_ref().filter(|c| c.active()) {
             cells.begin(enc, st.frame);
+            if crate::light_by_cause::launched() {
+                let sun = crate::radiance_cache::LightingSnapshot::from_look(look, Vec3::ZERO, false).sun_dir;
+                cells.causes(&self.device, &self.queue, enc, sun);
+            }
         }
         if let (Some(pipeline), Some(lp)) = (&self.probes, &mut t.probes) {
             let waves = pipeline.waves.as_ref().filter(|_| crate::rt_waves::active()).and_then(|w| {

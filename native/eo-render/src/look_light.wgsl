@@ -1201,6 +1201,8 @@ var<private> room_daylight: f32;
 var<private> measured_room: bool;
 var<private> room_diffuse: vec3<f32>;
 var<private> surface_fixture: vec3<f32>;
+// (`--facade-sun`, facade_sun.wgsl) the sun off the glass across the street, against the open sun's
+var<private> facade_sun: f32 = 0.0;
 var<private> dielectric_scale: f32;
 
 // Site irradiance is set by the fitted garden and exterior plaster receivers.
@@ -2293,6 +2295,9 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         rim_diffuse *= lk_diffuse_transmission(f0, rough, dot(n,v), rnl);
     }
     direct_d = direct_d + rim * rim_diffuse / LK_PI;
+// sf:WEATHER_FX_FLOOR+
+    if (facade_sun > 0.0 && lk_is_out) { direct_d += lk_sun_col * (facade_sun * lk_out_w) * diffuse / LK_PI; }
+// sf:end
 // sf:WAVE_OPTICS+
     rim *= 1.0 - lm_beach_film;
 // sf:end

@@ -540,6 +540,26 @@ pub fn emit_handheld_prop(
     emit_with_grip(lib, npc, kind, live, ground_y, None)
 }
 
+/// (`--cafe-life`) The cup a person has put down (`NpcRichState::set_down`), upright, turned as they
+/// face; `origin` is the region's, `color` the person's, for its fade.
+pub(crate) fn set_down_cup(lib: &Library, rich: &eo_sim::output::NpcRichState, origin: [f64; 2], yaw: f32, color: u32) -> Option<GpuAgent> {
+    let [x, y, z] = rich.set_down;
+    let model = *lib.meta.handheld_prop_models.get(prop_slot(HeldPropKind::CoffeeCup)?).filter(|&&m| m != crate::NO_MESH)?;
+    (x.is_finite() && y.is_finite() && z.is_finite()).then(|| GpuAgent {
+        pos: [(origin[0] + f64::from(x)) as f32, y, (origin[1] + f64::from(z)) as f32],
+        model,
+        rot: Quat::from_rotation_y(yaw).to_array(),
+        color: 0x00ff_ffff | (color & 0xff00_0000),
+        flags: AGENT_PLAYER,
+        anim: 0.0,
+        steer: 0.0,
+        speed: 0.0,
+        scale: 1.0,
+        clip_phase: 0.0,
+        clip: 0,
+    })
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct GripContact {
     pub kind: HeldPropKind,

@@ -200,7 +200,7 @@ mod tests {
                     if near {
                         assert!(src.contains("fn lk_micro_shadow(nl: f32, ao: f32) -> f32"), "{name} {label}: generated");
                         // the walls' and the street scans' factors
-                        assert!(src.contains("lk_mat_ao_set(mix(1.0, mix(1.0, t.ao / max(lx.y, 0.05), 0.85), vfade));"), "{name} {label}: the walls");
+                        assert!(src.contains("lk_mat_ao_set(mix(1.0, mix(1.0, t.ao / max(lx.y, 0.05), 0.85), vfade * room_relief));"), "{name} {label}: the walls");
                         assert!(src.contains("lk_mat_ao_set(ao_term);"), "{name} {label}: the street");
                     }
                     assert!(!src.contains("sf:MICRO_SHADOW"), "{name} {label}: a marker left");

@@ -302,6 +302,35 @@ mod regions;
 mod layouts;
 
 /// A cell that no ray ends in is given up.
+/// Leaving the tap out for the rays that teach changes no bit: not of the gather, and not of
+/// what the cells hold.
+#[test]
+#[ignore = "requires a hardware ray-query adapter"]
+fn lumen_hit_cache_without_the_taught_rays_tap_is_bit_equal_gpu() {
+    // (metal: its view-dependent hits teach nothing that they take, and keep the tap)
+    for metal in [0., 1.] {
+        play(true, metal, |p| {
+            let new = p.gather(Some(TestMode::Cells));
+            lumen::hit_cache::TAP_ALWAYS.set(true);
+            let was = p.gather(Some(TestMode::Cells));
+            lumen::hit_cache::TAP_ALWAYS.set(false);
+            let mut lit = 0;
+            for surface in SURFACES {
+                for frame in 1..=40 {
+                    let (old, now) = (p.frame(&was, surface, frame), p.frame(&new, surface, frame));
+                    let case = format!("metal {metal}, {surface:?} frame {frame}");
+                    assert!(old.atlas == now.atlas && old.out.gather == now.out.gather, "{case}: the light");
+                    assert!(old.out.geometry == now.out.geometry && old.out.angular == now.out.angular && old.out.support == now.out.support, "{case}");
+                    lit += now.lit.iter().flatten().map(|n| n[0]).sum::<u32>();
+                }
+                let [old, now] = [&was, &new].map(|gi| table(&p.ctx, gi.hit_cells.as_ref().unwrap()));
+                assert!(old.0 == now.0 && old.1 == now.1, "metal {metal}, {surface:?}: the cells");
+            }
+            assert!(lit > 0, "no hit was lit");
+        });
+    }
+}
+
 #[test]
 #[ignore = "requires a hardware ray-query adapter"]
 fn lumen_hit_cache_gives_up_idle_cells_gpu() {

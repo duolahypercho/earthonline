@@ -53,7 +53,20 @@ const HIT_LIT: &str = "            open = 0.0;\n        }";
 /// sends nothing. The cells hold the first with its coverage already in it, so
 /// they do without the second, which play's launch does not have either.
 const BOUNCE: &str = "let rc_mb = rc_sample_irradiance(rc_hit_p, h.n, -d);";
+/// The world probes' tap on a ray's own light (`radiance_host.rs` `RESOLVE_TAP`). A ray that
+/// taught its cell takes the cell's mean (`lh_keep`), taught before the tap: what the tap would
+/// give it is never read, so it is not asked for.
+const TAP: &str = "let directional = lrc_gather(world,o,d,h);";
+const TAP_UNTAUGHT: &str = "var directional = vec4f(0.);\n            if (!lh_learned) { directional = lrc_gather(world,o,d,h); }";
 const NO_SKY: &str = "let hit_sky_eff = 0.0;";
+
+/// (`--light-by-cause`) The find and pick kernels with the cubes' stamps: who is due, and the
+/// count of the full cells that are lit again.
+fn by_cause(s: &mut String) {
+    swap(s, "if (lh_wants(state)) { atomicMax", "if (lb_wants(slot, p, state)) { atomicMax");
+    swap(s, "lh_slots[at] = slot | LH_WRITES;", "lh_slots[at] = slot | LH_WRITES;\n        lb_count(slot & LH_SLOT);");
+    s.push_str(part("cause"));
+}
 
 /// A part of hit_cache.wgsl. The unnamed one is in every module.
 pub(crate) fn part(name: &str) -> &'static str {
@@ -160,6 +173,9 @@ impl Rays {
             &["", "gather", "place", "find", self.pick]
         };
         let mut s = self.module(s, &tail, parts);
+        if !regions && crate::light_by_cause::launched() {
+            by_cause(&mut s);
+        }
         if regions {
             swap(&mut s, "if (lh_wants(state)) { atomicMax", "if (lr_wants(state, p)) { atomicMax");
         }
@@ -196,6 +212,13 @@ fn lh_light_rays(@builtin(global_invocation_id) lh_item: vec3<u32>) {{
         } else {
             let note = if regions { format!("            lr_note({0}, o + lp_rays[{0}].dir.xyz * h.t, l);\n", self.at) } else { String::new() };
             swap(&mut s, HIT_LIT, &format!("{note}            lh_learn({}, h, l);\n{HIT_LIT}", self.at));
+            #[cfg(test)]
+            let skip = !TAP_ALWAYS.with(std::cell::Cell::get);
+            #[cfg(not(test))]
+            let skip = true;
+            if skip && s.contains(TAP) {
+                swap(&mut s, TAP, TAP_UNTAUGHT);
+            }
             if s.contains(NO_SKY) {
                 swap(&mut s, BOUNCE, &format!("let rc_mb = lh_bounce({}, rc_hit_p, h.n, -d);", self.at));
             }
@@ -284,7 +307,13 @@ impl Cells {
             experiment,
             tags: words("Lumen hit cell tags", 4),
             claims: words("Lumen hit cell claims", 4),
-            used: words("Lumen hit cell use", 4),
+            // (`--light-by-cause`) its cubes, masks and counts lie behind the use frames
+            used: if crate::light_by_cause::launched() {
+                buffer(d, "Lumen hit cell use", 4 * crate::light_by_cause::words(CELL_COUNT),
+                    wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC)
+            } else {
+                words("Lumen hit cell use", 4)
+            },
             cells: words("Lumen hit cells", 32),
             regions: Some(Experiment::hit_regions()).filter(|e| e.build()).map(|e| Regions::new(d, e)),
             last: AtomicU32::new(0),
@@ -293,6 +322,13 @@ impl Cells {
     }
 
     pub(crate) fn active(&self) -> bool { self.experiment.active() }
+
+    /// (`--light-by-cause`) After `begin`: this frame's stamps, and the counts of the last.
+    pub(crate) fn causes(&self, d: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, sun: glam::Vec3) {
+        if crate::light_by_cause::launched() && self.regions.is_none() {
+            crate::light_by_cause::frame(d, queue, enc, &self.used, CELL_COUNT, sun);
+        }
+    }
 
     /// Encode once a frame, before the first pass that uses the cells. They
     /// start empty after a cut or a frame without them.
@@ -567,6 +603,12 @@ pub(crate) enum TestMode {
 #[cfg(test)]
 thread_local! {
     static MODE: std::cell::Cell<Option<TestMode>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The text before: every lit ray asks the tap, for the test that compares the bits.
+    pub(crate) static TAP_ALWAYS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(test)]

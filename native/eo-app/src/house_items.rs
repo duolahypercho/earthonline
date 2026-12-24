@@ -32,6 +32,7 @@ use crate::house_interact::HouseInteraction;
 use crate::house_settings;
 use crate::yards::PlanLine;
 use crate::kit_doors::{door_distance, inside};
+use crate::lamp_faces::LampFaces;
 
 const ITEMS_DIR: &str = "public/assets/items";
 /// Houses whose items are drawn at once.
@@ -195,6 +196,7 @@ pub struct HouseItems {
     /// Per building, where its outdoor items stand (plan `at` on the real ground); an item
     /// without one there is left out.
     yards: Mutex<BTreeMap<String, Yard>>,
+    unlit: crate::lamp_faces::Unlit,
 }
 
 type Yard = BTreeMap<String, [f64; 3]>;
@@ -534,6 +536,7 @@ impl HouseItems {
             uv4k_specs: vec![],
             entries: Mutex::default(),
             yards: Mutex::default(),
+            unlit: Default::default(),
         };
         let placed = || plans.iter().flat_map(|p| &p.placements);
         let assets: BTreeSet<&str> = placed().filter(|p| p.state != WAITING).filter_map(|p| asset_id(&p.asset)).collect();
@@ -568,6 +571,7 @@ impl HouseItems {
         }
         items.uv4k_specs = pack_specs(&mut items.lib, materials, specs);
         items.lib.drop_images();
+        items.unlit = crate::lamp_faces::Unlit::of(materials);
         // the slot's size: the largest plan in play, as built
         for plan in &plans {
             let basis = eo_kit::frame::Basis { origin: [0.0; 2], u: [1.0, 0.0], n: [0.0, 1.0] };
@@ -848,6 +852,7 @@ struct Held {
     moving: bool,
     /// The lamps' states worked by hand.
     lamps: BTreeMap<String, bool>,
+    faces: LampFaces,
 }
 
 /// Takes a house's objects into the traced scene or out of it, as it stands now. A moving
@@ -1143,6 +1148,7 @@ impl ItemStream {
                 states: vec![],
                 moving: false,
                 lamps: BTreeMap::new(),
+                faces: LampFaces::default(),
             };
             self.read_yard(kit, &e, h.plan, &h.pose);
             self.start(&mut h, authored);
@@ -1195,6 +1201,7 @@ impl ItemStream {
                         let key = RtKey::Model((self.object_at(k) + i) as u32);
                         h.traced.push(Traced { key, geoms, min, max, movable, added: false });
                     }
+                    h.faces = LampFaces::of(&mesh.objects, &self.items.unlit);
                     mesh.objects.resize(cap.objects as usize, placeholder());
                     for (part, node, first, count) in mesh.parts {
                         let rest = mesh.vertices[first as usize..(first + count) as usize].to_vec();
@@ -1218,8 +1225,14 @@ impl ItemStream {
         }
         self.turn_panes(&want);
         let mut lights = vec![];
-        for h in self.slots.iter().flatten().filter(|h| h.resident) {
-            lights.extend(self.items.lamp_lights(h.plan, &h.id, &h.pose, |id| h.lamps.get(id).copied()));
+        let first = std::array::from_fn::<_, HOUSES, _>(|k| self.object_at(k));
+        for (h, first) in self.slots.iter_mut().zip(first).filter_map(|(h, first)| Some((h.as_mut()?, first))).filter(|h| h.0.resident) {
+            let shut = crate::shops::shut(&h.id); // a closed shop's are off, whatever the plan says
+            let on = self.items.lamp_lights(h.plan, &h.id, &h.pose, |id| if shut { Some(false) } else { h.lamps.get(id).copied() });
+            h.faces.light(!on.is_empty(), |at, o| {
+                renderer.write(queue, Target::Object, ((first + at) * std::mem::size_of::<GpuObject>()) as u64, bytemuck::bytes_of(o));
+            });
+            lights.extend(on);
         }
         let changed = lights != self.lights;
         self.lights = lights;
@@ -1318,6 +1331,7 @@ mod tests {
             uv4k_specs: vec![],
             entries: Mutex::default(),
             yards: Mutex::default(),
+            unlit: Default::default(),
         }
     }
 

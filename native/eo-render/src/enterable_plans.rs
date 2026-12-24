@@ -794,7 +794,7 @@ fn bay_soffit(part: &eo_kit::elevation::Part, inner: &Interior) -> Option<eo_kit
 }
 
 /// Whether the `fixed` plan `hp` fits behind `door`, on the building's own floor and outline.
-pub(crate) fn fits_behind(hp: &HousePlan, planned: &eo_kit::pipeline::Planned, door: &FrontDoor) -> bool {
+pub fn fits_behind(hp: &HousePlan, planned: &eo_kit::pipeline::Planned, door: &FrontDoor) -> bool {
     let floor = if planned.plan.base_y.is_finite() { planned.plan.base_y } else { 0.0 };
     let outline = planned.frame.source_polygon.as_ref().unwrap_or(&planned.frame.polygon);
     let ring: Vec<[f64; 2]> = outline.iter().map(|p| [p.x, p.z]).collect();

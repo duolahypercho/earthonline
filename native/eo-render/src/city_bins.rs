@@ -41,6 +41,7 @@ use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use wgpu::{BufferUsages as Usage, RenderPipeline, ShaderStages, TextureView};
 
 pub(crate) mod signature;
+pub mod folds; // (`--city-bin-folds`)
 pub mod surfaces; // (`--city-surface-shaders`)
 pub(crate) mod traced_near; // (`--drop-replaced-light`)
 pub mod old_light; // (`--drop-replaced-light`)
@@ -136,7 +137,8 @@ struct Params {
     records: u32,
     /// (`--city-surface-shaders`) 1: this frame's triangles go by their surface too.
     surfaces: u32,
-    pad: u32,
+    /// (`--city-bin-folds`) the bits of this frame.
+    folds: u32,
     kinds: [u32; KINDS],
     lists: [[u32; 4]; 2 * LISTS.len()],
     classes: [u32; 16],
@@ -272,6 +274,10 @@ pub(crate) struct CityBins {
     /// objects, draws, counters, indices, vertices
     city: [wgpu::Buffer; 5],
     material_class: wgpu::Buffer,
+    /// (`--city-bin-folds`) the sealed boxes, and the objects as they were made.
+    seals: wgpu::Buffer,
+    objects: Vec<GpuObject>,
+    drop_light: bool,
     table: wgpu::Buffer,
     records: wgpu::Buffer,
     marks: wgpu::Buffer,
@@ -352,8 +358,12 @@ struct Choice {
     lampless: HashSet<u32>,
     /// Pixels a look, by place in `table`; half of each look's count stays for the next.
     weight: HashMap<u32, f32>,
-    /// One record of each material class.
-    one: Vec<usize>,
+    /// Which record has which class, and what each class claims (folds.rs).
+    classes: folds::Classes,
+    /// (`--city-bin-folds`) what `material_class` was last written for: the bits and the boxes.
+    folded: (u32, Vec<folds::SealBox>),
+    /// A record or a tag was written: `material_class` is out of date.
+    edited: bool,
     sender: mpsc::Sender<Built>,
     built: mpsc::Receiver<Built>,
     /// The last look: triangles on screen, objects without marks, and the triangles in each bin.
@@ -395,9 +405,15 @@ impl Choice {
 /// The label of list `name`'s shader, or of its shader for one material.
 fn label_of(name: &str, known: Option<Known>) -> String {
     match known {
+        Some(k) if k.folds != 0 => format!("city-bin-{name}-{:x}-{}+{:x}", k.kind, k.record, k.folds),
         Some(k) => format!("city-bin-{name}-{:x}-{}", k.kind, k.record),
         None => format!("city-bin-{name}"),
     }
+}
+
+/// A pane: no near shader (`pbr_glass` and the glass blocks read the reflection).
+fn pane(m: &GpuMaterial) -> bool {
+    m.flags & (crate::authored::F_GLASS | crate::authored::F_BLEND) != 0
 }
 
 /// How many kinds may have a class at a time: all there are (the lab's `city_kind_classes`: fewer).
@@ -493,10 +509,10 @@ impl CityBins {
             return None;
         }
         let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry { binding, visibility, ty, count: None };
-        let sort_entries: Vec<_> = (0..15)
+        let sort_entries: Vec<_> = (0..16)
             .map(|binding| {
                 let ty = match binding {
-                    0 => wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                    0 | 15 => wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
                     8 => IDS_BINDING,
                     b => storage(b < 8),
                 };
@@ -543,7 +559,7 @@ impl CityBins {
             b
         };
         let materials = if init.materials.is_empty() { vec![GpuMaterial::vertex_colour()] } else { init.materials.to_vec() };
-        let (of, one) = signature::material_classes(&materials);
+        let mut classes = folds::Classes::new(&materials, if folds::asked() || folds::bits() != 0 { folds::SPARE } else { 0 });
         let marks = mark_words(init.objects, init.index_buf.size() / 4);
         if 4 * marks > limits.max_storage_buffer_binding_size.min(limits.max_buffer_size) {
             eprintln!("city bins: too many triangles to mark ({} MB); the city is drawn by class", marks >> 18);
@@ -554,10 +570,10 @@ impl CityBins {
             width: 0,
             height: 0,
             words: marks as u32,
-            materials: one.len() as u32,
+            materials: classes.one.len() as u32,
             records: materials.len() as u32,
             surfaces: 0,
-            pad: 0,
+            folds: 0,
             kinds: [0; KINDS],
             lists: [[0; 4]; 2 * LISTS.len()],
             classes: [0; 16],
@@ -572,7 +588,7 @@ impl CityBins {
             }
         }
         // Until its material has a shader, a face goes to its list's bin.
-        let places = KINDS * one.len();
+        let places = KINDS * classes.one.len();
         // (`--drop-replaced-light`: every place twice, the second for its near triangles)
         let kinds_of_bin = 1 + usize::from(drop_light);
         let table: Vec<u32> = (0..kinds_of_bin * LISTS.len() * places).map(|key| (key / places % LISTS.len()) as u32).collect();
@@ -592,6 +608,7 @@ impl CityBins {
             .enumerate()
             .map(|(i, l)| listed(&recipe, l).then(|| {
                 let src = if i == 0 { general.clone() } else { traced(l) };
+                classes.cases.extend(folds::cases(&src));
                 cuts[i] = drops(&src);
                 source(src).into()
             }))
@@ -632,10 +649,7 @@ impl CityBins {
             let old_layout = layout("City old light", &[Some(init.draw_layout), Some(init.look_layout), Some(&draw)]);
             Old { mark, args, textures, draw, layout: old_layout }
         });
-        // no near shader for a pane (`pbr_glass` and the glass blocks read the reflection)
-        let of: Vec<u32> = of.iter().zip(&materials).map(|(&class, m)| {
-            class | u32::from(drop_light && m.flags & (crate::authored::F_GLASS | crate::authored::F_BLEND) != 0) << 31
-        }).collect();
+        let of = classes.assign(0, &Default::default(), &Default::default(), |m| drop_light && pane(m));
         let near_words = if drop_light { size_of::<old_light::Near>() } else { 0 };
         let bins = Self {
             old,
@@ -654,6 +668,9 @@ impl CityBins {
             uniform: buffer("city-bins-params", (size_of::<Params>() + near_words) as u64, Usage::UNIFORM | Usage::COPY_DST),
             city: [init.object_buf, init.draw_buf, init.counter_buf, init.index_buf, init.vertex_buf].map(Clone::clone),
             material_class: filled("city-bins-material-class", &of),
+            seals: buffer("city-bins-seals", size_of_val(&folds::seal_words(&[])) as u64, Usage::UNIFORM | Usage::COPY_DST),
+            objects: init.objects.to_vec(),
+            drop_light,
             table: filled("city-bins-table", &table),
             records: buffer("city-bins-records", 8 * init.objects.len() as u64, Usage::STORAGE),
             marks: buffer("city-bins-marks", 4 * marks, Usage::STORAGE | Usage::COPY_DST),
@@ -675,7 +692,9 @@ impl CityBins {
                 lamps: HashMap::new(),
                 lampless: HashSet::new(),
                 weight: HashMap::new(),
-                one,
+                classes,
+                folded: (0, vec![]),
+                edited: false,
                 sender,
                 built,
                 triangles: 0,
@@ -811,7 +830,7 @@ impl CityBins {
     /// Asks for material `key`'s shader with the lamp loop of interior tubes.
     fn ask_lamps(&self, c: &mut Choice, key: u32) {
         let (list, kind, class, near) = self.parts(key);
-        let known = Known { kind: c.params.kinds[kind].wrapping_sub(1), record: c.one[class] };
+        let known = self.known(c, list, kind, class);
         let (recipe, materials, layout) = (self.recipe.clone(), self.materials.clone(), self.layout.clone());
         let src = self.sources[list].clone().expect("a list the city has");
         let (name, free) = (LISTS[list].name, LISTS[list].free);
@@ -833,11 +852,13 @@ impl CityBins {
     /// The frame's bins, or nothing while the city has to be drawn by class.
     /// `classes`: the pipelines the frame would use. `tubes`: (`--lamp-kinds`) the light list
     /// holds interior tubes alone.
-    pub(crate) fn begin(&self, queue: &wgpu::Queue, classes: Option<&ClassPipelines>, size: (u32, u32), tubes: bool) -> Option<Frame> {
+    /// `boxes`: (`--city-bin-folds`) the sealed boxes of the volumes this frame reads.
+    pub(crate) fn begin(&self, queue: &wgpu::Queue, classes: Option<&ClassPipelines>, size: (u32, u32), tubes: bool, boxes: &[folds::SealBox]) -> Option<Frame> {
         if classes.is_none_or(|p| p.general != self.general) {
             return None;
         }
         let mut c = self.choice.lock().unwrap();
+        self.refold(&mut c, queue, boxes);
         let [Some(whole), Some(cut)] = c.faces.clone() else { return None };
         let ready = |i: usize| c.bins[i].as_ref().and_then(|b| b.pipeline.clone());
         if !(0..LISTS.len()).all(|i| self.sources[i].is_none() || ready(i).is_some()) {
@@ -1121,14 +1142,28 @@ impl CityBins {
             }
         }
         let all: f32 = c.weight.values().sum();
+        // (`--city-bin-folds`) a record of its own that draws little goes back to its class
+        let mut drawn: HashMap<usize, f32> = HashMap::new();
+        for (&key, &w) in &c.weight {
+            let class = self.parts(key).2;
+            if c.classes.folds[class] & folds::MATERIAL != 0 {
+                *drawn.entry(c.classes.one[class]).or_default() += w;
+            }
+        }
+        let little: Vec<usize> = drawn.into_iter().filter(|(_, w)| *w < folds::OWN_SHARE * all).map(|(r, _)| r).collect();
+        if !little.is_empty() {
+            c.classes.demoted.extend(little);
+            self.write_classes(c, queue);
+        }
         let has = |key: u32| c.failed.contains(&key) || c.bins.iter().flatten().any(|b| b.key == Some(key));
         // (kind class 0: a kind without a class, or none yet)
-        let named = |key: u32| self.parts(key).1 != 0;
+        let never = c.classes.never();
+        let named = |key: u32| self.parts(key).1 != 0 && Some(self.parts(key).2 as u32) != never;
         let mut wanted: Vec<_> = c.weight.iter().filter(|(k, w)| **w > SHARE * all && named(**k) && !has(**k)).map(|(k, w)| (*k, *w)).collect();
         wanted.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
         for (key, _) in wanted {
             let (list, kind, class, near) = self.parts(key);
-            let record = c.one[class];
+            let known = self.known(c, list, kind, class);
             let kept = c.kept.get(&key).cloned();
             if kept.is_none() && c.building() >= AT_ONCE {
                 break;
@@ -1143,7 +1178,7 @@ impl CityBins {
                     c.bins[at] = Some(Bin { key: Some(key), pipeline: Some(pipeline) });
                     self.send(queue, key, at);
                 }
-                None => self.ask(c, at, list, Some((key, Known { kind: c.params.kinds[kind].wrapping_sub(1), record })), near),
+                None => self.ask(c, at, list, Some((key, known)), near),
             }
         }
     }
@@ -1154,7 +1189,7 @@ impl CityBins {
     fn pixels(&self, c: &Choice) -> Vec<(String, u64)> {
         let label = |key: u32| {
             let (list, kind, class, near) = self.parts(key);
-            let known = Known { kind: c.params.kinds[kind].wrapping_sub(1), record: c.one[class] };
+            let known = self.known(c, list, kind, class);
             let lamps = c.lamps.get(&key).is_some_and(Option::is_some);
             format!("{}{}{}", label_of(LISTS[list].name, Some(known)), if near { "-near" } else { "" }, if lamps { "-lamps" } else { "" })
         };
@@ -1172,6 +1207,73 @@ impl CityBins {
             *pixels.entry(name).or_default() += (2.0 * weight) as u64;
         }
         pixels.into_iter().collect()
+    }
+
+    /// What the bin of list `list`, kind class `kind` and material class `class` is made for.
+    /// A list no volume reaches has no volume code (`look::volume_free`): nothing to seal there,
+    /// and a seal written in would be another picture.
+    fn known(&self, c: &Choice, list: usize, kind: usize, class: usize) -> Known {
+        let unsealed = if LISTS[list].free && self.recipe.volume_classes { !folds::SEALED } else { !0 };
+        Known { kind: c.params.kinds[kind].wrapping_sub(1), record: c.classes.one[class], folds: c.classes.folds[class] & unsealed }
+    }
+
+    /// (`--city-bin-folds`) Brings `material_class` and the sealed boxes up to what this frame
+    /// knows, before anything of it is recorded. Other bits make every shader of a bin another
+    /// one: they all start again.
+    fn refold(&self, c: &mut Choice, queue: &wgpu::Queue, boxes: &[folds::SealBox]) {
+        // (made without the switch: no numbers to fold with)
+        if c.classes.never().is_none() {
+            return;
+        }
+        let bits = folds::bits();
+        let boxes = if bits & folds::SEALED != 0 { boxes.to_vec() } else { vec![] };
+        if !c.edited && c.folded.0 == bits && c.folded.1 == boxes {
+            return;
+        }
+        if c.folded.0 != bits {
+            for at in LISTS.len()..BINS {
+                if let Some(key) = c.bins[at].as_ref().and_then(|b| b.key) {
+                    self.send(queue, key, self.parts(key).0);
+                    c.bins[at] = None;
+                }
+            }
+            (c.kept, c.shelf, c.lamps) = Default::default();
+            c.failed.clear();
+            c.lampless.clear();
+            c.weight.clear();
+            c.stale = 1 + self.looks.iter().filter(|l| l.stage.load(Ordering::Acquire) != FREE).count();
+            queue.write_buffer(&self.seals, 0, bytemuck::cast_slice(&folds::seal_words(&[])));
+        }
+        c.folded = (bits, boxes);
+        c.edited = false;
+        self.write_classes(c, queue);
+        queue.write_buffer(&self.seals, 0, bytemuck::cast_slice(&folds::seal_words(&c.folded.1)));
+        c.params.folds = bits;
+        queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&c.params));
+    }
+
+    fn write_classes(&self, c: &mut Choice, queue: &wgpu::Queue) {
+        let (sealable, station) = folds::reached(&self.objects, &c.folded.1);
+        let drop_light = self.drop_light;
+        let of = c.classes.assign(c.folded.0, &sealable, &station, |m| drop_light && pane(m));
+        queue.write_buffer(&self.material_class, 0, bytemuck::cast_slice(&of));
+    }
+
+    /// Records written while the game runs (`Renderer::write_materials`): one whose whole numbers
+    /// are another's now goes to that class, or to its list's whole shader, from this frame on.
+    pub(crate) fn materials_edited(&self, queue: &wgpu::Queue, rows: &[(u32, GpuMaterial)]) {
+        let mut c = self.choice.lock().unwrap();
+        rows.iter().for_each(|(row, m)| c.classes.edit(*row as usize, *m));
+        self.write_classes(&mut c, queue);
+    }
+
+    /// The table of `cc0_mats` was written (cc0.rs `finish`): which records carry a tag.
+    pub(crate) fn tags_written(&self, queue: &wgpu::Queue, mats: &[[f32; 4]]) {
+        let mut c = self.choice.lock().unwrap();
+        for (record, untagged) in c.classes.untagged.iter_mut().enumerate() {
+            *untagged = mats.get(record * crate::cc0::MAT_VEC4 + 1).is_none_or(|v| folds::untagged(v[3]));
+        }
+        self.write_classes(&mut c, queue);
     }
 
     fn make_targets(&self, size: (u32, u32)) -> Targets {
@@ -1218,6 +1320,7 @@ impl CityBins {
             triangles.as_entire_binding(),
             entries.as_entire_binding(),
             self.seen.as_entire_binding(),
+            self.seals.as_entire_binding(),
         ]);
         let draw = bind("city-bins-draw", &self.draw_layout, &[
             wgpu::BindingResource::TextureView(&ids),
@@ -1345,6 +1448,7 @@ impl CityBins {
             "surface_classes": c.params.kinds.iter().filter(|k| **k != 0 && surfaces::split(**k - 1).1.is_some()).count(),
             "triangles_on_screen": c.triangles,
             "objects_without_marks": c.crowded,
+            "folded_classes": c.classes.folded(), "sealed_boxes": c.folded.1.len(),
             "materials_on_screen": c.weight.len(),
             "pixels_with_their_materials_shader": if all > 0.0 { own / all } else { 0.0 },
             "triangles_by_bin": c.counts,

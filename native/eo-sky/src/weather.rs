@@ -582,6 +582,22 @@ fn saturation_vapour_hpa(k: f64) -> f64 {
 
 const AIR_K: [f64; 5] = [288.15, 285.15, 284.15, 283.15, 283.65];
 
+/// How far the dew point lies under the air, K, at the same anchors: the means of the hourly
+/// records of San Francisco airport (KSFO, Iowa State University's ASOS archive, 2019 to 2024)
+/// for clear hours, for fog, and for rain of under 0.75, 0.75 to 7.6 and over 7.6 mm/h.
+const DEW_DEPRESSION_K: [f64; 5] = [5.7, 0.8, 3.0, 2.2, 1.9];
+
+/// The outdoor air of a state: its temperature, deg C, and its vapour pressure, hPa. One mean per
+/// kind of weather, as the ground's evaporation takes it: no hour, season or region yet.
+pub fn outdoor_air(w: &WeatherState) -> [f64; 2] {
+    // estimate: falling snow, which San Francisco's records do not have: air at the melting point, near saturation
+    let (k, depression) = match w.kind {
+        Kind::Snow => (273.15, 0.7),
+        _ => (anchor_lerp(&AIR_K, w.severity.clamp(0.0, 4.0)), anchor_lerp(&DEW_DEPRESSION_K, w.severity.clamp(0.0, 4.0))),
+    };
+    [k - 273.15, saturation_vapour_hpa(k - depression)]
+}
+
 /// Ground water state.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Ground {
@@ -899,6 +915,19 @@ pub fn preset_at(kind: Kind, world_s: f64) -> WeatherState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The air's relative humidity by weather, against the airport's records it is taken from
+    /// (clear 71 %, fog 95 %, light rain 82 %, heavy rain 89 %).
+    #[test]
+    fn the_outdoor_air_is_damp_in_fog_and_rain() {
+        let rh = |k: Kind| {
+            let [t, e] = outdoor_air(&preset(k));
+            100.0 * e / saturation_vapour_hpa(t + 273.15)
+        };
+        for (kind, measured) in [(Kind::Clear, 71.0), (Kind::Fog, 95.0), (Kind::Drizzle, 82.0), (Kind::Storm, 89.0)] {
+            assert!((rh(kind) - measured).abs() < 3.0, "{}: {:.1} % against {measured} %", kind.name(), rh(kind));
+        }
+    }
 
     #[test]
     fn schedule_is_a_pure_function_of_seed_and_clock() {
