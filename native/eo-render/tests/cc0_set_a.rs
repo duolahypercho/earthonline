@@ -92,6 +92,9 @@ fn set_a_uses_load_only_their_sets_and_their_shaders_validate() {
         let trim = bits & rc::SET_A_SMOOTH_TRIM != 0;
         let c = rc::kit_class("painted-white").unwrap();
         assert_eq!((c.a == "beige_wall_001", c.mode), (trim, rc::MODE_PAINTED), "{name}");
+        let c = rc::kit_class("cast-stone-trim").unwrap();
+        assert_eq!((c.a, c.mode), if trim { ("beige_wall_001", rc::MODE_PAINTED) } else { ("concrete_wall_008", rc::MODE_NATURAL) }, "{name}");
+        assert_eq!(rc::kit_class("cast-stone").unwrap().a, "concrete_wall_008", "{name}: stone and poured concrete keep theirs");
         eo_render::pbr_pipeline::with_mask(eo_render::pbr_pipeline::BIT_DETAIL_LAYER, || {
             let city = eo_render::look::city_shader_source();
             assert_eq!(city.contains("if (layer == CC0_L_BEIGE_WALL_001) {"), room || trim, "{name}");
