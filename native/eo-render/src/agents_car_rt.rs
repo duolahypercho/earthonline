@@ -12,6 +12,12 @@
 //! (`--car-rt-maps-in-view`) Only a car that the camera sees reads its map, so the cars
 //! outside the view keep their slots and trace nothing. `--car-sharp-reflections` turns it on.
 //!
+//! (`--car-rt-maps-sealed`) Deep under a station's roof slab (`SkyGpu::underground_roof_cut_y`,
+//! the cut the city's own cull takes there) no pixel of a car above the roof can be seen, and only
+//! a car's own pixels read its map (hits on cars are lit by the traced scene, not from a map): such
+//! cars keep their slots and trace nothing. The flag falls on the way up while the eye is still
+//! under the concourse floor, and the maps are traced in the frame it falls, before the draw.
+//!
 //! Made only with the switch (`AgentsGpu::new` builds it when `ShaderFeatures::car_rt` is on
 //! and `agents::car_rt_maps()`); nothing of it exists without it.
 
@@ -42,6 +48,15 @@ fn in_view_only() -> bool {
     crate::lab::toggle_bool("car_rt_maps_in_view", LAUNCHED.unwrap_or_else(crate::rt_reflect::mirror::active))
 }
 
+pub const SEALED_SWITCHES: [&str; 2] = ["--car-rt-maps-sealed", "--no-car-rt-maps-sealed"];
+
+fn sealed_only() -> bool {
+    static LAUNCHED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        crate::facade::given_switch(crate::rt_gi::process_args(), "--car-rt-maps-sealed", "--no-car-rt-maps-sealed").unwrap_or(false)
+    });
+    crate::lab::toggle_bool("car_rt_maps_sealed", *LAUNCHED)
+}
+
 /// How far a car reaches past its body's sphere (m): an open door.
 const DOOR_M: f32 = 1.5;
 
@@ -62,12 +77,14 @@ struct Near {
     agent: u32,
     centre: glam::Vec3,
     radius: f32,
+    /// where it stands (world y)
+    floor: f32,
 }
 
 impl Near {
     fn new(agent: u32, a: &GpuAgent, [x, y, z, radius]: [f32; 4]) -> Self {
         let centre = glam::Vec3::from(a.pos) + glam::Quat::from_array(a.rot) * (glam::Vec3::new(x, y, z) * a.scale);
-        Self { agent, centre, radius: radius * a.scale.max(1.0) + DOOR_M }
+        Self { agent, centre, radius: radius * a.scale.max(1.0) + DOOR_M, floor: a.pos[1] }
     }
 
     fn outside(&self, planes: &[glam::Vec4; 6]) -> bool {
@@ -76,12 +93,13 @@ impl Near {
 }
 
 impl ProbeParams {
-    /// The slots of `near`, and of them those to trace: all, or the ones in view.
-    fn new(near: &[Near], view: Option<&[glam::Vec4; 6]>) -> Self {
+    /// The slots of `near`, and of them those to trace: all, or the ones in view; and none that
+    /// stands above `roof`.
+    fn new(near: &[Near], view: Option<&[glam::Vec4; 6]>, roof: Option<f32>) -> Self {
         let mut p = Self::zeroed();
         for (s, car) in near.iter().enumerate() {
             p.agents[s / 4][s % 4] = car.agent;
-            if view.is_none_or(|planes| !car.outside(planes)) {
+            if view.is_none_or(|planes| !car.outside(planes)) && roof.is_none_or(|y| car.floor <= y) {
                 let n = p.counts[0] as usize;
                 p.traced[n / 4][n % 4] = s as u32;
                 p.counts[0] += 1;
@@ -172,16 +190,19 @@ impl CarProbes {
     }
 
     /// This frame's camera: the next `assign` ranks the cars from here, and the maps of
-    /// this frame's cars outside its view are left out.
-    pub fn look_from(&self, queue: &wgpu::Queue, eye: glam::Vec3, view: &[glam::Vec4; 6]) {
+    /// this frame's cars that it cannot see are left out. `roof` is the sealed view's cut
+    /// (0: none).
+    pub fn look_from(&self, queue: &wgpu::Queue, eye: glam::Vec3, view: &[glam::Vec4; 6], roof: f32) {
         *self.eye.lock().unwrap() = eye;
-        if in_view_only() {
-            self.write(queue, Some(view));
+        let view = in_view_only().then_some(view);
+        let roof = (roof != 0.0 && sealed_only()).then_some(roof);
+        if view.is_some() || roof.is_some() {
+            self.write(queue, view, roof);
         }
     }
 
-    fn write(&self, queue: &wgpu::Queue, view: Option<&[glam::Vec4; 6]>) {
-        let p = ProbeParams::new(&self.near.lock().unwrap(), view);
+    fn write(&self, queue: &wgpu::Queue, view: Option<&[glam::Vec4; 6]>, roof: Option<f32>) {
+        let p = ProbeParams::new(&self.near.lock().unwrap(), view, roof);
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&p));
         self.used.store(p.counts[0], Ordering::Relaxed);
     }
@@ -207,7 +228,7 @@ impl CarProbes {
             let a = &agents[i as usize];
             Near::new(i, a, self.vehicle[a.model as usize].unwrap())
         }).collect();
-        self.write(queue, None);
+        self.write(queue, None, None);
         // the table's rows this frame's agents and last frame's reach (the rest stay NONE)
         let rows = (agents.len() as u32).div_ceil(MAP_W).max(self.rows.load(Ordering::Relaxed)).clamp(1, crate::agents::AGENT_CAPACITY / MAP_W);
         let mut table = vec![NONE; (rows * MAP_W) as usize];
@@ -273,9 +294,9 @@ mod tests {
         let car = |at: glam::Vec3| GpuAgent { pos: at.to_array(), rot: [0., 0., 0., 1.], scale: 1., ..Default::default() };
         let near: Vec<_> = [ahead * 20., -ahead * 20., aside * 40., ahead * 8. + aside * 3., -ahead * 2.].iter().enumerate()
             .map(|(i, &at)| Near::new(10 + i as u32, &car(at), [0., 0.7, 0., 2.6])).collect();
-        let all = ProbeParams::new(&near, None);
+        let all = ProbeParams::new(&near, None, None);
         assert_eq!((all.counts[0], all.traced[0], all.traced[1][0]), (5, [0, 1, 2, 3], 4));
-        let seen = ProbeParams::new(&near, Some(&planes));
+        let seen = ProbeParams::new(&near, Some(&planes), None);
         assert_eq!(seen.agents, all.agents, "the slots stay");
         assert_eq!((seen.counts[0], &seen.traced[0][..3]), (3, &[0, 3, 4][..]), "a car round the eye is in view too");
         // No point of a body left out lies in the view.
@@ -286,5 +307,17 @@ mod tests {
                 assert!(planes.iter().any(|p| p.truncate().dot(point) + p.w < 0.), "slot {s} at {point}");
             }
         }
+    }
+
+    /// A car above the station's roof takes no ray from a sealed view; one below it does; the
+    /// slots stay, so the frame the cut goes every car is traced again.
+    #[test]
+    fn car_maps_sealed_leave_out_the_street_above() {
+        let car = |y: f32| Near::new(1, &GpuAgent { pos: [0., y, 10.], rot: [0., 0., 0., 1.], scale: 1., ..Default::default() }, [0., 0.7, 0., 2.6]);
+        let near = [car(2.6), car(-14.8), car(-9.4), car(2.5)];
+        let sealed = ProbeParams::new(&near, None, Some(-1.0));
+        assert_eq!((sealed.counts[0], &sealed.traced[0][..2]), (2, &[1, 2][..]));
+        let open = ProbeParams::new(&near, None, None);
+        assert_eq!((open.counts[0], open.agents), (4, sealed.agents));
     }
 }
