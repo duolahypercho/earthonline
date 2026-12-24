@@ -24,7 +24,17 @@ pub fn on() -> bool {
 
 /// The switch, or the lab's toggle `trim_on_masonry` in a running engine.
 pub(crate) fn wanted() -> bool {
+    #[cfg(test)]
+    if let Some(forced) = FORCED.with(|f| f.get()) {
+        return forced;
+    }
     crate::lab::toggle_bool("trim_on_masonry", on())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// (tests) The switch for the shaders this thread builds, whatever the command line says.
+    pub(crate) static FORCED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
