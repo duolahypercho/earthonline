@@ -69,10 +69,16 @@ fn most_fronts_have_a_pavement_line_and_steps_have_none() {
             lines += 1;
             fits.push(line.worst);
             // the drawn pavement between the probes, a hand from the wall
+            let mut off = (0.0f64, 0.0);
             for k in 0..24 {
                 let s = front.length * (0.06 + 0.88 * f64::from(k) / 23.0);
                 let p = [front.start[0] + front.u[0] * s + front.n[0] * 0.12, front.start[1] + front.u[1] * s + front.n[1] * 0.12];
-                between.push((sw.surface_at(p[0], p[1], Some(front.n)) - line.height(p[0], p[1])).abs());
+                let gap = sw.surface_at(p[0], p[1], Some(front.n)) - line.height(p[0], p[1]);
+                off = if gap.abs() > off.0.abs() { (gap, s) } else { off };
+                between.push(gap.abs());
+            }
+            if off.0.abs() > 0.05 {
+                println!("  {} leaves its line by {:.0} cm at {:.1} of {:.1} m", rec.id, off.0 * 100.0, off.1, front.length);
             }
             if of_ours {
                 reached += 1;

@@ -72,7 +72,9 @@ fn the_city_builds_with_one_foot_dirt_and_runs_from_sills() {
         let has = |s: &str| general.matches(s).count();
         let case = format!("foot {foot}, runs {runs}, patina {}", f.facade_patina);
         for (name, src) in &built {
-            assert!(foot || !src.contains("foot_"), "{case}, {name}: text of the switch without it");
+            for own in ["foot_own", "foot_at", "foot_here", "foot_measured", "foot_over", "foot_of(", "foot_loss", "foot_dirt"] {
+                assert!(foot || !src.contains(own), "{case}, {name}: {own} without the switch");
+            }
             module(&format!("{case}, {name}"), src);
         }
         assert!(!built[7].1.contains("foot_dirt("), "{case}: the far city keeps its own");

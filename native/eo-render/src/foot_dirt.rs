@@ -126,16 +126,22 @@ impl PavementLine {
         }
         let mid = |k: usize| (f64::from(min[k]) + f64::from(max[k])) * 0.5;
         let half = |k: usize| (f64::from(max[k]) - f64::from(min[k])) * 0.5;
-        let rise = ((self.height(mid(0), mid(2)) - f64::from(floor_y)) / RISE_M).round() + RISE_ZERO;
         let deep = self.n[0].abs() * half(0) + self.n[1].abs() * half(2);
-        let stands = ((self.at[0] - mid(0)) * self.n[0] + (self.at[1] - mid(2)) * self.n[1]) / deep.max(0.1);
+        let out = (self.at[0] - mid(0)) * self.n[0] + (self.at[1] - mid(2)) * self.n[1];
+        let stands = out / deep.max(0.1);
+        let slope = (self.slope / SLOPE).round();
+        let turn = (self.n[1].atan2(self.n[0]) / std::f64::consts::TAU * 256.0).round().rem_euclid(256.0);
+        // The shader reckons from the box's middle along the rounded direction, so on a deep building
+        // the front lies beside its own middle there: the height is the one that is right at the front.
+        let (sin, cos) = (turn / 256.0 * std::f64::consts::TAU).sin_cos();
+        let beside = out * (self.n[0] * -sin + self.n[1] * cos);
+        let front = self.height(mid(0) + self.n[0] * out, mid(2) + self.n[1] * out);
+        let rise = ((front - beside * slope * SLOPE - f64::from(floor_y)) / RISE_M).round() + RISE_ZERO;
         // (a pavement 2 m off the floor belongs to another street, a front behind the middle to a court)
         if !(0.0..1024.0).contains(&rise) || !(0.0..=1.05).contains(&stands) {
             return 0;
         }
-        let slope = (self.slope / SLOPE).round() + SLOPE_ZERO;
-        let turn = (self.n[1].atan2(self.n[0]) / std::f64::consts::TAU * 256.0).round().rem_euclid(256.0);
-        VALID | (rise as u32) << 21 | (slope as u32) << 13 | (turn as u32) << 5 | (stands.min(1.0) * 31.0).round() as u32
+        VALID | (rise as u32) << 21 | ((slope + SLOPE_ZERO) as u32) << 13 | (turn as u32) << 5 | (stands.min(1.0) * 31.0).round() as u32
     }
 }
 
