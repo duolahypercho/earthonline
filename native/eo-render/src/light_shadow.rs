@@ -280,6 +280,8 @@ pub struct LightShadowStats {
     /// Frames the passes ran, and frames they were skipped with an option on (no light lit).
     pub frames: u64,
     pub skipped: u64,
+    /// (`--idle-lamp-maps-rest`) frames in which a depth pass with its option on was left out.
+    pub rested: u64,
 }
 
 /// One frame's selection as the GPU left it (`LightShadowGpu::readback`).
@@ -622,6 +624,13 @@ impl LightShadowGpu {
             return;
         };
         let l = gpu.layout;
+        // (`--idle-lamp-maps-rest`) a group no light can be in this frame draws nothing: its
+        // depth pass is left out. The compute pass runs as always.
+        let possible = if crate::lamp_maps_rest::wanted() { r.look.sky.lamp_maps_possible() } else { [true; 2] };
+        let drawn = [lamps_on && possible[0], heads_on && possible[1]];
+        if drawn != [lamps_on, heads_on] {
+            self.stats.lock().unwrap().rested += 1;
+        }
         enc.clear_buffer(&gpu.lists, 0, None);
         // the selection and the culls: the lamps' slot (the headlights' when only they are on).
         let first = if lamps_on { lighting::Q_LIGHT_SHADOWS } else { lighting::Q_HEADLIGHT_SHADOWS };
@@ -629,7 +638,9 @@ impl LightShadowGpu {
             lighting::empty_span(enc, ts, lighting::Q_LIGHT_SHADOWS, "light shadows (off)");
         }
         {
-            let tw = ts.map(|(q, b)| wgpu::ComputePassTimestampWrites { query_set: q, beginning_of_pass_write_index: Some(b + first), end_of_pass_write_index: None });
+            // the span's end is the compute pass's where the depth pass that writes it rests
+            let rests = if lamps_on { !drawn[0] } else { !drawn[1] };
+            let tw = ts.map(|(q, b)| wgpu::ComputePassTimestampWrites { query_set: q, beginning_of_pass_write_index: Some(b + first), end_of_pass_write_index: rests.then_some(b + first + 1) });
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("light shadows (select, cull)"), timestamp_writes: tw });
             pass.set_bind_group(0, cbg, &[]);
             let lights = crate::sky::FRAME_LIGHT_CAP.div_ceil(64);
@@ -660,6 +671,12 @@ impl LightShadowGpu {
             if !on {
                 if group == 1 {
                     lighting::empty_span(enc, ts, slot, "headlight shadows (off)");
+                }
+                continue;
+            }
+            if !drawn[group as usize] {
+                if group == 1 && lamps_on {
+                    lighting::empty_span(enc, ts, slot, "headlight shadows (resting)");
                 }
                 continue;
             }
@@ -1641,6 +1658,60 @@ mod tests {
         let radial = (1. - (r2 / f64::from(l.range).powi(2)).powi(2)).max(0.).powi(2);
         let y = DVec3::from_array(l.color.map(f64::from)).dot(DVec3::new(0.2126, 0.7152, 0.0722));
         f64::from(l.intensity) * y * wi.y.max(0.) * cone * radial / r2.max(0.04)
+    }
+
+    // (`--idle-lamp-maps-rest`) by day far above a platform, then down to it, up and down again:
+    // the atlas after each frame is what it is without the switch, texel for texel.
+    #[test]
+    #[ignore = "requires a GPU adapter"]
+    fn idle_lamp_maps_rest_leaves_the_atlas() {
+        use crate::camera::Camera;
+        use crate::look::{LookOptions, ShaderFeatures, with_shader_features};
+        use crate::scene::{GpuObject, ObjectKind, Vertex};
+        use crate::shop_lights::{INTERIOR_TUBE_X_KIND, interior_practical};
+        use crate::sky::SkyOptions;
+        use crate::{GpuContext, GpuOptions, Renderer};
+
+        let _held = crate::lab::test_toggles();
+        let opts = GpuOptions::default();
+        let ctx = GpuContext::new(GpuContext::create_instance(&opts), None, opts).expect("a GPU adapter is required");
+        let lighting = LightingOptions { light_shadows: 1, ..LightingOptions::OFF };
+        let features = ShaderFeatures { lx_bits: lighting.mask(), interior_volumes: true, source_lighting: true, ..ShaderFeatures::NONE };
+        let run = |rest: &str| {
+            crate::lab::set_toggles(Some([("idle_lamp_maps_rest".to_string(), rest.to_string())].into()));
+            with_shader_features(features, || {
+                let floor = [[-5., -9., -9.], [0., -9., 1.], [5., -9., -9.]].map(|pos| Vertex { pos, normal: 0, color: 0xff80_8080 });
+                let obj = GpuObject::new(ObjectKind::Building, [-5., -9., -9.], [5., -9., 1.], 0, 3, 0);
+                let mut r = Renderer::from_parts(&ctx, &floor, &[0, 1, 2], &[obj], wgpu::TextureFormat::Rgba8UnormSrgb, 1).unwrap();
+                let sky = SkyOptions { lights: true, clouds: false, fog: false, taa: false, ..SkyOptions::default() };
+                let opts = LookOptions { sky, lighting, interior_volumes: true, ..r.look.options };
+                r.look.set_options(&ctx.device, opts);
+                r.look.set_time_of_day(13.);
+                r.look.sky.set_shop_lights(&ctx.queue, &[interior_practical([0., -6., -4.], [0., -1., 0.], [1.; 3], 200., 4., 0.4, INTERIOR_TUBE_X_KIND, true)]);
+                let mut seen = Vec::new();
+                for height in [30., 30., -7., -7., 30., -7.] {
+                    let cam = Camera::new(glam::Vec3::new(0., height, 0.), 0., 0., 16. / 9.);
+                    r.update(&ctx.queue, &cam);
+                    let mut enc = ctx.device.create_command_encoder(&Default::default());
+                    r.look.encode_sky_lights(&mut enc, None, None, None);
+                    r.light_shadow.encode(&mut enc, &r, None);
+                    ctx.queue.submit([enc.finish()]);
+                    let sel = r.light_shadow.readback(&ctx).unwrap();
+                    seen.push((r.light_shadow.atlas_readback(&ctx).unwrap().2, sel));
+                }
+                (seen, r.light_shadow.stats())
+            })
+        };
+        let (before, off) = run("0");
+        let (after, on) = run("1");
+        assert_eq!(off.rested, 0);
+        assert_eq!(on.rested, 3, "the three frames above rest");
+        for (frame, (a, b)) in before.iter().zip(&after).enumerate() {
+            assert_eq!(a.1, b.1, "selection of frame {frame}");
+            assert!(a.0 == b.0, "atlas of frame {frame}");
+        }
+        assert_eq!(after[2].1.lamps_shadowed, 1, "{:?}", after[2].1);
+        assert!(after[2].0.iter().any(|&v| v != u16::MAX && v != 0), "the floor casts into the map");
     }
 
     // Inspect both production compute passes in one encoder. The receiver is
