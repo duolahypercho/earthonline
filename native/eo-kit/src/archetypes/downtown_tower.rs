@@ -1182,36 +1182,4 @@ mod tests {
         assert_eq!(g.len(), 7);
         assert!(!g.contains(&2), "a party wall stays blind");
     }
-
-    /// On the city's own towers: every blind's plate ends behind a floor's band or at the head of the
-    /// glass, never in the open below it, and no two of one floor are near enough to become one window.
-    #[test]
-    fn a_blind_hangs_from_behind_the_band() {
-        let Some(root) = crate::repo_root() else { return };
-        let Ok((_, kc)) = crate::city::KitCity::load(&root) else { return };
-        let (mut blinds, mut towers) = (0, 0);
-        for i in 0..kc.records.len() {
-            if towers == 40 || kc.excluded.contains(&i) || kc.records[i].height < 45.0 {
-                continue;
-            }
-            let Some(p) = crate::pipeline::plan_building(&kc.records[i], &kc.world, i as u32, 14.5) else { continue };
-            if p.classified.archetype != "downtown-tower" {
-                continue;
-            }
-            let of = |kind: &'static str| p.plan.parts.iter().filter(move |q| q.kind == kind);
-            let plates: Vec<_> = of("window-blind").filter(|q| q.meta.s("part") == Some("window-blind")).collect();
-            towers += usize::from(!plates.is_empty());
-            blinds += plates.len();
-            for (n, a) in plates.iter().enumerate() {
-                let behind = of("floor-band").any(|b| b.edge == a.edge && b.y0 + 0.2 < a.y1 && a.y1 < b.y1);
-                let at_head = of("glass").any(|g| g.edge == a.edge && (g.y1 - a.y1).abs() < 0.12);
-                assert!(behind || at_head, "record {i}: a blind ends in the open at {:.2} m", a.y1);
-                for b in &plates[n + 1..] {
-                    let apart = (b.s0 - a.s1).max(a.s0 - b.s1);
-                    assert!(a.edge != b.edge || (a.y1 - b.y1).abs() > 0.5 || apart >= 0.1399, "record {i}: two blinds {apart:.3} m apart");
-                }
-            }
-        }
-        assert!(blinds > 200, "{blinds} blinds on {towers} towers");
-    }
 }

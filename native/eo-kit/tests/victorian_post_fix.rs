@@ -18,6 +18,7 @@ fn posts(p: &eo_kit::elevation::Plan) -> Vec<(f64, f64)> {
 
 #[test]
 fn victorian_porch_posts_move_with_the_ground() {
+    let _still = crate::settings_still();
     assert!(eo_kit::archetypes::victorian_row::post_fix(), "on by default");
     assert!(eo_kit::rules_cache_tag().contains("victorian-post-fix-v1"));
     let root = eo_kit::repo_root().expect("repo root");
