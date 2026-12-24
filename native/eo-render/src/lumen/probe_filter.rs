@@ -1,5 +1,7 @@
 //! `--probe-spatial-filter` (off): the screen probes share radiance with their
-//! neighbours before the gather (probe_filter.wgsl).
+//! neighbours before the gather (probe_filter.wgsl). The lab's toggle
+//! `probe_spatial_filter` takes 0 (off), 1 (the four beside) or 2 (the eight
+//! round, 1-2-1: what the launch switch gives).
 //!
 //! One pass in probe space between the trace and the gather, from the traced
 //! atlas into a second one that the gather reads. No ray. The trace notes each
@@ -14,6 +16,16 @@ use crate::rt_waves::swap;
 pub const SWITCHES: [&str; 2] = ["--probe-spatial-filter", "--no-probe-spatial-filter"];
 const TOGGLE: &str = "probe_spatial_filter";
 pub(crate) const BINDING: u32 = 40;
+/// The probe itself, the four beside it, then the four at its corners.
+const STEPS: [[i32; 2]; 9] = [[0, 0], [-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [1, -1], [-1, 1], [1, 1]];
+/// 1-2-1 by 1-2-1, in the order of `STEPS`.
+const BINOMIAL: [f32; 9] = [4.0, 2.0, 2.0, 2.0, 2.0, 1.0, 1.0, 1.0, 1.0];
+
+fn tables() -> String {
+    let steps = STEPS.map(|[x, y]| format!("vec2i({x}, {y})")).join(", ");
+    let weights = BINOMIAL.map(|w| format!("{w:?}")).join(", ");
+    format!("const LPF_STEPS = array<vec2i, 9>({steps});\nconst LPF_BINOMIAL = array<f32, 9>({weights});")
+}
 
 #[cfg(test)]
 thread_local! { static FORCED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) }; }
@@ -46,10 +58,11 @@ pub(crate) fn build() -> bool {
     (asked() || crate::lab::enabled()) && !super::speed::Experiment::adaptive_probes().launched()
 }
 
-/// 1 while the probes share; the shader reads `rt.jitter.x >= 1.` (rt_gi.rs adds
-/// twice this to the point, which is under 1).
+/// 0 off, 1 the cross, 2 the 3x3 (the launch switch's). The shader reads
+/// `u32(rt.jitter.x) / 2u` (rt_gi.rs adds twice this to the point, under 1).
 pub(crate) fn code() -> f32 {
-    if !crate::lab::toggle_bool(TOGGLE, asked()) {
+    let mode = crate::lab::toggle_u32(TOGGLE, if asked() { 2 } else { 0 }).min(2);
+    if mode == 0 {
         return 0.0;
     }
     // The adaptive probes' gather reads the traced atlas: the two are not on
@@ -61,7 +74,7 @@ pub(crate) fn code() -> f32 {
         }
         return 0.0;
     }
-    1.0
+    mode as f32
 }
 
 const STORE: &str = "textureStore(rt_out_a, hp, vec4f(irr / LK_PI, open));";
@@ -119,7 +132,8 @@ pub(crate) fn source(trace: &str) -> String {
     } else {
         ("lp_direction(cell)", "lp_direction(cell)")
     };
-    format!("{trace}\n{}", crate::wgsl!("probe_filter.wgsl").replace("LPF_OWN", own).replace("LPF_DIRECTION", direction))
+    let filter = crate::wgsl!("probe_filter.wgsl").replace("LPF_TABLES", &tables()).replace("LPF_OWN", own).replace("LPF_DIRECTION", direction);
+    format!("{trace}\n{filter}")
 }
 
 /// The pass: its pipeline and, per size of the atlas, the second atlas and the
