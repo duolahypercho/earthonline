@@ -4950,6 +4950,21 @@ mod stand_in_tests {
                 }
                 out
             };
+            // `--leaf-relief` and `--leaf-light` stand inside other switches' blocks: each goes first, alone.
+            let inner_strip = |src: &str, tag: &str| {
+                let marks = ["on+", "off+", "end"].map(|m| format!("// {tag}:{m}"));
+                let mut keep = true;
+                src.split_inclusive('\n')
+                    .filter(|l| match marks.iter().position(|m| m == l.trim()) {
+                        Some(m) => {
+                            keep = m > 0;
+                            false
+                        }
+                        None => keep,
+                    })
+                    .collect::<String>()
+            };
+            let sl_strip = |src: &str| sl_strip(&inner_strip(&inner_strip(src, "lr"), "ll"));
             let types = crate::props::pr_types_src();
             let d_body = crate::look::sf_select(&sl_strip(&enable_fp(draw_src)));
             let l_body = crate::look::sf_select(&sl_strip(&enable_fp(leaf_src)));
