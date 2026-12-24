@@ -255,6 +255,11 @@ pub enum NpcActivityHint {
     Study = 18,
     /// Seated at a cafe table, the cup at the mouth.
     SitDrink = 19,
+    /// (`--cafe-life`) Seated with a phone; standing and waiting with one; sitting down; rising.
+    SitPhone = 20,
+    WaitPhone = 21,
+    SitDown = 22,
+    StandUp = 23,
 }
 
 /// Facial expression & speech viseme intent consumed by `eo-agents::FacialController`.
@@ -330,6 +335,11 @@ pub struct NpcRichState {
     pub held_prop: HeldPropKind,
     /// Fine-grained activity hint for motion/pose selection.
     pub activity_hint: NpcActivityHint,
+    /// How far through the hint's motion, played once, `[0, 1]`; NaN for one that loops.
+    pub hint_progress: f32,
+    /// Where the cup stands that this person has put down: x and z relative to `AgentBuffer::origin`,
+    /// world height (`[f32::NAN; 3]` = none).
+    pub set_down: [f32; 3],
     /// Social encounter state.
     pub social_state: SocialState,
     /// Partner/rival citizen ID if in an encounter (`ID_NONE` if none).
@@ -459,6 +469,8 @@ impl Default for NpcRichState {
             look_at_weight: 0.0,
             held_prop: HeldPropKind::None,
             activity_hint: NpcActivityHint::Walk,
+            hint_progress: f32::NAN,
+            set_down: [f32::NAN; 3],
             social_state: SocialState::None,
             social_partner: ID_NONE,
             car_access: CarAccessPhase::None,

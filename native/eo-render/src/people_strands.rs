@@ -425,7 +425,7 @@ pub fn draw_shader_source(features: HeroPeopleFeatures, debug_ids: bool) -> Stri
     } else {
         ""
     };
-    format!("{header}{body}\n{ids}")
+    crate::people_hero::bounce_light::apply(format!("{header}{body}\n{ids}"))
 }
 
 fn measured_shader_source(features: HeroPeopleFeatures, debug_ids: bool) -> String {

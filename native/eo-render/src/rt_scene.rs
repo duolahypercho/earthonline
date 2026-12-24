@@ -678,6 +678,8 @@ struct RtWaterParams {
     lights: [f32; 4],
     /// Pairs of world-space corners, only consulted when a sparse history goes dark.
     changes: [[[f32; 4]; 2]; 4],
+    /// `[a lamp face's light this hour over its light by day (sky.rs `lamp_face_gain`), 0, 0, 0]`
+    lamps: [f32; 4],
 }
 
 impl RtWaterParams {
@@ -1425,6 +1427,8 @@ struct SceneState {
     spatial: SpatialGrid,
     /// Keys whose `Entry::built` is `Some(_)` (~50-160 entries vs ~16k total `entries`).
     built_set: HashSet<RtKey>,
+    /// (`--reflected-city`) The far boxes past the detailed scene, for mirror rays alone.
+    far_city: crate::reflected_city::FarCity,
     table: RangeAlloc,
     /// The static TLAS instances as last built (key order).
     instances: Vec<RtKey>,
@@ -1575,7 +1579,7 @@ pub struct RtSceneInit<'a> {
 pub const SCENE_WGSL: crate::shader_src::WgslSrc = crate::shader_src::WgslSrc(|| crate::wgsl!("rt_scene.wgsl"));
 
 pub(crate) fn selected_scene() -> String {
-    let mut source = lamp_table::shader(crate::look::sf_select(&SCENE_WGSL));
+    let mut source = crate::reflected_city::masks(lamp_table::shader(crate::look::sf_select(&SCENE_WGSL)));
     if crate::pbr_pipeline::rt_wardrobe() {
         crate::agents::rt_wardrobe::specialize(&mut source);
     }
@@ -1652,10 +1656,11 @@ pub fn module_source(pass: &str) -> String {
     } else {
         "const RT_PASS_GI: bool = false;\n"
     };
+    let lamp_faces_fallback = if pass_sel.contains("const RT_LAMP_FACES") { "" } else { "const RT_LAMP_FACES: bool = false;\n" };
     let scene = crate::rt_gi::lumen::scene::shader(selected_scene(), &pass_sel);
     let pass_sel = share_card_lighting(pass_sel, &scene);
     format!(
-        "enable wgpu_ray_query;\n{}\n{}\n{}{}\n{}",
+        "enable wgpu_ray_query;\n{}\n{}\n{}{lamp_faces_fallback}{}\n{}",
         crate::look::look_common_source(),
         crate::look::street_constants_wgsl(),
         rt_pass_gi_fallback,
@@ -1693,6 +1698,7 @@ pub fn city_blend_trace_wgsl(group: u32) -> String {
 fn blend_trace_wgsl_ex(group: u32, share_city_materials: bool) -> String {
     let selected = selected_scene();
     let mut out = String::with_capacity(selected.len());
+    out.push_str("const RT_LAMP_FACES: bool = true;\n"); // panes and paint mirror a lamp's face
     for line in selected.split_inclusive('\n') {
         let trimmed = line.trim_start();
         if trimmed.starts_with("@group(0) @binding(0) var<uniform> look:")
@@ -2258,6 +2264,7 @@ impl RtScene {
             sea: [0.0, 0.0, 0.0, 0.16],
             lights: [0.0, 1.0, crate::sky::FRAME_LIGHT_CAP as f32, 0.0],
             changes: Default::default(),
+            lamps: [1.0, 0.0, 0.0, 0.0],
         };
         let water_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("rt-water-params"),
@@ -2395,6 +2402,7 @@ impl RtScene {
                 entries: HashMap::new(),
                 spatial: SpatialGrid::default(),
                 built_set: HashSet::new(),
+                far_city: Default::default(),
                 history_owners: None,
                 table: RangeAlloc::new(entries),
                 instances: vec![],
@@ -2757,7 +2765,11 @@ impl RtScene {
 
     /// Register all `LOD_KIT_BOX` and `LOD_FAR` building stand-ins from the initial city object table.
     pub fn sync_far_boxes(&self, objects: &[GpuObject], indices: &[u32], vertex_capacity: u32) {
-        for (k, g, mn, mx) in far_box_cells(objects, indices, vertex_capacity) {
+        let cells = far_box_cells(objects, indices, vertex_capacity);
+        if crate::reflected_city::at_start() {
+            self.state.lock().unwrap().far_city = crate::reflected_city::FarCity::new(objects, &cells);
+        }
+        for (k, g, mn, mx) in cells {
             self.add(k, g, mn, mx);
         }
     }
@@ -2918,6 +2930,16 @@ impl RtScene {
         drop(st);
         self.mark_statics_changed();
         self.queue.write_buffer(&self.water_buf, 0, bytemuck::bytes_of(&params));
+    }
+
+    /// What a lamp's face gives off this hour over the day's (sky.rs `lamp_face_gain`), for mirrors.
+    pub fn sync_lamp_faces(&self, gain: f32) {
+        let mut st = self.state.lock().unwrap();
+        if st.water_params.lamps[0] != gain {
+            st.water_params.lamps[0] = gain;
+            let at = std::mem::offset_of!(RtWaterParams, lamps) as u64;
+            self.queue.write_buffer(&self.water_buf, at, bytemuck::bytes_of(&st.water_params.lamps));
+        }
     }
 
     /// Update the live still sea height, animation clock, roughness, and shore-masked activity.
@@ -3378,6 +3400,8 @@ impl RtScene {
             // The card is kept: every page is captured again each frame against the
             // structure as it is. Dropped, it would not come back, and the drop
             // would empty the whole cache with every write.
+            // (a door, a lift: a moving structure)
+            crate::light_by_cause::note(crate::light_by_cause::MOVER, min, max);
             if built.is_some() && let Some(changes) = &mut st.static_changes {
                 changes.record(&st.instances, key, min, max);
             }
@@ -3496,6 +3520,9 @@ impl RtScene {
         if let Some(b) = old.built {
             if crate::radiance_cache::local_light_wanted() && st.instances.binary_search(&key).is_ok() {
                 note_probe_change(&mut st.probe_changes, old.min, old.max);
+            }
+            if st.instances.binary_search(&key).is_ok() {
+                crate::light_by_cause::note(crate::light_by_cause::STATIC, old.min, old.max);
             }
             // A material swap can reuse both the key and the bounds.
             if let Some(changes) = &mut st.static_changes {
@@ -3832,6 +3859,9 @@ impl RtScene {
         // Break ties in favor of structural geometry before optional details.
         let priority_key = |k| (matches!(k, RtKey::AuthoredDetail(_)), k);
         want.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| priority_key(a.1).cmp(&priority_key(b.1))));
+        // (`--reflected-city`) and the far city's boxes, built after all of those.
+        let mut far_want = if self.regional { Vec::new() } else { st.far_city.wanted(eye, cfg.scene_radius_m) };
+        far_want.retain(|w| st.entries.contains_key(&w.1));
         // 2a. build any unbuilt dynamic model BLASes (shared per-model prop/vehicle meshes, built once).
         let grove_n = groves.len();
         let grove_build = groves.build_triangles();
@@ -3912,9 +3942,10 @@ impl RtScene {
         }
         // 2b. static builds: the nearest unbuilt first, within the remaining budget (one larger alone).
         let mut new_blas: Vec<(RtKey, wgpu::Blas, Vec<wgpu::BlasTriangleGeometrySizeDescriptor>)> = vec![];
-        for (_, k) in &want {
+        for (i, (_, k)) in want.iter().chain(&far_want).enumerate() {
+            let detailed = i < want.len();
             let e = &st.entries[k];
-            if e.ready() {
+            if e.ready() || (!detailed && new_blas.iter().any(|b| b.0 == *k)) {
                 continue;
             }
             match *k {
@@ -3926,8 +3957,8 @@ impl RtScene {
                         continue;
                     }
                 }
-                RtKey::FarBox(tx, tz) if kit_covered.contains(&(tx, tz)) => continue,
-                RtKey::FarAuthored(_) if authored_covered(&model_boxes, e.min, e.max) => continue,
+                RtKey::FarBox(tx, tz) if detailed && kit_covered.contains(&(tx, tz)) => continue,
+                RtKey::FarAuthored(_) if detailed && authored_covered(&model_boxes, e.min, e.max) => continue,
                 RtKey::StructureFar(g) if st.entries.get(&RtKey::StructureNear(g)).is_some_and(|n| n.built.is_some()) => continue,
                 _ => {}
             }
@@ -3954,7 +3985,7 @@ impl RtScene {
                 tables.push(Some((b.table_at, b.table_len)));
                 continue;
             }
-            let geos: Vec<[u32; 4]> = st.entries[k].geoms.iter().map(|g| [g.base_vertex, g.first_index, g.material, g.kind]).collect();
+            let geos = st.far_city.entries(*k, st.entries[k].geoms.iter().map(|g| [g.base_vertex, g.first_index, g.material, g.kind]).collect());
             let n = geos.len() as u32;
             let Some(at) = st.table.alloc(n) else {
                 tables.push(None);
@@ -3970,7 +4001,7 @@ impl RtScene {
         let far: Vec<RtKey> = if self.regional {
             Vec::new()
         } else {
-            st.built_set.iter().copied().filter(|k| st.entries.get(k).is_some_and(|e| e.distance(eye) > cfg.drop_radius_m)).collect()
+            st.built_set.iter().copied().filter(|k| st.entries.get(k).is_some_and(|e| e.distance(eye) > st.far_city.keep_m(*k, cfg.drop_radius_m))).collect()
         };
         for k in far {
             st.built_set.remove(&k);
@@ -4128,6 +4159,27 @@ impl RtScene {
             inst.clear();
         }
         inst.sort();
+        // (`--reflected-city`) the far boxes no detailed instance stands for, after all other instances.
+        let mut far_inst: Vec<RtKey> = vec![];
+        if !far_want.is_empty() {
+            let mut near_cells = HashSet::new();
+            let mut near_models = vec![];
+            for k in &inst {
+                let e = &st.entries[k];
+                match *k {
+                    RtKey::Kit(..) => mark_kit_cells(e.min, e.max, &mut near_cells),
+                    RtKey::Model(_) => near_models.push((e.min, e.max)),
+                    _ => {}
+                }
+            }
+            far_inst = far_want.iter().map(|w| w.1)
+                .filter(|k| is_built(&st, k) && inst.binary_search(k).is_err())
+                .filter(|k| match *k {
+                    RtKey::FarBox(tx, tz) => !near_cells.contains(&(tx, tz)),
+                    _ => !authored_covered(&near_models, st.entries[k].min, st.entries[k].max),
+                })
+                .collect();
+        }
         // Keep room for every existing instance and its possible leaf twin.
         // The posed tree either fits in full or keeps the ordinary representation.
         let others = st.props.len() + st.agents.len() + st.people.len() + skin_n;
@@ -4148,7 +4200,7 @@ impl RtScene {
         st.stats.built_triangles += fig.built_triangles;
         // 5. decide TLAS rebuild before computing dynamic instance 3x4 transforms (skips up to
         //    1472 sin/cos + quaternion matrix builds on throttled non-rebuild frames).
-        let static_changed = inst != st.instances || n_builds > 0 || !st.tlas_live;
+        let static_changed = inst != st.instances || far_inst != st.far_city.shown || n_builds > 0 || !st.tlas_live;
         let dyn_due = force_dyn || st.frame_seq.saturating_sub(st.last_tlas_frame) >= st.dyn_tlas_min_gap;
         // An eye can cross a shadow LOD boundary while the prop list stays identical.
         let leaf_changed = !static_changed && !st.dyn_dirty && dyn_due && st.leaf.as_ref().is_some_and(|leaf| {
@@ -4225,6 +4277,10 @@ impl RtScene {
                 }
                 let rgb = unpack_srgb_rgb(a.color);
                 let parked = (a.flags & crate::agents::FLAG_PARKED) != 0;
+                if !parked {
+                    let (at, s) = (Vec3::from_array(a.pos), a.scale.abs().max(0.5));
+                    crate::light_by_cause::note(crate::light_by_cause::MOVER, at - Vec3::new(3.0, 0.2, 3.0) * s, at + Vec3::new(3.0, 2.2, 3.0) * s);
+                }
                 let braking = !parked && (a.flags & crate::agents::FLAG_BRAKING) != 0;
                 let headlamps = !parked && (a.flags & crate::agents::FLAG_HEADLAMPS) != 0;
                 let in_bore = (a.flags & eo_agents::AGENT_IN_BORE) != 0;
@@ -4244,6 +4300,10 @@ impl RtScene {
             for pe in &st.people {
                 if placed.len() >= dyn_cap {
                     break;
+                }
+                {
+                    let at = Vec3::from_array(pe.pos);
+                    crate::light_by_cause::note(crate::light_by_cause::MOVER, at - Vec3::new(0.6, 0.1, 0.6), at + Vec3::new(0.6, 2.0, 0.6));
                 }
                 if skin_n > 0 && st.skin_active.iter().any(|s| s.agent == pe.agent) {
                     continue; // (`--rt-scene-match`) posed by the skin pass
@@ -4275,7 +4335,9 @@ impl RtScene {
                 has_cards[i] = true;
             }
         }
-        let total_inst = inst.len() + placed.len() + skin_n + fig.groups + grove_n + twins.len();
+        let near_inst = inst.len() + placed.len() + skin_n + fig.groups + grove_n + twins.len();
+        far_inst.truncate((MAX_INSTANCES as usize).saturating_sub(near_inst));
+        let total_inst = near_inst + far_inst.len();
         // The last blocker can leave the set. Clear the old slots before
         // forgetting their count, so a smaller future TLAS cannot revive them.
         let tracked = grove_changed || st.skin_changed || st.stats.wind.bytes != 0 || st.posed.is_some() || self.lumen_attached || self.authored_motion.is_some()
@@ -4348,6 +4410,14 @@ impl RtScene {
             // dynamic-only TLAS rebuild invokes per-segment checks instead.
             if st.lumen_ownership.is_some() && (!st.tlas_live || grove_changed || inst != st.instances
                 || inst.iter().any(|key| built_keys.contains(key))) {
+                // (`--light-by-cause`) what came and what left (a removed one is noted in `retire`)
+                if crate::light_by_cause::mode() != 0 && st.tlas_live {
+                    let came = inst.iter().filter(|k| built_keys.contains(*k) || st.instances.binary_search(k).is_err());
+                    let left = st.instances.iter().filter(|k| inst.binary_search(k).is_err());
+                    for e in came.chain(left).filter_map(|k| st.entries.get(k)) {
+                        crate::light_by_cause::note(crate::light_by_cause::STATIC, e.min, e.max);
+                    }
+                }
                 if crate::radiance_cache::local_light_wanted() {
                     // what came, what was rebuilt, and what left (a removed one is noted in `retire`)
                     let came = inst.iter().filter(|k| built_keys.contains(*k) || st.instances.binary_search(k).is_err());
@@ -4383,11 +4453,15 @@ impl RtScene {
                     None => st.leaf.as_ref().unwrap().models[&id].blas.as_ref().unwrap(),
                 }
             };
-            let old_total = st.instances.len() + st.dyn_count + st.leaf.as_ref().map_or(0, |l| l.placed);
+            let old_total = st.instances.len() + st.dyn_count + st.leaf.as_ref().map_or(0, |l| l.placed) + st.far_city.shown.len();
             for (i, k) in inst.iter().enumerate() {
                 let (b, at, origin) = blas_of(k);
-                let mask = crate::rt_gi::lumen::motion_guard::static_mask(self.split_masks);
+                let mask = crate::reflected_city::detailed(crate::rt_gi::lumen::motion_guard::static_mask(self.split_masks));
                 tlas[i] = Some(wgpu::TlasInstance::new(b, local::moved(origin), at, mask));
+            }
+            for (i, k) in far_inst.iter().enumerate() {
+                let (b, at, origin) = blas_of(k);
+                tlas[near_inst + i] = Some(wgpu::TlasInstance::new(b, local::moved(origin), at, crate::reflected_city::MASK));
             }
             if !placed.is_empty() || skin_n > 0 || fig.groups > 0 {
                 let mut gpu_insts: Vec<RtDynInstGpu> = Vec::with_capacity(placed.len() + skin_n + fig.groups);
@@ -4399,7 +4473,7 @@ impl RtScene {
                         pos_radius: [p.pos[0], p.pos[1], p.pos[2], dm.radius * p.scale_max],
                     });
                     let b = dyn_blas_of(p.model_key);
-                    tlas[inst.len() + di] = Some(wgpu::TlasInstance::new(b, p.transform, encode_dyn_custom_data(di as u32), 0xff));
+                    tlas[inst.len() + di] = Some(wgpu::TlasInstance::new(b, p.transform, encode_dyn_custom_data(di as u32), crate::reflected_city::detailed(0xff)));
                 }
                 // (`--rt-scene-match`) the posed bodies: world-space vertices, so no rotation (local.rs).
                 if let Some(sk) = skin {
@@ -4411,7 +4485,7 @@ impl RtScene {
                             pos_radius: [p.pos[0], p.pos[1], p.pos[2], p.radius],
                         });
                         let place = local::moved(local::origin(Vec3::from_array(p.pos)));
-                        tlas[inst.len() + di] = Some(wgpu::TlasInstance::new(&sk.blas[p.slot as usize], place, encode_dyn_custom_data(di as u32), 0xff));
+                        tlas[inst.len() + di] = Some(wgpu::TlasInstance::new(&sk.blas[p.slot as usize], place, encode_dyn_custom_data(di as u32), crate::reflected_city::detailed(0xff)));
                     }
                 }
                 if let Some(p) = &st.posed {
@@ -4542,6 +4616,7 @@ impl RtScene {
                 });
                 cache.sync(&self.queue, eye, total_inst, skin_n + fig.groups + grove_n, twins.len(), static_meshes.chain(rigid));
             }
+            st.far_city.shown = far_inst;
             st.instances = inst;
             st.dyn_count = placed.len() + skin_n + fig.groups + grove_n;
             groves.publish(true);
@@ -4570,7 +4645,8 @@ impl RtScene {
             .count();
         let unbuilt_dyn = st.dyn_models.values().filter(|m| m.blas.is_none()).count();
         let unbuilt_leaf = st.leaf.as_ref().map_or(0, |l| l.models.values().filter(|m| m.blas.is_none()).count());
-        unbuilt_static + unbuilt_dyn + unbuilt_leaf + st.posed.as_ref().map_or(0, posed::State::pending)
+        let unbuilt_far = far_want.iter().filter(|(_, k)| !st.entries[k].ready()).count();
+        unbuilt_static + unbuilt_far + unbuilt_dyn + unbuilt_leaf + st.posed.as_ref().map_or(0, posed::State::pending)
     }
 }
 
@@ -4768,6 +4844,7 @@ const RT_PASS_GI: bool = false;
             sea: [0.0, 1.0, 10.0, 0.16],
             lights: [1.0, 1.0, 1024.0, 1.0],
             changes: [[[8.0, 9.0, 10.0, 0.0], [11.0, 12.0, 13.0, 0.0]]; 4],
+            lamps: [1.0, 0.0, 0.0, 0.0],
         };
         let original = params;
         let clearance = 0.05 * crate::radiance_cache::CASCADE_SPACING[0];

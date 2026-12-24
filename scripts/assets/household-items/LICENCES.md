@@ -219,4 +219,27 @@ Scanned surfaces and fonts used in this set:
 - https://polyhaven.com/a/old_wooden_floor_01: Charlotte Baglioni and Dario Barresi, CC0-1.0
 - https://polyhaven.com/a/old_wooden_floor_02: Charlotte Baglioni and Jenelle van Heerden, CC0-1.0
 
-Licences of the items: CC0-1.0 146, project generation; fabric and wood scans CC0-1.0 1
+## floor2: 8 items
+
+| item | from | author | licence | source |
+|---|---|---|---|---|
+| floor_fir_bedroom | bedroom floor, 76 mm fir strip | Charlotte Baglioni and Dario Barresi; Lennart Demes (ambientCG) (scans); layout and wear by script | CC0-1.0 | [page](https://polyhaven.com/a/old_wooden_floor_01) |
+| floor_fir_closet | closet floor, 76 mm fir strip | Charlotte Baglioni and Dario Barresi; Lennart Demes (ambientCG) (scans); layout and wear by script | CC0-1.0 | [page](https://polyhaven.com/a/old_wooden_floor_01) |
+| floor_fir_closet_tunnel | closet floor (tunnel front), 76 mm fir strip | Charlotte Baglioni and Dario Barresi; Lennart Demes (ambientCG) (scans); layout and wear by script | CC0-1.0 | [page](https://polyhaven.com/a/old_wooden_floor_01) |
+| floor_fir_landing | stair landing floor, 76 mm fir strip | Charlotte Baglioni and Dario Barresi; Lennart Demes (ambientCG) (scans); layout and wear by script | CC0-1.0 | [page](https://polyhaven.com/a/old_wooden_floor_01) |
+| floor_threshold_oak_071 | oak boards across a 0.711 m doorway | Charlotte Baglioni and Dario Barresi; Charlotte Baglioni and Jenelle van Heerden (scans); layout and wear by script | CC0-1.0 | [page](https://polyhaven.com/a/old_wooden_floor_01) |
+| floor_threshold_oak_081 | oak boards across a 0.813 m doorway | Charlotte Baglioni and Dario Barresi; Charlotte Baglioni and Jenelle van Heerden (scans); layout and wear by script | CC0-1.0 | [page](https://polyhaven.com/a/old_wooden_floor_01) |
+| floor_tile_bath | bath floor, 1 in white hexagon mosaic with aged grout | Dimitrios Savva and Rico Cilliers; Lennart Demes (ambientCG) (scans); layout and wear by script | CC0-1.0 | [page](https://polyhaven.com/a/concrete_floor_worn_001) |
+| floor_vinyl_kitchen | kitchen floor, worn sheet vinyl with 166.7 mm octagon and dot print | Charlotte Baglioni; Dimitrios Savva and Rico Cilliers; Lennart Demes (ambientCG) (scans); layout and wear by script | CC0-1.0 | [page](https://polyhaven.com/a/old_linoleum_flooring_01) |
+
+Scanned surfaces and fonts used in this set:
+
+- https://ambientcg.com/view?id=Smear008: Lennart Demes (ambientCG), CC0-1.0
+- https://ambientcg.com/view?id=SurfaceImperfections008: Lennart Demes (ambientCG), CC0-1.0
+- https://ambientcg.com/view?id=SurfaceImperfections013: Lennart Demes (ambientCG), CC0-1.0
+- https://polyhaven.com/a/concrete_floor_worn_001: Dimitrios Savva and Rico Cilliers, CC0-1.0
+- https://polyhaven.com/a/old_linoleum_flooring_01: Charlotte Baglioni, CC0-1.0
+- https://polyhaven.com/a/old_wooden_floor_01: Charlotte Baglioni and Dario Barresi, CC0-1.0
+- https://polyhaven.com/a/old_wooden_floor_02: Charlotte Baglioni and Jenelle van Heerden, CC0-1.0
+
+Licences of the items: CC0-1.0 154, project generation; fabric and wood scans CC0-1.0 1

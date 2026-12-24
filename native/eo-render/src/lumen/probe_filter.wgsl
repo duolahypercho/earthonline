@@ -28,7 +28,7 @@ fn rt_probe_filter(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local
     let grid = lp_grid(rt.size.zw);
     if (any(tile >= grid)) { return; }
     let own = textureLoad(lpf_in, vec2i(gid.xy), 0);
-    if (!(rt.jitter.x > 0.)) {
+    if (!(rt.jitter.x >= 1.)) {
         textureStore(rt_out_a, vec2i(gid.xy), own);
         return;
     }

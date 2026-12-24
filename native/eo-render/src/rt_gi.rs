@@ -44,6 +44,7 @@ pub use lumen::isolated::ISOLATED_SWITCHES;
 pub use lumen::adaptive::SWITCHES as ADAPTIVE_PROBES_SWITCHES;
 pub use lumen::motion_guard::SWITCHES as MOTION_GUARD_SWITCHES;
 pub use lumen::jitter::SWITCHES as PROBE_DIRECTION_JITTER_SWITCHES;
+pub use lumen::jitter::R2_SWITCHES as PROBE_DIRECTION_R2_SWITCHES;
 pub use lumen::probe_filter::SWITCHES as PROBE_SPATIAL_FILTER_SWITCHES;
 pub use lumen::speed::{FALLBACK_LIST_SWITCHES, HIT_CACHE_SWITCHES, HIT_REGIONS_SWITCHES, LIST_ONCE_SWITCHES, PROBE_CULL_SWITCHES,
     PROBE_SHARE_SWITCHES};
@@ -235,7 +236,7 @@ struct RtTrace {
     params: [f32; 4],
     fade: [f32; 4],
     size: [u32; 4],
-    /// (lumen/jitter.rs) read only by the shaders that have the field.
+    /// lumen/jitter.rs and lumen/probe_rest.rs.
     jitter: [f32; 4],
 }
 
@@ -442,11 +443,11 @@ pub fn shader_source() -> String {
 }
 
 pub(crate) fn lumen_source(trace: bool, inspect: bool) -> String {
-    lumen::probe_filter::specialize(crate::probe_rest::field(lumen::jitter::specialize(assemble(
+    lumen::probe_filter::specialize(lumen::jitter::specialize(assemble(
         &lumen::shader(crate::wgsl!("rt_gi.wgsl"), trace, inspect),
         !trace,
         lumen_probe_visibility_enabled().then_some(inspect),
-    ))))
+    )))
 }
 
 fn assemble(raw: &str, receiver: bool, guarded: Option<bool>) -> String {
@@ -1085,9 +1086,10 @@ impl RtGi {
             size: [size.0, size.1, size_full.0, size_full.1],
             // (z: `--probe-share-rest`'s rule; 0 as it was)
             jitter: {
-                let mut j = lumen::jitter::uniform();
+                let mut j = lumen::jitter::uniform(st.frame as u64);
                 j[2] = crate::probe_rest::code();
-                j[0] = lumen::probe_filter::code();
+                // (whole numbers on top of the point: its `fract` drops them exactly)
+                j[0] += 2.0 * lumen::probe_filter::code();
                 j
             },
         };
@@ -1116,6 +1118,10 @@ impl RtGi {
         if !self.native_cache || cache.is_none() { scene.refresh_lumen_surface_cache(enc, probe_ts); }
         if let Some(cells) = self.hit_cells.as_ref().filter(|c| c.active()) {
             cells.begin(enc, st.frame);
+            if crate::light_by_cause::launched() {
+                let sun = crate::radiance_cache::LightingSnapshot::from_look(look, Vec3::ZERO, false).sun_dir;
+                cells.causes(&self.device, &self.queue, enc, sun);
+            }
         }
         if let (Some(pipeline), Some(lp)) = (&self.probes, &mut t.probes) {
             let waves = pipeline.waves.as_ref().filter(|_| crate::rt_waves::active()).and_then(|w| {

@@ -3686,6 +3686,21 @@ fn draw_escape(m: &mut Mesher, e: &Eb, esc: &Escape, near: bool) {
     }
 }
 
+/// A torn valance's lower edge: how far along the tear, and the share of the valance that still
+/// hangs there. Woven canvas gives along its threads: steep sides, short steps, and one flap that
+/// sags. estimate: drawn, not measured; no survey of torn awnings was found.
+const TEAR: [[f64; 2]; 11] =
+    [[0.0, 1.0], [0.03, 0.55], [0.13, 0.62], [0.17, 0.24], [0.3, 0.3], [0.42, 0.18], [0.47, 0.46], [0.66, 0.6], [0.72, 0.38], [0.92, 0.72], [1.0, 1.0]];
+
+/// The share of the valance left at `s`.
+fn torn_hem(at: f64, width: f64, s: f64) -> f64 {
+    let x = (s - at) / width + 0.5;
+    if x <= 0.0 {
+        return 1.0;
+    }
+    TEAR.windows(2).find(|q| x <= q[1][0]).map_or(1.0, |q| q[0][1] + (q[1][1] - q[0][1]) * (x - q[0][0]) / (q[1][0] - q[0][0]))
+}
+
 fn draw_awning(m: &mut Mesher, e: &Eb, aw: &Awning, near: bool) {
     draw_awning_shell(m, e, aw, near, CONTINUOUS.load(Ordering::Relaxed));
 }
@@ -3735,19 +3750,20 @@ fn draw_awning_shell(m: &mut Mesher, e: &Eb, aw: &Awning, near: bool, smooth: bo
         let sk = m.col(M_CANVAS, *colour, 0);
         match aw.torn {
             Some((at, width)) if near && *b > at - width / 2.0 && *a < at + width / 2.0 => {
-                // the canopy runs on; the valance hangs torn (shorter, the tear's edge sagging).
+                // the canopy runs on; the valance hangs torn, as deep beside the tear as an untorn one.
                 let canopy: Vec<[f64; 2]> = line.iter().copied().chain(line.iter().rev().map(under)).collect();
                 sweep_profile(sk, e, &canopy, *a, *b, false, barrel);
-                let ta = (at - width / 2.0).max(*a);
-                let tb = (at + width / 2.0).min(*b);
-                let v = |s0: f64, s1: f64, drop: f64, sk: &mut Sink| {
-                    if s1 - s0 > 0.01 {
-                        ebox(sk, e, s0, s1, front_y - drop, front_y, p - t, p, F_OUT | F_IN | F_BOT);
-                    }
-                };
-                v(*a, ta, val, sk);
-                v(tb, *b, val, sk);
-                v(ta, tb, val * 0.3, sk);
+                let mut stops = vec![*a];
+                stops.extend(TEAR.iter().map(|q| at + width * (q[0] - 0.5)).filter(|s| *s > *a + 1e-3 && *s < *b - 1e-3));
+                stops.push(*b);
+                for q in stops.windows(2) {
+                    let (s0, s1) = (q[0], q[1]);
+                    let [y0, y1] = [s0, s1].map(|s| front_y - drop * torn_hem(at, width, s));
+                    quad(sk, e.p(s0, y0, p), e.p(s1, y1, p), e.p(s1, front_y, p), e.p(s0, front_y, p), e.dn());
+                    quad(sk, e.p(s1, y1, p - t), e.p(s0, y0, p - t), e.p(s0, front_y, p - t), e.p(s1, front_y, p - t), neg(e.dn()));
+                    let down = norm(sub(scale(e.du(), y1 - y0), [0.0, s1 - s0, 0.0]));
+                    quad(sk, e.p(s0, y0, p - t), e.p(s1, y1, p - t), e.p(s1, y1, p), e.p(s0, y0, p), down);
+                }
             }
             _ => sweep_profile(sk, e, &prof, *a, *b, false, barrel),
         }
@@ -4516,6 +4532,41 @@ fn barrel_joins_match_across_strips_without_softening_seams() {
                     }
                 }
             }
+        }
+    }
+}
+
+/// A torn valance hangs as deep as an untorn one and its end panels, has a ragged edge instead of a
+/// square bite, and still faces out.
+#[cfg(test)]
+#[test]
+fn a_torn_valance_is_ragged_and_meets_the_awning_it_hangs_from() {
+    let e = Eb { o: [0.0, 0.0], u: [1.0, 0.0], n: [0.0, 1.0] };
+    for form in 0..=3 {
+        for stripe in [None, Some(([180, 166, 140], 0.5))] {
+            let mesh = |torn| {
+                let aw = Awning {
+                    face: 0, s0: 0.0, s1: 3.0, top: 3.4, proj: 1.2, fall: 0.47,
+                    valance: 0.21, form, colour: [45, 70, 50], stripe, torn, closed_sides: true,
+                };
+                let mut m = Mesher::default();
+                draw_awning_shell(&mut m, &e, &aw, true, false);
+                m.groups.into_iter().filter(|g| g.0 == M_CANVAS).map(|g| g.3).collect::<Vec<_>>()
+            };
+            let hem = |sinks: &[Sink]| sinks.iter().flat_map(|k| &k.positions).map(|p| p[1]).fold(f64::INFINITY, f64::min);
+            let (whole, torn) = (mesh(None), mesh(Some((1.4, 0.6))));
+            assert!((hem(&whole) - hem(&torn)).abs() < 1e-9, "form {form}: {} and {}", hem(&whole), hem(&torn));
+            let mut steps: Vec<i64> = vec![];
+            for k in &torn {
+                for (q, n) in k.positions.chunks_exact(4).zip(k.normals.chunks_exact(4)).filter(|(q, _)| q.iter().all(|p| p[0] > 1.09 && p[0] < 1.71 && p[1] < 2.9301)) {
+                    let c = cross(sub(q[1], q[0]), sub(q[2], q[0]));
+                    assert!((0..3).map(|i| c[i] * f64::from(n[0][i])).sum::<f64>() > 0.0, "a face turned over");
+                    steps.push((q[0][1] * 1000.0).round() as i64);
+                }
+            }
+            steps.sort_unstable();
+            steps.dedup();
+            assert!(steps.len() >= 8, "form {form}: {steps:?}");
         }
     }
 }

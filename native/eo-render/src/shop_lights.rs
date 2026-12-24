@@ -151,7 +151,8 @@ fn bays_boards_and_signs(
     if !c.has_retail_ground {
         return (vec![], vec![], vec![], fallback_base);
     }
-    let Some(planned) = eo_kit::pipeline::plan_building(rec, &kc.world, b, 0.0) else { return (vec![], vec![], vec![], fallback_base) };
+    let Some(mut planned) = eo_kit::pipeline::plan_building(rec, &kc.world, b, 0.0) else { return (vec![], vec![], vec![], fallback_base) };
+    crate::shopfront_door::letter_sign(&mut planned); // a walk-in shop's sign, as the kit cooks it
     let effective_clutter = if want_neon { clutter_level.max(1) } else { clutter_level };
     let (boards, signs) = if effective_clutter >= 2 || (want_neon && effective_clutter >= 1) {
         let cp = eo_kit::clutter::plan(&planned, effective_clutter);

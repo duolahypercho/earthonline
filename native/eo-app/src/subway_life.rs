@@ -193,6 +193,7 @@ pub fn sync_capture_faregates(
     beacons: &[GateBeacon],
     sim_time_s: Option<f64>,
     walkers: Option<&[eo_agents::feed::WalkerSlot]>,
+    kept: Option<&mut GateUploads>,
 ) {
     if leaves.is_empty() && beacons.is_empty() {
         return;
@@ -237,16 +238,120 @@ pub fn sync_capture_faregates(
             }
         }
     }
-    for leaf in leaves {
-        let open = gate_open.get(leaf.gate_id.as_str()).copied().unwrap_or(0.0);
-        for (at, verts) in write_door_leaf(leaf, open) {
-            renderer.write_vertices(queue, at, &verts);
+    let of = |values: &HashMap<&str, f32>, gate: &str| values.get(gate).copied().unwrap_or(0.0);
+    upload_gates(leaves, beacons, |gate| of(&gate_open, gate), |gate| of(&gate_beacon, gate), kept,
+        |at, verts| renderer.write_vertices(queue, at, verts));
+}
+
+/// What a run of captured frames last wrote of each gate leaf and beacon. It holds
+/// only while nothing else writes those vertices: a new run starts an empty one.
+#[derive(Default)]
+pub struct GateUploads {
+    /// The values' bits, by place in the leaves and the beacons.
+    leaves: Vec<Option<u32>>,
+    beacons: Vec<Option<u32>>,
+}
+
+/// Each leaf turned and each beacon sized to its value. With `kept`, only those whose
+/// value differs from the last one written: the others' vertices are as they were.
+fn upload_gates(
+    leaves: &[DoorLeaf],
+    beacons: &[GateBeacon],
+    open_of: impl Fn(&str) -> f32,
+    pulse_of: impl Fn(&str) -> f32,
+    kept: Option<&mut GateUploads>,
+    mut write: impl FnMut(u32, &[Vertex]),
+) {
+    let mut none = GateUploads::default();
+    let kept = kept.unwrap_or(&mut none);
+    kept.leaves.resize(leaves.len(), None);
+    kept.beacons.resize(beacons.len(), None);
+    for (leaf, last) in leaves.iter().zip(&mut kept.leaves) {
+        let open = open_of(&leaf.gate_id);
+        if last.replace(open.to_bits()) != Some(open.to_bits()) {
+            for (at, verts) in write_door_leaf(leaf, open) {
+                write(at, &verts);
+            }
         }
     }
-    for beacon in beacons {
-        let pulse = gate_beacon.get(beacon.gate_id.as_str()).copied().unwrap_or(0.0);
-        for (at, verts) in write_gate_beacon(beacon, pulse) {
-            renderer.write_vertices(queue, at, &verts);
+    for (beacon, last) in beacons.iter().zip(&mut kept.beacons) {
+        let pulse = pulse_of(&beacon.gate_id);
+        if last.replace(pulse.to_bits()) != Some(pulse.to_bits()) {
+            for (at, verts) in write_gate_beacon(beacon, pulse) {
+                write(at, &verts);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod gate_upload_tests {
+    use super::*;
+
+    fn vertex(x: f32, z: f32) -> Vertex {
+        Vertex { pos: [x, 1.0, z], normal: eo_assets::glb::pack_normal(Vec3::X), color: 0xffff_ffff }
+    }
+
+    /// Two lanes: leaves with vertices apart and side by side, a beacon each.
+    fn gates() -> (Vec<DoorLeaf>, Vec<GateBeacon>) {
+        let leaf = |gate: &str, side: f32, at: [u32; 3]| DoorLeaf {
+            gate_id: gate.into(),
+            side,
+            hinge: [side, 0.0, 0.0],
+            swing_sign: side,
+            verts: at.iter().enumerate().map(|(i, &v)| (v, vertex(side * 0.2 * i as f32, i as f32))).collect(),
+        };
+        let beacon = |gate: &str, first: u32| GateBeacon {
+            gate_id: gate.into(),
+            pivot: [0.0, 1.0, 0.0],
+            verts: vec![(first, vertex(0.1, 0.0)), (first + 1, vertex(-0.1, 0.1))],
+        };
+        (
+            vec![leaf("a", -1.0, [0, 1, 2]), leaf("a", 1.0, [3, 5, 7]), leaf("b", -1.0, [8, 9, 10])],
+            vec![beacon("a", 12), beacon("b", 14)],
+        )
+    }
+
+    fn frame(buffer: &mut [Vertex], kept: Option<&mut GateUploads>, open: [f32; 2], pulse: [f32; 2]) -> usize {
+        let (leaves, beacons) = gates();
+        let pick = |v: [f32; 2]| move |gate: &str| if gate == "a" { v[0] } else { v[1] };
+        let mut writes = 0;
+        upload_gates(&leaves, &beacons, pick(open), pick(pulse), kept, |at, verts| {
+            buffer[at as usize..at as usize + verts.len()].copy_from_slice(verts);
+            writes += 1;
+        });
+        writes
+    }
+
+    #[test]
+    fn gate_uploads_of_changes_alone_leave_the_same_vertices() {
+        // gate a opens and shuts, then b; beacons pulse; frames where nothing moves
+        let shut = [0.0, 0.0];
+        let frames = [
+            (shut, shut), (shut, shut), ([0.3, 0.0], [1.0, 0.0]), ([0.7, 0.0], [1.0, 0.0]), ([1.0, 0.0], [0.9, 0.0]),
+            ([1.0, 0.0], [0.9, 0.0]), ([1.0, 0.5], [0.0, 0.85]), ([0.4, 1.0], [0.0, 0.85]), ([0.0, 1.0], shut), (shut, shut), (shut, shut),
+        ];
+        let start = vec![vertex(9.0, 9.0); 16];
+        for run in 0..2 {
+            // (the second run starts over other vertices, as after play moved the gates between jobs)
+            let (mut all, mut changes) = (start.clone(), start.clone());
+            if run == 1 {
+                frame(&mut all, None, [1.0, 1.0], [1.0, 1.0]);
+                changes.clone_from(&all);
+            }
+            let mut kept = GateUploads::default();
+            let mut still = 0;
+            for (i, &(open, pulse)) in frames.iter().enumerate() {
+                let every = frame(&mut all, None, open, pulse);
+                let few = frame(&mut changes, Some(&mut kept), open, pulse);
+                assert_eq!(bytemuck::cast_slice::<Vertex, u8>(&all), bytemuck::cast_slice::<Vertex, u8>(&changes), "run {run} frame {i}");
+                assert!(few <= every);
+                if i > 0 && frames[i - 1] == (open, pulse) {
+                    still += 1;
+                    assert_eq!(few, 0, "nothing changed in frame {i}");
+                }
+            }
+            assert!(still >= 3);
         }
     }
 }
@@ -1441,6 +1546,13 @@ pub fn apply_pose_to_agent(
     }
 }
 
+/// Whether `pose` needs a seat and the library has no seated loop to give it: the fallback would
+/// be the standing idle at the seat's place, a person standing inside the bench.
+fn cannot_sit(mo: &eo_agents::motion::MotionMeta, pose: SubwayPose) -> bool {
+    let needs = matches!(pose, SubwayPose::SitBench | SubwayPose::SitBenchPhone | SubwayPose::SitDown | SubwayPose::StandUp);
+    needs && [Family::SitBench, Family::SitBenchPhone, Family::SitChair, Family::SitLounge].iter().all(|&f| mo.pick_loop(f, "").is_none())
+}
+
 /// Emit a real 3D smartphone `GpuAgent` anchored cleanly in the commuter's right hand
 /// using `eo_agents::feed::person_held_phone_instance`.
 fn emit_commuter_phone(lib: &Library, person: &GpuAgent, pose: SubwayPose) -> Option<GpuAgent> {
@@ -1489,6 +1601,9 @@ impl SubwayRoster {
             if route.yielding {
                 s.pose = SubwayPose::Wait;
                 s.speed_mps = 0.;
+            }
+            if s.speed_mps <= 0.1 && cannot_sit(mo, s.pose) {
+                continue; // no one is better than one standing in a bench
             }
             let pool = if route.is_agent { &agents } else { &commuters };
             let (pool_idx, model_id) = pool[route.avatar_slot % pool.len()];
@@ -5106,6 +5221,22 @@ mod tests {
                 "inter-level ceiling_y_at({y:.2})={ceil:.2} dipped too close/below feet (headroom {:.2} m)",
                 ceil - y
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod seat_tests {
+    use super::*;
+
+    #[test]
+    fn a_library_without_seated_loops_puts_no_one_on_a_bench() {
+        let none = eo_agents::motion::MotionMeta::default();
+        for pose in [SubwayPose::SitBench, SubwayPose::SitBenchPhone, SubwayPose::SitDown, SubwayPose::StandUp] {
+            assert!(cannot_sit(&none, pose), "{pose:?}");
+        }
+        for pose in [SubwayPose::Idle, SubwayPose::Wait, SubwayPose::PhoneBrowse, SubwayPose::LeanWall] {
+            assert!(!cannot_sit(&none, pose), "{pose:?}");
         }
     }
 }

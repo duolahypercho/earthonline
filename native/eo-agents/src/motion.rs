@@ -1764,6 +1764,15 @@ impl MotionMeta {
     /// when standard standing rules apply.
     pub fn rich_standing_family(rich: &eo_sim::output::NpcRichState) -> Option<Family> {
         use eo_sim::output::{HeldPropKind, NpcActivityHint, SocialState};
+        // whoever sits stays on the chair whatever they talk about: every social motion stands
+        match rich.activity_hint {
+            NpcActivityHint::SitCafe if walk_in_shops() => return Some(Family::SitBench),
+            NpcActivityHint::SitDrink => return Some(Family::SitDrink),
+            NpcActivityHint::SitPhone => return Some(Family::SitBenchPhone),
+            NpcActivityHint::SitDown => return Some(Family::SitDown),
+            NpcActivityHint::StandUp => return Some(Family::StandUp),
+            _ => {}
+        }
         match rich.social_state {
             SocialState::ArgueTalk => return Some(Family::AngryTalk),
             SocialState::ArgueListen => return Some(Family::AngryListen),
@@ -1778,9 +1787,8 @@ impl MotionMeta {
         match rich.activity_hint {
             NpcActivityHint::ShopPushCart => Some(Family::Trolley),
             NpcActivityHint::ShopBrowseShelf | NpcActivityHint::ShopCheckout | NpcActivityHint::CashierScan => Some(Family::Work),
-            NpcActivityHint::SitCafe if walk_in_shops() => Some(Family::SitBench),
             NpcActivityHint::SitCafe => Some(Family::SitTable),
-            NpcActivityHint::SitDrink => Some(Family::SitDrink),
+            NpcActivityHint::WaitPhone => Some(Family::PhoneBrowse),
             NpcActivityHint::SitOffice => Some(Family::SitChair),
             NpcActivityHint::DrinkCoffee => Some(Family::Drink),
             NpcActivityHint::OpenDoor => Some(Family::Door),
@@ -2074,6 +2082,23 @@ pub fn walk_step(m: &MotionMeta, w: &mut WalkerMotion, pool: usize, id: u32, gai
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// (`--cafe-life`) A guest who talks, laughs or looks round stays on the chair.
+    #[test]
+    fn whoever_sits_stays_on_the_chair() {
+        use eo_sim::output::{NpcActivityHint as Hint, NpcRichState, SocialState};
+        for social_state in [SocialState::None, SocialState::ChatTalk, SocialState::Laugh, SocialState::BystanderLook] {
+            for (activity_hint, family) in [
+                (Hint::SitDrink, Family::SitDrink),
+                (Hint::SitPhone, Family::SitBenchPhone),
+                (Hint::SitDown, Family::SitDown),
+                (Hint::StandUp, Family::StandUp),
+            ] {
+                let rich = NpcRichState { activity_hint, social_state, ..Default::default() };
+                assert_eq!(MotionMeta::rich_standing_family(&rich), Some(family));
+            }
+        }
+    }
 
     /// The motion folders are `<repo>/external/people-motions` and
     /// `people-styles` unless their variables name others.

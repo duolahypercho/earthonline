@@ -172,7 +172,7 @@ pub(crate) fn scene_of(ctx: GpuContext, lights: &[[f32; 16]], look_uniform: &[f3
         bytemuck::cast_slice(&shore),
     );
     let shore = shore.create_view(&Default::default());
-    let water = RtWaterParams { field: [-20., -20., 40., 40.], sea: [0.5, f32::from(u8::from(sea)), 0., 0.1], lights: [1., 1., 1024., 0.], changes: Default::default() };
+    let water = RtWaterParams { field: [-20., -20., 40., 40.], sea: [0.5, f32::from(u8::from(sea)), 0., 0.1], lights: [1., 1., 1024., 0.], changes: Default::default(), lamps: [1., 0., 0., 0.] };
     let water = init(bytemuck::bytes_of(&water), wgpu::BufferUsages::UNIFORM);
     let lamp_buf = init(bytemuck::cast_slice(lights), storage);
     let count_buf = init(bytemuck::bytes_of(&(lights.len() as u32)), storage);

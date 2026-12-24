@@ -45,13 +45,14 @@ pub(crate) fn build() -> bool {
     (asked() || crate::lab::enabled()) && !super::speed::Experiment::adaptive_probes().build()
 }
 
-/// What the shader reads as `rt.jitter.x`: 1 while the probes share.
+/// 1 while the probes share; the shader reads `rt.jitter.x >= 1.` (rt_gi.rs adds
+/// twice this to the point, which is under 1).
 pub(crate) fn code() -> f32 {
     if build() && crate::lab::toggle_bool(TOGGLE, asked()) { 1.0 } else { 0.0 }
 }
 
 const STORE: &str = "textureStore(rt_out_a, hp, vec4f(irr / LK_PI, open));";
-const STORE_NOTED: &str = "textureStore(rt_out_a, hp, vec4f(irr / LK_PI, select(open, -max(lp_hit_t, .01), rt.jitter.x > 0. && open <= 0. && lp_hit_t > 0.)));";
+const STORE_NOTED: &str = "textureStore(rt_out_a, hp, vec4f(irr / LK_PI, select(open, -max(lp_hit_t, .01), rt.jitter.x >= 1. && open <= 0. && lp_hit_t > 0.)));";
 const MISS: &str = "        open = 1.0;\n";
 const SCREEN_HIT: &str = "            l = candidate.radiance;\n            open = 0.;\n";
 const FIELD_END: &str = "    size: vec4<u32>,\n};";
@@ -83,9 +84,9 @@ pub(crate) fn appended(mut s: String) -> String {
     }
     for (old, new) in [
         ("if (!lp_cull_read(lp_lane)) { lp_keep_other(lp_ray_index(gid.xy), RT_REC_NONE, vec3f(0.), vec4f(0.)); textureStore(rt_out_a, hp, vec4f(0.)); return; }",
-            "if (!lp_cull_read(lp_lane)) { lp_keep_other(lp_ray_index(gid.xy), RT_REC_NONE, vec3f(0.), vec4f(0.)); textureStore(rt_out_a, hp, vec4f(0., 0., 0., select(0., -60000., rt.jitter.x > 0.))); return; }"),
+            "if (!lp_cull_read(lp_lane)) { lp_keep_other(lp_ray_index(gid.xy), RT_REC_NONE, vec3f(0.), vec4f(0.)); textureStore(rt_out_a, hp, vec4f(0., 0., 0., select(0., -60000., rt.jitter.x >= 1.))); return; }"),
         ("if (!lp_cull_read(lp_lane)) { textureStore(rt_out_a, hp, vec4f(0.)); return; }",
-            "if (!lp_cull_read(lp_lane)) { textureStore(rt_out_a, hp, vec4f(0., 0., 0., select(0., -60000., rt.jitter.x > 0.))); return; }"),
+            "if (!lp_cull_read(lp_lane)) { textureStore(rt_out_a, hp, vec4f(0., 0., 0., select(0., -60000., rt.jitter.x >= 1.))); return; }"),
         ("lp_keep_other(lp_ray_index(gid.xy), RT_REC_SCREEN, l, vec4f(d, 0.));",
             "lp_keep_other(lp_ray_index(gid.xy), RT_REC_SCREEN, l, vec4f(d, lp_hit_t));"),
         ("    if (lp_r.rec.hit.x == RT_REC_SCREEN) {\n", "    if (lp_r.rec.hit.x == RT_REC_SCREEN) {\n        lp_hit_t = lp_r.dir.w;\n"),

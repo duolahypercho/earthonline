@@ -482,6 +482,10 @@ mod tests {
 }
 
 #[cfg(test)]
+#[path = "radiance_gather_tests.rs"]
+mod gather_tests;
+
+#[cfg(test)]
 #[test]
 fn native_directional_sky_contributes_once() {
     use crate::look::{ShaderFeatures, sf_select, with_shader_features};

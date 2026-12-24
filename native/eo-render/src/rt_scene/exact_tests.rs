@@ -366,7 +366,7 @@ fn local_light_bits(table: bool) {
     };
     let params = init(bytemuck::bytes_of(&params), wgpu::BufferUsages::UNIFORM);
     let fixtures = init(bytemuck::cast_slice(&interior), storage);
-    let water = RtWaterParams { field: [0.; 4], sea: [0.; 4], lights: [1., 1., 1024., 0.], changes: [[[0.; 4]; 2]; 4] };
+    let water = RtWaterParams { field: [0.; 4], sea: [0.; 4], lights: [1., 1., 1024., 0.], changes: [[[0.; 4]; 2]; 4], lamps: [1., 0., 0., 0.] };
     let water = init(bytemuck::bytes_of(&water), wgpu::BufferUsages::UNIFORM);
     let sky = init(bytemuck::cast_slice(&frame), storage);
     let sky_count = init(bytemuck::bytes_of(&(frame.len() as u32)), storage);

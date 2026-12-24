@@ -1429,7 +1429,9 @@ const LX_BIT_REGIONAL: u32 = 1 << 8;
 pub(crate) const LX_VSM: usize = 59;
 /// (`--real-windows`) The kinds of window glass (glass_types.rs), after the sun tiles' table.
 const LX_GLASS: usize = LX_VSM + crate::virtual_shadow::TABLE_ROWS;
-pub const LX_LEN: usize = LX_GLASS + crate::glass_types::ROWS;
+/// (`--open-windows`, `--insect-screens`) How many windows stand open and wear a screen (window_openings.rs).
+pub(crate) const LX_OPENINGS: usize = LX_GLASS + crate::glass_types::ROWS;
+pub const LX_LEN: usize = LX_OPENINGS + crate::window_openings::ROWS;
 /// Six rows of conservative bounds for active interior volumes.
 const LX_INTERIOR_BOUNDS: usize = 53;
 /// The existing sea field's origin and span in metres. Zero when the field is absent.
@@ -2011,6 +2013,8 @@ pub struct LookGpu {
     /// Bitmask of explicit `interior_volumes` currently compacted in `interior_volumes_buf`
     /// (`None` until first update or after `set_interior_volumes`).
     interior_volumes_active_mask: Mutex<Option<(u64, crate::interior_volumes::InteriorBounds)>>,
+    /// (`--city-bin-folds`) of the table as uploaded; `None`: not worked out
+    seal_boxes: Mutex<Option<Vec<crate::city_bins::folds::SealBox>>>,
     /// Tracks whether `interior_enclosure` was auto-mirrored into `interior_volumes_buf[0]`.
     interior_enclosure_synced: Mutex<Option<InteriorEnclosure>>,
     /// World position and emitting radius of the furnished house pendant.
@@ -4204,6 +4208,8 @@ fn sf_select_receiver(
         "STREETSCAPE_PROPS" => f.street & STREETSCAPE_LOOK != 0,
         "AGED_SIGNS" => f.street & AGED_SIGNS != 0,
         "STRUCTURE_WEATHER" => f.structure_weather && weather_fx_floor,
+        // (`--pane-weather`) rain and condensation on window glass: the city's near pipelines only
+        "PANE_WEATHER" => crate::pane_weather::on() && weather_fx_floor,
         "CAR_SIGNALS" => f.car_signals,
         // (`--car-glass-master`, CM5) the windows' glass by position and body type, with the cars' materials
         // (`--car-day-glass` too: a cabin's light needs what each pane passes)
@@ -5565,6 +5571,7 @@ pub fn city_shader_source_blend_rt(rt_scene_group2_wgsl: &str) -> String {
     } else {
         (spliced, "")
     };
+    let spliced = crate::pane_weather::with_cover_ray(spliced);
     format!("enable wgpu_ray_query;\n{spliced}\nconst RT_PASS_GI: bool = false;\n{glass_hit}{rt_scene_group2_wgsl}")
 }
 
@@ -6350,6 +6357,7 @@ fn city_shader_parts_ex(ambient: crate::ambient::ShaderLevels, shadow: ShadowLev
         + if f.pbr.has(crate::brdf::PbrFeatures::MAPS) { crate::wgsl!("gltf_maps.wgsl") } else { "" }
         + if f.pbr.has(crate::brdf::PbrFeatures::MAPS) && crate::pbr_pipeline::material_parallax() { crate::wgsl!("gltf_parallax.wgsl") } else { "" }
         + "\n" + &crate::rooms::wgsl_constants() + crate::shader_src::live_wgsl!("rooms.wgsl")
+        + "\n" + &crate::window_openings::wgsl_constants() + crate::shader_src::live_wgsl!("window_openings.wgsl") // (`--open-windows`, `--insect-screens`)
         + "\n" + crate::shader_src::live_wgsl!("sky_light_core.wgsl") + "\n" + &crate::sky_reflect::sky_light_source(single_probe && shadow == ShadowLevels::Full) // sky (the reflect track's switches' code out of the props', agents' and far-layer variants, sky_reflect.rs: none has LK_SHADOW_FAR)
         + "\n" + &LOOK_EXT_WGSL // group 1 bindings 12-25
         + &crate::interior_volumes::wgsl() // (`--interior-volumes`) multi-volume descriptors & evaluation (`// sf:INTERIOR_VOLUMES+`)
@@ -6375,6 +6383,7 @@ fn city_shader_parts_ex(ambient: crate::ambient::ShaderLevels, shadow: ShadowLev
         + if shader_features().park_aerial_ground { crate::wgsl!("park_aerial.wgsl") } else { "\nfn park_observation(p:vec2<f32>, dx:vec2<f32>, dy:vec2<f32>) -> vec4<f32> {return vec4<f32>(0.0); }\n" }
         + "\n" + crate::shader_src::live_wgsl!("park_materials.wgsl") + "\n" + crate::shader_src::live_wgsl!("fitted_finish.wgsl") + "\n" + crate::shader_src::live_wgsl!("window_optics.wgsl") + "\n" + crate::shader_src::live_wgsl!("porch_light.wgsl") // the playable house (`--house-*`; every term behind SF_HOUSE)
         + "\n" + crate::shader_src::live_wgsl!("weathering.wgsl") + &crate::weathering::wgsl() // the weathering level (`--grime`; every term behind it)
+        + &crate::pane_weather::wgsl() // (`--pane-weather`) nothing without it
         + "\n" + crate::wgsl!("street_life.wgsl") + &crate::street_life::wgsl() // street life (`--street-life`; every term behind it)
         + "\n" + crate::wgsl!("street_pbr.wgsl") + &crate::street_pbr::wgsl() // the street's physically based surface (`--street-pbr`; every call behind SF_STREET_PBR)
         + &crate::yards::wgsl() // the rear yards' measured ground (`--yard-detail`; group 0 binding 30)
@@ -7278,6 +7287,7 @@ impl LookGpu {
             interior_volumes_buf,
             interior_volumes: Mutex::new(Vec::new()),
             interior_volumes_active_mask: Mutex::new(None),
+            seal_boxes: Mutex::new(None),
             interior_enclosure_synced: Mutex::new(None),
             dining_lamp: [0.;4],
             table_light: [[0.;4];3],
@@ -7455,6 +7465,19 @@ impl LookGpu {
         *rooms = clamped;
         *self.interior_volumes_active_mask.lock().unwrap() = None;
         *self.interior_enclosure_synced.lock().unwrap() = None;
+    }
+
+    /// (`--city-bin-folds`) The sealed boxes of the table the shaders read this frame.
+    pub(crate) fn seal_boxes(&self) -> Vec<crate::city_bins::folds::SealBox> {
+        self.seal_boxes.lock().unwrap().clone().unwrap_or_default()
+    }
+
+    fn seal_boxes_stale(&self) -> bool {
+        self.seal_boxes.lock().unwrap().is_none()
+    }
+
+    fn set_seal_boxes(&self, boxes: Option<Vec<crate::city_bins::folds::SealBox>>) {
+        *self.seal_boxes.lock().unwrap() = boxes;
     }
 
     /// Storage buffer holding the active `InteriorVolume` table (shared with `RtScene` and `RtComposite`).
@@ -9298,6 +9321,9 @@ impl LookGpu {
             u.lx[LX_FINISH_WEATHER][0] = sky.wet_override.unwrap_or(t.weather.wetness as f32).clamp(0.0, 1.0);
         }
         u.lx[LX_FINISH_WEATHER][1] = transport as f32;
+        if crate::pane_weather::on() && let Some(t) = terms {
+            u.lx[LX_FINISH_WEATHER][2..].copy_from_slice(&crate::pane_weather::outdoor_air(&t.weather));
+        }
         let garage_indoor = if regional { 0. } else { *self.garage_indoor.lock().unwrap() };
         populate_occluder_lx(&mut u, self.sky.options().phys_sky);
         if self.compiled.sky_transport && u.hemi_sky[3] > 0.0
@@ -9362,7 +9388,7 @@ impl LookGpu {
                     }
                 }
                 let mut prev = self.interior_volumes_active_mask.lock().unwrap();
-                if prev.as_ref().map(|p| p.0) != Some(mask) {
+                if prev.as_ref().map(|p| p.0) != Some(mask) || self.seal_boxes_stale() {
                     let active: Vec<_> = explicit.iter().enumerate()
                         .filter_map(|(i, v)| (mask & (1u64 << i) != 0).then_some(*v))
                         .collect();
@@ -9370,6 +9396,7 @@ impl LookGpu {
                         queue.write_buffer(&self.interior_volumes_buf, 0, bytemuck::cast_slice(&active));
                     }
                     *prev = Some((mask, crate::interior_volumes::interior_bounds(&active)));
+                    self.set_seal_boxes(Some(crate::city_bins::folds::seal_boxes(&active)));
                 }
                 u.lx[LX_INTERIOR_BOUNDS..LX_INTERIOR_BOUNDS + 6].copy_from_slice(&prev.as_ref().unwrap().1);
                 mask.count_ones() as usize
@@ -9380,13 +9407,16 @@ impl LookGpu {
                     queue.write_buffer(&self.interior_volumes_buf, 0, bytemuck::bytes_of(&vol));
                     *synced = Some(enc);
                 }
+                self.set_seal_boxes(Some(crate::city_bins::folds::seal_boxes(&[enc.to_interior_volume()])));
                 1
             } else {
+                self.set_seal_boxes(None);
                 0
             };
             u.lx[20][3] = count as f32;
             u.lx[21][3] = 1.0;
         } else {
+            self.set_seal_boxes(None);
             u.lx[20][3] = 0.0;
             u.lx[21][3] = 0.0;
         }
@@ -9406,7 +9436,10 @@ impl LookGpu {
         // A missing page pass (including a cold frame) must see only cascades.
         u.lx[LX_VSM..].fill([0.; 4]);
         if crate::rooms::real_windows() {
-            u.lx[LX_GLASS..].copy_from_slice(&crate::glass_types::rows(regional));
+            u.lx[LX_GLASS..LX_OPENINGS].copy_from_slice(&crate::glass_types::rows(regional));
+        }
+        if crate::window_openings::on() {
+            u.lx[LX_OPENINGS..].copy_from_slice(&crate::window_openings::rows_now(self.time_of_day()));
         }
         if let Some(maps) = self.virtual_maps.as_ref().filter(|_| !regional) {
             maps.update(cascades[0].view_proj, f.key_dir, cam.eye.to_array(), fwd.to_array(), copy_step,
@@ -9452,6 +9485,7 @@ impl LookGpu {
                 garage_indoor,
                 station_indoor,
                 (!regional && crate::indoor_meter::on()).then(|| self.eye_in_volumes(cam.eye.to_array())),
+                if !regional && crate::indoor_white::on() { self.eye_in_volumes(cam.eye.to_array()) } else { 0.0 },
             );
         }
         let mut planes = [[0f32; 4]; 18];

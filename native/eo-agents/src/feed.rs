@@ -1622,6 +1622,81 @@ pub fn visit_motion(p:eo_sim::activities::Pose)->Option<crate::motion::Family> {
     })
 }
 
+/// A log line for each visitor whose action is a seat, and each live-posed one standing still
+/// below ground: once a walker, twelve walkers in all.
+fn say_seats(slots: &[WalkerSlot], out: &[GpuAgent], posed: &HashMap<usize, EvaluatedHero>) {
+    static SAID: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
+    let mut said = SAID.lock().unwrap();
+    for slot in slots {
+        if said.len() >= 12 {
+            return;
+        }
+        let Some(a) = out.get(slot.index) else { continue };
+        let family = slot.action.and_then(|p| visit_motion(p.pose));
+        let seat = family.is_some_and(|f| format!("{f:?}").starts_with("Sit"));
+        let hero = posed.get(&slot.index);
+        if !(seat || hero.is_some() && a.pos[1] < -2.0 && a.speed < 0.05) || said.contains(&slot.id) {
+            continue;
+        }
+        said.push(slot.id);
+        eprintln!(
+            "seat: walker {} at ({:.3}, {:.3}, {:.3}) action {:?} family {family:?} clip {} phase {:.3} speed {:.2} live {} pelvis {:?}",
+            slot.id, a.pos[0], a.pos[1], a.pos[2], slot.action.map(|p| p.pose), a.clip, a.clip_phase, a.speed,
+            hero.is_some(), hero.map(|h| h.pelvis_world.y - a.pos[1]),
+        );
+    }
+}
+
+/// What stands in for `family` in a library without it, nearest first. A seat stays a seat: a
+/// sitter drawn with the standing clip stands in the bench.
+fn visit_fallbacks(family: crate::motion::Family) -> &'static [crate::motion::Family] {
+    use crate::motion::Family as F;
+    match family {
+        F::SitBenchPhone | F::SitDown | F::StandUp => &[F::SitBench, F::SitChair],
+        F::SitBench => &[F::SitChair, F::Sit],
+        F::SitLounge => &[F::SitBench, F::SitChair, F::Sit],
+        F::PhoneBrowse => &[F::Text, F::Call],
+        F::LeanWall | F::FaregateTap | F::TvmUse => &[F::Wait, F::Idle],
+        _ => &[],
+    }
+}
+
+/// Puts `agent` in `family`'s motion (at `progress` for a one-shot), or in its stand-in's; the
+/// family drawn, None when the library has neither (the agent keeps its clip).
+fn apply_visit_motion(lib: &Library, agent: &mut GpuAgent, family: crate::motion::Family, key: &str, time_s: f64, phase: f64, progress: Option<f64>) -> Option<crate::motion::Family> {
+    let own = match progress {
+        Some(p) => lib.apply_motion_transition(agent, family, key, p),
+        None => lib.apply_motion_loop(agent, family, key, time_s, phase),
+    };
+    if own {
+        return Some(family);
+    }
+    // (a stand-in is a loop: a one-shot's progress means nothing in it)
+    visit_fallbacks(family).iter().copied().find(|&f| lib.apply_motion_loop(agent, f, key, time_s, phase))
+}
+
+#[cfg(test)]
+mod visit_motion_tests {
+    use super::*;
+    use crate::motion::{Family, LoopMeta};
+
+    /// The original cast's library: a bench seat, no phone on it and no sit-down.
+    #[test]
+    fn a_sitter_stays_seated_where_the_library_has_only_the_plain_seat() {
+        let mut lib = Library::default();
+        let slot = crate::CLIP_PHONE as usize;
+        lib.meta.motion.loops[slot].push(LoopMeta { family: Family::SitBench, first: 0, frames: 1, seconds: 1.0, ..Default::default() });
+        for (family, progress) in [(Family::SitBench, None), (Family::SitBenchPhone, None), (Family::SitLounge, None), (Family::SitDown, Some(0.5)), (Family::StandUp, Some(0.5))] {
+            let mut a = GpuAgent { clip: crate::CLIP_IDLE, ..Default::default() };
+            assert_eq!(apply_visit_motion(&lib, &mut a, family, "k", 3.0, 0.2, progress), Some(Family::SitBench), "{family:?}");
+            assert_eq!(a.clip, crate::CLIP_PHONE, "{family:?}");
+        }
+        let mut a = GpuAgent { clip: crate::CLIP_IDLE, ..Default::default() };
+        assert_eq!(apply_visit_motion(&lib, &mut a, Family::Wave, "k", 3.0, 0.2, None), None);
+        assert_eq!(a.clip, crate::CLIP_IDLE);
+    }
+}
+
 fn wrap_angle_f32(mut a: f32) -> f32 {
     while a > std::f32::consts::PI {
         a -= std::f32::consts::TAU;
@@ -2526,6 +2601,7 @@ impl Feeder {
         let mut crowd = CrowdFrame::default();
         // (`--npc-life`) the residents whose hands hold a prop: (agent index, prop, walker slot).
         let mut held: Vec<(usize, HeldPropKind, usize)> = vec![];
+        let mut set_down: Vec<GpuAgent> = vec![];
         // (`FeedLifeConfig::skinned_dogs`) the dogs, drawn once their owners are, and the owners by (region, citizen).
         let mut dogs: Vec<PendingDog> = vec![];
         let mut owners: HashMap<(usize, u32), (usize, u64)> = HashMap::new();
@@ -2986,6 +3062,13 @@ impl Feeder {
                             clip = slot as u32;
                             clip_phase = mo.clip_phase(slot, l, frame.time / mo.loop_seconds(slot, l).max(0.1) + w.offset as f64);
                         }
+                        // (`--cafe-life`) a motion played once: sitting down, rising, a sip from the table and back
+                        if let Some(nr) = rich.filter(|nr| nr.hint_progress.is_finite())
+                            && let Some(fam) = crate::motion::MotionMeta::rich_standing_family(nr)
+                            && let Some((slot, phase)) = mo.sample_transition(fam, &crate::motion::walker_key(a.id), f64::from(nr.hint_progress))
+                        {
+                            (clip, clip_phase) = (slot, phase);
+                        }
                         if mo.styled() {
                             // (`--npc-life`) an angry or rushed resident walks so, where the walk is cooked;
                             // residents carrying a non-phone prop avoid hands-in-pockets / arms-folded walks.
@@ -3181,6 +3264,7 @@ impl Feeder {
                 } else {
                     w.outfit
                 };
+                set_down.extend(rich.and_then(|nr| crate::props::set_down_cup(&lib, nr, [ox, oz], out_yaw, walker_color)));
                 if live && action.is_none() {
                     // (`--npc-hero`) keyed on its citizen (stable across walking, driving and venues).
                     let citizen_key = if lib.generator.is_some() {
@@ -3282,12 +3366,9 @@ impl Feeder {
                 let Some(family)=visit_motion(action.pose) else {continue};
                 let key=crate::motion::walker_key(slot.id as u32);
                 let phase = (slot.id % 89) as f64 / 89.;
-                if matches!(action.pose,eo_sim::activities::Pose::SitDown | eo_sim::activities::Pose::StandUp | eo_sim::activities::Pose::Tap) {
-                    lib.apply_motion_transition(a, family, &key, f64::from(action.phase));
-                } else {
-                    lib.apply_motion_loop(a, family, &key, frame.time, phase);
-                }
-                if action.moving.is_none() && family.holds_phone() && let Some(phone)=person_held_phone_instance(&lib,a,family) {
+                let once = matches!(action.pose,eo_sim::activities::Pose::SitDown | eo_sim::activities::Pose::StandUp | eo_sim::activities::Pose::Tap);
+                let drawn = apply_visit_motion(&lib, a, family, &key, frame.time, phase, once.then_some(f64::from(action.phase)));
+                if action.moving.is_none() && let Some(family) = drawn.filter(|f| f.holds_phone()) && let Some(phone)=person_held_phone_instance(&lib,a,family) {
                     slot.held = Some(HeldSlot { index: out.len(), kind: HeldPropKind::Phone, live: false });
                     out.push(phone);
                 }
@@ -3337,6 +3418,10 @@ impl Feeder {
                 posed = self.pose_live(&lib, frame, out, &pending, cam_ref, &held);
             }
         }
+        // (one line a person, once) who sits or stands still below ground, and what it was given.
+        if self.walk_map.is_some() {
+            say_seats(&self.walker_slots, out, &posed);
+        }
         // Even an empty feed can interrupt a live pose without changing
         // the binding. Keep facial and clip state across brief misses.
         if let Some(p) = self.portrait
@@ -3344,6 +3429,7 @@ impl Feeder {
         {
             self.pose_pool.interrupt_portrait();
         }
+        out.append(&mut set_down);
         // (`--npc-life`) the residents' handheld props, in the baked pose's hands
         // (`--npc-hero`: in the live pose's, after its IK, for a person posed live).
         if !held.is_empty() && !lib.meta.handheld_prop_models.is_empty() {
