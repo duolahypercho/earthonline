@@ -20,6 +20,12 @@ A set named in `install.py` REMADE takes the place of the item of the same name 
   mug and a beaker of cutlery face the room over a closed tray flat on the counter. Same outer size and origin. Plates, bowl
   and cutlery sizes from shop listings; mug, beaker and wire chosen. Glazes and tray are still very even.
 
+## On the living window's ledge
+- `ledge/`: `things_window_ledge`, 2.36 m of a deep painted ledge: a jade plant, a spider plant and a pothos in odd pots, a
+  shell, stones, an empty glass, a folded road map (invented title), a ball of twine, dry leaves and spilled soil. Origin: the
+  wall's inner face at the ledge's top, middle of the window; everything stands behind it. The bare ledge, lit by the sky
+  alone, read as a blue band to two judges. Leaf lengths lie within published ranges for the species; most other sizes chosen.
+
 ## Running
 From `<set>/`: `sh ../../floor2/scripts/bl.sh scripts/<item>.py` in headless Blender, on the processor. Living: one script
 an item, then `render.py`, `contact.py` and `python3 -I scripts/verify.py`. Kitchen: `scripts/mk.py <item>` runs

@@ -34,6 +34,7 @@ FRONT_LEAF = 0.96                 # the front door's leaf, both fronts
 GARAGE_DOOR = 2.70                # DOELGER_GARAGE_WIDTH_M
 BAY_DEPTH = 0.50                  # near the bay's panes at its shallowest and deepest
 BAY_SILL, BAY_HEAD = 0.55, 2.55   # 0.52 / 2.58 and half of the sash
+LEDGE_TOP = 0.552                 # eo-render level_bay_boards: the panes' sill (3.330 over the garage floor) and 2 mm
 BAY_STOOL = 0.046                 # add_doelger_bay_interior_jambs: how far its sill board stands into the room
 BLIND_TOP = 2.07                  # the bedroom window's head (the facade's rear windows: not found)
 # fit_doelger_stair: 14 treads and the landing; the tunnel adds its flat vestibule
@@ -210,6 +211,7 @@ SIZES = {
     'bookcase_low_filled': (0.934, 0.300, 1.141),
     'frames_wall_mixed': (1.174, 0.028, 0.696),
     'things_cabinet_top': (0.630, 0.338, 0.191),
+    'things_window_ledge': (2.359, 0.382, 0.356),
     'cord_extension_floor': (1.733, 0.136, 0.029),
     'slippers_cloth_pair': (0.326, 0.298, 0.062),
     'things_counter_back': (0.433, 0.192, 0.287),
@@ -260,6 +262,7 @@ BOUNDS = {
     'frames_wall_mixed': (-0.028, -0.001, -0.348), 'cord_extension_floor': (-0.138, -0.002, 0.0),
     'toaster_two_slot': (-0.100, 0.140, 0.0), 'things_sink_side': (-0.222, 0.209, 0.0),
     'things_beside_stove': (-0.244, 0.195, 0.0), 'things_cutting_board': (-0.092, 0.077, 0.0),
+    'things_window_ledge': (0.033, 0.415, 0.0),
     'papers_magnets_panel': (-0.012, -0.001, -0.388), 'wall_clock_steel': (-0.047, 0.0, -0.160),
     'jacket_over_chair': (0.018, 0.374, 0.262), 'towel_dish_on_hook': (-0.127, 0.0, -0.688),
     'bag_cloth_slumped': (-0.115, 0.291, 0.0),
@@ -663,6 +666,8 @@ def furnish(front):
     put('window_jacket', 'jacket_over_chair', 1, 'living', FRONT_X0 + 1.02, 1.45, yaw=148.0)
     put('window_plant_tall', 'plant_leafy_tall', 1, 'living', FRONT_X0 + 0.39, 0.80, LAID_TOP, 25.0)
     put('window_plant', 'plant_broadleaf_small', 1, 'living', front.bay_x + 0.55, 0.78, LAID_TOP, 200.0)
+    # its origin lies on the wall's inner face, everything behind it on the bay's board
+    put('ledge_things', 'things_window_ledge', 1, 'living', front.bay_x, EXT, LEDGE_TOP, 180.0)
     # one rod over the window, a curtain pushed to its left end and one left half drawn on the right
     rod = SIZES['curtain_rod_long']
     folds = max(SIZES[a][1] for a in ('curtain_faded_gathered', 'curtain_faded_drawn'))
