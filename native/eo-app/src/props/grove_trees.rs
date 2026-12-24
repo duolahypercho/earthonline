@@ -56,7 +56,8 @@ pub fn placed_in(x0: f64, z0: f64, x1: f64, z1: f64, ground: &dyn Fn(f64, f64) -
     let mut out = Vec::with_capacity(trees.len());
     for m in trees {
         let (x, z) = (m.tree.at[0], m.tree.at[2]);
-        if [-1.0, 0.0, 1.0].iter().any(|dz| [-1.0, 0.0, 1.0].iter().any(|dx| blocked(x + dx * 2.0, z + dz * 2.0))) {
+        // (`--measured-canopy`) not where the green's own trees were measured
+        if super::lidar_trees::canopy_covers(x, z) || [-1.0, 0.0, 1.0].iter().any(|dz| [-1.0, 0.0, 1.0].iter().any(|dx| blocked(x + dx * 2.0, z + dz * 2.0))) {
             continue;
         }
         let y = if relief { eo_data::detail_ground::height(x, z).unwrap_or_else(|| ground(x, z)) } else { ground(x, z) };

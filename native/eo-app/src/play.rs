@@ -1371,6 +1371,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if eo_render::rt_match::SWITCHES.contains(&s) => {} // read by its crate (`--rt-scene-match`)
             "--no-tree-variety" => {} // read by props/lidar_trees.rs
             "--grove-trees" | "--no-grove-trees" => {} // read by props/grove_trees.rs
+            "--measured-canopy" | "--no-measured-canopy" => {} // read by props/lidar_trees.rs
             s if s == crate::props::lidar_trees::PARK_FAR_DEDUPE_SWITCH => {} // read by props/lidar_trees.rs (the lidar far cards in the surveyed park)
             "--no-city-relief" => {} // read by eo-render (terrain_detail.rs `cooked`)
             "--no-mountain-collision" => eo_render::farshore::set_close_detail_on(false), // also read by eo-player (world_ground.rs)

@@ -1785,6 +1785,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--no-lidar-trees" => {} // read by props/lidar_trees.rs (the hill parks' trees from the lidar, not the greens' lattice)
             "--no-tree-variety" => {} // read by props/lidar_trees.rs (the lidar trees' species by height and crown alone, not each park's own mix)
             "--grove-trees" | "--no-grove-trees" => {} // read by props/grove_trees.rs (the groves' trees as the coastal tree models)
+            "--measured-canopy" | "--no-measured-canopy" => {} // read by props/lidar_trees.rs (opt-in: the greens' trees measured from the height map)
             s if s == crate::props::lidar_trees::PARK_FAR_DEDUPE_SWITCH => {} // read by props/lidar_trees.rs (the lidar far cards inside the surveyed park kept, as before)
             "--no-hill-outcrops" => {} // read by eo-landmarks (rocks/hills.rs: the hills' scanned rock faces, stones and cliffs)
             "--no-outcrop-cache" => {} // read by eo-landmarks (rocks/outcrop_cache.rs: the hills' rock placed on the ground read again, its cache written again)
@@ -4350,7 +4351,8 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
                     let groves = crate::props::grove_trees::placed_in(g.0, g.1, g.2, g.3, &ground, &blocked, false);
                     trees.extend(groves.iter().map(|p| crate::props::lidar_trees::far_tree(p, far_species)));
                     if cove_detail {
-                        eo_render::hlod_trees::fill_black_point(&mut trees, cover, &ground, &blocked);
+                        // (`--measured-canopy`: the Presidio's trees there are measured; none are filled in)
+                        eo_render::hlod_trees::fill_black_point(&mut trees, cover, &ground, &|x, z| blocked(x, z) || crate::props::lidar_trees::canopy_covers(x, z));
                     }
                 }
                 // `--yard-lidar-trees`: residential measured trees past the near props too, by
