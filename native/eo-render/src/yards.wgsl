@@ -25,6 +25,8 @@ struct YdAt {
     h: f32,
     // the drawn class's filtered share (1 inside it, about a half at its edge).
     own: f32,
+    // a house plan's ground, not a surveyed yard's.
+    plan: bool,
 };
 
 // The four nearest cells' classes, each weighted bilinearly; the heaviest wins
@@ -38,6 +40,7 @@ fn yd_at(p: vec2<f32>, nudge: f32) -> YdAt {
     r.ratio = vec3<f32>(1.0);
     r.h = 0.0;
     r.own = 1.0;
+    r.plan = false;
     let maps = yd_map[0];
     // (the first map in use: a house plan's near by, else the first surveyed one)
     for (var m = yd_map[1]; m < maps; m = m + 1u) {
@@ -49,6 +52,7 @@ fn yd_at(p: vec2<f32>, nudge: f32) -> YdAt {
         if (q.x < -0.5 || q.y < -0.5 || q.x >= f32(nx) - 0.5 || q.y >= f32(nz) - 0.5) {
             continue;
         }
+        r.plan = m < YD_PLANS;
         let canopy = yd_map[h + 7u];
         let b = floor(q);
         let f = q - b;
@@ -331,8 +335,9 @@ fn yd_ground(s: ptr<function, Surface>, world: vec3<f32>, n: vec3<f32>, dpx: vec
     if (c == 3u) {
         tone = tone * yd_slab(world.xz, at.own, dpx, dpy, la == CC0_L_CONCRETE_FLOOR_WORN_001);
         // Architectural concrete/stone border edging & shaded moss crevice where a rear/between-building
-        // yard walkway (`c == 3u`) borders garden lawn or planting (`c2 == 1u || 2u`).
-        if ((at.c2 == 1u || at.c2 == 2u) && at.own < 0.94) {
+        // yard walkway (`c == 3u`) borders garden lawn or planting (`c2 == 1u || 2u`). A plan's slabs
+        // have none: photographs of poured yard paths show soil and grass over a plain edge.
+        if (!at.plan && (at.c2 == 1u || at.c2 == 2u) && at.own < 0.94) {
             let edge_band = smoothstep(0.45, 0.62, at.own) * (1.0 - smoothstep(0.78, 0.94, at.own)) * near;
             let seam_crevice = smoothstep(0.40, 0.54, at.own) * (1.0 - smoothstep(0.54, 0.68, at.own)) * near;
             let kerb_tone = vec3<f32>(0.42, 0.40, 0.37);
