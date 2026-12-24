@@ -2200,7 +2200,7 @@ pub fn inputs_key_with(repo_root: &Path, palette: &[String], streets: bool, stre
                 h.update(b"fixed-plan-own-lamps-v2");
                 // v3: no ledge of the front over a bay's board. v4: walls where the rooms end, not on a 4 cm grid. v5: that board reaches the panes
                 h.update(b"fixed-plan-clear-shell-v5");
-                h.update(b"fixed-plan-panel-doors-v1");
+                h.update(b"fixed-plan-panel-doors-v2"); // v2: an exit's leaf has sloped mouldings
             }
             // a walk-in shop's own door and sign, by its trade (bump with `shopfront_door`'s rule)
             for t in crate::enterable_plans::fixed_plans().iter().filter_map(|p| crate::shopfront_door::trade(&p.id)) {

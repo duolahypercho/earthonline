@@ -471,17 +471,32 @@ fn knob_at(hp: &HousePlan, part: &str, pose: &crate::enterable::PlanPose, basis:
     [if s < 0.0 { -edge } else { edge }, threshold + p.handle[2].clamp(0.8, 1.2)]
 }
 
+/// The side of a moulding's box where it meets a rail or a stile: below, above, at the leaf's
+/// start or at its end. From there it slopes down to the panel.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Bead {
+    Below,
+    Above,
+    Start,
+    End,
+}
+
 /// The boxes of a panel door in the place of the plain slab `l`: two stiles, a top and a bottom
 /// rail, thin flat panels between rails, and a step of moulding round each. A slab too small for
 /// them stays as it is.
 pub(crate) fn panel_door(l: &BasisBox) -> Vec<BasisBox> {
+    door_parts(l).into_iter().map(|p| p.0).collect()
+}
+
+/// `panel_door`'s boxes, and of each that is a moulding which side of it is the high one.
+fn door_parts(l: &BasisBox) -> Vec<(BasisBox, Option<Bead>)> {
     // `a` runs along the leaf, `t` through it: an open leaf stands across its basis
     let along_s = l.s1 - l.s0 >= l.w1 - l.w0;
     let ([a0, a1], [t0, t1]) = if along_s { ([l.s0, l.s1], [l.w0, l.w1]) } else { ([l.w0, l.w1], [l.s0, l.s1]) };
     let rails = STILE_M + BOTTOM_RAIL_M + MIDDLE_RAIL_M * (PANELS - 1) as f64;
     let high = (l.y1 - l.y0 - rails) / PANELS as f64;
     if a1 - a0 < 3.0 * STILE_M || high < 0.1 || t1 - t0 < PANEL_M + 0.008 {
-        return vec![*l];
+        return vec![(*l, None)];
     }
     let mid = (t0 + t1) / 2.0;
     let piece = |a: [f64; 2], y: [f64; 2], thick: f64| {
@@ -491,19 +506,56 @@ pub(crate) fn panel_door(l: &BasisBox) -> Vec<BasisBox> {
     };
     let (full, step) = (t1 - t0, (t1 - t0 + PANEL_M) / 2.0);
     let (b0, b1) = (a0 + STILE_M, a1 - STILE_M);
-    let mut out = vec![piece([a0, b0], [l.y0, l.y1], full), piece([b1, a1], [l.y0, l.y1], full), piece([b0, b1], [l.y0, l.y0 + BOTTOM_RAIL_M], full)];
+    let mut out: Vec<(BasisBox, Option<Bead>)> =
+        [piece([a0, b0], [l.y0, l.y1], full), piece([b1, a1], [l.y0, l.y1], full), piece([b0, b1], [l.y0, l.y0 + BOTTOM_RAIL_M], full)].map(|b| (b, None)).to_vec();
     let mut y = l.y0 + BOTTOM_RAIL_M;
     for i in 0..PANELS {
         let top = if i + 1 == PANELS { l.y1 - STILE_M } else { y + high };
         let m = MOULDING_M;
-        out.push(piece([b0 + m, b1 - m], [y + m, top - m], PANEL_M));
-        out.extend([piece([b0, b1], [y, y + m], step), piece([b0, b1], [top - m, top], step)]);
-        out.extend([piece([b0, b0 + m], [y + m, top - m], step), piece([b1 - m, b1], [y + m, top - m], step)]);
+        out.push((piece([b0 + m, b1 - m], [y + m, top - m], PANEL_M), None));
+        out.extend([(piece([b0, b1], [y, y + m], step), Some(Bead::Below)), (piece([b0, b1], [top - m, top], step), Some(Bead::Above))]);
+        out.push((piece([b0, b0 + m], [y + m, top - m], step), Some(Bead::Start)));
+        out.push((piece([b1 - m, b1], [y + m, top - m], step), Some(Bead::End)));
         let rail = if i + 1 == PANELS { l.y1 } else { top + MIDDLE_RAIL_M };
-        out.push(piece([b0, b1], [top, rail], full));
+        out.push((piece([b0, b1], [top, rail], full), None));
         y = rail;
     }
     out
+}
+
+/// An exit's leaf, closed: a panel door whose mouldings slope from the rails' face to the panel's,
+/// so that light from a side falls on one of them and leaves the other dark. (As steps of 5 mm
+/// they showed as pairs of thin lines.) Two that meet in a corner run into each other: a mitre.
+fn draw_leaf(plan: &mut eo_kit::elevation::Plan, x: &ExitWay) {
+    use eo_kit::elevation::PartArgs;
+    let (bs, slot) = (&x.basis, EXIT_LEAF_FINISH.0);
+    let [face, panel] = [(x.leaf.w1 - x.leaf.w0) / 2.0, PANEL_M / 2.0];
+    let mid = (x.leaf.w0 + x.leaf.w1) / 2.0;
+    for (l, bead) in door_parts(&x.leaf) {
+        // the moulding's section: across it from its high side to its low one, on both faces
+        let wedge = |high: f64, low: f64| [[mid - face, high], [mid + face, high], [mid + panel, low], [mid - panel, low]];
+        match bead {
+            None => {
+                plan.add_box(bs, PartArgs::new("exit-leaf", slot, l.s0, l.s1, l.y0, l.y1, l.w0, l.w1));
+            }
+            Some(Bead::Below) => {
+                plan.add_profile(bs, PartArgs::profile("exit-leaf", slot, l.s0, l.s1, wedge(l.y0, l.y1).to_vec()));
+            }
+            Some(Bead::Above) => {
+                plan.add_profile(bs, PartArgs::profile("exit-leaf", slot, l.s0, l.s1, wedge(l.y1, l.y0).to_vec()));
+            }
+            Some(side) => {
+                let ends = if side == Bead::Start { [l.s0, l.s1] } else { [l.s1, l.s0] };
+                let mut points = wedge(ends[0], ends[1]).map(|[w, s]| bs.at(s, w)).map(|(px, pz)| eo_kit::frame::P2::new(px, pz)).to_vec();
+                // a prism this thin takes its faces' outside from the way its outline runs
+                let turn: f64 = (0..4).map(|i| (points[i], points[(i + 1) % 4])).map(|(a, b)| a.x * b.z - b.x * a.z).sum();
+                if turn > 0.0 {
+                    points.reverse();
+                }
+                plan.add_prism(PartArgs { kind: "exit-leaf".into(), slot: slot.into(), points, y0: l.y0 - MOULDING_M, y1: l.y1 + MOULDING_M, ..Default::default() });
+            }
+        }
+    }
 }
 
 /// A knob on each face of an exit's leaf: a rose, a neck and a round of three discs.
@@ -799,9 +851,7 @@ pub(crate) fn cut_exit_parts(plan: &mut eo_kit::elevation::Plan, exits: &[ExitWa
         for (s0, s1, y0, y1) in [(-h, -h + FRAME_M, x.y0, x.y1), (h - FRAME_M, h, x.y0, x.y1), (-h + FRAME_M, h - FRAME_M, x.y1 - FRAME_M, x.y1)] {
             plan.add_box(&x.basis, PartArgs::new("door-frame", "frame", s0, s1, y0, y1, -x.wall_m, 0.0));
         }
-        for l in panel_door(&x.leaf) {
-            plan.add_box(&x.basis, PartArgs::new("exit-leaf", EXIT_LEAF_FINISH.0, l.s0, l.s1, l.y0, l.y1, l.w0, l.w1));
-        }
+        draw_leaf(plan, x);
         draw_knobs(plan, x);
         draw_stair(plan, x);
     }
@@ -4340,11 +4390,45 @@ mod tests {
                 let leaf: Vec<_> = planned.plan.parts.iter().filter(|p| p.kind == "exit-leaf").collect();
                 assert!(leaf.len() > 20 && leaf.iter().all(|p| planned.plan.materials.contains_key(&p.slot)));
                 for p in &leaf {
-                    for (s, w, y) in [(p.s0, p.w0, p.y0), (p.s1, p.w1, p.y1)] {
-                        let (px, pz) = p.basis.at(s, w);
-                        assert!(x.holds_leaf([px, y, pz]), "{} {} {s} {w} {y}", p.kind, p.slot);
+                    let corners: Vec<(f64, f64)> = match &p.shape {
+                        Shape::Prism(points) => points.iter().map(|q| (q.x, q.z)).collect(),
+                        _ => vec![p.basis.at(p.s0, p.w0), p.basis.at(p.s1, p.w1)],
+                    };
+                    for ((px, pz), y) in corners.into_iter().flat_map(|c| [(c, p.y0), (c, p.y1)]) {
+                        assert!(x.holds_leaf([px, y, pz]), "{} {} {px} {pz} {y}", p.kind, p.slot);
                     }
                 }
+                // its mouldings slope: every one of their large faces looks half out of the leaf and half
+                // toward the panel it frames, and out of the leaf on the side it lies on
+                let mut only = eo_kit::elevation::Plan::empty();
+                draw_leaf(&mut only, x);
+                let (mut slopes, mut boxes) = ([0; 4], 0);
+                let mid = (x.leaf.w0 + x.leaf.w1) / 2.0;
+                let mut clamp = eo_kit::mesh::Clamp::new(&planned.plan, &planned.frame);
+                for part in &only.parts {
+                    if part.is_box() {
+                        boxes += 1;
+                        continue;
+                    }
+                    let mut g = eo_kit::mesh::Sink::default();
+                    eo_kit::mesh::emit_part(&mut g, part, &mut clamp);
+                    for t in g.indices.chunks_exact(3) {
+                        let c: Vec<[f64; 3]> = t.iter().map(|&i| g.positions[i as usize].map(f64::from)).collect();
+                        let n = g.normals[t[0] as usize].map(f64::from);
+                        let out = n[0] * x.basis.n[0] + n[2] * x.basis.n[1];
+                        let along = n[0] * x.basis.u[0] + n[2] * x.basis.u[1];
+                        let w = c.iter().map(|p| (p[0] - x.basis.origin[0]) * x.basis.n[0] + (p[2] - x.basis.origin[1]) * x.basis.n[1]).sum::<f64>() / 3.0 - mid;
+                        if out.abs() > 0.2 {
+                            assert!(out * w > 0.0, "a face looks into the leaf: {n:?} at {w}");
+                        }
+                        if out.abs() > 0.2 && out.abs() < 0.95 {
+                            let k = if along.abs() > n[1].abs() { usize::from(along > 0.0) } else { 2 + usize::from(n[1] > 0.0) };
+                            slopes[k] += 1;
+                        }
+                    }
+                }
+                // five panels, two faces, two triangles: 20 each way
+                assert!(slopes == [20; 4] && boxes == 3 + PANELS * 2, "{slopes:?} {boxes}");
                 let hand = hp.parts.iter().find(|p| p.id == "leaf").expect("part");
                 let q = inner.plan_pose.as_ref().expect("pose").to_world(hand.level, hand.handle);
                 let side = (q[0] - x.basis.origin[0]) * x.basis.u[0] + (q[2] - x.basis.origin[1]) * x.basis.u[1];
