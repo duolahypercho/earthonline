@@ -392,6 +392,14 @@ impl Choice {
     }
 }
 
+/// The label of list `name`'s shader, or of its shader for one material.
+fn label_of(name: &str, known: Option<Known>) -> String {
+    match known {
+        Some(k) => format!("city-bin-{name}-{:x}-{}", k.kind, k.record),
+        None => format!("city-bin-{name}"),
+    }
+}
+
 /// How many kinds may have a class at a time: all there are (the lab's `city_kind_classes`: fewer).
 fn kind_classes() -> usize {
     (crate::lab::toggle_u32("city_kind_classes", KINDS as u32 - 1) as usize).clamp(1, KINDS - 1)
@@ -730,9 +738,10 @@ impl CityBins {
         let (recipe, materials, layout) = (self.recipe.clone(), self.materials.clone(), self.layout.clone());
         let src = self.sources[list].clone().expect("a list the city has");
         let name = LISTS[list].name;
-        let (src, label) = match known {
-            Some((_, k)) => (signature::source(&src, k, &materials).into(), format!("city-bin-{name}-{:x}-{}", k.kind, k.record)),
-            None => (src, format!("city-bin-{name}")),
+        let label = label_of(name, known.map(|k| k.1));
+        let src = match known {
+            Some((_, k)) => signature::source(&src, k, &materials).into(),
+            None => src,
         };
         let (src, label): (Arc<str>, String) = if near {
             let Some(src) = old_light::near_source(&src, LISTS[list].free) else {
@@ -813,7 +822,7 @@ impl CityBins {
             return;
         };
         let near = if near { "-near" } else { "" };
-        let label = format!("city-bin-{name}-{:x}-{}{near}-lamps", known.kind, known.record);
+        let label = format!("{}{near}-lamps", label_of(name, Some(known)));
         c.lamps.insert(key, None);
         self.build(c, Place::Lamps(key), move |d| {
             let module = pipeline_threads::module(d, Some(&crate::early_tests::label(&label, true)), &src);
@@ -1097,6 +1106,9 @@ impl CityBins {
         self.meet(c, queue, state[4]);
         c.counts.copy_from_slice(&state[HEAD..HEAD + BINS]);
         tally(words, &mut c.weight, &mut c.loose);
+        if crate::settled_uniforms::on() {
+            crate::settled_uniforms::pixels(self.pixels(c));
+        }
         // (a class that changed just now: these counts are of before)
         if c.stale == 0 {
             let mut cover = [0.0f32; KINDS];
@@ -1134,6 +1146,32 @@ impl CityBins {
                 None => self.ask(c, at, list, Some((key, Known { kind: c.params.kinds[kind].wrapping_sub(1), record })), near),
             }
         }
+    }
+
+    /// The pixels each bin's shader draws now, by its label: what `settled_uniforms` orders the
+    /// builds by. A look samples one pixel in 64 for [`LOOK_EVERY`] frames and half of the last
+    /// count stays, so a weight is about half the pixels.
+    fn pixels(&self, c: &Choice) -> Vec<(String, u64)> {
+        let label = |key: u32| {
+            let (list, kind, class, near) = self.parts(key);
+            let known = Known { kind: c.params.kinds[kind].wrapping_sub(1), record: c.one[class] };
+            let lamps = c.lamps.get(&key).is_some_and(Option::is_some);
+            format!("{}{}{}", label_of(LISTS[list].name, Some(known)), if near { "-near" } else { "" }, if lamps { "-lamps" } else { "" })
+        };
+        let mut pixels: HashMap<String, u64> = HashMap::new();
+        for bin in c.bins.iter().enumerate().filter_map(|(at, b)| Some((at, b.as_ref()?))) {
+            let name = match bin.1.key {
+                Some(key) => label(key),
+                None => label_of(LISTS[bin.0].name, None),
+            };
+            pixels.insert(name, 0);
+        }
+        for (&key, &weight) in &c.weight {
+            let own = c.bins.iter().flatten().any(|b| b.key == Some(key) && b.pipeline.is_some());
+            let name = if own { label(key) } else { label_of(LISTS[self.parts(key).0].name, None) };
+            *pixels.entry(name).or_default() += (2.0 * weight) as u64;
+        }
+        pixels.into_iter().collect()
     }
 
     fn make_targets(&self, size: (u32, u32)) -> Targets {

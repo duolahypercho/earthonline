@@ -2408,6 +2408,11 @@ impl crate::CommandEncoder for super::CommandEncoder {
     unsafe fn dispatch_workgroups(&mut self, count: [u32; 3]) {
         self.flush_compute_sizes();
         if count[0] > 0 && count[1] > 0 && count[2] > 0 {
+            // Earth Online change (`settled/order.rs`): what the pipeline is worth.
+            let group = self.state.stage_infos.cs.raw_wg_size;
+            let threads = count.iter().map(|&n| u64::from(n)).product::<u64>()
+                * (group.width * group.height * group.depth) as u64;
+            self.state.settled.dispatched(threads);
             let encoder = self.state.compute.as_ref().unwrap();
             let raw_count = MTLSize {
                 width: count[0] as usize,
@@ -2435,6 +2440,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
             );
         }
         self.flush_compute_sizes();
+        self.state.settled.dispatched(1); // Earth Online change.
         self.state.hazards.bytes(
             hazard_log::COMPUTE,
             &buffer.raw,

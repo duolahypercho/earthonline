@@ -12,6 +12,80 @@ use wgpu_hal::metal as hal;
 mod memory;
 type Slot = (u32, u32);
 
+/// And the order of its builds.
+#[path = "../../../vendor/wgpu-hal/src/metal/settled/order.rs"]
+mod order;
+
+mod by_worth {
+    use super::order::{again_after, worth, Key, Queue, Used, OLDEST_EVERY};
+    use std::collections::HashMap;
+
+    /// (label, its size): what each draws now comes from the map.
+    type Job = (&'static str, usize);
+
+    fn key<'a>(on_screen: &'a HashMap<&str, u64>) -> impl Fn(&Job) -> Key + 'a {
+        |&(label, size)| Key { worth: worth(on_screen.get(label).copied().unwrap_or(0), size), size, ..Key::default() }
+    }
+
+    #[test]
+    fn what_saves_most_on_screen_is_built_first() {
+        let on_screen = HashMap::from([("street", 1_900_000), ("wall", 40_000), ("sign", 40_000), ("tiny", 9)]);
+        let mut queue = Queue::new();
+        for job in [("tiny", 60_000), ("wall", 1_000), ("gone", 90_000), ("street", 66_000), ("sign", 3_000)] {
+            queue.push(job);
+        }
+        let built: Vec<_> = std::iter::from_fn(|| queue.take(key(&on_screen))).map(|j| j.0).collect();
+        assert_eq!(built, ["street", "sign", "wall", "tiny", "gone"]);
+    }
+
+    /// The view changes while builds are under way: the next free builder goes by the new view,
+    /// and each job is handed out once.
+    #[test]
+    fn a_changed_view_is_weighed_at_the_next_free_builder() {
+        let mut on_screen = HashMap::from([("here-a", 1000), ("here-b", 900), ("there-a", 0), ("there-b", 0)]);
+        let mut queue = Queue::new();
+        for label in ["here-a", "here-b", "there-b", "there-a"] {
+            queue.push((label, 10));
+        }
+        assert_eq!(queue.take(key(&on_screen)).unwrap().0, "here-a");
+        on_screen = HashMap::from([("here-b", 1), ("there-a", 500), ("there-b", 800), ("new", 2000)]);
+        queue.push(("new", 10));
+        let built: Vec<_> = std::iter::from_fn(|| queue.take(key(&on_screen))).map(|j| j.0).collect();
+        assert_eq!(built, ["new", "there-b", "there-a", "here-b"]);
+    }
+
+    #[test]
+    fn what_is_worth_little_is_not_starved() {
+        let on_screen = HashMap::from([("big", 1_000_000), ("small", 1)]);
+        let mut queue = Queue::new();
+        queue.push(("small", 1));
+        let turn = (1..100).find(|_| {
+            queue.push(("big", 100));
+            queue.take(key(&on_screen)).unwrap().0 == "small"
+        });
+        assert_eq!(turn, Some(OLDEST_EVERY));
+    }
+
+    #[test]
+    fn a_failed_build_waits_longer_each_time_and_is_given_up() {
+        assert_eq!([again_after(1), again_after(2), again_after(3)], [Some(60_000), Some(120_000), None]);
+    }
+
+    #[test]
+    fn what_a_pipeline_issued_is_its_last_whole_frame() {
+        let used = Used::default();
+        for _ in 0..5 {
+            used.add(100, 1);
+        }
+        assert_eq!(used.amount(100), 5);
+        used.add(101, 1);
+        assert_eq!((used.amount(101), used.amount(102)), (5, 1));
+        assert_eq!(used.amount(120), 0);
+        used.add(200, 7);
+        assert_eq!(used.amount(200), 7);
+    }
+}
+
 static ALONE: Mutex<()> = Mutex::new(());
 
 /// The switch on, with waits short enough for a test. Pipelines and buffers made while this

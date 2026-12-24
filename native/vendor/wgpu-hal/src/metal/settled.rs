@@ -51,6 +51,7 @@ use std::{
 };
 
 mod memory;
+mod order;
 pub use memory::remember_settled_uniforms;
 use memory::Words;
 
@@ -91,7 +92,7 @@ const MOST: u32 = 16;
 const PATIENCE_MS: u32 = 30_000;
 /// Milliseconds after which more is looked for to build in than an earlier run had.
 const AGAIN_MS: u32 = 45_000;
-/// Pipelines whose variants are built before the others: parts of their labels, the first ones first.
+/// Pipelines that are built before others of the same worth: parts of their labels, the first first.
 static FIRST: StdMutex<&'static [&'static str]> = StdMutex::new(&[]);
 
 /// Build the settled values of uniform buffers into the pipelines, on `threads` threads (0: off).
@@ -123,6 +124,53 @@ pub fn settle_uniforms_first(labels: &'static [&'static str]) {
 fn on() -> bool {
     THREADS.load(Ordering::Relaxed) > 0
 }
+
+/// The renderer's frames, for what a pipeline issued in the last one.
+static FRAME: AtomicU32 = AtomicU32::new(1);
+/// Pixels on screen by pipeline label, where the renderer knows them.
+static PIXELS: StdMutex<Option<HashMap<String, u64>>> = StdMutex::new(None);
+/// Every pipeline that can have variants, for [`settled_uniforms_rows`].
+static ALL: StdMutex<(Vec<Job>, usize)> = StdMutex::new((Vec::new(), 0));
+
+/// A frame begins.
+pub fn settled_uniforms_frame() {
+    FRAME.fetch_add(1, Ordering::Relaxed);
+}
+
+/// The pixels the pipelines with these labels draw now. Takes the place of what was said before.
+/// A pipeline without a figure goes by the draws or threads of its last frame.
+pub fn settled_uniforms_pixels(pixels: Vec<(String, u64)>) {
+    *PIXELS.lock().unwrap_or_else(|e| e.into_inner()) = Some(pixels.into_iter().collect());
+}
+
+fn pixels_of(label: &str) -> Option<u64> {
+    PIXELS.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.get(label).copied()
+}
+
+/// One pipeline, as [`settled_uniforms_rows`] shows it.
+#[derive(Clone, Debug)]
+pub struct SettledRow {
+    pub label: String,
+    /// Pixels if `pixels`, else the draws or threads of its last frame.
+    pub amount: u64,
+    pub pixels: bool,
+    /// `yes`, `no`, `waiting` (for a builder, or in one) or `failed`.
+    pub settled: &'static str,
+    /// Milliseconds since `settled` became what it is.
+    pub for_ms: u32,
+}
+
+/// The pipelines that are on screen now.
+pub fn settled_uniforms_rows() -> Vec<SettledRow> {
+    let all = ALL.lock().unwrap_or_else(|e| e.into_inner());
+    all.0.iter().filter_map(Job::row).collect()
+}
+
+const SHOWN: [&str; 4] = ["no", "yes", "waiting", "failed"];
+const NO: u8 = 0;
+const YES: u8 = 1;
+const WAITING: u8 = 2;
+const FAILED: u8 = 3;
 
 macro_rules! counters {
     ($($(#[$doc:meta])* $name:ident),* $(,)?) => {
@@ -591,6 +639,16 @@ pub(super) struct Twins<K: Kind> {
     misses: AtomicU32,
     /// Not before this time is another variant asked for.
     not_before: AtomicU32,
+    /// Builds that failed.
+    fails: AtomicU8,
+    /// Of the module it is made from: its expressions.
+    size: usize,
+    used: order::Used,
+    /// The words of an earlier run are what was asked for.
+    soon: AtomicBool,
+    /// What the status says of it (`SHOWN`), and since when.
+    shown: AtomicU8,
+    shown_since: AtomicU32,
     inner: Mutex<Inner<K::Built>>,
 }
 
@@ -659,12 +717,20 @@ impl<K: Kind> Twins<K> {
             return None;
         }
         add(&count::pipelines, 1);
-        Some(Arc::new(Self {
+        let size = shader.module.functions.iter().map(|(_, f)| f.expressions.len()).sum::<usize>()
+            + shader.module.entry_points.iter().map(|e| e.function.expressions.len()).sum::<usize>();
+        let twins = Arc::new(Self {
             from: from(),
             device: device.for_worker(),
             state: AtomicU8::new(FRESH),
             misses: AtomicU32::new(0),
             not_before: AtomicU32::new(0),
+            fails: AtomicU8::new(0),
+            size,
+            used: order::Used::default(),
+            soon: AtomicBool::new(false),
+            shown: AtomicU8::new(NO),
+            shown_since: AtomicU32::new(now_ms()),
             inner: Mutex::new(Inner {
                 bound: Vec::new(),
                 variants: Vec::new(),
@@ -676,7 +742,56 @@ impl<K: Kind> Twins<K> {
                 next: None,
                 since: None,
             }),
-        }))
+        });
+        let mut all = ALL.lock().unwrap_or_else(|e| e.into_inner());
+        all.0.push(K::job(Arc::downgrade(&twins)));
+        // (those that are gone leave when the list has doubled)
+        if all.0.len() >= all.1.max(512) {
+            all.0.retain(|job| job.lives());
+            all.1 = 2 * all.0.len();
+        }
+        drop(all);
+        Some(twins)
+    }
+
+    fn show(&self, shown: u8) {
+        if self.shown.swap(shown, Ordering::Relaxed) != shown {
+            self.shown_since.store(now_ms(), Ordering::Relaxed);
+        }
+    }
+
+    /// Its pixels, or what its last frame issued, and which of the two.
+    fn amount(&self) -> (u64, bool) {
+        match pixels_of(self.from.label()) {
+            Some(pixels) => (pixels, true),
+            None => (self.used.amount(FRAME.load(Ordering::Relaxed)), false),
+        }
+    }
+
+    fn key(&self) -> order::Key {
+        order::Key {
+            worth: order::worth(self.amount().0, self.size),
+            soon: self.soon.load(Ordering::Relaxed),
+            rank: self.rank(),
+            size: self.size,
+        }
+    }
+
+    fn row(&self) -> Option<SettledRow> {
+        let (amount, pixels) = self.amount();
+        (amount > 0).then(|| SettledRow {
+            label: self.from.label().into(),
+            amount,
+            pixels,
+            settled: SHOWN[usize::from(self.shown.load(Ordering::Relaxed))],
+            for_ms: now_ms().wrapping_sub(self.shown_since.load(Ordering::Relaxed)),
+        })
+    }
+
+    /// A builder panicked: nothing more is tried.
+    fn broke(&self) {
+        self.state.store(DONE, Ordering::Relaxed);
+        self.show(FAILED);
     }
 
     /// The variant that relies on just what the bound blocks hold, if there is one.
@@ -699,6 +814,7 @@ impl<K: Kind> Twins<K> {
                 inner.variants[..=i].rotate_right(1);
             }
             add(&count::uses_settled, 1);
+            self.show(YES);
             let again = inner.again.is_some_and(|at| now_ms() >= at);
             if again {
                 inner.again = None;
@@ -716,7 +832,14 @@ impl<K: Kind> Twins<K> {
             return Some(variant);
         }
         add(&count::uses_general, 1);
-        if self.state.load(Ordering::Relaxed) != FRESH {
+        let state = self.state.load(Ordering::Relaxed);
+        let failed = self.fails.load(Ordering::Relaxed) > 0;
+        self.show(match state {
+            ASKED => WAITING,
+            _ if failed => FAILED,
+            _ => NO,
+        });
+        if state != FRESH || (failed && now_ms() < self.not_before.load(Ordering::Relaxed)) {
             return None;
         }
         groups.note(&mut inner.bound);
@@ -753,10 +876,11 @@ impl<K: Kind> Twins<K> {
             .compare_exchange(FRESH, ASKED, order, order)
             .is_ok()
         {
-            ask(
-                (soon, self.rank(), self.weight()),
-                K::job(Arc::downgrade(self)),
-            );
+            self.soon.store(soon, order);
+            if self.shown.load(order) != YES {
+                self.show(WAITING);
+            }
+            ask(K::job(Arc::downgrade(self)));
         }
     }
 
@@ -785,6 +909,7 @@ impl<K: Kind> Twins<K> {
                 inner.variants.insert(0, Arc::new(variant));
                 inner.built += 1;
                 inner.bare = 0;
+                self.fails.store(0, Ordering::Relaxed);
                 let now = now_ms();
                 inner.left.retain(|(when, _)| now.wrapping_sub(*when) < LEFT_MS);
                 while inner.variants.len() > KEEP {
@@ -806,7 +931,9 @@ impl<K: Kind> Twins<K> {
             Err(e) => {
                 add(&count::failed, 1);
                 log::warn!("settled uniforms: {:?} keeps its uniforms: {e}", self.from.label());
-                None
+                // (it waits, out of the others' way)
+                self.show(FAILED);
+                order::again_after(self.fails.fetch_add(1, Ordering::Relaxed) + 1)
             }
         };
         add(&count::build_ms, start.elapsed().as_millis() as u64);
@@ -884,14 +1011,6 @@ impl<K: Kind> Twins<K> {
         let first = *FIRST.lock().unwrap_or_else(|e| e.into_inner());
         first.iter().position(|part| self.from.label().contains(part)).map_or(0, |i| first.len() - i)
     }
-
-    /// Size of the module it is made from: the larger, the sooner it is built.
-    fn weight(&self) -> usize {
-        let Some((_, s)) = self.from.stage() else { return 0 };
-        let super::ShaderModuleSource::Naga(shader) = &*s.module.source else { return 0 };
-        shader.module.functions.iter().map(|(_, f)| f.expressions.len()).sum::<usize>()
-            + shader.module.entry_points.iter().map(|e| e.function.expressions.len()).sum::<usize>()
-    }
 }
 
 /// A binding's words as [`Block::settled`] gives them.
@@ -923,6 +1042,40 @@ pub(super) enum Job {
 }
 
 impl Job {
+    fn lives(&self) -> bool {
+        match self {
+            Self::Render(t) => t.strong_count() > 0,
+            Self::Compute(t) => t.strong_count() > 0,
+            Self::Write => true,
+        }
+    }
+
+    /// Where it stands in the queue now. A pipeline that is gone costs nothing: it goes at once.
+    fn key(&self) -> order::Key {
+        let at_once = order::Key { worth: u64::MAX, ..order::Key::default() };
+        match self {
+            Self::Render(t) => t.upgrade().map_or(at_once, |t| t.key()),
+            Self::Compute(t) => t.upgrade().map_or(at_once, |t| t.key()),
+            Self::Write => at_once,
+        }
+    }
+
+    fn row(&self) -> Option<SettledRow> {
+        match self {
+            Self::Render(t) => t.upgrade()?.row(),
+            Self::Compute(t) => t.upgrade()?.row(),
+            Self::Write => None,
+        }
+    }
+
+    fn broke(&self) {
+        match self {
+            Self::Render(t) => t.upgrade().map(|t| t.broke()),
+            Self::Compute(t) => t.upgrade().map(|t| t.broke()),
+            Self::Write => None,
+        };
+    }
+
     fn run(&self) {
         match self {
             Self::Render(t) => t.upgrade().map(|t| t.build()),
@@ -943,17 +1096,14 @@ static WRITES: AtomicBool = AtomicBool::new(false);
 
 fn write_memory() {
     if !WRITES.swap(true, Ordering::AcqRel) {
-        ask((true, usize::MAX, 0), Job::Write);
+        ask(Job::Write);
     }
 }
 
-/// What makes a job come before others: of an earlier run, rank, size.
-type Weight = (bool, usize, usize);
+/// The jobs that wait for a builder, and the signal that one came.
+static JOBS: (StdMutex<order::Queue<Job>>, Condvar) = (StdMutex::new(order::Queue::new()), Condvar::new());
 
-/// Jobs by weight, and the signal that one came.
-static JOBS: (StdMutex<Vec<(Weight, Job)>>, Condvar) = (StdMutex::new(Vec::new()), Condvar::new());
-
-fn ask(weight: Weight, job: Job) {
+fn ask(job: Job) {
     static STARTED: OnceLock<()> = OnceLock::new();
     STARTED.get_or_init(|| {
         for i in 0..THREADS.load(Ordering::Relaxed).max(1) {
@@ -964,7 +1114,7 @@ fn ask(weight: Weight, job: Job) {
         }
     });
     add(&count::waiting, 1);
-    JOBS.0.lock().unwrap_or_else(|e| e.into_inner()).push((weight, job));
+    JOBS.0.lock().unwrap_or_else(|e| e.into_inner()).push(job);
     JOBS.1.notify_one();
 }
 
@@ -973,15 +1123,16 @@ fn builder() {
         let job = {
             let mut jobs = JOBS.0.lock().unwrap_or_else(|e| e.into_inner());
             loop {
-                if let Some(i) = (0..jobs.len()).max_by_key(|&i| jobs[i].0) {
-                    break jobs.swap_remove(i).1;
+                // (weighed now: the screen has changed since it was asked for)
+                if let Some(job) = jobs.take(Job::key) {
+                    break job;
                 }
                 jobs = JOBS.1.wait(jobs).unwrap_or_else(|e| e.into_inner());
             }
         };
         let run = core::panic::AssertUnwindSafe(|| objc2::rc::autoreleasepool(|_| job.run()));
         if std::panic::catch_unwind(run).is_err() {
-            // (its state stays "asked": it is not tried again)
+            job.broke();
             add(&count::failed, 1);
         }
         count::waiting.fetch_sub(1, Ordering::Relaxed);
@@ -1058,6 +1209,13 @@ impl Picker {
         *self = Self { taken, ..Self::default() };
     }
 
+    /// A dispatch of the compute pipeline set now, with `threads` threads (1: not known).
+    pub(super) fn dispatched(&mut self, threads: u64) {
+        if let Some((twins, _)) = &self.compute {
+            twins.used.add(FRAME.load(Ordering::Relaxed), threads);
+        }
+    }
+
     pub(super) fn group(&mut self, index: u32, group: &super::BindGroup) {
         let Some(held) = self.groups.0.get_mut(index as usize) else { return };
         if held.is_some() || group.uniforms.is_some() {
@@ -1078,7 +1236,11 @@ impl Picker {
         self.varied = false;
     }
 
+    /// Before each draw.
     pub(super) fn pick_render(&mut self) -> Pick<super::BuiltRenderPipeline> {
+        if let Some((twins, _)) = &self.render {
+            twins.used.add(FRAME.load(Ordering::Relaxed), 1);
+        }
         match &self.render {
             Some((twins, general)) if self.dirty => {
                 let (picked, general) = (twins.pick(&self.groups), *general);

@@ -360,19 +360,28 @@ was used `uses` times in a file, by label (four lists a label, the last used fir
 next run has it built as soon as the bound buffers hold those words, before any other
 and without the waiting times; the code is that of the last run, so the system's shader
 cache has it. A list that never fits delays the usual way by 30 seconds and is never
-used. `settle_uniforms_first(labels)` names the pipelines that come first otherwise.
+used.
+
+What waits for a builder is weighed again each time one is free (`settled/order.rs`):
+first by what it draws now times its size, then lists of an earlier run, the labels of
+`settle_uniforms_first`, and size. What it draws is its pixels where the renderer says
+them (`settled_uniforms_pixels`, the city bins' shaders), else the draws or dispatched
+threads of its last frame (`settled_uniforms_frame` marks the frames). Every eighth
+turn takes what has waited longest. A build that fails waits a minute, then two, and is
+given up after the third. `settled_uniforms_rows` says of each pipeline on screen
+whether it is settled and since when.
 
 eo-render's `settled_uniforms.rs` (`--settled-uniforms`, off by default) is the
 only user. Test: `cargo test --release -p eo-render --lib settled_uniforms`.
 
-- `src/metal/settled.rs`, `src/metal/settled/memory.rs`: all of it.
+- `src/metal/settled.rs`, `src/metal/settled/memory.rs`, `settled/order.rs`: all of it.
 - `src/metal/mod.rs`: `Buffer::settled` and `staging`, `BindGroup::uniforms`, the
   second field of `RenderPipeline` and `ComputePipeline`, `CommandState::settled`,
   `CommandBuffer::settled`, one call in `Queue::submit`.
 - `src/metal/device.rs`: buffers get a block, bind groups a list, pipelines their
   twins; deferred builds run inside `settled::without`.
 - `src/metal/command.rs`: copies and clears are reported; `flush_render_sizes` and
-  `flush_compute_sizes` set the picked pipeline.
+  `flush_compute_sizes` set the picked pipeline, the two dispatches say their threads.
 - `src/metal/pipeline_threads.rs`: an owned descriptor can be built with another
   module for one stage.
 
