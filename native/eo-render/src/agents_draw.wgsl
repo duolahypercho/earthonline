@@ -2149,6 +2149,7 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
 // sf:end
 // sf:CAR_GLASS+
     c = select(c, select(vec4<f32>(cg_fog + (c.rgb - cg_fog) * car.cg, c.a), vec4<f32>(0.0), car.cg < 0.0), car_on & (car.cg != 1.0));
+    // CAR_RECEIVER_KEEP
 // sf:CAR_DAY_GLASS+
     c = vec4<f32>(c.rgb + cg_direct * ag_dg_sun, c.a); // (`--car-day-glass`) the sun where it reaches into the cabin
 // sf:end
@@ -2195,6 +2196,7 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     let seat = ag_dg_cabin(true, 0.0, false, AG_CG_T_FRONT);
     let seat_lit = c.rgb - cabin_fog;
     c = select(c, vec4<f32>(cabin_fog + seat_lit * seat.x + ag_dg_direct(g, seat_lit, vec3<f32>(1.0 - lk_fog_out)) * seat.y, c.a), in_cabin);
+    // SEAT_RECEIVER_KEEP
 // sf:end
     return c;
 }

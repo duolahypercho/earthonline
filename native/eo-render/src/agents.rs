@@ -444,8 +444,46 @@ pub(crate) fn opaque_receiver_source(cars: &str, input: &str, shade: &str) -> St
         src.push_str("\nvar<private> ag_trace_diffuse: bool;\n");
         src = car_lamps_first(&src, f.garage_lights).unwrap_or(src);
     }
+    receiver_keeps_the_scale(src)
+}
+
+/// (`--car-glass-master`, `--car-day-glass`) A cabin's light is scaled to what its windows let in
+/// after `look_light` wrote down what the traced passes take out of a surface's colour and what
+/// they put in (rt_composite.rs `HOOK`). Both are scaled as the colour was: taken out whole, the
+/// sky left a cabin with less than no blue, or no red. Unchanged without the switches' lines.
+fn receiver_keeps_the_scale(mut src: String) -> String {
+    let sun = if src.contains("var<private> ag_dg_sun: f32") { "ag_dg_sun" } else { "0.0" };
+    let cabin = "select(vec3<f32>(1.0), AG_CF_CABIN, car.fx.y > 0.0)";
+    let calls = [
+        (CAR_RECEIVER_KEEP_AT, format!("    if (car_on) {{\n        ag_receiver_scale(max(car.cg, 0.0) * {cabin}, (max(car.cg, 0.0) + {sun}) * {cabin});\n    }}\n")),
+        (SEAT_RECEIVER_KEEP_AT, "    if (in_cabin) {\n        ag_receiver_scale(vec3<f32>(seat.x), vec3<f32>(seat.x + seat.y));\n    }\n".to_owned()),
+    ];
+    let mut scaled = false;
+    for (at, call) in calls {
+        if src.contains(at) {
+            assert_eq!(src.matches(at).count(), 1, "expected one place to scale a cabin's receiver");
+            src = src.replacen(at, &call, 1);
+            scaled = true;
+        }
+    }
+    if scaled {
+        src.push_str(RECEIVER_SCALE);
+    }
     src
 }
+
+const CAR_RECEIVER_KEEP_AT: &str = "    // CAR_RECEIVER_KEEP\n";
+const SEAT_RECEIVER_KEEP_AT: &str = "    // SEAT_RECEIVER_KEEP\n";
+/// What a surface keeps of its light, and of the sun's own.
+const RECEIVER_SCALE: &str = r#"
+fn ag_receiver_scale(kept: vec3<f32>, sun: vec3<f32>) {
+    rtg_a = vec4<f32>(rtg_a.rgb * kept, rtg_a.a);
+    rtg_b = vec4<f32>(rtg_b.rgb * kept, rtg_b.a);
+    rtg_c = vec4<f32>(rtg_c.rgb * kept, rtg_c.a);
+    rtg_d = vec4<f32>(rtg_d.rgb * kept, rtg_d.a);
+    rtg_k = vec4<f32>(rtg_k.rgb * sun, rtg_k.a);
+}
+"#;
 
 /// (`--car-rt`) Where `car_rt_source` splices the traced reflections into the
 /// cars' module: before the one `look_light` (agents_draw.wgsl `ag_shade`), the
