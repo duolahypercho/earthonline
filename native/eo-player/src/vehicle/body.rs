@@ -1,5 +1,6 @@
 //! What a car's body is made of to the physics: the lower body, a rounded box, and with
-//! `--car-body-shape` the cabin on it, so the air over a bonnet or a pickup's bed is air.
+//! `--car-body-shape` the cabin on it, so the air over a bonnet or a pickup's bed is air. The
+//! bonnet falls to the height of the car's front edge.
 //! Without a [`Cabin`] the box goes up to the roof.
 use super::{CHASSIS_BORDER_RADIUS_M, Vehicle, chassis_round_cuboid};
 use crate::CollisionWorld;
@@ -29,17 +30,21 @@ pub struct Cabin {
     /// Its ends (tail, nose) and half width, at the foot and at the roof.
     pub foot: [f32; 3],
     pub roof: [f32; 3],
+    /// How high the front edge of the bonnet is; `foot_y` or more where there is no bonnet.
+    pub nose_y: f32,
 }
 
 /// The lower body has to be this tall, and the cabin too, for a car to have both.
 const LEAST_PART_M: f64 = 0.2;
+/// A front edge this little under the foot of the glass is a flat front.
+const LEAST_FALL_M: f64 = 0.03;
 
 impl Cabin {
     /// Held inside the car's box (`centre` above the road datum, `half` its size). None where the
     /// box leaves no room for a lower body and a cabin.
     fn within(self, centre: DVec3, half: DVec3) -> Option<Self> {
         let (lo, hi) = (centre - half, centre + half);
-        let finite = [self.foot_y, self.roof_y].iter().chain(&self.foot).chain(&self.roof).all(|v| v.is_finite());
+        let finite = [self.foot_y, self.roof_y].iter().chain(&self.foot).chain(&self.roof).chain([&self.nose_y]).all(|v| v.is_finite());
         let (foot_y, roof_y) = (f64::from(self.foot_y), f64::from(self.roof_y).min(hi.y));
         if !finite || foot_y < lo.y + LEAST_PART_M || roof_y < foot_y + LEAST_PART_M {
             return None;
@@ -50,7 +55,32 @@ impl Cabin {
         };
         let foot = hold(self.foot, [lo.z, hi.z, half.x])?;
         let roof = hold(self.roof, foot)?;
-        Some(Self { foot_y: foot_y as f32, roof_y: roof_y as f32, foot: foot.map(|v| v as f32), roof: roof.map(|v| v as f32) })
+        Some(Self { foot_y: foot_y as f32, roof_y: roof_y as f32, foot: foot.map(|v| v as f32), roof: roof.map(|v| v as f32), nose_y: self.nose_y.clamp((lo.y + LEAST_PART_M) as f32, foot_y as f32) })
+    }
+
+    /// The lower body, in the frame of the car's box: a rounded box, and where a bonnet falls to
+    /// the front edge, one that ends at the windscreen and the bonnet before it.
+    fn lower(&self, centre: DVec3, half: DVec3) -> Option<Vec<(Pose, SharedShape)>> {
+        let (floor, foot_y, nose_y) = (centre.y - half.y, f64::from(self.foot_y), f64::from(self.nose_y));
+        let tall = (foot_y - floor) / 2.0;
+        let down = tall - half.y;
+        let [tail, screen, front] = [-half.z, f64::from(self.foot[1]) - centre.z, half.z];
+        if front - screen < LEAST_PART_M || foot_y - nose_y < LEAST_FALL_M {
+            return Some(vec![(Pose::translation(0.0, down as f32, 0.0), SharedShape::new(chassis_round_cuboid(DVec3::new(half.x, tall, half.z))))]);
+        }
+        let rear = chassis_round_cuboid(DVec3::new(half.x, tall, (screen - tail) / 2.0));
+        let border = CHASSIS_BORDER_RADIUS_M.min(0.25 * (nose_y - floor).min(front - screen));
+        let mut corners = Vec::with_capacity(8);
+        // It reaches a border into the box behind it, as the cabin into the lower body.
+        for (z, top) in [(screen - border, foot_y), (front - border, nose_y)] {
+            for y in [floor + border, top - border] {
+                for x in [border - half.x, half.x - border] {
+                    corners.push(Vector::new(x as f32, (y - centre.y) as f32, z as f32));
+                }
+            }
+        }
+        let bonnet = RoundShape { inner_shape: ConvexPolyhedron::from_convex_hull(&corners)?, border_radius: border as f32 };
+        Some(vec![(Pose::translation(0.0, down as f32, ((tail + screen) / 2.0) as f32), SharedShape::new(rear)), (Pose::IDENTITY, SharedShape::new(bonnet))])
     }
 
     /// Its rounded block, in the frame of the car's box. Four corners a face: the contact
@@ -77,11 +107,9 @@ impl Cabin {
 /// box's frame: the whole box, or its lower part and the cabin.
 pub(crate) fn chassis_shape(centre: DVec3, half: DVec3, cabin: Option<Cabin>) -> SharedShape {
     let parts = cabin.and_then(|c| c.within(centre, half)).and_then(|c| {
-        let floor = centre.y - half.y;
-        let tall = (f64::from(c.foot_y) - floor) / 2.0;
-        let lower = chassis_round_cuboid(DVec3::new(half.x, tall, half.z));
-        let down = Pose::translation(0.0, (tall - half.y) as f32, 0.0);
-        Some(vec![(down, SharedShape::new(lower)), (Pose::IDENTITY, c.block(centre)?)])
+        let mut parts = c.lower(centre, half)?;
+        parts.push((Pose::IDENTITY, c.block(centre)?));
+        Some(parts)
     });
     parts.map_or_else(|| SharedShape::new(chassis_round_cuboid(half)), SharedShape::compound)
 }
@@ -130,7 +158,7 @@ mod tests {
 
     const CENTRE: DVec3 = DVec3::new(0.0, 0.83, 0.05);
     const HALF: DVec3 = DVec3::new(0.94, 0.62, 2.42);
-    const CABIN: Cabin = Cabin { foot_y: 0.95, roof_y: 1.45, foot: [-1.9, 1.0, 0.86], roof: [-1.0, 0.2, 0.6] };
+    const CABIN: Cabin = Cabin { foot_y: 0.95, roof_y: 1.45, foot: [-1.9, 1.0, 0.86], roof: [-1.0, 0.2, 0.6], nose_y: 0.72 };
 
     #[test]
     fn a_cabin_leaves_the_bonnet_free_and_the_box_as_large() {
@@ -142,6 +170,9 @@ mod tests {
         };
         for (x, y, z, cabin) in [
             (0.0, 1.2, 1.9, false),  // over the bonnet
+            (0.0, 0.85, 2.3, false), // over its front edge
+            (0.0, 0.8, 1.7, true),   // in the middle of it
+            (0.9, 0.5, 1.05, true),  // where it meets the box behind it
             (0.0, 1.2, -2.2, false), // over the boot
             (0.0, 1.35, 0.9, false), // before the raked windscreen
             (0.85, 1.35, -0.4, false), // beside the roof, which is narrower than the doors
@@ -165,8 +196,13 @@ mod tests {
             Cabin { roof_y: 1.0, ..CABIN },
             Cabin { foot: [0.0, 0.1, 0.8], ..CABIN },
             Cabin { roof: [-1.0, 0.2, f32::NAN], ..CABIN },
+            Cabin { nose_y: f32::NAN, ..CABIN },
         ] {
             assert!(chassis_shape(CENTRE, HALF, Some(bad)).as_round_cuboid().is_some(), "{bad:?}");
+        }
+        // A van's flat front is the box it was.
+        for flat in [Cabin { nose_y: 0.95, ..CABIN }, Cabin { nose_y: 1.2, ..CABIN }, Cabin { foot: [-1.9, 2.4, 0.86], ..CABIN }] {
+            assert_eq!(parts(&*chassis_shape(CENTRE, HALF, Some(flat))).len(), 2, "{flat:?}");
         }
         // One wider or taller than the box is held inside it.
         let big = Cabin { roof_y: 1.6, foot: [-3.0, 1.0, 1.2], ..CABIN };

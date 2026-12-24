@@ -476,10 +476,16 @@ fn change<T>(with: impl FnOnce(&mut LiveRecords) -> Result<T>) -> Result<T> {
     Ok(out)
 }
 
-/// Make `id` the table's record with exactly `edits` over it (empty: as the table has it).
+/// What the launch line's switches (`--crash-drive`, `--car-own-drive`) gave every car.
+static STARTED: Mutex<Fields> = Mutex::new(Fields::new());
+
+/// Make `id` the table's record with exactly `edits` over it (empty: as the table has it, and
+/// for [`ALL`] as the launch line has it, so one value changed there leaves the switches on).
 /// Returns whether anything changed.
 pub fn replace(id: &str, edits: &Fields) -> Result<bool> {
-    change(|r| r.replace(id, edits))
+    let mut all = if id == ALL { STARTED.lock().unwrap_or_else(|e| e.into_inner()).clone() } else { Fields::new() };
+    all.extend(edits.iter().map(|(k, v)| (k.clone(), v.clone())));
+    change(|r| r.replace(id, &all))
 }
 
 /// Change some values of `id`, over the edits it has.
@@ -504,8 +510,9 @@ pub fn save(native: &Path) -> Result<Vec<Saved>> {
 
 /// Turn a switch every car shares on or off.
 fn set_shared(name: &str, on: bool) {
-    let edit = edit(ALL, &Fields::from([(name.to_owned(), Value::Number(f64::from(u8::from(on))))]));
-    edit.expect("a switch of the table's own");
+    let switch = Fields::from([(name.to_owned(), Value::Number(f64::from(u8::from(on))))]);
+    edit(ALL, &switch).expect("a switch of the table's own");
+    STARTED.lock().unwrap_or_else(|e| e.into_inner()).extend(switch);
 }
 
 /// (`--car-tyre-slip`) Turn the sliding tyre on or off for every car.

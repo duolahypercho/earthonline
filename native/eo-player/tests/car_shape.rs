@@ -13,7 +13,7 @@ impl GroundProvider for Flat {
 
 const MIN: Vec3 = Vec3::new(-0.92, 0.2, -2.4);
 const MAX: Vec3 = Vec3::new(0.92, 1.45, 2.4);
-const CABIN: Cabin = Cabin { foot_y: 0.95, roof_y: 1.45, foot: [-1.9, 0.9, 0.86], roof: [-1.0, 0.1, 0.6] };
+const CABIN: Cabin = Cabin { foot_y: 0.95, roof_y: 1.45, foot: [-1.9, 0.9, 0.86], roof: [-1.0, 0.1, 0.6], nose_y: 0.72 };
 
 fn world() -> CollisionWorld {
     let mut w = CollisionWorld::new(Arc::new(Flat), Arc::new(BuildingSet::empty()), 1);
@@ -61,7 +61,8 @@ fn a_walker_lands_on_the_bonnet() {
     };
     let (roof, bonnet) = (feet(false), feet(true));
     assert!((1.35..1.55).contains(&roof), "the box: {roof}");
-    assert!((0.85..1.05).contains(&bonnet), "the bonnet: {bonnet}");
+    // It falls from 0.95 m under the windscreen to 0.72 m at the front, 0.65 m ahead of here.
+    assert!((0.77..0.87).contains(&bonnet), "the bonnet: {bonnet}");
 }
 
 /// Two players' cars live in worlds of their own; their impulse is solved between the parts.

@@ -54,6 +54,9 @@ impl PeopleBodies {
     }
 }
 
+/// A struck person who comes down by this much in a step lands (3 m/s, a drop of 0.46 m).
+const LEAST_FALL_M: f32 = 0.05;
+
 static STRUCK_PEOPLE: AtomicBool = AtomicBool::new(true);
 
 /// (`--struck-people`, on) Set before the world is made. Off: a person whom a car hits can catch
@@ -182,11 +185,18 @@ impl WalkingBody {
             }
         }
         // Contacts foreseen under a person whom a car throws or pushes along spring them metres up
-        // off the road, so they are for those who walk.
+        // off the road, so they are for those who walk, and for one who falls: as far as they fall
+        // in this step, or a hip goes into the road.
         let body = &mut world.physics.bodies[self.handle];
         let upright = (*body.rotation() * Vector::Y).y >= 0.85;
         self.off_feet = if touched || self.unbalanced > 0 || !upright { 60 } else { self.off_feet.saturating_sub(1) };
-        let foreseen = if self.off_feet > 0 && struck_people() { 0.0 } else { capsule::RADIUS_M as f32 * self.target.scale };
+        let radius = capsule::RADIUS_M as f32 * self.target.scale;
+        let foreseen = if self.off_feet > 0 && struck_people() {
+            let falls = -body.linvel().y * crate::tuning::FIXED_STEP_S as f32;
+            if falls > LEAST_FALL_M { falls.min(radius) } else { 0.0 }
+        } else {
+            radius
+        };
         if body.soft_ccd_prediction() != foreseen {
             body.set_soft_ccd_prediction(foreseen);
         }
@@ -598,7 +608,8 @@ mod tests {
         let car = player.spawn_vehicle(&mut world, 0.0, 0.0, 0.0);
         player.enter_vehicle(car);
         if cabin {
-            let sedan = crate::vehicle::Cabin { foot_y: 0.95, roof_y: 1.45, foot: [-1.9, 1.0, 0.86], roof: [-1.0, 0.2, 0.6] };
+            // The fleet's sedan as eo-agents `the_fleets_cabins_are_measured_on_their_bodies` has it.
+            let sedan = crate::vehicle::Cabin { foot_y: 1.0, roof_y: 1.44, foot: [-2.1, 0.95, 0.815], roof: [-1.0, 0.44, 0.625], nose_y: 0.72 };
             assert!(player.vehicles[car].fit_cabin(&mut world, sedan));
         }
         for _ in 0..60 {
@@ -627,16 +638,19 @@ mod tests {
 
     /// Without the ground's edges ([`crate::world`]) and with contacts foreseen (soft CCD), a person
     /// went up to 16 m into the air. The throws are Toor and Araszewski's for wrap throws, 15th to
-    /// 85th percentile (Docs/VEHICLE-PHYSICS.md).
+    /// 85th percentile, and the heights the spread between simulations (Docs/VEHICLE-PHYSICS.md).
+    /// A box to the roof throws them as far but not as high. With the throttle held it pushes them
+    /// along; over a bonnet they go. Nothing is published for that.
     #[test]
     fn a_struck_person_is_thrown_as_far_as_published_and_stays_low() {
         let published = |kmh: f32| match kmh as u32 {
-            20 => Some([1.9, 5.4]),
-            30 => Some([4.8, 9.6]),
-            40 => Some([8.9, 14.9]),
-            50 => Some([14.0, 21.0]),
+            20 => Some(([1.9, 5.4], [1.0, 1.1])),
+            30 => Some(([4.8, 9.6], [1.05, 1.5])),
+            40 => Some(([8.9, 14.9], [1.2, 1.9])),
+            50 => Some(([14.0, 21.0], [1.5, 2.2])),
             _ => None,
         };
+        let within = |v: f32, [least, most]: [f32; 2], by: f32| (least - by..=most + by).contains(&v);
         let mut wrong = Vec::new();
         for cabin in [false, true] {
             for (brakes, off) in [(true, 0.0), (true, 0.6), (false, 0.0), (false, 0.6)] {
@@ -646,9 +660,15 @@ mod tests {
                     println!("{case}");
                     // Over the roof (1.45 m) they still lie on it. A shoulder or a hip that comes down
                     // hard dips in for a moment.
-                    let low = top < if brakes { 1.6 } else { 2.4 } && deep < 0.1 && sunk <= 3;
-                    let as_published = !brakes || published(kmh).is_none_or(|[least, most]| (least..=most).contains(&far));
-                    if !(low && as_published) {
+                    let most = match (cabin, brakes) {
+                        (false, true) => 1.6,
+                        (false, false) => 2.4,
+                        (true, _) => 3.2,
+                    };
+                    let low = top < most && deep < 0.1 && sunk <= 3;
+                    let as_published = !brakes || published(kmh).is_none_or(|(throw, rise)| within(far, throw, 0.0) && (!cabin || within(top, rise, 0.05)));
+                    let over = !cabin || brakes || kmh < 30.0 || far < 50.0;
+                    if !(low && as_published && over) {
                         wrong.push(case);
                     }
                 }

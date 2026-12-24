@@ -37,7 +37,7 @@ fn promoted_traffic_uses_the_road_pose_before_exchanging_impact_momentum() {
             player.fixed_step(&mut world, &StepInput::default());
         }
 
-        let cabin = |foot_y: f32, roof_y: f32| Cabin { foot_y, roof_y, foot: [-1.8, 0.9, 0.84], roof: [-1.0, 0.2, 0.6] };
+        let cabin = |foot_y: f32, roof_y: f32| Cabin { foot_y, roof_y, foot: [-1.8, 0.9, 0.84], roof: [-1.0, 0.2, 0.6], nose_y: foot_y - 0.23 };
         if shaped {
             assert!(player.vehicles[car].fit_cabin(&mut world, cabin(0.95, 1.45)));
         }
