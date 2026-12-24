@@ -1628,7 +1628,8 @@ fn visit_fallbacks(family: crate::motion::Family) -> &'static [crate::motion::Fa
     use crate::motion::Family as F;
     match family {
         F::SitBenchPhone | F::SitDown | F::StandUp => &[F::SitBench, F::SitChair],
-        F::SitBench | F::SitLounge => &[F::SitChair, F::Sit],
+        F::SitBench => &[F::SitChair, F::Sit],
+        F::SitLounge => &[F::SitBench, F::SitChair, F::Sit],
         F::PhoneBrowse => &[F::Text, F::Call],
         F::LeanWall | F::FaregateTap | F::TvmUse => &[F::Wait, F::Idle],
         _ => &[],
@@ -1660,7 +1661,7 @@ mod visit_motion_tests {
         let mut lib = Library::default();
         let slot = crate::CLIP_PHONE as usize;
         lib.meta.motion.loops[slot].push(LoopMeta { family: Family::SitBench, first: 0, frames: 1, seconds: 1.0, ..Default::default() });
-        for (family, progress) in [(Family::SitBench, None), (Family::SitBenchPhone, None), (Family::SitDown, Some(0.5)), (Family::StandUp, Some(0.5))] {
+        for (family, progress) in [(Family::SitBench, None), (Family::SitBenchPhone, None), (Family::SitLounge, None), (Family::SitDown, Some(0.5)), (Family::StandUp, Some(0.5))] {
             let mut a = GpuAgent { clip: crate::CLIP_IDLE, ..Default::default() };
             assert_eq!(apply_visit_motion(&lib, &mut a, family, "k", 3.0, 0.2, progress), Some(Family::SitBench), "{family:?}");
             assert_eq!(a.clip, crate::CLIP_PHONE, "{family:?}");
