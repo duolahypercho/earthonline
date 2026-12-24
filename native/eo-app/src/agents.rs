@@ -5393,6 +5393,10 @@ impl AgentRuntime {
                             crate::subway_life::append_capture_commuters(lib, &self.ground, focus, self.rail_view_time.unwrap_or(pose_time), &mut self.scratch);
                         }
                     }
+                    if self.dent_cars.finding() {
+                        let first = self.scratch.len();
+                        self.dent_cars.see(self.parked.iter().enumerate().map(|(i, a)| (parked_id(a), first + i, a)));
+                    }
                     if self.physical_traffic.is_empty() {
                         self.scratch.extend_from_slice(&self.parked);
                     } else {
