@@ -7439,6 +7439,21 @@ mod house_tests {
         assert!(p.character.grounded && (p.character.feet().y - y).abs() < 0.03,
             "walker at {:?}, drawn deck at {y}", p.character.feet());
     }
+    /// The start's processor work with a launch's own switches, for its `startup:` lines
+    /// (`EO_LOAD_ARGS`: a file with one argument a line). No window and no device.
+    #[test]
+    #[ignore = "a measurement: EO_LOAD_ARGS=<file> ... --ignored start_load_times --nocapture"]
+    fn start_load_times() {
+        let _guard = world_lock();
+        let file = std::env::var("EO_LOAD_ARGS").expect("EO_LOAD_ARGS");
+        let given: Vec<String> = std::fs::read_to_string(file).unwrap().lines().map(str::to_owned).collect();
+        let (args, _) = parse(&given).unwrap();
+        let start = std::time::Instant::now();
+        let world = load_world(&args).unwrap();
+        eprintln!("start_load_times: the world in {:.1} s", start.elapsed().as_secs_f64());
+        drop(world);
+    }
+
     #[test]
     fn beaver_street_to_bed_and_top_floor() {
         check_beaver_walk(false, false, false, false, false);
