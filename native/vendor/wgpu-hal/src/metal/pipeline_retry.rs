@@ -33,6 +33,14 @@ pub(super) fn for_size() -> bool {
     FOR_SIZE.get()
 }
 
+/// The labels built for size because the compiler refused them, in order.
+pub fn built_for_size() -> std::vec::Vec<String> {
+    let refused = REFUSED.lock().unwrap_or_else(|err| err.into_inner());
+    let mut labels: std::vec::Vec<_> = refused.iter().flatten().cloned().collect();
+    labels.sort();
+    labels
+}
+
 /// Whether the build on this thread follows an interrupted one: no library
 /// kept from before may serve it.
 pub(super) fn fresh() -> bool {
@@ -129,6 +137,8 @@ mod tests {
         // (then a bystander itself: again for size, alone)
         assert_eq!(run("refused", &[Err(GONE), Ok(3)]), (Ok(3), vec![true, true]));
         assert_eq!(run("another", &[Ok(4)]), (Ok(4), vec![false]));
+        let listed = built_for_size();
+        assert!(listed.contains(&"refused".to_string()) && !listed.contains(&"another".to_string()));
     }
 
     #[test]

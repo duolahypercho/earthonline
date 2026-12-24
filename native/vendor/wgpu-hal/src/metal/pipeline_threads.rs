@@ -387,6 +387,7 @@ fn pool() -> &'static Mutex<mpsc::Sender<Arc<dyn Build>>> {
 
 #[path = "pipeline_retry.rs"]
 mod pipeline_retry;
+pub use pipeline_retry::built_for_size;
 
 /// See `pipeline_retry`.
 pub(super) fn for_size() -> bool {
