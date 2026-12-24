@@ -492,7 +492,7 @@ mod tests {
                                     validate(&probe_window(waves::probe_rays(&probes, true)), "rt_trace");
                                     validate(&waves::probe_shade(&probes), "rt_wave_shade");
                                     if features.light_field && features.radiance_cache && on {
-                                        for (_, _, entry, source) in hit_cache::ADAPTIVE_PROBES.kernels(&probes) {
+                                        for (_, _, entry, source) in hit_cache::ADAPTIVE_PROBES.kernels(&probes, false) {
                                             validate(&source, entry);
                                         }
                                     }

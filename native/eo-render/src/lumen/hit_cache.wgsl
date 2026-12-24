@@ -338,3 +338,154 @@ fn lh_answer(at: u32) -> LhAnswer {
     if (state == RT_REC_SCREEN) { return LhAnswer(bitcast<vec3f>(r.ids.xyz), 0., true); }
     return LhAnswer(vec3f(0.), 0., false);
 }
+// hit:regions
+// (`--hit-cache-regions`) The world in cubes of LR_SIZE metres, hashed. A rested
+// cell that is lit again adds how far its new sample is from its mean to its
+// cube; cells are lit on frames of their own, so some of a cube's are in every
+// frame. A cube whose differences do not cancel is awake: its cells are lit
+// every frame and keep few samples. A calm one rests its cells longer.
+const LR_SIZE: f32 = 4.;
+const LR_COUNT: u32 = 32768u;
+const LR_HEAD: u32 = 16u;        // words before the records
+const LR_WORDS: u32 = 8u;        // e, e2, m, n, cube, awake until, window's start, spare
+const LR_REST: u32 = 32u;        // frames a calm cube's cells rest
+const LR_AWAKE: u32 = 24u;       // frames a cube stays awake
+const LR_KEEP: u32 = 3u;         // samples an awake cube's mean holds
+const LR_ENOUGH: u32 = 24u;      // samples before a verdict
+const LR_FULL: u32 = 640u;       // the sums start again at this many
+const LR_WINDOW: u32 = 48u;      // or after this many frames
+const LR_TAU: f32 = .08;         // the least change of the mean light that wakes
+const LR_Z: f32 = 4.;            // and how far out of the samples' own noise it must be
+const LR_REACH: f32 = 8.;        // metres round changed geometry that wake
+const LR_JUMP: f32 = .02;        // a turn of the sun in one frame that wakes all
+const LR_DRIFT: f32 = .000022;   // a turning sun above this: rest as without regions
+const LR_AWAKE_COUNT: u32 = 0u;  // header: awake cubes of the last pass
+const LR_REFRESHES: u32 = 1u;    // samples judged
+const LR_WAKE_TEST: u32 = 2u;    // wakes by the samples, by changed geometry, of everything
+const LR_WAKE_BOX: u32 = 3u;
+const LR_WAKE_ALL: u32 = 4u;
+const LR_REQUEST: u32 = 5u;      // the processor asks to wake all (a lamp switch, a cut)
+const LR_ALL_UNTIL: u32 = 6u;
+const LR_RESTING: u32 = 7u;      // this frame's rest
+const LR_SUN: u32 = 8u;          // 3 words: the sun of the last frame
+const LR_OFF: u32 = 11u;         // (lab) 1: as without the regions
+@group(2) @binding(35) var<storage, read_write> lr_regions: array<atomic<u32>>;
+var<private> lr_is_awake: bool;
+
+fn lr_get(at: u32) -> u32 { return atomicLoad(&lr_regions[at]); }
+fn lr_cube(p: vec3f) -> vec3i { return vec3i(floor(p / LR_SIZE)); }
+// Ten bits an axis and never zero. Two cubes that share a record wake together.
+fn lr_name(c: vec3i) -> u32 {
+    let w = vec3u(c) & vec3u(1023u);
+    return (w.x | (w.y << 10u) | (w.z << 20u)) + 1u;
+}
+fn lr_at(c: vec3i) -> u32 { return LR_HEAD + LR_WORDS * (rt_pcg(lr_name(c)) % LR_COUNT); }
+fn lr_ahead(until: u32) -> bool {
+    let left = (until - lh_frame()) & LH_FRAMES;
+    return left != 0u && left <= LR_AWAKE;
+}
+fn lr_awake(at: u32) -> bool { return lr_ahead(lr_get(at + 5u)) || lr_ahead(lr_get(LR_ALL_UNTIL)); }
+
+// `lh_wants` with the cube's say: every frame where it is awake, a long rest where it is calm.
+fn lr_wants(state: u32, p: vec3f) -> bool {
+    let seen = state & 255u;
+    if (lr_get(LR_OFF) != 0u) { return lh_wants(state); }
+    if (seen == 0u) { return true; }
+    let age = (lh_frame() - (state >> 8u)) & LH_FRAMES;
+    if (seen < LH_QUICK || lr_awake(lr_at(lr_cube(p)))) { return age >= 1u; }
+    return age >= lr_get(LR_RESTING);
+}
+
+// A value in [-1, 1] as a whole number, rounded by chance so that sums are right
+// however small the values are.
+fn lr_fixed(v: f32, scale: f32, seed: u32) -> u32 {
+    return u32(i32(floor(v * scale + f32(rt_pcg(seed) >> 8u) / 16777216.)));
+}
+
+// Before `lh_learn`: the sample it is about to add against the mean the cell holds.
+fn lr_note(at: u32, p: vec3f, light: vec3f) {
+    lr_is_awake = false;
+    let word = lh_slots[at];
+    if (word >= LH_MISS || (word & LH_WRITES) == 0u || lr_get(LR_OFF) != 0u) { return; }
+    let slot = word & LH_SLOT;
+    let c = lr_cube(p);
+    let r = lr_at(c);
+    lr_is_awake = lr_awake(r);
+    let seen = lh_cells[slot].state & 255u;
+    if (seen < 2u || seen >= LH_WATER) { return; }
+    let bound = max(6., lk_luma(look.key.xyz));
+    let now = clamp(lk_luma(light) / bound, 0., 1.);
+    let was = clamp(lk_luma(lh_cells[slot].light) / bound, 0., 1.);
+    let e = now - was;
+    let seed = at ^ (lh_frame() * 0x9e3779b9u);
+    atomicStore(&lr_regions[r + 4u], lr_name(c));
+    atomicAdd(&lr_regions[r], lr_fixed(e, 4096., seed));
+    atomicAdd(&lr_regions[r + 1u], lr_fixed(e * e, 65536., seed ^ 0x2545f491u));
+    atomicAdd(&lr_regions[r + 2u], lr_fixed(was, 4096., seed ^ 0x7f4a7c15u));
+    atomicAdd(&lr_regions[r + 3u], 1u);
+}
+
+fn lr_keep(keep: u32) -> u32 { return select(keep, LR_KEEP, lr_is_awake); }
+// hit:resolve
+// Once a frame, before the rays: the frame's number, the sun and the requests.
+@compute @workgroup_size(1)
+fn lr_begin() {
+    let sun = normalize(look.sun.xyz);
+    let was = vec3f(bitcast<f32>(lr_get(LR_SUN)), bitcast<f32>(lr_get(LR_SUN + 1u)), bitcast<f32>(lr_get(LR_SUN + 2u)));
+    let turned = select(length(sun - was), 0., all(was == vec3f(0.)));
+    atomicStore(&lr_regions[LR_SUN], bitcast<u32>(sun.x));
+    atomicStore(&lr_regions[LR_SUN + 1u], bitcast<u32>(sun.y));
+    atomicStore(&lr_regions[LR_SUN + 2u], bitcast<u32>(sun.z));
+    atomicStore(&lr_regions[LR_RESTING], select(LR_REST, LH_REST, turned > LR_DRIFT));
+    let asked = lr_get(LR_REQUEST) != 0u;
+    atomicStore(&lr_regions[LR_REQUEST], 0u);
+    if (asked || turned > LR_JUMP) {
+        atomicStore(&lr_regions[LR_ALL_UNTIL], (lh_frame() + LR_AWAKE) & LH_FRAMES);
+        atomicAdd(&lr_regions[LR_WAKE_ALL], 1u);
+    }
+    atomicStore(&lr_regions[LR_AWAKE_COUNT], 0u);
+}
+
+fn lr_wake(at: u32) { atomicStore(&lr_regions[at + 5u], (lh_frame() + LR_AWAKE) & LH_FRAMES); }
+
+// Each cube's verdict on what the last frames' samples said, and changed geometry.
+@compute @workgroup_size(64)
+fn lr_resolve(@builtin(global_invocation_id) item: vec3<u32>) {
+    let r = LR_HEAD + LR_WORDS * item.x;
+    let name = lr_get(r + 4u);
+    if (name == 0u) { return; }
+    // the cube of that name nearest the eye
+    let w = vec3i(vec3u((name - 1u) & 1023u, ((name - 1u) >> 10u) & 1023u, ((name - 1u) >> 20u) & 1023u));
+    let eye = lr_cube(rt.cam.xyz);
+    let c = eye + ((w - eye + vec3i(512)) & vec3i(1023)) - vec3i(512);
+    let lo = vec3f(c) * LR_SIZE - vec3f(LR_REACH);
+    let hi = vec3f(c + vec3i(1)) * LR_SIZE + vec3f(LR_REACH);
+    for (var i = 0u; i < min(u32(rt_water.lights.w), 4u); i++) {
+        if (all(rt_water.changes[i][0].xyz <= hi) && all(rt_water.changes[i][1].xyz >= lo)) {
+            if (!lr_awake(r)) { atomicAdd(&lr_regions[LR_WAKE_BOX], 1u); }
+            lr_wake(r);
+        }
+    }
+    let n = lr_get(r + 3u);
+    let e = f32(bitcast<i32>(lr_get(r))) / 4096.;
+    let e2 = f32(lr_get(r + 1u)) / 65536.;
+    let m = f32(lr_get(r + 2u)) / 4096.;
+    let moved = n >= LR_ENOUGH && abs(e) > LR_TAU * m && e * e > LR_Z * LR_Z * e2;
+    if (moved) {
+        atomicAdd(&lr_regions[LR_WAKE_TEST], 1u);
+        lr_wake(r);
+        // light travels: the cubes beside this one too
+        for (var k = 0u; k < 6u; k++) {
+            var side = vec3i(0);
+            side[k / 2u] = select(-1, 1, (k & 1u) == 1u);
+            lr_wake(lr_at(c + side));
+        }
+    }
+    let age = (lh_frame() - lr_get(r + 6u)) & LH_FRAMES;
+    if (moved || n >= LR_FULL || age >= LR_WINDOW) {
+        atomicAdd(&lr_regions[LR_REFRESHES], n);
+        for (var k = 0u; k < 4u; k++) { atomicStore(&lr_regions[r + k], 0u); }
+        atomicStore(&lr_regions[r + 6u], lh_frame());
+    }
+    if (lr_awake(r)) { atomicAdd(&lr_regions[LR_AWAKE_COUNT], 1u); }
+}
