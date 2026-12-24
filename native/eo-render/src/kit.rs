@@ -4851,6 +4851,12 @@ pub fn shared_kit_city(spawn_wait: std::time::Duration, build_wait: std::time::D
 /// Build the planner's city off the render thread (load time). `street_tag`:
 /// the street world's `structures_tag` (empty without the structures' joins).
 pub fn spawn_kit_city(city: Arc<eo_data::City>, repo_root: PathBuf, palette: Vec<String>, streets: bool, street_tag: String) -> Receiver<Result<(Arc<KitCity>, String), String>> {
+    spawn_kit_city_from(None, city, repo_root, palette, streets, street_tag)
+}
+
+/// [`spawn_kit_city`] with the planner's city the load already built from the same data
+/// (`made`), which is then not built again.
+pub fn spawn_kit_city_from(made: Option<Arc<KitCity>>, city: Arc<eo_data::City>, repo_root: PathBuf, palette: Vec<String>, streets: bool, street_tag: String) -> Receiver<Result<(Arc<KitCity>, String), String>> {
     let (tx, rx) = std::sync::mpsc::channel();
     SHARED_STATE.store(1, std::sync::atomic::Ordering::Release);
     // (stage S1) the shop signs' words drawn meanwhile (with `--facade-clutter`; the renderer waits for them).
@@ -4858,8 +4864,13 @@ pub fn spawn_kit_city(city: Arc<eo_data::City>, repo_root: PathBuf, palette: Vec
     std::thread::spawn(move || {
         let r = (|| {
             eo_data::roof_colours::install(&repo_root); // before the planner and the cache key read it
-            let tenancy = eo_kit::tenancy::Tenancy::load(&repo_root)?;
-            let kc = Arc::new(KitCity::build(&city, &tenancy, &eo_kit::city::load_exclusions()));
+            let kc = match made {
+                Some(kc) => kc,
+                None => {
+                    let tenancy = eo_kit::tenancy::Tenancy::load(&repo_root)?;
+                    Arc::new(KitCity::build(&city, &tenancy, &eo_kit::city::load_exclusions()))
+                }
+            };
             let _ = SHARED_CITY.set(kc.clone());
             Ok((kc, inputs_key_with(&repo_root, &palette, streets, &street_tag)))
         })();

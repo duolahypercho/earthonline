@@ -3456,6 +3456,16 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     let t = Instant::now();
     let city = Arc::new(City::load(&paths)?);
     let city_ms = t.elapsed().as_secs_f64() * 1e3;
+    // the planner's city, once: built beside the load for the walk-in house to be found in, and
+    // handed to the kit's thread (it reads the city, the tenancy and the exclusions, nothing later).
+    let kit_city_job = (eo_render::kit::enterable_houses() && eo_render::enterable::house_interior_detail()).then(|| {
+        let (city, root) = (city.clone(), paths.repo_root.clone());
+        std::thread::spawn(move || {
+            let tenancy = eo_kit::tenancy::Tenancy::load(&root)?;
+            Ok::<_, String>(Arc::new(eo_kit::city::KitCity::build(&city, &tenancy, &eo_kit::city::load_exclusions())))
+        })
+    });
+    let mut kit_city_job = kit_city_job;
     if use_site_driveways {
         let find = |id: &str| city.buildings.iter().find(|b| b.id.trim_start_matches("sf-building-") == id);
         let canopy = find(gas_station::CANOPY_ID).ok_or_else(|| anyhow::anyhow!("missing the fuel canopy's footprint ({})", gas_station::CANOPY_ID))?;
@@ -3819,12 +3829,14 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     // hero assets, warm ceiling lighting, local reflection probes, and walkable furniture collision
     // for the featured Sunset stucco-row house on 37th Avenue.
     laps.lap("load: Beaver Street house");
+    let mut kit_city_made = None;
     let (stucco_house, mut stucco_house_hero_lib) = if eo_render::kit::enterable_houses()
         && eo_render::enterable::house_interior_detail()
         && let (Some(sw), Some(kl)) = (street_world.as_deref(), kit_lib.as_ref())
     {
-        let tenancy = eo_kit::tenancy::Tenancy::load(&paths.repo_root).map_err(|e| anyhow::anyhow!("{e}"))?;
-        let kc = eo_kit::city::KitCity::build(&city, &tenancy, &eo_kit::city::load_exclusions());
+        let job = kit_city_job.take().ok_or_else(|| anyhow::anyhow!("the planner's city was not asked for"))?;
+        let kc = job.join().map_err(|_| anyhow::anyhow!("the planner's city did not build"))?.map_err(|e| anyhow::anyhow!("{e}"))?;
+        kit_city_made = Some(kc.clone());
         laps.lap("load: walk-in house, the kit city to find it");
         let found = kit_doors::walk_in_house(&kc, &city, sw);
         laps.lap("load: walk-in house, finding it");
@@ -3948,7 +3960,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     eo_street::options::set_urban_curb_edges(args.urban_curb_edges);
         eo_render::wall_settings::set_city(scoped_settings::in_city, eo_data::geo::GeoFrame::of_city(&city.meta));
         eo_render::veg_family::catalog::plant_settings::set_city(scoped_settings::in_city, eo_data::geo::GeoFrame::of_city(&city.meta));
-        kit_city_rx = Some(eo_render::kit::spawn_kit_city(city.clone(), paths.repo_root.clone(), set.palette.clone(), args.streets, street_tag));
+        kit_city_rx = Some(eo_render::kit::spawn_kit_city_from(kit_city_made.take(), city.clone(), paths.repo_root.clone(), set.palette.clone(), args.streets, street_tag));
         set.streets = street_world.clone();
         kit_set = Some(Arc::new(set));
         // (`--shop-light`, `--neon-lights`) the shop windows' & neon signs' lights are placed
