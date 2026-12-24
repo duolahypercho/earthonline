@@ -431,6 +431,8 @@ pub struct FacadeGpu {
     glass: std::sync::Mutex<crate::glass_settings::BuildingGlass>,
     /// (`--tower-glass`) How many of the grids' changes the table's last rows have (tower_glass.rs).
     grids: std::sync::Mutex<usize>,
+    /// (`--facade-sun`) ... and which mirrors of the sun, after them (facade_sun.rs).
+    mirrors: std::sync::Mutex<crate::facade_sun::Map>,
     /// Per Blender building (the first LOD groups): its weathering record.
     pub weather_buf: wgpu::Buffer,
     pub weather_capacity: u32,
@@ -472,11 +474,12 @@ impl FacadeGpu {
             ..Default::default()
         });
         let glass = std::sync::Mutex::new(crate::glass_settings::BuildingGlass::new(group_count));
-        Self { age_buf, glass, grids: Default::default(), weather_buf, weather_capacity, detail: std::sync::Mutex::new(detail), detail_sampler, bytes: age_bytes + weather_capacity as u64 * WEATHER_RECORD_BYTES }
+        Self { age_buf, glass, grids: Default::default(), mirrors: Default::default(), weather_buf, weather_capacity, detail: std::sync::Mutex::new(detail), detail_sampler, bytes: age_bytes + weather_capacity as u64 * WEATHER_RECORD_BYTES }
     }
 
-    /// Once a frame: the glass a live setting gave some buildings (`region`: these, else the city's).
-    pub(crate) fn update_glass(&self, q: &wgpu::Queue, region: Option<&std::sync::Arc<[crate::glass_settings::Owner]>>) {
+    /// Once a frame: the glass a live setting gave some buildings (`region`: these, else the city's),
+    /// and what tower_glass.rs and facade_sun.rs have new, `sun` the direction to it.
+    pub(crate) fn update_glass(&self, q: &wgpu::Queue, region: Option<&std::sync::Arc<[crate::glass_settings::Owner]>>, eye: glam::Vec3, sun: glam::Vec3) {
         let write = |row: u64, rows: &[[f32; 4]]| q.write_buffer(&self.age_buf, row * 16, bytemuck::cast_slice(rows));
         let mut glass = self.glass.lock().unwrap();
         match region {
@@ -487,6 +490,9 @@ impl FacadeGpu {
         crate::tower_glass::flush(&mut self.grids.lock().unwrap(), |row, grid| {
             q.write_buffer(&self.age_buf, (first + row) * 16, bytemuck::cast_slice(grid));
         });
+        if let Some(rows) = self.mirrors.lock().unwrap().update(eye, sun, region.map(|r| &r[..])) {
+            q.write_buffer(&self.age_buf, self.age_buf.size() - 16 * rows.len() as u64, bytemuck::cast_slice(&rows));
+        }
     }
 
     pub fn detail_texture(d: &wgpu::Device, q: &wgpu::Queue, w: u32, h: u32, levels: &[Vec<u8>]) -> wgpu::Texture {

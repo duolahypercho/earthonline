@@ -402,6 +402,7 @@ pub fn wgsl_constants() -> String {
     ));
     s.push_str(&crate::tower_glass::wgsl_constants());
     s.push_str(&crate::reflected_city::wgsl_constants());
+    s.push_str(&crate::facade_sun::wgsl());
     s
 }
 

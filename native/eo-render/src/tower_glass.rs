@@ -39,9 +39,9 @@ pub fn on() -> bool {
     crate::lab::toggle_bool("tower_glass", at_start())
 }
 
-/// Rows of the facades' table the grids take, two a facade.
+/// Rows of the facades' table the grids take, two a facade, and facade_sun.rs's after them.
 pub fn rows() -> u32 {
-    if at_start() { 2 * FACADES as u32 } else { 0 }
+    if at_start() { 2 * FACADES as u32 + crate::facade_sun::rows() } else { 0 }
 }
 
 pub fn wgsl_constants() -> String {
@@ -267,9 +267,18 @@ fn sheets(vertices: &[Vertex], glass: &[u32]) -> Vec<Face> {
     faces
 }
 
+/// Whose glass it is: what tells buildings apart, its group in the facades' table, and the names of the
+/// palette's materials.
+pub struct Owner<'a> {
+    pub id: u64,
+    pub group: u32,
+    pub palette: &'a [String],
+}
+
 /// Writes into a building's glass which facade grid each sheet is in. `glass` and `solid` are its
-/// triangles by the material's kind, over `vertices`; `owner` tells buildings apart.
-pub fn stamp(vertices: &mut [Vertex], glass: &[u32], solid: &[u32], owner: u64) {
+/// triangles by the material's kind, over `vertices`.
+pub fn stamp(vertices: &mut [Vertex], glass: &[u32], solid: &[u32], owner: &Owner) {
+    crate::facade_sun::forget(owner.id);
     for f in sheets(vertices, glass) {
         // rectangles on the facade, by their corners in centimetres: both triangles of one span it
         let mut parts = HashMap::new();
@@ -286,14 +295,18 @@ pub fn stamp(vertices: &mut [Vertex], glass: &[u32], solid: &[u32], owner: u64) 
             let part = span(&at);
             parts.insert(part.map(|p| p.map(|v| (v * 100.0).round() as i32)), part);
         }
-        let grid = measure(&parts.into_values().collect::<Vec<_>>(), &f.at);
+        let parts: Vec<Part> = parts.into_values().collect();
+        let grid = measure(&parts, &f.at);
         let row = grid.as_ref().map(|g| {
             let r = [[-f.n[1], f.n[0], f.off, g.bar], [g.pane, g.storey, g.top, g.glass]];
             (r.map(|r| r.map(|v| v as f32)), g.bands + g.bars)
         });
         let heading = (f.n[1].atan2(f.n[0]).to_degrees() / 2.0).round();
-        let key = (owner, [heading, (2.0 * f.off).round(), f.at[0][0].round(), f.at[1][0].round()].map(|v| v as i32));
+        let key = (owner.id, [heading, (2.0 * f.off).round(), f.at[0][0].round(), f.at[1][0].round()].map(|v| v as i32));
         let found = TABLE.lock().unwrap().get_or_insert_default().add(key, row.as_ref());
+        let first = &vertices[f.verts[0] as usize];
+        let material = owner.palette.get((first.color >> 24) as usize).map_or("", String::as_str);
+        crate::facade_sun::add(owner.id, key.1, mirror(&f, &parts, found, crate::facade_sun::glass_kind(material, (first.normal >> 24) as u8 as i8 <= 0) + 8 * owner.group));
         let own = grid.map_or(0, |g| BANDS | if g.bars > 0 { BARS } else { 0 });
         for &i in &f.verts {
             let v = &mut vertices[i as usize];
@@ -309,8 +322,22 @@ pub fn stamp(vertices: &mut [Vertex], glass: &[u32], solid: &[u32], owner: u64) 
     }
 }
 
-/// `stamp` for the buildings of a loaded kit tile; `glazed` by palette slot.
-pub fn stamp_pack(pack: &mut crate::kit::Pack, glazed: &[bool]) {
+/// The sheet as a mirror of the sun (facade_sun.rs), its panes those of its row, or without one those
+/// that rooms.wgsl `rm_pane_normal` gives a sheet: 1.5 x 1.8 m from the world's origin.
+fn mirror(f: &Face, parts: &[Part], row: Option<u16>, glass: u32) -> crate::facade_sun::Mirror {
+    let row = row.and_then(|i| TABLE.lock().unwrap().as_ref().map(|t| t.rows[usize::from(i) - 1]));
+    let share = if row.is_some() {
+        1.0 // (the row has the bands, which are most of what is not glass)
+    } else {
+        let area = |p: &Part| (p[0][1].min(f.at[0][1]) - p[0][0].max(f.at[0][0])).max(0.0) * (p[1][1].min(f.at[1][1]) - p[1][0].max(f.at[1][0])).max(0.0);
+        (1.0 - parts.iter().map(area).sum::<f64>() / area(&f.at)).clamp(0.0, 1.0)
+    };
+    let [at, size] = row.unwrap_or([[-f.n[1], f.n[0], f.off, 0.0].map(|v| v as f32), [1.5, 1.8, 0.0, 1.8]]);
+    crate::facade_sun::Mirror([at, size, [f.at[0][0], f.at[0][1], f.at[1][0], f.at[1][1]].map(|v| v as f32), [glass as f32, share as f32, 0.0, 0.0]])
+}
+
+/// `stamp` for the buildings of a loaded kit tile.
+pub fn stamp_pack(pack: &mut crate::kit::Pack, set: &crate::kit::KitSet) {
     if !at_start() {
         return;
     }
@@ -320,10 +347,11 @@ pub fn stamp_pack(pack: &mut crate::kit::Pack, glazed: &[bool]) {
             continue;
         }
         let of = |glass: bool| -> Vec<u32> {
-            let kind = |pal: u8| glazed.get(usize::from(pal)).copied().unwrap_or(false);
+            let kind = |pal: u8| set.palette_glass.get(usize::from(pal)).copied().unwrap_or(false);
             b.splits.iter().filter(|s| kind(s.2) == glass).flat_map(|&(s, c, _)| &pack.indices[s as usize..(s + c) as usize]).copied().collect()
         };
-        stamp(vertices, &of(true), &of(false), u64::from(b.building));
+        let group = set.building_group.get(b.building as usize).copied().unwrap_or(0);
+        stamp(vertices, &of(true), &of(false), &Owner { id: u64::from(b.building), group, palette: &set.palette });
     }
 }
 
@@ -391,7 +419,7 @@ mod tests {
 
         fn stamped(mut self, owner: u64) -> (Self, [u8; 4]) {
             let (glass, solid) = (self.glass.clone(), self.solid.clone());
-            stamp(&mut self.v, &glass, &solid, owner);
+            stamp(&mut self.v, &glass, &solid, &Owner { id: owner, group: 0, palette: &[] });
             let c: Vec<_> = glass.iter().map(|&i| self.v[i as usize].color.to_le_bytes()).collect();
             assert!(c.iter().all(|x| *x == c[0]), "one sheet, one row");
             (self, c[0])

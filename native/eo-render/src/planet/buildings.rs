@@ -206,9 +206,8 @@ impl Buildings {
             self.indices.extend_from_slice(indices);
         }
         if crate::tower_glass::at_start() {
-            let mut owner = std::hash::DefaultHasher::new();
-            std::hash::Hash::hash(&self.owners[group as usize].id, &mut owner);
-            crate::tower_glass::stamp(vertices, &glazing, &solid, std::hash::Hasher::finish(&owner));
+            let id = crate::facade_sun::region_owner(&self.owners[group as usize].id);
+            crate::tower_glass::stamp(vertices, &glazing, &solid, &crate::tower_glass::Owner { id, group, palette: &kit.palette });
         }
         Ok(())
     }
