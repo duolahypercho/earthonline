@@ -847,9 +847,8 @@ impl CityBins {
         if tubes {
             self.lamp_bins(&mut c, &mut bins);
         }
-        // near shaders only with every old-light shader that makes up for them
-        let old = (0..old_light::NEAR_LISTS).all(|i| self.sources[i].is_none() || c.old[i].is_some());
-        let near = self.old.is_some() && old && self.near.load(Ordering::Relaxed);
+        // (`set_near` sends no triangle near in a list without its old-light shader)
+        let near = self.old.is_some() && self.near.load(Ordering::Relaxed);
         let mut targets = self.targets.lock().unwrap();
         if targets.as_ref().is_none_or(|t| t.size != size) {
             *targets = Some(Arc::new(self.make_targets(size)));
@@ -872,14 +871,18 @@ impl CityBins {
         if self.old.is_none() {
             return;
         }
-        let (ready, special) = {
+        // Near triangles only in lists whose old-light shader makes up for them: the lists
+        // from the first up to the last before one without it (a shader that did not build
+        // keeps its list, and those after it, whole).
+        let (made, special) = {
             let c = self.choice.lock().unwrap();
             let made = |i: usize| self.sources[i].is_none() || c.old[i].is_some();
-            ((0..old_light::NEAR_LISTS).all(made), made(old_light::SPECIAL))
+            ((0..old_light::NEAR_LISTS).take_while(|&i| made(i)).count(), made(old_light::SPECIAL))
         };
         // (without the special list's old-light shader its triangles keep their whole one)
-        let near = near.filter(|_| ready).map(|mut n| {
-            if !special { n.top[0] = old_light::last_list(1); }
+        let near = near.filter(|_| made > 0).map(|mut n| {
+            if made < old_light::NEAR_LISTS { n.top[0] = made as u32 - 1; }
+            else if !special { n.top[0] = old_light::last_list(1); }
             n
         });
         self.near.store(near.is_some(), Ordering::Relaxed);
@@ -1504,6 +1507,7 @@ impl crate::Renderer {
             let c = b.choice.lock().unwrap();
             serde_json::json!({
                 "near_this_frame": b.near.load(Ordering::Relaxed),
+                "kept_whole_by": traced_near::kept_whole(),
                 "old_light_shaders": c.old.iter().filter(|p| p.is_some()).count(),
                 "composite_says_kept": self.rt_composite.as_ref().is_some_and(|c| c.says_kept()),
             })

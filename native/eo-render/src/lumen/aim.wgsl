@@ -98,6 +98,12 @@ fn pa_make(tile: vec2u, mask: vec2u) {
     let vd = dot(c.xyz, rt.fwd.xyz);
     if (!(gn.a >= .5 && c.w > 0. && vd > 0. && vd < rt.fade.y)) {
         pa_after[guide + 3u] = -1.;
+        // no probe: an empty plan, not the last one's or the fresh buffer's zeros
+        // (which read as 64 rays)
+        for (var i = 0u; i < 64u; i++) {
+            pa_plan[out + i] = PA_NONE;
+            pa_plan[out + 64u + i] = 0u;
+        }
         return;
     }
     let n = normalize(gn.xyz * 2. - 1.);
