@@ -4,6 +4,7 @@ pub(crate) mod fallback_list;
 pub(crate) mod history;
 pub(crate) mod hit_cache;
 pub(crate) mod isolated;
+pub(crate) mod jitter;
 pub(crate) mod motion_guard;
 pub(crate) mod probe_share;
 pub(crate) mod scene;

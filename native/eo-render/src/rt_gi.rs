@@ -43,6 +43,7 @@ pub use lumen::scene::{
 pub use lumen::isolated::ISOLATED_SWITCHES;
 pub use lumen::adaptive::SWITCHES as ADAPTIVE_PROBES_SWITCHES;
 pub use lumen::motion_guard::SWITCHES as MOTION_GUARD_SWITCHES;
+pub use lumen::jitter::SWITCHES as PROBE_DIRECTION_JITTER_SWITCHES;
 pub use lumen::speed::{FALLBACK_LIST_SWITCHES, HIT_CACHE_SWITCHES, LIST_ONCE_SWITCHES, PROBE_CULL_SWITCHES,
     PROBE_SHARE_SWITCHES};
 pub use lumen::{
@@ -233,6 +234,8 @@ struct RtTrace {
     params: [f32; 4],
     fade: [f32; 4],
     size: [u32; 4],
+    /// (lumen/jitter.rs) read only by the shaders that have the field.
+    jitter: [f32; 4],
 }
 
 /// What the pass did, for the bench JSON (`RtGi::stats`).
@@ -438,11 +441,11 @@ pub fn shader_source() -> String {
 }
 
 pub(crate) fn lumen_source(trace: bool, inspect: bool) -> String {
-    assemble(
+    lumen::jitter::specialize(assemble(
         &lumen::shader(crate::wgsl!("rt_gi.wgsl"), trace, inspect),
         !trace,
         lumen_probe_visibility_enabled().then_some(inspect),
-    )
+    ))
 }
 
 fn assemble(raw: &str, receiver: bool, guarded: Option<bool>) -> String {
@@ -1079,6 +1082,7 @@ impl RtGi {
             params: [cfg.origin_m, cfg.origin_per_m, cfg.hit_sky, max_frames],
             fade: [cfg.fade_start_m, cfg.fade_end_m, cfg.normal_power, cfg.plane_m],
             size: [size.0, size.1, size_full.0, size_full.1],
+            jitter: lumen::jitter::uniform(st.frame as u64),
         };
         let tr = {
             let mut report = tr;
