@@ -174,6 +174,12 @@ impl Experiment {
     pub(crate) fn active(self) -> bool {
         crate::lab::toggle_bool(self.toggle, self.launched)
     }
+
+    /// Named at the launch. What keeps another feature out asks this or
+    /// `active`: `build` is true of every experiment in a lab process.
+    pub(crate) fn launched(self) -> bool {
+        self.launched
+    }
 }
 
 /// Replace the one occurrence of `old`, which the assembled source must have.

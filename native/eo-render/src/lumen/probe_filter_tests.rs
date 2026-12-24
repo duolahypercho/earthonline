@@ -5,6 +5,36 @@ use crate::rt_gi;
 use crate::rt_gi::lumen::{hit_cache, jitter, speed, waves};
 use wgpu::naga;
 
+/// A lab process builds every experiment, so what excludes the filter must ask
+/// what was launched or is on: it was never built in the resident game.
+#[test]
+fn probe_spatial_filter_is_built_in_a_lab_process_and_its_passes_read_the_toggle() {
+    use std::collections::HashMap;
+    let _held = crate::lab::test_toggles();
+    struct Lab;
+    impl Drop for Lab {
+        fn drop(&mut self) {
+            crate::lab::keep_builders(false);
+            crate::lab::set_toggles(None);
+        }
+    }
+    crate::lab::keep_builders(true);
+    let _lab = Lab;
+    assert!(build(), "the lab keeps the filter's pass");
+    let set = |pairs: &[(&str, &str)]| {
+        crate::lab::set_toggles(Some(pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<HashMap<_, _>>()));
+    };
+    set(&[(TOGGLE, "1")]);
+    crate::lab::take_asked();
+    assert_eq!(code(), 1.0);
+    assert!(crate::lab::take_asked().contains(TOGGLE));
+    set(&[(TOGGLE, "0")]);
+    assert_eq!(code(), 0.0);
+    // with the adaptive probes on, the filter yields
+    set(&[(TOGGLE, "1"), (super::super::adaptive::TOGGLE, "1")]);
+    assert_eq!(code(), 0.0);
+}
+
 #[test]
 fn probe_spatial_filter_switch_is_off_until_named_and_off_changes_no_text() {
     let on = |args: &[&str]| crate::facade::last_switch(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>(), SWITCHES[0], SWITCHES[1]);

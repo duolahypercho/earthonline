@@ -481,6 +481,11 @@ pub(crate) fn target(device: &wgpu::Device, label: &str, size: (u32, u32), forma
 }
 
 impl RtGi {
+    #[cfg(test)]
+    pub(crate) fn probe_filter_built(&self) -> bool {
+        self.probes.as_ref().is_some_and(|p| p.filter.is_some())
+    }
+
     /// (`--lumen-hit-cache`) the cells that hold the light of ray hits.
     pub(crate) fn hit_cells(&self) -> Option<&std::sync::Arc<lumen::hit_cache::Cells>> { self.hit_cells.as_ref() }
 
@@ -645,7 +650,7 @@ impl RtGi {
                 )
             });
         let adaptive = lumen::speed::Experiment::adaptive_probes();
-        if adaptive.build() && fallback_list.is_none() && screen_probes {
+        if adaptive.launched() && fallback_list.is_none() && screen_probes {
             eprintln!("lumen adaptive probes: needs --lumen-fallback-list and the isolated gather; off");
         }
         let fallback_list = fallback_list.map(|mut list| {
