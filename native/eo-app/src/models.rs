@@ -1066,7 +1066,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         }
     }
     // (the CC0 set A uses, eo-render cc0.rs `SET_A_*`: `--roof-bitumen`, `--stucco-wear`,
-    // `--asphalt-cracks`, `--leaf-litter`, `--trail-ground`, `--room-plaster`) opt-in in every mode, in no tier and
+    // `--asphalt-cracks`, `--leaf-litter`, `--trail-ground`, `--room-plaster`, `--smooth-trim`) opt-in in every mode, in no tier and
     // not in the play look, the last of `--<name>` / `--no-<name>` winning; set before the shaders,
     // the CC0 arrays and the material table are made, which read them
     eo_render::cc0::set_set_a(eo_render::cc0::set_a_from_args(&std::env::args().collect::<Vec<_>>()));

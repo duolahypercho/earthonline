@@ -109,22 +109,25 @@ pub const SET_A_LEAF_LITTER: u32 = 8;
 pub const SET_A_TRAIL_GROUND: u32 = 16;
 /// `--room-plaster`: walls and ceilings of walk-in rooms as a scanned painted wall.
 pub const SET_A_ROOM_PLASTER: u32 = 32;
+/// `--smooth-trim`: painted doors, casings, sashes and rails (`painted-white`) as the same scanned paint.
+pub const SET_A_SMOOTH_TRIM: u32 = 64;
 // (`aerial_asphalt_01` and `rocky_terrain_02` were fetched for far streets and far hillsides
 // and are not drawn: at the distances they would draw, their tone varies 4-6 % (measured on
 // their 2k maps at 0.5-5 m a texel), under what a frame shows.)
 /// Each use's switch name (eo-app parses `--<name>` and `--no-<name>`).
-pub const SET_A_SWITCHES: [(&str, u32); 6] = [
+pub const SET_A_SWITCHES: [(&str, u32); 7] = [
     ("roof-bitumen", SET_A_ROOF_BITUMEN),
     ("stucco-wear", SET_A_STUCCO_WEAR),
     ("asphalt-cracks", SET_A_ASPHALT_CRACKS),
     ("leaf-litter", SET_A_LEAF_LITTER),
     ("trail-ground", SET_A_TRAIL_GROUND),
     ("room-plaster", SET_A_ROOM_PLASTER),
+    ("smooth-trim", SET_A_SMOOTH_TRIM),
 ];
 /// Every set A switch on a command line: `SET_A_SWITCHES`' `--<name>` and `--no-<name>`, and
 /// eo-landmarks `rocks::scan`'s `--rock-variety` (the four more rock scans). eo-app's parsers
 /// accept them in every mode; none is in a tier, and only `SET_A_PLAY_LOOK`'s are in the play look.
-pub const SET_A_FLAGS: [&str; 14] = [
+pub const SET_A_FLAGS: [&str; 16] = [
     "--roof-bitumen",
     "--no-roof-bitumen",
     "--stucco-wear",
@@ -137,6 +140,8 @@ pub const SET_A_FLAGS: [&str; 14] = [
     "--no-trail-ground",
     "--room-plaster",
     "--no-room-plaster",
+    "--smooth-trim",
+    "--no-smooth-trim",
     "--rock-variety",
     "--no-rock-variety",
 ];
@@ -167,14 +172,14 @@ pub fn set_a_from_args(args: &[String]) -> u32 {
 const fn set_a(id: &'static str) -> ac::SetDef {
     ac::SetDef { id, kind: ac::SetKind::Material, scale: ac::Scale::Site, rough_default: 0.8 }
 }
-/// Set A's sets in layer order, each with the use that loads it.
+/// Set A's sets in layer order, each with the uses that load it (any of them).
 pub const SET_A_SETS: [(u32, ac::SetDef); 6] = [
     (SET_A_ROOF_BITUMEN, set_a("bitumen")),
     (SET_A_STUCCO_WEAR, set_a("plastered_wall_02")),
     (SET_A_ASPHALT_CRACKS, set_a("asphalt_04")),
     (SET_A_LEAF_LITTER, set_a("forest_leaves_04")),
     (SET_A_TRAIL_GROUND, set_a("rocky_trail")),
-    (SET_A_ROOM_PLASTER, set_a("beige_wall_001")),
+    (SET_A_ROOM_PLASTER | SET_A_SMOOTH_TRIM, set_a("beige_wall_001")),
 ];
 
 static SET_A_ON: AtomicU32 = AtomicU32::new(0);
@@ -788,6 +793,10 @@ pub fn kit_class(name: &str) -> Option<ClassUse> {
         // ultra-low micro-normal, negligible grime & contrast so room walls, ceilings, coves,
         // and arches have zero exterior stucco grain or vertical panel seams.
         "interior-smooth-plaster" => cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 0.035, 0.0, 0.015, 0.035),
+        // (`--smooth-trim`) painted wood and metal is smooth, its dirt in the creases, as photographs of
+        // painted windows and doors show it. The stucco set brought its pits, and with its layer a wall's
+        // floor joints, tooth and cracks (cc0.wgsl). Relief 0.25 of the scan's: chosen, not measured.
+        "painted-white" if set_a & SET_A_SMOOTH_TRIM != 0 => cu("beige_wall_001", None, MODE_PAINTED, DRIVE_NONE, 0.25, 0.0, 0.16, 1.0),
         "painted-white" => cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 0.50, 0.002, 0.16, 0.62),
         // (`--kit-scan-gaps`) the same paint over the same scan as `painted-white`
         "signal-red" if kit_scan_gaps_on() => return kit_class("painted-white"),
@@ -2760,7 +2769,7 @@ fn check() {
 
     /// The set A switches: off in plain runs unless its own `--<name>` comes last; the play look
     /// (`--play`, `--play-look`) draws `SET_A_PLAY_LOOK`'s unless their `--no-` form comes last;
-    /// the flag list is the six uses' and the rock scans' (eo-landmarks reads `--rock-variety`).
+    /// the flag list is the uses' and the rock scans' (eo-landmarks reads `--rock-variety`).
     #[test]
     fn set_a_switches_are_off_unless_asked() {
         let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
@@ -2782,7 +2791,8 @@ fn check() {
         assert_eq!(SET_A_FLAGS.to_vec(), want);
         let all = SET_A_SWITCHES.iter().fold(0, |m, (_, b)| m | b);
         assert_eq!(set_a_from_args(&SET_A_FLAGS.iter().step_by(2).map(|s| s.to_string()).collect::<Vec<_>>()), all);
-        assert_eq!(SET_A_SETS.map(|(b, _)| b), SET_A_SWITCHES.map(|(_, b)| b));
+        assert!(SET_A_SWITCHES.iter().all(|(_, b)| SET_A_SETS.iter().filter(|(uses, _)| uses & b != 0).count() == 1));
+        assert_eq!(SET_A_SETS.iter().fold(0, |m, (uses, _)| m | uses), all);
     }
 
     #[test]

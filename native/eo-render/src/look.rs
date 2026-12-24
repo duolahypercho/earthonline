@@ -4235,7 +4235,8 @@ fn sf_select_receiver(
         "STREET_ASPHALT_4K" | "STREET_ASPHALT_DETAIL" | "VT_PAVING_FEEDBACK" | "STREET_SHARP" | "STREET_BANK_PBR" | "STREET_SCAN_CRACKS" => crate::street_render::shader_feature(name).unwrap_or(false),
         "LEAF_LITTER" => crate::cc0::set_a_uses() & crate::cc0::SET_A_LEAF_LITTER != 0,
         "TRAIL_GROUND" => crate::cc0::set_a_uses() & crate::cc0::SET_A_TRAIL_GROUND != 0,
-        "ROOM_PLASTER" => crate::cc0::set_a_uses() & crate::cc0::SET_A_ROOM_PLASTER != 0,
+        // (the scan is loaded, by either of its uses)
+        "ROOM_PLASTER" => crate::cc0::set_a_uses() & (crate::cc0::SET_A_ROOM_PLASTER | crate::cc0::SET_A_SMOOTH_TRIM) != 0,
         // (`--npc-hero`) the hero's claim on the crowd's cull and its portrait focus
         "NPC_HERO" => f.npc_hero,
         "PORTRAIT_DOF" => f.portrait_dof && f.camera,
