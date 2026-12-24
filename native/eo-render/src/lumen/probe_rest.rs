@@ -99,8 +99,10 @@ pub(crate) fn apply(guard: &mut String, integration: &mut String) {
 
 /// The uniform's field, where the moving directions have not put it in.
 pub(crate) fn field(mut source: String) -> String {
-    if source.contains("fn lp_rest_code(") && !source.contains("jitter: vec4<f32>,") {
-        swap(&mut source, "    size: vec4<u32>,\n};", "    size: vec4<u32>,\n    jitter: vec4<f32>,\n};");
+    // (the sky's uniform has a `jitter` too: only the gather's own end tells)
+    const END: &str = "    size: vec4<u32>,\n};";
+    if source.contains("fn lp_rest_code(") && source.contains(END) {
+        swap(&mut source, END, "    size: vec4<u32>,\n    jitter: vec4<f32>,\n};");
     }
     source
 }
@@ -133,7 +135,7 @@ mod tests {
                 let receiver = &after[1];
                 assert!(receiver.contains("fn lp_rest_code()") && receiver.contains("lp_integral(lp_used(stencil), n,"));
                 assert_eq!(receiver.matches("fn lp_supported(").count(), 1);
-                assert!(receiver.contains("jitter: vec4<f32>,"));
+                assert!(receiver.contains("size: vec4<u32>,\n    jitter: vec4<f32>,\n};"));
                 for src in &after {
                     crate::cache_visibility_test::validate(src);
                 }
