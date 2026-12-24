@@ -253,6 +253,72 @@ fn fa_weather(w: FaW, p: vec3<f32>, n: vec3<f32>) -> FaOut {
     return o;
 }
 
+// sf:ONE_FOOT_DIRT+
+// (`--one-foot-dirt`, foot_dirt.rs) The dirt at a wall's foot, once, as 25 photographed walls wear it,
+// in place of the weathering graph's soot and base soil, the age model's splash and moss, the decals'
+// plinth and the facade's splash zone.
+const FOOT_RISE_M: f32 = 0.004; // the word's height step, zero at 511 (foot_dirt.rs `RISE_M`)
+const FOOT_SLOPE: f32 = 0.001;  // and its slope step, zero at 127 (`SLOPE`)
+const FOOT_BEHIND_M: vec2<f32> = vec2<f32>(3.0, 5.0); // walls this far behind the front lose their dirt: other ground
+const FOOT_TRIM_FINISH: u32 = 5u; // cast-stone-trim, as the material flags count it (facade.rs `material_flags`)
+const FOOT_LOSS: vec2<f32> = vec2<f32>(0.20, 0.50);        // the light lost at the pavement, from the least worn dirty wall to the most
+const FOOT_WEAR: vec2<f32> = vec2<f32>(0.525, 0.76);       // their wear (fa_drivers); a quarter of the walls lies under the first and is clean
+const FOOT_HALF_M: vec2<f32> = vec2<f32>(0.04, 0.17);      // the height at which half of it is left, from building to building
+const FOOT_DUST: f32 = 0.20; // the film's reflectance: it darkens a pale paint and lightens a very dark one, as the photographs show
+var<private> foot_own: bool = false; // (draw.wgsl) this wall's foot is drawn here
+var<private> foot_at: vec2<f32>;     // (draw.wgsl) metres over the pavement drawn before the building, and how far that counts here (0 to 1)
+
+// The finishes that were measured: render, and the painted trim of the same houses (cast-stone-trim).
+fn foot_measured(flags: u32) -> bool {
+    return ((flags >> 8u) & 7u) == FA_AGE_RENDER || ((flags >> 11u) & 31u) == FOOT_TRIM_FINISH;
+}
+
+// Metres over the pavement line an object carries (`PavementLine::word`), and whether it counts: 1 at
+// the front and at what stands before it, 0 from 5 m behind it and without a line.
+fn foot_over(word: u32, lo: vec3<f32>, hi: vec3<f32>, floor_y: f32, p: vec3<f32>) -> vec2<f32> {
+    if ((word & 0x80000000u) == 0u) {
+        return vec2<f32>(0.0);
+    }
+    let turn = f32((word >> 5u) & 255u) * (6.2831853 / 256.0);
+    let n = vec2<f32>(cos(turn), sin(turn)); // out of the front
+    let at = p.xz - (lo.xz + hi.xz) * 0.5;
+    let behind = dot(abs(n), (hi.xz - lo.xz) * 0.5) * f32(word & 31u) / 31.0 - dot(at, n);
+    let slope = (f32((word >> 13u) & 255u) - 127.0) * FOOT_SLOPE;
+    let y = floor_y + (f32((word >> 21u) & 1023u) - 511.0) * FOOT_RISE_M + dot(at, vec2<f32>(-n.y, n.x)) * slope;
+    return vec2<f32>(p.y - y, 1.0 - fa_ss(FOOT_BEHIND_M.x, FOOT_BEHIND_M.y, behind));
+}
+
+// A building's foot: the light its dirt takes at the pavement, and the height that halves it.
+fn foot_of(seed: f32, wear: f32) -> vec2<f32> {
+    let worn = clamp((wear - FOOT_WEAR.x) / (FOOT_WEAR.y - FOOT_WEAR.x), 0.0, 1.0);
+    return vec2<f32>(fa_ss(FOOT_WEAR.x - 0.01, FOOT_WEAR.x + 0.01, wear) * mix(FOOT_LOSS.x, FOOT_LOSS.y, worn),
+        mix(FOOT_HALF_M.x, FOOT_HALF_M.y, fract(seed * 0.6180340)));
+}
+
+// What the film takes from a mid-tone paint, h metres over the pavement. Below it (a wall that runs
+// down past the pavement before the front) it ends.
+fn foot_loss(h: f32, half_m: f32, most: f32) -> f32 {
+    return most * exp2(-max(h, 0.0) / half_m) * fa_ss(-0.6, -0.25, h);
+}
+
+fn foot_dirt(color: ptr<function, vec3<f32>>, rough: ptr<function, f32>, along: f32, d: FaD, upright: f32, fw: f32) {
+    let foot = foot_of(d.seed, d.wear);
+    if (foot.x * foot_at.y <= 0.0 || foot_at.x > 8.0 * foot.y) {
+        return;
+    }
+    // its edge is ragged: wide tongues along the wall, and specks while a pixel can hold them
+    let half_m = foot.y * (0.65 + 0.7 * fa_noise(vec2<f32>(along / 0.9, 5.7), 91.0));
+    let specks = (fa_noise(vec2<f32>(along / 0.11, foot_at.x / 0.07), 92.0) - 0.5) * 0.6 * (1.0 - fa_ss(0.01, 0.05, fw));
+    let loss = foot_loss(foot_at.x, half_m, foot.x) * (1.0 + specks) * upright * foot_at.y;
+    let light = max(dot(*color, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-3);
+    // street dust, half of its hue the paint's own (the photographed feet keep the wall's hue)
+    let dust = FOOT_DUST * mix(vec3<f32>(1.0), *color / light, 0.5);
+    let cover = clamp(loss / 0.6, 0.0, 0.92); // (0.6: what a full film of it takes from a paint of 0.5)
+    *color = mix(*color, dust, cover);
+    *rough = *rough + cover * 0.1;
+}
+
+// sf:end
 // A Blender building's literal scalars (facade.rs `weather_record`).
 fn fa_authored(rec: u32) -> FaW {
     var w: FaW;
@@ -736,6 +802,7 @@ fn fa_apply(s: ptr<function, Surface>, m: Material, world: vec3<f32>, ng: vec3<f
                 dirt_b = dirt_b + st_n * exp(-dtop_b / len_b) * 0.34 + crust_b * 0.18;
                 (*s).ao = (*s).ao * (1.0 - 0.30 * (1.0 - smoothstep(0.0, 0.52, dtop_b)));
             }
+// sf:RUNS_FROM_SILLS-
             // Subtle storey sill-line run-off wash (breaks smooth uniform plaster/stucco walls)
             if (ly_b > 1.2 && dtop_b > 0.6) {
                 let sp = 3.25;
@@ -743,13 +810,14 @@ fn fa_apply(s: ptr<function, Surface>, m: Material, world: vec3<f32>, ng: vec3<f
                 let below_s = (1.0 - sy_f) * sp;
                 let drip = mix(0.30, smoothstep(0.36, 0.84, fa_noise(vec2<f32>(along_b / 0.48, floor(ly_b / sp) * 2.7 + w.patch_seed), 47.0)), keep_b);
                 var sill_wash = exp(-below_s / 0.88);
-// sf:PROCEDURAL_AA+
+// sf:PROCEDURAL_AA&!RUNS_FROM_SILLS+
                 let fy_b = abs(dpx.y) + abs(dpy.y);
                 let raw_wash_b = sill_wash * aa_smooth_step(0.0, below_s, fy_b);
                 sill_wash = mix(raw_wash_b, 0.2640, smoothstep(0.25, 1.0, fy_b / sp));
-// sf:end
+// sf:RUNS_FROM_SILLS-
                 dirt_b = dirt_b + drip * sill_wash * 0.21;
             }
+// sf:end
             // Tight sidewalk-to-wall contact crevice AO & rising damp at building foot
             var h_walk_b = max(ly_b, 0.0);
             if (amb_on()) {
@@ -780,7 +848,11 @@ fn fa_apply(s: ptr<function, Surface>, m: Material, world: vec3<f32>, ng: vec3<f
     // when CC0 scans are resident (`cc0_wall_hit`), cc0.wgsl already applied board-formed poured
     // concrete texture, formwork joints, water-table shadow, and sloped-sidewalk contact AO; here
     // we add per-building wear grime & splash-back (or full procedural concrete fallback if CC0 is off).
+// sf:ONE_FOOT_DIRT-
     if (world.y < d.base_y - 0.02) {
+// sf:ONE_FOOT_DIRT+
+    if (world.y < d.base_y - 0.02 && !(foot_own && world.y > d.base_y - 1.0)) { // (a measured finish runs on down to the pavement)
+// sf:end
         if (abs(ng.y) < 0.35) {
             let local_f = world.xz - d.origin;
             let along_f = dot(local_f, vec2<f32>(-ng.z, ng.x)) + d.seed * 7.31;
@@ -817,8 +889,18 @@ fn fa_apply(s: ptr<function, Surface>, m: Material, world: vec3<f32>, ng: vec3<f
         }
         return;
     }
+// sf:ONE_FOOT_DIRT-
     let w = fa_kit(d, cls);
     let wo = fa_weather(w, world, ng);
+// sf:ONE_FOOT_DIRT+
+    var w = fa_kit(d, cls);
+    if (foot_own) {
+        w.soot_strength = 0.0;
+        w.rough_gain = 0.0;
+        w.flags = w.flags & ~24u; // base soil, damp
+    }
+    let wo = fa_weather(w, world, ng);
+// sf:end
     var color = (*s).albedo * wo.color;
     if (wx_level() != 0u) {
         // weathering (`--grime`): the graph's soot, grime and run-off deepened by the building's own age.
@@ -938,7 +1020,13 @@ fn fa_apply(s: ptr<function, Surface>, m: Material, world: vec3<f32>, ng: vec3<f
             occlusion = occlusion * (1.0 - max(-cavity, 0.0) * (spec2.x * 2.0));
         }
     }
+// sf:ONE_FOOT_DIRT-
     if (cls != FA_AGE_ROOF && cls != FA_AGE_METAL && !fa_gl_indoor) {
+// sf:ONE_FOOT_DIRT+
+    if (foot_own) {
+        foot_dirt(&color, &rough, along, d, upright, max(length(dpx), length(dpy)));
+    } else if (cls != FA_AGE_ROOF && cls != FA_AGE_METAL && !fa_gl_indoor) {
+// sf:end
         let top = AS_SPLASH_TOP + wear * AS_SPLASH_TOP_WEAR;
         let blot = fa_noise(vec2<f32>(along / 0.21, local_y / 0.13), 61.0) * 0.6 + fa_noise(vec2<f32>(along / 0.9, 3.1), 67.0) * 0.4;
         let reach = top * (blot * 0.7 + 0.65);
@@ -953,10 +1041,18 @@ fn fa_apply(s: ptr<function, Surface>, m: Material, world: vec3<f32>, ng: vec3<f
         color = color * cc0_wall_stain(world, along, local_y, d, dpx, dpy, fa_frame(ng).t);
     }
     // grime rising from the wall's foot (the rising-grime scan over the splash zone above).
+// sf:ONE_FOOT_DIRT-
     if (cls != FA_AGE_ROOF && cc0_wall_hit && upright > 0.5 && !fa_gl_indoor) {
+// sf:ONE_FOOT_DIRT+
+    if (cls != FA_AGE_ROOF && cc0_wall_hit && upright > 0.5 && !fa_gl_indoor && !foot_own) {
+// sf:end
         color = color * cc0_wall_base(along, local_y, wear, dpx, dpy, fa_frame(ng).t);
     }
+// sf:ONE_FOOT_DIRT-
     if ((cls == FA_AGE_RENDER || cls == FA_AGE_MASONRY) && d.coastal > 0.5) {
+// sf:ONE_FOOT_DIRT+
+    if ((cls == FA_AGE_RENDER || cls == FA_AGE_MASONRY) && d.coastal > 0.5 && !foot_own) {
+// sf:end
         let salt = fa_noise(vec2<f32>(along / 0.55, local_y / 0.33), 71.0) * 0.7 + fa_noise(vec2<f32>(along / 0.12, local_y / 0.09), 73.0) * 0.3;
         let zone = 1.0 - fa_ss(0.2, AS_SALT_REACH, local_y);
         let bloom = fa_ss(0.56, 0.72, salt + zone * 0.25) * zone * d.coastal * wear * upright * AS_SALT_STRENGTH;
@@ -1283,6 +1379,7 @@ fn fw_apply(s: ptr<function, Surface>, m: Material, world: vec3<f32>, ng: vec3<f
                 run = max(run, fall * side * 0.6);
             }
         }
+// sf:RUNS_FROM_SILLS-
     } else if (SF_FACADE_PATINA && SF_AAA_DETAIL && (world.y - d.base_y) > 1.4 && (ob.max.y - world.y) > 0.7) {
         // Unmarked kit wall faces (bay-window cheeks, recessed storefront jambs, pilasters, side
         // walls): subtle storey-rhythm ledge run-off streaks so bay flanks and commercial piers
@@ -1295,14 +1392,15 @@ fn fw_apply(s: ptr<function, Surface>, m: Material, world: vec3<f32>, ng: vec3<f
         let keep_u = 1.0 - smoothstep(0.04, 0.24, fw);
         let st_u = mix(0.32, smoothstep(0.34, 0.86, fa_noise(vec2<f32>(along_u / 0.44, floor(ly_u / sp_u) * 2.3 + d.seed), 47.0)), keep_u);
         var sill_wash_u = exp(-below_u / 0.85);
-// sf:PROCEDURAL_AA+
+// sf:PROCEDURAL_AA&!RUNS_FROM_SILLS+
         let fy_u = abs(dpx.y) + abs(dpy.y);
         let raw_wash_u = sill_wash_u * aa_smooth_step(0.0, below_u, fy_u);
         sill_wash_u = mix(raw_wash_u, 0.2558, smoothstep(0.25, 1.0, fy_u / sp_u));
-// sf:end
+// sf:RUNS_FROM_SILLS-
         let wash_u = st_u * sill_wash_u * 0.19 * mix(0.55, 1.05, wear);
         dirt = dirt + wash_u;
         run = max(run, wash_u * 1.4);
+// sf:end
     }
     if (SF_FACADE_PATINA) {
         // (`--facade-patina`) the parapet's run-off: the rain off the coping carries the roof's soot
@@ -1357,7 +1455,11 @@ fn fw_apply(s: ptr<function, Surface>, m: Material, world: vec3<f32>, ng: vec3<f
             ly = world.y - g_y;
         }
     }
+// sf:ONE_FOOT_DIRT-
     if (ly < 3.0 && ly > -0.10) {
+// sf:ONE_FOOT_DIRT+
+    if (ly < 3.0 && ly > -0.10 && !foot_own) {
+// sf:end
         let along = dot(world.xz, t.xz);
         let edge = max(0.025, fw);
         let keep = 1.0 - smoothstep(0.01, 0.04, fw);

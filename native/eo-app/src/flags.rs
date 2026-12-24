@@ -284,6 +284,8 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--probe-handover".into(), "--no-probe-handover".into()));
     registered.insert(("--one-exposure-meter".into(), "--no-one-exposure-meter".into()));
     registered.insert(("--trim-on-masonry".into(), "--no-trim-on-masonry".into()));
+    registered.insert(("--one-foot-dirt".into(), "--no-one-foot-dirt".into()));
+    registered.insert(("--runs-from-sills".into(), "--no-runs-from-sills".into()));
     registered.insert(("--plain-front-paths".into(), "--no-plain-front-paths".into()));
     registered.insert(("--frontage-walk-tone".into(), "--no-frontage-walk-tone".into()));
     registered.insert(("--indoor-finish".into(), "--no-indoor-finish".into()));

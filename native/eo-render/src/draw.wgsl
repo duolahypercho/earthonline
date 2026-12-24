@@ -4590,6 +4590,15 @@ fn shade(in: VOut) -> vec4<f32> {
     if ((m.flags & (F_GLASS | F_BLEND | F_STREET)) == 0u) {
         ivf_indoors = ivf_look(in.world, n);
     }
+// sf:ONE_FOOT_DIRT+
+    // (facade_age.wgsl `foot_dirt`) one test here for the four effects it stands in for
+    foot_own = kit_object && foot_measured(m.flags);
+    if (foot_own) {
+        let foot_ob = objects[in.object];
+        foot_at = foot_over(foot_ob.far_first_index, foot_ob.min, foot_ob.max, fa_ages[foot_ob.lod_group].z, in.world);
+    }
+// sf:ONE_FOOT_DIRT&INDOOR_FINISH&INTERIOR_VOLUMES+
+    foot_at.y = select(foot_at.y, 0.0, ivf_indoors);
 // sf:end
     // Bridges, landmarks, open spaces, and tagged structures: 4K CC0 PBR detail around their vertex/surface colour.
     var fg_opt = -1;
@@ -6216,7 +6225,11 @@ fn shade(in: VOut) -> vec4<f32> {
     // and exterior landmark walls (`SF_STREETSCAPE_SEAMS`): tight ground-contact crevice AO, fine
     // edge grit/silt/moss transition, and 26 mm base-plinth micro-bevel breaking 0 mm CAD knife-edges
     // without smoothing away brick/stone/stucco micro-grain. Compiled out completely when off.
+// sf:STREETSCAPE_SEAMS&!ONE_FOOT_DIRT+
     if (SF_STREETSCAPE_SEAMS && (m.flags & F_GLASS) == 0u && !fc_on && !sgn_on && abs(n.y) < 0.45 && frame.copy_step.z < 0.5) {
+// sf:STREETSCAPE_SEAMS&ONE_FOOT_DIRT+
+    if (SF_STREETSCAPE_SEAMS && (m.flags & F_GLASS) == 0u && !fc_on && !sgn_on && abs(n.y) < 0.45 && frame.copy_step.z < 0.5 && !foot_own) {
+// sf:STREETSCAPE_SEAMS+
         let skind = objects[in.object].kind & 255u;
         if (kit_object || skind == 4u || skind == 9u || skind == 10u) {
             let ob_s = objects[in.object];

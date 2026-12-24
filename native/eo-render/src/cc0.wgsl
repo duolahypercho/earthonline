@@ -1190,7 +1190,11 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
         wear = d.wear;
         seed = d.seed;
         kit_base_y = d.base_y;
+// sf:ONE_FOOT_DIRT-
         kit_skirt = !vertex_colour && abs(n.y) < 0.35 && world.y < d.base_y - 0.02;
+// sf:ONE_FOOT_DIRT+
+        kit_skirt = !vertex_colour && abs(n.y) < 0.35 && world.y < d.base_y - select(0.02, 1.0, foot_own);
+// sf:end
     }
     let code = u32(e1.w + 0.5);
     var mode = code & 15u;
@@ -1500,13 +1504,18 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
         let drip_band = 1.0 - smoothstep(0.0, 1.85, fract((dc_ly + 0.35) / 3.65) * 3.65);
         let drip_opacity = drip_band;
 // sf:DECALS_BY_CAUSE+
+// sf:DECALS_BY_CAUSE&!RUNS_FROM_SILLS+
         if (drip_r > 0.18 && drip_band > 0.02) {
             let duv = vec2<f32>(fract(dc_u / 1.35 + drip_r), clamp(1.0 - drip_band, 0.02, 0.98));
             let dl = cc0_dtap(duv, vec2<f32>(0.002, 0.0), vec2<f32>(0.0, 0.002), CC0_D_LEAKING001);
             let st_w = dl.alb.a * drip_opacity * smoothstep(0.18, 0.65, drip_r) * 0.85 * dc_fade;
             alb = alb * mix(vec3<f32>(1.0), vec3<f32>(0.34, 0.31, 0.28), st_w);
         }
+// sf:DECALS_BY_CAUSE&!ONE_FOOT_DIRT+
         if (dc_ly < 1.65) {
+// sf:DECALS_BY_CAUSE&ONE_FOOT_DIRT+
+        if (dc_ly < 1.65 && !foot_own) {
+// sf:DECALS_BY_CAUSE+
             let base_w = (1.0 - smoothstep(0.04, 1.65, dc_ly)) * dc_fade;
             let suv = vec2<f32>(dc_u / 1.4, dc_ly / 1.4);
             let si = cc0_dtap(suv, vec2<f32>(0.002, 0.0), vec2<f32>(0.0, 0.002), CC0_D_SURFACEIMPERFECTIONS008);

@@ -4474,6 +4474,9 @@ fn sf_select_receiver(
         "OWN_DETAIL" => crate::own_detail::wanted(),
         // (`--trim-on-masonry`) stone trim off painted stucco: the city's near pipelines only
         "TRIM_ON_MASONRY" => crate::trim_on_masonry::wanted() && weather_fx_floor,
+        // (`--one-foot-dirt`, `--runs-from-sills`) the walls' foot and their runs: the city's near pipelines only
+        "ONE_FOOT_DIRT" => crate::foot_dirt::wanted() && weather_fx_floor,
+        "RUNS_FROM_SILLS" => crate::sill_runs::wanted() && weather_fx_floor,
         "PCG_OPENING_TRIM" => f.pcg_opening_trim && crate::pbr_pipeline::trim_sheets() && weather_fx_floor,
         "EDGE_ROUND" => crate::pbr_pipeline::edge_round() && weather_fx_floor,
         "EDGE_ROUND_ALL" => crate::pbr_pipeline::edge_round(),
