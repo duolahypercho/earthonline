@@ -186,6 +186,13 @@ SIZES = {
     'pot_enamel': (0.263, 0.181, 0.178),
     'watering_can_galvanised': (0.191, 0.452, 0.197),
     'dustpan_painted': (0.332, 0.368, 0.100),
+    # oak strips, each room's own rectangle; two hold the board across the doorway in front of them
+    'floor_oak_living': (4.885, 5.420, 0.002),
+    'floor_oak_dining': (2.655, 3.696, 0.002),
+    'floor_oak_hall_long': (1.040, 4.896, 0.002),
+    'floor_oak_hall_cross': (2.775, 1.080, 0.002),
+    'floor_oak_entry': (1.835, 1.160, 0.002),
+    'floor_oak_threshold_100': (1.000, 0.120, 0.002),
 }
 CABINET_BACK = 0.305              # floor cabinets and tops: origin to their back
 RANGE_BACK = 0.33
@@ -208,7 +215,10 @@ BOUNDS = {
     'medicine_cabinet': (-0.114, 0.0, -0.330), 'towel_on_bar': (-0.136, 0.0, -0.216),
     'toilet_roll_holder': (-0.133, 0.0, -0.078),
     'ceiling_lamp_globe': (-0.216, 0.216, -0.592), 'ceiling_socket_bulb_pull_chain': (-0.055, 0.055, -0.165),
+    'floor_oak_dining': (-1.908, 1.788, 0.0), 'floor_oak_hall_long': (-2.508, 2.388, 0.0),
 }
+OAK_Z = 0.003                     # the oak strips' underside: the game's plain floor face lies this high
+OAK_TOP = OAK_Z + 0.002           # thin things lie on it
 ROD_Z = 2.585                     # the curtain rod's underside: just over BAY_HEAD, under the ceiling
 COUNTER_TOP = 0.914               # [K]
 WALL_UNIT_Z = 1.371               # [K] 457 mm above the counter
@@ -498,6 +508,14 @@ def furnish(front):
         put(id_, asset, 1, room_, x, y, z, yaw)
         units.append((id_, asset))
 
+    # the oak floors (`finishes`), board by board over the plain ones; symmetric left and right, for mirrored houses
+    dining_x = (HALL_X1 + PART + STAIR_X0 - PART) / 2
+    put('floor_living', 'floor_oak_living', 1, 'living', (FRONT_X0 + X1) / 2, (X0 + LIVING_Y1) / 2, OAK_Z)
+    put('floor_dining', 'floor_oak_dining', 1, 'dining', dining_x, (MID_Y0 + FLIGHT_Y1 - PART) / 2, OAK_Z)
+    put('floor_hall', 'floor_oak_hall_long', 1, 'hall', HALL_CX, (MID_Y0 + CROSS_Y1) / 2, OAK_Z)
+    put('floor_hall_back', 'floor_oak_hall_cross', 1, 'hall', (HALL_X1 + STAIR_X0 - PART) / 2, (FLIGHT_Y1 + CROSS_Y1) / 2, OAK_Z)
+    put('floor_entry', 'floor_oak_entry', 1, 'entry', (X0 + COLUMN_X1) / 2, front.entry_y0 + ENTRY_D / 2, OAK_Z)
+    put('floor_entry_way', 'floor_oak_threshold_100', 1, 'entry', COLUMN_X1 + PART / 2, front.entry_y0 + ENTRY_D / 2, OAK_Z, 90.0)
     # living room: seating on the right party wall, the way in along the left
     sofa_x = X1 - SIZES['couch_three_seat_worn'][1] / 2 - 0.03
     put('sofa', 'couch_three_seat_worn', 1, 'living', sofa_x, 2.75, yaw=-88.5)
@@ -513,7 +531,7 @@ def furnish(front):
     on_couch('sofa_cushion_a', 'cushion_loose_faded_print', -0.63, -0.04, 0.46, 9.0, -16.0)
     on_couch('sofa_cushion_b', 'cushion_loose_green', 0.57, -0.01, 0.45, -17.0, -11.0)
     put('sofa_throw', 'throw_blanket_dark_fringed', 1, 'living', sofa_x, 2.75, yaw=-88.5)
-    put('rug', 'rug_worn_bordered', 1, 'living', sofa_x - 1.25, 2.62, yaw=-97.0)   # the walked side toward the hall
+    put('rug', 'rug_worn_bordered', 1, 'living', sofa_x - 1.25, 2.62, OAK_TOP, -97.0)   # the walked side toward the hall
     put('coffee_table', 'table_low_wood', 1, 'living', sofa_x - 1.02, 2.88, yaw=83.0)
     put('table_basket', 'basket_wicker_shallow', 1, 'living', sofa_x - 1.05, 3.08, 0.533, 61.0)
     put('lamp_table', 'nightstand_painted', 1, 'living', X1 - 0.29, 1.28, yaw=-84.0)
@@ -542,7 +560,7 @@ def furnish(front):
     # entry: the front door's swing takes most of it
     put('entry_basket', 'basket_wicker_shallow', 1, 'entry', X0 + 0.16, front.entry_y1 - 0.22, yaw=94.0)
     put('entry_boots', 'boots_rubber_pair', 1, 'entry', X0 + 0.17, front.entry_y0 + 0.19, yaw=74.0)
-    put('entry_mail', 'mail_pile', 1, 'entry', front.door_x + 0.12, front.entry_y0 + 0.24, yaw=27.0)
+    put('entry_mail', 'mail_pile', 1, 'entry', front.door_x + 0.12, front.entry_y0 + 0.24, OAK_TOP, 27.0)
     put('entry_coat', 'coat_on_hook', 1, 'entry', X0, front.entry_y1 - 0.29, 1.65, 90.0)
     # hall
     put('hall_furnace', 'furnace_grille', 1, 'hall', HALL_X1, MID_Y0 + 2.45, BASEBOARD - BOUNDS['furnace_grille'][2], -90.0)
