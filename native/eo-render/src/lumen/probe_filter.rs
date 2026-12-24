@@ -6,7 +6,8 @@
 //! hit's distance in the atlas alpha for it. The pass and the second atlas are
 //! made when the switch is on, or in a lab (toggle `probe_spatial_filter`, a
 //! uniform: off, the pass copies). Otherwise every shader text is as before.
-//! Not together with `--lumen-adaptive-probes`, which read the traced atlas.
+//! Not together with `--lumen-adaptive-probes`, which read the traced atlas:
+//! with both, the filter is left out and the log says so.
 
 use crate::rt_waves::swap;
 
@@ -42,13 +43,25 @@ pub(crate) fn build() -> bool {
     if let Some(on) = FORCED.with(std::cell::Cell::get) {
         return on;
     }
-    (asked() || crate::lab::enabled()) && !super::speed::Experiment::adaptive_probes().build()
+    (asked() || crate::lab::enabled()) && !super::speed::Experiment::adaptive_probes().launched()
 }
 
 /// 1 while the probes share; the shader reads `rt.jitter.x >= 1.` (rt_gi.rs adds
 /// twice this to the point, which is under 1).
 pub(crate) fn code() -> f32 {
-    if build() && crate::lab::toggle_bool(TOGGLE, asked()) { 1.0 } else { 0.0 }
+    if !crate::lab::toggle_bool(TOGGLE, asked()) {
+        return 0.0;
+    }
+    // The adaptive probes' gather reads the traced atlas: the two are not on
+    // together, and the filter is the one that yields.
+    if !build() || super::speed::Experiment::adaptive_probes().active() {
+        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            eprintln!("{}: ignored, the adaptive probes are on", SWITCHES[0]);
+        }
+        return 0.0;
+    }
+    1.0
 }
 
 const STORE: &str = "textureStore(rt_out_a, hp, vec4f(irr / LK_PI, open));";
