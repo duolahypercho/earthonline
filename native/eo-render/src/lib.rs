@@ -79,6 +79,7 @@ pub mod trim_on_masonry; // (`--trim-on-masonry`) no stone trim on painted stucc
 pub mod indoor_finish; // (`--indoor-finish`) no weather or street dirt in a room
 pub mod frontage_walk_tone; // (`--frontage-walk-tone`) one concrete from the kerb to the house
 pub mod lamp_kinds; // (`--lamp-kinds`)
+pub mod lamp_maps_rest; // (`--idle-lamp-maps-rest`)
 pub mod sealed_rooms; // (`--sealed-rooms`)
 pub mod quiet_probe_faces; // (`--quiet-probe-faces`)
 #[path = "lumen/probe_rest.rs"]
