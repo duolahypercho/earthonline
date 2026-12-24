@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::HashMap;
 
 #[test]
 fn city_bins_follow_the_last_switch() {
@@ -21,6 +22,9 @@ fn the_sorting_shader_validates_and_shares_its_sizes() {
         format!("count: array<atomic<u32>, {BINS}>,"),
         format!("next: array<atomic<u32>, {BINS}>,"),
         format!("first: array<u32, {BINS}>,"),
+        format!("const LOOSE: u32 = {LOOSE}u;"),
+        format!("loose_kind: array<atomic<u32>, {LOOSE}>,"),
+        format!("loose: array<atomic<u32>, {LOOSE}>,"),
         // a group of 64 pixels finds at most that many faces, and each invocation looks after one bin
         format!("var<workgroup> found: array<vec2<u32>, {BINS}>;"),
     ] {
@@ -78,4 +82,56 @@ fn marks_count_a_coarse_range_only_where_an_object_has_one() {
     assert_eq!(mark_words(&others, 0), 1 + 2 + 1 + 3);
     let coarse = [object(LOD_TERRAIN, 96, 960), object(LOD_AUTHORED_DETAIL, 960, 96), object(LOD_TERRAIN, 0, 96)];
     assert_eq!(mark_words(&coarse, 97), 10 + 10 + 1 + 2 + 3);
+}
+
+/// The card test's way back to the first street, look by look: every class belongs to a kind
+/// still on screen with a few pixels, and the kind that covers most of it has none.
+#[test]
+fn a_kind_covering_far_more_takes_the_class_of_the_least_and_keeps_it() {
+    let kinds_at_start = {
+        let mut kinds = [0; KINDS];
+        (1..KINDS).for_each(|k| kinds[k] = 100 + k as u32);
+        kinds
+    };
+    let n = kind_classes();
+    let wait = claim_wait();
+    // pixels by kind word: the classes' kinds 3, 4, 5.. and two kinds without a class
+    let mut pixels: HashMap<u32, f32> = (1..=n).map(|k| (100 + k as u32, 2.0 + k as f32)).collect();
+    pixels.insert(7, 680.0);
+    pixels.insert(8, 1.0);
+    let (mut kinds, mut held, mut claim) = (kinds_at_start, [0u32; KINDS], Claim::default());
+    let mut taken = vec![];
+    for look in 0..20 * wait {
+        held.iter_mut().for_each(|h| *h += 1);
+        let mut cover = [0.0; KINDS];
+        (1..=n).for_each(|k| cover[k] = pixels[&kinds[k]]);
+        let loose = pixels.iter().filter(|(k, _)| !kinds.contains(k)).map(|(&k, &w)| (k, w)).max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)));
+        let all = pixels.values().sum();
+        if let Some(class) = claim.look(&kinds, &cover, &held, loose, all, 0, wait) {
+            taken.push((look, class, kinds[class], loose.unwrap().0));
+            kinds[class] = loose.unwrap().0;
+            held[class] = 0;
+        }
+    }
+    // the large kind takes class 1 (the fewest pixels) after waiting, once; nothing after it
+    assert_eq!(taken, [(2 * wait - 2, 1, 101, 7)], "one change, and no kind changes back");
+
+    // not for a kind that is only a little larger, small against the screen, or just arrived
+    let cover: [f32; KINDS] = std::array::from_fn(|_| 10.0);
+    let held = [wait; KINDS];
+    let ask = |loose, all, held: &[u32; KINDS], busy| {
+        let mut claim = Claim::default();
+        (0..wait).filter_map(|_| claim.look(&kinds_at_start, &cover, held, Some(loose), all, busy, wait)).count()
+    };
+    assert_eq!(ask((7, 19.0), 100.0, &held, 0), 0, "not clearly more");
+    assert_eq!(ask((7, 21.0), 100.0, &held, 0), 1);
+    assert_eq!(ask((7, 21.0), 100_000.0, &held, 0), 0, "too little of the screen");
+    assert_eq!(ask((7, 21.0), 100.0, &[wait - 1; KINDS], 0), 0, "every class just given");
+    assert_eq!(ask((7, 21.0), 100.0, &held, !0), 0, "every class building");
+    // a look without the claim starts the wait again
+    let mut claim = Claim::default();
+    for look in 0..4 * wait {
+        let loose = (look % (wait - 1) != 0).then_some((7, 500.0));
+        assert_eq!(claim.look(&kinds_at_start, &cover, &held, loose, 1000.0, 0, wait), None);
+    }
 }
