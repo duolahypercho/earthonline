@@ -387,3 +387,22 @@ fn lumen_reflections_gpu_hemisphere_rejects_color_and_nearest_together() {
         }
     }
 }
+
+/// (`--reflect-read-only`) The trace with the switch's lines builds; without it
+/// the text is as before (the older indoor wall rule stays off under Lumen).
+#[test]
+fn the_read_only_rays_build_and_are_absent_when_off() {
+    let f = ShaderFeatures { rt_reflect: true, path_trace: false, pt_specular: false, ..ShaderFeatures::ALL };
+    look::with_shader_features(f, || {
+        with_lumen_reflections(true, || {
+            crate::reflect_read_only::set_asked(false);
+            let off = crate::rt_reflect::shader_source();
+            assert!(!off.contains("rr_read_only(px") && !off.contains("/* ro:wall */") && !off.contains("\n    gates:"));
+            crate::reflect_read_only::set_asked(true);
+            let on = crate::rt_reflect::shader_source();
+            crate::reflect_read_only::set_asked(false);
+            assert!(on.contains("fn rr_read_only(") && on.contains("gates: vec4<u32>"));
+            validate(on, Some((true, crate::rt_gi::lumen_screen_trace_enabled())));
+        })
+    });
+}

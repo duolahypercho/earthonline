@@ -49,6 +49,8 @@ struct RtRefl {
     sky_weather: vec4f,
     // half-resolution size (xy), full-resolution size (zw)
     size: vec4<u32>,
+    // ro:on // x (`--reflect-read-only`) 2: skip the rays the composite never reads
+    // ro:on gates: vec4<u32>,
 };
 
 @group(1) @binding(0) var<uniform> rr: RtRefl;
@@ -1009,6 +1011,25 @@ fn rr_hybrid_ssr(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, vd: f32, rough: f
 // (`--interior-pbr`) rt_scene.wgsl `rt_hit_light`: this pass is the reflections, not the diffuse light.
 const RT_PASS_GI: bool = false;
 // sf:end
+// ro:on // (`--reflect-read-only`) Whether no pixel of this ray's own 2x2 block reads it: all
+// ro:on // four are walls the composite gives the raster environment (rt_composite.wgsl
+// ro:on // `rc_skip_refl`), and the ray's receiver is well inside the sealed volume (the
+// ro:on // composite's test of it, `iv_eval`, is this one's twin).
+// ro:on fn rr_read_only(px: vec2<i32>, lim: f32, seal: f32) -> bool {
+// ro:on     if (rr.gates.x != 2u || seal <= 0.75) {
+// ro:on         return false;
+// ro:on     }
+// ro:on     for (var k = 0; k < 4; k++) {
+// ro:on         let p = min(px + vec2<i32>(k & 1, k >> 1), vec2<i32>(rr.size.zw) - 1);
+// ro:on         let g = textureLoad(rr_gb_n, p, 0);
+// ro:on         if (g.a < 0.5 || g.a >= RR_GLASS_ALPHA || normalize(g.xyz * 2.0 - 1.0).y >= 0.69
+// ro:on             || textureLoad(rr_gb_c, p, 0).a < lim) {
+// ro:on             return false;
+// ro:on         }
+// ro:on     }
+// ro:on     return true;
+// ro:on }
+
 @compute @workgroup_size(8, 8)
 fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (gid.x >= rr.size.x || gid.y >= rr.size.y) {
@@ -1106,7 +1127,7 @@ fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 // sf:INTERIOR_VOLUMES_ALL&HOUSE_CYCLES_PBR_ALL+
     let hc_r_lim = select(0.10, 0.18, (c.y + rr.cam.y) >= 0.0);
-    if (/* lr:legacy */ gn.a >= 0.5 && iv_tr.seal_sky > 0.5 && n.y < 0.70 && rough >= hc_r_lim) {
+    if (/* ro:wall */ gn.a >= 0.5 && iv_tr.seal_sky > 0.5 && n.y < 0.70 && rough >= hc_r_lim) {
         textureStore(rr_out_a, hp, vec4<f32>(0.0));
         textureStore(rr_out_b, hp, vec4<f32>(0.0, 1.0, 0.0, RR_NONE));
         return;
