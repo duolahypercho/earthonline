@@ -577,6 +577,16 @@ impl Player {
         self.vehicles.len() - 1
     }
 
+    /// Take the player's last car out of the world with its crash record. Its index names a car
+    /// everywhere, so only the last can go. False when there is none or the player sits in it.
+    pub fn remove_last_vehicle(&mut self, world: &mut CollisionWorld) -> bool {
+        let Some(last) = self.vehicles.len().checked_sub(1).filter(|&i| self.mode != Mode::Driving(i)) else { return false };
+        let car = self.vehicles.remove(last);
+        world.physics.remove_body(car.body);
+        world.damage.forget_player_car(last);
+        true
+    }
+
     /// The feet (on foot, and the body in the seat when driving): what the app's feeds read.
     pub fn position_now(&self) -> DVec3 {
         self.character.feet()

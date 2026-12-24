@@ -133,7 +133,7 @@ TOOLS = {t["name"]: t for t in (
     tool("earth_checkpoints", "List the last 64 named scene checkpoints shared by this user across worktrees."),
     tool("earth_save", "Save the current editor fields under a new name. Excludes player physics, panel and simulation history.", name=ID, revision=ID),
     tool("earth_restore", "Restore a saved overlay as one undoable batch of up to 64 changed fields. Specify the current revision.", name=ID, revision=ID, request=ID),
-    tool("earth_activate", "Transfer a stock-size sedan, compactHatch, deliveryVan or sedanLuxe into player physics for this run. Cannot undo. Supply the full object key.",
+    tool("earth_activate", "Transfer a stock-size sedan, compactHatch, deliveryVan or sedanLuxe into player physics for this run. Undo does not take it back; earth_apply car.remove \"placed\" takes the placed cars out. Supply the full object key.",
          request=ID, revision=ID, object=ID),
     tool("earth_play", "Control the local player briefly. Positive forward walks or accelerates. Right steers. vehicle true presses the enter or leave key once, handbrake true holds it. Turn is degrees/s left. Local input cancels. On offscreen hosts, for a stationary on-foot turn pass only look_frame from your latest status, turn and duration_ms 1-1000. In --planet a grounded on-foot player can use planet city with duration_ms 0 to open SF flight. Wait for city before choosing a region. In flight use planet with duration_ms 0 for land/fly/sf/player or a mounted region1 through region4, or 1-1000 for walk. Use planet look with 1-1000 ms during flight or regional walking; turn is degrees/s left and pitch degrees/s up.",
          request=ID, revision=ID, input={"type": "object", "minProperties": 1, "maxProperties": 5,

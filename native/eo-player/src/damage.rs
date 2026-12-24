@@ -790,6 +790,14 @@ impl CarDamage {
         };
     }
 
+    /// The player's car `index` is gone: the next one with that index starts without its marks.
+    pub(crate) fn forget_player_car(&mut self, index: usize) {
+        let key = PLAYER_KEY | index as u64;
+        self.book.repair(key);
+        self.adopted.remove(&key);
+        self.taken.retain(|_, k| *k != key);
+    }
+
     /// Take each named car's state before the step.
     pub(crate) fn before_step(&mut self, physics: &PhysicsWorld) {
         for n in self.named.values_mut() {
