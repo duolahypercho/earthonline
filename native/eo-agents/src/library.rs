@@ -1593,7 +1593,12 @@ impl Library {
 
     /// Append one cooked creature: its bake to the joint buffer, its atlas, its
     /// four levels of detail and its model; returns the model.
-    fn append_creature(&mut self, c: crate::creatures::Cooked) -> Result<u32> {
+    fn append_creature(&mut self, mut c: crate::creatures::Cooked) -> Result<u32> {
+        // The atlases are one texture array. The generated cast's are plain
+        // RGBA8, so a compressed animal joins them at its own mip of their size.
+        if self.atlases.first().is_some_and(|a| a.bc_levels == 0) {
+            c.atlas = plain_atlas(c.atlas, self.meta.atlas_res);
+        }
         if let Some(a) = self.atlases.first() {
             anyhow::ensure!(c.atlas.res == self.meta.atlas_res && c.atlas.bc_levels == a.bc_levels, "its atlas ({} px, {} levels) is not the library's ({} px, {} levels)", c.atlas.res, c.atlas.bc_levels, self.meta.atlas_res, a.bc_levels);
         } else {
@@ -2194,6 +2199,18 @@ fn cook_replacing(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motion
         return Err(anyhow!("agent library is empty"));
     }
     Ok(b.lib)
+}
+
+/// A block-compressed atlas as plain RGBA8 of `res` px: the level of its own
+/// chain of that size, decoded. As it came when the chain has no such level.
+fn plain_atlas(atlas: Atlas, res: u32) -> Atlas {
+    let level = (0..atlas.bc_levels).find(|&m| atlas.res >> m == res);
+    let Some(level) = level else { return atlas };
+    let maps = std::array::from_fn(|k| {
+        let at: usize = (0..level).map(|m| crate::rocketbox::bc_level_bytes(k, atlas.res >> m)).sum();
+        crate::rocketbox::bc_level_rgba(k, &atlas.bc[k][at..at + crate::rocketbox::bc_level_bytes(k, res)], res)
+    });
+    Atlas { res, maps, ..Atlas::default() }
 }
 
 /// the most meshes the agent cull addresses (its record keeps the mesh in 9 bits).
