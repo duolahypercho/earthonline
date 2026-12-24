@@ -258,6 +258,7 @@ pub mod surf; // the surf strip along the beaches
 pub mod farshore; // the far terrain
 pub mod planet;
 pub mod perf_log; // structured, tagged performance debugging logs (`--perf-log` / `EO_PERF_LOG`)
+pub mod slow_spots; // where the game is slow (`--slow-spots`)
 pub mod pipeline_threads; // start-up: the renderer's pipelines built on worker threads (`--no-pipeline-threads`)
 
 use anyhow::{Context, Result, anyhow};
@@ -3608,6 +3609,16 @@ impl Renderer {
         self.invalidate_shadow_sources();
         queue.write_buffer(&self.vertex_buf, vertex_at as u64 * std::mem::size_of::<Vertex>() as u64, bytemuck::cast_slice(vertices));
         if let Some(scene) = &self.rt_scene {
+            scene.vertices_written(vertex_at, vertices);
+        }
+    }
+
+    /// Rewrite vertices that moved, from `vertex_at`: `write`, and with
+    /// `--refit-moved-ray-vertices` the ray structures that hold them are
+    /// refitted (rt_scene/moved.rs). Off, it is `write` alone.
+    pub fn write_moved(&self, queue: &wgpu::Queue, vertex_at: u32, vertices: &[Vertex]) {
+        self.write(queue, upload::Target::Vertex, u64::from(vertex_at) * std::mem::size_of::<Vertex>() as u64, bytemuck::cast_slice(vertices));
+        if rt_scene::moved::on() && let Some(scene) = &self.rt_scene {
             scene.vertices_written(vertex_at, vertices);
         }
     }

@@ -3458,9 +3458,10 @@ impl PropsGpu {
         ];
         let stride = std::mem::size_of::<crate::props_lib::PropVertex>() as u64;
         // (the resident lab keeps this builder to build the draws again from other shaders)
+        // `refusable`: what Apple's compiler refuses is left out where another path draws the same.
         let build_draws = {
             let (d, draw_bgl, main_bgl, data_bgl, rt_receivers) = (d.clone(), draw_bgl.clone(), pi.main_bgl.clone(), data_bgl.clone(), pi.rt_receivers);
-            move || {
+            move |refusable: bool| {
         let d = &d;
         let prop_types = pr_types_src_from(pr_facts);
         let (opaque_src, cutout_src) = crate::look::with_shader_features(features, || {
@@ -3511,7 +3512,7 @@ impl PropsGpu {
                 cache: None,
             })
         };
-        let receivers = rt_receivers.then(|| {
+        let make_receivers = || {
             let src = prop_receiver_source(&opaque_src);
             let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("props-receivers.wgsl"),
@@ -3522,7 +3523,7 @@ impl PropsGpu {
                 make(&module, "prop-receiver", "fs_rtg", false, Some(&targets)),
                 make(&module, "prop-receiver-fade", "prop_fade_rtg", false, Some(&targets)),
             ]
-        });
+        };
         let make_in = |module: &wgpu::ShaderModule, label: &str, fs: &str, glass: bool| make(module, label, fs, glass, None);
         let boat_glass = (glass_commands > 0).then(|| (make_in(&opaque_mod, "marine-glass", "prop_fs_marine_glass", true), glass_commands));
         let prop_t0 = std::time::Instant::now();
@@ -3596,13 +3597,21 @@ impl PropsGpu {
             crate::perf_log::log_shader("prop-leaf-pbr", &lp_src, lp_t0.elapsed().as_secs_f64() * 1e3);
             lp
         });
+        // (last: the wait for their result is then a wait for the others as well)
+        let receivers = match (rt_receivers, refusable) {
+            (false, _) => None,
+            (true, false) => Some(make_receivers()),
+            (true, true) => crate::pipeline_threads::checked(d, || Ok(make_receivers()))
+                .map_err(|e| eprintln!("props: drawn whole in the forward pass, without traced receivers: {e:#}"))
+                .ok(),
+        };
         // (`--leaf-fall`) the falling leaves: no vertex buffer (each slot's quad from its index),
         // the props' groups and the trees' uniform as the fourth
         LabPropDraws { opaque, cutout, opaque_fade, cutout_fade, receivers, boat_glass, cut_prepass, leaf_pbr, more: None }
             }
         };
-        let LabPropDraws { opaque, cutout, opaque_fade, cutout_fade, receivers, boat_glass, cut_prepass, leaf_pbr, .. } = build_draws();
-        let lab_draws: Option<Box<dyn Fn() -> LabPropDraws + Send + Sync>> = crate::lab::enabled().then(|| Box::new(build_draws) as _);
+        let LabPropDraws { opaque, cutout, opaque_fade, cutout_fade, receivers, boat_glass, cut_prepass, leaf_pbr, .. } = build_draws(true);
+        let lab_draws: Option<Box<dyn Fn() -> LabPropDraws + Send + Sync>> = crate::lab::enabled().then(|| Box::new(move || build_draws(false)) as _);
         let leaf_fall_parts = leaf_fall().then(|| {
             let bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("prop-leaf-fall-bgl"),

@@ -16,7 +16,7 @@ from pathlib import Path
 HISTORY = 512
 MAX_BYTES = 128 * 1024
 STALE_S = 5
-LINE = re.compile(r"^\+\s*(\d+\.\d+)s \[PERF:(CPU|GPU|CONFIG|WINDOW|HITCH)\] (.*)$")
+LINE = re.compile(r"^\+\s*(\d+\.\d+)s \[PERF:(CPU|GPU|CONFIG|WINDOW|HITCH|SLOW)\] (.*)$")
 CPU = re.compile(
     r"n=(\d+) fps=([\d.]+) wall_ms\(min/med/max\)=([\d.]+)/([\d.]+)/([\d.]+) "
     r"present_wait\(med/max\)=([\d.]+)/([\d.]+) cpu_work\(med/max\)=([\d.]+)/([\d.]+)"
@@ -57,6 +57,9 @@ def parse(line):
             data.update(top_serial_ms=pairs(passes), lighting_ms=pairs(lights))
     elif tag == "HITCH" and (m := re.match(r"frame=(\d+) wall=([\d.]+)ms", body)):
         data = dict(frame=int(m[1]), wall_ms=float(m[2]))
+    elif tag == "SLOW" and body.startswith("{"):
+        # the game's own record of a slow place (--slow-spots)
+        data = json.loads(body)
     elif tag in ("CONFIG", "WINDOW"):
         data = dict(re.findall(r"(?:^| )(mode|size|quality|timestamps|msaa|res|vsync|present|play_look)=([\w.-]+)", body))
         if not data:
@@ -183,5 +186,5 @@ def read(db, home, tool, args):
             result.update(before=a, after=b, delta={k: round(b[k] - a[k], 4) for k in keys},
                           measurement="Live intervals only. The scene and machine load may differ.")
         else:
-            result.update({tag: latest.get(tag) for tag in tags.get(tool, ("cpu", "gpu", "window", "config", "hitch"))})
+            result.update({tag: latest.get(tag) for tag in tags.get(tool, ("cpu", "gpu", "window", "config", "hitch", "slow"))})
         return result
