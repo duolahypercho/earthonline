@@ -86,11 +86,10 @@ fn portrait_status(renderer: &eo_render::Renderer, agents: &eo_render::agents::A
     }))
 }
 
-/// The city bins' shaders on screen and whether each has its settled build.
-fn settled_bins() -> Option<Vec<serde_json::Value>> {
-    let bins = eo_render::settled_uniforms::bins()?;
-    Some(bins.into_iter().map(|b| serde_json::json!({
-        "bin":b.label,(if b.pixels { "pixels" } else { "draws" }):b.amount,"settled":b.settled,"for_s":b.for_s,
+/// Shaders on screen and whether each has its settled build.
+fn settled_rows(rows: Option<Vec<eo_render::settled_uniforms::Bin>>) -> Option<Vec<serde_json::Value>> {
+    Some(rows?.into_iter().map(|b| serde_json::json!({
+        "bin":b.label,"pixels":b.pixels,"estimated":b.estimated,"settled":b.settled,"for_s":b.for_s,
     })).collect())
 }
 
@@ -182,7 +181,8 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
             .map(|draw| crate::cluster_scene::page_status(&draw.stats()))
     });
     // (the macro above is as long as it can be)
-    status["settled_bins"] = json!(settled_bins());
+    status["settled_bins"] = json!(settled_rows(eo_render::settled_uniforms::bins()));
+    status["settled_waiting"] = json!(settled_rows(eo_render::settled_uniforms::waiting()));
     // added here: one more row in the literal passes `json!`'s recursion limit
     status["shadow_draw_bounds"] = renderer.shadow_draw_bounds_status();
     // added only when asked for (and one more key is past what `json!` expands)

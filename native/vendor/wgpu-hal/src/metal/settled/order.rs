@@ -2,9 +2,19 @@
 //! the counts it goes by.
 //!
 //! The builders are far slower than the frames, so what is built first decides for how long the
-//! screen pays for general shaders after a change of place. A pipeline is worth what it draws now
-//! (pixels where the renderer says them, else what the last frame issued) times its size. The queue
-//! is weighed again each time a builder is free.
+//! screen pays for general shaders after a change of place. A pipeline is worth the pixels it covers
+//! now times its size, and the queue is weighed again each time a builder is free.
+//!
+//! The pixels are an estimate, and the order only needs to be roughly right:
+//!
+//! - what the renderer counted (the city bins' look), where it did;
+//! - a draw of 3 to 6 vertices and one instance without vertex buffers: its target, or the part of
+//!   it in the scissor and the viewport (a full-screen pass);
+//! - any other draw: 1/1024 of that area, and a frame's such guesses no more than a quarter of the
+//!   screen. A street's 84 car and 104 people receiver draws come to 8 and 10 % by that, and a
+//!   list of thousands of draws, most of them culled, does not pass the large bins;
+//! - a dispatch: its threads. An indirect one: what the pipeline last dispatched directly, else a
+//!   quarter of the screen (one class of tiles or rays among a few), within the same quarter.
 
 // (of std and nothing of this crate: eo-render compiles this file once more to run its tests)
 use std::{
@@ -21,10 +31,76 @@ const AGAIN_AFTER_MS: u32 = 60_000;
 /// Frames for which what a pipeline issued counts: some do their work every few frames only.
 const RECENT: u32 = 8;
 
+/// A draw that has no other figure counts this part of its target.
+const DRAW_PART: u64 = 1024;
+/// Guesses of a frame, and an indirect dispatch without a figure, count at most this part of the
+/// screen.
+const GUESS_PART: u64 = 4;
+/// A variant that is followed by the next within this time (milliseconds) was of little use.
+const SHORT_MS: u32 = 60_000;
+/// How long a pipeline waits for the words of an earlier run: with much on screen (this part of
+/// it), and without.
+const HEAVY_PART: u64 = 16;
+const PATIENCE_HEAVY_MS: u32 = 2_500;
+const PATIENCE_MS: u32 = 30_000;
+
+pub(super) fn full_screen(vertices: u32, instances: u32, vertex_buffers: bool) -> bool {
+    (3..=6).contains(&vertices) && instances == 1 && !vertex_buffers
+}
+
+/// The guess for `draws` draws into `target` pixels.
+pub(super) fn draws_guess(draws: u32, target: u64) -> u64 {
+    u64::from(draws) * (target / DRAW_PART).max(1)
+}
+
+/// The threads an indirect dispatch counts, and whether that is a guess.
+pub(super) fn indirect_guess(last_direct: u64, screen: u64) -> (u64, bool) {
+    match last_direct {
+        0 => ((screen / GUESS_PART).max(1), true),
+        threads => (threads, false),
+    }
+}
+
+/// A frame's pixels of what is known and what is guessed. (`screen` 0: not said, no bound.)
+pub(super) fn pixels(known: u64, guessed: u64, screen: u64) -> u64 {
+    let most = if screen == 0 { u64::MAX } else { screen / GUESS_PART };
+    known.saturating_add(guessed.min(most))
+}
+
+/// How long to wait for a list of an earlier run that does not fit yet. Such a list is of code
+/// that the system's shader cache has, and at a start the buffers do not hold it until the world
+/// is loaded. A shader that covers much of the screen costs too much in the meantime.
+pub(super) fn patience_ms(amount: u64, screen: u64) -> u32 {
+    if screen > 0 && amount >= screen / HEAVY_PART {
+        PATIENCE_HEAVY_MS
+    } else {
+        PATIENCE_MS
+    }
+}
+
+/// The variants that count against the most a pipeline gets: those that had to be followed by
+/// another soon. One that served for a while costs nothing, however many places are visited.
+#[derive(Debug, Default)]
+pub(super) struct Churn {
+    last: Option<u32>,
+    short: u32,
+}
+
+impl Churn {
+    /// A variant was built at `now`: how many were of little use so far.
+    pub(super) fn built(&mut self, now: u32) -> u32 {
+        if self.last.is_some_and(|last| now.wrapping_sub(last) < SHORT_MS) {
+            self.short += 1;
+        }
+        self.last = Some(now);
+        self.short
+    }
+}
+
 /// What a waiting pipeline is compared by, the first field first.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Key {
-    /// Pixels, threads or draws of the frame times the shader's size.
+    /// Pixels of the frame (an estimate, see above) times the shader's size.
     pub worth: u64,
     /// The words of an earlier run: the system's shader cache has that code.
     pub soon: bool,
@@ -76,7 +152,7 @@ impl<T> Queue<T> {
     }
 }
 
-/// What a pipeline issued in the last frame it was used in.
+/// The pixels or threads of a pipeline in the last frame it was used in.
 #[derive(Debug, Default)]
 pub(super) struct Used {
     frame: AtomicU32,

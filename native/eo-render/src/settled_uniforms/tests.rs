@@ -17,7 +17,7 @@ type Slot = (u32, u32);
 mod order;
 
 mod by_worth {
-    use super::order::{again_after, worth, Key, Queue, Used, OLDEST_EVERY};
+    use super::order::{again_after, draws_guess, full_screen, indirect_guess, patience_ms, pixels, worth, Churn, Key, Queue, Used, OLDEST_EVERY};
     use std::collections::HashMap;
 
     /// (label, its size): what each draws now comes from the map.
@@ -69,6 +69,36 @@ mod by_worth {
     #[test]
     fn a_failed_build_waits_longer_each_time_and_is_given_up() {
         assert_eq!([again_after(1), again_after(2), again_after(3)], [Some(60_000), Some(120_000), None]);
+    }
+
+    #[test]
+    fn pixels_are_estimated_in_one_unit() {
+        const SCREEN: u64 = 1920 * 1080;
+        assert!(full_screen(3, 1, false) && full_screen(6, 1, false));
+        assert!(!full_screen(3, 2, false) && !full_screen(3, 1, true) && !full_screen(36, 1, false));
+        // a street's car receivers, and a list of thousands of draws
+        assert_eq!(pixels(0, draws_guess(84, SCREEN), SCREEN), 84 * 2025);
+        assert_eq!(pixels(0, draws_guess(4000, SCREEN), SCREEN), SCREEN / 4);
+        // what is known has no bound
+        assert_eq!(pixels(3 * SCREEN, draws_guess(1, SCREEN), SCREEN), 3 * SCREEN + 2025);
+        assert_eq!(indirect_guess(0, SCREEN), (SCREEN / 4, true));
+        assert_eq!(indirect_guess(4096, SCREEN), (4096, false));
+    }
+
+    #[test]
+    fn a_shader_with_much_on_screen_waits_briefly_for_an_earlier_run() {
+        assert_eq!(patience_ms(1_900_000, 2_073_600), 2_500);
+        assert_eq!(patience_ms(40_000, 2_073_600), 30_000);
+        assert_eq!(patience_ms(40_000, 0), 30_000);
+    }
+
+    #[test]
+    fn only_variants_that_did_not_last_count() {
+        let mut churn = Churn::default();
+        // a place every five minutes, for ever
+        assert!((0..100).all(|i| churn.built(i * 300_000) == 0));
+        let short: Vec<_> = (0..3).map(|i| churn.built(99 * 300_000 + 1_000 * (i + 1))).collect();
+        assert_eq!(short, [1, 2, 3]);
     }
 
     #[test]

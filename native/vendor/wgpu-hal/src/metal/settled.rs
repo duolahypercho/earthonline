@@ -84,12 +84,10 @@ const BARE_MS: u32 = 10_000;
 /// Milliseconds a variant that left is kept: command buffers do not retain it, and one may wait
 /// for a long time behind a GPU that is stuck.
 const LEFT_MS: u32 = 600_000;
-/// Variants kept a pipeline (the one used longest ago leaves first), and the most ever built.
+/// Variants kept a pipeline (the one used longest ago leaves first), and the most that are built
+/// soon after the one before (`order::Churn`).
 const KEEP: usize = 6;
 const MOST: u32 = 16;
-/// Milliseconds a pipeline in use waits for the buffers to hold a list of an earlier run before it
-/// asks for a variant of what has settled in this one.
-const PATIENCE_MS: u32 = 30_000;
 /// Milliseconds after which more is looked for to build in than an earlier run had.
 const AGAIN_MS: u32 = 45_000;
 /// Pipelines that are built before others of the same worth: parts of their labels, the first first.
@@ -127,18 +125,21 @@ fn on() -> bool {
 
 /// The renderer's frames, for what a pipeline issued in the last one.
 static FRAME: AtomicU32 = AtomicU32::new(1);
+/// The pixels of the frame the renderer draws (0: not said).
+static SCREEN: AtomicU64 = AtomicU64::new(0);
 /// Pixels on screen by pipeline label, where the renderer knows them.
 static PIXELS: StdMutex<Option<HashMap<String, u64>>> = StdMutex::new(None);
 /// Every pipeline that can have variants, for [`settled_uniforms_rows`].
 static ALL: StdMutex<(Vec<Job>, usize)> = StdMutex::new((Vec::new(), 0));
 
-/// A frame begins.
-pub fn settled_uniforms_frame() {
+/// A frame of `screen` pixels begins.
+pub fn settled_uniforms_frame(screen: u64) {
+    SCREEN.store(screen, Ordering::Relaxed);
     FRAME.fetch_add(1, Ordering::Relaxed);
 }
 
 /// The pixels the pipelines with these labels draw now. Takes the place of what was said before.
-/// A pipeline without a figure goes by the draws or threads of its last frame.
+/// A pipeline without a figure goes by an estimate from what it issued (`settled/order.rs`).
 pub fn settled_uniforms_pixels(pixels: Vec<(String, u64)>) {
     *PIXELS.lock().unwrap_or_else(|e| e.into_inner()) = Some(pixels.into_iter().collect());
 }
@@ -151,9 +152,9 @@ fn pixels_of(label: &str) -> Option<u64> {
 #[derive(Clone, Debug)]
 pub struct SettledRow {
     pub label: String,
-    /// Pixels if `pixels`, else the draws or threads of its last frame.
-    pub amount: u64,
-    pub pixels: bool,
+    /// Pixels on screen now; `estimated` unless the renderer counted them.
+    pub pixels: u64,
+    pub estimated: bool,
     /// `yes`, `no`, `waiting` (for a builder, or in one) or `failed`.
     pub settled: &'static str,
     /// Milliseconds since `settled` became what it is.
@@ -643,7 +644,11 @@ pub(super) struct Twins<K: Kind> {
     fails: AtomicU8,
     /// Of the module it is made from: its expressions.
     size: usize,
+    /// What is known of its pixels, and what is guessed (`settled/order.rs`).
     used: order::Used,
+    guessed: order::Used,
+    /// The threads of its last direct dispatch.
+    direct: AtomicU64,
     /// The words of an earlier run are what was asked for.
     soon: AtomicBool,
     /// What the status says of it (`SHOWN`), and since when.
@@ -670,6 +675,7 @@ struct Inner<P> {
     next: Option<Arc<Words>>,
     /// When it was first used without a variant.
     since: Option<u32>,
+    churn: order::Churn,
 }
 
 impl<K: Kind> fmt::Debug for Twins<K> {
@@ -728,6 +734,8 @@ impl<K: Kind> Twins<K> {
             fails: AtomicU8::new(0),
             size,
             used: order::Used::default(),
+            guessed: order::Used::default(),
+            direct: AtomicU64::new(0),
             soon: AtomicBool::new(false),
             shown: AtomicU8::new(NO),
             shown_since: AtomicU32::new(now_ms()),
@@ -741,6 +749,7 @@ impl<K: Kind> Twins<K> {
                 known: None,
                 next: None,
                 since: None,
+                churn: order::Churn::default(),
             }),
         });
         let mut all = ALL.lock().unwrap_or_else(|e| e.into_inner());
@@ -760,12 +769,14 @@ impl<K: Kind> Twins<K> {
         }
     }
 
-    /// Its pixels, or what its last frame issued, and which of the two.
+    /// Its pixels, and whether the renderer counted them.
     fn amount(&self) -> (u64, bool) {
-        match pixels_of(self.from.label()) {
-            Some(pixels) => (pixels, true),
-            None => (self.used.amount(FRAME.load(Ordering::Relaxed)), false),
+        if let Some(pixels) = pixels_of(self.from.label()) {
+            return (pixels, true);
         }
+        let frame = FRAME.load(Ordering::Relaxed);
+        let (known, guessed) = (self.used.amount(frame), self.guessed.amount(frame));
+        (order::pixels(known, guessed, SCREEN.load(Ordering::Relaxed)), false)
     }
 
     fn key(&self) -> order::Key {
@@ -778,11 +789,11 @@ impl<K: Kind> Twins<K> {
     }
 
     fn row(&self) -> Option<SettledRow> {
-        let (amount, pixels) = self.amount();
-        (amount > 0).then(|| SettledRow {
+        let (pixels, counted) = self.amount();
+        (pixels > 0).then(|| SettledRow {
             label: self.from.label().into(),
-            amount,
             pixels,
+            estimated: !counted,
             settled: SHOWN[usize::from(self.shown.load(Ordering::Relaxed))],
             for_ms: now_ms().wrapping_sub(self.shown_since.load(Ordering::Relaxed)),
         })
@@ -856,7 +867,7 @@ impl<K: Kind> Twins<K> {
         let waits = !known.is_empty();
         let since = *inner.since.get_or_insert(now);
         drop(inner);
-        if waits && now.wrapping_sub(since) < PATIENCE_MS {
+        if waits && now.wrapping_sub(since) < order::patience_ms(self.amount().0, SCREEN.load(Ordering::Relaxed)) {
             return None;
         }
         if self.misses.fetch_add(1, Ordering::Relaxed) + 1 >= MISSES.load(Ordering::Relaxed)
@@ -908,6 +919,7 @@ impl<K: Kind> Twins<K> {
                 }
                 inner.variants.insert(0, Arc::new(variant));
                 inner.built += 1;
+                let short = inner.churn.built(now_ms());
                 inner.bare = 0;
                 self.fails.store(0, Ordering::Relaxed);
                 let now = now_ms();
@@ -918,7 +930,7 @@ impl<K: Kind> Twins<K> {
                     }
                 }
                 add(&count::variants, 1);
-                (inner.built < MOST).then_some(NEXT_MS)
+                (short < MOST).then_some(NEXT_MS)
             }
             // Nothing it reads is settled now: look again later.
             Ok(None) => {
@@ -1186,6 +1198,10 @@ pub(super) struct Picker {
     /// pipelines of a pass alive until the pass is encoded.)
     render: Option<(Arc<Twins<OwnedRenderPipelineDescriptor>>, NonNull<super::BuiltRenderPipeline>)>,
     compute: Option<(Arc<Twins<OwnedComputePipelineDescriptor>>, NonNull<super::BuiltComputePipeline>)>,
+    /// The pixels of the render pass' target, scissor and viewport.
+    target: u64,
+    scissor: u64,
+    viewport: u64,
     /// The pipeline or a uniform buffer changed since the last pick.
     dirty: bool,
     /// The encoder holds a variant.
@@ -1209,10 +1225,52 @@ impl Picker {
         *self = Self { taken, ..Self::default() };
     }
 
-    /// A dispatch of the compute pipeline set now, with `threads` threads (1: not known).
-    pub(super) fn dispatched(&mut self, threads: u64) {
-        if let Some((twins, _)) = &self.compute {
-            twins.used.add(FRAME.load(Ordering::Relaxed), threads);
+    /// A render pass into `target` pixels begins (after [`Self::reset`]).
+    pub(super) fn target(&mut self, target: u64) {
+        (self.target, self.scissor, self.viewport) = (target, u64::MAX, u64::MAX);
+    }
+
+    pub(super) fn scissor(&mut self, pixels: u64) {
+        self.scissor = pixels;
+    }
+
+    pub(super) fn viewport(&mut self, pixels: u64) {
+        self.viewport = pixels;
+    }
+
+    /// `draws` draws of the render pipeline set now; `full`: one that covers its whole area.
+    pub(super) fn drew(&mut self, draws: u32, full: bool) {
+        let Some((twins, _)) = &self.render else { return };
+        let area = self.target.min(self.scissor).min(self.viewport);
+        let frame = FRAME.load(Ordering::Relaxed);
+        if full {
+            twins.used.add(frame, area);
+        } else {
+            twins.guessed.add(frame, order::draws_guess(draws, area));
+        }
+    }
+
+    /// A direct draw.
+    pub(super) fn drew_direct(&mut self, vertices: u32, instances: u32, vertex_buffers: bool) {
+        self.drew(1, order::full_screen(vertices, instances, vertex_buffers));
+    }
+
+    /// A dispatch of the compute pipeline set now, with `threads` threads (`None`: indirect).
+    pub(super) fn dispatched(&mut self, threads: Option<u64>) {
+        let Some((twins, _)) = &self.compute else { return };
+        let frame = FRAME.load(Ordering::Relaxed);
+        match threads {
+            Some(threads) => {
+                twins.direct.store(threads, Ordering::Relaxed);
+                twins.used.add(frame, threads);
+            }
+            None => {
+                let direct = twins.direct.load(Ordering::Relaxed);
+                match order::indirect_guess(direct, SCREEN.load(Ordering::Relaxed)) {
+                    (threads, true) => twins.guessed.add(frame, threads),
+                    (threads, false) => twins.used.add(frame, threads),
+                }
+            }
         }
     }
 
@@ -1236,11 +1294,7 @@ impl Picker {
         self.varied = false;
     }
 
-    /// Before each draw.
     pub(super) fn pick_render(&mut self) -> Pick<super::BuiltRenderPipeline> {
-        if let Some((twins, _)) = &self.render {
-            twins.used.add(FRAME.load(Ordering::Relaxed), 1);
-        }
         match &self.render {
             Some((twins, general)) if self.dirty => {
                 let (picked, general) = (twins.pick(&self.groups), *general);
