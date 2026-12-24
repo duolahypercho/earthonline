@@ -192,6 +192,34 @@ pub(super) struct Plan {
 }
 
 impl Cache {
+    /// Drops the slots whose page a box in `boxes` can reach, seen along the
+    /// sun; returns how many. A dropped page is drawn again when next asked for.
+    pub fn drop_touching(&mut self, axes: [[f32; 3]; 2], tile: u32, boxes: &[[[f32; 3]; 2]]) -> u64 {
+        let mut dropped = 0;
+        for slot in &mut self.slots {
+            let Some((key, _)) = *slot else { continue };
+            let span = SPANS[key.level];
+            // the page's gutter, and 1 cm for rounding
+            let pad = span * BORDER as f32 / (tile - 2 * BORDER) as f32 + 0.01;
+            let touched = boxes.iter().any(|b| {
+                axes.iter().zip([key.x, key.y]).all(|(axis, cell)| {
+                    let (mut mid, mut half) = (0.0, 0.0);
+                    for k in 0..3 {
+                        mid += axis[k] * (b[0][k] + b[1][k]) * 0.5;
+                        half += axis[k].abs() * (b[1][k] - b[0][k]) * 0.5;
+                    }
+                    let from = cell as f32 * span;
+                    mid + half >= from - pad && mid - half <= from + span + pad
+                })
+            });
+            if touched {
+                *slot = None;
+                dropped += 1;
+            }
+        }
+        dropped
+    }
+
     /// Slots that hold a page.
     pub fn held(&self) -> u64 {
         self.slots.iter().flatten().count() as u64
@@ -319,6 +347,33 @@ mod tests {
             sloped: false,
         }
     }
+    #[test]
+    fn only_the_pages_a_moved_box_reaches_are_dropped() {
+        let axes = [[1., 0., 0.], [0., 1., 0.]];
+        let held = || {
+            let mut cache = Cache::default();
+            // three 6 m pages in a row, and a 12 m page above them
+            for (slot, key) in [Key { level: 0, x: 0, y: 0 }, Key { level: 0, x: 1, y: 0 }, Key { level: 0, x: 2, y: 0 }, Key { level: 1, x: 0, y: 1 }].into_iter().enumerate() {
+                cache.slots[slot] = Some((key, 0));
+            }
+            cache
+        };
+        let left = |c: &Cache| (0..4).map(|s| c.slots[s].is_some()).collect::<Vec<_>>();
+        let at = |x: f32, y: f32, size: f32| [[x, y, -50.], [x + size, y + size, -49.]];
+        let drop = |boxes: &[[[f32; 3]; 2]]| {
+            let mut c = held();
+            let n = c.drop_touching(axes, 768, boxes);
+            (n, left(&c))
+        };
+        assert_eq!(drop(&[at(2., 2., 1.)]), (1, vec![false, true, true, true]), "inside one, at any depth");
+        assert_eq!(drop(&[at(40., 2., 1.)]), (0, vec![true; 4]), "outside all");
+        assert_eq!(drop(&[at(5.5, 2., 1.)]), (2, vec![false, false, true, true]), "across an edge");
+        assert_eq!(drop(&[at(6.02, 2., 0.5)]), (2, vec![false, false, true, true]), "in the neighbour's gutter");
+        assert_eq!(drop(&[at(2., 2., 1.), at(14., 2., 1.)]), (2, vec![false, true, false, true]), "moved from one page into another");
+        assert_eq!(drop(&[at(2., 14., 1.)]), (1, vec![true, true, true, false]), "removed from the far page");
+        assert_eq!(drop(&[]), (0, vec![true; 4]));
+    }
+
     fn address(p: &Plan, cell: usize) -> usize {
         (p.table[4 + cell / 16][cell / 4 % 4] as usize >> (cell % 4 * 4)) & 15
     }

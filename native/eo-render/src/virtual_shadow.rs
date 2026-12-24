@@ -256,6 +256,8 @@ pub(crate) struct Maps {
     owner: u64,
     state: Mutex<MapsState>,
     epoch: AtomicU64,
+    moved: Mutex<Vec<crate::shadow_local::Bounds>>,
+    spared: std::sync::atomic::AtomicBool,
     tile: u32,
     clear: wgpu::RenderPipeline,
     gather: wgpu::ComputePipeline,
@@ -347,6 +349,8 @@ impl Maps {
             owner: NEXT_OWNER.fetch_add(1, Ordering::Relaxed),
             state: Mutex::new(state),
             epoch: AtomicU64::new(0),
+            moved: Default::default(),
+            spared: Default::default(),
             tile: side / 4,
             clear,
             gather,
@@ -366,6 +370,22 @@ impl Maps {
             + BIN_BYTES
             + (REQUEST_BYTES + BIN_BYTES + 16) * bounds::FEEDBACK_SLOTS as u64
             + 16
+    }
+
+    /// (`--local-shadow-updates`) Casters changed within these bounds only.
+    pub fn moved(&self, b: crate::shadow_local::Bounds) {
+        let mut moved = self.moved.lock().unwrap();
+        if moved.len() >= 256 {
+            moved.clear();
+            self.source_changed();
+        } else {
+            moved.push(b);
+        }
+    }
+
+    /// (`--local-shadow-updates`) A write that could not change a page's casters.
+    pub fn spare(&self) {
+        self.spared.store(true, Ordering::Relaxed);
     }
 
     pub fn source_changed(&self) {
@@ -486,6 +506,19 @@ impl Renderer {
         let source_epoch = maps.epoch.load(Ordering::Relaxed);
         let keeping = self.shadow_casters.as_ref().filter(|_| crate::shadow_bounds::keep::on());
         st.cache.keep = keeping.is_some();
+        // (`--local-shadow-updates`) drop what moved casters can reach, keep the rest
+        let moved = std::mem::take(&mut *maps.moved.lock().unwrap());
+        let spared = maps.spared.swap(false, Ordering::Relaxed);
+        if spared || !moved.is_empty() {
+            let dropped = st.cache.drop_touching(frame.axes, maps.tile, &moved);
+            if dropped > 0 {
+                crate::cache_log::note("sun_pages", "moved vertices", dropped);
+            }
+            let held = st.cache.held();
+            if held > 0 {
+                crate::cache_log::note("sun_pages", "kept", held);
+            }
+        }
         let mut plan = st.cache.plan(
             frame,
             source_epoch,
