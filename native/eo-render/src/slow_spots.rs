@@ -50,6 +50,17 @@ pub fn rule_from_args(args: &[String]) -> Option<Rule> {
     on.then_some(rule)
 }
 
+/// The frame of a record's `eye` and `target`, the one `earth_ab.py --eye`
+/// takes: the city's plan, x east, y up, z south, metres.
+pub const CITY_PLAN: &str = "city_plan";
+/// A planet view's eye: `earth_ab.py` cannot go there.
+pub const PLANET: &str = "planet";
+
+/// The point a record names as looked at: 20 m along the view.
+pub fn target_of(eye: Vec3, forward: Vec3) -> Vec3 {
+    eye + forward * 20.0
+}
+
 /// One frame as the rule sees it.
 #[derive(Clone, Copy, Debug)]
 pub struct Frame {
@@ -101,6 +112,14 @@ impl Watch {
 
     pub fn rule(&self) -> Rule {
         self.rule
+    }
+
+    /// Another limit while running: the run so far was judged by the old one.
+    pub fn set_limit(&mut self, ms: f64) {
+        if ms != self.rule.limit_ms {
+            self.rule.limit_ms = ms;
+            self.sums = Sums::default();
+        }
     }
 
     /// `Some` when this frame ends a run that is worth a record.
@@ -175,8 +194,8 @@ pub struct Record {
     /// Counts the game had read back already.
     pub counts: Value,
     pub loading: bool,
-    /// The eye is in a planet's frame, not the city's.
-    pub planet: bool,
+    /// The frame `eye` and `target` are in: `CITY_PLAN` or `PLANET`.
+    pub coords: &'static str,
 }
 
 fn round(v: f64) -> f64 {
@@ -204,7 +223,7 @@ impl Record {
                 "total_ms": round(s.total_ms), "serial_ms": round(s.serial_ms),
                 "passes_ms": s.passes.iter().map(|&(n, ms)| (n.to_string(), json!(round(ms)))).collect::<serde_json::Map<_, _>>(),
             })),
-            "missing": self.missing, "counts": self.counts, "loading": self.loading, "planet": self.planet,
+            "missing": self.missing, "counts": self.counts, "loading": self.loading, "coords": self.coords,
         })
     }
 }
@@ -267,6 +286,18 @@ mod tests {
         assert_eq!(rule_from_args(&args(&["--slow-spots", "--slow-spots-ms", "16.6"])).map(|r| r.limit_ms), Some(16.6));
     }
 
+    #[test]
+    fn slow_spots_take_a_new_limit_live() {
+        let mut w = Watch::new(rule());
+        assert_eq!(drive(&mut w, 0.0, 2, 0.0, 20.0), 0);
+        w.set_limit(10.0);
+        assert_eq!(drive(&mut w, 1.0, 1, 0.0, 20.0), 1, "the same limit keeps the run");
+        assert_eq!(drive(&mut w, 100.0, 2, 90.0, 20.0), 0);
+        w.set_limit(8.0);
+        assert_eq!(drive(&mut w, 101.0, 2, 90.0, 20.0), 0, "a new limit starts the run again");
+        assert_eq!(drive(&mut w, 102.0, 1, 90.0, 20.0), 1);
+    }
+
     /// The line the tool and the MCP read (printed with `--nocapture`).
     #[test]
     fn slow_spots_record_names_the_place() {
@@ -289,10 +320,10 @@ mod tests {
             missing: vec!["only the stamped passes are listed; the rest is inside gpu_ms"],
             counts: json!({"lamps": 812, "clusters": {"visible": 40210, "triangles": 5120000}}),
             loading: false,
-            planet: false,
+            coords: CITY_PLAN,
         };
         let v = record.json();
-        assert_eq!(v["over_ms"], 14.5);
+        assert_eq!((&v["over_ms"], &v["coords"]), (&json!(14.5), &json!("city_plan")));
         assert_eq!(v["eye"], json!([1530.0, 4.0, -360.0]));
         assert_eq!(v["gpu"]["passes_ms"]["city"], 7.5);
         assert_eq!(v["cpu_phases_ms"], json!({"encode": 3.1, "finish": 1.4}));

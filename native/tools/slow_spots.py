@@ -51,7 +51,7 @@ def view(r):
 
 def near(a, b):
     turn = math.degrees(math.acos(max(-1.0, min(1.0, sum(x * y for x, y in zip(view(a), view(b)))))))
-    return a.get("planet") == b.get("planet") and math.dist(a["eye"], b["eye"]) <= MOVE_M and turn <= TURN_DEG
+    return a.get("coords") == b.get("coords") and math.dist(a["eye"], b["eye"]) <= MOVE_M and turn <= TURN_DEG
 
 
 def places(found):
@@ -117,8 +117,8 @@ def report(found, share, top):
         gpu = "not stamped" if r.get("gpu_ms") is None else f"{r['gpu_ms']:.1f} ms"
         out += ["", f"{i}. {r['over_ms']:.1f} ms over {r['limit_ms']:g} (graphics {gpu}, processor {r['cpu_ms']:.1f} ms), "
                 f"{n} record(s), commit {r['commit'][:9]}" + (", tiles were still loading" if r.get("loading") else "")]
-        if r.get("planet"):
-            out.append("   a planet view: earth_ab.py cannot go back there")
+        if r.get("coords") != "city_plan":
+            out.append(f"   not a city view (coords {r.get('coords')}): earth_ab.py cannot go back there")
         else:
             out.append("   " + replay_line(r))
         passes = sorted((r.get("gpu") or {}).get("passes_ms", {}).items(), key=lambda kv: -kv[1])[:4]

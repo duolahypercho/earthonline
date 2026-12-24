@@ -118,6 +118,15 @@ pub fn tag_on(tag: Tag) -> bool {
     (TAG_MASK.load(Ordering::Relaxed) & (tag as u32)) != 0
 }
 
+/// One tag on or off while the game runs; the others stay as they are.
+pub fn set_tag(tag: Tag, on: bool) {
+    if on {
+        TAG_MASK.fetch_or(tag as u32, Ordering::Relaxed);
+    } else {
+        TAG_MASK.fetch_and(!(tag as u32), Ordering::Relaxed);
+    }
+}
+
 /// Hitch reporting threshold in milliseconds (default 16.6 ms).
 pub fn hitch_threshold_ms() -> f64 {
     let bits = HITCH_MS_BITS.load(Ordering::Relaxed);

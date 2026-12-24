@@ -906,7 +906,9 @@ the same kind. Live timings describe the running game. They cannot
 attribute a change to another worktree.
 
 **Slow places.** A game started with `--slow-spots` writes one record for a
-place that stays over 10 ms (`--slow-spots-ms`). `performance_live` returns
+place that stays over 10 ms (`--slow-spots-ms`). It also turns on and off while
+the game runs: `earth_apply` with `"slow_spots": true`, a limit in ms, or
+`false`. `performance_live` returns
 the newest as `slow`, `performance_history` pages them, and
 `python3 native/tools/slow_spots.py` lists them worst first with the
 `earth_ab.py` line that goes back to each.

@@ -434,6 +434,12 @@ pub fn send(look: &mut LookGpu, patch: &Patch) {
     settings::send(patch);
     for (k, v) in patch {
         match k.as_str() {
+            "slow_spots" => {
+                if let Some(limit) = crate::perf_log::slow_value(v) {
+                    crate::perf_log::set_slow(limit);
+                }
+                continue;
+            }
             k if k.starts_with(materials::KEY) => {
                 materials::send(k, v);
                 continue;
@@ -531,6 +537,7 @@ impl Scene {
             let paused = std::mem::take(&mut self.startup_pause);
             self.values.insert("paused".into(), json!(paused));
             self.values.insert("panel".into(), Value::Null);
+            self.values.insert("slow_spots".into(), crate::perf_log::slow_ms().map_or(json!(false), |ms| json!(ms)));
             self.values.append(&mut settings::fields());
             return;
         }
@@ -609,6 +616,7 @@ impl Scene {
                 "weather" => WEATHER_CYCLE.iter().any(|w| weather_label(*w) == v),
                 "fov" => v.is_null() || v.as_f64().is_some_and(|n| (25.0..=110.).contains(&n)),
                 "paused" => v.is_boolean(),
+                "slow_spots" => crate::perf_log::slow_value(v).is_some(),
                 "master" | "music" => v.as_f64().is_some_and(|n| (0.0..=1.).contains(&n)),
                 "panel" => v.is_null() || PAGES.iter().any(|(name, _)| *name == v),
                 key if crate::flags::is_live(key) => v.is_boolean(),

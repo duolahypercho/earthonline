@@ -13,7 +13,7 @@ def record(x, over, yaw=(0.0, 0.0, -20.0), **more):
     eye = [x, 4.0, -360.0]
     return dict(over_ms=over, limit_ms=10.0, cpu_ms=5.0, gpu_ms=10.0 + over, eye=eye,
                 target=[e + d for e, d in zip(eye, yaw)], fov_deg=60.0, hour=14.5, weather="clear",
-                commit="0123456789ab", changed={}, planet=False, loading=False,
+                commit="0123456789ab", changed={}, coords="city_plan", loading=False,
                 gpu={"passes_ms": {"city": 8.0, "water_and_glass": 2.0}}, **more)
 
 
