@@ -19,24 +19,27 @@ function draw(){requestAnimationFrame(draw);if(!D)return;const r=D.results[pick]
  const w=c.width=c.clientWidth*devicePixelRatio,h=c.height=c.clientHeight*devicePixelRatio,all=b?[[b,'Before'],[r,'Now']]:[[r,'']];
  all.forEach(([x,label],i)=>{const W=w/all.length;g.save();g.beginPath();g.rect(i*W,0,W,h);g.clip();scene(x,k,i*W,W,h,label);g.restore()});$('clock').textContent=(k/60).toFixed(2)+' s'}
 function scene(r,k,left,w,h,label){
- const look=[0,.6,4.2],cy=Math.cos(yaw),sy=Math.sin(yaw),cp=Math.cos(pitch),sp=Math.sin(pitch),size=Math.min(h,w*1.1);
+ const who=r.track[r.cars],m=who[Math.min(k-r.track[0].length+who.length,who.length-1)],C=r.cabin||{foot_y:.95,roof_y:1.45,foot:[-1.9,1,.86],roof:[-1,.2,.6],nose_y:.95};
+ const look=[0,.6,who.length?r.track[0][k][2]+3:4.2],cy=Math.cos(yaw),sy=Math.sin(yaw),cp=Math.cos(pitch),sp=Math.sin(pitch),size=Math.min(h,w*1.1);
  const P=p=>{const x=p[0]-look[0],y=p[1]-look[1],z=p[2]-look[2],X=x*cy-z*sy,Z=x*sy+z*cy,Y=y*cp+Z*sp,d=far+Z*cp-y*sp;return[left+w/2+X/d*size*.95,h*.55-Y/d*size*.95,d]};
- g.strokeStyle='#2a2e33';g.lineWidth=devicePixelRatio;for(let i=-12;i<=16;i+=2){for(const[a,b]of[[[-10,0,i],[10,0,i]],[[i-2,0,-12],[i-2,0,16]]]){const A=P(a),B=P(b);if(A[2]>.5&&B[2]>.5){g.beginPath();g.moveTo(A[0],A[1]);g.lineTo(B[0],B[1]);g.stroke()}}}
+ g.strokeStyle='#2a2e33';g.lineWidth=devicePixelRatio;const near=2*Math.round((look[2]-4.2)/2);for(let i=-12;i<=16;i+=2){for(const[a,b]of[[[-10,0,i+near],[10,0,i+near]],[[i-2,0,near-12],[i-2,0,near+16]]]){const A=P(a),B=P(b);if(A[2]>.5&&B[2]>.5){g.beginPath();g.moveTo(A[0],A[1]);g.lineTo(B[0],B[1]);g.stroke()}}}
  const polys=[],add=(v,col,edge)=>{for(const q of F){const s=q.map(i=>P(v[i]));if(s.every(p=>p[2]>.3))polys.push([s.reduce((a,p)=>a+p[2],0)/4,s,col,edge])}};
  if(r.solid){const s=r.solid,q=[0,Math.sin(s.turned/2),0,Math.cos(s.turned/2)];add(box(s.half.map(v=>-v),s.half).map(v=>rot(q,v).map((a,i)=>a+s.at[i])),'#6b6f7688','#9aa')}
  r.track.slice(0,r.cars).forEach((t,i)=>{const p=t[k],put=v=>rot(p.slice(3),[v[0],v[1]-r.height/2,v[2]]).map((a,j)=>a+p[j]);const col=i?'#c8873fcc':'#3f7fc8cc';
   const now=r.dented[i].filter(d=>d[0]<=k).pop(),moved=now&&now[2].length?now[2]:null,[xs,ys,zs]=D.grid;
+  // the bonnet falls to the front edge
+  const top=z=>C.foot_y+Math.max(0,z-C.foot[1])/(zs[zs.length-1]-C.foot[1])*(C.nose_y-C.foot_y);
   // the body's skin where the engine's dents have moved it
-  const at=(a,b,d)=>{const m=moved?moved[(a*ys.length+b)*zs.length+d]:[0,0,0];return put([xs[a]+m[0],ys[b]+m[1],zs[d]+m[2]])},X=xs.length-1,Z=zs.length-1;
+  const at=(a,b,d)=>{const m=moved?moved[(a*ys.length+b)*zs.length+d]:[0,0,0];return put([xs[a]+m[0],(b?top(zs[d]):ys[b])+m[1],zs[d]+m[2]])},X=xs.length-1,Z=zs.length-1;
   const face=q=>{const s=q.map(P);if(s.every(p=>p[2]>.3))polys.push([s.reduce((a,p)=>a+p[2],0)/4,s,col,'#cfe2ff55'])};
   for(let a=0;a<X;a++)for(let d=0;d<Z;d++)face([at(a,1,d),at(a+1,1,d),at(a+1,1,d+1),at(a,1,d+1)]);
   for(let a=0;a<X;a++)for(const d of[0,Z])face([at(a,0,d),at(a+1,0,d),at(a+1,1,d),at(a,1,d)]);
   for(let d=0;d<Z;d++)for(const a of[0,X])face([at(a,0,d),at(a,0,d+1),at(a,1,d+1),at(a,1,d)]);
-  add([[-.86,.95,-1.9],[.86,.95,-1.9],[-.86,.95,1],[.86,.95,1],[-.6,1.45,-1],[.6,1.45,-1],[-.6,1.45,.2],[.6,1.45,.2]].map(put),col,'#cfe2ff');
+  const lid=([t,n,x],y)=>[[-x,y,t],[x,y,t],[-x,y,n],[x,y,n]];add([...lid(C.foot,C.foot_y),...lid(C.roof,C.roof_y)].map(put),col,'#cfe2ff');
   for(const x of[-.8,.8])for(const z of[-1.37,1.46])add(box([x-.1,0,z-.33],[x+.1,.66,z+.33],.12).map(put),'#111','#555')});
- const m=r.track[r.cars][k];if(m)add(box([m[0]-.22,m[1],m[2]-.15],[m[0]+.22,m[1]+1.7,m[2]+.15]),'#d9566acc','#ffd0d8');
+ if(m)add(box([-.22,0,-.15],[.22,1.7,.15]).map(v=>rot(m.slice(3),v).map((a,i)=>a+m[i])),'#d9566acc','#ffd0d8');
  polys.sort((a,b)=>b[0]-a[0]);for(const[,s,col,e]of polys){g.beginPath();s.forEach((p,i)=>i?g.lineTo(p[0],p[1]):g.moveTo(p[0],p[1]));g.closePath();g.fillStyle=col;g.fill();g.strokeStyle=e;g.stroke()}
- const M=r.measured,x=(v,d=2)=>v==null?'-':v.toFixed(d),T=[label,r.scene.name,`hits at ${x(M.hit?.closing_kmh,0)} km/h, gives back ${x(M.hit?.given_back)}`,`hardest step ${x(M.hardest_step_g,0)} g`,`rises ${x(M.rise_m)} m, leans ${x(M.lean_deg,0)}°`,`dents ${(M.dents[0]||[]).map(d=>x(d.depth_m)).join(' + ')||'none'} m, first shown ${r.dented[0][0]&&M.hit?x(r.dented[0][0][0]/60-M.hit.at_s)+' s after the hit':'-'}`].filter(Boolean);
+ const M=r.measured,x=(v,d=2)=>v==null?'-':v.toFixed(d),T=[label,r.scene.name,`hits at ${x(M.hit?.closing_kmh,0)} km/h, gives back ${x(M.hit?.given_back)}`,`hardest step ${x(M.hardest_step_g,0)} g`,who.length?`person: thrown ${x(M.person_thrown_m,1)} m, middle up to ${x(M.person_top_m)} m`:`rises ${x(M.rise_m)} m, leans ${x(M.lean_deg,0)}°`,`dents ${(M.dents[0]||[]).map(d=>x(d.depth_m)).join(' + ')||'none'} m, first shown ${r.dented[0][0]&&M.hit?x(r.dented[0][0][0]/60-M.hit.at_s)+' s after the hit':'-'}`].filter(Boolean);
  T.forEach((s,i)=>{g.fillStyle='#e6e6e6';g.font=`${i===0&&label?'600 ':''}${(i===0&&label?18:14)*devicePixelRatio}px system-ui`;g.fillText(s,left+14*devicePixelRatio,(26+i*20)*devicePixelRatio)})}
 $('play').onclick=()=>{on=!on;$('play').textContent=on?'Pause':'Play'};$('t').oninput=()=>{on=false;$('play').textContent='Play';f=+$('t').value};
 c.onpointerdown=e=>{drag=[e.clientX,e.clientY];c.setPointerCapture(e.pointerId)};c.onpointerup=()=>drag=null;c.onpointermove=e=>{if(!drag)return;yaw+=(e.clientX-drag[0])*.008;pitch=Math.max(.02,Math.min(1.55,pitch+(e.clientY-drag[1])*.006));drag=[e.clientX,e.clientY]};

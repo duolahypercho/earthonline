@@ -176,6 +176,22 @@ fn number(name: &str, v: f64) -> Fields {
     Fields::from([(name.to_owned(), Value::Number(v))])
 }
 
+/// The live editor sends `vehicle.all` whole, with only what someone changed in it: one switch
+/// turned on in a running game must not take back what the game was started with.
+#[test]
+fn an_edit_of_every_car_keeps_the_launch_lines_switches() {
+    let _settings = settings_lock();
+    let now = || settings::of(settings::Car::Sedan);
+    settings::set_own_drive(true);
+    settings::replace(settings::ALL, &number("crash_crumple", 1.0)).unwrap();
+    assert!(now().crash_crumple && now().own_drive);
+    settings::replace(settings::ALL, &Fields::new()).unwrap();
+    assert!(!now().crash_crumple && now().own_drive, "null: as the game was started");
+    settings::replace(settings::ALL, &number("own_drive", 0.0)).unwrap();
+    assert!(!now().own_drive, "an edit goes over the launch line");
+    settings::set_own_drive(false);
+}
+
 /// An edit reaches a car that is already moving: it keeps its place, speed and gear, and
 /// drives by the new numbers from the next step. Undone, it is the car it was.
 #[test]
