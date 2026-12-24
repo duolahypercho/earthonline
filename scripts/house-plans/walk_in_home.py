@@ -140,7 +140,7 @@ SIZES = {
     'rug_worn_bordered': (2.412, 1.714, 0.020),
     'curtain_faded_gathered': (0.460, 0.111, 2.276),
     'curtain_faded_drawn': (0.991, 0.105, 2.278),
-    'curtain_rod_long': (4.190, 0.044, 0.043),
+    'curtain_rod_long': (4.190, 0.142, 0.043),
     'counter_short': (0.457, 0.635, 0.140),    # the top over one drawer base
     'cabinet_filler': (0.153, 0.088, 0.876),   # a counter less the sink cabinet, halved
     'dish_rack': (0.448, 0.351, 0.287),
@@ -203,6 +203,29 @@ SIZES = {
     'floor_fir_landing': (0.950, 1.080, 0.002),
     'floor_threshold_oak_081': (0.813, 0.120, 0.002),
     'floor_threshold_oak_071': (0.711, 0.120, 0.002),
+    # what people leave about, each a group made as one piece
+    'things_coffee_table': (0.675, 0.391, 0.163),
+    'bookcase_low_filled': (0.934, 0.300, 1.141),
+    'frames_wall_mixed': (1.174, 0.028, 0.696),
+    'things_cabinet_top': (0.628, 0.338, 0.190),
+    'cord_extension_floor': (1.733, 0.136, 0.029),
+    'slippers_cloth_pair': (0.326, 0.298, 0.062),
+    'things_counter_back': (0.433, 0.192, 0.287),
+    'toaster_two_slot': (0.255, 0.240, 0.214),
+    'things_sink_side': (0.160, 0.431, 0.245),
+    'things_beside_stove': (0.372, 0.439, 0.340),
+    'things_cutting_board': (0.365, 0.169, 0.079),
+    'papers_magnets_panel': (0.450, 0.011, 0.779),
+    'bin_swing_top': (0.299, 0.249, 0.619),
+    'mat_woven_small': (0.773, 0.465, 0.050),
+    'wall_clock_steel': (0.321, 0.047, 0.321),
+    'plant_broadleaf_small': (0.748, 0.723, 0.853),
+    'plant_leafy_tall': (0.585, 0.702, 1.347),
+    'jacket_over_chair': (0.532, 0.356, 0.738),   # shares the white chair's origin
+    'bag_cloth_slumped': (0.434, 0.406, 0.485),
+    'laundry_basket_full': (0.667, 0.543, 0.404),
+    'towel_dish_on_hook': (0.299, 0.127, 0.711),
+    'towel_hand_crumpled': (0.289, 0.233, 0.048),
 }
 CABINET_BACK = 0.305              # floor cabinets and tops: origin to their back
 RANGE_BACK = 0.33
@@ -226,6 +249,13 @@ BOUNDS = {
     'toilet_roll_holder': (-0.133, 0.0, -0.078),
     'ceiling_lamp_globe': (-0.216, 0.216, -0.592), 'ceiling_socket_bulb_pull_chain': (-0.055, 0.055, -0.165),
     'floor_oak_dining': (-1.908, 1.788, 0.0), 'floor_oak_hall_long': (-2.508, 2.388, 0.0),
+    'frames_wall_mixed': (-0.028, -0.001, -0.348), 'cord_extension_floor': (-0.138, -0.002, 0.0),
+    'toaster_two_slot': (-0.100, 0.140, 0.0), 'things_sink_side': (-0.222, 0.209, 0.0),
+    'things_beside_stove': (-0.244, 0.195, 0.0), 'things_cutting_board': (-0.092, 0.077, 0.0),
+    'papers_magnets_panel': (-0.012, -0.001, -0.388), 'wall_clock_steel': (-0.047, 0.0, -0.160),
+    'jacket_over_chair': (0.018, 0.374, 0.262), 'towel_dish_on_hook': (-0.127, 0.0, -0.688),
+    'bag_cloth_slumped': (-0.115, 0.291, 0.0),
+    'plant_broadleaf_small': (-0.278, 0.445, 0.0), 'plant_leafy_tall': (-0.328, 0.374, 0.0),
 }
 LAID_Z = 0.003                    # a laid floor's underside: the game's plain floor face lies this high
 LAID_TOP = LAID_Z + 0.002         # thin things lie on it
@@ -579,7 +609,12 @@ def furnish(front):
     put('sofa_throw', 'throw_blanket_dark_fringed', 1, 'living', sofa_x, 2.75, yaw=-88.5)
     put('rug', 'rug_worn_bordered', 1, 'living', sofa_x - 1.25, 2.62, LAID_TOP, -97.0)   # the walked side toward the hall
     put('coffee_table', 'table_low_wood', 1, 'living', sofa_x - 1.02, 2.88, yaw=83.0)
-    put('table_basket', 'basket_wicker_shallow', 1, 'living', sofa_x - 1.05, 3.08, 0.533, 61.0)
+    put('table_things', 'things_coffee_table', 1, 'living', sofa_x - 1.012, 2.770, SIZES['table_low_wood'][2], 83.0)
+    # the wall past the sofa: a bookcase clear of the baseboard, frames over it, slippers, a cord run behind both
+    put('bookcase', 'bookcase_low_filled', 1, 'living', X1 - SIZES['bookcase_low_filled'][1] / 2 - 0.02, 4.78, yaw=-90.0)
+    put('wall_frames', 'frames_wall_mixed', 1, 'living', X1, 4.73, 1.62, -90.0)
+    put('slippers', 'slippers_cloth_pair', 1, 'living', X1 - 0.55, 4.08, LAID_TOP, -112.0)
+    put('living_cord', 'cord_extension_floor', 1, 'living', X1, 4.60, LAID_TOP, -90.0)
     put('lamp_table', 'nightstand_painted', 1, 'living', X1 - 0.29, 1.28, yaw=-84.0)
     # plugged in behind the table: the cord was made for these distances
     unit('living_table_lamp', 'table_lamp_cloth_shade', X1 - 0.22, 1.37, 0.616, -90.0, 'living')
@@ -591,10 +626,13 @@ def furnish(front):
     top = SIZES['cabinet_low_long'][2]
     put('tv_cabinet', 'cabinet_low_long', 1, 'living', stand_x, 2.68, yaw=90.0)
     put('tv', 'television_tube_small', 1, 'living', stand_x, 2.25, top, 93.0)
-    put('cabinet_lamp', 'desk_lamp_jointed', 1, 'living', stand_x, 3.42, top, 6.0)
+    put('cabinet_things', 'things_cabinet_top', 1, 'living', stand_x, 2.90, top, 90.0)
+    put('cabinet_lamp', 'desk_lamp_jointed', 1, 'living', stand_x, 3.55, top, 6.0)
     put('armchair', 'armchair_wood_leather_worn', 1, 'living', HALL_X1 + 0.62, 4.12, yaw=38.0)
     put('window_chair', 'chair_wood_white', 1, 'living', FRONT_X0 + 1.02, 1.45, yaw=148.0)
-    put('window_box', 'cardboard_box_taped', 1, 'living', FRONT_X0 + 0.27, 0.82, yaw=102.0)
+    put('window_jacket', 'jacket_over_chair', 1, 'living', FRONT_X0 + 1.02, 1.45, yaw=148.0)
+    put('window_plant_tall', 'plant_leafy_tall', 1, 'living', FRONT_X0 + 0.39, 0.80, LAID_TOP, 25.0)
+    put('window_plant', 'plant_broadleaf_small', 1, 'living', front.bay_x + 0.55, 0.78, LAID_TOP, 200.0)
     # one rod over the window, a curtain pushed to its left end and one left half drawn on the right
     rod = SIZES['curtain_rod_long']
     folds = max(SIZES[a][1] for a in ('curtain_faded_gathered', 'curtain_faded_drawn'))
@@ -622,10 +660,13 @@ def furnish(front):
     put('towel', 'towel_on_bar', 1, 'bath', X0 + 0.82, b0, 1.22, 180.0)
     put('toilet_roll', 'toilet_roll_holder', 1, 'bath', X0, b0 + 0.868, 0.66, 90.0)
     put('bath_mat', 'bath_mat', 1, 'bath', X0 + 1.10, b0 + 1.40, LAID_TOP, 3.0)
+    put('bath_towel', 'towel_hand_crumpled', 1, 'bath', X0 + 1.21, b0 + 1.35, LAID_TOP + 0.018, 40.0)
     # dining, seen from the living room
     put('table', 'table_wood_plain', 1, 'dining', HALL_X1 + PART + 1.33, MID_Y0 + 1.75, yaw=92.0)
+    put('table_bag', 'bag_cloth_slumped', 1, 'dining', HALL_X1 + PART + 1.29, MID_Y0 + 1.96, SIZES['table_wood_plain'][2], 24.0)
     put('dining_chair_a', 'chair_wood_ladderback_blue', 1, 'dining', HALL_X1 + PART + 0.52, MID_Y0 + 1.45, yaw=64.0)
     put('dining_chair_b', 'chair_wood_white', 1, 'dining', HALL_X1 + PART + 2.08, MID_Y0 + 2.05, yaw=-101.0)
+    put('dining_box', 'cardboard_box_taped', 1, 'dining', STAIR_X0 - PART - 0.28, FLIGHT_Y1 - PART - 0.35, yaw=102.0)
 
     # kitchen: the sink under the back window, one counter line to the partition corner
     width = lambda asset: SIZES[asset][0]
@@ -649,15 +690,32 @@ def furnish(front):
     unit('wall_unit_b', 'wall_cabinet', KITCHEN_X1 - WALL_CABINET_BACK, drawers_y + 0.16, WALL_UNIT_Z, -90.0)
     # what is used, where it is used
     put('dish_rack', 'dish_rack', 1, 'kitchen', SINK_X - 0.84, back - 0.02, COUNTER_TOP, -4.0)
-    put('board', 'cutting_board_wood', 1, 'kitchen', RUN_X0 + 0.28, back - 0.07, COUNTER_TOP, -7.0)
+    board = (RUN_X0 + 0.28, back - 0.09)
+    put('board', 'cutting_board_wood', 1, 'kitchen', *board, COUNTER_TOP, -7.0)
+    put('board_things', 'things_cutting_board', 1, 'kitchen', *board, COUNTER_TOP + 0.037, -7.0)
+    put('counter_things', 'things_counter_back', 1, 'kitchen', RUN_X0 + 0.25, back + 0.175, COUNTER_TOP)
+    # the toaster's plug meets the plate's lower socket: the cord was made for these distances
+    toaster_x = RUN_X0 + 0.615
+    plate = SIZES['outlet_plate'][1]
+    put('toaster', 'toaster_two_slot', 1, 'kitchen', toaster_x, Y1 - plate - BOUNDS['toaster_two_slot'][1], COUNTER_TOP)
+    put('counter_outlet', 'outlet_plate', 1, 'kitchen', toaster_x - 0.06, Y1, COUNTER_TOP + 0.213)
+    put('sink_things', 'things_sink_side', 1, 'kitchen', KITCHEN_X1 - 0.09, back, COUNTER_TOP)
+    put('stove_things', 'things_beside_stove', 1, 'kitchen', KITCHEN_X1 - 0.217, drawers_y - 0.026, COUNTER_TOP, -90.0)
+    put('kitchen_towel', 'towel_dish_on_hook', 1, 'kitchen', KITCHEN_X1, Y1 - 0.90, 1.33, -90.0)
+    put('kitchen_mat', 'mat_woven_small', 1, 'kitchen', SINK_X - 0.04, back - 0.65, LAID_TOP, 3.0)
+    put('kitchen_clock', 'wall_clock_steel', 1, 'kitchen', SINK_X, Y1, 2.32)
+    put('kitchen_bin', 'bin_swing_top', 1, 'kitchen', X0 + 0.15, BACK_Y0 + 2.31, LAID_TOP, 87.0)
     put('kettle', 'kettle', 1, 'kitchen', KITCHEN_X1 - 0.45, range_y - 0.18, COUNTER_TOP, -118.0)
     put('pot', 'pot_enamel', 1, 'kitchen', KITCHEN_X1 - 0.24, range_y + 0.17, COUNTER_TOP, 23.0)
-    unit('fridge', 'fridge', X0 + FRIDGE_BACK + 0.01, BACK_Y0 + 0.44, yaw=90.0)
+    fridge_y = BACK_Y0 + 0.44
+    unit('fridge', 'fridge', X0 + FRIDGE_BACK + 0.01, fridge_y, yaw=90.0)
+    put('fridge_papers', 'papers_magnets_panel', 1, 'kitchen', X0 + 0.38, fridge_y + SIZES['fridge'][0] / 2, 1.20, 180.0)
     put('kitchen_chair', 'chair_wood_ladderback_blue', 1, 'kitchen', KITCHEN_X1 - 0.38, BACK_Y0 + 0.40, yaw=-20.0)
     put('broom', 'broom_push_leaning', 1, 'kitchen', X0 + 0.30, BACK_Y0 + 1.45, yaw=90.0)
-    put('can', 'watering_can_galvanised', 1, 'kitchen', X0 + 0.14, BACK_Y0 + 1.95, yaw=16.0)
+    put('can', 'watering_can_galvanised', 1, 'kitchen', X0 + 0.14, BACK_Y0 + 1.90, yaw=16.0)
     # bedroom: the bed's head on the party wall, its blanket hanging off the far side; garage
     put('bed', 'bed_double_slept_in', 1, 'bedroom', X1 - BOUNDS['bed_double_slept_in'][1] - 0.02, Y1 - 1.42, yaw=-90.0)
+    put('laundry', 'laundry_basket_full', 1, 'bedroom', KITCHEN_X1 + PART + 0.40, Y1 - 0.33, LAID_TOP, 94.0)
     window_x = (KITCHEN_X1 + X1) / 2
     put('bedroom_blind', 'mini_blind_122x107', 1, 'bedroom', window_x, Y1, BLIND_TOP + BOUNDS['mini_blind_122x107'][2])
     put('nightstand', 'nightstand_painted', 1, 'bedroom', X1 - 0.30, Y1 - 0.29, yaw=-4.0)

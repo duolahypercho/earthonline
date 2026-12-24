@@ -1,0 +1,123 @@
+{
+ "version": "items-laundry_basket_full-v1",
+ "title": "Slotted plastic laundry basket with unfolded clothes",
+ "author": "this project",
+ "page": "not published: original models",
+ "licence": "CC0-1.0",
+ "front": "+Z",
+ "changes": [
+  "basket modelled with real slots and hand holes; clothes settled into it by cloth simulation",
+  "colours, stripes, seams, fading, scratches and dirt drawn by script; linen and boucle scans for the grain"
+ ],
+ "pivotAnchor": "see meta; front +Z",
+ "assets": {
+  "laundry_basket_full": {
+   "path": "external/household-items/laundry_basket_full/laundry_basket_full.glb",
+   "sha256": "25d33a8517d8485434cc1773077cc3193022a8d388f334ae34d0bb53cfea1cce",
+   "bytes": 2121444,
+   "triangles": 8820,
+   "dimensionsM": [
+    0.6667,
+    0.4043,
+    0.5433
+   ],
+   "thinSheet": true,
+   "sourceSha256": "25d33a8517d8485434cc1773077cc3193022a8d388f334ae34d0bb53cfea1cce",
+   "sourceBytes": 2121444
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "pieces/fabrics/rough_linen/rough_linen_diff_4k.jpg",
+   "author": "colormass and Rico Cilliers",
+   "page": "https://polyhaven.com/a/rough_linen",
+   "url": "",
+   "licence": "CC0-1.0",
+   "sha256": "dca61aacd6cf3194681070cede3c16a3b61a32cb3eef5bf4c52db698b2286d3d",
+   "bytes": 13064750
+  },
+  {
+   "file": "pieces/fabrics/rough_linen/rough_linen_nor_gl_4k.jpg",
+   "author": "colormass and Rico Cilliers",
+   "page": "https://polyhaven.com/a/rough_linen",
+   "url": "",
+   "licence": "CC0-1.0",
+   "sha256": "1a591b2acd7e61f3511e483a731c5f18847cce36ec501d669b853b30c203d422",
+   "bytes": 13435511
+  },
+  {
+   "file": "pieces/fabrics/wool_boucle/wool_boucle_diff_4k.jpg",
+   "author": "colormass and Rico Cilliers",
+   "page": "https://polyhaven.com/a/wool_boucle",
+   "url": "",
+   "licence": "CC0-1.0",
+   "sha256": "ca604f99e27916d6789ef8a22112cdc636d9026fa330833489e26ab31924b688",
+   "bytes": 16779865
+  },
+  {
+   "file": "pieces/fabrics/wool_boucle/wool_boucle_nor_gl_4k.jpg",
+   "author": "colormass and Rico Cilliers",
+   "page": "https://polyhaven.com/a/wool_boucle",
+   "url": "",
+   "licence": "CC0-1.0",
+   "sha256": "2679a6618c55f0d14fe7098695da4733ab28b02c49929a1d1f8a0fa2ad3b41b8",
+   "bytes": 16982519
+  }
+ ],
+ "generator": {
+  "scripts": {
+   "basket.py": "b4ff4986cb1adc22831f8452a59aa6d6234b3187b70871819c4955c357289809",
+   "clothlib.py": "b1618815520e6d370f2f4fdddccfbb000e120a61656dfc711df6002462676ece",
+   "lib.py": "8dd69ea8e795bda0387445f1583e3658c2deab19e9dcab9f07ad898f2c9435b6",
+   "glbw.py": "e288762bff629e2cc90c5ab3eed6e5b14f80eb53c5973984b4512a58f3f0d388",
+   "uvlib.py": "48ac3c6de8c402eb791f3058e51eeb79fa76baf2e3b263e834ce9d511765322b",
+   "paperwork.py": "f977b5716d2d25df039181b385332f3e2185a22d640a193a343a7c6823954f34"
+  },
+  "blender": "5.3.0",
+  "date": "2026-12-24"
+ },
+ "sourceFilesChecked": true,
+ "original": {
+  "author": "this project",
+  "link": "not published: original models",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "pieces/fabrics/rough_linen/rough_linen_diff_4k.jpg",
+    "author": "colormass and Rico Cilliers",
+    "page": "https://polyhaven.com/a/rough_linen",
+    "url": "",
+    "licence": "CC0-1.0",
+    "sha256": "dca61aacd6cf3194681070cede3c16a3b61a32cb3eef5bf4c52db698b2286d3d",
+    "bytes": 13064750
+   },
+   {
+    "file": "pieces/fabrics/rough_linen/rough_linen_nor_gl_4k.jpg",
+    "author": "colormass and Rico Cilliers",
+    "page": "https://polyhaven.com/a/rough_linen",
+    "url": "",
+    "licence": "CC0-1.0",
+    "sha256": "1a591b2acd7e61f3511e483a731c5f18847cce36ec501d669b853b30c203d422",
+    "bytes": 13435511
+   },
+   {
+    "file": "pieces/fabrics/wool_boucle/wool_boucle_diff_4k.jpg",
+    "author": "colormass and Rico Cilliers",
+    "page": "https://polyhaven.com/a/wool_boucle",
+    "url": "",
+    "licence": "CC0-1.0",
+    "sha256": "ca604f99e27916d6789ef8a22112cdc636d9026fa330833489e26ab31924b688",
+    "bytes": 16779865
+   },
+   {
+    "file": "pieces/fabrics/wool_boucle/wool_boucle_nor_gl_4k.jpg",
+    "author": "colormass and Rico Cilliers",
+    "page": "https://polyhaven.com/a/wool_boucle",
+    "url": "",
+    "licence": "CC0-1.0",
+    "sha256": "2679a6618c55f0d14fe7098695da4733ab28b02c49929a1d1f8a0fa2ad3b41b8",
+    "bytes": 16982519
+   }
+  ]
+ }
+}

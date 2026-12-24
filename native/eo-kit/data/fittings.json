@@ -4,12 +4,12 @@
     {
       "id": "garage-door",
       "anchor": { "kinds": ["roller-door", "roller-guide"] },
-      "fit_width": [2.44, 2.6],
+      "fit_width": [2.44, 2.72],
       "fit_height": [2.1, 2.2],
       "at": "bottom",
       "w": "front",
       "replaces": {
-        "kinds": ["roller-door", "roller-guide", "roller-slat", "roller-bar", "roller-hardware", "door-handle"],
+        "kinds": ["roller-door", "roller-guide", "roller-slat", "roller-bar", "roller-hardware", "door-handle", "frame", "glass"],
         "parts": ["door-rib", "door-panel", "door-lite", "garage-lites", "garage-handle", "garage-casing", "weatherstrip"]
       },
       "margin_m": 0.12,

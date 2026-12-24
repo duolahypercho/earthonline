@@ -2306,6 +2306,9 @@ pub fn tile_cache_key(inputs_key: &str) -> String {
     }
     if crate::front_yard::frontage_paths() {
         tag.push_str(":frontage-paths-v3"); // (`--frontage-paths`) 4K entry paths, vestibules & between-building passages
+        if crate::front_yard::plain_paths() {
+            tag.push_str(":plain-front-paths-v1"); // (`--plain-front-paths`) the houses' paths in poured concrete
+        }
     }
     if let Some(fittings) = crate::fittings::set() {
         tag.push_str(&fittings.cache_tag); // (`--front-fittings`) near packs without the replaced boxes

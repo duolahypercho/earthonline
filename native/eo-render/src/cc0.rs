@@ -53,6 +53,8 @@ pub const MAT_VEC4: usize = 4;
 /// Opt-in regional membrane finish. The material code's mode/drive
 /// (bits 0..7) and shared substrate/wear tags (bits 8..13) remain distinct.
 pub const MEMBRANE_ROOF_BIT: u32 = 1 << 14;
+/// The finish is one a masonry wall is built of (`stone_wall`), read with `--trim-on-masonry`.
+pub const STONE_WALL_BIT: u32 = 1 << 15;
 pub const PLANET_ROOF_LAP_SWITCHES: &[&str] = &["--planet-roof-laps", "--no-planet-roof-laps"];
 pub const LAYER_VEC4: usize = 3;
 /// Toroidal street-tile slots of the decal grid (8 x 8 tiles of 128 m: wider
@@ -107,22 +109,25 @@ pub const SET_A_LEAF_LITTER: u32 = 8;
 pub const SET_A_TRAIL_GROUND: u32 = 16;
 /// `--room-plaster`: walls and ceilings of walk-in rooms as a scanned painted wall.
 pub const SET_A_ROOM_PLASTER: u32 = 32;
+/// `--smooth-trim`: painted doors, casings, sashes and rails (`painted-white`) as the same scanned paint.
+pub const SET_A_SMOOTH_TRIM: u32 = 64;
 // (`aerial_asphalt_01` and `rocky_terrain_02` were fetched for far streets and far hillsides
 // and are not drawn: at the distances they would draw, their tone varies 4-6 % (measured on
 // their 2k maps at 0.5-5 m a texel), under what a frame shows.)
 /// Each use's switch name (eo-app parses `--<name>` and `--no-<name>`).
-pub const SET_A_SWITCHES: [(&str, u32); 6] = [
+pub const SET_A_SWITCHES: [(&str, u32); 7] = [
     ("roof-bitumen", SET_A_ROOF_BITUMEN),
     ("stucco-wear", SET_A_STUCCO_WEAR),
     ("asphalt-cracks", SET_A_ASPHALT_CRACKS),
     ("leaf-litter", SET_A_LEAF_LITTER),
     ("trail-ground", SET_A_TRAIL_GROUND),
     ("room-plaster", SET_A_ROOM_PLASTER),
+    ("smooth-trim", SET_A_SMOOTH_TRIM),
 ];
 /// Every set A switch on a command line: `SET_A_SWITCHES`' `--<name>` and `--no-<name>`, and
 /// eo-landmarks `rocks::scan`'s `--rock-variety` (the four more rock scans). eo-app's parsers
 /// accept them in every mode; none is in a tier, and only `SET_A_PLAY_LOOK`'s are in the play look.
-pub const SET_A_FLAGS: [&str; 14] = [
+pub const SET_A_FLAGS: [&str; 16] = [
     "--roof-bitumen",
     "--no-roof-bitumen",
     "--stucco-wear",
@@ -135,6 +140,8 @@ pub const SET_A_FLAGS: [&str; 14] = [
     "--no-trail-ground",
     "--room-plaster",
     "--no-room-plaster",
+    "--smooth-trim",
+    "--no-smooth-trim",
     "--rock-variety",
     "--no-rock-variety",
 ];
@@ -165,14 +172,14 @@ pub fn set_a_from_args(args: &[String]) -> u32 {
 const fn set_a(id: &'static str) -> ac::SetDef {
     ac::SetDef { id, kind: ac::SetKind::Material, scale: ac::Scale::Site, rough_default: 0.8 }
 }
-/// Set A's sets in layer order, each with the use that loads it.
+/// Set A's sets in layer order, each with the uses that load it (any of them).
 pub const SET_A_SETS: [(u32, ac::SetDef); 6] = [
     (SET_A_ROOF_BITUMEN, set_a("bitumen")),
     (SET_A_STUCCO_WEAR, set_a("plastered_wall_02")),
     (SET_A_ASPHALT_CRACKS, set_a("asphalt_04")),
     (SET_A_LEAF_LITTER, set_a("forest_leaves_04")),
     (SET_A_TRAIL_GROUND, set_a("rocky_trail")),
-    (SET_A_ROOM_PLASTER, set_a("beige_wall_001")),
+    (SET_A_ROOM_PLASTER | SET_A_SMOOTH_TRIM, set_a("beige_wall_001")),
 ];
 
 static SET_A_ON: AtomicU32 = AtomicU32::new(0);
@@ -747,6 +754,16 @@ const fn cu(a: &'static str, b: Option<&'static str>, mode: u32, drive: u32, nor
     ClassUse { a, b, mode, drive, normal, pom_m, grime, contrast }
 }
 
+/// Whether a kit finish is one a wall of brick, block, stone, tile or concrete is built of. A door,
+/// a painted casing, a metal frame and a cast trim are not.
+fn stone_wall(finish: &str) -> bool {
+    matches!(
+        finish,
+        "brick-running-bond" | "brick-common-bond" | "brick-buff" | "painted-block" | "cast-stone" | "limestone-ashlar"
+            | "concrete-precast" | "painted-concrete" | "terracotta" | "glazed-tile"
+    )
+}
+
 /// The kit finishes the sets replace (kit-material-specs.json names, as the
 /// JS uses each: painted timber is drawn as clapboard; brick, stone and
 /// concrete keep their scan colour around the kit's mean; painted/anodized
@@ -776,6 +793,10 @@ pub fn kit_class(name: &str) -> Option<ClassUse> {
         // ultra-low micro-normal, negligible grime & contrast so room walls, ceilings, coves,
         // and arches have zero exterior stucco grain or vertical panel seams.
         "interior-smooth-plaster" => cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 0.035, 0.0, 0.015, 0.035),
+        // (`--smooth-trim`) painted wood and metal is smooth, its dirt in the creases, as photographs of
+        // painted windows and doors show it. The stucco set brought its pits, and with its layer a wall's
+        // floor joints, tooth and cracks (cc0.wgsl). Relief 0.25 of the scan's: chosen, not measured.
+        "painted-white" if set_a & SET_A_SMOOTH_TRIM != 0 => cu("beige_wall_001", None, MODE_PAINTED, DRIVE_NONE, 0.25, 0.0, 0.16, 1.0),
         "painted-white" => cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 0.50, 0.002, 0.16, 0.62),
         // (`--kit-scan-gaps`) the same paint over the same scan as `painted-white`
         "signal-red" if kit_scan_gaps_on() => return kit_class("painted-white"),
@@ -1491,7 +1512,8 @@ pub fn material_table(mt: &MaterialTable, kit_means: &[[f32; 3]], layers: &[Laye
         } else {
             0
         };
-        v[i * MAT_VEC4 + 1] = [ma[0], ma[1], ma[2], ((c.mode | c.drive << 4) | tag_bits | roof_bit) as f32];
+        let stone_bit = if textured_kit && stone_wall(base) { STONE_WALL_BIT } else { 0 };
+        v[i * MAT_VEC4 + 1] = [ma[0], ma[1], ma[2], ((c.mode | c.drive << 4) | tag_bits | roof_bit | stone_bit) as f32];
         // (A scaled finish is dressed stone at a larger course, not a larger rough
         // block: its relief keeps the scan's height, so its slopes ease by the scale.)
         // Under `--ferry-architecture`, the Ferry Building's scaled Colusa sandstone
@@ -1669,6 +1691,9 @@ pub fn wgsl_constants(scoring_m: f32) -> String {
     }
     if crate::look::shader_features().planet_roof_laps {
         s.push_str(&format!("const CC0_MEMBRANE_ROOF_BIT: u32 = {MEMBRANE_ROOF_BIT}u;\n"));
+    }
+    if crate::trim_on_masonry::wanted() {
+        s.push_str(&format!("const CC0_STONE_WALL_BIT: u32 = {STONE_WALL_BIT}u;\n"));
     }
     let count = material_layers();
     for (i, d) in ac::MATERIAL_SETS.iter().enumerate() {
@@ -2571,6 +2596,27 @@ mod tests {
     }
 
     #[test]
+    fn stone_trim_is_for_the_finishes_of_masonry_walls() {
+        let lib = eo_assets::kit::KitLibrary::load().expect("kit specs");
+        let mut mt = MaterialTable::new();
+        mt.register_kit_palette(&lib);
+        let km = vec![[0.5; 3]; mt.layers.len()];
+        let infos = vec![LayerInfo { mean_rgb: [0.5; 3], mean_rough: 0.8, mean_ao: 0.9,
+            mean_height: 0.5, size_m: [2.; 2] }; material_layers()];
+        let (table, _) = material_table(&mt, &km, &infos);
+        let marked = |name: &str| {
+            let id = mt.by_name(name).unwrap_or_else(|| panic!("no finish {name}")) as usize;
+            table[id * MAT_VEC4 + 1][3] as u32 & STONE_WALL_BIT != 0
+        };
+        for wall in ["brick-running-bond", "limestone-ashlar", "cast-stone", "concrete-precast"] {
+            assert!(marked(wall), "{wall}");
+        }
+        for other in ["wood-siding", "painted-steel", "painted-white", "cast-stone-trim", "scanned-painted-plaster", "sectional-garage-door"] {
+            assert!(!marked(other), "{other}");
+        }
+    }
+
+    #[test]
     fn regional_roof_laps_shader_specialization_and_metric_gpu() {
         use crate::look::{self, ShaderFeatures, with_shader_features};
         let features = ShaderFeatures { planet_roof_laps: true, ..ShaderFeatures::NONE };
@@ -2747,7 +2793,7 @@ fn check() {
 
     /// The set A switches: off in plain runs unless its own `--<name>` comes last; the play look
     /// (`--play`, `--play-look`) draws `SET_A_PLAY_LOOK`'s unless their `--no-` form comes last;
-    /// the flag list is the six uses' and the rock scans' (eo-landmarks reads `--rock-variety`).
+    /// the flag list is the uses' and the rock scans' (eo-landmarks reads `--rock-variety`).
     #[test]
     fn set_a_switches_are_off_unless_asked() {
         let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
@@ -2769,7 +2815,8 @@ fn check() {
         assert_eq!(SET_A_FLAGS.to_vec(), want);
         let all = SET_A_SWITCHES.iter().fold(0, |m, (_, b)| m | b);
         assert_eq!(set_a_from_args(&SET_A_FLAGS.iter().step_by(2).map(|s| s.to_string()).collect::<Vec<_>>()), all);
-        assert_eq!(SET_A_SETS.map(|(b, _)| b), SET_A_SWITCHES.map(|(_, b)| b));
+        assert!(SET_A_SWITCHES.iter().all(|(_, b)| SET_A_SETS.iter().filter(|(uses, _)| uses & b != 0).count() == 1));
+        assert_eq!(SET_A_SETS.iter().fold(0, |m, (uses, _)| m | uses), all);
     }
 
     #[test]

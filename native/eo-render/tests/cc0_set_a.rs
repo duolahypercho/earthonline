@@ -46,6 +46,7 @@ fn set_a_uses_load_only_their_sets_and_their_shaders_validate() {
     assert!(rc::kit_class("asphalt-roof").unwrap().b.is_none());
     assert!(rc::kit_class("painted-stucco").unwrap().b.is_none());
     assert_eq!(rc::kit_class("interior-smooth-plaster").unwrap().a, "white_stucco");
+    assert_eq!(rc::kit_class("painted-white").unwrap().a, "white_stucco");
     for s in &base_text {
         for marker in ["`--roof-bitumen`", "`--stucco-wear`", "`--asphalt-cracks`", "`--leaf-litter`", "`--trail-ground`", "`--room-plaster`"] {
             assert!(!s.contains(marker), "{marker} compiled in with every use off");
@@ -87,9 +88,13 @@ fn set_a_uses_load_only_their_sets_and_their_shaders_validate() {
         let c = rc::kit_class("interior-smooth-plaster").unwrap();
         assert_eq!((c.a == "beige_wall_001", c.mode, c.pom_m), (room, rc::MODE_PAINTED, 0.0), "{name}");
         assert_ne!(rc::kit_class("scanned-painted-plaster").unwrap().a, "beige_wall_001", "{name}");
+        // painted trim takes the same scan with its own switch, not with the rooms'
+        let trim = bits & rc::SET_A_SMOOTH_TRIM != 0;
+        let c = rc::kit_class("painted-white").unwrap();
+        assert_eq!((c.a == "beige_wall_001", c.mode), (trim, rc::MODE_PAINTED), "{name}");
         eo_render::pbr_pipeline::with_mask(eo_render::pbr_pipeline::BIT_DETAIL_LAYER, || {
             let city = eo_render::look::city_shader_source();
-            assert_eq!(city.contains("if (layer == CC0_L_BEIGE_WALL_001) {"), room, "{name}");
+            assert_eq!(city.contains("if (layer == CC0_L_BEIGE_WALL_001) {"), room || trim, "{name}");
             validate(&format!("city with the detail layer ({name})"), &city);
         });
         for (label, src) in shaders() {

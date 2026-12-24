@@ -1544,6 +1544,11 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
     if (!vertex_colour && bldg_ext && abs(n.y) < 0.35) {
         let fw = max(length(dpx), length(dpy));
         let keep_j = 1.0 - smoothstep(0.018, 0.095, fw);
+        var keep_panel = keep_j;
+// sf:TRIM_ON_MASONRY+
+        // (trim_on_masonry.rs) a house's steps, sills and garage hood are cast in one piece, not clad in panels
+        keep_panel = select(0.0, keep_j, kind != 5u || ((code & CC0_STONE_WALL_BIT) != 0u && ob.max.y - bldg_base_y > 3.65));
+// sf:end
         let wall_u = fa_finish_u(world, dot(world, fr.t)) + fract(seed * 0.413) * 1.8;
         let wall_v = world.y;
         // Subtle per-building hue/value diversity (breaks copy-paste blocks while preserving palettes).
@@ -1792,22 +1797,22 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
             let fuv = vec2<f32>(fract(pu), fract(pv));
             let panel_var = (st_hash(cell + vec2<f32>(seed * 0.13, 3.7)) - 0.5) * 0.09;
             alb = alb * (1.0 + panel_var * (1.0 - smoothstep(0.15, 0.65, fw)));
-            if (keep_j > 0.01) {
+            if (keep_panel > 0.01) {
                 let du = min(fuv.x, 1.0 - fuv.x) * 1.8;
                 let dv = min(fuv.y, 1.0 - fuv.y) * 3.2;
                 let gu = 1.0 - smoothstep(0.008, 0.022, du);
                 let gv = 1.0 - smoothstep(0.008, 0.022, dv);
-                let groove = max(gu, gv) * keep_j;
+                let groove = max(gu, gv) * keep_panel;
                 alb = alb * (1.0 - 0.28 * groove);
                 micro_ao = micro_ao * (1.0 - 0.35 * groove);
                 micro_rough = mix(micro_rough, 1.15, groove);
-                let su = select(-1.0, 1.0, fuv.x < 0.5) * gu * keep_j;
-                let sv = select(-1.0, 1.0, fuv.y < 0.5) * gv * keep_j;
+                let su = select(-1.0, 1.0, fuv.x < 0.5) * gu * keep_panel;
+                let sv = select(-1.0, 1.0, fuv.y < 0.5) * gv * keep_panel;
                 micro_tn = micro_tn + vec2<f32>(su, sv) * 0.32;
                 if (SF_AAA_DETAIL) {
                     // Crisp chamfered outer precast edge-bevel catching raking sun highlights
-                    let bu = (smoothstep(0.016, 0.026, du) * (1.0 - smoothstep(0.032, 0.068, du))) * keep_j;
-                    let bv = (smoothstep(0.016, 0.026, dv) * (1.0 - smoothstep(0.032, 0.068, dv))) * keep_j;
+                    let bu = (smoothstep(0.016, 0.026, du) * (1.0 - smoothstep(0.032, 0.068, du))) * keep_panel;
+                    let bv = (smoothstep(0.016, 0.026, dv) * (1.0 - smoothstep(0.032, 0.068, dv))) * keep_panel;
                     let bev = max(bu, bv);
                     micro_tn = micro_tn + vec2<f32>(select(1.0, -1.0, fuv.x < 0.5) * bu, select(1.0, -1.0, fuv.y < 0.5) * bv) * 0.28;
                     micro_rough = micro_rough * (1.0 - 0.14 * bev);
@@ -2929,7 +2934,10 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
 // sf:TRIM_SHEETS+
     var stone_trim = is_urban_bldg && (*s).metal < 0.35 && abs(n.y) < 0.55;
 // sf:TRIM_SHEETS&TRIM_ON_MASONRY+
-    stone_trim = stone_trim && !(mode == CC0_MODE_PAINTED && layer == CC0_L_WHITE_STUCCO);
+    // Of the kit's parts only a masonry wall at least a course (3.65 m) high wears it: not a door,
+    // a casing, a garage hood or a house's concrete steps.
+    stone_trim = stone_trim && !(mode == CC0_MODE_PAINTED && layer == CC0_L_WHITE_STUCCO)
+        && (kind != 5u || ((code & CC0_STONE_WALL_BIT) != 0u && ob.max.y - levels.x > 3.65));
 // sf:end
 // sf:PCG_OPENING_TRIM+
     if (stone_trim) {

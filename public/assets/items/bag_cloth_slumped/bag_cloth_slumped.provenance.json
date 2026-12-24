@@ -1,0 +1,134 @@
+{
+ "version": "items-bag_cloth_slumped-v1",
+ "title": "Canvas shopping bag slumped on the floor, a rolled newspaper in it",
+ "author": "this project",
+ "page": "not published: original models",
+ "licence": "CC0-1.0",
+ "front": "+Z",
+ "changes": [
+  "bag, straps settled by cloth simulation; newspaper roll built from a spiral sheet",
+  "printing, newsprint (invented words), dirt and creases drawn by script; hessian scan for the canvas grain",
+  "removed 32 zero-area or doubled triangles"
+ ],
+ "pivotAnchor": "see meta; front +Z",
+ "assets": {
+  "bag_cloth_slumped": {
+   "path": "external/household-items/bag_cloth_slumped/bag_cloth_slumped.glb",
+   "sha256": "06387ea9d88e2fa26a6c52ce9f9354dc8c113369eb33d5b3cf72759dfe42aaf2",
+   "bytes": 2076888,
+   "triangles": 3429,
+   "dimensionsM": [
+    0.4338,
+    0.4848,
+    0.4052
+   ],
+   "thinSheet": true,
+   "sourceSha256": "06387ea9d88e2fa26a6c52ce9f9354dc8c113369eb33d5b3cf72759dfe42aaf2",
+   "sourceBytes": 2076888
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "pieces/fabrics/hessian_380/hessian_380_diff_4k.jpg",
+   "author": "colormass and Rico Cilliers",
+   "page": "https://polyhaven.com/a/hessian_380",
+   "url": "",
+   "licence": "CC0-1.0",
+   "sha256": "bc076e8df798f6564037f3d703a8e287155e4afd5c3e17c060e699fba648cf23",
+   "bytes": 13502150
+  },
+  {
+   "file": "pieces/fabrics/hessian_380/hessian_380_nor_gl_4k.jpg",
+   "author": "colormass and Rico Cilliers",
+   "page": "https://polyhaven.com/a/hessian_380",
+   "url": "",
+   "licence": "CC0-1.0",
+   "sha256": "327221c6b2e87730caaa3cfd3bc71d1b3b8b995ce7f339aed8465e9788c10059",
+   "bytes": 13561983
+  }
+ ],
+ "generator": {
+  "scripts": {
+   "bag.py": "f56cf3b845d66c4fd0a80aa169eadb3015ca4cf0a0e357a06ee0df7a78d48969",
+   "clothlib.py": "0e9d9442ea4a858930dc715cc4436bae4f2679ab69f30b4bf4f33c985553a400",
+   "lib.py": "8dd69ea8e795bda0387445f1583e3658c2deab19e9dcab9f07ad898f2c9435b6",
+   "glbw.py": "e288762bff629e2cc90c5ab3eed6e5b14f80eb53c5973984b4512a58f3f0d388",
+   "uvlib.py": "48ac3c6de8c402eb791f3058e51eeb79fa76baf2e3b263e834ce9d511765322b",
+   "paperwork.py": "f977b5716d2d25df039181b385332f3e2185a22d640a193a343a7c6823954f34"
+  },
+  "blender": "5.3.0",
+  "date": "2026-12-24"
+ },
+ "sourceFilesChecked": true,
+ "fonts": [
+  {
+   "id": "oswald",
+   "file": "Oswald.ttf",
+   "author": "Vernon Adams, Kalapi Gajjar, Cyreal",
+   "licence": "OFL-1.1",
+   "page": "https://github.com/google/fonts/tree/main/ofl/oswald",
+   "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/oswald/Oswald%5Bwght%5D.ttf",
+   "sha256": "5b38c246e255a12f5712d640d56bcced0472466fc68983d2d0410ec0457c2817",
+   "bytes": "172088",
+   "copyright": "Copyright 2016 The Oswald Project Authors (https://github.com/googlefonts/OswaldFont)"
+  },
+  {
+   "id": "caveat",
+   "file": "Caveat.ttf",
+   "author": "Impallari Type",
+   "licence": "OFL-1.1",
+   "page": "https://github.com/google/fonts/tree/main/ofl/caveat",
+   "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/caveat/Caveat%5Bwght%5D.ttf",
+   "sha256": "0bdb6b660482d31531b3945849fba5916b3ef8695da7024a9e6b9ee3c4157988",
+   "bytes": "403648",
+   "copyright": "Copyright 2014 The Caveat Project Authors (https://github.com/googlefonts/caveat)"
+  },
+  {
+   "id": "ebgaramond",
+   "file": "EBGaramond.ttf",
+   "author": "Georg Duffner, Octavio Pardo",
+   "licence": "OFL-1.1",
+   "page": "https://github.com/google/fonts/tree/main/ofl/ebgaramond",
+   "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/ebgaramond/EBGaramond%5Bwght%5D.ttf",
+   "sha256": "ef9512f92f6d579e5dc75af59a5a4b1b8b47d2eda89e00b954d44520e5369027",
+   "bytes": "851176",
+   "copyright": "Copyright 2017 The EB Garamond Project Authors (https://github.com/octaviopardo/EBGaramond12)"
+  },
+  {
+   "id": "librefranklin",
+   "file": "LibreFranklin.ttf",
+   "author": "Impallari Type",
+   "licence": "OFL-1.1",
+   "page": "https://github.com/google/fonts/tree/main/ofl/librefranklin",
+   "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/librefranklin/LibreFranklin%5Bwght%5D.ttf",
+   "sha256": "2329f394b10ed1c71107df20fddc11e2bb1b68c1ecbb385f975b36fd64a971f8",
+   "bytes": "187436",
+   "copyright": "Copyright 2020 The Libre Franklin Project Authors (https://github.com/googlefonts/Libre-Franklin)"
+  }
+ ],
+ "original": {
+  "author": "this project",
+  "link": "not published: original models",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "pieces/fabrics/hessian_380/hessian_380_diff_4k.jpg",
+    "author": "colormass and Rico Cilliers",
+    "page": "https://polyhaven.com/a/hessian_380",
+    "url": "",
+    "licence": "CC0-1.0",
+    "sha256": "bc076e8df798f6564037f3d703a8e287155e4afd5c3e17c060e699fba648cf23",
+    "bytes": 13502150
+   },
+   {
+    "file": "pieces/fabrics/hessian_380/hessian_380_nor_gl_4k.jpg",
+    "author": "colormass and Rico Cilliers",
+    "page": "https://polyhaven.com/a/hessian_380",
+    "url": "",
+    "licence": "CC0-1.0",
+    "sha256": "327221c6b2e87730caaa3cfd3bc71d1b3b8b995ce7f339aed8465e9788c10059",
+    "bytes": 13561983
+   }
+  ]
+ }
+}

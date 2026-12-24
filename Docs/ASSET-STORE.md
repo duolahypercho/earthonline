@@ -163,7 +163,7 @@ tyres are drawn without tread maps.
 
 ## Household items
 
-The things in and around a home (102 items, 237 GLBs, 450 MB), which a floor plan
+The things in and around a home (124 items, 259 GLBs, 520 MB), which a floor plan
 places by name (`--house-plans`) and `--front-fittings` hangs, are built by
 `scripts/assets/household-items/` into `external/household-items/<item>/` (or
 `EO_HOUSEHOLD_ITEMS_ROOT`), pinned by `native/assets/household-items.json`, and kept

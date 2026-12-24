@@ -1,0 +1,106 @@
+{
+ "version": "items-jacket_over_chair-v1",
+ "title": "Washed sweatshirt thrown over a chair back",
+ "author": "this project",
+ "page": "not published: original models",
+ "licence": "CC0-1.0",
+ "front": "+Z",
+ "changes": [
+  "flat sweatshirt pattern settled over the chair by position-based cloth simulation, then padded to 8-14 mm",
+  "jersey grain, ribbed bands, seams, fading and pilling drawn by script"
+ ],
+ "pivotAnchor": "see meta; front +Z",
+ "assets": {
+  "jacket_over_chair": {
+   "path": "external/household-items/jacket_over_chair/jacket_over_chair.glb",
+   "sha256": "4ac268cdc3b7b232b7cdd8458b9c5f5ef4e6f38ab7249948f8d5e616be653a18",
+   "bytes": 2688072,
+   "triangles": 8312,
+   "dimensionsM": [
+    0.5315,
+    0.7377,
+    0.356
+   ],
+   "sourceSha256": "4ac268cdc3b7b232b7cdd8458b9c5f5ef4e6f38ab7249948f8d5e616be653a18",
+   "sourceBytes": 2688072
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "items/out/chair_wood_white/chair_wood_white.glb",
+   "author": "Kuutti Siitonen",
+   "page": "https://polyhaven.com/a/painted_wooden_chair_01",
+   "url": "",
+   "licence": "CC0-1.0",
+   "sha256": "b80fdbfaa0f2e3a2d56e7b87751725393f06837b67ae4a0342e6d5ddc7d0e379",
+   "bytes": 2120872,
+   "use": "the chair the cloth was settled on; nothing of it is in the file"
+  },
+  {
+   "file": "pieces/fabrics/wool_boucle/wool_boucle_diff_4k.jpg",
+   "author": "colormass and Rico Cilliers",
+   "page": "https://polyhaven.com/a/wool_boucle",
+   "url": "",
+   "licence": "CC0-1.0",
+   "sha256": "ca604f99e27916d6789ef8a22112cdc636d9026fa330833489e26ab31924b688",
+   "bytes": 16779865
+  },
+  {
+   "file": "pieces/fabrics/wool_boucle/wool_boucle_nor_gl_4k.jpg",
+   "author": "colormass and Rico Cilliers",
+   "page": "https://polyhaven.com/a/wool_boucle",
+   "url": "",
+   "licence": "CC0-1.0",
+   "sha256": "2679a6618c55f0d14fe7098695da4733ab28b02c49929a1d1f8a0fa2ad3b41b8",
+   "bytes": 16982519
+  }
+ ],
+ "generator": {
+  "scripts": {
+   "jacket.py": "ce49c630dd5af1163ab762be2a04bad5bf84ca8fe2589a14365eb158f7b42238",
+   "clothlib.py": "b1618815520e6d370f2f4fdddccfbb000e120a61656dfc711df6002462676ece",
+   "lib.py": "8dd69ea8e795bda0387445f1583e3658c2deab19e9dcab9f07ad898f2c9435b6",
+   "glbw.py": "e288762bff629e2cc90c5ab3eed6e5b14f80eb53c5973984b4512a58f3f0d388",
+   "uvlib.py": "48ac3c6de8c402eb791f3058e51eeb79fa76baf2e3b263e834ce9d511765322b",
+   "paperwork.py": "f977b5716d2d25df039181b385332f3e2185a22d640a193a343a7c6823954f34"
+  },
+  "blender": "5.3.0",
+  "date": "2026-12-24"
+ },
+ "sourceFilesChecked": true,
+ "original": {
+  "author": "this project",
+  "link": "not published: original models",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "items/out/chair_wood_white/chair_wood_white.glb",
+    "author": "Kuutti Siitonen",
+    "page": "https://polyhaven.com/a/painted_wooden_chair_01",
+    "url": "",
+    "licence": "CC0-1.0",
+    "sha256": "b80fdbfaa0f2e3a2d56e7b87751725393f06837b67ae4a0342e6d5ddc7d0e379",
+    "bytes": 2120872,
+    "use": "the chair the cloth was settled on; nothing of it is in the file"
+   },
+   {
+    "file": "pieces/fabrics/wool_boucle/wool_boucle_diff_4k.jpg",
+    "author": "colormass and Rico Cilliers",
+    "page": "https://polyhaven.com/a/wool_boucle",
+    "url": "",
+    "licence": "CC0-1.0",
+    "sha256": "ca604f99e27916d6789ef8a22112cdc636d9026fa330833489e26ab31924b688",
+    "bytes": 16779865
+   },
+   {
+    "file": "pieces/fabrics/wool_boucle/wool_boucle_nor_gl_4k.jpg",
+    "author": "colormass and Rico Cilliers",
+    "page": "https://polyhaven.com/a/wool_boucle",
+    "url": "",
+    "licence": "CC0-1.0",
+    "sha256": "2679a6618c55f0d14fe7098695da4733ab28b02c49929a1d1f8a0fa2ad3b41b8",
+    "bytes": 16982519
+   }
+  ]
+ }
+}
