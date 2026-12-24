@@ -3964,11 +3964,11 @@ fn kit_chart(uv: vec2f, dx: vec2f, dy: vec2f, px: vec3f, py: vec3f, n: vec3f) ->
 
 fn shade(in: VOut) -> vec4<f32> {
     var m = materials[in.material];
-// sf:GARAGE_LIGHTS+
     if ((m.flags & F_TRUE_NITS) != 0u) {
-        m.emissive = vec4<f32>(m.emissive.rgb * (gl_units() / GL_DAY_UNITS), m.emissive.w);
+        // sky.rs `lamp_face_gain`: its lamp's light is in the lamps' units at night
+        let night = clamp(max(skyu.night.x, skyu.night.z), 0.0, 1.0);
+        m.emissive = vec4<f32>(m.emissive.rgb * pow(max(skyu.bloom_w2.z / GL_DAY_UNITS, 1.0), night), m.emissive.w);
     }
-// sf:end
     let ft_du = vec2<f32>(dpdx(in.ft.x), dpdy(in.ft.x));
     let ft_dv = vec2<f32>(dpdx(in.ft.y), dpdy(in.ft.y)); // a structure's formwork v (structures.wgsl)
     // Derivatives first, in uniform control flow.

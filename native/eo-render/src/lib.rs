@@ -5209,6 +5209,7 @@ impl Renderer {
                 // DI reads the bound frame light count directly. This flag only
                 // gates local bounce on secondary rays.
                 scene.set_local_lights_enabled(self.look.options.rt_local_lights);
+                scene.sync_lamp_faces(self.look.sky.lamp_face_gain());
                 if let Some(w) = self.water.get() {
                     let wind_rough = w.plan().map(|p| (p.state.bay.u10 as f32 / 14.0).clamp(0.12, 1.0)).unwrap_or(0.35);
                     if scene.sync_water(self.water_active(), w.sea_level_y(), self.water_clock() as f32, wind_rough) {

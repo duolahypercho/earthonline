@@ -86,6 +86,8 @@ struct RtWaterParams {
     // x local_lights_enabled (1/0), y neon_emit_gain (1.0), z max_lights (1024), w changed bounds
     lights: vec4<f32>,
     changes: array<array<vec4f, 2>, 4>,
+    // x a lamp face's (RT_F_TRUE_NITS) light this hour over its light by day
+    lamps: vec4<f32>,
 };
 
 // Mirrors `SkyLight` (sky_light_core.wgsl, 64 bytes) for read-only night local light evaluation.
@@ -1862,7 +1864,7 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool,
     r.flags = m_hit.flags & 0x00ffffffu;
     r.flags = r.flags & (~(RT_HF_PERSON | RT_HF_NEON_SIGN | RT_HF_BACKFACE));
 // sf:RT_REFINE+
-    r.emissive = select(max(m_hit.emissive.rgb, vec3<f32>(0.0)), vec3<f32>(0.0), (m_hit.flags & RT_F_TRUE_NITS) != 0u);
+    r.emissive = rt_own_light(m_hit);
 // sf:end
     // Decode kit facade neon & backlit signs (`draw.wgsl` `fc_glow` / `sgn_sign`) from packed
     // vertex normal word 3 so glowing neon blade/fascia signs reflect vividly on wet streets and glass.
@@ -2598,11 +2600,19 @@ fn rt_emitted(h: RtHit) -> vec3f {
     return h.emissive * (dusk * inv_ex * rt_water.lights.y * gi);
 }
 
+// What a material gives off along a ray. A lamp's face shows in a mirror or a pane; to a ray that
+// gathers light it is dark, since its lamp already lights the scene.
+fn rt_own_light(m: RtMat) -> vec3<f32> {
+    let own = max(m.emissive.rgb, vec3<f32>(0.0));
+    if ((m.flags & RT_F_TRUE_NITS) == 0u) { return own; }
+    return select(vec3<f32>(0.0), own * rt_water.lamps.x, RT_LAMP_FACES);
+}
+
 // (`--rt-emissive-bounce`) Extract physical linear HDR emissive radiance from a static
 // `RtMat`, modulating textured backlit displays/signs/posters by `albedo / max(base, 0.04)`
 // (matching `draw.wgsl`) and applying gentle AgX rolloff on vertical backlit panels.
 fn rt_extract_material_emissive(m: RtMat, albedo: vec3<f32>, n_y: f32, is_textured: bool) -> vec3<f32> {
-    let raw = select(max(m.emissive.rgb, vec3<f32>(0.0)), vec3<f32>(0.0), (m.flags & RT_F_TRUE_NITS) != 0u);
+    let raw = rt_own_light(m);
     let max_e = max(raw.r, max(raw.g, raw.b));
     if (max_e <= 0.001) {
         return vec3<f32>(0.0);

@@ -653,6 +653,8 @@ struct RtWaterParams {
     lights: [f32; 4],
     /// Pairs of world-space corners, only consulted when a sparse history goes dark.
     changes: [[[f32; 4]; 2]; 4],
+    /// `[a lamp face's light this hour over its light by day (sky.rs `lamp_face_gain`), 0, 0, 0]`
+    lamps: [f32; 4],
 }
 
 impl RtWaterParams {
@@ -1616,10 +1618,11 @@ pub fn module_source(pass: &str) -> String {
     } else {
         "const RT_PASS_GI: bool = false;\n"
     };
+    let lamp_faces_fallback = if pass_sel.contains("const RT_LAMP_FACES") { "" } else { "const RT_LAMP_FACES: bool = false;\n" };
     let scene = crate::rt_gi::lumen::scene::shader(selected_scene(), &pass_sel);
     let pass_sel = share_card_lighting(pass_sel, &scene);
     format!(
-        "enable wgpu_ray_query;\n{}\n{}\n{}{}\n{}",
+        "enable wgpu_ray_query;\n{}\n{}\n{}{lamp_faces_fallback}{}\n{}",
         crate::look::look_common_source(),
         crate::look::street_constants_wgsl(),
         rt_pass_gi_fallback,
@@ -1657,6 +1660,7 @@ pub fn city_blend_trace_wgsl(group: u32) -> String {
 fn blend_trace_wgsl_ex(group: u32, share_city_materials: bool) -> String {
     let selected = selected_scene();
     let mut out = String::with_capacity(selected.len());
+    out.push_str("const RT_LAMP_FACES: bool = true;\n"); // panes and paint mirror a lamp's face
     for line in selected.split_inclusive('\n') {
         let trimmed = line.trim_start();
         if trimmed.starts_with("@group(0) @binding(0) var<uniform> look:")
@@ -2200,6 +2204,7 @@ impl RtScene {
             sea: [0.0, 0.0, 0.0, 0.16],
             lights: [0.0, 1.0, crate::sky::FRAME_LIGHT_CAP as f32, 0.0],
             changes: Default::default(),
+            lamps: [1.0, 0.0, 0.0, 0.0],
         };
         let water_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("rt-water-params"),
@@ -2859,6 +2864,16 @@ impl RtScene {
         drop(st);
         self.mark_statics_changed();
         self.queue.write_buffer(&self.water_buf, 0, bytemuck::bytes_of(&params));
+    }
+
+    /// What a lamp's face gives off this hour over the day's (sky.rs `lamp_face_gain`), for mirrors.
+    pub fn sync_lamp_faces(&self, gain: f32) {
+        let mut st = self.state.lock().unwrap();
+        if st.water_params.lamps[0] != gain {
+            st.water_params.lamps[0] = gain;
+            let at = std::mem::offset_of!(RtWaterParams, lamps) as u64;
+            self.queue.write_buffer(&self.water_buf, at, bytemuck::bytes_of(&st.water_params.lamps));
+        }
     }
 
     /// Update the live still sea height, animation clock, roughness, and shore-masked activity.
@@ -4689,6 +4704,7 @@ const RT_PASS_GI: bool = false;
             sea: [0.0, 1.0, 10.0, 0.16],
             lights: [1.0, 1.0, 1024.0, 1.0],
             changes: [[[8.0, 9.0, 10.0, 0.0], [11.0, 12.0, 13.0, 0.0]]; 4],
+            lamps: [1.0, 0.0, 0.0, 0.0],
         };
         let original = params;
         let clearance = 0.05 * crate::radiance_cache::CASCADE_SPACING[0];

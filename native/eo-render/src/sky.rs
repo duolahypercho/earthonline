@@ -76,6 +76,12 @@ pub fn far_street_light_enabled() -> bool {
     *ON.get_or_init(|| !std::env::args().any(|a| a == "--no-far-street-light"))
 }
 
+/// A lamp face's light this hour over its light by day: its emission is written in the daylight's
+/// units, and its lamp shines in the emitters' own once they are on (draw.wgsl `shade`, F_TRUE_NITS).
+fn lamp_face_gain(lamp_k: f64, lamps_on: f64, nightness: f64) -> f32 {
+    (lamp_k * eo_look::phys::lux_per_unit()).max(1.0).powf(lamps_on.max(nightness).clamp(0.0, 1.0)) as f32
+}
+
 // The static map has one population-wide twilight schedule. Individual
 // switching thresholds are evaluated only by the live lamp shaders.
 fn lamp_map_spare(lamp_k: f64, lamps_on: f64, led: bool, deck_sun: bool) -> [f32; 4] {
@@ -1596,6 +1602,8 @@ struct State {
     ug_frame: UndergroundFrame,
     exterior_camera: Option<crate::interior_meter::ExteriorCamera>,
     frame_bloom: bool,
+    /// `lamp_face_gain` of the last frame.
+    lamp_faces: f32,
     /// the uniform's bloom terms this frame (`bloom_terms`).
     bloom_terms: [f32; 4],
     /// Froxel cluster grid & camera basis for ReSTIR DI (`cluster_di_params`):
@@ -2724,6 +2732,7 @@ impl SkyGpu {
                 enclosure: None,
                 ug_frame: UndergroundFrame::default(),
                 frame_bloom: false,
+                lamp_faces: 1.0,
                 bloom_terms: [0.0; 4],
                 cluster_di: ([1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [CLUSTER_NEAR_M, CLUSTER_FAR_M, 1.0, 1.0], [CLUSTERS[0], CLUSTERS[1], CLUSTERS[2], 0]),
                 meter_floor: 0,
@@ -3086,6 +3095,11 @@ impl SkyGpu {
     pub fn set_station(&self, zone: StationZone) {
         crate::lift_car::set_station_zone(Some(zone)); // a car standing in it takes its scale (lift_car.rs)
         self.state.lock().unwrap().station = Some(zone);
+    }
+
+    /// What a lamp's face gives off this hour over the day's, for the traced mirrors.
+    pub(crate) fn lamp_face_gain(&self) -> f32 {
+        self.state.lock().unwrap().lamp_faces
     }
 
     /// (`--subway-art`) Register the station's 3D enclosure and street stairwell portals so
@@ -4172,6 +4186,7 @@ impl SkyGpu {
             terms.lamp_units_per_lux
         };
         let lamps_on = if o.lights { terms.lamps_on } else { 0.0 };
+        s.lamp_faces = lamp_face_gain(lamp_k, lamps_on, terms.nightness);
         // (`--shop-light`, `--neon-lights`) the shop windows' and glowing neon signs' lights, once
         // placed: lit with the rooms behind kit glass (rooms.rs `drive`'s dusk), at the lamps' units per candela.
         // (`--supermarket`) the market's practicals are gathered with or without `--shop-light`.
@@ -6049,6 +6064,16 @@ mod night_lights_core_tests {
 mod tests {
     use super::*;
     use wgpu::naga;
+
+    /// A lamp's face keeps the day's units by day, takes its lamp's at night, and never dims.
+    #[test]
+    fn a_lamps_face_follows_its_lamp_into_the_night() {
+        let day = 1.0 / eo_look::phys::lux_per_unit();
+        assert_eq!(lamp_face_gain(day * 900.0, 0.0, 0.0), 1.0);
+        assert!((lamp_face_gain(day * 900.0, 1.0, 0.2) - 900.0).abs() < 0.1);
+        assert!((lamp_face_gain(day * 900.0, 0.0, 0.5) - 30.0).abs() < 0.1);
+        assert_eq!(lamp_face_gain(day * 0.5, 1.0, 1.0), 1.0);
+    }
 
     #[test]
     fn source_transport_matches_the_continuous_deck_and_clear_limits() {

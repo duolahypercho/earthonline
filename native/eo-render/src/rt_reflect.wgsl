@@ -1009,6 +1009,7 @@ fn rr_hybrid_ssr(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, vd: f32, rough: f
 // (`--interior-pbr`) rt_scene.wgsl `rt_hit_light`: this pass is the reflections, not the diffuse light.
 const RT_PASS_GI: bool = false;
 // sf:end
+const RT_LAMP_FACES: bool = true; // rt_scene.wgsl `rt_own_light`: a mirror shows a lamp's face
 @compute @workgroup_size(8, 8)
 fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (gid.x >= rr.size.x || gid.y >= rr.size.y) {
