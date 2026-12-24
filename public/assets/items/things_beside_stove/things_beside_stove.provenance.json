@@ -1,0 +1,447 @@
+{
+ "version": "things-things_beside_stove-v1",
+ "title": "things_beside_stove",
+ "author": "this project",
+ "page": "not published: original models",
+ "licence": "CC0-1.0",
+ "front": "+Z",
+ "changes": [
+  "stoneware crock with two wooden spoons, a ladle and a slotted turner; salt shaker, pepper mill, two spice jars with invented labels, a stained spoon rest with a wooden spoon, a quilted pot holder with a scorched corner; all modelled by script"
+ ],
+ "pivotAnchor": "middle of the footprint on the surface it stands on; front +Z",
+ "assets": {
+  "things_beside_stove": {
+   "path": "external/household-items/things_beside_stove/things_beside_stove.glb",
+   "sha256": "94dd7b0acd04d5dd09104670f644d087d4e0d172df8588bda7b7e83ff1d3dee1",
+   "bytes": 1850748,
+   "triangles": 5979,
+   "dimensionsM": [
+    0.3722,
+    0.3412,
+    0.4391
+   ],
+   "sourceSha256": "94dd7b0acd04d5dd09104670f644d087d4e0d172df8588bda7b7e83ff1d3dee1",
+   "sourceBytes": 1850748
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "Plastic010_2K-JPG_Color.jpg",
+   "page": "https://ambientcg.com/a/Plastic010",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Plastic010_2K-JPG.zip (zip sha256 81aebd803039a36f0c7b9c25d15f1a39a50758214d540df281eac0e13e3cd1a7)",
+   "sha256": "9e966978debc85c05e1e4834e1ac8406d863f9267c396d1580ec2d94fdce9738",
+   "bytes": 638778
+  },
+  {
+   "file": "Plastic010_2K-JPG_NormalGL.jpg",
+   "page": "https://ambientcg.com/a/Plastic010",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Plastic010_2K-JPG.zip (zip sha256 81aebd803039a36f0c7b9c25d15f1a39a50758214d540df281eac0e13e3cd1a7)",
+   "sha256": "70e36c645d2d6bc9ddc79b86d1275147c52947613fed8ed75dc6aec5d9282187",
+   "bytes": 3220864
+  },
+  {
+   "file": "Plastic010_2K-JPG_Roughness.jpg",
+   "page": "https://ambientcg.com/a/Plastic010",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Plastic010_2K-JPG.zip (zip sha256 81aebd803039a36f0c7b9c25d15f1a39a50758214d540df281eac0e13e3cd1a7)",
+   "sha256": "44a1a3eb43252db6c242cd3e777a2e41819e872058e032e3cf8285cc578f35bb",
+   "bytes": 2011305
+  },
+  {
+   "file": "Metal032_2K-JPG_Color.jpg",
+   "page": "https://ambientcg.com/a/Metal032",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Metal032_2K-JPG.zip (zip sha256 4b8884843c490963d5734be036c35639d064e7a817eb61145322f69c6c19895a)",
+   "sha256": "f444c07a08de291049d0dda880d6fca9faae4b172f293f604c87e5e96ad30370",
+   "bytes": 3843751
+  },
+  {
+   "file": "Metal032_2K-JPG_NormalGL.jpg",
+   "page": "https://ambientcg.com/a/Metal032",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Metal032_2K-JPG.zip (zip sha256 4b8884843c490963d5734be036c35639d064e7a817eb61145322f69c6c19895a)",
+   "sha256": "b84a0bfe4639b7e3fac36d04adf1844e0e2654f987a36ece5c966ad77921cd27",
+   "bytes": 1572994
+  },
+  {
+   "file": "Metal032_2K-JPG_Roughness.jpg",
+   "page": "https://ambientcg.com/a/Metal032",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Metal032_2K-JPG.zip (zip sha256 4b8884843c490963d5734be036c35639d064e7a817eb61145322f69c6c19895a)",
+   "sha256": "8a0570593c028cf0eca32a0107d7bc936817f0de7076f1b8b8f48ea7745aee27",
+   "bytes": 2105192
+  },
+  {
+   "file": "Metal032_2K-JPG_Metalness.jpg",
+   "page": "https://ambientcg.com/a/Metal032",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Metal032_2K-JPG.zip (zip sha256 4b8884843c490963d5734be036c35639d064e7a817eb61145322f69c6c19895a)",
+   "sha256": "b65d6b9091747bd81ee58adedcb6209d8ee21b2bde9298d7216989ada85ef622",
+   "bytes": 16545
+  },
+  {
+   "file": "Porcelain002_2K-JPG_Color.jpg",
+   "page": "https://ambientcg.com/a/Porcelain002",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Porcelain002_2K-JPG.zip (zip sha256 84b282825c82fdfd43e194323f72c7948a9d485f5336552e81c40856d34094ea)",
+   "sha256": "364f7223eb8fdaca40b3ed0a3757653727c273046169b78bd53b250fbae4088b",
+   "bytes": 158797
+  },
+  {
+   "file": "Porcelain002_2K-JPG_NormalGL.jpg",
+   "page": "https://ambientcg.com/a/Porcelain002",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Porcelain002_2K-JPG.zip (zip sha256 84b282825c82fdfd43e194323f72c7948a9d485f5336552e81c40856d34094ea)",
+   "sha256": "073a241155f0ec78ad765c89b3daddabb0fcdc0fe57c8e0b01ba1deaa9487de0",
+   "bytes": 1295023
+  },
+  {
+   "file": "Porcelain002_2K-JPG_Roughness.jpg",
+   "page": "https://ambientcg.com/a/Porcelain002",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Porcelain002_2K-JPG.zip (zip sha256 84b282825c82fdfd43e194323f72c7948a9d485f5336552e81c40856d34094ea)",
+   "sha256": "60313a3e4bd8cd34555bb708ee0dab1fa0419bfbbab9b895f6adf0f47791ad3d",
+   "bytes": 1581555
+  },
+  {
+   "file": "Fabric030_1K-JPG_Color.jpg",
+   "page": "https://ambientcg.com/a/Fabric030",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Fabric030_1K-JPG.zip (zip sha256 82d4d00ccf901cf4707c5489005945ab8574933fc60437e26c6737f0436699e0)",
+   "sha256": "6388762708722de48cdbdfb4878b9ae6d8012de5948d564006067b629f0b84ef",
+   "bytes": 1681447
+  },
+  {
+   "file": "Fabric030_1K-JPG_NormalGL.jpg",
+   "page": "https://ambientcg.com/a/Fabric030",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Fabric030_1K-JPG.zip (zip sha256 82d4d00ccf901cf4707c5489005945ab8574933fc60437e26c6737f0436699e0)",
+   "sha256": "c9a8f4ff15527af0b226b8a8840405f944c45a32c2e4462864d3b0136827e6e2",
+   "bytes": 2682952
+  },
+  {
+   "file": "Fabric030_1K-JPG_Roughness.jpg",
+   "page": "https://ambientcg.com/a/Fabric030",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Fabric030_1K-JPG.zip (zip sha256 82d4d00ccf901cf4707c5489005945ab8574933fc60437e26c6737f0436699e0)",
+   "sha256": "221bf708cb614b01ae83b856376fa79fff22dc249d8a397ab0f89dd3b7fe6da6",
+   "bytes": 866950
+  },
+  {
+   "file": "Fabric030_1K-JPG_AmbientOcclusion.jpg",
+   "page": "https://ambientcg.com/a/Fabric030",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Fabric030_1K-JPG.zip (zip sha256 82d4d00ccf901cf4707c5489005945ab8574933fc60437e26c6737f0436699e0)",
+   "sha256": "c0f6be3cc6141868a44204dac5dc4a4f890ea585c0938bf9c06b7bf7ef99f802",
+   "bytes": 835879
+  },
+  {
+   "file": "fine_grained_wood_col_2k.jpg",
+   "page": "https://polyhaven.com/a/fine_grained_wood",
+   "author": "Rob Tuytel",
+   "licence": "CC0-1.0",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/fine_grained_wood/fine_grained_wood_col_2k.jpg",
+   "sha256": "d97b1ab2c5206ac43bc0c42f21878da14f4d02497fd21396399406c03f3755a9",
+   "bytes": 1327517
+  },
+  {
+   "file": "fine_grained_wood_nor_gl_2k.jpg",
+   "page": "https://polyhaven.com/a/fine_grained_wood",
+   "author": "Rob Tuytel",
+   "licence": "CC0-1.0",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/fine_grained_wood/fine_grained_wood_nor_gl_2k.jpg",
+   "sha256": "c76fcd29434978227db5a35b5b0238da1bee0fb5fa8cdfc6819a76c7ef723f3c",
+   "bytes": 855682
+  },
+  {
+   "file": "fine_grained_wood_arm_2k.jpg",
+   "page": "https://polyhaven.com/a/fine_grained_wood",
+   "author": "Rob Tuytel",
+   "licence": "CC0-1.0",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/fine_grained_wood/fine_grained_wood_arm_2k.jpg",
+   "sha256": "69fa4899a24fe3383bd8573c3068b107b387a576ab44adcc6b3bda2bac1dd43f",
+   "bytes": 1073682
+  },
+  {
+   "file": "Ground054_1K-JPG_Color.jpg",
+   "page": "https://ambientcg.com/a/Ground054",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Ground054_1K-JPG.zip (zip sha256 b325ec2f167dce95a0fabc61a2104641288cf20915419578c3efdb46200c563e)",
+   "sha256": "77c0b5ac13eead1420887c608b2c28209a1ae5ba70761bf29953aa23cf3dc31b",
+   "bytes": 1551439
+  },
+  {
+   "file": "Ground054_1K-JPG_NormalGL.jpg",
+   "page": "https://ambientcg.com/a/Ground054",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Ground054_1K-JPG.zip (zip sha256 b325ec2f167dce95a0fabc61a2104641288cf20915419578c3efdb46200c563e)",
+   "sha256": "473474b0e0570cfa757e35c13f073e7ee49389fb3e35dad4d5f06e5ce9a59234",
+   "bytes": 2010904
+  },
+  {
+   "file": "Ground054_1K-JPG_Roughness.jpg",
+   "page": "https://ambientcg.com/a/Ground054",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Ground054_1K-JPG.zip (zip sha256 b325ec2f167dce95a0fabc61a2104641288cf20915419578c3efdb46200c563e)",
+   "sha256": "e19b6c7d4ee3d8a6b6ea4ecc525a1a4e32681be969af134a2ee5c6071b9dcec9",
+   "bytes": 666018
+  },
+  {
+   "file": "Ground054_1K-JPG_AmbientOcclusion.jpg",
+   "page": "https://ambientcg.com/a/Ground054",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Ground054_1K-JPG.zip (zip sha256 b325ec2f167dce95a0fabc61a2104641288cf20915419578c3efdb46200c563e)",
+   "sha256": "14f32218d8ebbdee2b4e6ca627c4d95be7de8f42e6b3b774c42339673d91a534",
+   "bytes": 525627
+  }
+ ],
+ "sourceFilesChecked": true,
+ "fonts": [
+  {
+   "id": "ebgaramond",
+   "file": "EBGaramond.ttf",
+   "author": "Georg Duffner, Octavio Pardo",
+   "licence": "OFL-1.1",
+   "page": "https://github.com/google/fonts/tree/main/ofl/ebgaramond",
+   "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/ebgaramond/EBGaramond%5Bwght%5D.ttf",
+   "sha256": "ef9512f92f6d579e5dc75af59a5a4b1b8b47d2eda89e00b954d44520e5369027",
+   "bytes": "851176",
+   "copyright": "Copyright 2017 The EB Garamond Project Authors (https://github.com/octaviopardo/EBGaramond12)"
+  },
+  {
+   "id": "oswald",
+   "file": "Oswald.ttf",
+   "author": "Vernon Adams, Kalapi Gajjar, Cyreal",
+   "licence": "OFL-1.1",
+   "page": "https://github.com/google/fonts/tree/main/ofl/oswald",
+   "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/oswald/Oswald%5Bwght%5D.ttf",
+   "sha256": "5b38c246e255a12f5712d640d56bcced0472466fc68983d2d0410ec0457c2817",
+   "bytes": "172088",
+   "copyright": "Copyright 2016 The Oswald Project Authors (https://github.com/googlefonts/OswaldFont)"
+  }
+ ],
+ "generator": {
+  "scripts": {
+   "lib.py": "dd7cb8519bb15b4b25c082eb79baa1ac71a15f6bf750329a6c57caa1061c489f",
+   "klib.py": "18a02f8512148dacc7daa3a0739cc7704e2e9fb3853737ba5ec152d40dd471f8",
+   "common.py": "1870759dee6a18be56b96858d2306b99f36b331b6762abd5ef0303b226c70e5a",
+   "it_things_beside_stove.py": "461301dcf042a28c6a72d9402e590d6a652883a8091b91ac9d9b679ec57056cc"
+  }
+ },
+ "original": {
+  "author": "this project",
+  "link": "not published: original models",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "Plastic010_2K-JPG_Color.jpg",
+    "page": "https://ambientcg.com/a/Plastic010",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Plastic010_2K-JPG.zip (zip sha256 81aebd803039a36f0c7b9c25d15f1a39a50758214d540df281eac0e13e3cd1a7)",
+    "sha256": "9e966978debc85c05e1e4834e1ac8406d863f9267c396d1580ec2d94fdce9738",
+    "bytes": 638778
+   },
+   {
+    "file": "Plastic010_2K-JPG_NormalGL.jpg",
+    "page": "https://ambientcg.com/a/Plastic010",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Plastic010_2K-JPG.zip (zip sha256 81aebd803039a36f0c7b9c25d15f1a39a50758214d540df281eac0e13e3cd1a7)",
+    "sha256": "70e36c645d2d6bc9ddc79b86d1275147c52947613fed8ed75dc6aec5d9282187",
+    "bytes": 3220864
+   },
+   {
+    "file": "Plastic010_2K-JPG_Roughness.jpg",
+    "page": "https://ambientcg.com/a/Plastic010",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Plastic010_2K-JPG.zip (zip sha256 81aebd803039a36f0c7b9c25d15f1a39a50758214d540df281eac0e13e3cd1a7)",
+    "sha256": "44a1a3eb43252db6c242cd3e777a2e41819e872058e032e3cf8285cc578f35bb",
+    "bytes": 2011305
+   },
+   {
+    "file": "Metal032_2K-JPG_Color.jpg",
+    "page": "https://ambientcg.com/a/Metal032",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Metal032_2K-JPG.zip (zip sha256 4b8884843c490963d5734be036c35639d064e7a817eb61145322f69c6c19895a)",
+    "sha256": "f444c07a08de291049d0dda880d6fca9faae4b172f293f604c87e5e96ad30370",
+    "bytes": 3843751
+   },
+   {
+    "file": "Metal032_2K-JPG_NormalGL.jpg",
+    "page": "https://ambientcg.com/a/Metal032",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Metal032_2K-JPG.zip (zip sha256 4b8884843c490963d5734be036c35639d064e7a817eb61145322f69c6c19895a)",
+    "sha256": "b84a0bfe4639b7e3fac36d04adf1844e0e2654f987a36ece5c966ad77921cd27",
+    "bytes": 1572994
+   },
+   {
+    "file": "Metal032_2K-JPG_Roughness.jpg",
+    "page": "https://ambientcg.com/a/Metal032",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Metal032_2K-JPG.zip (zip sha256 4b8884843c490963d5734be036c35639d064e7a817eb61145322f69c6c19895a)",
+    "sha256": "8a0570593c028cf0eca32a0107d7bc936817f0de7076f1b8b8f48ea7745aee27",
+    "bytes": 2105192
+   },
+   {
+    "file": "Metal032_2K-JPG_Metalness.jpg",
+    "page": "https://ambientcg.com/a/Metal032",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Metal032_2K-JPG.zip (zip sha256 4b8884843c490963d5734be036c35639d064e7a817eb61145322f69c6c19895a)",
+    "sha256": "b65d6b9091747bd81ee58adedcb6209d8ee21b2bde9298d7216989ada85ef622",
+    "bytes": 16545
+   },
+   {
+    "file": "Porcelain002_2K-JPG_Color.jpg",
+    "page": "https://ambientcg.com/a/Porcelain002",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Porcelain002_2K-JPG.zip (zip sha256 84b282825c82fdfd43e194323f72c7948a9d485f5336552e81c40856d34094ea)",
+    "sha256": "364f7223eb8fdaca40b3ed0a3757653727c273046169b78bd53b250fbae4088b",
+    "bytes": 158797
+   },
+   {
+    "file": "Porcelain002_2K-JPG_NormalGL.jpg",
+    "page": "https://ambientcg.com/a/Porcelain002",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Porcelain002_2K-JPG.zip (zip sha256 84b282825c82fdfd43e194323f72c7948a9d485f5336552e81c40856d34094ea)",
+    "sha256": "073a241155f0ec78ad765c89b3daddabb0fcdc0fe57c8e0b01ba1deaa9487de0",
+    "bytes": 1295023
+   },
+   {
+    "file": "Porcelain002_2K-JPG_Roughness.jpg",
+    "page": "https://ambientcg.com/a/Porcelain002",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Porcelain002_2K-JPG.zip (zip sha256 84b282825c82fdfd43e194323f72c7948a9d485f5336552e81c40856d34094ea)",
+    "sha256": "60313a3e4bd8cd34555bb708ee0dab1fa0419bfbbab9b895f6adf0f47791ad3d",
+    "bytes": 1581555
+   },
+   {
+    "file": "Fabric030_1K-JPG_Color.jpg",
+    "page": "https://ambientcg.com/a/Fabric030",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Fabric030_1K-JPG.zip (zip sha256 82d4d00ccf901cf4707c5489005945ab8574933fc60437e26c6737f0436699e0)",
+    "sha256": "6388762708722de48cdbdfb4878b9ae6d8012de5948d564006067b629f0b84ef",
+    "bytes": 1681447
+   },
+   {
+    "file": "Fabric030_1K-JPG_NormalGL.jpg",
+    "page": "https://ambientcg.com/a/Fabric030",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Fabric030_1K-JPG.zip (zip sha256 82d4d00ccf901cf4707c5489005945ab8574933fc60437e26c6737f0436699e0)",
+    "sha256": "c9a8f4ff15527af0b226b8a8840405f944c45a32c2e4462864d3b0136827e6e2",
+    "bytes": 2682952
+   },
+   {
+    "file": "Fabric030_1K-JPG_Roughness.jpg",
+    "page": "https://ambientcg.com/a/Fabric030",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Fabric030_1K-JPG.zip (zip sha256 82d4d00ccf901cf4707c5489005945ab8574933fc60437e26c6737f0436699e0)",
+    "sha256": "221bf708cb614b01ae83b856376fa79fff22dc249d8a397ab0f89dd3b7fe6da6",
+    "bytes": 866950
+   },
+   {
+    "file": "Fabric030_1K-JPG_AmbientOcclusion.jpg",
+    "page": "https://ambientcg.com/a/Fabric030",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Fabric030_1K-JPG.zip (zip sha256 82d4d00ccf901cf4707c5489005945ab8574933fc60437e26c6737f0436699e0)",
+    "sha256": "c0f6be3cc6141868a44204dac5dc4a4f890ea585c0938bf9c06b7bf7ef99f802",
+    "bytes": 835879
+   },
+   {
+    "file": "fine_grained_wood_col_2k.jpg",
+    "page": "https://polyhaven.com/a/fine_grained_wood",
+    "author": "Rob Tuytel",
+    "licence": "CC0-1.0",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/fine_grained_wood/fine_grained_wood_col_2k.jpg",
+    "sha256": "d97b1ab2c5206ac43bc0c42f21878da14f4d02497fd21396399406c03f3755a9",
+    "bytes": 1327517
+   },
+   {
+    "file": "fine_grained_wood_nor_gl_2k.jpg",
+    "page": "https://polyhaven.com/a/fine_grained_wood",
+    "author": "Rob Tuytel",
+    "licence": "CC0-1.0",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/fine_grained_wood/fine_grained_wood_nor_gl_2k.jpg",
+    "sha256": "c76fcd29434978227db5a35b5b0238da1bee0fb5fa8cdfc6819a76c7ef723f3c",
+    "bytes": 855682
+   },
+   {
+    "file": "fine_grained_wood_arm_2k.jpg",
+    "page": "https://polyhaven.com/a/fine_grained_wood",
+    "author": "Rob Tuytel",
+    "licence": "CC0-1.0",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/fine_grained_wood/fine_grained_wood_arm_2k.jpg",
+    "sha256": "69fa4899a24fe3383bd8573c3068b107b387a576ab44adcc6b3bda2bac1dd43f",
+    "bytes": 1073682
+   },
+   {
+    "file": "Ground054_1K-JPG_Color.jpg",
+    "page": "https://ambientcg.com/a/Ground054",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Ground054_1K-JPG.zip (zip sha256 b325ec2f167dce95a0fabc61a2104641288cf20915419578c3efdb46200c563e)",
+    "sha256": "77c0b5ac13eead1420887c608b2c28209a1ae5ba70761bf29953aa23cf3dc31b",
+    "bytes": 1551439
+   },
+   {
+    "file": "Ground054_1K-JPG_NormalGL.jpg",
+    "page": "https://ambientcg.com/a/Ground054",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Ground054_1K-JPG.zip (zip sha256 b325ec2f167dce95a0fabc61a2104641288cf20915419578c3efdb46200c563e)",
+    "sha256": "473474b0e0570cfa757e35c13f073e7ee49389fb3e35dad4d5f06e5ce9a59234",
+    "bytes": 2010904
+   },
+   {
+    "file": "Ground054_1K-JPG_Roughness.jpg",
+    "page": "https://ambientcg.com/a/Ground054",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Ground054_1K-JPG.zip (zip sha256 b325ec2f167dce95a0fabc61a2104641288cf20915419578c3efdb46200c563e)",
+    "sha256": "e19b6c7d4ee3d8a6b6ea4ecc525a1a4e32681be969af134a2ee5c6071b9dcec9",
+    "bytes": 666018
+   },
+   {
+    "file": "Ground054_1K-JPG_AmbientOcclusion.jpg",
+    "page": "https://ambientcg.com/a/Ground054",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Ground054_1K-JPG.zip (zip sha256 b325ec2f167dce95a0fabc61a2104641288cf20915419578c3efdb46200c563e)",
+    "sha256": "14f32218d8ebbdee2b4e6ca627c4d95be7de8f42e6b3b774c42339673d91a534",
+    "bytes": 525627
+   }
+  ]
+ }
+}

@@ -151,7 +151,7 @@ Scanned surfaces and fonts used in this set:
 | couch_three_seat_worn | worn three-seat couch | shape: generated mesh (AI, Tripo Studio), rebuilt by script | project generation; fabric and wood scans CC0-1.0 | generated/raw/couch/couch.glb |
 | curtain_faded_drawn | faded curtain panel, drawn further across, pulled toward one side | made by script; fabric scan by colormass and Rico Cilliers | CC0-1.0 | [page](https://polyhaven.com/a/rough_linen) |
 | curtain_faded_gathered | faded curtain panel, pushed well back | made by script; fabric scan by colormass and Rico Cilliers | CC0-1.0 | [page](https://polyhaven.com/a/rough_linen) |
-| curtain_rod_long | long wooden curtain rod with end knobs | made by script; wood scan by Dimitrios Savva and Rico Cilliers | CC0-1.0 | [page](https://polyhaven.com/a/weathered_brown_planks) |
+| curtain_rod_long | long wooden curtain rod with end knobs and brackets | made by script; wood scan by Dimitrios Savva and Rico Cilliers | CC0-1.0 | [page](https://polyhaven.com/a/weathered_brown_planks) |
 | cushion_loose_faded_print | loose square cushion | Serhii Khromov (scan); covers by script | CC0-1.0 | [page](https://polyhaven.com/a/throw_pillows_01) |
 | cushion_loose_green | loose square cushion | Serhii Khromov (scan); covers by script | CC0-1.0 | [page](https://polyhaven.com/a/throw_pillows_01) |
 | rug_worn_bordered | worn bordered rug | made by script; carpet scan from Poly Haven | CC0-1.0 | [page](https://polyhaven.com/a/dirty_carpet) |
@@ -242,4 +242,91 @@ Scanned surfaces and fonts used in this set:
 - https://polyhaven.com/a/old_wooden_floor_01: Charlotte Baglioni and Dario Barresi, CC0-1.0
 - https://polyhaven.com/a/old_wooden_floor_02: Charlotte Baglioni and Jenelle van Heerden, CC0-1.0
 
-Licences of the items: CC0-1.0 154, project generation; fabric and wood scans CC0-1.0 1
+## things/living: 6 items
+
+| item | from | author | licence | source |
+|---|---|---|---|---|
+| bookcase_low_filled | low painted bookcase, filled | this project | CC0-1.0 | not published: original model |
+| cord_extension_floor | flat extension cord with a three-way end | this project | CC0-1.0 | not published: original model |
+| frames_wall_mixed | five frames hung on a wall | this project | CC0-1.0 | not published: original model |
+| slippers_cloth_pair | a pair of worn cloth slippers | this project | CC0-1.0 | not published: original model |
+| things_cabinet_top | things on top of a low cabinet | this project | CC0-1.0 | not published: original model |
+| things_coffee_table | things left on a low table | this project | CC0-1.0 | not published: original model |
+
+Scanned surfaces and fonts used in this set:
+
+- https://ambientcg.com/a/Chipboard004: Lennart Demes (ambientCG), CC0-1.0
+- https://ambientcg.com/a/Fabric030: Lennart Demes (ambientCG), CC0-1.0
+- https://ambientcg.com/a/Metal032: Lennart Demes (ambientCG), CC0-1.0
+- https://ambientcg.com/a/Paint001: Lennart Demes (ambientCG), CC0-1.0
+- https://ambientcg.com/a/Paper001: Lennart Demes (ambientCG), CC0-1.0
+- https://ambientcg.com/a/Plastic010: Lennart Demes (ambientCG), CC0-1.0
+- https://ambientcg.com/a/Plastic013B: Lennart Demes (ambientCG), CC0-1.0
+- https://ambientcg.com/a/Porcelain002: Lennart Demes (ambientCG), CC0-1.0
+- https://ambientcg.com/a/Rubber004: Lennart Demes (ambientCG), CC0-1.0
+- https://polyhaven.com/a/alps_field: Andreas Mischok, CC0-1.0
+- https://polyhaven.com/a/decorative_book_set_01: James Ray Cock, CC0-1.0
+- https://polyhaven.com/a/fine_grained_wood: Rob Tuytel, CC0-1.0
+- https://polyhaven.com/a/flower_road: Greg Zaal, CC0-1.0
+- https://polyhaven.com/a/golden_bay: Greg Zaal, CC0-1.0
+- https://polyhaven.com/a/gray_pier: Sergey Rudavin, CC0-1.0
+- https://polyhaven.com/a/hamburg_canal: Greg Zaal, CC0-1.0
+- https://polyhaven.com/a/hanging_picture_frame_01: James Ray Cock, CC0-1.0
+- https://polyhaven.com/a/hanging_picture_frame_02: James Ray Cock, CC0-1.0
+- https://polyhaven.com/a/hanging_picture_frame_03: James Ray Cock, CC0-1.0
+- https://polyhaven.com/a/harties: Greg Zaal, CC0-1.0
+- https://polyhaven.com/a/kloofendal_48d_partly_cloudy: Greg Zaal, CC0-1.0
+- https://polyhaven.com/a/lake_pier: Alexander Scholten, CC0-1.0
+- https://polyhaven.com/a/lakeside: Greg Zaal, CC0-1.0
+- https://polyhaven.com/a/meadow_2: Sergej Majboroda, CC0-1.0
+
+## things/kitchen: 8 items
+
+| item | from | author | licence | source |
+|---|---|---|---|---|
+| bin_swing_top | bin_swing_top | this project | CC0-1.0 | not published: original models |
+| mat_woven_small | mat_woven_small | this project | CC0-1.0 | not published: original models |
+| papers_magnets_panel | papers_magnets_panel | this project | CC0-1.0 | not published: original models |
+| things_beside_stove | things_beside_stove | this project | CC0-1.0 | not published: original models |
+| things_counter_back | things_counter_back | this project | CC0-1.0 | not published: original models |
+| things_cutting_board | things_cutting_board | this project | CC0-1.0 | not published: original models |
+| things_sink_side | things_sink_side | this project | CC0-1.0 | not published: original models |
+| toaster_two_slot | toaster_two_slot | this project | CC0-1.0 | not published: original models |
+
+Scanned surfaces and fonts used in this set:
+
+- https://ambientcg.com/a/Fabric030: Lennart Demes (ambientCG), CC0-1.0
+- https://ambientcg.com/a/Ground054: Lennart Demes (ambientCG), CC0-1.0
+- https://ambientcg.com/a/Metal032: Lennart Demes (ambientCG), CC0-1.0
+- https://ambientcg.com/a/Paper001: Lennart Demes (ambientCG), CC0-1.0
+- https://ambientcg.com/a/Plastic010: Lennart Demes (ambientCG), CC0-1.0
+- https://ambientcg.com/a/Plastic013B: Lennart Demes (ambientCG), CC0-1.0
+- https://ambientcg.com/a/Porcelain002: Lennart Demes (ambientCG), CC0-1.0
+- https://polyhaven.com/a/fine_grained_wood: Rob Tuytel, CC0-1.0
+- https://polyhaven.com/a/lilienstein: Andreas Mischok, CC0-1.0
+- https://polyhaven.com/a/long_life_food: Mia Pecina Zorko, CC0-1.0
+- https://polyhaven.com/a/spiaggia_di_mondello: Andreas Mischok, CC0-1.0
+- https://polyhaven.com/a/yellow_onion: Kuutti Siitonen, CC0-1.0
+
+## things/soft: 7 items
+
+| item | from | author | licence | source |
+|---|---|---|---|---|
+| bag_cloth_slumped | Canvas shopping bag slumped on the floor, a rolled newspaper in it | this project | CC0-1.0 | not published: original models |
+| jacket_over_chair | Washed sweatshirt thrown over a chair back | this project | CC0-1.0 | not published: original models |
+| laundry_basket_full | Slotted plastic laundry basket with unfolded clothes | this project | CC0-1.0 | not published: original models |
+| plant_broadleaf_small | Potted plant, broad leaves | this project | CC0-1.0 | not published: original models |
+| plant_leafy_tall | Potted plant, small round leaves, tall | this project | CC0-1.0 | not published: original models |
+| towel_dish_on_hook | Checked cotton dish towel on one hook | this project | CC0-1.0 | not published: original models |
+| towel_hand_crumpled | Small terry hand towel dropped on a flat top | this project | CC0-1.0 | not published: original models |
+
+Scanned surfaces and fonts used in this set:
+
+- https://polyhaven.com/a/hessian_380: colormass and Rico Cilliers, CC0-1.0
+- https://polyhaven.com/a/painted_wooden_chair_01: Kuutti Siitonen, CC0-1.0
+- https://polyhaven.com/a/potted_plant_01: Rico Cilliers, CC0-1.0
+- https://polyhaven.com/a/potted_plant_02: Rico Cilliers, CC0-1.0
+- https://polyhaven.com/a/rough_linen: colormass and Rico Cilliers, CC0-1.0
+- https://polyhaven.com/a/wool_boucle: colormass and Rico Cilliers, CC0-1.0
+
+Licences of the items: CC0-1.0 175, project generation; fabric and wood scans CC0-1.0 1

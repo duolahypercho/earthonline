@@ -1,0 +1,727 @@
+{
+ "version": "things-things_counter_back-v1",
+ "title": "things_counter_back",
+ "author": "this project",
+ "page": "not published: original models",
+ "licence": "CC0-1.0",
+ "front": "+Z",
+ "changes": [
+  "oil and cider vinegar bottles, salt canister, stoneware jar with four spoons (modelled); two tins, a sardine tin and an onion (checked scan items, rebaked into the one atlas); invented labels"
+ ],
+ "pivotAnchor": "middle of the footprint on the surface it stands on; front +Z",
+ "assets": {
+  "things_counter_back": {
+   "path": "external/household-items/things_counter_back/things_counter_back.glb",
+   "sha256": "3f82d574744e4098c0950bc5acd2c8dd1cd9286e79b431f46a618f5b82d6360e",
+   "bytes": 2331996,
+   "triangles": 5946,
+   "dimensionsM": [
+    0.4326,
+    0.2875,
+    0.1924
+   ],
+   "sourceSha256": "3f82d574744e4098c0950bc5acd2c8dd1cd9286e79b431f46a618f5b82d6360e",
+   "sourceBytes": 2331996
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "Plastic010_2K-JPG_Color.jpg",
+   "page": "https://ambientcg.com/a/Plastic010",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Plastic010_2K-JPG.zip (zip sha256 81aebd803039a36f0c7b9c25d15f1a39a50758214d540df281eac0e13e3cd1a7)",
+   "sha256": "9e966978debc85c05e1e4834e1ac8406d863f9267c396d1580ec2d94fdce9738",
+   "bytes": 638778
+  },
+  {
+   "file": "Plastic010_2K-JPG_NormalGL.jpg",
+   "page": "https://ambientcg.com/a/Plastic010",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Plastic010_2K-JPG.zip (zip sha256 81aebd803039a36f0c7b9c25d15f1a39a50758214d540df281eac0e13e3cd1a7)",
+   "sha256": "70e36c645d2d6bc9ddc79b86d1275147c52947613fed8ed75dc6aec5d9282187",
+   "bytes": 3220864
+  },
+  {
+   "file": "Plastic010_2K-JPG_Roughness.jpg",
+   "page": "https://ambientcg.com/a/Plastic010",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Plastic010_2K-JPG.zip (zip sha256 81aebd803039a36f0c7b9c25d15f1a39a50758214d540df281eac0e13e3cd1a7)",
+   "sha256": "44a1a3eb43252db6c242cd3e777a2e41819e872058e032e3cf8285cc578f35bb",
+   "bytes": 2011305
+  },
+  {
+   "file": "Paper001_1K-JPG_Color.jpg",
+   "page": "https://ambientcg.com/a/Paper001",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Paper001_1K-JPG.zip (zip sha256 5be094ffad8a6343ed96ec728e6eda3d84ae542cd2b16c32bc2ad67bb57a0013)",
+   "sha256": "e8db6f5b91f7882f4711ab5b2dc5c2e91f822d4f80a7d0081991532cf5cd9b9a",
+   "bytes": 398173
+  },
+  {
+   "file": "Paper001_1K-JPG_NormalGL.jpg",
+   "page": "https://ambientcg.com/a/Paper001",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Paper001_1K-JPG.zip (zip sha256 5be094ffad8a6343ed96ec728e6eda3d84ae542cd2b16c32bc2ad67bb57a0013)",
+   "sha256": "ae083d9d11e13f686d1de0b5ba30518c3ecac6ec5ec06c2016462c9eb197c0dd",
+   "bytes": 1194449
+  },
+  {
+   "file": "Paper001_1K-JPG_Roughness.jpg",
+   "page": "https://ambientcg.com/a/Paper001",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Paper001_1K-JPG.zip (zip sha256 5be094ffad8a6343ed96ec728e6eda3d84ae542cd2b16c32bc2ad67bb57a0013)",
+   "sha256": "28bcbbc7648ff0f99a47417b272bf98ae130126f74e8e5de640b7c2defd4e855",
+   "bytes": 437667
+  },
+  {
+   "file": "Metal032_2K-JPG_Color.jpg",
+   "page": "https://ambientcg.com/a/Metal032",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Metal032_2K-JPG.zip (zip sha256 4b8884843c490963d5734be036c35639d064e7a817eb61145322f69c6c19895a)",
+   "sha256": "f444c07a08de291049d0dda880d6fca9faae4b172f293f604c87e5e96ad30370",
+   "bytes": 3843751
+  },
+  {
+   "file": "Metal032_2K-JPG_NormalGL.jpg",
+   "page": "https://ambientcg.com/a/Metal032",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Metal032_2K-JPG.zip (zip sha256 4b8884843c490963d5734be036c35639d064e7a817eb61145322f69c6c19895a)",
+   "sha256": "b84a0bfe4639b7e3fac36d04adf1844e0e2654f987a36ece5c966ad77921cd27",
+   "bytes": 1572994
+  },
+  {
+   "file": "Metal032_2K-JPG_Roughness.jpg",
+   "page": "https://ambientcg.com/a/Metal032",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Metal032_2K-JPG.zip (zip sha256 4b8884843c490963d5734be036c35639d064e7a817eb61145322f69c6c19895a)",
+   "sha256": "8a0570593c028cf0eca32a0107d7bc936817f0de7076f1b8b8f48ea7745aee27",
+   "bytes": 2105192
+  },
+  {
+   "file": "Metal032_2K-JPG_Metalness.jpg",
+   "page": "https://ambientcg.com/a/Metal032",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Metal032_2K-JPG.zip (zip sha256 4b8884843c490963d5734be036c35639d064e7a817eb61145322f69c6c19895a)",
+   "sha256": "b65d6b9091747bd81ee58adedcb6209d8ee21b2bde9298d7216989ada85ef622",
+   "bytes": 16545
+  },
+  {
+   "file": "Porcelain002_2K-JPG_Color.jpg",
+   "page": "https://ambientcg.com/a/Porcelain002",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Porcelain002_2K-JPG.zip (zip sha256 84b282825c82fdfd43e194323f72c7948a9d485f5336552e81c40856d34094ea)",
+   "sha256": "364f7223eb8fdaca40b3ed0a3757653727c273046169b78bd53b250fbae4088b",
+   "bytes": 158797
+  },
+  {
+   "file": "Porcelain002_2K-JPG_NormalGL.jpg",
+   "page": "https://ambientcg.com/a/Porcelain002",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Porcelain002_2K-JPG.zip (zip sha256 84b282825c82fdfd43e194323f72c7948a9d485f5336552e81c40856d34094ea)",
+   "sha256": "073a241155f0ec78ad765c89b3daddabb0fcdc0fe57c8e0b01ba1deaa9487de0",
+   "bytes": 1295023
+  },
+  {
+   "file": "Porcelain002_2K-JPG_Roughness.jpg",
+   "page": "https://ambientcg.com/a/Porcelain002",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Porcelain002_2K-JPG.zip (zip sha256 84b282825c82fdfd43e194323f72c7948a9d485f5336552e81c40856d34094ea)",
+   "sha256": "60313a3e4bd8cd34555bb708ee0dab1fa0419bfbbab9b895f6adf0f47791ad3d",
+   "bytes": 1581555
+  },
+  {
+   "file": "items/out/onion_yellow/onion_yellow.glb",
+   "page": "https://polyhaven.com/a/yellow_onion",
+   "author": "Kuutti Siitonen",
+   "licence": "CC0-1.0",
+   "sha256": "5c2744d23c2b26d9864d0c05be40103bd33ee1371910a5fda8093aaf9005caae",
+   "bytes": 16117880
+  },
+  {
+   "file": "textures/yellow_onion_arm_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/yellow_onion/yellow_onion_arm_2k.jpg",
+   "sha256": "84d033d655954184b2b1e421fa5af468d52ee65a7176a2913688ad2174625114",
+   "bytes": 1554468
+  },
+  {
+   "file": "textures/yellow_onion_diff_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/yellow_onion/yellow_onion_diff_2k.jpg",
+   "sha256": "f6791b19a24f2a0b5853f5c3f2fd63a4bad8abe5d745bda0ce769732a331a438",
+   "bytes": 1454716
+  },
+  {
+   "file": "textures/yellow_onion_nor_gl_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/yellow_onion/yellow_onion_nor_gl_2k.jpg",
+   "sha256": "e1045c20a3b8d0dfb3baf4fe5ba48f158cb18c5ec9f862d9cca3b6c0b9229bf9",
+   "bytes": 2848498
+  },
+  {
+   "file": "yellow_onion.bin",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/yellow_onion/yellow_onion.bin",
+   "sha256": "586c1e459e31e0647d090df4497e88c4e905e598607e9632590fb74cce7ef5f5",
+   "bytes": 139832
+  },
+  {
+   "file": "yellow_onion_2k.gltf",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/yellow_onion/yellow_onion_2k.gltf",
+   "sha256": "e4b38c5beaf35b2bd5405678a040d561356f1e7124604cdbced7a7fc896f0cd6",
+   "bytes": 2785
+  },
+  {
+   "file": "items/downloads/yellow_onion/yellow_onion_diff_4k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/yellow_onion/yellow_onion_diff_4k.jpg",
+   "sha256": "6bd1018476efa17024f96a9aedf0140c8fe324e57e133773622b9b41d7636836"
+  },
+  {
+   "file": "items/downloads/yellow_onion/yellow_onion_nor_gl_4k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/yellow_onion/yellow_onion_nor_gl_4k.jpg",
+   "sha256": "ff02fee9c39a0afb2b3bd021f018f0b0d23e4b814bb4e7c9287b2070b5f51ccb"
+  },
+  {
+   "file": "items/downloads/yellow_onion/yellow_onion_arm_4k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/yellow_onion/yellow_onion_arm_4k.jpg",
+   "sha256": "ebec3b869603f8589ad071a4fac4fd2e10609c63b56032566c10691eab1f99e0"
+  },
+  {
+   "file": "items/out/tin_beans/tin_beans.glb",
+   "page": "https://polyhaven.com/a/long_life_food",
+   "author": "Mia Pecina Zorko",
+   "licence": "CC0-1.0",
+   "sha256": "5166395736bf5ebe40a2c568d6b89f3e75beb64d36883d462f6b1eed6d4acfba",
+   "bytes": 18688908
+  },
+  {
+   "file": "long_life_food.bin",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/long_life_food/long_life_food.bin",
+   "sha256": "efd51e3ea3aa7cb047c33792a484466e105f9ffd88cc1c508bf73dcafabed42e",
+   "bytes": 158640
+  },
+  {
+   "file": "long_life_food_2k.gltf",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/long_life_food/long_life_food_2k.gltf",
+   "sha256": "17f0332cf9a02f064fb6c5f1e84ff8b3c0eadfcb8f00c6d5e696a6e94739f598",
+   "bytes": 7394
+  },
+  {
+   "file": "textures/long_life_food_arm_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/long_life_food/long_life_food_arm_2k.jpg",
+   "sha256": "b4e485f4e3d53a48c7295e60a46cebf8d1df5bf37ee089a641c1b579b7985003",
+   "bytes": 3204253
+  },
+  {
+   "file": "textures/long_life_food_diff_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/long_life_food/long_life_food_diff_2k.jpg",
+   "sha256": "90e8fb0a6a148e5245bcf64a9b7842c811261f06adf193ee0094f23fc12d9626",
+   "bytes": 2419726
+  },
+  {
+   "file": "textures/long_life_food_nor_gl_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/long_life_food/long_life_food_nor_gl_2k.jpg",
+   "sha256": "1c5a10dbb1cd04303f8383ae3c0d90df3129a71a61df64903840633ce403830f",
+   "bytes": 1036454
+  },
+  {
+   "file": "items/downloads/long_life_food/long_life_food_diff_4k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/long_life_food/long_life_food_diff_4k.jpg",
+   "sha256": "e597d601da052ed1cf87a8852878a66d78a3bdd51436fc2b1d38a589b1f0bde4"
+  },
+  {
+   "file": "items/downloads/long_life_food/long_life_food_nor_gl_4k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/long_life_food/long_life_food_nor_gl_4k.jpg",
+   "sha256": "3db36a5bb425d70f9518a0424ca19bf7303edca3748f87d214ad8f2b2aea2ef7"
+  },
+  {
+   "file": "items/downloads/long_life_food/long_life_food_arm_4k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/long_life_food/long_life_food_arm_4k.jpg",
+   "sha256": "b9eec2d88dd5e6599a404e517e28dece94c52feb2d2b70b46d3f46334728d9e0"
+  },
+  {
+   "file": "items/out/tin_sardines/tin_sardines.glb",
+   "page": "https://polyhaven.com/a/long_life_food",
+   "author": "Mia Pecina Zorko",
+   "licence": "CC0-1.0",
+   "sha256": "47760d612a4493f4edb7f128d38883ee9c704827dbb392e2dc527692360c4576",
+   "bytes": 1846884
+  },
+  {
+   "file": "long_life_food.bin",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/long_life_food/long_life_food.bin",
+   "sha256": "efd51e3ea3aa7cb047c33792a484466e105f9ffd88cc1c508bf73dcafabed42e",
+   "bytes": 158640
+  },
+  {
+   "file": "long_life_food_2k.gltf",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/long_life_food/long_life_food_2k.gltf",
+   "sha256": "17f0332cf9a02f064fb6c5f1e84ff8b3c0eadfcb8f00c6d5e696a6e94739f598",
+   "bytes": 7394
+  },
+  {
+   "file": "textures/long_life_food_arm_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/long_life_food/long_life_food_arm_2k.jpg",
+   "sha256": "b4e485f4e3d53a48c7295e60a46cebf8d1df5bf37ee089a641c1b579b7985003",
+   "bytes": 3204253
+  },
+  {
+   "file": "textures/long_life_food_diff_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/long_life_food/long_life_food_diff_2k.jpg",
+   "sha256": "90e8fb0a6a148e5245bcf64a9b7842c811261f06adf193ee0094f23fc12d9626",
+   "bytes": 2419726
+  },
+  {
+   "file": "textures/long_life_food_nor_gl_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/long_life_food/long_life_food_nor_gl_2k.jpg",
+   "sha256": "1c5a10dbb1cd04303f8383ae3c0d90df3129a71a61df64903840633ce403830f",
+   "bytes": 1036454
+  },
+  {
+   "file": "items/downloads/long_life_food/long_life_food_diff_4k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/long_life_food/long_life_food_diff_4k.jpg",
+   "sha256": "e597d601da052ed1cf87a8852878a66d78a3bdd51436fc2b1d38a589b1f0bde4"
+  },
+  {
+   "file": "items/downloads/long_life_food/long_life_food_nor_gl_4k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/long_life_food/long_life_food_nor_gl_4k.jpg",
+   "sha256": "3db36a5bb425d70f9518a0424ca19bf7303edca3748f87d214ad8f2b2aea2ef7"
+  },
+  {
+   "file": "items/downloads/long_life_food/long_life_food_arm_4k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/long_life_food/long_life_food_arm_4k.jpg",
+   "sha256": "b9eec2d88dd5e6599a404e517e28dece94c52feb2d2b70b46d3f46334728d9e0"
+  },
+  {
+   "file": "items/out/tin_tomatoes/tin_tomatoes.glb",
+   "page": "https://polyhaven.com/a/long_life_food",
+   "author": "Mia Pecina Zorko",
+   "licence": "CC0-1.0",
+   "sha256": "0a89ed25ba2d39180421058cc86bf228f96f061defa597476c3861bada194067",
+   "bytes": 18687216
+  },
+  {
+   "file": "long_life_food.bin",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/long_life_food/long_life_food.bin",
+   "sha256": "efd51e3ea3aa7cb047c33792a484466e105f9ffd88cc1c508bf73dcafabed42e",
+   "bytes": 158640
+  },
+  {
+   "file": "long_life_food_2k.gltf",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/long_life_food/long_life_food_2k.gltf",
+   "sha256": "17f0332cf9a02f064fb6c5f1e84ff8b3c0eadfcb8f00c6d5e696a6e94739f598",
+   "bytes": 7394
+  },
+  {
+   "file": "textures/long_life_food_arm_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/long_life_food/long_life_food_arm_2k.jpg",
+   "sha256": "b4e485f4e3d53a48c7295e60a46cebf8d1df5bf37ee089a641c1b579b7985003",
+   "bytes": 3204253
+  },
+  {
+   "file": "textures/long_life_food_diff_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/long_life_food/long_life_food_diff_2k.jpg",
+   "sha256": "90e8fb0a6a148e5245bcf64a9b7842c811261f06adf193ee0094f23fc12d9626",
+   "bytes": 2419726
+  },
+  {
+   "file": "textures/long_life_food_nor_gl_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/long_life_food/long_life_food_nor_gl_2k.jpg",
+   "sha256": "1c5a10dbb1cd04303f8383ae3c0d90df3129a71a61df64903840633ce403830f",
+   "bytes": 1036454
+  },
+  {
+   "file": "items/downloads/long_life_food/long_life_food_diff_4k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/long_life_food/long_life_food_diff_4k.jpg",
+   "sha256": "e597d601da052ed1cf87a8852878a66d78a3bdd51436fc2b1d38a589b1f0bde4"
+  },
+  {
+   "file": "items/downloads/long_life_food/long_life_food_nor_gl_4k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/long_life_food/long_life_food_nor_gl_4k.jpg",
+   "sha256": "3db36a5bb425d70f9518a0424ca19bf7303edca3748f87d214ad8f2b2aea2ef7"
+  },
+  {
+   "file": "items/downloads/long_life_food/long_life_food_arm_4k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/long_life_food/long_life_food_arm_4k.jpg",
+   "sha256": "b9eec2d88dd5e6599a404e517e28dece94c52feb2d2b70b46d3f46334728d9e0"
+  }
+ ],
+ "sourceFilesChecked": true,
+ "fonts": [
+  {
+   "id": "ebgaramond",
+   "file": "EBGaramond.ttf",
+   "author": "Georg Duffner, Octavio Pardo",
+   "licence": "OFL-1.1",
+   "page": "https://github.com/google/fonts/tree/main/ofl/ebgaramond",
+   "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/ebgaramond/EBGaramond%5Bwght%5D.ttf",
+   "sha256": "ef9512f92f6d579e5dc75af59a5a4b1b8b47d2eda89e00b954d44520e5369027",
+   "bytes": "851176",
+   "copyright": "Copyright 2017 The EB Garamond Project Authors (https://github.com/octaviopardo/EBGaramond12)"
+  },
+  {
+   "id": "librefranklin",
+   "file": "LibreFranklin.ttf",
+   "author": "Impallari Type",
+   "licence": "OFL-1.1",
+   "page": "https://github.com/google/fonts/tree/main/ofl/librefranklin",
+   "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/librefranklin/LibreFranklin%5Bwght%5D.ttf",
+   "sha256": "2329f394b10ed1c71107df20fddc11e2bb1b68c1ecbb385f975b36fd64a971f8",
+   "bytes": "187436",
+   "copyright": "Copyright 2020 The Libre Franklin Project Authors (https://github.com/googlefonts/Libre-Franklin)"
+  }
+ ],
+ "generator": {
+  "scripts": {
+   "lib.py": "dd7cb8519bb15b4b25c082eb79baa1ac71a15f6bf750329a6c57caa1061c489f",
+   "klib.py": "18a02f8512148dacc7daa3a0739cc7704e2e9fb3853737ba5ec152d40dd471f8",
+   "common.py": "1870759dee6a18be56b96858d2306b99f36b331b6762abd5ef0303b226c70e5a",
+   "it_things_counter_back.py": "009e6fa90e821ebc7569b8e9321fe798196d39131fee46dc7429652bdd4c859f"
+  }
+ },
+ "original": {
+  "author": "this project",
+  "link": "not published: original models",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "Plastic010_2K-JPG_Color.jpg",
+    "page": "https://ambientcg.com/a/Plastic010",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Plastic010_2K-JPG.zip (zip sha256 81aebd803039a36f0c7b9c25d15f1a39a50758214d540df281eac0e13e3cd1a7)",
+    "sha256": "9e966978debc85c05e1e4834e1ac8406d863f9267c396d1580ec2d94fdce9738",
+    "bytes": 638778
+   },
+   {
+    "file": "Plastic010_2K-JPG_NormalGL.jpg",
+    "page": "https://ambientcg.com/a/Plastic010",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Plastic010_2K-JPG.zip (zip sha256 81aebd803039a36f0c7b9c25d15f1a39a50758214d540df281eac0e13e3cd1a7)",
+    "sha256": "70e36c645d2d6bc9ddc79b86d1275147c52947613fed8ed75dc6aec5d9282187",
+    "bytes": 3220864
+   },
+   {
+    "file": "Plastic010_2K-JPG_Roughness.jpg",
+    "page": "https://ambientcg.com/a/Plastic010",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Plastic010_2K-JPG.zip (zip sha256 81aebd803039a36f0c7b9c25d15f1a39a50758214d540df281eac0e13e3cd1a7)",
+    "sha256": "44a1a3eb43252db6c242cd3e777a2e41819e872058e032e3cf8285cc578f35bb",
+    "bytes": 2011305
+   },
+   {
+    "file": "Paper001_1K-JPG_Color.jpg",
+    "page": "https://ambientcg.com/a/Paper001",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Paper001_1K-JPG.zip (zip sha256 5be094ffad8a6343ed96ec728e6eda3d84ae542cd2b16c32bc2ad67bb57a0013)",
+    "sha256": "e8db6f5b91f7882f4711ab5b2dc5c2e91f822d4f80a7d0081991532cf5cd9b9a",
+    "bytes": 398173
+   },
+   {
+    "file": "Paper001_1K-JPG_NormalGL.jpg",
+    "page": "https://ambientcg.com/a/Paper001",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Paper001_1K-JPG.zip (zip sha256 5be094ffad8a6343ed96ec728e6eda3d84ae542cd2b16c32bc2ad67bb57a0013)",
+    "sha256": "ae083d9d11e13f686d1de0b5ba30518c3ecac6ec5ec06c2016462c9eb197c0dd",
+    "bytes": 1194449
+   },
+   {
+    "file": "Paper001_1K-JPG_Roughness.jpg",
+    "page": "https://ambientcg.com/a/Paper001",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Paper001_1K-JPG.zip (zip sha256 5be094ffad8a6343ed96ec728e6eda3d84ae542cd2b16c32bc2ad67bb57a0013)",
+    "sha256": "28bcbbc7648ff0f99a47417b272bf98ae130126f74e8e5de640b7c2defd4e855",
+    "bytes": 437667
+   },
+   {
+    "file": "Metal032_2K-JPG_Color.jpg",
+    "page": "https://ambientcg.com/a/Metal032",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Metal032_2K-JPG.zip (zip sha256 4b8884843c490963d5734be036c35639d064e7a817eb61145322f69c6c19895a)",
+    "sha256": "f444c07a08de291049d0dda880d6fca9faae4b172f293f604c87e5e96ad30370",
+    "bytes": 3843751
+   },
+   {
+    "file": "Metal032_2K-JPG_NormalGL.jpg",
+    "page": "https://ambientcg.com/a/Metal032",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Metal032_2K-JPG.zip (zip sha256 4b8884843c490963d5734be036c35639d064e7a817eb61145322f69c6c19895a)",
+    "sha256": "b84a0bfe4639b7e3fac36d04adf1844e0e2654f987a36ece5c966ad77921cd27",
+    "bytes": 1572994
+   },
+   {
+    "file": "Metal032_2K-JPG_Roughness.jpg",
+    "page": "https://ambientcg.com/a/Metal032",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Metal032_2K-JPG.zip (zip sha256 4b8884843c490963d5734be036c35639d064e7a817eb61145322f69c6c19895a)",
+    "sha256": "8a0570593c028cf0eca32a0107d7bc936817f0de7076f1b8b8f48ea7745aee27",
+    "bytes": 2105192
+   },
+   {
+    "file": "Metal032_2K-JPG_Metalness.jpg",
+    "page": "https://ambientcg.com/a/Metal032",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Metal032_2K-JPG.zip (zip sha256 4b8884843c490963d5734be036c35639d064e7a817eb61145322f69c6c19895a)",
+    "sha256": "b65d6b9091747bd81ee58adedcb6209d8ee21b2bde9298d7216989ada85ef622",
+    "bytes": 16545
+   },
+   {
+    "file": "Porcelain002_2K-JPG_Color.jpg",
+    "page": "https://ambientcg.com/a/Porcelain002",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Porcelain002_2K-JPG.zip (zip sha256 84b282825c82fdfd43e194323f72c7948a9d485f5336552e81c40856d34094ea)",
+    "sha256": "364f7223eb8fdaca40b3ed0a3757653727c273046169b78bd53b250fbae4088b",
+    "bytes": 158797
+   },
+   {
+    "file": "Porcelain002_2K-JPG_NormalGL.jpg",
+    "page": "https://ambientcg.com/a/Porcelain002",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Porcelain002_2K-JPG.zip (zip sha256 84b282825c82fdfd43e194323f72c7948a9d485f5336552e81c40856d34094ea)",
+    "sha256": "073a241155f0ec78ad765c89b3daddabb0fcdc0fe57c8e0b01ba1deaa9487de0",
+    "bytes": 1295023
+   },
+   {
+    "file": "Porcelain002_2K-JPG_Roughness.jpg",
+    "page": "https://ambientcg.com/a/Porcelain002",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Porcelain002_2K-JPG.zip (zip sha256 84b282825c82fdfd43e194323f72c7948a9d485f5336552e81c40856d34094ea)",
+    "sha256": "60313a3e4bd8cd34555bb708ee0dab1fa0419bfbbab9b895f6adf0f47791ad3d",
+    "bytes": 1581555
+   },
+   {
+    "file": "items/out/onion_yellow/onion_yellow.glb",
+    "page": "https://polyhaven.com/a/yellow_onion",
+    "author": "Kuutti Siitonen",
+    "licence": "CC0-1.0",
+    "sha256": "5c2744d23c2b26d9864d0c05be40103bd33ee1371910a5fda8093aaf9005caae",
+    "bytes": 16117880
+   },
+   {
+    "file": "textures/yellow_onion_arm_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/yellow_onion/yellow_onion_arm_2k.jpg",
+    "sha256": "84d033d655954184b2b1e421fa5af468d52ee65a7176a2913688ad2174625114",
+    "bytes": 1554468
+   },
+   {
+    "file": "textures/yellow_onion_diff_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/yellow_onion/yellow_onion_diff_2k.jpg",
+    "sha256": "f6791b19a24f2a0b5853f5c3f2fd63a4bad8abe5d745bda0ce769732a331a438",
+    "bytes": 1454716
+   },
+   {
+    "file": "textures/yellow_onion_nor_gl_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/yellow_onion/yellow_onion_nor_gl_2k.jpg",
+    "sha256": "e1045c20a3b8d0dfb3baf4fe5ba48f158cb18c5ec9f862d9cca3b6c0b9229bf9",
+    "bytes": 2848498
+   },
+   {
+    "file": "yellow_onion.bin",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/yellow_onion/yellow_onion.bin",
+    "sha256": "586c1e459e31e0647d090df4497e88c4e905e598607e9632590fb74cce7ef5f5",
+    "bytes": 139832
+   },
+   {
+    "file": "yellow_onion_2k.gltf",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/yellow_onion/yellow_onion_2k.gltf",
+    "sha256": "e4b38c5beaf35b2bd5405678a040d561356f1e7124604cdbced7a7fc896f0cd6",
+    "bytes": 2785
+   },
+   {
+    "file": "items/downloads/yellow_onion/yellow_onion_diff_4k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/yellow_onion/yellow_onion_diff_4k.jpg",
+    "sha256": "6bd1018476efa17024f96a9aedf0140c8fe324e57e133773622b9b41d7636836"
+   },
+   {
+    "file": "items/downloads/yellow_onion/yellow_onion_nor_gl_4k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/yellow_onion/yellow_onion_nor_gl_4k.jpg",
+    "sha256": "ff02fee9c39a0afb2b3bd021f018f0b0d23e4b814bb4e7c9287b2070b5f51ccb"
+   },
+   {
+    "file": "items/downloads/yellow_onion/yellow_onion_arm_4k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/yellow_onion/yellow_onion_arm_4k.jpg",
+    "sha256": "ebec3b869603f8589ad071a4fac4fd2e10609c63b56032566c10691eab1f99e0"
+   },
+   {
+    "file": "items/out/tin_beans/tin_beans.glb",
+    "page": "https://polyhaven.com/a/long_life_food",
+    "author": "Mia Pecina Zorko",
+    "licence": "CC0-1.0",
+    "sha256": "5166395736bf5ebe40a2c568d6b89f3e75beb64d36883d462f6b1eed6d4acfba",
+    "bytes": 18688908
+   },
+   {
+    "file": "long_life_food.bin",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/long_life_food/long_life_food.bin",
+    "sha256": "efd51e3ea3aa7cb047c33792a484466e105f9ffd88cc1c508bf73dcafabed42e",
+    "bytes": 158640
+   },
+   {
+    "file": "long_life_food_2k.gltf",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/long_life_food/long_life_food_2k.gltf",
+    "sha256": "17f0332cf9a02f064fb6c5f1e84ff8b3c0eadfcb8f00c6d5e696a6e94739f598",
+    "bytes": 7394
+   },
+   {
+    "file": "textures/long_life_food_arm_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/long_life_food/long_life_food_arm_2k.jpg",
+    "sha256": "b4e485f4e3d53a48c7295e60a46cebf8d1df5bf37ee089a641c1b579b7985003",
+    "bytes": 3204253
+   },
+   {
+    "file": "textures/long_life_food_diff_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/long_life_food/long_life_food_diff_2k.jpg",
+    "sha256": "90e8fb0a6a148e5245bcf64a9b7842c811261f06adf193ee0094f23fc12d9626",
+    "bytes": 2419726
+   },
+   {
+    "file": "textures/long_life_food_nor_gl_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/long_life_food/long_life_food_nor_gl_2k.jpg",
+    "sha256": "1c5a10dbb1cd04303f8383ae3c0d90df3129a71a61df64903840633ce403830f",
+    "bytes": 1036454
+   },
+   {
+    "file": "items/downloads/long_life_food/long_life_food_diff_4k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/long_life_food/long_life_food_diff_4k.jpg",
+    "sha256": "e597d601da052ed1cf87a8852878a66d78a3bdd51436fc2b1d38a589b1f0bde4"
+   },
+   {
+    "file": "items/downloads/long_life_food/long_life_food_nor_gl_4k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/long_life_food/long_life_food_nor_gl_4k.jpg",
+    "sha256": "3db36a5bb425d70f9518a0424ca19bf7303edca3748f87d214ad8f2b2aea2ef7"
+   },
+   {
+    "file": "items/downloads/long_life_food/long_life_food_arm_4k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/long_life_food/long_life_food_arm_4k.jpg",
+    "sha256": "b9eec2d88dd5e6599a404e517e28dece94c52feb2d2b70b46d3f46334728d9e0"
+   },
+   {
+    "file": "items/out/tin_sardines/tin_sardines.glb",
+    "page": "https://polyhaven.com/a/long_life_food",
+    "author": "Mia Pecina Zorko",
+    "licence": "CC0-1.0",
+    "sha256": "47760d612a4493f4edb7f128d38883ee9c704827dbb392e2dc527692360c4576",
+    "bytes": 1846884
+   },
+   {
+    "file": "long_life_food.bin",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/long_life_food/long_life_food.bin",
+    "sha256": "efd51e3ea3aa7cb047c33792a484466e105f9ffd88cc1c508bf73dcafabed42e",
+    "bytes": 158640
+   },
+   {
+    "file": "long_life_food_2k.gltf",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/long_life_food/long_life_food_2k.gltf",
+    "sha256": "17f0332cf9a02f064fb6c5f1e84ff8b3c0eadfcb8f00c6d5e696a6e94739f598",
+    "bytes": 7394
+   },
+   {
+    "file": "textures/long_life_food_arm_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/long_life_food/long_life_food_arm_2k.jpg",
+    "sha256": "b4e485f4e3d53a48c7295e60a46cebf8d1df5bf37ee089a641c1b579b7985003",
+    "bytes": 3204253
+   },
+   {
+    "file": "textures/long_life_food_diff_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/long_life_food/long_life_food_diff_2k.jpg",
+    "sha256": "90e8fb0a6a148e5245bcf64a9b7842c811261f06adf193ee0094f23fc12d9626",
+    "bytes": 2419726
+   },
+   {
+    "file": "textures/long_life_food_nor_gl_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/long_life_food/long_life_food_nor_gl_2k.jpg",
+    "sha256": "1c5a10dbb1cd04303f8383ae3c0d90df3129a71a61df64903840633ce403830f",
+    "bytes": 1036454
+   },
+   {
+    "file": "items/downloads/long_life_food/long_life_food_diff_4k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/long_life_food/long_life_food_diff_4k.jpg",
+    "sha256": "e597d601da052ed1cf87a8852878a66d78a3bdd51436fc2b1d38a589b1f0bde4"
+   },
+   {
+    "file": "items/downloads/long_life_food/long_life_food_nor_gl_4k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/long_life_food/long_life_food_nor_gl_4k.jpg",
+    "sha256": "3db36a5bb425d70f9518a0424ca19bf7303edca3748f87d214ad8f2b2aea2ef7"
+   },
+   {
+    "file": "items/downloads/long_life_food/long_life_food_arm_4k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/long_life_food/long_life_food_arm_4k.jpg",
+    "sha256": "b9eec2d88dd5e6599a404e517e28dece94c52feb2d2b70b46d3f46334728d9e0"
+   },
+   {
+    "file": "items/out/tin_tomatoes/tin_tomatoes.glb",
+    "page": "https://polyhaven.com/a/long_life_food",
+    "author": "Mia Pecina Zorko",
+    "licence": "CC0-1.0",
+    "sha256": "0a89ed25ba2d39180421058cc86bf228f96f061defa597476c3861bada194067",
+    "bytes": 18687216
+   },
+   {
+    "file": "long_life_food.bin",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/long_life_food/long_life_food.bin",
+    "sha256": "efd51e3ea3aa7cb047c33792a484466e105f9ffd88cc1c508bf73dcafabed42e",
+    "bytes": 158640
+   },
+   {
+    "file": "long_life_food_2k.gltf",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/long_life_food/long_life_food_2k.gltf",
+    "sha256": "17f0332cf9a02f064fb6c5f1e84ff8b3c0eadfcb8f00c6d5e696a6e94739f598",
+    "bytes": 7394
+   },
+   {
+    "file": "textures/long_life_food_arm_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/long_life_food/long_life_food_arm_2k.jpg",
+    "sha256": "b4e485f4e3d53a48c7295e60a46cebf8d1df5bf37ee089a641c1b579b7985003",
+    "bytes": 3204253
+   },
+   {
+    "file": "textures/long_life_food_diff_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/long_life_food/long_life_food_diff_2k.jpg",
+    "sha256": "90e8fb0a6a148e5245bcf64a9b7842c811261f06adf193ee0094f23fc12d9626",
+    "bytes": 2419726
+   },
+   {
+    "file": "textures/long_life_food_nor_gl_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/long_life_food/long_life_food_nor_gl_2k.jpg",
+    "sha256": "1c5a10dbb1cd04303f8383ae3c0d90df3129a71a61df64903840633ce403830f",
+    "bytes": 1036454
+   },
+   {
+    "file": "items/downloads/long_life_food/long_life_food_diff_4k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/long_life_food/long_life_food_diff_4k.jpg",
+    "sha256": "e597d601da052ed1cf87a8852878a66d78a3bdd51436fc2b1d38a589b1f0bde4"
+   },
+   {
+    "file": "items/downloads/long_life_food/long_life_food_nor_gl_4k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/long_life_food/long_life_food_nor_gl_4k.jpg",
+    "sha256": "3db36a5bb425d70f9518a0424ca19bf7303edca3748f87d214ad8f2b2aea2ef7"
+   },
+   {
+    "file": "items/downloads/long_life_food/long_life_food_arm_4k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/4k/long_life_food/long_life_food_arm_4k.jpg",
+    "sha256": "b9eec2d88dd5e6599a404e517e28dece94c52feb2d2b70b46d3f46334728d9e0"
+   }
+  ]
+ }
+}

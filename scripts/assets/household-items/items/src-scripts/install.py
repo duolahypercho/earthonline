@@ -32,7 +32,7 @@ import hashlib, json, math, os, shutil, struct, sys, tempfile, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import config
 
-SETS = ('items', 'hard', 'soft', 'front', 'floor', 'floor2')
+SETS = ('items', 'hard', 'soft', 'front', 'floor', 'floor2', 'things/living', 'things/kitchen', 'things/soft')
 MANIFEST = 'native/assets/household-items.json'
 QUIET = os.environ.get('ITEMS_QUIET') or os.path.join(config.ROOT, '..', 'engine10', 'quiet')
 HALVE_SIDE = 4096
