@@ -6,22 +6,22 @@
  "licence": "CC0-1.0",
  "front": "+Z",
  "changes": [
-  "video cassettes and disc cases, a small radio, a dish with keys and coins, a stack of letters, a burnt-down candle on a saucer: all modelled by script; invented titles, names and maker"
+  "video cassettes and disc cases, a small radio, a dish with keys and coins, a stack of letters, a used side plate with crumbs and a fork: all modelled by script; invented titles, names and maker"
  ],
  "pivotAnchor": "middle of the footprint at the standing height; front +Z",
  "assets": {
   "things_cabinet_top": {
-   "path": "external/household-items/things_cabinet_top/things_cabinet_top.glb",
-   "sha256": "ca80307bfbda6b05c3502dae0494478231726ecc375934d8d34b5dbf67e6a922",
-   "bytes": 1584344,
-   "triangles": 3732,
+   "path": "external/household-items/things_cabinet_top/things_cabinet_top-9a2ef522.glb",
+   "sha256": "9a2ef52284cbfa5932e843be62e9c607fb42926ad5b8ad0f01b5eec399ce1fe8",
+   "bytes": 1634736,
+   "triangles": 4380,
    "dimensionsM": [
-    0.6274,
+    0.6304,
     0.191,
     0.3378
    ],
-   "sourceSha256": "ca80307bfbda6b05c3502dae0494478231726ecc375934d8d34b5dbf67e6a922",
-   "sourceBytes": 1584344
+   "sourceSha256": "9a2ef52284cbfa5932e843be62e9c607fb42926ad5b8ad0f01b5eec399ce1fe8",
+   "sourceBytes": 1634736
   }
  },
  "sourceFiles": [
@@ -51,6 +51,33 @@
    "url": "https://ambientcg.com/get?file=Plastic010_2K-JPG.zip (zip sha256 81aebd803039a36f0c7b9c25d15f1a39a50758214d540df281eac0e13e3cd1a7)",
    "sha256": "44a1a3eb43252db6c242cd3e777a2e41819e872058e032e3cf8285cc578f35bb",
    "bytes": 2011305
+  },
+  {
+   "file": "Chipboard004_2K-JPG_Color.jpg",
+   "page": "https://ambientcg.com/a/Chipboard004",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Chipboard004_2K-JPG.zip (zip sha256 710336189a265380619b04934e2d1a5dd1cfedf8e65908e779cf7ae66be70764)",
+   "sha256": "488eddac33a9c9a754818643488c27a3ec5f14c69bc117fdc1fd0d7999270666",
+   "bytes": 5262203
+  },
+  {
+   "file": "Chipboard004_2K-JPG_NormalGL.jpg",
+   "page": "https://ambientcg.com/a/Chipboard004",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Chipboard004_2K-JPG.zip (zip sha256 710336189a265380619b04934e2d1a5dd1cfedf8e65908e779cf7ae66be70764)",
+   "sha256": "c76f4fff18ffdb7a76b383aaf473b219b305eb0cec5db41e1cf71478f075cac1",
+   "bytes": 8637023
+  },
+  {
+   "file": "Chipboard004_2K-JPG_Roughness.jpg",
+   "page": "https://ambientcg.com/a/Chipboard004",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Chipboard004_2K-JPG.zip (zip sha256 710336189a265380619b04934e2d1a5dd1cfedf8e65908e779cf7ae66be70764)",
+   "sha256": "b1b7c35c48c1468c67c37fe217b90b05fb178c20a5023412a84ebed45c8867b0",
+   "bytes": 1731580
   },
   {
    "file": "Paper001_1K-JPG_Color.jpg",
@@ -260,7 +287,7 @@
    "kit.py": "f5ac86c9ac975ccbb7a1abacaa48518972ab34f9a484620730114cffd1e2469f",
    "build.py": "5ded4132785cc1e160b2d27bbd3e01237ab156ad3693f82e381c0632b0c0d752",
    "check.py": "9fe9fd6ab603e5c0c9b714cdbe47466b42a0d6f66cdf07f0ec06b8d9ae67cecf",
-   "things_cabinet_top.py": "045fcf824f69738151f1f7aaaefca96ce1f69d604c8dee810c7860da07dced00"
+   "things_cabinet_top.py": "e4d8c12f25ba6ddee2de69093dbc5ec803dda6621f75eb10b6b16376cc91443d"
   },
   "blender": "5.3.0",
   "date": "2026-12-24"
@@ -296,6 +323,33 @@
     "url": "https://ambientcg.com/get?file=Plastic010_2K-JPG.zip (zip sha256 81aebd803039a36f0c7b9c25d15f1a39a50758214d540df281eac0e13e3cd1a7)",
     "sha256": "44a1a3eb43252db6c242cd3e777a2e41819e872058e032e3cf8285cc578f35bb",
     "bytes": 2011305
+   },
+   {
+    "file": "Chipboard004_2K-JPG_Color.jpg",
+    "page": "https://ambientcg.com/a/Chipboard004",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Chipboard004_2K-JPG.zip (zip sha256 710336189a265380619b04934e2d1a5dd1cfedf8e65908e779cf7ae66be70764)",
+    "sha256": "488eddac33a9c9a754818643488c27a3ec5f14c69bc117fdc1fd0d7999270666",
+    "bytes": 5262203
+   },
+   {
+    "file": "Chipboard004_2K-JPG_NormalGL.jpg",
+    "page": "https://ambientcg.com/a/Chipboard004",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Chipboard004_2K-JPG.zip (zip sha256 710336189a265380619b04934e2d1a5dd1cfedf8e65908e779cf7ae66be70764)",
+    "sha256": "c76f4fff18ffdb7a76b383aaf473b219b305eb0cec5db41e1cf71478f075cac1",
+    "bytes": 8637023
+   },
+   {
+    "file": "Chipboard004_2K-JPG_Roughness.jpg",
+    "page": "https://ambientcg.com/a/Chipboard004",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Chipboard004_2K-JPG.zip (zip sha256 710336189a265380619b04934e2d1a5dd1cfedf8e65908e779cf7ae66be70764)",
+    "sha256": "b1b7c35c48c1468c67c37fe217b90b05fb178c20a5023412a84ebed45c8867b0",
+    "bytes": 1731580
    },
    {
     "file": "Paper001_1K-JPG_Color.jpg",

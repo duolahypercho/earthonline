@@ -7,7 +7,9 @@
  "changes": [
   "origin on the floor at the centre of the body footprint (offset [0.0, 0.0001, 0.0] m)",
   "front faces +Z, +Y up; node rotations baked into the vertices",
-  "pot_enamel_01: albedo eased into 0.03-0.85 linear luminance (52.08% of used texels were below, 0.00% above)"
+  "painted flames removed: the pot's own brown enamel carried over them (local mean colour plus speckle taken from the clean bottom disc)",
+  "chips to dark steel at rim, lid edge, knob and handles; burnt dull foot (painted from the mesh, seed 31; chosen)",
+  "pot_enamel_01: albedo eased into 0.03-0.85 linear luminance (52.66% of used texels were below, 0.00% above)"
  ],
  "pivotAnchor": "floor mount; front +Z",
  "front": "+Z",
@@ -15,17 +17,17 @@
  "bulb": null,
  "assets": {
   "pot_enamel": {
-   "path": "external/household-items/pot_enamel/pot_enamel.glb",
-   "sha256": "021bc56b20026ff877eb93d4dbe6408b1eb1723b9eae32238772fffde8f56f8e",
-   "bytes": 4707196,
+   "path": "external/household-items/pot_enamel/pot_enamel-44f36c4a.glb",
+   "sha256": "44f36c4aa00892de2a68fa9400078fdd469d91c2fbc9469d1ff481ae87f6a337",
+   "bytes": 2635384,
    "triangles": 11416,
    "dimensionsM": [
     0.2629,
     0.1783,
     0.1805
    ],
-   "sourceSha256": "021bc56b20026ff877eb93d4dbe6408b1eb1723b9eae32238772fffde8f56f8e",
-   "sourceBytes": 4707196
+   "sourceSha256": "44f36c4aa00892de2a68fa9400078fdd469d91c2fbc9469d1ff481ae87f6a337",
+   "sourceBytes": 2635384
   }
  },
  "sourceFiles": [
@@ -63,8 +65,10 @@
  "sourceFilesChecked": true,
  "generator": {
   "script": "items/src-scripts/build.py",
-  "scriptSha256": "b6957f25a2977d5c3841475b354be7f01b8116f63e57aded922176ad81fe6ae0",
-  "blender": "4.5.3 LTS"
+  "scriptSha256": "5ded4132785cc1e160b2d27bbd3e01237ab156ad3693f82e381c0632b0c0d752",
+  "blender": "4.5.3 LTS",
+  "editScript": "items/work/c1/pot.py",
+  "editScriptSha256": "1680f7507cded46ded149424f4aef98e2ebb201d9422bc18d81d6619ba4f877c"
  },
  "original": {
   "author": "Kuutti Siitonen",
