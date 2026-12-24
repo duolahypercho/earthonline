@@ -156,10 +156,13 @@ def printed(name, file, cell=(0, 0, 1, 1), rough=0.75):
 
 
 def model_files(name):
-    """A library model's file; else the parts of one of the household items (external/household-items)."""
+    """A library model's file; else the parts of one of the household items (external/household-items), as their list
+    names them: a newer version of a part lies in the same folder, and both at once would shadow each other black."""
     f = os.path.join(CC0, 'polyhaven-models', name, f'{name}.gltf')
-    d = os.path.join(ROOT, 'external', 'household-items', name)
-    return [f] if os.path.exists(f) else [os.path.join(d, x) for x in sorted(os.listdir(d)) if x.endswith('.glb')]
+    if os.path.exists(f):
+        return [f]
+    listed = json.load(open(os.path.join(ROOT, 'native', 'assets', 'household-items.json')))['files']
+    return [os.path.join(ROOT, 'external', 'household-items', q) for q in sorted(q['path'] for q in listed) if q.startswith(name + '/')]
 
 
 class Room(v1.RoomSceneBuilder):
