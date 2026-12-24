@@ -294,7 +294,10 @@ impl Control {
             if c.motion.planet.is_some() {
                 return frame; // consumed only by the planetary camera
             }
-            if local || c.until <= now || (tap && c.look_version.is_some()) {
+            let over = c.until <= now;
+            // A press counts once, also when its time ran out between two slow frames; not long after.
+            let late = c.motion.vehicle && now < c.until + Duration::from_secs(2);
+            if local || (over && !late) || (tap && c.look_version.is_some()) {
                 *slot = None;
             } else if c.look_version.is_some() {
                 let elapsed = now.saturating_duration_since(c.sampled).as_secs_f64();
@@ -303,6 +306,9 @@ impl Control {
             } else {
                 if std::mem::take(&mut c.motion.vehicle) {
                     frame.just_pressed.insert(Action::VehicleToggle);
+                    if over {
+                        return frame; // the rest of it is over
+                    }
                 }
                 let m = &c.motion;
                 if m.handbrake {
@@ -710,6 +716,24 @@ mod tests {
             let bad: Patch = serde_json::from_value(bad).unwrap();
             assert!(Control::schedule(&mut None, "driver", &bad, Some(View::Flight), 0, now).is_err());
         }
+    }
+
+    #[test]
+    fn a_car_key_press_is_not_lost_between_two_slow_frames() {
+        let start = Instant::now();
+        let pulse: Patch = serde_json::from_value(json!({"vehicle": true, "handbrake": true, "duration_ms": 100})).unwrap();
+        let mut slot = None;
+        let mut at = |slot: &mut Option<Control>, ms| {
+            Control::player_input(slot, &mut None, InputFrame::default(), 0.13, false, start + Duration::from_millis(ms))
+        };
+        Control::schedule(&mut slot, "driver", &pulse, None, 0, start).unwrap();
+        // the first frame comes 130 ms later: the press counts, the handbrake's time is over
+        let first = at(&mut slot, 130);
+        assert!(first.tapped(Action::VehicleToggle) && !first.held(Action::Handbrake));
+        assert!(!at(&mut slot, 260).tapped(Action::VehicleToggle) && slot.is_none());
+        // after a long halt nobody means it any more
+        Control::schedule(&mut slot, "driver", &pulse, None, 0, start).unwrap();
+        assert!(!at(&mut slot, 5_000).tapped(Action::VehicleToggle) && slot.is_none());
     }
 
     #[test]
