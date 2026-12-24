@@ -549,13 +549,15 @@ def cafe(b):
         b.box('right', (hw - 0.03, hw), (y + 0.003, y + 0.197), (0.0, 1.12), m['oak_up'], bevel=0.004)
     b.box('right', (hw - 0.055, hw), (0.0, 4.8), (1.12, 1.15), m['oak'], bevel=0.005)
     b.item = 'cafe_bench'
-    b.box('near', (hw - 0.5, hw - 0.03), (2.05, 4.75), (0.40, 0.44), m['oak'], bevel=0.006)
-    for y in (2.12, 3.4, 4.68):
+    y0, y1 = CAFE['solid'][2][2:4]  # it ends short of the bar's: the barista goes behind the bar there
+    b.box('near', (hw - 0.5, hw - 0.03), (y0, y1), (0.40, 0.44), m['oak'], bevel=0.006)
+    for y in (y0 + 0.07, (y0 + y1) / 2, y1 - 0.07):
         b.box('near', (hw - 0.47, hw - 0.03), (y - 0.02, y + 0.02), (0.0, 0.40), m['oak_up'])
-    for i in range(4):
-        y = 2.08 + i * 0.665
-        b.box('near', (hw - 0.49, hw - 0.05), (y, y + 0.65), (0.44, 0.52), m['leather'], bevel=0.03)
-        b.box('near', (hw - 0.12, hw - 0.035), (y, y + 0.65), (0.56, 0.98), m['leather'], bevel=0.035)
+    for i in range(3):
+        long = (y1 - y0 - 0.05) / 3
+        y = y0 + 0.03 + i * long
+        b.box('near', (hw - 0.49, hw - 0.05), (y, y + long - 0.015), (0.44, 0.52), m['leather'], bevel=0.03)
+        b.box('near', (hw - 0.12, hw - 0.035), (y, y + long - 0.015), (0.56, 0.98), m['leather'], bevel=0.035)
     b.item = 'cafe_prints_right'
     for y, i, w, h, z in ((0.62, 1, 0.5, 0.7, 1.62), (3.05, 0, 0.44, 0.62, 2.45), (3.62, 2, 0.44, 0.62, 2.45), (4.19, 1, 0.44, 0.62, 2.45)):
         for q, e, k in ((b.box('right', (-w / 2, w / 2), (-0.014, 0.014), (-h / 2, h / 2), m['oak'], bevel=0.003), 0.014, 0), (b.box('right', (-w / 2 + 0.02, w / 2 - 0.02), (-0.004, 0.004), (-h / 2 + 0.02, h / 2 - 0.02), m['linen'], bevel=0, front=art[i]), 0.027, 1)):

@@ -36,7 +36,7 @@ FIXED = {
     'cafe_brick': ((-HW, D / 2, 0), 400, 2048),
     'cafe_back_bar': ((0, D, 0), 60000, 2048), 'cafe_menu': ((0, D, 2.42), 400, 1024), 'cafe_bar': ((0, BAR, 0), 45000, 2048),
     'cafe_prints_left': ((-HW, 2.35, 1.45), 1500, 1024), 'cafe_prints_right': ((HW, 2.4, 1.6), 1500, 1024), 'cafe_shelves': ((HW, 2.8, 1.5), 16000, 2048),
-    'cafe_panelling': ((HW, 2.4, 0), 6000, 2048), 'cafe_bench': ((HW, 3.4, 0), 5000, 2048), 'cafe_wall_lamps': ((HW, 3.375, 2.3), 6000, 512),
+    'cafe_panelling': ((HW, 2.4, 0), 6000, 2048), 'cafe_bench': ((HW, round(sum(CAFE['solid'][2][2:4]) / 2, 3), 0), 5000, 2048), 'cafe_wall_lamps': ((HW, 3.375, 2.3), 6000, 512),
     'cafe_tracks': ((0, 3.05, RH), 9000, 512), 'cafe_duct': ((0, D / 2, RH), 6000, 1024), 'cafe_beams': ((0, 3.3, RH), 1500, 1024),
     'cafe_tree': ((2.0, D * 0.14 + 0.05, 0), 22000, 2048), 'cafe_pendants': ((-0.2, BAR + 0.25, RH), 14000, 1024),
 }
