@@ -34,7 +34,7 @@ fn sky_visibility_budget_holds_and_the_coarse_grid_comes_first() {
     // round the eye first, then ahead of it
     assert!(first.iter().filter(|a| a.cell.x >= 0).count() > first.len() / 2, "ahead before behind");
     let frames = filled_all(&mut s, Vec3::ZERO, Vec3::X);
-    assert_eq!(s.filled(), (cell_bytes() / 8) as usize);
+    assert_eq!(s.filled(), (cell_bytes() / 40) as usize);
     assert!((300..500).contains(&frames), "{frames} frames to fill both grids");
     assert!(s.plan(Vec3::ZERO, Vec3::X).is_empty(), "nothing to do once filled");
 }
@@ -105,7 +105,7 @@ fn sky_visibility_cells_touched_are_only_those_concerned() {
         (p, p + Vec3::ONE)
     }).collect();
     s.changed(&flood);
-    assert!(s.touched - t <= (cell_bytes() / 8) as usize, "{}", s.touched - t);
+    assert!(s.touched - t <= (cell_bytes() / 40) as usize, "{}", s.touched - t);
 }
 
 /// The order of the cells cast is that of a walk over every cell each frame (coarse before
@@ -173,61 +173,154 @@ fn validate(text: &str) {
 fn sky_visibility_kernel_validates() {
     let look = crate::look::ShaderFeatures { rt_gi: true, light_field: true, radiance_cache: true, ..crate::look::ShaderFeatures::NONE };
     crate::look::with_shader_features(look, || {
-        let fill = fill_source();
-        assert!(fill.contains("fn sv_fill(") && !fill.contains("fn sv_sky("));
-        validate(&fill);
+        crate::one_light_cache::with_launched(|| {
+            let fill = fill_source();
+            assert!(fill.contains("fn sv_fill(") && fill.contains("fn br_hit(") && !fill.contains("fn sv_room("));
+            validate(&fill);
+        });
     });
 }
 
-/// A thread casts one ray: no loop over the rays stands round the trace.
+/// A thread casts one ray: no loop over the rays stands round the trace. Each hit's light
+/// comes from its cell, the sun or the sky, and the feed takes the grids' irradiance into the
+/// same sum as the probes'.
 #[test]
-fn sky_visibility_casts_one_ray_a_thread() {
+fn sky_visibility_casts_one_ray_a_thread_and_takes_the_cells_light() {
     let text = crate::wgsl!("../sky_visibility.wgsl");
     let fill = text.split_once("// sv:fill\n").unwrap().1.split_once("// sv:read\n").unwrap().0;
     assert!(fill.contains(&format!("const SV_RAYS: u32 = {RAYS}u;")));
     assert!(fill.contains(&format!("@workgroup_size({RAYS})")));
+    assert!(fill.contains("br_hit(q, d, h.t)") && fill.contains("lh_cells[slot].light") && fill.contains("rt_sky_radiance("));
     let body = fill.split_once("fn sv_fill(").unwrap().1;
     let (traced, summed) = body.split_once("workgroupBarrier();").unwrap();
-    assert!(traced.contains("rt_hit_ex(") && !traced.contains("i < SV_RAYS"));
-    assert!(summed.contains("i < SV_RAYS") && !summed.contains("rt_hit_ex("));
+    assert!(traced.contains("sv_light(") && !traced.contains("i < SV_RAYS"));
+    assert!(summed.contains("i < SV_RAYS") && !summed.contains("sv_light("));
+    let feed = crate::wgsl!("../light_field.wgsl");
+    let sky = include_str!("../light_field.rs");
+    for line in [
+        "let vis = select(1.0, clamp(lk_luma(e.rgb) / max(lo, 1e-6), 0.0, 1.0), lo > 1e-6);",
+        "let bounce = max(e.rgb - eo * vis, vec3<f32>(0.0)) * (src.a / LK_PI);",
+    ] {
+        assert!(feed.contains(line) && sky.contains(line), "{line}");
+    }
 }
 
-/// (card) The kernel's own fit over its own directions, for scenes with a known answer: open
-/// sky, a ceiling over everything, a wall to the east that hides half the sky.
+/// Filled cells are cast again a few a frame, each once a turn.
 #[test]
-#[ignore = "needs a card"]
-fn sky_visibility_fit_gives_the_analytic_values_gpu() {
-    let text = crate::wgsl!("../sky_visibility.wgsl");
-    let common = text.split_once("// sv:fill\n").unwrap().0;
-    let probe = format!(
-        "{common}
-@group(0) @binding(0) var<storage, read_write> results: array<vec4f>;
-@compute @workgroup_size(1)
-fn furnace(@builtin(global_invocation_id) id: vec3u) {{
-    var up = 0.; var px = 0.; var nx = 0.; var pz = 0.; var nz = 0.;
-    for (var i = 0u; i < 48u; i++) {{
-        let y = (f32(i) + .5) / 48.;
-        let r = sqrt(max(1. - y * y, 0.));
-        let phi = f32(i) * 2.3999632;
-        let d = vec3f(r * cos(phi), y, r * sin(phi));
-        var sky = 1.;
-        if (id.x == 1u) {{ sky = 0.; }}
-        if (id.x == 2u && d.x > 0.) {{ sky = 0.; }}
-        up += sky * d.y; px += sky * max(d.x, 0.); nx += sky * max(-d.x, 0.);
-        pz += sky * max(d.z, 0.); nz += sky * max(-d.z, 0.);
-    }}
-    let w = 2. / 48.;
-    results[id.x * 2u] = sv_fit(up * w, px * w, nx * w, pz * w, nz * w);
-    results[id.x * 2u + 1u] = vec4f(0.);
-}}
-"
-    );
-    let rows = crate::metal_energy_tests::read_grid(probe, 3, 1).expect("a card");
-    let want = [[0.5, 0.0, 0.5, 0.0], [0.0; 4], [0.25, -0.25, 0.25, 0.0]];
-    for (row, want) in rows.iter().zip(want) {
-        for k in 0..4 {
-            assert!((row[k] - want[k]).abs() < 0.04, "{row:?} against {want:?}");
+fn sky_visibility_refresh_goes_round_the_filled_cells() {
+    let mut s = Schedule::new();
+    filled_all(&mut s, Vec3::ZERO, Vec3::X);
+    let all = s.filled();
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..all.div_ceil(REFRESH) {
+        let mut out = Vec::new();
+        s.refresh(REFRESH, &mut out);
+        assert!(out.len() <= REFRESH);
+        seen.extend(out.iter().map(|a| (a.level, a.cell.to_array())));
+    }
+    assert_eq!(seen.len(), all);
+}
+
+// ---- a sealed room with one lamp, on the processor ----
+//
+// The kernels' arithmetic mirrored: the directions and sums of `sv_fill`, the six-axis
+// evaluation of `sv_level`, the sum of `lf_feed` and the diffuse and specular occlusion that
+// read the target's `a` (look_light.wgsl: diffuse `a`, specular `pow(nv + a, k) - 1 + a`).
+
+const HALF: Vec3 = Vec3::new(2.5, 1.5, 2.0);
+// 0.6 m under the ceiling. A lamp closer to a face makes a small bright patch there that
+// `RAYS` directions meet unevenly (at 0.3 m up to a third off).
+const LAMP: Vec3 = Vec3::new(0.4, 0.9, 0.3);
+const ALBEDO: f32 = 0.6;
+
+/// Where a ray from inside the room meets it, and the face's inward normal.
+fn wall(p: Vec3, d: Vec3) -> (Vec3, Vec3) {
+    let mut t = f32::MAX;
+    let mut n = Vec3::ZERO;
+    for k in 0..3 {
+        if d[k].abs() > 1e-6 {
+            let at = (HALF[k].copysign(d[k]) - p[k]) / d[k];
+            if at < t {
+                t = at;
+                n = Vec3::ZERO;
+                n[k] = -d[k].signum();
+            }
         }
+    }
+    (p + d * t, n)
+}
+
+/// What a wall's cell holds: the lamp's light off it (radiance), no sky anywhere.
+fn cell_light(q: Vec3, n: Vec3) -> f32 {
+    let v = LAMP - q;
+    ALBEDO / std::f32::consts::PI * 40.0 * n.dot(v.normalize()).max(0.0) / v.length_squared()
+}
+
+/// The irradiance at `p` for `n` by many rays: what a converged probe holds there.
+fn exact(p: Vec3, n: Vec3) -> f32 {
+    let (mut sum, mut held) = (0.0, 0.0);
+    for i in 0..40_000u32 {
+        let d = dir(i, 40_000);
+        let w = n.dot(d).max(0.0);
+        if w > 0.0 {
+            let (q, m) = wall(p, d);
+            sum += cell_light(q, m) * w;
+            held += w;
+        }
+    }
+    sum / held * std::f32::consts::PI
+}
+
+fn dir(i: u32, of: u32) -> Vec3 {
+    let y = 1.0 - (2.0 * i as f32 + 1.0) / of as f32;
+    let r = (1.0 - y * y).max(0.0).sqrt();
+    let phi = i as f32 * 2.3999632;
+    Vec3::new(r * phi.cos(), y, r * phi.sin())
+}
+
+fn grid(p: Vec3, n: Vec3) -> f32 {
+    let mut e = [0.0; 6];
+    for (a, e) in e.iter_mut().enumerate() {
+        let (mut sum, mut held) = (0.0, 0.0);
+        for i in 0..RAYS {
+            let d = dir(i, RAYS);
+            let w = if a % 2 == 1 { -d[a / 2] } else { d[a / 2] }.max(0.0);
+            let (q, m) = wall(p, d);
+            sum += cell_light(q, m) * w;
+            held += w;
+        }
+        *e = sum * std::f32::consts::PI / held;
+    }
+    (0..3).map(|k| n[k] * n[k] * e[2 * k + usize::from(n[k] < 0.0)]).sum()
+}
+
+/// (diffuse, specular occlusion) a surface gets through the feed from irradiance `e`.
+fn read(e: f32, open: f32, screen: f32) -> (f32, f32) {
+    let vis = (e / open).clamp(0.0, 1.0);
+    let a = screen * vis;
+    let diffuse = open * a + (e - open * vis).max(0.0) * screen;
+    let (nv, rough) = (0.8f32, 0.3f32);
+    (diffuse, ((nv + a).powf((-16.0 * rough - 1.0).exp2()) - 1.0 + a).clamp(0.0, 1.0))
+}
+
+/// A metal front (no diffuse of its own: it lives by the specular's occlusion) and a white
+/// surface in a sealed room with one lamp read the same from the grids as from converged
+/// probes. From the sky's share alone, which is nothing indoors, both read black.
+#[test]
+fn sky_visibility_sealed_room_keeps_the_lamps_light() {
+    let (screen, open) = (0.9, 2.0 * std::f32::consts::PI);
+    for (name, p, n) in [
+        ("metal front", Vec3::new(-0.8, -0.4, 0.2), Vec3::X),
+        ("white top", Vec3::new(0.5, -0.6, -0.4), Vec3::Y),
+        ("white wall", Vec3::new(2.4, 0.0, 0.0), Vec3::NEG_X),
+    ] {
+        let probes = read(exact(p, n), open, screen);
+        let grids = read(grid(p, n), open, screen);
+        assert!(probes.0 > 0.05 && probes.1 > 0.02, "{name}: {probes:?}");
+        for (g, w) in [(grids.0, probes.0), (grids.1, probes.1)] {
+            assert!((g / w - 1.0).abs() < 0.04, "{name}: {grids:?} against {probes:?}");
+        }
+        assert_eq!(read(0.0, open, screen).0, 0.0);
     }
 }
 
@@ -236,7 +329,7 @@ fn sky_visibility_feed_validates() {
     let look = crate::look::ShaderFeatures { rt_gi: true, light_field: true, radiance_cache: true, ..crate::look::ShaderFeatures::NONE };
     crate::look::with_shader_features(look, || {
         let s = crate::light_field::sky_source();
-        assert!(s.contains("fn sv_sky(") && !s.contains("rc_sample_irradiance("));
+        assert!(s.contains("fn sv_room(") && !s.contains("rc_sample_irradiance("));
         validate(&s);
     });
 }

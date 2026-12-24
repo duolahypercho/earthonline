@@ -6615,7 +6615,7 @@ impl Renderer {
         // (`--one-light-cache` bit 64) no feed: the occlusion target keeps the screen's own
         let no_feed = lab::leaves_out(lab::part::LIGHT_FIELD) || (one_light_cache::bits() & one_light_cache::FEED != 0 && !sky_visibility::active());
         if let (Some(f), Some(rc), Some((scene, _, _)), false) = (&self.light_field, &self.radiance_cache, &rt, no_feed) {
-            f.encode_active(enc, scene, rc.sample_bind_group(), &self.look, active_depth, drs_active_size, lts); // (`--light-field`) the cache into the occlusion target
+            f.encode_active(enc, scene, rc.sample_bind_group(), &self.look, active_depth, drs_active_size, lts, self.rt_gi.as_ref().and_then(|g| g.hit_cells()).map(|c| c.lookup())); // (`--light-field`) the cache into the occlusion target
         } else {
             if let Some(f) = &self.light_field {
                 f.skip_evidence();

@@ -96,9 +96,9 @@ pub fn shader_source() -> String {
     if posed::coverage_active(true, args) { posed::with_coverage(src) } else { src }
 }
 
-/// (`--one-light-cache` bit 128) the feed without the world probes: the same pixels and
-/// helpers, the sky's share from the visibility grids (sky_visibility.wgsl). The bounce is
-/// left as the screen has it.
+/// (`--one-light-cache` bit 128) the feed without the world probes: the same pixels, helpers
+/// and sum (`lf_feed`), the irradiance from the grids filled from the hit cells and the sky
+/// (sky_visibility.wgsl).
 pub(crate) fn sky_source() -> String {
     let text = crate::wgsl!("light_field.wgsl");
     let from = text.find("struct LfFeed").expect("light field bindings");
@@ -114,9 +114,18 @@ fn lf_feed_sky(@builtin(global_invocation_id) gid: vec3<u32>) {{
         textureStore(lf_ao_out, hp, src);
         return;
     }}
-    let sky = sv_sky(c.xyz + lf.cam.xyz, lf_normal(px, c.xyz));
-    let w = sky.y * lf.params.x;
-    textureStore(lf_ao_out, hp, vec4<f32>(src.rgb, mix(src.a, src.a * sky.x, w)));
+    let n = lf_normal(px, c.xyz);
+    let e = sv_room(c.xyz + lf.cam.xyz, n);
+    let w = clamp(e.a, 0.0, 1.0) * lf.params.x;
+    if (w <= 0.0) {{
+        textureStore(lf_ao_out, hp, src);
+        return;
+    }}
+    let eo = lf_open_irradiance(n);
+    let lo = lk_luma(eo);
+    let vis = select(1.0, clamp(lk_luma(e.rgb) / max(lo, 1e-6), 0.0, 1.0), lo > 1e-6);
+    let bounce = max(e.rgb - eo * vis, vec3<f32>(0.0)) * (src.a / LK_PI);
+    textureStore(lf_ao_out, hp, vec4<f32>(mix(src.rgb, bounce, w), mix(src.a, src.a * vis, w)));
 }}
 ", &text[from..to], crate::sky_visibility::read_source());
     // the helpers' record lines belong to the probe feed alone
@@ -317,10 +326,10 @@ impl LightField {
     /// scene is not there.
     pub fn encode(&self, enc: &mut wgpu::CommandEncoder, scene: &RtScene, rc_bg: &wgpu::BindGroup, look: &crate::look::LookGpu, depth: &wgpu::TextureView, lts: crate::lighting::Ts<'_>) {
         let active = look.drs_active().then(|| look.drs_active_size());
-        self.encode_active(enc, scene, rc_bg, look, depth, active, lts);
+        self.encode_active(enc, scene, rc_bg, look, depth, active, lts, None);
     }
 
-    pub(crate) fn encode_active(&self, enc: &mut wgpu::CommandEncoder, scene: &RtScene, rc_bg: &wgpu::BindGroup, look: &crate::look::LookGpu, depth: &wgpu::TextureView, active: Option<(u32, u32)>, lts: crate::lighting::Ts<'_>) {
+    pub(crate) fn encode_active(&self, enc: &mut wgpu::CommandEncoder, scene: &RtScene, rc_bg: &wgpu::BindGroup, look: &crate::look::LookGpu, depth: &wgpu::TextureView, active: Option<(u32, u32)>, lts: crate::lighting::Ts<'_>, cells: Option<(&wgpu::Buffer, &wgpu::Buffer)>) {
         let mut guard = self.state.lock().unwrap();
         let st: &mut State = &mut guard;
         let candidate = st.candidate_contact.take();
@@ -427,11 +436,13 @@ impl LightField {
             enc.copy_texture_to_texture(at.as_image_copy(), src.texture().as_image_copy(), wgpu::Extent3d { width: u.size[0], height: u.size[1], depth_or_array_layers: 1 });
         }
         // (`--one-light-cache` bit 128) the grids in place of the probes, filled first
-        let sky = self.sky.as_ref().filter(|_| crate::sky_visibility::active());
-        if let Some((volume, _)) = sky {
+        // (without the hit cache's cells the probes' feed runs)
+        let sky = self.sky.as_ref().filter(|_| crate::sky_visibility::active()).zip(cells);
+        if let Some(((volume, _), cells)) = sky {
             let forward = vp.row(3).truncate().normalize_or_zero();
-            volume.encode(&self.queue, enc, scene.bind_group(), eye, forward);
+            volume.encode(&self.device, &self.queue, enc, scene.bind_group(), cells, eye, forward);
         }
+        let sky = sky.map(|(s, _)| s);
         // The lab can time the two feeds in one process; neither appears without the switch.
         let history = self.history.as_ref().filter(|_| sky.is_none() && crate::lab::toggle_bool("lf_link_history", true));
         let kept = match history {

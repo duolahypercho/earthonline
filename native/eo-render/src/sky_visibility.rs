@@ -1,12 +1,13 @@
-//! `--one-light-cache` bit 128: how much of the sky a point sees, from geometry alone, in two
-//! grids round the eye, for the light field's forward feed in place of the world probes.
+//! `--one-light-cache` bit 128: the light at a point, in two grids round the eye, for the light
+//! field's forward feed in place of the world probes.
 //!
-//! A cell casts `RAYS` rays over the upper hemisphere against the traced scene once and keeps
-//! the share of the open sky's irradiance as `a0 + a . n` (sky_visibility.wgsl). No light, so
-//! a filled cell stays right until the geometry round it changes (`changed`) or the grid
-//! scrolls past it. This file chooses which cells are cast each frame: the coarse grid before
-//! the fine one, in view before behind, nearest first, within a fixed budget. A cell not yet
-//! cast takes the coarser grid's value; with neither, the screen's own visibility stands.
+//! A cell casts `RAYS` rays over the sphere against the traced scene and keeps the irradiance
+//! along six axes (sky_visibility.wgsl): each hit's light from the hit cache's cell there, the
+//! sun on a hit no cell holds, the sky on a miss, so a room without sky has the room's light.
+//! This file chooses which cells are cast each frame: the coarse grid before the fine one, in
+//! view before behind, nearest first, within a fixed budget; and, the cells' light changing
+//! with the hour and as the hit cache learns, `REFRESH` filled cells a frame in turn. A cell
+//! not yet cast takes the coarser grid's value; with neither, the screen's own stands.
 use glam::{IVec3, Vec3};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -27,7 +28,11 @@ pub(crate) const LEVELS: [Level; 2] = [
     Level { cell: 2.0, dims: IVec3::new(64, 16, 64), below: 4 },
     Level { cell: 8.0, dims: IVec3::new(64, 8, 64), below: 2 },
 ];
-pub(crate) const RAYS: u32 = 48;
+pub(crate) const RAYS: u32 = 128;
+/// Filled cells cast again a frame.
+pub(crate) const REFRESH: usize = 64;
+/// Words of a cell: nine of irradiance and its tag.
+const CELL_BYTES: u64 = 40;
 /// Cells cast a frame.
 pub(crate) const BUDGET: usize = 256;
 /// And while coarse cells near the eye are missing (a launch, a jump).
@@ -42,9 +47,9 @@ const RAY_NS: f32 = 12.0;
 /// More changed boxes than this in a frame are joined by the square of this side (m).
 const JOIN_OVER: usize = 32;
 const JOIN_M: f32 = 64.0;
-/// Bytes of the cells' buffer: two words a cell.
+/// Bytes of the cells' buffer.
 pub(crate) fn cell_bytes() -> u64 {
-    LEVELS.iter().map(|l| (l.dims.x * l.dims.y * l.dims.z) as u64 * 8).sum()
+    LEVELS.iter().map(|l| (l.dims.x * l.dims.y * l.dims.z) as u64 * CELL_BYTES).sum()
 }
 
 /// A cell to cast.
@@ -77,6 +82,8 @@ pub(crate) struct Schedule {
     burst_prefix: u32,
     /// Cells of the windows not yet cast.
     pub waiting: usize,
+    /// The next cell to look at again: the fine grid's order, then the coarse one's.
+    turn: usize,
     /// Cells looked at so far (for the tests: a frame at rest looks at none).
     pub touched: usize,
 }
@@ -201,7 +208,7 @@ impl Schedule {
     pub fn new() -> Self {
         let grids = LEVELS.map(|l| Grid::new(&l));
         let burst_prefix = grids[1].order.iter().take_while(|&&o| round_the_eye(&LEVELS[1], o)).count() as u32;
-        Self { grids, burst_prefix, waiting: 0, touched: 0 }
+        Self { grids, burst_prefix, waiting: 0, turn: 0, touched: 0 }
     }
 
     /// The windows' origins in cells.
@@ -234,6 +241,23 @@ impl Schedule {
         }
         self.waiting -= out.len();
         out
+    }
+
+    /// Adds to `out` the next `n` cells that are filled, to cast again; looks at `n` places.
+    pub fn refresh(&mut self, n: usize, out: &mut Vec<Ask>) {
+        let fine = self.grids[0].order.len();
+        let all = fine + self.grids[1].order.len();
+        for _ in 0..n {
+            let (level, k) = if self.turn < fine { (0, self.turn) } else { (1, self.turn - fine) };
+            self.turn = (self.turn + 1) % all;
+            let g = &self.grids[level];
+            let cell = g.origin + g.order[k];
+            let ask = Ask { level: level as u32, cell };
+            // (one cast this frame already is not cast twice)
+            if g.held[slot(&LEVELS[level], cell)] == Some(cell) && !out.contains(&ask) {
+                out.push(ask);
+            }
+        }
     }
 
     /// The geometry in these boxes changed: the cells within reach of them are cast again.
@@ -314,14 +338,18 @@ pub fn status() -> serde_json::Value {
 struct Uniform {
     /// xyz a window's origin in cells, w the cells to cast this frame (level 0's row).
     origin: [[i32; 4]; 2],
+    eye: [f32; 4],
 }
 
-/// The fill pass's text: the traced scene and sky_visibility.wgsl.
+/// The fill pass's text: the traced scene, the hit cache's cells as a module outside the
+/// gather reads them, and sky_visibility.wgsl.
 pub(crate) fn fill_source() -> String {
     let text = crate::wgsl!("sky_visibility.wgsl");
     let (common, fill) = text.split_once("// sv:fill\n").expect("sky_visibility.wgsl parts");
     let fill = fill.split_once("// sv:read\n").expect("sky_visibility.wgsl parts").0;
-    crate::rt_scene::module_source(&format!("{common}{fill}"))
+    let mut s = crate::rt_scene::module_source(&format!("{common}{fill}"));
+    crate::rt_gi::lumen::hit_cache::hits_read_cells(&mut s, "sv.eye.xyz");
+    s
 }
 
 /// What a reader of the volume adds to its module: the cells at group 2.
@@ -331,13 +359,19 @@ pub(crate) fn read_source() -> String {
     format!("{common}{}", text.split_once("// sv:read\n").expect("sky_visibility.wgsl parts").1)
 }
 
+/// The hit cache's buffers the fill's group binds. The traced passes are built anew when a
+/// setting or a shader changes, with a new cache.
+type Cells = (wgpu::Buffer, wgpu::Buffer);
+
 /// The volume on the card.
 pub(crate) struct SkyVisibility {
     schedule: Mutex<Schedule>,
     uniform: wgpu::Buffer,
     asks: wgpu::Buffer,
+    cells: wgpu::Buffer,
     fill: wgpu::ComputePipeline,
-    fill_bind: wgpu::BindGroup,
+    fill_layout: wgpu::BindGroupLayout,
+    fill_bind: Mutex<Option<(Cells, wgpu::BindGroup)>>,
     pub read_layout: wgpu::BindGroupLayout,
     pub read_bind: wgpu::BindGroup,
 }
@@ -348,37 +382,44 @@ impl SkyVisibility {
         let buffer = |label, size, usage| d.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false });
         let uniform = buffer("sky-visibility", size_of::<Uniform>() as u64, U::UNIFORM | U::COPY_DST);
         let cells = buffer("sky-visibility-cells", cell_bytes(), U::STORAGE | U::COPY_SRC);
-        let asks = buffer("sky-visibility-asks", (BURST * 16) as u64, U::STORAGE | U::COPY_DST);
+        let asks = buffer("sky-visibility-asks", ((BURST + REFRESH) * 16) as u64, U::STORAGE | U::COPY_DST);
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding, visibility: wgpu::ShaderStages::COMPUTE, count: None,
             ty: wgpu::BindingType::Buffer { ty, has_dynamic_offset: false, min_binding_size: None },
         };
         let held = |read_only| wgpu::BufferBindingType::Storage { read_only };
         let layout = |entries: &[wgpu::BindGroupLayoutEntry]| d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("sky-visibility"), entries });
-        let fill_layout = layout(&[entry(0, wgpu::BufferBindingType::Uniform), entry(1, held(false)), entry(2, held(true))]);
+        let mut entries = vec![entry(0, wgpu::BufferBindingType::Uniform), entry(1, held(false)), entry(2, held(true))];
+        entries.extend([31, 32].map(crate::rt_gi::lumen::hit_cache::lookup_entry));
+        let fill_layout = layout(&entries);
         let read_layout = layout(&[entry(0, wgpu::BufferBindingType::Uniform), entry(3, held(true))]);
-        let group = |layout, entries: &[(u32, &wgpu::Buffer)]| {
-            let entries: Vec<_> = entries.iter().map(|&(binding, b)| wgpu::BindGroupEntry { binding, resource: b.as_entire_binding() }).collect();
-            d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("sky-visibility"), layout, entries: &entries })
-        };
-        let fill_bind = group(&fill_layout, &[(0, &uniform), (1, &cells), (2, &asks)]);
-        let read_bind = group(&read_layout, &[(0, &uniform), (3, &cells)]);
+        let read_bind = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("sky-visibility"), layout: &read_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: cells.as_entire_binding() },
+            ],
+        });
         let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("sky_visibility.wgsl"), source: wgpu::ShaderSource::Wgsl(fill_source().into()) });
-        let pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("sky-visibility"), bind_group_layouts: &[Some(scene), Some(&fill_layout)], immediate_size: 0 });
+        // group 2 is where the cells' text has its bindings
+        let pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("sky-visibility"), bind_group_layouts: &[Some(scene), None, Some(&fill_layout)], immediate_size: 0 });
         let fill = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("sky-visibility-fill"), layout: Some(&pl), module: &module, entry_point: Some("sv_fill"), compilation_options: Default::default(), cache: None });
-        Self { schedule: Mutex::new(Schedule::new()), uniform, asks, fill, fill_bind, read_layout, read_bind }
+        Self { schedule: Mutex::new(Schedule::new()), uniform, asks, cells, fill, fill_layout, fill_bind: Mutex::new(None), read_layout, read_bind }
     }
 
-    /// Casts this frame's cells. Encode before the pass that reads them.
-    pub fn encode(&self, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, scene: &wgpu::BindGroup, eye: Vec3, forward: Vec3) {
+    /// Casts this frame's cells with the light of the hit cache's `lookup` cells and names.
+    /// Encode before the pass that reads them.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode(&self, d: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, scene: &wgpu::BindGroup, lookup: (&wgpu::Buffer, &wgpu::Buffer), eye: Vec3, forward: Vec3) {
         let mut schedule = self.schedule.lock().unwrap_or_else(|e| e.into_inner());
         let changes = std::mem::take(&mut *CHANGES.lock().unwrap_or_else(|e| e.into_inner()));
         if !changes.is_empty() {
             schedule.changed(&changes);
         }
-        let asks = schedule.plan(eye, forward);
+        let mut asks = schedule.plan(eye, forward);
+        schedule.refresh(REFRESH, &mut asks);
         let [a, b] = schedule.origins();
-        let u = Uniform { origin: [[a.x, a.y, a.z, asks.len() as i32], [b.x, b.y, b.z, 0]] };
+        let u = Uniform { origin: [[a.x, a.y, a.z, asks.len() as i32], [b.x, b.y, b.z, 0]], eye: eye.extend(0.0).to_array() };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&u));
         FILLED.store(schedule.filled() as u32, Ordering::Relaxed);
         WAITING.store(schedule.waiting as u32, Ordering::Relaxed);
@@ -388,10 +429,18 @@ impl SkyVisibility {
         }
         let words: Vec<[i32; 4]> = asks.iter().map(|a| [a.cell.x, a.cell.y, a.cell.z, a.level as i32]).collect();
         queue.write_buffer(&self.asks, 0, bytemuck::cast_slice(&words));
+        let held: Cells = (lookup.0.clone(), lookup.1.clone());
+        let mut bound = self.fill_bind.lock().unwrap_or_else(|e| e.into_inner());
+        if bound.as_ref().is_none_or(|(k, _)| *k != held) {
+            let entries = [(0, &self.uniform), (1, &self.cells), (2, &self.asks), (31, lookup.0), (32, lookup.1)]
+                .map(|(binding, b)| wgpu::BindGroupEntry { binding, resource: b.as_entire_binding() });
+            let group = d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("sky-visibility"), layout: &self.fill_layout, entries: &entries });
+            *bound = Some((held, group));
+        }
         let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("sky-visibility"), timestamp_writes: None });
         pass.set_pipeline(&self.fill);
         pass.set_bind_group(0, scene, &[]);
-        pass.set_bind_group(1, &self.fill_bind, &[]);
+        pass.set_bind_group(2, &bound.as_ref().expect("bound above").1, &[]);
         // one group a cell, a thread a ray
         pass.dispatch_workgroups(asks.len() as u32, 1, 1);
     }
