@@ -236,6 +236,8 @@ pub struct ProbeGpu {
     count_mapped: Arc<AtomicU8>,
     face_counts_on: bool,
     pipeline: wgpu::RenderPipeline,
+    /// (a lab) the other face shader (quiet_probe_faces.rs)
+    other: Option<wgpu::RenderPipeline>,
     /// the face pass's colour and depth formats (the resident lab builds it again).
     formats: (wgpu::TextureFormat, wgpu::TextureFormat),
     pub sampler: wgpu::Sampler,
@@ -285,6 +287,7 @@ pub(crate) type LabFace = (crate::look::ShaderFeatures, wgpu::PipelineLayout, u6
 pub(crate) struct LabProbe {
     computes: [wgpu::ComputePipeline; 5],
     face: wgpu::RenderPipeline,
+    other: Option<wgpu::RenderPipeline>,
 }
 
 pub struct ProbeInit<'a> {
@@ -305,7 +308,7 @@ pub struct ProbeInit<'a> {
 impl ProbeGpu {
     /// (the resident lab) The pipelines built again from the WGSL in force; the face pass with
     /// `module` (the lean city shader made again) over `face`'s layout.
-    pub(crate) fn lab_pipes_build(&self, face: &LabFace, module: &wgpu::ShaderModule) -> LabProbe {
+    pub(crate) fn lab_pipes_build(&self, face: &LabFace, module: &wgpu::ShaderModule, other: &wgpu::ShaderModule) -> LabProbe {
         use crate::lab::compute_again as again;
         let d = &self.device;
         let cull = crate::wgsl!("probe_cull.wgsl").to_string();
@@ -319,6 +322,7 @@ impl ProbeGpu {
                 again(d, &self.lobe_pipeline, 1, "probe-fill", fill, "lobe_sum"),
             ],
             face: face_pipeline(d, "probe-draw", &face.1, module, face.2, &face.3, self.formats.1, self.formats.0),
+            other: Some(face_pipeline(d, "probe-draw other", &face.1, other, face.2, &face.3, self.formats.1, self.formats.0)),
         }
     }
 
@@ -329,6 +333,20 @@ impl ProbeGpu {
         LabProbe {
             computes: [r(&mut self.cull_pipeline, a), r(&mut self.count_pipeline, b), r(&mut self.fill_pipeline, c), r(&mut self.mip_pipeline, e), r(&mut self.lobe_pipeline, f)],
             face: r(&mut self.pipeline, p.face),
+            other: r(&mut self.other, p.other),
+        }
+    }
+
+    /// (a lab) The face shader that is not the launch switch's, for the toggle to pick.
+    pub(crate) fn set_other_face(&mut self, d: &wgpu::Device, init: &ProbeInit, module: &wgpu::ShaderModule) {
+        self.other = Some(face_pipeline(d, "probe-draw other", init.draw_layout, module, init.vertex_stride, init.attrs, init.depth_format, init.hdr_format));
+    }
+
+    /// The face pass's pipeline for this frame.
+    fn face(&self) -> &wgpu::RenderPipeline {
+        match &self.other {
+            Some(other) if crate::quiet_probe_faces::active() != crate::quiet_probe_faces::on() => other,
+            _ => &self.pipeline,
         }
     }
 
@@ -511,6 +529,7 @@ impl ProbeGpu {
             count_mapped: Arc::new(AtomicU8::new(COUNT_FREE)),
             face_counts_on: ProbeFaceCounts::wanted(),
             pipeline,
+            other: None,
             formats: (init.hdr_format, init.depth_format),
             sampler,
             state: Mutex::new(State { front_pos: None, front: 0, capturing: None, hour: f64::NAN, sky_up: f64::NAN, frame: 0, this_frame: None, lobe_pending: false, frozen: false, defer_run: 0, face_counts: None, count_asked: None, count_due: false, count_read_pos: None, last_written_face: None, stats: ProbeStats::default() }),
@@ -879,7 +898,7 @@ impl ProbeGpu {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.pipeline);
+            pass.set_pipeline(self.face());
             pass.set_bind_group(0, draw_bg, &[]);
             look.bind_main(&mut pass);
             pass.set_vertex_buffer(0, vertex.slice(..));
@@ -999,7 +1018,7 @@ impl ProbeGpu {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(self.face());
         pass.set_bind_group(0, draw_bg, &[]);
         look.bind_main(&mut pass);
         pass.set_vertex_buffer(0, vertex.slice(..));

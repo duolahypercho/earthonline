@@ -2667,6 +2667,21 @@ fn rt_hit_emissive(h: RtHit, diffuse_bounce: bool) -> vec3<f32> {
     return rt_emissive_soft_clamp(em, RT_EMISSIVE_SPEC_KNEE, RT_EMISSIVE_SPEC_CAP);
 }
 
+// A car's rear lens to a ray, the one the eye sees (agents_draw.wgsl `ag_sig_lamp_eval`): the
+// lamps' day and night values (eo-agents agents-js.json `heroLamp`), its red, and its hold under
+// the exposure's white. By day a stop lamp is some 8000 cd/m^2, a third of a sunlit white wall.
+const RT_REAR_LENS_TAIL: vec2<f32> = vec2<f32>(0.0, 7.5);
+const RT_REAR_LENS_STOP: vec2<f32> = vec2<f32>(1.8, 11.0);
+const RT_REAR_LENS_RED: vec3<f32> = vec3<f32>(1.0, 0.012, 0.004);
+const RT_REAR_LENS_WHITE: f32 = 8.0;
+const RT_REAR_LENS_DIFFUSE: f32 = 0.22;
+fn rt_rear_lens(braking: bool, lamps_on: f32, key: f32) -> vec3<f32> {
+    let tail = mix(RT_REAR_LENS_TAIL.x, RT_REAR_LENS_TAIL.y, lamps_on);
+    let stop = mix(RT_REAR_LENS_STOP.x, RT_REAR_LENS_STOP.y, lamps_on);
+    let hold = min(1.0, RT_REAR_LENS_WHITE / max(RT_REAR_LENS_STOP.y * key, 1e-4));
+    return RT_REAR_LENS_RED * (max(tail, select(0.0, stop, braking)) * hold);
+}
+
 // The radiance a hit sends back along the ray: Lambert multi-bounce matching `look_light.wgsl`'s
 // sunlit and shaded dynamic range, shore-masked Bay water, foliage translucency wrap, pedestrians,
 // automotive paint clearcoat (skipped on diffuse GI bounces via `include_specular`), secondary
@@ -3017,22 +3032,12 @@ fn rt_hit_light_ex(h: RtHit, o: vec3<f32>, d: vec3<f32>, sky: f32, reach: f32, e
             }
         }
         if ((h.flags & RT_HF_TAILLIGHT) != 0u) {
-// sf:PHOTOREAL-
-            let brake = select(0.55 * dusk_w, 1.45, (h.flags & RT_HF_CAR_PAINT) != 0u);
-            if (brake > 0.02) {
-                out = out + vec3<f32>(1.45, 0.08, 0.04) * (brake * inv_ex);
-            }
-// sf:PHOTOREAL+
-            // (`--photoreal`) Vehicles in daytime overcast/drizzle run active taillights & brake
-            // lamps; emit vivid saturated crimson into wet RT asphalt reflections (`include_specular`)
-            // while keeping diffuse GI calm (`2.0`) to prevent stochastic red bounce fireflies.
-            let tail_wx = max(dusk_w, smoothstep(0.20, 0.65, look.wx.x));
-            let brake = select(1.45 * tail_wx, 2.85, (h.flags & RT_HF_CAR_PAINT) != 0u);
-            if (brake > 0.02) {
-                let tail_col = select(vec3<f32>(2.0, 0.07, 0.03), vec3<f32>(9.2, 0.22, 0.06), include_specular);
-                out = out + tail_col * (brake * inv_ex);
-            }
-// sf:end
+            // The lens as the eye sees it: the tail lamps lit from dusk and in rain,
+            // the stop lamps when the car brakes. A diffuse ray that meets a lens by chance keeps a
+            // calm share of it: the lamps' light on the street comes from the light list.
+            let lamps_on = max(dusk_w, smoothstep(0.20, 0.65, look.wx.x));
+            let lens = rt_rear_lens((h.flags & RT_HF_CAR_PAINT) != 0u, lamps_on, look.key.w);
+            out = out + lens * select(RT_REAR_LENS_DIFFUSE, 1.0, include_specular);
         }
         if ((h.flags & RT_HF_LAMP_GLOW) != 0u && dusk_w > 0.05) {
             out = out + vec3<f32>(1.25, 0.86, 0.42) * (1.35 * dusk_w * inv_ex);

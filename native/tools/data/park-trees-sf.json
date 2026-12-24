@@ -1,0 +1,609 @@
+{
+ "city": "San Francisco",
+ "comment": "Everything build-park-trees.py knows of one city. Paths from the repository root.",
+ "frame": {
+  "lat": 37.778,
+  "lon": -122.4194,
+  "metres_per_degree_lat": 110574.0,
+  "metres_per_degree_lon": 87986.24747640654
+ },
+ "heights": {
+  "path": "external/chm/CHM_SF_2m.tif",
+  "url": "https://zenodo.org/api/records/15443630/files/CHM_SF_2m.tif/content",
+  "credit": "Kyle Kristian Kabasares (2025), A 2-Meter Resolution Height Above Ground Map of San Francisco from USGS 3DEP Airborne LiDAR Data, v1, DOI 10.5281/zenodo.15443630. CC BY 4.0, https://creativecommons.org/licenses/by/4.0/. Original returns from USGS.",
+  "retrieved": "2026-11-22"
+ },
+ "greens": "public/data/sf/sf-lots-parks.json.gz",
+ "greens_credit": "Greens, water and footprints: (c) OpenStreetMap contributors, ODbL 1.0, https://www.openstreetmap.org/copyright; footprints also from DataSF (see sf-footprints.NOTICE.txt). This derived database is distributed under ODbL 1.0 with the height map's attribution above.",
+ "footprints": [
+  "public/data/sf/sf-city.json.gz",
+  "public/data/sf/sf-footprints.json.gz"
+ ],
+ "green_kinds": [
+  "park",
+  "wood",
+  "forest",
+  "common",
+  "recreation_ground",
+  "village_green",
+  "nature_reserve",
+  "zoo",
+  "golf_course",
+  "cemetery",
+  "garden",
+  "allotments",
+  "scrub",
+  "heath",
+  "wetland",
+  "grass",
+  "meadow",
+  "grassland",
+  "playground",
+  "dog_park",
+  "pitch"
+ ],
+ "no_crowns_on": [
+  "pitch",
+  "bare_rock"
+ ],
+ "surveyed_elsewhere": [
+  "w158602261"
+ ],
+ "street_trees": [
+  "public/data/sf/sf-tree-sizes.json.gz",
+  "native/eo-props/data/props-js.json.gz"
+ ],
+ "default": {
+  "mix": {
+   "cypress": 0.25,
+   "pine": 0.2,
+   "blue_gum": 0.2,
+   "stand_gum": 0.05,
+   "old_pine": 0.05,
+   "windbreak_cypress": 0.05,
+   "live_oak": 0.08,
+   "multi_stem_oak": 0.04,
+   "acacia": 0.06,
+   "willow": 0.02
+  },
+  "inferred": true,
+  "note": "INFERRED: nothing published for this green; the engine's default hill mix"
+ },
+ "species": [
+  "cypress",
+  "pine",
+  "blue_gum",
+  "stand_gum",
+  "windshorn_cypress",
+  "old_pine",
+  "windbreak_cypress",
+  "live_oak",
+  "multi_stem_oak",
+  "acacia",
+  "willow"
+ ],
+ "parks": [
+  {
+   "name": "mount-davidson",
+   "greens": [
+    "r16800880",
+    "r10373519"
+   ],
+   "mix": {
+    "cypress": 0.02,
+    "blue_gum": 0.25,
+    "stand_gum": 0.71,
+    "acacia": 0.01,
+    "willow": 0.01
+   },
+   "sources": [
+    "engine-area-mix"
+   ],
+   "inferred": false,
+   "note": "the engine's hill-park mix"
+  },
+  {
+   "name": "glen-canyon",
+   "greens": [
+    "w35800082"
+   ],
+   "mix": {
+    "cypress": 0.02,
+    "pine": 0.03,
+    "blue_gum": 0.25,
+    "stand_gum": 0.4,
+    "live_oak": 0.03,
+    "multi_stem_oak": 0.02,
+    "acacia": 0.01,
+    "willow": 0.24
+   },
+   "sources": [
+    "engine-area-mix"
+   ],
+   "inferred": false,
+   "note": "the engine's hill-park mix"
+  },
+  {
+   "name": "mclaren",
+   "greens": [
+    "w28716696"
+   ],
+   "mix": {
+    "cypress": 0.14,
+    "pine": 0.14,
+    "blue_gum": 0.28,
+    "stand_gum": 0.14,
+    "old_pine": 0.05,
+    "windbreak_cypress": 0.03,
+    "live_oak": 0.04,
+    "multi_stem_oak": 0.02,
+    "acacia": 0.1,
+    "willow": 0.06
+   },
+   "sources": [
+    "engine-area-mix"
+   ],
+   "inferred": false,
+   "note": "the engine's hill-park mix; the split of 'mixed exotic' is INFERRED"
+  },
+  {
+   "name": "lands-end",
+   "greens": [
+    "r2142026"
+   ],
+   "mix": {
+    "cypress": 0.22,
+    "pine": 0.14,
+    "blue_gum": 0.12,
+    "stand_gum": 0.02,
+    "windshorn_cypress": 0.28,
+    "old_pine": 0.08,
+    "windbreak_cypress": 0.06,
+    "acacia": 0.05,
+    "willow": 0.03
+   },
+   "sources": [
+    "engine-area-mix"
+   ],
+   "inferred": false,
+   "note": "the engine's hill-park mix"
+  },
+  {
+   "name": "bayview-hill",
+   "greens": [
+    "w82480966"
+   ],
+   "mix": {
+    "cypress": 0.02,
+    "pine": 0.02,
+    "blue_gum": 0.28,
+    "stand_gum": 0.36,
+    "live_oak": 0.14,
+    "multi_stem_oak": 0.14,
+    "acacia": 0.02,
+    "willow": 0.02
+   },
+   "sources": [
+    "engine-area-mix"
+   ],
+   "inferred": false,
+   "note": "the engine's hill-park mix"
+  },
+  {
+   "name": "twin-peaks",
+   "greens": [
+    "w894478070"
+   ],
+   "mix": {
+    "cypress": 0.26,
+    "pine": 0.15,
+    "blue_gum": 0.14,
+    "stand_gum": 0.04,
+    "windshorn_cypress": 0.04,
+    "old_pine": 0.04,
+    "windbreak_cypress": 0.03,
+    "live_oak": 0.02,
+    "multi_stem_oak": 0.04,
+    "acacia": 0.22,
+    "willow": 0.02
+   },
+   "sources": [
+    "engine-area-mix"
+   ],
+   "inferred": false,
+   "note": "the engine's hill-park mix; partly INFERRED"
+  },
+  {
+   "name": "bernal",
+   "greens": [
+    "w16752188"
+   ],
+   "mix": {
+    "cypress": 0.18,
+    "pine": 0.18,
+    "blue_gum": 0.3,
+    "stand_gum": 0.04,
+    "windshorn_cypress": 0.02,
+    "old_pine": 0.02,
+    "windbreak_cypress": 0.02,
+    "live_oak": 0.02,
+    "multi_stem_oak": 0.02,
+    "acacia": 0.14,
+    "willow": 0.06
+   },
+   "sources": [
+    "engine-area-mix"
+   ],
+   "inferred": false,
+   "note": "the engine's hill-park mix; partly INFERRED"
+  },
+  {
+   "name": "corona-heights",
+   "greens": [
+    "w225182880",
+    "w38025784"
+   ],
+   "mix": {
+    "cypress": 0.12,
+    "pine": 0.3,
+    "blue_gum": 0.12,
+    "stand_gum": 0.02,
+    "old_pine": 0.1,
+    "windbreak_cypress": 0.02,
+    "live_oak": 0.12,
+    "multi_stem_oak": 0.06,
+    "acacia": 0.12,
+    "willow": 0.02
+   },
+   "sources": [
+    "engine-area-mix"
+   ],
+   "inferred": false,
+   "note": "the engine's hill-park mix"
+  },
+  {
+   "name": "panhandle",
+   "greens": [
+    "w16751151"
+   ],
+   "mix": {
+    "cypress": 0.24,
+    "pine": 0.17,
+    "blue_gum": 0.2,
+    "acacia": 0.2,
+    "live_oak": 0.1,
+    "multi_stem_oak": 0.09
+   },
+   "sources": [
+    "ggp-census",
+    "panhandle-wiki"
+   ],
+   "inferred": true,
+   "note": "INFERRED: nothing with shares is published for the Panhandle; the neighbouring Golden Gate Park's census, its 'other 39 %' given to the broadleaf shapes"
+  },
+  {
+   "name": "buena-vista",
+   "greens": [
+    "w7459901",
+    "w480149175"
+   ],
+   "mix": {
+    "blue_gum": 0.2,
+    "stand_gum": 0.21,
+    "cypress": 0.2,
+    "pine": 0.14,
+    "acacia": 0.16,
+    "live_oak": 0.05,
+    "multi_stem_oak": 0.04
+   },
+   "sources": [
+    "snramp-6.10"
+   ],
+   "inferred": true,
+   "note": "Oak 3.3 of 36 acres and the cypress patch published; the split of the mixed exotic forest (the rest) is INFERRED; its redwood patch has no model"
+  },
+  {
+   "name": "alamo-square",
+   "greens": [
+    "w745183964"
+   ],
+   "mix": {
+    "cypress": 0.67,
+    "pine": 0.08,
+    "blue_gum": 0.05,
+    "acacia": 0.1,
+    "live_oak": 0.1
+   },
+   "sources": [
+    "alamo-2011"
+   ],
+   "inferred": true,
+   "note": "Cypress 67 % secondhand; the other third INFERRED"
+  },
+  {
+   "name": "lafayette",
+   "greens": [
+    "w16751838"
+   ],
+   "mix": {
+    "cypress": 0.14049586776859505,
+    "pine": 0.028925619834710745,
+    "blue_gum": 0.10743801652892562,
+    "stand_gum": 0.03305785123966942,
+    "live_oak": 0.05371900826446281,
+    "acacia": 0.3925619834710744,
+    "multi_stem_oak": 0.23553719008264462,
+    "willow": 0.008264462809917356
+   },
+   "sources": [
+    "lafayette-2011"
+   ],
+   "inferred": true,
+   "note": "Counted 2011; which of the engine's shapes stands for the other 115 trees (box, mayten, fruit trees, palms: no palm shape here) is INFERRED"
+  },
+  {
+   "name": "lake-merced",
+   "greens": [
+    "w404847043"
+   ],
+   "mix": {
+    "willow": 0.35,
+    "blue_gum": 0.2,
+    "cypress": 0.15,
+    "pine": 0.15,
+    "acacia": 0.12,
+    "live_oak": 0.03
+   },
+   "sources": [
+    "snramp-6.1"
+   ],
+   "inferred": true,
+   "note": "Species published, shares INFERRED from the willow scrub's and the forests' acres"
+  },
+  {
+   "name": "presidio",
+   "greens": [
+    "r8346137"
+   ],
+   "mix": {
+    "cypress": 0.3,
+    "pine": 0.3,
+    "blue_gum": 0.15,
+    "stand_gum": 0.1,
+    "acacia": 0.15
+   },
+   "sources": [
+    "presidio-2023"
+   ],
+   "inferred": true,
+   "note": "Five species published without shares; shares INFERRED; no redwood shape (given to pine)"
+  },
+  {
+   "name": "pine-lake-stern-grove",
+   "greens": [
+    "w103637565",
+    "w103637554"
+   ],
+   "mix": {
+    "blue_gum": 0.3,
+    "stand_gum": 0.6,
+    "cypress": 0.05,
+    "willow": 0.05
+   },
+   "sources": [
+    "snramp-6.7"
+   ],
+   "inferred": true,
+   "note": "Pine Lake's forest acres; Stern Grove read the same (INFERRED), the gum split and the willows INFERRED"
+  },
+  {
+   "name": "grandview-heights-hawk",
+   "greens": [
+    "w1117035593",
+    "w128241105",
+    "w587660490"
+   ],
+   "mix": {
+    "cypress": 0.5,
+    "blue_gum": 0.3,
+    "stand_gum": 0.2
+   },
+   "sources": [
+    "snramp-6.5"
+   ],
+   "inferred": true,
+   "note": "Cypress and eucalyptus published; shares INFERRED"
+  },
+  {
+   "name": "billy-goat",
+   "greens": [
+    "w85891397"
+   ],
+   "mix": {
+    "blue_gum": 0.21,
+    "pine": 0.2,
+    "cypress": 0.2,
+    "acacia": 0.39
+   },
+   "sources": [
+    "snramp-6.9"
+   ],
+   "inferred": true,
+   "note": "Types published; the split of mixed exotic INFERRED"
+  },
+  {
+   "name": "kite-hill",
+   "greens": [
+    "w34856612"
+   ],
+   "mix": {
+    "blue_gum": 0.5,
+    "stand_gum": 0.3,
+    "cypress": 0.1,
+    "pine": 0.1
+   },
+   "sources": [
+    "snramp-6.13"
+   ],
+   "inferred": true,
+   "note": "Types published; shares INFERRED"
+  },
+  {
+   "name": "tank-hill",
+   "greens": [
+    "w26278429"
+   ],
+   "mix": {
+    "blue_gum": 0.5,
+    "stand_gum": 0.35,
+    "cypress": 0.05,
+    "acacia": 0.1
+   },
+   "sources": [
+    "snramp-6.14"
+   ],
+   "inferred": true,
+   "note": "Types published; shares INFERRED"
+  },
+  {
+   "name": "15th-avenue-steps",
+   "greens": [
+    "w827232079"
+   ],
+   "mix": {
+    "live_oak": 0.5,
+    "multi_stem_oak": 0.5
+   },
+   "sources": [
+    "snramp-6.16"
+   ],
+   "inferred": false,
+   "note": "Coast live oak only"
+  },
+  {
+   "name": "dorothy-erskine",
+   "greens": [
+    "w85686582"
+   ],
+   "mix": {
+    "blue_gum": 0.25,
+    "stand_gum": 0.15,
+    "cypress": 0.2,
+    "pine": 0.2,
+    "acacia": 0.2
+   },
+   "sources": [
+    "snramp-6.24"
+   ],
+   "inferred": true,
+   "note": "Types published; the split of mixed exotic INFERRED"
+  },
+  {
+   "name": "edgehill",
+   "greens": [
+    "w85676254"
+   ],
+   "mix": {
+    "blue_gum": 0.4,
+    "stand_gum": 0.6
+   },
+   "sources": [
+    "snramp-6.25"
+   ],
+   "inferred": false,
+   "note": "Blue gum dominates; the two gum shapes' split INFERRED"
+  },
+  {
+   "name": "fairmount",
+   "greens": [
+    "w86023454"
+   ],
+   "mix": {
+    "cypress": 0.3,
+    "pine": 0.25,
+    "blue_gum": 0.2,
+    "acacia": 0.25
+   },
+   "sources": [
+    "snramp-6.26"
+   ],
+   "inferred": true,
+   "note": "Mixed exotic forest; the split INFERRED"
+  }
+ ],
+ "sources": {
+  "snramp-intro": {
+   "address": "https://recpark.sf.gov/DocumentCenter/View/8546/A_TableofContents",
+   "says": "SF Recreation and Park, Significant Natural Resource Areas Management Plan (SNRAMP), final draft February 2006: table of contents (the 6.x park chapters)."
+  },
+  "snramp-6.1": {
+   "address": "https://recpark.sf.gov/DocumentCenter/View/8520",
+   "says": "6.1 Lake Merced: forests 29 % and wetlands 29 % of 148 vegetated acres; forests dominated by blue gum, Monterey cypress, Monterey pine, acacia, blackwood acacia, plume acacia, myoporum; willow scrub 27.96 acres. No forest acreage by species in the text."
+  },
+  "snramp-6.5": {
+   "address": "https://recpark.sf.gov/DocumentCenter/View/8524",
+   "says": "6.5 Grandview Park, Rock Outcrop, Golden Gate Heights, Hawk Hill: forest is invasive cypress and eucalyptus only, 1.19 acres."
+  },
+  "snramp-6.7": {
+   "address": "https://recpark.sf.gov/DocumentCenter/View/8526",
+   "says": "6.7 Pine Lake: blue gum forest 4.00 acres around the lake, cypress 0.10 acre."
+  },
+  "snramp-6.9": {
+   "address": "https://recpark.sf.gov/DocumentCenter/View/8528",
+   "says": "6.9 Billy Goat Hill: forest 0.53 acres: mixed exotic about 0.38, blue gum 0.11, pine 0.04."
+  },
+  "snramp-6.10": {
+   "address": "https://recpark.sf.gov/DocumentCenter/View/8529/610BuenaVista",
+   "says": "6.10 Buena Vista Park (36 acres): natural area 6.1 acres with coast live oak forest 3.3, mixed exotic 1.66, cypress 0.84, redwood 0.15 acres; the rest of the park 'almost exclusively by mixed exotic forest'."
+  },
+  "snramp-6.13": {
+   "address": "https://recpark.sf.gov/DocumentCenter/View/8532",
+   "says": "6.13 Kite Hill: blue gum forest 0.35 acres, one cypress, a few pines."
+  },
+  "snramp-6.14": {
+   "address": "https://recpark.sf.gov/DocumentCenter/View/8533",
+   "says": "6.14 Tank Hill: blue gum 0.52 acres, a small patch of mixed exotic forest."
+  },
+  "snramp-6.16": {
+   "address": "https://recpark.sf.gov/DocumentCenter/View/8545",
+   "says": "6.16 15th Avenue Steps: coast live oak 0.12 acres, the only forest."
+  },
+  "snramp-6.24": {
+   "address": "https://recpark.sf.gov/DocumentCenter/View/8542",
+   "says": "6.24 Dorothy Erskine Park: blue gum 0.52 and mixed exotic forest 0.86 acres."
+  },
+  "snramp-6.25": {
+   "address": "https://recpark.sf.gov/DocumentCenter/View/8543",
+   "says": "6.25 Edgehill Mountain: blue gum 1.87 acres dominates."
+  },
+  "snramp-6.26": {
+   "address": "https://recpark.sf.gov/DocumentCenter/View/8544",
+   "says": "6.26 Fairmount Park: mixed exotic forest 0.60 acres."
+  },
+  "lafayette-2011": {
+   "address": "https://recpark.sf.gov/DocumentCenter/View/1398/Arborist-Report-PDF",
+   "says": "HortScience for SF Recreation and Park, Tree Report and Risk Assessment, Lafayette Park (2011), Table 1: 242 trees by species: blackwood acacia 36, acacia 1, Monterey cypress 28, deodar 5, Lawson cypress 1, Monterey pine 6, Norfolk Island pine 1, blue gum 25, eucalyptus sp. 1, other gums 8, coast live oak 13, weeping willow 2, palms 11, Victorian box 33, others."
+  },
+  "presidio-2023": {
+   "address": "https://wp.presidio.gov/wp-content/uploads/2023/07/Forestry-Program-Fact-Sheet-June-2023-Accessible.pdf",
+   "says": "Presidio Trust, reforestation fact sheet (June 2023): 75,000 trees on 306 acres; Monterey cypress, Monterey pine, blue gum, blackwood acacia and coast redwood make up 90 %. No shares given."
+  },
+  "alamo-2011": {
+   "address": "https://issuu.com/tsstudio0/docs/alamosquarepark_forestation/29",
+   "says": "SECONDHAND: a design study quoting HortScience's 2011 Alamo Square tree assessment: 67 % of the park's trees are Monterey cypress. Seen only as a web search summary (the page answered 404); the primary report was not found."
+  },
+  "panhandle-wiki": {
+   "address": "https://en.wikipedia.org/wiki/Panhandle_(San_Francisco)",
+   "says": "Names Monterey pine, Monterey cypress and eucalyptus (the first plantings), blackwood and Bailey's acacia, black walnut, yew, kauri, Italian alder. No counts."
+  },
+  "ggp-census": {
+   "address": "native/eo-app/src/props/lidar_trees.rs",
+   "says": "As quoted in the engine's area_mix (Golden Gate Park Master Plan tree census): Monterey cypress 24 %, Monterey pine 17 %, eucalyptus 20 %, other 39 %. Not re-read here."
+  },
+  "engine-area-mix": {
+   "address": "native/eo-app/src/props/lidar_trees.rs",
+   "says": "The hill parks' mixes the engine already holds (area_mix), from SNRAMP forest acres by type; copied unchanged so a machine without the hill cook draws the same parks alike."
+  }
+ },
+ "measured_against_laser": "0.7-0.9 of the crowns a 1 m grid of the cloud holds (Mount Davidson 0.92, Corona Heights 0.89, McLaren 0.76, Glen Canyon and Lands End 0.72, Alamo Square 0.69); tree heights 0.3-0.8 m over the cloud's (crowns under 2.5 m radius 0.5-1.4 m), crown radii 1.1-1.9 times the cloud's"
+}

@@ -157,6 +157,10 @@ const AG_AGE_HEAD_ROW: u32 = 2u * AG_AGE_KEYS / AG_AGE_KEYS_ROW;
 const AG_AGE_HANDLE_ROW: u32 = AG_AGE_HEAD_ROW + 1u;
 const AG_AGE_HANDLES_ROW: u32 = 48u;
 
+// (car_age.rs `OWN_ROW`) the cars with an edit of their own, by the instance's third clip byte
+// (0: none); a car whose clip bytes are its panels (it has a palette) keeps its key's place.
+const AG_AGE_OWN: u32 = (AG_AGE_HANDLE_ROW + 4u) * AG_AGE_KEYS_ROW;
+
 fn ag_age_header() -> vec4<f32> {
     return bitcast<vec4<f32>>(ag_age_texel(vec2<u32>(0u, AG_AGE_HEAD_ROW)));
 }
@@ -173,7 +177,8 @@ fn ag_age_fleet(m: u32) -> bool {
 }
 
 fn ag_wear_state(a: AgAgent) -> AgWearState {
-    let k = ag_age_key(a) + select(0u, AG_AGE_KEYS, ag_age_fleet(a.model));
+    let own = select(0u, (a.clip >> 16u) & 255u, ag_models[a.model].skeleton == 0u);
+    let k = select(ag_age_key(a) + select(0u, AG_AGE_KEYS, ag_age_fleet(a.model)), AG_AGE_OWN + own, own != 0u);
     let at = vec2<u32>((k % AG_AGE_KEYS_ROW) * AG_AGE_KEY_TEXELS, k / AG_AGE_KEYS_ROW);
     let p = ag_age_texel(at);
     let t = ag_age_texel(at + vec2<u32>(1u, 0u));

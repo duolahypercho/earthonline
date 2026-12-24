@@ -686,6 +686,11 @@ fn fa_apply(s: ptr<function, Surface>, m: Material, world: vec3<f32>, ng: vec3<f
     if ((run & FA_RUN_AGE) == 0u || (m.flags & FA_KIT_WEATHER) == 0u) {
         return;
     }
+// sf:INDOOR_FINISH&INTERIOR_VOLUMES+
+    if (ivf_indoors) { // (draw.wgsl)
+        return;
+    }
+// sf:end
     if (kind == 4u) {
         // A Blender building: the kit weathering with its literal scalars.
         if (ob.lod_group >= arrayLength(&fa_weather_recs) / 13u) {

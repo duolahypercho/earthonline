@@ -1358,7 +1358,7 @@ fn hskin_shade_combined(in: HeroVertOut, s: HeroSkinSample, iv: IvEval, dist: f3
             continue;
         }
         let is_int_diff = sm_enc > 0.05 && li.kind >= 4u && li.cos_outer < 0.0;
-        let int_scale = select(1.0, mix(1.0, s.ao, 0.60) * mix(1.0, 0.26, sm_enc), is_int_diff);
+        let int_scale = select(1.0, mix(1.0, s.ao, 0.60) * mix(1.0, select(0.26, 1.0, HF_CROWD_LAMPS), sm_enc), is_int_diff);
         let rad_raw = li.color * (e * int_scale);
         let rl = lk_luma(rad_raw);
         let rad = select(rad_raw, rad_raw * (5.0 / max(rl, 1e-4)), rl > 5.0);
@@ -1404,7 +1404,7 @@ fn hskin_shade_combined(in: HeroVertOut, s: HeroSkinSample, iv: IvEval, dist: f3
             }
         }
     }
-    if (sm_enc > 0.05) {
+    if (sm_enc > 0.05 && !HF_CROWD_LAMPS) {
         let ld_l = lk_luma(local_diff);
         let alb_l = max(lk_luma(s.albedo), 0.02);
         let cap_d = alb_l * 1.45;
@@ -1536,7 +1536,7 @@ fn hskin_shade_spec_iv(in: HeroVertOut, s: HeroSkinSample, iv: IvEval, dist: f32
             continue;
         }
         let is_int_diff = sm_enc > 0.05 && li.kind >= 4u && li.cos_outer < 0.0;
-        let int_scale = select(1.0, mix(1.0, s.ao, 0.60) * mix(1.0, 0.26, sm_enc), is_int_diff);
+        let int_scale = select(1.0, mix(1.0, s.ao, 0.60) * mix(1.0, select(0.26, 1.0, HF_CROWD_LAMPS), sm_enc), is_int_diff);
         let rad_raw = li.color * (e * int_scale);
         let rl = lk_luma(rad_raw);
         let rad = select(rad_raw, rad_raw * (5.0 / max(rl, 1e-4)), rl > 5.0);

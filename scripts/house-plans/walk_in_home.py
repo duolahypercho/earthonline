@@ -34,6 +34,7 @@ FRONT_LEAF = 0.96                 # the front door's leaf, both fronts
 GARAGE_DOOR = 2.70                # DOELGER_GARAGE_WIDTH_M
 BAY_DEPTH = 0.50                  # near the bay's panes at its shallowest and deepest
 BAY_SILL, BAY_HEAD = 0.55, 2.55   # 0.52 / 2.58 and half of the sash
+BAY_STOOL = 0.046                 # add_doelger_bay_interior_jambs: how far its sill board stands into the room
 BLIND_TOP = 2.07                  # the bedroom window's head (the facade's rear windows: not found)
 # fit_doelger_stair: 14 treads and the landing; the tunnel adds its flat vestibule
 OPEN_DOOR = 14 * 0.255 + 0.85
@@ -186,6 +187,13 @@ SIZES = {
     'pot_enamel': (0.263, 0.181, 0.178),
     'watering_can_galvanised': (0.191, 0.452, 0.197),
     'dustpan_painted': (0.332, 0.368, 0.100),
+    # oak strips, each room's own rectangle; two hold the board across the doorway in front of them
+    'floor_oak_living': (4.885, 5.420, 0.002),
+    'floor_oak_dining': (2.655, 3.696, 0.002),
+    'floor_oak_hall_long': (1.040, 4.896, 0.002),
+    'floor_oak_hall_cross': (2.775, 1.080, 0.002),
+    'floor_oak_entry': (1.835, 1.160, 0.002),
+    'floor_oak_threshold_100': (1.000, 0.120, 0.002),
 }
 CABINET_BACK = 0.305              # floor cabinets and tops: origin to their back
 RANGE_BACK = 0.33
@@ -208,7 +216,10 @@ BOUNDS = {
     'medicine_cabinet': (-0.114, 0.0, -0.330), 'towel_on_bar': (-0.136, 0.0, -0.216),
     'toilet_roll_holder': (-0.133, 0.0, -0.078),
     'ceiling_lamp_globe': (-0.216, 0.216, -0.592), 'ceiling_socket_bulb_pull_chain': (-0.055, 0.055, -0.165),
+    'floor_oak_dining': (-1.908, 1.788, 0.0), 'floor_oak_hall_long': (-2.508, 2.388, 0.0),
 }
+OAK_Z = 0.003                     # the oak strips' underside: the game's plain floor face lies this high
+OAK_TOP = OAK_Z + 0.002           # thin things lie on it
 ROD_Z = 2.585                     # the curtain rod's underside: just over BAY_HEAD, under the ceiling
 COUNTER_TOP = 0.914               # [K]
 WALL_UNIT_Z = 1.371               # [K] 457 mm above the counter
@@ -222,7 +233,7 @@ YARD = [
     ('yard_stool', 'stool', 3.88, 3.12, 0.0, 14.0),
     ('yard_hose', 'hose_wall_reel', 6.55, 0.0, 0.40, 180.0),
     ('yard_can', 'watering_can_galvanised', 6.75, 0.55, 0.0, 118.0),
-    ('yard_broom', 'broom_push_leaning', 7.10, 1.80, 0.0, -90.0),
+    ('yard_broom', 'broom_push_leaning', 7.19, 1.80, 0.0, -90.0),
     ('yard_dustpan', 'dustpan_painted', 7.08, 2.30, 0.0, -63.0),
     ('yard_trash_a', 'trash_can_metal', 6.55, 5.45, 0.0, -82.0),
     ('yard_trash_b', 'trash_can_metal', 6.62, 6.17, 0.0, -97.0),
@@ -230,13 +241,51 @@ YARD = [
     ('yard_pot_b', 'pot_clay_stained', 0.34, 3.22, 0.0, 190.0),
     ('yard_planter', 'planter_box_wood', 7.12, 8.10, 0.0, 93.0),
     ('yard_crate', 'crate_plastic', 0.25, 7.00, 0.0, 12.0),
-    ('yard_ladder', 'ladder', 0.48, 9.20, 0.0, 88.0),
+    ('yard_ladder', 'ladder', 0.35, 9.20, 0.0, 88.0),
     ('yard_pot_enamel', 'pot_enamel', 5.00, 14.30, 0.0, 40.0),
     ('yard_grill', 'grill', 6.55, 3.90, 0.0, -105.0),
     ('yard_laundry_line', 'laundry_line', 3.70, 9.70, 0.0, 0.0),
     ('yard_drain', 'area_drain', 1.80, 1.30, 0.0, 7.0),
 ]
 YARD_DEPTH = 17.26                # the lot behind this plan: 36.53 m lot, 4.97 m in front
+
+
+def yard_area():
+    """The back yard: its old board fence on the lot lines and its ground, from the team's
+    lot plan (yard/lot.json, yard/plantings.json). INFERRED layout: no real back yard was
+    measured or copied. Heights at or under 1.83 m, San Francisco's no-permit limit; the
+    ages (0 sound, 1 falling apart) and every outline, species and cover are chosen."""
+    left = round((WIDTH - LOT_WIDTH) / 2, 2)
+    right = round(left + LOT_WIDTH, 2)
+    back = round(DEPTH + YARD_DEPTH, 2)
+    spans = [('left_near', [left, DEPTH], [left, 21.6], 1.83, 0.3),
+             ('left_far', [left, 21.6], [left, back], 1.72, 0.7),
+             ('right_near', [right, DEPTH], [right, 23.9], 1.78, 0.15),
+             ('right_far', [right, 23.9], [right, back], 1.70, 0.6),
+             ('back', [left, back], [right, back], 1.80, 0.5)]
+
+    def grown(id_, shape, points, plants, cover, patch, **more):
+        return dict({'id': id_, shape: points, 'plants': plants, 'cover': cover, 'patch_m': patch}, **more)
+
+    plantings = [
+        grown('lawn', 'outline', [[1.45, 19.2], [6.3, 19.2], [6.1, 26.0], [1.75, 26.4]],
+              [['poa', 8], ['oxalis', 2], ['dandelion', 1], ['plantain', 1]], 0.5, 1.1),
+        {'id': 'worn_path', 'outline': [[1.4, 19.2], [2.6, 19.3], [3.3, 23.9], [2.2, 24.2]], 'bare': True},
+        grown('rough_back', 'outline', [[0.45, 26.4], [7.2, 26.0], [7.2, 30.4], [0.45, 30.4]],
+              [['poa', 3], ['california-oatgrass', 2], ['plantain', 1], ['dandelion', 1]], 0.25, 1.4),
+        grown('slab_crack', 'line', [[2.45, 15.4], [3.1, 16.4], [2.9, 18.0], [3.8, 19.2]],
+              [['poa', 3], ['plantain', 1], ['dandelion', 1]], 0.35, 0.5, width_m=0.05),
+        grown('slab_edge_moss', 'line', [[left, 15.3], [left, 24.0]], [['moss', 1]], 0.5, 0.6, width_m=0.15),
+        grown('fence_foot_left', 'outline', [[left, 24.0], [0.45, 24.0], [0.45, 31.5], [left, 31.5]],
+              [['california-oatgrass', 2], ['sowthistle', 1], ['oxalis', 1]], 0.6, 0.9),
+        grown('fence_foot_back', 'outline', [[left, 30.4], [right, 30.4], [right, back], [left, back]],
+              [['california-oatgrass', 2], ['sowthistle', 1.5], ['poa', 1]], 0.65, 1.0),
+        grown('old_bed', 'outline', [[4.65, 28.25], [6.85, 28.25], [6.85, 29.35], [4.65, 29.35]],
+              [['sowthistle', 2], ['poa', 2], ['oxalis', 1]], 0.5, 0.7),
+    ]
+    return {'id': 'yard', 'from': 'back', 'rect': [0.0, 0.0, WIDTH, YARD_DEPTH],
+            'fences': [{'id': i, 'a': a, 'b': b, 'height_m': h, 'age': age} for i, a, b, h, age in spans],
+            'plantings': plantings}
 
 # hard/out/<unit>/parts.json: (node, motion, handle, prompt, seconds)
 def hinge(node, pivot, open_deg, handle):
@@ -460,6 +509,14 @@ def furnish(front):
         put(id_, asset, 1, room_, x, y, z, yaw)
         units.append((id_, asset))
 
+    # the oak floors (`finishes`), board by board over the plain ones; symmetric left and right, for mirrored houses
+    dining_x = (HALL_X1 + PART + STAIR_X0 - PART) / 2
+    put('floor_living', 'floor_oak_living', 1, 'living', (FRONT_X0 + X1) / 2, (X0 + LIVING_Y1) / 2, OAK_Z)
+    put('floor_dining', 'floor_oak_dining', 1, 'dining', dining_x, (MID_Y0 + FLIGHT_Y1 - PART) / 2, OAK_Z)
+    put('floor_hall', 'floor_oak_hall_long', 1, 'hall', HALL_CX, (MID_Y0 + CROSS_Y1) / 2, OAK_Z)
+    put('floor_hall_back', 'floor_oak_hall_cross', 1, 'hall', (HALL_X1 + STAIR_X0 - PART) / 2, (FLIGHT_Y1 + CROSS_Y1) / 2, OAK_Z)
+    put('floor_entry', 'floor_oak_entry', 1, 'entry', (X0 + COLUMN_X1) / 2, front.entry_y0 + ENTRY_D / 2, OAK_Z)
+    put('floor_entry_way', 'floor_oak_threshold_100', 1, 'entry', COLUMN_X1 + PART / 2, front.entry_y0 + ENTRY_D / 2, OAK_Z, 90.0)
     # living room: seating on the right party wall, the way in along the left
     sofa_x = X1 - SIZES['couch_three_seat_worn'][1] / 2 - 0.03
     put('sofa', 'couch_three_seat_worn', 1, 'living', sofa_x, 2.75, yaw=-88.5)
@@ -475,7 +532,7 @@ def furnish(front):
     on_couch('sofa_cushion_a', 'cushion_loose_faded_print', -0.63, -0.04, 0.46, 9.0, -16.0)
     on_couch('sofa_cushion_b', 'cushion_loose_green', 0.57, -0.01, 0.45, -17.0, -11.0)
     put('sofa_throw', 'throw_blanket_dark_fringed', 1, 'living', sofa_x, 2.75, yaw=-88.5)
-    put('rug', 'rug_worn_bordered', 1, 'living', sofa_x - 1.25, 2.62, yaw=-97.0)   # the walked side toward the hall
+    put('rug', 'rug_worn_bordered', 1, 'living', sofa_x - 1.25, 2.62, OAK_TOP, -97.0)   # the walked side toward the hall
     put('coffee_table', 'table_low_wood', 1, 'living', sofa_x - 1.02, 2.88, yaw=83.0)
     put('table_basket', 'basket_wicker_shallow', 1, 'living', sofa_x - 1.05, 3.08, 0.533, 61.0)
     put('lamp_table', 'nightstand_painted', 1, 'living', X1 - 0.29, 1.28, yaw=-84.0)
@@ -495,7 +552,8 @@ def furnish(front):
     put('window_box', 'cardboard_box_taped', 1, 'living', FRONT_X0 + 0.27, 0.82, yaw=102.0)
     # one rod over the window, a curtain pushed to its left end and one left half drawn on the right
     rod = SIZES['curtain_rod_long']
-    rod_y = EXT + 0.07
+    folds = max(SIZES[a][1] for a in ('curtain_faded_gathered', 'curtain_faded_drawn'))
+    rod_y = r(EXT + BAY_STOOL + 0.015 + folds / 2)   # the folds hang clear of the sill board
     put('curtain_rod', 'curtain_rod_long', 1, 'living', front.bay_x, rod_y, ROD_Z)
     for id_, asset, side in (('curtain_left', 'curtain_faded_gathered', -1), ('curtain_right', 'curtain_faded_drawn', 1)):
         w, _, h = SIZES[asset]
@@ -504,7 +562,7 @@ def furnish(front):
     # entry: the front door's swing takes most of it
     put('entry_basket', 'basket_wicker_shallow', 1, 'entry', X0 + 0.16, front.entry_y1 - 0.22, yaw=94.0)
     put('entry_boots', 'boots_rubber_pair', 1, 'entry', X0 + 0.17, front.entry_y0 + 0.19, yaw=74.0)
-    put('entry_mail', 'mail_pile', 1, 'entry', front.door_x + 0.12, front.entry_y0 + 0.24, yaw=27.0)
+    put('entry_mail', 'mail_pile', 1, 'entry', front.door_x + 0.12, front.entry_y0 + 0.24, OAK_TOP, 27.0)
     put('entry_coat', 'coat_on_hook', 1, 'entry', X0, front.entry_y1 - 0.29, 1.65, 90.0)
     # hall
     put('hall_furnace', 'furnace_grille', 1, 'hall', HALL_X1, MID_Y0 + 2.45, BASEBOARD - BOUNDS['furnace_grille'][2], -90.0)
@@ -658,9 +716,9 @@ def home(door_depth):
     return {
         'id': front.id, 'family': FAMILY, 'name': 'Stucco row home over its garage', 'archetype': 'stucco-row',
         'era': '1930s-40s, altered', 'storeys': 2, 'front_width_m': WIDTH, 'depth_m': DEPTH,
-        'exterior_wall_m': EXT, 'partition_m': PART, 'selection_weight': 0.0, 'opt_in': True, 'fixed': True,
+        'exterior_wall_m': EXT, 'partition_m': PART, 'selection_weight': 0.0, 'opt_in': True, 'fixed': True, 'true_lux': True,
         'needs': needs(front), 'levels': levels(front), 'finishes': finishes(),
-        'areas': [{'id': 'yard', 'from': 'back', 'rect': [0.0, 0.0, WIDTH, YARD_DEPTH]}],
+        'areas': [yard_area()],
         'placements': placements, 'lamps': lamps, 'parts': parts,
     }
 

@@ -65,9 +65,15 @@ pub mod city_clusters; // (`--city-clusters`)
 pub mod city_counts; // (`--city-counts`)
 pub mod model_lods; // (`--model-lods`)
 pub mod glass_runs; // (`--glass-by-material`)
+pub mod seamless_detail; // (`--seamless-detail`) no light grid where the close-range grain repeats
+pub mod trim_on_masonry; // (`--trim-on-masonry`) no stone trim on painted stucco
+pub mod indoor_finish; // (`--indoor-finish`) no weather or street dirt in a room
+pub mod frontage_walk_tone; // (`--frontage-walk-tone`) one concrete from the kerb to the house
 pub mod lamp_kinds; // (`--lamp-kinds`)
 pub mod sealed_rooms; // (`--sealed-rooms`)
 pub mod quiet_probe_faces; // (`--quiet-probe-faces`)
+#[path = "lumen/probe_rest.rs"]
+pub mod probe_rest; // (`--probe-share-rest`)
 pub mod receivers_first; // (`--receivers-first`)
 pub mod city_solid; // (`--city-depth-first`)
 pub mod rest_order; // (`--rest-far-last`)
@@ -161,6 +167,7 @@ pub mod mesh_decals; // (`--decals-by-cause`, Priority 6) reversed-Z depth-biase
 pub mod trim_sheet; // (`--trim-sheets`, Priority 8) shared 4K architectural trim sheet shader
 pub mod dof; // subtle real-time gameplay depth of field (`--dof`, Pillar 5)
 pub mod motion_blur; // per-pixel camera & object motion blur (`--motion-blur`, Pillar 5)
+pub mod wheel_blur; // turning wheels smear along their own path in that blur (`--wheel-blur`)
 pub use look::cmaa2; // pure-WGSL compute CMAA2 spatial anti-aliasing (`--cmaa2`)
 pub mod metalfx; // native Apple MetalFX Temporal Scaler (`--metalfx`)
 pub mod props; // props
@@ -169,6 +176,8 @@ pub mod props_lib2;
 pub mod props_leaf_vein; // (`--leaf-venation`, opt-in) the leaves' venation programs by their rows' leaf types
 pub mod props_yards; // the rear-yard fence's model (`--yard-detail`)
 pub mod props_page_cull; // (`--posed-page-cull`) the sun pages' own prop lists
+pub mod shadow_local; // (`--local-shadow-updates`) a write drops only the sun pages it can change
+pub mod reflect_read_only; // (`--reflect-read-only`) no reflection ray the composite never reads
 pub mod veg_family; // the vegetation families: every props render model's family, or not a plant (VEGETATION-PLAN V0)
 pub mod yards; // the rear yards' ground classes in the terrain's shader (`--yard-detail`)
 pub mod probe; // facade
@@ -195,7 +204,6 @@ pub mod window_joinery; // (`--window-joinery`) the frame round a pane, filtered
 mod window_suite_tests; // every window switch at once
 pub mod pane_weather; // (`--pane-weather`) rain on window glass, and condensation inside it
 pub mod indoor_white; // (`--indoor-white`) the camera's white in a room
-pub mod room_finish; // (`--room-finish`) no facade dressing on the walls and things of a room
 pub mod one_camera; // (`--one-camera`, CA1) one metered camera with a plain response
 pub mod sensor_noise; // (`--sensor-noise`, CA1/CA2) the one camera's sensor noise in place of the display grain
 pub mod camera_colour; // (`--camera-colour`, CA1/CA7) the camera's colour rendering, fitted to the colour match
@@ -643,7 +651,8 @@ impl GpuContext {
         // (`--rt-gi`) inline ray queries, asked for only with the option, on
         // Metal only (no other backend has been tested); without them the
         // option is off and the frame is as before.
-        let ray_query = rt_scene::wanted() && info.backend == wgpu::Backend::Metal && adapter_features.contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
+        // (tests) the no-op device makes every layout and pipeline without a card (lumen/layout_tests.rs)
+        let ray_query = rt_scene::wanted() && (info.backend == wgpu::Backend::Metal || cfg!(test) && info.backend == wgpu::Backend::Noop) && adapter_features.contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
         if ray_query {
             wanted |= wgpu::Features::EXPERIMENTAL_RAY_QUERY;
         }
@@ -1093,6 +1102,7 @@ pub struct Renderer {
     /// objects in `Target::Object` / `Target::Group` writes) so steady late lists
     /// can add exact headroom instead of falling back to the full early floor.
     vis_added: std::sync::atomic::AtomicU64,
+    placed: std::sync::Mutex<shadow_local::Placed>,
     /// The far layer draws without the compacted lists (an adapter without
     /// multi-draw-indirect-count, unless `--no-far-fallback`): fixed-size
     /// lists, see `hlod::HlodGpu::draw` and `hlod_trees::FarTrees::draw`.
@@ -2360,22 +2370,25 @@ impl Renderer {
         let probe_draw_src = look::with_shader_features(city_features, || look::city_material_probe(probe_flags));
         let probe_draw_module = pipeline_threads::module(d, Some("draw-probe.wgsl"), &probe_draw_src);
         let lab_probe_face: Option<probe::LabFace> = lab::enabled().then(|| (city_features, draw_layout.clone(), std::mem::size_of::<Vertex>() as u64, attrs.to_vec(), probe_flags));
-        let probe_gpu = probe::ProbeGpu::new(
-            d,
-            &probe::ProbeInit {
-                object_buf: &object_buf,
-                group_buf: &group_buf,
-                object_count,
-                look_buf: look_gpu.look_buffer(),
-                draw_module: &probe_draw_module,
-                draw_layout: &draw_layout,
-                vertex_stride: std::mem::size_of::<Vertex>() as u64,
-                attrs: &attrs,
-                hdr_format: look::HDR_FORMAT,
-                depth_format: DEPTH_FORMAT,
-                bounded: ctx.bounded_draws,
-            },
-        );
+        let probe_init = probe::ProbeInit {
+            object_buf: &object_buf,
+            group_buf: &group_buf,
+            object_count,
+            look_buf: look_gpu.look_buffer(),
+            draw_module: &probe_draw_module,
+            draw_layout: &draw_layout,
+            vertex_stride: std::mem::size_of::<Vertex>() as u64,
+            attrs: &attrs,
+            hdr_format: look::HDR_FORMAT,
+            depth_format: DEPTH_FORMAT,
+            bounded: ctx.bounded_draws,
+        };
+        let mut probe_gpu = probe::ProbeGpu::new(d, &probe_init);
+        // (a lab) the other face shader too, for `quiet_probe_faces` to pick
+        if lab::enabled() {
+            let src = look::with_shader_features(city_features, || look::city_material_probe_variant(probe_flags, !quiet_probe_faces::on()));
+            probe_gpu.set_other_face(d, &probe_init, &pipeline_threads::module(d, Some("draw-probe.wgsl"), &src));
+        }
         perf_log::log_shader("probe-draw", &probe_draw_src, probe_t0.elapsed().as_secs_f64() * 1e3);
         // (the bounded draws: the single probe's faces take their bounds from its
         // count pass; the probe grid, which draws its faces through this list and
@@ -2738,6 +2751,7 @@ impl Renderer {
             last_view: std::sync::Mutex::new(None),
             vis_writes: std::sync::atomic::AtomicU64::new(0),
             vis_added: std::sync::atomic::AtomicU64::new(0),
+            placed: Default::default(),
             far_fallback: !ctx.compaction() && far_city::FarCity::from_env().fallback,
             color_format: init.color_format,
             sample_count: init.sample_count,
@@ -3060,6 +3074,8 @@ impl Renderer {
         if !self.lumen_history_active() { return; }
         let lamps_changed = rt_eligible && self.lumen_lamps.changed(self.look.sky.options().lights);
         if rt_eligible && !lamps_changed && !self.look.sky.is_reset_frame() { return; }
+        // (`--hit-cache-regions`) the hit cells' light may be out of date
+        if let Some(cells) = self.rt_gi.as_ref().and_then(|g| g.hit_cells()) { cells.wake(); }
         if let Some(depths) = &self.lumen_depths { depths.invalidate(); }
         // Sky history is permanently unavailable when post processing
         // is off. Never lend that screen image, but retain GI between
@@ -3494,7 +3510,7 @@ impl Renderer {
                 // Direct writes (tile eviction, tests) count as visibility writes; per-frame
                 // boat pose updates use `write_prop_poses` (`write_quiet`) and staged tile
                 // uploads go through `UploadQueue` (`note_streamed_bytes`).
-                self.note_vis_write();
+                self.note_vis_write_of("prop records", false);
             }
             _ => {}
         }
@@ -3566,7 +3582,9 @@ impl Renderer {
     /// Streamed bytes accounted for probe deferral without marking cull tables dirty
     /// (for bulk vertex, index, texture, or prop uploads that do not change cull selection).
     pub fn note_streamed_bytes(&self, bytes: u64) {
-        if bytes != 0 { self.invalidate_shadow_sources(); }
+        // (`--local-shadow-updates`) the city's own buffers say so themselves
+        // (`note_city_copy`, `write_hlod_flags_inner`)
+        if bytes != 0 { self.shadow_write("streamed bytes", false); }
         self.frame_upload_bytes.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
     }
 
@@ -3581,20 +3599,77 @@ impl Renderer {
 
     fn invalidate_for_texture(&self) {
         if !lab::toggle_bool("shadow_texture_keep", shadow_bounds::asked()) {
-            self.invalidate_shadow_sources();
+            self.shadow_write("texture", false);
+        }
+    }
+
+    /// A write that would drop the virtual sun pages, by `cause`. With
+    /// `--local-shadow-updates`, one that changes no page's `casters` keeps them.
+    fn shadow_write(&self, cause: &'static str, casters: bool) {
+        if !casters && shadow_local::on() {
+            if let Some(maps) = &self.look.virtual_maps {
+                maps.spare();
+            }
+            return;
+        }
+        if self.look.virtual_maps.is_some() {
+            cache_log::note("sun_page_writes", cause, 1);
+        }
+        self.invalidate_shadow_sources();
+    }
+
+    /// Vertices rewritten in place: the pages under their old and new places are
+    /// dropped (`--local-shadow-updates`, shadow_local.rs); else every page.
+    fn vertices_placed(&self, vertex_at: u32, vertices: &[Vertex]) {
+        let change = if shadow_local::on() && self.multiplier <= 1 {
+            self.placed.lock().unwrap().write(vertex_at, vertices)
+        } else {
+            self.placed.lock().unwrap().forget(vertex_at, vertices.len() as u32);
+            shadow_local::Change::Unknown
+        };
+        let Some(maps) = &self.look.virtual_maps else { return };
+        match change {
+            shadow_local::Change::Same => maps.spare(),
+            shadow_local::Change::Within(b) => {
+                cache_log::note("sun_page_writes", "vertices moved", 1);
+                maps.moved(b);
+            }
+            shadow_local::Change::Unknown => self.shadow_write("vertex rewrite", true),
+        }
+    }
+
+    /// Bytes `offset .. offset + len` of the city's vertices changed by another writer.
+    fn forget_placed(&self, offset: u64, len: u64) {
+        let size = std::mem::size_of::<Vertex>() as u64;
+        let first = offset / size;
+        self.placed.lock().unwrap().forget(first as u32, ((offset + len).div_ceil(size) - first) as u32);
+    }
+
+    /// A staged copy landed in `buf` (the upload stager).
+    pub(crate) fn note_city_copy(&self, buf: &wgpu::Buffer, offset: u64, len: u64) {
+        if *buf == self.vertex_buf {
+            self.forget_placed(offset, len);
+        }
+        if shadow_local::on() && (*buf == self.vertex_buf || *buf == self.index_buf || *buf == self.object_buf || *buf == self.group_buf) {
+            self.shadow_write("streamed city copy", true);
         }
     }
 
     /// A structural write that can change what the cull selects (counted.rs `ViewStep::quiet`).
     pub fn note_vis_write(&self) {
-        self.invalidate_shadow_sources();
+        self.note_vis_write_of("structural write", true);
+    }
+
+    /// `casters`: the write can change what a static sun page draws.
+    fn note_vis_write_of(&self, cause: &'static str, casters: bool) {
+        self.shadow_write(cause, casters);
         self.vis_writes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// An incremental object/group streaming delta (upper bound on newly visible objects).
     pub fn note_vis_added(&self, objs: u64) {
         if objs > 0 {
-            self.invalidate_shadow_sources();
+            self.shadow_write("objects added", true);
             self.vis_added.fetch_add(objs, std::sync::atomic::Ordering::Relaxed);
         }
     }
@@ -3618,7 +3693,7 @@ impl Renderer {
     /// lifts.rs). Bounds stay as built. With `--trace-authored`, notify only the traced chunks that
     /// reference these vertices so their next traversal and hit shader see the same pose.
     pub fn write_vertices(&self, queue: &wgpu::Queue, vertex_at: u32, vertices: &[Vertex]) {
-        self.invalidate_shadow_sources();
+        self.vertices_placed(vertex_at, vertices);
         queue.write_buffer(&self.vertex_buf, vertex_at as u64 * std::mem::size_of::<Vertex>() as u64, bytemuck::cast_slice(vertices));
         if let Some(scene) = &self.rt_scene {
             scene.vertices_written(vertex_at, vertices);
@@ -3629,7 +3704,18 @@ impl Renderer {
     /// `--refit-moved-ray-vertices` the ray structures that hold them are
     /// refitted (rt_scene/moved.rs). Off, it is `write` alone.
     pub fn write_moved(&self, queue: &wgpu::Queue, vertex_at: u32, vertices: &[Vertex]) {
-        self.write(queue, upload::Target::Vertex, u64::from(vertex_at) * std::mem::size_of::<Vertex>() as u64, bytemuck::cast_slice(vertices));
+        let offset = u64::from(vertex_at) * std::mem::size_of::<Vertex>() as u64;
+        if shadow_local::on() {
+            // as `write`, the pages told by the vertices' places
+            let t = std::time::Instant::now(); // hitch
+            let data: &[u8] = bytemuck::cast_slice(vertices);
+            self.vertices_placed(vertex_at, vertices);
+            self.frame_upload_bytes.fetch_add(data.len() as u64, std::sync::atomic::Ordering::Relaxed);
+            queue.write_buffer(&self.vertex_buf, offset, data);
+            hitch::note_write_to(hitch_target(upload::Target::Vertex), data.len() as u64, t.elapsed().as_secs_f64() * 1e3);
+        } else {
+            self.write(queue, upload::Target::Vertex, offset, bytemuck::cast_slice(vertices));
+        }
         if rt_scene::moved::on() && let Some(scene) = &self.rt_scene {
             scene.vertices_written(vertex_at, vertices);
         }
@@ -3637,7 +3723,11 @@ impl Renderer {
 
     fn write_untimed(&self, queue: &wgpu::Queue, target: upload::Target, offset: u64, data: &[u8]) {
         match target {
-            upload::Target::Vertex | upload::Target::Index => self.invalidate_shadow_sources(),
+            upload::Target::Vertex => {
+                self.forget_placed(offset, data.len() as u64);
+                self.shadow_write("vertex write", true);
+            }
+            upload::Target::Index => self.shadow_write("index write", true),
             upload::Target::Texture { .. } => self.invalidate_for_texture(),
             _ => {}
         }
@@ -3751,7 +3841,8 @@ impl Renderer {
         if self.look.options.pbr.has(brdf::PbrFeatures::LIGHTING) {
             self.look.pbr_sources.lock().unwrap().ingest(objects, vertices, indices, vertex_at, index_at);
         }
-        self.invalidate_shadow_sources();
+        self.forget_placed(vertex_at as u64 * std::mem::size_of::<Vertex>() as u64, std::mem::size_of_val(vertices) as u64);
+        self.shadow_write("model upload", true);
         queue.write_buffer(&self.vertex_buf, vertex_at as u64 * std::mem::size_of::<Vertex>() as u64, bytemuck::cast_slice(vertices));
         queue.write_buffer(&self.index_buf, index_at as u64 * 4, bytemuck::cast_slice(indices));
         for k in 0..self.multiplier {
@@ -4245,7 +4336,7 @@ impl Renderer {
     /// Upload this frame's camera (two small uniform writes; the only
     /// per-frame CPU data).
     pub fn update(&self, queue: &wgpu::Queue, cam: &Camera) {
-        settled_uniforms::frame();
+        settled_uniforms::frame(self.look.render_size());
         indirect_calls::frame();
         self.update_with(queue, cam, self.occlusion_on()); // occlusion
     }
@@ -4262,6 +4353,7 @@ impl Renderer {
     }
 
     fn update_with(&self, queue: &wgpu::Queue, cam: &Camera, occlusion: bool) {
+        icb_draws::frame(); // (`--icb-draws`) its lab toggle, for every view's next frame
         if let Some(vt) = self.cc0.active_vt() { vt.stamp(queue); }
         // (`--dynamic-res`) Publish this frame's quantized active sub-rect before any pass
         // reads `look.render_size()`, jitter, `LookUniform::drs_cur`, `skyu.drs`, or MIP bias.
@@ -4404,7 +4496,7 @@ impl Renderer {
             self.facade.update_glass(queue, None, cam.eye, self.look.decal_light().0);
         }
         if let Some(m) = &self.model_lods && m.frame(queue, self.look.out_size().1) {
-            self.invalidate_shadow_sources();
+            self.shadow_write("model levels", true);
         }
         let params = CullParams {
             planes,
@@ -4633,6 +4725,9 @@ impl Renderer {
                 motion_blur::TAPS_HIGH
             };
             mb.update(queue, cam, out_size, motion_blur::MotionBlurParams { enabled, taps, ..Default::default() });
+            if let Some(t) = self.agents.get().and_then(|a| a.turning.as_ref()).filter(|_| enabled) {
+                mb.set_wheels(queue, &t.wheels(cam, out_size));
+            }
         }
         if let Some(r) = &self.ranges {
             // each cascade's list in the blocks its cull can fill (look.rs `encode_shadows_with`).
@@ -6908,6 +7003,10 @@ impl Renderer {
     }
 
     fn write_hlod_flags_inner(&self, queue: &wgpu::Queue, flags: &[u32]) {
+        // a building its far cell covers leaves the sun lists
+        if shadow_local::on() {
+            self.shadow_write("far-cell flags", true);
+        }
         queue.write_buffer(&self.hlod_flags_buf, 0, bytemuck::cast_slice(flags));
         if let Some(r) = &self.ranges {
             r.lock().unwrap().set_hlod_flags(flags); // the kit boxes' rule (draw_ranges)

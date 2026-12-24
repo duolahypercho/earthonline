@@ -9,7 +9,7 @@
 //! What a body's mesh decides (its size, wheels and clearance) is not here: `fleet.rs`.
 use anyhow::{Context, Result, ensure};
 use eo_data::material_live::{Fields, LiveRecords, Saved};
-use eo_data::material_record::{Record, RecordSet, Value};
+use eo_data::material_record::{Param, Record, RecordSet, Value};
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -43,6 +43,14 @@ pub enum Car {
     BoxTruck,
     CityBus,
 }
+
+/// What makes a car's pull and top speed. Until `vehicle/all` `own_drive` is on, a car that uses
+/// another's record has these from that record, as it had before it had its own; an edit of its
+/// own counts either way.
+const ENGINE: [&str; 15] = [
+    "power_hp", "torque_lb_ft", "torque_rpm", "rated_rpm", "torque_curve", "low_torque_share", "launch_rpm", "limiter_rpm",
+    "gears", "reverse_gear", "final_drive", "shift_s", "automatic", "drag_area_m2", "governed_mph",
+];
 
 /// Every car and its record, in the enum's order.
 pub const CARS: [(Car, &str); 18] = [
@@ -137,6 +145,8 @@ pub struct Settings {
     pub gears: List<f64, 12>,
     pub reverse_gear: f64,
     pub final_drive: f64,
+    /// Where the car's speed limiter cuts the engine; 0 has none.
+    pub governed_mph: f64,
     /// `shift_s` in fixed steps.
     pub shift_ticks: u8,
     pub automatic: bool,
@@ -172,6 +182,8 @@ pub struct Settings {
     pub reverse_speed_mps: [f64; 2],
     /// Whether tyres slide, lock and spin: for this car, or for all (`vehicle/all`).
     pub tyre_slip: bool,
+    /// `vehicle/all`: whether each car has its own [`ENGINE`], limiter and wheels.
+    pub own_drive: bool,
     /// `vehicle/all`.
     pub air_density: f64,
     /// `vehicle/all`: grip and rolling resistance off the paving, over those on it.
@@ -185,17 +197,25 @@ pub struct Settings {
 /// A record's values, each read once.
 struct Reader<'a> {
     record: &'a Record,
+    /// The record its [`ENGINE`] is read from.
+    engine: &'a Record,
+    edits: Fields,
     read: BTreeSet<&'static str>,
 }
 
 impl<'a> Reader<'a> {
     fn new(record: &'a Record) -> Self {
-        Self { record, read: BTreeSet::new() }
+        Self { record, engine: record, edits: Fields::new(), read: BTreeSet::new() }
+    }
+
+    fn param(&mut self, name: &'static str) -> Result<&'a Param> {
+        self.read.insert(name);
+        let lent = ENGINE.contains(&name) && !self.edits.contains_key(name);
+        if lent { self.engine } else { self.record }.param(name)
     }
 
     fn number(&mut self, name: &'static str) -> Result<f64> {
-        self.read.insert(name);
-        self.record.param(name)?.number().with_context(|| format!("{}.{name}", self.record.id))
+        self.param(name)?.number().with_context(|| format!("{}.{name}", self.record.id))
     }
 
     fn switch(&mut self, name: &'static str) -> Result<bool> {
@@ -205,8 +225,7 @@ impl<'a> Reader<'a> {
     }
 
     fn list(&mut self, name: &'static str) -> Result<&'a [f64]> {
-        self.read.insert(name);
-        match &self.record.param(name)?.value {
+        match &self.param(name)?.value {
             Value::Vector(v) => Ok(v),
             v => anyhow::bail!("{}.{name} is a list, not {v:?}", self.record.id),
         }
@@ -236,6 +255,7 @@ impl<'a> Reader<'a> {
 /// What every car shares.
 #[derive(Clone, Copy)]
 struct Shared {
+    own_drive: bool,
     tyre_slip: bool,
     air_density: f64,
     bare_ground: [f64; 2],
@@ -247,6 +267,7 @@ impl Shared {
     fn read(record: &Record) -> Result<Self> {
         let mut r = Reader::new(record);
         let s = Self {
+            own_drive: r.switch("own_drive")?,
             tyre_slip: r.switch("tyre_slip")?,
             air_density: r.number("air_density")?,
             bare_ground: r.some("bare_ground")?,
@@ -260,8 +281,9 @@ impl Shared {
 }
 
 impl Settings {
-    fn read(car: Car, record: &Record, shared: Shared) -> Result<Self> {
-        let mut r = Reader::new(record);
+    fn read(car: Car, mut r: Reader, shared: Shared) -> Result<Self> {
+        let record = r.record;
+        let limited = shared.own_drive || r.edits.contains_key("governed_mph");
         let ticks = (r.number("shift_s")? / crate::tuning::FIXED_STEP_S).round();
         let s = Self {
             car,
@@ -287,6 +309,7 @@ impl Settings {
             gears: List::of(r.list("gears")?, 0.0).with_context(|| format!("{}.gears", record.id))?,
             reverse_gear: r.number("reverse_gear")?,
             final_drive: r.number("final_drive")?,
+            governed_mph: r.number("governed_mph")? * f64::from(u8::from(limited)),
             shift_ticks: ticks.clamp(1.0, 255.0) as u8,
             automatic: r.switch("automatic")?,
             upshift_share: r.some("upshift_share")?,
@@ -317,6 +340,7 @@ impl Settings {
             reverse_accel_mps2: r.number("reverse_accel_mps2")?,
             reverse_speed_mps: r.some("reverse_speed_mps")?,
             tyre_slip: r.switch("tyre_slip")? || shared.tyre_slip,
+            own_drive: shared.own_drive,
             air_density: shared.air_density,
             bare_ground: shared.bare_ground,
             crash_drive: shared.crash_drive,
@@ -341,9 +365,28 @@ pub struct Table([Settings; CARS.len()]);
 
 impl Table {
     pub fn read(set: &RecordSet) -> Result<Self> {
+        Self::build(set, None, |_| Fields::new())
+    }
+
+    /// Whether the cars can be read with their own engines and with those of the cars they use.
+    fn check(set: &RecordSet) -> Result<()> {
+        [false, true].into_iter().try_for_each(|own| Self::build(set, Some(own), |_| Fields::new()).map(|_| ()))
+    }
+
+    /// `own` in place of the switch `own_drive`; `edits` are a record's live ones.
+    fn build(set: &RecordSet, own: Option<bool>, edits: impl Fn(&str) -> Fields) -> Result<Self> {
         let get = |id: &str| set.get(id).with_context(|| format!("no record {id}"));
-        let shared = Shared::read(get(ALL)?)?;
-        let all = CARS.iter().map(|&(car, id)| Settings::read(car, get(id)?, shared)).collect::<Result<Vec<_>>>()?;
+        let mut shared = Shared::read(get(ALL)?)?;
+        shared.own_drive = own.unwrap_or(shared.own_drive);
+        let read = |&(car, id): &(Car, &str)| {
+            let record = get(id)?;
+            let engine = match &record.uses {
+                Some(used) if !shared.own_drive => get(used)?,
+                _ => record,
+            };
+            Settings::read(car, Reader { engine, edits: edits(id), ..Reader::new(record) }, shared)
+        };
+        let all = CARS.iter().map(read).collect::<Result<Vec<_>>>()?;
         let extra: Vec<_> = set.records.iter().map(|r| r.id.as_str()).filter(|id| *id != ALL && !CARS.iter().any(|(_, c)| c == id)).collect();
         ensure!(extra.is_empty(), "no car drives by {extra:?}");
         Ok(Self(all.try_into().expect("one a car")))
@@ -367,7 +410,7 @@ fn live() -> &'static Live {
             let set = RecordSet::parse(text)?;
             let table = Table::read(&set)?;
             let mut records = LiveRecords::default();
-            records.add(PATH, set, |s| Table::read(s).map(|_| ()))?;
+            records.add(PATH, set, Table::check)?;
             Ok(Live { records: Mutex::new(records), now: RwLock::new(Arc::new(table)), revision: AtomicU64::new(0) })
         };
         // No car can be built without its numbers. A broken file leaves the program's own copy.
@@ -397,7 +440,14 @@ fn change<T>(with: impl FnOnce(&mut LiveRecords) -> Result<T>) -> Result<T> {
     let out = with(&mut records)?;
     if records.revision() != before {
         let (_, set) = records.sets().next().expect("one set");
-        let table = Arc::new(Table::read(set)?);
+        // An edit can be right for the car's own engine and wrong for the one it has now.
+        let table = match Table::build(set, None, |id| records.edits(id)) {
+            Ok(table) => Arc::new(table),
+            Err(e) => {
+                records.undo()?;
+                return Err(e);
+            }
+        };
         *live().now.write().unwrap_or_else(|e| e.into_inner()) = table;
         live().revision.fetch_add(1, Ordering::Release);
     }
@@ -439,6 +489,15 @@ fn set_shared(name: &str, on: bool) {
 /// (`--car-tyre-slip`) Turn the sliding tyre on or off for every car.
 pub fn set_tyre_slip(on: bool) {
     set_shared("tyre_slip", on);
+}
+
+/// (`--car-own-drive`) Whether every car has its own engine, gears, drag, speed limiter and wheels.
+pub fn set_own_drive(on: bool) {
+    set_shared("own_drive", on);
+}
+
+pub fn own_drive() -> bool {
+    of(Car::Sedan).own_drive
 }
 
 /// (`--crash-drive`) Whether a crash changes how cars drive.

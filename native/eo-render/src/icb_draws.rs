@@ -37,6 +37,11 @@ fn switched_on() -> bool {
     *ON.get_or_init(|| crate::facade::last_switch(crate::rt_gi::process_args(), "--icb-draws", "--no-icb-draws"))
 }
 
+/// The level for the frame about to be recorded.
+fn now(colour: bool) -> u8 {
+    level(crate::lab::toggle("icb_draws").as_deref(), colour)
+}
+
 /// Before the device's first pipeline and sampler.
 pub(crate) fn device_made() {
     #[cfg(target_vendor = "apple")]
@@ -52,8 +57,7 @@ pub(crate) fn device_made() {
 pub(crate) fn frame() {
     #[cfg(target_vendor = "apple")]
     if switched_on() {
-        let toggle = crate::lab::toggle("icb_draws");
-        wgpu_hal::metal::set_indirect_command_draws_level(level(toggle.as_deref(), colour_switched_on()));
+        wgpu_hal::metal::set_indirect_command_draws_level(now(colour_switched_on()));
     }
 }
 

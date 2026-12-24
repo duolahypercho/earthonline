@@ -94,7 +94,9 @@ pub struct DentCars {
     /// Each one's block: (its revision, the body it was made for, its scuffs' paints as found,
     /// the block).
     blocks: HashMap<u64, (u16, u32, u64, Vec<[u32; 4]>)>,
-    /// This frame's marked cars, by record key and current draw index.
+    /// The cars to find besides (one_car.rs), by record key.
+    pub watched: Vec<u64>,
+    /// This frame's marked and watched cars, by record key and current draw index.
     found: Vec<(u64, usize)>,
     /// (CM11's paint transfer) The paint of each car a record's entry was with, as last found
     /// drawn (`feed::mark_paint`); kept while some record names it.
@@ -132,30 +134,35 @@ impl DentCars {
     /// and the paint of each car drawn that a record's entry was with.
     pub fn find(&mut self, base: &[GpuAgent], slots: &[VehicleSlot], extras: &[GpuAgent], named: &[(u64, usize, u32)]) {
         self.found.clear();
-        if self.records.is_empty() {
+        if !self.finding() {
             return;
         }
-        let with = |key: u64| key != WORLD_KEY && self.records.values().any(|r| r.hits.iter().any(|h| h.other == Some(key)));
-        let mut seen: Vec<(u64, u32)> = Vec::new();
-        for s in slots {
-            let Some(a) = base.get(s.index) else { continue };
-            if self.records.contains_key(&s.id) {
-                self.found.push((s.id, s.index));
+        let moving = slots.iter().filter_map(|s| Some((s.id, s.index, base.get(s.index)?)));
+        let own = named.iter().filter_map(|&(key, i, model)| Some((key, base.len() + i, extras.get(i).filter(|a| a.model == model)?)));
+        self.see(moving.chain(own));
+    }
+
+    /// Whether any car is to be found this frame.
+    pub fn finding(&self) -> bool {
+        !self.records.is_empty() || !self.watched.is_empty()
+    }
+
+    /// The marked and watched ones of `cars` (key, place in the list, instance), found; and the
+    /// paint of each that a record's entry was with.
+    pub fn see<'a>(&mut self, cars: impl Iterator<Item = (u64, usize, &'a GpuAgent)>) {
+        for (key, i, a) in cars {
+            if self.records.contains_key(&key) || self.watched.contains(&key) {
+                self.found.push((key, i));
             }
-            if with(s.id) {
-                seen.push((s.id, mark_paint(a.color)));
+            if key != WORLD_KEY && self.records.values().any(|r| r.hits.iter().any(|h| h.other == Some(key))) {
+                self.paints.insert(key, mark_paint(a.color));
             }
         }
-        for &(key, i, model) in named {
-            let Some(a) = extras.get(i).filter(|a| a.model == model) else { continue };
-            if self.records.contains_key(&key) {
-                self.found.push((key, base.len() + i));
-            }
-            if with(key) {
-                seen.push((key, mark_paint(a.color)));
-            }
-        }
-        self.paints.extend(seen);
+    }
+
+    /// The cars found, with their places in the list.
+    pub fn found(&self) -> &[(u64, usize)] {
+        &self.found
     }
 
     /// Each removal shifts later cars, including the extras. A hidden car
@@ -199,7 +206,7 @@ impl DentCars {
     /// as found changed). A car whose body has no cage is drawn undented, its marks drawn.
     pub fn draws(&mut self, dents: &DentStream, list: &[GpuAgent], focus: [f64; 3]) -> Vec<DentDraw<'_>> {
         let mut at: Vec<(f32, u32, u64, u32)> = Vec::new(); // (distance², place, key, body)
-        for &(key, i) in &self.found {
+        for &(key, i) in self.found.iter().filter(|(key, _)| self.records.contains_key(key)) {
             let Some(car) = list.get(i) else { continue };
             let d = [0, 1, 2].map(|k| car.pos[k] - focus[k] as f32);
             at.push((d[0] * d[0] + d[1] * d[1] + d[2] * d[2], i as u32, key, car.model));
@@ -656,6 +663,28 @@ mod tests {
         filtered.push(car);
         let last = cars.draws(&stream, &filtered, [0.0; 3]);
         assert_eq!(last.iter().map(|d| (d.key, d.agent)).collect::<Vec<_>>(), [(player, 1)]);
+    }
+
+    /// A parked car joins the list after the others; one with a record is drawn with it, and one
+    /// that is only watched is found and gets no dents.
+    #[test]
+    fn a_hit_parked_car_is_drawn_with_its_dents() {
+        let parked = GpuAgent { model: 3, color: 0xff11_2233, pos: [4.0, 0.0, 9.0], ..Default::default() };
+        let other = GpuAgent { pos: [9.0, 0.0, 9.0], ..parked };
+        let id = crate::agents::parked_id(&parked);
+        let hit = DamageHit { point: [0.6, 0.5, 2.4], dir: [0.0, 0.0, -1.0], energy_j: 480.0, closing_mps: 1.1, other_kg: 1575.0, tick: 61, hits: 1, slide: [0.3, 0.0, 0.0], other: None };
+        let mut book = DamageBook::default();
+        book.put(id, DamageRecord { hits: vec![hit], rev: 1, ..Default::default() });
+        let stream = DentStream { models: vec![DentModel { model: 3, points: vec![[0.0; 3]; 5], wheels: Default::default() }], ..Default::default() };
+        let mut cars = DentCars::default();
+        assert!(!cars.finding());
+        cars.publish(&book);
+        cars.watched = vec![crate::agents::parked_id(&other)];
+        cars.find(&[other], &[VehicleSlot { id: 5, index: 0 }], &[], &[]);
+        let list = [other, parked, other];
+        cars.see([(id, 1, &parked), (crate::agents::parked_id(&other), 2, &other)].into_iter());
+        assert_eq!(cars.found(), [(id, 1), (crate::agents::parked_id(&other), 2)]);
+        assert_eq!(cars.draws(&stream, &list, [0.0; 3]).iter().map(|d| (d.key, d.agent)).collect::<Vec<_>>(), [(id, 1)]);
     }
 
     /// (CM11's marks) A car with an entry and no dent gets a block of its marks alone (no cage

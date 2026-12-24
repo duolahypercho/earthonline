@@ -951,6 +951,11 @@ fn periodic_road_source(id: &str, enabled: bool) -> bool {
     enabled && id == "worn_asphalt"
 }
 
+/// Which detail tiles are cooked seamless: the road's alone, or (`--seamless-detail`) every one.
+fn periodic_source(id: &str, roads: bool, every: bool) -> bool {
+    every || periodic_road_source(id, roads)
+}
+
 fn detail_cache_key(a: &Cc0Asset, periodic: bool, rough_mips: bool) -> String {
     let mut h = Sha256::new();
     h.update(COOK_VERSION.as_bytes());
@@ -989,23 +994,28 @@ fn periodic_detail_at(hp: &[[f32; 3]], res: usize, x: usize, y: usize) -> [f32; 
 
 /// Cook a detail map with the original border fade.
 pub fn cook_detail_cached(root: &Path, slot: usize, cache_dir: Option<&Path>) -> Result<CookedSet> {
-    cook_detail_cached_with_options(root, slot, cache_dir, false)
+    cook_detail_cached_with_options(root, slot, cache_dir, false, false)
 }
 
-/// The periodic cook changes only the worn asphalt detail source. The same
-/// verified maps, crop origin, texel pitch, compression and mip chain apply.
+/// The periodic cook changes only the worn asphalt detail source, or with `every` all of them. The
+/// same verified maps, crop origin, texel pitch, compression and mip chain apply.
+///
+/// The original cook fades a tile's grain out over its border. Flat grain has no cavities, so the
+/// border is lighter than the middle (white stucco: 7 % more ambient light), and each repeat draws
+/// a light line: on stucco a grid of 0.40 m, turned 37 degrees like the lookup in cc0.wgsl.
 pub fn cook_detail_cached_with_options(
     root: &Path,
     slot: usize,
     cache_dir: Option<&Path>,
     periodic_roads: bool,
+    every: bool,
 ) -> Result<CookedSet> {
     let t = std::time::Instant::now();
     let id = *DETAIL_SOURCES.get(slot).ok_or_else(|| anyhow!("detail slot {slot} out of range"))?;
     let man = Cc0Manifest::get();
     let a = man.asset(id).ok_or_else(|| anyhow!("detail source {id} is not in the manifest"))?;
     let res = DECAL_RES as usize;
-    let periodic = periodic_road_source(id, periodic_roads);
+    let periodic = periodic_source(id, periodic_roads, every);
     let use_rough_mips = rough_mips();
     let key = detail_cache_key(a, periodic, use_rough_mips);
     let file = cache_root(cache_dir).map(|c| c.join(format!("detail-{id}-{key}.eocc")));
@@ -1068,26 +1078,32 @@ pub fn cook_detail_cached_with_options(
     Ok(s)
 }
 
+/// One texel of a detail tile: the normal's slopes, the roughness step and the cavity light.
+fn detail_texel(hp: &[[f32; 3]], res: usize, x: usize, y: usize, periodic: bool) -> [f32; 4] {
+    let border = DETAIL_OVERLAP as f32;
+    let wx = ((x as f32).min((res - 1 - x) as f32) / border).clamp(0.0, 1.0);
+    let wy = ((y as f32).min((res - 1 - y) as f32) / border).clamp(0.0, 1.0);
+    let (d, fade) = if periodic {
+        (periodic_detail_at(hp, res, x, y), 1.0)
+    } else {
+        (hp[y * res + x], wx * wy)
+    };
+    let dx = (d[0] * 1.35 * fade).clamp(-0.92, 0.92);
+    let dy = (d[1] * 1.35 * fade).clamp(-0.92, 0.92);
+    let dr = (d[2] * 1.50 * fade).clamp(-0.48, 0.48);
+    let cavity = (1.0 - (dx * dx + dy * dy).sqrt() * 0.45).clamp(0.55, 1.0);
+    [dx, dy, dr, cavity]
+}
+
 fn pack_detail_tile(id: &str, hp: &[[f32; 3]], periodic: bool, use_rough_mips: bool) -> CookedSet {
     let res = DECAL_RES as usize;
     let mut alb = vec![[0.5f32, 0.5, 0.5, 1.0]; res * res];
     let mut nrm = vec![[0.5f32, 0.5, 0.0, 1.0]; res * res];
     let mut rhm = vec![[0.5f32, 1.0, 0.5, 0.0]; res * res];
-    let border = DETAIL_OVERLAP as f32;
     for y in 0..res {
-        let wy = ((y as f32).min((res - 1 - y) as f32) / border).clamp(0.0, 1.0);
         for x in 0..res {
-            let wx = ((x as f32).min((res - 1 - x) as f32) / border).clamp(0.0, 1.0);
             let idx = y * res + x;
-            let (d, fade) = if periodic {
-                (periodic_detail_at(hp, res, x, y), 1.0)
-            } else {
-                (hp[idx], wx * wy)
-            };
-            let dx = (d[0] * 1.35 * fade).clamp(-0.92, 0.92);
-            let dy = (d[1] * 1.35 * fade).clamp(-0.92, 0.92);
-            let dr = (d[2] * 1.50 * fade).clamp(-0.48, 0.48);
-            let cavity = (1.0 - (dx * dx + dy * dy).sqrt() * 0.45).clamp(0.55, 1.0);
+            let [dx, dy, dr, cavity] = detail_texel(hp, res, x, y, periodic);
             nrm[idx] = [dx * 0.5 + 0.5, dy * 0.5 + 0.5, 0.0, 1.0];
             rhm[idx] = [dr + 0.5, cavity, 0.5 + dr * 0.5, 0.0];
             let lum = (0.5 + dr * 0.25).clamp(0.25, 0.75);
@@ -1543,6 +1559,49 @@ mod tests {
                 assert_ne!(periodic, detail_cache_key(asset, periodic_road_source(id, true), !rough));
             }
         }
+    }
+
+    #[test]
+    fn seamless_detail_covers_every_source_and_keeps_the_roads_entry() {
+        for id in DETAIL_SOURCES {
+            assert!(periodic_source(id, false, true), "{id}");
+            assert_eq!(periodic_source(id, true, false), id == "worn_asphalt", "{id}");
+            assert!(!periodic_source(id, false, false), "{id}");
+            // the road's seamless tile is one and the same whichever switch asks for it
+            assert_eq!(detail_cache_key(Cc0Manifest::get().asset(id).unwrap(), true, true),
+                detail_cache_key(Cc0Manifest::get().asset(id).unwrap(), periodic_source(id, true, true), true));
+        }
+    }
+
+    #[test]
+    fn a_seamless_detail_tile_has_no_lighter_border() {
+        let res = 256;
+        let pitch = res + DETAIL_OVERLAP + 2 * DETAIL_RADIUS;
+        let mut seed = 40961_u32;
+        let mut sample = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) as f32 / 16777216.0 - 0.5
+        };
+        let src: Vec<_> = (0..pitch * pitch).map(|_| [sample(), sample(), sample()]).collect();
+        let wide = extract_highpass_detail(&src, pitch, DETAIL_RADIUS);
+        let square: Vec<_> = (0..res * res).map(|i| wide[(i / res + DETAIL_RADIUS) * pitch + i % res + DETAIL_RADIUS]).collect();
+        // the cavity light of the outer 8 texels against the tile's middle
+        let border_over_middle = |hp: &[[f32; 3]], periodic: bool| {
+            let (mut sum, mut count) = ([0f64; 2], [0f64; 2]);
+            for y in 0..res {
+                for x in 0..res {
+                    let edge = x.min(y).min(res - 1 - x).min(res - 1 - y);
+                    let k = if edge < 8 { 0 } else if edge >= DETAIL_OVERLAP { 1 } else { continue };
+                    sum[k] += detail_texel(hp, res, x, y, periodic)[3] as f64;
+                    count[k] += 1.0;
+                }
+            }
+            (sum[0] / count[0]) / (sum[1] / count[1])
+        };
+        let faded = border_over_middle(&square, false);
+        let seamless = border_over_middle(&wide, true);
+        assert!(faded > 1.05, "the fade no longer lightens the border: {faded}");
+        assert!((0.99..1.01).contains(&seamless), "the seamless border differs from the middle: {seamless}");
     }
 
     #[test]

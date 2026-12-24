@@ -32,9 +32,24 @@ pub struct Shown {
     pub age: f32,
 }
 
+/// One car with an edit of its own. Its instance's third clip byte is its place in the list, from 1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OwnWear {
+    pub color: u32,
+    pub model: u32,
+    /// Its clip bytes are its panels: its own key's place in the table takes the edit.
+    pub panels: bool,
+    pub shown: Shown,
+}
+
 impl Shown {
     pub fn of(s: &LiveRecords) -> Result<Self> {
-        let here = crate::wall_settings::everywhere(s);
+        Self::at(s, None)
+    }
+
+    /// `object`'s own, and what the city or the world gives it where it sets none.
+    pub fn at(s: &LiveRecords, object: Option<&str>) -> Result<Self> {
+        let here = eo_data::scoped::Here { object, ..crate::wall_settings::everywhere(s) };
         let get = |name| s.resolve_number(&format!("{RECORD}.{name}"), &here, 1.0).map(|v| v as f32);
         Ok(Self { dirt: get("dirt")?, age: get("age")? })
     }
@@ -59,7 +74,11 @@ const HEADER_ROW: u32 = CLASSES * KEYS / KEYS_ROW;
 /// The model handle rows after the header: 4 texels a model (FL, FR, RL, RR xyz), 48 a row.
 const HANDLES_PER_ROW: u32 = WIDTH / 4;
 const HANDLE_ROWS: u32 = 4;
-const HEIGHT: u32 = HEADER_ROW + 1 + HANDLE_ROWS;
+/// The row of the cars with an edit of their own (car_age.wgsl `AG_AGE_OWN`).
+const OWN_ROW: u32 = HEADER_ROW + 1 + HANDLE_ROWS;
+const HEIGHT: u32 = OWN_ROW + 1;
+/// The most cars with an edit of their own.
+pub const OWN: usize = KEYS_ROW as usize - 1;
 /// Models the header row can mark (one bit each after its first texel).
 const MODELS: usize = (WIDTH as usize - 1) * 128;
 
@@ -166,6 +185,37 @@ pub fn model_handles(lib: &eo_agents::library::Library) -> Vec<[[f32; 3]; 4]> {
     out
 }
 
+/// The texels of the table's `slot`-th car.
+fn place(slot: u32) -> std::ops::Range<usize> {
+    let at = ((slot / KEYS_ROW) * WIDTH + (slot % KEYS_ROW) * KEY_TEXELS) as usize;
+    at..at + KEY_TEXELS as usize
+}
+
+/// The state of key `slot` (the fleet's after the private cars') on `day`, as the shader reads it.
+fn car(d: &WearData, day: i64, rain: &RainCalendar, slot: u32, shown: Shown) -> [[u32; 4]; KEY_TEXELS as usize] {
+    let s = if slot < KEYS { CarState::from_id(slot, d) } else { CarState::fleet_from_id(slot, d) };
+    let i = s.inputs(day, rain, 0.0, PaintClass::Other);
+    let of = |i: &WearInputs| Wear::of(i, d).times(shown.dirt, shown.age);
+    let coat = [PaintClass::Dark, PaintClass::LightMetallic, PaintClass::Other].map(|paint| of(&WearInputs { paint, ..i }).clearcoat);
+    [
+        of(&i).pack(s.seed),
+        [(i.days_since_wash as f32).to_bits(), s.age_years.to_bits(), s.seed as u32, u32::from(s.model_year)],
+        [coat[0].to_bits(), coat[1].to_bits(), coat[2].to_bits(), 0],
+    ]
+}
+
+/// Write the cars with an edit of their own into table `t`: each as its own key has it, but for
+/// the edit.
+fn write_own(t: &mut [[u32; 4]], d: &WearData, day: i64, fleet: &[bool], own: &[OwnWear]) {
+    let rain = RainCalendar::new(day, d);
+    for (i, o) in own.iter().take(OWN).enumerate() {
+        let class = u32::from(fleet.get(o.model as usize).copied().unwrap_or(false));
+        let slot = class * KEYS + key(o.color, o.model);
+        let to = if o.panels { slot } else { OWN_ROW * KEYS_ROW + 1 + i as u32 };
+        t[place(to)].copy_from_slice(&car(d, day, &rain, slot, o.shown));
+    }
+}
+
 /// The state table on day `day` (texels, `WIDTH` x `HEIGHT`, row-major); `fleet` marks the
 /// models (by index) that are fleet bodies; `handles` holds each model's four handle
 /// centres (model_handles); `shown` is the live settings'.
@@ -173,16 +223,7 @@ pub fn table(d: &WearData, day: i64, textures_in: bool, fleet: &[bool], handles:
     let rain = RainCalendar::new(day, d);
     let mut t = vec![[0u32; 4]; (WIDTH * HEIGHT) as usize];
     for slot in 0..CLASSES * KEYS {
-        let key = slot % KEYS;
-        let s = if slot < KEYS { CarState::from_id(key, d) } else { CarState::fleet_from_id(KEYS + key, d) };
-        let i = s.inputs(day, &rain, 0.0, PaintClass::Other);
-        let of = |i: &WearInputs| Wear::of(i, d).times(shown.dirt, shown.age);
-        let w = of(&i);
-        let coat = [PaintClass::Dark, PaintClass::LightMetallic, PaintClass::Other].map(|paint| of(&WearInputs { paint, ..i }).clearcoat);
-        let at = ((slot / KEYS_ROW) * WIDTH + (slot % KEYS_ROW) * KEY_TEXELS) as usize;
-        t[at] = w.pack(s.seed);
-        t[at + 1] = [(i.days_since_wash as f32).to_bits(), s.age_years.to_bits(), s.seed as u32, u32::from(s.model_year)];
-        t[at + 2] = [coat[0].to_bits(), coat[1].to_bits(), coat[2].to_bits(), 0];
+        t[place(slot)].copy_from_slice(&car(d, day, &rain, slot, shown));
     }
     let head = (HEADER_ROW * WIDTH) as usize;
     t[head] = [(d.dark_below as f32).to_bits(), (d.light_above as f32).to_bits(), (d.snapshot_year as f32).to_bits(), f32::from(u8::from(textures_in)).to_bits()];
@@ -221,6 +262,7 @@ struct State {
     shown: Shown,
     /// The settings' revision `shown` was read at.
     seen: u64,
+    own: Vec<OwnWear>,
     textures_in: bool,
     job: Option<mpsc::Receiver<Result<[Vec<Vec<u8>>; 2], String>>>,
     note: Option<String>,
@@ -278,7 +320,7 @@ impl AgeGpu {
             maps.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() }),
         ];
         let mut bytes = 0;
-        let mut state = State { day: None, shown: Shown::default(), seen: 0, textures_in: false, job: None, note: None };
+        let mut state = State { day: None, shown: Shown::default(), seen: 0, own: vec![], textures_in: false, job: None, note: None };
         if on {
             let mut live = material_live::store();
             match live.add_settings() {
@@ -342,6 +384,15 @@ impl AgeGpu {
         }
     }
 
+    /// The cars with an edit of their own, for the table's next `update`.
+    pub(crate) fn set_own(&self, own: &[OwnWear]) {
+        let mut s = self.state.lock().unwrap();
+        if s.own != own {
+            s.own = own.to_vec();
+            s.day = None;
+        }
+    }
+
     /// The textures now, on this thread (tests, captures), and the table; why not, if not.
     pub(crate) fn preload(&self, queue: &wgpu::Queue) -> Option<String> {
         let data = self.data.as_ref()?;
@@ -387,7 +438,8 @@ impl AgeGpu {
     }
 
     fn write_table(&self, queue: &wgpu::Queue, data: &WearData, day: i64, s: &State) {
-        let t = table(data, day, s.textures_in, &self.fleet, &self.handles, s.shown);
+        let mut t = table(data, day, s.textures_in, &self.fleet, &self.handles, s.shown);
+        write_own(&mut t, data, day, &self.fleet, &s.own);
         queue.write_texture(
             wgpu::TexelCopyTextureInfo { texture: &self.state_tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
             bytemuck::cast_slice(&t),
@@ -483,6 +535,39 @@ mod tests {
         let clean = at(r#"{"world": {"car/wear.age": 0}}"#);
         assert!((0..CLASSES * KEYS).all(|k| clean[(k / KEYS_ROW * WIDTH + k % KEYS_ROW * KEY_TEXELS) as usize + 2] == [0; 4]), "no clear coat has failed");
         assert!(s.set_layer(eo_data::scoped::Layer { at: serde_json::from_str(r#"{"world": {"car/wear.dirt": 9}}"#).unwrap(), ..Default::default() }).is_err(), "its bounds");
+    }
+
+    /// One car's own edit is a row of its own with that car's age and seed; every other car's
+    /// bytes stay. A car whose clip bytes are its panels has it at its key's place.
+    #[test]
+    fn car_age_one_car_takes_an_edit_of_its_own() {
+        let d = WearData::compiled().unwrap();
+        let day = epoch_day(d.snapshot_year as i64, 6, 1);
+        let mut s = LiveRecords::default();
+        s.add_settings().unwrap();
+        let at = serde_json::from_str(r#"{"object/car/player": {"car/wear.dirt": 3}, "world": {"car/wear.dirt": 0.5, "car/wear.age": 2}}"#).unwrap();
+        s.set_layer(eo_data::scoped::Layer { at, ..Default::default() }).unwrap();
+        let (all, mine) = (Shown::of(&s).unwrap(), Shown::at(&s, Some("car/player")).unwrap());
+        assert_eq!((all, mine, Shown::at(&s, Some("car/2a")).unwrap()), (Shown { dirt: 0.5, age: 2.0 }, Shown { dirt: 3.0, age: 2.0 }, all));
+
+        let fleet = [false, true, false];
+        let plain = table(&d, day, true, &fleet, &[], all);
+        let cars = [(0x204060, 0, false), (0x204060, 1, false), (0x808080, 2, true)];
+        let own = cars.map(|(color, model, panels)| OwnWear { color, model, panels, shown: mine });
+        let mut t = plain.clone();
+        write_own(&mut t, &d, day, &fleet, &own);
+        let mut changed: Vec<usize> = (0..t.len()).filter(|&i| t[i] != plain[i]).collect();
+        for (i, o) in own.iter().enumerate() {
+            let key = u32::from(fleet[o.model as usize]) * KEYS + key(o.color, o.model);
+            let to = place(if o.panels { key } else { OWN_ROW * KEYS_ROW + 1 + i as u32 });
+            let (was, now) = (Wear::unpack(plain[place(key).start]), Wear::unpack(t[to.start]));
+            assert!(now.film > was.film && now.dust_top > was.dust_top && (now.swirls, now.dings) == (was.swirls, was.dings), "{was:?} {now:?}");
+            assert_eq!(t[to.start + 1], plain[place(key).start + 1], "its age and seed");
+            changed.retain(|i| !to.contains(i));
+        }
+        assert!(changed.is_empty(), "{changed:?}");
+        let wgsl = include_str!("car_age.wgsl");
+        assert!(wgsl.contains("(AG_AGE_HANDLE_ROW + 4u) * AG_AGE_KEYS_ROW") && HANDLE_ROWS == 4 && OWN <= 255, "the shader's place for it");
     }
 
     /// The handle record carries four finite centres (12 values) for every fleet row body.

@@ -203,4 +203,20 @@ Scanned surfaces and fonts used in this set:
 - https://polyhaven.com/a/metal_trash_can: GurJas Studios, CC0-1.0
 - https://polyhaven.com/a/white_stucco_02: Dimitrios Savva, CC0-1.0
 
-Licences of the items: CC0-1.0 140, project generation; fabric and wood scans CC0-1.0 1
+## floor: 6 items
+
+| item | from | author | licence | source |
+|---|---|---|---|---|
+| floor_oak_dining | oak strip floor, 57 mm, dining | Charlotte Baglioni, Dario Barresi and Jenelle van Heerden (scans); boards and wear by script | CC0-1.0 | [page](https://polyhaven.com/a/old_wooden_floor_01) |
+| floor_oak_entry | oak strip floor, 57 mm, entry | Charlotte Baglioni, Dario Barresi and Jenelle van Heerden (scans); boards and wear by script | CC0-1.0 | [page](https://polyhaven.com/a/old_wooden_floor_01) |
+| floor_oak_hall_cross | oak strip floor, 57 mm, hall cross | Charlotte Baglioni, Dario Barresi and Jenelle van Heerden (scans); boards and wear by script | CC0-1.0 | [page](https://polyhaven.com/a/old_wooden_floor_01) |
+| floor_oak_hall_long | oak strip floor, 57 mm, hall long | Charlotte Baglioni, Dario Barresi and Jenelle van Heerden (scans); boards and wear by script | CC0-1.0 | [page](https://polyhaven.com/a/old_wooden_floor_01) |
+| floor_oak_living | oak strip floor, 57 mm, living | Charlotte Baglioni, Dario Barresi and Jenelle van Heerden (scans); boards and wear by script | CC0-1.0 | [page](https://polyhaven.com/a/old_wooden_floor_01) |
+| floor_oak_threshold_100 | oak strip floor, 57 mm, threshold 100 | Charlotte Baglioni, Dario Barresi and Jenelle van Heerden (scans); boards and wear by script | CC0-1.0 | [page](https://polyhaven.com/a/old_wooden_floor_01) |
+
+Scanned surfaces and fonts used in this set:
+
+- https://polyhaven.com/a/old_wooden_floor_01: Charlotte Baglioni and Dario Barresi, CC0-1.0
+- https://polyhaven.com/a/old_wooden_floor_02: Charlotte Baglioni and Jenelle van Heerden, CC0-1.0
+
+Licences of the items: CC0-1.0 146, project generation; fabric and wood scans CC0-1.0 1

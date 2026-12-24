@@ -1523,6 +1523,15 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx_raw: vec3<f32>, dpy_raw: vec3
         }
     }
 // sf:end
+// sf:FRONTAGE_WALK_TONE+
+    wx_poured = cls == SC_FOOTWAY && !slab_plaza && cc0_p_plaza.w < 0.05;
+// sf:end
+// sf:FRONTAGE_WALK_TONE&STREETSCAPE_LOOK+
+    if (ssl_no_slabs && (SF_REAL_PAVING || SF_REAL_SWITCHBACKS)) {
+        let wx_mid = (vo_ss_meta(in).x >> 8u) & 255u;
+        wx_poured = wx_poured && ((wx_mid & RP_PACKED_BIT) == 0u || rp_is_scored_concrete(wx_mid & 15u));
+    }
+// sf:end
     if (in.aux.y >= 0.0 && near_scan && cc0_street) {
         // The kerb-line coordinate's world-xz gradient (the walk's or the gutter's across direction), from its screen derivatives.
         let rx = cc0_drx;
@@ -3965,6 +3974,37 @@ fn kit_chart(uv: vec2f, dx: vec2f, dy: vec2f, px: vec3f, py: vec3f, n: vec3f) ->
     return KitChart(true, uv, dx, dy, basis);
 }
 
+// sf:INDOOR_FINISH&INTERIOR_VOLUMES+
+// Whether this fragment's surface faces a room and not the weather (`shade` asks once).
+var<private> ivf_indoors: bool = false;
+
+// A point 5 cm off the face, along its normal, lies in a volume sealed from the sky. (An outer
+// wall's street face looks away from the volume behind it.) `iv_eval`'s weight falls off toward
+// the windows and open doors, for the light: rain does not come in there, so this asks for the
+// box alone.
+fn ivf_look(world: vec3<f32>, n: vec3<f32>) -> bool {
+    let p = world + n * 0.05;
+    let count = iv_count();
+    if (count == 0u || !iv_possible(p, look.lx[53], look.lx[54], look.lx[55], look.lx[56], look.lx[57], look.lx[58])) {
+        return false;
+    }
+    let nu = iv_nu(p.y);
+    for (var i = 0u; i < count; i = i + 1u) {
+        let yb = lx_interiors[i + nu].y_bounds_flags;
+        if (p.y < yb.x - 0.05 || p.y > yb.y + 0.05 || (u32(max(yb.z, 0.0) + 0.5) & IV_SEAL_SKY) == 0u) {
+            continue;
+        }
+        let oe = lx_interiors[i + nu].origin_extent;
+        let ib = lx_interiors[i + nu].inv_basis;
+        let l = vec2<f32>(dot(p.xz - oe.xy, ib.xy), dot(p.xz - oe.xy, ib.zw));
+        if (all(l > vec2<f32>(0.0)) && all(l < oe.zw)) {
+            return true;
+        }
+    }
+    return false;
+}
+// sf:end
+
 fn shade(in: VOut) -> vec4<f32> {
     var m = materials[in.material];
     if ((m.flags & F_TRUE_NITS) != 0u) {
@@ -4013,7 +4053,6 @@ fn shade(in: VOut) -> vec4<f32> {
     cc0_dry = dpdy(in.rel); // cc0
     cc0_n_curv = length(dpdx(in.normal)) + length(dpdy(in.normal)); // cc0
     cc0_wall_hit = false; // cc0
-    cc0_indoors = false;
     cc0_reset_post(); // cc0
     let v = normalize(frame.cam_pos.xyz - in.world);
     gg3_sand_slope = select(0.0, in.aux.y * GG3_SAND_SLOPE_FULL, in.aux.y > 0.004);
@@ -4542,6 +4581,11 @@ fn shade(in: VOut) -> vec4<f32> {
         lm_beach_swash_wet(&s, in.world, in.aux.x / 1.5 - 64.0);
 // sf:end
     }
+// sf:INDOOR_FINISH&INTERIOR_VOLUMES+
+    if ((m.flags & (F_GLASS | F_BLEND | F_STREET)) == 0u) {
+        ivf_indoors = ivf_look(in.world, n);
+    }
+// sf:end
     // Bridges, landmarks, open spaces, and tagged structures: 4K CC0 PBR detail around their vertex/surface colour.
     var fg_opt = -1;
     if ((m.flags & F_VERTEX_COLOUR) != 0u && (objects[in.object].kind & 255u) != 1u && !lm_road_or_marking
@@ -4672,9 +4716,6 @@ fn shade(in: VOut) -> vec4<f32> {
     if (regional_kit_uv(objects[in.object])) {
         chart = kit_chart(in.ft, scan_dx, scan_dy, dpx, dpy, n);
     }
-// sf:INTERIOR_VOLUMES+
-    cc0_indoors = rf_on() && CITY_CLASS != CITY_STREET && rf_indoors(in.world, n); // (`--room-finish`)
-// sf:end
     let cc0_done = CITY_CLASS != CITY_GLASS && (m.flags & F_TEXTURED) != 0u && (m.flags & F_GLASS) == 0u && cc0_surface(&s, m, in.material, in.world, n, dpx, dpy, vcol, in.object, false, chart);
     if (cc0_done) {
 // sf:CONTINUOUS_SURFACES+
@@ -5054,14 +5095,17 @@ fn shade(in: VOut) -> vec4<f32> {
     // (kit, Blender, procedural & authored downtown towers `lm_kind == 7`), excluding hero monuments/palms.
     let pbr_kind = objects[in.object].kind & 255u;
     let pbr_bldg_wall = !cc0_wall_hit
-        && !cc0_indoors
         && !lm_road_or_marking
         && CITY_CLASS != CITY_STREET
         && CITY_CLASS != CITY_GLASS
         && (m.flags & (F_GLASS | F_BLEND | F_STREET)) == 0u
         && abs(n.y) < 0.65
         && (pbr_kind == 0u || pbr_kind == 4u || pbr_kind == 5u || lm_kind(m.flags) == 7u);
-    if (pbr_bldg_wall) {
+    if (pbr_bldg_wall
+// sf:INDOOR_FINISH&INTERIOR_VOLUMES+
+        && !ivf_indoors
+// sf:end
+    ) {
         let pbr_ob = objects[in.object];
         let pbr_fr = fa_frame(n);
         let pbr_dist = length(frame.cam_pos.xyz - in.world);
@@ -7317,7 +7361,6 @@ fn shade(in: VOut) -> vec4<f32> {
     //   macro weathering, curvature edge wear, rust/verdigris/moss without overwriting the 4K CC0 micro-normal map.
     if (CITY_CLASS != CITY_STREET
         && CITY_CLASS != CITY_GLASS
-        && !cc0_indoors
         && (m.flags & (F_GLASS | F_BLEND | F_STREET)) == 0u
         && s.env != ENV_PARK_LAKE && s.env != ENV_INDOOR_WATER && s.env != ENV_WET_FILM) {
         var gp_stag_u = 0u;
@@ -7358,7 +7401,7 @@ fn shade(in: VOut) -> vec4<f32> {
     }
 // sf:end
 // sf:EDGE_ROUND|ORGANIC_WARP+
-    if (!cc0_indoors) {
+    {
         let gp_fw = max(length(dpx), length(dpy));
         let gp_dist = length(frame.cam_pos.xyz - in.world);
         let gp_ob = objects[in.object];

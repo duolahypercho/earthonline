@@ -9,6 +9,7 @@
       "source": "derived: the switches of the driving model",
       "note": "every car on the road",
       "params": {
+        "own_drive": {"value": 0, "bounds": [0, 1], "note": "1: every car has its own power, torque, gears, drag and speed limiter, and one the player takes stands on its own wheels (--car-own-drive). 0: a car that uses another's record has that car's, and no limiter works, but for what is edited live"},
         "tyre_slip": {"value": 0, "bounds": [0, 1], "note": "1: tyres lose grip as they slide and as they are loaded, brakes can lock a wheel and power can spin one (--car-tyre-slip)"},
         "air_density": {"value": 1.225, "bounds": [0, 2], "unit": "kg/m3", "source": "ISO 2533 standard atmosphere at sea level, 15 C"},
         "bare_ground": {"value": [1, 1], "bounds": [0.05, 20], "source": "derived: the value that changes nothing", "note": "tyre grip and rolling resistance on bare ground (no street, kerb or deck under the wheel), over those on the road. Dry grass has about half the road's grip"},
@@ -44,6 +45,7 @@
         "gears": {"value": [4.58, 2.96, 1.91, 1.45, 1.0, 0.75], "bounds": [0.1, 40], "count": [1, 12], "source": "2016 six-speed specifications, https://media.ford.com/content/dam/fordmedia/North%20America/US/product/2016/2016-Ford-Fusion-Tech-Specs-FINAL.pdf", "note": "forward ratios, first gear first, falling"},
         "reverse_gear": {"value": 2.94, "bounds": [0.1, 40], "source": "2016 six-speed specifications, https://media.ford.com/content/dam/fordmedia/North%20America/US/product/2016/2016-Ford-Fusion-Tech-Specs-FINAL.pdf"},
         "final_drive": {"value": 3.07, "bounds": [0.5, 20], "source": "2016 six-speed specifications, https://media.ford.com/content/dam/fordmedia/North%20America/US/product/2016/2016-Ford-Fusion-Tech-Specs-FINAL.pdf"},
+        "governed_mph": {"value": 122, "bounds": [0, 300], "unit": "mph", "source": "estimate: the 1.5 L trim's top speed, none is published for the 2.5 L, a parts retailer's table, https://www.carid.com/ford-fusion-accessories/?year=2018", "note": "the engine gives nothing past this road speed: the maker's limiter; 0 has none"},
         "shift_s": {"value": 0.2, "bounds": [0.017, 2], "unit": "s", "note": "a gear change, in whole 60ths of a second"},
         "automatic": {"value": 1, "bounds": [0, 1], "source": "2018-19 US product guide, https://xr793.com/wp-content/uploads/2025/01/2019-Ford-Vehicle-Guide.pdf", "note": "1: a torque converter carries torque through the change. 0: a clutch interrupts it"},
         "upshift_share": {"value": [0.78, 0.22], "bounds": [0, 1.5], "source": "estimate: early shifts at light throttle, after https://19january2021snapshot.epa.gov/sites/static/files/2016-10/documents/2015-01-1142.pdf", "note": "shift up at this share of rated_rpm at no throttle, and what full throttle adds"},
@@ -80,7 +82,18 @@
       "id": "vehicle/sedan_luxe",
       "master": "vehicle",
       "uses": "vehicle/sedan",
-      "note": "the sedan's luxury trim"
+      "note": "the sedan's luxury trim",
+      "params": {
+        "power_hp": {"value": 245, "bounds": [1, 3000], "unit": "hp", "source": "2019 Fusion brochure, 93 octane, https://pictures.dealer.com/downtownsacramentofordfd/e13974200a0e0ca27582be9c8b173833.pdf", "note": "at rated_rpm"},
+        "torque_lb_ft": {"value": 275, "bounds": [1, 5000], "unit": "lb-ft", "source": "2019 Fusion brochure, 93 octane, https://pictures.dealer.com/downtownsacramentofordfd/e13974200a0e0ca27582be9c8b173833.pdf", "note": "the engine's peak, at torque_rpm"},
+        "torque_rpm": {"value": 3000, "bounds": [500, 20000], "unit": "rpm", "source": "2019 Fusion brochure, 93 octane, https://pictures.dealer.com/downtownsacramentofordfd/e13974200a0e0ca27582be9c8b173833.pdf"},
+        "rated_rpm": {"value": 5550, "bounds": [600, 22000], "unit": "rpm", "source": "2019 Fusion brochure, 93 octane, https://pictures.dealer.com/downtownsacramentofordfd/e13974200a0e0ca27582be9c8b173833.pdf", "note": "the rev limit is limiter_rpm above it"},
+        "gears": {"value": [4.584, 2.964, 1.912, 1.446, 1.0, 0.746], "bounds": [0.1, 40], "count": [1, 12], "source": "the same six-speed in the maker's European sheet, https://media.ford.com/content/dam/fordmedia/Europe/documents/productReleases/Mondeo/FordMondeo_TechnicalSpecifications_EU.pdf", "note": "forward ratios, first gear first, falling"},
+        "reverse_gear": {"value": 2.943, "bounds": [0.1, 40], "source": "the same six-speed in the maker's European sheet, https://media.ford.com/content/dam/fordmedia/Europe/documents/productReleases/Mondeo/FordMondeo_TechnicalSpecifications_EU.pdf"},
+        "final_drive": {"value": 3.21, "bounds": [0.5, 20], "source": "EPA test car list 2018, https://www.epa.gov/sites/default/files/2018-10/18tstcar-2018-10-24.xlsx"},
+        "drag_area_m2": {"value": 0.63, "bounds": [0, 15], "unit": "m2", "source": "derived: EPA test car list 2018, road load A 29.4, B 0.1681, C 0.01803 lbf at mph, less the game's rolling resistance at 80 mph, https://www.epa.gov/compliance-and-fuel-economy-data/data-cars-used-testing-fuel-economy", "note": "drag coefficient times frontal area"},
+        "governed_mph": {"value": 124, "bounds": [0, 300], "unit": "mph", "source": "top speeds by engine, a parts retailer's table, https://www.carid.com/ford-fusion-accessories/?year=2018", "note": "the engine gives nothing past this road speed: the maker's limiter; 0 has none"}
+      }
     },
     {
       "id": "vehicle/hatchback",
@@ -110,6 +123,7 @@
         "gears": {"value": [3.846, 2.038, 1.28, 0.95, 0.756], "bounds": [0.1, 40], "count": [1, 12], "source": "2018 five-speed owner's manual, https://www.fordservicecontent.com/Ford_Content/vdirsnet/OwnerManual/Home/Content?ProcUid=G1606816&Uid=G1606814&buildtype=web&countryCode=USA&div=f&languageCode=en&moidRef=G1606812&userMarket=CAN&vFilteringEnabled=False&variantid=6041", "note": "forward ratios, first gear first, falling"},
         "reverse_gear": {"value": 3.615, "bounds": [0.1, 40], "source": "2018 five-speed owner's manual, https://www.fordservicecontent.com/Ford_Content/vdirsnet/OwnerManual/Home/Content?ProcUid=G1606816&Uid=G1606814&buildtype=web&countryCode=USA&div=f&languageCode=en&moidRef=G1606812&userMarket=CAN&vFilteringEnabled=False&variantid=6041"},
         "final_drive": {"value": 4.07, "bounds": [0.5, 20], "source": "2018 five-speed owner's manual, https://www.fordservicecontent.com/Ford_Content/vdirsnet/OwnerManual/Home/Content?ProcUid=G1606816&Uid=G1606814&buildtype=web&countryCode=USA&div=f&languageCode=en&moidRef=G1606812&userMarket=CAN&vFilteringEnabled=False&variantid=6041"},
+        "governed_mph": {"value": 0, "bounds": [0, 300], "unit": "mph", "source": "derived: the value that changes nothing", "note": "the engine gives nothing past this road speed: the maker's limiter; 0 has none"},
         "shift_s": {"value": 0.667, "bounds": [0.017, 2], "unit": "s", "note": "a gear change, in whole 60ths of a second"},
         "automatic": {"value": 0, "bounds": [0, 1], "source": "2018 five-speed owner's manual, https://www.fordservicecontent.com/Ford_Content/vdirsnet/OwnerManual/Home/Content?ProcUid=G1606816&Uid=G1606814&buildtype=web&countryCode=USA&div=f&languageCode=en&moidRef=G1606812&userMarket=CAN&vFilteringEnabled=False&variantid=6041", "note": "1: a torque converter carries torque through the change. 0: a clutch interrupts it"},
         "upshift_share": {"value": [0.78, 0.22], "bounds": [0, 1.5], "source": "estimate: early shifts at light throttle, after https://19january2021snapshot.epa.gov/sites/static/files/2016-10/documents/2015-01-1142.pdf", "note": "shift up at this share of rated_rpm at no throttle, and what full throttle adds"},
@@ -146,7 +160,18 @@
       "id": "vehicle/hatchback_sport",
       "master": "vehicle",
       "uses": "vehicle/hatchback",
-      "note": "the hatchback's sport trim"
+      "note": "the hatchback's sport trim",
+      "params": {
+        "power_hp": {"value": 197, "bounds": [1, 3000], "unit": "hp", "source": "2017 road test, https://autos.yahoo.com/2017-ford-fiesta-st-171000043.html", "note": "at rated_rpm"},
+        "torque_lb_ft": {"value": 202, "bounds": [1, 5000], "unit": "lb-ft", "source": "2017 road test, https://autos.yahoo.com/2017-ford-fiesta-st-171000043.html", "note": "the engine's peak, at torque_rpm"},
+        "torque_rpm": {"value": 4200, "bounds": [500, 20000], "unit": "rpm", "source": "2017 road test, https://autos.yahoo.com/2017-ford-fiesta-st-171000043.html"},
+        "rated_rpm": {"value": 6350, "bounds": [600, 22000], "unit": "rpm", "source": "2017 road test, https://autos.yahoo.com/2017-ford-fiesta-st-171000043.html", "note": "the rev limit is limiter_rpm above it"},
+        "limiter_rpm": {"value": 150, "bounds": [10, 3000], "unit": "rpm", "source": "2014 comparison test, fuel cut at 6500 rpm, https://autos.yahoo.com/2014-ford-fiesta-st-vs-170800803.html", "note": "torque falls to none over this span above rated_rpm"},
+        "gears": {"value": [3.727, 2.048, 1.357, 1.03, 0.821, 0.69], "bounds": [0.1, 40], "count": [1, 12], "source": "2016 US supplement, https://manualshive.com/en/manual/ford/2016-fiesta-st/2318127?page=9 (it prints 2.098 for second; the test's 8.6 mph per 1000 rpm gives 2.05)", "note": "forward ratios, first gear first, falling"},
+        "reverse_gear": {"value": 3.818, "bounds": [0.1, 40], "source": "2016 US supplement, https://manualshive.com/en/manual/ford/2016-fiesta-st/2318127?page=9"},
+        "final_drive": {"value": 3.82, "bounds": [0.5, 20], "source": "2016 US supplement, https://manualshive.com/en/manual/ford/2016-fiesta-st/2318127?page=9"},
+        "drag_area_m2": {"value": 0.76, "bounds": [0, 15], "unit": "m2", "source": "derived: EPA test car list 2019, road load A 33.7, B 0.1243, C 0.01968 lbf at mph, less the game's rolling resistance at 80 mph, https://www.epa.gov/compliance-and-fuel-economy-data/data-cars-used-testing-fuel-economy", "note": "drag coefficient times frontal area"}
+      }
     },
     {
       "id": "vehicle/van",
@@ -176,6 +201,7 @@
         "gears": {"value": [4.696, 2.985, 2.146, 1.769, 1.52, 1.275, 1.0, 0.854, 0.689, 0.636], "bounds": [0.1, 40], "count": [1, 12], "source": "2021 US van technical specifications, https://media.ford.com/content/dam/fordmedia/North%20America/US/product/2021/transit/21Transit_TechSpecs.pdf", "note": "forward ratios, first gear first, falling"},
         "reverse_gear": {"value": 4.866, "bounds": [0.1, 40], "source": "2021 US van technical specifications, https://media.ford.com/content/dam/fordmedia/North%20America/US/product/2021/transit/21Transit_TechSpecs.pdf"},
         "final_drive": {"value": 3.73, "bounds": [0.5, 20], "source": "2021 towing guide, regular wheelbase and medium roof, https://www.ford.com/cmslibs/content/dam/brand_ford/en_us/brand/resources/general/pdf/guides/2021_Ford_RVandTrailerTowingGuide_r6_Oct20.pdf"},
+        "governed_mph": {"value": 97, "bounds": [0, 300], "unit": "mph", "source": "estimate: a parts retailer's table, read in a search result only, https://www.carid.com/ford-transit-accessories/?year=2020; the maker publishes none, only fleet limiters of 65, 70 and 75", "note": "the engine gives nothing past this road speed: the maker's limiter; 0 has none"},
         "shift_s": {"value": 0.2, "bounds": [0.017, 2], "unit": "s", "note": "a gear change, in whole 60ths of a second"},
         "automatic": {"value": 1, "bounds": [0, 1], "source": "2018-19 US product guide, https://xr793.com/wp-content/uploads/2025/01/2019-Ford-Vehicle-Guide.pdf", "note": "1: a torque converter carries torque through the change. 0: a clutch interrupts it"},
         "upshift_share": {"value": [0.78, 0.22], "bounds": [0, 1.5], "source": "estimate: early shifts at light throttle, after https://19january2021snapshot.epa.gov/sites/static/files/2016-10/documents/2015-01-1142.pdf", "note": "shift up at this share of rated_rpm at no throttle, and what full throttle adds"},
@@ -236,6 +262,7 @@
         "gears": {"value": [4.71, 3.14, 2.1, 1.67, 1.29, 1.0, 0.84, 0.67], "bounds": [0.1, 40], "count": [1, 12], "note": "forward ratios, first gear first, falling"},
         "reverse_gear": {"value": 3.3, "bounds": [0.1, 40]},
         "final_drive": {"value": 3.46, "bounds": [0.5, 20]},
+        "governed_mph": {"value": 0, "bounds": [0, 300], "unit": "mph", "source": "derived: the value that changes nothing", "note": "the engine gives nothing past this road speed: the maker's limiter; 0 has none"},
         "shift_s": {"value": 0.117, "bounds": [0.017, 2], "unit": "s", "note": "a gear change, in whole 60ths of a second"},
         "automatic": {"value": 1, "bounds": [0, 1], "source": "2018-19 US product guide, https://xr793.com/wp-content/uploads/2025/01/2019-Ford-Vehicle-Guide.pdf", "note": "1: a torque converter carries torque through the change. 0: a clutch interrupts it"},
         "upshift_share": {"value": [0.78, 0.22], "bounds": [0, 1.5], "source": "estimate: early shifts at light throttle, after https://19january2021snapshot.epa.gov/sites/static/files/2016-10/documents/2015-01-1142.pdf", "note": "shift up at this share of rated_rpm at no throttle, and what full throttle adds"},
@@ -275,7 +302,17 @@
       "note": "V60",
       "params": {
         "curb_lb": {"value": 3770, "bounds": [500, 90000], "unit": "lb", "source": "V60 weights, low end of the curb range, https://www.volvocars.com/en-ca/support/car/v60/2019/article/b0804d54c7fc096bc0a81f6f065ad63e/0362eef4c7fc436fc0a81f6f7c27a289/cb9a38ec3e00fbacc0a8015143718779/", "note": "mass at the curb, without people or cargo"},
-        "front_torque_share": {"value": 0.5, "bounds": [0, 1], "source": "derived: all-wheel drive, split evenly for want of a published figure", "note": "1 front drive, 0 rear drive, between: all four"}
+        "front_torque_share": {"value": 0.5, "bounds": [0, 1], "source": "derived: all-wheel drive, split evenly for want of a published figure", "note": "1 front drive, 0 rear drive, between: all four"},
+        "power_hp": {"value": 316, "bounds": [1, 3000], "unit": "hp", "source": "2019 V60 T6 AWD, https://www.kbb.com/volvo/v60/2019/specs", "note": "at rated_rpm"},
+        "torque_lb_ft": {"value": 295, "bounds": [1, 5000], "unit": "lb-ft", "source": "2019 V60 engine specifications, https://www.volvocars.com/en-ca/support/car/v60/19w46/article/317a3bf9c31b3576c0a801510071d5c2/", "note": "the engine's peak, at torque_rpm"},
+        "torque_rpm": {"value": 2200, "bounds": [500, 20000], "unit": "rpm", "source": "2019 V60 engine specifications, https://www.volvocars.com/en-ca/support/car/v60/19w46/article/317a3bf9c31b3576c0a801510071d5c2/"},
+        "rated_rpm": {"value": 5700, "bounds": [600, 22000], "unit": "rpm", "source": "2019 V60 T6 AWD, https://www.kbb.com/volvo/v60/2019/specs", "note": "the rev limit is limiter_rpm above it"},
+        "limiter_rpm": {"value": 300, "bounds": [10, 3000], "unit": "rpm", "source": "2019 V60 technical data, https://www.volvoclub.org.uk/pdf/v60/v60-2_2019_techspecs.pdf", "note": "torque falls to none over this span above rated_rpm"},
+        "gears": {"value": [5.25, 3.029, 1.95, 1.457, 1.221, 1.0, 0.809, 0.673], "bounds": [0.1, 40], "count": [1, 12], "source": "2019 V60 technical data, https://www.volvoclub.org.uk/pdf/v60/v60-2_2019_techspecs.pdf", "note": "forward ratios, first gear first, falling"},
+        "reverse_gear": {"value": 4.015, "bounds": [0.1, 40], "source": "2019 V60 technical data, https://www.volvoclub.org.uk/pdf/v60/v60-2_2019_techspecs.pdf"},
+        "final_drive": {"value": 3.075, "bounds": [0.5, 20], "source": "2019 V60 technical data, https://www.volvoclub.org.uk/pdf/v60/v60-2_2019_techspecs.pdf"},
+        "drag_area_m2": {"value": 0.647, "bounds": [0, 15], "unit": "m2", "source": "2019 V60 technical data, https://www.volvoclub.org.uk/pdf/v60/v60-2_2019_techspecs.pdf", "note": "drag coefficient times frontal area"},
+        "governed_mph": {"value": 130, "bounds": [0, 300], "unit": "mph", "source": "2019 US car, https://www.kbb.com/volvo/v60/2019/specs; the maker's SUV with this engine was held at 131 mph in https://autos.yahoo.com/2018-volvo-xc60-t6-awd-200000723.html", "note": "the engine gives nothing past this road speed: the maker's limiter; 0 has none"}
       }
     },
     {
@@ -286,7 +323,17 @@
       "params": {
         "curb_lb": {"value": 2815, "bounds": [500, 90000], "unit": "lb", "source": "2022 BRZ brochure, https://www.subaru.com/content/dam/subaru/downloads/pdf/brochures/2022/brz/2022_BRZ_Brochure_Final_02.pdf", "note": "mass at the curb, without people or cargo"},
         "front_share": {"value": 0.53, "bounds": [0.2, 0.8], "note": "share of the curb mass on the front axle", "source": "2022 BRZ brochure, https://www.subaru.com/content/dam/subaru/downloads/pdf/brochures/2022/brz/2022_BRZ_Brochure_Final_02.pdf"},
-        "front_torque_share": {"value": 0, "bounds": [0, 1], "source": "2022 BRZ brochure, https://www.subaru.com/content/dam/subaru/downloads/pdf/brochures/2022/brz/2022_BRZ_Brochure_Final_02.pdf", "note": "1 front drive, 0 rear drive, between: all four"}
+        "front_torque_share": {"value": 0, "bounds": [0, 1], "source": "2022 BRZ brochure, https://www.subaru.com/content/dam/subaru/downloads/pdf/brochures/2022/brz/2022_BRZ_Brochure_Final_02.pdf", "note": "1 front drive, 0 rear drive, between: all four"},
+        "power_hp": {"value": 228, "bounds": [1, 3000], "unit": "hp", "source": "2022 BRZ press kit, https://media.subaru.com/pressrelease/1704/1/2022-subaru-brz-press-kit", "note": "at rated_rpm"},
+        "torque_lb_ft": {"value": 184, "bounds": [1, 5000], "unit": "lb-ft", "source": "2022 BRZ press kit, https://media.subaru.com/pressrelease/1704/1/2022-subaru-brz-press-kit", "note": "the engine's peak, at torque_rpm"},
+        "torque_rpm": {"value": 3700, "bounds": [500, 20000], "unit": "rpm", "source": "2022 BRZ press kit, https://media.subaru.com/pressrelease/1704/1/2022-subaru-brz-press-kit"},
+        "rated_rpm": {"value": 7000, "bounds": [600, 22000], "unit": "rpm", "source": "2022 BRZ press kit, https://media.subaru.com/pressrelease/1704/1/2022-subaru-brz-press-kit", "note": "the rev limit is limiter_rpm above it"},
+        "gears": {"value": [3.626, 2.189, 1.541, 1.213, 1.0, 0.767], "bounds": [0.1, 40], "count": [1, 12], "source": "BRZ specifications, https://s3.amazonaws.com/subarumedia.iconicweb.com/mediasite/specs/2025_BRZ_Specs_-_FINAL.pdf", "note": "forward ratios, first gear first, falling"},
+        "reverse_gear": {"value": 3.438, "bounds": [0.1, 40], "source": "BRZ specifications, https://s3.amazonaws.com/subarumedia.iconicweb.com/mediasite/specs/2025_BRZ_Specs_-_FINAL.pdf"},
+        "final_drive": {"value": 4.1, "bounds": [0.5, 20], "source": "BRZ specifications, https://s3.amazonaws.com/subarumedia.iconicweb.com/mediasite/specs/2025_BRZ_Specs_-_FINAL.pdf"},
+        "automatic": {"value": 0, "bounds": [0, 1], "source": "2022 BRZ press kit, https://media.subaru.com/pressrelease/1704/1/2022-subaru-brz-press-kit", "note": "1: a torque converter carries torque through the change. 0: a clutch interrupts it"},
+        "drag_area_m2": {"value": 0.71, "bounds": [0, 15], "unit": "m2", "source": "derived: EPA test car list 2022, road load A 27, B 0.3452, C 0.01716 lbf at mph, less the game's rolling resistance at 80 mph, https://www.epa.gov/compliance-and-fuel-economy-data/data-cars-used-testing-fuel-economy", "note": "drag coefficient times frontal area"},
+        "governed_mph": {"value": 140, "bounds": [0, 300], "unit": "mph", "source": "estimate: the maker's top speed for the twin car, no source says what holds it, https://media.toyota.co.uk/wp-content/uploads/sites/5/pdf/211115M-GR86-Tech-Spec.pdf", "note": "the engine gives nothing past this road speed: the maker's limiter; 0 has none"}
       }
     },
     {
@@ -297,7 +344,18 @@
       "params": {
         "curb_lb": {"value": 3199, "bounds": [500, 90000], "unit": "lb", "source": "718 Cayman GT4 specifications, https://newsroom.porsche.com/dam/jcr%3Aa6e80e45-d9d7-4cb8-a43d-16a6da449e0b/2020_718_Cayman_GT4_and_718_Spyder_tech_specs.pdf", "note": "mass at the curb, without people or cargo"},
         "front_share": {"value": 0.44, "bounds": [0.2, 0.8], "note": "share of the curb mass on the front axle", "source": "estimate: the engine sits ahead of the rear axle"},
-        "front_torque_share": {"value": 0, "bounds": [0, 1], "source": "718 Cayman GT4 specifications, https://newsroom.porsche.com/dam/jcr%3Aa6e80e45-d9d7-4cb8-a43d-16a6da449e0b/2020_718_Cayman_GT4_and_718_Spyder_tech_specs.pdf", "note": "1 front drive, 0 rear drive, between: all four"}
+        "front_torque_share": {"value": 0, "bounds": [0, 1], "source": "718 Cayman GT4 specifications, https://newsroom.porsche.com/dam/jcr%3Aa6e80e45-d9d7-4cb8-a43d-16a6da449e0b/2020_718_Cayman_GT4_and_718_Spyder_tech_specs.pdf", "note": "1 front drive, 0 rear drive, between: all four"},
+        "power_hp": {"value": 414, "bounds": [1, 3000], "unit": "hp", "source": "718 Cayman GT4 specifications, https://newsroom.porsche.com/dam/jcr:a6e80e45-d9d7-4cb8-a43d-16a6da449e0b/2020_718_Cayman_GT4_and_718_Spyder_tech_specs.pdf.PDF", "note": "at rated_rpm"},
+        "torque_lb_ft": {"value": 309, "bounds": [1, 5000], "unit": "lb-ft", "source": "718 Cayman GT4 specifications, https://newsroom.porsche.com/dam/jcr:a6e80e45-d9d7-4cb8-a43d-16a6da449e0b/2020_718_Cayman_GT4_and_718_Spyder_tech_specs.pdf.PDF", "note": "the engine's peak, at torque_rpm"},
+        "torque_rpm": {"value": 5000, "bounds": [500, 20000], "unit": "rpm", "source": "718 Cayman GT4 specifications, https://newsroom.porsche.com/dam/jcr:a6e80e45-d9d7-4cb8-a43d-16a6da449e0b/2020_718_Cayman_GT4_and_718_Spyder_tech_specs.pdf.PDF"},
+        "rated_rpm": {"value": 7600, "bounds": [600, 22000], "unit": "rpm", "source": "718 Cayman GT4 specifications, https://newsroom.porsche.com/dam/jcr:a6e80e45-d9d7-4cb8-a43d-16a6da449e0b/2020_718_Cayman_GT4_and_718_Spyder_tech_specs.pdf.PDF", "note": "the rev limit is limiter_rpm above it"},
+        "limiter_rpm": {"value": 400, "bounds": [10, 3000], "unit": "rpm", "source": "718 Cayman GT4 specifications, https://newsroom.porsche.com/dam/jcr:a6e80e45-d9d7-4cb8-a43d-16a6da449e0b/2020_718_Cayman_GT4_and_718_Spyder_tech_specs.pdf.PDF", "note": "torque falls to none over this span above rated_rpm"},
+        "gears": {"value": [3.31, 1.95, 1.41, 1.13, 0.95, 0.81], "bounds": [0.1, 40], "count": [1, 12], "source": "718 Cayman GT4 specifications, https://newsroom.porsche.com/dam/jcr:a6e80e45-d9d7-4cb8-a43d-16a6da449e0b/2020_718_Cayman_GT4_and_718_Spyder_tech_specs.pdf.PDF", "note": "forward ratios, first gear first, falling"},
+        "reverse_gear": {"value": 3.0, "bounds": [0.1, 40], "source": "718 Cayman GT4 specifications, https://newsroom.porsche.com/dam/jcr:a6e80e45-d9d7-4cb8-a43d-16a6da449e0b/2020_718_Cayman_GT4_and_718_Spyder_tech_specs.pdf.PDF"},
+        "final_drive": {"value": 3.89, "bounds": [0.5, 20], "source": "718 Cayman GT4 specifications, https://newsroom.porsche.com/dam/jcr:a6e80e45-d9d7-4cb8-a43d-16a6da449e0b/2020_718_Cayman_GT4_and_718_Spyder_tech_specs.pdf.PDF"},
+        "automatic": {"value": 0, "bounds": [0, 1], "source": "718 Cayman GT4 specifications, https://newsroom.porsche.com/dam/jcr:a6e80e45-d9d7-4cb8-a43d-16a6da449e0b/2020_718_Cayman_GT4_and_718_Spyder_tech_specs.pdf.PDF", "note": "1: a torque converter carries torque through the change. 0: a clutch interrupts it"},
+        "drag_area_m2": {"value": 0.69, "bounds": [0, 15], "unit": "m2", "source": "718 Cayman GT4 specifications, https://newsroom.porsche.com/dam/jcr:a6e80e45-d9d7-4cb8-a43d-16a6da449e0b/2020_718_Cayman_GT4_and_718_Spyder_tech_specs.pdf.PDF", "note": "drag coefficient times frontal area"},
+        "governed_mph": {"value": 0, "bounds": [0, 300], "unit": "mph", "source": "no limiter is published; drag and power give its 188 mph, 718 Cayman GT4 specifications, https://newsroom.porsche.com/dam/jcr:a6e80e45-d9d7-4cb8-a43d-16a6da449e0b/2020_718_Cayman_GT4_and_718_Spyder_tech_specs.pdf.PDF", "note": "the engine gives nothing past this road speed: the maker's limiter; 0 has none"}
       }
     },
     {
@@ -307,7 +365,16 @@
       "note": "Escape 2.5 L, front drive",
       "params": {
         "curb_lb": {"value": 3542, "bounds": [500, 90000], "unit": "lb", "source": "2019 product guide, https://media.ford.com/content/dam/fordmedia/North%20America/US/product/2019/2019-product-guide-LR.pdf", "note": "mass at the curb, without people or cargo"},
-        "front_torque_share": {"value": 1, "bounds": [0, 1], "source": "2019 product guide, https://media.ford.com/content/dam/fordmedia/North%20America/US/product/2019/2019-product-guide-LR.pdf", "note": "1 front drive, 0 rear drive, between: all four"}
+        "front_torque_share": {"value": 1, "bounds": [0, 1], "source": "2019 product guide, https://media.ford.com/content/dam/fordmedia/North%20America/US/product/2019/2019-product-guide-LR.pdf", "note": "1 front drive, 0 rear drive, between: all four"},
+        "power_hp": {"value": 168, "bounds": [1, 3000], "unit": "hp", "source": "Escape 2.5 L, https://www.ultimatespecs.com/car-specs/Ford/121669/Ford-Escape-2013-25L-FWD.html", "note": "at rated_rpm"},
+        "torque_lb_ft": {"value": 170, "bounds": [1, 5000], "unit": "lb-ft", "source": "Escape 2.5 L, https://www.ultimatespecs.com/car-specs/Ford/121669/Ford-Escape-2013-25L-FWD.html", "note": "the engine's peak, at torque_rpm"},
+        "torque_rpm": {"value": 4500, "bounds": [500, 20000], "unit": "rpm", "source": "Escape 2.5 L, https://www.ultimatespecs.com/car-specs/Ford/121669/Ford-Escape-2013-25L-FWD.html"},
+        "rated_rpm": {"value": 6000, "bounds": [600, 22000], "unit": "rpm", "source": "Escape 2.5 L, https://www.ultimatespecs.com/car-specs/Ford/121669/Ford-Escape-2013-25L-FWD.html", "note": "the rev limit is limiter_rpm above it"},
+        "gears": {"value": [4.58, 2.96, 1.91, 1.44, 1.0, 0.74], "bounds": [0.1, 40], "count": [1, 12], "source": "2014 Escape specifications, https://www.truecar.com/ford/escape/2014/specs/", "note": "forward ratios, first gear first, falling"},
+        "reverse_gear": {"value": 2.94, "bounds": [0.1, 40], "source": "2014 Escape specifications, https://www.truecar.com/ford/escape/2014/specs/"},
+        "final_drive": {"value": 3.51, "bounds": [0.5, 20], "source": "EPA test car list 2018, https://www.epa.gov/sites/default/files/2018-10/18tstcar-2018-10-24.xlsx"},
+        "drag_area_m2": {"value": 0.85, "bounds": [0, 15], "unit": "m2", "source": "derived: EPA test car list 2018, road load A 29.59, B 0.0192, C 0.02599 lbf at mph, less the game's rolling resistance at 80 mph, https://www.epa.gov/compliance-and-fuel-economy-data/data-cars-used-testing-fuel-economy", "note": "drag coefficient times frontal area"},
+        "governed_mph": {"value": 114, "bounds": [0, 300], "unit": "mph", "source": "estimate: what the stronger 1.5 L reached, none is published for the 2.5 L, https://autos.yahoo.com/2017-ford-escape-1-5l-223400597.html", "note": "the engine gives nothing past this road speed: the maker's limiter; 0 has none"}
       }
     },
     {
@@ -317,7 +384,16 @@
       "note": "Expedition MAX, rear drive",
       "params": {
         "curb_lb": {"value": 5534, "bounds": [500, 90000], "unit": "lb", "source": "2019 product guide, https://media.ford.com/content/dam/fordmedia/North%20America/US/product/2019/2019-product-guide-LR.pdf", "note": "mass at the curb, without people or cargo"},
-        "front_torque_share": {"value": 0, "bounds": [0, 1], "source": "2019 product guide, https://media.ford.com/content/dam/fordmedia/North%20America/US/product/2019/2019-product-guide-LR.pdf", "note": "1 front drive, 0 rear drive, between: all four"}
+        "front_torque_share": {"value": 0, "bounds": [0, 1], "source": "2019 product guide, https://media.ford.com/content/dam/fordmedia/North%20America/US/product/2019/2019-product-guide-LR.pdf", "note": "1 front drive, 0 rear drive, between: all four"},
+        "power_hp": {"value": 375, "bounds": [1, 3000], "unit": "hp", "source": "2021 Expedition specifications, https://web.archive.org/web/20211003064603/https://media.ford.com/content/dam/fordmedia/North%20America/US/product/2021/expedition/21Expedition_Tech_Specs.pdf", "note": "at rated_rpm"},
+        "torque_lb_ft": {"value": 470, "bounds": [1, 5000], "unit": "lb-ft", "source": "2021 Expedition specifications, https://web.archive.org/web/20211003064603/https://media.ford.com/content/dam/fordmedia/North%20America/US/product/2021/expedition/21Expedition_Tech_Specs.pdf", "note": "the engine's peak, at torque_rpm"},
+        "torque_rpm": {"value": 2250, "bounds": [500, 20000], "unit": "rpm", "source": "2021 Expedition specifications, https://web.archive.org/web/20211003064603/https://media.ford.com/content/dam/fordmedia/North%20America/US/product/2021/expedition/21Expedition_Tech_Specs.pdf"},
+        "rated_rpm": {"value": 5000, "bounds": [600, 22000], "unit": "rpm", "source": "2021 Expedition specifications, https://web.archive.org/web/20211003064603/https://media.ford.com/content/dam/fordmedia/North%20America/US/product/2021/expedition/21Expedition_Tech_Specs.pdf", "note": "the rev limit is limiter_rpm above it"},
+        "gears": {"value": [4.696, 2.985, 2.146, 1.769, 1.52, 1.275, 1.0, 0.854, 0.689, 0.636], "bounds": [0.1, 40], "count": [1, 12], "source": "2021 Expedition specifications, https://web.archive.org/web/20211003064603/https://media.ford.com/content/dam/fordmedia/North%20America/US/product/2021/expedition/21Expedition_Tech_Specs.pdf", "note": "forward ratios, first gear first, falling"},
+        "reverse_gear": {"value": 4.866, "bounds": [0.1, 40], "source": "2021 Expedition specifications, https://web.archive.org/web/20211003064603/https://media.ford.com/content/dam/fordmedia/North%20America/US/product/2021/expedition/21Expedition_Tech_Specs.pdf"},
+        "final_drive": {"value": 3.31, "bounds": [0.5, 20], "source": "2021 Expedition specifications, https://web.archive.org/web/20211003064603/https://media.ford.com/content/dam/fordmedia/North%20America/US/product/2021/expedition/21Expedition_Tech_Specs.pdf"},
+        "drag_area_m2": {"value": 1.15, "bounds": [0, 15], "unit": "m2", "source": "derived: EPA test car list 2021, road load A 40.98, B 0.1892, C 0.03435 lbf at mph, less the game's rolling resistance at 80 mph, https://www.epa.gov/compliance-and-fuel-economy-data/data-cars-used-testing-fuel-economy", "note": "drag coefficient times frontal area"},
+        "governed_mph": {"value": 115, "bounds": [0, 300], "unit": "mph", "source": "2018 road test of the four-wheel-drive car, https://autos.yahoo.com/2018-ford-expedition-max-4x4-162000553.html", "note": "the engine gives nothing past this road speed: the maker's limiter; 0 has none"}
       }
     },
     {
@@ -327,7 +403,17 @@
       "note": "2015 Mazda5, automatic",
       "params": {
         "curb_lb": {"value": 3457, "bounds": [500, 90000], "unit": "lb", "source": "Mazda5 specifications, https://news.mazdausa.com/download/2015-Mazda5-Specifications.pdf", "note": "mass at the curb, without people or cargo"},
-        "front_torque_share": {"value": 1, "bounds": [0, 1], "source": "Mazda5 specifications, https://news.mazdausa.com/download/2015-Mazda5-Specifications.pdf", "note": "1 front drive, 0 rear drive, between: all four"}
+        "front_torque_share": {"value": 1, "bounds": [0, 1], "source": "Mazda5 specifications, https://news.mazdausa.com/download/2015-Mazda5-Specifications.pdf", "note": "1 front drive, 0 rear drive, between: all four"},
+        "power_hp": {"value": 157, "bounds": [1, 3000], "unit": "hp", "source": "2015 Mazda5 specifications, https://portal.mazdausa.com/m176/MusaWeb/musa2/pdf/specs/2015_Mazda5_Features_Specs.pdf", "note": "at rated_rpm"},
+        "torque_lb_ft": {"value": 163, "bounds": [1, 5000], "unit": "lb-ft", "source": "2015 Mazda5 specifications, https://portal.mazdausa.com/m176/MusaWeb/musa2/pdf/specs/2015_Mazda5_Features_Specs.pdf", "note": "the engine's peak, at torque_rpm"},
+        "torque_rpm": {"value": 4000, "bounds": [500, 20000], "unit": "rpm", "source": "2015 Mazda5 specifications, https://portal.mazdausa.com/m176/MusaWeb/musa2/pdf/specs/2015_Mazda5_Features_Specs.pdf"},
+        "rated_rpm": {"value": 6000, "bounds": [600, 22000], "unit": "rpm", "source": "2015 Mazda5 specifications, https://portal.mazdausa.com/m176/MusaWeb/musa2/pdf/specs/2015_Mazda5_Features_Specs.pdf", "note": "the rev limit is limiter_rpm above it"},
+        "limiter_rpm": {"value": 200, "bounds": [10, 3000], "unit": "rpm", "source": "2015 Mazda5 specifications, https://portal.mazdausa.com/m176/MusaWeb/musa2/pdf/specs/2015_Mazda5_Features_Specs.pdf", "note": "torque falls to none over this span above rated_rpm"},
+        "gears": {"value": [3.62, 1.925, 1.285, 0.933, 0.692], "bounds": [0.1, 40], "count": [1, 12], "source": "2012 Mazda5 specifications, the same engine and gearbox, https://news.mazdausa.com/download/2012-Mazda5-Specifications.pdf", "note": "forward ratios, first gear first, falling"},
+        "reverse_gear": {"value": 3.405, "bounds": [0.1, 40], "source": "2012 Mazda5 specifications, the same engine and gearbox, https://news.mazdausa.com/download/2012-Mazda5-Specifications.pdf"},
+        "final_drive": {"value": 3.458, "bounds": [0.5, 20], "source": "2012 Mazda5 specifications, the same engine and gearbox, https://news.mazdausa.com/download/2012-Mazda5-Specifications.pdf"},
+        "drag_area_m2": {"value": 0.83, "bounds": [0, 15], "unit": "m2", "source": "derived: EPA test car list 2015, road load A 31.245, B 0.19753, C 0.022944 lbf at mph, less the game's rolling resistance at 80 mph, https://www.epa.gov/compliance-and-fuel-economy-data/data-cars-used-testing-fuel-economy", "note": "drag coefficient times frontal area"},
+        "governed_mph": {"value": 0, "bounds": [0, 300], "unit": "mph", "source": "derived: the value that changes nothing; the maker publishes no limiter and no top speed", "note": "the engine gives nothing past this road speed: the maker's limiter; 0 has none"}
       }
     },
     {
@@ -338,7 +424,16 @@
       "params": {
         "curb_lb": {"value": 4465, "bounds": [500, 90000], "unit": "lb", "source": "pickup body builder's layout book, crew cab table, front 2,588 lb and rear 1,877 lb, https://madocumentupload.marketingassociates.com/api/Document/GetFile?v1=5601895&v2=102620091105&v3=60&v4=0bac34db9c6872211ac289bdc36c935eee0738c1766b95df28b2e64a&v5=False", "note": "mass at the curb, without people or cargo"},
         "front_share": {"value": 0.5796192609182531, "bounds": [0.2, 0.8], "note": "share of the curb mass on the front axle", "source": "pickup body builder's layout book, crew cab table, front 2,588 lb and rear 1,877 lb, https://madocumentupload.marketingassociates.com/api/Document/GetFile?v1=5601895&v2=102620091105&v3=60&v4=0bac34db9c6872211ac289bdc36c935eee0738c1766b95df28b2e64a&v5=False"},
-        "front_torque_share": {"value": 0, "bounds": [0, 1], "source": "pickup body builder's layout book, crew cab table, front 2,588 lb and rear 1,877 lb, https://madocumentupload.marketingassociates.com/api/Document/GetFile?v1=5601895&v2=102620091105&v3=60&v4=0bac34db9c6872211ac289bdc36c935eee0738c1766b95df28b2e64a&v5=False", "note": "1 front drive, 0 rear drive, between: all four"}
+        "front_torque_share": {"value": 0, "bounds": [0, 1], "source": "pickup body builder's layout book, crew cab table, front 2,588 lb and rear 1,877 lb, https://madocumentupload.marketingassociates.com/api/Document/GetFile?v1=5601895&v2=102620091105&v3=60&v4=0bac34db9c6872211ac289bdc36c935eee0738c1766b95df28b2e64a&v5=False", "note": "1 front drive, 0 rear drive, between: all four"},
+        "power_hp": {"value": 290, "bounds": [1, 3000], "unit": "hp", "source": "2021 F-150 specifications, https://web.archive.org/web/20210529234052/https://media.ford.com/content/dam/fordmedia/North%20America/US/product/2021/f150/pdfs/2021-F-150-Technical-Specs.pdf", "note": "at rated_rpm"},
+        "torque_lb_ft": {"value": 265, "bounds": [1, 5000], "unit": "lb-ft", "source": "2021 F-150 specifications, https://web.archive.org/web/20210529234052/https://media.ford.com/content/dam/fordmedia/North%20America/US/product/2021/f150/pdfs/2021-F-150-Technical-Specs.pdf", "note": "the engine's peak, at torque_rpm"},
+        "torque_rpm": {"value": 4000, "bounds": [500, 20000], "unit": "rpm", "source": "2021 F-150 specifications, https://web.archive.org/web/20210529234052/https://media.ford.com/content/dam/fordmedia/North%20America/US/product/2021/f150/pdfs/2021-F-150-Technical-Specs.pdf"},
+        "rated_rpm": {"value": 6500, "bounds": [600, 22000], "unit": "rpm", "source": "2021 F-150 specifications, https://web.archive.org/web/20210529234052/https://media.ford.com/content/dam/fordmedia/North%20America/US/product/2021/f150/pdfs/2021-F-150-Technical-Specs.pdf", "note": "the rev limit is limiter_rpm above it"},
+        "gears": {"value": [4.696, 2.985, 2.146, 1.769, 1.52, 1.275, 1.0, 0.854, 0.689, 0.636], "bounds": [0.1, 40], "count": [1, 12], "source": "2021 F-150 specifications, https://web.archive.org/web/20210529234052/https://media.ford.com/content/dam/fordmedia/North%20America/US/product/2021/f150/pdfs/2021-F-150-Technical-Specs.pdf", "note": "forward ratios, first gear first, falling"},
+        "reverse_gear": {"value": 4.866, "bounds": [0.1, 40], "source": "2021 F-150 specifications, https://web.archive.org/web/20210529234052/https://media.ford.com/content/dam/fordmedia/North%20America/US/product/2021/f150/pdfs/2021-F-150-Technical-Specs.pdf"},
+        "final_drive": {"value": 3.55, "bounds": [0.5, 20], "source": "2021 F-150 specifications, https://web.archive.org/web/20210529234052/https://media.ford.com/content/dam/fordmedia/North%20America/US/product/2021/f150/pdfs/2021-F-150-Technical-Specs.pdf"},
+        "drag_area_m2": {"value": 1.11, "bounds": [0, 15], "unit": "m2", "source": "derived: EPA test car list 2021, road load A 22.38, B 0.2159, C 0.03384 lbf at mph, less the game's rolling resistance at 80 mph, https://www.epa.gov/compliance-and-fuel-economy-data/data-cars-used-testing-fuel-economy", "note": "drag coefficient times frontal area"},
+        "governed_mph": {"value": 103, "bounds": [0, 300], "unit": "mph", "source": "estimate: the limiter of the stronger 2.7 L, none is published for the 3.3 L, https://autos.yahoo.com/2018-ford-f-150-2-220000697.html", "note": "the engine gives nothing past this road speed: the maker's limiter; 0 has none"}
       }
     },
     {
@@ -348,7 +443,17 @@
       "note": "Fusion Hybrid, and the livery cars",
       "params": {
         "curb_lb": {"value": 3668, "bounds": [500, 90000], "unit": "lb", "source": "2019 product guide, https://media.ford.com/content/dam/fordmedia/North%20America/US/product/2019/2019-product-guide-LR.pdf", "note": "mass at the curb, without people or cargo"},
-        "front_torque_share": {"value": 1, "bounds": [0, 1], "source": "2019 product guide, https://media.ford.com/content/dam/fordmedia/North%20America/US/product/2019/2019-product-guide-LR.pdf", "note": "1 front drive, 0 rear drive, between: all four"}
+        "front_torque_share": {"value": 1, "bounds": [0, 1], "source": "2019 product guide, https://media.ford.com/content/dam/fordmedia/North%20America/US/product/2019/2019-product-guide-LR.pdf", "note": "1 front drive, 0 rear drive, between: all four"},
+        "power_hp": {"value": 188, "bounds": [1, 3000], "unit": "hp", "source": "2017 road test, https://autos.yahoo.com/2017-ford-fusion-hybrid-213700038.html", "note": "engine and motor together; the pull is torque_curve's"},
+        "torque_lb_ft": {"value": 512, "bounds": [1, 5000], "unit": "lb-ft", "source": "derived: the pull at the wheels in the timed run of the police car with this drive, 2018 model year police vehicle evaluation, https://www.ojp.gov/pdffiles1/nij/nlectc/252819.pdf", "note": "engine and motor together, on the one ratio"},
+        "torque_curve": {"value": [0, 1.0, 1620, 1.0, 2000, 0.81, 2600, 0.623, 3300, 0.491, 4200, 0.386, 5200, 0.312, 6000, 0.27, 6900, 0.235], "bounds": [0, 22000], "count": [2, 32], "unit": "rpm, share of peak", "source": "derived: 7200 N at the wheels to 15 m/s, then 106 kW, fitted to its 20 to 100 mph times, 2018 model year police vehicle evaluation, https://www.ojp.gov/pdffiles1/nij/nlectc/252819.pdf", "note": "pairs, rpm rising. One pair: the published points (low_torque_share, peak torque, rated power). Two or more: this curve in their place"},
+        "torque_rpm": {"value": 1620, "bounds": [500, 20000], "unit": "rpm", "source": "derived: where torque_curve starts to fall"},
+        "rated_rpm": {"value": 6000, "bounds": [600, 22000], "unit": "rpm", "source": "141 hp at 6000 rpm, https://www.auto123.com/en/new-cars/technical-specs/ford/fusion/2018/base/s-hybrid/", "note": "the rev limit is limiter_rpm above it"},
+        "gears": {"value": [1.49], "bounds": [0.1, 40], "count": [1, 12], "source": "derived: one ratio in place of the power split, 6000 rpm at the police car's 119 mph; the ratios inside are not published", "note": "forward ratios, first gear first, falling"},
+        "reverse_gear": {"value": 1.49, "bounds": [0.1, 40], "source": "derived: the same one ratio"},
+        "final_drive": {"value": 2.57, "bounds": [0.5, 20], "source": "2018 model year police vehicle evaluation, https://www.ojp.gov/pdffiles1/nij/nlectc/252819.pdf"},
+        "drag_area_m2": {"value": 0.6, "bounds": [0, 15], "unit": "m2", "source": "derived: EPA test car list 2018, road load A 26.02, B 0.28, C 0.0168 lbf at mph, less the game's rolling resistance at 80 mph, https://www.epa.gov/compliance-and-fuel-economy-data/data-cars-used-testing-fuel-economy", "note": "drag coefficient times frontal area"},
+        "governed_mph": {"value": 105, "bounds": [0, 300], "unit": "mph", "source": "estimate: the magazine's own, in its 2017 road test, https://autos.yahoo.com/2017-ford-fusion-hybrid-213700038.html; the police car reached 119 mph in https://www.ojp.gov/pdffiles1/nij/nlectc/252819.pdf", "note": "the engine gives nothing past this road speed: the maker's limiter; 0 has none"}
       }
     },
     {
@@ -358,7 +463,17 @@
       "note": "2018 Interceptor sedan EcoBoost, all-wheel drive",
       "params": {
         "curb_lb": {"value": 4371, "bounds": [500, 90000], "unit": "lb", "source": "Michigan State Police 2018 evaluation, https://www.michigan.gov/-/media/Project/Websites/msp/training/2018MYPoliceVehicleEvaluationTestBookFINAL.pdf?rev=12c87daccf624fdd82d97b9e8bd52622", "note": "mass at the curb, without people or cargo"},
-        "front_torque_share": {"value": 0.5, "bounds": [0, 1], "source": "derived: all-wheel drive, split evenly for want of a published figure", "note": "1 front drive, 0 rear drive, between: all four"}
+        "front_torque_share": {"value": 0.5, "bounds": [0, 1], "source": "derived: all-wheel drive, split evenly for want of a published figure", "note": "1 front drive, 0 rear drive, between: all four"},
+        "power_hp": {"value": 365, "bounds": [1, 3000], "unit": "hp", "source": "2018 model year police vehicle evaluation, https://www.ojp.gov/pdffiles1/nij/nlectc/252819.pdf", "note": "at rated_rpm"},
+        "torque_lb_ft": {"value": 350, "bounds": [1, 5000], "unit": "lb-ft", "source": "2018 model year police vehicle evaluation, https://www.ojp.gov/pdffiles1/nij/nlectc/252819.pdf", "note": "the engine's peak, at torque_rpm"},
+        "torque_rpm": {"value": 1500, "bounds": [500, 20000], "unit": "rpm", "source": "2018 model year police vehicle evaluation, https://www.ojp.gov/pdffiles1/nij/nlectc/252819.pdf"},
+        "rated_rpm": {"value": 5500, "bounds": [600, 22000], "unit": "rpm", "source": "2018 model year police vehicle evaluation, https://www.ojp.gov/pdffiles1/nij/nlectc/252819.pdf", "note": "the rev limit is limiter_rpm above it"},
+        "limiter_rpm": {"value": 700, "bounds": [10, 3000], "unit": "rpm", "source": "fuel cut of the civilian car with this engine, https://www.auto-data.net/en/ford-taurus-vi-sho-3.5-v6-365hp-awd-automatic-34353", "note": "torque falls to none over this span above rated_rpm"},
+        "gears": {"value": [4.484, 2.872, 1.842, 1.414, 1.0, 0.742], "bounds": [0.1, 40], "count": [1, 12], "source": "the maker's six-speed in the 2011 Explorer sheet, https://www.ford-trucks.com/?p=2575; its top gear fits EPA's engine speed for the police cars", "note": "forward ratios, first gear first, falling"},
+        "reverse_gear": {"value": 2.882, "bounds": [0.1, 40], "source": "the maker's six-speed in the 2011 Explorer sheet, https://www.ford-trucks.com/?p=2575; its top gear fits EPA's engine speed for the police cars"},
+        "final_drive": {"value": 3.16, "bounds": [0.5, 20], "source": "2018 model year police vehicle evaluation, https://www.ojp.gov/pdffiles1/nij/nlectc/252819.pdf"},
+        "drag_area_m2": {"value": 0.98, "bounds": [0, 15], "unit": "m2", "source": "derived: EPA test car list 2018, road load A 46.06, B 0.429, C 0.02372 lbf at mph, less the game's rolling resistance at 80 mph, https://www.epa.gov/compliance-and-fuel-economy-data/data-cars-used-testing-fuel-economy", "note": "drag coefficient times frontal area"},
+        "governed_mph": {"value": 149, "bounds": [0, 300], "unit": "mph", "source": "top speed on the test, which checks the maker's limiter, 2018 model year police vehicle evaluation, https://www.ojp.gov/pdffiles1/nij/nlectc/252819.pdf", "note": "the engine gives nothing past this road speed: the maker's limiter; 0 has none"}
       }
     },
     {
@@ -368,7 +483,16 @@
       "note": "2018 Interceptor utility 3.7 L, all-wheel drive",
       "params": {
         "curb_lb": {"value": 4672, "bounds": [500, 90000], "unit": "lb", "source": "Michigan State Police 2018 evaluation, https://www.michigan.gov/-/media/Project/Websites/msp/training/2018MYPoliceVehicleEvaluationTestBookFINAL.pdf?rev=12c87daccf624fdd82d97b9e8bd52622", "note": "mass at the curb, without people or cargo"},
-        "front_torque_share": {"value": 0.5, "bounds": [0, 1], "source": "derived: all-wheel drive, split evenly for want of a published figure", "note": "1 front drive, 0 rear drive, between: all four"}
+        "front_torque_share": {"value": 0.5, "bounds": [0, 1], "source": "derived: all-wheel drive, split evenly for want of a published figure", "note": "1 front drive, 0 rear drive, between: all four"},
+        "power_hp": {"value": 304, "bounds": [1, 3000], "unit": "hp", "source": "2018 model year police vehicle evaluation, https://www.ojp.gov/pdffiles1/nij/nlectc/252819.pdf", "note": "at rated_rpm"},
+        "torque_lb_ft": {"value": 279, "bounds": [1, 5000], "unit": "lb-ft", "source": "2018 model year police vehicle evaluation, https://www.ojp.gov/pdffiles1/nij/nlectc/252819.pdf", "note": "the engine's peak, at torque_rpm"},
+        "torque_rpm": {"value": 4000, "bounds": [500, 20000], "unit": "rpm", "source": "2018 model year police vehicle evaluation, https://www.ojp.gov/pdffiles1/nij/nlectc/252819.pdf"},
+        "rated_rpm": {"value": 6250, "bounds": [600, 22000], "unit": "rpm", "source": "2018 model year police vehicle evaluation, https://www.ojp.gov/pdffiles1/nij/nlectc/252819.pdf", "note": "the rev limit is limiter_rpm above it"},
+        "gears": {"value": [4.484, 2.872, 1.842, 1.414, 1.0, 0.742], "bounds": [0.1, 40], "count": [1, 12], "source": "the maker's six-speed in the 2011 Explorer sheet, https://www.ford-trucks.com/?p=2575; its top gear fits EPA's engine speed for the police cars", "note": "forward ratios, first gear first, falling"},
+        "reverse_gear": {"value": 2.882, "bounds": [0.1, 40], "source": "the maker's six-speed in the 2011 Explorer sheet, https://www.ford-trucks.com/?p=2575; its top gear fits EPA's engine speed for the police cars"},
+        "final_drive": {"value": 3.65, "bounds": [0.5, 20], "source": "2018 model year police vehicle evaluation, https://www.ojp.gov/pdffiles1/nij/nlectc/252819.pdf"},
+        "drag_area_m2": {"value": 1.27, "bounds": [0, 15], "unit": "m2", "source": "derived: EPA test car list 2018, road load A 49.27, B 0.4881, C 0.03086 lbf at mph, less the game's rolling resistance at 80 mph, https://www.epa.gov/compliance-and-fuel-economy-data/data-cars-used-testing-fuel-economy", "note": "drag coefficient times frontal area"},
+        "governed_mph": {"value": 133, "bounds": [0, 300], "unit": "mph", "source": "top speed on the test, which checks the maker's limiter, 2018 model year police vehicle evaluation, https://www.ojp.gov/pdffiles1/nij/nlectc/252819.pdf", "note": "the engine gives nothing past this road speed: the maker's limiter; 0 has none"}
       }
     },
     {
@@ -378,7 +502,16 @@
       "note": "20 ft moving truck, empty",
       "params": {
         "curb_lb": {"value": 8800, "bounds": [500, 90000], "unit": "lb", "source": "20 ft moving truck, empty, https://www.uhaul.com/Truck-Rentals/20ft-Moving-Truck/", "note": "mass at the curb, without people or cargo"},
-        "front_torque_share": {"value": 0, "bounds": [0, 1], "source": "20 ft moving truck, empty, https://www.uhaul.com/Truck-Rentals/20ft-Moving-Truck/", "note": "1 front drive, 0 rear drive, between: all four"}
+        "front_torque_share": {"value": 0, "bounds": [0, 1], "source": "20 ft moving truck, empty, https://www.uhaul.com/Truck-Rentals/20ft-Moving-Truck/", "note": "1 front drive, 0 rear drive, between: all four"},
+        "power_hp": {"value": 305, "bounds": [1, 3000], "unit": "hp", "source": "E-450 6.8 L, the rental fleet's own sales page, https://trucksales.uhaul.com/Vehicles/Specs/TT?key=506", "note": "at rated_rpm"},
+        "torque_lb_ft": {"value": 420, "bounds": [1, 5000], "unit": "lb-ft", "source": "E-450 6.8 L, the rental fleet's own sales page, https://trucksales.uhaul.com/Vehicles/Specs/TT?key=506", "note": "the engine's peak, at torque_rpm"},
+        "torque_rpm": {"value": 3250, "bounds": [500, 20000], "unit": "rpm", "source": "E-450 6.8 L, the rental fleet's own sales page, https://trucksales.uhaul.com/Vehicles/Specs/TT?key=506"},
+        "rated_rpm": {"value": 4250, "bounds": [600, 22000], "unit": "rpm", "source": "E-450 6.8 L, the rental fleet's own sales page, https://trucksales.uhaul.com/Vehicles/Specs/TT?key=506", "note": "the rev limit is limiter_rpm above it"},
+        "gears": {"value": [3.09, 2.2, 1.54, 1.0, 0.71], "bounds": [0.1, 40], "count": [1, 12], "source": "2007 E-Series specifications, https://www.ford-trucks.com/specs/2007-2/2007-ford-e-series-specifications/", "note": "forward ratios, first gear first, falling"},
+        "reverse_gear": {"value": 2.88, "bounds": [0.1, 40], "source": "read in a search result only, https://www.dieselhub.com/transmission/5r110w-torqshift.html"},
+        "final_drive": {"value": 4.56, "bounds": [0.5, 20], "source": "E-450 6.8 L, the rental fleet's own sales page, https://trucksales.uhaul.com/Vehicles/Specs/TT?key=506"},
+        "drag_area_m2": {"value": 5.28, "bounds": [0, 15], "unit": "m2", "source": "coastdown of a box truck 8 ft wide and 11 ft high, https://docs.nlr.gov/docs/fy17osti/64610.pdf", "note": "drag coefficient times frontal area"},
+        "governed_mph": {"value": 75, "bounds": [0, 300], "unit": "mph", "source": "estimate: the maker's faster fleet limiter (65 or 75), 2021 E-Series order guide, https://web.archive.org/web/20211010183508/https://media.ford.com/content/dam/fordmedia/North%20America/US/product/2021/e-series/2021-E-Series-Order-Guide.pdf; no rental fleet publishes its own", "note": "the engine gives nothing past this road speed: the maker's limiter; 0 has none"}
       }
     },
     {
@@ -389,7 +522,18 @@
       "params": {
         "curb_lb": {"value": 27730, "bounds": [500, 90000], "unit": "lb", "source": "bus testing centre report, check-in p. 5, front 8,750 lb and rear 18,980 lb, https://www.pa.gov/content/dam/copapwp-pagov/en/penndot/documents/programs-and-doing-business/transit/procurement/documents/new-flyer-of-america-model-xd40.pdf", "note": "mass at the curb, without people or cargo"},
         "front_share": {"value": 0.3155427335016228, "bounds": [0.2, 0.8], "note": "share of the curb mass on the front axle", "source": "bus testing centre report, check-in p. 5, front 8,750 lb and rear 18,980 lb, https://www.pa.gov/content/dam/copapwp-pagov/en/penndot/documents/programs-and-doing-business/transit/procurement/documents/new-flyer-of-america-model-xd40.pdf"},
-        "front_torque_share": {"value": 0, "bounds": [0, 1], "source": "bus testing centre report, check-in p. 5, front 8,750 lb and rear 18,980 lb, https://www.pa.gov/content/dam/copapwp-pagov/en/penndot/documents/programs-and-doing-business/transit/procurement/documents/new-flyer-of-america-model-xd40.pdf", "note": "1 front drive, 0 rear drive, between: all four"}
+        "front_torque_share": {"value": 0, "bounds": [0, 1], "source": "bus testing centre report, check-in p. 5, front 8,750 lb and rear 18,980 lb, https://www.pa.gov/content/dam/copapwp-pagov/en/penndot/documents/programs-and-doing-business/transit/procurement/documents/new-flyer-of-america-model-xd40.pdf", "note": "1 front drive, 0 rear drive, between: all four"},
+        "power_hp": {"value": 280, "bounds": [1, 3000], "unit": "hp", "source": "Cummins L9 280 for buses, https://mart.cummins.com/imagelibrary/data/assetfiles/0042646.pdf", "note": "at rated_rpm"},
+        "torque_lb_ft": {"value": 900, "bounds": [1, 5000], "unit": "lb-ft", "source": "Cummins L9 280 for buses, https://mart.cummins.com/imagelibrary/data/assetfiles/0042646.pdf", "note": "the engine's peak, at torque_rpm"},
+        "torque_rpm": {"value": 1300, "bounds": [500, 20000], "unit": "rpm", "source": "Cummins L9 280 for buses, https://mart.cummins.com/imagelibrary/data/assetfiles/0042646.pdf"},
+        "rated_rpm": {"value": 2200, "bounds": [600, 22000], "unit": "rpm", "source": "Cummins L9 280 for buses, https://mart.cummins.com/imagelibrary/data/assetfiles/0042646.pdf", "note": "the rev limit is limiter_rpm above it"},
+        "limiter_rpm": {"value": 100, "bounds": [10, 3000], "unit": "rpm", "source": "estimate: governed at 2200 rpm, https://mart.cummins.com/imagelibrary/data/assetfiles/0042646.pdf", "note": "torque falls to none over this span above rated_rpm"},
+        "launch_rpm": {"value": 1300, "bounds": [300, 8000], "unit": "rpm", "source": "estimate: the converter holds the engine at its peak torque; its stall speed is not published", "note": "the engine turns at least this fast while the clutch or converter slips"},
+        "gears": {"value": [3.46, 1.86, 1.41, 1.0, 0.75, 0.65], "bounds": [0.1, 40], "count": [1, 12], "source": "Allison B 400, https://allisontransmission.bynder.com/m/7b086dd1f9b71fd0/original/Vocational-Model-Guide-Digital.pdf", "note": "forward ratios, first gear first, falling"},
+        "reverse_gear": {"value": 5.03, "bounds": [0.1, 40], "source": "Allison B 400, https://allisontransmission.bynder.com/m/7b086dd1f9b71fd0/original/Vocational-Model-Guide-Digital.pdf"},
+        "final_drive": {"value": 4.63, "bounds": [0.5, 20], "source": "Altoona bus test PTI-BT-R1211-P, https://www.pa.gov/content/dam/copapwp-pagov/en/penndot/documents/programs-and-doing-business/transit/procurement/documents/new-flyer-of-america-model-xd40.pdf"},
+        "drag_area_m2": {"value": 5.0, "bounds": [0, 15], "unit": "m2", "source": "the inputs of an energy model of the electric bus on this body, 8.32 m2 and Cd 0.6, https://www.mdpi.com/1996-1073/14/10/2824", "note": "drag coefficient times frontal area"},
+        "governed_mph": {"value": 65, "bounds": [0, 300], "unit": "mph", "source": "the maker's 40 ft specification, https://www.longwoodcollective.org/sites/default/files/downloads/2.1_nf_tech_spec.pdf", "note": "the engine gives nothing past this road speed: the maker's limiter; 0 has none"}
       }
     }
   ]

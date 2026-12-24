@@ -15,6 +15,7 @@ pub(super) struct Choice {
     pub(super) driver: Option<GpuAgent>,
     pub(super) id: u64,
     car: GpuAgent,
+    chassis: TrafficChassis,
     min: Vec3,
     max: Vec3,
     distance: f32,
@@ -37,7 +38,7 @@ pub(super) fn nearby(
         }
         // This table contains motor vehicles only. Use the same measured box
         // as contact physics so a bus can be reached from beside its cab.
-        let Some(Some(TrafficChassis::Mesh { min, max, .. })) =
+        let Some(Some(chassis @ TrafficChassis::Mesh { min, max, .. })) =
             models.chassis.get(car.model as usize).copied()
         else {
             continue;
@@ -54,6 +55,7 @@ pub(super) fn nearby(
                 driver: None,
                 id,
                 car,
+                chassis,
                 min,
                 max,
                 distance,
@@ -75,11 +77,16 @@ impl Choice {
         access: Option<&mut CarAccess>,
     ) -> bool {
         let body = &lib.meta.model_names[self.car.model as usize];
-        let spec = match body.as_str() {
+        let model = TrafficModel::from_body(body);
+        let mut spec = match body.as_str() {
             "sedanLuxe" => VehicleConfig { model: VehicleModel::EmeraldLuxe, ..Default::default() }.spec(),
             "compactHatchSport" => VehicleConfig { model: VehicleModel::MetroSport, ..Default::default() }.spec(),
-            _ => TrafficModel::from_body(body).reference(),
+            _ => model.reference(),
         };
+        // (`--car-own-drive`) Its own gears give their speeds only on its own wheels.
+        if eo_player::vehicle::settings::own_drive() {
+            spec = model.on_body(spec, self.chassis);
+        }
         let datum = Vec3::from_array(self.car.pos).as_dvec3();
         let forward = Quat::from_array(self.car.rot) * Vec3::Z;
         let yaw = f64::from(forward.x.atan2(forward.z));

@@ -54,6 +54,10 @@ fn lrc_gather(world:vec3f,o:vec3f,d:vec3f,h:RtHit)->vec4f{
         var light=vec3f(0.);
         var coverage=0.;
         var partial=false;
+        // Every corner's tests before any corner's ray: a later veto would throw the rays
+        // away, and every veto gives the same zero.
+        var probes=array<vec3f,8>();
+        var shoot=0u;
         for(var i=0u;i<8u;i++){
             let q=lrc_corner(i);
             let weight=lrc_weight(f,q);
@@ -80,14 +84,20 @@ fn lrc_gather(world:vec3f,o:vec3f,d:vec3f,h:RtHit)->vec4f{
                 lrc_observe(44u);
                 return vec4f(0.);
             }
-            let delta=probe-o;
+            probes[i]=probe;
+            shoot|=1u<<i;
+            light+=sample.rgb*(weight*ray.w);
+            coverage+=weight;
+        }
+        while(shoot!=0u){
+            let i=firstTrailingBit(shoot);
+            shoot&=shoot-1u;
+            let delta=probes[i]-o;
             let span=length(delta);
             if(span>1e-5&&rt_blocked(o,delta/span,0.,span)){
                 lrc_observe(45u);
                 return vec4f(0.);
             }
-            light+=sample.rgb*(weight*ray.w);
-            coverage+=weight;
         }
         if(!(coverage>0.)){lrc_observe(42u);return vec4f(0.);}
         if(partial){lrc_observe(61u);}

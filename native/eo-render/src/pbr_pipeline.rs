@@ -326,6 +326,7 @@ pub fn report_json() -> serde_json::Value {
         "hex_tiling": hex_tiling(),
         "detail_layer": detail_layer(),
         "periodic_road_detail": periodic_road_detail(),
+        "seamless_detail": crate::seamless_detail::on(),
         "kit_wall_datum": kit_wall_datum(),
         "age_model": age_model(),
         "texture_stream": texture_stream(),

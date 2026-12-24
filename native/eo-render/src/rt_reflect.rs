@@ -114,6 +114,8 @@ struct RtRefl {
     size: [u32; 4],
     /// (`--reflected-city`) on, where the far city starts and ends round the eye (m).
     far_city: [f32; 4],
+    /// (`--reflect-read-only`) x its mode; past the shader's struct without it
+    gates: [u32; 4],
 }
 
 /// What the pass did, for the bench JSON (`RtReflect::stats`).
@@ -847,6 +849,7 @@ impl RtReflect {
             sky_weather,
             size: [size.0, size.1, size_full.0, size_full.1],
             far_city: crate::reflected_city::uniform(scene.regional, scene.config.scene_radius_m),
+            gates: [crate::reflect_read_only::mode(), 0, 0, 0],
         };
         if mirror::skips() { u.sky_flags[3] += mirror::SKIP; }
         self.queue.write_buffer(&self.uni_buf, 0, bytemuck::bytes_of(&u));

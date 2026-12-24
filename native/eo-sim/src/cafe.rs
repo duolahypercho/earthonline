@@ -331,6 +331,9 @@ impl Counter {
 
 /// How near a cafe is to the focus for its staff and guests to be there.
 const TEND_M: f64 = 240.0;
+/// How far off somebody in the street is seen to vanish.
+/// estimate: the distance at which new residents are kept out of sight (life.rs `populate_near`).
+const SEEN_M: f64 = 75.0;
 /// Seconds between one guest setting out and the next.
 const ARRIVAL_S: f64 = 12.0;
 /// A seated guest drinks for so long, so often.
@@ -397,7 +400,8 @@ impl LifeSim {
             if !open {
                 continue;
             }
-            let inside = self.citizens.iter().filter(|c| c.id != barista && (in_venue(c, vid) || bound_for(c, place))).count();
+            // (those already on their way as it is first come upon are not in it)
+            let inside = if first { 0 } else { self.citizens.iter().filter(|c| c.id != barista && (in_venue(c, vid) || bound_for(c, place))).count() };
             let seats = day.seats.len() as f64;
             let want = (day.busy[hour.rem_euclid(24.0) as usize % 24] * seats).round() as usize;
             if inside >= want {
@@ -408,6 +412,7 @@ impl LifeSim {
             if !first && slot == ((time - dt) / ARRIVAL_S).floor() {
                 continue;
             }
+            let draw = |c: &Citizen| Key::new().int(self.seed as u64).str("-cafe-").int(c.id as u64).sep().int(slot as u64).draw();
             // (draw, who, the place they are in and its door)
             let mut near: Vec<(f64, usize, u32, PlaceKind, P2)> = self
                 .citizens
@@ -417,14 +422,18 @@ impl LifeSim {
                 .filter_map(|(i, c)| match c.leg {
                     CitizenLeg::InsidePortal { place_id, place_kind: kind @ (PlaceKind::Home | PlaceKind::Workplace), macro_dest: None, .. } => {
                         let door = self.places.get(place_id).map_or(c.pos, |p| p.door.pos);
-                        let draw = Key::new().int(self.seed as u64).str("-cafe-").int(c.id as u64).sep().int(slot as u64).draw();
-                        Some((draw, i, place_id, kind, door))
+                        Some((draw(c), i, place_id, kind, door))
+                    }
+                    // on the way there, and nobody sees that they are there already
+                    _ if first && bound_for(c, place) && !self.is_near_in_view(net, focus, c.pos, SEEN_M) => {
+                        Some((draw(c), i, c.home_place, PlaceKind::Home, c.pos))
                     }
                     _ => None,
                 })
                 .filter(|n| first || geom::hypot(n.4[0] - at[0], n.4[1] - at[1]) <= 450.0)
                 .collect();
-            near.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let walks = |n: usize| bound_for(&self.citizens[n], place);
+            near.sort_by(|a, b| walks(b.1).cmp(&walks(a.1)).then(a.0.total_cmp(&b.0)));
             let two = self.enable_cafe_life && inside + 2 <= day.seats.len() && Key::new().int(self.seed as u64).str("-cafe-two-").int(slot as u64).draw() < cafe_life::FRIENDS;
             near.truncate(if first { want } else { 1 + usize::from(two) });
             let sitting = near.len() - (near.len() / 2).min(2);

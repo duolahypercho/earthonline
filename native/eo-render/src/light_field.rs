@@ -18,6 +18,8 @@
 mod evidence;
 mod history;
 #[cfg(test)]
+pub(crate) use history::with_requested as with_link_history;
+#[cfg(test)]
 mod sampling;
 mod support;
 mod posed;

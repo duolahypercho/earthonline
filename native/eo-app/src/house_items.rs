@@ -14,6 +14,7 @@ use eo_data::external::HOUSEHOLD_ITEMS;
 use eo_kit::fittings::Table;
 use eo_kit::house_plans::{Face, HousePlan, Moved, PlanLamp, Placement};
 use eo_player::solids::SolidBox;
+use eo_props::ground_plants::{self, areas::Planting};
 use eo_render::Renderer;
 use eo_render::authored::{ArenaBase, AuthoredSet, F_ALPHA_MASK, MaterialTable, Uv0HeroLibrary, Uv0HeroStats};
 use eo_render::enterable::{KitEntry, PlanPose};
@@ -29,6 +30,7 @@ use crate::cc0_runtime::{GlbUv4kSpec, PackUv4kSpec, Uv4kSpec};
 use crate::house_furnishings::DynamicVertSpan;
 use crate::house_interact::HouseInteraction;
 use crate::house_settings;
+use crate::yards::PlanLine;
 use crate::kit_doors::{door_distance, inside};
 use crate::lamp_faces::LampFaces;
 
@@ -56,8 +58,6 @@ const TAG_ITEMS: u64 = 1 << 55;
 const REVEAL_S: f32 = 0.5;
 /// How far a moving part's room is widened for culling.
 const PART_REACH_M: f32 = 0.6;
-/// The archetype of a plan people walk into from the street: its lamps are in true candela.
-const SHOP: &str = "shop";
 /// A lamp's reach: the plan gives none.
 const LAMP_REACH_M: f32 = 6.0;
 /// Items whose files are read at once at start-up.
@@ -201,6 +201,55 @@ pub struct HouseItems {
 
 type Yard = BTreeMap<String, [f64; 3]>;
 
+/// How far this house's outline reaches back from its front face.
+fn house_depth(pose: &PlanPose, ring: &[[f64; 2]]) -> f64 {
+    let b = pose.basis;
+    ring.iter().map(|p| -((p[0] - b.origin[0]) * b.n[0] + (p[1] - b.origin[1]) * b.n[1])).fold(0.0, f64::max)
+}
+
+/// The plan's fences and plantings round this house, in world (x, z): as for an item, a
+/// point behind is measured from the house's own back wall. A planting's id takes the
+/// building's, so no two houses' are alike.
+fn yard_ground(plan: &HousePlan, building_id: &str, pose: &PlanPose, ring: &[[f64; 2]]) -> (Vec<PlanLine>, Vec<Planting>) {
+    let depth = house_depth(pose, ring);
+    let (mut fences, mut planted) = (vec![], vec![]);
+    for area in &plan.areas {
+        let world = |[x, y]: [f64; 2]| {
+            let y = match area.from {
+                Face::Back => depth + (y - plan.depth_m),
+                Face::Front => y,
+            };
+            let q = pose.to_world(0, [x, y, 0.0]);
+            [q[0], q[2]]
+        };
+        let r = area.rect;
+        let out = 0.5 * (r[1] + r[3]);
+        let middle = match area.from {
+            Face::Back => plan.depth_m + out,
+            Face::Front => -out,
+        };
+        let inside = world([0.5 * (r[0] + r[2]), middle]);
+        fences.extend(area.fences.iter().map(|f| PlanLine {
+            fence: eo_props::yards::Fence { a: world(f.a), b: world(f.b), height_m: f.height_m },
+            rails_in: f.rails_in,
+            age: f.age,
+            inside,
+        }));
+        for data in &area.plantings {
+            match serde_json::from_value::<Planting>(data.clone()) {
+                Ok(mut p) => {
+                    p.id = format!("{building_id}/{}", p.id);
+                    p.outline = p.outline.into_iter().map(world).collect();
+                    p.line = p.line.into_iter().map(world).collect();
+                    planted.push(p);
+                }
+                Err(e) => eprintln!("house items: plan {}: a planting is not read ({e})", plan.id),
+            }
+        }
+    }
+    (fences, planted)
+}
+
 /// Where each outdoor item stands behind or before this house. `ring` is the house's outline;
 /// `open(x, z)` says the ground there is free to walk out over (no other building, no street),
 /// `clear(x, z)` that an item may stand there; `ground(x, z)` is the terrain; `reach` an item's
@@ -214,8 +263,7 @@ fn yard_places(
     ground: &dyn Fn(f64, f64) -> f64,
     reach: &dyn Fn(&Placement) -> f64,
 ) -> Yard {
-    let b = pose.basis;
-    let depth = ring.iter().map(|p| -((p[0] - b.origin[0]) * b.n[0] + (p[1] - b.origin[1]) * b.n[1])).fold(0.0, f64::max);
+    let depth = house_depth(pose, ring);
     let mut out = Yard::new();
     for p in &plan.placements {
         let Some(area) = plan.areas.iter().find(|a| a.id == p.room) else { continue };
@@ -738,6 +786,7 @@ impl HouseItems {
                 support: false,
             }));
         }
+        out.extend(crate::yards::plan_solids(building_id));
         out
     }
 
@@ -766,7 +815,7 @@ impl HouseItems {
                 let aim = DVec3::from_array(pose.world_dir(l.aim)).normalize_or(DVec3::NEG_Y).as_vec3().to_array();
                 let colour = s.color.map(|c| c as f32);
                 let light = interior_practical(at, aim, colour, s.candela as f32, LAMP_REACH_M, l.radius_m as f32, INTERIOR_TUBE_Y_KIND, false);
-                Some(if plan.archetype == SHOP { in_true_lux(light) } else { light })
+                Some(if plan.true_lux { in_true_lux(light) } else { light })
             })
             .collect()
     }
@@ -1003,7 +1052,19 @@ impl ItemStream {
         let clear = |x: f64, z: f64| {
             !others.iter().any(|r| eo_player::world::point_in_ring(x, z, r)) && !sw.in_right_of_way(x, z) && !on_stair(x, z)
         };
-        let yard = yard_places(plan, pose, &e.ring, &open, &clear, &|x, z| sw.ground(x, z), &|p| self.items.reach(p));
+        let ground = |x: f64, z: f64| sw.ground(x, z);
+        let (fences, planted) = yard_ground(plan, &e.id, pose, &e.ring);
+        // (`--yard-detail`) the fences, as the measured yards' are drawn and solid
+        if eo_props::yards::enabled() && !fences.is_empty() {
+            crate::yards::set_plan_fences(&e.id, &fences, &ground, &|x, z| !open(x, z));
+        }
+        // (`--planted-areas`) the ground plants
+        if ground_plants::on(ground_plants::AREAS)
+            && let Err(err) = ground_plants::areas::set(&format!("house-plan/{}", e.id), planted)
+        {
+            eprintln!("house items: building {}: its plantings are refused: {err:#}", e.id);
+        }
+        let yard = yard_places(plan, pose, &e.ring, &open, &clear, &ground, &|p| self.items.reach(p));
         if let Ok(mut yards) = self.items.yards.lock() {
             yards.insert(e.id.clone(), yard);
         }
@@ -1458,6 +1519,34 @@ mod tests {
         assert_eq!(items.build(&plan, "a", &pose(false), &materials).vertices.len(), 3);
         // unread ground: drawn at its plan place only to size the slot, and nothing to walk into
         assert!(items.colliders(&plan, "b", &pose(false)).is_empty());
+    }
+
+    #[test]
+    fn a_plans_fences_and_plantings_start_at_the_houses_own_back_wall() {
+        let mut plan = plan();
+        plan.areas = vec![serde_json::from_str(
+            r#"{"id":"yard","from":"back","rect":[0,0,6,20],
+                "fences":[{"id":"left","a":[0,9],"b":[0,29],"height_m":1.8}],
+                "plantings":[{"id":"grass","outline":[[1,10],[2,10],[2,11]],"plants":[["poa",1]],"cover":0.4}]}"#,
+        )
+        .expect("area")];
+        // a house 11 m deep, 2 m deeper than the 9 m plan
+        let ring = [[10.0, 20.0], [16.0, 20.0], [16.0, 9.0], [10.0, 9.0]];
+        let (fences, planted) = yard_ground(&plan, "a", &pose(false), &ring);
+        let near = |p: [f64; 2], x: f64, z: f64| assert!((p[0] - x).abs() < 1e-9 && (p[1] - z).abs() < 1e-9, "{p:?}");
+        near(fences[0].fence.a, 10.2, 9.0);
+        near(fences[0].fence.b, 10.2, -11.0);
+        assert_eq!(planted[0].id, "a/grass");
+        near(planted[0].outline[0], 11.2, 8.0);
+    }
+
+    #[test]
+    fn the_walk_in_yards_plantings_are_ones_the_ground_plants_take() {
+        let plan = eo_kit::house_plans::all().iter().find(|p| p.id == "walk-in-stucco-home").expect("plan");
+        let ring = [[10.0, 20.0], [17.4, 20.0], [17.4, 5.7], [10.0, 5.7]];
+        let (fences, planted) = yard_ground(plan, "a", &pose(false), &ring);
+        assert_eq!((fences.len(), planted.len()), (5, 8));
+        ground_plants::areas::check(&planted).expect("plantings");
     }
 
     #[test]

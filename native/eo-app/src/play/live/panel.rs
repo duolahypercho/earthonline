@@ -6,6 +6,13 @@ use winit::keyboard::KeyCode;
 
 const GROUPS: &[&str] = &["vehicle/", "person/", "creature/", "prop/", "plant/", "planter/", ""];
 
+/// The scoped settings of the player's own car.
+const MY_CAR: &str = "at.object/car/player";
+
+fn my_car(row: &str) -> &'static str {
+    if row == "Dirt" { "car/wear.dirt" } else { "car/wear.age" }
+}
+
 pub(super) const PAGES: &[(&str, &[&str])] = &[
     ("Create", &["Library", "Asset", "Distance", "Spawn"]),
     (
@@ -39,6 +46,7 @@ pub(super) const PAGES: &[(&str, &[&str])] = &[
             "Remove",
         ],
     ),
+    ("My car", &["Dirt", "Wear", "Repair my car", "Repair all cars"]),
     (
         "Environment",
         &[
@@ -423,6 +431,16 @@ impl Session {
                     let id = self.selected().context("Select a vehicle first")?.0.clone();
                     return self.activate("player", &rev, &id);
                 }
+                "Repair my car" | "Repair all cars" => {
+                    ensure!(key == Enter, "Enter repairs");
+                    self.cars.repair(&json!(if target == "Repair my car" { "player" } else { "all" }), false)?;
+                    return Ok(());
+                }
+                "Dirt" | "Wear" => {
+                    let setting = my_car(target);
+                    let now = s.values.get(MY_CAR).and_then(|v| v[setting].as_f64()).unwrap_or(1.0);
+                    (MY_CAR.to_owned(), json!({setting: (now + 0.25 * diff as f64).clamp(0.0, 3.0)}))
+                }
                 "Prefix" => {
                     let n = crate::flags::prefixes().len() + 1;
                     self.drawer.prefix = cycle(d.prefix, n, diff);
@@ -643,7 +661,8 @@ impl Session {
                     crate::flags::matching(&d.flag_prefix()).len()
                 ),
                 "Turn all on" | "Turn all off" | "Toggle all" => "Enter".into(),
-                "Play clip" => "Enter".into(),
+                "Play clip" | "Repair my car" | "Repair all cars" => "Enter".into(),
+                "Dirt" | "Wear" => format!("{:.2}x", s.values.get(MY_CAR).and_then(|v| v[my_car(f)].as_f64()).unwrap_or(1.0)),
                 f if crate::flags::is_live(f) => match &s.values[f] {
                     Value::Bool(on) => if *on { "On".into() } else { "Off".into() },
                     _ => "Default".into(),

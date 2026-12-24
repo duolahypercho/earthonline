@@ -295,6 +295,12 @@ mod list_once;
 #[path = "probe_share_tests.rs"]
 mod probe_shared;
 
+#[path = "hit_regions_tests.rs"]
+mod regions;
+
+#[path = "layout_tests.rs"]
+mod layouts;
+
 /// A cell that no ray ends in is given up.
 #[test]
 #[ignore = "requires a hardware ray-query adapter"]

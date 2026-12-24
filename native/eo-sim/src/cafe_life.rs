@@ -308,7 +308,9 @@ impl LifeSim {
         match *stage {
             VenueStage::CafeSitDown => {
                 let left = (seat[0] - c.pos[0]).hypot(seat[1] - c.pos[1]);
-                let step = left.min(LAST_STEP_MPS * dt);
+                // before the chair by the time they sit, however far off somebody in the way stopped them
+                let turning = (*dwell_s - SIT_S).max(0.0) + dt;
+                let step = left.min((LAST_STEP_MPS * dt).max(left * dt / turning));
                 if left > 0.0 {
                     c.pos = std::array::from_fn(|k| c.pos[k] + (seat[k] - c.pos[k]) * step / left);
                     c.speed = step / dt.max(1e-4);
