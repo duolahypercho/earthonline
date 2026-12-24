@@ -219,6 +219,26 @@ pub fn env_sh_with_dome_colour_yielding(model: &sky::SkyModel, env: &[Rgb; 9], d
     std::array::from_fn(|k| [0, 1, 2].map(|ch| d[k][ch] + (env[k][ch] - d[k][ch]) * w))
 }
 
+/// The colour (luminance 1) of the light the drawn upper sky (`SkyModel::dome`) gives a
+/// surface facing up: its radiance, cosine-weighted, on `dome_env_sh`'s grid.
+pub fn drawn_sky_colour(model: &sky::SkyModel) -> Rgb {
+    let (rings, sectors) = (DOME_ENV_RINGS / 2, DOME_ENV_SECTORS);
+    let mut sum = [0.0; 3];
+    for i in 0..rings {
+        let theta = (i as f64 + 0.5) / rings as f64 * std::f64::consts::FRAC_PI_2;
+        let (st, ct) = theta.sin_cos();
+        for j in 0..sectors {
+            let phi = (j as f64 + 0.5) / sectors as f64 * TAU;
+            let l = model.dome([st * phi.cos(), ct, st * phi.sin()]);
+            for c in 0..3 {
+                sum[c] += l[c] * ct * st;
+            }
+        }
+    }
+    let y = luminance(sum);
+    if y > 1e-12 { sum.map(|v| v / y) } else { [1.0; 3] }
+}
+
 /// Evaluate a cosine-convolved SH9 (CPU reference of the shader).
 pub fn sh_eval(c: &[Rgb; 9], n: [f64; 3]) -> Rgb {
     let y = sh_basis(n);

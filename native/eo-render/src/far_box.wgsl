@@ -572,6 +572,16 @@ fn fb_apply(s: ptr<function, Surface>, in: VOut, n: vec3<f32>, v: vec3<f32>, dpx
         // Through a grey tinted pane twice (visible transmittance 0.44, against about 0.78 for clear double glazing: (0.44 / 0.78)^2, about 0.32).
         body = body * 0.32;
     }
+    if (FB_MEASURED) {
+        // The building's own glass (rooms.wgsl `rw_glass`); the room and its blinds above are behind clear
+        // double glazing of 0.78, which the light passes twice.
+        let front = shop && y < ground;
+        let kind = select(select(RW_GT_OFFICE, RW_GT_TINTED, glass_kind == FB_TINTED), select(RW_GT_HOME, RW_GT_SHOP, front), front || !office);
+        let own = rw_glass(kind, ob.lod_group);
+        let through = own.tv * own.tint / 0.78;
+        f0 = vec3<f32>(own.refl);
+        body = mix(FB_ROOM, FB_BLIND_ALBEDO, drawn) * through * through;
+    }
     var wall_c = wall;
     var glass_n = n;
     if (sys == FB_SYS_CURTAIN_FLUSH || sys == FB_SYS_CURTAIN_MULLION) {
@@ -749,9 +759,9 @@ fn fb_apply(s: ptr<function, Surface>, in: VOut, n: vec3<f32>, v: vec3<f32>, dpx
         let a2_fb = r0_fb * r0_fb * r0_fb * r0_fb + tilt_var_fb * (1.0 - (1.0 - a) * (1.0 - a));
         aaa_glass_rough = sqrt(sqrt(a2_fb));
 // sf:AAA_BUILDINGS+
-        aaa_glass_f0 = clamp(aaa_f0 * (1.0 + batch_fb), vec3<f32>(0.09), vec3<f32>(0.46));
+        aaa_glass_f0 = select(clamp(aaa_f0 * (1.0 + batch_fb), vec3<f32>(0.09), vec3<f32>(0.46)), f0, FB_MEASURED);
         aaa_glass_n = gn_fb;
-        aaa_glass_room = aaa_body * mix(1.0, occ, 0.45) * select(0.75, 0.28, is_curt);
+        aaa_glass_room = aaa_body * mix(1.0, occ, 0.45) * select(select(0.75, 0.28, is_curt), 1.0, FB_MEASURED);
         aaa_bldg_top_y = ob.max.y;
     } else {
         aaa_bldg_on = true;

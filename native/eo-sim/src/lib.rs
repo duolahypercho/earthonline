@@ -25,6 +25,7 @@
 
 pub mod bikes;
 pub mod cafe; // (`--npc-life`) a walk-in cafe's record, its barista and its guests
+mod cafe_life; // (`--cafe-life`) what its guests do besides drinking
 pub mod consts;
 pub mod contract;
 pub mod corridor;

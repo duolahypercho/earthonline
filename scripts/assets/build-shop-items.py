@@ -42,12 +42,14 @@ FACES = {'cafe_pendants': 11700.0, 'cafe_tracks': 120000.0, 'cafe_wall_lamps': 2
 # item: (where its origin stands in the room (x, into it, up), triangles at most, textures' side)
 FIXED = {
     'cafe_brick': ((-HW, D / 2, 0), 400, 2048),
-    'cafe_back_bar': ((0, D, 0), 60000, 2048), 'cafe_menu': ((0, D, 2.42), 400, 1024), 'cafe_bar': ((0, BAR, 0), 45000, 2048),
+    'cafe_back_bar': ((0, D, 0), 60000, 2048), 'cafe_bar': ((0, BAR, 0), 45000, 2048),
     'cafe_prints_left': ((-HW, 2.35, 1.45), 1500, 1024), 'cafe_prints_right': ((HW, 2.4, 1.6), 1500, 1024), 'cafe_shelves': ((HW, 2.8, 1.5), 16000, 2048),
     'cafe_panelling': ((HW, 2.4, 0), 6000, 2048), 'cafe_bench': ((HW, round(sum(CAFE['solid'][2][2:4]) / 2, 3), 0), 5000, 2048), 'cafe_wall_lamps': ((HW, 3.375, 2.3), 6000, 512),
     'cafe_tracks': ((0, 3.05, RH), 9000, 512), 'cafe_duct': ((0, D / 2, RH), 6000, 1024), 'cafe_beams': ((0, 3.3, RH), 1500, 1024),
     'cafe_tree': ((2.0, D * 0.14 + 0.05, 0), 22000, 2048), 'cafe_pendants': ((-0.2, BAR + 0.25, RH), 14000, 1024),
 }
+# each one picture on a few faces, made by build-shop-flats.py: where it stands in the room
+FLAT = {'cafe_floor_oak': (0, 0, 0), 'cafe_menu_boards': (0, D, 2.42)}
 # built alone, and placed where the record has them
 ALONE = {
     'cafe_chair': (lambda b, m: rooms.bentwood_chair(b, 'near', 0, 0, 0, m, m['cane']), 6000, 1024),
@@ -297,6 +299,7 @@ def plan(greens):
     px, py = lambda x: round(x + HW + wall, 3), lambda y: round(y + wall, 3)
     place = lambda i, asset, x, y, up=0.0, yaw=0.0: dict(id=i, asset=f'items/{asset}', at=[px(x), py(y), round(up, 3)], yaw_deg=round(yaw, 1), room='shop')
     put = [place(k[5:].replace('_', '-'), k, at[0], at[1], at[2] - (SLAB if at[2] == RH else 0)) for k, (at, _, _) in FIXED.items()]
+    put += [place(k[5:].replace('_', '-'), k, *at) for k, at in FLAT.items()]
     for i, (x, y, r, _) in enumerate(CAFE['tables']):
         put.append(place(f'table-{i}', 'cafe_table_68' if r > 0.32 else 'cafe_table_60', x, y))
     for i, (x, y, h, high, _) in enumerate(CAFE['seats']):

@@ -20,13 +20,16 @@ fn reflect_hit_cache_sources_validate() {
     for f in modes {
         for on_screen in [false, true] {
             // (`--car-sharp-reflections`) the skip of a ray's own copy is in the text both read
-            launch(f, on_screen, || for (hemisphere, sharp) in [(false, false), (true, false), (false, true), (true, true)] {
-                for (name, _, entry, text) in kernels(&mirror::with_enabled(sharp, || source_with_hemisphere(hemisphere))) {
-                    let module = naga::front::wgsl::parse_str(&text).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&text)));
-                    assert!(module.entry_points.iter().any(|e| e.name == entry), "{name}: {entry}");
-                    naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
-                        .validate(&module).unwrap_or_else(|e| panic!("{name}: {e:?}"));
-                }
+            launch(f, on_screen, || for late in [false, true] {
+                // (`--mirror-shell-late`) the line the waves cut at is then another
+                crate::ray_guards::with_shell_late(late, || for (hemisphere, sharp) in [(false, false), (true, false), (false, true), (true, true)] {
+                    for (name, _, entry, text) in kernels(&mirror::with_enabled(sharp, || source_with_hemisphere(hemisphere))) {
+                        let module = naga::front::wgsl::parse_str(&text).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&text)));
+                        assert!(module.entry_points.iter().any(|e| e.name == entry), "{name}: {entry}");
+                        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                            .validate(&module).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+                    }
+                });
             });
         }
     }

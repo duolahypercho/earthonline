@@ -40,7 +40,7 @@ def done(tag, o):
         if tag.startswith('curtain'): print(tag, 'rod centre above origin %.4f' % ((ROD_Z - lo_[2]) * k[2]))
     if tag == 'curtain_rod_long':      # closed solid: faces outward
         bm = bmesh.new(); bm.from_mesh(o.data)
-        if bm.calc_volume(signed=True) < 0: bmesh.ops.reverse_faces(bm, faces=bm.faces)
+        bmesh.ops.recalc_face_normals(bm, faces=bm.faces)      # rod and brackets, each shell by itself
         bm.to_mesh(o.data); bm.free()
     bpy.ops.wm.save_as_mainfile(filepath=f'{BL}/{tag}.blend', compress=True)
     co = np.array([v.co[:] for v in o.data.vertices]); print(tag, 'size', np.round(np.ptp(co, axis=0), 3), 'tris', len(o.data.polygons))
@@ -164,6 +164,32 @@ def curtain(tag, width, hooks, pull, lead, seed):
     done(tag, o)
 
 # ---------- rod ----------
+WALL = 0.1165                                  # rod's centre to the wall: sill board 0.046, 0.015 clear, half the folds' 0.111
+def brackets(V, F, UVs, places, radius):
+    """at each place a ring round the rod on a turned arm with a round foot, 4 mm into the wall."""
+    U_M, V_M = 4.23, 0.345                     # metres of a unit of the rod's own atlas
+    def lathe(profile, at, seg, closed, u0, v0, along_v):
+        base = len(V); n = len(profile); arc = [0.0]
+        for a, b in zip(profile, profile[1:] + profile[:1]): arc.append(arc[-1] + math.dist(a, b))
+        for t, r in profile:
+            for k in range(seg): V.append(at(t, r, 2 * math.pi * k / seg))
+        wide = 2 * math.pi * max(r for _, r in profile)
+        for i in range(n if closed else n - 1):
+            j = (i + 1) % n
+            for k in range(seg):
+                F.append([base + i * seg + k, base + i * seg + (k + 1) % seg, base + j * seg + (k + 1) % seg, base + j * seg + k])
+                q = [(k, arc[i]), (k + 1, arc[i]), (k + 1, arc[i + 1]), (k, arc[i + 1])]
+                UVs.append([(u0 + a / seg * wide / U_M, v0 + s / V_M) if along_v else (u0 + s / U_M, v0 + a / seg * wide / V_M) for a, s in q])
+        for i, cy in () if closed else ((0, 0.40), (n - 1, 0.46)):
+            F.append([base + i * seg + k for k in range(seg)])
+            UVs.append([(u0 + 0.07 + 0.01 * math.cos(2 * math.pi * k / seg), cy + 0.01 * math.sin(2 * math.pi * k / seg)) for k in range(seg)])
+    for b, x in enumerate(places):
+        u0 = 0.05 + 0.3 * b; r = radius
+        arm = [(r + 0.0015, 0.001), (r + 0.0015, 0.0055), (WALL - 0.0125, 0.0055), (WALL - 0.0095, 0.010), (WALL - 0.0080, 0.022), (WALL + 0.004, 0.022), (WALL + 0.004, 0.001)]
+        lathe(arm, lambda t, q, a: (x + q * math.cos(a), t, 0.022 + q * math.sin(a)), 14, False, u0, 0.36, True)
+        ring = [(-0.006, r + 0.0005), (-0.006, r + 0.0045), (0.006, r + 0.0045), (0.006, r + 0.0005)]
+        lathe(ring, lambda t, q, a: (x + t, q * math.cos(a), 0.022 + q * math.sin(a)), 18, True, u0 + 0.12, 0.36, False)
+
 def rod(tag, length, radius=0.011):
     V = []; F = []; UVs = []; seg = 14
     prof = [(-length / 2 - 0.045, 0.001), (-length / 2 - 0.035, 0.019), (-length / 2 - 0.016, 0.022), (-length / 2 - 0.002, 0.008), (-length / 2, radius)]
@@ -182,15 +208,19 @@ def rod(tag, length, radius=0.011):
         F.append(ring[::-1] if flip is False else ring)
         uvc = [(0.05 + 0.02 * math.cos(2 * math.pi * k / seg) + (0.06 if flip else 0), 0.3 + 0.02 * math.sin(2 * math.pi * k / seg)) for k in range(seg)]
         UVs.append(uvc[::-1] if flip is False else uvc)
+    brackets(V, F, UVs, (-length / 2 + 0.02, 0.0, length / 2 - 0.02), radius)
     o = build(tag, V, F, UVs)
     mask, uv, pos = texels(o); n = len(uv)
     wd = f'{ROOT}/pieces/surfaces/weathered_brown_planks/weathered_brown_planks'
     wc = area_down(lin(load(wd + '_diff_4k.jpg')).astype(np.float32), 1024, 1024)
     wn = area_down((load(wd + '_nor_gl_4k.jpg') * 2 - 1).astype(np.float32), 1024, 1024)
-    u = uv[:, 0] * total / 1.2; v = (uv[:, 1] - 0.01) / 0.2 * 0.069 / 1.2
-    g = sample(wc, v, u) @ LUMA / (wc @ LUMA).mean()          # grain along the rod
+    # the scan's planks lie along its u, 93 mm wide: once round the rod (69 mm) stays inside the one between the
+    # gaps at v 0.575 and 0.6525; the brackets, further up the atlas, go to and fro in it
+    a = (uv[:, 1] - 0.01) / 0.2 % 2; back = a > 1
+    u = uv[:, 0] * total / 1.2; v = 0.585 + np.where(back, 2 - a, a) * 0.069 / 1.2
+    g = sample(wc, u, v) @ LUMA; g /= g.mean()                # grain along the rod
     alb = np.array([0.055, 0.035, 0.024], np.float32) * np.clip(g, 0.5, 1.7)[:, None]
-    nn = sample(wn, v, u); nn = np.stack([nn[:, 1], -nn[:, 0], nn[:, 2]], 1); nn /= np.linalg.norm(nn, axis=1, keepdims=True)
+    nn = sample(wn, u, v); nn[back, 1] *= -1; nn /= np.linalg.norm(nn, axis=1, keepdims=True)
     dust = smooth(pos[:, 2] - 0.022, 0.003, 0.012)
     alb += (np.array([0.2, 0.18, 0.15], np.float32) - alb) * (dust * 0.35)[:, None]
     rough = np.clip(0.45 + 0.35 * dust + (noise(pos, 0.03, 2) - 0.5) * 0.15, 0.05, 0.97)

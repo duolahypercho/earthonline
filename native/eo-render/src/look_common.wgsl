@@ -141,7 +141,8 @@ struct Look {
     // 53-58 active interior bounds, four boxes in parallel (min/max x, y, z)
     // 59-62 sun tile size, axes and clip origins. 63-70 packed page addresses.
     // 71-82 (`--real-windows`) the kinds of window glass (glass_types.rs), two rows each.
-    lx: array<vec4<f32>, 83>,
+    // 83-84 (`--open-windows`, `--insect-screens`) the shares that are open and screened (window_openings.rs).
+    lx: array<vec4<f32>, 85>,
 };
 
 // Multi-volume interior lighting descriptor (interior_volumes.rs `InteriorVolume`, 128 B = 8 x vec4<f32>).

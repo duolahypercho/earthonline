@@ -51,6 +51,9 @@ struct OpenHouse {
     held_shut: bool,
     /// (`--walk-in-shops`) held open by name (`set_front_door_open`): a shop's closer leaves it
     held_open: bool,
+    /// (`--walk-in-shops`) a shop closed for the day, and the player outside it: only from inside
+    /// does its door still open
+    locked: bool,
     /// the kit's door generation the leaf was last written for (None: never)
     written: Option<u64>,
     dirty: bool,
@@ -207,6 +210,9 @@ impl KitDoors {
     /// Toggle `building`'s front door between open and closed. Returns the new target state.
     pub fn toggle_front_door(&mut self, building: u32) -> Option<bool> {
         let h = self.open.get_mut(&building)?;
+        if !h.opening && h.locked {
+            return Some(false);
+        }
         h.opening = !h.opening;
         h.held_shut = !h.opening;
         h.held_open &= h.opening;
@@ -297,7 +303,7 @@ impl KitDoors {
                 }
                 cw.open_building(e.building, &e.ring, &e.walk, &barrier);
                 let leaf = MovableBox::new(cw, DVec3::from_array(e.leaf_half), DVec3::from_array(e.leaf_centre), e.leaf_yaw);
-                self.open.insert(e.building, OpenHouse { entry: e, leaf: Some(leaf), fraction: 0.0, opening: false, blocked: false, held_shut: false, held_open: false, written: None, dirty: false });
+                self.open.insert(e.building, OpenHouse { entry: e, leaf: Some(leaf), fraction: 0.0, opening: false, blocked: false, held_shut: false, held_open: false, locked: false, written: None, dirty: false });
             }
         }
         // close the houses left behind (the player outside them)
@@ -329,7 +335,8 @@ impl KitDoors {
         for h in self.open.values_mut() {
             let e = &h.entry;
             h.held_shut &= (e.leaf_mid[0] - feet.x).hypot(e.leaf_mid[1] - feet.z) < AWAY_M;
-            if !h.opening && !h.held_shut && !self.only_by_name && !self.manual_only.contains(&e.building) {
+            h.locked = crate::shops::is_shop(e) && depth_inside(e, feet) <= 0.0 && crate::shops::shut(&e.id);
+            if !h.opening && !h.held_shut && !h.locked && !self.only_by_name && !self.manual_only.contains(&e.building) {
                 let reach = if depth_inside(e, feet) > 0.0 { TOUCH_INSIDE_M } else { TOUCH_M };
                 let touch = (e.leaf_mid[0] - feet.x).hypot(e.leaf_mid[1] - feet.z) < reach && (feet.y - e.sill).abs() < TOUCH_RISE_M;
                 if touch {
@@ -340,7 +347,7 @@ impl KitDoors {
             if crate::shops::is_shop(e) {
                 // a shop's door has a closer: open while somebody is at it, then shut
                 let at = |p: &DVec3| (e.leaf_mid[0] - p.x).hypot(e.leaf_mid[1] - p.z) < TOUCH_M && (p.y - e.sill).abs() < TOUCH_RISE_M;
-                h.opening = h.held_open || (!h.held_shut && (at(&feet) || self.walkers.iter().any(at)));
+                h.opening = h.held_open || (!h.held_shut && !h.locked && (at(&feet) || self.walkers.iter().any(at)));
             }
             let by = if h.opening { dt } else { -dt } / SWING_S;
             let next = (h.fraction + by).clamp(0.0, 1.0);
@@ -1852,6 +1859,7 @@ mod tests {
                 y1: threshold + 2.03,
                 wall_m: 0.3,
                 leaf: boxed(-0.45, 0.45, threshold, threshold + 2.0, -0.17, -0.13),
+                knob: [0.39, threshold + 0.914],
                 steps,
                 guards: vec![],
             };

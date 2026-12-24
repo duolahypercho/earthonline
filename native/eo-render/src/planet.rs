@@ -276,9 +276,9 @@ impl Draw {
     }
 
     /// (`--real-windows`) The glass a live setting gave some of the region's buildings.
-    pub(super) fn update_glass(&self, queue: &wgpu::Queue) {
+    pub(super) fn update_glass(&self, queue: &wgpu::Queue, eye: Vec3, sun: Vec3) {
         if let Some(draw) = &self.buildings {
-            draw.facade.update_glass(queue, Some(&draw.owners));
+            draw.facade.update_glass(queue, Some(&draw.owners), eye, sun);
         }
     }
 

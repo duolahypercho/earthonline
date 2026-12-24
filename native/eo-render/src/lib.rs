@@ -63,6 +63,8 @@ pub mod virtual_texture;
 pub mod city_bins; // (`--city-bins`)
 pub mod city_clusters; // (`--city-clusters`)
 pub mod city_counts; // (`--city-counts`)
+pub mod light_by_cause; // (`--light-by-cause`)
+pub mod bounce_by_ray; // (`--bounce-by-ray`)
 pub mod model_lods; // (`--model-lods`)
 pub mod glass_runs; // (`--glass-by-material`)
 pub mod seamless_detail; // (`--seamless-detail`) no light grid where the close-range grain repeats
@@ -177,6 +179,7 @@ pub mod props_leaf_vein; // (`--leaf-venation`, opt-in) the leaves' venation pro
 pub mod props_yards; // the rear-yard fence's model (`--yard-detail`)
 pub mod props_page_cull; // (`--posed-page-cull`) the sun pages' own prop lists
 pub mod shadow_local; // (`--local-shadow-updates`) a write drops only the sun pages it can change
+pub mod ray_guards; // (`--mirror-shell-late`, `--leaf-query-cards-only`) rays not worth tracing
 pub mod reflect_read_only; // (`--reflect-read-only`) no reflection ray the composite never reads
 pub mod veg_family; // the vegetation families: every props render model's family, or not a plant (VEGETATION-PLAN V0)
 pub mod yards; // the rear yards' ground classes in the terrain's shader (`--yard-detail`)
@@ -192,8 +195,18 @@ pub mod window_optics; // the playable house's traced window optics (`--house-wi
 pub mod glass_types;
 pub mod glass_settings; // `window/glass` set in the running game, by building, place or world
 pub mod rooms;
+pub mod window_openings; // (`--open-windows`, `--insect-screens`) windows that stand open, and their insect screens
+pub mod reflected_city; // (`--reflected-city`) the far city in a reflection
+pub mod facade_sun; // (`--facade-sun`) sunlight thrown by glass facades
+pub mod tower_glass; // (`--tower-glass`) a tower's glass in its facade's own storeys and panes
 pub mod scene_light; // (`--scene-light-capture`, CA0) the scene's linear light beside each capture
 pub mod indoor_meter; // (`--indoor-meter`) one camera meter for every interior
+pub mod window_view; // (`--window-view`) the street through a window, seen from a room by day
+pub mod window_joinery; // (`--window-joinery`) the frame round a pane, filtered to the pixel
+#[cfg(test)]
+mod window_suite_tests; // every window switch at once
+pub mod pane_weather; // (`--pane-weather`) rain on window glass, and condensation inside it
+pub mod indoor_white; // (`--indoor-white`) the camera's white in a room
 pub mod one_camera; // (`--one-camera`, CA1) one metered camera with a plain response
 pub mod sensor_noise; // (`--sensor-noise`, CA1/CA2) the one camera's sensor noise in place of the display grain
 pub mod camera_colour; // (`--camera-colour`, CA1/CA7) the camera's colour rendering, fitted to the colour match
@@ -2029,8 +2042,9 @@ impl Renderer {
         // The vertex stage reads UV0 material tags for city surfaces and
         // mapped glTF finishes. Palace leaf drift also reads its own tag.
         let sf = look::shader_features();
-        let vertex_material = sf.supermarket || sf.park_aaa || sf.uv0_maps || gltf_maps.is_some()
+        let vertex_material = sf.supermarket || sf.park_aaa || sf.uv0_maps || gltf_maps.is_some() || window_joinery::on()
             || eo_landmarks::palace::cinematic();
+        window_joinery::VERTEX_READS.store(vertex_material, std::sync::atomic::Ordering::Relaxed);
         let materials_vis = if vertex_material { vf } else { fs };
         let mut draw_entries = vec![
                 buf_entry(0, vf, wgpu::BufferBindingType::Uniform),
@@ -4282,9 +4296,24 @@ impl Renderer {
         b
     }
 
+    /// Writes the CC0 tables again while the game runs (the lab's A/B of a set), and tells the
+    /// bins which records carry a tag now. `false`: the tables are not attached.
+    pub fn cc0_write_tables(&self, queue: &wgpu::Queue, mats: &[u8], layers: &[u8]) -> bool {
+        let Some((mats_buf, layers_buf)) = self.cc0.table_buffers() else { return false };
+        queue.write_buffer(mats_buf, 0, mats);
+        queue.write_buffer(layers_buf, 0, layers);
+        if let Some(b) = &self.city_bins {
+            b.tags_written(queue, bytemuck::cast_slice(mats));
+        }
+        true
+    }
+
     /// every layer is written: the tables, the switch, and the arrays bound in group 0.
     pub fn cc0_finish(&self, queue: &wgpu::Queue, mats: &[[f32; 4]], layers: &[[f32; 4]]) {
         self.cc0.finish(queue, mats, layers);
+        if let Some(b) = &self.city_bins {
+            b.tags_written(queue, mats); // (`--city-bin-folds`)
+        }
         self.rebuild_draw_bgs(&self.look.device);
         self.bind_instance_cc0();
     }
@@ -4480,9 +4509,9 @@ impl Renderer {
         if let Some(planet) = &self.planet {
             planet.update_clusters(queue, planes, cam.eye.to_array());
             planet.update_plants(self, queue, &cameras); // (`--planet-trees`)
-            planet.update_glass(queue);
+            planet.update_glass(queue, cam.eye, self.look.decal_light().0);
         } else {
-            self.facade.update_glass(queue, None);
+            self.facade.update_glass(queue, None, cam.eye, self.look.decal_light().0);
         }
         if let Some(m) = &self.model_lods && m.frame(queue, self.look.out_size().1) {
             self.shadow_write("model levels", true);
@@ -4677,6 +4706,7 @@ impl Renderer {
             );
             self.look.set_lighting_params(look::LX_LIQUID_0, &lq_rows);
         }
+        window_openings::stand_at(self.planet_scene().map(|s| &s.frame));
         self.look.update_in_region(queue, cam, frame.copy_step[0], self.planet.is_some());
         // photo mode (nothing without a photo set), after the look: this frame's exposure and bloom.
         let out_size = self.look.out_size();
@@ -5305,6 +5335,7 @@ impl Renderer {
                 // DI reads the bound frame light count directly. This flag only
                 // gates local bounce on secondary rays.
                 scene.set_local_lights_enabled(self.look.options.rt_local_lights);
+                scene.sync_lamp_faces(self.look.sky.lamp_face_gain());
                 if let Some(w) = self.water.get() {
                     let wind_rough = w.plan().map(|p| (p.state.bay.u10 as f32 / 14.0).clamp(0.12, 1.0)).unwrap_or(0.35);
                     if scene.sync_water(self.water_active(), w.sea_level_y(), self.water_clock() as f32, wind_rough) {
@@ -5453,7 +5484,7 @@ impl Renderer {
                 && self.city_probe.is_none() && drs_active_size.is_none() && scaled_depth.is_none() && !self.debug_ids
                 && self.cluster_draw.as_ref().is_none_or(|c| c.in_arena() && c.material_layout().is_some())
                 && lab::toggle_u32("city_skip", 0) == 0 && lab::toggle_bool("city_bins", true)
-        }).and_then(|(b, bounds)| Some((b, bounds, b.begin(&self.queue, self.class_rt_pipelines.as_ref(), render_size, tube_lamps)?)));
+        }).and_then(|(b, bounds)| Some((b, bounds, b.begin(&self.queue, self.class_rt_pipelines.as_ref(), render_size, tube_lamps, &self.look.seal_boxes())?)));
         // (`--drop-replaced-light`) and then the composite says what it kept
         if let Some((_, c, _)) = &rt { c.set_kept(bins.as_ref().filter(|(_, _, f)| f.near).map(|_| render_size)); }
         // (`--city-clusters`) the kit's walls by cluster in the faces pass
@@ -6187,6 +6218,10 @@ impl Renderer {
                 }
                 if let Some(w) = water {
                     w.resolve_water_gi(enc, scene, rc, eye, frame_idx);
+                }
+                // (`--hero-bounce-light`) the near people are drawn after the composite
+                if let Some(h) = self.agents.get().and_then(|a| a.hero()) {
+                    h.encode_bounce_light(enc, scene, rc);
                 }
             }
             let rc_bg = self.radiance_cache.as_ref().map(|rc| rc.sample_bind_group());

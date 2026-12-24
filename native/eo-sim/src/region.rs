@@ -2116,6 +2116,8 @@ impl Region {
                     look_at_weight: dir.look_at_weight,
                     held_prop,
                     activity_hint,
+                    hint_progress: f32::NAN,
+                    set_down: [f32::NAN; 3],
                     social_state: dir.state,
                     social_partner: dir.partner_id,
                     car_access: CarAccessPhase::None,

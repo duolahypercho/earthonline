@@ -154,6 +154,29 @@ fn other_doorways(hp: &HousePlan, plan: &eo_kit::elevation::Plan, door: &FrontDo
 /// An exit's frame and the plain leaf's thickness (m).
 const FRAME_M: f64 = 0.05;
 const EXIT_LEAF_M: f64 = 0.045;
+/// A panel door's parts (m). Stiles and top rail 4 13/16 in, bottom rail 8 1/2 in
+/// (issuu.com/doordepot/docs/stilechoice_brochure), flat panel 11/16 in thick
+/// (trustile.com, NR_Ext_MDF_Panel.pdf). Not found: the rails between, and the step of the
+/// moulding round a panel; chosen.
+const STILE_M: f64 = 0.122;
+const BOTTOM_RAIL_M: f64 = 0.216;
+const MIDDLE_RAIL_M: f64 = 0.100;
+const PANEL_M: f64 = 0.0175;
+const MOULDING_M: f64 = 0.010;
+const PANELS: usize = 5;
+/// A knob: how far it stands off the leaf's face, and its radius (m; 2 1/8 in across, not found, chosen).
+pub(crate) const KNOB_OUT_M: f64 = 0.062;
+const KNOB_R_M: f64 = 0.027;
+/// The finish of an exit's leaf and of its knob: smooth paint and dark bronze. The front door's own
+/// finish may be a siding's scan, whose boards lie across a leaf like the wall of a shed. The paint
+/// after the `@` multiplies the finish's own colour: the leaf reflects about 0.55 of the light.
+const EXIT_LEAF_FINISH: (&str, &str) = ("exitLeaf", "painted-white@e1e1de");
+const EXIT_KNOB_FINISH: (&str, &str) = ("exitKnob", "anodized-aluminium@ffe0b4");
+/// The outside stair's paint: old off-white boards, and treads in a deck paint 0.44 times as bright
+/// (linear), slightly green, as in a photograph of painted wood back stairs (Ildar Sagdejev, CC BY-SA 4.0,
+/// commons.wikimedia.org/wiki/File:2009-01-26_Durham_back_yard.jpg). The boards' own 0.49 is chosen.
+const EXIT_BOARD_FINISH: (&str, &str) = ("exitBoard", "painted-white@d3d5d3");
+const EXIT_TREAD_FINISH: (&str, &str) = ("exitTread", "painted-white@8d9593");
 /// Stairs outside an exit (m), California Residential Code 2022: riser at most 7 3/4 in
 /// (R311.7.5.1), tread at least 10 in (R311.7.5.2), landing 36 in (R311.3, R311.7.6), a flight
 /// rising at most 12 ft 7 in between landings (R311.7.3), a handrail from four risers
@@ -391,6 +414,7 @@ pub fn add_plan_exits(
                 mid - EXIT_LEAF_M / 2.0,
                 mid + EXIT_LEAF_M / 2.0,
             ),
+            knob: knob_at(hp, part, &pose, &basis, half_w - FRAME_M, threshold),
             steps,
             guards,
         };
@@ -432,6 +456,65 @@ pub fn add_plan_exits(
         inner.exits.push(way);
     }
     misses
+}
+
+/// Where an exit's knob goes (s, y): at the handle of its part, on the leaf with room for its rose.
+fn knob_at(hp: &HousePlan, part: &str, pose: &crate::enterable::PlanPose, basis: &eo_kit::frame::Basis, half: f64, threshold: f64) -> [f64; 2] {
+    let Some(p) = hp.parts.iter().find(|p| p.id == part) else { return [half - STILE_M / 2.0, threshold + 0.914] };
+    let q = pose.to_world(p.level, p.handle);
+    let s = (q[0] - basis.origin[0]) * basis.u[0] + (q[2] - basis.origin[1]) * basis.u[1];
+    let edge = half - STILE_M / 2.0;
+    // the hand's place may be off the leaf's edge stile (a slide's, or the middle): the knob is on the stile next to it
+    [if s < 0.0 { -edge } else { edge }, threshold + p.handle[2].clamp(0.8, 1.2)]
+}
+
+/// The boxes of a panel door in the place of the plain slab `l`: two stiles, a top and a bottom
+/// rail, thin flat panels between rails, and a step of moulding round each. A slab too small for
+/// them stays as it is.
+pub(crate) fn panel_door(l: &BasisBox) -> Vec<BasisBox> {
+    // `a` runs along the leaf, `t` through it: an open leaf stands across its basis
+    let along_s = l.s1 - l.s0 >= l.w1 - l.w0;
+    let ([a0, a1], [t0, t1]) = if along_s { ([l.s0, l.s1], [l.w0, l.w1]) } else { ([l.w0, l.w1], [l.s0, l.s1]) };
+    let rails = STILE_M + BOTTOM_RAIL_M + MIDDLE_RAIL_M * (PANELS - 1) as f64;
+    let high = (l.y1 - l.y0 - rails) / PANELS as f64;
+    if a1 - a0 < 3.0 * STILE_M || high < 0.1 || t1 - t0 < PANEL_M + 0.008 {
+        return vec![*l];
+    }
+    let mid = (t0 + t1) / 2.0;
+    let piece = |a: [f64; 2], y: [f64; 2], thick: f64| {
+        let t = [mid - thick / 2.0, mid + thick / 2.0];
+        let (s, w) = if along_s { (a, t) } else { (t, a) };
+        BasisBox { basis: l.basis, s0: s[0], s1: s[1], y0: y[0], y1: y[1], w0: w[0], w1: w[1] }
+    };
+    let (full, step) = (t1 - t0, (t1 - t0 + PANEL_M) / 2.0);
+    let (b0, b1) = (a0 + STILE_M, a1 - STILE_M);
+    let mut out = vec![piece([a0, b0], [l.y0, l.y1], full), piece([b1, a1], [l.y0, l.y1], full), piece([b0, b1], [l.y0, l.y0 + BOTTOM_RAIL_M], full)];
+    let mut y = l.y0 + BOTTOM_RAIL_M;
+    for i in 0..PANELS {
+        let top = if i + 1 == PANELS { l.y1 - STILE_M } else { y + high };
+        let m = MOULDING_M;
+        out.push(piece([b0 + m, b1 - m], [y + m, top - m], PANEL_M));
+        out.extend([piece([b0, b1], [y, y + m], step), piece([b0, b1], [top - m, top], step)]);
+        out.extend([piece([b0, b0 + m], [y + m, top - m], step), piece([b1 - m, b1], [y + m, top - m], step)]);
+        let rail = if i + 1 == PANELS { l.y1 } else { top + MIDDLE_RAIL_M };
+        out.push(piece([b0, b1], [top, rail], full));
+        y = rail;
+    }
+    out
+}
+
+/// A knob on each face of an exit's leaf: a rose, a neck and a round of three discs.
+fn draw_knobs(plan: &mut eo_kit::elevation::Plan, x: &ExitWay) {
+    // (radius, from and to off the face), all inside KNOB_OUT_M
+    let discs = [(KNOB_R_M, 0.0, 0.005), (0.4 * KNOB_R_M, 0.005, 0.030), (0.82 * KNOB_R_M, 0.030, 0.037), (KNOB_R_M, 0.037, 0.050), (0.78 * KNOB_R_M, 0.050, 0.058)];
+    let [s, y] = x.knob;
+    for (face, out) in [(x.leaf.w1, 1.0), (x.leaf.w0, -1.0)] {
+        for (r, a, b) in discs {
+            let ring = (0..16).map(|k| (f64::from(k) * std::f64::consts::TAU / 16.0).sin_cos()).map(|(sn, cs)| [s + r * cs, y + r * sn]).collect();
+            let (w0, w1) = (face + out * a, face + out * b);
+            plan.add_plate(&x.basis, eo_kit::elevation::PartArgs { profile: ring, ..eo_kit::elevation::PartArgs::new("exit-leaf", EXIT_KNOB_FINISH.0, 0.0, 0.0, 0.0, 0.0, w0, w1) });
+        }
+    }
 }
 
 type Stair = (Vec<BasisBox>, Vec<BasisBox>);
@@ -619,7 +702,10 @@ fn draw_stair(plan: &mut eo_kit::elevation::Plan, x: &ExitWay) {
     // out of the footprint and below the floor: said, or the clamp pulls it in
     let meta = |w: f64| serde_json::json!({ "projection": w + 1.0, "belowFloor": true });
     for b in x.steps.iter().chain(x.guards.iter().filter(|b| b.s1 - b.s0 > BALUSTER_M + 0.01)) {
-        plan.add_box(&b.basis, PartArgs::new("stoop-step", "frame", b.s0, b.s1, b.y0, b.y1, b.w0, b.w1).meta(meta(b.w1)));
+        // a level's own board is a tread; the boards on edge under it are risers, and the posts are paint
+        let tread = b.w1 - b.w0 > 2.0 * RISER_BOARD_M && b.s1 - b.s0 > 2.0 * POST_M;
+        let slot = if tread { EXIT_TREAD_FINISH.0 } else { EXIT_BOARD_FINISH.0 };
+        plan.add_box(&b.basis, PartArgs::new("stoop-step", slot, b.s0, b.s1, b.y0, b.y1, b.w0, b.w1).meta(meta(b.w1)));
     }
     // the height at the far end of the level starting at w0: the next one's, down a stair
     let treads: Vec<&BasisBox> = x.steps.iter().filter(|b| b.w1 - b.w0 > 2.0 * RISER_BOARD_M).collect();
@@ -630,29 +716,33 @@ fn draw_stair(plan: &mut eo_kit::elevation::Plan, x: &ExitWay) {
         let (y, end) = (t.y1, slope(t.w1, t.y1, t.w1 - t.w0 > 0.5));
         for s0 in [-STAIR_HALF_M, STAIR_HALF_M - BOARD_M] {
             let side = vec![[t.w0, y - STRINGER_M], [t.w0, y - BOARD_M], [t.w1, end - BOARD_M], [t.w1, end - STRINGER_M]];
-            plan.add_profile(&t.basis, PartArgs::profile("stoop-step", "frame", s0, s0 + BOARD_M, side).meta(meta(t.w1)));
+            plan.add_profile(&t.basis, PartArgs::profile("stoop-step", EXIT_BOARD_FINISH.0, s0, s0 + BOARD_M, side).meta(meta(t.w1)));
         }
     }
     for g in x.guards.iter().filter(|b| b.s1 - b.s0 <= BALUSTER_M + 0.01) {
         let long = g.w1 - g.w0 > 0.5;
         let (y, end, height) = (g.y0, slope(g.w1, g.y0, long), g.y1 - g.y0);
         let rail = vec![[g.w0, y + height - RAIL_M], [g.w0, y + height], [g.w1, end + height], [g.w1, end + height - RAIL_M]];
-        plan.add_profile(&g.basis, PartArgs::profile("exit-guard", "frame", g.s0, g.s1, rail).meta(meta(g.w1)));
+        plan.add_profile(&g.basis, PartArgs::profile("exit-guard", EXIT_BOARD_FINISH.0, g.s0, g.s1, rail).meta(meta(g.w1)));
         let mut w = g.w0 + BALUSTER_M;
         while w < g.w1 - BALUSTER_M / 2.0 {
             let top = y + (end - y) * (w - g.w0) / (g.w1 - g.w0) + height - RAIL_M;
-            let picket = PartArgs::new("exit-guard", "frame", g.s0, g.s1, y - BOARD_M, top, w - BALUSTER_M / 2.0, w + BALUSTER_M / 2.0);
+            let picket = PartArgs::new("exit-guard", EXIT_BOARD_FINISH.0, g.s0, g.s1, y - BOARD_M, top, w - BALUSTER_M / 2.0, w + BALUSTER_M / 2.0);
             plan.add_box(&g.basis, picket.meta(meta(g.w1)));
             w += BALUSTER_STEP_M;
         }
     }
 }
 
-/// Cuts the exits out of the shell's parts and adds their frames, plain leaves, stairs and
+/// Cuts the exits out of the shell's parts and adds their frames, panelled leaves, stairs and
 /// guards. The cut parts keep their material and weathering; a plan without exits is untouched.
 pub(crate) fn cut_exit_parts(plan: &mut eo_kit::elevation::Plan, exits: &[ExitWay]) {
     use eo_kit::elevation::PartArgs;
-    let leaf_slot = plan.parts.iter().find(|p| p.kind == "door-leaf").map_or_else(|| "door".to_string(), |p| p.slot.clone());
+    if !exits.is_empty() {
+        for (slot, finish) in [EXIT_LEAF_FINISH, EXIT_KNOB_FINISH, EXIT_BOARD_FINISH, EXIT_TREAD_FINISH] {
+            plan.materials.insert(slot.into(), finish.into());
+        }
+    }
     for x in exits {
         let old = std::mem::take(&mut plan.parts);
         for part in old {
@@ -679,8 +769,10 @@ pub(crate) fn cut_exit_parts(plan: &mut eo_kit::elevation::Plan, exits: &[ExitWa
         for (s0, s1, y0, y1) in [(-h, -h + FRAME_M, x.y0, x.y1), (h - FRAME_M, h, x.y0, x.y1), (-h + FRAME_M, h - FRAME_M, x.y1 - FRAME_M, x.y1)] {
             plan.add_box(&x.basis, PartArgs::new("door-frame", "frame", s0, s1, y0, y1, -x.wall_m, 0.0));
         }
-        let l = &x.leaf;
-        plan.add_box(&x.basis, PartArgs::new("exit-leaf", &leaf_slot, l.s0, l.s1, l.y0, l.y1, l.w0, l.w1));
+        for l in panel_door(&x.leaf) {
+            plan.add_box(&x.basis, PartArgs::new("exit-leaf", EXIT_LEAF_FINISH.0, l.s0, l.s1, l.y0, l.y1, l.w0, l.w1));
+        }
+        draw_knobs(plan, x);
         draw_stair(plan, x);
     }
 }
@@ -791,6 +883,14 @@ fn bay_soffit(part: &eo_kit::elevation::Part, inner: &Interior) -> Option<eo_kit
     // on no edge, or the street's stains and sill marks would count it as part of the wall
     (out.edge, out.top_cap, out.fenestration) = (None, false, None);
     Some(out)
+}
+
+/// Whether the `fixed` plan `hp` fits behind `door`, on the building's own floor and outline.
+pub fn fits_behind(hp: &HousePlan, planned: &eo_kit::pipeline::Planned, door: &FrontDoor) -> bool {
+    let floor = if planned.plan.base_y.is_finite() { planned.plan.base_y } else { 0.0 };
+    let outline = planned.frame.source_polygon.as_ref().unwrap_or(&planned.frame.polygon);
+    let ring: Vec<[f64; 2]> = outline.iter().map(|p| [p.x, p.z]).collect();
+    fixed_fit(hp, planned, door, floor, &ring).is_ok()
 }
 
 /// Where a `fixed` plan goes, or every rule the preferred attempt fails. The plan's
@@ -1441,7 +1541,7 @@ fn fit(planned: &eo_kit::pipeline::Planned, door: &FrontDoor, floor: f64, ring: 
     // each plan only at the street door it asks for
     let this_door = |d: Option<FrontDoor>| d.map(|d| d.aperture == door.aperture && d.edge == door.edge);
     let at_front = this_door(eo_kit::doors::front_door(&planned.plan)).unwrap_or(true);
-    let at_shop = this_door(crate::shopfront_door::shopfront_door(&planned.plan)).unwrap_or(false);
+    let at_shop = this_door(crate::shopfront_door::walk_in_door(planned).or_else(|| crate::shopfront_door::shopfront_door(&planned.plan))).unwrap_or(false);
     let way = |p: &HousePlan| match p.entry_door() {
         EntryDoor::Front => at_front,
         EntryDoor::Shop => at_shop,
@@ -3637,12 +3737,39 @@ mod tests {
         }
     }
 
+    /// The parts of a panel door fill its slab from edge to edge, touch and never overlap,
+    /// whichever way the leaf stands; a hatch too small for panels stays a slab.
+    #[test]
+    fn a_panel_door_fills_its_slab() {
+        let basis = eo_kit::frame::Basis { origin: [0.0, 0.0], u: [1.0, 0.0], n: [0.0, 1.0] };
+        let shut = BasisBox { basis, s0: 1.0, s1: 1.9, y0: 0.01, y1: 1.98, w0: -0.16, w1: -0.115 };
+        let open = BasisBox { basis, s0: 1.0, s1: 1.035, y0: 0.01, y1: 1.98, w0: -0.8, w1: 0.0 };
+        for l in [shut, open] {
+            let parts = panel_door(&l);
+            assert_eq!(parts.len(), 3 + PANELS * 6);
+            let along = |b: &BasisBox| if l.s1 - l.s0 > 0.1 { [b.s0, b.s1] } else { [b.w0, b.w1] };
+            let [a0, a1] = along(&l);
+            let area: f64 = parts.iter().map(|b| (along(b)[1] - along(b)[0]) * (b.y1 - b.y0)).sum();
+            assert!((area - (a1 - a0) * (l.y1 - l.y0)).abs() < 1e-9, "{area}");
+            for (i, a) in parts.iter().enumerate() {
+                assert!(a.s0 >= l.s0 - 1e-9 && a.s1 <= l.s1 + 1e-9 && a.w0 >= l.w0 - 1e-9 && a.w1 <= l.w1 + 1e-9 && a.y0 >= l.y0 && a.y1 <= l.y1 + 1e-9);
+                for b in &parts[i + 1..] {
+                    let apart = along(a)[1] <= along(b)[0] + 1e-9 || along(b)[1] <= along(a)[0] + 1e-9 || a.y1 <= b.y0 + 1e-9 || b.y1 <= a.y0 + 1e-9;
+                    assert!(apart, "{a:?} {b:?}");
+                }
+            }
+        }
+        assert_eq!(panel_door(&BasisBox { y1: 0.8, ..shut }).len(), 1);
+    }
+
     #[test]
     fn an_exit_is_cut_and_stairs_meet_a_flat_lower_or_higher_yard() {
         let mut hp = fixed_plan("t-exit").clone();
         let needs = hp.needs.as_mut().expect("needs");
         needs.openings.clear();
         needs.exits = vec![serde_json::from_str(r#"{"id":"back","at":[3,9],"part":"leaf"}"#).expect("exit")];
+        let leaf = r#"{"id":"leaf","motion":{"type":"hinge","pivot":[2.55,8.9,0],"open_deg":-90},"handle":[3.34,8.85,0.914],"prompt":"open","seconds":1}"#;
+        hp.parts.push(serde_json::from_str(leaf).expect("part"));
         let hp: &'static HousePlan = Box::leak(Box::new(hp));
         let lot = [[0.0, 0.0], [6.4, 0.0], [6.4, -9.0], [0.0, -9.0]];
         for (door_s, mirror) in [(1.4, false), (5.0, true)] {
@@ -3686,7 +3813,20 @@ mod tests {
                 let walls = |plan: &eo_kit::elevation::Plan| plan.parts.iter().filter(|p| p.kind == "wall").count();
                 let before = walls(&planned.plan);
                 cut_exit_parts(&mut planned.plan, &inner.exits);
-                assert!(walls(&planned.plan) > before && planned.plan.parts.iter().any(|p| p.kind == "exit-leaf"));
+                assert!(walls(&planned.plan) > before);
+                // the leaf is made of parts that all move with it, and its knob is on the side of the plan's handle
+                let leaf: Vec<_> = planned.plan.parts.iter().filter(|p| p.kind == "exit-leaf").collect();
+                assert!(leaf.len() > 20 && leaf.iter().all(|p| planned.plan.materials.contains_key(&p.slot)));
+                for p in &leaf {
+                    for (s, w, y) in [(p.s0, p.w0, p.y0), (p.s1, p.w1, p.y1)] {
+                        let (px, pz) = p.basis.at(s, w);
+                        assert!(x.holds_leaf([px, y, pz]), "{} {} {s} {w} {y}", p.kind, p.slot);
+                    }
+                }
+                let hand = hp.parts.iter().find(|p| p.id == "leaf").expect("part");
+                let q = inner.plan_pose.as_ref().expect("pose").to_world(hand.level, hand.handle);
+                let side = (q[0] - x.basis.origin[0]) * x.basis.u[0] + (q[2] - x.basis.origin[1]) * x.basis.u[1];
+                assert!(x.knob[0] * side >= 0.0 && x.knob[0].abs() < x.half_w - FRAME_M);
                 // a wing of the same house behind the door leaves the stair no room
                 let wing = [[0.0, 0.0], [6.4, 0.0], [6.4, -12.0], [3.5, -12.0], [3.5, -9.0], [0.0, -9.0]];
                 let mut again = fit_template(hp, &planned, &door, 10.0, &lot, 1).expect("fits");

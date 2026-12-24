@@ -183,21 +183,25 @@ fn check(label: &str, set: Set, control: bool) {
 
 #[test]
 fn ao_chain_feed_and_contact_leave_the_copies_bytes_on_the_gpu() {
+    let _toggles = crate::lab::test_toggles();
     check("feed and contact", Set { light_field: true, rt_contact: true }, true);
 }
 
 #[test]
 fn ao_chain_feed_alone_leaves_the_copies_bytes_on_the_gpu() {
+    let _toggles = crate::lab::test_toggles();
     check("feed alone", Set { light_field: true, rt_contact: false }, false);
 }
 
 #[test]
 fn ao_chain_contact_alone_leaves_the_copies_bytes_on_the_gpu() {
+    let _toggles = crate::lab::test_toggles();
     check("contact alone", Set { light_field: false, rt_contact: true }, false);
 }
 
 #[test]
 fn ao_chain_nobody_takes_still_fills_the_target_on_the_gpu() {
+    let _toggles = crate::lab::test_toggles();
     let Some(ctx) = gpu() else { return };
     let set = Set { light_field: false, rt_contact: false };
     let off = run(&ctx, set, Mode::Off, true);

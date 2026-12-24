@@ -509,3 +509,51 @@ fn lr_resolve(@builtin(global_invocation_id) item: vec3<u32>) {
     }
     if (lr_awake(r)) { atomicAdd(&lr_regions[LR_AWAKE_COUNT], 1u); }
 }
+// hit:cause
+// (`--light-by-cause`; light_by_cause.rs) The world in cubes of LB_SIZE metres. The processor
+// stamps each cube with what happened near it this frame, a bit a kind of cause. Behind the
+// cells' use frames in `lh_used`: a mask a cell (what its hit's cube held), a header (the mode,
+// the causes that touch everything, the counts) and the cubes' stamps.
+const LB_MASKS: u32 = LH_CELLS;
+const LB_HEAD: u32 = 2u * LH_CELLS;
+const LB_STAMPS: u32 = 2u * LH_CELLS + 16u;
+const LB_CUBES: u32 = 32768u;
+const LB_SIZE: f32 = 4.;
+const LB_KINDS: u32 = 6u;
+const LB_FULL: u32 = 128u;    // in a mask: the cell's mean was full
+const LB_RESTART: u32 = 3u;   // samples a restarted mean is taken to hold
+const LB_TRICKLE: u32 = 256u; // frames between samples of a full cell that nothing touched
+fn lb_mode() -> u32 { return atomicLoad(&lh_used[LB_HEAD]); }
+// (light_by_cause.rs `cube` is the same)
+fn lb_cube(p: vec3f) -> u32 {
+    let c = bitcast<vec3u>(vec3i(floor(p / LB_SIZE)));
+    return (c.x * 73856093u ^ c.y * 19349663u ^ c.z * 83492791u) % LB_CUBES;
+}
+// In `lh_wants`' place. Mode 0: it. Mode 1: it, noting the cube for the count. Mode 2: a
+// touched cube's full cells start their means again and are lit this frame; the others rest.
+fn lb_wants(slot: u32, p: vec3f, state: u32) -> bool {
+    let mode = lb_mode();
+    if (mode == 0u) { return lh_wants(state); }
+    let seen = state & 255u;
+    let causes = atomicLoad(&lh_used[LB_STAMPS + lb_cube(p)]) | atomicLoad(&lh_used[LB_HEAD + 1u]);
+    atomicStore(&lh_used[LB_MASKS + slot], causes | select(0u, LB_FULL, seen >= LH_KEEP));
+    if (mode == 1u || seen == 0u) { return lh_wants(state); }
+    let age = (lh_frame() - (state >> 8u)) & LH_FRAMES;
+    if (causes != 0u && seen >= LH_QUICK) {
+        lh_cells[slot].state = (state & ~255u) | LB_RESTART;
+        lh_cells[slot].asked = 0u;
+        return age >= 1u;
+    }
+    return age >= select(LB_TRICKLE, 1u, seen < LH_QUICK);
+}
+// A full cell that is to be lit again: in a touched cube or not, and by what.
+fn lb_count(slot: u32) {
+    if (lb_mode() == 0u) { return; }
+    let mask = atomicLoad(&lh_used[LB_MASKS + slot]);
+    if ((mask & LB_FULL) == 0u) { return; }
+    atomicAdd(&lh_used[LB_HEAD + 2u], 1u);
+    if ((mask & 63u) != 0u) { atomicAdd(&lh_used[LB_HEAD + 3u], 1u); }
+    for (var k = 0u; k < LB_KINDS; k++) {
+        if ((mask & (1u << k)) != 0u) { atomicAdd(&lh_used[LB_HEAD + 4u + k], 1u); }
+    }
+}

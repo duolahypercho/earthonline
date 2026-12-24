@@ -37,7 +37,7 @@ UVs are shared on purpose.
 One 4096 set (albedo, OpenGL +Y normal, ORM; JPEG 90, 4:4:4), byte-equal in all six GLBs, material
 `oak_strip_floor:wood:interior`, 1175 texels/m (under the installer's halving limit of 1200).
 56 rows of 3.48 m by finish: 10 wall, 6 between, 24 room-middle, 16 whose ends are wall finish fading to
-middle finish (0.25 to 0.45 m). Each GLB is 10.8 to 11.5 MB (albedo 5.7, normal 2.6, ORM 2.6). It does not get
+middle finish (0.25 to 0.45 m). Each GLB is 11.7 to 12.3 MB (albedo 6.5, normal 2.6, ORM 2.6). It does not get
 under 8 MB without visible loss: albedo 85 with 4:2:0, normal 85 with 4:2:0 and ORM 80 together still come to
 about 8.2 MB a file.
 
@@ -51,21 +51,23 @@ about 8.2 MB a file.
 paint or blotches. 57 mm is taken from the middle of an 01 board (true grain scale); an 02 board loses 1.5 mm
 each side and is stretched about 4 %. No AI maps.
 
-## Colour, measured (`scripts/measure.py`; photo boards picked by hand, `work/photo_lines.jpg`)
-Oklab; ratios and angles, so exposure does not move them. Ours is the albedo of all 848 placed boards; the
-photo is 16 boards of lit pixels.
+## Colour (`scripts/true_colour.py`, `scripts/measure.py`)
+Hue, chroma and lightness are the scanned boards' own: Oklab L 0.552, hue 63.1, chroma over lightness 0.164
+(Poly Haven shoots with a colour chart). The first version took them from the pixels of a photograph, L 0.433, hue 57: a
+camera's contrast is in those pixels already and the game adds its own, so the floor stood half as bright as the wood and
+dark red. In the light of the same picture of the game the scan's colour comes out at L 0.406, red over green
+2.47 (worked out, not yet a picture); the photograph shows L 0.422, 2.62; the first version showed L 0.289, 3.45.
+The differences between boards and inside a board do follow the photograph, over 1.4: the slope of the game's tone curve
+at a floor's light. Below, the photograph's 16 boards as shown, and the albedo of all 848 placed boards.
 
-| figure | photo | ours |
+| figure | photo, as shown | our albedo |
 |---|---|---|
-| hue, mean (degrees) | 58.3 | 58.2 |
-| hue, spread between boards (sd) | 4.2 | 1.15 (all within 4) |
-| chroma / lightness, mean | 0.168 | 0.174 (92 % of boards within 10 %) |
-| lightness spread between boards (sd / mean) | 0.074 | 0.070 |
-| boards clearly darker (under 0.86 x median) | 0 of 16 | 7.3 % (drawn at 1 in 10) |
-| range inside a board (sd) | 0.064 | 0.058 |
-| range inside a board (5th to 95th) | 0.21 | 0.19 |
+| hue, mean (degrees) | 58.29 | 63.09 |
+| hue, spread between boards (sd) | 4.16 | 1.15 |
+| chroma / lightness, mean | 0.1678 | 0.1642 |
+| lightness spread between boards (sd / mean) | 0.0743 | 0.0545 |
+| range inside a board (sd) | 0.0637 | 0.0561 |
 
-Board lightness by finish: walls 0.416, between 0.443, middle 0.453.
 Gaps, computed from the painted edges and bevels: 0.33 mm (2nd percentile), 0.72 median, 1.28 (98th).
 End joints: 0.7 to 1.5 mm. Roughness 0.49 to 0.75, median 0.62.
 
@@ -82,4 +84,3 @@ texture set, installer would not halve.
 - Gaps are still straight lines; boards are never bowed or out of parallel.
 - Wear by wall distance is faint and changes board by board across the width.
 - Darker boards read as separate stripes from 1.6 m.
-- The render under the test light is bluer than the photo (107 73 52 against 107 69 42).

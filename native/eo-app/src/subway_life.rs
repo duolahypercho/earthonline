@@ -1546,6 +1546,13 @@ pub fn apply_pose_to_agent(
     }
 }
 
+/// Whether `pose` needs a seat and the library has no seated loop to give it: the fallback would
+/// be the standing idle at the seat's place, a person standing inside the bench.
+fn cannot_sit(mo: &eo_agents::motion::MotionMeta, pose: SubwayPose) -> bool {
+    let needs = matches!(pose, SubwayPose::SitBench | SubwayPose::SitBenchPhone | SubwayPose::SitDown | SubwayPose::StandUp);
+    needs && [Family::SitBench, Family::SitBenchPhone, Family::SitChair, Family::SitLounge].iter().all(|&f| mo.pick_loop(f, "").is_none())
+}
+
 /// Emit a real 3D smartphone `GpuAgent` anchored cleanly in the commuter's right hand
 /// using `eo_agents::feed::person_held_phone_instance`.
 fn emit_commuter_phone(lib: &Library, person: &GpuAgent, pose: SubwayPose) -> Option<GpuAgent> {
@@ -1594,6 +1601,9 @@ impl SubwayRoster {
             if route.yielding {
                 s.pose = SubwayPose::Wait;
                 s.speed_mps = 0.;
+            }
+            if s.speed_mps <= 0.1 && cannot_sit(mo, s.pose) {
+                continue; // no one is better than one standing in a bench
             }
             let pool = if route.is_agent { &agents } else { &commuters };
             let (pool_idx, model_id) = pool[route.avatar_slot % pool.len()];
@@ -5211,6 +5221,22 @@ mod tests {
                 "inter-level ceiling_y_at({y:.2})={ceil:.2} dipped too close/below feet (headroom {:.2} m)",
                 ceil - y
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod seat_tests {
+    use super::*;
+
+    #[test]
+    fn a_library_without_seated_loops_puts_no_one_on_a_bench() {
+        let none = eo_agents::motion::MotionMeta::default();
+        for pose in [SubwayPose::SitBench, SubwayPose::SitBenchPhone, SubwayPose::SitDown, SubwayPose::StandUp] {
+            assert!(cannot_sit(&none, pose), "{pose:?}");
+        }
+        for pose in [SubwayPose::Idle, SubwayPose::Wait, SubwayPose::PhoneBrowse, SubwayPose::LeanWall] {
+            assert!(!cannot_sit(&none, pose), "{pose:?}");
         }
     }
 }

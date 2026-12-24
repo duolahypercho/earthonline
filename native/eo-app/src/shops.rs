@@ -8,9 +8,10 @@ use eo_assets::material_record::Value;
 use eo_data::scoped::Here;
 use eo_kit::house_plans::HousePlan;
 use eo_render::enterable::{KitEntry, PlanPose};
-use eo_sim::cafe::{CafeRecord, Placing};
+use eo_sim::cafe::{CafeRecord, Day, Placing};
 use eo_sim::venues::VenueLayout;
-use std::sync::{Arc, OnceLock};
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The live settings of a shop: how busy, how long people sit, open or shut.
@@ -30,6 +31,22 @@ pub fn set(on: bool) {
 
 pub fn on() -> bool {
     ON.load(Ordering::Relaxed)
+}
+
+/// What a cafe's guests do besides queueing and drinking (eo-sim cafe_life.rs), and the form that
+/// takes it out again.
+pub const LIFE_SWITCHES: [&str; 2] = ["--cafe-life", "--no-cafe-life"];
+
+/// Whether `args` turn it on (neither switch: off; the last of the two wins).
+fn life_in(args: &[String]) -> bool {
+    args.iter().rev().find(|a| LIFE_SWITCHES.contains(&a.as_str())).is_some_and(|a| a == LIFE_SWITCHES[0])
+}
+
+/// `--cafe-life` (off by default), or a live A/B job's `cafe_life` (eo-render lab.rs).
+pub fn life() -> bool {
+    static LIFE: OnceLock<bool> = OnceLock::new();
+    let on = *LIFE.get_or_init(|| life_in(&std::env::args().collect::<Vec<_>>()));
+    eo_render::lab::toggle_bool("cafe_life", on)
 }
 
 /// Adds the shops' plans to those asked for, or takes them out again.
@@ -95,6 +112,30 @@ pub fn follow_settings(venues: &mut eo_sim::venues::VenueRegistry, shops: &[Venu
     }
 }
 
+/// The buildings whose shop has closed for the day, as the simulation last left them.
+static SHUT: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// Takes each shop's day from the simulation, for its lamps and its door.
+pub fn report(venues: &eo_sim::venues::VenueRegistry) {
+    let Ok(mut shut) = SHUT.lock() else { return };
+    for v in venues.all() {
+        match v.counter.as_ref().map(|c| c.day) {
+            Some(Day::Shut) if !shut.contains(&v.building_id) => {
+                shut.insert(v.building_id.clone());
+            }
+            Some(Day::Open | Day::Closing(_)) => {
+                shut.remove(&v.building_id);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Whether the shop in `building` is closed: its staff have gone, its lamps are off, its door is locked.
+pub fn shut(building: &str) -> bool {
+    SHUT.lock().is_ok_and(|s| s.contains(building))
+}
+
 /// `own` with what the settings say of the shop in `building`.
 fn edited(building: &str, own: &Arc<CafeRecord>) -> Arc<CafeRecord> {
     let (busy, sit, open) = house_settings::read(|s| {
@@ -132,6 +173,27 @@ fn placing(plan: &HousePlan, pose: &PlanPose) -> Placing {
 mod tests {
     use super::*;
     use eo_sim::venues::SmartSlotKind;
+
+    #[test]
+    fn the_guests_life_is_opt_in_and_the_last_switch_wins() {
+        let a = |s: &[&str]| life_in(&s.iter().map(|x| x.to_string()).collect::<Vec<_>>());
+        assert!(!a(&[]) && a(&["--cafe-life"]) && !a(&["--cafe-life", "--no-cafe-life"]));
+    }
+
+    /// A shop is shut once its staff have gone, and until they are back; one not come upon yet says nothing.
+    #[test]
+    fn a_shop_is_shut_as_the_simulation_leaves_it() {
+        let mut venues = eo_sim::venues::VenueRegistry::new();
+        let record = &records().iter().find(|r| r.0 == "cafe-01").unwrap().1;
+        let at = Placing { origin: [0.0; 3], into: [0.0, 1.0], mirrored: false };
+        let id = venues.register(record.layout("test-shut", "cafe-01", &at));
+        for (day, want) in [(Day::Unseen, false), (Day::Open, false), (Day::Closing(9.0), false), (Day::Shut, true), (Day::Unseen, true), (Day::Open, false)] {
+            venues.get_mut(id).unwrap().counter.as_mut().unwrap().day = day;
+            report(&venues);
+            assert_eq!(shut("test-shut"), want, "{day:?}");
+        }
+        assert!(!shut("another"));
+    }
 
     /// One shop's settings change that shop as it runs, and clearing them gives its record back.
     #[test]
