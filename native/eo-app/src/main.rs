@@ -1997,6 +1997,9 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --tower-glass        A tower's glass in its own facade's storeys, panes and rooms (off everywhere; --no-tower-glass)\n\
     --reflected-city     Mirrors show the far city's own buildings, from 400 m to 1.5 km (off everywhere; --no-reflected-city)\n\
     --facade-sun         Sunlight that towers' glass throws on the street; needs --tower-glass and --real-windows (off everywhere; --no-facade-sun)\n\
+    --room-finish        A room's surfaces without the facade's dirt, joints and wear (off everywhere; --no-room-finish)\n\
+    --indoor-white       The camera adapts to a room's warm lamps; needs --white-balance (off everywhere; --no-indoor-white)\n\
+    --cafe-life          A cafe's guests meet, talk, look at a phone and look up (off everywhere; --no-cafe-life)\n\
     --indoor-meter       One camera meter for every interior, shop, home, garage or station, at any hour (off everywhere; --no-indoor-meter)\n\
     --walk-in-shops      Cafes with staff and guests to walk into, where a shop's plan fits its building; with --enterable-houses --house-plans and --npc-life (off everywhere; --no-walk-in-shops)\n\
     --row-front-floor    Kit floors, clutter, shop lights and back yards find a stucco row's front by its own frame (on by default)\n\
@@ -2346,6 +2349,9 @@ Display, world, capture, streaming & hardware:\n\
             // (`--one-camera`, CA1; off by default) read by eo_render::one_camera::enabled
             "--one-camera" | "--no-one-camera" => {}
             "--indoor-meter" | "--no-indoor-meter" => {} // read by eo_render::indoor_meter::on
+            "--cafe-life" | "--no-cafe-life" => {} // read by crate::shops::life
+            "--indoor-white" | "--no-indoor-white" => {} // read by eo_render::indoor_white
+            "--room-finish" | "--no-room-finish" => {} // read by eo_render::room_finish
             "--facade-sun" | "--no-facade-sun" => {} // read by eo_render::facade_sun
             "--reflected-city" | "--no-reflected-city" => {} // read by eo_render::reflected_city
             "--tower-glass" | "--no-tower-glass" => {} // read by eo_render::tower_glass
