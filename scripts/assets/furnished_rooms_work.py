@@ -39,8 +39,8 @@ BLACK = (0.02, 0.02, 0.022)
 _means = {}
 
 
-def tone(name, folder, metres, rgb, **k):
-    """A measured surface whose mean colour is `rgb` (linear reflectance), its own pattern kept."""
+def tone(name, folder, metres, rgb, even=0.0, **k):
+    """A measured surface whose mean colour is `rgb` (linear reflectance), its own pattern kept, or `even` of it taken out."""
     m = c.surface(name, folder, metres, **k)
     mix = next(n for n in m.node_tree.nodes if n.type == 'MIX')
     a, tint = [s for s in mix.inputs if s.type == 'RGBA'][:2]
@@ -51,6 +51,14 @@ def tone(name, folder, metres, rgb, **k):
         px = px.reshape(-1, im.channels)[::97, :3]
         _means[folder] = np.where(px <= 0.04045, px / 12.92, ((px + 0.055) / 1.055) ** 2.4).mean(0)
     tint.default_value = tuple(float(q / max(p, 1e-3)) for q, p in zip(rgb, _means[folder])) + (1.0,)
+    if even:
+        nt = m.node_tree
+        less = nt.nodes.new('ShaderNodeMix')
+        less.data_type, less.inputs[0].default_value = 'RGBA', even
+        p, q = [s for s in less.inputs if s.type == 'RGBA'][:2]
+        q.default_value = tuple(float(v) for v in _means[folder]) + (1.0,)
+        nt.links.new(a.links[0].from_socket, p)
+        nt.links.new(next(s for s in less.outputs if s.type == 'RGBA'), a)
     return m
 
 
@@ -110,29 +118,29 @@ def screen(i, name='screens.png', shine=SCREEN):
 
 # reflectances after EN 12464-1 (ceiling 0.7 to 0.9, walls 0.5 to 0.8, floor 0.1 to 0.6) and paint makers' light values
 MAKE = {
-    'tile_a': lambda: tone('ceiling tile', 'painted_plaster_wall', 1.2, (0.80, 0.80, 0.78), bump=0.3),
-    'tile_b': lambda: tone('ceiling tile, older', 'painted_plaster_wall', 1.2, (0.755, 0.75, 0.725), bump=0.3),
-    'tile_c': lambda: tone('ceiling tile, newer', 'painted_plaster_wall', 1.2, (0.84, 0.84, 0.825), bump=0.3),
-    'tile_d': lambda: tone('ceiling tile, stained', 'painted_plaster_wall', 1.2, (0.70, 0.67, 0.60), bump=0.3),
-    'board': lambda: tone('ceiling board', 'painted_plaster_wall', 2.0, (0.80, 0.79, 0.77), bump=0.2),
-    'wall': lambda: tone('wall', 'painted_plaster_wall', 2.0, (0.70, 0.69, 0.66), bump=0.25),
-    'wall_warm': lambda: tone('wall, warm', 'painted_plaster_wall', 2.0, (0.70, 0.65, 0.57), bump=0.25),
-    'wall_blue': lambda: tone('wall, blue grey', 'painted_plaster_wall', 2.0, (0.105, 0.16, 0.20), bump=0.25),
-    'wall_green': lambda: tone('wall, green', 'painted_plaster_wall', 2.0, (0.085, 0.12, 0.10), bump=0.25),
-    'wall_dark': lambda: tone('wall, dark', 'painted_plaster_wall', 2.0, (0.045, 0.05, 0.058), bump=0.25),
+    'tile_a': lambda: tone('ceiling tile', 'painted_plaster_wall', 1.2, (0.80, 0.80, 0.78), 0.85, bump=0.15),
+    'tile_b': lambda: tone('ceiling tile, older', 'painted_plaster_wall', 1.2, (0.755, 0.75, 0.725), 0.85, bump=0.15),
+    'tile_c': lambda: tone('ceiling tile, newer', 'painted_plaster_wall', 1.2, (0.84, 0.84, 0.825), 0.85, bump=0.15),
+    'tile_d': lambda: tone('ceiling tile, stained', 'painted_plaster_wall', 1.2, (0.70, 0.67, 0.60), 0.85, bump=0.15),
+    'board': lambda: tone('ceiling board', 'painted_plaster_wall', 2.0, (0.80, 0.79, 0.77), 0.7, bump=0.15),
+    'wall': lambda: tone('wall', 'painted_plaster_wall', 2.0, (0.70, 0.69, 0.66), 0.7, bump=0.15),
+    'wall_warm': lambda: tone('wall, warm', 'painted_plaster_wall', 2.0, (0.70, 0.65, 0.57), 0.7, bump=0.15),
+    'wall_blue': lambda: tone('wall, blue grey', 'painted_plaster_wall', 2.0, (0.105, 0.16, 0.20), 0.7, bump=0.15),
+    'wall_green': lambda: tone('wall, green', 'painted_plaster_wall', 2.0, (0.085, 0.12, 0.10), 0.7, bump=0.15),
+    'wall_dark': lambda: tone('wall, dark', 'painted_plaster_wall', 2.0, (0.045, 0.05, 0.058), 0.7, bump=0.15),
     'brick': lambda: c.surface('brick', 'brick_wall_006', 2.6),
     'brick_white': lambda: tone('brick, painted', 'brick_wall_006', 2.6, (0.60, 0.58, 0.54)),
     'slab': lambda: tone('concrete', 'concrete_wall_008', 3.0, (0.34, 0.33, 0.31)),
     'carpet_a': lambda: tone('carpet', 'ambientcg/Carpet012', 0.9, (0.060, 0.068, 0.080)),
     'carpet_b': lambda: tone('carpet, next', 'ambientcg/Carpet012', 0.9, (0.080, 0.088, 0.100)),
-    'carpet_c': lambda: tone('carpet, warm', 'ambientcg/Carpet014', 0.6, (0.17, 0.155, 0.135)),
-    'carpet_d': lambda: tone('carpet, warm, next', 'ambientcg/Carpet014', 0.6, (0.21, 0.19, 0.165)),
+    'carpet_c': lambda: tone('carpet, warm', 'ambientcg/Carpet014', 0.6, (0.17, 0.155, 0.135), 0.4, bump=0.4),
+    'carpet_d': lambda: tone('carpet, warm, next', 'ambientcg/Carpet014', 0.6, (0.21, 0.19, 0.165), 0.4, bump=0.4),
     'concrete': lambda: tone('concrete floor', 'concrete_floor_worn_001', 3.0, (0.25, 0.24, 0.225), rough_add=-0.25),
     'boards': lambda: c.surface('boards', 'laminate_floor_02', 1.7, turn=math.pi / 2),
     'oak': lambda: c.surface('oak', 'oak_veneer_01', 1.83),
     'oak_up': lambda: c.surface('oak_up', 'oak_veneer_01', 1.83, turn=math.pi / 2),
-    'walnut': lambda: c.surface('walnut', 'american_walnut_veneer', 1.0),
-    'walnut_up': lambda: c.surface('walnut_up', 'american_walnut_veneer', 1.0, turn=math.pi / 2),
+    'walnut': lambda: tone('walnut', 'american_walnut_veneer', 1.0, (0.165, 0.100, 0.060)),
+    'walnut_up': lambda: tone('walnut_up', 'american_walnut_veneer', 1.0, (0.165, 0.100, 0.060), turn=math.pi / 2),
     'mahogany': lambda: tone('mahogany', 'american_walnut_veneer', 1.0, (0.085, 0.030, 0.016), rough_add=-0.15, turn=math.pi / 2),
     'white_top': lambda: c.plain('white laminate', (0.74, 0.74, 0.73), 0.35),
     'white': lambda: c.plain('white enamel', (0.76, 0.76, 0.75), 0.4),
@@ -173,15 +181,15 @@ MAKE = {
     # the lobbies and the other offices
     'travertine': lambda: tone('travertine', 'ambientcg/Travertine009', 2.4, (0.50, 0.42, 0.33), rough_add=-0.1, bump=0.4),
     'stone_dark': lambda: tone('dark marble', 'ambientcg/Marble016', 2.0, (0.030, 0.030, 0.032), rough_add=-0.15, bump=0.2),
-    'stone_white': lambda: tone('white marble', 'ambientcg/Marble006', 2.0, (0.66, 0.65, 0.63), rough_add=-0.15, bump=0.2),
     'stone_green': lambda: tone('green marble', 'ambientcg/Marble016', 1.6, (0.028, 0.060, 0.046), rough_add=-0.15, bump=0.2),
-    'terrazzo_dark': lambda: tone('grey terrazzo', 'ambientcg/Terrazzo005', 1.6, (0.26, 0.255, 0.25), rough_add=-0.2),
+    'stone_cream': lambda: tone('cream marble', 'ambientcg/Marble012', 1.6, (0.52, 0.42, 0.29), rough_add=-0.15, bump=0.2),
+    'terrazzo_dark': lambda: tone('grey terrazzo', 'ambientcg/Terrazzo005', 1.6, (0.26, 0.255, 0.25), 0.4, rough_add=-0.2),
     'steel_door': lambda: c.plain('lift door', (0.50, 0.50, 0.49), 0.28, 1.0),
     'brass_dull': lambda: c.plain('aged brass', (0.42, 0.29, 0.12), 0.36, 1.0),
     'cove': lambda: lit('cove', (1.0, 0.93, 0.82), 2.0, 0.55),
-    'cloth_sand': lambda: tone('sofa cloth, sand', 'wool_boucle', 0.4, (0.46, 0.40, 0.32)),
+    'cloth_sand': lambda: tone('sofa cloth, sand', 'ambientcg/Fabric061', 0.3, (0.46, 0.40, 0.32)),
     'rug': lambda: tone('rug', 'ambientcg/Carpet014', 0.8, (0.17, 0.165, 0.16)),
-    'rug_red': lambda: tone('rug, red', 'ambientcg/Carpet014', 0.8, (0.16, 0.036, 0.028)),
+    'rug_red': lambda: tone('rug, red', 'ambientcg/Carpet014', 0.8, (0.095, 0.020, 0.017), 0.4, bump=0.3),
     'ply': lambda: c.surface('birch ply', 'ash_veneer', 1.5),
     'card': lambda: c.plain('grey board', (0.52, 0.50, 0.46), 0.85),
     'law_tan': lambda: c.plain('law reports, tan', (0.36, 0.235, 0.115), 0.6),
@@ -194,14 +202,14 @@ MAKE = {
     'plank': lambda: tone('old planks', 'wooden_floor_02', 2.0, (0.10, 0.058, 0.032)),
     'joist': lambda: tone('joists, painted dark', 'wooden_floor_02', 2.0, (0.030, 0.029, 0.030)),
     'plank_floor': lambda: tone('worn plank floor', 'wooden_floor_02', 2.0, (0.125, 0.070, 0.038), rough_add=-0.1, turn=math.pi / 2),
-    'tin': lambda: c.plain('pressed tin, painted', (0.40, 0.33, 0.22), 0.35),
+    'tin': lambda: c.plain('pressed tin, painted', (0.40, 0.33, 0.22), 0.55),
     'tin_white': lambda: c.plain('pressed tin, white', (0.74, 0.72, 0.67), 0.4),
     'wall_ochre': lambda: tone('wall, ochre', 'painted_plaster_wall', 2.0, (0.44, 0.27, 0.11), bump=0.3),
     'wall_white': lambda: tone('wall, white', 'plastered_wall_04', 3.2, (0.76, 0.745, 0.71)),
     'wall_rose': lambda: tone('wall, clay', 'plastered_wall_04', 3.2, (0.50, 0.35, 0.28)),
     'wall_wine': lambda: tone('wall, wine', 'plastered_wall_04', 3.2, (0.13, 0.045, 0.042)),
     'tiles': lambda: c.surface('white tiles', 'long_white_tiles', 1.27),
-    'terrazzo': lambda: tone('terrazzo', 'ambientcg/Terrazzo005', 1.5, (0.52, 0.50, 0.46), rough_add=-0.1),
+    'terrazzo': lambda: tone('terrazzo', 'ambientcg/Terrazzo005', 1.5, (0.52, 0.50, 0.46), 0.35, rough_add=-0.1),
     'marble': lambda: c.surface('marble', 'ambientcg/Marble012', 1.3, tint=(1.45, 1.42, 1.33), rough_add=-0.1, bump=0.3),
     'mirror': lambda: c.plain('mirror', (0.80, 0.82, 0.81), 0.04, 1.0),
     'g_green': lambda: c.plain('bottle, green', (0.012, 0.030, 0.014), 0.08),
@@ -234,6 +242,7 @@ MAKE = {
     'tomato': lambda: c.plain('sauce', (0.36, 0.035, 0.015), 0.3),
     'kraft': lambda: c.plain('kraft paper', (0.42, 0.29, 0.18), 0.8),
     'chalk_deli': lambda: drawn('chalk deli', 'chalk-deli.png', rough=0.9),
+    'chalk_window': lambda: drawn('chalk window', 'chalk-window.png', rough=0.9),
     'chalk_wine': lambda: drawn('chalk wine', 'chalk-wine.png', rough=0.9),
     'chalk_bar': lambda: drawn('chalk bar', 'chalk-bar.png', rough=0.9),
     'c_navy': lambda: tone('cloth, navy', 'terlenka', 0.4, (0.022, 0.030, 0.060)),
@@ -473,6 +482,8 @@ def troffer(b, grid, i, j, m, along=True, kind='basket', lumens=4000):
         for s in (-1, 1):
             f = (lambda u, v, s=s: (x + s * (w + u * (hx - w)), y + (2 * v - 1) * hy, z + 0.055 * math.sin(math.pi * (0.15 + 0.7 * u)) - 0.03)) if along else (lambda u, v, s=s: (x + (2 * v - 1) * hx, y + s * (w + u * (hy - w)), z + 0.055 * math.sin(math.pi * (0.15 + 0.7 * u)) - 0.03))
             skin(b, 'ceil', f, 6, 1, m['wing'])
+        for s in (-1, 1):
+            b.box('ceil', *(((x - hx, x + hx), tuple(sorted((y + s * hy, y + s * (hy + 0.004))))) if along else (tuple(sorted((x + s * hx, x + s * (hx + 0.004)))), (y - hy, y + hy))), (z - 0.008, z + 0.04), m['wing'], bevel=0)
         b.box('ceil', *(((x - w, x + w), (y - hy, y + hy)) if along else ((x - hx, x + hx), (y - w, y + w))), (z - 0.02, z + 0.02), m['lens'], bevel=0.008)
     else:  # a deep-cell louvre: three lamps seen between bright blades
         b.box('ceil', (x - hx, x + hx), (y - hy, y + hy), (z + 0.02, z + 0.03), m['wing'], bevel=0)
@@ -647,6 +658,16 @@ def padded_chair(b, g, m, skin_of='leather', high=0.46, tall=0.62):
         cushion(b, g, (0.50 - 0.05 * v, 0.045, tall / 7 * 1.04), (0, 0.245 + 0.10 * v ** 1.3, high + 0.05 + tall * v), m[skin_of], 0.16, tilt=-0.16 * v, cuts=4)
     for s in (-1, 1):
         b.tube(g, [(s * 0.25, -0.08, high - 0.03), (s * 0.285, -0.10, high + 0.09), (s * 0.285, -0.02, high + 0.20), (s * 0.285, 0.15, high + 0.21), (s * 0.25, 0.26, high + 0.16)], 0.012, k)
+
+
+def guest_chair(b, g, m, cloth='seat_blue', frame='chrome'):
+    """A visitor's chair: seat and back on one bent steel tube a side. Its back is towards +y."""
+    for s in (-1, 1):
+        b.tube(g, [(s * 0.23, 0.20, 0.44), (s * 0.24, -0.20, 0.435), (s * 0.245, -0.25, 0.40), (s * 0.25, -0.255, 0.06), (s * 0.25, -0.23, 0.015), (s * 0.25, 0.24, 0.015)], 0.0125, m[frame])
+        b.tube(g, [(s * 0.23, 0.20, 0.44), (s * 0.235, 0.24, 0.48), (s * 0.235, 0.31, 0.84)], 0.0125, m[frame])
+    b.tube(g, [(-0.25, 0.24, 0.015), (0.25, 0.24, 0.015)], 0.0125, m[frame])
+    cushion(b, g, (0.46, 0.46, 0.06), (0, -0.02, 0.47), m[cloth], 0.18)
+    cushion(b, g, (0.46, 0.045, 0.36), (0, 0.27, 0.70), m[cloth], 0.15, tilt=-0.19)
 
 
 def monitor(b, g, x, y, z, mat, m, turn=0.0, w=0.61, lift=0.12, arm=False, body='black', upright=False):
@@ -977,7 +998,7 @@ def open_plan(b):
     leafy(b, 'card0', 1.45, y, h, m, 0.5)
     books_flat(b, 'card0', 1.8, y, h, 5)
     b.model('card0', 'cardboard_box_01', (2.12, y, h), turn=-0.2, scale=0.75)
-    coat_stand(b, 'card0', 0.75, y + 0.1, m, ('c_grey', 'c_navy'))
+    coat_stand(b, 'card0', 2.50, y - 0.05, m, ('c_grey', 'c_navy'))
     # two benches, chairs drawn out, a coat on one
     bench(b, 'card1', d * MID, m, (-1.36, 0.20, 1.76), ((0, 2), (1, 5), (4, 6), (3, 8)), coats=(None, 'seat', None))
     bench(b, 'card2', d * FAR, m, (-1.55, 0.01, 1.57), ((9, 1), (7, 4), (2, 0), (5, 3)), coats=('cloth_grey', None, None))
@@ -1143,12 +1164,12 @@ def glass_partition(b):
         c.mug(b, 'card1', (0.42, -0.2, 0.737), m['china_blue'])
         with placed(b, (0.05, -0.68, 0), math.pi + 0.35): task_chair(b, 'card1', m, back='mesh_grey')
         for x, t in ((-0.45, 0.2), (0.45, -0.25)):
-            with placed(b, (x, 0.95, 0), t): b.model('card1', 'dining_chair_02', (0, 0, 0))
+            with placed(b, (x, 0.95, 0), t): guest_chair(b, 'card1', m)
     pedestal(b, 'card1', -2.35, y + 0.1, m, 'white', 'felt_ochre')
     b.lathe('card1', (1.45, y, 0), [(0, 0), (0.30, 0), (0.30, 0.015), (0.04, 0.03), (0.035, 0.70), (0.2, 0.715), (0.2, 0.72)], m['black'], sides=48)
     b.lathe('card1', (1.45, y, 0.72), [(0, 0), (0.535, 0), (0.545, 0.008), (0.545, 0.022), (0.54, 0.026), (0, 0.026)], m['white_top'], sides=64)
     for a in (0.6, 2.5, 4.4):
-        with placed(b, (1.45 + 0.82 * math.cos(a), y + 0.5 * math.sin(a), 0), a - math.pi / 2): b.model('card1', 'dining_chair_02', (0, 0, 0), turn=math.pi)
+        with placed(b, (1.45 + 0.82 * math.cos(a), y + 0.5 * math.sin(a), 0), a - math.pi / 2): guest_chair(b, 'card1', m, 'seat', 'black')
     laptop(b, 'card1', 1.3, y - 0.1, 0.746, m['screen2'], m, 0.3)
     leafy(b, 'card1', 1.68, y + 0.15, 0.746, m, 0.3)
     papers(b, 'card1', 1.62, y - 0.22, 0.746, m, 3)
@@ -1403,7 +1424,7 @@ def rail(b, g, m, x0, x1, y, z, kinds, legs=True, step=0.055, metal='black'):
 
 def folded(b, g, m, x, y, z, n, cloth=None):
     for k in range(n):
-        cushion(b, g, (0.30, 0.25, 0.036), (x + b.rng.uniform(-0.006, 0.006), y, z + 0.017 + k * 0.032), m[cloth or b.rng.choice(CLOTHS)], 0.12, cuts=4)
+        cushion(b, g, (0.30 * b.rng.uniform(0.94, 1.05), 0.25, 0.042), (x + b.rng.uniform(-0.012, 0.012), y + b.rng.uniform(-0.008, 0.008), z + 0.018 + k * 0.034), m[cloth or b.rng.choice(CLOTHS)], 0.24, b.rng.uniform(-0.03, 0.03), cuts=4)
 
 
 def shoe(b, g, m, at, leather, turn=0.0, boot=False):
@@ -1427,7 +1448,7 @@ def handbag(b, g, m, at, leather, turn=0.0, w=0.28):
         b.box(g, (-0.018, 0.018), (-0.062, -0.052), (w * 0.38, w * 0.46), m['brass'], bevel=0.003)
 
 
-def dress_form(b, g, m, x, y, cloth, skirt=0.30, turn=0.0, long=0.62):
+def dress_form(b, g, m, x, y, cloth, skirt=0.19, turn=0.0, long=0.76):
     """A tailor's bust on a turned stand, dressed."""
     with placed(b, (x, y, 0), turn):
         b.lathe(g, (0, 0, 0), [(0, 0), (0.15, 0), (0.15, 0.012), (0.03, 0.035), (0.014, 0.06), (0.014, 0.86), (0, 0.86)], m['oak'], sides=36)
@@ -1442,7 +1463,7 @@ def dress_form(b, g, m, x, y, cloth, skirt=0.30, turn=0.0, long=0.62):
             z = 1.42 - (0.34 + long) * v
             wide = max(0.0, (1.08 - z) / long) ** 0.9 * skirt * 0.62
             p = ring(max(z, 0.95), 0.009, u, wide)
-            fold = 0.020 * min(wide * 8, 1) * math.sin(11 * math.tau * u)
+            fold = min(wide * 12, 1) * (0.016 * math.sin(9 * math.tau * u + 1.3 * v) + 0.009 * math.sin(16 * math.tau * u + 2))
             return (p[0] * (1 + fold / 0.2), p[1] * (1 + fold / 0.2), z)
         skin(b, g, dress, 88, 26, m[cloth], ring=True)
         b.tube(g, [ring(1.09, 0.016, k / 24) for k in range(25)], 0.009, m['leather_tan'])
@@ -1510,8 +1531,8 @@ def boutique(b):
 
     # by the glass: two dressed busts, a low plinth with shoes, a plant
     y = d * NEAR
-    dress_form(b, 'card0', m, -1.55, y, 'c_teal', 0.34, 0.25)
-    dress_form(b, 'card0', m, -0.80, y + 0.05, 'c_rust', 0.20, -0.3, 0.42)
+    dress_form(b, 'card0', m, -1.55, y, 'c_teal', 0.18, 0.25, 0.80)
+    dress_form(b, 'card0', m, -0.80, y + 0.05, 'c_rust', 0.11, -0.3, 0.66)
     b.box('card0', (0.75, 1.75), (y - 0.25, y + 0.25), (0, 0.42), m['oak_up'], bevel=0.004)
     shoe(b, 'card0', m, (1.0, y - 0.05, 0.42), 'leather_tan', 0.5, True)
     handbag(b, 'card0', m, (1.42, y, 0.42), 'black', -0.2, 0.30)
@@ -1763,7 +1784,7 @@ def bakery(b):
     b.lathe('card2', (1.33, y + 0.17, 1.40), [(0, 0), (0.13, 0.0), (0.13, 0.006), (0, 0.006)], m['chrome'], sides=40)
     basket(b, 'card2', m, 2.05, y + 0.15, 1.315, 0.42, 0.28, 0.12)
     for k in range(6): bread(b, 'card2', m, 'round' if k > 3 else 'tin', (1.95 + 0.09 * (k % 3), y + 0.15, 1.40 + 0.05 * (k // 3)), k)
-    for x in (-1.5, 0.0, 1.5): cone_pendant(b, 'card2', x, y - 0.1, 2.42, m, 900, 0.16, 'white')
+    for x in (-1.95, 1.4): cone_pendant(b, 'card2', x, y - 0.1, 2.42, m, 900, 0.16, 'black')
     # a bread table and two small tables; bread in the window
     y = d * MID
     b.box('card1', (-1.55, 0.05), (y - 0.38, y + 0.38), (0.72, 0.76), m['oak'], bevel=0.006)
@@ -1783,7 +1804,9 @@ def bakery(b):
     for k in range(11): stock(b, 'card0', 'standing baguette', lambda: cushion(b, 'card0', (0.062, 0.062, 0.62), (0, 0, 0.31), m['crust'], 0.5, cuts=8), (-1.85 + 0.075 * (k % 4 - 1.5), y - 0.07 + 0.07 * (k // 4), 0.60), k, 1.0, 0.10 * (k % 3 - 1))
     basket(b, 'card0', m, -1.15, y, 0.52, 0.56, 0.40, 0.14)
     for n in range(9): bread(b, 'card0', m, 'round' if n < 5 else 'loaf', (-1.15 + (n % 3 - 1) * 0.15, y + 0.06 * (n % 2), 0.59 + 0.08 * (n // 3)), n)
-    b.model('card0', 'standing_chalkboard_01', (1.8, y, 0), turn=0.2)
+    with placed(b, (1.75, y, 0), 0.2):  # a board that stands folded
+        for s in (-1, 1):
+            rest(b.box('card0', (-0.33, 0.33), (-0.012, 0.012), (-0.56, 0.56), m['oak_up'], bevel=0.004, front=m['chalk_window'] if s < 0 else None), (0, s * 0.125, 0.55), 0, s * 0.21)
     lux(b, 'bakery', 0.9)
 
 
@@ -1947,7 +1970,7 @@ def wine_bar(b):
     with placed(b, (-hw + 0.012, 3.0, 0), math.pi / 2):
         b.box('left', (-1.15, 1.15), (-0.018, 0.018), (1.45, 2.32), m['oak'], bevel=0.004, front=m['chalk_wine'])
         b.box('left', (-1.9, 1.9), (-0.26, 0.0), (1.04, 1.08), m['mahogany_flat'], bevel=0.005)
-        for x in (-0.7, 0.7): spot_light(b, (-hw + 0.8, 3.0 + x, 3.0), (-hw, 3.0 + x, 1.9), 420, 70)
+        for x in (-0.7, 0.7): spot_light(b, (-hw + 0.8, 3.0 + x, 3.0), (-hw, 3.0 + x, 1.9), 700, 70)
         for x in (-1.5, -0.2, 1.1): wine_glass(b, 'left', m, (x, -0.13, 1.08))
     with placed(b, (hw, 2.9, 0), -math.pi / 2):
         for z in (1.45, 1.90, 2.35):
@@ -1955,7 +1978,7 @@ def wine_bar(b):
             for x in (-1.6, 0, 1.6): b.tube('right', [(x, -0.01, z - 0.12), (x, -0.22, z)], 0.008, m['black'])
             bottles(b, 'right', m, -1.75, 1.75, -0.12, z + 0.035, WINES, (0.09, 0.115), 0.86)
         for k, x in enumerate((-1.4, -0.75, 0.95)): b.model('right', 'wooden_crate_01', (x, -0.25, 0.0), turn=0.05 * k, scale=0.7)
-    for y in (1.2, 4.6): b.model('right', 'industrial_wall_sconce', (hw - 0.12, y, 2.62), turn=-math.pi / 2); globe_light(b, (hw - 0.26, y, 2.66), 380, 0.05)
+    for y in (1.2, 4.6): b.model('right', 'industrial_wall_sconce', (hw - 0.12, y, 2.62), turn=-math.pi / 2); globe_light(b, (hw - 0.26, y, 2.66), 700, 0.05)
 
     # the bar: marble, a rack of glasses over it, stools
     y = d * FAR
@@ -1971,7 +1994,7 @@ def wine_bar(b):
     b.lathe('card2', (0.15, y + 0.1, 1.06), [(0, 0), (0.17, 0), (0.17, 0.018), (0, 0.018)], m['oak'], sides=44)
     for k in range(4): cushion(b, 'card2', (0.09, 0.07, 0.04), (0.15 + 0.08 * math.cos(k * 1.6), y + 0.1 + 0.08 * math.sin(k * 1.6), 1.098), m[('cheese', 'cheese_pale', 'rind', 'ham')[k]], 0.15, k, cuts=2)
     for k in range(5): stool(b, 'card2', m, -1.6 + k * 0.8 + R.uniform(-0.05, 0.05), y - 0.45, 'velvet', 0.74, 'brass')
-    for x in (-1.3, 0.0, 1.3): cone_pendant(b, 'card2', x, y - 0.05, 2.52, m, 520, 0.12, 'brass', 'brass')
+    for x in (-1.3, 0.0, 1.3): cone_pendant(b, 'card2', x, y - 0.05, 2.52, m, 800, 0.12, 'brass', 'brass')
     # barrels and a small table
     y = d * MID
     for x, k in ((-1.45, 1), (1.55, 6)):
@@ -1979,12 +2002,13 @@ def wine_bar(b):
         bottle(b, 'card1', m, 'pinot', (x + 0.05, y, 0.925), 'g_green', k)
         wine_glass(b, 'card1', m, (x - 0.14, y - 0.05, 0.925)); wine_glass(b, 'card1', m, (x + 0.18, y + 0.04, 0.925))
         for a in (0.2, 2.9): stool(b, 'card1', m, x + 0.62 * math.cos(a), y + 0.2 * math.sin(a), 'velvet', 0.70)
-        globe(b, 'card1', x, y, 2.45, m, 420, 0.09)
+        globe(b, 'card1', x, y, 2.45, m, 800, 0.10)
     # by the glass: a pair of low chairs and a table
     y = d * NEAR
     for x, t in ((-1.55, 0.7), (-0.25, -0.7)): b.model('card0', 'modern_arm_chair_01', (x, y + 0.05, 0), turn=t, scale=0.95)
     b.lathe('card0', (-0.9, y, 0), [(0, 0), (0.17, 0), (0.17, 0.012), (0.02, 0.03), (0.02, 0.50), (0.27, 0.515), (0.28, 0.53), (0, 0.535)], m['brass'], sides=44)
     wine_glass(b, 'card0', m, (-0.98, y, 0.535)); wine_glass(b, 'card0', m, (-0.80, y + 0.03, 0.535))
+    globe(b, 'card0', -0.9, y, 2.30, m, 800, 0.10)
     b.model('card0', 'wine_barrel_01', (1.75, y, 0), turn=0.4)
     leafy(b, 'card0', 1.75, y, 0.90, m, 0.55, 'china')
     lux(b, 'wine bar', 1.0)
@@ -2077,7 +2101,7 @@ def lobby(b):
 
     # the desk: stone, a white top, screens and flowers, the light in its foot
     y = d * FAR
-    b.box('card2', (-3.6, -0.55), (y - 0.30, y + 0.45), (0.10, 1.08), m['stone_white'], bevel=0.004)
+    b.box('card2', (-3.6, -0.55), (y - 0.30, y + 0.45), (0.10, 1.08), m['stone_cream'], bevel=0.004)
     b.box('card2', (-3.5, -0.65), (y - 0.24, y + 0.40), (0, 0.10), m['dark'], bevel=0)
     b.box('card2', (-3.5, -0.65), (y - 0.29, y - 0.27), (0.075, 0.098), m['cove'], bevel=0.002)
     b.box('card2', (-3.66, -0.49), (y - 0.36, y + 0.10), (1.08, 1.12), m['walnut'], bevel=0.004)
@@ -2108,18 +2132,18 @@ def old_lobby(b):
     """The lobby of a tower of the twenties: dark marble, brass lift doors, a coffered ceiling, a chandelier."""
     b.lamps = []
     m, hw, d, rh, R = Paint(), b.rw / 2, b.depth, b.rh, b.rng
-    walls(b, m['stone_white'], m['stone_white'], m['stone_white'], m['stone_dark'], 0.22)
+    walls(b, m['stone_cream'], m['stone_cream'], m['stone_cream'], m['stone_dark'], 0.22)
     # a floor of white and black squares with a border
     n = 14
     cells = [(-hw + i * b.rw / n, -hw + (i + 1) * b.rw / n, j * d / 16, (j + 1) * d / 16) for j in range(16) for i in range(n)]
-    slabs(b, 'floor', [q for k, q in enumerate(cells) if (k // n + k) % 2], 0.0, [m['stone_white']], (1,))
+    slabs(b, 'floor', [q for k, q in enumerate(cells) if (k // n + k) % 2], 0.0, [m['stone_cream']], (1,))
     slabs(b, 'floor', [q for k, q in enumerate(cells) if (k // n + k + 1) % 2], 0.0, [m['stone_dark']], (1,))
     b.box('floor', (-1.0, 1.0), (0.0, 6.0), (0, 0.010), m['rug_red'], bevel=0.003)
     # coffers: beams both ways with a stepped edge, light round the middle fields
     b.wall('ceil', [(-hw, 0, rh), (-hw, d, rh), (hw, d, rh), (hw, 0, rh)], m['tin_white'])
     xs, ys = (-3.95, -2.05, 0.0, 2.05, 3.95), (0.15, 2.45, 4.75, 7.05, 9.35)
     for x in xs: b.box('ceil', (x - 0.15, x + 0.15), (0, d), (rh - 0.24, rh), m['tin_white'], bevel=0.02); b.box('ceil', (x - 0.09, x + 0.09), (0, d), (rh - 0.27, rh - 0.23), m['brass_dull'], bevel=0.01)
-    for y in ys: b.box('ceil', (-hw, hw), (y - 0.15, y + 0.15), (rh - 0.24, rh), m['tin_white'], bevel=0.02); b.box('ceil', (-hw, hw), (y - 0.09, y + 0.09), (rh - 0.27, rh - 0.23), m['brass_dull'], bevel=0.01)
+    for y in ys: b.box('ceil', (-hw, hw), (y - 0.148, y + 0.148), (rh - 0.238, rh), m['tin_white'], bevel=0.02); b.box('ceil', (-hw, hw), (y - 0.088, y + 0.088), (rh - 0.267, rh - 0.232), m['brass_dull'], bevel=0.01)
     for x0, x1 in zip(xs, xs[1:]):
         for y0, y1 in zip(ys, ys[1:]):
             a, e, p, q = x0 + 0.15, x1 - 0.15, y0 + 0.15, y1 - 0.15
@@ -2231,7 +2255,8 @@ def executive(b):
     b.lathe('card2', (-0.35, y + 0.2, 0), [(0, 0), (0.14, 0), (0.14, 0.015), (0.011, 0.03), (0.011, 1.50), (0, 1.50)], m['brass'], sides=36)
     b.lathe('card2', (-0.35, y + 0.2, 1.40), [(0.20, 0), (0.17, 0.27)], m['shade'], sides=40); globe_light(b, (-0.35, y + 0.2, 1.36), 700, 0.1)
     b.lathe('card2', (1.65, y, 0), [(0, 0), (0.26, 0), (0.26, 0.015), (0.04, 0.03), (0.04, 0.70), (0, 0.70)], m['black'], sides=44); b.lathe('card2', (1.65, y, 0.70), [(0, 0), (0.48, 0), (0.49, 0.01), (0.49, 0.03), (0, 0.035)], m['walnut'], sides=60)
-    for a in (0.3, 2.8): b.model('card2', 'dining_chair_02', (1.65 + 0.72 * math.cos(a), y + 0.2 * math.sin(a), 0), turn=a + math.pi / 2)
+    for a in (0.3, 2.8):
+        with placed(b, (1.65 + 0.72 * math.cos(a), y + 0.2 * math.sin(a), 0), a - math.pi / 2): guest_chair(b, 'card2', m, 'leather')
 
 
 # ---- 4: an architects' studio
@@ -2243,6 +2268,7 @@ def bare_ceiling(b, m, slab_mat, ducts=True):
     if ducts:
         x, z = -1.95, rh - 0.26
         b.tube('ceil', [(x, 0.45, z), (x, d, z)], 0.18, m['galv'])
+        b.lathe('ceil', (x, 0.45, z), [(0, 0), (0.183, 0), (0.183, 0.03)], m['galv'], sides=40).rotation_euler = (-math.pi / 2, 0, 0)
         for k in range(8): b.lathe('ceil', (x, 0.55 + k * 1.0, z), [(0.183, -0.025), (0.192, 0), (0.183, 0.025)], m['galv'], sides=40).rotation_euler = (math.pi / 2, 0, 0)
         for y in (1.6, 4.0, 6.4):
             b.box('ceil', (x - 0.02, x + 0.24), (y - 0.30, y + 0.30), (z - 0.19, z - 0.06), m['steel_grey'], bevel=0.004)
@@ -2485,7 +2511,7 @@ def trading_floor(b):
     h = lateral_file(b, 'card0', -1.9, y + 0.2, m, 2, top='grey'); h = lateral_file(b, 'card0', -0.98, y + 0.2, m, 2, top='grey')
     b.model('card0', 'cardboard_box_01', (-2.0, y, h), turn=0.2, scale=0.75); books_flat(b, 'card0', -1.2, y, h, 5); leafy(b, 'card0', -0.75, y, h, m, 0.45)
     copier(b, 'card0', 2.35, y + 0.3, m)
-    screen_cart(b, 'card0', 0.75, y, m, m['screen14'])
+    screen_cart(b, 'card0', 1.25, y, m, m['screen14'])
     coat_stand(b, 'card0', -2.55, y - 0.2, m, ('c_black', 'c_navy'))
 
 
