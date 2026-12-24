@@ -29,6 +29,23 @@ mod measured_table;
 use measured_table::TABLE;
 /// The index held to the range the city records mostly span.
 const LAI: (f32, f32) = (1.0, 6.0);
+/// (`--full-crowns`) No crown holds less than this, the least with which every shape fills its
+/// outline as city trees do: 0.83 on average, 0.76 for the light class (McPherson et al. 2018,
+/// 11,024 US street trees photographed from the side). Some rows' index comes from a few trees
+/// of a dry coast: with Brisbane box's 1.31 the sky showed through a crown that is closed in
+/// every photo of the species in San Francisco.
+const FULL_LAI: f32 = 3.0;
+#[cfg(test)]
+pub(in crate::survey_models) static TRIAL_LAI: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+fn full_lai() -> f32 {
+    #[cfg(test)]
+    if let trial @ 1.. = TRIAL_LAI.load(std::sync::atomic::Ordering::Relaxed) {
+        return trial as f32 * 0.01;
+    }
+    FULL_LAI
+}
+/// (`--full-crowns`) The shoots that may become limbs of the close, near and middle wood.
+const LIMBS: [usize; 3] = [90, 20, 0];
 /// Blade (a compound leaf: leaflet) length where the table has none, by
 /// `family` kind: the middles of the ranges read in leaf_shapes.rs. INFERRED.
 const FALLBACK_CM: [f32; 15] = [9.5, 12.5, 5.5, 18.5, 13., 4., 7.5, 7.5, 2.5, 7., 3.75, 17.5, 11.5, 2., 5.];
@@ -45,6 +62,9 @@ const SPRAY_COVER: [f32; 15] = [0.362, 0.354, 0.341, 0.366, 0.372, 0.369, 0.364,
 /// The close tier's polygons at most (6 triangles each) and its inner cards.
 const CLOSE_POLYGONS: usize = 4500;
 const CLOSE_CARDS: usize = 720;
+/// (`--full-crowns`) The polygons at most: the branches take some 2,700 triangles more, and with
+/// `CLOSE_POLYGONS` a big crown's cards had none left (130 cards of 1.9 m where 600 stood).
+const FULL_POLYGONS: usize = 3900;
 /// The mean reach of a close shoot's tip past its centre, model metres
 /// (`close`: 0.22 plus up to 0.29).
 const TIP_REACH_M: f32 = 0.365;
@@ -105,7 +125,10 @@ pub(in crate::survey_models) fn scale(row: usize) -> Option<f32> {
 }
 
 fn area(row: &[u16; 4]) -> f32 {
-    let lai = (row[3] as f32 * 0.01).clamp(LAI.0, LAI.1);
+    let mut lai = (row[3] as f32 * 0.01).clamp(LAI.0, LAI.1);
+    if leaf_shapes::full() {
+        lai = lai.max(full_lai());
+    }
     lai * std::f32::consts::PI * (WIDTH * 0.5).powi(2)
 }
 
@@ -285,6 +308,52 @@ fn droop(group: u8) -> f32 {
     }
 }
 
+/// Where a level's card stands, and which way it runs: near and middle, out where the close
+/// crown's shoots carry their leaves, so the outline stays as ragged and the crown fills about
+/// as much of it (scripts/vegetation/measure-shade-factor.py). The far level's few cards are
+/// short of the area there is to hold.
+fn card_at(s: &Sprig, group: u8, level: usize, len: f32) -> (V, V) {
+    let outward = unit(sub(s.centre, [0., 6.55, 0.]));
+    let reach = if level < 2 { TIP_REACH_M } else { 0. };
+    lay(s, group, add(s.centre, mul(unit(add(s.growth, mul(outward, 0.32))), reach)), len)
+}
+
+/// Where a close shoot's leaves begin and end, and its outward direction.
+fn close_shoot(raw: &[i16; 12], pos: &[i16; 3], seed: u64) -> (Sprig, ramify::Shoot, V) {
+    let s = sprig(raw, pos, 0);
+    let outward = unit(sub(s.centre, [0., 6.55, 0.]));
+    let heading = unit(add(s.growth, mul(outward, 0.32)));
+    let reach = 0.22 + variation(seed, 0)[1] * 0.29;
+    let shoot = ramify::Shoot { joint: inside(add(s.centre, mul(heading, -0.2))), tip: inside(add(s.centre, mul(heading, reach))) };
+    (s, shoot, outward)
+}
+
+/// (`--full-crowns`) What carries the shoots of a level (`close`: the close tier); the far level
+/// has too few cards for wood of their own.
+pub(in crate::survey_models) fn net(crown: &Crown, tree: &Growth, level: usize, close: bool, nodes: &[[i16; 5]]) -> Result<Option<ramify::Net>> {
+    let own = crate::survey_models::botanical_box() && tree.key == box_tree::KEY;
+    if !leaf_shapes::full() || level > 1 || own {
+        return Ok(None);
+    }
+    let shoots: Vec<ramify::Shoot> = if close {
+        let all = crown.sprigs.iter().zip(&tree.leaves).take(SHOOTS).enumerate();
+        all.map(|(i, (raw, pos))| close_shoot(raw, pos, crate::arbor::instance_hash(crown.row as f64, i as f64)).1).collect()
+    } else {
+        let sp = species(crown, tree)?;
+        let (low, high) = CARDS[level];
+        let (n, len) = cards_for(sp.group, sp.blade, sp.area, (low, high.min(crown.sprigs.len())), CARD_MAX_M[level], CARD_FULL_M[level]);
+        let cards = crown.sprigs.iter().zip(&tree.leaves).take(n);
+        cards
+            .map(|(raw, pos)| {
+                let (joint, dir) = card_at(&sprig(raw, pos, level), sp.group, level, len);
+                ramify::Shoot { joint, tip: fit(add(joint, mul(dir, 0.6 * len))) }
+            })
+            .collect()
+    };
+    let size = scale(tree.row).unwrap_or(1.);
+    ramify::grow(nodes, &shoots, size, LIMBS[if close { 0 } else { level + 1 }]).map(Some)
+}
+
 /// The near, middle and far levels: spray cards only, all the crown's area.
 pub(in crate::survey_models) fn reduced(
     crown: &Crown,
@@ -292,6 +361,7 @@ pub(in crate::survey_models) fn reduced(
     mesh: &mut EzMesh,
     level: usize,
     nodes: &[[i16; 5]],
+    net: Option<&ramify::Net>,
 ) -> Result<()> {
     ensure!(
         crown.row == tree.row && tree.leaves.len() == crown.sprigs.len(),
@@ -309,21 +379,21 @@ pub(in crate::survey_models) fn reduced(
     let mut cards = Vec::with_capacity(n);
     for (i, (s, pos)) in crown.sprigs.iter().zip(&tree.leaves).take(n).enumerate() {
         let s = sprig(s, pos, level);
-        // Near and middle: out where the close crown's shoots carry their
-        // leaves, so the outline stays as ragged and the crown fills about as
-        // much of it (scripts/vegetation/measure-shade-factor.py). The far
-        // level's few cards are short of the area there is to hold.
-        let outward = unit(sub(s.centre, [0., 6.55, 0.]));
-        let reach = if level < 2 { TIP_REACH_M } else { 0. };
-        let at = add(s.centre, mul(unit(add(s.growth, mul(outward, 0.32))), reach));
-        let (base, dir) = lay(&s, sp.group, at, len);
-        let root = attachment(&wood, base, s.parent);
-        ensure!(
-            root[1] >= 4.379 && root.iter().all(|x| x.is_finite()),
-            "missing canopy support for {}",
-            tree.key
-        );
-        twig_to(mesh, root, base, s.normal, bark);
+        let (base, dir) = card_at(&s, sp.group, level, len);
+        if let Some(net) = net {
+            // `None`: the card's twig is a limb of the skeleton
+            if let Some(Some(limb)) = net.limbs.get(i) {
+                limb.blade(mesh, base, s.normal, bark);
+            }
+        } else {
+            let root = attachment(&wood, base, s.parent);
+            ensure!(
+                root[1] >= 4.379 && root.iter().all(|x| x.is_finite()),
+                "missing canopy support for {}",
+                tree.key
+            );
+            twig_to(mesh, root, base, s.normal, bark);
+        }
         let seed = crate::arbor::instance_hash(crown.row as f64, i as f64);
         let turn = (2. * variation(seed, 100)[0] - 1.) * TURN;
         let across = side(s.normal, dir);
@@ -348,6 +418,7 @@ pub(super) fn close(
     mesh: &mut EzMesh,
     nodes: &[[i16; 5]],
     bark: AtlasRect,
+    net: Option<&ramify::Net>,
 ) -> Result<()> {
     let sp = species(crown, tree)?;
     let group = sp.group;
@@ -355,11 +426,34 @@ pub(super) fn close(
     let shaped = leaf_shapes::enabled();
     let baking = leaf_shapes::baking();
     let supports = branches(nodes);
+    let bark_colour = if crate::survey_models::stem::species_bark() {
+        crate::survey_models::stem::vertex_colour(&tree.key)
+    } else {
+        wood(&tree.key, 0.03, 6.)
+    };
     let mut twigs = Vec::with_capacity(SHOOTS);
     let mut sprigs = Vec::with_capacity(SHOOTS);
     // the same shoots and wood as the crown without the switch
     for (i, (raw, pos)) in crown.sprigs.iter().zip(&tree.leaves).take(SHOOTS).enumerate() {
         let seed = crate::arbor::instance_hash(crown.row as f64, i as f64);
+        if let Some(net) = net {
+            let (s, shoot, outward) = close_shoot(raw, pos, seed);
+            let limb = net.limbs.get(i).ok_or_else(|| anyhow::anyhow!("a close shoot without wood for {}", tree.key))?;
+            if let Some(limb) = limb {
+                limb.stem(mesh, &shoot, s.normal, bark, bark_colour);
+            }
+            twigs.push(Twig {
+                root: limb.map_or(shoot.joint, |l| l.root),
+                joint: shoot.joint,
+                tip: shoot.tip,
+                outward,
+                normal: s.normal,
+                variant: raw[9] as usize,
+                seed,
+            });
+            sprigs.push(s);
+            continue;
+        }
         let roll = variation(seed, 0);
         let s = sprig(raw, pos, 0);
         let c = s.centre;
@@ -439,9 +533,13 @@ pub(super) fn close(
     let one = surface(&probe.positions, &probe.indices)
         * if shaped { CANVAS_COVER[g] } else { 1. }
         * 1.013; // the size spread below
-    let outer = if baking { twigs.len() } else { (twigs.len() as f32 * OUTER) as usize };
     let share = if baking { 1. } else { 0.75 };
-    let count = ((share * sp.area / one).ceil() as usize).clamp(1, CLOSE_POLYGONS);
+    let full = net.is_some();
+    let most = if full && !baking { FULL_POLYGONS } else { CLOSE_POLYGONS };
+    let count = ((share * sp.area / one).ceil() as usize).clamp(1, most);
+    // (`--full-crowns`) With the polygons at their most the cards are few too, and the inner
+    // shoots stood bare: every shoot then has leaves of its own.
+    let outer = if baking || (full && count == most) { twigs.len() } else { (twigs.len() as f32 * OUTER) as usize };
     // the bake alone may enlarge: a distant view shows the area, not the blade
     let length = if baking {
         length * (sp.area / (count as f32 * one)).max(1.).sqrt()
@@ -495,15 +593,18 @@ pub(super) fn close(
             );
         }
     }
-    if !baking && outer < order.len() {
+    if !baking {
         let inner = sp.area - count as f32 * one;
         if inner > 0. {
             let (n, len) = cards_for(group, sp.blade, inner, (1, CLOSE_CARDS), CLOSE_CARD_M, CLOSE_CARD_FULL_M);
             // Leaves too small to carry the outer crown polygon by polygon
             // (the count at its cap): its sprays are cards too.
-            let rest = if count == CLOSE_POLYGONS { &order[..] } else { &order[outer..] };
+            let rest = if count == most { &order[..] } else { &order[outer..] };
             for k in 0..n {
-                let i = rest[k % rest.len()];
+                // (`--full-crowns`) a golden step: forms.rs keeps one card in so many, and those
+                // left are then spread over the shoots
+                let at = if full { ((k as f64 * 0.618_033_988_75).fract() * rest.len() as f64) as usize } else { k % rest.len() };
+                let i = rest[at];
                 let (t, s) = (&twigs[i], &sprigs[i]);
                 // along the shoot, stem on the twig
                 let u = variation(t.seed, 200 + k)[0];
