@@ -2908,6 +2908,14 @@ impl ModelRuntime {
         self.uploads.pending() > 0 || self.stale() > 0 || self.hlod_trees == 2 || self.hlod.as_ref().is_some_and(|h| h.uploading())
     }
 
+    /// The furniture of the houses round the eye is in. `None` once it is known that no house
+    /// there has any.
+    pub fn furniture_in(&self) -> Option<bool> {
+        let items = self.items.as_ref()?;
+        let near = items.houses().iter().any(|(_, metres)| *metres <= crate::kit_doors::OPEN_M);
+        (items.busy() || near).then(|| !items.busy())
+    }
+
     /// Models, maps and every kit pack wanted around the camera resident.
     pub fn settled(&self) -> bool {
         self.done() && self.uploads.pending() == 0 && self.kit.as_ref().map(|k| k.settled()).unwrap_or(true) && self.street.as_ref().map(|s| s.settled()).unwrap_or(true)

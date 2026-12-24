@@ -180,6 +180,9 @@ impl Walker {
         }
         if let Some(kit) = io.models.kit.as_ref() {
             self.doors.update(1.0 / 60.0, feet, &mut self.cw, kit);
+            for e in self.doors.take_shops() {
+                io.agents.open_shop(&e);
+            }
             self.doors.upload(kit, io.renderer, &io.ctx.queue);
         }
         crate::house_items::before_pump(io.models.items.as_mut(), self.hands.as_ref(), feet, cam.forward(), true);
@@ -213,7 +216,9 @@ impl Walker {
             for e in self.doors.open_entries() {
                 self.doors.set_manual_only(e.building, true);
             }
-            let arrived = !wait_for_items || (!self.doors.open_entries().is_empty() && io.models.settled());
+            // the furniture alone: the rest of the city streams in and out while the eye stands,
+            // and the caller settles it afterwards
+            let arrived = !wait_for_items || io.models.furniture_in().is_none_or(|there| there && !self.doors.open_entries().is_empty());
             self.before(io, cam, if arrived { 0.0 } else { -1.0 }, moves);
             io.models.pump(io.ctx, io.renderer, io.world, cam)?;
             self.after(io);
@@ -223,7 +228,7 @@ impl Walker {
             let moving = self.doors.moving() || self.hands.as_ref().is_some_and(|h| h.parts_moving());
             at_rest = if arrived && !moving { at_rest + 1 } else { 0 };
             if Instant::now() > end {
-                eprintln!("walker: doors not at rest after {timeout_s:.0} s (houses open: {}, items in: {})", self.doors.open_entries().len(), io.models.settled());
+                eprintln!("walker: doors not at rest after {timeout_s:.0} s (houses open: {}, furniture in: {:?}, a door moving: {moving}): {}", self.doors.open_entries().len(), io.models.furniture_in(), io.models.unsettled());
                 break;
             }
             std::thread::sleep(Duration::from_millis(2));

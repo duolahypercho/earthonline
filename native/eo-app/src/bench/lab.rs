@@ -1026,6 +1026,8 @@ fn serve(io: &mut Io, lab: &mut Lab, file: &Path, offscreen_paused: bool) -> Res
         Ok((job, loan)) => {
             lab.status("running", Some(&job.name));
             eprintln!("lab: job {} ({}) started", job.name, job.track);
+            // a job's views are where its cameras are, not where play left the player
+            crate::house_items::forget_walker(io.models.items.as_mut());
             let out = dir.join("out").join(&job.name);
             let _ = std::fs::remove_dir_all(&out);
             std::fs::create_dir_all(&out)?;
