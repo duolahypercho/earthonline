@@ -1419,6 +1419,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::rt_scene::lamp_table::accepts(s) => {} // read by eo-render (rt_scene/lamp_table.rs)
             s if eo_render::early_tests::accepts(s) => {} // read by eo-render (early_tests.rs)
             s if eo_render::small_tiles::accepts(s) => {} // read by eo-render (small_tiles.rs)
+            s if eo_render::people_hero::station_lamps::accepts(s) => {} // read by eo-render (people_hero/station_lamps.rs)
             s if eo_render::rooms::STEADY_SWITCHES.contains(&s) => {} // read by eo-render (rooms.rs)
             s if eo_render::people_strands::accepts(s) => {} // read by eo-render (people_strands.rs)
             s if eo_render::pipeline_threads::loop_switch(s) => {}
@@ -5747,6 +5748,7 @@ mod tests {
             .chain(&eo_render::quiet_probe_faces::SWITCHES)
             .chain(&eo_render::probe_rest::SWITCHES)
             .chain(&eo_render::small_tiles::SWITCHES)
+            .chain(&eo_render::people_hero::station_lamps::SWITCHES)
             .chain(&eo_render::rooms::STEADY_SWITCHES)
             .chain(&eo_render::people_strands::CORE_SKIP_SWITCHES)
             .chain(&eo_render::people_strands::STACKS_SWITCHES)
