@@ -70,7 +70,7 @@ def drawn(name, file, cell=(0, 0, 1, 1), rough=0.75, shine=0.0):
         nt = m.node_tree
         p, t = c.principled(m), next(n for n in nt.nodes if n.type == 'TEX_IMAGE')
         nt.links.new(t.outputs[0], p.inputs['Emission Color'])
-        p.inputs['Emission Strength'].default_value = 1768.0 * shine * math.pi * WATT / math.pi
+        p.inputs['Emission Strength'].default_value = 1768.0 * shine * WATT
         for n in nt.nodes:
             if n.type == 'OUTPUT_AOV' and n.aov_name == 'emit_aov':
                 grey = nt.nodes.new('ShaderNodeRGBToBW')
@@ -294,6 +294,7 @@ def skin(b, group, f, nu, nv, mat, thick=0.0, ring=False):
             for l, (p, q) in zip(face.loops, ((i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1))):
                 l[m].uv, l[unit].uv = (p / nu * wide, q / nv * high), (p / nu, q / nv)
     if thick:
+        bm.normal_update()
         bmesh.ops.solidify(bm, geom=bm.faces[:], thickness=thick)
     return keep_mesh(b, group, bm, [mat], 'skin')
 
@@ -313,6 +314,7 @@ def cushion(b, group, size, at, mat, puff=0.3, turn=0.0, tilt=0.0, cuts=6):
     bm = bmesh.new()
     bmesh.ops.create_cube(bm, size=2.0)
     bmesh.ops.subdivide_edges(bm, edges=bm.edges[:], cuts=cuts, use_grid_fill=True)
+    bm.normal_update()
     half = Vector(size) / 2
     m = bm.loops.layers.uv.new('m')
     flat = {v: v.co.copy() for v in bm.verts}
@@ -886,6 +888,32 @@ def bench(b, g, y, m, xs, shows, w=1.52, screen_cloth='felt', coats=(), top='whi
         b.box(g, (x - w / 2 + 0.015, x + w / 2 - 0.015), (y - 0.016, y + 0.016), (1.128, 1.14), m['steel'], bevel=0.002)
 
 
+# from the street below only what stands over 1.5 m by the glass shows: these, and the tall plants
+
+def coat_stand(b, g, x, y, m, cloths):
+    """A bentwood stand of 1.8 m with coats on its hooks."""
+    b.lathe(g, (x, y, 0.05), [(0, 0), (0.022, 0), (0.022, 1.70), (0.03, 1.74), (0, 1.77)], m['oak'], sides=20)
+    for k in range(4):
+        a = 0.5 + k * math.pi / 2
+        b.tube(g, [(x, y, 0.30), (x + 0.12 * math.cos(a), y + 0.12 * math.sin(a), 0.16), (x + 0.25 * math.cos(a), y + 0.25 * math.sin(a), 0.01)], 0.013, m['oak'])
+        b.tube(g, [(x, y, 1.55), (x + 0.10 * math.cos(a), y + 0.10 * math.sin(a), 1.56), (x + 0.14 * math.cos(a), y + 0.14 * math.sin(a), 1.68)], 0.010, m['oak'])
+    for k, cloth in enumerate(cloths):
+        a = 0.5 + (k * 2 + 1) * math.pi / 2 - math.pi / 2
+        garment(b, g, m, 'coat', cloth, (x + 0.12 * math.cos(a), y + 0.12 * math.sin(a), 1.66), 0.5 + 2.2 * k)
+
+
+def screen_cart(b, g, x, y, m, mat):
+    """A 55 inch display on a wheeled stand, its face into the room, its back and cables to the glass."""
+    b.box(g, (x - 0.62, x + 0.62), (y - 0.03, y + 0.03), (1.18, 1.89), m['black'], bevel=0.008)
+    b.box(g, (x - 0.40, x + 0.40), (y - 0.055, y - 0.03), (1.26, 1.62), m['grey'], bevel=0.012)
+    b.box(g, (x - 0.61, x + 0.61), (y + 0.03, y + 0.032), (1.19, 1.88), mat, bevel=0)
+    for s in (-1, 1):
+        b.box(g, (x + s * 0.22 - 0.025, x + s * 0.22 + 0.025), (y - 0.09, y - 0.05), (0.08, 1.55), m['steel_grey'], bevel=0.004)
+        b.box(g, (x + s * 0.36 - 0.03, x + s * 0.36 + 0.03), (y - 0.36, y + 0.30), (0.06, 0.10), m['steel_grey'], bevel=0.006)
+    b.box(g, (x - 0.36, x + 0.36), (y - 0.09, y - 0.05), (0.06, 0.10), m['steel_grey'], bevel=0.006)
+    b.tube(g, [(x + 0.1, y - 0.06, 1.30), (x + 0.16, y - 0.10, 0.8), (x + 0.05, y - 0.08, 0.10)], 0.007, m['black'])
+
+
 def copier(b, g, x, y, m):
     """A floor copier, 0.6 x 0.65 x 1.15 m: paper drawers, a feeder on top, a lit panel."""
     b.box(g, (x - 0.30, x + 0.30), (y - 0.64, y), (0.03, 0.86), m['white'], bevel=0.012)
@@ -949,6 +977,7 @@ def open_plan(b):
     leafy(b, 'card0', 1.45, y, h, m, 0.5)
     books_flat(b, 'card0', 1.8, y, h, 5)
     b.model('card0', 'cardboard_box_01', (2.12, y, h), turn=-0.2, scale=0.75)
+    coat_stand(b, 'card0', 0.75, y + 0.1, m, ('c_grey', 'c_navy'))
     # two benches, chairs drawn out, a coat on one
     bench(b, 'card1', d * MID, m, (-1.36, 0.20, 1.76), ((0, 2), (1, 5), (4, 6), (3, 8)), coats=(None, 'seat', None))
     bench(b, 'card2', d * FAR, m, (-1.55, 0.01, 1.57), ((9, 1), (7, 4), (2, 0), (5, 3)), coats=('cloth_grey', None, None))
@@ -1033,7 +1062,7 @@ def conference(b):
     b.model('card0', 'plastic_thermos', (1.25, y, cab), turn=0.6)
     b.lathe('card0', (1.75, y, cab), [(0, 0), (0.20, 0), (0.205, 0.012), (0, 0.012)], m['steel'], sides=40)
     for k in range(6): glass_of_water(b, 'card0', 1.66 + 0.09 * (k % 3), y - 0.05 + 0.1 * (k // 3), cab + 0.012, m)
-    tall_plant(b, 'card0', -2.3, y, m, 'c', 1.0, 'black', 0.9)
+    tall_plant(b, 'card0', -2.2, y, m, 'd', 0.95, 'black', 0.9)
     y = d * FAR
     for x, t in ((-2.35, 0.5), (2.0, -0.4)):
         with placed(b, (x, y, 0), t): padded_chair(b, 'card2', m)
@@ -1128,7 +1157,8 @@ def glass_partition(b):
     h = lateral_file(b, 'card0', -1.7, y + 0.2, m, 2, top='oak')
     b.model('card0', 'chess_set', (-1.75, y, h), turn=0.2, scale=0.8)
     leafy(b, 'card0', -1.35, y, h, m, 0.45)
-    tall_plant(b, 'card0', 2.35, y, m, 'a', 1.0, 'white', 0.2)
+    tall_plant(b, 'card0', 2.2, y, m, 'c', 1.6, 'white', 0.2)
+    coat_stand(b, 'card0', -2.5, y + 0.1, m, ('c_navy', 'c_camel'))
 
 
 # ---- what shops are full of
@@ -1266,11 +1296,17 @@ def tray_of(b, g, m, x, y, z, w, d, what):
     step = {'cookie': 0.085, 'muffin': 0.085, 'eclair': 0.075, 'croissant': 0.15, 'bun': 0.105, 'tart': 0.095, 'slice': 0.09, 'donut': 0.10}[what]
 
     def make():
-        if what == 'cookie': cushion(b, g, (0.078, 0.078, 0.02), (0, 0, 0.01), m['crust'], 0.8, cuts=4); [cushion(b, g, (0.012, 0.012, 0.01), (0.022 * math.cos(q * 1.3), 0.022 * math.sin(q * 1.3), 0.018), m['choc'], 0.7, cuts=1) for q in range(5)]
+        if what == 'cookie':
+            cushion(b, g, (0.078, 0.078, 0.02), (0, 0, 0.01), m['crust'], 0.8, cuts=4)
+            for q in range(5):
+                cushion(b, g, (0.012, 0.012, 0.01), (0.022 * math.cos(q * 1.3), 0.022 * math.sin(q * 1.3), 0.018), m['choc'], 0.7, cuts=1)
         if what == 'muffin': b.lathe(g, (0, 0, 0), [(0, 0), (0.024, 0), (0.032, 0.035)], m['choc'], sides=20); cushion(b, g, (0.078, 0.078, 0.05), (0, 0, 0.045), m['glaze'], 0.9, cuts=4)
         if what == 'eclair': cushion(b, g, (0.055, 0.14, 0.04), (0, 0, 0.02), m['glaze'], 0.6, cuts=4); cushion(b, g, (0.045, 0.12, 0.012), (0, 0, 0.04), m['choc'], 0.6, cuts=3)
         if what == 'bun': cushion(b, g, (0.10, 0.10, 0.055), (0, 0, 0.027), m['glaze'], 0.85, cuts=4)
-        if what == 'tart': b.lathe(g, (0, 0, 0), [(0, 0), (0.034, 0), (0.042, 0.022), (0.038, 0.022), (0, 0.018)], m['crust'], sides=20); [cushion(b, g, (0.02, 0.02, 0.014), (0.018 * math.cos(q * 1.25), 0.018 * math.sin(q * 1.25), 0.024), m['wax'], 0.9, cuts=2) for q in range(5)]
+        if what == 'tart':
+            b.lathe(g, (0, 0, 0), [(0, 0), (0.034, 0), (0.042, 0.022), (0.038, 0.022), (0, 0.018)], m['crust'], sides=20)
+            for q in range(5):
+                cushion(b, g, (0.02, 0.02, 0.014), (0.018 * math.cos(q * 1.25), 0.018 * math.sin(q * 1.25), 0.024), m['wax'], 0.9, cuts=2)
         if what == 'slice': b.box(g, (-0.035, 0.035), (-0.05, 0.05), (0, 0.055), m['choc'], bevel=0.004); b.box(g, (-0.036, 0.036), (-0.051, 0.051), (0.055, 0.068), m['icing'], bevel=0.004)
         if what == 'donut': skin(b, g, lambda u, v: ((0.030 + 0.018 * math.cos(math.tau * v)) * math.cos(math.tau * u), (0.030 + 0.018 * math.cos(math.tau * v)) * math.sin(math.tau * u), 0.018 + 0.017 * math.sin(math.tau * v)), 16, 8, m['pink'])
     for i in range(int(w / step)):
@@ -1440,7 +1476,7 @@ def boutique(b):
     b.box('back', (-2.35, -0.75), (d - 0.05, d), (0, 2.45), m['wall_rose'], bevel=0.003)
     b.box('back', (-2.25, -0.85), (d - 0.06, d - 0.045), (0, 2.35), m['dark'], bevel=0.002)
     curtain(b, 'back', m, -2.2, -1.15, d - 0.12, 0.04, 2.25, 'c_cream')
-    b.box('back', (-0.45, 0.30), (d - 0.04, d - 0.01), (0.15, 2.05), m['oak_up'], bevel=0.006, front=m['oak_up'])
+    b.box('back', (-0.45, 0.30), (d - 0.04, d - 0.01), (0.15, 2.05), m['oak_up'], bevel=0.006)
     b.box('back', (-0.41, 0.26), (d - 0.045, d - 0.035), (0.19, 2.01), m['mirror'], bevel=0.001)
     b.box('back', (0.70, 2.45), (d - 0.60, d - 0.05), (0, 0.98), m['oak_up'], bevel=0.004)
     b.box('back', (0.66, 2.49), (d - 0.64, d - 0.02), (0.98, 1.02), m['marble'], bevel=0.004)
@@ -1700,7 +1736,9 @@ def bakery(b):
         while x < x1 - 0.1:
             k = R.choice(('ham', 'ham', 'wheel', 'wedge', 'bowl', 'salami')) if level < 2 else R.choice(('wheel', 'wedge', 'wedge'))
             if k == 'ham': cushion(b, 'card2', (0.17, 0.30, 0.13), (x + 0.03, y, z + 0.065), m[R.choice(('ham', 'ham', 'crust'))], 0.5); x += 0.22
-            elif k == 'salami': [b.tube('card2', [(x - 0.03 + 0.05 * q, y - 0.15, z + 0.03), (x - 0.03 + 0.05 * q, y + 0.15, z + 0.03)], 0.028, m['salami']) for q in range(4)]; x += 0.23
+            elif k == 'salami':
+                for q in range(4): b.tube('card2', [(x - 0.03 + 0.05 * q, y - 0.15, z + 0.03), (x - 0.03 + 0.05 * q, y + 0.15, z + 0.03)], 0.028, m['salami'])
+                x += 0.23
             elif k == 'wheel': b.lathe('card2', (x + 0.04, y, z), [(0, 0), (0.12, 0), (0.125, 0.02), (0.125, 0.07), (0.12, 0.09), (0, 0.09)], m[R.choice(('wax', 'rind', 'cheese'))], sides=40); x += 0.29
             elif k == 'wedge':
                 for q in range(R.randint(1, 3)): cushion(b, 'card2', (0.12, 0.20, 0.08), (x, y, z + 0.04 + q * 0.081), m[R.choice(('cheese', 'cheese_pale'))], 0.05, R.uniform(-0.2, 0.2), cuts=2)
@@ -1715,7 +1753,7 @@ def bakery(b):
     for k in range(2):
         q = (0.18 + k * 0.24, y - 0.1 + 0.2 * k, 0.94)
         b.lathe('card2', q, [(0, 0), (0.07, 0), (0.012, 0.03), (0.012, 0.09), (0.12, 0.10), (0.12, 0.112), (0, 0.112)], m['china'], sides=40)
-        for _ in range(7): stock(b, 'card2', ('pastry', 'cookie'), lambda: cushion(b, 'card2', (0.078, 0.078, 0.02), (0, 0, 0.01), m['crust'], 0.8, cuts=4), (q[0] + R.uniform(-0.05, 0.05), q[1] + R.uniform(-0.05, 0.05), q[2] + 0.112 + 0.02 * (_ // 3)))
+        for n in range(7): stock(b, 'card2', ('pastry', 'cookie'), lambda: cushion(b, 'card2', (0.078, 0.078, 0.02), (0, 0, 0.01), m['crust'], 0.8, cuts=4), (q[0] + R.uniform(-0.05, 0.05), q[1] + R.uniform(-0.05, 0.05), q[2] + 0.112 + 0.02 * (n // 3)))
         b.lathe('card2', (q[0], q[1], q[2] + 0.114), [(0.112, 0), (0.112, 0.06), (0.09, 0.115), (0.05, 0.14), (0, 0.147), ], m['glass'], sides=40)
         b.lathe('card2', (q[0], q[1], q[2] + 0.26), [(0, 0), (0.012, 0.004), (0.014, 0.016), (0, 0.026)], m['glass'], sides=16)
     for x, n in ((-2.2, 9), (-2.06, 12), (-1.92, 7)):
@@ -1783,8 +1821,7 @@ def pile(b, g, m, x, y, z, n, turn=0.0):
     for k in range(n):
         t = 0.024
         o = b.box(g, (-0.075, 0.075), (-t / 2, t / 2), (-0.112, 0.112), m['paper'], bevel=0.001, front=front)
-        rest(o, (x + b.rng.uniform(-0.004, 0.004), y, z + t * (k + 0.5)), 0, -math.pi / 2)
-        o.rotation_euler = (-math.pi / 2, 0, turn + b.rng.uniform(-0.05, 0.05))
+        rest(o, (x + b.rng.uniform(-0.004, 0.004), y, z + t * (k + 0.5)), turn + b.rng.uniform(-0.05, 0.05), -math.pi / 2)
         b.box(g, (x - 0.076, x + 0.076), (y - 0.1125, y - 0.1115), (z + t * k + 0.001, z + t * (k + 1) - 0.001), spine(b), bevel=0)
 
 
@@ -2248,26 +2285,33 @@ def studio(b):
     def model_town(g, x, y, z, w, n):
         """A massing model: blocks of white board on a grey base."""
         b.box(g, (x - w / 2, x + w / 2), (y - w * 0.32, y + w * 0.32), (z, z + 0.02), m['card'], bevel=0.002)
-        for _ in range(n):
+        for k in range(n):
             q, r = R.uniform(-w * 0.42, w * 0.40), R.uniform(-w * 0.26, w * 0.24)
             a, e, h = R.uniform(0.03, 0.08), R.uniform(0.03, 0.08), R.choice((0.04, 0.06, 0.09, 0.14, 0.24))
-            b.box(g, (x + q, x + q + a), (y + r, y + r + e), (z + 0.02, z + 0.02 + h), m['white_top' if _ else 'felt_ochre'], bevel=0.001)
+            b.box(g, (x + q, x + q + a), (y + r, y + r + e), (z + 0.02, z + 0.02 + h), m['white_top' if k else 'felt_ochre'], bevel=0.001)
     model_town('back', -1.7, d - 0.4, 0.93, 0.8, 18); model_town('back', 0.3, d - 0.4, 0.93, 0.7, 14)
     with placed(b, (-hw, 3.4, 0), math.pi / 2):
         zs, clear = shelf_case(b, 'left', 3.6, 1.6, 0.36, 4, m, 'ply')
         for k, z in enumerate(zs):
             if k < 2: binders(b, 'left', -1.75, 1.75, -0.33, z, m, 0.88)
-            else: books(b, 'left', -1.75, 0.4, -0.28, z, clear, 0.22); [b.box('left', (q, q + 0.28), (-0.33, -0.03), (z, z + 0.2), m['card'], bevel=0.003) for q in (0.55, 0.88, 1.21)]
+            else:
+                books(b, 'left', -1.75, 0.4, -0.28, z, clear, 0.22)
+                for q in (0.55, 0.88, 1.21):
+                    b.box('left', (q, q + 0.28), (-0.33, -0.03), (z, z + 0.2), m['card'], bevel=0.003)
         for x in (-1.2, 0.5, 1.3): b.tube('left', [(x, -0.2, 1.62), (x + 0.7, -0.16, 1.66)], 0.035, m['paper'])
         b.model('left', 'fern_02', (-0.4, -0.2, 1.62), scale=0.5, only='_b')
     picture(b, 'right', 'right', 3.0, 0.95, 2.4, 1.2, m['whiteboard'], m, 'steel')
     picture(b, 'right', 'right', 5.6, 1.0, 0.9, 1.35, m['print1'], m, 'black')
     y = d * NEAR
     b.box('card0', (-1.9, 0.5), (y - 0.45, y + 0.45), (0.72, 0.755), m['ply'], bevel=0.004)
-    for x in (-1.7, 0.3): [b.tube('card0', [(x + q, y - 0.35, 0), (x, y - 0.1, 0.72)], 0.016, m['black']) for q in (-0.14, 0.14)]
+    for x in (-1.7, 0.3):
+        for q in (-0.14, 0.14):
+            b.tube('card0', [(x + q, y - 0.35, 0), (x, y - 0.1, 0.72)], 0.016, m['black'])
     model_town('card0', -1.25, y, 0.755, 0.95, 26); b.model('card0', 'office_notepads', (-0.3, y - 0.1, 0.755), only='a4_stack'); b.model('card0', 'stationery_supplies', (0.15, y, 0.755), only='pencilcup')
     stool(b, 'card0', m, -0.1, y + 0.3, 'oak', 0.62)
-    tall_plant(b, 'card0', 2.2, y, m, 'c', 1.05, 'china', 0.4)
+    b.box('card0', (-1.62, -1.46), (y - 0.08, y + 0.08), (0.77, 1.72), m['white_top'], bevel=0.002)  # a tower's model
+    b.box('card0', (-1.45, -1.33), (y - 0.06, y + 0.06), (0.77, 1.38), m['white_top'], bevel=0.002)
+    tall_plant(b, 'card0', 2.1, y, m, 'c', 1.7, 'china', 0.4)
     bench(b, 'card1', d * MID, m, (-1.36, 0.20, 1.76), ((7, 7), (9, 7), (7, 5)), top='ply', leg='black', screen_cloth='felt_ochre')
     bench(b, 'card2', d * FAR, m, (-1.36, 0.20, 1.76), ((7, 2), (7, 0), (4, 7)), top='ply', leg='black', screen_cloth='felt_ochre', coats=(None, 'c_camel', None))
 
@@ -2314,7 +2358,9 @@ def law_library(b):
     def table(g, y, x0, x1, chairs):
         b.box(g, (x0, x1), (y - 0.55, y + 0.55), (0.72, 0.765), m['mahogany_flat'], bevel=0.010)
         b.box(g, (x0 + 0.06, x1 - 0.06), (y - 0.48, y - 0.45), (0.61, 0.72), m['mahogany'], bevel=0.004)
-        for x in (x0 + 0.10, x1 - 0.10): [b.lathe(g, (x, y + q, 0), [(0, 0), (0.028, 0), (0.045, 0.05), (0.032, 0.12), (0.048, 0.35), (0.036, 0.55), (0.05, 0.62), (0.05, 0.72)], m['mahogany'], sides=24) for q in (-0.44, 0.44)]
+        for x in (x0 + 0.10, x1 - 0.10):
+            for q in (-0.44, 0.44):
+                b.lathe(g, (x, y + q, 0), [(0, 0), (0.028, 0), (0.045, 0.05), (0.032, 0.12), (0.048, 0.35), (0.036, 0.55), (0.05, 0.62), (0.05, 0.72)], m['mahogany'], sides=24)
         for x in np.linspace(x0 + 0.55, x1 - 0.55, chairs):
             x = float(x)
             b.lathe(g, (x, y, 0.765), [(0, 0), (0.09, 0), (0.09, 0.012), (0.012, 0.03), (0.012, 0.30), (0, 0.30)], m['brass'], sides=28)
@@ -2337,7 +2383,7 @@ def law_library(b):
         for z in zs: law_sets(b, 'card0', m, -1.12, 1.12, -0.27, z, clear)
         b.box('card0', (-1.18, 1.18), (-0.35, 0.02), (1.02, 1.05), m['mahogany_flat'], bevel=0.008)
         b.model('card0', 'brass_vase_01', (0.8, -0.16, 1.05), scale=0.7); books_flat(b, 'card0', -0.7, -0.16, 1.05, 4)
-    tall_plant(b, 'card0', 2.0, y, m, 'a', 1.0, 'stone_dark', 0.6)
+    tall_plant(b, 'card0', 2.05, y, m, 'a', 1.9, 'stone_dark', 0.6)
 
 
 # ---- 6: an office in a loft
@@ -2383,7 +2429,7 @@ def loft(b):
     y = d * NEAR
     sofa(b, 'card0', m, -1.25, y, 1.9, 'felt_ochre', math.pi)
     b.model('card0', 'industrial_coffee_table', (0.55, y, 0), scale=0.8); books_flat(b, 'card0', 0.55, y, 0.36, 3)
-    tall_plant(b, 'card0', 2.15, y, m, 'b', 1.0, 'kraft', 1.0)
+    tall_plant(b, 'card0', 2.0, y, m, 'd', 1.0, 'kraft', 1.0)
     bench(b, 'card1', d * MID, m, (-1.40, 0.16, 1.72), ((5, 1), (1, 2), (3, 6)), top='oak', leg='black', screen_cloth='c_rust', coats=(None, None, 'c_denim'))
     backpack(b, 'card1', 1.0, d * MID - 0.8, m, 0.3, 'c_olive')
     bench(b, 'card2', d * FAR, m, (-1.40, 0.16, 1.72), ((1, 5), (2, 9), (1, 0)), top='oak', leg='black', screen_cloth='c_rust')
@@ -2438,7 +2484,9 @@ def trading_floor(b):
     y = d * NEAR
     h = lateral_file(b, 'card0', -1.9, y + 0.2, m, 2, top='grey'); h = lateral_file(b, 'card0', -0.98, y + 0.2, m, 2, top='grey')
     b.model('card0', 'cardboard_box_01', (-2.0, y, h), turn=0.2, scale=0.75); books_flat(b, 'card0', -1.2, y, h, 5); leafy(b, 'card0', -0.75, y, h, m, 0.45)
-    copier(b, 'card0', 1.95, y + 0.3, m)
+    copier(b, 'card0', 2.35, y + 0.3, m)
+    screen_cart(b, 'card0', 0.75, y, m, m['screen14'])
+    coat_stand(b, 'card0', -2.55, y - 0.2, m, ('c_black', 'c_navy'))
 
 
 def rooms(ctx):
