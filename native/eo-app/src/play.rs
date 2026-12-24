@@ -4898,7 +4898,9 @@ mod window {
             // A seated driver can move on the very first frame. Finish attaching
             // the private car before handing over control, as the driving captures do.
             if model == VehicleModel::LocalCoupe {
-                agents.wait_ready(&ctx, &renderer, [p.x, p.z, self.player.yaw], 300.0);
+                // A loader that fails ends the wait at once. The limit is for one that hangs, so it
+                // leaves room for a big file on slow cores (a stream or a build beside the game).
+                agents.wait_ready(&ctx, &renderer, [p.x, p.z, self.player.yaw], 1800.0);
                 anyhow::ensure!(agents.lib.as_ref().and_then(|lib| lib.model(model.body())).is_some(),
                     "local coupe failed to load: {:?}", agents.errors);
             }
