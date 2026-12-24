@@ -68,7 +68,11 @@ mod by_worth {
 
     #[test]
     fn a_failed_build_waits_longer_each_time_and_is_given_up() {
-        assert_eq!([again_after(1), again_after(2), again_after(3)], [Some(60_000), Some(120_000), None]);
+        let again = |error| [1, 2, 3].map(|fails| again_after(fails, error));
+        assert_eq!(again("Metal: out of memory"), [Some(60_000), Some(120_000), None]);
+        // the compiler refused it alone and for size: not once more
+        assert_eq!(again("new_render_pipeline_state: XPC_ERROR_CONNECTION_INTERRUPTED"), [None; 3]);
+        assert_eq!(again("Metal: Compilation failed: interrupted connection"), [None; 3]);
     }
 
     #[test]

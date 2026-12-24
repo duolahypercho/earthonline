@@ -112,9 +112,16 @@ pub(super) fn worth(amount: u64, size: usize) -> u64 {
     amount.saturating_mul(size as u64)
 }
 
-/// How long to wait before the next try after `fails` failed builds (at least 1); `None`: no more.
-pub(super) fn again_after(fails: u8) -> Option<u32> {
-    (fails < TRIES).then(|| AGAIN_AFTER_MS << (fails.max(1) - 1))
+/// How long to wait before the next try after `fails` failed builds (at least 1), the last with
+/// `error`; `None`: no more.
+///
+/// An interrupted compiler that reaches this far is a refusal: `pipeline_retry.rs` has built the
+/// shader again with the other builds kept out, as it is and for size. Every further try would
+/// stop the compiler again and keep every other build waiting for as long.
+pub(super) fn again_after(fails: u8, error: &str) -> Option<u32> {
+    let refused = error.contains("XPC_ERROR_CONNECTION_INTERRUPTED")
+        || error.contains("interrupted connection");
+    (!refused && fails < TRIES).then(|| AGAIN_AFTER_MS << (fails.max(1) - 1))
 }
 
 /// What waits for a builder, in the order it came.

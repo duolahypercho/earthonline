@@ -369,7 +369,8 @@ dispatches of the last frame (`settled_uniforms_frame` marks the frames and says
 screen's size). Every eighth turn takes what has waited longest. A list of an earlier run
 that does not fit is waited for 30 seconds, 2.5 with much on screen. Only a variant that
 was followed by another within a minute counts against the 16 a pipeline gets. A build
-that fails waits a minute, then two, and is given up after the third.
+that fails waits a minute, then two, and is given up after the third; one that the compiler
+refuses every way (`pipeline_retry.rs`) is given up at once.
 `settled_uniforms_rows` says of each pipeline on screen
 whether it is settled and since when.
 

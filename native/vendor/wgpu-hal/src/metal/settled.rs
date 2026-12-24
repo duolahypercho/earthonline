@@ -945,7 +945,7 @@ impl<K: Kind> Twins<K> {
                 log::warn!("settled uniforms: {:?} keeps its uniforms: {e}", self.from.label());
                 // (it waits, out of the others' way)
                 self.show(FAILED);
-                order::again_after(self.fails.fetch_add(1, Ordering::Relaxed) + 1)
+                order::again_after(self.fails.fetch_add(1, Ordering::Relaxed) + 1, &e)
             }
         };
         add(&count::build_ms, start.elapsed().as_millis() as u64);
