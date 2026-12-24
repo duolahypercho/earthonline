@@ -372,7 +372,8 @@ pub struct RtCompositeView {
     pub shadow_dbg: [f32; 4],
     /// (`--underwater-gi-atten`) x sea_level_y (m), y active (1/0), z waterline blend half-width (m), w scatter gain.
     pub water_gi: [f32; 4],
-    /// (`--restir-di`) x restir_on (0 off, 1 full gb_b, 2 compact 3x-packed gb_b), y weight, zw spare.
+    /// (`--restir-di`) x restir_on (0 off, 1 full gb_b, 2 compact 3x-packed gb_b), y weight, z (`--one-light-cache`) no
+    /// read of the world probes, w (`--thin-edges-keep-light`) on.
     pub restir: [f32; 4],
     /// (`--interior-pbr`) the market's enclosure (rt_scene.rs `pack_interior_box`'s rows: xy origin,
     /// zw extent; the inverse basis; floor, ceiling, 1 when set), zero without it. Written only
@@ -555,6 +556,7 @@ pub fn shader_source() -> String {
     if crate::one_light_cache::launched() && s.contains("/* lrc:visibility */ return false;") {
         crate::rt_waves::swap(&mut s, "((!rt_gi_applied && rc_view.misc.x <= 1.5", "((rc_view.restir.z < 0.5 && !rt_gi_applied && rc_view.misc.x <= 1.5");
     }
+    crate::thin_edges::mend(&mut s);
     crate::rt_reflect::mirror::composite(s)
 }
 
@@ -1274,7 +1276,8 @@ impl RtComposite {
                 1.0,
                 // (`--one-light-cache` bit 1) no read of the world probes
                 if crate::one_light_cache::bits() & crate::one_light_cache::COMPOSITE != 0 { 1.0 } else { 0.0 },
-                0.0,
+                // (`--thin-edges-keep-light`)
+                if crate::thin_edges::active() { 1.0 } else { 0.0 },
             ],
             int_origin_extent: interior.map_or([0.0; 4], |b| b[0]),
             int_inv_basis: interior.map_or([0.0; 4], |b| b[1]),

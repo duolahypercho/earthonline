@@ -206,6 +206,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     status["bounce_by_ray"] = eo_render::bounce_by_ray::status();
     status["probe_aim"] = eo_render::rt_gi::probe_aim_status();
     status["one_light_cache"] = eo_render::one_light_cache::status();
+    status["thin_edges_keep_light"] = eo_render::thin_edges::status();
     status["drop_replaced_light"] = renderer.drop_replaced_light_status();
     status["posed_page_cull"] = renderer.posed_page_cull_status();
     status["keep_residency_set"] = json!(eo_render::pipeline_threads::keep_residency_set());
@@ -283,6 +284,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--seamless-detail".into(), "--no-seamless-detail".into()));
     registered.insert(("--own-detail".into(), "--no-own-detail".into()));
     registered.insert(("--probe-handover".into(), "--no-probe-handover".into()));
+    registered.insert(("--thin-edges-keep-light".into(), "--no-thin-edges-keep-light".into()));
     registered.insert(("--one-exposure-meter".into(), "--no-one-exposure-meter".into()));
     registered.insert(("--trim-on-masonry".into(), "--no-trim-on-masonry".into()));
     registered.insert(("--one-foot-dirt".into(), "--no-one-foot-dirt".into()));
