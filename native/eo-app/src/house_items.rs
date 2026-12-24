@@ -153,6 +153,11 @@ fn states(plan: &HousePlan, building_id: &str) -> Vec<State> {
     plan.placements.iter().map(|p| resolve(&thing_name(building_id, &p.id), Thing::Item(p))).collect()
 }
 
+/// The placement a lamp comes out of, itself or by one of its parts.
+fn lamp_item<'a>(plan: &'a HousePlan, l: &'a PlanLamp) -> &'a str {
+    plan.parts.iter().find(|p| p.id == l.belongs_to).and_then(|p| p.placement.as_deref()).unwrap_or(&l.belongs_to)
+}
+
 /// What one house's slot holds, at most.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Capacity {
@@ -176,6 +181,8 @@ pub struct HouseMesh {
     pub objects: Vec<GpuObject>,
     /// Per object: a moving part's vertices are among its own.
     pub movable: Vec<bool>,
+    /// Per object: the placement whose lamps light it, for a lamp's face.
+    pub face_of: Vec<Option<String>>,
     /// (part id, node, first vertex, vertices)
     pub parts: Vec<(String, usize, u32, u32)>,
 }
@@ -702,7 +709,8 @@ impl HouseItems {
         out
     }
 
-    /// One house's items posed in the world, one object per room and material.
+    /// One house's items posed in the world, one object per room and material; the face of a
+    /// lamp stays apart from the other items' faces, for it goes out with its own lamps.
     pub fn build(&self, plan: &HousePlan, building_id: &str, pose: &PlanPose, materials: &MaterialTable) -> HouseMesh {
         struct Group {
             indices: Vec<u32>,
@@ -712,7 +720,8 @@ impl HouseItems {
         }
         let mut scene = Scene { vertices: vec![], indices: vec![], objects: vec![], stats: Default::default(), world_min: [0.0; 3], world_max: [0.0; 3] };
         let mut stats = Uv0HeroStats::default();
-        let mut groups: BTreeMap<(usize, &str, u32, u32), Group> = BTreeMap::new();
+        let mut groups: BTreeMap<(usize, &str, u32, u32, Option<&str>), Group> = BTreeMap::new();
+        let lamps: BTreeSet<&str> = plan.lamps.iter().map(|l| lamp_item(plan, l)).collect();
         let mut parts = vec![];
         for d in self.draws(plan) {
             let Some(state) = self.standing(plan, building_id, d.placement, true) else { continue };
@@ -726,7 +735,8 @@ impl HouseItems {
             }
             let reach = Vec3::splat(if d.moving { PART_REACH_M } else { 0.0 });
             for o in &scene.objects[first_object..] {
-                let key = (d.placement.level, d.placement.room.as_str(), o.material, o.kind);
+                let face_of = Some(d.placement.id.as_str()).filter(|id| self.unlit.has(o.material) && lamps.contains(id));
+                let key = (d.placement.level, d.placement.room.as_str(), o.material, o.kind, face_of);
                 let g = groups.entry(key).or_insert_with(|| Group { indices: vec![], min: Vec3::MAX, max: Vec3::MIN, movable: false });
                 g.movable |= d.part.is_some();
                 let range = o.first_index as usize..(o.first_index + o.index_count) as usize;
@@ -738,16 +748,17 @@ impl HouseItems {
                 parts.push((part.to_string(), node, first_vertex as u32, (scene.vertices.len() - first_vertex) as u32));
             }
         }
-        let (mut indices, mut objects, mut movable) = (vec![], vec![], vec![]);
-        for ((_, _, material, kind), g) in groups {
+        let (mut indices, mut objects, mut movable, mut faces) = (vec![], vec![], vec![], vec![]);
+        for ((_, _, material, kind, face_of), g) in groups {
             let mut o = GpuObject::new(ObjectKind::Model, g.min.to_array(), g.max.to_array(), indices.len() as u32, g.indices.len() as u32, 0);
             o.material = material;
             o.kind = kind;
             indices.extend(g.indices);
             objects.push(o);
             movable.push(g.movable);
+            faces.push(face_of.map(str::to_string));
         }
-        HouseMesh { vertices: scene.vertices, indices, objects, movable, parts }
+        HouseMesh { vertices: scene.vertices, indices, objects, movable, face_of: faces, parts }
     }
 
     /// The boxes a body walks round: one per box of each item's JSON.
@@ -790,17 +801,16 @@ impl HouseItems {
         out
     }
 
-    /// The plan's lamps that are on; `worked` is None where no one has worked one by hand.
-    /// A lamp whose item is not there gives no light.
-    fn lamp_lights(&self, plan: &HousePlan, building_id: &str, pose: &PlanPose, worked: impl Fn(&str) -> Option<bool>) -> Vec<GpuShopLight> {
+    /// The plan's lamps that are on, each with the placement it comes out of; `worked` is None
+    /// where no one has worked one by hand. A lamp whose item is not there gives no light.
+    fn lamp_lights<'a>(&self, plan: &'a HousePlan, building_id: &str, pose: &PlanPose, worked: impl Fn(&str) -> Option<bool>) -> Vec<(&'a str, GpuShopLight)> {
         plan.lamps
             .iter()
             .filter(|l| plan.placements.iter().find(|p| p.id == l.belongs_to).is_none_or(|p| self.present(p)))
             .filter_map(|l| {
                 let on = worked(&l.id).unwrap_or_else(|| !plan.parts.iter().any(|p| p.drives.contains(&l.id)));
-                // the item it comes out of, itself or by one of its parts
-                let held_by = plan.parts.iter().find(|p| p.id == l.belongs_to).and_then(|p| p.placement.as_ref()).unwrap_or(&l.belongs_to);
-                let host = plan.placements.iter().find(|p| p.id == *held_by);
+                let item = lamp_item(plan, l);
+                let host = plan.placements.iter().find(|p| p.id == item);
                 let mut s = resolve(&thing_name(building_id, &l.id), Thing::Lamp(l, on, host));
                 if let Some(p) = host {
                     // a lamp goes where its item is moved
@@ -815,7 +825,7 @@ impl HouseItems {
                 let aim = DVec3::from_array(pose.world_dir(l.aim)).normalize_or(DVec3::NEG_Y).as_vec3().to_array();
                 let colour = s.color.map(|c| c as f32);
                 let light = interior_practical(at, aim, colour, s.candela as f32, LAMP_REACH_M, l.radius_m as f32, INTERIOR_TUBE_Y_KIND, false);
-                Some(if plan.true_lux { in_true_lux(light) } else { light })
+                Some((item, if plan.true_lux { in_true_lux(light) } else { light }))
             })
             .collect()
     }
@@ -1201,7 +1211,7 @@ impl ItemStream {
                         let key = RtKey::Model((self.object_at(k) + i) as u32);
                         h.traced.push(Traced { key, geoms, min, max, movable, added: false });
                     }
-                    h.faces = LampFaces::of(&mesh.objects, &self.items.unlit);
+                    h.faces = LampFaces::of(&mesh.objects, &mesh.face_of, &self.items.unlit);
                     mesh.objects.resize(cap.objects as usize, placeholder());
                     for (part, node, first, count) in mesh.parts {
                         let rest = mesh.vertices[first as usize..(first + count) as usize].to_vec();
@@ -1229,10 +1239,12 @@ impl ItemStream {
         for (h, first) in self.slots.iter_mut().zip(first).filter_map(|(h, first)| Some((h.as_mut()?, first))).filter(|h| h.0.resident) {
             let shut = crate::shops::shut(&h.id); // a closed shop's are off, whatever the plan says
             let on = self.items.lamp_lights(h.plan, &h.id, &h.pose, |id| if shut { Some(false) } else { h.lamps.get(id).copied() });
-            h.faces.light(!on.is_empty(), |at, o| {
+            // a face whose item has no lamp of its own goes with any lamp of the house
+            let lit = |of: Option<&str>| of.map_or(!on.is_empty(), |of| on.iter().any(|(item, _)| *item == of));
+            h.faces.light(lit, |at, o| {
                 renderer.write(queue, Target::Object, ((first + at) * std::mem::size_of::<GpuObject>()) as u64, bytemuck::bytes_of(o));
             });
-            lights.extend(on);
+            lights.extend(on.into_iter().map(|(_, light)| light));
         }
         let changed = lights != self.lights;
         self.lights = lights;
@@ -1472,6 +1484,33 @@ mod tests {
     }
 
     #[test]
+    fn a_lamps_face_is_apart_and_goes_with_the_lamps_of_its_item() {
+        let mut materials = MaterialTable::new();
+        let mut items = items(&mut materials);
+        let mut globe = mesh([0.1; 3]);
+        globe.materials[0].name = "globe:nits".into();
+        (globe.materials[0].emissive, globe.materials[0].emissive_strength) = ([1.0; 3], 5000.0);
+        items.lib.insert_mesh("globe", globe, false, &mut materials);
+        items.boxes.insert("globe".into(), vec![]);
+        let mut plan = plan();
+        let globes = ["left", "right", "spare"].map(|id| serde_json::from_str(&format!(r#"{{"id":"{id}","asset":"globe","at":[1,2,2],"room":"room"}}"#)).expect("item"));
+        plan.placements.extend(globes);
+        // the left globe's lamp is its own, the right one's comes by a part of it, the spare has none
+        plan.parts[0].placement = Some("right".into());
+        plan.lamps = [("a", "left"), ("b", "leaf")]
+            .map(|(id, of)| serde_json::from_str(&format!(r#"{{"id":"{id}","at":[1,1,1],"color":[1,1,1],"candela":5,"belongs_to":"{of}"}}"#)).expect("lamp"))
+            .into();
+        let count = |items: &HouseItems| items.build(&plan, "a", &pose(false), &materials).face_of.iter().flatten().count();
+        assert_eq!(count(&items), 0, "no lamp faces known: one object for the three");
+        items.unlit = crate::lamp_faces::Unlit::of(&mut materials);
+        let mesh = items.build(&plan, "a", &pose(false), &materials);
+        let faces: Vec<_> = mesh.objects.iter().zip(&mesh.face_of).filter(|(o, _)| items.unlit.has(o.material)).map(|(_, of)| of.as_deref()).collect();
+        assert_eq!(faces, [None, Some("left"), Some("right")]);
+        let on = |lamp: &str| items.lamp_lights(&plan, "a", &pose(false), |l| Some(l == lamp)).into_iter().map(|(of, _)| of).collect::<Vec<_>>();
+        assert_eq!((on("a"), on("b"), on("")), (vec!["left"], vec!["right"], vec![]));
+    }
+
+    #[test]
     fn a_waiting_or_missing_item_is_left_out_with_its_lamp() {
         let mut materials = MaterialTable::new();
         let items = items(&mut materials);
@@ -1579,9 +1618,9 @@ mod tests {
         let own = lights("a");
         house_settings::test_edit(r#"{"object/a/mug": {"interior/item.lamp_intensity": 40, "interior/item.lamp_colour": 2000, "interior/item.z": 1.9}}"#);
         let edited = lights("a");
-        assert_eq!(edited[0].candela, 40.0);
-        assert!(edited[0].colour[2] < edited[0].colour[0]);
-        assert!((edited[0].pos[1] - own[0].pos[1] - 1.0).abs() < 1e-5, "the lamp goes with its item");
+        assert_eq!(edited[0].1.candela, 40.0);
+        assert!(edited[0].1.colour[2] < edited[0].1.colour[0]);
+        assert!((edited[0].1.pos[1] - own[0].1.pos[1] - 1.0).abs() < 1e-5, "the lamp goes with its item");
         assert_eq!(lights("b"), own);
         house_settings::test_edit(r#"{"object/a/glow": {"interior/item.lamp_on": false}}"#);
         assert!(lights("a").is_empty());
