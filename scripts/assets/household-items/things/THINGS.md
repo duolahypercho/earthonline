@@ -19,6 +19,10 @@ A set named in `install.py` REMADE takes the place of the item of the same name 
   (fitted to a game picture, `fit_camera.py`), so two judges saw white blades. Now two dinner plates, a small plate, a bowl, a
   mug and a beaker of cutlery face the room over a closed tray flat on the counter. Same outer size and origin. Plates, bowl
   and cutlery sizes from shop listings; mug, beaker and wire chosen. Glazes and tray are still very even.
+- `cloth2/`: `laundry_line`. The old towel and pillowcase were stiff sheets. Now a towel, a T-shirt, two socks, a pillowcase and a
+  checked tea towel hang from three cords that sag under them, settled by a cloth solver in a light breeze, with pegs. Same size
+  and origin. `laundry.py` builds, then `unshare.py 5498` gives the hem lips their own texels, then `check_item.py`. Towel and
+  shirt sizes from shop listings; socks, sag and breeze chosen. The shirt is one layer and smoother than real washing.
 
 ## On the living window's ledge
 - `ledge/`: `things_window_ledge`, 2.36 m of a deep painted ledge: a jade plant, a spider plant and a pothos in odd pots, a
