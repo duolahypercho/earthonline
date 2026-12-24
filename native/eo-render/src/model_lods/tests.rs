@@ -84,6 +84,27 @@ fn model_lods_rows_only_for_still_opaque_models_and_their_own_vertices() {
     assert_eq!((again.words, again.indices), (p.words, p.indices));
 }
 
+#[test]
+fn model_lods_of_a_streamed_mesh_are_the_citys_own() {
+    let mut c = City::default();
+    ball(&mut c, ObjectKind::Model, PLAIN, [0.0; 3], 0.15, 48);
+    ball(&mut c, ObjectKind::Model, CUTOUT, [1.0; 3], 0.15, 48); // holes: the full mesh
+    let p = plan(&c.objects, &c.vertices, &c.indices, &materials(), 0);
+    let streamed = levels(&c.objects, &c.vertices, &c.indices, &materials());
+    assert!(streamed[1].is_none());
+    let mut at = 0;
+    let ranges: Ranges = std::array::from_fn(|k| {
+        let l = &streamed[0].as_ref().unwrap()[k];
+        let count = l.indices.len();
+        let (first, stored) = (p.words[HEAD + 2 + k] as usize, p.words[HEAD + 2 + LEVELS + k] as usize);
+        assert_eq!(&p.indices[first..first + stored], &l.indices[..], "level {k}");
+        at += count;
+        (if count == 0 { first } else { at - count } as u32, count as u32, l.error_m)
+    });
+    assert_eq!(row(c.objects[0].first_index, c.objects[0].index_count, &ranges)[..], p.words[HEAD..HEAD + ROW]);
+    assert_eq!(row(5, 300, &Ranges::default()), [0; ROW], "no level, no row");
+}
+
 /// `ml_view`'s allowed error (model_lods_view.wgsl), line for line.
 fn view_allowed(k: f32, vp: Mat4, eye: Vec3, min: Vec3, max: Vec3) -> Option<f32> {
     let fwd = Vec3::new(vp.x_axis.w, vp.y_axis.w, vp.z_axis.w);

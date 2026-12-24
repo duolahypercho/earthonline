@@ -3950,6 +3950,8 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
             }
         }
     }
+    // (`--model-lods`) the levels are kept beside the cluster cache.
+    eo_render::model_lods::set_cache_dir(cache_dir(args).map(|d| d.join("geometry")));
     // (`--house-plans`) the items the plans in play place: nothing is read without such a plan.
     let mut house_items = (uv0_maps_enabled() && kit_lib.is_some() && eo_render::kit::enterable_houses() && eo_render::enterable::house_plans())
         .then(|| house_items::HouseItems::load(&paths.repo_root, eo_kit::house_plans::all(), eo_kit::house_plans::asked_plan().as_deref(), &mut authored.materials))
