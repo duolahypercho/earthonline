@@ -121,6 +121,21 @@ fn wb_hub_px(i: i32) -> vec2<f32> {
     return v * min(1.0, mb.tiles.w / max(length(v), 1e-3));
 }
 
+// The wheel's colour at `at` from the eye; w 0 where the picture shows something else there.
+fn wb_tap(at: vec3<f32>, face: bool) -> vec4<f32> {
+    let q = wb_pixel(at);
+    let qi = vec2<i32>(floor(q.xy));
+    if (any(qi < vec2<i32>(0)) || any(qi >= vec2<i32>(mb.size.xy)) || (textureLoad(mb_vel_px_in, qi, 0).r & WB_FLAG) == 0u) {
+        return vec4<f32>(0.0);
+    }
+    // the tread's far half is behind the wheel
+    if (!face && abs(mb_view_depth(qi) - q.z) > 0.08) {
+        return vec4<f32>(0.0);
+    }
+    let c = max(textureLoad(mb_src, qi, 0).rgb, vec3<f32>(0.0));
+    return select(vec4<f32>(c, 1.0), vec4<f32>(0.0), any(c != c));
+}
+
 // The light a wheel's pixel gathers. `moved_px` is the hub's move (`wb_hub_px`).
 fn wb_gather(p: vec2<i32>, here: vec3<f32>, moved_px: vec2<f32>) -> vec3<f32> {
     let hit = wb_find(vec2<f32>(p) + 0.5, mb_view_depth(p));
@@ -142,26 +157,19 @@ fn wb_gather(p: vec2<i32>, here: vec3<f32>, moved_px: vec2<f32>) -> vec3<f32> {
     // a tap each two pixels of the path; the noise hides the steps of a longer one
     let taps = clamp(ceil(path * 0.5), 2.0, WB_MAX_TAPS);
     let noise = sky_ign(vec2<f32>(p) + vec2<f32>(f32(skyu.flags.y & 15u) * 5.588238));
-    let last = vec2<i32>(mb.size.xy) - vec2<i32>(1);
-    var sum = vec3<f32>(0.0);
-    var n = 0.0;
+    // A fender or a post can hide a part of the arc. The rest of the ring stands in for it once
+    // the wheel turns fast; without it a pixel beside the post keeps the one spoke it can see.
+    let rest = smoothstep(0.0873, 0.698, abs(turn)); // 5 to 40 degrees
+    var sum = vec4<f32>(0.0);
     for (var i = 0.0; i < taps; i = i + 1.0) {
         let s = (i + noise) / taps - 0.5;
-        let q = wb_pixel(w.hub.xyz + wb_now(hit.at, w.axle.xyz, turn, moved, s));
-        let qi = vec2<i32>(floor(q.xy));
-        if (any(qi < vec2<i32>(0)) || any(qi > last) || (textureLoad(mb_vel_px_in, qi, 0).r & WB_FLAG) == 0u) {
-            continue;
-        }
-        // the tread's far half is behind the wheel
-        if (!hit.face && abs(mb_view_depth(qi) - q.z) > 0.08) {
-            continue;
-        }
-        let c = max(textureLoad(mb_src, qi, 0).rgb, vec3<f32>(0.0));
-        if (any(c != c)) {
-            continue;
+        var c = wb_tap(w.hub.xyz + wb_now(hit.at, w.axle.xyz, turn, moved, s), hit.face);
+        if (c.w < 0.5 && rest > 0.0) {
+            let u = fract((i + noise) * 0.61803399);
+            let past = 0.5 * abs(turn) + max(full - abs(turn), 0.5 * full) * u;
+            c = rest * wb_tap(w.hub.xyz + wb_turned(hit.at, w.axle.xyz, past), hit.face);
         }
         sum = sum + c;
-        n = n + 1.0;
     }
-    return select(here, sum / max(n, 1.0), n > 0.5);
+    return select(here, sum.rgb / max(sum.w, 1e-3), sum.w > 0.01);
 }
