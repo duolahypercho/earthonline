@@ -81,11 +81,11 @@ fn records_go_to_the_object_that_draws_the_whole_range() {
 #[test]
 fn a_phase_numbers_its_lists_one_after_the_other() {
     let list = |base, bound| List { base, word: base + 1, bound };
-    let p = phase(&[list(0, 5), list(100, 0), list(200, 70)], 2, 9, (640, 360), 1).unwrap();
+    let p = phase(&[list(0, 5), list(100, 0), list(200, 70)], 2, 9, (640, 360), 1, CAP).unwrap();
     assert_eq!((p.count, p.commands, p.late_first, p.records), (3, 75, 2, 9));
     assert_eq!(&p.groups[..3], &[[0, 1, 0, 5], [100, 101, 5, 0], [200, 201, 5, 70]]);
-    assert!(phase(&[list(0, CAP), list(1, 1)], 2, 9, (1, 1), 1).is_none(), "too many commands");
-    assert!(phase(&[list(0, 0); GROUPS + 1], 0, 9, (1, 1), 1).is_none());
+    assert!(phase(&[list(0, CAP), list(1, 1)], 2, 9, (1, 1), 1, CAP).is_none(), "too many commands");
+    assert!(phase(&[list(0, 0); GROUPS + 1], 0, 9, (1, 1), 1, CAP).is_none());
 }
 
 /// The kernels of `scan.wgsl` step by step, over the same buffer layout.
@@ -177,7 +177,7 @@ fn a_static_kind_is_clustered_from_its_own_step() {
     for kind in [ObjectKind::Kit, ObjectKind::Terrain, ObjectKind::Sea, ObjectKind::Seabed, ObjectKind::StreetPaint, ObjectKind::Building] {
         assert_eq!(step(kind, 0), None);
     }
-    let table = Table { alloc: RangeAlloc::new(TABLE), of: BTreeMap::new(), held: [5, 70, 900] };
+    let table = Table { alloc: RangeAlloc::new(TABLE), of: BTreeMap::new(), held: [5, 70, 900], spans: BTreeMap::new(), full: BTreeMap::new() };
     assert_eq!([0, 1, 2, 3, 4].map(|s| table.upto(s)), [0, 5, 75, 975, 975]);
     // the shader keeps a record count apart from the step above it
     assert!(TABLE < 1 << STEP_SHIFT && TABLE >= CAP && STEPS as u32 <= 1 << (32 - STEP_SHIFT));
