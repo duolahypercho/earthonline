@@ -412,11 +412,20 @@ fn city_bin_folds_draw_the_same_gbuffer_gpu() {
         let maps = KitUpload { res: 1, layers: vec![[vec![vec![160, 140, 110, 255]], vec![vec![128, 128, 255, 255]], vec![vec![255, 170, 0, 255]]]] };
         r.upload_kit(&ctx.queue, &maps).unwrap();
         let cam = Camera::new(Vec3::new(0.3, 1.6, 0.0), 0.0, 0.0, SIZE.0 as f32 / SIZE.1 as f32);
+        // Bytes alone say nothing of how far apart two halves are (a carry reads as 255): the
+        // pixels, the farthest in steps of rounding (`off`), and where the first ones are.
         let differs = |name: &str, a: &Picture, b: &Picture| -> Vec<String> {
-            a.iter().zip(b).enumerate().filter_map(|(t, (a, b))| {
-                let bytes: Vec<i32> = a.0.iter().zip(&b.0).filter(|(a, b)| a != b).map(|(&a, &b)| i32::from(a) - i32::from(b)).collect();
-                let most = bytes.iter().map(|d| d.abs()).max()?;
-                Some(format!("{name}: attachment {t}: {} bytes differ, by {most} at most", bytes.len()))
+            (0..a.len()).filter_map(|t| {
+                let (x, y, size) = (&a[t].0, &b[t].0, a[t].1);
+                let at: Vec<usize> = x.chunks(size).zip(y.chunks(size)).enumerate().filter(|(_, (x, y))| x != y).map(|(p, _)| p).collect();
+                if at.is_empty() {
+                    return None;
+                }
+                let (pixels, farthest) = off(a, b, t);
+                let first: Vec<String> = at.iter().take(4).map(|&p| {
+                    format!("({}, {}) {:02x?} {:02x?}", p % SIZE.0 as usize, p / SIZE.0 as usize, &x[p * size..(p + 1) * size], &y[p * size..(p + 1) * size])
+                }).collect();
+                Some(format!("{name}: attachment {t}: {pixels} pixels differ, {farthest:.2} of what rounding can do; {}", first.join("; ")))
             }).collect()
         };
         // the picture without folds, twice, so a picture that does not repeat is told apart
@@ -468,9 +477,15 @@ fn city_bin_folds_draw_the_same_gbuffer_gpu() {
             let at_once = frame(ctx, r, &cam, 1);
             let status = r.city_bins_status();
             println!("{name}\n  {status}");
+            // and once its shaders are built: what differs only at once is the frame before
+            // them (a face whose class has no bin yet takes its list's whole shader)
+            settle(ctx, r, &cam);
+            let built = frame(ctx, r, &cam, 1);
             toggles(0);
             settle(ctx, r, &cam);
-            wrong.extend(differs(name, &frame(ctx, r, &cam, 1), &at_once));
+            let without = frame(ctx, r, &cam, 1);
+            wrong.extend(differs(&format!("{name}, at once against no folds"), &without, &at_once));
+            wrong.extend(differs(&format!("{name}, built against no folds"), &without, &built));
             change(false);
         }
         hold(r, false);
