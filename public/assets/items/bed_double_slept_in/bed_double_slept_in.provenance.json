@@ -10,22 +10,28 @@
   "54 x 75 in mattress; frame and plank headboard made by script",
   "quilt with a thrown-back corner and wool blanket settled by the cloth solver",
   "two unequal pillows, one with a head dent",
-  "scanned CC0 cloth and wood at true size"
+  "scanned CC0 cloth and wood at true size",
+  "bed_double_slept_in: triangles 51290 to 30353 by an error-bounded edge collapse: 99.9% of the surface within 0.49 mm, all within 0.55 mm, both ways; nodes, materials and pictures unchanged (things/thin/THIN.md)"
  ],
  "pivotAnchor": "floor centre of footprint; front +Z",
  "assets": {
   "bed_double_slept_in": {
-   "path": "external/household-items/bed_double_slept_in/bed_double_slept_in.glb",
-   "sha256": "cb3d26ab82f64f5496b69e7becbf4900cfce46ddf0126026cac195d5aae37d12",
-   "bytes": 12768120,
-   "triangles": 51290,
+   "path": "external/household-items/bed_double_slept_in/bed_double_slept_in-c4f43dd7.glb",
+   "sha256": "c4f43dd7661e3c9cc0c2d6f4d20bf6b380fcd0c7276553ee94adfa1d13e6f22e",
+   "bytes": 12168228,
+   "triangles": 30353,
    "dimensionsM": [
     1.6594,
     1.05,
     1.95
    ],
    "sourceSha256": "794101b5a2736ea6e9595be28372283d88101ae85cb06b30dce980c82b88a726",
-   "sourceBytes": 19580744
+   "sourceBytes": 19580744,
+   "thinnedFrom": {
+    "sha256": "cb3d26ab82f64f5496b69e7becbf4900cfce46ddf0126026cac195d5aae37d12",
+    "bytes": 12768120,
+    "triangles": 51290
+   }
   }
  },
  "sourceFiles": [
