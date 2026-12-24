@@ -2387,6 +2387,7 @@ fn replace_rail(io: &mut Io, time: Option<f64>) -> Option<f64> {
         crate::subway_life::sync_capture_faregates(
             &io.ctx.queue, io.renderer, &io.world.hero_faregate_leaves,
             &io.world.hero_faregate_beacons, time, io.agents.daily_walkers(),
+            None,
         );
     }
     old
@@ -2476,6 +2477,7 @@ fn shoot_held(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path,
             &io.world.hero_faregate_beacons,
             Some(t_s),
             io.agents.daily_walkers(),
+            None,
         );
     }
     let custom_lift = shot.info.get("input").and_then(|i| i.get("lift_pose")).cloned();

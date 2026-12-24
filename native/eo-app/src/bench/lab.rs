@@ -1343,6 +1343,8 @@ fn time_path(io: &mut Io, seg: &Segment, job: &Job) -> Result<PathRun> {
     let mut parts = Vec::with_capacity(path_frames);
     let mut wall = Vec::with_capacity(path_frames);
     let mut began = Instant::now();
+    // the gates written so far in this run: the others' vertices stay as they are
+    let mut gates = crate::subway_life::GateUploads::default();
     for i in 0..path_frames {
         if i > 0 {
             wall.push(began.elapsed().as_secs_f64() * 1e3);
@@ -1374,7 +1376,7 @@ fn time_path(io: &mut Io, seg: &Segment, job: &Job) -> Result<PathRun> {
         io.agents.pump_for_view(ctx, io.renderer, AgentRuntime::focus_of(cam.eye, cam.forward()), step, Some(&cam));
         part[2] = lap(&mut last);
         if job.moving {
-            sync_gates(io, Some(io.agents.sim_time));
+            sync_gates(io, Some(io.agents.sim_time), &mut gates);
         }
         part[3] = lap(&mut last);
         if let Some(w) = io.renderer.water.get() {
@@ -1404,7 +1406,7 @@ fn time_path(io: &mut Io, seg: &Segment, job: &Job) -> Result<PathRun> {
     eo_render::pace::submit(&ctx.queue, [enc.finish()]);
     io.renderer.set_lighting_timestamps(None);
     if job.moving {
-        sync_gates(io, None);
+        sync_gates(io, None, &mut gates);
     }
     // Commit the last simulated camera time, just as the standalone
     // segment runner does. The next settle must not rewind hysteresis.
@@ -1445,9 +1447,9 @@ fn time_path(io: &mut Io, seg: &Segment, job: &Job) -> Result<PathRun> {
 }
 
 /// The station's fare gates as the simulation's people work them (None: shut).
-fn sync_gates(io: &Io, time: Option<f64>) {
+fn sync_gates(io: &Io, time: Option<f64>, gates: &mut crate::subway_life::GateUploads) {
     crate::subway_life::sync_capture_faregates(
-        &io.ctx.queue, io.renderer, &io.world.hero_faregate_leaves, &io.world.hero_faregate_beacons, time, io.agents.daily_walkers(),
+        &io.ctx.queue, io.renderer, &io.world.hero_faregate_leaves, &io.world.hero_faregate_beacons, time, io.agents.daily_walkers(), Some(gates),
     );
 }
 
