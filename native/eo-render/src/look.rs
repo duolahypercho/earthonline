@@ -55,6 +55,15 @@ const VIEW_STRIDE: u64 = 256;
 /// pad, then per cascade the bounded lists' guards (bounds.rs): the ring
 /// [8..11), the wide [11..14), pad.
 pub const SHADOW_COUNTER_WORDS: usize = 16;
+/// The counter bytes a shadow cull clears, as (offset, size): the refreshed cascades' command
+/// counts, the triangles and the guards. A cascade the frame does not refresh keeps its last
+/// count: the read-backs run every few frames, as the cascades' rotation does, and in step with
+/// it they met one cascade's cleared word every time, so its list was drawn to the least bound.
+fn cleared_shadow_counters(refreshed: u32) -> impl Iterator<Item = (u64, u64)> {
+    let rest = CASCADES as u64 * 4;
+    (0..CASCADES as u64).filter(move |c| refreshed & (1 << c) != 0).map(|c| (c * 4, 4)).chain([(rest, SHADOW_COUNTER_WORDS as u64 * 4 - rest)])
+}
+
 /// The shadow lists' guard holds while the eye moved less than this from where it was counted.
 pub const SHADOW_GUARD_MOVE_M: f32 = 16.0;
 
@@ -9622,8 +9631,15 @@ impl LookGpu {
         self.model_lods = Some(lods);
     }
 
-    pub(crate) fn encode_shadow_cull(&self, enc: &mut wgpu::CommandEncoder, active: bool, ts: Option<(&wgpu::QuerySet, u32)>) {
-        enc.clear_buffer(&self.shadow_counters, 0, None);
+    /// `refreshed`: the cascades whose lists this cull fills (`cleared_shadow_counters`).
+    pub(crate) fn encode_shadow_cull(&self, enc: &mut wgpu::CommandEncoder, active: bool, refreshed: u32, ts: Option<(&wgpu::QuerySet, u32)>) {
+        if active && crate::lab::toggle_bool("shadow_counts_rest", true) {
+            for (offset, size) in cleared_shadow_counters(refreshed) {
+                enc.clear_buffer(&self.shadow_counters, offset, Some(size));
+            }
+        } else {
+            enc.clear_buffer(&self.shadow_counters, 0, None);
+        }
         if let Some(m) = &self.model_lods {
             m.clear_shadows(enc);
         }
@@ -9658,7 +9674,7 @@ impl LookGpu {
                 wrote = true;
             }
         }
-        self.encode_shadow_cull(enc, active, None);
+        self.encode_shadow_cull(enc, active, u32::MAX, None);
         wrote
     }
 
@@ -9712,7 +9728,7 @@ impl LookGpu {
                 crate::clear_list(enc, &self.shadow_draws, c as u64 * self.object_count as u64 * crate::DRAW_ARGS_BYTES, b[c], crate::DRAW_ARGS_BYTES);
             }
         }
-        self.encode_shadow_cull(enc, active, ts);
+        self.encode_shadow_cull(enc, active, mask, ts);
         // Only the refreshed cascades get a pass; the others keep their maps.
         // With nothing to refresh, one empty pass still carries the timestamps.
         let list: Vec<usize> = (0..CASCADES).filter(|c| mask & (1 << c) != 0).collect();
@@ -11360,6 +11376,41 @@ mod rt_shadows_tests {
                     }
                 }
             });
+        }
+    }
+
+    /// Read-backs in step with the cascades' rotation (one frame in four, at any phase) find
+    /// every cascade's count; with every word cleared they find one cascade's 0 for ever.
+    #[test]
+    fn a_read_back_in_step_with_the_cascades_finds_every_count() {
+        const TRUE: [u32; CASCADES] = [300, 4583, 4778];
+        let sampled = |phase: usize, rests: bool| {
+            let mut words = [0u32; SHADOW_COUNTER_WORDS];
+            let mut least = [u32::MAX; CASCADES];
+            for frame in 0..32 {
+                let mask = refresh_mask(frame == 0, false, false, true, frame, None);
+                if rests {
+                    for (offset, size) in cleared_shadow_counters(mask) {
+                        words[offset as usize / 4..(offset + size) as usize / 4].fill(0);
+                    }
+                } else {
+                    words.fill(0);
+                }
+                assert!(words[CASCADES..].iter().all(|w| *w == 0), "the triangles and the guards start at 0");
+                for c in (0..CASCADES).filter(|c| mask & (1 << c) != 0) {
+                    assert_eq!(words[c], 0, "a list the cull fills starts at 0");
+                    words[c] = TRUE[c];
+                    words[CASCADES + c] = 7;
+                }
+                if frame % 4 == phase {
+                    least = std::array::from_fn(|c| least[c].min(words[c]));
+                }
+            }
+            least
+        };
+        for phase in 0..4 {
+            assert_eq!(sampled(phase, true), TRUE, "phase {phase}");
+            assert!(sampled(phase, false)[1..].contains(&0), "phase {phase}: the fault this repairs");
         }
     }
 
