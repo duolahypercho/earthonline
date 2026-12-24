@@ -83,6 +83,10 @@ const FG_GLASS_TINT: f32 = 0.25;
 // the room's pane adds the light the film scatters (WG_FILM_ALBEDO, a few per cent diffuse for a
 // dust film, INFERRED from soiled-glazing haze measurements of 2-10 %).
 var<private> wg_dirt: f32 = 0.0;
+// sf:WINDOW_GLASS&PANE_WEATHER+
+// what the rain on the pane leaves of it (pane_weather.wgsl)
+var<private> wg_wash: f32 = 1.0;
+// sf:WINDOW_GLASS+
 // 1 on a home's window: the city's flats and houses keep their single-glazed sashes (two faces,
 // ~8 % at normal incidence, not a sealed unit's four); look_light.wgsl weighs its reflection so.
 var<private> wg_single: f32 = 0.0;
@@ -111,7 +115,11 @@ fn wg_film(a: f32, y: f32, q: vec2<f32>, cs: vec2<f32>, h: f32, wear: f32, fp: f
     let streak = rm_filtered(wg_vnoise(vec2<f32>(a * 7.0, y * 0.55) + h * 5.0), 0.5, fp, 0.14) * rm_ss(0.25, 1.0, q.y);
     let cleaned = select(1.0, 0.35, fract(h * 7.31) < 0.18);
     let dirt = ((0.22 + 0.78 * wear) * (0.30 + 0.70 * blot) + 0.38 * foot + 0.22 * rim + 0.16 * streak) * cleaned;
+// sf:WINDOW_GLASS&PANE_WEATHER+
+    return clamp(dirt, 0.0, 1.0) * wg_wash;
+// sf:WINDOW_GLASS&!PANE_WEATHER+
     return clamp(dirt, 0.0, 1.0);
+// sf:WINDOW_GLASS+
 }
 // sf:end
 // sf:WINDOW_GLASS&WINDOW_SUNLIGHT+
@@ -3274,7 +3282,11 @@ fn rm_blender_pane(
     let size = vec2<f32>(cell_w, win_h);
 
     let view = normalize(pos - cam);
+// sf:PANE_WEATHER+
+    var dir = vec3<f32>(dot(view, tangent), view.y, max(-dot(view, n), 0.04));
+// sf:PANE_WEATHER-
     let dir = vec3<f32>(dot(view, tangent), view.y, max(-dot(view, n), 0.04));
+// sf:end
     let distance = length(pos - cam);
     let seed = select(fract(sin(fract(b_seed * 13.7 + ix * 0.1031 + iy * 0.13787) * 311.7) * 43758.5453), rm_cell_draw(vec3<f32>(f32(rm_step(b_seed)), ix, iy)), RM_STEADY);
 
@@ -3315,6 +3327,11 @@ fn rm_blender_pane(
             room_local = rev.local_glass;
         }
     }
+// sf:PANE_WEATHER+
+    // the glass is reached: on through the water and the fog on it
+    dir = pw_room_dir(view, tangent, n);
+    dir.z = max(dir.z, 0.04);
+// sf:end
     rm_soft_frame = true;
     var out: RmOut;
 // sf:HYBRID_ROOMS+
@@ -3407,7 +3424,11 @@ fn rm_kit_pane(pane: vec4<f32>, pos: vec3<f32>, ng: vec3<f32>, cam: vec3<f32>, k
         }
     }
     let view = normalize(pos - cam);
+// sf:PANE_WEATHER+
+    let dir = pw_room_dir(view, tangent, n); // through the water and the fog on the glass
+// sf:PANE_WEATHER-
     let dir = vec3<f32>(dot(view, tangent), view.y, -dot(view, n));
+// sf:end
     rm_run_seed = -1.0;
     let corner = pos - tangent * local.x - vec3<f32>(0.0, local.y, 0.0);
     let c = floor(corner * 2.0 + 0.5);

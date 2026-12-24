@@ -189,6 +189,7 @@ pub mod indoor_meter; // (`--indoor-meter`) one camera meter for every interior
 pub mod window_joinery; // (`--window-joinery`) the frame round a pane, filtered to the pixel
 #[cfg(test)]
 mod window_suite_tests; // every window switch at once
+pub mod pane_weather; // (`--pane-weather`) rain on window glass, and condensation inside it
 pub mod one_camera; // (`--one-camera`, CA1) one metered camera with a plain response
 pub mod sensor_noise; // (`--sensor-noise`, CA1/CA2) the one camera's sensor noise in place of the display grain
 pub mod camera_colour; // (`--camera-colour`, CA1/CA7) the camera's colour rendering, fitted to the colour match

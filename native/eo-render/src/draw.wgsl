@@ -5152,6 +5152,9 @@ fn shade(in: VOut) -> vec4<f32> {
                 let cam_dist = length(in.world - frame.cam_pos.xyz);
                 let far_or_unshown = select(smoothstep(44.0, 56.0, cam_dist), 1.0 - f32((plan_mark >> 8u) & 255u) / 255.0, plan_pane);
                 let tier_b_blend = select(far_or_unshown, 0.0, from_room);
+// sf:HYBRID_ROOMS&PANE_WEATHER+
+                pw_kit(vec4<f32>(in.color, in.aux.y), in.world, ng_out, wd_depth.y, room, objects[in.object].lod_group, in.clip.xy, max(length(dpx), length(dpy)));
+// sf:HYBRID_ROOMS+
                 n_light = rm_pane_normal(vec4<f32>(in.color, in.aux.y), in.world, ng_out);
                 if (dot(n_light, v) < 0.0) {
                     n_light = -n_light;
@@ -5291,6 +5294,8 @@ fn shade(in: VOut) -> vec4<f32> {
                     rm_ws_sun_vis = 0.0;
                 }
             }
+// sf:PANE_WEATHER+
+            pw_kit(vec4<f32>(in.color, in.aux.y), in.world, ng_out, wd_depth.y, room, objects[in.object].lod_group, in.clip.xy, max(length(dpx), length(dpy))); // (`--pane-weather`) the rain and the fog on the glass
 // sf:end
             let r = rm_kit_pane(vec4<f32>(in.color, in.aux.y), in.world, ng_out, frame.cam_pos.xyz, room, look.rooms_env, look.rooms_work, objects[in.object].lod_group); // + the building's group: its shop fronts (stage N2, `--shop-light`)
 // sf:WINDOW_SUNLIGHT+
@@ -5501,6 +5506,8 @@ fn shade(in: VOut) -> vec4<f32> {
                     rm_ws_sun_vis = 0.0;
                 }
             }
+// sf:PANE_WEATHER+
+            pw_world(in.world, ng_out, room, in.object, in.clip.xy, max(length(dpx), length(dpy)));
 // sf:end
             let r = rm_blender_pane(in.world, ng_out, frame.cam_pos.xyz, room, look.rooms_env, look.rooms_work, ob_b.lod_group, ob_b.min, ob_b.max);
 // sf:WINDOW_SUNLIGHT+
@@ -5729,6 +5736,12 @@ fn shade(in: VOut) -> vec4<f32> {
         }
     }
     }
+// sf:PANE_WEATHER+
+    // (`--pane-weather`, pane_weather.wgsl) what the rain and the condensation do to the finished pane
+    if (LK_GLASS && (m.flags & (F_GLASS | F_THIN_GLASS)) == F_GLASS && frame.copy_step.z < 0.5 && pw_takes(objects[in.object].kind) && !house_finish) {
+        pw_finish(&s, m.flags, in.world, select(face, normalize(n_in), dot(n_in, n_in) > 0.25), v, n_light, room, in.object, in.clip.xy, max(length(dpx), length(dpy)));
+    }
+// sf:end
     if (LK_GLASS && glass_canyon && SF_CANYON_GLASS && !SF_GLASS_RT && cg_on()) {
         // (`--canyon-glass`) the street canyon the pane reflects (rooms.wgsl `cg_canyon`; look_light.wgsl reads it)
         cg_canyon(in.world, glass_ng, reflect(-v, n_light), distance(frame.cam_pos.xyz, in.world));
