@@ -187,9 +187,10 @@ pub fn open_bay_windows() -> bool {
 static FULL_BAY_OPENINGS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// `--full-bay-openings` (off by default; with open bay windows): the opening in the wall behind
-/// a bay goes up to the head of the bay's own glass. It stopped at 2.46 m whatever the storey's
-/// height, so in a taller storey a strip of the street's wall hung behind the window, painted
-/// as the front, in sight of the room.
+/// a bay goes from the sill to the head of the bay's own glass. It stopped at 2.46 m whatever the
+/// storey's height, and its sill and head then moved with the building's draw for its windows
+/// (typology.rs), so a strip of the street's wall stood behind the glass, painted as the front,
+/// in sight of the room.
 pub fn set_full_bay_openings(on: bool) {
     FULL_BAY_OPENINGS.store(on, std::sync::atomic::Ordering::Relaxed);
 }
@@ -1089,15 +1090,21 @@ pub fn spec(c: &Classified, frame: &Frame) -> J {
                 if open_bay_windows() {
                     // Cut a real window portal behind projecting bays so two-way glazing lets
                     // daylight pour in and lets viewers see straight out/in through the bay window.
-                    json!({
+                    let full = full_bay_openings();
+                    let mut portal = json!({
                         "window": "punched",
                         "openingWidth": (width - 0.38).max(0.95),
-                        "sillHeight": if s == 1 { 0.52 } else { 0.78 },
-                        // the head of the glass before it (`add_canted_bay`, `add_curved_bay`; `add_moderne_bay` 0.36)
-                        "head": if full_bay_openings() { storeys[s] - if covered { 0.34 } else { 0.36 } } else { head },
+                        // (full) the sill and the head of the glass before it (`add_canted_bay`,
+                        // `add_curved_bay`; the moderne bay's head 0.36)
+                        "sillHeight": if s == 1 { 0.52 } else if full { 0.75 } else { 0.78 },
+                        "head": if full { storeys[s] - if covered { 0.34 } else { 0.36 } } else { head },
                         "mullions": 0,
                         "transoms": 0,
-                    })
+                    });
+                    if full {
+                        set(&mut portal, "behindBay", json!(true)); // typology.rs `vary_window`
+                    }
+                    portal
                 } else {
                     json!("blind")
                 }
@@ -5339,7 +5346,8 @@ mod tests {
         set_open_bay_windows(prev_open);
     }
 
-    /// The lowest wall hanging behind a storey's bay glass, below the glass's own head (m).
+    /// The tallest strip of wall behind a storey's bay glass: hanging below the glass's own head
+    /// or standing above its sill (m).
     fn wall_behind_the_glass(house: &crate::pipeline::Planned) -> f64 {
         let parts = &house.plan.parts;
         let front = house.frame.edge_for_role("front").expect("front");
@@ -5351,24 +5359,38 @@ mod tests {
             let (a, b) = (along(p.s0), along(p.s1));
             [a.min(b), a.max(b)]
         };
-        let mut deepest = 0.0f64;
+        let mut tallest = 0.0f64;
         for g in parts.iter().filter(|p| p.kind == "glass" && p.meta.s("part") == Some("canted-bay-window")) {
             let [a, b] = across(g);
             for w in parts.iter().filter(|p| p.kind == "wall" && p.edge == Some(front.index) && p.storey == g.storey && p.w1 <= 0.001) {
-                let hangs = w.s0 < b - 0.1 && w.s1 > a + 0.1 && w.y0 > (g.y0 + g.y1) / 2.0;
-                if hangs {
-                    deepest = deepest.max(g.y1 - w.y0);
+                if w.s0 >= b - 0.1 || w.s1 <= a + 0.1 {
+                    continue;
+                }
+                let middle = (g.y0 + g.y1) / 2.0;
+                if w.y0 > middle {
+                    tallest = tallest.max(g.y1 - w.y0);
+                } else if w.y1 < middle {
+                    tallest = tallest.max(w.y1 - g.y0);
                 }
             }
         }
-        deepest
+        tallest
     }
 
     #[test]
     fn full_bay_openings_leave_no_wall_behind_the_bays_glass() {
         let _flags = crate::house_plans::tests::FLAG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let (prev_open, prev_doelger, prev_full) = (open_bay_windows(), crate::house_plans::doelger_blueprint(), full_bay_openings());
-        assert!(!prev_full, "off by default");
+        /// Puts the switches back, also when a check below fails.
+        struct Before(bool, bool, bool);
+        impl Drop for Before {
+            fn drop(&mut self) {
+                set_open_bay_windows(self.0);
+                crate::house_plans::set_doelger_blueprint(self.1);
+                set_full_bay_openings(self.2);
+            }
+        }
+        let before = Before(open_bay_windows(), crate::house_plans::doelger_blueprint(), full_bay_openings());
+        assert!(!before.2, "off by default");
         let root = crate::repo_root().expect("repo root");
         let (_, kc) = KitCity::load(&root).expect("city");
         crate::house_plans::set_doelger_blueprint(true);
@@ -5388,17 +5410,14 @@ mod tests {
             .collect();
         assert_eq!(canted.len(), 40);
         let hung = canted.iter().filter(|&&i| wall_behind_the_glass(&plan(i).expect("planned")) > 0.02).count();
-        assert!(hung > 0, "off, the wall hangs behind the glass of some");
+        assert!(hung > 0, "off, wall stands behind the glass of some");
         set_full_bay_openings(true);
         assert!(cache_tag().contains("full-bay-openings-v1"));
         for &i in &canted {
-            let hangs = wall_behind_the_glass(&plan(i).expect("planned"));
-            assert!(hangs < 0.002, "{}: {hangs:.3} m of wall behind the glass", kc.records[i].id);
+            let strip = wall_behind_the_glass(&plan(i).expect("planned"));
+            assert!(strip < 0.002, "{}: {strip:.3} m of wall behind the glass", kc.records[i].id);
         }
         eprintln!("full-bay-openings: {hung} of {} houses had a wall behind their bay's glass", canted.len());
-        set_full_bay_openings(prev_full);
-        crate::house_plans::set_doelger_blueprint(prev_doelger);
-        set_open_bay_windows(prev_open);
     }
 
     #[test]

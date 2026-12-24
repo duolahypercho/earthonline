@@ -67,7 +67,16 @@ mod tests {
     #[test]
     fn the_city_builds_with_and_without_the_handover() {
         use wgpu::naga;
-        let f = ShaderFeatures { rt_gi: true, rt_reflect: true, rt_shadows: false, virtual_shadow_maps: true, street_pbr: true, ..ShaderFeatures::ALL };
+        // (`ShaderFeatures::ALL` is without the building shading, the shared reflections and the
+        // interior volumes: these are the text's own)
+        let f = ShaderFeatures {
+            aaa_buildings: look::AAA_ALL,
+            unified_reflect: true,
+            interior_volumes: true,
+            rt_gi: true,
+            rt_reflect: true,
+            ..ShaderFeatures::ALL
+        };
         for on in [false, true] {
             let src = city(f, on);
             let has = |s: &str| src.matches(s).count();
@@ -82,7 +91,9 @@ mod tests {
     /// Without the unified reflections the old blend still runs, and the text stays as it is.
     #[test]
     fn builds_that_keep_the_old_blend_keep_their_text() {
-        let f = ShaderFeatures { aaa_buildings: ShaderFeatures::ALL.aaa_buildings, ..ShaderFeatures::NONE };
-        assert_eq!(city(f, true), city(f, false));
+        let f = ShaderFeatures { aaa_buildings: look::AAA_ALL, ..ShaderFeatures::NONE };
+        let text = city(f, false);
+        assert!(text.contains(STEP), "the building shading is in this build");
+        assert_eq!(city(f, true), text);
     }
 }
