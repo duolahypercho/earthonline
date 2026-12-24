@@ -255,6 +255,7 @@ pub mod surf; // the surf strip along the beaches
 pub mod farshore; // the far terrain
 pub mod planet;
 pub mod perf_log; // structured, tagged performance debugging logs (`--perf-log` / `EO_PERF_LOG`)
+pub mod slow_spots; // where the game is slow (`--slow-spots`)
 pub mod pipeline_threads; // start-up: the renderer's pipelines built on worker threads (`--no-pipeline-threads`)
 
 use anyhow::{Context, Result, anyhow};
