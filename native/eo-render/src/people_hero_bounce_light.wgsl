@@ -1,0 +1,121 @@
+// `--hero-bounce-light` (people_hero/bounce_light.rs): the radiance cache's irradiance round each
+// near person, at three heights and along six axes, once a frame. Placed after the cache's
+// sampling code (`sample_wgsl_at(1)`) in a tracing module (`rt_scene::module_source`).
+//
+// A probe counts by the cache's own rules (radiance_interpolation.wgsl `rc_eval_cascade`): it is
+// published, its segment to the point is clear, its two atlases hold it. The one difference: the
+// segment steps past people, since the point lies inside its own person. The visibility ray is
+// traced once a point and probe; the six directions are look-ups.
+
+struct HbCounts { counts: vec4<u32>, baked: vec4<u32>, wind_time: vec4<f32> };
+struct HbInstance {
+    pos_scale: vec4<f32>,
+    rot: vec4<f32>,
+    mesh_slice: vec4<u32>,
+    rig_info: vec4<u32>,
+    physiology: vec4<f32>,
+    eye_target: vec4<f32>,
+    hair_dynamics: vec4<f32>,
+    hair_tint: vec4<f32>,
+};
+
+@group(2) @binding(0) var<uniform> hb_dispatch: HbCounts;
+@group(2) @binding(1) var<storage, read> hb_instances: array<HbInstance>;
+// rgb x share, share: (slot x 3 + height) x 6 + direction (+x, -x, up, down, +z, -z)
+@group(2) @binding(2) var<storage, read_write> hb_out: array<vec4<f32>>;
+
+const HB_PERSON_STEPS: u32 = 6u;
+
+// No probe behind a wall.
+fn hb_connected(origin: vec3f, probe: vec3f) -> bool {
+    let delta = probe - origin;
+    let span = length(delta);
+    if (span <= 1e-5) { return true; }
+    let d = delta / span;
+    var from = 1e-5;
+    for (var k = 0u; k < HB_PERSON_STEPS; k++) {
+        let h = rt_hit_ex(origin, d, from, span, false, 0.);
+        if (!h.hit) { return true; }
+        if ((h.flags & RT_HF_PERSON) == 0u) { return false; }
+        from = h.t + 0.02;
+    }
+    return false;
+}
+
+fn hb_axis(d: u32) -> vec3f {
+    var n = vec3f(0.);
+    n[d / 2u] = select(1., -1., (d & 1u) != 0u);
+    return n;
+}
+
+fn hb_point(p: vec3f, out_base: u32) {
+    var light: array<vec3f, 6>;
+    var held: array<f32, 6>;
+    for (var c = 0u; c < RC_CASCADES; c++) {
+        var least = 1.;
+        for (var d = 0u; d < 6u; d++) { least = min(least, held[d]); }
+        if (least >= 1.) { break; }
+        let os = rc.origin_spacing[c];
+        if (!(os.w > 0.)) { continue; }
+        let dims = rc.dims_pad[c].xyz;
+        // (the cache's own shift toward the eye; a point in the air has no normal to shift along)
+        let view = rc.frame_rot.xyz - p;
+        let bias = .8 * saturate(length(view) / os.w);
+        let v = view * inverseSqrt(max(dot(view, view), 1e-12));
+        let sample_pos = p + v * bias * (.75 * os.w * .8);
+        let g = (sample_pos - os.xyz) / os.w;
+        let edge = lrc_edge(g, dims);
+        if (edge <= 0.) { continue; }
+        let f = clamp(fract(g), vec3f(.001), vec3f(.999));
+        let base = vec3i(floor(g));
+        var value: array<vec3f, 6>;
+        var total: array<f32, 6>;
+        var valid: array<f32, 6>;
+        for (var i = 0u; i < 8u; i++) {
+            let q = lrc_corner(i);
+            let coord = base + q;
+            let slot = rc_toroidal_coord(coord + rc.scroll_offset[c].xyz, dims);
+            let state = rc_probe_state[rc_probe_flat_idx(c, slot)].published;
+            if (state.w < .5) { continue; }
+            let pos = os.xyz + vec3f(coord) * os.w + state.xyz;
+            if (!hb_connected(p, pos)) { continue; }
+            let delta = pos - sample_pos;
+            let dist = max(length(delta), 1e-6);
+            let moments = lrc_moments(c, slot, -delta / dist);
+            if (!(moments.w > 0.)) { continue; }
+            let tri = lrc_weight(f, q);
+            for (var d = 0u; d < 6u; d++) {
+                let n = hb_axis(d);
+                let sample = lrc_light(c, slot, n, false);
+                if (!(sample.w > 0.)) { continue; }
+                let w = tri * lrc_weighted_visibility(pos - p, n, dist / os.w, moments);
+                value[d] += w * sqrt(max(sample.rgb, vec3f(0.)));
+                total[d] += w;
+                valid[d] += tri;
+            }
+        }
+        for (var d = 0u; d < 6u; d++) {
+            if (total[d] < .0001 * 8. * 1.5) { continue; }
+            let n = value[d] / total[d];
+            let w = (1. - held[d]) * clamp(edge * valid[d], 0., 1.);
+            light[d] += w * n * n;
+            held[d] += w;
+        }
+    }
+    // The floor is left only where nothing answered: an eighth of a cell's weight is an answer
+    // in full (half a cell's probes lie under a floor or in a ceiling).
+    for (var d = 0u; d < 6u; d++) {
+        let share = saturate(held[d] * 8.);
+        hb_out[out_base + d] = vec4f(light[d] / max(held[d], 1e-8) * share, share);
+    }
+}
+
+@compute @workgroup_size(16)
+fn hero_bounce_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let slot = gid.x / 3u;
+    let height = gid.x % 3u;
+    if (slot >= hb_dispatch.counts.x || (slot + 1u) * 18u > arrayLength(&hb_out)) { return; }
+    let feet = hb_instances[slot].pos_scale;
+    let up = select(select(1.6, .95, height == 1u), .15, height == 0u) * max(feet.w, .1);
+    hb_point(feet.xyz + vec3f(0., up, 0.), (slot * 3u + height) * 6u);
+}
