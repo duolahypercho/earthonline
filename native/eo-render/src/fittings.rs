@@ -411,10 +411,15 @@ mod tests {
         assert!(cv.iter().all(|p| p.pos[0] >= -0.5 - 1e-6 && p.pos[0] <= 0.2 + 1e-6));
         // a shear keeps area in its own plane; the cut leaves 0.7 of it
         assert!((area(&cv, &ci) - 0.7).abs() < 1e-5);
-        for p in cv.iter().filter(|p| (p.pos[0] - 0.2).abs() < 1e-6) {
-            let u = eo_farshore::half::f16::from_bits(p.color as u16).to_f32();
+        // on the cut: the two edges and the triangles' shared diagonal, each 0.7 * 0.7 m up from where its uv was
+        let on_cut: Vec<_> = cv.iter().filter(|p| (p.pos[0] - 0.2).abs() < 1e-6).collect();
+        for p in &on_cut {
+            let [u, v] = [p.color as u16, (p.color >> 16) as u16].map(|h| eo_farshore::half::f16::from_bits(h).to_f32());
             assert!((u - 0.2).abs() < 1e-3);
-            assert!((p.pos[1] - 0.49).abs() < 1e-5 || (p.pos[1] - 1.49).abs() < 1e-5);
+            assert!((p.pos[1] - v - 0.49).abs() < 1e-3, "y {} v {v}", p.pos[1]);
+        }
+        for y in [0.49, 1.19, 1.49] {
+            assert!(on_cut.iter().any(|p| (p.pos[1] - y).abs() < 1e-5), "no point at {y}");
         }
     }
 
