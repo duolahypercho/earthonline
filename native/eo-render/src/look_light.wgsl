@@ -2949,13 +2949,34 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
                 rad = fa_probe_sample(r, fa_probe_lod(rough));
                 lk_base_closed = 0.;
 // sf:end
-// sf:AAA_BUILDINGS+
+// sf:AAA_BUILDINGS&!PROBE_HANDOVER+
                 if (!SF_AAA_BRDF || sharp > 0.0 || lk_phys() <= 0.0) {
                     rad = fa_probe_sample(r, fa_probe_lod(rough));
                     lk_base_closed = 0.;
                 } else {
                     rad = lk_sh(r) / LK_PI;
                 }
+// sf:AAA_BUILDINGS&PROBE_HANDOVER+
+                // (`--probe-handover`) The blend further down is not in these builds, so the source
+                // would change in one step at roughness 0.5: a surface whose roughness wavers there
+                // breaks into flakes of the other source. Outdoors it changes over a range.
+                var probe_w = 1.0;
+                if (SF_AAA_BRDF && lk_phys() > 0.0) {
+                    probe_w = 1.0 - lk_smooth(0.5, 0.7, rough);
+// sf:AAA_BUILDINGS&PROBE_HANDOVER&INTERIOR_VOLUMES+
+                    // In a room with windows the probe is the room and the coefficients are the
+                    // open sky: it keeps the probe. (A volume sealed from the sun, a station or a
+                    // bore, has its own reflections further down.)
+                    probe_w = max(probe_w, iv.weight - iv.seal_sun);
+// sf:AAA_BUILDINGS&PROBE_HANDOVER+
+                }
+                if (probe_w < 1.0) {
+                    rad = lk_sh(r) / LK_PI;
+                }
+                if (probe_w > 0.0) {
+                    rad = mix(rad, fa_probe_sample(r, fa_probe_lod(rough)), probe_w);
+                }
+                lk_base_closed = lk_closed_ground * (1.0 - probe_w);
 // sf:end
             }
         } else {

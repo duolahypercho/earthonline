@@ -1129,6 +1129,7 @@ impl Flags {
                 s if eo_render::light_by_cause::accepts(s) => {} // read by eo-render (light_by_cause.rs)
                 s if eo_render::seamless_detail::accepts(s) => {} // read by eo-render (seamless_detail.rs)
                 s if eo_render::own_detail::accepts(s) => {} // read by eo-render (own_detail.rs)
+                s if eo_render::probe_handover::accepts(s) => {} // read by eo-render (probe_handover.rs)
                 s if eo_render::one_exposure_meter::accepts(s) => {} // read by eo-render (one_exposure_meter.rs)
                 s if eo_render::trim_on_masonry::accepts(s) => {} // read by eo-render (trim_on_masonry.rs)
                 s if eo_render::front_yard::PLAIN_SWITCHES.contains(&s) => {} // read by eo-render (front_yard.rs)

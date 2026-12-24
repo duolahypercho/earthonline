@@ -273,6 +273,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--light-by-cause".into(), "--no-light-by-cause".into()));
     registered.insert(("--seamless-detail".into(), "--no-seamless-detail".into()));
     registered.insert(("--own-detail".into(), "--no-own-detail".into()));
+    registered.insert(("--probe-handover".into(), "--no-probe-handover".into()));
     registered.insert(("--one-exposure-meter".into(), "--no-one-exposure-meter".into()));
     registered.insert(("--trim-on-masonry".into(), "--no-trim-on-masonry".into()));
     registered.insert(("--plain-front-paths".into(), "--no-plain-front-paths".into()));
