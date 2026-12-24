@@ -185,21 +185,24 @@ pub(crate) fn sealed(volumes: &[InteriorVolume], enclosed: bool, min: [f32; 3], 
 
 /// `src` (the glass's or the city's composed shader) for surfaces that are sealed: each line is
 /// an expression with the value it has at every such fragment (`seal_sun`, `seal_sky` >= 0.999
-/// and no deck's own sky). `None` where the text does not have each of them exactly once.
+/// and no deck's own sky). `None` where the text does not have each of them exactly once; the
+/// key's one is there with `--one-brdf` alone.
 pub(crate) fn source(src: &str) -> Option<String> {
     let mut out = src.to_string();
-    for (from, to) in [
+    for (from, to, always) in [
         // no sun ...
-        ("let iv_sun_open = iv_eff_seal_sun < 0.999;", "let iv_sun_open = false;"),
+        ("let iv_sun_open = iv_eff_seal_sun < 0.999;", "let iv_sun_open = false;", true),
         // ... so the key stays at its first value, zero
-        ("if (any(key > vec3<f32>(0.0))) {", "if (iv_sun_open && any(key > vec3<f32>(0.0))) {"),
+        ("if (any(key > vec3<f32>(0.0))) {", "if (iv_sun_open && any(key > vec3<f32>(0.0))) {", false),
         // no sky probe, probe grid, ambient volume or sky reflection
-        ("let iv_sky_open = iv.seal_sky < 0.999;", "let iv_sky_open = false;"),
+        ("let iv_sky_open = iv.seal_sky < 0.999;", "let iv_sky_open = false;", true),
         // sealed above 0.05 already: no traced reflection on a pane
-        ("var lk_blend_rt_skip = false;", "var lk_blend_rt_skip = true;"),
+        ("var lk_blend_rt_skip = false;", "var lk_blend_rt_skip = true;", true),
     ] {
-        if out.matches(from).count() != 1 {
-            return None;
+        match out.matches(from).count() {
+            1 => {}
+            0 if !always => continue,
+            _ => return None,
         }
         out = out.replacen(from, to, 1);
     }
