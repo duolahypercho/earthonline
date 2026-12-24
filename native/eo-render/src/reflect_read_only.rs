@@ -28,7 +28,26 @@ pub fn accepts(arg: &str) -> bool {
 }
 
 pub fn asked() -> bool {
+    #[cfg(test)]
+    if let Some(on) = FORCED.get() {
+        return on;
+    }
     cell().load(Ordering::Relaxed)
+}
+
+#[cfg(test)]
+thread_local! { static FORCED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) }; }
+
+/// (tests) The switch for this thread alone, inside `body`: other tests compose the
+/// reflection's text at the same time.
+#[cfg(test)]
+pub(crate) fn with_asked<R>(on: bool, body: impl FnOnce() -> R) -> R {
+    struct Restore(Option<bool>);
+    impl Drop for Restore {
+        fn drop(&mut self) { FORCED.set(self.0); }
+    }
+    let _restore = Restore(FORCED.replace(Some(on)));
+    body()
 }
 
 /// Overrides the command line, for tests (before the pipelines are made).
