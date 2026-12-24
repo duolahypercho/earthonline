@@ -41,6 +41,11 @@ const LARGE: usize = 1 << 20;
 const BUDGET: usize = 27 << 20;
 /// Interrupted builds that are built again at once.
 const AGAIN_AT_ONCE: usize = 3;
+/// Shaders that end the compiler every time they are built as asked, each compiled by itself
+/// outside the game (macOS 27.2; "Failed to encode."), and that build for size. Asked for as
+/// they are they cost every build beside them an interruption, and bystanders end up marked
+/// as refused. `EO_COMPILER_KNOWN=0` asks for them as they are again (a later macOS).
+const KNOWN: [&str; 2] = ["agent-people-receiver", "prop-receiver-fade"];
 /// Waited before each build that runs alone, so that the compiler is up again and Metal's own
 /// repeats of what failed before are over (it repeats a request: deaths 0.4 to 2.4 s apart).
 const SETTLE: Duration = Duration::from_secs(3);
@@ -105,6 +110,8 @@ struct Flight {
 struct Care {
     /// `false`: as before `Care`.
     on: bool,
+    /// Built for size from the first try (`KNOWN`).
+    known: &'static [&'static str],
     settle: Duration,
     builds: RwLock<()>,
     again: Gate,
@@ -196,6 +203,7 @@ impl Care {
     fn new(on: bool, budget: usize) -> Self {
         Self {
             on,
+            known: &[],
             settle: SETTLE,
             builds: RwLock::new(()),
             again: Gate::new(AGAIN_AT_ONCE),
@@ -209,7 +217,8 @@ impl Care {
     fn from_launch() -> Self {
         let on = std::env::var("EO_COMPILER_CARE").map_or(true, |v| v.trim() != "0");
         let budget = std::env::var("EO_COMPILE_BUDGET_MB").ok().and_then(|v| v.trim().parse::<usize>().ok());
-        Self::new(on, budget.map_or(BUDGET, |mb| mb << 20))
+        let known = on && std::env::var("EO_COMPILER_KNOWN").map_or(true, |v| v.trim() != "0");
+        Self { known: if known { &KNOWN } else { &[] }, ..Self::new(on, budget.map_or(BUDGET, |mb| mb << 20)) }
     }
 
     fn attempt<R>(&'static self, label: &str, build: impl FnOnce() -> R) -> R {
@@ -272,7 +281,8 @@ impl Care {
                 s.contains("XPC_ERROR_CONNECTION_INTERRUPTED") || s.contains("interrupted connection")
             })
         };
-        let small = !label.is_empty() && lock(&self.refused).as_ref().is_some_and(|r| r.contains(label));
+        let small = self.known.contains(&label)
+            || !label.is_empty() && lock(&self.refused).as_ref().is_some_and(|r| r.contains(label));
         BUILT_SMALL.set(small);
         let mut run = |care: &'static Care, again: bool, size: bool| {
             care.attempt(label, || match (again, size) {
@@ -376,11 +386,13 @@ fn care() -> &'static Care {
     CARE.get_or_init(Care::from_launch)
 }
 
-/// The labels built for size because the compiler refused them, in order.
+/// The labels built for size because the compiler refuses them (now, or `KNOWN`), in order.
 pub fn built_for_size() -> Vec<String> {
     let refused = lock(&care().refused);
     let mut labels: Vec<_> = refused.iter().flatten().cloned().collect();
+    labels.extend(care().known.iter().map(|label| label.to_string()));
     labels.sort();
+    labels.dedup();
     labels
 }
 
@@ -452,6 +464,20 @@ mod tests {
         assert_eq!(run(c, "another", &[Ok(3)]), (Ok(3), vec![AS_ASKED]));
         let marked: Vec<_> = lock(&c.refused).iter().flatten().cloned().collect();
         assert_eq!(marked, ["refused"]);
+    }
+
+    #[test]
+    fn a_known_shader_is_built_for_size_from_the_first_try_and_stays_so() {
+        let mut c = Care::new(true, BUDGET);
+        c.settle = Duration::ZERO;
+        c.known = &["known"];
+        let c: &'static Care = std::boxed::Box::leak(std::boxed::Box::new(c));
+        let first_for_size = vec![(true, false)];
+        assert_eq!(run(c, "known", &[Ok(1)]), (Ok(1), first_for_size.clone()));
+        assert!(built_small());
+        c.forgive("known");
+        assert_eq!(run(c, "known", &[Ok(2)]), (Ok(2), first_for_size));
+        assert_eq!(run(c, "another", &[Ok(3)]), (Ok(3), vec![AS_ASKED]));
     }
 
     #[test]
