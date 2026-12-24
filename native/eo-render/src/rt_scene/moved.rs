@@ -76,7 +76,7 @@ pub(crate) fn with<R>(on: bool, body: impl FnOnce() -> R) -> R {
     body()
 }
 
-fn asked() -> bool {
+pub(super) fn asked() -> bool {
     #[cfg(test)]
     if let Some(on) = FORCED.with(|f| f.get()) {
         return on;
