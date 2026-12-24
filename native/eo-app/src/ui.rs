@@ -1127,6 +1127,7 @@ impl Flags {
                 s if eo_render::model_lods::accepts(s) => {} // read by eo-render (model_lods.rs)
                 s if eo_render::glass_runs::accepts(s) => {} // read by eo-render (glass_runs.rs)
                 s if eo_render::lamp_kinds::accepts(s) => {} // read by eo-render (lamp_kinds.rs)
+                s if eo_render::sealed_rooms::accepts(s) => {} // read by eo-render (sealed_rooms.rs)
                 s if eo_render::quiet_probe_faces::accepts(s) => {} // read by eo-render (quiet_probe_faces.rs)
                 s if eo_render::city_bins::old_light::accepts(s) => {} // read by eo-render (city_bins/old_light.rs)
                 s if eo_render::city_bins::surfaces::accepts(s) => {} // read by eo-render (city_bins/surfaces.rs)
