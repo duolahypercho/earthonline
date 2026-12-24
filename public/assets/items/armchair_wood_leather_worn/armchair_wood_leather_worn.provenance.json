@@ -8,22 +8,23 @@
  "front": "+Z",
  "changes": [
   "both scan materials packed into one atlas",
-  "leather browned and paled where sat on; grain and cracking from a scanned CC0 leather at true size, strongest at the seat front and arm sides; wood rubbed; dust and lint"
+  "leather browned and paled where sat on; grain and cracking from a scanned CC0 leather at true size, strongest at the seat front and arm sides; wood rubbed; dust and lint",
+  "back board: straight-grained CC0 walnut veneer scan at its real size, grain level, finish worn at the top edge and corners"
  ],
  "pivotAnchor": "floor centre of footprint; front +Z",
  "assets": {
   "armchair_wood_leather_worn": {
-   "path": "external/household-items/armchair_wood_leather_worn/armchair_wood_leather_worn.glb",
-   "sha256": "100728e00f77f411ae190140e1d1f8ceb2319c5543eca4a6158f5f7fa2402d23",
-   "bytes": 4110528,
+   "path": "external/household-items/armchair_wood_leather_worn/armchair_wood_leather_worn-6d7a2e9d.glb",
+   "sha256": "6d7a2e9d5f7713f8812708304b88f373a387804da769e3520271685f4d76aa13",
+   "bytes": 4076632,
    "triangles": 8916,
    "dimensionsM": [
     0.8203,
     1.0229,
     0.9866
    ],
-   "sourceSha256": "1c20591e2d479c7f8b8a91f62ab4ae54174f70a7946e52b3cecc84c53f513796",
-   "sourceBytes": 11441312
+   "sourceSha256": "8dac7b2ecc6f020c67fc85dbbab69ea27232132579bedd670704d89114fb42a3",
+   "sourceBytes": 11404612
   }
  },
  "sourceFiles": [
@@ -134,19 +135,43 @@
    "licence": "CC0-1.0",
    "sha256": "c31c3a55c004db55ca6767b801150b5108ad4a4a2896af0564c764f5659c5871",
    "bytes": 3975872
+  },
+  {
+   "file": "external/cc0/polyhaven/american_walnut_veneer/american_walnut_veneer_diff_2k.jpg",
+   "author": "Jenelle van Heerden",
+   "page": "https://polyhaven.com/a/american_walnut_veneer",
+   "licence": "CC0-1.0",
+   "sha256": "278ed3382b3a28a95861a84ccf4f3b591abf96a203698152064d65fcc6425271",
+   "bytes": 2418767
+  },
+  {
+   "file": "external/cc0/polyhaven/american_walnut_veneer/american_walnut_veneer_nor_gl_2k.jpg",
+   "author": "Jenelle van Heerden",
+   "page": "https://polyhaven.com/a/american_walnut_veneer",
+   "licence": "CC0-1.0",
+   "sha256": "1a78784fc40a10f72582cd91dadce3ba2dbe9ab08f8622c909d1c0647162a130",
+   "bytes": 1959270
+  },
+  {
+   "file": "external/cc0/polyhaven/american_walnut_veneer/american_walnut_veneer_arm_2k.jpg",
+   "author": "Jenelle van Heerden",
+   "page": "https://polyhaven.com/a/american_walnut_veneer",
+   "licence": "CC0-1.0",
+   "sha256": "afa4910b654a7eb23d06d84f36f35de084f3d22366f1547fd52159cedb46368f",
+   "bytes": 2963805
   }
  ],
  "generator": {
   "scripts": {
-   "chair.py": "1b12f707f63de52233b4f41799b110a4222f7da8813b96d5dfb731c0207ab0f4",
-   "cloth.py": "fb84dfb71eb5a6b0241f17f6ef1c79bd105b4a2f3e96fae1186c973e250a707d",
+   "chair.py": "b5ccf7025d46a2d64127aac33f7398d40cfb7f2f25f4f51f4b0017ef85055004",
+   "cloth.py": "d6d3cfaa19fb36194d2593df10eb2703218941af338761aa17d0353fcab97c60",
    "tex.py": "6239e3da4df3fe5bff6e5a054830a00593a4e91beb9dac1d2d76ac23e8fc2c76",
-   "export.py": "e8626d1163ce7e3d895a0bd8c567121f52561bbef647512433172f5e2b25c431",
+   "export.py": "92ed30ae71071d89d414b00b5c8bf56969985cd3988266a534b02ad4830f8226",
    "glbw.py": "6570b459647820bfce210e7991b88d78efeee787abbd5e35f070d63094aea0b7",
-   "items_cfg.py": "55a7fb68b4024b2ed1578c9922b4f76468978d5a3ba71733a9ed1e537bfc6353"
+   "items_cfg.py": "2588cdabf50972077771eeb294f5602fd274c9c7a45f02f04b89efc602799499"
   },
   "blender": "5.3.0",
-  "date": "2026-12-23"
+  "date": "2026-12-24"
  },
  "original": {
   "author": "Vibrant Nordic (scan); wear by script",
@@ -260,23 +285,47 @@
     "licence": "CC0-1.0",
     "sha256": "c31c3a55c004db55ca6767b801150b5108ad4a4a2896af0564c764f5659c5871",
     "bytes": 3975872
+   },
+   {
+    "file": "external/cc0/polyhaven/american_walnut_veneer/american_walnut_veneer_diff_2k.jpg",
+    "author": "Jenelle van Heerden",
+    "page": "https://polyhaven.com/a/american_walnut_veneer",
+    "licence": "CC0-1.0",
+    "sha256": "278ed3382b3a28a95861a84ccf4f3b591abf96a203698152064d65fcc6425271",
+    "bytes": 2418767
+   },
+   {
+    "file": "external/cc0/polyhaven/american_walnut_veneer/american_walnut_veneer_nor_gl_2k.jpg",
+    "author": "Jenelle van Heerden",
+    "page": "https://polyhaven.com/a/american_walnut_veneer",
+    "licence": "CC0-1.0",
+    "sha256": "1a78784fc40a10f72582cd91dadce3ba2dbe9ab08f8622c909d1c0647162a130",
+    "bytes": 1959270
+   },
+   {
+    "file": "external/cc0/polyhaven/american_walnut_veneer/american_walnut_veneer_arm_2k.jpg",
+    "author": "Jenelle van Heerden",
+    "page": "https://polyhaven.com/a/american_walnut_veneer",
+    "licence": "CC0-1.0",
+    "sha256": "afa4910b654a7eb23d06d84f36f35de084f3d22366f1547fd52159cedb46368f",
+    "bytes": 2963805
    }
   ]
  },
  "halvedPictures": [
   {
-   "sourceSha256": "5c07e6fa65a87915765dde86d6407deba716e82fc0982fbca602aadb707097fc",
-   "sha256": "f15b6e6ad38e7025aa2cade2dbc5c5e6e37267b2936c587ace1bf85b50d76886",
+   "sourceSha256": "17fe70b4bb888cfb0ac3388cd6e84d003568dd18cfe62e083ad0890849b85d83",
+   "sha256": "b751129b3db7895d1f7a43cce80bbf18626ba73063e22e77d4283884fc5441bf",
    "medianTexelsPerMetreBefore": 1375
   },
   {
-   "sourceSha256": "796eb81e707c7727447a5b97c5347a31dd167d7e95520609abe9685c96a385b7",
-   "sha256": "d7636e8a25a5260ccb157490f3b918af7d9809187d0fef36d05a608562147ba8",
+   "sourceSha256": "1d91431d84e7feea64a4e17a7b65255b9869fec48137e6f5d8c0e44ab623f1b2",
+   "sha256": "fca02f516c7508fe3751092f132fd548f40a6abd1ba2c733e24b467316390380",
    "medianTexelsPerMetreBefore": 1375
   },
   {
-   "sourceSha256": "9ad924d48df2baab44b0ce3b0a213944e18d5a9bbd96ebaa96cc1dfbc2bcd4ed",
-   "sha256": "c83ca4d52926fc00c08bc1d320a93e036f29149cdb5d37b0c00383932310b4ef",
+   "sourceSha256": "344b3449253fdd2bd4f0c0a5bfdad71ffce6d24cc860d2607acd2217b4030ed5",
+   "sha256": "4bc430458e1b3d2f67abc8433e20b914eaf4e53163f60e423a0a1de8ebe8c8d7",
    "medianTexelsPerMetreBefore": 1375
   }
  ]

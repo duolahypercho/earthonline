@@ -126,78 +126,8 @@ def cord():
            anchor="the lamp's foot centre at table height; back +y in the plan (-Z in the GLB)")
 
 
-# ------------------------------------------------------------ laundry line
-def laundry(length=3.0):
-    half = length / 2
-    post, top, eye_z, sag = 3.5 * IN, 1.95, 1.86, 0.11
-    surfs = {'post': Surf('fine_grained_wood', 0.60, srgb8(118, 108, 92), contrast=1.3, rough=0.85, bump=1.0),
-             'peg': Surf('fine_grained_wood', 0.60, srgb8(170, 140, 100), contrast=0.9, rough=0.75, bump=0.8),
-             'rope': Surf('Fabric030', 0.10, srgb8(184, 178, 160), contrast=0.6, rough=0.9, bump=0.8),
-             'iron': Surf('Rust004', 0.30, srgb8(112, 82, 62), contrast=0.8, rough=0.6, bump=0.8, metal=0.5)}
-    M = dict(post='post:wood:aged', peg='peg:wood:aged', rope='rope:fabric:aged', iron='iron:rusted-metal')
-    xa, xb = -half + post / 2, half - post / 2
-    line_z = lambda x: eye_z - sag * (1 - (2 * (x - (xa + xb) / 2) / (xb - xa)) ** 2)
-    pegs = [(-0.92, 0.09, 0.0), (-0.78, -0.13, 1.0), (-0.11, 0.05, 0.0), (0.46, -0.22, 0.0), (0.53, 0.3, 1.0)]     # x, swing (rad), turned
-
-    def make(m):
-        for k, sx in enumerate((-1, 1)):
-            x = sx * half
-            m.box(f'post_{k}', (x - post / 2, -post / 2, 0), (x + post / 2, post / 2, top), M['post'], bevel=0.006, grain='z', skip='-z')
-            m.box(f'cap_{k}', (x - post / 2 - 0.006, -post / 2 - 0.006, top), (x + post / 2 + 0.006, post / 2 + 0.006, top + 0.012), M['iron'], bevel=0.003)
-            ex = x - sx * post / 2
-            m.lathe(f'eye_plate_{k}', (ex, 0, eye_z), (-sx, 0, 0), [(0.012, 0.0), (0.012, 0.003), (0.004, 0.005), (0.003, 0.018)], M['iron'], segs=16, detail=1, collide=False)
-            ring = [V(ex - sx * (0.026 + 0.009 * math.cos(2 * math.pi * i / 16)), 0, eye_z + 0.009 * math.sin(2 * math.pi * i / 16)) for i in range(17)]
-            m.tube(f'eye_{k}', ring, 0.0028, M['iron'], segs=8, detail=1, caps=False, collide=False)
-        n = 60 if m.lod == 0 else 14
-        a, b = xa + 0.030, xb - 0.030
-        path = [V(x, 0, line_z(x)) for x in np.linspace(a, b, n)]
-        m.tube('line', path, 0.0034, M['rope'], segs=8, collide=False)
-        m.lathe('knot', (b - 0.004, 0, line_z(b)), (0, 0, 1), [(0.0, -0.009), (0.008, -0.004), (0.009, 0.003), (0.0, 0.009)], M['rope'], segs=12, detail=1, collide=False)
-        tail = lib.spline([V(b - 0.004, 0.004, line_z(b) - 0.006), V(b - 0.022, 0.010, line_z(b) - 0.09), V(b - 0.012, 0.006, line_z(b) - 0.20), V(b - 0.026, 0.008, line_z(b) - 0.31)], 8)
-        m.tube('tail', tail, 0.0033, M['rope'], segs=8, detail=1, collide=False)
-        for k, (x, swing, flip) in enumerate(pegs):
-            z = line_z(x)
-            made = []
-            for side, sy in (('f', -1), ('b', 1)):
-                # two legs, pinched at the line and splayed below
-                pts = [(0.0036, 0.016), (0.0105, 0.016), (0.0125, -0.058), (0.0052, -0.058), (0.0004, -0.020), (0.0034, -0.008), (0.0030, 0.004)]
-                rings = [[V(x - 0.005, sy * u, z + w) for u, w in pts], [V(x + 0.005, sy * u, z + w) for u, w in pts]]
-                s = m._solid(f'peg_{k}{side}', M['peg'], 'body', 1)
-                if s in m.solids:
-                    m._grid(s, 'side', rings, flip=sy > 0, smooth=20.0, grain='s')
-                    m._cap(s, 'c0', rings[0], (-1, 0, 0))
-                    m._cap(s, 'c1', rings[1], (1, 0, 0))
-                    m._done(s)
-                    made.append(s)
-            coil = [V(x + 0.0058 * (2 * i / 40 - 1), 0.0092 * math.cos(i * 0.62), z - 0.010 + 0.0092 * math.sin(i * 0.62)) for i in range(41)]
-            made.append(m.tube(f'spring_{k}', coil, 0.0009, M['iron'], segs=5, detail=1, collide=False))
-            for s in made:
-                if s in m.solids:
-                    m.turn(s, (0, 1, 0), math.degrees(swing) * 0.5, (x, 0, z))
-                    if flip:
-                        m.turn(s, (1, 0, 0), 24.0, (x, 0, z))
-
-    def paint(c):
-        x, y, z = c.P[..., 0], c.P[..., 1], c.P[..., 2]
-        if c.mat.startswith('post'):
-            c.mix(sstep(0.4, 0.75, c.noise(0.09, 3, 3, (1, 1, 0.25))) * 0.5, srgb8(146, 140, 126))       # silvered by sun
-            c.mix(sstep(0.68, 0.76, c.noise(0.018, 5, 3, (1, 1, 0.05))) * 0.75, srgb8(44, 36, 28), rough=0.9)  # checks
-            low = 1 - sstep(0.04, 0.45, z + (c.noise(0.08, 7) - 0.5) * 0.16)
-            c.mix(low * 0.75, srgb8(56, 48, 34), rough=0.9)
-            c.mix(low * sstep(0.55, 0.7, c.noise(0.02, 9)) * 0.6, srgb8(66, 80, 44))
-            c.mix(np.exp(-((z - eye_z + 0.05) / 0.05) ** 2) * sstep(0.5, 0.75, c.noise(0.012, 11, 3, (1, 1, 0.15))) * 0.55, srgb8(128, 76, 40))
-        elif c.mat.startswith('rope'):
-            c.mix(sstep(0.4, 0.75, c.noise(0.12, 13)) * 0.55, srgb8(110, 104, 84))
-            twist = (np.sin(c.s / 0.0016 + c.t / 0.0021) > 0.55).astype(np.float32)
-            c.mix(twist * 0.3, srgb8(120, 114, 98))
-        elif c.mat.startswith('peg'):
-            k = int(c.name.split('_')[1][0])
-            c.mix(np.full(c.s.shape, 0.4 if k % 2 else 0.0), srgb8(120, 110, 96))
-            c.mix(sstep(0.5, 0.8, c.noise(0.01, 15 + k)) * 0.45, srgb8(92, 78, 60))
-    export('laundry_line', make, surfs, paint, 2048, [], [((sx * half - post / 2, -post / 2, 0), (sx * half + post / 2, post / 2, top)) for sx in (-1, 1)],
-           'two timber posts, eye screws, a sagging cord with a knot and tail, five wooden pegs, modelled from scratch; no clothes',
-           {'length': f'{length} m between post centres (the brief; yard/lot.json draws posts 5.0 m apart)',
-            'not_found': 'post 0.089 square x 1.95, eye at 1.86, sag 0.11, peg 0.074 long: not found, chosen'})
+# ------------------------------------------------------------ laundry line (laundry.py)
+from laundry import laundry
 
 
 # ------------------------------------------------------------ area drain

@@ -150,10 +150,10 @@ SIZES = {
     'mail_pile': (0.444, 0.331, 0.014),
     'stool': (0.330, 0.330, 0.459),
     'ladder': (0.533, 0.516, 1.865),            # folded, leaning back 12 degrees
-    'laundry_line': (3.101, 0.101, 1.962),
+    'laundry_line': (3.060, 0.875, 1.946),
     'area_drain': (0.159, 0.159, 0.008),
     'grill': (0.533, 0.514, 0.914),
-    'bed_double_slept_in': (1.659, 1.950, 1.050),
+    'bed_double_slept_in': (1.636, 1.965, 1.050),
     'coat_on_hook': (0.549, 0.124, 0.880),
     'table_lamp_cloth_shade': (0.380, 0.382, 0.641),
     'cord_lamp_to_socket': (0.075, 0.159, 0.448),  # shares the lamp's origin
@@ -225,7 +225,7 @@ SIZES = {
     'plant_leafy_tall': (0.585, 0.702, 1.347),
     'jacket_over_chair': (0.532, 0.356, 0.738),   # shares the white chair's origin
     'bag_cloth_slumped': (0.434, 0.406, 0.485),
-    'laundry_basket_full': (0.667, 0.543, 0.404),
+    'laundry_basket_full': (0.663, 0.495, 0.398),
     'towel_dish_on_hook': (0.299, 0.127, 0.711),
     'towel_hand_crumpled': (0.289, 0.233, 0.048),
     'outlet_plate_with_plug_cord': (0.636, 0.054, 0.373),
@@ -248,7 +248,8 @@ BOUNDS = {
     'fridge': (-0.438, FRIDGE_BACK, 0.0), 'mini_blind_122x107': (-0.045, 0.0, -0.537),
     'hose_wall_reel': (-0.250, 0.0, -0.279), 'throw_blanket_dark_fringed': (-0.388, 0.488, 0.093),
     'cabinet_filler': (-0.286, -0.198, 0.0), 'furnace_grille': (-0.035, 0.0, -0.835),
-    'bed_double_slept_in': (-0.965, 0.985, 0.0), 'coat_on_hook': (-0.124, 0.0, -0.857),
+    'bed_double_slept_in': (-0.980, 0.985, 0.0), 'laundry_line': (-0.448, 0.427, 0.0),
+    'laundry_basket_full': (-0.261, 0.234, 0.0), 'coat_on_hook': (-0.124, 0.0, -0.857),
     'ladder': (-0.062, 0.454, 0.0), 'grill': (-0.278, 0.236, 0.0),
     'cord_lamp_to_socket': (0.055, 0.214, -0.432), 'outlet_plate': (-0.0074, 0.0, -0.057),
     'shower_rail_curtain': (-0.266, -0.171, 0.066), 'toilet_two_piece': (-0.350, 0.359, 0.0),

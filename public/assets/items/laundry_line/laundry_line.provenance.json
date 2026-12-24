@@ -6,25 +6,61 @@
  "licence": "CC0-1.0",
  "front": "+Z",
  "changes": [
-  "two timber posts, eye screws, a sagging cord with a knot and tail, five wooden pegs, modelled from scratch; no clothes"
+  "two galvanised T posts leaning inward, three sagging cotton cords with tied ends, spring pegs, a towel and a pillowcase, modelled from scratch"
  ],
- "pivotAnchor": "floor centre of footprint; front -Y in model frame, +Z in glTF",
+ "pivotAnchor": "floor, midway between the post feet; front -Y in model frame, +Z in glTF",
  "assets": {
   "laundry_line": {
-   "path": "external/household-items/laundry_line/laundry_line.glb",
-   "sha256": "d30c022adb262016352b82158bdfc3b324075201e2c8b62249ee8afa5e890d2a",
-   "bytes": 1168904,
-   "triangles": 4638,
+   "path": "external/household-items/laundry_line/laundry_line-d91c437b.glb",
+   "sha256": "d91c437b8590276ba6c88fd1b06642a42ba147de2880429361da71d50b3bfe62",
+   "bytes": 1139048,
+   "triangles": 5380,
    "dimensionsM": [
-    3.1009,
-    1.962,
-    0.1009
+    3.0601,
+    1.9464,
+    0.8751
    ],
-   "sourceSha256": "d30c022adb262016352b82158bdfc3b324075201e2c8b62249ee8afa5e890d2a",
-   "sourceBytes": 1168904
+   "sourceSha256": "d91c437b8590276ba6c88fd1b06642a42ba147de2880429361da71d50b3bfe62",
+   "sourceBytes": 1139048
   }
  },
  "sourceFiles": [
+  {
+   "file": "Metal032_2K-JPG_Color.jpg",
+   "page": "https://ambientcg.com/a/Metal032",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Metal032_2K-JPG.zip (zip sha256 4b8884843c490963d5734be036c35639d064e7a817eb61145322f69c6c19895a)",
+   "sha256": "f444c07a08de291049d0dda880d6fca9faae4b172f293f604c87e5e96ad30370",
+   "bytes": 3843751
+  },
+  {
+   "file": "Metal032_2K-JPG_NormalGL.jpg",
+   "page": "https://ambientcg.com/a/Metal032",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Metal032_2K-JPG.zip (zip sha256 4b8884843c490963d5734be036c35639d064e7a817eb61145322f69c6c19895a)",
+   "sha256": "b84a0bfe4639b7e3fac36d04adf1844e0e2654f987a36ece5c966ad77921cd27",
+   "bytes": 1572994
+  },
+  {
+   "file": "Metal032_2K-JPG_Roughness.jpg",
+   "page": "https://ambientcg.com/a/Metal032",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Metal032_2K-JPG.zip (zip sha256 4b8884843c490963d5734be036c35639d064e7a817eb61145322f69c6c19895a)",
+   "sha256": "8a0570593c028cf0eca32a0107d7bc936817f0de7076f1b8b8f48ea7745aee27",
+   "bytes": 2105192
+  },
+  {
+   "file": "Metal032_2K-JPG_Metalness.jpg",
+   "page": "https://ambientcg.com/a/Metal032",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Metal032_2K-JPG.zip (zip sha256 4b8884843c490963d5734be036c35639d064e7a817eb61145322f69c6c19895a)",
+   "sha256": "b65d6b9091747bd81ee58adedcb6209d8ee21b2bde9298d7216989ada85ef622",
+   "bytes": 16545
+  },
   {
    "file": "Fabric030_1K-JPG_Color.jpg",
    "page": "https://ambientcg.com/a/Fabric030",
@@ -123,6 +159,60 @@
    "url": "https://ambientcg.com/get?file=Rust004_1K-JPG.zip (zip sha256 ffb700094aa35ad150da75b94db8b7f014c61b66932461c7777fdc9e566053e3)",
    "sha256": "e59be31d5483ddcdc05f174b0fe373fb9f05b0cc02f897a164bf39bd10da9117",
    "bytes": 319067
+  },
+  {
+   "file": "rough_linen_arm_2k.jpg",
+   "page": "https://polyhaven.com/a/rough_linen",
+   "author": "colormass (photography); Rico Cilliers (processing)",
+   "licence": "CC0-1.0",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/rough_linen/rough_linen_arm_2k.jpg",
+   "sha256": "c5f29705fc1843c15f48ca187bec1d8b61bccb5859cbbf9a8b793eb172f0593b",
+   "bytes": 5194705
+  },
+  {
+   "file": "rough_linen_diff_2k.jpg",
+   "page": "https://polyhaven.com/a/rough_linen",
+   "author": "colormass (photography); Rico Cilliers (processing)",
+   "licence": "CC0-1.0",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/rough_linen/rough_linen_diff_2k.jpg",
+   "sha256": "e71016e08dfebea1dd4e8a2a675e3b617a889a782af782f1abb795906f4db1b4",
+   "bytes": 3607181
+  },
+  {
+   "file": "rough_linen_nor_gl_2k.jpg",
+   "page": "https://polyhaven.com/a/rough_linen",
+   "author": "colormass (photography); Rico Cilliers (processing)",
+   "licence": "CC0-1.0",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/rough_linen/rough_linen_nor_gl_2k.jpg",
+   "sha256": "c5733ad50cfe0f90c546f3d4076590c1c78a4fd1a83c967cc9c92dc8175b99e6",
+   "bytes": 3849356
+  },
+  {
+   "file": "knitted_fleece_arm_2k.jpg",
+   "page": "https://polyhaven.com/a/knitted_fleece",
+   "author": "colormass (photography); Rico Cilliers (processing)",
+   "licence": "CC0-1.0",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/knitted_fleece/knitted_fleece_arm_2k.jpg",
+   "sha256": "033cfff24db4236c529471802b6f701fb5119a8ef9e0dd99d169b876ef970b88",
+   "bytes": 5262922
+  },
+  {
+   "file": "knitted_fleece_diff_2k.jpg",
+   "page": "https://polyhaven.com/a/knitted_fleece",
+   "author": "colormass (photography); Rico Cilliers (processing)",
+   "licence": "CC0-1.0",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/knitted_fleece/knitted_fleece_diff_2k.jpg",
+   "sha256": "7cc9a0bf3adca4a913d79fbe70149729e1ed2cc0ef479a9e9ab020a35d006e3a",
+   "bytes": 3531764
+  },
+  {
+   "file": "knitted_fleece_nor_gl_2k.jpg",
+   "page": "https://polyhaven.com/a/knitted_fleece",
+   "author": "colormass (photography); Rico Cilliers (processing)",
+   "licence": "CC0-1.0",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/knitted_fleece/knitted_fleece_nor_gl_2k.jpg",
+   "sha256": "4a47d8fe66ba1d27e21702ea9b81c94a8b78568d170aa770e049f980150b464b",
+   "bytes": 4438653
   }
  ],
  "sourceFilesChecked": true,
@@ -130,7 +220,7 @@
  "generator": {
   "scripts": {
    "lib.py": "81f4e3cfeb83b1f8599ab31b57bea6579f5dd8a36ef8122a10717d64ba8c1634",
-   "more.py": "c84a12ccc7b5659b96adfa59f11b2c988aaf0be3c33cb328515f0d4c69fd1a14"
+   "laundry.py": "0f49287976350225b4e6de57b15c4a0c548453778140012244fa5cccafcf508b"
   }
  },
  "original": {
@@ -138,6 +228,42 @@
   "link": "not published: original model",
   "licence": "CC0-1.0",
   "files": [
+   {
+    "file": "Metal032_2K-JPG_Color.jpg",
+    "page": "https://ambientcg.com/a/Metal032",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Metal032_2K-JPG.zip (zip sha256 4b8884843c490963d5734be036c35639d064e7a817eb61145322f69c6c19895a)",
+    "sha256": "f444c07a08de291049d0dda880d6fca9faae4b172f293f604c87e5e96ad30370",
+    "bytes": 3843751
+   },
+   {
+    "file": "Metal032_2K-JPG_NormalGL.jpg",
+    "page": "https://ambientcg.com/a/Metal032",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Metal032_2K-JPG.zip (zip sha256 4b8884843c490963d5734be036c35639d064e7a817eb61145322f69c6c19895a)",
+    "sha256": "b84a0bfe4639b7e3fac36d04adf1844e0e2654f987a36ece5c966ad77921cd27",
+    "bytes": 1572994
+   },
+   {
+    "file": "Metal032_2K-JPG_Roughness.jpg",
+    "page": "https://ambientcg.com/a/Metal032",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Metal032_2K-JPG.zip (zip sha256 4b8884843c490963d5734be036c35639d064e7a817eb61145322f69c6c19895a)",
+    "sha256": "8a0570593c028cf0eca32a0107d7bc936817f0de7076f1b8b8f48ea7745aee27",
+    "bytes": 2105192
+   },
+   {
+    "file": "Metal032_2K-JPG_Metalness.jpg",
+    "page": "https://ambientcg.com/a/Metal032",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Metal032_2K-JPG.zip (zip sha256 4b8884843c490963d5734be036c35639d064e7a817eb61145322f69c6c19895a)",
+    "sha256": "b65d6b9091747bd81ee58adedcb6209d8ee21b2bde9298d7216989ada85ef622",
+    "bytes": 16545
+   },
    {
     "file": "Fabric030_1K-JPG_Color.jpg",
     "page": "https://ambientcg.com/a/Fabric030",
@@ -236,6 +362,60 @@
     "url": "https://ambientcg.com/get?file=Rust004_1K-JPG.zip (zip sha256 ffb700094aa35ad150da75b94db8b7f014c61b66932461c7777fdc9e566053e3)",
     "sha256": "e59be31d5483ddcdc05f174b0fe373fb9f05b0cc02f897a164bf39bd10da9117",
     "bytes": 319067
+   },
+   {
+    "file": "rough_linen_arm_2k.jpg",
+    "page": "https://polyhaven.com/a/rough_linen",
+    "author": "colormass (photography); Rico Cilliers (processing)",
+    "licence": "CC0-1.0",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/rough_linen/rough_linen_arm_2k.jpg",
+    "sha256": "c5f29705fc1843c15f48ca187bec1d8b61bccb5859cbbf9a8b793eb172f0593b",
+    "bytes": 5194705
+   },
+   {
+    "file": "rough_linen_diff_2k.jpg",
+    "page": "https://polyhaven.com/a/rough_linen",
+    "author": "colormass (photography); Rico Cilliers (processing)",
+    "licence": "CC0-1.0",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/rough_linen/rough_linen_diff_2k.jpg",
+    "sha256": "e71016e08dfebea1dd4e8a2a675e3b617a889a782af782f1abb795906f4db1b4",
+    "bytes": 3607181
+   },
+   {
+    "file": "rough_linen_nor_gl_2k.jpg",
+    "page": "https://polyhaven.com/a/rough_linen",
+    "author": "colormass (photography); Rico Cilliers (processing)",
+    "licence": "CC0-1.0",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/rough_linen/rough_linen_nor_gl_2k.jpg",
+    "sha256": "c5733ad50cfe0f90c546f3d4076590c1c78a4fd1a83c967cc9c92dc8175b99e6",
+    "bytes": 3849356
+   },
+   {
+    "file": "knitted_fleece_arm_2k.jpg",
+    "page": "https://polyhaven.com/a/knitted_fleece",
+    "author": "colormass (photography); Rico Cilliers (processing)",
+    "licence": "CC0-1.0",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/knitted_fleece/knitted_fleece_arm_2k.jpg",
+    "sha256": "033cfff24db4236c529471802b6f701fb5119a8ef9e0dd99d169b876ef970b88",
+    "bytes": 5262922
+   },
+   {
+    "file": "knitted_fleece_diff_2k.jpg",
+    "page": "https://polyhaven.com/a/knitted_fleece",
+    "author": "colormass (photography); Rico Cilliers (processing)",
+    "licence": "CC0-1.0",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/knitted_fleece/knitted_fleece_diff_2k.jpg",
+    "sha256": "7cc9a0bf3adca4a913d79fbe70149729e1ed2cc0ef479a9e9ab020a35d006e3a",
+    "bytes": 3531764
+   },
+   {
+    "file": "knitted_fleece_nor_gl_2k.jpg",
+    "page": "https://polyhaven.com/a/knitted_fleece",
+    "author": "colormass (photography); Rico Cilliers (processing)",
+    "licence": "CC0-1.0",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/knitted_fleece/knitted_fleece_nor_gl_2k.jpg",
+    "sha256": "4a47d8fe66ba1d27e21702ea9b81c94a8b78568d170aa770e049f980150b464b",
+    "bytes": 4438653
    }
   ]
  }

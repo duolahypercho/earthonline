@@ -11,27 +11,22 @@
   "quilt with a thrown-back corner and wool blanket settled by the cloth solver",
   "two unequal pillows, one with a head dent",
   "scanned CC0 cloth and wood at true size",
-  "bed_double_slept_in: triangles 51290 to 30353 by an error-bounded edge collapse: 99.9% of the surface within 0.49 mm, all within 0.55 mm, both ways; nodes, materials and pictures unchanged (things/thin/THIN.md)"
+  "1.52 x 1.27 m wool blanket, 6 mm, with a stitched binding, thrown back over the foot corner"
  ],
  "pivotAnchor": "floor centre of footprint; front +Z",
  "assets": {
   "bed_double_slept_in": {
-   "path": "external/household-items/bed_double_slept_in/bed_double_slept_in-c4f43dd7.glb",
-   "sha256": "c4f43dd7661e3c9cc0c2d6f4d20bf6b380fcd0c7276553ee94adfa1d13e6f22e",
-   "bytes": 12168228,
-   "triangles": 30353,
+   "path": "external/household-items/bed_double_slept_in/bed_double_slept_in-e4da50c9.glb",
+   "sha256": "e4da50c948cb29bdd333e4bcb87cc05140580c9aec2abb8a0aba3000e2345fc9",
+   "bytes": 12934584,
+   "triangles": 58670,
    "dimensionsM": [
-    1.6594,
+    1.6361,
     1.05,
-    1.95
+    1.965
    ],
-   "sourceSha256": "794101b5a2736ea6e9595be28372283d88101ae85cb06b30dce980c82b88a726",
-   "sourceBytes": 19580744,
-   "thinnedFrom": {
-    "sha256": "cb3d26ab82f64f5496b69e7becbf4900cfce46ddf0126026cac195d5aae37d12",
-    "bytes": 12768120,
-    "triangles": 51290
-   }
+   "sourceSha256": "40bdf817a2c9f6f6ad92867b4c560f780a599f4879a4f3a74ccd7c1e5f61c185",
+   "sourceBytes": 19092528
   }
  },
  "sourceFiles": [
@@ -128,16 +123,18 @@
  ],
  "generator": {
   "scripts": {
-   "bed.py": "c788b411234dc9564ea7dc2b2e6376734021c8df277180eeb6b8e2e56d88b743",
+   "bed.py": "9b092b254e12b46479be832bfbb2767c0c4b94a4e035c543910d03c94159a652",
+   "c1/blanket.py": "506e4b2bdf0c73d903788d03d838971068aaa616fd39b7de69fe931f786abff1",
    "drape.py": "11af56e44664b784a249c7b09f6792ca511d830654be5c3e4191d884fdb5524d",
+   "softsim.py": "7f3670572127ed4c0329cae8db96b74082785ca8ac1d29801c0c0903a29fecba",
    "cloth.py": "d6d3cfaa19fb36194d2593df10eb2703218941af338761aa17d0353fcab97c60",
    "tex.py": "6239e3da4df3fe5bff6e5a054830a00593a4e91beb9dac1d2d76ac23e8fc2c76",
-   "export.py": "7dcd05e44ec3d457ad9c241565accf390979b3eff4bce6060d1a88cf02e6219b",
+   "export.py": "92ed30ae71071d89d414b00b5c8bf56969985cd3988266a534b02ad4830f8226",
    "glbw.py": "6570b459647820bfce210e7991b88d78efeee787abbd5e35f070d63094aea0b7",
-   "items_cfg.py": "f4b6fa9491f59a0e9e3bf6a3457de246b036eb3943c354b9c8de086a4c38b041"
+   "items_cfg.py": "2588cdabf50972077771eeb294f5602fd274c9c7a45f02f04b89efc602799499"
   },
   "blender": "5.3.0",
-  "date": "2026-12-23"
+  "date": "2026-12-24"
  },
  "original": {
   "author": "made by script; fabric scans by colormass and Rico Cilliers, wood scan by Dimitrios Savva and Rico Cilliers",
@@ -238,19 +235,19 @@
  },
  "halvedPictures": [
   {
-   "sourceSha256": "10a39336cfa143f094d6b0ec7c7cc1b24d3f8ac01a0c7005740d2f3520d8b3a9",
-   "sha256": "412a4aaec7fb8ce36a5b7d472c0db2e80e25ee5c8c8de0ca60ecb8439ec2e17a",
-   "medianTexelsPerMetreBefore": 1431
+   "sourceSha256": "101a11f8e41ed33692a2bf718d749ac238ca98b44ae648cd62a91f661416a433",
+   "sha256": "8c5384cc16c0249c3becb5f355764a8e8a9aca807fa190ee95edb9f38257947a",
+   "medianTexelsPerMetreBefore": 1233
   },
   {
-   "sourceSha256": "29b076400db5725c127981337bcc20d2d2b82d33761e7e014d4e73492540c5b8",
-   "sha256": "66312e991963a3267a3e5ffa89a3e1b2f6adc215c7ba63a010bc27dce2f256cb",
-   "medianTexelsPerMetreBefore": 1431
+   "sourceSha256": "ac1c4fa2ca3c0eb4a266c87d56948b77a04482ed17a7d48389f57cdebb963198",
+   "sha256": "297e02bc25ebb3038848e555f73762c6b7a8fece9e42040d2234079e60776d95",
+   "medianTexelsPerMetreBefore": 1233
   },
   {
-   "sourceSha256": "820246552957a8351c993674d86f46549af9e2f77aae9ac86bb22d499a3270ba",
-   "sha256": "b82ace98c19db8a533978789eece8f8b5aaa15580e005121dd9402e8c22af322",
-   "medianTexelsPerMetreBefore": 1431
+   "sourceSha256": "d208f3983cf5fc547b11f291ccc11e811025779f5d5b651a00429c5032634bbf",
+   "sha256": "23903412184f4bf5899cb3202dc5f69b021a28a54169742346ba5492127afa29",
+   "medianTexelsPerMetreBefore": 1233
   }
  ]
 }

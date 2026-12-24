@@ -7,23 +7,23 @@
  "front": "+Z",
  "changes": [
   "basket modelled with real slots and hand holes; clothes settled into it by cloth simulation",
+  "towel, jeans, two tees, a striped top, a sock and a sweatshirt sleeve, each 3.4 to 6 mm thick; towel and sleeve hang over the rim; unseen faces removed",
   "colours, stripes, seams, fading, scratches and dirt drawn by script; linen and boucle scans for the grain"
  ],
  "pivotAnchor": "see meta; front +Z",
  "assets": {
   "laundry_basket_full": {
-   "path": "external/household-items/laundry_basket_full/laundry_basket_full.glb",
-   "sha256": "25d33a8517d8485434cc1773077cc3193022a8d388f334ae34d0bb53cfea1cce",
-   "bytes": 2121444,
-   "triangles": 8820,
+   "path": "external/household-items/laundry_basket_full/laundry_basket_full-908f5139.glb",
+   "sha256": "908f51396c09fee99bd74320f5499c8cdee3deb9f8436f35da7d1fcdba483f45",
+   "bytes": 2590120,
+   "triangles": 10570,
    "dimensionsM": [
-    0.6667,
-    0.4043,
-    0.5433
+    0.663,
+    0.3983,
+    0.4949
    ],
-   "thinSheet": true,
-   "sourceSha256": "25d33a8517d8485434cc1773077cc3193022a8d388f334ae34d0bb53cfea1cce",
-   "sourceBytes": 2121444
+   "sourceSha256": "908f51396c09fee99bd74320f5499c8cdee3deb9f8436f35da7d1fcdba483f45",
+   "sourceBytes": 2590120
   }
  },
  "sourceFiles": [
@@ -66,7 +66,7 @@
  ],
  "generator": {
   "scripts": {
-   "basket.py": "b4ff4986cb1adc22831f8452a59aa6d6234b3187b70871819c4955c357289809",
+   "basket.py": "9a6aa405be0931913cadb6e6d0f00d1b1fb143c1b33c32837ee91950c59c5f35",
    "clothlib.py": "b1618815520e6d370f2f4fdddccfbb000e120a61656dfc711df6002462676ece",
    "lib.py": "8dd69ea8e795bda0387445f1583e3658c2deab19e9dcab9f07ad898f2c9435b6",
    "glbw.py": "e288762bff629e2cc90c5ab3eed6e5b14f80eb53c5973984b4512a58f3f0d388",

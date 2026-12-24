@@ -64,6 +64,11 @@ for man, ids in (('pieces/fabrics/manifest.csv', c.get('fabrics', [])), ('pieces
         key = row['file'] if 'weathered' in row.get('file', '') else row.get('id')
         if row.get('id') in ids or any(i in row['file'] for i in ids):
             src_files.append(dict(file=row['file'], author=row['author'], page=row['link'], url=row['download_url'], licence=row['licence'], sha256=row['sha256'], bytes=int(row['bytes'])))
+for slug in c.get('extern', []):                                # scans kept in the repository's external/cc0
+    who = {'american_walnut_veneer': 'Jenelle van Heerden'}[slug]
+    for m_ in ('diff', 'nor_gl', 'arm'):
+        p = f'{ROOT}/../earth-online/external/cc0/polyhaven/{slug}/{slug}_{m_}_2k.jpg'; b = open(p, 'rb').read()
+        src_files.append(dict(file=f'external/cc0/polyhaven/{slug}/{slug}_{m_}_2k.jpg', author=who, page=f'https://polyhaven.com/a/{slug}', licence='CC0-1.0', sha256=hashlib.sha256(b).hexdigest(), bytes=len(b)))
 for p in c.get('local', []):
     b = open(f'{ROOT}/{p}', 'rb').read()
     src_files.append(dict(file=p, author=c['author'], licence=c['licence'], sha256=hashlib.sha256(b).hexdigest(), bytes=len(b), generated=True))
