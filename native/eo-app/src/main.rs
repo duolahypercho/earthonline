@@ -3401,6 +3401,22 @@ fn set_tree_list_switches(args: &Args) {
 
 /// `play_solids`: play's collision world will take the drawn solids (eo-player solids.rs):
 /// the landmarks' meshes are kept for it and the planner's city shared with it.
+/// The planner's city on a thread of its own, started as soon as the city is loaded.
+///
+/// What it reads that somebody in this process sets: the roof colours (installed here first, as
+/// the kit's thread does; the build itself holds none, the planner reads them later), and the
+/// ground and height scales (`eo_data::groundscale`, set by the switches before `City::load`
+/// reads them). Its other inputs are the city, the tenancy files and the exclusions file.
+/// `eo_kit`'s planning switches, the street's options and the wall and plant settings are read
+/// when a building is planned, not here.
+fn planner_city_job(city: Arc<City>, repo_root: std::path::PathBuf) -> std::thread::JoinHandle<Result<Arc<eo_kit::city::KitCity>, String>> {
+    std::thread::spawn(move || {
+        eo_data::roof_colours::install(&repo_root);
+        let tenancy = eo_kit::tenancy::Tenancy::load(&repo_root)?;
+        Ok(Arc::new(eo_kit::city::KitCity::build(&city, &tenancy, &eo_kit::city::load_exclusions())))
+    })
+}
+
 fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool) -> Result<World> {
     let mut laps = startup::Laps::new();
     let launch = std::env::args().skip(1).collect::<Vec<_>>();
@@ -3464,6 +3480,9 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     let t = Instant::now();
     let city = Arc::new(City::load(&paths)?);
     let city_ms = t.elapsed().as_secs_f64() * 1e3;
+    // (the walk-in house) the planner's city, once: built beside the load, and handed to the kit's thread.
+    let mut kit_city_job = (eo_render::kit::enterable_houses() && eo_render::enterable::house_interior_detail())
+        .then(|| planner_city_job(city.clone(), paths.repo_root.clone()));
     if use_site_driveways {
         let find = |id: &str| city.buildings.iter().find(|b| b.id.trim_start_matches("sf-building-") == id);
         let canopy = find(gas_station::CANOPY_ID).ok_or_else(|| anyhow::anyhow!("missing the fuel canopy's footprint ({})", gas_station::CANOPY_ID))?;
@@ -3816,6 +3835,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     let finishes = (args.beaver_house && args.house_finishes)
         .then(|| house::Finishes::load(&paths.repo_root, args))
         .transpose()?;
+    laps.lap("load: claims, house finishes");
     let house = if args.beaver_house {
         let record = city.buildings.iter().find(|b| house::owns(&b.id)).ok_or_else(|| anyhow::anyhow!("missing Beaver Street house footprint"))?;
         landmark_claims.insert(house::ID.to_string());
@@ -3825,13 +3845,19 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     // (`--enterable-houses` + `--house-interior-detail`) furnished interior, Cycles-baked F_UV0_MAPS
     // hero assets, warm ceiling lighting, local reflection probes, and walkable furniture collision
     // for the featured Sunset stucco-row house on 37th Avenue.
+    laps.lap("load: Beaver Street house");
+    let mut kit_city_made = None;
     let (stucco_house, mut stucco_house_hero_lib) = if eo_render::kit::enterable_houses()
         && eo_render::enterable::house_interior_detail()
         && let (Some(sw), Some(kl)) = (street_world.as_deref(), kit_lib.as_ref())
     {
-        let tenancy = eo_kit::tenancy::Tenancy::load(&paths.repo_root).map_err(|e| anyhow::anyhow!("{e}"))?;
-        let kc = eo_kit::city::KitCity::build(&city, &tenancy, &eo_kit::city::load_exclusions());
-        match kit_doors::walk_in_house(&kc, &city, sw) {
+        let job = kit_city_job.take().ok_or_else(|| anyhow::anyhow!("the planner's city was not asked for"))?;
+        let kc = job.join().map_err(|_| anyhow::anyhow!("the planner's city did not build"))?.map_err(|e| anyhow::anyhow!("{e}"))?;
+        kit_city_made = Some(kc.clone());
+        laps.lap("load: walk-in house, the kit city to find it");
+        let found = kit_doors::walk_in_house(&kc, &city, sw);
+        laps.lap("load: walk-in house, finding it");
+        match found {
             Some(entry) => {
                 let (interior, hero_lib) = house_furnishings::StuccoHouseInterior::build_for_entry(
                     &paths.repo_root,
@@ -3847,6 +3873,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
         (None, None)
     };
     // (`--supermarket`) the walkable Bay Market on its footprint, claimed from the kit and the far layer.
+    laps.lap("load: walk-in stucco house");
     let mut supermarket_loaded = if args.supermarket {
         let record = city.buildings.iter().find(|b| supermarket::owns(&b.id)).ok_or_else(|| anyhow::anyhow!("missing the Bay Market's footprint ({})", supermarket::ID))?;
         landmark_claims.insert(supermarket::ID.to_string());
@@ -3854,6 +3881,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
         Some(supermarket::Supermarket::load(record, &ground, &paths.repo_root, kit_lib.as_ref().unwrap(), &mut authored.materials)?)
     } else { None };
     // (`--gas-station`) the hand-built fuel station on its lot, claimed from the kit and the far layer.
+    laps.lap("load: supermarket");
     let mut gas_station_loaded = if args.gas_station {
         let find = |id: &str| city.buildings.iter().find(|b| b.id.trim_start_matches("sf-building-") == id);
         let canopy = find(gas_station::CANOPY_ID).ok_or_else(|| anyhow::anyhow!("missing the fuel canopy's footprint ({})", gas_station::CANOPY_ID))?;
@@ -3886,6 +3914,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
         }
         None
     };
+    laps.lap("load: gas station");
     // (`--subway-art`, with `--subway`) Embarcadero station's baked art, on the layout the deck builds
     // on eo-net's ground (the elevation grid: game.rs `decks_of`), so the art stands on the collision.
     let mut station = if eo_landmarks::features::subway() && eo_landmarks::features::subway_art() {
@@ -3893,6 +3922,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
         eprintln!("subway: {} station art, {} triangles", station::STATION, st.triangles());
         Some(st)
     } else { None };
+    laps.lap("load: station art");
     // (`--park-aaa-assets`) Golden Gate Park Cycles-baked hero & CC0 scanned GLBs (with the park, on in the play look;
     // suppresses only procedural stand-ins whose GLBs actually loaded from disk).
     eo_landmarks::park_aaa::clear_anchors();
@@ -3908,6 +3938,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
         eo_landmarks::park_aaa::set_suppressed(0);
         None
     };
+    laps.lap("load: park hero assets");
     // Kit buildings: every building the authored registry does not draw.
     let t = Instant::now();
     let mut kit_set = None;
@@ -3946,7 +3977,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     eo_street::options::set_urban_curb_edges(args.urban_curb_edges);
         eo_render::wall_settings::set_city(scoped_settings::in_city, eo_data::geo::GeoFrame::of_city(&city.meta));
         eo_render::veg_family::catalog::plant_settings::set_city(scoped_settings::in_city, eo_data::geo::GeoFrame::of_city(&city.meta));
-        kit_city_rx = Some(eo_render::kit::spawn_kit_city(city.clone(), paths.repo_root.clone(), set.palette.clone(), args.streets, street_tag));
+        kit_city_rx = Some(eo_render::kit::spawn_kit_city_from(kit_city_made.take(), city.clone(), paths.repo_root.clone(), set.palette.clone(), args.streets, street_tag));
         set.streets = street_world.clone();
         kit_set = Some(Arc::new(set));
         // (`--shop-light`, `--neon-lights`) the shop windows' & neon signs' lights are placed
@@ -3961,6 +3992,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
             shop_lights = Some(((level, neon), lights));
         }
     }
+    laps.lap("load: kit buildings");
     let house_has_scans = finishes.as_ref().is_some_and(|f| !f.scans.is_empty());
     let finish_maps = finishes.map(house::Finishes::into_maps).unwrap_or_default();
     let house_layer_count = finish_maps.len() as u32;
@@ -3974,6 +4006,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     // (`--uv0-maps`) Phase 3 `F_UV0_MAPS` hero libraries (`station_modular`, `ggb_heroes`, `city_heroes`):
     // loaded and texture-registered before the kit bake thread starts, then instanced onto `scene`
     // below after terrain detail relief is installed (`--no-uv0-maps` skips loading and keeps UV0_MAPS off).
+    laps.lap("load: finish, market and park maps");
     let mut hero_uv0 = models::HeroUv0Registry::new();
     let mut station_modular_idx: Option<usize> = None;
     let mut station_heroes_idx: Option<usize> = None;
@@ -4015,6 +4048,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
         }
     }
     // (`--model-lods`) the levels are kept beside the cluster cache.
+    laps.lap("load: station, bridge, city and tunnel heroes");
     eo_render::model_lods::set_cache_dir(cache_dir(args).map(|d| d.join("geometry")));
     // (`--house-plans`) the items the plans in play place: nothing is read without such a plan.
     let mut house_items = (uv0_maps_enabled() && kit_lib.is_some() && eo_render::kit::enterable_houses() && eo_render::enterable::house_plans())
@@ -4027,6 +4061,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
         hero_uv0_maps.extend(items.lib.take_texture_maps());
     }
     // (`--front-fittings`) the fronts' items, their maps after those
+    laps.lap("load: house items");
     let mut front_fittings = (eo_kit::fittings::enabled() && uv0_maps_enabled() && kit_lib.is_some())
         .then(|| house_items::load_fittings(&paths.repo_root, &mut authored.materials))
         .flatten();
