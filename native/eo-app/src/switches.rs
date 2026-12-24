@@ -251,7 +251,7 @@ pub const SWITCHES: &[Switch] = &[
     row("--full-far-crowns", "--no-full-far-crowns", C::Args, L::Leaves, false, false, "eo-render tree_impostors::set_full_far (main.rs)", "(opt-in, with --tree-impostors) the impostor outline keeps the three views' mean coverage, camera and far shadow")
         .probe(|a, _| Some(a.props2.full_far_crowns))
         .calls(&["tree_impostors::set_full_far("]),
-    row("--leaf-light", "--no-leaf-light", C::Args, L::Leaves, false, false, "eo-props crown_light::set_enabled (main.rs)", "(opt-in, with --natural-leaves) street trees' leaves lit by their place in the crown and a leaf's measured reflectance and transmittance, near and far")
+    row("--leaf-light", "--no-leaf-light", C::Args, L::Leaves, false, false, "eo-props crown_light::set_enabled (main.rs)", "(opt-in, with --natural-leaves) street, park, hill and yard trees' leaves lit by their place in the crown and a leaf's measured reflectance and transmittance, near and far")
         .probe(|a, _| Some(a.props2.leaf_light))
         .calls(&["crown_light::set_enabled("]),
     row("--prop-room-light", "--no-prop-room-light", C::Args, L::Leaves, false, false, "eo-render props_yards::set_room_light (main.rs)", "(opt-in, with --interior-volumes) plants and other props take the registered rooms' light as walls do: sky and sun sealed by the room, open toward its portals, its bounce")
@@ -263,6 +263,9 @@ pub const SWITCHES: &[Switch] = &[
     row("--plant-pictures", "--no-plant-pictures", C::Args, L::Leaves, false, false, "eo-render tree_impostors::plant_pictures::set_enabled (main.rs); eo-app props.rs `picture_bake`", "(opt-in, with --tree-impostors) a far picture for every library plant with none, by its size; plants placed by hand hand over to it")
         .probe(|a, _| Some(a.props2.plant_pictures))
         .calls(&["plant_pictures::set_enabled(", "plant_pictures::enabled("]),
+    row("--park-tree-pictures", "--no-park-tree-pictures", C::Args, L::Leaves, false, false, "eo-render tree_impostors::park_pictures::set_enabled (main.rs)", "(opt-in, with --tree-impostors) a far hill, park or woodland tree draws as a picture of its own model, not a drawn card")
+        .probe(|a, _| Some(a.props2.park_tree_pictures))
+        .calls(&["park_pictures::set_enabled("]),
     row("--tree-shadow-detail", "--no-tree-shadow-detail", C::Args, L::Leaves, false, false, "eo-render props::set_tree_shadow_detail (main.rs)", "(opt-in, with --tree-impostors) a street tree casts into the two nearer sun cascades from its middle level")
         .probe(|a, _| Some(a.props2.tree_shadow_detail))
         .calls(&["props::set_tree_shadow_detail("]),

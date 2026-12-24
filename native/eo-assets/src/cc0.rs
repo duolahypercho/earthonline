@@ -332,6 +332,11 @@ pub struct CookedSet {
 }
 
 impl CookedSet {
+    /// The largest height any texel of any level can decode to (RHM's blue), 0 to 1.
+    pub fn height_max(&self) -> f32 {
+        self.maps[2].iter().map(|level| crate::bc7::blocks_blue_max(level)).max().map_or(1.0, |m| f32::from(m) / 255.0)
+    }
+
     pub fn bytes(&self) -> u64 {
         self.maps.iter().flatten().map(|v| v.len() as u64).sum()
     }

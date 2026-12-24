@@ -73,6 +73,7 @@ pub fn rules_cache_tag() -> String {
         roof_measured::cache_tag(),
         archetypes::stucco_row::cache_tag(),
         elevation::real_doors_cache_tag(),
+        elevation::smooth_doors_cache_tag().to_string(),
         pipeline::row_front_cache_tag().to_string(),
         pipeline::low_frontage_cache_tag(),
         relief::cache_tag(),

@@ -138,7 +138,7 @@ fn shop_leaf(p: &Part) -> bool {
 
 /// The doors of the shops on the plan's ground floor, in the plan's order.
 /// A double door swings as one leaf, as every other door here.
-fn shop_doors(plan: &Plan) -> impl Iterator<Item = FrontDoor> {
+pub fn shop_doors(plan: &Plan) -> impl Iterator<Item = FrontDoor> {
     let mut apertures: Vec<&str> = vec![];
     for a in plan.parts.iter().filter(|p| shop_leaf(p)).filter_map(|p| p.meta.get("aperture")?.as_str()) {
         if !apertures.contains(&a) {

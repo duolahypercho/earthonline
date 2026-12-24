@@ -4,6 +4,7 @@
 
 pub mod bc; // BC7 for the renderer's cooked textures (tree impostors)
 pub mod cache;
+pub mod bc7; // the largest height a packed block can hold (`--hex-weight-skip`)
 pub mod cc0; // the CC0 texture sets read from outside the repository
 pub mod virtual_texture;
 pub mod facade_detail; // facade

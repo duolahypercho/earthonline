@@ -935,6 +935,8 @@ pub struct PeopleHeroGpu {
     frame_buf: wgpu::Buffer,
     ssss_params_buf: wgpu::Buffer,
     ground_bounce_buf: wgpu::Buffer,
+    /// (`--hero-bounce-light`) the near people's irradiance from the radiance cache.
+    bounce: Option<bounce_light::BounceLight>,
     /// Detail pack & HD head/body/DNA skin-aux/wrinkle textures (swappable if HD layers attach later).
     detail_views: [wgpu::TextureView; 7], // pore, face_zones, iris_atlas, hair_strands, hair_flow, cloth_weave, fur_shells
     hd_views: Mutex<[wgpu::TextureView; 8]>, // hd_albedo, hd_normal, hd_hair_albedo, hd_hair_aux, hd_body_albedo, hd_body_normal, dna_skin_aux, dna_wrinkle_normal
@@ -1084,6 +1086,59 @@ fn preprocess_ifdef(src: &str, active_tag: &str) -> String {
 }
 
 pub mod station_lamps;
+pub mod bounce_light;
+
+/// Group 0 of the hero skin, eye, hair, fur and strand draws.
+pub(crate) fn draw_layout_entries(inset: bool, bounce: bool) -> Vec<wgpu::BindGroupLayoutEntry> {
+    let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry { binding, visibility, ty, count: None };
+    let ubuf = wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None };
+    let sbuf = |read_only| wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only }, has_dynamic_offset: false, min_binding_size: None };
+    let tex_arr = |b| entry(b, wgpu::ShaderStages::FRAGMENT, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false });
+    let tex_2d = |b| entry(b, wgpu::ShaderStages::FRAGMENT, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false });
+    let vf = wgpu::ShaderStages::VERTEX_FRAGMENT;
+    let fs = wgpu::ShaderStages::FRAGMENT;
+    let mut entries = vec![
+        entry(0, vf, ubuf),
+        entry(1, vf, sbuf(true)),
+        entry(2, vf, sbuf(true)),
+        tex_arr(3),
+        tex_arr(4),
+        tex_arr(5),
+        tex_arr(6),
+        tex_arr(7),
+        tex_arr(8),
+        tex_arr(9),
+        tex_2d(10),
+        tex_2d(11),
+        tex_2d(12),
+        tex_2d(13),
+        tex_2d(14),
+        entry(15, fs, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+        entry(16, fs, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+        tex_arr(17),
+        tex_arr(18),
+        tex_2d(19),
+        tex_2d(20),
+        // Phase 1 Unified DNA, Local SF Probe & GPU 3D Strand DOM
+        tex_arr(21),
+        tex_arr(22),
+        entry(23, fs, sbuf(true)),
+        tex_arr(24),
+        entry(25, fs, sbuf(true)),
+        entry(26, fs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
+        tex_2d(27),
+        entry(28, fs, ubuf),
+        entry(29, fs, sbuf(true)),
+    ];
+    if inset {
+        entries.push(entry(30, fs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }));
+        entries.push(entry(31, fs, ubuf));
+    }
+    if bounce {
+        entries.push(entry(bounce_light::BINDING, fs, sbuf(true)));
+    }
+    entries
+}
 
 /// Build validated WGSL source for each dedicated hero module (also used by compilation tests).
 pub fn hero_shader_sources(features: HeroPeopleFeatures, debug_ids: bool) -> HeroShaderSources {
@@ -1129,14 +1184,14 @@ pub fn hero_shader_sources(features: HeroPeopleFeatures, debug_ids: bool) -> Her
         light_field_receivers: field_header.is_some(),
         morph: crate::wgsl!("people_skin_morph.wgsl").to_string(),
         ground_bounce: format!("{}\n{}", crate::look::look_common_source(), crate::wgsl!("people_hero_ground_bounce.wgsl")),
-        skin: format!("{skin_header}{inset}\n{cloth}\n{}\n{}", crate::wgsl!("people_hero_skin.wgsl"), ids_wrap(&[("hero_skin_fs", "hero_skin_eval")])),
-        eye: format!("{receiver_header}{inset}\nconst HEYE_SOURCE_CHART: bool = {};\n{}\n{}", features.eye_chart, crate::wgsl!("people_hero_eye.wgsl"), ids_wrap(&[("hero_eye_fs", "hero_eye_eval")])),
-        hair: format!(
+        skin: bounce_light::apply(format!("{skin_header}{inset}\n{cloth}\n{}\n{}", crate::wgsl!("people_hero_skin.wgsl"), ids_wrap(&[("hero_skin_fs", "hero_skin_eval")]))),
+        eye: bounce_light::apply(format!("{receiver_header}{inset}\nconst HEYE_SOURCE_CHART: bool = {};\n{}\n{}", features.eye_chart, crate::wgsl!("people_hero_eye.wgsl"), ids_wrap(&[("hero_eye_fs", "hero_eye_eval")]))),
+        hair: bounce_light::apply(format!(
             "{header}{}\n{}",
             crate::wgsl!("people_hero_hair.wgsl"),
             ids_wrap(&[("hero_hair_core_fs", "hero_hair_core_eval"), ("hero_hair_fringe_fs", "hero_hair_fringe_eval")])
-        ),
-        fur: format!("{header}{}\n{fur_ids_wrap}", crate::wgsl!("people_hero_fur.wgsl")),
+        )),
+        fur: bounce_light::apply(format!("{header}{}\n{fur_ids_wrap}", crate::wgsl!("people_hero_fur.wgsl"))),
         ssss_h: preprocess_ifdef(ssss_raw, "h"),
         ssss_v: preprocess_ifdef(ssss_raw, "v"),
         velocity: hero_velocity_shader_source(),
@@ -2407,46 +2462,8 @@ impl PeopleHeroGpu {
         // 2. Shared Group 0 layout for Hero Skin / Eye / Hair / Strand draw pipelines
         let vf = wgpu::ShaderStages::VERTEX_FRAGMENT;
         let fs = wgpu::ShaderStages::FRAGMENT;
-        let draw_entries = {
-            let mut entries = vec![
-                entry(0, vf, ubuf),
-                entry(1, vf, sbuf(true)),
-                entry(2, vf, sbuf(true)),
-                tex_arr(3),
-                tex_arr(4),
-                tex_arr(5),
-                tex_arr(6),
-                tex_arr(7),
-                tex_arr(8),
-                tex_arr(9),
-                tex_2d(10),
-                tex_2d(11),
-                tex_2d(12),
-                tex_2d(13),
-                tex_2d(14),
-                entry(15, fs, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
-                entry(16, fs, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
-                tex_arr(17),
-                tex_arr(18),
-                tex_2d(19),
-                tex_2d(20),
-                // Phase 1 Unified DNA, Local SF Probe & GPU 3D Strand DOM
-                tex_arr(21),
-                tex_arr(22),
-                entry(23, fs, sbuf(true)),
-                tex_arr(24),
-                entry(25, fs, sbuf(true)),
-                entry(26, fs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
-                tex_2d(27),
-                entry(28, fs, ubuf),
-                entry(29, fs, sbuf(true)),
-            ];
-            if inset.is_some() {
-                entries.push(entry(30, fs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }));
-                entries.push(entry(31, fs, ubuf));
-            }
-            entries
-        };
+        let bounce = bounce_light::built().then(|| bounce_light::BounceLight::new(d));
+        let draw_entries = draw_layout_entries(inset.is_some(), bounce.is_some());
         let draw_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("hero-draw-bgl"),
             entries: &draw_entries,
@@ -2502,6 +2519,7 @@ impl PeopleHeroGpu {
             &dom_views.2,
             &ground_bounce_buf,
             inset.as_ref(),
+            bounce.as_ref(),
         );
         // 6. Dedicated Jimenez 2-Pass Separable SSS Pipelines (`people_hero_ssss.wgsl`, only when `sss` on)
         let (ssss_h_bgl, ssss_v_bgl) = if features.sss {
@@ -3055,6 +3073,7 @@ impl PeopleHeroGpu {
             frame_buf,
             ssss_params_buf,
             ground_bounce_buf,
+            bounce,
             detail_views,
             hd_views: Mutex::new(hd_views),
             probe_binding: Mutex::new((probe_cube_standin, probe_sh_standin)),
@@ -3207,6 +3226,7 @@ impl PeopleHeroGpu {
         dom_u_buf: &wgpu::Buffer,
         ground_bounce_buf: &wgpu::Buffer,
         inset: Option<&inset::Shadow>,
+        bounce: Option<&bounce_light::BounceLight>,
     ) -> wgpu::BindGroup {
         let entries = {
             let mut bindings = vec![
@@ -3241,6 +3261,9 @@ impl PeopleHeroGpu {
                 wgpu::BindGroupEntry { binding: 28, resource: dom_u_buf.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 29, resource: ground_bounce_buf.as_entire_binding() },
             ];
+            if let Some(light) = bounce {
+                bindings.push(wgpu::BindGroupEntry { binding: bounce_light::BINDING, resource: light.buffer.as_entire_binding() });
+            }
             if let Some(shadow) = inset {
                 bindings.extend(shadow.bindings());
             }
@@ -3271,6 +3294,7 @@ impl PeopleHeroGpu {
             &self.dom_views.2,
             &self.ground_bounce_buf,
             self.inset.as_ref(),
+            self.bounce.as_ref(),
         );
         *self.draw_bg.lock().unwrap() = bg;
     }
@@ -3890,6 +3914,10 @@ impl PeopleHeroGpu {
         if verts == 0 && (look.is_none() || heroes == 0) {
             return;
         }
+        // (`--hero-bounce-light`) no last frame's light: where the cache pass does not run, the rig
+        if let Some(light) = &self.bounce {
+            enc.clear_buffer(&light.buffer, 0, None);
+        }
         let bg = self.morph_bg.lock().unwrap();
         {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -3919,6 +3947,22 @@ impl PeopleHeroGpu {
             }
             self.portrait_passes.fetch_or(Self::MORPH, Ordering::Relaxed);
         }
+    }
+
+    /// (`--hero-bounce-light`) read the radiance cache round the near people: after the cache's
+    /// own update, before they are drawn.
+    pub(crate) fn encode_bounce_light(
+        &self, enc: &mut wgpu::CommandEncoder, scene: &crate::rt_scene::RtScene, cache: &crate::radiance_cache::RadianceCache,
+    ) {
+        if let Some(light) = self.bounce.as_ref().filter(|_| cache.lumen_radiance_cache_active()) {
+            let people = self.active_heroes.load(Ordering::Relaxed);
+            light.encode(&self.device, enc, (scene.bind_group_layout(), scene.bind_group()), cache.sample_bind_group_layout(), cache.sample_bind_group(), &self.dispatch_buf, &self.instances_buf, people);
+        }
+    }
+
+    /// (`--hero-bounce-light`) the last count of the floor's share among the near people, 0..1.
+    pub fn bounce_floor_share(&self) -> Option<f32> {
+        self.bounce.as_ref().and_then(bounce_light::BounceLight::share)
     }
 
     /// Stage 1b (inside cascade 0 `agents-casters` pass): cast exact live morphed+skinned

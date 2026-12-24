@@ -22,6 +22,23 @@ fn probe_direction_jitter_stays_in_its_cell_and_covers_it_over_the_cycle() {
 }
 
 #[test]
+fn probe_direction_jitter_has_two_sets_of_points() {
+    // the shader's R2 branch, on the processor: no few columns or rows
+    let point = |frame: u32, class: u32| {
+        let n = (frame % 1024) * 4 + class;
+        [3242174889u32, 2447445414].map(|step| (0x8000_0000u32.wrapping_add(n.wrapping_mul(step)) >> 8) as f32 / 16777216.0)
+    };
+    for axis in 0..2 {
+        let mut seen: Vec<u32> = (0..1024).flat_map(|f| (0..4).map(move |c| (point(f, c)[axis] * 65536.0) as u32)).collect();
+        seen.sort_unstable();
+        seen.dedup();
+        assert!(seen.len() > 4000, "axis {axis}: {}", seen.len());
+    }
+    assert!(DIRECTIONS.contains("3242174889u, 2447445414u") && DIRECTIONS.contains("rt.jitter.w > 1.5"));
+    assert_eq!(R2_SWITCHES[0], "--probe-direction-r2");
+}
+
+#[test]
 fn probe_direction_jitter_switch_is_off_until_named_and_off_changes_no_text() {
     let on = |args: &[&str]| crate::facade::last_switch(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>(), SWITCHES[0], SWITCHES[1]);
     assert!(!on(&[]) && on(&[SWITCHES[0]]) && !on(&[SWITCHES[0], SWITCHES[1]]));

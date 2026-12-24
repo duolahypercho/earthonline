@@ -69,7 +69,7 @@ fn car_sharp_reflections_on_validate_with_every_variant() {
         let half = composed(hemisphere, "");
         assert!(half.contains("o += l * rm_own_shell(world, n, o, l);") && !half.contains("rm_state"));
         validate(&half);
-        let source = composed(hemisphere, pass());
+        let source = composed(hemisphere, &pass());
         assert!(!source.contains("// sf:"));
         validate(&source);
         let m = naga::front::wgsl::parse_str(&source).unwrap();

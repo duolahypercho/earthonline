@@ -1710,6 +1710,8 @@ struct State {
     /// (`--shop-light`) the shop windows' lights (shop_lights.rs `GpuShopLight`)
     /// and how many: bound with the lights at binding 12 (None: a stand-in).
     shops: Option<(wgpu::Buffer, u32)>,
+    /// (lab) the lamps as the game last wrote them, for `lab_lamp_off`.
+    lab_shops: Vec<crate::shop_lights::GpuShopLight>,
     /// (`--supermarket`) `shops` holds the market's practicals (a light open all day aimed
     /// down: shop_lights.rs `is_interior`), lit and gathered without `--shop-light`.
     has_interior_shops: bool,
@@ -2784,6 +2786,7 @@ impl SkyGpu {
                 led: false,
                 photo: 0,
                 shops: None,
+                lab_shops: Vec::new(),
                 has_interior_shops: false,
                 interior_shadow_lights: InteriorShadowLights::for_features(crate::look::shader_features()),
                 has_garage_lights: false,
@@ -3533,8 +3536,43 @@ impl SkyGpu {
     /// night frame near the eye (`SkyOptions::shop_light`'s reach), lit by
     /// their hours. An empty set binds the stand-in and gathers nothing.
     pub fn set_shop_lights(&self, queue: &wgpu::Queue, lights: &[crate::shop_lights::GpuShopLight]) {
+        if crate::lab::enabled() {
+            self.state.lock().unwrap().lab_shops = lights.to_vec();
+        }
+        self.write_shop_lights(queue, lights);
+    }
+
+    /// (lab `response`, toggle `lab_lamp_off`) Write the game's lamps again, the
+    /// one indoors nearest `eye` dark when `off`: the same write as a real change,
+    /// so every cache and local shadow sees it. Returns that lamp's place, or None
+    /// where the game has written no lit lamp.
+    pub fn lab_lamp_off(&self, queue: &wgpu::Queue, eye: [f32; 3], off: bool) -> Option<[f32; 3]> {
+        let (mut lights, source) = {
+            let s = self.state.lock().unwrap();
+            (s.lab_shops.clone(), self.source_lighting)
+        };
+        let far = |l: &crate::shop_lights::GpuShopLight| (0..3).map(|i| (l.pos[i] - eye[i]).powi(2)).sum::<f32>();
+        // a lamp of a room first; else the nearest lit one
+        let nearest = [true, false].into_iter().find_map(|indoors| {
+            lights.iter().enumerate()
+                .filter(|(_, l)| l.candela > 0.0 && (!indoors || crate::shop_lights::gathers_interior(l, source)))
+                .min_by(|a, b| far(a.1).total_cmp(&far(b.1)))
+                .map(|(i, _)| i)
+        })?;
+        let place = lights[nearest].pos;
+        if off {
+            lights[nearest].candela = 0.0;
+            lights[nearest].security = 0.0;
+        }
+        self.write_shop_lights(queue, &lights);
+        Some(place)
+    }
+
+    fn write_shop_lights(&self, queue: &wgpu::Queue, lights: &[crate::shop_lights::GpuShopLight]) {
         let mut s = self.state.lock().unwrap();
         s.has_interior_shops = lights.iter().any(|l| crate::shop_lights::gathers_interior(l, self.source_lighting));
+        // (`--light-by-cause`) a whole new list: anything can have changed
+        crate::light_by_cause::everywhere(crate::light_by_cause::LAMP);
         if s.lamp_records.replace(lights, self.source_lighting) {
             s.tube_frames = 0;
         }
@@ -3586,6 +3624,10 @@ impl SkyGpu {
         }
         if let Some((buf, count)) = &s.shops {
             if end <= *count {
+                for l in lights {
+                    let (at, reach) = (glam::Vec3::from_array(l.pos), glam::Vec3::splat(l.range.max(0.0)));
+                    crate::light_by_cause::note(crate::light_by_cause::LAMP, at - reach, at + reach);
+                }
                 let offset = u64::from(first) * std::mem::size_of::<crate::shop_lights::GpuShopLight>() as u64;
                 queue.write_buffer(buf, offset, bytemuck::cast_slice(lights));
             }

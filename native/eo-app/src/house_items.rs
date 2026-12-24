@@ -12,13 +12,16 @@ use std::time::Instant;
 
 use eo_data::external::HOUSEHOLD_ITEMS;
 use eo_kit::fittings::Table;
-use eo_kit::house_plans::{Face, HousePlan, Moved, PlanLamp, Placement};
+use eo_kit::house_plans::{Face, GroundKind, HousePlan, Moved, PlanLamp, Placement};
 use eo_player::solids::SolidBox;
 use eo_props::ground_plants::{self, areas::Planting};
+use eo_props::model_lods::Levels;
+use eo_props::yards::{PlanMap, PlanShape};
 use eo_render::Renderer;
 use eo_render::authored::{ArenaBase, AuthoredSet, F_ALPHA_MASK, MaterialTable, Uv0HeroLibrary, Uv0HeroStats};
 use eo_render::enterable::{KitEntry, PlanPose};
 use eo_render::kit::KitRuntime;
+use eo_render::model_lods::{self, Ranges};
 use eo_render::rt_scene::{RtGeom, RtKey, model_geoms};
 use eo_render::scene::{BLEND_BIT, GpuObject, ObjectKind, Scene, Vertex};
 use eo_render::shop_lights::{GpuShopLight, INTERIOR_TUBE_Y_KIND, in_true_lux, interior_practical};
@@ -153,6 +156,11 @@ fn states(plan: &HousePlan, building_id: &str) -> Vec<State> {
     plan.placements.iter().map(|p| resolve(&thing_name(building_id, &p.id), Thing::Item(p))).collect()
 }
 
+/// The placement a lamp comes out of, itself or by one of its parts.
+fn lamp_item<'a>(plan: &'a HousePlan, l: &'a PlanLamp) -> &'a str {
+    plan.parts.iter().find(|p| p.id == l.belongs_to).and_then(|p| p.placement.as_deref()).unwrap_or(&l.belongs_to)
+}
+
 /// What one house's slot holds, at most.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Capacity {
@@ -176,6 +184,10 @@ pub struct HouseMesh {
     pub objects: Vec<GpuObject>,
     /// Per object: a moving part's vertices are among its own.
     pub movable: Vec<bool>,
+    /// Per object: the placement whose lamps light it, for a lamp's face.
+    pub face_of: Vec<Option<String>>,
+    /// Per object (`--model-lods`): its coarser ranges, counted as its own is.
+    pub levels: Vec<Ranges>,
     /// (part id, node, first vertex, vertices)
     pub parts: Vec<(String, usize, u32, u32)>,
 }
@@ -197,6 +209,56 @@ pub struct HouseItems {
     /// without one there is left out.
     yards: Mutex<BTreeMap<String, Yard>>,
     unlit: crate::lamp_faces::Unlit,
+    /// (`--model-lods`) Per library key, the coarser index lists of each object it is drawn as;
+    /// empty without the switch.
+    levels: BTreeMap<String, Vec<Option<Levels>>>,
+}
+
+/// One item's part of a group's indices: where they are among them, what was added to the
+/// item's own, and its coarser lists.
+struct Member<'a> {
+    full: std::ops::Range<usize>,
+    base: u32,
+    levels: Option<&'a Levels>,
+}
+
+/// A group's coarser ranges, put behind `indices`, where its own already is: in each, every member at its
+/// coarsest list up to that level, with the largest of their errors. A level that saves less
+/// than three tenths of the one before is left out.
+fn group_levels<'a>(members: &[Member<'a>], indices: &mut Vec<u32>) -> Ranges {
+    let mut ranges = Ranges::default();
+    let mut kept: usize = members.iter().map(|m| m.full.len()).sum();
+    for (k, range) in ranges.iter_mut().enumerate() {
+        let pick = |m: &Member<'a>| -> Option<&'a eo_props::model_lods::Level> {
+            m.levels.and_then(|l| l[..=k].iter().rev().find(|l| !l.indices.is_empty()))
+        };
+        let count: usize = members.iter().map(|m| pick(m).map_or(m.full.len(), |l| l.indices.len())).sum();
+        if count * 10 > kept * 7 {
+            continue;
+        }
+        let (first, mut error) = (indices.len() as u32, 0.0f32);
+        for m in members {
+            match pick(m) {
+                Some(l) => {
+                    error = error.max(l.error_m);
+                    indices.extend(l.indices.iter().map(|i| i + m.base));
+                }
+                None => indices.extend_from_within(m.full.clone()),
+            }
+        }
+        *range = (first, count as u32, error);
+        kept = count;
+    }
+    ranges
+}
+
+/// The ranges after their indices moved by `by`; a level left out stays all zero.
+fn move_levels(levels: &mut [Ranges], by: u32) {
+    for (first, count, _) in levels.iter_mut().flatten() {
+        if *count > 0 {
+            *first += by;
+        }
+    }
 }
 
 type Yard = BTreeMap<String, [f64; 3]>;
@@ -207,12 +269,12 @@ fn house_depth(pose: &PlanPose, ring: &[[f64; 2]]) -> f64 {
     ring.iter().map(|p| -((p[0] - b.origin[0]) * b.n[0] + (p[1] - b.origin[1]) * b.n[1])).fold(0.0, f64::max)
 }
 
-/// The plan's fences and plantings round this house, in world (x, z): as for an item, a
-/// point behind is measured from the house's own back wall. A planting's id takes the
-/// building's, so no two houses' are alike.
-fn yard_ground(plan: &HousePlan, building_id: &str, pose: &PlanPose, ring: &[[f64; 2]]) -> (Vec<PlanLine>, Vec<Planting>) {
+/// The plan's fences, plantings and kinds of ground round this house, in world (x, z): as for
+/// an item, a point behind is measured from the house's own back wall. A planting's id takes
+/// the building's, so no two houses' are alike.
+fn yard_ground(plan: &HousePlan, building_id: &str, pose: &PlanPose, ring: &[[f64; 2]]) -> (Vec<PlanLine>, Vec<Planting>, Vec<PlanShape>) {
     let depth = house_depth(pose, ring);
-    let (mut fences, mut planted) = (vec![], vec![]);
+    let (mut fences, mut planted, mut shapes) = (vec![], vec![], vec![]);
     for area in &plan.areas {
         let world = |[x, y]: [f64; 2]| {
             let y = match area.from {
@@ -246,8 +308,19 @@ fn yard_ground(plan: &HousePlan, building_id: &str, pose: &PlanPose, ring: &[[f6
                 Err(e) => eprintln!("house items: plan {}: a planting is not read ({e})", plan.id),
             }
         }
+        shapes.extend(area.ground.iter().map(|g| PlanShape {
+            class: match g.kind {
+                GroundKind::Lawn => eo_props::yards::LAWN,
+                GroundKind::Soil => eo_props::yards::PLANTING,
+                GroundKind::Paving => eo_props::yards::PAVING,
+                GroundKind::Deck => eo_props::yards::DECK,
+            },
+            outline: g.outline.iter().map(|&p| world(p)).collect(),
+            tone: g.tone,
+            bare: g.kind == GroundKind::Soil,
+        }));
     }
-    (fences, planted)
+    (fences, planted, shapes)
 }
 
 /// Where each outdoor item stands behind or before this house. `ring` is the house's outline;
@@ -537,6 +610,7 @@ impl HouseItems {
             entries: Mutex::default(),
             yards: Mutex::default(),
             unlit: Default::default(),
+            levels: BTreeMap::new(),
         };
         let placed = || plans.iter().flat_map(|p| &p.placements);
         let assets: BTreeSet<&str> = placed().filter(|p| p.state != WAITING).filter_map(|p| asset_id(&p.asset)).collect();
@@ -572,6 +646,9 @@ impl HouseItems {
         items.uv4k_specs = pack_specs(&mut items.lib, materials, specs);
         items.lib.drop_images();
         items.unlit = crate::lamp_faces::Unlit::of(materials);
+        if model_lods::on() {
+            items.make_levels(materials);
+        }
         // the slot's size: the largest plan in play, as built
         for plan in &plans {
             let basis = eo_kit::frame::Basis { origin: [0.0; 2], u: [1.0, 0.0], n: [0.0, 1.0] };
@@ -584,6 +661,28 @@ impl HouseItems {
         }
         eprintln!("house items: {} assets, per house {:?}, {} full-size texture sets", items.lib.len(), items.capacity, items.uv4k_specs.len());
         Some(items)
+    }
+
+    /// (`--model-lods`) Makes, or reads from the cache, the coarser lists of every item in its
+    /// own frame, so a house's build only copies them. An item is only turned and moved, so
+    /// their errors hold wherever it stands.
+    fn make_levels(&mut self, materials: &MaterialTable) {
+        let at = Instant::now();
+        let mut scene = Scene { vertices: vec![], indices: vec![], objects: vec![], stats: Default::default(), world_min: [0.0; 3], world_max: [0.0; 3] };
+        let mut spans = vec![];
+        for key in self.boxes.keys().flat_map(|a| {
+            let nodes = self.nodes.get(a).into_iter().flatten().map(move |n| format!("{a}__{n}"));
+            [a.clone(), format!("{a}__body")].into_iter().chain(nodes)
+        }) {
+            let first = scene.objects.len();
+            if self.lib.append_instance_transform(&mut scene, materials, &key, Mat3::IDENTITY, Vec3::ZERO, ObjectKind::Model, &mut Uv0HeroStats::default()) {
+                spans.push((key, first..scene.objects.len()));
+            }
+        }
+        let made = model_lods::levels(&scene.objects, &scene.vertices, &scene.indices, &materials.gpu);
+        let with = made.iter().flatten().count();
+        self.levels = spans.into_iter().map(|(key, span)| (key, made[span].to_vec())).collect();
+        eprintln!("house items: coarser levels for {with} of {} meshes in {:.2} s", scene.objects.len(), at.elapsed().as_secs_f64());
     }
 
     /// Takes in an item's decoded files: its materials and texture specs, its parts and boxes.
@@ -702,9 +801,11 @@ impl HouseItems {
         out
     }
 
-    /// One house's items posed in the world, one object per room and material.
+    /// One house's items posed in the world, one object per room and material; the face of a
+    /// lamp stays apart from the other items' faces, for it goes out with its own lamps.
     pub fn build(&self, plan: &HousePlan, building_id: &str, pose: &PlanPose, materials: &MaterialTable) -> HouseMesh {
-        struct Group {
+        struct Group<'a> {
+            members: Vec<Member<'a>>,
             indices: Vec<u32>,
             min: Vec3,
             max: Vec3,
@@ -712,7 +813,8 @@ impl HouseItems {
         }
         let mut scene = Scene { vertices: vec![], indices: vec![], objects: vec![], stats: Default::default(), world_min: [0.0; 3], world_max: [0.0; 3] };
         let mut stats = Uv0HeroStats::default();
-        let mut groups: BTreeMap<(usize, &str, u32, u32), Group> = BTreeMap::new();
+        let mut groups: BTreeMap<(usize, &str, u32, u32, Option<&str>), Group> = BTreeMap::new();
+        let lamps: BTreeSet<&str> = plan.lamps.iter().map(|l| lamp_item(plan, l)).collect();
         let mut parts = vec![];
         for d in self.draws(plan) {
             let Some(state) = self.standing(plan, building_id, d.placement, true) else { continue };
@@ -725,11 +827,18 @@ impl HouseItems {
                 continue;
             }
             let reach = Vec3::splat(if d.moving { PART_REACH_M } else { 0.0 });
-            for o in &scene.objects[first_object..] {
-                let key = (d.placement.level, d.placement.room.as_str(), o.material, o.kind);
-                let g = groups.entry(key).or_insert_with(|| Group { indices: vec![], min: Vec3::MAX, max: Vec3::MIN, movable: false });
+            let coarser = self.levels.get(&d.key);
+            for (n, o) in scene.objects[first_object..].iter().enumerate() {
+                let face_of = Some(d.placement.id.as_str()).filter(|id| self.unlit.has(o.material) && lamps.contains(id));
+                let key = (d.placement.level, d.placement.room.as_str(), o.material, o.kind, face_of);
+                let g = groups.entry(key).or_insert_with(|| Group { members: vec![], indices: vec![], min: Vec3::MAX, max: Vec3::MIN, movable: false });
                 g.movable |= d.part.is_some();
                 let range = o.first_index as usize..(o.first_index + o.index_count) as usize;
+                g.members.push(Member {
+                    full: g.indices.len()..g.indices.len() + range.len(),
+                    base: o.base_vertex as u32,
+                    levels: coarser.and_then(|c| c.get(n)?.as_ref()),
+                });
                 g.indices.extend(scene.indices[range].iter().map(|i| i + o.base_vertex as u32));
                 g.min = g.min.min(Vec3::from(o.min) - reach);
                 g.max = g.max.max(Vec3::from(o.max) + reach);
@@ -738,16 +847,20 @@ impl HouseItems {
                 parts.push((part.to_string(), node, first_vertex as u32, (scene.vertices.len() - first_vertex) as u32));
             }
         }
-        let (mut indices, mut objects, mut movable) = (vec![], vec![], vec![]);
-        for ((_, _, material, kind), g) in groups {
+        let (mut indices, mut objects, mut movable, mut faces, mut levels) = (vec![], vec![], vec![], vec![], vec![]);
+        for ((_, _, material, kind, face_of), mut g) in groups {
             let mut o = GpuObject::new(ObjectKind::Model, g.min.to_array(), g.max.to_array(), indices.len() as u32, g.indices.len() as u32, 0);
             o.material = material;
             o.kind = kind;
+            let mut coarser = [group_levels(&g.members, &mut g.indices)];
+            move_levels(&mut coarser, o.first_index);
+            levels.extend(coarser);
             indices.extend(g.indices);
             objects.push(o);
             movable.push(g.movable);
+            faces.push(face_of.map(str::to_string));
         }
-        HouseMesh { vertices: scene.vertices, indices, objects, movable, parts }
+        HouseMesh { vertices: scene.vertices, indices, objects, movable, face_of: faces, levels, parts }
     }
 
     /// The boxes a body walks round: one per box of each item's JSON.
@@ -790,17 +903,16 @@ impl HouseItems {
         out
     }
 
-    /// The plan's lamps that are on; `worked` is None where no one has worked one by hand.
-    /// A lamp whose item is not there gives no light.
-    fn lamp_lights(&self, plan: &HousePlan, building_id: &str, pose: &PlanPose, worked: impl Fn(&str) -> Option<bool>) -> Vec<GpuShopLight> {
+    /// The plan's lamps that are on, each with the placement it comes out of; `worked` is None
+    /// where no one has worked one by hand. A lamp whose item is not there gives no light.
+    fn lamp_lights<'a>(&self, plan: &'a HousePlan, building_id: &str, pose: &PlanPose, worked: impl Fn(&str) -> Option<bool>) -> Vec<(&'a str, GpuShopLight)> {
         plan.lamps
             .iter()
             .filter(|l| plan.placements.iter().find(|p| p.id == l.belongs_to).is_none_or(|p| self.present(p)))
             .filter_map(|l| {
                 let on = worked(&l.id).unwrap_or_else(|| !plan.parts.iter().any(|p| p.drives.contains(&l.id)));
-                // the item it comes out of, itself or by one of its parts
-                let held_by = plan.parts.iter().find(|p| p.id == l.belongs_to).and_then(|p| p.placement.as_ref()).unwrap_or(&l.belongs_to);
-                let host = plan.placements.iter().find(|p| p.id == *held_by);
+                let item = lamp_item(plan, l);
+                let host = plan.placements.iter().find(|p| p.id == item);
                 let mut s = resolve(&thing_name(building_id, &l.id), Thing::Lamp(l, on, host));
                 if let Some(p) = host {
                     // a lamp goes where its item is moved
@@ -815,7 +927,7 @@ impl HouseItems {
                 let aim = DVec3::from_array(pose.world_dir(l.aim)).normalize_or(DVec3::NEG_Y).as_vec3().to_array();
                 let colour = s.color.map(|c| c as f32);
                 let light = interior_practical(at, aim, colour, s.candela as f32, LAMP_REACH_M, l.radius_m as f32, INTERIOR_TUBE_Y_KIND, false);
-                Some(if plan.true_lux { in_true_lux(light) } else { light })
+                Some((item, if plan.true_lux { in_true_lux(light) } else { light }))
             })
             .collect()
     }
@@ -1053,10 +1165,16 @@ impl ItemStream {
             !others.iter().any(|r| eo_player::world::point_in_ring(x, z, r)) && !sw.in_right_of_way(x, z) && !on_stair(x, z)
         };
         let ground = |x: f64, z: f64| sw.ground(x, z);
-        let (fences, planted) = yard_ground(plan, &e.id, pose, &e.ring);
+        let (fences, planted, shapes) = yard_ground(plan, &e.id, pose, &e.ring);
         // (`--yard-detail`) the fences, as the measured yards' are drawn and solid
         if eo_props::yards::enabled() && !fences.is_empty() {
             crate::yards::set_plan_fences(&e.id, &fences, &ground, &|x, z| !open(x, z));
+        }
+        // (`--plan-yard-ground`) its lawn, soil and paving, as the surveyed yards' are drawn
+        if eo_props::yards::plan_ground()
+            && let Some(map) = PlanMap::of(&shapes)
+        {
+            eo_props::yards::set_plan_map(&e.id, map);
         }
         // (`--planted-areas`) the ground plants
         if ground_plants::on(ground_plants::AREAS)
@@ -1201,8 +1319,10 @@ impl ItemStream {
                         let key = RtKey::Model((self.object_at(k) + i) as u32);
                         h.traced.push(Traced { key, geoms, min, max, movable, added: false });
                     }
-                    h.faces = LampFaces::of(&mesh.objects, &self.items.unlit);
+                    h.faces = LampFaces::of(&mesh.objects, &mesh.face_of, &self.items.unlit);
                     mesh.objects.resize(cap.objects as usize, placeholder());
+                    move_levels(&mut mesh.levels, index_at);
+                    renderer.write_model_levels(queue, self.object_at(k), &mesh.objects, &mesh.levels);
                     for (part, node, first, count) in mesh.parts {
                         let rest = mesh.vertices[first as usize..(first + count) as usize].to_vec();
                         h.parts.push(PartMesh { part, node, span: DynamicVertSpan { vertex_at: vertex_at + first, rest } });
@@ -1224,15 +1344,18 @@ impl ItemStream {
             self.slots[k] = Some(h);
         }
         self.turn_panes(&want);
+        renderer.yards.update_plans(queue, [at.x, at.z]);
         let mut lights = vec![];
         let first = std::array::from_fn::<_, HOUSES, _>(|k| self.object_at(k));
         for (h, first) in self.slots.iter_mut().zip(first).filter_map(|(h, first)| Some((h.as_mut()?, first))).filter(|h| h.0.resident) {
             let shut = crate::shops::shut(&h.id); // a closed shop's are off, whatever the plan says
             let on = self.items.lamp_lights(h.plan, &h.id, &h.pose, |id| if shut { Some(false) } else { h.lamps.get(id).copied() });
-            h.faces.light(!on.is_empty(), |at, o| {
+            // a face whose item has no lamp of its own goes with any lamp of the house
+            let lit = |of: Option<&str>| of.map_or(!on.is_empty(), |of| on.iter().any(|(item, _)| *item == of));
+            h.faces.light(lit, |at, o| {
                 renderer.write(queue, Target::Object, ((first + at) * std::mem::size_of::<GpuObject>()) as u64, bytemuck::bytes_of(o));
             });
-            lights.extend(on);
+            lights.extend(on.into_iter().map(|(_, light)| light));
         }
         let changed = lights != self.lights;
         self.lights = lights;
@@ -1332,6 +1455,7 @@ mod tests {
             entries: Mutex::default(),
             yards: Mutex::default(),
             unlit: Default::default(),
+            levels: BTreeMap::new(),
         }
     }
 
@@ -1472,6 +1596,103 @@ mod tests {
     }
 
     #[test]
+    fn a_groups_coarser_ranges_take_each_items_own_with_the_largest_error() {
+        use eo_props::model_lods::Level;
+        let level = |error_m: f32, n: u32| Level { error_m, indices: (0..n).collect() };
+        let fine: Levels = [level(0.001, 60), level(0.002, 30), Level::default(), level(0.02, 3)];
+        let coarse: Levels = [Level::default(), level(0.004, 27), Level::default(), Level::default()];
+        let member = |full, base, levels| Member { full, base, levels };
+        let members = [member(0..90, 0, Some(&fine)), member(90..180, 100, Some(&coarse)), member(180..210, 200, None)];
+        let mut indices: Vec<u32> = (0..210).collect();
+        let ranges = group_levels(&members, &mut indices);
+        // the first saves too little (180 of 210), the third nothing
+        assert_eq!(ranges, [(0, 0, 0.0), (210, 87, 0.004), (0, 0, 0.0), (297, 60, 0.02)]);
+        let second: Vec<u32> = (0..30).chain(100..127).chain(180..210).collect();
+        assert_eq!(indices[210..297], second);
+        assert_eq!(indices[..210], (0..210).collect::<Vec<u32>>()[..], "the full mesh stays");
+        // nothing to take: nothing added
+        let before = indices.len();
+        assert_eq!(group_levels(&members[2..], &mut indices), Ranges::default());
+        assert_eq!(indices.len(), before);
+    }
+
+    #[test]
+    fn a_house_without_the_switch_has_no_levels_and_with_them_the_same_mesh() {
+        let mut materials = MaterialTable::new();
+        let mut items = items(&mut materials);
+        let plan = plan();
+        let plain = items.build(&plan, "a", &pose(false), &materials);
+        assert!(plain.levels.iter().all(|l| *l == Ranges::default()));
+        // the cup with a made-up list of two of its three indices
+        let list = |indices: Vec<u32>| eo_props::model_lods::Level { error_m: 0.003, indices };
+        items.levels.insert("cup".into(), vec![Some([list(vec![0, 1]), Default::default(), Default::default(), Default::default()])]);
+        let mesh = items.build(&plan, "a", &pose(false), &materials);
+        assert_eq!(mesh.vertices.len(), plain.vertices.len());
+        let own = |m: &HouseMesh, i: usize| {
+            let o = &m.objects[i];
+            m.indices[o.first_index as usize..(o.first_index + o.index_count) as usize].to_vec()
+        };
+        let cup = (0..2).find(|&i| mesh.levels[i][0].1 > 0).expect("a level");
+        for i in 0..2 {
+            assert_eq!(own(&mesh, i), own(&plain, i), "object {i}");
+        }
+        let (first, count, error) = mesh.levels[cup][0];
+        assert_eq!((count, error), (2, 0.003));
+        assert_eq!(mesh.indices[first as usize..(first + count) as usize], own(&mesh, cup)[..2]);
+    }
+
+    /// Not a check: the triangles the homes' items draw from each distance.
+    #[test]
+    #[ignore = "requires the household item files (external/household-items)"]
+    fn house_item_levels_measure() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let was = model_lods::on();
+        model_lods::set_on(true);
+        let mut materials = MaterialTable::new();
+        let items = HouseItems::load(&root, eo_kit::house_plans::all(), None, &mut materials).expect("a home in play");
+        model_lods::set_on(was);
+        for plan in eo_kit::house_plans::all().iter().filter(|p| items.plan(&p.id).is_some()) {
+            let pose = PlanPose { width: plan.front_width_m, shift: 0.0, floors: vec![0.0; plan.levels.len()], ..pose(false) };
+            let mesh = items.build(plan, "", &pose, &materials);
+            let full: u32 = mesh.objects.iter().map(|o| o.index_count / 3).sum();
+            println!("{}: {} objects, {full} triangles, {} indices of {} are levels", plan.id, mesh.objects.len(), mesh.indices.len() - 3 * full as usize, mesh.indices.len());
+            // one pixel of 1,080 rows at 60 degrees
+            for metres in [0.5f32, 1.0, 1.5, 4.0, 10.0] {
+                let allowed = metres * 2.0 * 30f32.to_radians().tan() / 1080.0;
+                let drawn = |i: usize| mesh.levels[i].iter().filter(|l| l.1 > 0 && l.2 <= allowed).map(|l| l.1).last().unwrap_or(mesh.objects[i].index_count) / 3;
+                println!("  {metres} m ({:.1} mm): {} triangles", allowed * 1000.0, (0..mesh.objects.len()).map(drawn).sum::<u32>());
+            }
+        }
+    }
+
+    #[test]
+    fn a_lamps_face_is_apart_and_goes_with_the_lamps_of_its_item() {
+        let mut materials = MaterialTable::new();
+        let mut items = items(&mut materials);
+        let mut globe = mesh([0.1; 3]);
+        globe.materials[0].name = "globe:nits".into();
+        (globe.materials[0].emissive, globe.materials[0].emissive_strength) = ([1.0; 3], 5000.0);
+        items.lib.insert_mesh("globe", globe, false, &mut materials);
+        items.boxes.insert("globe".into(), vec![]);
+        let mut plan = plan();
+        let globes = ["left", "right", "spare"].map(|id| serde_json::from_str(&format!(r#"{{"id":"{id}","asset":"globe","at":[1,2,2],"room":"room"}}"#)).expect("item"));
+        plan.placements.extend(globes);
+        // the left globe's lamp is its own, the right one's comes by a part of it, the spare has none
+        plan.parts[0].placement = Some("right".into());
+        plan.lamps = [("a", "left"), ("b", "leaf")]
+            .map(|(id, of)| serde_json::from_str(&format!(r#"{{"id":"{id}","at":[1,1,1],"color":[1,1,1],"candela":5,"belongs_to":"{of}"}}"#)).expect("lamp"))
+            .into();
+        let count = |items: &HouseItems| items.build(&plan, "a", &pose(false), &materials).face_of.iter().flatten().count();
+        assert_eq!(count(&items), 0, "no lamp faces known: one object for the three");
+        items.unlit = crate::lamp_faces::Unlit::of(&mut materials);
+        let mesh = items.build(&plan, "a", &pose(false), &materials);
+        let faces: Vec<_> = mesh.objects.iter().zip(&mesh.face_of).filter(|(o, _)| items.unlit.has(o.material)).map(|(_, of)| of.as_deref()).collect();
+        assert_eq!(faces, [None, Some("left"), Some("right")]);
+        let on = |lamp: &str| items.lamp_lights(&plan, "a", &pose(false), |l| Some(l == lamp)).into_iter().map(|(of, _)| of).collect::<Vec<_>>();
+        assert_eq!((on("a"), on("b"), on("")), (vec!["left"], vec!["right"], vec![]));
+    }
+
+    #[test]
     fn a_waiting_or_missing_item_is_left_out_with_its_lamp() {
         let mut materials = MaterialTable::new();
         let items = items(&mut materials);
@@ -1527,25 +1748,30 @@ mod tests {
         plan.areas = vec![serde_json::from_str(
             r#"{"id":"yard","from":"back","rect":[0,0,6,20],
                 "fences":[{"id":"left","a":[0,9],"b":[0,29],"height_m":1.8}],
-                "plantings":[{"id":"grass","outline":[[1,10],[2,10],[2,11]],"plants":[["poa",1]],"cover":0.4}]}"#,
+                "plantings":[{"id":"grass","outline":[[1,10],[2,10],[2,11]],"plants":[["poa",1]],"cover":0.4}],
+                "ground":[{"id":"slab","kind":"paving","outline":[[0,9],[6,9],[6,12]]},{"id":"bed","kind":"soil","outline":[[0,12],[6,12],[6,13]]}]}"#,
         )
         .expect("area")];
         // a house 11 m deep, 2 m deeper than the 9 m plan
         let ring = [[10.0, 20.0], [16.0, 20.0], [16.0, 9.0], [10.0, 9.0]];
-        let (fences, planted) = yard_ground(&plan, "a", &pose(false), &ring);
+        let (fences, planted, shapes) = yard_ground(&plan, "a", &pose(false), &ring);
         let near = |p: [f64; 2], x: f64, z: f64| assert!((p[0] - x).abs() < 1e-9 && (p[1] - z).abs() < 1e-9, "{p:?}");
         near(fences[0].fence.a, 10.2, 9.0);
         near(fences[0].fence.b, 10.2, -11.0);
         assert_eq!(planted[0].id, "a/grass");
         near(planted[0].outline[0], 11.2, 8.0);
+        near(shapes[0].outline[2], 16.2, 6.0);
+        assert_eq!(shapes.iter().map(|s| (s.class, s.bare)).collect::<Vec<_>>(), [(eo_props::yards::PAVING, false), (eo_props::yards::PLANTING, true)]);
     }
 
     #[test]
     fn the_walk_in_yards_plantings_are_ones_the_ground_plants_take() {
         let plan = eo_kit::house_plans::all().iter().find(|p| p.id == "walk-in-stucco-home").expect("plan");
         let ring = [[10.0, 20.0], [17.4, 20.0], [17.4, 5.7], [10.0, 5.7]];
-        let (fences, planted) = yard_ground(plan, "a", &pose(false), &ring);
+        let (fences, planted, shapes) = yard_ground(plan, "a", &pose(false), &ring);
         assert_eq!((fences.len(), planted.len()), (5, 8));
+        let ground = PlanMap::of(&shapes).expect("ground").map.areas();
+        assert!([1, 2, 3].iter().all(|&c| ground[c] > 10.0), "lawn, soil and paving: {ground:?}");
         ground_plants::areas::check(&planted).expect("plantings");
     }
 
@@ -1579,9 +1805,9 @@ mod tests {
         let own = lights("a");
         house_settings::test_edit(r#"{"object/a/mug": {"interior/item.lamp_intensity": 40, "interior/item.lamp_colour": 2000, "interior/item.z": 1.9}}"#);
         let edited = lights("a");
-        assert_eq!(edited[0].candela, 40.0);
-        assert!(edited[0].colour[2] < edited[0].colour[0]);
-        assert!((edited[0].pos[1] - own[0].pos[1] - 1.0).abs() < 1e-5, "the lamp goes with its item");
+        assert_eq!(edited[0].1.candela, 40.0);
+        assert!(edited[0].1.colour[2] < edited[0].1.colour[0]);
+        assert!((edited[0].1.pos[1] - own[0].1.pos[1] - 1.0).abs() < 1e-5, "the lamp goes with its item");
         assert_eq!(lights("b"), own);
         house_settings::test_edit(r#"{"object/a/glow": {"interior/item.lamp_on": false}}"#);
         assert!(lights("a").is_empty());

@@ -1729,7 +1729,7 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                 };
                 // (a material painted after its `@`: the garages' marks, columns and bays)
                 let rgb = if clean_white_trim {
-                    0xf7f5ef
+                    eo_kit::pipeline::material_tint(name).unwrap_or(0xf7f5ef)
                 } else {
                     tint.or_else(|| eo_kit::pipeline::material_tint(name)).unwrap_or(0xffffff)
                 };
@@ -1961,7 +1961,11 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                             emit_box(bx, inner.wall_rgb, pal_plaster, &mut iv, &mut by_pal);
                         }
                         for bx in &inner.leaves {
-                            emit_box(bx, INTERIOR_DOOR_TINT, pal_plaster, &mut iv, &mut by_pal);
+                            // a `fixed` plan's rooms are walked at arm's length: a door there has panels
+                            let parts = if inner.plan_pose.is_some() { crate::enterable_plans::panel_door(bx) } else { vec![*bx] };
+                            for p in &parts {
+                                emit_box(p, INTERIOR_DOOR_TINT, pal_plaster, &mut iv, &mut by_pal);
+                            }
                         }
                         for tb in &inner.trim_boxes {
                             emit_box(&tb.bx, tb.rgb, pal_plaster, &mut iv, &mut by_pal);
@@ -2170,7 +2174,7 @@ pub fn inputs_key_with(repo_root: &Path, palette: &[String], streets: bool, stre
             // v2: walls stop under the slab above; v3: no open leaf parts a hall; v4: a fixed plan's own back windows
             h.update(b"house-plans-v4");
             if crate::enterable_plans::exit_plans() {
-                h.update(b"house-exits-v1");
+                h.update(b"house-exits-v2"); // v2: panelled leaves with a knob, in smooth paint; the stairs' own paint
             }
             if let Some(id) = eo_kit::house_plans::asked_plan() {
                 h.update(b"house-plan-asked-v1");
@@ -2180,6 +2184,11 @@ pub fn inputs_key_with(repo_root: &Path, palette: &[String], streets: bool, stre
                 h.update(b"house-lined-glass-v1");
                 h.update(b"fixed-plan-own-lamps-v2");
                 h.update(b"fixed-plan-clear-shell-v2");
+                h.update(b"fixed-plan-panel-doors-v1");
+            }
+            // a walk-in shop's own door and sign, by its trade (bump with `shopfront_door`'s rule)
+            for t in crate::enterable_plans::fixed_plans().iter().filter_map(|p| crate::shopfront_door::trade(&p.id)) {
+                h.update(format!("walk-in-trade-v1 {t:?}").as_bytes());
             }
             // a walk-in shop's own door and sign, by its trade (bump with `shopfront_door`'s rule)
             for t in crate::enterable_plans::fixed_plans().iter().filter_map(|p| crate::shopfront_door::trade(&p.id)) {

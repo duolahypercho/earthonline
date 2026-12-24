@@ -963,6 +963,7 @@ fn receivers_frame(ctx: &GpuContext, opts: LookOptions, by_kind: bool) -> Vec<(&
 #[test]
 #[ignore = "requires a GPU with ray queries, run alone (process-wide lab toggles)"]
 fn agent_receivers_by_kind_gpu_draw_the_same_bytes_for_a_person_and_a_car() {
+    let _toggles = crate::lab::test_toggles();
     let ctx = crate::rt_scene::test_context().expect("a GPU with ray queries");
     let opts = LookOptions {
         physical_materials: true,

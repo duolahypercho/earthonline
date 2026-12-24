@@ -11,6 +11,11 @@
 //! full meshes. Object rows are not changed, so rays, lamp shadows, probes and
 //! the far map keep the full meshes, and so does any later pass that reads an
 //! object's own range.
+//!
+//! Objects that are streamed in later (a walk-in house's items) have a place in
+//! the table (`reserve`): their owner makes the levels with `levels` before
+//! play, puts the indices in its own range and writes the rows with the mesh
+//! (`Renderer::write_model_levels`).
 
 use crate::city_counts::Ring;
 use crate::scene::{self, GpuObject, ObjectKind};
@@ -56,6 +61,60 @@ static CACHE: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// Where the levels are kept between runs (the app's cache; none: not kept).
 pub fn set_cache_dir(dir: Option<PathBuf>) {
     *CACHE.lock().unwrap() = dir;
+}
+
+static RESERVED: AtomicU32 = AtomicU32::new(0);
+
+/// Renderers made from now on have a row for each object under `end`, also
+/// for those still empty, so that a streamed one can take levels.
+pub fn reserve(end: u32) {
+    RESERVED.store(end, Ordering::Relaxed);
+}
+
+/// One object's levels in the index buffer: first index, count (0: no such
+/// level) and measured error in metres.
+pub type Ranges = [(u32, u32, f32); LEVELS];
+
+/// An object's row of the table; all zero: it keeps its full mesh.
+fn row(first: u32, count: u32, ranges: &Ranges) -> [u32; ROW] {
+    let mut row = [0u32; ROW];
+    if ranges.iter().all(|r| r.1 == 0) {
+        return row;
+    }
+    (row[0], row[1]) = (first, count);
+    for (k, (first, count, error)) in ranges.iter().enumerate() {
+        row[2 + k] = *first;
+        row[2 + LEVELS + k] = *count;
+        row[2 + 2 * LEVELS + k] = error.to_bits();
+    }
+    row
+}
+
+/// The levels of each object in the object's own indices, for a mesh that is
+/// streamed in later; `None`: it keeps its full mesh whatever the camera does.
+pub fn levels(objects: &[GpuObject], vertices: &[Vertex], indices: &[u32], materials: &[GpuMaterial]) -> Vec<Option<Levels>> {
+    let (mut meshes, mut owners) = (Vec::new(), Vec::new());
+    let at: Vec<Option<usize>> = objects
+        .iter()
+        .map(|o| {
+            let (m, own) = mesh(o, vertices, indices, materials, true).ok()?;
+            meshes.push(m);
+            owners.push(own);
+            Some(meshes.len() - 1)
+        })
+        .collect();
+    let dir = CACHE.lock().unwrap().clone();
+    let (built, _) = eo_props::model_lods::all(&meshes, dir.as_deref());
+    at.into_iter()
+        .map(|at| {
+            let at = at?;
+            let mut levels = built[at].clone();
+            for i in levels.iter_mut().flat_map(|l| &mut l.indices) {
+                *i = owners[at][*i as usize];
+            }
+            levels.iter().any(|l| !l.indices.is_empty()).then_some(levels)
+        })
+        .collect()
 }
 
 /// Where the counts are among the words before the first object's row
@@ -199,7 +258,7 @@ fn plan_with(objects: &[GpuObject], vertices: &[Vertex], indices: &[u32], materi
     let mut out = Vec::new();
     // Copies of one shape have the same indices: each list is stored once.
     let mut stored: HashMap<Vec<u32>, u32> = HashMap::new();
-    let mut placed: Vec<Option<[(u32, u32, f32); LEVELS]>> = vec![None; meshes.len()];
+    let mut placed: Vec<Option<Ranges>> = vec![None; meshes.len()];
     let last = rows.iter().filter(|r| levels[r.1].iter().any(|l| !l.indices.is_empty())).map(|r| r.0 + 1).max().unwrap_or(0);
     let mut words = vec![0u32; HEAD + last * ROW];
     for &(i, at) in &rows {
@@ -221,14 +280,7 @@ fn plan_with(objects: &[GpuObject], vertices: &[Vertex], indices: &[u32], materi
                 (first, count, l.error_m)
             })
         });
-        let row = &mut words[HEAD + i * ROW..][..ROW];
-        row[0] = objects[i].first_index;
-        row[1] = objects[i].index_count;
-        for (k, (first, count, error)) in ranges.into_iter().enumerate() {
-            row[2 + k] = first;
-            row[2 + LEVELS + k] = count;
-            row[2 + 2 * LEVELS + k] = error.to_bits();
-        }
+        words[HEAD + i * ROW..][..ROW].copy_from_slice(&row(objects[i].first_index, objects[i].index_count, &ranges));
     }
     Plan { words, indices: out, kept }
 }
@@ -249,9 +301,11 @@ pub(crate) struct ModelLods {
 
 impl ModelLods {
     pub(crate) fn new(d: &wgpu::Device, queue: &wgpu::Queue, plan: &Plan) -> Self {
+        // (a new buffer is all zero: no row until its object is streamed in)
+        let words = plan.words.len().max(HEAD + RESERVED.load(Ordering::Relaxed) as usize * ROW);
         let buf = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("model-lods"),
-            size: (plan.words.len() * 4) as u64,
+            size: (words * 4) as u64,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
@@ -265,6 +319,17 @@ impl ModelLods {
         let q = quarters();
         queue.write_buffer(&self.buf, 0, bytemuck::bytes_of(&view_word(q, height)));
         self.quarters.swap(q, Ordering::Relaxed) != q
+    }
+
+    /// Writes the rows of the objects from `first_object` on. Rows past the
+    /// table (nothing was reserved) are left out: those keep their full mesh.
+    fn write_rows(&self, queue: &wgpu::Queue, first_object: usize, rows: &[[u32; ROW]]) {
+        let at = ((HEAD + first_object * ROW) * 4) as u64;
+        let room = self.buf.size().saturating_sub(at) as usize / (ROW * 4);
+        let rows = &rows[..rows.len().min(room)];
+        if !rows.is_empty() {
+            queue.write_buffer(&self.buf, at, bytemuck::cast_slice(rows));
+        }
     }
 
     /// The sun cascades' limits, metres, from their texels.
@@ -364,6 +429,17 @@ impl crate::Renderer {
     /// the switch.
     pub fn model_lods_status(&self) -> Option<Value> {
         Some(self.model_lods.as_ref()?.status())
+    }
+
+    /// (`--model-lods`) The levels of `objects`, which are written at
+    /// `first_object` (all of a slot, the empty ones too: their rows go). A row
+    /// counts only while its object has the range it was written for, so this
+    /// may go before the objects themselves.
+    pub fn write_model_levels(&self, queue: &wgpu::Queue, first_object: usize, objects: &[GpuObject], ranges: &[Ranges]) {
+        let Some(m) = &self.model_lods else { return };
+        let none = Ranges::default();
+        let rows: Vec<_> = objects.iter().enumerate().map(|(i, o)| row(o.first_index, o.index_count, ranges.get(i).unwrap_or(&none))).collect();
+        m.write_rows(queue, first_object, &rows);
     }
 }
 

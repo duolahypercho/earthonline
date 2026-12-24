@@ -38,14 +38,17 @@ fn lumen_reflect_wave_sources_validate() {
     for f in [least, plain(), play(), ShaderFeatures { cinematic_reflections: true, ..play() }] {
         for on_screen in [false, true] {
             // (`--car-sharp-reflections`) the skip of a ray's own copy is in the text both read
-            launch(f, on_screen, || for (hemisphere, sharp) in [(false, false), (true, false), (false, true), (true, true)] {
-                let source = crate::rt_reflect::mirror::with_enabled(sharp, || source_with_hemisphere(hemisphere));
-                for (name, text) in [("rays", rays(&source)), ("hits", light(&source, false)),
-                    ("misses", light(&source, true)), ("rest", rest(&source))] {
-                    let module = naga::front::wgsl::parse_str(&text).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&text)));
-                    naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
-                        .validate(&module).unwrap_or_else(|e| panic!("{name}: {e:?}"));
-                }
+            launch(f, on_screen, || for late in [false, true] {
+                // (`--mirror-shell-late`) the line the waves cut at is then another
+                crate::ray_guards::with_shell_late(late, || for (hemisphere, sharp) in [(false, false), (true, false), (false, true), (true, true)] {
+                    let source = crate::rt_reflect::mirror::with_enabled(sharp, || source_with_hemisphere(hemisphere));
+                    for (name, text) in [("rays", rays(&source)), ("hits", light(&source, false)),
+                        ("misses", light(&source, true)), ("rest", rest(&source))] {
+                        let module = naga::front::wgsl::parse_str(&text).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&text)));
+                        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                            .validate(&module).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+                    }
+                });
             });
         }
     }

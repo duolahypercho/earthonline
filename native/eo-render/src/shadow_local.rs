@@ -10,7 +10,8 @@
 //!   The first rewrite of a range has no old place, so it drops all. A write
 //!   names vertices, not triangles: a triangle with a moved corner reaches its
 //!   other corners, written elsewhere or not at all, so the box is widened by
-//!   the longest edge a moving part may have (`EDGE_M`).
+//!   the part's own longest edge: at most the diagonal of what is written, the
+//!   largest seen for that range. A part is written with its own triangles.
 //! - Every other change of the city drops all, as before.
 //!
 //! Lab toggle `local_shadow_updates`.
@@ -63,14 +64,26 @@ pub(crate) enum Change {
 /// The places the last rewrite of each range left its vertices at.
 #[derive(Default)]
 pub(crate) struct Placed {
-    ranges: BTreeMap<u32, Vec<[u32; 3]>>,
+    ranges: BTreeMap<u32, Part>,
 }
 
-/// The longest edge of any triangle of a part rewritten in place, metres: a
-/// garage door's width (gate leaves, lift and house doors are under 3 m). The
-/// old and new place of every corner of a triangle with a moved vertex lie
-/// within this of that vertex.
-const EDGE_M: f32 = 6.0;
+struct Part {
+    places: Vec<[u32; 3]>,
+    /// No edge of its triangles is longer: the longest diagonal its places have had.
+    edge: f32,
+}
+
+/// The diagonal of the box round `places`.
+fn diagonal(places: &[[u32; 3]]) -> f32 {
+    let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+    for p in places {
+        for k in 0..3 {
+            lo[k] = lo[k].min(f32::from_bits(p[k]));
+            hi[k] = hi[k].max(f32::from_bits(p[k]));
+        }
+    }
+    (0..3).map(|k| (hi[k] - lo[k]).powi(2)).sum::<f32>().sqrt()
+}
 
 /// Ranges remembered at most; past it they are learnt again.
 const RANGES: usize = 4096;
@@ -82,7 +95,7 @@ impl Placed {
             return;
         }
         let end = u64::from(at) + u64::from(count);
-        self.ranges.retain(|&from, v| u64::from(from) >= end || u64::from(from) + v.len() as u64 <= u64::from(at));
+        self.ranges.retain(|&from, part| u64::from(from) >= end || u64::from(from) + part.places.len() as u64 <= u64::from(at));
     }
 
     /// `vertices` are about to be written from `at`.
@@ -95,18 +108,21 @@ impl Placed {
             return Change::Unknown;
         }
         let places: Vec<[u32; 3]> = vertices.iter().map(|v| v.pos.map(f32::to_bits)).collect();
-        if let Some(old) = self.ranges.get_mut(&at).filter(|old| old.len() == places.len()) {
-            if *old == places {
+        if let Some(part) = self.ranges.get_mut(&at).filter(|part| part.places.len() == places.len()) {
+            if part.places == places {
                 return Change::Same;
             }
+            part.edge = part.edge.max(diagonal(&places));
+            let edge = part.edge;
+            let old = &mut part.places;
             // the vertices that moved, where they were and where they go
             let mut b = [[f32::INFINITY; 3], [f32::NEG_INFINITY; 3]];
             for (was, is) in old.iter().zip(&places).filter(|(a, b)| a != b) {
                 for p in [was, is] {
                     for k in 0..3 {
                         let x = f32::from_bits(p[k]);
-                        b[0][k] = b[0][k].min(x - EDGE_M);
-                        b[1][k] = b[1][k].max(x + EDGE_M);
+                        b[0][k] = b[0][k].min(x - edge);
+                        b[1][k] = b[1][k].max(x + edge);
                     }
                 }
             }
@@ -117,7 +133,7 @@ impl Placed {
         if self.ranges.len() >= RANGES {
             self.ranges.clear();
         }
-        self.ranges.insert(at, places);
+        self.ranges.insert(at, Part { edge: diagonal(&places), places });
         Change::Unknown
     }
 }
@@ -136,12 +152,20 @@ mod tests {
         assert_eq!(placed.write(10, &part(0.0, 1)), Change::Unknown, "no old place yet");
         assert_eq!(placed.write(10, &part(0.0, 1)), Change::Same);
         assert_eq!(placed.write(10, &part(0.0, 7)), Change::Same, "a colour moves no shadow");
-        assert_eq!(placed.write(10, &part(30.0, 7)), Change::Within([[-6.0, -6.0, -6.0], [37.0, 8.0, 6.5]]), "old and new places, an edge around");
+        // the part's diagonal (its own longest edge at most) round what moved
+        let edge = (1.0f32 + 4.0 + 0.25).sqrt();
+        let around = |a: [f32; 3], b: [f32; 3], e: f32| Change::Within([a.map(|x| x - e), b.map(|x| x + e)]);
+        assert_eq!(placed.write(10, &part(30.0, 7)), around([0.0, 0.0, 0.0], [31.0, 2.0, 0.5], edge), "old and new places, an edge around");
         // one corner moves: its box reaches the two that stayed, an edge away
         let mut bent = part(30.0, 7);
         bent[1].pos = [31.0, 1.0, 0.0];
-        assert_eq!(placed.write(10, &bent), Change::Within([[25.0, -6.0, -6.0], [37.0, 7.0, 6.0]]));
-        assert_eq!(placed.write(10, &part(30.0, 7)), Change::Within([[25.0, -6.0, -6.0], [37.0, 7.0, 6.0]]));
+        assert_eq!(placed.write(10, &bent), around([31.0, 0.0, 0.0], [31.0, 1.0, 0.0], edge));
+        assert_eq!(placed.write(10, &part(30.0, 7)), around([31.0, 0.0, 0.0], [31.0, 1.0, 0.0], edge));
+        // a part that was folded to a point when first seen is as large as it has been
+        let folded = [Vertex { pos: [1.0; 3], normal: 0, color: 0 }; 3];
+        assert_eq!(placed.write(40, &folded), Change::Unknown);
+        assert_eq!(placed.write(40, &part(0.0, 0)), around([0.0, 0.0, 0.0], [1.0, 2.0, 1.0], edge));
+        assert_eq!(placed.write(40, &folded), around([0.0, 0.0, 0.0], [1.0, 2.0, 1.0], edge));
         // another writer over one of its vertices: the old place is gone
         placed.forget(12, 4);
         assert_eq!(placed.write(10, &part(30.0, 7)), Change::Unknown);

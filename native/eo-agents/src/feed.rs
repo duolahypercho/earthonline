@@ -1622,13 +1622,39 @@ pub fn visit_motion(p:eo_sim::activities::Pose)->Option<crate::motion::Family> {
     })
 }
 
+/// A log line for each visitor whose action is a seat, and each live-posed one standing still
+/// below ground: once a walker, twelve walkers in all.
+fn say_seats(slots: &[WalkerSlot], out: &[GpuAgent], posed: &HashMap<usize, EvaluatedHero>) {
+    static SAID: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
+    let mut said = SAID.lock().unwrap();
+    for slot in slots {
+        if said.len() >= 12 {
+            return;
+        }
+        let Some(a) = out.get(slot.index) else { continue };
+        let family = slot.action.and_then(|p| visit_motion(p.pose));
+        let seat = family.is_some_and(|f| format!("{f:?}").starts_with("Sit"));
+        let hero = posed.get(&slot.index);
+        if !(seat || hero.is_some() && a.pos[1] < -2.0 && a.speed < 0.05) || said.contains(&slot.id) {
+            continue;
+        }
+        said.push(slot.id);
+        eprintln!(
+            "seat: walker {} at ({:.3}, {:.3}, {:.3}) action {:?} family {family:?} clip {} phase {:.3} speed {:.2} live {} pelvis {:?}",
+            slot.id, a.pos[0], a.pos[1], a.pos[2], slot.action.map(|p| p.pose), a.clip, a.clip_phase, a.speed,
+            hero.is_some(), hero.map(|h| h.pelvis_world.y - a.pos[1]),
+        );
+    }
+}
+
 /// What stands in for `family` in a library without it, nearest first. A seat stays a seat: a
 /// sitter drawn with the standing clip stands in the bench.
 fn visit_fallbacks(family: crate::motion::Family) -> &'static [crate::motion::Family] {
     use crate::motion::Family as F;
     match family {
         F::SitBenchPhone | F::SitDown | F::StandUp => &[F::SitBench, F::SitChair],
-        F::SitBench | F::SitLounge => &[F::SitChair, F::Sit],
+        F::SitBench => &[F::SitChair, F::Sit],
+        F::SitLounge => &[F::SitBench, F::SitChair, F::Sit],
         F::PhoneBrowse => &[F::Text, F::Call],
         F::LeanWall | F::FaregateTap | F::TvmUse => &[F::Wait, F::Idle],
         _ => &[],
@@ -1660,7 +1686,7 @@ mod visit_motion_tests {
         let mut lib = Library::default();
         let slot = crate::CLIP_PHONE as usize;
         lib.meta.motion.loops[slot].push(LoopMeta { family: Family::SitBench, first: 0, frames: 1, seconds: 1.0, ..Default::default() });
-        for (family, progress) in [(Family::SitBench, None), (Family::SitBenchPhone, None), (Family::SitDown, Some(0.5)), (Family::StandUp, Some(0.5))] {
+        for (family, progress) in [(Family::SitBench, None), (Family::SitBenchPhone, None), (Family::SitLounge, None), (Family::SitDown, Some(0.5)), (Family::StandUp, Some(0.5))] {
             let mut a = GpuAgent { clip: crate::CLIP_IDLE, ..Default::default() };
             assert_eq!(apply_visit_motion(&lib, &mut a, family, "k", 3.0, 0.2, progress), Some(Family::SitBench), "{family:?}");
             assert_eq!(a.clip, crate::CLIP_PHONE, "{family:?}");
@@ -3391,6 +3417,10 @@ impl Feeder {
                 // without a rich-state prop. Resolve only admitted live slots.
                 posed = self.pose_live(&lib, frame, out, &pending, cam_ref, &held);
             }
+        }
+        // (one line a person, once) who sits or stands still below ground, and what it was given.
+        if self.walk_map.is_some() {
+            say_seats(&self.walker_slots, out, &posed);
         }
         // Even an empty feed can interrupt a live pose without changing
         // the binding. Keep facial and clip state across brief misses.

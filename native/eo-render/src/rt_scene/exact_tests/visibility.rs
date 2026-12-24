@@ -185,8 +185,12 @@ pub(crate) fn scene_of(ctx: GpuContext, lights: &[[f32; 16]], look_uniform: &[f3
         d, &scene.bgl, &look, &acc, &vertex_buf, &index_buf, &geo_buf, &material_buf, &scene.layer_mean_buf,
         scene.interior_bufs.as_ref(), &albedo, scene.kit_finish_views.as_ref(), &scene.albedo_samp,
         &scene.cloud_refl_view, &dyn_buf, &shore, &scene.water_samp, &water, &lamp_buf, &count_buf,
-        scene.interior_volumes_buf.as_ref(), None,
+        scene.interior_volumes_buf.as_ref(), scene.surface_cache.as_ref(),
     );
+    // the scene's own set, empty: passes that bind the scene's group (cards, the light field) may trace it
+    let mut enc = d.create_command_encoder(&Default::default());
+    enc.build_acceleration_structures(std::iter::empty(), [&*scene.tlas.lock().unwrap()]);
+    q.submit([enc.finish()]);
     Scene { ctx, scene, bg }
 }
 

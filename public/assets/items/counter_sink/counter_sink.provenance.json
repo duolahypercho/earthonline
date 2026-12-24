@@ -6,22 +6,22 @@
  "licence": "CC0-1.0",
  "front": "+Z",
  "changes": [
-  "square-edge laminate counter with low splash, modelled from scratch; flecks, scratches, stains, seam dirt, one corner broken to the chipboard"
+  "square-edge laminate counter with low splash, modelled from scratch; flecks, scratches, stains, seam dirt, one corner chipped to the board"
  ],
  "pivotAnchor": "floor centre of footprint; front -Y in model frame, +Z in glTF",
  "assets": {
   "counter_sink": {
-   "path": "external/household-items/counter_sink/counter_sink.glb",
-   "sha256": "22acda614a609cd1c5b949d787023b8b56792f443bc44c6e0ee44365d16ed193",
-   "bytes": 1608800,
+   "path": "external/household-items/counter_sink/counter_sink-1429a3f1.glb",
+   "sha256": "1429a3f12fb3bf15742c142cc1dd51b33f98ec13e8b2844910da1915ecbcc490",
+   "bytes": 1607864,
    "triangles": 96,
    "dimensionsM": [
     1.219,
     0.14,
     0.635
    ],
-   "sourceSha256": "691e6b2ea8240aba4a297166f7816a7c45e264f4fafced5da91faa97b18ff754",
-   "sourceBytes": 4288036
+   "sourceSha256": "8fa6ea33da92b2565ff6d0f88f45d3624342138d3b0b9c3faea6bec3f3a16125",
+   "sourceBytes": 4286768
   }
  },
  "sourceFiles": [
@@ -211,7 +211,7 @@
  "generator": {
   "scripts": {
    "lib.py": "81f4e3cfeb83b1f8599ab31b57bea6579f5dd8a36ef8122a10717d64ba8c1634",
-   "cabinets.py": "c3cd0be0d48b49d2342b14a81382fec07b2f1a004f65137987a4a82ac0851b8e"
+   "cabinets.py": "678388729efb16167999c13ca836f44bd82b89e2fbc2b1e640850e676edbf57b"
   }
  },
  "original": {
@@ -403,18 +403,18 @@
  },
  "halvedPictures": [
   {
-   "sourceSha256": "4b44968e644eba2c5635bb995a0b03d716e35f44363d8869555b520d557535ef",
-   "sha256": "d9ed39a085aa02d4fa00017fe3549c499f61e07f16076c68097c92c01d7d9737",
+   "sourceSha256": "854e11e2e201186b5d9034c419969d823debb1556c615496cbedc86d0bf867fe",
+   "sha256": "47b2ec02b7b691ed2997548233a0e281bfe07bdfa061bfe23cc01a352156b537",
    "medianTexelsPerMetreBefore": 1520
   },
   {
-   "sourceSha256": "ef90e1f0f8ca37a70b750db81d8bba9ea08b3df3d4e8ff6734bd7ae940fb412a",
-   "sha256": "1f61da332c160d90be57fe9d7773dd55ab6882fae57d5d600ebd288e8a6dc438",
+   "sourceSha256": "edf1cdd266c6f6669fb7bbbcf10a5e59f7885c4b3fe570548ca12ebf43b0bec8",
+   "sha256": "4c3252db5a82466a8605cf34a5dbd869472ee9c2cfc18d971e53087b237bb6a7",
    "medianTexelsPerMetreBefore": 1520
   },
   {
-   "sourceSha256": "ff17b4e474ff27caa762fc27a3808a1ca07b8f2ad5bad4a63abffd4275e81947",
-   "sha256": "19f1d5594eeb7fa5c0b545204d36d061329a971a198526b6d9cb4b948ddad7ab",
+   "sourceSha256": "fa114219b3ae4725f6479ec4a5aef63125cce650c8a95ce126211c044851a904",
+   "sha256": "014822d570f399dba0945ec93ce0ea4058915e523d66f9f4adc60017157e4401",
    "medianTexelsPerMetreBefore": 1520
   }
  ]

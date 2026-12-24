@@ -194,6 +194,15 @@ SIZES = {
     'floor_oak_hall_cross': (2.775, 1.080, 0.002),
     'floor_oak_entry': (1.835, 1.160, 0.002),
     'floor_oak_threshold_100': (1.000, 0.120, 0.002),
+    # the other rooms' floors, and the oak boards across a doorway of that width
+    'floor_vinyl_kitchen': (3.620, 3.304, 0.002),
+    'floor_tile_bath': (1.835, 2.400, 0.002),
+    'floor_fir_bedroom': (3.100, 3.304, 0.002),
+    'floor_fir_closet': (1.835, 2.256, 0.002),
+    'floor_fir_closet_tunnel': (1.835, 0.926, 0.002),
+    'floor_fir_landing': (0.950, 1.080, 0.002),
+    'floor_threshold_oak_081': (0.813, 0.120, 0.002),
+    'floor_threshold_oak_071': (0.711, 0.120, 0.002),
 }
 CABINET_BACK = 0.305              # floor cabinets and tops: origin to their back
 RANGE_BACK = 0.33
@@ -218,8 +227,8 @@ BOUNDS = {
     'ceiling_lamp_globe': (-0.216, 0.216, -0.592), 'ceiling_socket_bulb_pull_chain': (-0.055, 0.055, -0.165),
     'floor_oak_dining': (-1.908, 1.788, 0.0), 'floor_oak_hall_long': (-2.508, 2.388, 0.0),
 }
-OAK_Z = 0.003                     # the oak strips' underside: the game's plain floor face lies this high
-OAK_TOP = OAK_Z + 0.002           # thin things lie on it
+LAID_Z = 0.003                    # a laid floor's underside: the game's plain floor face lies this high
+LAID_TOP = LAID_Z + 0.002         # thin things lie on it
 ROD_Z = 2.585                     # the curtain rod's underside: just over BAY_HEAD, under the ceiling
 COUNTER_TOP = 0.914               # [K]
 WALL_UNIT_Z = 1.371               # [K] 457 mm above the counter
@@ -253,7 +262,7 @@ YARD_DEPTH = 17.26                # the lot behind this plan: 36.53 m lot, 4.97 
 def yard_area():
     """The back yard: its old board fence on the lot lines and its ground, from the team's
     lot plan (yard/lot.json, yard/plantings.json). INFERRED layout: no real back yard was
-    measured or copied. Heights at or under 1.83 m, San Francisco's no-permit limit; the
+    measured or copied (the grounds' tones, factors on the engine's own, too). Heights at or under 1.83 m, San Francisco's no-permit limit; the
     ages (0 sound, 1 falling apart) and every outline, species and cover are chosen."""
     left = round((WIDTH - LOT_WIDTH) / 2, 2)
     right = round(left + LOT_WIDTH, 2)
@@ -283,7 +292,32 @@ def yard_area():
         grown('old_bed', 'outline', [[4.65, 28.25], [6.85, 28.25], [6.85, 29.35], [4.65, 29.35]],
               [['sowthistle', 2], ['poa', 2], ['oxalis', 1]], 0.5, 0.7),
     ]
-    return {'id': 'yard', 'from': 'back', 'rect': [0.0, 0.0, WIDTH, YARD_DEPTH],
+    # What the ground is, a later shape over an earlier one: soil to the fences, a worn lawn
+    # with bare patches, an old slab at the house and a broken path beside the lawn.
+    def bare(id_, *outline, tone=(1.0, 1.0, 1.0)):
+        return {'id': id_, 'kind': 'soil', 'outline': [list(p) for p in outline], 'tone': list(tone)}
+
+    def paved(id_, tone, *outline):
+        return {'id': id_, 'kind': 'paving', 'outline': [list(p) for p in outline], 'tone': [tone] * 3}
+
+    ground = [
+        bare('earth', (left, DEPTH), (right, DEPTH), (right, back), (left, back)),
+        {'id': 'lawn', 'kind': 'lawn', 'tone': [1.12, 1.0, 0.86],
+         'outline': [[1.62, 19.0], [6.25, 19.0], [6.42, 20.9], [6.18, 22.6], [6.33, 24.3], [5.9, 25.9],
+                     [4.7, 26.5], [3.3, 26.2], [2.1, 26.6], [1.7, 25.2], [1.85, 23.0], [1.58, 21.2]]},
+        {'id': 'rough_grass', 'kind': 'lawn', 'tone': [1.3, 1.12, 0.8],
+         'outline': [[0.6, 27.2], [2.4, 26.9], [3.9, 27.5], [3.7, 28.9], [2.2, 29.8], [0.8, 29.3]]},
+        bare('worn_way', (1.7, 19.0), (2.75, 19.0), (3.05, 20.6), (3.5, 22.3), (3.35, 23.9), (2.7, 24.1), (2.45, 22.4), (2.05, 20.7)),
+        bare('bare_patch_a', (4.55, 21.1), (5.2, 20.95), (5.5, 21.5), (5.15, 22.05), (4.6, 21.8)),
+        bare('bare_patch_b', (4.1, 24.6), (4.75, 24.45), (5.0, 24.95), (4.5, 25.35), (3.95, 25.1)),
+        paved('slab', 0.86, (left, DEPTH), (right, DEPTH), (right, 18.88), (6.32, 18.95), (6.3, 19.2),
+              (1.62, 19.22), (1.6, 19.05), (left, 19.1)),
+        paved('path_a', 0.78, (0.58, 19.22), (1.44, 19.26), (1.5, 21.3), (0.66, 21.34)),
+        paved('path_b', 0.84, (0.68, 21.42), (1.52, 21.4), (1.6, 23.2), (1.2, 23.46), (0.76, 23.38)),
+        paved('path_c', 0.74, (0.82, 23.58), (1.3, 23.6), (1.66, 23.36), (1.72, 25.5), (0.9, 25.6)),
+        bare('old_bed', (4.6, 28.2), (6.9, 28.2), (6.9, 29.4), (4.6, 29.4), tone=(0.7, 0.68, 0.66)),
+    ]
+    return {'id': 'yard', 'from': 'back', 'rect': [0.0, 0.0, WIDTH, YARD_DEPTH], 'ground': ground,
             'fences': [{'id': i, 'a': a, 'b': b, 'height_m': h, 'age': age} for i, a, b, h, age in spans],
             'plantings': plantings}
 
@@ -511,12 +545,23 @@ def furnish(front):
 
     # the oak floors (`finishes`), board by board over the plain ones; symmetric left and right, for mirrored houses
     dining_x = (HALL_X1 + PART + STAIR_X0 - PART) / 2
-    put('floor_living', 'floor_oak_living', 1, 'living', (FRONT_X0 + X1) / 2, (X0 + LIVING_Y1) / 2, OAK_Z)
-    put('floor_dining', 'floor_oak_dining', 1, 'dining', dining_x, (MID_Y0 + FLIGHT_Y1 - PART) / 2, OAK_Z)
-    put('floor_hall', 'floor_oak_hall_long', 1, 'hall', HALL_CX, (MID_Y0 + CROSS_Y1) / 2, OAK_Z)
-    put('floor_hall_back', 'floor_oak_hall_cross', 1, 'hall', (HALL_X1 + STAIR_X0 - PART) / 2, (FLIGHT_Y1 + CROSS_Y1) / 2, OAK_Z)
-    put('floor_entry', 'floor_oak_entry', 1, 'entry', (X0 + COLUMN_X1) / 2, front.entry_y0 + ENTRY_D / 2, OAK_Z)
-    put('floor_entry_way', 'floor_oak_threshold_100', 1, 'entry', COLUMN_X1 + PART / 2, front.entry_y0 + ENTRY_D / 2, OAK_Z, 90.0)
+    put('floor_living', 'floor_oak_living', 1, 'living', (FRONT_X0 + X1) / 2, (X0 + LIVING_Y1) / 2, LAID_Z)
+    put('floor_dining', 'floor_oak_dining', 1, 'dining', dining_x, (MID_Y0 + FLIGHT_Y1 - PART) / 2, LAID_Z)
+    put('floor_hall', 'floor_oak_hall_long', 1, 'hall', HALL_CX, (MID_Y0 + CROSS_Y1) / 2, LAID_Z)
+    put('floor_hall_back', 'floor_oak_hall_cross', 1, 'hall', (HALL_X1 + STAIR_X0 - PART) / 2, (FLIGHT_Y1 + CROSS_Y1) / 2, LAID_Z)
+    put('floor_entry', 'floor_oak_entry', 1, 'entry', (X0 + COLUMN_X1) / 2, front.entry_y0 + ENTRY_D / 2, LAID_Z)
+    put('floor_entry_way', 'floor_oak_threshold_100', 1, 'entry', COLUMN_X1 + PART / 2, front.entry_y0 + ENTRY_D / 2, LAID_Z, 90.0)
+    # the other rooms' floors, each made for its room's rectangle, and oak boards in the doorways between
+    plan = levels(front)[1]
+    for room_, *made in (('kitchen', 'floor_vinyl_kitchen'), ('bath', 'floor_tile_bath'), ('bedroom', 'floor_fir_bedroom'),
+                         ('closet', 'floor_fir_closet', 'floor_fir_closet_tunnel'), ('stair_top', 'floor_fir_landing')):
+        x0, y0, x1, y1 = next(q['rect'] for q in plan['rooms'] if q['id'] == room_)
+        asset = next(a for a in made if max(abs(SIZES[a][0] - x1 + x0), abs(SIZES[a][1] - y1 + y0)) < 0.001)
+        put('floor_' + room_, asset, 1, room_, (x0 + x1) / 2, (y0 + y1) / 2, LAID_Z)
+    for d in plan['doors']:
+        if d['type'] == 'interior':
+            asset = next(a for a in ('floor_threshold_oak_081', 'floor_threshold_oak_071') if SIZES[a][0] == d['width_m'])
+            put('floor_' + d['id'], asset, 1, d['to'], *d['at'], LAID_Z, 90.0 if d['axis'] == 'x' else 0.0)
     # living room: seating on the right party wall, the way in along the left
     sofa_x = X1 - SIZES['couch_three_seat_worn'][1] / 2 - 0.03
     put('sofa', 'couch_three_seat_worn', 1, 'living', sofa_x, 2.75, yaw=-88.5)
@@ -532,7 +577,7 @@ def furnish(front):
     on_couch('sofa_cushion_a', 'cushion_loose_faded_print', -0.63, -0.04, 0.46, 9.0, -16.0)
     on_couch('sofa_cushion_b', 'cushion_loose_green', 0.57, -0.01, 0.45, -17.0, -11.0)
     put('sofa_throw', 'throw_blanket_dark_fringed', 1, 'living', sofa_x, 2.75, yaw=-88.5)
-    put('rug', 'rug_worn_bordered', 1, 'living', sofa_x - 1.25, 2.62, OAK_TOP, -97.0)   # the walked side toward the hall
+    put('rug', 'rug_worn_bordered', 1, 'living', sofa_x - 1.25, 2.62, LAID_TOP, -97.0)   # the walked side toward the hall
     put('coffee_table', 'table_low_wood', 1, 'living', sofa_x - 1.02, 2.88, yaw=83.0)
     put('table_basket', 'basket_wicker_shallow', 1, 'living', sofa_x - 1.05, 3.08, 0.533, 61.0)
     put('lamp_table', 'nightstand_painted', 1, 'living', X1 - 0.29, 1.28, yaw=-84.0)
@@ -562,7 +607,7 @@ def furnish(front):
     # entry: the front door's swing takes most of it
     put('entry_basket', 'basket_wicker_shallow', 1, 'entry', X0 + 0.16, front.entry_y1 - 0.22, yaw=94.0)
     put('entry_boots', 'boots_rubber_pair', 1, 'entry', X0 + 0.17, front.entry_y0 + 0.19, yaw=74.0)
-    put('entry_mail', 'mail_pile', 1, 'entry', front.door_x + 0.12, front.entry_y0 + 0.24, OAK_TOP, 27.0)
+    put('entry_mail', 'mail_pile', 1, 'entry', front.door_x + 0.12, front.entry_y0 + 0.24, LAID_TOP, 27.0)
     put('entry_coat', 'coat_on_hook', 1, 'entry', X0, front.entry_y1 - 0.29, 1.65, 90.0)
     # hall
     put('hall_furnace', 'furnace_grille', 1, 'hall', HALL_X1, MID_Y0 + 2.45, BASEBOARD - BOUNDS['furnace_grille'][2], -90.0)
@@ -576,7 +621,7 @@ def furnish(front):
     unit('mirror_cabinet', 'medicine_cabinet', X0, b0 + 0.46, 1.56, 90.0, 'bath')
     put('towel', 'towel_on_bar', 1, 'bath', X0 + 0.82, b0, 1.22, 180.0)
     put('toilet_roll', 'toilet_roll_holder', 1, 'bath', X0, b0 + 0.868, 0.66, 90.0)
-    put('bath_mat', 'bath_mat', 1, 'bath', X0 + 1.10, b0 + 1.40, yaw=3.0)
+    put('bath_mat', 'bath_mat', 1, 'bath', X0 + 1.10, b0 + 1.40, LAID_TOP, 3.0)
     # dining, seen from the living room
     put('table', 'table_wood_plain', 1, 'dining', HALL_X1 + PART + 1.33, MID_Y0 + 1.75, yaw=92.0)
     put('dining_chair_a', 'chair_wood_ladderback_blue', 1, 'dining', HALL_X1 + PART + 0.52, MID_Y0 + 1.45, yaw=64.0)
@@ -698,10 +743,10 @@ def needs(front):
 
 
 def finishes():
-    # floors by use, wood and coloured tile as built [S]; wall paint sampled (uncalibrated) from a lit painted wall in the reference set
+    # floors by use, wood as built [S], the bath's mosaic and the kitchen's later vinyl chosen; wall paint sampled (uncalibrated) from a lit painted wall in the reference set
     floors = {'living': 'oak strip, 57 mm', 'dining': 'oak strip, 57 mm', 'hall': 'oak strip, 57 mm',
               'bedroom': 'fir plank, 76 mm', 'entry': 'oak strip, 57 mm', 'landing': 'fir plank, 76 mm',
-              'stair': 'fir plank, 76 mm', 'kitchen': 'coloured ceramic tile', 'bath': 'coloured ceramic tile',
+              'stair': 'fir plank, 76 mm', 'kitchen': 'sheet vinyl', 'bath': 'white hexagonal tile, 25 mm',
               'storage': 'fir plank, 76 mm', 'garage': 'sealed concrete'}
     by_kind = {k: {'floor': v, 'wall_color_srgb': '#C2C0BC',
                    'base_trim_height_m': 0.0 if k in ('garage', 'stair') else BASEBOARD}

@@ -3113,6 +3113,13 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
 // ll:on+
     if (by_leaf) {
         if ((m.flags & PR_LEAF) != 0u) {
+            if (pr_is_veg(inst.model) && inst.lamp != 0u) {
+                // a hill, park or yard tree's species colour and its own light: sRGB x 4 in the lamp word
+                s.albedo = s.albedo * srgb_decode(unpack4x8unorm(inst.lamp).rgb) * 4.0;
+            }
+// lsh:on+
+            pr_ll_printed = pr_lsh.x <= 0.0; // (`--leaf-shapes`) a drawn leaf has a tilt of its own
+// lsh:end
             return pr_leaf_lit(in, s, m, n, v, leaf_through, dpx, dpy);
         }
         // a limb inside the crown stands in its shade

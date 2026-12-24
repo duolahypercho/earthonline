@@ -14,6 +14,9 @@ fn no_card() -> crate::GpuContext {
     let limits = wgpu::Limits {
         max_storage_buffers_per_shader_stage: METAL_BUFFERS,
         max_buffers_and_acceleration_structures_per_shader_stage: METAL_BUFFERS,
+        // (wgpu keeps lists of these two sizes: as Metal has them)
+        max_bind_groups: 8,
+        max_color_attachments: 8,
         ..wgpu::Limits::unlimited()
     };
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {

@@ -526,6 +526,10 @@ pub fn far_tree(p: &Placed, far_species: bool) -> eo_render::hlod_trees::FarTree
             };
             // the card's form: the far shader's three silhouettes (cypress, pine, gum) and its round crown
             let form = eo_landmarks::vegetation::far_card_form(sp);
+            // (`--park-tree-pictures`) the near tier's own model past its mesh, not a drawn card
+            if let Some(picture) = eo_render::tree_impostors::park_pictures::far_tree(sp, pos, p.yaw as f32, s, p.draw as f32, pack(tint)) {
+                return picture;
+            }
             // the baked canopy's model (cove_canopy): the park pine's for the conifers, the ash's for the gum (unused outside Black Point).
             let model = if form == 3 { 2 } else { 3 };
             FarTree { pos, height: h * s[1], crown: c * s[0], tint: pack(tint), seed, species: (if far_species { form } else { 0 }) | (model << SPECIES_MODEL_SHIFT) }

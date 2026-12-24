@@ -27,6 +27,11 @@ const SAMPLE: &str = "        ray = lr_ray(v, n, rough, gid.xy);\n";
 const KEPT: &str = "    if (lumen_opaque) {\n        textureStore(lr_write, hp, ray);\n";
 pub(super) const QUERY: &str = "        let hit = rt_hit(o, l, 0.0, trace_reach);\n";
 
+/// The traced line of this text: `var` where the late shell test may trace again (rt_mirror.rs).
+pub(super) fn query(source: &str) -> &'static str {
+    if source.contains(super::mirror::QUERY_LATE) { super::mirror::QUERY_LATE } else { QUERY }
+}
+
 /// The parts of waves.wgsl that every kernel has, that the ray kernel adds and
 /// that the lighting kernels add.
 pub(super) fn parts() -> [&'static str; 3] {
@@ -40,7 +45,7 @@ pub(super) fn parts() -> [&'static str; 3] {
 fn rays(source: &str) -> String {
     let mut s = source.to_owned();
     swap(&mut s, OPAQUE, "    if (!(gc.a >= 0. && gn.a < RR_GLASS_ALPHA)) { rw_leave(gid.xy); return; }\n    let lumen_opaque = true;\n");
-    let from = once(&s, QUERY);
+    let from = once(&s, query(source));
     let end = function_end(&s, ENTRY);
     s.replace_range(from..end, "        rw_keep(gid.xy, o, l, trace_reach, ray);\n    }\n}\n");
     let [common, rays, _] = parts();
@@ -68,13 +73,19 @@ pub(super) fn stored(source: &str, count: &str, at: &str) -> String {
     let from = once(&s, KEPT);
     let end = block_end(&s, from);
     s.replace_range(from..end, "");
-    once(&s, QUERY);
+    once(&s, query(source));
     s
 }
 
 /// What the stored ray `at` hit, as the query returns it.
 pub(super) fn kept(at: &str) -> String {
     format!("rt_hit_shade(rw_kept({at}), o, l, 0.0, trace_reach, false, 0.0)")
+}
+
+/// The traced line of `s` gives way to `hit`, bound as `source` binds it.
+pub(super) fn take(s: &mut String, source: &str, hit: &str) {
+    let bind = if query(source) == QUERY { "let" } else { "var" };
+    swap(s, query(source), &format!("        {bind} hit = {hit};\n"));
 }
 
 /// The light of the listed hits, or of the listed misses.
@@ -85,7 +96,7 @@ fn light(source: &str, misses: bool) -> String {
         ("atomicLoad(&rw_list.hits)", "rw_item.x", kept("rw_item.x"))
     };
     let mut s = stored(source, count, at);
-    swap(&mut s, QUERY, &format!("        let hit = {hit};\n"));
+    take(&mut s, source, &hit);
     let [common, _, light] = parts();
     split_query(s + common + light)
 }

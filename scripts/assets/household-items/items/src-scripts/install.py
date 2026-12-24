@@ -21,6 +21,9 @@ What an installed file differs in from the made one (the made files stay as they
  - a generated item's files carry the AI label in asset.extras.
 Vertex data is byte-equal. The provenance keeps the made file's hash as sourceSha256.
 
+Several builds of the game read the one folder, each by the hashes its own tree lists. So a file that changed is written
+beside the old one as <file>-<first 8 of its sha256>.glb, and nothing is taken out of the folder.
+
 --store DIR also copies each listed file to DIR/sha256/<sha256> (Docs/ASSET-STORE.md), for check_installed.py --fetch.
 Refuses an item whose check failed, or whose files changed since it was checked. Halving needs numpy and OpenImageIO
 (Blender ships a python that has both) and waits while the file ITEMS_QUIET (else <root>/../engine10/quiet) exists."""
@@ -29,7 +32,7 @@ import hashlib, json, math, os, shutil, struct, sys, tempfile, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import config
 
-SETS = ('items', 'hard', 'soft', 'front', 'floor')
+SETS = ('items', 'hard', 'soft', 'front', 'floor', 'floor2')
 MANIFEST = 'native/assets/household-items.json'
 QUIET = os.environ.get('ITEMS_QUIET') or os.path.join(config.ROOT, '..', 'engine10', 'quiet')
 HALVE_SIDE = 4096
@@ -218,6 +221,17 @@ def write_glb(glb, strip, small, label):
     head = struct.pack('<4sII', b'glTF', 2, 12 + 8 + len(text) + 8 + len(blob))
     return head + struct.pack('<I4s', len(text), b'JSON') + text + struct.pack('<I4s', len(blob), b'BIN\0') + bytes(blob)
 
+def file_name(repo, folder, name, key, data):
+    """the plain name for a file's first version; its hash is added when the tree lists, or the folder holds, another one."""
+    path = os.path.join(repo, MANIFEST)
+    listed = {f['path']: f['sha256'] for f in json.load(open(path))['files']} if os.path.exists(path) else {}
+    plain, dated = f'{key}.glb', f'{key}-{sha(data)[:8]}.glb'
+    if listed.get(f'{name}/{dated}') == sha(data):
+        return dated
+    there = os.path.join(folder, plain)
+    others = [listed[p] for p in (f'{name}/{plain}',) if p in listed] + ([sha(read(there))] if os.path.exists(there) else [])
+    return plain if all(h == sha(data) for h in others) else dated
+
 def check_fails(check, copied):
     """the items and soft sets record their fails; hard and front record measurements only, judged here by
     hard/scripts/verify.py's rules, over the files that are copied."""
@@ -292,9 +306,11 @@ def install(c, repo, root, name, use, halvings):
         before, after = glb.doc.get('accessors', []), out.doc.get('accessors', [])
         if len(before) != len(after) or any(glb.view(a['bufferView']) != out.view(b['bufferView']) for a, b in zip(before, after)):
             sys.exit(f'{k}: vertex data changed')
-        with open(os.path.join(dst, k + '.glb'), 'wb') as f:
+        file = file_name(repo, dst, name, k, data)
+        with open(os.path.join(dst, file + '.partial'), 'wb') as f:
             f.write(data)
-        entry = dict(prov['assets'][k], path=f'{c.ROOT_REL}/{name}/{k}.glb', sha256=sha(data), bytes=len(data),
+        os.replace(os.path.join(dst, file + '.partial'), os.path.join(dst, file))
+        entry = dict(prov['assets'][k], path=f'{c.ROOT_REL}/{name}/{file}', sha256=sha(data), bytes=len(data),
                      sourceSha256=prov['assets'][k]['sha256'], sourceBytes=prov['assets'][k]['bytes'])
         if stripped:
             entry['sharedPictures'] = sorted(stripped)
@@ -309,10 +325,6 @@ def install(c, repo, root, name, use, halvings):
     extra = [f for f in ('collision.json', 'parts.json') if os.path.exists(os.path.join(d, f))]
     for f in extra:
         shutil.copyfile(os.path.join(d, f), os.path.join(text, f))
-    # only this item's own folder outside Git: files of an earlier install that are no longer wanted
-    for f in os.listdir(dst):
-        if f not in [k + '.glb' for k in keys]:
-            os.remove(os.path.join(dst, f))
     return None
 
 def verify(c, repo, root, name):
@@ -322,8 +334,8 @@ def verify(c, repo, root, name):
     orig = prov['original']
     assert orig['author'] and orig['link'] and orig['licence'] and all(f.get('sha256') for f in orig['files']), 'provenance'
     for k, e in prov['assets'].items():
-        data = read(os.path.join(root, name, k + '.glb'))
-        assert e['path'] == f'{c.ROOT_REL}/{name}/{k}.glb', k
+        assert e['path'] in c.paths(name, k, e['sha256']), k
+        data = read(os.path.join(root, e['path'][len(c.ROOT_REL) + 1:]))
         assert len(data) == e['bytes'] and sha(data) == e['sha256'], k
     # an empty list is read too
     boxes = json.load(open(os.path.join(base, 'collision.json')))['boxes']

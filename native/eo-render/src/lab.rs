@@ -19,6 +19,16 @@ pub fn take_asked() -> BTreeSet<String> {
     std::mem::take(&mut *ASKED.write().unwrap_or_else(|e| e.into_inner()))
 }
 
+/// The toggles are the process's: a test that sets them holds this while it does, since tests
+/// run side by side. Taking it clears what a failed test left.
+#[cfg(test)]
+pub(crate) fn test_toggles() -> std::sync::MutexGuard<'static, ()> {
+    static HELD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    set_toggles(None);
+    held
+}
+
 /// (the lab) The toggles in force from the next frame: `name=value` pairs of a job's side.
 pub fn set_toggles(toggles: Option<HashMap<String, String>>) {
     *TOGGLES.write().unwrap_or_else(|e| e.into_inner()) = toggles;
@@ -435,6 +445,7 @@ mod tests {
 
     #[test]
     fn toggles_read_the_lab_map_then_nothing_else() {
+        let _toggles = crate::lab::test_toggles();
         set_toggles(Some(HashMap::from([("rest_skip".to_string(), "0x21".to_string()), ("on".to_string(), "yes".to_string())])));
         assert_eq!(toggle_u32("rest_skip", 0), 0x21);
         assert!(toggle_bool("on", false));
@@ -551,6 +562,7 @@ pub const NOT_REBUILT: &[(&str, &[&str])] = &[
     ("cluster_draw/regional_runs.wgsl", &["the regional indexed draw spans"]),
     ("dof.wgsl", &["depth of field"]),
     ("motion_blur.wgsl", &["motion blur"]),
+    ("wheel_blur.wgsl", &["motion blur"]),
     ("cmaa2.wgsl", &["CMAA2 anti-aliasing"]),
     ("metalfx_prep.wgsl", &["the MetalFX prep"]),
     ("lit_fog.wgsl", &["the lit fog"]),
@@ -655,6 +667,7 @@ pub const REBUILT_ELSEWHERE: &[&str] = &[
     "water_velocity.wgsl",
     "lumen/probe_trace.wgsl", // optional screen probes require launch-time resources
     "lumen/probe_cull.wgsl",
+    "lumen/probe_filter.wgsl",
     "rt_scene/waves.wgsl",
     "lumen/fallback_list.wgsl",
     "lumen/fallback_waves.wgsl",

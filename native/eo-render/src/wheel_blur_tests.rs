@@ -1,5 +1,6 @@
-//! Without a device but for the last: the switch, the text it leaves alone, the numbers of the
-//! shader's own functions run on the CPU, the wheels found in view; then a painted wheel turned.
+//! Without a device but for one: the switch, the text it leaves alone, the numbers of the shader's
+//! own functions run on the CPU, the wheels found in view, a passing car against the open shutter;
+//! on the card a painted wheel turned.
 use super::*;
 use crate::look::{ShaderFeatures, with_shader_features};
 use crate::motion_blur::{MotionBlurParams, MotionBlurPass, shader_source};
@@ -92,6 +93,8 @@ fn wheel_blur_tells_the_wheel_from_what_is_in_front_of_it() {
     assert_eq!(at(0.1, 0.2, face - 0.03)[3], 0.0, "a fender 3 cm in front");
     assert_eq!(at(0.1, 0.1, 1.5)[3], 0.0, "a person walking by");
     assert_eq!(at(0.5, 0.0, 3.0)[3], 0.0, "beside the wheel");
+    assert_eq!(at(0.0, 0.95 * R, face + 0.04)[3], 1.0, "the tyre's round shoulder");
+    assert_eq!(at(0.0, 0.95 * R, 9.0)[3], 0.0, "the road seen past that shoulder");
     let p = at(0.1, 0.1, 9.0);
     assert!((p[2] - half).abs() < 1e-5, "the point is on the face: {p:?}");
     // the same wheel from the front: the axle across the view, the tread toward the eye
@@ -241,4 +244,126 @@ fn wheel_blur_smears_spokes_into_a_ring() {
     println!("the ring at half the radius: {lo:.3} to {hi:.3}, the spokes were 0.1 and 1.0");
     println!("still sharp (x, y, share of the radius, value): {} pixels, {:.2?}", sharp.len(), &sharp[..sharp.len().min(12)]);
     assert!(lo > 0.3 && hi < 0.8, "{lo} {hi}");
+}
+
+/// A car drives across the view: what the blur makes of one picture, beside the picture painted
+/// 128 times while the shutter is open and averaged. With the wheels on, the spokes are a ring and
+/// the tyre's edge is as soft as the car's; the pixels beside the wheel stay as they were.
+#[test]
+fn wheel_blur_of_a_passing_car_matches_the_open_shutter() {
+    const N: usize = 72;
+    let size = (N as u32, N as u32);
+    let mut cam = Camera::new(glam::Vec3::ZERO, 0.0, 0.0, 1.0);
+    cam.near = 0.05;
+    // from some metres away, where the wheel's face and its hub move alike
+    cam.fov_y_deg = 15.0;
+    let discs = vec![Some([Disc { hub: [0.0; 3], radius: R, half: 0.1 }, Disc::default(), Disc::default(), Disc::default()])];
+    // the car stands across the view: its axle points at the eye
+    let across = Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2);
+    let tan = (cam.fov_y_deg.to_radians() * 0.5).tan();
+    let deep = R / tan / 0.5;
+    let face = deep - 0.1;
+    let to_px = 0.5 * N as f32 / tan;
+    // 36 degrees of turn a frame
+    let dt = 1.0 / 60.0;
+    let speed = 0.2 * std::f32::consts::PI * R / dt;
+    let wheels = in_view(&discs, &[GpuAgent { rot: across.to_array(), ..car([0.0, 0.0, -deep], speed) }], &cam, size);
+    assert_eq!(wheels.head[0], 1);
+    let side = glam::Vec3::from_slice(&wheels.list[0].pace[1..]).dot(cam.right()).signum();
+    let moved = side * speed * dt * 0.5 * to_px / face;
+
+    let f = ShaderFeatures { motion_blur: true, ..ShaderFeatures::NONE };
+    let src = with_shader_features(f, || with_enabled(true, shader_source));
+    let s = Shader::new(naga::front::wgsl::parse_str(&src).unwrap());
+    let set = |of: &str, name: &str, member: &str, v: V| {
+        let V::Ptr(slot, _) = s.global(name) else { unreachable!() };
+        s.store(&V::Ptr(slot, vec![s.member(of, member)]), v);
+    };
+    let n = N as f32;
+    set("MotionBlurUniform", "mb", "size", V::vec(&[n, n, 1.0 / n, 1.0 / n]));
+    set("MotionBlurUniform", "mb", "tiles", V::vec(&[5.0, 5.0, 0.5, 48.0]));
+    set("MotionBlurUniform", "mb", "cfg", V::vec(&[9.0, cam.near, cam.far, 1.0]));
+    let vp = V::L(cam.view_proj().to_cols_array_2d().iter().map(|c| V::vec(c)).collect());
+    set("Sky", "skyu", "vp", vp.clone());
+    set("Sky", "skyu", "prev_vp", vp);
+    set("Sky", "skyu", "taa", V::vec(&[1.0, 10.0, 0.1, dt]));
+    set("WbWheels", "wb", "ahead", V::vec(&wheels.ahead));
+    set("WbWheels", "wb", "right", V::vec(&wheels.right));
+    set("WbWheels", "wb", "up", V::vec(&wheels.up));
+    let V::Ptr(slot, _) = s.global("wb") else { unreachable!() };
+    let list = s.member("WbWheels", "list");
+    let w = &wheels.list[0];
+    for (name, v) in [("hub", w.hub), ("axle", w.axle), ("pace", w.pace), ("rect", w.rect)] {
+        s.store(&V::Ptr(slot, vec![list, 0, s.member("WbWheel", name)]), V::vec(&v));
+    }
+
+    // metres on the wheel's face from its hub: x to the right, y up
+    let at = |k: usize| (((k % N) as f32 + 0.5 - 0.5 * n) * face / to_px, (0.5 * n - (k / N) as f32 - 0.5) * face / to_px);
+    // The picture `t` frames from now, and whether the car is there: a wheel of five spokes that
+    // rolls, a red body behind and above it, a green road.
+    let paint = |k: usize, t: f32| -> ([f32; 3], bool) {
+        let (mx, my) = at(k);
+        let mx = mx - side * speed * dt * t;
+        if mx.hypot(my) <= R {
+            let a = my.atan2(mx) + side * speed * dt * t / R;
+            let c = if mx.hypot(my) > 0.7 * R { 0.02 } else if (a * 5.0).cos() > 0.0 { 1.0 } else { 0.05 };
+            ([c; 3], true)
+        } else if my > 0.0 && mx.abs() < 1.8 * R { ([0.6, 0.1, 0.1], true) } else { ([0.1, 0.5, 0.1], false) }
+    };
+    let far = 1.5 * deep;
+    let depth = |k: usize| if paint(k, 0.0).1 { face } else { far };
+    let rev_z = |z: f32| cam.near / (cam.far - cam.near) * (cam.far / z - 1.0);
+    s.picture("mb_depth", N, (0..N * N).map(|k| V::F(rev_z(depth(k)))).collect());
+    s.picture("mb_src", N, (0..N * N).map(|k| { let c = paint(k, 0.0).0; V::vec(&[c[0], c[1], c[2], 1.0]) }).collect());
+    s.picture("mb_tile_in", 5, vec![V::vec(&[moved, 0.0, 0.0, 0.0]); 25]);
+    let pack = |v: &[f32]| u32::from(crate::ambient_bake::f16_bits(v[0])) | u32::from(crate::ambient_bake::f16_bits(v[1])) << 16;
+    let run = |on: bool| -> Vec<Vec<f32>> {
+        set("WbWheels", "wb", "head", V::L([u32::from(on), 0, 0, 0].map(V::U).to_vec()));
+        // the first pass's own rule for a wheel's pixel
+        let speeds = (0..N * N).map(|k| {
+            let mut bits = pack(&[if paint(k, 0.0).1 { moved } else { 0.0 }, 0.0]) & !0x10000;
+            let hit = s.call("wb_find", vec![V::vec(&[(k % N) as f32 + 0.5, (k / N) as f32 + 0.5]), V::F(depth(k))]).unwrap();
+            if hit.list()[0] != V::I(-1) {
+                let v = s.call("wb_hub_px", vec![V::I(0)]).unwrap().floats();
+                assert!((v[0] - moved).abs() < 0.25 && v[1].abs() < 1e-3, "{v:?} {moved}");
+                bits = pack(&v) & !0x10000 | 0x10000;
+            }
+            V::L(vec![V::U(bits), V::U(0), V::U(0), V::U(1)])
+        });
+        s.picture("mb_vel_px_in", N, speeds.collect());
+        s.picture("mb_out", N, vec![V::vec(&[0.0; 4]); N * N]);
+        for k in 0..N * N { s.enter("mb_blur", vec![V::L(vec![V::U((k % N) as u32), V::U((k / N) as u32), V::U(0)])]); }
+        s.picture_px("mb_out").iter().map(V::floats).collect()
+    };
+    let (with, without) = (run(true), run(false));
+    // inside the rim, the tyre's edge, the car and the road around it
+    let (mut sums, mut count) = ([[0f64; 2]; 3], [0f64; 3]);
+    for k in 0..N * N {
+        let (mx, my) = at(k);
+        let out = mx.hypot(my) / R;
+        let zone = if out < 0.6 { 0 } else if (0.8..1.0).contains(&out) { 1 } else if (1.02..1.4).contains(&out) { 2 } else { continue };
+        let mut truth = [0f32; 3];
+        for i in 0..128 {
+            // this frame is the middle of the time the blur draws, half a frame each way
+            let c = paint(k, (i as f32 + 0.5) / 128.0 - 0.5).0;
+            for i in 0..3 { truth[i] += c[i] / 128.0; }
+        }
+        let off = |v: &[f32]| (0..3).map(|c| f64::from((v[c] - truth[c]).abs())).sum::<f64>() / 3.0;
+        sums[zone][0] += off(&with[k]);
+        sums[zone][1] += off(&without[k]);
+        count[zone] += 1.0;
+    }
+    let mean = [0, 1, 2].map(|z| sums[z].map(|v| v / count[z]));
+    if let Ok(to) = std::env::var("EO_WHEEL_BLUR_PPM") {
+        // for the eye: the picture, the straight blur, the wheels' blur
+        let still: Vec<Vec<f32>> = (0..N * N).map(|k| paint(k, 0.0).0.to_vec()).collect();
+        let mut out = format!("P3 {} {N} 255\n", 3 * N);
+        for y in 0..N { for p in [&still, &without, &with] { for x in 0..N { for c in 0..3 { out += &format!("{} ", (p[y * N + x][c].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u32); } } } }
+        std::fs::write(to, out).unwrap();
+    }
+    println!("the hub moves {:.1} px in half the time; mean distance from the truth with the wheels and without: inside the rim {:.4} {:.4}, the tyre's edge {:.4} {:.4}, around it {:.4} {:.4}",
+        moved.abs(), mean[0][0], mean[0][1], mean[1][0], mean[1][1], mean[2][0], mean[2][1]);
+    assert!(mean[0][0] < 0.5 * mean[0][1], "inside the rim: {mean:?}");
+    assert!(mean[1][0] < mean[1][1], "the tyre's edge: {mean:?}");
+    assert!(mean[2][0] < 1.1 * mean[2][1], "around the wheel: {mean:?}");
 }

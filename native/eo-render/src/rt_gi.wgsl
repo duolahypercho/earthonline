@@ -48,6 +48,8 @@ struct RtTrace {
     fade: vec4<f32>,
     // half-resolution size (xy), full-resolution size (zw)
     size: vec4<u32>,
+    // xy the frame's point in a direction's cell, z the probe rest's rule, w 1 while the points move
+    jitter: vec4<f32>,
 };
 
 

@@ -12,6 +12,9 @@
 // the least n.v a seen leaf's shading normal keeps, as props_draw.wgsl PR_LEAF_NV_MIN
 const PR_LL_NV_MIN: f32 = 0.28;
 
+// Whether the fragment is a printed card, not a leaf drawn with its own tilt.
+var<private> pr_ll_printed: bool = true;
+
 // A vertex's two bytes (props_lib2/leaf_light.rs `pack`) as shares; x 0: it carries none.
 fn pr_ll_shares(packed: vec2<f32>) -> vec2<f32> {
     return clamp((packed - 1.0) / 126.0, vec2<f32>(0.0), vec2<f32>(1.0));
@@ -25,9 +28,6 @@ fn pr_ll_irradiance(b: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
         irr = amb_irradiance(amb_sample(world, b), b, lk_sh(b) * env_i);
     }
     // rl+ irr = pr_room_irr(irr, b.y);
-    if (frame.copy_step.z < 0.5) {
-        irr = irr * ao_multi_bounce(ao_fetch(world).a);
-    }
     return irr;
 }
 
@@ -46,8 +46,10 @@ fn pr_leaf_lit(in: PrOut, s0: Surface, m0: Material, n: vec3<f32>, v: vec3<f32>,
 // sf:end
     } else {
         // a pixel over many leaves spreads the cuticle's highlight by their tilts
-        let a2 = m.params.x * m.params.x;
-        s.rough = max(s.rough, sqrt(min(sqrt(a2 * a2 + 0.12 * smoothstep(0.01, 0.08, fw)), 1.0)));
+        s.rough = max(s.rough, ll_spread(m.params.x, 0.12 * smoothstep(0.01, 0.08, fw)));
+    }
+    if (pr_ll_printed) {
+        s.rough = max(s.rough, ll_spread(min(s0.rough, m.params.x), LL_CARD_SPREAD));
     }
     let nv = dot(s.n, v);
     if (nv < PR_LL_NV_MIN) {
@@ -56,10 +58,14 @@ fn pr_leaf_lit(in: PrOut, s0: Surface, m0: Material, n: vec3<f32>, v: vec3<f32>,
     let r = clamp(s.albedo, vec3<f32>(0.0), vec3<f32>(1.0));
     let t = min(ll_transmittance(r) * through, vec3<f32>(1.0) - r);
     let seen = pr_ll_shares(in.leaf_seen);
-    s.ao = dot(ll_passed(ll_face(seen, s.n.y), r, t), vec3<f32>(0.2126, 0.7152, 0.0722));
+    var screen = 1.0;
+    if (frame.copy_step.z < 0.5) {
+        screen = ao_fetch(in.world).a;
+    }
+    s.ao = ll_beside(dot(ll_passed(ll_face(seen, s.n.y), r, t), vec3<f32>(0.2126, 0.7152, 0.0722)), screen);
     // the far face's light: the sun behind the leaf, the sky and ground on that side, the lamps
     let l = look.key_dir.xyz;
-    var far = pr_ll_irradiance(-n, in.world) * ll_passed(ll_face(seen, -n.y), r, t);
+    var far = pr_ll_irradiance(-n, in.world) * min(ll_passed(ll_face(seen, -n.y), r, t), vec3<f32>(ao_multi_bounce(screen)));
     let behind = dot(-n, l);
     if (behind > 0.0) {
         // rl= far = far + look.key.xyz * (behind * ll_forward(dot(-v, l)) * lk_shadow(in.world, -n) * sky_cloud_transmittance(in.world) * pr_room_sun);

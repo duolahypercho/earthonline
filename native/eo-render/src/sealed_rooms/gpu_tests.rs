@@ -47,6 +47,7 @@ fn interiors() -> Vec<(&'static str, Vec<InteriorVolume>, u64)> {
 #[test]
 #[ignore = "requires a ray-query GPU: builds the city's and the glass's shaders; run it alone"]
 fn the_sealed_shader_draws_the_usual_picture_gpu() {
+    let _toggles = crate::lab::test_toggles();
     let Some(ctx) = crate::rt_scene::test_context() else { return };
     let mut c = city();
     let mut materials = materials();

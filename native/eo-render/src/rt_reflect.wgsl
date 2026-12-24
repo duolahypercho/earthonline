@@ -51,8 +51,8 @@ struct RtRefl {
     size: vec4<u32>,
     // (`--reflected-city`) on, where the far city starts and ends round the eye (m)
     far_city: vec4<f32>,
-    // ro:on // x (`--reflect-read-only`) 2: skip the rays the composite never reads
-    // ro:on gates: vec4<u32>,
+    // x (`--reflect-read-only`) 2: skip the rays the composite never reads
+    gates: vec4<u32>,
 };
 
 @group(1) @binding(0) var<uniform> rr: RtRefl;

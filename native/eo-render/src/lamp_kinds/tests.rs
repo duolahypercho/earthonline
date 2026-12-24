@@ -116,7 +116,7 @@ fn the_tube_loop_edits_every_shader_that_can_take_it() {
             let materials = [crate::GpuMaterial::vertex_colour()];
             for (list, class, free) in [("general", look::CITY_GENERAL, false), ("general-free", look::CITY_GENERAL, true), ("landmark", look::CITY_LANDMARK, false)] {
                 let whole = list_source(class, free);
-                check(&format!("{name}, {list}"), &signature::source(&whole, Known { kind: 4, record: 0 }, &materials));
+                check(&format!("{name}, {list}"), &signature::source(&whole, Known { kind: 4, record: 0, folds: 0 }, &materials));
             }
         });
         let glass = crate::live_game::CityRecipe::blend_rt_source(ShaderFeatures { glass_rt: true, ..features }, false);
