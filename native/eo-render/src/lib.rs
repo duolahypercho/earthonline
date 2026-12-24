@@ -230,6 +230,7 @@ pub mod window_joinery; // (`--window-joinery`) the frame round a pane, filtered
 mod window_suite_tests; // every window switch at once
 pub mod pane_weather; // (`--pane-weather`) rain on window glass, and condensation inside it
 pub mod room_glass; // (`--room-glass`) a clock's glass mirrors its room, not the sky
+pub mod room_pixels; // (`--room-pixels`) rooms behind glass filtered for this frame's pixels
 pub mod lamp_glow; // (`--no-lamp-glow`) a lamp's face at night and in mirrors
 pub mod indoor_white; // (`--indoor-white`) the camera's white in a room
 pub mod building_hours; // who is where and which lamps are on by the hour, from published schedules
