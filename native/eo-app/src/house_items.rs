@@ -619,6 +619,7 @@ impl HouseItems {
             eprintln!("house items: '{asset}' is waiting; left out");
         }
         let mut specs = vec![];
+        let (mut at, mut read_s, mut add_s) = (std::time::Instant::now(), 0.0, 0.0);
         let assets: Vec<ItemFiles> = assets.into_iter().filter_map(|a| item_files(repo_root, a, &plans)).collect();
         let missing = assets.iter().flat_map(|a| &a.files).filter(|f| !f.path.is_file()).count();
         if missing > 0 {
@@ -639,11 +640,16 @@ impl HouseItems {
                 let done = |t: std::thread::ScopedJoinHandle<'_, _>| t.join().unwrap_or_else(|_| Err(anyhow::anyhow!("the reader stopped")));
                 threads.into_iter().map(|t| t.into_iter().map(done).collect()).collect()
             });
+            read_s += at.elapsed().as_secs_f64();
+            at = std::time::Instant::now();
             for (asset, meshes) in some.iter().zip(read) {
                 items.add_asset(repo_root, asset, meshes, materials, &mut specs);
             }
+            add_s += at.elapsed().as_secs_f64();
+            at = std::time::Instant::now();
         }
         items.uv4k_specs = pack_specs(&mut items.lib, materials, specs);
+        eprintln!("startup: house items: files read {read_s:.1} s, taken in {add_s:.1} s, sets packed {:.1} s", at.elapsed().as_secs_f64());
         items.lib.drop_images();
         items.unlit = crate::lamp_faces::Unlit::of(materials);
         if model_lods::on() {

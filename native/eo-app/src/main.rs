@@ -3825,7 +3825,10 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     {
         let tenancy = eo_kit::tenancy::Tenancy::load(&paths.repo_root).map_err(|e| anyhow::anyhow!("{e}"))?;
         let kc = eo_kit::city::KitCity::build(&city, &tenancy, &eo_kit::city::load_exclusions());
-        match kit_doors::walk_in_house(&kc, &city, sw) {
+        laps.lap("load: walk-in house, the kit city to find it");
+        let found = kit_doors::walk_in_house(&kc, &city, sw);
+        laps.lap("load: walk-in house, finding it");
+        match found {
             Some(entry) => {
                 let (interior, hero_lib) = house_furnishings::StuccoHouseInterior::build_for_entry(
                     &paths.repo_root,
