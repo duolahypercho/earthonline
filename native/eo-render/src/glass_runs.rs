@@ -75,7 +75,7 @@ const HAS: u32 = F_BLEND | F_GLASS;
 const MAY: u32 = F_VERTEX_COLOUR | F_THIN_GLASS | F_UV0_MAPS;
 
 /// Whether the plain shader knows all of `m`: the fields it does not read have these values.
-pub(crate) fn plain(m: &GpuMaterial) -> bool {
+fn plain(m: &GpuMaterial) -> bool {
     m.flags & !MAY == HAS && m.emissive[..3] == [0.0; 3] && m.rough_flatten == 0.0
 }
 

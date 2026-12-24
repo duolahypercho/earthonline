@@ -7,10 +7,6 @@
 //! mesh placed elsewhere or turned are built once. Each level carries the distance measured
 //! between its surface and the full one (not the simplifier's own estimate),
 //! and the renderer chooses a level by that number.
-//!
-//! A mesh with walls (a bottle, a jar: an inner and an outer surface) gets no
-//! level whose error could let the two cross: with every level surface within
-//! `e` of the full one, walls `t` apart stay apart while `2e < t`.
 
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -22,9 +18,6 @@ pub const LEVELS: usize = 4;
 const VERSION: &[u8] = b"model-lods 2, meshopt 0.7.0";
 /// Two meshes of one shape: no vertex farther from its partner than this.
 const SAME_M: f32 = 0.001;
-/// A level's error as a share of the thinnest wall, at most. Under a half, so
-/// two walls that both move toward each other still do not meet.
-const WALL_SHARE: f32 = 0.45;
 
 pub struct Mesh {
     /// Metres, about an origin of the mesh's own.
@@ -35,9 +28,6 @@ pub struct Mesh {
     pub indices: Vec<u32>,
     /// Border vertices stay (off only to measure what that costs).
     pub lock_borders: bool,
-    /// Both faces are seen (glass): the walls must not cross, and no level
-    /// opens the surface.
-    pub walls: bool,
 }
 
 /// A level; empty indices: this mesh has none here.
@@ -49,88 +39,13 @@ pub struct Level {
 
 pub type Levels = [Level; LEVELS];
 
-/// The vertex's place, so that vertices split for their normals count as one.
-fn place(p: [f32; 3]) -> [i32; 3] {
-    p.map(|v| (v * 100_000.0).round() as i32)
-}
-
-/// The least distance between two surfaces of `mesh` that face away from each
-/// other (their normals more than 120 degrees apart) and share no corner:
-/// a wall's thickness, or the gap between two shells. Infinite for a mesh
-/// without such a pair.
-pub fn wall_m(mesh: &Mesh) -> f32 {
-    struct Face {
-        v: [[f32; 3]; 3],
-        at: [[i32; 3]; 3],
-        n: [f32; 3],
-        lo: [f32; 3],
-        hi: [f32; 3],
-    }
-    let faces: Vec<Face> = mesh
-        .indices
-        .chunks_exact(3)
-        .filter_map(|t| {
-            let v: [[f32; 3]; 3] = std::array::from_fn(|k| mesh.positions[t[k] as usize]);
-            let (a, b) = (sub(v[1], v[0]), sub(v[2], v[0]));
-            let n = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-            let l = dot(n, n).sqrt();
-            (l > 1e-12).then(|| Face {
-                v,
-                at: v.map(place),
-                n: n.map(|x| x / l),
-                lo: std::array::from_fn(|k| v[0][k].min(v[1][k]).min(v[2][k])),
-                hi: std::array::from_fn(|k| v[0][k].max(v[1][k]).max(v[2][k])),
-            })
-        })
-        .collect();
-    let mut best = f32::INFINITY;
-    for a in &faces {
-        let mix = |u: f32, v: f32, w: f32| -> [f32; 3] { std::array::from_fn(|k| a.v[0][k] * u + a.v[1][k] * v + a.v[2][k] * w) };
-        let t = 1.0 / 3.0;
-        let samples = [mix(t, t, t), mix(0.5, 0.5, 0.0), mix(0.0, 0.5, 0.5), mix(0.5, 0.0, 0.5)];
-        for b in &faces {
-            if dot(a.n, b.n) > -0.5 || a.at.iter().any(|p| b.at.contains(p)) {
-                continue;
-            }
-            for p in samples {
-                let out: f32 = (0..3).map(|k| (b.lo[k] - p[k]).max(p[k] - b.hi[k]).max(0.0).powi(2)).sum();
-                if out < best {
-                    best = best.min(point_triangle2(p, b.v));
-                }
-            }
-        }
-    }
-    best.sqrt()
-}
-
-/// The edges only one triangle of `indices` has, by their corners' places.
-fn open_edges(positions: &[[f32; 3]], indices: &[u32]) -> std::collections::HashSet<[[i32; 3]; 2]> {
-    let mut seen: HashMap<[[i32; 3]; 2], u32> = HashMap::new();
-    for t in indices.chunks_exact(3) {
-        for k in 0..3 {
-            let mut e = [t[k], t[(k + 1) % 3]].map(|i| place(positions[i as usize]));
-            e.sort_unstable();
-            if e[0] != e[1] {
-                *seen.entry(e).or_insert(0) += 1;
-            }
-        }
-    }
-    seen.into_iter().filter(|&(_, n)| n == 1).map(|(e, _)| e).collect()
-}
-
 pub fn build(mesh: &Mesh) -> Levels {
     let mut out = Levels::default();
     let (mut kept, mut error) = (mesh.indices.len(), 0.0f32);
     let stride = mesh.weights.len() * 4;
     let free = vec![false; mesh.positions.len()];
     let full = Grid::new(&mesh.positions, &mesh.indices);
-    let limit = if mesh.walls { WALL_SHARE * wall_m(mesh) } else { f32::INFINITY };
-    let open = mesh.walls.then(|| open_edges(&mesh.positions, &mesh.indices));
     for (level, &target) in out.iter_mut().zip(&TARGETS_M) {
-        let target = target.min(limit);
-        if target <= 0.0 {
-            break;
-        }
         let indices = meshopt::simplify_with_attributes_and_locks_decoder(
             &mesh.indices,
             &mesh.positions,
@@ -148,11 +63,7 @@ pub fn build(mesh: &Mesh) -> Levels {
             continue;
         }
         let coarse = Grid::new(&mesh.positions, &indices);
-        let measured = coarse.farthest(&mesh.positions, &mesh.indices).max(full.farthest(&mesh.positions, &indices));
-        if measured.max(error) > limit || open.as_ref().is_some_and(|o| !open_edges(&mesh.positions, &indices).is_subset(o)) {
-            continue;
-        }
-        error = error.max(measured);
+        error = error.max(coarse.farthest(&mesh.positions, &mesh.indices)).max(full.farthest(&mesh.positions, &indices));
         kept = indices.len();
         *level = Level { error_m: error, indices };
     }
@@ -317,9 +228,6 @@ fn key(mesh: &Mesh) -> [u8; 32] {
     for part in [mesh.positions.len(), mesh.weights.len(), mesh.indices.len(), usize::from(mesh.lock_borders)] {
         h.update((part as u64).to_le_bytes());
     }
-    if mesh.walls {
-        h.update(b"walls");
-    }
     for v in mesh.positions.iter().flatten().chain(&mesh.attrs).chain(&mesh.weights) {
         h.update(v.to_bits().to_le_bytes());
     }
@@ -391,9 +299,6 @@ fn shape_key(mesh: &Mesh) -> [u8; 32] {
     }
     for i in &mesh.indices {
         h.update(i.to_le_bytes());
-    }
-    if mesh.walls {
-        h.update(b"walls");
     }
     let stride = mesh.weights.len().max(1);
     for v in mesh.attrs.chunks(stride).flat_map(|v| v.get(3..).unwrap_or_default()) {
@@ -509,18 +414,11 @@ pub fn all(meshes: &[Mesh], dir: Option<&Path>) -> (Vec<Levels>, usize) {
             }
             built
         });
-    // (a copy's distance from the built shape counts against its walls too)
-    let mut limits: HashMap<usize, f32> = HashMap::new();
     let levels = slot
         .into_iter()
         .map(|(s, apart)| {
             let mut levels = built[s].clone();
             levels.iter_mut().filter(|l| !l.indices.is_empty()).for_each(|l| l.error_m += apart);
-            let shape = &meshes[unique[s]];
-            if shape.walls && apart > 0.0 {
-                let limit = *limits.entry(s).or_insert_with(|| WALL_SHARE * wall_m(shape));
-                levels.iter_mut().filter(|l| l.error_m > limit).for_each(|l| *l = Level::default());
-            }
             levels
         })
         .collect();
@@ -552,44 +450,7 @@ mod tests {
             }
         }
         let attrs = positions.iter().flat_map(|p| p.map(|v| v / r)).collect();
-        Mesh { positions, attrs, weights: vec![0.05 * r; 3], indices, lock_borders: true, walls: false }
-    }
-
-    /// A closed glass shell of radius `r` with a wall `t` thick: two balls,
-    /// the inner one wound inward.
-    fn shell(r: f32, t: f32) -> Mesh {
-        let (mut outer, inner) = (ball(r, 24, 36), ball(r - t, 24, 36));
-        let base = outer.positions.len() as u32;
-        outer.positions.extend(&inner.positions);
-        outer.attrs.extend(inner.attrs.iter().map(|v| -v));
-        outer.indices.extend(inner.indices.chunks_exact(3).flat_map(|t| [base + t[0], base + t[2], base + t[1]]));
-        outer.walls = true;
-        outer
-    }
-
-    #[test]
-    fn model_lods_walls_stay_apart_and_shells_closed() {
-        // thick enough for levels, thinner than the coarse targets
-        let mesh = shell(0.1, 0.012);
-        let t = wall_m(&mesh);
-        assert!((t - 0.012).abs() < 0.002, "{t}");
-        let levels = build(&mesh);
-        let made: Vec<&Level> = levels.iter().filter(|l| !l.indices.is_empty()).collect();
-        println!("wall {t}: {:?}", made.iter().map(|l| (l.indices.len() / 3, l.error_m)).collect::<Vec<_>>());
-        assert!(!made.is_empty());
-        for l in made {
-            assert!(l.error_m <= WALL_SHARE * t, "{} of {t}", l.error_m);
-            assert!(open_edges(&mesh.positions, &l.indices).is_empty());
-            // no vertex of one wall reaches the other's side of the gap
-            let split = mesh.positions.len() / 2;
-            let radius = |i: u32| dot(mesh.positions[i as usize], mesh.positions[i as usize]).sqrt();
-            assert!(l.indices.chunks_exact(3).all(|tri| tri.iter().all(|&i| (i as usize) < split) || tri.iter().all(|&i| i as usize >= split)));
-            assert!(l.indices.iter().all(|&i| if (i as usize) < split { radius(i) > 0.1 - 0.5 * t } else { radius(i) < 0.1 - 0.5 * t }));
-        }
-        // walls a fiftieth of a millimetre apart leave nothing to simplify
-        assert!(build(&shell(0.1, 0.000_02)).iter().all(|l| l.indices.is_empty()));
-        // a single ball's only "wall" is across it: more than its radius
-        assert!(wall_m(&ball(0.1, 16, 24)) > 0.1);
+        Mesh { positions, attrs, weights: vec![0.05 * r; 3], indices, lock_borders: true }
     }
 
     /// The edges only one triangle has, by the two corners' places.
@@ -611,7 +472,7 @@ mod tests {
         let whole = ball(0.15, 32, 48);
         for upper in [true, false] {
             let indices = whole.indices.chunks_exact(3).filter(|t| (t.iter().map(|&i| whole.positions[i as usize][1]).sum::<f32>() > 0.0) == upper).flatten().copied().collect();
-            let part = Mesh { positions: whole.positions.clone(), attrs: whole.attrs.clone(), weights: whole.weights.clone(), indices, lock_borders: true, walls: false };
+            let part = Mesh { positions: whole.positions.clone(), attrs: whole.attrs.clone(), weights: whole.weights.clone(), indices, lock_borders: true };
             let full = border(&part.positions, &part.indices);
             assert!(!full.is_empty());
             let levels = build(&part);

@@ -2,7 +2,7 @@
 // (`--model-lods`) model_lods.rs: a Model object's coarser index ranges, and
 // which the camera's cull or a sun cascade's takes. Words: [0] the view's
 // allowed metres per metre of depth times the vertical focal scale, [1..4) per
-// cascade the allowed metres, [4] the glass's view limit, then counts, then ML_ROW words a object from
+// cascade the allowed metres, then counts, then ML_ROW words a object from
 // ML_HEAD: full first and count, ML_LEVELS firsts, counts and errors.
 @group(0) @binding(ML_BINDING) var<storage, read_write> ml: array<atomic<u32>>;
 

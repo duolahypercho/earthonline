@@ -11,10 +11,6 @@
 //! full meshes. Object rows are not changed, so rays, lamp shadows, probes and
 //! the far map keep the full meshes, and so does any later pass that reads an
 //! object's own range.
-//!
-//! Plain glass Models (what `--glass-by-material` calls plain) have levels too,
-//! with their walls kept apart. They have a limit of their own, the lab toggle
-//! `model_lods_glass`, 0 (full) unless set.
 
 use crate::city_counts::Ring;
 use crate::scene::{self, GpuObject, ObjectKind};
@@ -62,11 +58,9 @@ pub fn set_cache_dir(dir: Option<PathBuf>) {
     *CACHE.lock().unwrap() = dir;
 }
 
-/// The word of the glass's view limit (word 0 is the other objects').
-const GLASS_WORD: usize = 4;
 /// Where the counts are among the words before the first object's row
 /// (model_lods.wgsl): levels 0 (the full mesh) to `LEVELS`.
-const VIEW_TRIANGLES: usize = 5;
+const VIEW_TRIANGLES: usize = 4;
 const VIEW_OBJECTS: usize = VIEW_TRIANGLES + LEVELS + 1;
 const SHADOW_TRIANGLES: usize = VIEW_OBJECTS + LEVELS + 1;
 const HEAD: usize = (SHADOW_TRIANGLES + 3 * (LEVELS + 1)).next_multiple_of(4);
@@ -107,23 +101,16 @@ enum Left {
     UvPair,
 }
 
-/// Whether `o` is a Model of plain glass: seen from both sides, and with levels
-/// of its own limit.
-fn glass(o: &GpuObject, materials: &[GpuMaterial]) -> bool {
-    o.kind == ObjectKind::Model as u32 | scene::BLEND_BIT && materials.get(o.material as usize).is_some_and(crate::glass_runs::plain)
-}
-
 /// Object `o` as the simplifier takes it, with the object's own index of each
 /// local vertex; `Err` if it keeps its full mesh whatever the camera does.
 fn mesh(o: &GpuObject, vertices: &[Vertex], indices: &[u32], materials: &[GpuMaterial], lock_borders: bool) -> Result<(Mesh, Vec<u32>), Left> {
-    let glass = glass(o, materials);
-    if (o.kind != ObjectKind::Model as u32 && !glass)
+    if o.kind != ObjectKind::Model as u32
         || o.lod_role != scene::LOD_ALWAYS
         || o.copy != 0
         || o.index_count < MIN_TRIANGLES * 3
         || o.index_count % 3 != 0
         || o.base_vertex < 0
-        || (!glass && crate::cluster_geometry::submission::opaque_material(materials, o.material as usize) != Ok(true))
+        || crate::cluster_geometry::submission::opaque_material(materials, o.material as usize) != Ok(true)
     {
         return Err(Left::No);
     }
@@ -136,7 +123,7 @@ fn mesh(o: &GpuObject, vertices: &[Vertex], indices: &[u32], materials: &[GpuMat
         let l = *local_of.entry(i).or_insert(next);
         if l == next {
             let v = vertices.get(o.base_vertex as usize + i as usize).ok_or(Left::No)?;
-            if crate::cluster_geometry::submission::moves_in_shader(o.kind & 255, v) {
+            if crate::cluster_geometry::submission::moves_in_shader(o.kind, v) {
                 return Err(Left::No);
             }
             own.push(i);
@@ -169,7 +156,7 @@ fn mesh(o: &GpuObject, vertices: &[Vertex], indices: &[u32], materials: &[GpuMat
     // A whole normal (or colour) of difference counts as a twentieth of the
     // object, a whole texture coordinate as a half.
     let (n, c) = (0.05 * size, if textured { 0.5 * size } else { 0.05 * size });
-    Ok((Mesh { positions, attrs, weights: vec![n, n, n, c, c, c], indices: local, lock_borders, walls: glass }, own))
+    Ok((Mesh { positions, attrs, weights: vec![n, n, n, c, c, c], indices: local, lock_borders }, own))
 }
 
 pub(crate) fn plan(objects: &[GpuObject], vertices: &[Vertex], indices: &[u32], materials: &[GpuMaterial], index_base: u32) -> Plan {
@@ -183,7 +170,7 @@ fn plan_with(objects: &[GpuObject], vertices: &[Vertex], indices: &[u32], materi
     let mut seen: HashMap<(u32, u32, i32, u32), usize> = HashMap::new();
     let mut rows: Vec<(usize, usize)> = Vec::new();
     for (i, o) in objects.iter().enumerate() {
-        if (o.kind != ObjectKind::Model as u32 && !glass(o, materials)) || o.lod_role != scene::LOD_ALWAYS || o.copy != 0 {
+        if o.kind != ObjectKind::Model as u32 || o.lod_role != scene::LOD_ALWAYS || o.copy != 0 {
             continue;
         }
         let shared = (o.first_index, o.index_count, o.base_vertex, o.material);
@@ -246,12 +233,6 @@ fn plan_with(objects: &[GpuObject], vertices: &[Vertex], indices: &[u32], materi
     Plan { words, indices: out, kept }
 }
 
-/// The allowed error for glass this frame, quarters of a pixel: none unless
-/// asked for, and only with the switch.
-fn glass_quarters() -> u32 {
-    if on() { crate::lab::toggle_u32("model_lods_glass", 0).min(64) } else { 0 }
-}
-
 /// The camera's header word: `quarters` of a pixel of `height` rows.
 fn view_word(quarters: u32, height: u32) -> f32 {
     quarters as f32 * 0.25 * 2.0 / height.max(1) as f32
@@ -283,7 +264,6 @@ impl ModelLods {
     pub(crate) fn frame(&self, queue: &wgpu::Queue, height: u32) -> bool {
         let q = quarters();
         queue.write_buffer(&self.buf, 0, bytemuck::bytes_of(&view_word(q, height)));
-        queue.write_buffer(&self.buf, GLASS_WORD as u64 * 4, bytemuck::bytes_of(&view_word(glass_quarters(), height)));
         self.quarters.swap(q, Ordering::Relaxed) != q
     }
 
@@ -337,8 +317,8 @@ fn shader(binding: u32) -> String {
 }
 
 /// The table's layout, as the shaders name it.
-fn words() -> [(&'static str, usize); 7] {
-    [("ML_GLASS_WORD", GLASS_WORD), ("ML_LEVELS", LEVELS), ("ML_ROW", ROW), ("ML_HEAD", HEAD), ("ML_VIEW_TRIANGLES", VIEW_TRIANGLES), ("ML_VIEW_OBJECTS", VIEW_OBJECTS), ("ML_SHADOW_TRIANGLES", SHADOW_TRIANGLES)]
+fn words() -> [(&'static str, usize); 6] {
+    [("ML_LEVELS", LEVELS), ("ML_ROW", ROW), ("ML_HEAD", HEAD), ("ML_VIEW_TRIANGLES", VIEW_TRIANGLES), ("ML_VIEW_OBJECTS", VIEW_OBJECTS), ("ML_SHADOW_TRIANGLES", SHADOW_TRIANGLES)]
 }
 
 /// The bindings in the two culls.
