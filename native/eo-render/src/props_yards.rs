@@ -126,7 +126,7 @@ fn draw_wgsl_with_ex(yd: bool, plants: bool, wood: bool, cr: bool, chain: Option
 }
 
 /// `draw_wgsl_with_ex` with the leaves lit by their place in the crown or not (`--leaf-light`).
-fn draw_wgsl_lit(yd: bool, plants: bool, wood: bool, cr: bool, chain: Option<&eo_props::underpass::ChainLink>, lsh: bool, keep_opaque: bool, lit: bool) -> String {
+pub(crate) fn draw_wgsl_lit(yd: bool, plants: bool, wood: bool, cr: bool, chain: Option<&eo_props::underpass::ChainLink>, lsh: bool, keep_opaque: bool, lit: bool) -> String {
     let base = select_tag(&select_tag(&select_tag(&select_tag(&select_tag(crate::shader_src::live_wgsl!("props_draw.wgsl"), "op", keep_opaque), "lsh", lsh), "yd", yd), "cr", cr), "cl", chain.is_some());
     // (`--no-leaf-venation`) the leaves' venation programs, or their blocks left out (props_leaf_vein.rs)
     let base = crate::props_leaf_vein::select(&base);

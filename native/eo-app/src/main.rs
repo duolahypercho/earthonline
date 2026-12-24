@@ -580,6 +580,7 @@ fn configure_survey_foliage(a: &Args) -> Result<()> {
     eo_render::props::set_tree_shadow_detail(a.props2.tree_shadow_detail);
     eo_props::crown_light::set_enabled(a.props && a.props2.eztree && a.props2.leaf_light);
     eo_render::props_yards::set_room_light(a.props && a.props2.prop_room_light);
+    eo_render::props_leaf_glint::set_leaf_glint(a.props && a.props2.leaf_glint);
     let surveyed = a.props && a.props2.eztree;
     let far = surveyed && a.props2.tree_impostors && a.props2.photoreal_impostors;
     eo_props::survey_models::set_natural_leaves(a.props && a.props2.natural_leaves);
