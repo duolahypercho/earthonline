@@ -184,6 +184,9 @@ pub const CAM_ADAPT_RATE_RISE: f64 = 1.1;
 pub const CAM_ADAPT_DEADBAND_EV: f64 = 0.03;
 /// (`--auto-exposure-v2`) daytime stop-down headroom (EV) so glare and tunnel exits adapt smoothly.
 pub const CAM_MAX_CUT_EV_DAY_V2: f64 = 1.0;
+/// (`--walk-in-shops`) Stops between a shop's room and a lit street at night: log2 of the 300 lx
+/// EN 12464-1 asks for at a counter over the 9 lx mean of a pedestrian-busy local street (IES RP-8).
+pub const ROOM_CUT_EV: f64 = 5.06;
 /// (`--garage-enclosure`) daytime auto-exposure lift headroom (EV) when the eye stands inside a
 /// covered parking garage storey (~500 lux multi-bounce interior vs ~85,000 lux noon street,
 /// bounded so sunlit exterior streetscapes outside open bays stay readable rather than `#FFFFFF`). INFERRED.
@@ -282,6 +285,25 @@ impl CineUniform {
             self.cam8[3] *= outdoor;
             self.cam1[3] *= outdoor;
         }
+    }
+
+    /// (`--walk-in-shops`) The eye in a room lit for people to work in (`share` in `0.0..=1.0`): the
+    /// meter reads the room at any hour as it reads a covered deck by day, not a street at night
+    /// for its few bright lamps, opens as far as a deck's does and stops down by `ROOM_CUT_EV`.
+    /// Exact no-op at `share <= 0.0`.
+    pub fn apply_room_indoor(&mut self, share: f32) {
+        let w = share.clamp(0.0, 1.0);
+        if w <= 0.0 {
+            return;
+        }
+        let to = |v: &mut f32, room: f64| *v += (room as f32 - *v) * w;
+        to(&mut self.cam0[2], CAM_GARAGE_INDOOR_LIFT_EV);
+        to(&mut self.cam1[0], CAM_GARAGE_INDOOR_WINDOW[0]);
+        to(&mut self.cam1[1], CAM_GARAGE_INDOOR_WINDOW[1]);
+        to(&mut self.cam1[2], CAM_GARAGE_INDOOR_COMP_EV);
+        to(&mut self.cam1[3], ROOM_CUT_EV);
+        self.cam8[2] *= 1.0 - w;
+        self.cam8[3] *= 1.0 - w;
     }
 
     /// (`--garage-enclosure`) Adapt the camera meter for an eye standing inside a covered parking
@@ -3330,7 +3352,7 @@ impl CineGpu {
     }
 
     pub(crate) fn write(&self, queue: &wgpu::Queue, photo: Option<&crate::photo::PhotoUniform>, sun_alt_deg: f64, hour: f64, overcast: f64, camera: bool) -> bool {
-        self.write_with_options(queue, photo, sun_alt_deg, hour, overcast, camera, None, false, true, 0.0, 0.0, 0.0)
+        self.write_with_options(queue, photo, sun_alt_deg, hour, overcast, camera, None, false, true, 0.0, 0.0, 0.0, 0.0)
     }
 
     /// As `write`, with Pillar 5 `--auto-exposure-v2`, tunnel-bore awareness (`bore_depth_m`),
@@ -3354,6 +3376,7 @@ impl CineGpu {
         lift_car_w: f64,
         garage_indoor: f32,
         station_indoor: f32,
+        room_indoor: f32,
     ) -> bool {
         let camera = camera && self.camera.is_some();
         let w = grade::key_weights(sun_alt_deg, hour, overcast);
@@ -3362,10 +3385,12 @@ impl CineGpu {
             let mut u = CineUniform::with_camera_v2(sun_alt_deg, bits, auto_exp_v2, bore_depth_m, allow_legacy_dof);
             u.apply_lift_car_indoor(lift_car_w);
             u.apply_garage_indoor(garage_indoor, sun_alt_deg);
+            u.apply_room_indoor(room_indoor);
             u
         } else {
             CineUniform::new()
         };
+        let garage_indoor = garage_indoor.max(room_indoor);
         if camera && bits & CAM_BIT_WB != 0 {
             // (`--white-balance`) the hour's preset, in the scene before the curve (`--grade-retune`: its keys').
             let p = wb_preset_with(self.wb_keys, &w);
@@ -4476,6 +4501,21 @@ mod tests {
         assert!(cam_src.contains("fn cam_grain_4k("));
         assert!(cam_src.contains("dims.y > 1440.0"));
         assert!(cine_src.contains("2.8 / 1080.0"));
+    }
+
+    #[test]
+    fn a_shops_room_is_metered_as_a_room_at_any_hour() {
+        let bits = CAM_BIT_TONE | CAM_BIT_PRINT | CAM_BIT_METER | CAM_BIT_SUNLIT | CAM_BIT_SHADE_BAL;
+        for sun in [52.0, -20.0] {
+            let street = CineUniform::with_camera_v2(sun, bits, true, None, false);
+            let mut eye = street;
+            eye.apply_room_indoor(0.0);
+            assert_eq!(bytemuck::bytes_of(&eye), bytemuck::bytes_of(&street), "the street's camera is untouched");
+            eye.apply_room_indoor(1.0);
+            let want = [CAM_GARAGE_INDOOR_WINDOW[0], CAM_GARAGE_INDOOR_WINDOW[1], CAM_GARAGE_INDOOR_COMP_EV, ROOM_CUT_EV];
+            assert!(eye.cam1.iter().zip(want).all(|(a, b)| (f64::from(*a) - b).abs() < 1e-5), "sun {sun}: {:?}", eye.cam1);
+            assert!((f64::from(eye.cam0[2]) - CAM_GARAGE_INDOOR_LIFT_EV).abs() < 1e-5 && eye.cam8[2] == 0.0 && eye.cam8[3] == 0.0);
+        }
     }
 
     #[test]

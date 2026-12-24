@@ -316,6 +316,7 @@ fn rt_iv_eval(world: vec3<f32>) -> RtIvSample {
 const RT_F_VERTEX_COLOUR: u32 = 1u;
 const RT_F_TEXTURED: u32 = 2u;
 const RT_F_GLASS: u32 = 8u;
+const RT_F_TRUE_NITS: u32 = 33554432u; // authored.rs `F_TRUE_NITS`: its light comes from its own lamp
 // sf:UV0_MAPS+
 const RT_F_UV0_MAPS: u32 = 524288u;
 // sf:end
@@ -1861,7 +1862,7 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool,
     r.flags = m_hit.flags & 0x00ffffffu;
     r.flags = r.flags & (~(RT_HF_PERSON | RT_HF_NEON_SIGN | RT_HF_BACKFACE));
 // sf:RT_REFINE+
-    r.emissive = max(m_hit.emissive.rgb, vec3<f32>(0.0));
+    r.emissive = select(max(m_hit.emissive.rgb, vec3<f32>(0.0)), vec3<f32>(0.0), (m_hit.flags & RT_F_TRUE_NITS) != 0u);
 // sf:end
     // Decode kit facade neon & backlit signs (`draw.wgsl` `fc_glow` / `sgn_sign`) from packed
     // vertex normal word 3 so glowing neon blade/fascia signs reflect vividly on wet streets and glass.
@@ -2601,7 +2602,7 @@ fn rt_emitted(h: RtHit) -> vec3f {
 // `RtMat`, modulating textured backlit displays/signs/posters by `albedo / max(base, 0.04)`
 // (matching `draw.wgsl`) and applying gentle AgX rolloff on vertical backlit panels.
 fn rt_extract_material_emissive(m: RtMat, albedo: vec3<f32>, n_y: f32, is_textured: bool) -> vec3<f32> {
-    let raw = max(m.emissive.rgb, vec3<f32>(0.0));
+    let raw = select(max(m.emissive.rgb, vec3<f32>(0.0)), vec3<f32>(0.0), (m.flags & RT_F_TRUE_NITS) != 0u);
     let max_e = max(raw.r, max(raw.g, raw.b));
     if (max_e <= 0.001) {
         return vec3<f32>(0.0);

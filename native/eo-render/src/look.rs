@@ -9399,6 +9399,7 @@ impl LookGpu {
                 lift_car_w,
                 garage_indoor,
                 station_indoor,
+                if regional { 0. } else { crate::garage_lights::room_share() },
             );
         }
         let mut planes = [[0f32; 4]; 18];
