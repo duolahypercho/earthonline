@@ -511,6 +511,181 @@ pub(super) fn turf_survey(
     Ok(survey)
 }
 
+/// Mapped `natural=tree` nodes and `natural=tree_row` ways of the same extract, for
+/// `eo_props::veg_region`. A record outside the package frame is left out.
+pub(in super::super) fn tree_survey(bytes: &[u8], frame: LocalFrame) -> Result<eo_props::veg_region::TreeSurvey> {
+    use eo_props::veg_region::{MapTree, MapTreeRow, TreeSurvey};
+    let extract: Extract = serde_json::from_slice(bytes)?;
+    let mut nodes = BTreeMap::new();
+    let mut survey = TreeSurvey::default();
+    for e in extract.elements.iter().filter(|e| e.kind == "node") {
+        let point = Point {
+            lat: e.lat.context("tree source node latitude")?,
+            lon: e.lon.context("tree source node longitude")?,
+        };
+        ensure!(nodes.insert(e.id, point).is_none(), "duplicate OSM node {}", e.id);
+        if tag(&e.tags, "natural") == Some("tree")
+            && on_grade(&e.tags)
+            && let Ok(pos) = project(frame, point)
+        {
+            survey.trees.push(MapTree { key: e.id, pos, tags: e.tags.clone() });
+        }
+    }
+    for way in extract.elements.iter().filter(|e| e.kind == "way") {
+        if tag(&way.tags, "natural") != Some("tree_row") || !on_grade(&way.tags) {
+            continue;
+        }
+        let points: Option<Vec<Point>> = match &way.geometry {
+            Some(inline) => Some(inline.clone()),
+            None => way.nodes.iter().map(|id| nodes.get(id).copied()).collect(),
+        };
+        let line = points
+            .filter(|p| (2..=MAX_WAY_POINTS).contains(&p.len()))
+            .and_then(|p| p.into_iter().map(|p| project(frame, p).ok()).collect::<Option<Vec<_>>>());
+        if let Some(line) = line {
+            survey.rows.push(MapTreeRow { key: way.id, line, tags: way.tags.clone() });
+        }
+    }
+    survey.trees.sort_unstable_by_key(|t| t.key);
+    survey.rows.sort_unstable_by_key(|r| r.key);
+    Ok(survey)
+}
+
+/// Where the package's own survey says no trunk stands (`--planet-trees`):
+/// buildings, motor carriageways (their mapped outlines, and centrelines with a
+/// mapped width) and parking stalls. X/Z metres of the package frame. A road
+/// with neither outline nor width has no known edge and excludes nothing.
+#[derive(Default)]
+pub(in super::super) struct TreeBlocks {
+    buildings: Vec<Area>,
+    roads: Vec<Area>,
+    stalls: Vec<Area>,
+    /// Closed `natural=water` and `waterway=riverbank` ways. Water mapped only as a
+    /// relation or a coastline excludes nothing.
+    water: Vec<Area>,
+    /// A centreline segment and half its mapped width.
+    strips: Vec<([f64; 2], [f64; 2], f64)>,
+}
+
+/// Outer and inner rings, even-odd, with their bounds.
+struct Area {
+    rings: Vec<Vec<[f64; 2]>>,
+    bounds: [f64; 4],
+}
+
+impl Area {
+    fn new(rings: Vec<Vec<[f64; 2]>>) -> Self {
+        let mut bounds = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+        for [x, z] in rings.iter().flatten() {
+            bounds = [bounds[0].min(*x), bounds[1].min(*z), bounds[2].max(*x), bounds[3].max(*z)];
+        }
+        Area { rings, bounds }
+    }
+
+    fn holds(&self, [x, z]: [f64; 2]) -> bool {
+        let [x0, z0, x1, z1] = self.bounds;
+        if x < x0 || x > x1 || z < z0 || z > z1 {
+            return false;
+        }
+        let mut inside = false;
+        for ring in &self.rings {
+            for (i, &a) in ring.iter().enumerate() {
+                let b = ring[(i + 1) % ring.len()];
+                if (a[1] > z) != (b[1] > z) && x < a[0] + (z - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) {
+                    inside = !inside;
+                }
+            }
+        }
+        inside
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in super::super) enum Blocked {
+    Building,
+    Carriageway,
+    ParkingStall,
+    Water,
+}
+
+impl TreeBlocks {
+    pub(in super::super) fn at(&self, p: [f64; 2]) -> Option<Blocked> {
+        let on_strip = |&(a, b, half): &([f64; 2], [f64; 2], f64)| {
+            let (d, v) = ([b[0] - a[0], b[1] - a[1]], [p[0] - a[0], p[1] - a[1]]);
+            let t = ((v[0] * d[0] + v[1] * d[1]) / (d[0] * d[0] + d[1] * d[1]).max(1e-12)).clamp(0., 1.);
+            (v[0] - d[0] * t).hypot(v[1] - d[1] * t) < half
+        };
+        if self.buildings.iter().any(|a| a.holds(p)) {
+            Some(Blocked::Building)
+        } else if self.roads.iter().any(|a| a.holds(p)) || self.strips.iter().any(on_strip) {
+            Some(Blocked::Carriageway)
+        } else if self.stalls.iter().any(|a| a.holds(p)) {
+            Some(Blocked::ParkingStall)
+        } else if self.water.iter().any(|a| a.holds(p)) {
+            Some(Blocked::Water)
+        } else {
+            None
+        }
+    }
+}
+
+/// A road class motor traffic drives on.
+fn driven(class: &str) -> bool {
+    let class = class.strip_suffix("_link").unwrap_or(class);
+    matches!(class, "motorway" | "trunk" | "primary" | "secondary" | "tertiary" | "unclassified" | "residential" | "service" | "living_street")
+}
+
+/// Fails closed: a survey whose buildings cannot be read plants nothing.
+pub(in super::super) fn tree_blocks(bytes: &[u8], frame: LocalFrame) -> Result<TreeBlocks> {
+    let ground = |lat: f64, lon: f64| match GeoPos::new(lat, lon, 0.) {
+        Some(p) => {
+            let [x, _, z] = frame.local(p.ecef());
+            [x, z]
+        }
+        None => [f64::NAN; 2],
+    };
+    let mut blocks = TreeBlocks::default();
+    for f in eo_data::osm_buildings::read_with_parts(bytes, ground, |_| {})? {
+        let rings = std::iter::once(&f.outer).chain(&f.holes);
+        blocks.buildings.push(Area::new(rings.cloned().collect()));
+    }
+    let extract: Extract = serde_json::from_slice(bytes)?;
+    let nodes: BTreeMap<u64, [f64; 2]> = extract
+        .elements
+        .iter()
+        .filter(|e| e.kind == "node")
+        .filter_map(|e| Some((e.id, ground(e.lat?, e.lon?))))
+        .collect();
+    for way in extract.elements.iter().filter(|e| e.kind == "way") {
+        // a bridge or tunnel does not take the ground under or over it.
+        if ["bridge", "tunnel", "covered"].iter().any(|k| active(&way.tags, k))
+            || tag(&way.tags, "layer").is_some_and(|v| v.parse::<f64>().ok() != Some(0.))
+        {
+            continue;
+        }
+        let line: Option<Vec<[f64; 2]>> = match &way.geometry {
+            Some(inline) => Some(inline.iter().map(|p| ground(p.lat, p.lon)).collect()),
+            None => way.nodes.iter().map(|id| nodes.get(id).copied()).collect(),
+        };
+        let Some(line) = line.filter(|l| l.len() >= 2 && l.iter().flatten().all(|v| v.is_finite())) else {
+            continue;
+        };
+        let closed = line.len() >= 4 && line.first() == line.last();
+        if closed && (tag(&way.tags, "natural") == Some("water") || tag(&way.tags, "waterway") == Some("riverbank")) {
+            blocks.water.push(Area::new(vec![line]));
+        } else if closed && tag(&way.tags, "amenity") == Some("parking_space") {
+            blocks.stalls.push(Area::new(vec![line]));
+        } else if closed && tag(&way.tags, "area:highway").is_some_and(driven) {
+            blocks.roads.push(Area::new(vec![line]));
+        } else if tag(&way.tags, "highway").is_some_and(driven)
+            && let Some(w) = width(&way.tags)
+        {
+            blocks.strips.extend(line.windows(2).map(|s| (s[0], s[1], w * 0.5)));
+        }
+    }
+    Ok(blocks)
+}
+
 fn explicit_lot(t: &Tags) -> bool {
     tag(t, "amenity") == Some("parking")
         && tag(t, "parking") == Some("surface")
@@ -1511,6 +1686,31 @@ mod tests {
     fn way(id: u64, tags: Value) -> Value {
         json!({"type":"way", "id":id, "tags":tags,
             "geometry":[{"lat":-35.278,"lon":149.1186},{"lat":-35.2781,"lon":149.1187}]})
+    }
+
+    #[test]
+    fn planet_tree_survey_reads_mapped_trees_and_rows() -> Result<()> {
+        let node = |id: u64, lat: f64, tags: Value| json!({"type":"node","id":id,"lat":lat,"lon":149.1186,"tags":tags});
+        let tree = json!({"natural":"tree","leaf_type":"broadleaved"});
+        let bytes = serde_json::to_vec(&json!({"elements": [
+            node(2, -35.2781, tree.clone()),
+            node(1, -35.278, tree.clone()),
+            node(3, -35.2782, json!({"amenity":"bench"})),
+            node(4, -35.4, tree),
+            node(5, -35.2785, json!({})),
+            {"type":"way","id":9,"nodes":[3,5],"tags":{"natural":"tree_row"}},
+        ]}))?;
+        let survey = tree_survey(&bytes, frame())?;
+        // node 4 is 13 km off, outside the frame.
+        assert_eq!(survey.trees.iter().map(|t| t.key).collect::<Vec<_>>(), [1, 2]);
+        assert!(survey.trees[0].pos[0].hypot(survey.trees[0].pos[1]) < 1e-3);
+        // 0.0001 degree of latitude south is +z, about 11.09 m.
+        assert!((survey.trees[1].pos[1] - 11.09).abs() < 0.02 && survey.trees[1].pos[0].abs() < 1e-3);
+        assert_eq!(survey.rows.len(), 1);
+        assert_eq!(survey.rows[0].line.len(), 2);
+        let catalog = eo_props::veg_region::Catalog::get();
+        assert!(catalog.plant_trees(&survey, "australia").len() > 2);
+        Ok(())
     }
 
     #[test]

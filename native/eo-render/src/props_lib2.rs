@@ -49,6 +49,7 @@ pub mod arbor_models;
 /// (`--grown-trees`) the pollarded planes' hero level: each one's close mesh (`meshes[3]`, to 20 m).
 pub mod arbor_hero;
 pub(crate) mod survey_models;
+pub(crate) mod leaf_light; // (`--leaf-light`)
 /// First dense survey-tree model. Reserve the Arbor range even when Arbor is off.
 pub const SURVEY_BASE: u32 = arbor_models::ARBOR_BASE + arbor_models::ARBOR_MODELS;
 /// The street's ground plants (eo-props `ground_plants`; `--basin-plants` .. `--wall-ivy`), after the yards' models.

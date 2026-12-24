@@ -39,6 +39,7 @@ pub mod camera;
 pub mod interior_meter;
 pub mod interior_volumes;
 pub mod clouds; // the cloud noise, blue noise and cloud-shadow map
+pub mod cache_log; // how often what is kept over frames is thrown away
 mod city_draws;
 mod city_probe;
 pub use city_probe::ShotCoverage;
@@ -65,9 +66,12 @@ pub mod city_counts; // (`--city-counts`)
 pub mod model_lods; // (`--model-lods`)
 pub mod glass_runs; // (`--glass-by-material`)
 pub mod lamp_kinds; // (`--lamp-kinds`)
+pub mod sealed_rooms; // (`--sealed-rooms`)
+pub mod quiet_probe_faces; // (`--quiet-probe-faces`)
 pub mod receivers_first; // (`--receivers-first`)
 pub mod city_solid; // (`--city-depth-first`)
 pub mod rest_order; // (`--rest-far-last`)
+pub mod prop_kinds; // (measuring only) one kind of plant left out of the picture or of the shadow maps
 pub mod cc0_decals; // street wear decals
 pub mod devlog; // unified runtime DevLogs mode (`--devlogs` / `EO_DEVLOGS` / F9 / UI toggle)
 pub mod drs; // (`--dynamic-res`) zero-allocation closed-loop dynamic resolution controller
@@ -253,6 +257,7 @@ pub mod surf; // the surf strip along the beaches
 pub mod farshore; // the far terrain
 pub mod planet;
 pub mod perf_log; // structured, tagged performance debugging logs (`--perf-log` / `EO_PERF_LOG`)
+pub mod slow_spots; // where the game is slow (`--slow-spots`)
 pub mod pipeline_threads; // start-up: the renderer's pipelines built on worker threads (`--no-pipeline-threads`)
 
 use anyhow::{Context, Result, anyhow};
@@ -1236,6 +1241,8 @@ pub struct Renderer {
     /// the far terrain (farshore.rs), attached once its cooked heightfield is read.
     pub farshore: std::sync::OnceLock<farshore::FarShoreGpu>,
     planet: Option<planet::Draw>,
+    /// (`--planet-trees`) the regional view's own instances over the props library.
+    planet_plants: std::sync::OnceLock<Box<planet::PlantLibrary>>,
     pub mesh_decals: std::sync::OnceLock<mesh_decals::MeshDecalsGpu>,
     /// the bridges' wire members (landmarks.rs); their solids are static objects of the table.
     pub landmarks: std::sync::OnceLock<landmarks::LandmarksGpu>,
@@ -2813,6 +2820,7 @@ impl Renderer {
             surf: std::sync::OnceLock::new(), // surf
             farshore: std::sync::OnceLock::new(), // farshore
             planet: None,
+            planet_plants: std::sync::OnceLock::new(),
             mesh_decals: std::sync::OnceLock::new(), // (`--decals-by-cause`) reversed-Z mesh decal pass
             landmarks: std::sync::OnceLock::new(), // landmarks
             cc0: cc0_gpu, // cc0
@@ -3044,6 +3052,8 @@ impl Renderer {
         // is off. Never lend that screen image, but retain GI between
         // valid draws. Region loss also takes the explicit path above.
         if rt_eligible && !lamps_changed && !self.look.sky.options().any_post() { return; }
+        let cause = if !rt_eligible { "region lost" } else if lamps_changed { "lamp switch" } else { "camera cut" };
+        cache_log::note("lumen_cut", cause, 1);
         if let Some(gi) = &self.rt_gi { gi.invalidate_lumen_history(); }
         if let Some(r) = &self.rt_reflect { r.invalidate_lumen_history(); }
         // A camera-only shot boundary retains world-space cards.
@@ -3598,6 +3608,16 @@ impl Renderer {
         self.invalidate_shadow_sources();
         queue.write_buffer(&self.vertex_buf, vertex_at as u64 * std::mem::size_of::<Vertex>() as u64, bytemuck::cast_slice(vertices));
         if let Some(scene) = &self.rt_scene {
+            scene.vertices_written(vertex_at, vertices);
+        }
+    }
+
+    /// Rewrite vertices that moved, from `vertex_at`: `write`, and with
+    /// `--refit-moved-ray-vertices` the ray structures that hold them are
+    /// refitted (rt_scene/moved.rs). Off, it is `write` alone.
+    pub fn write_moved(&self, queue: &wgpu::Queue, vertex_at: u32, vertices: &[Vertex]) {
+        self.write(queue, upload::Target::Vertex, u64::from(vertex_at) * std::mem::size_of::<Vertex>() as u64, bytemuck::cast_slice(vertices));
+        if rt_scene::moved::on() && let Some(scene) = &self.rt_scene {
             scene.vertices_written(vertex_at, vertices);
         }
     }
@@ -4365,6 +4385,7 @@ impl Renderer {
         *self.last_eye.lock().unwrap() = cam.eye.to_array();
         if let Some(planet) = &self.planet {
             planet.update_clusters(queue, planes, cam.eye.to_array());
+            planet.update_plants(self, queue, &cameras); // (`--planet-trees`)
             planet.update_glass(queue);
         } else {
             self.facade.update_glass(queue, None);
@@ -5228,6 +5249,7 @@ impl Renderer {
             self.invalidate_lumen_region();
         }
         // (`EO_LIVE_GAME=1`) the installed real-frame reload, read once for the whole frame.
+        cache_log::frame();
         let live_game = self.live_game.as_ref().and_then(live_game::LiveGame::current);
         let live_city = live_game.as_ref().and_then(|g| g.city.as_ref());
         let opaque_city: &wgpu::RenderPipeline = match (&rt, &self.opaque_rt_pipeline, &self.class_rt_pipelines) {
@@ -5355,7 +5377,9 @@ impl Renderer {
         }).and_then(|g| {
             let planes = (*self.last_frustum.lock().unwrap())?;
             let eye = *self.last_eye.lock().unwrap();
-            Some((g, g.begin(&self.queue, self.blend_rt_pipeline.as_ref(), &planes, eye, tube_lamps)?))
+            // (`--sealed-rooms`) the volumes the frame's shaders read, none on the planet's frames
+            let rooms = if sealed_rooms::wanted() && self.planet.is_none() { self.look.sealing_rooms() } else { Default::default() };
+            Some((g, g.begin(&self.queue, self.blend_rt_pipeline.as_ref(), &planes, eye, tube_lamps, rooms)?))
         });
         let city_pass = |enc: &mut wgpu::CommandEncoder, late: bool, last: bool, part: CityPart, tsw: Option<(&wgpu::QuerySet, u32)>, replay: Option<(&reload::Targets, &reload::Version)>, control: Option<&ClassPipelines>| {
             // Reuse the real early/late lists and camera for private raster previews.
@@ -5478,6 +5502,7 @@ impl Renderer {
                 if part == CityPart::Opaque {
                     if let Some(blades) = planet.blades() { blades.draw(&mut pass, &self.look); }
                 } else if !planet.space {
+                    if part == CityPart::Rest { planet.draw_plants_rest(self, &mut pass); } // (`--planet-trees`)
                     self.look.draw_sky(&mut pass);
                 }
                 return;
@@ -6036,6 +6061,7 @@ impl Renderer {
         if city_view && rest_meas & 2 == 0 && let Some(p) = self.props.get() {
             p.foliage_feedback(enc);
         }
+        if let Some(planet) = &self.planet { planet.plant_feedback(self, enc); } // (`--planet-trees`)
         self.request_virtual_pages(enc, active_depth, drs_active_size.unwrap_or(render_size), lts);
         self.cut_frame(enc, split_finish::at::OPAQUE);
         // (`--glass-reproject`) the RT G-buffer's normal and the glass's traced reflection for the resolve

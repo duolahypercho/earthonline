@@ -132,7 +132,7 @@ fn pr_wind_at(
     ws: f32,
     weather_wind: bool,
 ) -> vec3<f32> {
-    if ((pr.mode.z & PR_F_WIND) == 0u) {
+    if ((pr.mode.z & PR_F_WIND) == 0u || (i.variant & PR_SHELTERED_BIT) != 0u) {
         return vec3<f32>(0.0);
     }
     var w = w_in;
@@ -187,7 +187,7 @@ fn pr_leaf_wiggle_at(
     rain: f32,
     weather_wind: bool,
 ) -> vec3<f32> {
-    if ((pr.mode.z & PR_F_WIND) == 0u || !weather_wind || w <= 0.0) {
+    if ((pr.mode.z & PR_F_WIND) == 0u || !weather_wind || w <= 0.0 || (i.variant & PR_SHELTERED_BIT) != 0u) {
         return vec3<f32>(0.0);
     }
     let perp = vec2<f32>(-wd.y, wd.x);

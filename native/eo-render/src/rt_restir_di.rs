@@ -509,6 +509,9 @@ impl RtRestirDi {
         }
 
         let prev = st.made.filter(|p| crate::camera::history_continues(p.vp, p.eye, vp, eye));
+        if prev.is_none() {
+            crate::cache_log::history("restir_history", st.made.is_some(), u64::from(half.0) * u64::from(half.1));
+        }
         let stationary = prev.is_some_and(|p| (p.eye - eye).length_squared() < 1e-8 && p.fwd.dot(fwd) > 0.999999);
         let (cam_right, cam_up, cluster, cl_grid) = look.sky.cluster_di_params();
         let u = RtRestirDiUniform {

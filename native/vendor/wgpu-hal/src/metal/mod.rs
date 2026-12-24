@@ -1479,6 +1479,7 @@ pub use parallel_builds::build_side_by_side;
 pub use structure_order::{order_acceleration_structures, trace_in_turn};
 pub use indirect_check::{indirect_check_counts, set_indirect_check, IndirectCounts};
 pub use pipeline_threads::{
+    built_for_size,
     defer_pipelines, defer_pipelines_detached, pipeline_threads, set_pipeline_observer,
     set_pipeline_threads, PendingPipelines, PipelineBuilt,
 };

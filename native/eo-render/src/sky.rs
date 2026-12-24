@@ -3713,6 +3713,10 @@ impl SkyGpu {
         let camera_cut = s.prev_vp.is_none() || cam.eye.distance_squared(prev_eye) > 25.0 * 25.0;
         let cut = camera_cut || jumped || recut || s.cut_hold
             || !crate::camera::history_continues(prev_vp, prev_eye, vp, cam.eye);
+        if cut && !s.cut_hold && s.history_valid {
+            let cause = if recut { "hour or weather" } else if camera_cut || jumped { "camera jump" } else { "view cut" };
+            crate::cache_log::note("sky_history", cause, u64::from(out_size.0) * u64::from(out_size.1));
+        }
         s.cut_hold = cut;
         // Frames of history since the cut: the volume averages them evenly until its
         // own weight takes over (one frame no longer stands for a dozen).

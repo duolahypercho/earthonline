@@ -801,6 +801,9 @@ impl RtReflect {
         };
         st.frame = st.frame.wrapping_add(1);
         let prev = st.made.filter(|p| crate::camera::history_continues(p.vp, p.eye, vp, eye));
+        if prev.is_none() {
+            crate::cache_log::history("reflection_history", st.made.is_some(), u64::from(size.0) * u64::from(size.1));
+        }
         let sky_o = look.sky.options();
         let clouds_on = if sky_o.clouds && sky_o.volumetric_clouds { 1.0 } else { 0.0 };
         let phys_on = if sky_o.phys_sky && (!scene.regional || sky_o.atmosphere) { 1.0 } else { 0.0 };

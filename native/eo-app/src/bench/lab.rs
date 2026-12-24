@@ -397,6 +397,8 @@ struct Lab {
     city_read: std::collections::HashMap<PathBuf, Vec<PathBuf>>,
     /// (this job) views that were still loading when they were drawn.
     loading: std::collections::BTreeSet<String>,
+    /// (this job) each view's building tile arenas once it had streamed in (`note_kit_room`).
+    kit_room: BTreeMap<String, Value>,
     /// (this job) pictures that kept a cut draw list however often they were drawn.
     dropped: std::collections::BTreeSet<String>,
     /// (this job) the lists found cut short while those were drawn.
@@ -431,7 +433,9 @@ impl Lab {
         eo_render::lab::set_toggles(Some(HashMap::new()));
         eo_render::lab::take_asked();
         renderer.lab_rebuild_traced()?;
-        drop(eo_render::pipeline_threads::defer(|| renderer.lab_city_build()));
+        // (a pipeline that fails on a worker thread panics here: it ends the job, not the game)
+        let set = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| eo_render::pipeline_threads::defer(|| renderer.lab_city_build())));
+        drop(set.map_err(|_| anyhow!("the pipelines of the city, props and agents did not build again (Metal; see lab.log)"))?);
         self.build_reads = Some(eo_render::lab::take_asked());
         eprintln!("lab: toggles the pipelines' builders read: {}", self.build_reads.iter().flatten().cloned().collect::<Vec<_>>().join(", "));
         Ok(())
@@ -518,6 +522,7 @@ impl Lab {
             build_reads: None,
             city_read: Default::default(),
             loading: Default::default(),
+            kit_room: Default::default(),
             dropped: Default::default(),
             dropped_lists: Default::default(),
             deadline: None,
@@ -1439,6 +1444,15 @@ fn overflows(r: &Renderer) -> u64 {
     r.counts.as_ref().map_or(0, |c| c.stats().iter().map(|s| s.overflows).sum())
 }
 
+/// How full the building tile arenas are at `view`, and the tiles that found no room (they are
+/// drawn coarser, and nothing else in a result shows it).
+fn note_kit_room(io: &Io, lab: &mut Lab, view: String) {
+    let Some(kit) = &io.models.kit else { return };
+    let demand = kit.demand_status(io.renderer);
+    let part = |name: &str| json!({ "capacity": demand[name]["capacity"], "free": demand[name]["free"], "waiting": demand[name]["deferred_sum"] });
+    lab.kit_room.insert(view, json!({ "tiles_without_room": kit.deferred_count(), "near": part("near"), "mid": part("mid") }));
+}
+
 /// One matched frame of `side` at `cam`: the view streamed in, the passes built
 /// afresh, the clocks pinned, the histories cut, `frames` frames drawn. The passes
 /// come after the stream-in: they seed their rays by the frames they have drawn, and
@@ -1450,6 +1464,7 @@ fn capture_side(io: &mut Io, lab: &mut Lab, side: &Side, cam: &Camera, frames: u
     if super::settle_p(ctx, io.renderer, io.world, io.models, Some(&mut *io.props), cam, limit)? >= limit * 1e3 {
         lab.loading.insert(png.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default());
     }
+    note_kit_room(io, lab, png.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default());
     if let Some(f) = place {
         place_agents(io, f, cam);
     }
@@ -1793,6 +1808,7 @@ fn run_job(io: &mut Io, lab: &mut Lab, job: &Job, out: &Path, isolated: bool) ->
     let t = Instant::now();
     let segs = io.segs;
     lab.loading.clear();
+    lab.kit_room.clear();
     lab.dropped.clear();
     lab.dropped_lists.clear();
     let wait0 = eo_render::gpu_turn::wait_ms();
@@ -1886,6 +1902,9 @@ fn run_job(io: &mut Io, lab: &mut Lab, job: &Job, out: &Path, isolated: bool) ->
                 untimed += run.untimed;
                 if run.late_loading {
                     lab.loading.insert(seg.name.to_string());
+                }
+                if round == 0 {
+                    note_kit_room(io, lab, seg.name.to_string());
                 }
                 let m = run.typical();
                 series[si].push(run.frames(if new_side { "new" } else { "base" }, round));
@@ -2001,13 +2020,14 @@ fn run_job(io: &mut Io, lab: &mut Lab, job: &Job, out: &Path, isolated: bool) ->
         "code": code, "resident_replay": replay,
         "name": job.name, "track": job.track, "host": if io.here.is_some() { "live game" } else { "bench" },
         "quality": io.args.quality.name(), "size": [io.color.width(), io.color.height()],
-        "still_loading": lab.loading, "objects_dropped": lab.dropped, "objects_dropped_lists": lab.dropped_lists, "clips_and_shots": evidence,
+        "still_loading": lab.loading, "kit_room": lab.kit_room, "objects_dropped": lab.dropped, "objects_dropped_lists": lab.dropped_lists, "clips_and_shots": evidence,
         "base": job.base.json(), "new": job.new.json(),
         "order_per_segment_and_round": "one run not counted, then base new new base, the next round new base base new, and so on",
         "rounds": job.rounds, "frames": job.frames, "warmup": job.warmup, "in_flight": job.in_flight, "place_agents": job.place_agents,
         "hour": io.renderer.look.time_of_day(), "weather": super::shots::weather_name(io.renderer.look.sky.options().weather),
         "gpu_wait_ms": gpu_wait_ms, "untimed_frames": untimed,
         "rebuilt_traced_passes": rebuilds,
+        "built_for_size": eo_render::pipeline_threads::built_for_size(),
         "overlay_files_not_rebuilt": lab.ignored, "partly_applied": partly,
         "asset_warnings": swapped.warnings, "assets_swapped": lab.assets.report(), "agent_sets": lab.libraries.report(), "keep_new": job.keep_new,
         "how_to_read": "gpu_serial_ms and late_to_water_serial_ms are serial shares (end minus the previous pass's end): trust these. lighting_passes_ms_OVERLAPPING_spans are begin..end spans that overlap (a render pass's begin is its vertex stage): orientation only. A run's value is the mean of its frames without the top and bottom tenth; base/new are means over runs; proves_ms is the smallest change these runs can prove, clear says the delta is past it. canary over ~1.5 ms means other GPU work ran beside the job: compare the least frames of each pass in frames_by_run then. Captures: null_base_vs_base is this job's floor; new_vs_base must be inside it for class A.",

@@ -1280,6 +1280,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--planet-turf" | "--no-planet-turf" => o.planet.turf = s == "--planet-turf",
             "--planet-footways" | "--no-planet-footways" => o.planet.footways = s == "--planet-footways",
             "--planet-furniture" | "--no-planet-furniture" => o.planet.furniture = s == "--planet-furniture",
+            "--planet-trees" | "--no-planet-trees" => o.planet.trees = s == "--planet-trees",
             "--no-planet" => o.planet.off = true,
             "--no-planet-cache" => o.planet.no_cache = true,
             "--planet-at" => o.planet.start = Some(crate::planet::parse_pos(&val()?)?),
@@ -1333,6 +1334,8 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if eo_landmarks::suspension::SWITCHES.contains(&s) => {} // eo_landmarks::suspension::features
             s if eo_landmarks::vegetation::GRASS2_SWITCHES.contains(&s) || eo_landmarks::vegetation::GRASS3_SWITCHES.contains(&s) => {} // read by its crate (the grass passes)
             s if eo_landmarks::vegetation::PLANT_DETAIL_SWITCHES.contains(&s) => {} // read by its crate (the near-plant detail pass)
+            "--open-scrub" => {} // read by eo-render (vegetation_models::open_scrub)
+            "--sward-light" | "--no-sward-light" => {} // read by eo-render (lawn_blades_sward_light.rs)
             s if eo_render::props_leaf_vein::SWITCHES.contains(&s) => {} // read by its crate (the leaves' venation programs)
             s if s == eo_landmarks::park_verge_life::NO_SWARD_PARK_MAP_SWITCH => {} // read by its crate (with --turf-sward, the park's open lawn in the sward's lawn map)
             // a timing switch of the free camera's bench (main.rs); never in play
@@ -1386,6 +1389,8 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if eo_render::model_lods::accepts(s) => {} // read by eo-render (model_lods.rs)
             s if eo_render::glass_runs::accepts(s) => {} // read by eo-render (glass_runs.rs)
             s if eo_render::lamp_kinds::accepts(s) => {} // read by eo-render (lamp_kinds.rs)
+            s if eo_render::sealed_rooms::accepts(s) => {} // read by eo-render (sealed_rooms.rs)
+            s if eo_render::quiet_probe_faces::accepts(s) => {} // read by eo-render (quiet_probe_faces.rs)
             s if eo_render::city_bins::old_light::accepts(s) => {} // read by eo-render (city_bins/old_light.rs)
             s if eo_render::city_bins::surfaces::accepts(s) => {} // read by eo-render (city_bins/surfaces.rs)
             s if eo_render::agents::accepts_by_kind(s) => {} // read by eo-render (agents/by_kind.rs)
@@ -1397,6 +1402,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if eo_render::light_field::accepts_history(s) => {} // read by eo-render (light_field/history.rs)
             s if eo_render::rt_scene::local::accepts(s) => {} // read by eo-render (rt_scene/local.rs)
             s if eo_render::rt_scene::refit::accepts(s) => {} // read by eo-render (rt_scene/refit.rs)
+            s if eo_render::rt_scene::moved::accepts(s) => {} // read by eo-render (rt_scene/moved.rs)
             s if eo_render::rt_scene::lamp_table::accepts(s) => {} // read by eo-render (rt_scene/lamp_table.rs)
             s if eo_render::shadow_merge::SWITCHES.contains(&s) => {} // read by eo-render (shadow_merge.rs)
             s if eo_render::ao_chain::SWITCHES.contains(&s) => {} // read by eo-render (ao_chain.rs)
@@ -1655,6 +1661,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             | "--streetscape-paint-over" | "--no-streetscape-paint-over" => {}
             "--facade-glass" | "--no-facade-glass" | "--far-facades" | "--no-far-facades" => {}
             "--far-city" | "--no-far-city" => {} // read by eo_render::facade::far_city_from_args (and the far plane below)
+            "--far-canopy" | "--no-far-canopy" => {} // read by eo_render::farshore::far_canopy
             "--night-light" | "--no-night-light" => {} // (the night-light track; off by default) read by eo_sky::night::night_light
             // (plan LI0, LI1; opt-in) read by eo_look::light_truth::light_truth
             "--real-sun" | "--no-real-sun" | "--true-dark" | "--no-true-dark" | "--luminance-view" | "--no-luminance-view" | "--one-lux-scale" | "--no-one-lux-scale" => {}
@@ -2338,7 +2345,8 @@ fn play_look_defaults_with(
     // `--no-ground-plants` all of them.
     let all = query("--ground-plants", "--no-ground-plants", None);
     a.props2.native_street_grass = query("--native-street-grass", "--no-native-street-grass", None);
-    a.props2.ground_plants = 0;
+    // (`--caused-weeds` and `--planted-areas` are opt-in, outside the four parts: only their own bits are kept)
+    a.props2.ground_plants &= if all { eo_props::ground_plants::OPT_IN } else { 0 };
     for (on, off, bit) in eo_props::ground_plants::PARTS {
         if query(on, off, None) && all {
             a.props2.ground_plants |= bit;
@@ -4916,7 +4924,9 @@ mod window {
             // A seated driver can move on the very first frame. Finish attaching
             // the private car before handing over control, as the driving captures do.
             if model == VehicleModel::LocalCoupe {
-                agents.wait_ready(&ctx, &renderer, [p.x, p.z, self.player.yaw], 300.0);
+                // A loader that fails ends the wait at once. The limit is for one that hangs, so it
+                // leaves room for a big file on slow cores (a stream or a build beside the game).
+                agents.wait_ready(&ctx, &renderer, [p.x, p.z, self.player.yaw], 1800.0);
                 anyhow::ensure!(agents.lib.as_ref().and_then(|lib| lib.model(model.body())).is_some(),
                     "local coupe failed to load: {:?}", agents.errors);
             }
@@ -6157,6 +6167,7 @@ mod window {
                     self.planet.as_ref().zip(self.fly.as_ref()));
                 live.transfer(&mut self.player, &mut self.cw, &mut g.visual, &mut self.first_person);
                 live.upload(&g.renderer, &g.ctx.queue);
+                live.sync_plants(&mut g.props, &self.cw);
             }
             #[cfg(unix)]
             let editor_panel = self.live.as_ref().and_then(live::Session::panel);
@@ -6666,6 +6677,12 @@ mod window {
                 );
             }
             g.perf.frame_end(&g.renderer, cam.eye, fg);
+            g.perf.slow_spot(&g.renderer, &cam, || crate::perf_log::SlowContext {
+                size: [g.config.width, g.config.height],
+                weather: window::weather_label(g.renderer.look.sky.options().weather),
+                loading: !(g.models.settled() && g.props.settled()),
+                uploads_pending: g.models.uploads.pending(),
+            });
             if field_sample {
                 forward_feed::record(&mut self.forward_field, &g.ctx, &g.renderer, origin, &cam,
                     [g.config.width, g.config.height]);
@@ -9080,6 +9097,9 @@ mod play_defaults_tests {
         assert!(!read(&["--play","--planet","--planet-surface-detail","--no-planet-surface-detail"]).surface_detail);
         assert!(!live.furniture);
         assert!(read(&["--play","--planet","--no-planet-furniture","--planet-furniture"]).furniture);
+        assert!(!read(&["--play","--planet"]).trees, "--planet-trees is off by default");
+        assert!(read(&["--play","--planet","--no-planet-trees","--planet-trees"]).trees);
+        assert!(!read(&["--play","--planet","--planet-trees","--no-planet-trees"]).trees);
         assert!(!read(&["--play","--planet","--planet-furniture","--no-planet-furniture"]).furniture);
         assert!(!live.cover);
         assert!(read(&["--play","--planet","--no-planet-cover","--planet-cover"]).cover);
@@ -9127,6 +9147,16 @@ mod play_defaults_tests {
             }
             assert!(crate::parse_args_from(&raw(&["--bench", "--play-look", flag])).is_ok(), "--bench --play-look {flag}");
         }
+    }
+
+    /// The switches a launch script will pass, in `EO_LAUNCH_LINE`: an unknown one ends the game after its whole build.
+    #[test]
+    #[ignore = "needs EO_LAUNCH_LINE"]
+    fn the_launch_line_is_read_to_its_end() {
+        let line = std::env::var("EO_LAUNCH_LINE").expect("EO_LAUNCH_LINE");
+        let words: Vec<String> = line.split_whitespace().filter(|w| !w.starts_with("EO_")).map(String::from).collect();
+        parse_full(&words).unwrap_or_else(|e| panic!("{} words: {e:#}", words.len()));
+        println!("{} words read", words.len());
     }
 
     #[test]

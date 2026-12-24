@@ -63,6 +63,63 @@ fn the_kernel_validates() {
         .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
 }
 
+/// A surveyed species as the library cooks it: its id, its box and sway as the
+/// cull reads them, and every vertex (position, uv, wind word, leaf).
+struct Surveyed {
+    id: u32,
+    lo: [f32; 3],
+    hi: [f32; 3],
+    wmax: f32,
+    vertices: Vec<([f32; 3], [f32; 2], f32, bool)>,
+}
+
+/// Three species of the surveyed library, their own meshes through the library's
+/// own packing: one with the plain sway weights, two with the -1 - bend of a
+/// species with a transmission class.
+fn surveyed() -> Vec<Surveyed> {
+    use crate::props_lib2::{LibExtras, Out, SURVEY_BASE, survey_models};
+    use eo_props::survey_models::SurveyModel;
+    const BARK: u32 = 4;
+    let real = eo_props::survey_models::models().expect("surveyed models");
+    let three = [0, real.len() / 2, real.len() - 1].map(|k| {
+        let m = &real[k];
+        let class = if k == 0 { 0 } else { m.transmission_class.max(1) };
+        SurveyModel { row: m.row, transmission_class: class, lods: m.lods.clone() }
+    });
+    let (mut v, mut i, mut meshes, mut models) = (vec![], vec![], vec![], vec![]);
+    let mut out = Out {
+        b: crate::props_lib::Builder::default(),
+        v: &mut v,
+        i: &mut i,
+        meshes: &mut meshes,
+        models: &mut models,
+        materials: &mut vec![],
+        layers: &mut vec![],
+        sources: &mut vec![],
+        missing: &mut vec![],
+    };
+    survey_models::append(&mut out, &LibExtras::default(), BARK, BARK + 1, None, &three, None::<std::iter::Empty<_>>).expect("cooked");
+    drop(out);
+    (0..3u32)
+        .map(|k| {
+            let id = SURVEY_BASE + k;
+            let model = &models[id as usize];
+            let VertexBox { lo, hi, wmax, .. } = vertex_box(model, &meshes, &i, &v, false).expect("no bud words");
+            let vertices = model
+                .meshes
+                .iter()
+                .filter_map(|&m| meshes.get(m as usize))
+                .flat_map(|m| [(m.first, m.count), (m.cut_first, m.cut_count)].into_iter().flat_map(|(first, count)| i[first as usize..(first + count) as usize].iter().map(|&n| (i64::from(n) + i64::from(m.base_vertex)) as usize)))
+                .map(|n| {
+                    let p = &v[n];
+                    (p.pos, p.uv.map(|u| f32::from(u) / 65535.0), f32::from_bits(p.pad), p.material != BARK)
+                })
+                .collect();
+            Surveyed { id, lo, hi, wmax, vertices }
+        })
+        .collect()
+}
+
 /// Over random trees, vertices, winds, storms and clock times: no vertex the
 /// vertex stage places lies farther from its pose than the bound, and no page it
 /// lies on leaves the tree out. The bound's WGSL and Rust agree.
@@ -77,16 +134,22 @@ fn no_vertex_leaves_the_reach_bound_and_no_page_with_a_vertex_drops_it() {
     let arbor = crate::props_lib2::arbor_models::ARBOR_BASE;
     use crate::props_lib2::vegetation_models as veg;
     // street, palm, species, arbor; a coastal tree, a shrub, a meadow patch and a fork
-    let models = [eo_props::Model::Tree as u32, eo_props::Model::Palm as u32, crate::props_lib2::TREE_BASE + 3, arbor + 17, veg::VEG_BASE + 13, veg::V_SHRUB, veg::V_MEADOW + 6, veg::V_FORK + 1, eo_props::Model::UtilityBox as u32, eo_props::Model::LampBanner as u32];
+    let models = [eo_props::Model::Tree as u32, eo_props::Model::Palm as u32, crate::props_lib2::TREE_BASE + 3, arbor + 17, veg::VEG_BASE + 13, veg::V_SHRUB, veg::V_MEADOW + 6, veg::V_FORK + 1, eo_props::Model::UtilityBox as u32, eo_props::Model::LampBanner as u32,
+        crate::props_lib2::SURVEY_BASE, crate::props_lib2::SURVEY_BASE + 1, crate::props_lib2::SURVEY_BASE + 2];
+    let trees = surveyed();
+    assert!(trees.iter().any(|t| t.vertices.iter().any(|v| v.3 && v.2 <= -1.0)), "a bend of -1 - w is among them");
     let (mut worst_h, mut worst_v, mut on_page) = (0.0f32, 0.0f32, 0);
     for round in 0..6000 {
         let model = models[round % models.len()];
         let palm = model == eo_props::Model::Palm as u32;
-        let weather = round % 3 != 0;
+        // a surveyed species: always the worst storm, at the largest scale
+        let tree = trees.iter().find(|t| t.id == model);
+        let weather = round % 3 != 0 || tree.is_some();
         let mode = 2 | if weather { 32 } else { 0 };
         let angle = rng.f(0.0, std::f32::consts::TAU);
-        let wind = [angle.cos(), angle.sin(), rng.f(0.0, 2.5), 0.0];
+        let wind = [angle.cos(), angle.sin(), if tree.is_some() { 2.5 } else { rng.f(0.0, 2.5) }, 0.0];
         let (ws, rain) = (if round % 7 == 0 { 1.0 } else { rng.f(0.0, 1.0) }, if round % 5 == 0 { rng.f(0.0, 1.0) } else { 0.0 });
+        let (ws, rain) = if tree.is_some() { (1.0, 1.0) } else { (ws, rain) };
         let time = rng.f(0.0, 4000.0);
 
         let params = stage.zeros("PrParams");
@@ -100,6 +163,7 @@ fn no_vertex_leaves_the_reach_bound_and_no_page_with_a_vertex_drops_it() {
 
         let pos = [rng.f(-30.0, 30.0), rng.f(0.0, 5.0), rng.f(-30.0, 30.0)];
         let scale = [rng.f(0.5, 9.0), rng.f(0.5, 9.0), rng.f(0.5, 9.0)];
+        let scale = if tree.is_some() { [9.0; 3] } else { scale };
         let yaw = rng.f(-7.0, 7.0);
         let instance = stage.zeros("PrInstance");
         let instance = put(&stage, "PrInstance", instance, "pos", V::vec(&pos));
@@ -120,13 +184,21 @@ fn no_vertex_leaves_the_reach_bound_and_no_page_with_a_vertex_drops_it() {
         stage.stub("pr_veg_scale", V::F(thin));
 
         // a vertex of a model whose box is [-1, 1] x [0, 1.4] x [-1, 1]
-        let (lo, hi) = ([-1.0, 0.0, -1.0], [1.0, 1.4, 1.0]);
+        let (lo, hi) = tree.map_or(([-1.0, 0.0, -1.0], [1.0, 1.4, 1.0]), |t| (t.lo, t.hi));
         let p: [f32; 3] = std::array::from_fn(|k| if round % 11 == 0 { [hi[k], lo[k]][round % 2] } else { rng.f(lo[k], hi[k]) });
         let uv = [rng.f(0.0, 1.0), rng.f(0.0, 1.0)];
         let wmax = if palm { 1.3 } else { 1.0 };
         let leaf = round % 2 == 0;
         // a plain weight, or a survey card's -1 - bend
         let w = if leaf && round % 9 == 0 { -1.0 - rng.f(0.0, 1.0) } else if palm && weather { 0.0 } else { rng.f(0.0, 1.0) };
+        // a surveyed tree gives its own vertex, its uv and its word
+        let (p, uv, wmax, leaf, w) = match tree {
+            Some(t) => {
+                let v = t.vertices[(rng.f(0.0, 0.999) * t.vertices.len() as f32) as usize];
+                (v.0, v.1, t.wmax, v.3, v.2)
+            }
+            None => (p, uv, wmax, leaf, w),
+        };
         let world = stage.call("pr_world_leaf", vec![instance, V::vec(&p), V::vec(&uv), V::F(w), V::B(leaf)]).unwrap().floats();
 
         let gain = if palm { 1.32 } else { 1.0 };
@@ -235,4 +307,75 @@ fn no_grove_draw_with_a_vertex_on_a_page_is_left_out_of_it() {
     // a bud word and a fig tag are not bounded
     let tagged = |bits| DrawBox::of(&[PropVertex { pad: bits, ..PropVertex::default() }]);
     assert!(tagged((-7.0f32).to_bits()).is_none() && tagged(0x5c00_0001).is_none() && tagged(0.5f32.to_bits()).is_some());
+}
+
+/// The Brisbane box's botanical blades (`PR_BOX_MODEL`): bud words as the
+/// library packs them, placed by the vertex stage. No vertex lies farther from
+/// its bud's pose than the wind's reach and the model's blade lengths, and a page
+/// it lies on keeps the tree. Buds, blades and words are made here; the
+/// generator's own meshes need the botanical switches.
+#[test]
+fn no_brisbane_box_blade_leaves_its_reach_or_a_page_that_holds_it() {
+    use crate::props_lib::{GpuPropMesh, GpuPropModel, PropVertex};
+    let id = crate::props_lib2::SURVEY_BASE + 4;
+    let types = crate::props::pr_types_src();
+    let made = format!("const PR_BOX_MODEL: u32 = {}u;", crate::props::box_model());
+    assert!(types.contains(&made), "the box's constant as the shader has it");
+    let types = types.replace(&made, &format!("const PR_BOX_MODEL: u32 = {id}u;"));
+    let mut stage = shader(&format!("{types}\n{}", crate::wgsl!("props_shadow.wgsl")));
+    stage.stub("pr_veg_scale", V::F(1.0));
+    let kernel = shader(&source());
+    let mut rng = Rng(0x1b87_3593);
+    let model = GpuPropModel { meshes: [0, u32::MAX, u32::MAX, u32::MAX], ..Default::default() };
+    for round in 0..1500 {
+        let level = round % 4;
+        let bud = [rng.f(-3.0, 3.0), rng.f(4.0, 10.0), rng.f(-3.0, 3.0)];
+        let delta: [f32; 3] = std::array::from_fn(|_| rng.f(-0.25, 0.25));
+        let word = crate::props_lib2::survey_models::pack_bud(delta, level).expect("in range");
+        let p: [f32; 3] = std::array::from_fn(|k| bud[k] + delta[k]);
+        let vertex = PropVertex { pos: p, pad: word, ..PropVertex::default() };
+        let meshes = [GpuPropMesh { first: 0, count: 3, ..Default::default() }];
+        let b = vertex_box(&model, &meshes, &[0, 0, 0], &[vertex], true).expect("a budded model");
+        assert!(vertex_box(&model, &meshes, &[0, 0, 0], &[vertex], false).is_none(), "a bud word elsewhere is not bounded");
+
+        let angle = rng.f(0.0, std::f32::consts::TAU);
+        let wind = [angle.cos(), angle.sin(), 2.5, 0.0];
+        let (ws, rain) = (1.0, 1.0);
+        let params = stage.zeros("PrParams");
+        let params = put(&stage, "PrParams", params, "mode", V::L(vec![V::U(0), V::U(0), V::U(34), V::U(0)]));
+        let params = put(&stage, "PrParams", params, "wind", V::vec(&wind));
+        let params = put(&stage, "PrParams", params, "wire", V::vec(&[0.0, 0.0, 0.0, ws]));
+        let params = put(&stage, "PrParams", params, "lens", V::vec(&[0.0, 0.0, rng.f(0.0, 4000.0), 0.0]));
+        let params = put(&stage, "PrParams", params, "extra", V::L(vec![V::U(0), V::U(1000), V::U(u32::MAX), V::U(0)]));
+        stage.store(&stage.global("pr"), params);
+        let pos = [rng.f(-30.0, 30.0), rng.f(0.0, 5.0), rng.f(-30.0, 30.0)];
+        let scale = [rng.f(0.3, 9.0), rng.f(0.3, 9.0), rng.f(0.3, 9.0)];
+        let yaw = rng.f(-7.0, 7.0);
+        let instance = stage.zeros("PrInstance");
+        let instance = put(&stage, "PrInstance", instance, "pos", V::vec(&pos));
+        let instance = put(&stage, "PrInstance", instance, "yaw", V::F(yaw));
+        let instance = put(&stage, "PrInstance", instance, "scale", V::vec(&scale));
+        let instance = put(&stage, "PrInstance", instance, "model", V::U(id));
+        let instance = put(&stage, "PrInstance", instance, "variant", V::U(rng.f(0.0, 255.0) as u32));
+        let uv = [rng.f(0.0, 1.0), rng.f(0.0, 1.0)];
+        let world = stage.call("pr_world_leaf", vec![instance, V::vec(&p), V::vec(&uv), V::F(f32::from_bits(word)), V::B(true)]).unwrap().floats();
+
+        let flags = (((b.blade[0] * 1000.0).ceil() as u32) << 8) | (((b.blade[1] * 1000.0).ceil() as u32) << 19);
+        let off = kernel.call("pc_blade", vec![V::U(flags)]).unwrap().floats();
+        assert!(off[0] >= b.blade[0] - 1e-6 && off[1] >= b.blade[1] - 1e-6, "rounded up: {off:?}");
+        let [h, v] = reach(b.wmax, scale[1], 1.0, 34, wind, ws, rain);
+        let (h, v) = (h + off[0], v + off[1]);
+        // the stored bud as the box holds it, scaled and turned
+        let centre: [f32; 3] = std::array::from_fn(|k| (b.lo[k] + b.hi[k]) * 0.5 * scale[k]);
+        let (s, c) = yaw.sin_cos();
+        let posed = [pos[0] + centre[0] * c + centre[2] * s, pos[1] + centre[1], pos[2] - centre[0] * s + centre[2] * c];
+        let moved = [(world[0] - posed[0]).hypot(world[2] - posed[2]), (world[1] - posed[1]).abs()];
+        assert!(moved[0] <= h + 2e-3 && moved[1] <= v + 2e-3, "round {round}: moved {moved:?}, bound {h} {v}");
+
+        let half = rng.f(3.0, 6.0);
+        let near = [world[0] + rng.f(-0.999, 0.999) * half, world[2] + rng.f(-0.999, 0.999) * half];
+        let none = V::vec(&[0.0; 2]);
+        let keeps = kernel.call("pc_meets", vec![V::vec(&pos), V::F(yaw), V::vec(&scale), V::vec(&b.lo), V::vec(&b.hi), V::vec(&[h, v]), none.clone(), none.clone(), none, V::vec(&[1.0 / half, 0.0, 0.0, -near[0] / half]), V::vec(&[0.0, 0.0, 1.0 / half, -near[1] / half])]).unwrap();
+        assert_eq!(keeps, V::B(true), "round {round}: a page with a blade dropped the tree");
+    }
 }

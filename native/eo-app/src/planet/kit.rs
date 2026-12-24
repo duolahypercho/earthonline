@@ -80,7 +80,7 @@ impl Builder {
         })
         .context("building has no native plan")?;
         let origin = [plan.frame.centroid.x, 0., plan.frame.centroid.z];
-        let mesh = pipeline::build_rung_with(&plan, 0, 0);
+        let mesh = eo_kit::condition::with(false, || pipeline::build_rung_with(&plan, 0, 0));
         self.models.from_rung(&mesh, origin)
     }
 }
@@ -99,6 +99,8 @@ fn planet_kit_uses_surveyed_groups_in_a_distant_cell() -> Result<()> {
         let a = builder.build(key)?;
         let rev = generated_revision(&a);
         assert_eq!(rev, generated_revision(&builder.build(key)?));
+        // the live city's wall wear stays out of a pinned building
+        assert_eq!(rev, generated_revision(&eo_kit::condition::with(true, || builder.build(key))?));
         assert!(a.parts.len() > 1 && a.indices.len() > 3);
         count += a.indices.len() / 3;
         let hash = eo_assets::glb::sha256_hex(&eo_assets::cache::encode(&a));

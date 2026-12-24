@@ -27,6 +27,7 @@
 
 use crate::photoreal_trees::{Photoreal, SURVEYED};
 use anyhow::{Context, Result, anyhow, bail};
+use eo_props::crown_light::{self, Table};
 use eo_props::eztree::EzMesh;
 use glam::{Vec2, Vec3};
 use std::path::{Path, PathBuf};
@@ -258,6 +259,8 @@ pub struct Baked {
     pub info: ImpostorInfo,
     pub albedo: Vec<Vec<u8>>,
     pub aux: Vec<Vec<u8>>,
+    /// (`--leaf-light`) How much sky and ground each part of the crown sees; None: lit as before.
+    pub light: Option<Box<Table>>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -278,7 +281,7 @@ pub fn bake_form(src: &Source, atlas: &Image, alpha_test: f32) -> Baked {
 fn encode(info: ImpostorInfo, albedo: &[Vec<u8>], aux: &[Vec<u8>]) -> Baked {
     let albedo = albedo.iter().enumerate().map(|(l, b)| eo_assets::bc::bc7_rgba(b, SIDE >> l, SIDE >> l)).collect();
     let aux = aux.iter().enumerate().map(|(l, b)| eo_assets::bc::bc7_rgba(b, AUX_SIDE >> l, AUX_SIDE >> l)).collect();
-    Baked { info, albedo, aux }
+    Baked { info, albedo, aux, light: None }
 }
 
 /// `bake_form` before the block compression: its levels as RGBA8 (rows top first).
@@ -908,7 +911,7 @@ impl DetailPages {
             let table = eo_props::arbor::species::SpeciesTable::get()?;
             for key in PLANE_SPECIES {
                 let row = table.rows.iter().position(|r| r.rank == "species" && r.key == key);
-                if let Some(slot) = row.and_then(eo_props::survey_models::index) {
+                for slot in row.map(eo_props::survey_models::slots_of).unwrap_or_default() {
                     plane_slots.push(slot);
                     slots.push(Some(slot));
                 }
@@ -1056,6 +1059,9 @@ fn append_survey_bakes(forms: &mut Vec<Baked>, atlas: &Image, alpha_test: f32, t
                     bake_form(&src, atlas, alpha_test)
                 };
                 [b.info.top, b.info.reach] = SURVEY_DIMS;
+                if crown_light::enabled() {
+                    b.light = crown_light::of_survey(row, &mesh).map(|c| Box::new(c.table()));
+                }
                 out.push((slot,b));
             }
             Ok(out)
@@ -1096,6 +1102,10 @@ pub fn load_or_bake(inp: &Inputs, cache_dir: Option<&Path>) -> Result<ImpostorSe
         pages.hash(&mut h);
     }
     h.update(include_bytes!("impostor_bake.rs"));
+    if crown_light::enabled() {
+        h.update(b"leaf-light");
+        h.update(include_bytes!("../../eo-props/src/crown_light.rs"));
+    }
     h.update(format!("{GRID} {FRAME} {AUX_FRAME} {LEVELS} {AUX_LEVELS} {RASTER} {MARGIN} {} {:?}", inp.alpha_test, layout).as_bytes());
     h.update(crate::props_lib::VEGETATION_PROVENANCE.as_bytes());
     h.update(inp.js.consts["vegetationAtlas"].to_string().as_bytes());
@@ -1212,6 +1222,9 @@ fn write_cache(path: &PathBuf, forms: &[Baked]) -> Result<()> {
         for l in f.albedo.iter().chain(&f.aux) {
             body.extend_from_slice(l);
         }
+        if crown_light::enabled() {
+            body.extend(f.light.as_deref().unwrap_or(&Table::NONE).to_bytes());
+        }
     }
     let digest = sha2::Sha256::digest(&body);
     let mut out = MAGIC.to_vec();
@@ -1253,7 +1266,12 @@ fn read_cache(path: &PathBuf, count: u32) -> Result<Vec<Baked>> {
         let info: ImpostorInfo = bytemuck::pod_read_unaligned(&take(&mut at, info_size)?);
         let albedo = al.iter().map(|&k| take(&mut at, k)).collect::<Result<Vec<_>>>()?;
         let aux = xl.iter().map(|&k| take(&mut at, k)).collect::<Result<Vec<_>>>()?;
-        forms.push(Baked { info, albedo, aux });
+        let light = if crown_light::enabled() {
+            Table::from_bytes(&take(&mut at, Table::BYTES)?).filter(|t| t.size[0] > 0.0).map(Box::new)
+        } else {
+            None
+        };
+        forms.push(Baked { info, albedo, aux, light });
     }
     Ok(forms)
 }

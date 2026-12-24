@@ -387,8 +387,16 @@ class Supervisor:
 
     def restore(self, snap):
         status = self.ask("earth_status", {}, 600)
+        # (placed plants are only known once the new launch's props have loaded)
+        if any(isinstance(v, dict) and str(v.get("asset", "")).startswith(("plant/", "planter/"))
+               for v in snap["values"].values()):
+            deadline = time.monotonic() + 600
+            while not status.get("plants") and time.monotonic() < deadline:
+                time.sleep(0.25)
+                status = self.ask("earth_status", {}, 10)
         changes = {k: v for k, v in snap["values"].items() if k not in status["values"] or status["values"][k] != v}
-        keys = sorted(changes)
+        # (a plant `on` a planter goes after it: each part is checked against what is there by then)
+        keys = sorted(changes, key=lambda k: (isinstance(changes[k], dict) and bool(changes[k].get("on")), k))
         revision = status["revision"]
         for i in range(0, len(keys), 64):
             part = {k: changes[k] for k in keys[i:i + 64]}

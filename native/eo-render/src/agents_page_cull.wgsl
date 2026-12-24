@@ -76,12 +76,12 @@ fn pa_cull(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     // cascade 0's commands are list 2
-    let from = (2u * m + n % m) * 5u;
-    let instances = pa_cmds[from + 1u];
+    let row = (2u * m + n % m) * 5u;
+    let instances = pa_cmds[row + 1u];
     if (instances == 0u) {
         return;
     }
-    let first = pa_cmds[from + 4u];
+    let first = pa_cmds[row + 4u];
     let base = (page + 1u) * pa.words + first;
     let vp = pa_views[3u + page].vp;
     let row_x = vec4<f32>(vp[0].x, vp[1].x, vp[2].x, vp[3].x);
@@ -105,9 +105,9 @@ fn pa_cull(@builtin(global_invocation_id) id: vec3<u32>) {
     atomicAdd(&pa_counts[page * 2u], out);
     atomicAdd(&pa_counts[page * 2u + 1u], instances - out);
     let to = n * 5u;
-    pa_out_cmds[to] = pa_cmds[from];
+    pa_out_cmds[to] = pa_cmds[row];
     pa_out_cmds[to + 1u] = out;
-    pa_out_cmds[to + 2u] = pa_cmds[from + 2u];
-    pa_out_cmds[to + 3u] = pa_cmds[from + 3u];
+    pa_out_cmds[to + 2u] = pa_cmds[row + 2u];
+    pa_out_cmds[to + 3u] = pa_cmds[row + 3u];
     pa_out_cmds[to + 4u] = base;
 }

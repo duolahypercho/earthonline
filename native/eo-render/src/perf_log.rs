@@ -16,6 +16,7 @@
 //!   and uncompacted `--leaf-pbr` routed draws
 //! - `[PERF:HITCH]`  — single-frame spike report (`wall_ms >= threshold`) with CPU phases,
 //!   marks (`sky_history_reset`, `probe_face`, etc.), camera step, and latest GPU sample
+//! - `[PERF:SLOW]`   — one JSON record for a slow place (`--slow-spots`, `slow_spots`)
 //! - `[PERF:SYNC]`   — synchronous CPU→GPU `device.poll(Wait)` stalls (`counted`, `scene_meter`)
 
 use std::fs::{File, OpenOptions};
@@ -39,10 +40,11 @@ pub enum Tag {
     Draws  = 1 << 5,
     Hitch  = 1 << 6,
     Sync   = 1 << 7,
+    Slow   = 1 << 8,
 }
 
 impl Tag {
-    pub const ALL_BITS: u32 = (1 << 8) - 1;
+    pub const ALL_BITS: u32 = (1 << 9) - 1;
 
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -54,6 +56,7 @@ impl Tag {
             Tag::Draws => "DRAWS",
             Tag::Hitch => "HITCH",
             Tag::Sync => "SYNC",
+            Tag::Slow => "SLOW",
         }
     }
 
@@ -75,6 +78,7 @@ impl Tag {
                 "draws" | "draw" => mask |= Tag::Draws as u32,
                 "hitch" | "hitches" | "spike" | "spikes" => mask |= Tag::Hitch as u32,
                 "sync" | "stall" | "stalls" => mask |= Tag::Sync as u32,
+                "slow" => mask |= Tag::Slow as u32,
                 _ => {}
             }
         }
@@ -112,6 +116,15 @@ pub fn enabled() -> bool {
 #[inline]
 pub fn tag_on(tag: Tag) -> bool {
     (TAG_MASK.load(Ordering::Relaxed) & (tag as u32)) != 0
+}
+
+/// One tag on or off while the game runs; the others stay as they are.
+pub fn set_tag(tag: Tag, on: bool) {
+    if on {
+        TAG_MASK.fetch_or(tag as u32, Ordering::Relaxed);
+    } else {
+        TAG_MASK.fetch_and(!(tag as u32), Ordering::Relaxed);
+    }
 }
 
 /// Hitch reporting threshold in milliseconds (default 16.6 ms).

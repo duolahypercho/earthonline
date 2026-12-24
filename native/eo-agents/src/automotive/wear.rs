@@ -489,6 +489,11 @@ fn unorm8(x: f32) -> u32 {
     (x.clamp(0.0, 1.0) * 255.0).round() as u32
 }
 
+/// The most spots and chips a live setting may ask for. The shader draws a mark where its texture
+/// is over 1 - level: at 1 that is every texel a mark's blurred copy touches, so from some metres
+/// away chips on 0.6 % of the paint fill 18 % of it, in squares (at 0.9, 1 % at every distance).
+const MARKS_MOST: f32 = 0.9;
+
 impl Wear {
     pub fn of(i: &WearInputs, d: &WearData) -> Self {
         let t = i.days_since_wash.max(0.0);
@@ -531,11 +536,14 @@ impl Wear {
     /// The car as an edit asks for it: `dirt` times what has settled on it since its last wash,
     /// `age` times what its years have done (1 and 1: as it is).
     pub fn times(mut self, dirt: f32, age: f32) -> Self {
-        for level in [&mut self.dust_top, &mut self.dust_side, &mut self.film, &mut self.spots, &mut self.prints, &mut self.tyre_bloom] {
+        for level in [&mut self.dust_top, &mut self.dust_side, &mut self.film, &mut self.prints, &mut self.tyre_bloom] {
             *level = (*level * dirt).clamp(0.0, 1.0);
         }
-        for level in [&mut self.swirls, &mut self.chips, &mut self.clearcoat, &mut self.trim_fade, &mut self.lens_haze] {
+        for level in [&mut self.swirls, &mut self.clearcoat, &mut self.trim_fade, &mut self.lens_haze] {
             *level = (*level * age).clamp(0.0, 1.0);
+        }
+        for (level, by) in [(&mut self.spots, dirt), (&mut self.chips, age)] {
+            *level = (*level * by).clamp(0.0, MARKS_MOST.max(*level));
         }
         for count in [&mut self.dings, &mut self.scuffs] {
             *count = (f32::from(*count) * age).round().min(15.0) as u8;
@@ -947,6 +955,19 @@ mod tests {
         hit.scuffs = 2;
         let i = hit.inputs(20_800, &cal, 0.0, PaintClass::Other);
         assert_eq!(Wear::of(&i, &d).scuffs, (Wear::of(&s.inputs(20_800, &cal, 0.0, PaintClass::Other), &d).scuffs + 2).min(15));
+    }
+
+    /// A live setting makes marks more, never so many that their blurred copies fill the paint; at 1
+    /// every level is as it was.
+    #[test]
+    fn car_wear_live_marks_stay_marks() {
+        let mut w = Wear { chips: 0.5, spots: 0.4, ..Wear::default() };
+        assert_eq!(w.times(1.0, 1.0), w);
+        let most = w.times(3.0, 3.0);
+        assert_eq!((most.chips, most.spots), (MARKS_MOST, MARKS_MOST));
+        assert_eq!(w.times(0.0, 0.0).chips, 0.0);
+        w.chips = 0.97; // the car's own miles
+        assert_eq!((w.times(1.0, 1.0).chips, w.times(1.0, 3.0).chips), (0.97, 0.97));
     }
 
     /// The textures' pin, and registration: absent is drawn without them; present must be the
