@@ -45,13 +45,13 @@ pub(crate) fn list_source(class: u32, free: bool) -> String {
     crate::city_bins::source(crate::rt_composite::ensure_rt_gbuf_wgsl(src, true, true, true))
 }
 
-/// With the play look's glass (`--real-windows` brings `--window-glass`) and with every
-/// feature at once, each list's shader still gives its near and its old form: a line of
-/// `look_light` that the rewrite does not know keeps every shader whole, and the switch then
-/// does nothing in the game.
+/// With the play look's glass (`--real-windows` brings `--window-glass`), and again with more
+/// features and the launch line's car and glass optics: each list's shader still gives its
+/// near and its old form. A line of `look_light` that the rewrite does not know keeps every
+/// shader whole, and the switch then does nothing in the game.
 #[test]
 fn drop_replaced_light_acts_with_the_launch_lines_features() {
-    for features in [ShaderFeatures { window_glass: true, ..play() }, ShaderFeatures { window_glass: true, hybrid_rooms: true, glass_rt: true, window_sunlight: true, ..play() }] {
+    let each_list = |features: ShaderFeatures| {
         with_shader_features(features, || {
             for (name, class, free) in [
                 ("general-free", look::CITY_GENERAL, true),
@@ -68,7 +68,11 @@ fn drop_replaced_light_acts_with_the_launch_lines_features() {
                 }
             }
         });
-    }
+    };
+    each_list(ShaderFeatures { window_glass: true, ..play() });
+    crate::optics_pbr::with_enabled(true, || {
+        each_list(ShaderFeatures { window_glass: true, hybrid_rooms: true, glass_rt: true, window_sunlight: true, ..play() });
+    });
 }
 
 #[test]
