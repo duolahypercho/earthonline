@@ -369,7 +369,7 @@ const LR_ALL_UNTIL: u32 = 6u;
 const LR_RESTING: u32 = 7u;      // this frame's rest
 const LR_SUN: u32 = 8u;          // 3 words: the sun of the last frame
 const LR_OFF: u32 = 11u;         // (lab) 1: as without the regions
-@group(2) @binding(35) var<storage, read_write> lr_regions: array<atomic<u32>>;
+@group(2) @binding(39) var<storage, read_write> lr_regions: array<atomic<u32>>;
 var<private> lr_is_awake: bool;
 
 fn lr_get(at: u32) -> u32 { return atomicLoad(&lr_regions[at]); }

@@ -21,7 +21,7 @@ const CELLS: u32 = 31;
 const TAGS: u32 = 32;
 const CLAIMS: u32 = 33;
 const USED: u32 = 34;
-const REGIONS: u32 = 35;
+const REGIONS: u32 = 39;
 /// `LR_COUNT`, `LR_HEAD` and `LR_WORDS`.
 const REGION_COUNT: u32 = 32768;
 const REGION_HEAD: u64 = 16;

@@ -118,3 +118,23 @@ fn lumen_hit_regions_run_gpu() {
         assert!(table(&p.ctx, gi.hit_cells.as_ref().unwrap()).0.iter().any(|&t| t != 0));
     }));
 }
+
+/// A set's kernels bind the cells' tables beside the set's own buffers, so no
+/// two tables of group 2 in any of these sources may have one number. (The
+/// shaders alone do not show it: a kernel that names only one of the two is valid.)
+#[test]
+fn lumen_hit_regions_take_a_binding_of_their_own() {
+    let table = |source: &str| -> Vec<u32> {
+        source.lines().filter_map(|l| {
+            let at = l.strip_prefix("@group(2) @binding(")?;
+            at[..at.find(')')?].parse().ok()
+        }).collect()
+    };
+    let regions = include_str!("hit_cache.wgsl").split("// hit:regions").nth(1).unwrap();
+    let [own] = table(regions)[..] else { panic!("one table") };
+    let cells = include_str!("hit_cache.wgsl").split("// hit:regions").next().unwrap();
+    for (name, source) in [("the cells", cells), ("the adaptive probes", include_str!("adaptive.wgsl")), ("the waves", include_str!("waves.rs"))] {
+        assert!(!table(source).contains(&own), "{own} is {name}'s");
+    }
+    assert!(!include_str!("waves.rs").contains(&format!("@binding({own})")));
+}
