@@ -4316,6 +4316,8 @@ fn sf_select_receiver(
         "LIFT_CAR" => f.lift_car && weather_fx_floor,
         // (`--far-city`) the far layer's canyons and lit storeys (hlod_draw.wgsl; the one key-light hook in look_light.wgsl)
         "FAR_CITY" => f.far_city,
+        // (`--indoor-finish`) no weather, street dirt or stone trim in a room: the city's near pipelines only
+        "INDOOR_FINISH" => crate::indoor_finish::wanted() && weather_fx_floor,
         "LIGHT_BALANCE" => f.light_balance,
         // (`--canopy-light`) the crowns over the ground at the occlusion pass's stores (canopy.rs)
         "CANOPY_LIGHT" => f.canopy_light,
