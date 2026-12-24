@@ -140,7 +140,7 @@ mod tests {
                 (crate::look::CITY_GENERAL, 1, TERRAIN | FULL << TOP),
             ] {
                 let list = list_source(class, true);
-                let own = signature::source(&list, Known { kind: word, record, folds: 0 }, &materials);
+                let own = signature::source(&list, Known { kind: word, record }, &materials);
                 let (kind, bytes) = split(word);
                 assert!(own.contains(&format!("    o.kind = {kind}u;\n")), "the object keeps its own kind");
                 assert!(own.contains(&format!("    in.aux.x = {:?};\n", bytes.unwrap().alpha as f32)));

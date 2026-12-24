@@ -18,8 +18,7 @@ struct Params {
     records: u32,
     // (`--city-surface-shaders`) 1: a street's and the ground's triangles go by surface too
     surfaces: u32,
-    // (`--city-bin-folds`; city_bins/folds.rs) the bits of this frame
-    folds: u32,
+    pad1: u32,
     // the object kind words with shaders of their own; 0 of them unused
     kinds: array<vec4<u32>, 8>,
     // a list of the city: x its region of `draws`, y its word of `counters`
@@ -105,63 +104,6 @@ const SURFACES: u32 = 32u;
 const PLAIN: u32 = 64u;
 const FULL: u32 = 65u;
 
-// (`--city-bin-folds`; city_bins/folds.rs) The closed volumes inside which everything is kept
-// from sun and sky: origin xz and size, the basis, the heights.
-struct Seals {
-    count: vec4<u32>,
-    boxes: array<vec4<f32>, 24>,
-};
-@group(0) @binding(15) var<uniform> seals: Seals;
-
-const SEALED: u32 = 4u;
-const BAKED: u32 = 8u;
-
-fn corner(at: u32) -> vec3<f32> {
-    return vec3<f32>(bitcast<f32>(vertices[at * 5u]), bitcast<f32>(vertices[at * 5u + 1u]), bitcast<f32>(vertices[at * 5u + 2u]));
-}
-
-// Whether all three corners are inside one box (folds.rs `SealBox::holds`).
-fn sealed(at: vec3<u32>) -> bool {
-    let a = corner(at.x);
-    let b = corner(at.y);
-    let c = corner(at.z);
-    for (var k = 0u; k < min(seals.count.x, 8u); k++) {
-        let place = seals.boxes[3u * k];
-        let basis = seals.boxes[3u * k + 1u];
-        let heights = seals.boxes[3u * k + 2u].xy;
-        let dx = vec3<f32>(a.x, b.x, c.x) - place.x;
-        let dz = vec3<f32>(a.z, b.z, c.z) - place.y;
-        let x = dx * basis.x + dz * basis.y;
-        let z = dx * basis.z + dz * basis.w;
-        let y = vec3<f32>(a.y, b.y, c.y);
-        if (all(x >= vec3<f32>(0.01)) && all(x <= vec3<f32>(place.z - 0.01))
-            && all(z >= vec3<f32>(0.01)) && all(z <= vec3<f32>(place.w - 0.01))
-            && all(y >= vec3<f32>(heights.x)) && all(y <= vec3<f32>(heights.y))) {
-            return true;
-        }
-    }
-    return false;
-}
-
-// What a triangle is for `material_class`: sealed 1, baked 2. Anything unsure is neither.
-fn variant_of(object: u32, slot: u32, triangle: u32) -> u32 {
-    if ((p.folds & (SEALED | BAKED)) == 0u) { return 0u; }
-    let first = draws[slot * 5u + 2u] + triangle * 3u;
-    let at = vec3<u32>(indices[first], indices[first + 1u], indices[first + 2u]) + draws[slot * 5u + 3u];
-    let kind = objects[object * 16u + 9u];
-    // the code in the normal's spare byte: 24 baked light, 26 a moving step
-    let code = vec3<u32>(vertices[at.x * 5u + 3u], vertices[at.y * 5u + 3u], vertices[at.z * 5u + 3u]) >> vec3<u32>(24u);
-    var variant = 0u;
-    if ((p.folds & BAKED) != 0u && (kind & 255u) == 4u && all(code == vec3<u32>(24u))) { variant = 2u; }
-    // Only what stands where its vertices say: no stress copy, no bits of a kind that move
-    // (doors), no escalator, sea floor or lagoon.
-    if ((p.folds & SEALED) != 0u && kind < 256u && kind != 9u && kind != 10u && kind != 13u && objects[object * 16u + 10u] == 0u
-        && !(kind == 4u && any(code == vec3<u32>(26u))) && sealed(at)) {
-        variant |= 1u;
-    }
-    return variant;
-}
-
 // `kind` with the surface its triangle's corners name in their colour's `alpha` and their
 // normal's `spare` byte, where the three agree.
 fn surface_of(kind: u32, alpha: vec3<u32>, spare: vec3<u32>) -> u32 {
@@ -185,7 +127,7 @@ fn key_of(object: u32, triangle: u32) -> u32 {
         material += vertices[at * 5u + 4u] >> 24u;
     }
     let list = p.classes[region >> 2u][region & 3u];
-    let class_ = material_class[min(material, p.records - 1u) * 4u + variant_of(object, slot, triangle)];
+    let class_ = material_class[min(material, p.records - 1u)];
     var named = kind;
     if (p.surfaces != 0u && (kind == 6u || kind == 1u)) {
         let first = draws[slot * 5u + 2u] + triangle * 3u;

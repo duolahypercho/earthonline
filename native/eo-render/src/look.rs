@@ -2013,8 +2013,6 @@ pub struct LookGpu {
     /// Bitmask of explicit `interior_volumes` currently compacted in `interior_volumes_buf`
     /// (`None` until first update or after `set_interior_volumes`).
     interior_volumes_active_mask: Mutex<Option<(u64, crate::interior_volumes::InteriorBounds)>>,
-    /// (`--city-bin-folds`) of the table as uploaded; `None`: not worked out
-    seal_boxes: Mutex<Option<Vec<crate::city_bins::folds::SealBox>>>,
     /// Tracks whether `interior_enclosure` was auto-mirrored into `interior_volumes_buf[0]`.
     interior_enclosure_synced: Mutex<Option<InteriorEnclosure>>,
     /// World position and emitting radius of the furnished house pendant.
@@ -7300,7 +7298,6 @@ impl LookGpu {
             interior_volumes_buf,
             interior_volumes: Mutex::new(Vec::new()),
             interior_volumes_active_mask: Mutex::new(None),
-            seal_boxes: Mutex::new(None),
             interior_enclosure_synced: Mutex::new(None),
             dining_lamp: [0.;4],
             table_light: [[0.;4];3],
@@ -7477,23 +7474,7 @@ impl LookGpu {
         }
         *rooms = clamped;
         *self.interior_volumes_active_mask.lock().unwrap() = None;
-        // (`--city-bin-folds`) the shaders read the new table from this submit on, so no box of
-        // the old one may seal anything: none until `update` has worked them out again
-        self.set_seal_boxes(None);
         *self.interior_enclosure_synced.lock().unwrap() = None;
-    }
-
-    /// (`--city-bin-folds`) The sealed boxes of the table the shaders read this frame.
-    pub(crate) fn seal_boxes(&self) -> Vec<crate::city_bins::folds::SealBox> {
-        self.seal_boxes.lock().unwrap().clone().unwrap_or_default()
-    }
-
-    fn seal_boxes_stale(&self) -> bool {
-        self.seal_boxes.lock().unwrap().is_none()
-    }
-
-    fn set_seal_boxes(&self, boxes: Option<Vec<crate::city_bins::folds::SealBox>>) {
-        *self.seal_boxes.lock().unwrap() = boxes;
     }
 
     /// Storage buffer holding the active `InteriorVolume` table (shared with `RtScene` and `RtComposite`).
@@ -9405,7 +9386,7 @@ impl LookGpu {
                     }
                 }
                 let mut prev = self.interior_volumes_active_mask.lock().unwrap();
-                if prev.as_ref().map(|p| p.0) != Some(mask) || self.seal_boxes_stale() {
+                if prev.as_ref().map(|p| p.0) != Some(mask) {
                     let active: Vec<_> = explicit.iter().enumerate()
                         .filter_map(|(i, v)| (mask & (1u64 << i) != 0).then_some(*v))
                         .collect();
@@ -9413,7 +9394,6 @@ impl LookGpu {
                         queue.write_buffer(&self.interior_volumes_buf, 0, bytemuck::cast_slice(&active));
                     }
                     *prev = Some((mask, crate::interior_volumes::interior_bounds(&active)));
-                    self.set_seal_boxes(Some(crate::city_bins::folds::seal_boxes(&active)));
                 }
                 u.lx[LX_INTERIOR_BOUNDS..LX_INTERIOR_BOUNDS + 6].copy_from_slice(&prev.as_ref().unwrap().1);
                 mask.count_ones() as usize
@@ -9424,16 +9404,13 @@ impl LookGpu {
                     queue.write_buffer(&self.interior_volumes_buf, 0, bytemuck::bytes_of(&vol));
                     *synced = Some(enc);
                 }
-                self.set_seal_boxes(Some(crate::city_bins::folds::seal_boxes(&[enc.to_interior_volume()])));
                 1
             } else {
-                self.set_seal_boxes(None);
                 0
             };
             u.lx[20][3] = count as f32;
             u.lx[21][3] = 1.0;
         } else {
-            self.set_seal_boxes(None);
             u.lx[20][3] = 0.0;
             u.lx[21][3] = 0.0;
         }

@@ -14,8 +14,6 @@ const AT_START: usize = 15;
 pub(crate) struct Known {
     pub kind: u32,
     pub record: usize,
-    /// (`--city-bin-folds`) what the class claims beyond the record's words (`folds::Classes`)
-    pub folds: u32,
 }
 
 /// Whether a shader has `v` built in: whole numbers are the switches and codes that code
@@ -25,28 +23,22 @@ fn built_in(v: f32) -> bool {
     v.is_finite() && v.fract() == 0.0
 }
 
-/// What a record's shader hangs on: the words that records of one class agree on.
-pub(crate) fn words(m: &GpuMaterial) -> [u32; 16] {
-    let mut words: [u32; 16] = bytemuck::cast(*m);
-    for (k, word) in words.iter_mut().enumerate() {
-        match k {
-            0..3 => *word = 0,
-            12 | 13 => {} // the layer and the flags
-            // (no number has these bits)
-            _ if !built_in(f32::from_bits(*word)) => *word = u32::MAX,
-            _ => {}
-        }
-    }
-    words
-}
-
 /// Each record's class (records that differ in colour or in fractions only share one), and
 /// one record of each class.
 pub(crate) fn material_classes(materials: &[GpuMaterial]) -> (Vec<u32>, Vec<usize>) {
     let mut seen = HashMap::new();
     let mut one = vec![];
     let of = materials.iter().enumerate().map(|(i, m)| {
-        let words = words(m);
+        let mut words: [u32; 16] = bytemuck::cast(*m);
+        for (k, word) in words.iter_mut().enumerate() {
+            match k {
+                0..3 => *word = 0,
+                12 | 13 => {} // the layer and the flags
+                // (no number has these bits)
+                _ if !built_in(f32::from_bits(*word)) => *word = u32::MAX,
+                _ => {}
+            }
+        }
         *seen.entry(words).or_insert_with(|| {
             one.push(i);
             one.len() as u32 - 1
@@ -93,7 +85,7 @@ pub(crate) fn source(src: &str, known: Known, materials: &[GpuMaterial]) -> Stri
         Some(bytes) => super::surfaces::source(src, bytes),
         None => src,
     };
-    let own = format!(
+    format!(
         "{src}\n// (`--city-bins`; city_bins/signature.rs) what every triangle of this bin shares\n\
          fn bin_object(i: u32) -> Object {{\n    var o = objects[i];\n    o.kind = {kind}u;\n    return o;\n}}\n\
          fn bin_material(i: u32) -> Material {{\n    let m = materials[i];\n    return Material(vec4<f32>(m.base.rgb, {alpha}), {emissive}, {params}, {layer}i, {flags}u, {flatten}, {absorption});\n}}\n",
@@ -104,8 +96,7 @@ pub(crate) fn source(src: &str, known: Known, materials: &[GpuMaterial]) -> Stri
         flags = m.flags,
         flatten = number(m.rough_flatten, "rough_flatten"),
         absorption = number(m.thin_absorption, "thin_absorption"),
-    );
-    super::folds::source(own, known.folds, known.record)
+    )
 }
 
 #[cfg(test)]
@@ -130,7 +121,7 @@ mod tests {
     #[test]
     fn a_shader_reads_the_fractions_and_has_the_whole_numbers() {
         let m = GpuMaterial { base: [0.5, 0.1, 0.1, 1.0], emissive: [0.0, 0.25, 0.0, -9.0], params: [0.3, 1.0, 0.0, f32::INFINITY], layer: 4, flags: 34, rough_flatten: -67.0, thin_absorption: 0.12 };
-        let own = source("var m = materials[in.material]; let o = objects[in.object];", Known { kind: 9, record: 0, folds: 0 }, &[m]);
+        let own = source("var m = materials[in.material]; let o = objects[in.object];", Known { kind: 9, record: 0 }, &[m]);
         assert!(own.contains("Material(vec4<f32>(m.base.rgb, 1.0f), vec4<f32>(0.0f, m.emissive.y, 0.0f, -9.0f), vec4<f32>(m.params.x, 1.0f, 0.0f, m.params.w), 4i, 34u, -67.0f, m.thin_absorption)"), "{own}");
         assert!(own.contains("o.kind = 9u;"));
     }
