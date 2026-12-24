@@ -372,7 +372,7 @@ def check_item(repo, root, name, use, fails):
                                                   all(a <= c for a, c in zip(b['min'], b['max'])) for b in boxes):
             fails.append(f'{name}: collision.json has no sound boxes')
         elif not boxes:
-            print(f'NOTE {name}: collision.json has no box; the loader boxes the whole mesh')
+            print(f'NOTE {name}: collision.json has no box, so a body walks through it')
     known = {name + '.provenance.json', 'collision.json', 'parts.json'}
     for f in sorted(os.listdir(base)):
         if f not in known:
