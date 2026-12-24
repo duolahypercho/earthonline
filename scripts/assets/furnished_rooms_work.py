@@ -2324,7 +2324,6 @@ def bare_ceiling(b, m, slab_mat, ducts=True):
     if ducts:
         x, z = -1.95, rh - 0.26
         b.tube('ceil', [(x, 0.45, z), (x, d, z)], 0.18, m['galv'])
-        b.lathe('ceil', (x, 0.45, z), [(0, 0), (0.183, 0), (0.183, 0.03)], m['galv'], sides=40).rotation_euler = (-math.pi / 2, 0, 0)
         for k in range(8): b.lathe('ceil', (x, 0.55 + k * 1.0, z), [(0.183, -0.025), (0.192, 0), (0.183, 0.025)], m['galv'], sides=40).rotation_euler = (math.pi / 2, 0, 0)
         for y in (1.6, 4.0, 6.4):
             b.box('ceil', (x - 0.02, x + 0.24), (y - 0.30, y + 0.30), (z - 0.19, z - 0.06), m['steel_grey'], bevel=0.004)
