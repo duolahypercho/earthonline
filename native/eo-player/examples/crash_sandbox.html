@@ -1,0 +1,44 @@
+<!doctype html>
+<!-- Plays what crash_sandbox.rs writes. Keep this file and OUT.js (as out.js) in one folder. It takes a new run by itself.
+     A run of the same scenes to compare with is before.js. -->
+<html lang="en"><head><meta charset="utf-8"><title>Crash sandbox</title><style>
+:root{color-scheme:dark}body{margin:0;height:100vh;display:grid;grid-template-columns:300px 1fr;font:14px/1.4 system-ui;background:#15171a;color:#e6e6e6}
+#list{overflow:auto;border-right:1px solid #333;padding:8px}#list button{display:block;width:100%;text-align:left;background:none;border:0;color:inherit;font:inherit;padding:6px 8px;border-radius:6px;cursor:pointer}
+#list button[aria-current=true]{background:#2b4c7e}main{display:grid;grid-template-rows:1fr auto;min-width:0}canvas{width:100%;height:100%;display:block;cursor:grab}
+#bar{display:flex;gap:12px;align-items:center;padding:8px 12px;border-top:1px solid #333}#bar input[type=range]{flex:1}</style></head><body><nav id="list"></nav><main><div style="position:relative;min-height:0"><canvas id="c"></canvas></div>
+<div id="bar"><button id="play">Pause</button><input id="t" type="range" min="0" max="1" step="1" value="0" aria-label="Time"><label>Speed <select id="rate"><option value="1">real time<option value="0.25" selected>4x slower<option value="0.1">10x slower</select></label><span id="clock"></span></div></main>
+<script>
+const $=i=>document.getElementById(i),c=$('c'),g=c.getContext('2d');let D=null,pick=0,f=0,on=true,yaw=1.2,pitch=.38,far=10,drag=null;
+let B=null;const take=(f,then)=>{const s=document.createElement('script');s.src=f+'?'+Date.now();s.onload=()=>{s.remove();then(window.CRASH)};s.onerror=()=>s.remove();document.head.append(s)};
+const load=()=>take('out.js',d=>{if(!D||d.run!==D.run){D=d;list()}});take('before.js',d=>B=d);
+const list=()=>{pick=Math.min(pick,D.results.length-1);f=0;$('list').replaceChildren(...D.results.map((r,i)=>{const b=document.createElement('button');b.textContent=r.scene.name;b.setAttribute('aria-current',i===pick);b.onclick=()=>{pick=i;list()};return b}))};
+const rot=(q,v)=>{const[x,y,z,w]=q,[a,b,d]=v,tx=2*(y*d-z*b),ty=2*(z*a-x*d),tz=2*(x*b-y*a);return[a+w*tx+y*tz-z*ty,b+w*ty+z*tx-x*tz,d+w*tz+x*ty-y*tx]};
+const box=(lo,hi,cut=0)=>{const v=[];for(const y of[0,1])for(const z of[0,1])for(const x of[0,1]){const k=y?cut:0;v.push([x?hi[0]-k*.4:lo[0]+k*.4,y?hi[1]:lo[1],z?hi[2]-k:lo[2]+k])}return v};
+const F=[[0,1,3,2],[4,5,7,6],[0,1,5,4],[2,3,7,6],[0,2,6,4],[1,3,7,5]];
+function draw(){requestAnimationFrame(draw);if(!D)return;const r=D.results[pick],b=B&&B.results.find(x=>x.scene.name===r.scene.name),n=r.track[0].length;$('t').max=n-1;if(on){f+=+$('rate').value;if(f>=n+40)f=0}else f=+$('t').value;const k=Math.min(n-1,Math.floor(f));if(on)$('t').value=k;
+ const w=c.width=c.clientWidth*devicePixelRatio,h=c.height=c.clientHeight*devicePixelRatio,all=b?[[b,'Before'],[r,'Now']]:[[r,'']];
+ all.forEach(([x,label],i)=>{const W=w/all.length;g.save();g.beginPath();g.rect(i*W,0,W,h);g.clip();scene(x,k,i*W,W,h,label);g.restore()});$('clock').textContent=(k/60).toFixed(2)+' s'}
+function scene(r,k,left,w,h,label){
+ const look=[0,.6,4.2],cy=Math.cos(yaw),sy=Math.sin(yaw),cp=Math.cos(pitch),sp=Math.sin(pitch),size=Math.min(h,w*1.1);
+ const P=p=>{const x=p[0]-look[0],y=p[1]-look[1],z=p[2]-look[2],X=x*cy-z*sy,Z=x*sy+z*cy,Y=y*cp+Z*sp,d=far+Z*cp-y*sp;return[left+w/2+X/d*size*.95,h*.55-Y/d*size*.95,d]};
+ g.strokeStyle='#2a2e33';g.lineWidth=devicePixelRatio;for(let i=-12;i<=16;i+=2){for(const[a,b]of[[[-10,0,i],[10,0,i]],[[i-2,0,-12],[i-2,0,16]]]){const A=P(a),B=P(b);if(A[2]>.5&&B[2]>.5){g.beginPath();g.moveTo(A[0],A[1]);g.lineTo(B[0],B[1]);g.stroke()}}}
+ const polys=[],add=(v,col,edge)=>{for(const q of F){const s=q.map(i=>P(v[i]));if(s.every(p=>p[2]>.3))polys.push([s.reduce((a,p)=>a+p[2],0)/4,s,col,edge])}};
+ if(r.solid){const s=r.solid,q=[0,Math.sin(s.turned/2),0,Math.cos(s.turned/2)];add(box(s.half.map(v=>-v),s.half).map(v=>rot(q,v).map((a,i)=>a+s.at[i])),'#6b6f7688','#9aa')}
+ r.track.slice(0,r.cars).forEach((t,i)=>{const p=t[k],put=v=>rot(p.slice(3),[v[0],v[1]-r.height/2,v[2]]).map((a,j)=>a+p[j]);const col=i?'#c8873fcc':'#3f7fc8cc';
+  const now=r.dented[i].filter(d=>d[0]<=k).pop(),moved=now&&now[2].length?now[2]:null,[xs,ys,zs]=D.grid;
+  // the body's skin where the engine's dents have moved it
+  const at=(a,b,d)=>{const m=moved?moved[(a*ys.length+b)*zs.length+d]:[0,0,0];return put([xs[a]+m[0],ys[b]+m[1],zs[d]+m[2]])},X=xs.length-1,Z=zs.length-1;
+  const face=q=>{const s=q.map(P);if(s.every(p=>p[2]>.3))polys.push([s.reduce((a,p)=>a+p[2],0)/4,s,col,'#cfe2ff55'])};
+  for(let a=0;a<X;a++)for(let d=0;d<Z;d++)face([at(a,1,d),at(a+1,1,d),at(a+1,1,d+1),at(a,1,d+1)]);
+  for(let a=0;a<X;a++)for(const d of[0,Z])face([at(a,0,d),at(a+1,0,d),at(a+1,1,d),at(a,1,d)]);
+  for(let d=0;d<Z;d++)for(const a of[0,X])face([at(a,0,d),at(a,0,d+1),at(a,1,d+1),at(a,1,d)]);
+  add([[-.86,.95,-1.9],[.86,.95,-1.9],[-.86,.95,1],[.86,.95,1],[-.6,1.45,-1],[.6,1.45,-1],[-.6,1.45,.2],[.6,1.45,.2]].map(put),col,'#cfe2ff');
+  for(const x of[-.8,.8])for(const z of[-1.37,1.46])add(box([x-.1,0,z-.33],[x+.1,.66,z+.33],.12).map(put),'#111','#555')});
+ const m=r.track[r.cars][k];if(m)add(box([m[0]-.22,m[1],m[2]-.15],[m[0]+.22,m[1]+1.7,m[2]+.15]),'#d9566acc','#ffd0d8');
+ polys.sort((a,b)=>b[0]-a[0]);for(const[,s,col,e]of polys){g.beginPath();s.forEach((p,i)=>i?g.lineTo(p[0],p[1]):g.moveTo(p[0],p[1]));g.closePath();g.fillStyle=col;g.fill();g.strokeStyle=e;g.stroke()}
+ const M=r.measured,x=(v,d=2)=>v==null?'-':v.toFixed(d),T=[label,r.scene.name,`hits at ${x(M.hit?.closing_kmh,0)} km/h, gives back ${x(M.hit?.given_back)}`,`hardest step ${x(M.hardest_step_g,0)} g`,`rises ${x(M.rise_m)} m, leans ${x(M.lean_deg,0)}°`,`dents ${(M.dents[0]||[]).map(d=>x(d.depth_m)).join(' + ')||'none'} m, first shown ${r.dented[0][0]&&M.hit?x(r.dented[0][0][0]/60-M.hit.at_s)+' s after the hit':'-'}`].filter(Boolean);
+ T.forEach((s,i)=>{g.fillStyle='#e6e6e6';g.font=`${i===0&&label?'600 ':''}${(i===0&&label?18:14)*devicePixelRatio}px system-ui`;g.fillText(s,left+14*devicePixelRatio,(26+i*20)*devicePixelRatio)})}
+$('play').onclick=()=>{on=!on;$('play').textContent=on?'Pause':'Play'};$('t').oninput=()=>{on=false;$('play').textContent='Play';f=+$('t').value};
+c.onpointerdown=e=>{drag=[e.clientX,e.clientY];c.setPointerCapture(e.pointerId)};c.onpointerup=()=>drag=null;c.onpointermove=e=>{if(!drag)return;yaw+=(e.clientX-drag[0])*.008;pitch=Math.max(.02,Math.min(1.55,pitch+(e.clientY-drag[1])*.006));drag=[e.clientX,e.clientY]};
+c.addEventListener('wheel',e=>{e.preventDefault();far=Math.max(4,Math.min(40,far*(1+e.deltaY*.001)))},{passive:false});load();setInterval(load,1000);draw();
+</script></body></html>
