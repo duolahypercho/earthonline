@@ -1758,6 +1758,8 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--car-own-drive" | "--no-car-own-drive" => eo_player::vehicle::settings::set_own_drive(s == "--car-own-drive"),
             // (`--crash-drive`; off in the play look too) a crash changes how the car drives (main.rs)
             "--crash-drive" | "--no-crash-drive" => eo_player::vehicle::settings::set_crash_drive(s == "--crash-drive"),
+            // (`--crash-crumple`; off in the play look too) a car folds up against what it hits (main.rs)
+            "--crash-crumple" | "--no-crash-crumple" => eo_player::vehicle::settings::set_crash_crumple(s == "--crash-crumple"),
             // (`--crash-sound`; off in the play look too) what the cars strike and scrape is heard (main.rs)
             "--crash-sound" | "--no-crash-sound" => eo_player::impacts::set_crash_sound(s == "--crash-sound"),
             // (`--breakaway-props`; off in the play look too) street furniture that gives way to a car (main.rs)

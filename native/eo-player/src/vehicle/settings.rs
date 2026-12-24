@@ -192,6 +192,12 @@ pub struct Settings {
     /// fall and where it is gone, over the class's barrier test (wreck.rs).
     pub crash_drive: bool,
     pub crash_power_crush: [f64; 2],
+    /// `vehicle/all`: whether cars fold in a crash, and the share of the closing speed (m/s)
+    /// they spring back with (crumple.rs).
+    pub crash_crumple: bool,
+    pub crash_bounce: Curve,
+    /// `vehicle/all`: how unevenly fronts fold (crash_marks.rs `Uneven`).
+    pub crash_uneven: [f64; 3],
 }
 
 /// A record's values, each read once.
@@ -261,6 +267,9 @@ struct Shared {
     bare_ground: [f64; 2],
     crash_drive: bool,
     crash_power_crush: [f64; 2],
+    crash_crumple: bool,
+    crash_bounce: Curve,
+    crash_uneven: [f64; 3],
 }
 
 impl Shared {
@@ -273,14 +282,24 @@ impl Shared {
             bare_ground: r.some("bare_ground")?,
             crash_drive: r.switch("crash_drive")?,
             crash_power_crush: r.some("crash_power_crush")?,
+            crash_crumple: r.switch("crash_crumple")?,
+            crash_bounce: r.curve("crash_bounce")?,
+            crash_uneven: r.some("crash_uneven")?,
         };
         r.done()?;
         ensure!(s.crash_power_crush[0] < s.crash_power_crush[1], "{ALL}.crash_power_crush: power falls before it is gone");
+        ensure!(s.crash_bounce.iter().all(|p| p[1] < 1.0), "{ALL}.crash_bounce: a crash gives back less than it takes");
         Ok(s)
     }
 }
 
 impl Settings {
+    /// How unevenly the cars fold: not at all without `crash_crumple`.
+    pub fn uneven(&self) -> crate::crash_marks::Uneven {
+        let [lean, bow, point] = if self.crash_crumple { self.crash_uneven } else { [0.0; 3] };
+        crate::crash_marks::Uneven { lean, bow, point }
+    }
+
     fn read(car: Car, mut r: Reader, shared: Shared) -> Result<Self> {
         let record = r.record;
         let limited = shared.own_drive || r.edits.contains_key("governed_mph");
@@ -345,6 +364,9 @@ impl Settings {
             bare_ground: shared.bare_ground,
             crash_drive: shared.crash_drive,
             crash_power_crush: shared.crash_power_crush,
+            crash_crumple: shared.crash_crumple,
+            crash_bounce: shared.crash_bounce,
+            crash_uneven: shared.crash_uneven,
         };
         r.done()?;
         let id = &record.id;
@@ -503,4 +525,14 @@ pub fn own_drive() -> bool {
 /// (`--crash-drive`) Whether a crash changes how cars drive.
 pub fn set_crash_drive(on: bool) {
     set_shared("crash_drive", on);
+}
+
+/// [`Settings::uneven`] as it is now.
+pub fn crash_uneven() -> crate::crash_marks::Uneven {
+    of(Car::Sedan).uneven()
+}
+
+/// (`--crash-crumple`) Whether cars fold in a crash.
+pub fn set_crash_crumple(on: bool) {
+    set_shared("crash_crumple", on);
 }

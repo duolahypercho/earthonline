@@ -42,6 +42,7 @@ Usage (repository root):
   python3 -I scripts/assets/enhance-vehicles/fit_crush.py --pull ~/Code/earth/car-materials-evidence/downloads/nhtsa-ncap/api
   python3 -I scripts/assets/enhance-vehicles/fit_crush.py --raw ~/Code/earth/car-materials-evidence/downloads/nhtsa-ncap/api
   python3 -I scripts/assets/enhance-vehicles/fit_crush.py --raw ... --check
+  python3 -I scripts/assets/enhance-vehicles/fit_crush.py --raw ... --uneven
 """
 
 from __future__ import annotations
@@ -500,17 +501,49 @@ def notice(table: dict) -> str:
     )
 
 
+def uneven(raw: Path) -> int:
+    """How unlike two sedans' crushed fronts are: `crash_uneven` of eo-player data/vehicles.json.
+
+    Each of the table's sedan tests over its own mean crush, less their mean profile, is a lean
+    to one side (x), a bow (x^2 less its mean) and what is left at each of the six points. One
+    standard deviation of each over the tests; the part of the first two that the third alone
+    would show is taken out of them."""
+    tests = {int(s.split()[-1]) for s in json.loads(OUT.read_text())["classes"]["sedan"]["sources"]}
+    c = [r["c_mm"] for t, r in load(raw).items() if t in tests]
+    if len(c) != len(tests):
+        raise SystemExit(f"{len(c)} of the table's {len(tests)} sedan tests are in {raw}")
+    own = [[x * 6.0 / sum(p) for x in p] for p in c]
+    mean = [statistics.fmean(p[k] for p in own) for k in range(6)]
+    mean = [(mean[k] + mean[5 - k]) / 2.0 for k in range(6)]
+    x = [-1.0, -0.6, -0.2, 0.2, 0.6, 1.0]
+    bow = [v * v - 7.0 / 15.0 for v in x]
+    leans, bows, left = [], [], 0.0
+    for p in own:
+        d = [a - b for a, b in zip(p, mean)]
+        leans.append(sum(a * b for a, b in zip(d, x)) / sum(v * v for v in x))
+        bows.append(sum(a * b for a, b in zip(d, bow)) / sum(v * v for v in bow))
+        left += sum((a - leans[-1] * u - bows[-1] * w) ** 2 for a, u, w in zip(d, x, bow))
+    point = math.sqrt(left / (3 * len(own)))
+    spread = lambda a, axis: math.sqrt(statistics.pvariance(a) - point**2 / sum(v * v for v in axis))
+    print(f"{len(own)} tests, mean profile {[round(m, 3) for m in mean]}; as fitted, lean {statistics.pstdev(leans):.3f} and bow {statistics.pstdev(bows):.3f}")
+    print(f"crash_uneven: [{spread(leans, x):.3f}, {spread(bows, bow):.3f}, {point:.3f}]")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--pull", type=Path, help="read the API into this folder")
     ap.add_argument("--raw", type=Path, help="fit from the files --pull wrote")
     ap.add_argument("--check", action="store_true", help="fit and compare with the tracked table; write nothing")
+    ap.add_argument("--uneven", action="store_true", help="print how unlike the sedans' crushed fronts are; write nothing")
     ap.add_argument("--report", type=Path, help="write the fit's per-test report (JSON) here")
     a = ap.parse_args(argv)
     if a.pull:
         return pull(a.pull.expanduser())
     if not a.raw:
         ap.error("--pull or --raw is required")
+    if a.uneven:
+        return uneven(a.raw.expanduser())
     table, report = fit(a.raw.expanduser())
     if a.report:
         a.report.write_text(json.dumps(dict(table=table, **report), indent=1) + "\n")
