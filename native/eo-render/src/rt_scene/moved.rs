@@ -1,0 +1,350 @@
+//! `--refit-moved-ray-vertices`: a structure whose vertices were rewritten in
+//! place (a door, a lift, a leaf that swings) is refitted in the same frame.
+//!
+//! One rule for every writer: `Renderer::write_vertices` and `write_moved` say
+//! "these moved", `write` says "these were uploaded". The scene keeps which
+//! structure reads which range of the vertex buffer, from the geometries of
+//! every entry. A write that changes a position marks each structure holding
+//! it. The next structure update refits the marked ones:
+//!
+//! - at most `MOST` structures and `MOST_TRIANGLES` triangles a frame (one
+//!   larger alone). Those that waited go first, then the nearest. One that
+//!   waits stays in the scene with its old shape;
+//! - the first time, a structure is built again so that it can be refitted;
+//! - the static set keeps its identity, so the radiance field is not restarted:
+//!   it sees another build and runs its motion guard;
+//! - a structure left alone for `IDLE` frames that was refitted more than
+//!   `FULL_AFTER` times, or whose moved part spread the boxes by `GROWN`, is built
+//!   once more, one a frame and only when nothing else waits.
+//!
+//! A frame in which no position changed adds no work.
+//!
+//! Order of passes: a refit is in place, so it is made only while builds and ray
+//! passes are ordered (`--order-ray-structures`, on by default; vendored
+//! `structure_order.rs`): the encoder that refits writes a token that every
+//! tracing pass reads, so passes of the frames before finish first and later
+//! ones wait. Without that order the structure is built in full, as today.
+use std::collections::{BTreeMap, HashMap};
+
+use glam::Vec3;
+
+use super::{RtGeom, RtKey};
+use crate::scene::Vertex;
+
+pub const SWITCHES: [&str; 2] = ["--refit-moved-ray-vertices", "--no-refit-moved-ray-vertices"];
+
+/// Structures and triangles refitted in one frame.
+const MOST: usize = 4;
+const MOST_TRIANGLES: u64 = 200_000;
+/// As a moving body's slot (refit.rs `FULL_EVERY`).
+const FULL_AFTER: u32 = 64;
+/// The surface of the box round the moved part as built and as it is now, over that as built.
+const GROWN: f32 = 1.5;
+const IDLE: u64 = 30;
+/// Vertices a page of the range index.
+const PAGE: u32 = 4096;
+/// A geometry with more vertices than this takes "the rest of the arena" (its
+/// indices were not there when it was registered): it says nothing of what it reads.
+const LONGEST: u32 = 1 << 20;
+
+pub fn accepts(arg: &str) -> bool {
+    SWITCHES.contains(&arg)
+}
+
+fn requested<S: AsRef<str>>(args: impl Iterator<Item = S>) -> bool {
+    args.fold(false, |on, arg| match arg.as_ref() {
+        "--refit-moved-ray-vertices" => true,
+        "--no-refit-moved-ray-vertices" => false,
+        _ => on,
+    })
+}
+
+#[cfg(test)]
+thread_local! {
+    static FORCED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn with<R>(on: bool, body: impl FnOnce() -> R) -> R {
+    struct Restore(Option<bool>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            FORCED.with(|f| f.set(self.0));
+        }
+    }
+    let _restore = Restore(FORCED.with(|f| f.replace(Some(on))));
+    body()
+}
+
+fn asked() -> bool {
+    #[cfg(test)]
+    if let Some(on) = FORCED.with(|f| f.get()) {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| requested(std::env::args()))
+}
+
+/// The lab's `moved_ray_refit` changes it between frames.
+pub(crate) fn on() -> bool {
+    crate::lab::toggle_bool("moved_ray_refit", asked())
+}
+
+/// Whether the range index is kept: also in a lab, which may switch it on later.
+pub(super) fn indexed() -> bool {
+    asked() || crate::lab::enabled()
+}
+
+/// What the next build of a marked structure is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Step {
+    /// A full build of a structure that can be refitted afterwards.
+    Build,
+    Refit,
+    /// The later full build, after the motion.
+    Again,
+}
+
+/// What the scene knows of a resident structure.
+#[derive(Clone, Copy)]
+pub(super) struct Resident {
+    pub distance: f32,
+    pub triangles: u64,
+    pub updatable: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Box3(Vec3, Vec3);
+
+impl Box3 {
+    const NONE: Box3 = Box3(Vec3::MAX, Vec3::MIN);
+    fn add(&mut self, p: Vec3) {
+        self.0 = self.0.min(p);
+        self.1 = self.1.max(p);
+    }
+    fn joined(mut self, o: Box3) -> Box3 {
+        self.add(o.0);
+        self.add(o.1);
+        self
+    }
+    /// Half the surface, thin sides taken as 0.1 m.
+    fn surface(self) -> f32 {
+        let d = (self.1 - self.0).max(Vec3::splat(0.1));
+        d.x * d.y + d.y * d.z + d.z * d.x
+    }
+}
+
+#[derive(Default)]
+struct Held {
+    pending: bool,
+    waited: bool,
+    refits: u32,
+    last_frame: u64,
+    /// For each written range (by its first vertex): its box at the last full
+    /// build (near enough: at the first write after it) and now.
+    ranges: HashMap<u32, (Box3, Box3)>,
+}
+
+impl Held {
+    fn worn(&self) -> bool {
+        self.refits > FULL_AFTER
+            || self.refits > 0 && self.ranges.values().any(|&(built, now)| built.joined(now).surface() > GROWN * built.surface())
+    }
+
+    fn built(&mut self) {
+        self.refits = 0;
+        for (built, now) in self.ranges.values_mut() {
+            *built = *now;
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Counts {
+    builds: u64,
+    refits: u64,
+    waits: u64,
+    again: u64,
+}
+
+#[derive(Default)]
+pub(super) struct Moves {
+    /// Page of the vertex buffer to the entries that read in it.
+    pages: HashMap<u32, Vec<RtKey>>,
+    /// The position last written of each vertex that a structure holds.
+    last: BTreeMap<u32, [f32; 3]>,
+    held: BTreeMap<RtKey, Held>,
+    frame: Counts,
+    total: Counts,
+}
+
+fn ranges(geoms: &[RtGeom]) -> impl Iterator<Item = (u32, u32)> + '_ {
+    geoms.iter().filter(|g| g.vertex_count <= LONGEST).map(|g| (g.base_vertex, g.base_vertex.saturating_add(g.vertex_count)))
+}
+
+impl Moves {
+    /// An entry was registered. Its structure is built from the buffer as it is.
+    pub fn added(&mut self, key: RtKey, geoms: &[RtGeom]) {
+        for (first, end) in ranges(geoms) {
+            for page in first / PAGE..=(end - 1) / PAGE {
+                let keys = self.pages.entry(page).or_default();
+                if keys.last() != Some(&key) {
+                    keys.push(key);
+                }
+            }
+            self.forget(first, end);
+        }
+    }
+
+    pub fn removed(&mut self, key: RtKey, geoms: &[RtGeom]) {
+        self.held.remove(&key);
+        for (first, end) in ranges(geoms) {
+            for page in first / PAGE..=(end - 1) / PAGE {
+                if let Some(keys) = self.pages.get_mut(&page) {
+                    keys.retain(|k| *k != key);
+                    if keys.is_empty() {
+                        self.pages.remove(&page);
+                    }
+                }
+            }
+            // the range goes to another owner: what was written there is history
+            self.forget(first, end);
+        }
+    }
+
+    fn forget(&mut self, first: u32, end: u32) {
+        while let Some((&v, _)) = self.last.range(first..end).next() {
+            self.last.remove(&v);
+        }
+    }
+
+    /// The structure was built in full by the ordinary path.
+    pub fn built(&mut self, key: RtKey) {
+        if let Some(h) = self.held.get_mut(&key) {
+            h.pending = false;
+            h.waited = false;
+            h.built();
+        }
+    }
+
+    /// Positions were written from vertex `first`. Marks every structure that
+    /// holds a changed one and returns it with the box of the change.
+    pub fn write<'a>(&mut self, first: u32, vertices: &[Vertex], geoms: impl Fn(RtKey) -> Option<&'a [RtGeom]>) -> Vec<(RtKey, Vec3, Vec3)> {
+        let end = first.saturating_add(vertices.len() as u32);
+        if end == first {
+            return Vec::new();
+        }
+        let mut near: Vec<RtKey> = (first / PAGE..=(end - 1) / PAGE).filter_map(|p| self.pages.get(&p)).flatten().copied().collect();
+        near.sort_unstable();
+        near.dedup();
+        let reads = |key: RtKey, a: u32, b: u32| geoms(key).is_some_and(|g| ranges(g).any(|(x, y)| x < b && a < y));
+        near.retain(|&k| reads(k, first, end));
+        if near.is_empty() {
+            return Vec::new();
+        }
+        let (mut low, mut high, mut change, mut whole) = (u32::MAX, 0, Box3::NONE, Box3::NONE);
+        for (i, v) in (first..end).zip(vertices) {
+            let now = Vec3::from_array(v.pos);
+            whole.add(now);
+            let before = self.last.insert(i, v.pos);
+            if before != Some(v.pos) {
+                (low, high) = (low.min(i), high.max(i + 1));
+                change.add(now);
+                if let Some(p) = before {
+                    change.add(Vec3::from_array(p));
+                }
+            }
+        }
+        if low >= high {
+            return Vec::new();
+        }
+        near.retain(|&k| reads(k, low, high));
+        for &key in &near {
+            let h = self.held.entry(key).or_default();
+            h.pending = true;
+            h.ranges.entry(first).or_insert((whole, whole)).1 = whole;
+        }
+        near.into_iter().map(|k| (k, change.0, change.1)).collect()
+    }
+
+    /// Whether a marked structure still waits.
+    pub fn pending(&self) -> bool {
+        self.held.values().any(|h| h.pending)
+    }
+
+    /// The structures to build or refit in this update. `resident`: None where
+    /// there is none to refit (the ordinary build will read the buffer).
+    /// `ordered`: whether ray passes and builds are kept in order.
+    pub fn plan(&mut self, frame: u64, ordered: bool, resident: impl Fn(RtKey) -> Option<Resident>) -> Vec<(RtKey, Step)> {
+        self.frame = Counts::default();
+        let mut marked = Vec::new();
+        for (&key, h) in &mut self.held {
+            if !h.pending {
+                continue;
+            }
+            match resident(key) {
+                Some(r) => marked.push((!h.waited, r.distance, key, r)),
+                None => {
+                    h.pending = false;
+                    h.waited = false;
+                    h.built();
+                }
+            }
+        }
+        marked.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
+        let (mut out, mut triangles) = (Vec::new(), 0u64);
+        for (_, _, key, r) in marked {
+            let h = self.held.get_mut(&key).unwrap();
+            h.last_frame = frame;
+            if out.len() >= MOST || !out.is_empty() && triangles + r.triangles > MOST_TRIANGLES {
+                h.waited = true;
+                self.frame.waits += 1;
+                continue;
+            }
+            triangles += r.triangles;
+            h.pending = false;
+            h.waited = false;
+            let step = if r.updatable && ordered {
+                h.refits += 1;
+                self.frame.refits += 1;
+                Step::Refit
+            } else {
+                h.built();
+                self.frame.builds += 1;
+                Step::Build
+            };
+            out.push((key, step));
+        }
+        if out.is_empty() {
+            let due = self.held.iter()
+                .filter(|(_, h)| !h.pending && h.worn() && frame.saturating_sub(h.last_frame) >= IDLE)
+                .filter_map(|(&k, _)| resident(k).map(|r| (r.distance, k)))
+                .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            if let Some((_, key)) = due {
+                self.held.get_mut(&key).unwrap().built();
+                self.frame.again += 1;
+                out.push((key, Step::Again));
+            }
+        }
+        self.total.builds += self.frame.builds;
+        self.total.refits += self.frame.refits;
+        self.total.waits += self.frame.waits;
+        self.total.again += self.frame.again;
+        out
+    }
+
+    pub fn status(&self) -> serde_json::Value {
+        let of = |c: Counts| serde_json::json!({ "refits": c.refits, "waits": c.waits, "first_builds": c.builds, "later_builds": c.again });
+        serde_json::json!({
+            "on": on(),
+            "marked_now": self.held.values().filter(|h| h.pending).count(),
+            "ever_moved": self.held.len(),
+            "last_update": of(self.frame),
+            "since_start": of(self.total),
+        })
+    }
+}
+
+#[cfg(test)]
+#[path = "moved_tests.rs"]
+mod tests;

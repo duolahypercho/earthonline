@@ -96,7 +96,7 @@ fn order_requested<S: AsRef<str>>(args: impl Iterator<Item = S>) -> bool {
 }
 
 /// Builds and ray passes run in order. The lab's `rt_order` changes it between frames.
-fn ordered() -> bool {
+pub(super) fn ordered() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     crate::lab::toggle_bool("rt_order", *ON.get_or_init(|| order_requested(std::env::args())))
 }
@@ -248,7 +248,7 @@ impl Deref for Moving {
     }
 }
 
-fn refit_next(blas: &Blas, refit: bool) {
+pub(super) fn refit_next(blas: &Blas, refit: bool) {
     #[cfg(target_vendor = "apple")]
     {
         let mut blas = blas.clone();
@@ -274,7 +274,7 @@ pub fn status() -> serde_json::Value {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use glam::Vec3;
     use wgpu::BufferUsages as U;
@@ -509,7 +509,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     }
 
     /// What each ray meets.
-    fn shoot(ctx: &crate::GpuContext, tlas: &wgpu::Tlas, rays: &[[f32; 8]]) -> Vec<[u32; 4]> {
+    pub(in super::super) fn shoot(ctx: &crate::GpuContext, tlas: &wgpu::Tlas, rays: &[[f32; 8]]) -> Vec<[u32; 4]> {
         let (d, q) = (&ctx.device, &ctx.queue);
         let upload = |contents: &[u8], usage| d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents, usage });
         let rb = upload(bytemuck::cast_slice(rays), U::STORAGE);

@@ -469,7 +469,7 @@ impl KitDoors {
                     v
                 })
                 .collect();
-            renderer.write(queue, eo_render::upload::Target::Vertex, span.first * std::mem::size_of::<Vertex>() as u64, bytemuck::cast_slice(&live));
+            renderer.write_moved(queue, span.first as u32, &live);
             h.written = Some(generation);
             h.dirty = false;
         }

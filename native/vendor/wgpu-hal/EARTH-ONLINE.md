@@ -192,14 +192,20 @@ is made, as upstream.
 ## Metal compiler interruptions
 
 For both direct and deferred render and compute pipelines, `pipeline_threads::timed`
-runs the original build again at once if Metal reports an interrupted compiler
-connection. A build whose failure ends `defer_pipelines` in a panic is tried
-again after 2, 5 and 15 s while that is still the answer: a cold start's
-hundreds of large shaders can take the compiler process down for seconds. The
-pauses hold no lock. `src/metal/pipeline_retry.rs` lets normal builds overlap
-and runs each retry alone within this process. The observer sees one result and the
-total time across all attempts. The last failure reaches the caller unchanged. The retry tests run with `cargo test --release -p eo-render --lib
-pipeline_threads`.
+runs a build again if Metal reports an interrupted compiler connection. Apple's
+compiler process aborts on some large fragment shaders, and every other build in
+flight fails with the same words. `src/metal/pipeline_retry.rs` lets normal
+builds overlap and runs the second attempt with the others in this process kept
+out: a bystander is built as it is. A shader refused again is built with
+`MTLLibraryOptimizationLevel::Size` (fragment and compute stages alone, so that
+vertex positions stay equal between passes), says so on stderr, and later builds
+of its label start there. The store of kept libraries keys on the level too.
+Metal keeps the failure with the function object and repeats it without
+compiling, so every attempt after the first compiles its libraries anew
+(`fresh`); otherwise each bystander would look refused. The observer sees one
+result and the total time across all attempts. The last failure reaches the
+caller unchanged. The retry tests run with `cargo test --release -p eo-render
+--lib pipeline_threads`.
 
 ## Unchanged pipelines kept (the resident lab)
 

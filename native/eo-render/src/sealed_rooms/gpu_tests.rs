@@ -2,7 +2,7 @@
 use crate::authored::{F_BLEND, F_GLASS};
 use crate::camera::Camera;
 use crate::city_bins::gpu_tests::{SIZE, city, frame, hold, materials, settle, step};
-use crate::interior_volumes::{IV_PORTAL_FRONT, IV_SEAL_SKY, IV_SEAL_SUN, InteriorVolume};
+use crate::interior_volumes::{IV_PORTAL_BACK, IV_SEAL_SKY, IV_SEAL_SUN, InteriorVolume};
 use crate::look::{InteriorEnclosure, ShaderFeatures};
 use crate::scene::{BLEND_BIT, ObjectKind};
 use crate::shop_lights::{INTERIOR_TUBE_Y_KIND, interior_practical};
@@ -25,18 +25,20 @@ fn hall(front: f64) -> InteriorVolume {
     InteriorVolume::from_basis([-8.0, -20.0], [1.0, 0.0], [0.0, 1.0], [16.0, 20.0 + front], -0.5, 5.0, IV_SEAL_SUN | IV_SEAL_SKY).unwrap()
 }
 
-/// (name, the volumes, whether any pane is sealed)
-fn interiors() -> Vec<(&'static str, Vec<InteriorVolume>, bool)> {
+/// (name, the volumes, how many of the six panes are sealed). The panes are 2.98 m to 7.48 m
+/// ahead of the eye, 0.9 m apart; an opening toward the eye is the volume's back side.
+fn interiors() -> Vec<(&'static str, Vec<InteriorVolume>, u64)> {
     let market = InteriorEnclosure::from_basis([-12.0, -20.0], [1.0, 0.0], [0.0, 1.0], -0.5, 5.0).unwrap();
     let under = InteriorVolume::from_basis([-8.0, -20.0], [1.0, 0.0], [0.0, 1.0], [16.0, 25.0], -6.0, -2.0, IV_SEAL_SUN | IV_SEAL_SKY).unwrap();
     vec![
-        ("a market, its door toward the far end", vec![InteriorVolume::from_enclosure(market)], true),
-        ("a walk-in house", vec![hall(5.0)], true),
-        ("a station's two levels", vec![under, hall(5.0).with_portal_fade(2.4)], true),
-        // open toward the eye's end: the near panes keep the usual shader
-        ("a garage open on one side", vec![hall(2.0).with_portal(0.0, 0.0, IV_PORTAL_FRONT, 3.8)], true),
-        ("a shop's open front", vec![hall(0.0).with_portal(0.0, 0.0, IV_PORTAL_FRONT, 12.0)], false),
-        ("no room", vec![], false),
+        ("a market, its door toward the far end", vec![InteriorVolume::from_enclosure(market)], 6),
+        ("a walk-in house", vec![hall(5.0)], 6),
+        ("a station's two levels", vec![under, hall(5.0).with_portal_fade(2.4)], 6),
+        // daylight reaches 6.6 m in from the eye's end: the fifth pane (6.57 m) is just sealed,
+        // the fourth (5.67 m) nearly so, the sixth well in
+        ("a garage open on one side", vec![hall(0.0).with_portal(0.0, 0.0, IV_PORTAL_BACK, 6.6)], 2),
+        ("a shop's open front", vec![hall(0.0).with_portal(0.0, 0.0, IV_PORTAL_BACK, 12.0)], 0),
+        ("no room", vec![], 0),
     ]
 }
 
@@ -108,8 +110,8 @@ fn the_sealed_shader_draws_the_usual_picture_gpu() {
                 }
             }
             println!("{name}: {sealed} panes sealed: {}", r.glass_runs_status());
-            if (sealed > 0) != seals {
-                wrong.push(format!("{name}: {sealed} panes sealed"));
+            if sealed != seals {
+                wrong.push(format!("{name}: {sealed} panes sealed, not {seals}"));
             }
             let [off, on] = &runs;
             for t in 0..off[0].len() {

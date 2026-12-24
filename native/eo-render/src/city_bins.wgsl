@@ -32,6 +32,8 @@ const BINS: u32 = 64u;
 const BIN_SHIFT: u32 = 24u;
 const OBJECT: u32 = 0xffffffu;
 const NO_MARKS: u32 = 0xffffffffu;
+// slots of the pixels counted for kinds without a class
+const LOOSE: u32 = 16u;
 
 struct State {
     // counts up over the frames; the rest starts a frame at 0
@@ -45,6 +47,10 @@ struct State {
     count: array<atomic<u32>, 64>,
     next: array<atomic<u32>, 64>,
     first: array<u32, 64>,
+    // of the pixels counted in `seen` whose kind has no class: the kind (+ 1) that
+    // falls in each slot, and the pixels of the slot
+    loose_kind: array<atomic<u32>, 16>,
+    loose: array<atomic<u32>, 16>,
 };
 
 @group(0) @binding(0) var<uniform> p: Params;
@@ -141,6 +147,14 @@ fn key_of(object: u32, triangle: u32) -> u32 {
     return (list * KINDS + known) * p.materials + class_;
 }
 
+// A pixel of a kind that has no class, by the object's own kind word.
+fn count_loose(object: u32) {
+    let kind = objects[object * 16u + 9u];
+    let slot = (kind * 2654435761u) >> 28u;
+    atomicStore(&state.loose_kind[slot % LOOSE], kind + 1u);
+    atomicAdd(&state.loose[slot % LOOSE], 1u);
+}
+
 var<workgroup> found: array<vec2<u32>, 64>;
 var<workgroup> found_count: atomic<u32>;
 var<workgroup> found_at: u32;
@@ -168,7 +182,11 @@ fn mark(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_
             let sample = k == (state.frame & 63u);
             if (fresh || sample) {
                 let key = key_of(object, face.y);
-                if (sample) { atomicAdd(&seen[key], 1u); }
+                if (sample) {
+                    atomicAdd(&seen[key], 1u);
+                    // (no class: kind class 0 of its list)
+                    if ((key / p.materials) % KINDS == 0u) { count_loose(object); }
+                }
                 if (fresh) {
                     let bin = table[key];
                     found[atomicAdd(&found_count, 1u)] = vec2<u32>(object | (bin << BIN_SHIFT), face.y);

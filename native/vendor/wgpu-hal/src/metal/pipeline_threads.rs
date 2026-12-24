@@ -46,7 +46,7 @@ pub(super) fn vertex_library<T: Clone, E>(
     source: &str,
     compile: impl Fn() -> Result<T, E>,
 ) -> Result<T, E> {
-    if QUEUED.with(|q| q.get()).is_none() {
+    if QUEUED.with(|q| q.get()).is_none() || fresh() {
         return compile();
     }
     // Pick a key before compiling. A different variant can immediately
@@ -82,21 +82,6 @@ std::thread_local! {
     static STARTED: RefCell<Vec<Arc<dyn Build>>> = const { RefCell::new(Vec::new()) };
     /// While a deferred build runs on this thread: when it was queued.
     static QUEUED: Cell<Option<Instant>> = const { Cell::new(None) };
-    /// Whether a failed build ends in a panic: on a thread inside [`defer_pipelines`] (and in
-    /// no inner scope whose caller takes the errors), and while such a build runs.
-    static MUST: Cell<bool> = const { Cell::new(false) };
-}
-
-/// Run `f` with [`MUST`] as given.
-fn with_must<R>(must: bool, f: impl FnOnce() -> R) -> R {
-    struct Restore(bool);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            MUST.with(|m| m.set(self.0));
-        }
-    }
-    let _restore = Restore(MUST.with(|m| m.replace(must)));
-    f()
 }
 
 /// Set how many worker threads build deferred pipelines (0: none). Read when
@@ -120,7 +105,7 @@ pub fn pipeline_threads() -> usize {
 /// When a pipeline created in the scope failed to build, with each failure's
 /// label and Metal's message.
 pub fn defer_pipelines<R>(f: impl FnOnce() -> R) -> R {
-    let (result, started) = with_must(true, || scoped(f));
+    let (result, started) = scoped(f);
     let failed = started.failed();
     if !failed.is_empty() {
         panic!(
@@ -138,7 +123,7 @@ pub fn defer_pipelines<R>(f: impl FnOnce() -> R) -> R {
 /// caller does, and the second value says how many are left. A pipeline used
 /// before it is built is waited for at that use.
 pub fn defer_pipelines_detached<R>(f: impl FnOnce() -> R) -> (R, PendingPipelines) {
-    with_must(false, || scoped(f))
+    scoped(f)
 }
 
 /// Pipelines still being built ([`defer_pipelines_detached`]).
@@ -161,7 +146,7 @@ impl PendingPipelines {
             return (f(), Vec::new());
         }
         let first = STARTED.with(|s| s.borrow().len());
-        let value = with_must(false, f);
+        let value = f();
         let batch = STARTED.with(|s| s.borrow_mut().split_off(first));
         (value, Self(batch).failed())
     }
@@ -361,10 +346,9 @@ pub(super) fn spawn<T: Send + Sync + 'static>(
     job: impl FnOnce() -> Result<T, crate::PipelineError> + Send + 'static,
 ) -> Handle<T> {
     let queued = Instant::now();
-    let must = MUST.with(|m| m.get());
     let job: Job<T> = Box::new(move || {
         QUEUED.with(|q| q.set(Some(queued)));
-        let result = with_must(must, job);
+        let result = job();
         QUEUED.with(|q| q.set(None));
         result
     });
@@ -403,6 +387,17 @@ fn pool() -> &'static Mutex<mpsc::Sender<Arc<dyn Build>>> {
 
 #[path = "pipeline_retry.rs"]
 mod pipeline_retry;
+pub use pipeline_retry::built_for_size;
+
+/// See `pipeline_retry`.
+pub(super) fn for_size() -> bool {
+    pipeline_retry::for_size()
+}
+
+/// See `pipeline_retry`.
+pub(super) fn fresh() -> bool {
+    pipeline_retry::fresh()
+}
 
 /// Run upstream's build of a pipeline and tell the observer how long it took.
 pub(super) fn timed<T>(
@@ -416,7 +411,7 @@ pub(super) fn timed<T>(
     // Recompute the cache key for each attempt. Report one build, including
     // time spent on the failed attempt, with the final result and reuse flag.
     let result = pipeline_retry::compile(
-        QUEUED.with(|q| q.get()).is_some() && MUST.with(|m| m.get()),
+        label.unwrap_or_default(),
         || {
             super::pipeline_reuse::begin();
             let result = build();
