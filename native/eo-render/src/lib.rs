@@ -177,6 +177,7 @@ pub mod props_leaf_vein; // (`--leaf-venation`, opt-in) the leaves' venation pro
 pub mod props_yards; // the rear-yard fence's model (`--yard-detail`)
 pub mod props_page_cull; // (`--posed-page-cull`) the sun pages' own prop lists
 pub mod shadow_local; // (`--local-shadow-updates`) a write drops only the sun pages it can change
+pub mod ray_guards; // (`--mirror-shell-late`, `--leaf-query-cards-only`) rays not worth tracing
 pub mod reflect_read_only; // (`--reflect-read-only`) no reflection ray the composite never reads
 pub mod veg_family; // the vegetation families: every props render model's family, or not a plant (VEGETATION-PLAN V0)
 pub mod yards; // the rear yards' ground classes in the terrain's shader (`--yard-detail`)

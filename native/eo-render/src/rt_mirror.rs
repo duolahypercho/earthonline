@@ -112,6 +112,12 @@ fn parts() -> (&'static str, &'static str) {
 const ORIGIN: &str = "let o = world + bias_n * (";
 const QUERY: &str = "        let hit = rt_hit(o, l, 0.0, trace_reach);\n";
 
+/// The opaque trace's query where the late shell test may trace again.
+pub(super) const QUERY_LATE: &str = "        var hit = rt_hit(o, l, 0.0, trace_reach);\n";
+
+/// Added to `rr.sky_flags.w` on top of `SKIP` for the late shell test.
+pub(super) const LATE: f32 = 0.125;
+
 /// Added to `rr.sky_flags.w`, whose readers ask only whether it is past a half (the glass pass).
 pub(super) const SKIP: f32 = 0.25;
 
@@ -121,16 +127,30 @@ pub(super) fn guard(mut body: String) -> String {
     assert_eq!(body.matches(ORIGIN).count(), 2, "the opaque trace's origins");
     assert_eq!(body.matches(QUERY).count(), 1, "the opaque trace's query");
     body = body.replace(ORIGIN, &ORIGIN.replacen("let", "var", 1));
-    body = body.replace(QUERY, &format!(
-        "        if (fract(rr.sky_flags.w) > 0.0 && rough < 0.3 && vd < 60.0 && gn.a > 0.5) {{ o += l * rm_own_shell(world, n, o, l); }}\n{QUERY}"
-    ));
+    const NEAR: &str = "rough < 0.3 && vd < 60.0 && gn.a > 0.5";
+    let traced = if crate::ray_guards::shell_built() {
+        // (`--mirror-shell-late`, `LATE` in `rr.sky_flags.w`) the ray first; the shell only for
+        // one that met something within the shell's reach, traced again from past it
+        format!(
+            "        let rm_after = fract(rr.sky_flags.w) > 0.3 && {NEAR};\n        if (!rm_after && fract(rr.sky_flags.w) > 0.0 && {NEAR}) {{ o += l * rm_own_shell(world, n, o, l); }}\n{QUERY_LATE}        if (rm_after && hit.hit && hit.t <= RM_SHELL_REACH) {{\n            let past = rm_own_shell(world, n, o, l);\n            if (past > 0.0) {{ o += l * past; hit = rt_hit(o, l, 0.0, trace_reach); }}\n        }}\n"
+        )
+    } else {
+        format!("        if (fract(rr.sky_flags.w) > 0.0 && {NEAR}) {{ o += l * rm_own_shell(world, n, o, l); }}\n{QUERY}")
+    };
+    body = body.replace(QUERY, &traced);
     body.push_str(parts().0);
     body
 }
 
+const PASS_SKIP: &str = "    if (rm.limits.w != 0u) { past = rm_own_shell(world, n, o, l); }\n    o += l * past;\n    let hit = rt_hit(o, l, 0.0, rr.fwd.w);\n";
+const PASS_LATE: &str = "    if (rm.limits.w == 1u) { past = rm_own_shell(world, n, o, l); }\n    o += l * past;\n    var hit = rt_hit(o, l, 0.0, rr.fwd.w);\n    if (rm.limits.w == 2u && hit.hit && hit.t <= RM_SHELL_REACH) {\n        past = rm_own_shell(world, n, o, l);\n        if (past > 0.0) { o += l * past; hit = rt_hit(o, l, 0.0, rr.fwd.w); }\n    }\n";
+
 /// The mirror pass's own code, after the reflection's.
-pub(super) fn pass() -> &'static str {
-    parts().1
+pub(crate) fn pass() -> String {
+    let pass = parts().1;
+    if !crate::ray_guards::shell_built() { return pass.to_string(); }
+    assert_eq!(pass.matches(PASS_SKIP).count(), 1, "the mirror ray's trace");
+    pass.replace(PASS_SKIP, PASS_LATE)
 }
 
 /// The lacquer's reflection as the cars' receiver writes it down (look_light.wgsl): what the
@@ -188,7 +208,8 @@ impl Params {
         Self {
             limits: [
                 toggle_u32("mirror_cap", CAP).min(ROOM), view(),
-                u32::from(probe != u32::MAX || toggle_bool("mirror_stats", false)), u32::from(skips()),
+                u32::from(probe != u32::MAX || toggle_bool("mirror_stats", false)),
+                if !skips() { 0 } else if crate::ray_guards::shell_late() { 2 } else { 1 },
             ],
             near: [NEAR_M[0], NEAR_M[1], ROUGH[0], ROUGH[1]],
             probe: [probe & 0xffff, probe >> 16, 0, 0],
