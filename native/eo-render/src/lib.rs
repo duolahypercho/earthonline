@@ -178,6 +178,7 @@ pub mod glass_types;
 pub mod rooms;
 pub mod scene_light; // (`--scene-light-capture`, CA0) the scene's linear light beside each capture
 pub mod one_camera; // (`--one-camera`, CA1) one metered camera with a plain response
+pub mod one_lawn; // (`--one-lawn`) the clump lawn and its ground as one canopy
 pub mod sensor_noise; // (`--sensor-noise`, CA1/CA2) the one camera's sensor noise in place of the display grain
 pub mod camera_colour; // (`--camera-colour`, CA1/CA7) the camera's colour rendering, fitted to the colour match
 pub mod camera_curve; // (`--camera-curve`, CA7) one display tone curve on the lightness, fitted to the colour match
