@@ -1064,6 +1064,8 @@ enum Segment {
     /// Smooth non-looping skeletal transition (`SitDown` or `StandUp`, `progress` 0.0 -> 1.0).
     Transition {
         pos: DVec3,
+        /// from `pos`, the seat, to where the feet stand in front of it (zero: no seat)
+        front: DVec3,
         yaw: f32,
         duration_s: f64,
         pose: SubwayPose,
@@ -1230,8 +1232,12 @@ impl CommuterRoute {
                         anchor_wall: self.anchor_wall,
                         bench_id: self.bench_id.clone(),
                     },
-                    Segment::Transition { pos, yaw, pose, .. } => CommuterSample {
-                        pos: *pos,
+                    Segment::Transition { pos, front, yaw, pose, .. } => CommuterSample {
+                        // (as the player: off the slats first, then forward; sitting down the other way round)
+                        pos: *pos + *front * match pose {
+                            SubwayPose::SitDown => 1.0 - smoothstep((frac / 0.65).clamp(0.0, 1.0)),
+                            _ => smoothstep(((frac - 0.35) / 0.65).clamp(0.0, 1.0)),
+                        },
                         yaw: *yaw,
                         speed_mps: 0.0,
                         pose: *pose,
@@ -2133,6 +2139,7 @@ fn build_concourse_and_agent_routes(
             segs.push(Segment::Walk { a: p3(in_unpaid_far), b: p3(in_tap), speed: spd });
             segs.push(Segment::Transition {
                 pos: p3(in_tap),
+                front: DVec3::ZERO,
                 yaw: yaw_toward(g_in.paid_dir[0], g_in.paid_dir[1]),
                 duration_s: 0.85,
                 pose: SubwayPose::FaregateTap,
@@ -2159,6 +2166,7 @@ fn build_concourse_and_agent_routes(
                 segs.push(Segment::Walk { a: p3(paid_a), b: p3(back_tap), speed: spd });
                 segs.push(Segment::Transition {
                     pos: p3(back_tap),
+                    front: DVec3::ZERO,
                     yaw: yaw_toward(-g_in.paid_dir[0], -g_in.paid_dir[1]),
                     duration_s: 0.85,
                     pose: SubwayPose::FaregateTap,
@@ -2186,6 +2194,7 @@ fn build_concourse_and_agent_routes(
             // Tap & exit cleanly through `g_out` back to unpaid side!
             segs.push(Segment::Transition {
                 pos: p3(out_paid_tap),
+                front: DVec3::ZERO,
                 yaw: yaw_toward(-g_out.paid_dir[0], -g_out.paid_dir[1]),
                 duration_s: 0.85,
                 pose: SubwayPose::FaregateTap,
@@ -2782,6 +2791,9 @@ fn build_platform_routes(
                     });
                     if let Some(stroll_xz) = stroll_opt {
                         let step_out = DVec3::new(step_out_xz[0], b.floor_y, step_out_xz[1]);
+                        // the feet clear of the slats, where the walk begins and ends
+                        let front = DVec3::new(out_v[0], 0.0, out_v[1]) * (b.len_v * 0.5 + 0.18 - 0.42).max(0.0);
+                        let stand = seat_pos + front;
                         let stroll_pt = DVec3::new(stroll_xz[0], b.floor_y, stroll_xz[1]);
                         vec![
                             Segment::Dwell {
@@ -2792,11 +2804,12 @@ fn build_platform_routes(
                             },
                             Segment::Transition {
                                 pos: seat_pos,
+                                front,
                                 yaw: seat_yaw,
                                 duration_s: BENCH_STAND_UP_S,
                                 pose: SubwayPose::StandUp,
                             },
-                            Segment::Walk { a: seat_pos, b: step_out, speed: 1.05 },
+                            Segment::Walk { a: stand, b: step_out, speed: 1.05 },
                             Segment::Walk { a: step_out, b: stroll_pt, speed: 1.18 },
                             Segment::Dwell {
                                 pos: stroll_pt,
@@ -2805,9 +2818,10 @@ fn build_platform_routes(
                                 pose: SubwayPose::Wait,
                             },
                             Segment::Walk { a: stroll_pt, b: step_out, speed: 1.15 },
-                            Segment::Walk { a: step_out, b: seat_pos, speed: 0.95 },
+                            Segment::Walk { a: step_out, b: stand, speed: 0.95 },
                             Segment::Transition {
                                 pos: seat_pos,
+                                front,
                                 yaw: seat_yaw,
                                 duration_s: BENCH_SIT_DOWN_S,
                                 pose: SubwayPose::SitDown,
@@ -4547,6 +4561,30 @@ mod tests {
             }
             assert!(n >= 2, "only {n} usable waiting places at level {level}");
         }
+    }
+
+    /// Who is inside a platform bench sits on it (or is sitting down or getting up).
+    #[test]
+    fn nobody_stands_or_walks_inside_a_platform_bench() {
+        let roster = build_embarcadero_roster(&|_, _| 0.).unwrap();
+        let benches = &roster.concourse.benches;
+        assert!(benches.len() >= 4, "{} benches", benches.len());
+        let inside = |p: DVec3| benches.iter().find(|b| (p.y - b.floor_y).abs() < 0.6 && inside_bench_margin([p.x, p.z], b, 0.05));
+        let mut wrong = std::collections::BTreeMap::<String, (usize, String)>::new();
+        for (i, r) in roster.routes.iter().enumerate() {
+            for k in 0..1200 {
+                let q = r.sample(k as f64 * 0.5);
+                let sits = matches!(q.pose, SubwayPose::SitBench | SubwayPose::SitBenchPhone | SubwayPose::SitDown | SubwayPose::StandUp) && q.speed_mps <= 0.1;
+                if let (false, Some(b)) = (sits, inside(q.pos)) {
+                    let e = wrong.entry(format!("route {i} {}", r.tag)).or_insert((0, format!("{:?} at {:.2} m/s in {} at {:?}", q.pose, q.speed_mps, b.id, q.pos)));
+                    e.0 += 1;
+                }
+            }
+        }
+        for (pos, yaw) in &roster.rail_waiters {
+            if let Some(b) = inside(pos.as_dvec3()) { wrong.insert(format!("waiter {pos:?}"), (1, format!("{yaw} in {}", b.id))); }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     #[test]
