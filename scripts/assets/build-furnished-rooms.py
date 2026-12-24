@@ -723,7 +723,9 @@ def capture(sc, *a, **k):
         term, shade, spec = term[:, ::-1], shade[:, ::-1], spec[:, ::-1]
     s = c[..., :3].astype(np.float32) / 255
     lin = np.where(s <= 0.04045, s / 12.92, ((s + 0.055) / 1.055) ** 2.4) / term[..., None]
-    out = np.clip(lin * shade[..., None] + spec, 0, 0.92)
+    out = np.maximum(lin * shade[..., None] + spec, 0)
+    top = np.maximum(out.max(-1, keepdims=True), 1e-4)  # a lamp's pool on a white ceiling rolls off to 0.92, or it is a disc cut out of paper
+    out *= np.where(top > 0.6, 0.6 + 0.32 * (1 - np.exp(-(top - 0.6) / 0.32)), top) / top
     if card:
         out = v1.dilate_rgb(out, c[..., 3] > 30, passes=18)
     c = c.copy()

@@ -37,7 +37,8 @@ class Stuff(dict):
     """The materials, each made the first time it is asked for."""
 
     # a paint is the plaster's grain at the paint's own reflectance (linear); the maps' means are measured
-    PAINT = dict(white=(0.74, 0.72, 0.67), ceil=(0.76, 0.75, 0.71), cream=(0.66, 0.58, 0.43), sage=(0.36, 0.40, 0.29), ochre=(0.56, 0.42, 0.20), blue=(0.27, 0.35, 0.40),
+    PLASTER = (0.266, 0.255, 0.244)  # the mean colour of plastered_wall_04
+    PAINT = dict(white=(0.74, 0.72, 0.67), ceil=(0.83, 0.82, 0.78), cream=(0.66, 0.58, 0.43), sage=(0.36, 0.40, 0.29), ochre=(0.56, 0.42, 0.20), blue=(0.27, 0.35, 0.40),
                  beige=(0.60, 0.54, 0.45), clay=(0.50, 0.27, 0.18), green=(0.16, 0.24, 0.19), old_white=(0.62, 0.58, 0.49), grey=(0.42, 0.42, 0.41), teal=(0.10, 0.22, 0.23))
     # folder, metres, mean of its colour, the colour wanted, turn
     MAP = dict(
@@ -64,7 +65,8 @@ class Stuff(dict):
     def __missing__(self, k):
         c = self.ctx
         if k in self.PAINT:
-            m = c.surface(k, 'plastered_wall_04', 3.2, tint=[a / b for a, b in zip(self.PAINT[k], (0.266, 0.255, 0.244))], bump=0.7)
+            m = c.surface(k, 'plastered_wall_04', 3.2, tint=[a / b for a, b in zip(self.PAINT[k], self.PLASTER)], bump=0.3 if k == 'ceil' else 0.6)
+            self.calm(m, 0.1 if k == 'ceil' else 0.45)
         elif k in self.MAP:
             m = self.cloth(k, self.MAP[k][3])
         elif k in self.PLAIN:
@@ -77,6 +79,19 @@ class Stuff(dict):
             raise KeyError(k)
         self[k] = m
         return m
+
+    def calm(self, m, keep):
+        """Paint over old plaster: only `keep` of the map's stains show through. estimate: the shares, by eye against the reference photos."""
+        N, L = m.node_tree.nodes, m.node_tree.links
+        mul = next(n for n in N if n.type == 'MIX' and n.blend_type == 'MULTIPLY')
+        a = next(q for q in mul.inputs if q.type == 'RGBA')
+        mix = N.new('ShaderNodeMix')
+        mix.data_type = 'RGBA'
+        mix.inputs[0].default_value = keep
+        flat, full = [q for q in mix.inputs if q.type == 'RGBA'][:2]
+        flat.default_value = (*self.PLASTER, 1.0)
+        L.new(a.links[0].from_socket, full)
+        L.new(next(q for q in mix.outputs if q.type == 'RGBA'), a)
 
     def cloth(self, k, rgb, name=None):
         """The map `k` brought to the mean colour `rgb` (or tinted by it, where the map's own colour is wanted)."""
@@ -91,17 +106,37 @@ class Stuff(dict):
         name = f'{k}, shadowless'
         if name not in self:
             m = self[name] = self[k].copy()
-            N, L = m.node_tree.nodes, m.node_tree.links
-            out = next(n for n in N if n.type == 'OUTPUT_MATERIAL')
-            path, either, mix = N.new('ShaderNodeLightPath'), N.new('ShaderNodeMath'), N.new('ShaderNodeMixShader')
-            either.operation = 'MAXIMUM'
-            L.new(path.outputs['Is Shadow Ray'], either.inputs[0])
-            L.new(path.outputs['Is Diffuse Ray'], either.inputs[1])
-            L.new(either.outputs[0], mix.inputs[0])
-            L.new(out.inputs['Surface'].links[0].from_socket, mix.inputs[1])
-            L.new(N.new('ShaderNodeBsdfTransparent').outputs[0], mix.inputs[2])
-            L.new(mix.outputs[0], out.inputs['Surface'])
+            self.let_by(m)
         return self[name]
+
+    @staticmethod
+    def let_by(m, above=None):
+        """`m` casts no shadow, or none from what stands higher than `above`."""
+        N, L = m.node_tree.nodes, m.node_tree.links
+        out = next(n for n in N if n.type == 'OUTPUT_MATERIAL')
+        path, either, mix = N.new('ShaderNodeLightPath'), N.new('ShaderNodeMath'), N.new('ShaderNodeMixShader')
+        either.operation = 'MAXIMUM'
+        L.new(path.outputs['Is Shadow Ray'], either.inputs[0])
+        L.new(path.outputs['Is Diffuse Ray'], either.inputs[1])
+        way = either.outputs[0]
+        if above is not None:
+            place, xyz, high, both = N.new('ShaderNodeNewGeometry'), N.new('ShaderNodeSeparateXYZ'), N.new('ShaderNodeMath'), N.new('ShaderNodeMath')
+            high.operation, both.operation = 'GREATER_THAN', 'MULTIPLY'
+            high.inputs[1].default_value = above
+            L.new(place.outputs['Position'], xyz.inputs[0])
+            L.new(xyz.outputs['Z'], high.inputs[0])
+            L.new(way, both.inputs[0])
+            L.new(high.outputs[0], both.inputs[1])
+            way = both.outputs[0]
+        L.new(way, mix.inputs[0])
+        L.new(out.inputs['Surface'].links[0].from_socket, mix.inputs[1])
+        L.new(N.new('ShaderNodeBsdfTransparent').outputs[0], mix.inputs[2])
+        L.new(mix.outputs[0], out.inputs['Surface'])
+
+    def model_by(self, b, name, above):
+        """The same for all a library model is made of, once it has been placed."""
+        for m in {m.name: m for _, me, _ in b.models[name] for m in me.materials}.values():
+            self.let_by(m, above)
 
     def lit(self, rgb, flux, area):
         """A shade or bulb that gives off `flux` watts over `area`: its radiance follows."""
@@ -124,13 +159,18 @@ def mesh(b, group, verts, faces, mat, uv=None, unit=None, smooth=None):
     return b._keep(group, bpy.data.objects.new(me.name, me))
 
 
+def far(b):
+    """How deep the far wall stands: behind the room's far plane by what `shell` was told."""
+    return b.depth + getattr(b, 'behind', 0.0)
+
+
 class Side:
     """One wall as you face it from inside: `u` metres to the right of its middle, `v` out of it, `z` up. `at` turns a depth in the room into `u`."""
 
     def __init__(self, b, group):
         self.b, self.group = b, group
         hw, d = b.rw / 2, b.depth
-        o, self.turn, self.half = {'back': ((0, d, 0), 0, hw), 'left': ((-hw, d / 2, 0), math.pi / 2, d / 2), 'right': ((hw, d / 2, 0), -math.pi / 2, d / 2)}[group]
+        o, self.turn, self.half = {'back': ((0, far(b), 0), 0, hw), 'left': ((-hw, d / 2, 0), math.pi / 2, d / 2), 'right': ((hw, d / 2, 0), -math.pi / 2, d / 2)}[group]
         self.M = Matrix.Translation(o) @ Matrix.Rotation(self.turn, 4, 'Z')
 
     def at(self, y):
@@ -187,12 +227,21 @@ PICTURE_RAIL = [(0.0, 0.0), (0.012, 0.0), (0.022, 0.012), (0.026, 0.03), (0.014,
 PLATE_RAIL = [(0.0, -0.06), (0.02, -0.055), (0.03, -0.02), (0.085, -0.018), (0.09, -0.01), (0.09, 0.0), (0.0, 0.0)]
 
 
-def shell(b, S, wall, floor, ceil='ceil', trim='trim', crown=CORNICE, rail=None, holes=(), above=None):
-    """Four sides, painted, with their skirting, crown and picture rail. Returns back, left, right."""
+def shell(b, S, wall, floor, ceil='ceil', trim='trim', crown=CORNICE, rail=None, holes=(), above=None, behind=0.0):
+    """Four sides, painted, with their skirting, crown and picture rail. Returns back, left, right.
+    `behind`: how far the far wall stands behind the plane its picture is drawn on, so that what lines it (shelves,
+    kitchen units) has its fronts on that plane, and the side walls' pictures end where it begins."""
     hw, d, rh = b.rw / 2, b.depth, b.rh
+    b.behind = behind
     sides = [Side(b, g) for g in ('back', 'left', 'right')]
     b.wall('ceil', [(-hw, 0, rh), (-hw, d, rh), (hw, d, rh), (hw, 0, rh)], S[ceil])
     b.wall('floor', [(-hw, 0, 0), (hw, 0, 0), (hw, d, 0), (-hw, d, 0)], S[floor])
+    if behind:
+        y, paint = d + behind, S[wall if isinstance(wall, str) else wall['back']]
+        b.wall('back', [(-hw, d, 0), (-hw, y, 0), (-hw, y, rh), (-hw, d, rh)], paint)
+        b.wall('back', [(hw, y, 0), (hw, d, 0), (hw, d, rh), (hw, y, rh)], paint)
+        b.wall('back', [(-hw, d, rh), (-hw, y, rh), (hw, y, rh), (hw, d, rh)], S[ceil])
+        b.wall('back', [(-hw, d, 0), (hw, d, 0), (hw, y, 0), (-hw, y, 0)], S[floor])
     for s in sides:
         cut = [h[1:] for h in holes if h[0] == s.group]
         s.plane(cut, S[wall if isinstance(wall, str) else wall[s.group]])
@@ -246,7 +295,7 @@ def door(s, S, u0, u1, z1, mat='trim', v=0.0, rows=((0.2, 0.78), (0.9, 1.72)), k
 
 def beyond(b, S, u0, u1, z1, wall='cream', floor='oak_floor', deep=1.25, lm=BULB[60], wide=0.7):
     """What an opening in the back wall shows: a hall of its own, lit by its own lamp. Returns its far wall's depth."""
-    d = b.depth
+    d = far(b)
     x0, x1, y1 = u0 - wide, u1 + wide, d + deep
     b.wall('back', [(x0, y1, 0), (x1, y1, 0), (x1, y1, b.rh), (x0, y1, b.rh)], S[wall])
     b.wall('back', [(x0, d, 0), (x0, y1, 0), (x0, y1, b.rh), (x0, d, b.rh)], S[wall])
@@ -273,6 +322,15 @@ def picture(s, S, art, u, z, w, h, frame='black', wide=0.022, margin=0.05, hang=
     if hang:
         for q in (-1, 1):
             s.tube([(u + q * w * 0.36, 0.012, z + h / 2 + wide), (u + q * 0.03, 0.02, hang + 0.03)], 0.0011, S['steel'])
+
+
+def old_mirror(s, S, u, z, k=1.0):
+    """The library's gilt mirror at scale `k`, its foot at `z`, with a clean pane: the scan's own is stained through."""
+    s.model('ornate_mirror_01', u, 0.03, z, scale=k)
+    w, z0, z1, rise = 0.212, 0.03, 0.556, 0.15  # read from the model's own glass
+    arch = [(w * math.cos(math.pi * i / 24), z1 + rise * math.sin(math.pi * i / 24)) for i in range(25)]
+    pts = [(-w, z0), (w, z0), *arch]
+    s.put(mesh(s.b, s.group, [(u + x * k, -0.03 - 0.009 * k, z + q * k) for x, q in pts], [tuple(range(len(pts)))], S['mirror']))
 
 
 def poster(s, S, art, u, z, w, h):
@@ -548,7 +606,7 @@ def paper_globe(b, S, group, x, y, z, r, lm):
         prof.append((r * math.sin(a) * (1 - 0.012 * (i % 2)), -r * 0.96 * math.cos(a) + r))
     glow(b, S, group, (x, y, z - r), prof, lm, rgb=(0.90, 0.84, 0.72), sides=56)
     b.tube(group, [(x, y, z + r * 0.9), (x, y, b.rh)], 0.003, S['paper'])
-    b.lathe(group, (x, y, b.rh - 0.03), [(0, 0), (0.045, 0.004), (0.05, 0.03)], S['paper'], sides=24)
+    b.lathe('ceil', (x, y, b.rh - 0.03), [(0, 0), (0.045, 0.004), (0.05, 0.03)], S['paper'], sides=24)
 
 
 def light_up(b, name, lm, scale=1.0):
@@ -669,7 +727,7 @@ def clothes(b, S, group, at, mats, r=0.24, h=0.10):
 def parlour(b, S):
     """8. A Victorian front parlour as people live in one: a tiled fireplace, a rail with pictures hung from it, armchairs that do not match."""
     c = S.ctx
-    back, left, right = shell(b, S, 'sage', 'worn_floor', rail=2.2, above='white', holes=[('back', 0.80, 1.52, 0.0, 2.05)])
+    back, left, right = shell(b, S, 'sage', 'worn_floor', rail=2.2, above='white', holes=[('back', 0.80, 1.52, 0.0, 2.05)], behind=0.27)
     d = b.depth
     casing(back, S, 0.80, 1.52, 2.05)
     y1 = beyond(b, S, 0.80, 1.52, 2.05, wall='cream')
@@ -695,10 +753,10 @@ def parlour(b, S):
         back.tube([(x - 0.2 + i * 0.067, 0.12, 0.10), (x - 0.2 + i * 0.067, 0.17, 0.14), (x - 0.2 + i * 0.067, 0.17, 0.27)], 0.006, S['iron'])
     for i, (a, z, r) in enumerate(((-0.05, 0.17, 0.045), (0.06, 0.18, 0.04), (0.0, 0.25, 0.038))):
         back.tube([(x + a - 0.13, 0.13, z), (x + a, 0.14, z + 0.01), (x + a + 0.12, 0.13, z - 0.01)], r, S['ember'])
-    b.box('floor', (x - 0.72, x + 0.72), (d - 0.62, d - 0.16), (0, 0.012), S['hearth'], bevel=0.002)
+    b.box('floor', (x - 0.72, x + 0.72), (d - 0.38, d), (0, 0.012), S['hearth'], bevel=0.002)
     mz = 1.21
     back.model('mantel_clock_01', x + 0.02, 0.12, mz)
-    back.model('ornate_mirror_01', x, 0.03, mz + 0.17, scale=1.05)
+    old_mirror(back, S, x, mz + 0.17, 1.05)
     back.model('wooden_candlestick', x - 0.36, 0.12, mz)
     back.model('wooden_candlestick', x - 0.45, 0.15, mz, scale=0.8)
     back.model('standing_picture_frame_01', x + 0.36, 0.11, mz, turn=0.25)
@@ -738,6 +796,7 @@ def parlour(b, S):
     ceiling_rose(b, S, 0.0, 1.9)
     b.model('card1', 'Chandelier_01', (0.0, 1.9, b.rh - 0.035), scale=0.9, stand=False)
     light_up(b, 'Chandelier_01', 6 * BULB[40], 0.9)
+    S.model_by(b, 'Chandelier_01', b.rh - 0.12)  # or its cup's shadow is a black hole in the ceiling's picture
     # at the window
     b.model('card0', 'side_table_tall_01', (-1.22, CARD[0] + 0.02, 0.0), scale=0.95)
     b.model('card0', 'potted_plant_01', (-1.22, CARD[0] + 0.02, 0.72), scale=0.42)
@@ -869,6 +928,7 @@ def dining(b, S):
         b.model('card1', name, (x, q, 0.0), turn=t)
     b.model('card1', 'Chandelier_02', (-0.15, y, b.rh - 0.005), scale=1.0, stand=False)
     light_up(b, 'Chandelier_02', 6 * BULB[40])
+    S.model_by(b, 'Chandelier_02', b.rh - 0.12)
     # by the far wall
     b.model('card2', 'potted_plant_02', (-1.38, 3.05, 0.0), scale=1.0)
     b.model('card2', 'chair_wood_ladderback_blue', (0.42, 3.1, 0.0), turn=-0.35)
@@ -879,7 +939,7 @@ def dining(b, S):
 def study(b, S):
     """11. A room of books: shelves over a whole wall and part of another, a desk in use, a worn leather chair."""
     c, d = S.ctx, b.depth
-    back, left, right = shell(b, S, 'green', 'worn_floor', trim='gloss', holes=[])
+    back, left, right = shell(b, S, 'green', 'worn_floor', trim='gloss', behind=0.31)
     w = 3.36 / 3
     for i in range(3):
         u = -1.68 + i * w
@@ -946,7 +1006,7 @@ def bedroom(b, S):
     fittings(back, None, (1.05,))
     a = left.at
     left.model('vintage_wooden_drawer_01', a(2.35), 0.40, 0.0, scale=0.78)
-    left.model('ornate_mirror_01', a(2.35), 0.03, 1.02, scale=1.35)
+    old_mirror(left, S, a(2.35), 1.02, 1.35)
     left.model('alarm_clock_twin_bell', a(1.95), 0.3, 0.85)
     left.model('ceramic_vase_01', a(2.85), 0.3, 0.85, scale=0.75)
     left.model('standing_picture_frame_02', a(2.65), 0.2, 0.85, turn=0.2)
@@ -966,6 +1026,7 @@ def bedroom(b, S):
 
     rug(b, S, 'rug_plain', -0.1, 2.0, 2.3, 1.6, turn=0.0, plain=S.cloth('boucle', (0.52, 0.46, 0.37), 'wool rug'))
     b.model('card2', 'bed_double_slept_in', (bx, 3.08, 0.0), scale=1.0)
+    S.model_by(b, 'bed_double_slept_in', 0.5)  # its card stands 1.1 m before the wall it touches: the headboard's own shadow there would show over it
     for x, n in ((-1.32, 'nightstand_painted'), (1.06, 'painted_wooden_nightstand')):
         b.model('card2', n, (x, 3.72, 0.0))
     shaded_lamp(b, S, 'card2', (-1.32, 3.72, 0.62), BULB[40], h=0.50, r=0.15, foot='terracotta')
@@ -986,7 +1047,7 @@ def bedroom(b, S):
 def kitchen(b, S):
     """13. A kitchen of the last century still in use: painted cupboards, a white range, a refrigerator with papers on it, a table to sit at."""
     c, d = S.ctx, b.depth
-    back, left, right = shell(b, S, 'old_white', 'lino', trim='gloss', crown=PLAIN_CROWN)
+    back, left, right = shell(b, S, 'old_white', 'lino', trim='gloss', crown=PLAIN_CROWN, behind=0.6)
     # along the back: range, drawers, sink run; cupboards over; tiles between
     back.box((-1.7, 1.7), (0, 0.010), (0.92, 1.45), S['tile'], bevel=0)
     B = lambda name, u, v=0.32, z=0.0, **k: back.model(name, u, v, z, **k)
@@ -1005,7 +1066,7 @@ def kitchen(b, S):
     # the hood, and its lamp
     back.box((-1.49, -0.73), (0, 0.46), (1.62, 1.76), S['fridge'], bevel=0.012)
     back.box((-1.49, -0.73), (0, 0.33), (1.76, 2.22), S['old_white'], bevel=0.003)
-    b.spot((-1.11, d - 0.3, 1.60), (-1.11, d - 0.3, 0.9), watts(BULB[40]), 130, size=0.05)
+    b.spot((-1.11, d + 0.3, 1.60), (-1.11, d + 0.3, 0.9), watts(BULB[40]), 130, size=0.05)
     # what stands on them
     B('kettle', -1.27, 0.42, 0.93)
     B('pot_enamel_01', -0.95, 0.24, 0.93)
@@ -1104,7 +1165,9 @@ def boho(b, S):
     picture(left, S, 'print_fuji', a(1.55), 1.70, 0.62, 0.44, 'oak')
     poster(left, S, 'poster_cafe', a(2.6), 1.62, 0.56, 0.76)
     picture(left, S, 'print_tree', a(3.35), 1.72, 0.40, 0.50, 'oak')
-    left.model('wooden_display_shelves_01', a(3.3), 0.2, 0.0, scale=0.78)
+    left.model('wooden_display_shelves_01', a(3.3), 0.2, 0.0, scale=0.78, turn=math.pi / 2)
+    left.model('potted_plant_02', a(3.45), 0.2, 1.214, scale=0.5)
+    left.model('books_stack', a(3.12), 0.2, 1.214, turn=0.4)
     left.tube([(a(0.05), 0.08, b.rh - 0.16), (a(2.0), 0.08, b.rh - 0.16), (a(4.08), 0.08, b.rh - 0.16)], 0.035, S['old_white'])
     a = right.at
     right.model('modern_wooden_cabinet', a(2.5), 0.27, 0.0, scale=0.75)
