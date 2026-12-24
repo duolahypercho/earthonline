@@ -1,11 +1,17 @@
 //! `--one-joint-pattern` (off by default; lab toggle `one_joint_pattern`, with the switch): a
-//! street's walk that has a kerb coordinate draws no world-aligned grooves (cc0.wgsl
-//! `cc0_promenade_scoring`: a 1.6 m grid on the map's north, which crosses the slabs' own joints).
-//! Its wear and grit stay.
+//! street's walk draws its own joints and no second grid over them. Two things drew one:
+//!
+//! - the street pass (street_pbr.wgsl `sp_street`) multiplies the SF sidewalk scan into every
+//!   footway: a 4 x 4 grid of joints, 1.2 m, laid on the map's north and, where the hex tiling
+//!   (cc0.wgsl `cc0_hex_tap`) turns a cell by 120 or 240 degrees, 30 and 60 degrees off it. The
+//!   scan is not read with the switch; `sp_slabs` has laid the walk's slabs before it.
+//! - cc0.wgsl `cc0_promenade_scoring`, a 1.6 m grid on the map's north: left out on a walk with a
+//!   kerb coordinate, and on a street's footway without one. Its wear and grit stay.
 //!
 //! The call took "the gradient of the kerb coordinate is under 0.3" for "there is no coordinate".
 //! The coordinate is distance / 6.35 m clamped at 1 (street.rs), so a wide walk past 6.35 m has
-//! one and no gradient. A surface without a coordinate is `in.aux.y < 0.0`: it keeps the grid.
+//! one and no gradient. A surface without a coordinate is `in.aux.y < 0.0`: a plaza, pad or
+//! platform keeps the grid.
 use std::sync::atomic::{AtomicU8, Ordering};
 
 pub const SWITCHES: [&str; 2] = ["--one-joint-pattern", "--no-one-joint-pattern"];
@@ -52,6 +58,71 @@ const WALKS: [&str; 2] = [
     "if (SF_AAA_DETAIL && cls == SC_RAMP && in.aux.y >= 0.0 && near_scan && cc0_street && cc0_p_plaza.w < 0.05) {\n        ",
 ];
 
+/// The call for a footway without a coordinate, by the line above it: left out where it is a
+/// street object's footway (`ObjectKind::Street`).
+const BARE: &str = "in.aux.y < 0.0 && near_scan && cc0_street && cc0_p_plaza.w < 0.05) {\n        ";
+const BARE_STREET: &str = "cc0_on(CC0_RUN_ONE_JOINT) && cls == SC_FOOTWAY && (objects[in.object].kind & 255u) == 6u";
+
+/// The street pass's read of the sidewalk scan, and the same with the switch.
+const SCAN: &str = "let ts = cc0_tap(world.xz * inv_s, dpx.xz * inv_s, dpy.xz * inv_s, ls);";
+const SCAN_ONCE: &str = "let ts = cc0_walk_slab(world, rel, kd, dpx, dpy, ls);";
+
+/// The scan's concrete without its joints. The scan is 4.8 m of 4 x 4 slabs of 1.2 m. Each poured
+/// slab of the street (the cell `sp_slabs` lays) reads a window of its own size, 0.91 m, inside one
+/// of the sixteen, picked by that cell and turned by a half turn or not: the same texels per metre,
+/// the joints 0.06 m or more outside the window, and the cell's edges under the street's own joints.
+/// The scan's broom lines run along its u, so u is laid across the walk. Far off, the gradients are
+/// held to 0.06 m so that the filter does not reach the joints.
+/// One read of a cell, without the hex tiling (which would turn the joints back in). A surface
+/// with no kerb coordinate has no such cell and reads the scan as before.
+const SLAB: &str = "
+// (`--one-joint-pattern`; one_joint.rs)
+fn cc0_walk_slab(world: vec3<f32>, rel: vec3<f32>, kd: f32, dpx: vec3<f32>, dpy: vec3<f32>, ls: i32) -> Cc0Tap {
+    let inv_s = 1.0 / 4.8;
+    let g = wx_kerb_grad();
+    let gl = length(g);
+    let pitch = CC0_SCORING_M;
+    if (!cc0_on(CC0_RUN_ONE_JOINT) || gl < 0.3 || pitch <= 0.0 || pitch > 1.0) {
+        return cc0_tap(world.xz * inv_s, dpx.xz * inv_s, dpy.xz * inv_s, ls);
+    }
+    let r = wr_run(world, rel, g, pitch);
+    let nrm = g / gl;
+    let e_u = vec2<f32>(nrm.y, -nrm.x);
+    let cell = floor(vec2<f32>(r.along, kd) / pitch) + vec2<f32>(r.k, 0.0);
+    let pick = u32(st_hash(cell + vec2<f32>(19.3, 7.9)) * 16.0) & 15u;
+    // a half turn or none: u (the broom lines) stays across the walk
+    let turn = select(-1.0, 1.0, st_hash(cell + vec2<f32>(5.7, 33.1)) < 0.5);
+    let nudge = (vec2<f32>(st_hash(cell + vec2<f32>(61.9, 2.3)), st_hash(cell + vec2<f32>(3.1, 77.7))) - 0.5) * 0.16;
+    // the slab's own frame in metres from its middle (along grows against e_u)
+    let l = vec2<f32>(0.5 - fract(r.along / pitch), fract(kd / pitch) - 0.5) * pitch;
+    let cu = vec2<f32>(0.0, turn);
+    let cv = vec2<f32>(-cu.y, cu.x);
+    let middle = (vec2<f32>(f32(pick & 3u), f32(pick >> 2u)) + 0.5) * 0.25;
+    let uv = middle + (cu * l.x + cv * l.y + nudge) * inv_s;
+    let lx = vec2<f32>(dot(dpx.xz, e_u), dot(dpx.xz, nrm));
+    let ly = vec2<f32>(dot(dpy.xz, e_u), dot(dpy.xz, nrm));
+    let gx = (cu * lx.x + cv * lx.y) * inv_s;
+    let gy = (cu * ly.x + cv * ly.y) * inv_s;
+    let most = 0.06 * inv_s;
+    var t = cc0_chart(uv, gx * min(1.0, most / max(length(gx), 1e-9)), gy * min(1.0, most / max(length(gy), 1e-9)), ls, Cc0View());
+    // the normal back on the map: sp_street leans by (n.x, -n.y)
+    let d = vec2<f32>(t.n.x, -t.n.y);
+    let lean = e_u * dot(cu, d) + nrm * dot(cv, d);
+    t.n = vec2<f32>(lean.x, -lean.y);
+    return t;
+}
+";
+
+/// The street pass's source (look.rs, street_pbr.wgsl) with the switch; without it, as it was.
+/// Its bit's constant comes with `source`.
+pub(crate) fn street(src: &str) -> std::borrow::Cow<'_, str> {
+    if !asked() {
+        return src.into();
+    }
+    assert_eq!(src.matches(SCAN).count(), 1, "street_pbr.wgsl reads the sidewalk scan another way");
+    (src.replacen(SCAN, SCAN_ONCE, 1) + SLAB).into()
+}
+
 /// What `cc0_promenade_scoring` draws besides its squares: the wear and the grit.
 const FINISH: &str = "
 // (`--one-joint-pattern`; one_joint.rs)
@@ -83,6 +154,10 @@ pub(crate) fn source(src: String) -> String {
         let now = format!("{above}if (cc0_on(CC0_RUN_ONE_JOINT)) {{ cc0_walk_finish(&s, in.world, dpx, dpy); }} else {{ {CALL} }}");
         src = src.replacen(&was, &now, 1);
     }
+    let was = format!("{BARE}{CALL}");
+    assert_eq!(src.matches(&was).count(), 1, "draw.wgsl calls a bare walk's scoring another way");
+    let now = format!("{BARE}if ({BARE_STREET}) {{ cc0_walk_finish(&s, in.world, dpx, dpy); }} else {{ {CALL} }}");
+    src = src.replacen(&was, &now, 1);
     src + FINISH
 }
 
