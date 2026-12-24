@@ -5152,15 +5152,16 @@ fn shade(in: VOut) -> vec4<f32> {
                 let cam_dist = length(in.world - frame.cam_pos.xyz);
                 let far_or_unshown = select(smoothstep(44.0, 56.0, cam_dist), 1.0 - f32((plan_mark >> 8u) & 255u) / 255.0, plan_pane);
                 let tier_b_blend = select(far_or_unshown, 0.0, from_room);
+                if (WO_ON) { wo_begin(vec4<f32>(in.color, in.aux.y), in.world, ng_out, v, m.flags, room, objects[in.object].lod_group); } // (`--open-windows`, `--insect-screens`) window_openings.wgsl
 // sf:HYBRID_ROOMS&PANE_WEATHER+
                 pw_kit(vec4<f32>(in.color, in.aux.y), in.world, ng_out, wd_depth.y, room, objects[in.object].lod_group, in.clip.xy, max(length(dpx), length(dpy)));
+                if (WO_ON) { pw_dry(wo_pane.air); } // no water where an open window has no glass
 // sf:HYBRID_ROOMS+
                 n_light = rm_pane_normal(vec4<f32>(in.color, in.aux.y), in.world, ng_out);
                 if (dot(n_light, v) < 0.0) {
                     n_light = -n_light;
                 }
-                if (WO_ON) { // (`--open-windows`, `--insect-screens`) window_openings.wgsl
-                    wo_begin(vec4<f32>(in.color, in.aux.y), in.world, ng_out, v, m.flags, room, objects[in.object].lod_group);
+                if (WO_ON) {
                     n_light = wo_normal(n_light, v, ng_out);
                 }
                 s.n = n_light;
@@ -5294,8 +5295,11 @@ fn shade(in: VOut) -> vec4<f32> {
                     rm_ws_sun_vis = 0.0;
                 }
             }
+// sf:end
+            if (WO_ON) { wo_begin(vec4<f32>(in.color, in.aux.y), in.world, ng_out, v, m.flags, room, objects[in.object].lod_group); } // (`--open-windows`, `--insect-screens`) window_openings.wgsl
 // sf:PANE_WEATHER+
             pw_kit(vec4<f32>(in.color, in.aux.y), in.world, ng_out, wd_depth.y, room, objects[in.object].lod_group, in.clip.xy, max(length(dpx), length(dpy))); // (`--pane-weather`) the rain and the fog on the glass
+            if (WO_ON) { pw_dry(wo_pane.air); } // no water where an open window has no glass
 // sf:end
             let r = rm_kit_pane(vec4<f32>(in.color, in.aux.y), in.world, ng_out, frame.cam_pos.xyz, room, look.rooms_env, look.rooms_work, objects[in.object].lod_group); // + the building's group: its shop fronts (stage N2, `--shop-light`)
 // sf:WINDOW_SUNLIGHT+
@@ -5333,8 +5337,7 @@ fn shade(in: VOut) -> vec4<f32> {
                 if (dot(n_light, v) < 0.0) {
                     n_light = -n_light;
                 }
-                if (WO_ON) { // (`--open-windows`, `--insect-screens`) window_openings.wgsl
-                    wo_begin(vec4<f32>(in.color, in.aux.y), in.world, ng_out, v, m.flags, room, objects[in.object].lod_group);
+                if (WO_ON) {
                     n_light = wo_normal(n_light, v, ng_out);
                 }
                 let tint = mix(vec3<f32>(1.0), m.base.rgb / max(max(m.base.r, max(m.base.g, m.base.b)), 1e-3), FG_GLASS_TINT) * (vec3<f32>(1.0) + vec3<f32>(-0.04, 0.015, 0.045) * fg_pane_var.y);

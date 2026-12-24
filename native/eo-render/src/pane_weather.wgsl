@@ -345,6 +345,13 @@ fn pw_set(p: PwPane, pos: vec3<f32>, ng: vec3<f32>, reveal: f32, built: u32, gro
     }
 }
 
+// `air` the share of the pixel that has no glass to wet (an open window's gap)
+fn pw_dry(air: f32) {
+    pw_drop = pw_drop * (1.0 - air);
+    pw_fine = pw_fine * (1.0 - air);
+    pw_fog = pw_fog * (1.0 - air);
+}
+
 // a kit window's pixel (`pane` its vertex bytes, as rooms.wgsl `rm_kit_pane` reads them)
 fn pw_kit(pane: vec4<f32>, pos: vec3<f32>, ng: vec3<f32>, reveal: f32, room: u32, group: u32, px: vec2<f32>, fw: f32) {
     if (pw_none()) {

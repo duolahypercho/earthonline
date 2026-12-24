@@ -45,6 +45,9 @@ fn each_shader(f: ShaderFeatures, name: &str, source: fn() -> String) {
     }
     all.push("WO_ON");
     validate(&format!("{name}, every switch"), &with(&base, &all));
+    // (`--pane-weather`) the rain comes in as text, not as a constant
+    let wet = crate::pane_weather::with(true, || look::with_shader_features(f, source));
+    validate(&format!("{name}, every switch in the rain"), &with(&wet, &all));
 }
 
 /// As play draws them, with the traced panes.
