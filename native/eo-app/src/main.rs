@@ -1432,6 +1432,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::props_page_cull::accepts(s) => {} // read by eo-render (props_page_cull.rs)
             s if eo_render::shadow_local::accepts(s) => {} // read by eo-render (shadow_local.rs)
             s if eo_render::reflect_read_only::accepts(s) => {} // read by eo-render (reflect_read_only.rs)
+            s if eo_render::drawn_ground::accepts(s) => {} // read by eo-render (drawn_ground.rs)
             s if crate::startup::TILE_RELEASE_SWITCHES.contains(&s) => {} // read by startup.rs
             s if eo_render::ray_guards::accepts(s) => {} // read by eo-render (ray_guards.rs)
             s if eo_render::water::near_fine::accepts(s) => {} // read by eo-render (water/near_fine.rs)
@@ -5866,6 +5867,7 @@ mod tests {
             .chain(&["--posed-page-cull", "--no-posed-page-cull"])
             .chain(&["--local-shadow-updates", "--no-local-shadow-updates"])
             .chain(&["--reflect-read-only", "--no-reflect-read-only"])
+            .chain(&eo_render::drawn_ground::SWITCHES)
             .chain(&crate::startup::TILE_RELEASE_SWITCHES)
             .chain(&eo_render::ray_guards::SWITCHES)
             .chain(&eo_render::water::near_fine::SWITCHES)
