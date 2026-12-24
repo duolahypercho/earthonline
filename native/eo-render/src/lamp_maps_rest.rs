@@ -71,11 +71,26 @@ fn gathered(s: &Sources, &(pos, security): &Practical) -> bool {
     glam::Vec3::from(pos).distance(glam::Vec3::from(s.eye)) <= reach + 0.5
 }
 
+/// The word for a group that may rest.
+pub(crate) const REST: &str = "rest";
+
+/// For [lamps, headlights]: `REST`, or what can give one of them a map this frame.
+pub(crate) fn why(s: &Sources, bore_lamps_resident: bool, practicals: &[Practical]) -> [&'static str; 2] {
+    let lamps = if s.lamps > 0.0 {
+        "street-lamps"
+    } else if s.props > 0.0 {
+        "props-lamps"
+    } else if s.bores > 0.0 && bore_lamps_resident {
+        "bore-lamps"
+    } else if practicals.iter().any(|p| gathered(s, p)) {
+        "practical"
+    } else {
+        REST
+    };
+    [lamps, if s.headlights > 0.0 && s.agents { "headlights" } else { REST }]
+}
+
 /// Whether [a lamp, a headlight] can get a map this frame.
 pub(crate) fn maps_possible(s: &Sources, bore_lamps_resident: bool, practicals: &[Practical]) -> [bool; 2] {
-    let lamps = s.lamps > 0.0
-        || s.props > 0.0
-        || (s.bores > 0.0 && bore_lamps_resident)
-        || practicals.iter().any(|p| gathered(s, p));
-    [lamps, s.headlights > 0.0 && s.agents]
+    why(s, bore_lamps_resident, practicals).map(|w| w != REST)
 }

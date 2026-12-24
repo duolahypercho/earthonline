@@ -188,6 +188,8 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     // added here: one more row in the literal passes `json!`'s recursion limit
     status["shadow_draw_bounds"] = renderer.shadow_draw_bounds_status();
     // added only when asked for (and one more key is past what `json!` expands)
+    // (`--idle-lamp-maps-rest`) why the lamp and headlight depth passes did or did not rest
+    status["lamp_maps_rest"] = serde_json::json!(renderer.light_shadow.stats().rest_why);
     // the traced copies' room: a model left out of a full pool is missing from every ray
     status["rt_scene"] = serde_json::json!(renderer.rt_scene().map(|s| s.stats().room()));
     if renderer.view_rt_scene().is_some() {

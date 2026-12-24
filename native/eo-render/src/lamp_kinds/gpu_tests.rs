@@ -63,6 +63,9 @@ fn the_tube_loop_draws_the_whole_loops_picture_gpu() {
         }).unwrap();
         assert!(r.city_bins.is_some() && r.glass_runs.is_some(), "no bins or no glass by material");
         r.set_occlusion(true);
+        // a renderer made bare has the sky's lamps off (`SkyOptions::off`, as the app never
+        // leaves them): without them no shop record is handed to the gather and no tube is lit
+        r.look.set_sky_options(crate::sky::SkyOptions { lights: true, ..r.look.options.sky });
         r.look.set_time_of_day(13.0);
         r.look.sky.set_tunnel_prop_lamps(false);
         let tubes: Vec<_> = (0..12).map(|k| {
