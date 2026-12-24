@@ -307,8 +307,9 @@ const SIP_EVERY_S: f64 = 38.0;
 
 impl LifeSim {
     /// Keep the walk-in cafes near `focus` staffed while they are open, and send residents who are at
-    /// home over as the hour asks (`CafeRecord::busy`). Somebody is chosen, walks there from their own
-    /// door and walks home again; only a cafe first come upon already has guests sitting in it.
+    /// home or at work over as the hour asks (`CafeRecord::busy`). Somebody is chosen, walks there from
+    /// that door and back to it; only a cafe first come upon already has guests in it, most of them
+    /// sitting and the last two just come in.
     pub(crate) fn tend_cafes(&mut self, net: &Network, focus: P2, hour: f64, time: f64, dt: f64) {
         for vid in 0..self.venues.len() as VenueId {
             let v = self.venues.get(vid).unwrap();
@@ -343,26 +344,41 @@ impl LifeSim {
             if !first && slot == ((time - dt) / ARRIVAL_S).floor() {
                 continue;
             }
-            let mut home: Vec<(f64, usize)> = self
+            // (draw, who, the place they are in and its door)
+            let mut near: Vec<(f64, usize, u32, PlaceKind, P2)> = self
                 .citizens
                 .iter()
                 .enumerate()
-                .filter(|(_, c)| c.profile.age_group == AgeGroup::Adult && matches!(c.leg, CitizenLeg::InsidePortal { place_kind: PlaceKind::Home, macro_dest: None, .. }))
-                .map(|(i, c)| (Key::new().int(self.seed as u64).str("-cafe-").int(c.id as u64).sep().int(slot as u64).draw(), i))
-                .collect();
-            home.sort_by(|a, b| a.0.total_cmp(&b.0));
-            for &(draw, i) in home.iter().take(if first { want } else { 1 }) {
-                if first {
-                    self.seat_guest(vid, place, i, draw);
-                } else {
-                    let c = &mut self.citizens[i];
-                    let door = self.places.get(c.home_place).map_or(c.pos, |p| p.door.pos);
-                    if geom::hypot(door[0] - at[0], door[1] - at[1]) > 450.0 {
-                        continue;
+                .filter(|(_, c)| c.profile.age_group == AgeGroup::Adult)
+                .filter_map(|(i, c)| match c.leg {
+                    CitizenLeg::InsidePortal { place_id, place_kind: kind @ (PlaceKind::Home | PlaceKind::Workplace), macro_dest: None, .. } => {
+                        let door = self.places.get(place_id).map_or(c.pos, |p| p.door.pos);
+                        let draw = Key::new().int(self.seed as u64).str("-cafe-").int(c.id as u64).sep().int(slot as u64).draw();
+                        Some((draw, i, place_id, kind, door))
                     }
-                    c.pos = door;
-                    c.y = f64::NAN;
-                    c.materialized = true;
+                    _ => None,
+                })
+                .filter(|n| first || geom::hypot(n.4[0] - at[0], n.4[1] - at[1]) <= 450.0)
+                .collect();
+            near.sort_by(|a, b| a.0.total_cmp(&b.0));
+            near.truncate(if first { want } else { 1 });
+            let sitting = near.len() - (near.len() / 2).min(2);
+            for (n, (draw, i, from, kind, door)) in near.into_iter().enumerate() {
+                if kind == PlaceKind::Workplace {
+                    self.after_exit.insert(self.citizens[i].id, (from, kind, door));
+                }
+                if first && n < sitting {
+                    self.seat_guest(vid, place, i, draw);
+                    continue;
+                }
+                let v = self.venues.get(vid).unwrap();
+                let come_in = if n == sitting { v.entrance_inside } else { v.entrance_outside };
+                let c = &mut self.citizens[i];
+                (c.pos, c.y, c.materialized) = (door, f64::NAN, true);
+                if first {
+                    (c.pos, c.speed) = ([come_in[0], come_in[2]], 0.0);
+                    c.leg = in_cafe(vid, place, VenueStage::CafeEnter, None, 0.0);
+                } else {
                     self.begin_trip_to(net, i, place, PlaceKind::Cafe, at);
                 }
             }
@@ -657,6 +673,7 @@ mod tests {
         for i in 0..40u32 {
             places.push(place(1 + i, &format!("home{i}"), PlaceKind::Home, [-60.0 + 3.0 * i as f64, 14.0]));
         }
+        places.push(place(41, "office", PlaceKind::Workplace, [20.0, 14.0]));
         let mut venues = VenueRegistry::new();
         let vid = venues.register(record().layout("cafe", "Corner cafe", &at));
         let stalls = crate::stalls::StallRegistry::new(crate::stalls::ParkingDims::bundled().unwrap());
@@ -666,6 +683,7 @@ mod tests {
         life.populate_near(&net, [0.0, 0.0], 300.0, 40, 9.0);
         let fleet = Fleet::default();
         let (mut ordered, mut cups, mut sips, mut left) = (HashMap::new(), 0, 0, 0);
+        let mut from_work = 0;
         let mut works = std::collections::HashSet::new();
         let mut last: HashMap<u32, (P2, bool)> = HashMap::new();
         let dt = 0.1;
@@ -702,8 +720,13 @@ mod tests {
                 }
             }
             cups = counter.served;
+            from_work = from_work.max(life.after_exit.len());
+            if i == 1200 {
+                assert!(!ordered.is_empty() && cups > 0, "nobody was served in the first two minutes");
+            }
         }
         println!("orders {}, cups {cups}, seconds of sipping {:.0}, gone home {left}", ordered.len(), sips as f64 * dt);
+        assert!(from_work > 0, "nobody came over from work");
         assert!(ordered.len() >= 10 && cups >= 10 && sips > 100 && left >= 8);
         assert_eq!(works.len(), Work::ALL.len(), "the barista never got to all of it: {works:?}");
     }
