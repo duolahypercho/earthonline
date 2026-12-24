@@ -431,7 +431,9 @@ impl Lab {
         eo_render::lab::set_toggles(Some(HashMap::new()));
         eo_render::lab::take_asked();
         renderer.lab_rebuild_traced()?;
-        drop(eo_render::pipeline_threads::defer(|| renderer.lab_city_build()));
+        // (a pipeline that fails on a worker thread panics here: it ends the job, not the game)
+        let set = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| eo_render::pipeline_threads::defer(|| renderer.lab_city_build())));
+        drop(set.map_err(|_| anyhow!("the pipelines of the city, props and agents did not build again (Metal; see lab.log)"))?);
         self.build_reads = Some(eo_render::lab::take_asked());
         eprintln!("lab: toggles the pipelines' builders read: {}", self.build_reads.iter().flatten().cloned().collect::<Vec<_>>().join(", "));
         Ok(())
