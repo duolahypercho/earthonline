@@ -1001,7 +1001,8 @@ fn a_sedan_and_a_walker_exchange_momentum_then_the_walker_recovers_on_the_ground
     let mut speed_loss = 0.0_f64;
     let mut min_up = 1.0_f32;
     let mut min_clearance = f32::MAX;
-    for _ in 0..1800 {
+    // The car rolls on without brakes and pushes them 37 m; then they get up and walk back.
+    for _ in 0..2400 {
         WalkingBodies::sync(&mut world, [target, upstairs]);
         player.fixed_step(&mut world, &StepInput::default());
         empty_driver.fixed_step(&mut empty_world, &StepInput::default());

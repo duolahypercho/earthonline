@@ -135,6 +135,11 @@ impl WalkingBody {
         capsule::CENTER_FROM_FEET_M as f32 * self.target.scale
     }
 
+    /// The fastest this person goes on foot, m/s.
+    fn fastest_step(&self) -> f32 {
+        self.target.speed.max(1.6) + 0.6
+    }
+
     fn pose(&self, physics: &PhysicsWorld) -> WalkerPose {
         let body = &physics.bodies[self.handle];
         WalkerPose {
@@ -190,6 +195,12 @@ impl WalkingBody {
         let body = &mut world.physics.bodies[self.handle];
         let upright = (*body.rotation() * Vector::Y).y >= 0.85;
         self.off_feet = if touched || self.unbalanced > 0 || !upright { 60 } else { self.off_feet.saturating_sub(1) };
+        // Nobody finds their balance while a car pushes them, or they slide, faster than their legs
+        // can go: they would stand up straight before the bumper and ride along like that.
+        let along = (body.linvel() * Vector::new(1., 0., 1.)).length();
+        if self.off_feet > 0 && along > self.fastest_step() && struck_people() {
+            self.unbalanced = self.unbalanced.max(90);
+        }
         let radius = capsule::RADIUS_M as f32 * self.target.scale;
         let foreseen = if self.off_feet > 0 && struck_people() {
             let falls = -body.linvel().y * crate::tuning::FIXED_STEP_S as f32;
@@ -230,7 +241,7 @@ impl WalkingBody {
         let horizontal = body.linvel() * horizontal_plane;
         let correction_rate = if self.target.speed == 0. { 4. } else { 2. };
         let mut goal = (self.target.travel() + delta * correction_rate)
-            .clamp_length_max(self.target.speed.max(1.6) + 0.6);
+            .clamp_length_max(self.fastest_step());
         // A route can pass across two valid but disconnected floor triangles.
         // Brake while the leading foot still has support, allowing for traction
         // and the contact velocity. A real external shove remains a rigid-body impulse.
@@ -597,10 +608,10 @@ mod tests {
         }
     }
 
-    /// A person who stands in the road is struck by a sedan. How high their middle gets, how far
-    /// they are thrown, how deep they ever dip into the road, m, and for how many steps they are
-    /// more than 4 cm in it.
-    fn struck(kmh: f32, off_middle: f32, brakes: bool, cabin: bool) -> ([f32; 3], u32) {
+    /// A person who stands in the road is struck by a sedan at `kmh`, `off_middle` metres from its
+    /// middle. `pedals` (brake, throttle) go by the person's fastest speed so far and the step;
+    /// `see` gets the person, their body and the car's middle after every step.
+    fn strike(kmh: f32, off_middle: f32, cabin: bool, steps: u32, pedals: impl Fn(f32, u32) -> (f64, f64), mut see: impl FnMut(&WalkingBody, &RigidBody, Vector)) {
         use std::sync::Arc;
         let mut world = CollisionWorld::new(Arc::new(Flat), Arc::new(BuildingSet::empty()), 1);
         world.load_blocking(DVec3::ZERO, 90.0);
@@ -619,21 +630,64 @@ mod tests {
         world.physics.bodies.get_mut(body).unwrap().set_linvel(Vector::new(0.0, 0.0, kmh / 3.6), true);
         let at = [off_middle, 0.0, 6.0];
         let target = WalkerTarget { id: 7, model: 1, feet: at, drawn: at, scale: 1.0, heading: 1.57, phase: 0.0, stride_m: 1.2, speed: 0.0 };
-        let [mut top, mut far, mut deep, mut fastest] = [0f32; 4];
-        let mut sunk = 0;
-        for _ in 0..360 {
+        let mut fastest = 0f32;
+        for step in 0..steps {
             WalkingBodies::sync(&mut world, [target]);
-            let (brake, throttle) = if brakes { (f64::from(u8::from(fastest > 1.0)), 0.0) } else { (0.0, 1.0) };
+            let (brake, throttle) = pedals(fastest, step);
             player.fixed_step(&mut world, &StepInput { brake, throttle, ..Default::default() });
             let Some(walker) = world.walking_bodies.bodies.get(&7) else { continue };
             let b = &world.physics.bodies[walker.handle];
+            fastest = fastest.max(b.linvel().z);
+            see(walker, b, world.physics.bodies[body].translation());
+        }
+    }
+
+    /// How high the middle of someone struck gets, how far they are thrown, how deep they ever dip
+    /// into the road, m, for how many steps they are more than 4 cm in it, and whether the car is
+    /// past them 5 s after it struck them.
+    fn struck(kmh: f32, off_middle: f32, brakes: bool, cabin: bool) -> ([f32; 3], u32, bool) {
+        let [mut top, mut far, mut deep] = [0f32; 3];
+        let (mut sunk, mut past) = (0, false);
+        let pedals = |fastest: f32, _| if brakes { (f64::from(u8::from(fastest > 1.0)), 0.0) } else { (0.0, 1.0) };
+        strike(kmh, off_middle, cabin, 360, pedals, |_, b, car| {
             let (p, lean) = (b.translation(), (*b.rotation() * Vector::Y).y.abs());
             let half = (capsule::HALF_HEIGHT_M as f32) * lean + capsule::RADIUS_M as f32;
-            (top, far, deep) = (top.max(p.y), far.max(p.z - at[2]), deep.max(half - p.y));
+            (top, far, deep) = (top.max(p.y), far.max(p.z - 6.0), deep.max(half - p.y));
             sunk += u32::from(half - p.y > 0.04);
-            fastest = fastest.max(b.linvel().z);
+            past = p.z < car.z - 2.0;
+        });
+        ([top, far, deep], sunk, past)
+    }
+
+    /// A car that drives on, gently or hard, after it has struck someone. They stood up before its
+    /// bumper once 1.5 s had gone by, and slid along the road like that at up to 60 km/h.
+    #[test]
+    fn nobody_stands_before_a_car_that_pushes_them() {
+        let mut wrong = Vec::new();
+        for throttle in [0.2, 0.4, 1.0] {
+            for kmh in [10.0, 15.0, 20.0, 25.0, 30.0] {
+                for off in [0.0, 0.2, 0.6] {
+                    let (mut standing, mut steps, mut seconds) = (0, 0, [0f32; 2]);
+                    strike(kmh, off, true, 600, |_, _| (0.0, throttle), |walker, body, car| {
+                        let along = (body.linvel() * Vector::new(1., 0., 1.)).length();
+                        let up = (*body.rotation() * Vector::Y).y;
+                        let ahead = (body.translation() - car).length() < 4.0;
+                        steps += u32::from(ahead && along > 3.0);
+                        // From the step after the first touch, and not while they still fall over.
+                        if ahead && along > 3.0 && up > 0.9 && walker.off_feet > 0 && walker.unbalanced < 60 {
+                            standing += 1;
+                        }
+                        seconds = [seconds[0] + f32::from(u8::from(ahead)) / 60.0, along];
+                    });
+                    let case = format!("throttle {throttle} {kmh} km/h off {off}: {standing} of {steps} steps on their feet, {:.1} s at the car", seconds[0]);
+                    println!("{case}");
+                    if standing > 0 {
+                        wrong.push(case);
+                    }
+                }
+            }
         }
-        ([top, far, deep], sunk)
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     /// Without the ground's edges ([`crate::world`]) and with contacts foreseen (soft CCD), a person
@@ -655,7 +709,7 @@ mod tests {
         for cabin in [false, true] {
             for (brakes, off) in [(true, 0.0), (true, 0.6), (false, 0.0), (false, 0.6)] {
                 for kmh in [15.0, 20.0, 25.0, 30.0, 40.0, 50.0, 60.0] {
-                    let ([top, far, deep], sunk) = struck(kmh, off, brakes, cabin);
+                    let ([top, far, deep], sunk, past) = struck(kmh, off, brakes, cabin);
                     let case = format!("cabin {cabin} brakes {brakes} off {off} {kmh} km/h: up to {top:.2} m, thrown {far:.1} m, {deep:.3} m in the road, {sunk} steps over 4 cm");
                     println!("{case}");
                     // Over the roof (1.45 m) they still lie on it. A shoulder or a hip that comes down
@@ -665,9 +719,11 @@ mod tests {
                         (false, false) => 2.4,
                         (true, _) => 3.2,
                     };
-                    let low = top < most && deep < 0.1 && sunk <= 3;
+                    // A box whose driver keeps the throttle down pushes them along at 120 km/h after
+                    // 5 s, and there they dip in again and again.
+                    let low = top < most && deep < 0.1 && (sunk <= 3 || !cabin && !brakes);
                     let as_published = !brakes || published(kmh).is_none_or(|(throw, rise)| within(far, throw, 0.0) && (!cabin || within(top, rise, 0.05)));
-                    let over = !cabin || brakes || kmh < 30.0 || far < 50.0;
+                    let over = !cabin || brakes || kmh < 30.0 || past;
                     if !(low && as_published && over) {
                         wrong.push(case);
                     }
