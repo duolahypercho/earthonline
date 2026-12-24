@@ -447,3 +447,140 @@ fn the_step_from_mesh_to_picture_keeps_outline_and_colour() {
         println!("{what}: min, 10%, median, 90%, max: {:.3?}; trees' rules {:.3?}", spread(&rows.iter().map(|r| r.1[i]).collect::<Vec<_>>()), spread(&rows.iter().map(|r| r.2[i]).collect::<Vec<_>>()));
     }
 }
+
+// ---- the card ----
+
+/// The plant switches together (`--leaf-light --measured-leaves --tree-screen-size
+/// --full-far-crowns --plant-pictures --prop-room-light --tree-shadow-detail --far-canopy`), on the
+/// play look: the card's own compiler builds every shader they change (the props, the far trees and
+/// their pictures, the far terrain), and the pictures and the far canopy bind, with no error. The
+/// CPU tests validate the same text, but only this meets the card's limits. Its own process: the
+/// switches are global. Without a card it builds nothing and says so.
+#[test]
+fn vegetation_pipelines_build_on_the_gpu() {
+    const KEY: &str = "EO_TEST_VEGETATION_GPU";
+    if std::env::var_os(KEY).is_none() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tree_impostors::plant_pictures::tests::vegetation_pipelines_build_on_the_gpu", "--nocapture", "--test-threads=1"])
+            .args(["--", "--far-canopy"]) // read from the command line (`far_canopy::requested`); a filter that names no test
+            .env(KEY, "1")
+            .output()
+            .unwrap();
+        let log = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "{log}");
+        let said: Vec<_> = log.lines().filter(|l| l.starts_with("vegetation gpu:")).collect();
+        assert!(!said.is_empty(), "the test ran in its own process: {log}");
+        for line in said {
+            eprintln!("{line}");
+        }
+        return;
+    }
+    use crate::look::{AAA_ALL, NATURE_ALL, ShaderFeatures};
+    use crate::scene::{GpuObject, ObjectKind, Vertex};
+    let opts = crate::GpuOptions::default();
+    let Ok(ctx) = crate::GpuContext::new(crate::GpuContext::create_instance(&opts), None, opts) else {
+        eprintln!("vegetation gpu: SKIPPED, no adapter, nothing built");
+        return;
+    };
+    crate::look::set_shader_features(ShaderFeatures {
+        cinematic: true,
+        cinematic_shaders: true,
+        game_cinematic: true,
+        taa_polish: true,
+        interior_volumes: true,
+        aaa_buildings: AAA_ALL,
+        nature: NATURE_ALL,
+        ..ShaderFeatures::ALL
+    });
+    eo_props::survey_models::configure(true, true);
+    eo_props::survey_models::set_natural_leaves(true);
+    eo_props::survey_models::set_leaf_geometry(true);
+    eo_props::survey_models::leaf_shapes::set(true);
+    eo_props::survey_models::leaf_shapes::set_measured(true);
+    eo_props::crown_light::set_enabled(true);
+    crate::tree_impostors::set_enabled(true);
+    crate::tree_impostors::set_by_size(true);
+    crate::tree_impostors::set_full_far(true);
+    crate::tree_impostors::plant_pictures::set_enabled(true);
+    crate::props::set_tree_shadow_detail(true);
+    crate::props_yards::set_room_light(true);
+    assert!(crate::tree_impostors::enabled() && crate::props_yards::room_light_active() && crate::farshore::far_canopy::requested());
+
+    let checked = |what: &str, build: &mut dyn FnMut()| {
+        let internal = ctx.device.push_error_scope(wgpu::ErrorFilter::Internal);
+        let validation = ctx.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let t = std::time::Instant::now();
+        build();
+        ctx.device.poll(wgpu::PollType::wait_indefinitely()).ok();
+        for e in [pollster::block_on(validation.pop()), pollster::block_on(internal.pop())].into_iter().flatten() {
+            panic!("{what}: {e}");
+        }
+        eprintln!("vegetation gpu: {what}: built in {:.1} s", t.elapsed().as_secs_f64());
+    };
+
+    // a floor to stand on, as the other pipeline tests have
+    let (mut v, mut i) = (vec![], vec![]);
+    for k in 0..8 {
+        let p = [if k & 1 != 0 { 20.0 } else { -20.0 }, if k & 2 != 0 { 0.0 } else { -1.0 }, if k & 4 != 0 { 20.0 } else { -20.0 }];
+        v.push(Vertex { pos: p, normal: 0, color: 0xff80_8080 });
+    }
+    for f in [[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]] {
+        i.extend_from_slice(&[f[0], f[1], f[2], f[0], f[2], f[3]]);
+    }
+    let o = [GpuObject::new(ObjectKind::Terrain, [-20.0, -1.0, -20.0], [20.0, 0.0, 20.0], 0, 36, 0)];
+    let r = crate::Renderer::from_parts(&ctx, &v, &i, &o, wgpu::TextureFormat::Rgba8UnormSrgb, 1).unwrap();
+
+    checked("the far trees and their pictures", &mut || {
+        assert!(r.attach_far_trees(&ctx) > 0, "the far trees' layer is on");
+        let far = r.hlod_trees.get().unwrap();
+        let ti = far.impostors().expect("the pictures' pipeline");
+        let square = Square::new(crate::props_lib2::vegetation_models::V_GARDEN, 2.0, 100.0);
+        let take = select(&square.cooked(), |_| false);
+        let set = || load_or_bake(plants(&square.cooked(), &take), 0.5, None);
+        let layout = impostor_bake::Layout { street: 1, arbor: 0, photoreal: false, geometry: 0 };
+        let trees = impostor_bake::ImpostorSet { layout, forms: set().forms, from_cache: false, millis: 0.0 };
+        assert!(far.supply_impostors(&ctx.device, trees, &[[0.0, 1.0, 0.0, 2.0]]) > 0);
+        assert!(ti.supply_plants(&ctx.device, set()) > 0);
+        while !ti.ready() {
+            ti.pump(&ctx.queue);
+        }
+        for _ in 0..64 {
+            ti.update(&ctx.queue, true, [50.0, 60.0]);
+        }
+        assert!(ti.plants_ready());
+        let tree = crate::hlod_trees::FarTree::impostor([0.0; 3], 0.0, [1.0; 3], 0, [1.0, 1.0], 0.0, 0);
+        ti.set_pictured(&ctx.device, &ctx.queue, &[true, false].map(|plant| crate::tree_impostors::Pictured { tree, plant, band: plant.then_some([88.0, 100.0]) }));
+    });
+
+    checked("the far terrain with the trees' canopy", &mut || {
+        let (w, h, texel_m) = (256usize, 256usize, 64.0);
+        let header = eo_farshore::CookHeader {
+            version: eo_farshore::COOK_VERSION.into(),
+            frame: String::new(),
+            origin_x: -8192.0,
+            origin_z: -8192.0,
+            texel_m,
+            width: w,
+            height: h,
+            sea_level_y: eo_data::SEA_LEVEL_Y,
+            heights: String::new(),
+            classes: String::new(),
+            shape: String::new(),
+            source: String::new(),
+            tiles: vec![],
+            city_grid: String::new(),
+        };
+        let (cw, ch) = (w / 2, h / 2);
+        let terrain = eo_farshore::FarTerrain { header, heights: vec![50.0; w * h], classes: vec![[0; 4]; cw * ch], shape: vec![[255, 128]; cw * ch], class_width: cw, class_height: ch, from: "test" };
+        r.attach_farshore(&ctx, &crate::farshore::FarInit { terrain: &terrain, grid: [-1000.0, -1000.0, 1000.0, 1000.0], reach: [-8000.0, -8000.0, 8000.0, 8000.0], plan_scale: 1.0, height_scale: 1.0, outer: None });
+        assert!(crate::farshore::shader_source_for_tests().contains("const FC_LIFT_FULL_M"), "the canopy is in the far terrain's shader");
+    });
+
+    let paths = eo_data::DataPaths::discover().expect("repo data");
+    let js = eo_props::JsProps::load().unwrap();
+    let lens = eo_data::CaStandards::load(&paths).unwrap().metric_key("signal-lens-size", "circularNewFaces").unwrap();
+    let lib = crate::props_lib::PropLibrary::cook(&paths.repo_root, &js, lens).unwrap();
+    checked("every prop pipeline", &mut || {
+        crate::props::PropsGpu::new(&r.props_init(&ctx), &lib).unwrap();
+    });
+}
