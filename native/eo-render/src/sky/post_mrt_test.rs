@@ -100,6 +100,7 @@ fn run(ctx: &GpuContext, sky: SkyOptions, on: bool) -> Vec<Vec<Vec<u8>>> {
 
 #[test]
 fn post_mrt_writes_the_copys_bytes_on_the_gpu() {
+    let _toggles = crate::lab::test_toggles();
     let opts = GpuOptions::default();
     let ctx = match GpuContext::new(GpuContext::create_instance(&opts), None, opts) {
         Ok(ctx) => ctx,

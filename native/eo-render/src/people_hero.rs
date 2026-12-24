@@ -2462,7 +2462,7 @@ impl PeopleHeroGpu {
         // 2. Shared Group 0 layout for Hero Skin / Eye / Hair / Strand draw pipelines
         let vf = wgpu::ShaderStages::VERTEX_FRAGMENT;
         let fs = wgpu::ShaderStages::FRAGMENT;
-        let bounce = bounce_light::on().then(|| bounce_light::BounceLight::new(d));
+        let bounce = bounce_light::built().then(|| bounce_light::BounceLight::new(d));
         let draw_entries = draw_layout_entries(inset.is_some(), bounce.is_some());
         let draw_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("hero-draw-bgl"),
@@ -3956,7 +3956,7 @@ impl PeopleHeroGpu {
     ) {
         if let Some(light) = self.bounce.as_ref().filter(|_| cache.lumen_radiance_cache_active()) {
             let people = self.active_heroes.load(Ordering::Relaxed);
-            light.encode(&self.device, enc, scene, cache.sample_bind_group_layout(), cache.sample_bind_group(), &self.dispatch_buf, &self.instances_buf, people);
+            light.encode(&self.device, enc, (scene.bind_group_layout(), scene.bind_group()), cache.sample_bind_group_layout(), cache.sample_bind_group(), &self.dispatch_buf, &self.instances_buf, people);
         }
     }
 
