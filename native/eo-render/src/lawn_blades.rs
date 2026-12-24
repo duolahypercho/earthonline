@@ -3339,10 +3339,22 @@ impl LawnBladesGpu {
         }
     }
 
-    pub(crate) fn draw_shadow(&self, pass: &mut wgpu::RenderPass<'_>, cascade: usize, view: usize, look: &LookGpu) {
+    pub(crate) fn draw_shadow(&self, pass: &mut wgpu::RenderPass<'_>, cascade: usize, view: usize, look: &LookGpu, page: Option<usize>) {
         if cascade == 0 && self.active.load(Ordering::Relaxed) && let Some(pages) = &self.pages {
-            pages.shadow(pass, view, look, &self.draw_bg, &self.data_bg);
+            pages.shadow(pass, view, look, &self.draw_bg, &self.data_bg, page);
         }
+    }
+
+    /// (`--posed-page-cull`) Before the sun pages are drawn: each page's own
+    /// tufts. False when the pages draw the whole selection.
+    pub(crate) fn encode_page_cull(&self, device: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, look: &LookGpu, pages: u32) -> bool {
+        let Some(grass) = self.pages.as_ref().filter(|_| crate::props_page_cull::on() && self.active.load(Ordering::Relaxed)) else { return false };
+        let at = pages::ReachInputs { frame: &self.frame, sky: &look.sky.uniform, tufts: &self.tufts_buf, bend: &self.bend_buf, views: look.shadow_view_buffer() };
+        grass.encode_page_cull(device, queue, enc, &at, pages)
+    }
+
+    pub(crate) fn page_cull_counts(&self) -> Option<Vec<serde_json::Value>> {
+        self.pages.as_ref().and_then(pages::GrassPages::page_counts)
     }
 
     pub fn encode_pre(&self, enc: &mut wgpu::CommandEncoder) {

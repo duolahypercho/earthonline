@@ -546,10 +546,11 @@ impl Runtime {
         pass: &mut wgpu::RenderPass<'_>,
         consumer: Consumer,
         ordinary: &wgpu::BindGroup,
-    ) {
+        page: Option<&crate::props_page_cull::PageTest>,
+    ) -> (u32, u32) {
         let mut state = self.inner.lock().unwrap();
-        if state.parked { return; }
-        let mut issued = 0;
+        if state.parked { return (0, 0); }
+        let (mut issued, mut left_out) = (0, 0);
         for draw in &state.draws {
             let active = match consumer {
                 Consumer::Camera => draw.camera,
@@ -557,6 +558,13 @@ impl Runtime {
                 Consumer::Sun | Consumer::Page => draw.c0,
             };
             if !active {
+                continue;
+            }
+            // (`--posed-page-cull`) no vertex of this plant can lie on the page
+            if let Some(test) = page
+                && !test.meets(draw.pair.reach, state.stream.sources[draw.source as usize].tree.at.map(|x| x as f32))
+            {
+                left_out += 1;
                 continue;
             }
             if issued == 0 {
@@ -573,6 +581,7 @@ impl Runtime {
             pass.set_bind_group(2, ordinary, &[]);
         }
         state.issued[consumer as usize] += issued;
+        (issued as u32, left_out)
     }
 
     // Called only by the offscreen presentation observer, under the scene lock.

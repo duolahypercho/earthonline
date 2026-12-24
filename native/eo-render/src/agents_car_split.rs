@@ -362,6 +362,13 @@ mod look_tests;
 
 /// The seven car switches together (paint, glass, lamps, wheels, wear, damage, stickers):
 /// the cars' module as agents.rs composes it with none, each, every pair and all of them.
+/// (tests) `f` with the cars' look switches on this thread alone: `bits` as `together::NAMES`,
+/// `look` the dark cabins, the fleet's finish and the sharp reflections.
+#[cfg(test)]
+pub(crate) fn with_car_switches<T>(bits: u32, look: bool, f: impl FnOnce() -> T) -> T {
+    together::with(bits, || super::with_car_look(look, look, || crate::rt_reflect::mirror::with_enabled(look, f)))
+}
+
 #[cfg(test)]
 mod together {
     use super::*;

@@ -36,6 +36,27 @@ fn the_sorting_shader_validates_and_shares_its_sizes() {
 }
 
 #[test]
+fn a_kind_takes_a_free_class_or_the_one_unseen_longest() {
+    let (mut kinds, mut unseen) = ([0; KINDS], [0; KINDS]);
+    assert_eq!(class_for(&kinds, &unseen, 0), Some(1));
+    kinds[1] = 7;
+    assert_eq!(class_for(&kinds, &unseen, 0), Some(2));
+    (1..KINDS).for_each(|k| kinds[k] = k as u32 + 1);
+    // all taken and all on screen of late: the kind waits
+    assert_eq!(class_for(&kinds, &unseen, 0), None);
+    unseen[4] = CLASS_REST - 1;
+    assert_eq!(class_for(&kinds, &unseen, 0), None);
+    (unseen[4], unseen[9], unseen[12]) = (CLASS_REST, CLASS_REST + 5, CLASS_REST + 5);
+    assert_eq!(class_for(&kinds, &unseen, 0), Some(9));
+    // a shader is being built for 9
+    assert_eq!(class_for(&kinds, &unseen, 1 << 9), Some(12));
+    assert_eq!(class_for(&kinds, &unseen, 1 << 9 | 1 << 12 | 1 << 4), None);
+    // class 0 is every kind without one
+    unseen[0] = u32::MAX;
+    assert_eq!(class_for(&kinds, &unseen, !0), None);
+}
+
+#[test]
 fn every_list_has_its_own_regions_and_words() {
     let mut regions: Vec<_> = LISTS.iter().flat_map(|l| l.regions).collect();
     regions.sort_unstable();

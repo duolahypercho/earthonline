@@ -510,12 +510,31 @@ impl GroundCover {
     }
 
     pub(crate) fn draw_shadow_view(&self, pass: &mut wgpu::RenderPass<'_>, cascade: usize, view: usize, look: &LookGpu) {
+        self.draw_shadow_casters(pass, cascade, view, look, None);
+    }
+
+    /// (`--posed-page-cull`) As `draw_shadow_view` of cascade 0, the grass from
+    /// page `slot`'s own list when `encode_page_cull` made one.
+    pub(crate) fn draw_page_shadow(&self, pass: &mut wgpu::RenderPass<'_>, slot: Option<usize>, view: usize, look: &LookGpu) {
+        self.draw_shadow_casters(pass, 0, view, look, slot);
+    }
+
+    /// Before the sun pages are drawn; true when the grass made each page's list.
+    pub(crate) fn encode_page_cull(&self, device: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, look: &LookGpu, pages: u32) -> bool {
+        crate::rigid_vegetation::foliage_enabled() && self.lawn().is_some_and(|l| l.encode_page_cull(device, queue, enc, look, pages))
+    }
+
+    pub(crate) fn grass_page_counts(&self) -> Option<Vec<serde_json::Value>> {
+        self.lawn().and_then(crate::lawn_blades::LawnBladesGpu::page_cull_counts)
+    }
+
+    fn draw_shadow_casters(&self, pass: &mut wgpu::RenderPass<'_>, cascade: usize, view: usize, look: &LookGpu, page: Option<usize>) {
         if let Some(r) = self.rock() {
             r.draw_shadow(pass, cascade, view, look.options.z_stabilize);
         }
         if crate::rigid_vegetation::foliage_enabled() && crate::lab::toggle_u32("rest_meas", 0) & 4 == 0 {
             if let Some(l) = self.lawn() {
-                l.draw_shadow(pass, cascade, view, look);
+                l.draw_shadow(pass, cascade, view, look, page);
             }
             if let Some(s) = self.sward() {
                 s.draw_shadow(pass, cascade, view, look);

@@ -249,6 +249,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--city-clusters".into(), "--no-city-clusters".into()));
     registered.insert(("--model-lods".into(), "--no-model-lods".into()));
     registered.insert(("--glass-by-material".into(), "--no-glass-by-material".into()));
+    registered.insert(("--lamp-kinds".into(), "--no-lamp-kinds".into()));
     registered.insert(("--drop-replaced-light".into(), "--no-drop-replaced-light".into()));
     registered.insert(("--city-surface-shaders".into(), "--no-city-surface-shaders".into()));
     registered.insert(("--agent-shaders-by-kind".into(), "--no-agent-shaders-by-kind".into()));

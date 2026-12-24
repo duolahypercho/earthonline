@@ -80,7 +80,6 @@ pub(crate) struct Params {
 }
 
 /// props_caster_bound.wgsl `pr_caster_reach`: (horizontal, vertical) metres.
-#[cfg(test)]
 pub(crate) fn reach(wmax: f32, sy: f32, gain: f32, mode: u32, wind: [f32; 4], ws: f32, rain: f32) -> [f32; 2] {
     let w = wmax.max(0.0);
     if mode & 2 == 0 || w <= 0.0 {
@@ -102,6 +101,66 @@ pub(crate) fn reach(wmax: f32, sy: f32, gain: f32, mode: u32, wind: [f32; 4], ws
     let droop = bend * bend / 5.0 + (0.04 + 0.1 * storm) * w * w * strength * tall;
     let amp = (0.018 + 0.068 * storm + 0.018 * rain.abs()) * w.clamp(0.2, 1.0) * sy.max(0.7);
     [bend + 2.0 * along * amp, droop + 0.8 * amp + 0.05]
+}
+
+/// The grove pages are drawn one plant a draw, direct from the CPU, in their own
+/// vertex slots (rigid_vegetation/grove): a slot's box about its plant and its
+/// largest sway, over every vertex it holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DrawBox([u32; 7]);
+
+impl DrawBox {
+    /// None where a vertex is posed by something else than `pr_caster_reach`: a
+    /// bud word, a fig or brick-point tag, or a number that is not finite.
+    pub fn of(vertices: &[crate::props_lib::PropVertex]) -> Option<Self> {
+        let (mut lo, mut hi, mut wmax) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3], 0.0f32);
+        for v in vertices {
+            let w = f32::from_bits(v.pad);
+            if !(w > -2.0) || FIG_TAGS.contains(&(v.pad & 0xff00_0000)) || v.pad & 0xff00_0000 == 0x5e00_0000 {
+                return None;
+            }
+            wmax = wmax.max(if w > -1.0 { w } else { -1.0 - w });
+            for k in 0..3 {
+                lo[k] = lo[k].min(v.pos[k]);
+                hi[k] = hi[k].max(v.pos[k]);
+            }
+        }
+        let all = [lo[0], lo[1], lo[2], hi[0], hi[1], hi[2], wmax];
+        all.iter().all(|v| v.is_finite()).then(|| Self(all.map(f32::to_bits)))
+    }
+}
+
+/// One page's test of such a draw (CPU): a grove plant is model `Tree` at scale 1,
+/// yaw 0, with no crown shape, shear or lean, so its pose is its place.
+pub(crate) struct PageTest {
+    row_x: [f32; 4],
+    row_y: [f32; 4],
+    wind: Params,
+}
+
+impl PageTest {
+    /// `view`: the page matrix, columns in order.
+    fn new(view: &[f32; 16], wind: Params) -> Self {
+        Self { row_x: std::array::from_fn(|k| view[4 * k]), row_y: std::array::from_fn(|k| view[4 * k + 1]), wind }
+    }
+
+    /// Whether the box of the plant at `at`, grown by the wind's reach, meets the
+    /// page. True for a box that is not known.
+    pub fn meets(&self, b: Option<DrawBox>, at: [f32; 3]) -> bool {
+        let Some(b) = b else { return true };
+        let b = b.0.map(f32::from_bits);
+        let w = &self.wind;
+        let [along, up] = reach(b[6], 1.0, 1.0, w.mode, w.wind, w.ws, w.rain);
+        let grow = [along + 0.05, up + 0.05, along + 0.05];
+        let center: [f32; 3] = std::array::from_fn(|k| at[k] + (b[k] + b[k + 3]) * 0.5);
+        let extent: [f32; 3] = std::array::from_fn(|k| (b[k + 3] - b[k]) * 0.5 + grow[k]);
+        [self.row_x, self.row_y].iter().all(|row| {
+            let p = (0..3).map(|k| row[k] * center[k]).sum::<f32>() + row[3];
+            let r = (0..3).map(|k| row[k].abs() * extent[k]).sum::<f32>();
+            // (false for a non-finite value too: it is kept)
+            !(p.abs() > 1.001 + r)
+        })
+    }
 }
 
 /// The models whose vertex stage adds nothing but `pr_caster_reach` to their pose.
@@ -205,6 +264,10 @@ pub(crate) struct PageCull {
     pub wind: std::sync::Mutex<Params>,
     counts: wgpu::Buffer,
     status: std::sync::Mutex<Status>,
+    /// this encode's page matrices, for the draws tested on the CPU.
+    views: std::sync::Mutex<[[f32; 16]; 8]>,
+    /// per page the grove draws issued and left out, this frame.
+    grove: std::sync::Mutex<[[u32; 2]; 8]>,
 }
 
 /// The counters' read-back: per page (instances kept, left out) of a past frame.
@@ -230,7 +293,7 @@ impl PageCull {
         let wind = Params { meshes, cap, models: bounds.len() as u32, repeats, ..Default::default() };
         let counts = buffer("prop page cull counts", COUNT_BYTES, U::STORAGE | U::COPY_SRC | U::COPY_DST);
         let status = Status { feedback: crate::bounds::Feedback::new(device, COUNT_BYTES), frame: 0, last: (0, [0; 16]) };
-        Self { pipeline, params, models, cmds, visible, wind: std::sync::Mutex::new(wind), counts, status: std::sync::Mutex::new(status) }
+        Self { pipeline, params, models, cmds, visible, wind: std::sync::Mutex::new(wind), counts, status: std::sync::Mutex::new(status), views: Default::default(), grove: Default::default() }
     }
 
     /// Make the lists of the pages in `pages` (bits by slot) from cascade 0's.
@@ -262,6 +325,24 @@ impl PageCull {
         feedback.record(enc, *frame, &[(&self.counts, COUNT_BYTES, 0)], *frame);
     }
 
+    /// The page matrices of this frame (virtual_shadow's rows), before its draws.
+    pub fn set_views(&self, views: &[[f32; 64]; 8]) {
+        *self.views.lock().unwrap() = std::array::from_fn(|i| std::array::from_fn(|k| views[i][k]));
+        *self.grove.lock().unwrap() = Default::default();
+    }
+
+    pub fn page_test(&self, slot: usize) -> PageTest {
+        PageTest::new(&self.views.lock().unwrap()[slot], *self.wind.lock().unwrap())
+    }
+
+    pub fn count_grove(&self, slot: usize, (kept, left_out): (u32, u32)) {
+        self.grove.lock().unwrap()[slot] = [kept, left_out];
+    }
+
+    pub fn grove_pages(&self) -> Vec<serde_json::Value> {
+        self.grove.lock().unwrap().iter().map(|p| serde_json::json!({"kept": p[0], "left_out": p[1]})).collect()
+    }
+
     /// The last read-back's counts: per page slot, instances kept and left out.
     pub fn pages(&self) -> Vec<serde_json::Value> {
         let words = self.status.lock().unwrap().last.1;
@@ -277,6 +358,9 @@ impl crate::Renderer {
             "asked": asked(),
             "active": on() && cull.is_some(),
             "pages": cull.map(PageCull::pages),
+            "grass_pages": self.groundcover.grass_page_counts(),
+            "grove_pages": cull.map(PageCull::grove_pages),
+            "people_pages": self.agents.get().and_then(|a| a.page_cull_counts()),
         })
     }
 }

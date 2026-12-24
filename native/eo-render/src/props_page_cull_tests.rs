@@ -171,3 +171,68 @@ fn no_vertex_leaves_the_reach_bound_and_no_page_with_a_vertex_drops_it() {
     assert_eq!(far, V::B(false));
     eprintln!("largest share of the bound reached: {worst_h:.2} across, {worst_v:.2} up; {on_page} pages");
 }
+
+/// The grove's test (CPU): over random plants, winds and storms, no vertex the
+/// vertex stage places lies on a page that leaves its draw out.
+#[test]
+fn no_grove_draw_with_a_vertex_on_a_page_is_left_out_of_it() {
+    use crate::props_lib::PropVertex;
+    let mut stage = shader(&format!("{}\n{}", crate::props::pr_types_src(), crate::wgsl!("props_shadow.wgsl")));
+    let mut rng = Rng(0x2545_f491);
+    let (mut outside, mut on_page) = (0, 0);
+    for round in 0..3000 {
+        let weather = round % 3 != 0;
+        let mode = 2 | if weather { 32 } else { 0 };
+        let angle = rng.f(0.0, std::f32::consts::TAU);
+        let wind = [angle.cos(), angle.sin(), rng.f(0.0, 2.5), 0.0];
+        let (ws, rain) = (rng.f(0.0, 1.0), if round % 5 == 0 { rng.f(0.0, 1.0) } else { 0.0 });
+        let extra = V::L(vec![V::U(0), V::U((rain * 1000.0) as u32), V::U(u32::MAX), V::U(0)]);
+        let rain = (rain * 1000.0) as u32 as f32 * 0.001;
+        let params = stage.zeros("PrParams");
+        let params = put(&stage, "PrParams", params, "mode", V::L(vec![V::U(0), V::U(0), V::U(mode), V::U(0)]));
+        let params = put(&stage, "PrParams", params, "wind", V::vec(&wind));
+        let params = put(&stage, "PrParams", params, "wire", V::vec(&[0.0, 0.0, 0.0, ws]));
+        let params = put(&stage, "PrParams", params, "lens", V::vec(&[0.0, 0.0, rng.f(0.0, 4000.0), 0.0]));
+        let params = put(&stage, "PrParams", params, "extra", extra);
+        stage.store(&stage.global("pr"), params);
+
+        // a plant: a leaf vertex, and the slot's box over it and its wood
+        let leaf = round % 2 == 0;
+        let w = if leaf && round % 9 == 0 { -1.0 - rng.f(0.0, 1.0) } else { rng.f(0.0, 1.0) };
+        let p: [f32; 3] = std::array::from_fn(|k| if k == 1 { rng.f(0.0, 4.0) } else { rng.f(-2.0, 2.0) });
+        let vertex = |pos, w: f32| PropVertex { pos, pad: w.to_bits(), ..PropVertex::default() };
+        let b = DrawBox::of(&[vertex([0.0; 3], 0.0), vertex(p, w)]).expect("plain sway");
+
+        let at = [rng.f(-30.0, 30.0), rng.f(0.0, 5.0), rng.f(-30.0, 30.0)];
+        let instance = stage.zeros("PrInstance");
+        let instance = put(&stage, "PrInstance", instance, "pos", V::vec(&at));
+        let instance = put(&stage, "PrInstance", instance, "scale", V::vec(&[1.0; 3]));
+        let instance = put(&stage, "PrInstance", instance, "model", V::U(eo_props::Model::Tree as u32));
+        let instance = put(&stage, "PrInstance", instance, "variant", V::U((rng.f(0.0, 255.0)) as u32));
+        stage.stub("pr_veg_scale", V::F(1.0));
+        let uv = [rng.f(0.0, 1.0), rng.f(0.0, 1.0)];
+        let world = stage.call("pr_world_leaf", vec![instance, V::vec(&p), V::vec(&uv), V::F(w), V::B(leaf)]).unwrap().floats();
+
+        let params = Params { wind, ws, rain, mode, ..Default::default() };
+        // a page square in x and z (depth in y does not clip it), columns in order
+        let page = |centre: [f32; 2], half: f32| {
+            let mut view = [0.0f32; 16];
+            view[0] = 1.0 / half;
+            view[9] = 1.0 / half;
+            view[12] = -centre[0] / half;
+            view[13] = -centre[1] / half;
+            PageTest::new(&view, params)
+        };
+        let half = rng.f(3.0, 6.0);
+        let near = [world[0] + rng.f(-0.999, 0.999) * half, world[2] + rng.f(-0.999, 0.999) * half];
+        assert!(page(near, half).meets(Some(b), at), "round {round}: a page with a vertex left the plant out");
+        on_page += 1;
+        let far = [world[0] + 100.0, world[2]];
+        outside += u32::from(!page(far, half).meets(Some(b), at));
+        assert!(page(far, half).meets(None, at), "an unknown box is drawn");
+    }
+    assert!(on_page == 3000 && outside > 2900, "{outside} left out of {on_page}");
+    // a bud word and a fig tag are not bounded
+    let tagged = |bits| DrawBox::of(&[PropVertex { pad: bits, ..PropVertex::default() }]);
+    assert!(tagged((-7.0f32).to_bits()).is_none() && tagged(0x5c00_0001).is_none() && tagged(0.5f32.to_bits()).is_some());
+}
