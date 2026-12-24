@@ -1822,7 +1822,8 @@ pub(crate) mod tests {
 
     #[test]
     fn planet_canberra_pinned_collision_and_retirement() -> Result<()> {
-        with_canberra("collision", |path| {
+        // (the live city's wall wear stays out of a package's pinned buildings)
+        with_canberra("collision", |path| eo_kit::condition::with(true, || {
             // Independent node means from the original, unclosed rings (16, 8, 8, 5 nodes).
             pinned_region(
                 path,
@@ -1835,7 +1836,7 @@ pub(crate) mod tests {
                 ],
                 59966,
             )
-        })
+        }))
     }
 
     fn pinned_region(
