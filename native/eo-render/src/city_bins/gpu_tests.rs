@@ -213,6 +213,9 @@ fn a_kind_that_gave_up_its_class_draws_the_same_and_has_its_shaders_when_it_retu
         let toggles = [("city_solid", 1), ("city_bins", u32::from(on)), FEW[0], FEW[1]];
         crate::lab::set_toggles(Some(toggles.map(|(k, v)| (k.to_string(), v.to_string())).into()));
     };
+    // (put back however the test ends: kept builders are keyed by the device, and the next
+    // test's device compares equal)
+    let _restore = Restore;
     crate::lab::keep_builders(true);
     crate::city_solid::set_on(true);
     set_on(true);
@@ -249,6 +252,10 @@ fn a_kind_that_gave_up_its_class_draws_the_same_and_has_its_shaders_when_it_retu
             });
             hold(&r, false);
             println!("turn {turn}\n  {}", r.city_bins_status());
+            // What covers most of the screen has a class and its own shader, also on the way
+            // back, when every class belongs to a kind still in view.
+            let own = r.city_bins_status()["pixels_with_their_materials_shader"].as_f64().unwrap();
+            assert!(own > 0.5, "turn {turn}: the large kinds are on the lists' shaders: {}", r.city_bins_status());
             for (t, picture) in ["depth", "colour", "A", "B", "N", "C", "D", "K"].into_iter().enumerate() {
                 let (pixels, farthest) = off(&runs[0], &runs[1], t);
                 println!("  {picture}: {pixels} pixels differ, by {farthest:.2} of what rounding can do");
@@ -259,11 +266,18 @@ fn a_kind_that_gave_up_its_class_draws_the_same_and_has_its_shaders_when_it_retu
         }
         assert!(number(&r, "kinds_replaced") >= 3 && number(&r, "failed") == 0, "{}", r.city_bins_status());
     })));
-    set_on(false);
-    crate::city_solid::set_on(false);
-    crate::lab::set_toggles(None);
-    crate::lab::keep_builders(false);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+struct Restore;
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        set_on(false);
+        crate::city_solid::set_on(false);
+        crate::lab::set_toggles(None);
+        crate::lab::keep_builders(false);
+    }
 }
 
 fn set(on: bool, surfaces: bool) {

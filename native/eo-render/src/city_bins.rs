@@ -142,9 +142,33 @@ struct Params {
     classes: [u32; 16],
 }
 
-/// `State` of city_bins.wgsl in words: frame, words, total, crowded, unknown, then its three lists.
+/// `State` of city_bins.wgsl in words: frame, words, total, crowded, unknown, then its three lists
+/// of a word a bin, then the kinds without a class and their pixels.
 const HEAD: usize = 5;
-const STATE: usize = HEAD + 3 * BINS;
+const LOOSE: usize = 16;
+const STATE: usize = HEAD + 3 * BINS + 2 * LOOSE;
+/// The bytes of `State` cleared every frame: all but the frame's number and the last two lists.
+const FRAME_CLEAR: std::ops::Range<u64> = 4..4 * (HEAD + 3 * BINS) as u64;
+/// The bytes cleared when a look has copied them, as `seen` is: those lists add up over the
+/// same frames as `seen`, so the two can be weighed against each other.
+const LOOK_CLEAR: std::ops::Range<u64> = FRAME_CLEAR.end..4 * STATE as u64;
+
+/// A look's counts (`words`: `State`, then `seen`) into the pixels kept by place in `table` and
+/// by kind without a class; half of each look's count stays for the next.
+fn tally(words: &[u32], weight: &mut HashMap<u32, f32>, loose: &mut HashMap<u32, f32>) {
+    let (state, seen) = words.split_at(STATE);
+    for kept in [&mut *weight, &mut *loose] {
+        kept.values_mut().for_each(|w| *w *= 0.5);
+        kept.retain(|_, w| *w > 0.01);
+    }
+    for (key, &n) in seen.iter().enumerate().filter(|(_, n)| **n > 0) {
+        *weight.entry(key as u32).or_default() += n as f32;
+    }
+    let (kinds, pixels) = state[HEAD + 3 * BINS..].split_at(LOOSE);
+    for (&kind, &n) in kinds.iter().zip(pixels).filter(|(_, n)| **n > 0) {
+        *loose.entry(kind).or_default() += n as f32;
+    }
+}
 /// `commands`: a draw for each bin, then the dispatch of `scatter`.
 const DISPATCH: u64 = 16 * BINS as u64;
 
@@ -281,6 +305,12 @@ const SHARE: f32 = 0.002;
 const AT_ONCE: usize = 4;
 /// Looks without a kind after which another may have its class: some ten seconds at 100 frames a second.
 const CLASS_REST: u32 = 64;
+/// A kind without a class takes the class of the kind with the fewest pixels when it covers this
+/// many times as many, and at least this share of the city's, look after look. A kind that was
+/// given a class keeps it at least as long as the other had to wait, so its pixels are counted
+/// before it is measured against the next: two kinds never hand one class to and fro.
+const CLAIM_FACTOR: f32 = 2.0;
+const CLAIM_SHARE: f32 = 0.02;
 /// (`--lamp-kinds`) The share of the city's pixels that is worth a second shader.
 const LAMP_SHARE: f32 = 0.02;
 
@@ -333,6 +363,11 @@ struct Choice {
     unnamed: u32,
     /// Looks since each kind class was last on screen.
     unseen: [u32; KINDS],
+    /// Looks each class has had its kind.
+    held: [u32; KINDS],
+    /// Pixels a look of each kind without a class (kind word + 1), as `weight`.
+    loose: HashMap<u32, f32>,
+    claim: Claim,
     /// Looks to pass over: they counted, at least in part, before a class changed its kind.
     stale: usize,
     /// The shaders of kinds that gave up their class, by kind word and place in `table` less the
@@ -370,6 +405,56 @@ fn class_for(kinds: &[u32; KINDS], unseen: &[u32; KINDS], busy: u32) -> Option<u
     classes.clone().find(|&k| kinds[k] == 0).or_else(|| {
         classes.filter(|&k| unseen[k] >= rest && busy & 1 << k == 0).max_by_key(|&k| (unseen[k], std::cmp::Reverse(k)))
     })
+}
+
+/// The kind that has been waiting for a class of a kind still on screen.
+#[derive(Default)]
+struct Claim {
+    kind: u32,
+    looks: u32,
+}
+
+impl Claim {
+    /// One look: `cover` the pixels of each class's kind, `held` the looks each has had its class,
+    /// `loose` the largest kind without one (kind word + 1) and its pixels, `all` every pixel
+    /// counted. The class to take once `loose` has covered clearly more than the least for
+    /// `wait` looks running; `busy` classes keep their kinds.
+    fn look(
+        &mut self,
+        kinds: &[u32; KINDS],
+        cover: &[f32; KINDS],
+        held: &[u32; KINDS],
+        loose: Option<(u32, f32)>,
+        all: f32,
+        busy: u32,
+        wait: u32,
+    ) -> Option<usize> {
+        let least = (1..=kind_classes())
+            .filter(|&k| kinds[k] != 0 && held[k] >= wait && busy & 1 << k == 0)
+            .min_by(|&a, &b| cover[a].total_cmp(&cover[b]).then(a.cmp(&b)));
+        let claim = least.zip(loose).filter(|&(k, (kind, pixels))| {
+            !kinds.contains(&kind) && pixels > CLAIM_FACTOR * cover[k] && pixels >= CLAIM_SHARE * all
+        });
+        let Some((class, (kind, _))) = claim else {
+            *self = Self::default();
+            return None;
+        };
+        if self.kind != kind {
+            *self = Self { kind, looks: 0 };
+        }
+        self.looks += 1;
+        if self.looks < wait {
+            return None;
+        }
+        *self = Self::default();
+        Some(class)
+    }
+}
+
+/// Looks a kind has to cover clearly more, and keeps a class it took: at least four, for the
+/// counts (half of each look's stays for the next) to say what is on screen.
+fn claim_wait() -> u32 {
+    crate::lab::toggle_u32("city_class_rest", CLASS_REST).max(4)
 }
 
 fn storage(read_only: bool) -> wgpu::BindingType {
@@ -589,6 +674,9 @@ impl CityBins {
                 crowded: 0,
                 unnamed: 0,
                 unseen: [0; KINDS],
+                held: [0; KINDS],
+                loose: HashMap::new(),
+                claim: Claim::default(),
                 stale: 0,
                 shelf: HashMap::new(),
                 replaced: 0,
@@ -802,7 +890,7 @@ impl CityBins {
                 .map(|(i, v)| wgpu::BindGroupEntry { binding: i as u32, resource: wgpu::BindingResource::TextureView(v) })
                 .collect::<Vec<_>>(),
         });
-        enc.clear_buffer(&self.state, 4, None);
+        enc.clear_buffer(&self.state, FRAME_CLEAR.start, Some(FRAME_CLEAR.end - FRAME_CLEAR.start));
         enc.clear_buffer(&self.marks, 0, None);
         {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("city-bins-old"), timestamp_writes: None });
@@ -941,17 +1029,25 @@ impl CityBins {
         if kind == 0 || c.params.kinds.contains(&kind) {
             return;
         }
-        // a shader under way is for the kind its class has now
-        let mut busy = 0u32;
-        for key in c.bins.iter().flatten().filter(|b| b.pipeline.is_none()).filter_map(|b| b.key).chain(c.lamps.iter().filter(|(_, p)| p.is_none()).map(|(k, _)| *k)) {
-            busy |= 1 << self.parts(key).1;
-        }
-        let Some(class) = class_for(&c.params.kinds, &c.unseen, busy) else { return };
+        let Some(class) = class_for(&c.params.kinds, &c.unseen, self.busy(c)) else { return };
+        self.give(c, queue, class, kind);
+    }
+
+    /// The classes with a shader under way: it is for the kind the class has now.
+    fn busy(&self, c: &Choice) -> u32 {
+        let under_way = c.bins.iter().flatten().filter(|b| b.pipeline.is_none()).filter_map(|b| b.key);
+        under_way.chain(c.lamps.iter().filter(|(_, p)| p.is_none()).map(|(k, _)| *k)).fold(0, |busy, key| busy | 1 << self.parts(key).1)
+    }
+
+    /// `class` is `kind`'s from now on; the kind it had, if any, gives it up.
+    fn give(&self, c: &mut Choice, queue: &wgpu::Queue, class: usize, kind: u32) {
         if c.params.kinds[class] != 0 {
             self.leave(c, queue, class);
         }
         c.params.kinds[class] = kind;
         c.unseen[class] = 0;
+        c.held[class] = 0;
+        c.loose.remove(&kind);
         let back: Vec<_> = c.shelf.keys().filter(|(k, _)| *k == kind).copied().collect();
         for at in back {
             let pipeline = c.shelf.remove(&at).expect("a key of the shelf");
@@ -997,12 +1093,20 @@ impl CityBins {
             *unseen = if shown { 0 } else { unseen.saturating_add(1) };
         }
         (c.triangles, c.crowded, c.unnamed) = (state[2], state[3], state[4]);
+        c.held.iter_mut().for_each(|h| *h = h.saturating_add(1));
         self.meet(c, queue, state[4]);
         c.counts.copy_from_slice(&state[HEAD..HEAD + BINS]);
-        c.weight.values_mut().for_each(|w| *w *= 0.5);
-        c.weight.retain(|_, w| *w > 0.01);
-        for (key, &n) in seen.iter().enumerate().filter(|(_, n)| **n > 0) {
-            *c.weight.entry(key as u32).or_default() += n as f32;
+        tally(words, &mut c.weight, &mut c.loose);
+        // (a class that changed just now: these counts are of before)
+        if c.stale == 0 {
+            let mut cover = [0.0f32; KINDS];
+            c.weight.iter().for_each(|(&key, &w)| cover[self.parts(key).1] += w);
+            let loose = c.loose.iter().map(|(&k, &w)| (k, w)).max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)));
+            let (all, busy) = (cover.iter().sum(), self.busy(c));
+            if let Some(class) = c.claim.look(&c.params.kinds, &cover, &c.held, loose, all, busy, claim_wait()) {
+                let (kind, _) = loose.expect("a claim is for a kind");
+                self.give(c, queue, class, kind);
+            }
         }
         let all: f32 = c.weight.values().sum();
         let has = |key: u32| c.failed.contains(&key) || c.bins.iter().flatten().any(|b| b.key == Some(key));
@@ -1136,7 +1240,7 @@ impl CityBins {
     /// Between the two steps. `most`: the most commands any of the lists was drawn with.
     pub(crate) fn sort(&self, enc: &mut wgpu::CommandEncoder, frame: &Frame, most: u32) {
         let t = &frame.targets;
-        enc.clear_buffer(&self.state, 4, None); // (all but the frame's number)
+        enc.clear_buffer(&self.state, FRAME_CLEAR.start, Some(FRAME_CLEAR.end - FRAME_CLEAR.start));
         enc.clear_buffer(&self.marks, 0, None);
         {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("city-bins"), timestamp_writes: None });
@@ -1162,6 +1266,7 @@ impl CityBins {
             enc.copy_buffer_to_buffer(&self.state, 0, &look.buf, 0, self.state.size());
             enc.copy_buffer_to_buffer(&self.seen, 0, &look.buf, self.state.size(), self.seen.size());
             enc.clear_buffer(&self.seen, 0, None);
+            enc.clear_buffer(&self.state, LOOK_CLEAR.start, Some(LOOK_CLEAR.end - LOOK_CLEAR.start));
             look.stage.store(COPIED, Ordering::Release);
         }
     }
