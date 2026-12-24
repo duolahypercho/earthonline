@@ -54,6 +54,9 @@ pub const MOTION_REFRESH_SWITCHES: [&str; 2] =
 // Compile the pinned placement module and the Earth scheduling hook in
 // one scope. This lets the hook give a slot priority without exposing
 // mutable slot or bucket storage to the rest of the renderer.
+#[path = "lumen/radiance_holes.rs"]
+mod holes;
+
 macro_rules! placement_with_refresh {
     (#[path = $port:literal] mod $module:ident; $($extension:item)*) => {
         mod $module {
@@ -150,6 +153,7 @@ mod motion_tests {
             adaptive: AdaptiveConvergence::new(),
             scratch_resets: vec![],
             scratch_updates: vec![],
+            changed: vec![],
             stats: RadianceCacheStats::default(),
             converge_frames: 0,
         }
@@ -1372,6 +1376,8 @@ struct RcRuntimeState {
     adaptive: AdaptiveConvergence,
     scratch_resets: Vec<u32>,
     scratch_updates: Vec<[u32; 4]>,
+    /// (`--local-light-updates`) changed boxes not yet used to order the probes.
+    changed: Vec<(Vec3, Vec3)>,
     stats: RadianceCacheStats,
     /// Full-budget convergence countdown (96 frames on cold start / teleport = 6 full passes over
     /// all 16,128 probes; 8 frames on small walking slice scrolls) before cruising at 512 probes/frame.
@@ -1447,6 +1453,8 @@ pub struct RadianceCache {
     relocate: Option<wgpu::ComputePipeline>,
     revalidate: Option<(wgpu::ComputePipeline, wgpu::BindGroup)>,
     /// (`--radiance-motion-moving-only`) the guard over the moving instances.
+    /// (`--local-light-updates`) revoked probes first (`radiance_holes.rs`).
+    holes: Option<holes::Gpu>,
     revalidate_moving: Option<(crate::rt_gi::lumen::speed::Experiment, wgpu::ComputePipeline)>,
     /// (`--traced-near-hits`) relocation and motion check on the near query.
     near: Option<[wgpu::ComputePipeline; 2]>,
@@ -1736,6 +1744,7 @@ impl RadianceCache {
             }))
         });
         let relocate = native.then(|| make_pipe("lrc_relocate", &bgl_empty, &bgl_blend_vis));
+        let holes = native.then(|| holes::Gpu::new(device, &probe_state_buf, &update_list_buf));
         let near = (native && crate::rt_near::build()).then(|| {
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("radiance_cache.wgsl, near hits"),
@@ -1803,6 +1812,7 @@ impl RadianceCache {
             relocate,
             revalidate,
             revalidate_moving,
+            holes,
             near,
             any_hit,
             pipe_trace,
@@ -1817,6 +1827,7 @@ impl RadianceCache {
                 adaptive: AdaptiveConvergence::new(),
                 scratch_resets: Vec::with_capacity(TOTAL_PROBES),
                 scratch_updates: Vec::with_capacity(MAX_ACTIVE_PROBES),
+                changed: Vec::new(),
                 stats: RadianceCacheStats::default(),
                 converge_frames: 96,
             }),
@@ -1973,19 +1984,25 @@ impl RadianceCache {
         if let Some(grid) = &mut st.native {
             grid.source.local = local;
         }
+        // (kept until a change takes them: a box is noted before the frame whose TLAS has it)
+        st.changed.append(&mut changed);
+        st.changed.truncate(64);
         let before = st.native.as_ref().map_or(0, |g| g.source.local_changes);
         let revalidate = st.observe_source(generation, lights, lighting);
+        let changed_now = st.native.as_ref().is_some_and(|g| g.source.local_changes > before);
+        let mut boxes = if changed_now { std::mem::take(&mut st.changed) } else { Vec::new() };
         if let Some(grid) = &mut st.native
-            && grid.source.local_changes > before
+            && changed_now
         {
-            let (kept, first) = grid.refresh_first(camera_pos, &mut changed);
+            grid.holes.changed();
+            let (kept, first) = grid.refresh_first(camera_pos, &mut boxes);
             crate::cache_log::note("radiance_cache", "kept over a static change", kept as u64);
             crate::cache_log::note("radiance_cache", "traced first after a static change", first as u64);
         }
         let rays_per_probe = if st.native.is_some() {
             MAX_RAYS_PER_PROBE
         } else { self.config.rays_per_probe.clamp(8, MAX_RAYS_PER_PROBE) };
-        let RcRuntimeState { scheduler, adaptive, scratch_resets, scratch_updates, stats, converge_frames, native, motion } = &mut *st;
+        let RcRuntimeState { scheduler, adaptive, scratch_resets, scratch_updates, stats, converge_frames, native, motion, changed: _ } = &mut *st;
         let adaptive_step = match lighting {
             Some(snap) => adaptive.step(snap, self.config.hysteresis, self.config.adaptive_convergence),
             None => adaptive.step_camera_only(camera_pos, self.config.hysteresis, self.config.adaptive_convergence),
@@ -2061,6 +2078,12 @@ impl RadianceCache {
             queue.write_buffer(&self.update_list_buf, 0, bytemuck::cast_slice(scratch_updates));
         }
 
+        let holes = self.holes.as_ref().filter(|_| local && active > 0);
+        if let (Some(holes), Some(grid)) = (holes, native.as_mut()) {
+            let (number, room) = grid.room;
+            holes.begin(queue, &mut grid.holes, number, room, active);
+        }
+
         let native_ts = probe_ts.filter(|_| self.lumen_radiance_cache_active());
         let ts = ts.or_else(|| native_ts.map(|(q, base)| (q, base + crate::lighting::Q_LUMEN_RADIANCE)));
         let timed_motion = revalidate && native_ts.is_some();
@@ -2108,6 +2131,10 @@ impl RadianceCache {
             });
             pass.set_bind_group(0, rt_scene.bind_group(), &[]);
             if !timed_motion { prepare(&mut pass); }
+            if let Some(holes) = holes {
+                holes.encode(&mut pass);
+                pass.set_bind_group(0, rt_scene.bind_group(), &[]);
+            }
             if active > 0 {
                 if let Some(relocate) = &self.relocate {
                     pass.set_pipeline(near.map_or(relocate, |n| &n[0]));
@@ -2154,6 +2181,10 @@ impl RadianceCache {
                 pass.set_bind_group(2, &self.bg_commit_vis, &[]);
                 pass.dispatch_workgroups(active as u32, 1, 1);
             }
+        }
+
+        if let Some(holes) = holes {
+            holes.read_back(enc);
         }
 
         stats.traced_frames += 1;
