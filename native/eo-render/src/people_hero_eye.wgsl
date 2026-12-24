@@ -835,7 +835,7 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
         if (e <= 1e-4) {
             continue;
         }
-        let rad_raw = li.color * e * select(1.0, 0.26, sm_enc_e > 0.05 && li.kind >= 4u && li.cos_outer < 0.0);
+        let rad_raw = li.color * e * select(1.0, select(0.26, 1.0, HF_CROWD_LAMPS), sm_enc_e > 0.05 && li.kind >= 4u && li.cos_outer < 0.0);
         let rl = lk_luma(rad_raw);
         let rad = select(rad_raw, rad_raw * (6.0 / max(rl, 1e-4)), rl > 6.0);
         if (direct_eye) {
