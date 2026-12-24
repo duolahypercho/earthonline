@@ -110,7 +110,7 @@ pub(crate) fn probe_rays(source: &str, cull: bool) -> String {
     let (list, groups) = parts(crate::wgsl!("probe_waves.wgsl"), "// wave:list\n");
     s.push_str(list);
     s.push_str(groups);
-    split_query(s)
+    super::probe_filter::appended(split_query(s))
 }
 
 /// The header of a kernel over every ray of the listed probes.
@@ -146,7 +146,7 @@ pub(crate) fn probe_shade(source: &str) -> String {
     s.push_str(&tail);
     s.push_str(ray_declarations());
     s.push_str(probe_declarations());
-    split_query(s)
+    super::probe_filter::appended(split_query(s))
 }
 
 // ---- the listed receivers ----

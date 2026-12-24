@@ -666,6 +666,7 @@ pub const REBUILT_ELSEWHERE: &[&str] = &[
     "water_velocity.wgsl",
     "lumen/probe_trace.wgsl", // optional screen probes require launch-time resources
     "lumen/probe_cull.wgsl",
+    "lumen/probe_filter.wgsl",
     "rt_scene/waves.wgsl",
     "lumen/fallback_list.wgsl",
     "lumen/fallback_waves.wgsl",

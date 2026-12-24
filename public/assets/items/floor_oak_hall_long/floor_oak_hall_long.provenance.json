@@ -1,5 +1,5 @@
 {
- "version": "items-floor_oak_hall_long-v2",
+ "version": "items-floor_oak_hall_long-v3",
  "title": "oak strip floor, 57 mm, hall long",
  "author": "Charlotte Baglioni, Dario Barresi and Jenelle van Heerden (scans); boards and wear by script",
  "page": "https://polyhaven.com/a/old_wooden_floor_01",
@@ -8,23 +8,23 @@
  "front": "+Z",
  "changes": [
   "single boards of straight and cathedral oak grain cut from two scanned CC0 strip floors at their joints, 57 mm wide at true grain scale",
-  "joined by 8 cm crossfades into 3.48 m strips; one hue and chroma set in Oklab, lightness and grain range from a reference photo; wear by distance from the walls, dirt-filled gaps and fine scratches by script",
+  "joined by 8 cm crossfades into 3.48 m strips; one hue, chroma and lightness, the mean of the scanned boards, set in Oklab; differences between and inside boards from a reference photo, less the display contrast; wear by distance from the walls, dirt-filled gaps and fine scratches by script",
   "every board its own geometry: cupped top (by its normals), micro bevel, skirt; height within 0.15 mm, roll within 0.12 degrees"
  ],
  "pivotAnchor": "centre of the main floor rectangle at floor level; top surface 2 mm above",
  "assets": {
   "floor_oak_hall_long": {
-   "path": "external/household-items/floor_oak_hall_long/floor_oak_hall_long.glb",
-   "sha256": "08c088301cb639dc73be4dc3b5146dd2ebc59152081f793e5758506245f27313",
-   "bytes": 10955752,
+   "path": "external/household-items/floor_oak_hall_long/floor_oak_hall_long-be7f6ebd.glb",
+   "sha256": "be7f6ebd751dd74bb76dc8627115c2edfb4fc3237239f7bc5b2db970f6e65339",
+   "bytes": 11804276,
    "triangles": 1674,
    "dimensionsM": [
     1.04,
     0.0022,
     4.896
    ],
-   "sourceSha256": "08c088301cb639dc73be4dc3b5146dd2ebc59152081f793e5758506245f27313",
-   "sourceBytes": 10955752
+   "sourceSha256": "be7f6ebd751dd74bb76dc8627115c2edfb4fc3237239f7bc5b2db970f6e65339",
+   "sourceBytes": 11804276
   }
  },
  "sourceFiles": [
@@ -89,8 +89,8 @@
    "scans.py": "a17d9f85e959b1d3f74a1d80c5256acebd5f0319d1af7f2fdd1d348ef50e4c5a",
    "measure.py": "665c2d59699dd6cfad2531e6b514e162a69e534638f3ec322bc8ed0d83c3af18",
    "atlas.py": "5294f7b623a39fa865796d41397bf5a4d571f5ac7c2a1ea3df91db2e409028ee",
-   "pieces.py": "6e696fccd6abbfa76c8ee938c1473a4447bfda3fabde718cf83c302f29aacf52",
-   "spec.py": "e5317f3409f5265730ef86cbafbe6ff2d5d603bc74ce0f0033566205bac91f51",
+   "pieces.py": "3b03020d8d9979c2f90beeb5d2dee0a72fb5489383bb884001f8b458a25cd795",
+   "spec.py": "0aedc6e9c045ade43fb6102f2cd967e6a7f1d7e68dca1b8b2095e6749a2d1e47",
    "common.py": "39c7f902f5e3109565f8fb4d879254d143abf1ae54d9133227f2297578d3403e",
    "glbw.py": "6570b459647820bfce210e7991b88d78efeee787abbd5e35f070d63094aea0b7",
    "uvlib.py": "48ac3c6de8c402eb791f3058e51eeb79fa76baf2e3b263e834ce9d511765322b"

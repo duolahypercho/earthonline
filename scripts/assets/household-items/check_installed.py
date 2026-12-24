@@ -296,6 +296,11 @@ def point(v):
     return isinstance(v, list) and len(v) == 3 and all(isinstance(c, (int, float)) and math.isfinite(c) for c in v)
 
 
+def paths(name, key, sha):
+    """what an item's file may be called: its plain name, or with its hash where another build still reads the plain one."""
+    return f'{ROOT_REL}/{name}/{key}.glb', f'{ROOT_REL}/{name}/{key}-{str(sha).lower()[:8]}.glb'
+
+
 def check_item(repo, root, name, use, fails):
     """The item's files against its provenance; {key: Glb} of the sound ones."""
     base = os.path.join(repo, TEXT_DIR, name)
@@ -323,12 +328,12 @@ def check_item(repo, root, name, use, fails):
     glbs = {}
     for key, e in sorted(entries.items()):
         rel = e.get('path', '')
-        if rel != f'{ROOT_REL}/{name}/{key}.glb':
+        if rel not in paths(name, key, e.get('sha256', '')):
             fails.append(f'{name}: {key} has path {rel!r}')
             continue
-        path = os.path.join(root, name, key + '.glb')
+        path = os.path.join(root, rel[len(ROOT_REL) + 1:])
         if not os.path.isfile(path):
-            fails.append(f'{name}: {key}.glb is missing')
+            fails.append(f'{name}: {os.path.basename(path)} is missing')
             continue
         with open(path, 'rb') as f:
             data = f.read()
@@ -492,7 +497,13 @@ def check_manifest(repo, root, fails):
     for d in sorted(os.listdir(root) if os.path.isdir(root) else []):
         if os.path.isdir(os.path.join(root, d)):
             for n in sorted(os.listdir(os.path.join(root, d))):
-                if f'{d}/{n}' not in listed and not n.startswith('.'):
+                if f'{d}/{n}' in listed or n.startswith('.'):
+                    continue
+                # another version of a listed file: a build of another tree reads it
+                key = re.sub(r'(-[0-9a-f]{8})?\.glb$', '', n)
+                if any(re.fullmatch(re.escape(f'{d}/{key}') + r'(-[0-9a-f]{8})?\.glb', p) for p in listed):
+                    print(f'NOTE {d}/{n}: not this tree\'s version')
+                else:
                     fails.append(f'{d}/{n}: not in the list')
 
 

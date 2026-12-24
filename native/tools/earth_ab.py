@@ -38,6 +38,14 @@ def pairs(items, what="toggle", form="NAME=VALUE"):
     return out
 
 
+def response_frames(text):
+    """`1,2,4` as whole frame numbers."""
+    try:
+        return [int(part) for part in text.split(",")]
+    except ValueError:
+        sys.exit(f"--response {text}: write frame numbers, as 1,2,4,8")
+
+
 def files(items):
     return {k: str(Path(v).expanduser().resolve()) for k, v in pairs(items, "asset", "PATH_IN_TREE=FILE").items()}
 
@@ -68,6 +76,7 @@ def main():
     p.add_argument("--rounds", type=int)
     p.add_argument("--capture-frames", type=int)
     p.add_argument("--no-timing", action="store_true")
+    p.add_argument("--response", metavar="FRAMES", help="1,2,4,...: the linear picture at these frames after the toggles change, no cut; then back")
     p.add_argument("--no-pictures", action="store_true")
     p.add_argument("--hour", type=float, help="0 to 24: both sides timed and drawn at this hour (the game's own comes back after the job)")
     p.add_argument("--weather", help="the same for the weather: clear, rain, ...")
@@ -107,6 +116,8 @@ def main():
                    capture_frames=a.capture_frames, shots=a.shots, timing=False if a.no_timing else None, captures=False if a.no_pictures else None,
                    keep_new=True if a.keep else None, hour=a.hour, weather=a.weather,
                    place_agents=True if a.agents else None, moving=True if a.moving else None)
+        if a.response:
+            job["response"] = dict(frames=response_frames(a.response))
         if a.clip or a.clip_file:
             job["clip"] = dict(file=a.clip_file) if a.clip_file else dict(seconds=a.clip, fps=a.fps)
         answer = ab.run(a.home, job, a.wait, say)

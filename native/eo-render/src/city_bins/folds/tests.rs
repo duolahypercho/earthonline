@@ -97,6 +97,24 @@ fn records_go_where_their_facts_say() {
     assert_eq!(at(&back, 1, 0), base[1] | 1 << 31);
 }
 
+/// A record written into another class while the game runs: the class's shader is built from a
+/// record that was made with its numbers, never from the one that moved in.
+#[test]
+fn a_record_that_moved_in_lends_no_constants() {
+    let brick = GpuMaterial { layer: 2, ..plain() };
+    let materials = [plain(), brick];
+    let mut classes = Classes::new(&materials, 16);
+    classes.cases.insert(0);
+    let all: HashSet<usize> = [0, 1].into();
+    classes.edit(0, brick);
+    let table = classes.assign(ALL, &all, &all, |_| false);
+    for variant in 0..VARIANTS {
+        let class = table[variant] as usize;
+        assert_eq!(classes.one[class], 1, "variant {variant}");
+        assert_eq!(classes.folds[class] & MATERIAL, 0, "variant {variant}");
+    }
+}
+
 #[test]
 fn a_used_up_pool_claims_nothing() {
     let materials = [plain()];

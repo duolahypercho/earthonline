@@ -12,17 +12,17 @@
  "pivotAnchor": "centre of the rectangle at floor level; top surface 2 mm above",
  "assets": {
   "floor_threshold_oak_081": {
-   "path": "external/household-items/floor_threshold_oak_081/floor_threshold_oak_081.glb",
-   "sha256": "1d58bf0a4152ff8fa8446ec0f3287ab6087e0054d9b25b153645b7f0465c0563",
-   "bytes": 10831248,
+   "path": "external/household-items/floor_threshold_oak_081/floor_threshold_oak_081-15073901.glb",
+   "sha256": "15073901abcd4813d8af6f1f6cce211a641de0b7e27b5e915f1cbb3edaef5323",
+   "bytes": 11679772,
    "triangles": 36,
    "dimensionsM": [
     0.813,
     0.002,
     0.12
    ],
-   "sourceSha256": "1d58bf0a4152ff8fa8446ec0f3287ab6087e0054d9b25b153645b7f0465c0563",
-   "sourceBytes": 10831248
+   "sourceSha256": "15073901abcd4813d8af6f1f6cce211a641de0b7e27b5e915f1cbb3edaef5323",
+   "sourceBytes": 11679772
   }
  },
  "sourceFiles": [

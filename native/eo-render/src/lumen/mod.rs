@@ -6,6 +6,7 @@ pub(crate) mod hit_cache;
 pub(crate) mod isolated;
 pub(crate) mod jitter;
 pub(crate) mod motion_guard;
+pub(crate) mod probe_filter;
 pub(crate) mod probe_share;
 pub(crate) mod scene;
 pub(crate) mod screen;
@@ -95,6 +96,8 @@ launch!(
 pub(super) struct Targets {
     pub bytes: u64,
     pub atlas: wgpu::TextureView,
+    /// The atlas after the filter, and the group that makes it.
+    pub filtered: Option<(wgpu::TextureView, wgpu::BindGroup)>,
     pub trace: wgpu::BindGroup,
     pub full: (u32, u32),
     /// (`--ray-waves`) made on the first frame that traces in waves.
@@ -304,6 +307,8 @@ pub(super) struct Pass {
     pub cull: speed::Experiment,
     /// (`--ray-waves`) the trace as a ray kernel and a shade kernel (waves.rs).
     pub waves: Option<waves::ProbeWaves>,
+    /// (`--probe-spatial-filter`) after the trace, before the gather.
+    pub filter: Option<probe_filter::Filter>,
     layout: wgpu::BindGroupLayout,
 }
 
@@ -316,8 +321,12 @@ impl Pass {
         cache: Option<&wgpu::BindGroupLayout>,
         cells: Option<&std::sync::Arc<hit_cache::Cells>>,
     ) -> Self {
-        Self::build(d, scene, frame, &[output], cache, cells, &super::lumen_source(true, false), &hit_cache::PROBES,
-            |culled| culled)
+        let source = super::lumen_source(true, false);
+        let filter = probe_filter::build().then(|| probe_filter::Filter::new(d, scene.bind_group_layout(), frame, output, &source));
+        let mut pass = Self::build(d, scene, frame, &[output], cache, cells, &source, &hit_cache::PROBES,
+            |culled| culled);
+        pass.filter = filter;
+        pass
     }
 
     /// The probe trace of `source`, whose first output is the atlas. `rays`
@@ -374,8 +383,14 @@ impl Pass {
             culled,
             cull,
             waves,
+            filter: None,
             layout,
         }
+    }
+
+    /// What the gather reads.
+    pub fn read<'a>(&self, t: &'a Targets) -> &'a wgpu::TextureView {
+        t.filtered.as_ref().map_or(&t.atlas, |(view, _)| view)
     }
 
     pub fn targets(&self, d: &wgpu::Device, size: (u32, u32)) -> Targets {
@@ -408,10 +423,16 @@ impl Pass {
             layout: &self.layout,
             entries: &entries,
         });
-        let bytes = u64::from(atlas_size.0) * u64::from(atlas_size.1) * 8;
+        let filtered = self.filter.as_ref().map(|filter| {
+            let view = super::target(d, "Lumen filtered radiance", atlas_size, super::GI_FORMAT, store);
+            let group = filter.group(d, &atlas, &view);
+            (view, group)
+        });
+        let bytes = u64::from(atlas_size.0) * u64::from(atlas_size.1) * 8 * (1 + u64::from(filtered.is_some()));
         Targets {
             bytes,
             atlas,
+            filtered,
             trace: ordinary,
             full: size,
             waves: Default::default(),

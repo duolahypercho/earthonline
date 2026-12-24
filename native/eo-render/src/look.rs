@@ -7464,6 +7464,9 @@ impl LookGpu {
         }
         *rooms = clamped;
         *self.interior_volumes_active_mask.lock().unwrap() = None;
+        // (`--city-bin-folds`) the shaders read the new table from this submit on, so no box of
+        // the old one may seal anything: none until `update` has worked them out again
+        self.set_seal_boxes(None);
         *self.interior_enclosure_synced.lock().unwrap() = None;
     }
 

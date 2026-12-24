@@ -331,7 +331,8 @@ enum Place {
     Lamps(u32),
 }
 
-type Built = (Place, anyhow::Result<RenderPipeline>);
+/// The `u64`: [`Choice::epoch`] when it was asked for.
+type Built = (Place, u64, anyhow::Result<RenderPipeline>);
 
 /// One bin: the place in `table` of the material it is for (none for a list's
 /// own), and its shader once it is built.
@@ -358,6 +359,9 @@ struct Choice {
     lampless: HashSet<u32>,
     /// Pixels a look, by place in `table`; half of each look's count stays for the next.
     weight: HashMap<u32, f32>,
+    /// (`--city-bin-folds`) counts the changes of the bits: a shader of a bin asked for before
+    /// the last one is for other folds, and is dropped when it arrives.
+    epoch: u64,
     /// Which record has which class, and what each class claims (folds.rs).
     classes: folds::Classes,
     /// (`--city-bin-folds`) what `material_class` was last written for: the bits and the boxes.
@@ -692,6 +696,7 @@ impl CityBins {
                 lamps: HashMap::new(),
                 lampless: HashSet::new(),
                 weight: HashMap::new(),
+                epoch: 0,
                 classes,
                 folded: (0, vec![]),
                 edited: false,
@@ -743,10 +748,10 @@ impl CityBins {
 
     /// Runs `build` on a thread of its own and sends what it made to `begin_frame`.
     fn build(&self, c: &Choice, place: Place, build: impl FnOnce(&wgpu::Device) -> RenderPipeline + Send + 'static) {
-        let (d, sender) = (self.device.clone(), c.sender.clone());
+        let (d, sender, epoch) = (self.device.clone(), c.sender.clone(), c.epoch);
         let run = move || {
             let built = pipeline_threads::detach(|| pipeline_threads::checked(&d, || Ok(build(&d)))).0;
-            let _ = sender.send((place, built)); // (the renderer may be gone)
+            let _ = sender.send((place, epoch, built)); // (the renderer may be gone)
         };
         std::thread::Builder::new().name("city-bins".into()).spawn(run).expect("a thread for a shader");
     }
@@ -782,8 +787,12 @@ impl CityBins {
     /// Before a frame is recorded: takes in finished shaders and what earlier frames showed.
     pub(crate) fn begin_frame(&self, queue: &wgpu::Queue) {
         let mut c = self.choice.lock().unwrap();
-        while let Ok((place, built)) = c.built.try_recv() {
-            self.install(&mut c, queue, place, built);
+        while let Ok((place, epoch, built)) = c.built.try_recv() {
+            // (the lists' own shaders and the face passes are the same whatever the folds)
+            let folded = matches!(place, Place::Lamps(_)) || matches!(place, Place::Bin(at) if at >= LISTS.len());
+            if !(folded && epoch != c.epoch) {
+                self.install(&mut c, queue, place, built);
+            }
         }
         for look in &self.looks {
             match look.stage.load(Ordering::Acquire) {
@@ -1231,6 +1240,7 @@ impl CityBins {
             return;
         }
         if c.folded.0 != bits {
+            c.epoch += 1;
             for at in LISTS.len()..BINS {
                 if let Some(key) = c.bins[at].as_ref().and_then(|b| b.key) {
                     self.send(queue, key, self.parts(key).0);

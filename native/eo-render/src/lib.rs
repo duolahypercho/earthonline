@@ -64,6 +64,7 @@ pub mod city_bins; // (`--city-bins`)
 pub mod city_clusters; // (`--city-clusters`)
 pub mod city_counts; // (`--city-counts`)
 pub mod light_by_cause; // (`--light-by-cause`)
+pub mod bounce_by_ray; // (`--bounce-by-ray`)
 pub mod model_lods; // (`--model-lods`)
 pub mod glass_runs; // (`--glass-by-material`)
 pub mod seamless_detail; // (`--seamless-detail`) no light grid where the close-range grain repeats
@@ -178,6 +179,7 @@ pub mod props_leaf_vein; // (`--leaf-venation`, opt-in) the leaves' venation pro
 pub mod props_yards; // the rear-yard fence's model (`--yard-detail`)
 pub mod props_page_cull; // (`--posed-page-cull`) the sun pages' own prop lists
 pub mod shadow_local; // (`--local-shadow-updates`) a write drops only the sun pages it can change
+pub mod ray_guards; // (`--mirror-shell-late`, `--leaf-query-cards-only`) rays not worth tracing
 pub mod reflect_read_only; // (`--reflect-read-only`) no reflection ray the composite never reads
 pub mod veg_family; // the vegetation families: every props render model's family, or not a plant (VEGETATION-PLAN V0)
 pub mod yards; // the rear yards' ground classes in the terrain's shader (`--yard-detail`)
@@ -4292,6 +4294,18 @@ impl Renderer {
         self.cc0.clear_headers(&ctx.queue);
         self.rebuild_draw_bgs(&ctx.device);
         b
+    }
+
+    /// Writes the CC0 tables again while the game runs (the lab's A/B of a set), and tells the
+    /// bins which records carry a tag now. `false`: the tables are not attached.
+    pub fn cc0_write_tables(&self, queue: &wgpu::Queue, mats: &[u8], layers: &[u8]) -> bool {
+        let Some((mats_buf, layers_buf)) = self.cc0.table_buffers() else { return false };
+        queue.write_buffer(mats_buf, 0, mats);
+        queue.write_buffer(layers_buf, 0, layers);
+        if let Some(b) = &self.city_bins {
+            b.tags_written(queue, bytemuck::cast_slice(mats));
+        }
+        true
     }
 
     /// every layer is written: the tables, the switch, and the arrays bound in group 0.
