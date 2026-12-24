@@ -715,6 +715,7 @@ pub const REBUILT_ELSEWHERE: &[&str] = &[
     "rt_shadow.wgsl",
     "rt_restir_di.wgsl",
     "restir_di.wgsl",
+    "restir_di/penumbra.wgsl",
     "cache_visibility.wgsl",
     // the hero people (`--npc-hero`), their probe; the hybrid rooms; the far shadow map, the
     // landmarks' wires and the far lamps (attached with the far layer); the probe grid's sky
