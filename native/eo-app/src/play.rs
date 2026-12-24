@@ -7439,6 +7439,54 @@ mod house_tests {
         assert!(p.character.grounded && (p.character.feet().y - y).abs() < 0.03,
             "walker at {:?}, drawn deck at {y}", p.character.feet());
     }
+    /// The planner's city built beside the load is the one the kit's thread built for itself:
+    /// every record, and every building planned from it with its drawn materials and measured
+    /// roof colour, under a launch's switches.
+    #[test]
+    #[ignore = "plans the whole city twice: EO_LOAD_ARGS=<file> ... --ignored the_early_planner_city"]
+    fn the_early_planner_city_is_the_kit_threads_own() {
+        use std::hash::Hasher as _;
+        let _guard = world_lock();
+        let given: Vec<String> = std::env::var("EO_LOAD_ARGS")
+            .map(|f| std::fs::read_to_string(f).unwrap().lines().map(str::to_owned).collect())
+            .unwrap_or_default();
+        let (_, _, globals) = parse_full(&given).unwrap();
+        globals.apply();
+        let paths = eo_data::DataPaths::discover().unwrap();
+        let city = std::sync::Arc::new(eo_data::City::load(&paths).unwrap());
+        let early = crate::planner_city_job(city.clone(), paths.repo_root.clone()).join().unwrap().unwrap();
+        // as the kit's thread built it
+        eo_data::roof_colours::install(&paths.repo_root);
+        assert!(!eo_data::roof_colours::cache_tag().is_empty(), "the roof colour table is here");
+        let tenancy = eo_kit::tenancy::Tenancy::load(&paths.repo_root).unwrap();
+        let later = eo_kit::city::KitCity::build(&city, &tenancy, &eo_kit::city::load_exclusions());
+        let digest = |kc: &eo_kit::city::KitCity| -> (usize, Vec<u64>) {
+            let part = kc.records.len().div_ceil(16).max(1);
+            std::thread::scope(|s| {
+                let parts: Vec<_> = kc.records.chunks(part).enumerate().map(|(n, records)| s.spawn(move || {
+                    let mut h = std::collections::hash_map::DefaultHasher::new();
+                    let mut planned = 0;
+                    for (i, rec) in records.iter().enumerate() {
+                        let at = (n * part + i) as u32;
+                        h.write(format!("{rec:?}{}", kc.excluded.contains(&(at as usize))).as_bytes());
+                        if let Some(p) = eo_kit::pipeline::plan_building(rec, &kc.world, at, 0.0) {
+                            planned += 1;
+                            let drawn = eo_kit::pipeline::drawn_materials(&p, 0);
+                            h.write(format!("{:?}{:?}{:?}{drawn:?}", p.classified, p.street_returns, p.plan).as_bytes());
+                        }
+                    }
+                    (planned, h.finish())
+                })).collect();
+                let done: Vec<(usize, u64)> = parts.into_iter().map(|t| t.join().unwrap()).collect();
+                (done.iter().map(|d| d.0).sum(), done.iter().map(|d| d.1).collect())
+            })
+        };
+        let (a, b) = (digest(&early), digest(&later));
+        eprintln!("planner city: {} records, {} planned, both ways", early.records.len(), a.0);
+        assert!(a.0 > 100_000);
+        assert_eq!(a, b);
+    }
+
     /// The start's processor work with a launch's own switches, for its `startup:` lines
     /// (`EO_LOAD_ARGS`: a file with one argument a line). No window and no device.
     #[test]

@@ -3393,6 +3393,22 @@ fn set_tree_list_switches(args: &Args) {
 
 /// `play_solids`: play's collision world will take the drawn solids (eo-player solids.rs):
 /// the landmarks' meshes are kept for it and the planner's city shared with it.
+/// The planner's city on a thread of its own, started as soon as the city is loaded.
+///
+/// What it reads that somebody in this process sets: the roof colours (installed here first, as
+/// the kit's thread does; the build itself holds none, the planner reads them later), and the
+/// ground and height scales (`eo_data::groundscale`, set by the switches before `City::load`
+/// reads them). Its other inputs are the city, the tenancy files and the exclusions file.
+/// `eo_kit`'s planning switches, the street's options and the wall and plant settings are read
+/// when a building is planned, not here.
+fn planner_city_job(city: Arc<City>, repo_root: std::path::PathBuf) -> std::thread::JoinHandle<Result<Arc<eo_kit::city::KitCity>, String>> {
+    std::thread::spawn(move || {
+        eo_data::roof_colours::install(&repo_root);
+        let tenancy = eo_kit::tenancy::Tenancy::load(&repo_root)?;
+        Ok(Arc::new(eo_kit::city::KitCity::build(&city, &tenancy, &eo_kit::city::load_exclusions())))
+    })
+}
+
 fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool) -> Result<World> {
     let mut laps = startup::Laps::new();
     let launch = std::env::args().skip(1).collect::<Vec<_>>();
@@ -3456,16 +3472,9 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     let t = Instant::now();
     let city = Arc::new(City::load(&paths)?);
     let city_ms = t.elapsed().as_secs_f64() * 1e3;
-    // the planner's city, once: built beside the load for the walk-in house to be found in, and
-    // handed to the kit's thread (it reads the city, the tenancy and the exclusions, nothing later).
-    let kit_city_job = (eo_render::kit::enterable_houses() && eo_render::enterable::house_interior_detail()).then(|| {
-        let (city, root) = (city.clone(), paths.repo_root.clone());
-        std::thread::spawn(move || {
-            let tenancy = eo_kit::tenancy::Tenancy::load(&root)?;
-            Ok::<_, String>(Arc::new(eo_kit::city::KitCity::build(&city, &tenancy, &eo_kit::city::load_exclusions())))
-        })
-    });
-    let mut kit_city_job = kit_city_job;
+    // (the walk-in house) the planner's city, once: built beside the load, and handed to the kit's thread.
+    let mut kit_city_job = (eo_render::kit::enterable_houses() && eo_render::enterable::house_interior_detail())
+        .then(|| planner_city_job(city.clone(), paths.repo_root.clone()));
     if use_site_driveways {
         let find = |id: &str| city.buildings.iter().find(|b| b.id.trim_start_matches("sf-building-") == id);
         let canopy = find(gas_station::CANOPY_ID).ok_or_else(|| anyhow::anyhow!("missing the fuel canopy's footprint ({})", gas_station::CANOPY_ID))?;
