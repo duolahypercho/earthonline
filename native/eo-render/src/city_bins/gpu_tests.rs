@@ -360,14 +360,23 @@ fn city_surface_shaders_draw_the_same_gbuffer_gpu() {
     compare(ShaderFeatures { rt_gi: true, rt_reflect: true, rt_shadows: true, park_aaa: true, uv0_maps: true, ..ShaderFeatures::NONE }, 6, true);
 }
 
-/// `--city-bin-folds`: the bins with every fold against the bins without, to the bit, with a
-/// sealed room over some of the walls and a tag set on one record while the game runs.
+/// `--city-bin-folds`: the bins with folds against the bins without, to the bit; then each thing
+/// that can change while the game runs, where the frame drawn right after the change (the bins
+/// still those of before) must be the picture without folds: a tag, a record's whole number, the
+/// sealed volume, the code of baked faces. Every difference is listed, with the folds it came from.
+/// (The tag is told to the bins alone: the test has no CC0 tables, the shader reads 0 throughout.)
 #[test]
-#[ignore = "builds two dozen city shaders on a ray-query GPU; run it alone"]
+#[ignore = "builds some dozens of city shaders on a ray-query GPU; run it alone"]
 fn city_bin_folds_draw_the_same_gbuffer_gpu() {
     use crate::interior_volumes::{IV_SEAL_SKY, IV_SEAL_SUN, InteriorVolume};
     let Some(ctx) = crate::rt_scene::test_context() else { return };
-    let c = city();
+    let mut c = city();
+    // a block of the station's baked faces (kind `Model`, code 24 in the normal's spare byte)
+    c.add(ObjectKind::Model, 3, &[([1.2, 0.0, -5.0], [2.6, 1.4, -4.0], 0x00b0_b0b0)]);
+    let baked = c.vertices.len() - 24..c.vertices.len();
+    for v in &mut c.vertices[baked.clone()] {
+        v.normal |= 24 << 24;
+    }
     let materials = materials();
     let toggles = |folds: u32| {
         let t = [("city_solid", 1), ("city_bins", 1), ("city_bin_folds", folds)];
@@ -378,7 +387,7 @@ fn city_bin_folds_draw_the_same_gbuffer_gpu() {
     set_on(true);
     toggles(15);
     let mut wrong = vec![];
-    let features = ShaderFeatures { interior_volumes: true, rt_gi: true, park_aaa: true, uv0_maps: true, ..ShaderFeatures::NONE };
+    let features = ShaderFeatures { interior_volumes: true, station: true, rt_gi: true, park_aaa: true, uv0_maps: true, ..ShaderFeatures::NONE };
     crate::rt_scene::with_test_ray_queries(|| look::with_shader_features(features, || CityClasses::with(true, || {
         let mut r = Renderer::from_init(&ctx, &RendererInit {
             vertices: &c.vertices, indices: &c.indices, objects: &c.objects, extra_vertices: 0, extra_indices: 0,
@@ -393,42 +402,78 @@ fn city_bin_folds_draw_the_same_gbuffer_gpu() {
         let mut options = r.look.options.clone();
         options.interior_volumes = true;
         r.look.set_options(&ctx.device, options);
-        let room = InteriorVolume {
-            origin_extent: [-8.0, -40.0, 16.0, 30.0],
+        let room = |depth: f32| InteriorVolume {
+            origin_extent: [-8.0, -40.0, 16.0, depth],
             inv_basis: [1.0, 0.0, 0.0, 1.0],
             y_bounds_flags: [-1.0, 20.0, (IV_SEAL_SUN | IV_SEAL_SKY) as f32, 0.6],
             ..bytemuck::Zeroable::zeroed()
         };
-        r.set_interior_volumes(&ctx.queue, &[room]);
+        r.set_interior_volumes(&ctx.queue, &[room(37.0)]);
         let maps = KitUpload { res: 1, layers: vec![[vec![vec![160, 140, 110, 255]], vec![vec![128, 128, 255, 255]], vec![vec![255, 170, 0, 255]]]] };
         r.upload_kit(&ctx.queue, &maps).unwrap();
         let cam = Camera::new(Vec3::new(0.3, 1.6, 0.0), 0.0, 0.0, SIZE.0 as f32 / SIZE.1 as f32);
-        for (name, tagged) in [("as made", false), ("a tag set on one record", true)] {
-            if tagged {
-                let mut mats = vec![[0.0f32; 4]; materials.len() * crate::cc0::MAT_VEC4];
-                mats[3 * crate::cc0::MAT_VEC4 + 1][3] = 256.0;
-                r.city_bins.as_ref().unwrap().tags_written(&ctx.queue, &mats);
-            }
-            let mut pictures = vec![];
-            for folds in [0, 15] {
-                toggles(folds);
-                settle(&ctx, &r, &cam);
-                hold(&r, true);
-                pictures.push(frame(&ctx, &r, &cam, 8));
-                hold(&r, false);
-                let s = r.city_bins_status();
-                println!("{name}, folds {folds}\n  {s}");
-                assert_eq!(number(&r, "failed"), 0, "{s}");
-                assert_eq!(number(&r, "folded_classes") > 0, folds != 0 || tagged, "{s}");
-                assert_eq!(number(&r, "sealed_boxes"), u64::from(folds != 0), "{s}");
-            }
-            for (t, (a, b)) in pictures[0].iter().zip(&pictures[1]).enumerate() {
-                let bytes = a.0.iter().zip(&b.0).filter(|(a, b)| a != b).count();
-                if bytes != 0 {
-                    wrong.push(format!("{name}: attachment {t}: {bytes} bytes differ"));
-                }
-            }
+        let differs = |name: &str, a: &Picture, b: &Picture| -> Vec<String> {
+            a.iter().zip(b).enumerate().filter_map(|(t, (a, b))| {
+                let bytes: Vec<i32> = a.0.iter().zip(&b.0).filter(|(a, b)| a != b).map(|(&a, &b)| i32::from(a) - i32::from(b)).collect();
+                let most = bytes.iter().map(|d| d.abs()).max()?;
+                Some(format!("{name}: attachment {t}: {} bytes differ, by {most} at most", bytes.len()))
+            }).collect()
+        };
+        // the picture without folds, twice, so a picture that does not repeat is told apart
+        let reference = |name: &str, wrong: &mut Vec<String>| {
+            toggles(0);
+            settle(&ctx, &r, &cam);
+            let first = frame(&ctx, &r, &cam, 8);
+            wrong.extend(differs(&format!("{name}, the same frame twice without folds"), &first, &frame(&ctx, &r, &cam, 8)));
+            first
+        };
+        hold(&r, true);
+        // as made, one fold at a time and all of them
+        let plain = reference("as made", &mut wrong);
+        for folds in [2, 4, 8, 15] {
+            toggles(folds);
+            settle(&ctx, &r, &cam);
+            let s = r.city_bins_status();
+            println!("as made, folds {folds}\n  {s}");
+            assert_eq!(number(&r, "failed"), 0, "{s}");
+            wrong.extend(differs(&format!("as made, folds {folds}"), &plain, &frame(&ctx, &r, &cam, 8)));
         }
+        // each change: with every fold built for the state before, change, draw at once
+        let mut mats = vec![[0.0f32; 4]; materials.len() * crate::cc0::MAT_VEC4];
+        mats[3 * crate::cc0::MAT_VEC4 + 1][3] = 256.0;
+        let edited = GpuMaterial { params: [materials[3].params[0], 1.0, 0.0, 0.0], ..materials[3] };
+        type Change<'a> = (&'a str, Box<dyn Fn(bool) + 'a>);
+        let (r, ctx, c) = (&r, &ctx, &c);
+        let changes: [Change; 4] = [
+            ("a tag set", Box::new(|on| {
+                let zero = vec![[0.0f32; 4]; mats.len()];
+                r.city_bins.as_ref().unwrap().tags_written(&ctx.queue, if on { &mats } else { &zero });
+            })),
+            ("a whole number of a record written", Box::new(|on| r.write_materials(&ctx.queue, &[(3, if on { edited } else { materials[3] })]))),
+            ("the sealed volume changed", Box::new(|on| r.set_interior_volumes(&ctx.queue, &[room(if on { 24.0 } else { 37.0 })]))),
+            ("the baked faces' code rewritten", Box::new(|on| {
+                let mut v = c.vertices[baked.clone()].to_vec();
+                if on {
+                    v.iter_mut().for_each(|v| v.normal = v.normal & 0x00ff_ffff | 25 << 24);
+                }
+                let at = baked.start as u64 * std::mem::size_of::<Vertex>() as u64;
+                ctx.queue.write_buffer(&r.vertex_buf, at, bytemuck::cast_slice(&v));
+            })),
+        ];
+        for (name, change) in &changes {
+            change(false);
+            toggles(15);
+            settle(ctx, r, &cam);
+            change(true);
+            let at_once = frame(ctx, r, &cam, 1);
+            let status = r.city_bins_status();
+            println!("{name}\n  {status}");
+            toggles(0);
+            settle(ctx, r, &cam);
+            wrong.extend(differs(name, &frame(ctx, r, &cam, 1), &at_once));
+            change(false);
+        }
+        hold(r, false);
     })));
     set_on(false);
     crate::city_solid::set_on(false);

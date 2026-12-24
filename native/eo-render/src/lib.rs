@@ -4282,6 +4282,18 @@ impl Renderer {
         b
     }
 
+    /// Writes the CC0 tables again while the game runs (the lab's A/B of a set), and tells the
+    /// bins which records carry a tag now. `false`: the tables are not attached.
+    pub fn cc0_write_tables(&self, queue: &wgpu::Queue, mats: &[u8], layers: &[u8]) -> bool {
+        let Some((mats_buf, layers_buf)) = self.cc0.table_buffers() else { return false };
+        queue.write_buffer(mats_buf, 0, mats);
+        queue.write_buffer(layers_buf, 0, layers);
+        if let Some(b) = &self.city_bins {
+            b.tags_written(queue, bytemuck::cast_slice(mats));
+        }
+        true
+    }
+
     /// every layer is written: the tables, the switch, and the arrays bound in group 0.
     pub fn cc0_finish(&self, queue: &wgpu::Queue, mats: &[[f32; 4]], layers: &[[f32; 4]]) {
         self.cc0.finish(queue, mats, layers);
