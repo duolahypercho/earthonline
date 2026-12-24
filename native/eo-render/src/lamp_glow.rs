@@ -1,7 +1,7 @@
 //! (`--lamp-glow`, on by default; `--no-lamp-glow`) A lamp's glowing face (F_TRUE_NITS) is as bright
 //! at night as the light its lamp gives, also in a run without garage lights, and it shows in mirrors,
 //! panes and car paint. The off form draws as before: the night's scale only with garage lights, and
-//! a dark face in every mirror. Read at start-up: it is a constant of the shaders.
+//! a dark face in every mirror. It is a constant of the shaders, so a live A/B job can flip it.
 
 /// The switch, and the form that takes it out again.
 pub const SWITCHES: [&str; 2] = ["--lamp-glow", "--no-lamp-glow"];
@@ -13,7 +13,8 @@ fn on_in(args: &[String]) -> bool {
 
 pub fn on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| on_in(&std::env::args().collect::<Vec<_>>()))
+    let on = *ON.get_or_init(|| on_in(&std::env::args().collect::<Vec<_>>()));
+    crate::lab::toggle_bool("lamp_glow", on) // a live A/B job's side (lab.rs)
 }
 
 /// draw.wgsl's constant (`shade`).
