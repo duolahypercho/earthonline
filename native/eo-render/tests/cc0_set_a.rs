@@ -22,8 +22,12 @@ fn shaders() -> Vec<(&'static str, String)> {
     ]
 }
 
+/// Held by every test that sets the uses or builds a material table: they are process-wide.
+pub static SET_A_USES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn set_a_uses_load_only_their_sets_and_their_shaders_validate() {
+    let _one = SET_A_USES.lock().unwrap_or_else(|e| e.into_inner());
     rc::set_set_a(0);
     let base_layers = rc::material_layers();
     let base_sets = rc::all_sets().len();
