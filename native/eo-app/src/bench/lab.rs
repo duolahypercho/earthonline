@@ -1259,11 +1259,29 @@ struct PathRun {
     frame: Vec<f64>,
     /// the main thread's work for a frame, its waits for the GPU left out
     cpu: Vec<f64>,
+    /// `cpu` cut where it goes, one row a frame, in `CPU_PARTS`' order
+    parts: Vec<[f64; CPU_PARTS.len()]>,
     /// from one frame's start to the next, everything in it: what a player feels
     wall: Vec<f64>,
     untimed: usize,
     /// The view was still loading when it was timed.
     late_loading: bool,
+}
+
+/// What a timed frame's main thread does, in order: each part's time ends where the next begins.
+const CPU_PARTS: [&str; 8] = ["models", "props", "crowd_and_traffic", "gates", "renderer_update", "encode", "finish", "submit"];
+
+/// The time since `last`, and `last` moved to now.
+fn lap(last: &mut Instant) -> f64 {
+    let now = Instant::now();
+    let ms = now.duration_since(*last).as_secs_f64() * 1e3;
+    *last = now;
+    ms
+}
+
+/// `{part: [ms a frame]}` of the rows.
+fn parts_json(rows: &[[f64; CPU_PARTS.len()]]) -> Value {
+    Value::Object(CPU_PARTS.iter().enumerate().map(|(k, name)| (name.to_string(), json!(rows.iter().map(|r| r3(r[k])).collect::<Vec<_>>()))).collect())
 }
 
 /// A run's value of one quantity: the mean of its frames without the top and bottom tenth. Some
@@ -1290,7 +1308,7 @@ impl PathRun {
             names.iter().zip(v).filter(|(_, v)| v.iter().any(|x| *x > 0.0)).map(|(n, v)| (n.to_string(), json!(r(v)))).collect()
         };
         let serial: Vec<&str> = SERIAL.iter().map(|s| s.0).collect();
-        json!({ "side": side, "round": round, "frame_ms": r(&self.frame), "cpu_ms": r(&self.cpu), "wall_ms": r(&self.wall), "serial_ms": passes(&serial, &self.serial), "late_to_water_ms": passes(&LATE_TO_WATER, &self.late) })
+        json!({ "side": side, "round": round, "frame_ms": r(&self.frame), "cpu_ms": r(&self.cpu), "cpu_parts_ms": parts_json(&self.parts), "wall_ms": r(&self.wall), "serial_ms": passes(&serial, &self.serial), "late_to_water_ms": passes(&LATE_TO_WATER, &self.late) })
     }
 }
 
@@ -1322,6 +1340,7 @@ fn time_path(io: &mut Io, seg: &Segment, job: &Job) -> Result<PathRun> {
     let (ts_target, li_target) = (target("lab-ts-resolve", ts_stride), target("lab-li-resolve", li_stride));
     let mut subs: Vec<wgpu::SubmissionIndex> = Vec::with_capacity(path_frames);
     let mut cpu = Vec::with_capacity(path_frames);
+    let mut parts = Vec::with_capacity(path_frames);
     let mut wall = Vec::with_capacity(path_frames);
     let mut began = Instant::now();
     for i in 0..path_frames {
@@ -1333,12 +1352,15 @@ fn time_path(io: &mut Io, seg: &Segment, job: &Job) -> Result<PathRun> {
             ctx.device.poll(wgpu::PollType::Wait { submission_index: Some(subs[i - in_flight].clone()), timeout: None }).map_err(|e| anyhow!("{e}"))?;
         }
         let work = Instant::now();
+        let mut last = work;
+        let mut part = [0.0; CPU_PARTS.len()];
         let cam = (seg.camera)(i, path_frames);
         io.renderer.observe_view(&cam, Some(path_t0 + i as f64 * FRAME_PERIOD_S));
         if seg.streams {
             io.models.set_camera(cam.eye);
             io.models.pump(ctx, io.renderer, io.world, &cam)?;
         }
+        part[0] = lap(&mut last);
         if io.props.on {
             io.props.pump(ctx, io.renderer, &mut io.models.uploads, cam.eye, Some(io.agents.sim_time), step);
             if !seg.streams {
@@ -1346,24 +1368,32 @@ fn time_path(io: &mut Io, seg: &Segment, job: &Job) -> Result<PathRun> {
             }
             io.agents.parked = io.props.parked_agents(io.agents.lib.as_deref(), cam.eye).to_vec();
         }
+        part[1] = lap(&mut last);
         io.agents.driver_eye = Some(cam.eye);
         // the simulation held (dt 0), or stepped alike from one seed (`moving`): both sides draw the same traffic and people.
         io.agents.pump_for_view(ctx, io.renderer, AgentRuntime::focus_of(cam.eye, cam.forward()), step, Some(&cam));
+        part[2] = lap(&mut last);
         if job.moving {
             sync_gates(io, Some(io.agents.sim_time));
         }
+        part[3] = lap(&mut last);
         if let Some(w) = io.renderer.water.get() {
             w.set_time(i as f64 * FRAME_PERIOD_S);
         }
         io.renderer.update(&ctx.queue, &cam);
+        part[4] = lap(&mut last);
         let mut enc = ctx.device.create_command_encoder(&Default::default());
         let (k, j) = (i / TS_FRAMES, (i % TS_FRAMES) as u32);
         io.renderer.set_lighting_timestamps(Some((lsets[k].clone(), lq * j)));
         io.renderer.arm_split_finish();
         io.renderer.encode(&mut enc, io.attach, io.resolve, &io.targets.depth, Some((&qsets[k], QUERIES_PER_FRAME * j)));
+        part[5] = lap(&mut last);
         let cmds = io.renderer.finish_frame(enc);
+        part[6] = lap(&mut last);
         subs.push(eo_render::pace::submit(&ctx.queue, cmds));
+        part[7] = lap(&mut last);
         cpu.push(work.elapsed().as_secs_f64() * 1e3);
+        parts.push(part);
     }
     ctx.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| anyhow!("{e}"))?;
     let mut enc = ctx.device.create_command_encoder(&Default::default());
@@ -1384,7 +1414,7 @@ fn time_path(io: &mut Io, seg: &Segment, job: &Job) -> Result<PathRun> {
     let li = super::read_resolved(ctx, &li_target, sets, lq, li_stride)?;
     let period = ctx.queue.get_timestamp_period() as f64;
     let ms = |a: u64, b: u64| b.wrapping_sub(a) as f64 * period / 1e6;
-    let mut run = PathRun { late_loading: late, cpu: cpu.split_off(warmup), wall: wall.split_off(warmup.min(path_frames - 1)), serial: vec![vec![]; SERIAL.len()], late: vec![vec![]; LATE_TO_WATER.len()], spans: vec![vec![]; eo_render::lighting::PASSES.len()], ..Default::default() };
+    let mut run = PathRun { late_loading: late, cpu: cpu.split_off(warmup), parts: parts.split_off(warmup), wall: wall.split_off(warmup.min(path_frames - 1)), serial: vec![vec![]; SERIAL.len()], late: vec![vec![]; LATE_TO_WATER.len()], spans: vec![vec![]; eo_render::lighting::PASSES.len()], ..Default::default() };
     for i in warmup..path_frames {
         let b = i * QUERIES_PER_FRAME as usize;
         let l = i * lq as usize;
@@ -2262,5 +2292,22 @@ mod tests {
     fn a_job_is_answered_under_its_own_name() {
         assert!(plain_name("ab-193658-066d") && plain_name("v1.2_x"));
         assert!(!plain_name("") && !plain_name("../out") && !plain_name(".hidden") && !plain_name("a b"));
+    }
+}
+
+#[cfg(test)]
+mod cpu_part_tests {
+    use super::*;
+
+    #[test]
+    fn lab_cpu_parts_name_every_row() {
+        let mut row = [0.0; CPU_PARTS.len()];
+        row[2] = 4.5;
+        let v = parts_json(&[row, [1.0; CPU_PARTS.len()]]);
+        assert_eq!(v["crowd_and_traffic"], json!([4.5, 1.0]));
+        assert_eq!(v.as_object().unwrap().len(), CPU_PARTS.len());
+        let mut last = Instant::now();
+        let first = last;
+        assert!(lap(&mut last) >= 0.0 && last >= first);
     }
 }
