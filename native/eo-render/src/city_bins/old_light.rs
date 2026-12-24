@@ -63,8 +63,17 @@ pub struct Near {
     pub eye: [f32; 4],
     /// the porch lamp and its reach squared (look.rs `porch_light[0]`)
     pub porch: [f32; 4],
-    /// x the last list whose triangles may be near
+    /// x the last list whose triangles may be near, y the lists up to it that may not (a bit each)
     pub top: [u32; 4],
+}
+
+impl Near {
+    /// The same with the lists of `whole` (a bit each) kept whole; None if that leaves no list.
+    pub(crate) fn without(mut self, whole: u32) -> Option<Self> {
+        self.top[1] |= whole;
+        let asked = (2u32 << self.top[0]) - 1;
+        (asked & !self.top[1] != 0).then_some(self)
+    }
 }
 
 impl crate::Renderer {

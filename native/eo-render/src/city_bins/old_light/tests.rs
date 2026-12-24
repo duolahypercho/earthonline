@@ -197,6 +197,17 @@ fn drop_replaced_light_adds_up_to_the_old_order() {
     }
 }
 
+/// A list without its old-light shader keeps its whole light, and those behind it do not.
+#[test]
+fn drop_replaced_light_leaves_out_only_the_lists_without_a_shader() {
+    let near = |reach| super::Near { top: [super::last_list(reach), 0, 0, 0], ..Default::default() };
+    let landmark = 1 << 4;
+    assert_eq!(near(2).without(landmark).unwrap().top, [5, landmark, 0, 0], "the special list stays near");
+    assert_eq!(near(1).without(0).unwrap().top, [4, 0, 0, 0]);
+    assert!(near(1).without(0b01_1111).is_none(), "no list is left");
+    assert!(near(1).without(0b11_1111).is_none() && near(2).without(0b01_1111).is_some());
+}
+
 type Picture = Vec<(Vec<u8>, usize)>;
 
 fn toggle(near: bool) {
@@ -209,11 +220,10 @@ fn half_at(picture: &(Vec<u8>, usize), pixel: usize, channel: usize) -> f32 {
     f16_value(u16::from_le_bytes([picture.0[k], picture.0[k + 1]]))
 }
 
-/// `on` against `off`: the pictures are depth, colour, A, B, N, C and, with traced diffuse light, D, K.
-/// Returns how many near pixels have a share that is not the whole (A green positive).
-fn held(name: &str, off: &Picture, on: &Picture, wrong: &mut Vec<String>) -> usize {
+/// `on` against `off`: depth, colour and the G-buffer (rt_composite.rs `gbuffer_layout_full`).
+fn held(name: &str, off: &Picture, on: &Picture, wrong: &mut Vec<String>) {
     assert_eq!(off.len(), on.len(), "{name}: another G-buffer");
-    for (t, picture) in ["depth", "colour", "A", "B", "N", "C", "D", "K"].into_iter().enumerate().take(off.len()) {
+    for (t, picture) in ["depth", "colour", "A", "B", "N", "C", "D", "K"].into_iter().enumerate() {
         if matches!(picture, "colour" | "A" | "C") {
             continue;
         }
@@ -232,24 +242,24 @@ fn held(name: &str, off: &Picture, on: &Picture, wrong: &mut Vec<String>) -> usi
         for c in 0..3 {
             let (x, y) = (half_at(&off[1], p, c), half_at(&on[1], p, c));
             // a step of each part of the sum, and one of the sum
-            let parts = [2, 5, 7].map(|k| off.get(k).map_or(0.0, |o| half_at(o, p, c).abs()));
+            let parts = [2, 5, 7].map(|k| half_at(&off[k], p, c).abs());
             let room = parts.map(step).iter().sum::<f32>() + step(parts.iter().sum::<f32>() + x.abs().max(y.abs()));
             let part = (x - y).abs() / room;
             farthest = if part.is_nan() { f32::INFINITY } else { farthest.max(part) };
         }
     }
-    println!("  {name}: {marked} pixels drawn by near shaders, the colour off by at most {farthest:.2} of rounding, {alpha} alphas");
+    println!("  {name}: {marked} pixels drawn by near shaders, the colour off by at most {farthest:.2} of rounding, {alpha} alphas, {part_pixels} in part");
     if marked == 0 {
         wrong.push(format!("{name}: no pixel was drawn by a near shader"));
     }
     if alpha != 0 || farthest > 2.0 {
         wrong.push(format!("{name}: colour {farthest}, {alpha} alphas of A and C differ"));
     }
-    part_pixels
 }
 
-/// The same scene with and without the near shaders: with traced diffuse light, and without it,
-/// where every near pixel keeps all of its old diffuse light.
+/// The same scene with and without the near shaders with traced diffuse light, plain and with
+/// interior volumes and the physical materials; without that light the switch does nothing. (A
+/// pixel whose share is not the whole stands in none of them: `..adds_up_to_the_old_order` has those.)
 #[test]
 #[ignore = "requires a ray-query GPU; builds the city's shaders three times; run it alone"]
 fn drop_replaced_light_draws_the_same_picture_gpu() {
@@ -271,7 +281,7 @@ fn drop_replaced_light_draws_the_same_picture_gpu() {
     let room = InteriorVolume::from_basis([-8.0, -40.0], [1.0, 0.0], [0.0, 1.0], [16.0, 38.0], -0.6, 12.0, IV_SEAL_SUN | IV_SEAL_SKY).unwrap();
     let finishes = ShaderFeatures { rt_gi: true, interior_volumes: true, physical_materials: true, ..base };
     for (features, pictures) in [(ShaderFeatures { rt_gi: true, ..base }, 8), (base, 6), (finishes, 8)] {
-        let sealed = features.interior_volumes;
+        let (sealed, traced) = (features.interior_volumes, features.rt_gi);
         toggle(true);
         with_requested(true, || crate::rt_scene::with_test_ray_queries(|| with_shader_features(features, || CityClasses::with(true, || {
             let r = Renderer::from_init(&ctx, &RendererInit {
@@ -302,16 +312,17 @@ fn drop_replaced_light_draws_the_same_picture_gpu() {
                     toggle(near);
                     let picture = frame(&ctx, &r, &cam, after);
                     let s = r.drop_replaced_light_status();
-                    assert_eq!(s["near_this_frame"].as_bool(), Some(near), "{name}: {s}");
+                    assert_eq!(s["near_this_frame"].as_bool().unwrap_or(false), near && traced, "{name}: {s}");
                     picture
                 };
                 let (off, on) = (run(false), run(true));
                 hold(&r, false);
                 assert_eq!(off.len(), pictures, "{name}: another G-buffer");
                 assert!(number(&r, "failed") == 0, "{name}: {}", r.city_bins_status());
-                let part = held(name, &off, &on, &mut wrong);
-                if sealed && name == "walls" && part == 0 {
-                    wrong.push(format!("{name}: no pixel's share was less than the whole"));
+                if traced {
+                    held(name, &off, &on, &mut wrong);
+                } else if off.iter().zip(&on).any(|(a, b)| a.0 != b.0) {
+                    wrong.push(format!("{name}: another picture without the traced diffuse light"));
                 }
             }
         }))));

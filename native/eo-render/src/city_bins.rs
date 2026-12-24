@@ -515,8 +515,10 @@ impl CityBins {
         let layout = |label, groups: &[Option<&wgpu::BindGroupLayout>]| {
             d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(label), bind_group_layouts: groups, immediate_size: 0 })
         };
-        // (`--drop-replaced-light`) not beside the path tracer, whose composite reads A compact
-        let drop_light = old_light::requested() && !look::shader_features().path_trace;
+        // (`--drop-replaced-light`) not beside the path tracer, whose composite reads A compact, nor
+        // without the traced diffuse light: no A says then which pixels ran a near shader
+        let f = look::shader_features();
+        let drop_light = old_light::requested() && !f.path_trace && f.rt_gi;
         let near_kernel = drop_light.then(|| old_light::kernel(true)).flatten();
         let drop_light = near_kernel.is_some();
         let kernel_src = near_kernel.or_else(|| old_light::kernel(false))?;
@@ -871,20 +873,13 @@ impl CityBins {
         if self.old.is_none() {
             return;
         }
-        // Near triangles only in lists whose old-light shader makes up for them: the lists
-        // from the first up to the last before one without it (a shader that did not build
-        // keeps its list, and those after it, whole).
-        let (made, special) = {
+        // Near triangles only in lists whose old-light shader makes up for them (one that did not
+        // build keeps its list whole).
+        let whole = {
             let c = self.choice.lock().unwrap();
-            let made = |i: usize| self.sources[i].is_none() || c.old[i].is_some();
-            ((0..old_light::NEAR_LISTS).take_while(|&i| made(i)).count(), made(old_light::SPECIAL))
+            (0..old_light::OLD_LISTS).filter(|&i| self.sources[i].is_some() && c.old[i].is_none()).fold(0, |m, i| m | 1u32 << i)
         };
-        // (without the special list's old-light shader its triangles keep their whole one)
-        let near = near.filter(|_| made > 0).map(|mut n| {
-            if made < old_light::NEAR_LISTS { n.top[0] = made as u32 - 1; }
-            else if !special { n.top[0] = old_light::last_list(1); }
-            n
-        });
+        let near = near.and_then(|n| n.without(whole));
         self.near.store(near.is_some(), Ordering::Relaxed);
         queue.write_buffer(&self.uniform, size_of::<Params>() as u64, bytemuck::bytes_of(&near.unwrap_or_default()));
     }
