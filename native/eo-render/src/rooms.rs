@@ -400,6 +400,7 @@ pub fn wgsl_constants() -> String {
         if f.real_windows { RW_FILM } else { 1.0 },
         1.0 / eo_look::phys::lux_per_unit(),
     ));
+    s.push_str(&crate::tower_glass::wgsl_constants());
     s
 }
 

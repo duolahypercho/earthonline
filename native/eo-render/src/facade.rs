@@ -429,6 +429,8 @@ pub struct FacadeGpu {
     /// After them, which glass each group's windows have (glass_settings.rs).
     pub age_buf: wgpu::Buffer,
     glass: std::sync::Mutex<crate::glass_settings::BuildingGlass>,
+    /// (`--tower-glass`) How many of the grids' changes the table's last rows have (tower_glass.rs).
+    grids: std::sync::Mutex<usize>,
     /// Per Blender building (the first LOD groups): its weathering record.
     pub weather_buf: wgpu::Buffer,
     pub weather_capacity: u32,
@@ -444,7 +446,7 @@ pub const WEATHER_RECORD_BYTES: u64 = 13 * 16;
 impl FacadeGpu {
     pub fn new(d: &wgpu::Device, q: &wgpu::Queue, group_count: u32, authored_groups: u32) -> Self {
         let group_count = group_count.max(1);
-        let age_bytes = u64::from(group_count + crate::glass_settings::tail_rows(group_count)) * 16;
+        let age_bytes = u64::from(group_count + crate::glass_settings::tail_rows(group_count) + crate::tower_glass::rows()) * 16;
         let age_buf = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("facade-ages"),
             size: age_bytes,
@@ -470,7 +472,7 @@ impl FacadeGpu {
             ..Default::default()
         });
         let glass = std::sync::Mutex::new(crate::glass_settings::BuildingGlass::new(group_count));
-        Self { age_buf, glass, weather_buf, weather_capacity, detail: std::sync::Mutex::new(detail), detail_sampler, bytes: age_bytes + weather_capacity as u64 * WEATHER_RECORD_BYTES }
+        Self { age_buf, glass, grids: Default::default(), weather_buf, weather_capacity, detail: std::sync::Mutex::new(detail), detail_sampler, bytes: age_bytes + weather_capacity as u64 * WEATHER_RECORD_BYTES }
     }
 
     /// Once a frame: the glass a live setting gave some buildings (`region`: these, else the city's).
@@ -481,6 +483,10 @@ impl FacadeGpu {
             Some(owners) => glass.region(owners, write),
             None => glass.city(write),
         }
+        let first = self.age_buf.size() / 16 - u64::from(crate::tower_glass::rows());
+        crate::tower_glass::flush(&mut self.grids.lock().unwrap(), |row, grid| {
+            q.write_buffer(&self.age_buf, (first + row) * 16, bytemuck::cast_slice(grid));
+        });
     }
 
     pub fn detail_texture(d: &wgpu::Device, q: &wgpu::Queue, w: u32, h: u32, levels: &[Vec<u8>]) -> wgpu::Texture {

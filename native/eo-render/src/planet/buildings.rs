@@ -129,6 +129,7 @@ impl Buildings {
                     }),
             );
         let vertices = &mut self.vertices[base as usize..];
+        let (mut glazing, mut solid) = (vec![], vec![]);
         for (part_id, part) in m.parts.iter().enumerate() {
             let material = m
                 .materials
@@ -166,6 +167,9 @@ impl Buildings {
             }
             if self.rooms && glass && crate::rooms::kit_glass_room(name) != 0 {
                 window_frames(vertices, indices, origin.y);
+                glazing.extend_from_slice(indices);
+            } else {
+                solid.extend_from_slice(indices);
             }
             let mut object = GpuObject::new(
                 ObjectKind::Kit,
@@ -200,6 +204,11 @@ impl Buildings {
             });
             self.objects.push(object);
             self.indices.extend_from_slice(indices);
+        }
+        if crate::tower_glass::at_start() {
+            let mut owner = std::hash::DefaultHasher::new();
+            std::hash::Hash::hash(&self.owners[group as usize].id, &mut owner);
+            crate::tower_glass::stamp(vertices, &glazing, &solid, std::hash::Hasher::finish(&owner));
         }
         Ok(())
     }

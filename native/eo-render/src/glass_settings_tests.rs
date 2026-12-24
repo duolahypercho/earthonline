@@ -65,7 +65,7 @@ fn shader(t: &Table, all: &Rows) -> Shader {
         &text[a..a + text[a..].find(to).unwrap_or_else(|| panic!("no {to}"))]
     };
     let src = format!(
-        "struct Look {{ lx: array<vec4<f32>, {len}> }};\n@group(0) @binding(0) var<uniform> look: Look;\n@group(0) @binding(1) var<storage, read> fa_ages: array<vec4<f32>>;\n{}{}",
+        "struct Look {{ lx: array<vec4<f32>, {len}> }};\n@group(0) @binding(0) var<uniform> look: Look;\n@group(0) @binding(1) var<storage, read> fa_ages: array<vec4<f32>>;\nconst TW_ROWS: u32 = 0u;\n{}{}",
         part("const RW_GT_ROW", "// what this fragment's pane mirrors"),
         part("fn rw_glass_set(", "// sf:WINDOW_SUNLIGHT+"),
         len = crate::look::LX_LEN,
