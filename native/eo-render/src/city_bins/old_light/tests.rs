@@ -95,7 +95,7 @@ fn drop_replaced_light_follows_the_materials_own_shaders() {
         for (class, free, kind) in [(look::CITY_GENERAL, true, 5), (look::CITY_STREET, false, 6), (look::CITY_LANDMARK, false, 4)] {
             let list = crate::city_bins::traced_near::tests::list_source(class, free);
             for record in 0..materials.len() {
-                let src = signature::source(&list, Known { kind, record, folds: 0 }, &materials);
+                let src = signature::source(&list, Known { kind, record }, &materials);
                 assert!(near_source(&src, free).is_some(), "{class} {record}");
             }
         }
