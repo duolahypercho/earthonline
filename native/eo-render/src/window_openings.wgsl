@@ -34,24 +34,31 @@ fn wo_band(x: f32, lo: f32, hi: f32, fw: f32) -> f32 {
 
 // How a window of `size` metres opens. `inward`: the building's windows open into the room
 // (window_openings.rs `opens_inward`). A leaf too large to hinge, and a shape that is no openable
-// window's, stays shut.
+// window's, stays shut. The kit draws a meeting rail in every window from 1.25 m tall, so those are
+// double hung: one sash wide to 1.42 m, and in a home a pair or three of them side by side.
 fn wo_kind(size: vec2<f32>, office: bool, inward: bool, draw: f32) -> u32 {
-    if (min(size.x, size.y) < 0.45 || size.y > 2.45) { return WO_FIXED; }
-    let hinged = size.x <= 1.3 && size.y <= 1.7;
+    if (min(size.x, size.y) < 0.45) { return WO_FIXED; }
     if (inward) {
         // tilt-and-turn: tilted far more often than turned right in (estimate: 4 in 5)
-        return select(WO_FIXED, select(WO_TURN, WO_HOPPER, draw < 0.8), hinged);
+        return select(WO_FIXED, select(WO_TURN, WO_HOPPER, draw < 0.8), size.x <= 1.5 && size.y <= 2.3);
     }
-    if (size.y >= 1.25 && size.x <= 1.42 && size.y >= 0.95 * size.x) {
-        return WO_SASH;
+    if (size.y >= 1.25) {
+        let one = size.x <= 1.42 && size.y <= select(3.0, 2.45, office) && size.y >= 0.95 * size.x;
+        let several = !office && size.x <= 3.2 && size.y <= 2.45;
+        return select(WO_FIXED, WO_SASH, one || several);
     }
     if (office) {
-        return select(WO_FIXED, select(WO_AWNING, WO_HOPPER, draw < 0.5), hinged);
+        return select(WO_FIXED, select(WO_AWNING, WO_HOPPER, draw < 0.5), size.x <= 1.3);
     }
-    if (size.x >= 1.05 * size.y && size.x <= 2.4) {
-        return WO_SLIDER;
+    if (size.x >= 1.05 * size.y) {
+        return select(WO_FIXED, WO_SLIDER, size.x <= 2.4);
     }
-    return select(WO_FIXED, select(WO_AWNING, WO_CASEMENT, draw < 0.5 && size.x <= 0.8), hinged);
+    return select(WO_AWNING, WO_CASEMENT, draw < 0.5 && size.x <= 0.8);
+}
+
+// how many sashes stand side by side: where the rooms' and the kit's mullions are (rooms.wgsl `mull_bar`)
+fn wo_columns(kind: u32, width: f32) -> f32 {
+    return select(1.0, select(2.0, 3.0, width >= 2.25), kind == WO_SASH && width > 1.42);
 }
 
 // A sash moved `d` metres along the opening past the other, which begins at `meet`: (no glass, two
@@ -148,13 +155,18 @@ fn wo_begin(pane: vec4<f32>, pos: vec3<f32>, ng: vec3<f32>, v: vec3<f32>, flags:
     // to 1/8 m, so the corner found here creeps up to 6 cm across a pane: a wide cell, on the wall's own
     // axes, leaves few windows with a cell's edge inside that creep.
     let plane = floor(dot(pos.xz, n.xz) * 0.5 + 0.5) + dot(floor(n.xz * 8.0 + 0.5), vec2<f32>(17.0, 289.0));
-    let seed = rm_pane_seed(vec3<f32>(floor(dot(corner, t) / 0.75), floor(corner.y), plane));
-    let today = fract(seed + look.lx[WO_ROW].z * 0.6180339);
+    var seed = rm_pane_seed(vec3<f32>(floor(dot(corner, t) / 0.75), floor(corner.y), plane));
+    var today = fract(seed + look.lx[WO_ROW].z * 0.6180339);
     // one building has one kind of window; only how a tilt-and-turn stands is the day's
     let house = fract(f32(group % 4096u) * 0.6180339 + 0.17);
     let inward = rm_h(house, 144.0) < look.lx[WO_ROW + 1u].y;
     let kind = wo_kind(size, office, inward, rm_h(select(house, today, inward), 143.0));
     if (kind == WO_FIXED) { return; }
+    let cols = wo_columns(kind, size.x);
+    if (cols > 1.0) { // each sash of a pair or three is opened by itself
+        seed = rm_h(seed, 153.0 + min(floor(pane.x * cols), cols - 1.0));
+        today = fract(seed + look.lx[WO_ROW].z * 0.6180339);
+    }
     // the view ray's run along and up the window for each metre into the room, from either side
     let into = dot(v, n);
     let fw = max(length(pos - frame.cam_pos.xyz) * look.rooms_work.y / clamp(abs(into), 0.2, 1.0), 0.002);
@@ -182,6 +194,7 @@ fn wo_begin(pane: vec4<f32>, pos: vec3<f32>, ng: vec3<f32>, v: vec3<f32>, flags:
                 m = wo_slide(size.y - local.y, size.y - meet_y, d, -slope.y, false, fw);
                 wo_pane.open_k = d / size.y;
             }
+            wo_pane.open_k = wo_pane.open_k / cols;
             wo_pane.air = m.x;
             wo_pane.twin = m.y;
             wo_pane.bar = m.z;

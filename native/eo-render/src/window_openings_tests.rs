@@ -134,13 +134,16 @@ fn every_kind_has_the_shape_it_needs() {
         s.call("wo_kind", vec![V::vec(&[w, h]), V::B(office), V::B(inward), V::F(draw)]).unwrap().u()
     };
     assert_eq!(kind(0.9, 1.75, false, false, 0.3), named("WO_SASH"));
-    assert_eq!(kind(1.75, 1.25, false, false, 0.3), named("WO_SLIDER"));
+    assert_eq!(kind(1.75, 1.0, false, false, 0.3), named("WO_SLIDER"));
+    assert_eq!(kind(2.125, 1.875, false, false, 0.3), named("WO_SASH"), "a bay's pair of sashes");
+    let columns = |w: f32| s.call("wo_columns", vec![V::U(named("WO_SASH")), V::F(w)]).unwrap().f();
+    assert_eq!([0.9, 1.4, 1.875, 2.625].map(columns), [1.0, 1.0, 2.0, 3.0]);
     assert_eq!(kind(0.75, 1.0, false, false, 0.7), named("WO_AWNING"));
     assert_eq!(kind(0.75, 1.0, false, false, 0.3), named("WO_CASEMENT"));
     assert_eq!(kind(1.25, 1.125, true, false, 0.3), named("WO_HOPPER"));
     assert_eq!(kind(1.0, 1.5, false, true, 0.3), named("WO_HOPPER"), "a tilt-and-turn window, tilted");
     assert_eq!(kind(1.0, 1.5, false, true, 0.9), named("WO_TURN"));
-    for (w, h, office) in [(0.3, 1.8, false), (1.0, 2.6, false), (3.0, 2.0, true), (3.5, 1.5, false)] {
+    for (w, h, office) in [(0.3, 1.8, false), (1.0, 3.25, false), (2.125, 2.875, false), (1.5, 1.75, true), (3.5, 1.5, false)] {
         assert_eq!(kind(w, h, office, false, 0.3), named("WO_FIXED"), "{w} x {h}");
     }
 }
