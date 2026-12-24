@@ -319,9 +319,17 @@ def yard_area():
     def grown(id_, shape, points, plants, cover, patch, **more):
         return dict({'id': id_, shape: points, 'plants': plants, 'cover': cover, 'patch_m': patch}, **more)
 
+    # A lawn nobody waters: short worn grass, two mats of clover and one of oxalis that close over
+    # the soil, taller tufts only where no mower goes, dead leaves where the wind leaves them.
+    lawn = [[1.45, 19.2], [6.3, 19.2], [6.1, 26.0], [1.75, 26.4]]
     plantings = [
-        grown('lawn', 'outline', [[1.45, 19.2], [6.3, 19.2], [6.1, 26.0], [1.75, 26.4]],
-              [['poa', 8], ['oxalis', 2], ['dandelion', 1], ['plantain', 1]], 0.5, 1.1),
+        grown('lawn', 'outline', lawn, [['poa', 9], ['dandelion', 1], ['plantain', 1]], 0.4, 1.7, height_m=[0.05, 0.11]),
+        grown('clover_near', 'outline', [[4.1, 19.4], [5.7, 19.3], [6.2, 20.4], [5.9, 21.0], [4.9, 20.7], [4.0, 20.9], [3.7, 20.1]],
+              [['white-clover', 5], ['poa', 2]], 0.8, 0.9, height_m=[0.05, 0.1]),
+        grown('clover_far', 'outline', [[2.9, 24.6], [3.8, 24.0], [4.0, 25.0], [4.6, 25.6], [4.4, 26.2], [3.1, 26.0], [2.4, 25.6]],
+              [['white-clover', 4], ['plantain', 1], ['poa', 1]], 0.75, 0.8, height_m=[0.05, 0.1]),
+        grown('oxalis_mat', 'outline', [[5.3, 22.5], [6.1, 22.2], [6.35, 23.4], [6.2, 24.6], [5.5, 24.2], [5.1, 23.3]],
+              [['oxalis', 5], ['poa', 1]], 0.7, 0.8, height_m=[0.07, 0.16]),
         {'id': 'worn_path', 'outline': [[1.4, 19.2], [2.6, 19.3], [3.3, 23.9], [2.2, 24.2]], 'bare': True},
         grown('rough_back', 'outline', [[0.45, 26.4], [7.2, 26.0], [7.2, 30.4], [0.45, 30.4]],
               [['poa', 3], ['california-oatgrass', 2], ['plantain', 1], ['dandelion', 1]], 0.25, 1.4),
@@ -334,6 +342,10 @@ def yard_area():
               [['california-oatgrass', 2], ['sowthistle', 1.5], ['poa', 1]], 0.65, 1.0),
         grown('old_bed', 'outline', [[4.65, 28.25], [6.85, 28.25], [6.85, 29.35], [4.65, 29.35]],
               [['sowthistle', 2], ['poa', 2], ['oxalis', 1]], 0.5, 0.7),
+        grown('fence_foot_right', 'outline', [[7.12, 19.0], [right, 19.0], [right, 30.4], [7.2, 30.4], [6.95, 26.0], [7.2, 22.5]],
+              [['poa', 3], ['california-oatgrass', 1.5], ['oxalis', 1.5], ['sowthistle', 0.7]], 0.55, 1.2),
+        grown('leaves_left', 'outline', [[left, 19.1], [0.5, 19.2], [0.35, 23.8], [left, 24.0]], [['litter', 1]], 0.35, 1.0),
+        grown('leaves_corner', 'outline', [[6.3, 29.2], [right, 28.6], [right, back], [5.6, back]], [['litter', 1]], 0.4, 1.1),
     ]
     # What the ground is, a later shape over an earlier one: soil to the fences, a worn lawn
     # with bare patches, an old slab at the house and a broken path beside the lawn.
