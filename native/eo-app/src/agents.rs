@@ -2643,7 +2643,7 @@ pub struct AgentFrameStats {
 /// (`--car-body-shape`) `model`'s cabin for the physics; None with the switch off.
 fn vehicle_cabin(lib: &Library, model: u32, scale: f32) -> Option<eo_player::vehicle::Cabin> {
     let c = eo_player::vehicle::body_shapes().then(|| lib.vehicle_cabin(model, scale))??;
-    Some(eo_player::vehicle::Cabin { foot_y: c.foot_y, roof_y: c.roof_y, foot: c.foot, roof: c.roof })
+    Some(eo_player::vehicle::Cabin { foot_y: c.foot_y, roof_y: c.roof_y, foot: c.foot, roof: c.roof, nose_y: c.nose_y })
 }
 
 struct TrafficModels {
