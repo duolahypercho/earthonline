@@ -29,7 +29,11 @@ pub fn edge_bevel_enabled() -> bool {
 
 /// Cache key suffix contributed to `eo_kit::rules_cache_tag()`.
 pub fn edge_bevel_cache_tag() -> &'static str {
-    if edge_bevel_enabled() { "edge-bevel-v2" } else { "" }
+    match (edge_bevel_enabled(), crate::free_edges::enabled()) {
+        (true, false) => "edge-bevel-v2",
+        (true, true) => "edge-bevel-v2-free-v1",
+        _ => "",
+    }
 }
 
 /// Triangles of one material: positions, normals, indices local to `positions`.
@@ -171,8 +175,14 @@ impl<'a> Clamp<'a> {
 
 /// Emit one part into `sink` (the JS emitters' faces, in their order).
 pub fn emit_part(sink: &mut Sink, part: &Part, clamp: &mut Clamp) {
+    emit_part_among(sink, part, clamp, None);
+}
+
+/// `emit_part` with the parts drawn round it (`--bevel-free-edges`): a box's edge that one of them
+/// touches is not bevelled. None: every edge is, as before.
+pub fn emit_part_among(sink: &mut Sink, part: &Part, clamp: &mut Clamp, others: Option<&crate::free_edges::Neighbours>) {
     match &part.shape {
-        Shape::Box => emit_box(sink, part, clamp),
+        Shape::Box => emit_box(sink, part, clamp, others),
         Shape::Profile(p) => emit_profile(sink, part, p, clamp),
         Shape::Plate(p) => emit_plate(sink, part, p, clamp),
         Shape::Prism(_) => emit_prism(sink, part, clamp),
@@ -184,7 +194,7 @@ fn basis_point(part: &Part, s: f64, y: f64, w: f64) -> [f64; 3] {
     [x, y, z]
 }
 
-fn emit_box(sink: &mut Sink, part: &Part, clamp: &mut Clamp) {
+fn emit_box(sink: &mut Sink, part: &Part, clamp: &mut Clamp, others: Option<&crate::free_edges::Neighbours>) {
     let [ux, uz] = part.basis.u;
     let [nx, nz] = part.basis.n;
     let (s0, s1, y0, y1, w0, w1) = (part.s0, part.s1, part.y0, part.y1, part.w0, part.w1);
@@ -210,8 +220,25 @@ fn emit_box(sink: &mut Sink, part: &Part, clamp: &mut Clamp) {
             || part.kind.contains("window")
             || part.kind.contains("balust");
         let rh = ux * nz - uz * nx >= 0.0;
-        if rh && min_dim >= 0.22 && max_dim >= 0.80 && !skip_thin_part {
-            let b = (min_dim * 0.08).clamp(0.018, 0.036);
+        let bevelled = rh && min_dim >= 0.22 && max_dim >= 0.80 && !skip_thin_part;
+        let edges = if let (true, Some(o)) = (bevelled, others) { o.free(part) } else { crate::free_edges::ALL };
+        let b = (min_dim * 0.08).clamp(0.018, 0.036);
+        if bevelled && others.is_some() && edges != 0 && (edges != crate::free_edges::ALL || mask != 63) {
+            crate::free_edges::emit_box(
+                sink,
+                part.basis.u,
+                part.basis.n,
+                (s0, s1),
+                (y0, y1),
+                (w0, w1),
+                mask,
+                edges,
+                b,
+                |s, y, w| clamp.apply(part, basis_point(part, s, y, w)),
+            );
+            return;
+        }
+        if bevelled && edges != 0 {
             emit_box_beveled_geom(
                 sink,
                 part.basis.u,
@@ -245,7 +272,7 @@ fn emit_box(sink: &mut Sink, part: &Part, clamp: &mut Clamp) {
 /// Emit a chamfered architectural box with flat face-weighted main faces and
 /// smooth normal-interpolated 45-degree bevel strips along every exposed edge.
 #[allow(clippy::too_many_arguments)]
-fn emit_box_beveled_geom(
+pub(crate) fn emit_box_beveled_geom(
     sink: &mut Sink,
     u_ax: [f64; 2],
     n_ax: [f64; 2],
