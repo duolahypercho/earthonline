@@ -44,6 +44,8 @@ pub use lumen::isolated::ISOLATED_SWITCHES;
 pub use lumen::adaptive::SWITCHES as ADAPTIVE_PROBES_SWITCHES;
 pub use lumen::motion_guard::SWITCHES as MOTION_GUARD_SWITCHES;
 pub use lumen::jitter::SWITCHES as PROBE_DIRECTION_JITTER_SWITCHES;
+pub use lumen::jitter::R2_SWITCHES as PROBE_DIRECTION_R2_SWITCHES;
+pub use lumen::probe_filter::SWITCHES as PROBE_SPATIAL_FILTER_SWITCHES;
 pub use lumen::speed::{FALLBACK_LIST_SWITCHES, HIT_CACHE_SWITCHES, HIT_REGIONS_SWITCHES, LIST_ONCE_SWITCHES, PROBE_CULL_SWITCHES,
     PROBE_SHARE_SWITCHES};
 pub use lumen::{
@@ -441,11 +443,11 @@ pub fn shader_source() -> String {
 }
 
 pub(crate) fn lumen_source(trace: bool, inspect: bool) -> String {
-    lumen::jitter::specialize(assemble(
+    lumen::probe_filter::specialize(lumen::jitter::specialize(assemble(
         &lumen::shader(crate::wgsl!("rt_gi.wgsl"), trace, inspect),
         !trace,
         lumen_probe_visibility_enabled().then_some(inspect),
-    ))
+    )))
 }
 
 fn assemble(raw: &str, receiver: bool, guarded: Option<bool>) -> String {
@@ -845,8 +847,8 @@ impl RtGi {
             if self.directional {
                 entries.push(be(6, T(&z)));
             }
-            if let Some(lp) = &probes {
-                entries.push(be(0, T(&lp.atlas)));
+            if let Some((pass, lp)) = self.probes.as_ref().zip(probes.as_ref()) {
+                entries.push(be(0, T(pass.read(lp))));
                 if self.probe_visibility {
                     entries.push(be(13, T(masks[p])));
                 }
@@ -861,8 +863,8 @@ impl RtGi {
                 if self.directional {
                     views.push((6, z.clone()));
                 }
-                if let Some(lp) = &probes {
-                    views.push((0, lp.atlas.clone()));
+                if let Some((pass, lp)) = self.probes.as_ref().zip(probes.as_ref()) {
+                    views.push((0, pass.read(lp).clone()));
                     if self.probe_visibility {
                         views.push((13, masks[p].clone()));
                     }
@@ -1086,6 +1088,8 @@ impl RtGi {
             jitter: {
                 let mut j = lumen::jitter::uniform(st.frame as u64);
                 j[2] = crate::probe_rest::code();
+                // (whole numbers on top of the point: its `fract` drops them exactly)
+                j[0] += 2.0 * lumen::probe_filter::code();
                 j
             },
         };
@@ -1150,6 +1154,12 @@ impl RtGi {
                 }
             }
             st.stats.lit_rays[0] = waves.and_then(|(w, targets)| w.observe(enc, targets));
+            if let Some((filter, (_, group))) = pipeline.filter.as_ref().zip(lp.filtered.as_ref()) {
+                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("Lumen probe filter"), timestamp_writes: None });
+                pass.set_bind_group(0, scene.bind_group(), &[]);
+                pass.set_bind_group(1, frame, &[]);
+                filter.encode(&mut pass, group, (size_full.0.div_ceil(16), size_full.1.div_ceil(16)));
+            }
             let split = self.fallback_list.as_ref().zip(t.fallback_list.as_ref())
                 .filter(|(f, _)| f.experiment.active());
             if let Some((f, targets)) = split {
