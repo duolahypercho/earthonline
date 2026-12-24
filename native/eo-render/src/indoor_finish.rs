@@ -84,7 +84,7 @@ mod tests {
             assert_eq!(general.contains("bldg_ext = bldg_ext && !ivf_indoors"), rooms, "rooms {rooms}");
             // a room's paint fills the scan's pits, over the key light too
             assert_eq!(general.contains("micro_ao = mix(1.0, micro_ao, room_relief)"), rooms, "rooms {rooms}");
-            assert_eq!(general.contains("stone_trim = stone_trim && !("), masonry, "masonry {masonry}");
+            assert_eq!(general.contains("stone_trim = stone_trim && trim_wears("), masonry, "masonry {masonry}");
             // precast cladding grooves: without the switch their strength is the joints' own, set once
             assert_eq!(general.matches("var keep_panel = keep_j;").count(), 1, "masonry {masonry}");
             assert_eq!(general.matches("keep_panel = ").count(), if masonry { 2 } else { 1 }, "masonry {masonry}");
