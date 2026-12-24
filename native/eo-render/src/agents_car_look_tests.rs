@@ -329,6 +329,37 @@ fn a_cabins_receiver_is_scaled_as_its_colour() {
     assert!((shaded[2] / shaded[0] - sky[2] / sky[0]).abs() < 0.2, "the sky's own hue: {shaded:?}");
 }
 
+/// A ray that meets a rear lens sees the lamp the eye sees: its day and night values, its red and
+/// its hold under the exposure's white. Dark by day unless the car brakes, and then no brighter
+/// than a lamp of the records' candela over its lens.
+#[test]
+fn a_rear_lens_is_as_bright_in_a_reflection_as_to_the_eye() {
+    for photoreal in [false, true] {
+        let f = ShaderFeatures { photoreal, ..features(true) };
+        let src = with(0, || with_shader_features(f, || crate::agents::car_rt_source(&module(0, true, f)).unwrap()));
+        let s = Shader::new(wgpu::naga::front::wgsl::parse_str(&src).unwrap());
+        let lens = |braking: bool, on: f32, key: f32| s.call("rt_rear_lens", vec![V::B(braking), V::F(on), V::F(key)]).unwrap().floats();
+        let js = eo_agents::catalog::AgentsJs::load().unwrap();
+        let (tail, stop) = (&js.hero_lamp["tail"], &js.hero_lamp["brake"]);
+        let (red, white) = (s.named("AG_CAR_LED_RED").floats(), s.named("AG_CAR_LAMP_WHITE").f());
+        for (braking, on, want) in [(false, 0.0, tail.day), (true, 0.0, stop.day), (false, 1.0, tail.night), (true, 1.0, stop.night.max(tail.night))] {
+            for key in [0.3, 1.0, 2.5] {
+                let hold = (white / (stop.night as f32 * key)).min(1.0);
+                for (got, r) in lens(braking, on, key).iter().zip(&red) {
+                    assert!((got - r * want as f32 * hold).abs() < 1e-5, "braking {braking}, lamps {on}, key {key}: {got}");
+                }
+            }
+        }
+        assert_eq!(lens(false, 0.0, 1.0), [0.0; 3], "dark by day");
+        // 100 cd over 0.0125 m^2, in the red channel of a red of that luminance
+        let real = crate::agents::STOP_LAMP_CD / crate::agents::REAR_LAMP_LENS_M2 / eo_sky::photometry::lux_per_unit();
+        let shown = lens(true, 0.0, 1.0);
+        let y = f64::from(0.2126 * shown[0] + 0.7152 * shown[1] + 0.0722 * shown[2]);
+        println!("a stop lamp by day: {y:.3} units, the records' {real:.3}");
+        assert!((0.5..=2.0).contains(&(y / real)), "{y} against {real}");
+    }
+}
+
 /// Where a window's ray met something, the daylight sky mix leaves its colour alone; the sky keeps
 /// what the ray did not resolve: the gaps of a crown, a miss, a ray past its range.
 #[test]
