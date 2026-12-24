@@ -3828,6 +3828,12 @@ impl PropsGpu {
             if is_boat {
                 max_boat_reach_m = max_boat_reach_m.max(m.lod[3]);
                 max_boat_extent_m = max_boat_extent_m.max(extent);
+            } else if crate::props_lib2::grown_palm_at(id).is_some() {
+                // (`--grown-palms`) in tiles (street) and in the resident block (yards)
+                max_street_reach_m = max_street_reach_m.max(m.lod[3]);
+                max_street_extent_m = max_street_extent_m.max(extent);
+                max_yard_reach_m = max_yard_reach_m.max(m.lod[3]);
+                max_yard_extent_m = max_yard_extent_m.max(extent);
             } else if is_yard {
                 max_yard_reach_m = max_yard_reach_m.max(m.lod[3]);
                 max_yard_extent_m = max_yard_extent_m.max(extent);

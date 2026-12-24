@@ -3176,6 +3176,8 @@ pub struct World {
     pub promenades: Vec<eo_landmarks::promenade::Surfaces>,
     /// GPU-instanced Russian Hill botanicals routed through `switchback_plants` (empty when `--no-russian-hill-detail`).
     pub russian_hill_plants: Arc<Vec<eo_landmarks::russian_hill_detail::CorridorPlant>>,
+    /// (`--grown-palms`) the corridor's surveyed palms, planted by the props (empty without it).
+    pub corridor_palms: Arc<Vec<eo_landmarks::palms::CorridorPalm>>,
     /// GPU-instanced Fillmore–Geary retaining-wall planter & Webster courtyard shrubs
     /// routed through `switchback_plants` (empty when `--no-fillmore-geary-detail`).
     pub fillmore_geary_plants: Arc<Vec<eo_landmarks::russian_hill_detail::CorridorPlant>>,
@@ -3325,6 +3327,8 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     // wall-mounted electric utility meters (`--no-wall-meter-model`): before prop library & furniture build.
     eo_props::wall_meter::set_enabled(args.props && args.props2.wall_meter_model);
     eo_props::wall_meter::set_facade_clutter_active(args.facade_clutter > 0);
+    // (`--grown-palms`, opt-in) before the corridor's palms and the props library.
+    eo_props::palm_kinds::set_enabled(args.props && args.props2.grown_palms);
     // the modelled signal heads (`--no-signal-models`): before the props manifest is read, as v2.
     eo_props::signal_models::set_signal_models(args.props && args.props2.signal_models);
     // the signal lenses as lights (`--no-signal-light`): before the props draw module is built.
@@ -3671,7 +3675,12 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
                                         (d[0] as f64 / 10.0, d[1] as f64 / 10.0, dm(3), dm(4), i as u32)
                                     })
                                     .collect();
-                                let _ = s.add_corridor_palms(&list, &|x, z| far_sw.surface_at(x, z, None), &|x, z| sw.buildings.contains(x, z), palm_leaflets);
+                                if eo_props::palm_kinds::enabled() {
+                                    // (`--grown-palms`) the props plant them
+                                    s.add_corridor_palm_wells(&list, &|x, z| far_sw.surface_at(x, z, None), &|x, z| sw.buildings.contains(x, z));
+                                } else {
+                                    let _ = s.add_corridor_palms(&list, &|x, z| far_sw.surface_at(x, z, None), &|x, z| sw.buildings.contains(x, z), palm_leaflets);
+                                }
                                 // (`--canopy-shade`, plan LI5.4) the palms' crowns into the canopy map
                                 if eo_look::light_truth::light_truth().canopy_shade {
                                     let c = eo_landmarks::set::LandmarkSet::corridor_palm_crowns(&list, &|x, z| far_sw.surface_at(x, z, None), &|x, z| sw.buildings.contains(x, z), palm_leaflets);
@@ -4759,11 +4768,13 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     let mut bridge_walk = None;
     let mut promenades = Vec::new();
     let mut russian_hill_plants = Vec::new();
+    let mut corridor_palms = Vec::new();
     let mut fillmore_geary_plants = Vec::new();
     let mut landmark_solids = None;
     let (mut lift_defs, mut lift_cars, mut ferry_clock) = (vec![], None, None);
     let landmarks = if let Some(mut set) = landmark_set {
         let _ = landmark_wait_ms;
+        corridor_palms = std::mem::take(&mut set.corridor_palms); // (`--grown-palms`)
         // (the park's own structures are its ground's collision: solids.rs)
         let park_names: HashSet<String> = park_structures.iter().map(|s| s.name.clone()).collect();
         set.structures.extend(park_structures);
@@ -5144,7 +5155,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
         shader_lab::append(&mut scene, &mut authored.materials, shader_lab::center());
     }
     let house_items = house_items.map(Arc::new);
-    let mut world = World { fittings_uv4k, house_items, landmark_solids, landmark_claims, kit_city_shared, farshore, park, places, terrain_grid: None, scene_released: false, marine_floor: None, house_layer_count, supermarket_layer_count, park_aaa_layer_count, hero_uv0_layer_count, supermarket, supermarket_handles, gas_station_objects, station_objects, house_objects, stucco_house_dynamic, stucco_house, stucco_house_objects, station_vertex_base, station, station_zone, station_textures, hero_faregate_leaves, hero_faregate_beacons, lift_defs, lift_cars, ferry_clock, house_vertex_base, house, paths, city, elevation, scene, authored: Arc::new(authored), kit_rx, kit: kit_set, kit_city_rx, shop_lights, street, load_ms, street_maps, facade_detail, water, dive_sites, landmarks, inland_water, hlod, hlod_trees, structures, structures_drawn, berths: Arc::new(berths), pier_piles, fleet, fleet_bodies, beach_picnics: beach_picnics.into(), boat_interiors, dock_walls, footway_decks: Arc::new(footway_decks), garage_cuts, bridge_walk, promenades, russian_hill_plants: Arc::new(russian_hill_plants), fillmore_geary_plants: Arc::new(fillmore_geary_plants), gas_station_layer_count, gas_station }; // hlod
+    let mut world = World { fittings_uv4k, house_items, landmark_solids, landmark_claims, kit_city_shared, farshore, park, places, terrain_grid: None, scene_released: false, marine_floor: None, house_layer_count, supermarket_layer_count, park_aaa_layer_count, hero_uv0_layer_count, supermarket, supermarket_handles, gas_station_objects, station_objects, house_objects, stucco_house_dynamic, stucco_house, stucco_house_objects, station_vertex_base, station, station_zone, station_textures, hero_faregate_leaves, hero_faregate_beacons, lift_defs, lift_cars, ferry_clock, house_vertex_base, house, paths, city, elevation, scene, authored: Arc::new(authored), kit_rx, kit: kit_set, kit_city_rx, shop_lights, street, load_ms, street_maps, facade_detail, water, dive_sites, landmarks, inland_water, hlod, hlod_trees, structures, structures_drawn, berths: Arc::new(berths), pier_piles, fleet, fleet_bodies, beach_picnics: beach_picnics.into(), boat_interiors, dock_walls, footway_decks: Arc::new(footway_decks), garage_cuts, bridge_walk, promenades, russian_hill_plants: Arc::new(russian_hill_plants), corridor_palms: Arc::new(corridor_palms), fillmore_geary_plants: Arc::new(fillmore_geary_plants), gas_station_layer_count, gas_station }; // hlod
     let marine = args.look.ocean_life && args.look.water;
     // the vegetation's (props.rs) and the ocean floor's ground, copied before the scene's vertices are freed.
     if marine || eo_landmarks::vegetation::switches().any() {
