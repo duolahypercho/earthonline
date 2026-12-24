@@ -211,6 +211,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     status["keep_residency_set"] = json!(eo_render::pipeline_threads::keep_residency_set());
     // shaders Apple's compiler refuses as they are: a time measured on them is not an ordinary build's
     status["built_for_size"] = json!(eo_render::pipeline_threads::built_for_size());
+    status["own_shader_archives"] = eo_render::pipeline_threads::own_archives_status();
     status["merge_command_buffers"] = json!(eo_render::pipeline_threads::merge_command_buffers());
     status["quiet_probe_faces"] = json!(eo_render::quiet_probe_faces::active());
     status["probe_share_rest"] = json!(eo_render::probe_rest::mode());
@@ -319,6 +320,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--indoor-lamp-table".into(), "--no-indoor-lamp-table".into()));
     registered.insert(("--merge-caster-passes".into(), "--no-merge-caster-passes".into()));
     registered.insert(("--settled-uniforms".into(), "--no-settled-uniforms".into()));
+    registered.insert(("--own-shader-archives".into(), "--no-own-shader-archives".into()));
     registered.insert(("--indirect-validation".into(), "--no-indirect-validation".into()));
     registered.insert(("--ao-chain".into(), "--no-ao-chain".into()));
     registered.insert(("--post-mrt".into(), "--no-post-mrt".into()));

@@ -419,6 +419,7 @@ pub(super) fn timed<T>(
         label.unwrap_or_default(),
         || {
             super::pipeline_reuse::begin();
+            super::own_archive::begin();
             let result = build();
             let (kept, timings) = super::pipeline_reuse::end();
             reused = kept;
