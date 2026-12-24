@@ -6676,6 +6676,12 @@ mod window {
                 );
             }
             g.perf.frame_end(&g.renderer, cam.eye, fg);
+            g.perf.slow_spot(&g.renderer, &cam, || crate::perf_log::SlowContext {
+                size: [g.config.width, g.config.height],
+                weather: window::weather_label(g.renderer.look.sky.options().weather),
+                loading: !(g.models.settled() && g.props.settled()),
+                uploads_pending: g.models.uploads.pending(),
+            });
             if field_sample {
                 forward_feed::record(&mut self.forward_field, &g.ctx, &g.renderer, origin, &cam,
                     [g.config.width, g.config.height]);

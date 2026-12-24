@@ -5,17 +5,44 @@
 //! with zero cost when disabled.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{SyncSender, sync_channel};
 use std::time::Instant;
 
 use eo_render::hitch;
 use eo_render::perf_log::{self, GpuFrameSample, LiveGpuTimer, Tag};
+use eo_render::slow_spots;
 use eo_render::{GpuContext, Renderer, wgpu};
 use glam::Vec3;
 
 use crate::Args;
 
+/// The slow-spot limit in ms as `f64` bits; 0: off. `--slow-spots` sets it at
+/// start, the live value `slow_spots` while the game runs.
+static SLOW_MS: AtomicU64 = AtomicU64::new(0);
+
+pub fn slow_ms() -> Option<f64> {
+    let bits = SLOW_MS.load(Ordering::Relaxed);
+    (bits != 0).then(|| f64::from_bits(bits))
+}
+
+pub fn set_slow(limit_ms: Option<f64>) {
+    SLOW_MS.store(limit_ms.map_or(0, f64::to_bits), Ordering::Relaxed);
+    perf_log::set_tag(Tag::Slow, limit_ms.is_some());
+}
+
+/// The live value: false or null is off, true is on at 10 ms, a number is the
+/// limit in ms (0.1 to 1000). `None`: not a value of this setting.
+pub fn slow_value(v: &serde_json::Value) -> Option<Option<f64>> {
+    match v {
+        serde_json::Value::Null | serde_json::Value::Bool(false) => Some(None),
+        serde_json::Value::Bool(true) => Some(Some(slow_spots::Rule::default().limit_ms)),
+        _ => v.as_f64().filter(|ms| (0.1..=1000.0).contains(ms)).map(Some),
+    }
+}
+
 /// Parse `--perf-log [PATH]`, `--perf-tags CSV`, `--perf-hitch-ms MS`,
-/// `--perf-interval-ms MS` plus `EO_PERF_*` env vars once at startup.
+/// `--perf-interval-ms MS`, `--slow-spots` plus `EO_PERF_*` env vars once at startup.
 pub fn init_from_cli_and_env() {
     perf_log::init_from_env();
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -67,12 +94,18 @@ pub fn init_from_cli_and_env() {
     if enable {
         perf_log::configure(true, path.as_deref(), tags.as_deref(), hitch_ms, interval_ms);
     }
+    // the records are log lines: alone, the switch logs them and nothing else
+    if let Some(rule) = slow_spots::rule_from_args(&args) {
+        set_slow(Some(rule.limit_ms));
+    }
 }
 
 /// Shared CLI argument consumer for `main.rs`, `play.rs`, and `ui.rs` parsers.
 /// Returns `Some(extra_consumed)` (0 or 1) if `flag` is a perf-log switch.
 pub fn consume_cli_flag(flag: &str, next: Option<&str>) -> Option<usize> {
     match flag {
+        "--slow-spots" | "--no-slow-spots" => Some(0),
+        "--slow-spots-ms" => Some(usize::from(next.is_some())),
         "--perf-log" => Some(usize::from(next.is_some_and(|s| !s.starts_with('-')))),
         "--no-perf-log" => Some(0),
         "--perf-tags" | "--perf-hitch-ms" | "--perf-interval-ms" => Some(usize::from(next.is_some())),
@@ -175,6 +208,75 @@ pub struct LivePerfTracker {
     last_drs_gpu_ms: Option<f64>,
     gpu_timer: Option<LiveGpuTimer>,
     inner: Option<TrackerInner>,
+    slow: Option<Box<SlowSpots>>,
+}
+
+/// What `--slow-spots` keeps between frames.
+struct SlowSpots {
+    watch: slow_spots::Watch,
+    /// The writer thread: the render thread never formats or writes a record.
+    send: SyncSender<slow_spots::Record>,
+    /// The live switches at the first watched frame.
+    first: Vec<bool>,
+    started: Instant,
+    /// The frame `frame_end` last saw: id, processor ms and phases.
+    frame: Option<(u64, f64, [f64; hitch::PHASES])>,
+    writer: std::thread::JoinHandle<()>,
+}
+
+/// Makes, changes or lets go what `--slow-spots` keeps, as the setting says.
+/// Off keeps nothing: dropping the sender ends the writer thread.
+fn sync_slow(slow: &mut Option<Box<SlowSpots>>, limit_ms: Option<f64>) {
+    match (limit_ms, slow.as_mut()) {
+        (None, None) => {}
+        (None, Some(_)) => *slow = None,
+        (Some(ms), Some(s)) => s.watch.set_limit(ms),
+        (Some(ms), None) => *slow = Some(Box::new(SlowSpots::new(slow_spots::Rule { limit_ms: ms, ..Default::default() }))),
+    }
+}
+
+/// Whether this frame's passes are stamped.
+fn need_timer(log_stamps: bool, drs: bool, slow: bool) -> bool {
+    log_stamps || drs || slow
+}
+
+impl SlowSpots {
+    fn new(rule: slow_spots::Rule) -> Self {
+        let (send, receive) = sync_channel::<slow_spots::Record>(4);
+        let writer = std::thread::spawn(move || {
+            hitch::worker_started();
+            for record in receive {
+                perf_log::emit(Tag::Slow, &record.json().to_string());
+            }
+        });
+        Self { watch: slow_spots::Watch::new(rule), send, first: Vec::new(), started: Instant::now(), frame: None, writer }
+    }
+}
+
+/// What the window knows and the renderer does not, asked only for a record.
+pub struct SlowContext {
+    pub size: [u32; 2],
+    pub weather: &'static str,
+    /// Tiles or models were still on their way.
+    pub loading: bool,
+    pub uploads_pending: usize,
+}
+
+fn live_switches(renderer: &Renderer) -> impl Iterator<Item = (&'static str, bool)> {
+    let mut look = renderer.look.options;
+    look.sky = renderer.look.sky.options();
+    crate::flags::SPECS.iter().map(move |s| (s.cli, (s.get)(&look)))
+}
+
+/// The command line's switches and their values, without paths.
+fn launch_switches() -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for a in std::env::args().skip(1) {
+        if out.len() < 60 && !a.contains('/') && a.len() < 40 {
+            out.push(a);
+        }
+    }
+    out
 }
 
 struct TrackerInner {
@@ -259,6 +361,7 @@ impl LivePerfTracker {
             last_drs_gpu_ms: None,
             gpu_timer,
             inner,
+            slow: None,
         }
     }
 
@@ -277,8 +380,13 @@ impl LivePerfTracker {
     }
 
     pub fn frame_begin(&mut self, device: &wgpu::Device) -> FrameGuard {
+        sync_slow(&mut self.slow, slow_ms());
+        if self.slow.is_some() && !perf_log::tag_on(Tag::Slow) {
+            perf_log::set_tag(Tag::Slow, true); // (DevLogs set the tags anew)
+        }
         let perf_on = perf_log::enabled();
-        let need_timer = (perf_on && (perf_log::tag_on(Tag::Gpu) || perf_log::tag_on(Tag::Hitch))) || self.drs_active;
+        let log_stamps = perf_on && (perf_log::tag_on(Tag::Gpu) || perf_log::tag_on(Tag::Hitch));
+        let need_timer = need_timer(log_stamps, self.drs_active, self.slow.is_some());
         if !perf_on {
             self.inner = None;
         } else if self.inner.is_none() {
@@ -365,6 +473,75 @@ impl LivePerfTracker {
         }
     }
 
+    /// `--slow-spots`, after `frame_end`: nothing when off. A record allocates
+    /// on this thread (at most one in ten seconds); the writing is a worker's.
+    pub fn slow_spot(&mut self, renderer: &Renderer, camera: &eo_render::camera::Camera, context: impl FnOnce() -> SlowContext) {
+        let Some(slow) = self.slow.as_mut() else { return };
+        let Some((frame_id, cpu_ms, phases)) = slow.frame.take() else { return };
+        if slow.first.is_empty() {
+            slow.first = live_switches(renderer).map(|(_, v)| v).collect();
+        }
+        let sample = self.inner.as_ref().and_then(|t| t.last_gpu.as_ref());
+        // a sample comes a few frames late; an old one says nothing about here
+        let fresh = sample.filter(|g| frame_id.saturating_sub(g.frame_id) <= 8 && g.total_ms.is_finite() && g.total_ms > 0.0);
+        let forward = camera.forward();
+        let frame = slow_spots::Frame {
+            t_s: slow.started.elapsed().as_secs_f64(),
+            eye: camera.eye,
+            forward,
+            cpu_ms,
+            gpu_ms: fresh.map(|g| g.total_ms),
+            phases,
+        };
+        let Some(run) = slow.watch.frame(&frame) else { return };
+        let context = context();
+        let mut missing = Vec::new();
+        if !self.timestamps {
+            missing.push("graphics times: the adapter has no timestamps");
+        } else if self.gpu_timer.is_none() {
+            missing.push("graphics times: no stamp timer");
+        } else if fresh.is_none() {
+            missing.push("graphics times: no stamped frame among the last eight");
+        }
+        let stamps = fresh.map(|g| {
+            missing.push("only the stamped passes are listed; other graphics work is inside gpu_ms");
+            let core = perf_log::SERIAL_PASSES.iter().map(|(name, _)| *name).zip(g.serial_ms);
+            let lumen = eo_render::lighting::LUMEN_PASSES.iter().zip(g.lumen_ms).filter_map(|((name, _), ms)| Some((*name, ms?)));
+            slow_spots::Stamps { total_ms: g.total_ms, serial_ms: g.serial_sum_ms, passes: core.filter(|(_, ms)| *ms > 0.0).chain(lumen).collect() }
+        });
+        let clusters = renderer.cluster_draw.as_ref().filter(|_| renderer.planet_scene().is_none()).map(|c| {
+            let s = c.stats();
+            serde_json::json!({"objects": s.objects, "visible": s.visible, "triangles": s.triangles,
+                "resident_pages": s.resident_pages, "requested_pages": s.requested_pages, "missing_pages": s.missing_pages})
+        });
+        if clusters.is_none() {
+            missing.push("cluster counts: no cluster draw in this view");
+        }
+        let mut draws = renderer.perf_draw_bounds_summary();
+        draws.truncate(draws.floor_char_boundary(1500));
+        let record = slow_spots::Record {
+            run,
+            limit_ms: slow.watch.rule().limit_ms,
+            eye: camera.eye,
+            target: slow_spots::target_of(camera.eye, forward),
+            fov_deg: camera.fov_y_deg,
+            hour: renderer.look.time_of_day(),
+            weather: context.weather,
+            size: context.size,
+            commit: env!("EO_BUILD_COMMIT"),
+            launch: launch_switches(),
+            changed: live_switches(renderer).zip(&slow.first).filter(|((_, now), was)| now != *was).map(|(s, _)| s).collect(),
+            stamps,
+            missing,
+            counts: serde_json::json!({"lamps": renderer.look.sky.lamp_count(), "draws": draws, "clusters": clusters,
+                "uploads_pending": context.uploads_pending}),
+            loading: context.loading,
+            coords: if renderer.planet_scene().is_some() { slow_spots::PLANET } else { slow_spots::CITY_PLAN },
+        };
+        // a full queue means the writer is stuck: drop the record, never wait
+        let _ = slow.send.try_send(record);
+    }
+
     pub fn frame_end(&mut self, renderer: &Renderer, eye: Vec3, fg: FrameGuard) {
         if fg.gpu_ts {
             if let Some(gt) = self.gpu_timer.as_mut() {
@@ -388,6 +565,10 @@ impl LivePerfTracker {
         t.last_eye = Some(eye);
 
         t.last_cpu = Some((fg.frame_id, cpu_work_ms, wall_ms, fg.present_wait_ms));
+        if let Some(slow) = self.slow.as_mut() {
+            // time on a processor, so that a wait for the card is not counted
+            slow.frame = Some((fg.frame_id, if on_cpu.is_finite() { on_cpu } else { cpu_work_ms }, trace.ms));
+        }
         t.wall_ms.push(wall_ms);
         t.present_ms.push(fg.present_wait_ms);
         t.cpu_ms.push(cpu_work_ms);
@@ -573,4 +754,61 @@ fn stats(xs: &[f64]) -> (f64, f64, f64) {
     let med = v[v.len() / 2];
     let max = v[v.len() - 1];
     (min, med, max)
+}
+
+#[cfg(test)]
+mod slow_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn slow_spots_off_keeps_nothing() {
+        let mut slow = None;
+        sync_slow(&mut slow, None);
+        assert!(slow.is_none());
+        sync_slow(&mut slow, Some(12.0));
+        sync_slow(&mut slow, Some(16.0));
+        let held = slow.take().expect("made on the first on");
+        assert_eq!(held.watch.rule().limit_ms, 16.0);
+        let SlowSpots { send, writer, .. } = *held;
+        drop(send);
+        writer.join().expect("the writer ends with its sender");
+        let mut slow = None;
+        sync_slow(&mut slow, Some(12.0));
+        sync_slow(&mut slow, None);
+        assert!(slow.is_none());
+        // stamps: only for what asks for them
+        assert!(!need_timer(false, false, false));
+        assert!(need_timer(false, false, true) && need_timer(true, false, false) && need_timer(false, true, false));
+    }
+
+    #[test]
+    fn slow_spots_live_value() {
+        assert_eq!(slow_value(&json!(false)), Some(None));
+        assert_eq!(slow_value(&json!(null)), Some(None));
+        assert_eq!(slow_value(&json!(true)), Some(Some(10.0)));
+        assert_eq!(slow_value(&json!(16.6)), Some(Some(16.6)));
+        assert!(slow_value(&json!(0)).is_none() && slow_value(&json!("on")).is_none());
+        set_slow(Some(8.0));
+        assert_eq!(slow_ms(), Some(8.0));
+        assert!(perf_log::tag_on(Tag::Slow));
+        set_slow(None);
+        assert!(slow_ms().is_none() && !perf_log::tag_on(Tag::Slow));
+    }
+
+    /// A record's eye and target, read back through `earth_ab.py`'s own camera
+    /// (`bench::look_at`), give the camera play drew with.
+    #[test]
+    fn slow_spots_eye_is_earth_abs_eye() {
+        for (yaw, pitch) in [(0.0_f32, 0.0_f32), (1.57, -0.3), (-2.4, 0.5)] {
+            let drawn = eo_render::camera::Camera::new(Vec3::new(1530.25, 4.5, -360.125), yaw, pitch, 16.0 / 9.0);
+            let (eye, target) = (drawn.eye, slow_spots::target_of(drawn.eye, drawn.forward()));
+            let written = |v: Vec3| Vec3::from(v.to_array().map(|x| (x * 1000.0).round() / 1000.0));
+            let back = crate::bench::look_at(written(eye), written(target), drawn.far, drawn.aspect, drawn.fov_y_deg);
+            assert!(back.eye.distance(drawn.eye) < 0.002 && back.forward().distance(drawn.forward()) < 0.001, "{yaw} {pitch}");
+        }
+        // x east, z south: yaw 0 looks north (-z), a quarter turn east (+x)
+        let at = |yaw| eo_render::camera::Camera::new(Vec3::ZERO, yaw, 0.0, 1.0).forward();
+        assert!(at(0.0).z < -0.99 && at(std::f32::consts::FRAC_PI_2).x > 0.99);
+    }
 }
