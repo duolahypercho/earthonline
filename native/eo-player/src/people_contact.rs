@@ -721,7 +721,8 @@ mod tests {
                     };
                     // A box whose driver keeps the throttle down pushes them along at 120 km/h after
                     // 5 s, and there they dip in again and again.
-                    let low = top < most && deep < 0.1 && (sunk <= 3 || !cabin && !brakes);
+                    let dips = if !cabin && !brakes { 12 } else { 3 };
+                    let low = top < most && deep < 0.1 && sunk <= dips;
                     let as_published = !brakes || published(kmh).is_none_or(|(throw, rise)| within(far, throw, 0.0) && (!cabin || within(top, rise, 0.05)));
                     let over = !cabin || brakes || kmh < 30.0 || past;
                     if !(low && as_published && over) {
