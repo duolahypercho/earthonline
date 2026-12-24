@@ -692,7 +692,7 @@ impl CityBins {
                 bins: (0..BINS).map(|_| None).collect(),
                 kept: HashMap::new(),
                 failed: HashSet::new(),
-                old: vec![None; old_light::NEAR_LISTS],
+                old: vec![None; old_light::OLD_LISTS],
                 lamps: HashMap::new(),
                 lampless: HashSet::new(),
                 weight: HashMap::new(),
@@ -731,7 +731,7 @@ impl CityBins {
             bins.ask(&mut c, i, i, None, false);
         }
         if let Some(old) = &bins.old {
-            for i in (0..old_light::NEAR_LISTS).filter(|&i| bins.sources[i].is_some()) {
+            for i in (0..old_light::OLD_LISTS).filter(|&i| bins.sources[i].is_some()) {
                 let src = bins.sources[i].as_deref().expect("a list the city has");
                 let Some(src) = old_light::old_source(src, LISTS[i].free) else { continue };
                 let (layout, name) = (old.layout.clone(), LISTS[i].name);
@@ -902,11 +902,16 @@ impl CityBins {
         if self.old.is_none() {
             return;
         }
-        let ready = {
+        let (ready, special) = {
             let c = self.choice.lock().unwrap();
-            (0..old_light::NEAR_LISTS).all(|i| self.sources[i].is_none() || c.old[i].is_some())
+            let made = |i: usize| self.sources[i].is_none() || c.old[i].is_some();
+            ((0..old_light::NEAR_LISTS).all(made), made(old_light::SPECIAL))
         };
-        let near = near.filter(|_| ready);
+        // (without the special list's old-light shader its triangles keep their whole one)
+        let near = near.filter(|_| ready).map(|mut n| {
+            if !special { n.lists[0] = old_light::last_list(1); }
+            n
+        });
         self.near.store(near.is_some(), Ordering::Relaxed);
         queue.write_buffer(&self.uniform, size_of::<Params>() as u64, bytemuck::bytes_of(&near.unwrap_or_default()));
     }
