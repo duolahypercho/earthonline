@@ -54,6 +54,7 @@ mod boat_interiors;
 mod boats; // the moored boats' poses each frame (on the drawn sea, the physics near the player)
 mod garage_decks; // (`--garage-structures`) the garages' decks, ramps and walls as collision
 mod garage_cars; // (`--garage-structures` with `--lot-cars`) the cars on the garages' decks
+mod measured; // what normal play turns on because it was seen and timed (`--no-measured-defaults`)
 mod map_pois; // the map's marks: the garages (`--garage-structures`) and the underground railway (`--subway`)
 mod yards; // the measured rear-yard fences' block of the props arena (`--yard-detail`)
 mod underpass; // the 7th & Harrison underpass's fences, in the same block (`--underpass-dressing`)
@@ -1430,6 +1431,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::city_bins::old_light::accepts(s) => {} // read by eo-render (city_bins/old_light.rs)
             s if eo_render::city_bins::surfaces::accepts(s) => {} // read by eo-render (city_bins/surfaces.rs)
             s if eo_render::hex_skip::accepts(s) => {} // read by eo-render (hex_skip.rs)
+            s if measured::accepts(s) => {} // read above (measured.rs)
             s if eo_render::one_joint::accepts(s) => {} // read by eo-render (one_joint.rs)
             s if eo_render::kit::accepts_shared_room(s) => {} // read by eo-render (kit.rs)
             s if eo_render::kit_weld::accepts(s) => {} // read by eo-render (kit_weld.rs)
@@ -5462,6 +5464,8 @@ fn palace_walk_width(sw: &eo_street::StreetWorld) -> Option<f64> {
 }
 
 fn main() -> Result<()> {
+    // normal play's proven features, before anything reads the command line (`--no-measured-defaults`)
+    measured::start_completed();
     // the place for code that is swapped in later: first, while the memory near the program is free
     #[cfg(feature = "engine")]
     eo_hot::runtime::reserve();

@@ -743,6 +743,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             s if eo_render::city_bins::old_light::accepts(s) => {} // read by eo-render (city_bins/old_light.rs)
             s if eo_render::city_bins::surfaces::accepts(s) => {} // read by eo-render (city_bins/surfaces.rs)
             s if eo_render::hex_skip::accepts(s) => {} // read by eo-render (hex_skip.rs)
+            s if crate::measured::accepts(s) => {} // read by main (measured.rs)
             s if eo_render::one_joint::accepts(s) => {} // read by eo-render (one_joint.rs)
             s if eo_render::kit::accepts_shared_room(s) => {} // read by eo-render (kit.rs)
             s if eo_render::kit_weld::accepts(s) => {} // read by eo-render (kit_weld.rs)

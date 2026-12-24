@@ -456,7 +456,7 @@ fn apply_coupe_tier(raw: &mut Vec<String>) {
     raw.splice(0..0, defaults.into_iter().map(String::from));
 }
 
-fn local_drive_enabled() -> bool {
+pub(crate) fn local_drive_enabled() -> bool {
     if std::env::var("EO_AUTO_LOCAL_COUPE").as_deref() != Ok("1") {
         return false;
     }
@@ -1419,6 +1419,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if eo_render::city_bins::old_light::accepts(s) => {} // read by eo-render (city_bins/old_light.rs)
             s if eo_render::city_bins::surfaces::accepts(s) => {} // read by eo-render (city_bins/surfaces.rs)
             s if eo_render::hex_skip::accepts(s) => {} // read by eo-render (hex_skip.rs)
+            s if crate::measured::accepts(s) => {} // read by main (measured.rs)
             s if eo_render::one_joint::accepts(s) => {} // read by eo-render (one_joint.rs)
             s if eo_render::kit::accepts_shared_room(s) => {} // read by eo-render (kit.rs)
             s if eo_render::kit_weld::accepts(s) => {} // read by eo-render (kit_weld.rs)
