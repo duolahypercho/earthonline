@@ -252,6 +252,15 @@ fn group_levels<'a>(members: &[Member<'a>], indices: &mut Vec<u32>) -> Ranges {
     ranges
 }
 
+/// The ranges after their indices moved by `by`; a level left out stays all zero.
+fn move_levels(levels: &mut [Ranges], by: u32) {
+    for (first, count, _) in levels.iter_mut().flatten() {
+        if *count > 0 {
+            *first += by;
+        }
+    }
+}
+
 type Yard = BTreeMap<String, [f64; 3]>;
 
 /// How far this house's outline reaches back from its front face.
@@ -843,8 +852,9 @@ impl HouseItems {
             let mut o = GpuObject::new(ObjectKind::Model, g.min.to_array(), g.max.to_array(), indices.len() as u32, g.indices.len() as u32, 0);
             o.material = material;
             o.kind = kind;
-            let coarser = group_levels(&g.members, &mut g.indices);
-            levels.push(coarser.map(|(first, count, error)| (first + o.first_index, count, error)));
+            let mut coarser = [group_levels(&g.members, &mut g.indices)];
+            move_levels(&mut coarser, o.first_index);
+            levels.extend(coarser);
             indices.extend(g.indices);
             objects.push(o);
             movable.push(g.movable);
@@ -1311,9 +1321,7 @@ impl ItemStream {
                     }
                     h.faces = LampFaces::of(&mesh.objects, &mesh.face_of, &self.items.unlit);
                     mesh.objects.resize(cap.objects as usize, placeholder());
-                    for (first, _, _) in mesh.levels.iter_mut().flatten() {
-                        *first += index_at;
-                    }
+                    move_levels(&mut mesh.levels, index_at);
                     renderer.write_model_levels(queue, self.object_at(k), &mesh.objects, &mesh.levels);
                     for (part, node, first, count) in mesh.parts {
                         let rest = mesh.vertices[first as usize..(first + count) as usize].to_vec();
