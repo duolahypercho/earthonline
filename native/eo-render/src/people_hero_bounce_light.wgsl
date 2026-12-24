@@ -6,6 +6,10 @@
 // published, its segment to the point is clear, its two atlases hold it. The one difference: the
 // segment steps past people, since the point lies inside its own person. The visibility ray is
 // traced once a point and probe; the six directions are look-ups.
+//
+// A workgroup is one height of one person and each thread traces ONE ray: a few threads that
+// trace dozens in turn keep the whole frame waiting (10 ms at a station platform). Thread 0
+// then adds the rays up, in their own order.
 
 struct HbCounts { counts: vec4<u32>, baked: vec4<u32>, wind_time: vec4<f32> };
 struct HbInstance {
@@ -25,6 +29,9 @@ struct HbInstance {
 @group(2) @binding(2) var<storage, read_write> hb_out: array<vec4<f32>>;
 
 const HB_PERSON_STEPS: u32 = 6u;
+const HB_LANES: u32 = 64u;
+// what each thread's ray found
+var<workgroup> hb_lane: array<vec3f, HB_LANES>;
 
 // No probe behind a wall.
 fn hb_connected(origin: vec3f, probe: vec3f) -> bool {
@@ -48,6 +55,31 @@ fn hb_axis(d: u32) -> vec3f {
     return n;
 }
 
+// Where cascade `c` is read for the point: the cache's own shift toward the eye; a point in the
+// air has no normal to shift along.
+fn hb_shifted(p: vec3f, spacing: f32) -> vec3f {
+    let view = rc.frame_rot.xyz - p;
+    let bias = .8 * saturate(length(view) / spacing);
+    let v = view * inverseSqrt(max(dot(view, view), 1e-12));
+    return p + v * bias * (.75 * spacing * .8);
+}
+
+// The thread's ray: to corner `lane % 8` of cascade `lane / 8`. x: 1 where the segment is clear.
+fn hb_point_ray(p: vec3f, lane: u32) -> vec3f {
+    let c = lane / 8u;
+    if (c >= RC_CASCADES) { return vec3f(0.); }
+    let os = rc.origin_spacing[c];
+    if (!(os.w > 0.)) { return vec3f(0.); }
+    let dims = rc.dims_pad[c].xyz;
+    let g = (hb_shifted(p, os.w) - os.xyz) / os.w;
+    if (lrc_edge(g, dims) <= 0.) { return vec3f(0.); }
+    let coord = vec3i(floor(g)) + lrc_corner(lane % 8u);
+    let slot = rc_toroidal_coord(coord + rc.scroll_offset[c].xyz, dims);
+    let state = rc_probe_state[rc_probe_flat_idx(c, slot)].published;
+    if (state.w < .5) { return vec3f(0.); }
+    return vec3f(select(0., 1., hb_connected(p, os.xyz + vec3f(coord) * os.w + state.xyz)), 0., 0.);
+}
+
 fn hb_point(p: vec3f, out_base: u32) {
     var light: array<vec3f, 6>;
     var held: array<f32, 6>;
@@ -58,11 +90,7 @@ fn hb_point(p: vec3f, out_base: u32) {
         let os = rc.origin_spacing[c];
         if (!(os.w > 0.)) { continue; }
         let dims = rc.dims_pad[c].xyz;
-        // (the cache's own shift toward the eye; a point in the air has no normal to shift along)
-        let view = rc.frame_rot.xyz - p;
-        let bias = .8 * saturate(length(view) / os.w);
-        let v = view * inverseSqrt(max(dot(view, view), 1e-12));
-        let sample_pos = p + v * bias * (.75 * os.w * .8);
+        let sample_pos = hb_shifted(p, os.w);
         let g = (sample_pos - os.xyz) / os.w;
         let edge = lrc_edge(g, dims);
         if (edge <= 0.) { continue; }
@@ -78,7 +106,7 @@ fn hb_point(p: vec3f, out_base: u32) {
             let state = rc_probe_state[rc_probe_flat_idx(c, slot)].published;
             if (state.w < .5) { continue; }
             let pos = os.xyz + vec3f(coord) * os.w + state.xyz;
-            if (!hb_connected(p, pos)) { continue; }
+            if (hb_lane[c * 8u + i].x < .5) { continue; }
             let delta = pos - sample_pos;
             let dist = max(length(delta), 1e-6);
             let moments = lrc_moments(c, slot, -delta / dist);
@@ -110,12 +138,20 @@ fn hb_point(p: vec3f, out_base: u32) {
     }
 }
 
-@compute @workgroup_size(16)
-fn hero_bounce_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let slot = gid.x / 3u;
-    let height = gid.x % 3u;
-    if (slot >= hb_dispatch.counts.x || (slot + 1u) * 18u > arrayLength(&hb_out)) { return; }
-    let feet = hb_instances[slot].pos_scale;
-    let up = select(select(1.6, .95, height == 1u), .15, height == 0u) * max(feet.w, .1);
-    hb_point(feet.xyz + vec3f(0., up, 0.), (slot * 3u + height) * 6u);
+@compute @workgroup_size(64)
+fn hero_bounce_cs(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    let slot = group.x / 3u;
+    let height = group.x % 3u;
+    let held = slot < hb_dispatch.counts.x && (slot + 1u) * 18u <= arrayLength(&hb_out);
+    var p = vec3f(0.);
+    if (held) {
+        let feet = hb_instances[slot].pos_scale;
+        let up = select(select(1.6, .95, height == 1u), .15, height == 0u) * max(feet.w, .1);
+        p = feet.xyz + vec3f(0., up, 0.);
+        hb_lane[lane] = hb_point_ray(p, lane);
+    }
+    workgroupBarrier();
+    if (held && lane == 0u) {
+        hb_point(p, (slot * 3u + height) * 6u);
+    }
 }
