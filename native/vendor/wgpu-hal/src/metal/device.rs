@@ -335,7 +335,7 @@ impl super::Device {
                     self.shared
                         .device
                         .newLibraryWithSource_options_error(
-                            &NSString::from_str(&source),
+                            &NSString::from_str(&super::pipeline_threads::as_compiled(&source)),
                             Some(&options),
                         )
                         .map_err(|err| {

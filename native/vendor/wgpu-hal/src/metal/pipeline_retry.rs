@@ -19,13 +19,18 @@
 // and then for size), `EO_COMPILE_BUDGET_MB` sets the budget (0: no budget).
 //
 // Metal remembers the failure with the function object and answers the same
-// one again without compiling, so each further attempt needs libraries of its
-// own (`fresh`): a kept one would make every bystander look refused.
+// one again without compiling, so each further attempt needs function objects
+// of its own (`fresh`): otherwise every bystander looks refused. A new library
+// is not enough: from the same text Metal hands out the same function object
+// (seen on macOS 27.2: it fails again in 0.0 s). So a `fresh` attempt compiles
+// a text no attempt has had before, the shader plus a comment (`as_compiled`):
+// the code is the same, and Apple's own cache still knows it.
 use core::{
     cell::{Cell, RefCell},
-    sync::atomic::Ordering,
+    sync::atomic::{AtomicU64, Ordering},
 };
 use std::{
+    borrow::Cow,
     collections::HashSet,
     format,
     string::{String, ToString as _},
@@ -186,6 +191,16 @@ pub(super) fn for_size() -> bool {
 /// kept from before may serve it.
 pub(super) fn fresh() -> bool {
     FRESH.get()
+}
+
+/// The Metal text to hand to the compiler for `source` on this thread: as it is, and in a
+/// `fresh` attempt with a comment of its own at the end. Keys and kept files take `source`.
+pub(super) fn as_compiled(source: &str) -> Cow<'_, str> {
+    static AGAIN: AtomicU64 = AtomicU64::new(0);
+    if !fresh() {
+        return Cow::Borrowed(source);
+    }
+    Cow::Owned(format!("{source}\n// again {}\n", AGAIN.fetch_add(1, Ordering::Relaxed)))
 }
 
 fn with<T>(flag: &'static std::thread::LocalKey<Cell<bool>>, build: impl FnOnce() -> T) -> T {
@@ -478,6 +493,28 @@ mod tests {
         c.forgive("known");
         assert_eq!(run(c, "known", &[Ok(2)]), (Ok(2), first_for_size));
         assert_eq!(run(c, "another", &[Ok(3)]), (Ok(3), vec![AS_ASKED]));
+    }
+
+    #[test]
+    fn every_fresh_attempt_compiles_a_text_of_its_own() {
+        let c = care(true, BUDGET);
+        let mut texts = vec![];
+        let result: Result<(), &str> = c.compile(
+            "bystander",
+            || {
+                texts.push(as_compiled("kernel").into_owned());
+                Err(GONE)
+            },
+            |e| Some(*e),
+        );
+        assert_eq!(result, Err(GONE));
+        assert_eq!(texts[0], "kernel", "the first build is as naga wrote it");
+        assert!(texts[1..].iter().all(|t| t.starts_with("kernel\n// again ")), "{texts:?}");
+        let mut own = texts.clone();
+        own.sort();
+        own.dedup();
+        assert_eq!(own.len(), texts.len(), "no two attempts had the same text");
+        assert_eq!(as_compiled("kernel"), "kernel");
     }
 
     #[test]

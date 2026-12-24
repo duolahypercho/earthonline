@@ -205,7 +205,9 @@ then for size. The log says which it was, and later builds
 of its label start there. The store of kept libraries keys on the level too.
 Metal keeps the failure with the function object and repeats it without
 compiling, so every attempt after the first compiles its libraries anew
-(`fresh`); otherwise each bystander would look refused. The observer sees one
+(`fresh`). From the same text a new library gives the same function object, so
+such an attempt also adds a comment of its own to the text it hands the compiler;
+otherwise each bystander would look refused. The observer sees one
 result and the total time across all attempts. The last failure reaches the
 caller unchanged. The retry tests run with `cargo test --release -p eo-render
 --lib pipeline_threads`.

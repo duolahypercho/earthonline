@@ -399,6 +399,11 @@ pub(super) fn fresh() -> bool {
     pipeline_retry::fresh()
 }
 
+/// See `pipeline_retry::as_compiled`.
+pub(super) fn as_compiled(source: &str) -> std::borrow::Cow<'_, str> {
+    pipeline_retry::as_compiled(source)
+}
+
 /// See `pipeline_retry`: the three calls of `settled.rs`'s one more try.
 pub(super) fn built_small() -> bool {
     pipeline_retry::built_small()
