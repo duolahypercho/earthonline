@@ -166,7 +166,7 @@ pub(crate) fn draw_wgsl_lit(yd: bool, plants: bool, wood: bool, cr: bool, chain:
     let chain = chain.map(crate::props_lib2::chain_link_models::wgsl).unwrap_or_default();
     // (the weathering and the framing's timber come with the yards' plants, `--no-yard-plants` off.)
     let fence = if yd {
-        format!("const PR_FENCE_AGED: bool = {plants};\nconst PR_YARD_WOOD: bool = {wood};\n{}", crate::shader_src::live_wgsl!("props_yards.wgsl"))
+        format!("const PR_FENCE_AGED: bool = {plants};\nconst PR_YARD_WOOD: bool = {wood};\n{}", crate::fence_boards::select(crate::shader_src::live_wgsl!("props_yards.wgsl"), crate::fence_boards::wanted()))
     } else {
         String::new()
     };
@@ -402,6 +402,23 @@ mod tests {
         let (c, r) = super::fence_finish().unwrap();
         assert_eq!(c, [0x6a, 0x56, 0x46]);
         assert!((r - 0.82).abs() < 1e-6);
+    }
+
+    /// (`--fence-boards-vary`) Without it the shader's text is the file's own, but for its blocks.
+    #[test]
+    fn the_fences_varied_boards_validate_and_strip_out() {
+        use wgpu::naga;
+        let draw = super::draw_wgsl_for(true, true, true, false, None);
+        let own = crate::fence_boards::select(crate::wgsl!("props_yards.wgsl"), false);
+        assert!(draw.contains(&own) && !draw.contains("pr_fence_joint"));
+        let varied = draw.replace(&own, &crate::fence_boards::select(crate::wgsl!("props_yards.wgsl"), true));
+        assert_eq!(varied.matches("pr_fence_joint(").count(), 3);
+        let city = crate::look::props_city_source(crate::look::city_shader_source_variant_probes(crate::ambient::ShaderLevels::Plane, crate::look::ShadowLevels::Near, false));
+        let src = format!("{city}\n{}\n{}", crate::props::pr_types_src(), crate::look::sf_select(&varied));
+        let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
     }
 
     #[test]

@@ -19,6 +19,14 @@ const PR_FENCE_FRESH: u32 = 536870912u;
 // from photographs of old unstained fences): the boards go to it board by board.
 const PR_FENCE_WEATHERED: vec3<f32> = vec3<f32>(0.205, 0.181, 0.150);
 
+// fb:on+
+// (`--fence-boards-vary`, fence_boards.rs) How wide the joint before board `i` is, of a board.
+fn pr_fence_joint(i: f32, seed: vec2<f32>) -> f32 {
+    let h = st_hash(vec2<f32>(i, 19.0) + seed);
+    return 0.015 + 0.075 * h * h;
+}
+
+// fb:end
 fn pr_fence(s: ptr<function, Surface>, inst: PrInstance, local: vec3<f32>, dlx: vec3<f32>, dly: vec3<f32>) {
     // the piece's own metres: x across, y up from the foot, z along.
     let q = local * inst.scale;
@@ -69,8 +77,13 @@ fn pr_fence(s: ptr<function, Surface>, inst: PrInstance, local: vec3<f32>, dlx: 
     let fw = max(length(vec2<f32>(dqx.z, dqy.z)), 1e-5) / PR_FENCE_BOARD_M; // boards a pixel spans
     let detail = 1.0 - smoothstep(0.25, 0.7, fw);
     // each board its own shade (a weathered fence is patched board by board), and a gap between.
+    // fb:on+
+    let shade = mix(1.0, 0.737 + 0.466 * st_hash(vec2<f32>(bi, 13.0) + seed), detail);
+    let edge = max(1.0 - smoothstep(0.0, pr_fence_joint(bi, seed), fb), smoothstep(1.0 - pr_fence_joint(bi + 1.0, seed), 1.0, fb));
+    // fb:off+
     let shade = mix(1.0, 0.82 + 0.3 * st_hash(vec2<f32>(bi, 13.0) + seed), detail);
     let edge = max(1.0 - smoothstep(0.0, 0.06, fb), 1.0 - smoothstep(1.0, 0.94, fb));
+    // fb:end
     var alb = tone * shade * mix(1.0, 0.35, edge * detail * 0.85);
     var rough = (*s).rough;
     var n = (*s).n;
