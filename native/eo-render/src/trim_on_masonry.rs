@@ -5,7 +5,8 @@
 //! stucco has none of them. With this switch the wall's own finish decides (cc0.wgsl): painted
 //! stucco and plaster keep their plain face, masonry keeps its trim. Of a kit building only a wall
 //! of brick, block, stone or concrete (`cc0::stone_wall`) at least one course high wears it: not
-//! its doors, casings, garage hood or concrete steps.
+//! its doors, casings, garage hood or concrete steps. The grooves between precast cladding panels
+//! follow the same rule.
 use std::sync::OnceLock;
 
 pub const SWITCHES: [&str; 2] = ["--trim-on-masonry", "--no-trim-on-masonry"];

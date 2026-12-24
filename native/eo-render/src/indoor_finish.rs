@@ -85,6 +85,9 @@ mod tests {
             // a room's paint fills the scan's pits, over the key light too
             assert_eq!(general.contains("micro_ao = mix(1.0, micro_ao, room_relief)"), rooms, "rooms {rooms}");
             assert_eq!(general.contains("stone_trim = stone_trim && !("), masonry, "masonry {masonry}");
+            // precast cladding grooves: without the switch their strength is the joints' own, set once
+            assert_eq!(general.matches("var keep_panel = keep_j;").count(), 1, "masonry {masonry}");
+            assert_eq!(general.matches("keep_panel = ").count(), if masonry { 2 } else { 1 }, "masonry {masonry}");
             for (name, src) in &built {
                 let module = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{name}, rooms {rooms}, masonry {masonry}: {}", e.emit_to_string(src)));
                 naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
