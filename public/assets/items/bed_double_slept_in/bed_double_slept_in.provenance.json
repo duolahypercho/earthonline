@@ -11,22 +11,28 @@
   "quilt with a thrown-back corner and wool blanket settled by the cloth solver",
   "two unequal pillows, one with a head dent",
   "scanned CC0 cloth and wood at true size",
-  "1.52 x 1.27 m wool blanket, 6 mm, with a stitched binding, thrown back over the foot corner"
+  "1.52 x 1.27 m wool blanket, 6 mm, with a stitched binding, thrown back over the foot corner",
+  "bed_double_slept_in: triangles 58670 to 39179 by an error-bounded edge collapse: 99.9% of the surface within 0.50 mm, all within 0.59 mm, both ways; nodes, materials and pictures unchanged (things/thin/THIN.md)"
  ],
  "pivotAnchor": "floor centre of footprint; front +Z",
  "assets": {
   "bed_double_slept_in": {
-   "path": "external/household-items/bed_double_slept_in/bed_double_slept_in-e4da50c9.glb",
-   "sha256": "e4da50c948cb29bdd333e4bcb87cc05140580c9aec2abb8a0aba3000e2345fc9",
-   "bytes": 12934584,
-   "triangles": 58670,
+   "path": "external/household-items/bed_double_slept_in/bed_double_slept_in-86f98efa.glb",
+   "sha256": "86f98efa5dc64c2f164514c73e1b5c65f5b340f737de2dd22aa127fae4d07506",
+   "bytes": 12375728,
+   "triangles": 39179,
    "dimensionsM": [
     1.6361,
     1.05,
     1.965
    ],
    "sourceSha256": "40bdf817a2c9f6f6ad92867b4c560f780a599f4879a4f3a74ccd7c1e5f61c185",
-   "sourceBytes": 19092528
+   "sourceBytes": 19092528,
+   "thinnedFrom": {
+    "sha256": "e4da50c948cb29bdd333e4bcb87cc05140580c9aec2abb8a0aba3000e2345fc9",
+    "bytes": 12934584,
+    "triangles": 58670
+   }
   }
  },
  "sourceFiles": [
