@@ -6,29 +6,19 @@ use crate::rt_gi;
 use crate::rt_gi::lumen::{adaptive, history, hit_cache, speed, waves, wide};
 
 #[test]
-fn probe_direction_jitter_points_are_spread_and_on_no_lattice() {
-    assert_eq!(at(false), [0.5, 0.5, 0.0, 0.0]);
-    assert_eq!(at(true)[3], 1.0);
-    let all: Vec<[f32; 2]> = (0..CYCLE).flat_map(|f| (0..4).map(move |c| point(f, c))).collect();
+fn probe_direction_jitter_stays_in_its_cell_and_covers_it_over_the_cycle() {
+    assert_eq!(at(5, false), [0.5, 0.5, 0.0, 0.0]);
+    let points: Vec<_> = (0..u64::from(CYCLE)).map(|f| at(f, true)).collect();
     for axis in 0..2 {
-        // no few columns or rows: nearly every point has its own
-        let mut seen: Vec<u32> = all.iter().map(|p| (p[axis] * 65536.0) as u32).collect();
-        seen.sort_unstable();
-        seen.dedup();
-        assert!(seen.len() > 4000, "axis {axis}: {}", seen.len());
+        // one point in each sixteenth of the cell, on both axes
+        let mut slots: Vec<u32> = points.iter().map(|p| (p[axis] * CYCLE as f32) as u32).collect();
+        slots.sort_unstable();
+        assert_eq!(slots, (0..CYCLE).collect::<Vec<_>>(), "axis {axis}");
+        let mean = points.iter().map(|p| p[axis]).sum::<f32>() / CYCLE as f32;
+        assert!((mean - 0.5).abs() < 1e-6, "axis {axis}: {mean}");
     }
-    assert!(all.iter().all(|p| p.iter().all(|v| (0.0..1.0).contains(v))));
-    // any 16 frames in a row, all classes, cover every one of 4 x 4 parts of the cell about evenly
-    for start in [0u32, 1, 7, 100, 1013] {
-        let mut parts = [0u32; 16];
-        for f in start..start + 16 {
-            for c in 0..4 {
-                let p = point(f, c);
-                parts[(p[0] * 4.0) as usize + 4 * (p[1] * 4.0) as usize] += 1;
-            }
-        }
-        assert!(parts.iter().all(|&n| (2..=6).contains(&n)), "from {start}: {parts:?}");
-    }
+    assert!(points.iter().all(|p| p[3] == 1.0));
+    assert_eq!(at(3, true), at(3 + u64::from(CYCLE), true));
 }
 
 #[test]
