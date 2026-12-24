@@ -458,6 +458,8 @@ impl Shader {
             }
             Math::Unpack4x8snorm => return V::vec(&[0, 8, 16, 24].map(|k| (((of[0].u() >> k) as u8 as i8) as f32 / 127.0).max(-1.0))),
             Math::Unpack2x16snorm => return V::vec(&[0, 16].map(|k| (((of[0].u() >> k) as u16 as i16) as f32 / 32767.0).max(-1.0))),
+            Math::Unpack4x8unorm => return V::vec(&[0, 8, 16, 24].map(|k| f32::from((of[0].u() >> k) as u8) / 255.0)),
+            Math::Unpack2x16unorm => return V::vec(&[0, 16].map(|k| f32::from((of[0].u() >> k) as u16) / 65535.0)),
             Math::Normalize => {
                 let l = dot(&of[0], &of[0]).sqrt();
                 return V::vec(&of[0].floats().iter().map(|x| x / l).collect::<Vec<_>>());
