@@ -3287,13 +3287,23 @@ impl LifeSim {
             let wp_occupied = all_peds.iter().any(|p| {
                 p.id != own_id && geom::hypot(p.pos[0] - wp[0], p.pos[1] - wp[2]) < 0.75
             });
-            if d <= step.max(0.22) || (!is_queue_slot && d <= 1.05 && (wp_occupied || stuck_s >= 1.8)) {
+            // a chair is walked up to, whoever sits on the next one
+            let to_chair = stage == VenueStage::CafeSitDown && nav_idx + 1 == nav_path.len();
+            if d <= step.max(0.22) || (!is_queue_slot && d <= 1.05 && (wp_occupied && !to_chair || stuck_s >= 1.8)) {
                 if !wp_occupied && (net.walk_map.is_none() || d <= step) {
                     self.citizens[idx].pos = [wp[0], wp[2]];
                 }
                 self.citizens[idx].y = wp[1];
                 self.walk_stuck_s.remove(&cid);
                 nav_idx += 1;
+                // Only the last point of the way is where somebody was going: in a walk-in cafe nobody
+                // orders, sits down or leaves at a corner on the way.
+                if nav_idx < nav_path.len() && self.venues.get(venue_id).is_some_and(|v| v.counter.is_some()) {
+                    self.citizens[idx].leg = CitizenLeg::InVenue {
+                        venue_id, place_id, stage, nav_path, nav_idx, slot_id, dwell_s, shelves_left, checkout_lane,
+                    };
+                    return;
+                }
             } else {
                 let own_r = if self.citizens[idx].held_prop == HeldPropKind::ShoppingCart { 0.46 } else { 0.34 };
                 let desired = [dx / d * walk_speed, dz / d * walk_speed];
