@@ -70,7 +70,7 @@ pub(crate) fn code() -> f32 {
 
 const EVEN: &str = "
 // (`--probe-even-classes`; even_classes.rs)
-fn lp_even() -> bool { return rt.jitter.y >= 2.; }
+fn lp_even() -> bool { return (u32(rt.jitter.y) & 2u) != 0u; }
 ";
 
 /// `lp_integral` as it is written (integrate.wgsl), and with the moving directions (jitter.rs),

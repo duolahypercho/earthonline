@@ -1160,6 +1160,7 @@ impl Flags {
                 s if crate::measured::accepts(s) => {} // read by main (measured.rs)
                 s if eo_render::one_joint::accepts(s) => {} // read by eo-render (one_joint.rs)
                 s if eo_render::even_classes::accepts(s) => {} // read by eo-render (even_classes.rs)
+                s if eo_render::class_turns::accepts(s) => {} // read by eo-render (class_turns.rs)
                 s if eo_render::kit::accepts_shared_room(s) => {} // read by eo-render (kit.rs)
                 s if eo_render::kit_weld::accepts(s) => {} // read by eo-render (kit_weld.rs)
                 s if eo_render::agents::accepts_by_kind(s) => {} // read by eo-render (agents/by_kind.rs)

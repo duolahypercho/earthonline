@@ -133,6 +133,12 @@ fn lumen_layouts_hold_with_the_probe_classes_evened() {
     crate::even_classes::with(true, || as_r38_is_launched(false));
 }
 
+/// (`--probe-class-turns`) with the classes evened and turning.
+#[test]
+fn lumen_layouts_hold_with_the_probe_classes_turning() {
+    crate::even_classes::with(true, || crate::class_turns::with(true, || as_r38_is_launched(false)));
+}
+
 fn as_r38_is_launched(aimed: bool) {
     let vp = crate::camera::Camera::new(EYE, 0., 0., 1.6).view_proj_rel();
     let features = look::ShaderFeatures {
