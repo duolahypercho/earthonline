@@ -2934,10 +2934,8 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
 // sf:TRIM_SHEETS+
     var stone_trim = is_urban_bldg && (*s).metal < 0.35 && abs(n.y) < 0.55;
 // sf:TRIM_SHEETS&TRIM_ON_MASONRY+
-    // Of the kit's parts only a masonry wall at least a course (3.65 m) high wears it: not a door,
-    // a casing, a garage hood or a house's concrete steps.
-    stone_trim = stone_trim && !(mode == CC0_MODE_PAINTED && layer == CC0_L_WHITE_STUCCO)
-        && (kind != 5u || ((code & CC0_STONE_WALL_BIT) != 0u && ob.max.y - levels.x > 3.65));
+    // (trim_wears, below) the wall's finish decides.
+    stone_trim = stone_trim && trim_wears(kind, code, mode == CC0_MODE_PAINTED, layer, ob.max.y - levels.x);
 // sf:end
 // sf:PCG_OPENING_TRIM+
     if (stone_trim) {
@@ -2957,6 +2955,19 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
     return true;
 }
 
+// sf:TRIM_SHEETS&TRIM_ON_MASONRY+
+// (trim_on_masonry.rs) Whether a wall wears the stone trim: the granite base, the stone courses with
+// their joints, and the coping. Never wood siding or shingles, nor painted stucco. Of the kit's parts
+// only a masonry wall at least a course (3.65 m) high: not a door, a casing, a garage hood or a
+// house's concrete steps. `layer` is the finish's scan, below 0 for none. `&` and `|` only: the
+// processor test reads this one expression.
+fn trim_wears(kind: u32, code: u32, painted: bool, layer: i32, height: f32) -> bool {
+    return !((layer == CC0_L_WOODSIDING009) | (layer == CC0_L_WOODSIDING011) | (layer == CC0_L_PLANKS010))
+        & !(painted & (layer == CC0_L_WHITE_STUCCO))
+        & ((kind != 5u) | (((code & CC0_STONE_WALL_BIT) != 0u) & (height > 3.65)));
+}
+
+// sf:end
 // ---- the ground (terrain) --------------------------------------------------------
 
 // The terrain's colour is the open-space ground's tone (the JS's

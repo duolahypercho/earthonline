@@ -2616,6 +2616,100 @@ mod tests {
         }
     }
 
+    /// (`--trim-on-masonry`) The shader's own `trim_wears`, run on the processor over the real
+    /// material table. The course, its joints and the stone foot are all `trim_sheet_apply_wall`,
+    /// which every wall reaches only through it.
+    #[test]
+    fn wood_siding_takes_no_course_no_joint_and_no_stone_foot() {
+        use crate::look::{self, ShaderFeatures};
+        use crate::pbr_pipeline as p;
+        use wgpu::naga::{self, BinaryOperator as Op, Expression, Literal, Statement, UnaryOperator};
+        let built = |on: bool| {
+            crate::trim_on_masonry::FORCED.with(|s| s.set(Some(on)));
+            let f = ShaderFeatures { interior_volumes: true, ..ShaderFeatures::NONE };
+            let out = p::with_mask(p::BIT_AGE_MODEL | p::BIT_TRIM_SHEETS, || {
+                look::with_shader_features(f, || {
+                    let source = look::city_shader_source_class(look::CITY_GENERAL);
+                    let lib = eo_assets::kit::KitLibrary::load().expect("kit specs");
+                    let mut mt = MaterialTable::new();
+                    mt.register_kit_palette(&lib);
+                    let km = vec![[0.5; 3]; mt.layers.len()];
+                    let infos = vec![LayerInfo { mean_rgb: [0.5; 3], mean_rough: 0.8, mean_ao: 0.9,
+                        mean_height: 0.5, size_m: [2.; 2] }; material_layers()];
+                    let (table, _) = material_table(&mt, &km, &infos);
+                    (source, mt, table)
+                })
+            });
+            crate::trim_on_masonry::FORCED.with(|s| s.set(None));
+            out
+        };
+        assert!(!built(false).0.contains("trim_wears"), "without the switch the shader is as before");
+        let (source, mt, table) = built(true);
+        // both places that call the trim ask first: the scanned wall and the wall with no scan
+        for guard in ["stone_trim = stone_trim && trim_wears(", "pbr_trim = pbr_trim && trim_wears("] {
+            assert_eq!(source.matches(guard).count(), 1, "{guard}");
+        }
+        assert!(!source.contains("if (s.metal < 0.35) {\n            trim_sheet_apply_wall("));
+
+        let module = naga::front::wgsl::parse_str(&source).expect("city shader");
+        let (_, function) = module.functions.iter().find(|(_, f)| f.name.as_deref() == Some("trim_wears")).expect("trim_wears");
+        let returned = function.body.iter().find_map(|s| match s { Statement::Return { value } => *value, _ => None }).expect("returns");
+        fn literal(l: Literal) -> f64 {
+            match l {
+                Literal::U32(v) => v.into(),
+                Literal::I32(v) => v.into(),
+                Literal::F32(v) => v.into(),
+                Literal::Bool(v) => u8::from(v).into(),
+                other => panic!("literal {other:?}"),
+            }
+        }
+        fn eval(m: &naga::Module, f: &naga::Function, h: naga::Handle<Expression>, args: &[f64; 5]) -> f64 {
+            match f.expressions[h] {
+                Expression::Literal(l) => literal(l),
+                Expression::Constant(c) => match m.global_expressions[m.constants[c].init] {
+                    Expression::Literal(l) => literal(l),
+                    ref other => panic!("constant {other:?}"),
+                },
+                Expression::FunctionArgument(i) => args[i as usize],
+                Expression::Unary { op: UnaryOperator::LogicalNot, expr } => u8::from(eval(m, f, expr, args) == 0.0).into(),
+                Expression::Binary { op, left, right } => {
+                    let (a, b) = (eval(m, f, left, args), eval(m, f, right, args));
+                    match op {
+                        Op::Equal => u8::from(a == b).into(),
+                        Op::NotEqual => u8::from(a != b).into(),
+                        Op::Greater => u8::from(a > b).into(),
+                        // of two booleans or two words
+                        Op::And => ((a as u64) & (b as u64)) as f64,
+                        Op::InclusiveOr => ((a as u64) | (b as u64)) as f64,
+                        other => panic!("operator {other:?}"),
+                    }
+                }
+                ref other => panic!("expression {other:?}"),
+            }
+        }
+        // a wall of this finish, `height` m high, on a kit building (kind 5) or another (4)
+        let wears = |finish: &str, kind: u32, height: f64| {
+            let id = mt.by_name(finish).unwrap_or_else(|| panic!("no finish {finish}")) as usize;
+            let code = (table[id * MAT_VEC4 + 1][3] + 0.5) as u32;
+            let layer = table[id * MAT_VEC4][0] as i32;
+            let painted = u8::from(code & 15 == MODE_PAINTED);
+            eval(&module, function, returned, &[kind.into(), code.into(), painted.into(), layer.into(), height]) != 0.0
+        };
+        for siding in ["wood-siding", "painted-clapboard", "cedar-shingle", "painted-shingle"] {
+            for (kind, height) in [(5, 2.0), (5, 12.0), (4, 12.0), (0, 12.0)] {
+                assert!(!wears(siding, kind, height), "{siding}, kind {kind}, {height} m");
+            }
+        }
+        for masonry in ["brick-running-bond", "limestone-ashlar", "cast-stone", "concrete-precast"] {
+            assert!(wears(masonry, 5, 3.7), "{masonry}");
+            assert!(wears(masonry, 4, 3.7), "{masonry}");
+            assert!(!wears(masonry, 5, 3.6), "{masonry}: a kit part lower than a course");
+        }
+        // a kit door or casing takes none; a building that is not of the kit keeps its trim
+        assert!(!wears("painted-white", 5, 12.0));
+        assert!(wears("painted-white", 4, 12.0));
+    }
+
     #[test]
     fn regional_roof_laps_shader_specialization_and_metric_gpu() {
         use crate::look::{self, ShaderFeatures, with_shader_features};
