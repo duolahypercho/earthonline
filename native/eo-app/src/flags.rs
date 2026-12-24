@@ -195,6 +195,8 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     status["posed_page_cull"] = renderer.posed_page_cull_status();
     status["keep_residency_set"] = json!(eo_render::pipeline_threads::keep_residency_set());
     status["merge_command_buffers"] = json!(eo_render::pipeline_threads::merge_command_buffers());
+    // totals since the process began, by cache and cause, with the frames they cover
+    status["cache_resets"] = eo_render::cache_log::status();
     status
 }
 

@@ -71,11 +71,13 @@ impl Default for Clipmaps {
 }
 
 impl Clipmaps {
-    pub(super) fn invalidate(&mut self) {
-        if !self.restart {
+    pub(super) fn invalidate(&mut self) -> bool {
+        let fresh = !self.restart;
+        if fresh {
             self.resets += 1;
             self.restart = true;
         }
+        fresh
     }
     pub(super) fn step(
         &mut self,

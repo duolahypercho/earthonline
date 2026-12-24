@@ -178,6 +178,7 @@ impl Kept {
     /// The next frame shoots every ray.
     pub fn forget(&mut self) {
         self.made = None;
+        crate::cache_log::note("light_field_links", "forgotten", 1);
     }
 
     /// The feed's own textures were replaced.

@@ -549,6 +549,7 @@ impl LightShadowGpu {
                 None => r.look.set_light_shadows(None, None),
             }
             let lamp_props_capacity = g.as_ref().map_or(0, |gpu| gpu.records.lamp_props);
+            crate::cache_log::note("lamp_shadow_tiles", "atlas rebuilt", layout.map_or(0, |l| u64::from(l.lamps)));
             *self.stats.lock().unwrap() = LightShadowStats { layout, bytes, lamp_props_capacity, ..Default::default() };
         }
         let Some(gpu) = g.as_mut() else { return };
