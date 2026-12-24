@@ -77,9 +77,9 @@ fn resolve_shader(hemisphere: bool) -> String {
 
 pub(super) fn shader(mut body: String, hemisphere: bool) -> String {
     if !opaque_enabled() {
-        return body.replace("/* lr:legacy */ ", "");
+        return body.replace("/* lr:legacy */ ", "").replace("/* ro:wall */ ", "");
     }
-    body = body
+    body = crate::reflect_read_only::shader(body)
         .replace("// lr:opaque ", "")
         .replace("/* lr:legacy */", "!lumen_opaque &&");
     body.push_str(crate::wgsl!("reflection_weight.wgsl"));

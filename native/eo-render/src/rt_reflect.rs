@@ -112,6 +112,8 @@ struct RtRefl {
     atmo_gain: [f32; 4],
     sky_weather: [f32; 4],
     size: [u32; 4],
+    /// (`--reflect-read-only`) x its mode; past the shader's struct without it
+    gates: [u32; 4],
 }
 
 /// What the pass did, for the bench JSON (`RtReflect::stats`).
@@ -844,6 +846,7 @@ impl RtReflect {
             atmo_gain,
             sky_weather,
             size: [size.0, size.1, size_full.0, size_full.1],
+            gates: [crate::reflect_read_only::mode(), 0, 0, 0],
         };
         if mirror::skips() { u.sky_flags[3] += mirror::SKIP; }
         self.queue.write_buffer(&self.uni_buf, 0, bytemuck::bytes_of(&u));
