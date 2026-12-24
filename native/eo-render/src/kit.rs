@@ -2189,7 +2189,7 @@ pub fn inputs_key_with(repo_root: &Path, palette: &[String], streets: bool, stre
             // v2: walls stop under the slab above; v3: no open leaf parts a hall; v4: a fixed plan's own back windows
             h.update(b"house-plans-v4");
             if crate::enterable_plans::exit_plans() {
-                h.update(b"house-exits-v2"); // v2: panelled leaves with a knob, in smooth paint; the stairs' own paint
+                h.update(b"house-exits-v3"); // v2: panelled leaves with a knob, in smooth paint; the stairs' own paint. v3: a cap over a landing's guard
             }
             if let Some(id) = eo_kit::house_plans::asked_plan() {
                 h.update(b"house-plan-asked-v1");

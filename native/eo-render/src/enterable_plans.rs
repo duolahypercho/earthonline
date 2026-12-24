@@ -192,14 +192,17 @@ const HANDRAIL_M: f64 = 0.914;
 const GUARD_DROP_M: f64 = 0.762;
 const GUARD_M: f64 = 1.07;
 /// Dressed softwood sections (US Voluntary Product Standard PS 20): a 2x board's thickness,
-/// 1x riser board, 4x4 post, 2x2 baluster, 2x4 rail on edge, 2x12 stringer. Balusters leave
-/// gaps under the 4 in sphere of R312.1.3.
+/// 1x riser board, 4x4 post, 2x2 baluster, 2x4 rail on edge, 2x12 stringer, 2x6 cap laid flat
+/// over a landing's rail and posts. Balusters leave gaps under the 4 in sphere of R312.1.3.
 const BOARD_M: f64 = 0.038;
 const RISER_BOARD_M: f64 = 0.019;
 const POST_M: f64 = 0.089;
 const BALUSTER_M: f64 = 0.038;
 const BALUSTER_STEP_M: f64 = 0.139;
 const RAIL_M: f64 = 0.089;
+const CAP_M: f64 = 0.140;
+/// How far a cap runs past the last post it covers (chosen).
+const CAP_NOSE_M: f64 = 0.012;
 const STRINGER_M: f64 = 0.286;
 
 /// Whether any plan in play can cut an exit, so that houses without one cook as before.
@@ -598,8 +601,10 @@ fn stair(
         let corners = if w1 - w0 > 0.5 { vec![w0, w1] } else if i + 1 == treads.len() { vec![w1] } else { vec![] };
         for w in corners {
             let w = w.max(POST_M);
+            // a landing's posts end under the cap (`draw_stair`), the one at the foot stands free
+            let cap = if w1 - w0 > 0.5 { BOARD_M } else { 0.0 };
             for &s0 in posts {
-                guards.push(boxed(s0, s0 + POST_M, base, if railed { y + GUARD_M } else { y }, w - POST_M, w));
+                guards.push(boxed(s0, s0 + POST_M, base, if railed { y + GUARD_M - cap } else { y }, w - POST_M, w));
             }
         }
     }
@@ -695,6 +700,23 @@ fn along_stair(
     Err(refused)
 }
 
+/// Where the cap board over a landing's guard starts and ends: over every post that stands in line
+/// with it, and, at the landing's closed end, from the side of the cap it meets there.
+fn cap_span(g: &BasisBox, posts: &[&BasisBox]) -> (f64, f64) {
+    let (mut w0, mut w1) = (g.w0, g.w1);
+    if let Some(p) = posts.iter().find(|p| p.basis != g.basis) {
+        // the closed end runs from the wall to the outer side, where the posts are
+        let lap = (CAP_M - BALUSTER_M) / 2.0;
+        if p.s0 < 0.0 { w0 += lap } else { w1 -= lap }
+        return (w0, w1);
+    }
+    for p in posts.iter().filter(|p| p.s0 < g.s1 && p.s1 > g.s0) {
+        if (p.w1 - g.w0).abs() < 1e-9 { w0 = p.w0 - CAP_NOSE_M }
+        if (p.w1 - g.w1).abs() < 1e-9 { w1 = p.w1 + CAP_NOSE_M }
+    }
+    (w0, w1)
+}
+
 /// A wood stair as parts: the boards and risers, two stringers, and along each side the posts,
 /// sloped rail and balusters that stand where `guards` collides. Open below.
 fn draw_stair(plan: &mut eo_kit::elevation::Plan, x: &ExitWay) {
@@ -719,9 +741,17 @@ fn draw_stair(plan: &mut eo_kit::elevation::Plan, x: &ExitWay) {
             plan.add_profile(&t.basis, PartArgs::profile("stoop-step", EXIT_BOARD_FINISH.0, s0, s0 + BOARD_M, side).meta(meta(t.w1)));
         }
     }
+    let posts: Vec<&BasisBox> = x.guards.iter().filter(|b| b.s1 - b.s0 > BALUSTER_M + 0.01).collect();
     for g in x.guards.iter().filter(|b| b.s1 - b.s0 <= BALUSTER_M + 0.01) {
         let long = g.w1 - g.w0 > 0.5;
-        let (y, end, height) = (g.y0, slope(g.w1, g.y0, long), g.y1 - g.y0);
+        let (y, end, mut height) = (g.y0, slope(g.w1, g.y0, long), g.y1 - g.y0);
+        if long {
+            let (w0, w1) = cap_span(g, &posts);
+            let (mid, top) = ((g.s0 + g.s1) / 2.0, y + height);
+            let cap = PartArgs::new("exit-guard", EXIT_TREAD_FINISH.0, mid - CAP_M / 2.0, mid + CAP_M / 2.0, top - BOARD_M, top, w0, w1);
+            plan.add_box(&g.basis, cap.meta(meta(w1)));
+            height -= BOARD_M;
+        }
         let rail = vec![[g.w0, y + height - RAIL_M], [g.w0, y + height], [g.w1, end + height], [g.w1, end + height - RAIL_M]];
         plan.add_profile(&g.basis, PartArgs::profile("exit-guard", EXIT_BOARD_FINISH.0, g.s0, g.s1, rail).meta(meta(g.w1)));
         let mut w = g.w0 + BALUSTER_M;
@@ -3939,6 +3969,29 @@ mod tests {
             let treads: Vec<&BasisBox> = x.steps.iter().filter(|b| b.w1 - b.w0 > 0.1).collect();
             assert!(treads[0].y1 == 10.0 && treads.windows(2).all(|t| t[0].y1 - t[1].y1 <= RISER_M + 1e-9));
             assert!(treads.last().expect("steps").y1 - 7.22 <= RISER_M + 1e-9);
+            // one cap over every post of the landing, and none through another
+            let mut drawn = planned.plan.clone();
+            let before = drawn.parts.len();
+            draw_stair(&mut drawn, x);
+            let caps: Vec<&Part> = drawn.parts[before..].iter().filter(|p| (p.s1 - p.s0 - CAP_M).abs() < 1e-9 && (p.y1 - p.y0 - BOARD_M).abs() < 1e-9).collect();
+            assert_eq!(caps.len(), 2, "the open side and the closed end");
+            let over = |c: &Part| {
+                let at = |s: f64, w: f64| c.basis.at(s, w);
+                let ends = [at(c.s0, c.w0), at(c.s1, c.w1)];
+                let span = |f: fn((f64, f64)) -> f64| { let (a, b) = (f(ends[0]), f(ends[1])); (a.min(b), a.max(b)) };
+                (span(|p| p.0), span(|p| p.1))
+            };
+            let [a, b] = [over(caps[0]), over(caps[1])];
+            let shared = |p: (f64, f64), q: (f64, f64)| p.1.min(q.1) - p.0.max(q.0);
+            assert!(shared(a.0, b.0) < 1e-9 || shared(a.1, b.1) < 1e-9, "{a:?} {b:?}");
+            for p in posts().filter(|p| p.y1 > 10.5) {
+                let (px, pz) = p.basis.at((p.s0 + p.s1) / 2.0, (p.w0 + p.w1) / 2.0);
+                let half = POST_M / 2.0 - 1e-9;
+                let under = [a, b].iter().any(|c| c.0.0 <= px - half && c.0.1 >= px + half && c.1.0 <= pz - half && c.1.1 >= pz + half);
+                assert!(under, "a bare post at {px} {pz}: {a:?} {b:?}");
+                assert!((p.y1 - caps[0].y0).abs() < 1e-9);
+            }
+            assert!((caps[0].y1 - 10.0 - GUARD_M).abs() < 1e-9);
         }
     }
 }
