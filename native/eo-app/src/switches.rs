@@ -230,6 +230,8 @@ pub const SWITCHES: &[Switch] = &[
     row("--steady-far-trees", "--no-steady-far-trees", C::Args, L::Leaves, false, false, "eo-props furniture::set_steady_far_trees (eo-app props.rs, as the furniture is installed)", "(opt-in until its captures) a list tree's far impostor is the tree its tile plans: species form, scale, height, yaw and survey row")
         .probe(|a, _| Some(a.props2.steady_far_trees))
         .calls(&["set_steady_far_trees("]),
+    row("--leaves-for-every-tree", "--no-leaves-for-every-tree", C::Args, L::Leaves, false, false, "eo-render rt_leaf::every_tree (read at launch, as the traced leaf store is filled)", "(opt-in until its captures) every tree has leaves in the traced scene: near meshes first, no tree answered by its stand-in")
+        .probe(|_, raw| Some(eo_render::rt_leaf::every_tree::requested(raw.iter()))),
     row("--species-table", "--no-species-table", C::Args, L::Query, false, true, "eo-props furniture::set_species_table (arbor::species)", "a list tree drawn as its row's street form in the SF species table")
         .probe(|a, _| Some(a.props2.species_table)),
     row("--allometry-fix", "--no-allometry-fix", C::Args, L::Query, false, true, "eo-props furniture::set_allometry_fix", "(with --tree-sizes) the cited allometry overrides and the archetype crown/height range")

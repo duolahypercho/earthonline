@@ -25,7 +25,8 @@ pub fn accepts(arg: &str) -> bool {
     SWITCHES.contains(&arg)
 }
 
-fn requested<S: AsRef<str>>(args: impl Iterator<Item = S>) -> bool {
+/// Whether a command line asks for it (the last of the pair wins).
+pub fn requested<S: AsRef<str>>(args: impl Iterator<Item = S>) -> bool {
     args.filter(|a| accepts(a.as_ref())).last().is_some_and(|a| a.as_ref() == SWITCHES[0])
 }
 
