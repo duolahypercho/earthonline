@@ -71,8 +71,8 @@ fn panes_are_drawn_in_the_tables_order_with_neighbours_in_one_call() {
     ];
     let mut panes = Panes::new(&objects, &materials(), 1);
     assert_eq!(panes.table(), [0, 1, u32::MAX, 2, 3, 4, 5, 6]);
-    assert_eq!(in_table_order(&mut panes, &VIEW), [(true, 0..3), (false, 3..5), (true, 5..6), (false, 6..7)]);
-    assert_eq!(in_table_order(&mut panes, &[[-1.0, 0.0, 0.0, 0.0]]), [(true, 1..2)]);
+    assert_eq!(in_table_order(&mut panes, &VIEW), [(Class::Plain, 0..3), (Class::General, 3..5), (Class::Plain, 5..6), (Class::General, 6..7)]);
+    assert_eq!(in_table_order(&mut panes, &[[-1.0, 0.0, 0.0, 0.0]]), [(Class::Plain, 1..2)]);
     assert_eq!(Panes::new(&objects, &materials(), 1).places.len(), 7);
     // (a table whose see-through objects are all still to come)
     assert!(Panes::new(&objects, &materials(), 99).objects.is_empty());
@@ -99,18 +99,18 @@ fn a_written_pane_is_drawn_by_the_general_shader_until_the_table_is_settled() {
     assert!(panes.moved);
     assert_eq!(panes.table(), [0, 1, u32::MAX]);
     for _ in 0..VOLATILE_FRAMES {
-        assert_eq!(in_table_order(&mut panes, &VIEW), [(false, 0..2)]);
+        assert_eq!(in_table_order(&mut panes, &VIEW), [(Class::General, 0..2)]);
     }
-    assert_eq!(in_table_order(&mut panes, &VIEW), [(true, 0..1)]);
+    assert_eq!(in_table_order(&mut panes, &VIEW), [(Class::Plain, 0..1)]);
     // its material alone is written
     panes.moved = false;
     panes.write(SIZE + 44, bytemuck::bytes_of(&GLOW));
     assert_eq!(panes.objects[0].material, GLOW);
-    (0..=VOLATILE_FRAMES).for_each(|_| assert_eq!(in_table_order(&mut panes, &VIEW), [(false, 0..1)]));
+    (0..=VOLATILE_FRAMES).for_each(|_| assert_eq!(in_table_order(&mut panes, &VIEW), [(Class::General, 0..1)]));
     assert!(!panes.moved, "no place changed");
     // it leaves: its place goes once no frame can hold the old record
     panes.write(SIZE, bytemuck::bytes_of(&empty));
-    (0..VOLATILE_FRAMES).for_each(|_| assert_eq!(in_table_order(&mut panes, &VIEW), [(false, 0..1)]));
+    (0..VOLATILE_FRAMES).for_each(|_| assert_eq!(in_table_order(&mut panes, &VIEW), [(Class::General, 0..1)]));
     assert!(!panes.moved);
     assert_eq!(in_table_order(&mut panes, &VIEW), []);
     assert!(panes.moved);
@@ -132,7 +132,7 @@ fn a_slot_with_a_staged_copy_keeps_the_general_shader() {
     panes.stage(SIZE, &[0; 2 * SIZE as usize]);
     panes.write(SIZE, bytemuck::cast_slice(&[pane(-9.0), object(ObjectKind::Building, false, 0, 1.0)]));
     for _ in 0..3 * VOLATILE_FRAMES {
-        assert_eq!(in_table_order(&mut panes, &VIEW), [(true, 0..1), (false, 1..3)]);
+        assert_eq!(in_table_order(&mut panes, &VIEW), [(Class::Plain, 0..1), (Class::General, 1..3)]);
     }
 }
 
@@ -174,7 +174,7 @@ fn every_pane_the_cull_can_find_is_in_one_call_of_its_shader() {
         assert!(runs.windows(2).all(|w| w[0].1.end <= w[1].1.start), "in order and apart");
         let shader = |object: usize| {
             let place = places.iter().position(|p| *p == object)? as u32;
-            runs.iter().find(|(_, run)| run.contains(&place)).map(|(plain, _)| *plain)
+            runs.iter().find(|(_, run)| run.contains(&place)).map(|(class, _)| *class == Class::Plain)
         };
         for (i, o) in table.iter().enumerate().skip(first) {
             let fresh = written[i] > 0 && frame < written[i] + VOLATILE_FRAMES;
