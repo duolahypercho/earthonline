@@ -9,7 +9,8 @@
 //! (degrees: the thing hit), `brake`, `throttle`, `steer`, `after` (the pedals only count after
 //! the hit), `thick` (m: a wall's), `behind` (m: a wall behind the person; `mesh`: of triangles),
 //! `other_kmh` (the other car's), `seconds`, `nose` (m: how high the bonnet's front edge is), `wait` (s at rest first: the same hit at
-//! another moment folds another way).
+//! another moment folds another way), `repeat` (times: the scene runs as often and prints each step's
+//! least time, before, at and after the hit; it is the same crash each time, so the least is the step's own work).
 //! OUT.js gets the way of every body and what is measured, for crash_sandbox.html beside it.
 //! `--watch` runs again whenever SCENES.json is saved: a setting shows at once, nothing is compiled.
 use eo_data::material_record::Value as Set;
@@ -23,6 +24,7 @@ use glam::{DQuat, DVec3};
 use rapier3d::prelude::*;
 use serde_json::{Value, json};
 use std::sync::Arc;
+use std::time::Instant;
 
 struct Flat;
 
@@ -131,6 +133,7 @@ fn run(scene: &Value) -> Value {
     let mut dented: Vec<Vec<Value>> = vec![Vec::new(); bodies.len()];
     let [mut rise, mut lean, mut into, mut person_top, mut person_far] = [0.0f64; 5];
     let mut hardest = 0.0f64;
+    let mut step_ms = Vec::new();
     for step in 0..(number("seconds", 4.0) * HZ) as usize {
         if hit == "person" {
             WalkingBodies::sync(&mut world, [target]);
@@ -138,7 +141,9 @@ fn run(scene: &Value) -> Value {
         let feet = !after || touched.is_some();
         let input = StepInput { brake: if feet { number("brake", 0.0) } else { 0.0 }, throttle: if feet { number("throttle", 0.0) } else { 0.0 }, steer: number("steer", 0.0), analog_steer: true, ..Default::default() };
         let was = vel(&world, bodies[0]);
+        let clock = Instant::now();
         player.fixed_step(&mut world, &input);
+        step_ms.push(clock.elapsed().as_secs_f64() * 1e3);
         let change = (vel(&world, bodies[0]) - was).length() * HZ / 9.81;
         hardest = hardest.max(change);
         if touched.is_none() && (change > 1.5 || world.walking_bodies.vehicle_impacts > 0) {
@@ -178,7 +183,7 @@ fn run(scene: &Value) -> Value {
         json!({"at_s": t as f64 / HZ, "closing_kmh": before * 3.6, "leaving_kmh": -later * 3.6, "given_back": -later / before, "own_change_kmh": (speeds[0][b] - speeds[0][a]).length() * 3.6})
     });
     json!({
-        "scene": scene, "solid": solid, "cars": bodies.len(), "track": track, "dented": dented, "height": player.vehicles[0].spec.height,
+        "scene": scene, "step_ms": step_ms, "touched": touched, "solid": solid, "cars": bodies.len(), "track": track, "dented": dented, "height": player.vehicles[0].spec.height,
         "cabin": {"foot_y": CABIN.foot_y, "roof_y": CABIN.roof_y, "foot": CABIN.foot, "roof": CABIN.roof, "nose_y": number("nose", f64::from(CABIN.nose_y))},
         "measured": {"hit": bounce, "hardest_step_g": hardest, "rise_m": rise, "lean_deg": lean, "nose_past_the_wall_m": into, "went_m": far, "faces_deg": turned_by,
             "dents": (0..bodies.len()).map(|k| dents(&world, k)).collect::<Vec<_>>(), "person_top_m": person_top, "person_thrown_m": person_far},
@@ -229,13 +234,27 @@ fn number_set(v: &Value) -> Set {
 fn all(path: &str, out: &str) -> anyhow::Result<()> {
     let file: Value = serde_json::from_str(&std::fs::read_to_string(path)?)?;
     let ids: Vec<&str> = settings::CARS.iter().map(|c| c.1).chain([settings::ALL]).collect();
+    if let Some(k) = file["set"].as_object().into_iter().flatten().map(|(k, _)| k.as_str()).find(|k| !ids.contains(k)) {
+        anyhow::bail!("\"set\": no cars are called {k:?}; there are {ids:?}");
+    }
     for id in ids {
         let edits = file["set"].get(id).and_then(Value::as_object);
         settings::replace(id, &edits.into_iter().flatten().map(|(k, v)| (k.clone(), number_set(v))).collect())?;
     }
     let mut done = Vec::new();
     for scene in file["scenes"].as_array().into_iter().flatten() {
-        let r = run(scene);
+        let mut r = run(scene);
+        if let Some(times) = scene["repeat"].as_u64() {
+            let read = |r: &Value| r["step_ms"].as_array().into_iter().flatten().filter_map(Value::as_f64).collect::<Vec<_>>();
+            let mut least = read(&r);
+            for _ in 1..times {
+                let again = run(scene);
+                assert_eq!(again["track"], r["track"], "the same crash each time");
+                least.iter_mut().zip(read(&again)).for_each(|(a, b)| *a = a.min(b));
+            }
+            print_times(&least, r["touched"].as_u64());
+            r["step_ms"] = json!(least);
+        }
         let m = &r["measured"];
         let f = |v: &Value| v.as_f64().map_or("-".into(), |v| format!("{v:.2}"));
         println!("{:28} hit at {:>6} km/h, gives back {:>5}, hardest {:>6} g, rises {:>5} m, leans {:>6} deg, past the wall {:>5} m, went {:>6} m, dents {}, person's middle up to {} thrown {}",
@@ -246,6 +265,20 @@ fn all(path: &str, out: &str) -> anyhow::Result<()> {
     let whole = json!({"run": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as u64, "grid": skin_grid(), "results": done});
     std::fs::write(out, format!("window.CRASH = {whole};\n"))?;
     Ok(())
+}
+
+/// The steps' times, ms: median and most, before the hit, in the fifth of a second from it, and later.
+fn print_times(ms: &[f64], touched: Option<u64>) {
+    let hit = touched.map_or(ms.len(), |t| t as usize);
+    let end = (hit + 12).min(ms.len());
+    for (name, part) in [("before", &ms[..hit]), ("the hit", &ms[hit..end]), ("after", &ms[end..])] {
+        let mut sorted = part.to_vec();
+        sorted.sort_by(f64::total_cmp);
+        if let Some(most) = sorted.last() {
+            print!("{name}: {:.3} / {most:.3} ms in {} steps   ", sorted[sorted.len() / 2], sorted.len());
+        }
+    }
+    println!();
 }
 
 fn main() {
