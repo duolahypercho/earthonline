@@ -5291,6 +5291,7 @@ pub fn city_shader_source_blend() -> String {
 /// when the live shader is rebuilt. No table means the ordinary full probe.
 pub(crate) fn city_material_probe(flags: Option<u32>) -> String {
     let src = city_shader_source_probe();
+    let src = if crate::quiet_probe_faces::on() { crate::quiet_probe_faces::source(src) } else { src };
     match flags {
         Some(bits) => trim_city_surfaces(src, bits),
         None => src,
@@ -7455,6 +7456,23 @@ impl LookGpu {
         let rooms = self.interior_volumes.lock().unwrap();
         let mask = self.interior_volumes_active_mask.lock().unwrap().as_ref()?.0;
         Some(f(&rooms, mask))
+    }
+
+    /// (`--sealed-rooms`) The volumes this frame's shaders read, after `update` wrote them; none
+    /// while that is not sure (volumes set since, or the option off).
+    pub(crate) fn sealing_rooms(&self) -> crate::glass_runs::Rooms {
+        let enclosed = self.compiled.enclosed_light;
+        if !self.options.interior_volumes || !self.compiled.interior_volumes_active() {
+            return Default::default();
+        }
+        let explicit = self.interior_volumes.lock().unwrap();
+        let volumes = if explicit.is_empty() {
+            self.interior_enclosure.map(|e| vec![e.to_interior_volume()]).unwrap_or_default()
+        } else {
+            let mask = self.interior_volumes_active_mask.lock().unwrap().as_ref().map_or(0, |m| m.0);
+            explicit.iter().enumerate().filter(|(i, _)| mask & (1u64 << i) != 0).map(|(_, v)| *v).collect()
+        };
+        crate::glass_runs::Rooms { volumes, enclosed }
     }
 
     /// Number of explicitly uploaded interior volumes (clamped to `MAX_INTERIOR_VOLUMES`).
@@ -11367,6 +11385,7 @@ mod rt_shadows_tests {
                 for flags in [0, F_STREET, F_TEXTURED, F_GLASS, landmark] {
                     let m = crate::authored::GpuMaterial { flags, ..crate::authored::GpuMaterial::vertex_colour() };
                     validate("mapped reflection probe", &city_material_probe(Some(flags)));
+                    validate("quiet reflection probe", &crate::quiet_probe_faces::source(city_material_probe(Some(flags))));
                     validate("mapped opaque draw", &city_material_source(&[m], 0, false));
                 }
             });

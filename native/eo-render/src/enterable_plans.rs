@@ -199,6 +199,64 @@ pub(crate) fn add_exits(inner: &mut Interior, plan: &eo_kit::elevation::Plan, ri
     }
 }
 
+/// How far the house's own wall may stand from a plan's back wall and still take its windows (m).
+const BACK_WALL_REACH_M: f64 = 0.6;
+
+/// The windows the `fixed` plan of `inner` has in its back wall, by the edge of the house's
+/// frame each stands on. None for a plan that names none, or that leaves storeys above it.
+fn back_windows(planned: &eo_kit::pipeline::Planned, inner: &Interior, base_y: f64) -> std::collections::BTreeMap<usize, Vec<eo_kit::pipeline::WallWindow>> {
+    let mut walls = std::collections::BTreeMap::<usize, Vec<_>>::new();
+    let (Some(pose), Some(hp)) = (&inner.plan_pose, inner.template.and_then(|id| eo_kit::house_plans::all().iter().find(|p| p.id == id))) else {
+        return walls;
+    };
+    if hp.levels.len() != planned.plan.storeys.len() {
+        return walls;
+    }
+    for (storey, (lv, st)) in hp.levels.iter().zip(&planned.plan.storeys).enumerate() {
+        for w in lv.windows.iter().filter(|w| w.wall == "back") {
+            let Some(&x) = w.at.first() else { continue };
+            let q = pose.to_world(storey, [x, hp.depth_m, 0.0]);
+            // the wall there: as wide as the window, running the way the front does, on no street
+            let edge = planned
+                .frame
+                .edges
+                .iter()
+                .filter(|e| e.role == "back")
+                .filter_map(|e| {
+                    let b = e.basis;
+                    let (dx, dz) = (q[0] - b.origin[0], q[2] - b.origin[1]);
+                    let (s, out) = (dx * b.u[0] + dz * b.u[1], dx * b.n[0] + dz * b.n[1]);
+                    let along = (b.u[0] * pose.basis.u[0] + b.u[1] * pose.basis.u[1]).abs();
+                    let behind = b.n[0] * pose.basis.n[0] + b.n[1] * pose.basis.n[1] < 0.0;
+                    let over = s > w.width_m / 2.0 && s < e.length - w.width_m / 2.0;
+                    (along > 0.98 && behind && over && out.abs() < BACK_WALL_REACH_M).then_some((out.abs(), e.index, s))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            let Some((_, edge, s)) = edge else { continue };
+            let up = q[1] - base_y - st.y0;
+            walls.entry(edge).or_default().push(eo_kit::pipeline::WallWindow { storey, s, width: w.width_m, sill: up + w.sill_m, head: up + w.head_m });
+        }
+    }
+    walls
+}
+
+/// `planned`, or the same building with the back windows of the `fixed` plan it takes in place
+/// of its archetype's: rooms, furniture and back doors are laid out for those. Any other
+/// building comes back untouched.
+pub fn with_back_windows(kc: &eo_kit::city::KitCity, b: u32, base_y: f64, planned: eo_kit::pipeline::Planned) -> eo_kit::pipeline::Planned {
+    let names = |p: &HousePlan| p.archetype == planned.classified.archetype && p.levels.iter().any(|l| l.windows.iter().any(|w| w.wall == "back"));
+    if crate::enterable::furnished_building() == Some(b) || !fixed_plans().into_iter().any(names) {
+        return planned;
+    }
+    let (Some(rec), Some(door)) = (kc.records.get(b as usize), crate::shopfront_door::street_door(&planned)) else { return planned };
+    let ring = eo_street::grounding::open_ring(&rec.polygon.iter().map(|p| [p.x, p.z]).collect::<Vec<_>>());
+    let walls = back_windows(&planned, &crate::enterable::interior_of(&planned, &door, base_y, &ring, b), base_y);
+    if walls.is_empty() {
+        return planned;
+    }
+    eo_kit::pipeline::plan_building_with(rec, &kc.world, b, base_y, &walls).unwrap_or(planned)
+}
+
 /// The span of `part`'s own s that an exit's hole takes, if the part stands in that wall.
 fn in_exit_wall(part: &Part, x: &ExitWay) -> Option<(f64, f64)> {
     let along = part.basis.u[0] * x.basis.u[0] + part.basis.u[1] * x.basis.u[1];

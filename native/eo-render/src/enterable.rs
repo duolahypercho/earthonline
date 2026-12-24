@@ -94,7 +94,7 @@ pub struct CeilingFixture {
     pub kind: u8,
 }
 
-pub use crate::enterable_plans::{Miss, add_plan_exits};
+pub use crate::enterable_plans::{Miss, add_plan_exits, with_back_windows};
 
 /// A second doorway through the shell. Its basis starts on the outline: s along the wall,
 /// w out of it.
@@ -942,7 +942,8 @@ pub fn kit_entry(kc: &KitCity, sw: &StreetWorld, b: u32) -> Option<KitEntry> {
         return None;
     }
     let (floor, _, _) = kit_floor(kc, sw, b);
-    let mut planned = eo_kit::pipeline::plan_building(rec, &kc.world, b, floor.y)?;
+    let planned = eo_kit::pipeline::plan_building(rec, &kc.world, b, floor.y)?;
+    let mut planned = crate::enterable_plans::with_back_windows(kc, b, floor.y, planned);
     let mut door = street_door(&planned)?;
     let ring = eo_street::grounding::open_ring(&rec.polygon.iter().map(|p| [p.x, p.z]).collect::<Vec<_>>());
     let floor = floor.y;

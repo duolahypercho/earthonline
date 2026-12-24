@@ -128,10 +128,29 @@ fn last_of(args: impl Iterator<Item = String>) -> bool {
     })
 }
 
-/// `--wall-condition` / `--no-wall-condition` (the last wins; neither: off).
+/// `--wall-condition` / `--no-wall-condition` (the last wins; neither: off). Never while a
+/// region package's buildings are cooked: their digests are of walls without wear.
 pub fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| last_of(std::env::args_os().filter_map(|a| a.into_string().ok())))
+    !crate::pcg::package::active()
+        && ASKED.get().unwrap_or_else(|| *ON.get_or_init(|| last_of(std::env::args_os().filter_map(|a| a.into_string().ok()))))
+}
+
+thread_local! {
+    static ASKED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// `run` with the switch as given, on this thread: a building pinned by its digest is cooked
+/// without the live city's wear.
+pub fn with<T>(on: bool, run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<bool>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            ASKED.set(self.0);
+        }
+    }
+    let _restore = Restore(ASKED.replace(Some(on)));
+    run()
 }
 
 /// What the switch adds to the kit tile cache key (empty when off: the key is unchanged).
@@ -186,5 +205,11 @@ mod tests {
         assert!(tag_for(false).is_empty());
         assert_eq!(tag_for(true), format!("wall-condition-v{VERSION}"));
         assert!(!enabled() && cache_tag().is_empty());
+        with(true, || {
+            assert!(enabled());
+            with(false, || assert!(!enabled()));
+            assert!(enabled());
+        });
+        assert!(!enabled());
     }
 }
