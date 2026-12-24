@@ -1250,6 +1250,8 @@ pub struct RtSceneStats {
     pub leaf_indices_used: u32,
     pub leaf_mask_words: u32,
     pub leaf_instances: usize,
+    /// The twins the last TLAS was asked for: the farthest are left out where the list is full.
+    pub leaf_instances_asked: usize,
     /// Trees within [`LEAF_COUNT_M`] of the eye at the last TLAS, and those of them traced as
     /// their stand-in for want of leaf cards.
     pub leaf_trees: [[u32; 2]; 2],
@@ -1276,6 +1278,8 @@ impl RtSceneStats {
             "props_in_reach": of(self.props_in_reach as u32, MAX_RT_PROPS),
             "instances_asked": of(self.dyn_instances_asked as u32, DYN_INST_CAP),
             "instance_cap_reached": self.dyn_instances_asked > DYN_INST_CAP,
+            "instances": of(self.instances as u32, MAX_INSTANCES as usize),
+            "leaf_instances_and_asked": [self.leaf_instances, self.leaf_instances_asked],
             "dropped_leaf_models": self.leaf_dropped_models,
             "trees_and_without_leaves": { "60_m": self.leaf_trees[0], "150_m": self.leaf_trees[1] },
             "room": {
@@ -1323,6 +1327,26 @@ impl RtSceneStats {
 
 const SPATIAL_CELL_M: f32 = 256.0;
 const SPATIAL_MAX_CELLS: i64 = 16;
+
+/// The props the traced scene takes, nearest first (squared distance, index), and how many are in
+/// reach. The instance list is filled in this order, so where it is full the farthest are left out.
+fn nearest_props(eye: Vec3, instances: &[RtPropInstance]) -> (Vec<(f32, usize)>, usize) {
+    let r2 = RT_PROP_RADIUS_M * RT_PROP_RADIUS_M;
+    let mut ranked: Vec<(f32, usize)> = instances
+        .iter().enumerate()
+        .filter_map(|(i, p)| {
+            let d2 = (Vec3::from(p.pos) - eye).length_squared();
+            (d2 <= r2).then_some((d2, i))
+        })
+        .collect();
+    let in_reach = ranked.len();
+    if ranked.len() > MAX_RT_PROPS {
+        ranked.select_nth_unstable_by(MAX_RT_PROPS, |a, b| a.0.total_cmp(&b.0));
+        ranked.truncate(MAX_RT_PROPS);
+    }
+    ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
+    (ranked, in_reach)
+}
 
 /// Coarse 256 m XZ spatial index for static `RtScene` entries so per-frame `update_scene()`
 /// queries only the ~25 local cells overlapping `scene_radius_m` instead of scanning all
@@ -2937,6 +2961,7 @@ impl RtScene {
             leaf.models.insert(m.mesh, LeafModelEntry { geo_base: g_base, parts: metas, triangles: tris, blas: None });
         }
         if lib.every_tree {
+            eprintln!("rt-scene: {}", crate::rt_leaf::every_tree::left_out(leaf.picks.values(), |m| leaf.models.contains_key(&m)));
             for p in leaf.picks.values_mut() {
                 crate::rt_leaf::every_tree::settle(p, |m| leaf.models.contains_key(&m));
             }
@@ -3169,20 +3194,7 @@ impl RtScene {
     /// Slots are submitted PropInstances addresses, in the same order as the
     /// snapshot before ranking, or u32::MAX for unsubmitted and non-leaf sources.
     pub fn sync_props_with_leaf_slots(&self, eye: Vec3, instances: &[RtPropInstance], owner: Option<(u32, RtPropInstance)>, slots: &[u32]) {
-        let r2 = RT_PROP_RADIUS_M * RT_PROP_RADIUS_M;
-        let mut ranked: Vec<(f32, usize)> = instances
-            .iter().enumerate()
-            .filter_map(|(i, p)| {
-                let d2 = (Vec3::from(p.pos) - eye).length_squared();
-                (d2 <= r2).then_some((d2, i))
-            })
-            .collect();
-        let in_reach = ranked.len();
-        if ranked.len() > MAX_RT_PROPS {
-            ranked.select_nth_unstable_by(MAX_RT_PROPS, |a, b| a.0.total_cmp(&b.0));
-            ranked.truncate(MAX_RT_PROPS);
-        }
-        ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (ranked, in_reach) = nearest_props(eye, instances);
         let next: Vec<RtPropInstance> = ranked.iter().map(|&(_, i)| instances[i]).collect();
         let mut st = self.state.lock().unwrap();
         st.stats.props_in_reach = in_reach;
@@ -4456,6 +4468,7 @@ impl RtScene {
             }
             st.stats.leaf_trees = leaf_trees;
             // the twins go last, nearest first, in what the TLAS has left
+            st.stats.leaf_instances_asked = twins.len();
             twins.truncate((MAX_INSTANCES as usize).saturating_sub(inst.len() + placed.len() + reserved + grove_n));
         }
         let mut has_cards = if twins.is_empty() { Vec::new() } else { vec![false; placed.len()] };
@@ -5738,6 +5751,19 @@ const RT_PASS_GI: bool = false;
         let mut after = Vec::new();
         grid.query_radius(eye, radius, &mut after);
         assert_eq!(after, vec![RtKey::Cell(0, 0)]);
+    }
+
+    /// The instance list takes props in this order, so a full list loses the farthest ones.
+    #[test]
+    fn props_are_taken_nearest_first_and_the_farthest_are_left_out() {
+        let at = |x: f32| RtPropInstance { pos: [x, 0.0, 0.0], yaw: 0.0, scale: [1.0; 3], model: 0, variant: 0, color: [1.0; 3] };
+        let (few, n) = nearest_props(Vec3::ZERO, &[at(90.0), at(5.0), at(RT_PROP_RADIUS_M + 1.0), at(-40.0)]);
+        assert_eq!((few.iter().map(|r| r.1).collect::<Vec<_>>(), n), (vec![1, 3, 0], 3));
+        let many: Vec<_> = (0..MAX_RT_PROPS + 200).map(|i| at((i * 389 % (MAX_RT_PROPS + 200)) as f32 * 0.1)).collect();
+        let (kept, n) = nearest_props(Vec3::ZERO, &many);
+        assert_eq!((kept.len(), n), (MAX_RT_PROPS, MAX_RT_PROPS + 200));
+        assert!(kept.windows(2).all(|w| w[0].0 <= w[1].0));
+        assert!(kept.iter().all(|k| many[k.1].pos[0] < MAX_RT_PROPS as f32 * 0.1 + 0.01));
     }
 
     #[test]

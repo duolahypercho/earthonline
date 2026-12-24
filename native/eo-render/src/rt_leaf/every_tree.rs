@@ -15,6 +15,11 @@
 //! - a mesh that found no room is answered by the tree's next best one ([`settle`]), never by the
 //!   stand-in.
 //!
+//! A leaf the camera draws from its close mesh lies among the leaves of the mesh past it, not on
+//! its own traced copy. The shadow ray counts no traced leaf nearer to its start than
+//! `RT_LEAF_SELF_M` (rt_scene.wgsl, 0.15 m, there for the breeze), which keeps them apart; the
+//! tests measure what is left beyond it on the game's own trees.
+//!
 //! Nothing is chosen or uploaded while the game runs, so a frame does no more work than before.
 use super::{RtLeafPick, Twin};
 use crate::props_lib::{GpuPropModel, NONE};
@@ -64,6 +69,42 @@ pub(crate) fn settle(p: &mut RtLeafPick, has: impl Fn(u32) -> bool) {
     for m in [&mut p.near, &mut p.far, &mut p.close] {
         if *m != NONE && !has(*m) {
             *m = best;
+        }
+    }
+}
+
+/// What the store had no room for: each tree whose pick asks for a mesh that is not in it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct LeftOut {
+    /// Trees whose near, far and close mesh is missing.
+    pub trees: [usize; 3],
+    /// Trees with none of the three: rays meet their green stand-in.
+    pub bare: Vec<u32>,
+}
+
+/// Before [`settle`].
+pub(crate) fn left_out<'a>(picks: impl Iterator<Item = &'a RtLeafPick>, has: impl Fn(u32) -> bool) -> LeftOut {
+    let mut out = LeftOut::default();
+    for p in picks {
+        let asked = [p.near, p.far, p.close];
+        for (n, m) in out.trees.iter_mut().zip(asked) {
+            *n += usize::from(m != NONE && !has(m));
+        }
+        if !asked.into_iter().any(&has) {
+            out.bare.push(p.model_id);
+        }
+    }
+    out.bare.sort_unstable();
+    out
+}
+
+impl std::fmt::Display for LeftOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let [near, far, close] = self.trees;
+        write!(f, "leaves for every tree: no room for the near mesh of {near} trees, the far mesh of {far}, the close mesh of {close}; each is traced as its next best mesh (near, then far, then close)")?;
+        match self.bare.len() {
+            0 => write!(f, "; no tree is left with its stand-in"),
+            n => write!(f, "; WARNING: {n} TREES HAVE NO LEAVES AND ARE MIRRORED AS GREEN BALLS, models {:?}", &self.bare[..n.min(12)]),
         }
     }
 }
