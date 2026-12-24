@@ -139,8 +139,8 @@ MAKE = {
     'carpet_d': lambda: tone('carpet, warm, next', 'ambientcg/Carpet014', 0.6, (0.21, 0.19, 0.165), 0.4, bump=0.4),
     'concrete': lambda: tone('concrete floor', 'concrete_floor_worn_001', 3.0, (0.25, 0.24, 0.225), rough_add=-0.25),
     'boards': lambda: c.surface('boards', 'laminate_floor_02', 1.7, turn=math.pi / 2),
-    'oak': lambda: c.surface('oak', 'oak_veneer_01', 1.83),
-    'oak_up': lambda: c.surface('oak_up', 'oak_veneer_01', 1.83, turn=math.pi / 2),
+    'oak': lambda: c.surface('oak', 'oak_veneer_01', 1.83, turn=math.pi / 2),  # the picture's grain runs up, the walnut's along
+    'oak_up': lambda: c.surface('oak_up', 'oak_veneer_01', 1.83),
     'walnut': lambda: tone('walnut', 'american_walnut_veneer', 1.0, (0.165, 0.100, 0.060)),
     'walnut_up': lambda: tone('walnut_up', 'american_walnut_veneer', 1.0, (0.165, 0.100, 0.060), turn=math.pi / 2),
     'mahogany': lambda: tone('mahogany', 'american_walnut_veneer', 1.0, (0.085, 0.030, 0.016), rough_add=-0.15, turn=math.pi / 2),
@@ -2116,7 +2116,7 @@ def lobby(b):
     """Travertine and terrazzo, a slatted oak ceiling over the desk, gates to the lifts."""
     b.lamps = []
     m, hw, d, rh, R = Paint(), b.rw / 2, b.depth, b.rh, b.rng
-    street_wall(b, m['oak_up'], m['pane'])
+    street_wall(b, m['travertine'], m['pane'])
     walls(b, m['travertine'], m['travertine'], m['oak_up'], m['steel'], 0.10)
     floor(b, m['terrazzo_dark'])
     for x in (-2.05, 0.0, 2.05): b.box('floor', (x - 0.004, x + 0.004), (0, d), (0, 0.0015), m['brass'], bevel=0)
@@ -2150,7 +2150,8 @@ def lobby(b):
     exit_sign(b, 'back', 0.0, d, 2.62, m)
     # left: one large work in oils' colours; right: slats, a long display
     picture(b, 'left', 'left', 3.2, 0.95, 1.7, 2.35, m['print3'], m, 'oak')
-    for k in range(52): b.box('right', (hw - 0.045, hw), (0.10 + k * 0.18, 0.18 + k * 0.18), (0.10, rh), m['oak_up'], bevel=0.003)
+    b.box('right', (hw - 0.006, hw), (0, d), (0.10, rh), m['dark'], bevel=0)
+    for k in range(79): b.box('right', (hw - 0.045, hw), (0.02 + k * 0.12, 0.10 + k * 0.12), (0.10, rh), m['oak_up'], bevel=0.003)
     wall_screen(b, 'right', 'right', 3.0, 1.35, 1.9, m['screen11'], m)
 
     # the desk: stone, a white top, screens and flowers, the light in its foot
