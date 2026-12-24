@@ -139,6 +139,7 @@
       "at": "centre",
       "w": "wall",
       "replaces": { "parts": ["number-plate", "number-digit"] },
+      "clear_m": 0.165,
       "margin_m": 0.05,
       "variants": ["house_number_plate"],
       "tilt_deg": 1.2,

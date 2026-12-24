@@ -148,6 +148,10 @@ pub struct Rule {
     pub run: Option<Run>,
     #[serde(default)]
     pub digits: Option<Digits>,
+    /// Half the item's width and the wall left beside it (m). Where its anchor hangs past the end
+    /// of a wall the item moves onto the wall, or stays off where no wall near it is long enough.
+    #[serde(default)]
+    pub clear_m: Option<f64>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -360,6 +364,38 @@ struct Rect {
     lead: bool,
 }
 
+/// The farthest an item moves to stand on a wall whole (m).
+const ONTO_WALL_M: f64 = 0.35;
+
+/// The place nearest to `s` where an item that needs `clear` of wall to each side hangs on edge
+/// `edge` at height `y`: `s` itself where the wall goes on that far, else clear of everything that
+/// stands out of the wall there but what the item replaces. None: no wall near it is long enough.
+fn on_wall(parts: &[Part], replaced: &[bool], edge: Option<usize>, s: f64, y: f64, clear: f64) -> Option<f64> {
+    let here = |p: &&Part| p.edge == edge && p.y0 < y && p.y1 > y;
+    let mut walls: Vec<[f64; 2]> = parts.iter().filter(here).filter(|p| p.kind == "wall" && p.w1.abs() < 0.01).map(|p| [p.s0, p.s1]).collect();
+    walls.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let mut whole: Vec<[f64; 2]> = vec![];
+    for w in walls {
+        match whole.last_mut().filter(|l| w[0] <= l[1] + 0.002) {
+            Some(l) => l[1] = l[1].max(w[1]),
+            None => whole.push(w),
+        }
+    }
+    // (a wall drawn some other way than as boxes says nothing about its ends)
+    if whole.is_empty() || whole.iter().any(|w| s - clear >= w[0] - 1e-6 && s + clear <= w[1] + 1e-6) {
+        return Some(s);
+    }
+    for p in parts.iter().zip(replaced).filter(|(p, gone)| !**gone && p.w1 > 0.015).map(|(p, _)| p).filter(here) {
+        whole = whole.into_iter().flat_map(|[a, b]| [[a, b.min(p.s0)], [a.max(p.s1), b]].into_iter().filter(|w| w[1] > w[0]).collect::<Vec<_>>()).collect();
+    }
+    whole
+        .into_iter()
+        .filter(|w| w[1] - w[0] >= 2.0 * clear - 1e-9)
+        .map(|w| s.clamp(w[0] + clear, (w[1] - clear).max(w[0] + clear)))
+        .filter(|at| (at - s).abs() <= ONTO_WALL_M)
+        .min_by(|a, b| (a - s).abs().total_cmp(&(b - s).abs()))
+}
+
 /// The items that fit `parts`, and which parts they replace. A rule whose items are not loaded
 /// (`has`), or whose rectangle is out of its range, leaves the boxes.
 pub fn fit(table: &Table, has: &dyn Fn(&str) -> bool, archetype: &str, building: &str, parts: &[Part]) -> (Vec<Fitted>, Vec<bool>) {
@@ -415,7 +451,9 @@ pub fn fit(table: &Table, has: &dyn Fn(&str) -> bool, archetype: &str, building:
                 Plane::Back => rect.w[0],
             };
             let y = if rule.at == At::Bottom { y0 } else { (y0 + y1) / 2.0 };
-            out.push(Fitted { rule: k, basis: rect.basis, s: (s0 + s1) / 2.0, y, w, variant, paint, tilt, drop, cut: None, number });
+            let middle = (s0 + s1) / 2.0;
+            let Some(s) = rule.clear_m.map_or(Some(middle), |clear| on_wall(parts, &replaced, rect.edge, middle, y, clear)) else { continue };
+            out.push(Fitted { rule: k, basis: rect.basis, s, y, w, variant, paint, tilt, drop, cut: None, number });
         }
     }
     (out, replaced)
@@ -536,6 +574,56 @@ mod tests {
             let boxes = parts.iter().zip(gone).filter(|(p, g)| **g && t.rules[k].replaces.takes(p)).count();
             assert!(boxes > 0, "{id} replaced nothing");
         }
+    }
+
+    /// A plate the kit hangs 9 cm from an opening's edge, on a wall that ends there.
+    #[test]
+    fn an_item_moves_onto_the_wall_or_stays_off_a_wall_too_short_for_it() {
+        let front = |wall_end: f64, pipe: Option<f64>| {
+            let mut plan = Plan::empty();
+            let basis = Basis { origin: [0.0, 0.0], u: [1.0, 0.0], n: [0.0, 1.0] };
+            plan.add_box(&basis, PartArgs::new("wall", "wall", 1.87, wall_end, 0.0, 3.0, -0.28, 0.0).edge(0));
+            plan.add_box(&basis, PartArgs::new("fixture", "frame", 1.84, 2.08, 1.93, 2.07, -0.005, 0.012).edge(0).meta(json!({ "part": "number-plate" })));
+            if let Some(s) = pipe {
+                plan.add_box(&basis, PartArgs::new("trim", "metal", s - 0.04, s + 0.04, 0.0, 3.0, 0.0, 0.09).edge(0));
+            }
+            plan.parts
+        };
+        let plate = |parts: &[Part]| {
+            let (items, gone) = fit(&table(), &|_| true, "stucco-row", "sf-building-1", parts);
+            assert!(gone[1], "the kit's box goes either way");
+            items.first().map(|f| (f.s * 1e3).round() / 1e3)
+        };
+        assert_eq!(plate(&front(3.3, None)), Some(2.035), "onto the wall, 4 cm from its corner");
+        assert_eq!(plate(&front(3.3, Some(2.5))), Some(2.035), "a pipe farther along is not in the way");
+        assert_eq!(plate(&front(3.3, Some(2.1))), Some(2.305), "past a pipe that is");
+        assert_eq!(plate(&front(2.15, None)), None, "no room for it");
+    }
+
+    /// Along the avenue every number plate hangs on a wall for its whole width.
+    #[test]
+    fn no_number_plate_hangs_past_the_end_of_a_wall() {
+        let t = table();
+        let k = t.rules.iter().position(|r| r.id == "number-plate").expect("the rule");
+        let clear = t.rules[k].clear_m.expect("the wall it needs");
+        let (mut hung, mut moved) = (0, 0);
+        for (_, parts, items, _) in &planned_fits(&["number-plate"], 60)["number-plate"] {
+            for f in items.iter().filter(|f| f.rule == k) {
+                let anchor = parts.iter().filter(|p| p.meta.s("part") == Some("number-plate") && p.basis == f.basis).min_by(|a, b| {
+                    let off = |p: &Part| ((p.s0 + p.s1) / 2.0 - f.s).abs() + ((p.y0 + p.y1) / 2.0 - f.y).abs();
+                    off(a).total_cmp(&off(b))
+                });
+                let anchor = anchor.expect("the box it stands for");
+                hung += 1;
+                moved += usize::from(((anchor.s0 + anchor.s1) / 2.0 - f.s).abs() > 1e-6);
+                let walls: Vec<&Part> = parts.iter().filter(|p| p.edge == anchor.edge && p.kind == "wall" && p.w1.abs() < 0.01 && p.y0 < f.y && p.y1 > f.y).collect();
+                for s in [f.s - clear + 1e-6, f.s, f.s + clear - 1e-6] {
+                    assert!(walls.is_empty() || walls.iter().any(|w| w.s0 <= s + 0.003 && w.s1 >= s - 0.003), "a plate at {:.2} past the wall", f.s);
+                }
+            }
+        }
+        println!("number plates: {hung} hung, {moved} of them moved onto their wall");
+        assert!(hung >= 60 && moved > 0, "{hung} {moved}");
     }
 
     #[test]
