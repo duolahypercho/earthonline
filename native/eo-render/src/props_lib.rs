@@ -1413,6 +1413,13 @@ impl PropLibrary {
                 }
             }
         }
+        if x.ez.is_some() && eo_props::crown_light::enabled() {
+            // (`--leaf-light`) the parks' and hills' trees carry their crowns' light too.
+            h.update(b"woodland-light");
+            h.update(include_bytes!("props_lib2/woodland_light.rs"));
+            h.update(include_bytes!("props_lib2/leaf_light.rs"));
+            h.update(include_bytes!("../../eo-props/src/crown_light.rs"));
+        }
         if let Some(s) = x.signs {
             h.update(&s.faces.rgba);
             h.update(bytemuck::cast_slice(&s.faces.tiles));

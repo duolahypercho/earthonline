@@ -1018,6 +1018,8 @@ fn leaf_light_shader_validates_and_strips_out() {
             format!("{}\n{}\n{}", crate::look::props_city_base_source(), types, signal_light_select(&crate::look::sf_select(&on)))
         });
         assert!(src.contains("return pr_leaf_lit(in, s, m, n, v, leaf_through, dpx, dpy);"));
+        // a drawn leaf has its own tilt; any other card's highlight is spread by its leaves' tilts
+        assert!(src.contains("pr_ll_printed = pr_lsh.x <= 0.0;") && src.contains("ll_spread(min(s0.rough, m.params.x), LL_CARD_SPREAD)"));
         let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(&src)));
         wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
             .validate(&module)

@@ -501,7 +501,7 @@ fn ti_shade(in: TiOut) -> TiLit {
 // ll:on+
     if (by_leaf) {
         s.albedo = measured;
-        s.ao = dot(ll_passed(ll_face(seen, nw.y * kappa), measured * leaf, passes), vec3<f32>(0.2126, 0.7152, 0.0722));
+        s.ao = ll_beside(dot(ll_passed(ll_face(seen, nw.y * kappa), measured * leaf, passes), vec3<f32>(0.2126, 0.7152, 0.0722)), ao_fetch(hit).a);
     }
 // ll:end
     s.n = nw;

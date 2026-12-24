@@ -21,6 +21,7 @@
 //! at its distance shrinks away, and the survivors grow to keep the cover.
 
 use super::*;
+use super::woodland_light::WoodlandLight;
 
 mod shrub_leaves;
 
@@ -1854,6 +1855,26 @@ fn rock(b: &mut Builder, m: u32, subdiv: u32, seed: u32, bedded: bool, blocky: b
 
 /// The vegetation atlas's mean linear colour per cell, by name (props_lib2.rs
 /// `atlas_cell_means`), read only by a cook that needs it.
+/// (`--leaf-light`) Coastal species `id`'s crown light, from the closest level drawn.
+fn coastal_light(ez: &eo_props::eztree::EzLibrary, id: &str) -> Option<WoodlandLight> {
+    if !eo_props::crown_light::enabled() {
+        return None;
+    }
+    let stock = ez.get(id, "near", 0)?;
+    if crate::park_tree_mesh::wind_forms() && crate::park_tree_mesh::is_park_woodland(id) {
+        return WoodlandLight::of(id, &crate::park_tree_mesh::single(id, "near").ok()?, stock);
+    }
+    WoodlandLight::of(id, stock, stock)
+}
+
+/// `tree_mesh_bark`, with the crown's light on its vertices where there is one.
+fn lit_tree_mesh(b: &mut Builder, m: &eo_props::eztree::EzMesh, m_bark: u32, m_leaf: u32, bark_to: f32, light: Option<&WoodlandLight>) {
+    let Some(light) = light else { return super::tree_mesh_bark(b, m, m_bark, m_leaf, bark_to) };
+    let start = b.v.len();
+    super::tree_mesh_bark(b, &light.even(m), m_bark, m_leaf, bark_to);
+    light.pack(&mut b.v[start..], m);
+}
+
 pub(crate) type CellMeans<'a> = &'a dyn Fn() -> Option<std::collections::HashMap<String, [f32; 3]>>;
 
 /// Add the vegetation models (`m_bark`, `m_leaf`: the library's atlas bark
@@ -1884,6 +1905,7 @@ pub(crate) fn cook_with(out: &mut Out, ez: Option<&eo_props::eztree::EzLibrary>,
         let shrubs = eo_props::eztree::COASTAL_SHRUBS.iter().enumerate().map(|(k, id)| (V_SHRUB + k as u32, *id, [16.0f32, 48.0], 1u32));
         for (model, id, edges, cast) in trees.chain(shrubs) {
             let mut ids = [NONE; 3];
+            let light = (model < V_SHRUB).then(|| coastal_light(ez, id)).flatten();
             for (k, tier) in ["near", "coarse", "distant"].iter().enumerate() {
                 let sculpted = crate::park_tree_mesh::wind_forms()
                     && crate::park_tree_mesh::is_park_woodland(id);
@@ -1900,7 +1922,7 @@ pub(crate) fn cook_with(out: &mut Out, ez: Option<&eo_props::eztree::EzLibrary>,
                         ids[k] = out.finish();
                     }
                     Some(m) => {
-                        super::tree_mesh(&mut out.b, m, m_bark, m_leaf);
+                        lit_tree_mesh(&mut out.b, m, m_bark, m_leaf, f32::INFINITY, light.as_ref());
                         ids[k] = out.finish();
                     }
                     None => out.missing.push(format!("coastal species {id} {tier}: not cooked")),
@@ -1919,10 +1941,12 @@ pub(crate) fn cook_with(out: &mut Out, ez: Option<&eo_props::eztree::EzLibrary>,
     if ez.is_some() {
         for (k, species) in eo_props::eztree::COASTAL_TREES.iter().enumerate().take(V_FORKS as usize) {
             let mut ids = [NONE; 3];
+            // (`--leaf-light`) the fork's own crown, in its species' leaf colour
+            let light = ez.filter(|_| eo_props::crown_light::enabled()).and_then(|ez| WoodlandLight::of(species, &crate::park_tree_mesh::forked(species, "near").ok()?, ez.get(species, "near", 0)?));
             for (lod, tier) in ["near", "coarse", "distant"].into_iter().enumerate() {
                 match crate::park_tree_mesh::forked(species, tier) {
                     Ok(tree) => {
-                        super::tree_mesh(&mut out.b, &tree, m_bark, m_leaf);
+                        lit_tree_mesh(&mut out.b, &tree, m_bark, m_leaf, f32::INFINITY, light.as_ref());
                         ids[lod] = out.finish();
                     }
                     Err(e) => out.missing.push(format!("park tree {species} {tier}: {e}")),
@@ -2154,10 +2178,11 @@ pub(crate) fn cook_with(out: &mut Out, ez: Option<&eo_props::eztree::EzLibrary>,
         }
         for (k, id) in eo_props::eztree::GARDEN_TREES.iter().enumerate() {
             let mut ids = [NONE; 3];
+            let light = ez.get(id, "near", 0).and_then(|m| WoodlandLight::of(id, m, m));
             for (l, tier) in ["near", "coarse", "distant"].iter().enumerate() {
                 match ez.get(id, tier, 0) {
                     Some(m) => {
-                        super::tree_mesh_bark(&mut out.b, m, m_bark, m_leaf, [f32::INFINITY, 0.45, 0.3][l]);
+                        lit_tree_mesh(&mut out.b, m, m_bark, m_leaf, [f32::INFINITY, 0.45, 0.3][l], light.as_ref());
                         ids[l] = out.finish();
                     }
                     None => out.missing.push(format!("garden species {id} {tier}: not cooked")),
