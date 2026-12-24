@@ -511,6 +511,25 @@ mod tests {
         Ok(())
     }
 
+    /// The same way in for the test player's body (`install_test_player`): the
+    /// library keeps its size, and a body that cannot take it changes nothing.
+    #[test]
+    fn a_later_atlas_takes_the_librarys_size_or_is_refused() -> Result<()> {
+        let dir = tiny_dir("join");
+        let compressed = cook_in(&dir, &TINY)?.atlas;
+        let plain = |res: u32| Atlas { res, maps: std::array::from_fn(|_| vec![255; (res * res * 4) as usize]), ..Atlas::default() };
+
+        let mut lib = crate::library::Library::default();
+        assert_eq!(lib.join_atlas(plain(256))?, 0);
+        assert_eq!(lib.meta.atlas_res, 256, "the first atlas sets the size");
+        assert_eq!(lib.join_atlas(compressed.clone())?, 1);
+        assert_eq!((lib.meta.atlas_res, lib.atlases[1].res, lib.atlases[1].bc_levels), (256, 256, 0));
+        assert!(lib.join_atlas(plain(512)).is_err());
+        assert_eq!((lib.meta.atlas_res, lib.atlases.len()), (256, 2));
+        std::fs::remove_dir_all(dir).ok();
+        Ok(())
+    }
+
     #[test]
     fn a_creature_bakes_its_slots_and_plays_in_place() -> Result<()> {
         let dir = tiny_dir("bake");
