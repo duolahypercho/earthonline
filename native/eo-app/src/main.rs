@@ -1400,6 +1400,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::light_by_cause::accepts(s) => {} // read by eo-render (light_by_cause.rs)
             s if eo_render::bounce_by_ray::accepts(s) => {} // read by eo-render (bounce_by_ray.rs)
             s if eo_render::one_light_cache::accepts(s) => {} // read by eo-render (one_light_cache.rs)
+            s if eo_render::lamps_once::accepts(s) => {} // read by eo-render (lamps_once.rs)
             s if eo_render::seamless_detail::accepts(s) => {} // read by eo-render (seamless_detail.rs)
             s if eo_render::trim_on_masonry::accepts(s) => {} // read by eo-render (trim_on_masonry.rs)
             s if eo_render::front_yard::PLAIN_SWITCHES.contains(&s) => {} // read by eo-render (front_yard.rs)

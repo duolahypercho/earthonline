@@ -275,6 +275,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--light-by-cause".into(), "--no-light-by-cause".into()));
     registered.insert(("--bounce-by-ray".into(), "--no-bounce-by-ray".into()));
     registered.insert(("--one-light-cache".into(), "--no-one-light-cache".into()));
+    registered.insert(("--listed-lamps-once".into(), "--no-listed-lamps-once".into()));
     registered.insert(("--seamless-detail".into(), "--no-seamless-detail".into()));
     registered.insert(("--trim-on-masonry".into(), "--no-trim-on-masonry".into()));
     registered.insert(("--plain-front-paths".into(), "--no-plain-front-paths".into()));
