@@ -38,7 +38,7 @@ def ring(x0, z0, x1, z1):
 
 
 class Town(unittest.TestCase):
-    def build(self, root, heights_of, street=(), greens=None):
+    def build(self, root, heights_of, street=(), greens=None, extra=None, ground_of=None):
         metres = np.zeros((200, 200), dtype="float32")
         xs, zs = np.meshgrid(np.arange(200) + 0.5 - 40, np.arange(200) + 0.5 - 40)
         heights_of(metres, xs, zs)
@@ -63,6 +63,14 @@ class Town(unittest.TestCase):
             "default": {"mix": {"willow": 1}}, "species": ["willow", "pine"],
             "parks": [{"name": "Testville Common", "greens": ["g1"], "mix": {"pine": 1}}],
         }
+        city.update(extra or {})
+        if ground_of:
+            bare = np.zeros((200, 200), dtype="float32")
+            ground_of(bare, xs, zs)
+            with rasterio.open(root / "ground.tif", "w", driver="GTiff", width=200, height=200, count=1,
+                               dtype="float32", crs="EPSG:4326", transform=transform) as ds:
+                ds.write(bare, 1)
+            city["ground"] = ["ground.tif"]
         out = root / "town-trees.bin.gz"
         builder.build(city, root, out)
         data = gzip.decompress(out.read_bytes())
@@ -114,6 +122,49 @@ class Town(unittest.TestCase):
             _, trees, _ = self.build(Path(folder), edge)
             self.assertEqual(len(trees), 1)
             self.assertGreater(trees[0][3], 5.0)
+
+    def test_a_tree_another_record_draws_is_left_to_it(self):
+        with tempfile.TemporaryDirectory() as folder:
+            record = {"surveyed_trees": [{"source": "the common's own planting list", "trees": [[31, 31, 4]]}]}
+            _, trees, notice = self.build(Path(folder), self.scene, extra=record)
+            self.assertEqual(len(trees), 3)
+            self.assertFalse(any(np.hypot(t[0] - 30, t[1] - 30) < 4 for t in trees))
+            self.assertIn("the common's own planting list", notice)
+
+    def test_a_fault_in_the_map_does_not_make_giants(self):
+        def ravine(metres, xs, zs):
+            for i in range(5):
+                for j in range(5):
+                    d = np.hypot(xs - (10 + 12 * i), zs - (10 + 12 * j))
+                    np.maximum(metres, np.where(d <= 5, 20 - d, 0), out=metres)
+            # one stand read 40 m high over the wrong ground: 48-75 m
+            d = np.hypot(xs - 85, zs - 30)
+            np.maximum(metres, np.where(d <= 9, 75 - 2 * d, 0), out=metres)
+
+        with tempfile.TemporaryDirectory() as folder:
+            _, trees, notice = self.build(Path(folder), ravine)
+            there = [t for t in trees if np.hypot(t[0] - 85, t[1] - 30) < 10]
+            self.assertTrue(there, "the faulted stand keeps its place")
+            self.assertLessEqual(max(t[2] for t in trees), builder.FAULT_FLOOR_M)
+            self.assertIn("INFERRED heights", notice)
+
+    def test_a_rock_face_is_not_a_row_of_small_trees(self):
+        def lumps(metres, xs, zs):
+            for x in (20, 40):
+                d = np.hypot(xs - x, zs - 40)
+                np.maximum(metres, np.where(d <= 3, 7 - d, 0), out=metres)
+
+        def ledges(ground, xs, zs):
+            # broken rock round x 20, an even slope elsewhere
+            ground[:] = 0.4 * xs
+            rock = np.abs(xs - 20) < 12
+            ground[rock] += (6 * ((xs // 6 + zs // 6) % 2))[rock]
+
+        with tempfile.TemporaryDirectory() as folder:
+            _, trees, _ = self.build(Path(folder), lumps, ground_of=ledges)
+            self.assertEqual([round(t[0] / 10) * 10 for t in trees], [40])
+            _, trees, _ = self.build(Path(folder), lumps)
+            self.assertEqual(len(trees), 2)
 
     def test_an_unknown_species_is_refused(self):
         with tempfile.TemporaryDirectory() as folder:

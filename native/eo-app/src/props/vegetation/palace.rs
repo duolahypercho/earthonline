@@ -447,3 +447,22 @@ fn palace_garden_replaces_only_the_north_bank_beds() {
         .retain(|&(x, z)| !((-2567.0..-2520.0).contains(&x) && (-2850.0..-2815.0).contains(&z)));
     assert_eq!(garden, original);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// (`--measured-canopy`) The height map's file leaves this record's trees to it
+    /// (park-trees-sf.json `surveyed_trees` is a copy of [`TREES`]): none of its
+    /// trunks stands under one of these crowns.
+    #[test]
+    fn no_measured_tree_stands_under_a_hand_placed_crown() {
+        use crate::props::lidar_trees::{CANOPY_SWITCH, canopy_from};
+        let canopy = canopy_from([CANOPY_SWITCH], None).expect("the committed file");
+        for &(x, z, r, ..) in TREES {
+            let r = r as f64;
+            let twice: Vec<_> = canopy.in_box(x - r, z - r, x + r, z + r).filter(|t| (t.x as f64 - x).hypot(t.z as f64 - z) < r).collect();
+            assert!(twice.is_empty(), "({x}, {z}): {twice:?}; copy TREES into park-trees-sf.json and rebuild");
+        }
+    }
+}
