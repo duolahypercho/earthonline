@@ -23,6 +23,7 @@ import random
 import sys
 import tempfile
 import time
+import types
 
 import bmesh
 import bpy
@@ -150,6 +151,13 @@ def printed(name, file, cell=(0, 0, 1, 1), rough=0.75):
     return m
 
 
+def model_files(name):
+    """A library model's file; else the parts of one of the household items (external/household-items)."""
+    f = os.path.join(CC0, 'polyhaven-models', name, f'{name}.gltf')
+    d = os.path.join(ROOT, 'external', 'household-items', name)
+    return [f] if os.path.exists(f) else [os.path.join(d, x) for x in sorted(os.listdir(d)) if x.endswith('.glb')]
+
+
 class Room(v1.RoomSceneBuilder):
     def __init__(self, seed, **size):
         super().__init__(seed=seed, **size)
@@ -258,10 +266,17 @@ class Room(v1.RoomSceneBuilder):
         its underside's middle stands (or its top hangs, `stand` False)."""
         if name not in self.models:
             before = set(bpy.data.objects)
-            bpy.ops.import_scene.gltf(filepath=os.path.join(CC0, 'polyhaven-models', name, f'{name}.gltf'))
+            for f in model_files(name):
+                bpy.ops.import_scene.gltf(filepath=f)
             bpy.context.view_layer.update()
             new = [o for o in bpy.data.objects if o not in before]
             self.models[name] = [(o.name, o.data, o.matrix_world.copy()) for o in new if o.type == 'MESH']
+            # a household item in several files carries its pictures in one of them: the others' materials take them by name
+            drawn = {m.name.split('.')[0]: m for _, d, _ in self.models[name] for m in d.materials if principled(m).inputs['Base Color'].is_linked}
+            for _, d, _ in self.models[name]:
+                for i, m in enumerate(d.materials):
+                    if not principled(m).inputs['Base Color'].is_linked:
+                        d.materials[i] = drawn.get(m.name.split('.')[0], m)
             for m in {m for _, d, _ in self.models[name] for m in d.materials}:
                 p = principled(m)
                 src = [p.inputs[k].links[0].from_socket if p.inputs[k].is_linked else p.inputs[k].default_value for k in ('Base Color', 'Roughness')]
@@ -658,7 +673,20 @@ def cafe(b):
     b.add_area_light((0.0, d * 0.5, rh - 0.3), 4.2, 5.6, 420.0)
 
 
+def load_rooms(name):
+    """The rooms of a file beside this one: its `rooms(ctx)` is given this file's own helpers. None if the file is not there."""
+    path = os.path.join(HERE, f'{name}.py')
+    if not os.path.exists(path):
+        return {}
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.rooms(types.SimpleNamespace(**globals()))
+
+
 ROOMS = {18: (cafe, SHOP)}
+for name in ('furnished_rooms_homes', 'furnished_rooms_work'):
+    ROOMS.update(load_rooms(name))
 
 
 def bake_shading(sc, folder, card):
@@ -695,7 +723,9 @@ def capture(sc, *a, **k):
         term, shade, spec = term[:, ::-1], shade[:, ::-1], spec[:, ::-1]
     s = c[..., :3].astype(np.float32) / 255
     lin = np.where(s <= 0.04045, s / 12.92, ((s + 0.055) / 1.055) ** 2.4) / term[..., None]
-    out = np.clip(lin * shade[..., None] + spec, 0, 0.92)
+    out = np.maximum(lin * shade[..., None] + spec, 0)
+    top = np.maximum(out.max(-1, keepdims=True), 1e-4)  # a lamp's pool on a white ceiling rolls off to 0.92, or it is a disc cut out of paper
+    out *= np.where(top > 0.6, 0.6 + 0.32 * (1 - np.exp(-(top - 0.6) / 0.32)), top) / top
     if card:
         out = v1.dilate_rgb(out, c[..., 3] > 30, passes=18)
     c = c.copy()
