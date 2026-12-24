@@ -68,6 +68,8 @@ pub const F_NO_ROOF_CLAMP: u32 = 1 << 23;
 /// glTF emissive strength in cd/m2): the draw shader brings it onto the lamps' scale at night, and
 /// no traced ray counts it, as the lamp's light comes from its own `GpuShopLight`.
 pub const F_TRUE_NITS: u32 = 1 << 25;
+/// (`--listed-lamps-once`, lamps_once.rs) A glowing face on which a lamp of the list lies.
+pub const F_LISTED_LAMP: u32 = 1 << 31;
 /// Playable house material routed to `CITY_SPECIAL` (`cull.wgsl::city_class`) so
 /// `CITY_GENERAL` can compile out `SF_HOUSE` and `HOUSE_VARYINGS` for all other buildings.
 pub const F_HOUSE_SPECIAL: u32 = 1 << 24;
