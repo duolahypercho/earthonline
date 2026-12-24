@@ -79,6 +79,14 @@ static HOLDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 /// A hold is given up this long (s) after it began, settled or not.
 const TILE_HOLD_MAX_S: f64 = 600.0;
 
+/// (`--tile-release-steps`, off) the release a few tiles at a time, so neither
+/// a cache's lock nor the allocator is held long while frames are drawn.
+pub const TILE_RELEASE_SWITCHES: [&str; 2] = ["--tile-release-steps", "--no-tile-release-steps"];
+
+fn release_in_steps() -> bool {
+    std::env::args().filter(|a| TILE_RELEASE_SWITCHES.contains(&a.as_str())).last().is_some_and(|a| a == TILE_RELEASE_SWITCHES[0])
+}
+
 pub fn set_tile_hold(on: bool) {
     TILE_HOLD.store(on, std::sync::atomic::Ordering::Relaxed);
 }
@@ -130,7 +138,11 @@ pub fn release_street_tiles(settled: bool) {
     let release = move |sw: std::sync::Arc<eo_street::StreetWorld>| {
         let before = sw.tile_caches_line();
         let t = Instant::now();
-        sw.set_tile_caches_loading(false);
+        if release_in_steps() {
+            sw.release_tile_caches_in_steps();
+        } else {
+            sw.set_tile_caches_loading(false);
+        }
         eprintln!(
             "startup: street tile caches to the play budgets at {:.0} ms ({why}, held {held_s:.0} s; {:.1} ms on {}): {before}",
             at_ms(t),
