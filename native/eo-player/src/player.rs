@@ -1719,6 +1719,16 @@ impl Player {
             && Self::vehicle_path_clear(world, v, self.character.position)).then_some(distance)
     }
 
+    /// The player's car: the one it drives, else the nearest of its own.
+    pub fn own_car(&self, world: &CollisionWorld) -> Option<usize> {
+        if let Mode::Driving(i) = self.mode {
+            return Some(i);
+        }
+        let at = self.position(world);
+        let far = |v: &Vehicle| v.datum(world).distance_squared(at);
+        self.vehicles.iter().enumerate().min_by(|a, b| far(a.1).total_cmp(&far(b.1))).map(|(i, _)| i)
+    }
+
     /// The nearest car with a clear path to the walker.
     pub fn nearby_vehicle(&self, world: &CollisionWorld) -> Option<usize> {
         self.vehicles.iter().enumerate()

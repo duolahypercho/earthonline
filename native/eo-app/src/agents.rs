@@ -50,6 +50,7 @@ mod paint;
 mod garage;
 pub(crate) mod live_paint;
 mod dents;
+pub(crate) mod one_car;
 mod vehicle_ground_evidence;
 pub(crate) mod headlamps;
 
@@ -2974,6 +2975,8 @@ pub struct AgentRuntime {
     pub damage_marks: Vec<eo_agents::feed::DamageMark>,
     /// (`--car-damage`) the dented cars drawn and their blocks of cage offsets (agents/dents.rs).
     dent_cars: dents::DentCars,
+    /// (`at.object/car/<id>`) The cars with a dirt and an age of their own.
+    one_car: one_car::OneCar,
     /// (`--car-damage`) the cars in `extras` a damage record may name: (its key, its place, its model).
     pub dent_extras: Vec<(u64, usize, u32)>,
     traffic_observations: Option<Vec<eo_sim::vehicles::TrafficObservation>>,
@@ -3853,6 +3856,7 @@ impl AgentRuntime {
             vehicle_slots: Vec::new(),
             damage_marks: Vec::new(),
             dent_cars: Default::default(),
+            one_car: Default::default(),
             dent_extras: Vec::new(),
             traffic_observations: None,
             model_footprints: Arc::new(FootprintSlot::default()),
@@ -4418,6 +4422,7 @@ impl AgentRuntime {
         // Release old bodies before matching even identical IDs and models.
         if std::mem::take(&mut self.reset_traffic) {
             cw.damage.book.retire_vehicles(ambient_vehicle_key);
+            cw.damage.taken.retain(|&id, _| !ambient_vehicle_key(id));
             ContactTraffic::sync(cw, bodies, near, speed, weather, []);
         }
         let (Some(sim), Some(lib), Some(models)) = (self.sim.as_mut().filter(|_| self.opts.on && self.last.is_some()), self.lib.as_deref(), self.traffic_models.as_ref()) else {
@@ -5273,6 +5278,7 @@ impl AgentRuntime {
                 };
                 let vehicle_source_base = base;
                 // (`--car-damage`) the dented cars as posed, before the list's filters move them
+                self.dent_cars.watched = self.one_car.keys();
                 self.dent_cars.find(base, &self.vehicle_slots, &self.extras, &self.dent_extras);
                 // Only stale feed frames can still contain the original traffic car.
                 let remaining;
@@ -5398,6 +5404,10 @@ impl AgentRuntime {
                             crate::subway_life::append_capture_commuters(lib, &self.ground, focus, self.rail_view_time.unwrap_or(pose_time), &mut self.scratch);
                         }
                     }
+                    if self.dent_cars.finding() {
+                        let first = self.scratch.len();
+                        self.dent_cars.see(self.parked.iter().enumerate().map(|(i, a)| (parked_id(a), first + i, a)));
+                    }
                     if self.physical_traffic.is_empty() {
                         self.scratch.extend_from_slice(&self.parked);
                     } else {
@@ -5417,6 +5427,9 @@ impl AgentRuntime {
                     &self.scratch
                 };
                 let list = self.lib.as_deref().and_then(|lib| self.live_paint.repaint(list, lib)).unwrap_or(list);
+                let marked = self.lib.as_deref().and_then(|lib| self.one_car.mark(list, self.dent_cars.found(), lib));
+                g.set_own_wear(marked.map_or(&[], |m| m.1));
+                let list = marked.map_or(list, |m| m.0);
                 // (`--npc-hero`) with the heroes when the list keeps the feed's order (no person hidden).
                 let hero = self.last_hero.as_deref().filter(|h| city && ordered && !h.instances.is_empty());
                 st.uploaded = match hero {
@@ -5853,6 +5866,7 @@ impl AgentRuntime {
             let draw_body = body_visible && lib.test_player.is_none() && placement.is_none() && !(unified && feed_has_player);
             visual.instances_with_door(lib, player, cw, draw_body, dt, &mut self.extras, door);
             // (`--car-damage`) the player's own cars' records: `PLAYER_KEY` and the index
+            self.one_car.publish(player.own_car(cw), &cw.damage);
             self.dent_extras.extend(visual.drawn_cars.iter().map(|&(k, i)| (eo_player::damage::PLAYER_KEY | k as u64, i, self.extras[i].model)));
             if let Some(rig) = &lib.meta.instruments {
                 // The private player slot stays visible after the driver gets out.
@@ -8110,6 +8124,7 @@ mod tests {
             vehicle_slots: Vec::new(),
             damage_marks: Vec::new(),
             dent_cars: Default::default(),
+            one_car: Default::default(),
             dent_extras: Vec::new(),
             traffic_observations: None,
             model_footprints: Arc::new(FootprintSlot::default()),

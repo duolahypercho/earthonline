@@ -476,6 +476,18 @@ impl DamageBook {
         }
     }
 
+    /// `key`'s car is whole again: its record goes, the dents it was gathering and its half of
+    /// every open window of contact. What the record held, None for nothing.
+    pub fn repair(&mut self, key: u64) -> Option<DamageRecord> {
+        let pairs: Vec<_> = self.open.keys().copied().filter(|&(a, b)| a == key || b == key).collect();
+        for pair in pairs {
+            let episode = self.open.remove(&pair).unwrap();
+            self.close(&episode, |k| k != key);
+        }
+        self.marks.remove(&key);
+        self.cars.remove(&key)
+    }
+
     /// Everything kept, emptied (a server takes a world's book).
     pub fn take(&mut self) -> BTreeMap<u64, DamageRecord> {
         std::mem::take(&mut self.cars)
@@ -690,6 +702,8 @@ pub struct CarDamage {
     pub crush_of: fn(TrafficModel) -> Option<Crush>,
     /// The traffic model of each of the player's cars that was a traffic car (`adopt`), by key.
     adopted: BTreeMap<u64, TrafficModel>,
+    /// The player's key of each traffic car it took (`adopt`), by the car's id in traffic.
+    pub taken: BTreeMap<u64, u64>,
 }
 
 impl Default for CarDamage {
@@ -703,6 +717,7 @@ impl Default for CarDamage {
             book: DamageBook::default(),
             crush_of: crush_for,
             adopted: BTreeMap::new(),
+            taken: BTreeMap::new(),
         }
     }
 }
@@ -768,6 +783,7 @@ impl CarDamage {
     pub fn adopt(&mut self, id: u64, index: usize, model: Option<TrafficModel>) {
         let key = PLAYER_KEY | index as u64;
         self.book.rekey(id, key);
+        self.taken.insert(id, key);
         match model {
             Some(m) => self.adopted.insert(key, m),
             None => self.adopted.remove(&key),

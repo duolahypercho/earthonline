@@ -399,6 +399,127 @@ fn downforce_loads_the_wheels() {
     }
 }
 
+/// Full throttle on the flat for `seconds`, 75 kg in the cabin: seconds to 60 mph, and the speed
+/// at the end (mph). The car is set back 100 m at a time, as the street under it is short.
+fn flat_out(car: settings::Car, seconds: usize) -> (Option<f64>, f64) {
+    let mut world = CollisionWorld::new(Arc::new(Flat), Arc::new(BuildingSet::empty()), 1);
+    let start = DVec3::new(8.0, 0.0, 0.0);
+    world.load_blocking(start, 260.0);
+    let mut car = Vehicle::spawn(&mut world, VehicleSpec::of(car, VehicleConfig { occupants_kg: 75, ..Default::default() }), start, 0.0);
+    for _ in 0..90 {
+        car.pre_step(&mut world, 0.0, 0.0, 1.0, false, true);
+        world.step_physics();
+    }
+    let mph = |car: &Vehicle, world: &CollisionWorld| car.forward_speed(world) / 0.44704;
+    let mut sixty = None;
+    for tick in 1..=60 * seconds {
+        car.pre_step(&mut world, 0.0, 1.0, 0.0, false, true);
+        world.step_physics();
+        if mph(&car, &world) >= 60.0 {
+            sixty.get_or_insert(tick as f64 / 60.0);
+        }
+        let body = &mut world.physics.bodies[car.body];
+        if body.translation().z > 100.0 {
+            let back = body.translation() - rapier3d::prelude::Vector::Z * 100.0;
+            body.set_translation(back, true);
+        }
+    }
+    (sixty, mph(&car, &world))
+}
+
+/// The limiter holds a car just under its speed and leaves it alone well below.
+#[test]
+fn a_speed_limiter_holds_a_car_at_its_speed() {
+    let _lock = settings_lock();
+    let car = settings::Car::Minivan;
+    let (free, top) = flat_out(car, 40);
+    settings::edit(car.record(), &number("governed_mph", 62.0)).unwrap();
+    let (held, limited) = flat_out(car, 40);
+    assert!(top > 80.0 && (61.0..62.0).contains(&limited), "{top:.1} mph free, {limited:.1} with a limiter of 62");
+    assert_eq!(free, held, "nothing changes on the way to 60 mph");
+    let s = settings::of(car);
+    assert_eq!(s.wheel_force(20.0, 0.34, false), VehicleSpec::of(car, Default::default()).tractive_force(20.0, false));
+    assert!(s.wheel_force(30.0, 0.34, false) == 0.0 && s.wheel_force(5.0, 0.34, true) > 0.0, "none past it, and all of it in reverse");
+}
+
+/// `own_drive` off, a car that uses another's record has that one's engine and an edit of its own
+/// still counts; on, each has its own. A body the player takes brings its own wheels.
+#[test]
+fn own_drive_gives_each_car_its_own_engine_and_wheels() {
+    use eo_player::traffic::TrafficChassis;
+    let _lock = settings_lock();
+    let hp = |car| settings::of(car).power_hp;
+    let (bus, van) = (settings::Car::CityBus, settings::Car::Van);
+    let stock = hash(spec_values(&TrafficModel::CityBus.reference()));
+    assert_eq!((hp(bus), settings::of(bus).governed_mph, settings::own_drive()), (hp(van), 0.0, false));
+    settings::edit(van.record(), &number("power_hp", 300.0)).unwrap();
+    assert_eq!(hp(bus), 300.0, "it has the van's");
+    settings::edit(bus.record(), &number("power_hp", 500.0)).unwrap();
+    assert_eq!((hp(bus), hp(van)), (500.0, 300.0), "but for its own edit");
+    settings::undo().unwrap();
+    settings::set_own_drive(true);
+    let own = settings::of(bus);
+    assert!(own.power_hp != 300.0 && own.governed_mph > 0.0 && own.gears.len() != settings::of(van).gears.len(), "{own:?}");
+    while settings::undo().unwrap().is_some() {}
+    assert_eq!(hash(spec_values(&TrafficModel::CityBus.reference())), stock, "off again: as before");
+
+    let wheels = [[1.05, 4.0], [-1.05, 4.0], [0.95, -2.8], [-0.95, -2.8]];
+    let mesh = TrafficChassis::Mesh { min: glam::Vec3::new(-1.27, 0.3, -6.2), max: glam::Vec3::new(1.27, 3.2, 6.2), wheels, wheel_radius: 0.48, cabin: None };
+    let s = TrafficModel::CityBus.on_body(TrafficModel::CityBus.reference(), mesh);
+    assert!((s.wheelbase - 6.8).abs() < 1e-5 && (s.wheel_radius - 0.48).abs() < 1e-6 && (s.length - 12.4).abs() < 1e-5, "{s:?}");
+}
+
+/// Each car with its own engine: the seconds to 60 mph and the top speed (mph) published for it or
+/// for the nearest version of it; 0 where none was found. Sources: vehicles.json and Docs/VEHICLE-PHYSICS.md.
+const PUBLISHED: [(settings::Car, f64, f64); 18] = {
+    use settings::Car::*;
+    [
+        (Sedan, 8.9, 122.0),
+        (SedanLuxe, 6.8, 124.0),
+        (Hatchback, 10.1, 0.0),
+        (HatchbackSport, 6.8, 143.0),
+        (Van, 0.0, 97.0),
+        (WorkshopCoupe, 0.0, 0.0),
+        (Wagon, 5.3, 130.0),
+        (Coupe, 5.4, 140.0),
+        (MidEngineCoupe, 3.7, 188.0),
+        (CompactSuv, 0.0, 114.0),
+        (FullSizeSuv, 0.0, 115.0),
+        (Minivan, 9.0, 0.0),
+        (Pickup, 7.6, 103.0),
+        (Taxi, 9.1, 105.0),
+        (PatrolSedan, 5.7, 149.0),
+        (PatrolSuv, 7.8, 133.0),
+        (BoxTruck, 0.0, 75.0),
+        (CityBus, 0.0, 65.0),
+    ]
+};
+
+#[test]
+fn own_drive_reaches_each_cars_published_speeds() {
+    let _lock = settings_lock();
+    settings::set_own_drive(true);
+    let runs: Vec<_> = std::thread::scope(|s| {
+        let jobs: Vec<_> = PUBLISHED.iter().map(|&p| s.spawn(move || (p, settings::of(p.0).power_hp, flat_out(p.0, 150)))).collect();
+        jobs.into_iter().map(|j| j.join().unwrap()).collect()
+    });
+    while settings::undo().unwrap().is_some() {}
+    println!("{:<16} {:>5} {:>8} {:>10} {:>8} {:>10}", "car", "hp", "0-60 s", "published", "top mph", "published");
+    let mut far = Vec::new();
+    for ((car, sixty, top), hp, (took, reached)) in runs {
+        let took = took.unwrap_or(f64::INFINITY);
+        println!("{:<16} {hp:>5} {took:>8.1} {sixty:>10} {reached:>8.1} {top:>10}", format!("{car:?}"));
+        // The cars all have the sedan's tyres and shift times but for a few, so this is wide.
+        if sixty > 0.0 && !(0.75..1.3).contains(&(took / sixty)) {
+            far.push(format!("{car:?} {took:.1} s to 60 mph, published {sixty}"));
+        }
+        if top > 0.0 && (reached / top - 1.0).abs() > 0.03 {
+            far.push(format!("{car:?} {reached:.1} mph, published {top}"));
+        }
+    }
+    assert!(far.is_empty(), "{far:?}");
+}
+
 /// A gearbox and a torque curve of another length, and a rack that gives less at speed.
 #[test]
 fn a_new_gearbox_torque_curve_and_steering_curve_take_effect() {

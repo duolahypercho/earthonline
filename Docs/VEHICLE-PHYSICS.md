@@ -30,11 +30,39 @@ A wheel on bare ground, with no street, kerb or deck under it, takes `bare_groun
 
 `--crash-drive` (off by default, with `--car-damage`) makes a crash change the driving. The crash record holds each dent's place, direction and depth, and the depth comes from the class's own barrier tests. The deepest dent into the engine's end sets the power left: all of it up to half of the crush where the class's NHTSA 56 km/h tests begin, none from there on. The first of those is an estimate. The second is measured, and a car after that test does not drive away. The front wheels turn by atan(d / track), where d is how much further back the dents have pushed one front tyre than the other, so the car runs toward the side that was hit. No published curve joins crush to power or to alignment, so check both against footage before relying on the amounts. [Crash model](../native/eo-player/src/vehicle/wreck.rs)
 
+`--car-own-drive` (off by default) gives every car its own engine, gears, final drive, drag area and speed limiter from its record, and a body the player takes keeps its own wheels. Without it, a car with `uses` has the engine of the car it names, as before. `governed_mph` is the road speed past which the engine gives nothing. 0 means no limiter, and then power, gearing and drag set the top speed. One car's figures can be edited in the running game either way. Where a maker publishes no drag figure, the drag area comes from the road load that EPA used to set its test rolls, at 80 mph, less the game's own rolling resistance. The hybrid has one ratio in place of its power split, with a pull fitted to the timed run of the police version. The table's sources are in `vehicles.json`, value by value. [EPA test car lists](https://www.epa.gov/compliance-and-fuel-economy-data/data-cars-used-testing-fuel-economy) · [Police vehicle evaluation](https://www.ojp.gov/pdffiles1/nij/nlectc/252819.pdf) · [Test: each car against its published figures](../native/eo-player/tests/vehicle_settings.rs)
+
 `--breakaway-props` (off by default, local play) lets street furniture give way. When a car, or any body Rapier moves by its mass, is about to hit a standing prop hard enough, the prop comes loose as its own body before the step, so the two share momentum the way the solver shares it between any two bodies. [`breakaway.json`](../native/eo-player/data/breakaway.json) holds each kind by the name its source gives it: mass, the force that breaks it, the travel that takes, and the source of each number or the word estimate. A name that is not there holds. A room, a station or another city names its objects the same way (`TileSolids::add_object`). `breakaway.<name>` edits the table in the running game. Pushing on a prop from rest breaks nothing, trains break nothing, a hydrant does not spray, and a fallen prop leaves the traced reflections. [Breakaway model](../native/eo-player/src/breakaway.rs) · [Tests](../native/eo-player/tests/breakaway.rs)
 
 `--solid-traffic` (off by default, local play) gives trains, parked trains, cyclists and yard fences a body a car can hit. A train follows its path and pushes. A cyclist is upright and does not fall. People on foot still pass through both, and scripted traffic does not react to either.
 
 `--crash-sound` (off by default) turns the solver's contacts into sound: a blow by its impulse and closing speed, a scrape by its press and slide speed, for the player's cars and every traffic car near them. The mix does not yet know a room or a tunnel. [Contacts](../native/eo-player/src/impacts.rs) · [Voices](../native/eo-audio/src/crash.rs)
+
+### Each car's own engine, in the game and as published
+
+From a standstill on the flat with 75 kg in the cabin and `--car-own-drive`. A star marks a top speed that is an estimate or belongs to a near version of the car; its source in `vehicles.json` says which.
+
+| Car | Power | 0 to 60 mph, game | Published | Top speed, game | Published |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Sedan | 175 hp | 8.1 s | 8.9 s | 121 mph | 122 mph* |
+| Sedan, luxury trim | 245 hp | 6.7 s | 6.8 s | 124 mph | 124 mph* |
+| Hatchback | 120 hp | 10.2 s | 10.1 s | 122 mph | none found |
+| Hatchback, sport trim | 197 hp | 7.5 s | 6.8 s | 142 mph | 143 mph |
+| Van | 275 hp | 7.2 s | none found | 96 mph | 97 mph* |
+| Wagon | 316 hp | 5.0 s | 5.3 s | 130 mph | 130 mph |
+| Coupe | 228 hp | 5.9 s | 5.4 s | 139 mph | 140 mph* |
+| Mid-engine coupe | 414 hp | 4.7 s | 3.7 s | 190 mph | 188 mph |
+| Compact SUV | 168 hp | 8.3 s | none found | 113 mph | 114 mph* |
+| Full-size SUV | 375 hp | 6.0 s | none found | 114 mph | 115 mph |
+| Minivan | 157 hp | 9.4 s | 9 s | 123 mph | none found |
+| Pickup | 290 hp | 6.5 s | 7.6 s | 103 mph | 103 mph* |
+| Taxi (hybrid) | 188 hp | 8.6 s | 9.1 s | 105 mph | 105 mph* |
+| Patrol sedan | 365 hp | 5.0 s | 5.7 s | 148 mph | 149 mph |
+| Patrol SUV | 304 hp | 6.1 s | 7.8 s | 132 mph | 133 mph |
+| Box truck | 305 hp | 12.4 s | none found | 74 mph | 75 mph* |
+| City bus | 280 hp | 38.2 s | none found | 64 mph | 65 mph |
+
+The sporty cars start more slowly than the real ones. No published grip was found for their tyres, so they keep the sedan's or the hatchback's. The patrol cars and the pickup start faster, and why has not been measured. The bus runs empty here, while its published 27 s to 40 mph was with 2.5 t of riders.
 
 ## Mechanical references and estimates
 

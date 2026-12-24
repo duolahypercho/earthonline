@@ -4280,6 +4280,12 @@ impl AgentsGpu {
         }
     }
 
+    /// (`--car-wear`) The cars with a dirt and an age of their own, for the next `update`
+    /// (car_age.rs `OwnWear`).
+    pub fn set_own_wear(&self, own: &[crate::car_age::OwnWear]) {
+        self.age.set_own(own);
+    }
+
     /// (`--car-damage`) Whether the library's dent weights are on the GPU (bindings 15 and 16).
     pub fn dents_on(&self) -> bool {
         self.dents.is_some()
