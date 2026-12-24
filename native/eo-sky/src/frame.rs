@@ -641,8 +641,17 @@ mod overcast_sky_light_tests {
         assert_eq!(before.hemi_ground, f.hemi_ground);
         assert_eq!(before.env_sh, f.env_sh);
         assert_eq!(before.key, f.key);
-        // the rig's sky lobe is far bluer than the sky drawn behind it
-        assert!(before.hemi_sky[2] / before.hemi_sky[1] > 1.3 * sky[2] / sky[1], "{:?} {sky:?}", before.hemi_sky);
+    }
+
+    #[test]
+    fn the_rig_sky_lobe_is_bluer_than_the_drawn_sky_only_late_in_the_day() {
+        let blue = |v: [f64; 3]| v[2] / v[1];
+        let ratio = |hour| {
+            let (f, _) = frame(hour, crate::Kind::Overcast);
+            blue(f.hemi_sky) / blue(eo_look::drawn_sky_colour(&f.model))
+        };
+        assert!(ratio(14.0) < 1.0, "{}", ratio(14.0));
+        assert!(ratio(19.5) > 1.2, "{}", ratio(19.5));
     }
 
     #[test]
