@@ -71,6 +71,8 @@ pub mod indoor_finish; // (`--indoor-finish`) no weather or street dirt in a roo
 pub mod lamp_kinds; // (`--lamp-kinds`)
 pub mod sealed_rooms; // (`--sealed-rooms`)
 pub mod quiet_probe_faces; // (`--quiet-probe-faces`)
+#[path = "lumen/probe_rest.rs"]
+pub mod probe_rest; // (`--probe-share-rest`)
 pub mod receivers_first; // (`--receivers-first`)
 pub mod city_solid; // (`--city-depth-first`)
 pub mod rest_order; // (`--rest-far-last`)

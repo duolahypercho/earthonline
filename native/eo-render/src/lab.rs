@@ -665,6 +665,7 @@ pub const REBUILT_ELSEWHERE: &[&str] = &[
     "lumen/isolated.wgsl", // guarded receiver gathers
     "virtual_texture/instance_feedback.wgsl", // prop and agent instance feedback
     "virtual_texture/specialization/batch.wgsl", // the street feedback experiment
+    "lumen/probe_rest.wgsl",
     "lumen/probe_visibility.wgsl",
     "lumen/support.wgsl",
     "lumen/radiance_update.wgsl",

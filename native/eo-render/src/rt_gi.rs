@@ -441,11 +441,11 @@ pub fn shader_source() -> String {
 }
 
 pub(crate) fn lumen_source(trace: bool, inspect: bool) -> String {
-    lumen::jitter::specialize(assemble(
+    crate::probe_rest::field(lumen::jitter::specialize(assemble(
         &lumen::shader(crate::wgsl!("rt_gi.wgsl"), trace, inspect),
         !trace,
         lumen_probe_visibility_enabled().then_some(inspect),
-    ))
+    )))
 }
 
 fn assemble(raw: &str, receiver: bool, guarded: Option<bool>) -> String {
@@ -1082,7 +1082,12 @@ impl RtGi {
             params: [cfg.origin_m, cfg.origin_per_m, cfg.hit_sky, max_frames],
             fade: [cfg.fade_start_m, cfg.fade_end_m, cfg.normal_power, cfg.plane_m],
             size: [size.0, size.1, size_full.0, size_full.1],
-            jitter: lumen::jitter::uniform(st.frame as u64),
+            // (z: `--probe-share-rest`'s rule; 0 as it was)
+            jitter: {
+                let mut j = lumen::jitter::uniform(st.frame as u64);
+                j[2] = crate::probe_rest::code();
+                j
+            },
         };
         let tr = {
             let mut report = tr;
