@@ -658,8 +658,12 @@ impl HousePlan {
             let inside = room.all_rects().any(|r| {
                 p.at[0] >= r[0] - 0.01 && p.at[0] <= r[2] + 0.01 && p.at[1] >= r[1] - 0.01 && p.at[1] <= r[3] + 0.01
             });
-            if !inside {
-                return fail(&p.id, "lies outside its room");
+            // a threshold belongs to neither room beside it
+            let in_doorway = || {
+                self.levels[p.level].doors.iter().any(|d| (d.from == p.room || d.to == p.room) && d.holds([p.at[0], p.at[1]]))
+            };
+            if !inside && !in_doorway() {
+                return fail(&p.id, "lies outside its room and its doorways");
             }
         }
         for p in &self.parts {
@@ -905,6 +909,13 @@ impl Door {
     /// A door with a leaf that swings (not an open passage, a garage door or a pair).
     pub fn swings(&self) -> bool {
         !matches!(self.kind.as_str(), "open_passage" | "vehicle") && self.width_m <= 1.3
+    }
+
+    /// Whether plan point (x, y) lies in the doorway, between the wall's two faces (1 cm slack).
+    pub fn holds(&self, at: [f64; 2]) -> bool {
+        let (across, along) = if self.axis == "x" { (0, 1) } else { (1, 0) };
+        let [near, far] = self.wall_faces_m;
+        near < far && at[across] >= near - 0.01 && at[across] <= far + 0.01 && (at[along] - self.at[along]).abs() <= self.width_m / 2.0 + 0.01
     }
 }
 
@@ -1295,6 +1306,42 @@ pub(crate) mod tests {
         assert_eq!(p.entry_door(), EntryDoor::Front);
         p.needs = Some(serde_json::from_str(r#"{"entry": "shop"}"#).expect("needs"));
         assert_eq!(p.entry_door(), EntryDoor::Shop);
+    }
+
+    #[test]
+    fn a_threshold_may_lie_in_a_doorway_of_its_room() {
+        let mut p = extended();
+        let hall = r#"{"id":"hall","kind":"hall","rect":[5.92,0.2,7.0,8.8]}"#;
+        p.levels[0].rooms.push(serde_json::from_str(hall).expect("room"));
+        let door = r#"{"id":"way","from":"room","to":"hall","at":[5.86,4.0],"width_m":1.0,"type":"open_passage","axis":"x","wall_faces_m":[5.8,5.92]}"#;
+        p.levels[0].doors = vec![serde_json::from_str(door).expect("door")];
+        let at = |x: f64, y: f64, room: &str| {
+            let mut q = p.clone();
+            q.placements.push(serde_json::from_str(&format!(r#"{{"id":"sill","asset":"items/sill","at":[{x},{y},0],"room":"{room}"}}"#)).expect("item"));
+            q.check()
+        };
+        for room in ["room", "hall"] {
+            at(5.86, 4.0, room).expect("in the doorway");
+            at(5.86, 4.5, room).expect("at the doorway's end");
+        }
+        // in the wall beside the doorway; through it into the other room
+        assert!(at(5.86, 4.6, "room").expect_err("in the wall").contains("'sill'"));
+        assert!(at(6.2, 4.0, "room").expect_err("in the hall").contains("'sill'"));
+        p.levels[0].doors[0].from = "other".into();
+        let e = { let mut q = p.clone(); q.placements[0].at = [5.86, 4.0, 0.0]; q.check() };
+        assert!(e.expect_err("another room's doorway").contains("'unit'"));
+    }
+
+    /// `all` leaves a plan out that fails its check, and says so only in the log.
+    #[test]
+    fn every_shipped_plan_passes_its_check() {
+        let read = |path| serde_json::from_slice::<Vec<HousePlan>>(&std::fs::read(path).expect("file")).expect("parse");
+        let shipped: Vec<HousePlan> = files().into_iter().flat_map(read).collect();
+        assert!(!shipped.is_empty());
+        for p in &shipped {
+            p.check().expect("a shipped plan");
+        }
+        assert_eq!(all().len(), shipped.len());
     }
 
     #[test]

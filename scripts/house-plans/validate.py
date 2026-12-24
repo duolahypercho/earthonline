@@ -50,9 +50,32 @@ def check_areas(plan):
                 errs.append(f"{p['id']}: an outdoor item has no parts or lamps")
     return errs
 
+def in_doorway(p, d):
+    """Between the wall's two faces of a doorway (house_plans.rs `Door::holds`)."""
+    across, along = (0, 1) if d.get("axis", "y") == "x" else (1, 0)
+    near, far = d.get("wall_faces_m", [0, 0])
+    return near < far and near - 0.01 <= p[across] <= far + 0.01 and abs(p[along] - d["at"][along]) <= d.get("width_m", 0.86) / 2 + 0.01
+
+def check_placements(plan):
+    """An indoor item lies in its room or in one of its doorways, or the engine leaves the whole plan out."""
+    errs = []
+    areas = {a["id"] for a in plan.get("areas", [])}
+    for p in plan.get("placements", []):
+        if p["room"] in areas:
+            continue
+        li = p.get("level", 0)
+        lv = plan["levels"][li] if li < len(plan["levels"]) else {"rooms": [], "doors": []}
+        room = next((r for r in lv["rooms"] if r["id"] == p["room"]), None)
+        if room is None:
+            errs.append(f"{p['id']}: room {p['room']} is not on level {li}")
+        elif not any(near_rect(p["at"], rc, 0.01) for rc in room_rects(room)) and not any(
+                p["room"] in (d["from"], d["to"]) and in_doorway(p["at"], d) for d in lv.get("doors", [])):
+            errs.append(f"{p['id']}: lies outside its room {p['room']} and its doorways")
+    return errs
+
 def check(plan):
     errs, warns = [], []
-    errs += check_areas(plan)
+    errs += check_areas(plan) + check_placements(plan)
     W, D = plan["front_width_m"], plan["depth_m"]
     levels = plan["levels"]
     if len(levels) != plan.get("storeys", len(levels)):
