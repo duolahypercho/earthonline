@@ -1063,7 +1063,7 @@ def conference(b):
     grid.lay()
     ceiling_things(b, grid, m, [(-4, 0), (3, 0), (-4, 6), (3, 6), (-1, 11)], [((0, 1), 0.055), ((-1, 6), 0.10), ((0, 9), 0.10)], [(0, 6)])
     for y in (d * MID - 0.32, d * MID + 0.32):
-        linear(b, 'card1', -1.85, 1.85, y, 2.28, m, 5200)
+        linear(b, 'card1', -1.85, 1.85, y, 2.28, m, 3400)
     lux(b, 'conference room')
 
     # back: walnut panels, the display, the camera under it, a long low cabinet
