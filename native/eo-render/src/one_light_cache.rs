@@ -26,6 +26,10 @@ const STOP_NEEDS: u32 = STOP | COMPOSITE | MISS | REFLECTION | HERO | FEED;
 /// cell_lookup.wgsl `BR_SIZES`.
 pub(crate) const SIZES: u32 = 32;
 const ALL: u32 = COMPOSITE | MISS | REFLECTION | HERO | STOP | SIZES | FEED | SKY;
+/// In force until the lab says otherwise: neither the probes stopped nor the feed off them
+/// (64 and 128 lose a room's light indoors until the sky grids carry it).
+const DEFAULT: u32 = COMPOSITE | MISS | REFLECTION | HERO | SIZES;
+const _: () = assert!(DEFAULT == 47);
 
 pub fn accepts(arg: &str) -> bool {
     SWITCHES.contains(&arg)
@@ -62,7 +66,7 @@ pub(crate) fn bits() -> u32 {
     if !launched() {
         return 0;
     }
-    crate::lab::toggle_u32("one_light_cache", ALL) & ALL
+    crate::lab::toggle_u32("one_light_cache", DEFAULT) & ALL
 }
 
 /// Frames the probes need to fill again after a stop: 16128 of them, 1024 a frame.
