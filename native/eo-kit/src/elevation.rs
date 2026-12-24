@@ -59,6 +59,43 @@ pub fn real_doors_cache_tag() -> String {
     if real_doors() { "real-doors-v1".into() } else { String::new() }
 }
 
+static SMOOTH_DOORS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `--smooth-doors` (off by default; `--no-smooth-doors` the doors as before): an entrance's
+/// leaf and frame whose finish is a siding's scan, lapped boards 0.15 m high, are drawn in smooth
+/// paint of the same colour. Every archetype; the walls keep their siding.
+pub fn set_smooth_doors(on: bool) {
+    SMOOTH_DOORS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether `--smooth-doors` is on.
+pub fn smooth_doors() -> bool {
+    SMOOTH_DOORS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// A tag for the kit tile cache key (empty when off).
+pub fn smooth_doors_cache_tag() -> &'static str {
+    if smooth_doors() { "smooth-doors-v1" } else { "" }
+}
+
+/// A siding's finish as smooth paint of the same colour; None for any other finish. A name's paint
+/// multiplies its finish's own colour, so the ratio of the two finishes' colours goes into it.
+fn smooth_paint(finish: &str) -> Option<String> {
+    // sRGB, eo-assets kit-material-specs.json: `wood-siding`, `painted-clapboard`, `painted-white`
+    let own = match crate::pipeline::base_material_name(finish) {
+        "wood-siding" => 0xa9a292_u32,
+        "painted-clapboard" => 0xe8e5de,
+        _ => return None,
+    };
+    let white = 0xe6e3dc_u32;
+    let paint = crate::pipeline::material_tint(finish).unwrap_or(0xffffff);
+    let rgb = [16, 8, 0].map(|k| {
+        let [own, white, paint] = [own, white, paint].map(|c| f64::from(c >> k & 255));
+        (paint * own / white).round().min(255.0) as u32
+    });
+    Some(format!("painted-white@{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]))
+}
+
 /// The triangles a base plinth cut at its doors (`--real-doors`) costs over the one box it
 /// was (each piece after an edge's first, a 12-triangle box): an archetype's triangle budget
 /// leaves them out, so the cut sheds no other detail.
@@ -2057,6 +2094,9 @@ pub fn plan_elevation(spec: &J, frame: &Frame, base_y: f64) -> Plan {
             }
         }
     }
+    if smooth_doors() && let Some(paint) = materials.get("door").and_then(|f| smooth_paint(f)) {
+        materials.insert("door".into(), paint);
+    }
     let seed = match spec.get_nn("seed").or(spec.get_nn("id")) {
         Some(J::String(s)) => s.clone(),
         Some(J::Number(n)) => crate::rng::js_num(n.as_f64().unwrap_or(0.0)),
@@ -2342,6 +2382,30 @@ pub fn cut_roof_slab_openings(plan: &mut Plan, basis: &Basis, basis_rects: &[[f6
 pub(crate) fn lite_rails(s0: f64, s1: f64, y0: f64, y1: f64) -> [[f64; 4]; 4] {
     let (o, i) = (0.025, 0.01);
     [[s0 - o, s0 + i, y0 - o, y1 + o], [s1 - i, s1 + o, y0 - o, y1 + o], [s0 + i, s1 - i, y0 - o, y0 + i], [s0 + i, s1 - i, y1 - i, y1 + o]]
+}
+
+#[cfg(test)]
+mod smooth_door_tests {
+    use super::*;
+
+    /// The paint gives the door the colour its siding had, and leaves every other finish alone.
+    #[test]
+    fn a_siding_door_keeps_its_colour_in_smooth_paint() {
+        let channels = |c: u32| [16, 8, 0].map(|k| f64::from(c >> k & 255) / 255.0);
+        let drawn = |own: u32, name: &str| {
+            let (own, paint) = (channels(own), channels(crate::pipeline::material_tint(name).unwrap_or(0xffffff)));
+            [0, 1, 2].map(|i| own[i] * paint[i])
+        };
+        for name in ["wood-siding", "wood-siding@842b24", "wood-siding@5c3c28"] {
+            let smooth = smooth_paint(name).expect("a siding");
+            assert_eq!(crate::pipeline::base_material_name(&smooth), "painted-white");
+            let (was, now) = (drawn(0xa9a292, name), drawn(0xe6e3dc, &smooth));
+            assert!((0..3).all(|i| (was[i] - now[i]).abs() < 0.003), "{name} -> {smooth}: {was:?} {now:?}");
+        }
+        for name in ["painted-steel", "anodized-aluminium", "painted-white@c9a03a"] {
+            assert_eq!(smooth_paint(name), None, "{name}");
+        }
+    }
 }
 
 #[cfg(test)]
