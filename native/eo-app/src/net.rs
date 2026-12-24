@@ -725,6 +725,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             s if eo_render::probe_rest::accepts(s) => {} // read by eo-render (probe_rest.rs)
             s if eo_render::city_bins::old_light::accepts(s) => {} // read by eo-render (city_bins/old_light.rs)
             s if eo_render::city_bins::surfaces::accepts(s) => {} // read by eo-render (city_bins/surfaces.rs)
+            s if eo_render::city_bins::folds::accepts(s) => {} // read by eo-render (city_bins/folds.rs)
             s if eo_render::agents::accepts_by_kind(s) => {} // read by eo-render (agents/by_kind.rs)
             s if eo_render::receivers_first::accepts(s) => {} // read by eo-render (receivers_first.rs)
             s if eo_render::agents::depth_first::accepts(s) => {} // read by eo-render (agents/depth_first.rs)

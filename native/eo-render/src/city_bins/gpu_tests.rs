@@ -360,6 +360,83 @@ fn city_surface_shaders_draw_the_same_gbuffer_gpu() {
     compare(ShaderFeatures { rt_gi: true, rt_reflect: true, rt_shadows: true, park_aaa: true, uv0_maps: true, ..ShaderFeatures::NONE }, 6, true);
 }
 
+/// `--city-bin-folds`: the bins with every fold against the bins without, to the bit, with a
+/// sealed room over some of the walls and a tag set on one record while the game runs.
+#[test]
+#[ignore = "builds two dozen city shaders on a ray-query GPU; run it alone"]
+fn city_bin_folds_draw_the_same_gbuffer_gpu() {
+    use crate::interior_volumes::{IV_SEAL_SKY, IV_SEAL_SUN, InteriorVolume};
+    let Some(ctx) = crate::rt_scene::test_context() else { return };
+    let c = city();
+    let materials = materials();
+    let toggles = |folds: u32| {
+        let t = [("city_solid", 1), ("city_bins", 1), ("city_bin_folds", folds)];
+        crate::lab::set_toggles(Some(t.map(|(k, v)| (k.to_string(), v.to_string())).into()));
+    };
+    crate::lab::keep_builders(true);
+    crate::city_solid::set_on(true);
+    set_on(true);
+    toggles(15);
+    let mut wrong = vec![];
+    let features = ShaderFeatures { interior_volumes: true, rt_gi: true, park_aaa: true, uv0_maps: true, ..ShaderFeatures::NONE };
+    crate::rt_scene::with_test_ray_queries(|| look::with_shader_features(features, || CityClasses::with(true, || {
+        let mut r = Renderer::from_init(&ctx, &RendererInit {
+            vertices: &c.vertices, indices: &c.indices, objects: &c.objects, extra_vertices: 0, extra_indices: 0,
+            materials: &materials, groups: &[], hlod_enter_m: 0.0, hlod_exit_m: 0.0, kit_layers: 1, kit_res: 1,
+            color_format: wgpu::TextureFormat::Rgba8UnormSrgb, sample_count: 1, multiplier: 1, debug_ids: false,
+            blend_first_object: 0,
+        }).unwrap();
+        assert!(r.city_bins.is_some(), "the renderer has no bins");
+        r.set_occlusion(true);
+        r.look.set_time_of_day(13.0);
+        // (the volumes' runtime switch: off, and no box is sealed)
+        let mut options = r.look.options.clone();
+        options.interior_volumes = true;
+        r.look.set_options(&ctx.device, options);
+        let room = InteriorVolume {
+            origin_extent: [-8.0, -40.0, 16.0, 30.0],
+            inv_basis: [1.0, 0.0, 0.0, 1.0],
+            y_bounds_flags: [-1.0, 20.0, (IV_SEAL_SUN | IV_SEAL_SKY) as f32, 0.6],
+            ..bytemuck::Zeroable::zeroed()
+        };
+        r.set_interior_volumes(&ctx.queue, &[room]);
+        let maps = KitUpload { res: 1, layers: vec![[vec![vec![160, 140, 110, 255]], vec![vec![128, 128, 255, 255]], vec![vec![255, 170, 0, 255]]]] };
+        r.upload_kit(&ctx.queue, &maps).unwrap();
+        let cam = Camera::new(Vec3::new(0.3, 1.6, 0.0), 0.0, 0.0, SIZE.0 as f32 / SIZE.1 as f32);
+        for (name, tagged) in [("as made", false), ("a tag set on one record", true)] {
+            if tagged {
+                let mut mats = vec![[0.0f32; 4]; materials.len() * crate::cc0::MAT_VEC4];
+                mats[3 * crate::cc0::MAT_VEC4 + 1][3] = 256.0;
+                r.city_bins.as_ref().unwrap().tags_written(&ctx.queue, &mats);
+            }
+            let mut pictures = vec![];
+            for folds in [0, 15] {
+                toggles(folds);
+                settle(&ctx, &r, &cam);
+                hold(&r, true);
+                pictures.push(frame(&ctx, &r, &cam, 8));
+                hold(&r, false);
+                let s = r.city_bins_status();
+                println!("{name}, folds {folds}\n  {s}");
+                assert_eq!(number(&r, "failed"), 0, "{s}");
+                assert_eq!(number(&r, "folded_classes") > 0, folds != 0 || tagged, "{s}");
+                assert_eq!(number(&r, "sealed_boxes"), u64::from(folds != 0), "{s}");
+            }
+            for (t, (a, b)) in pictures[0].iter().zip(&pictures[1]).enumerate() {
+                let bytes = a.0.iter().zip(&b.0).filter(|(a, b)| a != b).count();
+                if bytes != 0 {
+                    wrong.push(format!("{name}: attachment {t}: {bytes} bytes differ"));
+                }
+            }
+        }
+    })));
+    set_on(false);
+    crate::city_solid::set_on(false);
+    crate::lab::set_toggles(None);
+    crate::lab::keep_builders(false);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 fn compare(features: ShaderFeatures, attachments: usize, surfaces: bool) {
     let Some(ctx) = crate::rt_scene::test_context() else { return };
     let mut c = city();

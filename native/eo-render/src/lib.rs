@@ -4296,6 +4296,9 @@ impl Renderer {
     /// every layer is written: the tables, the switch, and the arrays bound in group 0.
     pub fn cc0_finish(&self, queue: &wgpu::Queue, mats: &[[f32; 4]], layers: &[[f32; 4]]) {
         self.cc0.finish(queue, mats, layers);
+        if let Some(b) = &self.city_bins {
+            b.tags_written(queue, mats); // (`--city-bin-folds`)
+        }
         self.rebuild_draw_bgs(&self.look.device);
         self.bind_instance_cc0();
     }
@@ -5466,7 +5469,7 @@ impl Renderer {
                 && self.city_probe.is_none() && drs_active_size.is_none() && scaled_depth.is_none() && !self.debug_ids
                 && self.cluster_draw.as_ref().is_none_or(|c| c.in_arena() && c.material_layout().is_some())
                 && lab::toggle_u32("city_skip", 0) == 0 && lab::toggle_bool("city_bins", true)
-        }).and_then(|(b, bounds)| Some((b, bounds, b.begin(&self.queue, self.class_rt_pipelines.as_ref(), render_size, tube_lamps)?)));
+        }).and_then(|(b, bounds)| Some((b, bounds, b.begin(&self.queue, self.class_rt_pipelines.as_ref(), render_size, tube_lamps, &self.look.seal_boxes())?)));
         // (`--drop-replaced-light`) and then the composite says what it kept
         if let Some((_, c, _)) = &rt { c.set_kept(bins.as_ref().filter(|(_, _, f)| f.near).map(|_| render_size)); }
         // (`--city-clusters`) the kit's walls by cluster in the faces pass
