@@ -143,8 +143,8 @@ type Library = Retained<ProtocolObject<dyn MTLLibrary>>;
 /// A device's kept libraries and pipeline states.
 #[derive(Default)]
 pub(super) struct Kept {
-    /// (math mode relaxed, MSL text) -> (the library's number, the library)
-    libraries: Store<(bool, Arc<str>), (u64, Library)>,
+    /// (math mode relaxed, for size, MSL text) -> (the library's number, the library)
+    libraries: Store<(bool, bool, Arc<str>), (u64, Library)>,
     renders: Store<String, Retained<ProtocolObject<dyn MTLRenderPipelineState>>>,
     computes: Store<String, Retained<ProtocolObject<dyn MTLComputePipelineState>>>,
     next_library: AtomicU64,
@@ -219,6 +219,7 @@ impl Kept {
         &self,
         stage: naga::ShaderStage,
         relaxed_math: bool,
+        for_size: bool,
         source: &str,
         compile: impl FnOnce() -> Result<Library, E>,
     ) -> Result<Library, E> {
@@ -227,7 +228,7 @@ impl Kept {
             compile().map(|l| (u64::MAX, l))
         } else {
             self.libraries
-                .get((relaxed_math, Arc::from(source)), |k| k.1.len(), || {
+                .get((relaxed_math, for_size, Arc::from(source)), |k| k.2.len(), || {
                     compile().map(|l| (self.next_library.fetch_add(1, Ordering::Relaxed), l))
                 })
                 .map(|(v, _)| v)
