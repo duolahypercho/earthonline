@@ -685,10 +685,17 @@ pub(crate) fn cut_exit_parts(plan: &mut eo_kit::elevation::Plan, exits: &[ExitWa
     }
 }
 
-/// The parts of the shell that are its outer walls.
-const SHELL_KINDS: [&str; 5] = ["wall", "plinth", "spandrel", "bulkhead", "blank-panel"];
+/// The parts of the shell that are its outer walls, and the lining a bay window brings along
+/// for a house without rooms of its own (it stood 6 mm proud of the room's wall as a panel).
+const SHELL_KINDS: [&str; 6] = ["wall", "plinth", "spandrel", "bulkhead", "blank-panel", "bay-liner"];
 /// The thinnest a wall of the shell gets where a room stands behind it (m).
 const SHELL_MIN_M: f64 = 0.02;
+/// The room side of a bay's head: how far it hangs under the street's paint, and how far its
+/// edge stays behind the bay's face (m).
+const BAY_SOFFIT_M: f64 = 0.004;
+const BAY_SOFFIT_IN_M: f64 = 0.012;
+/// The slot of the kit's plaster for the inside of a bay.
+const ROOM_PLASTER: &str = "interiorPlaster";
 
 /// A `fixed` plan keeps its size, and a house's walls are seldom quite where the plan has them:
 /// a party wall runs askew, a lot is a few centimetres narrow. There the back of the facade
@@ -696,10 +703,15 @@ const SHELL_MIN_M: f64 = 0.02;
 /// the pictures on it. Where a room with the lining of its walls reaches into a wall of the
 /// shell, the wall's back gives way. Its front stays one piece where it was, so the street sees
 /// the same face (a wall left under 0.22 m thick loses its 2 cm edge bevel, mesh.rs `emit_box`).
+/// A bay's head that hangs over a room gets the room's plaster under it, not the street's paint.
 /// Returns how many parts gave way; a building without a `fixed` plan is untouched.
 pub(crate) fn clear_rooms(plan: &mut eo_kit::elevation::Plan, inner: &Interior) -> usize {
     let Some(pose) = &inner.plan_pose else { return 0 };
     let mut cleared = 0;
+    let soffits: Vec<_> = plan.parts.iter().filter(|_| plan.materials.contains_key(ROOM_PLASTER)).filter_map(|p| bay_soffit(p, inner)).collect();
+    if !plan.parts.iter().any(|p| p.kind == "bay-soffit") {
+        plan.parts.extend(soffits);
+    }
     for part in std::mem::take(&mut plan.parts) {
         // the rooms that reach into it: (s0, s1, w0, w1, y0, y1) on the part's own basis
         let mut rooms: Vec<[f64; 6]> = vec![];
@@ -746,6 +758,39 @@ pub(crate) fn clear_rooms(plan: &mut eo_kit::elevation::Plan, inner: &Interior) 
         }
     }
     cleared
+}
+
+/// The plaster under a bay's head, where the head hangs between head height and the ceiling of
+/// a room: the head's own outline a little smaller, so that no edge of it reaches the street.
+fn bay_soffit(part: &eo_kit::elevation::Part, inner: &Interior) -> Option<eo_kit::elevation::Part> {
+    use eo_kit::elevation::Shape;
+    let Shape::Prism(points) = &part.shape else { return None };
+    if part.kind != "bay" || part.slot == "glass" || !part.bottom_cap || points.len() < 3 {
+        return None;
+    }
+    // over a room's upper half, no higher than just above its ceiling (a bay's apron starts lower)
+    if !inner.rooms.iter().any(|r| part.y0 > (r.floor_y + r.ceiling_y) / 2.0 && part.y0 < r.ceiling_y + 0.05) {
+        return None;
+    }
+    let n = points.len() as f64;
+    let (cx, cz) = (points.iter().map(|p| p.x).sum::<f64>() / n, points.iter().map(|p| p.z).sum::<f64>() / n);
+    // a bay drawn as a ring around its room side has its own lining under its head
+    let ring: Vec<[f64; 2]> = points.iter().map(|p| [p.x, p.z]).collect();
+    if !eo_player_free_point_in_ring([cx, cz], &ring) {
+        return None;
+    }
+    let shrunk = points.iter().map(|p| {
+        let (dx, dz) = (p.x - cx, p.z - cz);
+        let k = 1.0 - (BAY_SOFFIT_IN_M / dx.hypot(dz).max(1e-6)).min(1.0);
+        eo_kit::frame::P2::new(cx + dx * k, cz + dz * k)
+    });
+    let mut out = part.clone();
+    out.shape = Shape::Prism(shrunk.collect());
+    (out.id, out.kind, out.slot) = (format!("{}:soffit", part.id), "bay-soffit".into(), ROOM_PLASTER.into());
+    (out.y0, out.y1) = (part.y0 - BAY_SOFFIT_M, part.y0 + BAY_SOFFIT_M / 2.0);
+    // on no edge, or the street's stains and sill marks would count it as part of the wall
+    (out.edge, out.top_cap, out.fenestration) = (None, false, None);
+    Some(out)
 }
 
 /// Where a `fixed` plan goes, or every rule the preferred attempt fails. The plan's
@@ -3508,6 +3553,46 @@ mod tests {
         let open = Interior { plan_pose: None, ..inner.clone() };
         assert_eq!(clear_rooms(&mut planned.plan, &open), 0);
         assert_eq!(format!("{:?}", planned.plan.parts), format!("{before:?}"));
+    }
+
+    #[test]
+    fn a_bays_lining_and_street_paint_stay_out_of_a_fixed_plans_room() {
+        use eo_kit::elevation::PartArgs;
+        use eo_kit::frame::P2;
+        let hp = fixed_plan("t-bay");
+        let (mut planned, door) = house(&LOT, 1.4, 0.0, Some(4.4));
+        let inner = fit_template(hp, &planned, &door, 10.0, &LOT, 1).expect("fits");
+        let bs = door.basis;
+        let face = inner.rooms.iter().find(|r| r.id == "front").expect("front").rect[3];
+        // the bay's own lining 6 mm proud of the room's wall, its apron and its head
+        planned.plan.add_box(&bs, PartArgs::new("bay-liner", "interiorPlaster", 3.8, 5.0, 10.0, 10.8, face - 0.006, 0.015));
+        let ring = [[3.6, -0.06], [3.9, 0.6], [4.9, 0.6], [5.2, -0.06]].map(|[s, w]| {
+            let (x, z) = bs.at(s, w);
+            P2::new(x, z)
+        });
+        for (y0, y1) in [(9.8, 10.5), (12.3, 13.0)] {
+            planned.plan.add_prism(PartArgs { kind: "bay".into(), slot: "wall".into(), points: ring.to_vec(), y0, y1, ..Default::default() });
+        }
+        let soffits = |plan: &eo_kit::elevation::Plan| -> Vec<Part> { plan.parts.iter().filter(|p| p.kind == "bay-soffit").cloned().collect() };
+        clear_rooms(&mut planned.plan, &inner);
+        let liner = planned.plan.parts.iter().find(|p| p.kind == "bay-liner").expect("liner");
+        assert!(liner.w0 >= face + LINER_M - 1e-9 && liner.w1 == 0.015, "{} {}", liner.w0, liner.w1);
+        assert!(soffits(&planned.plan).is_empty(), "the house has no plaster of its own");
+        planned.plan.materials.insert(ROOM_PLASTER.into(), "scanned-painted-plaster".into());
+        for _ in 0..2 {
+            clear_rooms(&mut planned.plan, &inner);
+            // one, under the head and not under the apron, its edge behind the bay's face
+            let found = soffits(&planned.plan);
+            let [soffit] = found.as_slice() else { panic!("{} soffits", found.len()) };
+            assert!(soffit.y0 < 12.3 && soffit.y0 > 12.29 && soffit.y1 > 12.3 && soffit.slot == ROOM_PLASTER && soffit.edge.is_none());
+            let eo_kit::elevation::Shape::Prism(points) = &soffit.shape else { panic!("a prism") };
+            let outline = ring.map(|p| [p.x, p.z]);
+            assert!(points.len() == 4 && points.iter().all(|p| eo_player_free_point_in_ring([p.x, p.z], &outline)));
+        }
+        let open = Interior { plan_pose: None, ..inner.clone() };
+        planned.plan.parts.retain(|p| p.kind != "bay-soffit");
+        clear_rooms(&mut planned.plan, &open);
+        assert!(soffits(&planned.plan).is_empty(), "a house without a fixed plan");
     }
 
     #[test]
