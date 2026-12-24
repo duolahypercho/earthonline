@@ -15,6 +15,12 @@
 use std::sync::{Arc, Mutex, OnceLock, atomic::{AtomicBool, Ordering}};
 
 pub const SWITCHES: [&str; 2] = ["--hero-bounce-light", "--no-hero-bounce-light"];
+/// (off; with `--hero-bounce-light` and the cells' reading, `--one-light-cache` bit 8) the
+/// same 64 rays, each bounded as the gather's, over 16 sets of directions in turn and kept with
+/// the person (`people_hero_bounce_light_even.wgsl`). Lab toggle `hero_bounce_even`.
+pub const EVEN: [&str; 2] = ["--hero-bounce-even", "--no-hero-bounce-even"];
+/// The people's records: 64 of a head, 16 turns of 18 answers and the 18 shown.
+const RECORDS: u64 = super::HERO_MAX_INSTANCES as u64 * (1 + 17 * HEIGHTS * DIRECTIONS) * 16;
 
 /// The hero group's binding of the buffer.
 pub(crate) const BINDING: u32 = 32;
@@ -24,12 +30,12 @@ const DIRECTIONS: u64 = 6;
 const BYTES: u64 = super::HERO_MAX_INSTANCES as u64 * HEIGHTS * DIRECTIONS * 16;
 
 pub fn accepts(arg: &str) -> bool {
-    SWITCHES.contains(&arg)
+    SWITCHES.contains(&arg) || EVEN.contains(&arg)
 }
 
 fn asked() -> bool {
     static ASKED: OnceLock<bool> = OnceLock::new();
-    *ASKED.get_or_init(|| std::env::args().filter(|a| accepts(a)).last().is_some_and(|a| a == SWITCHES[0]))
+    *ASKED.get_or_init(|| std::env::args().filter(|a| SWITCHES.contains(&a.as_str())).last().is_some_and(|a| a == SWITCHES[0]))
 }
 
 #[cfg(test)]
@@ -51,6 +57,17 @@ pub(crate) fn built() -> bool {
 /// Whether the cache pass runs this frame where it is built: the lab toggle `hero_bounce_light`.
 fn running() -> bool {
     crate::lab::toggle_bool("hero_bounce_light", true)
+}
+
+/// Whether the even pass can be built: its switch on the command line.
+fn even_built() -> bool {
+    static ASKED: OnceLock<bool> = OnceLock::new();
+    *ASKED.get_or_init(|| std::env::args().filter(|a| EVEN.contains(&a.as_str())).last().is_some_and(|a| a == EVEN[0]))
+}
+
+/// Whether this frame takes it: the switch, the cells' reading, the lab toggle.
+fn even_running() -> bool {
+    even_built() && cells() && crate::lab::toggle_bool("hero_bounce_even", true)
 }
 
 /// A hero shader with the switch on; as it was with it off.
@@ -103,6 +120,26 @@ pub(crate) fn compute_source() -> String {
     s
 }
 
+/// The compute module with `--hero-bounce-even`: `compute_source` with the cells' rays bounded,
+/// turned and kept.
+pub(crate) fn even_source() -> String {
+    let mut s = compute_source();
+    let swap = crate::rt_waves::swap;
+    // 1024 directions, a sixteenth a frame
+    swap(&mut s, "let y = 1. - (2. * f32(i) + 1.) / f32(HB_RAYS);", "let j = i * HB_TURNS + hb_turn;\n    let y = 1. - (2. * f32(j) + 1.) / f32(HB_RAYS * HB_TURNS);");
+    swap(&mut s, "let phi = f32(i) * 2.3999632;", "let phi = f32(j) * 2.3999632;");
+    // a ray out of a room finds what the gather's own find there
+    if s.contains("fn rt_escape(") {
+        swap(&mut s, "return rt_sky_radiance(vec3f(d.x, abs(d.y), d.z));", "let escape = rt_escape(p);\n        return escape.rgb + rt_sky_radiance(vec3f(d.x, abs(d.y), d.z)) * escape.a;");
+    }
+    swap(&mut s, "fn hb_cells_ray(p: vec3f, i: u32) -> vec3f {", "fn hb_cells_ray(p: vec3f, i: u32) -> vec3f {\n    let light = hb_cells_ray_whole(p, i);\n    return light * min(1., max(6., lk_luma(look.key.xyz)) / max(lk_luma(light), 1e-5));\n}\n\nfn hb_cells_ray_whole(p: vec3f, i: u32) -> vec3f {");
+    // the person's record is found, and its turn known, before any thread traces
+    swap(&mut s, "    if (held) {\n", "    if (held && lane == 0u) { hb_found = hb_find(hb_instances[slot].pos_scale.xyz); }\n    let found = workgroupUniformLoad(&hb_found);\n    hb_turn = found.y % HB_TURNS;\n    if (held) {\n");
+    swap(&mut s, "            hb_cells((slot * 3u + height) * 6u);\n", "            hb_cells((slot * 3u + height) * 6u);\n            hb_keep(slot, height, hb_instances[slot].pos_scale.xyz, found);\n");
+    s.push_str(crate::wgsl!("../people_hero_bounce_light_even.wgsl"));
+    s
+}
+
 /// (`--one-light-cache` bit 8) the pass may read the hit cache's cells.
 fn cells() -> bool {
     crate::one_light_cache::launched()
@@ -132,6 +169,8 @@ pub(crate) struct BounceLight {
     pub(crate) buffer: wgpu::Buffer,
     staging: wgpu::Buffer,
     built: OnceLock<Built>,
+    /// (`--hero-bounce-even`) its pass, and the records of this frame and of the one before
+    even: OnceLock<(Built, wgpu::Buffer, wgpu::Buffer)>,
     count: Mutex<(Count, Option<f32>, u32)>,
 }
 
@@ -151,12 +190,13 @@ impl BounceLight {
             buffer: buffer("hero-bounce-light", U::STORAGE | U::COPY_DST | U::COPY_SRC),
             staging: buffer("hero-bounce-light-count", U::MAP_READ | U::COPY_DST),
             built: OnceLock::new(),
+            even: OnceLock::new(),
             count: Mutex::new((Count::Idle(0), None, 0)),
         }
     }
 
     pub(crate) fn pipeline(
-        device: &wgpu::Device, scene: &wgpu::BindGroupLayout, cache: &wgpu::BindGroupLayout,
+        device: &wgpu::Device, scene: &wgpu::BindGroupLayout, cache: &wgpu::BindGroupLayout, even: bool,
     ) -> (wgpu::ComputePipeline, wgpu::BindGroupLayout) {
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding, visibility: wgpu::ShaderStages::COMPUTE, count: None,
@@ -170,13 +210,17 @@ impl BounceLight {
         if cells() {
             entries.extend([31, 32].map(crate::rt_gi::lumen::hit_cache::lookup_entry));
         }
+        if even {
+            entries.push(entry(3, wgpu::BufferBindingType::Storage { read_only: true }));
+            entries.push(entry(4, wgpu::BufferBindingType::Storage { read_only: false }));
+        }
         let own = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("hero-bounce-light"),
             entries: &entries,
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("people_hero_bounce_light.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(compute_source().into()),
+            source: wgpu::ShaderSource::Wgsl(if even { even_source() } else { compute_source() }.into()),
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("hero-bounce-light"),
@@ -208,7 +252,8 @@ impl BounceLight {
             return;
         }
         let cells: Cells = lookup.filter(|_| cells()).map(|(held, tags)| (held.clone(), tags.clone()));
-        let bound = |own: &wgpu::BindGroupLayout| {
+        let even = even_running();
+        let bound = |own: &wgpu::BindGroupLayout, records: Option<(&wgpu::Buffer, &wgpu::Buffer)>| {
             let mut entries = vec![
                 wgpu::BindGroupEntry { binding: 0, resource: counts.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: instances.as_entire_binding() },
@@ -218,16 +263,37 @@ impl BounceLight {
                 entries.push(wgpu::BindGroupEntry { binding: 31, resource: held.as_entire_binding() });
                 entries.push(wgpu::BindGroupEntry { binding: 32, resource: tags.as_entire_binding() });
             }
+            if let Some((was, now)) = records {
+                entries.push(wgpu::BindGroupEntry { binding: 3, resource: was.as_entire_binding() });
+                entries.push(wgpu::BindGroupEntry { binding: 4, resource: now.as_entire_binding() });
+            }
             device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("hero-bounce-light"), layout: own, entries: &entries })
         };
-        let built = self.built.get_or_init(|| {
-            let (pipe, own) = Self::pipeline(device, scene.0, cache_layout);
-            let group = Mutex::new((cells.clone(), bound(&own)));
-            Built { pipe, own, group }
-        });
+        let (built, records) = if even {
+            let (built, was, now) = self.even.get_or_init(|| {
+                let records = |label| device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(label), size: RECORDS, mapped_at_creation: false,
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+                });
+                let (was, now) = (records("hero-bounce-was"), records("hero-bounce-now"));
+                let (pipe, own) = Self::pipeline(device, scene.0, cache_layout, true);
+                let group = Mutex::new((cells.clone(), bound(&own, Some((&was, &now)))));
+                (Built { pipe, own, group }, was, now)
+            });
+            // no record of a person who left
+            enc.clear_buffer(now, 0, None);
+            (built, Some((was, now)))
+        } else {
+            let built = self.built.get_or_init(|| {
+                let (pipe, own) = Self::pipeline(device, scene.0, cache_layout, false);
+                let group = Mutex::new((cells.clone(), bound(&own, None)));
+                Built { pipe, own, group }
+            });
+            (built, None)
+        };
         let mut group = built.group.lock().unwrap();
         if group.0 != cells {
-            *group = (cells.clone(), bound(&built.own));
+            *group = (cells.clone(), bound(&built.own, records));
         }
         {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("hero-bounce-light"), timestamp_writes: None });
@@ -236,6 +302,9 @@ impl BounceLight {
             pass.set_bind_group(1, cache, &[]);
             pass.set_bind_group(2, &group.1, &[]);
             pass.dispatch_workgroups(people * HEIGHTS as u32, 1, 1); // a workgroup a height, a thread a ray
+        }
+        if let Some((was, now)) = records {
+            enc.copy_buffer_to_buffer(now, 0, was, 0, RECORDS);
         }
         let mut count = self.count.lock().unwrap();
         if matches!(count.0, Count::Idle(0)) {
