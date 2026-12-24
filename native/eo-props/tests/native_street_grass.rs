@@ -55,19 +55,32 @@ fn native_street_grass_stays_on_soil_and_agrees_across_cells() {
     assert_eq!(kinds, ["Danthonia californica", "Festuca rubra"].into());
     eprintln!("checked {count} clumps");
 
-    // (`--caused-weeds`) what the weeds with a cause take of the props' instances (eo-render
+    // (`--caused-weeds`) the weeds with a cause, on the city, in the random joint weeds' place:
+    // where they stand, and what they take of the props' instances (eo-render
     // `INSTANCE_CAPACITY`, 131,072 for the whole view) where the near ground is planted, 120 m
-    // round the eye: they stand in the random joint weeds' place and add at most an eighth.
+    // round the eye: they add at most an eighth. A world plans a ribbon once and keeps its
+    // plants, so the switch needs a world of its own.
+    gp::set_switches(gp::ALL | gp::CAUSED);
+    let caused = eo_props::load_world(&paths).unwrap();
     let gs = eo_data::groundscale::scale();
-    for (at, lat, lon) in [("downtown", 37.7846, -122.4079), ("golden gate park", 37.7715, -122.4602)] {
+    for (at, lat, lon) in [("downtown", 37.7846, -122.4079), ("golden gate park", 37.7715, -122.4602), ("mission", 37.7599, -122.4148)] {
         // (as `place` in ground_plants_city.rs)
         let (x, z) = ((lon + 122.4194) * 87986.24747640654 * gs, (37.778 - lat) * 110574.0 * gs);
-        let plants = |bits| {
+        let plants = |world: &eo_props::PropsWorld, bits| {
             gp::set_switches(bits);
-            world.ground_plants_in(x - 120., z - 120., x + 120., z + 120.).len()
+            world.ground_plants_in(x - 120., z - 120., x + 120., z + 120.)
         };
-        let (random, caused) = (plants(gp::ALL), plants(gp::ALL | gp::CAUSED));
-        eprintln!("{at}: {random} ground plants, {caused} with --caused-weeds");
-        assert!(random > 0 && caused <= random + 131_072 / 8, "{at}: {random} ground plants, {caused} with --caused-weeds");
+        let (random, with) = (plants(&world, gp::ALL), plants(&caused, gp::ALL | gp::CAUSED));
+        // the verge's native tufts are of the same site in both
+        let weeds = |all: &[gp::GroundPlant]| all.iter().filter(|p| p.site == gp::Site::Crack && !species[p.species as usize].native_grass()).copied().collect::<Vec<_>>();
+        let (old, new) = (weeds(&random), weeds(&with));
+        eprintln!("{at}: {} ground plants, {} of them joint weeds; with --caused-weeds {}, {} of them weeds", random.len(), old.len(), with.len(), new.len());
+        assert!(!new.is_empty() && new != old, "{at}: the switch plants nothing of its own");
+        assert!(with.len() <= random.len() + 131_072 / 8, "{at}: {} ground plants, {} with --caused-weeds", random.len(), with.len());
+        for p in &new {
+            let [px, _, pz] = p.pos;
+            assert!(!caused.street.paved_layers(px, pz).iter().any(|(_, l)| matches!(l, eo_street::Layer::Carriageway | eo_street::Layer::Marking | eo_street::Layer::Ramp)), "{at}: a weed on the road: {p:?}");
+            assert!(!caused.street.buildings.contains(px, pz), "{at}: a weed in a house: {p:?}");
+        }
     }
 }
