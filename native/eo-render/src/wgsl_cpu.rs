@@ -485,6 +485,7 @@ impl Shader {
                 Math::Clamp => x[0].max(x[1]).min(x[2]),
                 Math::Saturate => x[0].clamp(0.0, 1.0),
                 Math::Floor => x[0].floor(),
+                Math::Round => x[0].round_ties_even(),
                 Math::Fract => x[0] - x[0].floor(),
                 Math::Exp => x[0].exp(),
                 Math::Log => x[0].ln(),

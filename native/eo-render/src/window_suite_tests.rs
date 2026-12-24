@@ -31,7 +31,7 @@ fn with(src: &str, consts: &[&str]) -> String {
     };
     for c in consts {
         if *c == "FSUN_ON" {
-            swap(&crate::facade_sun::text(false), &crate::facade_sun::text(true));
+            swap(&crate::facade_sun::text(false), &look::sf_select(&crate::facade_sun::text(true)));
         } else {
             swap(&format!("const {c}: bool = false;"), &format!("const {c}: bool = true;"));
         }
@@ -46,13 +46,13 @@ fn each_shader(f: ShaderFeatures, name: &str, source: fn() -> String) {
     let base = look::with_shader_features(f, source);
     let mut all = REAL.to_vec();
     for (switch, consts) in SWITCHES {
-        validate(&format!("{name}, {switch}"), &with(&base, &[&REAL[..], consts].concat()));
+        validate(&format!("{name}, {switch}"), &look::with_shader_features(f, || with(&base, &[&REAL[..], consts].concat())));
         all.extend(consts.iter().copied());
     }
-    validate(&format!("{name}, every switch"), &with(&base, &all));
+    validate(&format!("{name}, every switch"), &look::with_shader_features(f, || with(&base, &all)));
     // (`--pane-weather`) the rain comes in as text, not as a constant
     let wet = crate::pane_weather::with(true, || look::with_shader_features(f, source));
-    validate(&format!("{name}, every switch in the rain"), &with(&wet, &all));
+    validate(&format!("{name}, every switch in the rain"), &look::with_shader_features(f, || with(&wet, &all)));
 }
 
 /// As play draws them, with the traced panes.
