@@ -1023,7 +1023,7 @@ mod tests {
                 let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
                     .validate(&module)
                     .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&s)));
-                for (name, text) in waves::kernel_texts(&s).into_iter().chain([("mirror", super::reads_cells(&super::composed(false, &super::mirror::pass())))]) {
+                for (name, text) in waves::kernel_texts(&s).into_iter().chain([("mirror", super::mirror::with_enabled(true, || super::reads_cells(&super::composed(false, &super::mirror::pass()))))]) {
                     assert!(text.contains("br_hit("), "{name}");
                     let module = naga::front::wgsl::parse_str(&text).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&text)));
                     naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
