@@ -2293,7 +2293,10 @@ pub fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned,
                 })
                 .collect();
             let clear = |b: &[f64; 4]| !ways.iter().any(|w| b[1] > w[0] && b[0] < w[1] && b[3] > w[2] && b[2] < w[3]);
-            // the preferred room and hinge first, then the other hinge, then the other room; none clear: no leaf
+            // the middle of the other doorways of a room
+            let others = |r: &Room| -> Vec<[f64; 2]> { lv.doors.iter().filter(|o| !std::ptr::eq(*o, d) && (o.from == r.id || o.to == r.id)).map(|o| opening(o).1).collect() };
+            // the preferred room and hinge first, then the other hinge, then the other room; one that parts a
+            // narrow hall only if no other is clear; none clear: no leaf
             let closest_rect_basis = |r: &Room| -> [f64; 4] {
                 r.all_rects()
                     .map(to_basis)
@@ -2310,10 +2313,12 @@ pub fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned,
                 let pref = leaf_box(hole, c, along_s, rb, None);
                 let lat = if along_s { (pref[2] + pref[3]) / 2.0 } else { (pref[0] + pref[1]) / 2.0 };
                 let mid = if along_s { (hole[2] + hole[3]) / 2.0 } else { (hole[0] + hole[1]) / 2.0 };
-                tries.push(pref);
-                tries.push(leaf_box(hole, c, along_s, rb, Some(lat < mid)));
+                for b in [pref, leaf_box(hole, c, along_s, rb, Some(lat < mid))] {
+                    tries.push((b, way(r) && leaf_parts_a_hall(b, c, along_s, rb, &others(r))));
+                }
             }
-            let Some(b) = tries.into_iter().find(|b| clear(b)) else { continue };
+            tries.retain(|(b, _)| clear(b));
+            let Some((b, _)) = tries.iter().find(|t| !t.1).or(tries.first()).copied() else { continue };
             let is_vest_door = !hp.fixed && k == 0 && along_s && (d.from == "tunnel_vestibule" || d.to == "tunnel_vestibule");
             let h = if is_vest_door && let Some([_, _, _, _, _, vy1]) = vestibule_door_box {
                 (vy1 - y + 0.03).clamp(1.85, top - y - 0.05)
@@ -2925,9 +2930,42 @@ fn leaf_box(hole: [f64; 4], c: [f64; 2], along_s: bool, into: [f64; 4], hinge: O
     }
 }
 
+/// Room to pass an open leaf's free edge (m): the body is 0.70 m across.
+const PAST_LEAF_M: f64 = 0.75;
+
+/// Whether the open leaf `b` ([`leaf_box`]) of the doorway with middle `c` stands across the hall
+/// `into` between that doorway and another of the hall's (`others`, their middles): whoever comes
+/// from there and opens it has the leaf before the doorway.
+fn leaf_parts_a_hall(b: [f64; 4], c: [f64; 2], along_s: bool, into: [f64; 4], others: &[[f64; 2]]) -> bool {
+    let (lat, a0, a1, wall_c, room0, room1, at) = if along_s {
+        ((b[2] + b[3]) / 2.0, b[0], b[1], c[0], into[0], into[1], 1)
+    } else {
+        ((b[0] + b[1]) / 2.0, b[2], b[3], c[1], into[2], into[3], 0)
+    };
+    let past = if (room0 + room1) / 2.0 > wall_c { room1 - a1 } else { a0 - room0 };
+    past < PAST_LEAF_M && others.iter().any(|o| (o[at] - lat) * (c[at] - lat) < 0.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_leaf_across_a_narrow_hall_parts_it_and_one_beside_or_in_a_wide_hall_does_not() {
+        // a 1.0 m hall along w; the doorway at w = -5 in its wall at s = 0, another at w = -2
+        let (hole, c, hall) = ([-0.12, 0.0, -5.43, -4.57], [-0.06, -5.0], [0.0, 1.0, -8.0, 0.0]);
+        let leaf = |hinge| leaf_box(hole, c, true, hall, Some(hinge));
+        assert!(leaf_parts_a_hall(leaf(true), c, true, hall, &[[1.06, -2.0]]), "between the two doorways");
+        assert!(!leaf_parts_a_hall(leaf(false), c, true, hall, &[[1.06, -2.0]]), "beyond both");
+        assert!(leaf_parts_a_hall(leaf(false), c, true, hall, &[[1.06, -7.0]]), "between, from the other side");
+        assert!(!leaf_parts_a_hall(leaf(true), c, true, [0.0, 1.6, -8.0, 0.0], &[[1.66, -2.0]]), "room to pass");
+        assert!(!leaf_parts_a_hall(leaf(true), c, true, hall, &[]), "a hall with no other doorway");
+        // the same turned: a hall along s
+        let t = |r: [f64; 4]| [r[2], r[3], r[0], r[1]];
+        let (hole, c, hall) = (t(hole), [c[1], c[0]], t(hall));
+        assert!(leaf_parts_a_hall(leaf_box(hole, c, false, hall, Some(true)), c, false, hall, &[[-2.0, 1.06]]));
+        assert!(!leaf_parts_a_hall(leaf_box(hole, c, false, hall, Some(false)), c, false, hall, &[[-2.0, 1.06]]));
+    }
 
     #[test]
     fn knots_map_monotonically_and_refuse_a_fold_or_a_wild_stretch() {
@@ -3134,6 +3172,14 @@ mod tests {
         assert!(inner.arched_passages.len() >= 2, "expected scalloped dining + foyer arches, got {}", inner.arched_passages.len());
         assert!(inner.coved_rooms.len() >= 2, "expected coved living & dining ceilings, got {}", inner.coved_rooms.len());
         assert!(!inner.bath_vaults.is_empty(), "expected split-bath barrel vault in bath_main");
+
+        // The back stair's door, open, leaves the 1.0 m hall free: its leaf stands on the stair's side
+        let stair = inner.interactive_doors.iter().find(|d| d.id == "L1_d15").expect("the back stair's door");
+        let (hall, bs) = (inner.rooms.iter().find(|r| r.storey == 1 && r.id == "center_hall").expect("centre hall"), door.basis);
+        let hinge = glam::DVec3::from_array(stair.hinge);
+        let open = hinge + glam::DQuat::from_rotation_y(stair.swing_rad) * (glam::DVec3::from_array(stair.closed_centre) - hinge);
+        let s = (open.x - bs.origin[0]) * bs.u[0] + (open.z - bs.origin[1]) * bs.u[1];
+        assert!(s < hall.rect[0] || s > hall.rect[1], "the open leaf stands in the hall at s = {s:.2}");
 
         // Verify tunnel vestibule-to-garage side door is emitted as a closed interactive door snapped
         // to the stucco cheek cutout (preventing any bright white void gap from the tunnel arch!)
