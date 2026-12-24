@@ -47,7 +47,7 @@ fn most_fronts_have_a_pavement_line_and_steps_have_none() {
             finish += usize::from(of_ours);
             let t0 = std::time::Instant::now();
             let front = kit_front(&kc, i as u32);
-            let line = front.as_ref().and_then(|f| PavementLine::through(f, &sw.front_probes(f)));
+            let line = front.as_ref().and_then(|f| PavementLine::before(f, &sw));
             micros.push(t0.elapsed().as_secs_f64() * 1e6);
             let (Some(front), Some(line)) = (front, line) else { continue };
             fronts += 1;

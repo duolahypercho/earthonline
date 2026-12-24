@@ -94,9 +94,26 @@ fn median(mut v: Vec<f64>) -> f64 {
     if v.len() % 2 == 1 { v[k] } else { (v[k - 1] + v[k]) / 2.0 }
 }
 
+/// The pavement is read this often along a front (m): a doorstep does not fit between two probes.
+const PROBE_EVERY_M: f64 = 0.75;
+
 impl PavementLine {
-    /// The line through the probes before a front (eo-street `front_probes`): the median slope
-    /// between two of them and the median height, so one odd probe does not tilt it.
+    /// The line on the drawn pavement before a front, read as far from the wall as the floor's own
+    /// probes. Those stand nine to a front whatever its length, so on a long one they pass over a step.
+    pub fn before(front: &eo_street::grounding::FrontEdge, streets: &eo_street::StreetWorld) -> Option<Self> {
+        let count = ((front.length / PROBE_EVERY_M).ceil() as usize).clamp(5, 120);
+        let probes: Vec<_> = (0..count)
+            .map(|i| {
+                let s = front.length * (0.03 + 0.94 * i as f64 / (count - 1) as f64);
+                let p = [0, 1].map(|k| front.start[k] + front.u[k] * s + front.n[k] * streets.o.walk_probe_m);
+                (p, streets.surface_at(p[0], p[1], Some(front.n)))
+            })
+            .collect();
+        Self::through(front, &probes)
+    }
+
+    /// The line through probes before a front: the median slope between two of them and the median
+    /// height, so one odd probe does not tilt it.
     pub fn through(front: &eo_street::grounding::FrontEdge, probes: &[([f64; 2], f64)]) -> Option<Self> {
         let n = front.n;
         let along = |p: [f64; 2]| (p[0] - front.start[0]) * -n[1] + (p[1] - front.start[1]) * n[0];
@@ -152,7 +169,7 @@ pub(crate) fn words(ctx: &crate::kit::CookContext, pack: &crate::kit::Pack) -> V
         .iter()
         .map(|b| {
             crate::kit::kit_front(&ctx.city, b.building)
-                .and_then(|front| PavementLine::through(&front, &streets.front_probes(&front)))
+                .and_then(|front| PavementLine::before(&front, streets))
                 .map_or(0, |line| line.word(b.min, b.max, b.age[2]))
         })
         .collect()
