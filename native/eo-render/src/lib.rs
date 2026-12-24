@@ -6188,6 +6188,10 @@ impl Renderer {
                 if let Some(w) = water {
                     w.resolve_water_gi(enc, scene, rc, eye, frame_idx);
                 }
+                // (`--hero-bounce-light`) the near people are drawn after the composite
+                if let Some(h) = self.agents.get().and_then(|a| a.hero()) {
+                    h.encode_bounce_light(enc, scene, rc);
+                }
             }
             let rc_bg = self.radiance_cache.as_ref().map(|rc| rc.sample_bind_group());
             let rc_debug = self.radiance_cache.as_ref().map_or(0, |rc| rc.config.debug_mode);
