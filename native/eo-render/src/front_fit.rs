@@ -54,6 +54,9 @@ const STEP_EMBED_M: f64 = 0.10;
 const CASING_M: f64 = 0.10;
 /// The steepest an apron is made (rise over run). Chosen: about what a car's nose clears.
 const APRON_MAX_SLOPE: f64 = 0.25;
+/// Paving that differs by this much more than the steepest slope between two neighbouring points
+/// of the apron's grid has a step or a kerb there (m), not a slope to take up.
+const STEP_M: f64 = 0.05;
 /// Columns along the front (m) and rows out from the wall.
 const APRON_COL_M: f64 = 0.25;
 const APRON_ROWS: usize = 4;
@@ -204,8 +207,8 @@ pub fn leaf_face(planned: &Planned, fi: usize, s0: f64, s1: f64) -> f64 {
 
 /// The driveway's surface as quads: level along the door, falling to the walk at `depth(s)` and to
 /// the paving at the ends of its wings. Returns the level of the line at the door and the most it
-/// stands over the paving there; None where the paving or the yard's depth is not known, or no level
-/// line at the door can be reached within the steepest slope.
+/// stands over the paving there; None where the paving or the yard's depth is not known, where the
+/// paving has a step in it, or where no level line at the door can be reached within the steepest slope.
 pub fn apron(quads: &mut Vec<Quad>, at: &dyn Fn(f64, f64) -> [f64; 2], paving: &dyn Fn(f64, f64) -> Option<f64>, depth: &dyn Fn(f64) -> Option<f64>, d: &Drive, finish: Finish) -> Option<(f64, f64)> {
     let (s0, s1) = d.span;
     let (a, b) = ((d.door.0 - CASING_M).max(s0), (d.door.1 + CASING_M).min(s1));
@@ -225,6 +228,22 @@ pub fn apron(quads: &mut Vec<Quad>, at: &dyn Fn(f64, f64) -> [f64; 2], paving: &
     if highest > steepest {
         return None; // too steep across the door for a level line in so short a yard: the paving as it lies
     }
+    // the paving at each column and row
+    let ground: Vec<Vec<f64>> = cols
+        .iter()
+        .zip(&foot)
+        .map(|(&s, f)| (0..=APRON_ROWS).map(|r| paving(s, (f.1 * r as f64 / APRON_ROWS as f64).max(0.02))).collect())
+        .collect::<Option<_>>()?;
+    let steps = |a: f64, b: f64, run: f64| (a - b).abs() > APRON_MAX_SLOPE * run + STEP_M;
+    let stepped = (0..cols.len()).any(|k| {
+        (0..=APRON_ROWS).any(|r| {
+            (k > 0 && steps(ground[k][r], ground[k - 1][r], cols[k] - cols[k - 1]))
+                || (r > 0 && steps(ground[k][r], ground[k][r - 1], foot[k].1 / APRON_ROWS as f64))
+        })
+    });
+    if stepped {
+        return None;
+    }
     let sill = highest.max(d.floor).min(steepest);
     let rise: Vec<f64> = cols
         .iter()
@@ -234,16 +253,15 @@ pub fn apron(quads: &mut Vec<Quad>, at: &dyn Fn(f64, f64) -> [f64; 2], paving: &
             (sill - f.0).max(0.0) * wing.clamp(0.0, 1.0)
         })
         .collect();
-    let point = |k: usize, r: usize| -> Option<[f64; 3]> {
+    let point = |k: usize, r: usize| -> [f64; 3] {
         let t = r as f64 / APRON_ROWS as f64;
-        let w = foot[k].1 * t;
-        let [x, z] = at(cols[k], w);
-        Some([x, paving(cols[k], w.max(0.02))? + LIFT_M + rise[k] * (1.0 - t), z])
+        let [x, z] = at(cols[k], foot[k].1 * t);
+        [x, ground[k][r] + LIFT_M + rise[k] * (1.0 - t), z]
     };
     let mut made = vec![];
     for k in 0..cols.len() - 1 {
         for r in 0..APRON_ROWS {
-            let corners = [point(k, r)?, point(k + 1, r)?, point(k + 1, r + 1)?, point(k, r + 1)?];
+            let corners = [point(k, r), point(k + 1, r), point(k + 1, r + 1), point(k, r + 1)];
             made.push(Quad { finish, corners, normal: up_normal(&corners) });
         }
     }
@@ -265,7 +283,7 @@ pub fn apron(quads: &mut Vec<Quad>, at: &dyn Fn(f64, f64) -> [f64; 2], paving: &
         let l = (o[0] - i[0]).hypot(o[1] - i[1]).max(1e-6);
         let normal = [(o[0] - i[0]) / l, 0.0, (o[1] - i[1]) / l];
         for r in 0..APRON_ROWS {
-            let (p, q) = (point(k, r)?, point(k, r + 1)?);
+            let (p, q) = (point(k, r), point(k, r + 1));
             let under = |v: [f64; 3], r: usize| [v[0], v[1] - LIFT_M - rise[k] * (1.0 - r as f64 / APRON_ROWS as f64) - 0.02, v[2]];
             made.push(Quad { finish, corners: [under(p, r), under(q, r + 1), q, p], normal });
         }
@@ -323,6 +341,23 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Paving with a 0.6 m step under the door, in a yard deep enough for a level line over it.
+    #[test]
+    fn an_apron_does_not_bridge_a_step_in_the_paving() {
+        let at = |s: f64, w: f64| [s, w];
+        let depth = |_: f64| Some(3.0);
+        let d = Drive { span: (2.7, 6.6), door: (3.3, 6.0), leaf_w: -0.2, floor: 10.0 };
+        for wall in [0.0, 0.6] {
+            let paving = |s: f64, _: f64| Some(if s < 4.5 { 10.0 } else { 10.0 - wall });
+            let mut quads = vec![];
+            assert_eq!(apron(&mut quads, &at, &paving, &depth, &d, Finish::RichDriveway).is_some(), wall == 0.0);
+            assert_eq!(quads.is_empty(), wall > 0.0);
+        }
+        // the same step between the door and the walk
+        let paving = |_: f64, w: f64| Some(if w < 1.6 { 10.0 } else { 9.4 });
+        assert!(apron(&mut vec![], &at, &paving, &depth, &d, Finish::RichDriveway).is_none());
     }
 
     #[test]
