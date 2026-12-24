@@ -232,7 +232,7 @@ fn hero_bounce_light_furnace_gives_the_crowds_irradiance_gpu() {
         });
         let mut enc = d.create_command_encoder(&Default::default());
         // (the test scene's own group: the traced scene's holds a structure that no frame has built)
-        light.encode(d, &mut enc, (scene.scene.bind_group_layout(), &scene.bg), &cache_layout, &cache, &counts, &instances, 1);
+        light.encode(d, &mut enc, (scene.scene.bind_group_layout(), &scene.bg), &cache_layout, &cache, &counts, &instances, 1, None);
         enc.copy_buffer_to_buffer(&light.buffer, 0, &read, 0, BYTES);
         q.submit([enc.finish()]);
         let values: Vec<f32> = bytemuck::pod_collect_to_vec(&crate::read_mapped(&scene.ctx, &read).unwrap());
