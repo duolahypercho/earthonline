@@ -20,9 +20,11 @@ WALL_D, WALL_GAP = 0.305, 0.457
 TOE_H, TOE_IN, WALL_H, SPLASH_H, DOOR_T, STILE, SIDE_T = 0.102, 0.076, 0.762, 0.102, 0.019, 0.038, 0.016
 OVERLAY, DGAP = 0.010, 0.0015
 
+CONTRAST = 1.0      # the scan's own grain: p90/p10 1.63 at 1.5 mm; photographed doors have about 1.5
 SURFS = {
-    'oak': Surf('oak_veneer_05', 1.0, srgb8(122, 82, 42), contrast=1.15, rough=0.46, rough_var=0.5, bump=0.35, hue_var=0.08, rot=True),
-    'frame': Surf('oak_veneer_05', 1.0, srgb8(110, 73, 37), contrast=1.05, rough=0.50, rough_var=0.5, bump=0.35, rot=True),
+    # stained oak in the scan's own hue (r/g 1.71, g/b 2.15), not a photograph's colour: a camera's contrast is in that
+    'oak': Surf('oak_veneer_01', 1.83, srgb8(124, 96, 66), contrast=CONTRAST, rough=0.46, rough_var=0.5, bump=0.35, hue_var=0.08),
+    'frame': Surf('oak_veneer_01', 1.83, srgb8(112, 87, 59), contrast=CONTRAST, rough=0.50, rough_var=0.5, bump=0.35),
     'inner': Surf('oak_veneer_01', 1.83, srgb8(176, 143, 104), contrast=0.55, rough=0.62, rough_var=0.6, bump=0.3),
     'lam': Surf('Plastic013B', 0.50, srgb8(226, 222, 211), contrast=0.25, rough=0.34, rough_var=0.5, bump=0.18),
     'chip': Surf('Chipboard004', 0.35, srgb8(150, 118, 80), contrast=1.0, rough=0.82, bump=0.8),
@@ -255,7 +257,7 @@ def wood_painter(cab, kind):
     rng = np.random.default_rng(sum(map(ord, cab.item)))
     scratch = [(rng.uniform(-cab.w / 2, cab.w / 2), rng.uniform(0.05, cab.h), rng.uniform(-0.5, 0.5) + (1.57 if rng.random() < 0.3 else 0),
                 rng.uniform(0.008, 0.05)) for _ in range(26)]
-    light = srgb8(176, 132, 86)
+    light = srgb8(172, 136, 96)
     chips = {'filler': ('', 'br'), 'base': ('door_R', 'br'), 'sink': ('door_L', 'br'), 'drawer': ('drawer_3', 'br'), 'wall': ('door_R', 'bl')}
 
     def paint(c):

@@ -1649,9 +1649,9 @@ mod tests {
         let was = model_lods::on();
         model_lods::set_on(true);
         let mut materials = MaterialTable::new();
-        // a plan with placed items may be opt-in, so it is asked for by its id
-        let asked = eo_kit::house_plans::all().iter().find(|p| p.fixed).map(|p| p.id.as_str());
-        let items = HouseItems::load(&root, eo_kit::house_plans::all(), asked, &mut materials).expect("a home in play");
+        // a plan with placed items may be opt-in, so each is asked for by its id
+        let asked = eo_kit::house_plans::all().iter().filter(|p| p.fixed).map(|p| p.id.as_str()).collect::<Vec<_>>().join(",");
+        let items = HouseItems::load(&root, eo_kit::house_plans::all(), Some(&asked), &mut materials).expect("a home in play");
         model_lods::set_on(was);
         for plan in eo_kit::house_plans::all().iter().filter(|p| items.plan(&p.id).is_some()) {
             let pose = PlanPose { width: plan.front_width_m, shift: 0.0, floors: vec![0.0; plan.levels.len()], ..pose(false) };

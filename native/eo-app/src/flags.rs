@@ -277,6 +277,8 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--bounce-by-ray".into(), "--no-bounce-by-ray".into()));
     registered.insert(("--one-light-cache".into(), "--no-one-light-cache".into()));
     registered.insert(("--seamless-detail".into(), "--no-seamless-detail".into()));
+    registered.insert(("--own-detail".into(), "--no-own-detail".into()));
+    registered.insert(("--one-exposure-meter".into(), "--no-one-exposure-meter".into()));
     registered.insert(("--trim-on-masonry".into(), "--no-trim-on-masonry".into()));
     registered.insert(("--plain-front-paths".into(), "--no-plain-front-paths".into()));
     registered.insert(("--frontage-walk-tone".into(), "--no-frontage-walk-tone".into()));
