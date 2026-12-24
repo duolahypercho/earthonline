@@ -343,6 +343,7 @@ pub fn car_rt_maps() -> bool {
 #[path = "agents_car_rt.rs"]
 mod car_rt_maps;
 pub use car_rt_maps::IN_VIEW_SWITCHES as CAR_MAPS_IN_VIEW_SWITCHES;
+pub use car_rt_maps::SEALED_SWITCHES as CAR_MAPS_SEALED_SWITCHES;
 
 /// (`--car-split`) the cars' pipelines compiled for the materials each one draws.
 #[path = "agents_car_split.rs"]
@@ -4804,7 +4805,7 @@ impl AgentsGpu {
         let vp = cam.view_proj();
         let planes = frustum_planes(vp);
         if let Some(m) = self.car_rt_init.as_ref().and_then(|i| i.maps.as_ref()) {
-            m.probes.look_from(queue, cam.eye, &planes); // (`--car-rt-maps`)
+            m.probes.look_from(queue, cam.eye, &planes, look.sky.underground_roof_cut_y()); // (`--car-rt-maps`)
         }
         let planes = planes.map(|p| p.to_array());
         let alt = look.frame().model.sun.altitude_deg as f32;
