@@ -491,3 +491,19 @@ fn indirect_command_draws_encoding_time() {
     wgpu_hal::metal::set_indirect_command_draws_active(true);
     wgpu_hal::metal::set_indirect_command_draws(false);
 }
+
+/// The lab's toggle is the next frame's level, and every renderer's update asks for it, whatever
+/// the view and whether or not it has the emulated counts.
+#[test]
+fn the_toggle_is_the_next_frames_level() {
+    let set = |v: Option<&str>| crate::lab::set_toggles(v.map(|v| [("icb_draws".to_string(), v.to_string())].into()));
+    for (toggle, colour, want) in [(Some("0"), true, 0), (Some("1"), true, 1), (Some("2"), false, 2), (None, false, 1), (None, true, 2)] {
+        set(toggle);
+        assert_eq!(super::now(colour), want, "{toggle:?} {colour}");
+    }
+    set(None);
+    let renderer = include_str!("../lib.rs");
+    let at = renderer.find("fn update_with(&self").expect("the renderer's update");
+    let first = &renderer[at..at + 300];
+    assert!(first.contains("icb_draws::frame();"), "{first}");
+}

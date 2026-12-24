@@ -4,7 +4,8 @@
 // least cosine to the view axis of anything in it, so an error of
 // `allowed` metres anywhere in the sphere covers no more than the limit.
 fn ml_view(i: u32, o: Object, first: u32, count: u32) -> vec2<u32> {
-    let k = bitcast<f32>(ml_word(0u));
+    // (glass has a limit of its own)
+    let k = bitcast<f32>(ml_word(select(0u, ML_GLASS_WORD, (o.kind & 256u) != 0u)));
     if (k <= 0.0) {
         return vec2<u32>(first, count);
     }
