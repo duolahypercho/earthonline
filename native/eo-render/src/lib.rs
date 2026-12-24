@@ -186,6 +186,7 @@ pub mod rooms;
 pub mod window_openings; // (`--open-windows`, `--insect-screens`) windows that stand open, and their insect screens
 pub mod scene_light; // (`--scene-light-capture`, CA0) the scene's linear light beside each capture
 pub mod indoor_meter; // (`--indoor-meter`) one camera meter for every interior
+pub mod window_joinery; // (`--window-joinery`) the frame round a pane, filtered to the pixel
 pub mod one_camera; // (`--one-camera`, CA1) one metered camera with a plain response
 pub mod sensor_noise; // (`--sensor-noise`, CA1/CA2) the one camera's sensor noise in place of the display grain
 pub mod camera_colour; // (`--camera-colour`, CA1/CA7) the camera's colour rendering, fitted to the colour match
@@ -2019,8 +2020,9 @@ impl Renderer {
         // The vertex stage reads UV0 material tags for city surfaces and
         // mapped glTF finishes. Palace leaf drift also reads its own tag.
         let sf = look::shader_features();
-        let vertex_material = sf.supermarket || sf.park_aaa || sf.uv0_maps || gltf_maps.is_some()
+        let vertex_material = sf.supermarket || sf.park_aaa || sf.uv0_maps || gltf_maps.is_some() || window_joinery::on()
             || eo_landmarks::palace::cinematic();
+        window_joinery::VERTEX_READS.store(vertex_material, std::sync::atomic::Ordering::Relaxed);
         let materials_vis = if vertex_material { vf } else { fs };
         let mut draw_entries = vec![
                 buf_entry(0, vf, wgpu::BufferBindingType::Uniform),

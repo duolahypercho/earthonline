@@ -65,6 +65,7 @@ const MODULES: &[(&str, u8)] = &[
     ("agents_car_paint.wgsl", AGENTS),
     ("rooms.wgsl", CITY),
     ("window_openings.wgsl", CITY),
+    ("window_joinery.wgsl", CITY),
     ("weathering.wgsl", CITY),
     ("facade_age.wgsl", CITY),
     ("park_materials.wgsl", CITY),

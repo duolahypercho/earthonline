@@ -1148,7 +1148,7 @@ fn rm_atlas_room(
     // on residential kit AND exterior Blender GLB windows (`09_residential_rowhouses`, `10_neighborhood_dusk_houses`):
     // prevents wide ground/parlor windows from reading like unframed glass holes or backlit posters.
     var sash = 0.0;
-    if (SF_AAA_DETAIL && is_res_home && distance < 120.0 && W >= 0.45 && H >= 0.55) {
+    if (SF_AAA_DETAIL && is_res_home && distance < 120.0 && W >= 0.45 && H >= 0.55 && !JN_ON) {
         let s_aa = max(glass_fp * 0.85, 0.008);
         let edge_bar = select(1.0 - rm_ss(0.032 - s_aa, 0.032 + s_aa, min(ex, ey)), 1.0 - rm_ss(0.042 - s_aa, 0.042 + s_aa, min(ex, ey)), rm_soft_frame);
         var rail_bar = 0.0;
@@ -1940,7 +1940,7 @@ fn rm_hybrid_room(
 
     // Divided-light wood sash bars & meeting rail on residential windows
     var sash = 0.0;
-    if (SF_AAA_DETAIL && has_sash && distance < 120.0) {
+    if (SF_AAA_DETAIL && has_sash && distance < 120.0 && !JN_ON) {
         let s_aa = max(glass_fp * 0.85, 0.008);
         let edge_bar = select(1.0 - rm_ss(0.032 - s_aa, 0.032 + s_aa, min(ex, ey)), 1.0 - rm_ss(0.042 - s_aa, 0.042 + s_aa, min(ex, ey)), rm_soft_frame);
         var rail_bar = 0.0;
@@ -2172,7 +2172,9 @@ fn rm_office_floor(pos: vec3<f32>, tangent: vec3<f32>, dir: vec3<f32>, local: ve
         spandrel = rm_pulse((pos.y - ceil_h) / OF_STOREY, (OF_STOREY - ceil_h) / OF_STOREY, glass_fp / OF_STOREY);
     }
     var mullion = 0.0;
-    if (anchored.x > 0.5) {
+    if (JN_ON) {
+        // (`--window-joinery`) they stand in front of the glass, not behind it (window_joinery.wgsl)
+    } else if (anchored.x > 0.5) {
         mullion = rm_pulse(a0 / OF_MODULE + 0.5 * OF_MULLION / OF_MODULE, OF_MULLION / OF_MODULE, glass_fp / OF_MODULE);
     } else if (size.x > 1.6 * OF_MODULE) {
         // a wide window split into equal modules on its own frame
@@ -3337,6 +3339,7 @@ fn rm_blender_pane(
         out.night = out.night + rw_film_rad;
     }
 // sf:end
+    jn_authored_at = vec4<f32>(room_local, select(size, vec2<f32>(0.0), is_shop || is_office)); // (`--window-joinery`)
     return out;
 }
 
@@ -3378,7 +3381,9 @@ fn rm_kit_pane(pane: vec4<f32>, pos: vec3<f32>, ng: vec3<f32>, cam: vec3<f32>, k
             local.x = a - floor(a / rw) * rw;
             size.x = rw;
             let mm = abs(fract(a / FG_MODULE_M + 0.5) - 0.5) * FG_MODULE_M;
-            fg_block = rm_filtered(1.0 - rm_ss(0.5 * FG_MULLION_W - 0.01, 0.5 * FG_MULLION_W + 0.01, mm), FG_MULLION_W / FG_MODULE_M, pix, FG_MODULE_M * 0.25);
+            if (!JN_ON) {
+                fg_block = rm_filtered(1.0 - rm_ss(0.5 * FG_MULLION_W - 0.01, 0.5 * FG_MULLION_W + 0.01, mm), FG_MULLION_W / FG_MODULE_M, pix, FG_MODULE_M * 0.25);
+            }
         } else {
             local.x = a - floor(a / 3.6) * 3.6;
             size.x = 3.6;

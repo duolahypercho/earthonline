@@ -424,6 +424,9 @@ fn vs(
             let pair = fa_weather_recs[vidx >> 1u];
             out.ft = select(pair.xy, pair.zw, (vidx & 1u) != 0u);
         }
+        if (JN_ON) {
+            out.ft = jn_corner(out.material, out.ft, color.rg);
+        }
         // an envelope wall's normal carries the storey count in y
         // and the bay count in w (kit.rs `facade_test_mark`); its own y is 0.
         if ((u32(frame.copy_step.y) & 256u) != 0u && o.lod_role == 4u && abs(normal.y) < 0.95) {
@@ -5263,6 +5266,10 @@ fn shade(in: VOut) -> vec4<f32> {
                     if (wo_nothing(s.alpha)) { return vec4<f32>(0.0); }
                     wo_finish(&s, select(ng_out, -ng_out, from_room));
                 }
+                if (JN_ON && !from_room) {
+                    jn_kit(vec4<f32>(in.color, in.aux.y), in.ft, ft_du, ft_dv, in.world, ng_out, v, dpx, dpy, room, in.object);
+                    jn_over_room(&s, max(dot(n_light, v), 1e-3));
+                }
                 glass_canyon = true;
                 glass_ng = select(ng_out, -ng_out, from_room);
                 hybrid_tier_a_glass = true;
@@ -5459,6 +5466,10 @@ fn shade(in: VOut) -> vec4<f32> {
                 }
                 rm_sash_cov = 0.0;
             }
+            if (JN_ON) {
+                jn_kit(vec4<f32>(in.color, in.aux.y), in.ft, ft_du, ft_dv, in.world, ng_out, v, dpx, dpy, room, in.object);
+                jn_shade(&s, &m);
+            }
             }
         }
     } else if ((m.flags & F_GLASS) != 0u && (m.flags & F_THIN_GLASS) == 0u && room != 0u
@@ -5553,6 +5564,10 @@ fn shade(in: VOut) -> vec4<f32> {
 // sf:end
                     }
                     rm_sash_cov = 0.0;
+                }
+                if (JN_ON) {
+                    jn_authored(in.world, ng_out, v, dpx, dpy, ob_b.min.y);
+                    jn_shade(&s, &m);
                 }
                 glass_canyon = true;
                 glass_ng = ng_out;
