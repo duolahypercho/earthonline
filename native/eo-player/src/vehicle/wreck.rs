@@ -9,11 +9,11 @@
 //! - **Pull.** Bodywork pushed back against a front tyre moves that wheel. With one wheel `d`
 //!   further back than the other the axle's line turns by `atan(d / track)`, and the car runs
 //!   that way with the wheel held straight: toward the side that was hit. How far the tyre
-//!   goes back is the drawn dent's own depth there (`crash_marks::cage_offsets`).
+//!   goes back is the drawn dent's own depth there (`crash_marks::folded_offsets`).
 
 use super::settings::{self, Car};
 use super::{Vehicle, VehicleSpec};
-use crate::crash_marks::{Dent, cage_offsets, crush_class, crush_table};
+use crate::crash_marks::{Dent, crush_class, crush_table, folded_offsets};
 use crate::damage::DamageRecord;
 use crate::traffic_contact::TrafficModel;
 
@@ -52,7 +52,7 @@ impl Crash {
         // Each front tyre's leading face, and each dent's own centre: the body's face there.
         let tyre = |side: f64| [(side * spec.track_front / 2.0) as f32, spec.wheel_radius as f32, (spec.front_axle_z + spec.wheel_radius) as f32];
         let rest: Vec<[f32; 3]> = [tyre(1.0), tyre(-1.0)].into_iter().chain(dents.iter().map(|d| d.point.as_vec3().to_array())).collect();
-        let moved = cage_offsets(&rest, dents);
+        let moved = folded_offsets(&rest, dents, &set.uneven());
         let pull_rad = f64::from(moved[1][2] - moved[0][2]).atan2(spec.track_front);
         let c = Self { power, pull_rad };
         (c != Self { power: 1.0, pull_rad: 0.0 }).then_some(c)

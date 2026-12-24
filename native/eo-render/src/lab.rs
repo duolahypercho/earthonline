@@ -19,6 +19,16 @@ pub fn take_asked() -> BTreeSet<String> {
     std::mem::take(&mut *ASKED.write().unwrap_or_else(|e| e.into_inner()))
 }
 
+/// The toggles are the process's: a test that sets them holds this while it does, since tests
+/// run side by side. Taking it clears what a failed test left.
+#[cfg(test)]
+pub(crate) fn test_toggles() -> std::sync::MutexGuard<'static, ()> {
+    static HELD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    set_toggles(None);
+    held
+}
+
 /// (the lab) The toggles in force from the next frame: `name=value` pairs of a job's side.
 pub fn set_toggles(toggles: Option<HashMap<String, String>>) {
     *TOGGLES.write().unwrap_or_else(|e| e.into_inner()) = toggles;
@@ -79,6 +89,20 @@ pub(crate) mod part {
     pub const AO: u32 = 1 << 16;
     /// The light of the reflection rays, with the rays traced (`--reflect-waves`).
     pub const REFLECT_LIGHT: u32 = 1 << 17;
+    /// (a near person) the hair's compute skinning and sway; its draw order; its deep opacity
+    /// map; the close-up scalp's coverage and shading; the near people's key shadow; their
+    /// subsurface passes.
+    pub const HAIR_SIM: u32 = 1 << 18;
+    pub const HAIR_ORDER: u32 = 1 << 19;
+    pub const HAIR_DOM: u32 = 1 << 20;
+    pub const HAIR_SCALP: u32 = 1 << 21;
+    pub const HERO_INSET: u32 = 1 << 22;
+    pub const HERO_SSS: u32 = 1 << 23;
+    /// Every bit above, for the test that no two share one.
+    #[cfg(test)]
+    pub const ALL: [u32; 24] = [SURFACE_CACHE, RADIANCE_CACHE, LAMPS, PROBE_TRACE, PROBE_LIGHT, INTEGRATE, LIST, LIST_LIGHT, GI_FILTER,
+        REFLECTIONS, SUN_SHADOW, LIGHT_FIELD, CONTACT, AGENT_CONTACT, CAR_PROBES, SKY_PYRAMID, AO, REFLECT_LIGHT, HAIR_SIM, HAIR_ORDER,
+        HAIR_DOM, HAIR_SCALP, HERO_INSET, HERO_SSS];
 }
 
 /// Whether this side leaves `part` out.
@@ -435,6 +459,7 @@ mod tests {
 
     #[test]
     fn toggles_read_the_lab_map_then_nothing_else() {
+        let _toggles = crate::lab::test_toggles();
         set_toggles(Some(HashMap::from([("rest_skip".to_string(), "0x21".to_string()), ("on".to_string(), "yes".to_string())])));
         assert_eq!(toggle_u32("rest_skip", 0), 0x21);
         assert!(toggle_bool("on", false));
@@ -486,6 +511,7 @@ pub const NOT_REBUILT: &[(&str, &[&str])] = &[
     ("lawn_blades_clump_draw.wgsl", PAGED_LAWN),
     ("lawn_blades_sward_draw.wgsl", PAGED_LAWN),
     ("clump_sward.wgsl", PAGED_LAWN),
+    ("one_lawn.wgsl", PAGED_LAWN),
     ("grass_field.wgsl", PAGED_LAWN),
     ("occlusion.wgsl", &["the paged lawn LOD selector"]),
     ("look_shadow_draw.wgsl", &["virtual shadow caster culling"]),
@@ -551,6 +577,7 @@ pub const NOT_REBUILT: &[(&str, &[&str])] = &[
     ("cluster_draw/regional_runs.wgsl", &["the regional indexed draw spans"]),
     ("dof.wgsl", &["depth of field"]),
     ("motion_blur.wgsl", &["motion blur"]),
+    ("wheel_blur.wgsl", &["motion blur"]),
     ("cmaa2.wgsl", &["CMAA2 anti-aliasing"]),
     ("metalfx_prep.wgsl", &["the MetalFX prep"]),
     ("lit_fog.wgsl", &["the lit fog"]),
@@ -639,6 +666,7 @@ pub const REBUILT_ELSEWHERE: &[&str] = &[
     "props_leaf_pbr.wgsl",
     "props_leaf_vein.wgsl",
     "props_leaf_shapes.wgsl",
+    "props_leaf_relief.wgsl",
     "props_leaf_lit.wgsl",
     "props_room_light.wgsl",
     "leaf_light.wgsl",
@@ -655,6 +683,8 @@ pub const REBUILT_ELSEWHERE: &[&str] = &[
     "water_velocity.wgsl",
     "lumen/probe_trace.wgsl", // optional screen probes require launch-time resources
     "lumen/probe_cull.wgsl",
+    "lumen/probe_filter.wgsl",
+    "lumen/aim.wgsl",
     "rt_scene/waves.wgsl",
     "lumen/fallback_list.wgsl",
     "lumen/fallback_waves.wgsl",
@@ -700,6 +730,9 @@ pub const REBUILT_ELSEWHERE: &[&str] = &[
     "people_skin_morph.wgsl",
     "hybrid_rooms_draw.wgsl",
     "hybrid_rooms_cull.wgsl",
+    "room_people.wgsl",
+    "window_habits.wgsl",
+    "window_identity.wgsl",
     "far_shadow_cull.wgsl",
     "far_shadow_albedo.wgsl",
     "hlod_far_shadow.wgsl",
@@ -719,4 +752,20 @@ pub const NEVER_IN_FRAME: &[&str] = &[];
 /// "look_light.wgsl") and are not built again by `lab_city_build` or `lab_rebuild_traced`.
 pub fn not_rebuilt(file: &str) -> Vec<&'static str> {
     NOT_REBUILT.iter().filter(|(f, _)| *f == file).flat_map(|(_, parts)| parts.iter().copied()).collect()
+}
+
+#[cfg(test)]
+mod part_tests {
+    /// Each part a job can leave out has a bit of its own, so a job's `pass_skip` names what it
+    /// left out and no more.
+    #[test]
+    fn pass_skip_parts_share_no_bit() {
+        let mut seen = 0u32;
+        for bit in super::part::ALL {
+            assert_eq!(bit.count_ones(), 1);
+            assert_eq!(seen & bit, 0, "{bit}");
+            seen |= bit;
+        }
+        assert_eq!(seen, (1 << super::part::ALL.len()) - 1);
+    }
 }

@@ -1685,6 +1685,7 @@ pub fn wgsl_constants(scoring_m: f32) -> String {
         ("GRIME", RUN_GRIME),
         ("STAINS", RUN_STAINS),
         ("WALK_SCORING", RUN_WALK_SCORING),
+        ("HEX_SKIP", crate::hex_skip::RUN_HEX_SKIP),
     ] {
         s.push_str(&format!("const CC0_RUN_{k}: u32 = {v}u;\n"));
     }
@@ -1764,6 +1765,7 @@ pub fn wgsl_constants(scoring_m: f32) -> String {
         }
     }
     s.push_str(&format!("const CC0_MAT_LAYERS: u32 = {}u;\n", material_layers()));
+    s.push_str(&format!("const CC0_HEX_SKIP: bool = {};\nconst CC0_HEIGHT_MAX_AT: u32 = {}u;\n", crate::hex_skip::asked(), (material_layers() + decal_layers()) * LAYER_VEC4));
     // Derive coverage from this exact layer registry, including optional sets.
     // Keep the table ABI unchanged so a running game can switch pipelines.
     if crate::pbr_pipeline::material_parallax() {
@@ -2275,7 +2277,7 @@ impl Cc0Gpu {
     /// The switches the frame uniform carries: the options, plus `RUN_ON` once ready.
     pub fn run_bits(&self) -> u32 {
         let o = self.options.load(Ordering::Relaxed);
-        if self.on.load(Ordering::Relaxed) && o != 0 { o | RUN_ON } else { 0 }
+        if self.on.load(Ordering::Relaxed) && o != 0 { o | RUN_ON | crate::hex_skip::run_bit() } else { 0 }
     }
 
     pub fn set_options(&self, bits: u32) {
@@ -2353,7 +2355,8 @@ impl Cc0Gpu {
         let mat = [0, 1, 2].map(|k| tex(names[k], FORMATS[k], mat_res, mat_slices as u32));
         let decal = [0, 1, 2].map(|k| tex(dnames[k], FORMATS[k], ac::DECAL_RES, dec_layers as u32));
         let mats = (material_count.max(1) * MAT_VEC4 * 16) as u64;
-        let layers = ((material_layers() + dec_layers) * LAYER_VEC4 * 16) as u64;
+        // (`--hex-weight-skip`: after the rows, a word a material layer)
+        let layers = ((material_layers() + dec_layers) * LAYER_VEC4 * 16 + if crate::hex_skip::asked() { material_layers().div_ceil(4) * 16 } else { 0 }) as u64;
         // the street life's own cells after the grid, with its level on (none by default)
         let life = crate::street_life::level() > 0;
         let grid_vec4 = GRID_VEC4 + if life { LIFE_GRID_VEC4 } else { 0 };
@@ -2451,6 +2454,27 @@ impl Cc0Gpu {
                 );
             }
         }
+    }
+
+    /// Where the words of [`crate::hex_skip`] lie in the layer table, in bytes.
+    fn height_max_at() -> u64 {
+        ((material_layers() + decal_layers()) * LAYER_VEC4 * 16) as u64
+    }
+
+    /// (`--hex-weight-skip`) The largest height of each scan in `most`, by material layer.
+    pub fn write_height_max(&self, q: &wgpu::Queue, most: &[(u32, f32)]) {
+        let Some(r) = self.res.get().filter(|_| crate::hex_skip::asked()) else { return };
+        for &(layer, most) in most.iter().filter(|(l, _)| (*l as usize) < material_layers()) {
+            let word = crate::hex_skip::short_of_one(most);
+            q.write_buffer(&r.layers, Self::height_max_at() + 4 * u64::from(layer), bytemuck::bytes_of(&word));
+        }
+    }
+
+    /// Every scan counts as the whole range again.
+    pub fn clear_height_max(&self, q: &wgpu::Queue) {
+        let Some(r) = self.res.get().filter(|_| crate::hex_skip::asked()) else { return };
+        let zeros = vec![0u8; material_layers().div_ceil(4) * 16];
+        q.write_buffer(&r.layers, Self::height_max_at(), &zeros);
     }
 
     /// Write both tables and switch the sets on (the caller rebinds group 0: `Renderer::cc0_finish`).
@@ -2590,6 +2614,100 @@ mod tests {
         for other in ["wood-siding", "painted-steel", "painted-white", "cast-stone-trim", "scanned-painted-plaster", "sectional-garage-door"] {
             assert!(!marked(other), "{other}");
         }
+    }
+
+    /// (`--trim-on-masonry`) The shader's own `trim_wears`, run on the processor over the real
+    /// material table. The course, its joints and the stone foot are all `trim_sheet_apply_wall`,
+    /// which every wall reaches only through it.
+    #[test]
+    fn wood_siding_takes_no_course_no_joint_and_no_stone_foot() {
+        use crate::look::{self, ShaderFeatures};
+        use crate::pbr_pipeline as p;
+        use wgpu::naga::{self, BinaryOperator as Op, Expression, Literal, Statement, UnaryOperator};
+        let built = |on: bool| {
+            crate::trim_on_masonry::FORCED.with(|s| s.set(Some(on)));
+            let f = ShaderFeatures { interior_volumes: true, ..ShaderFeatures::NONE };
+            let out = p::with_mask(p::BIT_AGE_MODEL | p::BIT_TRIM_SHEETS, || {
+                look::with_shader_features(f, || {
+                    let source = look::city_shader_source_class(look::CITY_GENERAL);
+                    let lib = eo_assets::kit::KitLibrary::load().expect("kit specs");
+                    let mut mt = MaterialTable::new();
+                    mt.register_kit_palette(&lib);
+                    let km = vec![[0.5; 3]; mt.layers.len()];
+                    let infos = vec![LayerInfo { mean_rgb: [0.5; 3], mean_rough: 0.8, mean_ao: 0.9,
+                        mean_height: 0.5, size_m: [2.; 2] }; material_layers()];
+                    let (table, _) = material_table(&mt, &km, &infos);
+                    (source, mt, table)
+                })
+            });
+            crate::trim_on_masonry::FORCED.with(|s| s.set(None));
+            out
+        };
+        assert!(!built(false).0.contains("trim_wears"), "without the switch the shader is as before");
+        let (source, mt, table) = built(true);
+        // both places that call the trim ask first: the scanned wall and the wall with no scan
+        for guard in ["stone_trim = stone_trim && trim_wears(", "pbr_trim = pbr_trim && trim_wears("] {
+            assert_eq!(source.matches(guard).count(), 1, "{guard}");
+        }
+        assert!(!source.contains("if (s.metal < 0.35) {\n            trim_sheet_apply_wall("));
+
+        let module = naga::front::wgsl::parse_str(&source).expect("city shader");
+        let (_, function) = module.functions.iter().find(|(_, f)| f.name.as_deref() == Some("trim_wears")).expect("trim_wears");
+        let returned = function.body.iter().find_map(|s| match s { Statement::Return { value } => *value, _ => None }).expect("returns");
+        fn literal(l: Literal) -> f64 {
+            match l {
+                Literal::U32(v) => v.into(),
+                Literal::I32(v) => v.into(),
+                Literal::F32(v) => v.into(),
+                Literal::Bool(v) => u8::from(v).into(),
+                other => panic!("literal {other:?}"),
+            }
+        }
+        fn eval(m: &naga::Module, f: &naga::Function, h: naga::Handle<Expression>, args: &[f64; 5]) -> f64 {
+            match f.expressions[h] {
+                Expression::Literal(l) => literal(l),
+                Expression::Constant(c) => match m.global_expressions[m.constants[c].init] {
+                    Expression::Literal(l) => literal(l),
+                    ref other => panic!("constant {other:?}"),
+                },
+                Expression::FunctionArgument(i) => args[i as usize],
+                Expression::Unary { op: UnaryOperator::LogicalNot, expr } => u8::from(eval(m, f, expr, args) == 0.0).into(),
+                Expression::Binary { op, left, right } => {
+                    let (a, b) = (eval(m, f, left, args), eval(m, f, right, args));
+                    match op {
+                        Op::Equal => u8::from(a == b).into(),
+                        Op::NotEqual => u8::from(a != b).into(),
+                        Op::Greater => u8::from(a > b).into(),
+                        // of two booleans or two words
+                        Op::And => ((a as u64) & (b as u64)) as f64,
+                        Op::InclusiveOr => ((a as u64) | (b as u64)) as f64,
+                        other => panic!("operator {other:?}"),
+                    }
+                }
+                ref other => panic!("expression {other:?}"),
+            }
+        }
+        // a wall of this finish, `height` m high, on a kit building (kind 5) or another (4)
+        let wears = |finish: &str, kind: u32, height: f64| {
+            let id = mt.by_name(finish).unwrap_or_else(|| panic!("no finish {finish}")) as usize;
+            let code = (table[id * MAT_VEC4 + 1][3] + 0.5) as u32;
+            let layer = table[id * MAT_VEC4][0] as i32;
+            let painted = u8::from(code & 15 == MODE_PAINTED);
+            eval(&module, function, returned, &[kind.into(), code.into(), painted.into(), layer.into(), height]) != 0.0
+        };
+        for siding in ["wood-siding", "painted-clapboard", "cedar-shingle", "painted-shingle"] {
+            for (kind, height) in [(5, 2.0), (5, 12.0), (4, 12.0), (0, 12.0)] {
+                assert!(!wears(siding, kind, height), "{siding}, kind {kind}, {height} m");
+            }
+        }
+        for masonry in ["brick-running-bond", "limestone-ashlar", "cast-stone", "concrete-precast"] {
+            assert!(wears(masonry, 5, 3.7), "{masonry}");
+            assert!(wears(masonry, 4, 3.7), "{masonry}");
+            assert!(!wears(masonry, 5, 3.6), "{masonry}: a kit part lower than a course");
+        }
+        // a kit door or casing takes none; off the kit too while it is drawn from the painted stucco scan
+        assert!(!wears("painted-white", 5, 12.0));
+        assert!(!wears("painted-white", 4, 12.0));
     }
 
     #[test]

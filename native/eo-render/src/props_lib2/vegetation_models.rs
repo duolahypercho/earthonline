@@ -21,8 +21,11 @@
 //! at its distance shrinks away, and the survivors grow to keep the cover.
 
 use super::*;
+use super::woodland_light::WoodlandLight;
 
 mod shrub_leaves;
+/// (`--grown-palms`) the palms grown from their kinds' records.
+pub(crate) mod grown_palm;
 
 /// The first vegetation model id (after the signs).
 pub const VEG_BASE: u32 = OH_SIGN_BASE + MAX_SIGN_VARIANTS;
@@ -1854,20 +1857,40 @@ fn rock(b: &mut Builder, m: u32, subdiv: u32, seed: u32, bedded: bool, blocky: b
 
 /// The vegetation atlas's mean linear colour per cell, by name (props_lib2.rs
 /// `atlas_cell_means`), read only by a cook that needs it.
+/// (`--leaf-light`) Coastal species `id`'s crown light, from the closest level drawn.
+fn coastal_light(ez: &eo_props::eztree::EzLibrary, id: &str) -> Option<WoodlandLight> {
+    if !eo_props::crown_light::enabled() {
+        return None;
+    }
+    let stock = ez.get(id, "near", 0)?;
+    if crate::park_tree_mesh::wind_forms() && crate::park_tree_mesh::is_park_woodland(id) {
+        return WoodlandLight::of(id, &crate::park_tree_mesh::single(id, "near").ok()?, stock);
+    }
+    WoodlandLight::of(id, stock, stock)
+}
+
+/// `tree_mesh_bark`, with the crown's light on its vertices where there is one.
+fn lit_tree_mesh(b: &mut Builder, m: &eo_props::eztree::EzMesh, m_bark: u32, m_leaf: u32, bark_to: f32, light: Option<&WoodlandLight>) {
+    let Some(light) = light else { return super::tree_mesh_bark(b, m, m_bark, m_leaf, bark_to) };
+    let start = b.v.len();
+    super::tree_mesh_bark(b, &light.even(m), m_bark, m_leaf, bark_to);
+    light.pack(&mut b.v[start..], m);
+}
+
 pub(crate) type CellMeans<'a> = &'a dyn Fn() -> Option<std::collections::HashMap<String, [f32; 3]>>;
 
 /// Add the vegetation models (`m_bark`, `m_leaf`: the library's atlas bark
 /// and leaf materials, also the grass cards'), under this process's near-plant
 /// detail switches.
-pub(crate) fn cook(out: &mut Out, ez: Option<&eo_props::eztree::EzLibrary>, m_bark: u32, m_leaf: u32, bark_cell: &serde_json::Value, cell_means: CellMeans) {
-    cook_with(out, ez, m_bark, m_leaf, bark_cell, eo_landmarks::vegetation::plant_detail(), cell_means);
+pub(crate) fn cook(out: &mut Out, ez: Option<&eo_props::eztree::EzLibrary>, m_bark: u32, m_leaf: u32, bark_cell: &serde_json::Value, cell_means: CellMeans) -> Vec<[u32; 3]> {
+    cook_with(out, ez, m_bark, m_leaf, bark_cell, eo_landmarks::vegetation::plant_detail(), cell_means)
 }
 
 /// `cook` under the near-plant detail switches `detail`.
 /// `bark_cell`: the vegetation atlas's bark cell (props-js `vegetationAtlas.bark`), the wood's
 /// with `--plant-bark` (`detail.plant_bark`).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn cook_with(out: &mut Out, ez: Option<&eo_props::eztree::EzLibrary>, m_bark: u32, m_leaf: u32, bark_cell: &serde_json::Value, detail: eo_landmarks::vegetation::PlantDetail, cell_means: CellMeans) {
+pub(crate) fn cook_with(out: &mut Out, ez: Option<&eo_props::eztree::EzLibrary>, m_bark: u32, m_leaf: u32, bark_cell: &serde_json::Value, detail: eo_landmarks::vegetation::PlantDetail, cell_means: CellMeans) -> Vec<[u32; 3]> {
     let thin = |k: u32| {
         let t = THIN[(k - VEG_BASE) as usize];
         (t.0, t.1)
@@ -1884,6 +1907,7 @@ pub(crate) fn cook_with(out: &mut Out, ez: Option<&eo_props::eztree::EzLibrary>,
         let shrubs = eo_props::eztree::COASTAL_SHRUBS.iter().enumerate().map(|(k, id)| (V_SHRUB + k as u32, *id, [16.0f32, 48.0], 1u32));
         for (model, id, edges, cast) in trees.chain(shrubs) {
             let mut ids = [NONE; 3];
+            let light = (model < V_SHRUB).then(|| coastal_light(ez, id)).flatten();
             for (k, tier) in ["near", "coarse", "distant"].iter().enumerate() {
                 let sculpted = crate::park_tree_mesh::wind_forms()
                     && crate::park_tree_mesh::is_park_woodland(id);
@@ -1900,7 +1924,7 @@ pub(crate) fn cook_with(out: &mut Out, ez: Option<&eo_props::eztree::EzLibrary>,
                         ids[k] = out.finish();
                     }
                     Some(m) => {
-                        super::tree_mesh(&mut out.b, m, m_bark, m_leaf);
+                        lit_tree_mesh(&mut out.b, m, m_bark, m_leaf, f32::INFINITY, light.as_ref());
                         ids[k] = out.finish();
                     }
                     None => out.missing.push(format!("coastal species {id} {tier}: not cooked")),
@@ -1919,10 +1943,12 @@ pub(crate) fn cook_with(out: &mut Out, ez: Option<&eo_props::eztree::EzLibrary>,
     if ez.is_some() {
         for (k, species) in eo_props::eztree::COASTAL_TREES.iter().enumerate().take(V_FORKS as usize) {
             let mut ids = [NONE; 3];
+            // (`--leaf-light`) the fork's own crown, in its species' leaf colour
+            let light = ez.filter(|_| eo_props::crown_light::enabled()).and_then(|ez| WoodlandLight::of(species, &crate::park_tree_mesh::forked(species, "near").ok()?, ez.get(species, "near", 0)?));
             for (lod, tier) in ["near", "coarse", "distant"].into_iter().enumerate() {
                 match crate::park_tree_mesh::forked(species, tier) {
                     Ok(tree) => {
-                        super::tree_mesh(&mut out.b, &tree, m_bark, m_leaf);
+                        lit_tree_mesh(&mut out.b, &tree, m_bark, m_leaf, f32::INFINITY, light.as_ref());
                         ids[lod] = out.finish();
                     }
                     Err(e) => out.missing.push(format!("park tree {species} {tier}: {e}")),
@@ -2154,10 +2180,11 @@ pub(crate) fn cook_with(out: &mut Out, ez: Option<&eo_props::eztree::EzLibrary>,
         }
         for (k, id) in eo_props::eztree::GARDEN_TREES.iter().enumerate() {
             let mut ids = [NONE; 3];
+            let light = ez.get(id, "near", 0).and_then(|m| WoodlandLight::of(id, m, m));
             for (l, tier) in ["near", "coarse", "distant"].iter().enumerate() {
                 match ez.get(id, tier, 0) {
                     Some(m) => {
-                        super::tree_mesh_bark(&mut out.b, m, m_bark, m_leaf, [f32::INFINITY, 0.45, 0.3][l]);
+                        lit_tree_mesh(&mut out.b, m, m_bark, m_leaf, [f32::INFINITY, 0.45, 0.3][l], light.as_ref());
                         ids[l] = out.finish();
                     }
                     None => out.missing.push(format!("garden species {id} {tier}: not cooked")),
@@ -2208,6 +2235,8 @@ pub(crate) fn cook_with(out: &mut Out, ez: Option<&eo_props::eztree::EzLibrary>,
     }
     upgrade_park_palm(out);
     out.sources.push("vegetation: grass, tufts, wildflowers, rock blocks, meadow patches, garden shrubs, lawn and park specimens (props_lib2/vegetation_models.rs)".into());
+    // (`--grown-palms`) the palms' own meshes; off, none
+    if eo_props::palm_kinds::enabled() { grown_palm::cook(out, &pb) } else { Vec::new() }
 }
 
 // ------------------------------------------------------------------ Golden Gate Park Canary Island palms
@@ -2742,6 +2771,12 @@ fn upgrade_park_palm(out: &mut Out) {
     let m0 = out.models[palm_idx].meshes[0];
     let m1 = out.models[palm_idx].meshes[1];
     if m0 == NONE || (m0 as usize) >= out.meshes.len() || out.meshes[m0 as usize].count < 300 {
+        return;
+    }
+    // the stand-in (`--stand-ins` with no palm GLB, props_lib2.rs `palm`) has no leaflet atlas: its
+    // fronds' `uv = [t, 0]` read as trunk here and would lose their inner three quarters
+    let first = (out.meshes[m0 as usize].base_vertex + out.i[out.meshes[m0 as usize].first as usize] as i32) as usize;
+    if out.materials.get(out.v[first].material as usize).is_some_and(|m| m.layer < 0 || m.flags & crate::props_lib::P_TEX == 0) {
         return;
     }
     let mut enriched_layers = Vec::new();
@@ -5305,6 +5340,47 @@ mod tests {
         // the forked trees fit their slots (the boats and sign models follow them)
         assert!(V_FORKS as usize <= eo_props::eztree::COASTAL_TREES.len());
         assert_eq!(VEG_BASE + COUNT, crate::props_lib2::BOAT_BASE);
+    }
+
+    /// The `--stand-ins` palm (no palm GLB) keeps every frond at every level. The park palms'
+    /// rebuild reads the GLB's leaflet atlas; on the stand-in's `uv = [t, 0]` it took the
+    /// fronds' inner three quarters for trunk and left their tips in the air.
+    #[test]
+    fn the_stand_in_palm_keeps_its_fronds() {
+        use crate::props_lib2::{Builder, Out, PMats, palm};
+        let (mut meshes, mut v, mut i, mut materials, mut layers, mut sources, mut missing) = (vec![], vec![], vec![], vec![], vec![], vec![], vec![]);
+        let mut models = vec![GpuPropModel { meshes: [NONE; 4], ..Default::default() }; eo_props::Model::Palm as usize + 1];
+        let mut out = Out { b: Builder::default(), meshes: &mut meshes, v: &mut v, i: &mut i, models: &mut models, materials: &mut materials, layers: &mut layers, sources: &mut sources, missing: &mut missing };
+        let matte = push_mat(out.materials, [255; 3], 0.8, 0.0, 0, 0);
+        let pm = PMats::push(out.materials, matte, matte, matte);
+        let ids = [0, 1, 2].map(|l| {
+            palm(&mut out.b, &pm, l);
+            out.finish()
+        });
+        out.models[eo_props::Model::Palm as usize].meshes = [ids[0], ids[1], ids[2], NONE];
+        // a level's fronds: their rows along the middle are `uv = [t, 0]`; a frond starts at t = 0
+        let roots = |out: &Out, mesh: u32| {
+            let g = out.meshes[mesh as usize];
+            let mut at = std::collections::BTreeSet::new();
+            for k in &out.i[g.first as usize..(g.first + g.count) as usize] {
+                let x = out.v[(g.base_vertex + *k as i32) as usize];
+                let r = x.pos[0].hypot(x.pos[2]);
+                if x.uv == [0, 0] && x.pos[1] > 7.0 && (r - 0.32).abs() < 1e-3 {
+                    at.insert(x.pos.map(f32::to_bits));
+                }
+            }
+            at.len()
+        };
+        let before: Vec<usize> = ids.iter().map(|&m| roots(&out, m)).collect();
+        assert_eq!(before, [36, 20, 12]);
+        let near = out.meshes[ids[0] as usize].count;
+        upgrade_park_palm(&mut out);
+        assert_eq!(out.models[eo_props::Model::Palm as usize].meshes[0], ids[0]);
+        assert_eq!(out.meshes[ids[0] as usize].count, near);
+        assert_eq!(roots(&out, ids[0]), 36);
+        // the fault itself: the rebuild, run on the stand-in, loses every frond's root
+        rebuild_palm_mesh(&mut out, ids[0], true);
+        assert_eq!(roots(&out, ids[0]), 0);
     }
 
     #[test]

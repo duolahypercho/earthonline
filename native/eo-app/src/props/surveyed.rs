@@ -83,7 +83,33 @@ fn size(facts: &LibFacts, p: &Prop) -> Option<[f32; 3]> {
         .get(key)?
         .facade_reach_m
         .map_or(reach, |cap| reach.min(cap as f32));
-    Some([2. * reach * p.scale[0], height * p.scale[1], 2. * r * p.scale[2]])
+    let (full, fitted) = (reach * p.scale[2], r * p.scale[2]);
+    let half = match &facts.walls {
+        Some(street) if fitted < full => half_depth(full, fitted, wall(street, p)),
+        _ => fitted,
+    };
+    Some([2. * reach * p.scale[0], height * p.scale[1], 2. * half])
+}
+
+/// How far from its trunk a crown looks for a wall, the clear width it keeps from one (a footprint
+/// leaves out the bays and cornices over it), both metres.
+const WALL_LOOK_M: f64 = 8.;
+const WALL_CLEAR_M: f32 = 0.3;
+
+/// (`--full-crowns`) The nearest building wall square to a tree's street, on either side of it (a
+/// crown is as deep on both). The fit takes one distance for every tree of a street form, that of
+/// the narrowest sidewalk, and squeezed crowns that have room.
+fn wall(street: &eo_street::StreetWorld, p: &Prop) -> Option<f32> {
+    let (s, c) = p.yaw.sin_cos();
+    let at = [p.pos[0], p.pos[2]];
+    let hit = |way: f64| street.buildings.ray_wall(at, [way * s, way * c], WALL_LOOK_M).map(|h| h.t as f32);
+    [hit(1.), hit(-1.)].into_iter().flatten().min_by(f32::total_cmp)
+}
+
+/// Half a crown's depth: `full` where nothing is in the way, else up to its wall, never less than
+/// the form's own fit.
+fn half_depth(full: f32, fitted: f32, wall: Option<f32>) -> f32 {
+    wall.map_or(full, |d| (d - WALL_CLEAR_M).clamp(fitted, full))
 }
 
 /// What `survey_models::index` and the impostors' layer lookup take for this
@@ -189,17 +215,26 @@ mod tests {
     }
 
     #[test]
+    fn survey_models_full_crowns_go_up_to_their_own_wall() {
+        // no wall: as deep as it is wide; a wall: up to it; a near one: the fit of today
+        assert_eq!(half_depth(3.7, 2.45, None), 3.7);
+        assert_eq!(half_depth(3.7, 2.45, Some(3.3)), 3.3 - WALL_CLEAR_M);
+        assert_eq!(half_depth(3.7, 2.45, Some(1.9)), 2.45);
+        assert_eq!(half_depth(3.7, 2.45, Some(7.)), 3.7);
+    }
+
+    #[test]
     fn survey_models_species_switches_are_off_by_default_and_reversible() {
-        let read = |a: &Props2Args| [a.tree_forms, a.measured_leaves, a.species_bark];
-        for (k, (on, off)) in [("--tree-forms", "--no-tree-forms"), ("--measured-leaves", "--no-measured-leaves"), ("--species-bark", "--no-species-bark")].into_iter().enumerate() {
+        let read = |a: &Props2Args| [a.tree_forms, a.measured_leaves, a.species_bark, a.full_crowns];
+        for (k, (on, off)) in [("--tree-forms", "--no-tree-forms"), ("--measured-leaves", "--no-measured-leaves"), ("--species-bark", "--no-species-bark"), ("--full-crowns", "--no-full-crowns")].into_iter().enumerate() {
             let mut a = Props2Args::default();
-            assert_eq!(read(&a), [false; 3]);
+            assert_eq!(read(&a), [false; 4]);
             assert!(a.parse_flag(on));
             assert_eq!(read(&a), std::array::from_fn(|i| i == k), "{on} selects itself only");
             assert!(!a.photoreal_trees && !a.leaf_geometry_enabled() && !a.natural_leaves && !a.leaf_shapes);
             assert!(a.parse_flag("--no-props2") && read(&a)[k], "the props2 reset keeps the choice");
             assert!(a.parse_flag(off));
-            assert_eq!(read(&a), [false; 3]);
+            assert_eq!(read(&a), [false; 4]);
         }
     }
 
@@ -212,6 +247,11 @@ mod tests {
         assert!(!a.leaf_geometry_enabled() && !a.botanical_box && !a.box_growth && !a.natural_leaves);
         assert!(a.parse_flag("--no-props2") && a.leaf_shapes, "the props2 reset keeps the choice");
         assert!(a.parse_flag("--no-leaf-shapes") && !a.leaf_shapes);
+        // (`--leaf-relief`) off by default, reversible, and kept by the props2 reset
+        assert!(!a.leaf_relief);
+        assert!(a.parse_flag("--leaf-relief") && a.leaf_relief);
+        assert!(a.parse_flag("--no-props2") && a.leaf_relief);
+        assert!(a.parse_flag("--no-leaf-relief") && !a.leaf_relief);
     }
 
     #[test]
@@ -255,7 +295,7 @@ mod tests {
         use eo_render::props_lib::GpuPropModel;
 
         let mut tf = TiFacts {
-            layout: eo_render::impostor_bake::Layout { street: 1, arbor: 1, photoreal: true, geometry: 0 },
+            layout: eo_render::impostor_bake::Layout { street: 1, coastal: 0, arbor: 1, photoreal: true, geometry: 0 },
             dims: vec![[8., 3.]; 6],
         };
         let mut models = vec![GpuPropModel::default(); lib2::SURVEY_BASE as usize + 2];

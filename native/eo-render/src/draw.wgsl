@@ -4007,11 +4007,16 @@ fn ivf_look(world: vec3<f32>, n: vec3<f32>) -> bool {
 
 fn shade(in: VOut) -> vec4<f32> {
     var m = materials[in.material];
-    if ((m.flags & F_TRUE_NITS) != 0u) {
+    if (LAMP_GLOW && (m.flags & F_TRUE_NITS) != 0u) {
         // sky.rs `lamp_face_gain`: its lamp's light is in the lamps' units at night
         let night = clamp(max(skyu.night.x, skyu.night.z), 0.0, 1.0);
         m.emissive = vec4<f32>(m.emissive.rgb * pow(max(skyu.bloom_w2.z / GL_DAY_UNITS, 1.0), night), m.emissive.w);
     }
+// sf:GARAGE_LIGHTS+
+    if (!LAMP_GLOW && (m.flags & F_TRUE_NITS) != 0u) {
+        m.emissive = vec4<f32>(m.emissive.rgb * (gl_units() / GL_DAY_UNITS), m.emissive.w);
+    }
+// sf:end
     let ft_du = vec2<f32>(dpdx(in.ft.x), dpdy(in.ft.x));
     let ft_dv = vec2<f32>(dpdx(in.ft.y), dpdy(in.ft.y)); // a structure's formwork v (structures.wgsl)
     // Derivatives first, in uniform control flow.
@@ -5135,14 +5140,22 @@ fn shade(in: VOut) -> vec4<f32> {
         let pbr_h = st_noise(vec2<f32>(dot(in.world, pbr_fr.t) * 6.5, in.world.y * 6.5));
         age_apply(&s, in.world, n, dpx, dpy, pbr_h, 0.5, levels, pbr_seed, true);
 // sf:end
+// sf:TRIM_SHEETS+
+        var pbr_trim = s.metal < 0.35;
+// sf:TRIM_SHEETS&TRIM_ON_MASONRY+
+        // (trim_on_masonry.rs) as cc0_surface's walls. A table not resident names no finish.
+        let tom_known = cc0_on(CC0_RUN_WALLS);
+        let tom_code = select(0u, u32(cc0_mats[in.material * 4u + 1u].w), tom_known);
+        let tom_layer = select(-1, i32(cc0_mats[in.material * 4u].x), tom_known);
+        pbr_trim = pbr_trim && trim_wears(pbr_kind, tom_code, (tom_code & 15u) == CC0_MODE_PAINTED, tom_layer, pbr_ob.max.y - levels.x);
 // sf:PCG_OPENING_TRIM+
-        if (s.metal < 0.35) {
+        if (pbr_trim) {
             let trim_age = trim_kit_age(pbr_kind, pbr_ob.lod_role, pbr_ob.lod_group, m.flags, pbr_dist);
             trim_sheet_apply_wall(&s, in.world, n, pbr_fr, dpx, dpy, levels.x, pbr_ob.max.y, pbr_dist, trim_age, levels.y);
         }
 // sf:end
 // sf:TRIM_SHEETS&!PCG_OPENING_TRIM+
-        if (s.metal < 0.35) {
+        if (pbr_trim) {
             trim_sheet_apply_wall(&s, in.world, n, pbr_fr, dpx, dpy, levels.x, pbr_ob.max.y, pbr_dist);
         }
 // sf:end
@@ -5205,7 +5218,8 @@ fn shade(in: VOut) -> vec4<f32> {
                     return vec4<f32>(0.0);
                 }
                 let cam_dist = length(in.world - frame.cam_pos.xyz);
-                let far_or_unshown = select(smoothstep(44.0, 56.0, cam_dist), 1.0 - f32((plan_mark >> 8u) & 255u) / 255.0, plan_pane);
+                // (`--furnished-rooms`) the first set's 3D rooms are not there: the painted one at every distance
+                let far_or_unshown = select(select(smoothstep(44.0, 56.0, cam_dist), 1.0, RM_FURNISHED), 1.0 - f32((plan_mark >> 8u) & 255u) / 255.0, plan_pane);
                 let tier_b_blend = select(far_or_unshown, 0.0, from_room);
                 if (WO_ON) { wo_begin(vec4<f32>(in.color, in.aux.y), in.world, ng_out, v, m.flags, room, objects[in.object].lod_group); } // (`--open-windows`, `--insect-screens`) window_openings.wgsl
 // sf:HYBRID_ROOMS&PANE_WEATHER+

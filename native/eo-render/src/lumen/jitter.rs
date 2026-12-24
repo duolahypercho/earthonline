@@ -22,6 +22,10 @@
 
 pub const SWITCHES: [&str; 2] = ["--probe-direction-jitter", "--no-probe-direction-jitter"];
 const TOGGLE: &str = "probe_direction_jitter";
+/// The points from one R2 sequence over 1024 frames, four a frame, in place of 16
+/// Hammersley points with quarter shifts, which are 16 columns and rows of a cell.
+pub const R2_SWITCHES: [&str; 2] = ["--probe-direction-r2", "--no-probe-direction-r2"];
+const R2_TOGGLE: &str = "probe_direction_r2";
 pub(crate) const CYCLE: u32 = 16;
 
 fn asked() -> bool {
@@ -55,9 +59,15 @@ fn build() -> bool {
     asked() || crate::lab::enabled()
 }
 
-/// The frame's point in its cell, and 1 in w while the directions move.
+/// The frame's point in its cell, and in w: 0 still, 1 moving over the 16
+/// points, 2 over the R2 sequence (worked out in the shader from the frame).
 pub(crate) fn uniform(frame: u64) -> [f32; 4] {
-    at(frame, crate::lab::toggle_bool(TOGGLE, asked()))
+    let r2 = crate::facade::last_switch(super::super::process_args(), R2_SWITCHES[0], R2_SWITCHES[1]);
+    let mut point = at(frame, crate::lab::toggle_bool(TOGGLE, asked()));
+    if crate::lab::toggle_bool(R2_TOGGLE, r2) {
+        point[3] *= 2.0;
+    }
+    point
 }
 
 fn at(frame: u64, on: bool) -> [f32; 4] {
@@ -82,6 +92,13 @@ fn lp_class(tile: vec2u) -> u32 {
 }
 fn lp_offset(cls: u32) -> vec2f {
     if (!(rt.jitter.w > 0.)) { return vec2f(.5); }
+    if (rt.jitter.w > 1.5) {
+        // point n of the R2 sequence: four a frame, one a class; integers, so the
+        // trace and the integral cannot round apart
+        let n = (u32(rt.cam.w) % 1024u) * 4u + cls;
+        let at = vec2u(0x80000000u) + vec2u(n) * vec2u(3242174889u, 2447445414u);
+        return vec2f(at >> vec2u(8u)) / 16777216.;
+    }
     var shift = array<vec2f, 4>(vec2f(0.), vec2f(.5, .25), vec2f(.25, .75), vec2f(.75, .5));
     return fract(rt.jitter.xy + shift[cls]);
 }

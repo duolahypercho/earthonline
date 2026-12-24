@@ -3,7 +3,8 @@
 // The blur smears a pixel along one straight line. A wheel at 30 m/s turns some 86 degrees in a
 // sixtieth of a second, so its points move on arcs. Here a wheel is a disc with its tyre's width.
 // A pixel on it gathers the colours its place sees while the shutter is open: the point there at
-// share `s` of that time is now on the wheel turned back by `s` and carried back by the car.
+// time `s` is now on the wheel turned back by `s` and carried back by the car. `s` runs from -1
+// to 1, as the blur's straight lines do: a pixel's speed there is what it moves in half that time.
 
 const WB_MAX: u32 = 48u;
 const WB_FLAG: u32 = 0x10000u;
@@ -11,6 +12,10 @@ const WB_FLAG: u32 = 0x10000u;
 // is something else: a fender, a person.
 const WB_FACE_SLACK_M: f32 = 0.012;
 const WB_TREAD_SLACK_M: f32 = 0.02;
+// Inside this share of the radius a rim is open, and what shows through it belongs to the wheel.
+const WB_OPEN: f32 = 0.75;
+// What hides the wheel from no further in front of it is the car's own body.
+const WB_BODY_M: f32 = 0.5;
 const WB_MAX_TAPS: f32 = 40.0;
 
 struct WbWheel {
@@ -53,26 +58,26 @@ fn wb_turned(v: vec3<f32>, axis: vec3<f32>, angle: f32) -> vec3<f32> {
 // Where a pixel's ray (1 m deep) meets the wheel when the pixel's surface is `z` deep.
 // xyz from the hub; w 1 on the face or seen through it, 2 on the tread, 0 not this wheel.
 fn wb_point(hub: vec4<f32>, axle: vec4<f32>, ray: vec3<f32>, z: f32) -> vec4<f32> {
+    let there = ray * z - hub.xyz;
+    let along = dot(there, axle.xyz);
+    let out = length(there - axle.xyz * along);
+    let solid = abs(along) <= axle.w + WB_TREAD_SLACK_M && out <= hub.w + WB_TREAD_SLACK_M && out >= 0.5 * hub.w;
     let side = select(1.0, -1.0, dot(hub.xyz, axle.xyz) > 0.0);
     let middle = hub.xyz + axle.xyz * (side * axle.w);
     let toward = dot(ray, axle.xyz);
     if (abs(toward) > 1e-4) {
         let deep = dot(middle, axle.xyz) / toward;
         let at = ray * deep - middle;
-        if (deep > 0.0 && dot(at, at) <= hub.w * hub.w && z >= deep - WB_FACE_SLACK_M) {
+        // The tyre's shoulder is round, so near the rim of the face the road beside it shows.
+        let reach = hub.w * select(WB_OPEN, 1.0, solid);
+        if (deep > 0.0 && dot(at, at) <= reach * reach && z >= deep - WB_FACE_SLACK_M) {
             return vec4<f32>(ray * deep - hub.xyz, 1.0);
         }
     }
-    let at = ray * z - hub.xyz;
-    let along = dot(at, axle.xyz);
-    let out = length(at - axle.xyz * along);
-    if (abs(along) <= axle.w + WB_TREAD_SLACK_M && out <= hub.w + WB_TREAD_SLACK_M && out >= 0.5 * hub.w) {
-        return vec4<f32>(at, 2.0);
-    }
-    return vec4<f32>(0.0);
+    return select(vec4<f32>(0.0), vec4<f32>(there, 2.0), solid);
 }
 
-// Where the point that passes `at` at share `s` (-0.5 to 0.5) of the open shutter is now.
+// Where the point that passes `at` at time `s` of the open shutter is now.
 fn wb_now(at: vec3<f32>, axis: vec3<f32>, turn: f32, moved: vec3<f32>, s: f32) -> vec3<f32> {
     return wb_turned(at - moved * s, axis, -turn * s);
 }
@@ -136,6 +141,18 @@ fn wb_tap(at: vec3<f32>, face: bool) -> vec4<f32> {
     return select(vec4<f32>(c, 1.0), vec4<f32>(0.0), any(c != c));
 }
 
+// What a car that moves across the view shows at `at` from the eye in place of its wheel, whose
+// face is `deep` there: its body or the road beside it. w 0 where the wheel is, and where
+// something stands well in front of the car.
+fn wb_beside(at: vec3<f32>, deep: f32) -> vec4<f32> {
+    let qi = clamp(vec2<i32>(floor(wb_pixel(at).xy)), vec2<i32>(0), vec2<i32>(mb.size.xy) - vec2<i32>(1));
+    if ((textureLoad(mb_vel_px_in, qi, 0).r & WB_FLAG) != 0u || mb_view_depth(qi) < deep - WB_BODY_M) {
+        return vec4<f32>(0.0);
+    }
+    let c = max(textureLoad(mb_src, qi, 0).rgb, vec3<f32>(0.0));
+    return select(vec4<f32>(c, 1.0), vec4<f32>(0.0), any(c != c));
+}
+
 // The light a wheel's pixel gathers. `moved_px` is the hub's move (`wb_hub_px`).
 fn wb_gather(p: vec2<i32>, here: vec3<f32>, moved_px: vec2<f32>) -> vec3<f32> {
     let hit = wb_find(vec2<f32>(p) + 0.5, mb_view_depth(p));
@@ -144,13 +161,13 @@ fn wb_gather(p: vec2<i32>, here: vec3<f32>, moved_px: vec2<f32>) -> vec3<f32> {
     }
     let w = wb.list[hit.wheel];
     let full = 6.2831853;
-    let turn = clamp(w.pace.x * skyu.taa.w * mb.tiles.z, -full, full);
+    let turn = clamp(w.pace.x * skyu.taa.w * mb.tiles.z, -0.5 * full, 0.5 * full);
     let deep = max(dot(w.hub.xyz + hit.at, wb.ahead.xyz), 1e-2);
     // metres to pixels at the wheel's depth, and the car's move as metres across the view
     let m_px = 0.5 * mb.size.y * sqrt(wb.up.w) / deep;
     let moved = (normalize(wb.right.xyz) * moved_px.x - normalize(wb.up.xyz) * moved_px.y) / m_px;
     let out = length(hit.at - w.axle.xyz * dot(hit.at, w.axle.xyz));
-    let path = out * abs(turn) * m_px + length(moved_px);
+    let path = 2.0 * (out * abs(turn) * m_px + length(moved_px));
     if (path < MB_MIN_SPEED_PX) {
         return here;
     }
@@ -159,14 +176,22 @@ fn wb_gather(p: vec2<i32>, here: vec3<f32>, moved_px: vec2<f32>) -> vec3<f32> {
     let noise = sky_ign(vec2<f32>(p) + vec2<f32>(f32(skyu.flags.y & 15u) * 5.588238));
     // A fender or a post can hide a part of the arc. The rest of the ring stands in for it once
     // the wheel turns fast; without it a pixel beside the post keeps the one spoke it can see.
-    let rest = smoothstep(0.0873, 0.698, abs(turn)); // 5 to 40 degrees
+    let rest = smoothstep(0.0873, 0.698, 2.0 * abs(turn)); // 5 to 40 degrees
+    let crosses = length(moved_px) >= MB_MIN_SPEED_PX;
     var sum = vec4<f32>(0.0);
     for (var i = 0.0; i < taps; i = i + 1.0) {
-        let s = (i + noise) / taps - 0.5;
+        let s = 2.0 * (i + noise) / taps - 1.0;
+        if (crosses) {
+            let beside = wb_beside(w.hub.xyz + hit.at - moved * s, deep);
+            if (beside.w > 0.0) {
+                sum = sum + beside;
+                continue;
+            }
+        }
         var c = wb_tap(w.hub.xyz + wb_now(hit.at, w.axle.xyz, turn, moved, s), hit.face);
         if (c.w < 0.5 && rest > 0.0) {
             let u = fract((i + noise) * 0.61803399);
-            let past = 0.5 * abs(turn) + max(full - abs(turn), 0.5 * full) * u;
+            let past = abs(turn) + max(full - 2.0 * abs(turn), 0.5 * full) * u;
             c = rest * wb_tap(w.hub.xyz + wb_turned(hit.at, w.axle.xyz, past), hit.face);
         }
         sum = sum + c;

@@ -103,6 +103,69 @@ fn light_by_cause_kernels_validate_and_add_no_buffer() {
     assert_eq!(count(true), count(false), "no buffer more");
 }
 
+/// With `--bounce-by-ray` the kernel that lights the hits validates, with and without the
+/// regions and with the wide targets, fits the stage and holds the ray; without it, and in
+/// every other kernel, not one word of it.
+#[test]
+fn bounce_by_ray_kernels_validate_and_fit_the_stage() {
+    let seen = std::cell::Cell::new(0);
+    crate::bounce_by_ray::with_launched(|| each(|kernel, entry, text, _| {
+        if kernel == "light" && text.contains("br_incoming(") {
+            let buffers = validate(text, entry);
+            assert!(buffers <= BUFFERS, "{kernel} {entry}: {buffers} buffers");
+            validate(&wide::source(text, 65_535), entry);
+            assert!(text.contains("@binding(32)") && text.contains("if (br_how != 1u) { rc_mb = lh_bounce("));
+            seen.set(seen.get() + 1);
+        } else {
+            assert!(!text.contains("br_"), "{kernel}");
+        }
+    }));
+    assert!(seen.get() >= 6, "{}", seen.get());
+    each(|kernel, _, text, _| assert!(!text.contains("br_"), "{kernel}"));
+}
+
+/// With `--one-light-cache` the kernel of the missed rays asks the world probes behind a bit
+/// and validates; without it, not one word of it.
+#[test]
+fn one_light_cache_miss_kernels_validate_and_fit_the_stage() {
+    let seen = std::cell::Cell::new(0);
+    crate::one_light_cache::with_launched(|| each(|kernel, entry, text, _| {
+        if kernel == "miss" {
+            let buffers = validate(text, entry);
+            assert!(buffers <= BUFFERS, "{kernel} {entry}: {buffers} buffers");
+            validate(&wide::source(text, 65_535), entry);
+            // only the lighting of `--dynamic-lighting` leaves the hits' sky out, and only
+            // there does the set bind the tags (hit_cache.rs `NO_SKY`)
+            if text.contains("let hit_sky_eff = 0.0;") {
+                assert!(text.contains("if (ol_asks()) { directional = lrc_gather(world,o,d,h);"), "{kernel}");
+                seen.set(seen.get() + 1);
+            } else {
+                assert!(!text.contains("ol_asks"), "{kernel}");
+            }
+        } else {
+            assert!(!text.contains("ol_asks"), "{kernel}");
+        }
+    }));
+    assert!(seen.get() >= 6, "{}", seen.get());
+    each(|kernel, _, text, _| assert!(!text.contains("ol_asks"), "{kernel}"));
+}
+
+/// With `--bounce-by-ray` alone the lookup counts and tries nothing of `--one-light-cache`.
+#[test]
+fn one_light_cache_off_leaves_the_bounce_lookup_without_its_tally() {
+    for (one_light, want) in [(false, "const BR_ONE_LIGHT: bool = false;"), (true, "const BR_ONE_LIGHT: bool = true;")] {
+        let seen = std::cell::Cell::new(0);
+        let run = || each(|_, _, text, _| {
+            if text.contains("fn br_cell(") {
+                assert!(text.contains(want) && text.contains("if (BR_ONE_LIGHT) { br_tally(10u + k); }"));
+                seen.set(seen.get() + 1);
+            }
+        });
+        if one_light { crate::one_light_cache::with_launched(run) } else { crate::bounce_by_ray::with_launched(run) }
+        assert!(seen.get() > 0, "{one_light}");
+    }
+}
+
 #[test]
 fn lumen_hit_regions_are_off_until_named() {
     assert!(!Experiment::hit_regions().build() || lab::enabled());

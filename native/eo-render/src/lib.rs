@@ -61,9 +61,13 @@ pub mod surface_ranges; // (SU1) the surface validator: drawn pavement albedos a
 pub mod cc0; // the CC0 scanned sets
 pub mod virtual_texture;
 pub mod city_bins; // (`--city-bins`)
+pub mod hex_skip; // (`--hex-weight-skip`)
 pub mod city_clusters; // (`--city-clusters`)
 pub mod city_counts; // (`--city-counts`)
 pub mod light_by_cause; // (`--light-by-cause`)
+pub mod bounce_by_ray; // (`--bounce-by-ray`)
+pub mod one_light_cache; // (`--one-light-cache`)
+pub mod lamps_once; // (`--listed-lamps-once`)
 pub mod model_lods; // (`--model-lods`)
 pub mod glass_runs; // (`--glass-by-material`)
 pub mod seamless_detail; // (`--seamless-detail`) no light grid where the close-range grain repeats
@@ -130,6 +134,8 @@ mod metal_energy_tests;
 #[cfg(test)]
 mod wgsl_cpu; // a function of an assembled shader, run on the CPU
 #[cfg(test)]
+mod props_leaf_relief_tests;
+#[cfg(test)]
 mod car_material_tests; // (CM1) the cars' material harness: paint furnace, glints, lamp chromaticity
 pub mod car_records; // (CM2) the car shader's look constants from the car records (eo-agents data/car-finishes.json)
 pub mod materials_live; // material records edited while the game runs, on the agents' buffer
@@ -181,6 +187,7 @@ pub mod props_leaf_vein; // (`--leaf-venation`, opt-in) the leaves' venation pro
 pub mod props_yards; // the rear-yard fence's model (`--yard-detail`)
 pub mod props_page_cull; // (`--posed-page-cull`) the sun pages' own prop lists
 pub mod shadow_local; // (`--local-shadow-updates`) a write drops only the sun pages it can change
+pub mod ray_guards; // (`--mirror-shell-late`, `--leaf-query-cards-only`) rays not worth tracing
 pub mod reflect_read_only; // (`--reflect-read-only`) no reflection ray the composite never reads
 pub mod veg_family; // the vegetation families: every props render model's family, or not a plant (VEGETATION-PLAN V0)
 pub mod yards; // the rear yards' ground classes in the terrain's shader (`--yard-detail`)
@@ -207,8 +214,16 @@ pub mod window_joinery; // (`--window-joinery`) the frame round a pane, filtered
 #[cfg(test)]
 mod window_suite_tests; // every window switch at once
 pub mod pane_weather; // (`--pane-weather`) rain on window glass, and condensation inside it
+pub mod room_glass; // (`--room-glass`) a clock's glass mirrors its room, not the sky
+pub mod lamp_glow; // (`--no-lamp-glow`) a lamp's face at night and in mirrors
 pub mod indoor_white; // (`--indoor-white`) the camera's white in a room
+pub mod building_hours; // who is where and which lamps are on by the hour, from published schedules
+pub mod window_habits; // (`--window-habits`) lamps, coverings and televisions as people keep them
+pub mod furnished_rooms; // (`--furnished-rooms`) the lived-in rooms behind the windows
+pub mod room_people; // (`--room-people`) the people in the rooms behind the windows
+pub mod window_identity; // (both) one window is one window at every distance
 pub mod one_camera; // (`--one-camera`, CA1) one metered camera with a plain response
+pub mod one_lawn; // (`--one-lawn`) the clump lawn and its ground as one canopy
 pub mod sensor_noise; // (`--sensor-noise`, CA1/CA2) the one camera's sensor noise in place of the display grain
 pub mod camera_colour; // (`--camera-colour`, CA1/CA7) the camera's colour rendering, fitted to the colour match
 pub mod camera_curve; // (`--camera-curve`, CA7) one display tone curve on the lightness, fitted to the colour match
@@ -1761,6 +1776,7 @@ impl Renderer {
         let limits = d.limits();
         let n = init.multiplier.max(1);
         let rt_features = look::shader_features();
+        furnished_rooms::load(ctx.device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC)); // before any shader asks
         let uv_pairs = gltf_maps.map_or(&[][..], |atlas| atlas.uv_pairs.as_slice());
         let (mut city_features, gltf_maps) = prepare_gltf_materials(ctx, init.materials, gltf_maps)?;
         // Prop and agent libraries have independent materials and shader features.
@@ -3002,10 +3018,10 @@ impl Renderer {
         self.hybrid_rooms.is_some()
     }
 
-    /// (`--hybrid-rooms`) Register one resident 128 m `RUNG_NEAR` tile's Tier A rooms.
-    pub fn register_hybrid_rooms(&self, queue: &wgpu::Queue, tile_id: u32, rooms: &[eo_kit::interiors::PlannedRoom]) {
+    /// (`--hybrid-rooms`) Register one resident 128 m `RUNG_NEAR` tile's Tier A rooms, and the windows of each (window_identity.rs).
+    pub fn register_hybrid_rooms(&self, queue: &wgpu::Queue, tile_id: u32, rooms: &[eo_kit::interiors::PlannedRoom], glass: &[Vec<hybrid_rooms::HrInstance>]) {
         if let Some(hr) = &self.hybrid_rooms {
-            hr.register_tile(queue, tile_id, rooms);
+            hr.register_tile(queue, tile_id, rooms, glass);
         }
     }
 
@@ -3625,6 +3641,10 @@ impl Renderer {
     /// Vertices rewritten in place: the pages under their old and new places are
     /// dropped (`--local-shadow-updates`, shadow_local.rs); else every page.
     fn vertices_placed(&self, vertex_at: u32, vertices: &[Vertex]) {
+        // (`--city-clusters`) a box over a rewritten vertex may not hold
+        if let Some(c) = self.city_clusters() {
+            c.touched(vertex_at..vertex_at + vertices.len() as u32);
+        }
         let change = if shadow_local::on() && self.multiplier <= 1 {
             self.placed.lock().unwrap().write(vertex_at, vertices)
         } else {
@@ -3647,6 +3667,9 @@ impl Renderer {
         let size = std::mem::size_of::<Vertex>() as u64;
         let first = offset / size;
         self.placed.lock().unwrap().forget(first as u32, ((offset + len).div_ceil(size) - first) as u32);
+        if let Some(c) = self.city_clusters() {
+            c.touched(first as u32..(offset + len).div_ceil(size) as u32);
+        }
     }
 
     /// A staged copy landed in `buf` (the upload stager).
@@ -4295,6 +4318,24 @@ impl Renderer {
         self.cc0.clear_headers(&ctx.queue);
         self.rebuild_draw_bgs(&ctx.device);
         b
+    }
+
+    /// Writes the CC0 tables again while the game runs (the lab's A/B of a set), and tells the
+    /// bins which records carry a tag now. `false`: the tables are not attached.
+    pub fn cc0_write_tables(&self, queue: &wgpu::Queue, mats: &[u8], layers: &[u8]) -> bool {
+        let Some((mats_buf, layers_buf)) = self.cc0.table_buffers() else { return false };
+        self.cc0.clear_height_max(queue); // (`--hex-weight-skip`) other scans now
+        queue.write_buffer(mats_buf, 0, mats);
+        queue.write_buffer(layers_buf, 0, layers);
+        if let Some(b) = &self.city_bins {
+            b.tags_written(queue, bytemuck::cast_slice(mats));
+        }
+        true
+    }
+
+    /// (`--hex-weight-skip`) The largest height of each loaded scan, by layer.
+    pub fn cc0_height_max(&self, queue: &wgpu::Queue, most: &[(u32, f32)]) {
+        self.cc0.write_height_max(queue, most);
     }
 
     /// every layer is written: the tables, the switch, and the arrays bound in group 0.
@@ -6193,24 +6234,32 @@ impl Renderer {
             // `rt_gi`, `rt_reflect`, and `rt_composite` sample it this frame.
             if let (Some(rc), Some((_, eye, _, _))) = (&self.radiance_cache, self.look.current_camera()) {
                 let frame_idx = self.rc_frame.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                if lab::leaves_out(lab::part::SURFACE_CACHE) {
+                // (`--one-light-cache` bit 16) nobody reads the probes or cards in this frame
+                let choice = one_light_cache::frame_choice(!ug.below_street && water.is_some_and(|w| w.wants_probes(eye)));
+                let idle = choice.idle;
+                if idle || lab::leaves_out(lab::part::SURFACE_CACHE) {
                     lighting::empty_span(enc, probe_ts, lighting::Q_LUMEN_CARDS, "Lumen surface cache (left out)");
                     lighting::empty_span(enc, probe_ts, lighting::Q_LUMEN_RADIOSITY, "Lumen radiosity (left out)");
                 } else if rc.lumen_radiance_cache_active() {
                     scene.refresh_lumen_surface_cache(enc, probe_ts);
                 }
-                if lab::leaves_out(lab::part::RADIANCE_CACHE) {
+                if idle || lab::leaves_out(lab::part::RADIANCE_CACHE) {
                     lighting::empty_span(enc, probe_ts, lighting::Q_LUMEN_RADIANCE, "radiance cache (left out)");
                     lighting::empty_span(enc, probe_ts, lighting::Q_LUMEN_REVALIDATE, "radiance cache check (left out)");
                 } else {
                     rc.encode_observed_with_look(&self.queue, enc, eye, scene, &self.look, ug.below_street, frame_idx, probe_ts);
                 }
                 if let Some(w) = water {
-                    w.resolve_water_gi(enc, scene, rc, eye, frame_idx);
+                    // (`--one-light-cache`) probes that have not filled since a stop are not read
+                    if choice.water_reads {
+                        w.resolve_water_gi(enc, scene, rc, eye, frame_idx);
+                    } else {
+                        w.invalidate_water_gi();
+                    }
                 }
                 // (`--hero-bounce-light`) the near people are drawn after the composite
                 if let Some(h) = self.agents.get().and_then(|a| a.hero()) {
-                    h.encode_bounce_light(enc, scene, rc);
+                    h.encode_bounce_light(enc, scene, rc, self.rt_gi.as_ref().and_then(|g| g.hit_cells()).map(|c| c.lookup()));
                 }
             }
             let rc_bg = self.radiance_cache.as_ref().map(|rc| rc.sample_bind_group());
@@ -6552,7 +6601,9 @@ impl Renderer {
             self.look.encode_ao_observed(enc, active_depth, &hdr, ts, samples.is_some())
         };
         let ao_layers = samples.and_then(|m| m.begin_ao(enc, self, ao_source?));
-        if let (Some(f), Some(rc), Some((scene, _, _)), false) = (&self.light_field, &self.radiance_cache, &rt, lab::leaves_out(lab::part::LIGHT_FIELD)) {
+        // (`--one-light-cache` bit 64) no feed: the occlusion target keeps the screen's own
+        let no_feed = lab::leaves_out(lab::part::LIGHT_FIELD) || one_light_cache::bits() & one_light_cache::FEED != 0;
+        if let (Some(f), Some(rc), Some((scene, _, _)), false) = (&self.light_field, &self.radiance_cache, &rt, no_feed) {
             f.encode_active(enc, scene, rc.sample_bind_group(), &self.look, active_depth, drs_active_size, lts); // (`--light-field`) the cache into the occlusion target
         } else {
             if let Some(f) = &self.light_field {

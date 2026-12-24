@@ -1,7 +1,8 @@
 //! (tests) Runs one function of an assembled shader on the CPU, from naga's own reading of it,
 //! so a test checks the numbers the shader's text gives with no graphics card. Scalars, vectors,
-//! structs, arrays, `if`, `switch`, loops, calls, private and buffer variables; no matrices,
-//! textures or derivatives: a function that needs one of those is given a value instead (`Shader::stub`).
+//! structs, arrays, matrices times vectors, `if`, `switch`, loops, calls, private and buffer variables,
+//! and whole-pixel reads and writes of a picture (`Shader::picture`); no samplers or derivatives: a
+//! function that needs one of those is given a value instead (`Shader::stub`).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -57,6 +58,13 @@ pub struct Shader {
     memory: RefCell<Vec<V>>,
     globals: RefCell<HashMap<Handle<naga::GlobalVariable>, usize>>,
     stubs: HashMap<String, V>,
+    pictures: RefCell<HashMap<Handle<naga::GlobalVariable>, Picture>>,
+}
+
+/// A texture without mips: its width, and what a read of each pixel gives, row by row.
+struct Picture {
+    width: usize,
+    px: Vec<V>,
 }
 
 struct Frame<'a> {
@@ -82,7 +90,36 @@ fn lanes(of: &[&V], f: &impl Fn(&[&V]) -> V) -> V {
 
 impl Shader {
     pub fn new(m: naga::Module) -> Self {
-        Self { m, memory: RefCell::default(), globals: RefCell::default(), stubs: HashMap::new() }
+        Self { m, memory: RefCell::default(), globals: RefCell::default(), stubs: HashMap::new(), pictures: RefCell::default() }
+    }
+
+    /// The texture `name` holds `px`, `width` to a row: a vec4 each, or a float in a depth texture.
+    pub fn picture(&self, name: &str, width: usize, px: Vec<V>) {
+        self.pictures.borrow_mut().insert(self.variable(name), Picture { width, px });
+    }
+
+    /// What `picture` or the shader wrote there.
+    pub fn picture_px(&self, name: &str) -> Vec<V> {
+        self.pictures.borrow()[&self.variable(name)].px.clone()
+    }
+
+    fn variable(&self, name: &str) -> Handle<naga::GlobalVariable> {
+        self.m.global_variables.iter().find(|(_, g)| g.name.as_deref() == Some(name)).unwrap_or_else(|| panic!("no variable {name}")).0
+    }
+
+    fn picture_of(&self, fr: &Frame, image: Handle<Ex>) -> Handle<naga::GlobalVariable> {
+        let Ex::GlobalVariable(g) = fr.f.expressions[image] else { panic!("a texture handed to a function is not read here") };
+        g
+    }
+
+    /// The pixel's place in the picture; None outside it.
+    fn pixel(of: &Picture, at: &V) -> Option<usize> {
+        let [x, y] = [0, 1].map(|k| match at.list()[k] {
+            V::I(x) => i64::from(x),
+            V::U(x) => i64::from(x),
+            ref v => panic!("not a pixel: {v:?}"),
+        });
+        (x >= 0 && y >= 0 && x < of.width as i64 && y < (of.px.len() / of.width) as i64).then(|| y as usize * of.width + x as usize)
     }
 
     /// Every call of `name` gives `v`.
@@ -110,6 +147,16 @@ impl Shader {
         self.zero(h)
     }
 
+    /// The memory held now: `forget` it back to this after calls whose locals are done with.
+    pub fn mark(&self) -> usize {
+        self.memory.borrow().len()
+    }
+
+    pub fn forget(&self, mark: usize) {
+        self.memory.borrow_mut().truncate(mark);
+        self.globals.borrow_mut().retain(|_, slot| *slot < mark);
+    }
+
     /// New memory holding `v`: a pointer to give a function, or to read after it.
     pub fn alloc(&self, v: V) -> V {
         self.memory.borrow_mut().push(v);
@@ -118,8 +165,7 @@ impl Shader {
 
     /// The shader's own variable `name`, zero until it is written.
     pub fn global(&self, name: &str) -> V {
-        let (h, _) = self.m.global_variables.iter().find(|(_, g)| g.name.as_deref() == Some(name)).unwrap_or_else(|| panic!("no variable {name}"));
-        V::Ptr(self.global_slot(h), vec![])
+        V::Ptr(self.global_slot(self.variable(name)), vec![])
     }
 
     pub fn load(&self, p: &V) -> V {
@@ -145,8 +191,17 @@ impl Shader {
         self.run(h, args)
     }
 
+    /// One turn of the compute shader `name`; `args` are its built-in inputs.
+    pub fn enter(&self, name: &str, args: Vec<V>) {
+        let e = self.m.entry_points.iter().find(|e| e.name == name).unwrap_or_else(|| panic!("no {name} in the shader"));
+        self.body(&e.function, args);
+    }
+
     fn run(&self, h: Handle<Function>, args: Vec<V>) -> Option<V> {
-        let f = &self.m.functions[h];
+        self.body(&self.m.functions[h], args)
+    }
+
+    fn body(&self, f: &Function, args: Vec<V>) -> Option<V> {
         if let Some(v) = self.stubs.get(f.name.as_deref().unwrap_or("")) {
             return Some(v.clone());
         }
@@ -231,6 +286,14 @@ impl Shader {
                     let (p, v) = (self.value(fr, *pointer), self.value(fr, *value));
                     self.store(&p, v);
                 }
+                Statement::ImageStore { image, coordinate, value, .. } => {
+                    let (at, v, g) = (self.value(fr, *coordinate), self.value(fr, *value), self.picture_of(fr, *image));
+                    let mut all = self.pictures.borrow_mut();
+                    let to = all.get_mut(&g).expect("a picture to write");
+                    if let Some(k) = Self::pixel(to, &at) {
+                        to.px[k] = v;
+                    }
+                }
                 Statement::Call { function, arguments, result } => {
                     let args = arguments.iter().map(|a| self.value(fr, *a)).collect();
                     let v = self.run(*function, args);
@@ -260,6 +323,17 @@ impl Shader {
                 let p = self.value(fr, *pointer);
                 self.load(&p)
             }
+            Ex::ImageLoad { image, coordinate, .. } => {
+                let (at, g) = (self.value(fr, *coordinate), self.picture_of(fr, *image));
+                let all = self.pictures.borrow();
+                let of = all.get(&g).unwrap_or_else(|| panic!("no picture in {:?}", self.m.global_variables[g].name));
+                Self::pixel(of, &at).map_or_else(|| Self::nothing(&of.px[0]), |k| of.px[k].clone())
+            }
+            Ex::ImageQuery { image, query: naga::ImageQuery::Size { .. } } => {
+                let all = self.pictures.borrow();
+                let of = &all[&self.picture_of(fr, *image)];
+                V::L(vec![V::U(of.width as u32), V::U((of.px.len() / of.width) as u32)])
+            }
             Ex::ArrayLength(p) => {
                 let p = self.value(fr, *p);
                 V::U(self.load(&p).list().len() as u32)
@@ -283,6 +357,17 @@ impl Shader {
         let V::Ptr(slot, _) = self.alloc(v) else { unreachable!() };
         self.globals.borrow_mut().insert(h, slot);
         slot
+    }
+
+    /// A read outside a picture.
+    fn nothing(like: &V) -> V {
+        match like {
+            V::F(_) => V::F(0.0),
+            V::U(_) => V::U(0),
+            V::I(_) => V::I(0),
+            V::L(l) => V::L(l.iter().map(Self::nothing).collect()),
+            v => panic!("no pixel is {v:?}"),
+        }
     }
 
     fn scalar_zero(kind: ScalarKind) -> V {
@@ -349,6 +434,11 @@ impl Shader {
                 (UnaryOperator::BitwiseNot, V::U(x)) => V::U(!x),
                 (op, v) => panic!("{op:?} of {v:?}"),
             }),
+            Ex::Binary { op: Bin::Multiply, left, right } if matches!(get(*left), V::L(l) if matches!(l[0], V::L(_))) => {
+                let (m, v) = (get(*left), get(*right).floats());
+                let columns: Vec<Vec<f32>> = m.list().iter().map(V::floats).collect();
+                V::vec(&(0..columns[0].len()).map(|r| columns.iter().zip(&v).map(|(c, x)| c[r] * x).sum()).collect::<Vec<f32>>())
+            }
             Ex::Binary { op, left, right } => lanes(&[&get(*left), &get(*right)], &|v| Self::binary(*op, v[0], v[1])),
             Ex::Select { condition, accept, reject } => {
                 let (c, a, r) = (get(*condition), get(*accept), get(*reject));
@@ -373,6 +463,7 @@ impl Shader {
                 (ScalarKind::Uint, true, V::I(x)) => V::U(*x as u32),
                 (ScalarKind::Uint, true, V::B(x)) => V::U(*x as u32),
                 (ScalarKind::Uint, _, V::U(x)) => V::U(*x),
+                (ScalarKind::Uint, false, V::I(x)) => V::U(*x as u32),
                 (ScalarKind::Sint, true, V::F(x)) => V::I(*x as i32),
                 (ScalarKind::Sint, true, V::U(x)) => V::I(*x as i32),
                 (ScalarKind::Bool, true, V::U(x)) => V::B(*x != 0),
@@ -406,6 +497,11 @@ impl Shader {
             (Bin::Subtract, V::F(a), V::F(b)) => V::F(a - b),
             (Bin::Multiply, V::F(a), V::F(b)) => V::F(a * b),
             (Bin::Divide, V::F(a), V::F(b)) => V::F(a / b),
+            (Bin::Add, V::I(a), V::I(b)) => V::I(a.wrapping_add(*b)),
+            (Bin::Subtract, V::I(a), V::I(b)) => V::I(a.wrapping_sub(*b)),
+            (Bin::Multiply, V::I(a), V::I(b)) => V::I(a.wrapping_mul(*b)),
+            (Bin::Divide, V::I(a), V::I(b)) => V::I(a / b),
+            (Bin::And, V::I(a), V::I(b)) => V::I(a & b),
             (Bin::Add, V::U(a), V::U(b)) => V::U(a.wrapping_add(*b)),
             (Bin::Subtract, V::U(a), V::U(b)) => V::U(a.wrapping_sub(*b)),
             (Bin::Multiply, V::U(a), V::U(b)) => V::U(a.wrapping_mul(*b)),
@@ -464,9 +560,15 @@ impl Shader {
                 return V::vec(&[a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]);
             }
             Math::Unpack4x8snorm => return V::vec(&[0, 8, 16, 24].map(|k| (((of[0].u() >> k) as u8 as i8) as f32 / 127.0).max(-1.0))),
+            Math::Unpack2x16unorm => return V::vec(&[0, 16].map(|k| ((of[0].u() >> k) as u16) as f32 / 65535.0)),
             Math::Unpack2x16snorm => return V::vec(&[0, 16].map(|k| (((of[0].u() >> k) as u16 as i16) as f32 / 32767.0).max(-1.0))),
             Math::Unpack4x8unorm => return V::vec(&[0, 8, 16, 24].map(|k| f32::from((of[0].u() >> k) as u8) / 255.0)),
             Math::Unpack2x16unorm => return V::vec(&[0, 16].map(|k| f32::from((of[0].u() >> k) as u16) / 65535.0)),
+            Math::Unpack2x16float => return V::vec(&[0, 16].map(|k| crate::scene_light::f16_to_f32((of[0].u() >> k) as u16))),
+            Math::Pack2x16float => {
+                let v = of[0].floats();
+                return V::U(u32::from(crate::ambient_bake::f16_bits(v[0])) | u32::from(crate::ambient_bake::f16_bits(v[1])) << 16);
+            }
             Math::Normalize => {
                 let l = dot(&of[0], &of[0]).sqrt();
                 return V::vec(&of[0].floats().iter().map(|x| x / l).collect::<Vec<_>>());
@@ -477,6 +579,16 @@ impl Shader {
             if let (Math::Max | Math::Min, V::U(a), V::U(b)) = (fun, v[0], *v.get(1).unwrap_or(&v[0])) {
                 return V::U(if fun == Math::Max { *a.max(b) } else { *a.min(b) });
             }
+            if let V::I(a) = v[0] {
+                let of: Vec<i32> = v.iter().map(|v| if let V::I(x) = v { *x } else { panic!("{fun:?} of {v:?}") }).collect();
+                return V::I(match fun {
+                    Math::Max => *a.max(&of[1]),
+                    Math::Min => *a.min(&of[1]),
+                    Math::Clamp => *a.max(&of[1]).min(&of[2]),
+                    Math::Abs => a.abs(),
+                    f => panic!("not run here: {f:?}"),
+                });
+            }
             let x: Vec<f32> = v.iter().map(|v| v.f()).collect();
             V::F(match fun {
                 Math::Abs => x[0].abs(),
@@ -485,12 +597,14 @@ impl Shader {
                 Math::Clamp => x[0].max(x[1]).min(x[2]),
                 Math::Saturate => x[0].clamp(0.0, 1.0),
                 Math::Floor => x[0].floor(),
+                Math::Ceil => x[0].ceil(),
                 Math::Round => x[0].round_ties_even(),
                 Math::Fract => x[0] - x[0].floor(),
                 Math::Exp => x[0].exp(),
                 Math::Log => x[0].ln(),
                 Math::Pow => x[0].powf(x[1]),
                 Math::Sqrt => x[0].sqrt(),
+                Math::InverseSqrt => 1.0 / x[0].sqrt(),
                 Math::Sin => x[0].sin(),
                 Math::Cos => x[0].cos(),
                 Math::Sign => if x[0] == 0.0 { 0.0 } else { x[0].signum() },

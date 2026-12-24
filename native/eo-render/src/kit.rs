@@ -1369,6 +1369,8 @@ pub struct CookStats {
     /// (`--front-fittings`, near rung) the items appended to the pack, and their lamps.
     pub fits: Vec<crate::fittings::PackFit>,
     pub lights: Vec<crate::shop_lights::GpuShopLight>,
+    /// (window_identity.rs, near rung) the windows of each of the pack's rooms.
+    pub glass: Vec<Vec<crate::hybrid_rooms::HrInstance>>,
 }
 
 /// Extend solid concrete/stone retaining plinths down to the drawn hillside
@@ -2744,7 +2746,7 @@ pub struct KitRuntime {
     )>,
     /// (`--hybrid-rooms`) each uploading `RUNG_NEAR` tile's Tier A 3D rooms,
     /// registered into `Renderer::hybrid_rooms` when resident and evicted with the tile.
-    rooms_pending: HashMap<u32, Vec<eo_kit::interiors::PlannedRoom>>,
+    rooms_pending: HashMap<u32, (Vec<eo_kit::interiors::PlannedRoom>, Vec<Vec<crate::hybrid_rooms::HrInstance>>)>,
     /// Reusable per-frame scratch sets (`update`) to avoid heap allocations.
     wanted_scratch: HashSet<(u32, u8)>,
     gone_scratch: HashSet<(u32, u8)>,
@@ -3432,6 +3434,9 @@ impl KitRuntime {
                     };
                     let mut arrival = load_pack(&ctx, tile, rung);
                     crate::tower_glass::stamp_pack(&mut arrival.pack, &ctx.set);
+                    if rung == RUNG_NEAR && crate::window_identity::kept() {
+                        arrival.stats.glass = crate::window_identity::room_glass(&arrival.pack, &ctx.set);
+                    }
                     let mut arrival = arrival.into_upload_for_glass(worker_split_glass.then_some(ctx.set.palette_glass.as_slice()));
                     let source_vertices = arrival.nv;
                     let clusters = crate::cluster_draw::kit::Upload::build(
@@ -4122,6 +4127,7 @@ impl KitRuntime {
             // register phantom Tier A rooms.
             let raw_rooms = std::mem::take(&mut a.pack.rooms);
             let mut active_rooms = Vec::with_capacity(raw_rooms.len());
+            let mut active_glass = vec![];
             for b in &a.pack.buildings {
                 if b.room_count == 0 {
                     continue;
@@ -4136,10 +4142,11 @@ impl KitRuntime {
                 let e = (s + b.room_count as usize).min(raw_rooms.len());
                 if s < e {
                     active_rooms.extend_from_slice(&raw_rooms[s..e]);
+                    active_glass.extend_from_slice(a.stats.glass.get(s..e).unwrap_or_default());
                 }
             }
             if !active_rooms.is_empty() {
-                self.rooms_pending.insert(tile_id, active_rooms);
+                self.rooms_pending.insert(tile_id, (active_rooms, active_glass));
             }
         }
         let pack = &a.pack;
@@ -4342,8 +4349,8 @@ impl KitRuntime {
                 if let Some(panes) = self.plan_panes_pending.remove(&key.0) {
                     self.plan_panes.insert(key.0, panes);
                 }
-                if let Some(rooms) = self.rooms_pending.remove(&key.0) {
-                    renderer.register_hybrid_rooms(queue, key.0, &rooms);
+                if let Some((rooms, glass)) = self.rooms_pending.remove(&key.0) {
+                    renderer.register_hybrid_rooms(queue, key.0, &rooms, &glass);
                 } else if renderer.hybrid_rooms_live() {
                     renderer.evict_hybrid_rooms(queue, key.0);
                 }

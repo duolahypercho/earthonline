@@ -123,6 +123,8 @@ struct Restore;
 impl Drop for Restore {
     fn drop(&mut self) {
         set_on(false);
+        set_models_on(false);
+        indexed::set_first_slots(indexed::FIRST);
         set_limit(CAP);
         crate::city_bins::set_on(false);
         crate::city_solid::set_on(false);
@@ -131,8 +133,47 @@ impl Drop for Restore {
     }
 }
 
+/// `step`: the lab's `city_clusters`; ten more: with the models' clusters.
 fn toggles(step: u32) {
-    crate::lab::set_toggles(Some([("city_solid", 1), ("city_bins", 1), ("city_clusters", step)].map(|(k, v)| (k.to_string(), v.to_string())).into()));
+    let all = [("city_solid", 1), ("city_bins", 1), ("city_clusters", step % MODELS), ("cluster_models", step / MODELS)];
+    crate::lab::set_toggles(Some(all.map(|(k, v)| (k.to_string(), v.to_string())).into()));
+}
+
+const MODELS: u32 = 10;
+
+/// `--cluster-models`: models against their lists, the index buffer starting at
+/// two clusters so that it grows, with what does not fit left to the lists.
+#[test]
+#[ignore = "requires a ray-query GPU: builds the city's shaders; run it alone"]
+fn city_clusters_draw_the_models_with_the_same_ids_depth_and_gbuffer_gpu() {
+    let _restore = Restore;
+    set_models_on(true);
+    indexed::set_first_slots(2);
+    compare(models(city()), [1, 1 + MODELS]);
+}
+
+/// Model objects of more than one cluster (by vertices: a box has two a
+/// triangle), two of them with one index list, faces on one plane within a
+/// cluster, across clusters and across objects, small far ones and a hidden one.
+fn models(mut c: City) -> City {
+    let block = |x: f32, z: f32, tint: u32| {
+        let mut boxes: Vec<_> = (0..30u32)
+            .map(|k| {
+                let (i, j) = ((k % 6) as f32 * 0.45, (k / 6) as f32 * 0.45);
+                ([x + i, 0.1 + j, z - 0.3], [x + i + 0.4, 0.5 + j, z], 0xff40_70a0 + tint + (k % 5) * 0x0008_0408)
+            })
+            .collect();
+        boxes[29] = boxes[1];
+        boxes
+    };
+    c.add(ObjectKind::Model, 3, &block(-3.0, -5.0, 0));
+    c.add(ObjectKind::Model, 4, &block(-2.1, -5.0, 0x0020_0000));
+    for k in 0..20 {
+        let x = -9.0 + k as f32 * 0.9;
+        c.add(ObjectKind::Model, 3, &[([x, 6.0, -60.0], [x + 0.4, 9.0, -59.5], 0xff80_a0c0)]);
+    }
+    c.add(ObjectKind::Model, 4, &[([-1.0, 0.2, -40.0], [1.0, 1.0, -39.0], 0xff80_a0c0)]);
+    c
 }
 
 #[test]
@@ -278,6 +319,10 @@ fn compare(c: City, steps: [u32; 2]) {
             let [early, late] = r.city_clusters().unwrap().last_counts(&ctx);
             assert!(early[0] + late[0] > before_early[0] + before_late[0], "{name}: step {} took no more draws", steps[1]);
             println!("  {name}: candidates, drawn, triangles, left to the lists: early {early:?}, late {late:?}");
+            if steps[1] >= MODELS {
+                let m = &r.city_clusters_status().unwrap()["models"];
+                assert!(m["index_grown"].as_u64() > Some(0) && m["table_objects"].as_u64() > Some(20), "{name}: {m}");
+            }
             assert!(early[1] + late[1] > 0, "{name}: no cluster was drawn: early {early:?}, late {late:?}");
             if name.contains("after a cut") {
                 assert!(late[1] > 0, "{name}: the late lists' clusters took no part: early {early:?}, late {late:?}");

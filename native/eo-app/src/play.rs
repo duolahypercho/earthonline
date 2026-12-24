@@ -1336,6 +1336,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if eo_landmarks::vegetation::PLANT_DETAIL_SWITCHES.contains(&s) => {} // read by its crate (the near-plant detail pass)
             "--open-scrub" => {} // read by eo-render (vegetation_models::open_scrub)
             "--sward-light" | "--no-sward-light" => {} // read by eo-render (lawn_blades_sward_light.rs)
+            "--one-lawn" | "--no-one-lawn" => {} // read by eo-render (one_lawn.rs)
             s if eo_render::props_leaf_vein::SWITCHES.contains(&s) => {} // read by its crate (the leaves' venation programs)
             s if s == eo_landmarks::park_verge_life::NO_SWARD_PARK_MAP_SWITCH => {} // read by its crate (with --turf-sward, the park's open lawn in the sward's lawn map)
             // a timing switch of the free camera's bench (main.rs); never in play
@@ -1390,6 +1391,9 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if eo_render::model_lods::accepts(s) => {} // read by eo-render (model_lods.rs)
             s if eo_render::glass_runs::accepts(s) => {} // read by eo-render (glass_runs.rs)
             s if eo_render::light_by_cause::accepts(s) => {} // read by eo-render (light_by_cause.rs)
+            s if eo_render::bounce_by_ray::accepts(s) => {} // read by eo-render (bounce_by_ray.rs)
+            s if eo_render::one_light_cache::accepts(s) => {} // read by eo-render (one_light_cache.rs)
+            s if eo_render::lamps_once::accepts(s) => {} // read by eo-render (lamps_once.rs)
             s if eo_render::seamless_detail::accepts(s) => {} // read by eo-render (seamless_detail.rs)
             s if eo_render::own_detail::accepts(s) => {} // read by eo-render (own_detail.rs)
             s if eo_render::probe_handover::accepts(s) => {} // read by eo-render (probe_handover.rs)
@@ -1405,6 +1409,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if eo_render::probe_rest::accepts(s) => {} // read by eo-render (probe_rest.rs)
             s if eo_render::city_bins::old_light::accepts(s) => {} // read by eo-render (city_bins/old_light.rs)
             s if eo_render::city_bins::surfaces::accepts(s) => {} // read by eo-render (city_bins/surfaces.rs)
+            s if eo_render::hex_skip::accepts(s) => {} // read by eo-render (hex_skip.rs)
             s if eo_render::city_bins::folds::accepts(s) => {} // read by eo-render (city_bins/folds.rs)
             s if eo_render::agents::accepts_by_kind(s) => {} // read by eo-render (agents/by_kind.rs)
             s if eo_render::receivers_first::accepts(s) => {} // read by eo-render (receivers_first.rs)
@@ -1414,6 +1419,9 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if eo_render::props_page_cull::accepts(s) => {} // read by eo-render (props_page_cull.rs)
             s if eo_render::shadow_local::accepts(s) => {} // read by eo-render (shadow_local.rs)
             s if eo_render::reflect_read_only::accepts(s) => {} // read by eo-render (reflect_read_only.rs)
+            s if crate::startup::TILE_RELEASE_SWITCHES.contains(&s) => {} // read by startup.rs
+            s if eo_render::ray_guards::accepts(s) => {} // read by eo-render (ray_guards.rs)
+            s if eo_render::water::near_fine::accepts(s) => {} // read by eo-render (water/near_fine.rs)
             s if eo_render::light_field::accepts_history(s) => {} // read by eo-render (light_field/history.rs)
             s if eo_render::rt_scene::local::accepts(s) => {} // read by eo-render (rt_scene/local.rs)
             s if eo_render::rt_scene::refit::accepts(s) => {} // read by eo-render (rt_scene/refit.rs)
@@ -1459,6 +1467,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-vol-sky-state" | "--no-measured-aerosol" | "--no-wb-high-sun" => {} // eo-look daylight crate switches
             "--sky-fit" | "--no-sky-fit" => {} // eo-look features::sky_fit (the clear sky inside the CIE clear skies)
             "--overcast-measured" | "--no-overcast-measured" => {} // eo-look features::overcast_measured (no display lift of a dry overcast sky)
+            "--overcast-sky-light" | "--no-overcast-sky-light" => {} // eo-look features::overcast_sky_light (under cloud the fill takes the drawn sky's colour)
             "--deck-law" | "--no-deck-law" => {} // eo-look features::deck_law (a dry deck from its optical depth under the CIE overcast law)
             "--spectral-air" | "--no-spectral-air" => {} // eo-look features::spectral_air (the clear air's aerial perspective per colour channel, Koschmieder)
             "--wet-surfaces" | "--no-wet-surfaces" => wet_surfaces = Some(s == "--wet-surfaces"),
@@ -1750,6 +1759,8 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--car-own-drive" | "--no-car-own-drive" => eo_player::vehicle::settings::set_own_drive(s == "--car-own-drive"),
             // (`--crash-drive`; off in the play look too) a crash changes how the car drives (main.rs)
             "--crash-drive" | "--no-crash-drive" => eo_player::vehicle::settings::set_crash_drive(s == "--crash-drive"),
+            // (`--crash-crumple`; off in the play look too) a car folds up against what it hits (main.rs)
+            "--crash-crumple" | "--no-crash-crumple" => eo_player::vehicle::settings::set_crash_crumple(s == "--crash-crumple"),
             // (`--crash-sound`; off in the play look too) what the cars strike and scrape is heard (main.rs)
             "--crash-sound" | "--no-crash-sound" => eo_player::impacts::set_crash_sound(s == "--crash-sound"),
             // (`--breakaway-props`; off in the play look too) street furniture that gives way to a car (main.rs)
@@ -1796,6 +1807,11 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             // the camera track's opt-in switches; eo-render reads each from the command line itself
             // (scene_light, one_camera, indoor_meter, sensor_noise, camera_colour, camera_curve)
             s if eo_render::indoor_meter::SWITCHES.contains(&s) => {}
+            s if eo_render::room_glass::SWITCHES.contains(&s) => {}
+            s if eo_render::furnished_rooms::SWITCHES.contains(&s) => {}
+            s if eo_render::window_habits::SWITCHES.contains(&s) => {}
+            s if eo_render::room_people::SWITCHES.contains(&s) => {}
+            s if eo_render::lamp_glow::SWITCHES.contains(&s) => {}
             s if eo_render::window_view::SWITCHES.contains(&s) => {}
             s if crate::shops::LIFE_SWITCHES.contains(&s) => {}
             s if eo_render::indoor_white::SWITCHES.contains(&s) => {}
@@ -7346,7 +7362,7 @@ mod house_tests {
     /// The camera track's opt-in switches parse in interactive play, each form.
     #[test]
     fn the_camera_switches_parse_in_play() {
-        for form in ["--scene-light-capture", "--no-scene-light-capture", "--indoor-meter", "--no-indoor-meter", "--window-view", "--no-window-view", "--cafe-life", "--no-cafe-life", "--indoor-white", "--no-indoor-white", "--facade-sun", "--no-facade-sun", "--reflected-city", "--no-reflected-city", "--tower-glass", "--no-tower-glass", "--pane-weather", "--no-pane-weather", "--window-joinery", "--no-window-joinery", "--insect-screens", "--no-insect-screens", "--open-windows", "--no-open-windows", "--one-camera", "--no-one-camera", "--sensor-noise", "--no-sensor-noise", eo_render::camera_colour::SWITCH, eo_render::camera_colour::SWITCH_OFF, eo_render::camera_curve::SWITCH, eo_render::camera_curve::SWITCH_OFF] {
+        for form in ["--scene-light-capture", "--no-scene-light-capture", "--indoor-meter", "--no-indoor-meter", "--room-glass", "--no-room-glass", "--furnished-rooms", "--no-furnished-rooms", "--window-habits", "--no-window-habits", "--room-people", "--no-room-people", "--lamp-glow", "--no-lamp-glow", "--window-view", "--no-window-view", "--cafe-life", "--no-cafe-life", "--indoor-white", "--no-indoor-white", "--facade-sun", "--no-facade-sun", "--reflected-city", "--no-reflected-city", "--tower-glass", "--no-tower-glass", "--pane-weather", "--no-pane-weather", "--window-joinery", "--no-window-joinery", "--insect-screens", "--no-insect-screens", "--open-windows", "--no-open-windows", "--one-camera", "--no-one-camera", "--sensor-noise", "--no-sensor-noise", eo_render::camera_colour::SWITCH, eo_render::camera_colour::SWITCH_OFF, eo_render::camera_curve::SWITCH, eo_render::camera_curve::SWITCH_OFF] {
             assert!(parse(&[form.to_string()]).is_ok(), "{form}");
         }
     }

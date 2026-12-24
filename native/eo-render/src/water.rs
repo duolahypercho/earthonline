@@ -145,6 +145,7 @@ pub const FEAT_BUBBLES: u32 = 65536;
 pub const FEAT_WATER_GI: u32 = 1 << 17;
 mod foam_cells;
 mod irradiance;
+pub mod near_fine; // (`--sea-near-fine`) the near patches' finer pyramid test
 mod projected;
 mod ppr_evidence;
 mod receiver_mask;
@@ -653,6 +654,7 @@ pub struct WaterGpu {
     count_buf: wgpu::Buffer,
     cull_plain: wgpu::ComputePipeline,
     cull_hzb: wgpu::ComputePipeline,
+    cull_near: Option<wgpu::ComputePipeline>,
     cull_bg: wgpu::BindGroup,
     draw_copy: wgpu::RenderPipeline,
     projected: Option<projected::Pipeline>,
@@ -762,6 +764,7 @@ pub(crate) struct LabWaterPipes {
     fft: [wgpu::ComputePipeline; 2],
     spec: [wgpu::ComputePipeline; 2],
     cull: [wgpu::ComputePipeline; 2],
+    cull_near: Option<wgpu::ComputePipeline>,
     ppr: wgpu::ComputePipeline,
     submerged: wgpu::RenderPipeline,
     draw: [wgpu::RenderPipeline; 2],
@@ -789,6 +792,10 @@ fn water_pipes(d: &wgpu::Device, l: &WaterLayouts, s: &WaterShape) -> LabWaterPi
     let plain_module = crate::pipeline_threads::module(&d, Some("water_cull.wgsl (plain)"), &plain_src);
     let hzb_module = crate::pipeline_threads::module(&d, Some("water_cull.wgsl (hzb)"), &hzb_src);
     let cull = [compute(&plain_module, &l.cull_plain, "water_cull"), compute(&hzb_module, &l.cull_hzb, "water_cull")];
+    let cull_near = near_fine::built().then(|| {
+        let module = crate::pipeline_threads::module(&d, Some("water_cull.wgsl (near fine)"), &near_fine::source(&hzb_src));
+        compute(&module, &l.cull_hzb, "water_cull")
+    });
     let ppr_src = {
         let raw = crate::wgsl!("water_ppr.wgsl");
         let body: std::borrow::Cow<'_, str> = if crate::look::shader_features().drs {
@@ -921,7 +928,7 @@ fn water_pipes(d: &wgpu::Device, l: &WaterLayouts, s: &WaterShape) -> LabWaterPi
             cache: None,
         })
     });
-    LabWaterPipes { fft, spec, cull, ppr, submerged, projected, draw: [draw_copy, draw_blend], spray, vel: vel_pipe }
+    LabWaterPipes { fft, spec, cull, cull_near, ppr, submerged, projected, draw: [draw_copy, draw_blend], spray, vel: vel_pipe }
 }
 
 impl WaterGpu {
@@ -934,7 +941,7 @@ impl WaterGpu {
     /// (the resident lab) Draw with `p` from now on; returns the pipelines drawn with until now.
     pub(crate) fn lab_pipes_swap(&mut self, p: LabWaterPipes) -> LabWaterPipes {
         use std::mem::replace as r;
-        let LabWaterPipes { fft: [rows, cols], spec: [init, ease], cull: [plain, hzb], ppr, submerged, projected, draw: [copy, blend], spray, vel } = p;
+        let LabWaterPipes { fft: [rows, cols], spec: [init, ease], cull: [plain, hzb], cull_near, ppr, submerged, projected, draw: [copy, blend], spray, vel } = p;
         let submerged = match self.submerged.as_mut() {
             Some((pipe, _)) => r(pipe, submerged),
             None => submerged,
@@ -943,6 +950,7 @@ impl WaterGpu {
             fft: [r(&mut self.fft_rows, rows), r(&mut self.fft_cols, cols)],
             spec: [r(&mut self.spec_init, init), r(&mut self.spec_ease, ease)],
             cull: [r(&mut self.cull_plain, plain), r(&mut self.cull_hzb, hzb)],
+            cull_near: r(&mut self.cull_near, cull_near),
             ppr: r(&mut self.ppr_pipe, ppr),
             submerged,
             draw: [r(&mut self.draw_copy, copy), r(&mut self.draw_blend, blend)],
@@ -1508,7 +1516,7 @@ impl WaterGpu {
         let draw_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("water-draw"), bind_group_layouts: &[Some(&draw_bgl), Some(look.main_bind_group_layout())], immediate_size: 0 });
         let layouts = WaterLayouts { fft: fft_layout, spec: spec_layout, cull_plain: plain_layout, cull_hzb: hzb_layout, ppr: ppr_layout, draw: draw_layout };
         let shape = WaterShape { bits, look: look.options, output_format: look.output_format };
-        let LabWaterPipes { fft: [fft_rows, fft_cols], spec: [spec_init, spec_ease], cull: [cull_plain, cull_hzb], ppr: ppr_pipe, submerged, projected, draw: [draw_copy, draw_blend], spray, vel: vel_pipe } = water_pipes(d, &layouts, &shape);
+        let LabWaterPipes { fft: [fft_rows, fft_cols], spec: [spec_init, spec_ease], cull: [cull_plain, cull_hzb], cull_near, ppr: ppr_pipe, submerged, projected, draw: [draw_copy, draw_blend], spray, vel: vel_pipe } = water_pipes(d, &layouts, &shape);
         let submerged = Some((submerged, fld.clone()));
         // (the resident lab) what the pipelines are built again with.
         let lab = crate::lab::enabled().then(|| (layouts, shape, crate::look::shader_features()));
@@ -1560,6 +1568,7 @@ impl WaterGpu {
             count_buf,
             cull_plain,
             cull_hzb,
+            cull_near,
             cull_bg,
             draw_copy,
             projected,
@@ -2239,7 +2248,7 @@ impl WaterGpu {
 
     /// The patch cull with the city's pyramid (inside its compute pass).
     pub fn cull_hzb(&self, pass: &mut wgpu::ComputePass<'_>, hzb_bg: &wgpu::BindGroup) {
-        pass.set_pipeline(&self.cull_hzb);
+        pass.set_pipeline(self.cull_near.as_ref().filter(|_| near_fine::active()).unwrap_or(&self.cull_hzb));
         pass.set_bind_group(0, &self.cull_bg, &[]);
         pass.set_bind_group(1, hzb_bg, &[]);
         pass.dispatch_workgroups(PATCH_COUNT.div_ceil(64), 1, 1);

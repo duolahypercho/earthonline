@@ -576,6 +576,7 @@ fn configure_survey_foliage(a: &Args) -> Result<()> {
     eo_render::tree_impostors::set_full_far(a.props2.full_far_crowns);
     eo_render::tree_impostors::set_by_size(a.props2.tree_screen_size);
     eo_render::tree_impostors::plant_pictures::set_enabled(a.props && a.props2.tree_impostors && a.props2.plant_pictures);
+    eo_render::tree_impostors::park_pictures::set_enabled(a.props && a.props2.eztree && a.props2.tree_impostors && a.props2.park_tree_pictures);
     eo_render::props::set_tree_shadow_detail(a.props2.tree_shadow_detail);
     eo_props::crown_light::set_enabled(a.props && a.props2.eztree && a.props2.leaf_light);
     eo_render::props_yards::set_room_light(a.props && a.props2.prop_room_light);
@@ -591,10 +592,13 @@ fn configure_survey_foliage(a: &Args) -> Result<()> {
     eo_props::survey_models::set_box_growth(a.props && a.props2.box_growth);
     // (`--leaf-shapes`) the close blade polygons draw their kind's leaves (with `--leaf-geometry`)
     eo_props::survey_models::leaf_shapes::set(a.props && a.props2.leaf_shapes);
-    // (`--tree-forms`, `--measured-leaves`, `--species-bark`) each species' own size and shapes,
-    // leaf area and stem
+    // (`--leaf-relief`) the drawn leaves' relief, gloss by kind and difference from leaf to leaf
+    eo_props::survey_models::leaf_relief::set(a.props && a.props2.leaf_relief);
+    // (`--tree-forms`, `--measured-leaves`, `--full-crowns`, `--species-bark`) each species' own
+    // size and shapes, leaf area, branching and stem
     eo_props::survey_models::forms::set(a.props && a.props2.tree_forms);
     eo_props::survey_models::leaf_shapes::set_measured(a.props && a.props2.measured_leaves);
+    eo_props::survey_models::leaf_shapes::set_full(a.props && a.props2.full_crowns);
     eo_props::survey_models::stem::set_species_bark(a.props && a.props2.species_bark);
     if eo_props::survey_models::survey_required() {
         eo_props::survey_models::vacant_ids()?;
@@ -1397,6 +1401,9 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::model_lods::accepts(s) => {} // read by eo-render (model_lods.rs)
             s if eo_render::glass_runs::accepts(s) => {} // read by eo-render (glass_runs.rs)
             s if eo_render::light_by_cause::accepts(s) => {} // read by eo-render (light_by_cause.rs)
+            s if eo_render::bounce_by_ray::accepts(s) => {} // read by eo-render (bounce_by_ray.rs)
+            s if eo_render::one_light_cache::accepts(s) => {} // read by eo-render (one_light_cache.rs)
+            s if eo_render::lamps_once::accepts(s) => {} // read by eo-render (lamps_once.rs)
             s if eo_render::seamless_detail::accepts(s) => {} // read by eo-render (seamless_detail.rs)
             s if eo_render::own_detail::accepts(s) => {} // read by eo-render (own_detail.rs)
             s if eo_render::probe_handover::accepts(s) => {} // read by eo-render (probe_handover.rs)
@@ -1412,6 +1419,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::probe_rest::accepts(s) => {} // read by eo-render (probe_rest.rs)
             s if eo_render::city_bins::old_light::accepts(s) => {} // read by eo-render (city_bins/old_light.rs)
             s if eo_render::city_bins::surfaces::accepts(s) => {} // read by eo-render (city_bins/surfaces.rs)
+            s if eo_render::hex_skip::accepts(s) => {} // read by eo-render (hex_skip.rs)
             s if eo_render::city_bins::folds::accepts(s) => {} // read by eo-render (city_bins/folds.rs)
             s if eo_render::agents::accepts_by_kind(s) => {} // read by eo-render (agents/by_kind.rs)
             s if eo_render::receivers_first::accepts(s) => {} // read by eo-render (receivers_first.rs)
@@ -1421,6 +1429,9 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::props_page_cull::accepts(s) => {} // read by eo-render (props_page_cull.rs)
             s if eo_render::shadow_local::accepts(s) => {} // read by eo-render (shadow_local.rs)
             s if eo_render::reflect_read_only::accepts(s) => {} // read by eo-render (reflect_read_only.rs)
+            s if crate::startup::TILE_RELEASE_SWITCHES.contains(&s) => {} // read by startup.rs
+            s if eo_render::ray_guards::accepts(s) => {} // read by eo-render (ray_guards.rs)
+            s if eo_render::water::near_fine::accepts(s) => {} // read by eo-render (water/near_fine.rs)
             s if eo_render::light_field::accepts_history(s) => {} // read by eo-render (light_field/history.rs)
             s if eo_render::rt_scene::local::accepts(s) => {} // read by eo-render (rt_scene/local.rs)
             s if eo_render::rt_scene::refit::accepts(s) => {} // read by eo-render (rt_scene/refit.rs)
@@ -1685,6 +1696,9 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             // `--car-damage`) a hard crash takes power and bends the front end, and a wrecked
             // traffic car stays in the road with its hazards on (eo-player vehicle/wreck.rs).
             "--crash-drive" | "--no-crash-drive" => eo_player::vehicle::settings::set_crash_drive(s == "--crash-drive"),
+            // (`--crash-crumple`; off by default, in every tier and the play look; needs
+            // `--car-damage`) a car folds up against what it hits (eo-player crumple.rs).
+            "--crash-crumple" | "--no-crash-crumple" => eo_player::vehicle::settings::set_crash_crumple(s == "--crash-crumple"),
             // (`--crash-sound`; off by default, in every tier and the play look) what the cars
             // strike and scrape is heard (eo-player impacts.rs, eo-audio crash.rs)
             "--crash-sound" | "--no-crash-sound" => eo_player::impacts::set_crash_sound(s == "--crash-sound"),
@@ -1787,6 +1801,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--no-gg2-daylight" | "--no-ground-albedo" | "--no-photo-date" | "--no-cirrus" | "--no-clear-sky-state" | "--no-vol-sky-state" | "--no-measured-aerosol" | "--no-wb-high-sun" | "--no-terminator-bias" => {} // read by its crate (the daylight)
             "--sky-fit" | "--no-sky-fit" => {} // eo-look features::sky_fit (the clear sky inside the CIE clear skies)
             "--overcast-measured" | "--no-overcast-measured" => {} // eo-look features::overcast_measured (no display lift of a dry overcast sky)
+            "--overcast-sky-light" | "--no-overcast-sky-light" => {} // eo-look features::overcast_sky_light (under cloud the fill takes the drawn sky's colour)
             "--deck-law" | "--no-deck-law" => {} // eo-look features::deck_law (a dry deck from its optical depth under the CIE overcast law)
             "--spectral-air" | "--no-spectral-air" => {} // eo-look features::spectral_air (the clear air's aerial perspective per colour channel, Koschmieder)
             arg if eo_water::transport::is_switch(arg) => {}
@@ -1853,6 +1868,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_landmarks::vegetation::PLANT_DETAIL_SWITCHES.contains(&s) => {} // read by its crate (the near-plant detail pass)
             "--open-scrub" => {} // read by eo-render (vegetation_models::open_scrub)
             "--sward-light" | "--no-sward-light" => {} // read by eo-render (lawn_blades_sward_light.rs)
+            "--one-lawn" | "--no-one-lawn" => {} // read by eo-render (one_lawn.rs)
             s if eo_render::props_leaf_vein::SWITCHES.contains(&s) => {} // read by its crate (the leaves' venation programs)
             s if s == eo_landmarks::park_verge_life::NO_SWARD_PARK_MAP_SWITCH => {} // read by its crate (with --turf-sward, the park's open lawn in the sward's lawn map)
             s if eo_landmarks::flora::FLORA_SWITCHES.contains(&s) => {} // read by its crate (the flora pass)
@@ -2020,6 +2036,11 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --indoor-white       The camera adapts to a room's warm lamps; needs --white-balance (off everywhere; --no-indoor-white)\n\
     --cafe-life          A cafe's guests meet, talk, look at a phone and look up (off everywhere; --no-cafe-life)\n\
     --window-view        Keep the street behind a window visible from a room by day (off everywhere; --no-window-view)\n\
+    --lamp-glow          A lamp's face glows at night and shows in mirrors (on everywhere; --no-lamp-glow)\n\
+    --room-people        People in the rooms behind windows, by the hour (off everywhere; --no-room-people)\n\
+    --window-habits      Lamps, blinds and screens behind windows by the hour (off everywhere; --no-window-habits)\n\
+    --furnished-rooms    the lived-in rooms behind windows: homes at their own size, lit by their own lamps, at twice the detail (off everywhere; --no-furnished-rooms)\n\
+    --room-glass         small glass in a room with windows mirrors the room by a ray, not the open sky (off everywhere; --no-room-glass)\n\
     --indoor-meter       One camera meter for every interior, shop, home, garage or station, at any hour (off everywhere; --no-indoor-meter)\n\
     --walk-in-shops      Cafes with staff and guests to walk into, where a shop's plan fits its building; with --enterable-houses --house-plans and --npc-life (off everywhere; --no-walk-in-shops)\n\
     --row-front-floor    Kit floors, clutter, shop lights and back yards find a stucco row's front by its own frame (on by default)\n\
@@ -2157,7 +2178,9 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --leaf-geometry | --no-leaf-geometry  Use close camera meshes with --photoreal-trees --natural-leaves (on in the play look, else off)\n\
     --leaf-shapes | --no-leaf-shapes  With --leaf-geometry, cut each species kind's own leaves out of the close polygons (on in the play look, else off)\n\
     --tree-forms | --no-tree-forms  With --photoreal-trees --natural-leaves, give each surveyed street tree its species' own height, width and trunk, in one of several shapes (off)\n\
+    --leaf-relief | --no-leaf-relief  With --leaf-shapes, give a near drawn leaf its veins and cup as relief, gloss by kind and its own age (off)\n\
     --measured-leaves | --no-measured-leaves  With --natural-leaves, give each surveyed species its measured leaf area and blade length at every distance (off)\n\
+    --full-crowns | --no-full-crowns  With --measured-leaves, hang twigs on each other, make limbs as thick as what they carry and crowns as full as measured city trees' (off)\n\
     --species-bark | --no-species-bark  With --leaf-geometry, a welded near stem in the species' scanned bark (off)\n\
     --natural-leaves | --no-natural-leaves  Curve leaf clusters and grow individual blades on near survey trees (off by default)\n\
     --no-photoreal-trees-cache  Rebuild the prop library with generated forms\n\
@@ -2307,6 +2330,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --car-damage         Each car's crash record: hits over the 49 CFR 581 bumper speeds and their dents, kept by the authoritative side and sent to every player; nothing drawn yet (opt-in; --no-car-damage: nothing measured)\n\
     --car-body-shape     Cars collide as their lower body and cabin, measured on the drawn body: nothing solid over a bonnet or a pickup's bed (opt-in, local play; with --car-materials; --no-car-body-shape: a box to the roof, as before)\n\
     --crash-drive        A hard crash takes engine power and bends the front end, and a wrecked traffic car stays in the road with its hazards on (opt-in, local play; with --car-damage; --no-crash-drive: a crash changes nothing in the driving, as before)\n\
+    --crash-crumple      A car folds up against what it hits, as deep as its dent, and springs back by the speed it hit with; the dent shows as it folds (opt-in, local play; with --car-damage; --no-crash-crumple: it stops in one step, as a box, as before)\n\
     --crash-sound        The cars' crashes and scrapes, made from the blow itself, and tyres that squeal by their own slip (opt-in, local play; --no-crash-sound: a crash is silent, as before)\n\
     --breakaway-props    Sign posts, bins, hydrants and other street furniture give way to a car that hits them hard enough, by a table of published strengths (opt-in, local play; --no-breakaway-props: every one stops a car dead, as before)\n\
     --solid-traffic      Trains, cyclists and yard fences a car can hit (opt-in, local play; --no-solid-traffic: cars pass through them, as before)\n\
@@ -2373,6 +2397,11 @@ Display, world, capture, streaming & hardware:\n\
             // (`--one-camera`, CA1; off by default) read by eo_render::one_camera::enabled
             "--one-camera" | "--no-one-camera" => {}
             "--indoor-meter" | "--no-indoor-meter" => {} // read by eo_render::indoor_meter::on
+            "--room-glass" | "--no-room-glass" => {} // read by eo_render::room_glass
+            "--furnished-rooms" | "--no-furnished-rooms" => {} // read by eo_render::furnished_rooms
+            "--window-habits" | "--no-window-habits" => {} // read by eo_render::window_habits
+            "--room-people" | "--no-room-people" => {} // read by eo_render::room_people
+            "--lamp-glow" | "--no-lamp-glow" => {} // read by eo_render::lamp_glow
             "--window-view" | "--no-window-view" => {} // read by eo_render::window_view::on
             "--cafe-life" | "--no-cafe-life" => {} // read by crate::shops::life
             "--indoor-white" | "--no-indoor-white" => {} // read by eo_render::indoor_white
@@ -3224,6 +3253,8 @@ pub struct World {
     pub promenades: Vec<eo_landmarks::promenade::Surfaces>,
     /// GPU-instanced Russian Hill botanicals routed through `switchback_plants` (empty when `--no-russian-hill-detail`).
     pub russian_hill_plants: Arc<Vec<eo_landmarks::russian_hill_detail::CorridorPlant>>,
+    /// (`--grown-palms`) the corridor's surveyed palms, planted by the props (empty without it).
+    pub corridor_palms: Arc<Vec<eo_landmarks::palms::CorridorPalm>>,
     /// GPU-instanced Fillmore–Geary retaining-wall planter & Webster courtyard shrubs
     /// routed through `switchback_plants` (empty when `--no-fillmore-geary-detail`).
     pub fillmore_geary_plants: Arc<Vec<eo_landmarks::russian_hill_detail::CorridorPlant>>,
@@ -3373,6 +3404,8 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     // wall-mounted electric utility meters (`--no-wall-meter-model`): before prop library & furniture build.
     eo_props::wall_meter::set_enabled(args.props && args.props2.wall_meter_model);
     eo_props::wall_meter::set_facade_clutter_active(args.facade_clutter > 0);
+    // (`--grown-palms`, opt-in) before the corridor's palms and the props library.
+    eo_props::palm_kinds::set_enabled(args.props && args.props2.grown_palms);
     // the modelled signal heads (`--no-signal-models`): before the props manifest is read, as v2.
     eo_props::signal_models::set_signal_models(args.props && args.props2.signal_models);
     // the signal lenses as lights (`--no-signal-light`): before the props draw module is built.
@@ -3719,7 +3752,12 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
                                         (d[0] as f64 / 10.0, d[1] as f64 / 10.0, dm(3), dm(4), i as u32)
                                     })
                                     .collect();
-                                let _ = s.add_corridor_palms(&list, &|x, z| far_sw.surface_at(x, z, None), &|x, z| sw.buildings.contains(x, z), palm_leaflets);
+                                if eo_props::palm_kinds::enabled() {
+                                    // (`--grown-palms`) the props plant them
+                                    s.add_corridor_palm_wells(&list, &|x, z| far_sw.surface_at(x, z, None), &|x, z| sw.buildings.contains(x, z));
+                                } else {
+                                    let _ = s.add_corridor_palms(&list, &|x, z| far_sw.surface_at(x, z, None), &|x, z| sw.buildings.contains(x, z), palm_leaflets);
+                                }
                                 // (`--canopy-shade`, plan LI5.4) the palms' crowns into the canopy map
                                 if eo_look::light_truth::light_truth().canopy_shade {
                                     let c = eo_landmarks::set::LandmarkSet::corridor_palm_crowns(&list, &|x, z| far_sw.surface_at(x, z, None), &|x, z| sw.buildings.contains(x, z), palm_leaflets);
@@ -4421,7 +4459,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
                 let impostors = eo_render::tree_impostors::requested();
                 if impostors {
                     let n_street = eo_props::eztree::street_tree_species().map(|s| s.len()).unwrap_or(0).min(eo_render::props_lib2::MAX_TREE_SPECIES as usize) as u32;
-                    let layout = eo_render::impostor_bake::Layout { street: n_street, arbor: 0, photoreal: false, geometry: 0 };
+                    let layout = eo_render::impostor_bake::Layout { street: n_street, coastal: 0, arbor: 0, photoreal: false, geometry: 0 };
                     for t in &mut trees[street_n..] {
                         if let Some(i) = t.park_impostor(layout) {
                             *t = i;
@@ -4809,11 +4847,13 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     let mut bridge_walk = None;
     let mut promenades = Vec::new();
     let mut russian_hill_plants = Vec::new();
+    let mut corridor_palms = Vec::new();
     let mut fillmore_geary_plants = Vec::new();
     let mut landmark_solids = None;
     let (mut lift_defs, mut lift_cars, mut ferry_clock) = (vec![], None, None);
     let landmarks = if let Some(mut set) = landmark_set {
         let _ = landmark_wait_ms;
+        corridor_palms = std::mem::take(&mut set.corridor_palms); // (`--grown-palms`)
         // (the park's own structures are its ground's collision: solids.rs)
         let park_names: HashSet<String> = park_structures.iter().map(|s| s.name.clone()).collect();
         set.structures.extend(park_structures);
@@ -5194,7 +5234,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
         shader_lab::append(&mut scene, &mut authored.materials, shader_lab::center());
     }
     let house_items = house_items.map(Arc::new);
-    let mut world = World { fittings_uv4k, house_items, landmark_solids, landmark_claims, kit_city_shared, farshore, park, places, terrain_grid: None, scene_released: false, marine_floor: None, house_layer_count, supermarket_layer_count, park_aaa_layer_count, hero_uv0_layer_count, supermarket, supermarket_handles, gas_station_objects, station_objects, house_objects, stucco_house_dynamic, stucco_house, stucco_house_objects, station_vertex_base, station, station_zone, station_textures, hero_faregate_leaves, hero_faregate_beacons, lift_defs, lift_cars, ferry_clock, house_vertex_base, house, paths, city, elevation, scene, authored: Arc::new(authored), kit_rx, kit: kit_set, kit_city_rx, shop_lights, street, load_ms, street_maps, facade_detail, water, dive_sites, landmarks, inland_water, hlod, hlod_trees, structures, structures_drawn, berths: Arc::new(berths), pier_piles, fleet, fleet_bodies, beach_picnics: beach_picnics.into(), boat_interiors, dock_walls, footway_decks: Arc::new(footway_decks), garage_cuts, bridge_walk, promenades, russian_hill_plants: Arc::new(russian_hill_plants), fillmore_geary_plants: Arc::new(fillmore_geary_plants), gas_station_layer_count, gas_station }; // hlod
+    let mut world = World { fittings_uv4k, house_items, landmark_solids, landmark_claims, kit_city_shared, farshore, park, places, terrain_grid: None, scene_released: false, marine_floor: None, house_layer_count, supermarket_layer_count, park_aaa_layer_count, hero_uv0_layer_count, supermarket, supermarket_handles, gas_station_objects, station_objects, house_objects, stucco_house_dynamic, stucco_house, stucco_house_objects, station_vertex_base, station, station_zone, station_textures, hero_faregate_leaves, hero_faregate_beacons, lift_defs, lift_cars, ferry_clock, house_vertex_base, house, paths, city, elevation, scene, authored: Arc::new(authored), kit_rx, kit: kit_set, kit_city_rx, shop_lights, street, load_ms, street_maps, facade_detail, water, dive_sites, landmarks, inland_water, hlod, hlod_trees, structures, structures_drawn, berths: Arc::new(berths), pier_piles, fleet, fleet_bodies, beach_picnics: beach_picnics.into(), boat_interiors, dock_walls, footway_decks: Arc::new(footway_decks), garage_cuts, bridge_walk, promenades, russian_hill_plants: Arc::new(russian_hill_plants), corridor_palms: Arc::new(corridor_palms), fillmore_geary_plants: Arc::new(fillmore_geary_plants), gas_station_layer_count, gas_station }; // hlod
     let marine = args.look.ocean_life && args.look.water;
     // the vegetation's (props.rs) and the ocean floor's ground, copied before the scene's vertices are freed.
     if marine || eo_landmarks::vegetation::switches().any() {
@@ -5805,6 +5845,7 @@ mod tests {
             .chain(&eo_render::glass_runs::SWITCHES)
             .chain(&eo_render::city_bins::old_light::SWITCHES)
             .chain(&eo_render::city_bins::surfaces::SWITCHES)
+            .chain(&eo_render::hex_skip::SWITCHES)
             .chain(&eo_render::city_bins::folds::SWITCHES)
             .chain(&eo_render::agents::BY_KIND_SWITCHES)
             .chain(&eo_render::receivers_first::SWITCHES)
@@ -5814,6 +5855,9 @@ mod tests {
             .chain(&["--posed-page-cull", "--no-posed-page-cull"])
             .chain(&["--local-shadow-updates", "--no-local-shadow-updates"])
             .chain(&["--reflect-read-only", "--no-reflect-read-only"])
+            .chain(&crate::startup::TILE_RELEASE_SWITCHES)
+            .chain(&eo_render::ray_guards::SWITCHES)
+            .chain(&eo_render::water::near_fine::SWITCHES)
             .chain(&eo_render::light_field::HISTORY_SWITCHES)
             .chain(&eo_render::lawn_blades::depth_first::SWITCHES)
             .chain(&eo_render::rest_order::SWITCHES)

@@ -88,7 +88,7 @@ fn compiled(mut body: String, measured: bool) -> String {
     swap("textureStore(rr_out_a, px, rr_glass_mirror(gn,", "textureStore(rr_out_a, px, fc_glass(px, gn,");
     if measured {
         swap("    let f0 = mix(0.04, 0.14, smoothstep(9.0, 24.0, y_g));\n    let r1 = glass_schlick(f0, nv, 5.0);\n    let fr = glass_igu(r1);\n",
-            "    let fr = fc_window_r(y_g, nv);\n");
+            "    var fr = fc_window_r(y_g, nv);\n    if (!fc_on()) { fr = glass_igu(glass_schlick(mix(0.04, 0.14, smoothstep(9.0, 24.0, y_g)), nv, 5.0)); } // (switched off live)\n");
     }
     for part in [crate::wgsl!("reflected_city.wgsl"), helpers(crate::wgsl!("far_box.wgsl"))] {
         body.push('\n');

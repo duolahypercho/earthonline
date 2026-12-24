@@ -112,6 +112,12 @@ fn parts() -> (&'static str, &'static str) {
 const ORIGIN: &str = "let o = world + bias_n * (";
 const QUERY: &str = "        let hit = rt_hit(o, l, 0.0, trace_reach);\n";
 
+/// The opaque trace's query where the late shell test may trace again.
+pub(super) const QUERY_LATE: &str = "        var hit = rt_hit(o, l, 0.0, trace_reach);\n";
+
+/// Added to `rr.sky_flags.w` on top of `SKIP` for the late shell test.
+pub(super) const LATE: f32 = 0.125;
+
 /// Added to `rr.sky_flags.w`, whose readers ask only whether it is past a half (the glass pass).
 pub(super) const SKIP: f32 = 0.25;
 
@@ -121,16 +127,30 @@ pub(super) fn guard(mut body: String) -> String {
     assert_eq!(body.matches(ORIGIN).count(), 2, "the opaque trace's origins");
     assert_eq!(body.matches(QUERY).count(), 1, "the opaque trace's query");
     body = body.replace(ORIGIN, &ORIGIN.replacen("let", "var", 1));
-    body = body.replace(QUERY, &format!(
-        "        if (fract(rr.sky_flags.w) > 0.0 && rough < 0.3 && vd < 60.0 && gn.a > 0.5) {{ o += l * rm_own_shell(world, n, o, l); }}\n{QUERY}"
-    ));
+    const NEAR: &str = "rough < 0.3 && vd < 60.0 && gn.a > 0.5";
+    let traced = if crate::ray_guards::shell_built() {
+        // (`--mirror-shell-late`, `LATE` in `rr.sky_flags.w`) the ray first; the shell only for
+        // one that met something within the shell's reach, traced again from past it
+        format!(
+            "        let rm_after = fract(rr.sky_flags.w) > 0.3 && {NEAR};\n        if (!rm_after && fract(rr.sky_flags.w) > 0.0 && {NEAR}) {{ o += l * rm_own_shell(world, n, o, l); }}\n{QUERY_LATE}        if (rm_after && hit.hit && hit.t <= RM_SHELL_REACH) {{\n            let past = rm_own_shell(world, n, o, l);\n            if (past > 0.0) {{ o += l * past; hit = rt_hit(o, l, 0.0, trace_reach); }}\n        }}\n"
+        )
+    } else {
+        format!("        if (fract(rr.sky_flags.w) > 0.0 && {NEAR}) {{ o += l * rm_own_shell(world, n, o, l); }}\n{QUERY}")
+    };
+    body = body.replace(QUERY, &traced);
     body.push_str(parts().0);
     body
 }
 
+const PASS_SKIP: &str = "    if (rm.limits.w != 0u) { past = rm_own_shell(world, n, o, l); }\n    o += l * past;\n    let hit = rt_hit(o, l, 0.0, rr.fwd.w);\n";
+const PASS_LATE: &str = "    if (rm.limits.w == 1u) { past = rm_own_shell(world, n, o, l); }\n    o += l * past;\n    var hit = rt_hit(o, l, 0.0, rr.fwd.w);\n    if (rm.limits.w == 2u && hit.hit && hit.t <= RM_SHELL_REACH) {\n        past = rm_own_shell(world, n, o, l);\n        if (past > 0.0) { o += l * past; hit = rt_hit(o, l, 0.0, rr.fwd.w); }\n    }\n";
+
 /// The mirror pass's own code, after the reflection's.
-pub(super) fn pass() -> &'static str {
-    parts().1
+pub(crate) fn pass() -> String {
+    let pass = parts().1;
+    if !crate::ray_guards::shell_built() { return pass.to_string(); }
+    assert_eq!(pass.matches(PASS_SKIP).count(), 1, "the mirror ray's trace");
+    pass.replace(PASS_SKIP, PASS_LATE)
 }
 
 /// The lacquer's reflection as the cars' receiver writes it down (look_light.wgsl): what the
@@ -188,7 +208,8 @@ impl Params {
         Self {
             limits: [
                 toggle_u32("mirror_cap", CAP).min(ROOM), view(),
-                u32::from(probe != u32::MAX || toggle_bool("mirror_stats", false)), u32::from(skips()),
+                u32::from(probe != u32::MAX || toggle_bool("mirror_stats", false)),
+                if !skips() { 0 } else if crate::ray_guards::shell_late() { 2 } else { 1 },
             ],
             near: [NEAR_M[0], NEAR_M[1], ROUGH[0], ROUGH[1]],
             probe: [probe & 0xffff, probe >> 16, 0, 0],
@@ -204,6 +225,7 @@ pub(super) struct Mirror {
     layouts: [wgpu::BindGroupLayout; 2],
     /// measure, reach, list, dispatch, trace
     kernels: [wgpu::ComputePipeline; 5],
+    read_cells: Option<std::sync::Arc<crate::rt_gi::lumen::hit_cache::Cells>>,
     bind: Mutex<Option<(wgpu::TextureView, [wgpu::BindGroup; 2])>>,
     /// The target holds a mirror frame that an inactive side has to clear.
     drawn: AtomicBool,
@@ -214,9 +236,10 @@ pub(super) struct Mirror {
 impl Mirror {
     /// None without the switch, or when the device refuses it (the log says why). `source` is the
     /// composed module with `pass`.
-    pub(super) fn new(d: &wgpu::Device, scene: &RtScene, frame: &wgpu::BindGroupLayout, cache: Option<&wgpu::BindGroupLayout>, source: impl FnOnce() -> String) -> Option<Self> {
+    pub(super) fn new(d: &wgpu::Device, scene: &RtScene, frame: &wgpu::BindGroupLayout, cache: Option<&wgpu::BindGroupLayout>,
+        read_cells: Option<std::sync::Arc<crate::rt_gi::lumen::hit_cache::Cells>>, source: impl FnOnce() -> String) -> Option<Self> {
         if !enabled() { return None; }
-        let made = crate::pipeline_threads::checked(d, || Ok(Self::build(d, scene, frame, cache, source())));
+        let made = crate::pipeline_threads::checked(d, || Ok(Self::build(d, scene, frame, cache, read_cells, source())));
         REFUSED.store(made.is_err(), Ordering::Relaxed);
         match made {
             Ok(mirror) => {
@@ -231,7 +254,8 @@ impl Mirror {
     }
 
     /// What the device refuses of this goes to the caller's error scope.
-    fn build(d: &wgpu::Device, scene: &RtScene, frame: &wgpu::BindGroupLayout, cache: Option<&wgpu::BindGroupLayout>, source: String) -> Self {
+    fn build(d: &wgpu::Device, scene: &RtScene, frame: &wgpu::BindGroupLayout, cache: Option<&wgpu::BindGroupLayout>,
+        read_cells: Option<std::sync::Arc<crate::rt_gi::lumen::hit_cache::Cells>>, source: String) -> Self {
         use wgpu::BufferUsages as U;
         let buffer = |label, words: u64, usage| d.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: 4 * words, usage, mapped_at_creation: false });
         let params = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("rt-mirror"), contents: bytemuck::bytes_of(&Params::now()), usage: U::UNIFORM | U::COPY_DST });
@@ -246,7 +270,14 @@ impl Mirror {
             entry(21, held(store)),
             entry(22, held(store)),
         ];
-        let layouts = [&entries[..], &entries[..3]].map(|entries| d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("rt-mirror-bgl"), entries }));
+        // (`--one-light-cache` bit 4) the gather's cells, in both
+        let layouts = [&entries[..], &entries[..3]].map(|entries| {
+            let mut entries = entries.to_vec();
+            if read_cells.is_some() {
+                entries.extend([31, 32].map(crate::rt_gi::lumen::hit_cache::lookup_entry));
+            }
+            d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("rt-mirror-bgl"), entries: &entries })
+        });
         let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("rt_mirror.wgsl"), source: wgpu::ShaderSource::Wgsl(source.into()) });
         let kernels = [("rm_measure", 0), ("rm_reach", 0), ("rm_list", 0), ("rm_dispatch", 0), ("rm_trace", 1)].map(|(name, own): (&str, usize)| {
             let mut groups = vec![Some(scene.bind_group_layout()), Some(frame), Some(&layouts[own])];
@@ -254,7 +285,7 @@ impl Mirror {
             let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(name), bind_group_layouts: &groups, immediate_size: 0 });
             d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(name), layout: Some(&layout), module: &module, entry_point: Some(name), compilation_options: Default::default(), cache: None })
         });
-        Self { params, state, args, layouts, kernels, bind: Mutex::new(None), drawn: AtomicBool::new(false), counts: Counts::new(d), frames: AtomicU32::new(0) }
+        Self { params, state, args, layouts, kernels, read_cells, bind: Mutex::new(None), drawn: AtomicBool::new(false), counts: Counts::new(d), frames: AtomicU32::new(0) }
     }
 
     /// Before the pass of `dispatch`. Whether there is anything to dispatch: this frame's rays,
@@ -279,7 +310,15 @@ impl Mirror {
                 wgpu::BindGroupEntry { binding: 21, resource: self.state.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 22, resource: self.args.as_entire_binding() },
             ];
-            let groups = [0, 1].map(|i: usize| d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("rt-mirror-bg"), layout: &self.layouts[i], entries: &entries[..4 - i] }));
+            let groups = [0, 1].map(|i: usize| {
+                let mut entries = entries[..4 - i].to_vec();
+                if let Some(c) = &self.read_cells {
+                    let (held, tags) = c.lookup();
+                    entries.push(wgpu::BindGroupEntry { binding: 31, resource: held.as_entire_binding() });
+                    entries.push(wgpu::BindGroupEntry { binding: 32, resource: tags.as_entire_binding() });
+                }
+                d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("rt-mirror-bg"), layout: &self.layouts[i], entries: &entries })
+            });
             *bind = Some((target.clone(), groups));
         }
         let [listing, tracing] = &bind.as_ref().unwrap().1;

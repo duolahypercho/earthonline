@@ -251,6 +251,8 @@ pub struct RtReflect {
     hybrid_dummies: Option<wgpu::TextureView>,
     bgl_frame: wgpu::BindGroupLayout,
     bgl_trace: wgpu::BindGroupLayout,
+    /// (`--one-light-cache` bit 4) the gather's cells.
+    read_cells: Option<std::sync::Arc<crate::rt_gi::lumen::hit_cache::Cells>>,
     bgl_glass: wgpu::BindGroupLayout,
     bgl_temporal: wgpu::BindGroupLayout,
     bgl_atrous: wgpu::BindGroupLayout,
@@ -369,9 +371,10 @@ fn source_with_hemisphere(hemisphere: bool) -> String {
 }
 
 /// The module's source, with a pass of its own (`mirror::pass`) after the reflection's code.
-fn composed(hemisphere: bool, own: &str) -> String {
+pub(crate) fn composed(hemisphere: bool, own: &str) -> String {
     let features = crate::look::shader_features();
     let mut body = mirror::guard(reflection::shader(crate::reflected_city::shader(String::from(crate::wgsl!("rt_reflect.wgsl"))), hemisphere));
+    body.push_str(&crate::lamp_glow::mirrors_wgsl()); // rt_scene.wgsl `rt_own_light`: a mirror shows a lamp's face
     body.push_str(own);
     if features.dynamic_lighting && features.radiance_cache {
         body = format!("{}\n{}", crate::radiance_cache::sample_wgsl_at(3), body);
@@ -485,8 +488,16 @@ impl RtReflect {
                 entries: &[e(0, tex), e(1, tex), e(10, tex), e(4, store(RESULT_FORMAT))],
             })
         });
-        let bgl_trace = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("rt-reflect-bgl-trace"), entries: &trace_entries });
-        let bgl_glass = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("rt-reflect-bgl-glass"), entries: &[e(4, store(RESULT_FORMAT))] });
+        // (`--one-light-cache` bit 4) the trace kernels read the gather's cells at their hits
+        let read_cells = cells.filter(|_| crate::one_light_cache::launched() && cache.is_some()).cloned();
+        let with_cells = |mut entries: Vec<wgpu::BindGroupLayoutEntry>| {
+            if read_cells.is_some() {
+                entries.extend([31, 32].map(crate::rt_gi::lumen::hit_cache::lookup_entry));
+            }
+            entries
+        };
+        let bgl_trace = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("rt-reflect-bgl-trace"), entries: &with_cells(trace_entries.clone()) });
+        let bgl_glass = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("rt-reflect-bgl-glass"), entries: &with_cells(vec![e(4, store(RESULT_FORMAT))]) });
         let bgl_temporal = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("rt-reflect-bgl-temporal"),
             entries: &[e(0, tex), e(1, tex), e(2, tex), e(3, tex), e(8, tex), e(4, store(RESULT_FORMAT)), e(5, store(MOMENTS_FORMAT))],
@@ -497,6 +508,8 @@ impl RtReflect {
         });
         let hemisphere = reflection::hemisphere_active();
         let source = source_with_hemisphere(hemisphere);
+        // (`--one-light-cache` bit 4) every kernel cut from it reads the cells at its hits
+        let source = if read_cells.is_some() { reads_cells(&source) } else { source };
         let any_hit_source = crate::rt_near::build_cache().then(|| crate::rt_near::cache_any_hit(&source)).flatten();
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rt_reflect.wgsl"),
@@ -513,13 +526,16 @@ impl RtReflect {
         let pipe = |label: &str, bgl: &wgpu::BindGroupLayout| pipe_in(&module, label, bgl);
         let trace = pipe("rr_trace", &bgl_trace);
         let shared = Shared { scene, frame: &bgl_frame, cache: cache.map(|c| c.sample_bind_group_layout()), cells };
-        let waves = waves::Waves::new(device, &shared, &trace_entries, &source);
+        let waves = waves::Waves::new(device, &shared, &with_cells(trace_entries.clone()), &source);
         let lumen = resolve.map(|layout| {
             let pipeline = pipe("lr_resolve", &layout);
             (layout, pipeline)
         });
         let trace_glass = pipe("rr_trace_glass", &bgl_glass);
-        let mirror = mirror::Mirror::new(device, scene, &bgl_frame, cache.map(|c| c.sample_bind_group_layout()), || composed(hemisphere, mirror::pass()));
+        let mirror = mirror::Mirror::new(device, scene, &bgl_frame, cache.map(|c| c.sample_bind_group_layout()), read_cells.clone(), || {
+            let source = composed(hemisphere, &mirror::pass());
+            if read_cells.is_some() { reads_cells(&source) } else { source }
+        });
         let temporal = pipe("rr_temporal", &bgl_temporal);
         let atrous = pipe("rr_atrous", &bgl_atrous);
         let any_hit = any_hit_source.map(|code| {
@@ -534,6 +550,7 @@ impl RtReflect {
             glass_rt: AtomicBool::new(false),
             adaptive_glass: f.adaptive_glass,
             bounce_cache: cache.map(|c| c.sample_bind_group().clone()),
+            read_cells,
             hybrid_reflect,
             device: device.clone(),
             queue: queue.clone(),
@@ -634,6 +651,17 @@ impl RtReflect {
         self.state.lock().unwrap().targets.as_ref().map(|t| t.bytes).unwrap_or(0)
     }
 
+    /// (`--one-light-cache` bit 4) the trace bind groups' two cell buffers.
+    fn cell_entries(&self) -> Vec<wgpu::BindGroupEntry<'_>> {
+        self.read_cells.as_ref().map_or(vec![], |c| {
+            let (cells, tags) = c.lookup();
+            vec![
+                wgpu::BindGroupEntry { binding: 31, resource: cells.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 32, resource: tags.as_entire_binding() },
+            ]
+        })
+    }
+
     fn make_targets(&self, size: (u32, u32), full_size: (u32, u32), glass_on: bool) -> Targets {
         let d = &self.device;
         let cur = target(d, "rt-reflect-sample", size, RESULT_FORMAT);
@@ -650,7 +678,9 @@ impl RtReflect {
         }
         let (glass_view, glass_bg, glass_bytes) = if glass_on {
             let gv = target(d, "rt-reflect-glass", full_size, RESULT_FORMAT);
-            let gbg = bg(&self.bgl_glass, &[wgpu::BindGroupEntry { binding: 4, resource: T(&gv) }]);
+            let mut entries = vec![wgpu::BindGroupEntry { binding: 4, resource: T(&gv) }];
+            entries.extend(self.cell_entries());
+            let gbg = bg(&self.bgl_glass, &entries);
             let gb = full_size.0 as u64 * full_size.1 as u64 * 8;
             (Some(gv), Some(gbg), gb)
         } else {
@@ -665,6 +695,7 @@ impl RtReflect {
         let trace = [0, 1].map(|p| {
             let mut entries = vec![be(4, T(&cur)), be(5, T(&g[p]))];
             if let Some((rays, _, _)) = &lumen { entries.push(be(9, T(rays))); }
+            entries.extend(self.cell_entries());
             bg(&self.bgl_trace, &entries)
         });
         let waves = self.waves.as_ref().zip(lumen.as_ref()).and_then(|(waves, (rays, ..))| {
@@ -851,7 +882,10 @@ impl RtReflect {
             far_city: crate::reflected_city::uniform(scene.regional, scene.config.scene_radius_m),
             gates: [crate::reflect_read_only::mode(), 0, 0, 0],
         };
-        if mirror::skips() { u.sky_flags[3] += mirror::SKIP; }
+        if mirror::skips() {
+            u.sky_flags[3] += mirror::SKIP;
+            if crate::ray_guards::shell_late() { u.sky_flags[3] += mirror::LATE; }
+        }
         self.queue.write_buffer(&self.uni_buf, 0, bytemuck::bytes_of(&u));
         crate::uniform_dump::note("rt-reflect", bytemuck::bytes_of(&u));
         let p = (st.frame % 2) as usize;
@@ -953,8 +987,69 @@ impl RtReflect {
     }
 }
 
+/// (`--one-light-cache` bit 4) `source` with a hit's bounced light taken from the gather's
+/// cell there, which holds the hit's whole light; the world probes are asked only while the
+/// bit is off. A hit without a cell keeps its direct light and gets the sky as outside the
+/// probes' volume.
+pub(crate) fn reads_cells(source: &str) -> String {
+    let mut s = source.to_owned();
+    // (only the lighting of `--dynamic-lighting` asks the probes at a hit)
+    if !s.contains("    let bounce = rc_sample_irradiance(o + h.t * d, h.n, -d);\n") {
+        return s;
+    }
+    crate::rt_waves::swap(&mut s, "    let bounce = rc_sample_irradiance(o + h.t * d, h.n, -d);\n", "    var bounce = vec4f(0.);
+    if ((br_bits() & 4u) != 0u) {
+        let br_slot = br_hit(o + h.t * d, d, h.t);
+        br_tally(select(9u, 8u, br_slot != LH_NONE));
+        if (br_slot != LH_NONE) { return lh_cells[br_slot].light; }
+    } else {
+        bounce = rc_sample_irradiance(o + h.t * d, h.n, -d);
+    }
+");
+    crate::rt_gi::lumen::hit_cache::hits_read_cells(&mut s, "rr.cam.xyz");
+    s
+}
+
 #[cfg(test)]
 mod tests {
+    /// (`--one-light-cache` bit 4) both trace kernels read the cells and validate.
+    #[test]
+    fn one_light_cache_reflections_read_the_cells() {
+        use wgpu::naga;
+        crate::radiance_cache::with_lumen_radiance_cache(true, || {
+            super::waves::tests::launch(super::waves::tests::play(), false, || crate::one_light_cache::with_launched(|| {
+                let s = super::reads_cells(&super::source_with_hemisphere(false));
+                assert!(s.contains("br_hit(o + h.t * d, d, h.t)"), "no probe bounce to replace");
+                // a hit without a cell is counted, leaves the bounce uncovered and so keeps the
+                // sky term and its direct light: never nothing
+                assert!(s.contains("br_tally(select(9u, 8u, br_slot != LH_NONE));"));
+                assert!(s.contains("var bounce = vec4f(0.);"));
+                assert!(s.contains("fallback = (1.0 - coverage) * rr.params.z * rt_sun_visible(p, sky_dir, rr.fwd.w);"));
+                assert!(s.contains("let direct = rt_hit_light_ex(h, o, d, fallback,"));
+                let module = naga::front::wgsl::parse_str(&s).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&s)));
+                let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                    .validate(&module)
+                    .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&s)));
+                for (name, text) in waves::kernel_texts(&s).into_iter().chain([("mirror", super::mirror::with_enabled(true, || super::reads_cells(&super::composed(false, &super::mirror::pass()))))]) {
+                    assert!(text.contains("br_hit("), "{name}");
+                    let module = naga::front::wgsl::parse_str(&text).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&text)));
+                    naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                        .validate(&module)
+                        .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&text)));
+                }
+                for entry in ["rr_trace", "rr_trace_glass"] {
+                    let at = module.entry_points.iter().position(|e| e.name == entry).unwrap();
+                    let used = info.get_entry_point(at);
+                    let buffers = module.global_variables.iter()
+                        .filter(|(h, v)| matches!(v.space, naga::AddressSpace::Storage { .. } | naga::AddressSpace::Uniform) && !used[*h].is_empty())
+                        .count();
+                    eprintln!("{entry}: {buffers} buffers");
+                    assert!(buffers <= 30, "{entry}: {buffers} buffers");
+                }
+            }));
+        });
+    }
+
     use super::*;
 
     #[test]

@@ -3091,13 +3091,15 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     var finish_ray_weight = 1.;
 // sf:end
     var lk_blend_rt_skip = false;
+    var lk_room_glass = false; // (`--room-glass`, room_glass.rs) small glass in a room the sun reaches: the ray, and no sky in its place
 // sf:INTERIOR_PBR+
     if (LK_INTERIOR_PBR && sm_enc > 0.5) {
         lk_blend_rt_skip = true;
     }
 // sf:end
 // sf:INTERIOR_VOLUMES+
-    if (iv.seal_sky > 0.05) {
+    lk_room_glass = ROOM_GLASS && iv_clear_glass && iv.seal_sun < 0.05;
+    if (iv.seal_sky > 0.05 && !lk_room_glass) {
         lk_blend_rt_skip = true;
     }
 // sf:INTERIOR_VOLUMES&!HOUSE_CYCLES_PBR+
@@ -3299,7 +3301,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
                 let pg_iv = pg_sample_interior(world, r, rough, iv_probe_min_of(iv, world.y).xyz, iv_probe_max_of(iv, world.y).xyz, iv_slot_h);
                 iv_env_rad = mix(iv_fb_rad, pg_iv.rgb, pg_iv.w);
             }
-            let iv_spec_w = select(iv.seal_sky, max(iv.seal_sky, iv.weight * 0.85), (iv_flags_of(iv, world.y) & IV_PARALLAX_PROBE) != 0u);
+            let iv_spec_w = select(select(iv.seal_sky, max(iv.seal_sky, iv.weight * 0.85), (iv_flags_of(iv, world.y) & IV_PARALLAX_PROBE) != 0u), 1.0, lk_room_glass);
             if (iv_well_open > 0.001 && !iv_sky_open) {
                 rad_e = (lk_sh(r) / LK_PI) * env_s;
             }

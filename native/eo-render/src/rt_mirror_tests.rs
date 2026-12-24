@@ -43,6 +43,7 @@ fn car_sharp_reflections_off_leave_the_shaders_byte_identical() {
     each(|hemisphere| {
         let f = crate::look::shader_features();
         let mut body = reflection::shader(String::from(crate::wgsl!("rt_reflect.wgsl")), hemisphere);
+        body.push_str(&crate::lamp_glow::mirrors_wgsl()); // on without being asked: part of the text beside this file
         if f.dynamic_lighting && f.radiance_cache {
             body = format!("{}\n{}", crate::radiance_cache::sample_wgsl_at(3), body);
         }
@@ -69,7 +70,7 @@ fn car_sharp_reflections_on_validate_with_every_variant() {
         let half = composed(hemisphere, "");
         assert!(half.contains("o += l * rm_own_shell(world, n, o, l);") && !half.contains("rm_state"));
         validate(&half);
-        let source = composed(hemisphere, pass());
+        let source = composed(hemisphere, &pass());
         assert!(!source.contains("// sf:"));
         validate(&source);
         let m = naga::front::wgsl::parse_str(&source).unwrap();

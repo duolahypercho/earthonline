@@ -154,7 +154,7 @@ const FRAGMENT: &str = "    let gc = gc_light(t, dot(v, n_terr), l.y, sw_draw.li
     m.emissive = vec4<f32>(select(look.key.xyz * (s_vis / LK_PI) * gc_trans * gc_sun, vec3<f32>(0.0), is_floor) / max(lk_practical_gain(), 1e-4), 0.0);
     lm_key_vis = gc_sun;";
 
-fn constants() -> String {
+pub(crate) fn constants() -> String {
     let k = sky_nodes().map(|(_, k)| k);
     format!(
         "\nconst GC_X: f32 = {X:?};\nconst GC_DEN: f32 = {:?};\nconst GC_SKY_K: vec3<f32> = vec3<f32>({:?}, {:?}, {:?});\nconst GC_SUN_MU_MIN: f32 = {SUN_MU_MIN:?};\nconst GC_CASTS: bool = false;\n",

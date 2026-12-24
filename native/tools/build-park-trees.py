@@ -3,7 +3,8 @@
 (`--measured-canopy`; eo-app props/lidar_trees.rs reads the file). One rule for
 any city: what is particular to one is in its JSON file
 (native/tools/data/park-trees-sf.json): the height map, the greens, the
-footprints, the places other surveys already draw, the species mixes.
+footprints, the places other surveys already draw, the species mixes, and, if
+it has one, a bare-ground model (rock edges then are not taken for small trees).
 
 Run with Python 3.12, numpy 2.2.6, rasterio 1.4.3, scipy 1.15.3 and
 scikit-image 0.25.2. The height map stays outside Git.
@@ -26,7 +27,16 @@ from rasterio.warp import Resampling, reproject
 from scipy import ndimage
 from scipy.spatial import cKDTree
 
-from canopy_common import RULES, digest, find_crowns, polygon, read_gzip
+from canopy_common import (
+    ROUGH,
+    RULES,
+    digest,
+    faulted_patches,
+    find_crowns,
+    ground_roughness,
+    polygon,
+    read_gzip,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 CELL_M = 2.0
@@ -35,6 +45,14 @@ CELL_M = 2.0
 MARGIN_M = 16.0
 # Taller than this is a mast, a bird or a fault (eo-hills cook trees MAX_TREE_M).
 MAX_HEIGHT_M = 60.0
+# In a faulted patch (canopy_common `faulted_patches`: over FAULT_FLOOR_M, with
+# FAULT_CELLS cells or more over MAX_HEIGHT_M) crowns keep the map's place and
+# size; a height over the floor is held to the 90th percentile of the green's
+# other crowns (INFERRED: the map's own reading there is not a tree's).
+FAULT_FLOOR_M = 45.0
+FAULT_CELLS = 25
+# Below this many sound crowns a green's percentile says nothing: the floor.
+FAULT_SOUND_CROWNS = 20
 # A footprint is grown by this: the roof's edge cell is not a tree.
 BUILT_CLEAR_CELLS = 1
 # A crown this near a street tree the city lists is that tree: its own radius,
@@ -76,6 +94,31 @@ def quantise(value):
     return round(value / STEP_M) * STEP_M
 
 
+def ground_heights(files, shape, degrees):
+    """The bare ground on the same grid (m), from one or more rasters; None without."""
+    if not files:
+        return None
+    ground = np.full(shape, np.nan, dtype="float32")
+    for file in files:
+        tile = np.full(shape, np.nan, dtype="float32")
+        with rasterio.open(file) as ds:
+            reproject(
+                rasterio.band(ds, 1),
+                tile,
+                dst_transform=degrees,
+                dst_crs="EPSG:4326",
+                dst_nodata=np.nan,
+                resampling=Resampling.bilinear,
+            )
+        ground = np.where(np.isfinite(ground), ground, tile)
+    known = np.isfinite(ground)
+    if not known.any():
+        raise ValueError("the ground model covers none of the greens")
+    # past the model's edge the ground runs level from the nearest known cell
+    nearest = ndimage.distance_transform_edt(~known, return_distances=False, return_indices=True)
+    return ground[tuple(nearest)]
+
+
 def build(city, root, out, heights_file=None, rules=RULES):
     frame = city["frame"]
     mx, mz = frame["metres_per_degree_lon"], frame["metres_per_degree_lat"]
@@ -106,6 +149,9 @@ def build(city, root, out, heights_file=None, rules=RULES):
         )
     known = np.isfinite(heights)
     heights = np.where(known, np.maximum(heights, 0), 0).astype("float32")
+    ground_files = [root / f for f in city.get("ground", [])]
+    ground = ground_heights(ground_files, shape, degrees)
+    rough = ground_roughness(ground) if ground is not None else None
 
     def window(rings):
         """The cells of a ring's box, and its polygon rasterised there."""
@@ -172,13 +218,22 @@ def build(city, root, out, heights_file=None, rules=RULES):
             stamp(bare, (g["polygon"], g["holes"]), True)
 
     near = ndimage.binary_dilation(inside, iterations=int(MARGIN_M / CELL_M))
-    eligible = near & ~built & ~bare & ~surveyed & (heights <= MAX_HEIGHT_M)
+    faulted = faulted_patches(np.where(near, heights, 0), FAULT_FLOOR_M, MAX_HEIGHT_M, FAULT_CELLS)
+    eligible = near & ~built & ~bare & ~surveyed & ((heights <= MAX_HEIGHT_M) | faulted)
+    beside_fault = ndimage.binary_dilation(faulted, structure=np.ones((3, 3)))
+    green_of = np.zeros(shape, dtype="int32")
+    for n, g in enumerate(kept, start=1):
+        stamp(green_of, (g["polygon"], g["holes"]), n)
+    drawn = np.array(
+        [tree for survey in city.get("surveyed_trees", []) for tree in survey["trees"]], dtype=float
+    ).reshape(-1, 3)
+    drawn_tree = cKDTree(drawn[:, :2]) if len(drawn) else None
     crowns = find_crowns(heights, eligible, CELL_M, rules)
 
     street = street_positions(street_files, frame)
     street_tree = cKDTree(street) if len(street) else None
-    records = []
-    street_left = 0
+    found = []
+    street_left = rock_left = survey_left = 0
     for row, col, height, radius in crowns:
         x, z = quantise(low[0] + col * CELL_M), quantise(low[1] + row * CELL_M)
         ci, ri = int((x - low[0]) // CELL_M), int((z - low[1]) // CELL_M)
@@ -186,11 +241,36 @@ def build(city, root, out, heights_file=None, rules=RULES):
             continue
         if not inside[ri, ci] or built[ri, ci] or bare[ri, ci]:
             continue
+        if rough is not None and rough[ri, ci] > ROUGH["rough_ground_m"] and height < ROUGH["rough_max_height_m"]:
+            rock_left += 1
+            continue
+        # another record draws a tree here: the measured top is under its crown
+        if drawn_tree is not None and any(
+            np.hypot(x - drawn[i, 0], z - drawn[i, 1]) <= drawn[i, 2]
+            for i in drawn_tree.query_ball_point((x, z), drawn[:, 2].max())
+        ):
+            survey_left += 1
+            continue
         reach = min(max(radius, STREET_NEAR_M[0]), STREET_NEAR_M[1])
         if street_tree is not None and street_tree.query((x, z))[0] <= reach:
             street_left += 1
             continue
-        records.append((x, z, quantise(height), quantise(radius), int(areas[ri, ci]) - 1))
+        suspect = height > FAULT_FLOOR_M and beside_fault[ri, ci]
+        found.append((x, z, height, radius, int(areas[ri, ci]) - 1, int(green_of[ri, ci]), suspect))
+    sound = {}
+    for f in found:
+        if not f[6]:
+            sound.setdefault(f[5], []).append(f[2])
+    records = []
+    held = {}
+    for x, z, height, radius, area, green, suspect in found:
+        if suspect:
+            others = sound.get(green, [])
+            cap = np.percentile(others, 90) if len(others) >= FAULT_SOUND_CROWNS else FAULT_FLOOR_M
+            if height > cap:
+                height = float(cap)
+                held[green] = held.get(green, 0) + 1
+        records.append((x, z, quantise(height), quantise(radius), area))
     records.sort(key=lambda r: (r[4], r[1] // 64, r[0] // 64, r[1], r[0]))
 
     rings = [[] for _ in range(len(parks) + 1)]
@@ -212,8 +292,8 @@ def build(city, root, out, heights_file=None, rules=RULES):
         }
         for k, entry in enumerate(entries)
     ]
-    inputs = [greens_file, *footprint_files, *street_files]
-    hashes = {str(f.relative_to(root)): digest(f) for f in inputs}
+    inputs = [greens_file, *footprint_files, *street_files, *ground_files]
+    hashes = {str(f.relative_to(root) if f.is_relative_to(root) else f.name): digest(f) for f in inputs}
     heights_hash = digest(heights_file)
     header = {
         "format": "f32x5-u16x2-records",
@@ -224,7 +304,16 @@ def build(city, root, out, heights_file=None, rules=RULES):
         "source_url": city["heights"]["url"],
         "licence": "ODbL-1.0 (derived database); height map CC-BY-4.0",
         "attribution": f"{city['heights']['credit']} {city['greens_credit']}",
-        "params": {**rules, "cell_m": CELL_M, "margin_m": MARGIN_M, "max_height_m": MAX_HEIGHT_M, "step_m": STEP_M},
+        "params": {
+            **rules,
+            **ROUGH,
+            "cell_m": CELL_M,
+            "margin_m": MARGIN_M,
+            "max_height_m": MAX_HEIGHT_M,
+            "fault_floor_m": FAULT_FLOOR_M,
+            "fault_cells": FAULT_CELLS,
+            "step_m": STEP_M,
+        },
         "city_files": hashes,
         "areas": header_areas,
         "trees": len(records),
@@ -254,6 +343,21 @@ def build(city, root, out, heights_file=None, rules=RULES):
         for key, value in city.get("sources", {}).items()
     )
     local = "\n".join(f"  {name} SHA-256 {sha}" for name, sha in hashes.items())
+    names = [kept[n - 1]["id"] for n in held]
+    faults = (
+        f"INFERRED heights: {sum(held.values())} crowns in {', '.join(f'{name} ({held[n]})' for n, name in zip(held, names))} "
+        f"stand in a patch over {FAULT_FLOOR_M:g} m that also reads over {MAX_HEIGHT_M:g} m, which nothing grows to (the map's "
+        "fault); their places and sizes are the map's, their height is held to the 90th percentile of that green's other crowns."
+        if held
+        else "No crown's height needed holding for a fault in the map."
+    )
+    ground_line = (
+        f"{city.get('ground_credit', '')} A top under {ROUGH['rough_max_height_m']:g} m on ground rougher than "
+        f"{ROUGH['rough_ground_m']:g} m (rms about the local mean) is rock: {rock_left} left out."
+        if ground is not None
+        else "No ground model: rock edges on steep bare ground may read as small trees."
+    )
+    surveys = "\n".join(f"  {survey['source']}: {len(survey['trees'])} trees" for survey in city.get("surveyed_trees", []))
     notice = out.with_name(out.name.split(".")[0] + ".NOTICE.txt")
     notice.write_text(f"""{city['city']}: the trees of the mapped greens, measured
 
@@ -275,9 +379,14 @@ mapped {', '.join(city.get('no_crowns_on', [])) or 'nothing'} and returns over {
 {rules['base_fraction']:g} of their top; nothing under {rules['min_tree_m']:g} m or {rules['min_crown_m2']:g} m2 is a tree; a flat (planar) patch is a roof or a deck, a tall
 patch of {rules['mast_area_m2']:g} m2 a mast. Kept: the tops inside a green. A crown within its radius
 ({STREET_NEAR_M[0]:g}-{STREET_NEAR_M[1]:g} m) of a listed street tree is left to that tree ({street_left} of them).
+{ground_line}
+{faults}
+Left to other records that draw trees by hand ({survey_left} crowns):
+{surveys or '  none'}
 Positions, heights and radii are to {STEP_M:g} m. The 2 m map reads heights and crowns
 coarsely (against the USGS 3DEP laser clouds of seven hill parks and Alamo Square it
-finds {city.get('measured_against_laser', 'a part of the laser crowns; not measured here')}); every tree here is an estimate, not a surveyed stem.
+finds {city.get('measured_against_laser', 'a part of the laser crowns; not measured here')}); every tree here is an estimate, not a surveyed stem. Dense canopy is under-counted and
+crown radii read wide.
 
 Species mixes (which shape a tree is drawn as; drawn per tree by the engine):
 {cited}
@@ -295,7 +404,16 @@ u16 flags), with each area's rings and species mix in the header.
 Output {out.name}, {out.stat().st_size} bytes.
 Output SHA-256 {digest(out)}
 """)
-    return {"trees": len(records), "greens": len(kept), "bytes": out.stat().st_size, "street": street_left, "counts": counts}
+    return {
+        "trees": len(records),
+        "greens": len(kept),
+        "bytes": out.stat().st_size,
+        "street": street_left,
+        "rock": rock_left,
+        "surveyed": survey_left,
+        "held": {kept[n - 1]["id"]: k for n, k in held.items()},
+        "counts": counts,
+    }
 
 
 def main():
@@ -303,11 +421,15 @@ def main():
     parser.add_argument("--city", type=Path, default=ROOT / "native/tools/data/park-trees-sf.json")
     parser.add_argument("--root", type=Path, default=ROOT, help="what the city file's paths are relative to")
     parser.add_argument("--heights", type=Path, help="the height map (instead of the city file's path)")
+    parser.add_argument("--ground", type=Path, nargs="+", help="the bare-ground rasters (instead of the city file's)")
     parser.add_argument("--out", type=Path, default=ROOT / "public/data/sf/sf-park-trees.bin.gz")
     args = parser.parse_args()
     city = json.loads(args.city.read_text())
+    if args.ground:
+        city["ground"] = [str(f) for f in args.ground]
     result = build(city, args.root.resolve(), args.out.resolve(), args.heights)
     print(f"{result['trees']} trees in {result['greens']} greens, {result['bytes']} bytes, {result['street']} left to street trees")
+    print(f"{result['rock']} rock tops, {result['surveyed']} under other records' crowns, heights held: {result['held']}")
     print("\n".join(result["counts"]))
 
 

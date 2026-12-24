@@ -106,7 +106,7 @@ fn every_level_covers_the_share_the_mesh_covers() {
 #[test]
 fn the_trees_set_keeps_its_own() {
     use crate::props_lib2::{SURVEY_BASE, TREE_BASE, arbor_models::ARBOR_BASE};
-    let layout = impostor_bake::Layout { street: 3, arbor: 4, photoreal: false, geometry: 2 };
+    let layout = impostor_bake::Layout { street: 3, coastal: 0, arbor: 4, photoreal: false, geometry: 2 };
     assert_eq!(tree_form(&layout, TREE_BASE + 2), Some(2));
     assert_eq!(tree_form(&layout, TREE_BASE + 3), None);
     assert_eq!(tree_form(&layout, ARBOR_BASE + 1), Some(4));
@@ -383,7 +383,7 @@ fn cooked() -> PropLibrary {
 fn the_step_from_mesh_to_picture_keeps_outline_and_colour() {
     let lib = cooked();
     let names: std::collections::HashMap<u32, String> = crate::veg_family::catalog::list(&lib).into_iter().map(|p| (p.model, p.asset)).collect();
-    let layout = impostor_bake::Layout { street: lib.tree_species.len() as u32, arbor: 0, photoreal: false, geometry: 0 };
+    let layout = impostor_bake::Layout { street: lib.tree_species.len() as u32, coastal: 0, arbor: 0, photoreal: false, geometry: 0 };
     let candidates = select(&Cooked::from(&lib), |id| tree_form(&layout, id).is_some());
     let all = plants(&Cooked::from(&lib), &candidates);
     assert!(all.len() >= 10, "{} plants", all.len());
@@ -537,7 +537,7 @@ fn vegetation_pipelines_build_on_the_gpu() {
         let square = Square::new(crate::props_lib2::vegetation_models::V_GARDEN, 2.0, 100.0);
         let take = select(&square.cooked(), |_| false);
         let set = || load_or_bake(plants(&square.cooked(), &take), 0.5, None);
-        let layout = impostor_bake::Layout { street: 1, arbor: 0, photoreal: false, geometry: 0 };
+        let layout = impostor_bake::Layout { street: 1, coastal: 0, arbor: 0, photoreal: false, geometry: 0 };
         let trees = impostor_bake::ImpostorSet { layout, forms: set().forms, from_cache: false, millis: 0.0 };
         assert!(far.supply_impostors(&ctx.device, trees, &[[0.0, 1.0, 0.0, 2.0]]) > 0);
         assert!(ti.supply_plants(&ctx.device, set()) > 0);

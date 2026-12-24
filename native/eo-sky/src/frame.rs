@@ -565,6 +565,30 @@ pub fn apply_daylight(f: &mut LookFrame, t: &mut SkyTerms, d: &eo_look::phys::Da
     d2.env_sh = d.env_sh.map(grade);
     eo_look::phys::apply(f, &d2);
     t.daylight_weight = d.weight;
+    if eo_look::features::overcast_sky_light() {
+        apply_overcast_sky_light(f, p.overcast);
+    }
+}
+
+/// (`--overcast-sky-light`) The rig's hemisphere sky lobe, ambient and rim stand for the
+/// sky's light where the physical daylight gives way to cloud (`phys::weather_weight`), in
+/// colours of the browser game's own. By day and under cloud they keep their luminance and
+/// take the colour of the sky the frame draws (`eo_look::drawn_sky_colour`); the ground
+/// lobe, which is not the sky's, is left. By the same day and overcast ramps as the physical
+/// daylight's weight, so a clear frame and the night are unchanged.
+pub fn apply_overcast_sky_light(f: &mut LookFrame, overcast: f64) {
+    let w = eo_look::phys::weight(f.model.sun.altitude_deg) * smoothstep(0.1, 0.6, overcast);
+    if w <= 0.0 {
+        return;
+    }
+    let colour = eo_look::drawn_sky_colour(&f.model);
+    let from_sky = |v: [f64; 3]| {
+        let y = luminance(v);
+        [0, 1, 2].map(|i| v[i] + (colour[i] * y - v[i]) * w)
+    };
+    f.hemi_sky = from_sky(f.hemi_sky);
+    f.ambient = from_sky(f.ambient);
+    f.rim = from_sky(f.rim);
 }
 
 /// The night without the rig's rim light (`--no-night-shaping` keeps it): the
@@ -591,6 +615,63 @@ pub fn apply_ev100(f: &mut LookFrame, t: &mut SkyTerms) {
     t.exposure_target = e;
     f.exposure = e;
     t.ev100 = Some(night::ev100_day_exposure(e_h).0);
+}
+
+#[cfg(test)]
+mod overcast_sky_light_tests {
+    use super::*;
+
+    fn frame(hour: f64, kind: crate::Kind) -> (LookFrame, f64) {
+        let c = Conditions { hour, weather: weather::preset(kind), moon_day: 3.0 };
+        (look_frame(&c, None).0, c.weather.profile.overcast)
+    }
+
+    #[test]
+    fn under_cloud_the_fill_keeps_its_light_and_takes_the_drawn_sky_colour() {
+        let (before, o) = frame(14.0, crate::Kind::Overcast);
+        let mut f = before;
+        apply_overcast_sky_light(&mut f, o);
+        let sky = eo_look::drawn_sky_colour(&f.model);
+        for (a, b) in [(before.hemi_sky, f.hemi_sky), (before.ambient, f.ambient), (before.rim, f.rim)] {
+            assert!((luminance(a) - luminance(b)).abs() <= 1e-9 * luminance(a).max(1e-9), "{a:?} {b:?}");
+            for c in 0..3 {
+                assert!((b[c] - sky[c] * luminance(b)).abs() <= 1e-9, "{b:?} {sky:?}");
+            }
+        }
+        assert_eq!(before.hemi_ground, f.hemi_ground);
+        assert_eq!(before.env_sh, f.env_sh);
+        assert_eq!(before.key, f.key);
+    }
+
+    #[test]
+    fn the_rig_sky_lobe_is_bluer_than_the_drawn_sky_only_late_in_the_day() {
+        let blue = |v: [f64; 3]| v[2] / v[1];
+        let ratio = |hour| {
+            let (f, _) = frame(hour, crate::Kind::Overcast);
+            blue(f.hemi_sky) / blue(eo_look::drawn_sky_colour(&f.model))
+        };
+        assert!(ratio(14.0) < 1.0, "{}", ratio(14.0));
+        assert!(ratio(19.5) > 1.2, "{}", ratio(19.5));
+    }
+
+    #[test]
+    fn a_clear_frame_and_the_night_are_unchanged() {
+        for (hour, kind) in [(14.0, crate::Kind::Clear), (1.0, crate::Kind::Overcast)] {
+            let (before, o) = frame(hour, kind);
+            let mut f = before;
+            apply_overcast_sky_light(&mut f, o);
+            assert_eq!((before.hemi_sky, before.ambient, before.rim), (f.hemi_sky, f.ambient, f.rim), "{kind:?} {hour}");
+        }
+    }
+
+    #[test]
+    fn the_switch_is_off_unless_asked_and_the_last_wins() {
+        use eo_look::features::overcast_sky_light_from_args as on;
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(!on(&args(&[])));
+        assert!(on(&args(&["--overcast-sky-light"])));
+        assert!(!on(&args(&["--overcast-sky-light", "--no-overcast-sky-light"])));
+    }
 }
 
 #[cfg(test)]

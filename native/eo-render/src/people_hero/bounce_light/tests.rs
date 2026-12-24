@@ -14,8 +14,16 @@ fn features() -> ShaderFeatures {
     }
 }
 
-fn set(on: bool) {
-    crate::lab::set_toggles(Some([("hero_bounce_light".to_string(), u32::from(on).to_string())].into()));
+/// Builds in this thread carry the light, or not, whatever the launch.
+fn built_with<R>(on: bool, body: impl FnOnce() -> R) -> R {
+    struct Reset(Option<bool>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_BUILT.set(self.0);
+        }
+    }
+    let _reset = Reset(TEST_BUILT.replace(Some(on)));
+    body()
 }
 
 fn with_cache<R>(body: impl FnOnce() -> R) -> R {
@@ -49,17 +57,26 @@ fn hero_modules() -> Vec<(String, String)> {
 #[test]
 fn hero_bounce_light_shaders_validate_and_leave_the_off_source_alone() {
     with_cache(|| {
-        set(false);
-        let off = hero_modules();
-        set(true);
-        let new = hero_modules();
-        crate::lab::set_toggles(None);
+        let off = built_with(false, hero_modules);
+        let new = built_with(true, hero_modules);
         for ((name, off), (_, new)) in off.iter().zip(&new) {
             assert!(!off.contains("h_bounce") && !off.contains("hb_slot"), "{name}");
             assert!(new.contains("fn hero_rig_irradiance_iv("), "{name}");
             module(name, new);
         }
     });
+}
+
+/// A game launched without the switch keeps its shaders and layout whatever a job toggles: the
+/// layout has no binding for the buffer.
+#[test]
+fn hero_bounce_light_toggle_without_the_switch_builds_nothing() {
+    let _toggles = crate::lab::test_toggles();
+    crate::lab::set_toggles(Some([("hero_bounce_light".to_string(), "1".to_string())].into()));
+    let carries = built();
+    let skin = with_cache(|| hero_shader_sources(HeroPeopleFeatures::from_bits(u32::MAX), false).skin);
+    crate::lab::set_toggles(None);
+    assert!(!carries && !skin.contains("h_bounce"));
 }
 
 #[test]
@@ -107,9 +124,7 @@ fn hero_bounce_light_layouts_hold_under_metal_limits() {
             });
             assert!(pollster::block_on(scope.pop()).is_none(), "inset {inset}");
         }
-        set(true);
-        let modules = hero_modules();
-        crate::lab::set_toggles(None);
+        let modules = built_with(true, hero_modules);
         let numbers: Vec<u32> = draw_layout_entries(true, true).iter().map(|e| e.binding).collect();
         for (name, text) in &modules {
             for (_, global) in module(name, text).global_variables.iter() {
@@ -215,16 +230,25 @@ fn hero_bounce_light_furnace_gives_the_crowds_irradiance_gpu() {
         let read = d.create_buffer(&wgpu::BufferDescriptor {
             label: None, size: BYTES, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false,
         });
-        set(true);
         let mut enc = d.create_command_encoder(&Default::default());
-        light.encode(d, &mut enc, &scene.scene, &cache_layout, &cache, &counts, &instances, 1);
+        // (the test scene's own group: the traced scene's holds a structure that no frame has built)
+        light.encode(d, &mut enc, (scene.scene.bind_group_layout(), &scene.bg), &cache_layout, &cache, &counts, &instances, 1, None);
         enc.copy_buffer_to_buffer(&light.buffer, 0, &read, 0, BYTES);
         q.submit([enc.finish()]);
-        crate::lab::set_toggles(None);
         let values: Vec<f32> = bytemuck::pod_collect_to_vec(&crate::read_mapped(&scene.ctx, &read).unwrap());
         for (i, v) in values[..(HEIGHTS * DIRECTIONS) as usize * 4].chunks(4).enumerate() {
             assert!(v[..3].iter().all(|&c| (c - E).abs() < 1e-3), "height {} direction {}: {v:?}", i / 6, i % 6);
             assert_eq!(v[3], 1., "height {} direction {}", i / 6, i % 6);
         }
     });
+}
+
+/// (`--one-light-cache` bit 8) the pass with the cells' reading validates.
+#[test]
+fn one_light_cache_hero_floor_reads_the_cells() {
+    with_cache(|| crate::one_light_cache::with_launched(|| {
+        let s = compute_source();
+        assert!(s.contains("hb_cells(hb_p") && s.contains("if ((br_bits() & 8u) != 0u)"));
+        module("hero-bounce-light with cells", &s);
+    }));
 }

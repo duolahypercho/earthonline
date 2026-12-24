@@ -4068,7 +4068,7 @@ impl ShaderFeatures {
             .iter()
             .map(|(name, on)| format!("const {name}: bool = {on};\n"))
             .collect::<String>(),
-            penumbra_wgsl() + &occluder_wgsl() + &crate::brdf::wgsl() + "\n" + &sf_select(crate::geom_polish::wgsl()) + "\n" + &crate::micro_shadow::wgsl(self.micro_shadow) + &crate::sky::lamp_units_wgsl_with(self.lamp_units), // (`--ms-ggx`) brdf.rs; (`--edge-round`/`--organic-warp`) geom_polish.rs; (`--micro-shadow`) micro_shadow.rs, nothing without it; (`--lamp-units`) the units' functions (LU_ON its compile flag)
+            penumbra_wgsl() + &occluder_wgsl() + &crate::brdf::wgsl() + "\n" + &sf_select(crate::geom_polish::wgsl()) + "\n" + &crate::micro_shadow::wgsl(self.micro_shadow) + &crate::room_glass::wgsl() + &crate::sky::lamp_units_wgsl_with(self.lamp_units), // (`--ms-ggx`) brdf.rs; (`--edge-round`/`--organic-warp`) geom_polish.rs; (`--micro-shadow`) micro_shadow.rs, nothing without it; (`--lamp-units`) the units' functions (LU_ON its compile flag)
             crate::agents::rear_lamp_look_wgsl() // (`--car-lamps`) the rear lamps' kind and field, read only behind SF_CAR_LAMPS
         )
     }
@@ -4273,6 +4273,10 @@ fn sf_select_receiver(
         "GLASS_RT_ALL" => f.glass_rt,
         // (`--hybrid-rooms`) Stage 2 Hybrid Interiors (city near/blend pipelines only)
         "HYBRID_ROOMS" => f.hybrid_rooms && weather_fx_floor,
+        // (`--room-people`) the people in those rooms, painted and 3D (room_people.wgsl)
+        "ROOM_PEOPLE" => crate::room_people::on(),
+        // (`--window-habits`) their lamps, coverings and televisions (window_habits.wgsl)
+        "WINDOW_HABITS" => crate::window_habits::on(),
         // (`--rt-shadows`) Primary hardware RT sun shadows (GSlot::K export in city near pipelines; full pass in rt_shadow/rt_composite)
         "RT_SHADOWS" => f.rt_shadows && (weather_fx_floor || regional_lawn),
         "RT_SHADOWS_ALL" => f.rt_shadows,
@@ -5398,7 +5402,7 @@ const BLEND_GLASS_RT_HOOK: &str = r#"    // (`--glass-rt`) inline 3D hardware ra
             // if the ray immediately hits its own static 3D recess/pier/soffit (< 0.90 m), step the origin
             // outward along `ng` past the recess plane and trace out into the real 3D street canyon.
             let b_dyn_mask = RT_HF_PERSON | RT_HF_FOLIAGE | RT_HF_CAR_PAINT | RT_HF_HEADLIGHT | RT_HF_TAILLIGHT | RT_HF_LAMP_GLOW | RT_HF_WATER;
-            if (b_vd < 60.0 && b_hit.hit && b_hit.t < 0.90 && (b_hit.flags & b_dyn_mask) == 0u) {
+            if (b_vd < 60.0 && b_hit.hit && b_hit.t < 0.90 && !lk_room_glass && (b_hit.flags & b_dyn_mask) == 0u) {
                 b_orig = world + ng * 0.68;
                 b_hit = rt_hit(b_orig, b_dir, 0.04, 380.0);
             }
@@ -5447,7 +5451,7 @@ const BLEND_GLASS_RT_HOOK: &str = r#"    // (`--glass-rt`) inline 3D hardware ra
                 }
 // sf:end
 // sf:INTERIOR_VOLUMES+
-                if (iv.seal_sky > 0.05) {
+                if (iv.seal_sky > 0.05 && !lk_room_glass) { // (from a room's glass the ray left by a window)
                     b_rad = rad_e;
                 }
 // sf:end
@@ -6349,7 +6353,7 @@ fn city_shader_parts_ex(ambient: crate::ambient::ShaderLevels, shadow: ShadowLev
     // its own fs_rtg and activates that fade at the specialized entry.
     let rt_gbuf = f.rt_gi || f.rt_reflect || f.path_trace || (single_probe && f.pt_restir_di) || f.restir_di || f.glass_rt || f.rt_shadows;
     let park_pbr4k_on = f.park_aaa && park_pbr4k && single_probe && shadow != ShadowLevels::Far;
-    format!(
+    let parts = format!(
         "{}\n{}\n{}\n{}\n{}\n{}\n{}",
         draw_wgsl_with(house_varyings, streetscape_on), // the playable house's and streetscape's varyings only when active
         street_constants_wgsl(),
@@ -6362,6 +6366,7 @@ fn city_shader_parts_ex(ambient: crate::ambient::ShaderLevels, shadow: ShadowLev
         + if f.pbr.has(crate::brdf::PbrFeatures::MAPS) { crate::wgsl!("gltf_maps.wgsl") } else { "" }
         + if f.pbr.has(crate::brdf::PbrFeatures::MAPS) && crate::pbr_pipeline::material_parallax() { crate::wgsl!("gltf_parallax.wgsl") } else { "" }
         + "\n" + &crate::rooms::wgsl_constants() + crate::shader_src::live_wgsl!("rooms.wgsl")
+        + "\n" + &crate::lamp_glow::wgsl() // (`--no-lamp-glow`)
         + "\n" + &crate::window_openings::wgsl_constants() + crate::shader_src::live_wgsl!("window_openings.wgsl") // (`--open-windows`, `--insect-screens`)
         + "\n" + crate::shader_src::live_wgsl!("sky_light_core.wgsl") + "\n" + &crate::sky_reflect::sky_light_source(single_probe && shadow == ShadowLevels::Full) // sky (the reflect track's switches' code out of the props', agents' and far-layer variants, sky_reflect.rs: none has LK_SHADOW_FAR)
         + "\n" + &LOOK_EXT_WGSL // group 1 bindings 12-25
@@ -6395,7 +6400,9 @@ fn city_shader_parts_ex(ambient: crate::ambient::ShaderLevels, shadow: ShadowLev
         + &crate::structures::wgsl() // the grade-separated roads' concrete (draw.wgsl kind 12)
         + &format!("\n// generated by look.rs city_shader_source_variant_probes\nconst FA_PROBE_SHADER: bool = {single_probe};\n") // the single probe's lookups (lighting)
         + CITY_CLASS_ALL_WGSL // every class's surface (draw.wgsl `CITY_CLASS`; `city_shader_source_class` picks one)
-        + &if rt_gbuf { crate::rt_composite::use_wgsl_with_local(f.rt_gi || f.path_trace || f.pt_restir_di, f.rt_reflect || f.path_trace || f.pt_restir_di || f.glass_rt, f.rt_shadows, f.pt_restir_di) } else { String::new() } // (`--rt-gi`, `--rt-reflect`, `--path-trace`, `--pt-restir-di`, `--restir-di`, `--glass-rt`, `--rt-shadows`) the G-buffer's values and `fs_rtg`, with an option only
+        + &if rt_gbuf { crate::rt_composite::use_wgsl_with_local(f.rt_gi || f.path_trace || f.pt_restir_di, f.rt_reflect || f.path_trace || f.pt_restir_di || f.glass_rt, f.rt_shadows, f.pt_restir_di) } else { String::new() } ; // (`--rt-gi`, `--rt-reflect`, `--path-trace`, `--pt-restir-di`, `--restir-di`, `--glass-rt`, `--rt-shadows`) the G-buffer's values and `fs_rtg`, with an option only
+    // (`--one-lawn`) the lawn's ground as the blades' canopy
+    if f.clump_sward && f.nature & NATURE_TURF != 0 && crate::one_lawn::on() { crate::one_lawn::ground(&parts) } else { parts }
 }
 
 /// Group 1 bindings 12-18 (the lighting additions' resources). Every shader
@@ -7469,6 +7476,9 @@ impl LookGpu {
         }
         *rooms = clamped;
         *self.interior_volumes_active_mask.lock().unwrap() = None;
+        // (`--city-bin-folds`) the shaders read the new table from this submit on, so no box of
+        // the old one may seal anything: none until `update` has worked them out again
+        self.set_seal_boxes(None);
         *self.interior_enclosure_synced.lock().unwrap() = None;
     }
 
@@ -9205,7 +9215,8 @@ impl LookGpu {
                 look.skyline_band_peak as f32,
             ],
             haze_tint: v4(look.haze_tint, taau_scale_lane as f64),
-            veil_tint: v4(look.veil_tint, 0.0),
+            // w: (`--one-lawn`) the lawn's cover and dryness for its blades and ground; else 0
+            veil_tint: v4(look.veil_tint, if crate::lawn_blades::clump_sward_enabled() && crate::one_lawn::on() { crate::one_lawn::live(cam.eye.x as f64, cam.eye.z as f64).look_lane() as f64 } else { 0.0 }),
             disc: v4(f.disc, f.disc_radius.cos()),
             post0: [tone::aces_neutral_inverse(tone::HIGHLIGHT_START_DISPLAY) as f32, tone::HIGHLIGHT_SCALE as f32, look.grade_saturation as f32, look.grade_contrast as f32],
             post1: [look.grade_brightness as f32, look.finish_balance as f32, look.finish_vibrance as f32, look.finish_vignette as f32],

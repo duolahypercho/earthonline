@@ -27,6 +27,11 @@ const SAMPLE: &str = "        ray = lr_ray(v, n, rough, gid.xy);\n";
 const KEPT: &str = "    if (lumen_opaque) {\n        textureStore(lr_write, hp, ray);\n";
 pub(super) const QUERY: &str = "        let hit = rt_hit(o, l, 0.0, trace_reach);\n";
 
+/// The traced line of this text: `var` where the late shell test may trace again (rt_mirror.rs).
+pub(super) fn query(source: &str) -> &'static str {
+    if source.contains(super::mirror::QUERY_LATE) { super::mirror::QUERY_LATE } else { QUERY }
+}
+
 /// The parts of waves.wgsl that every kernel has, that the ray kernel adds and
 /// that the lighting kernels add.
 pub(super) fn parts() -> [&'static str; 3] {
@@ -40,7 +45,7 @@ pub(super) fn parts() -> [&'static str; 3] {
 fn rays(source: &str) -> String {
     let mut s = source.to_owned();
     swap(&mut s, OPAQUE, "    if (!(gc.a >= 0. && gn.a < RR_GLASS_ALPHA)) { rw_leave(gid.xy); return; }\n    let lumen_opaque = true;\n");
-    let from = once(&s, QUERY);
+    let from = once(&s, query(source));
     let end = function_end(&s, ENTRY);
     s.replace_range(from..end, "        rw_keep(gid.xy, o, l, trace_reach, ray);\n    }\n}\n");
     let [common, rays, _] = parts();
@@ -68,13 +73,19 @@ pub(super) fn stored(source: &str, count: &str, at: &str) -> String {
     let from = once(&s, KEPT);
     let end = block_end(&s, from);
     s.replace_range(from..end, "");
-    once(&s, QUERY);
+    once(&s, query(source));
     s
 }
 
 /// What the stored ray `at` hit, as the query returns it.
 pub(super) fn kept(at: &str) -> String {
     format!("rt_hit_shade(rw_kept({at}), o, l, 0.0, trace_reach, false, 0.0)")
+}
+
+/// The traced line of `s` gives way to `hit`, bound as `source` binds it.
+pub(super) fn take(s: &mut String, source: &str, hit: &str) {
+    let bind = if query(source) == QUERY { "let" } else { "var" };
+    swap(s, query(source), &format!("        {bind} hit = {hit};\n"));
 }
 
 /// The light of the listed hits, or of the listed misses.
@@ -85,7 +96,7 @@ fn light(source: &str, misses: bool) -> String {
         ("atomicLoad(&rw_list.hits)", "rw_item.x", kept("rw_item.x"))
     };
     let mut s = stored(source, count, at);
-    swap(&mut s, QUERY, &format!("        let hit = {hit};\n"));
+    take(&mut s, source, &hit);
     let [common, _, light] = parts();
     split_query(s + common + light)
 }
@@ -93,6 +104,12 @@ fn light(source: &str, misses: bool) -> String {
 /// The one kernel over the receivers that `rays` left.
 fn rest(source: &str) -> String {
     split_query(listed(source, "atomicLoad(&rw_list.rest)", "rw_rest[rw_item.x]", false) + parts()[0])
+}
+
+/// (tests) The four kernels cut from `source`.
+#[cfg(test)]
+pub(super) fn kernel_texts(source: &str) -> [(&'static str, String); 4] {
+    [("rays", rays(source)), ("hits", light(source, false)), ("misses", light(source, true)), ("rest", rest(source))]
 }
 
 pub(super) struct Waves {
@@ -105,6 +122,8 @@ pub(super) struct Waves {
     listed: [wgpu::ComputePipeline; 3],
     /// (`--reflect-hit-cache`) in place of the kernel over the hits.
     cache: Option<Cache>,
+    /// (`--one-light-cache` bit 4) the gather's cells, where `source` reads them.
+    read_cells: Option<std::sync::Arc<crate::rt_gi::lumen::hit_cache::Cells>>,
 }
 
 pub(super) struct Targets {
@@ -138,7 +157,8 @@ impl Waves {
             pipeline(1, "rt-reflect-misses", light(source, true)),
             pipeline(1, "rt-reflect-rest", rest(source)),
         ];
-        Some(Self { experiment, layouts, rays, listed, cache })
+        let read_cells = shared.cells.filter(|_| source.contains("br_hit(")).cloned();
+        Some(Self { experiment, layouts, rays, listed, cache, read_cells })
     }
 
     pub(super) fn active(&self) -> bool {
@@ -178,6 +198,11 @@ impl Waves {
                 .collect();
             entries.extend(own[..own.len() - stage].iter()
                 .map(|&(binding, buffer)| wgpu::BindGroupEntry { binding, resource: buffer.as_entire_binding() }));
+            if let Some(c) = &self.read_cells {
+                let (held, tags) = c.lookup();
+                entries.push(wgpu::BindGroupEntry { binding: 31, resource: held.as_entire_binding() });
+                entries.push(wgpu::BindGroupEntry { binding: 32, resource: tags.as_entire_binding() });
+            }
             d.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("rt-reflect-waves"), layout: &self.layouts[stage], entries: &entries,
             })

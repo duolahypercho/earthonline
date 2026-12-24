@@ -95,7 +95,7 @@ impl FarTree {
     /// nothing is drawn (a hidden record). A surveyed crown's measured ellipse by its area.
     pub fn crown_disc(&self) -> Option<(f32, f32)> {
         let ratio = if self.species & SURVEY_CROWN != 0 { ((self.seed >> 10) & 1023) as f32 / 1023.0 } else { 1.0 };
-        let radius = self.crown * ratio.sqrt();
+        let radius = self.crown * ratio.sqrt() * crate::tree_impostors::park_pictures::visible(self).unwrap_or(1.0);
         (radius > 0.0 && self.height > 0.0).then_some((radius, self.height))
     }
 
@@ -265,7 +265,14 @@ fn far_park_tree(cover: &eo_landmarks::ground_cover::GroundCover, t: eo_landmark
         let draw = eo_landmarks::vegetation::hash((t.x * 8.0) as i64, (t.z * 8.0) as i64, 91);
         let (sp, h, cr, c) = eo_landmarks::vegetation::far_form(t.x, t.z, shore, draw);
         let species = (sp as u32 + 1) | (park_model(t.species) << SPECIES_MODEL_SHIFT);
-        return Some(FarTree { pos: [t.x as f32, t.y as f32, t.z as f32], height: h, crown: cr, tint: rgb(c[0], c[1], c[2]), seed, species });
+        let (pos, tint) = ([t.x as f32, t.y as f32, t.z as f32], rgb(c[0], c[1], c[2]));
+        // (`--park-tree-pictures`) the near tier's own model at its size and turn
+        let (_, s, hf) = eo_landmarks::vegetation::coastal_tree(t.x, t.z, shore, draw);
+        let own = eo_landmarks::vegetation::hash((t.x * 8.0) as i64, (t.z * 8.0) as i64, 92) as f32;
+        if let Some(picture) = crate::tree_impostors::park_pictures::far_tree(sp, pos, t.yaw as f32, [s, s * hf, s], own, tint) {
+            return Some(picture);
+        }
+        return Some(FarTree { pos, height: h, crown: cr, tint, seed, species });
     }
     Some(park_tree(t))
 }

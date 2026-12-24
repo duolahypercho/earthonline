@@ -550,6 +550,11 @@ pub fn shader_source() -> String {
         s.push_str("\n@group(0) @binding(16) var<storage, read> lx_interiors: array<InteriorVolume>;\n");
         s.push_str(&crate::look::sf_select(&crate::interior_volumes::wgsl_all()));
     }
+    // (`--one-light-cache`) the probes' read behind a bit, where no traced scene filled their
+    // visibility test, so what it reads is zero
+    if crate::one_light_cache::launched() && s.contains("/* lrc:visibility */ return false;") {
+        crate::rt_waves::swap(&mut s, "((!rt_gi_applied && rc_view.misc.x <= 1.5", "((rc_view.restir.z < 0.5 && !rt_gi_applied && rc_view.misc.x <= 1.5");
+    }
     crate::rt_reflect::mirror::composite(s)
 }
 
@@ -1267,7 +1272,8 @@ impl RtComposite {
             restir: [
                 if restir_active { if self.compact_ab { 2.0 } else { 1.0 } } else { 0.0 },
                 1.0,
-                0.0,
+                // (`--one-light-cache` bit 1) no read of the world probes
+                if crate::one_light_cache::bits() & crate::one_light_cache::COMPOSITE != 0 { 1.0 } else { 0.0 },
                 0.0,
             ],
             int_origin_extent: interior.map_or([0.0; 4], |b| b[0]),

@@ -1698,7 +1698,7 @@ pub fn city_blend_trace_wgsl(group: u32) -> String {
 fn blend_trace_wgsl_ex(group: u32, share_city_materials: bool) -> String {
     let selected = selected_scene();
     let mut out = String::with_capacity(selected.len());
-    out.push_str("const RT_LAMP_FACES: bool = true;\n"); // panes and paint mirror a lamp's face
+    out.push_str(&crate::lamp_glow::mirrors_wgsl()); // panes and paint mirror a lamp's face
     for line in selected.split_inclusive('\n') {
         let trimmed = line.trim_start();
         if trimmed.starts_with("@group(0) @binding(0) var<uniform> look:")
@@ -2934,9 +2934,11 @@ impl RtScene {
 
     /// What a lamp's face gives off this hour over the day's (sky.rs `lamp_face_gain`), for mirrors.
     pub fn sync_lamp_faces(&self, gain: f32) {
+        let once = if crate::lamps_once::active() { 1.0 } else { 0.0 };
         let mut st = self.state.lock().unwrap();
-        if st.water_params.lamps[0] != gain {
+        if st.water_params.lamps[0] != gain || st.water_params.lamps[1] != once {
             st.water_params.lamps[0] = gain;
+            st.water_params.lamps[1] = once;
             let at = std::mem::offset_of!(RtWaterParams, lamps) as u64;
             self.queue.write_buffer(&self.water_buf, at, bytemuck::bytes_of(&st.water_params.lamps));
         }
@@ -4213,6 +4215,9 @@ impl RtScene {
         // Rebuild with every moving BLAS, including the first and last frame
         // of eligibility even when a stationary camera sees no other changes.
         rebuild |= st.stats.wind.placed != 0 || grove_changed || grove_build != 0;
+        // (`--leaf-query-cards-only`) a flip of the toggle writes every mask again
+        let remask = crate::ray_guards::masks_changed();
+        rebuild |= remask;
         let wind_budget = if wind.is_some() {
             budget.saturating_sub(fig.built_triangles).saturating_sub(skin_cost.saturating_sub(skin_charge))
         } else { 0 };
@@ -4456,7 +4461,7 @@ impl RtScene {
             let old_total = st.instances.len() + st.dyn_count + st.leaf.as_ref().map_or(0, |l| l.placed) + st.far_city.shown.len();
             for (i, k) in inst.iter().enumerate() {
                 let (b, at, origin) = blas_of(k);
-                let mask = crate::reflected_city::detailed(crate::rt_gi::lumen::motion_guard::static_mask(self.split_masks));
+                let mask = crate::ray_guards::solid(crate::reflected_city::detailed(crate::rt_gi::lumen::motion_guard::static_mask(self.split_masks)));
                 tlas[i] = Some(wgpu::TlasInstance::new(b, local::moved(origin), at, mask));
             }
             for (i, k) in far_inst.iter().enumerate() {
@@ -4473,7 +4478,7 @@ impl RtScene {
                         pos_radius: [p.pos[0], p.pos[1], p.pos[2], dm.radius * p.scale_max],
                     });
                     let b = dyn_blas_of(p.model_key);
-                    tlas[inst.len() + di] = Some(wgpu::TlasInstance::new(b, p.transform, encode_dyn_custom_data(di as u32), crate::reflected_city::detailed(0xff)));
+                    tlas[inst.len() + di] = Some(wgpu::TlasInstance::new(b, p.transform, encode_dyn_custom_data(di as u32), crate::ray_guards::solid(crate::reflected_city::detailed(0xff))));
                 }
                 // (`--rt-scene-match`) the posed bodies: world-space vertices, so no rotation (local.rs).
                 if let Some(sk) = skin {
@@ -4485,7 +4490,7 @@ impl RtScene {
                             pos_radius: [p.pos[0], p.pos[1], p.pos[2], p.radius],
                         });
                         let place = local::moved(local::origin(Vec3::from_array(p.pos)));
-                        tlas[inst.len() + di] = Some(wgpu::TlasInstance::new(&sk.blas[p.slot as usize], place, encode_dyn_custom_data(di as u32), crate::reflected_city::detailed(0xff)));
+                        tlas[inst.len() + di] = Some(wgpu::TlasInstance::new(&sk.blas[p.slot as usize], place, encode_dyn_custom_data(di as u32), crate::ray_guards::solid(crate::reflected_city::detailed(0xff))));
                     }
                 }
                 if let Some(p) = &st.posed {
@@ -4511,7 +4516,7 @@ impl RtScene {
                 tlas[i] = None;
             }
             if total_inst > 0 {
-                self.tlas_refit.next(&mut tlas, total_inst, !static_changed);
+                self.tlas_refit.next(&mut tlas, total_inst, !static_changed && !remask);
                 enc.build_acceleration_structures(entries.iter(), std::iter::once(&*tlas));
                 st.stats.tlas_builds += 1;
             } else if n_builds > 0 {

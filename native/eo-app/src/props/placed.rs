@@ -272,7 +272,7 @@ mod tests {
     /// only once their layers are written; anything else stays as it was.
     #[test]
     fn a_pictured_plant_hands_over_and_the_rest_stay_whole() {
-        let layout = Layout { street: 1, arbor: 0, photoreal: false, geometry: 0 };
+        let layout = Layout { street: 1, coastal: 0, arbor: 0, photoreal: false, geometry: 0 };
         let dims = [[10.0, 3.0]];
         let shrub = eo_render::props_lib2::vegetation_models::V_GARDEN;
         let plants = BTreeMap::from([(shrub, PlantForm { layer: 0, dims: [1.5, 0.8], draw_m: 100.0 })]);

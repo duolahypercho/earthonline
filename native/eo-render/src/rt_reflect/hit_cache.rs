@@ -5,7 +5,7 @@
 //! and give every other ray its cell's light. The misses, water, lakes and
 //! glass are the waves'. The picture changes a little, because a ray from a
 //! rough surface takes its cell's mean for the light at its own hit.
-use super::waves::{self, LIST, MATRICES, QUERY, RAYS};
+use super::waves::{self, LIST, MATRICES, RAYS};
 use crate::rt_gi::lumen::hit_cache::{self as cells, Kernel, Kernels, PLACE, SHADE};
 use crate::rt_gi::lumen::speed::Experiment;
 use crate::rt_gi::lumen::waves::{Shared, function_end, once};
@@ -40,7 +40,7 @@ fn module(mut s: String, place: bool, name: &str) -> String {
 /// Entries `rr_trace`, which finds a cell for every hit, and `rh_pick`.
 fn find(source: &str) -> String {
     let mut s = waves::stored(source, "atomicLoad(&rw_list.hits)", "rw_item.x");
-    let from = once(&s, QUERY);
+    let from = once(&s, waves::query(source));
     let end = function_end(&s, waves::LISTED);
     s.replace_range(from..end, "        rh_find(rw_item.x, o, l, rough);\n        textureStore(rr_out_b, hp, vec4f(n, vd));\n    }\n}\n");
     #[allow(unused_mut)]
@@ -56,7 +56,7 @@ fn find(source: &str) -> String {
 fn light(source: &str) -> String {
     const AT: &str = "lh_list.items[rw_item.x]";
     let mut s = waves::stored(source, "atomicLoad(&lh_list.hits)", AT);
-    swap(&mut s, QUERY, &format!("        let hit = {};\n", waves::kept(AT)));
+    waves::take(&mut s, source, &waves::kept(AT));
     swap(&mut s, LIT, &format!("            rh_at = {AT};\n{LIT}            rh_keep(hit, rad);\n"));
     swap(&mut s, BOUNCE, &BOUNCE.replace("rc_sample_irradiance", "rh_bounce"));
     module(s, false, "light")
@@ -84,7 +84,7 @@ impl Cache {
     /// without the world cache.
     pub(super) fn new(d: &wgpu::Device, shared: &Shared<'_>, outputs: &[wgpu::BindGroupLayoutEntry], source: &str) -> Option<Self> {
         let experiment = Experiment::reflect_hit_cache();
-        let cells = shared.cells.filter(|_| experiment.build() && source.contains(LIT))?;
+        let cells = shared.cells.filter(|_| experiment.build() && source.contains(LIT) && source.contains(BOUNCE))?;
         let kernels = Kernels::new(d, shared, cells, "rt-reflect", outputs, &[LIST, RAYS, MATRICES], kernels(source));
         Some(Self { experiment, kernels })
     }

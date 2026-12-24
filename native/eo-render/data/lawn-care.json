@@ -1,0 +1,42 @@
+{
+  "doc": "Mown lawns by the lawn's mapped use (--one-lawn, eo-render one_lawn.rs): how dry and how tall the turf is kept, and the measured colour of its canopy. Add a row for a new use. Every value carries its source or says INFERRED and why. `cured` is the share of straw leaves (0 green, 1 straw), `height_m` the mown height, `wear` times the worn and bare places the lawn field finds.",
+  "default_use": "park",
+  "uses": [
+    {
+      "use": "park",
+      "height_m": { "value": 0.051, "source": "UC IPM, The UC Guide to Healthy Lawns, Mowing cool-season grasses: Kentucky bluegrass and perennial ryegrass set the mower to 1.5-2.5 in (ipm.ucanr.edu/TOOLS/TURF/MAINTAIN/mowcoolseas.html); the middle, 2 in" },
+      "cured": { "value": 0.14, "source": "turf-presets.json irrigated-park: 14 % straw blocks in a June photograph of a watered city park lawn (diag macro.py)" },
+      "wear": { "value": 1.0, "source": "INFERRED: the lawn field's worn places as they are" }
+    },
+    {
+      "use": "garden",
+      "height_m": { "value": 0.051, "source": "INFERRED: mown as a park lawn (UC IPM, as park)" },
+      "cured": { "value": 0.14, "source": "INFERRED: watered as a park lawn" },
+      "wear": { "value": 0.5, "source": "INFERRED: a garden lawn takes less foot traffic than a park's" }
+    },
+    {
+      "use": "residential",
+      "height_m": { "value": 0.064, "source": "UC IPM cool-season mowing: 2.5 in, the higher end of the range for drought and traffic; INFERRED for home lawns" },
+      "cured": { "value": 0.18, "source": "turf-presets.json residential-lawn cure_share (INFERRED there)" },
+      "wear": { "value": 1.0, "source": "INFERRED" }
+    },
+    {
+      "use": "verge",
+      "height_m": { "value": 0.076, "source": "UC IPM cool-season mowing: tall fescue's upper end, 3 in; INFERRED for street verges" },
+      "cured": { "value": 0.75, "source": "turf-presets.json dry-verge: 93 % and 77 % straw blocks in two photographs of unwatered grass (diag macro.py)" },
+      "wear": { "value": 1.0, "source": "INFERRED" }
+    },
+    {
+      "use": "wild",
+      "height_m": { "value": 0.15, "source": "INFERRED: unmown; the wild grass plants keep their own height (grass/stand)" },
+      "cured": { "value": 0.93, "source": "turf-presets.json dry-verge source: an unwatered lot, 93 % straw blocks (diag macro.py)" },
+      "wear": { "value": 1.0, "source": "INFERRED" }
+    }
+  ],
+  "colours": {
+    "green": { "value": [0.050, 0.090, 0.032], "source": "Trenholm, Carrow and Duncan 1999: green turf reflects about 0.11 at its 550 nm peak; native/README.md --lawn-tone: linear r/g 0.55, b/g 0.35, marked INFERRED there from the spectrum's shape, so the red and blue bands are INFERRED. INFERRED too: 0.09 for the linear sRGB green band, which averages the peak with its flanks; luminance 0.077" },
+    "straw_over_green_luma": { "value": 1.45, "source": "INFERRED (turf-presets.json irrigated-park straw_luma, marked so there): cured grass about 1.45x green turf" },
+    "straw_rg": { "value": 1.14, "source": "turf-presets.json straw_rg: two photographs of worn lawn, r/g 1.11 and 1.12" },
+    "straw_bg": { "value": 0.38, "source": "turf-presets.json straw_bg (photographs, less the sky's blue)" }
+  }
+}

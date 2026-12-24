@@ -237,6 +237,25 @@ impl WaterGpu {
     }
 
     // Called only after the current live scene has updated the cache.
+    /// (`--one-light-cache`) Whether `resolve_water_gi` at `eye` may want the probes, or
+    /// will within `LEAD_M` of walking: they need 16 frames to fill again after a stop.
+    pub(crate) fn wants_probes(&self, eye: glam::Vec3) -> bool {
+        const LEAD_M: f32 = 100.;
+        if self.irradiance.is_none() {
+            return false;
+        }
+        let radius = (SIDE as f32 * 0.5 + 1.) * CELL_M;
+        !self.submerged.as_ref().is_some_and(|(_, field)| {
+            let [x, z] = [f64::from(eye.x), f64::from(eye.z)];
+            let inside = [x, z].into_iter().enumerate().all(|(i, axis)| {
+                let p = axis - field.origin[i];
+                p > f64::from(radius + LEAD_M) && p + f64::from(radius + LEAD_M) < field.size[i]
+            });
+            let reach = super::BEACH_MASK_M - radius * std::f32::consts::SQRT_2 - super::BOX_M - CELL_M - LEAD_M;
+            inside && field.signed_at(x, z) < f64::from(reach)
+        })
+    }
+
     pub(crate) fn resolve_water_gi(
         &self,
         enc: &mut wgpu::CommandEncoder,

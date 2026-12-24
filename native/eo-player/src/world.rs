@@ -1405,9 +1405,14 @@ impl CollisionWorld {
         for (id, car, model) in self.contact_traffic.cars() {
             self.damage.name(&self.physics, id, car, model);
         }
-        self.damage.before_step(&self.physics);
-        self.physics.step();
+        self.damage.before_step(&mut self.physics);
+        if self.damage.crumple.on() {
+            self.physics.step_with_events(&self.damage.crumple, &());
+        } else {
+            self.physics.step();
+        }
         self.damage.after_step(&self.physics);
+        self.damage.crumple.end(&mut self.physics);
         self.breakaway.after_step(&mut self.physics);
     }
 

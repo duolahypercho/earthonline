@@ -4,6 +4,7 @@
 
 pub mod bc; // BC7 for the renderer's cooked textures (tree impostors)
 pub mod cache;
+pub mod bc7; // the largest height a packed block can hold (`--hex-weight-skip`)
 pub mod cc0; // the CC0 texture sets read from outside the repository
 pub mod virtual_texture;
 pub mod facade_detail; // facade
@@ -11,7 +12,9 @@ pub mod glb;
 pub mod extension_atlas;
 pub mod material_extensions;
 pub use eo_data::{material_live, material_record}; // contract 6: one sourced record per material (SU1, SU5; the cars' first, CM2)
+pub mod furnished_rooms; // (`--furnished-rooms`) the lived-in rooms behind windows
 pub mod interiors;
+pub mod window_people; // (`--room-people`) the figures seen in the rooms behind windows
 pub mod jpeg;
 pub mod kit;
 pub mod material_tags; // Earth-wide unified semantic material tags -> 4K CC0 sets, detail slots & wear tiers

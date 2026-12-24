@@ -15,7 +15,7 @@
 use eo_agents::GpuAgent;
 use eo_agents::automotive::dent_stream::{DentModel, DentStream, WheelSolid, car_block, draw_block, held_tyres};
 use eo_agents::feed::{DamageMark, MARK_DENT, MARK_SCUFF, VehicleSlot, mark_paint};
-use eo_player::crash_marks::{Dent, cage_offsets};
+use eo_player::crash_marks::{Dent, folded_offsets};
 use eo_player::damage::{DamageBook, DamageHit, DamageRecord, MERGE_RADIUS_M, WORLD_KEY};
 use eo_render::agents_dents::{DentDraw, MAX_DENTED};
 use std::collections::HashMap;
@@ -37,16 +37,9 @@ use std::collections::HashMap;
 /// 0.26 m (deeper than the old 0.25 m cap); the outer panels stay dented, and a crash past the
 /// bound is still drawn no deeper (a clamp for the inner parts, not a replacement for a finer
 /// cage; plan section 11.4).
-pub const DRAWN_DEPTH_M: f64 = 0.30;
+pub use eo_player::crash_marks::DRAWN_DEPTH_M;
 
-/// The most of a dent's crush zone drawn as depth (see `DRAWN_DEPTH_M`).
-pub const DRAWN_CRUSH_FRACTION: f64 = 0.35;
-
-/// One dent's drawn depth: at most `DRAWN_DEPTH_M` and `DRAWN_CRUSH_FRACTION` of its crush zone.
-pub fn drawn_depth(d: &Dent) -> f64 {
-    let zone = if d.zone_m.is_finite() && d.zone_m > 0.0 { d.zone_m * DRAWN_CRUSH_FRACTION } else { 0.0 };
-    d.depth_m.min(DRAWN_DEPTH_M).min(zone)
-}
+pub use eo_player::crash_marks::{DRAWN_CRUSH_FRACTION, drawn_depth};
 
 /// The dents as drawn: each at `drawn_depth` deep.
 pub fn drawn_dents(dents: &[Dent]) -> Vec<Dent> {
@@ -55,7 +48,7 @@ pub fn drawn_dents(dents: &[Dent]) -> Vec<Dent> {
 
 /// A car's cage points' offsets as drawn, before the tyres hold them (`draw_block`).
 pub fn car_offsets(points: &[[f32; 3]], dents: &[Dent]) -> Vec<[f32; 3]> {
-    cage_offsets(points, &drawn_dents(dents))
+    folded_offsets(points, &drawn_dents(dents), &eo_player::vehicle::settings::crash_uneven())
 }
 
 /// A record's crash marks (its scuffs, then its dents), as instance `instance`'s; each scuff
@@ -213,10 +206,13 @@ impl DentCars {
         }
         at.sort_by(|a, b| a.0.total_cmp(&b.0));
         at.truncate(MAX_DENTED);
+        let uneven = eo_player::vehicle::settings::crash_uneven();
+        let uneven = [uneven.lean, uneven.bow, uneven.point].iter().fold(0u64, |h, x| h.rotate_left(21) ^ x.to_bits());
         for &(_, _, key, model) in &at {
             let Some(r) = self.records.get(&key) else { continue };
-            // the scuffs' paints as found, folded (a paint found later makes the block again)
-            let paints = r.hits.iter().fold(0u64, |h, x| h.rotate_left(13) ^ u64::from(Self::paint_of(&self.paints, x.other)));
+            // the scuffs' paints as found, folded (a paint found later makes the block again, and so
+            // does a live edit of how dents fold)
+            let paints = r.hits.iter().fold(uneven, |h, x| h.rotate_left(13) ^ u64::from(Self::paint_of(&self.paints, x.other)));
             if self.blocks.get(&key).is_some_and(|b| b.0 == r.rev && b.1 == model && b.2 == paints) {
                 continue;
             }
@@ -243,7 +239,7 @@ mod tests {
     use super::*;
     use eo_agents::automotive::cages::{Cage, Cages, root};
     use eo_agents::automotive::dent_stream::{STEER_MARGIN_M, WHEEL_MARGIN_M, WheelSolid, body_words, clamp_to_wheels, cook_to_cage, wheel_depth, wheel_solids, word_offsets};
-    use eo_player::crash_marks::{Contact, CrashMarks, Crush, SETTLE_S};
+    use eo_player::crash_marks::{Contact, CrashMarks, Crush, SETTLE_S, cage_offsets};
     use eo_player::traffic_contact::TrafficModel;
     use glam::{DVec3, Vec3};
 

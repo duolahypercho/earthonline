@@ -2462,7 +2462,7 @@ impl PeopleHeroGpu {
         // 2. Shared Group 0 layout for Hero Skin / Eye / Hair / Strand draw pipelines
         let vf = wgpu::ShaderStages::VERTEX_FRAGMENT;
         let fs = wgpu::ShaderStages::FRAGMENT;
-        let bounce = bounce_light::on().then(|| bounce_light::BounceLight::new(d));
+        let bounce = bounce_light::built().then(|| bounce_light::BounceLight::new(d));
         let draw_entries = draw_layout_entries(inset.is_some(), bounce.is_some());
         let draw_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("hero-draw-bgl"),
@@ -3942,7 +3942,7 @@ impl PeopleHeroGpu {
             if let Some(strands) = &self.strands {
                 strands.encode_sim_and_dom(enc);
             }
-            if let Some(shadow) = &self.inset {
+            if let Some(shadow) = self.inset.as_ref().filter(|_| !crate::lab::leaves_out(crate::lab::part::HERO_INSET)) {
                 shadow.encode(self, enc);
             }
             self.portrait_passes.fetch_or(Self::MORPH, Ordering::Relaxed);
@@ -3953,10 +3953,11 @@ impl PeopleHeroGpu {
     /// own update, before they are drawn.
     pub(crate) fn encode_bounce_light(
         &self, enc: &mut wgpu::CommandEncoder, scene: &crate::rt_scene::RtScene, cache: &crate::radiance_cache::RadianceCache,
+        lookup: Option<(&wgpu::Buffer, &wgpu::Buffer)>,
     ) {
         if let Some(light) = self.bounce.as_ref().filter(|_| cache.lumen_radiance_cache_active()) {
             let people = self.active_heroes.load(Ordering::Relaxed);
-            light.encode(&self.device, enc, scene, cache.sample_bind_group_layout(), cache.sample_bind_group(), &self.dispatch_buf, &self.instances_buf, people);
+            light.encode(&self.device, enc, (scene.bind_group_layout(), scene.bind_group()), cache.sample_bind_group_layout(), cache.sample_bind_group(), &self.dispatch_buf, &self.instances_buf, people, lookup);
         }
     }
 
@@ -4196,7 +4197,7 @@ impl PeopleHeroGpu {
     /// (`--strand-record-early`) Records the scalp's fragments against the opaque scene in
     /// `depth`, for `draw_resolved_scalp` later in this frame.
     pub(crate) fn record_resolved_scalp(&self, enc: &mut wgpu::CommandEncoder, look: &LookGpu, depth: &wgpu::TextureView) {
-        if let Some(strands) = &self.strands {
+        if let Some(strands) = self.strands.as_ref().filter(|_| !crate::lab::leaves_out(crate::lab::part::HAIR_SCALP)) {
             strands.record_stacks(enc, &self.frame_buf, look, depth);
         }
     }
@@ -4211,6 +4212,9 @@ impl PeopleHeroGpu {
         receipt: Option<&mut crate::city_probe::scalp::Record>,
     ) {
         let Some(strands) = &self.strands else { return };
+        if receipt.is_none() && crate::lab::leaves_out(crate::lab::part::HAIR_SCALP) {
+            return;
+        }
         if receipt.is_none()
             && strands.draw_stacks(enc, &self.draw_bg.lock().unwrap(), &self.frame_buf, look, color, depth, timestamp_writes.clone())
         {
@@ -4344,7 +4348,7 @@ impl PeopleHeroGpu {
     /// reallocation) while restricting viewport, scissor, `SsssParams.screen`, and compute dispatch
     /// to `(0..active_size.0, 0..active_size.1)`.
     pub fn encode_ssss_active(&self, enc: &mut wgpu::CommandEncoder, look: &LookGpu, hdr: &wgpu::TextureView, depth: &wgpu::TextureView, active_size: (u32, u32)) {
-        if !self.features.sss {
+        if !self.features.sss || crate::lab::leaves_out(crate::lab::part::HERO_SSS) {
             return;
         }
         let (Some(mask_pipe), Some(h_bgl), Some(_), Some(h_pipe), Some(v_pipe)) =

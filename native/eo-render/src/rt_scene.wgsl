@@ -86,7 +86,8 @@ struct RtWaterParams {
     // x local_lights_enabled (1/0), y neon_emit_gain (1.0), z max_lights (1024), w changed bounds
     lights: vec4<f32>,
     changes: array<array<vec4f, 2>, 4>,
-    // x a lamp face's (RT_F_TRUE_NITS) light this hour over its light by day
+    // x a lamp face's (RT_F_TRUE_NITS) light this hour over its light by day, y 1 while listed
+    // lamps' faces are dark to gathering rays (`--listed-lamps-once`)
     lamps: vec4<f32>,
 };
 
@@ -319,6 +320,7 @@ const RT_F_VERTEX_COLOUR: u32 = 1u;
 const RT_F_TEXTURED: u32 = 2u;
 const RT_F_GLASS: u32 = 8u;
 const RT_F_TRUE_NITS: u32 = 33554432u; // authored.rs `F_TRUE_NITS`: its light comes from its own lamp
+const RT_F_LISTED_LAMP: u32 = 2147483648u; // authored.rs `F_LISTED_LAMP`: a lamp of the list lies on it
 // sf:UV0_MAPS+
 const RT_F_UV0_MAPS: u32 = 524288u;
 // sf:end
@@ -2604,6 +2606,8 @@ fn rt_emitted(h: RtHit) -> vec3f {
 // gathers light it is dark, since its lamp already lights the scene.
 fn rt_own_light(m: RtMat) -> vec3<f32> {
     let own = max(m.emissive.rgb, vec3<f32>(0.0));
+    // (`--listed-lamps-once`) lamps_once.rs: its lamp is in the list
+    if ((m.flags & RT_F_LISTED_LAMP) != 0u && rt_water.lamps.y > .5) { return select(vec3<f32>(0.0), own, RT_LAMP_FACES); }
     if ((m.flags & RT_F_TRUE_NITS) == 0u) { return own; }
     return select(vec3<f32>(0.0), own * rt_water.lamps.x, RT_LAMP_FACES);
 }

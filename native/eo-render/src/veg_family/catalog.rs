@@ -115,6 +115,10 @@ fn name_of(model: u32, trees: &[String]) -> (String, [f32; 3]) {
     // a run of one kind's forms, numbered from 1
     let run = |name: &str, base: u32, n: u32| (base..base + n).contains(&model).then(|| format!("{name}-{}", model - base + 1));
     let mut tint = WHITE;
+    // (`--grown-palms`) its kind and variant
+    if let Some((kind, v)) = crate::props_lib2::grown_palm_at(model) {
+        return (format!("{}-{}", eo_props::palm_kinds::table().kinds[kind].id, v + 1), tint);
+    }
     let name = if model == eo_props::Model::Palm as u32 {
         Some("street-palm".to_owned())
     } else if (TREE_BASE..OH_BASE).contains(&model) {

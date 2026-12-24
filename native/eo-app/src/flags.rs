@@ -174,6 +174,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
             "reflection_probes":renderer.planet_scene().is_none() && renderer.probe_grid.active(&renderer.look),
             "registered_interior_volumes":renderer.look.interior_volume_count()
         },
+        "furnished_rooms":eo_render::furnished_rooms::status(),
         "agents":agents,
         "glass_by_material":renderer.glass_runs_status(),
         "light_by_cause":eo_render::light_by_cause::status(),
@@ -202,6 +203,9 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     // (apart: json! above is at its recursion limit)
     status["lazy_command_buffers"] = json!(eo_render::pipeline_threads::lazy_command_buffers());
     status["keep_sun_pages"] = renderer.keep_sun_pages_status();
+    status["bounce_by_ray"] = eo_render::bounce_by_ray::status();
+    status["probe_aim"] = eo_render::rt_gi::probe_aim_status();
+    status["one_light_cache"] = eo_render::one_light_cache::status();
     status["drop_replaced_light"] = renderer.drop_replaced_light_status();
     status["posed_page_cull"] = renderer.posed_page_cull_status();
     status["keep_residency_set"] = json!(eo_render::pipeline_threads::keep_residency_set());
@@ -268,9 +272,13 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--city-bins".into(), "--no-city-bins".into()));
     registered.insert(("--city-counts".into(), "--no-city-counts".into()));
     registered.insert(("--city-clusters".into(), "--no-city-clusters".into()));
+    registered.insert(("--cluster-models".into(), "--no-cluster-models".into()));
     registered.insert(("--model-lods".into(), "--no-model-lods".into()));
     registered.insert(("--glass-by-material".into(), "--no-glass-by-material".into()));
     registered.insert(("--light-by-cause".into(), "--no-light-by-cause".into()));
+    registered.insert(("--bounce-by-ray".into(), "--no-bounce-by-ray".into()));
+    registered.insert(("--one-light-cache".into(), "--no-one-light-cache".into()));
+    registered.insert(("--listed-lamps-once".into(), "--no-listed-lamps-once".into()));
     registered.insert(("--seamless-detail".into(), "--no-seamless-detail".into()));
     registered.insert(("--own-detail".into(), "--no-own-detail".into()));
     registered.insert(("--probe-handover".into(), "--no-probe-handover".into()));
@@ -286,6 +294,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--probe-share-rest".into(), "--no-probe-share-rest".into()));
     registered.insert(("--drop-replaced-light".into(), "--no-drop-replaced-light".into()));
     registered.insert(("--city-surface-shaders".into(), "--no-city-surface-shaders".into()));
+    registered.insert(("--hex-weight-skip".into(), "--no-hex-weight-skip".into()));
     registered.insert(("--city-bin-folds".into(), "--no-city-bin-folds".into()));
     registered.insert(("--agent-shaders-by-kind".into(), "--no-agent-shaders-by-kind".into()));
     registered.insert(("--receivers-first".into(), "--no-receivers-first".into()));
@@ -295,6 +304,10 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--posed-page-cull".into(), "--no-posed-page-cull".into()));
     registered.insert(("--local-shadow-updates".into(), "--no-local-shadow-updates".into()));
     registered.insert(("--reflect-read-only".into(), "--no-reflect-read-only".into()));
+    registered.insert(("--tile-release-steps".into(), "--no-tile-release-steps".into()));
+    registered.insert(("--mirror-shell-late".into(), "--no-mirror-shell-late".into()));
+    registered.insert(("--leaf-query-cards-only".into(), "--no-leaf-query-cards-only".into()));
+    registered.insert(("--sea-near-fine".into(), "--no-sea-near-fine".into()));
     registered.insert(("--light-field-link-history".into(), "--no-light-field-link-history".into()));
     registered.insert(("--local-ray-structures".into(), "--no-local-ray-structures".into()));
     registered.insert(("--refit-ray-bodies".into(), "--no-refit-ray-bodies".into()));
@@ -555,6 +568,15 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
         "pictures_for":["plants placed by hand"],
         "active":renderer.hlod_trees.get().and_then(|t| t.impostors()).is_some_and(|i| i.plants_ready()),
         "bytes":renderer.hlod_trees.get().and_then(|t| t.impostors()).map_or(0, |i| i.plant_bytes())
+    });
+    status["launch_switches"]["park-tree-pictures"] = json!({
+        "control":"launch", "switches":["--park-tree-pictures","--no-park-tree-pictures"],
+        "requested":crate::last_switch_in(&args, "park-tree-pictures").unwrap_or(false),
+        "default":false,
+        "requires":["--tree-impostors","the far tree list","the props library"],
+        "hand_over":{"name":"distance over which the mesh fades out and its picture in","unit":"m","band":eo_render::tree_impostors::park_pictures::band()},
+        "own_light":{"name":"a tree's leaf light either way from its species'","unit":"share","value":eo_render::tree_impostors::park_pictures::OWN_LIGHT},
+        "active":eo_render::tree_impostors::park_pictures::enabled() && renderer.hlod_trees.get().and_then(|t| t.impostors()).is_some_and(|i| i.ready())
     });
     status["launch_switches"]["planet-trees"] = json!({
         "control":"launch", "switches":["--planet-trees","--no-planet-trees"],

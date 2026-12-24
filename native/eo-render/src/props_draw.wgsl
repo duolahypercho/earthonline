@@ -3067,6 +3067,11 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
 // lsh:on+
     if (allow_cut && pr_lsh.x > 0.0) {
         // (`--leaf-shapes`) the drawn leaf's faces, veins and tilt (props_leaf_shapes.wgsl)
+// lr:on+
+        // (`--leaf-relief`) a number of the tree's own for its leaves' colours
+        pr_lr_tree = fract(f32(inst.variant & 1023u) * 0.618034);
+        pr_lr_far = distance(frame.cam_pos.xyz, in.world);
+// lr:end
         pr_lsh_surface(&s, &leaf_through, n, dot(in.normal, v) < 0.0, dpx, dpy, duvx, duvy);
     } else
 // lsh:end
@@ -3113,6 +3118,13 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
 // ll:on+
     if (by_leaf) {
         if ((m.flags & PR_LEAF) != 0u) {
+            if (pr_is_veg(inst.model) && inst.lamp != 0u) {
+                // a hill, park or yard tree's species colour and its own light: sRGB x 4 in the lamp word
+                s.albedo = s.albedo * srgb_decode(unpack4x8unorm(inst.lamp).rgb) * 4.0;
+            }
+// lsh:on+
+            pr_ll_printed = pr_lsh.x <= 0.0; // (`--leaf-shapes`) a drawn leaf has a tilt of its own
+// lsh:end
             return pr_leaf_lit(in, s, m, n, v, leaf_through, dpx, dpy);
         }
         // a limb inside the crown stands in its shade
@@ -4915,6 +4927,13 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         } else {
             s.rough = max(s.rough, mix(0.90, 0.98, back_glare) * dry_w * leaf);
         }
+// lr:on+
+        // (`--leaf-relief`) a near drawn leaf has its kind's gloss, not the cards' floor; the
+        // backlit glare stays held down
+        if (pr_lr_out.y > 0.0) {
+            s.rough = pr_lr_gloss(s.rough, back_glare, dry_w);
+        }
+// lr:end
 // sf:end
 // sf:FOLIAGE&FOLIAGE_PHOTOREAL+
         // (`--foliage-photoreal`) Organic botanical cluster & frond vitality variation, fine
