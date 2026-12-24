@@ -281,7 +281,7 @@ static PAVEMENT_AGE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 
 /// Whether garage decks receive aisle tyre-track and stall oil-drip decals
 /// (`--garage-floor-decals`; on by default with `--garage-structures`, off with `--no-garage-floor-decals`).
-static GARAGE_FLOOR_DECALS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static GARAGE_FLOOR_DECALS: crate::own_switch::Switch = crate::own_switch::Switch::new(true);
 
 pub fn set_garage_floor_decals(on: bool) {
     GARAGE_FLOOR_DECALS.store(on, std::sync::atomic::Ordering::Relaxed);
@@ -324,7 +324,7 @@ fn extend_garage_decals(key: (i32, i32), out: &mut Vec<Decal>) {
 
 /// Whether generalized world PBR weathering decals (`DK_STATION_SCUFF..=DK_PLAZA_PATINA`) are
 /// active (`--world-decals` default ON; `--no-world-decals` turns them off cleanly).
-static WORLD_DECALS_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static WORLD_DECALS_ENABLED: crate::own_switch::Switch = crate::own_switch::Switch::new(true);
 static WORLD_DECAL_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static WORLD_DECALS: OnceLock<std::sync::RwLock<std::collections::HashMap<(i32, i32), Vec<Decal>>>> = OnceLock::new();
 

@@ -50,9 +50,9 @@ pub const DECK_ALBEDO: f64 = 0.25;
 /// much nearer the eye out to there.
 pub const HANDOVER_M: f64 = 6.0;
 
-static DECK_FILL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
-static ENCLOSURE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
-static CINEMATIC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static DECK_FILL: crate::own_switch::Switch = crate::own_switch::Switch::new(true);
+static ENCLOSURE: crate::own_switch::Switch = crate::own_switch::Switch::new(true);
+static CINEMATIC: crate::own_switch::Switch = crate::own_switch::Switch::new(true);
 static REF_LOOKDEV: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// One garage's coarse bounding box and covered-storey pieces, kept on the CPU once `shop_entries`

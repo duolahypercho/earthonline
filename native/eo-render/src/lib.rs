@@ -136,6 +136,7 @@ pub mod materials_live; // material records edited while the game runs, on the a
 pub mod car_wear; // (`--car-wear`, CM8) the fleet bodies' baked masks in the car shader
 pub mod car_age; // (`--car-wear`, CM3) each car's age and dirt in the car shader
 pub mod car_lamp_master; // (CM6, `--car-lamp-master`) the cars' lamps from their records (eo-agents data/car-lamps.json)
+mod own_switch; // (tests) a switch a test sets for its own thread
 pub mod car_wheel_master; // (CM7, `--car-wheel-master`) the wheels from their records and the tyres' maps
 pub mod car_decals; // (`--car-decals`, CM9) the cars' stickers and liveries in the car shader
 #[cfg(test)]
